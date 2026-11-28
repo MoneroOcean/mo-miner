@@ -103,8 +103,8 @@ public:
   explicit State(const std::string& dev_str)
       : device(get_dev(dev_str)),
         queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
-        shared_io(device.is_cpu() || !mom_has_usm_device(device)),
-        shared_dag(device.is_cpu() || !mom_has_usm_device(device)),
+        shared_io(mom_io_usm_shared(device)),
+        shared_dag(shared_io),
         workgroup(kawpow_workgroup(device)),
         default_subgroup_exchange(kawpow_default_subgroup_exchange(device)) {
     if (!mom_has_usm_shared(device)) {

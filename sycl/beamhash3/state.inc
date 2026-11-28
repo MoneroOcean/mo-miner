@@ -97,9 +97,8 @@ public:
   explicit State(const std::string& dev_str)
       : device(get_dev(dev_str)),
         queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
-        shared_io(device.is_cpu() || !mom_has_usm_device(device)) {
-    if (!mom_has_usm_shared(device) || (!device.is_cpu() && !mom_has_usm_device(device)))
-      throw std::string("beamhash3 SYCL device does not support required allocations");
+        shared_io(mom_io_usm_shared(device)) {
+    mom_require_io_usm(device, "beamhash3 SYCL device does not support required allocations");
   }
   ~State() {
     // Miner workers exit immediately after a benchmark sample. Keep process teardown noexcept like

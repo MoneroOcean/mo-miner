@@ -54,9 +54,8 @@ public:
   // USM backs discrete-device buffers; a failed allocation frees the earlier ones as it unwinds.
   explicit State(const std::string& dev)
       : device(get_dev(dev)), queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
-        shared_io(device.is_cpu() || !mom_has_usm_device(device)) {
-    if (!mom_has_usm_shared(device) || (!device.is_cpu() && !mom_has_usm_device(device)))
-      throw std::string("octopus requires SYCL device and shared USM");
+        shared_io(mom_io_usm_shared(device)) {
+    mom_require_io_usm(device, "octopus requires SYCL device and shared USM");
     const char* const failure = "Can't allocate octopus I/O buffers";
     header = mom_usm_alloc<uint8_t>(queue, HASH_LEN, shared_io, failure);
     target = mom_usm_alloc<uint8_t>(queue, HASH_LEN, shared_io, failure);

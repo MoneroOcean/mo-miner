@@ -189,6 +189,8 @@ extract_cpp "$zelhash/usm_alloc.inc" sycl/lib-internal.h 'UsmPtr<T> mom_usm_allo
 printf ';\n' >> "$out/$zelhash/usm_alloc.inc"
 cat "$out/$zelhash/usm_alloc.inc" >> "$out/$zelhash/usm_ptr.inc"
 extract_cpp "$zelhash/ulong_parser.inc" sycl/lib-internal.h 'inline bool mom_parse_env_ulong('
+extract_cpp "$zelhash/usm_policy.inc" sycl/lib-internal.h 'inline bool mom_io_usm_shared(' \
+  'inline void mom_require_io_usm('
 for profile in "${sycl_profiles[@]}"; do
   set_profile_flags "$profile"
   printf '%s %s: ' "$zelhash" "$profile"

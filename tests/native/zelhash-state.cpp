@@ -87,6 +87,7 @@ static bool mom_is_cuda(const sycl::device &d) { return d.compact; }
 static bool mom_is_hip(const sycl::device &) { return false; }
 static bool mom_has_usm_device(const sycl::device &) { return true; }
 static bool mom_has_usm_shared(const sycl::device &) { return true; }
+#include "usm_policy.inc"
 template <class F> static void sycl_cleanup_noexcept(const char *, F action) noexcept {
   try {
     action();

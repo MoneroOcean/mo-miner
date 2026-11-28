@@ -388,6 +388,17 @@ inline bool mom_has_usm_shared(const sycl::device& device) {
   return mom_is_hip(device) || device.has(sycl::aspect::usm_shared_allocations);
 }
 
+// Job I/O buffers live in shared USM on CPUs and on devices without device USM, else in device USM.
+inline bool mom_io_usm_shared(const sycl::device& device) {
+  return device.is_cpu() || !mom_has_usm_device(device);
+}
+
+// The single-blob searches need shared USM everywhere and device USM on GPUs; throw `failure` otherwise.
+inline void mom_require_io_usm(const sycl::device& device, const char* const failure) {
+  if (!mom_has_usm_shared(device) || (!device.is_cpu() && !mom_has_usm_device(device)))
+    throw std::string(failure);
+}
+
 inline uint32_t mom_select_from_group(const sycl::sub_group& group, uint32_t value, uint32_t lane) {
   return sycl::select_from_group(group, value, lane);
 }

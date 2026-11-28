@@ -136,11 +136,9 @@ public:
   explicit State(const std::string& dev_str)
       : device(get_dev(dev_str)),
         queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
-        shared_io(device.is_cpu() || !mom_has_usm_device(device)),
-        shared_dag(device.is_cpu() || !mom_has_usm_device(device)) {
-    if (!mom_has_usm_shared(device) || (!device.is_cpu() && !mom_has_usm_device(device))) {
-      throw std::string("etchash SYCL device does not support required allocations");
-    }
+        shared_io(mom_io_usm_shared(device)),
+        shared_dag(shared_io) {
+    mom_require_io_usm(device, "etchash SYCL device does not support required allocations");
   }
 
   // Drain accepted work before releasing persistent storage.

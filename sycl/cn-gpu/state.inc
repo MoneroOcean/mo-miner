@@ -17,13 +17,11 @@ struct CnGpuState {
   CnGpuState(const std::string& dev_str)
       : device(get_dev(dev_str)), queue(device, cn_gpu_exception_handler(),
                                         sycl::property_list{sycl::property::queue::in_order{}}),
-        shared_scratch(device.is_cpu() || !mom_has_usm_device(device)),
+        shared_scratch(mom_io_usm_shared(device)),
         shared_io(device.is_cpu() || sycl_is_level_zero_gpu(device) ||
                   !mom_has_usm_device(device)) {
     if constexpr (!mom_sycl_portable_opencl) {
-      if (!mom_has_usm_shared(device) || (!device.is_cpu() && !mom_has_usm_device(device))) {
-        throw std::string("cn/gpu SYCL device does not support required allocations");
-      }
+      mom_require_io_usm(device, "cn/gpu SYCL device does not support required allocations");
     }
   }
 

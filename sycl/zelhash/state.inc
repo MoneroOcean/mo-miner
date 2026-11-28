@@ -87,11 +87,10 @@ public:
   explicit State(const std::string& dev_str)
       : device(get_dev(dev_str)),
         queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
-        shared_io(device.is_cpu() || !mom_has_usm_device(device)),
+        shared_io(mom_io_usm_shared(device)),
         gpu_compact(mom_is_cuda(device) || mom_is_hip(device)),
         slot_capacity(zelhash_configured_slots(device)) {
-    if (!mom_has_usm_shared(device) || (!device.is_cpu() && !mom_has_usm_device(device)))
-      throw std::string("zelhash SYCL device does not support required allocations");
+    mom_require_io_usm(device, "zelhash SYCL device does not support required allocations");
   }
   // Drain submitted work before the USM members free their allocations.
   ~State() {

@@ -23,12 +23,11 @@ public:
   explicit State(const std::string& dev_str)
       : device(get_dev(dev_str)),
         queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
-        shared_io(device.is_cpu() || !mom_has_usm_device(device)),
+        shared_io(mom_io_usm_shared(device)),
         fish_team(mom_is_linux_alchemist(device) ? 8 : FISH_TEAM),
         karlsen_workgroup(cooperative_workgroup(device)),
         fish_workgroup(cooperative_workgroup(device, fish_team, true)) {
-    if (!mom_has_usm_shared(device) || (!device.is_cpu() && !mom_has_usm_device(device)))
-      throw std::string("fishhash SYCL device does not support required allocations");
+    mom_require_io_usm(device, "fishhash SYCL device does not support required allocations");
   }
   // Zero keeps scalar search available when cooperative geometry cannot fit the device.
   static unsigned cooperative_workgroup(const sycl::device& dev, unsigned team = FISH_TEAM,
