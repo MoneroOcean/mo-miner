@@ -103,11 +103,8 @@ void Core::send_result(
   if (edges) {
     std::string edges_hex;
     edges_hex.reserve(cuckaroo_proof_size * 8); // 8 hex chars per edge
-    char buf[9]; // enough for "%08x" + null
-    for (unsigned i = 0; i < cuckaroo_proof_size; ++i) {
-      snprintf(buf, sizeof(buf), "%08x", edges[i]);
-      edges_hex.append(buf);
-    }
+    for (unsigned i = 0; i < cuckaroo_proof_size; ++i)
+      edges_hex += nonce_to_hex(edges[i], 4);
     values["edges"] = edges_hex;
   }
 

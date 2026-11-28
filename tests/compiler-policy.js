@@ -7279,7 +7279,7 @@ int main(int argc, char** argv) {
           fs.readFileSync(path.join(root, "native/core.h"), "utf8"), "inline std::string describe_current_exception("));
         fs.writeFileSync(path.join(fixture, "accounting.inc"),
           extract(execution, "      uint64_t completed = m_batch;",
-            "      if (is_nonce_at_32_gpu_dev(m_dev) ||"));
+            "      if (is_hit_list_gpu_dev(m_dev)) {"));
         fs.writeFileSync(path.join(fixture, "nonce-commit.inc"),
           extract(execution, "      if (m_dev == DEV::C30_GPU) {", "      if (m_nonce_bytes == 4) {"));
         const compiled = spawnSync("c++", ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror",
@@ -7544,7 +7544,7 @@ int main() {
           fs.readFileSync(path.join(root, "native/core.h"), "utf8"), "inline std::string describe_current_exception("));
         fs.writeFileSync(path.join(fixture, "accounting.inc"),
           extract(execution, "      uint64_t completed = m_batch;",
-            "      if (is_nonce_at_32_gpu_dev(m_dev) ||"));
+            "      if (is_hit_list_gpu_dev(m_dev)) {"));
         const compiled = spawnSync("c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
           "-pedantic", source, "-o", executable], {encoding: "utf8"});
         assert.equal(compiled.error, undefined);

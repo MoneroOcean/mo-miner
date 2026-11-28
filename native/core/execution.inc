@@ -373,6 +373,8 @@ void Core::Execute() try {
         ++ls.iters;
       }
 
+      // ProgPoW and Etchash return a mix hash with each result; Octopus returns only the final hash.
+      const bool has_mix_hash = is_ethash_dag_gpu_dev(m_dev) && m_algo_str != "octopus";
       if (is_test) {
         m_input_len = 0; // do not produce any more test jobs for async GPU code like in c29
         // Single-blob GPU tests run once: report the result (or its absence) and stop the function.
@@ -383,19 +385,12 @@ void Core::Execute() try {
             send_error("No " + m_algo_str + " test result");
           clear_fn();
         };
-        if (is_ethash_dag_gpu_dev(m_dev)) {
-          // Octopus returns only the final hash; the other DAG routes append their mix hash.
+        // Intensity controls the tested lanes, not the number of output hashes.
+        if (is_hit_list_gpu_dev(m_dev)) {
           std::string result = bin2hex(m_output, HASH_LEN);
-          if (m_algo_str != "octopus")
+          if (has_mix_hash)
             result += " " + bin2hex(static_cast<uint8_t*>(m_spads), HASH_LEN);
           finish_single_test(dev_sols > 0, result);
-          continue;
-        }
-        // MISC GPU test APIs return one hash; intensity controls tested lanes, not output hashes.
-        if (m_dev == DEV::AUTOLYKOS2_GPU || m_dev == DEV::FISHHASH_GPU ||
-            m_dev == DEV::KARLSENHASHV2_GPU || m_dev == DEV::VERTHASH_GPU ||
-            m_dev == DEV::MISC_GPU) {
-          finish_single_test(dev_sols > 0, bin2hex(m_output, HASH_LEN));
           continue;
         }
         if (m_dev == DEV::PEARLHASH_GPU) {
@@ -414,8 +409,7 @@ void Core::Execute() try {
           continue;
         }
         if (m_dev == DEV::C29_GPU && dev_sols == -1) {
-          send_msg("test", "result", "EOL");
-          clear_fn();
+          finish_single_test(true, "EOL");
           continue;
         }
         if (m_dev != DEV::C29_GPU || dev_sols == 1) {
@@ -450,10 +444,7 @@ void Core::Execute() try {
         completed = static_cast<uint64_t>(dev_sols < 0 ? 0 : dev_sols);
       }
       m_hash_count.fetch_add(completed, std::memory_order_relaxed);
-      if (is_nonce_at_32_gpu_dev(m_dev) || m_dev == DEV::KARLSENHASHV2_GPU ||
-          m_dev == DEV::MISC_GPU || m_dev == DEV::VERTHASH_GPU) {
-        // ProgPoW and Etchash attach a mix hash. Octopus returns only the final hash.
-        const bool has_mix_hash = is_ethash_dag_gpu_dev(m_dev) && m_algo_str != "octopus";
+      if (is_hit_list_gpu_dev(m_dev)) {
         if (!send_gpu_hits(dev_sols, hit_nonces, m_nonce_bytes,
                            has_mix_hash ? static_cast<const uint8_t*>(m_spads) : nullptr)) {
           clear_fn();

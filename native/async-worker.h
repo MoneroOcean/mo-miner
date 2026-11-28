@@ -19,6 +19,12 @@
 
 using MessageValues = std::map<std::string, std::string>;
 
+// The value of an optional message key, or an empty string when the sender omitted it.
+inline std::string optional_value(const MessageValues& values, const char* const key) {
+  const auto it = values.find(key);
+  return it == values.end() ? std::string() : it->second;
+}
+
 // On/off environment switch with the rule of sycl/lib-internal.h mom_env_flag, which native code
 // cannot include (the CPU Core builds without SYCL): unset, empty, "0", "false" and "off" are off.
 static bool mom_native_env_enabled(const char* const name) {

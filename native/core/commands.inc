@@ -38,7 +38,7 @@ bool Core::process_message(const std::string& type, const MessageValues& v) {
     if (!v.contains("job_id"))    throw std::string("Missing job_id job key");
     if (!v.contains("job_token") || v.at("job_token").empty())
       throw std::string("Missing job_token job key");
-    const std::string algo = v.contains("algo") ? v.at("algo") : "";
+    const std::string algo = optional_value(v, "algo");
     mom::job_boundary::ShareTarget target;
     if (!mom::job_boundary::parse_share_target(
           algo, mom::job_boundary::strip_hex_prefix(v.at("target")), target))
@@ -70,7 +70,7 @@ bool Core::process_message(const std::string& type, const MessageValues& v) {
       m_worker_id = v.at("worker_id");
       m_job_id    = v.at("job_id");
       m_job_token = v.at("job_token");
-      m_header_hash = v.contains("header_hash") ? v.at("header_hash") : "";
+      m_header_hash = optional_value(v, "header_hash");
     });
 
   } else if (type == "bench" || type == "test") {
@@ -131,7 +131,7 @@ bool Core::process_message(const std::string& type, const MessageValues& v) {
       send_msg("read_msr", result);
     } else { // write msr
       // Set the MSR mod if the active algo needs it; otherwise restore recorded defaults.
-      const std::string algo = v.contains("algo") ? v.at("algo") : "";
+      const std::string algo = optional_value(v, "algo");
       const bool is_set_msr =
         algo.starts_with("rx/") || algo == "ghostrider" || algo == "cn-heavy/xhv";
 

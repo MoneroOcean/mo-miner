@@ -111,7 +111,6 @@ void Core::set_job(
   };
 
   // Optional job keys fall back to a default when absent; nonce and mask are hexadecimal.
-  const auto opt_str = [&](const char* k) { return v.contains(k) ? v.at(k) : std::string(); };
   const auto opt_uint = [&](const char* k, unsigned def) {
     return v.contains(k)
       ? static_cast<unsigned>(parse_uint(v.at(k), 10, std::numeric_limits<unsigned>::max(), k))
@@ -123,8 +122,8 @@ void Core::set_job(
   const std::string new_dev_str        = v.at("dev"),
                     new_algo_str       = v.at("algo"),
                     new_input_hex      = v.at("blob_hex"),
-                    new_seed_hex       = opt_str("seed_hex"),
-                    new_backend        = opt_str("backend").empty() ? "auto" : opt_str("backend");
+                    new_seed_hex       = optional_value(v, "seed_hex"),
+                    new_backend        = v.contains("backend") && !v.at("backend").empty() ? v.at("backend") : "auto";
   const unsigned    new_height         = opt_uint("height", 0),
                     new_thread_id      = opt_uint("thread_id", 0),
                     new_thread_num     = opt_uint("thread_num", 1),

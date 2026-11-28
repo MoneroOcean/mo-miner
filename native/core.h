@@ -120,19 +120,23 @@ struct RandomXVmDeleter {
 inline bool is_ethash_dag_gpu_dev(const DEV dev) {
   return dev == DEV::PROGPOW_GPU || dev == DEV::ETHASH_FAMILY_GPU;
 }
+// FishHash's 40-byte form also puts the nonce at 32; its 180-byte FIP-9 form puts it at 172.
 inline bool is_nonce_at_32_gpu_dev(const DEV dev) {
   return is_ethash_dag_gpu_dev(dev) || dev == DEV::AUTOLYKOS2_GPU || dev == DEV::FISHHASH_GPU;
+}
+// Single-header hash searches: a test returns one hash, mining returns a list of hit nonces.
+inline bool is_hit_list_gpu_dev(const DEV dev) {
+  return is_nonce_at_32_gpu_dev(dev) || dev == DEV::KARLSENHASHV2_GPU || dev == DEV::MISC_GPU ||
+    dev == DEV::VERTHASH_GPU;
 }
 // Equihash solvers return proofs out-of-band instead of running a conventional hash loop.
 inline bool is_equihash_gpu_dev(const DEV dev) {
   return dev == DEV::ZCASH_EQUIHASH_GPU || dev == DEV::BEAMHASH3_GPU;
 }
 // GPU pow devices that allocate a single small input blob + small output (not a per-batch buffer).
-// KarlsenHashV2 is small-blob (80-byte header) but its nonce is at offset 72, not 32.
-// Equihash carries a 32-byte nonce at offset 108 and an out-of-band proof buffer.
+// Equihash also has an out-of-band proof buffer.
 inline bool is_small_blob_gpu_dev(const DEV dev) {
-  return is_nonce_at_32_gpu_dev(dev) || dev == DEV::PEARLHASH_GPU || dev == DEV::KARLSENHASHV2_GPU ||
-    dev == DEV::MISC_GPU || dev == DEV::VERTHASH_GPU || dev == DEV::C30_GPU ||
+  return is_hit_list_gpu_dev(dev) || dev == DEV::PEARLHASH_GPU || dev == DEV::C30_GPU ||
     is_equihash_gpu_dev(dev);
 }
 
