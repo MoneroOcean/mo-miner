@@ -1,12 +1,10 @@
 "use strict";
 
-const hashrateUnits = [
-  {value: 1000000000000000, suffix: "PH/s"},
-  {value: 1000000000000, suffix: "TH/s"},
-  {value: 1000000000, suffix: "GH/s"},
-  {value: 1000000, suffix: "MH/s"},
-  {value: 1000, suffix: "KH/s"},
-];
+// Decimal unit prefixes, largest first: hash counts go up to EH, hash rates up to PH/s.
+const hashCountUnits = ["E", "P", "T", "G", "M", "K"]
+  .map((prefix, index) => ({value: 1000n ** BigInt(6 - index), suffix: prefix + "H"}));
+const hashrateUnits = hashCountUnits.slice(1)
+  .map((unit) => ({value: Number(unit.value), suffix: unit.suffix + "/s"}));
 
 /** @param {string | number} hashrate */
 module.exports.formatHashrate = function(hashrate) {
@@ -17,15 +15,6 @@ module.exports.formatHashrate = function(hashrate) {
   }
   return rate.toFixed(2) + " H/s";
 };
-
-const hashCountUnits = [
-  {value: 1000000000000000000n, suffix: "EH"},
-  {value: 1000000000000000n, suffix: "PH"},
-  {value: 1000000000000n, suffix: "TH"},
-  {value: 1000000000n, suffix: "GH"},
-  {value: 1000000n, suffix: "MH"},
-  {value: 1000n, suffix: "KH"},
-];
 
 /** @param {bigint} count @param {{value: bigint, suffix: string}} unit */
 function formatHashCountValue(count, unit) {

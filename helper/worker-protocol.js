@@ -7,6 +7,14 @@ const MAX_PEARL_PROOF_BYTES = 8 * 1024 * 1024;
 const MAX_PEARL_PROOF_BASE64 = Math.ceil(MAX_PEARL_PROOF_BYTES / 3) * 4;
 const MAX_PROOF_EVENT_OVERHEAD = 64 * 1024;
 const MAX_WORKER_ID_CHARS = 4096;
+const MAX_JOB_TOKEN_CHARS = 256;
+
+// Opaque string fields that pool jobs and native worker jobs both carry.
+const sharedJobStringFields = Object.freeze([
+  "backend", "backend_request", "blob", "extra_nonce", "extranonce2", "header_hash", "id",
+  "nicehash_mask", "ntime", "pearlhash_base_target", "pre_pow", "seed_hex", "seed_hash", "solution",
+  "submit_mode", "target", "xn",
+]);
 
 const jobIntegerMinimums = Object.entries({
   extra_nonce2_size: 0, height: 0, nonce1_len: 0, nonceoffset: 0, thread_id: 0,
@@ -52,6 +60,12 @@ function isTargetHex(value) {
   return typeof value === "string" && /^(?:0x)?(?:[0-9a-f]{2}){1,32}$/i.test(value);
 }
 
+// The controller's per-job token (a counter string) that workers echo with every result.
+/** @param {unknown} value @returns {value is string} */
+function isJobToken(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= MAX_JOB_TOKEN_CHARS;
+}
+
 // Jobs may also carry a resumable nonce as a non-negative safe integer.
 /** @param {unknown} value @returns {value is string | number} */
 function isJobNonce(value) {
@@ -60,5 +74,6 @@ function isJobNonce(value) {
 
 module.exports = {
   MAX_PEARL_PROOF_BYTES, MAX_PEARL_PROOF_BASE64, MAX_PROOF_EVENT_OVERHEAD, MAX_WORKER_ID_CHARS,
-  hasValidJobNumbers, isIdentifier, isJobId, isNonceHex, isJobNonce, isTargetHex,
+  sharedJobStringFields, hasValidJobNumbers, isIdentifier, isJobId, isJobToken, isNonceHex, isJobNonce,
+  isTargetHex,
 };

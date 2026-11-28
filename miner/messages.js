@@ -4,10 +4,9 @@ const zlib = require("node:zlib");
 const gpuTuning = require("../gpu-tuning");
 
 const {
-  MAX_PEARL_PROOF_BYTES, MAX_PEARL_PROOF_BASE64, MAX_WORKER_ID_CHARS, isJobId, isNonceHex,
+  MAX_PEARL_PROOF_BYTES, MAX_PEARL_PROOF_BASE64, MAX_WORKER_ID_CHARS, isJobId, isJobToken, isNonceHex,
 } = require("../helper/worker-protocol");
 const {decimalInteger, isObject, isSafeIntegerAtLeast} = require("../helper/validate");
-const MAX_JOB_TOKEN_CHARS = 256;
 const MAX_HEADER_HASH_HEX_CHARS = 256 * 2;
 // CompactSize plus the largest supported Equihash proof: (192,7) at 403 bytes.
 const MAX_SOLUTION_HEX_CHARS = 403 * 2;
@@ -76,8 +75,7 @@ module.exports = ({
     if (!isObject(value)) {return false;}
     if (typeof value["pool_id"] !== "string" || !/^\d+$/.test(value["pool_id"]) ||
         !isJobId(value["job_id"]) ||
-        typeof value["job_token"] !== "string" || value["job_token"].length === 0 ||
-        value["job_token"].length > MAX_JOB_TOKEN_CHARS ||
+        !isJobToken(value["job_token"]) ||
         typeof value["worker_id"] !== "string" || value["worker_id"].length > MAX_WORKER_ID_CHARS ||
         !isNonceHex(value["nonce"])) {
       return false;
@@ -331,9 +329,7 @@ module.exports = ({
     const nonce = msg.value["nonce"];
     const job_id = msg.value["job_id"];
     const job_token = msg.value["job_token"];
-    if (!pool || !isNonceHex(nonce) || !isJobId(job_id) ||
-        typeof job_token !== "string" || job_token.length === 0 ||
-        job_token.length > MAX_JOB_TOKEN_CHARS) {
+    if (!pool || !isNonceHex(nonce) || !isJobId(job_id) || !isJobToken(job_token)) {
       return invalidWorkerMessage();
     }
     if (Number(pool_id) === opt.pool_ids.active) {

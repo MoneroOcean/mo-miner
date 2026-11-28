@@ -2,7 +2,8 @@
 
 const crypto = require("node:crypto");
 const {decimalInteger, isObject, parseUnsignedDecimal, parseUint64Decimal} = require("../helper/validate");
-const {MAX_WORKER_ID_CHARS, hasValidJobNumbers, isIdentifier, isJobId, isJobNonce} = require("../helper/worker-protocol");
+const {MAX_WORKER_ID_CHARS, hasValidJobNumbers, isIdentifier, isJobId, isJobNonce, sharedJobStringFields} =
+  require("../helper/worker-protocol");
 const {hexWithoutPrefix, reverseHexBytes} = require("../miner/submission");
 const {UINT256_MAX} = require("../helper/hash");
 
@@ -32,11 +33,7 @@ module.exports = ({
   // Accommodates a 64-KiB field encoded as hexadecimal while bounding every generic job string.
   const MAX_POOL_JOB_STRING_CHARS = 128 * 1024;
 
-  const poolJobStringFields = [
-    "backend", "backend_request", "blob", "blob_hex", "dev", "extra_nonce", "extranonce2",
-    "header_hash", "id", "nicehash_mask", "ntime", "pearlhash_base_target", "pre_pow",
-    "seed_hex", "seed_hash", "solution", "submit_mode", "target", "xn", "nbits",
-  ];
+  const poolJobStringFields = [...sharedJobStringFields, "blob_hex", "dev", "nbits"];
 
   /** @param {unknown} value @returns {string | number | null} */
   function poolJobId(value) {

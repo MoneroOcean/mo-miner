@@ -56,18 +56,14 @@ let workerLogLevel = 0;
 const WORKER_MESSAGE_PREFIX = "MOM_WORKER_MESSAGE ";
 const MAX_WORKER_MESSAGE_LINE = 1024 * 1024;
 const {
-  MAX_PEARL_PROOF_BASE64, MAX_PROOF_EVENT_OVERHEAD, hasValidJobNumbers, isIdentifier, isJobNonce, isNonceHex,
-  isTargetHex,
+  MAX_PEARL_PROOF_BASE64, MAX_PROOF_EVENT_OVERHEAD, hasValidJobNumbers, isIdentifier, isJobNonce, isJobToken,
+  isNonceHex, isTargetHex, sharedJobStringFields,
 } = require("./helper/worker-protocol");
 const MAX_WORKER_PROOF_LINE = MAX_PEARL_PROOF_BASE64 + MAX_PROOF_EVENT_OVERHEAD;
 const {filterWorkerStderr, filterWorkerStdoutLine} = require("./helper/diagnostics");
 const {isObject, errorMessage, isSafeIntegerAtLeast} = require("./helper/validate");
 
-const miningJobStringFields = [
-  "backend", "backend_request", "blob", "extra_nonce", "extranonce2", "header_hash",
-  "id", "nicehash_mask", "ntime", "pearlhash_base_target", "pre_pow", "seed_hex", "seed_hash",
-  "solution", "submit_mode", "target", "xn", "job_token",
-];
+const miningJobStringFields = [...sharedJobStringFields, "job_token"];
 
 /** @param {unknown} value @returns {value is NativeCoreModule} */
 function isNativeCoreModule(value) {
@@ -134,7 +130,7 @@ function isWorkerCommand(value) {
   const job = value["job"];
   return isTargetHex(job.target) &&
     isIdentifier(job.job_id) && isIdentifier(job.pool_id) && isIdentifier(job.worker_id) &&
-    typeof job.job_token === "string" && job.job_token.length > 0;
+    isJobToken(job.job_token);
 }
 
 /** @param {unknown} value @returns {value is WorkerEvent} */

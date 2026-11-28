@@ -3,7 +3,7 @@
 const crypto = require("node:crypto");
 const {hexWithoutPrefix, isValidNonce} = require("./submission");
 const {normalizeAlgoName, PROGPOW_ALGOS, ZCASH_HEADER_ALGOS, KASPA_HEADER_ALGOS} = require("./algorithms");
-const {isIdentifier, isTargetHex} = require("../helper/worker-protocol");
+const {isIdentifier, isJobToken, isTargetHex} = require("../helper/worker-protocol");
 
 // Supported headers are small; leave ample room without forwarding an unbounded pool blob.
 const MAX_MINING_BLOB_HEX_CHARS = 64 * 1024 * 2;
@@ -485,13 +485,19 @@ module.exports = ({
     }
   }
 
+  // Pools send the work blob as `blob` or `blob_hex`; a job without one keeps its default.
+  /** @param {MiningJob} job @param {PoolJob} poolJob */
+  function copyPoolBlob(job, poolJob) {
+    const blob = poolJob.blob || poolJob.blob_hex;
+    if (blob !== undefined) {job.blob_hex = blob;}
+  }
+
   /** @param {MiningJob} job @param {PoolJob} poolJob */
   function addC30JobFields(job, poolJob) {
     job.proofsize = 42;
     job.noncebytes = 8;
     job.nonceoffset = 0;
-    const blob = poolJob.blob || poolJob.blob_hex;
-    if (blob !== undefined) {job.blob_hex = blob;}
+    copyPoolBlob(job, poolJob);
   }
 
   /** @param {MiningJob} job @param {PoolJob} poolJob */
@@ -518,16 +524,14 @@ module.exports = ({
   function addFixedNonceBlobFields(job, poolJob, defaultOffset) {
     job.noncebytes  = poolJob.noncebytes || 8;
     job.nonceoffset = poolJob.nonceoffset !== undefined ? poolJob.nonceoffset : defaultOffset;
-    const blob = poolJob.blob || poolJob.blob_hex;
-    if (blob !== undefined) {job.blob_hex = blob;}
+    copyPoolBlob(job, poolJob);
   }
 
   /** @param {MiningJob} job @param {PoolJob} poolJob */
   function addVerthashJobFields(job, poolJob) {
     job.noncebytes = 4;
     job.nonceoffset = 76;
-    const blob = poolJob.blob || poolJob.blob_hex;
-    if (blob !== undefined) {job.blob_hex = blob;}
+    copyPoolBlob(job, poolJob);
     job.extranonce2 = poolJob.extranonce2 || "";
     job.ntime = poolJob.ntime || "";
   }
@@ -569,8 +573,7 @@ module.exports = ({
   /** @param {MiningJob} job @param {PoolJob} poolJob */
   function addStandardJobFields(job, poolJob) {
     job.noncebytes  = poolJob.noncebytes || job.noncebytes || 4;
-    const blob = poolJob.blob || poolJob.blob_hex;
-    if (blob !== undefined) {job.blob_hex = blob;}
+    copyPoolBlob(job, poolJob);
     job.nonceoffset = poolJob.nonceoffset !== undefined
       ? poolJob.nonceoffset : (job.algo === "ghostrider" ? 76 : 39);
   }
@@ -616,7 +619,7 @@ module.exports = ({
       throw new Error(`Invalid ${job.algo} target`);
     }
     const {job_token: jobToken, job_id: jobId, pool_id: poolId, worker_id: workerId} = nativeJob;
-    if (typeof jobToken !== "string" || jobToken.length === 0) {
+    if (!isJobToken(jobToken)) {
       throw new Error(`Invalid ${job.algo} job token`);
     }
     if (!isIdentifier(jobId)) {throw new Error(`Invalid ${job.algo} job_id`);}
