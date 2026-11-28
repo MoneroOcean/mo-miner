@@ -92,15 +92,12 @@ struct DeviceMemory {
   std::array<std::uint64_t, 2> edge_capacity{0, 0};
   std::array<UsmPtr<C30PackedEdge>, 2> packed_edges;
   std::array<std::uint64_t, 2> packed_capacity{0, 0};
-  std::array<std::uint32_t*, 2> bucket_counts{nullptr, nullptr};
-  std::uint32_t* cursors = nullptr;
-  std::uint32_t* overflow = nullptr;
-  std::uint32_t* target_u = nullptr;
-  std::uint32_t* target_v = nullptr;
-  std::uint32_t* recovered = nullptr;
+  std::array<UsmPtr<std::uint32_t>, 2> bucket_counts;
+  UsmPtr<std::uint32_t> cursors, overflow, target_u, target_v, recovered;
   bool low_memory = false;
 
-  // Select a device-safe edge layout and release every partial allocation if construction fails.
+  // Select a device-safe edge layout; members own their allocations, so a failed construction frees
+  // whatever it already allocated.
   explicit DeviceMemory(sycl::queue& q) : queue(q) {
     const sycl::device device = queue.get_device();
     const std::uint64_t global_bytes = device.get_info<sycl::info::device::global_mem_size>();
@@ -115,32 +112,23 @@ struct DeviceMemory {
     if (low_memory && global_bytes < kLowMemoryRequiredDeviceBytes + kLowMemoryReserve)
       throw std::runtime_error("c30 needs 10.2-GiB low-memory graph storage plus reserve");
 
-    try {
-      if (low_memory) {
-        allocate_packed(0, kSeedCapacity);
-        allocate_packed(1, kLowMemoryTrimCapacity);
-      } else {
-        allocate_edges(0, kSeedCapacity);
-        allocate_edges(1, kTrimCapacity);
-      }
-      for (auto& count_array : bucket_counts)
-        count_array = sycl::malloc_device<std::uint32_t>(C30_BUCKET_COUNT, queue);
-      cursors = sycl::malloc_device<std::uint32_t>(C30_BUCKET_COUNT, queue);
-      overflow = sycl::malloc_device<std::uint32_t>(1, queue);
-      target_u = sycl::malloc_device<std::uint32_t>(kProofSize, queue);
-      target_v = sycl::malloc_device<std::uint32_t>(kProofSize, queue);
-      recovered = sycl::malloc_device<std::uint32_t>(kProofSize, queue);
-      if (!bucket_counts[0] || !bucket_counts[1] || !cursors || !overflow || !target_u ||
-          !target_v || !recovered)
-        throw std::bad_alloc();
-    } catch (...) {
-      release();
-      throw;
+    if (low_memory) {
+      allocate_packed(0, kSeedCapacity);
+      allocate_packed(1, kLowMemoryTrimCapacity);
+    } else {
+      allocate_edges(0, kSeedCapacity);
+      allocate_edges(1, kTrimCapacity);
     }
-  }
-
-  ~DeviceMemory() {
-    release();
+    const auto words = [&](const std::size_t count) {
+      return mom_usm_alloc<std::uint32_t>(queue, count, false, "c30 graph buffer allocation failed");
+    };
+    for (auto& count_array : bucket_counts)
+      count_array = words(C30_BUCKET_COUNT);
+    cursors = words(C30_BUCKET_COUNT);
+    overflow = words(1);
+    target_u = words(kProofSize);
+    target_v = words(kProofSize);
+    recovered = words(kProofSize);
   }
 
   DeviceMemory(const DeviceMemory&) = delete;
@@ -172,55 +160,6 @@ struct DeviceMemory {
   void release_packed(const unsigned index) noexcept {
     packed_edges[index].reset();
     packed_capacity[index] = 0;
-  }
-
-  // Release all owned allocations, including partially constructed arenas, without throwing.
-  void release() noexcept {
-    for (unsigned i = 0; i < edges.size(); ++i) {
-      edges[i].reset();
-      edge_capacity[i] = 0;
-    }
-    for (unsigned i = 0; i < packed_edges.size(); ++i)
-      release_packed(i);
-    for (auto& count_array : bucket_counts) {
-      if (count_array)
-        try {
-          sycl::free(count_array, queue);
-        } catch (...) {
-        }
-      count_array = nullptr;
-    }
-    if (cursors) {
-      try {
-        sycl::free(cursors, queue);
-      } catch (...) {
-      }
-      cursors = nullptr;
-    }
-    if (overflow)
-      try {
-        sycl::free(overflow, queue);
-      } catch (...) {
-      }
-    overflow = nullptr;
-    if (target_u)
-      try {
-        sycl::free(target_u, queue);
-      } catch (...) {
-      }
-    if (target_v)
-      try {
-        sycl::free(target_v, queue);
-      } catch (...) {
-      }
-    if (recovered)
-      try {
-        sycl::free(recovered, queue);
-      } catch (...) {
-      }
-    target_u = nullptr;
-    target_v = nullptr;
-    recovered = nullptr;
   }
 };
 
@@ -441,27 +380,21 @@ int c30_portable_test(const mom_c30::Job& job, std::uint8_t* output, const std::
   const sycl::device device = queue.get_device();
   const mom_c30::host::SipKey host_key = mom_c30::host::graph_key(job.header, job.nonce);
   const C30DeviceKey key{host_key.k0, host_key.k1, host_key.k2, host_key.k3};
-  sycl::uint2* endpoints = sycl::malloc_shared<sycl::uint2>(4, queue);
-  if (!endpoints)
-    throw std::bad_alloc();
-  try {
-    const sycl::event event = queue.submit([&](sycl::handler& handler) {
-      handler.parallel_for(sycl::range<1>{4}, [=](sycl::id<1> item) {
-        const std::uint32_t edge = item[0] == 3 ? 63u : item[0] == 2 ? 62u : item[0];
-        const std::uint64_t hash = c30_edge_hash(key, edge);
-        endpoints[item] = sycl::uint2{c30_endpoint(hash, true), c30_other_endpoint(hash, true)};
-      });
+  const UsmPtr<sycl::uint2> owner =
+      mom_usm_alloc<sycl::uint2>(queue, 4, true, "c30 edge test allocation failed");
+  sycl::uint2* const endpoints = owner;
+  const sycl::event event = queue.submit([&](sycl::handler& handler) {
+    handler.parallel_for(sycl::range<1>{4}, [=](sycl::id<1> item) {
+      const std::uint32_t edge = item[0] == 3 ? 63u : item[0] == 2 ? 62u : item[0];
+      const std::uint64_t hash = c30_edge_hash(key, edge);
+      endpoints[item] = sycl::uint2{c30_endpoint(hash, true), c30_other_endpoint(hash, true)};
     });
-    sycl_wait_and_throw(event, device);
-    for (unsigned i = 0; i < 4; ++i) {
-      const std::uint32_t pair[2] = {endpoints[i].x(), endpoints[i].y()};
-      std::memcpy(output + i * sizeof(pair), pair, sizeof(pair));
-    }
-  } catch (...) {
-    sycl::free(endpoints, queue);
-    throw;
+  });
+  sycl_wait_and_throw(event, device);
+  for (unsigned i = 0; i < 4; ++i) {
+    const std::uint32_t pair[2] = {endpoints[i].x(), endpoints[i].y()};
+    std::memcpy(output + i * sizeof(pair), pair, sizeof(pair));
   }
-  sycl::free(endpoints, queue);
   return 1;
 }
 

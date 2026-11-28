@@ -93,7 +93,7 @@ extract_cpp beam_workgroup_helpers.inc sycl/lib-internal.h 'inline bool mom_pars
   'inline std::optional<bool> mom_env_flag(' 'inline bool sycl_local_memory_fits(' \
   'inline bool sycl_workgroup_fits(' 'inline unsigned sycl_default_workgroup('
 extract_cpp beamhash3_workgroup.inc sycl/beamhash3/layout.inc 'inline bool beam_compact_enabled(' \
-  'unsigned beamhash3_workgroup('
+  'inline unsigned beam_env_workgroup(' 'unsigned beamhash3_workgroup('
 build_run beamhash3-admission -UNDEBUG -I "$out" "$root/tests/native/beamhash3-admission.cpp"
 extract_cpp sycl_env.inc sycl/lib-internal.h 'inline void mom_set_compile_options_env('
 build_run sycl-env -UNDEBUG -pthread -I "$out" -I "$root/native" "$root/tests/native/sycl-env.cpp" \

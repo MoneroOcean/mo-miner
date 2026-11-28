@@ -289,6 +289,18 @@ inline bool beam_compact_enabled(const sycl::device& device) {
 #endif
 }
 
+// A gpu-tuning.js workgroup override: any width from 16 up to `cap` replaces `fallback` when it still
+// fits the kernel's per-item local memory.
+inline unsigned beam_env_workgroup(const sycl::device& device, const char* const name,
+                                   const unsigned fallback, const unsigned cap,
+                                   const size_t per_item_local) {
+  unsigned long parsed = 0;
+  if (!mom_parse_env_ulong(name, parsed) || parsed < 16)
+    return fallback;
+  const unsigned override = static_cast<unsigned>(std::min<unsigned long>(parsed, cap));
+  return sycl_workgroup_fits(device, override, 0, per_item_local) ? override : fallback;
+}
+
 // Choose a supported launch width bounded by fixed collision and per-item scatter local-memory costs.
 // Discovery and the solver share this admission: 0 means the device cannot host either kernel.
 unsigned beamhash3_workgroup(const sycl::device& device) {
@@ -304,16 +316,11 @@ unsigned beamhash3_workgroup(const sycl::device& device) {
 
   if (compact) {
     const unsigned preferred = (mom_is_hip(device) || sycl_is_level_zero_gpu(device)) ? 512 : 256;
-    unsigned result =
-        sycl_default_workgroup(device, {128, 256, 512}, preferred, 0, per_item_local);
-    // gpu-tuning.js compact_workgroup (or workgroup); an override must still fit local memory.
-    unsigned long parsed = 0;
-    if (mom_parse_env_ulong("MOM_BEAMHASH3_COMPACT_WG", parsed) && parsed >= 16) {
-      const unsigned override = static_cast<unsigned>(std::min<unsigned long>(parsed, 512));
-      if (sycl_workgroup_fits(device, override, 0, per_item_local))
-        result = override;
-    }
-    return result;
+    // gpu-tuning.js compact_workgroup (or workgroup).
+    return beam_env_workgroup(
+        device, "MOM_BEAMHASH3_COMPACT_WG",
+        sycl_default_workgroup(device, {128, 256, 512}, preferred, 0, per_item_local), 512,
+        per_item_local);
   }
 
   // With SLM-staged collision keys, a larger WG hides the wide-record latency. Packed/fused whole-
@@ -325,16 +332,12 @@ unsigned beamhash3_workgroup(const sycl::device& device) {
   if (mom_is_cuda(device))
     preferred = 768;
 #endif
-  unsigned result = sycl_default_workgroup(
-      device, {128, 256, 384, 512, 640, 768, 1024}, preferred, 0, per_item_local);
-  // gpu-tuning.js workgroup; an override must still fit local memory.
-  unsigned long parsed = 0;
-  if (mom_parse_env_ulong("MOM_BEAMHASH3_WORKGROUP", parsed) && parsed >= 16) {
-    const unsigned override = static_cast<unsigned>(std::min<unsigned long>(parsed, 1024));
-    if (sycl_workgroup_fits(device, override, 0, per_item_local))
-      result = override;
-  }
-  return result;
+  // gpu-tuning.js workgroup.
+  return beam_env_workgroup(
+      device, "MOM_BEAMHASH3_WORKGROUP",
+      sycl_default_workgroup(device, {128, 256, 384, 512, 640, 768, 1024}, preferred, 0,
+                             per_item_local),
+      1024, per_item_local);
 }
 
 constexpr unsigned compact_work_bits(unsigned L) {

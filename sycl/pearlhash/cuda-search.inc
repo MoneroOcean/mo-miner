@@ -594,7 +594,7 @@ struct PearlHashCudaSearch {
     for (;;) {
       const CUresult status = api.event_query(done);
       if (status == CUDA_SUCCESS) {
-        if (std::getenv("MOM_PEARLHASH_STATS") && stats_printed++ < 4) {
+        if (mom_env_flag("MOM_PEARLHASH_STATS").value_or(false) && stats_printed++ < 4) {
           float search_ms = 0.0f;
           cuda_check(api, api.event_elapsed(&search_ms, started, done),
                      "cuEventElapsedTime(PearlHash CUDA search)");

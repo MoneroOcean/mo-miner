@@ -359,7 +359,7 @@ inline uint32_t mom_driver_build(const sycl::device& device) {
 
 // Runtime test for the DPC++ CUDA backend. The enum exists in every DPC++ sycl header, so this
 // compiles in the Intel-only build too (where it simply never matches). Use this for host-side
-// per-device decisions in the combined build, instead of the old build-wide MOM_SYCL_CUDA macro.
+// per-device decisions in the combined build.
 inline bool mom_is_cuda(const sycl::device& device) {
 #if defined(MOM_SYCL_ADAPTIVECPP)
   return device.get_backend() == sycl::backend::cuda;

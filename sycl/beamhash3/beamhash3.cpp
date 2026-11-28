@@ -315,19 +315,12 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
   } else
 #endif
   {
-    unsigned scatter_wg = sycl_default_workgroup(
-        state.device, {16, 32, 64, 128}, 128, 0, GENERIC_SCATTER_LOCAL_BYTES_PER_ITEM);
-    {
-      // gpu-tuning.js scatter_workgroup; an override must still fit local memory.
-      unsigned long parsed = 0;
-      if (mom_parse_env_ulong("MOM_BEAMHASH3_SCATTER_WG", parsed) && parsed >= 16) {
-        const unsigned override =
-            static_cast<unsigned>(std::min<unsigned long>(parsed, 1024));
-        if (sycl_workgroup_fits(
-                state.device, override, 0, GENERIC_SCATTER_LOCAL_BYTES_PER_ITEM))
-          scatter_wg = override;
-      }
-    }
+    // gpu-tuning.js scatter_workgroup.
+    const unsigned scatter_wg = beam_env_workgroup(
+        state.device, "MOM_BEAMHASH3_SCATTER_WG",
+        sycl_default_workgroup(state.device, {16, 32, 64, 128}, 128, 0,
+                               GENERIC_SCATTER_LOCAL_BYTES_PER_ITEM),
+        1024, GENERIC_SCATTER_LOCAL_BYTES_PER_ITEM);
 
     for (unsigned i = 0; i <= NUM_ROUNDS; ++i)
       state.mixed_count[i] = 0;
