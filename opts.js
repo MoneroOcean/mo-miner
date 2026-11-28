@@ -215,15 +215,11 @@ const boundedIntegerOptions = new Map([
   ["gpu_tune", 1],
 ]);
 const maxTimerSeconds = 0x7fffffff / 1000;
-const timerOptions = new Set([
-  "pool_time.stats", "pool_time.connect_throttle", "pool_time.primary_reconnect",
-  "pool_time.first_job_wait", "pool_time.close_wait", "pool_time.donate_interval",
-  "pool_time.donate_length", "pool_time.keepalive",
-]);
-const positiveTimerOptions = new Set([
-  "pool_time.stats", "pool_time.primary_reconnect", "pool_time.first_job_wait",
-  "pool_time.donate_interval", "pool_time.donate_length", "pool_time.keepalive",
-]);
+const poolTimeKeys = publicKeys(module.exports.opt_help.pool_time);
+const timerOptions = new Set(poolTimeKeys.map((key) => "pool_time." + key));
+// Zero disables the connection throttle and closes a replaced pool socket at once.
+const positiveTimerOptions = new Set(poolTimeKeys.filter((key) => key !== "connect_throttle" && key !== "close_wait")
+  .map((key) => "pool_time." + key));
 // Each template's validator receives the raw JSON and its merge with the template defaults.
 /** @type {Record<string, (arg: string, parsed: UnknownRecord, value: UnknownRecord) => UnknownRecord>} */
 const templateValidators = {
@@ -707,8 +703,7 @@ function isDefaultMinerOptions(value) {
     typeof job["dev"] === "string" && typeof job["backend"] === "string" &&
     typeof job["blob_hex"] === "string" && typeof job["seed_hex"] === "string" &&
     typeof job["height"] === "number" &&
-    ["stats", "connect_throttle", "primary_reconnect", "first_job_wait", "close_wait",
-      "donate_interval", "donate_length", "keepalive"].every((key) => typeof times[key] === "number") &&
+    poolTimeKeys.every((key) => typeof times[key] === "number") &&
     typeof ids["active"] === "number" &&
     (ids["primary"] === null || typeof ids["primary"] === "number") &&
     (ids["donate"] === null || typeof ids["donate"] === "number") &&

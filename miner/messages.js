@@ -6,7 +6,7 @@ const gpuTuning = require("../gpu-tuning");
 const {
   MAX_PEARL_PROOF_BYTES, MAX_PEARL_PROOF_BASE64, MAX_WORKER_ID_CHARS, isJobId, isNonceHex,
 } = require("../helper/worker-protocol");
-const {isObject, isSafeIntegerAtLeast} = require("../helper/validate");
+const {decimalInteger, isObject, isSafeIntegerAtLeast} = require("../helper/validate");
 const MAX_JOB_TOKEN_CHARS = 256;
 const MAX_HEADER_HASH_HEX_CHARS = 256 * 2;
 // CompactSize plus the largest supported Equihash proof: (192,7) at 403 bytes.
@@ -53,8 +53,7 @@ module.exports = ({
   // Workers report the pool index as a decimal string; unlike pool.js, an unknown index is null.
   /** @param {unknown} pool_id @returns {PoolConfig | null} */
   function workerPool(pool_id) {
-    const index = typeof pool_id === "number" ? pool_id :
-      typeof pool_id === "string" && /^\d+$/.test(pool_id) ? Number(pool_id) : -1;
+    const index = decimalInteger(pool_id);
     return Number.isSafeInteger(index) && Object.hasOwn(opt.pools, index)
       ? opt.pools[index] || null : null;
   }

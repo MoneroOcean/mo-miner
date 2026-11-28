@@ -93,7 +93,7 @@ function tables(markdown) {
 
 /** @param {string} value @returns {PearlHashProfile | null} */
 function parsePearlHashProfile(value) {
-  if (!value || value === "—" || value === "-") {
+  if (!optionalPolicyValue(value)) {
     return null;
   }
   const match = value.match(/^(\d+)x(\d+)x(\d+)\/(\d+)$/);

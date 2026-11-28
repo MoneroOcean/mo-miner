@@ -45,6 +45,13 @@ function parseUnsignedDecimal(value, maximum, label) {
   return parsed;
 }
 
+// An integer sent as a JSON number or a string of decimal digits; anything else is NaN.
+/** @param {unknown} value @returns {number} */
+function decimalInteger(value) {
+  return typeof value === "number" ? value
+    : typeof value === "string" && /^\d+$/.test(value) ? Number(value) : Number.NaN;
+}
+
 /** @param {unknown} value */
 function parseUint64Decimal(value) {
   return parseUnsignedDecimal(value, 0xffffffffffffffffn, "uint64 decimal");
@@ -52,5 +59,5 @@ function parseUint64Decimal(value) {
 
 module.exports = {
   isObject, errorMessage, isReservedKey, isPositiveNumber, isSafeIntegerAtLeast, parseUnsignedDecimal,
-  parseUint64Decimal,
+  parseUint64Decimal, decimalInteger,
 };

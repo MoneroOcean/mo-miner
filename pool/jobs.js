@@ -1,11 +1,10 @@
 "use strict";
 
 const crypto = require("node:crypto");
-const {isObject, parseUnsignedDecimal, parseUint64Decimal} = require("../helper/validate");
+const {decimalInteger, isObject, parseUnsignedDecimal, parseUint64Decimal} = require("../helper/validate");
 const {MAX_WORKER_ID_CHARS, hasValidJobNumbers, isIdentifier, isJobId, isJobNonce} = require("../helper/worker-protocol");
 const {hexWithoutPrefix, reverseHexBytes} = require("../miner/submission");
-
-const UINT256_MAX = (1n << 256n) - 1n;
+const {UINT256_MAX} = require("../helper/hash");
 
 /**
  * @param {{
@@ -197,8 +196,7 @@ module.exports = ({
   // extra_nonce2_size is a byte count (0..8) sent as a number or a decimal string.
   /** @param {unknown} value @returns {number | null} */
   function parseExtraNonce2Size(value) {
-    const size = typeof value === "number" ? value :
-      typeof value === "string" && /^\d+$/.test(value) ? Number(value) : Number.NaN;
+    const size = decimalInteger(value);
     return Number.isInteger(size) && size >= 0 && size <= 8 ? size : null;
   }
 
@@ -283,9 +281,14 @@ module.exports = ({
   // A full 256-bit share target sent as an unsigned decimal (Erg always, Conflux optionally).
   /** @param {unknown} value @param {string} label */
   function decimalTarget(value, label) {
-    const target = parseUnsignedDecimal(value, UINT256_MAX, `${label} target`);
-    if (target === 0n) {throw new Error(`${label} target must be positive`);}
-    return target.toString(16).padStart(64, "0");
+    return positiveUint256(value, `${label} target`).toString(16).padStart(64, "0");
+  }
+
+  /** @param {unknown} value @param {string} label */
+  function positiveUint256(value, label) {
+    const number = parseUnsignedDecimal(value, UINT256_MAX, label);
+    if (number === 0n) {throw new Error(`${label} must be positive`);}
+    return number;
   }
 
   // Build a NexaPoW job from the four-field WildRig dialect (fixed 4-byte extranonce prefix) or the
@@ -447,17 +450,10 @@ module.exports = ({
     return value.toString(16);
   }
 
-  /** @param {unknown} value */
-  function xelisDifficulty(value) {
-    const diff = parseUnsignedDecimal(value, UINT256_MAX, "XELIS difficulty");
-    if (diff === 0n) {throw new Error("XELIS difficulty must be positive");}
-    return diff;
-  }
-
   // XELIS difficulty is a full 256-bit target: U256::MAX / difficulty, serialized big-endian.
   /** @param {unknown} difficulty */
   function xelisDiffToTarget(difficulty) {
-    const diff = xelisDifficulty(difficulty);
+    const diff = positiveUint256(difficulty, "XELIS difficulty");
     return (UINT256_MAX / diff).toString(16).padStart(64, "0");
   }
 
@@ -741,7 +737,7 @@ module.exports = ({
     const raw = json.params[0];
     if (protocol === "xelis") {
       // XELIS difficulty is an integer up to 256 bits, so keep its decimal string exact.
-      const exactDifficulty = xelisDifficulty(raw);
+      const exactDifficulty = positiveUint256(raw, "XELIS difficulty");
       pool.job_state.xelis_difficulty = typeof raw === "string" ? raw :
         Number(exactDifficulty);
       return;

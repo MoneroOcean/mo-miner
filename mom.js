@@ -523,10 +523,15 @@ if (!h.cluster_process()) {
     emitter.once("error", handleError);
   }
 
-  /** @param {(value: unknown) => unknown} onRead @param {(error?: unknown) => unknown} onError */
+  // Remember the current MSR values (restored on exit), then continue with onRead.
+  /** @param {() => unknown} onRead @param {(error?: unknown) => unknown} onError */
   function readMsrThen(onRead, onError) {
     if (!useMsrTuning()) {return onError();}
-    onceCoreResponse("read_msr", onRead, function(v) {
+    onceCoreResponse("read_msr", function(v) {
+      if (!isStringRecord(v)) {return errorExit("Malformed MSR response");}
+      global.opt.default_msrs = h.unpack_msr(v);
+      return onRead();
+    }, function(v) {
       if (v) {h.log("Can't access MSR: " + JSON.stringify(errorMessage(v)));}
       return onError(v);
     });
@@ -609,9 +614,7 @@ if (!h.cluster_process()) {
     };
     h.recreate_threads(job.dev, messageHandler,
       (entry) => workerRuntimeEnv(job.algo, entry));
-    readMsrThen(function(v) {
-      if (!isStringRecord(v)) {return errorExit("Malformed MSR response");}
-      global.opt.default_msrs = h.unpack_msr(v); // to restore them on exit
+    readMsrThen(function() {
       setAlgoMsr(job.algo);
       return startBenchJob();
     }, startBenchJob);
@@ -623,11 +626,7 @@ if (!h.cluster_process()) {
       installControlPipe();
       requestAlgoParams("Can't detect algo params", function(params) {
         addAlgoParams(params);
-        return readMsrThen(function(v) {
-          if (!isStringRecord(v)) {return errorExit("Malformed MSR response");}
-          global.opt.default_msrs = h.unpack_msr(v);
-          return startAfterAlgoParams();
-        }, function() {
+        return readMsrThen(startAfterAlgoParams, function() {
           global.opt.default_msrs = {};
           return startAfterAlgoParams();
         });

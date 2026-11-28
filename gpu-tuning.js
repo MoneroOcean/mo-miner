@@ -2,7 +2,7 @@
 
 // Release packages ship this module with only its listed local requires (tests/release-archive.js);
 // adding one means packaging it too.
-const {checkPearlHashLimits, pearlhashTarget} = require("./helper/hash");
+const {UINT64_MAX, checkPearlHashLimits, pearlhashTarget} = require("./helper/hash");
 const {isObject} = require("./helper/validate");
 const {PROGPOW_ALGOS} = require("./miner/algorithms");
 
@@ -40,8 +40,6 @@ for (const algo of PROGPOW_ALGOS) {algoFields.set(algo, progpowFields);}
 for (const algo of fishhashAlgos) {algoFields.set(algo, fishhashFields);}
 /** @type {Set<keyof GpuTuning>} */
 const allAlgoFields = new Set([...algoFields.values()].flatMap((fields) => [...fields]));
-/** @type {ReadonlySet<string>} */
-const tuningFieldNames = allAlgoFields;
 const zeroAllowedFields = new Set(["dag_chunk", "table_chunk", "cache_block"]);
 /** @type {Partial<Record<keyof GpuTuning, Set<string>>>} */
 const enumFields = {
@@ -50,11 +48,10 @@ const enumFields = {
   tile: new Set(["auto", "1x1", "2x2", "2x4", "4x2", "4x4", "8x2"]),
 };
 const INT32_MAX = 0x7fffffff;
-const UINT64_MAX = (1n << 64n) - 1n;
 
 /** @param {string} field @returns {field is keyof GpuTuning} */
 function isTuningField(field) {
-  return tuningFieldNames.has(field);
+  return /** @type {ReadonlySet<string>} */ (allAlgoFields).has(field);
 }
 
 /** @type {Map<string, keyof GpuTuning>} */

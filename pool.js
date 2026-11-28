@@ -10,7 +10,7 @@ const {
   normalizeAlgoName, PROGPOW_ALGOS, ZCASH_HEADER_ALGOS, POOL_PROTOCOL_BY_ALGO,
 } = require("./miner/algorithms");
 const {hexWithoutPrefix, loginWorker} = require("./miner/submission");
-const {isObject} = require("./helper/validate");
+const {decimalInteger, isObject} = require("./helper/validate");
 const {isIdentifier} = require("./helper/worker-protocol");
 
 // Correctness tests may use normal network services, but must never contact a mining pool. Capture
@@ -68,6 +68,11 @@ function poolLogText(pool_id, str) {
 /** @param {number} pool_id @param {string} str @returns {void} */
 function poolLog(pool_id, str) {
   h.log(poolLogText(pool_id, str));
+}
+
+/** @param {number} pool_id @param {string} str @returns {void} */
+function poolLog1(pool_id, str) {
+  h.log1(poolLogText(pool_id, str));
 }
 
 /** @param {number} pool_id @param {string} str @returns {void} */
@@ -129,6 +134,12 @@ function poolLogJson(pool_id, level, prefix, json) {
   (level === 1 ? h.log1 : h.log2)(poolLogText(pool_id, prefix + message));
 }
 
+// Per-connection deadlines, and the session fields a new connection negotiates again.
+const connectionTimers = /** @type {const} */ (["first_job_timer", "response_timer", "idle_timer"]);
+const sessionFields = /** @type {const} */ (["inferred_protocol", "negotiated_keepalive", "negotiated_nicehash",
+  "worker_id", "extensions", "requested_extensions", "requested_algos", "job_algo", "pending_controls",
+  "pending_cortex_submit_ids"]);
+
 // Tear down the pool's connection and all session state. A stale socket (one that was already
 // replaced) is ignored, so its late events cannot clear the current connection.
 /** @param {number} pool_id @param {PoolSocket | null} socket @returns {boolean} */
@@ -138,28 +149,19 @@ function clearPoolConnection(pool_id, socket) {
     return false;
   }
   clearPoolKeepalive(pool);
-  clearTimeout(pool.first_job_timer);
-  delete pool.first_job_timer;
-  clearTimeout(pool.response_timer);
-  delete pool.response_timer;
-  clearTimeout(pool.idle_timer);
-  delete pool.idle_timer;
+  for (const key of connectionTimers) {
+    clearTimeout(pool[key]);
+    delete pool[key];
+  }
   if (pool.socket) {
     pool.socket.destroy();
   }
   pool.socket = null;
   pool.last_job = null;
   pool.job_state = {};
-  delete pool.inferred_protocol;
-  delete pool.negotiated_keepalive;
-  delete pool.negotiated_nicehash;
-  delete pool.worker_id;
-  delete pool.extensions;
-  delete pool.requested_extensions;
-  delete pool.requested_algos;
-  delete pool.job_algo;
-  delete pool.pending_controls;
-  delete pool.pending_cortex_submit_ids;
+  for (const key of sessionFields) {
+    delete pool[key];
+  }
   pool.pending_cortex_login = false;
   pool.pending_cortex_work = false;
   pool.pending_subscribe = false;
@@ -220,11 +222,7 @@ function protocolForAlgo(algo) {
 // pools push it only on the login/set) can still resolve a target.
 /** @param {unknown} packed @returns {string} */
 function beamPackedTarget(packed) {
-  if (typeof packed !== "number" &&
-      (typeof packed !== "string" || !/^\d+$/.test(packed))) {
-    throw new Error("Invalid Beam packed difficulty");
-  }
-  const numeric = Number(packed);
+  const numeric = decimalInteger(packed);
   if (!Number.isSafeInteger(numeric) || numeric <= 0 || numeric > 0xFFFFFFFF) {
     throw new Error("Invalid Beam packed difficulty");
   }
@@ -360,14 +358,14 @@ function softClosePool(pool_id) {
   if (!socket) {
     return;
   }
-  h.log1(poolLogText(pool_id, "Soft closing the pool connection"));
+  poolLog1(pool_id, "Soft closing the pool connection");
   setTimeout(function() {
     // do not do soft close if this pool became active again
     if (pool_id === global.opt.pool_ids.active ||
         !isCurrentPoolSocket(pool_id, socket)) {
       return;
     }
-    h.log1(poolLogText(pool_id, "Soft closed the pool connection"));
+    poolLog1(pool_id, "Soft closed the pool connection");
     clearPoolConnection(pool_id, socket);
   }, global.opt.pool_time.close_wait * 1000);
 }
@@ -697,13 +695,9 @@ function handleLoginResponse(pool_id, isError, isOk, errorText, _json) {
  */
 function handleSubscribeResponse(pool_id, isError, isOk, errorText, json) {
   poolAt(pool_id).pending_subscribe = false;
-  if (isError) {
+  if (isError || !isOk) {
     delete poolAt(pool_id).job_state.pending_job;
-    return poolLogErr(pool_id, "Subscribe to the pool failed" + errorText);
-  }
-  if (!isOk) {
-    delete poolAt(pool_id).job_state.pending_job;
-    return;
+    return isError ? poolLogErr(pool_id, "Subscribe to the pool failed" + errorText) : undefined;
   }
   rememberSubscribeExtraNonce(pool_id, json.result);
   const pool = poolAt(pool_id);
@@ -715,6 +709,14 @@ function handleSubscribeResponse(pool_id, isError, isOk, errorText, json) {
   });
 }
 
+// Route the job a pool sent before its login completed, now that the session accepts work.
+/** @param {number} pool_id @param {SetJobCallback} setJob @returns {void} */
+function releasePendingJob(pool_id, setJob) {
+  const state = poolAt(pool_id).job_state;
+  const pendingJob = state.pending_job;
+  delete state.pending_job;
+  if (pendingJob) {routePoolMessage(pool_id, pendingJob, setJob);}
+}
 /**
  * @param {number} pool_id
  * @param {boolean} isError
@@ -729,12 +731,7 @@ function handleAuthorizeResponse(pool_id, isError, _isOk, errorText, json, setJo
   pool.pending_authorize = false;
   if (!isError && json.result === true) {
     loginSucceeded(pool_id);
-    const pendingJob = pool.job_state.pending_job;
-    delete pool.job_state.pending_job;
-    if (pendingJob) {
-      return routePoolMessage(pool_id, pendingJob, setJob);
-    }
-    return;
+    return releasePendingJob(pool_id, setJob);
   }
   delete pool.job_state.pending_job;
   return loginFailed(pool_id, errorText || ": Authorization rejected");
@@ -953,10 +950,7 @@ function handleIronfishMessage(pool_id, json, setJob) {
   }
   if (json.method === "mining.subscribed") {
     handleIronfishSubscribed(pool_id, json);
-    const pool = poolAt(pool_id);
-    const pendingJob = pool.job_state.pending_job;
-    delete pool.job_state.pending_job;
-    if (pendingJob) {routePoolMessage(pool_id, pendingJob, setJob);}
+    releasePendingJob(pool_id, setJob);
     return true;
   }
   if (json.method === "mining.submitted") {
@@ -1108,7 +1102,7 @@ const {connectPoolThrottle} = require("./pool/connection")({
   h, o, net, tls, systemNetConnect, systemTlsConnect, max_pool_data_buffer: MAX_POOL_DATA_BUFFER,
   clear_pool_connection: clearPoolConnection, isCurrentPoolSocket, pearlhashUsesSubscribe,
   poolProtocol, pool_log: poolLog, pool_log_str: poolLogText,
-  pool_log1: (pool_id, str) => h.log1(poolLogText(pool_id, str)),
+  pool_log1: poolLog1,
   poolErrorText, pool_log_json: poolLogJson, pool_message: receivePoolMessage, pool_str: poolName,
   usesCortex, usesIronfish, usesMiningSubscribe,
   poolWrite: (...args) => module.exports.pool_write(...args),

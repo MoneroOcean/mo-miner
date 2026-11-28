@@ -79,6 +79,11 @@ function targetHex(target, maxLength) {
   return hex;
 }
 
+const UINT64_MAX = (1n << 64n) - 1n;
+const UINT256_MAX = (1n << 256n) - 1n;
+module.exports.UINT64_MAX = UINT64_MAX;
+module.exports.UINT256_MAX = UINT256_MAX;
+
 // Difficulty of a CryptoNote-style compact target: up to 8 little-endian bytes, where the
 // common 4-byte form carries only the high half of the 64-bit boundary.
 /** @param {unknown} target */
@@ -91,7 +96,7 @@ module.exports.target2diff = function(target) {
   if (!bytes) {throw new Error("Invalid target");}
   const div = BigInt("0x" + bytes.reverse().join(""));
   if (div === 0n) {return 0;}
-  return BigInt("0xFFFFFFFFFFFFFFFF") / div;
+  return UINT64_MAX / div;
 };
 
 /** @param {unknown} target */
@@ -99,11 +104,10 @@ module.exports.kawpowTarget2diff = function(target) {
   const hex = targetHex(target, 64);
   const div = BigInt("0x" + hex.slice(0, 16).padEnd(16, "0"));
   if (div === 0n) {return 0;}
-  return BigInt("0xFFFFFFFFFFFFFFFF") / div;
+  return UINT64_MAX / div;
 };
 
 const ETH_STRATUM_DIFF1_TARGET = BigInt("0x00000000ffff0000000000000000000000000000000000000000000000000000");
-const UINT256_MAX = (1n << 256n) - 1n;
 
 // Parse a decimal number or string (with optional exponent) exactly as [numerator, denominator].
 /** @param {unknown} value @returns {[bigint, bigint]} */
@@ -221,6 +225,12 @@ function pearlhashEffectiveK(k, rank) {
   return k - (k % rank);
 }
 
+// V3 normalizes the target to rank 128: the miner reports rank-128-equivalent GEMM MACs.
+/** @param {number} k @param {number} rank */
+function pearlhashScale(k, rank) {
+  return 16n * 16n * BigInt(pearlhashEffectiveK(k, rank) / rank * 128);
+}
+
 /** @param {unknown} baseTarget @param {number} k @param {number} rank
  * @param {number} [certVersion] */
 module.exports.pearlhashTarget = function(baseTarget, k, rank, certVersion = 3) {
@@ -228,16 +238,12 @@ module.exports.pearlhashTarget = function(baseTarget, k, rank, certVersion = 3) 
     throw new Error("Unsupported PearlHash certificate version");
   }
   const base = parseTarget256(baseTarget);
-  // V3 normalizes the target to rank 128. The miner reports rank-128-equivalent GEMM MACs.
-  const effectiveK = pearlhashEffectiveK(k, rank);
-  const scale = 16n * 16n * BigInt(effectiveK / rank * 128);
-  return target256ToHex(base * scale);
+  return target256ToHex(base * pearlhashScale(k, rank));
 };
 
 /** @param {unknown} target @param {number} k @param {number} rank */
 module.exports.pearlhashTargetWork = function(target, k, rank) {
-  const scale = 16n * 16n * BigInt(pearlhashEffectiveK(k, rank) / rank * 128);
-  return module.exports.target256ToWork(target) * scale;
+  return module.exports.target256ToWork(target) * pearlhashScale(k, rank);
 };
 
 // Inverse of target2diff: diff -> little-endian compact target hex, shortened to the 4-byte form
@@ -246,7 +252,7 @@ module.exports.pearlhashTargetWork = function(target, k, rank) {
 module.exports.diff2target = function(diff) {
   const d = BigInt(diff);
   if (d <= 0n) {return "0000000000000000";}
-  const hexBE = (BigInt("0xFFFFFFFFFFFFFFFF") / d).toString(16).padStart(16, "0");
+  const hexBE = (UINT64_MAX / d).toString(16).padStart(16, "0");
   const bytes = hexBE.match(/.{2}/g);
   if (!bytes) {throw new Error("Invalid difficulty");}
   const hexLE = bytes.reverse().join("");
