@@ -323,6 +323,22 @@ module.exports = ({
 
   // A 32-byte header hash followed by an 8-byte nonce at offset 32.
   const nonceAt32Algos = new Set([...PROGPOW_ALGOS, "etchash", "octopus", "autolykos2", "fishhash"]);
+  // Where each fixed-layout header carries its search nonce. Benchmark jobs always use it. Live jobs
+  // follow a pool's own noncebytes/nonceoffset where one is sent, except for C30, Verthash and
+  // BeamHash III, whose native searches fix the layout.
+  /** @type {Record<string, {noncebytes: number, nonceoffset: number}>} */
+  const headerNonces = {
+    c30: {noncebytes: 8, nonceoffset: 0},
+    beamhash3: {noncebytes: 8, nonceoffset: 32},
+    xelishashv3: {noncebytes: 8, nonceoffset: 40},
+    nexapow: {noncebytes: 8, nonceoffset: 40},
+    verthash: {noncebytes: 4, nonceoffset: 76},
+  };
+  for (const [algos, nonceoffset] of /** @type {[Set<string>, number][]} */ ([
+    [nonceAt32Algos, 32], [KASPA_HEADER_ALGOS, 72], [ZCASH_HEADER_ALGOS, 108],
+  ])) {
+    for (const algo of algos) {headerNonces[algo] = {noncebytes: 8, nonceoffset};}
+  }
   // Heights sampled from coin mainnets so benchmark DAG/table sizes match live pool jobs
   // (epoch-0 sizes overstate hashrate by ~7-10% on these algos): ETC 2026-06-04, RVN and ERG 2026-06-12.
   /** @type {Record<string, number>} */
@@ -394,26 +410,34 @@ module.exports = ({
     "0a4ac49b2d02e3c8d12c7093255ba7c49624f9c374d9f1c2f8e37c58705e74b0" +
     "10000000000000001182dc5800000000";
 
-  // Benchmark layouts with a fixed header size. A supplied blob of another length is replaced by
-  // the deterministic default; `nonce` seeds an unset benchmark nonce.
-  /** @type {Record<string, {noncebytes: number, nonceoffset: number, blob: string, nonce?: string}>} */
-  const benchLayouts = {
+  // Benchmark headers of a fixed size. A supplied blob of another length is replaced by the
+  // deterministic default; `nonce` seeds an unset benchmark nonce.
+  /** @type {Record<string, {blob: string, nonce?: string}>} */
+  const benchHeaders = {
     // BeamHash III: one Wagner solve per dispatch over a deterministic M4-shaped prework. A nonzero
     // nonce keeps the native path from classifying the dispatch as an is_test gen run.
-    beamhash3: {noncebytes: 8, nonceoffset: 32, blob: BEAMHASH3_BENCH_BLOB, nonce: "0100000000000000"},
-    verthash: {noncebytes: 4, nonceoffset: 76, blob: "00".repeat(80)},
-    xelishashv3: {noncebytes: 8, nonceoffset: 40, blob: "00".repeat(112)},
-    nexapow: {noncebytes: 8, nonceoffset: 40, blob: NEXAPOW_BENCH_BLOB, nonce: "1182dc5800000000"},
+    beamhash3: {blob: BEAMHASH3_BENCH_BLOB, nonce: "0100000000000000"},
+    verthash: {blob: "00".repeat(80)},
+    xelishashv3: {blob: "00".repeat(112)},
+    nexapow: {blob: NEXAPOW_BENCH_BLOB, nonce: "1182dc5800000000"},
     // Equihash 192,7 counts input solves; ZHash and ZelHash count proofs.
-    equihash192_7: {noncebytes: 8, nonceoffset: 108, blob: EQUIHASH192_7_BENCH_BLOB},
-    zhash: {noncebytes: 8, nonceoffset: 108, blob: ZHASH_BENCH_BLOB},
-    zelhash: {noncebytes: 8, nonceoffset: 108, blob: ZELHASH_BENCH_BLOB},
+    equihash192_7: {blob: EQUIHASH192_7_BENCH_BLOB},
+    zhash: {blob: ZHASH_BENCH_BLOB},
+    zelhash: {blob: ZELHASH_BENCH_BLOB},
   };
   for (const algo of KASPA_HEADER_ALGOS) {
-    benchLayouts[algo] = {
-      noncebytes: 8, nonceoffset: 72,
+    benchHeaders[algo] = {
       blob: "2a".repeat(32) + "52c9f84301000000" + "00".repeat(32) + "0000000000000000",
     };
+  }
+
+  // Place the nonce where the algorithm's fixed header carries it (headerNonces).
+  /** @param {MiningJob} job */
+  function setHeaderNonce(job) {
+    if (!Object.hasOwn(headerNonces, job.algo)) {return;}
+    const layout = /** @type {{noncebytes: number, nonceoffset: number}} */ (headerNonces[job.algo]);
+    job.noncebytes = layout.noncebytes;
+    job.nonceoffset = layout.nonceoffset;
   }
 
   /** @param {unknown} value @param {string} algo @returns {number | bigint} */
@@ -495,42 +519,37 @@ module.exports = ({
   /** @param {MiningJob} job @param {PoolJob} poolJob */
   function addC30JobFields(job, poolJob) {
     job.proofsize = 42;
-    job.noncebytes = 8;
-    job.nonceoffset = 0;
+    setHeaderNonce(job);
     copyPoolBlob(job, poolJob);
   }
 
   /** @param {MiningJob} job @param {PoolJob} poolJob */
   function addNonceAt32JobFields(job, poolJob) {
-    job.noncebytes = poolJob.noncebytes || 8;
-    job.nonceoffset = poolJob.nonceoffset !== undefined ? poolJob.nonceoffset : 32;
-
-    const blob = poolJob.blob || poolJob.blob_hex;
-    if (blob !== undefined) {
-      job.blob_hex = blob.length === 64 ? blob + "0000000000000000" : blob;
-    }
+    addFixedNonceBlobFields(job, poolJob);
+    if (job.blob_hex?.length === 64) {job.blob_hex += "0000000000000000";}
   }
 
   /** @param {MiningJob} job @param {PoolJob} poolJob */
   function addEquihashJobFields(job, poolJob) {
     // ZIP-301: the 32-byte nonce starts at byte 108. The search counter follows the pool's nonce1;
     // retain ntime and nonce1 length so submission can reconstruct nonce2.
-    addFixedNonceBlobFields(job, poolJob, 108);
+    addFixedNonceBlobFields(job, poolJob);
     job.ntime       = poolJob.ntime || "";
     job.nonce1_len  = poolJob.nonce1_len || 0;
   }
 
-  /** @param {MiningJob} job @param {PoolJob} poolJob @param {number} defaultOffset */
-  function addFixedNonceBlobFields(job, poolJob, defaultOffset) {
-    job.noncebytes  = poolJob.noncebytes || 8;
-    job.nonceoffset = poolJob.nonceoffset !== undefined ? poolJob.nonceoffset : defaultOffset;
+  // A fixed-layout header whose pool may place the nonce elsewhere with its own fields.
+  /** @param {MiningJob} job @param {PoolJob} poolJob */
+  function addFixedNonceBlobFields(job, poolJob) {
+    setHeaderNonce(job);
+    if (poolJob.noncebytes) {job.noncebytes = poolJob.noncebytes;}
+    if (poolJob.nonceoffset !== undefined) {job.nonceoffset = poolJob.nonceoffset;}
     copyPoolBlob(job, poolJob);
   }
 
   /** @param {MiningJob} job @param {PoolJob} poolJob */
   function addVerthashJobFields(job, poolJob) {
-    job.noncebytes = 4;
-    job.nonceoffset = 76;
+    setHeaderNonce(job);
     copyPoolBlob(job, poolJob);
     job.extranonce2 = poolJob.extranonce2 || "";
     job.ntime = poolJob.ntime || "";
@@ -540,8 +559,7 @@ module.exports = ({
   // leading physical nonce bytes. Native code stores the numeric counter in big-endian byte order.
   /** @param {MiningJob} job @param {PoolJob} poolJob @param {PoolConfig | undefined} pool */
   function addBeamhash3JobFields(job, poolJob, pool) {
-    job.noncebytes  = 8;
-    job.nonceoffset = 32;
+    setHeaderNonce(job);
     // prework(64hex) || nonce(16hex, zero placeholder) || extranonce(8hex, zero) = 88 hex = 44 bytes.
     const prework = poolJob.header_hash || poolJob.blob_hex || "";
     if (!/^[0-9a-f]{64}$/i.test(prework)) {
@@ -739,17 +757,15 @@ module.exports = ({
       addC30JobFields(job, poolJob);
     } else if (algo === "beamhash3") {
       addBeamhash3JobFields(job, poolJob, opt.pools[pool_id]);
-    } else if (KASPA_HEADER_ALGOS.has(algo)) {
-      // Kaspa-family headers place their 8-byte little-endian nonce at offset 72.
-      addFixedNonceBlobFields(job, poolJob, 72);
     } else if (ZCASH_HEADER_ALGOS.has(algo)) {
       addEquihashJobFields(job, poolJob);
     } else if (algo === "verthash") {
       addVerthashJobFields(job, poolJob);
-    } else if (algo === "xelishashv3" || algo === "nexapow") {
-      addFixedNonceBlobFields(job, poolJob, 40);
     } else if (nonceAt32Algos.has(algo)) {
       addNonceAt32JobFields(job, poolJob);
+    } else if (Object.hasOwn(headerNonces, algo)) {
+      // Kaspa-family headers (offset 72), XelisHashV3 and NexaPoW (offset 40).
+      addFixedNonceBlobFields(job, poolJob);
     } else {
       addStandardJobFields(job, poolJob);
     }
@@ -805,10 +821,9 @@ module.exports = ({
     job.nonceoffset ??= 39;
     // The native core historically supplied these defaults. Make them explicit at the JavaScript
     // boundary so every benchmark command has the same complete nonce layout as a live job.
+    setHeaderNonce(job);
     if (job.algo === "c30") {
       job.proofsize = 42;
-      job.noncebytes = 8;
-      job.nonceoffset = 0;
       if (job.blob_hex?.length === 80) {
         // Normalize the old test-vector header||nonce form to the one live search representation:
         // a 32-byte Cortex seal hash plus an external 64-bit nonce counter.
@@ -820,31 +835,20 @@ module.exports = ({
       }
       job.nonce = job.nonce || "1e000000d90820d4";
     }
-    if (job.algo === "fishhash") {
-      job.noncebytes = 8;
-      if (job.blob_hex?.length === 64) {
-        job.blob_hex += "0000000000000000";
-      }
-      if (job.blob_hex?.length === 80) {
-        job.nonceoffset = 32;
-      } else {
-        if (job.blob_hex?.length !== 360) {
-          job.blob_hex = FISHHASH_BENCH_BLOB;
-        }
-        // FishHash v3 stores its 8-byte randomness at the end of the 180-byte header.
-        job.nonceoffset = 172;
-      }
-    } else if (nonceAt32Algos.has(job.algo)) {
-      job.noncebytes = 8;
-      job.nonceoffset = 32;
-      if (job.blob_hex && job.blob_hex.length === 64) {job.blob_hex += "0000000000000000";}
+    if (nonceAt32Algos.has(job.algo) && job.blob_hex?.length === 64) {
+      job.blob_hex += "0000000000000000";
     }
-    const layout = Object.hasOwn(benchLayouts, job.algo) ? benchLayouts[job.algo] : undefined;
-    if (layout) {
-      job.noncebytes = layout.noncebytes;
-      job.nonceoffset = layout.nonceoffset;
-      if (job.blob_hex?.length !== layout.blob.length) {job.blob_hex = layout.blob;}
-      if (layout.nonce) {job.nonce = job.nonce || layout.nonce;}
+    if (job.algo === "fishhash" && job.blob_hex?.length !== 80) {
+      if (job.blob_hex?.length !== 360) {
+        job.blob_hex = FISHHASH_BENCH_BLOB;
+      }
+      // FishHash v3 stores its 8-byte randomness at the end of the 180-byte header.
+      job.nonceoffset = 172;
+    }
+    const header = Object.hasOwn(benchHeaders, job.algo) ? benchHeaders[job.algo] : undefined;
+    if (header) {
+      if (job.blob_hex?.length !== header.blob.length) {job.blob_hex = header.blob;}
+      if (header.nonce) {job.nonce = job.nonce || header.nonce;}
     }
     if (ZCASH_HEADER_ALGOS.has(job.algo) && job.blob_hex) {
       // The solver's search counter starts at zero inside the 32-byte header nonce.
