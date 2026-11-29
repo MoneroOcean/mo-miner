@@ -43,7 +43,7 @@ static void search(State& s, uint64_t first, unsigned count, bool test, bool use
             });
       };
 #ifdef MOM_XELISHASHV3_PARALLEL_SCRATCH
-      // Eight lanes fill independent ChaCha blocks per nonce on Alchemist and SM 12.0 CUDA.
+      // Eight lanes fill independent ChaCha blocks for the same nonce.
       if (parallel_scratch)
         return submit.template operator()<8>();
 #endif

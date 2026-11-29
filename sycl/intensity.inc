@@ -292,8 +292,15 @@ static unsigned xelishashv3_intensity(const sycl::device& dev) {
     return static_cast<unsigned>(std::min<uint64_t>(memory_limit, 7680));
   const uint64_t compute_limit =
       static_cast<uint64_t>(dev.get_info<sycl::info::device::max_compute_units>()) * 384ULL;
-  const uint64_t automatic_limit = std::min(
-      {memory_limit, compute_limit, static_cast<uint64_t>(std::numeric_limits<unsigned>::max())});
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  // NVIDIA below SM 8.0 slows down past about 14K scratchpads (7.3 GiB) however many SMs it has.
+  // Tesla V100S, 80 SMs: 10240 7.72, 14336 7.58, 20480 7.09 and its memory limit 24832 6.79
+  // KH/s; limited by CUDA MPS to 40 SMs: 14336 6.87, 15360 (384 per SM) 6.89, 16384 6.83 KH/s.
+  constexpr uint64_t batch_limit = 14336;
+#else
+  constexpr uint64_t batch_limit = std::numeric_limits<unsigned>::max();
+#endif
+  const uint64_t automatic_limit = std::min({memory_limit, compute_limit, batch_limit});
   return static_cast<unsigned>(automatic_limit & ~255ULL);
 }
 

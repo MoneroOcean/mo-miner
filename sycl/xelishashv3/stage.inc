@@ -155,7 +155,11 @@ inline void stage3(uint64_t* scratch, const double* lut) {
              mb = stage3_load<Esimd>(b_mem + map_index<Esimd>(ma ^ addr_b));
     aes_round<Esimd>(mb, ma);
     uint64_t result = ~(mb ^ ma);
-#if defined(__NVPTX__) && (!defined(MOM_SYCL_ADAPTIVECPP) || defined(__CUDA_ARCH__))
+    // The NVIDIA schedule delays each dependent load and store by one step. AdaptiveCpp's single-pass
+    // CUDA build defines neither __NVPTX__ nor __CUDA_ARCH__, so its worker (NVIDIA below SM 8.0) names
+    // the route explicitly: Tesla V100S 6.26 -> 6.79 KH/s.
+#if defined(__NVPTX__) && (!defined(MOM_SYCL_ADAPTIVECPP) || defined(__CUDA_ARCH__)) || \
+    defined(MOM_SYCL_ADAPTIVECPP_CUDA)
     uint64_t read_a = map_index<Esimd>(result), next_a = scratch_load<Native>(a_mem + read_a),
              write_a = HALF + 1, write_b = HALF + 1, pending_t = 0;
     uint32_t pending_ij = 0;

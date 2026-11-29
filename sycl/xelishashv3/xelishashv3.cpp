@@ -54,11 +54,8 @@ inline uint64_t mom_rotate(uint64_t x, uint64_t n) {
 #define MOM_XELISHASHV3_ESIMD
 #include <sycl/ext/intel/esimd.hpp>
 #endif
-#if defined(MOM_SYCL_HAS_CUDA) && defined(__linux__) && !defined(MOM_SYCL_ADAPTIVECPP)
-#include "../nvidia-features.h"
-#endif
 #if defined(MOM_XELISHASHV3_ESIMD) || \
-    (defined(MOM_SYCL_HAS_CUDA) && defined(__linux__) && !defined(MOM_SYCL_ADAPTIVECPP))
+    (defined(__linux__) && (defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)))
 #define MOM_XELISHASHV3_PARALLEL_SCRATCH
 #endif
 
@@ -71,6 +68,7 @@ inline uint64_t mom_rotate(uint64_t x, uint64_t n) {
 #include <mutex>
 
 #include "../lib-internal.h"
+#include "../nvidia-features.h"
 #include "../pow-hits.h"
 #include "../pow-target.h"
 #endif
@@ -121,8 +119,10 @@ int xelishashv3(unsigned, uint32_t, const uint8_t* input, unsigned input_size, u
   const bool use_esimd = false;
 #endif
   bool parallel_device = alchemist;
-#if defined(MOM_SYCL_HAS_CUDA) && defined(__linux__) && !defined(MOM_SYCL_ADAPTIVECPP)
-  // Capability query returns zero for non-CUDA devices and uses the selected native device.
+#if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  const int sm = mom::nvidia::compute_capability(s.device);
+  parallel_device = sm >= 70 && sm < 75;
+#elif defined(__linux__) && defined(MOM_SYCL_HAS_CUDA)
   parallel_device = parallel_device || mom::nvidia::compute_capability(s.device) == 120;
 #endif
   const bool parallel_scratch =
