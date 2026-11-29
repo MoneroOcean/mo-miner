@@ -15,7 +15,7 @@ struct CnGpuState {
   std::mutex mutex;
   // Bind batch buffers and deterministic FP policy to one in-order queue.
   CnGpuState(const std::string& dev_str)
-      : device(get_dev(dev_str)), queue(device, cn_gpu_exception_handler(),
+      : device(get_dev(dev_str)), queue(device, mom_sycl_async_rethrow("cn/gpu"),
                                         sycl::property_list{sycl::property::queue::in_order{}}),
         shared_scratch(mom_io_usm_shared(device)),
         shared_io(device.is_cpu() || sycl_is_level_zero_gpu(device) ||

@@ -691,6 +691,21 @@ public:
 
 sycl::device get_dev(const std::string& dev_str);
 
+// Queue error handler for solvers that wait with wait_and_throw(): report each asynchronous SYCL
+// error with the algorithm's name and rethrow the first failure of any type to the waiting call.
+inline sycl::async_handler mom_sycl_async_rethrow(const char* const algorithm) {
+  return [algorithm](sycl::exception_list errors) {
+    for (const std::exception_ptr& error : errors) {
+      try {
+        std::rethrow_exception(error);
+      } catch (const sycl::exception& exception) {
+        std::fprintf(stderr, "%s asynchronous SYCL error: %s\n", algorithm, exception.what());
+        throw;
+      }
+    }
+  };
+}
+
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
 // HIP tables of 4 GiB and more: see hip-split-table.inc. The margin keeps a request that the
 // runtime rounds up from reaching the slow single-allocation size.

@@ -425,16 +425,3 @@ union AesKey {
   } // explicit default ctor: sycl::vec has a non-trivial default ctor, so the union needs one to stay default-constructible (uninitialized).
 };
 
-// Surface asynchronous queue failures through the worker error-reporting contract.
-inline sycl::async_handler cn_gpu_exception_handler() {
-  return [](sycl::exception_list exceptions) {
-    for (std::exception_ptr const& e : exceptions) {
-      try {
-        std::rethrow_exception(e);
-      } catch (sycl::exception const& e) {
-        printf("Caught asynchronous SYCL exception:\n%s\n", e.what());
-        throw;
-      }
-    }
-  };
-}

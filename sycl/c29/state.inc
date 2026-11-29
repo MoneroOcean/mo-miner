@@ -215,20 +215,6 @@ struct C29ResultState {
   unsigned active_job_ref = 0;
 };
 
-// Surface queued device errors through the explicit SYCL wait path.
-static sycl::async_handler c29_exception_handler() {
-  return [](sycl::exception_list exceptions) {
-    for (const std::exception_ptr& exception : exceptions) {
-      try {
-        std::rethrow_exception(exception);
-      } catch (const sycl::exception& error) {
-        std::printf("Caught asynchronous SYCL exception:\n%s\n", error.what());
-        throw;
-      }
-    }
-  };
-}
-
 #if defined(_WIN32) && defined(MOM_SYCL_HAS_HIP)
 // Windows can put part of the graph buffers into shared GPU memory (system RAM) when the commit
 // limit, RAM plus page file, is nearly reached. Nothing fails: on an RX 9060 XT one 2.7 GiB buffer
@@ -270,10 +256,10 @@ struct C29State {
   explicit C29State(const std::string& dev_str)
       : device(get_dev(dev_str)),
         queue(c29_profile_mode() == C29ProfileMode::device
-                  ? sycl::queue{device, c29_exception_handler(),
+                  ? sycl::queue{device, mom_sycl_async_rethrow("c29"),
                                 sycl::property_list{sycl::property::queue::in_order{},
                                                     sycl::property::queue::enable_profiling{}}}
-                  : sycl::queue{device, c29_exception_handler(),
+                  : sycl::queue{device, mom_sycl_async_rethrow("c29"),
                                 sycl::property_list{sycl::property::queue::in_order{}}}),
         buffers(device) {
     result_state = std::make_shared<C29ResultState>();

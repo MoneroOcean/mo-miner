@@ -173,16 +173,7 @@ struct Solver {
   // Create an in-order pipeline so seed, trim, compact, and recovery submissions share dependencies.
   explicit Solver(const std::string& dev_str)
       : device(get_dev(dev_str)),
-        queue(device, sycl::async_handler([](sycl::exception_list errors) {
-                for (const std::exception_ptr& error : errors) {
-                  try {
-                    std::rethrow_exception(error);
-                  } catch (const sycl::exception& exception) {
-                    std::fprintf(stderr, "c30 asynchronous SYCL error: %s\n", exception.what());
-                    throw;
-                  }
-                }
-              }),
+        queue(device, mom_sycl_async_rethrow("c30"),
               sycl::property_list{sycl::property::queue::in_order{}}),
         memory(queue) {
   }

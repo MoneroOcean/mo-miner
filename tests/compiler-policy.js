@@ -7269,7 +7269,8 @@ int main(int argc, char** argv) {
           extract(c30, "struct Solver {", "\n} // namespace mom_c30"));
         fs.writeFileSync(path.join(fixture, "entry.inc"), c30.slice(entryStart));
         fs.writeFileSync(path.join(fixture, "cleanup.inc"),
-          extract(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
+          extract(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev(") +
+          extractCppBlock(library, "inline sycl::async_handler mom_sycl_async_rethrow(") + "\n");
         fs.writeFileSync(path.join(fixture, "active-guard.inc"),
           extract(execution, "    if (!m_has_fn) {", "\n    { // A compute function is active"));
         fs.writeFileSync(path.join(fixture, "dispatch.inc"),
@@ -7520,7 +7521,7 @@ int main() {
           completeSearch.replace("std::async(", "TestAsync(") + "\n#include \"entry.inc\"\n");
         fs.writeFileSync(path.join(fixture, "entry.inc"), extractCppBlock(entry, "int c29("));
         fs.writeFileSync(path.join(fixture, "result-state.inc"),
-          extract(state, "struct C29QueuedSolution {", "static sycl::async_handler c29_exception_handler()"));
+          extract(state, "struct C29QueuedSolution {", "#if defined(_WIN32) && defined(MOM_SYCL_HAS_HIP)"));
         fs.writeFileSync(path.join(fixture, "activate.inc"), state.slice(state.indexOf("static void c29_activate_job(")));
         fs.copyFileSync(path.join(root, "sycl/c29/cycle.h"), path.join(fixture, "cycle.inc"));
         fs.copyFileSync(path.join(root, "native/job-boundary.h"), path.join(fixture, "job-boundary.inc"));
