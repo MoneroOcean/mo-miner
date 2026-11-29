@@ -1035,7 +1035,6 @@ class InitialHashKernel;
 class Rfc6979Kernel;
 class PublicCurveKernel;
 class NonceCurveKernel;
-class NonceCurveProductsKernel;
 class ProductsKernel;
 class BlockInverseKernel;
 class FinishKernel;
@@ -1313,7 +1312,6 @@ public:
     const auto device = queue.get_device();
     const bool split_hash = mom_env_flag("MOM_NEXAPOW_SPLIT_HASH").value_or(
         !sycl_is_level_zero_gpu(device) || mom_is_linux_alchemist(device));
-    const bool split_curve = mom_env_flag("MOM_NEXAPOW_SPLIT_CURVE_PRODUCTS").value_or(true);
     auto last = std::chrono::steady_clock::now();
     const auto mark = [&](const char* stage) {
       if (!stats)
@@ -1420,64 +1418,37 @@ public:
           });
     });
     mark("public");
-    if (split_curve) {
-      queue.submit([&](sycl::handler& handler) {
-        handler.parallel_for<NonceCurveKernel>(
-            sycl::nd_range<1>(global, kNonceCurveWorkGroup),
-            [=](sycl::nd_item<1> item)
-                [[sycl::reqd_work_group_size(kNonceCurveWorkGroup)]]
-                MOM_SYCL_KERNEL_ARGS_RESTRICT {
-              const uint32_t ordinal = item.get_global_linear_id();
-              if (ordinal < count && valid[ordinal])
-                store_curve(multiply(nonce_keys[ordinal], table, layout), ordinal, nonce_points);
-            });
-      });
-      mark("nonce");
-      queue.submit([&](sycl::handler& handler) {
-        sycl::local_accessor<Field, 1> tree(sycl::range<1>(2u * kWorkGroup), handler);
-        handler.parallel_for<ProductsKernel>(
-            sycl::nd_range<1>(global, kWorkGroup),
-            [=](sycl::nd_item<1> item)
-                [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
-              const uint32_t ordinal = item.get_global_linear_id(),
-                             lane = item.get_local_linear_id();
-              Field value = field_one();
-              if (ordinal < count && valid[ordinal])
-                value = field_mul(public_points.z[ordinal], nonce_points.z[ordinal]);
-              tree[kWorkGroup + lane] = value;
-              item.barrier(sycl::access::fence_space::local_space);
-              tree_up(item, tree);
-              if (!lane)
-                products[item.get_group_linear_id()] = tree[1];
-            });
-      });
-      mark("products");
-    } else {
-      queue.submit([&](sycl::handler& handler) {
-        sycl::local_accessor<Field, 1> tree(sycl::range<1>(2u * kWorkGroup), handler);
-        handler.parallel_for<NonceCurveProductsKernel>(
-            sycl::nd_range<1>(global, kWorkGroup),
-            [=](sycl::nd_item<1> item)
-                [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
-              const uint32_t ordinal = item.get_global_linear_id(),
-                             lane = item.get_local_linear_id();
-              const bool active = ordinal < count && valid[ordinal];
-              const CurvePoint point =
-                  active ? multiply(nonce_keys[ordinal], table, layout) : infinity();
-              const Field nonce_z =
-                  active ? store_curve(point, ordinal, nonce_points) : field_zero();
-              Field value = field_one();
-              if (active)
-                value = field_mul(public_points.z[ordinal], nonce_z);
-              tree[kWorkGroup + lane] = value;
-              item.barrier(sycl::access::fence_space::local_space);
-              tree_up(item, tree);
-              if (!lane)
-                products[item.get_group_linear_id()] = tree[1];
-            });
-      });
-      mark("nonce-products");
-    }
+    queue.submit([&](sycl::handler& handler) {
+      handler.parallel_for<NonceCurveKernel>(
+          sycl::nd_range<1>(global, kNonceCurveWorkGroup),
+          [=](sycl::nd_item<1> item)
+              [[sycl::reqd_work_group_size(kNonceCurveWorkGroup)]]
+              MOM_SYCL_KERNEL_ARGS_RESTRICT {
+            const uint32_t ordinal = item.get_global_linear_id();
+            if (ordinal < count && valid[ordinal])
+              store_curve(multiply(nonce_keys[ordinal], table, layout), ordinal, nonce_points);
+          });
+    });
+    mark("nonce");
+    queue.submit([&](sycl::handler& handler) {
+      sycl::local_accessor<Field, 1> tree(sycl::range<1>(2u * kWorkGroup), handler);
+      handler.parallel_for<ProductsKernel>(
+          sycl::nd_range<1>(global, kWorkGroup),
+          [=](sycl::nd_item<1> item)
+              [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
+            const uint32_t ordinal = item.get_global_linear_id(),
+                           lane = item.get_local_linear_id();
+            Field value = field_one();
+            if (ordinal < count && valid[ordinal])
+              value = field_mul(public_points.z[ordinal], nonce_points.z[ordinal]);
+            tree[kWorkGroup + lane] = value;
+            item.barrier(sycl::access::fence_space::local_space);
+            tree_up(item, tree);
+            if (!lane)
+              products[item.get_group_linear_id()] = tree[1];
+          });
+    });
+    mark("products");
     const uint32_t blocks = static_cast<uint32_t>(global / kWorkGroup);
     const size_t inverse_global =
         (static_cast<size_t>(blocks) + kWorkGroup - 1u) / kWorkGroup * kWorkGroup;

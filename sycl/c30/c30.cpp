@@ -155,12 +155,6 @@ struct DeviceMemory {
         mom_usm_alloc<C30PackedEdge>(queue, count, false, "c30 graph arena allocation failed");
     packed_capacity[index] = count;
   }
-
-  // Drop one packed arena during a completed-stage handoff; teardown must remain noexcept.
-  void release_packed(const unsigned index) noexcept {
-    packed_edges[index].reset();
-    packed_capacity[index] = 0;
-  }
 };
 
 } // namespace
