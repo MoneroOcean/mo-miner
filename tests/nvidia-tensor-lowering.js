@@ -1,6 +1,6 @@
 "use strict";
 // GPU-free deferred-JIT regression for the shared NVIDIA Tensor Core helpers (sycl/nvidia-matrix.h)
-// and their PearlHash caller, using the actual sources rather than copied asm.
+// and their PearlHash and Octopus callers, using the actual sources rather than copied asm.
 const assert = require("node:assert/strict");
 const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
 const {spawnSync} = require("node:child_process"), test = require("node:test");
@@ -45,7 +45,7 @@ template<class Q> int reflect() { return Q::get(); }
 test.describe("NVIDIA Tensor Core deferred JIT lowering", () => {
   test("SM 7.x tensor sources keep bounded rank, shared staging, converged barriers and uniform selection", () => {
     const matrix = header(), tensor = source("sycl/pearlhash/tensor-search.inc");
-    const dispatch = source("sycl/pearlhash/dispatch.inc");
+    const dispatch = source("sycl/pearlhash/dispatch.inc"), octopus = source("sycl/octopus/matrix-search.inc");
     const target = extractCppBlock(matrix, "inline int ptx_target_sm(const int min_ptx)");
     for (const query of ["compiler_backend", "target_vendor_id", "target_arch"]) {
       assert.ok(target.includes(`jit::knows<query::${query}>() &&`));
@@ -92,6 +92,12 @@ test.describe("NVIDIA Tensor Core deferred JIT lowering", () => {
     assert.ok(kernel.includes("sycl::local_accessor<uint32_t, 1> shared(sycl::range<1>(2 * panel_words + 8), h);"));
     assert.ok(kernel.includes("(reinterpret_cast<uintptr_t>(base) + 31) & ~static_cast<uintptr_t>(31)"));
     assert.ok(!tensor.includes("__builtin_trap") && !matrix.includes("__builtin_trap"));
+    // Octopus: work-group barriers around every staged stage, the same uniform selection.
+    const gemm = extractCppBlock(octopus, "static sycl::event native_gemm_wmma(sycl::queue& queue, const int8_t* const a,");
+    assert.ok(gemm.includes("const bool s8 = mom::nvidia::wmma_s8_target();"));
+    assert.ok(gemm.includes("mom::nvidia::s8x4_to_f16x2(") && gemm.includes("mom::nvidia::wmma_grid<warp_tiles, warp_tiles>("));
+    assert.ok(gemm.includes("mom::nvidia::wmma_store_m16n16k16_f32("));
+    assert.equal(gemm.split("sycl::group_barrier(item.get_group());").length - 1, 2);
   });
   test("Actual reflection predicates fail closed and split SM70+ PTX60+ from SM75+ PTX63+", {
     skip: available ? false : "LLVM21 clang/llc unavailable",

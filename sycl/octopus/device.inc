@@ -9,6 +9,9 @@ static bool native_matrix_supported(sycl::queue& queue) {
 #elif defined(MOM_SYCL_HAS_CUDA)
   return mom::nvidia::has_int8_async_matrix(
       mom::nvidia::compute_capability(queue.get_device()));
+#elif defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  // SM 7.x Tensor Cores carry the exact int8 products: FP16 copies on Volta, int8 on Turing.
+  return mom::nvidia::has_f16_mma_8x8x4(mom::nvidia::compute_capability(queue.get_device()));
 #elif defined(MOM_SYCL_HAS_HIP)
   hipDevice_t device = -1;
   hipDeviceProp_t properties{};

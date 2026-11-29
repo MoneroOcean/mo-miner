@@ -57,6 +57,9 @@
 
 #include "../lib-internal.h"
 #include "../nvidia-features.h"
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+#include "../nvidia-matrix.h"
+#endif
 #include "../pow-hits.h"
 #include "../pow-target.h"
 #include "validation.h"

@@ -122,7 +122,8 @@ function gpuProfile(backend, images = false) {
   const cuda = backend.includes("cuda"), hip = backend.includes("hip");
   return {cuda, hip, definitions: [
     ...(cuda ? [images ? "-DMOM_EMBEDDED_CUDA_IMAGES" : "-DMOM_STATIC_NVRTC", "-DMOM_SYCL_ADAPTIVECPP_CUDA"] : []),
-    ...(hip ? ["-DMOM_STATIC_HIPRTC", "-DMOM_SYCL_HAS_HIP", "-DMOM_OCTOPUS_HAS_SYCL_NATIVE"] : []),
+    ...(hip ? ["-DMOM_STATIC_HIPRTC", "-DMOM_SYCL_HAS_HIP"] : []),
+    "-DMOM_OCTOPUS_HAS_SYCL_NATIVE",
   ]};
 }
 

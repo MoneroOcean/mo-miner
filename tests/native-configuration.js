@@ -819,9 +819,10 @@ test.describe("Native GPU source profiles", () => {
       assert.equal(profile.definitions.includes("-DMOM_SYCL_ADAPTIVECPP_CUDA"), profile.cuda);
       assert.equal(profile.definitions.includes("-DMOM_STATIC_HIPRTC"), profile.hip);
       assert.equal(profile.definitions.includes("-DMOM_SYCL_HAS_HIP"), profile.hip);
-      assert.equal(profile.definitions.includes("-DMOM_OCTOPUS_HAS_SYCL_NATIVE"), profile.hip);
-      // Octopus's NVIDIA tensor code still belongs to its existing compiler lane; linking CUDA
-      // runtime support alone must not advertise that implementation in an SSCP translation unit.
+      // Octopus's native route: AMD WMMA on HIP, SM 7.x WMMA through SSCP inline PTX on CUDA.
+      assert.ok(profile.definitions.includes("-DMOM_OCTOPUS_HAS_SYCL_NATIVE"));
+      // The int8 CUDA tensor code (SM 8.0+) still belongs to the DPC++ lane; linking CUDA runtime
+      // support alone must not advertise that implementation in an SSCP translation unit.
       assert.ok(!profile.definitions.includes("-DMOM_SYCL_HAS_CUDA"));
       assert.equal(new Set(profile.definitions).size, profile.definitions.length);
     });

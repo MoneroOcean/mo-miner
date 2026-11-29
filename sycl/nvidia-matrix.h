@@ -190,5 +190,29 @@ template <int R, int C>
     }
 }
 
+// Store one tile's eight 32-bit fragment registers row-major (leading dimension `ld` elements).
+// An FP32 fragment store moves the register bits unchanged, so they may hold integers.
+[[gnu::always_inline]] inline void wmma_store_m16n16k16_f32(int32_t* const destination,
+                                                            const uint32_t d[8],
+                                                            const unsigned ld) {
+#define MOM_NVIDIA_WMMA_STORE(SUFFIX) \
+  asm volatile("wmma.store.d.sync" SUFFIX ".m16n16k16.row.f32 [%0], " \
+               "%{%1,%2,%3,%4,%5,%6,%7,%8%}, %9;\n" \
+               : \
+               : "l"(destination), "r"(d[0]), "r"(d[1]), "r"(d[2]), "r"(d[3]), "r"(d[4]), \
+                 "r"(d[5]), "r"(d[6]), "r"(d[7]), "r"(ld) \
+               : "memory");
+  __acpp_if_target_sscp(
+    if (wmma_f16_target()) {
+      if (sycl::AdaptiveCpp_jit::reflect<PtxVersion>() >= 63) {
+        MOM_NVIDIA_WMMA_STORE(".aligned");
+      } else {
+        MOM_NVIDIA_WMMA_STORE("");
+      }
+    }
+  )
+#undef MOM_NVIDIA_WMMA_STORE
+}
+
 } // namespace mom::nvidia
 #endif

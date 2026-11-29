@@ -231,7 +231,7 @@ struct NativeGemmContext {
   bool ensure(sycl::queue& queue) {
     return wmma.ensure(queue, NativeM);
   }
-#elif defined(MOM_SYCL_HAS_CUDA)
+#elif defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   bool checked = false;
   bool supported = false;
 
@@ -240,8 +240,12 @@ struct NativeGemmContext {
     if (!mom_is_cuda(queue.get_device()))
       return true;
     if (!checked) {
-      supported = mom::nvidia::has_int8_async_matrix(
-          mom::nvidia::compute_capability(queue.get_device()));
+      const int sm = mom::nvidia::compute_capability(queue.get_device());
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+      supported = mom::nvidia::has_f16_mma_8x8x4(sm);
+#else
+      supported = mom::nvidia::has_int8_async_matrix(sm);
+#endif
       checked = true;
     }
     return supported;
@@ -421,6 +425,146 @@ static sycl::event native_gemm_intel(sycl::queue& queue, const int8_t* a, const 
 }
 #endif
 
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+// NVIDIA GPUs below SM 8.0 run the AdaptiveCpp CUDA worker. Turing multiplies the int8 limbs
+// directly. On Volta every signed int8 limb is an exact FP16 value, each limb product is at most
+// 2^14 in magnitude and every partial 1024-term sum at most 2^24, so FP16 WMMA with FP32
+// accumulation reproduces the int8 GEMM exactly.
+// WMMA GEMM: each 128-item group computes one 64x64 product block as four warps of 32x32 (2x2
+// tiles). Every stage copies 64 K columns of int8 limbs into 16x16 shared tiles (converted to
+// FP16 on Volta): A tiles row-major, B tiles column-major, both with leading dimension 16.
+static sycl::event native_gemm_wmma(sycl::queue& queue, const int8_t* const a,
+                                    const int8_t* const b, NativeProduct* const products) {
+  constexpr unsigned tile = 16, stage_k = 64, k_tiles = stage_k / tile;
+  constexpr unsigned f16_tile_words = tile * tile / 2;           // f16x2 words per tile
+  constexpr unsigned f16_stage_words = NativeBlock * stage_k / 2;  // per operand
+  constexpr unsigned copies = NativeBlock * k_tiles;             // 16-limb segments per operand
+  constexpr unsigned warp_tiles = NativeTile / tile;
+  static_assert(NativeBlock == 64 && NativeTile == 32 && NativeWorkgroup == 128 &&
+                    NativeK % stage_k == 0,
+                "the WMMA GEMM maps four 32x32 warps onto one 64x64 block");
+  const size_t global = static_cast<size_t>(NativeM / NativeBlock) * (NativeN / NativeBlock) *
+                        NativeWorkgroup;
+  return queue.submit([&](sycl::handler& handler) {
+    // ACPP's dynamic shared base is only 4-byte aligned; eight spare words allow 32-byte tiles.
+    sycl::local_accessor<uint32_t, 1> shared(sycl::range<1>(2 * f16_stage_words + 8), handler);
+    handler.parallel_for<OctopusSyclNativeGemm>(
+        sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(NativeWorkgroup)),
+        [a, b, products, shared](sycl::nd_item<1> item)
+            [[sycl::reqd_sub_group_size(32)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
+          const unsigned local = static_cast<unsigned>(item.get_local_id(0));
+          const unsigned warp = local / NativeSubgroup;
+          const unsigned block = static_cast<unsigned>(item.get_group(0));
+          const unsigned row_base = block / (NativeN / NativeBlock) * NativeBlock;
+          const unsigned column_base = block % (NativeN / NativeBlock) * NativeBlock;
+          const unsigned warp_row = warp / 2 * warp_tiles, warp_column = (warp & 1) * warp_tiles;
+          uint32_t* const base = shared.get_multi_ptr<sycl::access::decorated::no>().get();
+          uint32_t* const a_tiles = reinterpret_cast<uint32_t*>(
+              (reinterpret_cast<uintptr_t>(base) + 31) & ~static_cast<uintptr_t>(31));
+          // Uniform per JIT target: int8 tiles take half the words of FP16 tiles.
+          const bool s8 = mom::nvidia::wmma_s8_target();
+          const unsigned tile_words = s8 ? f16_tile_words / 2 : f16_tile_words;
+          uint32_t* const b_tiles = a_tiles + (s8 ? f16_stage_words / 2 : f16_stage_words);
+          // Each stage copies 64 A rows and 64 B columns of four 16-limb segments: two per item.
+          // The next stage's segments are fetched into registers before this stage's multiplies,
+          // so their global latency overlaps Tensor Core work; one flat loop crosses the planes.
+          struct alignas(16) Segment { uint32_t w[4]; };
+          constexpr unsigned per_item = copies / NativeWorkgroup;
+          constexpr unsigned plane_stages = NativeK / stage_k;
+          Segment next_a[per_item], next_b[per_item];
+          const auto fetch = [&](const unsigned stage) {
+            const size_t product = stage / plane_stages, k = stage % plane_stages * stage_k;
+            const int8_t* const a_plane = a + product * NativeM * NativeK;
+            const int8_t* const b_plane = b + product * NativeK * NativeN;
+#pragma unroll
+            for (unsigned c = 0; c < per_item; ++c) {
+              const unsigned copy = local + c * NativeWorkgroup;
+              const size_t column = k + copy % k_tiles * tile;
+              next_a[c] = *reinterpret_cast<const Segment*>(
+                  a_plane + static_cast<size_t>(row_base + copy / k_tiles) * NativeK + column);
+              next_b[c] = *reinterpret_cast<const Segment*>(
+                  b_plane + static_cast<size_t>(column_base + copy / k_tiles) * NativeK + column);
+            }
+          };
+          // Field values in [0, MOD): each plane's exact dot product folds in modulo MOD, so the
+          // weighted sums need no 64-bit accumulators.
+          uint32_t totals[warp_tiles][warp_tiles][8]{};
+          uint32_t accumulators[warp_tiles][warp_tiles][8]{};  // s32 or FP32 +0.0 bit patterns
+          fetch(0);
+#pragma unroll 1
+          for (unsigned stage = 0; stage < NativeProducts * plane_stages; ++stage) {
+#pragma unroll
+            for (unsigned c = 0; c < per_item; ++c) {
+              const unsigned copy = local + c * NativeWorkgroup;
+              const unsigned line = copy / k_tiles, k_tile = copy % k_tiles;
+              const unsigned offset = (line / tile * k_tiles + k_tile) * tile_words +
+                                      line % tile * (tile_words / tile);
+#pragma unroll
+              for (unsigned word = 0; word < 4; ++word) {
+                if (s8) {
+                  a_tiles[offset + word] = next_a[c].w[word];
+                  b_tiles[offset + word] = next_b[c].w[word];
+                } else {
+                  mom::nvidia::s8x4_to_f16x2(next_a[c].w[word], a_tiles[offset + word * 2],
+                                             a_tiles[offset + word * 2 + 1]);
+                  mom::nvidia::s8x4_to_f16x2(next_b[c].w[word], b_tiles[offset + word * 2],
+                                             b_tiles[offset + word * 2 + 1]);
+                }
+              }
+            }
+            sycl::group_barrier(item.get_group());
+            if (stage + 1 < NativeProducts * plane_stages)
+              fetch(stage + 1);
+#pragma unroll
+            for (unsigned k_tile = 0; k_tile < k_tiles; ++k_tile) {
+              const uint32_t* const a_tile[warp_tiles] = {
+                  a_tiles + (warp_row * k_tiles + k_tile) * tile_words,
+                  a_tiles + ((warp_row + 1) * k_tiles + k_tile) * tile_words};
+              const uint32_t* const b_tile[warp_tiles] = {
+                  b_tiles + (warp_column * k_tiles + k_tile) * tile_words,
+                  b_tiles + ((warp_column + 1) * k_tiles + k_tile) * tile_words};
+              mom::nvidia::wmma_grid<warp_tiles, warp_tiles>(s8, accumulators, a_tile, b_tile);
+            }
+            sycl::group_barrier(item.get_group());
+            if ((stage + 1) % plane_stages != 0)
+              continue;
+            const int64_t signed_weight = native_weight(stage / plane_stages) % MOD;
+            const uint64_t weight = static_cast<uint64_t>(signed_weight < 0 ? signed_weight + MOD
+                                                                            : signed_weight);
+#pragma unroll
+            for (unsigned row = 0; row < warp_tiles; ++row) {
+#pragma unroll
+              for (unsigned column = 0; column < warp_tiles; ++column) {
+#pragma unroll
+                for (unsigned value = 0; value < 8; ++value) {
+                  uint32_t& bits = accumulators[row][column][value];
+                  const int32_t dot = s8 ? static_cast<int32_t>(bits)
+                                         : static_cast<int32_t>(sycl::bit_cast<float>(bits));
+                  const int32_t residue = dot % static_cast<int32_t>(MOD);
+                  const uint64_t field =
+                      static_cast<uint32_t>(residue < 0 ? residue + MOD : residue);
+                  totals[row][column][value] = static_cast<uint32_t>(
+                      (totals[row][column][value] + field * weight) % MOD);
+                  bits = 0;
+                }
+              }
+            }
+          }
+#pragma unroll
+          for (unsigned row = 0; row < warp_tiles; ++row) {
+#pragma unroll
+            for (unsigned column = 0; column < warp_tiles; ++column) {
+              mom::nvidia::wmma_store_m16n16k16_f32(
+                  products + static_cast<size_t>(row_base + (warp_row + row) * tile) * NativeN +
+                      column_base + (warp_column + column) * tile,
+                  totals[row][column], NativeN);
+            }
+          }
+        });
+  });
+}
+#endif
+
 // Dispatch exact polynomial products to the supported GPU matrix implementation.
 static sycl::event native_gemm(sycl::queue& queue, NativeGemmContext& context,
                                const int8_t* const a, const int8_t* const b,
@@ -432,6 +576,9 @@ static sycl::event native_gemm(sycl::queue& queue, NativeGemmContext& context,
   if (context.dpas_width == 8)
     return native_gemm_intel<8>(queue, a, b, products);
   return native_gemm_intel<16>(queue, a, b, products);
+#elif defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  (void)context;
+  return native_gemm_wmma(queue, a, b, products);
 #else
   (void)context;
   constexpr unsigned stage_k = 64;

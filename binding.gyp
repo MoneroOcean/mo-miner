@@ -529,7 +529,7 @@
             [ "mom_sycl_impl=='adaptivecpp-cuda'", {
               "cflags_cc!": [ "-std=gnu++20" ],
               "cflags+": [
-                "-std=c++20 -O3 -ffp-contract=off -DNDEBUG -DMOM_SYCL_ADAPTIVECPP -DMOM_SYCL_ADAPTIVECPP_CUDA"
+                "-std=c++20 -O3 -ffp-contract=off -DNDEBUG -DMOM_SYCL_ADAPTIVECPP -DMOM_SYCL_ADAPTIVECPP_CUDA -DMOM_OCTOPUS_HAS_SYCL_NATIVE"
               ]
             } ],
             [ "mom_sycl_impl=='dpcpp'", {

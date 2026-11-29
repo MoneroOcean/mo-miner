@@ -5103,8 +5103,10 @@ int main(int argc, char** argv) {
       assert.equal(policy.selection("cn/gpu", "nvidia", "win32", 70).backend, "sycl");
       assert.equal(policy.selection("etchash", "nvidia", "linux", 75).key, "acpp-cuda");
       assert.equal(policy.selection("etchash", "nvidia", "linux", 80).key, "dpcpp");
-      assert.equal(policy.selection("octopus", "nvidia", "linux", 75).key, "acpp-cuda");
-      assert.equal(policy.selection("octopus", "nvidia", "linux", 75).backend, "sycl");
+      assert.equal(policy.selection("octopus", "nvidia", "linux", 61).backend, "sycl");
+      assert.equal(policy.selection("octopus", "nvidia", "linux", 70).key, "acpp-cuda");
+      assert.equal(policy.selection("octopus", "nvidia", "linux", 70).backend, "sycl-native");
+      assert.equal(policy.selection("octopus", "nvidia", "linux", 75).backend, "sycl-native");
       assert.equal(policy.selection("octopus", "nvidia", "linux", 80).key, "dpcpp");
       assert.equal(policy.selection("octopus", "nvidia", "linux", 80).backend, "sycl-native");
       assert.equal(policy.selection("xelishashv3", "nvidia", "linux", 75).backend, "sycl-native");

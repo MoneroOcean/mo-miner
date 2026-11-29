@@ -268,6 +268,10 @@ function selection(algo, gpu, platform = process.platform, nvidiaSm = null) {
   if (legacyNvidia && algo === "pearlhash" && nvidiaSm >= 61) {
     backend = "sycl-native";
   }
+  // Octopus's polynomial GEMM runs exactly on SM 7.x Tensor Cores: FP16 on Volta, int8 on Turing.
+  if (legacyNvidia && algo === "octopus" && nvidiaSm >= 70) {
+    backend = "sycl-native";
+  }
   return {key, addon, backend, pearlhashProfile: row.pearlhashProfile};
 }
 
