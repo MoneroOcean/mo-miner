@@ -141,12 +141,13 @@ struct State {
   static constexpr bool cuda_tensor = false;
 #endif
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  const bool cuda_f16 = [&] {
-    const int sm = mom::nvidia::compute_capability(queue.get_device());
-    return mom::nvidia::has_f16_mma_8x8x4(sm) && !mom::nvidia::has_int8_mma(sm);
-  }();
+  // SM 7.x Tensor Cores: FP16 WMMA on Volta, int8 WMMA on Turing. Diagnostic:
+  // MOM_PEARLHASH_CUDA_MATRIX=0 keeps them on the DP4A search that Pascal uses.
+  const bool cuda_matrix =
+      mom::nvidia::has_f16_mma_8x8x4(mom::nvidia::compute_capability(queue.get_device())) &&
+      mom_env_flag("MOM_PEARLHASH_CUDA_MATRIX").value_or(true);
 #else
-  static constexpr bool cuda_f16 = false;
+  static constexpr bool cuda_matrix = false;
 #endif
   PearlHashHipSearch hip;
   PearlHashCudaSearch cuda;

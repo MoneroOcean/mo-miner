@@ -1,0 +1,218 @@
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+// ---- NVIDIA below SM 8.0 (AdaptiveCpp CUDA worker) ----
+
+// These GPUs have 2.75-6 MiB of L2: visiting 16x16-tile blocks keeps both matrix panels resident.
+// Diagnostic: MOM_PEARLHASH_CU_BLK sets the block size in tiles; 0 or a malformed value
+// disables it.
+static int pearlhash_cuda_legacy_cache_block() {
+  unsigned long configured = 0;
+  if (mom_parse_env_ulong("MOM_PEARLHASH_CU_BLK", configured) &&
+      configured <= static_cast<unsigned long>(std::numeric_limits<int>::max()))
+    return static_cast<int>(configured);
+#if defined(__linux__)
+  if (!std::getenv("MOM_PEARLHASH_CU_BLK"))
+    return 16;
+#endif
+  return 0;
+}
+
+// Four consecutive packed A'/B' words: one 16-byte depth slice of a matrix row.
+struct alignas(16) PearlWords4 { uint32_t w[4]; };
+
+// SM 7.x Tensor Core search. One 128-item group computes a 64x64 block of sixteen 16x16 proof tiles
+// and each warp owns a 2x2 grid of them. Every 64-deep stage copies the block's A' rows and B'
+// columns once into shared 16x16 depth tiles, so the four warps share each panel; one tile per warp
+// re-read both panels from L2 per tile and stayed near a tenth of Volta's Tensor Core rate.
+// Turing and newer multiply the int8 limbs. Volta multiplies exact FP16 copies and accumulates each
+// rank chunk in FP32 (at most rank * 2^14 <= 2^24 in magnitude) before adding it to the 32-bit
+// cells. An unknown JIT target computes the same chunks with exact DP4A from the int8 tiles.
+constexpr int kPearlTensorBlock = 64, kPearlTensorDepth = 64;
+
+static bool pearlhash_tensor_search_supports(const Buffers& b, const int m, const int n,
+                                             const int k, const int rank) {
+  return b.proof_rows == kSquareAxis && b.proof_cols == kSquareAxis && m > 0 && n > 0 &&
+         m % kPearlTensorBlock == 0 && n % kPearlTensorBlock == 0 && rank > 0 && rank <= 1024 &&
+         rank % kPearlTensorDepth == 0 && k % rank == 0;
+}
+
+// Each warp owns TR x TC of the block's 4x4 tiles, so a group has 16 / (TR * TC) warps. On the
+// V100S's production job, 2x2 (4 warps) ran 19.54 TH/s, 1x2 (8 warps) 16.17 and 1x1 (16 warps)
+// 12.62: the shared fragment loads per multiply outweigh the extra resident warps.
+template <int TR, int TC>
+static void search_tensor_shape(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m,
+                                const int n, const int k, const int rank, const bool dbg) {
+  constexpr int tiles = TR * TC, warp_cols = 4 / TC, group_size = 16 / tiles * 32;
+  // Tile t's transcript word w lives in lane t * lanes + w % lanes, register w / lanes.
+  constexpr int lanes = 32 / tiles < 16 ? 32 / tiles : 16, regs = 16 / lanes;
+  constexpr int copies = (4 * kPearlTensorBlock + group_size - 1) / group_size;
+  static_assert(4 % TR == 0 && 4 % TC == 0 && tiles * lanes <= 32, "warp tiles must split 4x4");
+  const Buffers B = bb;
+  const uint32_t blocks_h = static_cast<uint32_t>(m / kPearlTensorBlock),
+                 blocks_w = static_cast<uint32_t>(n / kPearlTensorBlock);
+  const int stages = k / kPearlTensorDepth, stages_per_rank = rank / kPearlTensorDepth;
+  const size_t slices_per_row = static_cast<size_t>(k) / 16;
+  // The tile-block size counts 16-cell tiles; a group block spans four of them per side.
+  uint32_t super = static_cast<uint32_t>(pearlhash_cuda_legacy_cache_block() / 4);
+  if (super < 2 || blocks_h % super != 0 || blocks_w % super != 0)
+    super = 1;
+  const uint32_t supers_w = blocks_w / super;
+  // One FP16 operand panel: 4x4 depth tiles of 128 words; int8 tiles use half of it.
+  constexpr int panel_words = kPearlTensorBlock * kPearlTensorDepth / 2;
+  q.submit([&](sycl::handler& h) {
+    // ACPP's dynamic shared base is only 4-byte aligned; eight spare words allow 32-byte tiles.
+    sycl::local_accessor<uint32_t, 1> shared(sycl::range<1>(2 * panel_words + 8), h);
+    h.parallel_for(
+        sycl::nd_range<1>(static_cast<size_t>(blocks_h) * blocks_w * group_size, group_size),
+        [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(32)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
+          const auto sg = it.get_sub_group();
+          const int local = static_cast<int>(it.get_local_linear_id());
+          const int lane = local % 32, warp = local / 32;
+          const uint32_t g = static_cast<uint32_t>(it.get_group(0)), area = super * super;
+          const uint32_t block_row = g / area / supers_w * super + g % area / super;
+          const uint32_t block_col = g / area % supers_w * super + g % area % super;
+          const size_t row_base = static_cast<size_t>(block_row) * kPearlTensorBlock;
+          const size_t col_base = static_cast<size_t>(block_col) * kPearlTensorBlock;
+          const int warp_row = warp / warp_cols * TR, warp_col = warp % warp_cols * TC;  // in tiles
+          uint32_t* const base = shared.get_multi_ptr<sycl::access::decorated::no>().get();
+          uint32_t* const a_tiles = reinterpret_cast<uint32_t*>(
+              (reinterpret_cast<uintptr_t>(base) + 31) & ~static_cast<uintptr_t>(31));
+          // Uniform per JIT target.
+          const bool s8 = mom::nvidia::wmma_s8_target();
+          const bool f16 = !s8 && mom::nvidia::wmma_f16_target();
+          const int tile_words = f16 ? 128 : 64, line_words = tile_words / 16;
+          uint32_t* const b_tiles = a_tiles + 16 * tile_words;
+          auto rows_a = sycl::address_space_cast<sycl::access::address_space::global_space,
+                                                 sycl::access::decorated::no>(
+              reinterpret_cast<const PearlWords4*>(B.Ap));
+          auto rows_b = sycl::address_space_cast<sycl::access::address_space::global_space,
+                                                 sycl::access::decorated::no>(
+              reinterpret_cast<const PearlWords4*>(B.Bp));
+          uint32_t cells[tiles][8] = {};      // cumulative 32-bit cells of the warp's tiles
+          uint32_t partial[TR][TC][8] = {};   // this rank chunk: FP32, s32 or DP4A bits
+          uint32_t transcript[regs] = {};
+          int chunk = 0;
+          // 64 A' rows and 64 B' columns of four 16-byte slices each: two slices per item. Each
+          // stage's slices are fetched into registers before the previous stage's multiplies, so
+          // their global latency overlaps Tensor Core work while shared memory stays single-buffered.
+          PearlWords4 next_a[copies], next_b[copies];
+          const auto fetch = [&](const int stage) {
+            for (int c = 0; c < copies; ++c) {
+              const int copy = local + c * group_size, line = copy / 4, slice = copy % 4;
+              if (copy >= 4 * kPearlTensorBlock)
+                break;
+              const size_t at = static_cast<size_t>(stage) * 4 + static_cast<size_t>(slice);
+              next_a[c] = rows_a[(row_base + line) * slices_per_row + at];
+              next_b[c] = rows_b[(col_base + line) * slices_per_row + at];
+            }
+          };
+          fetch(0);
+          for (int stage = 0; stage < stages; ++stage) {
+            for (int c = 0; c < copies; ++c) {
+              const int copy = local + c * group_size, line = copy / 4, slice = copy % 4;
+              if (copy >= 4 * kPearlTensorBlock)
+                break;
+              const int offset = (line / 16 * 4 + slice) * tile_words + line % 16 * line_words;
+              for (int w = 0; w < 4; ++w) {
+                if (f16) {
+                  mom::nvidia::s8x4_to_f16x2(next_a[c].w[w], a_tiles[offset + 2 * w],
+                                             a_tiles[offset + 2 * w + 1]);
+                  mom::nvidia::s8x4_to_f16x2(next_b[c].w[w], b_tiles[offset + 2 * w],
+                                             b_tiles[offset + 2 * w + 1]);
+                } else {
+                  a_tiles[offset + w] = next_a[c].w[w];
+                  b_tiles[offset + w] = next_b[c].w[w];
+                }
+              }
+            }
+            sycl::group_barrier(it.get_group());
+            if (stage + 1 < stages)
+              fetch(stage + 1);
+            for (int depth = 0; depth < 4; ++depth) {
+              const uint32_t* a_tile[TR];
+              const uint32_t* b_tile[TC];
+              for (int i = 0; i < TR; ++i)
+                a_tile[i] = a_tiles + ((warp_row + i) * 4 + depth) * tile_words;
+              for (int j = 0; j < TC; ++j)
+                b_tile[j] = b_tiles + ((warp_col + j) * 4 + depth) * tile_words;
+              if (s8 || f16) {
+                const uint32_t* const (&a_ref)[TR] = a_tile;
+                const uint32_t* const (&b_ref)[TC] = b_tile;
+                mom::nvidia::wmma_grid<TR, TC>(s8, partial, a_ref, b_ref);
+              } else {
+                // Lane l owns column l % 16 and rows 8 * (l / 16) + e of every tile.
+                for (int i = 0; i < TR; ++i)
+                  for (int j = 0; j < TC; ++j)
+                    for (int e = 0; e < 8; ++e)
+                      for (int w = 0; w < 4; ++w)
+                        partial[i][j][e] = mom::nvidia::dot4_s8<true>(
+                            a_tile[i][(8 * (lane / 16) + e) * 4 + w],
+                            b_tile[j][lane % 16 * 4 + w], partial[i][j][e]);
+              }
+            }
+            // Every warp has read this stage before the next one overwrites it.
+            sycl::group_barrier(it.get_group());
+            if ((stage + 1) % stages_per_rank != 0)
+              continue;
+            // Fold the cumulative tiles into transcript slot chunk % 16. The transcript XORs every
+            // cell, so each path may assign its fragment cells to lanes in its own order.
+            const int slot = chunk % 16;
+            for (int t = 0; t < tiles; ++t) {
+              uint32_t folded = 0;
+              for (int e = 0; e < 8; ++e) {
+                uint32_t& bits = partial[t / TC][t % TC][e];
+                cells[t][e] += f16 ? static_cast<uint32_t>(static_cast<int32_t>(
+                                         sycl::bit_cast<float>(bits)))
+                                   : bits;
+                bits = 0;
+                folded ^= cells[t][e];
+              }
+              folded = sycl::reduce_over_group(sg, folded, sycl::bit_xor<uint32_t>{});
+              if (lane == t * lanes + slot % lanes)
+                for (int r = 0; r < regs; ++r)
+                  if (r == slot / lanes)
+                    transcript[r] = rotl(transcript[r], 13) ^ folded;
+            }
+            ++chunk;
+          }
+          // Each tile's leading lane gathers its 16 transcript words.
+          const int leader = lane / lanes * lanes;
+          uint32_t words[16];
+          for (int r = 0; r < regs; ++r)
+            for (int i = 0; i < lanes; ++i)
+              words[r * lanes + i] = sycl::select_from_group(sg, transcript[r], leader + i);
+          if (lane % lanes != 0 || lane / lanes >= tiles)
+            return;
+          const int t = lane / lanes;
+          const uint32_t tile_row = static_cast<uint32_t>(row_base) + (warp_row + t / TC) * 16;
+          const uint32_t tile_col = static_cast<uint32_t>(col_base) + (warp_col + t % TC) * 16;
+          if (dbg) {
+            sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
+                             sycl::access::address_space::global_space>
+                checksum(B.result->chk);
+            checksum.fetch_add(tile_mix(tile_row, tile_col, words));
+          }
+          uint8_t jackpot[32];
+          if (tile_wins(words, B.cA, B.target, jackpot)) {
+            sycl::atomic_ref<int, sycl::memory_order::relaxed, sycl::memory_scope::device,
+                             sycl::access::address_space::global_space>
+                found(B.result->found);
+            if (const int winner_slot = found.fetch_add(1); winner_slot < kPearlhashWinners) {
+              Winner& winner = B.result->winners[winner_slot];
+              B.result->seed = seed;
+              winner.row = tile_row;
+              winner.col = tile_col;
+              for (int i = 0; i < 32; ++i)
+                winner.jackpot[i] = jackpot[i];
+            }
+          }
+        });
+  });
+}
+
+static void search_tensor(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m,
+                          const int n, const int k, const int rank, const bool dbg) {
+  if (!pearlhash_tensor_search_supports(bb, m, n, k, rank))
+    throw std::string("PearlHash tensor search does not match the proof geometry");
+  search_tensor_shape<2, 2>(q, bb, seed, m, n, k, rank, dbg);
+}
+#endif

@@ -9,7 +9,7 @@ static PearlHashSearchBackend
 attempt(sycl::queue& q, Buffers& b, uint32_t seed, int m, int n, int k, int rank,
         const std::string& backend, PearlHashHipSearch* hip, PearlHashCudaSearch* cuda,
         sycl::queue* hip_prep_queue, bool validate_native = false, bool cuda_tensor = false,
-        bool cuda_f16 = false, bool pair_dist8 = false, bool fixed_b_reuse = false,
+        bool cuda_matrix = false, bool pair_dist8 = false, bool fixed_b_reuse = false,
         const sycl::event* roots_override = nullptr) {
   const sycl::device device = q.get_device();
   // Only the already-admitted native CUDA pair route may skip B preparation.  Every other
@@ -68,7 +68,7 @@ attempt(sycl::queue& q, Buffers& b, uint32_t seed, int m, int n, int k, int rank
   [[maybe_unused]] constexpr bool is_cuda = false;
 #endif
 #if !defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  (void)cuda_f16;
+  (void)cuda_matrix;
 #endif
   // MOM_PEARLHASH_CHK cross-validates the search checksum on every path (diagnostic).
   const bool dbg = validate_native || mom_env_flag("MOM_PEARLHASH_CHK").value_or(false);
@@ -178,9 +178,10 @@ attempt(sycl::queue& q, Buffers& b, uint32_t seed, int m, int n, int k, int rank
   }
   mark("ab");
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  if (is_cuda && tuned_sycl && cuda_f16 && rank > 0 && rank <= 1024 && rank % 16 == 0) {
-    search_t<2, 4, true, true>(q, b, seed, m, n, k, rank, dbg);
-    mark("search_f16_matrix");
+  if (is_cuda && tuned_sycl && cuda_matrix &&
+      pearlhash_tensor_search_supports(b, m, n, k, rank)) {
+    search_tensor(q, b, seed, m, n, k, rank, dbg);
+    mark("search_tensor");
     return PearlHashSearchBackend::sycl;
   }
 #endif

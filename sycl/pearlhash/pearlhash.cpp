@@ -18,6 +18,7 @@
 #include "../nvidia-features.h"
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
 #include "../nvidia-dot.h"
+#include "../nvidia-matrix.h"
 #endif
 #endif
 #include "../../native/job-boundary.h"
@@ -87,6 +88,7 @@ namespace mom_pearlhash {
 
 #include "matrix.inc"
 
+#include "tensor-search.inc"
 #include "sycl-search.inc"
 
 // NVIDIA pearlhash throughput lives entirely in the int8 Tensor Cores, reached here through the
@@ -325,7 +327,7 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
     }
     search_backend =
         attempt(q, b, attempt_seed, m, n, k, rank, backend, &st.hip, &st.cuda,
-        hip_jit ? &st.prep_queue : nullptr, is_test, st.cuda_tensor, st.cuda_f16, pair_dist8,
+        hip_jit ? &st.prep_queue : nullptr, is_test, st.cuda_tensor, st.cuda_matrix, pair_dist8,
         reuse_fixed_b, compact_mode && reuse_fixed_b ? &compact_roots_ready : nullptr);
     // Start after submission: a first call can include synchronous device-image/JIT setup, and feeding
     // that one-off cost into the wait EMA makes later completed GPU attempts sleep needlessly.

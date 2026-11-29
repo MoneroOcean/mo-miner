@@ -49,7 +49,7 @@ const logicSuite = [
   "tests/native-windows-gpu-handoff.js", "tests/native-windows-cudart.js",
   "tests/nvidia-compatibility.js", "tests/intel-device-selection.js", "tests/c29-seed-unroll.js", "tests/gpu-test-matrix-order.js", "tests/integrated-gpu-modes.js",
   "tests/nvrtc-installer.js",
-  "tests/pearlhash-f16-lowering.js",
+  "tests/nvidia-tensor-lowering.js",
   "tests/readme-performance.js", "tests/sorted-key-literals.js", "tests/benchmark-scripts.js", "tests/windows-command.js",
   "tests/pool-transport.js", "tests/helper-workers.js", "tests/release-archive.js",
   "tests/build-release.js", "tests/native-build-release.js", "tests/native-sdk-fetch.js", "tests/native-ci.js", "tests/native-ci-jobs.js", "tests/workflows.js", "tests/native-windows-llvm-state.js", "tests/native-windows-llvm-ci-job.js", "tests/native-windows-host-sdk-inputs.js", "tests/native-windows-gpu-config.js", "tests/native-windows-gpu-ci-job.js", "tests/native-linux-llvm-tools.js", "tests/native-gnu-headers.js", "tests/native-jit-base.js", "tests/native-sycl-sdk.js", "tests/native-dpcpp-sdk.js", "tests/native-dpcpp-component.js", "tests/native-comgr-sdk.js", "tests/native-rocm-host-runtime.js", "tests/native-rocm-resources.js", "tests/native-comgr-link.js", "tests/native-windows-sycl.js",

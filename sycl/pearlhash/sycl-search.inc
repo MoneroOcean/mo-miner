@@ -90,106 +90,9 @@ static void search_cpu(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, 
   }
 }
 
-#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-// The SSCP reflection pass resolves this existing runtime field by its query suffix.
-extern "C" bool __acpp_sscp_jit_reflect_knows_ptx_version();
-extern "C" int __acpp_sscp_jit_reflect_ptx_version();
-struct PearlPtxVersion {
-  static bool is_known() { return __acpp_sscp_jit_reflect_knows_ptx_version(); }
-  static int get() { return __acpp_sscp_jit_reflect_ptx_version(); }
-};
-// Target reflection is immutable across the warp/rank loop, including the rare DP4A fallback.
-static inline bool pearlhash_uses_wmma_f16() {
-  __acpp_if_target_sscp(
-    namespace jit = sycl::AdaptiveCpp_jit;
-    namespace query = jit::reflection_query;
-    if (jit::knows<query::compiler_backend>() &&
-        jit::reflect<query::compiler_backend>() == jit::compiler_backend::ptx &&
-        jit::knows<query::target_vendor_id>() &&
-        jit::reflect<query::target_vendor_id>() == jit::vendor_id::nvidia &&
-        jit::knows<query::target_arch>() &&
-        jit::reflect<query::target_arch>() >= 70 &&
-        !mom::nvidia::has_int8_mma(jit::reflect<query::target_arch>()) &&
-        jit::knows<PearlPtxVersion>() && jit::reflect<PearlPtxVersion>() >= 60)
-      return true;
-  )
-  return false;
-}
-
-// All signed int8 inputs are exact half values; the first element occupies the low 16 bits.
-static inline uint32_t pearlhash_f16x2_s8(int8_t low, int8_t high) {
-  __acpp_if_target_sscp(
-    if (pearlhash_uses_wmma_f16()) {
-      // Avoid the generic half type's software IEEE conversion in this inner loop.
-      uint32_t packed;
-      asm volatile("%{ .reg .b16 lo,hi;\n"
-                   "cvt.rn.f16.s32 lo,%1; cvt.rn.f16.s32 hi,%2;\n"
-                   "mov.b32 %0,%{lo,hi%}; %}\n"
-                   : "=r"(packed)
-                   : "r"(static_cast<int>(low)), "r"(static_cast<int>(high)));
-      return packed;
-    }
-  )
-  const uint32_t lo = sycl::bit_cast<uint16_t>(static_cast<sycl::half>(static_cast<int>(low)));
-  const uint32_t hi = sycl::bit_cast<uint16_t>(static_cast<sycl::half>(static_cast<int>(high)));
-  return lo | (hi << 16);
-}
-
-// WMMA loads distribute opaque fragments from canonical shared A-row/B-column matrices.
-static inline void pearlhash_wmma_m16n16k16_f16(
-    float c[8], const uint32_t* a, const uint32_t* b) {
-#define MOM_PEARLHASH_WMMA(SUFFIX) \
-      asm volatile("%{ .reg .f32 f<8>; .reg .b32 a<8>, b<8>;\n" \
-                   ".reg .u64 ap, bp; .reg .u32 as, bs;\n" \
-                   "cvta.to.shared.u64 ap,%8; cvta.to.shared.u64 bp,%9;\n" \
-                   "cvt.u32.u64 as,ap; cvt.u32.u64 bs,bp;\n" \
-                   "wmma.load.a.sync" SUFFIX ".m16n16k16.row.shared.f16 " \
-                   "%{a0,a1,a2,a3,a4,a5,a6,a7%}, [as], 16;\n" \
-                   "wmma.load.b.sync" SUFFIX ".m16n16k16.col.shared.f16 " \
-                   "%{b0,b1,b2,b3,b4,b5,b6,b7%}, [bs], 16;\n" \
-                   "mov.b32 f0,%0; mov.b32 f1,%1; mov.b32 f2,%2; mov.b32 f3,%3;\n" \
-                   "mov.b32 f4,%4; mov.b32 f5,%5; mov.b32 f6,%6; mov.b32 f7,%7;\n" \
-                   "wmma.mma.sync" SUFFIX ".m16n16k16.row.col.f32.f32 " \
-                   "%{f0,f1,f2,f3,f4,f5,f6,f7%}, %{a0,a1,a2,a3,a4,a5,a6,a7%}, " \
-                   "%{b0,b1,b2,b3,b4,b5,b6,b7%}, %{f0,f1,f2,f3,f4,f5,f6,f7%};\n" \
-                   "mov.b32 %0,f0; mov.b32 %1,f1; mov.b32 %2,f2; mov.b32 %3,f3;\n" \
-                   "mov.b32 %4,f4; mov.b32 %5,f5; mov.b32 %6,f6; mov.b32 %7,f7; %}\n" \
-                   : "+r"(bits[0]), "+r"(bits[1]), "+r"(bits[2]), "+r"(bits[3]), \
-                     "+r"(bits[4]), "+r"(bits[5]), "+r"(bits[6]), "+r"(bits[7]) \
-                   : "l"(a_address), "l"(b_address) \
-                   : "memory");
-  __acpp_if_target_sscp(
-    if (pearlhash_uses_wmma_f16()) {
-      // Integer constraints survive the SSCP host frontend. PTX mov.b32 only reinterprets
-      // the same FP32 bits, avoiding either a host-only floating constraint or conversion.
-      uint32_t bits[8];
-      for (int i = 0; i < 8; ++i)
-        bits[i] = sycl::bit_cast<uint32_t>(c[i]);
-      const uint64_t a_address = reinterpret_cast<uintptr_t>(a);
-      const uint64_t b_address = reinterpret_cast<uintptr_t>(b);
-      // Convert generic pointers, not their low bits; the clobber orders hidden shared reads.
-      // PTX before 6.3 implies alignment; later versions require the explicit modifier.
-      if (sycl::AdaptiveCpp_jit::reflect<PearlPtxVersion>() >= 63) {
-        MOM_PEARLHASH_WMMA(".aligned");
-      } else {
-        MOM_PEARLHASH_WMMA("");
-      }
-      for (int i = 0; i < 8; ++i)
-        c[i] = sycl::bit_cast<float>(bits[i]);
-    }
-  )
-#undef MOM_PEARLHASH_WMMA
-}
-// ACPP's dynamic shared base is only declared 4-byte aligned. Leave headroom and
-// align the interior pointer explicitly; over-aligning this type can hide that gap.
-struct PearlF16Scratch { uint32_t words[520]; };
-static_assert(alignof(PearlF16Scratch) == alignof(uint32_t) && sizeof(PearlF16Scratch) == 2080,
-              "WMMA scratch needs 32-byte headroom before its 512-word reduction");
-#endif
 // Keep one argument order when HIP and CUDA share a translation unit: proof geometry must not
 // occupy the optional instruction flags. Unsupported instruction bodies remain compiler-gated.
-template <int ER, int EC, bool Native = false, bool FP16Matrix = false,
-          int Rows = 16, int Cols = 16>
+template <int ER, int EC, bool Native = false, int Rows = 16, int Cols = 16>
 // Submit the selected portable/native SYCL tile specialization without changing proof semantics.
 static void search_t(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, int n, int k,
                      int rank, bool dbg) {
@@ -199,14 +102,9 @@ static void search_t(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, in
   static_assert(Rows * Cols <= 256 && Rows % ER == 0 && Cols % EC == 0,
                 "pearlhash portable: micro-tiles must divide the proof of at most 256 cells");
   static_assert((WG & (WG - 1)) == 0, "pearlhash portable: work-group size must be a power of two");
-#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  static_assert(!FP16Matrix || (Native && ER * EC == 8 && Rows == 16 && Cols == 16),
-                "pearlhash f16: one full warp owns one 16x16 tile");
-#endif
   auto B = bb;
-  // Logical tiles map through the opening axes; the f16 matrix path stages contiguous rows.
-  if (B.proof_rows.count() != Rows || B.proof_cols.count() != Cols ||
-      (FP16Matrix && !(B.proof_rows == kSquareAxis && B.proof_cols == kSquareAxis)))
+  // Logical tiles map through the opening axes.
+  if (B.proof_rows.count() != Rows || B.proof_cols.count() != Cols)
     throw std::string("PearlHash portable search does not match the proof geometry");
   const uint32_t tilesH = B.proof_rows.tiles(static_cast<uint32_t>(m)),
                  tilesW = B.proof_cols.tiles(static_cast<uint32_t>(n));
@@ -231,13 +129,10 @@ static void search_t(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, in
   }
 #endif
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  if constexpr (FP16Matrix) {
-    // Reuse the native CUDA cache-order override without changing the default order.
-    unsigned long configured = 0;
-    if (mom_parse_env_ulong("MOM_PEARLHASH_CU_BLK", configured) &&
-        configured <= static_cast<unsigned long>(std::numeric_limits<int>::max()))
-      cache_block = static_cast<int>(configured);
-  }
+  // Pascal's DP4A search reuses the matrix panels in L2 with 16x16 tile blocks, as the SM 7.x
+  // tensor search does (tensor-search.inc).
+  if constexpr (Native)
+    cache_block = pearlhash_cuda_legacy_cache_block();
 #endif
   const bool blocked = cache_block > 1 &&
                        static_cast<uint64_t>(cache_block) * cache_block <=
@@ -254,12 +149,7 @@ static void search_t(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, in
   for (size_t group_base = 0; group_base < ntiles; group_base += max_groups_per_launch) {
     const size_t group_count = std::min(max_groups_per_launch, ntiles - group_base);
     auto launch = q.submit([&](sycl::handler& h) {
-#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-      using Scratch = std::conditional_t<FP16Matrix, PearlF16Scratch, uint32_t>;
-      sycl::local_accessor<Scratch, 1> red(FP16Matrix ? 1 : WG * 16, h);
-#else
       sycl::local_accessor<uint32_t, 1> red(WG * 16, h);
-#endif
       // Explicit capture list (not [=]): keeps the kernel-lambda layout identical across the host, spir64
       // and nvptx passes (the nvptx body is #ifdef'd out below), so the dual-compiler combined build's
       // "Unexpected kernel lambda size" static assert stays satisfied.
@@ -279,21 +169,6 @@ static void search_t(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, in
           C = g % tilesW;
         }
         const int lid = (int)it.get_local_linear_id();
-        auto red_word = [&](int index) -> uint32_t& {
-#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-          if constexpr (FP16Matrix) {
-            const uintptr_t raw = reinterpret_cast<uintptr_t>(&red[0].words[0]);
-            return reinterpret_cast<uint32_t*>((raw + 31) & ~uintptr_t{31})[index];
-          } else
-#endif
-            return red[index];
-        };
-#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-        const bool f16_matrix = FP16Matrix && pearlhash_uses_wmma_f16();
-        const int c4step = f16_matrix ? 4 : 1;
-#else
-        constexpr int c4step = 1;
-#endif
         const int r0 = (lid / BW) * ER, c0 = (lid % BW) * EC; // this work-item's micro-tile origin
         const uint32_t rowBase = B.proof_rows.origin(R), colBase = B.proof_cols.origin(C);
         // A'/B' read as int32 words (4 packed int8) straight from global -- the L2 absorbs the per-tile
@@ -321,40 +196,8 @@ static void search_t(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, in
         for (int w = 0; w < 16; w++)
           pX[w] = 0; // this work-item's partial 16-word transcript
         for (int rc = 0; rc < nb; rc++) {
-#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-          [[maybe_unused]] float rank_acc[8]{};
-#endif
           const int c4lo = rc * (rank / 4), c4hi = c4lo + (rank / 4);
-          for (int c4 = c4lo; c4 < c4hi; c4 += c4step) {
-#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-            bool f16_step = false;
-            if constexpr (FP16Matrix)
-              if (f16_matrix) {
-                for (int part = 0; part < 2; ++part) {
-                  const int word = lid + part * WG, row = word / 4, depth = word % 4;
-                  const uint32_t aw = static_cast<uint32_t>(
-                      A32[(rowBase + static_cast<size_t>(row)) * k4 + c4 + depth]);
-                  const uint32_t bw = static_cast<uint32_t>(
-                      B32[(colBase + static_cast<size_t>(row)) * k4 + c4 + depth]);
-                  red_word(2 * word) =
-                      pearlhash_f16x2_s8(static_cast<int8_t>(aw), static_cast<int8_t>(aw >> 8));
-                  red_word(2 * word + 1) =
-                      pearlhash_f16x2_s8(static_cast<int8_t>(aw >> 16), static_cast<int8_t>(aw >> 24));
-                  red_word(128 + 2 * word) =
-                      pearlhash_f16x2_s8(static_cast<int8_t>(bw), static_cast<int8_t>(bw >> 8));
-                  red_word(128 + 2 * word + 1) =
-                      pearlhash_f16x2_s8(static_cast<int8_t>(bw >> 16), static_cast<int8_t>(bw >> 24));
-                }
-                // This specialization is one full CUDA warp; order its shared writes explicitly.
-                sycl::group_barrier(it.get_sub_group(), sycl::memory_scope::sub_group);
-                pearlhash_wmma_m16n16k16_f16(rank_acc, &red_word(0), &red_word(128));
-                // Consume before the next stage, and before reusing this object for reduction.
-                sycl::group_barrier(it.get_sub_group(), sycl::memory_scope::sub_group);
-                f16_step = true;
-              }
-            // Uniform unknown reflection retains exact 2x4 DP4A, not a trap or mixed C mapping.
-            if (!f16_step)
-#endif
+          for (int c4 = c4lo; c4 < c4hi; c4++) {
             {
               int32_t bw[EC];
               for (int j = 0; j < EC; j++)
@@ -382,14 +225,6 @@ static void search_t(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, in
               }
             }
           }
-#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-          if constexpr (FP16Matrix)
-            for (int cell = 0; cell < 8; ++cell)
-              // rank<=1024 bounds every partial by 2^24. Convert signed first, then add
-              // modulo 2^32; retaining cumulative C in FP32 would change the transcript.
-              acc[cell / EC][cell % EC] +=
-                  static_cast<uint32_t>(static_cast<int32_t>(rank_acc[cell]));
-#endif
           uint32_t lx = 0;
           for (int i = 0; i < ER; i++)
             for (int j = 0; j < EC; j++)
@@ -400,12 +235,12 @@ static void search_t(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, in
         // Single batched work-group reduction: XOR every work-item's 16-word partial transcript together.
         auto grp = it.get_group();
         for (int w = 0; w < 16; w++)
-          red_word(lid * 16 + w) = pX[w];
+          red[lid * 16 + w] = pX[w];
         sycl::group_barrier(grp);
         for (int half = WG >> 1; half > 0; half >>= 1) {
           if (lid < half)
             for (int w = 0; w < 16; w++)
-              red_word(lid * 16 + w) ^= red_word((lid + half) * 16 + w);
+              red[lid * 16 + w] ^= red[(lid + half) * 16 + w];
           sycl::group_barrier(grp);
         }
         if (lid == 0) {
@@ -413,7 +248,7 @@ static void search_t(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, in
           // rotl-fold of each cumulative tile part used by search_esimd and CUDA-SYCL.
           uint32_t t16[16];
           for (int w = 0; w < 16; w++)
-            t16[w] = red_word(w);
+            t16[w] = red[w];
           if (dbg) {
             sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
                              sycl::access::address_space::global_space>
@@ -451,7 +286,7 @@ static void search(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, int 
   // pattern shares the 16x16 tiling below.
 #if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   if (bb.proof_rows == kCompactRows && bb.proof_cols == kCompactCols)
-    return search_t<3, 1, false, false, 24, 8>(q, bb, seed, m, n, k, rank, dbg);
+    return search_t<3, 1, false, 24, 8>(q, bb, seed, m, n, k, rank, dbg);
 #endif
 #if defined(MOM_SYCL_HAS_HIP)
   // HIP keeps its measured-best 2x2 dp4a path (RX 9060 XT: 750 vs 496 GH/s for 2x2 versus the
@@ -460,7 +295,7 @@ static void search(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, int 
   if (is_hip) {
     // Source-JIT fallback and native correctness checks must retain the job's proof geometry.
     if (bb.proof_rows == kAmdLaneRows && bb.proof_cols == kAmdLaneCols)
-      return search_t<13, 1, false, false, 52, 4>(q, bb, seed, m, n, k, rank, dbg);
+      return search_t<13, 1, false, 52, 4>(q, bb, seed, m, n, k, rank, dbg);
     // Keep several fully typed dp4a micro-tiles in the architecture-neutral image. This is a host
     // dispatch, so each hot kernel contains no runtime tile branch. MOM_PEARLHASH_AMD_DP4A_TILE is a
     // tuning/validation override; 2x2 remains the measured default until the final AMD SSCP sweep.
