@@ -9,7 +9,14 @@ static sycl::event etchash_search_kernel(
     const uint32_t* const __restrict__ d_dag, const FastModData dag_mod,
     const uint32_t intensity, const uint8_t* const d_target, EtchashResult* const d_result,
     const bool is_test) {
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  // NVIDIA below SM 8.0: at this kernel's ~92 registers an SM keeps about 20 warps resident. Groups
+  // of 64 fill them with half the barrier width; 256 fits only two groups (16 warps), and 32 would
+  // hit Turing's 16-block limit (16 warps).
+  constexpr unsigned GROUP4_WORKGROUP = 64;
+#else
   constexpr unsigned GROUP4_WORKGROUP = 128;
+#endif
   constexpr unsigned GROUP4_SEED_WORDS = GROUP4_WORKGROUP * 16;
   if (intensity > std::numeric_limits<uint32_t>::max() - (GROUP4_WORKGROUP - 1))
     throw std::string("Etchash intensity is too large");
@@ -70,29 +77,36 @@ static sycl::event etchash_search_kernel(
             for (unsigned w = 0; w < 8; ++w)
               mix[w] = seeds[seed_base + ((lane4 * 8 + w) & 15U)];
 
-            for (unsigned i = 0; i < ETHASH_ACCESSES; ++i) {
-              const uint32_t selected_lane = (i & (ETHASH_MIX_WORDS - 1)) >> 3;
-              const uint32_t selected_word = i & 7U;
-              const uint32_t page_candidate =
-                  lane4 == selected_lane
-                      ? fast_mod_dev(fnv_dev(seed0 ^ i, mix[selected_word]), dag_mod)
-                      : 0;
-              uint32_t page;
-#if defined(MOM_SYCL_PORTABLE_OPENCL)
-              exchange[lid] = page_candidate;
-              item.barrier(sycl::access::fence_space::local_space);
-              page = exchange[group4_base + selected_lane];
-              item.barrier(sycl::access::fence_space::local_space);
-#else
-              page = mom_select_from_group(sg, page_candidate, sg_group4_base + selected_lane);
-#endif
-              const uint32_t base = page * ETHASH_MIX_WORDS + lane4 * 8;
-              const auto dag_words = *reinterpret_cast<const sycl::vec<uint64_t, 4>*>(d_dag + base);
+            // Each run of eight accesses takes its page seeds from one lane's mix words in order.
+            // Unrolling the run makes the word index static, keeping mix in registers; a dynamic
+            // index sent mix through local memory on every access (AdaptiveCpp CUDA on Volta).
+            for (unsigned run = 0; run < ETHASH_ACCESSES; run += 8) {
+              const uint32_t selected_lane = (run & (ETHASH_MIX_WORDS - 1)) >> 3;
 #pragma unroll
-              for (unsigned w = 0; w < 4; ++w) {
-                const uint64_t dag_pair = dag_words[w];
-                mix[w * 2] = fnv_dev(mix[w * 2], static_cast<uint32_t>(dag_pair));
-                mix[w * 2 + 1] = fnv_dev(mix[w * 2 + 1], static_cast<uint32_t>(dag_pair >> 32));
+              for (unsigned selected_word = 0; selected_word < 8; ++selected_word) {
+                const unsigned i = run + selected_word;
+                const uint32_t page_candidate =
+                    lane4 == selected_lane
+                        ? fast_mod_dev(fnv_dev(seed0 ^ i, mix[selected_word]), dag_mod)
+                        : 0;
+                uint32_t page;
+#if defined(MOM_SYCL_PORTABLE_OPENCL)
+                exchange[lid] = page_candidate;
+                item.barrier(sycl::access::fence_space::local_space);
+                page = exchange[group4_base + selected_lane];
+                item.barrier(sycl::access::fence_space::local_space);
+#else
+                page = mom_select_from_group(sg, page_candidate, sg_group4_base + selected_lane);
+#endif
+                const uint32_t base = page * ETHASH_MIX_WORDS + lane4 * 8;
+                const auto dag_words =
+                    *reinterpret_cast<const sycl::vec<uint64_t, 4>*>(d_dag + base);
+#pragma unroll
+                for (unsigned w = 0; w < 4; ++w) {
+                  const uint64_t dag_pair = dag_words[w];
+                  mix[w * 2] = fnv_dev(mix[w * 2], static_cast<uint32_t>(dag_pair));
+                  mix[w * 2 + 1] = fnv_dev(mix[w * 2 + 1], static_cast<uint32_t>(dag_pair >> 32));
+                }
               }
             }
 
