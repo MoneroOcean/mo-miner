@@ -68,7 +68,8 @@ public:
 
   // Create an independent ordered queue and allocate only a device-supported arena plan.
   explicit Session(const sycl::queue& source, const SessionOptions& options = {})
-      : queue_(make_queue(source, options.collect_stage_times)),
+      : queue_(source.get_context(), source.get_device(),
+               mom_in_order_properties(options.collect_stage_times)),
         options_(options), lifecycle_(Layout::slot_count) {
 #ifdef MOM_SYCL_HAS_HIP
     cache_partition_inputs_ = queue_.get_device().get_info<sycl::info::device::local_mem_size>() >=
@@ -176,13 +177,8 @@ public:
       std::copy_n(fast_readback->counts.begin(), 5, report.overflow_counts.begin());
       report.zero_root_count = fast_readback->counts[5];
       if (options_.collect_stage_times)
-        for (unsigned i = 0; i < stages.size(); ++i) {
-          const auto start = stages[i].get_profiling_info<
-              sycl::info::event_profiling::command_start>();
-          const auto end = stages[i].get_profiling_info<
-              sycl::info::event_profiling::command_end>();
-          report.stage_ms[i] = static_cast<double>(end - start) / 1.0e6;
-        }
+        for (unsigned i = 0; i < stages.size(); ++i)
+          report.stage_ms[i] = mom_event_ms(stages[i]);
 
       if (!lifecycle_.generated(report.overflow_counts[0]))
         return capacity_report(report, "level-zero bucket arena overflow");
@@ -255,16 +251,6 @@ private:
   static_assert(sizeof(FastReadback) == 6u * sizeof(std::uint32_t) +
                 Layout::recovered_valid_bytes +
                 fast_candidate_roots * Spec::proof_indices * sizeof(std::uint32_t));
-
-  // Preserve the source device/context while enforcing ordered dependencies and optional profiling.
-  static sycl::queue make_queue(const sycl::queue& source, const bool profile) {
-    if (profile)
-      return sycl::queue(source.get_context(), source.get_device(),
-                         sycl::property_list{sycl::property::queue::in_order{},
-                                             sycl::property::queue::enable_profiling{}});
-    return sycl::queue(source.get_context(), source.get_device(),
-                       sycl::property_list{sycl::property::queue::in_order{}});
-  }
 
   // UsmPtr members free on queue_, so they follow it; the plain pointers alias owned storage.
   // Kernel helpers that deduce a record type from its pointer take .get().

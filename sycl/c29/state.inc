@@ -143,11 +143,7 @@ struct C29Profile {
 
     for (const C29ProfileEvent& entry : events) {
       try {
-        const uint64_t start =
-            entry.event.get_profiling_info<sycl::info::event_profiling::command_start>();
-        const uint64_t end =
-            entry.event.get_profiling_info<sycl::info::event_profiling::command_end>();
-        const double ms = static_cast<double>(end - start) / 1000000.0;
+        const double ms = mom_event_ms(entry.event);
         total_ms += ms;
         std::printf("[c29-profile] device %-26s %.3f ms\n", entry.name, ms);
       } catch (const sycl::exception& e) {
@@ -255,12 +251,8 @@ struct C29State {
   // Bind buffers and results to one ordered device queue, enabling timestamps only on diagnostic runs.
   explicit C29State(const std::string& dev_str)
       : device(get_dev(dev_str)),
-        queue(c29_profile_mode() == C29ProfileMode::device
-                  ? sycl::queue{device, mom_sycl_async_rethrow("c29"),
-                                sycl::property_list{sycl::property::queue::in_order{},
-                                                    sycl::property::queue::enable_profiling{}}}
-                  : sycl::queue{device, mom_sycl_async_rethrow("c29"),
-                                sycl::property_list{sycl::property::queue::in_order{}}}),
+        queue(device, mom_sycl_async_rethrow("c29"),
+              mom_in_order_properties(c29_profile_mode() == C29ProfileMode::device)),
         buffers(device) {
     result_state = std::make_shared<C29ResultState>();
   }

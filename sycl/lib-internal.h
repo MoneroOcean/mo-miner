@@ -706,6 +706,22 @@ inline sycl::async_handler mom_sycl_async_rethrow(const char* const algorithm) {
   };
 }
 
+// In-order queue properties. Event timestamps cost submission time, so only diagnostic profilers
+// enable them.
+inline sycl::property_list mom_in_order_properties(const bool profile) {
+  if (profile)
+    return sycl::property_list{sycl::property::queue::in_order{},
+                               sycl::property::queue::enable_profiling{}};
+  return sycl::property_list{sycl::property::queue::in_order{}};
+}
+
+// Device execution time of a completed event on a profiling queue, in milliseconds.
+inline double mom_event_ms(const sycl::event& event) {
+  const uint64_t start = event.get_profiling_info<sycl::info::event_profiling::command_start>();
+  const uint64_t end = event.get_profiling_info<sycl::info::event_profiling::command_end>();
+  return static_cast<double>(end - start) / 1.0e6;
+}
+
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
 // HIP tables of 4 GiB and more: see hip-split-table.inc. The margin keeps a request that the
 // runtime rounds up from reaching the slow single-allocation size.

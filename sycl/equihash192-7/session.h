@@ -58,7 +58,8 @@ public:
   // Create an ordered queue and allocate persistent storage after checking the device limits.
   // MOM_EQUIHASH192_7_PROFILE enables queue profiling and per-stage timing reports.
   explicit Session(const sycl::device& device)
-      : queue_(make_queue(device, mom_env_flag("MOM_EQUIHASH192_7_PROFILE").value_or(false))),
+      : queue_(device,
+               mom_in_order_properties(mom_env_flag("MOM_EQUIHASH192_7_PROFILE").value_or(false))),
         level_zero_(sycl_is_level_zero_gpu(device)) {
 #ifdef MOM_SYCL_HAS_HIP
     cache_partition_inputs_ =
@@ -358,13 +359,8 @@ private:
     const auto host_done = std::chrono::steady_clock::now();
     if (profile) {
       std::array<double, 9> stage_ms{};
-      for (unsigned i = 0; i < stages.size(); ++i) {
-        const auto start = stages[i].get_profiling_info<
-            sycl::info::event_profiling::command_start>();
-        const auto end = stages[i].get_profiling_info<
-            sycl::info::event_profiling::command_end>();
-        stage_ms[i] = static_cast<double>(end - start) / 1.0e6;
-      }
+      for (unsigned i = 0; i < stages.size(); ++i)
+        stage_ms[i] = mom_event_ms(stages[i]);
       const auto elapsed_ms = [](const auto begin, const auto end) {
         return std::chrono::duration<double, std::milli>(end - begin).count();
       };
@@ -385,14 +381,6 @@ private:
                    stage_ms[3], stage_ms[4], stage_ms[5], stage_ms[6], stage_ms[7], stage_ms[8]);
     }
     return solutions;
-  }
-
-  // Preserve in-order stage dependencies, adding timestamps only for requested profiling.
-  static sycl::queue make_queue(const sycl::device& device, const bool profile) {
-    if (profile)
-      return sycl::queue(device, sycl::property_list{
-          sycl::property::queue::in_order{}, sycl::property::queue::enable_profiling{}});
-    return sycl::queue(device, sycl::property_list{sycl::property::queue::in_order{}});
   }
 
 #ifdef MOM_SYCL_HAS_HIP

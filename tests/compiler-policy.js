@@ -7397,7 +7397,9 @@ int main() {
         modeEnum = extractCppBlock(state, "enum class C29ProfileMode {"),
         modeFunction = extractCppBlock(state, "static C29ProfileMode c29_profile_mode()"),
         profileEvent = extractCppBlock(state, "struct C29ProfileEvent {"),
-        profile = extractCppBlock(state, "struct C29Profile {");
+        profile = extractCppBlock(state, "struct C29Profile {"),
+        eventMs = extractCppBlock(fs.readFileSync(path.join(root, "sycl/lib-internal.h"), "utf8"),
+          "inline double mom_event_ms(");
       const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-c29-profile-mode-")),
         source = path.join(fixture, "profile_mode.cpp"), executable = path.join(fixture, "profile_mode");
       try {
@@ -7435,6 +7437,7 @@ static uint32_t c29_seed_local_size() { return 64; }
 static uint32_t c29_seed_blocks_per_item() { return 4; }
 ${modeEnum};
 ${modeFunction}
+${eventMs}
 ${profileEvent};
 ${profile};
 int main() {
