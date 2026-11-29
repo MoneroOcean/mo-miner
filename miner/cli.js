@@ -2,7 +2,7 @@
 
 const net = require("node:net");
 const {normalizeFingerprint} = require("../pool/tls");
-const {errorMessage} = require("../helper/validate");
+const {errorMessage, ownValue} = require("../helper/validate");
 
 /**
  * @param {{
@@ -128,7 +128,7 @@ module.exports = ({o, opt, normalizeAlgoName}) => {
       bench: parseBenchArgs,
       algos: () => undefined,
     };
-    const parser = Object.hasOwn(parsers, directive) ? parsers[directive] : null;
+    const parser = ownValue(parsers, directive);
     if (!parser) {return o.print_help("Unknown directive " + directive);}
     const positionalPrimary = parser(args);
     parseRemainingOptions(args);

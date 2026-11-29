@@ -6,7 +6,7 @@ const gpuTuning = require("../gpu-tuning");
 const {
   MAX_PEARL_PROOF_BYTES, MAX_PEARL_PROOF_BASE64, MAX_WORKER_ID_CHARS, isJobId, isJobToken, isNonceHex,
 } = require("../helper/worker-protocol");
-const {decimalInteger, isObject, isSafeIntegerAtLeast} = require("../helper/validate");
+const {decimalInteger, isObject, isSafeIntegerAtLeast, ownValue} = require("../helper/validate");
 const MAX_HEADER_HASH_HEX_CHARS = 256 * 2;
 // CompactSize plus the largest supported Equihash proof: (192,7) at 403 bytes.
 const MAX_SOLUTION_HEX_CHARS = 403 * 2;
@@ -480,7 +480,7 @@ module.exports = ({
   function messageHandler(msg) {
     if (!h.is_worker_event(msg)) {return invalidWorkerMessage();}
     const type = msg.type;
-    const handler = Object.hasOwn(masterMessageHandlers, type) ? masterMessageHandlers[type] : null;
+    const handler = ownValue(masterMessageHandlers, type);
     if (handler) {
       return handler(msg);
     }

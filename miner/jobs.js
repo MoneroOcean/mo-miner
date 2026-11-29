@@ -4,6 +4,7 @@ const crypto = require("node:crypto");
 const {hexWithoutPrefix, isValidNonce} = require("./submission");
 const {normalizeAlgoName, PROGPOW_ALGOS, ZCASH_HEADER_ALGOS, KASPA_HEADER_ALGOS} = require("./algorithms");
 const {isIdentifier, isJobToken, isTargetHex} = require("../helper/worker-protocol");
+const {ownValue} = require("../helper/validate");
 
 // Supported headers are small; leave ample room without forwarding an unbounded pool blob.
 const MAX_MINING_BLOB_HEX_CHARS = 64 * 1024 * 2;
@@ -43,13 +44,13 @@ module.exports = ({
 
   /** @param {string} algo */
   function jobDev(algo) {
-    const algoParam = opt.algo_params[algo];
+    const algoParam = ownValue(opt.algo_params, algo);
     return algoParam && algoParam.dev ? algoParam.dev : opt.job.dev;
   }
 
   /** @param {string} algo */
   function requestedJobBackend(algo) {
-    const algoParam = opt.algo_params[algo];
+    const algoParam = ownValue(opt.algo_params, algo);
     const configured = algoParam && algoParam.backend !== "auto" ? algoParam.backend : opt.job.backend;
     return compilerPolicy.validateBackend(configured || "auto");
   }
@@ -140,13 +141,13 @@ module.exports = ({
 
   /** @param {string} algo @returns {GpuTuning} */
   function configuredTuning(algo) {
-    return (opt.algo_params[algo] && opt.algo_params[algo].tuning) || {};
+    return ownValue(opt.algo_params, algo)?.tuning || {};
   }
 
   // The job-wide PearlHash matrix shape: explicit tuning, else the GPU policy profile, else defaults.
   /** @param {string | undefined} dev */
   function pearlhashShape(dev) {
-    const configured = opt.algo_params["pearlhash"];
+    const configured = ownValue(opt.algo_params, "pearlhash");
     const entries = typeof dev === "string" ? gpuTuning.parseDeviceList(dev, "pearlhash") : [];
     // CPU workers cannot share every GPU profile. Use a CPU entry as the common job shape when
     // present; complete GPU tuning is applied independently at the worker boundary.
@@ -845,7 +846,7 @@ module.exports = ({
       // FishHash v3 stores its 8-byte randomness at the end of the 180-byte header.
       job.nonceoffset = 172;
     }
-    const header = Object.hasOwn(benchHeaders, job.algo) ? benchHeaders[job.algo] : undefined;
+    const header = ownValue(benchHeaders, job.algo);
     if (header) {
       if (job.blob_hex?.length !== header.blob.length) {job.blob_hex = header.blob;}
       if (header.nonce) {job.nonce = job.nonce || header.nonce;}

@@ -1,6 +1,6 @@
 "use strict";
 
-const {errorMessage, isObject, isReservedKey} = require("../helper/validate");
+const {errorMessage, isObject, isReservedKey, ownValue} = require("../helper/validate");
 
 /** @typedef {{cpu_sockets: number, cpu_threads: number, cpu_l3cache: number}} CpuInfo */
 /** @typedef {{
@@ -146,7 +146,7 @@ module.exports = ({
     for (const [key, value] of entries) {
       if (!key.startsWith("@backend:")) {continue;}
       const algo = key.slice("@backend:".length);
-      const configured = Object.hasOwn(opt.algo_params, algo) ? opt.algo_params[algo] : undefined;
+      const configured = ownValue(opt.algo_params, algo);
       if (configured && (!configured.backend || configured.backend === "auto")) {
         configured.backend = compilerPolicy.validateBackend(value);
       }
@@ -155,9 +155,8 @@ module.exports = ({
       if (algo.startsWith("@")) {continue;}
       const discovered = gpuTuning.parseDeviceList(rawDev, algo);
       discoveredDevices.set(algo, discovered);
-      const configured = Object.hasOwn(opt.algo_params, algo) ? opt.algo_params[algo] : undefined;
-      const backendKey = `@backend:${algo}`;
-      const backendHint = Object.hasOwn(params, backendKey) ? params[backendKey] : "auto";
+      const configured = ownValue(opt.algo_params, algo);
+      const backendHint = ownValue(params, `@backend:${algo}`) ?? "auto";
       if (!configured) {
         opt.algo_params[algo] = {
           dev: gpuTuning.formatDeviceList(discovered),
@@ -189,7 +188,7 @@ module.exports = ({
     const result = {};
     for (const [algo, rawDev] of entries) {
       if (algo.startsWith("@")) {continue;}
-      const configured = Object.hasOwn(opt.algo_params, algo) ? opt.algo_params[algo] : undefined;
+      const configured = ownValue(opt.algo_params, algo);
       const dev = resolvedDeviceList(
         algo, configured && configured.dev ? configured.dev : rawDev,
         rawDev, configuredTuning(algo));
@@ -198,8 +197,7 @@ module.exports = ({
         continue;
       }
       const requested = requestedJobBackend(algo);
-      const backendKey = `@backend:${algo}`;
-      const hinted = Object.hasOwn(params, backendKey) ? params[backendKey] : undefined;
+      const hinted = ownValue(params, `@backend:${algo}`);
       const resolved = requested === "auto"
         ? compilerPolicy.validateBackend(hinted || jobBackend(algo))
         : requested;
@@ -218,7 +216,7 @@ module.exports = ({
     const algo = normalizeAlgoName(opt.job.algo);
     const requestedDev = opt.job.dev_request;
     if (!algo && requestedDev === undefined) {return true;}
-    const detected = algo && Object.hasOwn(opt.algo_params, algo) ? opt.algo_params[algo] : undefined;
+    const detected = algo ? ownValue(opt.algo_params, algo) : undefined;
     let algoParam = detected || {dev: opt.job.dev, perf: null, backend: "auto", tuning: {}};
     // An explicit device, including "cpu", overrides discovery while inheriting omitted GPU tuning.
     if (algo && requestedDev !== undefined) {

@@ -24,6 +24,12 @@ function isReservedKey(key) {
   return reservedKeys.has(key);
 }
 
+// The record's own value for an external name; never an inherited member such as "constructor".
+/** @template T @param {Readonly<Record<string, T>>} record @param {string} key @returns {T | undefined} */
+function ownValue(record, key) {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 /** @param {unknown} value @returns {value is number} */
 function isPositiveNumber(value) {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
@@ -58,6 +64,6 @@ function parseUint64Decimal(value) {
 }
 
 module.exports = {
-  isObject, errorMessage, isReservedKey, isPositiveNumber, isSafeIntegerAtLeast, parseUnsignedDecimal,
-  parseUint64Decimal, decimalInteger,
+  isObject, errorMessage, isReservedKey, ownValue, isPositiveNumber, isSafeIntegerAtLeast,
+  parseUnsignedDecimal, parseUint64Decimal, decimalInteger,
 };

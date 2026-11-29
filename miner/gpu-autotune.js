@@ -1,6 +1,6 @@
 "use strict";
 
-const {errorMessage} = require("../helper/validate");
+const {errorMessage, ownValue} = require("../helper/validate");
 
 // Optional first-run empirical tuner. The C++ side supplies safe device-derived defaults; this
 // layer only compares a small neighborhood and persists a materially faster device string.
@@ -61,7 +61,7 @@ module.exports = function({h, opt, gpuTuning, benchAlgo}) {
   // Tune each GPU entry of the algorithm's device list in turn and store the resulting list.
   /** @param {string} algo @param {() => void} done */
   function tuneAlgo(algo, done) {
-    const algoParam = opt.algo_params[algo];
+    const algoParam = ownValue(opt.algo_params, algo);
     if (!algoParam) {
       h.log_err(`Skipping unknown ${algo} GPU tuning`);
       return done();

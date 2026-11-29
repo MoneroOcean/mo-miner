@@ -17,7 +17,7 @@ if (!h.cluster_process()) {
   const compilerPolicy = require("./compiler-policy.js");
   const gpuTuning = require("./gpu-tuning.js");
   const {normalizeAlgoName} = require("./miner/algorithms");
-  const {isObject, errorMessage, isPositiveNumber} = require("./helper/validate");
+  const {isObject, errorMessage, isPositiveNumber, ownValue} = require("./helper/validate");
   const o = require("./opts.js");
   const p = require("./pool.js");
   global.opt = o.create_default_opts();
@@ -182,7 +182,7 @@ if (!h.cluster_process()) {
    */
   function benchAlgo(algo, cb, dev = null, samples = 1) {
     if (exiting) {return;}
-    const configured = global.opt.algo_params[algo];
+    const configured = ownValue(global.opt.algo_params, algo);
     const benchmarkDev = dev || configured?.dev;
     if (!benchmarkDev) {throw new Error(`No device is configured for ${algo}`);}
     const job = prepareBenchmarkJob({
@@ -253,7 +253,7 @@ if (!h.cluster_process()) {
       if (beforeFirstBenchmark) {h.log("Doing algo benchmarks...");}
       beforeFirstBenchmark = false;
       const benchmark = () => benchAlgo(algo, function(hashrate) {
-        const params = global.opt.algo_params[algo];
+        const params = ownValue(global.opt.algo_params, algo);
         if (!params) {throw new Error(`Missing benchmark parameters for ${algo}`);}
         params.perf = hashrate;
         return next();
@@ -275,7 +275,7 @@ if (!h.cluster_process()) {
     let algo;
     // skip until next algo with null perf
     while ((algo = algos.shift())) {
-      if (global.opt.algo_params[algo]?.perf === null) {break;}
+      if (ownValue(global.opt.algo_params, algo)?.perf === null) {break;}
     }
     return algo;
   }
@@ -360,7 +360,7 @@ if (!h.cluster_process()) {
     // The unified proxy supports fixed PearlHash mining, but not MO profitability switching.
     const primaryParams = primaryAlgo &&
       (moneroOceanAlgos.has(primaryAlgo) || primaryAlgo === "pearlhash")
-      ? global.opt.algo_params[primaryAlgo] || null : null;
+      ? ownValue(global.opt.algo_params, primaryAlgo) || null : null;
     // Prefer the current proxy-supported algorithm so a short donation interval can reuse its setup.
     // For other external-pool algorithms, let MO choose among measured algos on the same devices.
     const selected = primaryParams && primaryAlgo &&
