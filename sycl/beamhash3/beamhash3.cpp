@@ -135,10 +135,8 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
               uint8_t* const solution_out, uint64_t* const /*pnonce*/, const uint8_t* const target,
               const unsigned intensity, const bool is_test, const bool is_benchmark,
               const std::string& dev_str) {
-  if (!input || !solution_out || (!is_test && !is_benchmark && !target) ||
-      input_size != BLOB_BYTES || intensity != 1)
-    throw std::string(
-      "beamhash3 requires input, output, a mining target, a 44-byte header, and intensity 1");
+  mom_equihash::pow::require_entry("beamhash3", input, input_size, BLOB_BYTES, solution_out, target,
+                                   intensity, is_test, is_benchmark);
   State& state = persistentDeviceState<State>(dev_str);
   std::lock_guard<std::mutex> lock(state.mutex);
   state.ensure_io();
@@ -157,12 +155,7 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
     std::memset(state.rows, 0, rows_bytes);
     sycl_wait_and_throw(submit_gen_test(state.queue, state.prePow, state.rows),
                         state.device);
-    // Zero the WHOLE out-of-band buffer (not just rows_bytes) so the test-result hex dump -- which the
-    // core emits over the full SMALL_BLOB_SOL_LEN -- is deterministic for the offline gen vector; the
-    // 3584-byte gen dump leaves a 1536-byte tail that alloc_mem (_mm_malloc) does not zero otherwise.
-    std::memset(solution_out, 0, SMALL_BLOB_SOL_LEN);
-    std::memcpy(solution_out, state.rows, rows_bytes);
-    (void)is_benchmark;
+    mom_equihash::pow::emit_test_rows(solution_out, state.rows, rows_bytes);
     return 1;
   }
 

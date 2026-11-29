@@ -88,8 +88,7 @@ static int run_generation_test(const std::string& device_name, const std::uint8_
       });
     });
   }
-  std::memset(output, 0, SMALL_BLOB_SOL_LEN);
-  std::memcpy(output, row_bytes.data(), row_bytes.size());
+  mom_equihash::pow::emit_test_rows(output, row_bytes.data(), row_bytes.size());
   return 1;
 }
 
@@ -238,10 +237,8 @@ int zhash(unsigned, std::uint32_t, const std::uint8_t* input, const unsigned inp
           std::uint8_t* solution_out, std::uint64_t*, const std::uint8_t* target,
           const unsigned intensity, const bool is_test, const bool is_benchmark,
           const std::string& device_name) {
-  if (!input || !solution_out || (!is_test && !is_benchmark && !target) ||
-      input_size != mom_zhash::ZHashSpec::header_length || intensity != 1)
-    throw std::string(
-      "zhash requires input, output, a mining target, a 140-byte header, and intensity 1");
+  mom_equihash::pow::require_entry("zhash", input, input_size, mom_zhash::ZHashSpec::header_length,
+                                   solution_out, target, intensity, is_test, is_benchmark);
   // Test mode checks generation unless MOM_ZHASH_SOLVE requests the full solve.
   if (is_test && !mom_env_flag("MOM_ZHASH_SOLVE").value_or(false))
     return mom_zhash::run_generation_test(device_name, input, solution_out);

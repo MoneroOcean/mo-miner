@@ -11,12 +11,32 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "../native/consts.h"
 #include "../native/job-boundary.h"
 
 namespace mom_equihash::pow {
+
+// The Equihash-family entry contract: one header of the solver's size per call (intensity 1), an
+// output buffer, and a share target whenever the call mines.
+inline void require_entry(const char* const algorithm, const std::uint8_t* const input,
+                          const unsigned input_size, const std::size_t header_length,
+                          const std::uint8_t* const out, const std::uint8_t* const target,
+                          const unsigned intensity, const bool is_test, const bool is_benchmark) {
+  if (!input || !out || (!is_test && !is_benchmark && !target) || input_size != header_length ||
+      intensity != 1)
+    throw std::string(algorithm) + " requires input, output, a mining target, a " +
+        std::to_string(header_length) + "-byte header, and intensity 1";
+}
+
+// Return a generation test's raw rows. The core dumps the whole SMALL_BLOB_SOL_LEN area as hex, so
+// clear it first: a shorter dump must not expose stale bytes of the uninitialized output buffer.
+inline void emit_test_rows(std::uint8_t* const out, const void* const rows, const std::size_t bytes) {
+  std::memset(out, 0, SMALL_BLOB_SOL_LEN);
+  std::memcpy(out, rows, std::min<std::size_t>(bytes, SMALL_BLOB_SOL_LEN));
+}
 
 // Reorder recovered leaves into the canonical IndicesBefore form: at every tree level the sibling
 // subtree with the smaller first leaf comes first. Leaves must be distinct; host and device safe.
