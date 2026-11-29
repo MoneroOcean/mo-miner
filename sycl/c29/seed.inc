@@ -87,8 +87,10 @@ const bool seed_parking = (cuda_gpu || hip_gpu) &&
 // Walk each SipHash block twice instead of keeping its 64 hashes in thread-private memory. On Intel
 // reading them back costs more than the second walk (seed 49 -> 44 ms on an Arc B580); on AMD the
 // second walk costs 11 ms. Like the rest of the Intel tuning this follows the build flag; a CUDA
-// image in a combined build takes the same walk at no measured cost.
-#ifdef MOM_C29_INTEL
+// image in a combined build takes the same walk at no measured cost. NVIDIA below SM 8.0
+// (AdaptiveCpp CUDA) puts the one-pass array in a 512-byte local stack per work-item, so it walks
+// twice too (Tesla V100S 7.97 -> 8.21 g/s).
+#if defined(MOM_C29_INTEL) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
 constexpr bool seed_two_pass = true;
 #else
 constexpr bool seed_two_pass = false;
