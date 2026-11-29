@@ -9,7 +9,7 @@ const {createHash} = require("node:crypto");
 const test = require("node:test");
 const vm = require("node:vm");
 const {verifyLinuxCudaImageLinkInputs} = require("../scripts/native-ci-linux-release");
-const {extractState, packState, listState, restorePinnedState, safeRelative, tarExpandedBytes, linuxNativeSdkDiskPreflight} = require("../scripts/native-ci-tar"),
+const {admitStateMembers, extractState, packState, listState, restorePinnedState, safeRelative, tarExpandedBytes, linuxNativeSdkDiskPreflight} = require("../scripts/native-ci-tar"),
   {ciPaths, hermesStatePaths, assertHermesFetchProvenance, acppStatePaths, assertAcppFetchProvenance, assertAcppPreparedSource, linuxSourceStatePaths, assertSdkFetchProvenance, assertPreparedSdkPaths, linuxSourceFetchArgs, linuxSourcePreparationPlan, rocmParserSource, assertRocmParserReceipt, verifyRocmParserSource, rocmSourceStatePaths, rocmSourceFetchArgs, dpcppCudaInputsStatePaths, dpcppSourceArchivePin, dpcppCudaInputPins, gnuHeadersStatePaths, buildWindowsGnuHeaders, zstdStatePaths, openmpStatePaths} = require("../scripts/native-ci-linux-sources"),
   {admitLinuxLlvmOutput, linuxLlvmConfigureCommand} = require("../scripts/native-ci-linux-llvm"),
   {ioFinalTar, ioOpenSslBuildCommands, hermesBuildCommand, assertHermesSdkFingerprints, zstdBuildCommand, auditZstdSdk, openmpBuildCommand} = require("../scripts/native-ci-linux-support"),
@@ -1960,6 +1960,9 @@ test.describe("Native prerequisite provenance and transport", () => {
       fs.writeFileSync(path.join(source, "input.txt"), "unchanged input\n");
       assert.ok(packState(archive, base, ["state"]).bytes > 0);
       assert.ok(listState(archive, ["state"]).every(member => member === "state" || member.startsWith("state/")));
+      admitStateMembers(archive, "state", ["input.txt"], 1024);
+      assert.throws(() => admitStateMembers(archive, "state", ["input.txt"], 1), /bounded expansion limit/);
+      assert.throws(() => admitStateMembers(archive, "state", ["other.txt"], 1024), /missing or unexpected members/);
       extractState(archive, restored, ["state"]);
       assert.equal(fs.readFileSync(path.join(restored, "state/input.txt"), "utf8"), "unchanged input\n");
       assert.equal(fs.existsSync(path.join(restored, "state.tar")), false);

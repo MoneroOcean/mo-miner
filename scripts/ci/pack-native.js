@@ -8,7 +8,7 @@ const {applicationBuildFiles, releaseArtifactNames, sha256Pin, runnerPath, admit
 const {packNativeEntrypoint} = require("../build-release");
 const {prepareNativePackingTool} = require("../prepare-native-packing-tool");
 
-/** @typedef {{stateRoot: string, ci: Pick<typeof ci, "listState" | "extractState" | "packState" | "tarExpandedBytes">,
+/** @typedef {{stateRoot: string, ci: Pick<typeof ci, "admitStateMembers" | "extractState" | "packState">,
  *   packNativeEntrypoint: typeof packNativeEntrypoint,
  *   prepareNativePackingTool: (output: string, env: NodeJS.ProcessEnv) => {upx: string, upxSha256: string}}} PackIo */
 
@@ -36,14 +36,7 @@ function packNative(env, io) {
   admitReleaseFile(archive, plan.metadataSha256, 128 << 20);
   const rawInfo = admitReleaseFile(raw, plan.rawSha256, (1 << 30) - 1);
   if (fs.readdirSync(path.dirname(raw)).join() !== plan.binary) {throw new Error("Raw runtime artifact contains unexpected files");}
-  const members = io.ci.listState(archive, [plan.applicationBuild], 60000),
-    expected = [plan.applicationBuild, ...applicationBuildFiles.map(name => plan.applicationBuild + "/" + name)].sort();
-  if (members.map(name => name.replace(/\/$/, "")).sort().join("\0") !== expected.join("\0")) {
-    throw new Error("Native packing metadata has unexpected members");
-  }
-  if (io.ci.tarExpandedBytes(archive, members, 60000) > 128 << 20) {
-    throw new Error("Native packing metadata exceeds its bounded expansion limit");
-  }
+  io.ci.admitStateMembers(archive, plan.applicationBuild, applicationBuildFiles, 128 << 20);
   io.ci.extractState(archive, io.stateRoot, [plan.applicationBuild], [plan.applicationBuild], 60000);
   const handoffFile = path.join(metadata, "handoff.json");
   admitReleaseFile(handoffFile, plan.handoffSha256, 8 << 20);

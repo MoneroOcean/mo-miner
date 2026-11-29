@@ -67,7 +67,7 @@ function fixture(t, target = "linux") {
   });
   const preparePacking = () => prepareNativePackingTool(path.join(temp, "native-packing-tool"), env, spawn);
   const io = {stateRoot,
-    ci: {listState: realCi.listState, tarExpandedBytes: realCi.tarExpandedBytes,
+    ci: {admitStateMembers: realCi.admitStateMembers,
       extractState: (/** @type {Parameters<typeof realCi.extractState>} */ ...args) => {calls.push({stage: "restore"}); realCi.extractState(...args);},
       packState: (/** @type {Parameters<typeof realCi.packState>} */ ...args) => {calls.push({stage: "seal"}); return realCi.packState(...args);}},
     prepareNativePackingTool: (/** @type {string} */ directory, /** @type {NodeJS.ProcessEnv} */ toolEnv) =>

@@ -75,6 +75,12 @@ describe("Chained CI phases", {skip: process.platform !== "linux"}, () => {
       [false, true, true, true]);
     chain.retire(context, ["state-ci-123-2.tar"]);
     assert.equal(fs.existsSync(path.join(context.incoming, "state-ci-123-2.tar")), false);
+    fs.writeFileSync(path.join(context.incoming, "keep-ci-123-2.tar"), "keep");
+    for (const name of ["../keep-ci-123-2.tar", ".", "..", ""]) {
+      assert.throws(() => chain.handOff(context, [name]), /must name one incoming file/);
+      assert.throws(() => chain.retire(context, [name]), /must name one incoming file/);
+    }
+    assert.equal(fs.readFileSync(path.join(context.incoming, "keep-ci-123-2.tar"), "utf8"), "keep");
   });
 
   test("bounds each phase by 55 minutes and the job deadline, and runs phases with fresh workflow files", t => {

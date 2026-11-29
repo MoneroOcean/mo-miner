@@ -178,6 +178,20 @@ function tarExpandedBytes(archive, expectedMembers, timeoutMs = 15 * 60 * 1000) 
   return Number(total);
 }
 
+/** Admit a release artifact containing one state directory and its exact files before extraction.
+ * @param {string} archive @param {string} root @param {readonly string[]} files @param {number} maximumBytes */
+function admitStateMembers(archive, root, files, maximumBytes) {
+  const members = listState(archive, [root], 60000),
+    actual = members.map(name => name.replace(/\/$/, "")).sort(),
+    expected = [root, ...files.map(name => root + "/" + name)].sort();
+  if (actual.join("\0") !== expected.join("\0")) {
+    throw new Error(archive + " has missing or unexpected members");
+  }
+  if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || tarExpandedBytes(archive, members, 60000) > maximumBytes) {
+    throw new Error(archive + " exceeds its bounded expansion limit");
+  }
+}
+
 /** Admit a downloaded same-run archive: a single-link, canonical, bounded regular file whose bytes
  * match its external SHA-256 pin. @param {string} file @param {string} sha256 */
 function admitPinnedArchive(file, sha256) {
@@ -228,5 +242,5 @@ function availableDiskBytes(directory) {
   return Number(bytes);
 }
 
-module.exports = {admitPinnedArchive, availableDiskBytes, canonicalDirectory, extractState, linuxNativeBuildReserveBytes, linuxNativeSdkDiskPreflight, listState,
+module.exports = {admitPinnedArchive, admitStateMembers, availableDiskBytes, canonicalDirectory, extractState, linuxNativeBuildReserveBytes, linuxNativeSdkDiskPreflight, listState,
   packState, restorePinnedState, runTar, safeRelative, tar, tarExpandedBytes, temp};

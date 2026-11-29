@@ -5,6 +5,7 @@
 // and every work root a phase extracted or created under /tmp or RUNNER_TEMP is removed. The
 // unchanged phase scripts therefore keep their fresh-root, pinned-archive and receipt admission.
 const fs = require("node:fs"), path = require("node:path"), {spawnSync} = require("node:child_process");
+const {safeRelative} = require("../native-ci-tar");
 const {ciSuffix, ciScopedEntries, removeTree} = require("../native-ci-job");
 const {ciDeadline} = require("./job");
 
@@ -68,12 +69,18 @@ function runPhaseCommand(context, label, argv, environment) {
   return {outputs: readWorkflowFile(files.GITHUB_OUTPUT), exported: readWorkflowFile(files.GITHUB_ENV)};
 }
 
+/** @param {ChainContext} context @param {string} name */
+function incomingFile(context, name) {
+  if (!safeRelative(name) || name.includes("/")) {throw new Error("Chained CI must name one incoming file: " + name);}
+  return path.join(context.incoming, name);
+}
+
 /** Move produced state archives where the next phase expects its downloaded predecessor.
  * @param {ChainContext} context @param {string[]} names */
 function handOff(context, names) {
   for (const name of names) {
-    const source = path.join(context.runnerTemp, name), target = path.join(context.incoming, name), stat = fs.lstatSync(source);
-    if (path.basename(name) !== name || !stat.isFile() || stat.isSymbolicLink() || fs.existsSync(target)) {
+    const target = incomingFile(context, name), source = path.join(context.runnerTemp, name), stat = fs.lstatSync(source);
+    if (!stat.isFile() || stat.isSymbolicLink() || fs.existsSync(target)) {
       throw new Error("Chained CI handoff must move one fresh regular file: " + name);
     }
     fs.renameSync(source, target);
@@ -83,7 +90,7 @@ function handOff(context, names) {
 /** Delete consumed predecessor archives so disk use matches the former single-phase jobs.
  * @param {ChainContext} context @param {string[]} names */
 function retire(context, names) {
-  for (const name of names) {fs.rmSync(path.join(context.incoming, path.basename(name)));}
+  for (const name of names) {fs.rmSync(incomingFile(context, name));}
 }
 
 /** Return /tmp and RUNNER_TEMP to the fresh-runner state, keeping incoming/ and listed final outputs.

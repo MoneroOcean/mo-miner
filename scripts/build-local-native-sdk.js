@@ -419,26 +419,48 @@ function admitSupport(kind, paths, invoke, dependencies) {
   invoke(kind + " support SDK re-admission", process.execPath, [__filename, "--audit-support", kind, paths.workspace]);
 }
 
-/** Build or reuse the static support SDKs required by the eventual release graph.
- * The context must come from an already completed source-LLVM slice; this does not yet compose a release.
- * @param {{workspace: string, compilerFetch: string, compilerSources: string, buildInputs: string, llvmSdk: string}} context
- * @param {{run?: typeof runCommand, tools?: ReturnType<typeof localTools>, supportTools?: ReturnType<typeof localSupportTools>,
- *   resolveTools?: typeof localTools, versionOf?: typeof executableVersion, environment?: NodeJS.ProcessEnv,
- *   auditSupport?: (kind: string, paths: ReturnType<typeof supportPaths>) => unknown,
- *   verifyIo?: (paths: any, tools: any) => unknown, verifyOpenSsl?: (paths: any, tools: any) => unknown}} [dependencies] */
-function buildLocalNativeSupportSdk(context, dependencies = {}) {
-  if (process.platform !== "linux" || process.arch !== "x64") {throw new Error("Local native support SDK bootstrap currently requires Linux x64");}
-  if (!context || typeof context.workspace !== "string") {throw new Error("Native support SDK bootstrap needs an admitted source-LLVM context");}
+/** @typedef {Pick<ReturnType<typeof supportPaths>, "workspace" | "compilerFetch" | "compilerSources" | "buildInputs" | "llvmSdk">} SdkSourceContext */
+/** @typedef {{run?: typeof runCommand, tools?: ReturnType<typeof localTools>, resolveTools?: typeof localTools,
+ * versionOf?: typeof executableVersion, environment?: NodeJS.ProcessEnv}} StageDependencies */
+
+/** Bind each stage to the same admitted workspace before resolving or executing its tools.
+ * @param {SdkSourceContext} context @param {StageDependencies} dependencies */
+function localSdkStage(context, dependencies) {
+  if (process.platform !== "linux" || process.arch !== "x64") {throw new Error("Local native SDK stages require Linux x64");}
+  if (!context || typeof context.workspace !== "string") {throw new Error("Local native SDK stage needs an admitted source-LLVM context");}
   canonicalBuildDirectory(context.workspace, "Admitted native SDK workspace", true);
   const root = admitWorkspace(context.workspace, repo), paths = supportPaths(root);
   if (context.compilerFetch !== paths.compilerFetch || context.compilerSources !== paths.compilerSources ||
       context.buildInputs !== paths.buildInputs || context.llvmSdk !== paths.llvmSdk) {
-    throw new Error("Native support SDK context must use this workspace's admitted compiler sources, LLVM inputs and SDK paths");
+    throw new Error("Native SDK context must use this workspace's admitted compiler sources, LLVM inputs and SDK paths");
   }
   const env = {...(dependencies.environment || process.env), MOM_AOT_BUILD_ONLY: "1"},
-    runnerTools = dependencies.tools || (dependencies.resolveTools || localTools)(env, dependencies.versionOf || executableVersion),
-    support = dependencies.supportTools || localSupportTools(),
-    invoke = scopedInvoker(runnerTools, env, dependencies.run || runCommand),
+    runnerTools = dependencies.tools || (dependencies.resolveTools || localTools)(env, dependencies.versionOf || executableVersion);
+  return {root, paths, env, runnerTools, invoke: scopedInvoker(runnerTools, env, dependencies.run || runCommand)};
+}
+
+/** Re-admit LLVM before use. Stages that consume the source archives also verify their pins.
+ * @param {ReturnType<typeof supportPaths>} paths @param {ReturnType<typeof scopedInvoker>} invoke @param {string} [archive] */
+function verifyStageInputs(paths, invoke, archive) {
+  invoke("systemd memory-limit preflight", process.execPath, [__filename, "--memory-probe"]);
+  if (archive !== undefined) {
+    canonicalBuildDirectory(paths.buildInputs, "LLVM/OpenSSL source archive cohort", true);
+    regularFile(archive, "Pinned LLVM 21.1.8 source archive");
+    invoke("offline LLVM/OpenSSL source archive verification", process.execPath,
+      [producer("fetch-native-sdk-sources.js"), "verify-build", paths.buildInputs]);
+  }
+  invoke("LLVM 21 source SDK re-admission", process.execPath, [__filename, "--audit-support", "llvm-sdk", paths.workspace]);
+}
+
+/** Build or reuse the static support SDKs required by the eventual release graph.
+ * The context must come from an already completed source-LLVM slice; this does not yet compose a release.
+ * @param {SdkSourceContext} context
+ * @param {StageDependencies & {supportTools?: ReturnType<typeof localSupportTools>,
+ *   auditSupport?: (kind: string, paths: ReturnType<typeof supportPaths>) => unknown,
+ *   verifyIo?: (paths: any, tools: any) => unknown, verifyOpenSsl?: (paths: any, tools: any) => unknown}} [dependencies] */
+function buildLocalNativeSupportSdk(context, dependencies = {}) {
+  const {root, paths, env, invoke} = localSdkStage(context, dependencies);
+  const support = dependencies.supportTools || localSupportTools(),
     admitIo = dependencies.verifyIo || verifyIoSdk, admitOpenSsl = dependencies.verifyOpenSsl || verifyOpenSslSdk,
     archive = path.join(paths.buildInputs, archiveName), fetcher = producer("fetch-native-sdk-sources.js"),
     hermes = {source: paths.hermesSource, sdkRoot: paths.hermesSdk},
@@ -449,10 +471,7 @@ function buildLocalNativeSupportSdk(context, dependencies = {}) {
     throw new Error("Native support SDK tools must preserve Intel's icpx invocation alias");
   }
 
-  invoke("systemd memory-limit preflight", process.execPath, [__filename, "--memory-probe"]);
-  canonicalBuildDirectory(paths.buildInputs, "LLVM/OpenSSL source archive cohort", true); regularFile(archive, "Pinned LLVM 21.1.8 source archive");
-  invoke("offline LLVM/OpenSSL source archive verification", process.execPath, [fetcher, "verify-build", paths.buildInputs]);
-  invoke("LLVM 21 source SDK re-admission", process.execPath, [__filename, "--audit-support", "llvm-sdk", root]);
+  verifyStageInputs(paths, invoke, archive);
   invoke("pinned Linux source preparation and re-admission", process.execPath, [__filename, "--prepare-linux-sources", root]);
 
   if (!canonicalBuildDirectory(paths.hermesSource, "Hermes source fetch", true)) {
@@ -522,52 +541,27 @@ function buildLocalNativeSupportSdk(context, dependencies = {}) {
 
 /** Stage the local DPC++/CUDA compiler inputs after the source/LLVM slice is admitted.
  * Installed vendor roots are prerequisites; this command never invokes install-dev.sh.
- * @param {{workspace:string,compilerFetch:string,compilerSources:string,buildInputs:string,llvmSdk:string}} context
- * @param {{run?:typeof runCommand,tools?:ReturnType<typeof localTools>,resolveTools?:typeof localTools,
- *   versionOf?:typeof executableVersion,environment?:NodeJS.ProcessEnv,installedRoots?:{dpcpp:string,cuda:string}}} [dependencies] */
+ * @param {SdkSourceContext} context
+ * @param {StageDependencies & {installedRoots?:{dpcpp:string,cuda:string}}} [dependencies] */
 function buildLocalCompilerInputs(context, dependencies = {}) {
-  if (process.platform !== "linux" || process.arch !== "x64") {throw new Error("Local compiler-input staging currently requires Linux x64");}
-  if (!context || typeof context.workspace !== "string") {throw new Error("Compiler-input staging needs an admitted source-LLVM context");}
-  canonicalBuildDirectory(context.workspace, "Admitted native SDK workspace", true);
-  const root = admitWorkspace(context.workspace, repo), paths = supportPaths(root);
-  if (context.compilerFetch !== paths.compilerFetch || context.compilerSources !== paths.compilerSources ||
-      context.buildInputs !== paths.buildInputs || context.llvmSdk !== paths.llvmSdk) {
-    throw new Error("Compiler-input context must use this workspace's admitted compiler sources, LLVM inputs and SDK paths");
-  }
-  const env = {...(dependencies.environment || process.env), MOM_AOT_BUILD_ONLY: "1"},
-    runnerTools = dependencies.tools || (dependencies.resolveTools || localTools)(env, dependencies.versionOf || executableVersion),
-    invoke = scopedInvoker(runnerTools, env, dependencies.run || runCommand), archive = path.join(paths.buildInputs, archiveName),
+  const {root, paths, invoke} = localSdkStage(context, dependencies);
+  const archive = path.join(paths.buildInputs, archiveName),
     hadInputs = canonicalBuildDirectory(paths.dpcppCudaRoot, "Local DPC++/CUDA inputs", true);
   if (!hadInputs) {localDpcppCudaRoots(dependencies.installedRoots);}
-  invoke("systemd memory-limit preflight", process.execPath, [__filename, "--memory-probe"]);
-  canonicalBuildDirectory(paths.buildInputs, "LLVM/OpenSSL source archive cohort", true); regularFile(archive, "Pinned LLVM 21.1.8 source archive");
-  invoke("offline LLVM/OpenSSL source archive verification", process.execPath,
-    [producer("fetch-native-sdk-sources.js"), "verify-build", paths.buildInputs]);
-  invoke("LLVM 21 source SDK re-admission", process.execPath, [__filename, "--audit-support", "llvm-sdk", root]);
+  verifyStageInputs(paths, invoke, archive);
   invoke("local DPC++/CUDA input staging and source re-admission", process.execPath, [__filename, "--stage-local-compiler-inputs", root]);
   return {workspace: root, dpcppRoot: path.join(paths.dpcppCudaRoot, "dpcpp"), cudaRoot: path.join(paths.dpcppCudaRoot, "cuda"),
     manifest: path.join(paths.dpcppCudaRoot, "inputs.json"), reused: hadInputs};
 }
 
 /** Build or audit the shared GNU target-header/copyright handoff without installing packages.
- * @param {{workspace:string,compilerFetch:string,compilerSources:string,buildInputs:string,llvmSdk:string}} context
- * @param {{run?:typeof runCommand,tools?:ReturnType<typeof localTools>,resolveTools?:typeof localTools,
- *   versionOf?:typeof executableVersion,environment?:NodeJS.ProcessEnv}} [dependencies] */
+ * @param {SdkSourceContext} context
+ * @param {StageDependencies} [dependencies] */
 function buildLocalGnuHeaders(context, dependencies = {}) {
-  if (process.platform !== "linux" || process.arch !== "x64") {throw new Error("Local GNU target-header staging currently requires Linux x64");}
-  if (!context || typeof context.workspace !== "string") {throw new Error("GNU header staging needs an admitted source-LLVM context");}
-  canonicalBuildDirectory(context.workspace, "Admitted native SDK workspace", true);
-  const root = admitWorkspace(context.workspace, repo), paths = supportPaths(root);
-  if (context.compilerFetch !== paths.compilerFetch || context.compilerSources !== paths.compilerSources ||
-      context.buildInputs !== paths.buildInputs || context.llvmSdk !== paths.llvmSdk) {
-    throw new Error("GNU header context must use this workspace's admitted compiler sources, LLVM inputs and SDK paths");
-  }
-  const env = {...(dependencies.environment || process.env), MOM_AOT_BUILD_ONLY: "1"},
-    runnerTools = dependencies.tools || (dependencies.resolveTools || localTools)(env, dependencies.versionOf || executableVersion),
-    invoke = scopedInvoker(runnerTools, env, dependencies.run || runCommand), hadHeaders = canonicalBuildDirectory(paths.gnuHeadersRoot, "Local GNU target headers", true),
+  const {root, paths, invoke} = localSdkStage(context, dependencies);
+  const hadHeaders = canonicalBuildDirectory(paths.gnuHeadersRoot, "Local GNU target headers", true),
     target = "x86_64-unknown-linux-gnu", script = producer("prepare-native-gnu-headers.js");
-  invoke("systemd memory-limit preflight", process.execPath, [__filename, "--memory-probe"]);
-  invoke("LLVM 21 source SDK re-admission", process.execPath, [__filename, "--audit-support", "llvm-sdk", root]);
+  verifyStageInputs(paths, invoke);
   invoke(hadHeaders ? "GNU target-header handoff re-admission" : "GNU target-header handoff producer", process.execPath,
     [script, hadHeaders ? "audit" : "build", paths.gnuHeadersRoot, target]);
   return {workspace: root, root: paths.gnuHeadersRoot, target, reused: hadHeaders};
@@ -656,26 +650,14 @@ function runLocalJitResourceChild(mode, workspace, tools, dependencies = {}) {
 }
 
 /** Build or re-admit Linux CPU JIT resources from the already-maintained source, input, and GNU recipes.
- * @param {{workspace:string,compilerFetch:string,compilerSources:string,buildInputs:string,llvmSdk:string}} context
- * @param {{run?:typeof runCommand,tools?:ReturnType<typeof localTools>,resolveTools?:typeof localTools,versionOf?:typeof executableVersion,
- * environment?:NodeJS.ProcessEnv,installedRoots?:{dpcpp:string,cuda:string},
+ * @param {SdkSourceContext} context
+ * @param {StageDependencies & {installedRoots?:{dpcpp:string,cuda:string},
  * prepareInputs?:(context:any,dependencies:any)=>unknown,prepareHeaders?:(context:any,dependencies:any)=>unknown}} [dependencies] */
 function buildLocalLinuxJitResources(context, dependencies = {}) {
-  if (process.platform !== "linux" || process.arch !== "x64") {throw new Error("Local Linux JIT resource bootstrap currently requires Linux x64");}
-  if (!context || typeof context.workspace !== "string") {throw new Error("Linux JIT resource bootstrap needs an admitted source-LLVM context");}
-  canonicalBuildDirectory(context.workspace, "Admitted native SDK workspace", true);
-  const root = admitWorkspace(context.workspace, repo), paths = supportPaths(root);
-  if (context.compilerFetch !== paths.compilerFetch || context.compilerSources !== paths.compilerSources ||
-      context.buildInputs !== paths.buildInputs || context.llvmSdk !== paths.llvmSdk) {
-    throw new Error("Linux JIT context must use this workspace's admitted compiler sources, LLVM inputs and SDK paths");
-  }
-  const env = {...(dependencies.environment || process.env), MOM_AOT_BUILD_ONLY: "1"},
-    runnerTools = dependencies.tools || (dependencies.resolveTools || localTools)(env, dependencies.versionOf || executableVersion),
-    tools = {cmake: runnerTools.cmake, ninja: runnerTools.ninja, cc: runnerTools.cc, cxx: runnerTools.cxx},
-    invoke = scopedInvoker(runnerTools, env, dependencies.run || runCommand),
+  const {root, paths, env, runnerTools, invoke} = localSdkStage(context, dependencies);
+  const tools = {cmake: runnerTools.cmake, ninja: runnerTools.ninja, cc: runnerTools.cc, cxx: runnerTools.cxx},
     prepareDependencies = {run: dependencies.run, tools: runnerTools, environment: env, installedRoots: dependencies.installedRoots};
-  invoke("systemd memory-limit preflight", process.execPath, [__filename, "--memory-probe"]);
-  invoke("LLVM 21 source SDK re-admission", process.execPath, [__filename, "--audit-support", "llvm-sdk", root]);
+  verifyStageInputs(paths, invoke);
   const inputs = (dependencies.prepareInputs || buildLocalCompilerInputs)(context, prepareDependencies),
     headers = (dependencies.prepareHeaders || buildLocalGnuHeaders)(context, prepareDependencies);
   if (!inputs || typeof inputs !== "object" || !headers || typeof headers !== "object") {

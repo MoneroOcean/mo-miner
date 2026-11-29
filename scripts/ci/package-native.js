@@ -13,7 +13,7 @@ const hashPattern = /^[a-f0-9]{64}$/;
 const packedFiles = ["entrypoint.json", "result.json", "pack.log", "integrity.log", "restore.log"];
 
 /** @typedef {{version: number, notice: {bytes: number, sha256: string}, dependencies: unknown}} NoticeReview */
-/** @typedef {{stateRoot: string, workspace: string, ci: Pick<typeof ci, "listState" | "extractState" | "packState" | "tarExpandedBytes">,
+/** @typedef {{stateRoot: string, workspace: string, ci: Pick<typeof ci, "admitStateMembers" | "extractState" | "packState">,
  *   checkNativeNoticeReview: (manifestPath?: string, noticePath?: string) => NoticeReview,
  *   auditNativeRelease: typeof auditNativeRelease, packageNativeRelease: typeof packageNativeRelease}} PackageIo */
 
@@ -98,20 +98,6 @@ function exactDirectory(directory, names, label) {
   }
 }
 
-/** Admit a tar whose members are exactly `expected`, whose expansion is bounded, and whose verbose
- * listing proves every member is a plain directory or regular file (no links or special files).
- * @param {PackageIo["ci"]} tar @param {string} archive @param {string[]} expected @param {number} maxExpanded */
-function admitTarMembers(tar, archive, expected, maxExpanded) {
-  const members = tar.listState(archive, [path.basename(expected[0] || "")], 60000),
-    normalized = members.map(name => name.replace(/\/$/, "")).sort(), wanted = [...expected].sort();
-  if (normalized.length !== wanted.length || normalized.join("\0") !== wanted.join("\0")) {
-    throw new Error("Native packaging tar has missing or unexpected members");
-  }
-  if (tar.tarExpandedBytes(archive, members, 60000) > maxExpanded) {
-    throw new Error("Native packaging tar exceeds its bounded expansion limit");
-  }
-}
-
 /** Package the admitted packed candidate with the reviewed notices, audit before and after, and seal
  * the receipt-only metadata tar. Writes archive/metadata names and files to GITHUB_OUTPUT.
  * @param {NodeJS.ProcessEnv} env @param {PackageIo} io */
@@ -174,8 +160,8 @@ function packageNative(env, io) {
   admitReleaseFile(tarFiles.packed, plan.packedBundleSha256, 128 << 20, "packed-build bundle");
   admitReleaseFile(tarFiles.original, plan.originalBundleSha256, 128 << 20, "original-build bundle");
 
-  admitTarMembers(io.ci, tarFiles.packed, [plan.packedBuild, ...[binary, ...packedFiles].map(name => `${plan.packedBuild}/${name}`)], 128 << 20);
-  admitTarMembers(io.ci, tarFiles.original, [plan.applicationBuild, ...applicationBuildFiles.map(name => `${plan.applicationBuild}/${name}`)], 128 << 20);
+  io.ci.admitStateMembers(tarFiles.packed, plan.packedBuild, [binary, ...packedFiles], 128 << 20);
+  io.ci.admitStateMembers(tarFiles.original, plan.applicationBuild, applicationBuildFiles, 128 << 20);
   io.ci.extractState(tarFiles.packed, io.stateRoot, [plan.packedBuild], [plan.packedBuild], 60000);
   io.ci.extractState(tarFiles.original, io.stateRoot, [plan.applicationBuild], [plan.applicationBuild], 60000);
   exactDirectory(packedRoot, [binary, ...packedFiles], "restored packed candidate");
@@ -286,8 +272,7 @@ function packageNative(env, io) {
     metadataBundleInfo = admitReleaseFile(metadataTar, null, 16 << 20, "package metadata tar");
   if (!Number.isSafeInteger(metadataBundle?.bytes) || metadataBundle.bytes < 1 || metadataBundle.bytes > 16 << 20 ||
       metadataBundle.bytes !== metadataBundleInfo.bytes) {throw new Error("Native package metadata tar exceeds its bounded receipt-only size");}
-  admitTarMembers(io.ci, metadataTar, [metadataName, ...["build-audit.json", "native-package.json", "native-notice-review.json"]
-    .map(name => `${metadataName}/${name}`)], 16 << 20);
+  io.ci.admitStateMembers(metadataTar, metadataName, ["build-audit.json", "native-package.json", "native-notice-review.json"], 16 << 20);
   fs.appendFileSync(outputFile, `archive_artifact_name=native-${platform}-application-package-${suffix}\n` +
     `archive_sha256=${packaged.archive.sha256}\narchive_file=${archivePath}\n` +
     `metadata_artifact_name=${metadataName}.tar\nmetadata_file=${metadataTar}\n`);

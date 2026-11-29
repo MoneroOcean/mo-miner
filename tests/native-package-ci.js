@@ -22,7 +22,7 @@ function fixture(t, target = "linux") {
     noticeManifest = path.join(repoRoot, "runtime/native-notice-review.json"),
     inputDirs = {raw: path.join(temp, "native-package-inputs/raw"), packed: path.join(temp, "native-package-inputs/packed-executable")},
     calls = /** @type {Array<{stage:string, [key:string]:any}>} */ ([]);
-  let expandedOverride = /** @type {number|undefined} */ (undefined), apiOverride = /** @type {string|undefined} */ (undefined);
+  let expansionLimit = /** @type {number|undefined} */ (undefined), apiOverride = /** @type {string|undefined} */ (undefined);
   t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
   for (const directory of [...Object.values(inputDirs), ...Object.values(tree), stateRoot, incoming, cmakeDirectory, path.dirname(noticeManifest)]) {
     fs.mkdirSync(directory, {recursive: true});
@@ -98,8 +98,10 @@ function fixture(t, target = "linux") {
   seal();
 
   const io = {stateRoot, workspace: repoRoot,
-    ci: {listState: realCi.listState, packState: realCi.packState,
-      tarExpandedBytes: (/** @type {Parameters<typeof realCi.tarExpandedBytes>} */ ...args) => expandedOverride ?? realCi.tarExpandedBytes(...args),
+    ci: {
+      admitStateMembers: (/** @type {Parameters<typeof realCi.admitStateMembers>} */ ...[archive, root, files, maximumBytes]) =>
+        realCi.admitStateMembers(archive, root, files, expansionLimit ?? maximumBytes),
+      packState: realCi.packState,
       extractState: (/** @type {Parameters<typeof realCi.extractState>} */ ...args) => {calls.push({stage: "extract"}); realCi.extractState(...args);}},
     checkNativeNoticeReview: (/** @type {string|undefined} */ manifestPath, /** @type {string|undefined} */ noticePath) => {
       calls.push({stage: "notice-review", manifestPath, noticePath});
@@ -134,7 +136,7 @@ function fixture(t, target = "linux") {
   return {env, calls, temp, roots, tree, inputDirs, incoming, rawPath, noticeBody, noticeManifest, cmakeDirectory, cmakePath, stateRoot, seal,
     output: () => fs.readFileSync(path.join(temp, "outputs"), "utf8"),
     preflight: () => preflightPackage(env, io), package: () => packageNative(env, io),
-    setExpanded: (/** @type {number} */ value) => {expandedOverride = value;}, setApi: (/** @type {string} */ value) => {apiOverride = value;}};
+    setExpansionLimit: (/** @type {number} */ value) => {expansionLimit = value;}, setApi: (/** @type {string} */ value) => {apiOverride = value;}};
 }
 
 /** @param {ReturnType<typeof fixture>} f @param {string[]} stages */
@@ -224,7 +226,7 @@ test.describe("SDK-free late native package job", {skip: process.platform !== "l
       const f = fixture(t); fs.writeFileSync(path.join(f.tree[kind], "unexpected"), "x"); f.seal();
       assert.throws(() => f.package(), /missing or unexpected members/); assert.equal(reached(f, ["extract"]), false);
     }
-    const h = fixture(t); h.setExpanded(129 << 20);
+    const h = fixture(t); h.setExpansionLimit(1);
     assert.throws(() => h.package(), /bounded expansion limit/); assert.equal(reached(h, ["extract"]), false);
   });
   test("rejects a changed bundle against its producer pin and a false original-to-packed source chain", t => {
