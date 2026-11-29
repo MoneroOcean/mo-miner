@@ -40,7 +40,7 @@ class TLSSocket extends Socket {
 
   /** @override @param {string} event @param {unknown} value */
   receive(event, value) {
-    if (this.destroyed && event !== "close" && event !== "error") {return;}
+    if (this.ignoresEvent(event)) {return;}
     if (event === "data" && !this.established) {throw new Error("TLS data arrived before authentication completed");}
     if (event === "connect") {
       this.connecting = false;

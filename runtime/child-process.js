@@ -48,7 +48,7 @@ class ChildProcess extends EventEmitter {
     } else if (event === "error") {
       const number = value instanceof Error ? Reflect.get(value, "errno") : undefined;
       this.exitCode = typeof number === "number" ? number : -1; this.exited = true;
-      this.emit("error", value);
+      try {this.emit("error", value);} finally {this.finish();}
     } else if (event === "processClose") {this.finish();} else {this.emit(event);}
   }
   finish() {if (this.exited && this.closed === 3) {this.closed++; this.emit("close", this.exitCode, this.signalCode);}}

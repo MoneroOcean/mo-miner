@@ -18,11 +18,27 @@ const maxQueuedBytes = 32 * 1024 * 1024;
 class ByteStream extends EventEmitter {
   constructor() {
     super();
+    this.destroyed = false;
+    this.closed = false;
+    this.ending = false;
     this.writableLength = 0;
     /** @type {StringDecoder | null} */
     this.decoder = null;
     /** @type {Array<{size: number, callback?: (error?: Error) => void}>} */
     this.writes = [];
+  }
+
+  /** Ignore stale callbacks while allowing an error or close notification to finish teardown.
+   * @param {string} event */
+  ignoresEvent(event) {return this.closed || (this.destroyed && event !== "close" && event !== "error");}
+
+  /** Queue optional end data and report whether end was already requested.
+   * @template T @param {T | undefined} data @param {(value: T) => unknown} write */
+  writeEndData(data, write) {
+    if (data !== undefined) {write(data);}
+    if (this.ending) {return true;}
+    this.ending = true;
+    return false;
   }
 
   /** Emit one received chunk, decoded when setEncoding selected an encoding. @param {unknown} value */

@@ -10,14 +10,12 @@ class Socket extends ByteStream {
   constructor(options) {
     super();
     this.connecting = true;
-    this.destroyed = false;
     this.writable = true;
     // Writes made before readiness; their bytes already count toward writableLength.
     /** @type {Array<{data: Buffer, callback?: (error?: Error) => void}>} */
     this.pending = [];
     /** @type {Error | undefined} */
     this.failure = undefined;
-    this.ending = false;
     const requestedTimeout = options.autoSelectFamilyAttemptTimeout;
     if (requestedTimeout !== undefined && requestedTimeout !== null &&
         (typeof requestedTimeout !== "number" || !Number.isInteger(requestedTimeout) ||
@@ -35,6 +33,7 @@ class Socket extends ByteStream {
 
   /** @param {string} event @param {unknown} value */
   receive(event, value) {
+    if (this.ignoresEvent(event)) {return;}
     if (event === "connect") {
       this.connecting = false;
       this.flushPending();
@@ -44,13 +43,15 @@ class Socket extends ByteStream {
     } else if (event === "write") {
       this.receiveWrite();
     } else if (event === "error") {
-      this.failure = value instanceof Error ? value : new Error(String(value));
-      this.emit("error", this.failure);
+      const error = value instanceof Error ? value : new Error(String(value));
+      this.failure ??= error;
+      this.emit("error", error);
     } else if (event === "end") {
       this.receiveEnd();
     } else if (event === "finish") {
       this.emit("finish");
     } else if (event === "close") {
+      this.closed = true;
       this.connecting = false;
       this.destroyed = true;
       this.writable = false;
@@ -82,7 +83,7 @@ class Socket extends ByteStream {
     } catch (error) {
       this.writes.pop();
       this.writableLength -= data.length;
-      this.failure = error instanceof Error ? error : new Error(String(error));
+      this.failure ??= error instanceof Error ? error : new Error(String(error));
       this.destroy();
       process.nextTick(() => {callback?.(this.failure); this.emit("error", this.failure);});
       return false;
@@ -115,14 +116,20 @@ class Socket extends ByteStream {
 
   /** @param {string | ArrayBufferView} [data] */
   end(data) {
-    if (data !== undefined) {this.write(data);}
+    if (this.writeEndData(data, (value) => this.write(value))) {return this;}
     this.writable = false;
-    this.ending = true;
-    if (this.ready()) {globalThis.__momTCPEnd(this.id);}
+    if (!this.destroyed && this.ready()) {globalThis.__momTCPEnd(this.id);}
     return this;
   }
 
-  destroy() {this.destroyed = true; this.writable = false; globalThis.__momHandleClose(this.id); return this;}
+  destroy() {
+    if (!this.destroyed) {
+      this.destroyed = true;
+      this.writable = false;
+      globalThis.__momHandleClose(this.id);
+    }
+    return this;
+  }
   ref() {globalThis.__momHandleRef(this.id, true); return this;}
   unref() {globalThis.__momHandleRef(this.id, false); return this;}
 }

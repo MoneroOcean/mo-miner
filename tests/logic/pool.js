@@ -2090,6 +2090,26 @@ describe("Share response accounting and error routing", () => {
     });
   });
 
+  test("Beam solutions drain on their result and optional Iron Fish replies leave no pending share", async () => {
+    await withMockPool({pool: {protocol: "beam"}}, async ({socket, poolConfig}) => {
+      pool.connect_pool_throttle(0, unexpectedPoolJob);
+      pool.pool_write(0, {id: "job", method: "solution", nonce: "0000000000000001", output: "00"});
+      let finished = false;
+      const drain = pool.waitForPendingShares(250).then(() => { finished = true; });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(finished, false);
+      socket.emit("data", Buffer.from('{"id":"job","method":"result","code":1}\n'));
+      await drain;
+      assert.equal(poolConfig["pending_submit_count"], 0);
+      assert.equal(poolConfig.good_shares, 1);
+    });
+    await withMockPool({pool: {protocol: "ironfish"}}, async ({poolConfig}) => {
+      pool.connect_pool_throttle(0, unexpectedPoolJob);
+      pool.pool_write(0, {id: 2, method: "mining.submit", body: {miningRequestId: "job"}});
+      assert.equal(poolConfig["pending_submit_count"], 0);
+    });
+  });
+
   test("share drain rejects invalid timeout budgets", () => {
     for (const timeout of [-1, Number.NaN, Infinity, 5001]) {
       assert.throws(() => pool.waitForPendingShares(timeout), RangeError);

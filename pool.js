@@ -299,7 +299,9 @@ module.exports.pool_write = function(pool_id, json) {
   }
 
   poolLogJson(pool_id, 2, "Sent to the pool: ", json);
-  if (json["id"] === 3 && (json["method"] === "mining.submit" || json["method"] === "submit")) {
+  if ((json["id"] === 3 &&
+       (json["method"] === "mining.submit" || json["method"] === "submit")) ||
+      (poolProtocol(pool) === "beam" && json["method"] === "solution")) {
     ++pool.pending_submit_count;
   }
   const socket = pool.socket;
@@ -746,6 +748,8 @@ function handleAuthorizeResponse(pool_id, isError, _isOk, errorText, json, setJo
  */
 function handleShareResponse(pool_id, isError, isOk, errorText) {
   const pool = poolAt(pool_id);
+  // Cortex consumes individual IDs during dispatch. Other acknowledged submits share this count.
+  if (pool.pending_submit_count > 0) {--pool.pending_submit_count;}
   if (isError || isOk === false) {
     ++pool.bad_shares;
     return poolLogErr(pool_id, "Share rejected by the pool " + poolShareStats(pool_id) + errorText);
@@ -880,7 +884,6 @@ function poolResponseHandler(pool_id, id) {
       ? handleShareResponse : ignorePoolResponse;
   }
   if (id === 3 && pool.pending_submit_count > 0) {
-    --pool.pending_submit_count;
     return handleShareResponse;
   }
   return ignorePoolResponse;

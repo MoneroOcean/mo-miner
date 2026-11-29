@@ -225,6 +225,14 @@ test.describe("Native TLS adapter", {concurrency: false}, () => {
     const client = socket(); client.write("secret"); client.destroy(); secure();
     assert.deepEqual(writes, []); assert.equal(client.ready(), false); assert.equal(client.destroyed, true);
   });
+  test("closed TLS sockets ignore duplicate close and stale handshake events", () => {
+    const client = socket(); let secureCount = 0, connectCount = 0, closeCount = 0;
+    client.on("secureConnect", () => secureCount++); client.on("connect", () => connectCount++);
+    client.on("close", () => closeCount++);
+    dispatch("close", false); secure(); dispatch("connect"); dispatch("close", false);
+    assert.deepEqual([secureCount, connectCount, closeCount], [0, 0, 1]);
+    assert.deepEqual(writes, []);
+  });
   test("application data before authentication is an explicit fatal bridge error", () => {
     socket(); assert.throws(() => dispatch("data", new ArrayBuffer(1)), /before authentication/);
   });

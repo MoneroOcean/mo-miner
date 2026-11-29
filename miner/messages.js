@@ -187,12 +187,13 @@ module.exports = ({
     // Kaspa-family submit: mining.submit [wallet.worker, job_id, nonce_hex].
     // The native returns the winning 8-byte nonce as 16-hex big-endian (nonce_to_hex %016PRIx64); the
     // pool parses it big-endian with the extranonce as the leading bytes, which is exactly this layout.
-    if (submitMode === "kaspa") {
-      return submit([pool.login, jobId, "0x" + v.nonce]);
-    }
-    if (submitMode === "hoosat") {
-      if (typeof v.hash !== "string") {return invalidWorkerMessage();}
-      return submit([pool.login, jobId, "0x" + v.nonce, v.hash]);
+    if (submitMode === "kaspa" || submitMode === "hoosat") {
+      const params = [pool.login, jobId, "0x" + v.nonce];
+      if (submitMode === "hoosat") {
+        if (typeof v.hash !== "string") {return invalidWorkerMessage();}
+        params.push(v.hash);
+      }
+      return submit(params);
     }
     if (submitMode === "xelis") {
       // Preserve an opaque numeric pool ID; the worker string is used only to match the current job.

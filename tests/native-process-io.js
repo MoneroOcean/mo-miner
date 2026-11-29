@@ -32,12 +32,21 @@ test.describe("Native worker pipe streams", {concurrency: false}, () => {
     const pipe = new Pipe(true); assert.equal(pipe.id, null); assert.deepEqual(actions, []);
   });
   test("data subscription opens stdin once and starts reads", () => {
-    const pipe = new Pipe(true); pipe.on("data", () => undefined); pipe.resume();
-    assert.deepEqual(actions, ["open", 4, true, 4, true]);
+    const pipe = new Pipe(true);
+    pipe.on("data", () => undefined);
+    pipe.on("data", () => undefined);
+    pipe.resume();
+    assert.deepEqual(actions, ["open", 4, true]);
   });
   test("end listeners alone do not consume input", () => {new Pipe(true).on("end", () => undefined); assert.deepEqual(actions, []);});
-  test("pause stops native reads without destroying the pipe", () => {
-    const pipe = new Pipe(true, 5); pipe.pause(); assert.deepEqual(actions, [5, false]); assert.equal(pipe.destroyed, false);
+  test("pause and resume issue native read changes only when state changes", () => {
+    const pipe = new Pipe(true, 5); pipe.resume().resume(); pipe.pause().pause();
+    assert.deepEqual(actions, [5, true, 5, false]); assert.equal(pipe.destroyed, false);
+  });
+  test("pause before the first data listener remains paused until resumed", () => {
+    const pipe = new Pipe(true); pipe.pause(); pipe.on("data", () => undefined);
+    assert.deepEqual(actions, []); pipe.resume(); pipe.resume();
+    assert.deepEqual(actions, ["open", 4, true]);
   });
   test("split UTF-8 is decoded and tail is flushed before end", () => {
     /** @type {string[]} */
@@ -68,7 +77,7 @@ test.describe("Native worker pipe streams", {concurrency: false}, () => {
   });
   test("end queues shutdown after preceding writes", () => {
     const pipe = new Pipe(false, 6); pipe.end("last"); assert.equal(pipe.writable, false);
-    assert.deepEqual(actions, [6, Buffer.from("last"), "end", 6]);
+    pipe.end(); assert.deepEqual(actions, [6, Buffer.from("last"), "end", 6]);
   });
   test("destroy is idempotent and never opens an unused stdin", () => {
     new Pipe(true).destroy().destroy(); assert.deepEqual(actions, []);
@@ -78,6 +87,12 @@ test.describe("Native worker pipe streams", {concurrency: false}, () => {
     let error; const pipe = new Pipe(false, 6); pipe.write("x", (value) => {error = value;});
     pipe.receive("close"); assert.match(String(error), /closed/); assert.equal(pipe.writes.length, 0);
     assert.equal(pipe.writableLength, 0); assert.equal(pipe.destroyed, true);
+  });
+  test("destroyed input ignores stale data and duplicate close notifications", () => {
+    const pipe = new Pipe(true, 5); let dataCount = 0, closeCount = 0;
+    pipe.on("data", () => dataCount++); pipe.on("close", () => closeCount++);
+    pipe.destroy(); pipe.receive("data", Uint8Array.from([1]).buffer); pipe.receive("close"); pipe.receive("close");
+    assert.deepEqual([dataCount, closeCount], [0, 1]); assert.deepEqual(actions, [5, true, "close", 5]);
   });
   test("ref and unref target only the owned pipe", () => {
     new Pipe(true, 6).ref().unref(); assert.deepEqual(actions, ["ref", 6, true, "ref", 6, false]);
@@ -167,6 +182,15 @@ test.describe("Native same-executable child workers", {concurrency: false}, () =
     dispatch("error", Object.assign(new Error("denied"), {errno: -13}));
     for (const name of ["stdin", "stdout", "stderr"]) {dispatch(name + ":close");}
     dispatch("processClose"); assert.deepEqual(order, ["error", -13]);
+  });
+  test("late launch errors still close after all streams and the process handle close", () => {
+    /** @type {unknown[]} */
+    const order = [], worker = spawn(process.execPath);
+    worker.on("error", () => order.push("error")); worker.on("close", (code) => order.push(code));
+    for (const name of ["stdin", "stdout", "stderr"]) {dispatch(name + ":close");}
+    dispatch("processClose"); assert.deepEqual(order, []);
+    dispatch("error", Object.assign(new Error("denied"), {errno: -13}));
+    assert.deepEqual(order, ["error", -13]);
   });
 });
 

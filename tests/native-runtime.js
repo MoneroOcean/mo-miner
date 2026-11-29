@@ -188,18 +188,47 @@ test.describe("Native TCP adapter", {concurrency: false}, () => {
     client.write("a", () => count++); client.write("b", () => count++);
     dispatch("write"); dispatch("write"); dispatch("write"); assert.equal(count, 2);
   });
-  test("close fails pending callbacks with the original native error", () => {
-    const client = socket(); const error = Object.assign(new Error("refused"), {code: "ECONNREFUSED"});
-    let received; client.on("error", () => undefined);
+  test("close fails pending callbacks with the first native error", () => {
+    const client = socket(), error = Object.assign(new Error("refused"), {code: "ECONNREFUSED"}), later = new Error("later failure");
+    /** @type {Error[]} */
+    const errors = [];
+    let received; client.on("error", (value) => errors.push(value));
     client.write("pending", (value) => {received = value;});
-    dispatch("error", error); dispatch("close", true);
-    assert.equal(received, error); assert.equal(client.destroyed, true);
+    dispatch("error", error); dispatch("error", later); dispatch("close", true);
+    assert.deepEqual(errors, [error, later]); assert.equal(received, error); assert.equal(client.destroyed, true);
     assert.equal(client.connecting, false); assert.equal(client.writableLength, 0);
+  });
+  test("a synchronous write failure does not replace the first socket error", async () => {
+    const client = socket(), first = new Error("first failure"), later = new Error("later failure");
+    dispatch("connect");
+    let received, retried = false;
+    client.write("pending", (error) => {received = error;});
+    client.on("error", (error) => {
+      if (error === first && !retried) {
+        retried = true;
+        globalThis.__momTCPWrite = () => {throw later;};
+        client.write("during error handling");
+      }
+    });
+    dispatch("error", first);
+    dispatch("close", true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(received, first);
+    assert.equal(client.failure, first);
   });
   test("end waits for queued writes before requesting native shutdown", () => {
     const client = socket(); client.end("final");
     assert.deepEqual(actions, []); dispatch("connect");
     assert.equal(writes[0]?.data.toString(), "final"); assert.deepEqual(actions, [7]);
+    client.end(); assert.deepEqual(actions, [7]);
+  });
+  test("destroy is idempotent and discards stale connection and data events", () => {
+    const client = socket(); let connected = 0, received = 0, closed = 0;
+    client.on("connect", () => connected++); client.on("data", () => received++); client.on("close", () => closed++);
+    assert.equal(client.destroy().destroy(), client); assert.deepEqual(actions, [7]);
+    dispatch("connect"); dispatch("data", new Uint8Array([1]).buffer);
+    dispatch("close", false); dispatch("close", false);
+    assert.deepEqual([connected, received, closed], [0, 0, 1]); assert.deepEqual(actions, [7]);
   });
   test("closed writes return false and report errors asynchronously", async () => {
     const client = socket().destroy(); let error;

@@ -12,9 +12,10 @@ class Pipe extends ByteStream {
     this.id = id;
     this.readable = readable;
     this.writable = !readable;
-    this.destroyed = false;
+    /** @type {"initial" | "paused" | "reading"} */
+    this.flowState = "initial";
     this.on("newListener", (name) => {
-      if (name === "data") {this.resume();}
+      if (name === "data" && this.flowState !== "paused") {this.resume();}
     });
   }
   ensure() {
@@ -23,6 +24,7 @@ class Pipe extends ByteStream {
   }
   /** @param {string} event @param {unknown} [value] */
   receive(event, value) {
+    if (this.ignoresEvent(event)) {return;}
     if (event === "data") {
       this.receiveData(value);
     } else if (event === "write") {
@@ -35,7 +37,7 @@ class Pipe extends ByteStream {
     } else if (event === "finish") {
       this.emit("finish");
     } else if (event === "close") {
-      this.destroyed = true; this.writable = false; this.readable = false;
+      this.closed = true; this.destroyed = true; this.writable = false; this.readable = false;
       const error = new Error("Pipe closed before write completed");
       const pending = this.writes.splice(0); this.writableLength = 0;
       for (const entry of pending) {entry.callback?.(error);}
@@ -47,7 +49,8 @@ class Pipe extends ByteStream {
   write(data, encoding, callback) {
     if (typeof encoding === "function") {callback = encoding;}
     if (!this.writable || this.destroyed) {
-      const error = Object.assign(new Error("Pipe is not writable"), {code: "ERR_STREAM_DESTROYED"});
+      const code = this.ending && !this.destroyed ? "ERR_STREAM_WRITE_AFTER_END" : "ERR_STREAM_DESTROYED";
+      const error = Object.assign(new Error("Pipe is not writable"), {code});
       process.nextTick(() => {callback?.(error); this.emit("error", error);});
       return false;
     }
@@ -64,16 +67,27 @@ class Pipe extends ByteStream {
   }
   /** @param {string | Uint8Array} [data] */
   end(data) {
-    if (data !== undefined) {this.write(data);}
+    if (this.writeEndData(data, (value) => this.write(value))) {return this;}
     this.writable = false;
     if (!this.destroyed) {globalThis.__momTCPEnd(this.ensure());}
     return this;
   }
   resume() {
-    if (this.readable && !this.destroyed) {globalThis.__momPipeRead(this.ensure(), true);}
+    if (this.readable && !this.destroyed && this.flowState !== "reading") {
+      const id = this.ensure();
+      this.flowState = "reading";
+      globalThis.__momPipeRead(id, true);
+    }
     return this;
   }
-  pause() {if (this.id !== null && !this.destroyed) {globalThis.__momPipeRead(this.id, false);} return this;}
+  pause() {
+    if (this.readable && !this.destroyed && this.flowState !== "paused") {
+      const stop = this.flowState === "reading";
+      this.flowState = "paused";
+      if (stop && this.id !== null) {globalThis.__momPipeRead(this.id, false);}
+    }
+    return this;
+  }
   destroy() {
     if (!this.destroyed) {
       this.destroyed = true; this.writable = false; this.readable = false;
