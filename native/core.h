@@ -8,58 +8,27 @@
 #include "crypto/cn/CnHash.h"
 #include "crypto/randomx/randomx.h"
 #include "consts.h"
+#include "../sycl/lib.h"
 
 #include <memory>
 #include <thread>
 #include <vector>
 
-typedef void (*gpu_cn_hash_fun)(
-  const uint8_t* input, unsigned input_size, uint8_t* output,
-  unsigned batch, const std::string& dev_str, const std::string& backend
-);
-typedef int (*gpu_cuckaroo_solve_fun)(
-  unsigned job_ref, unsigned proof_size,
-  const uint8_t* input, unsigned input_size, uint8_t* output,
-  uint32_t* output_edges, uint64_t* pnonce, const std::string& dev_str
-);
-typedef int (*gpu_progpow_hash_fun)(
-  unsigned job_ref, uint32_t height,
-  const uint8_t* input, unsigned input_size, uint8_t* output,
-  uint8_t* mix_hash, uint64_t* pnonce, uint64_t target,
-  unsigned intensity, bool is_test, bool is_benchmark, const std::string& dev_str
-);
+// GPU call shapes are the maintained entry declarations in sycl/lib.h; each alias names one entry
+// of its family, and every other member must keep the same signature to fill the FN slot.
+using gpu_cn_hash_fun = decltype(&::cn_gpu);
+using gpu_cuckaroo_solve_fun = decltype(&::c29);
+using gpu_progpow_hash_fun = decltype(&::kawpow);
 // Etchash returns a mix hash and accepts an epoch seed. Other algorithms sharing this call
 // shape can leave either buffer unused.
-typedef int (*gpu_hash_with_mix_and_seed_fun)(
-  unsigned job_ref, uint32_t height,
-  const uint8_t* input, unsigned input_size, uint8_t* output,
-  uint8_t* mix_hash, uint64_t* pnonce, const uint8_t* target, const uint8_t* seed_hash,
-  unsigned intensity, bool is_test, bool is_benchmark, const std::string& dev_str
-);
-typedef int (*gpu_autolykos2_hash_fun)(
-  unsigned job_ref, uint32_t height,
-  const uint8_t* input, unsigned input_size, uint8_t* output,
-  uint64_t* pnonce, const uint8_t* target,
-  unsigned intensity, bool is_test, bool is_benchmark, const std::string& dev_str
-);
+using gpu_hash_with_mix_and_seed_fun = decltype(&::etchash);
+using gpu_autolykos2_hash_fun = decltype(&::autolykos2);
 // PearlHash extends the Autolykos2 call shape with backend, matrix, and certificate controls.
 // pseed carries the search seed; a hit exposes its PlainProof and trusted-share claim together.
-typedef int (*gpu_pearlhash_hash_fun)(
-  unsigned job_ref, uint32_t height,
-  const uint8_t* input, unsigned input_size, uint8_t* output,
-  uint64_t* pseed, const uint8_t* target,
-  unsigned intensity, bool is_test, bool is_benchmark, const std::string& dev_str,
-  const std::string& backend, unsigned n, unsigned k, unsigned rank, unsigned cert_version,
-  const uint8_t* base_target
-);
+using gpu_pearlhash_hash_fun = decltype(&::pearlhash);
 // Zcash-family and Beam Equihash solvers share this call shape. Each solver owns its header
 // layout, uses pnonce as the current counter, and writes proofs into solution_out.
-typedef int (*gpu_equihash_solve_fun)(
-  unsigned job_ref, uint32_t height,
-  const uint8_t* input, unsigned input_size, uint8_t* solution_out,
-  uint64_t* pnonce, const uint8_t* target,
-  unsigned intensity, bool is_test, bool is_benchmark, const std::string& dev_str
-);
+using gpu_equihash_solve_fun = decltype(&::zhash);
 struct FN {
   xmrig::cn_hash_fun cpu{};
   gpu_cn_hash_fun gpu_cn{};
