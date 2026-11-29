@@ -130,9 +130,13 @@ public:
     // Windows CUDA, Intel, and HIP use 256 as before. On Linux CUDA, compact GPUs benefit from
     // local 256 (36-CU RTX 5060 Ti: +5--6%), while wider GPUs have enough resident blocks at local
     // 128 (60-CU L4 winner). Use the portable compute-unit count rather than a product-name list so
-    // future devices choose a reasonable side of the same occupancy tradeoff.
+    // future devices choose a reasonable side of the same occupancy tradeoff. NVIDIA below SM 8.0
+    // (this AdaptiveCpp worker on Linux) prefers 128 at every width: a Tesla V100S limited by CUDA
+    // MPS to 80/40/20 SMs ran 42.44/32.23/18.48 MH/s at 128 against 39.32/25.94/14.08 at 256.
 #if defined(_WIN32)
     const unsigned gpu_default = 256;
+#elif defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    const unsigned gpu_default = 128;
 #else
     const bool wide_cuda =
         mom_is_cuda(dev) && dev.get_info<sycl::info::device::max_compute_units>() >= 48;
