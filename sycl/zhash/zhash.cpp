@@ -272,14 +272,9 @@ int zhash(unsigned, std::uint32_t, const std::uint8_t* input, const unsigned inp
       report.status == mom_zhash::SessionStatus::device_error)
     throw report.error.empty() ? std::string("zhash solver failed") : report.error;
 
-  if (is_test) {
-    std::sort(report.solutions.begin(), report.solutions.end(),
-              [](const auto& left, const auto& right) { return left.encoded < right.encoded; });
-    std::memset(solution_out, 0, SMALL_BLOB_SOL_LEN);
-  }
-  const unsigned count = mom_equihash::pow::write_solutions(
-      report.solutions, mom_zhash::ZHashSpec::solution_length, EQUIHASH_SOL_BUFFER_LEN, is_test,
-      header, sizeof(header), is_test || is_benchmark ? nullptr : target, solution_out);
+  const unsigned count = mom_equihash::pow::emit_solutions(
+      report.solutions, mom_zhash::ZHashSpec::solution_length, is_test, is_benchmark, header,
+      sizeof(header), target, solution_out);
   // Bench and mining report distinct proofs (Sol/s); mining submits the solution_out[0] payload.
   return is_test ? static_cast<int>(count) : static_cast<int>(report.solutions.size());
 }

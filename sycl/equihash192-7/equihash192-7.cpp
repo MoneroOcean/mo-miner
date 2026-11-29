@@ -145,13 +145,7 @@ int equihash192_7(unsigned, std::uint32_t, const std::uint8_t* input, const unsi
   std::uint8_t header[Spec::header_length];
   std::memcpy(header, input, sizeof(header));
   auto solutions = state.solver.run(header);
-  if (is_test) {
-    std::sort(solutions.begin(), solutions.end(),
-              [](const auto& left, const auto& right) { return left.encoded < right.encoded; });
-    std::memset(solution_out, 0, SMALL_BLOB_SOL_LEN);
-  }
-  const unsigned count = mom_equihash::pow::write_solutions(
-      solutions, Spec::solution_length, EQUIHASH_SOL_BUFFER_LEN, is_test, header, sizeof(header),
-      is_test || is_benchmark ? nullptr : target, solution_out);
-  return static_cast<int>(count);
+  return static_cast<int>(mom_equihash::pow::emit_solutions(
+      solutions, Spec::solution_length, is_test, is_benchmark, header, sizeof(header), target,
+      solution_out));
 }

@@ -139,10 +139,7 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
   const FastModData dag_mod = make_fast_mod_data(dag_elements);
   MomSyclHostTransferGuard host_transfers(state.queue, "kawpow host transfers");
 
-  if (state.shared_io)
-    std::memcpy(state.input, input, input_size);
-  else
-    state.queue.memcpy(state.input, input, input_size);
+  mom_usm_upload(state.queue, state.input, input, input_size, state.shared_io);
   std::memset(state.result, 0, sizeof(KawpowResult));
 
   sycl::queue& q = state.queue;

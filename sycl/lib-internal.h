@@ -773,6 +773,16 @@ void mom_resize_usm(sycl::queue& queue, UsmPtr<T>& buffer, uint64_t& count,
   count = requested;
 }
 
+// Copy job bytes into I/O USM: a host copy for shared USM, else an in-order queue copy. A device copy
+// reads `src` later, so the caller holds a MomSyclHostTransferGuard until the queue has finished.
+inline void mom_usm_upload(sycl::queue& queue, void* const dst, const void* const src,
+                           const size_t bytes, const bool shared) {
+  if (shared)
+    std::memcpy(dst, src, bytes);
+  else
+    queue.memcpy(dst, src, bytes);
+}
+
 // Monotonic milliseconds for host-side progress and profiling logs.
 inline uint64_t mom_now_ms() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(

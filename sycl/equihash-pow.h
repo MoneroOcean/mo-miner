@@ -13,6 +13,7 @@
 #include <cstring>
 #include <vector>
 
+#include "../native/consts.h"
 #include "../native/job-boundary.h"
 
 namespace mom_equihash::pow {
@@ -187,6 +188,22 @@ inline unsigned write_solutions(const Solutions& solutions, const std::size_t pr
     return !target || meets_target(header, header_length, proof, proof_length, target)
         ? proof : nullptr;
   });
+}
+
+// Emit one header's proofs to the worker. A test sorts them, so its first proof is stable, and clears
+// the whole dump area; only mining filters by the share target.
+template <typename Solutions>
+inline unsigned emit_solutions(Solutions& solutions, const std::size_t proof_length,
+                               const bool is_test, const bool is_benchmark,
+                               const std::uint8_t* const header, const std::size_t header_length,
+                               const std::uint8_t* const target, std::uint8_t* const out) {
+  if (is_test) {
+    std::sort(solutions.begin(), solutions.end(),
+              [](const auto& left, const auto& right) { return left.encoded < right.encoded; });
+    std::memset(out, 0, SMALL_BLOB_SOL_LEN);
+  }
+  return write_solutions(solutions, proof_length, EQUIHASH_SOL_BUFFER_LEN, is_test, header,
+                         header_length, is_test || is_benchmark ? nullptr : target, out);
 }
 
 }  // namespace mom_equihash::pow

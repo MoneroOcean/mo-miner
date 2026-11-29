@@ -103,13 +103,8 @@ static int searchFixedDag(const uint8_t* input, unsigned input_size, uint8_t* ou
   const bool lightTest = state.prepareJob(input_size, is_test, is_benchmark);
   // Device copies borrow the caller's job bytes until the queue finishes using them.
   MomSyclHostTransferGuard host_transfers(state.queue, Karlsen ? "karlsenhashv2 host transfers" : "fishhash host transfers");
-  if (state.shared_io) {
-    std::memcpy(state.input, input, input_size);
-    std::memcpy(state.target, target, HASH_LEN);
-  } else {
-    state.queue.memcpy(state.input, input, input_size);
-    state.queue.memcpy(state.target, target, HASH_LEN);
-  }
+  mom_usm_upload(state.queue, state.input, input, input_size, state.shared_io);
+  mom_usm_upload(state.queue, state.target, target, HASH_LEN, state.shared_io);
   const auto search = [&]([[maybe_unused]] bool cooperative, unsigned count, bool test) {
     if constexpr (Karlsen) {
 #if !defined(MOM_SYCL_PORTABLE_OPENCL)

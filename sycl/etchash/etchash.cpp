@@ -69,13 +69,8 @@ int etchash(const unsigned, const uint32_t block_height, const uint8_t* const in
   const FastModData dag_mod = make_fast_mod_data(dag_pages);
   MomSyclHostTransferGuard host_transfers(state.queue, "etchash host transfers");
 
-  if (state.shared_io) {
-    std::memcpy(state.input, input, input_size);
-    std::memcpy(state.target, target, HASH_LEN);
-  } else {
-    state.queue.memcpy(state.input, input, input_size);
-    state.queue.memcpy(state.target, target, HASH_LEN);
-  }
+  mom_usm_upload(state.queue, state.input, input, input_size, state.shared_io);
+  mom_usm_upload(state.queue, state.target, target, HASH_LEN, state.shared_io);
   std::memset(state.result, 0, sizeof(EtchashResult));
 
   sycl::queue& q = state.queue;

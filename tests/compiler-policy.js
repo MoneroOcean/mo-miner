@@ -7859,7 +7859,9 @@ int main() {
         assert.ok(first >= 0 && last > first, start);
         return source.slice(first, last);
       };
-      const cleanup = extract(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev(");
+      // The entry uploads go through mom_usm_upload(), so compile the production helper as well.
+      const cleanup = extract(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev(") +
+        extract(library, "inline void mom_usm_upload(", "// Monotonic milliseconds");
       const routes = [
         {name: "cn/gpu", file: "cn-gpu/cn-gpu.cpp", end: "  // Initial Keccak", uploads: 1},
         {name: "Etchash", file: "etchash/etchash.cpp", end: "  sycl::queue& q = state.queue;", uploads: 2},

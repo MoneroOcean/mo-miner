@@ -67,11 +67,7 @@ void cn_gpu(const uint8_t* const inputs, const unsigned input_size, uint8_t* con
   if constexpr (mom_sycl_portable_opencl) {
     state.buffered_inputs.write(q, inputs, input_bytes);
   } else {
-    if (state.shared_io) {
-      std::memcpy(d_inputs, inputs, input_bytes);
-    } else {
-      q.memcpy(d_inputs, inputs, input_bytes);
-    }
+    mom_usm_upload(q, d_inputs, inputs, input_bytes, state.shared_io);
   }
 
   // Initial Keccak pads each input into its 200-byte state.
