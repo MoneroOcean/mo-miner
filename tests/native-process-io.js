@@ -38,6 +38,15 @@ test.describe("Native worker pipe streams", {concurrency: false}, () => {
     pipe.resume();
     assert.deepEqual(actions, ["open", 4, true]);
   });
+  test("stdin the event loop cannot poll reads as empty without native reads", async () => {
+    globalThis.__momStdinOpen = () => {actions.push("open"); return null;};
+    const pipe = new Pipe(true);
+    const ended = new Promise((resolve) => pipe.on("end", resolve));
+    pipe.on("data", () => assert.fail("unexpected data"));
+    assert.equal(pipe.readable, false); await ended;
+    pipe.resume(); assert.deepEqual(actions, ["open"]);
+  });
+  test("ending unused stdin never opens fd 0", () => {new Pipe(true).end(); assert.deepEqual(actions, []);});
   test("end listeners alone do not consume input", () => {new Pipe(true).on("end", () => undefined); assert.deepEqual(actions, []);});
   test("pause and resume issue native read changes only when state changes", () => {
     const pipe = new Pipe(true, 5); pipe.resume().resume(); pipe.pause().pause();

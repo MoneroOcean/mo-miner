@@ -97,16 +97,7 @@ class Socket extends ByteStream {
   write(data, encoding, callback) {
     if (typeof encoding === "function") {callback = encoding;}
     const value = bytes(data, typeof encoding === "string" ? encoding : "utf8");
-    if (this.destroyed || !this.writable) {
-      const error = Object.assign(new Error("Socket is not writable"), {
-        code: this.destroyed ? "ERR_STREAM_DESTROYED" : "ERR_STREAM_WRITE_AFTER_END",
-      });
-      process.nextTick(() => {
-        callback?.(error);
-        if (!this.destroyed) {this.destroy(); this.emit("error", error);}
-      });
-      return false;
-    }
+    if (this.destroyed || !this.writable) {return this.rejectWrite("Socket", callback);}
     this.reserve(value.length, "Socket");
     if (!this.ready()) {
       this.pending.push({data: value, ...(callback ? {callback} : {})});
@@ -123,18 +114,6 @@ class Socket extends ByteStream {
     return this;
   }
 
-  destroy() {
-    if (!this.destroyed) {
-      this.destroyed = true;
-      this.writable = false;
-      globalThis.__momHandleClose(this.id);
-    }
-    return this;
-  }
-
-  ref() {globalThis.__momHandleRef(this.id, true); return this;}
-
-  unref() {globalThis.__momHandleRef(this.id, false); return this;}
 }
 
 /** @param {{host: string, port: number}} options @param {() => void} [callback] */

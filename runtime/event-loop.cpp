@@ -633,7 +633,10 @@ Value spawnProcess(SHConsoleContext &owner, const Value *values) {
     process->process.data = process.get();
     process->processRunning = status == 0;
     if (status) {
-      if (status != UV_ENOENT && status != UV_EACCES) {checkSystem(rt, status, "spawn");}
+      // Like Node, report a missing or forbidden executable and process or descriptor exhaustion as an
+      // asynchronous "error" event; anything else is a caller error thrown at once.
+      if (status != UV_ENOENT && status != UV_EACCES && status != UV_EAGAIN && status != UV_EMFILE &&
+          status != UV_ENFILE) {checkSystem(rt, status, "spawn");}
       for (const auto &pipe : pipes) {close(*pipe);}
       owner.deferred.emplace_back([process, status] {
         emit(*process, "error", ioError(process->owner.runtime, status));
@@ -1093,13 +1096,17 @@ SHConsoleContext *createLoop(Runtime &runtime, WorkerFactory workerFactory) {
     auto *resource = lookup(owner, args[0]);
     if (resource && resource->kind == Kind::pipe && !resource->closing) {
       if (args[1].asBool()) {
+        // Report a refused start on a later turn, like any read error: resume() must not run listeners.
         const int status = startRead(*resource);
-        if (status && status != UV_EALREADY) {fail(*resource, status);}
+        if (status && status != UV_EALREADY) {deferFailure(*resource, status);}
       } else {checkSystem(owner.runtime, uv_read_stop(resource->stream()), "read_stop");}
     }
     return Value::undefined();
   });
   binding(*owner, "__momStdinOpen", 1, [](SHConsoleContext &owner, const Value *args) -> Value {
+    // libuv polls a pipe through epoll, which refuses regular files and devices such as /dev/null, and
+    // libuv aborts on that refusal. Only a pipe or terminal joins the loop; JavaScript reads null as empty.
+    if (const auto type = uv_guess_handle(0); type != UV_NAMED_PIPE && type != UV_TTY) {return Value::null();}
     auto resource = allocate(owner, Kind::pipe, args[0]);
     closeOnFailure(*resource, uv_pipe_open(&resource->pipe, 0));
     return Value(static_cast<double>(resource->id));

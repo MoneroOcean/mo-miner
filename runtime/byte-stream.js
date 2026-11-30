@@ -26,7 +26,24 @@ class ByteStream extends EventEmitter {
     this.decoder = null;
     /** @type {Array<{size: number, callback?: (error?: Error) => void}>} */
     this.writes = [];
+    /** The loop's handle: sockets and child pipes get it at creation, stdin when first read.
+     * @type {number | null} */
+    this.id = null;
+    this.readable = false;
+    this.writable = false;
   }
+
+  destroy() {
+    if (!this.destroyed) {
+      this.destroyed = true; this.writable = false; this.readable = false;
+      if (this.id !== null) {globalThis.__momHandleClose(this.id);}
+    }
+    return this;
+  }
+
+  ref() {if (this.id !== null) {globalThis.__momHandleRef(this.id, true);} return this;}
+
+  unref() {if (this.id !== null) {globalThis.__momHandleRef(this.id, false);} return this;}
 
   /** Ignore stale callbacks while allowing an error or close notification to finish teardown.
    * @param {string} event */
@@ -38,6 +55,19 @@ class ByteStream extends EventEmitter {
     if (data !== undefined) {write(data);}
     if (this.ending) {return true;}
     this.ending = true;
+    return false;
+  }
+
+  /** Refuse a write to a closed stream as Node does: the callback always gets the error, but only a stream
+   * that was still open (ended or never writable) is destroyed and emits it; a destroyed one stays quiet.
+   * @param {string} label @param {((error?: Error) => void) | undefined} callback */
+  rejectWrite(label, callback) {
+    const error = Object.assign(new Error(label + " is not writable"),
+      {code: this.destroyed ? "ERR_STREAM_DESTROYED" : "ERR_STREAM_WRITE_AFTER_END"});
+    process.nextTick(() => {
+      callback?.(error);
+      if (!this.destroyed) {this.destroy(); this.emit("error", error);}
+    });
     return false;
   }
 

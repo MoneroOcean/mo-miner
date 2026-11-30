@@ -19,11 +19,6 @@ class Pipe extends ByteStream {
     });
   }
 
-  ensure() {
-    if (this.id === null) {this.id = globalThis.__momStdinOpen((event, value) => this.receive(event, value));}
-    return this.id;
-  }
-
   /** @param {string} event @param {unknown} [value] */
   receive(event, value) {
     if (this.ignoresEvent(event)) {return;}
@@ -51,16 +46,12 @@ class Pipe extends ByteStream {
    * @param {(error?: Error) => void} [callback] */
   write(data, encoding, callback) {
     if (typeof encoding === "function") {callback = encoding;}
-    if (!this.writable || this.destroyed) {
-      const code = this.ending && !this.destroyed ? "ERR_STREAM_WRITE_AFTER_END" : "ERR_STREAM_DESTROYED";
-      const error = Object.assign(new Error("Pipe is not writable"), {code});
-      process.nextTick(() => {callback?.(error); this.emit("error", error);});
-      return false;
-    }
+    if (!this.writable || this.destroyed) {return this.rejectWrite("Pipe", callback);}
     const value = bytes(data, typeof encoding === "string" ? encoding : "utf8");
     this.reserve(value.length, "Pipe");
     this.writes.push({size: value.length, ...(callback ? {callback} : {})});
-    try {return globalThis.__momTCPWrite(this.ensure(), value);} catch (failure) {
+    // Only stdin opens lazily; a writable pipe has its handle from creation.
+    try {return globalThis.__momTCPWrite(/** @type {number} */ (this.id), value);} catch (failure) {
       this.writes.pop(); this.writableLength -= value.length;
       const error = failure instanceof Error ? failure : new Error(String(failure));
       this.destroy();
@@ -73,15 +64,17 @@ class Pipe extends ByteStream {
   end(data) {
     if (this.writeEndData(data, (value) => this.write(value))) {return this;}
     this.writable = false;
-    if (!this.destroyed) {globalThis.__momTCPEnd(this.ensure());}
+    if (!this.destroyed && this.id !== null) {globalThis.__momTCPEnd(this.id);}
     return this;
   }
 
   resume() {
     if (this.readable && !this.destroyed && this.flowState !== "reading") {
-      const id = this.ensure();
       this.flowState = "reading";
-      globalThis.__momPipeRead(id, true);
+      this.id ??= globalThis.__momStdinOpen((event, value) => this.receive(event, value));
+      // Stdin that the event loop cannot poll (a file or /dev/null) reads as empty, ending on a later turn.
+      if (this.id === null) {this.readable = false; process.nextTick(() => this.receiveEnd()); return this;}
+      globalThis.__momPipeRead(this.id, true);
     }
     return this;
   }
@@ -94,18 +87,6 @@ class Pipe extends ByteStream {
     }
     return this;
   }
-
-  destroy() {
-    if (!this.destroyed) {
-      this.destroyed = true; this.writable = false; this.readable = false;
-      if (this.id !== null) {globalThis.__momHandleClose(this.id);}
-    }
-    return this;
-  }
-
-  ref() {if (this.id !== null) {globalThis.__momHandleRef(this.id, true);} return this;}
-
-  unref() {if (this.id !== null) {globalThis.__momHandleRef(this.id, false);} return this;}
 }
 
 module.exports = Pipe;

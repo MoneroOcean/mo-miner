@@ -45,7 +45,7 @@ declare function __momSpawn(args: string[], env: string[], callback: (event: str
   {id: number, pid: number | undefined, stdin: number, stdout: number, stderr: number};
 declare function __momProcessKill(id: number, signal: string): boolean;
 declare function __momPipeRead(id: number, reading: boolean): void;
-declare function __momStdinOpen(callback: (event: string, value?: unknown) => void): number;
+declare function __momStdinOpen(callback: (event: string, value?: unknown) => void): number | null;
 declare function __momOutputOpen(fd: number, callback: (event: string, value?: unknown) => void): number | null;
 declare function __momSignalStart(name: string, callback: () => unknown): number;
 declare function __momImmediateStart(callback: () => unknown): number;
