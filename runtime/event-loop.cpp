@@ -671,9 +671,11 @@ void shutdown(Resource &resource) {
         else if (!resource.closing) {
           resource.shutdownComplete = true;
           emit(resource, "finish");
+          // Process pipes are one-directional: a writable pipe never sees EOF, so it closes here.
           if (resource.readEnded || resource.kind == Kind::pipe) {close(resource);}
         }
       });
+  // uv_shutdown fails at once only when the stream is no longer writable: nothing is left to flush.
   if (status) {close(resource);}
 }
 
@@ -687,6 +689,7 @@ void receivedEnd(Resource &resource) {
   if (resource.readEnded) {return;}
   resource.readEnded = true;
   emit(resource, "end");
+  // A readable process pipe has nothing to shut down, so EOF closes it.
   if (resource.kind == Kind::pipe) {close(resource); return;}
   end(resource);
   if (resource.shutdownComplete) {close(resource);}
@@ -1075,6 +1078,7 @@ SHConsoleContext *createLoop(Runtime &runtime, WorkerFactory workerFactory) {
     const int idle = uv_idle_start(&resource->idle, [](uv_idle_t *) {});
     const int check = idle ? idle : uv_check_start(&resource->check, [](uv_check_t *handle) {
       auto &resource = *static_cast<Resource *>(handle->data);
+      // Check watchers fire on every loop turn: close first so the immediate runs once even if it throws.
       close(resource);
       guarded(resource.owner, [&] {resource.callback.call(resource.owner.runtime);});
     });

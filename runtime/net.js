@@ -130,4 +130,4 @@ function isIP(value) {
   return typeof value === "string" ? globalThis.__momIsIP(value) : 0;
 }
 
-module.exports = {Socket, connect, createConnection: connect, isIP};
+module.exports = {Socket, connect, isIP};

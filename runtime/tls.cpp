@@ -165,6 +165,8 @@ TlsSession::TlsSession(const std::string &hostname, const std::string &servernam
   std::unique_ptr<BIO, decltype(&BIO_free)> input(BIO_new(BIO_s_mem()), BIO_free);
   std::unique_ptr<BIO, decltype(&BIO_free)> output(BIO_new(BIO_s_mem()), BIO_free);
   if (!input || !output) {throw std::bad_alloc();}
+  // An empty ciphertext buffer means "retry once more bytes arrive" (WANT_READ), not EOF: TCP delivers
+  // records in arbitrary chunks.
   BIO_set_mem_eof_return(input.get(), -1);
   SSL_set_bio(ssl_.get(), input.release(), output.release());
   SSL_set_connect_state(ssl_.get());

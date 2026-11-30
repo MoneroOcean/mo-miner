@@ -53,6 +53,7 @@ class ChildProcess extends EventEmitter {
     } else if (event === "processClose") {this.finish();} else {this.emit(event);}
   }
 
+  // "close" follows the exit and all three stdio closes; the extra increment marks it emitted.
   finish() {if (this.exited && this.closed === 3) {this.closed++; this.emit("close", this.exitCode, this.signalCode);}}
 
   /** @param {NodeJS.Signals} [signal] */
