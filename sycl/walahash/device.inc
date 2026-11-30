@@ -1,10 +1,5 @@
 // WalaHash consensus math and packed hash primitives; included inside mom_walahash.
-// Keep the fixed-block GPU schedule in registers, including the nonce-bearing header tail.
-#if defined(WALAHASH_ESIMD) || defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA) || defined(MOM_SYCL_HAS_HIP)
-#define MOM_BLAKE3_UNROLL _Pragma("unroll")
-#endif
 #include "../blake3-device.inc"
-#undef MOM_BLAKE3_UNROLL
 
 template <bool, bool, bool> class SearchKernel;
 #ifdef WALAHASH_ESIMD
@@ -227,13 +222,35 @@ inline void sha3_words64(uint32_t io[8]) {
 #else
 #define MOM_WALAHASH_ALWAYS_INLINE inline
 #endif
-// The fixed-size paths consume only the first eight compression output words.
+// Apply a compile-time BLAKE3 message schedule so device code avoids dynamic permutation. The shared
+// b3_compress_words with unrolled rounds cost the release Arc B580 and A770 builds 1.2% and 1.0%.
+template <unsigned R>
+MOM_WALAHASH_ALWAYS_INLINE void b3_fixed_round(uint32_t st[16], const uint32_t m[16]) {
+  constexpr const uint8_t* sc = B3_MSG[R];
+  b3_g(st, 0, 4, 8, 12, m[sc[0]], m[sc[1]]);
+  b3_g(st, 1, 5, 9, 13, m[sc[2]], m[sc[3]]);
+  b3_g(st, 2, 6, 10, 14, m[sc[4]], m[sc[5]]);
+  b3_g(st, 3, 7, 11, 15, m[sc[6]], m[sc[7]]);
+  b3_g(st, 0, 5, 10, 15, m[sc[8]], m[sc[9]]);
+  b3_g(st, 1, 6, 11, 12, m[sc[10]], m[sc[11]]);
+  b3_g(st, 2, 7, 8, 13, m[sc[12]], m[sc[13]]);
+  b3_g(st, 3, 4, 9, 14, m[sc[14]], m[sc[15]]);
+}
+
+// Compress one fixed-size block; the fixed-size paths consume only the eight chaining-value words.
 MOM_WALAHASH_ALWAYS_INLINE void b3_fixed(uint32_t out[8], const uint32_t cv[8],
                                          const uint32_t m[16], uint32_t len, uint32_t flags) {
-  uint32_t words[16];
-  b3_compress_words(cv, m, 0, len, flags, words);
+  uint32_t st[16] = {cv[0],    cv[1],    cv[2],    cv[3],    cv[4], cv[5], cv[6], cv[7],
+                     B3_IV[0], B3_IV[1], B3_IV[2], B3_IV[3], 0,     0,     len,   flags};
+  b3_fixed_round<0>(st, m);
+  b3_fixed_round<1>(st, m);
+  b3_fixed_round<2>(st, m);
+  b3_fixed_round<3>(st, m);
+  b3_fixed_round<4>(st, m);
+  b3_fixed_round<5>(st, m);
+  b3_fixed_round<6>(st, m);
   for (unsigned i = 0; i < 8; ++i)
-    out[i] = words[i];
+    out[i] = st[i] ^ st[i + 8];
 }
 
 struct Blake3Cv {
