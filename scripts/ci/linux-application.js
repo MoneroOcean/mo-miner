@@ -10,7 +10,7 @@ const {spawn} = require("node:child_process");
 const ciRelease = require("../native-ci-linux-release"),
   ciSources = require("../native-ci-linux-sources"),
   ciTar = require("../native-ci-tar");
-const {appendWorkflowOutputs, applicationBuildName, writeApplicationBuildEvidence, ciSuffix} = require("../native-ci-job");
+const {appendWorkflowOutputs, applicationBuildName, writeApplicationBuildEvidence, ciSuffix, runNativeCiCli} = require("../native-ci-job");
 const {fileHash, readBuildJson} = require("../build-source-inputs");
 const {canonicalFile} = require("./seal");
 const {boundedStepMs} = require("./job");
@@ -204,8 +204,5 @@ async function main(args) {
 module.exports = {componentProfile, sealLinuxComponent, runApplicationBuild, main};
 
 if (require.main === module) {
-  main(process.argv.slice(2)).then(status => {process.exitCode = status;}, error => {
-    console.error("[native-ci] " + (error instanceof Error ? error.message : String(error)));
-    process.exitCode = 1;
-  });
+  runNativeCiCli(() => main(process.argv.slice(2)));
 }

@@ -2,7 +2,7 @@
 
 // Native CI stage dispatcher used by the workflows: `node scripts/run-native-ci.js stage <name> [...]`.
 const path = require("node:path");
-const {runNode} = require("./native-ci-job");
+const {runNode, runNativeCiCli} = require("./native-ci-job");
 const {packState, temp} = require("./native-ci-tar");
 const {buildDpcppCudaInputs, buildLinuxGnuHeaders, buildWindowsGnuHeaders, ciPaths, fetchAcppSource, fetchHermesSource,
   fetchLinuxSources, fetchRocmSources, fetchZstdSource, prepareLinuxSysrootCi, sourcesTarName, verifyIoSource} = require("./native-ci-linux-sources");
@@ -81,9 +81,6 @@ if (require.main === module) {
     console.error("Usage: run-native-ci.js stage " + stages.join("|"));
     process.exitCode = 1;
   } else {
-    runStage(process.argv.slice(3)).catch(error => {
-      console.error("[native-ci] " + (error instanceof Error ? error.message : String(error)));
-      process.exitCode = 1;
-    });
+    runNativeCiCli(() => runStage(process.argv.slice(3)));
   }
 }

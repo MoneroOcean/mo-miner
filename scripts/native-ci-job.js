@@ -142,12 +142,17 @@ function appendWorkflowOutputs(environment, values) {
   fs.appendFileSync(output, lines.map(([key, value]) => key + "=" + value).join("\n") + "\n", {encoding: "utf8"});
 }
 
-/** Run one synchronous native CI CLI command with the workflow's stable error prefix. @param {() => unknown} action */
+/** Run one native CI CLI command, synchronous or asynchronous, with the workflow's stable error prefix. A numeric
+ * result becomes the exit status. @param {() => unknown} action */
 function runNativeCiCli(action) {
-  try {action();} catch (error) {
+  const fail = (/** @type {unknown} */ error) => {
     console.error("[native-ci] " + (error instanceof Error ? error.message : String(error)));
     process.exitCode = 1;
-  }
+  };
+
+  try {
+    Promise.resolve(action()).then(status => {if (typeof status === "number") {process.exitCode = status;}}, fail);
+  } catch (error) {fail(error);}
 }
 
 /** Resolve tool paths to canonical executable files because the OpenSSL producer rejects aliases.

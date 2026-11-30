@@ -499,13 +499,10 @@ module.exports = {inputPins, artifactNames, jobDeadlines, jobEnvironment, valida
   admitHostJob, restore, checkoutPinnedSource, buildHostComponent, sealHostComponent};
 
 if (require.main === module) {
-  try {
+  ciJob.runNativeCiCli(() => {
     const commands = {pins: () => validatePins(process.env), build: buildHostComponent, seal: () => sealFromEnvironment(process.env)},
       command = process.argv[2] || "";
     if (process.argv.length !== 3 || !Object.hasOwn(commands, command)) {throw new Error("Usage: windows-host.js pins | build | seal");}
     commands[/** @type {keyof typeof commands} */ (command)]();
-  } catch (error) {
-    console.error("[native-ci] " + (error instanceof Error ? error.message : "Windows host component failed"));
-    process.exitCode = 1;
-  }
+  });
 }
