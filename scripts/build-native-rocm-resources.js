@@ -153,8 +153,8 @@ function buildResources(input, output, environment = process.env) {
 }
 if (require.main === module) {
   try {
-    const [config, output, extra] = process.argv.slice(2);
-    if (!config || !output || extra) {throw new Error("Usage: build-native-rocm-resources.js /config.json /new-output");}
+    const [config, output, ...extra] = process.argv.slice(2);
+    if (!config || !output || extra.length) {throw new Error("Usage: build-native-rocm-resources.js /config.json /new-output");}
     buildResources(readBuildJson(config), output);
   } catch (error) {console.error(error instanceof Error ? error.message : "ROCm resources failed"); process.exitCode = 1;}
 }

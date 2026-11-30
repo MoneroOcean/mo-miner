@@ -568,6 +568,8 @@ describe("native zstd source archive acquisition", {skip: process.platform !== "
       verify = spawnSync(process.execPath, [script, "verify-zstd", f.output, "--allow-network"], {encoding: "utf8", env: env()});
     assert.notEqual(fetch.status, 0); assert.match(fetch.stderr, /Usage: fetch-native-sdk-sources\.js zstd .*--allow-network/);
     assert.notEqual(verify.status, 0); assert.match(verify.stderr, /Usage: fetch-native-sdk-sources\.js verify-zstd/);
+    const excess = spawnSync(process.execPath, [script, "verify-zstd", f.output, "", "ignored"], {encoding: "utf8", env: env()});
+    assert.notEqual(excess.status, 0); assert.match(excess.stderr, /Usage: fetch-native-sdk-sources\.js verify-zstd/);
     assert.equal(fs.existsSync(f.output), false);
   });
 

@@ -6,6 +6,7 @@ const {spawnSync} = require("node:child_process");
 const {fileHash, sourceInputs} = require("../scripts/build-source-inputs");
 const {hermesPins} = require("../scripts/build-native-hermes");
 const rocmProducer = require("../scripts/build-native-rocm-host-runtime");
+const {staticSyclRecipeFiles} = require("../scripts/native-sycl-inputs");
 const {nativeStaticRuntimeInputs, nativeHermesInputs, nativeRocmHostInputs, nativeNvrtcInputs, gitOutput} = require("../scripts/native-release-sdk-inputs");
 
 const repo = path.resolve(__dirname, ".."), scratch = fs.mkdtempSync(path.join(os.tmpdir(), "native-release-sdk-inputs-"));
@@ -252,6 +253,11 @@ function nvrtcVendorFixture(fixture) {
 }
 
 describe("Linux native release SDK receipt admission", {skip: process.platform !== "linux" || process.arch !== "x64"}, () => {
+  test("producer and reader share the existing standalone SDK recipe closures", () => {
+    assert.deepEqual([...staticSyclRecipeFiles].sort(), [...syclRecipe].sort());
+    assert.deepEqual([...rocmProducer.recipeFiles].sort(), [...rocmRecipe].sort());
+  });
+
   test("source Git probes ignore ambient repository overrides and PATH shadowing", () => {
     const source = directory(path.join(scratch, "git-probe")), shadow = directory(path.join(scratch, "shadow"));
     const created = spawnSync("/usr/bin/git", ["-c", "init.defaultBranch=main", "init", source], {encoding: "utf8"});

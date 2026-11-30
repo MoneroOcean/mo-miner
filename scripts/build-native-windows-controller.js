@@ -842,8 +842,8 @@ function buildNativeWindowsController(configFile, output, environment = process.
 
 if (require.main === module) {
   try {
-    const [configFile, output, extra] = process.argv.slice(2);
-    if (!configFile || !output || extra) {throw new Error("Usage: node scripts/build-native-windows-controller.js /absolute/sdk.json /new/absolute/output");}
+    const [configFile, output, ...extra] = process.argv.slice(2);
+    if (!configFile || !output || extra.length) {throw new Error("Usage: node scripts/build-native-windows-controller.js /absolute/sdk.json /new/absolute/output");}
     buildNativeWindowsController(configFile, output);
   } catch (error) {console.error(error instanceof Error ? error.message : "Windows native controller build failed"); process.exitCode = 1;}
 }

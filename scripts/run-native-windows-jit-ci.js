@@ -464,8 +464,8 @@ module.exports = {windowsJitCiJobPlan, validateWindowsJitConfig, composeWindowsJ
 
 if (require.main === module) {
   try {
-    const [stage, configPath, configSha256, extra] = process.argv.slice(2);
-    if (!stage || !configPath || extra || stage === "configure" && configSha256 !== undefined || stage !== "configure" && !configSha256) {
+    const [stage, configPath, configSha256, ...extra] = process.argv.slice(2);
+    if (!stage || !configPath || extra.length || stage === "configure" && configSha256 !== undefined || stage !== "configure" && !configSha256) {
       throw new Error("Usage: run-native-windows-jit-ci.js configure <new-same-run-config.json> | support|targets|frontend|link <same-run-config.json> <external-config-sha256>");
     }
     const result = runWindowsJitCiJob(stage, configPath, configSha256);

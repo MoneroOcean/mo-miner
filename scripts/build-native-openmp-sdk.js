@@ -572,8 +572,8 @@ function nativeOpenmpInputs(root) {
 
 if (require.main === module) {
   try {
-    const [archive, output, configFile, extra] = process.argv.slice(2);
-    if (!archive || !output || !configFile || extra || !absolute(configFile)) {
+    const [archive, output, configFile, ...extra] = process.argv.slice(2);
+    if (!archive || !output || !configFile || extra.length || !absolute(configFile)) {
       throw new Error("Usage: MOM_AOT_BUILD_ONLY=1 node scripts/build-native-openmp-sdk.js /pinned/llvm-project-21.1.8.src.tar.xz /new/openmp-sdk /absolute/tools.json");
     }
     regularInput(configFile, "tool descriptor");

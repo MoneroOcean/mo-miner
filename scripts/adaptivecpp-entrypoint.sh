@@ -62,7 +62,7 @@ trap 'rm -rf -- "$work_root"' EXIT
   # Only these tracked inputs participate in the native addon. Copying the entire checkout also
   # copied persistent Linux/Windows compiler caches after they moved under build/, wasting hundreds
   # of megabytes of tmpfs and making an otherwise incremental AdaptiveCpp build needlessly fragile.
-  cp -a binding.gyp native scripts sycl xmrig "$source_dir/"
+  cp -a --parents binding.gyp native runtime/system-driver.h scripts sycl xmrig "$source_dir/"
   cd "$source_dir"
 
   preserve_partial_build() {

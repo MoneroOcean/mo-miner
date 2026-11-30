@@ -2290,24 +2290,26 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       ]) {
         fs.chmodSync(file, 0o755);
       }
+      /** @param {string} evidencePath */
+      const runDeploy = (evidencePath) => spawnSync("bash", [path.join(scriptRoot, "test-deploy.sh")], {
+        cwd: temp,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          MOM_DEPLOY_TARGET: "linux-nvidia",
+          MOM_DEPLOY_SKIP_VECTORS: "1",
+          MOM_RELEASE_VERSION: "v9.8.7",
+          MOM_LINUX_BUILD_COMPILER: "oneapi",
+          MOM_REUSE_BUILT_WORKER: "1",
+          MOM_BUILD_ARGS: path.join(temp, "build-args"),
+          MOM_PACKAGE_ARGS: argsPath,
+          MOM_DOCKER_ARGS: dockerArgsPath,
+          MOM_RELEASE_PERF_EVIDENCE_DIR: evidencePath,
+          PATH: `${bin}${path.delimiter}${process.env["PATH"] ?? ""}`,
+        },
+      });
       try {
-        const result = spawnSync("bash", [path.join(scriptRoot, "test-deploy.sh")], {
-          cwd: temp,
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            MOM_DEPLOY_TARGET: "linux-nvidia",
-            MOM_DEPLOY_SKIP_VECTORS: "1",
-            MOM_RELEASE_VERSION: "v9.8.7",
-            MOM_LINUX_BUILD_COMPILER: "oneapi",
-            MOM_REUSE_BUILT_WORKER: "1",
-            MOM_BUILD_ARGS: path.join(temp, "build-args"),
-            MOM_PACKAGE_ARGS: argsPath,
-            MOM_DOCKER_ARGS: dockerArgsPath,
-            MOM_RELEASE_PERF_EVIDENCE_DIR: evidenceRoot,
-            PATH: `${bin}${path.delimiter}${process.env["PATH"] ?? ""}`,
-          },
-        });
+        const result = runDeploy(evidenceRoot);
         assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
         assert.deepEqual(fs.readFileSync(path.join(temp, "build-args"), "utf8").trim().split(/\r?\n/), [
           "1", "all", "all", "0", "0", "9.8.7", "npm", "run", "build:release", "--", "--engineering-archive", "--package-only",
@@ -2324,6 +2326,28 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         const user = os.userInfo();
         assert.ok(dockerArgs.includes(`MOM_RELEASE_PERF_EVIDENCE_UID=${user.uid}`));
         assert.ok(dockerArgs.includes(`MOM_RELEASE_PERF_EVIDENCE_GID=${user.gid}`));
+        assert.equal(fs.statSync(evidenceRoot).mode & 0o777, 0o700);
+        assert.equal(fs.statSync(path.join(evidenceRoot, "nvidia-linux")).mode & 0o777, 0o700);
+
+        const rootTarget = path.join(temp, "evidence-root-target");
+        const rootLink = path.join(temp, "evidence-root-link");
+        fs.mkdirSync(rootTarget);
+        fs.symlinkSync(rootTarget, rootLink);
+        fs.rmSync(dockerArgsPath, {force: true});
+        const rootSymlink = runDeploy(rootLink);
+        assert.equal(rootSymlink.status, 1, `${rootSymlink.stdout}\n${rootSymlink.stderr}`);
+        assert.match(rootSymlink.stderr, /MOM_RELEASE_PERF_EVIDENCE_DIR must not be a symlink/);
+        assert.equal(fs.existsSync(dockerArgsPath), false, "reject root symlinks before Docker dispatch");
+
+        const platformDir = path.join(evidenceRoot, "nvidia-linux");
+        const platformTarget = path.join(temp, "platform-evidence-target");
+        fs.mkdirSync(platformTarget);
+        fs.rmSync(platformDir, {recursive: true, force: true});
+        fs.symlinkSync(platformTarget, platformDir);
+        const platformSymlink = runDeploy(evidenceRoot);
+        assert.equal(platformSymlink.status, 1, `${platformSymlink.stdout}\n${platformSymlink.stderr}`);
+        assert.match(platformSymlink.stderr, /Performance evidence directory must not be a symlink/);
+        assert.equal(fs.existsSync(dockerArgsPath), false, "reject platform symlinks before Docker dispatch");
       } finally {
         fs.rmSync(temp, {recursive: true, force: true});
       }

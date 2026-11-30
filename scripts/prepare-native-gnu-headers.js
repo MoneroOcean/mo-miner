@@ -419,10 +419,10 @@ module.exports = {prepareLinuxGnuHeaders, verifyLinuxGnuHeaders, prepareWindowsG
   buildGnuHeaderHandoff};
 if (require.main === module) {
   try {
-    const [mode, output, target, extra] = process.argv.slice(2);
+    const [mode, output, target, ...extra] = process.argv.slice(2);
     const selectedTarget = /** @type {GnuTarget} */ (target || linuxTarget);
     if (process.platform !== "linux" || process.arch !== "x64" || process.env["MOM_AOT_BUILD_ONLY"] !== "1" || !output ||
-        extra || !["prepare", "verify", "build", "audit"].includes(mode || "") || (target && !Object.hasOwn(profiles, target))) {
+        extra.length || !["prepare", "verify", "build", "audit"].includes(mode || "") || (target && !Object.hasOwn(profiles, target))) {
       throw new Error("Usage (Linux x64, MOM_AOT_BUILD_ONLY=1): prepare-native-gnu-headers.js prepare|verify|build|audit /absolute/output [x86_64-unknown-linux-gnu|x86_64-w64-windows-gnu]");
     }
     const state = {root: output, target: selectedTarget};

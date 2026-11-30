@@ -359,6 +359,7 @@ jobs:
         MOM_NATIVE_LINUX_DPCPP_CUDA_MANIFEST_SHA256=${{ fromJSON(needs.dpcpp-cuda-inputs.outputs.json).manifest_sha256 }}
       run: node scripts/run-native-ci.js stage linux-sdk-descriptor
 
+  # Each producer needs its own job output so assembly can verify all six archive hashes.
   component-core:
     needs: [linux-descriptor]
     uses: ./.github/workflows/native-job.yml
@@ -366,7 +367,7 @@ jobs:
       name: component-core
       npm: true
       dev: node
-      download: >-
+      download: &component-inputs >-
         native-linux-sdk-state-@-sources.tar
         native-linux-dpcpp-cuda-inputs-@.tar
         native-linux-gnu-headers-@.tar
@@ -383,8 +384,9 @@ jobs:
       upload: >-
         native-linux-component-core-@.tar
       diagnostics: native-linux-component-core-diagnostics-@=/tmp/mom-native-linux-component-core-@/logs
-      run: |
-        export NATIVE_PROFILE=core MOM_NATIVE_COMPONENT_DEADLINE_EPOCH="$MOM_CI_DEADLINE_EPOCH"
+      pins: MOM_NATIVE_COMPONENT_PROFILE=core
+      run: &build-component |
+        export NATIVE_PROFILE="$MOM_NATIVE_COMPONENT_PROFILE" MOM_NATIVE_COMPONENT_DEADLINE_EPOCH="$MOM_CI_DEADLINE_EPOCH"
         scripts/run-bounded-native-ci.sh node scripts/run-native-ci.js stage linux-native-component "$NATIVE_PROFILE"
         node scripts/ci/linux-application.js component-seal
 
@@ -395,27 +397,12 @@ jobs:
       name: component-acpp-cuda
       npm: true
       dev: node
-      download: >-
-        native-linux-sdk-state-@-sources.tar
-        native-linux-dpcpp-cuda-inputs-@.tar
-        native-linux-gnu-headers-@.tar
-        native-linux-cuda-images-@.tar
-        native-linux-jit-sdk-@-static-dpcpp.tar
-        native-acpp-state-@-sources.tar
-        native-linux-acpp-cuda-hip-sdk-@.tar
-        native-linux-hermes-sdk-@.tar
-        native-linux-rocm-host-sdk-@.tar
-        native-linux-openmp-sdk-@.tar
-        native-linux-zstd-sdk-@.tar
-        native-linux-io-openssl-sdk-@.tar
-        native-linux-sdk-descriptor-@.tar
+      download: *component-inputs
       upload: >-
         native-linux-component-acpp-cuda-@.tar
       diagnostics: native-linux-component-acpp-cuda-diagnostics-@=/tmp/mom-native-linux-component-acpp-cuda-@/logs
-      run: |
-        export NATIVE_PROFILE=acpp-cuda MOM_NATIVE_COMPONENT_DEADLINE_EPOCH="$MOM_CI_DEADLINE_EPOCH"
-        scripts/run-bounded-native-ci.sh node scripts/run-native-ci.js stage linux-native-component "$NATIVE_PROFILE"
-        node scripts/ci/linux-application.js component-seal
+      pins: MOM_NATIVE_COMPONENT_PROFILE=acpp-cuda
+      run: *build-component
 
   component-acpp-hip:
     needs: [linux-descriptor]
@@ -424,27 +411,12 @@ jobs:
       name: component-acpp-hip
       npm: true
       dev: node
-      download: >-
-        native-linux-sdk-state-@-sources.tar
-        native-linux-dpcpp-cuda-inputs-@.tar
-        native-linux-gnu-headers-@.tar
-        native-linux-cuda-images-@.tar
-        native-linux-jit-sdk-@-static-dpcpp.tar
-        native-acpp-state-@-sources.tar
-        native-linux-acpp-cuda-hip-sdk-@.tar
-        native-linux-hermes-sdk-@.tar
-        native-linux-rocm-host-sdk-@.tar
-        native-linux-openmp-sdk-@.tar
-        native-linux-zstd-sdk-@.tar
-        native-linux-io-openssl-sdk-@.tar
-        native-linux-sdk-descriptor-@.tar
+      download: *component-inputs
       upload: >-
         native-linux-component-acpp-hip-@.tar
       diagnostics: native-linux-component-acpp-hip-diagnostics-@=/tmp/mom-native-linux-component-acpp-hip-@/logs
-      run: |
-        export NATIVE_PROFILE=acpp-hip MOM_NATIVE_COMPONENT_DEADLINE_EPOCH="$MOM_CI_DEADLINE_EPOCH"
-        scripts/run-bounded-native-ci.sh node scripts/run-native-ci.js stage linux-native-component "$NATIVE_PROFILE"
-        node scripts/ci/linux-application.js component-seal
+      pins: MOM_NATIVE_COMPONENT_PROFILE=acpp-hip
+      run: *build-component
 
   component-dpcpp:
     needs: [linux-descriptor]
@@ -453,27 +425,12 @@ jobs:
       name: component-dpcpp
       npm: true
       dev: node
-      download: >-
-        native-linux-sdk-state-@-sources.tar
-        native-linux-dpcpp-cuda-inputs-@.tar
-        native-linux-gnu-headers-@.tar
-        native-linux-cuda-images-@.tar
-        native-linux-jit-sdk-@-static-dpcpp.tar
-        native-acpp-state-@-sources.tar
-        native-linux-acpp-cuda-hip-sdk-@.tar
-        native-linux-hermes-sdk-@.tar
-        native-linux-rocm-host-sdk-@.tar
-        native-linux-openmp-sdk-@.tar
-        native-linux-zstd-sdk-@.tar
-        native-linux-io-openssl-sdk-@.tar
-        native-linux-sdk-descriptor-@.tar
+      download: *component-inputs
       upload: >-
         native-linux-component-dpcpp-@.tar
       diagnostics: native-linux-component-dpcpp-diagnostics-@=/tmp/mom-native-linux-component-dpcpp-@/logs
-      run: |
-        export NATIVE_PROFILE=dpcpp MOM_NATIVE_COMPONENT_DEADLINE_EPOCH="$MOM_CI_DEADLINE_EPOCH"
-        scripts/run-bounded-native-ci.sh node scripts/run-native-ci.js stage linux-native-component "$NATIVE_PROFILE"
-        node scripts/ci/linux-application.js component-seal
+      pins: MOM_NATIVE_COMPONENT_PROFILE=dpcpp
+      run: *build-component
 
   component-dpcpp-opencl:
     needs: [linux-descriptor]
@@ -482,27 +439,12 @@ jobs:
       name: component-dpcpp-opencl
       npm: true
       dev: node
-      download: >-
-        native-linux-sdk-state-@-sources.tar
-        native-linux-dpcpp-cuda-inputs-@.tar
-        native-linux-gnu-headers-@.tar
-        native-linux-cuda-images-@.tar
-        native-linux-jit-sdk-@-static-dpcpp.tar
-        native-acpp-state-@-sources.tar
-        native-linux-acpp-cuda-hip-sdk-@.tar
-        native-linux-hermes-sdk-@.tar
-        native-linux-rocm-host-sdk-@.tar
-        native-linux-openmp-sdk-@.tar
-        native-linux-zstd-sdk-@.tar
-        native-linux-io-openssl-sdk-@.tar
-        native-linux-sdk-descriptor-@.tar
+      download: *component-inputs
       upload: >-
         native-linux-component-dpcpp-opencl-@.tar
       diagnostics: native-linux-component-dpcpp-opencl-diagnostics-@=/tmp/mom-native-linux-component-dpcpp-opencl-@/logs
-      run: |
-        export NATIVE_PROFILE=dpcpp-opencl MOM_NATIVE_COMPONENT_DEADLINE_EPOCH="$MOM_CI_DEADLINE_EPOCH"
-        scripts/run-bounded-native-ci.sh node scripts/run-native-ci.js stage linux-native-component "$NATIVE_PROFILE"
-        node scripts/ci/linux-application.js component-seal
+      pins: MOM_NATIVE_COMPONENT_PROFILE=dpcpp-opencl
+      run: *build-component
 
   component-oneapi:
     needs: [linux-descriptor]
@@ -511,27 +453,12 @@ jobs:
       name: component-oneapi
       npm: true
       dev: node
-      download: >-
-        native-linux-sdk-state-@-sources.tar
-        native-linux-dpcpp-cuda-inputs-@.tar
-        native-linux-gnu-headers-@.tar
-        native-linux-cuda-images-@.tar
-        native-linux-jit-sdk-@-static-dpcpp.tar
-        native-acpp-state-@-sources.tar
-        native-linux-acpp-cuda-hip-sdk-@.tar
-        native-linux-hermes-sdk-@.tar
-        native-linux-rocm-host-sdk-@.tar
-        native-linux-openmp-sdk-@.tar
-        native-linux-zstd-sdk-@.tar
-        native-linux-io-openssl-sdk-@.tar
-        native-linux-sdk-descriptor-@.tar
+      download: *component-inputs
       upload: >-
         native-linux-component-oneapi-@.tar
       diagnostics: native-linux-component-oneapi-diagnostics-@=/tmp/mom-native-linux-component-oneapi-@/logs
-      run: |
-        export NATIVE_PROFILE=oneapi MOM_NATIVE_COMPONENT_DEADLINE_EPOCH="$MOM_CI_DEADLINE_EPOCH"
-        scripts/run-bounded-native-ci.sh node scripts/run-native-ci.js stage linux-native-component "$NATIVE_PROFILE"
-        node scripts/ci/linux-application.js component-seal
+      pins: MOM_NATIVE_COMPONENT_PROFILE=oneapi
+      run: *build-component
 
   linux-application:
     needs: [linux-descriptor, component-core, component-acpp-cuda, component-acpp-hip, component-dpcpp, component-dpcpp-opencl, component-oneapi]
@@ -811,7 +738,7 @@ jobs:
         MOM_NATIVE_WINDOWS_GPU_TOOLS_HANDOFF_SHA256=${{ fromJSON(needs.linux-llvm.outputs.json).tools_handoff_sha256 }}
         MOM_NATIVE_WINDOWS_GPU_DPCPP_BUNDLE_SHA256=${{ fromJSON(needs.dpcpp-cuda-inputs.outputs.json).bundle_sha256 }}
         MOM_NATIVE_WINDOWS_GPU_DPCPP_MANIFEST_SHA256=${{ fromJSON(needs.dpcpp-cuda-inputs.outputs.json).manifest_sha256 }}
-      run: MOM_NATIVE_WINDOWS_GPU_DEADLINE_EPOCH="$MOM_CI_DEADLINE_EPOCH" scripts/run-bounded-native-ci.sh node scripts/run-native-windows-gpu-ci.js "$MOM_NATIVE_WINDOWS_GPU_PROFILE"
+      run: &build-windows-gpu MOM_NATIVE_WINDOWS_GPU_DEADLINE_EPOCH="$MOM_CI_DEADLINE_EPOCH" scripts/run-bounded-native-ci.sh node scripts/run-native-windows-gpu-ci.js "$MOM_NATIVE_WINDOWS_GPU_PROFILE"
 
   windows-gpu-dpcpp:
     needs: [linux-sources, dpcpp-cuda-inputs, linux-llvm, cuda-images]
@@ -835,7 +762,7 @@ jobs:
         MOM_NATIVE_WINDOWS_GPU_DPCPP_BUNDLE_SHA256=${{ fromJSON(needs.dpcpp-cuda-inputs.outputs.json).bundle_sha256 }}
         MOM_NATIVE_WINDOWS_GPU_DPCPP_MANIFEST_SHA256=${{ fromJSON(needs.dpcpp-cuda-inputs.outputs.json).manifest_sha256 }}
         MOM_NATIVE_WINDOWS_GPU_IMAGES_BUNDLE_SHA256=${{ fromJSON(needs.cuda-images.outputs.json).bundle_sha256 }}
-      run: MOM_NATIVE_WINDOWS_GPU_DEADLINE_EPOCH="$MOM_CI_DEADLINE_EPOCH" scripts/run-bounded-native-ci.sh node scripts/run-native-windows-gpu-ci.js "$MOM_NATIVE_WINDOWS_GPU_PROFILE"
+      run: *build-windows-gpu
 
   windows-gpu-dpcpp-opencl:
     needs: [linux-sources, dpcpp-cuda-inputs, linux-llvm]
@@ -857,7 +784,7 @@ jobs:
         MOM_NATIVE_WINDOWS_GPU_TOOLS_HANDOFF_SHA256=${{ fromJSON(needs.linux-llvm.outputs.json).tools_handoff_sha256 }}
         MOM_NATIVE_WINDOWS_GPU_DPCPP_BUNDLE_SHA256=${{ fromJSON(needs.dpcpp-cuda-inputs.outputs.json).bundle_sha256 }}
         MOM_NATIVE_WINDOWS_GPU_DPCPP_MANIFEST_SHA256=${{ fromJSON(needs.dpcpp-cuda-inputs.outputs.json).manifest_sha256 }}
-      run: MOM_NATIVE_WINDOWS_GPU_DEADLINE_EPOCH="$MOM_CI_DEADLINE_EPOCH" scripts/run-bounded-native-ci.sh node scripts/run-native-windows-gpu-ci.js "$MOM_NATIVE_WINDOWS_GPU_PROFILE"
+      run: *build-windows-gpu
 
   windows-gpu-acpp-cuda:
     needs: [linux-sources, acpp-sources, acpp-sdk, linux-llvm, dpcpp-cuda-inputs, cuda-images]
@@ -888,7 +815,7 @@ jobs:
         MOM_NATIVE_WINDOWS_GPU_ACPP_SDK_BUNDLE_SHA256=${{ fromJSON(needs.acpp-sdk.outputs.json).bundle_sha256 }}
         MOM_NATIVE_WINDOWS_GPU_FRONTEND_BUNDLE_SHA256=${{ fromJSON(needs.linux-llvm.outputs.json).frontend_bundle_sha256 }}
         MOM_NATIVE_WINDOWS_GPU_FRONTEND_HANDOFF_SHA256=${{ fromJSON(needs.linux-llvm.outputs.json).frontend_handoff_sha256 }}
-      run: MOM_NATIVE_WINDOWS_GPU_DEADLINE_EPOCH="$MOM_CI_DEADLINE_EPOCH" scripts/run-bounded-native-ci.sh node scripts/run-native-windows-gpu-ci.js "$MOM_NATIVE_WINDOWS_GPU_PROFILE"
+      run: *build-windows-gpu
 
   windows-gpu-acpp-hip:
     needs: [linux-sources, acpp-sources, acpp-sdk, linux-llvm, rocm-comgr]
@@ -917,7 +844,7 @@ jobs:
         MOM_NATIVE_WINDOWS_GPU_FRONTEND_HANDOFF_SHA256=${{ fromJSON(needs.linux-llvm.outputs.json).frontend_handoff_sha256 }}
         MOM_NATIVE_WINDOWS_GPU_HIP_HEADERS_BUNDLE_SHA256=${{ fromJSON(needs.rocm-comgr.outputs.json).bundle_sha256 }}
         MOM_NATIVE_WINDOWS_GPU_HIP_HEADERS_HANDOFF_SHA256=${{ fromJSON(needs.rocm-comgr.outputs.json).handoff_sha256 }}
-      run: MOM_NATIVE_WINDOWS_GPU_DEADLINE_EPOCH="$MOM_CI_DEADLINE_EPOCH" scripts/run-bounded-native-ci.sh node scripts/run-native-windows-gpu-ci.js "$MOM_NATIVE_WINDOWS_GPU_PROFILE"
+      run: *build-windows-gpu
 
   windows-host:
     needs: [windows-llvm, windows-controller, linux-llvm, linux-sources, dpcpp-cuda-inputs, rocm-sources, acpp-sources, rocm-comgr]

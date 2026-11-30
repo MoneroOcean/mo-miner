@@ -179,8 +179,8 @@ function nativeIoInputs(root, platform = process.platform) {
 module.exports = {ioPins, ioRecipeFiles, nativeIoPlan, validateIoArchive, buildNativeIo, nativeIoInputs};
 if (require.main === module) {
   try {
-    const [libuv, zlib, output, cmake, cc, ninja, jobs = "2", extra] = process.argv.slice(2);
-    if (!libuv || !zlib || !output || !cmake || !cc || !ninja || extra) {throw new Error("Usage: build-native-io.js /libuv.tar.gz /zlib.tar.gz /new/sdk /cmake /cc /ninja [jobs]");}
+    const [libuv, zlib, output, cmake, cc, ninja, jobs = "2", ...extra] = process.argv.slice(2);
+    if (!libuv || !zlib || !output || !cmake || !cc || !ninja || extra.length) {throw new Error("Usage: build-native-io.js /libuv.tar.gz /zlib.tar.gz /new/sdk /cmake /cc /ninja [jobs]");}
     buildNativeIo({libuv, zlib}, output, {cmake, cc, ninja}, Number(jobs));
   } catch (error) {console.error(error instanceof Error ? error.message : error); process.exitCode = 1;}
 }

@@ -947,57 +947,40 @@ function zstdArchiveCatalog(hashes) {
 if (require.main === module) {
   (async () => {
     try {
-      const [target, first, second, permission, extra] = process.argv.slice(2);
-      if (/^(verify-)?nvrtc-(linux-12\.6|linux|windows)$/.test(target || "")) {
-        const cohort = /** @type {"linux" | "windows" | "linux-12.6"} */ (target?.replace(/^verify-/, "").slice("nvrtc-".length) || ""),
-          platform = /** @type {"linux" | "windows"} */ (cohort === "linux-12.6" ? "linux" : cohort);
-        if (target?.startsWith("verify-")) {
-          if (!first || second || permission || extra) {throw new Error("Usage: fetch-native-sdk-sources.js verify-nvrtc-linux|verify-nvrtc-linux-12.6|verify-nvrtc-windows /absolute/vendor-output");}
-          verifyNvrtcArchives(platform, first, {cohort});
-          console.log("[native-sdk] Verified pinned NVRTC vendor archives offline; not SDK build or redistribution qualification.");
-        } else {
-          if (!first || second !== "--allow-network" || permission || extra) {throw new Error("Usage: fetch-native-sdk-sources.js nvrtc-linux|nvrtc-linux-12.6|nvrtc-windows /new/absolute/output --allow-network");}
-          await fetchNvrtcArchives(platform, first, process.env, true, {cohort});
-          console.log("[native-sdk] Fetched pinned vendor-prebuilt NVRTC inputs; no extraction, compilation or publication qualification.");
+      const [target = "", first, second, permission, ...extra] = process.argv.slice(2);
+      const verify = target.startsWith("verify-"), name = verify ? target.slice(7) : target;
+      const archives = /** @type {const} */ ([
+        ["build", fetchBuildArchives, verifyBuildArchives], ["io", fetchIoArchives, verifyIoArchives],
+        ["libdrm", fetchLibdrmArchive, verifyLibdrmArchive], ["sysroot", fetchSysrootPackages, verifySysrootPackages],
+        ["windows-host-sdk", fetchWindowsHostSdkArchives, verifyWindowsHostSdkArchives], ["zstd", fetchZstdArchive, verifyZstdArchive],
+      ]);
+      const archive = archives.find(([key]) => key === name);
+      const nvrtc = /^nvrtc-(linux-12\.6|linux|windows)$/.test(name);
+      if (archive || nvrtc) {
+        // Offline verification takes only the directory. Fetching also requires an explicit network opt-in.
+        if (!first || (verify ? second !== undefined : second !== "--allow-network") || permission !== undefined) {
+          const command = nvrtc ? (verify ? "verify-nvrtc-linux|verify-nvrtc-linux-12.6|verify-nvrtc-windows" : "nvrtc-linux|nvrtc-linux-12.6|nvrtc-windows") : target;
+          throw new Error("Usage: fetch-native-sdk-sources.js " + command + (verify ? " /absolute/source-output" : " /new/absolute/output --allow-network"));
         }
-      } else if (target === "verify-build" || target === "verify-io") {
-        if (!first || second || permission || extra) {throw new Error("Usage: fetch-native-sdk-sources.js verify-build|verify-io /absolute/source-output");}
-        (target === "verify-build" ? verifyBuildArchives : verifyIoArchives)(first);
-        console.log("[native-sdk] Verified pinned " + (target === "verify-build" ? "LLVM/OpenSSL" : "libuv/zlib") + " archives and source receipt offline; no extraction or compilation.");
-      } else if (target === "verify-sysroot" || target === "verify-libdrm") {
-        if (!first || second || permission || extra) {throw new Error("Usage: fetch-native-sdk-sources.js verify-sysroot|verify-libdrm /absolute/source-output");}
-        (target === "verify-sysroot" ? verifySysrootPackages : verifyLibdrmArchive)(first);
-        console.log("[native-sdk] Verified pinned " + (target === "verify-sysroot" ? "glibc sysroot packages" : "libdrm source archive") + " offline; no extraction or compilation.");
-      } else if (target === "sysroot" || target === "libdrm") {
-        if (!first || second !== "--allow-network" || permission || extra) {throw new Error("Usage: fetch-native-sdk-sources.js sysroot|libdrm /new/absolute/output --allow-network");}
-        await (target === "sysroot" ? fetchSysrootPackages : fetchLibdrmArchive)(first, process.env, true);
-        console.log("[native-sdk] Fetched pinned " + (target === "sysroot" ? "glibc sysroot packages" : "libdrm source") + " from the mirror release; no extraction or compilation.");
-      } else if (target === "verify-zstd") {
-        if (!first || second || permission || extra) {throw new Error("Usage: fetch-native-sdk-sources.js verify-zstd /absolute/source-output");}
-        verifyZstdArchive(first);
-        console.log("[native-sdk] Verified pinned zstd source archive and receipt offline; no extraction or compilation.");
-      } else if (target === "verify-windows-host-sdk") {
-        if (!first || second || permission || extra) {throw new Error("Usage: fetch-native-sdk-sources.js verify-windows-host-sdk /absolute/archive-output");}
-        verifyWindowsHostSdkArchives(first);
-        console.log("[native-sdk] Verified pinned Windows host-SDK package/CAB bytes offline; no extraction or SDK admission.");
-      } else if (target === "windows-host-sdk") {
-        if (!first || second !== "--allow-network" || permission || extra) {throw new Error("Usage: fetch-native-sdk-sources.js windows-host-sdk /new/absolute/output --allow-network");}
-        await fetchWindowsHostSdkArchives(first, process.env, true);
-        console.log("[native-sdk] Fetched pinned Windows host-SDK packages/CABs; no extraction, installation, or SDK admission.");
-      } else if (target === "build") {
-        if (!first || second !== "--allow-network" || permission || extra) {throw new Error("Usage: fetch-native-sdk-sources.js build /new/absolute/output --allow-network");}
-        await fetchBuildArchives(first, process.env, true);
-        console.log("[native-sdk] Fetched pinned LLVM/OpenSSL source archives; no extraction or compilation.");
-      } else if (target === "io") {
-        if (!first || second !== "--allow-network" || permission || extra) {throw new Error("Usage: fetch-native-sdk-sources.js io /new/absolute/output --allow-network");}
-        await fetchIoArchives(first, process.env, true);
-        console.log("[native-sdk] Fetched pinned libuv/zlib archives; no extraction or compilation.");
-      } else if (target === "zstd") {
-        if (!first || second !== "--allow-network" || permission || extra) {throw new Error("Usage: fetch-native-sdk-sources.js zstd /new/absolute/output --allow-network");}
-        await fetchZstdArchive(first, process.env, true);
-        console.log("[native-sdk] Fetched the original pinned zstd source archive; no extraction or compilation.");
+        if (archive) {
+          const [, fetch, admit] = archive;
+          if (verify) {admit(first);} else {await fetch(first, process.env, true);}
+        } else {
+          const cohort = /** @type {"linux" | "windows" | "linux-12.6"} */ (name.slice(6)),
+            platform = cohort === "linux-12.6" ? "linux" : cohort;
+          if (verify) {
+            verifyNvrtcArchives(platform, first, {cohort});
+          } else {
+            await fetchNvrtcArchives(platform, first, process.env, true, {cohort});
+          }
+        }
+        console.log(`[native-sdk] ${verify ? "Verified" : "Fetched"} pinned ${name} archives. No extraction or compilation.`);
       } else {
-        if (!target || !["linux", "windows", "compiler", "hermes", "acpp", "rocm"].includes(target) || !first || !second || permission !== "--allow-network" || extra) {throw new Error("Usage: fetch-native-sdk-sources.js linux|windows|compiler|hermes|acpp|rocm /absolute/git /new/absolute/output --allow-network | build|io|zstd|sysroot|libdrm|windows-host-sdk /new/absolute/output --allow-network | verify-build|verify-io|verify-zstd|verify-sysroot|verify-libdrm|verify-windows-host-sdk /absolute/source-output");}
+        if (!["linux", "windows", "compiler", "hermes", "acpp", "rocm"].includes(target) || !first || !second || permission !== "--allow-network" || extra.length) {
+          throw new Error("Usage: fetch-native-sdk-sources.js linux|windows|compiler|hermes|acpp|rocm /absolute/git /new/absolute/output --allow-network" +
+            " | <archive> /new/absolute/output --allow-network | verify-<archive> /absolute/source-output. Archives: " +
+            archives.map(([key]) => key).join(", ") + ", nvrtc-linux, nvrtc-linux-12.6, nvrtc-windows");
+        }
         await fetchSdkSources(/** @type {GitSourceTarget} */ (target), first, second, process.env, true);
         console.log(`[native-sdk] Fetched original ${target} Git roots; no source extraction or compilation.`);
       }

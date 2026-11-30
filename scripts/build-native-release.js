@@ -519,8 +519,8 @@ module.exports = {absolutePath, nativeSdkConfig, nativeSdkLinkInputs, nativeSdkS
 
 if (require.main === module) {
   try {
-    const [config, output, extra] = process.argv.slice(2);
-    if (!config || !output || extra) {throw new Error("Usage: node scripts/build-native-release.js /absolute/sdk.json /new/absolute/output");}
+    const [config, output, ...extra] = process.argv.slice(2);
+    if (!config || !output || extra.length) {throw new Error("Usage: node scripts/build-native-release.js /absolute/sdk.json /new/absolute/output");}
     buildNativeRelease(config, output);
   } catch (error) {console.error(error instanceof Error ? error.message : "Native build failed"); process.exitCode = 1;}
 }

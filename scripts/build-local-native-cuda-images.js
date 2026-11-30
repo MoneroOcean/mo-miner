@@ -158,9 +158,9 @@ function buildLocalCudaImages(workspace, dependencies = {}) {
 
 if (require.main === module) {
   try {
-    const [command, workspace, compiler, extra] = process.argv.slice(2);
-    if (command === "--memory-probe" && !workspace) {local.verifyCurrentMemoryScope();} else if (
-      command === "--local-cuda-images" && workspace && compiler && !extra
+    const [command, workspace, compiler, ...extra] = process.argv.slice(2);
+    if (command === "--memory-probe" && workspace === undefined) {local.verifyCurrentMemoryScope();} else if (
+      command === "--local-cuda-images" && workspace && compiler && !extra.length
     ) {runLocalCudaImageChild(workspace, compiler);} else {throw new Error("Internal local CUDA image producer; use the release build frontdoor");}
   } catch (error) {console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1;}
 }

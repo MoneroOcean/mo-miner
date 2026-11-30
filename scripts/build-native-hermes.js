@@ -15,9 +15,11 @@ const hermesPins = Object.freeze({revision: "26fbb82fad39d9d06901adb1d6d630dacc8
 // sourceInputsCurrent is the SHA-256 of the current scripts/build-source-inputs.js: any edit to that
 // shared helper must update it, or resuming a legacy Hermes cache fails as an unrecognized baseline.
 const resumeBaseline = Object.freeze({producer: "872a5c25eeacdd0d3438d7ca2cc4d9bda961f452f5f9269d3b3b42b22a16ae2a",
+  sysroot: "8068216b1d43eba45d6b80da1fe94d65fd453a6723bb57f900aa4a531e8abcbb",
+  sysrootCurrent: "9701cad57cff085e55b5139ae1938c6a1ccfb39e745ecfd920ee95cde9cb90f7",
   windowsSourceInputs: "cbe016232d5ca594d97f58657673723802173efbaf42f70e0c5de05aa57441f0",
   linuxSourceInputs: "74e04fdb0227950aba00b27af02065f02ab700a30bf8b807f0fd1b84dc139330",
-  sourceInputsCurrent: "e5c42597fd7a865bdee84d36feffd22e00a11b1803613448cfc5eb509735bd4e",
+  sourceInputsCurrent: "22beb39ef5e77f1ae347b27519ccb765a2aba1594bc555a009135d14cf6517db",
   windowsPatch: "b1afebda35a3873d60848853720f944f795559796783684c208c294d54a333d5", changedFile: "lib/VM/CMakeLists.txt"});
 /** CMake values must not become lists/interpolation or command-line fragments.
  * @param {unknown} value @returns {value is string} */
@@ -136,9 +138,11 @@ function validateHermesResumeMetadata(/** @type {any} */ result, /** @type {any}
   // The legacy cache pins the helper used by its original producer, even when the current helper changes.
   /** @type {Record<string, string>} */
   const previous = {"scripts/build-native-hermes.js": resumeBaseline.producer,
+    "scripts/native-linux-sysroot.js": resumeBaseline.sysroot,
     [sourceInputsFile]: windows ? resumeBaseline.windowsSourceInputs : resumeBaseline.linuxSourceInputs,
     ...(windows ? {"runtime/hermes-clang-cl.patch": resumeBaseline.windowsPatch} : {})};
-  if (recipe.graph[sourceInputsFile] !== resumeBaseline.sourceInputsCurrent) {
+  if (recipe.graph[sourceInputsFile] !== resumeBaseline.sourceInputsCurrent ||
+      recipe.graph["scripts/native-linux-sysroot.js"] !== resumeBaseline.sysrootCurrent) {
     throw new Error("Hermes resume producer/recipe baseline is not recognized");
   }
   for (const [name, hash] of Object.entries(result.recipe.graph)) {
@@ -309,8 +313,8 @@ module.exports = {hermesPins, hermesRecipeFiles, hermesSdkPlan, hermesSourceFile
   validateHermesResumeCache, copyHermesSourceChanges, hermesResumeBaseline: resumeBaseline, buildNativeHermes};
 if (require.main === module) {
   try {
-    const [source, output, git, cmake, cc, cxx, ninja, jobs = "2", extra] = process.argv.slice(2);
-    if (!source || !output || !git || !cmake || !cc || !cxx || !ninja || extra) {throw new Error("Usage: build-native-hermes.js /source /new/sdk /git /cmake /cc /cxx /ninja [jobs]");}
+    const [source, output, git, cmake, cc, cxx, ninja, jobs = "2", ...extra] = process.argv.slice(2);
+    if (!source || !output || !git || !cmake || !cc || !cxx || !ninja || extra.length) {throw new Error("Usage: build-native-hermes.js /source /new/sdk /git /cmake /cc /cxx /ninja [jobs]");}
     buildNativeHermes(source, output, {git, cmake, cc, cxx, ninja}, Number(jobs));
   } catch (error) {console.error(error instanceof Error ? error.message : error); process.exitCode = 1;}
 }

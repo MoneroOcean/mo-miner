@@ -79,6 +79,37 @@ function fileHash(file) {
   } finally {fs.closeSync(fd);}
 }
 
+/** Inventory a bounded regular-file tree. Directory records are optional because some SDK
+ * receipts bind empty directories while others intentionally bind only regular files.
+ * @param {string} root @param {{maxFiles: number, maxBytes: number, maxEntries?: number, directoryRecords?: boolean, label: string}} options */
+function inventoryRegularFileTree(root, {maxFiles, maxBytes, maxEntries = Infinity, directoryRecords = false, label}) {
+  const files = Object.create(null), digest = createHash("sha256"); let count = 0, entries = 0, bytes = 0;
+  /** @param {string} directory */
+  function visit(directory) {
+    const stat = fs.lstatSync(directory);
+    if (!stat.isDirectory()) {throw new Error(label + " contains a non-directory path");}
+    for (const entry of fs.readdirSync(directory, {withFileTypes: true}).sort((a, b) => a.name.localeCompare(b.name))) {
+      const file = path.join(directory, entry.name), relative = path.relative(root, file).split(path.sep).join("/");
+      if (!relative || relative.length > 4096 || /[\\\0\r\n]/.test(relative) || Array.from(relative).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {
+        throw new Error(label + " has an invalid path");
+      }
+      if (++entries > maxEntries) {throw new Error(label + " has too many entries");}
+      if (entry.isDirectory()) {
+        if (directoryRecords) {digest.update(relative + "\0<directory>\n");}
+        visit(file); continue;
+      }
+      const child = fs.lstatSync(file);
+      if (!entry.isFile() || !child.isFile() || ++count > maxFiles || (bytes += child.size) > maxBytes) {
+        throw new Error(label + " is not a bounded regular-file tree");
+      }
+      const sha256 = fileHash(file); files[relative] = sha256; digest.update(relative + "\0" + sha256 + "\n");
+    }
+  }
+  visit(root);
+  if (!count) {throw new Error(label + " is empty");}
+  return {files, count, bytes, sha256: digest.digest("hex")};
+}
+
 /** Keep directory names in code-unit order for build receipts and cache keys.
  * @param {string} directory */
 function sortedBuildEntries(directory) {
@@ -95,14 +126,14 @@ function walk(directory, visit) {
   }
 }
 
-const engineeringGraph = ["binding.gyp", "scripts/linux-build-state.js", "scripts/build-source-inputs.js",
+const engineeringGraph = ["binding.gyp", "runtime/system-driver.h", "scripts/linux-build-state.js", "scripts/build-source-inputs.js",
   "scripts/build-helpers.sh", "scripts/build-environment.js", "scripts/cpu-cflags.sh", "scripts/cpu-optflags.sh",
   "scripts/cpu-feature.sh", "scripts/cxx-combined.sh", "scripts/cxx-adaptivecpp.sh", "scripts/cxx-oneapi.sh",
   "scripts/combined-build.sh", "scripts/adaptivecpp-entrypoint.sh", "scripts/multicompiler-entrypoint.sh"];
 
 /** Source membership and contents, not mtimes: added/removed headers and backdated edits
  * invalidate a receipt too. Application JS is deliberately absent from Engineering inputs.
- * @param {string} root @param {string[]} [directories] @param {string[]} [leaves] */
+ * @param {string} root @param {readonly string[]} [directories] @param {readonly string[]} [leaves] */
 function sourceInputs(root, directories = ["native", "sycl", "xmrig"], leaves = engineeringGraph) {
   if (!path.isAbsolute(root) || [...directories, ...leaves].some(name => typeof name !== "string" ||
       /[\\:\0]/.test(name) || name.split("/").some(part => !part || part === "." || part === ".."))) {
@@ -343,7 +374,7 @@ function completeBuildInputs(depfiles, repo, output, startedAt, initial) {
   return current;
 }
 
-module.exports = {compilerIncludePaths, containsBuildPath, buildPathsOverlap, isBuildIncludeDirectory, nativeBuildJobs, fileHash, sortedBuildEntries, walk, sourceInputs, nativeSourceInputs, verifySourceInputs, readBuildBytes, readBuildJson, readBuildText,
+module.exports = {compilerIncludePaths, containsBuildPath, buildPathsOverlap, isBuildIncludeDirectory, nativeBuildJobs, fileHash, inventoryRegularFileTree, sortedBuildEntries, walk, sourceInputs, nativeSourceInputs, verifySourceInputs, readBuildBytes, readBuildJson, readBuildText,
   hasExactBuildFields, requireBuildFields, canonicalBuildFile, readBuildJsonSnapshot, readCanonicalBuildJson, canonicalBuildDirectory, hasBuildDirectoryEntries,
   verifyBuildDirectoryEntries, verifyStableBuildBytes, verifyStableBuildJson,
   buildDependencies, buildFileInputs, completeBuildInputs};

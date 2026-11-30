@@ -3,7 +3,7 @@
 // Produce only the pinned Linux static zstd library; the CLI and upstream build tests are out of scope.
 const fs = require("node:fs"), path = require("node:path"), {spawnSync} = require("node:child_process"), {createHash} = require("node:crypto");
 const {isDeepStrictEqual} = require("node:util");
-const {hasExactBuildFields, hasBuildDirectoryEntries, fileHash, sourceInputs, verifySourceInputs,
+const {inventoryRegularFileTree, hasExactBuildFields, hasBuildDirectoryEntries, fileHash, sourceInputs, verifySourceInputs,
   readBuildJsonSnapshot} = require("./build-source-inputs");
 const {runLoggedSdkStage} = require("./native-sdk-stage");
 const {nativeSdkEnvironment} = require("./build-environment");
@@ -138,32 +138,10 @@ function validateArchive(listing, verbose) {
 /** Hash the narrow extracted source cohort and reject links, special files, and oversized trees.
  * @param {string} root */
 function sourceInventory(root) {
-  const files = Object.create(null), digest = createHash("sha256"); let count = 0, entries = 0, bytes = 0;
   const top = fs.readdirSync(root).sort();
   if (JSON.stringify(top) !== JSON.stringify(["COPYING", "LICENSE", "lib"])) {throw new Error("Static zstd source has unexpected top-level members");}
-  /** @param {string} directory */
-  function visit(directory) {
-    const stat = fs.lstatSync(directory);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) {throw new Error("Static zstd source contains a linked directory");}
-    for (const entry of fs.readdirSync(directory, {withFileTypes: true}).sort((a, b) => a.name.localeCompare(b.name))) {
-      const file = path.join(directory, entry.name), relative = path.relative(root, file).split(path.sep).join("/");
-      if (!relative || relative.length > 4096 || /[\\\0\r\n]/.test(relative) || Array.from(relative).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {
-        throw new Error("Static zstd source has an invalid path");
-      }
-      if (entry.isDirectory()) {
-        if (++entries > maxSourceFiles * 2) {throw new Error("Static zstd source has too many entries");}
-        digest.update(relative + "\0<directory>\n"); visit(file); continue;
-      }
-      const child = fs.lstatSync(file);
-      if (!entry.isFile() || child.isSymbolicLink() || !child.isFile() || ++count > maxSourceFiles || ++entries > maxSourceFiles * 2 || (bytes += child.size) > maxSourceBytes) {
-        throw new Error("Static zstd source is not a bounded regular-file tree");
-      }
-      const sha256 = fileHash(file); files[relative] = sha256; digest.update(relative + "\0" + sha256 + "\n");
-    }
-  }
-  visit(root);
-  if (!count) {throw new Error("Static zstd source tree is empty");}
-  return {files, count, bytes, sha256: digest.digest("hex")};
+  return inventoryRegularFileTree(root, {label: "Static zstd source", maxBytes: maxSourceBytes,
+    maxFiles: maxSourceFiles, maxEntries: maxSourceFiles * 2, directoryRecords: true});
 }
 
 /** Project only the two source notices already pinned by the SDK receipt.
@@ -347,8 +325,8 @@ function nativeZstdInputs(root) {
 
 if (require.main === module) {
   try {
-    const [archive, output, configFile, extra] = process.argv.slice(2);
-    if (!archive || !output || !configFile || extra || !absolute(configFile)) {throw new Error("Usage: MOM_AOT_BUILD_ONLY=1 node scripts/build-native-zstd.js /pinned/zstd-1.5.7.tar.gz /new/sdk /absolute/tools.json");}
+    const [archive, output, configFile, ...extra] = process.argv.slice(2);
+    if (!archive || !output || !configFile || extra.length || !absolute(configFile)) {throw new Error("Usage: MOM_AOT_BUILD_ONLY=1 node scripts/build-native-zstd.js /pinned/zstd-1.5.7.tar.gz /new/sdk /absolute/tools.json");}
     regularInput(configFile, "tool descriptor");
     const {value: config, sha256} = readBuildJsonSnapshot(configFile);
     buildNativeZstd(archive, output, config, process.env, sha256);

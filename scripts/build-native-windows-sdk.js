@@ -172,8 +172,8 @@ function buildWindowsStaticSdk(sourcesFile, descriptorFile, sdk, cuda, output, e
 
 if (require.main === module) {
   try {
-    const [sources, config, sdk, cuda, output, extra] = process.argv.slice(2);
-    if (!sources || !config || !sdk || !cuda || !output || extra) {throw new Error("Usage: build-native-windows-sdk.js /sources.json /windows-sdk.json /DPC++ /CUDA /new-output");}
+    const [sources, config, sdk, cuda, output, ...extra] = process.argv.slice(2);
+    if (!sources || !config || !sdk || !cuda || !output || extra.length) {throw new Error("Usage: build-native-windows-sdk.js /sources.json /windows-sdk.json /DPC++ /CUDA /new-output");}
     buildWindowsStaticSdk(sources, config, sdk, cuda, output);
   } catch (error) {console.error(error instanceof Error ? error.message : "Windows SDK build failed"); process.exitCode = 1;}
 }

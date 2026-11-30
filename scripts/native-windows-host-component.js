@@ -604,8 +604,8 @@ module.exports = {exportWindowsHostComponent, verifyWindowsHostComponentProducer
 
 if (require.main === module) {
   try {
-    const [llvmOutput, comgrResult, acppResult, hiprtcResult, output, extra] = process.argv.slice(2);
-    if (!llvmOutput || !comgrResult || !acppResult || !hiprtcResult || !output || extra) {
+    const [llvmOutput, comgrResult, acppResult, hiprtcResult, output, ...extra] = process.argv.slice(2);
+    if (!llvmOutput || !comgrResult || !acppResult || !hiprtcResult || !output || extra.length) {
       throw new Error("Usage: native-windows-host-component.js /llvm-output /comgr/result.json /acpp/result.json /hiprtc/result.json /new/component");
     }
     const component = exportWindowsHostComponent({llvmOutput, comgrResult, acppResult, hiprtcResult, output});

@@ -224,8 +224,8 @@ module.exports = {windowsDpcppLinks, windowsDpcppComponentInputs, windowsDpcppSd
   windowsDpcppProducerInputs, matchWindowsDpcppComponent, exportWindowsDpcppComponent};
 if (require.main === module) {
   try {
-    const [producer, cuda, output, extra] = process.argv.slice(2);
-    if (!producer || !cuda || !output || extra) {throw new Error("Usage: native-windows-dpcpp-component.js /adapters/result.json /CUDA /new/component");}
+    const [producer, cuda, output, ...extra] = process.argv.slice(2);
+    if (!producer || !cuda || !output || extra.length) {throw new Error("Usage: native-windows-dpcpp-component.js /adapters/result.json /CUDA /new/component");}
     const result = exportWindowsDpcppComponent(producer, cuda, output); console.log(JSON.stringify(result.link, null, 2));
   } catch (error) {console.error(error instanceof Error ? error.message : error); process.exitCode = 1;}
 }

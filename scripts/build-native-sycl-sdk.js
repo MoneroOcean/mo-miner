@@ -4,7 +4,7 @@
 // CPU-only compilation, not GPU execution or SDK installation over an existing prefix.
 const fs = require("node:fs"), path = require("node:path"), {spawnSync} = require("node:child_process");
 const {isDeepStrictEqual} = require("node:util");
-const {admitSyclSource, cudaRuntimeInputs, rocmInputs, staticSyclInputs} = require("./native-sycl-inputs");
+const {admitSyclSource, cudaRuntimeInputs, rocmInputs, staticSyclInputs, staticSyclRecipeFiles} = require("./native-sycl-inputs");
 const {lldInputs} = require("./native-jit-link");
 const {hasExactBuildFields, buildPathsOverlap, buildFileInputs, fileHash, sourceInputs, verifySourceInputs, nativeBuildJobs} = require("./build-source-inputs");
 const {absolutePath} = require("./build-native-release");
@@ -204,11 +204,7 @@ function buildStaticSyclSdk(source, llvm, cuda, output, environment = process.en
   Object.assign(env, sdkHostEnvironment(env, plan.hostCompilers), {LLVM_CONFIG: path.join(llvm, "bin/llvm-config")});
   verifyCompilerEnvironment(plan.hostCompilers, env);
   const sysroot = requireLinuxSysroot(env);
-  const recipe = sourceInputs(repo, [], ["scripts/build-native-sycl-sdk.js", "scripts/native-sycl-inputs.js", "scripts/native-hcf.js", "scripts/native-linux-sysroot.js",
-    "tests/reference/native-sycl-hcf-repro.cpp",
-    "tests/reference/native-jit-cache.cpp",
-    "scripts/native-jit-link.js", "scripts/build-environment.js", "scripts/native-audit.js", "scripts/native-resources.js",
-    "runtime/adaptivecpp-static.patch", "runtime/adaptivecpp-jit.patch"]);
+  const recipe = sourceInputs(repo, [], staticSyclRecipeFiles);
   fs.mkdirSync(output); fs.mkdirSync(path.join(output, "pre")); fs.mkdirSync(path.join(output, "post"));
   /** Compiler probes have bounded stdout; CMake compilation uses streamed sdkStage instead.
    * @param {string} command @param {string[]} args @param {string} name */
@@ -275,8 +271,8 @@ function buildStaticSyclSdk(source, llvm, cuda, output, environment = process.en
 
 if (require.main === module) {
   try {
-    const [source, llvm, cuda, output, cc, cxx, extra] = process.argv.slice(2);
-    if (!source || !llvm || !cuda || !output || extra || Boolean(cc) !== Boolean(cxx)) {
+    const [source, llvm, cuda, output, cc, cxx, ...extra] = process.argv.slice(2);
+    if (!source || !llvm || !cuda || !output || extra.length || Boolean(cc) !== Boolean(cxx)) {
       throw new Error("Usage: build-native-sycl-sdk.js /AdaptiveCpp /LLVM21 /CUDA12.6 /new-output [/host-cc /host-cxx]");
     }
     buildStaticSyclSdk(source, llvm, cuda, output, process.env, cc && cxx ? {cc, cxx} : undefined);

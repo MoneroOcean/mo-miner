@@ -150,8 +150,8 @@ function buildComgrSdk(source, llvm, lld, device, output, environment = process.
 
 if (require.main === module) {
   try {
-    const [source, llvm, lld, device, output, cc, cxx, extra] = process.argv.slice(2);
-    if (!source || !llvm || !lld || !device || !output || extra || Boolean(cc) !== Boolean(cxx)) {
+    const [source, llvm, lld, device, output, cc, cxx, ...extra] = process.argv.slice(2);
+    if (!source || !llvm || !lld || !device || !output || extra.length || Boolean(cc) !== Boolean(cxx)) {
       throw new Error("Usage: build-native-comgr-sdk.js /ROCm-LLVM-Git /LLVM21 /LLD21 /AMD-device-libs /new-output [/host-cc /host-cxx]");
     }
     buildComgrSdk(source, llvm, lld, device, output, process.env, cc && cxx ? {cc, cxx} : undefined);

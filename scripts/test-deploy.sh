@@ -149,7 +149,8 @@ run_active() {
     set +m
     export ROOT_DIR TARGET WIN_RUN WIN_MOM_DEV_BASE SUDO_PASSWORD RELEASE_VERSION RELEASE_DIR \
       LINUX_ARCHIVE WINDOWS_ARCHIVE WINDOWS_STAGE DEPLOY_SKIP_VECTORS
-    export -f skip has_drm_vendor linux_gpu_available build_linux_release \
+    export -f skip has_drm_vendor linux_gpu_available \
+      build_linux_release \
       windows_available run_windows_root package_windows_release test_linux_release test_windows_release \
       test_windows_multi_release \
       stream_lane
@@ -364,7 +365,7 @@ linux_gpu_available() {
 }
 
 test_linux_release() {
-  local vendor="$1" platform="$1-linux" evidence_base="" evidence_root=""
+  local vendor="$1" platform="$1-linux" evidence_base evidence_root directory
   local vendors="$vendor" suite=gpu-discrete uuid vendor_file node name
   local -a devices=() docker_gpu=() selector=() verthash=() evidence=()
   if [ "$vendor" = multi ]; then
@@ -443,23 +444,19 @@ test_linux_release() {
       echo "MOM_RELEASE_PERF_EVIDENCE_DIR must be an owned directory without ':'" >&2
       return 1
     fi
-    mkdir -p -m 700 -- "$evidence_base" || return
-    if [ ! -O "$evidence_base" ]; then
-      echo "MOM_RELEASE_PERF_EVIDENCE_DIR must be owned by the current user" >&2
-      return 1
-    fi
-    chmod 700 -- "$evidence_base" || return
     evidence_root="$evidence_base/$platform"
-    if [ -L "$evidence_root" ]; then
-      echo "Platform performance evidence directory must not be a symlink" >&2
-      return 1
-    fi
-    mkdir -p -m 700 -- "$evidence_root" || return
-    if [ ! -O "$evidence_root" ]; then
-      echo "Platform performance evidence directory must be owned by the current user" >&2
-      return 1
-    fi
-    chmod 700 -- "$evidence_root" || return
+    for directory in "$evidence_base" "$evidence_root"; do
+      if [ -L "$directory" ]; then
+        echo "Performance evidence directory must not be a symlink: $directory" >&2
+        return 1
+      fi
+      mkdir -p -m 700 -- "$directory" || return
+      if [ ! -O "$directory" ]; then
+        echo "Performance evidence directory must be owned by the current user: $directory" >&2
+        return 1
+      fi
+      chmod 700 -- "$directory" || return
+    done
     evidence=(-v "$evidence_root:/mom-perf-evidence"
       -e MOM_RELEASE_PERF_EVIDENCE_DIR=/mom-perf-evidence
       -e MOM_RELEASE_PERF_EVIDENCE_UID="$(id -u)"

@@ -22,10 +22,10 @@ const archiveNames = Object.freeze({amdhip64: "libamdhip64.a", hiprtc: "libhiprt
   hsa: "libhsa-runtime64.a", hsakmt: "libhsakmt-staticdrm.a"});
 const hsakmtInstallArchiveName = "libhsakmt.a";
 const repo = path.resolve(__dirname, "..");
-const recipeFiles = ["scripts/build-native-rocm-host-runtime.js", "scripts/build-native-sycl-sdk.js", "scripts/build-native-comgr-sdk.js",
+const recipeFiles = Object.freeze(["scripts/build-native-rocm-host-runtime.js", "scripts/build-native-sycl-sdk.js", "scripts/build-native-comgr-sdk.js",
   "scripts/native-comgr-inputs.js", "scripts/prepare-native-sdk-sources.js", "scripts/build-native-release.js", "scripts/build-source-inputs.js",
   "scripts/build-environment.js", "scripts/native-audit.js", "scripts/native-sycl-inputs.js", "scripts/native-hcf.js",
-  "scripts/native-linux-sysroot.js", "scripts/build-native-libdrm.js"];
+  "scripts/native-linux-sysroot.js", "scripts/build-native-libdrm.js"]);
 const configKeys = ["comgrReceipt", "dependencies", "hostCompilers", "libdrm", "pkgConfigDir", "sources", "tools", "version"];
 const sourceKeys = ["clr", "hip", "rocr"], toolKeys = ["ar", "cmake", "dpkgQuery", "git", "llvmObjcopy", "ninja", "perl", "pkgConfig", "python3", "ranlib", "tar", "xxd"];
 const dependencyKeys = ["drm", "drmAmdgpu", "elf", "numa"];
@@ -804,13 +804,13 @@ function buildRocmHostRuntimeWithTemporaryDirectories(c, destination, environmen
 
 if (require.main === module) {
   try {
-    const [configPath, output, extra] = process.argv.slice(2);
-    if (!configPath || !output || extra || !absolutePath(configPath)) {throw new Error("Usage: build-native-rocm-host-runtime.js /config.json /new-output");}
+    const [configPath, output, ...extra] = process.argv.slice(2);
+    if (!configPath || !output || extra.length || !absolutePath(configPath)) {throw new Error("Usage: build-native-rocm-host-runtime.js /config.json /new-output");}
     regularPath(configPath, "config");
     buildRocmHostRuntime(readBuildJson(configPath), output, process.env, configPath);
   } catch (error) {console.error(error instanceof Error ? error.message : "Native ROCm host runtime build failed"); process.exitCode = 1;}
 }
 
-module.exports = {pins, archiveNames, hsakmtInstallArchiveName, xxdPin, packageOwners, validateConfig, rocmHostPlan, hostEnvironment, withPrivateBuildDirectories, parsePackageOrigin, compileDepfiles, readCompileDatabase,
+module.exports = {pins, archiveNames, recipeFiles, hsakmtInstallArchiveName, xxdPin, packageOwners, validateConfig, rocmHostPlan, hostEnvironment, withPrivateBuildDirectories, parsePackageOrigin, compileDepfiles, readCompileDatabase,
   useStableHipPchStdin, patchExportedHipPchScript, useExplicitRocrDeviceLibPath, patchExportedRocrDeviceLibPath,
   buildRocmHostRuntime};

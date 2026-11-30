@@ -116,8 +116,8 @@ function exportDpcppComponent(producer, ninja, output, environment = process.env
 module.exports = {dpcppRuntimeGraph, dpcppComponentInputs, exportDpcppComponent};
 if (require.main === module) {
   try {
-    const [producer, ninja, output, extra] = process.argv.slice(2);
-    if (!producer || !ninja || !output || extra) {throw new Error("Usage: native-dpcpp-component.js /producer/result.json /matching/ninja /new/component");}
+    const [producer, ninja, output, ...extra] = process.argv.slice(2);
+    if (!producer || !ninja || !output || extra.length) {throw new Error("Usage: native-dpcpp-component.js /producer/result.json /matching/ninja /new/component");}
     const r = exportDpcppComponent(producer, ninja, output); console.log("[native-sdk] Exported complete static DPC++ component (" + Object.keys(r.files).length + " bound files); not runtime-qualified.");
   } catch (error) {console.error(error instanceof Error ? error.message : error); process.exitCode = 1;}
 }

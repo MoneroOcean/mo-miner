@@ -32,6 +32,7 @@ function fixture(t) {
     fs.chmodSync(path.join(root, "scripts", name), fs.statSync(source).mode & 0o777);
   }
   put("binding.gyp", "{}");
+  put("runtime/system-driver.h", "#pragma once\n");
   put("native/a.h", "#define A 1\n");
   put("native/a.c", '#include "a.h"\nint a(void) { return A; }\n');
   put("native/b.c", "int b(void) { return 2; }\n");

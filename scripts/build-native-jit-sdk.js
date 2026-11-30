@@ -316,9 +316,9 @@ async function buildJitSdk(value, output, environment = process.env, stage = "al
 module.exports = {jitSdkRecipe, jitSdkConfig, jitDependencyFiles, jitConfiguredTools, jitConfiguredCompilerFiles, jitConfiguredCompilers, jitCompilerIdentities,
   jitSupportLibraries, buildJitSdk};
 if (require.main === module) {
-  const [config, output, stage, extra] = process.argv.slice(2);
+  const [config, output, stage, ...extra] = process.argv.slice(2);
   Promise.resolve().then(() => {
-    if (!config || !output || extra) {throw new Error("Usage: build-native-jit-sdk.js /absolute/config.json /absolute/output [configure|support|targets|frontend|link|all]");}
+    if (!config || !output || extra.length) {throw new Error("Usage: build-native-jit-sdk.js /absolute/config.json /absolute/output [configure|support|targets|frontend|link|all]");}
     return buildJitSdk(readBuildJson(config), output, process.env, stage);
   }).catch(error => {console.error(error instanceof Error ? error.message : "Compiler SDK production failed"); process.exitCode = 1;});
 }

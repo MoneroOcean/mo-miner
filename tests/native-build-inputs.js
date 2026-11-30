@@ -62,7 +62,7 @@ test.describe("Shared build source content and membership", () => {
   test("JavaScript-only Engineering changes do not enter native source state", t => {
     const f = fixture(t), before = sourceInputs(f.root); f.put("mom.js", "changed controller"); assert.deepEqual(sourceInputs(f.root), before);
   });
-  for (const file of ["native/core.cpp", "native/core.h", "sycl/kernel.inc", "xmrig/hash.h", "binding.gyp"]) {
+  for (const file of ["native/core.cpp", "native/core.h", "sycl/kernel.inc", "xmrig/hash.h", "runtime/system-driver.h", "binding.gyp"]) {
     test(`backdated ${file} edits cannot reuse a content receipt`, t => {
       const f = fixture(t), before = sourceInputs(f.root), name = f.put(file, "changed"); fs.utimesSync(name, 1, 1);
       assert.throws(() => verifySourceInputs(before, sourceInputs(f.root), "test"), /stale.*rebuild/);

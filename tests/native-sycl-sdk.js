@@ -1,7 +1,8 @@
 "use strict";
 const fs = require("node:fs"), os = require("node:os"), path = require("node:path"), assert = require("node:assert/strict"), test = require("node:test");
 const {spawnSync} = require("node:child_process");
-const {cudaRuntimeInputs, admitSyclSource, validateStaticSyclBackendCache, countHcfKernelGlobals, hcfReproPlan, hcfReproFailures} = require("../scripts/native-sycl-inputs");
+const {cudaRuntimeInputs, admitSyclSource, validateStaticSyclBackendCache, countHcfKernelGlobals, hcfReproPlan, hcfReproFailures,
+  staticSyclRecipeFiles} = require("../scripts/native-sycl-inputs");
 const {parseHcfObject, inspectHcfObjects, assertUniqueHcfIds} = require("../scripts/native-hcf");
 const {staticSyclSdkPlan, sdkStage, buildStaticSyclSdk, admitCudaLibraries, cmakeCompilerPath, compilerEnvironment,
   sdkHostEnvironment, verifyCompilerEnvironment, staticSyclValidationEnvironment, hostCompilerEvidence} = require("../scripts/build-native-sycl-sdk");
@@ -346,7 +347,8 @@ test.describe("Static SYCL SDK literal recipe and bounded lifecycle", {skip: pro
   const host = {cc: "/opt/intel/oneapi/compiler/2026.2/bin/icx", cxx: "/opt/intel/oneapi/compiler/2026.2/bin/icpx"};
   test("the SDK recipe hashes the shared HCF probe reader", () => {
     const script = fs.readFileSync(path.resolve(__dirname, "../scripts/build-native-sycl-sdk.js"), "utf8");
-    assert.match(script, /"scripts\/native-hcf\.js"/);
+    assert.match(script, /sourceInputs\(repo, \[\], staticSyclRecipeFiles\)/);
+    assert.ok(staticSyclRecipeFiles.includes("scripts/native-hcf.js"));
   });
   test("only the requested runtime/compiler targets are built", () => {assert.deepEqual(plan().commands[1]?.slice(-8), ["acpp-rt", "rt-backend-cuda", "rt-backend-omp", "acpp-common", "acpp-clang", "llvm-to-backend", "llvm-to-host", "llvm-to-ptx"]);});
   test("static runtime archives remain position-independent for the PIE application", () => {
@@ -528,9 +530,14 @@ test.describe("Static SYCL SDK literal recipe and bounded lifecycle", {skip: pro
     assert.equal(fs.readFileSync(successLog, "utf8"), successOutput);
   });
   test("earlier evidence cannot be overwritten by a repeated stage", t => {const f = fixture(t), log = path.join(f.root, "stage.log"); fs.writeFileSync(log, "preserve"); assert.throws(() => sdkStage([process.execPath, "-e", ""], log, process.env), /EEXIST/);});
-  test("CLI arity rejects missing roots before source/toolchain access", () => {
-    const r = spawnSync(process.execPath, [path.resolve(__dirname, "../scripts/build-native-sycl-sdk.js")], {encoding: "utf8", timeout: 5000});
-    assert.equal(r.status, 1); assert.match(r.stderr, /Usage/); assert.equal(r.stdout, "");
+  test("CLI rejects missing roots and excess arguments before source/toolchain access", () => {
+    const script = path.resolve(__dirname, "../scripts/build-native-sycl-sdk.js");
+    for (const args of [[], ["/src", "/llvm", "/cuda", "/out", "/cc", "/cxx", "", "ignored"]]) {
+      const r = spawnSync(process.execPath, [script, ...args], {encoding: "utf8", timeout: 5000});
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, /Usage/);
+      assert.equal(r.stdout, "");
+    }
   });
   test("CLI rejects a one-sided host compiler pair before source access", () => {
     const r = spawnSync(process.execPath, [path.resolve(__dirname, "../scripts/build-native-sycl-sdk.js"), "/src", "/llvm", "/cuda", "/output", "/host/icx"],

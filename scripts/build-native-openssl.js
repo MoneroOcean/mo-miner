@@ -2,7 +2,7 @@
 
 // Build-only original OpenSSL inputs for the native controller; sources are caller-supplied.
 const fs = require("node:fs"), path = require("node:path"), {spawnSync} = require("node:child_process"), {createHash} = require("node:crypto");
-const {hasExactBuildFields, fileHash, sourceInputs, verifySourceInputs, readBuildJsonSnapshot} = require("./build-source-inputs");
+const {inventoryRegularFileTree, hasExactBuildFields, fileHash, sourceInputs, verifySourceInputs, readBuildJsonSnapshot} = require("./build-source-inputs");
 const {runLoggedSdkStage} = require("./native-sdk-stage");
 const {nativeSdkEnvironment} = require("./build-environment");
 const {isStaticArchive} = require("./native-audit");
@@ -132,27 +132,7 @@ function validateArchive(listing, verbose) {
 /** Hash only bounded regular files/directories; membership and bytes both affect the receipt.
  * @param {string} root */
 function inventory(root) {
-  const files = Object.create(null), digest = createHash("sha256"); let count = 0, bytes = 0;
-  /** @param {string} directory */
-  function visit(directory) {
-    const stat = fs.lstatSync(directory);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) {throw new Error("OpenSSL inventory contains a non-directory path");}
-    for (const entry of fs.readdirSync(directory, {withFileTypes: true}).sort((a, b) => a.name.localeCompare(b.name))) {
-      const file = path.join(directory, entry.name), relative = path.relative(root, file).split(path.sep).join("/");
-      if (!relative || relative.length > 4096 || /[\\\0\r\n]/.test(relative) || Array.from(relative).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {
-        throw new Error("OpenSSL inventory has an invalid path");
-      }
-      if (entry.isDirectory()) {visit(file); continue;}
-      const child = fs.lstatSync(file);
-      if (!entry.isFile() || child.isSymbolicLink() || !child.isFile() || ++count > maxInventoryFiles || (bytes += child.size) > maxInventoryBytes) {
-        throw new Error("OpenSSL inventory is not bounded regular files");
-      }
-      const sha256 = fileHash(file); files[relative] = sha256; digest.update(relative + "\0" + sha256 + "\n");
-    }
-  }
-  visit(root);
-  if (!count) {throw new Error("OpenSSL inventory is empty");}
-  return {files, count, bytes, sha256: digest.digest("hex")};
+  return inventoryRegularFileTree(root, {label: "OpenSSL inventory", maxFiles: maxInventoryFiles, maxBytes: maxInventoryBytes});
 }
 
 /** Require exact installed header/library/CLI membership; the build tree is evidence, not SDK input.
@@ -352,8 +332,8 @@ function nativeOpenSslInputs(root, platform = process.platform) {
 
 if (require.main === module) {
   try {
-    const [archive, output, configFile, extra] = process.argv.slice(2);
-    if (!archive || !output || !configFile || extra || !absolute(configFile)) {throw new Error("Usage: MOM_AOT_BUILD_ONLY=1 node scripts/build-native-openssl.js /pinned/openssl-3.5.9.tar.gz /new/sdk /absolute/tools.json");}
+    const [archive, output, configFile, ...extra] = process.argv.slice(2);
+    if (!archive || !output || !configFile || extra.length || !absolute(configFile)) {throw new Error("Usage: MOM_AOT_BUILD_ONLY=1 node scripts/build-native-openssl.js /pinned/openssl-3.5.9.tar.gz /new/sdk /absolute/tools.json");}
     regularInput(configFile, "tool descriptor");
     const {value: config, sha256} = readBuildJsonSnapshot(configFile);
     buildNativeOpenSsl(archive, output, config, process.env, sha256);

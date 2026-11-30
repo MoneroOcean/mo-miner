@@ -96,8 +96,8 @@ function packNativeRelease(options, spawn = spawnSync) {
 
 if (require.main === module) {
   try {
-    const [source, output, upx, upxSha256, extra] = process.argv.slice(2);
-    if (!source || !output || !upx || !upxSha256 || extra) {throw new Error("Usage: pack-native-executable.js /source/executable /new/output /pinned/upx <sha256>");}
+    const [source, output, upx, upxSha256, ...extra] = process.argv.slice(2);
+    if (!source || !output || !upx || !upxSha256 || extra.length) {throw new Error("Usage: pack-native-executable.js /source/executable /new/output /pinned/upx <sha256>");}
     console.log(JSON.stringify(packNativeRelease({source, output, upx, upxSha256}).artifact));
   } catch (error) {console.error(error instanceof Error ? error.message : error); process.exitCode = 1;}
 }

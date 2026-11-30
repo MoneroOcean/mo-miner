@@ -7,6 +7,7 @@ const fs = require("node:fs"), path = require("node:path"), assert = require("no
 const scripts = path.join(__dirname, "..", "scripts");
 // Shared hashing, path, process and CI-job helpers check or run inputs; they never choose them.
 const sharedHelpers = new Set(["build-source-inputs", "native-ci-job", "native-paths", "native-process"]);
+const {staticSyclRecipeFiles} = require("../scripts/native-sycl-inputs");
 /** @type {Record<string, Record<string, string>>} */
 const producers = {
   "build-native-llvm-sdk": {},
@@ -61,7 +62,8 @@ test.describe("SDK producer recipes", () => {
       const source = fs.readFileSync(path.join(scripts, producer + ".js"), "utf8");
       const required = new Set([...source.matchAll(/require\("\.\/([a-z0-9-]+)"\)/g)].map(match => match[1] || ""));
       for (const module of required) {
-        assert.ok(source.includes(`"scripts/${module}.js"`) || sharedHelpers.has(module) || Object.hasOwn(exclusions, module),
+        const listed = producer === "build-native-sycl-sdk" ? staticSyclRecipeFiles.includes(`scripts/${module}.js`) : source.includes(`"scripts/${module}.js"`);
+        assert.ok(listed || sharedHelpers.has(module) || Object.hasOwn(exclusions, module),
           `${producer} requires ${module} but neither lists it in its recipe nor excludes it with a reason`);
       }
       for (const module of Object.keys(exclusions)) {

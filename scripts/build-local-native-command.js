@@ -154,8 +154,8 @@ function launchLocalNativeRelease(environment = process.env, spawn = spawnSync, 
 
 if (require.main === module) {
   try {
-    const [command, workspace, extra] = process.argv.slice(2);
-    if (command !== "--build" || !workspace || extra) {throw new Error("Internal local release command; use npm run build:release");}
+    const [command, workspace, ...extra] = process.argv.slice(2);
+    if (command !== "--build" || !workspace || extra.length) {throw new Error("Internal local release command; use npm run build:release");}
     runLocalNativeRelease(workspace);
   } catch (error) {console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1;}
 }

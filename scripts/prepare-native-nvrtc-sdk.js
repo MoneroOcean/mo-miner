@@ -457,14 +457,14 @@ function nvrtcSdkInputs(platform, output, dependencies = {}) {
 if (require.main === module) {
   (async () => {
     try {
-      const [target, first, second, extra] = process.argv.slice(2), prepare = target === "linux" || target === "windows" || target === "linux-12.6",
+      const [target, first, second, ...extra] = process.argv.slice(2), prepare = target === "linux" || target === "windows" || target === "linux-12.6",
         verify = target === "verify-linux" || target === "verify-windows" || target === "verify-linux-12.6",
         platform = /** @type {Platform} */ (target === "windows" || target === "verify-windows" ? "windows" : "linux"),
         cohort = /** @type {NvrtcCohort} */ (target?.endsWith("linux-12.6") ? "linux-12.6" : platform);
-      if (prepare && first && second && !extra) {
+      if (prepare && first && second && !extra.length) {
         const receipt = await prepareNvrtcSdk(platform, first, second, {cohort});
         console.log(`[native-sdk] Assembled offline vendor-prebuilt NVRTC ${cohort} SDK at ${receipt.output}; no rebuild or redistribution qualification.`);
-      } else if (verify && first && !second && !extra) {
+      } else if (verify && first && second === undefined) {
         admitNvrtcSdk(platform, first, {cohort});
         console.log(`[native-sdk] Verified offline vendor-prebuilt NVRTC ${cohort} SDK and output receipt; no rebuild or redistribution qualification.`);
       } else {

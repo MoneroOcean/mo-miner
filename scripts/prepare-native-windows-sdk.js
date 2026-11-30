@@ -468,8 +468,8 @@ function prepareWindowsHostSdk(archiveRoot, output, environment = process.env) {
 
 if (require.main === module) {
   try {
-    const [archives, output, extra] = process.argv.slice(2);
-    if (!archives || !output || extra) {throw new Error("Usage: prepare-native-windows-sdk.js /verified/archive-root /new/output");}
+    const [archives, output, ...extra] = process.argv.slice(2);
+    if (!archives || !output || extra.length) {throw new Error("Usage: prepare-native-windows-sdk.js /verified/archive-root /new/output");}
     const result = prepareWindowsHostSdk(archives, output);
     console.log(`[native-sdk] Reconstructed ${result.selectedFileCount} selected Windows SDK files; extraction only, not admitted or publication-qualified.`);
   } catch (error) {console.error(error instanceof Error ? error.message : "Windows SDK extraction failed"); process.exitCode = 1;}

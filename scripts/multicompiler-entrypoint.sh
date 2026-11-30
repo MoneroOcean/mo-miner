@@ -105,6 +105,7 @@ source_fingerprint() {
   local key=$1
   local -a inputs=(
     binding.gyp
+    runtime/system-driver.h
     native
     sycl
     xmrig

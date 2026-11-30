@@ -273,8 +273,8 @@ function verifyPreparedSdkSources(file, target) {
 
 if (require.main === module) {
   try {
-    const [target, input, output, extra] = process.argv.slice(2);
-    if (!target || !input || !output || extra) {throw new Error("Usage: prepare-native-sdk-sources.js linux|windows|compiler|acpp /absolute/source-roots.json /new/absolute/output");}
+    const [target, input, output, ...extra] = process.argv.slice(2);
+    if (!target || !input || !output || extra.length) {throw new Error("Usage: prepare-native-sdk-sources.js linux|windows|compiler|acpp /absolute/source-roots.json /new/absolute/output");}
     prepareSdkSources(target, readBuildJson(input), output);
   } catch (error) {console.error(error instanceof Error ? error.message : "SDK source preparation failed"); process.exitCode = 1;}
 }

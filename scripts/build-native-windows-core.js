@@ -1110,8 +1110,8 @@ function buildNativeWindowsCore(configFile, output, environment = process.env, h
 
 if (require.main === module) {
   try {
-    const [configFile, output, extra] = process.argv.slice(2);
-    if (!configFile || !output || extra) {throw new Error("Usage: node scripts/build-native-windows-core.js /absolute/descriptor.json /new/absolute/output");}
+    const [configFile, output, ...extra] = process.argv.slice(2);
+    if (!configFile || !output || extra.length) {throw new Error("Usage: node scripts/build-native-windows-core.js /absolute/descriptor.json /new/absolute/output");}
     buildNativeWindowsCore(configFile, output);
   } catch (error) {console.error(error instanceof Error ? error.message : "Windows Core build failed"); process.exitCode = 1;}
 }

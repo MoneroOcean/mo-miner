@@ -338,8 +338,8 @@ module.exports = {clrRevision, sourceFiles, recipeFiles, windowsHiprtcPlan, veri
 
 if (require.main === module) {
   try {
-    const [configFile, extra] = process.argv.slice(2);
-    if (!configFile || extra) {throw new Error("Usage: build-native-windows-hiprtc-sdk.js /explicit-hiprtc-config.json");}
+    const [configFile, ...extra] = process.argv.slice(2);
+    if (!configFile || extra.length) {throw new Error("Usage: build-native-windows-hiprtc-sdk.js /explicit-hiprtc-config.json");}
     buildNativeWindowsHiprtcSdk(readBuildJson(configFile));
   } catch (error) {console.error(error instanceof Error ? error.message : "Windows HIPRTC source production failed"); process.exitCode = 1;}
 }

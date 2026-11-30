@@ -133,8 +133,8 @@ function buildJitEmitter(sdk, output, environment = process.env, targetHeaders =
 module.exports = {jitSdkPlan, jitEmitterPlan, buildJitEmitter, jitSourceInputs, literal, validJitSdkTools};
 if (require.main === module) {
   try {
-    const [mode, sdk, output, headers, extra] = process.argv.slice(2);
-    if (mode !== "emitter" || !sdk || !output || extra || headers !== undefined && !literal(headers)) {throw new Error("Usage: native-jit-sdk.js emitter /absolute/DPC++ /new/absolute/output [/absolute/target-headers.json]");}
+    const [mode, sdk, output, headers, ...extra] = process.argv.slice(2);
+    if (mode !== "emitter" || !sdk || !output || extra.length || headers !== undefined && !literal(headers)) {throw new Error("Usage: native-jit-sdk.js emitter /absolute/DPC++ /new/absolute/output [/absolute/target-headers.json]");}
     buildJitEmitter(sdk, output, process.env, headers === undefined ? [] : readBuildJson(headers));
   } catch (error) {console.error(error instanceof Error ? error.message : "JIT source emitter production failed"); process.exitCode = 1;}
 }

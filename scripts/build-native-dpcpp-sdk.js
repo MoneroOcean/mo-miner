@@ -165,8 +165,8 @@ function buildLinuxStaticSdk(sourcesFile, sdk, cuda, jit, output, tools, jobs, e
 module.exports = {linuxStaticSdkRecipe, linuxStaticSdkPlan, linuxSdkJitInput, linuxSdkHeaders, linuxSdkDependencies, buildLinuxStaticSdk};
 if (require.main === module) {
   try {
-    const [sources, sdk, cuda, jit, output, cmake, ninja, jobs = "2", cc, cxx, extra] = process.argv.slice(2);
-    if (!sources || !sdk || !cuda || !jit || !output || !cmake || !ninja || extra || Boolean(cc) !== Boolean(cxx)) {
+    const [sources, sdk, cuda, jit, output, cmake, ninja, jobs = "2", cc, cxx, ...extra] = process.argv.slice(2);
+    if (!sources || !sdk || !cuda || !jit || !output || !cmake || !ninja || extra.length || Boolean(cc) !== Boolean(cxx)) {
       throw new Error("Usage: build-native-dpcpp-sdk.js /sources.json /DPC++ /CUDA /isolated/compiler.o /new-output /cmake /ninja [jobs [host-cc host-cxx]]");
     }
     buildLinuxStaticSdk(sources, sdk, cuda, jit, output, {cmake, ninja, ...(cc && cxx ? {cc, cxx} : {})}, Number(jobs));

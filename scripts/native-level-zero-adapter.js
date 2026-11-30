@@ -41,8 +41,8 @@ function isolateLevelZeroAdapter(archive, compiler, headers, output) {
 }
 if (require.main === module) {
   try {
-    const [archive, compiler, headers, output, extra] = process.argv.slice(2);
-    if (!archive || !compiler || !headers || !output || extra) {throw new Error("Usage: native-level-zero-adapter.js /archive.a /clang++ /UR/include /new-output");}
+    const [archive, compiler, headers, output, ...extra] = process.argv.slice(2);
+    if (!archive || !compiler || !headers || !output || extra.length) {throw new Error("Usage: native-level-zero-adapter.js /archive.a /clang++ /UR/include /new-output");}
     isolateLevelZeroAdapter(archive, compiler, headers, output);
   } catch (error) {console.error(error instanceof Error ? error.message : "Level Zero isolation failed"); process.exitCode = 1;}
 }

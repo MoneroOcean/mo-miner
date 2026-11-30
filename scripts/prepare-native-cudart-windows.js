@@ -275,8 +275,8 @@ function windowsCudartInputs(output) {
 
 if (require.main === module) {
   try {
-    const [archive, output, extra] = process.argv.slice(2);
-    if (!archive || !output || extra) {throw new Error("Usage: prepare-native-cudart-windows.js /pinned/cuda_cudart-12.6.37.zip /new/cudart-output");}
+    const [archive, output, ...extra] = process.argv.slice(2);
+    if (!archive || !output || extra.length) {throw new Error("Usage: prepare-native-cudart-windows.js /pinned/cuda_cudart-12.6.37.zip /new/cudart-output");}
     const receipt = prepareWindowsCudart(archive, output);
     console.log(`[native-sdk] Prepared only pinned CUDA Runtime ${catalog.vendorVersion} library and license at ${receipt.output}; no full SDK, compilation, or publication qualification.`);
   } catch (error) {console.error(error instanceof Error ? error.message : "Windows CUDA Runtime preparation failed"); process.exitCode = 1;}

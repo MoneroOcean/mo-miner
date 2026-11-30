@@ -8,25 +8,14 @@ const {hasExactBuildFields, fileHash, readBuildJsonSnapshot, readBuildText, sour
 const {isStaticArchive} = require("./native-audit");
 const {hermesPins, hermesRecipeFiles, hermesSourceFiles} = require("./build-native-hermes");
 const {comgrSdkInputs} = require("./native-comgr-inputs");
-const {admitSyclSource, rocmInputs} = require("./native-sycl-inputs");
+const {admitSyclSource, rocmInputs, staticSyclRecipeFiles, syclRevision} = require("./native-sycl-inputs");
 const {elfReport} = require("./native-elf");
 const {verifyLinuxSysrootRecord} = require("./native-linux-sysroot");
 
 const repo = path.resolve(__dirname, "..");
-const syclRevision = "da2463e45aa90aa36306c45abcfc05b87de51bc6";
 const openmpContainerPath = "/openmp/libomp.a";
 const openmpProviderFile = /^lib(?:omp|iomp5|gomp)(?:\.a|\.so(?:\.[0-9]+)*)?$/i;
-const syclRecipe = ["scripts/build-native-sycl-sdk.js", "scripts/native-sycl-inputs.js", "scripts/native-hcf.js", "scripts/native-jit-link.js",
-  "scripts/native-linux-sysroot.js",
-  "tests/reference/native-sycl-hcf-repro.cpp",
-  "tests/reference/native-jit-cache.cpp",
-  "scripts/build-environment.js", "scripts/native-audit.js", "scripts/native-resources.js",
-  "runtime/adaptivecpp-static.patch", "runtime/adaptivecpp-jit.patch"];
 const hermesRecipe = hermesRecipeFiles("linux");
-const rocmRecipe = ["scripts/build-native-rocm-host-runtime.js", "scripts/build-native-sycl-sdk.js", "scripts/build-native-comgr-sdk.js",
-  "scripts/native-comgr-inputs.js", "scripts/prepare-native-sdk-sources.js", "scripts/build-native-release.js",
-  "scripts/build-source-inputs.js", "scripts/build-environment.js", "scripts/native-audit.js", "scripts/native-sycl-inputs.js", "scripts/native-hcf.js",
-  "scripts/native-linux-sysroot.js", "scripts/build-native-libdrm.js"];
 const supportLinks = new Set(["dl", "pthread", "m", "z", "zstd", "stdc++fs"]);
 const digest = /^[0-9a-f]{64}$/;
 /**
@@ -214,7 +203,7 @@ function bindOpenmpLinks(links, openmpArchive) {
 }
 
 /** Require an exact maintained producer recipe, then compare its recorded bytes to this tree.
- * @param {unknown} value @param {string[]} files @param {string} label */
+ * @param {unknown} value @param {readonly string[]} files @param {string} label */
 function verifyRecipe(value, files, label) {
   const recipe = boundedRecord(value, `${label} recipe`, 2), graph = boundedRecord(recipe.graph, `${label} recipe graph`, 32);
   const sourceFiles = boundedRecord(recipe.files, `${label} source inventory`, 1);
@@ -365,7 +354,7 @@ function nativeStaticRuntimeInputs(receiptFile, options = {}) {
   canonicalPath(inputs.source, "AdaptiveCpp source", "directory"); canonicalPath(inputs.build, "AdaptiveCpp build", "directory");
   const admitted = admitSyclSource(inputs.source, root, true, options.gitRunner || gitOutput);
   if (!isDeepStrictEqual(admitted, {source: inputs.source, revision: syclRevision})) {throw new Error("AdaptiveCpp source proof differs from its receipt");}
-  verifyRecipe(r.recipe, syclRecipe, "AdaptiveCpp SDK"); verifyLinuxSysrootRecord(r["sysroot"], "AdaptiveCpp SDK");
+  verifyRecipe(r.recipe, staticSyclRecipeFiles, "AdaptiveCpp SDK"); verifyLinuxSysrootRecord(r["sysroot"], "AdaptiveCpp SDK");
   const planPath = path.join(root, "plan.json"); canonicalPath(planPath, "AdaptiveCpp SDK plan");
   const {value: plan, sha256: planSha256} = readBuildJsonSnapshot(planPath);
   if (!record(plan) || plan.version !== "21.1.8" ||
@@ -497,7 +486,7 @@ function nativeHermesInputs(receipt, options = {}) {
 function nativeRocmHostInputs(receipt, options = {}) {
   // The producer depends on the release builder for its build helpers. Load it only after a
   // caller has finished requiring this reader, so the release builder may safely import us.
-  const {pins: rocmPins, archiveNames: rocmArchiveNames} = require("./build-native-rocm-host-runtime");
+  const {pins: rocmPins, archiveNames: rocmArchiveNames, recipeFiles: rocmHostRecipeFiles} = require("./build-native-rocm-host-runtime");
   if (process.platform !== "linux" || process.arch !== "x64") {throw new Error("ROCm host receipt is Linux x86-64 only");}
   if (!record(options) || Object.keys(options).some(key => !["readComgr", "readConsumer"].includes(key)) ||
       options.readComgr !== undefined && typeof options.readComgr !== "function" ||
@@ -506,7 +495,7 @@ function nativeRocmHostInputs(receipt, options = {}) {
   if (r.version !== 1 || !isDeepStrictEqual(r.pins, rocmPins) || r.prefix !== prefix || r.buildOnly !== true ||
       r.executed !== false || r.publicationQualified !== false) {throw new Error("Invalid pinned ROCm host runtime receipt");}
   canonicalPath(root, "ROCm output", "directory"); canonicalPath(prefix, "ROCm SDK prefix", "directory");
-  verifyRecipe(r.recipe, rocmRecipe, "ROCm host runtime"); verifyLinuxSysrootRecord(r["sysroot"], "ROCm host runtime");
+  verifyRecipe(r.recipe, rocmHostRecipeFiles, "ROCm host runtime"); verifyLinuxSysrootRecord(r["sysroot"], "ROCm host runtime");
   const sources = boundedRecord(r.sources, "ROCm source snapshot", 2);
   verifySourceInputs(sources, sourceInputs(root, ["source/clr", "source/hip", "source/rocr"], []), "ROCm source snapshots");
   const sourceArchives = boundedRecord(r.sourceArchives, "ROCm source archives", 4);
@@ -664,6 +653,6 @@ function nativeNvrtcInputs(receipt, options = {}) {
 
 /** Share the exact static-SDK recipe with transported Windows consumers, which cannot
  * reopen all original Linux compiler paths but must still reject stale producer code. */
-function currentStaticSyclRecipe() {return sourceInputs(repo, [], syclRecipe);}
+function currentStaticSyclRecipe() {return sourceInputs(repo, [], staticSyclRecipeFiles);}
 
 module.exports = {nativeStaticRuntimeInputs, nativeHermesInputs, nativeRocmHostInputs, nativeNvrtcInputs, gitOutput, currentStaticSyclRecipe};

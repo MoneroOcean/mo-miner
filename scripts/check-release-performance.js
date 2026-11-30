@@ -170,57 +170,28 @@ function hardStop(child) {
 }
 
 /** @param {import("node:child_process").ChildProcess} child
- * @param {() => void} onForce @returns {NodeJS.Timeout | undefined} */
-function stop(child, onForce) {
+ * @param {() => void} onForce @param {boolean} [cooperative] @returns {NodeJS.Timeout | undefined} */
+function stop(child, onForce, cooperative = false) {
   if (!isRunning(child)) {return;}
-  if (process.env["MOM_BENCHMARK_GRACEFUL_ONLY"] === "1") {
-    return requestGracefulClose(child, onForce);
-  }
-  if (process.platform === "win32") {
-    hardStop(child);
-    onForce();
+  const gracefulOnly = process.env["MOM_BENCHMARK_GRACEFUL_ONLY"] === "1";
+  const force = () => {onForce(); hardStop(child);};
+  if (cooperative || gracefulOnly) {
+    if (child.stdin?.writable) {child.stdin.end("close\n");} else if (!gracefulOnly) {force(); return;}
+  } else if (process.platform === "win32") {
+    force();
     return;
-  }
-  if (typeof child.pid === "number") {
+  } else if (typeof child.pid === "number") {
     try {process.kill(-child.pid, "SIGINT");} catch {child.kill("SIGINT");}
   } else {
     child.kill("SIGINT");
   }
-  const timer = setTimeout(() => {
-    onForce();
-    hardStop(child);
-  }, GRACEFUL_CLOSE_TIMEOUT_MS);
-  timer.unref();
-  return timer;
-}
 
-/** @param {import("node:child_process").ChildProcess} child
- * @param {() => void} onForce @returns {NodeJS.Timeout | undefined} */
-function requestGracefulClose(child, onForce) {
-  if (!isRunning(child)) {return;}
-  // Guarded GPU runs must finish native cleanup without an external termination signal.
-  const gracefulOnly = process.env["MOM_BENCHMARK_GRACEFUL_ONLY"] === "1";
-  if (!child.stdin || !child.stdin.writable) {
-    if (!gracefulOnly) {
-      onForce();
-      hardStop(child);
-      return;
-    }
-  } else {
-    child.stdin.end("close\n");
-  }
-  if (gracefulOnly) {
-    const warningTimer = setTimeout(() => {
-      if (isRunning(child)) {
-        console.error("Release benchmark still waiting for cooperative cleanup.");
-      }
-    }, GRACEFUL_CLOSE_TIMEOUT_MS);
-    warningTimer.unref();
-    return warningTimer;
-  }
+  // Guarded GPU runs wait for native cleanup even if stdin has already closed.
   const timer = setTimeout(() => {
-    onForce();
-    hardStop(child);
+    if (!isRunning(child)) {return;}
+    if (gracefulOnly) {
+      console.error("Release benchmark still waiting for cooperative cleanup.");
+    } else {force();}
   }, GRACEFUL_CLOSE_TIMEOUT_MS);
   timer.unref();
   return timer;
@@ -405,7 +376,7 @@ function createRunner(miner, defaultTimeoutMs) {
         if (deploymentDebugEnabled()) {
           console.error(`[perf] ${benchmark ? args[1] : "discovery"}: requesting cooperative close`);
         }
-        forceTimer = requestGracefulClose(child, () => { forced = true; });
+        forceTimer = stop(child, () => { forced = true; }, true);
       };
       const interrupt = () => {
         if (terminationError && (forceTimer || forced)) {return;}

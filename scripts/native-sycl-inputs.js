@@ -15,6 +15,11 @@ const {inspectHcfObject} = require("./native-hcf");
 const {fileHash} = require("./build-source-inputs");
 // Shared upstream revision for the source-only fetch target and static-SYCL admission.
 const syclRevision = "da2463e45aa90aa36306c45abcfc05b87de51bc6";
+// The producer and receipt reader must hash the same standalone SDK recipe closure.
+const staticSyclRecipeFiles = Object.freeze(["scripts/build-native-sycl-sdk.js", "scripts/native-sycl-inputs.js", "scripts/native-hcf.js",
+  "scripts/native-linux-sysroot.js", "tests/reference/native-sycl-hcf-repro.cpp", "tests/reference/native-jit-cache.cpp",
+  "scripts/native-jit-link.js", "scripts/build-environment.js", "scripts/native-audit.js", "scripts/native-resources.js",
+  "runtime/adaptivecpp-static.patch", "runtime/adaptivecpp-jit.patch"]);
 const backend = process.env["MOM_AOT_SYCL_BACKEND"] || "omp";
 
 /** @param {string} command @param {string[]} args @param {string} log @param {number} [status] */
@@ -363,5 +368,6 @@ function main() {
 }
 
 module.exports = {staticSyclInputs, rocmInputs, admitSyclSource, cudaRuntimeInputs, validateStaticSyclBackendCache, countHcfKernelGlobals,
+  staticSyclRecipeFiles,
   hcfReproPlan, hcfReproFailures, runHcfRepro, runJitCacheIdentity, syclRevision};
 if (require.main === module) {try {main();} catch (error) {console.error(error); process.exitCode = 1;}}

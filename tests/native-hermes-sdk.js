@@ -23,6 +23,7 @@ function resumeFixture(/** @type {import("node:test").TestContext} */ t, target 
   const fingerprintFiles = [...Object.values(tools), hostPatch, ...(target === "win32" ? [windowsPatch] : [])];
   const fingerprints = Object.fromEntries(fingerprintFiles.map(file => [file, "1".repeat(64)]));
   const oldRecipe = {files: {}, graph: {...recipe.graph, "scripts/build-native-hermes.js": hermesResumeBaseline.producer,
+    "scripts/native-linux-sysroot.js": hermesResumeBaseline.sysroot,
     "scripts/build-source-inputs.js": target === "win32" ? hermesResumeBaseline.windowsSourceInputs : hermesResumeBaseline.linuxSourceInputs,
     ...(target === "win32" ? {"runtime/hermes-clang-cl.patch": hermesResumeBaseline.windowsPatch} : {})}};
   const oldFingerprints = {...fingerprints, ...(target === "win32" ? {[windowsPatch]: hermesResumeBaseline.windowsPatch} : {})};

@@ -214,8 +214,8 @@ function prepareWindowsAdapters(sdkFile, descriptorFile, cuda, output, environme
 
 if (require.main === module) {
   try {
-    const [sdk, descriptor, cuda, output, extra] = process.argv.slice(2);
-    if (!sdk || !descriptor || !cuda || !output || extra) {throw new Error("Usage: prepare-native-windows-adapters.js /sdk-result.json /windows-build.json /CUDA /new-output");}
+    const [sdk, descriptor, cuda, output, ...extra] = process.argv.slice(2);
+    if (!sdk || !descriptor || !cuda || !output || extra.length) {throw new Error("Usage: prepare-native-windows-adapters.js /sdk-result.json /windows-build.json /CUDA /new-output");}
     prepareWindowsAdapters(sdk, descriptor, cuda, output);
   } catch (error) {console.error(error instanceof Error ? error.message : "Windows adapter preparation failed"); process.exitCode = 1;}
 }

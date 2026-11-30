@@ -484,8 +484,8 @@ module.exports = {validateWindowsGpuConfig, resolveOneapiCompiler, windowsGpuGit
   windowsGpuSourceFlags, windowsGpuCompileCommands, windowsHostSections, buildNativeWindowsGpu};
 if (require.main === module) {
   try {
-    const [config, output, extra] = process.argv.slice(2);
-    if (!config || !output || extra) {throw new Error("Usage: build-native-windows-gpu.js /absolute/sdk.json /new/output");}
+    const [config, output, ...extra] = process.argv.slice(2);
+    if (!config || !output || extra.length) {throw new Error("Usage: build-native-windows-gpu.js /absolute/sdk.json /new/output");}
     buildNativeWindowsGpu(config, output);
   } catch (error) {console.error(error); process.exitCode = 1;}
 }

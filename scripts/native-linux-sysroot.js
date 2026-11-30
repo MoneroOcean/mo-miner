@@ -291,11 +291,11 @@ module.exports = {linuxGlibcBaseline, linuxSysrootRelease, linuxSysrootOrigins, 
 
 if (require.main === module) {
   try {
-    const [command, first, second, extra] = process.argv.slice(2);
-    if (command === "prepare" && first && second && !extra) {
+    const [command, first, second, ...extra] = process.argv.slice(2);
+    if (command === "prepare" && first && second && !extra.length) {
       const result = prepareLinuxSysroot(first, second);
       console.log("[native-sdk] Prepared the glibc " + linuxGlibcBaseline + " sysroot " + result.root + " (receipt " + result.receiptSha256 + ").");
-    } else if (command === "audit" && first && !second) {
+    } else if (command === "audit" && first && second === undefined) {
       const result = linuxSysrootInputs(first);
       console.log("[native-sdk] Admitted the glibc " + linuxGlibcBaseline + " sysroot " + result.root + ".");
     } else {

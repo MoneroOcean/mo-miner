@@ -5,13 +5,13 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {describe, test} = require("node:test");
-const {parseWorkflowYaml} = require("./common/workflow-yaml");
+const {parse} = require("yaml");
 
 const repo = path.resolve(__dirname, "..");
 const workflowRoot = path.join(repo, ".github", "workflows");
 const suffixExpression = /\$\{\{ env\.MOM_NATIVE_CI_SUFFIX \}\}/g;
 
-/** @typedef {import("./common/workflow-yaml").YamlValue} YamlValue */
+/** @typedef {string | YamlValue[] | {[key: string]: YamlValue}} YamlValue */
 /** @typedef {{[key: string]: YamlValue}} YamlMap */
 
 /** @param {YamlValue | undefined} value @returns {YamlMap} */
@@ -22,7 +22,10 @@ function list(value) {return Array.isArray(value) ? value : value === undefined 
 function text(value) {return typeof value === "string" ? value : "";}
 
 /** @param {string} file */
-function load(file) {return map(parseWorkflowYaml(fs.readFileSync(file, "utf8")));}
+function load(file) {
+  // Actions interprets inputs after parsing YAML. Keep scalars such as "on" and "false" as text.
+  return map(parse(fs.readFileSync(file, "utf8"), {schema: "failsafe"}));
+}
 
 const workflows = Object.fromEntries(fs.readdirSync(workflowRoot).filter(name => /\.ya?ml$/.test(name)).sort()
   .map(name => [name, load(path.join(workflowRoot, name))]));

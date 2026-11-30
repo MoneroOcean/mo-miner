@@ -131,8 +131,8 @@ module.exports = {libdrmPin, toolNames, libdrmSdkPlan, buildNativeLibdrm, native
 
 if (require.main === module) {
   try {
-    const [archive, output, cc, meson, ninja, tar, extra] = process.argv.slice(2);
-    if (!archive || !output || !cc || !meson || !ninja || !tar || extra) {
+    const [archive, output, cc, meson, ninja, tar, ...extra] = process.argv.slice(2);
+    if (!archive || !output || !cc || !meson || !ninja || !tar || extra.length) {
       throw new Error("Usage: MOM_AOT_BUILD_ONLY=1 MOM_LINUX_SYSROOT=/sysroot node scripts/build-native-libdrm.js /libdrm.tar.xz /new/sdk /icx /meson /ninja /tar");
     }
     buildNativeLibdrm(archive, output, {cc, meson, ninja, tar});

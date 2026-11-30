@@ -478,8 +478,8 @@ function windowsAmdhipInputs(directory) {
 if (require.main === module) {
   (async () => {
     try {
-      const [sourceRoot, toolBundleRoot, handoffSha256, output, extra] = process.argv.slice(2);
-      if (!sourceRoot || !toolBundleRoot || !handoffSha256 || !output || extra) {
+      const [sourceRoot, toolBundleRoot, handoffSha256, output, ...extra] = process.argv.slice(2);
+      if (!sourceRoot || !toolBundleRoot || !handoffSha256 || !output || extra.length) {
         throw new Error("Usage: prepare-native-amdhip-windows.js /tmp/mom-native-rocm-prerequisites-RUN-ATTEMPT /runner-temp/native-linux-llvm-tools-RUN-ATTEMPT <handoff-sha256> /new/native-windows-amdhip-RUN-ATTEMPT");
       }
       const receipt = await prepareWindowsAmdhip(sourceRoot, toolBundleRoot, handoffSha256, output);

@@ -204,8 +204,8 @@ function prepareWindowsJitToolchain(descriptorFile, sdk, nativeTools, output, en
 module.exports = {windowsIntelRuleOverride, validateWindowsJitDescriptor, windowsJitToolchainPlan, prepareWindowsJitToolchain};
 if (require.main === module) {
   try {
-    const [descriptor, sdk, nativeTools, output, cc, cxx, extra] = process.argv.slice(2);
-    if (!descriptor || !sdk || !nativeTools || !output || extra || Boolean(cc) !== Boolean(cxx)) {
+    const [descriptor, sdk, nativeTools, output, cc, cxx, ...extra] = process.argv.slice(2);
+    if (!descriptor || !sdk || !nativeTools || !output || extra.length || Boolean(cc) !== Boolean(cxx)) {
       throw new Error("Usage: prepare-native-jit-toolchain.js /windows-descriptor.json /DPC++ /native-generators /new/output [host-cc host-cxx]");
     }
     prepareWindowsJitToolchain(descriptor, sdk, nativeTools, output, process.env, cc && cxx ? {cc, cxx} : undefined);
