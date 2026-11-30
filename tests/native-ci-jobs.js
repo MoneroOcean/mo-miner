@@ -49,6 +49,11 @@ describe("Native CI job preparation", {skip: process.platform !== "linux"}, () =
     assert.throws(() => job.downloadPattern(["../x.tar"]), /plain file names/);
     assert.throws(() => job.uploadPlan(["a", "b", "c", "d", "e"], "/r"), /at most 4/);
     assert.throws(() => job.uploadPlan(["raw-*.tar"], "/r"), /malformed/);
+    assert.throws(() => job.uploadPlan(["dist=out/a.tar=old"], "/r"), /malformed/);
+    assert.throws(() => job.uploadPlan(["=a.tar"], "/r"), /malformed/);
+    assert.deepEqual(job.uploadPlan(["dist=out/*.tar", "a.tar", "/abs/b.tar"], "/r"), [
+      {name: "dist", path: "/r/out/*.tar"}, {name: "", path: "/r/a.tar"}, {name: "", path: "/abs/b.tar"},
+    ]);
     assert.equal(job.downloadPattern(["one.tar"]), "one.tar");
     assert.throws(() => job.nativeCiEnvironment({MOM_NATIVE_CI_SUFFIX: "../x"}), /MOM_NATIVE_CI_SUFFIX/);
   });

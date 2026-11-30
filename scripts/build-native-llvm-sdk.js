@@ -129,9 +129,12 @@ function verifySourceVersion(source) {
 
 /** @param {string} file @param {number} maximum */
 function readBounded(file, maximum) {
-  const bytes = readBuildBytes(file, maximum), text = bytes.toString("utf8");
-  if (Buffer.byteLength(text) !== bytes.length) {throw new Error("Invalid UTF-8 in LLVM build metadata: " + file);}
-  return text;
+  // A byte-length round trip would accept a truncated sequence whose replacement character re-encodes
+  // to the same length, so decode strictly.
+  try {return new TextDecoder("utf-8", {fatal: true}).decode(readBuildBytes(file, maximum));} catch (error) {
+    if (error instanceof TypeError) {throw new Error("Invalid UTF-8 in LLVM build metadata: " + file, {cause: error});}
+    throw error;
+  }
 }
 
 /** @param {string} build */

@@ -64,8 +64,9 @@ function downloadPattern(files) {
 function uploadPlan(rows, runnerTemp) {
   if (rows.length > maxUploads) {throw new Error("Native CI jobs upload at most " + maxUploads + " artifacts");}
   return rows.map(row => {
-    const [name = "", file = ""] = row.includes("=") ? row.split("=", 2) : ["", row];
-    if (!file || /[\s,{}]/.test(row) || !name && /[*?]/.test(file) || name && !/^[A-Za-z0-9._-]+$/.test(name)) {
+    // A named upload has exactly one "=" and a valid name; an unnamed one may not use globs.
+    const named = row.includes("="), [name = "", file = "", ...extra] = named ? row.split("=") : ["", row];
+    if (!file || extra.length || /[\s,{}]/.test(row) || (named ? !/^[A-Za-z0-9._-]+$/.test(name) : /[*?]/.test(file))) {
       throw new Error("Native CI upload is malformed: " + row);
     }
     return {name, path: path.isAbsolute(file) ? file : path.join(runnerTemp, file)};
