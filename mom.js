@@ -523,17 +523,19 @@ if (!h.cluster_process()) {
     emitter.once("error", handleError);
   }
 
-  // Remember the current MSR values (restored on exit), then continue with onRead.
+  // Remember the current MSR values (restored on exit), then continue with onRead. Without readable
+  // MSRs nothing was saved, so exit must not write the configured defaults back either.
   /** @param {() => unknown} onRead @param {(error?: unknown) => unknown} onError */
   function readMsrThen(onRead, onError) {
-    if (!useMsrTuning()) {return onError();}
+    const unavailable = (/** @type {unknown} */ error = undefined) => {global.opt.default_msrs = {}; return onError(error);};
+    if (!useMsrTuning()) {return unavailable();}
     onceCoreResponse("read_msr", function(v) {
       if (!isStringRecord(v)) {return errorExit("Malformed MSR response");}
       global.opt.default_msrs = h.unpack_msr(v);
       return onRead();
     }, function(v) {
       if (v) {h.log("Can't access MSR: " + JSON.stringify(errorMessage(v)));}
-      return onError(v);
+      return unavailable(v);
     });
     return createComputeCore().emit_to("read_msr", h.pack_msr(global.opt.default_msrs));
   }
@@ -626,10 +628,7 @@ if (!h.cluster_process()) {
       installControlPipe();
       requestAlgoParams("Can't detect algo params", function(params) {
         addAlgoParams(params);
-        return readMsrThen(startAfterAlgoParams, function() {
-          global.opt.default_msrs = {};
-          return startAfterAlgoParams();
-        });
+        return readMsrThen(startAfterAlgoParams, startAfterAlgoParams);
       });
       break;
 

@@ -1962,7 +1962,7 @@ describe("Algorithm parameters and GPU tuning", () => {
 });
 
 describe("Direct benchmark and native worker commands", () => {
-  for (const {name, job, msr, error} of [
+  for (const {name, job, msr, error, defaults} of [
     {name: "rejects a malformed blob before setup", job: {blob_hex: "zz"}, msr: "success",
       error: "Invalid rx/0 job blob"},
     {name: "rejects a malformed nonce before setup", job: {nonce: "zz"}, msr: "success",
@@ -1970,6 +1970,8 @@ describe("Direct benchmark and native worker commands", () => {
     {name: "dispatches once with MSRs skipped", job: {}, msr: "skip", error: null},
     {name: "dispatches its validated snapshot after MSR success", job: {}, msr: "success", error: null},
     {name: "dispatches its validated snapshot after MSR failure", job: {}, msr: "failure", error: null},
+    // Configured defaults are only addresses to save: an unreadable MSR set is never written back at exit.
+    {name: "writes no configured MSR defaults after MSR failure", job: {}, msr: "failure", error: null, defaults: true},
   ]) {
     test(`direct benchmark ${name}`, () => {
       const blob = "00".repeat(43);
@@ -2012,7 +2014,8 @@ describe("Direct benchmark and native worker commands", () => {
       process.once("uncaughtException", (error) => { observed.error = error.message; });
       process.once("beforeExit", () => process.stdout.write(JSON.stringify(observed)));
       process.argv = ["node", "mom.js", "bench", "rx/0", "--job",
-        ${JSON.stringify(JSON.stringify({blob_hex: blob, ...job}))}];
+        ${JSON.stringify(JSON.stringify({blob_hex: blob, ...job}))},
+        ...${JSON.stringify(defaults ? ["--new.default_msr.0x1a4", JSON.stringify({value: "0xf"})] : [])}];
       try { require("./mom.js"); } catch (error) { observed.error = error.message; }
     `;
       const result = spawnSync(process.execPath, ["-e", script], {
