@@ -179,15 +179,16 @@ function tarExpandedBytes(archive, expectedMembers, timeoutMs = 15 * 60 * 1000) 
 }
 
 /** Admit a release artifact containing one state directory and its exact files before extraction.
- * @param {string} archive @param {string} root @param {readonly string[]} files @param {number} maximumBytes */
-function admitStateMembers(archive, root, files, maximumBytes) {
-  const members = listState(archive, [root], 60000),
+ * @param {string} archive @param {string} root @param {readonly string[]} files @param {number} maximumBytes
+ * @param {number} [timeoutMs] */
+function admitStateMembers(archive, root, files, maximumBytes, timeoutMs = 60000) {
+  const members = listState(archive, [root], timeoutMs),
     actual = members.map(name => name.replace(/\/$/, "")).sort(),
     expected = [root, ...files.map(name => root + "/" + name)].sort();
   if (actual.join("\0") !== expected.join("\0")) {
     throw new Error(archive + " has missing or unexpected members");
   }
-  if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || tarExpandedBytes(archive, members, 60000) > maximumBytes) {
+  if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || tarExpandedBytes(archive, members, timeoutMs) > maximumBytes) {
     throw new Error(archive + " exceeds its bounded expansion limit");
   }
 }

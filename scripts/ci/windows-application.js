@@ -427,7 +427,7 @@ function sealedReceiptsValid(config, result, entrypoint, plan, records) {
  * handoff.json, re-prove that nothing changed, and publish the artifact names and digests.
  * @param {NodeJS.ProcessEnv} [environment] */
 function runSeal(environment = process.env) {
-  const ci = require("../native-ci-tar"), suffix = ciSuffix(environment), temp = environment["RUNNER_TEMP"] || "",
+  const suffix = ciSuffix(environment), temp = environment["RUNNER_TEMP"] || "",
     buildRoot = path.join(temp, `native-windows-application-output-${suffix}`),
     configFile = path.join(temp, `native-windows-application-config-${suffix}.json`),
     executable = path.join(buildRoot, "mom.exe"), resultFile = path.join(buildRoot, "result.json"),
@@ -452,7 +452,7 @@ function runSeal(environment = process.env) {
       producerReceipt: {file: "result.json", sha256: resultSha256},
       entrypointReceipt: {file: "entrypoint.json", sha256: entrypointSha256},
       gpuHandoffs: config.application.gpuHandoffs, buildOnly: true, executed: false, publicationQualified: false},
-    handoffSha256 = writeApplicationBuildEvidence({evidenceRoot, evidenceName, archive, handoff, tar: ci,
+    handoffSha256 = writeApplicationBuildEvidence({evidenceName, archive, handoff,
       remainingMs: () => remainingMs(deadline, 5 * 60 * 1000, 0),
       evidence: [[configFile, handoff.config], [resultFile, handoff.producerReceipt], [entrypointFile, handoff.entrypointReceipt]]});
   if (artifact.identity.dev !== fs.lstatSync(executable).dev || artifact.identity.ino !== fs.lstatSync(executable).ino ||

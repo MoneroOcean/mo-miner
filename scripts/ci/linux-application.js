@@ -146,7 +146,7 @@ function remainingMs(deadline, capMs) {
  * receipts plus a handoff record into a compact evidence tar; and copy the executable for runtime upload.
  * @param {NodeJS.ProcessEnv} [environment] @returns {Record<string, string | number>} the step outputs */
 function bindApplicationHandoff(environment = process.env) {
-  const plan = applicationHandoffPlan(environment), {suffix, binary, receiptPath, entrypointPath, configPath, evidenceRoot, evidenceName, archive} = plan;
+  const plan = applicationHandoffPlan(environment), {suffix, binary, receiptPath, entrypointPath, configPath, evidenceName, archive} = plan;
   const artifact = applicationFile(binary, "runtime executable", (1 << 30) - 1),
     resultRecord = applicationFile(receiptPath, "producer receipt", 8 << 20),
     entrypointRecord = applicationFile(entrypointPath, "original entrypoint", 8 << 20),
@@ -159,7 +159,7 @@ function bindApplicationHandoff(environment = process.env) {
       producerReceipt: {file: "result.json", sha256: resultRecord.sha256},
       entrypointReceipt: {file: "entrypoint.json", sha256: entrypointRecord.sha256},
       buildOnly: true, executed: false, publicationQualified: false},
-    handoffSha256 = writeApplicationBuildEvidence({evidenceRoot, evidenceName, archive, handoff, tar: ciTar,
+    handoffSha256 = writeApplicationBuildEvidence({evidenceName, archive, handoff,
       remainingMs: () => remainingMs(plan.deadline, 5 * 60 * 1000),
       evidence: [[configPath, handoff.config], [entrypointPath, handoff.entrypointReceipt], [receiptPath, handoff.producerReceipt]]});
   const runtimeStat = fs.lstatSync(binary), outputStat = fs.lstatSync(environment["GITHUB_OUTPUT"] || "");

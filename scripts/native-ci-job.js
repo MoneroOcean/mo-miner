@@ -6,6 +6,7 @@
 // on the same machine is rejected when the next job starts.
 const fs = require("node:fs"), path = require("node:path"), {spawnSync} = require("node:child_process"), {createHash} = require("node:crypto");
 const {fileHash} = require("./build-source-inputs");
+const {packState, admitStateMembers} = require("./native-ci-tar");
 
 /** The work-root suffix the workflow exports (`ci`); test fixtures pass a unique value to stay isolated.
  * @param {NodeJS.ProcessEnv} [environment] */
@@ -20,11 +21,11 @@ function validCiSuffix(value) {return typeof value === "string" && /^[a-z0-9][a-
 
 const applicationBuildFiles = Object.freeze(["application-config.json", "entrypoint.json", "handoff.json", "result.json"]);
 
-/** Seal the three pinned producer receipts and handoff under their exact archive member names.
- * @param {{evidenceRoot:string,evidenceName:string,archive:string,handoff:object,
- * evidence:Array<[string,{file:string,sha256:string}]>,tar:Pick<typeof import("./native-ci-tar"),"packState"|"listState">,
- * remainingMs:()=>number}} input */
-function writeApplicationBuildEvidence({evidenceRoot, evidenceName, archive, evidence, handoff, tar, remainingMs}) {
+/** Seal the three pinned producer receipts and handoff under their exact archive member names, staged in
+ * /tmp/<evidenceName>. @param {{evidenceName:string,archive:string,handoff:object,
+ * evidence:Array<[string,{file:string,sha256:string}]>,remainingMs:()=>number}} input */
+function writeApplicationBuildEvidence({evidenceName, archive, evidence, handoff, remainingMs}) {
+  const evidenceRoot = path.join("/tmp", evidenceName);
   fs.mkdirSync(evidenceRoot, {mode: 0o700});
   for (const [source, {file, sha256}] of evidence) {
     const destination = path.join(evidenceRoot, file);
@@ -33,11 +34,11 @@ function writeApplicationBuildEvidence({evidenceRoot, evidenceName, archive, evi
   }
   const file = path.join(evidenceRoot, "handoff.json");
   fs.writeFileSync(file, JSON.stringify(handoff, null, 2) + "\n", {flag: "wx", mode: 0o444});
-  const digest = fileHash(file), packed = tar.packState(archive, "/tmp", [evidenceName], remainingMs()),
-    expected = [evidenceName, ...applicationBuildFiles.map(name => evidenceName + "/" + name)].sort(),
-    members = tar.listState(archive, [evidenceName], remainingMs()).map(name => name.replace(/\/$/, "")).sort();
-  if (packed.bytes < 1 || packed.bytes > 128 << 20 || members.join("\0") !== expected.join("\0") ||
-      fileHash(file) !== digest || evidence.some(([source, pin]) => fileHash(source) !== pin.sha256)) {
+  const digest = fileHash(file);
+  packState(archive, "/tmp", [evidenceName], remainingMs());
+  // Seal against the same member set and expansion bound that the packer and package job admit.
+  admitStateMembers(archive, evidenceName, applicationBuildFiles, 128 << 20, remainingMs());
+  if (fileHash(file) !== digest || evidence.some(([source, pin]) => fileHash(source) !== pin.sha256)) {
     throw new Error("Application evidence changed during sealing");
   }
   return digest;
