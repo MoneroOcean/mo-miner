@@ -77,9 +77,12 @@ inline bool valid_karlsenhashv2_layout(std::size_t blob_size, std::size_t offset
   return blob_size == 80 && offset == 72;
 }
 
+inline bool valid_nexapow_size(std::size_t blob_size) {
+  return blob_size == 40 || blob_size == 44 || blob_size == 48;
+}
+
 inline bool valid_nexapow_layout(std::size_t blob_size, std::size_t offset) {
-  return (blob_size == 40 && offset == 32) || (blob_size == 44 && offset == 36) ||
-    (blob_size == 48 && offset == 40);
+  return valid_nexapow_size(blob_size) && offset == blob_size - sizeof(std::uint64_t);
 }
 
 inline bool valid_cn_gpu_input(std::size_t size) {

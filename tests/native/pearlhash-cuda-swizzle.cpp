@@ -20,6 +20,10 @@ struct FixtureBlockIdx {
   int y;
 };
 
+#define __device__
+#define __forceinline__ inline
+#include "swizzle-full.inc"
+
 // The compiler-policy test writes swizzle.inc from cuda-kernel.inc between the block_m declaration
 // and the cta_coord statement. That keeps this fixture tied to the actual source math while leaving
 // CUTE types, matrix strides, and the separate 64-bit B-offset path out of the CPU oracle.

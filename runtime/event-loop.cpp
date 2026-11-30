@@ -41,7 +41,11 @@ struct SHConsoleContext {
 
 namespace mom::runtime::detail {
 enum class Kind { timer, immediate, tcp, worker, pipe, process, signal };
-struct PlainWrite {std::vector<char> bytes;};
+// libuv references are idempotent. Apply the logical JS handle's state to each active watcher.
+template <typename Handle> void setReferenced(Handle *watcher, bool referenced) {
+  auto *handle = reinterpret_cast<uv_handle_t *>(watcher);
+  if (referenced) {uv_ref(handle);} else {uv_unref(handle);}
+}
 
 // Keep DNS fan-out bounded. A resolver can return duplicate or attacker-controlled records, but
 // one native socket never needs more than a small, deterministic candidate set.
@@ -84,7 +88,7 @@ struct Resource {
   Function callback;
   std::unique_ptr<mom::runtime::TlsSession> tls;
   std::unique_ptr<WorkerState> worker;
-  std::deque<PlainWrite> plainWrites;
+  std::deque<std::vector<char>> plainWrites;
   size_t queued = 0;
   size_t wireQueued = 0;
   bool closing = false;
@@ -101,7 +105,6 @@ struct Resource {
   bool idleInitialized = false;
   bool tcpInitialized = false;
   bool connectTimerInitialized = false;
-  bool connectTimerActive = false;
   bool connectPending = false;
   bool connectResetPending = false;
   bool tcpRef = true;
@@ -129,8 +132,10 @@ struct Resource {
   }
   // Stop the per-address connect timer; harmless when it is idle.
   void stopConnectTimer() {
-    connectTimerActive = false;
-    if (connectTimerInitialized) {uv_timer_stop(&timer);}
+    if (connectTimerInitialized) {
+      uv_timer_stop(&timer);
+      setReferenced(&timer, false);
+    }
   }
 };
 
@@ -468,6 +473,7 @@ std::shared_ptr<Resource> allocate(SHConsoleContext &owner, Kind kind, const Val
       if (!status) {
         resource->connectTimerInitialized = true;
         resource->timer.data = resource.get();
+        setReferenced(&resource->timer, false); // Only an active connection attempt follows the socket ref.
       }
     }
   }
@@ -490,24 +496,6 @@ std::shared_ptr<Resource> allocate(SHConsoleContext &owner, Kind kind, const Val
     resource->idleInitialized = true;
   }
   return resource;
-}
-
-// Worker pipes share the same ownership and write queues as TCP. Reads only flow after the JS
-// consumer subscribes/resumes, so a late listener cannot silently lose the child's output.
-void readPipe(Resource &resource, bool reading) {
-  if (resource.closing) {return;}
-  if (!reading) {checkSystem(resource.owner.runtime, uv_read_stop(resource.stream()), "read_stop"); return;}
-  const int status = uv_read_start(resource.stream(), allocateRead, [](uv_stream_t *stream, ssize_t size, const uv_buf_t *buffer) {
-        std::unique_ptr<char[]> storage(buffer->base);
-        auto &resource = *static_cast<Resource *>(stream->data);
-        if (resource.closing) {return;}
-        guarded(resource.owner, [&] {
-          if (size == UV_EOF) {emit(resource, "end"); close(resource);}
-          else if (size < 0) {fail(resource, static_cast<int>(size));}
-          else if (size > 0) {emitData(resource, buffer->base, static_cast<size_t>(size));}
-        });
-      });
-  if (status && status != UV_EALREADY) {fail(resource, status);}
 }
 
 // Use platform constants rather than hard-coded JS signal numbers. In particular a crashing
@@ -696,6 +684,29 @@ void receivedEnd(Resource &resource) {
   if (resource.shutdownComplete) {close(resource);}
 }
 
+// TCP starts reading once connected. Child pipes use the same byte ownership and EOF handling,
+// but wait for a JS subscriber so a late listener cannot lose output.
+int startRead(Resource &resource) {
+  return uv_read_start(resource.stream(), allocateRead, [](uv_stream_t *stream, ssize_t size, const uv_buf_t *buffer) {
+    std::unique_ptr<char[]> storage(buffer->base);
+    auto &resource = *static_cast<Resource *>(stream->data);
+    if (resource.closing) {return;}
+    guarded(resource.owner, [&] {
+      if (size == UV_EOF) {
+        if (resource.tls && !resource.readEnded) {
+          tlsFailure(resource, {"ECONNRESET", "TLS connection ended without close_notify"});
+        } else {receivedEnd(resource);}
+      } else if (size < 0) {fail(resource, static_cast<int>(size));}
+      else if (size > 0 && resource.tls) {
+        try {
+          resource.tls->feed(buffer->base, static_cast<size_t>(size));
+          pumpTls(resource);
+        } catch (const mom::runtime::TlsError &error) {tlsFailure(resource, error);}
+      } else if (size > 0) {emitData(resource, buffer->base, static_cast<size_t>(size));}
+    });
+  });
+}
+
 size_t connectAddressSize(int family) {
   if (family == AF_INET) {return sizeof(sockaddr_in);}
   if (family == AF_INET6) {return sizeof(sockaddr_in6);}
@@ -785,28 +796,7 @@ void startConnect(Resource &resource) {
         resource.connectPending = false;
         resource.stopConnectTimer();
         if (status) {connectAttemptFailed(resource, status); return;}
-        const int reading = uv_read_start(reinterpret_cast<uv_stream_t *>(&resource.tcp), allocateRead,
-            [](uv_stream_t *stream, ssize_t size, const uv_buf_t *buffer) {
-              std::unique_ptr<char[]> storage(buffer->base);
-              auto &resource = *static_cast<Resource *>(stream->data);
-              if (resource.closing) {return;}
-              guarded(resource.owner, [&] {
-                if (size == UV_EOF) {
-                  if (resource.tls && !resource.readEnded) {
-                    tlsFailure(resource, {"ECONNRESET", "TLS connection ended without close_notify"});
-                  } else {receivedEnd(resource);}
-                }
-                else if (size < 0) {fail(resource, static_cast<int>(size));}
-                else if (size > 0) {
-                  if (resource.tls) {
-                    try {
-                      resource.tls->feed(buffer->base, static_cast<size_t>(size));
-                      pumpTls(resource);
-                    } catch (const mom::runtime::TlsError &error) {tlsFailure(resource, error);}
-                  } else {emitData(resource, buffer->base, static_cast<size_t>(size));}
-                }
-              });
-            });
+        const int reading = startRead(resource);
         if (reading) {fail(resource, reading); return;}
         emit(resource, "connect");
         if (resource.tls && !resource.closing) {pumpTls(resource);}
@@ -819,29 +809,19 @@ void startConnect(Resource &resource) {
   // final OS connect keeps its normal platform deadline; an idle auxiliary timer must not hold
   // an unref'd socket open after there is nothing left to race.
   if (resource.nextConnectAddress >= resource.connectAddresses.size()) {
-    if (resource.connectTimerActive) {resource.stopConnectTimer();}
-    if (uv_has_ref(reinterpret_cast<uv_handle_t *>(&resource.timer))) {
-      uv_unref(reinterpret_cast<uv_handle_t *>(&resource.timer));
-    }
     return;
   }
-  resource.connectTimerActive = true;
   const int timer = uv_timer_start(&resource.timer, [](uv_timer_t *timer) {
     auto &resource = *static_cast<Resource *>(timer->data);
     if (resource.closing || !resource.connectPending) {return;}
-    resource.connectPending = false;
-    ++resource.connectGeneration;
-    resource.stopConnectTimer();
     connectAttemptFailed(resource, UV_ETIMEDOUT);
   }, resource.connectAttemptTimeout, 0);
   if (timer) {
     resource.connectPending = false;
-    resource.connectTimerActive = false;
     fail(resource, timer);
     return;
   }
-  if (resource.tcpRef) {uv_ref(reinterpret_cast<uv_handle_t *>(&resource.timer));}
-  else {uv_unref(reinterpret_cast<uv_handle_t *>(&resource.timer));}
+  setReferenced(&resource.timer, resource.tcpRef);
 }
 
 void connect(Resource &resource, const sockaddr *address) {
@@ -1004,7 +984,7 @@ void pumpTls(Resource &resource) {
       }
       if (resource.closing) {return;}
       while (!resource.plainWrites.empty()) {
-        const auto &bytes = resource.plainWrites.front().bytes;
+        const auto &bytes = resource.plainWrites.front();
         if (!resource.tls->write(bytes.data(), bytes.size())) {flushTls(resource); return;}
         flushTls(resource, bytes.size(), true);
         resource.plainWrites.pop_front();
@@ -1046,7 +1026,7 @@ bool write(SHConsoleContext &owner, Resource &resource, const Value &view) {
   }
   if (resource.tls) {
     if (!resource.secure) {throw JSError(rt, "TLS handshake is not complete");}
-    resource.plainWrites.push_back({std::move(bytes)});
+    resource.plainWrites.push_back(std::move(bytes));
     scheduleTls(resource);
   } else {
     try {wireWrite(resource, std::move(bytes), static_cast<size_t>(length), true);}
@@ -1106,7 +1086,12 @@ SHConsoleContext *createLoop(Runtime &runtime, WorkerFactory workerFactory) {
   });
   binding(*owner, "__momPipeRead", 2, [](SHConsoleContext &owner, const Value *args) -> Value {
     auto *resource = lookup(owner, args[0]);
-    if (resource && resource->kind == Kind::pipe) {readPipe(*resource, args[1].asBool());}
+    if (resource && resource->kind == Kind::pipe && !resource->closing) {
+      if (args[1].asBool()) {
+        const int status = startRead(*resource);
+        if (status && status != UV_EALREADY) {fail(*resource, status);}
+      } else {checkSystem(owner.runtime, uv_read_stop(resource->stream()), "read_stop");}
+    }
     return Value::undefined();
   });
   binding(*owner, "__momStdinOpen", 1, [](SHConsoleContext &owner, const Value *args) -> Value {
@@ -1174,25 +1159,13 @@ SHConsoleContext *createLoop(Runtime &runtime, WorkerFactory workerFactory) {
       if (resource->kind == Kind::tcp) {
         resource->tcpRef = ref;
         if (!resource->connectResetPending && resource->tcpInitialized) {
-          if (ref) {uv_ref(resource->handle());} else {uv_unref(resource->handle());}
+          setReferenced(resource->handle(), ref);
         }
-        if (resource->connectTimerInitialized && resource->connectTimerActive &&
-            !uv_is_closing(reinterpret_cast<uv_handle_t *>(&resource->timer))) {
-          if (ref) {uv_ref(reinterpret_cast<uv_handle_t *>(&resource->timer));}
-          else {uv_unref(reinterpret_cast<uv_handle_t *>(&resource->timer));}
-        } else if (resource->connectTimerInitialized &&
-            !uv_is_closing(reinterpret_cast<uv_handle_t *>(&resource->timer)) &&
-            uv_has_ref(reinterpret_cast<uv_handle_t *>(&resource->timer))) {
-          // Until an attempt timer is started this is only an auxiliary handle; it must follow
-          // no socket reference, even while DNS is still pending.
-          uv_unref(reinterpret_cast<uv_handle_t *>(&resource->timer));
-        }
-      } else if (ref) {uv_ref(resource->handle());}
-      else {uv_unref(resource->handle());}
-      if (resource->idleInitialized) {
-        if (ref) {uv_ref(reinterpret_cast<uv_handle_t *>(&resource->idle));}
-        else {uv_unref(reinterpret_cast<uv_handle_t *>(&resource->idle));}
-      }
+        // During DNS and between attempts the auxiliary timer must not keep the socket alive.
+        auto *timer = reinterpret_cast<uv_handle_t *>(&resource->timer);
+        if (resource->connectTimerInitialized) {setReferenced(timer, ref && uv_is_active(timer));}
+      } else {setReferenced(resource->handle(), ref);}
+      if (resource->idleInitialized) {setReferenced(&resource->idle, ref);}
     }
     return Value::undefined();
   });

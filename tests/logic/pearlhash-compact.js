@@ -9,12 +9,9 @@ const os = require("node:os");
 const {runInNewContext} = require("node:vm");
 const {extractCppBlock} = require("../common/cpp-source");
 
-/** The production CUDA kernel text embedded in its raw-string literal. */
+/** The scalar routines and layout constants exercised below belong to the compact kernel. */
 function source() {
-  const file = fs.readFileSync(path.join(__dirname, "../../sycl/pearlhash/cuda-compact-kernel.inc"), "utf8");
-  const raw = /R"(\w*)\(([\s\S]*)\)\1"/u.exec(file);
-  assert.ok(raw?.[2], "compact kernel raw-string source");
-  return raw[2];
+  return fs.readFileSync(path.join(__dirname, "../../sycl/pearlhash/cuda-compact-kernel.inc"), "utf8");
 }
 
 /** Drop comments and insignificant whitespace so scalar translation does not depend on layout.

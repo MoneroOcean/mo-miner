@@ -72,7 +72,6 @@ inline bool hip_gfx12_int8_wmma_supported(sycl::queue& queue,
 // HIPRTC is optional in Engineering Mode; one compiler contract preserves each algorithm's
 // portable fallback. Native builds bind the same entry points statically in every host TU.
 class HiprtcApi {
-  bool loaded_ = false;
 #if !defined(MOM_STATIC_HIPRTC)
 #if defined(_WIN32)
   HMODULE library_ = nullptr;
@@ -107,7 +106,6 @@ class HiprtcApi {
     get_code = &hiprtcGetCode;
     destroy_program = &hiprtcDestroyProgram;
     error_string = &hiprtcGetErrorString;
-    loaded_ = true;
 #else
 #if defined(_WIN32)
     const char* const names[] = {"hiprtc.dll",     "hiprtc0701.dll", "hiprtc0700.dll",
@@ -125,7 +123,6 @@ class HiprtcApi {
       error = "HIPRTC library is not installed";
       return;
     }
-    loaded_ = true;
     (void)(load_symbol(create_program, "hiprtcCreateProgram") &&
            load_symbol(compile_program, "hiprtcCompileProgram") &&
            load_symbol(get_log_size, "hiprtcGetProgramLogSize") &&
@@ -152,7 +149,7 @@ public:
   std::string error;
 
   bool available() const {
-    return loaded_ && create_program && compile_program && get_log_size && get_log &&
+    return create_program && compile_program && get_log_size && get_log &&
            get_code_size && get_code && destroy_program && error_string;
   }
 

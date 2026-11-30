@@ -1,5 +1,5 @@
 // Device-side c30 primitives and exact-bucket kernels.
-// Included only by c30.cpp; no shared SYCL helper is modified.
+// Included only by c30.cpp.
 
 namespace {
 
@@ -45,43 +45,6 @@ constexpr std::uint32_t C30_RECOVER_TABLE_MASK = C30_RECOVER_TABLE_SIZE - 1u;
 
 #include "edge-layout.inc"
 
-struct C30U64 {
-  std::uint32_t lo, hi;
-};
-
-inline C30U64 c30_pair(const std::uint64_t value) {
-  return {static_cast<std::uint32_t>(value), static_cast<std::uint32_t>(value >> 32u)};
-}
-inline C30U64 c30_xor(const C30U64 a, const C30U64 b) {
-  return {a.lo ^ b.lo, a.hi ^ b.hi};
-}
-// Add split 64-bit words with carry for devices whose native integer path is slower.
-inline C30U64 c30_add(const C30U64 a, const C30U64 b) {
-  const std::uint32_t lo = a.lo + b.lo;
-  return {lo, a.hi + b.hi + (lo < a.lo)};
-}
-// Rotate split words at the SipHash constants; handle the 32-bit half swap without a full-width shift.
-inline C30U64 c30_rotate_left(const C30U64 value, const unsigned bits) {
-  if (bits == 32u)
-    return {value.hi, value.lo};
-  return {(value.lo << bits) | (value.hi >> (32u - bits)),
-          (value.hi << bits) | (value.lo >> (32u - bits))};
-}
-
-// Keep the split-word round bit-equivalent to the native Cortex SipHash path.
-inline void c30_sip_round(C30U64& v0, C30U64& v1, C30U64& v2, C30U64& v3) {
-  v0 = c30_add(v0, v1);
-  v2 = c30_add(v2, v3);
-  v1 = c30_xor(c30_rotate_left(v1, 13), v0);
-  v3 = c30_xor(c30_rotate_left(v3, 16), v2);
-  v0 = c30_rotate_left(v0, 32);
-  v2 = c30_add(v2, v1);
-  v0 = c30_add(v0, v3);
-  v1 = c30_xor(c30_rotate_left(v1, 17), v2);
-  v3 = c30_xor(c30_rotate_left(v3, 21), v0);
-  v2 = c30_rotate_left(v2, 32);
-}
-
 inline std::uint32_t c30_u(std::uint64_t hash) {
   return static_cast<std::uint32_t>(hash) & C30_EDGE_MASK;
 }
@@ -90,27 +53,11 @@ inline std::uint32_t c30_v(std::uint64_t hash) {
   return static_cast<std::uint32_t>(hash >> 32) & C30_EDGE_MASK;
 }
 
-inline std::uint64_t c30_hash_xor(const std::uint64_t a, const std::uint64_t b) {
-  return a ^ b;
-}
-
-inline C30U64 c30_hash_xor(const C30U64 a, const C30U64 b) {
-  return c30_xor(a, b);
-}
-
-inline std::uint32_t c30_hash_u(const std::uint64_t hash) {
-  return c30_u(hash);
-}
-
-inline std::uint32_t c30_hash_u(const C30U64 hash) {
+inline std::uint32_t c30_u(const mom::SplitWord64 hash) {
   return hash.lo & C30_EDGE_MASK;
 }
 
-inline std::uint32_t c30_hash_v(const std::uint64_t hash) {
-  return c30_v(hash);
-}
-
-inline std::uint32_t c30_hash_v(const C30U64 hash) {
+inline std::uint32_t c30_v(const mom::SplitWord64 hash) {
   return hash.hi & C30_EDGE_MASK;
 }
 
@@ -229,29 +176,14 @@ inline void c30_recover_matches(const sycl::local_accessor<std::uint32_t, 1>& ta
 // sequential dependency in one work-item, but publish the complete block to the other 63 lanes.
 // The old per-nonce kernel called this chain once for every nonce, repeating the same 64-state
 // walk roughly 64 times.
+template <typename Word>
 inline void c30_sip_block(const mom_c30::host::SipKey key, const std::uint32_t first,
-                          std::uint64_t* values) {
-  DeviceSipHash state{key.k0, key.k1, key.k2, key.k3};
+                          Word* values) {
+  using State =
+      std::conditional_t<std::is_same_v<Word, std::uint64_t>, DeviceSipHash, mom::SplitSipHash>;
+  State state{Word{key.k0}, Word{key.k1}, Word{key.k2}, Word{key.k3}};
   for (std::uint32_t i = 0; i < C30_EDGE_BLOCK_SIZE; ++i)
-    values[i] = state.hash<4, 8>(static_cast<std::uint64_t>(first) + i);
-}
-
-// Generate the same stateful 64-edge block with split words instead of native 64-bit arithmetic.
-inline void c30_sip_block(const mom_c30::host::SipKey key, const std::uint32_t first,
-                          C30U64* values) {
-  C30U64 v0 = c30_pair(key.k0), v1 = c30_pair(key.k1);
-  C30U64 v2 = c30_pair(key.k2), v3 = c30_pair(key.k3);
-  for (std::uint32_t i = 0; i < C30_EDGE_BLOCK_SIZE; ++i) {
-    const C30U64 nonce{first + i, 0};
-    v3 = c30_xor(v3, nonce);
-    for (unsigned round = 0; round < 4; ++round)
-      c30_sip_round(v0, v1, v2, v3);
-    v0 = c30_xor(v0, nonce);
-    v2.lo ^= 0xffu;
-    for (unsigned round = 0; round < 8; ++round)
-      c30_sip_round(v0, v1, v2, v3);
-    values[i] = c30_xor(c30_xor(v0, v1), c30_xor(v2, v3));
-  }
+    values[i] = state.template hash<4, 8>(Word{first + i});
 }
 
 // Generate edge blocks into bounded buckets and flag every output-capacity overflow.
@@ -437,9 +369,9 @@ sycl::event c30_recover_impl(sycl::queue& queue, const mom_c30::host::SipKey key
           for (std::uint32_t edge = 0; edge < C30_EDGE_BLOCK_SIZE; ++edge) {
             const Hash hash = edge == C30_EDGE_BLOCK_MASK
                                   ? last
-                                  : c30_hash_xor(values[edge], last);
-            const std::uint32_t u = c30_hash_u(hash);
-            const std::uint32_t v = c30_hash_v(hash);
+                                  : values[edge] ^ last;
+            const std::uint32_t u = c30_u(hash);
+            const std::uint32_t v = c30_v(hash);
             c30_recover_matches(table, target_u, target_v, recovered, u, v,
                                 block * C30_EDGE_BLOCK_SIZE + edge);
           }
@@ -451,7 +383,7 @@ sycl::event c30_recover(sycl::queue& queue, const mom_c30::host::SipKey key,
                         const std::uint32_t* target_u, const std::uint32_t* target_v,
                         std::uint32_t* recovered, const bool split_words) {
   if (split_words)
-    return c30_recover_impl<C30U64>(queue, key, target_u, target_v, recovered);
+    return c30_recover_impl<mom::SplitWord64>(queue, key, target_u, target_v, recovered);
   return c30_recover_impl<std::uint64_t>(queue, key, target_u, target_v, recovered);
 }
 

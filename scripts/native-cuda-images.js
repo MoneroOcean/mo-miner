@@ -4,6 +4,7 @@
 // NVRTC itself; callers pass public-API query results and outputs from native-cuda-images.cpp.
 const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
 const {hasExactBuildFields, fileHash, readBuildJsonSnapshot} = require("./build-source-inputs");
+const nativeResources = require("./native-resources");
 const {cudaHeaderInputs, collectHeaders, packHeaders} = require("./native-jit-headers");
 
 const maxImageBytes = 64 << 20, maxIncBytes = 512 << 20, maxImages = 2048, maxInputFiles = 4096;
@@ -18,9 +19,10 @@ const profiles = [
 ];
 const profileOrder = new Map(profiles.map(({name}, index) => [name, index]));
 const genericProfiles = profiles.slice(0, 3);
-const sourceFiles = ["scripts/build-source-inputs.js", "scripts/native-cuda-images.cpp",
+const cudaImageSourceFiles = Object.freeze(["scripts/build-source-inputs.js", "scripts/native-cuda-images.cpp",
   "scripts/native-cuda-images.js", "scripts/native-jit-headers.js", "scripts/native-resources.js",
-  "sycl/cn-gpu/cuda-expand-kernel.inc", "sycl/pearlhash/cuda-kernel.inc", "sycl/pearlhash/cuda-compact-kernel.inc"];
+  "sycl/cn-gpu/cuda-expand-kernel.inc", "sycl/pearlhash/cuda-kernel.inc", "sycl/pearlhash/cuda-compact-kernel.inc",
+  "sycl/pearlhash/cuda-common.inc"]);
 
 /** @typedef {{major: number, minor: number, supportedArchs: number[]}} NvrtcInfo */
 /** @typedef {{profile: string, target: string, format: "cubin" | "ptx", role: "exact" | "primary" | "compatibility-candidate", compiler: NvrtcInfo}} ImageJob */
@@ -293,7 +295,7 @@ function liveHeaderSnapshot(roots) {
 
 /** @param {string} repo @returns {Record<string, string>} */
 function sourceSnapshot(repo) {
-  return Object.fromEntries(sourceFiles.map((relative) => [relative, fileHash(path.join(repo, relative))]));
+  return Object.fromEntries(cudaImageSourceFiles.map((relative) => [relative, fileHash(path.join(repo, relative))]));
 }
 
 /** @param {string} value */
@@ -311,36 +313,6 @@ function admittedPathHashes(value) {
     }
   }
   return /** @type {Record<string, string>} */ (value);
-}
-
-/** CUDA CUBIN/PTX registries are large Clang inputs: fixed-width octal string data avoids one
- * integer AST node per byte. Octal escapes preserve each byte even when plain `char` is signed;
- * the runtime uses pointer/length blobs, with sizeof-1 excluding only C++'s final NUL, not any
- * embedded or payload-trailing NUL. Align opaque device images conservatively for module input.
- * @param {Array<{name: string, data: Buffer}>} resources @returns {string} */
-function cudaResourceMap(resources) {
-  const names = new Set(), octal = Array.from({length: 256}, (_, byte) => "\\" + byte.toString(8).padStart(3, "0"));
-  const lines = ["// Generated immutable CUDA image resources.", "#include <string_view>",
-    "static std::string_view embedded_resource(std::string_view name) {"];
-  let total = 0;
-  for (const [index, {name, data}] of resources.entries()) {
-    if (typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(name) || names.has(name)) {
-      throw new Error("Invalid or duplicate native resource name");
-    }
-    if (!Buffer.isBuffer(data) || !data.length || data.length > maxImageBytes - total) {
-      throw new Error("Native resource data exceeds its bounds");
-    }
-    total += data.length; names.add(name);
-    lines.push(`  alignas(16) static constexpr char resource_${index}[] =`);
-    for (let offset = 0; offset < data.length; offset += 256) {
-      const escaped = [];
-      for (const byte of data.subarray(offset, offset + 256)) {escaped.push(/** @type {string} */ (octal[byte]));}
-      lines.push(`    "${escaped.join("")}"`);
-    }
-    lines.push("    ;", `  if (name == ${JSON.stringify(name)}) return {resource_${index}, sizeof(resource_${index}) - 1};`);
-  }
-  lines.push("  return {};", "}");
-  return lines.join("\n") + "\n";
 }
 
 /** Build the generated include and provenance sidecar from worker outputs. `compilers` include
@@ -459,7 +431,7 @@ function generateCudaImageBundle({repo, compilers, artifacts, headerPacks}) {
   if (resourceBytes > maxImageBytes) {throw new Error("Aggregate embedded CUDA images exceed 64 MiB");}
   const rows = embedded.filter((item) => item.include).sort((a, b) => profileRank(a.job.profile) - profileRank(b.job.profile) ||
     a.arch - b.arch || Number(b.job.format === "cubin") - Number(a.job.format === "cubin") || Number(b.compatibility) - Number(a.compatibility));
-  const registry = cudaResourceMap(resources) + "\nstatic constexpr mom::cuda_images::CudaImageRow kCudaImageRows[] = {\n" +
+  const registry = nativeResources(resources, "cuda") + "\nstatic constexpr mom::cuda_images::CudaImageRow kCudaImageRows[] = {\n" +
     rows.map((item) => `  {${JSON.stringify(item.job.profile)}, ${item.arch}, ${item.job.format === "cubin" ? "true" : "false"}, ${item.compatibility ? "true" : "false"}, ${JSON.stringify(item.resource)}},`).join("\n") +
     "\n};\n// Maintained source inputs SHA-256: " + JSON.stringify(beforeSources) + "\n";
   const imageRecords = embedded.map((item) => ({profile: item.job.profile, source: item.profile.source, target: item.job.target,
@@ -536,7 +508,7 @@ function admittedHeaderPack(value) {
 
 /** @param {unknown} value @param {string} repo @returns {value is Record<string, unknown>} */
 function validSources(value, repo) {
-  if (!record(value) || Object.keys(value).length !== sourceFiles.length || sourceFiles.some((file) =>
+  if (!record(value) || Object.keys(value).length !== cudaImageSourceFiles.length || cudaImageSourceFiles.some((file) =>
     typeof value[file] !== "string" || !/^[0-9a-f]{64}$/.test(/** @type {string} */ (value[file])) ||
     fileHash(path.join(repo, file)) !== value[file])) {return false;}
   return true;
@@ -675,4 +647,4 @@ function cudaImageCompileCommand({repo, output, compiler, flags, windows = false
   ...(windows ? {dependencyFormat: "nmake"} : {}), timeout: 300000};
 }
 
-module.exports = {planCudaImages, generateCudaImageBundle, cudaImageInputs, cudaImageCompileCommand};
+module.exports = {sourceSnapshot, planCudaImages, generateCudaImageBundle, cudaImageInputs, cudaImageCompileCommand};

@@ -31,88 +31,14 @@ inline uint64_t rotl64(uint64_t x, unsigned b) {
 }
 
 #if defined(MOM_BEAMHASH3_INTEL_PAIR32)
-// Xe2 lowers SipHash's repeated uint64 additions through partial-int64 sequences. Keeping each word
-// as two uint32 halves avoids that compiler bottleneck while retaining the portable uint64 path.
-struct BeamU64Pair {
-  uint32_t lo;
-  uint32_t hi;
-};
-
-inline BeamU64Pair beam_pair_from_u64(uint64_t value) {
-  return {static_cast<uint32_t>(value), static_cast<uint32_t>(value >> 32)};
+inline mom::SplitSipHash beam_split_key(const uint64_t prePow[4]) {
+  return {mom::SplitWord64{prePow[0]}, mom::SplitWord64{prePow[1]},
+          mom::SplitWord64{prePow[2]}, mom::SplitWord64{prePow[3]}};
 }
 
-inline uint64_t beam_pair_to_u64(BeamU64Pair value) {
-  return static_cast<uint64_t>(value.lo) | (static_cast<uint64_t>(value.hi) << 32);
-}
-
-// Carry split-word addition exactly for the portable paired-integer hashing path.
-inline BeamU64Pair beam_pair_add(BeamU64Pair a, BeamU64Pair b) {
-  const uint32_t lo = a.lo + b.lo;
-  return {lo, a.hi + b.hi + static_cast<uint32_t>(lo < a.lo)};
-}
-
-inline BeamU64Pair beam_pair_xor(BeamU64Pair a, BeamU64Pair b) {
-  return {a.lo ^ b.lo, a.hi ^ b.hi};
-}
-
-template <unsigned Bits>
-// Rotate the paired words at compile-time constants without requiring native 64-bit shifts.
-inline BeamU64Pair beam_pair_rotl(BeamU64Pair value) {
-  static_assert(Bits > 0 && Bits < 64);
-  if constexpr (Bits < 32) {
-    return {(value.lo << Bits) | (value.hi >> (32 - Bits)),
-            (value.hi << Bits) | (value.lo >> (32 - Bits))};
-  } else if constexpr (Bits == 32) {
-    return {value.hi, value.lo};
-  } else {
-    constexpr unsigned Shift = Bits - 32;
-    return {(value.hi << Shift) | (value.lo >> (32 - Shift)),
-            (value.lo << Shift) | (value.hi >> (32 - Shift))};
-  }
-}
-
-// Keep paired-integer leaf hashing bit-equivalent to the native SipHash implementation.
-inline BeamU64Pair siphash24_pair(BeamU64Pair s0, BeamU64Pair s1, BeamU64Pair s2,
-                                  BeamU64Pair s3, BeamU64Pair nonce) {
-  BeamU64Pair v0 = s0;
-  BeamU64Pair v1 = s1;
-  BeamU64Pair v2 = s2;
-  BeamU64Pair v3 = s3;
-  auto sip_round = [&]() {
-    v0 = beam_pair_add(v0, v1);
-    v2 = beam_pair_add(v2, v3);
-    v1 = beam_pair_rotl<13>(v1);
-    v3 = beam_pair_rotl<16>(v3);
-    v1 = beam_pair_xor(v1, v0);
-    v3 = beam_pair_xor(v3, v2);
-    v0 = beam_pair_rotl<32>(v0);
-    v2 = beam_pair_add(v2, v1);
-    v0 = beam_pair_add(v0, v3);
-    v1 = beam_pair_rotl<17>(v1);
-    v3 = beam_pair_rotl<21>(v3);
-    v1 = beam_pair_xor(v1, v2);
-    v3 = beam_pair_xor(v3, v0);
-    v2 = beam_pair_rotl<32>(v2);
-  };
-  v3 = beam_pair_xor(v3, nonce);
-  sip_round();
-  sip_round();
-  v0 = beam_pair_xor(v0, nonce);
-  v2.lo ^= 0xffu;
-  sip_round();
-  sip_round();
-  sip_round();
-  sip_round();
-  return beam_pair_xor(beam_pair_xor(v0, v1), beam_pair_xor(v2, v3));
-}
-
-// Intel seed path: form each nonce pair inline so leaf words can be written directly to SLM.
-inline BeamU64Pair beam_pair_nonce(uint32_t index, uint32_t offset) {
-  const uint32_t base_lo = index << 3;
-  const uint32_t base_hi = index >> 29;
-  const uint32_t nonce_lo = base_lo + offset;
-  return {nonce_lo, base_hi + static_cast<uint32_t>(nonce_lo < base_lo)};
+// Each leaf hashes offsets 0..6 from a fresh copy of the key. The three low bits are free.
+inline mom::SplitWord64 beam_leaf_word(mom::SplitSipHash state, uint32_t index, unsigned offset) {
+  return state.hash<2, 4>({(index << 3) | offset, index >> 29});
 }
 #endif
 
@@ -126,17 +52,9 @@ inline BeamU64Pair beam_pair_nonce(uint32_t index, uint32_t offset) {
 // Build the 448-bit Beam leaf work from its SipHash index-derived nonce sequence.
 inline void make_leaf(const uint64_t prePow[4], uint32_t index, uint64_t w[WORK_WORDS]) {
 #if defined(MOM_BEAMHASH3_INTEL_PAIR32)
-  const BeamU64Pair s0 = beam_pair_from_u64(prePow[0]);
-  const BeamU64Pair s1 = beam_pair_from_u64(prePow[1]);
-  const BeamU64Pair s2 = beam_pair_from_u64(prePow[2]);
-  const BeamU64Pair s3 = beam_pair_from_u64(prePow[3]);
-  const uint32_t base_lo = index << 3;
-  const uint32_t base_hi = index >> 29;
-  for (unsigned i = 0; i < WORK_WORDS; ++i) {
-    const uint32_t nonce_lo = base_lo + i;
-    const BeamU64Pair nonce = {nonce_lo, base_hi + static_cast<uint32_t>(nonce_lo < base_lo)};
-    w[i] = beam_pair_to_u64(siphash24_pair(s0, s1, s2, s3, nonce));
-  }
+  const auto key = beam_split_key(prePow);
+  for (unsigned i = 0; i < WORK_WORDS; ++i)
+    w[i] = static_cast<uint64_t>(beam_leaf_word(key, index, i));
 #else
   const uint64_t base = ((uint64_t)index << 3);
   for (unsigned i = 0; i < WORK_WORDS; ++i)

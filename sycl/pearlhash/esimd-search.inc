@@ -66,7 +66,7 @@ SYCL_ESIMD_FUNCTION static inline void esimd_jackpots(
     mix(3, 4, 9, 14, message[14], message[15]);
     if constexpr (round < 6) {
       Words permuted[16];
-      MU<16>([&](auto i) { permuted[i] = message[pearlhash_b3::B3_PERM[i]]; });
+      MU<16>([&](auto i) { permuted[i] = message[B3_MSG[1][i]]; });
       MU<16>([&](auto i) { message[i] = permuted[i]; });
     }
   });

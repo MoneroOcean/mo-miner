@@ -12,187 +12,6 @@ R"MOM_PEARL(// Compact rank-128 PearlHash solver: reconstruct operand fragments 
 #include <cute/atom/mma_atom.hpp>
 #include <cute/tensor.hpp>
 
-using namespace cute;
-using cuda::std::int8_t;
-using cuda::std::uint32_t;
-using cuda::std::uint64_t;
-
-namespace dense_warp96 {
-
-constexpr int kCtaM = 192;
-constexpr int kCtaN = 256;
-constexpr int kWarpM = 64;
-constexpr int kWarpN = 96;
-constexpr int kKTile = 32;
-constexpr int kRank = 128;
-constexpr int kAccumulatorsPerLane = 192;
-constexpr int kTranscriptWords = 16;
-
-using TiledMma = decltype(make_tiled_mma(
-    SM80_16x8x32_S32U8U8S32_TN{},
-    Layout<Shape<_1, _1, _1>>{},
-    Tile<_64, _96, _32>{}));
-
-__device__ __forceinline__ uint32_t rotl13(uint32_t x) {
-  // Rotate the previous FIFO contribution before folding the next checkpoint;
-  // the 13-bit rotation and 16-word transcript are consensus invariants.
-  return (x << 13) | (x >> 19);
-}
-
-// Remap CTA ids into 16 x (2 or 16) supertiles so neighbouring CTAs reuse A/B through L2. Grids
-// that are not supertile multiples keep the identity mapping (see swizzle_with_tails).
-__device__ __forceinline__ void swizzle_cta(int& block_m, int& block_n,
-                                             int m, int n, int k) {
-  constexpr int swizzle_m = 16;
-  const int swizzle_n = k == 8192 ? 2 : 16;
-  const int grid_m = m / kCtaM;
-  const int grid_n = n / kCtaN;
-  if (grid_m % swizzle_m == 0 && grid_n % swizzle_n == 0) {
-    const int linear = int(blockIdx.y) * grid_m + int(blockIdx.x);
-    const int supertile = linear / (swizzle_m * swizzle_n);
-    const int local = linear % (swizzle_m * swizzle_n);
-    const int supertiles_n = grid_n / swizzle_n;
-    block_m = (supertile / supertiles_n) * swizzle_m + local / swizzle_n;
-    block_n = (supertile % supertiles_n) * swizzle_n + local % swizzle_n;
-  }
-}
-
-// Mirrors the host Result layout in matrix.inc: up to four distinct winning tiles per attempt.
-constexpr int kPearlHashWinners = 4;
-struct PearlHashWinner {
-  uint32_t row;
-  uint32_t col;
-  unsigned char jackpot[32];
-};
-struct PearlHashResult {
-  int found;
-  uint32_t seed;
-  uint32_t chk;
-  PearlHashWinner winners[kPearlHashWinners];
-};
-
-__device__ __forceinline__ uint32_t load32(const unsigned char* p) {
-  return uint32_t(p[0]) | (uint32_t(p[1]) << 8) |
-         (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
-}
-
-__device__ __forceinline__ uint32_t rotr32(uint32_t x, int n) {
-  return (x >> n) | (x << (32 - n));
-}
-
-// BLAKE3 quarter-round on state words a,b,c,d with message words x,y (32-bit wraparound).
-__device__ __forceinline__ void b3_g(uint32_t* s, int a, int b, int c, int d,
-                                     uint32_t x, uint32_t y) {
-  s[a] += s[b] + x;
-  s[d] = rotr32(s[d] ^ s[a], 16);
-  s[c] += s[d];
-  s[b] = rotr32(s[b] ^ s[c], 12);
-  s[a] += s[b] + y;
-  s[d] = rotr32(s[d] ^ s[a], 8);
-  s[c] += s[d];
-  s[b] = rotr32(s[b] ^ s[c], 7);
-}
-
-// One BLAKE3 round; the caller permutes msg between rounds.
-__device__ __forceinline__ void b3_round(uint32_t* s, const uint32_t* msg) {
-  b3_g(s, 0, 4, 8, 12, msg[0], msg[1]);
-  b3_g(s, 1, 5, 9, 13, msg[2], msg[3]);
-  b3_g(s, 2, 6, 10, 14, msg[4], msg[5]);
-  b3_g(s, 3, 7, 11, 15, msg[6], msg[7]);
-  b3_g(s, 0, 5, 10, 15, msg[8], msg[9]);
-  b3_g(s, 1, 6, 11, 12, msg[10], msg[11]);
-  b3_g(s, 2, 7, 8, 13, msg[12], msg[13]);
-  b3_g(s, 3, 4, 9, 14, msg[14], msg[15]);
-}
-
-// Debug-only position-salted checksum of one transcript, summed across the launch when
-// MOM_PEARLHASH_CHK is set. It is not part of consensus.
-__device__ __forceinline__ uint32_t tile_mix(uint32_t row, uint32_t col,
-                                              const uint32_t* transcript) {
-  uint32_t h = row * 2654435761u + col * 2246822519u + 0x9e3779b9u;
-#pragma unroll
-  for (int word = 0; word < kTranscriptWords; ++word)
-    h = (h ^ transcript[word]) * 16777619u + uint32_t(word);
-  return h;
-}
-
-// Hash one lane's canonical transcript at the caller's explicit 24x8 proof
-// origin. These records must not be decoded as ordinary 16x16 matrix tiles.
-__device__ __forceinline__ void hash_local(
-    const uint32_t (&transcript_words)[kTranscriptWords],
-    const unsigned char* key, const unsigned char* target,
-    PearlHashResult* result, uint32_t seed, uint32_t row, uint32_t col,
-    int debug_checksum) {
-  uint32_t message[kTranscriptWords];
-  uint32_t state[16];
-#pragma unroll
-  for (int word = 0; word < kTranscriptWords; ++word) {
-    message[word] = transcript_words[word];
-  }
-#pragma unroll
-  for (int i = 0; i < 8; ++i)
-    state[i] = load32(key + i * 4);
-  state[8] = 0x6a09e667u;
-  state[9] = 0xbb67ae85u;
-  state[10] = 0x3c6ef372u;
-  state[11] = 0xa54ff53au;
-  state[12] = 0;
-  state[13] = 0;
-  state[14] = 64;
-  state[15] = 27;
-  constexpr int permutation[16] =
-      {2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8};
-#pragma unroll
-  for (int round = 0; round < 7; ++round) {
-    b3_round(state, message);
-    if (round != 6) {
-      uint32_t permuted[16];
-#pragma unroll
-      for (int i = 0; i < 16; ++i)
-        permuted[i] = message[permutation[i]];
-#pragma unroll
-      for (int i = 0; i < 16; ++i)
-        message[i] = permuted[i];
-    }
-  }
-
-  bool wins = true;
-#pragma unroll
-  for (int i = 7; i >= 0; --i) {
-    const uint32_t jackpot = state[i] ^ state[i + 8];
-    const uint32_t bound = load32(target + i * 4);
-    if (jackpot != bound) {
-      wins = jackpot < bound;
-      break;
-    }
-  }
-
-  if (debug_checksum)
-    atomicAdd(&result->chk, tile_mix(row, col, transcript_words));
-  // Every distinct winning tile is a pool share; claim a slot rather than only the first win.
-  if (wins) {
-    const int slot = atomicAdd(&result->found, 1);
-    if (slot < kPearlHashWinners) {
-      PearlHashWinner& winner = result->winners[slot];
-      result->seed = seed;
-      winner.row = row;
-      winner.col = col;
-#pragma unroll
-      for (int i = 0; i < 8; ++i) {
-        const uint32_t word = state[i] ^ state[i + 8];
-        winner.jackpot[i * 4] = static_cast<unsigned char>(word);
-        winner.jackpot[i * 4 + 1] = static_cast<unsigned char>(word >> 8);
-        winner.jackpot[i * 4 + 2] = static_cast<unsigned char>(word >> 16);
-        winner.jackpot[i * 4 + 3] = static_cast<unsigned char>(word >> 24);
-      }
-    }
-  }
-}
-
-}  // namespace dense_warp96
-
-
-
 #if defined(__CUDA_ARCH__) && !defined(CUTE_ARCH_LDSM_SM100A_ENABLED)
 #error "reconstruct requires native SM100A LDSM8 support"
 #endif
@@ -206,16 +25,29 @@ using cuda::std::uint64_t;
 
 namespace reconstruct96 {
 
+using TiledMma = decltype(make_tiled_mma(
+    SM80_16x8x32_S32U8U8S32_TN{},
+    Layout<Shape<_1, _1, _1>>{},
+    Tile<_64, _96, _32>{}));
+
+__device__ __forceinline__ uint32_t rotl13(uint32_t x) {
+  // Rotate the previous FIFO contribution before folding the next checkpoint;
+  // the 13-bit rotation and 16-word transcript are consensus invariants.
+  return (x << 13) | (x >> 19);
+}
+
+)MOM_PEARL"
+#include "cuda-common.inc"
+R"MOM_PEARL(
 constexpr int kCtaM = 192;
 constexpr int kCtaN = 256;
 constexpr int kRank = 128;
 constexpr int kK32 = 32;
 constexpr int kPitchA = 208;
 constexpr int kPitchB = 256;
-constexpr int kQueueWords = 16;
 constexpr int kAccumulatorsPerLane = 192;
 constexpr uint32_t kByteBias = 0x40404040u;
-constexpr int kSharedBytes = kRank * kPitchA + kRank * kPitchB + 2 * 192 * 32 + kQueueWords * 256 * 4;
+constexpr int kSharedBytes = kRank * kPitchA + kRank * kPitchB + 2 * 192 * 32 + kTranscriptWords * 256 * 4;
 
 static_assert(kRank == 128, "packed selector ABI requires rank 128");
 static_assert(kSharedBytes == 88064, "direct reconstruct shared storage changed");
@@ -241,7 +73,7 @@ struct ReconstructSharedStorage {
   alignas(16) uint8_t ebr_rank[kRank * kPitchB];
   alignas(16) uint4 a_stage[2][2][6][32];
   // Private B fragments require no shared stage.
-  alignas(16) volatile uint32_t fifo[kQueueWords][256];
+  alignas(16) volatile uint32_t fifo[kTranscriptWords][256];
 };
 
 static_assert(sizeof(ReconstructSharedStorage) == kSharedBytes,
@@ -293,10 +125,8 @@ __device__ __forceinline__ void swizzle_with_tails(
   const int gm = m / kCtaM, gn = n / kCtaN;
   constexpr int sm = 16;
   const int sn = k == 8192 ? 2 : 16;
-  if (gm % sm == 0 && gn % sn == 0) {
-    dense_warp96::swizzle_cta(block_m, block_n, m, n, k);
+  if (swizzle_full_grid(block_m, block_n, gm, gn, sn))
     return;
-  }
   const uint64_t linear = uint64_t(block_n) * uint64_t(gm) + uint64_t(block_m);
   const uint64_t row_group = linear / (uint64_t(sm) * uint64_t(gn));
   const int row_start = int(row_group) * sm;
@@ -512,7 +342,7 @@ __device__ __forceinline__ void compact_gemm_impl(
                   uint32_t* __restrict__ transcript_out,
                   const unsigned char* __restrict__ key,
                   const unsigned char* __restrict__ target,
-                  dense_warp96::PearlHashResult* __restrict__ result,
+                  PearlHashResult* __restrict__ result,
                   int row_offset, int debug_checksum) {
   const int k = FixedK == 0 ? input_k : FixedK;
   (void)a_second_compat_unused;
@@ -546,7 +376,6 @@ __device__ __forceinline__ void compact_gemm_impl(
   upload_noise_words<kCtaN,kPitchB>(storage.ebr_rank,ebr,global_col_base,thread);
   __syncthreads();
 
-  using TiledMma = dense_warp96::TiledMma;
   TiledMma mma;
   auto thread_mma = mma.get_slice(lane);
   auto static_a32 = make_tensor(
@@ -570,7 +399,7 @@ __device__ __forceinline__ void compact_gemm_impl(
 
   // Each thread owns one FIFO column; packet stages never alias it.
 #pragma unroll
-  for(int word=0;word<kQueueWords;++word)storage.fifo[word][thread]=0;
+  for(int word=0;word<kTranscriptWords;++word)storage.fifo[word][thread]=0;
   const uint32_t initial_packed=packed_indices[lane];
   uint32_t following_word=packed_indices[32+lane];
   produce_fragment_stage<true>(storage,0,warp,lane,initial_packed,global_row_base,seed);
@@ -647,14 +476,14 @@ __device__ __forceinline__ void compact_gemm_impl(
 #pragma unroll
       for (int i = 0; i < kAccumulatorsPerLane; ++i)
         lane_part ^= uint32_t(accumulator(i));
-      storage.fifo[checkpoint&15][thread]=dense_warp96::rotl13(previous)^lane_part;
+      storage.fifo[checkpoint&15][thread]=rotl13(previous)^lane_part;
     }
   }
 
   // Accumulators are dead: materialize the canonical FIFO only for hashing.
-  uint32_t transcript[kQueueWords];
+  uint32_t transcript[kTranscriptWords];
 #pragma unroll
-  for(int word=0;word<kQueueWords;++word)
+  for(int word=0;word<kTranscriptWords;++word)
     transcript[word]=storage.fifo[(checkpoint_count+word)&15][thread];
   const uint64_t global_warp_row = uint64_t(block_m) * 2u +
                                    uint64_t(warp_m);
@@ -666,12 +495,18 @@ __device__ __forceinline__ void compact_gemm_impl(
   // Keep optional byte-exact output for qualification; normal fusion avoids it.
   if (transcript_out != nullptr) {
 #pragma unroll
-    for (int word = 0; word < kQueueWords; ++word)
-      transcript_out[dense_index * kQueueWords + uint64_t(word)] = transcript[word];
+    for (int word = 0; word < kTranscriptWords; ++word)
+      transcript_out[dense_index * kTranscriptWords + uint64_t(word)] = transcript[word];
   }
   const uint32_t row = uint32_t(uint64_t(row_offset) + uint64_t(block_m)*192u + uint64_t(warp_m)*8u + uint64_t(2*(lane&3)));
   const uint32_t col = uint32_t(uint64_t(block_n)*256u + uint64_t(warp_n)*16u + uint64_t(lane>>2));
-  dense_warp96::hash_local(transcript, key, target, result, seed, row, col, debug_checksum);
+  // Compact fragments expose 24x8 openings, not ordinary 16x16 tile coordinates.
+  uint32_t state[16], message[kTranscriptWords];
+#pragma unroll
+  for (int i = 0; i < kTranscriptWords; ++i)
+    message[i] = transcript[i];
+  const bool wins = transcript_wins(state, message, key, target);
+  record_tile(transcript, state, wins, result, seed, row, col, debug_checksum);
 }
 
 // Module entry: dispatch the constant-K production specialization or the generic-K fallback.
@@ -686,7 +521,7 @@ void compact_gemm(const int8_t* __restrict__ eal,
                   uint32_t* __restrict__ transcript_out,
                   const unsigned char* __restrict__ key,
                   const unsigned char* __restrict__ target,
-                  dense_warp96::PearlHashResult* __restrict__ result,
+                  PearlHashResult* __restrict__ result,
                   int row_offset, int debug_checksum) {
   // Public entry-scope optimization hint, compiled directly by NVRTC13.3.
   asm volatile(".pragma \"mma_throughput\";");
@@ -701,14 +536,7 @@ void compact_gemm(const int8_t* __restrict__ eal,
 
 }  // namespace reconstruct96
 
-
-
-
-
 // The same source-JIT module owns selector preparation and fused GEMM.
-#include <cuda_runtime.h>
-#include <cuda/std/cstdint>
-using cuda::std::uint32_t;
 
 struct BankGroup {
   unsigned char ranks[128],banks[8],maximum,at_maximum;

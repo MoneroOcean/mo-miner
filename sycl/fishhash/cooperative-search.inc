@@ -88,7 +88,7 @@ static sycl::event submit_fishhash_search_coop(sycl::queue& q, const FishSeedJob
               m[9] = hi;
             }
             uint32_t out[16];
-            b3_compress_words(seed.cv, m, seed.len, seed.flags, out);
+            b3_compress_words(seed.cv, m, 0, seed.len, seed.flags, out);
 #pragma unroll
             for (unsigned i = 0; i < 16; ++i)
               work[i] = out[i];
@@ -144,14 +144,14 @@ static sycl::event submit_fishhash_search_coop(sycl::queue& q, const FishSeedJob
 #pragma unroll
             for (unsigned i = 0; i < 16; ++i)
               m[i] = work[i];
-            b3_compress_words(cv, m, 64, B3_CHUNK_START, out);
+            b3_compress_words(cv, m, 0, 64, B3_CHUNK_START, out);
 #pragma unroll
             for (unsigned i = 0; i < 8; ++i) {
               cv[i] = out[i];
               m[i] = work[16 + i];
               m[8 + i] = 0;
             }
-            b3_compress_words(cv, m, 32, B3_CHUNK_END | B3_ROOT, out);
+            b3_compress_words(cv, m, 0, 32, B3_CHUNK_END | B3_ROOT, out);
             // Only a hash whose top word passes needs its bytes and the full comparison.
             const uint32_t top = bigEndian ? fish_bswap32(out[0]) : out[7];
             if ((is_test && gid == 0) || top <= seed.target_top) {
@@ -206,7 +206,7 @@ static sycl::event submit_karlsenhashv2_search_coop(
             m[2] = static_cast<uint32_t>(nonce);
             m[3] = static_cast<uint32_t>(nonce >> 32);
             uint32_t out[16];
-            b3_compress_words(seed.cv, m, seed.len, seed.flags, out);
+            b3_compress_words(seed.cv, m, 0, seed.len, seed.flags, out);
 #pragma unroll
             for (unsigned i = 0; i < 8; ++i)
               work[i] = out[i];
@@ -262,7 +262,7 @@ static sycl::event submit_karlsenhashv2_search_coop(
               m[i] = work[i];
               m[8 + i] = 0;
             }
-            b3_compress_words(cv, m, 32, B3_CHUNK_START | B3_CHUNK_END | B3_ROOT, out);
+            b3_compress_words(cv, m, 0, 32, B3_CHUNK_START | B3_CHUNK_END | B3_ROOT, out);
             // Only a hash whose top word passes needs its bytes and the full comparison.
             if ((is_test && gid == 0) || out[7] <= seed.target_top) {
               uint8_t final_hash[32];

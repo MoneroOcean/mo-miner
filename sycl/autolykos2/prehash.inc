@@ -82,7 +82,7 @@ inline void blake2b_compress_pair_dev(B2bWord h[8], const Message& msg, const ui
     v[i] = h[i];
 #pragma unroll
   for (unsigned i = 0; i < 8; ++i) {
-    const uint64_t iv = mom_sycl_portable_opencl ? blake2b_iv(i) : BLAKE2B_IV[i];
+    const uint64_t iv = blake2b_iv(i);
     v[i + 8] = B2bWord{static_cast<uint32_t>(iv), static_cast<uint32_t>(iv >> 32)};
   }
   v[12].lo ^= t; // the prehash message is 8200 bytes, the counter never reaches the high half
@@ -115,22 +115,22 @@ inline void blake2b_compress_pair_dev(B2bWord h[8], const Message& msg, const ui
       blake2b_g_pair(v[3], v[4], v[9], v[14], msg.word(blake2b_sigma(r, 14)),
                      msg.word(blake2b_sigma(r, 15)));
     } else {
-      blake2b_g_pair(v[0], v[4], v[8], v[12], msg.word(BLAKE2B_SIGMA[r][0]),
-                     msg.word(BLAKE2B_SIGMA[r][1]));
-      blake2b_g_pair(v[1], v[5], v[9], v[13], msg.word(BLAKE2B_SIGMA[r][2]),
-                     msg.word(BLAKE2B_SIGMA[r][3]));
-      blake2b_g_pair(v[2], v[6], v[10], v[14], msg.word(BLAKE2B_SIGMA[r][4]),
-                     msg.word(BLAKE2B_SIGMA[r][5]));
-      blake2b_g_pair(v[3], v[7], v[11], v[15], msg.word(BLAKE2B_SIGMA[r][6]),
-                     msg.word(BLAKE2B_SIGMA[r][7]));
-      blake2b_g_pair(v[0], v[5], v[10], v[15], msg.word(BLAKE2B_SIGMA[r][8]),
-                     msg.word(BLAKE2B_SIGMA[r][9]));
-      blake2b_g_pair(v[1], v[6], v[11], v[12], msg.word(BLAKE2B_SIGMA[r][10]),
-                     msg.word(BLAKE2B_SIGMA[r][11]));
-      blake2b_g_pair(v[2], v[7], v[8], v[13], msg.word(BLAKE2B_SIGMA[r][12]),
-                     msg.word(BLAKE2B_SIGMA[r][13]));
-      blake2b_g_pair(v[3], v[4], v[9], v[14], msg.word(BLAKE2B_SIGMA[r][14]),
-                     msg.word(BLAKE2B_SIGMA[r][15]));
+      blake2b_g_pair(v[0], v[4], v[8], v[12], msg.word(mom_blake2b::SIGMA[r][0]),
+                     msg.word(mom_blake2b::SIGMA[r][1]));
+      blake2b_g_pair(v[1], v[5], v[9], v[13], msg.word(mom_blake2b::SIGMA[r][2]),
+                     msg.word(mom_blake2b::SIGMA[r][3]));
+      blake2b_g_pair(v[2], v[6], v[10], v[14], msg.word(mom_blake2b::SIGMA[r][4]),
+                     msg.word(mom_blake2b::SIGMA[r][5]));
+      blake2b_g_pair(v[3], v[7], v[11], v[15], msg.word(mom_blake2b::SIGMA[r][6]),
+                     msg.word(mom_blake2b::SIGMA[r][7]));
+      blake2b_g_pair(v[0], v[5], v[10], v[15], msg.word(mom_blake2b::SIGMA[r][8]),
+                     msg.word(mom_blake2b::SIGMA[r][9]));
+      blake2b_g_pair(v[1], v[6], v[11], v[12], msg.word(mom_blake2b::SIGMA[r][10]),
+                     msg.word(mom_blake2b::SIGMA[r][11]));
+      blake2b_g_pair(v[2], v[7], v[8], v[13], msg.word(mom_blake2b::SIGMA[r][12]),
+                     msg.word(mom_blake2b::SIGMA[r][13]));
+      blake2b_g_pair(v[3], v[4], v[9], v[14], msg.word(mom_blake2b::SIGMA[r][14]),
+                     msg.word(mom_blake2b::SIGMA[r][15]));
     }
   }
 
@@ -147,7 +147,7 @@ inline void autolykos_prehash_digest_fast_dev(const uint32_t index, const uint32
   B2bWord h[8];
 #pragma unroll
   for (unsigned i = 0; i < 8; ++i) {
-    const uint64_t iv = mom_sycl_portable_opencl ? blake2b_iv(i) : BLAKE2B_IV[i];
+    const uint64_t iv = blake2b_iv(i);
     h[i] = B2bWord{static_cast<uint32_t>(iv), static_cast<uint32_t>(iv >> 32)};
   }
   h[0].lo ^= 0x01010020U;

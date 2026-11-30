@@ -121,6 +121,29 @@ namespace extracted_tree {
 #undef parent_cv
 
 int main() try {
+  // Official BLAKE3 keyed vector for three chunks, with only one byte in the last leaf.
+  // This pins ROOT independently of the shared reduction used by both raw and prehashed inputs.
+  {
+    uint8_t input[2049], root[32], leaves[3][32];
+    const uint8_t key[] = "whats the Elvish word for friend";
+    const uint8_t expected[] = {
+      0x9f, 0x29, 0x70, 0x09, 0x02, 0xf7, 0xc8, 0x6e,
+      0x51, 0x4d, 0xdc, 0x4d, 0xf1, 0xe3, 0x04, 0x9f,
+      0x25, 0x8b, 0x24, 0x72, 0xb6, 0xdd, 0x52, 0x67,
+      0xf6, 0x1b, 0xf1, 0x39, 0x83, 0xb7, 0x8d, 0xd5
+    };
+    for (size_t i = 0; i < sizeof(input); ++i)
+      input[i] = static_cast<uint8_t>(i % 251);
+    pearlhash_b3::b3(input, sizeof(input), key, root);
+    if (std::memcmp(root, expected, sizeof(root)))
+      fixture::fail("three-chunk keyed BLAKE3 digest mismatch");
+    for (unsigned i = 0; i < 3; ++i)
+      pearlhash_b3::chunk_cv(input + i * 1024, i == 2 ? 1 : 1024, i, key, leaves[i]);
+    pearlhash_b3::merge_root(reinterpret_cast<const uint8_t*>(leaves), 3, key, root);
+    if (std::memcmp(root, expected, sizeof(root)))
+      fixture::fail("three-chunk keyed Merkle root mismatch");
+  }
+
   std::vector<int> counts;
   for (int n = 1; n <= 129; ++n) counts.push_back(n);
   for (int n : {255, 256, 257, 511, 512, 513, 1023, 1024, 1025, 4095, 4096, 4097})

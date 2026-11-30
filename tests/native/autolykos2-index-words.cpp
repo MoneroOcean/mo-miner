@@ -14,6 +14,7 @@ inline uint64_t mom_mul_hi_u64(const uint64_t a, const uint64_t b) {
   return static_cast<uint64_t>((static_cast<mom_u128>(a) * b) >> 64);
 }
 
+#include "../../sycl/blake2b.h"
 #include "blake2b.inc"
 #include "prehash.inc"
 

@@ -2,6 +2,9 @@
 
 #include <sycl/sycl.hpp>
 
+#include <algorithm>
+#include <cstddef>
+
 #include "equihash-core.h"
 #include "equihash-pow.h"
 
@@ -469,27 +472,63 @@ template <typename InputLayout, unsigned Partitions>
 inline constexpr unsigned partitioned_collision_selected_capacity =
     (InputLayout::bucket_slot_capacity + Partitions - 1) / Partitions + 512;
 
-// Once selection is complete, reuse each selected record's bin number as its link in that bin.
-// All lanes share the same count. On overflow none may consume the partial partition.
-inline unsigned link_partition_bins(sycl::nd_item<1> item, unsigned capacity,
-                                    const sycl::local_accessor<std::uint32_t, 0>& selected_count,
-                                    const sycl::local_accessor<std::uint32_t, 1>& bin_head,
-                                    const sycl::local_accessor<std::uint16_t, 1>& bin_next,
-                                    std::uint32_t* overflow_count) {
-  sycl::group_barrier(item.get_group());
-  const unsigned count = selected_count;
-  if (count > capacity) {
-    if (item.get_local_id(0) == 0)
-      global_atomic_u32(overflow_count[0]).fetch_add(1u);
-    return 0;
+template <typename InputLayout, unsigned Partitions>
+struct PartitionedCollisionScratch {
+  static constexpr unsigned partition_bins = InputLayout::local_bins / Partitions;
+  static constexpr unsigned selected_capacity =
+      partitioned_collision_selected_capacity<InputLayout, Partitions>;
+
+  sycl::local_accessor<std::uint32_t, 1> head;
+  sycl::local_accessor<std::uint16_t, 1> selected;
+  sycl::local_accessor<std::uint16_t, 1> next;
+  sycl::local_accessor<std::uint32_t, 0> count;
+
+  explicit PartitionedCollisionScratch(sycl::handler& handler)
+      : head(sycl::range<1>(partition_bins), handler),
+        selected(sycl::range<1>(selected_capacity), handler),
+        next(sycl::range<1>(selected_capacity), handler),
+        count(handler) {}
+
+  void clear(sycl::nd_item<1> item) const {
+    const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
+    const unsigned width = static_cast<unsigned>(item.get_local_range(0));
+    for (unsigned i = lane; i < partition_bins; i += width)
+      head[i] = 0;
+    if (lane == 0)
+      count = 0;
+    sycl::group_barrier(item.get_group());
   }
-  for (unsigned i = item.get_local_id(0); i < count; i += item.get_local_range(0)) {
-    const unsigned bin = bin_next[i];
-    bin_next[i] = static_cast<std::uint16_t>(local_atomic_u32(bin_head[bin]).exchange(i + 1u));
+
+  // Return capacity when the bin is elsewhere or its selected slot cannot be stored.
+  unsigned select(unsigned index, unsigned bin, unsigned partition) const {
+    if (bin / partition_bins != partition) return selected_capacity;
+    const unsigned slot = local_atomic_u32(count).fetch_add(1u);
+    if (slot >= selected_capacity) return selected_capacity;
+    selected[slot] = static_cast<std::uint16_t>(index);
+    next[slot] = static_cast<std::uint16_t>(bin % partition_bins);
+    return slot;
   }
-  sycl::group_barrier(item.get_group());
-  return count;
-}
+
+  // Once selection is complete, reuse each selected record's bin number as its link in that bin.
+  // All lanes share the same count. On overflow none may consume the partial partition.
+  unsigned link(sycl::nd_item<1> item, std::uint32_t* overflow_count) const {
+    sycl::group_barrier(item.get_group());
+    const unsigned selected_count = count;
+    if (selected_count > selected_capacity) {
+      if (item.get_local_id(0) == 0)
+        global_atomic_u32(overflow_count[0]).fetch_add(1u);
+      return 0;
+    }
+    for (unsigned i = item.get_local_id(0); i < selected_count;
+         i += item.get_local_range(0)) {
+      const unsigned bin = next[i];
+      next[i] = static_cast<std::uint16_t>(
+          local_atomic_u32(head[bin]).exchange(i + 1u));
+    }
+    sycl::group_barrier(item.get_group());
+    return selected_count;
+  }
+};
 
 template <typename Spec, typename InputLayout, typename OutputLayout, typename OutputRecord,
           unsigned Partitions = 4>
@@ -505,16 +544,10 @@ inline sycl::event submit_bucket_round_bucketed_full(
   using InputRecord = PackedBucketLevel0Record<Spec, InputLayout::local_bits>;
   static_assert(InputLayout::local_bins % Partitions == 0);
   constexpr unsigned WorkGroup = InputLayout::collision_work_group;
-  constexpr unsigned partition_bins = InputLayout::local_bins / Partitions;
-  constexpr unsigned selected_capacity =
-      partitioned_collision_selected_capacity<InputLayout, Partitions>;
+  using Scratch = PartitionedCollisionScratch<InputLayout, Partitions>;
   const size_t global = static_cast<size_t>(InputLayout::bucket_count) * Partitions * WorkGroup;
   return queue.submit([&](sycl::handler& h) {
-    sycl::local_accessor<std::uint32_t, 1> bin_head(sycl::range<1>(partition_bins), h);
-    sycl::local_accessor<std::uint16_t, 1> selected(sycl::range<1>(selected_capacity), h);
-    // Cache each selected record's local bin here, then reuse the storage for collision links.
-    sycl::local_accessor<std::uint16_t, 1> bin_next(sycl::range<1>(selected_capacity), h);
-    sycl::local_accessor<std::uint32_t, 0> selected_count(h);
+    Scratch scratch(h);
     h.parallel_for<BucketCollisionDirectFullKernel<Spec, InputLayout, OutputLayout, OutputRecord,
                                                     Partitions>>(
         sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(WorkGroup)),
@@ -524,37 +557,23 @@ inline sycl::event submit_bucket_round_bucketed_full(
           const unsigned partition = group % Partitions;
           const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
           const unsigned width = static_cast<unsigned>(item.get_local_range(0));
-          const std::uint32_t count =
-              device_input_counts[bucket] < InputLayout::bucket_slot_capacity
-                  ? device_input_counts[bucket] : InputLayout::bucket_slot_capacity;
+          const auto count = std::min(device_input_counts[bucket], InputLayout::bucket_slot_capacity);
           const std::uint32_t base = bucket * InputLayout::bucket_slot_capacity;
-          for (unsigned i = lane; i < partition_bins; i += width) {
-            bin_head[i] = 0;
-          }
-          if (lane == 0) {
-            selected_count = 0;
-          }
-          sycl::group_barrier(item.get_group());
+          scratch.clear(item);
           for (unsigned i = lane; i < count; i += width) {
             const unsigned bin = InputLayout::local_bin(
                 load_bucket_level0_field(device_input[base + i], bucket, 0));
-            if (bin / partition_bins != partition) continue;
-            const unsigned slot = local_atomic_u32(selected_count).fetch_add(1u);
-            if (slot < selected_capacity) {
-              selected[slot] = static_cast<std::uint16_t>(i);
-              bin_next[slot] = static_cast<std::uint16_t>(bin % partition_bins);
-            }
+            scratch.select(i, bin, partition);
           }
-          const unsigned selected_size = link_partition_bins(
-              item, selected_capacity, selected_count, bin_head, bin_next, device_overflow_count);
+          const unsigned selected_size = scratch.link(item, device_overflow_count);
           for (unsigned ai = lane; ai < selected_size; ai += width) {
-            const unsigned a = selected[ai];
+            const unsigned a = scratch.selected[ai];
             const InputRecord a_record = device_input[base + a];
-            unsigned link = bin_next[ai];
+            unsigned link = scratch.next[ai];
             while (link != 0) {
               const unsigned bi = link - 1u;
-              link = bin_next[bi];
-              const unsigned b = selected[bi];
+              link = scratch.next[bi];
+              const unsigned b = scratch.selected[bi];
               const InputRecord b_record = device_input[base + b];
               OutputRecord collision{};
               std::uint32_t next_field = 0;
@@ -636,9 +655,7 @@ inline sycl::event submit_split_collision_round_bucketed(
           const unsigned bucket = static_cast<unsigned>(item.get_group(0));
           const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
           const unsigned width = static_cast<unsigned>(item.get_local_range(0));
-          const std::uint32_t count =
-              device_input_counts[bucket] < InputLayout::bucket_slot_capacity
-                  ? device_input_counts[bucket] : InputLayout::bucket_slot_capacity;
+          const auto count = std::min(device_input_counts[bucket], InputLayout::bucket_slot_capacity);
           const std::uint32_t base = bucket * InputLayout::bucket_slot_capacity;
           for (unsigned i = lane; i < InputLayout::local_bins; i += width) {
             bin_head[i] = 0;
@@ -691,19 +708,13 @@ inline sycl::event submit_split_collision_round_bucketed_partitioned(
   static_assert(Partitions > 1);
   static_assert(InputLayout::local_bins % Partitions == 0);
   constexpr unsigned work_group = InputLayout::collision_work_group;
-  constexpr unsigned partition_bins = InputLayout::local_bins / Partitions;
-  constexpr unsigned selected_capacity =
-      partitioned_collision_selected_capacity<InputLayout, Partitions>;
+  using Scratch = PartitionedCollisionScratch<InputLayout, Partitions>;
   const std::size_t global =
       static_cast<std::size_t>(InputLayout::bucket_count) * Partitions * work_group;
   return queue.submit([&](sycl::handler& handler) {
-    sycl::local_accessor<std::uint32_t, 1> bin_head(sycl::range<1>(partition_bins), handler);
-    sycl::local_accessor<std::uint16_t, 1> selected(sycl::range<1>(selected_capacity), handler);
-    // Cache each selected record's local bin here, then reuse the storage for collision links.
-    sycl::local_accessor<std::uint16_t, 1> bin_next(sycl::range<1>(selected_capacity), handler);
-    // Collision fields fit in the four-word head; tails remain global for selection/overlap checks.
-    const auto cached_heads = collision_cache<CacheHead>(handler, selected_capacity * 4);
-    sycl::local_accessor<std::uint32_t, 0> selected_count(handler);
+    Scratch scratch(handler);
+    const auto cached_heads =
+        collision_cache<CacheHead>(handler, Scratch::selected_capacity * 4);
     handler.parallel_for<SplitCollisionBucketPartitionedKernel<
         Spec, InputLayout, OutputLayout, InputRecord, OutputRecord, Partitions, CacheHead, Output>>(
         sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(work_group)),
@@ -713,53 +724,41 @@ inline sycl::event submit_split_collision_round_bucketed_partitioned(
           const unsigned partition = group % Partitions;
           const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
           const unsigned width = static_cast<unsigned>(item.get_local_range(0));
-          const std::uint32_t count =
-              device_input_counts[bucket] < InputLayout::bucket_slot_capacity
-                  ? device_input_counts[bucket] : InputLayout::bucket_slot_capacity;
+          const auto count = std::min(device_input_counts[bucket], InputLayout::bucket_slot_capacity);
           const std::uint32_t base = bucket * InputLayout::bucket_slot_capacity;
-          for (unsigned i = lane; i < partition_bins; i += width) {
-            bin_head[i] = 0;
-          }
-          if (lane == 0) {
-            selected_count = 0;
-          }
-          sycl::group_barrier(item.get_group());
+          scratch.clear(item);
           for (unsigned i = lane; i < count; i += width) {
             const unsigned bin =
                 split_record_bin<Spec, InputRecord>(device_input_heads[base + i],
                                                     device_input_tails + base + i);
-            if (bin / partition_bins != partition) continue;
-            const unsigned slot = local_atomic_u32(selected_count).fetch_add(1u);
-            if (slot < selected_capacity) {
-              selected[slot] = static_cast<std::uint16_t>(i);
-              bin_next[slot] = static_cast<std::uint16_t>(bin % partition_bins);
-              if constexpr (CacheHead) {
+            const unsigned slot = scratch.select(i, bin, partition);
+            if constexpr (CacheHead) {
+              if (slot < Scratch::selected_capacity) {
                 for (unsigned word = 0; word < 4; ++word)
-                  cached_heads[word * selected_capacity + slot] =
+                  cached_heads[word * Scratch::selected_capacity + slot] =
                       device_input_heads[base + i].words[word];
               }
             }
           }
-          const unsigned selected_size = link_partition_bins(
-              item, selected_capacity, selected_count, bin_head, bin_next, device_overflow_count);
+          const unsigned selected_size = scratch.link(item, device_overflow_count);
           for (unsigned ai = lane; ai < selected_size; ai += width) {
-            const unsigned a = selected[ai];
+            const unsigned a = scratch.selected[ai];
             SplitRecordHead a_head{};
             if constexpr (CacheHead) {
               for (unsigned word = 0; word < 4; ++word)
-                a_head.words[word] = cached_heads[word * selected_capacity + ai];
+                a_head.words[word] = cached_heads[word * Scratch::selected_capacity + ai];
             } else {
               a_head = device_input_heads[base + a];
             }
-            unsigned link = bin_next[ai];
+            unsigned link = scratch.next[ai];
             while (link != 0) {
               const unsigned bi = link - 1u;
-              link = bin_next[bi];
-              const unsigned b = selected[bi];
+              link = scratch.next[bi];
+              const unsigned b = scratch.selected[bi];
               SplitRecordHead b_head{};
               if constexpr (CacheHead) {
                 for (unsigned word = 0; word < 4; ++word)
-                  b_head.words[word] = cached_heads[word * selected_capacity + bi];
+                  b_head.words[word] = cached_heads[word * Scratch::selected_capacity + bi];
               } else {
                 b_head = device_input_heads[base + b];
               }
@@ -804,9 +803,7 @@ inline sycl::event submit_collision_round_bucketed(
           const unsigned bucket = static_cast<unsigned>(item.get_group(0));
           const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
           const unsigned width = static_cast<unsigned>(item.get_local_range(0));
-          const std::uint32_t count =
-              device_input_counts[bucket] < InputLayout::bucket_slot_capacity
-                  ? device_input_counts[bucket] : InputLayout::bucket_slot_capacity;
+          const auto count = std::min(device_input_counts[bucket], InputLayout::bucket_slot_capacity);
           const std::uint32_t base = bucket * InputLayout::bucket_slot_capacity;
           for (unsigned i = lane; i < InputLayout::local_bins; i += width) {
             bin_head[i] = 0;
@@ -860,19 +857,15 @@ inline sycl::event submit_collision_round_bucketed_partitioned(
                 OutputRecord::field_count + 1 == FieldCount);
   static_assert(InputLayout::local_bins % Partitions == 0);
   constexpr unsigned work_group = InputLayout::collision_work_group;
-  constexpr unsigned partition_bins = InputLayout::local_bins / Partitions;
   constexpr unsigned selected_capacity =
       partitioned_collision_selected_capacity<InputLayout, Partitions>;
+  using Scratch = PartitionedCollisionScratch<InputLayout, Partitions>;
   const std::size_t global =
       static_cast<std::size_t>(InputLayout::bucket_count) * Partitions * work_group;
   return queue.submit([&](sycl::handler& handler) {
-    sycl::local_accessor<std::uint32_t, 1> bin_head(sycl::range<1>(partition_bins), handler);
-    sycl::local_accessor<std::uint16_t, 1> selected(sycl::range<1>(selected_capacity), handler);
-    // Cache each selected record's local bin here, then reuse the storage for collision links.
-    sycl::local_accessor<std::uint16_t, 1> bin_next(sycl::range<1>(selected_capacity), handler);
+    Scratch scratch(handler);
     const auto cached_input =
         collision_cache<CacheInput>(handler, selected_capacity * InputRecord::word_count);
-    sycl::local_accessor<std::uint32_t, 0> selected_count(handler);
     handler.parallel_for<CollisionBucketPartitionedKernel<
         Spec, FieldCount, InputLayout, OutputLayout, InputRecord, OutputRecord, Partitions,
         CacheInput, Output>>(
@@ -883,23 +876,14 @@ inline sycl::event submit_collision_round_bucketed_partitioned(
           const unsigned partition = group % Partitions;
           const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
           const unsigned width = static_cast<unsigned>(item.get_local_range(0));
-          const std::uint32_t count =
-              device_input_counts[bucket] < InputLayout::bucket_slot_capacity
-                  ? device_input_counts[bucket] : InputLayout::bucket_slot_capacity;
+          const auto count = std::min(device_input_counts[bucket], InputLayout::bucket_slot_capacity);
           const std::uint32_t base = bucket * InputLayout::bucket_slot_capacity;
-          for (unsigned i = lane; i < partition_bins; i += width)
-            bin_head[i] = 0;
-          if (lane == 0)
-            selected_count = 0;
-          sycl::group_barrier(item.get_group());
+          scratch.clear(item);
           for (unsigned i = lane; i < count; i += width) {
             const unsigned bin =
                 InputLayout::local_bin(load_bucket_field(device_input[base + i], bucket, 0));
-            if (bin / partition_bins != partition) continue;
-            const unsigned slot = local_atomic_u32(selected_count).fetch_add(1u);
+            const unsigned slot = scratch.select(i, bin, partition);
             if (slot < selected_capacity) {
-              selected[slot] = static_cast<std::uint16_t>(i);
-              bin_next[slot] = static_cast<std::uint16_t>(bin % partition_bins);
               if constexpr (CacheInput) {
                 for (unsigned word = 0; word < InputRecord::word_count; ++word)
                   cached_input[word * selected_capacity + slot] =
@@ -907,10 +891,9 @@ inline sycl::event submit_collision_round_bucketed_partitioned(
               }
             }
           }
-          const unsigned selected_size = link_partition_bins(
-              item, selected_capacity, selected_count, bin_head, bin_next, device_overflow_count);
+          const unsigned selected_size = scratch.link(item, device_overflow_count);
           for (unsigned ai = lane; ai < selected_size; ai += width) {
-            const unsigned a = selected[ai];
+            const unsigned a = scratch.selected[ai];
             InputRecord a_record{};
             if constexpr (CacheInput) {
               for (unsigned word = 0; word < InputRecord::word_count; ++word)
@@ -918,11 +901,11 @@ inline sycl::event submit_collision_round_bucketed_partitioned(
             } else {
               a_record = device_input[base + a];
             }
-            unsigned link = bin_next[ai];
+            unsigned link = scratch.next[ai];
             while (link != 0) {
               const unsigned bi = link - 1u;
-              link = bin_next[bi];
-              const unsigned b = selected[bi];
+              link = scratch.next[bi];
+              const unsigned b = scratch.selected[bi];
               InputRecord b_record{};
               if constexpr (CacheInput) {
                 for (unsigned word = 0; word < InputRecord::word_count; ++word)
@@ -963,9 +946,7 @@ inline sycl::event submit_zero_root_round_bucketed(
           const unsigned bucket = static_cast<unsigned>(item.get_group(0));
           const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
           const unsigned width = static_cast<unsigned>(item.get_local_range(0));
-          const std::uint32_t count =
-              device_input_counts[bucket] < Layout::bucket_slot_capacity
-                  ? device_input_counts[bucket] : Layout::bucket_slot_capacity;
+          const auto count = std::min(device_input_counts[bucket], Layout::bucket_slot_capacity);
           const std::uint32_t base = bucket * Layout::bucket_slot_capacity;
           for (unsigned i = lane; i < Layout::local_bins; i += width) {
             bin_head[i] = 0;

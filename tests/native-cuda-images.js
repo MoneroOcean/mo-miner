@@ -362,11 +362,14 @@ test.describe("Generated CUDA image registry and admission", () => {
     const headers = headerPack(root), compilers = compilerQueries(root, headers);
     const bundle = generateCudaImageBundle({repo, compilers, artifacts: artifactsFor(planCudaImages(compilers), headers.roots),
       headerPacks: {"12.6": headers.file, "13.3": headers.file}});
-    const stale = path.join(root, "stale.inc");
-    write(stale, bundle.source);
-    bundle.manifest.sources["sycl/cn-gpu/cuda-expand-kernel.inc"] = "0".repeat(64);
-    write(stale + ".json", JSON.stringify(bundle.manifest));
-    assert.throws(() => cudaImageInputs(stale), /Incomplete or changed/);
+    for (const file of ["sycl/cn-gpu/cuda-expand-kernel.inc", "sycl/pearlhash/cuda-common.inc"]) {
+      const stale = path.join(root, path.basename(file));
+      write(stale, bundle.source);
+      assert.equal(bundle.manifest.sources[file], fileHash(path.join(repo, file)));
+      const sources = {...bundle.manifest.sources, [file]: "0".repeat(64)};
+      write(stale + ".json", JSON.stringify({...bundle.manifest, sources}));
+      assert.throws(() => cudaImageInputs(stale), /Incomplete or changed/);
+    }
   });
 });
 

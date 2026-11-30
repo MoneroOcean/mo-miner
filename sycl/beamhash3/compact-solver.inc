@@ -46,11 +46,8 @@ SYCL_ESIMD_FUNCTION inline U64Pair rotl(U64Pair value) {
 // SipHash nonce (index << 3) + Offset of one leaf work word, as 32-bit halves.
 template <unsigned Offset>
 SYCL_ESIMD_FUNCTION inline U64Pair nonce(U32 index) {
-  const U32 base_lo = index << 3;
-  const U32 base_hi = index >> 29;
-  const U32 nonce_lo = base_lo + U32(Offset);
-  const U32 carry = mask_to_u32(nonce_lo < base_lo);
-  return {nonce_lo, base_hi + carry};
+  static_assert(Offset < 8);
+  return {(index << 3) | U32(Offset), index >> 29};
 }
 
 // Apply the Beam SipHash mixing round independently in every ESIMD lane.
@@ -189,40 +186,21 @@ static sycl::event submit_compact_seed(sycl::queue& q, const uint64_t* d_prePow,
           const unsigned lsz = (unsigned)it.get_local_range(0);
           if (index < NUM_ENTRIES) {
 #if defined(MOM_BEAMHASH3_INTEL_PAIR32)
-            // Stream named leaf pairs to SLM. An indexed seven-word aggregate made IGC allocate a
-            // 896-byte private buffer and cost about 1% of B580 throughput.
-            const BeamU64Pair s0 = beam_pair_from_u64(d_prePow[0]);
-            const BeamU64Pair s1 = beam_pair_from_u64(d_prePow[1]);
-            const BeamU64Pair s2 = beam_pair_from_u64(d_prePow[2]);
-            const BeamU64Pair s3 = beam_pair_from_u64(d_prePow[3]);
-            BeamU64Pair w0 = siphash24_pair(s0, s1, s2, s3, beam_pair_nonce(index, 0));
-            BeamU64Pair sum = beam_pair_rotl<29>(w0);
-            const BeamU64Pair w1 = siphash24_pair(s0, s1, s2, s3, beam_pair_nonce(index, 1));
-            sum = beam_pair_add(sum, beam_pair_rotl<58>(w1));
-            stage[(size_t)lid * ROW_U32 + 2] = w1.lo;
-            stage[(size_t)lid * ROW_U32 + 3] = w1.hi;
-            const BeamU64Pair w2 = siphash24_pair(s0, s1, s2, s3, beam_pair_nonce(index, 2));
-            sum = beam_pair_add(sum, beam_pair_rotl<23>(w2));
-            stage[(size_t)lid * ROW_U32 + 4] = w2.lo;
-            stage[(size_t)lid * ROW_U32 + 5] = w2.hi;
-            const BeamU64Pair w3 = siphash24_pair(s0, s1, s2, s3, beam_pair_nonce(index, 3));
-            sum = beam_pair_add(sum, beam_pair_rotl<52>(w3));
-            stage[(size_t)lid * ROW_U32 + 6] = w3.lo;
-            stage[(size_t)lid * ROW_U32 + 7] = w3.hi;
-            const BeamU64Pair w4 = siphash24_pair(s0, s1, s2, s3, beam_pair_nonce(index, 4));
-            sum = beam_pair_add(sum, beam_pair_rotl<17>(w4));
-            stage[(size_t)lid * ROW_U32 + 8] = w4.lo;
-            stage[(size_t)lid * ROW_U32 + 9] = w4.hi;
-            const BeamU64Pair w5 = siphash24_pair(s0, s1, s2, s3, beam_pair_nonce(index, 5));
-            sum = beam_pair_add(sum, beam_pair_rotl<46>(w5));
-            stage[(size_t)lid * ROW_U32 + 10] = w5.lo;
-            stage[(size_t)lid * ROW_U32 + 11] = w5.hi;
-            const BeamU64Pair w6 = siphash24_pair(s0, s1, s2, s3, beam_pair_nonce(index, 6));
-            sum = beam_pair_add(sum, beam_pair_rotl<11>(w6));
-            stage[(size_t)lid * ROW_U32 + 12] = w6.lo;
-            stage[(size_t)lid * ROW_U32 + 13] = w6.hi;
-            sum = beam_pair_add(sum, beam_pair_rotl<40>(BeamU64Pair{index, 0}));
-            w0 = beam_pair_rotl<24>(sum);
+            // Stream leaf pairs directly to SLM. An indexed seven-word aggregate made IGC
+            // use 896 bytes of private storage and cost about 1% of B580 throughput.
+            using mom::SplitWord64;
+            const auto key = beam_split_key(d_prePow);
+            auto sum = SplitWord64::rotate_left(beam_leaf_word(key, index, 0), 29);
+            // Beam rotates successive 64-bit words by multiples of 29 before summing.
+#pragma unroll
+            for (unsigned offset = 1; offset < WORK_WORDS; ++offset) {
+              const auto word = beam_leaf_word(key, index, offset);
+              sum = sum + SplitWord64::rotate_left(word, 29 * (offset + 1));
+              stage[(size_t)lid * ROW_U32 + 2 * offset] = word.lo;
+              stage[(size_t)lid * ROW_U32 + 2 * offset + 1] = word.hi;
+            }
+            sum = sum + SplitWord64::rotate_left({index, 0}, 40);
+            const auto w0 = SplitWord64::rotate_left(sum, 24);
             stage[(size_t)lid * ROW_U32] = w0.lo;
             stage[(size_t)lid * ROW_U32 + 1] = w0.hi;
             stage[(size_t)lid * ROW_U32 + 14] = index;

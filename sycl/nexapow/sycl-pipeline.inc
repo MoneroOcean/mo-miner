@@ -11,22 +11,6 @@
 
 namespace sycl_pipeline {
 
-#ifdef MOM_NEXAPOW_ACPP_PTX_FIELD
-// Every representation-dependent operation specializes identically; no Field crosses to the host.
-inline __attribute__((always_inline)) bool field_uses_acpp_ptx() {
-  __acpp_if_target_sscp(
-    namespace jit = sycl::AdaptiveCpp_jit;
-    namespace q = jit::reflection_query;
-    return jit::knows<q::compiler_backend>() &&
-           jit::reflect<q::compiler_backend>() == jit::compiler_backend::ptx &&
-           jit::knows<q::target_vendor_id>() &&
-           jit::reflect<q::target_vendor_id>() == jit::vendor_id::nvidia &&
-           jit::knows<q::target_arch>() && jit::reflect<q::target_arch>() >= 61;
-  )
-  return false;
-}
-#endif
-
 #if defined(__clang__) || defined(__GNUC__)
 #define MOM_NEXAPOW_ALWAYS_INLINE inline __attribute__((always_inline))
 #else
@@ -109,6 +93,44 @@ MOM_NEXAPOW_FIELD_INLINE Field field_one() {
   result.n[0] = 1u;
   return result;
 }
+#if defined(MOM_NEXAPOW_USE_NATIVE_FIELD) || defined(MOM_NEXAPOW_ACPP_PTX_FIELD)
+namespace field32 = mom_nexa_field32_hybrid_ptx;
+
+// PTX inversion, residue and group arithmetic operate on four little-endian 64-bit limbs.
+MOM_NEXAPOW_FIELD_INLINE void pack_limbs64(const uint32_t words[8], uint64_t limbs[4]) {
+  for (unsigned i = 0; i < 4; ++i)
+    limbs[i] = words[2 * i] | (static_cast<uint64_t>(words[2 * i + 1]) << 32);
+}
+
+MOM_NEXAPOW_FIELD_INLINE void unpack_limbs64(const uint64_t limbs[4], uint32_t words[8]) {
+  for (unsigned i = 0; i < 4; ++i) {
+    words[2 * i] = static_cast<uint32_t>(limbs[i]);
+    words[2 * i + 1] = static_cast<uint32_t>(limbs[i] >> 32);
+  }
+}
+#elif defined(MOM_NEXAPOW_PORTABLE_FIELD32)
+namespace field32 = mom_nexa_field32_portable;
+#endif
+
+#if defined(MOM_NEXAPOW_USE_NATIVE_FIELD) || defined(MOM_NEXAPOW_PORTABLE_FIELD32)
+constexpr bool field_uses_8x32() { return true; }
+#elif defined(MOM_NEXAPOW_ACPP_PTX_FIELD)
+// The SSCP image selects its field representation at device JIT time.
+// Every representation-dependent operation specializes identically; no Field crosses to the host.
+inline __attribute__((always_inline)) bool field_uses_8x32() {
+  __acpp_if_target_sscp(
+    namespace jit = sycl::AdaptiveCpp_jit;
+    namespace q = jit::reflection_query;
+    return jit::knows<q::compiler_backend>() &&
+           jit::reflect<q::compiler_backend>() == jit::compiler_backend::ptx &&
+           jit::knows<q::target_vendor_id>() &&
+           jit::reflect<q::target_vendor_id>() == jit::vendor_id::nvidia &&
+           jit::knows<q::target_arch>() && jit::reflect<q::target_arch>() >= 61;
+  )
+  return false;
+}
+#endif
+
 #if defined(MOM_NEXAPOW_USE_NATIVE_FIELD) || defined(MOM_NEXAPOW_PORTABLE_FIELD32)
 // Both backends store canonical 8x32 limbs in the first eight words.
 MOM_NEXAPOW_FIELD_INLINE Field field_from_u256(const U256& value) {
@@ -127,70 +149,17 @@ MOM_NEXAPOW_FIELD_INLINE U256 field_to_u256(const Field& value) {
     result.w[i] = value.n[i];
   return result;
 }
-#endif
 
-#ifdef MOM_NEXAPOW_USE_NATIVE_FIELD
-// Multiply exact field values using the backend-selected limb representation.
-MOM_NEXAPOW_FIELD_INLINE Field field_mul(const Field& a, const Field& b) {
-#if defined(__SYCL_DEVICE_ONLY__) && defined(__NVPTX__)
-  Field result{};
-  mom_nexa_field32_hybrid_ptx::mul(result.n, a.n, b.n);
-  return result;
-#else
-  return field_from_u256(np_field_mul(field_to_u256(a), field_to_u256(b)));
-#endif
-}
-// Square exact field values using the backend-selected limb representation.
-MOM_NEXAPOW_FIELD_INLINE Field field_square(const Field& value) {
-#if defined(__SYCL_DEVICE_ONLY__) && defined(__NVPTX__)
-  Field result{};
-  mom_nexa_field32_hybrid_ptx::square(result.n, value.n);
-  return result;
-#else
-  return field_from_u256(np_field_square(field_to_u256(value)));
-#endif
-}
-// Reduce limb magnitude without requiring a fully canonical field encoding.
-MOM_NEXAPOW_FIELD_INLINE void field_normalize_weak(Field&) {
-}
-// Subtract modulo the field prime using the backend-selected limb representation.
-MOM_NEXAPOW_FIELD_INLINE Field field_sub(const Field& a, const Field& b) {
-#if defined(__SYCL_DEVICE_ONLY__) && defined(__NVPTX__)
-  Field result{};
-  mom_nexa_field32_hybrid_ptx::sub(result.n, a.n, b.n);
-  return result;
-#else
-  return field_from_u256(np_field_sub(field_to_u256(a), field_to_u256(b)));
-#endif
-}
-// Invert the field value using the selected representation's exact secp256k1 arithmetic.
-MOM_NEXAPOW_FIELD_INLINE Field field_inverse(const Field& value) {
-#if defined(__SYCL_DEVICE_ONLY__) && defined(__NVPTX__)
-  uint64_t limbs[4];
-  for (uint32_t i = 0; i != 4u; ++i)
-    limbs[i] = value.n[2u * i] | (static_cast<uint64_t>(value.n[2u * i + 1u]) << 32u);
-  mom_nexa_field64_ptx::inverse(limbs);
-  Field result{};
-  for (uint32_t i = 0; i != 4u; ++i) {
-    result.n[2u * i] = static_cast<uint32_t>(limbs[i]);
-    result.n[2u * i + 1u] = static_cast<uint32_t>(limbs[i] >> 32u);
-  }
-  return result;
-#else
-  return field_from_u256(np_field_inverse(field_to_u256(value)));
-#endif
-}
-#elif defined(MOM_NEXAPOW_PORTABLE_FIELD32)
 // Multiply exact field values using the backend-selected limb representation.
 MOM_NEXAPOW_FIELD_INLINE Field field_mul(const Field& a, const Field& b) {
   Field result{};
-  mom_nexa_field32_portable::mul(result.n, a.n, b.n);
+  field32::mul(result.n, a.n, b.n);
   return result;
 }
 // Square exact field values using the backend-selected limb representation.
 MOM_NEXAPOW_FIELD_INLINE Field field_square(const Field& value) {
   Field result{};
-  mom_nexa_field32_portable::square(result.n, value.n);
+  field32::square(result.n, value.n);
   return result;
 }
 // Reduce limb magnitude without requiring a fully canonical field encoding.
@@ -199,17 +168,14 @@ MOM_NEXAPOW_FIELD_INLINE void field_normalize_weak(Field&) {
 // Subtract modulo the field prime using the backend-selected limb representation.
 MOM_NEXAPOW_FIELD_INLINE Field field_sub(const Field& a, const Field& b) {
   Field result{};
-  mom_nexa_field32_portable::sub(result.n, a.n, b.n);
+  field32::sub(result.n, a.n, b.n);
   return result;
 }
-// Invert the field value using the selected representation's exact secp256k1 arithmetic.
-MOM_NEXAPOW_FIELD_INLINE Field field_inverse(const Field& value) {
-  return field_from_u256(np_field_inverse(field_to_u256(value)));
-}
+
 #else
 MOM_NEXAPOW_FIELD_INLINE Field field_from_u256(const U256& value) {
 #ifdef MOM_NEXAPOW_ACPP_PTX_FIELD
-  if (field_uses_acpp_ptx()) {
+  if (field_uses_8x32()) {
     Field result{};
     for (uint32_t i = 0; i != 8u; ++i) result.n[i] = value.w[i];
     return result;
@@ -224,7 +190,7 @@ MOM_NEXAPOW_FIELD_INLINE Field field_from_u256(const U256& value) {
 // Canonicalize the selected field representation before conversion or comparison.
 MOM_NEXAPOW_FIELD_INLINE void field_normalize(Field& value) {
 #ifdef MOM_NEXAPOW_ACPP_PTX_FIELD
-  if (field_uses_acpp_ptx()) return;
+  if (field_uses_8x32()) return;
 #endif
   uint32_t t0 = value.n[0], t1 = value.n[1], t2 = value.n[2], t3 = value.n[3], t4 = value.n[4],
            t5 = value.n[5], t6 = value.n[6], t7 = value.n[7], t8 = value.n[8], t9 = value.n[9], m,
@@ -287,7 +253,7 @@ MOM_NEXAPOW_FIELD_INLINE void field_normalize(Field& value) {
 // Canonicalize as needed and convert field limbs to the shared 8x32 integer representation.
 MOM_NEXAPOW_FIELD_INLINE U256 field_to_u256(Field value) {
 #ifdef MOM_NEXAPOW_ACPP_PTX_FIELD
-  if (field_uses_acpp_ptx()) {
+  if (field_uses_8x32()) {
     U256 result{};
     for (uint32_t i = 0; i != 8u; ++i) result.w[i] = value.n[i];
     return result;
@@ -308,8 +274,8 @@ MOM_NEXAPOW_FIELD_INLINE U256 field_to_u256(Field value) {
 MOM_NEXAPOW_FIELD_INLINE Field field_mul(const Field& a, const Field& b) {
   Field result{};
 #ifdef MOM_NEXAPOW_ACPP_PTX_FIELD
-  if (field_uses_acpp_ptx()) {
-    mom_nexa_field32_hybrid_ptx::mul(result.n, a.n, b.n);
+  if (field_uses_8x32()) {
+    field32::mul(result.n, a.n, b.n);
     return result;
   }
 #endif
@@ -320,8 +286,8 @@ MOM_NEXAPOW_FIELD_INLINE Field field_mul(const Field& a, const Field& b) {
 MOM_NEXAPOW_FIELD_INLINE Field field_square(const Field& value) {
   Field result{};
 #ifdef MOM_NEXAPOW_ACPP_PTX_FIELD
-  if (field_uses_acpp_ptx()) {
-    mom_nexa_field32_hybrid_ptx::square(result.n, value.n);
+  if (field_uses_8x32()) {
+    field32::square(result.n, value.n);
     return result;
   }
 #endif
@@ -331,7 +297,7 @@ MOM_NEXAPOW_FIELD_INLINE Field field_square(const Field& value) {
 // Reduce limb magnitude without requiring a fully canonical field encoding.
 MOM_NEXAPOW_FIELD_INLINE void field_normalize_weak(Field& value) {
 #ifdef MOM_NEXAPOW_ACPP_PTX_FIELD
-  if (field_uses_acpp_ptx()) return;
+  if (field_uses_8x32()) return;
 #endif
   uint32_t carry = value.n[9] >> 22u;
   value.n[9] &= 0x03fffffu;
@@ -350,8 +316,8 @@ MOM_NEXAPOW_FIELD_INLINE Field field_sub(const Field& a, const Field& b) {
   };
   Field result{};
 #ifdef MOM_NEXAPOW_ACPP_PTX_FIELD
-  if (field_uses_acpp_ptx()) {
-    mom_nexa_field32_hybrid_ptx::sub(result.n, a.n, b.n);
+  if (field_uses_8x32()) {
+    field32::sub(result.n, a.n, b.n);
     return result;
   }
 #endif
@@ -359,103 +325,73 @@ MOM_NEXAPOW_FIELD_INLINE Field field_sub(const Field& a, const Field& b) {
     result.n[i] = 4u * prime[i] - b.n[i] + a.n[i];
   return result;
 }
+
+#endif
+
 // Invert the field value using the selected representation's exact secp256k1 arithmetic.
 MOM_NEXAPOW_FIELD_INLINE Field field_inverse(const Field& value) {
-#ifdef MOM_NEXAPOW_ACPP_PTX_FIELD
-  if (field_uses_acpp_ptx()) {
+#if defined(MOM_NEXAPOW_USE_NATIVE_FIELD) || defined(MOM_NEXAPOW_ACPP_PTX_FIELD)
+  if (field_uses_8x32()) {
     uint64_t limbs[4];
-    for (uint32_t i = 0; i != 4u; ++i)
-      limbs[i] = value.n[2u * i] | (static_cast<uint64_t>(value.n[2u * i + 1u]) << 32u);
+    pack_limbs64(value.n, limbs);
     mom_nexa_field64_ptx::inverse(limbs);
     Field result{};
-    for (uint32_t i = 0; i != 4u; ++i) {
-      result.n[2u * i] = static_cast<uint32_t>(limbs[i]);
-      result.n[2u * i + 1u] = static_cast<uint32_t>(limbs[i] >> 32u);
-    }
+    unpack_limbs64(limbs, result.n);
     return result;
   }
 #endif
   return field_from_u256(np_field_inverse(field_to_u256(value)));
 }
-#endif
 
 // Compute a*b-c*d in the selected field representation for curve-point updates.
 MOM_NEXAPOW_FIELD_INLINE Field field_mul_sub_mul(const Field& a, const Field& b, const Field& c,
                                                  const Field& d) {
 #if defined(MOM_NEXAPOW_USE_NATIVE_FIELD) || defined(MOM_NEXAPOW_PORTABLE_FIELD32) || \
     defined(MOM_NEXAPOW_ACPP_PTX_FIELD)
-#ifdef MOM_NEXAPOW_ACPP_PTX_FIELD
-  if (field_uses_acpp_ptx()) {
-#endif
-  Field result{};
-#if defined(MOM_NEXAPOW_USE_NATIVE_FIELD) || defined(MOM_NEXAPOW_ACPP_PTX_FIELD)
-  mom_nexa_field32_hybrid_ptx::mul_sub_mul(result.n, a.n, b.n, c.n, d.n);
-#else
-  mom_nexa_field32_portable::mul_sub_mul(result.n, a.n, b.n, c.n, d.n);
-#endif
-  return result;
-#ifdef MOM_NEXAPOW_ACPP_PTX_FIELD
+  if (field_uses_8x32()) {
+    Field result{};
+    field32::mul_sub_mul(result.n, a.n, b.n, c.n, d.n);
+    return result;
   }
-  return field_sub(field_mul(a, b), field_mul(c, d));
 #endif
-#else
   return field_sub(field_mul(a, b), field_mul(c, d));
-#endif
 }
 
 // Select the exact field residue predicate required by Schnorr signing.
 MOM_NEXAPOW_FIELD_INLINE bool field_quadratic_residue(const Field& value) {
 #if defined(MOM_NEXAPOW_USE_NATIVE_FIELD) || defined(MOM_NEXAPOW_ACPP_PTX_FIELD)
-#ifdef MOM_NEXAPOW_ACPP_PTX_FIELD
-  if (field_uses_acpp_ptx()) {
-#endif
-  uint64_t limbs[4];
-  for (uint32_t i = 0; i != 4u; ++i)
-    limbs[i] = value.n[2u * i] | (static_cast<uint64_t>(value.n[2u * i + 1u]) << 32u);
-  return mom_nexa_field64_ptx::is_quadratic_residue(limbs);
-#ifdef MOM_NEXAPOW_ACPP_PTX_FIELD
+  if (field_uses_8x32()) {
+    uint64_t limbs[4];
+    pack_limbs64(value.n, limbs);
+    return mom_nexa_field64_ptx::is_quadratic_residue(limbs);
   }
-  return np_quadratic_residue(field_to_u256(value));
 #endif
-#else
   return np_quadratic_residue(field_to_u256(value));
-#endif
 }
 
 // Add or subtract modulo the secp256k1 group order, preserving carry/borrow reduction.
 template <bool Add> MOM_NEXAPOW_ALWAYS_INLINE U256 group_op(const U256& a, const U256& b) {
 #if defined(MOM_NEXAPOW_USE_NATIVE_FIELD) || defined(MOM_NEXAPOW_ACPP_PTX_FIELD)
-#ifdef MOM_NEXAPOW_ACPP_PTX_FIELD
-  if (field_uses_acpp_ptx()) {
+  if (field_uses_8x32()) {
+    constexpr uint64_t order[4] = {
+        0xbfd25e8cd0364141ULL,
+        0xbaaedce6af48a03bULL,
+        0xfffffffffffffffeULL,
+        0xffffffffffffffffULL,
+    };
+    uint64_t lhs[4], rhs[4], output[4];
+    pack_limbs64(a.w, lhs);
+    pack_limbs64(b.w, rhs);
+    if constexpr (Add)
+      mom_nexa_field64_ptx::add_mod(output, lhs, rhs, order);
+    else
+      mom_nexa_field64_ptx::sub_mod(output, lhs, rhs, order);
+    U256 result{};
+    unpack_limbs64(output, result.w);
+    return result;
+  }
 #endif
-  constexpr uint64_t order[4] = {
-      0xbfd25e8cd0364141ULL,
-      0xbaaedce6af48a03bULL,
-      0xfffffffffffffffeULL,
-      0xffffffffffffffffULL,
-  };
-  uint64_t lhs[4], rhs[4], output[4];
-  for (uint32_t i = 0; i != 4u; ++i) {
-    lhs[i] = a.w[2u * i] | (static_cast<uint64_t>(a.w[2u * i + 1u]) << 32u);
-    rhs[i] = b.w[2u * i] | (static_cast<uint64_t>(b.w[2u * i + 1u]) << 32u);
-  }
-  if constexpr (Add)
-    mom_nexa_field64_ptx::add_mod(output, lhs, rhs, order);
-  else
-    mom_nexa_field64_ptx::sub_mod(output, lhs, rhs, order);
-  U256 result{};
-  for (uint32_t i = 0; i != 4u; ++i) {
-    result.w[2u * i] = static_cast<uint32_t>(output[i]);
-    result.w[2u * i + 1u] = static_cast<uint32_t>(output[i] >> 32u);
-  }
-  return result;
-#ifdef MOM_NEXAPOW_ACPP_PTX_FIELD
-  }
   return Add ? np_add_mod(a, b, kGroupOrder) : np_sub_mod(a, b, kGroupOrder);
-#endif
-#else
-  return Add ? np_add_mod(a, b, kGroupOrder) : np_sub_mod(a, b, kGroupOrder);
-#endif
 }
 
 // Reduce high group-product limbs by folding the complement of the group order.
@@ -492,16 +428,12 @@ MOM_NEXAPOW_ALWAYS_INLINE void group_fold_complement(uint32_t* output, const uin
 // Multiply modulo the group order with explicit limb reduction.
 MOM_NEXAPOW_ALWAYS_INLINE U256 group_mul(const U256& a, const U256& b) {
   uint32_t product[16], work[13], high[5];
-#ifdef MOM_NEXAPOW_USE_NATIVE_FIELD
-  mom_nexa_field32_hybrid_ptx::detail::mul_256_comba32(a.w, b.w, product);
-#elif defined(MOM_NEXAPOW_ACPP_PTX_FIELD)
-  if (field_uses_acpp_ptx())
-    mom_nexa_field32_hybrid_ptx::detail::mul_256_comba32(a.w, b.w, product);
+#if defined(MOM_NEXAPOW_USE_NATIVE_FIELD) || defined(MOM_NEXAPOW_ACPP_PTX_FIELD)
+  if (field_uses_8x32())
+    field32::detail::mul_256_comba32(a.w, b.w, product);
   else
-    np_comba_mul(a, b, product);
-#else
-  np_comba_mul(a, b, product);
 #endif
+    np_comba_mul(a, b, product);
   group_fold_complement<8, 13>(work, product, product + 8);
   for (uint32_t i = 0; i != 5u; ++i)
     high[i] = work[8u + i];

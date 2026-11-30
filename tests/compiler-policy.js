@@ -5959,6 +5959,9 @@ int main(int argc, char** argv) {
       assert.equal(starts.length, 2, "both staged and packed CUDA branches must retain swizzle");
       const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-pearl-cuda-swizzle-"));
       try {
+        const common = fs.readFileSync(path.join(__dirname, "../sycl/pearlhash/cuda-common.inc"), "utf8");
+        fs.writeFileSync(path.join(fixture, "swizzle-full.inc"), extractCppBlock(common,
+          "__device__ __forceinline__ bool swizzle_full_grid("));
         for (const [branch, start] of starts.entries()) {
           const ctaEnd = source.indexOf("auto cta_coord = make_coord(block_m, block_n, _);", start);
           const warpEnd = source.indexOf("const int warp = int(threadIdx.x) >> 5;", start);
@@ -7169,7 +7172,7 @@ int main(int argc, char** argv) {
         fs.writeFileSync(path.join(fixture, "nexapow_fields.inc"),
           pipeline.slice(0, pipeline.indexOf(boundary)) + "} // namespace sycl_pipeline\n");
         fs.writeFileSync(path.join(fixture, "nexapow_field_gate.inc"), extractCppBlock(pipeline,
-          "inline __attribute__((always_inline)) bool field_uses_acpp_ptx()"));
+          "inline __attribute__((always_inline)) bool field_uses_8x32()"));
         for (const [name, defines] of Object.entries({
           ordinary: [], hip: ["MOM_SYCL_HAS_HIP"],
           "acpp-host": ["TEST_NEXAPOW_ACPP_HOST"],

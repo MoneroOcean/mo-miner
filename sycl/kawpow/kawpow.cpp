@@ -133,7 +133,7 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
 
   uint64_t start_nonce = 0;
   std::memcpy(&start_nonce, input + 32, sizeof(start_nonce));
-  uint32_t search_intensity = intensity;
+  const uint32_t search_intensity = intensity;
   if (!mom::job_boundary::padded_u32_range_fits(search_intensity, state.workgroup))
     throw std::string("KawPow intensity is too large");
   const size_t global_size =
@@ -165,6 +165,39 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
   // pick the active inner-loop shape at runtime. There are exactly two ProgPoW shapes: MeowPow's 16/6/9
   // and everyone else's 32/11/18. (variant.regs is published into state.regs above.)
   const bool meowpow_shape = (variant.regs == MEOWPOW_REGS);
+
+  // All lanes must fill the cache and participate in the search, including the padded tail.
+  // Only the result store is restricted to active nonces.
+  using LocalDag = sycl::local_accessor<uint32_t, 1>;
+  const auto search_nonce = [=](sycl::nd_item<1> item, auto exchange, uint32_t lane_id,
+                                const LocalDag& c_dag, const KawpowProgram& program,
+                                FastModData modulus, bool short_program) {
+    for (uint32_t word = item.get_local_id(0) * KAWPOW_DAG_LOADS; word < KAWPOW_CACHE_WORDS;
+         word += item.get_local_range(0) * KAWPOW_DAG_LOADS) {
+      const DagLoad load = d_dag_load[word / KAWPOW_DAG_LOADS];
+#pragma unroll
+      for (unsigned i = 0; i < KAWPOW_DAG_LOADS; ++i)
+        c_dag[word + i] = load.s[i];
+    }
+    item.barrier(sycl::access::fence_space::local_space);
+
+    const uint32_t gid = item.get_global_id(0);
+    const uint64_t nonce = start_nonce + gid;
+    uint32_t state2[8], digest[8], final_state[25];
+    kawpow_initial_dev(d_input, static_cast<uint32_t>(nonce), static_cast<uint32_t>(nonce >> 32),
+                       seal_params.seal, seal_params.magic, state2);
+    if (short_program) {
+      kawpow_search_dev<decltype(exchange), LocalDag, MEOWPOW_REGS, MEOWPOW_CNT_CACHE,
+                        MEOWPOW_CNT_MATH>(exchange, lane_id, state2, c_dag, d_dag_load, program,
+                                         modulus, digest);
+    } else {
+      kawpow_search_dev(exchange, lane_id, state2, c_dag, d_dag_load, program, modulus, digest);
+    }
+    kawpow_final_dev(state2, digest, seal_params.seal, seal_params.magic, final_state);
+    if ((is_test && gid == 0) ||
+        (gid < search_intensity && target && kawpow_meets_target_words(final_state, target)))
+      store_kawpow_result(d_result, nonce, final_state, digest);
+  };
 
 #if !defined(MOM_SYCL_PORTABLE_OPENCL)
   if (use_sg) {
@@ -198,9 +231,6 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
     {
       search_event = q.submit([&](sycl::handler& h) {
         const auto c_dag = sycl::local_accessor<uint32_t, 1>(sycl::range<1>(KAWPOW_CACHE_WORDS), h);
-#if !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL)
-        h.use_kernel_bundle(*state.period_bundle);
-#endif
 #if defined(MOM_SYCL_ADAPTIVECPP)
         // AdaptiveCpp's generic SSCP image stays architecture-neutral, but its JIT can still treat
         // selected kernel captures as compile-time constants. The ProgPoW instruction stream changes
@@ -216,16 +246,8 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
               const KawpowProgram program = adaptive_program;
               const FastModData dag_mod = adaptive_dag_mod;
               const bool specialized_meowpow_shape = adaptive_meowpow_shape;
-#elif defined(MOM_SYCL_PORTABLE_OPENCL)
-        const KawpowProgram adaptive_program = state.program;
-        const FastModData adaptive_dag_mod = dag_mod;
-        h.parallel_for<KawpowSgKernel>(
-            sycl::nd_range<1>(sycl::range<1>(global_size), sycl::range<1>(local_size)),
-            [=](sycl::nd_item<1> item) MOM_REQD_SG_16 MOM_SYCL_KERNEL_ARGS_RESTRICT {
-              const KawpowProgram program = adaptive_program;
-              const FastModData dag_mod = adaptive_dag_mod;
-              const bool specialized_meowpow_shape = meowpow_shape;
 #else
+        h.use_kernel_bundle(*state.period_bundle);
         h.parallel_for<KawpowSgKernel>(
             sycl::nd_range<1>(sycl::range<1>(global_size), sycl::range<1>(local_size)),
             [=](sycl::nd_item<1> item, sycl::kernel_handler kh)
@@ -234,49 +256,11 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
               const FastModData dag_mod = kh.get_specialization_constant<kawpow_dag_mod_id>();
               const bool specialized_meowpow_shape = meowpow_shape;
 #endif
-              const uint32_t lid = item.get_local_id(0);
-              const uint32_t gid = item.get_global_id(0);
-              const bool active = gid < search_intensity;
-              const uint64_t full_nonce = start_nonce + gid;
-
-              for (uint32_t word = lid * KAWPOW_DAG_LOADS; word < KAWPOW_CACHE_WORDS;
-                   word += item.get_local_range(0) * KAWPOW_DAG_LOADS) {
-                const DagLoad load = d_dag_load[word / KAWPOW_DAG_LOADS];
-#pragma unroll
-                for (unsigned i = 0; i < KAWPOW_DAG_LOADS; ++i)
-                  c_dag[word + i] = load.s[i];
-              }
-              item.barrier(sycl::access::fence_space::local_space);
-
               const auto sg = item.get_sub_group();
-              const uint32_t lane_id =
-                  static_cast<uint32_t>(sg.get_local_id()[0]) & (KAWPOW_LANES - 1);
-
-              uint32_t state2[8];
-              kawpow_initial_dev(d_input, static_cast<uint32_t>(full_nonce),
-                                 static_cast<uint32_t>(full_nonce >> 32), seal_params.seal,
-                                 seal_params.magic, state2);
-
-              uint32_t digest[8];
-              const KawpowSgExchange ex{sg, static_cast<uint32_t>(sg.get_local_id()[0]) &
-                                                ~(KAWPOW_LANES - 1u)};
-              // Select the inner-loop shape at runtime (the only two ProgPoW shapes here): MeowPow runs the
-              // shorter 16/6/9 sequence, the others the 32/11/18 sequence. The spec-const program already
-              // carries the matching active-prefix layout (make_program(period, regs, cnt_cache, cnt_math)).
-              if (specialized_meowpow_shape) {
-                kawpow_search_dev<KawpowSgExchange, sycl::local_accessor<uint32_t, 1>, MEOWPOW_REGS,
-                                  MEOWPOW_CNT_CACHE, MEOWPOW_CNT_MATH>(
-                    ex, lane_id, state2, c_dag, d_dag_load, program, dag_mod, digest);
-              } else {
-                kawpow_search_dev(ex, lane_id, state2, c_dag, d_dag_load, program, dag_mod, digest);
-              }
-
-              uint32_t final_state[25];
-              kawpow_final_dev(state2, digest, seal_params.seal, seal_params.magic, final_state);
-              if ((is_test && gid == 0) ||
-                  (active && target && kawpow_meets_target_words(final_state, target))) {
-                store_kawpow_result(d_result, full_nonce, final_state, digest);
-              }
+              const uint32_t lane = sg.get_local_id()[0];
+              const KawpowSgExchange exchange{sg, lane & ~(KAWPOW_LANES - 1u)};
+              search_nonce(item, exchange, lane & (KAWPOW_LANES - 1u), c_dag, program, dag_mod,
+                           specialized_meowpow_shape);
             });
       });
     }
@@ -323,46 +307,11 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
                 kh.get_specialization_constant<kawpow_cpu_offset_barrier_id>();
 #endif
             const uint32_t lid = item.get_local_id(0);
-            const uint32_t gid = item.get_global_id(0);
-            const bool active = gid < search_intensity;
-
-            const uint32_t lane_id = lid & (KAWPOW_LANES - 1);
-            const uint32_t group_id = lid / KAWPOW_LANES;
-            const uint64_t full_nonce = start_nonce + gid;
-
-            for (uint32_t word = lid * KAWPOW_DAG_LOADS; word < KAWPOW_CACHE_WORDS;
-                 word += item.get_local_range(0) * KAWPOW_DAG_LOADS) {
-              const DagLoad load = d_dag_load[word / KAWPOW_DAG_LOADS];
-#pragma unroll
-              for (unsigned i = 0; i < KAWPOW_DAG_LOADS; ++i)
-                c_dag[word + i] = load.s[i];
-            }
-            item.barrier(sycl::access::fence_space::local_space);
-
-            uint32_t state2[8];
-            kawpow_initial_dev(d_input, static_cast<uint32_t>(full_nonce),
-                               static_cast<uint32_t>(full_nonce >> 32), seal_params.seal,
-                               seal_params.magic, state2);
-
-            uint32_t digest[8];
-            const KawpowSlmExchange ex{item, &share[group_id * KAWPOW_LANES], &offsets[group_id],
-                                       lane_id, cpu_offset_barrier};
-            // Runtime shape select (see the SG path): MeowPow 16/6/9, others 32/11/18. The spec-const
-            // program already carries the matching active-prefix layout.
-            if (meowpow_shape) {
-              kawpow_search_dev<KawpowSlmExchange, sycl::local_accessor<uint32_t, 1>, MEOWPOW_REGS,
-                                MEOWPOW_CNT_CACHE, MEOWPOW_CNT_MATH>(
-                  ex, lane_id, state2, c_dag, d_dag_load, program, dag_mod, digest);
-            } else {
-              kawpow_search_dev(ex, lane_id, state2, c_dag, d_dag_load, program, dag_mod, digest);
-            }
-
-            uint32_t final_state[25];
-            kawpow_final_dev(state2, digest, seal_params.seal, seal_params.magic, final_state);
-            if ((is_test && gid == 0) ||
-                (active && target && kawpow_meets_target_words(final_state, target))) {
-              store_kawpow_result(d_result, full_nonce, final_state, digest);
-            }
+            const uint32_t lane = lid & (KAWPOW_LANES - 1);
+            const uint32_t group = lid / KAWPOW_LANES;
+            const KawpowSlmExchange exchange{item, &share[group * KAWPOW_LANES], &offsets[group],
+                                             lane, cpu_offset_barrier};
+            search_nonce(item, exchange, lane, c_dag, program, dag_mod, meowpow_shape);
           });
     }),
                         state.device);

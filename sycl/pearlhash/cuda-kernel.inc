@@ -77,27 +77,9 @@ struct SharedStorage {
   alignas(1024) cutlass::Array<int8_t, cosize_v<SmemLayoutB>> b;
 };
 
-// Mirrors the host Result layout in matrix.inc: up to four distinct winning tiles per attempt.
-constexpr int kPearlHashWinners = 4;
-struct PearlHashWinner {
-  uint32_t row;
-  uint32_t col;
-  unsigned char jackpot[32];
-};
-struct PearlHashResult {
-  int found;
-  uint32_t seed;
-  uint32_t chk;
-  PearlHashWinner winners[kPearlHashWinners];
-};
-
-__device__ __forceinline__ uint32_t load32(const unsigned char* p) {
-  return uint32_t(p[0]) | (uint32_t(p[1]) << 8) |
-         (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
-}
-__device__ __forceinline__ uint32_t rotr32(uint32_t x, int n) {
-  return (x >> n) | (x << (32 - n));
-}
+)===CUDA"
+#include "cuda-common.inc"
+R"===CUDA(
 // Express the checkpoint XOR tree as ternary logic: NVRTC otherwise emits binary XORs here.
 __device__ __forceinline__ uint32_t pearlhash_xor3(uint32_t a, uint32_t b, uint32_t c) {
   uint32_t out;
@@ -105,44 +87,7 @@ __device__ __forceinline__ uint32_t pearlhash_xor3(uint32_t a, uint32_t b, uint3
                : "=r"(out) : "r"(a), "r"(b), "r"(c));
   return out;
 }
-// BLAKE3 quarter-round on state words a,b,c,d with message words x,y (32-bit wraparound).
-__device__ __forceinline__ void b3_g(
-    uint32_t* s, int a, int b, int c, int d, uint32_t x, uint32_t y) {
-  s[a] += s[b] + x;
-  s[d] = rotr32(s[d] ^ s[a], 16);
-  s[c] += s[d];
-  s[b] = rotr32(s[b] ^ s[c], 12);
-  s[a] += s[b] + y;
-  s[d] = rotr32(s[d] ^ s[a], 8);
-  s[c] += s[d];
-  s[b] = rotr32(s[b] ^ s[c], 7);
-}
-// One BLAKE3 round; the caller permutes m between rounds.
-__device__ __forceinline__ void b3_round(uint32_t* s, const uint32_t* m) {
-  b3_g(s,0,4,8,12,m[0],m[1]);
-  b3_g(s,1,5,9,13,m[2],m[3]);
-  b3_g(s,2,6,10,14,m[4],m[5]);
-  b3_g(s,3,7,11,15,m[6],m[7]);
-  b3_g(s,0,5,10,15,m[8],m[9]);
-  b3_g(s,1,6,11,12,m[10],m[11]);
-  b3_g(s,2,7,8,13,m[12],m[13]);
-  b3_g(s,3,4,9,14,m[14],m[15]);
-}
-// Debug-only FNV-style checksum of one tile's transcript and position, summed across tiles so
-// MOM_PEARLHASH_CHK runs can compare backends. It is not part of consensus.
-__device__ __forceinline__ uint32_t tile_mix(
-    uint32_t row, uint32_t col, const uint32_t* tr) {
-  uint32_t h = row * 2654435761u + col * 2246822519u + 0x9e3779b9u;
-#pragma unroll
-  for (int w = 0; w < 16; ++w) {
-    h = (h ^ tr[w]) * 16777619u + uint32_t(w);
-  }
-  return h;
-}
-
-// One thread per 16x16 tile: keyed-BLAKE3 the tile's 64-byte transcript record (the root
-// compression only) and compare the jackpot little-endian against the target. The first winner
-// claims `result` with atomicExch; later winners of the same launch are dropped.
+// Each thread hashes one 16-word tile record at the proof origin for its warp layout.
 extern "C" __global__ __launch_bounds__(256)
 void pearlhash_cuda_hash(const uint32_t* transcript, const unsigned char* key,
                      const unsigned char* target, PearlHashResult* result,
@@ -151,50 +96,13 @@ void pearlhash_cuda_hash(const uint32_t* transcript, const unsigned char* key,
   const uint32_t tile_columns = uint32_t(n) / 16u;
   const uint32_t tile_count = (uint32_t(m) / 16u) * tile_columns;
   if (tile >= tile_count) return;
-  uint32_t transcript_words[16], message[16], state[16];
+  uint32_t transcript_words[kTranscriptWords], message[kTranscriptWords], state[16];
 #pragma unroll
-  for (int i = 0; i < 16; ++i) {
-    transcript_words[i] = transcript[uint64_t(tile) * 16u + uint32_t(i)];
+  for (int i = 0; i < kTranscriptWords; ++i) {
+    transcript_words[i] = transcript[uint64_t(tile) * kTranscriptWords + uint32_t(i)];
     message[i] = transcript_words[i];
   }
-#pragma unroll
-  for (int i = 0; i < 8; ++i) {
-    state[i] = load32(key + i * 4);
-  }
-  state[8] = 0x6a09e667u;
-  state[9] = 0xbb67ae85u;
-  state[10] = 0x3c6ef372u;
-  state[11] = 0xa54ff53au;
-  state[12] = 0;
-  state[13] = 0;
-  state[14] = 64;
-  state[15] = 27; // KEYED_HASH | CHUNK_START | CHUNK_END | ROOT
-  constexpr int permutation[16] = {2,6,3,10,7,0,4,13,1,11,12,5,9,14,15,8};
-#pragma unroll
-  for (int round = 0; round < 7; ++round) {
-    b3_round(state, message);
-    if (round != 6) {
-      uint32_t permuted[16];
-#pragma unroll
-      for (int i = 0; i < 16; ++i) {
-        permuted[i] = message[permutation[i]];
-      }
-#pragma unroll
-      for (int i = 0; i < 16; ++i) {
-        message[i] = permuted[i];
-      }
-    }
-  }
-  bool wins = true;
-#pragma unroll
-  for (int i = 7; i >= 0; --i) {
-    const uint32_t jackpot = state[i] ^ state[i + 8];
-    const uint32_t bound = load32(target + i * 4);
-    if (jackpot != bound) {
-      wins = jackpot < bound;
-      break;
-    }
-  }
+  const bool wins = transcript_wins(state, message, key, target);
 #if PEARLHASH_RANK == 128
   // The GEMM producer stores 16 records in warp-major order: four row-pair
   // classes by four column-pair classes inside each 64x64 warp tile.  Invert
@@ -212,26 +120,7 @@ void pearlhash_cuda_hash(const uint32_t* transcript, const unsigned char* key,
   const uint32_t row = uint32_t(row_offset) + tile_row * 16u;
   const uint32_t col = tile_col * 16u;
 #endif
-  if (debug_checksum) {
-    atomicAdd(&result->chk, tile_mix(row, col, transcript_words));
-  }
-  // Every distinct winning tile is a pool share; claim a slot rather than only the first win.
-  if (wins) {
-    const int slot = atomicAdd(&result->found, 1);
-    if (slot < kPearlHashWinners) {
-      PearlHashWinner& winner = result->winners[slot];
-      result->seed = seed;
-      winner.row = row;
-      winner.col = col;
-      for (int i = 0; i < 8; ++i) {
-        const uint32_t word = state[i] ^ state[i + 8];
-        winner.jackpot[i * 4] = static_cast<unsigned char>(word);
-        winner.jackpot[i * 4 + 1] = static_cast<unsigned char>(word >> 8);
-        winner.jackpot[i * 4 + 2] = static_cast<unsigned char>(word >> 16);
-        winner.jackpot[i * 4 + 3] = static_cast<unsigned char>(word >> 24);
-      }
-    }
-  }
+  record_tile(transcript_words, state, wins, result, seed, row, col, debug_checksum);
 }
 
 #if PEARLHASH_RANK != 128
@@ -253,18 +142,7 @@ void pearlhash_cuda_gemm(const int8_t* __restrict__ ap, const int8_t* __restrict
   // group, which can begin while the previous group's final CTAs are still active.
   int block_m = int(blockIdx.x);
   int block_n = int(blockIdx.y);
-  constexpr int swizzle_m = 16;
-  const int swizzle_n = k == 8192 ? 2 : 16;
-  const int grid_m = m / 128;
-  const int grid_n = n / 256;
-  if (grid_m % swizzle_m == 0 && grid_n % swizzle_n == 0) {
-    const int linear = int(blockIdx.y) * grid_m + int(blockIdx.x);
-    const int supertile = linear / (swizzle_m * swizzle_n);
-    const int local = linear % (swizzle_m * swizzle_n);
-    const int supertiles_n = grid_n / swizzle_n;
-    block_m = (supertile / supertiles_n) * swizzle_m + local / swizzle_n;
-    block_n = (supertile % supertiles_n) * swizzle_n + local % swizzle_n;
-  }
+  swizzle_full_grid(block_m, block_n, m / 128, n / 256, k == 8192 ? 2 : 16);
   auto cta_coord = make_coord(block_m, block_n, _);
   Tensor gA = local_tile(mA, CtaTile{}, cta_coord, Step<_1, X, _1>{});
   Tensor gB = local_tile(mB, CtaTile{}, cta_coord, Step<X, _1, _1>{});
@@ -444,18 +322,7 @@ void pearlhash_cuda_gemm(const int8_t* __restrict__ ap, const int8_t* __restrict
                          int m, int n, int k, uint32_t* transcript_out) {
   int block_m = int(blockIdx.x);
   int block_n = int(blockIdx.y);
-  constexpr int swizzle_m = 16;
-  const int swizzle_n = k == 8192 ? 2 : 16;
-  const int grid_m = m / 128;
-  const int grid_n = n / 256;
-  if (grid_m % swizzle_m == 0 && grid_n % swizzle_n == 0) {
-    const int linear = int(blockIdx.y) * grid_m + int(blockIdx.x);
-    const int supertile = linear / (swizzle_m * swizzle_n);
-    const int local = linear % (swizzle_m * swizzle_n);
-    const int supertiles_n = grid_n / swizzle_n;
-    block_m = (supertile / supertiles_n) * swizzle_m + local / swizzle_n;
-    block_n = (supertile % supertiles_n) * swizzle_n + local % swizzle_n;
-  }
+  swizzle_full_grid(block_m, block_n, m / 128, n / 256, k == 8192 ? 2 : 16);
 
   const int warp = int(threadIdx.x) >> 5;
   const int lane = int(threadIdx.x) & 31;

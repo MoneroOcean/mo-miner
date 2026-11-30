@@ -194,31 +194,17 @@ template <bool IntelNative64> void keccak64(uint64_t* const s) {
             rotate(s[0] ^ s[5] ^ s[10] ^ s[15] ^ s[20], uint64_t{1});
     bc[4] = s[4] ^ s[9] ^ s[14] ^ s[19] ^ s[24] ^
             rotate(s[1] ^ s[6] ^ s[11] ^ s[16] ^ s[21], uint64_t{1});
-    s[0] ^= bc[4];
-    s[5] ^= bc[4];
-    s[10] ^= bc[4];
-    s[15] ^= bc[4];
-    s[20] ^= bc[4];
-    s[1] ^= bc[0];
-    s[6] ^= bc[0];
-    s[11] ^= bc[0];
-    s[16] ^= bc[0];
-    s[21] ^= bc[0];
-    s[2] ^= bc[1];
-    s[7] ^= bc[1];
-    s[12] ^= bc[1];
-    s[17] ^= bc[1];
-    s[22] ^= bc[1];
-    s[3] ^= bc[2];
-    s[8] ^= bc[2];
-    s[13] ^= bc[2];
-    s[18] ^= bc[2];
-    s[23] ^= bc[2];
-    s[4] ^= bc[3];
-    s[9] ^= bc[3];
-    s[14] ^= bc[3];
-    s[19] ^= bc[3];
-    s[24] ^= bc[3];
+#if defined(__clang__)
+#pragma unroll
+#endif
+    for (unsigned col = 0; col < 5; ++col) {
+      const uint64_t delta = bc[(col + 4) % 5];
+      s[col] ^= delta;
+      s[col + 5] ^= delta;
+      s[col + 10] ^= delta;
+      s[col + 15] ^= delta;
+      s[col + 20] ^= delta;
+    }
     // Rho and Pi steps.
     uint64_t t = s[1];
 #if defined(__clang__)

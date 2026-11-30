@@ -57,7 +57,7 @@ function main() {
   const hash = (/** @type {string} */ file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
   fs.writeFileSync(path.join(output, "result.json"), JSON.stringify({headers, roots, files, needed, bytes: fs.statSync(executable).size,
     sha256: hash(executable), archives: archives.map((file) => ({file, sha256: hash(file)})),
-    sources: ["sycl/pearlhash/cuda-kernel.inc", "sycl/pearlhash/cuda-compact-kernel.inc"].map((file) => ({file, sha256: hash(path.join(repo, file))})),
+    sources: ["sycl/pearlhash/cuda-kernel.inc", "sycl/pearlhash/cuda-compact-kernel.inc", "sycl/pearlhash/cuda-common.inc"].map((file) => ({file, sha256: hash(path.join(repo, file))})),
     scope: "Maintained Pearl standard/compact sources, memory-only vs filesystem includes; byte-exact cubins. CPU compiler only, no GPU correctness/performance qualification."}, null, 2) + "\n");
   console.log("Maintained Pearl in-memory headers match filesystem compiler output; GPU dispatch remains unqualified.");
 }

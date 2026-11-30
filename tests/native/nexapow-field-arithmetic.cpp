@@ -56,7 +56,7 @@ int main() {
   static_assert(sizeof(field::Field) == 40);
   static_assert(std::is_trivially_copyable_v<field::Field>);
 #ifdef MOM_NEXAPOW_ACPP_PTX_FIELD
-  assert(!field::field_uses_acpp_ptx()); // Host materialization cannot select device PTX.
+  assert(!field::field_uses_8x32()); // Host materialization cannot select device PTX.
 #endif
   namespace jit = sycl::AdaptiveCpp_jit;
   unsigned gate_cases = 0;
@@ -66,7 +66,7 @@ int main() {
         for (unsigned mask = 0; mask < 8; ++mask) {
           jit::known = {(mask & 1u) != 0, (mask & 2u) != 0, (mask & 4u) != 0};
           jit::value = {backend, vendor, arch};
-          assert(gate_fixture::field_uses_acpp_ptx() ==
+          assert(gate_fixture::field_uses_8x32() ==
             (mask == 7 && backend == 1 && vendor == 4318 && arch >= 61));
           ++gate_cases;
         }

@@ -65,6 +65,7 @@ static inline uint32_t mulhi(uint32_t a, uint32_t b) {
 static inline uint32_t rotl(uint32_t x, int n) {
   return (x << n) | (x >> (32 - n));
 }
+
 // Sparse-noise index pair for one k-column: first index `f` in [0,rank), second `se != f` (a
 // permutation step within the rank). Same mapping for both the A and B noise tables.
 static inline void perm_pair(uint32_t u, int rank, int32_t& f, int32_t& se) {
@@ -72,12 +73,14 @@ static inline void perm_pair(uint32_t u, int rank, int32_t& f, int32_t& se) {
   f = (int32_t)a;
   se = (int32_t)(a ^ (1 + mulhi(rank - 1, u)));
 }
+
 // Construct the protocol's zero-padded A_tensor or B_tensor domain-separation seed.
 static inline void mk_seed(uint8_t out[32], char c0) {
   const char* s = c0 == 'A' ? "A_tensor" : "B_tensor";
   for (int i = 0; i < 32; i++)
     out[i] = i < 8 ? (uint8_t)s[i] : 0;
 }
+
 // Derive one keyed noise block with the protocol counter position and seed layout.
 static inline void dev_randHash(int index, const uint8_t* seed32, const uint8_t* key32, int prepend,
                                 uint8_t out[32]) {
@@ -228,6 +231,7 @@ static size_t reduce_tree(sycl::queue& q, uint8_t* cvs, const uint8_t* key, int 
   }
   return rd;
 }
+
 // Commit to the attempt's raw A and Bt byte streams: hash every 1024-byte leaf in parallel,
 // reduce both keyed Merkle trees, then derive cB/cA from the roots on the device. A fixed-B pair
 // attempt keeps CVB/cB from its first attempt and recomputes only A. Returns the seed event.
@@ -429,8 +433,8 @@ static void prepare_roots_cpu(const Buffers& B, uint32_t seed, int m, int n, int
                            B.CVB + ci * 32);
   }
   uint8_t rootA[32], rootB[32];
-  pearlhash_b3::merge_root(B.CVA, static_cast<int>(ncA), B.key, rootA);
-  pearlhash_b3::merge_root(B.CVB, static_cast<int>(ncB), B.key, rootB);
+  pearlhash_b3::merge_root(B.CVA, static_cast<uint32_t>(ncA), B.key, rootA);
+  pearlhash_b3::merge_root(B.CVB, static_cast<uint32_t>(ncB), B.key, rootB);
   pearlhash_commitment_seeds(B.key, rootA, rootB, static_cast<uint32_t>(m),
                              static_cast<uint32_t>(n), B.cB, B.cA);
 }
@@ -492,15 +496,55 @@ static inline size_t nvidia_vector128_offset(size_t row, size_t depth, int k) {
          (word / 4U) * 512U + lane * 16U + (word % 4U) * 4U + (depth & 3U);
 }
 
+// B' is generated row-major so adjacent j values read adjacent EBR bytes. A direct column-major
+// store writes k bytes apart and reduced gfx12 throughput to ~1.5 GB/s. Transpose in a padded
+// 32x32 local tile (1056 bytes), then let the consumer select its final packed or linear offset.
+template <typename Offset>
+static void transpose_noised_b(sycl::handler& h, const Buffers& b, uint32_t seed, uint32_t tot,
+                               int n, int k, Offset offset) {
+  sycl::local_accessor<int8_t, 2> tile(sycl::range<2>(32, 33), h);
+  const size_t groups_r = (static_cast<size_t>(k) + 31) / 32;
+  const size_t groups_j = (static_cast<size_t>(n) + 31) / 32;
+  h.parallel_for(
+      sycl::nd_range<2>(sycl::range<2>(groups_r * 8, groups_j * 32), sycl::range<2>(8, 32)),
+      [ebr = b.EBR, bp = b.Bp, eblq1 = b.EBLq1, eblq2 = b.EBLq2, seed, tot, k, n,
+       positive_inputs = b.positive_inputs, tile, offset](sycl::nd_item<2> item)
+          MOM_SYCL_KERNEL_ARGS_RESTRICT {
+        const int lr = static_cast<int>(item.get_local_id(0));
+        const int lj = static_cast<int>(item.get_local_id(1));
+        const size_t r0 = item.get_group(0) * 32;
+        const size_t j0 = item.get_group(1) * 32;
+#pragma unroll
+        for (int d = 0; d < 32; d += 8) {
+          const size_t r = r0 + static_cast<size_t>(lr + d);
+          const size_t j = j0 + static_cast<size_t>(lj);
+          if (r < static_cast<size_t>(k) && j < static_cast<size_t>(n)) {
+            const size_t first = static_cast<size_t>(eblq1[r]) * static_cast<size_t>(n) + j;
+            const size_t second = static_cast<size_t>(eblq2[r]) * static_cast<size_t>(n) + j;
+            const int acc = static_cast<int>(ebr[first]) - static_cast<int>(ebr[second]);
+            tile[lr + d][lj] = static_cast<int8_t>(
+                gv(seed, tot + static_cast<uint32_t>(r * n + j), positive_inputs) + acc);
+          }
+        }
+        item.barrier(sycl::access::fence_space::local_space);
+#pragma unroll
+        for (int d = 0; d < 32; d += 8) {
+          const size_t j = j0 + static_cast<size_t>(lr + d);
+          const size_t r = r0 + static_cast<size_t>(lj);
+          if (j < static_cast<size_t>(n) && r < static_cast<size_t>(k))
+            bp[offset(j, r, k)] = tile[lj][lr + d];
+        }
+      });
+}
+
 // Materialize the noised search operands A'[i,c] = A[i,c] + EAL[i,p1(c)] - EAL[i,p2(c)] (B' alike
 // from EBR and the EBLq pairs) in the layout the selected search consumes: row-major for the
 // portable dp4a search, the DPAS/DPASW packing on Intel, or the 128-bit packets of the CUDA
 // source-JIT route. Values wrap to int8 exactly as the verifier computes them.
 template <bool Dpasw = false, bool PackedCuda = false>
-[[maybe_unused]] static sycl::event compute_ab(sycl::queue& q, const Buffers& bb, uint32_t seed,
+[[maybe_unused]] static sycl::event compute_ab(sycl::queue& q, const Buffers& B, uint32_t seed,
                                                 int m, int n, int k, int rank, bool portable,
                                                 bool force_b_pack = false) {
-  auto B = bb;
   const size_t a_elements = checked_elements(m, k, "M*K");
   const size_t b_elements = checked_elements(n, k, "N*K");
   const uint32_t tot = static_cast<uint32_t>(a_elements);
@@ -586,48 +630,15 @@ template <bool Dpasw = false, bool PackedCuda = false>
     }
   }
   if (portable) {
-    // B' is generated row-major (adjacent j values read adjacent EBR bytes) but the portable/WMMA
-    // search consumes it column-major (adjacent r values). A direct bp[j*k+r] store makes adjacent
-    // work-items write k bytes apart and reduced gfx12 throughput to ~1.5 GB/s. Transpose a 32x32
-    // tile through 1056 bytes of local memory: both global reads and writes are contiguous.
     return q.submit([&](sycl::handler& h) {
-      sycl::local_accessor<int8_t, 2> tile(sycl::range<2>(32, 33), h);
-      const size_t groups_r = (static_cast<size_t>(k) + 31) / 32;
-      const size_t groups_j = (static_cast<size_t>(n) + 31) / 32;
-      h.parallel_for(
-          sycl::nd_range<2>(sycl::range<2>(groups_r * 8, groups_j * 32), sycl::range<2>(8, 32)),
-          [ebr, bp, eblq1, eblq2, b_seed, tot, k, n, positive_inputs, tile](sycl::nd_item<2> item)
-              MOM_SYCL_KERNEL_ARGS_RESTRICT {
-            const int lr = static_cast<int>(item.get_local_id(0));
-            const int lj = static_cast<int>(item.get_local_id(1));
-            const size_t r0 = item.get_group(0) * 32;
-            const size_t j0 = item.get_group(1) * 32;
-#pragma unroll
-            for (int d = 0; d < 32; d += 8) {
-              const size_t r = r0 + static_cast<size_t>(lr + d);
-              const size_t j = j0 + static_cast<size_t>(lj);
-              if (r < static_cast<size_t>(k) && j < static_cast<size_t>(n)) {
-                const size_t first = static_cast<size_t>(eblq1[r]) * static_cast<size_t>(n) + j;
-                const size_t second = static_cast<size_t>(eblq2[r]) * static_cast<size_t>(n) + j;
-                const int acc = static_cast<int>(ebr[first]) - static_cast<int>(ebr[second]);
-                tile[lr + d][lj] = static_cast<int8_t>(
-                    gv(b_seed, tot + static_cast<uint32_t>(r * n + j), positive_inputs) + acc);
-              }
-            }
-            sycl::group_barrier(item.get_group());
-#pragma unroll
-            for (int d = 0; d < 32; d += 8) {
-              const size_t j = j0 + static_cast<size_t>(lr + d);
-              const size_t r = r0 + static_cast<size_t>(lj);
-              if (j < static_cast<size_t>(n) && r < static_cast<size_t>(k))
-                bp[PackedCuda ? nvidia_vector128_offset<false>(j, r, k)
-                              : j * static_cast<size_t>(k) + r] = tile[lj][lr + d];
-            }
-          });
+      transpose_noised_b(h, B, b_seed, tot, n, k, [](size_t j, size_t r, int depth) {
+        return PackedCuda ? nvidia_vector128_offset<false>(j, r, depth)
+                          : j * static_cast<size_t>(depth) + r;
+      });
     });
   }
   return q.parallel_for(sycl::range<1>(b_elements),
-                        [ebr, bp, eblq1, eblq2, b_seed, tot, k, n, portable, positive_inputs]
+                        [ebr, bp, eblq1, eblq2, b_seed, tot, k, n, positive_inputs]
                         (sycl::id<1> id)
       MOM_SYCL_KERNEL_ARGS_RESTRICT {
     const size_t idx = id[0], r = idx / static_cast<size_t>(n), j = idx % static_cast<size_t>(n);
@@ -636,19 +647,11 @@ template <bool Dpasw = false, bool PackedCuda = false>
     const int acc = static_cast<int>(ebr[first]) - static_cast<int>(ebr[second]);
     const int8_t v = static_cast<int8_t>(
         gv(b_seed, tot + static_cast<uint32_t>(idx), positive_inputs) + acc);
-#if defined(__NVPTX__) && (!defined(MOM_SYCL_ADAPTIVECPP) || defined(__CUDA_ARCH__))
-    (void)portable;
-#endif
 #if defined(__NVPTX__)
     bp[j * static_cast<size_t>(k) + r] = v; // col-major B'[r,j] for mma.sync B operand (coalesced loads)
 #else
-    (void)n;
-    if (portable) {
-      bp[j * static_cast<size_t>(k) + r] = v;   // col-major B'[r,j] for the dp4a search()
-    } else {
-      bp[(j / 16) * static_cast<size_t>(k) * 16 + (r / 4) * 64 + (j % 16) * 4 +
-          (r % 4)] = v;
-    }
+    bp[(j / 16) * static_cast<size_t>(k) * 16 + (r / 4) * 64 + (j % 16) * 4 +
+        (r % 4)] = v;
 #endif
   });
 }
@@ -661,6 +664,7 @@ static inline size_t amd_wmma_offset(size_t row, size_t depth, int k) {
   const size_t lane = (row & 15) + (depth & 12) * 4U;
   return fragment + lane * 8U + (depth & 3) + ((depth & 16) >> 2);
 }
+
 // Select the packed layout only after native admission, reusing the ordinary A/B allocations.
 // The caller joins both producer queues before search; portable fallback regenerates its layout.
 static PearlHashEventPair compute_ab_amd_wmma(sycl::queue& a_queue, sycl::queue& b_queue,
@@ -696,39 +700,9 @@ static PearlHashEventPair compute_ab_amd_wmma(sycl::queue& a_queue, sycl::queue&
   // rereading the 64 MiB portable B matrix on every nonce.
   sycl::event b_event = b_queue.submit([&](sycl::handler& h) {
     h.depends_on(b_noise_ready);
-    sycl::local_accessor<int8_t, 2> tile(sycl::range<2>(32, 33), h);
-    const size_t groups_r = (static_cast<size_t>(k) + 31) / 32;
-    const size_t groups_j = (static_cast<size_t>(n) + 31) / 32;
-    h.parallel_for(
-        sycl::nd_range<2>(sycl::range<2>(groups_r * 8, groups_j * 32), sycl::range<2>(8, 32)),
-        [ebr = b.EBR, bp = b.Bp, eblq1 = b.EBLq1, eblq2 = b.EBLq2, seed, tot, k, n,
-         positive_inputs, tile](sycl::nd_item<2> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const int lr = static_cast<int>(item.get_local_id(0));
-          const int lj = static_cast<int>(item.get_local_id(1));
-          const size_t r0 = item.get_group(0) * 32;
-          const size_t j0 = item.get_group(1) * 32;
-#pragma unroll
-          for (int d = 0; d < 32; d += 8) {
-            const size_t r = r0 + static_cast<size_t>(lr + d);
-            const size_t j = j0 + static_cast<size_t>(lj);
-            if (r < static_cast<size_t>(k) && j < static_cast<size_t>(n)) {
-              const size_t first = static_cast<size_t>(eblq1[r]) * static_cast<size_t>(n) + j;
-              const size_t second = static_cast<size_t>(eblq2[r]) * static_cast<size_t>(n) + j;
-              const int acc = static_cast<int>(ebr[first]) - static_cast<int>(ebr[second]);
-              tile[lr + d][lj] = static_cast<int8_t>(
-                  gv(seed, tot + static_cast<uint32_t>(r * n + j), positive_inputs) + acc);
-            }
-          }
-          item.barrier(sycl::access::fence_space::local_space);
-#pragma unroll
-          for (int d = 0; d < 32; d += 8) {
-            const size_t j = j0 + static_cast<size_t>(lr + d);
-            const size_t r = r0 + static_cast<size_t>(lj);
-            if (j < static_cast<size_t>(n) && r < static_cast<size_t>(k)) {
-              bp[amd_wmma_offset(j, r, k)] = tile[lj][lr + d];
-            }
-          }
-        });
+    transpose_noised_b(h, b, seed, tot, n, k, [](size_t j, size_t r, int depth) {
+      return amd_wmma_offset(j, r, depth);
+    });
   });
   return {a_event, b_event};
 }
@@ -777,6 +751,7 @@ static inline bool tile_wins(const uint32_t tr[16], const uint8_t* key, const ui
   }
   return true; // jackpot == target: still within bound
 }
+
 // Position-weighted mix of a tile's (row,col) + its 16-word transcript. When MOM_PEARLHASH_CHK is set every
 // search path atomically sums tile_mix over ALL tiles into result->chk -- a whole-search checksum used to
 // cross-validate the portable search() against search_esimd/search_cuda: identical A'/B' must give an

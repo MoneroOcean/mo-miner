@@ -13,6 +13,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "../native/job-boundary.h"
+
 #define MOM_SYCL_KERNEL_ARGS_RESTRICT
 struct Trace {
   int setup = 0, large = 0, small = 0, submits = 0, copies = 0, waits = 0;
@@ -335,9 +337,6 @@ static bool np_hash_one(const uint8_t*, const uint8_t*, uint64_t nonce, uint8_t*
   ++hash_calls;
   return true;
 }
-namespace mom { namespace job_boundary {
-inline bool padded_u32_range_fits(unsigned n, unsigned g) { return n <= UINT32_MAX - g + 1; }
-} }
 #include "caller.inc"
 
 static void reset() {

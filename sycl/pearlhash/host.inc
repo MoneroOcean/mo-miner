@@ -18,6 +18,7 @@ static void config_bytes(uint8_t cfg[52], int k, int rank, const ProofAxis& rows
                          const ProofAxis& cols = kSquareAxis) {
   config_bytes_pattern(cfg, k, rank, rows.bytes(), cols.bytes());
 }
+
 // Per-job key = unkeyed BLAKE3 of the 76-byte header concatenated with the 52-byte config block.
 static void key_from_config(const uint8_t* header76, const uint8_t cfg[52], uint8_t key32[32]) {
   uint8_t kb[128];
@@ -97,6 +98,7 @@ static size_t gen_leaf(char which, uint32_t seed, size_t leaf, int m, int n, int
     out[t] = 0;
   return len;
 }
+
 // Build non-root Merkle layers, carrying an unmatched node unchanged for proof openings.
 // `leaves`, when present, contains the exact raw non-root CVs for this seed/key; parent layers
 // and the root remain rebuilt here so cached and regenerated proof paths share serialization.
@@ -143,6 +145,7 @@ static void put_u64le(std::vector<uint8_t>& v, uint64_t n) {
 static void put_bytes(std::vector<uint8_t>& v, const uint8_t* p, size_t n) {
   v.insert(v.end(), p, p + n);
 }
+
 // Append a MatrixMerkleProof for the selected rows of matrix `which` (cols wide).
 static void ser_matrix_proof(std::vector<uint8_t>& out, char which, uint32_t seed, int m, int n,
                              int k, const uint8_t* key, int cols, const std::vector<int>& rows,
@@ -170,11 +173,9 @@ static void ser_matrix_proof(std::vector<uint8_t>& out, char which, uint32_t see
   if (level_count != layers.size())
     throw std::string("Invalid PearlHash PlainProof cached tree depth");
   uint8_t root[32];
-  {
-    // Parent layers already exist for the openings; only their final root remains to hash.
-    std::vector<CV> tmp = layers.back();
-    pearlhash_b3::merge_root((uint8_t*)tmp.data(), static_cast<int>(tmp.size()), key, root);
-  }
+  // The validated top layer has one or two nodes. Only its final root remains to hash.
+  const auto& top = layers.back();
+  pearlhash_b3::merge_root(reinterpret_cast<const uint8_t*>(top.data()), static_cast<uint32_t>(top.size()), key, root);
   std::set<int> leafset;
   for (int row : rows) {
     const size_t row_start = static_cast<size_t>(row) * static_cast<size_t>(cols);
@@ -229,6 +230,7 @@ static void ser_matrix_proof(std::vector<uint8_t>& out, char which, uint32_t see
   for (int r : rows)
     put_u64le(out, (uint64_t)r);
 }
+
 // Encode the serialized PlainProof with standard base64 padding for pool submission.
 static std::string base64(const std::vector<uint8_t>& d) {
   static const char* T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -247,6 +249,7 @@ static std::string base64(const std::vector<uint8_t>& d) {
   }
   return o;
 }
+
 // Full PlainProof (base64) for explicit selected rows/columns; every opening geometry
 // delegates here so the Merkle serialization remains one implementation.
 static std::string build_plain_proof_lists(

@@ -26,7 +26,6 @@ namespace mom {
 // Shared compiler contract: optional lazy loading in Engineering Mode, archive binding in native
 // releases. MOM_STATIC_NVRTC is a whole-build policy and must be identical in every host TU.
 class NvrtcApi {
-  bool loaded_ = false;
 #if !defined(MOM_STATIC_NVRTC)
 #if defined(_WIN32)
   HMODULE library_ = nullptr;
@@ -69,7 +68,6 @@ class NvrtcApi {
     get_supported_archs = &nvrtcGetSupportedArchs;
     destroy_program = &nvrtcDestroyProgram;
     error_string = &nvrtcGetErrorString;
-    loaded_ = true;
 #else
 #if defined(_WIN32)
     const char* const names[] = {
@@ -102,7 +100,6 @@ class NvrtcApi {
       error = "NVRTC is not installed";
       return;
     }
-    loaded_ = true;
 #if defined(_WIN32)
     version = reinterpret_cast<decltype(version)>(GetProcAddress(library_, "nvrtcVersion"));
 #else
@@ -147,7 +144,7 @@ public:
   std::string error;
 
   bool ptx_available() const {
-    return loaded_ && create_program && compile_program && get_log_size && get_log &&
+    return create_program && compile_program && get_log_size && get_log &&
            get_ptx_size && get_ptx && destroy_program && error_string;
   }
 

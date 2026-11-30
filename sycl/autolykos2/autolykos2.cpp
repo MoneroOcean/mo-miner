@@ -21,6 +21,7 @@
 #define MOM_AUTOLYKOS2_INTEL_LARGE_GRF 1
 #endif
 
+#include "../blake2b.h"
 #include "../lib-internal.h"
 #include "../pow-hits.h"
 #include "../pow-target.h"

@@ -971,6 +971,19 @@ module.exports = ({
     return job;
   }
 
+  /** @type {ReadonlyMap<string, {
+   *   minimumParams: number,
+   *   decode: (pool: PoolConfig, json: ArrayPoolMessage) => PoolJob | null,
+   * }>} */
+  const arrayJobProtocols = new Map([
+    ["raven", {minimumParams: 6, decode: ravenNotifyJob}],
+    ["verthash", {minimumParams: 9, decode: verthashNotifyJob}],
+    ["eth", {minimumParams: 4, decode: ethNotifyJob}],
+    ["conflux", {minimumParams: 4, decode: confluxNotifyJob}],
+    ["erg", {minimumParams: 7, decode: ergNotifyJob}],
+    ["zelhash", {minimumParams: 8, decode: equihashNotifyJob}],
+  ]);
+
   // Decode a pool message into a PoolJob for the pool's dialect, or return null if it is not a job.
   // A login result with an embedded job also marks the pool logged in. Each job records its submit
   // mode so results are submitted in the dialect that produced the job. Malformed fields of a
@@ -1014,26 +1027,12 @@ module.exports = ({
       }
       return commitSubmitMode(null, json.params);
     }
-    if (protocol === "raven" && isArrayNotification(json, 6)) {
-      return commitSubmitMode("raven", ravenNotifyJob(pool, json));
-    }
-    if (protocol === "verthash" && isArrayNotification(json, 9)) {
-      return commitSubmitMode("verthash", verthashNotifyJob(pool, json));
-    }
-    if (protocol === "eth" && isArrayNotification(json, 4)) {
-      return commitSubmitMode("eth", ethNotifyJob(pool, json));
-    }
-    if (protocol === "conflux" && isArrayNotification(json, 4)) {
-      return commitSubmitMode("conflux", confluxNotifyJob(pool, json));
+    const arrayProtocol = arrayJobProtocols.get(protocol);
+    if (arrayProtocol && isArrayNotification(json, arrayProtocol.minimumParams)) {
+      return commitSubmitMode(protocol, arrayProtocol.decode(pool, json));
     }
     if (protocol === "echelon" && isNexaJobNotification(json)) {
       return commitSubmitMode("echelon", nexaNotifyJob(pool, json));
-    }
-    if (protocol === "erg" && isArrayNotification(json, 7)) {
-      return commitSubmitMode("erg", ergNotifyJob(pool, json));
-    }
-    if (protocol === "zelhash" && isArrayNotification(json, 8)) {
-      return commitSubmitMode("zelhash", equihashNotifyJob(pool, json));
     }
     if (protocol === "ironfish" && isIronfishJobNotification(json)) {
       return commitSubmitMode("ironfish", ironfishNotifyJob(pool, json));

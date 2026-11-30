@@ -162,7 +162,7 @@ using namespace mom_nexapow;
 int nexapow(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint8_t* output,
             uint8_t*, uint64_t* pnonce, const uint8_t* target, const uint8_t*, unsigned intensity,
             bool is_test, bool is_benchmark, const std::string& dev) {
-  if ((input_size != 40 && input_size != 44 && input_size != 48) || !intensity)
+  if (!mom::job_boundary::valid_nexapow_size(input_size) || !intensity)
     throw std::string("nexapow requires a 40-, 44-, or 48-byte work blob and nonzero intensity");
   if (!input || !output || !pnonce || (!target && !is_test))
     throw std::string("nexapow received null work pointers");
@@ -170,7 +170,7 @@ int nexapow(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint8
   if (!mom::job_boundary::padded_u32_range_fits(intensity, sycl_pipeline::kWorkGroup))
     throw std::string("nexapow intensity is too large");
 #endif
-  const unsigned extra_bytes = input_size == 40u ? 0u : input_size == 44u ? 4u : 8u;
+  const unsigned extra_bytes = input_size - 40;
   const bool recorded_test = is_test && input_size == 48u;
   if (recorded_test &&
       (!np_equal(input, kRecordedHeader, 32) || !np_equal(input + 32, kRecordedExtranonce, 8) ||

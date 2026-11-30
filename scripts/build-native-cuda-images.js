@@ -7,14 +7,11 @@ const fs = require("node:fs"), path = require("node:path");
 const {spawnSync} = require("node:child_process");
 const {fileHash, readBuildJson} = require("./build-source-inputs");
 const {cudaHeaderInputs, collectHeaders, packHeaders} = require("./native-jit-headers");
-const {planCudaImages, generateCudaImageBundle, cudaImageInputs} = require("./native-cuda-images");
+const {sourceSnapshot, planCudaImages, generateCudaImageBundle, cudaImageInputs} = require("./native-cuda-images");
 
 const maxCompilers = 16, maxInputFiles = 4096, maxJobs = 2048;
 const maxImageBytes = 64 << 20, maxCommandOutput = 4 << 20, maxDiagnosticBytes = 4096;
 const defaultTimeoutMs = 900000, maxTimeoutMs = 1800000;
-const maintainedInputs = ["scripts/build-source-inputs.js", "scripts/native-cuda-images.cpp",
-  "scripts/native-cuda-images.js", "scripts/native-jit-headers.js", "scripts/native-resources.js",
-  "sycl/cn-gpu/cuda-expand-kernel.inc", "sycl/pearlhash/cuda-kernel.inc", "sycl/pearlhash/cuda-compact-kernel.inc"];
 
 /** @typedef {{command: string, args: string[], inputs: Record<string, string>, environment?: Record<string, string>}} WorkerRecipe */
 /** @typedef {{worker: WorkerRecipe, headerPack: string}} CompilerRecipe */
@@ -206,14 +203,9 @@ function parseJsonOutput(value, label) {
   try {return JSON.parse(text);} catch (error) {throw new Error(`${label} did not return JSON`, {cause: error});}
 }
 
-/** @param {string} repo @returns {Record<string, string>} */
-function maintainedSnapshot(repo) {
-  return Object.fromEntries(maintainedInputs.map((relative) => [relative, fileHash(path.join(repo, relative))]));
-}
-
 /** @param {Record<string, string>} before @param {string} repo */
 function verifyMaintainedSnapshot(before, repo) {
-  const after = maintainedSnapshot(repo);
+  const after = sourceSnapshot(repo);
   if (JSON.stringify(before) !== JSON.stringify(after)) {throw new Error("Maintained CUDA source changed while building the image worker");}
 }
 
@@ -228,7 +220,7 @@ function buildCudaImages(input) {
   const parent = path.dirname(config.output);
   if (!fs.statSync(parent).isDirectory()) {throw new Error("CUDA image output parent must already be a directory");}
   fs.mkdirSync(config.output, {mode: 0o700});
-  const source = path.join(config.repo, "scripts/native-cuda-images.cpp"), sourceBefore = maintainedSnapshot(config.repo);
+  const source = path.join(config.repo, "scripts/native-cuda-images.cpp"), sourceBefore = sourceSnapshot(config.repo);
   /** @type {BuildState[]} */
   const states = [];
   /** @type {string[]} */

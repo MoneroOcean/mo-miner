@@ -3,6 +3,7 @@
 // Copyright GNU GPLv3 (c) 2026 MoneroOcean <support@moneroocean.stream>
 
 #include "host-math.h"
+#include "../blake3-device.inc"
 
 #include <math.h>
 
@@ -64,122 +65,14 @@ MOM_HOST_MATH_WRAPPER(fabs)
 
 #undef MOM_HOST_MATH_WRAPPER
 
-static const uint32_t B3_IV[8] = {0x6A09E667u, 0xBB67AE85u, 0x3C6EF372u, 0xA54FF53Au,
-                                  0x510E527Fu, 0x9B05688Cu, 0x1F83D9ABu, 0x5BE0CD19u};
-static const uint8_t B3_MSG[7][16] = {
-    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
-    {2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8},
-    {3, 4, 10, 12, 13, 2, 7, 14, 6, 5, 9, 0, 11, 15, 8, 1},
-    {10, 7, 12, 9, 14, 3, 13, 15, 4, 0, 11, 2, 5, 8, 1, 6},
-    {12, 13, 9, 11, 15, 10, 14, 8, 7, 2, 5, 3, 0, 1, 6, 4},
-    {9, 14, 11, 5, 8, 12, 15, 1, 13, 3, 0, 10, 2, 6, 4, 7},
-    {11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13}};
-
-static uint32_t load32le(const uint8_t* input) {
-  return (uint32_t)input[0] | (uint32_t)input[1] << 8 | (uint32_t)input[2] << 16 |
-         (uint32_t)input[3] << 24;
-}
-
-static void store32le(uint8_t* output, uint32_t value) {
-  output[0] = (uint8_t)value;
-  output[1] = (uint8_t)(value >> 8);
-  output[2] = (uint8_t)(value >> 16);
-  output[3] = (uint8_t)(value >> 24);
-}
-
-static uint32_t rotr32(uint32_t value, unsigned count) {
-  return value >> count | value << (32 - count);
-}
-
-// Apply one Blake3 G mixing step with unsigned wraparound arithmetic.
-static void b3_mix(uint32_t state[16], unsigned a, unsigned b, unsigned c, unsigned d,
-                   uint32_t x, uint32_t y) {
-  state[a] += state[b] + x;
-  state[d] = rotr32(state[d] ^ state[a], 16);
-  state[c] += state[d];
-  state[b] = rotr32(state[b] ^ state[c], 12);
-  state[a] += state[b] + y;
-  state[d] = rotr32(state[d] ^ state[a], 8);
-  state[c] += state[d];
-  state[b] = rotr32(state[b] ^ state[c], 7);
-}
-
-// Apply column and diagonal mixing using the consensus message permutation.
-static void b3_round(uint32_t state[16], const uint32_t message[16], unsigned round) {
-  const uint8_t* schedule = B3_MSG[round];
-  b3_mix(state, 0, 4, 8, 12, message[schedule[0]], message[schedule[1]]);
-  b3_mix(state, 1, 5, 9, 13, message[schedule[2]], message[schedule[3]]);
-  b3_mix(state, 2, 6, 10, 14, message[schedule[4]], message[schedule[5]]);
-  b3_mix(state, 3, 7, 11, 15, message[schedule[6]], message[schedule[7]]);
-  b3_mix(state, 0, 5, 10, 15, message[schedule[8]], message[schedule[9]]);
-  b3_mix(state, 1, 6, 11, 12, message[schedule[10]], message[schedule[11]]);
-  b3_mix(state, 2, 7, 8, 13, message[schedule[12]], message[schedule[13]]);
-  b3_mix(state, 3, 4, 9, 14, message[schedule[14]], message[schedule[15]]);
-}
-
-// Compress a block at chunk counter zero with caller-supplied root/chunk flags.
-static void b3_compress(const uint32_t cv[8], const uint8_t block[64], uint8_t block_length,
-                        uint8_t flags, uint8_t output[64]) {
-  uint32_t message[16], state[16];
-  for (unsigned i = 0; i < 16; ++i)
-    message[i] = load32le(block + 4 * i);
-  for (unsigned i = 0; i < 8; ++i) {
-    state[i] = cv[i];
-    state[i + 8] = i < 4 ? B3_IV[i] : 0;
-  }
-  state[14] = block_length;
-  state[15] = flags;
-  for (unsigned round = 0; round < 7; ++round)
-    b3_round(state, message, round);
-  for (unsigned i = 0; i < 8; ++i) {
-    store32le(output + 4 * i, state[i] ^ state[i + 8]);
-    store32le(output + 4 * (i + 8), state[i + 8] ^ cv[i]);
-  }
-}
-
-// Hash the short single-chunk messages used here; this is not a general Blake3 tree hash.
-static void b3_hash(const uint8_t* input, unsigned length, uint8_t output[32]) {
-  uint32_t cv[8];
-  for (unsigned i = 0; i < 8; ++i)
-    cv[i] = B3_IV[i];
-
-  unsigned offset = 0;
-  uint8_t first = 1;
-  while (length - offset > 64) {
-    uint8_t block[64], compressed[64];
-    for (unsigned i = 0; i < 64; ++i)
-      block[i] = input[offset + i];
-    b3_compress(cv, block, 64, first, compressed);
-    for (unsigned i = 0; i < 8; ++i)
-      cv[i] = load32le(compressed + 4 * i);
-    offset += 64;
-    first = 0;
-  }
-
-  const unsigned tail = length - offset;
-  uint8_t block[64] = {0}, compressed[64];
-  for (unsigned i = 0; i < tail; ++i)
-    block[i] = input[offset + i];
-  b3_compress(cv, block, (uint8_t)tail, (uint8_t)(first | 2u | 8u), compressed);
-  for (unsigned i = 0; i < 32; ++i)
-    output[i] = compressed[i];
-}
-
-static uint64_t load64le(const uint8_t* input) {
-  uint64_t value = 0;
-  for (unsigned i = 0; i < 8; ++i)
-    value |= (uint64_t)input[i] << (8 * i);
-  return value;
-}
-
 static uint64_t rotl64(uint64_t value, unsigned count) {
   return value << count | value >> (64 - count);
 }
 
 // Expand the seed with the reference PRNG and preserve the FP64 scaling operation order.
 void mom_hoohash_make_matrix(const uint8_t seed[32], double matrix[4096]) {
-  uint64_t s0 = load64le(seed), s1 = load64le(seed + 8), s2 = load64le(seed + 16),
-           s3 = load64le(seed + 24);
+  uint64_t s0 = load64_le_dev(seed), s1 = load64_le_dev(seed + 8), s2 = load64_le_dev(seed + 16),
+           s3 = load64_le_dev(seed + 24);
   for (unsigned i = 0; i < 4096; ++i) {
     const uint64_t value = rotl64(s0 + s3, 23) + s0;
     const uint64_t temporary = s1 << 17;
@@ -263,7 +156,7 @@ void mom_hoohash_canonical_hash(const uint8_t input[72], uint64_t nonce, uint8_t
     header[i] = input[i];
   for (unsigned i = 0; i < 8; ++i)
     header[72 + i] = (uint8_t)(nonce >> (8 * i));
-  b3_hash(header, 80, first);
+  blake3_dev(first, 32, header, sizeof(header));
 
   uint32_t hash_mod = 0;
   for (unsigned i = 0; i < 8; ++i)
@@ -273,5 +166,5 @@ void mom_hoohash_canonical_hash(const uint8_t input[72], uint64_t nonce, uint8_t
   double matrix[4096];
   mom_hoohash_make_matrix(input, matrix);
   canonical_mix(first, hash_mod, nonce, matrix, mixed);
-  b3_hash(mixed, 32, output);
+  blake3_dev(output, 32, mixed, sizeof(mixed));
 }

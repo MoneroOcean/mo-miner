@@ -13,47 +13,29 @@ constexpr uint32_t INCREASE_END = 4198400U;
 constexpr uint32_t INCREASE_PERIOD = 50U * 1024U;
 constexpr uint32_t TABLE_ENTRY_BYTES = 32;
 
-constexpr uint64_t BLAKE2B_IV[8] = {
-    0x6A09E667F3BCC908ULL, 0xBB67AE8584CAA73BULL, 0x3C6EF372FE94F82BULL, 0xA54FF53A5F1D36F1ULL,
-    0x510E527FADE682D1ULL, 0x9B05688C2B3E6C1FULL, 0x1F83D9ABFB41BD6BULL, 0x5BE0CD19137E2179ULL};
-
-constexpr uint8_t BLAKE2B_SIGMA[12][16] = {{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
-                                           {14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3},
-                                           {11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4},
-                                           {7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8},
-                                           {9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13},
-                                           {2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9},
-                                           {12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11},
-                                           {13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10},
-                                           {6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5},
-                                           {10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0},
-                                           {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
-                                           {14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3}};
-
-template <bool Portable = mom_sycl_portable_opencl>
 // Select an IV word without device-global tables on the portable backend.
 inline uint64_t blake2b_iv(const unsigned index) {
-  if constexpr (Portable) {
+  if constexpr (mom_sycl_portable_opencl) {
     switch (index) {
     case 0:
-      return 0x6A09E667F3BCC908ULL;
+      return mom_blake2b::IV[0];
     case 1:
-      return 0xBB67AE8584CAA73BULL;
+      return mom_blake2b::IV[1];
     case 2:
-      return 0x3C6EF372FE94F82BULL;
+      return mom_blake2b::IV[2];
     case 3:
-      return 0xA54FF53A5F1D36F1ULL;
+      return mom_blake2b::IV[3];
     case 4:
-      return 0x510E527FADE682D1ULL;
+      return mom_blake2b::IV[4];
     case 5:
-      return 0x9B05688C2B3E6C1FULL;
+      return mom_blake2b::IV[5];
     case 6:
-      return 0x1F83D9ABFB41BD6BULL;
+      return mom_blake2b::IV[6];
     default:
-      return 0x5BE0CD19137E2179ULL;
+      return mom_blake2b::IV[7];
     }
   } else {
-    return BLAKE2B_IV[index];
+    return mom_blake2b::IV[index];
   }
 }
 
@@ -283,12 +265,8 @@ AUTOLYKOS_DEVICE_INLINE void blake2b_compress_dev(uint64_t h[8], const uint64_t 
   for (unsigned i = 0; i < 8; ++i)
     v[i] = h[i];
 #pragma unroll
-  for (unsigned i = 0; i < 8; ++i) {
-    if constexpr (mom_sycl_portable_opencl)
-      v[i + 8] = blake2b_iv(i);
-    else
-      v[i + 8] = BLAKE2B_IV[i];
-  }
+  for (unsigned i = 0; i < 8; ++i)
+    v[i + 8] = blake2b_iv(i);
   v[12] ^= t;
   if (last)
     v[14] = ~v[14];
@@ -313,14 +291,14 @@ AUTOLYKOS_DEVICE_INLINE void blake2b_compress_dev(uint64_t h[8], const uint64_t 
     } else {
       // Preserve the proven native source shape. DPC++ HIP miscompiled the equivalent helper-lambda
       // indexing form on gfx1200 and produced a deterministic wrong Autolykos hash.
-      blake2b_g(v[0], v[4], v[8], v[12], m[BLAKE2B_SIGMA[r][0]], m[BLAKE2B_SIGMA[r][1]]);
-      blake2b_g(v[1], v[5], v[9], v[13], m[BLAKE2B_SIGMA[r][2]], m[BLAKE2B_SIGMA[r][3]]);
-      blake2b_g(v[2], v[6], v[10], v[14], m[BLAKE2B_SIGMA[r][4]], m[BLAKE2B_SIGMA[r][5]]);
-      blake2b_g(v[3], v[7], v[11], v[15], m[BLAKE2B_SIGMA[r][6]], m[BLAKE2B_SIGMA[r][7]]);
-      blake2b_g(v[0], v[5], v[10], v[15], m[BLAKE2B_SIGMA[r][8]], m[BLAKE2B_SIGMA[r][9]]);
-      blake2b_g(v[1], v[6], v[11], v[12], m[BLAKE2B_SIGMA[r][10]], m[BLAKE2B_SIGMA[r][11]]);
-      blake2b_g(v[2], v[7], v[8], v[13], m[BLAKE2B_SIGMA[r][12]], m[BLAKE2B_SIGMA[r][13]]);
-      blake2b_g(v[3], v[4], v[9], v[14], m[BLAKE2B_SIGMA[r][14]], m[BLAKE2B_SIGMA[r][15]]);
+      blake2b_g(v[0], v[4], v[8], v[12], m[mom_blake2b::SIGMA[r][0]], m[mom_blake2b::SIGMA[r][1]]);
+      blake2b_g(v[1], v[5], v[9], v[13], m[mom_blake2b::SIGMA[r][2]], m[mom_blake2b::SIGMA[r][3]]);
+      blake2b_g(v[2], v[6], v[10], v[14], m[mom_blake2b::SIGMA[r][4]], m[mom_blake2b::SIGMA[r][5]]);
+      blake2b_g(v[3], v[7], v[11], v[15], m[mom_blake2b::SIGMA[r][6]], m[mom_blake2b::SIGMA[r][7]]);
+      blake2b_g(v[0], v[5], v[10], v[15], m[mom_blake2b::SIGMA[r][8]], m[mom_blake2b::SIGMA[r][9]]);
+      blake2b_g(v[1], v[6], v[11], v[12], m[mom_blake2b::SIGMA[r][10]], m[mom_blake2b::SIGMA[r][11]]);
+      blake2b_g(v[2], v[7], v[8], v[13], m[mom_blake2b::SIGMA[r][12]], m[mom_blake2b::SIGMA[r][13]]);
+      blake2b_g(v[3], v[4], v[9], v[14], m[mom_blake2b::SIGMA[r][14]], m[mom_blake2b::SIGMA[r][15]]);
     }
   }
 
@@ -332,12 +310,8 @@ AUTOLYKOS_DEVICE_INLINE void blake2b_compress_dev(uint64_t h[8], const uint64_t 
 // Initialize the unkeyed 32-byte digest parameters, not the 64-byte Blake2b default.
 AUTOLYKOS_DEVICE_INLINE void blake2b256_init_dev(uint64_t h[8]) {
 #pragma unroll
-  for (unsigned i = 0; i < 8; ++i) {
-    if constexpr (mom_sycl_portable_opencl)
-      h[i] = blake2b_iv(i);
-    else
-      h[i] = BLAKE2B_IV[i];
-  }
+  for (unsigned i = 0; i < 8; ++i)
+    h[i] = blake2b_iv(i);
   h[0] ^= 0x01010020ULL;
 }
 

@@ -11,6 +11,7 @@ template <bool Native> inline uint64_t scratch_load(const uint64_t* p) {
 #endif
   return *p;
 }
+
 // Store dependent scratch words with the cache policy paired with scratch_load.
 template <bool Native> inline void scratch_store(uint64_t* p, uint64_t value) {
 #if defined(__NVPTX__) && (!defined(MOM_SYCL_ADAPTIVECPP) || defined(__CUDA_ARCH__))
@@ -39,6 +40,7 @@ template <bool Esimd> inline uint64_t stage3_load(const uint64_t* p) {
   return *p;
 #endif
 }
+
 // Write one stage-3 scratch word through the backend-specific scatter path.
 template <bool Esimd> inline void stage3_store(uint64_t* p, uint64_t value) {
 #ifdef MOM_XELISHASHV3_ESIMD
@@ -105,6 +107,7 @@ inline void chacha_block(uint32_t out[16], const uint8_t key[32], const uint8_t 
   for (unsigned i = 0; i < 16; ++i)
     out[i] = v[i] + x[i];
 }
+
 // Stage 1 derives one nonce's scratchpad with BLAKE3-keyed ChaCha blocks.
 template <unsigned Lanes>
 inline void stage1(const uint8_t source[112], uint64_t* scratch, uint64_t nonce, unsigned lane) {
@@ -140,6 +143,7 @@ inline void stage1(const uint8_t source[112], uint64_t* scratch, uint64_t nonce,
     }
   }
 }
+
 // Run the data-dependent mixing loop in one work-item per nonce; scratch accesses remain sequential.
 template <bool Native, bool Esimd = false, bool Fp64 = true>
 inline void stage3(uint64_t* scratch, const double* lut) {
@@ -235,28 +239,13 @@ inline void stage3(uint64_t* scratch, const double* lut) {
 }
 
 // Compress one scratch block while retaining the BLAKE3 chaining-value word layout.
-inline void b3_compress_words(uint32_t cv[8], const uint32_t* m, uint64_t counter, uint32_t flags) {
-  uint32_t st[16] = {cv[0],
-                     cv[1],
-                     cv[2],
-                     cv[3],
-                     cv[4],
-                     cv[5],
-                     cv[6],
-                     cv[7],
-                     B3_IV[0],
-                     B3_IV[1],
-                     B3_IV[2],
-                     B3_IV[3],
-                     static_cast<uint32_t>(counter),
-                     static_cast<uint32_t>(counter >> 32),
-                     64,
-                     flags};
-  for (unsigned round = 0; round < 7; ++round)
-    b3_round(st, m, round);
+inline void b3_scratch_cv(uint32_t cv[8], const uint32_t* m, uint64_t counter, uint32_t flags) {
+  uint32_t st[16];
+  b3_compress_words(cv, m, counter, 64, flags, st);
   for (unsigned i = 0; i < 8; ++i)
-    cv[i] = st[i] ^ st[i + 8];
+    cv[i] = st[i];
 }
+
 // Combine two BLAKE3 tree nodes; only the final parent sets ROOT.
 inline void b3_parent(const uint32_t left[8], const uint32_t right[8], uint32_t out[8], bool root) {
   uint32_t m[16], cv[8];
@@ -265,15 +254,16 @@ inline void b3_parent(const uint32_t left[8], const uint32_t right[8], uint32_t 
     m[i] = left[i];
     m[i + 8] = right[i];
   }
-  b3_compress_words(cv, m, 0, 4u | (root ? 8u : 0u));
+  b3_scratch_cv(cv, m, 0, 4u | (root ? 8u : 0u));
   for (unsigned i = 0; i < 8; ++i)
     out[i] = cv[i];
 }
+
 inline void b3_scratch_chunk(const uint32_t* words, unsigned chunk, uint32_t cv[8]) {
   for (unsigned i = 0; i < 8; ++i)
     cv[i] = B3_IV[i];
   for (unsigned block = 0; block < 16; ++block)
-    b3_compress_words(cv, words + chunk * 256 + block * 16, chunk,
+    b3_scratch_cv(cv, words + chunk * 256 + block * 16, chunk,
                       (block == 0 ? 1u : 0u) | (block == 15 ? 2u : 0u));
 }
 
