@@ -244,34 +244,47 @@ test.describe("Native addon contracts", {concurrency: false}, () => {
     assert.throws(() => core.exitNow("bad"), /code must be a number/);
   });
 
-  test("native worker rejects batching solvers that process one header per dispatch", {
-    timeout: 5000,
-  }, async () => {
-    let message = "";
-    await new Promise((resolve, reject) => {
-      const worker = new core.AsyncWorker(
-        (/** @type {string} */ name, /** @type {NativeValues} */ values) => {
-          if (name !== "error") {
-            return;
-          }
-          if (typeof values.message !== "string") {throw new Error("Native error omitted its message");}
-          message = values.message;
-          worker.sendToCpp("close");
-        },
-        resolve,
-        reject
-      );
-      worker.sendToCpp("test", {
-        algo: "beamhash3",
-        blob_hex: "00".repeat(44),
-        dev: "gpu1",
-        intensity: 2,
-        noncebytes: 8,
-        nonceoffset: 32,
+  // Job validation runs before any device is touched, so these need no GPU. Each worker starts with a
+  // pause: Core::prepare configures SYCL for a first GPU job (KawPoW options, C29 device checks), and a
+  // CPU-only Windows addon has no SYCL DLL to load.
+  const job = {job_id: "invalid", job_token: "token", pool_id: "pool", worker_id: "worker", thread_num: 1};
+  for (const {name, command, values, error} of [
+    {name: "batching solvers that process one header per dispatch", command: "test", error: /Single-header solvers require intensity 1/,
+      values: {algo: "beamhash3", blob_hex: "00".repeat(44), dev: "gpu1", intensity: 2, noncebytes: 8, nonceoffset: 32}},
+    {name: "GPU launch depth in the device string", command: "test", error: /GPU intensity must use the explicit job intensity field/,
+      values: {algo: "kawpow", blob_hex: "00".repeat(40), dev: "gpu1*2", noncebytes: 8, nonceoffset: 32}},
+    {name: "batched cycle solvers", command: "test", error: /Cycle solvers require batch size 1/,
+      values: {algo: "c29", blob_hex: "00".repeat(40), dev: "gpu1", intensity: 2}},
+    {name: "a C30 proof size other than 42", command: "test", error: /c30 requires proof size 42/,
+      values: {algo: "c30", blob_hex: "00".repeat(32), dev: "gpu1", intensity: 1, proofsize: 32}},
+    {name: "a nonce beyond the input blob", command: "test", error: /Nonce falls outside input blob/,
+      values: {algo: "cn/0", blob_hex: "00".repeat(40), dev: "cpu", noncebytes: 4, nonceoffset: 39}},
+    {name: "a GhostRider batch other than eight", command: "test", error: /Bad CPU batch/,
+      values: {algo: "ghostrider", blob_hex: "00".repeat(80), dev: "cpu*2"}},
+    {name: "a CryptoNight batch beyond the widest CPU kernel", command: "test", error: /Bad CPU batch/,
+      values: {algo: "cn/0", blob_hex: "00".repeat(76), dev: "cpu*6"}},
+    {name: "a malformed PearlHash base target", command: "job", error: /Bad PearlHash base target hex/,
+      values: {...job, algo: "pearlhash", target: "ffffffff", pearlhash_base_target: "zz"}},
+  ]) {
+    test(`native worker rejects ${name}`, {timeout: 5000}, async () => {
+      let message = "";
+      await new Promise((resolve, reject) => {
+        const worker = new core.AsyncWorker(
+          (/** @type {string} */ event, /** @type {NativeValues} */ reported) => {
+            if (event !== "error") {return;}
+            if (typeof reported.message !== "string") {throw new Error("Native error omitted its message");}
+            message = reported.message;
+            worker.sendToCpp("close");
+          },
+          resolve,
+          reject
+        );
+        worker.sendToCpp("pause");
+        worker.sendToCpp(command, values);
       });
+      assert.match(message, error);
     });
-    assert.match(message, /Single-header solvers require intensity 1/);
-  });
+  }
 
   test("native worker lifecycle neither hangs idle nor exits before completion", () => {
     const load = `const core = require(${JSON.stringify(addonPath)}); const noop = () => undefined;`;
