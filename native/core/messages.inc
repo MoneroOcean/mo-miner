@@ -1,3 +1,5 @@
+// Definitions of RandomX's extern BLAKE2b hooks (xmrig/crypto/randomx/blake2/blake2.h); init_runtime()
+// switches them to the SSE4.1/AVX2 versions when the CPU supports them.
 void (*rx_blake2b_compress)(blake2b_state* S, const uint8_t * block) = rx_blake2b_compress_integer;
 int (*rx_blake2b)(void* out, size_t outlen, const void* in, size_t inlen) = rx_blake2b_default;
 

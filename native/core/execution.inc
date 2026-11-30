@@ -159,6 +159,8 @@ void Core::Execute() try {
     argon2_select_impl();
     debug_async_worker("argon2 impl ", argon2_get_impl_name());
 
+    // binding.gyp builds the SSE4.1/AVX2 BLAKE2b objects only for non-Windows x64, so Windows keeps the
+    // portable hooks.
 #if !defined(_WIN32)
     const xmrig::ICpuInfo* const cpu = xmrig::Cpu::info();
     if (cpu->arch() == xmrig::ICpuInfo::ARCH_ZEN)

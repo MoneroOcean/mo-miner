@@ -1100,6 +1100,7 @@ inline sycl::event submit_verify_recovered_leaves(
     const std::uint32_t* candidate_count, const std::uint32_t* leaves,
     std::uint32_t* fields, std::uint8_t* valid, const std::uint32_t candidate_begin,
     const std::uint32_t candidate_size) {
+  // Every caller's queue is in order, so the verify kernel below sees the fields this one writes.
   queue.parallel_for<HashRecoveredLeavesKernel<Spec>>(
       sycl::range<1>(candidate_size * Spec::proof_indices),
       [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
