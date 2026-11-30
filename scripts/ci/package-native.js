@@ -79,8 +79,8 @@ function preflightPackage(env, io) {
 /** Accept only an absolute, canonical, non-link executable regular file.
  * @param {string | undefined} file @returns {file is string} */
 function canonicalExecutable(file) {
-  if (!file || !path.isAbsolute(file) || path.resolve(file) !== file ||
-      Array.from(file).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {return false;}
+  // The canonical-path comparison below implies an absolute, normalized path.
+  if (!file || Array.from(file).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {return false;}
   try {return resolveCanonicalExecutable(file) === file;} catch {return false;}
 }
 

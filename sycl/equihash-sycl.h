@@ -857,15 +857,13 @@ inline sycl::event submit_collision_round_bucketed_partitioned(
                 OutputRecord::field_count + 1 == FieldCount);
   static_assert(InputLayout::local_bins % Partitions == 0);
   constexpr unsigned work_group = InputLayout::collision_work_group;
-  constexpr unsigned selected_capacity =
-      partitioned_collision_selected_capacity<InputLayout, Partitions>;
   using Scratch = PartitionedCollisionScratch<InputLayout, Partitions>;
   const std::size_t global =
       static_cast<std::size_t>(InputLayout::bucket_count) * Partitions * work_group;
   return queue.submit([&](sycl::handler& handler) {
     Scratch scratch(handler);
     const auto cached_input =
-        collision_cache<CacheInput>(handler, selected_capacity * InputRecord::word_count);
+        collision_cache<CacheInput>(handler, Scratch::selected_capacity * InputRecord::word_count);
     handler.parallel_for<CollisionBucketPartitionedKernel<
         Spec, FieldCount, InputLayout, OutputLayout, InputRecord, OutputRecord, Partitions,
         CacheInput, Output>>(
@@ -883,10 +881,10 @@ inline sycl::event submit_collision_round_bucketed_partitioned(
             const unsigned bin =
                 InputLayout::local_bin(load_bucket_field(device_input[base + i], bucket, 0));
             const unsigned slot = scratch.select(i, bin, partition);
-            if (slot < selected_capacity) {
+            if (slot < Scratch::selected_capacity) {
               if constexpr (CacheInput) {
                 for (unsigned word = 0; word < InputRecord::word_count; ++word)
-                  cached_input[word * selected_capacity + slot] =
+                  cached_input[word * Scratch::selected_capacity + slot] =
                       device_input[base + i].words[word];
               }
             }
@@ -897,7 +895,7 @@ inline sycl::event submit_collision_round_bucketed_partitioned(
             InputRecord a_record{};
             if constexpr (CacheInput) {
               for (unsigned word = 0; word < InputRecord::word_count; ++word)
-                a_record.words[word] = cached_input[word * selected_capacity + ai];
+                a_record.words[word] = cached_input[word * Scratch::selected_capacity + ai];
             } else {
               a_record = device_input[base + a];
             }
@@ -909,7 +907,7 @@ inline sycl::event submit_collision_round_bucketed_partitioned(
               InputRecord b_record{};
               if constexpr (CacheInput) {
                 for (unsigned word = 0; word < InputRecord::word_count; ++word)
-                  b_record.words[word] = cached_input[word * selected_capacity + bi];
+                  b_record.words[word] = cached_input[word * Scratch::selected_capacity + bi];
               } else {
                 b_record = device_input[base + b];
               }
