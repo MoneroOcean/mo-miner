@@ -620,8 +620,9 @@ function runtimeSearchPathEnv(libDir, key, gpu, platform, env) {
   // Windows loads compiler runtimes and AdaptiveCpp backend-plugin dependencies through PATH.
   // Keep the selected worker ahead of the shared package root so same-named oneAPI/DPC++/ACPP
   // DLLs cannot cross-load when policy switches compiler for the next algorithm.
-  const pathKey = Object.hasOwn(env, "Path") ? "Path" :
-    Object.keys(env).find((name) => name.toLowerCase() === "path") || "PATH";
+  // Use the inherited key as enumerated, like helper.js normalizeWindowsPathKey: Windows environments
+  // answer hasOwn("Path") for an inherited "PATH" too, and a second spelling would sit beside it.
+  const pathKey = Object.keys(env).find((name) => name.toLowerCase() === "path") || "PATH";
   return {
     [pathKey]: [libDir, path.join(libDir, "hipSYCL"), sharedRuntime, env[pathKey]]
       .filter(Boolean).join(path.delimiter),

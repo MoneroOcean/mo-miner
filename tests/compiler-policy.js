@@ -5415,6 +5415,16 @@ int main(int argc, char** argv) {
       assert.equal(env["Path"], [path.join(root, "acpp-hip"),
         path.join(root, "acpp-hip", "hipSYCL"), "C:\\Windows\\System32"].join(path.delimiter));
       assert.equal(Object.hasOwn(env, "PATH"), false);
+      // An inherited "PATH" (Git Bash, MSYS) keeps its spelling even when the environment, like Windows
+      // process.env, also answers for "Path": a second key would sit beside the inherited one.
+      const inherited = new Proxy({MOM_GPU_BACKEND: "amd", MOM_NATIVE_DIR: root, PATH: "C:\\Windows"}, {
+        getOwnPropertyDescriptor: (target, name) => Reflect.getOwnPropertyDescriptor(target,
+          typeof name === "string" && name.toLowerCase() === "path" ? "PATH" : name),
+      });
+      const upper = policy.workerEnv("pearlhash", inherited, "win32");
+      assert.equal(upper["PATH"], [path.join(root, "acpp-hip"), path.join(root, "acpp-hip", "hipSYCL"), "C:\\Windows"]
+        .join(path.delimiter));
+      assert.equal(Object.hasOwn(upper, "Path"), false);
       fs.rmSync(root, {recursive: true, force: true});
     });
 
