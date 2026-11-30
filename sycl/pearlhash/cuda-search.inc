@@ -74,25 +74,18 @@ struct PearlHashCudaSearch {
   static std::array<std::filesystem::path, 3> compiler_headers() {
     std::vector<std::filesystem::path> cuda_candidates;
     if (const char* path = std::getenv("CUDA_PATH"); path && *path)
-      cuda_candidates.emplace_back(path);
+      cuda_candidates.emplace_back(std::filesystem::path(path) / "include");
     if (const char* path = std::getenv("CUDA_HOME"); path && *path)
-      cuda_candidates.emplace_back(path);
+      cuda_candidates.emplace_back(std::filesystem::path(path) / "include");
 #if defined(_WIN32)
-    cuda_candidates.emplace_back("C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.0");
-    cuda_candidates.emplace_back("C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.6");
+    cuda_candidates.emplace_back("C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.0/include");
+    cuda_candidates.emplace_back("C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.6/include");
 #else
-    cuda_candidates.emplace_back("/usr/local/cuda");
-    cuda_candidates.emplace_back("/opt/nvidia-cuda-ubuntu/usr");
+    cuda_candidates.emplace_back("/usr/local/cuda/include");
+    cuda_candidates.emplace_back("/opt/nvidia-cuda-ubuntu/usr/include");
 #endif
     const std::filesystem::path cuda_include = pearlhash_cuda_header_root(
-        nullptr,
-        [&] {
-          std::vector<std::filesystem::path> paths;
-          for (const auto& root : cuda_candidates)
-            paths.push_back(root / "include");
-          return paths;
-        }(),
-        "cuda_runtime.h");
+        nullptr, cuda_candidates, "cuda_runtime.h");
 
     std::vector<std::filesystem::path> cutlass_candidates;
 #if defined(_WIN32)
@@ -169,22 +162,6 @@ struct PearlHashCudaSearch {
     require_compact_resources(driver, device);
   }
 
-  // Newest NVRTC-supported architecture not above the device's; 0 when none qualifies.
-  static int compiler_arch(PearlHashNvrtcApi& rtc, const int device_arch) {
-    int arch_count = 0;
-    nvrtcResult arch_status = rtc.get_num_supported_archs(&arch_count);
-    if (arch_status != NVRTC_SUCCESS || arch_count <= 0 || arch_count > 256)
-      throw rtc_error(rtc, arch_status, nullptr, "nvrtcGetNumSupportedArchs(PearlHash)");
-    std::vector<int> supported_archs(static_cast<size_t>(arch_count));
-    arch_status = rtc.get_supported_archs(supported_archs.data());
-    if (arch_status != NVRTC_SUCCESS)
-      throw rtc_error(rtc, arch_status, nullptr, "nvrtcGetSupportedArchs(PearlHash)");
-    int target_arch = 0;
-    for (const int arch : supported_archs)
-      if (arch <= device_arch && arch > target_arch)
-        target_arch = arch;
-    return target_arch;
-  }
 #endif
 
   // Discovery checks the same dependencies as dispatch, without a context,
@@ -215,7 +192,7 @@ struct PearlHashCudaSearch {
       return false;
     int compiler_major = 0, compiler_minor = 0;
     require_compact(driver, rtc, device, major, minor, compiler_major, compiler_minor);
-    if (compiler_arch(rtc, 120) != 120)
+    if (mom::nvrtc_target_arch(rtc, 120, 256) != 120)
       return false;
     (void)compiler_headers();
 #endif
@@ -293,7 +270,6 @@ struct PearlHashCudaSearch {
       retained_primary = true;
       cuda_check(driver, driver.set_current(context), "cuCtxSetCurrent(PearlHash)");
 
-#if defined(MOM_EMBEDDED_CUDA_IMAGES)
       int capability_major = 0, capability_minor = 0;
       cuda_check(driver,
                  driver.device_attribute(&capability_major,
@@ -307,6 +283,8 @@ struct PearlHashCudaSearch {
           capability_minor > 9)
         throw std::string("invalid or unsupported PearlHash CUDA capability");
       const int device_arch = capability_major * 10 + capability_minor;
+
+#if defined(MOM_EMBEDDED_CUDA_IMAGES)
       if (want_compact)
         require_compact(driver, device, capability_major, capability_minor);
       const char* const profile = want_compact ? "pearl-compact"
@@ -331,21 +309,11 @@ struct PearlHashCudaSearch {
       const auto& cccl_include = includes[2];
 #endif
 
-      int capability_major = 0, capability_minor = 0;
-      cuda_check(driver,
-                 driver.device_attribute(&capability_major,
-                                         CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, device),
-                 "cuDeviceGetAttribute(PearlHash compute capability major)");
-      cuda_check(driver,
-                 driver.device_attribute(&capability_minor,
-                                         CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, device),
-                 "cuDeviceGetAttribute(PearlHash compute capability minor)");
-      const int device_arch = capability_major * 10 + capability_minor;
       int compiler_major = 0, compiler_minor = 0;
       if (want_compact)
         require_compact(driver, rtc, device, capability_major, capability_minor, compiler_major, compiler_minor);
 
-      const int target_arch = compiler_arch(rtc, device_arch);
+      const int target_arch = mom::nvrtc_target_arch(rtc, device_arch, 256);
       if (target_arch < 80)
         throw std::string("NVRTC does not support PearlHash's required compute capability 8.0+");
       if (want_compact && target_arch != device_arch)
@@ -360,7 +328,7 @@ struct PearlHashCudaSearch {
           :
 #include "cuda-kernel.inc"
       );
-      std::vector<std::string> option_storage{
+      std::vector<std::string> options{
           "--std=c++17",
           "-DPEARLHASH_RANK=" + std::to_string(rank),
           "--gpu-architecture=" + std::string(emit_cubin ? "sm_" : "compute_") +
@@ -373,15 +341,10 @@ struct PearlHashCudaSearch {
           "--device-as-default-execution-space",
           "--use_fast_math"};
       if (want_compact)
-        option_storage.emplace_back("-DDIRECT_RANK_STRIDE=1");
-      std::vector<const char*> options;
-      options.reserve(option_storage.size());
-      for (const auto& option : option_storage)
-        options.push_back(option.c_str());
-
+        options.emplace_back("-DDIRECT_RANK_STRIDE=1");
       std::ostringstream key_stream;
       key_stream << source;
-      for (const auto& option : option_storage)
+      for (const auto& option : options)
         key_stream << '\0' << option;
       key_stream << '\0' << "pearlhash-cuda-cache-v2-unified-vector128";
 #if defined(MOM_EMBEDDED_NVRTC_HEADERS)
@@ -409,45 +372,17 @@ struct PearlHashCudaSearch {
       filename << "pearlhash-cuda-" << (emit_cubin ? "sm" : "compute") << target_arch << "-"
                << std::hex << std::setw(16) << std::setfill('0')
                << mom::jit_cache::hash(key_stream.str()) << (emit_cubin ? ".cubin" : ".ptx");
-      const std::filesystem::path cache_dir = mom::jit_cache::directory();
-      const std::filesystem::path cache_path =
-          cache_dir.empty() ? std::filesystem::path{} : cache_dir / filename.str();
-      std::vector<char> code =
-          cache_path.empty() ? std::vector<char>{} : mom::jit_cache::read(cache_path);
-      if (!code.empty() && driver.module_load(&module, code.data()) != CUDA_SUCCESS) {
-        std::error_code error;
-        std::filesystem::remove(cache_path, error);
-        code.clear();
-      }
-      if (code.empty()) {
-        mom::NvrtcProgram program(rtc);
-        nvrtcResult status = rtc.create_program(
-          program.address(), source.c_str(), "pearlhash-cute.cu",
+      const auto cache_path = mom::jit_cache::file(filename.str());
+      if (!mom::jit_cache::load(cache_path, [&](const char* image) {
+            return driver.module_load(&module, image) == CUDA_SUCCESS;
+          })) {
+        auto code = mom::compile_nvrtc(rtc, source.c_str(), "pearlhash-cute.cu", "PearlHash", options, emit_cubin,
+                                       64 * 1024 * 1024,
 #if defined(MOM_EMBEDDED_NVRTC_HEADERS)
-          includes.count(), includes.sources(), includes.names());
+                                       includes.count(), includes.sources(), includes.names());
 #else
-          0, nullptr, nullptr);
+                                       0, nullptr, nullptr);
 #endif
-        if (status != NVRTC_SUCCESS)
-          throw rtc_error(rtc, status, program.get(), "nvrtcCreateProgram(PearlHash)");
-        status = rtc.compile_program(program.get(), static_cast<int>(options.size()), options.data());
-        if (status != NVRTC_SUCCESS)
-          throw rtc_error(rtc, status, program.get(), "nvrtcCompileProgram(PearlHash)");
-        size_t code_size = 0;
-        status = emit_cubin ? rtc.get_cubin_size(program.get(), &code_size)
-                            : rtc.get_ptx_size(program.get(), &code_size);
-        if (status != NVRTC_SUCCESS)
-          throw rtc_error(rtc, status, program.get(),
-                          emit_cubin ? "nvrtcGetCUBINSize(PearlHash)" : "nvrtcGetPTXSize(PearlHash)");
-        if (!code_size || code_size > 64 * 1024 * 1024)
-          throw std::string("PearlHash compiler output exceeds the cache size bound");
-        code.resize(code_size);
-        status =
-            emit_cubin ? rtc.get_cubin(program.get(), code.data()) : rtc.get_ptx(program.get(), code.data());
-        if (status != NVRTC_SUCCESS)
-          throw rtc_error(rtc, status, program.get(),
-                          emit_cubin ? "nvrtcGetCUBIN(PearlHash)" : "nvrtcGetPTX(PearlHash)");
-        program.reset();
         cuda_check(driver, driver.module_load(&module, code.data()),
                    "cuModuleLoadData(PearlHash)");
         mom::jit_cache::write(cache_path, code);

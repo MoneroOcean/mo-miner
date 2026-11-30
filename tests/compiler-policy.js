@@ -2467,7 +2467,7 @@ int main() {
     }, () => {
       const root = path.join(__dirname, "..");
       const read = (/** @type {string} */ file) => fs.readFileSync(path.join(root, file), "utf8");
-      const kawpow = read("sycl/kawpow/state.inc"), etchash = read("sycl/etchash/state.inc");
+      const kawpow = read("sycl/kawpow/state.inc"), ethashDag = read("sycl/ethash-dag.inc");
       const library = read("sycl/lib-internal.h");
       const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-ethash-dag-chunks-"));
       try {
@@ -2476,10 +2476,10 @@ int main() {
           extractCppBlock(library, "inline bool mom_parse_env_u32("));
         fs.writeFileSync(path.join(fixture, "round-up-size.inc"),
           extractCppBlock(library, "inline size_t mom_round_up_size("));
+        fs.writeFileSync(path.join(fixture, "ethash_dag_chunk.inc"),
+          extractCppBlock(ethashDag, "inline uint32_t ethash_dag_chunk_nodes("));
         fs.writeFileSync(path.join(fixture, "kawpow_dag_chunk.inc"),
           extractCppBlock(kawpow, "  static uint32_t kawpow_dag_chunk_nodes("));
-        fs.writeFileSync(path.join(fixture, "etchash_dag_chunk.inc"),
-          extractCppBlock(etchash, "  static uint32_t etchash_dag_chunk_nodes("));
         for (const windows of [false, true]) {
           const executable = path.join(fixture, windows ? "windows" : "linux");
           const compiled = spawnSync("c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
@@ -3660,7 +3660,7 @@ inline uint64_t bitselect(const uint64_t a, const uint64_t b, const uint64_t c) 
 }
 } // namespace sycl
 
-inline constexpr unsigned cn_gpu_lanes_per_hash = 16;
+#include "launch.h"
 template <typename T> inline T mom_rotate(const T value, const T amount) {
   return std::rotl(value, static_cast<int>(amount & (sizeof(T) * 8 - 1)));
 }
@@ -4024,18 +4024,14 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       const nvrtcHeader = fs.readFileSync(path.join(root, "nvrtc-api.h"), "utf8");
       const helpers = cudaHeader.indexOf("inline void cuda_check(");
       const cudaNamespaceEnd = cudaHeader.lastIndexOf("} // namespace mom");
-      const rtcErrorStart = nvrtcHeader.indexOf("inline std::string rtc_error(");
-      const nvrtcNamespaceEnd = nvrtcHeader.lastIndexOf("} // namespace mom");
       assert.ok(helpers >= 0 && cudaNamespaceEnd > helpers);
-      assert.ok(rtcErrorStart >= 0 && nvrtcNamespaceEnd > rtcErrorStart);
-      const owner = extractCppBlock(nvrtcHeader, "class NvrtcProgram {") + ";\n";
       const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-nvrtc-program-"));
       const source = path.join(fixture, "nvrtc-program.cpp");
       const executable = path.join(fixture, "nvrtc_program");
       try {
         fs.copyFileSync(path.join(__dirname, "native/nvrtc-program.cpp"), source);
-        fs.writeFileSync(path.join(fixture, "api.inc"), "namespace mom {\n" + owner +
-        cudaHeader.slice(helpers, cudaNamespaceEnd) + nvrtcHeader.slice(rtcErrorStart, nvrtcNamespaceEnd) + "\n}\n");
+        fs.writeFileSync(path.join(fixture, "api.inc"), `#include "${path.join(root, "rtc-program.h")}"\nnamespace mom {\n` +
+          cudaHeader.slice(helpers, cudaNamespaceEnd) + nvrtcHeader.slice(nvrtcHeader.indexOf("using NvrtcProgram =")));
         const cn = fs.readFileSync(path.join(root, "cn-gpu/cuda-jit.inc"), "utf8");
         const cnEnd = cn.indexOf("  void launch(");
         const cnDestructor = cn.indexOf("  ~CnGpuCudaExpand()");
@@ -4051,7 +4047,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
         fs.writeFileSync(path.join(fixture, "pearl.inc"), pearl.slice(0, pearlEnd) +
         pearl.slice(pearlDestructor, pearlClassEnd) + "\n};\n");
         const compiled = spawnSync("c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
-          "-pedantic", "-DMOM_SYCL_HAS_CUDA=1", "-DMOM_FIXTURE_HAS_OWNER=1", "-I", path.join(root, "cn-gpu"),
+          "-pedantic", "-DMOM_SYCL_HAS_CUDA=1", "-I", path.join(root, "cn-gpu"),
           "-I", path.join(root, "pearlhash"), source, "-o", executable], {encoding: "utf8"});
         assert.equal(compiled.status, 0, compiled.error?.message || compiled.stderr);
         const cases = [
@@ -4161,7 +4157,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
             entry.replace(clear, "sycl_wait_and_throw(state.queue.memset(state.result, 0, sizeof(Result)), state.device);"));
           const compiled = spawnSync("c++", ["-std=c++17", "-O0", "-Wall", "-Wextra", "-Werror", "-pedantic",
             "-fsanitize=address", "-fsanitize-address-use-after-scope", "-fno-omit-frame-pointer",
-            ...(process.platform === "linux" ? ["-fno-pie", "-no-pie"] : []), source, "-o", executable],
+            ...(process.platform === "linux" ? ["-fno-pie", "-no-pie"] : []), "-I", root, source, "-o", executable],
           {encoding: "utf8"});
           assert.equal(compiled.status, 0, compiled.error?.message || compiled.stderr);
           const result = spawnSync(executable, [], {encoding: "utf8", timeout: 5000});
@@ -4185,7 +4181,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       const directory = path.join(__dirname, "../sycl/cn-gpu");
       const cudaHeader = fs.readFileSync(path.join(directory, "../cuda-api.h"), "utf8");
       const nvrtcHeader = fs.readFileSync(path.join(directory, "../nvrtc-api.h"), "utf8");
-      const owner = extractCppBlock(nvrtcHeader, "class NvrtcProgram {") + ";\n";
+
       const entry = fs.readFileSync(path.join(directory, "cn-gpu.cpp"), "utf8");
       const start = entry.indexOf("  bool native_expansion = false;");
       const end = entry.indexOf("  if (!native_expansion) {", start);
@@ -4245,6 +4241,7 @@ struct queue { device get_device() const { return {}; } };
 template<backend> CUdevice get_native(const device&) { return 0; }
 }
 static bool mom_is_cuda(const sycl::device& device) { return device.cuda; }
+#include "${path.resolve(directory, "../rtc-program.h")}"
 namespace mom {
 struct CudaDriverApi {
   std::string error = "driver-unavailable";
@@ -4322,6 +4319,9 @@ struct NvrtcApi {
   int (*get_supported_archs)(int*) = nullptr;
   int (*get_cubin_size)(void*, size_t*) = nullptr;
   int (*get_cubin)(void*, char*) = nullptr;
+  int (*get_log_size)(void*, size_t*) = nullptr;
+  int (*get_log)(void*, char*) = nullptr;
+  const char* (*error_string)(int) = +[](int) { return "compiler error"; };
   int (*create_program)(void**, const char*, const char*, int, const char* const*, const char* const*) =
       +[](void** out, const char*, const char*, int, const char* const*, const char* const*) {
         ++counts.create_program;
@@ -4344,16 +4344,17 @@ struct NvrtcApi {
     return 0;
   };
 };
-${owner}
 void cuda_check(const CudaDriverApi&, int status, const char* message) {
   if (status != CUDA_SUCCESS) throw std::string(message);
 }
 ${extractCppBlock(cudaHeader, "inline void cuda_check_submitted(")}
-std::string rtc_error(const NvrtcApi&, int, void*, const char* message) { return message; }
+using NvrtcProgram = RtcProgram<NvrtcApi, nvrtcProgram>;
+${extractCppBlock(nvrtcHeader, "inline int nvrtc_target_arch(")}
+${extractCppBlock(nvrtcHeader, "inline std::vector<char> compile_nvrtc(")}
 namespace jit_cache {
 uint64_t hash(const std::string&) { return 1; }
-std::filesystem::path directory() { return {}; }
-std::vector<char> read(const std::filesystem::path&) { return {}; }
+std::filesystem::path file(const std::string&) { return {}; }
+template <typename Loader> bool load(const std::filesystem::path&, Loader) { return false; }
 void write(const std::filesystem::path&, const std::vector<char>&) {}
 }
 }
@@ -4507,13 +4508,12 @@ int main(int argc, char** argv) {
     }, async (t) => {
       const root = path.join(__dirname, "../sycl");
       const header = fs.readFileSync(path.join(root, "hiprtc-api.h"), "utf8");
-      const owner = extractCppBlock(header, "class HiprtcProgram {") + ";\n";
       const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-hiprtc-program-"));
       const source = path.join(fixture, "hiprtc-program.cpp");
       const executable = path.join(fixture, "hiprtc_program");
       try {
         fs.copyFileSync(path.join(__dirname, "native/hiprtc-program.cpp"), source);
-        fs.writeFileSync(path.join(fixture, "owner.inc"), "namespace mom {\n" + owner + "}\n");
+        fs.writeFileSync(path.join(fixture, "owner.inc"), `#include "${path.join(root, "rtc-program.h")}"\nnamespace mom { using HiprtcProgram = RtcProgram<HiprtcApi, hiprtcProgram>; }\n`);
         fs.writeFileSync(path.join(fixture, "capability.inc"), "namespace mom {\n" +
           extractCppBlock(header, "inline bool hip_gfx12_int8_wmma_supported(") + "}\n");
         fs.writeFileSync(path.join(fixture, "compile.inc"), "namespace mom {\n" +
@@ -4530,7 +4530,7 @@ int main(int argc, char** argv) {
         assert.ok(pearlEnd > 0);
         fs.writeFileSync(path.join(fixture, "pearl.inc"), pearl.slice(0, pearlEnd) + "#endif\n};\n");
         const compiled = spawnSync("c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
-          "-pedantic", "-DMOM_SYCL_HAS_HIP=1", "-DMOM_FIXTURE_HAS_OWNER=1", "-I", path.join(root, "pearlhash"),
+          "-pedantic", "-DMOM_SYCL_HAS_HIP=1", "-I", path.join(root, "pearlhash"),
           source, "-o", executable], {encoding: "utf8"});
         assert.equal(compiled.status, 0, compiled.error?.message || compiled.stderr);
         const cases = [
@@ -4551,7 +4551,8 @@ int main(int argc, char** argv) {
         for (const [algorithm, name] of ["Octopus", "WalaHash", "PearlHash"].entries()) {
           await t.test(name, {concurrency: false}, async (algorithmTest) => {
             const faults = [...cases.entries()];
-            if (algorithm < 2) {faults.push([17, "empty compiler output cannot load a module"]);}
+            faults.push([17, "empty compiler output cannot load a module"]);
+            if (name === "PearlHash") {faults.push([18, "oversized compiler output cannot load a module"]);}
             for (const [id, description] of faults) {
               await algorithmTest.test(name + ": " + description, () => {
                 const result = spawnSync(executable, [String(algorithm + 1), String(id)], {encoding: "utf8"});
@@ -6994,6 +6995,7 @@ int main(int argc, char** argv) {
     }, async (t) => {
       const root = path.join(__dirname, "..");
       const octopus = readSyclSource(path.join(root, "sycl/octopus/octopus.cpp"));
+      const ethashDag = fs.readFileSync(path.join(root, "sycl/ethash-dag.inc"), "utf8");
       const execution = fs.readFileSync(path.join(root, "native/core/execution.inc"), "utf8");
       const library = fs.readFileSync(path.join(root, "sycl/lib-internal.h"), "utf8");
       /** @param {string} source @param {string} start @param {string} end */
@@ -7017,6 +7019,8 @@ int main(int argc, char** argv) {
         fs.writeFileSync(path.join(fixture, "state.inc"),
           extractCppBlock(octopus, "  void ensure_dag(") + "\n" +
           extractCppBlock(octopus, "  void ensure_epoch(") + "\n");
+        fs.writeFileSync(path.join(fixture, "generate-dag.inc"),
+          extractCppBlock(ethashDag, "void generate_ethash_dag("));
         fs.writeFileSync(path.join(fixture, "usm.inc"), extractCppBlock(library, "class UsmPtr {") + ";\n");
         const hits = fs.readFileSync(path.join(root, "sycl/pow-hits.h"), "utf8");
         fs.writeFileSync(path.join(fixture, "result.inc"),
@@ -7229,7 +7233,7 @@ int main(int argc, char** argv) {
         const compiled = spawnSync("c++", ["-std=c++17", "-O0", "-Wall", "-Wextra", "-Werror",
           "-pedantic", "-fsanitize=address", "-fsanitize-address-use-after-scope",
           "-fno-omit-frame-pointer", ...(process.platform === "linux" ? ["-fno-pie", "-no-pie"] : []),
-          source, "-o", executable], {encoding: "utf8"});
+          "-I", path.join(root, ".."), source, "-o", executable], {encoding: "utf8"});
         assert.equal(compiled.error, undefined);
         assert.equal(compiled.signal, null);
         assert.equal(compiled.status, 0, compiled.stderr);

@@ -26,8 +26,6 @@ const {isObject, isPositiveNumber, parseUint64Decimal} = require("../helper/vali
  *   pool_log_json: (pool_id: number, level: number, prefix: string, json: object) => void,
  *   pool_message: (pool_id: number, json: PoolMessage, set_job: (job: PoolJob) => MiningJob) => unknown,
  *   pool_str: (pool_id: number) => string,
- *   usesCortex: (pool: PoolConfig) => boolean,
- *   usesIronfish: (pool: PoolConfig) => boolean,
  *   usesMiningSubscribe: (pool: PoolConfig) => boolean,
  *   poolWrite: (pool_id: number, json: UnknownRecord) => unknown,
  *   switchPool: (pool_id: number, set_job: (job: PoolJob) => MiningJob) => unknown,
@@ -39,7 +37,7 @@ module.exports = ({
   poolProtocol, pool_log, pool_log1, pool_log_str,
   poolErrorText,
   pool_log_json,
-  pool_message, pool_str, usesCortex, usesIronfish, usesMiningSubscribe,
+  pool_message, pool_str, usesMiningSubscribe,
   poolWrite, switchPool,
 }) => {
 
@@ -214,7 +212,8 @@ module.exports = ({
   function handlePoolConnect(pool_id, socket, pool) {
     if (!isCurrentPoolSocket(pool_id, socket)) {return;}
     pool_log1(pool_id, "Connected to the pool");
-    if (usesIronfish(pool)) {
+    const protocol = poolProtocol(pool);
+    if (protocol === "ironfish") {
       // Iron Fish custom OBJECT stratum: a single mining.subscribe push carries the wallet+worker
       // (publicAddress) and the agent; the pool replies with mining.subscribed (handled by method).
       // No separate authorize. extend:["mining.submitted"] requests the submit-result push.
@@ -223,17 +222,12 @@ module.exports = ({
         body: {version: 3, agent: o.agent_str, publicAddress: pool.login, extend: ["mining.submitted"]}
       });
     }
-    if (usesCortex(pool)) {
+    if (protocol === "cortex") {
       // Live Cortex pools use request-style JSON-RPC rather than mining.subscribe/authorize.
       pool.pending_cortex_login = true;
       return poolWrite(pool_id, {
         id: 72, jsonrpc: "2.0", method: "ctxc_submitLogin",
         params: [pool.login], worker: pool.worker || "mom",
-      });
-    }
-    if (pool.use_subscribe === false) {
-      return poolWrite(pool_id, {
-        jsonrpc: "2.0", id: 1, method: "login", params: poolLoginParams(pool)
       });
     }
     if (pearlhashUsesSubscribe(pool)) {
@@ -248,29 +242,25 @@ module.exports = ({
         params: {...loginWorker(pool), pass: pool.pass}
       });
     }
-    if (poolProtocol(pool) === "beam") {
+    if (protocol === "beam" && pool.use_subscribe !== false) {
       // Beam JSON-RPC: a single `login` with the wallet/api_key (the pool replies with a `result`
       // message carrying code:0 and the nonceprefix). No mining.subscribe handshake.
       return poolWrite(pool_id, {
         jsonrpc: "2.0", id: "login", method: "login", api_key: pool.login
       });
     }
-    if (poolProtocol(pool) === "conflux") {
+    if (protocol === "conflux" && pool.use_subscribe !== false) {
       return poolWrite(pool_id, {
         jsonrpc: "2.0", id: 1, method: "mining.subscribe",
         params: [pool.login, ""]
       });
     }
-    let request;
-    if (poolProtocol(pool) === "xelis") {
-      request = {jsonrpc: "2.0", id: 1, method: "mining.subscribe", params: [o.agent_str, ["xel/v3"]]};
-    } else if (usesMiningSubscribe(pool)) {
-      request = {jsonrpc: "2.0", id: 1, method: "mining.subscribe", params: [o.agent_str]};
-    } else {
-      request = {jsonrpc: "2.0", id: 1, method: "login", params: poolLoginParams(pool)};
+    if (usesMiningSubscribe(pool)) {
+      pool.pending_subscribe = true;
+      const params = protocol === "xelis" ? [o.agent_str, ["xel/v3"]] : [o.agent_str];
+      return poolWrite(pool_id, {jsonrpc: "2.0", id: 1, method: "mining.subscribe", params});
     }
-    if (request.method === "mining.subscribe") {pool.pending_subscribe = true;}
-    return poolWrite(pool_id, request);
+    return poolWrite(pool_id, {jsonrpc: "2.0", id: 1, method: "login", params: poolLoginParams(pool)});
   }
 
   // Accumulate socket data into lines, bounded by max_pool_data_buffer.

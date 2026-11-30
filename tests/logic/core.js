@@ -2366,6 +2366,7 @@ describe("Difficulty and target conversion", () => {
     assert.equal(helper.formatHashCount(583796823439n), "583.80 GH");
     assert.equal(helper.formatHashCount(56546580n), "56.55 MH");
     assert.equal(helper.formatHashCount(12004n), "12.00 KH");
+    assert.equal(helper.formatHashCount("9024999999999999"), "9.02 PH");
     assert.equal(helper.fullDiff2Target(1.5), "aa".repeat(32));
     assert.equal(helper.fullDiff2Target(".5"), "ff".repeat(32));
     assert.equal(helper.fullDiff2Target("1."), "ff".repeat(32));

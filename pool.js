@@ -925,7 +925,7 @@ function handleIronfishMessage(pool_id, json, setJob) {
   if (json.error !== undefined && json.error !== null) {
     const pool = poolAt(pool_id);
     const nestedId = isObject(json.error) ? json.error["id"] : undefined;
-    const responseId = nestedId ?? json.id;
+    const responseId = normalizedResponseId(nestedId ?? json.id);
     const errMsg = poolErrorText(pool_id, json.error);
     // handleLoginResponse also drops a job held for authorization.
     if (json.method === "mining.subscribed") {
@@ -936,11 +936,11 @@ function handleIronfishMessage(pool_id, json, setJob) {
       handleShareResponse(pool_id, true, false, errMsg);
       return true;
     }
-    if (responseId === 1 || responseId === "1") {
+    if (responseId === 1) {
       handleLoginResponse(pool_id, true, false, errMsg, json);
       return true;
     }
-    if (responseId === 2 || responseId === "2") {
+    if (responseId === 2) {
       handleShareResponse(pool_id, true, false, errMsg);
       return true;
     }
@@ -1107,7 +1107,7 @@ const {connectPoolThrottle} = require("./pool/connection")({
   poolProtocol, pool_log: poolLog, pool_log_str: poolLogText,
   pool_log1: poolLog1,
   poolErrorText, pool_log_json: poolLogJson, pool_message: receivePoolMessage, pool_str: poolName,
-  usesCortex, usesIronfish, usesMiningSubscribe,
+  usesMiningSubscribe,
   poolWrite: (...args) => module.exports.pool_write(...args),
   switchPool: (...args) => module.exports.switch_pool(...args),
 });

@@ -236,13 +236,8 @@ static void clear_fn() {
   ++clears;
   m_has_fn = false;
 }
-static void send_last_nonce(std::uint64_t, unsigned, int, int, int) {}
-static void send_result(std::uint64_t nonce, unsigned, const std::uint8_t* hash,
-                         const std::uint32_t* edges, unsigned proof) {
-  require(nonce >= 71 && hash[0] == 42 && edges[41] == 41 && proof == 42,
-          "successful Core result changed");
-  ++results;
-}
+static std::uint64_t reported_last_nonce = 0;
+static void send_last_nonce(std::uint64_t nonce, unsigned, int, int, int) { reported_last_nonce = nonce; }
 enum class DEV { C29_GPU, C30_GPU, PEARLHASH_GPU, ZCASH_EQUIHASH_GPU, BEAMHASH3_GPU };
 static std::uint64_t pearlhash_attempt_hashes(unsigned, unsigned, unsigned, unsigned) { return 0; }
 static std::atomic<std::uint64_t> m_hash_count{0};
@@ -254,7 +249,12 @@ static void compute_owner(std::uint8_t* output, std::uint32_t* edges) {
   const auto m_input = input;
   const unsigned m_input_len = sizeof(input);
   const auto m_output = output;
-  void* m_spads = edges;
+  void* m_gpu_aux = edges;
+  const auto send_cycle_result = [&](std::uint64_t nonce) {
+    require(nonce >= 71 && output[0] == 42 && edges[41] == 41 && m_cuckaroo_proof_size == 42,
+            "successful Core result changed");
+    ++results;
+  };
   const std::string m_dev_str = "fixture", m_algo_str = "c30";
   const unsigned m_pearlhash_n = 1, m_pearlhash_k = 1, m_pearlhash_rank = 1;
   const std::uint64_t m_target = 1, m_nonce_step = 1, m_nicehash_mask = 0;
@@ -320,6 +320,13 @@ static void run() {
   } else {
     require(output[0] == 42 && edges[41] == 41 && cycles == calls && graph_handoff_ok,
             "successful graph changed");
+  }
+  if (owner && !kind) {
+    m_nonce64 = UINT64_MAX;
+    compute_owner(output, edges);
+    require(!m_has_fn && m_nonce64 == UINT64_MAX && reported_last_nonce == m_nonce64,
+            "exhausted C30 worker lost its last valid nonce before close/job replacement");
+    m_nonce64 = 71;
   }
   // Only an explicit later job reactivates the owner; reuse is not claimed as real GPU recovery.
   kind = 0;

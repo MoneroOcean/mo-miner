@@ -12,34 +12,16 @@
 #include "nvrtc-api.h"
 #endif
 
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
 #include "../runtime/system-driver.h"
-#else
-#include <dlfcn.h>
-#endif
-
 #include <string>
 
 namespace mom {
 
 // Process-lifetime driver entrypoints; optional acceleration must check availability before use.
 class CudaDriverApi {
-#if defined(_WIN32)
-  HMODULE library_ = nullptr;
-#else
-  void* library_ = nullptr;
-#endif
-
   template <typename T>
   bool load_symbol(T& output, const char* const name) {
-#if defined(_WIN32)
-    output = reinterpret_cast<T>(GetProcAddress(library_, name));
-#else
-    output = reinterpret_cast<T>(dlsym(library_, name));
-#endif
+    output = runtime::systemDriverSymbol<runtime::SystemDriver::cuda, T>(name);
     if (output)
       return true;
     error = std::string("missing CUDA driver symbol ") + name;
@@ -48,13 +30,8 @@ class CudaDriverApi {
 
   // Load required calls first, then optional extended calls without losing basic driver support.
   CudaDriverApi() {
-#if defined(_WIN32)
-    // Reuse the native loader: a system driver must never come from CWD or PATH.
-    library_ = runtime::systemDriverLibrary<runtime::SystemDriver::cuda>();
-#else
-    library_ = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
-#endif
-    if (!library_) {
+    // The shared loader pins the process-lifetime driver (System32 only on Windows).
+    if (!runtime::systemDriverLibrary<runtime::SystemDriver::cuda>()) {
       error = "the CUDA driver library is not installed";
       return;
     }
@@ -104,7 +81,7 @@ public:
   std::string error;
 
   bool basic_available() const {
-    return library_ && init && device_attribute && retain_primary && release_primary &&
+    return init && device_attribute && retain_primary && release_primary &&
            set_current && module_load && module_unload && module_function && launch &&
            event_create && event_destroy && event_record && event_query && error_string;
   }

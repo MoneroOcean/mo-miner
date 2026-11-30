@@ -1,13 +1,12 @@
 #include <cstddef>
 
 const unsigned HASH_DATA_AREA = 136;
-const unsigned CN_MEMORY = 2 * 1024 * 1024;
 const unsigned CN_GPU_ITER = 0xC000;
 const uint32_t CN_GPU_MASK = 0x1FFFC0;
 
-const unsigned CN_MEMORY4 = CN_MEMORY / sizeof(uint32_t);
-const unsigned CN_MEMORY8 = CN_MEMORY / sizeof(uint64_t);
-const unsigned CN_MEMORY16 = CN_MEMORY / sizeof(sycl::uint4);
+const unsigned CN_MEMORY4 = cn_gpu_scratchpad_bytes / sizeof(uint32_t);
+const unsigned CN_MEMORY8 = cn_gpu_scratchpad_bytes / sizeof(uint64_t);
+const unsigned CN_MEMORY16 = cn_gpu_scratchpad_bytes / sizeof(sycl::uint4);
 
 // Hash 8192 crosses the 32-bit word-offset boundary; widen before multiplying.
 constexpr std::size_t cn_gpu_scratchpad_word_offset(const std::size_t hash_index) {

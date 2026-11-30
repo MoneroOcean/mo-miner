@@ -4,6 +4,8 @@
 
 // Compiler-only NVRTC contract; CUDA driver declarations remain in cuda-api.h.
 
+#include "rtc-program.h"
+
 #include <nvrtc.h>
 
 #if defined(_WIN32)
@@ -15,7 +17,9 @@
 #include <dlfcn.h>
 #endif
 
+#include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace mom {
 
@@ -159,45 +163,53 @@ public:
   }
 };
 
-// Own only the temporary compiler program; release it before loading the resulting module.
-class NvrtcProgram {
-  NvrtcApi& api_;
-  nvrtcProgram program_ = nullptr;
+using NvrtcProgram = RtcProgram<NvrtcApi, nvrtcProgram>;
 
-public:
-  // Construct after ptx_available()/cubin_available() validates the compiler entry points.
-  explicit NvrtcProgram(NvrtcApi& api) noexcept : api_(api) {}
-  NvrtcProgram(const NvrtcProgram&) = delete;
-  NvrtcProgram& operator=(const NvrtcProgram&) = delete;
+// Select the newest architecture supported by both the compiler and device. Only an exact
+// match can emit a CUBIN; the caller chooses its PTX floor for newer devices.
+inline int nvrtc_target_arch(NvrtcApi& api, int device_arch, int max_count) {
+  int count = 0;
+  nvrtcResult status = api.get_num_supported_archs(&count);
+  if (status != NVRTC_SUCCESS)
+    throw std::runtime_error(rtc_error(api, status, nullptr, "nvrtcGetNumSupportedArchs"));
+  if (count <= 0 || count > max_count)
+    throw std::runtime_error("invalid NVRTC architecture count");
+  std::vector<int> archs(static_cast<size_t>(count));
+  status = api.get_supported_archs(archs.data());
+  if (status != NVRTC_SUCCESS)
+    throw std::runtime_error(rtc_error(api, status, nullptr, "nvrtcGetSupportedArchs"));
+  int target = 0;
+  for (int arch : archs)
+    if (arch <= device_arch && arch > target)
+      target = arch;
+  return target;
+}
 
-  nvrtcProgram* address() noexcept { return &program_; }
-  nvrtcProgram get() const noexcept { return program_; }
-
-  // Clear ownership before destruction so cleanup faults cannot cause a repeated destroy.
-  void reset() noexcept {
-    if (!program_)
-      return;
-    nvrtcProgram program = program_;
-    program_ = nullptr;
-    (void)api_.destroy_program(&program);
-  }
-
-  ~NvrtcProgram() {
-    reset();
-  }
-};
-
-// Attach the compiler's build log while the temporary program still owns it.
-inline std::string rtc_error(NvrtcApi& api, const nvrtcResult status, nvrtcProgram program,
-                             const char* const operation) {
-  size_t size = 0;
-  std::string log;
-  if (program && api.get_log_size(program, &size) == NVRTC_SUCCESS && size) {
-    log.resize(size);
-    (void)api.get_log(program, log.data());
-  }
-  return std::string(operation) + ": " + api.error_string(status) +
-         (log.empty() ? "" : "\n" + log);
+// Compile to a bounded CUBIN or PTX. Destroy the program (including on failure) before the
+// caller passes the image to the driver. Header arrays, when present, are owned by the caller.
+inline std::vector<char> compile_nvrtc(NvrtcApi& api, const char* source, const char* filename,
+                                       const char* algorithm, const std::vector<std::string>& options,
+                                       bool cubin, size_t max_bytes, int header_count = 0,
+                                       const char* const* headers = nullptr, const char* const* names = nullptr) {
+  NvrtcProgram program(api);
+  const auto check = [&](nvrtcResult status, const char* operation) {
+    if (status != NVRTC_SUCCESS)
+      throw std::runtime_error(rtc_error(api, status, program.get(), std::string(operation) + "(" + algorithm + ")"));
+  };
+  check(api.create_program(program.address(), source, filename, header_count, headers, names),
+        "nvrtcCreateProgram");
+  std::vector<const char*> argv;
+  for (const auto& option : options)
+    argv.push_back(option.c_str());
+  check(api.compile_program(program.get(), static_cast<int>(argv.size()), argv.data()), "nvrtcCompileProgram");
+  size_t bytes = 0;
+  check((cubin ? api.get_cubin_size : api.get_ptx_size)(program.get(), &bytes),
+        cubin ? "nvrtcGetCUBINSize" : "nvrtcGetPTXSize");
+  if (!bytes || bytes > max_bytes)
+    throw std::runtime_error(std::string(algorithm) + " NVRTC output size is outside its allowed range");
+  std::vector<char> image(bytes);
+  check((cubin ? api.get_cubin : api.get_ptx)(program.get(), image.data()), cubin ? "nvrtcGetCUBIN" : "nvrtcGetPTX");
+  return image;
 }
 
 } // namespace mom

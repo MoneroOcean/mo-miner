@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const nodeNet = require("node:net");
 const {Socket, connect, isIP} = require("../runtime/net");
+const bytes = require("../runtime/bytes");
 const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
 const esbuild = require("esbuild");
 
@@ -149,6 +150,13 @@ test.describe("Native TCP adapter", {concurrency: false}, () => {
     assert.throws(() => client.write(array), {code: "ERR_INVALID_ARG_TYPE"});
     assert.throws(() => client.write(buffer), {code: "ERR_INVALID_ARG_TYPE"});
     assert.equal(writes.length, 0);
+  });
+  test("the standalone Buffer marker cannot turn a plain object into a byte view", t => {
+    const polyfill = require("buffer/").Buffer;
+    const spoof = {_isBuffer: true, buffer: new ArrayBuffer(2), byteOffset: 0, byteLength: 2};
+    assert.equal(polyfill.isBuffer(spoof), true);
+    t.mock.method(Buffer, "isBuffer", polyfill.isBuffer);
+    assert.throws(() => bytes(spoof), {code: "ERR_INVALID_ARG_TYPE"});
   });
   test("binary reads expose a Buffer rather than its backing ArrayBuffer", () => {
     const client = socket(); let received;

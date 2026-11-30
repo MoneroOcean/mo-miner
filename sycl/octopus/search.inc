@@ -3,15 +3,6 @@ template <bool FULL_DAG> class OctopusScalarSearchKernel;
 template <bool FULL_DAG> class OctopusBatchedSearchKernel;
 class OctopusCooperativeSearchKernel;
 
-// Keep Octopus's existing chunk/wait boundary while sharing the consensus node transform.
-static sycl::event build_dag(sycl::queue& queue, const uint32_t* const cache,
-                             const uint32_t cache_nodes,
-                             uint32_t* const dag, const uint32_t start, const uint32_t count) {
-  const FastModData cache_mod = make_fast_mod_data(cache_nodes);
-  return submit_ethash_dag_chunk<DATASET_PARENTS, size_t>(queue, cache, cache_mod, dag, start,
-                                                          count, 128);
-}
-
 // Submit the one-nonce-per-work-group reference kernel (MOM_OCTOPUS_SCALAR correctness oracle).
 template <bool FULL_DAG>
 static sycl::event

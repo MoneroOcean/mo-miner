@@ -148,19 +148,14 @@ public:
 
   // DAG nodes per dispatch, or 0 for one dispatch; MOM_KAWPOW_DAG_CHUNK_NODES overrides.
   static uint32_t kawpow_dag_chunk_nodes(const sycl::device& dev) {
-    uint32_t parsed;
-    if (mom_parse_env_u32("MOM_KAWPOW_DAG_CHUNK_NODES", parsed))
-      return parsed;
-    // Integrated GPUs also serve the desktop and need short, completed command lists between
-    // dispatches. Limit each launch to 256 KiB; this only affects one-time DAG construction.
-    if (is_integrated_gpu(dev))
-      return 1u << 12;
 #if defined(_WIN32)
-    // Bound WDDM dispatch time: a full ProgPoW DAG can otherwise remain in a GPU driver for minutes.
-    if (mom_is_cuda(dev) || mom_is_hip(dev))
-      return 1u << 18;
+    // Bound WDDM dispatch time for CUDA/HIP drivers.
+    const uint32_t gpu_default = (mom_is_cuda(dev) || mom_is_hip(dev)) ? (1u << 18) : 0;
+#else
+    constexpr uint32_t gpu_default = 0;
 #endif
-    return 0; // Single full-DAG dispatch for other discrete GPUs.
+    // Other discrete GPUs use one full-DAG dispatch unless the operator overrides this default.
+    return ethash_dag_chunk_nodes(dev, "MOM_KAWPOW_DAG_CHUNK_NODES", gpu_default);
   }
 
   // Invalidate DAG/program keys along with their persistent allocations.
@@ -226,13 +221,15 @@ public:
     mom_resize_usm(queue, light_cache, light_cache_words, new_light_cache_words, shared_dag, failure);
     mom_resize_usm(queue, dag, dag_words, new_dag_words, shared_dag, failure);
 
-    upload_ethash_light_cache(queue, device, light_cache, host_cache, shared_dag, "kawpow cache upload");
-
-    const uint32_t light_nodes = static_cast<uint32_t>(new_light_cache_words / NODE_WORDS);
+    upload_ethash_light_cache(queue, device, light_cache, host_cache, shared_dag,
+                              "kawpow cache upload");
+    const uint32_t light_nodes =
+        static_cast<uint32_t>(new_light_cache_words / NODE_WORDS);
     generate_ethash_dag<KAWPOW_DATASET_PARENTS>(
         queue, device, light_cache, light_nodes, dag,
         static_cast<uint32_t>(new_dag_words / NODE_WORDS),
-        ethash_dag_workgroup(device, "MOM_KAWPOW_DAG_WORKGROUP"), kawpow_dag_chunk_nodes(device));
+        ethash_dag_workgroup(device, "MOM_KAWPOW_DAG_WORKGROUP"),
+        kawpow_dag_chunk_nodes(device));
 
     epoch = new_epoch;
     if (should_log) {

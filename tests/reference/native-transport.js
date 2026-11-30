@@ -47,8 +47,7 @@ async function transport(encrypted, fingerprint = "") {
           pool.socket = null;
         } else {received.push(json);}
       },
-      pool_str: () => "loopback", usesCortex: () => false,
-      usesIronfish: () => false, usesMiningSubscribe: () => false,
+      pool_str: () => "loopback", usesMiningSubscribe: () => false,
       poolWrite: (_id, json) => {
         login.push(json);
         pool.socket?.write(JSON.stringify(json) + "\n");

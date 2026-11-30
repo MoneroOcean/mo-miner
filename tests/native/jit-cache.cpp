@@ -1,5 +1,6 @@
 #include "../../sycl/jit-cache.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -61,6 +62,18 @@ void test_read_write(const std::filesystem::path& root) {
   assert(mom::jit_cache::read(explicit_path) == bytes);
 
   assert(mom::jit_cache::read(root / "missing.bin").empty());
+  // A rejected image must fall through to recompilation. A missing image never reaches the driver.
+  assert(mom::jit_cache::load(explicit_path, [&](const char* image) {
+    return std::equal(bytes.begin(), bytes.end(), image);
+  }));
+  // A different worker can publish a new image while this driver is checking the old one.
+  const std::vector<char> replacement{'n', 'e', 'w'};
+  assert(!mom::jit_cache::load(explicit_path, [&](const char*) {
+    mom::jit_cache::write(explicit_path, replacement);
+    return false;
+  }));
+  assert(mom::jit_cache::read(explicit_path) == replacement);
+  assert(!mom::jit_cache::load(root / "missing.bin", [](const char*) { assert(false); return true; }));
   const std::filesystem::path empty_path = root / "empty.bin";
   {
     std::ofstream stream(empty_path, std::ios::binary);

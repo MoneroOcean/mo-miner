@@ -154,10 +154,8 @@ public:
     const uint32_t chunk =
         1U << 18; // Keep individual dispatches below Windows WDDM watchdog limits.
     try {
-      for (uint32_t offset = 0; offset < nodes; offset += chunk) {
-        const uint32_t count = std::min(chunk, nodes - offset);
-        sycl_wait_and_throw(build_dag(queue, cache, cache_nodes, candidate, offset, count), device);
-      }
+      generate_ethash_dag<DATASET_PARENTS, size_t>(queue, device, cache, cache_nodes, candidate,
+                                                   nodes, 128, chunk);
     } catch (...) {
       // Drain first: unwinding frees the candidate, which no accepted build may still write.
       sycl_cleanup_noexcept("octopus DAG wait", [&] { queue.wait_and_throw(); });

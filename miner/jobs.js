@@ -43,12 +43,6 @@ module.exports = ({
   }
 
   /** @param {string} algo */
-  function jobDev(algo) {
-    const algoParam = ownValue(opt.algo_params, algo);
-    return algoParam && algoParam.dev ? algoParam.dev : opt.job.dev;
-  }
-
-  /** @param {string} algo */
   function requestedJobBackend(algo) {
     const algoParam = ownValue(opt.algo_params, algo);
     const configured = algoParam && algoParam.backend !== "auto" ? algoParam.backend : opt.job.backend;
@@ -56,9 +50,8 @@ module.exports = ({
   }
 
   // Resolve "auto" to the compiler policy's backend for the detected GPU vendor and NVIDIA SM.
-  /** @param {string} algo */
-  function jobBackend(algo) {
-    const requested = requestedJobBackend(algo);
+  /** @param {string} algo @param {string} [requested] */
+  function jobBackend(algo, requested = requestedJobBackend(algo)) {
     if (requested !== "auto") {return requested;}
     const gpu = compilerPolicy.gpuFromEnv(process.env);
     const sm = gpu === "nvidia" ? compilerPolicy.nvidiaComputeCapability(process.env) : null;
@@ -292,6 +285,7 @@ module.exports = ({
   function baseJob(poolJob, algo, dev, pool_id) {
     const pool = opt.pools[pool_id];
     if (!pool) {throw new Error(`Unknown pool ${pool_id}`);}
+    const backendRequest = requestedJobBackend(algo);
     /** @type {MiningJob} */
     const job = {
       algo:       algo,
@@ -302,8 +296,8 @@ module.exports = ({
       nonce:      algo === "pearlhash" ? 0 : poolJob.nonce ?? 0,
       height:     poolJob.height ?? 0,
       pool_id:    pool_id,
-      backend_request: requestedJobBackend(algo),
-      backend:    jobBackend(algo),
+      backend_request: backendRequest,
+      backend:    jobBackend(algo, backendRequest),
     };
     if (typeof poolJob.job_token === "string") {job.job_token = poolJob.job_token;}
     const seed = poolJob.seed_hash || poolJob.seed_hex;
@@ -510,50 +504,33 @@ module.exports = ({
     }
   }
 
-  // Pools send the work blob as `blob` or `blob_hex`; a job without one keeps its default.
   /** @param {MiningJob} job @param {PoolJob} poolJob */
-  function copyPoolBlob(job, poolJob) {
+  function addPoolHeaderFields(job, poolJob) {
+    // Pools send work as blob or blob_hex. Leave the job's default alone if both are absent.
     const blob = poolJob.blob || poolJob.blob_hex;
     if (blob !== undefined) {job.blob_hex = blob;}
-  }
-
-  /** @param {MiningJob} job @param {PoolJob} poolJob */
-  function addC30JobFields(job, poolJob) {
-    job.proofsize = 42;
     setHeaderNonce(job);
-    copyPoolBlob(job, poolJob);
-  }
+    // C30 and Verthash fix their nonce slots. Other layouts accept the pool's offset, including zero.
+    if (job.algo !== "c30" && job.algo !== "verthash") {
+      job.noncebytes = poolJob.noncebytes || job.noncebytes || 4;
+      job.nonceoffset = poolJob.nonceoffset !== undefined ? poolJob.nonceoffset :
+        job.nonceoffset ?? (job.algo === "ghostrider" ? 76 : 39);
+    }
 
-  /** @param {MiningJob} job @param {PoolJob} poolJob */
-  function addNonceAt32JobFields(job, poolJob) {
-    addFixedNonceBlobFields(job, poolJob);
-    if (job.blob_hex?.length === 64) {job.blob_hex += "0000000000000000";}
-  }
-
-  /** @param {MiningJob} job @param {PoolJob} poolJob */
-  function addEquihashJobFields(job, poolJob) {
-    // ZIP-301: the 32-byte nonce starts at byte 108. The search counter follows the pool's nonce1;
-    // retain ntime and nonce1 length so submission can reconstruct nonce2.
-    addFixedNonceBlobFields(job, poolJob);
-    job.ntime       = poolJob.ntime || "";
-    job.nonce1_len  = poolJob.nonce1_len || 0;
-  }
-
-  // A fixed-layout header whose pool may place the nonce elsewhere with its own fields.
-  /** @param {MiningJob} job @param {PoolJob} poolJob */
-  function addFixedNonceBlobFields(job, poolJob) {
-    setHeaderNonce(job);
-    if (poolJob.noncebytes) {job.noncebytes = poolJob.noncebytes;}
-    if (poolJob.nonceoffset !== undefined) {job.nonceoffset = poolJob.nonceoffset;}
-    copyPoolBlob(job, poolJob);
-  }
-
-  /** @param {MiningJob} job @param {PoolJob} poolJob */
-  function addVerthashJobFields(job, poolJob) {
-    setHeaderNonce(job);
-    copyPoolBlob(job, poolJob);
-    job.extranonce2 = poolJob.extranonce2 || "";
-    job.ntime = poolJob.ntime || "";
+    if (job.algo === "c30") {job.proofsize = 42;}
+    if (ZCASH_HEADER_ALGOS.has(job.algo)) {
+      // ZIP-301: the 32-byte nonce starts at byte 108. The search counter follows the pool's nonce1;
+      // retain ntime and nonce1 length so submission can reconstruct nonce2.
+      job.ntime       = poolJob.ntime || "";
+      job.nonce1_len  = poolJob.nonce1_len || 0;
+    }
+    if (job.algo === "verthash") {
+      job.extranonce2 = poolJob.extranonce2 || "";
+      job.ntime = poolJob.ntime || "";
+    }
+    if (nonceAt32Algos.has(job.algo) && job.blob_hex?.length === 64) {
+      job.blob_hex += "0000000000000000";
+    }
   }
 
   // BeamHash III blob = prework(32) || nonce(8) || extranonce(4). The pool's nonce prefix occupies the
@@ -587,14 +564,6 @@ module.exports = ({
     if (!isValidNonce(job.nonce, 8, prefix, true)) {throw new Error("Invalid Beam nonce");}
     poolJob.xn = prefix;
     job.nicehash_mask = "ff".repeat(prefix.length / 2).padEnd(16, "0");
-  }
-
-  /** @param {MiningJob} job @param {PoolJob} poolJob */
-  function addStandardJobFields(job, poolJob) {
-    job.noncebytes  = poolJob.noncebytes || job.noncebytes || 4;
-    copyPoolBlob(job, poolJob);
-    job.nonceoffset = poolJob.nonceoffset !== undefined
-      ? poolJob.nonceoffset : (job.algo === "ghostrider" ? 76 : 39);
   }
 
   // Check the blob, nonce, mask, and nonce offset before a job reaches the native core.
@@ -749,26 +718,15 @@ module.exports = ({
     const algo = normalizeAlgoName(poolJob.algo || opt.job.algo);
     if (!algo) {throw new Error("Pool job has no algorithm");}
     poolJob.job_token = (++liveJobToken).toString();
-    const dev = jobDev(algo);
+    const dev = ownValue(opt.algo_params, algo)?.dev || opt.job.dev;
     const pool_id = opt.pool_ids.active;
     const job = baseJob(poolJob, algo, dev, pool_id);
     if (algo === "c29") {
       addC29JobFields(job, poolJob);
-    } else if (algo === "c30") {
-      addC30JobFields(job, poolJob);
     } else if (algo === "beamhash3") {
       addBeamhash3JobFields(job, poolJob, opt.pools[pool_id]);
-    } else if (ZCASH_HEADER_ALGOS.has(algo)) {
-      addEquihashJobFields(job, poolJob);
-    } else if (algo === "verthash") {
-      addVerthashJobFields(job, poolJob);
-    } else if (nonceAt32Algos.has(algo)) {
-      addNonceAt32JobFields(job, poolJob);
-    } else if (Object.hasOwn(headerNonces, algo)) {
-      // Kaspa-family headers (offset 72), XelisHashV3 and NexaPoW (offset 40).
-      addFixedNonceBlobFields(job, poolJob);
     } else {
-      addStandardJobFields(job, poolJob);
+      addPoolHeaderFields(job, poolJob);
     }
     // BeamHash III owns its prefixed nonce layout; generic defaults would clobber it.
     if (algo !== "beamhash3") {addNonceFields(job, poolJob, pool_id);}

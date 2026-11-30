@@ -78,12 +78,11 @@ module.exports = ({
     return json.method === "job" && isObject(json.params);
   }
 
-  // Array-param mining.notify with at least the dialect's required fields: Raven 6, Eth and Conflux
-  // 4, Erg 7, ZelHash 8, Verthash 9.
-  /** @param {PoolMessage} json @param {number} minimumParams @returns {json is ArrayPoolMessage} */
-  function isMiningNotification(json, minimumParams) {
-    return json.method === "mining.notify" && Array.isArray(json.params) &&
-           json.params.length >= minimumParams;
+  // Most pool notifications use mining.notify; control messages name their method explicitly.
+  /** @param {PoolMessage} json @param {number} minimumParams @param {string} [method]
+   * @returns {json is ArrayPoolMessage} */
+  function isArrayNotification(json, minimumParams, method = "mining.notify") {
+    return json.method === method && Array.isArray(json.params) && json.params.length >= minimumParams;
   }
 
   // Beam JSON-RPC `job`: TOP-LEVEL {input(64hex), difficulty(int32), id, method:"job"} (no params array).
@@ -98,16 +97,13 @@ module.exports = ({
   // Number, so parsePoolLine re-extracts them from the raw line into json.__kaspa_words (decimal strings).
   /** @param {PoolMessage} json @returns {json is ArrayPoolMessage} */
   function isKaspaJobNotification(json) {
-    return json.method === "mining.notify" && Array.isArray(json.params) &&
-         json.params.length >= 3 && Array.isArray(json.params[1]) && json.params[1].length >= 4;
+    return isArrayNotification(json, 3) && Array.isArray(json.params[1]) && json.params[1].length >= 4;
   }
 
   // XELIS mining.notify: [job_id, timestamp_ms_hex, header_work_hash, algorithm, clean_jobs].
   /** @param {PoolMessage} json @returns {json is ArrayPoolMessage} */
   function isXelisJobNotification(json) {
-    if (json.method !== "mining.notify" || !Array.isArray(json.params) || json.params.length < 5) {
-      return false;
-    }
+    if (!isArrayNotification(json, 5)) {return false;}
     const algo = typeof json.params[3] === "string"
       ? normalizeAlgoName(json.params[3]) : null;
     return algo === "xelishashv3" && typeof json.params[4] === "boolean";
@@ -116,7 +112,7 @@ module.exports = ({
   // Echelon accepts the four-field WildRig dialect plus the official five-field form.
   /** @param {PoolMessage} json @returns {json is ArrayPoolMessage} */
   function isNexaJobNotification(json) {
-    return isMiningNotification(json, 4) && json.params.length <= 5;
+    return isArrayNotification(json, 4) && json.params.length <= 5;
   }
 
   // Pearl pools push mining.notify with OBJECT params; XMRig Proxy uses method "job" for later
@@ -150,20 +146,20 @@ module.exports = ({
 
   /** @param {PoolMessage} json @returns {json is ArrayPoolMessage} */
   function isSetTargetNotification(json) {
-    return json.method === "mining.set_target" && Array.isArray(json.params) && json.params.length >= 1;
+    return isArrayNotification(json, 1, "mining.set_target");
   }
 
   /** @param {PoolMessage} json @returns {json is ArrayPoolMessage} */
   function isSetDifficultyNotification(json) {
-    return json.method === "mining.set_difficulty" && Array.isArray(json.params) && json.params.length >= 1;
+    return isArrayNotification(json, 1, "mining.set_difficulty");
   }
 
   // Kaspa pushes a standalone set_extranonce (NO "mining." prefix) carrying [extranonce_hex, size]; it
   // also rides in the subscribe result. Either way the extranonce becomes the leading bytes of the nonce.
   /** @param {PoolMessage} json @returns {json is ArrayPoolMessage} */
   function isSetExtranonceNotification(json) {
-    return (json.method === "set_extranonce" || json.method === "mining.set_extranonce") &&
-         Array.isArray(json.params) && json.params.length >= 1;
+    return isArrayNotification(json, 1, "set_extranonce") ||
+      isArrayNotification(json, 1, "mining.set_extranonce");
   }
 
   /** @param {unknown} value @returns {string} */
@@ -1018,25 +1014,25 @@ module.exports = ({
       }
       return commitSubmitMode(null, json.params);
     }
-    if (protocol === "raven" && isMiningNotification(json, 6)) {
+    if (protocol === "raven" && isArrayNotification(json, 6)) {
       return commitSubmitMode("raven", ravenNotifyJob(pool, json));
     }
-    if (protocol === "verthash" && isMiningNotification(json, 9)) {
+    if (protocol === "verthash" && isArrayNotification(json, 9)) {
       return commitSubmitMode("verthash", verthashNotifyJob(pool, json));
     }
-    if (protocol === "eth" && isMiningNotification(json, 4)) {
+    if (protocol === "eth" && isArrayNotification(json, 4)) {
       return commitSubmitMode("eth", ethNotifyJob(pool, json));
     }
-    if (protocol === "conflux" && isMiningNotification(json, 4)) {
+    if (protocol === "conflux" && isArrayNotification(json, 4)) {
       return commitSubmitMode("conflux", confluxNotifyJob(pool, json));
     }
     if (protocol === "echelon" && isNexaJobNotification(json)) {
       return commitSubmitMode("echelon", nexaNotifyJob(pool, json));
     }
-    if (protocol === "erg" && isMiningNotification(json, 7)) {
+    if (protocol === "erg" && isArrayNotification(json, 7)) {
       return commitSubmitMode("erg", ergNotifyJob(pool, json));
     }
-    if (protocol === "zelhash" && isMiningNotification(json, 8)) {
+    if (protocol === "zelhash" && isArrayNotification(json, 8)) {
       return commitSubmitMode("zelhash", equihashNotifyJob(pool, json));
     }
     if (protocol === "ironfish" && isIronfishJobNotification(json)) {

@@ -39,23 +39,6 @@ struct FN {
   gpu_pearlhash_hash_fun gpu_pearlhash{};
   gpu_equihash_solve_fun gpu_equihash{};
 };
-enum DEV {
-  CPU,
-  RX_CPU,
-  CN_GPU,
-  C29_GPU,
-  C30_GPU,
-  PROGPOW_GPU,
-  ETHASH_FAMILY_GPU,
-  AUTOLYKOS2_GPU,
-  PEARLHASH_GPU,
-  FISHHASH_GPU,
-  KARLSENHASHV2_GPU,
-  MISC_GPU,
-  VERTHASH_GPU,
-  ZCASH_EQUIHASH_GPU,
-  BEAMHASH3_GPU,
-};
 
 enum class JobMode {
   mine,
@@ -115,7 +98,7 @@ class Core: public AsyncWorker {
   FN m_fn;
   DEV m_dev;
   xmrig::VirtualMemory *m_lpads, *m_rx_cache_mem, *m_rx_dataset_mem;
-  void* m_spads;
+  void* m_gpu_aux; // Host output for cycle edges, Equihash proofs/test rows, or hit-list mix hashes.
   struct cryptonight_ctx** m_ctx;
   uint8_t *m_input, *m_output;
   uint8_t m_target_bin[HASH_LEN]{}, m_seed[HASH_LEN]{},
@@ -187,23 +170,15 @@ class Core: public AsyncWorker {
   }
 
   static std::string bin2hex(const uint8_t* data, size_t size);
-  void send_msg(const std::string& key, const MessageValues& values);
-  void send_msg(
-    const std::string& topic, const std::string& key = std::string(),
-    const std::string& value = std::string()
-  );
+  void send_msg(const std::string& key, MessageValues values);
   void send_error(const std::string& str);
-  void send_result(
-    uint64_t nonce, unsigned noncebytes, const uint8_t* output,
-    const uint32_t* edges = nullptr, unsigned cuckaroo_proof_size = 32,
-    const uint8_t* commitment = nullptr, const uint8_t* mix_hash = nullptr,
-    const uint8_t* solution = nullptr, unsigned solution_len = 0
-  );
+  void send_result(uint64_t nonce, const uint8_t* hash, MessageValues fields = {});
+  void send_cycle_result(uint64_t nonce);
   void send_last_nonce(
     uint64_t nonce, unsigned noncebytes, const std::string& pool_id, const std::string& job_id,
     const std::string& job_token
   );
-  bool send_gpu_hits(int hits, const uint64_t* nonces, unsigned noncebytes, const uint8_t* mix_hash);
+  bool send_gpu_hits(int hits, const uint64_t* nonces);
   void send_equihash_results(uint64_t nonce, unsigned solution_size, bool compact_size_prefix);
   void advance_blob_nonce();
   template <typename UInt> void finish_lane_batch(UInt& nonce, int dev_sols, uint64_t dev_nonce);
@@ -211,19 +186,17 @@ class Core: public AsyncWorker {
   template <typename UInt> UInt first_lane_batch(UInt base, uint8_t* input, unsigned nonce_unit);
   void stop_rx_threads() noexcept;
   void free_memory(
-    const bool is_batch_changed    = true,
+    const bool layout_changed = true,
     const bool is_mem_size_changed = true,
-    const bool is_free_cn          = true,
-    const bool is_free_rx          = true
+    const bool is_free_rx = true
   );
-  void set_fn(const FN& fn);
   void clear_fn(bool reset_hashrate = true);
   void set_job(
-    JobMode mode, const bool is_no_same_input, const MessageValues& v,
-    std::function<void(void)> fn_extra_setup = [](){}
+    JobMode mode, const MessageValues& v,
+    std::function<void(void)> fn_extra_setup
   );
   void replace_job(
-    JobMode mode, const bool is_no_same_input, const MessageValues& v,
+    JobMode mode, const MessageValues& v,
     std::function<void(void)> fn_extra_setup = [](){}
   );
   void get_algo_params(const MessageValues& v);
@@ -238,8 +211,8 @@ class Core: public AsyncWorker {
 
   explicit Core(std::unique_ptr<WorkerEvents> events)
     : AsyncWorker(std::move(events)),
-      m_dev(CPU), m_lpads(nullptr), m_rx_cache_mem(nullptr), m_rx_dataset_mem(nullptr),
-      m_spads(nullptr), m_ctx(nullptr), m_input(nullptr), m_output(nullptr),
+      m_dev(DEV::CPU), m_lpads(nullptr), m_rx_cache_mem(nullptr), m_rx_dataset_mem(nullptr),
+      m_gpu_aux(nullptr), m_ctx(nullptr), m_input(nullptr), m_output(nullptr),
       m_job_ref(s_job_ref_source.fetch_add(1, std::memory_order_relaxed)),
       m_height(0), m_batch(0), m_mem_size(0), m_input_len(0),
       m_nonce_step(1), m_nonce_bytes(4), m_nonce_offset(39), m_thread_id(0),

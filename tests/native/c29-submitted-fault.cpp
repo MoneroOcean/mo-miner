@@ -240,7 +240,7 @@ static void compute_owner(uint8_t* output, uint32_t* edges) {
   const auto m_input = input;
   const unsigned m_input_len = sizeof(input), m_batch = 1;
   const auto m_output = output;
-  void* m_spads = edges;
+  void* m_gpu_aux = edges;
   const std::string m_dev_str = "fixture", m_algo_str = "c29";
   const unsigned m_pearlhash_n = 1, m_pearlhash_k = 1, m_pearlhash_rank = 1;
   struct { decltype(&call) gpu_cuckaroo = call; } m_fn;

@@ -6,6 +6,7 @@
 #include <limits>
 
 inline constexpr unsigned cn_gpu_lanes_per_hash = 16;
+inline constexpr unsigned cn_gpu_scratchpad_bytes = 2U << 20;
 
 // Keep a required OpenCL transport first; unknown/mixed widths retain the portable L0 path.
 inline constexpr const char* cn_gpu_intel_backend(const bool needs_opencl,
@@ -23,14 +24,13 @@ inline constexpr unsigned cn_gpu_intel_level_zero_batch(
     const unsigned compute_units, const bool native_width8, const uint64_t global_mem,
     const uint64_t max_alloc, const unsigned requested_batch = 0) {
   constexpr uint64_t reserve = 512ULL << 20;
-  constexpr uint64_t scratch_bytes = 2ULL << 20;
-  constexpr uint64_t bytes_per_hash = scratch_bytes + 200 + 135 + 32;
+  constexpr uint64_t bytes_per_hash = cn_gpu_scratchpad_bytes + 200 + 135 + 32;
   if (!compute_units || global_mem <= reserve || !max_alloc)
     return 0;
 
   // Budget every padded hash, not just its scratchpad; reported free memory is not reliable here.
   const uint64_t capacity = std::min(
-      std::min((global_mem - reserve) / bytes_per_hash, max_alloc / scratch_bytes),
+      std::min((global_mem - reserve) / bytes_per_hash, max_alloc / cn_gpu_scratchpad_bytes),
       static_cast<uint64_t>(std::numeric_limits<unsigned>::max() - 1U));
   const unsigned even_capacity = static_cast<unsigned>(capacity) & ~1U;
   const uint64_t default_batch = std::max<uint64_t>(

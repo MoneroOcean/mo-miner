@@ -2,7 +2,6 @@
 using CnGpuCudaDriverApi = mom::CudaDriverApi;
 #if !defined(MOM_EMBEDDED_CUDA_IMAGES)
 using CnGpuNvrtcApi = mom::NvrtcApi;
-using mom::rtc_error;
 #endif
 using mom::cuda_check;
 
@@ -86,13 +85,14 @@ struct CnGpuCudaExpand {
       retained_primary = true;
       cuda_check(driver, driver.set_current(context), "cuCtxSetCurrent(cn/gpu)");
 
-#if defined(MOM_EMBEDDED_CUDA_IMAGES)
-      // Native images keep the tested SM80 floor and reject unknown capability encodings.
+      // Both paths keep the tested SM80 floor. Check the encoding before multiplying.
       if (major < 8)
         throw std::string("the native cn/gpu expansion requires compute capability 8.0+");
       if (major > 99 || minor < 0 || minor > 9)
         throw std::string("invalid cn/gpu CUDA device capability");
       const int device_arch = major * 10 + minor;
+
+#if defined(MOM_EMBEDDED_CUDA_IMAGES)
       const auto candidates = mom::cuda_images::select_embedded("cn-expand", device_arch);
       if (!candidates.primary.data)
         throw std::string("no compatible embedded cn/gpu expansion image");
@@ -109,69 +109,25 @@ struct CnGpuCudaExpand {
       // Native code avoids a newer compiler's PTX ISA requiring a newer driver.
       // Unknown future devices/old compilers retain the existing compute80 PTX
       // route; GPUs below SM80 still use the complete SYCL implementation.
-      if (major < 8)
-        throw std::string("the native cn/gpu expansion requires compute capability 8.0+");
-      if (major > 99 || minor < 0 || minor > 9)
-        throw std::string("invalid cn/gpu CUDA device capability");
-      const int device_arch = major * 10 + minor;
-      bool emit_cubin = false;
-      if (rtc.cubin_available()) {
-        int count = 0;
-        auto status = rtc.get_num_supported_archs(&count);
-        if (status != NVRTC_SUCCESS)
-          throw rtc_error(rtc, status, nullptr, "nvrtcGetNumSupportedArchs(cn/gpu)");
-        if (count <= 0 || count > 128)
-          throw std::string("invalid cn/gpu NVRTC architecture count");
-        std::vector<int> architectures(static_cast<size_t>(count));
-        status = rtc.get_supported_archs(architectures.data());
-        if (status != NVRTC_SUCCESS)
-          throw rtc_error(rtc, status, nullptr, "nvrtcGetSupportedArchs(cn/gpu)");
-        emit_cubin = std::find(architectures.begin(), architectures.end(), device_arch) != architectures.end();
-      }
+      const bool emit_cubin =
+          rtc.cubin_available() && mom::nvrtc_target_arch(rtc, device_arch, 128) == device_arch;
       const std::string target = emit_cubin ? "sm_" + std::to_string(device_arch) : "compute_80";
       const std::string architecture = "--gpu-architecture=" + target;
-      const std::vector<std::string> option_storage{"--std=c++17", architecture,
-                                                    "--device-as-default-execution-space"};
-      std::vector<const char*> options;
-      for (const auto& option : option_storage)
-        options.push_back(option.c_str());
-
+      const std::vector<std::string> options{"--std=c++17", architecture,
+                                             "--device-as-default-execution-space"};
       std::ostringstream key;
-      key << source << '\0' << architecture << "\0cn-gpu-expand-cuda-v2";
+      key << source << '\0' << architecture << '\0' << "cn-gpu-expand-cuda-v2";
       std::ostringstream filename;
       filename << "cn-gpu-expand-" << target << '-' << std::hex << std::setw(16) << std::setfill('0')
                << mom::jit_cache::hash(key.str()) << (emit_cubin ? ".cubin" : ".ptx");
-      const std::filesystem::path root = mom::jit_cache::directory();
-      const std::filesystem::path path =
-          root.empty() ? std::filesystem::path{} : root / filename.str();
-      std::vector<char> code = path.empty() ? std::vector<char>{} : mom::jit_cache::read(path);
-      if (!code.empty() && driver.module_load(&module, code.data()) != CUDA_SUCCESS) {
-        std::error_code error;
-        std::filesystem::remove(path, error);
-        code.clear();
-      }
-      if (code.empty()) {
-        mom::NvrtcProgram program(rtc);
-        nvrtcResult status =
-            rtc.create_program(program.address(), source.c_str(), "cn-gpu-expand.cu", 0, nullptr, nullptr);
-        if (status != NVRTC_SUCCESS)
-          throw rtc_error(rtc, status, program.get(), "nvrtcCreateProgram(cn/gpu)");
-        status = rtc.compile_program(program.get(), static_cast<int>(options.size()), options.data());
-        if (status != NVRTC_SUCCESS)
-          throw rtc_error(rtc, status, program.get(), "nvrtcCompileProgram(cn/gpu)");
-        size_t size = 0;
-        status = emit_cubin ? rtc.get_cubin_size(program.get(), &size) : rtc.get_ptx_size(program.get(), &size);
-        if (status != NVRTC_SUCCESS)
-          throw rtc_error(rtc, status, program.get(), emit_cubin ? "nvrtcGetCUBINSize(cn/gpu)" : "nvrtcGetPTXSize(cn/gpu)");
-        if (!size || size > 128 * 1024 * 1024)
-          throw std::string("invalid cn/gpu NVRTC output size");
-        code.resize(size);
-        status = emit_cubin ? rtc.get_cubin(program.get(), code.data()) : rtc.get_ptx(program.get(), code.data());
-        if (status != NVRTC_SUCCESS)
-          throw rtc_error(rtc, status, program.get(), emit_cubin ? "nvrtcGetCUBIN(cn/gpu)" : "nvrtcGetPTX(cn/gpu)");
-        program.reset();
+      const auto cache_path = mom::jit_cache::file(filename.str());
+      if (!mom::jit_cache::load(cache_path, [&](const char* image) {
+            return driver.module_load(&module, image) == CUDA_SUCCESS;
+          })) {
+        auto code = mom::compile_nvrtc(rtc, source.c_str(), "cn-gpu-expand.cu", "cn/gpu", options, emit_cubin,
+                                       128 * 1024 * 1024);
         cuda_check(driver, driver.module_load(&module, code.data()), "cuModuleLoadData(cn/gpu)");
-        mom::jit_cache::write(path, code);
+        mom::jit_cache::write(cache_path, code);
       }
 #endif
       cuda_check(driver, driver.module_function(&kernel, module, "cn_gpu_expand_cuda"),

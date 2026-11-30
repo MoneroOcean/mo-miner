@@ -147,18 +147,6 @@ public:
     sycl_cleanup_noexcept("etchash release", [&] { release(); });
   }
 
-  // DAG nodes per dispatch, or 0 for one dispatch; MOM_ETCHASH_DAG_CHUNK_NODES overrides.
-  static uint32_t etchash_dag_chunk_nodes(const sycl::device& dev) {
-    uint32_t parsed;
-    if (mom_parse_env_u32("MOM_ETCHASH_DAG_CHUNK_NODES", parsed))
-      return parsed;
-    // Integrated GPUs also serve the desktop. Retire short DAG-generation command lists instead
-    // of leaving one epoch-sized kernel in the driver long enough to trigger its hang watchdog.
-    if (is_integrated_gpu(dev))
-      return 1u << 12;
-    return 0;
-  }
-
   // Cache pool-seed resolution separately from the fork-adjusted DAG epoch. Pool heights are
   // unbounded, so reject epochs past the libethash size tables before the caller indexes them.
   void resolve_epochs(const uint32_t block_height, const uint8_t* const seed_hash,
@@ -245,12 +233,14 @@ public:
     mom_resize_usm(queue, light_cache, light_cache_words, new_light_cache_words, shared_dag, failure);
     mom_resize_usm(queue, dag, dag_words, new_dag_words, shared_dag, failure);
 
-    upload_ethash_light_cache(queue, device, light_cache, host_cache, shared_dag, "etchash cache upload");
-
-    const uint32_t light_nodes = static_cast<uint32_t>(new_light_cache_words / ETHASH_NODE_WORDS);
+    upload_ethash_light_cache(queue, device, light_cache, host_cache, shared_dag,
+                              "etchash cache upload");
+    const uint32_t light_nodes =
+        static_cast<uint32_t>(new_light_cache_words / ETHASH_NODE_WORDS);
     generate_ethash_dag<ETHASH_DATASET_PARENTS2>(
         queue, device, light_cache, light_nodes, dag, static_cast<uint32_t>(new_dag_nodes),
-        ethash_dag_workgroup(device, "MOM_ETCHASH_DAG_WORKGROUP"), etchash_dag_chunk_nodes(device));
+        ethash_dag_workgroup(device, "MOM_ETCHASH_DAG_WORKGROUP"),
+        ethash_dag_chunk_nodes(device, "MOM_ETCHASH_DAG_CHUNK_NODES", 0));
 
     epoch = new_epoch;
     seed_epoch = new_seed_epoch;

@@ -21,18 +21,6 @@ struct PearlHashHipSearch {
     if (status != hipSuccess)
       throw std::string(operation) + ": " + hipGetErrorString(status);
   }
-  // Attach the available HIPRTC compiler log to a failed compilation operation.
-  static std::string rtc_error(mom::HiprtcApi& api, hiprtcResult status, hiprtcProgram program,
-                               const char* operation) {
-    size_t size = 0;
-    std::string log;
-    if (program && api.get_log_size(program, &size) == HIPRTC_SUCCESS && size) {
-      log.resize(size);
-      (void)api.get_log(program, log.data());
-    }
-    return std::string(operation) + ": " + api.error_string(status) +
-           (log.empty() ? "" : "\n" + log);
-  }
   // Require HIP and gfx12 int8 WMMA before enabling the optional runtime-compiled route.
   static bool supports(sycl::queue& q, std::string* const reason = nullptr) {
     const auto unavailable = [&](const std::string& message) {
@@ -142,17 +130,10 @@ struct PearlHashHipSearch {
         std::ostringstream filename;
         filename << "pearlhash-" << arch << '-' << std::hex << std::setw(16) << std::setfill('0')
                  << mom::jit_cache::hash(key_stream.str()) << ".hsaco";
-        const std::filesystem::path cache_dir = mom::jit_cache::directory();
-        const std::filesystem::path cache_path =
-            cache_dir.empty() ? std::filesystem::path{} : cache_dir / filename.str();
-        std::vector<char> code =
-            cache_path.empty() ? std::vector<char>{} : mom::jit_cache::read(cache_path);
-        if (!code.empty() && hipModuleLoadData(&module, code.data()) != hipSuccess) {
-          std::error_code error;
-          std::filesystem::remove(cache_path, error);
-          code.clear();
-        }
-        if (code.empty()) {
+        const auto cache_path = mom::jit_cache::file(filename.str());
+        if (!mom::jit_cache::load(cache_path, [&](const char* image) {
+              return hipModuleLoadData(&module, image) == hipSuccess;
+            })) {
           mom::HiprtcApi& rtc = mom::HiprtcApi::instance();
           if (!rtc.available())
             throw rtc.error;
@@ -160,18 +141,20 @@ struct PearlHashHipSearch {
           hiprtcResult status = rtc.create_program(program.address(), source.c_str(), "pearlhash-wmma.hip",
                                                    0, nullptr, nullptr);
           if (status != HIPRTC_SUCCESS)
-            throw rtc_error(rtc, status, program.get(), "hiprtcCreateProgram(PearlHash)");
+            throw mom::rtc_error(rtc, status, program.get(), "hiprtcCreateProgram(PearlHash)");
           status = rtc.compile_program(program.get(), static_cast<int>(std::size(options)), options);
           if (status != HIPRTC_SUCCESS)
-            throw rtc_error(rtc, status, program.get(), "hiprtcCompileProgram(PearlHash)");
+            throw mom::rtc_error(rtc, status, program.get(), "hiprtcCompileProgram(PearlHash)");
           size_t code_size = 0;
           status = rtc.get_code_size(program.get(), &code_size);
           if (status != HIPRTC_SUCCESS)
-            throw rtc_error(rtc, status, program.get(), "hiprtcGetCodeSize(PearlHash)");
-          code.resize(code_size);
+            throw mom::rtc_error(rtc, status, program.get(), "hiprtcGetCodeSize(PearlHash)");
+          if (!code_size || code_size > 64 * 1024 * 1024)
+            throw std::string("PearlHash HIPRTC output size is outside its cache bound");
+          std::vector<char> code(code_size);
           status = rtc.get_code(program.get(), code.data());
           if (status != HIPRTC_SUCCESS)
-            throw rtc_error(rtc, status, program.get(), "hiprtcGetCode(PearlHash)");
+            throw mom::rtc_error(rtc, status, program.get(), "hiprtcGetCode(PearlHash)");
           program.reset();
           hip_check(hipModuleLoadData(&module, code.data()), "hipModuleLoadData(PearlHash)");
           mom::jit_cache::write(cache_path, code);

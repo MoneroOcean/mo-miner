@@ -339,9 +339,9 @@ int main() {
     const pearlEnsure = extractCppBlock(pearl,
       "  bool ensure(sycl::queue& q, const Buffers& b, int m, int n, int k, int rank)");
     assert.ok(pearlEnsure.indexOf("if (!supports(q)") < pearlEnsure.indexOf("select_embedded("));
-    const cnImages = cn.slice(cn.indexOf("#if defined(MOM_EMBEDDED_CUDA_IMAGES)"));
-    assert.ok(cnImages.indexOf("if (major < 8)") >= 0);
-    assert.ok(cnImages.indexOf("if (major < 8)") < cnImages.indexOf("select_embedded("));
+    const cnEnsure = extractCppBlock(cn, "  bool ensure(sycl::queue& queue,");
+    const sm80 = cnEnsure.indexOf("if (major < 8)");
+    assert.ok(sm80 >= 0 && sm80 < cnEnsure.indexOf("#if defined(MOM_EMBEDDED_CUDA_IMAGES)"));
     // Optional image rejection must clean up and leave the complete SYCL path usable.
     for (const source of [cn, pearlEnsure]) {
       assert.match(source, /catch \(const std::string& error\) \{\s*release\(\);/);

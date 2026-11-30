@@ -27,17 +27,17 @@ inline uint64_t hash(const std::string_view value) {
 }
 
 // Honor an explicit cache location before OS defaults; no usable home disables disk caching.
-inline std::filesystem::path directory() {
+inline std::filesystem::path file(const std::string& filename) {
   if (const char* configured = std::getenv("MOM_JIT_CACHE_DIR"); configured && *configured)
-    return configured;
+    return std::filesystem::path(configured) / filename;
 #if defined(_WIN32)
   if (const char* base = std::getenv("LOCALAPPDATA"); base && *base)
-    return std::filesystem::path(base) / "mom" / "jit";
+    return std::filesystem::path(base) / "mom" / "jit" / filename;
 #else
   if (const char* base = std::getenv("XDG_CACHE_HOME"); base && *base)
-    return std::filesystem::path(base) / "mom" / "jit";
+    return std::filesystem::path(base) / "mom" / "jit" / filename;
   if (const char* home = std::getenv("HOME"); home && *home)
-    return std::filesystem::path(home) / ".cache" / "mom" / "jit";
+    return std::filesystem::path(home) / ".cache" / "mom" / "jit" / filename;
 #endif
   return {};
 }
@@ -61,6 +61,16 @@ inline std::vector<char> read(const std::filesystem::path& path,
   } catch (...) {
     return {};
   }
+}
+
+// Let a fresh compile replace a rejected image by rename. Unlinking here could delete a
+// newer image another worker published while the driver was checking the old bytes.
+template <typename Loader>
+inline bool load(const std::filesystem::path& path, Loader loader) {
+  if (path.empty())
+    return false;
+  const auto image = read(path);
+  return !image.empty() && loader(image.data());
 }
 
 // Publish a complete cache file by rename; failed caching must not stop a working mining module.

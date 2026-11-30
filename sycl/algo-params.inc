@@ -10,16 +10,6 @@ template <typename Fn> static void for_each_default_gpu(Fn&& fn) {
   }
 }
 
-// Select native CPU process/batch geometry from cache capacity and the algorithm's scratch size.
-static void add_cpu_algo_dev(std::string& result_dev, const std::string& algo,
-                             const unsigned max_cpu_batch, const CpuTopology& cpu,
-                             const std::map<std::string, unsigned>& algo2mem) {
-  const auto mem = algo2mem.find(algo);
-  add_result_dev(result_dev, mem == algo2mem.end()
-                                 ? "cpu^" + std::to_string(cpu.threads)
-                                 : cpu_algo_devs(algo, max_cpu_batch, cpu, mem->second));
-}
-
 // Clamp an explicit CN batch to the supplied bound; zero/malformed input keeps the default.
 static unsigned cn_gpu_env_intensity(const unsigned default_batch, const unsigned max_batch) {
   unsigned long requested = 0;
@@ -31,9 +21,7 @@ static unsigned cn_gpu_env_intensity(const unsigned default_batch, const unsigne
 }
 
 // Admit CN-capable devices and partition scratch batches, retaining backend-specific pacing hints.
-static void add_gpu_cn_algo_dev(std::string& result_dev, const std::string& algo,
-                                const std::map<std::string, unsigned>& algo2mem,
-                                std::string& backend_hint) {
+static void add_gpu_cn_algo_dev(std::string& result_dev, std::string& backend_hint) {
 #if defined(_WIN32)
   constexpr unsigned hip_cn_total_per_cu = 96;
   constexpr unsigned hip_cn_worker_per_cu = 96;
@@ -63,62 +51,49 @@ static void add_gpu_cn_algo_dev(std::string& result_dev, const std::string& algo
     return (build >= 30000u && build < 35000u) ||
         (intel_level_zero(dev) && compute_units % 64u == 0u);
   };
-  if (algo == "cn/gpu") {
-    // The transport hint is shared: qualify every eligible Intel device before emitting batches.
-    for_each_default_gpu([&](const std::string&, const sycl::device& dev) {
-      if (!eligible_device(dev) || !intel_level_zero(dev))
-        return;
-      const unsigned compute_units = dev.get_info<sycl::info::device::max_compute_units>();
-      if (!compute_units)
-        return;
-      saw_intel_level_zero = true;
-      needs_intel_opencl = needs_intel_opencl || !prefers_level_zero(dev, compute_units);
-      all_intel_native_width8 = all_intel_native_width8 &&
-          mom_intel_eu_simd_width(dev) == 8;
-    });
-    if (saw_intel_level_zero)
-      backend_hint = cn_gpu_intel_backend(needs_intel_opencl, all_intel_native_width8);
-  }
+  // The transport hint is shared: qualify every eligible Intel device before emitting batches.
+  for_each_default_gpu([&](const std::string&, const sycl::device& dev) {
+    if (!eligible_device(dev) || !intel_level_zero(dev))
+      return;
+    const unsigned compute_units = dev.get_info<sycl::info::device::max_compute_units>();
+    if (!compute_units)
+      return;
+    saw_intel_level_zero = true;
+    needs_intel_opencl = needs_intel_opencl || !prefers_level_zero(dev, compute_units);
+    all_intel_native_width8 = all_intel_native_width8 &&
+        mom_intel_eu_simd_width(dev) == 8;
+  });
+  if (saw_intel_level_zero)
+    backend_hint = cn_gpu_intel_backend(needs_intel_opencl, all_intel_native_width8);
   const bool native_intel_batches = backend_hint == "sycl-native";
   for_each_default_gpu([&](const std::string& dev_str, const sycl::device& dev) {
     if (!eligible_device(dev))
       return;
     const unsigned max_compute_units = dev.get_info<sycl::info::device::max_compute_units>();
-    bool prefer_intel_level_zero = false;
-    unsigned batch_multiplier = 6;
-    if (algo == "cn/gpu") {
-      if (!max_compute_units)
-        return;
-      prefer_intel_level_zero = prefers_level_zero(dev, max_compute_units);
-      const unsigned score = pow_device_score(pow_device_profile(dev));
-      batch_multiplier = score >= 5 ? 8 : (score >= 3 ? 6 : 4);
-      if (mom_is_cuda(dev)) {
-        // NVIDIA (sm_89): the FP recurrence needs far more in-flight hashes than the
-        // Intel heuristic to fill the SMs. An L4 intensity sweep plateaus near
-        // compute_units*64 (~3.7k hashes); below that throughput scales with batch.
-        // MOM_CN_GPU_INTENSITY still overrides this.
-        batch_multiplier = 64;
-#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-        // The pre-sm80 SSCP path peaks at 40 hashes/SM (V100S: 2.89 vs 2.27 KH/s at 64).
-        batch_multiplier = 40;
-#endif
-      }
-      if (mom_is_hip(dev)) {
-        // HIP reaches its broad knee through independent queues. Linux peaks near three workers
-        // of forty hashes per reported CU. Overlapping AdaptiveCpp/HIP workers can stall on
-        // Windows, while one worker of ninety-six retains throughput. Scale both dimensions from
-        // execution geometry so the rule extends to unlisted devices rather than a product ID.
-        batch_multiplier = hip_cn_total_per_cu;
-      }
-    }
-    const auto mem = algo2mem.find(algo);
-    if (mem == algo2mem.end())
-      return add_result_dev(result_dev, dev_str + "*" + std::to_string(max_compute_units));
-
-    const unsigned batch_mem = mem->second;
-    if (!batch_mem)
+    if (!max_compute_units)
       return;
-    if (algo == "cn/gpu" && prefer_intel_level_zero) {
+    const bool prefer_intel_level_zero = prefers_level_zero(dev, max_compute_units);
+    const unsigned score = pow_device_score(pow_device_profile(dev));
+    unsigned batch_multiplier = score >= 5 ? 8 : (score >= 3 ? 6 : 4);
+    if (mom_is_cuda(dev)) {
+      // NVIDIA (sm_89): the FP recurrence needs far more in-flight hashes than the
+      // Intel heuristic to fill the SMs. An L4 intensity sweep plateaus near
+      // compute_units*64 (~3.7k hashes); below that throughput scales with batch.
+      // MOM_CN_GPU_INTENSITY still overrides this.
+      batch_multiplier = 64;
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+      // The pre-sm80 SSCP path peaks at 40 hashes/SM (V100S: 2.89 vs 2.27 KH/s at 64).
+      batch_multiplier = 40;
+#endif
+    }
+    if (mom_is_hip(dev)) {
+      // HIP reaches its broad knee through independent queues. Linux peaks near three workers
+      // of forty hashes per reported CU. Overlapping AdaptiveCpp/HIP workers can stall on
+      // Windows, while one worker of ninety-six retains throughput. Scale both dimensions from
+      // execution geometry so the rule extends to unlisted devices rather than a product ID.
+      batch_multiplier = hip_cn_total_per_cu;
+    }
+    if (prefer_intel_level_zero) {
       const uint64_t global_mem = dev.get_info<sycl::info::device::global_mem_size>();
       const uint64_t max_alloc = dev.get_info<sycl::info::device::max_mem_alloc_size>();
       // Matched native width-8 runs favor eight hashes/EU; wider and unknown widths retain three.
@@ -135,21 +110,19 @@ static void add_gpu_cn_algo_dev(std::string& result_dev, const std::string& algo
     }
     // Keep each allocation batch a multiple of eight hashes.
     const unsigned max_alloc_batch =
-        (dev.get_info<sycl::info::device::max_mem_alloc_size>() / batch_mem) & 0xFFFFFFF8;
-    const unsigned max_batch = dev.get_info<sycl::info::device::global_mem_size>() / batch_mem;
+        (dev.get_info<sycl::info::device::max_mem_alloc_size>() / cn_gpu_scratchpad_bytes) & 0xFFFFFFF8;
+    const unsigned max_batch = dev.get_info<sycl::info::device::global_mem_size>() / cn_gpu_scratchpad_bytes;
     // HIP's long recurrence scales through independent queues/processes, not a single deeper
     // queue. Keep the platform's geometry-scaled worker count inside the total heuristic; an
     // allocation-only split collapses it to one worker.
     const unsigned transport_batch =
-        algo == "cn/gpu" && mom_is_hip(dev)
+        mom_is_hip(dev)
             ? std::max(8u, max_compute_units * hip_cn_worker_per_cu)
             : max_alloc_batch;
     const unsigned max_thread_batch =
         std::min(std::min(max_alloc_batch, transport_batch), max_batch);
     const unsigned default_batch = std::min(max_compute_units * batch_multiplier, max_batch);
-    const unsigned best_batch = algo == "cn/gpu"
-                                    ? cn_gpu_env_intensity(default_batch, max_batch)
-                                    : default_batch;
+    const unsigned best_batch = cn_gpu_env_intensity(default_batch, max_batch);
     if (!max_thread_batch)
       return;
     unsigned used_batch = 0;
@@ -289,72 +262,48 @@ void sycl_set_compile_options(const std::string& algo, const std::string& dev_st
   }
 }
 
-// Return eligible algorithms with resource-based defaults; these are heuristics, not measured optima.
-std::map<std::string, std::string> algo_params(
-    const unsigned max_cpu_batch, const unsigned cpu_sockets, const unsigned cpu_threads,
-    const unsigned cpu_l3cache, const std::map<std::string, unsigned>& algo2mem,
-    const std::set<std::string>& cpu_algos, const std::set<std::string>& gpu_cn_algos,
-    const std::set<std::string>& gpu_cuckaroo_algos, const std::set<std::string>& gpu_progpow_algos,
-    const std::set<std::string>& gpu_ethash_family_algos,
-    const std::set<std::string>& gpu_autolykos2_algos,
-    const std::set<std::string>& gpu_pearlhash_algos,
-    const std::set<std::string>& gpu_fishhash_algos,
-    const std::set<std::string>& gpu_karlsenhashv2_algos,
-    const std::set<std::string>& gpu_misc_algos, const std::set<std::string>& gpu_verthash_algos,
-    const std::set<std::string>& gpu_zcash_equihash_algos,
-    const std::set<std::string>& gpu_beamhash3_algos) {
-  const auto gpu_algo_sets = {
-      &gpu_cn_algos, &gpu_cuckaroo_algos, &gpu_progpow_algos, &gpu_ethash_family_algos,
-      &gpu_autolykos2_algos, &gpu_pearlhash_algos, &gpu_fishhash_algos, &gpu_karlsenhashv2_algos,
-      &gpu_misc_algos, &gpu_verthash_algos, &gpu_zcash_equihash_algos, &gpu_beamhash3_algos};
-  const bool need_sycl_devices = std::any_of(
-      gpu_algo_sets.begin(), gpu_algo_sets.end(), [](const auto* algos) { return !algos->empty(); });
-  if (need_sycl_devices && str2dev.empty())
+// Append resource-based defaults for the same families the worker can dispatch. They are
+// starting heuristics; measured tuning is applied later by the controller.
+void algo_params(const std::map<std::string, DEV>& gpu_algos, std::map<std::string, std::string>& result) {
+  if (!gpu_algos.empty() && str2dev.empty())
     update_str2dev(true);
-  const CpuTopology cpu = normalize_cpu_topology(cpu_sockets, cpu_threads, cpu_l3cache);
-  std::map<std::string, std::string> result;
-  std::set<std::string> algos = cpu_algos;
-  for (const auto* gpu_algos : gpu_algo_sets)
-    algos.insert(gpu_algos->begin(), gpu_algos->end());
-  for (const auto& algo : algos) {
+  for (const auto& [algo, dev] : gpu_algos) {
     std::string result_dev;
-    if (cpu_algos.contains(algo))
-      add_cpu_algo_dev(result_dev, algo, max_cpu_batch, cpu, algo2mem);
     // Dataset bytes (largest single allocation) and minimum global memory per GPU algo.
-    if (gpu_cn_algos.contains(algo)) {
+    if (dev == DEV::CN_GPU) {
       std::string backend_hint;
-      add_gpu_cn_algo_dev(result_dev, algo, algo2mem, backend_hint);
+      add_gpu_cn_algo_dev(result_dev, backend_hint);
       if (!backend_hint.empty())
         result["@backend:" + algo] = backend_hint;
-    } else if (gpu_cuckaroo_algos.contains(algo)) {
-      if (algo == "c30")
+    } else if (dev == DEV::C29_GPU || dev == DEV::C30_GPU) {
+      if (dev == DEV::C30_GPU)
         add_gpu_dataset_algo_dev(
             result_dev, 6240 * MiB, 11 * GiB, [](const sycl::device&) { return 1u; },
             "intensity", GpuUsm::both, 512, c30_minimum_local_memory);
       else
         add_gpu_c29_algo_dev(result_dev);
-    } else if (gpu_progpow_algos.contains(algo))
+    } else if (dev == DEV::PROGPOW_GPU)
       add_gpu_dataset_algo_dev(result_dev, 5 * GiB, 6 * GiB,
                                algo == "firopow" ? firopow_intensity : kawpow_intensity,
                                "intensity", GpuUsm::shared, 64, 20 * KiB, true);
-    else if (gpu_ethash_family_algos.contains(algo)) {
+    else if (dev == DEV::ETHASH_FAMILY_GPU) {
       if (algo == "octopus")
         add_gpu_dataset_algo_dev(result_dev, 4300 * MiB, 6 * GiB, octopus_intensity,
                                  "intensity", GpuUsm::both, 128);
       else
         add_gpu_dataset_algo_dev(result_dev, 4300 * MiB, 5 * GiB, etchash_intensity,
                                  "intensity", GpuUsm::both, 128, 9 * KiB, true);
-    } else if (gpu_autolykos2_algos.contains(algo))
+    } else if (dev == DEV::AUTOLYKOS2_GPU)
       add_gpu_dataset_algo_dev(
           result_dev, 1 * GiB, 3 * GiB, autolykos2_intensity, "intensity",
           mom_sycl_portable_opencl ? GpuUsm::none : GpuUsm::both, 32);
-    else if (gpu_pearlhash_algos.contains(algo))
+    else if (dev == DEV::PEARLHASH_GPU)
       add_gpu_pearlhash_algo_dev(result_dev);
-    else if (gpu_fishhash_algos.contains(algo) || gpu_karlsenhashv2_algos.contains(algo)) {
+    else if (dev == DEV::FISHHASH_GPU || dev == DEV::KARLSENHASHV2_GPU) {
       // Both share the DAG and can use the 128-lane scalar kernel when cooperative search is unavailable.
       add_gpu_dataset_algo_dev(
           result_dev, 4608 * MiB, 6 * GiB, fishhash_intensity, "intensity", GpuUsm::both, 128);
-    } else if (gpu_misc_algos.contains(algo)) {
+    } else if (dev == DEV::MISC_GPU) {
       // These algorithms return a zero intensity when their device requirements are unmet.
       unsigned (*intensity)(const sycl::device&) = nullptr;
       if (algo == "hoohash")
@@ -370,10 +319,10 @@ std::map<std::string, std::string> algo_params(
           if (const unsigned value = intensity(dev))
             add_result_dev(result_dev, gpu_tuning_entry(dev_str, "intensity", value));
         });
-    } else if (gpu_verthash_algos.contains(algo))
+    } else if (dev == DEV::VERTHASH_GPU)
       add_gpu_dataset_algo_dev(result_dev, 1224 * MiB, 2 * GiB, verthash_intensity,
                                "intensity", GpuUsm::both, 64, 8 * KiB);
-    else if (gpu_zcash_equihash_algos.contains(algo)) {
+    else if (dev == DEV::ZCASH_EQUIHASH_GPU) {
       // These solvers' admissions reuse the session layouts' local-memory requirement.
       if (algo == "equihash192_7")
         add_gpu_dataset_algo_dev(
@@ -389,7 +338,7 @@ std::map<std::string, std::string> algo_params(
             result_dev, 1856 * MiB, 8 * GiB, mom_zelhash::zelhash_slot_capacity, "slots",
             GpuUsm::both, 1024, 0, true, false);
       }
-    } else if (gpu_beamhash3_algos.contains(algo)) {
+    } else if (dev == DEV::BEAMHASH3_GPU) {
       // The reported workgroup and solver share one device/compiler heuristic, including its
       // local-memory admission (0 skips the device).
       add_gpu_dataset_algo_dev(
@@ -397,7 +346,6 @@ std::map<std::string, std::string> algo_params(
           "workgroup", GpuUsm::both, 128);
     }
     if (!result_dev.empty())
-      result[algo] = result_dev;
+      add_result_dev(result[algo], result_dev);
   }
-  return result;
 }

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "amd-features.h"
+#include "rtc-program.h"
 
 #include <hip/hip_runtime_api.h>
 #include <hip/hiprtc.h>
@@ -161,33 +162,7 @@ public:
   }
 };
 
-// Own only the temporary compiler program; release it before loading the resulting module.
-class HiprtcProgram {
-  HiprtcApi& api_;
-  hiprtcProgram program_ = nullptr;
-
-public:
-  // Construct after available() validates the compiler entry points.
-  explicit HiprtcProgram(HiprtcApi& api) noexcept : api_(api) {}
-  HiprtcProgram(const HiprtcProgram&) = delete;
-  HiprtcProgram& operator=(const HiprtcProgram&) = delete;
-
-  hiprtcProgram* address() noexcept { return &program_; }
-  hiprtcProgram get() const noexcept { return program_; }
-
-  // Relinquish ownership before the runtime call so error cleanup cannot destroy a handle twice.
-  void reset() noexcept {
-    if (!program_)
-      return;
-    hiprtcProgram program = program_;
-    program_ = nullptr;
-    (void)api_.destroy_program(&program);
-  }
-
-  ~HiprtcProgram() {
-    reset();
-  }
-};
+using HiprtcProgram = RtcProgram<HiprtcApi, hiprtcProgram>;
 
 // Compile a gfx12 WMMA source and destroy its HIPRTC program before the caller loads the module.
 inline std::vector<char> compileGfx12Wmma(HiprtcApi& api, const char* source, const char* programName,

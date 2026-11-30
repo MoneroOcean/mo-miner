@@ -12,6 +12,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <sys/mman.h>
 #include <vector>
 
 namespace sycl {
@@ -90,6 +91,8 @@ struct ethash_h256_t {
 static ethash_h256_t ethash_get_seedhash(uint32_t) { return {}; }
 static bool ethash_compute_cache_nodes(void*, uint64_t, const ethash_h256_t*) { return true; }
 
+inline bool is_integrated_gpu(const sycl::device& device) { return device.integrated; }
+
 namespace fixture {
 // Deterministic stand-ins: the property is dispatch order and node coverage, not hash values.
 static uint32_t fnv_dev(const uint32_t a, const uint32_t b) { return (a * 0x01000193u) ^ b; }
@@ -100,19 +103,17 @@ static void keccak_512_words_dev(uint32_t* const node) {
 #include "sycl/ethash-dag.inc"
 } // namespace fixture
 
-inline bool is_integrated_gpu(const sycl::device& device) { return device.integrated; }
 inline bool mom_is_cuda(const sycl::device& device) { return device.cuda; }
 inline bool mom_is_hip(const sycl::device& device) { return device.hip; }
+#include "ethash_dag_chunk.inc"
 #if defined(MOM_FIXTURE_WINDOWS)
 #define _WIN32 1
 #endif
 struct KawPowPolicy {
 #include "kawpow_dag_chunk.inc"
 };
-struct EtchashPolicy {
-#include "etchash_dag_chunk.inc"
-};
 
+template <typename DagWordIndex = uint32_t>
 static std::vector<uint32_t> generate(const uint32_t total, const uint32_t chunk) {
   std::vector<uint32_t> light(7 * fixture::ETHASH_DAG_NODE_WORDS);
   for (size_t i = 0; i < light.size(); ++i)
@@ -120,8 +121,8 @@ static std::vector<uint32_t> generate(const uint32_t total, const uint32_t chunk
   std::vector<uint32_t> dag(total * fixture::ETHASH_DAG_NODE_WORDS, 0xa5a5a5a5u);
   Queue queue;
   trace.clear();
-  fixture::generate_ethash_dag<8>(queue, sycl::device{}, light.data(), 7, dag.data(), total, 4,
-                                  chunk);
+  fixture::generate_ethash_dag<8, DagWordIndex>(queue, sycl::device{}, light.data(), 7,
+                                                dag.data(), total, 4, chunk);
   return dag;
 }
 
@@ -137,6 +138,42 @@ static std::vector<uint32_t> generate_slice(const uint32_t total, const uint32_t
       queue, light.data(), make_fast_mod_data(7), dag.data(), start, count, 4);
   sycl_wait_and_throw(event, sycl::device{});
   return dag;
+}
+
+// Exercise Octopus's size_t output indexing beyond the 32-bit word-offset range in sparse memory.
+static void generate_high_size_t_node() {
+  static_assert(sizeof(size_t) > sizeof(uint32_t));
+  constexpr uint32_t node = 1u << 28;
+  constexpr size_t base = static_cast<size_t>(node) * fixture::ETHASH_DAG_NODE_WORDS;
+  static_assert(base > UINT32_MAX);
+  constexpr size_t bytes = (base + fixture::ETHASH_DAG_NODE_WORDS) * sizeof(uint32_t);
+  int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+#ifdef MAP_NORESERVE
+  flags |= MAP_NORESERVE;
+#endif
+  void* const mapping = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, flags, -1, 0);
+  assert(mapping != MAP_FAILED);
+  uint32_t* const dag = static_cast<uint32_t*>(mapping);
+  constexpr uint32_t untouched = 0xa5a5a5a5u;
+  dag[0] = untouched;
+
+  std::vector<uint32_t> light(7 * fixture::ETHASH_DAG_NODE_WORDS);
+  for (size_t i = 0; i < light.size(); ++i)
+    light[i] = static_cast<uint32_t>(i * 2654435761u);
+  const FastModData light_mod = make_fast_mod_data(7);
+  uint32_t expected[fixture::ETHASH_DAG_NODE_WORDS];
+  fixture::ethash_dataset_node_dev<8>(node, light.data(), light_mod, expected);
+
+  Queue queue;
+  trace.clear();
+  sycl_wait_and_throw(fixture::submit_ethash_dag_chunk<8, size_t>(
+                          queue, light.data(), light_mod, dag, node, 1, 4),
+                      sycl::device{});
+  assert(trace == "SW");
+  assert(dag[0] == untouched);
+  for (unsigned word = 0; word < fixture::ETHASH_DAG_NODE_WORDS; ++word)
+    assert(dag[base + word] == expected[word]);
+  assert(munmap(mapping, bytes) == 0);
 }
 
 static void set(const char* const name, const char* const value) {
@@ -163,6 +200,8 @@ int main() {
   const std::vector<uint32_t> whole = generate(10, 0);
   assert(trace == "SW");
   assert(generate(10, 3) == whole && trace == "SWSWSWSW");
+  assert(generate<size_t>(10, 3) == whole && trace == "SWSWSWSW");
+  generate_high_size_t_node();
   assert(generate(10, 10) == whole && trace == "SW");
   assert(generate(10, 64) == whole && trace == "SW");
   assert(generate(0, 0).empty() && trace.empty());
@@ -202,26 +241,26 @@ int main() {
   assert(KawPowPolicy::kawpow_dag_chunk_nodes(integrated) == 1u << 12);
   assert(KawPowPolicy::kawpow_dag_chunk_nodes(cuda) == wddm);
   assert(KawPowPolicy::kawpow_dag_chunk_nodes(hip) == wddm);
-  assert(EtchashPolicy::etchash_dag_chunk_nodes(discrete) == 0);
-  assert(EtchashPolicy::etchash_dag_chunk_nodes(integrated) == 1u << 12);
-  assert(EtchashPolicy::etchash_dag_chunk_nodes(cuda) == 0);
+  assert(ethash_dag_chunk_nodes(discrete, "MOM_ETCHASH_DAG_CHUNK_NODES", 0) == 0);
+  assert(ethash_dag_chunk_nodes(integrated, "MOM_ETCHASH_DAG_CHUNK_NODES", 0) == 1u << 12);
+  assert(ethash_dag_chunk_nodes(cuda, "MOM_ETCHASH_DAG_CHUNK_NODES", 0) == 0);
 
   // Explicit overrides win over every device default, including a single full dispatch.
   set("MOM_KAWPOW_DAG_CHUNK_NODES", "0");
   set("MOM_ETCHASH_DAG_CHUNK_NODES", "0");
   assert(KawPowPolicy::kawpow_dag_chunk_nodes(integrated) == 0);
-  assert(EtchashPolicy::etchash_dag_chunk_nodes(integrated) == 0);
+  assert(ethash_dag_chunk_nodes(integrated, "MOM_ETCHASH_DAG_CHUNK_NODES", 0) == 0);
   set("MOM_KAWPOW_DAG_CHUNK_NODES", "77");
   set("MOM_ETCHASH_DAG_CHUNK_NODES", "77");
   assert(KawPowPolicy::kawpow_dag_chunk_nodes(cuda) == 77);
-  assert(EtchashPolicy::etchash_dag_chunk_nodes(discrete) == 77);
+  assert(ethash_dag_chunk_nodes(discrete, "MOM_ETCHASH_DAG_CHUNK_NODES", 0) == 77);
 
   // Malformed or 32-bit-overflowing overrides keep the device default.
   for (const char* const value : {"4294967296", "12x", ""}) {
     set("MOM_KAWPOW_DAG_CHUNK_NODES", value);
     set("MOM_ETCHASH_DAG_CHUNK_NODES", value);
     assert(KawPowPolicy::kawpow_dag_chunk_nodes(integrated) == 1u << 12);
-    assert(EtchashPolicy::etchash_dag_chunk_nodes(integrated) == 1u << 12);
+    assert(ethash_dag_chunk_nodes(integrated, "MOM_ETCHASH_DAG_CHUNK_NODES", 0) == 1u << 12);
   }
   std::puts("PASS Ethash DAG chunk retirement and override policy");
 }

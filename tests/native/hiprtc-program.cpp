@@ -102,6 +102,8 @@ static hiprtcResult get_code_size(hiprtcProgram, std::size_t* size) {
   if (fault == 7)
     return 1;
   *size = fault == 17 ? 0 : 4096;
+  if (fault == 18)
+    *size = 64 * 1024 * 1024 + 1;
   if (fault == 10)
     fail_allocation = true;
   return HIPRTC_SUCCESS;
@@ -190,8 +192,8 @@ public:
 };
 namespace jit_cache {
 std::uint64_t hash(const std::string&) { return 1; }
-std::filesystem::path directory() { return {}; }
-std::vector<char> read(const std::filesystem::path&) { return {}; }
+std::filesystem::path file(const std::string&) { return {}; }
+template <typename Loader> bool load(const std::filesystem::path&, Loader) { return false; }
 void write(const std::filesystem::path&, const std::vector<char>&) {}
 }
 }
@@ -222,7 +224,7 @@ int main(int argc, char** argv) {
     const int algorithm = std::atoi(argv[1]);
     fault = std::atoi(argv[2]);
     check(algorithm >= 1 && algorithm <= 3, "invalid algorithm");
-    check(fault >= 0 && fault <= 17, "invalid case");
+    check(fault >= 0 && fault <= 18, "invalid case");
     if (fault == 15) {
       sycl::queue queue;
       std::string reason;
@@ -245,7 +247,6 @@ int main(int argc, char** argv) {
         return 0;
       }
     }
-#if defined(MOM_FIXTURE_HAS_OWNER)
     static_assert(!std::is_copy_constructible_v<mom::HiprtcProgram>);
     static_assert(!std::is_copy_assignable_v<mom::HiprtcProgram>);
     if (fault == 13) {
@@ -272,9 +273,6 @@ int main(int argc, char** argv) {
       std::puts("PASS explicit reset");
       return 0;
     }
-#else
-    check(fault < 13, "owner cases require candidate");
-#endif
     bool result = false;
     bool allocation = false;
     sycl::queue queue;
@@ -303,8 +301,8 @@ int main(int argc, char** argv) {
           "HIPRTC compile options changed");
     if (fault >= 4 && fault <= 8)
       check(failure_calls[fault - 4] == 1, "fault injection stage was not reached");
-    if (fault == 17)
-      check(counts.code_size == 1 && counts.code == 0, "empty program image was read");
+    if (fault == 17 || fault == 18)
+      check(counts.code_size == 1 && counts.code == 0, "invalid program image was read");
     check(counts.load_with_program == 0, "module loaded before compiler program destruction");
     check(counts.module_load == (fault == 0 ? 1u : 0u), "module load count changed");
     check(fault != 0 || module_code_match, "module load did not receive compiled code");

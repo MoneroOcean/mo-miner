@@ -2,6 +2,8 @@
 // The compiler-policy test supplies the production Result and entry scope below; this file only
 // provides a tiny in-order queue that records command order and retires accepted host transfers.
 
+#include "pow-target.h"
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -118,8 +120,13 @@ struct queue {
     control.order.push_back('S');
     if (control.fault == submit_fault)
       std::rethrow_exception(primary_error);
-    handler h;
-    function(h);
+    // Successful in-order execution sees every upload. A failed submission or wait leaves
+    // pending transfers for the caller's guard to retire.
+    if (control.fault != search_wait_fault) {
+      drain_copies();
+      handler h;
+      function(h);
+    }
     return {search_event};
   }
 
@@ -151,10 +158,6 @@ static bool np_hash_one(const uint8_t*, const uint8_t*, const uint64_t, uint8_t 
                         const unsigned) {
   for (unsigned i = 0; i < 32; ++i)
     hash[i] = static_cast<uint8_t>(0x5a + i);
-  return true;
-}
-
-static bool np_meets_target(const uint8_t*, const uint8_t*) {
   return true;
 }
 

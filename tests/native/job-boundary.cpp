@@ -57,6 +57,12 @@ void test_parse_unsigned() {
   assert(parse_unsigned("0XFF", value32, 16, true));
   assert(value32 == 255);
   assert(!parse_unsigned("0x", value32, 16, true));
+  assert(value32 == 255); // A failed parse leaves the caller's value intact.
+  std::uint8_t byte = 0;
+  assert(parse_unsigned("73", byte, 36) && byte == 255);
+  assert(!parse_unsigned("74", byte, 36) && byte == 255);
+  assert(!parse_unsigned("1!", byte, 16) && byte == 255);
+  assert(!parse_unsigned("1", byte, 1) && !parse_unsigned("1", byte, 37));
 
   std::uint64_t value64 = 9;
   assert(parse_unsigned("0", value64));

@@ -367,7 +367,7 @@ test.describe("Native static ROCm SDK admission", () => {
     const root = sdk(t), header = fs.readFileSync(path.join(__dirname, "../sycl/hiprtc-api.h"), "utf8");
     const start = header.indexOf("class HiprtcApi {"), end = header.lastIndexOf("} // namespace mom");
     assert.ok(start > 0 && end > start);
-    fs.writeFileSync(path.join(root, "hiprtc-contract.inc"), "namespace mom {\n" + header.slice(start, end) + "}\n");
+    fs.writeFileSync(path.join(root, "hiprtc-contract.inc"), `#include "${path.resolve(__dirname, "../sycl/rtc-program.h")}"\nnamespace mom {\n` + header.slice(start, end) + "}\n");
     for (const mode of ["static", "engineering"]) {
       const executable = path.join(root, mode);
       const compiled = spawnSync(process.env["CXX"] || "c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",

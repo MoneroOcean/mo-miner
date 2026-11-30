@@ -92,7 +92,7 @@ UInt Core::first_lane_batch(const UInt base, uint8_t* const input, const unsigne
 // nonces are prepared; failures after the stop leave the loop idle and replace_job() reports the
 // old job's progress.
 void Core::set_job(
-  const JobMode mode, const bool is_no_same_input, const MessageValues& v,
+  const JobMode mode, const MessageValues& v,
   std::function<void(void)> fn_extra_setup
 ) {
   if (!v.contains("dev"))      throw std::string("Missing dev job key");
@@ -347,10 +347,9 @@ void Core::set_job(
   // touches an embedded nonce. C30 and PearlHash keep counters outside the input blob. Every other
   // mining or GPU-dispatch path reads the embedded nonce and requires it inside the validated input.
   const bool external_nonce = new_dev == DEV::C30_GPU || new_dev == DEV::PEARLHASH_GPU;
-  const bool test_skips_nonce = new_dev == DEV::CPU || new_dev == DEV::RX_CPU ||
-    new_dev == DEV::CN_GPU || new_dev == DEV::C29_GPU;
+  const bool single_blob = is_small_blob_gpu_dev(new_dev);
   const bool validates_embedded_nonce = !external_nonce &&
-    (is_set_nonce || !test_skips_nonce || v.contains("nonceoffset"));
+    (is_set_nonce || single_blob || v.contains("nonceoffset"));
   if (validates_embedded_nonce &&
       (new_nonce_offset > new_input_len || new_nonce_bytes > new_input_len - new_nonce_offset))
     throw std::string("Nonce falls outside input blob");
@@ -370,7 +369,8 @@ void Core::set_job(
       throw std::string("Initial RandomX worker nonce overflows");
   }
 
-  const unsigned new_mem_size = algo2mem.at(new_algo_str);
+  // GPU scratchpads belong to the device. Only CPU jobs size a host scratchpad per lane.
+  const unsigned new_mem_size = gpu_algo ? 0 : xmrig::Algorithm(cpu_name2algo.at(new_algo_str)).l3();
   const bool is_algo_changed = m_algo_str != new_algo_str;
   const uint64_t new_nonce_prefix = new_nonce & new_nicehash_mask;
   const auto clear_mining_state = [&]() {
@@ -386,7 +386,7 @@ void Core::set_job(
     m_header_hash.clear();
   };
   const bool same_job_shape =
-    is_no_same_input && m_job_mode == mode &&
+    mode != JobMode::test && m_job_mode == mode &&
     m_batch == new_batch && m_mem_size == new_mem_size &&
     m_seed_hex == new_seed_hex && m_algo_str == new_algo_str &&
     m_dev == new_dev && m_dev_str == new_dev_name &&
@@ -399,16 +399,15 @@ void Core::set_job(
     m_backend == new_backend && m_pearlhash_n == new_pearlhash_n &&
     m_pearlhash_k == new_pearlhash_k && m_pearlhash_rank == new_pearlhash_rank &&
     m_pearlhash_cert_version == new_pearlhash_cert_version;
-  const bool same_compute_input = same_job_shape &&
-    (new_dev == DEV::RX_CPU || m_has_fn) && new_input_hex == m_input_hex &&
-    m_nonce_prefix == new_nonce_prefix;
-  // RX_CPU runs from its per-job thread pool, so it intentionally has no m_fn.
-  const bool same_hashrate_domain = same_job_shape && mode != JobMode::test &&
-    (m_has_fn || (m_dev == DEV::RX_CPU && new_dev == DEV::RX_CPU));
+  // RandomX uses per-job threads instead of m_fn. Its rate window can survive a job change,
+  // but its threads must be restarted even when the input is identical.
+  const bool same_hashrate_domain = same_job_shape && (m_has_fn || new_dev == DEV::RX_CPU);
+  const bool same_compute_input = same_job_shape && m_has_fn &&
+    new_input_hex == m_input_hex && m_nonce_prefix == new_nonce_prefix;
   if (m_dev == DEV::RX_CPU) {
     stop_rx_threads();
   }
-  if (same_compute_input && new_dev != DEV::RX_CPU) {
+  if (same_compute_input) {
     // Pools can retarget c29 by sending the same work with a new target/job id.
     // Keep the existing nonce/search state and only refresh submit metadata.
     m_job_mode = mode;
@@ -427,19 +426,15 @@ void Core::set_job(
       is_algo_changed || m_dev != new_dev) {
     if (m_dev == DEV::RX_CPU && new_dev == DEV::RX_CPU && m_seed_hex != new_seed_hex)
       m_vms.clear();
-    // free previous memory
-    const bool is_device_owned_memory_change =
-      is_small_blob_gpu_dev(m_dev) || is_small_blob_gpu_dev(new_dev) ||
-      m_dev == DEV::CN_GPU || new_dev == DEV::CN_GPU;
+    // Different dispatch routes can require different host buffers even at the same batch size.
     free_memory(
-      m_batch != new_batch || is_device_owned_memory_change,
+      m_batch != new_batch || m_dev != new_dev || (gpu_algo && is_algo_changed),
       m_mem_size != new_mem_size,
-      (m_dev != DEV::RX_CPU && new_dev == DEV::RX_CPU) || is_device_owned_memory_change,
       m_dev == DEV::RX_CPU && (new_dev != DEV::RX_CPU || is_algo_changed)
     );
 
     try {
-      if (!is_small_blob_gpu_dev(new_dev) && new_dev != DEV::CN_GPU && m_lpads == nullptr)
+      if (!gpu_algo && !m_lpads)
         m_lpads = alloc_huge_mem(allocation_size(new_batch, new_mem_size));
 
       if (new_dev == DEV::RX_CPU) {
@@ -512,33 +507,27 @@ void Core::set_job(
           }
           m_vms = std::move(new_vms);
         }
-      } else if (is_small_blob_gpu_dev(new_dev)) {
-        if (m_input == nullptr) {
-          m_input = static_cast<uint8_t*>(alloc_mem(MAX_BLOB_LEN));
+      } else {
+        // Small-blob solvers share one header across a batch and report at most GPU_MAX_HITS.
+        // Other routes need one input and one output per lane.
+        if (!m_input)
+          m_input = static_cast<uint8_t*>(
+            alloc_mem(allocation_size(single_blob ? 1 : new_batch, MAX_BLOB_LEN)));
+        if (!m_output)
+          m_output = static_cast<uint8_t*>(
+            alloc_mem(allocation_size(single_blob ? GPU_MAX_HITS : new_batch, HASH_LEN)));
+        // A C29 retarget can switch between 32 and 42 edges without reallocating.
+        if (!m_gpu_aux) {
+          if (new_dev == DEV::C29_GPU || new_dev == DEV::C30_GPU)
+            m_gpu_aux = alloc_mem(42 * sizeof(uint32_t));
+          else if (is_equihash_gpu_dev(new_dev))
+            m_gpu_aux = alloc_mem(EQUIHASH_SOL_BUFFER_LEN);
+          else if (is_ethash_dag_gpu_dev(new_dev) && new_algo_str != "octopus")
+            m_gpu_aux = alloc_mem(GPU_MAX_HITS * HASH_LEN);
         }
-        // Single-blob PoW entries return up to GPU_MAX_HITS hashes, and mix hashes in m_spads.
-        if (m_output == nullptr) {
-          m_output = static_cast<uint8_t*>(alloc_mem(GPU_MAX_HITS * HASH_LEN));
-        }
-        static_assert(EQUIHASH_SOL_BUFFER_LEN >= GPU_MAX_HITS * HASH_LEN);
-        // Equihash adapters return compact proofs out-of-band; test paths dump validation rows here.
-        if (m_spads == nullptr) {
-          m_spads = alloc_mem(EQUIHASH_SOL_BUFFER_LEN);
-        }
-      } else { // one input copy and hash per lane: CPU, cn/gpu and C29
-        if (m_input == nullptr)
-          m_input = static_cast<uint8_t*>(alloc_mem(allocation_size(new_batch, MAX_BLOB_LEN)));
-        if (m_output == nullptr)
-          m_output = static_cast<uint8_t*>(alloc_mem(allocation_size(new_batch, HASH_LEN)));
-        // cn/gpu keeps its scratchpads on the device and needs no host contexts or scratch area.
-        if (new_dev != DEV::CN_GPU) {
-          if (m_spads == nullptr) {
-            m_spads = alloc_mem(allocation_size(new_batch, SPAD_LEN));
-          }
-          if (m_ctx == nullptr) {
-            m_ctx = new cryptonight_ctx*[new_batch]{};
-            xmrig::CnCtx::create(m_ctx, m_lpads->scratchpad(), new_mem_size, new_batch);
-          }
+        if (new_dev == DEV::CPU && !m_ctx) {
+          m_ctx = new cryptonight_ctx*[new_batch]{};
+          xmrig::CnCtx::create(m_ctx, m_lpads->scratchpad(), new_mem_size, new_batch);
         }
       }
       m_batch    = new_batch;
@@ -580,9 +569,9 @@ void Core::set_job(
   fn_extra_setup();
   m_nonce_exhausted = false;
 
+  m_nonce32 = 0;
+  m_nonce64 = 0;
   if (new_dev == DEV::RX_CPU) {
-    m_nonce32 = 0;
-    m_nonce64 = 0;
     std::array<uint8_t, MAX_BLOB_LEN> job_input{};
     std::memcpy(job_input.data(), new_input, m_input_len);
     if (!xmrig::Cpu::info()->hasAES()) {
@@ -628,7 +617,7 @@ void Core::set_job(
                   randomx_calculate_commitment(
                     job_input.data(), input_len, raw_hash, output);
                 }
-                send_msg("test", "result", bin2hex(output, HASH_LEN));
+                send_msg("test", {{"result", bin2hex(output, HASH_LEN)}});
                 return;
               }
 
@@ -670,7 +659,10 @@ void Core::set_job(
                   pending_hashes = 0;
                 }
                 if (target && result_word(output, 0) < target) {
-                  send_result(nonce, 4, output, nullptr, 32, commitment);
+                  MessageValues fields;
+                  if (commitment)
+                    fields["commitment"] = bin2hex(commitment, HASH_LEN);
+                  send_result(nonce, output, std::move(fields));
                 }
                 if (nonce_exhausted)
                   break;
@@ -697,53 +689,40 @@ void Core::set_job(
       stop_rx_threads();
       throw;
     }
-  } else {
-    if (external_nonce) {
-      // C30 and PearlHash keep their 64-bit counters outside the input blob.
-      memcpy(m_input, new_input, m_input_len);
-      m_nonce_step = new_thread_num;
-      if (new_dev == DEV::PEARLHASH_GPU) {
-        m_nonce64 = is_set_nonce ? new_pearlhash_seed_start : 0;
-      } else {
-        m_nonce64 = is_set_nonce ? new_nonce + new_thread_id : 0;
-        if (m_target && is_set_nonce && !mom::job_boundary::nonce_with_offset<uint64_t>(
-            new_nonce, new_thread_id, 1, new_nicehash_mask, m_nonce64)) {
-          throw std::string("Initial worker nonce overflows");
-        }
-      }
-      m_nonce32 = 0;
-      set_fn(new_fn);
-      return;
-    }
-    // Single-blob GPU searches hash m_batch consecutive nonces from the one embedded in the header.
-    if (is_small_blob_gpu_dev(new_dev)) {
-      memcpy(m_input, new_input, m_input_len);
-      m_nonce_step = new_thread_num * m_batch;
-      m_nonce32 = 0;
-      m_nonce64 = 0;
-      if (is_set_nonce) {
-        const bool big_endian = mom::job_boundary::nonce_big_endian(new_algo_str, m_input_len);
-        if (m_nonce_bytes == 4)
-          m_nonce32 = first_blob_batch(static_cast<uint32_t>(new_nonce), big_endian);
-        else
-          m_nonce64 = first_blob_batch(new_nonce, big_endian);
-      }
-      set_fn(new_fn);
-      return;
-    }
-
-    m_nonce_step = static_cast<unsigned>(
-      static_cast<uint64_t>(new_thread_num) * nonce_unit);
-    for (unsigned i = 0; i != m_batch; ++i)
-      memcpy(m_input + m_input_len*i, new_input, m_input_len);
-    m_nonce32 = 0;
-    m_nonce64 = 0;
-    if (is_set_nonce) {
-      if (m_nonce_bytes == 4)
-        m_nonce32 = first_lane_batch(static_cast<uint32_t>(new_nonce), new_input, nonce_unit);
-      else
-        m_nonce64 = first_lane_batch(new_nonce, new_input, nonce_unit);
-    }
-    set_fn(new_fn);
+    return;
   }
+
+  // Single-blob searches (including those with external counters) share the header across lanes.
+  const unsigned copies = single_blob ? 1 : m_batch;
+  for (unsigned i = 0; i < copies; ++i)
+    std::memcpy(m_input + i * m_input_len, new_input, m_input_len);
+
+  if (external_nonce) {
+    m_nonce_step = new_thread_num;
+    if (is_set_nonce) {
+      if (new_dev == DEV::PEARLHASH_GPU) {
+        m_nonce64 = new_pearlhash_seed_start;
+      } else {
+        m_nonce64 = new_nonce + new_thread_id;
+        if (m_target && !mom::job_boundary::nonce_with_offset<uint64_t>(
+              new_nonce, new_thread_id, 1, new_nicehash_mask, m_nonce64))
+          throw std::string("Initial worker nonce overflows");
+      }
+    }
+  } else {
+    m_nonce_step = new_thread_num * (single_blob ? m_batch : nonce_unit);
+    if (is_set_nonce) {
+      const bool big_endian = mom::job_boundary::nonce_big_endian(new_algo_str, m_input_len);
+      // Preserve the counter width through first-batch arithmetic and overflow checks.
+      const auto first_batch = [&](auto base) {
+        return single_blob ? first_blob_batch(base, big_endian) : first_lane_batch(base, new_input, nonce_unit);
+      };
+      if (m_nonce_bytes == 4)
+        m_nonce32 = first_batch(static_cast<uint32_t>(new_nonce));
+      else
+        m_nonce64 = first_batch(new_nonce);
+    }
+  }
+  m_fn = new_fn;
+  m_has_fn = true;
 }

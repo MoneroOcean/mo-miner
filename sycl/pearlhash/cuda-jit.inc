@@ -2,7 +2,6 @@
 using PearlHashCudaDriverApi = mom::CudaDriverApi;
 #if !defined(MOM_EMBEDDED_CUDA_IMAGES)
 using PearlHashNvrtcApi = mom::NvrtcApi;
-using mom::rtc_error;
 #endif
 using mom::cuda_check;
 

@@ -14,10 +14,7 @@
 #include <array>
 #include <cstdlib>
 #include <cstring>
-#include <initializer_list>
 #include <limits>
-#include <ranges>
-#include <set>
 #include <thread>
 
 const constexpr unsigned MAX_BLOB_LEN    = 512;
@@ -66,26 +63,17 @@ void Core::get_algo_params(const MessageValues& v) {
   const unsigned cpu_sockets = topology("cpu_sockets");
   const unsigned cpu_threads = topology("cpu_threads");
   const unsigned cpu_l3cache = topology("cpu_l3cache");
-  const auto keys2set = [](const auto& map) {
-    const auto keys = std::views::keys(map);
-    return std::set<std::string>(keys.begin(), keys.end());
-  };
-  // SYCL/GPU algo params can be skipped (e.g. for CPU-only builds/tests)
-  const bool skip_sycl = mom_native_env_enabled("MOM_SKIP_SYCL_ALGO_PARAMS");
-  if (skip_sycl) {
-    send_msg("algo_params", cpu_only_algo_params(
-      MAX_CN_CPU_WAYS, cpu_sockets, cpu_threads, cpu_l3cache, keys2set(cpu_name2algo)
-    ));
-    return;
+  const auto cpu = mom::cpu::normalize_cpu_topology(cpu_sockets, cpu_threads, cpu_l3cache);
+  MessageValues result;
+  for (const auto& [name, id] : cpu_name2algo)
+    result[name] = mom::cpu::cpu_algo_devs(name, MAX_CN_CPU_WAYS, cpu, xmrig::Algorithm(id).l3());
+
+  // CPU-only Windows workers must not delay-load the optional SYCL DLL.
+  if (!mom_native_env_enabled("MOM_SKIP_SYCL_ALGO_PARAMS")) {
+    std::map<std::string, DEV> families;
+    for (const auto& [name, algo] : gpu_algos)
+      families.emplace(name, algo.dev);
+    algo_params(families, result);
   }
-  // algo_params returns std::map<std::string,std::string>, which is exactly MessageValues
-  send_msg("algo_params", algo_params(
-    MAX_CN_CPU_WAYS, cpu_sockets, cpu_threads, cpu_l3cache, algo2mem, keys2set(cpu_name2algo),
-    gpu_algos_with({DEV::CN_GPU}), gpu_algos_with({DEV::C29_GPU, DEV::C30_GPU}),
-    gpu_algos_with({DEV::PROGPOW_GPU}), gpu_algos_with({DEV::ETHASH_FAMILY_GPU}),
-    gpu_algos_with({DEV::AUTOLYKOS2_GPU}), gpu_algos_with({DEV::PEARLHASH_GPU}),
-    gpu_algos_with({DEV::FISHHASH_GPU}), gpu_algos_with({DEV::KARLSENHASHV2_GPU}),
-    gpu_algos_with({DEV::MISC_GPU}), gpu_algos_with({DEV::VERTHASH_GPU}),
-    gpu_algos_with({DEV::ZCASH_EQUIHASH_GPU}), gpu_algos_with({DEV::BEAMHASH3_GPU})
-  ));
+  send_msg("algo_params", std::move(result));
 }

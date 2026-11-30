@@ -53,6 +53,7 @@
 
 #include "../../native/consts.h"
 #include "../../native/job-boundary.h"
+#include "../pow-target.h"
 #include "../sha256.h"
 
 namespace mom_nexapow {
@@ -95,15 +96,6 @@ inline bool np_equal(const uint8_t* a, const uint8_t* b, const unsigned count) {
   return difference == 0;
 }
 
-// Compare display-order hash bytes against the inclusive target.
-inline bool np_meets_target(const uint8_t hash[32], const uint8_t target[32]) {
-  for (unsigned i = 0; i < 32; ++i) {
-    if (hash[i] != target[i])
-      return hash[i] < target[i];
-  }
-  return true;
-}
-
 // Evaluate the complete requested nonce batch with consensus ECC and report its first
 // Result::kCapacity qualifying hashes. The caller accounts for the entire batch, so keep hashing it.
 static int scan_host(const uint8_t* input, unsigned extra_bytes, uint64_t first, unsigned count,
@@ -113,7 +105,8 @@ static int scan_host(const uint8_t* input, unsigned extra_bytes, uint64_t first,
     uint8_t hash[32];
     const uint64_t nonce = first + i;
     if (np_hash_one(input, input + 32, nonce, hash, extra_bytes) &&
-        (is_test || np_meets_target(hash, target)) && hits < static_cast<int>(Result::kCapacity)) {
+        (is_test || mom_meets_target_be(hash, target)) &&
+        hits < static_cast<int>(Result::kCapacity)) {
       pnonce[hits] = nonce;
       std::memcpy(output + hits * 32, hash, 32);
       ++hits;
@@ -134,7 +127,7 @@ static int verify_candidates(const uint8_t* input, unsigned extra_bytes, uint64_
     uint8_t hash[32];
     if (candidate - first >= count ||
         !np_hash_one(input, input + 32, candidate, hash, extra_bytes) ||
-        !np_meets_target(hash, target)) {
+        !mom_meets_target_be(hash, target)) {
       std::fprintf(stderr, "NexaPoW dropped GPU candidate %llu that failed host verification\n",
                    static_cast<unsigned long long>(candidate));
       continue;
@@ -284,7 +277,7 @@ int nexapow(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint8
       uint8_t hash[32];
       if (!np_hash_one(header, extranonce, miner_nonce, hash, extra_bytes))
         return;
-      if (np_meets_target(hash, device_target)) {
+      if (mom_meets_target_be(hash, device_target)) {
         using Atomic =
             sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
                              sycl::access::address_space::global_space>;

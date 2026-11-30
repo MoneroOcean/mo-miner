@@ -19,6 +19,7 @@
 #include <inttypes.h>
 #include <thread>
 #include <cstring>
+#include <utility>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX

@@ -43,22 +43,14 @@ std::string Core::bin2hex(const uint8_t* const data, const size_t size) {
   return hex;
 }
 
-void Core::send_msg(const std::string& key, const MessageValues& values) {
+void Core::send_msg(const std::string& key, MessageValues values) {
   debug_async_worker("Core::send_msg ", key);
-  sendToNode(Message(key, values));
+  sendToNode(Message(key, std::move(values)));
   debug_async_worker("Core::send_msg done ", key);
 }
 
-void Core::send_msg(const std::string& topic, const std::string& key, const std::string& value) {
-  MessageValues values;
-  if (!key.empty()) {
-    values[key] = value;
-  }
-  send_msg(topic, values);
-}
-
 void Core::send_error(const std::string& str) {
-  send_msg("error", "message", str);
+  send_msg("error", {{"message", str}});
 }
 
 // Format a nonce as fixed-width little-endian-display hex: 8 digits for 4-byte nonces, else 16.
@@ -72,42 +64,11 @@ static std::string nonce_to_hex(const uint64_t nonce, const unsigned noncebytes)
   return hex;
 }
 
-// Send one share: nonce (plus hash, CompactSize-prefixed Equihash solution, RandomX commitment,
-// mix hash or cycle edges as present) with the current job's submit ids.
-void Core::send_result(
-  const uint64_t nonce, const unsigned noncebytes, const uint8_t* const output,
-  const uint32_t* const edges, const unsigned cuckaroo_proof_size,
-  const uint8_t* const commitment, const uint8_t* const mix_hash,
-  const uint8_t* const solution, const unsigned solution_len
-) {
-  MessageValues values;
-  values["nonce"] = nonce_to_hex(nonce, noncebytes);
-
-  if (output) {
-    values["hash"] = bin2hex(output, HASH_LEN);
-  }
-
-  // ZIP-301 shares carry a compactSize-prefixed Equihash proof instead of a 32-byte hash.
-  if (solution && solution_len) {
-    values["solution"] = bin2hex(solution, solution_len);
-  }
-
-  if (commitment) {
-    values["commitment"] = bin2hex(commitment, HASH_LEN);
-  }
-
-  if (mix_hash) {
-    values["mix_hash"] = bin2hex(mix_hash, HASH_LEN);
-  }
-
-  if (edges) {
-    std::string edges_hex;
-    edges_hex.reserve(cuckaroo_proof_size * 8); // 8 hex chars per edge
-    for (unsigned i = 0; i < cuckaroo_proof_size; ++i)
-      edges_hex += nonce_to_hex(edges[i], 4);
-    values["edges"] = edges_hex;
-  }
-
+// Attach common submit metadata to the owning solver's proof, commitment or mix fields.
+void Core::send_result(const uint64_t nonce, const uint8_t* const hash, MessageValues values) {
+  values["nonce"] = nonce_to_hex(nonce, m_nonce_bytes);
+  if (hash)
+    values["hash"] = bin2hex(hash, HASH_LEN);
   values["pool_id"]   = m_pool_id;
   values["worker_id"] = m_worker_id;
   values["job_id"]    = m_job_id;
@@ -117,34 +78,45 @@ void Core::send_result(
   if (!m_header_hash.empty()) {
     values["header_hash"] = m_header_hash;
   }
-  send_msg("result", values);
+  send_msg("result", std::move(values));
+}
+
+// A cycle proof is a sequence of fixed-width hexadecimal edge indices in solver order.
+void Core::send_cycle_result(const uint64_t nonce) {
+  const auto* const edges = static_cast<const uint32_t*>(m_gpu_aux);
+  MessageValues fields;
+  auto& proof = fields["edges"];
+  proof.reserve(m_cuckaroo_proof_size * 8);
+  for (unsigned i = 0; i < m_cuckaroo_proof_size; ++i)
+    proof += nonce_to_hex(edges[i], 4);
+  send_result(nonce, m_output, std::move(fields));
 }
 
 // Report every hit of a single-blob GPU dispatch (benchmarks report none). Each slot holds a
 // distinct nonce of the batch, so no nonce is sent twice. Returns false after reporting an
 // impossible hit count; the caller then stops the function instead of trusting its buffers.
-bool Core::send_gpu_hits(
-  const int hits, const uint64_t* const nonces, const unsigned noncebytes,
-  const uint8_t* const mix_hash
-) {
+bool Core::send_gpu_hits(const int hits, const uint64_t* const nonces) {
+  const auto* const mix_hash = static_cast<const uint8_t*>(m_gpu_aux);
   const bool valid = mom::job_boundary::for_each_gpu_hit(hits, GPU_MAX_HITS, [&](unsigned i) {
-    if (m_target)
-      send_result(nonces[i], noncebytes, m_output + i * HASH_LEN, nullptr, 32, nullptr,
-                  mix_hash ? mix_hash + i * HASH_LEN : nullptr);
+    if (!m_target) return;
+    MessageValues fields;
+    if (mix_hash)
+      fields["mix_hash"] = bin2hex(mix_hash + i * HASH_LEN, HASH_LEN);
+    send_result(nonces[i], m_output + i * HASH_LEN, std::move(fields));
   });
   if (!valid)
     send_error("Invalid " + m_algo_str + " GPU hit count " + std::to_string(hits));
   return valid;
 }
 
-// Send each proof an Equihash solver left in m_spads as [count:u8][count * solution_size bytes].
+// Send each proof an Equihash solver left in m_gpu_aux as [count:u8][count * solution_size bytes].
 // ZIP-301 pools take each proof with its CompactSize length prefix (1 byte below 253, else 0xfd
 // plus a little-endian uint16); Beam takes the bare solution. A count beyond the buffer is an
 // invalid solver result and is reported instead.
 void Core::send_equihash_results(
   const uint64_t nonce, const unsigned solution_size, const bool compact_size_prefix
 ) {
-  const uint8_t* const solutions = static_cast<const uint8_t*>(m_spads);
+  const uint8_t* const solutions = static_cast<const uint8_t*>(m_gpu_aux);
   const unsigned count = solutions[0];
   uint8_t submit[3 + 400];
   if (!solution_size || solution_size > sizeof(submit) - 3) {
@@ -165,8 +137,7 @@ void Core::send_equihash_results(
       std::memcpy(submit + prefix_size, proof, solution_size);
       proof = submit;
     }
-    send_result(nonce, m_nonce_bytes, nullptr, nullptr, 32, nullptr, nullptr,
-                proof, prefix_size + solution_size);
+    send_result(nonce, nullptr, {{"solution", bin2hex(proof, prefix_size + solution_size)}});
   }
 }
 
@@ -184,7 +155,7 @@ void Core::send_last_nonce(
   result["pool_id"] = pool_id;
   result["job_id"]  = job_id;
   result["job_token"] = job_token;
-  send_msg("last_nonce", result);
+  send_msg("last_nonce", std::move(result));
 }
 
 void Core::stop_rx_threads() noexcept {
@@ -196,48 +167,27 @@ void Core::stop_rx_threads() noexcept {
   m_rx_threads.clear();
 }
 
-// Release worker buffers selectively for a job switch (all of them by default): a batch change
-// frees the per-batch input/output/scratch buffers, a memory-size change the large pages, and the
-// CN/RX flags their hash contexts and RandomX cache/dataset. RandomX threads and VMs stop first
-// because they reference all of these.
+// A layout change replaces the per-job buffers. CPU contexts point into the large pages,
+// and RandomX VMs and threads must stop before any memory they reference is released.
 void Core::free_memory(
-  const bool is_batch_changed,
+  const bool layout_changed,
   const bool is_mem_size_changed,
-  const bool is_free_cn,
   const bool is_free_rx
 ) {
-  if (is_batch_changed || is_mem_size_changed || is_free_rx) {
+  if (layout_changed || is_mem_size_changed || is_free_rx) {
     stop_rx_threads();
     m_vms.clear();
   }
-  if (is_batch_changed || is_mem_size_changed) {
-    if (m_lpads) {
-      delete m_lpads;
-      m_lpads = nullptr;
-    }
+  if (layout_changed || is_mem_size_changed)
+    delete std::exchange(m_lpads, nullptr);
+  if (layout_changed) {
+    _mm_free(std::exchange(m_input, nullptr));
+    _mm_free(std::exchange(m_output, nullptr));
+    _mm_free(std::exchange(m_gpu_aux, nullptr));
   }
-  if (is_batch_changed) {
-    if (m_input) {
-      _mm_free(m_input);
-      m_input = nullptr;
-    }
-    if (m_output) {
-      _mm_free(m_output);
-      m_output = nullptr;
-    }
-  }
-  if (is_batch_changed || is_mem_size_changed || is_free_cn) {
-    if (m_ctx) {
-      xmrig::CnCtx::release(m_ctx, m_batch);
-      delete [] m_ctx;
-      m_ctx = nullptr;
-    }
-  }
-  if (is_batch_changed || is_free_cn) {
-    if (m_spads) {
-      _mm_free(m_spads);
-      m_spads = nullptr;
-    }
+  if (m_ctx && (layout_changed || is_mem_size_changed)) {
+    xmrig::CnCtx::release(m_ctx, m_batch);
+    delete[] std::exchange(m_ctx, nullptr);
   }
   if (is_free_rx) {
     if (m_rx_dataset) {
@@ -248,20 +198,9 @@ void Core::free_memory(
       randomx_release_cache(m_rx_cache);
       m_rx_cache = nullptr;
     }
-    if (m_rx_dataset_mem) {
-      delete m_rx_dataset_mem;
-      m_rx_dataset_mem = nullptr;
-    }
-    if (m_rx_cache_mem) {
-      delete m_rx_cache_mem;
-      m_rx_cache_mem = nullptr;
-    }
+    delete std::exchange(m_rx_dataset_mem, nullptr);
+    delete std::exchange(m_rx_cache_mem, nullptr);
   }
-}
-
-void Core::set_fn(const FN& fn) {
-  m_fn         = fn;
-  m_has_fn     = true;
 }
 
 void Core::clear_fn(const bool reset_hashrate) {

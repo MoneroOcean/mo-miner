@@ -1,4 +1,3 @@
-const constexpr unsigned SPAD_LEN        = 200;
 const constexpr unsigned MAX_CN_CPU_WAYS = 5;
 
 // Look up algo->value in a name map, throwing the standard error if absent.
@@ -93,47 +92,6 @@ static const std::map<std::string, GpuAlgo> gpu_algos = {
   { "zhash",        { DEV::ZCASH_EQUIHASH_GPU, { .gpu_equihash = zhash } } },
   { "beamhash3",    { DEV::BEAMHASH3_GPU,      { .gpu_equihash = beamhash3 } } },
 };
-
-// Tuning follows the dispatch kind even when multiple kinds use the same function signature.
-static std::set<std::string> gpu_algos_with(std::initializer_list<DEV> kinds) {
-  std::set<std::string> result;
-  for (const auto& [name, algo] : gpu_algos) {
-    if (std::find(kinds.begin(), kinds.end(), algo.dev) != kinds.end())
-      result.insert(name);
-  }
-  return result;
-}
-
-// Host scratch bytes per hash. GPU algorithms keep their memory on the device; cn/gpu's value only
-// sizes algo_params batches.
-static const std::map<std::string, unsigned> algo2mem = [](){
-  std::map<std::string, unsigned> result;
-  for (const auto& i : gpu_algos) {
-    result[i.first] = 0;
-  }
-  result["cn/gpu"] = 2*1024*1024;
-  for (const auto& i : cpu_name2algo) {
-    result[i.first] = xmrig::Algorithm(i.second).l3();
-  }
-  return result;
-}();
-
-// CPU-only algo_params answer (MOM_SKIP_SYCL_ALGO_PARAMS): each CPU algorithm's device list.
-static std::map<std::string, std::string> cpu_only_algo_params(
-  const unsigned max_cpu_batch,
-  const unsigned cpu_sockets, const unsigned cpu_threads, const unsigned cpu_l3cache,
-  const std::set<std::string>& cpu_algos
-) {
-  const mom::cpu::CpuTopology cpu =
-    mom::cpu::normalize_cpu_topology(cpu_sockets, cpu_threads, cpu_l3cache);
-  std::map<std::string, std::string> result;
-  for (const auto& algo : cpu_algos) {
-    const auto mem = algo2mem.find(algo);
-    if (mem != algo2mem.end())
-      result[algo] = mom::cpu::cpu_algo_devs(algo, max_cpu_batch, cpu, mem->second);
-  }
-  return result;
-}
 
 static xmrig::VirtualMemory* alloc_huge_mem(const unsigned size) {
   xmrig::VirtualMemory* const mem = new xmrig::VirtualMemory(size, true, false, false);

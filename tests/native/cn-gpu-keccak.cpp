@@ -16,7 +16,7 @@ inline uint64_t bitselect(const uint64_t a, const uint64_t b, const uint64_t c) 
 }
 } // namespace sycl
 
-inline constexpr unsigned cn_gpu_lanes_per_hash = 16;
+#include "../../sycl/cn-gpu/launch.h"
 template <typename T> inline T mom_rotate(const T value, const T amount) {
   return std::rotl(value, static_cast<int>(amount & (sizeof(T) * 8 - 1)));
 }

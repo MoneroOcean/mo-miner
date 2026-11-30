@@ -4,7 +4,6 @@
 
 #include <cstdint>
 #include <map>
-#include <set>
 #include <string>
 #include <string_view>
 
@@ -19,22 +18,28 @@
 #define MOM_SYCL_API
 #endif
 
-MOM_SYCL_API std::map<std::string, std::string> algo_params(
-  unsigned max_cpu_batch, unsigned cpu_sockets, unsigned cpu_threads, unsigned cpu_l3cache,
-  const std::map<std::string, unsigned>& algo2mem,
-  const std::set<std::string>& cpu_algos,
-  const std::set<std::string>& gpu_cn_algos,
-  const std::set<std::string>& gpu_cuckaroo_algos,
-  const std::set<std::string>& gpu_progpow_algos,
-  const std::set<std::string>& gpu_ethash_family_algos,
-  const std::set<std::string>& gpu_autolykos2_algos,
-  const std::set<std::string>& gpu_pearlhash_algos,
-  const std::set<std::string>& gpu_fishhash_algos,
-  const std::set<std::string>& gpu_karlsenhashv2_algos,
-  const std::set<std::string>& gpu_misc_algos,
-  const std::set<std::string>& gpu_verthash_algos,
-  const std::set<std::string>& gpu_zcash_equihash_algos,
-  const std::set<std::string>& gpu_beamhash3_algos
+// Discovery and compute dispatch use the same algorithm families.
+enum class DEV {
+  CPU,
+  RX_CPU,
+  CN_GPU,
+  C29_GPU,
+  C30_GPU,
+  PROGPOW_GPU,
+  ETHASH_FAMILY_GPU,
+  AUTOLYKOS2_GPU,
+  PEARLHASH_GPU,
+  FISHHASH_GPU,
+  KARLSENHASHV2_GPU,
+  MISC_GPU,
+  VERTHASH_GPU,
+  ZCASH_EQUIHASH_GPU,
+  BEAMHASH3_GPU,
+};
+
+// Append eligible GPU devices and backend hints to the controller's CPU device lists.
+MOM_SYCL_API void algo_params(
+  const std::map<std::string, DEV>& gpu_algos, std::map<std::string, std::string>& result
 );
 
 // Tell the library whether a worker's first job is a test or benchmark rather than mining. A kernel

@@ -26,7 +26,9 @@ function formatHashCountValue(count, unit) {
 
 /** @param {bigint | number | string} hashes */
 module.exports.formatHashCount = function(hashes) {
-  let count = typeof hashes === "bigint" ? hashes : BigInt(Math.round(Number(hashes) || 0));
+  const text = typeof hashes === "string" ? hashes.trim() : "";
+  let count = typeof hashes === "bigint" ? hashes
+    : /^[+-]?\d+$/.test(text) ? BigInt(text) : BigInt(Math.round(Number(hashes) || 0));
   if (count < 0n) {count = 0n;} // counts are unsigned; clamp negatives to zero
   for (const unit of hashCountUnits) {
     if (count >= unit.value) {return formatHashCountValue(count, unit);}

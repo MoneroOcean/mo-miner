@@ -249,10 +249,16 @@ public:
   }
 };
 namespace jit_cache {
-std::uint64_t hash(std::string_view) { return 1; }
-std::filesystem::path directory() {
-  return fault == 15 ? std::filesystem::path("fixture-cache") : std::filesystem::path{};
+std::uint64_t hash(std::string_view key) {
+  // A version following a NUL in a C string can disappear when streamed into the cache key.
+  if ((variant == 1 || variant == 4 || variant == 5) &&
+      key.find(std::string(1, '\0') + "cn-gpu-expand-cuda-v2") == key.npos)
+    throw std::runtime_error("missing CN/gpu cache version");
+  return 1;
 }
+std::filesystem::path file(const std::string& name) { return name; }
+template <typename Loader>
+bool load(const std::filesystem::path&, Loader loader) { return fault == 15 && loader("cached"); }
 std::vector<char> read(const std::filesystem::path&, size_t = size_t(-1)) { return {0}; }
 void write(const std::filesystem::path&, const std::vector<char>&) {}
 }
@@ -262,7 +268,6 @@ void write(const std::filesystem::path&, const std::vector<char>&) {}
 using PearlHashCudaDriverApi = mom::CudaDriverApi;
 using PearlHashNvrtcApi = mom::NvrtcApi;
 using mom::cuda_check;
-using mom::rtc_error;
 static std::filesystem::path pearlhash_cuda_header_root(
     const char*, const std::vector<std::filesystem::path>&, const std::filesystem::path&) {
   return "fixture-headers";
@@ -308,7 +313,6 @@ int main(int argc, char** argv) {
     check(variant >= 1 && variant <= 5, "invalid variant");
     check(fault >= 0 && fault <= 26, "invalid case");
     const bool cn_variant = variant == 1 || variant == 4 || variant == 5;
-#if defined(MOM_FIXTURE_HAS_OWNER)
     static_assert(!std::is_copy_constructible_v<mom::NvrtcProgram>);
     static_assert(!std::is_copy_assignable_v<mom::NvrtcProgram>);
     if (fault == 13) {
@@ -335,9 +339,6 @@ int main(int argc, char** argv) {
       std::puts("PASS explicit reset");
       return 0;
     }
-#else
-    check(fault != 13 && fault != 14, "owner cases require candidate");
-#endif
     bool result = false;
     std::string reason;
     sycl::queue queue;

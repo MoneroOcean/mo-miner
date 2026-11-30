@@ -585,6 +585,24 @@ describe("Malformed input and transport errors", () => {
 });
 
 describe("Subscription authorization and early jobs", () => {
+  test("subscribe opt-out keeps Beam, Conflux, and XELIS on login requests", async () => {
+    for (const protocol of ["beam", "conflux", "xelis"]) {
+      await withMockPool({pool: {protocol, use_subscribe: false}}, async ({socket, writes}) => {
+        pool.connect_pool_throttle(0, unexpectedPoolJob);
+        socket.emit("connect");
+
+        assert.equal(writes.length, 1);
+        assert.equal(writes[0]?.method, "login");
+        assert.equal(writes[0]?.["jsonrpc"], "2.0");
+        assert.equal(writes[0]?.id, 1);
+        assert.deepEqual(writes[0]?.params, {
+          login: "wallet", pass: "x", agent: opts.agent_str,
+          algo: [], "algo-perf": {},
+        });
+      });
+    }
+  });
+
   test("fixed KawPow pools use Raven stratum subscribe and authorize", async () => {
   /** @type {PoolJob | undefined} */
     let jobMessage;

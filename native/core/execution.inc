@@ -121,12 +121,11 @@ void Core::finish_lane_batch(UInt& nonce, const int dev_sols, const uint64_t dev
   if (m_dev != DEV::C29_GPU) {
     for (unsigned i = 0; i != m_batch; ++i) {
       if (m_target && result_word(i) < m_target)
-        send_result(mom::job_boundary::load_nonce<UInt>(nonce_address(i), true), sizeof(UInt),
+        send_result(mom::job_boundary::load_nonce<UInt>(nonce_address(i), true),
                     m_output + HASH_LEN * i);
     }
   } else if (dev_sols == 1 && m_target && result_word() < m_target) {
-    send_result(dev_nonce, sizeof(UInt), m_output, static_cast<uint32_t*>(m_spads),
-                m_cuckaroo_proof_size);
+    send_cycle_result(dev_nonce);
   }
 
   if (m_nonce_exhausted) {
@@ -243,9 +242,8 @@ void Core::Execute() try {
       if (!m_timestamp || new_timestamp - m_timestamp > interval_ms) {
         const uint64_t completed = m_hash_count.exchange(0, std::memory_order_relaxed);
         if (m_timestamp) {
-          send_msg("hashrate", "hashrate", std::to_string(
-            static_cast<float>(completed) / (new_timestamp - m_timestamp) * 1000.0f
-          ));
+          const auto rate = static_cast<float>(completed) / (new_timestamp - m_timestamp) * 1000.0f;
+          send_msg("hashrate", {{"hashrate", std::to_string(rate)}});
         }
         m_timestamp = new_timestamp;
       }
@@ -290,7 +288,7 @@ void Core::Execute() try {
             }
             dev_sols = m_fn.gpu_cuckaroo(
               dispatch_job_ref, m_cuckaroo_proof_size, m_input, m_input_len, m_output,
-              static_cast<uint32_t*>(m_spads), &dev_nonce, m_dev_str
+              static_cast<uint32_t*>(m_gpu_aux), &dev_nonce, m_dev_str
             );
             if (loop_stats) {
               ls.record_c29(m_input_len, dev_sols);
@@ -300,14 +298,14 @@ void Core::Execute() try {
             dev_nonce = m_nonce64;
             dev_sols = m_fn.gpu_cuckaroo(
               dispatch_job_ref, m_cuckaroo_proof_size, m_input, m_input_len, m_output,
-              static_cast<uint32_t*>(m_spads), &dev_nonce, m_dev_str
+              static_cast<uint32_t*>(m_gpu_aux), &dev_nonce, m_dev_str
             );
             break;
           case DEV::PROGPOW_GPU:
             hit_nonces[0] = mom::job_boundary::load_nonce<uint64_t>(nonce_address(), false);
             dev_sols = m_fn.gpu_progpow(
               dispatch_job_ref, m_height, m_input, m_input_len, m_output,
-              static_cast<uint8_t*>(m_spads), hit_nonces, m_target,
+              static_cast<uint8_t*>(m_gpu_aux), hit_nonces, m_target,
               m_batch, is_test, is_benchmark, m_dev_str
             );
             break;
@@ -338,23 +336,21 @@ void Core::Execute() try {
             hit_nonces[0] = m_dev == DEV::VERTHASH_GPU
               ? mom::job_boundary::load_nonce<uint32_t>(nonce_address(), big_endian)
               : mom::job_boundary::load_nonce<uint64_t>(nonce_address(), big_endian);
-            auto* const mix = m_dev == DEV::MISC_GPU || m_dev == DEV::VERTHASH_GPU
-              ? nullptr : static_cast<uint8_t*>(m_spads);
             dev_sols = m_fn.gpu_hash(
               dispatch_job_ref, m_height, m_input, m_input_len, m_output,
-              mix, hit_nonces, m_target_bin, m_seed,
+              static_cast<uint8_t*>(m_gpu_aux), hit_nonces, m_target_bin, m_seed,
               m_batch, is_test, is_benchmark, m_dev_str
             );
             break;
           }
           case DEV::ZCASH_EQUIHASH_GPU:
           case DEV::BEAMHASH3_GPU:
-            // Both solvers return proofs or test rows through m_spads. Read the Beam counter
+            // Both solvers return proofs or test rows through m_gpu_aux. Read the Beam counter
             // little-endian here so submission can reverse it back to the solved header bytes.
             dev_nonce = mom::job_boundary::load_nonce<uint64_t>(nonce_address(), false);
             dev_sols = m_fn.gpu_equihash(
               dispatch_job_ref, m_height, m_input, m_input_len,
-              static_cast<uint8_t*>(m_spads), &dev_nonce, m_target_bin,
+              static_cast<uint8_t*>(m_gpu_aux), &dev_nonce, m_target_bin,
               m_batch, is_test, is_benchmark, m_dev_str
             );
             break;
@@ -373,14 +369,12 @@ void Core::Execute() try {
         ++ls.iters;
       }
 
-      // ProgPoW and Etchash return a mix hash with each result; Octopus returns only the final hash.
-      const bool has_mix_hash = is_ethash_dag_gpu_dev(m_dev) && m_algo_str != "octopus";
       if (is_test) {
         m_input_len = 0; // do not produce any more test jobs for async GPU code like in c29
         // Single-blob GPU tests run once: report the result (or its absence) and stop the function.
         const auto finish_single_test = [&](const bool found, const std::string& result) {
           if (found)
-            send_msg("test", "result", result);
+            send_msg("test", {{"result", result}});
           else
             send_error("No " + m_algo_str + " test result");
           clear_fn();
@@ -388,8 +382,8 @@ void Core::Execute() try {
         // Intensity controls the tested lanes, not the number of output hashes.
         if (is_hit_list_gpu_dev(m_dev)) {
           std::string result = bin2hex(m_output, HASH_LEN);
-          if (has_mix_hash)
-            result += " " + bin2hex(static_cast<uint8_t*>(m_spads), HASH_LEN);
+          if (m_gpu_aux)
+            result += " " + bin2hex(static_cast<uint8_t*>(m_gpu_aux), HASH_LEN);
           finish_single_test(dev_sols > 0, result);
           continue;
         }
@@ -398,10 +392,10 @@ void Core::Execute() try {
           continue;
         }
         if (is_equihash_gpu_dev(m_dev)) {
-          // The test path dumped generation rows (or solutions) into m_spads; emit the whole buffer
+          // The test path dumped generation rows (or solutions) into m_gpu_aux; emit the whole buffer
           // so the test can compare it with the reference oracle.
           finish_single_test(dev_sols == 1,
-                             bin2hex(static_cast<const uint8_t*>(m_spads), SMALL_BLOB_SOL_LEN));
+                             bin2hex(static_cast<const uint8_t*>(m_gpu_aux), SMALL_BLOB_SOL_LEN));
           continue;
         }
         if (m_dev == DEV::C29_GPU && dev_sols == 0) {
@@ -420,7 +414,7 @@ void Core::Execute() try {
             }
             result_hash_str += bin2hex(m_output + i * HASH_LEN, HASH_LEN);
           }
-          send_msg("test", "result", result_hash_str);
+          send_msg("test", {{"result", result_hash_str}});
           if (m_dev != DEV::C29_GPU) {
             clear_fn(); // no async solutions anymore
           }
@@ -430,7 +424,7 @@ void Core::Execute() try {
 
       // C29 counts new graphs, not proof recovery. PearlHash counts rank-128-equivalent GEMM MACs.
       // Equihash 192,7 counts input headers like miniZ; the other Equihash solvers return their
-      // distinct proofs (Sol/s) and count the target-passing ones in the m_spads payload. All
+      // distinct proofs (Sol/s) and count the target-passing ones in the m_gpu_aux payload. All
       // remaining GPU paths count the requested batch.
       uint64_t completed = m_batch;
       if (m_dev == DEV::C29_GPU) {
@@ -445,8 +439,7 @@ void Core::Execute() try {
       }
       m_hash_count.fetch_add(completed, std::memory_order_relaxed);
       if (is_hit_list_gpu_dev(m_dev)) {
-        if (!send_gpu_hits(dev_sols, hit_nonces, m_nonce_bytes,
-                           has_mix_hash ? static_cast<const uint8_t*>(m_spads) : nullptr)) {
+        if (!send_gpu_hits(dev_sols, hit_nonces)) {
           clear_fn();
           continue;
         }
@@ -454,7 +447,7 @@ void Core::Execute() try {
         continue;
       }
       if (is_equihash_gpu_dev(m_dev)) {
-        // The solvers write the target-passing proofs into m_spads as [count:u8][proofs]. Zcash-family
+        // The solvers write the target-passing proofs into m_gpu_aux as [count:u8][proofs]. Zcash-family
         // shares prefix each proof with its CompactSize (ZIP-301); Beam submits its 104-byte solution
         // as is, already filtered against the packed difficulty in m_target_bin.
         if (dev_sols > 0 && m_target) {
@@ -489,7 +482,7 @@ void Core::Execute() try {
             values["worker_id"]   = m_worker_id;
             values["job_id"]      = m_job_id;
             values["job_token"]   = m_job_token;
-            send_msg("result", values);
+            send_msg("result", std::move(values));
           }
         }
         // PearlHash kernels consume only the low 32 bits of the external seed. Advance in the
@@ -511,12 +504,14 @@ void Core::Execute() try {
       if (m_dev == DEV::C30_GPU) {
         const uint64_t prev_nonce = m_nonce64;
         if (dev_sols == 1 && m_target && std::memcmp(m_output, m_target_bin, HASH_LEN) <= 0)
-          send_result(dev_nonce, 8, m_output, static_cast<uint32_t*>(m_spads), 42);
-        m_nonce64 += m_nonce_step;
-        if (m_target && mom::job_boundary::nonce_overflowed(
-            prev_nonce, m_nonce64, m_nicehash_mask)) {
+          send_cycle_result(dev_nonce);
+        const uint64_t next_nonce = prev_nonce + m_nonce_step;
+        if (m_target && mom::job_boundary::nonce_overflowed(prev_nonce, next_nonce, m_nicehash_mask)) {
+          // A later close or job replacement also reads m_nonce64 to report progress.
           clear_fn();
           send_last_nonce(prev_nonce, 8, m_pool_id, m_job_id, m_job_token);
+        } else {
+          m_nonce64 = next_nonce;
         }
         continue;
       }

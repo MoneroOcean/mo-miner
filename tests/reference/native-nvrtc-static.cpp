@@ -3,7 +3,6 @@
 // probe the system driver internally; the proof also runs without a driver or GPU exposed.
 #include "../../sycl/nvrtc-api.h"
 
-#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <stdexcept>
@@ -13,23 +12,11 @@ static const char source[] =
 #include "../../sycl/cn-gpu/cuda-expand-kernel.inc"
 ;
 
-static void check(mom::NvrtcApi &api, nvrtcResult status, nvrtcProgram program, const char *operation) {
-  if (status != NVRTC_SUCCESS) {throw std::runtime_error(mom::rtc_error(api, status, program, operation));}
-}
-
-// Retain program ownership through all errors, including compiler diagnostics and host allocation.
+// Disable the optional stack-limit adjustment for this CPU-only compiler probe.
 static std::vector<char> compile(mom::NvrtcApi &api, const char *code, const std::string &arch, bool cubin) {
-  mom::NvrtcProgram program(api);
-  check(api, api.create_program(program.address(), code, "cn-gpu-expand.cu", 0, nullptr, nullptr), program.get(), "create");
-  const std::string target = "--gpu-architecture=" + arch;
-  const char *options[] = {"--std=c++17", target.c_str(), "--device-as-default-execution-space", "--modify-stack-limit=false"};
-  check(api, api.compile_program(program.get(), 4, options), program.get(), "compile");
-  size_t size = 0;
-  check(api, (cubin ? api.get_cubin_size : api.get_ptx_size)(program.get(), &size), program.get(), "size");
-  if (!size || size > 64 * 1024 * 1024) {throw std::runtime_error("Unbounded compiler output");}
-  std::vector<char> output(size);
-  check(api, (cubin ? api.get_cubin : api.get_ptx)(program.get(), output.data()), program.get(), "code");
-  return output;
+  return mom::compile_nvrtc(api, code, "cn-gpu-expand.cu", "cn/gpu",
+      {"--std=c++17", "--gpu-architecture=" + arch, "--device-as-default-execution-space", "--modify-stack-limit=false"},
+      cubin, 64 * 1024 * 1024);
 }
 
 int main(int argc, char **argv) {
@@ -38,14 +25,10 @@ int main(int argc, char **argv) {
     auto &api = mom::NvrtcApi::instance();
     if (!api.cubin_available() || !api.version || !api.error.empty()) {throw std::runtime_error("NVRTC unavailable: " + api.error);}
     int major = 0, minor = 0;
-    check(api, api.version(&major, &minor), nullptr, "version");
-    int count = 0;
-    check(api, api.get_num_supported_archs(&count), nullptr, "architecture count");
-    if (count < 1 || count > 128) {throw std::runtime_error("Invalid architecture count");}
-    std::vector<int> architectures(static_cast<size_t>(count));
-    check(api, api.get_supported_archs(architectures.data()), nullptr, "architectures");
+    const auto status = api.version(&major, &minor);
+    if (status != NVRTC_SUCCESS) {throw std::runtime_error(api.error_string(status));}
     for (int sm : {80, 120}) {
-      if (std::find(architectures.begin(), architectures.end(), sm) == architectures.end()) {
+      if (mom::nvrtc_target_arch(api, sm, 128) != sm) {
         throw std::runtime_error("Proof compiler lacks a required target");
       }
       for (bool cubin : {false, true}) {

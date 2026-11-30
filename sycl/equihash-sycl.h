@@ -465,6 +465,32 @@ inline sycl::event submit_generation_bucketed_full(
       });
 }
 
+template <typename InputLayout, unsigned Partitions>
+inline constexpr unsigned partitioned_collision_selected_capacity =
+    (InputLayout::bucket_slot_capacity + Partitions - 1) / Partitions + 512;
+
+// Once selection is complete, reuse each selected record's bin number as its link in that bin.
+// All lanes share the same count. On overflow none may consume the partial partition.
+inline unsigned link_partition_bins(sycl::nd_item<1> item, unsigned capacity,
+                                    const sycl::local_accessor<std::uint32_t, 0>& selected_count,
+                                    const sycl::local_accessor<std::uint32_t, 1>& bin_head,
+                                    const sycl::local_accessor<std::uint16_t, 1>& bin_next,
+                                    std::uint32_t* overflow_count) {
+  sycl::group_barrier(item.get_group());
+  const unsigned count = selected_count;
+  if (count > capacity) {
+    if (item.get_local_id(0) == 0)
+      global_atomic_u32(overflow_count[0]).fetch_add(1u);
+    return 0;
+  }
+  for (unsigned i = item.get_local_id(0); i < count; i += item.get_local_range(0)) {
+    const unsigned bin = bin_next[i];
+    bin_next[i] = static_cast<std::uint16_t>(local_atomic_u32(bin_head[bin]).exchange(i + 1u));
+  }
+  sycl::group_barrier(item.get_group());
+  return count;
+}
+
 template <typename Spec, typename InputLayout, typename OutputLayout, typename OutputRecord,
           unsigned Partitions = 4>
 class BucketCollisionDirectFullKernel;
@@ -481,7 +507,7 @@ inline sycl::event submit_bucket_round_bucketed_full(
   constexpr unsigned WorkGroup = InputLayout::collision_work_group;
   constexpr unsigned partition_bins = InputLayout::local_bins / Partitions;
   constexpr unsigned selected_capacity =
-      (InputLayout::bucket_slot_capacity + Partitions - 1) / Partitions + 512;
+      partitioned_collision_selected_capacity<InputLayout, Partitions>;
   const size_t global = static_cast<size_t>(InputLayout::bucket_count) * Partitions * WorkGroup;
   return queue.submit([&](sycl::handler& h) {
     sycl::local_accessor<std::uint32_t, 1> bin_head(sycl::range<1>(partition_bins), h);
@@ -519,20 +545,8 @@ inline sycl::event submit_bucket_round_bucketed_full(
               bin_next[slot] = static_cast<std::uint16_t>(bin % partition_bins);
             }
           }
-          sycl::group_barrier(item.get_group());
-          const unsigned selected_size = selected_count;
-          if (selected_size > selected_capacity) {
-            if (lane == 0) {
-              global_atomic_u32(device_overflow_count[0]).fetch_add(1u);
-            }
-            return;
-          }
-          for (unsigned i = lane; i < selected_size; i += width) {
-            const unsigned bin = bin_next[i];
-            bin_next[i] = static_cast<std::uint16_t>(
-                local_atomic_u32(bin_head[bin]).exchange(i + 1u));
-          }
-          sycl::group_barrier(item.get_group());
+          const unsigned selected_size = link_partition_bins(
+              item, selected_capacity, selected_count, bin_head, bin_next, device_overflow_count);
           for (unsigned ai = lane; ai < selected_size; ai += width) {
             const unsigned a = selected[ai];
             const InputRecord a_record = device_input[base + a];
@@ -555,10 +569,6 @@ inline sycl::event submit_bucket_round_bucketed_full(
         });
   });
 }
-
-template <typename InputLayout, unsigned Partitions>
-inline constexpr unsigned partitioned_collision_selected_capacity =
-    (InputLayout::bucket_slot_capacity + Partitions - 1) / Partitions + 512;
 
 // Cached heads and cached full rows use the same bin table, index lists, and reservation count.
 template <typename Layout, unsigned Partitions, unsigned WordsPerRecord>
@@ -730,20 +740,8 @@ inline sycl::event submit_split_collision_round_bucketed_partitioned(
               }
             }
           }
-          sycl::group_barrier(item.get_group());
-          const unsigned selected_size = selected_count;
-          if (selected_size > selected_capacity) {
-            if (lane == 0) {
-              global_atomic_u32(device_overflow_count[0]).fetch_add(1u);
-            }
-            return;
-          }
-          for (unsigned i = lane; i < selected_size; i += width) {
-            const unsigned bin = bin_next[i];
-            bin_next[i] = static_cast<std::uint16_t>(
-                local_atomic_u32(bin_head[bin]).exchange(i + 1u));
-          }
-          sycl::group_barrier(item.get_group());
+          const unsigned selected_size = link_partition_bins(
+              item, selected_capacity, selected_count, bin_head, bin_next, device_overflow_count);
           for (unsigned ai = lane; ai < selected_size; ai += width) {
             const unsigned a = selected[ai];
             SplitRecordHead a_head{};
@@ -909,19 +907,8 @@ inline sycl::event submit_collision_round_bucketed_partitioned(
               }
             }
           }
-          sycl::group_barrier(item.get_group());
-          const unsigned selected_size = selected_count;
-          if (selected_size > selected_capacity) {
-            if (lane == 0)
-              global_atomic_u32(device_overflow_count[0]).fetch_add(1u);
-            return;
-          }
-          for (unsigned i = lane; i < selected_size; i += width) {
-            const unsigned bin = bin_next[i];
-            bin_next[i] = static_cast<std::uint16_t>(
-                local_atomic_u32(bin_head[bin]).exchange(i + 1u));
-          }
-          sycl::group_barrier(item.get_group());
+          const unsigned selected_size = link_partition_bins(
+              item, selected_capacity, selected_count, bin_head, bin_next, device_overflow_count);
           for (unsigned ai = lane; ai < selected_size; ai += width) {
             const unsigned a = selected[ai];
             InputRecord a_record{};

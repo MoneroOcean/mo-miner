@@ -3,6 +3,7 @@
 #pragma once
 
 #include <algorithm>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -30,30 +31,11 @@ inline bool parse_unsigned(std::string_view text, UInt& out, int base = 10,
     text = strip_hex_prefix(text);
   if (text.empty())
     return false;
-  const UInt radix = static_cast<UInt>(base);
-  const UInt maximum = std::numeric_limits<UInt>::max();
-  UInt value = 0;
-  for (std::size_t i = 0; i < text.size(); ++i) {
-    const unsigned char character = static_cast<unsigned char>(text[i]);
-    unsigned digit = 0;
-    if (character >= static_cast<unsigned char>('0') &&
-        character <= static_cast<unsigned char>('9'))
-      digit = static_cast<unsigned>(character - static_cast<unsigned char>('0'));
-    else if (character >= static_cast<unsigned char>('a') &&
-             character <= static_cast<unsigned char>('z'))
-      digit = static_cast<unsigned>(character - static_cast<unsigned char>('a')) + 10;
-    else if (character >= static_cast<unsigned char>('A') &&
-             character <= static_cast<unsigned char>('Z'))
-      digit = static_cast<unsigned>(character - static_cast<unsigned char>('A')) + 10;
-    else
-      return false;
-    if (digit >= static_cast<unsigned>(base))
-      return false;
-    const UInt digit_value = static_cast<UInt>(digit);
-    if (value > (maximum - digit_value) / radix)
-      return false;
-    value = value * radix + digit_value;
-  }
+  UInt value{};
+  const char* const end = text.data() + text.size();
+  const auto parsed = std::from_chars(text.data(), end, value, base);
+  if (parsed.ec != std::errc{} || parsed.ptr != end)
+    return false;
   out = value;
   return true;
 }
@@ -177,11 +159,7 @@ inline bool pearl_seed_start(std::uint32_t slot, std::uint32_t thread_id,
 
 inline bool pearl_seed_next(std::uint32_t current, std::uint64_t step,
                             std::uint32_t& next) {
-  constexpr std::uint64_t maximum = std::numeric_limits<std::uint32_t>::max();
-  if (!step || step > maximum || static_cast<std::uint64_t>(current) > maximum - step)
-    return false;
-  next = static_cast<std::uint32_t>(static_cast<std::uint64_t>(current) + step);
-  return true;
+  return step && nonce_with_offset<std::uint32_t>(current, 1, step, 0, next);
 }
 
 // Visit each target hit a single-blob GPU entry point reported; sycl/lib.h places hit i at
@@ -247,29 +225,13 @@ inline void store_nonce(std::uint8_t* data, UInt value, bool big_endian) {
     data[i] = static_cast<std::uint8_t>(value >> (i * 8));
 }
 
-// Decode one ASCII hex digit.
-inline bool hex_digit(const char character, unsigned& value) {
-  if (character >= '0' && character <= '9')
-    value = static_cast<unsigned>(character - '0');
-  else if (character >= 'a' && character <= 'f')
-    value = static_cast<unsigned>(character - 'a') + 10;
-  else if (character >= 'A' && character <= 'F')
-    value = static_cast<unsigned>(character - 'A') + 10;
-  else
-    return false;
-  return true;
-}
-
 // Decode into hex.size() / 2 bytes. Reject a partial byte before writing to the output.
 inline bool decode_hex(std::string_view hex, std::uint8_t* out) {
   if (hex.size() % 2 != 0)
     return false;
   for (std::size_t i = 0; i < hex.size(); i += 2) {
-    unsigned high = 0;
-    unsigned low = 0;
-    if (!hex_digit(hex[i], high) || !hex_digit(hex[i + 1], low))
+    if (!parse_unsigned(hex.substr(i, 2), out[i / 2], 16))
       return false;
-    *out++ = static_cast<std::uint8_t>(high << 4 | low);
   }
   return true;
 }

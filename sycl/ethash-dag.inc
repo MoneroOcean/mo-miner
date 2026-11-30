@@ -36,6 +36,18 @@ inline unsigned ethash_dag_workgroup(const sycl::device& dev, const char* const 
   return sycl_env_workgroup(dev, env, {32, 64, 128, 256, 512}, dev.is_cpu() ? 128 : 64);
 }
 
+// Share chunk defaults while leaving each algorithm's environment variable and WDDM policy at its
+// call site. Integrated GPUs use short dispatches because they also serve the desktop.
+inline uint32_t ethash_dag_chunk_nodes(const sycl::device& dev, const char* const env,
+                                       const uint32_t gpu_default) {
+  uint32_t parsed;
+  if (mom_parse_env_u32(env, parsed))
+    return parsed;
+  if (is_integrated_gpu(dev))
+    return 1u << 12;
+  return gpu_default;
+}
+
 // Apply the shared Ethash dataset-node transform used by both full-DAG builds and light searches.
 template <uint32_t Parents>
 inline void ethash_dataset_node_dev(const uint32_t node_index, const uint32_t* const d_light,
@@ -92,7 +104,7 @@ sycl::event submit_ethash_dag_chunk(sycl::queue& queue, const uint32_t* const d_
 // each node. chunk_nodes == 0 submits one dispatch; otherwise each chunk is submitted and retired
 // before the next is recorded, so a desktop or WDDM driver never sees one watchdog-length batch.
 // Returns once every node is written; submitted faults propagate.
-template <uint32_t Parents>
+template <uint32_t Parents, typename DagWordIndex = uint32_t>
 void generate_ethash_dag(sycl::queue& queue, const sycl::device& device,
                          const uint32_t* const d_light, const uint32_t light_nodes,
                          uint32_t* const d_dag, const uint32_t total, const unsigned dag_workgroup,
@@ -100,10 +112,11 @@ void generate_ethash_dag(sycl::queue& queue, const sycl::device& device,
   const FastModData light_mod = make_fast_mod_data(light_nodes);
   for (uint32_t start_node = 0; start_node < total;) {
     const uint32_t remaining_nodes = total - start_node;
-    const uint32_t current_nodes = chunk_nodes ? std::min(chunk_nodes, remaining_nodes) : remaining_nodes;
+    const uint32_t current_nodes =
+        chunk_nodes ? std::min(chunk_nodes, remaining_nodes) : remaining_nodes;
     sycl_wait_and_throw(
-        submit_ethash_dag_chunk<Parents>(queue, d_light, light_mod, d_dag, start_node, current_nodes,
-                                        dag_workgroup),
+        submit_ethash_dag_chunk<Parents, DagWordIndex>(queue, d_light, light_mod, d_dag, start_node,
+                                                       current_nodes, dag_workgroup),
         device);
     start_node += current_nodes;
   }

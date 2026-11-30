@@ -9,6 +9,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include "mom_env_flag.inc"  // the production on/off switch parser (sycl/lib-internal.h)
 
@@ -90,7 +91,8 @@ static UsmPtr<T> mom_usm_alloc(sycl::queue& queue, size_t, bool, const char* fai
   return UsmPtr<T>(reinterpret_cast<T*>(&candidate_storage), queue);
 }
 
-constexpr uint32_t HASH_LEN = 32, CACHE_NODE_WORDS = 16, EPOCH_LENGTH = 1U << 19, GPU_MAX_HITS = 15;
+constexpr uint32_t HASH_LEN = 32, CACHE_NODE_WORDS = 16, DATASET_PARENTS = 256,
+                   EPOCH_LENGTH = 1U << 19, GPU_MAX_HITS = 15;
 #include "result.inc"
 struct FastModData {};
 static FastModData make_fast_mod_data(uint64_t) { return {}; }
@@ -100,9 +102,13 @@ static uint64_t load64_le_dev(const uint8_t* input) {
   std::memcpy(&value, input, sizeof(value));
   return value;
 }
-static sycl::event build_dag(sycl::queue&, uint32_t* cache, uint32_t nodes,
-                              uint32_t* dag, uint32_t offset, uint32_t count) {
-  require(cache == &cache_storage && nodes == 1 && dag == &candidate_storage,
+template <uint32_t Parents, typename DagWordIndex = uint32_t>
+static sycl::event submit_ethash_dag_chunk(sycl::queue&, const uint32_t* cache, FastModData,
+                                           uint32_t* dag, uint32_t offset, uint32_t count,
+                                           unsigned) {
+  static_assert(Parents == DATASET_PARENTS);
+  static_assert(std::is_same_v<DagWordIndex, size_t>);
+  require(cache == &cache_storage && dag == &candidate_storage,
           "DAG inputs changed");
   const int dispatch = ++counts.builds;
   require(offset == static_cast<uint32_t>(dispatch - 1) * (1U << 18),
@@ -122,6 +128,7 @@ static void sycl_wait_and_throw(sycl::event event, sycl::device) {
     inject();
   pending_build = false;
 }
+#include "generate-dag.inc"
 
 static uint64_t mom_now_ms() { return 100; }
 

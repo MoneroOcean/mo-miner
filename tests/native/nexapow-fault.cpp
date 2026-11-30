@@ -303,6 +303,7 @@ static void hashDoubleFixed(const uint8_t input[Length], uint8_t output[32]) {
 };
 
 static bool np_hash_one(const uint8_t*, const uint8_t*, uint64_t, uint8_t*, unsigned);
+#include "pow-target.h"
 #include "caller-support.inc"
 struct State {
   sycl::device device;

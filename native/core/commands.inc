@@ -4,7 +4,7 @@
 // threads are stopped), a later rejection must still report the old progress and drop the
 // half-applied ids; otherwise the next switch would report a partially written nonce under them.
 void Core::replace_job(
-  JobMode mode, const bool is_no_same_input, const MessageValues& v, std::function<void(void)> fn_extra_setup
+  JobMode mode, const MessageValues& v, std::function<void(void)> fn_extra_setup
 ) {
   const uint64_t prev_last_nonce = last_nonce();
   const unsigned prev_nonce_bytes = m_nonce_bytes;
@@ -13,7 +13,7 @@ void Core::replace_job(
   const std::string prev_job_token = m_job_token;
   const unsigned prev_job_ref = m_job_ref.load(std::memory_order_relaxed);
   try {
-    set_job(mode, is_no_same_input, v, std::move(fn_extra_setup));
+    set_job(mode, v, std::move(fn_extra_setup));
   } catch (...) {
     if (m_job_ref.load(std::memory_order_relaxed) == prev_job_ref)
       throw;
@@ -57,7 +57,7 @@ bool Core::process_message(const std::string& type, const MessageValues& v) {
         throw std::string("Bad PearlHash base target hex");
     }
 
-    replace_job(JobMode::mine, true, v, [&]() {
+    replace_job(JobMode::mine, v, [&]() {
       m_target    = target.word;
       // This callback also runs on same-input retargets. Always replace/clear
       // both the flag and bytes so final-target jobs cannot reuse an old base.
@@ -76,7 +76,7 @@ bool Core::process_message(const std::string& type, const MessageValues& v) {
   } else if (type == "bench" || type == "test") {
     const bool is_bench = type == "bench";
     debug_async_worker(is_bench ? "process bench start" : "process test start");
-    replace_job(is_bench ? JobMode::bench : JobMode::test, is_bench, v);
+    replace_job(is_bench ? JobMode::bench : JobMode::test, v);
     debug_async_worker(is_bench ? "process bench done" : "process test done");
 
   } else if (type == "pause") {
@@ -128,7 +128,7 @@ bool Core::process_message(const std::string& type, const MessageValues& v) {
         result[fmt::format("msr:{:#x}", reg)] =
           fmt::format("{:#x},{:#x}", value.value, value.mask);
       }
-      send_msg("read_msr", result);
+      send_msg("read_msr", std::move(result));
     } else { // write msr
       // Set the MSR mod if the active algo needs it; otherwise restore recorded defaults.
       const std::string algo = optional_value(v, "algo");

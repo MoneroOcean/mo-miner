@@ -95,7 +95,7 @@ module.exports = ({
   function detectCpu() {
     const fallback = fallbackCpuInfo();
     try {
-      if (!hasProcCpuInfo()) {return fallback;}
+      if (process.platform === "win32" || !fs.existsSync("/proc/cpuinfo")) {return fallback;}
       const cpuinfo = fs.readFileSync("/proc/cpuinfo", "utf8");
       const processorCount = (cpuinfo.match(/^processor\s*:/gm) || []).length;
       return {
@@ -106,10 +106,6 @@ module.exports = ({
     } catch {
       return fallback;
     }
-  }
-
-  function hasProcCpuInfo() {
-    return process.platform !== "win32" && fs.existsSync("/proc/cpuinfo");
   }
 
   function useMsrTuning() {
