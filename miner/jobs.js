@@ -52,12 +52,8 @@ module.exports = ({
   // Resolve "auto" to the compiler policy's backend for the detected GPU vendor and NVIDIA SM.
   /** @param {string} algo @param {string} [requested] */
   function jobBackend(algo, requested = requestedJobBackend(algo)) {
-    if (requested !== "auto") {return requested;}
-    const gpu = compilerPolicy.gpuFromEnv(process.env);
-    const sm = gpu === "nvidia" ? compilerPolicy.nvidiaComputeCapability(process.env) : null;
-    const selected = gpu && compilerPolicy.selection(algo, gpu, process.platform,
-      gpu === "nvidia" ? sm ?? 0 : null);
-    return selected ? selected.backend : "auto";
+    return requested !== "auto" ? requested
+      : compilerPolicy.envSelection(algo, process.env, process.platform)?.backend ?? "auto";
   }
 
   /**
@@ -703,12 +699,16 @@ module.exports = ({
     }, tuningEnv);
   }
 
+  /** Start fresh workers for dev, each with its algorithm runtime environment.
+   * @param {string} algo @param {string} dev */
+  function recreateWorkers(algo, dev) {
+    h.recreate_threads(dev, messageHandler, (entry) => workerRuntimeEnv(algo, entry));
+  }
+
   /** @param {string} algo @param {string} dev */
   function ensureWorkersForJob(algo, dev) {
     const lastJob = getLastJob();
-    if (!lastJob || lastJob.algo !== algo || lastJob.dev !== dev) {
-      h.recreate_threads(dev, messageHandler, (entry) => workerRuntimeEnv(algo, entry));
-    }
+    if (!lastJob || lastJob.algo !== algo || lastJob.dev !== dev) {recreateWorkers(algo, dev);}
   }
 
   // poolJob can be either job json from the pool or
@@ -825,7 +825,7 @@ module.exports = ({
 
   return {
     setAlgoMsr, requestedJobBackend, jobBackend, resolvedDeviceList,
-    configuredTuning, workerRuntimeEnv, setJob,
+    configuredTuning, recreateWorkers, workerRuntimeEnv, setJob,
     prepareTestJob, prepareBenchmarkJob, defaultBenchAlgos, moneroOceanAlgos,
   };
 };

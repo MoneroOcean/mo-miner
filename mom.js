@@ -32,6 +32,8 @@ if (!h.cluster_process()) {
   let lastJob = null;
   /** @type {string | null} */
   let directive = null;
+  // A controlling test harness drives mine and bench through stdin and owns their exit deadline.
+  const controlStdin = process.env["MOM_BENCHMARK_CONTROL_STDIN"] === "1";
   /** @type {MinerTestState} */
   const test = {
     result_hash_hex: null,
@@ -55,33 +57,6 @@ if (!h.cluster_process()) {
         process.stderr.write("", finish);
       });
     });
-  }
-
-  /** @param {string | null} algo @param {string} value */
-  function normalizeTestResult(algo, value) {
-    if (algo !== "c29") {return value.trim();}
-
-    const tokens = value.trim().split(/\s+/);
-    const hasEol = tokens[tokens.length - 1] === "EOL";
-    if (hasEol) {tokens.pop();}
-
-    return tokens.sort().join(" ") + (hasEol ? " EOL" : "");
-  }
-
-  /** @param {string | null} algo @param {string} value */
-  function normalizeExpectedResults(algo, value) {
-    return value.split("|").map((expected) => normalizeTestResult(algo, expected));
-  }
-
-  /** @param {string | null} algo @param {string} actual @param {string} expected */
-  function matchesTestResult(algo, actual, expected) {
-    if (algo === "c29") {
-      return normalizeTestResult(algo, actual) === normalizeTestResult(algo, expected);
-    }
-    const actualTokens = actual.trim().split(/\s+/);
-    const expectedTokens = expected.trim().split(/\s+/);
-    return actualTokens.length % expectedTokens.length === 0 &&
-      actualTokens.every((token, index) => token === expectedTokens[index % expectedTokens.length]);
   }
 
   function closeComputeCore() {
@@ -112,11 +87,9 @@ if (!h.cluster_process()) {
   // waits for the core, the workers, and pending share replies before exiting.
   /** @param {number} code @param {boolean} [force] @returns {false} */
   function exit(code, force = true) {
-    const harnessOwnsDeadline = ((directive === "bench" || directive === "mine") &&
-      process.env["MOM_BENCHMARK_CONTROL_STDIN"] === "1") ||
+    const harnessOwnsDeadline = ((directive === "bench" || directive === "mine") && controlStdin) ||
       (directive === "test" && process.env["MOM_GPU_TEST_GRACEFUL_ONLY"] === "1");
-    const controlledMine = directive === "mine" &&
-      process.env["MOM_BENCHMARK_CONTROL_STDIN"] === "1";
+    const controlledMine = directive === "mine" && controlStdin;
     // A second exit() (e.g. SIGINT during shutdown) must not re-run teardown; just honor force.
     if (exiting) {
       if (force && !harnessOwnsDeadline) {exitAfterFlush(code);}
@@ -152,9 +125,8 @@ if (!h.cluster_process()) {
   const parseArgs = require("./miner/cli")({o, opt: global.opt, normalizeAlgoName});
   directive = parseArgs(process.argv, test);
 
-  const {expectedTestThreads, messageHandler, resetHashrates} = require("./miner/messages")({
-    fs, h, p, opt: global.opt, submission, test, normalizeExpectedResults,
-    matchesTestResult, exit, getLastJob: () => lastJob,
+  const {expectedTestThreads, matchesTestResult, messageHandler, resetHashrates} = require("./miner/messages")({
+    fs, h, p, opt: global.opt, submission, test, exit, getLastJob: () => lastJob,
     getAlgoParamsBenchCallback: () => algoParamsBenchCallback,
   });
 
@@ -167,7 +139,7 @@ if (!h.cluster_process()) {
   });
   const {
     setAlgoMsr, requestedJobBackend, jobBackend, resolvedDeviceList,
-    configuredTuning, workerRuntimeEnv, setJob,
+    configuredTuning, recreateWorkers, setJob,
     prepareTestJob, prepareBenchmarkJob, defaultBenchAlgos, moneroOceanAlgos,
   } = jobApi;
 
@@ -192,7 +164,7 @@ if (!h.cluster_process()) {
       seed_hex: global.opt.job.seed_hex,
       pool_id:  "", // to drop last nonce messages from this job
     });
-    h.recreate_threads(job.dev, messageHandler, (entry) => workerRuntimeEnv(algo, entry));
+    recreateWorkers(algo, job.dev);
     // Live-size DAG/table builds (benchHeightByAlgo) take ~30s on a fast GPU before the
     // 60s+ measurement window even starts, so the old 2 minute cap could cut off honest runs.
     // Intel and AMD CryptoNight-GPU workers need two complete windows to reach their steady rate on
@@ -241,17 +213,18 @@ if (!h.cluster_process()) {
   // do global.opt.algo_params benchmarks if perf === null
   /** @param {() => unknown} cb */
   function benchAlgos(cb) {
-    const algos = benchmarkAlgos();
-    let beforeFirstBenchmark = true;
+    // Only the benchmarked algorithm's perf changes during the loop, so the queue is fixed up front.
+    const algos = Object.keys(global.opt.algo_params).filter((algo) =>
+      (global.opt.bench_algo_params === 2 || defaultBenchAlgos.has(algo)) &&
+      ownValue(global.opt.algo_params, algo)?.perf === null);
+    if (algos.length) {h.log("Doing algo benchmarks...");}
     h.repeat(function(next) {
-      const algo = nextAlgoToBenchmark(algos);
+      const algo = algos.shift();
       if (!algo) {
         // This is an explicitly expensive first-run action, not a persistent mining mode.
         global.opt.gpu_tune = 0;
         return cb();
       }
-      if (beforeFirstBenchmark) {h.log("Doing algo benchmarks...");}
-      beforeFirstBenchmark = false;
       const benchmark = () => benchAlgo(algo, function(hashrate) {
         const params = ownValue(global.opt.algo_params, algo);
         if (!params) {throw new Error(`Missing benchmark parameters for ${algo}`);}
@@ -261,23 +234,6 @@ if (!h.cluster_process()) {
       if (global.opt.gpu_tune) {return gpuAutotune.tuneAlgo(algo, benchmark);}
       return benchmark();
     });
-  }
-
-  /** @returns {string[]} */
-  function benchmarkAlgos() {
-    const algos = Object.keys(global.opt.algo_params);
-    if (global.opt.bench_algo_params === 2) {return algos;}
-    return algos.filter((algo) => defaultBenchAlgos.has(algo));
-  }
-
-  /** @param {string[]} algos @returns {string | undefined} */
-  function nextAlgoToBenchmark(algos) {
-    let algo;
-    // skip until next algo with null perf
-    while ((algo = algos.shift())) {
-      if (ownValue(global.opt.algo_params, algo)?.perf === null) {break;}
-    }
-    return algo;
   }
 
   function saveConfig() {
@@ -405,9 +361,7 @@ if (!h.cluster_process()) {
   }
 
   function onExitSignal() {
-    if (process.env["MOM_BENCHMARK_CONTROL_STDIN"] === "1") {
-      process.stdin.destroy();
-    }
+    if (controlStdin) {process.stdin.destroy();}
     exit(0, true);
   }
 
@@ -425,7 +379,7 @@ if (!h.cluster_process()) {
   // terminating only the parent, so an explicit close lets compute workers and N-API/SYCL cleanup
   // hooks run before the process exits.
   function installControlPipe() {
-    if (process.env["MOM_BENCHMARK_CONTROL_STDIN"] !== "1") {return;}
+    if (!controlStdin) {return;}
     const maxControlLine = 64;
     let input = "";
     process.stdin.setEncoding("utf8");
@@ -602,8 +556,7 @@ if (!h.cluster_process()) {
   function startTestJob() {
     const algo = directAlgo();
     const job = prepareTestJob(directJob());
-    h.recreate_threads(job.dev, messageHandler,
-      (entry) => workerRuntimeEnv(algo, entry));
+    recreateWorkers(algo, job.dev);
     h.messageWorkers({type: "test", job});
   }
 
@@ -614,8 +567,7 @@ if (!h.cluster_process()) {
       lastJob = job;
       h.messageWorkers({type: "bench", job});
     };
-    h.recreate_threads(job.dev, messageHandler,
-      (entry) => workerRuntimeEnv(job.algo, entry));
+    recreateWorkers(job.algo, job.dev);
     readMsrThen(function() {
       setAlgoMsr(job.algo);
       return startBenchJob();

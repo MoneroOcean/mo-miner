@@ -12,6 +12,26 @@ const MAX_HEADER_HASH_HEX_CHARS = 256 * 2;
 const MAX_SOLUTION_HEX_CHARS = 403 * 2;
 const MAX_EDGES_HEX_CHARS = 42 * 8;
 
+// A test passes when its result matches one of the "|"-separated expected results. Cycle proofs (c29)
+// compare as sorted edge sets; other results may repeat the expected hash once per tested thread.
+/** @param {string | null} algo @param {string} actual @param {string} expected */
+function matchesTestResult(algo, actual, expected) {
+  if (algo === "c29") {
+    /** @param {string} value */
+    const edges = (value) => {
+      const tokens = value.trim().split(/\s+/);
+      const hasEol = tokens[tokens.length - 1] === "EOL";
+      if (hasEol) {tokens.pop();}
+      return tokens.sort().join(" ") + (hasEol ? " EOL" : "");
+    };
+    return edges(actual) === edges(expected);
+  }
+  const actualTokens = actual.trim().split(/\s+/);
+  const expectedTokens = expected.trim().split(/\s+/);
+  return actualTokens.length % expectedTokens.length === 0 &&
+    actualTokens.every((token, index) => token === expectedTokens[index % expectedTokens.length]);
+}
+
 /**
  * @param {{
  *   fs: typeof import("node:fs"),
@@ -20,16 +40,13 @@ const MAX_EDGES_HEX_CHARS = 42 * 8;
  *   opt: MinerOptions,
  *   submission: typeof import("./submission"),
  *   test: MinerTestState,
- *   normalizeExpectedResults(algo: string | null, value: string): string[],
- *   matchesTestResult(algo: string | null, actual: string, expected: string): boolean,
  *   exit(code: number, force?: boolean): false,
  *   getLastJob(): MiningJob | null,
  *   getAlgoParamsBenchCallback(): ((hashrate: number) => unknown) | null,
  * }} dependencies
  */
 module.exports = ({
-  fs, h, p, opt, submission, test, normalizeExpectedResults,
-  matchesTestResult, exit, getLastJob, getAlgoParamsBenchCallback,
+  fs, h, p, opt, submission, test, exit, getLastJob, getAlgoParamsBenchCallback,
 }) => {
 
   /** @type {Record<number, number>} */
@@ -389,10 +406,7 @@ module.exports = ({
       return;
     }
 
-    const expectedResults = normalizeExpectedResults(opt.job.algo, test.result_hash_hex);
-    if (!expectedResults.some(
-      (expected) => matchesTestResult(opt.job.algo, test.result, expected)
-    )) {
+    if (!test.result_hash_hex.split("|").some((expected) => matchesTestResult(opt.job.algo, test.result, expected))) {
       fs.writeSync(2, "FAILED: " + test.result + " != " + test.result_hash_hex + " " + testThreads + "\n");
       return exit(1, false);
     }
@@ -499,6 +513,7 @@ module.exports = ({
 
   return {
     expectedTestThreads,
+    matchesTestResult,
     messageHandler,
     resetHashrates: () => {
       threadHashrates = Object.create(null);

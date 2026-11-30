@@ -275,6 +275,14 @@ function selection(algo, gpu, platform = process.platform, nvidiaSm = null) {
   return {key, addon, backend, pearlhashProfile: row.pearlhashProfile};
 }
 
+// The selection for the GPU vendor that env names. An NVIDIA GPU of unknown compute capability counts
+// as legacy (SM 0), so the SM80-only default worker is never chosen for it.
+/** @param {string} algo @param {NodeJS.ProcessEnv} [env] @param {NodeJS.Platform} [platform] */
+function envSelection(algo, env = process.env, platform = process.platform) {
+  const gpu = gpuFromEnv(env);
+  return gpu ? selection(algo, gpu, platform, gpu === "nvidia" ? nvidiaComputeCapability(env) ?? 0 : null) : null;
+}
+
 // Parse a compute capability ("8.6", "86", or a number) into its SM number, or null.
 /** @param {unknown} value @returns {number | null} */
 function parseNvidiaSm(value) {
@@ -508,7 +516,7 @@ function workerEnv(algo, env = process.env, platform = process.platform, request
   const intelGpu = gpu === "intel" || gpu === "intel_igpu";
   const deviceEnv = vendorDeviceEnv(env);
   const sm = gpu === "nvidia" ? nvidiaComputeCapability(env) : null;
-  let selected = selection(algo, gpu, platform, gpu === "nvidia" ? sm ?? 0 : null);
+  let selected = envSelection(algo, env, platform);
   if (!selected || !selected.addon || selected.addon === "—") {
     return deviceEnv;
   }
@@ -671,6 +679,6 @@ function kernelWorkerEnv(algo, gpu, key, backend, env) {
 }
 
 module.exports = {
-  parse, parseReportedAlgoParam, selection, workerEnv, gpuFromEnv, nvidiaComputeCapability,
+  parse, parseReportedAlgoParam, selection, envSelection, workerEnv, gpuFromEnv, nvidiaComputeCapability,
   validateBackend, validBackends, vendorDeviceEnv,
 };
