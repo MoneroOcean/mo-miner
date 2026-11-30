@@ -413,6 +413,7 @@ function verifyJitResources(directory, target) {
   if (fileHash(file) !== manifestHash) {throw new Error("JIT resource manifest changed during admission");}
   return {target: selected.target, directory, overlay: path.join(directory, "overlay"), manifestHash, inputs};
 }
+
 module.exports = {prepare, validateProfile, resourceTarget, verifyJitResources, resourceSourceInputs: SOURCE_INPUTS};
 
 if (require.main === module) {

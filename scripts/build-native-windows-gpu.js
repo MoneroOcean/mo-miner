@@ -227,6 +227,7 @@ function windowsGpuDeviceFlags(config, host, gyp, wrapper) {
       ["-isystem", config.cuda.nvrtcInclude || "", "-DMOM_STATIC_NVRTC", "-DMOM_EMBEDDED_NVRTC_HEADERS"])] : ["-fsycl-targets=spir64"]),
     ...(config.profile === "oneapi" && config.compilerRoot ? ["-Xarch_host", "-fno-builtin"] : [])];
 }
+
 /** Source layout and JIT paths must match the existing compiler profile, not GPU names.
  * @param {Config} config @param {string} file @param {string} wrapper */
 function windowsGpuSourceFlags(config, file, wrapper) {

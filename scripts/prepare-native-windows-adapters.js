@@ -219,4 +219,5 @@ if (require.main === module) {
     prepareWindowsAdapters(sdk, descriptor, cuda, output);
   } catch (error) {console.error(error instanceof Error ? error.message : "Windows adapter preparation failed"); process.exitCode = 1;}
 }
+
 module.exports = {adapterDefinitions, windowsDriverRequirements, windowsRuntimeLinks, adapterSdkInputs, prepareWindowsAdapters};

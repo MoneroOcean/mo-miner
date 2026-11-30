@@ -148,6 +148,7 @@ template <bool BOperand>
   )
 #undef MOM_NVIDIA_WMMA_MMA
 }
+
 // D += A * B with s32 accumulation (exact while |D| stays below 2^31).
 [[gnu::always_inline]] inline void wmma_mma_s8(uint32_t d[8], const uint32_t a[2],
                                                const uint32_t b[2]) {

@@ -529,6 +529,7 @@ static void run_success(ZHashUsmSession& session, const std::uint8_t seed,
   require(waits - wait_start == expected_waits,
           "host-USM/fallback path changed its required queue wait count");
 }
+
 int main(int argc, char** argv) {
   if (argc != 2)
     return 2;

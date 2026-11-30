@@ -24,6 +24,7 @@ function canonicalFile(file, label) {
   }
   return file;
 }
+
 /** @param {string} root @param {string[]} protectedPaths */
 function freshRoot(root, protectedPaths) {
   if (typeof root !== "string" || !path.isAbsolute(root)) {throw new Error("Windows support export root must be absolute");}
@@ -33,6 +34,7 @@ function freshRoot(root, protectedPaths) {
       fs.lstatSync(root, {throwIfNoEntry: false})) {throw new Error("Windows support export root must be new, canonical, and separate from its inputs");}
   return root;
 }
+
 /** @param {any} support @param {any} options */
 function exportLocalWindowsSupport(support, options) {
   if (!support?.plan || !options || !uuid.test(options.localBuildId || "") ||
@@ -178,16 +180,20 @@ function exactRecord(value, keys, label) {
   }
   return /** @type {Record<string, any>} */ (value);
 }
+
 /** @param {unknown} value */
 function isHash(value) {return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);}
+
 /** @param {unknown} value */
 function isLocalBuildId(value) {return typeof value === "string" && uuid.test(value);}
+
 /** @param {unknown} value @param {string[]} keys @param {string} label */
 function exactHashes(value, keys, label) {
   const record = exactRecord(value, keys, label);
   if (Object.values(record).some(hash => !isHash(hash))) {throw new Error(label + " contains an invalid SHA-256");}
   return /** @type {Record<string, string>} */ (record);
 }
+
 /** @param {string} directory @param {string} label */
 function canonicalDirectory(directory, label) {
   const stat = fs.lstatSync(directory, {throwIfNoEntry: false});
@@ -196,6 +202,7 @@ function canonicalDirectory(directory, label) {
   }
   return directory;
 }
+
 /** @param {string} file @param {string} label @param {number} [maximum] */
 function canonicalRecordFile(file, label, maximum = 1 << 20) {
   const stat = fs.lstatSync(file, {throwIfNoEntry: false});
@@ -204,6 +211,7 @@ function canonicalRecordFile(file, label, maximum = 1 << 20) {
   }
   return stat;
 }
+
 /** @param {string} workspace @param {any} support @param {Record<string,string>} receipts */
 function checkExportWorkspacePath(workspace, support, receipts) {
   const plan = support.plan, protectedPaths = [repo, support.workspace, plan.sources.libuv, plan.sources.zlib, plan.sources.openssl, plan.sources.hermes,
@@ -219,6 +227,7 @@ function checkExportWorkspacePath(workspace, support, receipts) {
     throw new Error("Windows support export cache must be a canonical directory");
   }
 }
+
 /** @param {any} support @param {Record<string,string>} sourceReceipts
  * @param {{planSupport?:typeof windowsSupport.windowsSupportPlan,admitIo?:typeof windowsSupport.admitIoOutput,
  * admitOpenSsl?:typeof windowsSupport.admitOpenSslOutput,admitHermes?:typeof windowsSupport.admitHermesOutput,
@@ -246,6 +255,7 @@ function admitCurrentSupport(support, sourceReceipts, dependencies = {}) {
   for (const [name, file] of Object.entries(sourceReceipts)) {canonicalFile(file, "Original " + name + " source receipt");}
   return {plan, io, ssl, hermes};
 }
+
 /** @param {string} root @param {Record<string,string>} files @param {Map<string,string>} expected @param {string} label */
 function compareHandoffFiles(root, files, expected, label) {
   const actual = new Map();
@@ -263,6 +273,7 @@ function compareHandoffFiles(root, files, expected, label) {
     throw new Error(label + " handoff payload differs from current original producer inputs" + (difference ? ": " + difference : ""));
   }
 }
+
 /** @param {Map<string,string>} expected @param {string} relative @param {string} file @param {string} sha256 @param {string} label */
 function admitSelectedFile(expected, relative, file, sha256, label) {
   canonicalFile(file, label);
@@ -270,6 +281,7 @@ function admitSelectedFile(expected, relative, file, sha256, label) {
   if (expected.has(relative)) {throw new Error("Duplicate selected " + label + " handoff path");}
   expected.set(relative, sha256);
 }
+
 /** @param {any} current @param {Record<string,string>} sourceReceipts @param {Record<string,string>} receiptHashes
  * @param {{io:any,hermes:any}} selected */
 function joinCurrentHandoffs(current, sourceReceipts, receiptHashes, selected) {
@@ -316,9 +328,11 @@ function joinCurrentHandoffs(current, sourceReceipts, receiptHashes, selected) {
   compareHandoffFiles(ioRoot, selected.io.admitted.files, expectedIo, "Windows I/O/OpenSSL");
   compareHandoffFiles(hermesRoot, selected.hermes.admitted.files, expectedHermes, "Windows Hermes");
 }
+
 /** @typedef {{version:number,planKeys:{io:string,openssl:string,hermes:string},sourceReceiptHashes:{hermesFetch:string,hermesRoots:string,ioFetch:string,opensslFetch:string},exportRecipeSha256:string}} WindowsExportIdentity */
 /** @param {WindowsExportIdentity} identity */
 function generationKey(identity) {return createHash("sha256").update(JSON.stringify(identity)).digest("hex");}
+
 /** A historical generation is only a retirement candidate, not current-source proof.
  * Read its sealed identity without applying today's recipes to yesterday's payload.
  * @param {string} root */
@@ -339,6 +353,7 @@ function generationRecord(root) {
   for (const role of ["io", "hermes"]) {canonicalDirectory(path.join(root, role), "Windows support historical role");}
   return {record, checkedIdentity, pins, sourceReceiptHashes};
 }
+
 /** @param {string} root @param {string|undefined} localBuildId @param {{io:string,hermes:string}|undefined} handoffSha256
  * @param {WindowsExportIdentity|undefined} identity
  * @param {typeof windowsLocalControllerHandoffInputs} readHandoff */
@@ -359,6 +374,7 @@ function admitGeneration(root, localBuildId, handoffSha256, identity, readHandof
   }
   return {record, io, hermes};
 }
+
 /** @param {string} workspace @param {any} support @param {Record<string,string>} receipts */
 function admitExportWorkspace(workspace, support, receipts) {
   checkExportWorkspacePath(workspace, support, receipts);
@@ -387,6 +403,7 @@ function admitExportWorkspace(workspace, support, receipts) {
       handoffSha256: record.handoffSha256, currentSourceAdmitted: false};
   });
 }
+
 /** Export the current support closure or re-admit its existing generation, then delete older
  * generations; retirementCandidates lists the deleted ones.
  * @param {any} support @param {{workspace:string,sourceReceipts:{hermesFetch:string,hermesRoots:string,ioFetch:string,opensslFetch:string}}} options
@@ -453,6 +470,7 @@ function exportOrAdmitLocalWindowsSupport(support, options, dependencies = {}) {
   assertSourceReceiptsUnchanged(receipts, receiptHashes, "handoff commit");
   return {...latestResult, generationKey: key, reused: false, retirementCandidates: retireGenerations(options.workspace, generations, key)};
 }
+
 /** Delete every admitted generation except the current one and return the deleted rows. Only the
  * current generation is read by this build, and the held Engineering build lock serializes builds
  * of one checkout. admitExportWorkspace proved each row is a direct 64-hex canonical directory; the
@@ -466,6 +484,7 @@ function retireGenerations(workspace, generations, current) {
   }
   return retired;
 }
+
 /** @param {Record<string,string>} receipts @param {WindowsExportIdentity["sourceReceiptHashes"]} hashes @param {string} phase */
 function assertSourceReceiptsUnchanged(receipts, hashes, phase) {
   for (const name of sourceReceiptKeys) {
@@ -475,6 +494,7 @@ function assertSourceReceiptsUnchanged(receipts, hashes, phase) {
     }
   }
 }
+
 /** @param {string} root @param {string} handoffSha256 @param {any} admitted */
 function handoffResult(root, handoffSha256, admitted) {
   const handoff = path.join(root, "handoff.json"), files = Object.keys(admitted.files).filter(file => file !== handoff),

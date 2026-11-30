@@ -126,6 +126,7 @@ function fixture(t) {
 
 /** @param {Buffer} value */
 function fileHashBytes(value) {return require("node:crypto").createHash("sha256").update(value).digest("hex");}
+
 /** @param {string} file @param {string} contents */
 function writeOnce(file, contents) {if (!fs.existsSync(file)) {fs.writeFileSync(file, contents, {flag: "wx"});}}
 

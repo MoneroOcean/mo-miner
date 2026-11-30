@@ -278,6 +278,7 @@ static void compute_owner(std::uint8_t* output, std::uint32_t* edges) {
 #include "nonce-commit.inc"
   }
 }
+
 static void run() {
   C30State state;
   active = &state;
@@ -340,6 +341,7 @@ static void run() {
   require(calls == before + (owner ? 2 : 1) && output[0] == 42 && edges[41] == 41,
           "later explicit job did not resume the normal success path");
 }
+
 static void run_copy_fault() {
   C30State state;
   active = &state;
@@ -370,6 +372,7 @@ static void run_copy_fault() {
   require(cycles == (copy_fault >= 5 ? 1 : 0), "copy failure advanced the cycle search");
   require(output[0] == 23 && edges[0] == 99 && nonce == 71, "copy failure committed output/nonce");
 }
+
 int main(int argc, char** argv) {
   if (argc != 5 && argc != 6 && argc != 7)
     return 2;

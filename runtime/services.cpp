@@ -74,6 +74,7 @@ public:
       throw std::runtime_error("Cannot initialize SHA-256");
     }
   }
+
   Value get(Runtime &rt, const PropNameID &property) override {
     const auto name = property.utf8(rt);
     if (name != "update" && name != "digest") {return Value::undefined();}

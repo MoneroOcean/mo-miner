@@ -29,11 +29,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
       - uses: ./.github/actions/setup
         with:
           npm: true
           dev: base,node,oneapi,dpcpp
+
       - run: sudo pwsh -NoProfile -File scripts/ci/retry.ps1 -- bash scripts/install-opencl-cpu.sh
+
       - run: scripts/run-bounded-native-ci.sh npm run dev -- node tests/run-hash.js engineering
 
   windows-build:
@@ -57,18 +60,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
       - uses: ./.github/actions/setup
+
       - shell: pwsh
         run: '& scripts/ci/retry.ps1 -Minutes 30 -- pwsh -NoProfile -File scripts/install-dev.ps1 -Component "${{ matrix.components }}" -Jobs 4'
+
       - shell: pwsh
         env:
           MOM_BUILD_JOBS: 4 # install-dev set it in-process when both ran in one step
         run: |
           & scripts/build-windows-multicompiler.ps1 -Scope ${{ matrix.scope }}
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
       - id: seal
         shell: pwsh
         run: scripts/ci/engineering-windows.ps1 -Action seal-${{ matrix.scope }}
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: ${{ runner.temp }}/${{ matrix.file }}
@@ -89,23 +97,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
       - uses: ./.github/actions/setup
         with:
           npm: true
+
       - shell: pwsh
         run: '& scripts/ci/retry.ps1 -- pwsh -NoProfile -File scripts/install-dev.ps1 -Component "base,node,opencl-cpu" -Jobs 4'
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: "{engineering-mom.node,engineering-dpcpp-opencl.zip}"
           merge-multiple: true
           skip-decompress: true
           path: ${{ runner.temp }}/incoming
+
       - name: Verify producer hashes and stage the runtime without rebuilding
         shell: pwsh
         env:
           CPU_NODE_SHA256: ${{ needs.windows-build.outputs.node_sha256 }}
           PORTABLE_RUNTIME_SHA256: ${{ needs.windows-build.outputs.runtime_sha256 }}
         run: scripts/ci/engineering-windows.ps1 -Action stage
+
       - shell: pwsh
         run: |
           node tests/run-hash.js engineering

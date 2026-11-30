@@ -12,6 +12,7 @@ const clrRevision = "5b591b2ff64aac4c1c08be879b0d5f89fd713d50";
 const repo = path.resolve(__dirname, ".."), recipes = ["scripts/build-native-rocm-resources.js",
   "scripts/native-comgr-inputs.js", "scripts/build-native-comgr-sdk.js", "scripts/build-native-sycl-sdk.js",
   "scripts/prepare-native-sdk-sources.js", "scripts/build-source-inputs.js", "scripts/build-environment.js"];
+
 /** @typedef {{version: number, target: string, source: string, clr: string, llvm: string, cmake: string, hipHeaders: string, hostCompilers?: {cc: string, cxx: string}}} Config */
 /** CMake and the upstream assembler generator embed paths literally. Reject syntax that
  * could turn a selected path into an expression; subprocess arguments are never shell text.
@@ -158,4 +159,5 @@ if (require.main === module) {
     buildResources(readBuildJson(config), output);
   } catch (error) {console.error(error instanceof Error ? error.message : "ROCm resources failed"); process.exitCode = 1;}
 }
+
 module.exports = {validateConfig, hiprtcHeaders, resourcePlan, buildResources};

@@ -8,6 +8,7 @@ const {spawnSync} = require("node:child_process");
 const {tempDir} = require("./common/temp-dir");
 const tools = {git: "/tools/git", cmake: "/tools/cmake", cc: "/tools/cc", cxx: "/tools/cxx", ninja: "/tools/ninja"};
 const sdkPlan = (jobs = 2, platform = /** @type {NodeJS.Platform} */ ("linux")) => hermesSdkPlan("/source/hermes", "/sdk/new-hermes", tools, jobs, platform);
+
 /** @returns {any} */
 function resumeFixture(/** @type {import("node:test").TestContext} */ t, target = process.platform) {
   const root = tempDir(t, "mom-hermes-resume-");

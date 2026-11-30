@@ -41,7 +41,6 @@ const inputPins = {
 /** @typedef {Record<PinLabel, string>} Pins */
 /** @typedef {{suffix: string, runnerTemp: string, sdkName: string, deadlineMs: number}} RestoreContext */
 
-
 /** Validate all 15 external SHA-256 pins before any artifact is touched. @param {NodeJS.ProcessEnv} env @returns {Pins} */
 function externalPins(env) {
   const pins = /** @type {Pins} */ ({});

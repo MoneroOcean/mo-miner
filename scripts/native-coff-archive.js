@@ -4,6 +4,7 @@ const fs = require("node:fs"), path = require("node:path"), {createHash} = requi
 const {hasExactBuildFields, fileHash} = require("./build-source-inputs");
 const {coffSectionPayloads, rewriteCoffDirectives, stageCoffDirectives} = require("./native-compiler-isolation");
 const archiveBytes = 256 << 20, memberBytes = 64 << 20, diagnosticBytes = 256 << 20;
+
 /** @param {string} text */
 function hasControls(text) {return Array.from(text).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);}
 

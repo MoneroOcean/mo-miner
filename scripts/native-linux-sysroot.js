@@ -53,6 +53,7 @@ function linuxSysrootReceipt() {
     generated: {compilerConfig: template(compilerConfigText("<SYSROOT>")), toolchain: template(toolchainText("<SYSROOT>", ["<SDK-ROOT>", "<CHECKOUT>"]))},
     buildOnly: true, publicationQualified: false};
 }
+
 const receiptText = () => JSON.stringify(linuxSysrootReceipt(), null, 2) + "\n";
 const linuxSysrootReceiptSha256 = createHash("sha256").update(receiptText()).digest("hex");
 

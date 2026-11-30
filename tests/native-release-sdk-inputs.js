@@ -32,16 +32,22 @@ const syclRevision = "da2463e45aa90aa36306c45abcfc05b87de51bc6";
 
 /** @param {string} file */
 function directory(file) {fs.mkdirSync(file, {recursive: true}); return file;}
+
 /** @param {string} file @param {string | Buffer} [data] */
 function write(file, data = "fixture\n") {directory(path.dirname(file)); fs.writeFileSync(file, data); return file;}
+
 /** @param {string} file */
 function archive(file) {return write(file, Buffer.concat([Buffer.from("!<arch>\n"), Buffer.from("fixture\n")]));}
+
 /** @param {string} file @param {unknown} value */
 function json(file, value) {return write(file, JSON.stringify(value) + "\n");}
+
 /** @param {string[]} files @returns {Record<string, string>} */
 function hashes(files) {return Object.fromEntries(files.map(file => [file, fileHash(file)]));}
+
 /** @param {string[]} files */
 function recipe(files) {return sourceInputs(repo, [], files);}
+
 /** @param {string} file */
 function copyX64(file) {directory(path.dirname(file)); fs.copyFileSync("/bin/true", file); return file;}
 

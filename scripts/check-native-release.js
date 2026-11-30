@@ -29,7 +29,6 @@ const portableCpuAlgos = new Set(portableCpuVectors.map(definition => definition
 const gpuAlgos = new Set(hashTests.filter(definition => definition.gpu && !definition.portableOnly).map(definition => definition.job.algo));
 const portableCpuTestCount = portableCpuVectors.length + portableCpuAlgos.size * 2 + 1;
 
-
 /** @param {string} value @param {string} label */
 function absoluteFile(value, label) {
   if (typeof value !== "string" || value.length > 4096 || !path.isAbsolute(value) || /[\0\r\n]/.test(value)) {

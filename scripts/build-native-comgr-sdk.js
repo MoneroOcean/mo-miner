@@ -157,4 +157,5 @@ if (require.main === module) {
     buildComgrSdk(source, llvm, lld, device, output, process.env, cc && cxx ? {cc, cxx} : undefined);
   } catch (error) {console.error(error instanceof Error ? error.message : "Native COMGR build failed"); process.exitCode = 1;}
 }
+
 module.exports = {comgrSdkPlan, comgrDeviceInputs, comgrDependencies, buildComgrSdk};

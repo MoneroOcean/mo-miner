@@ -17,6 +17,7 @@ const sourceLeaves = ["scripts/build-native-zstd.js", "scripts/build-source-inpu
   "scripts/native-linux-sysroot.js", "scripts/native-sdk-stage.js"];
 const maxArchiveBytes = 16 << 20, maxExpandedBytes = 64 << 20, maxArchiveMembers = 2048,
   maxSourceBytes = 16 << 20, maxSourceFiles = 512, maxLibraryBytes = 16 << 20;
+
 const isHash = (/** @type {unknown} */ value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 /** @typedef {{ar: string, cc: string, make: string, mkdir: string, tar: string}} ZstdTools */
 /** @typedef {Record<keyof ZstdTools, {path: string, sha256: string}>} ZstdToolReceipt */
@@ -30,6 +31,7 @@ function absolute(value) {
 }
 
 const toolNames = Object.freeze(["ar", "cc", "make", "mkdir", "tar"]);
+
 /** @param {unknown} value @returns {ZstdTools} */
 function validateTools(value) {
   const tools = /** @type {ZstdTools} */ (value);

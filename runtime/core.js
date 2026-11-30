@@ -12,6 +12,7 @@ class AsyncWorker {
     }
     this.handle = globalThis.__momWorkerCreate(progress, complete, error);
   }
+
   /** @param {string} name @param {object | null} [values] */
   sendToCpp(name, values) {
     if (arguments.length < 1) {throw new TypeError("sendToCpp requires a message name");}

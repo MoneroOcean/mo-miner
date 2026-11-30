@@ -57,6 +57,7 @@ function transient(error) {
   return marked;
 }
 const windowsHostLock = /** @type {WindowsHostSdkLock} */ (require("../runtime/windows-host-sdk.json"));
+
 /** @typedef {{libuv: {directory: string, sha256: string}, zlib: {directory: string, sha256: string}}} IoArchivePins */
 /** @typedef {Pick<Response, "status" | "url" | "body"> & {headers: Pick<Headers, "get">}} IoFetchResponse */
 /** @typedef {(url: string, options: {redirect: "manual", signal: AbortSignal}) => Promise<IoFetchResponse>} IoArchiveFetch */

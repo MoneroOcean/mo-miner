@@ -19,6 +19,7 @@ const {isStaticArchive} = require("./native-audit");
 
 const repo = fs.realpathSync(path.resolve(__dirname, ".."));
 const phases = Object.freeze(["configure", ...jitBuildStages]);
+
 /** @param {string} name */
 const producer = name => path.join(repo, "scripts", name);
 const isolationScope = "Original static compiler graph isolated; NOT execution, host-JIT bridge, GPU or release qualification";

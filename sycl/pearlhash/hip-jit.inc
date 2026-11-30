@@ -21,6 +21,7 @@ struct PearlHashHipSearch {
     if (status != hipSuccess)
       throw std::string(operation) + ": " + hipGetErrorString(status);
   }
+
   // Require HIP and gfx12 int8 WMMA before enabling the optional runtime-compiled route.
   static bool supports(sycl::queue& q, std::string* const reason = nullptr) {
     const auto unavailable = [&](const std::string& message) {
@@ -32,6 +33,7 @@ struct PearlHashHipSearch {
       return unavailable("the selected SYCL device is not HIP");
     return mom::hip_gfx12_int8_wmma_supported(q, reason);
   }
+
   // Admit complete proof rectangles; the WMMA kernel masks partial wave tiles at matrix edges.
   static bool supports_shape(const int m, const int n, const int k, const int rank) {
     constexpr int rows_per_wave = 16 * 12;
@@ -47,6 +49,7 @@ struct PearlHashHipSearch {
         rank % 32 == 0 && k % rank == 0 && k / rank >= 16 && k / rank <= 64 &&
         waves > 0 && waves <= std::numeric_limits<uint32_t>::max();
   }
+
   // Best-effort release on the owning HIP device; reset handles so partial setup remains retryable.
   void release() noexcept {
     if (native_device >= 0)
@@ -68,9 +71,11 @@ struct PearlHashHipSearch {
     enabled = false;
     checked = false;
   }
+
   void activate() const {
     hip_check(hipSetDevice(native_device), "hipSetDevice(PearlHash)");
   }
+
   // Compile/cache the selected HIP WMMA specialization using the shared matrix buffers.
   bool ensure(sycl::queue& q, const Buffers& b, int m, int n, int k, int rank) {
     // Allocation slices keep the shared 512-row granularity; launch() chooses cache-aligned
@@ -181,6 +186,7 @@ struct PearlHashHipSearch {
     }
     return enabled;
   }
+
   // Enqueue the fused WMMA/transcript/hash kernel in native-stream order, then record completion.
   void launch(const Buffers& b, uint32_t seed, int m, int n, int k, int rank, bool debug) {
     activate();
@@ -221,6 +227,7 @@ struct PearlHashHipSearch {
       throw;
     }
   }
+
   // hipEventSynchronize can spin a complete CPU core for the many-second production GEMM. Querying
   // at a sub-millisecond cadence is effectively zero-cost for hashrate and keeps the miner idle while
   // the GPU works. The caller first sleeps through 90% of its learned attempt duration.
@@ -261,6 +268,7 @@ struct PearlHashHipSearch {
       throw;
     }
   }
+
   ~PearlHashHipSearch() {
     release();
   }

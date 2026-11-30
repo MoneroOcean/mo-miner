@@ -188,6 +188,7 @@ function verifyReceiptLinks(root, pins, expectedArchiveSha256) {
 
 /** @param {any} result */
 function completePath(result) {return path.join(result.plan.output, "build-complete.json");}
+
 /** @param {any} result */
 function installPath(result) {return path.join(result.plan.output, "install.json");}
 

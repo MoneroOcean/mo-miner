@@ -71,6 +71,7 @@ inline uint64_t shl_join(uint64_t a, uint64_t b, unsigned shift) {
 inline uint64_t mul_hi64(uint64_t a, uint64_t b) {
   return mom_mul_hi_u64(a, b);
 }
+
 // Reduce large positive finite arguments with the multiword 4/pi table.
 inline void trig_reduce(double x, uint64_t& octant, double& reduced) {
   uint64_t bits = sycl::bit_cast<uint64_t>(x);
@@ -123,6 +124,7 @@ inline double periodic_position(double x) {
     reduced -= 6.28318530717958647693;
   return reduced * 15645.56752570568075;
 }
+
 // Interpolate the filter LUT; the duplicated endpoint permits the final interval's read.
 inline double periodic_lookup(const double* table, double x) {
   const double position = periodic_position(x);
@@ -131,6 +133,7 @@ inline double periodic_lookup(const double* table, double x) {
     index = PERIODIC_LUT_SIZE - 1;
   return sycl::fma(position - index, table[index + 1] - table[index], table[index]);
 }
+
 // Approximate the consensus nonlinear branch for candidate filtering, not submission.
 inline double complex_value(double x, const double* exp_lut, const double* sin2_lut) {
   const double a = x * .000001 / 8 - sycl::floor(x * .000001 / 8),
@@ -145,6 +148,7 @@ inline double complex_value(double x, const double* exp_lut, const double* sin2_
     return periodic_lookup(sin2_lut, y);
   return static_cast<double>(sycl::rsqrt(static_cast<float>(sycl::fabs(y) + 1)));
 }
+
 // Retry nonfinite nonlinear values with scaled input and retain the reference retry factor.
 inline double finite_complex(double x, const double* exp_lut, const double* sin2_lut) {
   double result = complex_value(x, exp_lut, sin2_lut);
@@ -158,6 +162,7 @@ inline double finite_complex(double x, const double* exp_lut, const double* sin2
   }
   return result * rounds;
 }
+
 // Accumulate a float pair while carrying its rounding residual into the low component.
 inline void pair_add(float& hi, float& lo, float add_hi, float add_lo) {
   const float sum = hi + add_hi, bv = sum - hi;
@@ -165,6 +170,7 @@ inline void pair_add(float& hi, float& lo, float add_hi, float add_lo) {
   hi = sum + error;
   lo = error - (hi - sum);
 }
+
 // Test the product's fractional branch boundary without discarding the low component.
 inline bool pair_complex_branch(float hi, float lo) {
   int quotient = static_cast<int>(hi * (1.0f / 1024));
@@ -225,6 +231,7 @@ public:
         queue.memcpy(sin2_lut, sin2_host.get(), sizeof(double) * (PERIODIC_LUT_SIZE + 1)),
         device);
   }
+
   // Drain accepted work before the members release device storage; teardown cannot throw.
   ~State() {
     sycl_cleanup_noexcept("hoohash wait", [&] { queue.wait_and_throw(); });

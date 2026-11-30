@@ -23,6 +23,7 @@ struct CnGpuCudaExpand {
     return sycl::get_native<sycl::backend::ext_oneapi_cuda>(device);
 #endif
   }
+
   // Release owned driver resources after selecting their retained context.
   void release() noexcept {
     // Empty fallback state must not instantiate a CUDA driver loader on another vendor.

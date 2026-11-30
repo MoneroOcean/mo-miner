@@ -16,6 +16,7 @@ const {canonicalBuildDirectory, hasExactBuildFields, fileHash, readBuildJson, re
 const {generatedIncludeInventory} = require("./native-windows-gpu-config");
 
 const repo = fs.realpathSync(path.resolve(__dirname, ".."));
+
 /** @param {string} name */ const producer = name => path.join(repo, "scripts", name);
 
 /** ACPP source and SDK paths are stable workspace outputs; interrupted outputs are never removed.

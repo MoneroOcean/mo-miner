@@ -124,6 +124,7 @@ static const std::uint8_t header[]{0x3a};
 static void expect_calls(const MiningState& state, std::initializer_list<int> expected) {
   require(state.control.calls == std::vector<int>(expected), "unexpected scheduling/retry order");
 }
+
 static void expect_runtime_fault(MiningState& state, bool safe = false) {
   try { state.run(header, safe); }
   catch (const std::runtime_error& error) {
@@ -133,6 +134,7 @@ static void expect_runtime_fault(MiningState& state, bool safe = false) {
   }
   throw std::logic_error("runtime fault masked");
 }
+
 static void checks() {
   MiningState base;
   const auto first = base.run(header, false);
@@ -258,6 +260,7 @@ static void checks() {
   }
   std::puts("PASS actual-source ZHash scheduling selection");
 }
+
 int main() {
   try { checks(); }
   catch (const std::exception& error) { std::fprintf(stderr, "FAIL: %s\n", error.what()); return 1; }

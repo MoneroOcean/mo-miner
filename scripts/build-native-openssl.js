@@ -15,6 +15,7 @@ const configureOptions = Object.freeze(["no-shared", "no-module", "no-dso", "no-
 const sourceLeaves = ["scripts/build-native-openssl.js", "scripts/build-source-inputs.js", "scripts/build-environment.js", "scripts/native-audit.js",
   "scripts/native-linux-sysroot.js", "scripts/native-sdk-stage.js"];
 const maxArchiveBytes = 128 << 20, maxInventoryBytes = 1 << 30, maxInventoryFiles = 100000;
+
 const isHash = (/** @type {unknown} */ value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 
 /** @param {unknown} value @returns {value is string} */

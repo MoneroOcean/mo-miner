@@ -71,6 +71,7 @@ namespace mom {
 static void check(bool condition, const char* message) {
   if (!condition) throw std::runtime_error(message);
 }
+
 int main(int argc, char** argv) {
   try {
     check(argc == 2, "expected mode"); mode = argv[1];

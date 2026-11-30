@@ -115,6 +115,7 @@ static bool check(const std::vector<std::string>& expected, unsigned waits, bool
   hazardous_cases += hazardous;
   return true;
 }
+
 static bool xelis(bool profile, bool esimd, bool fp64) {
   pool = {};
   {
@@ -132,6 +133,7 @@ static bool xelis(bool profile, bool esimd, bool fp64) {
   return check({"stage 1", "stage 3", "stage 4"}, per_stage ? 3 : 1,
                !CANDIDATE && !per_stage);
 }
+
 static bool zel(bool wait_stages, bool compact) {
   pool = {};
   {
@@ -147,6 +149,7 @@ static bool zel(bool wait_stages, bool compact) {
   return check({"r0", "r1", "r2", "r3", "recovery"}, wait_stages ? 5 : 1,
                !CANDIDATE && !wait_stages);
 }
+
 int main(int argc, char** argv) {
   if (argc != 3 || std::strlen(argv[1]) != 1 || std::strlen(argv[2]) != 1 ||
       (argv[1][0] != '0' && argv[1][0] != '1') ||

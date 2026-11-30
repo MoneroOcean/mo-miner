@@ -47,10 +47,12 @@ const recipeFiles = Object.freeze(["scripts/build-native-windows-acpp-sdk.js", "
 function literal(value) {
   return absolutePath(value) && path.normalize(value) === value && !/[;"$`\\]/.test(value);
 }
+
 /** @param {string[]} values @param {string} label */
 function requirePaths(values, label) {
   if (!values.every(literal)) {throw new Error("Windows ACPP " + label + " need absolute literal paths");}
 }
+
 /** @param {string} root @param {string} name */
 function nativeTool(root, name) {return path.join(root, name);}
 

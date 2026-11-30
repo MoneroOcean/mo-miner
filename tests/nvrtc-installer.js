@@ -75,16 +75,19 @@ function fixture() {
   fs.writeFileSync(path.join(legacy, "libnvrtc.so.12"), "another application owns this SDK");
   return {root, dest, legacy, log: path.join(root, "downloads")};
 }
+
 /** @param {ReturnType<typeof fixture>} f @param {string} [option] @param {boolean} [conditional] */
 function args(f, option = "", conditional = false) {
   return ["-c", `source "$1"; ${conditional ? 'if install_nvrtc_current "$2" "$3"; then exit 0; else exit 1; fi' : 'install_nvrtc_current "$2" "$3"'}`,
     "test", helper, f.dest, option];
 }
+
 /** @param {ReturnType<typeof fixture>} f @param {NodeJS.ProcessEnv} [extra] */
 function env(f, extra = {}) {
   return {...process.env, PATH: `${bin}:${process.env["PATH"]}`, NV_TEST_ARCHIVE: archive,
     NV_TEST_DOWNLOADS: f.log, NV_TEST_DEST: f.dest, ...extra};
 }
+
 /** @param {ReturnType<typeof fixture>} f @param {string} [option]
  * @param {NodeJS.ProcessEnv} [extra] @param {boolean} [conditional] */
 function run(f, option = "", extra = {}, conditional = false) {
@@ -96,14 +99,18 @@ function run(f, option = "", extra = {}, conditional = false) {
     "another application owns this SDK");
   return result;
 }
+
 /** @param {{status: number | null, stderr: string}} result */
 function success(result) { assert.equal(result.status, 0, result.stderr); }
+
 /** @param {ReturnType<typeof run>} result */
 function failure(result) { assert.notEqual(result.status, 0, result.stdout); }
+
 /** @param {ReturnType<typeof fixture>} f */
 function noTemporaryFiles(f) {
   assert.ok(!fs.readdirSync(f.root).some(name => name.startsWith(".mom-nvrtc-")));
 }
+
 function installed() { const f = fixture(); success(run(f)); return f; }
 
 describe("Shared NVIDIA compiler provisioning", {skip: process.platform !== "linux"}, () => {

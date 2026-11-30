@@ -11,12 +11,14 @@ const {sdkComponents} = require("../scripts/prepare-native-sdk-sources");
 const {tempDir} = require("./common/temp-dir");
 
 function config() {return {version: 1, target: "linux", sources: "/sources.json", sdk: "/sdk", resources: "/resources", tools: {cmake: "/cmake", ninja: "/ninja"}, jobs: 2};}
+
 /** @param {import('node:test').TestContext} t */
 function fixture(t) {
   const root = tempDir(t, "mom-jit-sdk-");
   const file = path.join(root, "deps.log");
   return {root, file, write: (/** @type {string} */ text) => fs.writeFileSync(file, text)};
 }
+
 /** @param {string[]} files @param {string} [name] */
 function record(files, name = "object.o") {return name + ": #deps " + files.length + ", deps mtime 123456789 (VALID)\n" + files.map(file => "    " + file + "\n").join("");}
 

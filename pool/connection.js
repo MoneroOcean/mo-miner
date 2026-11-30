@@ -41,7 +41,6 @@ module.exports = ({
   poolWrite, switchPool,
 }) => {
 
-
   // Correctness tests must fail loudly, never retry, if they would reach a real mining pool.
   /** @param {PoolConfig} pool */
   function assertPoolNetworkAllowed(pool) {

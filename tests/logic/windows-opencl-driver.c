@@ -29,6 +29,7 @@ static int allow(const char* name, int absolute) {
   const unsigned before = loads;
   return mom_native_opencl_load_driver(name) != (HMODULE)1 || loads != before + 1;
 }
+
 int main(void) {
   if (loads) return 1;
   if (allow("IntelOpenCL64.dll", 0) || allow("nvopencl64.dll", 0) ||

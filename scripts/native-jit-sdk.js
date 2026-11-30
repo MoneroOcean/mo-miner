@@ -13,6 +13,7 @@ const jitSourceInputs = Object.freeze(["tests/reference/native-dpcpp-jit.cpp", "
   "sycl/kawpow/epoch.h", "sycl/kawpow/jit.inc", "sycl/kawpow/keccak.inc", "sycl/kawpow/program.inc",
   "sycl/device-state.h", "sycl/lib-internal.h", "sycl/lib.h", "sycl/workgroup-limits.h",
   "xmrig/3rdparty/libethash/data_sizes.h", "xmrig/3rdparty/libethash/ethash.h"]);
+
 /** CMake values are literals, never user-supplied lists, expressions or flags.
  * @param {unknown} value @returns {value is string} */
 const literal = value => typeof value === "string" && value.length <= 4096 && path.isAbsolute(value) &&
@@ -130,6 +131,7 @@ function buildJitEmitter(sdk, output, environment = process.env, targetHeaders =
   console.log("[native-sdk] Built original CPU-only source emitter; no compiler SDK or GPU execution.");
   return receipt;
 }
+
 module.exports = {jitSdkPlan, jitEmitterPlan, buildJitEmitter, jitSourceInputs, literal, validJitSdkTools};
 if (require.main === module) {
   try {

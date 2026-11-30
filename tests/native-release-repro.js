@@ -76,6 +76,7 @@ function requireEmptyCacheOverlay(directory) {
   assert.equal(process.platform === "win32" ? real.toLowerCase() : real, expected, "Warm-cache overlay must be canonical, not a symlink path");
   assert.deepEqual(fs.readdirSync(directory), [], "Warm-cache mode requires a fresh empty cache overlay");
 }
+
 /** @param {string} root @returns {[string, string]} */
 function outputDirectories(root) {
   return [path.join(root, "pass-a", "release"), path.join(root, "pass-b", "deep", "release")];

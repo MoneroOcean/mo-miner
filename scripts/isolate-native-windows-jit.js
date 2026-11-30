@@ -242,6 +242,7 @@ function main(args) {
 }
 
 const priorAdapterSha256 = fileHash(__filename);
+
 module.exports = {inspectWindowsJitSdk, windowsJitIsolationHandoff, validateFreshOutput, validateProducerReceipt, validateArchiveGraph, validateStageAncestry,
   verifyRecordedArtifacts, validateToolsManifest, validateRecipeRecord, readPinnedProducerResult, hashTools};
 if (require.main === module) {try {main(process.argv.slice(2));} catch (error) {console.error(error instanceof Error ? error.message : "Windows JIT archive isolation failed"); process.exitCode = 1;}}

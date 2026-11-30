@@ -304,6 +304,7 @@ static void check_candidate_shape() {
   check(!PearlHashCudaSearch::supports_shape(128, 256, 4096, 128),
         "rank/K mismatch was admitted");
 }
+
 int main(int argc, char** argv) {
   try {
     check(argc == 3, "expected variant and case");

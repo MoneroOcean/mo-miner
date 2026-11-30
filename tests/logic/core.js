@@ -159,6 +159,7 @@ describe("TLS certificate pin configuration", () => {
     parseArgs(["node", "mom.js", "mine", ...args], {result: "", result_hash_hex: null, thread_tested: 0});
     return opt;
   }
+
   /** @param {UnknownRecord} config @param {RegExp} error */
   function rejectsConfig(config, error) {
     const previous = opts.print_help;

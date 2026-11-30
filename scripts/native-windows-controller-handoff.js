@@ -18,10 +18,13 @@ const hermesRecipeLeaves = hermesRecipeFiles("win32");
 
 /** JSON records are validated at each trust boundary. @param {unknown} value @returns {boolean} */
 function object(value) {return Boolean(value && typeof value === "object" && !Array.isArray(value));}
+
 /** @param {unknown} value @returns {value is string} */
 function hash(value) {return typeof value === "string" && HEX.test(value);}
+
 /** @param {string} value */
 function hasControl(value) {return Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);}
+
 /** Windows producer paths are evidence only; never open them on the Linux consumer. @param {unknown} value */
 function windowsPath(value) {
   if (typeof value !== "string" || value.length > 4096 || !path.win32.isAbsolute(value) || hasControl(value) || /[<>|?*"]/.test(value) ||
@@ -29,12 +32,14 @@ function windowsPath(value) {
   return path.win32.relative(path.win32.parse(value).root, value).split(/[\\/]/).every(part => !part ||
     part !== "." && part !== ".." && !/[. ]$/.test(part) && !/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(part));
 }
+
 /** @param {unknown} name @returns {name is string} */
 function safeRelative(name) {
   return typeof name === "string" && name.length > 0 && name.length <= 4096 && !name.startsWith("/") && !name.includes("\\") &&
     !hasControl(name) && name.split("/").every(part => part && part !== "." && part !== ".." && !/[<>:"|?*]/.test(part) &&
       !/[. ]$/.test(part) && !/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(part));
 }
+
 /** Read the entire small handoff inventory with bounded hashing and reject path aliases.
  * @param {string} root @returns {{files:Record<string,{bytes:number,sha256:string}>,dirs:Set<string>,bytes:number}} */
 function inventory(root) {
@@ -65,6 +70,7 @@ function inventory(root) {
   visit(root, "", 0);
   return {files, dirs, bytes};
 }
+
 /** @param {unknown} rows @param {string} label @returns {{expected:Record<string,{bytes:number,sha256:string}>,parents:Set<string>}} */
 function exactInventory(rows, label) {
   if (!Array.isArray(rows) || !rows.length || rows.length > MAX_FILES) {throw new Error("Invalid " + label + " handoff inventory");}
@@ -84,6 +90,7 @@ function exactInventory(rows, label) {
   }
   return {expected, parents};
 }
+
 /** Compare every file and directory, then recheck after role-specific receipt validation.
  * @param {string} root @param {any} handoff @returns {Record<string,string>} */
 function verifyTree(root, handoff) {
@@ -93,15 +100,18 @@ function verifyTree(root, handoff) {
       actual.bytes > MAX_BYTES) {throw new Error("Windows controller handoff tree differs from its pinned inventory");}
   return Object.fromEntries(Object.entries(actual.files).map(([relative, row]) => [path.join(root, ...relative.split("/")), row.sha256]));
 }
+
 /** @param {string} file @param {string | undefined} expected @param {string} label */
 function pinnedControllerJson(file, expected, label) {
   const receipt = readCanonicalBuildJson(file, 8 << 20, label);
   if (receipt.sha256 !== expected) {throw new Error(label + " hash differs");}
   return receipt.value;
 }
+
 /** @typedef {(relative:string, producerPin:string)=>any} ReadControllerReceipt */
 /** @param {any} receipt @param {ReturnType<typeof sourceInputs>} recipe @param {string} label */
 function currentRecipe(receipt, recipe, label) {verifySourceInputs(receipt, recipe, label);}
+
 /** @returns {{compiler:{version:string,sha256:string},libraries:Array<{name:string,path:string,bytes:number,sha256:string}>,licenses:Array<{path:string,bytes:number,sha256:string}>}} */
 function readIntelRuntimePins() {
   if (!hasExactBuildFields(intelRuntimeCatalog, ["version", "compiler", "libraries", "licenses"]) || intelRuntimeCatalog.version !== 1 ||
@@ -137,11 +147,13 @@ function readIntelRuntimePins() {
   return {compiler: intelRuntimeCatalog.compiler, libraries, licenses};
 }
 const intelRuntimePins = readIntelRuntimePins();
+
 /** @param {any[]} actual @param {string[]} expected @param {string} label */
 function exactPaths(actual, expected, label) {
   const paths = actual.map(row => row.path).sort(), wanted = [...expected].sort();
   if (!isDeepStrictEqual(paths, wanted)) {throw new Error("Unexpected " + label + " handoff members");}
 }
+
 /** @param {any} row @param {string} target @param {ReturnType<typeof sourceInputs>} recipe
  * @param {Record<string,{fileName:string,url:string,sha256:string,maxBytes:number}>} expectedArchives
  * @returns {Record<string,{path:string,url:string,sha256:string,bytes:number}>} */

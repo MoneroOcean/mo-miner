@@ -43,6 +43,7 @@ static void check(umf_result_t result, const char* operation) {
     throw std::runtime_error(operation);
   }
 }
+
 int main() try {
   for (int iteration = 0; iteration < 3; ++iteration) {
     umf_level_zero_memory_provider_params_handle_t params = nullptr;

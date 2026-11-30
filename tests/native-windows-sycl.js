@@ -55,6 +55,7 @@ function patchBlock(name) {
   const end = patch.indexOf("\ndiff --git ", start + marker.length);
   return patch.slice(start, end < 0 ? patch.length : end);
 }
+
 /** @param {import("node:test").TestContext} t */
 function applyPinnedSource(t) {
   if (!pinnedSource) {

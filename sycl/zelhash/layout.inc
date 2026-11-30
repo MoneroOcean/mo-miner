@@ -37,6 +37,7 @@ constexpr unsigned round_up(unsigned value, unsigned alignment) {
 constexpr unsigned round_down(unsigned value, unsigned alignment) {
   return value / alignment * alignment;
 }
+
 // Slots per bucket: the mean load plus `deviations` standard deviations, aligned (see below).
 constexpr unsigned bucket_capacity(unsigned buckets, unsigned deviations, unsigned alignment,
                                    bool round_capacity_down = false) {
@@ -199,6 +200,7 @@ inline void dense_l0_store(uint32_t* o, const uint32_t* f, uint32_t eh_index) {
   o[3] = (f[3] >> 21) | ((f[4] & 0x01ffffffu) << 4) | ((eh_index & 0x7u) << 29);
   o[4] = eh_index >> 3;
 }
+
 // Read field k after the active collision field. Only level zero packs fields across words.
 template <bool GPU_COMPACT>
 inline uint32_t loadFollower(const uint32_t* g, unsigned level, unsigned k) {
@@ -244,6 +246,7 @@ inline void store_aligned_u32x4(uint32_t* p, uint32_t x, uint32_t y, uint32_t z,
   // the two traffic-heavy CUDA rounds lower to one vector global store per survivor.
   *reinterpret_cast<NativeU32x4*>(p) = NativeU32x4{x, y, z, w};
 }
+
 // Store a CUDA compact level-0 record: f1..f4 directly, with f0's exact-bin bits in spare high bits.
 inline void dense_l0_store_compact(uint32_t* o, const uint32_t* f) {
   // CUDA keeps the 125 hash bits in one aligned vector and writes the leaf mapping to a separate

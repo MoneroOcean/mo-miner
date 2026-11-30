@@ -6,9 +6,11 @@ const fs = require("node:fs"), path = require("node:path");
 const {validateWindowsLlvmSdkConfig, validateWindowsControllerConfig, vfsFiles} = require("./build-native-windows-controller");
 const {hasExactBuildFields, buildFileInputs, fileHash, readBuildJson} = require("./build-source-inputs");
 const repo = path.resolve(__dirname, "..");
+
 /** @param {string} p */
 const literal = p => path.isAbsolute(p) && p.length <= 4096 && !/[;"$\\]/.test(p) &&
   !Array.from(p).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) && !p.includes("]==]");
+
 /** @param {string} value */
 const cmake = value => "[==[" + value + "]==]";
 

@@ -17,6 +17,7 @@ template <bool> class Stage4Kernel;
 inline bool xelishashv3_supported(const sycl::device& dev) {
   return mom_has_usm_device(dev);
 }
+
 // Bound nonce capacity by both per-allocation and total device scratch-memory limits.
 inline uint64_t xelishashv3_scratch_capacity(const sycl::device& dev) {
   const uint64_t global_mem = dev.get_info<sycl::info::device::global_mem_size>();
@@ -32,6 +33,7 @@ inline uint64_t rotl64(uint64_t x, uint32_t n) {
 inline uint64_t rotr64(uint64_t x, uint32_t n) {
   return mom_rotate(x, static_cast<uint64_t>(-n));
 }
+
 // Form an exact 32x32 product; the host fixture and device path keep identical unsigned semantics.
 inline uint64_t mul_wide32(uint32_t a, uint32_t b) {
 #ifdef MOM_XELISHASHV3_HOST_TEST
@@ -40,6 +42,7 @@ inline uint64_t mul_wide32(uint32_t a, uint32_t b) {
   return mom_mul_wide_u32(a, b);
 #endif
 }
+
 // Assemble the high half of a 64x64 product from 32-bit limbs without device uint128 support.
 inline uint64_t mul_hi64_portable(uint64_t a, uint64_t b) {
   const uint32_t a0 = static_cast<uint32_t>(a), a1 = a >> 32,
@@ -48,6 +51,7 @@ inline uint64_t mul_hi64_portable(uint64_t a, uint64_t b) {
                  w1 = (t & 0xffffffffULL) + mul_wide32(a0, b1);
   return mul_wide32(a1, b1) + (t >> 32) + (w1 >> 32);
 }
+
 // Select exact high-product arithmetic compatible with ordinary SYCL and ESIMD.
 template <bool Esimd = false> inline uint64_t mul_hi64(uint64_t a, uint64_t b) {
 #if defined(MOM_SYCL_ADAPTIVECPP) || defined(MOM_SYCL_PORTABLE_OPENCL)
@@ -62,6 +66,7 @@ template <bool Esimd = false> inline uint64_t mul_hi64(uint64_t a, uint64_t b) {
   return sycl::mul_hi(a, b);
 #endif
 }
+
 // Count leading zeros with the zero-input convention required by divisor normalization.
 template <bool Esimd = false> inline uint32_t clz64(uint64_t x) {
 #ifdef MOM_XELISHASHV3_ESIMD
@@ -97,6 +102,7 @@ template <bool Esimd = false> inline uint32_t clz64(uint64_t x) {
   return sycl::clz(x);
 #endif
 }
+
 // Express multiply-add in the form accepted by ordinary SYCL and explicit SIMD code generation.
 template <bool Esimd = false, typename T> inline T math_fma(T a, T b, T c) {
 #ifdef MOM_XELISHASHV3_ESIMD
@@ -110,6 +116,7 @@ template <bool Esimd = false, typename T> inline T math_fma(T a, T b, T c) {
   return sycl::fma(a, b, c);
 #endif
 }
+
 // Select the backend reciprocal-square-root operation used by integer-square-root estimation.
 template <bool Esimd = false> inline float math_rsqrt(float x) {
 #ifdef MOM_XELISHASHV3_ESIMD
@@ -122,6 +129,7 @@ template <bool Esimd = false> inline float math_rsqrt(float x) {
   return sycl::rsqrt(x);
 #endif
 }
+
 // Scramble a scratch-derived word before indexing and operation selection.
 inline uint64_t murmur(uint64_t x) {
   x ^= x >> 55;
@@ -130,11 +138,13 @@ inline uint64_t murmur(uint64_t x) {
   x *= 0xc4ceb9fe1a85ec53ULL;
   return x ^ (x >> 15);
 }
+
 // Map a mixed 64-bit word into the fixed scratch range without division.
 template <bool Esimd = false> inline uint64_t map_index(uint64_t x) {
   x ^= x >> 33;
   return mul_hi64<Esimd>(x * 0xff51afd7ed558ccdULL, HALF);
 }
+
 // Estimate the integer square root with floating arithmetic, then correct to the exact floor.
 template <bool Esimd = false> inline uint64_t isqrt64(uint64_t x) {
   if (x < 2)
@@ -198,6 +208,7 @@ inline void divmod64(uint64_t a, uint64_t d, uint64_t& quotient, uint64_t& remai
   quotient = estimate;
   remainder = rem;
 }
+
 // Divide (r<<32)|x by normalized d with r<d, correcting the estimated 32-bit quotient.
 template <bool Esimd = false, bool Fp64 = true>
 inline uint32_t div96(uint64_t r, uint32_t x, uint64_t d, double reciprocal, uint64_t& out) {
@@ -229,6 +240,7 @@ inline uint32_t div96(uint64_t r, uint32_t x, uint64_t d, double reciprocal, uin
   out = rem;
   return static_cast<uint32_t>(q);
 }
+
 // Divide a two-limb numerator by a 64-bit divisor and return the low quotient limb plus remainder.
 template <bool Esimd = false, bool Fp64 = true>
 inline void divmod128_fast(uint64_t hi, uint64_t lo, uint64_t d, uint64_t& quotient,
@@ -250,6 +262,7 @@ inline void divmod128_fast(uint64_t hi, uint64_t lo, uint64_t d, uint64_t& quoti
   quotient = static_cast<uint64_t>(qhi) << 32 | qlo;
   remainder = rem >> shift;
 }
+
 // Reduce by a nonzero wide divisor using the normalized reciprocal LUT and exact correction.
 template <bool Esimd = false>
 inline uint64_t mod64_newton(uint64_t a, uint64_t d, const double* lut) {
@@ -270,6 +283,7 @@ inline uint64_t mod64_newton(uint64_t a, uint64_t d, const double* lut) {
     rem -= d;
   return rem;
 }
+
 // Use the reciprocal LUT for the wide-divisor remainder; devices without fp64 use limb division.
 template <bool Esimd = false, bool Fp64 = true>
 inline void divmod128_newton(uint64_t hi, uint64_t lo, uint64_t d, const double* lut,
@@ -295,6 +309,7 @@ inline void divmod128_newton(uint64_t hi, uint64_t lo, uint64_t d, const double*
     remainder = rem >> shift;
   }
 }
+
 // Exact Knuth 3/2-limb division for selectors 11 and 13, without a device u128 type.
 template <bool Esimd = false, bool Fp64 = true>
 inline void divmod128_by128(uint64_t hi, uint64_t lo, uint64_t divisor_hi, uint64_t divisor_lo,
@@ -332,6 +347,7 @@ inline void divmod128_by128(uint64_t hi, uint64_t lo, uint64_t divisor_hi, uint6
   quotient = q;
   remainder = lo - q * divisor_lo;
 }
+
 // Reduce a two-limb product using a precomputed Barrett reciprocal and exact final subtraction.
 template <bool Esimd = false>
 inline uint64_t barrett_reduce(uint64_t lo, uint64_t hi, uint64_t mod, uint64_t mu_lo,
@@ -350,6 +366,7 @@ inline uint64_t barrett_reduce(uint64_t lo, uint64_t hi, uint64_t mod, uint64_t 
     r -= mod;
   return r;
 }
+
 // Evaluate modular exponentiation with overflow-safe products and the consensus zero-modulus rule.
 template <bool Esimd = false, bool Fp64 = true>
 inline uint64_t modpow(uint64_t base, uint64_t exp, uint64_t mod) {
@@ -379,6 +396,7 @@ inline uint64_t modpow(uint64_t base, uint64_t exp, uint64_t mod) {
 inline uint8_t gf2(uint8_t x) {
   return static_cast<uint8_t>((x << 1) ^ ((x >> 7) * 0x1b));
 }
+
 // Multiply AES bytes in GF(2^8) for the scalar S-box path.
 inline uint8_t gf_mul(uint8_t a, uint8_t b) {
   uint8_t r = 0;
@@ -389,6 +407,7 @@ inline uint8_t gf_mul(uint8_t a, uint8_t b) {
   }
   return r;
 }
+
 // Compute the AES substitution byte; ESIMD uses its compatible algebraic implementation.
 template <bool Esimd = false> inline uint8_t aes_sbox(uint8_t x) {
   if (!x)
@@ -412,6 +431,7 @@ template <bool Esimd = false> inline uint8_t aes_sbox(uint8_t x) {
          static_cast<uint8_t>((y << 2) | (y >> 6)) ^ static_cast<uint8_t>((y << 3) | (y >> 5)) ^
          static_cast<uint8_t>((y << 4) | (y >> 4)) ^ 0x63;
 }
+
 // Apply one AES round to two 64-bit state halves using the consensus byte layout.
 template <bool Esimd = false> inline void aes_round(uint64_t& lo, uint64_t& hi) {
   constexpr uint8_t key[16] = {'x', 'e', 'l', 'i', 's', 'h', 'a', 's',

@@ -12,6 +12,7 @@ decltype(::clGetPlatformIDs)* clGetPlatformIDs_ptr = &::clGetPlatformIDs;
 bool loadOCLLibrary() { return true; }
 void unloadOCLLibrary() {}
 }
+
 int main(int argc, char** argv) {
   const bool negative = argc == 2 && std::strcmp(argv[1], "negative") == 0;
   const bool platforms = argc == 2 && std::strcmp(argv[1], "platforms") == 0;

@@ -421,6 +421,7 @@ runtime_matches() (
   local file
   for file in $1; do [ ! -f "$file" ] || printf '%s\n' "$file"; done
 )
+
 copy_matches() {
   local expression="$1" src
   while IFS= read -r src; do [ -z "$src" ] || copy_runtime_file "$src"; done < <(runtime_matches "$expression")
@@ -441,11 +442,13 @@ copy_dependency_closure() {
     done < <(awk '/=> \/[^ ]+/{print $3} /^\/[^ (]+/{print $1}' <<<"$output" | sort -u)
   done
 }
+
 begin_runtime() {
   runtime_key="$1"; runtime_roots="$2"; runtime_dest="$libs_dir/$runtime_key"
   closure_queue=("$compiler_build_dir/$runtime_key/mom.node")
   closure_seen=()
 }
+
 normalize_runtime_elfs() {
   local compiler_root file dir dynamic relative origin rpath old_rpath entry resolved
   compiler_root="$(realpath -e -- "$1")"

@@ -112,10 +112,12 @@ public:
     target = mom_usm_alloc<uint32_t>(queue, 8, false, failure);
     result = mom_usm_alloc<PowHits<uint32_t>>(queue, 1, true, failure);
   }
+
   // Drain accepted kernels before the members release their allocations.
   ~State() {
     sycl_cleanup_noexcept("verthash wait", [&] { queue.wait_and_throw(); });
   }
+
   // Grow per-nonce scratch storage only after queued consumers finish.
   void ensure_hashes(unsigned count) {
     if (hashes && count <= hash_capacity)

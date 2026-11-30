@@ -34,6 +34,7 @@ const toolNames = Object.freeze(["cc", "cmake", "cxx", "ninja", "readelf", "tar"
 const buildJobs = Object.freeze([2, 4]);
 const sourceLeaves = Object.freeze(["scripts/build-native-openmp-sdk.js", "scripts/build-source-inputs.js", "scripts/build-environment.js",
   "scripts/native-audit.js", "scripts/native-llvm-sdk.js", "scripts/native-linux-sysroot.js"]);
+
 // Acquisition is admitted separately by exact archive pins and immutable receipt identity.
 // Only compilation policy belongs in this recipe; unrelated downloader edits do not change libomp.
 function openmpBuildRecipe() {return sourceInputs(repo, [], [...sourceLeaves]);}
@@ -42,6 +43,7 @@ const sourceByteLimit = 1 << 30, sourceFileLimit = 100000, sourceEntryLimit = 20
   archiveMemberLimit = 250000, archiveBytesLimit = 192 << 20, archiveOutputLimit = 128 << 20, noticeBytesLimit = 8 << 20,
   logBytesLimit = 128 << 20, producerDeadlineMs = 10 * 60 * 1000;
 const smokeSource = "#include <omp.h>\nint main(void) {\n  int workers = 0;\n#pragma omp parallel num_threads(4) reduction(+:workers)\n  workers += 1;\n  return workers == 4 ? 0 : 1;\n}\n";
+
 /** @param {unknown} value @returns {value is string} */
 const isHash = value => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 

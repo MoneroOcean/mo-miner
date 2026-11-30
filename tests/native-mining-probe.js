@@ -112,6 +112,7 @@ test.describe("Native mining parity share verifier", {concurrency: false}, () =>
       /** @param {(name: string, values: Record<string, string>) => void} progress
        * @param {() => void} complete @param {(error: Error) => void} failed */
       constructor(progress, complete, failed) {this.progress = progress; this.complete = complete; this.failed = failed;}
+
       /** @param {string} name @param {Record<string, string>} [values] */
       sendToCpp(name, values) {
         commands.push({name, ...(values ? {values} : {})});

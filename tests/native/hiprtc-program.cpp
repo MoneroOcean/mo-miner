@@ -218,6 +218,7 @@ static void check(bool valid, const char* message) {
   if (!valid)
     throw std::runtime_error(message);
 }
+
 int main(int argc, char** argv) {
   try {
     check(argc == 3, "expected algorithm and case");

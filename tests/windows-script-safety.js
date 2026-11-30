@@ -187,7 +187,6 @@ foreach ($value in @('0', '-2', ' 2', 'two', '99999999999')) {
     }
   });
 
-
   for (const boundary of ["installer", "performance"]) {
     for (const shadow of ["0", "$null"]) {
       for (const code of [0, 17, null]) {
@@ -2102,7 +2101,6 @@ try {
   exit 53
 }
 `;
-
 
   const toolchainDefaultsDriverSource = `
 param([string]$Restore, [string]$Install, [string]$Package)

@@ -100,6 +100,7 @@ struct AutolykosPortableResult {
 inline uint64_t modM(const uint32_t d) {
   return d ? (0xFFFFFFFFFFFFFFFFULL / d) + 1ULL : 0ULL;
 }
+
 AUTOLYKOS_DEVICE_INLINE uint32_t mod_u32(const uint32_t x, const uint32_t d, const uint64_t M) {
   return static_cast<uint32_t>(
       mom_mul_hi_u64(M * static_cast<uint64_t>(x), static_cast<uint64_t>(d)));

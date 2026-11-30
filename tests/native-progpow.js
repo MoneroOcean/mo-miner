@@ -20,6 +20,7 @@ test.describe("Native ProgPoW specialization parity fixture", () => {
         starts++; this.progress = progress; this.complete = complete; this.failed = failed;
         if (fault === "constructor") {throw new Error("constructor failure");}
       }
+
       /** @param {string} name @param {object} [values] */
       sendToCpp(name, values) {
         commands.push({name, values});

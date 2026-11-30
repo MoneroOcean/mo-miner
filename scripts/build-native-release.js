@@ -47,6 +47,7 @@ function absolutePath(value) {
   return typeof value === "string" && value.length <= 4096 && path.isAbsolute(value) &&
     !Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
 }
+
 /** Resolve a future output through symlinked existing ancestors without creating missing ones.
  * @param {string} file */
 function prospectiveRealPath(file) {
@@ -60,6 +61,7 @@ function prospectiveRealPath(file) {
   }
   return path.resolve(fs.realpathSync(existing), ...suffix);
 }
+
 /** Keep output out of maintained source roots, including aliases through symlinked parents.
  * @param {string} output @param {string} repo */
 function assertNativeOutputOutsideSources(output, repo) {
@@ -73,6 +75,7 @@ function assertNativeOutputOutsideSources(output, repo) {
     }
   }
 }
+
 /** @param {Runner} runner */
 function validateRunner(runner) {
   if (!runner || typeof runner !== "object" || (runner.runner !== undefined &&
@@ -83,6 +86,7 @@ function validateRunner(runner) {
         typeof value !== "string" || value.length > 8192 || value.includes("\0")))) {throw new Error("Invalid native SDK environment");}
   releaseBuildEnvironment(runner.env || {});
 }
+
 /** Validate the complete plan before creating output or starting compilers. Factory names
  * come from the maintained dispatcher; new compiler profiles require an explicit build recipe.
  * @param {unknown} value @param {string} repo */

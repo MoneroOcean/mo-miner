@@ -174,6 +174,7 @@ using DeviceSipHash = mom::SipHash<mom_rotate<uint64_t>>;
 template <typename T> inline T mom_bitselect(const T a, const T b, const T c) {
   return (a & ~c) | (b & c);
 }
+
 // offset is in units of N elements (matching the SYCL vec load/store contract).
 template <typename VecT, typename T>
 inline void mom_vec_load(VecT& v, const size_t offset, const T* const p) {
@@ -184,6 +185,7 @@ inline void mom_vec_load(VecT& v, const size_t offset, const T* const p) {
   else
     v.load(offset, p);
 }
+
 // Mirror mom_vec_load's vector-sized offset on runtimes without compatible vec::store support.
 template <typename VecT, typename T>
 inline void mom_vec_store(const VecT& v, const size_t offset, T* const p) {

@@ -19,22 +19,27 @@ const systemLibrary = /^(lib(c|m|dl|pthread|rt)\.so\.[0-9]+|ld-linux[^/]*\.so\.[
 const cudaDriverLibrary = /^(libcuda\.so\.1|libnvidia-ptxjitcompiler\.so\.1|libnvidia-ml\.so\.1)$/;
 const levelZeroDriverLibrary = /^libze_intel_gpu(?:_legacy1)?\.so\.1$/;
 const openclDriverLibrary = /^(libigdrcl(?:_legacy1)?\.so|libnvidia-opencl\.so\.1|libamdocl64\.so(?:\.2)?|libRusticlOpenCL\.so\.1)$/;
+
 /** Known system GPU entrypoints, not loaders, application SDKs or arbitrary compiler libraries.
  * @param {string} name */
 const isGpuDriver = (name) => cudaDriverLibrary.test(name) || levelZeroDriverLibrary.test(name) || openclDriverLibrary.test(name);
+
 /** @typedef {{cudaDriver?: boolean, levelZeroDriver?: boolean, openclDriver?: boolean}} DriverOptions */
 /** @param {string} name @param {DriverOptions} options */
 const allowedLibrary = (name, options) => systemLibrary.test(name) || (options.cudaDriver === true && cudaDriverLibrary.test(name)) ||
   (options.levelZeroDriver === true && levelZeroDriverLibrary.test(name)) || (options.openclDriver === true && openclDriverLibrary.test(name));
+
 /** Match the native ICD guard's normalized OS library paths, not arbitrary ICD environment paths.
  * Driver-transitive application/compiler dependencies still require separate provenance evidence.
  * @param {string} file */
 const systemOpenclPath = (file) => /^(?:\/usr)?\/lib(?:64)?\//.test(file) &&
   !Array.from(file).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127 || char === "\\") &&
   file.split("/").slice(1).every((part) => part !== "" && part !== "." && part !== "..");
+
 /** Keep all Linux file-open variants visible; creat can reveal forbidden extraction too.
  * @param {string} trace */
 const openedFiles = (trace) => [...trace.matchAll(/\b(?:openat2?|open|creat)\([^\n]*?"([^"\n]+)"/g)].map((match) => match[1] || "");
+
 // Loader configuration is data, not a library. Only these exact OS locations are metadata;
 // a similarly named application file or an arbitrary .so probe retains the strict audit.
 /** @param {string} file */

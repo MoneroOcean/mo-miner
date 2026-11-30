@@ -26,17 +26,20 @@ function absolutePath(value) {
   return typeof value === "string" && value.length > 0 && value.length <= 4096 && path.isAbsolute(value) &&
     !Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
 }
+
 /** @param {unknown} profile @returns {{key: string, register: string, unregister: string}} */
 function profileGateNames(profile) {
   if (typeof profile !== "string" || !PROFILES.has(profile)) {throw new Error("Invalid Windows wrapper registration profile");}
   const key = profile.replaceAll("-", "_");
   return {key, register: "mom_native_register_" + key, unregister: "mom_native_unregister_" + key};
 }
+
 /** @param {string} file @param {string} label @param {boolean} [required] */
 function boundedFile(file, label, required = true) {
   const stat = fs.statSync(file, {throwIfNoEntry: false});
   if (required && (!stat?.isFile() || stat.size > MAX_BYTES)) {throw new Error(label + " must be a bounded regular file");}
 }
+
 /** Read one fixed file generation; a replaced FIFO or growing object must not bypass the cap.
  * @param {string} file @param {string} label @param {number} [maximum] @returns {Buffer} */
 function readBounded(file, label, maximum = MAX_BYTES) {
@@ -55,6 +58,7 @@ function readBounded(file, label, maximum = MAX_BYTES) {
   } finally {fs.closeSync(fd);}
 }
 const STABLE_ID_RE = /^uid[0-9a-f]{16}____Z[A-Za-z0-9_.$?]+$/;
+
 /** @param {Buffer} data @param {string} label @returns {string[]} */
 function stableIds(data, label) {
   const ids = new Set(); let count = 0;
@@ -73,6 +77,7 @@ function stableIds(data, label) {
   }
   return [...ids].sort();
 }
+
 /** @param {Buffer} data @param {string} label @returns {string[]} */
 function propertyIds(data, label) {
   if (data.length > MAX_PROPERTY_TEXT_BYTES) {throw new Error("Specialization property text is too large in " + label);}
@@ -99,13 +104,16 @@ function propertyIds(data, label) {
   finish();
   return [...ids].sort();
 }
+
 /** @param {string} file @param {string} label @param {(data: Buffer, label: string) => string[]} parse */
 function specializationEvidence(file, label, parse = stableIds) {
   const data = readBounded(file, label, parse === propertyIds ? MAX_PROPERTY_TEXT_BYTES : MAX_BYTES), ids = parse(data, file);
   return {path: file, bytes: data.length, sha256: createHash("sha256").update(data).digest("hex"), ids};
 }
+
 /** @param {string} file @returns {string[]} */
 function extractSpecializationIds(file) {return specializationEvidence(file, "Windows specialization-ID input").ids;}
+
 /** Compare one original combined COFF object with its host-retained derivative. Section numbers
  * may be renumbered after removal, but every kept section's logical payload and flags must stay
  * byte-for-byte equivalent. @param {string} original @param {string} retained @param {number[]} removedSectionNumbers */
@@ -138,6 +146,7 @@ function verifyWindowsHostRetention(original, retained, removedSectionNumbers) {
     originalSectionCount: originalSections.length, retainedSectionCount: retainedSections.length,
     removedSectionCount: removedSectionNumbers.length, removedSectionNumbers: removedSectionNumbers.slice().sort((a, b) => a - b)};
 }
+
 /** @param {string} hostObject @param {string} deviceObject @param {string[]} [propertyPaths] */
 function verifySpecializationIds(hostObject, deviceObject, propertyPaths = []) {
   if (!absolutePath(hostObject) || !absolutePath(deviceObject) || path.resolve(hostObject) === path.resolve(deviceObject)) {throw new Error("Windows specialization-ID verifier needs distinct absolute host/device objects");}
@@ -149,6 +158,7 @@ function verifySpecializationIds(hostObject, deviceObject, propertyPaths = []) {
   if (propertyPaths.length && JSON.stringify(device.ids) !== JSON.stringify(union)) {throw new Error("Windows specialization-ID mismatch between device object and property keys: device=" + device.ids.join(",") + " properties=" + union.join(","));}
   return {version: 1, matched: true, host, device, properties, specializationIds: {host: host.ids, device: device.ids, properties: union}};
 }
+
 /** Reuse the maintained DPC++ device-link recipe for a Windows host object. Drop Linux
  * PIC and disable wall-clock COFF stamps in the generated registration object. @param {string} gyp
  * @param {string | undefined} cuda @param {string[]} objects @param {string} output
@@ -158,6 +168,7 @@ function windowsDeviceLinkArgs(gyp, cuda, objects, output, profile = "dpcpp", wr
   return ["--target=x86_64-pc-windows-msvc", "-mno-incremental-linker-compatible",
     ...args.filter((flag) => flag !== "-fPIC")];
 }
+
 /** @param {unknown} tools */
 function validateTools(tools) {
   if (!tools || typeof tools !== "object" || Array.isArray(tools)) {throw new Error("Invalid Windows wrapper toolpaths");}
@@ -167,6 +178,7 @@ function validateTools(tools) {
   }
   return /** @type {{llvmObjcopy: string, llvmReadobj: string, llvmNm: string}} */ (tools);
 }
+
 /** Keep tool failures actionable without copying an unbounded compiler diagnostic into errors.
  * @param {string} command @param {string[]} args @param {string} cwd @param {string} label @returns {string} */
 function run(command, args, cwd, label) {
@@ -179,11 +191,13 @@ function run(command, args, cwd, label) {
   }
   return result.stdout || "";
 }
+
 /** @param {string} object @param {{llvmObjcopy: string, llvmReadobj: string, llvmNm: string}} tools */
 function readObject(object, tools) {
   return {readobj: run(tools.llvmReadobj, ["--file-headers", "--sections", "--section-relocations", "--symbols", object], path.dirname(object), "llvm-readobj").replace(/\r\n?/g, "\n"),
     undefined: run(tools.llvmNm, ["--undefined-only", "--format=just-symbols", object], path.dirname(object), "llvm-nm").replace(/\r\n?/g, "\n")};
 }
+
 /** @param {string} text @returns {Array<{name: string, raw: number, chars: string[], relocs: Array<{type: string, symbol: string, offset: number}>}>} */
 function sections(text) {
   const result = [];
@@ -206,6 +220,7 @@ function sections(text) {
   if (!result.length || new Set(result.map(section => section.name)).size !== result.length) {throw new Error("Malformed or duplicate COFF sections");}
   return result;
 }
+
 /** @param {string} text @returns {Record<string, string>} */
 function symbolSections(text) {
   const result = /** @type {Record<string, string>} */ ({});
@@ -217,8 +232,10 @@ function symbolSections(text) {
   }
   return result;
 }
+
 /** @param {string} text @returns {string[]} */
 function undefinedSymbols(text) {return text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);}
+
 /** Admit the compiler's exact lifetime shape; unknown layouts need review, not a best guess.
  * @param {string} object @param {{llvmObjcopy: string, llvmReadobj: string, llvmNm: string}} tools @param {"input"|"output"} phase @param {string} profile @returns {Inspection} */
 function inspect(object, tools, phase, profile) {
@@ -251,6 +268,7 @@ function inspect(object, tools, phase, profile) {
   }
   return {gates, list, imageSections, raw};
 }
+
 /** LLVM can rewrite COFF even during section dumps. Recopy one scratch object per section,
  * never retain a full object for every section. Hash on disk with bounded storage and compare
  * original payload prefixes so harmless alignment padding cannot hide a kernel change.
@@ -275,6 +293,7 @@ function sectionHashes(object, list, tools, prefixLengths = {}) {
   } finally {fs.rmSync(temp, {recursive: true, force: true});}
   return hashes;
 }
+
 /** Patch only the COFF string-table entry referenced by the one admitted CRT section. */
 /** @param {string} file */
 function patchCoffSectionName(file) {
@@ -299,6 +318,7 @@ function patchCoffSectionName(file) {
   if (matches !== 1 || target < 0) {throw new Error("COFF metadata has no unique admitted CRT name");}
   newName.copy(data, target); fs.writeFileSync(file, data);
 }
+
 /** @param {unknown} value */
 function plan(value) {
   const options = /** @type {{input: string, output: string, profile: string, tools: unknown, manifestPath?: string, sourceFiles?: string[]}} */ (value);
@@ -313,8 +333,10 @@ function plan(value) {
     args: ["--redefine-sym", "__sycl_register_lib=" + gates.register,
       "--redefine-sym", "__sycl_unregister_lib=" + gates.unregister], options};
 }
+
 /** @param {string[]} files @returns {Record<string, string>} */
 function sourceHashes(files) {return Object.fromEntries(files.map(file => {boundedFile(file, "Windows wrapper source"); return [file, fileHash(file)];}));}
+
 /** Change only callback timing and its existing profile gate imports, then prove image and
  * source stability before emitting a reusable receipt. This does not execute or qualify a GPU.
  * @param {{input: string, output: string, profile: string, tools: unknown, manifestPath?: string, sourceFiles?: string[]}} options */

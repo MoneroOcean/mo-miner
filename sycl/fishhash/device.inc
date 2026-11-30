@@ -76,6 +76,7 @@ inline void fish_item_half(const uint64_t* __restrict cache, uint32_t index, uin
   }
   keccak512<8>(mix, mix);
 }
+
 // item -> 16 u64 (128 bytes)
 // Join two independently derived halves into a 128-byte dataset item.
 inline void fish_dataset_item(const uint64_t* __restrict cache, uint32_t index, uint64_t out[16]) {
@@ -102,6 +103,7 @@ inline uint64_t fish_dag_ld(const uint64_t* __restrict p) {
   return *p;
 #endif
 }
+
 // Non-semantic hint: pull a DAG item's 128B line toward L1 as soon as its index is known, so the
 // LSU overlaps that miss with the serial per-element fold below (and the prior access's tail).
 // A prefetch never changes a loaded value, so the computed hash is unaffected; no-op off nvptx.

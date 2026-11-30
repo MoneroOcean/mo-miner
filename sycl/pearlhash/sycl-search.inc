@@ -277,6 +277,7 @@ static void search_t(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, in
       launch.wait_and_throw();
   }
 }
+
 // Run the portable search at the measured B580 OpenCL 4x4 micro-tile. Retuning changes the typed
 // constants above rather than adding a preprocessor variant. SLM staging and software-pipelined prefetch were both measured slower on
 // the B580 (the L2 already absorbs the A'/B' reuse; IGC schedules the loads better than a manual pipeline).

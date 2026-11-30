@@ -10,6 +10,7 @@ const {isStaticArchive} = require("./native-audit");
 const {nativeSdkEnvironment} = require("./build-environment");
 const objectNames = ["cuda-adapter.o", "level-zero-v2-adapter.o", "source-jit.o"];
 const requiredLibraries = ["libmom-sycl-static.a", "libur_loader.a", "libur_adapter_level_zero.a", "libur_adapter_opencl.a", "libze_loader.a", "libhwloc.a"];
+
 /** @param {unknown} value @returns {value is string} */
 const absolute = value => typeof value === "string" && path.isAbsolute(value) && value.length <= 4096 &&
   !Array.from(value).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);

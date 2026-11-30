@@ -24,6 +24,7 @@ function image() {
   for (const start of [data + 1280, data + 1312]) {b.writeBigUInt64LE(BigInt(data + 1024), start); b.writeBigUInt64LE(BigInt(data + 1072), start + 8);}
   return f;
 }
+
 /** @param {import("node:test").TestContext} t */
 function pair(t) {
   const root = tempDir(t, "mom-pe-audit-");

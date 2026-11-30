@@ -15,6 +15,7 @@ function run(command, argv) {
   const result = spawnSync(command, argv, {encoding: "utf8", timeout: 30000, maxBuffer: 4 * 1024 * 1024});
   assert.ifError(result.error); assert.equal(result.signal, null); assert.equal(result.status, 0, result.stderr);
 }
+
 /** @param {string} name */
 function scratchDirectory(name) {
   const retained = process.env["MOM_PEARL_LOWERING_OUTPUT"];
@@ -22,6 +23,7 @@ function scratchDirectory(name) {
   if (retained) {fs.mkdirSync(output, {mode: 0o700});}
   return {output, cleanup: () => {if (!retained) {fs.rmSync(output, {recursive: true, force: true});}}};
 }
+
 const header = () => source("sycl/nvidia-matrix.h");
 // Reflection mocks: every query is known unless `known` is cleared; the PTX version query follows it.
 const reflectionMocks = `#include <cassert>

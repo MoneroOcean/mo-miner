@@ -171,9 +171,11 @@ function Test-Administrator {
   $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
   $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
+
 function Require-Administrator {
   if (-not (Test-Administrator)) { throw 'Run scripts\install-dev.bat from an elevated Administrator prompt.' }
 }
+
 function Add-MachinePath([string]$Entry) {
   if (-not (Test-Path $Entry)) { return }
   $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
@@ -187,6 +189,7 @@ function Add-MachinePath([string]$Entry) {
   # environment to be reloaded implicitly.
   if ($env:GITHUB_PATH) { $Entry | Out-File $env:GITHUB_PATH -Append -Encoding utf8 }
 }
+
 function Export-DevelopmentEnvironment([string]$Name, [string]$Value) {
   [Environment]::SetEnvironmentVariable($Name, $Value, 'Machine')
   Set-Item "Env:$Name" $Value
@@ -203,6 +206,7 @@ function Install-Msi([string]$Path, [string[]]$Properties = @()) {
     throw "MSI $Path failed with exit code $($process.ExitCode)"
   }
 }
+
 function Test-VsBuildTools {
   $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
   if (Test-Path $vswhere) {
@@ -215,6 +219,7 @@ function Test-VsBuildTools {
   }
   $false
 }
+
 function Test-Python {
   $python = Join-Path $pythonRoot 'python.exe'
   if (-not (Test-Path $python)) { return $false }
@@ -223,12 +228,14 @@ function Test-Python {
   $reported = if ($output.Count) { $output[0].ToString().Trim() } else { '' }
   ($exitCode -eq 0) -and ($reported -eq "Python $pythonVersion")
 }
+
 function Test-Git {
   $git = Join-Path $gitRoot 'cmd\git.exe'
   if (-not (Test-Path $git)) { return $false }
   & $git --version >$null 2>&1
   $LASTEXITCODE -eq 0
 }
+
 function Install-7Zip {
   if (-not (Get-Command 7z.exe -ErrorAction SilentlyContinue)) {
     $sevenZip = Join-Path $Workspace '7zip.msi'
@@ -238,6 +245,7 @@ function Install-7Zip {
   }
   Add-MachinePath 'C:\Program Files\7-Zip'
 }
+
 function Install-Base {
   Require-Administrator
   [IO.Directory]::CreateDirectory($momToolsRoot) | Out-Null
@@ -289,6 +297,7 @@ function Install-Base {
   Add-MachinePath 'C:\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin'
   Add-MachinePath 'C:\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja'
 }
+
 function Install-Node {
   # The MSI is needed only for the runtime itself; a pinned Node.js that merely lacks node-gyp
   # (for example the copy CI provisions) keeps its files.
@@ -308,6 +317,7 @@ function Install-Node {
     Invoke-Checked (Join-Path $pinnedNodeRoot 'npm.cmd') @('install','-g','node-gyp@12.2.0')
   }
 }
+
 function Test-NodeRuntime {
   # MSI installers run later in an `all` setup may refresh the machine PATH
   # without updating this PowerShell process. Validate the pinned installation
@@ -316,16 +326,19 @@ function Test-NodeRuntime {
   (Test-Path $node) -and (Test-Path (Join-Path $pinnedNodeRoot 'npm.cmd')) -and
     ((& $node --version) -eq "v$nodeVersion")
 }
+
 function Get-PinnedNpmPrefix {
   $npmPrefix = ((& (Join-Path $pinnedNodeRoot 'npm.cmd') prefix -g) | Select-Object -Last 1)
   if ($LASTEXITCODE -ne 0 -or -not $npmPrefix) { return $null }
   $npmPrefix.Trim()
 }
+
 function Test-Node {
   if (-not (Test-NodeRuntime)) { return $false }
   $npmPrefix = Get-PinnedNpmPrefix
   [bool]$npmPrefix -and (Test-Path (Join-Path $npmPrefix 'node_modules\node-gyp\bin\node-gyp.js'))
 }
+
 function Test-Perl([string]$Root = $perlRoot) {
   if ([string]::Equals($Root, $perlRoot, [StringComparison]::OrdinalIgnoreCase) -and
       -not (Test-MomMarker (Join-Path $Root '.mom-perl-sha256') $perlSha256)) {
@@ -347,6 +360,7 @@ function Test-Perl([string]$Root = $perlRoot) {
     $env:Path = $previousPath
   }
 }
+
 function Install-Perl {
   if (Test-Perl) {
     Export-DevelopmentEnvironment MOM_NATIVE_PERL_ROOT $perlRoot
@@ -430,6 +444,7 @@ function Install-Perl {
   Add-MachinePath (Join-Path $perlRoot 'perl\bin')
   Add-MachinePath (Join-Path $perlRoot 'c\bin')
 }
+
 function Test-OneApi {
   $compilerDir = 'C:\Program Files (x86)\Intel\oneAPI\compiler\latest\bin'
   foreach ($name in @('icx.exe','icx-cl.exe','icpx.exe')) {
@@ -442,6 +457,7 @@ function Test-OneApi {
   }
   return $true
 }
+
 function Get-OpenClCpuRuntime {
   $sharedRoot = 'C:\Program Files (x86)\Common Files\Intel\Shared Libraries'
   $registry = 'HKLM:\SOFTWARE\Khronos\OpenCL\Vendors'
@@ -460,6 +476,7 @@ function Get-OpenClCpuRuntime {
     -Filter intelocl64.dll -File -Recurse -ErrorAction SilentlyContinue |
     Select-Object -First 1 -ExpandProperty FullName
 }
+
 function Install-OpenClCpu {
   if (Get-OpenClCpuRuntime) { return }
   Require-Administrator
@@ -480,6 +497,7 @@ function Install-OpenClCpu {
   Install-Msi $msi.FullName
   if (-not (Get-OpenClCpuRuntime)) { throw 'Intel CPU OpenCL runtime did not register its ICD.' }
 }
+
 function Install-OneApi {
   if (-not (Test-OneApi)) {
     Require-Administrator
@@ -490,10 +508,12 @@ function Install-OneApi {
   Export-DevelopmentEnvironment ONEAPI_ROOT 'C:\Program Files (x86)\Intel\oneAPI'
   Install-OpenClCpu
 }
+
 function Test-CudaNvrtc {
   (Test-Path (Join-Path $CudaDir 'bin\nvrtc64_130_0.dll')) -and
     (Test-Path (Join-Path $CudaDir 'bin\nvrtc-builtins64_131.dll'))
 }
+
 function Install-CudaNvrtc {
   if (Test-CudaNvrtc) { return }
   Require-Administrator
@@ -514,6 +534,7 @@ function Install-CudaNvrtc {
   }
   if (-not (Test-CudaNvrtc)) { throw 'CUDA 13 NVRTC runtime install failed validation' }
 }
+
 function Install-Cuda {
   if (-not (Test-MomCudaCompilerSdk $CudaDir)) {
     Require-Administrator
@@ -532,11 +553,13 @@ function Install-Cuda {
   Export-DevelopmentEnvironment CUDA_PATH $CudaDir
   Add-MachinePath (Join-Path $CudaDir 'bin')
 }
+
 function Test-Dpcpp {
   $marker = Join-Path $DpcppDir '.mom-toolchain-sha256'
   (Test-MomDpcppToolchain $DpcppDir) -and
     (Test-MomMarker $marker $DpcppSha256.ToLowerInvariant())
 }
+
 function Install-Dpcpp {
   if (-not (Test-Dpcpp)) {
     & (Join-Path $repo 'scripts\restore-toolchain-win.ps1') `
@@ -544,12 +567,14 @@ function Install-Dpcpp {
   }
   Export-DevelopmentEnvironment MOM_DPCPP_DIR $DpcppDir
 }
+
 function Install-AcppCuda {
   if (Test-Acpp $AcppCudaDir cuda) { return }
   Install-Cuda
   & (Join-Path $repo 'scripts\build-windows-adaptivecpp-base.ps1') `
     -InstallDir $AcppCudaDir -Workspace $Workspace -Jobs $Jobs
 }
+
 function Install-Hip {
   if (-not (Test-MomHipSdk $HipDir)) {
     Require-Administrator
@@ -573,6 +598,7 @@ function Install-Hip {
   Export-DevelopmentEnvironment HIP_PATH $HipDir
   Export-DevelopmentEnvironment ROCM_PATH $HipDir
 }
+
 function Install-AcppHip {
   if (Test-Acpp $AcppHipDir hip) { return }
   Install-AcppCuda

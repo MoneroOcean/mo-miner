@@ -112,7 +112,6 @@ jobs:
         node scripts/ci/seal.js windows_bundle_sha256="$RUNNER_TEMP/native-windows-gnu-headers-$s.tar" \
           windows_result_sha256="$root/result.json" windows_copyrights_sha256="$root/copyrights.json"
 
-
   # Linux SDK producers.
   dpcpp-cuda-inputs:
     needs: [linux-sources]
@@ -270,7 +269,6 @@ jobs:
         s="$MOM_NATIVE_CI_SUFFIX"
         node scripts/ci/seal.js bundle_sha256="$RUNNER_TEMP/native-linux-acpp-cuda-hip-sdk-$s.tar"
 
-
   # Linux source-JIT: resources, then configure..link, proof fixture and static DPC++ in one job.
   linux-jit-resources:
     needs: [linux-sources, dpcpp-cuda-inputs, gnu-headers-linux]
@@ -328,7 +326,6 @@ jobs:
         export MOM_NATIVE_JIT_RUNTIME_FIXTURE="$(sed -n 's/^fixture_path=//p' "$GITHUB_OUTPUT")"
         export MOM_NATIVE_JIT_RUNTIME_EXPECTED_SHA256="$MOM_NATIVE_LINUX_JIT_RUNTIME_PROOF_SHA256"
         scripts/ci/linux-jit-runtime.sh run || { scripts/ci/linux-jit-runtime.sh bundle-evidence; exit 1; }
-
 
   # Linux application: descriptor, Core and five GPU factories, assembly, runtime, packing.
   linux-descriptor:
@@ -540,15 +537,20 @@ jobs:
     steps:
       - shell: pwsh
         run: '"MOM_NATIVE_WINDOWS_CORE_DEADLINE_EPOCH=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 3300)" >> $env:GITHUB_ENV'
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
       - uses: ./.github/actions/setup
+
       - shell: pwsh
         run: '& scripts/ci/retry.ps1 -Minutes 30 -- cmd /c scripts\install-dev.bat -Component "base,node,oneapi" -Jobs 4'
+
       - id: stage
         shell: pwsh
         run: scripts/ci/prepare-native-windows-ci.ps1 -Role core
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: ${{ runner.temp }}/native-windows-core-${{ env.MOM_NATIVE_CI_SUFFIX }}.tar
@@ -578,23 +580,29 @@ jobs:
     steps:
       - shell: pwsh
         run: '"MOM_NATIVE_WINDOWS_CONTROLLER_DEADLINE_EPOCH=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 3300)" >> $env:GITHUB_ENV'
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
       - uses: ./.github/actions/setup
+
       - shell: pwsh
         run: '& scripts/ci/retry.ps1 -Minutes 30 -- pwsh -NoProfile -File scripts/install-dev.ps1 -Component $(if ("${{ matrix.role }}" -eq "io") { "base,node,oneapi,perl" } else { "base,node,oneapi" }) -Jobs 4'
+
       - if: matrix.role == 'hermes'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: native-hermes-state-${{ env.MOM_NATIVE_CI_SUFFIX }}-sources.tar
           path: ${{ runner.temp }}/incoming
+
       - id: stage
         shell: pwsh
         env:
           MOM_NATIVE_WINDOWS_CONTROLLER_IO_DIR: ${{ runner.temp }}/mom-native-windows-controller-io-${{ env.MOM_NATIVE_CI_SUFFIX }}
           MOM_NATIVE_WINDOWS_CONTROLLER_HERMES_DIR: ${{ runner.temp }}/mom-native-windows-controller-hermes-${{ env.MOM_NATIVE_CI_SUFFIX }}
         run: scripts/ci/prepare-native-windows-ci.ps1 -Role ${{ matrix.role }}
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: ${{ runner.temp }}/native-windows-controller-${{ matrix.role }}-${{ env.MOM_NATIVE_CI_SUFFIX }}.tar

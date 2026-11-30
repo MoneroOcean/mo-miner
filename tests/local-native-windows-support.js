@@ -15,6 +15,7 @@ function write(file, text = "fixture\n") {
 }
 /** @param {string} root @param {string} name */
 function tool(root, name) {return write(path.join(root, "tools", name));}
+
 /** @param {import("node:test").TestContext} t */
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-native-win-support-test-")),

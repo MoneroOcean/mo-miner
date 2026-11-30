@@ -23,8 +23,10 @@ function regularFile(file) {
 
 /** @param {string} prefix @param {string} name @returns {string} */
 function specializationId(prefix, name) {return "uid" + prefix + "____" + name;}
+
 /** @param {string} file @param {string | Buffer} contents */
 function writeFixture(file, contents) {fs.writeFileSync(file, contents, {flag: "wx"});}
+
 /** @param {string[]} ids @param {{defaultValue?: boolean, emptySection?: boolean}} [options] @returns {string} */
 function specializationPropertyText(ids = [], options = {}) {
   const lines = ["[SYCL/device requirements]", "aspects=2|AA=="];
@@ -36,6 +38,7 @@ function specializationPropertyText(ids = [], options = {}) {
   lines.push("[SYCL/misc properties]", "optLevel=1|2", "");
   return lines.join("\n");
 }
+
 /** @param {import("node:test").TestContext} t @param {string | Buffer} host @param {string | Buffer} device @param {string[]} [properties] */
 function specializationFixture(t, host, device, properties = []) {
   const directory = tempDir(t, "mom-specialization-gate-");

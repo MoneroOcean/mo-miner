@@ -96,6 +96,7 @@ static CapturedTree captured_tree(const std::vector<CV>& leaves,const uint8_t* k
   }
   return result;
 }
+
 int main() {
  try {
   unsigned long long checks=0;

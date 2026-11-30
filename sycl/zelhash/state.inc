@@ -92,14 +92,17 @@ public:
         slot_capacity(zelhash_configured_slots(device)) {
     mom_require_io_usm(device, "zelhash SYCL device does not support required allocations");
   }
+
   // Drain submitted work before the USM members free their allocations.
   ~State() {
     sycl_cleanup_noexcept("zelhash wait", [&] { queue.wait_and_throw(); });
   }
+
   // Allocate I/O-placed USM (shared on CPUs and devices without device USM).
   template <typename T> UsmPtr<T> alloc(const size_t n, const char* const failure) {
     return mom_usm_alloc<T>(queue, n, shared_io, failure);
   }
+
   // Clear layout-specific arenas and recovery scratch so failed construction can be retried cleanly.
   void free_all_arenas() {
     for (auto& arena : level)
@@ -117,6 +120,7 @@ public:
 #endif
     arenas_built = false;
   }
+
   // Lazily allocate the tiny header/test buffers; a failure leaves none of them allocated.
   void ensure_io() {
     if (base_h && base_pending && rows)
@@ -132,6 +136,7 @@ public:
     base_pending = std::move(new_base_pending);
     rows = std::move(new_rows);
   }
+
   // Allocate the capacity-selected Wagner levels, per-level counters and bounded recovery output on
   // the first solve; any failure releases every arena so a later solve retries from scratch.
   void ensure_arenas(bool log) {

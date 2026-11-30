@@ -46,4 +46,5 @@ if (require.main === module) {
     isolateLevelZeroAdapter(archive, compiler, headers, output);
   } catch (error) {console.error(error instanceof Error ? error.message : "Level Zero isolation failed"); process.exitCode = 1;}
 }
+
 module.exports = {isolateLevelZeroAdapter};

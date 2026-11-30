@@ -29,6 +29,7 @@ public:
         fish_workgroup(cooperative_workgroup(device, fish_team, true)) {
     mom_require_io_usm(device, "fishhash SYCL device does not support required allocations");
   }
+
   // Zero keeps scalar search available when cooperative geometry cannot fit the device.
   static unsigned cooperative_workgroup(const sycl::device& dev, unsigned team = FISH_TEAM,
                                         [[maybe_unused]] bool fishhash = false) {
@@ -56,10 +57,12 @@ public:
     return sycl_env_workgroup(dev, "MOM_FISHHASH_WORKGROUP", {64, 128, 256, 512}, preferred,
                               0, 0, FISH_STAGE_BYTES, team);
   }
+
   // Drain kernels before releasing cache, DAG, and job buffers.
   ~State() {
     sycl_cleanup_noexcept("fishhash wait", [&] { queue.wait_and_throw(); });
   }
+
   // Only offline vectors may use the light cache. Full-test mode exercises the mining DAG.
   bool prepareJob(unsigned inputSize, bool isTest, bool isBenchmark) {
     ensure_io(inputSize);
@@ -70,6 +73,7 @@ public:
       ensure_dag(!isBenchmark);
     return lightTest;
   }
+
   // Grow header buffers after queue completion, retaining production-header capacity.
   void ensure_io(unsigned in_sz) {
     if (input && in_sz <= input_cap && target && result)
@@ -87,6 +91,7 @@ public:
     std::memset(result, 0, sizeof(FishResult));
     input_cap = requested_cap;
   }
+
   // Build/upload the cache once; failures never publish cache_built.
   void ensure_cache(bool log) {
     if (cache_built)
@@ -115,6 +120,7 @@ public:
       throw;
     }
   }
+
   // Build watchdog-bounded chunks and publish dag_built only after every slice completes.
   void ensure_dag(bool log) {
     if (dag_built)

@@ -10,6 +10,7 @@ const repo = path.resolve(__dirname, "..");
 const wholeNames = ["mom-sycl-static.lib", "ze_loader.lib"], objectNames = ["drivers.obj", "driver-aliases.obj"];
 const requiredNames = ["ur_loader.lib", "ur_common.lib", "ur_adapter_level_zero.lib", "ur_adapter_opencl.lib", "level_zero_utils.lib",
   "umf.lib", "umf_ba.lib", "umf_coarse.lib", "umf_utils.lib", "hwloc.lib", "OpenCL.lib", "cuda.lib", "level-zero-v2.lib", "sycl-jit.lib"];
+
 /** @param {unknown} value @returns {value is string} */
 const absolute = value => typeof value === "string" && path.isAbsolute(value) && value.length <= 4096 &&
   !Array.from(value).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);

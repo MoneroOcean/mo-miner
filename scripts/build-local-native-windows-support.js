@@ -25,8 +25,10 @@ function regularFile(file, label) {
   }
   return file;
 }
+
 /** @param {string} left @param {string} right @param {NodeJS.Platform} [platform] */
 function samePath(left, right, platform = process.platform) {return platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;}
+
 /** @param {string} workspace @param {NodeJS.Platform} targetPlatform */
 function windowsSupportPaths(workspace, targetPlatform = process.platform) {
   if (targetPlatform !== "win32" || !path.isAbsolute(workspace) || path.resolve(workspace) !== workspace || /[\r\n\0]/.test(workspace) ||
@@ -170,6 +172,7 @@ function ensureDirectory(directory) {
     throw new Error("Windows support cache path is redirected or not a directory: " + directory);
   }
 }
+
 /** @param {string} directory */
 function existingOutputDirectory(directory) {
   const stat = fs.lstatSync(directory);
@@ -177,6 +180,7 @@ function existingOutputDirectory(directory) {
     throw new Error("Windows support cache output is redirected or not a directory: " + directory);
   }
 }
+
 /** Enumerate only this adapter's direct content-addressed output roots. Rows that are not current
  * are retired by retireManagedOutputs() once the support build and its export succeed.
  * @param {string} parent @param {string} current */
@@ -189,6 +193,7 @@ function managedOutputCandidates(parent, current) {
     return {root, key: entry.name, current: samePath(root, current)};
   });
 }
+
 /** @param {string} parent @param {string} current */
 function managedCoreCandidates(parent, current) {
   return fs.readdirSync(parent, {withFileTypes: true}).filter(entry => /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(entry.name)).map(entry => {
@@ -224,6 +229,7 @@ function admitIoOutput(plan, deps = {}) {
   }
   return admitted;
 }
+
 /** Re-admit a content-addressed OpenSSL output. @param {any} plan @param {any} deps */
 function admitOpenSslOutput(plan, deps = {}) {
   const admitted = (deps.admitOpenSsl || openssl.nativeOpenSslInputs)(plan.openssl.output, "win32"), receipt = (deps.readJson || readBuildJson)(admitted.receipt),
@@ -234,6 +240,7 @@ function admitOpenSslOutput(plan, deps = {}) {
   }
   return admitted;
 }
+
 /** Re-admit a Hermes output using its maintained public plan/source validators. @param {any} plan @param {any} deps */
 function admitHermesOutput(plan, deps = {}) {
   const readJson = deps.readJson || readBuildJson, output = plan.hermes.output,

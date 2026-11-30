@@ -36,6 +36,7 @@ const windowsLongPathManifest = `<?xml version="1.0" encoding="UTF-8" standalone
   </application>
 </assembly>
 `;
+
 // Fixed Win32 .res records: null header, then neutral RT_MANIFEST (24), executable ID 1.
 // LLD reads .res directly, avoiding an external mt.exe/resource compiler for this fixed XML.
 function windowsLongPathResource() {

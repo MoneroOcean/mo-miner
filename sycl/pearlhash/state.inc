@@ -172,6 +172,7 @@ struct State {
       : queue(get_dev(dev_str), sycl::property::queue::in_order{}),
         prep_queue(queue.get_context(), queue.get_device(), sycl::property::queue::in_order{}) {
   }
+
   // Drain both preparation/search queues before releasing native modules and their shared buffer graph.
   void release() noexcept {
     sycl_cleanup_noexcept("pearlhash queue", [&] {
@@ -195,6 +196,7 @@ struct State {
     have_header = false;
     header_pair_dist8 = false;
   }
+
   // Reallocate only when dimensions or native buffer layouts change; invalidate the cached job key afterward.
   void ensure(int m_, int n_, int k_, int rank_, bool hip_jit_, bool cuda_jit_) {
     if (b.Ap && m == m_ && n == n_ && k == k_ && rank == rank_ && hip_jit_buffers == hip_jit_ &&

@@ -24,6 +24,7 @@ function linuxStaticSdkRecipe() {
     "runtime/driver-library.cpp", "tests/reference/native-dpcpp-static.cpp", "tests/reference/native-static-adapter-selection.cpp",
     "tests/reference/native-umf-static.cpp", "tests/reference/native-level-zero-static.cpp", "tests/reference/native-opencl-binding.cpp", "tests/native/driver-library.cpp"]);
 }
+
 /** CMake tokens must be absolute literals, not list/interpolation fragments.
  * @param {unknown} value @returns {value is string} */
 const literal = value => typeof value === "string" && value.length <= 4096 && path.isAbsolute(value) && !/[;"$\\]/.test(value) &&

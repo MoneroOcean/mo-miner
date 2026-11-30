@@ -66,6 +66,7 @@ class Socket extends ByteStream {
 
   // TLS overrides readiness until authentication completes, even after TCP emits connect.
   ready() {return !this.connecting;}
+
   flushPending() {
     while (this.pending.length && !this.destroyed) {
       const entry = this.pending.shift();
@@ -130,7 +131,9 @@ class Socket extends ByteStream {
     }
     return this;
   }
+
   ref() {globalThis.__momHandleRef(this.id, true); return this;}
+
   unref() {globalThis.__momHandleRef(this.id, false); return this;}
 }
 

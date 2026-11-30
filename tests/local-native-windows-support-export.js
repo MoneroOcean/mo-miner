@@ -15,6 +15,7 @@ function write(file, text) {
 }
 /** @param {string} file @param {any} value */
 function save(file, value) {return write(file, JSON.stringify(value, null, 2) + "\n");}
+
 /** @param {string} root */
 function treeState(root) {
   const rows = /** @type {Array<[string,number,number,number,number]>} */ ([]);
@@ -28,6 +29,7 @@ function treeState(root) {
   };
   visit(root); return rows.sort(([a], [b]) => a.localeCompare(b));
 }
+
 /** @param {{after:(fn:()=>void)=>void}} t */
 function fixture(t) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "mom-local-win-export-")), producer = path.join(base, "producer"),

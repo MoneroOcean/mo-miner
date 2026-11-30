@@ -13,10 +13,13 @@ const {tempDir} = require("./common/temp-dir");
 
 /** @param {Buffer|string} value */
 function sha256(value) {return createHash("sha256").update(value).digest("hex");}
+
 /** @param {string} file @param {Buffer|string} value */
 function writePrivate(file, value) {fs.writeFileSync(file, value, {flag: "wx", mode: 0o600});}
+
 /** @param {import("node:test").TestContext} t */
 function fixtureRoot(t) {return fs.realpathSync(tempDir(t, "mom-win-amdhip-"));}
+
 /** @param {string} root @param {Buffer} library @param {Buffer} license */
 function receiptFixture(root, library, license) {
   const c = windowsAmdhipCatalog(), recipe = amdhipRecipe(), output = path.join(root, "input"),

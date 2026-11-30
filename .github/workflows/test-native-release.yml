@@ -43,20 +43,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
       - uses: ./.github/actions/setup
         with:
           npm: true
           apt: ${{ inputs.platform == 'linux' && matrix.lane == 'cpu-cli' && 'strace' || '' }}
+
       - id: candidate
         run: node scripts/ci/runtime-input.js candidate
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: ${{ steps.candidate.outputs.artifact_name }}
           path: ${{ steps.candidate.outputs.directory }}
+
       - id: binary
         run: node scripts/ci/runtime-input.js binary
+
       - if: inputs.platform == 'linux' && matrix.lane == 'portable-cpu'
         run: sudo pwsh -NoProfile -File scripts/ci/retry.ps1 -- bash scripts/install-opencl-cpu.sh
+
       - if: inputs.platform == 'win32' && matrix.lane == 'portable-cpu'
         shell: pwsh
         run: |
@@ -70,11 +76,13 @@ jobs:
               [IO.Path]::GetFileName($_.Name) -ieq 'intelocl64.dll' -and (Test-Path -LiteralPath $_.Name -PathType Leaf)
           })
           if (-not $paths.Count) { throw 'The standalone Intel CPU OpenCL ICD did not register below its pinned shared-runtime root.' }
+
       - if: matrix.lane == 'glibc-floor'
         name: glibc 2.31 floor
         env:
           NATIVE_RUNTIME_BINARY: ${{ steps.binary.outputs.binary }}
         run: scripts/check-native-glibc-floor.sh "$NATIVE_RUNTIME_BINARY"
+
       - if: matrix.lane != 'glibc-floor'
         name: Runtime-only gates
         env:
@@ -88,6 +96,7 @@ jobs:
           check cli || status=1
           if [[ "$NATIVE_PLATFORM" == linux ]]; then check trace || status=1; fi
           exit "$status"
+
       - if: always() && inputs.platform == 'linux' && matrix.lane == 'cpu-cli'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

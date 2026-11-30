@@ -394,6 +394,7 @@ function phaseBuildArgs(build, jobs, phase) {
 
 /** @param {string} file @param {unknown} value */
 function writeJsonExclusive(file, value) {fs.writeFileSync(file, JSON.stringify(value, null, 2) + "\n", {flag: "wx", mode: 0o600});}
+
 /** Every saved build input still has its recorded bytes. @param {Record<string, string>} expected */
 function buildInputsCurrent(expected) {return isDeepStrictEqual(expected, buildFileInputs(Object.keys(expected || {})));}
 
@@ -406,6 +407,7 @@ function toolVersion(tool, args = ["--version"]) {
   if (result.error || result.signal || result.status !== 0) {throw new Error("Cannot identify selected LLVM build tool: " + tool, {cause: result.error});}
   return (result.stdout || "") + (result.stderr || "");
 }
+
 /** @param {LlvmPlan["tools"]} tools */
 function verifyToolIdentity(tools) {
   /** @type {Record<string, {path: string, realpath: string, linkTarget: string | null, sha256: string, version: string}>} */ const rows = {};

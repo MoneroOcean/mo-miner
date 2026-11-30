@@ -25,11 +25,13 @@ function canonicalJsonFile(file, label) {
   }
   return stat;
 }
+
 /** @param {fs.Stats} left @param {fs.Stats} right */
 function sameSnapshot(left, right) {
   return left.dev === right.dev && left.ino === right.ino && left.nlink === right.nlink && left.size === right.size &&
     left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs;
 }
+
 /** @param {string} file */
 function readStableInput(file) {
   const before = canonicalJsonFile(file, "Windows support command input"), fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
@@ -67,6 +69,7 @@ function readStableInput(file) {
   }
   return {input: /** @type {WindowsSupportCommandInput} */ (parsed), sha256: createHash("sha256").update(bytes).digest("hex"), stat: before};
 }
+
 /** @param {string} file @param {{sha256:string,stat:fs.Stats}} snapshot */
 function assertStableInput(file, snapshot) {
   const current = canonicalJsonFile(file, "Windows support command input");
@@ -74,6 +77,7 @@ function assertStableInput(file, snapshot) {
     throw new Error("Windows support command input changed during the native build");
   }
 }
+
 /** @param {Buffer} bytes @param {number} limit @param {string} label */
 function decodeBoundedJson(bytes, limit, label) {
   if (bytes.length === 0 || bytes.length > limit) {throw new Error(label + " is empty or exceeds its byte bound");}
@@ -81,6 +85,7 @@ function decodeBoundedJson(bytes, limit, label) {
   try {value = JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes));} catch (error) {throw new Error(label + " must be valid UTF-8 JSON", {cause: error});}
   return value;
 }
+
 /** @param {unknown} value */
 function validateToolsJson(value) {
   const tools = requireBuildFields(value, Object.keys(toolKeys), "Native Windows tools JSON");
@@ -94,6 +99,7 @@ function validateToolsJson(value) {
   }
   return /** @type {WindowsSupportTools} */ (tools);
 }
+
 /** @param {NodeJS.ReadableStream & {isTTY?:boolean}} stream */
 async function readBoundedTools(stream) {
   if (Reflect.get(stream, "isTTY") === true) {throw new Error("Native Windows tools JSON must be piped to stdin");}
@@ -106,6 +112,7 @@ async function readBoundedTools(stream) {
   }
   return validateToolsJson(decodeBoundedJson(Buffer.concat(chunks), maxToolsBytes, "Native Windows tools JSON"));
 }
+
 /** @param {string} file @param {string} inputFile @param {WindowsSupportCommandInput} input */
 function validateNewOutput(file, inputFile, input) {
   if (typeof file !== "string" || !path.isAbsolute(file) || path.resolve(file) !== file || /[\r\n\0]/.test(file) || buildPathsOverlap(file, repo) ||
@@ -117,6 +124,7 @@ function validateNewOutput(file, inputFile, input) {
     throw new Error("Windows support result path must be new under a canonical existing directory");
   }
 }
+
 /** @param {unknown} value */
 function validateCommandResult(value) {
   const result = requireBuildFields(value, ["controllerSupport", "coreArchive", "coreReceipt", "exportRetirementCandidates", "supportRetirementCandidates"],
@@ -139,6 +147,7 @@ function validateCommandResult(value) {
   requireBuildFields(result["coreReceipt"], ["path", "sha256"], "Windows Core receipt reference");
   return result;
 }
+
 /** @param {string} file @param {unknown} value */
 function writeExclusiveJson(file, value) {
   const bytes = Buffer.from(JSON.stringify(value) + "\n", "utf8");

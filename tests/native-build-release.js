@@ -208,6 +208,7 @@ test.describe("Native source-build SDK descriptor admission", () => {
 
 test.describe("Parallel native component assembly admission", () => {
   function config() {const c = configuration(); return {...c, components: {core: "/components/cpu-core.a", gpu: Object.fromEntries(Object.keys(c.gpu).map(key => [key, "/components/" + key + "/result.json"]))}};}
+
   /** @param {import('node:test').TestContext} t */
   function fixture(t) {
     const root = tempDir(t, "mom-native-release-"), core = path.join(root, "cpu-core.a"), object = path.join(root, "gpu.o"), receipt = path.join(root, "result.json");

@@ -134,6 +134,7 @@ class Core: public AsyncWorker {
   inline uint8_t* nonce_address(const unsigned batch = 0) const {
     return nonce_address(m_input, batch);
   }
+
   // last nonce reached on the current device; pearlhash keeps its 64-bit search seed in m_nonce64
   inline uint64_t last_nonce() const {
     if (m_dev == DEV::RX_CPU) {
@@ -141,6 +142,7 @@ class Core: public AsyncWorker {
     }
     return (m_nonce_bytes == 4 && m_dev != DEV::PEARLHASH_GPU) ? m_nonce32 : m_nonce64;
   }
+
   // Read the most-significant uint64_t of the 32-byte hash as a little-endian word.
   inline uint64_t result_word(const uint8_t* const output, const unsigned batch) const {
     return mom::job_boundary::load_nonce<uint64_t>(
@@ -149,6 +151,7 @@ class Core: public AsyncWorker {
   inline uint64_t result_word(const unsigned batch = 0) const {
     return result_word(m_output, batch);
   }
+
   // Return the start of the batch after one starting at `first`. While mining, a batch that would
   // leave the counter range or the pool-owned mask sets m_nonce_exhausted and returns the final
   // nonce of the current batch instead (bench/test nonces may wrap freely).

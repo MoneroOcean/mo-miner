@@ -24,10 +24,15 @@ globalThis.global = globalThis;
 class Timeout {
   /** @param {number} id */
   constructor(id) {this.id = id;}
+
   ref() {globalThis.__momHandleRef(this.id, true); return this;}
+
   unref() {globalThis.__momHandleRef(this.id, false); return this;}
+
   hasRef() {return globalThis.__momHandleHasRef(this.id);}
+
   close() {globalThis.__momHandleClose(this.id); return this;}
+
   [Symbol.toPrimitive]() {return this.id;}
 }
 
@@ -48,6 +53,7 @@ Object.defineProperty(globalThis, "process", {value: nativeProcess(globalThis.__
 globalThis.__momNativeCore = core;
 // There is no cluster IPC here (cluster.js): workers always use the helper's subprocess route.
 process.env["MOM_USE_SUBPROCESS_WORKERS"] = "1";
+
 // MoM logs strings (including empty lines), not inspect() graphs or printf-style formats.
 const log = (/** @type {{write(value: string): unknown}} */ stream, /** @type {unknown[]} */ values) => {
   if (values.some((value) => typeof value !== "string")) {throw new TypeError("Native console currently accepts strings only");}

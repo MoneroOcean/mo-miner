@@ -607,6 +607,7 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
   g_pf.count = winners;
   return winners;
 }
+
 // Builds and caches the PlainProof plus its matching trusted-share metadata for captured winner
 // `index` of the last attempt. Repeated calls for the same winner return the same claim.
 const char* pearlhash_claim(const unsigned index, uint8_t jackpot[32], uint32_t* adjustment_factor) {
@@ -638,6 +639,7 @@ const char* pearlhash_claim(const unsigned index, uint8_t jackpot[32], uint32_t*
   *adjustment_factor = claim.adjustment_factor;
   return claim.proof.c_str();
 }
+
 // Rank-128-equivalent GEMM MACs per attempt. V3's target is normalized to rank 128,
 // so this is also the stable accounting unit advertised to switching pools.
 uint64_t pearlhash_attempt_hashes(unsigned intensity, unsigned n, unsigned k, unsigned rank) {

@@ -52,6 +52,7 @@ const buildPhases = Object.freeze([
  * @param {unknown} value @returns {value is string} */
 const literal = value => typeof value === "string" && value.length <= 4096 && path.isAbsolute(value) &&
   !/[;"$`\\]/.test(value) && !Array.from(value).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
+
 /** Quote one value as a CMake bracket argument whose `=` run is longer than any `]=*]` inside it,
  * so the value can never close the bracket early. Shared with the COMGR and ACPP producers.
  * @param {string} value */

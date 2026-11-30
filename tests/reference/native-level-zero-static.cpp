@@ -22,6 +22,7 @@ extern "C" char* dlerror() {
   static char message[] = "fixture GPU driver unavailable";
   return message;
 }
+
 int main() {
   if (setenv("ZE_ENABLE_ALT_DRIVERS", "libze_intel_gpu.so.1", 1)) return 85;
   const auto result = zeInit(ZE_INIT_FLAG_GPU_ONLY);

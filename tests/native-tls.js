@@ -139,6 +139,7 @@ test.describe("Native TLS adapter", {concurrency: false}, () => {
     });
   });
   function socket() {return new TLSSocket({host: "127.0.0.1", port: 1234});}
+
   function secure(authorized = true, authorizationError = "", fingerprint256 = "") {
     dispatch("secureConnect", {authorized, authorizationError, fingerprint256});
   }

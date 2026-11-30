@@ -1859,6 +1859,7 @@ test.describe("Compiler policy and GPU contracts", {concurrency: false}, () => {
             this.progress = progress;
             this.complete = complete;
           }
+
           /** @param {string} name @param {Record<string, string>} [job] */
           sendToCpp(name, job = {}) {
             if (name === "test" && !stall) {
@@ -6670,7 +6671,7 @@ int main(int argc, char** argv) {
         host.indexOf("  uint8_t tgtLE[32];"));
       const readbackEnd = host.indexOf("  // search() retains", uploadEnd);
       const commitStart = host.indexOf("  if (!b.result->found)", waitEnd);
-      const commitEnd = host.indexOf("\n}\n// Builds", commitStart);
+      const commitEnd = host.indexOf("\n}", commitStart);
       const commitFixedStart = host.indexOf("  const auto commit_fixed_b = [&] {", waitEnd);
       const commitFixedEnd = host.indexOf("\n  if (is_test &&", commitFixedStart);
       const pairModeStart = host.indexOf(

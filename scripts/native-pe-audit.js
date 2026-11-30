@@ -41,9 +41,11 @@ function openImage(file) {
     return {file, fd, header, optional, sections, layout, read, string, unchanged};
   } catch (error) {fs.closeSync(fd); throw error;}
 }
+
 /** @typedef {ReturnType<typeof openImage>} Image */
 /** @param {Image} image @param {number} index */
 const directory = (image, index) => ({rva: image.header.readUInt32LE(image.optional + 112 + index * 8), bytes: image.header.readUInt32LE(image.optional + 116 + index * 8)});
+
 /** @param {unknown} value */
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 

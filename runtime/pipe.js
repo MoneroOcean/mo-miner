@@ -18,10 +18,12 @@ class Pipe extends ByteStream {
       if (name === "data" && this.flowState !== "paused") {this.resume();}
     });
   }
+
   ensure() {
     if (this.id === null) {this.id = globalThis.__momStdinOpen((event, value) => this.receive(event, value));}
     return this.id;
   }
+
   /** @param {string} event @param {unknown} [value] */
   receive(event, value) {
     if (this.ignoresEvent(event)) {return;}
@@ -44,6 +46,7 @@ class Pipe extends ByteStream {
       this.emit("close");
     }
   }
+
   /** @param {string | Uint8Array} data @param {BufferEncoding | ((error?: Error) => void)} [encoding]
    * @param {(error?: Error) => void} [callback] */
   write(data, encoding, callback) {
@@ -65,6 +68,7 @@ class Pipe extends ByteStream {
       return false;
     }
   }
+
   /** @param {string | Uint8Array} [data] */
   end(data) {
     if (this.writeEndData(data, (value) => this.write(value))) {return this;}
@@ -72,6 +76,7 @@ class Pipe extends ByteStream {
     if (!this.destroyed) {globalThis.__momTCPEnd(this.ensure());}
     return this;
   }
+
   resume() {
     if (this.readable && !this.destroyed && this.flowState !== "reading") {
       const id = this.ensure();
@@ -80,6 +85,7 @@ class Pipe extends ByteStream {
     }
     return this;
   }
+
   pause() {
     if (this.readable && !this.destroyed && this.flowState !== "paused") {
       const stop = this.flowState === "reading";
@@ -88,6 +94,7 @@ class Pipe extends ByteStream {
     }
     return this;
   }
+
   destroy() {
     if (!this.destroyed) {
       this.destroyed = true; this.writable = false; this.readable = false;
@@ -95,7 +102,10 @@ class Pipe extends ByteStream {
     }
     return this;
   }
+
   ref() {if (this.id !== null) {globalThis.__momHandleRef(this.id, true);} return this;}
+
   unref() {if (this.id !== null) {globalThis.__momHandleRef(this.id, false);} return this;}
 }
+
 module.exports = Pipe;

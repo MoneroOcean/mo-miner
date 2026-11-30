@@ -59,8 +59,10 @@ if (build !== path.join(root, "build") || (fs.existsSync(build) && fs.lstatSync(
 }
 const receipt = path.join(build, ".mom-content-state.json");
 const pending = path.join(build, ".mom-content-pending.json");
+
 /** @param {import("node:crypto").BinaryLike} value */
 const hash = value => crypto.createHash("sha256").update(value).digest("hex");
+
 function assertOutputTree() {
   for (const leaf of ["Release", ".deps"]) {
     const dir = path.join(build, leaf);
@@ -72,9 +74,11 @@ function assertOutputTree() {
   }
 }
 assertOutputTree();
+
 function inputs() {
   return sourceInputs(root);
 }
+
 /** @param {string} name @param {boolean} [filesOnly] @returns {string[] | null} */
 function optionalSdkMetadata(name, filesOnly = false) {
   try {
@@ -89,6 +93,7 @@ function optionalSdkMetadata(name, filesOnly = false) {
     return ["symlink", fs.readlinkSync(name), String(leaf.ctimeNs), "missing"];
   }
 }
+
 /** @param {string} command */
 function toolIdentity(command) {
   const selected = command.includes("/") ? command : execFileSync("sh", ["-c", 'command -v "$1"', "sh", command], {encoding: "utf8"}).trim();
@@ -149,6 +154,7 @@ function toolIdentity(command) {
   }
   return {selected, real, sha256: fileHash(real), sdk};
 }
+
 function configuration() {
   const names = ["PATH", "CFLAGS", "CPPFLAGS", "CXXFLAGS", "LDFLAGS", "AR", "CC", "CXX", "LINK",
     "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH", "LD_LIBRARY_PATH",
@@ -201,6 +207,7 @@ function configuration() {
     features: execFileSync("bash", ["scripts/cpu-feature.sh", "defines", process.env["npm_config_arch"] || process.arch], {encoding: "utf8"}).trim(),
     tools: tools.map(toolIdentity)}));
 }
+
 /** @returns {ObjectDependencies[]} */
 function dependencies() {
   /** @type {ObjectDependencies[]} */
@@ -218,6 +225,7 @@ function dependencies() {
   });
   return objects;
 }
+
 /** @param {ObjectDependencies[]} objects */
 function externalHashes(objects) {
   /** @type {Record<string, string | null>} */
@@ -231,11 +239,13 @@ function externalHashes(objects) {
   }
   return external;
 }
+
 /** @param {ObjectDependencies[]} objects */
 function objectHashes(objects) {
   return Object.fromEntries(objects.map(object => [path.relative(build, object.name),
     {content: fileHash(object.name), dependencies: object.depfile ? fileHash(object.depfile) : null}]));
 }
+
 function generatedGraph() {
   /** @type {Hashes} */
   const graph = {};
@@ -250,10 +260,12 @@ function generatedGraph() {
   }
   return graph;
 }
+
 function removeLinks() {
   if (!fs.existsSync(build)) {return;}
   walk(build, name => { if (/\.(node|a)$/.test(name)) {fs.unlinkSync(name);} });
 }
+
 function linkHashes() {
   /** @type {Hashes} */
   const links = {};
@@ -264,6 +276,7 @@ function linkHashes() {
   }
   return links;
 }
+
 /** @param {string} name @param {string} boundary */
 function pruneEmptyParents(name, boundary) {
   for (let dir = path.dirname(name); dir !== boundary && dir.startsWith(boundary + path.sep); dir = path.dirname(dir)) {
@@ -274,6 +287,7 @@ function pruneEmptyParents(name, boundary) {
     }
   }
 }
+
 // Run only after success: dependency intermediates may still belong to a retried live build.
 // Derive object names from Gyp's reserved output grammar, never from receipt/dependency contents.
 function pruneOrphans() {
@@ -299,6 +313,7 @@ function pruneOrphans() {
     fs.unlinkSync(full);
   }
 }
+
 /** @param {string} name @returns {BuildState | null} */
 function read(name) {
   try {
@@ -311,6 +326,7 @@ function read(name) {
     return state;
   } catch { return null; }
 }
+
 /** @param {string} name @param {BuildState} state */
 function write(name, state) {
   fs.mkdirSync(build, {recursive: true});

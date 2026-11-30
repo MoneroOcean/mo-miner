@@ -127,11 +127,13 @@ test.describe("Windows LLVM CI phase job plan", {skip: process.platform !== "lin
       fs.writeFileSync(output, "", {flag: "wx"}); fs.writeFileSync(summary, "", {flag: "wx"});
       return {GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary};
     }
+
     /** @param {string} stage @param {number} index */
     function planFor(stage, index) {
       return {stage, statePhase: stage === "llvm-mid" ? "llvm-core" : stage, archive,
         manifest: path.join(root, "manifest-" + index), runDeadlineEpoch: "1794850000", environment: {}};
     }
+
     /** @param {string} stage */
     function valuesFor(stage) {
       const outputPhase = stage === "llvm-mid" ? "llvm-core" : stage;

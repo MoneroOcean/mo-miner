@@ -12,6 +12,7 @@ function fixture(t) {
   const directory = tempDir(t, "mom-resource-");
   return {input: path.join(directory, "input.bc"), output: path.join(directory, "resources.inc")};
 }
+
 /** @param {string[]} args */
 function generate(args) {
   return spawnSync(process.execPath, [path.join(__dirname, "../scripts/native-resources.js"), ...args], {encoding: "utf8"});

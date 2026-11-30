@@ -130,6 +130,7 @@ struct Resource {
   uv_stream_t *stream() {
     return kind == Kind::pipe ? reinterpret_cast<uv_stream_t *>(&pipe) : reinterpret_cast<uv_stream_t *>(&tcp);
   }
+
   // Stop the per-address connect timer; harmless when it is idle.
   void stopConnectTimer() {
     if (connectTimerInitialized) {
@@ -339,11 +340,13 @@ class NativeWorkerEvents final : public WorkerEvents {
   std::weak_ptr<Resource> resource_;
 public:
   explicit NativeWorkerEvents(const std::shared_ptr<Resource> &resource) : resource_(resource) {}
+
   void start() override {
     const auto resource = resource_.lock();
     if (!resource || resource->closing) {throw std::runtime_error("AsyncWorker is stopped");}
     uv_ref(resource->handle());
   }
+
   void publish(WorkerEvent event) noexcept override {
     const auto resource = resource_.lock();
     if (!resource) {return;}
@@ -372,6 +375,7 @@ public:
     }
     uv_async_send(&resource->async);
   }
+
   void finish() noexcept override {
     if (const auto resource = resource_.lock()) {
       {const std::lock_guard lock(resource->worker->mutex); resource->worker->done = true;}
@@ -387,6 +391,7 @@ class WorkerHandle final : public HostObject {
 public:
   explicit WorkerHandle(const std::shared_ptr<Resource> &resource) : resource_(resource) {}
   ~WorkerHandle() override {if (const auto resource = resource_.lock()) {close(*resource);}}
+
   Value get(Runtime &rt, const PropNameID &name) override {
     if (name.utf8(rt) != "post") {return Value::undefined();}
     return Function::createFromHostFunction(rt, name, 2,

@@ -20,10 +20,12 @@ struct State { Queue queue, prep_queue; };
 template <typename Fn> void sycl_cleanup_noexcept(const char*, Fn fn) noexcept {
   try { fn(); } catch (...) { }
 }
+
 static void require(bool ok, const char* message) {
   if (!ok)
     throw std::logic_error(message);
 }
+
 static void dispatch(State& st, std::exception_ptr original, bool queue_fault, bool prep_fault) {
   auto& q = st.queue;
   q.fault = queue_fault;
@@ -34,12 +36,14 @@ static void dispatch(State& st, std::exception_ptr original, bool queue_fault, b
     std::rethrow_exception(original);
 #include "catch.inc"
 }
+
 static void reuse(State& st) {
   require(!st.queue.pending && !st.prep_queue.pending,
           "pending work survived before retry");
   st.prep_queue.submit();
   st.prep_queue.wait_and_throw();
 }
+
 static void run_case(bool queue_fault, bool prep_fault) {
   State st;
   const auto original = std::make_exception_ptr(std::runtime_error("original attempt failure"));
@@ -55,6 +59,7 @@ static void run_case(bool queue_fault, bool prep_fault) {
   st.queue.fault = st.prep_queue.fault = false;
   reuse(st);
 }
+
 int main(int argc, char** argv) {
   if (argc != 3)
     return 2;

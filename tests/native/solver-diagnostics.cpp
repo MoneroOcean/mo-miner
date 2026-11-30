@@ -48,6 +48,7 @@ static bool beam(bool is_test, bool is_benchmark, bool expected) {
 #include "beam-diagnostic.inc"
   return state.arena_log == expected && reports == unsigned(expected) && copies == 0 && waits == 0;
 }
+
 int main(int argc, char** argv) {
   if (argc != 4 || (std::strcmp(argv[3], "zel") != 0 && std::strcmp(argv[3], "beam") != 0)) return 2;
   const bool is_test = std::atoi(argv[1]) == 1, is_benchmark = std::atoi(argv[1]) == 2;

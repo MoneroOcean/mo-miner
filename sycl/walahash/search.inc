@@ -89,6 +89,7 @@ static bool supportsEsimd(const sycl::device& d) {
   return d.is_gpu() && d.has(sycl::aspect::ext_intel_matrix) &&
          d.get_backend() != sycl::backend::opencl;
 }
+
 // Hash each nonce and pack its nibble vector into 16-nonce DPAS tiles.
 static sycl::event prehash(State& s, uint64_t first, unsigned count) {
   const uint8_t* input = s.input;
@@ -115,6 +116,7 @@ static sycl::event prehash(State& s, uint64_t first, unsigned count) {
     });
   });
 }
+
 // Multiply packed vectors by the job matrix and fold nibble products into the original hashes.
 template <unsigned Width> static sycl::event multiply_esimd(State& s, unsigned count) {
   const int8_t* matrix = reinterpret_cast<int8_t*>(s.matrix.get());
@@ -150,6 +152,7 @@ template <unsigned Width> static sycl::event multiply_esimd(State& s, unsigned c
     });
   });
 }
+
 // Hash the ESIMD mixed output and atomically publish one qualifying nonce.
 static sycl::event finalize(State& s, uint64_t first, unsigned count, bool is_test) {
   const uint8_t* mixed = s.mixed;

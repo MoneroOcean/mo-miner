@@ -54,6 +54,7 @@ extern "C" void* dlsym(void* library, const char* name) noexcept {
 #undef ENTRY
   return nullptr;
 }
+
 int main(int argc, char** argv) {
   if (argc != 2) return 86;
   mode = argv[1];

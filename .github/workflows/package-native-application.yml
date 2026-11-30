@@ -48,26 +48,33 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
       - uses: ./.github/actions/setup
+
       - id: cmake
         run: node scripts/ci/package-native.js preflight
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: ${{ env.NATIVE_NAME }}-executable-${{ env.MOM_NATIVE_CI_SUFFIX }}
           path: ${{ runner.temp }}/native-package-inputs/raw
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: ${{ env.NATIVE_NAME }}-packed-executable-${{ env.MOM_NATIVE_CI_SUFFIX }}
           path: ${{ runner.temp }}/native-package-inputs/packed-executable
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: "${{ env.NATIVE_NAME }}-{packed,application}-build-${{ env.MOM_NATIVE_CI_SUFFIX }}.tar"
           merge-multiple: true
           path: ${{ runner.temp }}/incoming
+
       - id: package
         env:
           MOM_CMAKE_PATH: ${{ steps.cmake.outputs.path }}
         run: node scripts/ci/package-native.js package
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ steps.package.outputs.archive_artifact_name }}
@@ -76,6 +83,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 3
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ steps.package.outputs.metadata_artifact_name }}

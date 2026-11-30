@@ -35,6 +35,7 @@ public:
     target = mom_usm_alloc<uint8_t>(queue, 32, false, failure);
     result = mom_usm_alloc<PowHits<>>(queue, 1, false, failure);
   }
+
   // Drain outstanding kernels before the members release their USM.
   ~State() {
     sycl_cleanup_noexcept("walahash wait", [&] { queue.wait_and_throw(); });

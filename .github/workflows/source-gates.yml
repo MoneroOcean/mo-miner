@@ -18,21 +18,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
       - uses: ./.github/actions/setup
         with:
           npm: true
           apt: cmake ninja-build patchelf libboost-dev libuv1-dev libssl-dev strace unzip
+
       - name: Validate release tag matches package version
         if: startsWith(github.ref, 'refs/tags/')
         run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+
       - name: Validate workflows and shell syntax
         run: |
           docker run --rm -v "$PWD:/repo:ro" -w /repo \
             rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 \
             -color .github/workflows/*.yml
           git ls-files -z -- '*.sh' | xargs -0 -n1 bash -n
+
       - name: Real CMake archive reproducibility regression
         run: MOM_TEST_CMAKE="$(command -v cmake)" node --test tests/native-release-archive.js
+
       - name: Lint, typecheck, logic and host tests
         run: npm test -- host
 
@@ -46,9 +51,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
       - uses: ./.github/actions/setup
         with:
           npm: true
+
       - name: PowerShell syntax, logic and script-safety tests
         shell: powershell
         run: |

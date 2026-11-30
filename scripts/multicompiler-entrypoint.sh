@@ -22,6 +22,7 @@ case "$backend:$build_compiler" in
   opencl:all|opencl:dpcpp-opencl|all:*) ;;
   *) echo "MOM_LINUX_BUILD_COMPILER=$build_compiler is incompatible with MOM_GPU_BACKEND=$backend" >&2; exit 2 ;;
 esac
+
 selected() {
   [ "$build_compiler" = all ] || [ "$build_compiler" = "$1" ]
 }
@@ -101,6 +102,7 @@ set +u
 # marker as an error; the previous Ubuntu scratch final did not carry the marker.
 . /opt/intel/oneapi/setvars.sh --force >/dev/null
 set -u
+
 source_fingerprint() {
   local key=$1
   local -a inputs=(
@@ -216,6 +218,7 @@ mkdir -p "$cache_root" "$artifact_dir"
 # Remove the pre-policy flat names left by older development images. Compiler workers and their
 # runtimes now always live in isolated key/ directories on both operating systems.
 rm -f "$artifact_dir"/mom-*.node
+
 restore_platform_tree() {
   # Preserve a partially rebuilt object tree on ordinary command failure or Ctrl-C. It remains
   # eligible for content-receipt checks on the next run instead of losing all progress.

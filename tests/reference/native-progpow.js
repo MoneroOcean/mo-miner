@@ -49,6 +49,7 @@ async function probe(core) {
         try {worker.sendToCpp("close");} catch (error) {clearTimeout(deadline); reject(error);}
       }
     }
+
     function send() {
       try {
         const current = cases[index];

@@ -45,6 +45,7 @@ static void check_target(const Result& r,uint32_t expected) {
   for(unsigned i=0;i<32;++i)
     check(out[i]==(i<4?uint8_t(expected>>(8*i)):0),"wrong effective target");
 }
+
 int main() {
   try {
     // The same legal shape must work without a private environment prerequisite.

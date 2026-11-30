@@ -8,6 +8,7 @@ const {hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot, sour
 
 const repo = path.resolve(__dirname, ".."), catalogFile = path.join(repo, "runtime/windows-cudart.json");
 const catalog = /** @type {CudartCatalog} */ (require("../runtime/windows-cudart.json"));
+
 /** @param {object} value */
 function freezeTree(value) {for (const child of Object.values(value)) {if (child && typeof child === "object") {freezeTree(child);}} Object.freeze(value);}
 freezeTree(catalog);

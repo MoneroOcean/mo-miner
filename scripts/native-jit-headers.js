@@ -7,6 +7,7 @@ const nativeResources = require("./native-resources");
 const {fileHash, readBuildJsonSnapshot} = require("./build-source-inputs");
 const maxBytes = 64 << 20, maxFiles = 16384;
 const cudaRequiredHeaders = ["cuda_runtime.h", "cute/tensor.hpp", "cuda/std/cstdint"];
+
 /** @param {unknown} name */
 function validName(name) {
   return typeof name === "string" && /^[A-Za-z0-9_][A-Za-z0-9_./+-]{0,254}$/.test(name) &&

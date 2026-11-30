@@ -106,6 +106,7 @@ function cliFiles(f) {
     ninja: "C:\\Tools\\ninja.exe"}};
   return {input, inputFile, outputFile, tools};
 }
+
 /** @typedef {Awaited<ReturnType<typeof buildLocalWindowsSupportCommand>>} LocalWindowsSupportResult */
 /** @param {ReturnType<typeof fixture>} f @returns {LocalWindowsSupportResult} */
 function cliResult(f) {

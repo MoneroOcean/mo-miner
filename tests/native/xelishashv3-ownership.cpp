@@ -89,6 +89,7 @@ static void reset() {
   fail_alloc = throw_free = throw_wait = false;
   scratch_limit = 100;
 }
+
 static void allocate_all(State& state) {
   state.input = mom_usm_alloc<std::uint8_t>(state.queue, 1, false, "input");
   state.target = mom_usm_alloc<std::uint8_t>(state.queue, 1, false, "target");
@@ -97,6 +98,7 @@ static void allocate_all(State& state) {
   state.result = mom_usm_alloc<Result>(state.queue, 1, false, "result");
   state.capacity = 1;
 }
+
 static void cleanup_cases() {
   reset();
   { State state; allocate_all(state); }
@@ -113,6 +115,7 @@ static void cleanup_cases() {
   require(ledger.free_calls == 5 && ledger.suppressed == 6 && ledger.live.empty(),
           "a failed teardown wait skipped a free");
 }
+
 static void grow_cases() {
   reset();
   { State state; state.scratch = mom_usm_alloc<std::uint64_t>(state.queue, WORDS, false, "old");
@@ -133,6 +136,7 @@ static void grow_cases() {
   require(ledger.free_calls == 2 && ledger.live.empty() && !ledger.invalid_free,
           "replacement teardown leaked or repeated a free");
 }
+
 int main() {
   try {
     cleanup_cases();

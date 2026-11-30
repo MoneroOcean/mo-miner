@@ -13,8 +13,10 @@ const repo = path.resolve(__dirname, ".."), suffix = "ci-12345-1", sha = (/** @t
 function put(root, relative, data) {
   const file = path.join(root, ...relative.split("/")); fs.mkdirSync(path.dirname(file), {recursive: true}); fs.writeFileSync(file, data); return file;
 }
+
 /** @param {string} root @param {string} relative @param {any} value @returns {string} */
 function save(root, relative, value) {return put(root, relative, JSON.stringify(value, null, 2) + "\n");}
+
 /** @param {string} root @returns {Array<{path:string,bytes:number,sha256:string}>} */
 function hashes(root) {
   const rows = /** @type {Array<{path:string,bytes:number,sha256:string}>} */ ([]);
@@ -28,18 +30,22 @@ function hashes(root) {
   };
   visit(root); return rows.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 }
+
 /** @param {string} root @param {any} handoff @returns {string} */
 function seal(root, handoff) {handoff.files = hashes(root); save(root, "handoff.json", handoff); return fileHash(path.join(root, "handoff.json"));}
+
 /** @param {{after:(fn:()=>void)=>void}} t @param {string} name @returns {string} */
 function createRoot(t, name) {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), "mom-win-handoff-")), root = path.join(parent, name);
   fs.mkdirSync(root); t.after(() => fs.rmSync(parent, {recursive: true, force: true})); return root;
 }
+
 /** @param {string} target @param {any} recipe @param {Record<string,any>} archives @param {string} fetcherSha256 @returns {any} */
 function fetchRecord(target, recipe, archives, fetcherSha256) {
   return {version: 1, target, status: "PASS", networked: true, buildOnly: true, compiled: false, publicationQualified: false,
     fetcherSha256, recipe: {sha256: sha(JSON.stringify(recipe)), files: recipe.graph}, archives};
 }
+
 /** @param {{after:(fn:()=>void)=>void}} t @returns {any} */
 function ioFixture(t) {
   const root = createRoot(t, "io"), staticArchive = "!<arch>\nfixture\n";
@@ -95,6 +101,7 @@ function ioFixture(t) {
     omitted: ["OpenSSL source/build trees", "openssl.exe", "compiler/build tools", "DLLs"]};
   return {root, handoff, expected: {kind: "io", handoffSha256: seal(root, handoff)}, files};
 }
+
 /** @param {{after:(fn:()=>void)=>void}} t @param {boolean} [shareCCompiler] @param {boolean} [includeRootLicense] @returns {any} */
 function hermesFixture(t, shareCCompiler = false, includeRootLicense = false) {
   const root = createRoot(t, "hermes"), sourceFiles = {LICENSE: "Hermes root license\n", "include/hermes.h": "include", "API/jsi.h": "API",
@@ -140,6 +147,7 @@ function hermesFixture(t, shareCCompiler = false, includeRootLicense = false) {
     omitted: ["Hermes Git/build trees", "shermes.exe", "hermesPublic.lib", "compiler/build tools", "DLLs"]};
   return {root, handoff, expected: {kind: "hermes", handoffSha256: seal(root, handoff)}};
 }
+
 /** @param {string} root @param {any} handoff @returns {string} */
 function reseal(root, handoff) {
   handoff.producers[0].receiptSha256 = fileHash(path.join(root, ...handoff.producers[0].receipt.split("/")));

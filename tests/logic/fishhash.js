@@ -385,6 +385,7 @@ describe("Kaspa-family exact jobs, targets, and submission", () => {
     function targetHex(value) {
       return value.toString(16).padStart(64, "0");
     }
+
     /** @param {string} protocol @param {number | string} difficulty @returns {Promise<string | undefined>} */
     async function targetFor(protocol, difficulty) {
     /** @type {string | undefined} */

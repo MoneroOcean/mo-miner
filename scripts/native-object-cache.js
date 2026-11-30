@@ -18,6 +18,7 @@ const orchestrationEnvironment = new Set(["MOM_NATIVE_BUILD_OUTPUT", "MOM_NATIVE
   "MOM_NATIVE_WINDOWS_GPU_DEADLINE_EPOCH", "MOM_NATIVE_WINDOWS_HOST_SDK_DEADLINE_EPOCH",
   "MOM_NATIVE_WINDOWS_LLVM_DEADLINE_EPOCH", "MOM_NATIVE_WINDOWS_LLVM_RUN_DEADLINE_EPOCH",
   "CMAKE_BUILD_PARALLEL_LEVEL"]);
+
 /** @typedef {Record<string, string>} NativeEnvironment */
 /** @typedef {{selected: string, real: string, sha256: string}} ToolIdentity */
 /** @typedef {{command: string, args: string[], source: string, object: string, depfile: string,
@@ -413,6 +414,7 @@ function acquireLock(root) {
 
 /** @param {string} arg */
 function posixQuote(arg) {return "'" + arg.replaceAll("'", "'\\''") + "'";}
+
 /** Windows cmd expands percent even in quotes; reject shell metacharacters we cannot safely preserve. @param {string} arg */
 function windowsQuote(arg) {
   if (/[\r\n\0%&|<>^!]/.test(arg)) {throw new Error("Ninja command path cannot be safely quoted on Windows");}

@@ -70,6 +70,7 @@ extract_conditional() {
 
 # Set profile_flags to the host-visible macros of one SYCL backend build profile.
 profile_flags=()
+
 set_profile_flags() {
   case "$1" in
     native) profile_flags=() ;;

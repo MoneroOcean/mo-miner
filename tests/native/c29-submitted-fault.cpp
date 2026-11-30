@@ -257,6 +257,7 @@ static void compute_owner(uint8_t* output, uint32_t* edges) {
 #include "accounting.inc"
   }
 }
+
 static void run() {
   C29State state;
   active = &state;
@@ -303,6 +304,7 @@ static void run() {
       require(word == 0x1f1f1f1f1f1f1f1fULL, "valid graph seed changed");
   }
 }
+
 static void run_recovery() {
   C29State state;
   active = &state;
@@ -332,6 +334,7 @@ static void run_recovery() {
   require(nonce == (success ? 72u : 71u) && output[0] == (success ? 31 : 23) &&
           edges[0] == (success ? 0u : 73u), "recovery committed partial output");
 }
+
 int main(int argc, char** argv) {
   if (argc != 4)
     return 2;

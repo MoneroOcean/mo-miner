@@ -106,10 +106,12 @@ public:
     // explicit waits, while a late CUDA-runtime-unloading result must not abort a completed worker.
     sycl_cleanup_noexcept("beamhash3 wait", [&] { queue.wait_and_throw(); });
   }
+
   // Allocate I/O-placed USM (shared on CPUs and devices without device USM).
   template <typename T> UsmPtr<T> alloc(const size_t n, const char* const failure) {
     return mom_usm_alloc<T>(queue, n, shared_io, failure);
   }
+
   // Allocate the tiny shared test/header buffers lazily; a failure leaves neither allocated.
   void ensure_io() {
     if (prePow && rows)
@@ -121,6 +123,7 @@ public:
     prePow = std::move(new_pre_pow);
     rows = std::move(new_rows);
   }
+
   // Allocate only the selected compact, CUDA, or fused layout; partial construction releases all arenas.
   void ensure_arenas(bool log) {
     if (arenas_built)
@@ -191,6 +194,7 @@ public:
       throw;
     }
   }
+
   // Clear all layout-specific allocations and the built flag so a later solve can recreate state.
   void free_all_arenas() {
     final_mixed.reset();

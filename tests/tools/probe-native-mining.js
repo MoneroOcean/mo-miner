@@ -138,6 +138,7 @@ async function mine(runner, core, output, name, secure, host = "127.0.0.1") {
       const value = {algo, job_id: `${logins}-${phase}`, blob, height: 0, target: "ffffffff"};
       jobs.set(value.job_id, algo); return value;
     }
+
     /** @param {string} line */
     function handle(line) {
       if (socket.destroyed) {return;}

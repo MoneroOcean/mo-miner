@@ -13,6 +13,7 @@ const factories = nativeApplicationGpu(fs.readFileSync(path.join(repo, "runtime/
 
 /** @param {string} file @param {unknown} value */
 function json(file, value) {fs.writeFileSync(file, JSON.stringify(value));}
+
 /** @param {import("node:test").TestContext} t @param {{embeddedCudaImages?: boolean}} [options] */
 function fixture(t, options = {}) {
   const root = tempDir(t, "mom-windows-application-");

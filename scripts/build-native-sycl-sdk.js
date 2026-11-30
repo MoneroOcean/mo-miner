@@ -278,5 +278,6 @@ if (require.main === module) {
     buildStaticSyclSdk(source, llvm, cuda, output, process.env, cc && cxx ? {cc, cxx} : undefined);
   } catch (error) {console.error(error instanceof Error ? error.message : "Static SDK build failed"); process.exitCode = 1;}
 }
+
 module.exports = {staticSyclSdkPlan, sdkStage, buildStaticSyclSdk, admitCudaLibraries, cmakeCompilerPath, selectHostCompilers,
   compilerEnvironment, sdkHostEnvironment, verifyCompilerEnvironment, staticSyclValidationEnvironment, hostCompilerEvidence};

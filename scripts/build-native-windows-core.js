@@ -48,16 +48,19 @@ function absolutePath(value) {
   return typeof value === "string" && value.length > 0 && value.length <= 4096 && path.isAbsolute(value) &&
     !Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
 }
+
 /** @param {string} file @param {string} label */
 function requireFile(file, label) {
   if (!absolutePath(file) || !fs.statSync(file, {throwIfNoEntry: false})?.isFile()) {throw new Error(`${label} must be an absolute regular file`);}
   return file;
 }
+
 /** @param {string} directory @param {string} label */
 function requireDirectory(directory, label) {
   if (!absolutePath(directory) || !fs.statSync(directory, {throwIfNoEntry: false})?.isDirectory()) {throw new Error(`${label} must be an absolute directory`);}
   return directory;
 }
+
 /** @typedef {{version: 1, nodeGyp: string, msbuild: string, dumpbin: string, python: string, libuvInclude: string, compiler?: string}} WindowsCoreConfig */
 /** @param {unknown} value @returns {WindowsCoreConfig} */
 function validateWindowsCoreDescriptor(value) {
@@ -83,6 +86,7 @@ function validateWindowsCoreDescriptor(value) {
   if (typeof compiler === "string") {requireFile(compiler, "Windows Core Intel compiler");}
   return ({version: 1, nodeGyp, msbuild, dumpbin, python, libuvInclude, ...(typeof compiler === "string" ? {compiler} : {})});
 }
+
 /** Do not infer Intel or target compatibility from an executable's filename.
  * @param {string} text */
 function intelCoreCompilerVersion(text) {
@@ -90,6 +94,7 @@ function intelCoreCompilerVersion(text) {
   if (!version || !/^Target:\s*x86_64-pc-windows-msvc\s*$/m.test(text)) {throw new Error("Windows Core compiler is not an Intel Windows x64 frontend");}
   return {version, target: "x86_64-pc-windows-msvc"};
 }
+
 /** @param {string} output @param {string} root @returns {string} */
 function validateOutput(output, root) {
   if (!absolutePath(output) || fs.existsSync(output)) {throw new Error("Windows Core output must be a new absolute directory");}
@@ -100,6 +105,7 @@ function validateOutput(output, root) {
   if (!relative || (!relative.startsWith(".." + path.sep) && !path.isAbsolute(relative))) {throw new Error("Windows Core output must be outside the maintained repository");}
   return path.resolve(output);
 }
+
 /** @param {string} directory @returns {string[]} */
 function libuvHeaderFiles(directory) {
   /** @type {string[]} */
@@ -119,6 +125,7 @@ function libuvHeaderFiles(directory) {
   }
   return files.sort();
 }
+
 /** @param {string} output */
 function corePaths(output) {
   const source = path.join(output, "source"), build = path.join(source, "build");
@@ -584,6 +591,7 @@ function clearWindowsCoreRelease(buildRoot) {
   }
   fs.rmSync(release, {recursive: true, force: false});
 }
+
 /** @param {unknown} config @param {string} output @param {string} root */
 function windowsCorePlan(config, output, root = repo) {
   const selected = validateWindowsCoreDescriptor(config), destination = validateOutput(output, root), paths = corePaths(destination);
@@ -613,6 +621,7 @@ function windowsCorePlan(config, output, root = repo) {
     compiler: selected.compiler ? {command: selected.compiler, args: ["--version"]} : null,
     configure: {command: process.execPath, args: configureArgs}, build: {command: selected.msbuild, args: msbuildArgs}, audit};
 }
+
 /** @param {string} command @param {string[]} args @param {string} cwd @param {string} log
  * @param {ToolSpawn} [spawn] @param {NodeJS.ProcessEnv} [environment] @param {number} [timeout] */
 function runTool(command, args, cwd, log, spawn = spawnSync, environment = process.env, timeout = 900000) {
@@ -623,6 +632,7 @@ function runTool(command, args, cwd, log, spawn = spawnSync, environment = proce
     return result;
   } finally {fs.closeSync(fd);}
 }
+
 /** @param {string} command @param {string[]} args @param {string} cwd @param {string} log
  * @param {ToolSpawn} [spawn] @param {NodeJS.ProcessEnv} [environment] @param {number} [timeout] @returns {string} */
 function runToolText(command, args, cwd, log, spawn = spawnSync, environment = process.env, timeout = 120000) {
@@ -633,19 +643,23 @@ function runToolText(command, args, cwd, log, spawn = spawnSync, environment = p
   if (output.length > maxSymbolBytes) {throw new Error("Windows Core symbol output is excessive");}
   return output;
 }
+
 /** @param {string} text @param {string} tag @returns {string[]} */
 function projectTagValues(text, tag) {
   const expression = new RegExp(`<${tag}\\b[^>]*>([^<]*)<\\/${tag}>`, "gi");
   return [...text.matchAll(expression)].map(match => (match[1] || "").trim());
 }
+
 /** @param {string} value @returns {string} */
 function projectPath(value) {
   return value.replace(/&amp;/gi, "&").replace(/[\\/]+/g, "/").replace(/\/+$/, "").toLowerCase();
 }
+
 /** @param {string} text @returns {string[]} */
 function projectIncludeDirectories(text) {
   return projectTagValues(text, "AdditionalIncludeDirectories").flatMap(value => value.split(";").map(projectPath));
 }
+
 /** @param {string} text @param {string} tag @param {string} expected */
 function requireProjectValues(text, tag, expected) {
   const values = projectTagValues(text, tag);
@@ -653,6 +667,7 @@ function requireProjectValues(text, tag, expected) {
     throw new Error(`Windows Core project has an unexpected ${tag} value`);
   }
 }
+
 /** @param {string} file @param {string} label @param {string} [libuvInclude] */
 function inspectCoreProject(file, label = "Windows Core project", libuvInclude) {
   const text = readBuildText(file);
@@ -676,6 +691,7 @@ function inspectCoreProject(file, label = "Windows Core project", libuvInclude) 
   }
   return {bytes: Buffer.byteLength(text), sha256: fileHash(file), objectCount: sources.length};
 }
+
 /** @param {string} archive @returns {{bytes: number, mtimeMs: number, ctimeMs: number}} */
 function inspectStaticArchive(archive) {
   const before = fs.statSync(archive, {throwIfNoEntry: false});
@@ -690,16 +706,19 @@ function inspectStaticArchive(archive) {
   } finally {fs.closeSync(fd);}
   return {bytes: before.size, mtimeMs: before.mtimeMs, ctimeMs: before.ctimeMs};
 }
+
 /** @param {string} symbol @returns {string[]} */
 function matchingGpuSymbols(symbol) {
   const name = symbol.match(/^(?:__imp_)?\?([A-Za-z_]\w*)@@/)?.[1];
   return name && gpuApiNames.has(name) ? [name] : [];
 }
+
 /** @param {string} symbol @returns {boolean} */
 function isRuntimeSymbol(symbol) {
   // Match runtime namespace roots/C APIs, not ordinary STL names such as _Insert_node.
   return /@(?:node|v8|Napi)@@|^(?:__imp_)?_?(?:napi_|node_module_register|NODE_MODULE)|^\?v8_/i.test(symbol);
 }
+
 /** @param {unknown} value @returns {{undefinedSymbolCount: number, definedSymbolCount: number, gpuUnresolvedReferences: string[], definedGpuReferences: string[], impGpuThunks: string[], forbiddenRuntimeSymbols: string[]}} */
 function parseDumpbinSymbols(value) {
   if (typeof value !== "string" || value.length < 1 || value.length > maxSymbolBytes || value.includes("\0")) {throw new Error("Windows Core symbol output is malformed or excessive");}
@@ -724,6 +743,7 @@ function parseDumpbinSymbols(value) {
   return {undefinedSymbolCount: undefinedSymbols.length, definedSymbolCount: definedSymbols.length, gpuUnresolvedReferences: unresolved,
     definedGpuReferences: defined, impGpuThunks: imp, forbiddenRuntimeSymbols: runtime};
 }
+
 /** @param {unknown} value @param {number} expectedObjectCount */
 function parseDumpbinArchive(value, expectedObjectCount) {
   if (typeof value !== "string" || value.length < 1 || value.length > maxSymbolBytes || value.includes("\0") ||
@@ -741,6 +761,7 @@ function parseDumpbinArchive(value, expectedObjectCount) {
   if (forbiddenDefaultlibs.length) {throw new Error("Windows Core archive contains Node/V8/SYCL defaultlib directives");}
   return {coffTableCount, machineCount: machines.length, x64MachineCount, defaultlibDirectives, ...parseDumpbinSymbols(value)};
 }
+
 /** @param {string} archive @param {string} dumpbin @param {string} cwd @param {string} log @param {number} expectedObjectCount
  * @param {ToolSpawn} [spawn] @param {NodeJS.ProcessEnv} [environment] */
 function inspectCoreArchive(archive, dumpbin, cwd, log, expectedObjectCount, spawn = spawnSync, environment = process.env) {
@@ -751,10 +772,13 @@ function inspectCoreArchive(archive, dumpbin, cwd, log, expectedObjectCount, spa
   if (after.bytes !== before.bytes || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) {throw new Error("Windows Core archive changed during symbol inspection");}
   return {path: archive, bytes: after.bytes, sha256: fileHash(archive), symbolsLog: log, ...audit, stubs: false};
 }
+
 /** @param {string} file @param {unknown} value */
 function writeJson(file, value) {fs.writeFileSync(file, JSON.stringify(value, null, 2) + "\n", {flag: "wx"});}
+
 /** @param {Record<string, string>} before @param {Record<string, string>} after @param {string} label */
 function verifyHashes(before, after, label) {if (JSON.stringify(before) !== JSON.stringify(after)) {throw new Error(`${label} changed during Windows Core build`);}}
+
 // VM tar can materialize source junctions as ordinary copies. Recover only exact, link-free
 // copies so MSBuild keeps canonical repo/tlog paths; remove verified staging junctions before export.
 // This protects the cooperative cache owner, not against a hostile same-UID writer.
@@ -797,6 +821,7 @@ function coreSourceTreeSnapshot(directory) {
   visit(directory, ""); directories.sort();
   return {directories, files};
 }
+
 /** @param {string} directory @param {CoreSourceTree} expected */
 function removeVerifiedCoreSourceCopy(directory, expected) {
   const owner = path.dirname(directory), ownerStat = fs.lstatSync(owner);
@@ -847,6 +872,7 @@ function removeVerifiedCoreSourceCopy(directory, expected) {
   }
   fs.rmdirSync(directory);
 }
+
 /** @param {ReturnType<typeof windowsCorePlan>} plan @param {{junctions: Record<string, string>}} staged */
 function verifyCoreSourceJunctions(plan, staged) {
   for (const directory of [path.dirname(plan.paths.source), plan.paths.source]) {
@@ -864,6 +890,7 @@ function verifyCoreSourceJunctions(plan, staged) {
     }
   }
 }
+
 /** @param {ReturnType<typeof windowsCorePlan>} plan @param {{junctions: Record<string, string>}} staged */
 function cleanupCoreSourceJunctions(plan, staged) {
   const sourceParent = path.dirname(plan.paths.source);
@@ -902,6 +929,7 @@ function cleanupCoreSourceJunctions(plan, staged) {
     if (process.platform === "win32") {fs.rmdirSync(entry.destination);} else {fs.unlinkSync(entry.destination);}
   }
 }
+
 /** @param {ReturnType<typeof windowsCorePlan>} plan */
 function stageSourceTree(plan) {
   for (const directory of [plan.paths.source, plan.paths.devdir, plan.paths.msbuildUserExtensions]) {
@@ -969,6 +997,7 @@ function stageSourceTree(plan) {
     throw error;
   }
 }
+
 /** @param {NodeJS.ProcessEnv} environment */
 function validatePortableEnvironment(environment) {
   for (const key of Object.keys(environment)) {
@@ -978,6 +1007,7 @@ function validatePortableEnvironment(environment) {
     }
   }
 }
+
 /** @param {NodeJS.ProcessEnv} environment @param {string} python @param {boolean} [intel] @returns {NodeJS.ProcessEnv} */
 function sanitizeBuildEnvironment(environment, python, intel = false) {
   const copy = {...environment};
@@ -995,6 +1025,7 @@ function sanitizeBuildEnvironment(environment, python, intel = false) {
   if (intel) {copy["CL"] = "/Q_no-use-libirc";}
   return copy;
 }
+
 /** @param {string} configFile @param {string} output @param {NodeJS.ProcessEnv} [environment] @param {{spawn?: ToolSpawn}} [hooks] */
 function buildNativeWindowsCore(configFile, output, environment = process.env, hooks = {}) {
   if (process.platform !== "win32" || environment["MOM_AOT_BUILD_ONLY"] !== "1") {

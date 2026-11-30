@@ -131,6 +131,7 @@ static bool entry_rejects(const uint8_t *input, uint8_t *output, const uint8_t *
     return true;
   }
 }
+
 static void test_entry() {
   uint8_t bytes[140] = {};
   for (bool test : {false, true})
@@ -147,6 +148,7 @@ static void test_entry() {
                 "single-solve intensity");
     }
 }
+
 static void test_capacity() {
   unsetenv("MOM_ZELHASH_SLOTS");
   const unsigned mean = ceil_div_u64(NUM_ENTRIES, NBUCKETS);
@@ -196,6 +198,7 @@ static void test_capacity() {
           "leading whitespace rejected without allocation");
   unsetenv("MOM_ZELHASH_SLOTS");
 }
+
 static void test_lifetime() {
   for (bool compact : {false, true}) {
     configured = {};
@@ -284,6 +287,7 @@ static void test_lifetime() {
     reset_failure();
   }
 }
+
 int main() {
   test_entry();
   test_capacity();

@@ -18,6 +18,7 @@ runs:
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
       with:
         node-version: 24.15.0
+
     - if: runner.os == 'Windows'
       shell: pwsh
       run: |
@@ -32,6 +33,7 @@ runs:
         robocopy $source $pinned /E /NFL /NDL /NJH /NJS /NP | Out-Null
         if ($LASTEXITCODE -ge 8) { throw "Copying Node.js to $pinned failed: robocopy exit $LASTEXITCODE" }
         exit 0
+
     - if: inputs.apt != ''
       shell: bash
       env:
@@ -42,6 +44,7 @@ runs:
         sudo env PACKAGES="$PACKAGES" pwsh -NoProfile -File scripts/ci/retry.ps1 -Minutes 15 -- bash -c \
           'o="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20"
            apt-get $o update -qq && apt-get $o install --yes --no-install-recommends $PACKAGES'
+
     - if: inputs.dev != ''
       shell: bash
       env:
@@ -49,6 +52,7 @@ runs:
       run: >-
         sudo env MOM_DEV_WORKSPACE="/var/tmp/mom-dev-ci" pwsh -NoProfile -File scripts/ci/retry.ps1
         -Minutes 30 -- bash scripts/install-dev.sh --component "$COMPONENTS" --jobs 4
+
     - if: inputs.npm == 'true'
       shell: bash
       run: pwsh -NoProfile -File scripts/ci/retry.ps1 -- npm ci --ignore-scripts --no-audit --no-fund

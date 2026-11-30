@@ -16,6 +16,7 @@ function graph(jit = "/jit/compiler.o") {
     "    | cuda-native/adapter.o", "    | level-zero-v2-native/adapter.o", ...archives.map(n => "    | " + n),
     "    || helper-not-a-link-input", "  outputs:", "    all", ""].join("\n");
 }
+
 /** Synthetic bounded ELF/archives exercise admission, not a real SDK qualification.
  * @param {import("node:test").TestContext} t */
 function fixture(t) {

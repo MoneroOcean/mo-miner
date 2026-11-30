@@ -16,6 +16,7 @@ const ioPins = Object.freeze({
   libuv: Object.freeze({directory: "libuv-v1.51.0", sha256: "5f0557b90b1106de71951a3c3931de5e0430d78da1d9a10287ebc7a3f78ef8eb"}),
   zlib: Object.freeze({directory: "zlib-1.3.1", sha256: "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"}),
 });
+
 /** Literal CMake arguments cannot contain list separators, interpolation or controls.
  * @param {unknown} value @returns {value is string} */
 const literal = value => typeof value === "string" && value.length <= 4096 && path.isAbsolute(value) &&

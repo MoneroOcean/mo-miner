@@ -252,6 +252,7 @@ test.describe("Native JIT in-memory header decoder", {skip: process.platform !==
     const result = spawnSync(path.join(root, "decoder"), [(compressed ? bytes : gzipSync(bytes)).toString("hex"), String(size)], {encoding: "utf8", timeout: 5000});
     assert.equal(result.error, undefined); assert.equal(result.signal, null); return result;
   }
+
   /** @param {(data: Buffer) => void} edit */
   function rejects(edit) {const bytes = Buffer.from(canonical); edit(bytes); assert.equal(run(bytes).status, 1);}
   test("actual decoder preserves UTF-8, empty files, sorted lookup and pointer ownership", () => {

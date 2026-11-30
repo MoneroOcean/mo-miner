@@ -28,7 +28,9 @@ const compilerPaths = ["llvm/cmake", "llvm/include", "llvm/lib", "llvm/tools", "
 const compilerLeaves = ["LICENSE.TXT", "llvm/CMakeLists.txt", "llvm/LICENSE.TXT", "clang/CMakeLists.txt", "clang/LICENSE.TXT", "sycl/CMakeLists.txt", "sycl/LICENSE.TXT"];
 const compilerIntrinsics = {revision: "4fc83e12979096db72c129bd432238d5ca397e4d", paths: /** @type {string[]} */ ([]), leaves: /** @type {string[]} */ ([]), patches: /** @type {string[]} */ ([])};
 const compilerSpirvHeaders = {revision: "5c50cbd25a40f8b60e44a2ccc2f1ba3c9e0d0299", paths: ["include", "LICENSES"], leaves: ["LICENSE", "REUSE.toml"], patches: /** @type {string[]} */ ([])};
+
 const repo = path.resolve(__dirname, ".."), own = (/** @type {string} */ name) => path.join(repo, name);
+
 /** Both targets consume the same original repositories. Keep the Windows patch order
  * unchanged; never apply Windows-only build adaptations to a Linux source cohort.
  * @param {string} target @returns {typeof components & {vcIntrinsics?: typeof compilerIntrinsics, spirvHeaders?: typeof compilerSpirvHeaders}} */
@@ -42,6 +44,7 @@ function sdkComponents(target) {
       patches: compiler ? (name === "dpcpp" ? ["dpcpp-static-jit.patch"] : []) :
         component.patches.filter(patch => target === "windows" || !patch.includes("-windows"))}])));
 }
+
 /** Runtime preparation needs only the host bridge hunks; compiler preparation needs the
  * reviewed Clang and source-JIT changes too. @param {string} target @param {string} patch */
 function sdkPatchScope(target, patch) {
@@ -51,6 +54,7 @@ function sdkPatchScope(target, patch) {
   if (target === "acpp") {return ["--index"];}
   return patch === own("runtime/dpcpp-static-jit.patch") && target !== "compiler" ? ["--include=sycl/*"] : [];
 }
+
 /** AdaptiveCpp's existing consumer checks Git history/diff, unlike the exported DPC++ trees.
  * Keep that metadata in a private clone; the original sources and reviewed patches stay shared.
  * @param {string} target
@@ -62,6 +66,7 @@ function preparationComponents(target) {
   }
   return sdkComponents(target);
 }
+
 /** @param {unknown} name @returns {name is string} */
 const safe = name => typeof name === "string" && path.isAbsolute(name) && !Array.from(name).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
 
@@ -278,4 +283,5 @@ if (require.main === module) {
     prepareSdkSources(target, readBuildJson(input), output);
   } catch (error) {console.error(error instanceof Error ? error.message : "SDK source preparation failed"); process.exitCode = 1;}
 }
+
 module.exports = {sdkComponents, sdkPatchScope, validateSourceRoots, sdkSourceEnvironment, sdkSourceFiles, verifySdkExport, prepareSdkSources, verifyPreparedSdkSources};

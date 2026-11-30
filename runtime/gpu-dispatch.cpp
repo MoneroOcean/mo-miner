@@ -59,12 +59,14 @@ void rememberImages(ImageProfileSlot profile, void* descriptor) {
 #endif
   image.descriptor = descriptor;
 }
+
 void forgetImages(ImageProfileSlot profile, void* descriptor) {
   auto& image = staticImages[profile];
   if (image.descriptor != descriptor) std::abort();
   if (image.registered) __sycl_unregister_lib(descriptor);
   image = {};
 }
+
 // select() maps the key to its image slot; ACPP graphs have no static images (noImageSlot).
 void activateImages(ImageProfileSlot profile, const char* key) {
   if (profile == noImageSlot) return;

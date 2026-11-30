@@ -20,6 +20,7 @@ const recipeFiles = [...new Set([...jitSourceInputs, "scripts/build-native-jit-s
 
 /** The producer and read-only cache admission must use the same maintained source footprint. */
 function jitSdkRecipe() {return sourceInputs(repo, [], recipeFiles);}
+
 /** @typedef {{version: number, target: 'linux'|'windows', sources: string, sdk: string, resources: string,
  * tools: import('./native-jit-sdk').Tools, jobs: number, inputs?: string[]}} Config */
 /** @param {unknown} p @returns {p is string} */

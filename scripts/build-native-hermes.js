@@ -16,11 +16,12 @@ const hermesPins = Object.freeze({revision: "26fbb82fad39d9d06901adb1d6d630dacc8
 // shared helper must update it, or resuming a legacy Hermes cache fails as an unrecognized baseline.
 const resumeBaseline = Object.freeze({producer: "872a5c25eeacdd0d3438d7ca2cc4d9bda961f452f5f9269d3b3b42b22a16ae2a",
   sysroot: "8068216b1d43eba45d6b80da1fe94d65fd453a6723bb57f900aa4a531e8abcbb",
-  sysrootCurrent: "9701cad57cff085e55b5139ae1938c6a1ccfb39e745ecfd920ee95cde9cb90f7",
+  sysrootCurrent: "6317289b827d5d2c91aaf9d2f7a5051cb9e6d1d999bbf59c15ed51c9adc689e2",
   windowsSourceInputs: "cbe016232d5ca594d97f58657673723802173efbaf42f70e0c5de05aa57441f0",
   linuxSourceInputs: "74e04fdb0227950aba00b27af02065f02ab700a30bf8b807f0fd1b84dc139330",
   sourceInputsCurrent: "22beb39ef5e77f1ae347b27519ccb765a2aba1594bc555a009135d14cf6517db",
   windowsPatch: "b1afebda35a3873d60848853720f944f795559796783684c208c294d54a333d5", changedFile: "lib/VM/CMakeLists.txt"});
+
 /** CMake values must not become lists/interpolation or command-line fragments.
  * @param {unknown} value @returns {value is string} */
 const literal = value => typeof value === "string" && value.length <= 4096 && path.isAbsolute(value) && !/[;"$]/.test(value) &&
@@ -29,6 +30,7 @@ const literal = value => typeof value === "string" && value.length <= 4096 && pa
 
 /** Reviewed source patches applied on `platform`. @param {NodeJS.Platform} platform */
 const hermesPatches = platform => ["runtime/hermes-host-rejections.patch", ...(platform === "win32" ? ["runtime/hermes-clang-cl.patch"] : [])];
+
 /** Repository files whose hashes identify the Hermes producer on `platform`. The producer, the Windows CI
  * controller and both handoff admissions must agree, so they all take the list from here.
  * @param {NodeJS.Platform} platform */
@@ -98,6 +100,7 @@ function hermesSourceFiles(source, names) {
 function samePath(/** @type {unknown} */ actual, /** @type {string} */ expected, /** @type {NodeJS.Platform} */ platform) {
   if (typeof actual !== "string" || !path.isAbsolute(actual)) {return false;} return platform === "win32" ? path.win32.normalize(actual).toLowerCase() === path.win32.normalize(expected).toLowerCase() : path.resolve(actual) === path.resolve(expected);
 }
+
 function validateHermesCMakeCache(/** @type {ReturnType<typeof hermesSdkPlan>} */ plan, /** @type {NodeJS.Platform} */ platform = process.platform) {
   const values = new Map();
   for (const line of readBuildText(path.join(plan.build, "CMakeCache.txt"), 1 << 20).split(/\r?\n/)) {
@@ -119,6 +122,7 @@ function validateHermesCMakeCache(/** @type {ReturnType<typeof hermesSdkPlan>} *
     }
   }
 }
+
 function validateHermesResumeMetadata(/** @type {any} */ result, /** @type {any} */ before,
   /** @type {ReturnType<typeof hermesSdkPlan>} */ plan, /** @type {{files: Record<string, string>, graph: Record<string, string>}} */ recipe,
   /** @type {Record<string, string>} */ fingerprints, /** @type {NodeJS.Platform} */ platform) {
@@ -167,6 +171,7 @@ function validateHermesResumeMetadata(/** @type {any} */ result, /** @type {any}
     }
   }
 }
+
 function validateHermesResumeCache(/** @type {string} */ output, /** @type {ReturnType<typeof hermesSdkPlan>} */ plan,
   /** @type {{files: Record<string, string>, graph: Record<string, string>}} */ recipe, /** @type {Record<string, string>} */ fingerprints,
   /** @type {(args: string[]) => string} */ git, /** @type {NodeJS.Platform} */ platform = process.platform) {
@@ -193,6 +198,7 @@ function validateHermesResumeCache(/** @type {string} */ output, /** @type {Retu
   verifySourceInputs({files: result.sources, graph: {}}, {files: hermesSourceFiles(plan.source, names), graph: {}}, "Hermes resume source");
   return {resultSha256: fileHash(resultPath), result, sources: result.sources, names};
 }
+
 function copyHermesSourceChanges(/** @type {string} */ destination, /** @type {string} */ candidate,
   /** @type {Record<string, string>} */ previous, /** @type {Record<string, string>} */ next, /** @type {NodeJS.Platform} */ platform = process.platform) {
   const names = Object.keys(previous).sort();

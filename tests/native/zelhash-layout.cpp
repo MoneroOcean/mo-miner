@@ -48,6 +48,7 @@ static uint32_t random_word() {
   state ^= state << 5;
   return state;
 }
+
 template <bool GPU_COMPACT>
 static uint32_t recover_leaf(const std::vector<uint32_t> &records,
                              const std::vector<uint32_t> &index, uint32_t bucket, uint32_t slot,
@@ -65,6 +66,7 @@ static uint32_t recover_leaf(const std::vector<uint32_t> &records,
 #include "zelhash_recovery_leaf.inc"
   return next_slot[0];
 }
+
 static void test_layout() {
   require(N == 125 && K == 4 && NUM_ENTRIES == (1ull << 26), "consensus constants");
   require(MAX_SLOTS < (1u << 14) && MAX_SLOTS % 16 == 0, "encoded slot width");
@@ -154,6 +156,7 @@ static void test_layout() {
 #endif
 #endif
 }
+
 static void test_hash() {
   for (unsigned header_case = 0; header_case < 8; ++header_case) {
     uint8_t header[140];
@@ -197,6 +200,7 @@ static void test_hash() {
     }
   }
 }
+
 int main() {
   test_layout();
   test_hash();

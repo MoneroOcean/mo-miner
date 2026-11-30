@@ -65,6 +65,7 @@ using slm_atomic_u32 =
 constexpr unsigned mixed_stride_u32(unsigned L) {
   return 2 * LEVEL_WORDS[L] + LEVEL_NIDX[L];
 }
+
 // Most bucket records do not need a trailing source word. A level-0 source is already its sole leaf
 // prefix; at levels 1..3 the <=26-bit linear source ID fits in dead work bits followed (only where
 // needed) by the unused high seven bits of stored 25-bit prefix indices. Level 4 is the compact-record
@@ -82,6 +83,7 @@ constexpr uint32_t INDEX_MASK = (1u << INDEX_BITS) - 1u;
 constexpr uint32_t low_mask_u32(unsigned bits) {
   return bits >= 32 ? 0xffffffffu : ((1u << bits) - 1u);
 }
+
 // Spare bits a level-L bucket record offers for packing its source ID (work-word and index padding).
 constexpr unsigned bucket_source_capacity(unsigned L) {
   if (L == 0)

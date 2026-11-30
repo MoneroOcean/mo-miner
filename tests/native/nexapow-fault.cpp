@@ -383,6 +383,7 @@ struct Attempt {
       error = std::current_exception();
     }
   }
+
   void unchanged() const {
     require(nonce[0] == 19, "failed attempt committed nonce");
     for (uint8_t v : output)
@@ -415,6 +416,7 @@ static void test(const std::string& name, const std::function<void()>& body) {
   mock_sizes.clear();
   allocations.clear();
 }
+
 static void probe_tests() {
   const auto probe_test = [](const std::string& name, const std::function<void()>& body) {
     test("probe " + name, [&] {
@@ -525,6 +527,7 @@ static void probe_tests() {
     }
   }
 }
+
 int main(int argc, char** argv) {
   std::puts("TAP version 13");
   if (argc > 1 && std::string(argv[1]) == "probe") {

@@ -31,6 +31,7 @@ class ChildProcess extends EventEmitter {
     this.id = info.id; this.pid = info.pid;
     this.stdin.id = info.stdin; this.stdout.id = info.stdout; this.stderr.id = info.stderr;
   }
+
   /** @param {string} event @param {unknown} value */
   receive(event, value) {
     const separator = event.indexOf(":");
@@ -51,14 +52,18 @@ class ChildProcess extends EventEmitter {
       try {this.emit("error", value);} finally {this.finish();}
     } else if (event === "processClose") {this.finish();} else {this.emit(event);}
   }
+
   finish() {if (this.exited && this.closed === 3) {this.closed++; this.emit("close", this.exitCode, this.signalCode);}}
+
   /** @param {NodeJS.Signals} [signal] */
   kill(signal = "SIGTERM") {
     const sent = globalThis.__momProcessKill(this.id, signal);
     if (sent) {this.killed = true;}
     return sent;
   }
+
   ref() {globalThis.__momHandleRef(this.id, true); return this;}
+
   unref() {globalThis.__momHandleRef(this.id, false); return this;}
 }
 

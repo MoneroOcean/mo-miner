@@ -22,6 +22,7 @@ namespace esimd = sycl::ext::intel::esimd;
 inline uint64_t rotl64(uint64_t v, unsigned n) {
   return (v << n) | (v >> (64 - n));
 }
+
 // Accumulate four packed int8 products; unsupported backends retain the scalar-equivalent path.
 template <bool Native> inline int32_t dot4(uint32_t a, uint32_t b, int32_t c) {
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
@@ -187,6 +188,7 @@ template <unsigned FullRounds = 24> inline void sha3f(uint64_t st[25]) {
     st[3] = x3 ^ (~x4 & x0);
   }
 }
+
 // Hash a fixed 32-byte input with SHA3-256 domain separation.
 inline void sha3_256(uint8_t out[32], const uint8_t in[32]) {
   uint64_t st[25]{};
@@ -245,6 +247,7 @@ MOM_WALAHASH_ALWAYS_INLINE void b3_first_block_cv(Blake3Cv& cv, const uint8_t* i
     m[i] = load32_le_dev(input + 4 * i);
   b3_fixed(cv.words, B3_IV, m, 64, 1);
 }
+
 // Hash the nonce-bearing header tail using the cached first-block chaining value.
 MOM_WALAHASH_ALWAYS_INLINE void b3_80_from_cv(uint32_t out[8], const Blake3Cv& cv,
                                               const uint8_t* tail, uint64_t nonce) {
@@ -255,6 +258,7 @@ MOM_WALAHASH_ALWAYS_INLINE void b3_80_from_cv(uint32_t out[8], const Blake3Cv& c
   m[3] = nonce >> 32;
   b3_fixed(out, cv.words, m, 16, 10);
 }
+
 // Hash a fixed 32-byte value with the BLAKE3 root flags.
 MOM_WALAHASH_ALWAYS_INLINE void b3_32(uint32_t out[8], const uint32_t input[8]) {
   uint32_t m[16]{};
@@ -289,6 +293,7 @@ inline KeccakWord& operator^=(KeccakWord& a, KeccakWord b) {
   a.hi ^= b.hi;
   return a;
 }
+
 // Rotate bit-interleaved even/odd halves; odd shifts also swap the halves.
 template <unsigned N> inline KeccakWord keccak_rotl(KeccakWord a) {
 #ifdef WALAHASH_ESIMD
@@ -305,6 +310,7 @@ template <unsigned N> inline KeccakWord keccak_rotl(KeccakWord a) {
             mom_rotate(a.lo, static_cast<uint32_t>(N / 2u))};
 #endif
 }
+
 // Gather alternating bits into one 32-bit half of a bit-interleaved Keccak lane.
 inline uint32_t keccak_compact(uint32_t x) {
   x &= 0x55555555;
@@ -313,6 +319,7 @@ inline uint32_t keccak_compact(uint32_t x) {
   x = (x | (x >> 4)) & 0x00ff00ff;
   return (x | (x >> 8)) & 0xffff;
 }
+
 // Scatter a packed half back into alternating bits of a Keccak lane.
 inline uint32_t keccak_expand(uint32_t x) {
   x &= 0xffff;
@@ -321,11 +328,13 @@ inline uint32_t keccak_expand(uint32_t x) {
   x = (x | (x << 2)) & 0x33333333;
   return (x | (x << 1)) & 0x55555555;
 }
+
 // Convert a little-endian 64-bit lane into even/odd-bit halves for packed permutation.
 inline KeccakWord keccak_pack(uint32_t lo, uint32_t hi) {
   return {keccak_compact(lo) | (keccak_compact(hi) << 16),
           keccak_compact(lo >> 1) | (keccak_compact(hi >> 1) << 16)};
 }
+
 // Recover the ordinary 64-bit lane words from their bit-interleaved halves.
 inline void keccak_unpack(KeccakWord a, uint32_t& lo, uint32_t& hi) {
   lo = keccak_expand(a.lo) | keccak_expand(a.hi) << 1;
@@ -476,6 +485,7 @@ inline void sha3_words_init(KeccakState& a, const uint32_t io[8]) {
   a.a17 = ones;
   a.a20 = ones;
 }
+
 // Complete the final permutation round and extract the first eight digest words.
 inline void sha3_words_finish(KeccakState& a, uint32_t io[8]) {
   // SHA3-256 exposes only the first four lanes. Complete round 24 for that output row instead of

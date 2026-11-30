@@ -139,9 +139,11 @@ MOM_NEXAPOW_FIELD_INLINE Field field_from_u256(const U256& value) {
     result.n[i] = value.w[i];
   return result;
 }
+
 // Canonicalize the selected field representation before conversion or comparison.
 MOM_NEXAPOW_FIELD_INLINE void field_normalize(Field&) {
 }
+
 // Canonicalize as needed and convert field limbs to the shared 8x32 integer representation.
 MOM_NEXAPOW_FIELD_INLINE U256 field_to_u256(const Field& value) {
   U256 result{};
@@ -156,15 +158,18 @@ MOM_NEXAPOW_FIELD_INLINE Field field_mul(const Field& a, const Field& b) {
   field32::mul(result.n, a.n, b.n);
   return result;
 }
+
 // Square exact field values using the backend-selected limb representation.
 MOM_NEXAPOW_FIELD_INLINE Field field_square(const Field& value) {
   Field result{};
   field32::square(result.n, value.n);
   return result;
 }
+
 // Reduce limb magnitude without requiring a fully canonical field encoding.
 MOM_NEXAPOW_FIELD_INLINE void field_normalize_weak(Field&) {
 }
+
 // Subtract modulo the field prime using the backend-selected limb representation.
 MOM_NEXAPOW_FIELD_INLINE Field field_sub(const Field& a, const Field& b) {
   Field result{};
@@ -282,6 +287,7 @@ MOM_NEXAPOW_FIELD_INLINE Field field_mul(const Field& a, const Field& b) {
   mom_nexa_field10_ref::mul(result.n, a.n, b.n);
   return result;
 }
+
 // Square exact field values using the backend-selected limb representation.
 MOM_NEXAPOW_FIELD_INLINE Field field_square(const Field& value) {
   Field result{};
@@ -294,6 +300,7 @@ MOM_NEXAPOW_FIELD_INLINE Field field_square(const Field& value) {
   mom_nexa_field10_ref::square(result.n, value.n);
   return result;
 }
+
 // Reduce limb magnitude without requiring a fully canonical field encoding.
 MOM_NEXAPOW_FIELD_INLINE void field_normalize_weak(Field& value) {
 #ifdef MOM_NEXAPOW_ACPP_PTX_FIELD
@@ -308,6 +315,7 @@ MOM_NEXAPOW_FIELD_INLINE void field_normalize_weak(Field& value) {
     value.n[i] &= 0x3ffffffu;
   }
 }
+
 // Subtract modulo the field prime using the backend-selected limb representation.
 MOM_NEXAPOW_FIELD_INLINE Field field_sub(const Field& a, const Field& b) {
   constexpr uint32_t prime[10] = {

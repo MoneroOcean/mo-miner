@@ -243,7 +243,6 @@ static void check_wave_groups() {
   check_wave_boundary(524288, 524288);
 }
 
-
 static void check_wait() {
   unsetenv("MOM_PEARLHASH_STATS");
   activation_status = hipSuccess;

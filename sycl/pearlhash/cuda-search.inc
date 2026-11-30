@@ -26,6 +26,7 @@ struct PearlHashCudaSearch {
     return sycl::get_native<sycl::backend::ext_oneapi_cuda>(device);
 #endif
   }
+
   // Require the CUDA backend and async int8 tensor hardware before probing the optional NVRTC path.
   static bool supports(sycl::queue& q, std::string* const reason = nullptr) {
     const auto unavailable = [&](const std::string& message) {

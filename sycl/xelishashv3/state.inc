@@ -36,10 +36,12 @@ public:
       sycl_wait_and_throw(queue.memcpy(lut, host, sizeof(host)), device);
     }
   }
+
   // Drain kernels before the members free their work, LUT, result, and scratch allocations.
   ~State() {
     sycl_cleanup_noexcept("xelishashv3 wait", [&] { queue.wait_and_throw(); });
   }
+
   // Grow per-nonce scratch within both allocation and total-memory limits. A failed allocation
   // keeps the previous scratch; the old buffer is released only after its replacement exists.
   void ensure(unsigned count) {

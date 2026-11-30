@@ -19,6 +19,7 @@ function packingLogReceipts(output) {
 
 /** @param {string} value */
 const absolute = value => typeof value === "string" && path.isAbsolute(value) && value.length <= 4096 && !/[\0\r\n]/.test(value);
+
 /** @typedef {{source: string, output: string, upx: string, upxSha256: string}} PackOptions */
 /** Validate all paths and content inputs before creating output; retain any failed stage for
  * diagnosis, never retry a weaker/forced packing mode or overwrite an existing artifact.

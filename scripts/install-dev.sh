@@ -161,6 +161,7 @@ BASE_INSTALLED=0
 # mirror still exits 0 with an incomplete index. Bound every apt call and, when an install fails,
 # refresh the index and retry instead of failing the whole provisioning.
 APT_OPTIONS=(-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
+
 apt_update() {
   local attempt
   ((APT_UPDATED)) && return 0
@@ -171,6 +172,7 @@ apt_update() {
   done
   return 1
 }
+
 apt_install() {
   local attempt
   apt_update

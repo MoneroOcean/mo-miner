@@ -36,6 +36,7 @@ struct ProofAxis {
     }
     return true;
   }
+
   // The t-th canonical origin in increasing order. For these tiling patterns the origins'
   // openings partition every full period, so tiles(extent) covers each index exactly once.
   constexpr uint32_t origin(uint32_t t) const {
@@ -51,6 +52,7 @@ struct ProofAxis {
   constexpr uint32_t origins_per_period() const {
     return stride[0] * (stride[1] / period(0)) * (stride[2] / period(1));
   }
+
   // Openings that fit inside full periods of an axis of `extent` indices.
   constexpr uint32_t tiles(uint32_t extent) const {
     return extent / period(2) * origins_per_period();
@@ -59,6 +61,7 @@ struct ProofAxis {
     return count() > 0 && origin >= 0 && extent > 0 && canonical(static_cast<uint32_t>(origin)) &&
            uint64_t(origin) + span() <= uint64_t(extent);
   }
+
   // Config-block encoding: (stride / inner period - 1, length - 1) per dimension.
   constexpr std::array<uint8_t, 6> bytes() const {
     std::array<uint8_t, 6> out{};

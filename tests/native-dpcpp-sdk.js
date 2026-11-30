@@ -7,6 +7,7 @@ const {tempDir} = require("./common/temp-dir");
 const roots = Object.fromEntries(["dpcpp", "emhash", "umf", "levelZero", "computeHeaders", "hwloc", "openclLoader", "openclHeaders"].map(n => [n, "/source/" + n]));
 const tools = {cmake: "/tools/cmake", ninja: "/tools/ninja"};
 const plan = () => linuxStaticSdkPlan(roots, "/sdk/dpcpp", "/sdk/cuda", "/jit/compiler.o", "/new/linux-sdk", tools, 2);
+
 /** @param {import("node:test").TestContext} t */
 function jit(t) {
   const root = tempDir(t, "mom-dpcpp-sdk-");

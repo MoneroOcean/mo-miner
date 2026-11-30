@@ -14,6 +14,7 @@ const repo = path.resolve(__dirname, "..");
 /** Literal cross-toolchain paths must not become CMake lists, interpolation or extra flags.
  * @param {unknown} value @returns {value is string} */
 const literal = value => typeof value === "string" && path.isAbsolute(value) && !/[;"$\\]/.test(value) && !Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
+
 /** @param {string} value */
 const cmake = value => {if (value.includes("]==]")) {throw new Error("Invalid CMake literal");} return "[==[" + value + "]==]";};
 
@@ -177,4 +178,5 @@ if (require.main === module) {
     buildWindowsStaticSdk(sources, config, sdk, cuda, output);
   } catch (error) {console.error(error instanceof Error ? error.message : "Windows SDK build failed"); process.exitCode = 1;}
 }
+
 module.exports = {windowsSourceJitInputs, windowsStaticSdkPlan, buildWindowsStaticSdk};

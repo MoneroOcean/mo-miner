@@ -304,10 +304,12 @@ function verifyGnuHeaders(output, target) {
 
 /** @param {string} output @returns {any} Legacy Linux reader keeps its existing dynamic receipt shape. */
 function verifyLinuxGnuHeaders(output) {return verifyGnuHeaders(output, linuxTarget);}
+
 /** @param {string} sysroot @param {string} output @param {Package[]} records */
 function prepareWindowsGnuHeaders(sysroot, output, records) {
   return prepareGnuHeaders(windowsTarget, output, records, {sysroot});
 }
+
 /** @param {string} output @returns {GnuHeadersResult} */
 function verifyWindowsGnuHeaders(output) {return verifyGnuHeaders(output, windowsTarget);}
 

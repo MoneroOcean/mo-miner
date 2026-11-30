@@ -10,6 +10,7 @@ const localSdk = require("./build-local-native-sdk"), localRocm = require("./bui
   {verifyLinuxLlvmAdmission} = require("./build-native-llvm-sdk"), nativeCi = require("./native-ci-linux-sources");
 const repo = path.resolve(__dirname, ".."), catalogFile = path.join(repo, "runtime/windows-amdhip.json");
 const catalog = /** @type {AmdhipCatalog} */ (require("../runtime/windows-amdhip.json"));
+
 /** @param {object} value */
 function freezeTree(value) {for (const child of Object.values(value)) {if (child && typeof child === "object") {freezeTree(child);}} Object.freeze(value);}
 freezeTree(catalog);
@@ -41,20 +42,25 @@ function absolute(value) {
   return typeof value === "string" && value.length > 0 && value.length <= 4096 && path.isAbsolute(value) &&
   path.resolve(value) === value && !Array.from(value).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
 }
+
 /** @param {unknown} value */
 function provenancePath(value) {return typeof value === "string" && value.length > 0 && value.length <= 4096 && !/[\r\n\0]/.test(value);}
+
 /** @param {unknown} value */
 function safeGitPath(value) {
   return typeof value === "string" && value.length > 0 && value.length <= 512 && !value.includes("\\") &&
     value.split("/").every(part => part && part !== "." && part !== ".." && /^[A-Za-z0-9._+-]+$/.test(part));
 }
+
 /** @param {unknown} value */
 function safeLeaf(value) {
   return typeof value === "string" && value.length > 0 && value.length <= 255 && /^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(value) &&
     !/[. ]$/.test(value) && !/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(value);
 }
+
 /** @param {unknown} value */
 function safeToolPath(value) {return typeof value === "string" && value.startsWith("bin/") && safeLeaf(value.slice(4));}
+
 /** @param {string} file @param {string} label @param {number} maximum @param {bigint} [maxLinks] */
 function regularSnapshot(file, label, maximum, maxLinks = 1n) {
   if (!absolute(file)) {throw new Error("Windows AMD " + label + " path must be canonical and absolute");}
@@ -63,14 +69,17 @@ function regularSnapshot(file, label, maximum, maxLinks = 1n) {
       stat.size > BigInt(maximum) || fs.realpathSync(file) !== file) {throw new Error("Windows AMD " + label + " must be a bounded canonical regular file: " + file);}
   return stat;
 }
+
 /** @param {import("node:fs").BigIntStats} a @param {import("node:fs").BigIntStats} b */
 function sameSnapshot(a, b) {return a.dev === b.dev && a.ino === b.ino && a.nlink === b.nlink && a.size === b.size && a.mode === b.mode && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;}
+
 /** @param {string} file @param {string} label @param {number} bytes @param {string} sha256 @param {number} maximum */
 function verifyFile(file, label, bytes, sha256, maximum) {
   const before = regularSnapshot(file, label, maximum), actualSha256 = sourceIO.fileHash(file), after = regularSnapshot(file, label, maximum);
   if (!sameSnapshot(before, after) || Number(after.size) !== bytes || actualSha256 !== sha256) {throw new Error("Windows AMD " + label + " differs from its pinned bytes: " + file);}
   return {before, bytes, sha256: actualSha256};
 }
+
 /** Re-read the on-disk catalog so the require cache is never the sole trust source. @returns {AmdhipCatalog} */
 function windowsAmdhipCatalog() {
   const before = regularSnapshot(catalogFile, "catalog", 32 << 10), disk = readBuildJson(catalogFile), after = regularSnapshot(catalogFile, "catalog", 32 << 10);
@@ -104,6 +113,7 @@ function windowsAmdhipCatalog() {
   }
   return catalog;
 }
+
 /** @returns {ReturnType<typeof sourceInputs>} */
 function amdhipRecipe() {return sourceInputs(repo, [], recipeFiles);}
 
@@ -117,6 +127,7 @@ function runPaths(env) {
   const output = path.join(runnerTemp, "native-windows-amdhip-" + suffix);
   return {suffix, runnerTemp, source: rocmRoot, output};
 }
+
 /** @param {string} output @param {string} runnerTemp @param {string} expected */
 function newDestination(output, runnerTemp, expected) {
   if (!absolute(output) || output !== expected || path.dirname(output) !== runnerTemp || output.startsWith(repo + path.sep)) {
@@ -384,6 +395,7 @@ async function prepareLocalAmdhipWindows(input, environment = process.env, depen
 
 /** POSIX write bits are an admission invariant; Windows has no equivalent read-only directory semantics. @param {import("node:fs").BigIntStats} stat */
 function writableMode(stat) {return process.platform !== "win32" && (stat.mode & 0o222n) !== 0n;}
+
 /** @param {string} directory @returns {AmdhipReceipt} */
 function admitWindowsAmdhip(directory) {
   const selected = windowsAmdhipCatalog();

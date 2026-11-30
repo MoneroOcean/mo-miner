@@ -64,6 +64,7 @@ $python = (Get-Command python.exe -ErrorAction Stop).Source
 $buildContext = Initialize-MomIncrementalBuild $obj @($python, $acpp, $clang, $PSCommandPath,
   (Join-Path $RepoRoot 'scripts\windows-incremental-build.ps1')) @($ToolchainDir,
   $(if ($Backend -eq 'hip') { $HipPath } else { $CudaPath }), $env:VCToolsInstallDir, $env:WindowsSdkDir)
+
 function Invoke-IncrementalCompile([string]$Exe, [string[]]$CompilerArgs, [string]$Source, [string]$Object, [string]$Name) {
   $task = New-MomCompileTask $Exe $CompilerArgs $Source $Object $Name $buildContext
   if ($task.Skip) { Write-Host "  [cached] $Name"; return }

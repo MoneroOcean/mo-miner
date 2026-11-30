@@ -517,6 +517,7 @@ const {
   jobFromPoolMessage,
 } = poolJobs;
 module.exports.switch_pool = switchPool;
+
 // Expected work per share, in the unit each algorithm reports its hashrate in; null if unknown.
 /** @param {PoolJob} job @returns {bigint | number | null} */
 function jobTargetWork(job) {
@@ -719,6 +720,7 @@ function releasePendingJob(pool_id, setJob) {
   delete state.pending_job;
   if (pendingJob) {routePoolMessage(pool_id, pendingJob, setJob);}
 }
+
 /**
  * @param {number} pool_id
  * @param {boolean} isError
