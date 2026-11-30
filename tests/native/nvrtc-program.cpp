@@ -394,6 +394,16 @@ int main(int argc, char** argv) {
              "--gpu-architecture=compute_80"), "CN native/forward compiler target changed");
     if (fault == 25 || fault == 26)
       check(counts.code_size == 1 && counts.code == 0, "invalid output size reached retrieval");
+    // The log size counts the terminating NUL (here a whole 4096-byte buffer): the message ends at the
+    // log text, and a log that could not be read adds nothing.
+    if (cn_variant && fault == 4) {
+      const std::string log = "\nfake compiler diagnostic";
+      check(reason.size() > log.size() && reason.compare(reason.size() - log.size(), log.size(), log) == 0,
+            "compile log not trimmed at its terminator");
+    }
+    if (cn_variant && fault == 6)
+      check(reason.find('\0') == reason.npos && reason.find('\n') == reason.npos,
+            "unreadable compile log reached the message");
     std::puts("PASS actual-source NVRTC lifetime");
     return 0;
   } catch (const std::exception& error) {
