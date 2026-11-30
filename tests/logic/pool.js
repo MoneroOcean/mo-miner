@@ -566,6 +566,23 @@ describe("Malformed input and transport errors", () => {
     assert.equal(logs[0].includes(String.fromCharCode(27)), false);
   });
 
+  test("a login response whose job is not an object is a malformed login job", async () => {
+    const previousLogError = helper.log_err;
+    /** @type {string[]} */
+    const logs = [];
+    helper.log_err = (message) => logs.push(message);
+    try {
+      await withMockPool({}, async ({socket}) => {
+        pool.connect_pool_throttle(0, unexpectedPoolJob);
+        socket.emit("data", Buffer.from(JSON.stringify({id: 1, error: null, result: {id: "worker", job: "x"}}) + "\n"));
+        assert.equal(socket.destroyed, true);
+      });
+    } finally {
+      helper.log_err = previousLogError;
+    }
+    assert.match(logs.join("\n"), /Malformed login job: expected a job object/);
+  });
+
   test("socket errors log only a safe transport code", async () => {
     const previousLogError = helper.log_err;
     /** @type {string[]} */

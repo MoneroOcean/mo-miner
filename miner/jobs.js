@@ -510,6 +510,7 @@ module.exports = ({
     if (job.algo !== "c30" && job.algo !== "verthash") {
       job.noncebytes = poolJob.noncebytes || job.noncebytes || 4;
       job.nonceoffset = poolJob.nonceoffset !== undefined ? poolJob.nonceoffset :
+        // CryptoNote blobs carry the nonce at byte 39; GhostRider's 80-byte Bitcoin header at 76.
         job.nonceoffset ?? (job.algo === "ghostrider" ? 76 : 39);
     }
 

@@ -885,6 +885,7 @@ function poolResponseHandler(pool_id, id) {
     return typeof id === "number" && pool.pending_cortex_submit_ids?.delete(id)
       ? handleShareResponse : ignorePoolResponse;
   }
+  // Share submits use id 3, and pool_write counts the pending ones.
   if (id === 3 && pool.pending_submit_count > 0) {
     return handleShareResponse;
   }
@@ -1110,6 +1111,7 @@ const {connectPoolThrottle} = require("./pool/connection")({
   pool_log1: poolLog1,
   poolErrorText, pool_log_json: poolLogJson, pool_message: receivePoolMessage, pool_str: poolName,
   usesMiningSubscribe,
+  // Late-bound: tests replace module.exports.pool_write and switch_pool after this module loads.
   poolWrite: (...args) => module.exports.pool_write(...args),
   switchPool: (...args) => module.exports.switch_pool(...args),
 });

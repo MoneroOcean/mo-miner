@@ -523,8 +523,7 @@ module.exports = ({
    * @returns {json is PoolMessage & {result: UnknownRecord & {job: UnknownRecord}}}
    */
   function isLoginJob(json) {
-    return hasLoginJob(json) && json.id === 1 &&
-      isObject(json.result) && isObject(json.result["job"]);
+    return isObject(json.result) && isObject(json.result["job"]);
   }
 
   /** @param {UnknownRecord & {job: UnknownRecord}} result @returns {PoolJob | null} */
@@ -636,13 +635,6 @@ module.exports = ({
     }
   }
 
-  /** @param {(job: PoolJob) => MiningJob} setJob */
-  function reactivatePrimaryPool(setJob) {
-    const primaryPool = global.opt.pool_ids.primary;
-    if (primaryPool === null) {return null;}
-    return activateAlivePool(primaryPool, setJob, "the primary");
-  }
-
   /** @param {number} activePool @param {(job: PoolJob) => MiningJob} setJob */
   function reactivateBackupPool(activePool, setJob) {
     for (let pool_id = 0; pool_id < global.opt.pools.length; ++pool_id) {
@@ -677,7 +669,9 @@ module.exports = ({
     }
 
     // select already alive pool if possible, except donate pool (starting from primary pool)
-    const aliveJob = reactivatePrimaryPool(setJob) || reactivateBackupPool(activePool, setJob);
+    const primaryPool = global.opt.pool_ids.primary;
+    const aliveJob = (primaryPool !== null && activateAlivePool(primaryPool, setJob, "the primary")) ||
+      reactivateBackupPool(activePool, setJob);
     if (aliveJob) {
       return aliveJob;
     }
@@ -1003,10 +997,9 @@ module.exports = ({
   /** @param {number} pool_id @param {PoolMessage} json @returns {PoolJob | null} */
   function jobFromPoolMessage(pool_id, json) {
     const pool = poolAt(pool_id);
+    // The login response (id 1) may carry the first job.
     if (json.id === 1 && hasLoginJob(json)) {
-      if (!isLoginJob(json)) {
-        throw new Error("Malformed login job: expected response id 1");
-      }
+      if (!isLoginJob(json)) {throw new Error("Malformed login job: expected a job object");}
       const rawJob = json.result.job;
       const messageAlgo = json.result["algo"] ?? rawJob["algo"];
       const loginAlgo = typeof messageAlgo === "string" ? normalizeAlgoName(messageAlgo) : null;

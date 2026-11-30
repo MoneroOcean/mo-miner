@@ -54,6 +54,7 @@ module.exports = ({
   /** @type {string | null} */
   let hashrateJobIdentity = null;
   const MAX_PENDING_CORTEX_SUBMITS = 4096;
+  // Starts at the ctxc_submitLogin id 72, so Cortex shares use 73 and up.
   let cortexSubmitId = 72;
 
   function nextCortexSubmitId() {

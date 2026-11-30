@@ -204,8 +204,9 @@ module.exports = ({
     return result;
   }
 
-  // Narrow opt.algo_params to what this run may mine. A fixed algorithm keeps only its own entry
-  // (with --job.dev applied); automatic mode keeps discovered algorithms restricted to the requested
+  // Narrow opt.algo_params to what this run may mine. A fixed algorithm gets its own entry with --job.dev
+  // applied and keeps every other discovered algorithm narrowed to its devices, so donation can fall back
+  // to a measured algorithm; automatic mode keeps discovered algorithms restricted to the requested
   // devices and per-device process budget. Measured perf is reset when the effective device geometry
   // changed. Returns false when nothing remains. Requires addAlgoParams to have run first.
   function prepareAlgoParams() {
