@@ -971,17 +971,29 @@ module.exports = ({
     return job;
   }
 
-  /** @type {ReadonlyMap<string, {
-   *   minimumParams: number,
-   *   decode: (pool: PoolConfig, json: ArrayPoolMessage) => PoolJob | null,
-   * }>} */
-  const arrayJobProtocols = new Map([
-    ["raven", {minimumParams: 6, decode: ravenNotifyJob}],
-    ["verthash", {minimumParams: 9, decode: verthashNotifyJob}],
-    ["eth", {minimumParams: 4, decode: ethNotifyJob}],
-    ["conflux", {minimumParams: 4, decode: confluxNotifyJob}],
-    ["erg", {minimumParams: 7, decode: ergNotifyJob}],
-    ["zelhash", {minimumParams: 8, decode: equihashNotifyJob}],
+  /** A dialect recognises its job notifications by shape once the pool's protocol is known.
+   * @template {PoolMessage} T @param {(json: PoolMessage) => json is T} matches
+   * @param {(pool: PoolConfig, json: T) => PoolJob | null} decode */
+  const notifyDialect = (matches, decode) => ({matches: /** @type {(json: PoolMessage) => boolean} */ (matches),
+    decode: /** @type {(pool: PoolConfig, json: PoolMessage) => PoolJob | null} */ (decode)});
+  /** @param {number} minimumParams @param {(pool: PoolConfig, json: ArrayPoolMessage) => PoolJob | null} decode */
+  const arrayDialect = (minimumParams, decode) => notifyDialect(
+    /** @type {(json: PoolMessage) => json is ArrayPoolMessage} */ (json => isArrayNotification(json, minimumParams)), decode);
+
+  // Protocol-specific job notifications. A pool has one protocol, so at most one entry applies.
+  const notifyDialects = new Map([
+    ["raven", arrayDialect(6, ravenNotifyJob)],
+    ["verthash", arrayDialect(9, verthashNotifyJob)],
+    ["eth", arrayDialect(4, ethNotifyJob)],
+    ["conflux", arrayDialect(4, confluxNotifyJob)],
+    ["erg", arrayDialect(7, ergNotifyJob)],
+    ["zelhash", arrayDialect(8, equihashNotifyJob)],
+    ["echelon", notifyDialect(isNexaJobNotification, nexaNotifyJob)],
+    ["ironfish", notifyDialect(isIronfishJobNotification, ironfishNotifyJob)],
+    ["kaspa", notifyDialect(isKaspaJobNotification, kaspaNotifyJob)],
+    ["hoosat", notifyDialect(isKaspaJobNotification, kaspaNotifyJob)],
+    ["xelis", notifyDialect(isXelisJobNotification, xelisNotifyJob)],
+    ["beam", notifyDialect(isBeamJobNotification, beamNotifyJob)],
   ]);
 
   // Decode a pool message into a PoolJob for the pool's dialect, or return null if it is not a job.
@@ -1027,26 +1039,8 @@ module.exports = ({
       }
       return commitSubmitMode(null, json.params);
     }
-    const arrayProtocol = arrayJobProtocols.get(protocol);
-    if (arrayProtocol && isArrayNotification(json, arrayProtocol.minimumParams)) {
-      return commitSubmitMode(protocol, arrayProtocol.decode(pool, json));
-    }
-    if (protocol === "echelon" && isNexaJobNotification(json)) {
-      return commitSubmitMode("echelon", nexaNotifyJob(pool, json));
-    }
-    if (protocol === "ironfish" && isIronfishJobNotification(json)) {
-      return commitSubmitMode("ironfish", ironfishNotifyJob(pool, json));
-    }
-    if ((protocol === "kaspa" || protocol === "hoosat") && isKaspaJobNotification(json)) {
-      return commitSubmitMode(protocol, kaspaNotifyJob(pool, json));
-    }
-    if (protocol === "xelis" && isXelisJobNotification(json)) {
-      return commitSubmitMode("xelis", xelisNotifyJob(pool, json));
-    }
-    if (protocol === "beam" && isBeamJobNotification(json)) {
-      return commitSubmitMode("beam", beamNotifyJob(pool, json));
-    }
-    return null;
+    const dialect = notifyDialects.get(protocol);
+    return dialect?.matches(json) ? commitSubmitMode(protocol, dialect.decode(pool, json)) : null;
   }
 
   return {
