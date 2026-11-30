@@ -602,6 +602,21 @@ describe("Malformed input and transport errors", () => {
 });
 
 describe("Subscription authorization and early jobs", () => {
+  test("MOM_PEARLHASH_LOGIN switches PearlHash pools to the login dialect", async () => {
+    for (const forced of [false, true]) {
+      if (forced) {process.env["MOM_PEARLHASH_LOGIN"] = "1";}
+      try {
+        await withMockPool({pool: {protocol: "pearlhash"}}, async ({socket, writes}) => {
+          pool.connect_pool_throttle(0, unexpectedPoolJob);
+          socket.emit("connect");
+          assert.equal(writes[0]?.method, forced ? "login" : "mining.subscribe");
+        });
+      } finally {
+        delete process.env["MOM_PEARLHASH_LOGIN"];
+      }
+    }
+  });
+
   test("subscribe opt-out keeps Beam, Conflux, and XELIS on login requests", async () => {
     for (const protocol of ["beam", "conflux", "xelis"]) {
       await withMockPool({pool: {protocol, use_subscribe: false}}, async ({socket, writes}) => {

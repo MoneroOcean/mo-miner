@@ -476,6 +476,27 @@ describe("CLI lifecycle and runtime boundaries", () => {
     assert.deepEqual(miner.exitCodes, [0]);
   });
 
+  // The pipe accepts only "close"; anything longer than 64 bytes before a newline is treated as a
+  // broken controller and closes the miner too.
+  for (const [name, input, closes] of [
+    ["ignores other complete commands", "status\n", false],
+    ["closes on an unterminated line beyond its bound", "x".repeat(65), true],
+    ["closes on a terminated line beyond its bound", "x".repeat(65) + "\n", true],
+  ]) {
+    test(`mine control pipe ${name}`, async () => {
+      const stdin = new PassThrough();
+      const miner = await loadMinerWithStubs({
+        argv: ["node", "mom.js", "mine", "pool.example:1", "user", "--bench_algo_params", "0"],
+        env: {MOM_BENCHMARK_CONTROL_STDIN: "1", MOM_SKIP_MSR: "1"},
+        stdin, algoParams: {},
+      });
+      stdin.write(input);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(stdin.destroyed, closes);
+      assert.deepEqual(miner.workerCloseDeadlines, closes ? [null] : []);
+    });
+  }
+
   test("controlled mine waits for the core and live workers before exiting", async () => {
     const stdin = new PassThrough();
     /** @type {EventEmitter & {exitCode: number | null, signalCode: string | null, killed: boolean}} */

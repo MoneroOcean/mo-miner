@@ -162,6 +162,15 @@ describe("Capability negotiation and PearlHash seeds", () => {
     ]) {
       assert.throws(() => setNegotiatedJob({...work, ...invalid}), /PearlHash seed/);
     }
+    // Three workers 2^31 apart need seeds beyond 32 bits, so no start seed fits the partition.
+    const crowded = await loadMinerWithStubs();
+    configurePearl(crowded, ["mo-native", "pearl-seed-split"]);
+    const crowdedParams = crowded.global.opt.algo_params["pearlhash"];
+    assert.ok(crowdedParams);
+    crowdedParams.dev = "cpu^3";
+    crowded.global.opt.job.dev = "cpu^3";
+    assert.throws(() => crowded.getSetJob()({...work, nonce_slot: 0, nonce_stride: 2147483648}),
+      /PearlHash seed range is exhausted/);
 
     const benchmark = await loadMinerWithStubs({
       argv: ["node", "mom.js", "bench", "pearlhash"], waitForMessageType: "bench",
