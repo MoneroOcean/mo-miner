@@ -249,17 +249,15 @@ function parseDeviceEntry(entry, algo = "") {
   if (!Number.isSafeInteger(deviceIndex) || deviceIndex > 1023) {
     throw new Error(`${device} index must be at most 1023`);
   }
-  const tuning = parseExpandedTuning(algo, match[3], text);
-  if (match[2]) {
-    const mainValue = Number.parseInt(match[2], 10);
-    const field = device.startsWith("cpu") ? "intensity" : primaryTuningField(algo);
-    if (fixedIntensityAlgos.has(algo) && field === "intensity" && mainValue !== 1) {
-      throw new Error(`${text}.intensity must be 1 for ${algo}`);
-    }
-    if (tuning[field] && tuning[field] !== mainValue) {
-      throw new Error(`${text} specifies conflicting ${field} values`);
-    }
-    Object.assign(tuning, {[field]: validateInteger(field, mainValue, `${text}.${field}`)});
+  let tuning = parseExpandedTuning(algo, match[3], text);
+  // `*N` and `*[...]` are alternatives in the pattern, so N is the entry's only tuning value. On a GPU it is
+  // exactly `*[<main field>=N]`, with the same per-algorithm checks; on a CPU it is the batch size.
+  if (match[2] && device.startsWith("gpu")) {
+    tuning = validateTuning(algo, {[primaryTuningField(algo)]: match[2]}, text);
+  } else if (match[2]) {
+    const intensity = validateInteger("intensity", match[2], `${text}.intensity`);
+    if (fixedIntensityAlgos.has(algo) && intensity !== 1) {throw new Error(`${text}.intensity must be 1 for ${algo}`);}
+    tuning = {intensity};
   }
   const processes = match[4] ? Number(match[4]) : 1;
   if (!Number.isSafeInteger(processes) || processes > 1024) {

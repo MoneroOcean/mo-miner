@@ -4802,6 +4802,11 @@ int main(int argc, char** argv) {
       });
       assert.equal(gpuTuning.formatDeviceList(gpuTuning.parseDeviceList("gpu1*256", "beamhash3")),
         "gpu1*[workgroup=256]");
+      // The GPU `*N` shorthand gets the same per-algorithm checks as `*[<main field>=N]`.
+      assert.throws(() => gpuTuning.parseDeviceList("gpu1*100", "pearlhash"), /m must be a multiple of 32/);
+      assert.throws(() => gpuTuning.parseDeviceList("gpu1*20", "beamhash3"), /workgroup must be a multiple of 16/);
+      assert.throws(() => gpuTuning.parseDeviceList("gpu1*100", "rx/0"), /intensity is not supported for rx\/0/);
+      assert.deepEqual(gpuTuning.parseDeviceEntry("cpu*4", "rx/0").tuning, {intensity: 4});
       assert.throws(() => gpuTuning.parseDeviceList("gpu1*[]", "kawpow"), /must not be empty/);
       assert.throws(() => gpuTuning.parseDeviceList("gpu1[intensity=2]", "kawpow"),
         /invalid device entry/);
