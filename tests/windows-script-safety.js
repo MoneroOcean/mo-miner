@@ -14,7 +14,8 @@ test.describe("Windows script safety", {concurrency: false}, () => {
     ? path.join(process.env["SystemRoot"] || process.env["WINDIR"] || "C:\\Windows",
       "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
     : "";
-  const hasPwsh = WINDOWS && spawnSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-Command", "exit 0"], {
+  const pwsh = WINDOWS ? "pwsh.exe" : "pwsh";
+  const hasPwsh = spawnSync(pwsh, ["-NoProfile", "-NonInteractive", "-Command", "exit 0"], {
     encoding: "utf8", windowsHide: true, timeout: 30000,
   }).status === 0;
   const DPCPP_ASSET = "dpcpp-cuda-win-v7.1.1.tar.gz";
@@ -52,6 +53,18 @@ test.describe("Windows script safety", {concurrency: false}, () => {
   function readSource(file) {
     return fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
   }
+
+  test("the CI retry wrapper validates limits before launching its command", {skip: !hasPwsh}, () => {
+    const retry = path.join(repo, "scripts/ci/retry.ps1");
+    for (const [minutes, attempts] of [["1", "1"], ["0", "1"], ["1", "0"], ["1", "-2"]]) {
+      const valid = minutes === "1" && attempts === "1";
+      const result = spawnSync(pwsh, ["-NoProfile", "-File", retry, "-Minutes", String(minutes), "-Attempts",
+        String(attempts), "--", process.execPath, "-e", "console.log(12345)"], {encoding: "utf8", timeout: 30000});
+      assert.equal(result.status, valid ? 0 : 1, result.stderr);
+      assert.equal(result.stdout.trim(), valid ? "12345" : "");
+      if (!valid) {assert.match(result.stderr, /must be positive/);}
+    }
+  });
 
   test("Windows worker builds share strict job-count resolution", {skip: !WINDOWS}, t => {
     const fixture = makeFixture();

@@ -7,7 +7,7 @@ const ciSources = require("../native-ci-linux-sources"),
   ciTar = require("../native-ci-tar"),
   ciWindowsLlvm = require("../native-ci-windows-llvm"),
   dpcppInputs = require("../native-dpcpp-cuda-inputs");
-const {ciSuffix} = require("../native-ci-job");
+const {ciSuffix, runNativeCiCli} = require("../native-ci-job");
 const {ciDeadline, boundedStepMs, runBoundedNode} = require("./job");
 const {hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot} = require("../build-source-inputs");
 const {sdkComponents} = require("../prepare-native-sdk-sources");
@@ -217,12 +217,7 @@ function main(command) {
 }
 
 if (require.main === module) {
-  try {
-    main(process.argv[2]);
-  } catch (error) {
-    console.error("[native-ci] " + (error instanceof Error ? error.message : String(error)));
-    process.exitCode = 1;
-  }
+  runNativeCiCli(() => main(process.argv[2]));
 }
 
 module.exports = {jobEnvironment, sealComponent};

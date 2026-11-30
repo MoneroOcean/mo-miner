@@ -101,7 +101,7 @@ test.describe("Native default-application compilation boundary", () => {
     const text = fs.readFileSync(script, "utf8");
     const commands = [...text.matchAll(/run\((?:cxx|process\.env\["CC"\] \|\| "cc"), \[([\s\S]*?)\],\s*path\.join\(output/g)]
       .map(match => match[1] || "").filter(args => args.includes('"-c"'));
-    assert.equal(commands.length, 9, "inspect every maintained host compilation, including looped sources");
+    assert.equal(commands.length, 6, "inspect every compiler invocation, including shared and looped sources");
     assert.ok(commands.some(args => args.includes('path.join(repo, "sycl/cuda-images.cpp")')),
       "the embedded CUDA image table must be compiled into the application");
     for (const args of commands) {assert.match(args, /"-fPIC"/, args.slice(0, 120));}

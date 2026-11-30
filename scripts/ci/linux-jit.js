@@ -4,6 +4,7 @@
 // the proof-only runtime fixture, then the isolated static DPC++ component. Phase handoffs stay the
 // same pinned local state archives the former per-phase jobs exchanged as artifacts.
 const chain = require("./chain");
+const {runNativeCiCli} = require("../native-ci-job");
 
 const phases = Object.freeze(["configure", "support", "targets", "frontend", "link", "static-dpcpp"]);
 
@@ -36,11 +37,8 @@ function runLinuxJitChain(environment = process.env) {
 module.exports = {phases};
 
 if (require.main === module) {
-  try {
+  runNativeCiCli(() => {
     if (process.argv.length !== 2) {throw new Error("Usage: linux-jit.js");}
     runLinuxJitChain();
-  } catch (error) {
-    console.error("[native-ci] " + (error instanceof Error ? error.message : String(error)));
-    process.exitCode = 1;
-  }
+  });
 }

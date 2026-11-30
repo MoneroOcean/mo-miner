@@ -5,6 +5,7 @@
 // an externally pinned predecessor state. Phase deadlines never outlive the merged job; the 8-hour run
 // deadline recorded in the state also covers the downstream host-component job.
 const path = require("node:path"), chain = require("./chain");
+const {runNativeCiCli} = require("../native-ci-job");
 
 /** Maintained phase order and the state-archive suffix each phase produces. */
 /** @type {ReadonlyArray<readonly [string, string]>} */
@@ -54,11 +55,8 @@ function runWindowsLlvmChain(environment = process.env) {
 module.exports = {phases, phaseEnvironment};
 
 if (require.main === module) {
-  try {
+  runNativeCiCli(() => {
     if (process.argv.length !== 2) {throw new Error("Usage: windows-llvm.js");}
     runWindowsLlvmChain();
-  } catch (error) {
-    console.error("[native-ci] " + (error instanceof Error ? error.message : String(error)));
-    process.exitCode = 1;
-  }
+  });
 }

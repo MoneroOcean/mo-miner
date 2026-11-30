@@ -4,7 +4,7 @@
 // then pack through the existing release API. No compiler, SDK or miner runs here.
 const fs = require("node:fs"), path = require("node:path");
 const ci = require("../native-ci-tar"), {fileHash, readBuildJson} = require("../build-source-inputs");
-const {applicationBuildFiles, releaseArtifactNames, sha256Pin, runnerPath, admitReleaseFile} = require("../native-ci-job");
+const {applicationBuildFiles, releaseArtifactNames, sha256Pin, runnerPath, admitReleaseFile, runNativeCiCli} = require("../native-ci-job");
 const {packNativeEntrypoint} = require("../build-release");
 const {prepareNativePackingTool} = require("../prepare-native-packing-tool");
 
@@ -83,8 +83,5 @@ function main(command) {
 module.exports = {packingPlan, packNative};
 
 if (require.main === module) {
-  try {main(process.argv[2]);} catch (error) {
-    console.error("[native-ci] " + (error instanceof Error ? error.message : String(error)));
-    process.exitCode = 1;
-  }
+  runNativeCiCli(() => main(process.argv[2]));
 }

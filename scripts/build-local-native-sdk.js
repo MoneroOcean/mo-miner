@@ -838,66 +838,26 @@ function buildLocalNativeSdk(options = {}, dependencies = {}) {
 
   // A scope runs synchronously; its child must prove the effective cgroup-v2 limits before acquisition.
   invoke("systemd memory-limit preflight", process.execPath, [__filename, "--memory-probe"]);
-  const compilerFetch = path.join(root, "compiler-fetch"), compilerSources = path.join(root, "compiler-sources"),
-    buildInputs = path.join(root, "llvm-inputs"), llvmOutput = path.join(root, "llvm21"),
-    sourceReceipt = path.join(compilerSources, "sources.json");
-  let sourcesReused = false;
-  if (canonicalBuildDirectory(compilerSources, "Prepared compiler sources", true)) {
-    regularFile(sourceReceipt, "Prepared compiler source receipt");
-    verifyCompilerSourceRoots(sourceReceipt, compilerSources);
-    invoke("compiler source re-admission", process.execPath, [__filename, "--audit-support", "compiler-sources", root]);
-    verifyCompilerSourceRoots(sourceReceipt, compilerSources); sourcesReused = true;
-  } else {
+  const {compilerFetch, compilerSources, buildInputs, llvmSdk: llvmOutput} = supportPaths(root);
+  const sourceReceipt = path.join(compilerSources, "sources.json");
+  const sourcesReused = canonicalBuildDirectory(compilerSources, "Prepared compiler sources", true);
+  if (!sourcesReused) {
     if (!canonicalBuildDirectory(compilerFetch, "Compiler source fetch", true)) {
       invoke("pinned compiler source fetch", process.execPath, [producer("fetch-native-sdk-sources.js"), "compiler", tools.git, compilerFetch, "--allow-network"]);
     }
     regularFile(path.join(compilerFetch, "roots.json"), "Fetched compiler source roots");
     invoke("offline compiler source preparation", process.execPath,
       [producer("prepare-native-sdk-sources.js"), "compiler", path.join(compilerFetch, "roots.json"), compilerSources]);
-    regularFile(sourceReceipt, "Prepared compiler source receipt");
-    verifyCompilerSourceRoots(sourceReceipt, compilerSources);
-    invoke("compiler source re-admission", process.execPath, [__filename, "--audit-support", "compiler-sources", root]);
-    verifyCompilerSourceRoots(sourceReceipt, compilerSources);
   }
+  regularFile(sourceReceipt, "Prepared compiler source receipt");
+  verifyCompilerSourceRoots(sourceReceipt, compilerSources);
+  invoke("compiler source re-admission", process.execPath, [__filename, "--audit-support", "compiler-sources", root]);
+  verifyCompilerSourceRoots(sourceReceipt, compilerSources);
 
-  let llvmReused = false, llvmResumed = false;
-  if (canonicalBuildDirectory(llvmOutput, "LLVM output", true)) {
-    const result = path.join(llvmOutput, "result.json");
-    if (fs.lstatSync(result, {throwIfNoEntry: false})) {
-      regularFile(result, "Completed LLVM admission receipt");
-      invoke("LLVM 21 source SDK re-admission", process.execPath, [__filename, "--audit-support", "llvm-sdk", root]); llvmReused = true;
-    } else {
-      const configured = readConfigureState(path.join(llvmOutput, "configured.json"), llvmOutput),
-        buildComplete = path.join(llvmOutput, "build-complete.json"), installReceipt = path.join(llvmOutput, "install.json");
-      let missing = false;
-      const phasesToBuild = [];
-      // Public phase commands re-admit the configure receipt and every preceding immutable phase.
-      for (const phase of configured.phases) {
-        const phaseFile = path.join(llvmOutput, "phase-" + phase + ".json"), exists = fs.lstatSync(phaseFile, {throwIfNoEntry: false});
-        if (exists && missing) {throw new Error("LLVM interrupted build phases are not a contiguous prefix; partial output preserved: " + llvmOutput);}
-        if (exists) {regularFile(phaseFile, "LLVM phase receipt");} else {missing = true; phasesToBuild.push(phase);}
-      }
-      if (missing && fs.lstatSync(buildComplete, {throwIfNoEntry: false})) {
-        throw new Error("LLVM build-complete receipt exists with a missing phase; partial output preserved: " + llvmOutput);
-      }
-      for (const phase of phasesToBuild) {
-        invoke("LLVM 21 build phase " + phase, process.execPath,
-          [producer("build-native-llvm-sdk.js"), "build", llvmOutput, phase]);
-      }
-      if (!fs.lstatSync(buildComplete, {throwIfNoEntry: false})) {
-        throw new Error("LLVM final phase receipt is incomplete; partial output preserved: " + llvmOutput);
-      }
-      regularFile(buildComplete, "LLVM build-complete receipt");
-      if (fs.lstatSync(installReceipt, {throwIfNoEntry: false})) {regularFile(installReceipt, "LLVM install receipt");} else {
-        if (fs.lstatSync(configured.prefix, {throwIfNoEntry: false})) {
-          throw new Error("LLVM install prefix exists without its receipt; partial output preserved: " + llvmOutput);
-        }
-        invoke("LLVM 21 install", process.execPath, [producer("build-native-llvm-sdk.js"), "install", llvmOutput]);
-      }
-      invoke("LLVM 21 audit", process.execPath, [producer("build-native-llvm-sdk.js"), "audit", llvmOutput]);
-      invoke("LLVM 21 source SDK re-admission", process.execPath, [__filename, "--audit-support", "llvm-sdk", root]); llvmResumed = true;
-    }
-  } else {
+  const existing = canonicalBuildDirectory(llvmOutput, "LLVM output", true);
+  const result = path.join(llvmOutput, "result.json");
+  const llvmReused = existing && Boolean(fs.lstatSync(result, {throwIfNoEntry: false}));
+  if (!existing) {
     if (!canonicalBuildDirectory(buildInputs, "LLVM source archive cohort", true)) {
       invoke("pinned LLVM source archive fetch", process.execPath, [producer("fetch-native-sdk-sources.js"), "build", buildInputs, "--allow-network"]);
     }
@@ -906,14 +866,40 @@ function buildLocalNativeSdk(options = {}, dependencies = {}) {
     regularFile(archive, "Pinned LLVM 21.1.8 source archive");
     invoke("LLVM 21 configure", process.execPath, [producer("build-native-llvm-sdk.js"), "configure", archive, llvmOutput,
       tools.cmake, tools.ninja, tools.cc, tools.cxx, String(jobs)]);
-    for (const phase of readConfigureState(path.join(llvmOutput, "configured.json"), llvmOutput).phases) {
-      invoke("LLVM 21 build phase " + phase, process.execPath, [producer("build-native-llvm-sdk.js"), "build", llvmOutput, phase]);
-    }
-    invoke("LLVM 21 install", process.execPath, [producer("build-native-llvm-sdk.js"), "install", llvmOutput]);
-    invoke("LLVM 21 audit", process.execPath, [producer("build-native-llvm-sdk.js"), "audit", llvmOutput]);
-    invoke("LLVM 21 source SDK re-admission", process.execPath, [__filename, "--audit-support", "llvm-sdk", root]);
   }
-  return {workspace: root, compilerFetch, compilerSources, buildInputs, llvmSdk: llvmOutput, sourcesReused, llvmReused, llvmResumed, jobs, memoryMax: localMemoryMax(env)};
+  if (llvmReused) {
+    regularFile(result, "Completed LLVM admission receipt");
+  } else {
+    const configured = readConfigureState(path.join(llvmOutput, "configured.json"), llvmOutput),
+      buildComplete = path.join(llvmOutput, "build-complete.json"), installReceipt = path.join(llvmOutput, "install.json");
+    const phasesToBuild = [];
+    // Public phase commands re-admit the configure receipt and every preceding immutable phase.
+    for (const phase of configured.phases) {
+      const phaseFile = path.join(llvmOutput, "phase-" + phase + ".json"), exists = fs.lstatSync(phaseFile, {throwIfNoEntry: false});
+      if (exists && phasesToBuild.length) {throw new Error("LLVM interrupted build phases are not a contiguous prefix; partial output preserved: " + llvmOutput);}
+      if (exists) {regularFile(phaseFile, "LLVM phase receipt");} else {phasesToBuild.push(phase);}
+    }
+    if (phasesToBuild.length && fs.lstatSync(buildComplete, {throwIfNoEntry: false})) {
+      throw new Error("LLVM build-complete receipt exists with a missing phase; partial output preserved: " + llvmOutput);
+    }
+    for (const phase of phasesToBuild) {
+      invoke("LLVM 21 build phase " + phase, process.execPath,
+        [producer("build-native-llvm-sdk.js"), "build", llvmOutput, phase]);
+    }
+    if (!fs.lstatSync(buildComplete, {throwIfNoEntry: false})) {
+      throw new Error("LLVM final phase receipt is incomplete; partial output preserved: " + llvmOutput);
+    }
+    regularFile(buildComplete, "LLVM build-complete receipt");
+    if (fs.lstatSync(installReceipt, {throwIfNoEntry: false})) {regularFile(installReceipt, "LLVM install receipt");} else {
+      if (fs.lstatSync(configured.prefix, {throwIfNoEntry: false})) {
+        throw new Error("LLVM install prefix exists without its receipt; partial output preserved: " + llvmOutput);
+      }
+      invoke("LLVM 21 install", process.execPath, [producer("build-native-llvm-sdk.js"), "install", llvmOutput]);
+    }
+    invoke("LLVM 21 audit", process.execPath, [producer("build-native-llvm-sdk.js"), "audit", llvmOutput]);
+  }
+  invoke("LLVM 21 source SDK re-admission", process.execPath, [__filename, "--audit-support", "llvm-sdk", root]);
+  return {workspace: root, compilerFetch, compilerSources, buildInputs, llvmSdk: llvmOutput, sourcesReused, llvmReused, llvmResumed: existing && !llvmReused, jobs, memoryMax: localMemoryMax(env)};
 }
 
 /** @param {string[]} argv @param {()=>unknown} [verifyScope] */
@@ -956,30 +942,22 @@ function main(argv, verifyScope = verifyCurrentMemoryScope) {
     return;
   }
   if (command === "support") {
-    const root = workspaceOption(args, command) || defaultWorkspace(), paths = supportPaths(root),
-      result = buildLocalNativeSupportSdk({workspace: root, compilerFetch: paths.compilerFetch, compilerSources: paths.compilerSources,
-        buildInputs: paths.buildInputs, llvmSdk: paths.llvmSdk});
+    const result = buildLocalNativeSupportSdk(supportPaths(workspaceOption(args, command) || defaultWorkspace()));
     console.log(`[native-sdk] Linux static support SDKs admitted at ${result.workspace}; remaining release SDKs and packaging were not run.`);
     return;
   }
   if (command === "compiler-inputs") {
-    const root = workspaceOption(args, command) || defaultWorkspace(), paths = supportPaths(root),
-      result = buildLocalCompilerInputs({workspace: root, compilerFetch: paths.compilerFetch, compilerSources: paths.compilerSources,
-        buildInputs: paths.buildInputs, llvmSdk: paths.llvmSdk});
+    const result = buildLocalCompilerInputs(supportPaths(workspaceOption(args, command) || defaultWorkspace()));
     console.log(`[native-sdk] Local DPC++/CUDA inputs admitted at ${result.workspace}; remaining release SDKs and packaging were not run.`);
     return;
   }
   if (command === "gnu-headers") {
-    const root = workspaceOption(args, command) || defaultWorkspace(), paths = supportPaths(root),
-      result = buildLocalGnuHeaders({workspace: root, compilerFetch: paths.compilerFetch, compilerSources: paths.compilerSources,
-        buildInputs: paths.buildInputs, llvmSdk: paths.llvmSdk});
+    const result = buildLocalGnuHeaders(supportPaths(workspaceOption(args, command) || defaultWorkspace()));
     console.log(`[native-sdk] Local GNU target headers admitted at ${result.root}; remaining release SDKs and packaging were not run.`);
     return;
   }
   if (command === "jit-resources") {
-    const root = workspaceOption(args, command) || defaultWorkspace(), paths = supportPaths(root),
-      result = buildLocalLinuxJitResources({workspace: root, compilerFetch: paths.compilerFetch, compilerSources: paths.compilerSources,
-        buildInputs: paths.buildInputs, llvmSdk: paths.llvmSdk});
+    const result = buildLocalLinuxJitResources(supportPaths(workspaceOption(args, command) || defaultWorkspace()));
     console.log(`[native-sdk] Linux CPU JIT resources admitted at ${result.root}; no JIT SDK, GPU, runtime or release package was built.`);
     return;
   }

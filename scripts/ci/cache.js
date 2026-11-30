@@ -6,7 +6,7 @@
 // release never sees which way the root was obtained.
 const fs = require("node:fs"), path = require("node:path"), {createHash} = require("node:crypto");
 const {fileHash, sourceInputs} = require("../build-source-inputs");
-const {appendWorkflowOutputs, ciSuffix, ciBuildJobs} = require("../native-ci-job");
+const {appendWorkflowOutputs, ciSuffix, ciBuildJobs, runNativeCiCli} = require("../native-ci-job");
 
 const repo = path.resolve(__dirname, "../..");
 
@@ -34,11 +34,8 @@ function cacheKey(name, environment = process.env) {
 module.exports = {cacheKey};
 
 if (require.main === module) {
-  try {
+  runNativeCiCli(() => {
     if (process.argv.length !== 3) {throw new Error("Usage: cache.js <name>");}
     appendWorkflowOutputs(process.env, cacheKey(process.argv[2] || ""));
-  } catch (error) {
-    console.error("[native-ci] " + (error instanceof Error ? error.message : String(error)));
-    process.exitCode = 1;
-  }
+  });
 }

@@ -6,7 +6,7 @@
 const fs = require("node:fs"), path = require("node:path"), chain = require("./chain");
 const ciTar = require("../native-ci-tar"),
   ciWindowsLlvm = require("../native-ci-windows-llvm"), {fileHash} = require("../build-source-inputs");
-const {ciSuffix} = require("../native-ci-job");
+const {ciSuffix, runNativeCiCli} = require("../native-ci-job");
 const {linuxLlvmToolHandoffInputs} = require("../native-linux-llvm-tools");
 const {windowsControllerHandoffInputs} = require("../native-windows-controller-handoff");
 
@@ -127,7 +127,7 @@ function runWindowsJitChain(environment = process.env) {
 module.exports = {phases, hostSdkDeadline, phaseEnvironment};
 
 if (require.main === module) {
-  try {
+  runNativeCiCli(() => {
     const command = process.argv[2];
     if (process.argv.length !== 3 || !["compose", "chain"].includes(command || "")) {throw new Error("Usage: windows-jit.js compose|chain");}
     if (command === "chain") {
@@ -136,8 +136,5 @@ if (require.main === module) {
       const exports = composeWindowsJitInputs(process.env);
       fs.appendFileSync(process.env["GITHUB_ENV"] || "", Object.entries(exports).map(([key, value]) => `${key}=${value}`).join("\n") + "\n");
     }
-  } catch (error) {
-    console.error("[native-ci] " + (error instanceof Error ? error.message : String(error)));
-    process.exitCode = 1;
-  }
+  });
 }

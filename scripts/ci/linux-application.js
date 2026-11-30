@@ -10,7 +10,7 @@ const {spawn} = require("node:child_process");
 const ciRelease = require("../native-ci-linux-release"),
   ciSources = require("../native-ci-linux-sources"),
   ciTar = require("../native-ci-tar");
-const {appendWorkflowOutputs, applicationBuildFiles, applicationBuildName, ciSuffix} = require("../native-ci-job");
+const {appendWorkflowOutputs, applicationBuildName, writeApplicationBuildEvidence, ciSuffix} = require("../native-ci-job");
 const {fileHash, readBuildJson} = require("../build-source-inputs");
 const {canonicalFile} = require("./seal");
 const {boundedStepMs} = require("./job");
@@ -153,30 +153,18 @@ function bindApplicationHandoff(environment = process.env) {
     configRecord = applicationFile(configPath, "derived application config", 8 << 20);
   assertApplicationReceipts(readBuildJson(receiptPath), readBuildJson(entrypointPath), {binary, receiptPath, configPath,
     bytes: artifact.bytes, sha256: artifact.sha256, receiptSha256: resultRecord.sha256, configSha256: configRecord.sha256});
-  fs.mkdirSync(evidenceRoot, {mode: 0o700});
-  for (const [source, name, sha256] of /** @type {Array<[string, string, string]>} */ ([[configPath, "application-config.json", configRecord.sha256],
-    [entrypointPath, "entrypoint.json", entrypointRecord.sha256], [receiptPath, "result.json", resultRecord.sha256]])) {
-    const destination = path.join(evidenceRoot, name);
-    fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL);
-    if (fileHash(source) !== sha256 || fileHash(destination) !== sha256) {throw new Error("Linux application evidence copy changed: " + name);}
-  }
   const handoff = {version: 1, format: "mom-linux-application-build-handoff-v1",
-    target: "x86_64-unknown-linux-gnu", artifact: {file: "mom", bytes: artifact.bytes, sha256: artifact.sha256},
-    config: {file: "application-config.json", sha256: configRecord.sha256},
-    producerReceipt: {file: "result.json", sha256: resultRecord.sha256},
-    entrypointReceipt: {file: "entrypoint.json", sha256: entrypointRecord.sha256},
-    buildOnly: true, executed: false, publicationQualified: false};
-  const handoffFile = path.join(evidenceRoot, "handoff.json");
-  fs.writeFileSync(handoffFile, JSON.stringify(handoff, null, 2) + "\n", {flag: "wx", mode: 0o444});
-  const handoffSha256 = fileHash(handoffFile), packed = ciTar.packState(archive, "/tmp", [evidenceName], remainingMs(plan.deadline, 5 * 60 * 1000)),
-    expectedMembers = [evidenceName, ...applicationBuildFiles.map(name => evidenceName + "/" + name)].sort(),
-    members = ciTar.listState(archive, [evidenceName], remainingMs(plan.deadline, 5 * 60 * 1000)).map(name => name.replace(/\/$/, "")).sort();
+      target: "x86_64-unknown-linux-gnu", artifact: {file: "mom", bytes: artifact.bytes, sha256: artifact.sha256},
+      config: {file: "application-config.json", sha256: configRecord.sha256},
+      producerReceipt: {file: "result.json", sha256: resultRecord.sha256},
+      entrypointReceipt: {file: "entrypoint.json", sha256: entrypointRecord.sha256},
+      buildOnly: true, executed: false, publicationQualified: false},
+    handoffSha256 = writeApplicationBuildEvidence({evidenceRoot, evidenceName, archive, handoff, tar: ciTar,
+      remainingMs: () => remainingMs(plan.deadline, 5 * 60 * 1000),
+      evidence: [[configPath, handoff.config], [entrypointPath, handoff.entrypointReceipt], [receiptPath, handoff.producerReceipt]]});
   const runtimeStat = fs.lstatSync(binary), outputStat = fs.lstatSync(environment["GITHUB_OUTPUT"] || "");
-  if (packed.bytes < 1 || packed.bytes > 128 << 20 || members.join("\0") !== expectedMembers.join("\0") ||
-      fileHash(handoffFile) !== handoffSha256 ||
-      artifact.identity.dev !== runtimeStat.dev || artifact.identity.ino !== runtimeStat.ino || artifact.identity.size !== runtimeStat.size ||
-      fileHash(binary) !== artifact.sha256 || fileHash(configPath) !== configRecord.sha256 ||
-      fileHash(receiptPath) !== resultRecord.sha256 || fileHash(entrypointPath) !== entrypointRecord.sha256 ||
+  if (artifact.identity.dev !== runtimeStat.dev || artifact.identity.ino !== runtimeStat.ino || artifact.identity.size !== runtimeStat.size ||
+      fileHash(binary) !== artifact.sha256 ||
       !outputStat.isFile() || outputStat.isSymbolicLink()) {
     throw new Error("Linux application runtime or compact evidence changed while sealing");
   }

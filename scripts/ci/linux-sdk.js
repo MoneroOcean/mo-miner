@@ -15,7 +15,7 @@ const ciJit = require("../native-ci-linux-jit"),
   {auditGnuHeaders} = require("../prepare-native-gnu-headers");
 const {fileHash, readBuildJson, readCanonicalBuildJson} = require("../build-source-inputs");
 const {canonicalFile} = require("./seal");
-const {appendWorkflowOutputs} = require("../native-ci-job");
+const {appendWorkflowOutputs, runNativeCiCli} = require("../native-ci-job");
 
 const repo = path.resolve(__dirname, "../..");
 const windowsTarget = "x86_64-w64-windows-gnu";
@@ -224,10 +224,5 @@ function main(args) {
 module.exports = {assertLinuxJitResourceResult, sealLinuxJitResources, windowsJitInputPins, main};
 
 if (require.main === module) {
-  try {
-    main(process.argv.slice(2));
-  } catch (error) {
-    console.error("[native-ci] " + (error instanceof Error ? error.message : String(error)));
-    process.exitCode = 1;
-  }
+  runNativeCiCli(() => main(process.argv.slice(2)));
 }

@@ -8,7 +8,7 @@ const fs = require("node:fs"), path = require("node:path"), crypto = require("no
 const {isDeepStrictEqual} = require("node:util");
 const {windowsHostSdkEnvironment, windowsHostSdkPaths} = require("../native-ci-windows-llvm");
 const {hasExactBuildFields, fileHash, readCanonicalBuildJson} = require("../build-source-inputs");
-const {applicationBuildFiles, applicationBuildName, ciSuffix, ciBuildJobs} = require("../native-ci-job");
+const {applicationBuildName, writeApplicationBuildEvidence, ciSuffix, ciBuildJobs, runNativeCiCli} = require("../native-ci-job");
 const {ciDeadline, boundedStepMs} = require("./job");
 
 const repo = path.resolve(__dirname, "../.."), intelRoot = "/opt/intel/oneapi/compiler/2026.2",
@@ -446,32 +446,17 @@ function runSeal(environment = process.env) {
     {configSha256, resultSha256, artifact}) || fs.existsSync(evidenceRoot)) {
     throw new Error("Windows application receipts, same-run GPU cohort or runtime executable failed sealing");
   }
-  fs.mkdirSync(evidenceRoot, {mode: 0o700});
-  /** @type {Array<[string, string, string]>} */
-  const evidence = [[configFile, "application-config.json", configSha256],
-    [resultFile, "result.json", resultSha256], [entrypointFile, "entrypoint.json", entrypointSha256]];
-  for (const [source, name, sha256] of evidence) {
-    const destination = path.join(evidenceRoot, name);
-    fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL);
-    if (fileHash(destination) !== sha256 || fileHash(source) !== sha256) {throw new Error("Windows application build evidence copy changed: " + name);}
-  }
   const handoff = {version: 1, format: "mom-windows-application-build-handoff-v1",
       target: "x86_64-pc-windows-msvc", artifact: {file: "mom.exe", bytes: artifact.bytes, sha256: artifact.sha256},
       config: {file: "application-config.json", sha256: configSha256},
       producerReceipt: {file: "result.json", sha256: resultSha256},
       entrypointReceipt: {file: "entrypoint.json", sha256: entrypointSha256},
       gpuHandoffs: config.application.gpuHandoffs, buildOnly: true, executed: false, publicationQualified: false},
-    handoffFile = path.join(evidenceRoot, "handoff.json");
-  fs.writeFileSync(handoffFile, JSON.stringify(handoff, null, 2) + "\n", {flag: "wx", mode: 0o444});
-  const handoffSha256 = fileHash(handoffFile), packed = ci.packState(archive, "/tmp", [evidenceName], remainingMs(deadline, 5 * 60 * 1000, 0)),
-    expectedMembers = [evidenceName, ...applicationBuildFiles
-      .map(name => `${evidenceName}/${name}`)].sort(),
-    members = ci.listState(archive, [evidenceName], remainingMs(deadline, 5 * 60 * 1000, 0)).map(name => name.replace(/\/$/, "")).sort();
-  if (packed.bytes < 1 || packed.bytes > 128 << 20 || !sha256Pattern.test(handoffSha256) ||
-      members.join("\0") !== expectedMembers.join("\0") || fileHash(handoffFile) !== handoffSha256 ||
-      artifact.identity.dev !== fs.lstatSync(executable).dev || artifact.identity.ino !== fs.lstatSync(executable).ino ||
-      fileHash(executable) !== artifact.sha256 || fileHash(configFile) !== configSha256 ||
-      fileHash(resultFile) !== resultSha256 || fileHash(entrypointFile) !== entrypointSha256) {
+    handoffSha256 = writeApplicationBuildEvidence({evidenceRoot, evidenceName, archive, handoff, tar: ci,
+      remainingMs: () => remainingMs(deadline, 5 * 60 * 1000, 0),
+      evidence: [[configFile, handoff.config], [resultFile, handoff.producerReceipt], [entrypointFile, handoff.entrypointReceipt]]});
+  if (artifact.identity.dev !== fs.lstatSync(executable).dev || artifact.identity.ino !== fs.lstatSync(executable).ino ||
+      fileHash(executable) !== artifact.sha256) {
     throw new Error("Windows application runtime or compact build handoff changed during sealing");
   }
   const bundleSha256 = fileHash(archive);
@@ -490,11 +475,8 @@ if (require.main === module) {
   /** @type {Record<string, () => void>} */
   const commands = {pins: () => runPins(), build: () => runBuild(), seal: () => runSeal()};
   const command = commands[process.argv[2] || ""];
-  try {
+  runNativeCiCli(() => {
     if (!command || process.argv.length !== 3) {throw new Error("Usage: windows-application.js pins|build|seal");}
     command();
-  } catch (error) {
-    console.error("[native-ci] " + (error instanceof Error ? error.message : String(error)));
-    process.exitCode = 1;
-  }
+  });
 }

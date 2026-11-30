@@ -6,7 +6,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const {fileHash} = require("../build-source-inputs");
-const {appendWorkflowOutputs} = require("../native-ci-job");
+const {appendWorkflowOutputs, runNativeCiCli} = require("../native-ci-job");
 
 // The shared same-run handoff bound; it matches the producer and consumer tar admission limits.
 const maxHandoffBytes = 16 * 1024 ** 3;
@@ -51,10 +51,5 @@ function seal(args, environment = process.env) {
 module.exports = {maxHandoffBytes, canonicalFile, seal};
 
 if (require.main === module) {
-  try {
-    seal(process.argv.slice(2));
-  } catch (error) {
-    console.error("[native-ci] " + (error instanceof Error ? error.message : String(error)));
-    process.exitCode = 1;
-  }
+  runNativeCiCli(() => seal(process.argv.slice(2)));
 }

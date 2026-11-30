@@ -64,8 +64,8 @@ const python = process.env["PYTHON"] || runnablePython(commandPath("python3") ? 
 /** @param {string} gypFile @returns {string} */
 function gypRoot(gypFile) {return path.dirname(path.dirname(gypFile));}
 
-/** @param {import("node:test").TestContext} context @param {0 | 1} nativeCore @param {string} osName @returns {{mom: string, core: string, directory: string} | undefined} */
-function generate(context, nativeCore, osName = "win") {
+/** @param {import("node:test").TestContext} context @param {0 | 1} nativeCore @param {string} osName @param {string} targetArch @returns {{mom: string, core: string, directory: string} | undefined} */
+function generate(context, nativeCore, osName = "win", targetArch = "x64") {
   if (!gyp || !python) {
     context.skip("Python GYP is unavailable for the disposable graph generation");
     return undefined;
@@ -73,7 +73,7 @@ function generate(context, nativeCore, osName = "win") {
   const output = tempDir(context, "mom-native-windows-core-gyp-");
   const packageRoot = gypRoot(gyp);
   const args = [gyp, path.join(root, "binding.gyp"), "-f", "make", "--generator-output", output,
-    "-Goutput_dir=.", `-DOS=${osName}`, "-Dtarget_arch=x64", `-Dmom_native_core=${nativeCore}`, "-Dmom_native_uv_include=/sdk/libuv/include", "-Dlibrary=shared_library",
+    "-Goutput_dir=.", `-DOS=${osName}`, `-Dtarget_arch=${targetArch}`, `-Dmom_native_core=${nativeCore}`, "-Dmom_native_uv_include=/sdk/libuv/include", "-Dlibrary=shared_library",
     "-Dvisibility=default", "-Dnode_root_dir=/tmp/node", `-Dnode_gyp_dir=${fixtureNodeGypDir}`,
     `-Dmodule_root_dir=${root}`, "-Dnode_engine=v8", "-Dnode_lib_file=/tmp/node/node.lib",
     "-Dstandalone_static_library=1", "-I", path.join(packageRoot, "addon.gypi"), `--depth=${root}`];
@@ -352,6 +352,14 @@ test.describe("Windows opt-in native Core GYP graph", () => {
     assert.ok([...objects].every((object) => !object.includes("VirtualMemory_win.o")));
     assert.ok([...objects].every((object) => !object.includes("cn_main_loop.asm.o")));
     assert.match(linux.mom, /sycl\.a/);
+  });
+
+  test("selects the Linux CPU sources for the configured architecture", {skip: process.platform !== "linux"}, t => {
+    const arm = generate(t, 0, "linux", "arm64");
+    if (!arm) {return;}
+    assert.match(arm.mom, /BasicCpuInfo_arm\.o/);
+    assert.match(arm.mom, /jit_compiler_a64_static\.o/);
+    assert.doesNotMatch(arm.mom, /jit_compiler_x86_static\.o|argon2_x86_avx2\.a|-DHAVE_AVX|-DXMRIG_FEATURE_MSR/);
   });
 
   test("emits the Core MSVS project shape with an explicit fake descriptor (configure only)", (t) => {

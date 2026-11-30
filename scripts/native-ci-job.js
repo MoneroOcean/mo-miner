@@ -20,6 +20,29 @@ function validCiSuffix(value) {return typeof value === "string" && /^[a-z0-9][a-
 
 const applicationBuildFiles = Object.freeze(["application-config.json", "entrypoint.json", "handoff.json", "result.json"]);
 
+/** Seal the three pinned producer receipts and handoff under their exact archive member names.
+ * @param {{evidenceRoot:string,evidenceName:string,archive:string,handoff:object,
+ * evidence:Array<[string,{file:string,sha256:string}]>,tar:Pick<typeof import("./native-ci-tar"),"packState"|"listState">,
+ * remainingMs:()=>number}} input */
+function writeApplicationBuildEvidence({evidenceRoot, evidenceName, archive, evidence, handoff, tar, remainingMs}) {
+  fs.mkdirSync(evidenceRoot, {mode: 0o700});
+  for (const [source, {file, sha256}] of evidence) {
+    const destination = path.join(evidenceRoot, file);
+    fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL);
+    if (fileHash(source) !== sha256 || fileHash(destination) !== sha256) {throw new Error("Application evidence copy changed: " + file);}
+  }
+  const file = path.join(evidenceRoot, "handoff.json");
+  fs.writeFileSync(file, JSON.stringify(handoff, null, 2) + "\n", {flag: "wx", mode: 0o444});
+  const digest = fileHash(file), packed = tar.packState(archive, "/tmp", [evidenceName], remainingMs()),
+    expected = [evidenceName, ...applicationBuildFiles.map(name => evidenceName + "/" + name)].sort(),
+    members = tar.listState(archive, [evidenceName], remainingMs()).map(name => name.replace(/\/$/, "")).sort();
+  if (packed.bytes < 1 || packed.bytes > 128 << 20 || members.join("\0") !== expected.join("\0") ||
+      fileHash(file) !== digest || evidence.some(([source, pin]) => fileHash(source) !== pin.sha256)) {
+    throw new Error("Application evidence changed during sealing");
+  }
+  return digest;
+}
+
 /** Shared build handoff name for the producers, packer and package job.
  * @param {string} platform @param {string} suffix */
 function applicationBuildName(platform, suffix) {return `native-${platform}-application-build-${suffix}`;}
@@ -119,6 +142,14 @@ function appendWorkflowOutputs(environment, values) {
   fs.appendFileSync(output, lines.map(([key, value]) => key + "=" + value).join("\n") + "\n", {encoding: "utf8"});
 }
 
+/** Run one synchronous native CI CLI command with the workflow's stable error prefix. @param {() => unknown} action */
+function runNativeCiCli(action) {
+  try {action();} catch (error) {
+    console.error("[native-ci] " + (error instanceof Error ? error.message : String(error)));
+    process.exitCode = 1;
+  }
+}
+
 /** Resolve tool paths to canonical executable files because the OpenSSL producer rejects aliases.
  * @param {string} file */
 function canonicalExecutable(file) {
@@ -167,5 +198,5 @@ function runNodeProcessGroup(script, args, environment, timeoutMs) {
 }
 
 module.exports = {ciSuffix, validCiSuffix, ciBuildJobs, ciScopedEntries, removeTree, runNode, runNodeProcessGroup, jsonHash,
-  appendWorkflowOutputs, canonicalExecutable, ioOpenSslChildTimeout,
-  applicationBuildFiles, applicationBuildName, releaseArtifactNames, sha256Pin, runnerPath, admitReleaseFile};
+  appendWorkflowOutputs, runNativeCiCli, canonicalExecutable, ioOpenSslChildTimeout,
+  applicationBuildFiles, applicationBuildName, writeApplicationBuildEvidence, releaseArtifactNames, sha256Pin, runnerPath, admitReleaseFile};

@@ -531,45 +531,36 @@ async function main() {
   run(process.env["CC"] || "cc", ["-std=gnu11", "-O2", "-fPIC", "-DNDEBUG", "-fno-strict-aliasing",
     "-fno-strict-overflow", ...includes.flatMap((dir) => ["-I", dir]),
     "-c", cSource, "-o", object], path.join(output, "compile.log"));
-  const host = path.join(output, "console.o");
   const cxx = gpuInputs?.cxx || process.env["CXX"] || "c++";
-  run(cxx, ["-std=c++17", "-O2", "-fPIC", "-DNDEBUG", "-Wall", "-Wextra", "-Werror",
-    ...(cpuCore ? ["-DMOM_NATIVE_RUNTIME"] : []),
-    ...[...includes, path.join(source, "API"), path.join(source, "API", "jsi"),
-      path.join(source, "public")].flatMap((dir) => ["-isystem", dir]),
-    "-c", path.join(repo, "runtime", "host.cpp"), "-o", host],
-  path.join(output, "host.log"));
-  const loop = path.join(output, "event-loop.o");
-  const processObjects = ["process", "main", "services", "nvidia-metadata"].map((name) => {
-    const outputObject = path.join(output, `${name}.o`);
-    run(cxx, ["-std=c++17", "-O2", "-fPIC", "-DNDEBUG", "-Wall", "-Wextra", "-Werror",
-      ...(name === "services" ? ["-DMOM_EMBEDDED_APP_RESOURCES", "-I", output] : []),
-      ...(name === "main" && sourceFreshness ? ["-DMOM_NATIVE_ACPP_CACHE", "-I", output] : []),
-      ...(name === "nvidia-metadata" && nvml ? ["-DMOM_NATIVE_NVML_METADATA", "-I", path.join(output, "nvml")] : []),
-      ...[...includes, path.join(source, "API"), path.join(source, "API", "jsi"),
-        path.join(source, "public"), path.join(opensslRoot, "include")].flatMap((dir) => ["-isystem", dir]),
-      "-c", path.join(repo, "runtime", `${name}.cpp`), "-o", outputObject], path.join(output, `${name}.log`));
-    return outputObject;
-  });
-  run(cxx, ["-std=c++17", "-O2", "-fPIC", "-DNDEBUG", "-Wall", "-Wextra", "-Werror", "-isystem", path.join(source, "API", "jsi"),
-    "-isystem", path.join(opensslRoot, "include"),
-    ...ioFlags,
-    "-c", path.join(repo, "runtime", "event-loop.cpp"), "-o", loop], path.join(output, "loop.log"));
+  const jsi = path.join(source, "API", "jsi"), sslFlags = ["-isystem", path.join(opensslRoot, "include")];
+  const hostIncludes = [...includes, path.join(source, "API"), jsi, path.join(source, "public")].flatMap(dir => ["-isystem", dir]);
+  /** All controller TUs use the same codegen and warnings. Keep per-source include order and
+   * the historical object/log names used by the link plan and build diagnostics.
+   * @param {string} name @param {string[]} flags @param {string} [objectName] @param {string} [logName] */
+  function compileRuntime(name, flags, objectName = name, logName = name) {
+    const object = path.join(output, objectName + ".o");
+    run(cxx, ["-std=c++17", "-O2", "-fPIC", "-DNDEBUG", "-Wall", "-Wextra", "-Werror", ...flags,
+      "-c", path.join(repo, "runtime", name + ".cpp"), "-o", object], path.join(output, logName + ".log"));
+    return object;
+  }
+  const host = compileRuntime("host", [...(cpuCore ? ["-DMOM_NATIVE_RUNTIME"] : []), ...hostIncludes], "console");
+  const processObjects = ["process", "main", "services", "nvidia-metadata"].map(name => compileRuntime(name, [
+    ...(name === "services" ? ["-DMOM_EMBEDDED_APP_RESOURCES", "-I", output] : []),
+    ...(name === "main" && sourceFreshness ? ["-DMOM_NATIVE_ACPP_CACHE", "-I", output] : []),
+    ...(name === "nvidia-metadata" && nvml ? ["-DMOM_NATIVE_NVML_METADATA", "-I", path.join(output, "nvml")] : []),
+    ...hostIncludes, ...sslFlags]));
+  const loop = compileRuntime("event-loop", ["-isystem", jsi, ...sslFlags, ...ioFlags], "event-loop", "loop");
   fs.writeFileSync(path.join(output, "tls-roots.inc"),
     `static constexpr char kTlsRoots[] = ${JSON.stringify(tls.rootCertificates.join("\n"))};\n`);
-  const crypto = path.join(output, "tls.o");
-  run(cxx, ["-std=c++17", "-O2", "-fPIC", "-DNDEBUG", "-Wall", "-Wextra", "-Werror", "-I", output,
-    "-isystem", path.join(opensslRoot, "include"),
-    "-c", path.join(repo, "runtime", "tls.cpp"), "-o", crypto], path.join(output, "tls.log"));
+  const crypto = compileRuntime("tls", ["-I", output, ...sslFlags]);
   const executable = path.join(output, "controller-native");
   const applicationObjects = [];
   if (applicationGpu) {
     const api = fs.readFileSync(path.join(repo, "sycl/lib.h"), "utf8");
     fs.writeFileSync(path.join(output, "gpu-table.h"), gpuTable(api, applicationGpu.factories[0] || "").header);
     fs.writeFileSync(path.join(output, "gpu-forwards.cpp"), gpuForwards(api));
-    for (const [name, input] of [["gpu-dispatch", path.join(repo, "runtime/gpu-dispatch.cpp")], ["gpu-forwards", path.join(output, "gpu-forwards.cpp")],
-      ["driver-library", path.join(repo, "runtime/driver-library.cpp")], ["compiler-gate", path.join(repo, "runtime/compiler-gate.cpp")]]) {
-      if (!name || !input) {throw new Error("Missing native application bridge");}
+    for (const name of ["gpu-dispatch", "gpu-forwards", "driver-library", "compiler-gate"]) {
+      const input = path.join(name === "gpu-forwards" ? output : path.join(repo, "runtime"), name + ".cpp");
       const object = path.join(output, `${name}.o`);
       run(cxx, ["-std=c++20", "-O2", "-fPIC", ...applicationGpu.definitions, "-I", repo, "-I", output, "-c", input, "-o", object], path.join(output, `${name}.log`));
       applicationObjects.push(object);

@@ -13,10 +13,13 @@ while ($Command.Count -ge 2 -and $Command[0].TrimStart('-') -in $options.Keys) {
 }
 if ($Command.Count -and $Command[0] -eq '--') { $Command.RemoveAt(0) }
 if (-not $Command.Count) { throw 'Usage: retry.ps1 [-Minutes N] [-Attempts N] [--] command args...' }
+if ($options.Minutes -lt 1 -or $options.Attempts -lt 1) {
+  throw 'Minutes and Attempts must be positive integers.'
+}
 # PATH/PATHEXT resolution starts npm.cmd and friends without a shell; ArgumentList needs no quoting.
 $info = [Diagnostics.ProcessStartInfo]::new((Get-Command $Command[0] -CommandType Application)[0].Source)
 $Command | Select-Object -Skip 1 | ForEach-Object { $info.ArgumentList.Add($_) }
-foreach ($attempt in 1..$options.Attempts) {
+for ($attempt = 1; $attempt -le $options.Attempts; $attempt++) {
   $process = [Diagnostics.Process]::Start($info)
   $deadline = [DateTime]::UtcNow.AddMinutes($options.Minutes)
   # Heartbeat every 5 min: if the log stops without one, the runner died rather than the command hung.

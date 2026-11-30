@@ -6,7 +6,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const {fileHash} = require("../build-source-inputs");
-const {appendWorkflowOutputs, ciSuffix} = require("../native-ci-job");
+const {appendWorkflowOutputs, ciSuffix, runNativeCiCli} = require("../native-ci-job");
 
 /** Derive the executable artifact name and fresh download directory.
  * @param {NodeJS.ProcessEnv} environment @param {string} platform @param {string} variant */
@@ -73,10 +73,5 @@ function main(args) {
 module.exports = {runtimeLocation, admitCandidate, admitBinary, main};
 
 if (require.main === module) {
-  try {
-    main(process.argv.slice(2));
-  } catch (error) {
-    console.error("[native-ci] " + (error instanceof Error ? error.message : String(error)));
-    process.exitCode = 1;
-  }
+  runNativeCiCli(() => main(process.argv.slice(2)));
 }

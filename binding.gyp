@@ -101,12 +101,12 @@
       "xmrig/crypto/cn/asm/win64/CryptonightR_template.asm",
       "xmrig/3rdparty/argon2/arch/generic/lib/argon2-arch.c"
     ],
-    "mom_core_include_dirs": [
-      ".",
+    "mom_argon2_include_dirs": [
       "xmrig",
       "xmrig/3rdparty/argon2/include",
       "xmrig/3rdparty/argon2/lib"
     ],
+    "mom_core_include_dirs": [ ".", "<@(mom_argon2_include_dirs)" ],
     "mom_core_defines": [
       "NDEBUG",
       "HAVE_ROTR",
@@ -227,34 +227,33 @@
         }, {
           "sources": [
             "xmrig/crypto/common/VirtualMemory_unix.cpp",
-            "xmrig/crypto/cn/r/CryptonightR_gen.cpp",
-            "<!@(./scripts/cpu-feature.sh x86_64 && ("
-            "     echo \"xmrig/backend/cpu/platform/BasicCpuInfo.cpp\""
-            "     echo \"xmrig/hw/msr/Msr.cpp\""
-            "     echo \"xmrig/hw/msr/Msr_linux.cpp\""
-            "     echo \"xmrig/3rdparty/argon2/arch/x86_64/lib/argon2-arch.c\""
-            "     echo \"xmrig/crypto/rx/RxFix_linux.cpp\""
-            "     echo \"xmrig/crypto/cn/asm/cn_main_loop.S\""
-            "     echo \"xmrig/crypto/cn/asm/CryptonightR_template.S\""
-            "     echo \"xmrig/crypto/randomx/jit_compiler_x86_static.S\""
-            "     echo \"xmrig/crypto/randomx/jit_compiler_x86.cpp\""
-            "   ) || ("
-            "     echo \"xmrig/backend/cpu/platform/BasicCpuInfo_arm.cpp\""
-            "     echo \"xmrig/3rdparty/argon2/arch/generic/lib/argon2-arch.c\""
-            "     echo \"xmrig/crypto/randomx/jit_compiler_a64_static.S\""
-            "     echo \"xmrig/crypto/randomx/jit_compiler_a64.cpp\""
-            "   ))"
+            "xmrig/crypto/cn/r/CryptonightR_gen.cpp"
+          ],
+          "conditions": [
+            [ "target_arch=='x64'", {
+              "sources": [
+                "xmrig/backend/cpu/platform/BasicCpuInfo.cpp",
+                "xmrig/hw/msr/Msr.cpp",
+                "xmrig/hw/msr/Msr_linux.cpp",
+                "xmrig/3rdparty/argon2/arch/x86_64/lib/argon2-arch.c",
+                "xmrig/crypto/rx/RxFix_linux.cpp",
+                "xmrig/crypto/cn/asm/cn_main_loop.S",
+                "xmrig/crypto/cn/asm/CryptonightR_template.S",
+                "xmrig/crypto/randomx/jit_compiler_x86_static.S",
+                "xmrig/crypto/randomx/jit_compiler_x86.cpp"
+              ]
+            }, {
+              "sources": [
+                "xmrig/backend/cpu/platform/BasicCpuInfo_arm.cpp",
+                "xmrig/3rdparty/argon2/arch/generic/lib/argon2-arch.c",
+                "xmrig/crypto/randomx/jit_compiler_a64_static.S",
+                "xmrig/crypto/randomx/jit_compiler_a64.cpp"
+              ]
+            } ]
           ],
           "cflags+": [
             "<!@(./scripts/cpu-cflags.sh)",
-            "<!@(./scripts/cpu-feature.sh avx512f && echo \"-DHAVE_AVX512F\" || echo)",
-            "<!@(./scripts/cpu-feature.sh avx2    && echo \"-DHAVE_AVX2 -DXMRIG_FEATURE_AVX2\" || echo)",
-            "<!@(./scripts/cpu-feature.sh xop     && echo \"-DHAVE_XOP\" || echo)",
-            "<!@(./scripts/cpu-feature.sh sse4_1  && echo \"-DXMRIG_FEATURE_SSE4_1\" || echo)",
-            "<!@(./scripts/cpu-feature.sh ssse3   && echo \"-DHAVE_SSSE3\" || echo)",
-            "<!@(./scripts/cpu-feature.sh sse2    && echo \"-DHAVE_SSE2\" || echo)",
-            "<!@(./scripts/cpu-feature.sh msr     && echo \"-DXMRIG_FEATURE_MSR\" || echo)",
-            "<!@(./scripts/cpu-feature.sh vaes    && echo \"-DHAVE_VAES\" || echo)",
+            "<!@(./scripts/cpu-feature.sh defines <(target_arch))",
             "<!@(./scripts/cpu-optflags.sh cflags)"
           ],
           "cflags_cc+": [ "-std=c++20" ],
@@ -551,11 +550,7 @@
         [ "OS!='win' and target_arch=='x64'", {
           "type": "static_library",
           "sources": [ "xmrig/3rdparty/argon2/arch/x86_64/lib/argon2-sse2.c" ],
-          "include_dirs": [
-            "xmrig",
-            "xmrig/3rdparty/argon2/include",
-            "xmrig/3rdparty/argon2/lib"
-          ],
+          "include_dirs": [ "<@(mom_argon2_include_dirs)" ],
           "defines": [ "HAVE_ROTR", "HAVE_SSE2" ],
           "cflags+": [ "-O3", "-fno-lto", "-msse2" ]
         } ]
@@ -568,11 +563,7 @@
         [ "OS!='win' and target_arch=='x64'", {
           "type": "static_library",
           "sources": [ "xmrig/3rdparty/argon2/arch/x86_64/lib/argon2-ssse3.c" ],
-          "include_dirs": [
-            "xmrig",
-            "xmrig/3rdparty/argon2/include",
-            "xmrig/3rdparty/argon2/lib"
-          ],
+          "include_dirs": [ "<@(mom_argon2_include_dirs)" ],
           "defines": [ "HAVE_ROTR", "HAVE_SSSE3" ],
           "cflags+": [ "-O3", "-fno-lto", "-mssse3" ]
         } ]
@@ -585,11 +576,7 @@
         [ "OS!='win' and target_arch=='x64'", {
           "type": "static_library",
           "sources": [ "xmrig/3rdparty/argon2/arch/x86_64/lib/argon2-xop.c" ],
-          "include_dirs": [
-            "xmrig",
-            "xmrig/3rdparty/argon2/include",
-            "xmrig/3rdparty/argon2/lib"
-          ],
+          "include_dirs": [ "<@(mom_argon2_include_dirs)" ],
           "defines": [ "HAVE_ROTR", "HAVE_XOP" ],
           "cflags+": [ "-O3", "-fno-lto", "-mxop" ]
         } ]
@@ -602,11 +589,7 @@
         [ "OS!='win' and target_arch=='x64'", {
           "type": "static_library",
           "sources": [ "xmrig/3rdparty/argon2/arch/x86_64/lib/argon2-avx2.c" ],
-          "include_dirs": [
-            "xmrig",
-            "xmrig/3rdparty/argon2/include",
-            "xmrig/3rdparty/argon2/lib"
-          ],
+          "include_dirs": [ "<@(mom_argon2_include_dirs)" ],
           "defines": [ "HAVE_ROTR", "HAVE_AVX2" ],
           "cflags+": [ "-O3", "-fno-lto", "-mavx2" ]
         } ]
@@ -619,11 +602,7 @@
         [ "OS!='win' and target_arch=='x64'", {
           "type": "static_library",
           "sources": [ "xmrig/3rdparty/argon2/arch/x86_64/lib/argon2-avx512f.c" ],
-          "include_dirs": [
-            "xmrig",
-            "xmrig/3rdparty/argon2/include",
-            "xmrig/3rdparty/argon2/lib"
-          ],
+          "include_dirs": [ "<@(mom_argon2_include_dirs)" ],
           "defines": [ "HAVE_ROTR", "HAVE_AVX512F" ],
           "cflags+": [ "-O3", "-fno-lto", "-mavx512f" ]
         } ]

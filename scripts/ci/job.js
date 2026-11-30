@@ -5,7 +5,7 @@
 // lists name files with "@" standing for MOM_NATIVE_CI_SUFFIX, the suffix every producer embeds.
 // Also owns the deadline and bounded-runner helpers the job scripts share.
 const fs = require("node:fs"), path = require("node:path"), {spawnSync} = require("node:child_process");
-const {ciSuffix, ciScopedEntries} = require("../native-ci-job");
+const {ciSuffix, ciScopedEntries, runNativeCiCli} = require("../native-ci-job");
 
 /** Environment name suffix -> /tmp/mom-native-<stem>-<suffix>. */
 const roots = Object.freeze({
@@ -134,11 +134,8 @@ function prepareJob(environment, temp = "/tmp") {
 module.exports = {roots, nativeCiEnvironment, parsePins, names, downloadPattern, uploadPlan, prepareJob, ciDeadline, boundedStepMs, runBoundedNode};
 
 if (require.main === module) {
-  try {
+  runNativeCiCli(() => {
     if (process.argv.length !== 2) {throw new Error("Usage: job.js (inside a native workflow job)");}
     prepareJob(process.env);
-  } catch (error) {
-    console.error("[native-ci] " + (error instanceof Error ? error.message : String(error)));
-    process.exitCode = 1;
-  }
+  });
 }

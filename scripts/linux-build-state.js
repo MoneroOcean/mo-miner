@@ -198,8 +198,7 @@ function configuration() {
     cpu: execFileSync("bash", ["scripts/cpu-cflags.sh"], {encoding: "utf8"}).trim(),
     opt: ["cflags", "ldflags"].map(mode =>
       execFileSync("bash", ["scripts/cpu-optflags.sh", mode], {encoding: "utf8"}).trim()),
-    features: ["x86_64", "arm", "arm64", "aes", "msr", "sse2", "ssse3", "sse4_1", "xop", "avx2", "avx512f", "vaes"]
-      .map(feature => { try { execFileSync("bash", ["scripts/cpu-feature.sh", feature], {stdio: "ignore"}); return true; } catch { return false; } }),
+    features: execFileSync("bash", ["scripts/cpu-feature.sh", "defines", process.env["npm_config_arch"] || process.arch], {encoding: "utf8"}).trim(),
     tools: tools.map(toolIdentity)}));
 }
 /** @returns {ObjectDependencies[]} */

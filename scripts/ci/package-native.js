@@ -5,7 +5,8 @@
 // The candidate is never executed and nothing is rebuilt.
 const fs = require("node:fs"), path = require("node:path"), {spawnSync} = require("node:child_process");
 const ci = require("../native-ci-tar"), {hasExactBuildFields, hasBuildDirectoryEntries, fileHash, readBuildJson} = require("../build-source-inputs");
-const {applicationBuildFiles, releaseArtifactNames, sha256Pin, runnerPath, admitReleaseFile} = require("../native-ci-job");
+const {applicationBuildFiles, releaseArtifactNames, sha256Pin, runnerPath, admitReleaseFile,
+  canonicalExecutable: resolveCanonicalExecutable, runNativeCiCli} = require("../native-ci-job");
 const {auditNativeRelease} = require("../check-native-release"), {packageNativeRelease} = require("../package-native-release");
 const {checkNativeNoticeReview} = require("../check-native-notices");
 
@@ -80,22 +81,14 @@ function preflightPackage(env, io) {
 function canonicalExecutable(file) {
   if (!file || !path.isAbsolute(file) || path.resolve(file) !== file ||
       Array.from(file).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {return false;}
-  try {
-    const stat = fs.lstatSync(file);
-    if (!stat.isFile() || stat.isSymbolicLink() || fs.realpathSync(file) !== file) {return false;}
-    fs.accessSync(file, fs.constants.X_OK);
-    return true;
-  } catch {return false;}
+  try {return resolveCanonicalExecutable(file) === file;} catch {return false;}
 }
 
 /** Require a canonical real directory holding exactly the named entries.
  * @param {string} directory @param {readonly string[]} names @param {string} label */
 function exactDirectory(directory, names, label) {
-  const stat = fs.lstatSync(directory);
-  if (!stat.isDirectory() || stat.isSymbolicLink() || path.resolve(directory) !== directory || fs.realpathSync(directory) !== directory ||
-      !hasBuildDirectoryEntries(directory, names)) {
-    throw new Error("Unexpected native packaging " + label + " contents");
-  }
+  ci.canonicalDirectory(directory, "Native packaging " + label);
+  if (!hasBuildDirectoryEntries(directory, names)) {throw new Error("Unexpected native packaging " + label + " contents");}
 }
 
 /** Package the admitted packed candidate with the reviewed notices, audit before and after, and seal
@@ -293,8 +286,5 @@ function main(command) {
 module.exports = {packagePlan, preflightPackage, packageNative};
 
 if (require.main === module) {
-  try {main(process.argv[2]);} catch (error) {
-    console.error("[native-ci] " + (error instanceof Error ? error.message : String(error)));
-    process.exitCode = 1;
-  }
+  runNativeCiCli(() => main(process.argv[2]));
 }
