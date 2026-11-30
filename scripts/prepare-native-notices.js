@@ -213,15 +213,9 @@ function projectNativeArchiveNotices(rows, outputDirectory) {
     }
     return {component: row.component, path: file, sha256: row.sha256};
   });
-  /** Recheck the same input identities on both sides of writing the provenance record. @param {string} phase */
-  function verifySnapshots(phase) {
-    for (const snapshot of snapshots.values()) {
-      const current = digestRegularInput(snapshot.path, snapshot.bytes, "Native notice projection input", deadline);
-      if (!sameFile(snapshot.stat, current.stat) || current.sha256 !== snapshot.sha256) {
-        throw new Error("Native notice projection input changed " + phase + ": " + snapshot.path);
-      }
-    }
-  }
+  // Recheck the same input identities on both sides of writing the provenance record.
+  const verifySnapshots = (/** @type {string} */ phase) => verifyUnchanged(snapshots.values(), maximumProjectionInputsBytes,
+    "Native notice projection input", phase, snapshot => snapshot.path, deadline);
   verifySnapshots("during projection");
   const provenanceValue = {version: 1, buildOnly: true, publicationQualified: false,
       inputs: projected.map((row, index) => ({component: row.component, path: inputs[index]?.path, sha256: row.sha256, bytes: row.bytes,
@@ -257,16 +251,20 @@ function noticeInputs(value) {
   });
 }
 
-/** Reopen every source after staging or receipt writes to detect replacements at either boundary.
- * @param {ReturnType<typeof noticeInputs>} inputs @param {string} label @param {string} phase */
-function verifyNoticeInputs(inputs, label, phase) {
+/** Reopen inputs after staging or a receipt write: each must keep its file identity and SHA-256, which also
+ * pins its bytes, so a replacement at either boundary fails instead of entering the notices.
+ * @template {{path: string, stat: import('node:fs').BigIntStats, sha256: string}} T
+ * @param {Iterable<T>} inputs @param {number} maximum @param {string} label @param {string} phase
+ * @param {(input: T) => string} name @param {number} [deadline] */
+function verifyUnchanged(inputs, maximum, label, phase, name, deadline = Infinity) {
   for (const input of inputs) {
-    const current = readRegularText(input.path, maximumBytes, label + " " + input.component);
-    if (!sameFile(input.stat, current.stat) || current.sha256 !== input.sha256 || !current.body.equals(input.body)) {
-      throw new Error(label + " changed " + phase + ": " + input.component);
-    }
+    const current = digestRegularInput(input.path, maximum, label, deadline);
+    if (!sameFile(input.stat, current.stat) || current.sha256 !== input.sha256) {throw new Error(label + " changed " + phase + ": " + name(input));}
   }
 }
+
+/** @param {ReturnType<typeof noticeInputs>} inputs @param {string} label @param {string} phase */
+const verifyNoticeInputs = (inputs, label, phase) => verifyUnchanged(inputs, maximumBytes, label, phase, input => input.component);
 
 /** Build exact source bodies under deterministic, readable component headings. @param {ReturnType<typeof noticeInputs>} inputs */
 function noticeBody(inputs) {

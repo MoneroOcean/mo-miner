@@ -534,22 +534,21 @@ async function main() {
   const cxx = gpuInputs?.cxx || process.env["CXX"] || "c++";
   const jsi = path.join(source, "API", "jsi"), sslFlags = ["-isystem", path.join(opensslRoot, "include")];
   const hostIncludes = [...includes, path.join(source, "API"), jsi, path.join(source, "public")].flatMap(dir => ["-isystem", dir]);
-  /** All controller TUs use the same codegen and warnings. Keep per-source include order and
-   * the historical object/log names used by the link plan and build diagnostics.
-   * @param {string} name @param {string[]} flags @param {string} [objectName] @param {string} [logName] */
-  function compileRuntime(name, flags, objectName = name, logName = name) {
-    const object = path.join(output, objectName + ".o");
+  /** All controller TUs use the same codegen and warnings; each keeps its own include order.
+   * @param {string} name @param {string[]} flags */
+  function compileRuntime(name, flags) {
+    const object = path.join(output, name + ".o");
     run(cxx, ["-std=c++17", "-O2", "-fPIC", "-DNDEBUG", "-Wall", "-Wextra", "-Werror", ...flags,
-      "-c", path.join(repo, "runtime", name + ".cpp"), "-o", object], path.join(output, logName + ".log"));
+      "-c", path.join(repo, "runtime", name + ".cpp"), "-o", object], path.join(output, name + ".log"));
     return object;
   }
-  const host = compileRuntime("host", [...(cpuCore ? ["-DMOM_NATIVE_RUNTIME"] : []), ...hostIncludes], "console");
+  const host = compileRuntime("host", [...(cpuCore ? ["-DMOM_NATIVE_RUNTIME"] : []), ...hostIncludes]);
   const processObjects = ["process", "main", "services", "nvidia-metadata"].map(name => compileRuntime(name, [
     ...(name === "services" ? ["-DMOM_EMBEDDED_APP_RESOURCES", "-I", output] : []),
     ...(name === "main" && sourceFreshness ? ["-DMOM_NATIVE_ACPP_CACHE", "-I", output] : []),
     ...(name === "nvidia-metadata" && nvml ? ["-DMOM_NATIVE_NVML_METADATA", "-I", path.join(output, "nvml")] : []),
     ...hostIncludes, ...sslFlags]));
-  const loop = compileRuntime("event-loop", ["-isystem", jsi, ...sslFlags, ...ioFlags], "event-loop", "loop");
+  const loop = compileRuntime("event-loop", ["-isystem", jsi, ...sslFlags, ...ioFlags]);
   fs.writeFileSync(path.join(output, "tls-roots.inc"),
     `static constexpr char kTlsRoots[] = ${JSON.stringify(tls.rootCertificates.join("\n"))};\n`);
   const crypto = compileRuntime("tls", ["-I", output, ...sslFlags]);
