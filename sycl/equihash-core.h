@@ -630,12 +630,9 @@ template <typename Spec>
 // Personalize BLAKE2b for the Equihash parameters and hash the reusable first 128 header bytes.
 inline void hash_header_midstate(const std::uint8_t header[Spec::header_length],
                                  std::uint64_t h[8]) {
-  // Eight ASCII bytes followed by n and k as little-endian uint32 values.
-  static_assert(sizeof(Spec::personalization) == 9 && Spec::n < 256 && Spec::k < 256);
-  std::uint8_t personal[16]{};
-  for (unsigned i = 0; i < 8; ++i) personal[i] = Spec::personalization[i];
-  personal[8] = Spec::n;
-  personal[12] = Spec::k;
+  static_assert(sizeof(Spec::personalization) == 9, "an eight-character tag plus its terminator");
+  std::uint8_t personal[16];
+  mom_blake2b::equihash_personal(Spec::personalization, Spec::n, Spec::k, personal);
   mom_blake2b::init(h, Spec::hash_length, personal);
   mom_blake2b::compress_bytes(h, header, 128, false);
 }
@@ -753,15 +750,9 @@ inline bool verify_solution(const std::uint8_t header[Spec::header_length],
     for (unsigned j = 0; j < i; ++j)
       if (indices[i] == indices[j]) return false;
 
-  Node<Spec> leaves[Spec::proof_indices];
-  for (unsigned i = 0; i < Spec::proof_indices; ++i) {
-    Row<Spec> row{};
-    row_from_index<Spec>(header, indices[i], row);
-    leaves[i].first_index = row.first_index;
-    for (unsigned j = 0; j < Spec::rounds; ++j) {
-      leaves[i].fields[j] = row.fields[j];
-    }
-  }
+  Node<Spec> leaves[Spec::proof_indices]{};
+  for (unsigned i = 0; i < Spec::proof_indices; ++i)
+    row_from_index<Spec>(header, indices[i], leaves[i]);
   Node<Spec> root{};
   return verify_subtree<Spec>(leaves, 0, Spec::k, root) && root.fields[0] == 0;
 }

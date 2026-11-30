@@ -195,13 +195,10 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
     throw std::string("Unsupported PearlHash certificate version");
   if (rank < 128)
     throw std::string("PearlHash certificate V3 requires rank >= 128");
-  // M arrives as the worker's explicit primary tuning value; N can be selected independently. Native HIP
-  // tests use a compact square whose first row slice activates the native cache traversal, so the
-  // native-vs-SYCL checksum comparison covers production tile mapping without making CPU tests
-  // expensive. Other implementations retain the compact 256x256 vector.
-  const int test_edge = backend == "native" ? 2048 : 256;
-  const int m = is_test ? test_edge
-                        : (intensity >= 128 ? static_cast<int>(intensity) : 131072);
+  // M arrives as the worker's explicit primary tuning value; N can be selected independently. The native
+  // HIP test square lets the native-vs-SYCL checksum comparison cover production tile mapping without
+  // making CPU tests expensive. An M beyond int range fails the shape check below.
+  const int m = static_cast<int>(mom::job_boundary::pearlhash_effective_m(is_test, backend == "native", intensity));
   const int n = is_test ? m : static_cast<int>(requested_n);
   if (!mom::job_boundary::valid_pearlhash_shape(
           static_cast<uint64_t>(m), static_cast<uint64_t>(n), static_cast<uint64_t>(k),
@@ -643,7 +640,7 @@ const char* pearlhash_claim(const unsigned index, uint8_t jackpot[32], uint32_t*
 // Rank-128-equivalent GEMM MACs per attempt. V3's target is normalized to rank 128,
 // so this is also the stable accounting unit advertised to switching pools.
 uint64_t pearlhash_attempt_hashes(unsigned intensity, unsigned n, unsigned k, unsigned rank) {
-  const uint64_t m = intensity >= 128 ? intensity : 131072;
+  const uint64_t m = mom::job_boundary::pearlhash_effective_m(false, false, intensity);
   const uint64_t maximum = std::numeric_limits<uint64_t>::max();
   if (!mom::job_boundary::valid_pearlhash_shape(m, n, k, rank))
     throw std::string("Invalid PearlHash work factor");

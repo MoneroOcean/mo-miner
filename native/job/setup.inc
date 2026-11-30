@@ -207,9 +207,8 @@ void Core::set_job(
   if (new_dev == DEV::PEARLHASH_GPU) {
     if (new_pearlhash_cert_version != 3)
       throw std::string("Unsupported PearlHash certificate version");
-    const uint64_t pearlhash_m = mode == JobMode::test
-      ? (new_backend == "native" ? 2048 : 256)
-      : (new_batch >= 128 ? new_batch : 131072);
+    const uint64_t pearlhash_m =
+        mom::job_boundary::pearlhash_effective_m(mode == JobMode::test, new_backend == "native", new_batch);
     const uint64_t pearlhash_n = mode == JobMode::test ? pearlhash_m : new_pearlhash_n;
     // Align effective matrices before allocation so transcript chunks, kernel indices, tile
     // searches, 32-depth matrix loads, transcript boundaries, and PlainProof accesses stay bounded.

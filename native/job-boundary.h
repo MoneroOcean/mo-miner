@@ -98,6 +98,13 @@ inline bool padded_u32_range_fits(std::uint32_t count, std::uint32_t alignment) 
     count <= std::numeric_limits<std::uint32_t>::max() - (alignment - 1);
 }
 
+// PearlHash's M: a job's primary tuning value, or the 131072 default below the 128-row minimum. A test
+// uses a compact square instead: 2048 on the native HIP path, whose first row slice then exercises the
+// native cache traversal, and 256 elsewhere.
+inline std::uint64_t pearlhash_effective_m(bool test, bool native, std::uint64_t intensity) {
+  return test ? (native ? 2048 : 256) : (intensity >= 128 ? intensity : 131072);
+}
+
 // Accept only PearlHash matrix profiles whose dimensions keep tile, transcript and proof indices
 // inside the 32-bit signed ranges the kernels use, and whose M*N*K product fits uint64_t.
 inline bool valid_pearlhash_shape(std::uint64_t m, std::uint64_t n, std::uint64_t k,

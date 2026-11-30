@@ -112,31 +112,24 @@ static unsigned octopus_intensity(const sycl::device& dev) {
 
 // Match launch depth to backend overhead while leaving the shared Autolykos2 kernels unchanged.
 static unsigned autolykos2_intensity(const sycl::device& dev) {
+  PowIntensityHeuristic heuristic = {{64, 4096, 12}, {64, 8192, 16}, {64, 8192, 10}};
   if (mom_is_cuda(dev)) {
     // NVIDIA: larger batches amortize per-iteration host/sync overhead; throughput
     // climbs to a ~70 MH/s plateau on an L4 around these intensities.
-    return pow_intensity(dev, "MOM_AUTOLYKOS2_WORKGROUP", {32, 64, 128, 256},
-                         "MOM_AUTOLYKOS2_INTENSITY",
-                         {{64, 16384, 12}, {64, 32768, 16}, {64, 32768, 10}});
-  }
-  if (mom_is_hip(dev)) {
+    heuristic = {{64, 16384, 12}, {64, 32768, 16}, {64, 32768, 10}};
+  } else if (mom_is_hip(dev)) {
 #if defined(_WIN32)
     // Windows AdaptiveCpp/HIP has materially higher per-batch submission overhead. On RX 9060 XT,
     // 2.1M -> 8.4M raised the cooperative kernel from 26.49 to 30.97 MH/s; 16.8M added only 0.02.
     // Scale every device-profile tier by four so other cards keep the same memory/CU heuristic.
-    return pow_intensity(dev, "MOM_AUTOLYKOS2_WORKGROUP", {32, 64, 128, 256},
-                         "MOM_AUTOLYKOS2_INTENSITY",
-                         {{128, 32768, 12}, {128, 65536, 16}, {128, 65536, 10}});
+    heuristic = {{128, 32768, 12}, {128, 65536, 16}, {128, 65536, 10}};
 #else
     // DPC++ HIP is fastest with wave32-friendly local 128 and enough work to amortize UR submits.
-    return pow_intensity(dev, "MOM_AUTOLYKOS2_WORKGROUP", {32, 64, 128, 256},
-                         "MOM_AUTOLYKOS2_INTENSITY",
-                         {{128, 8192, 12}, {128, 16384, 16}, {128, 16384, 10}});
+    heuristic = {{128, 8192, 12}, {128, 16384, 16}, {128, 16384, 10}};
 #endif
   }
   return pow_intensity(dev, "MOM_AUTOLYKOS2_WORKGROUP", {32, 64, 128, 256},
-                       "MOM_AUTOLYKOS2_INTENSITY",
-                       {{64, 4096, 12}, {64, 8192, 16}, {64, 8192, 10}});
+                       "MOM_AUTOLYKOS2_INTENSITY", heuristic);
 }
 
 // Discovery probes the same native architecture boundary as the worker. This optional probe is
