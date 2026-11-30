@@ -53,25 +53,21 @@ inline void chunk_cv(const uint8_t* data, uint32_t len, uint64_t chunkIndex, con
                      uint8_t out[32], bool isRoot = false) {
   uint32_t cv[8], base;
   load_key(key32, cv, base);
-  uint32_t flags = base | B3_CHUNK_START;
-  for (;;) {
-    const bool last = len <= 64;
-    const uint32_t blockLen = last ? len : 64;
-    if (last)
+  const uint32_t blocks = len ? (len + 63) / 64 : 1;
+  for (uint32_t bi = 0; bi < blocks; bi++) {
+    const uint32_t bstart = bi * 64, blen = len - bstart < 64 ? len - bstart : 64;
+    uint32_t flags = base;
+    if (bi == 0)
+      flags |= B3_CHUNK_START;
+    if (bi == blocks - 1)
       flags |= B3_CHUNK_END | (isRoot ? B3_ROOT : 0);
     uint32_t words[16], compressed[16];
-    words_from_le(data, blockLen, words);
-    b3_compress_words(cv, words, chunkIndex, blockLen, flags, compressed);
-    if (last) {
-      cv_to_bytes(compressed, out);
-      return;
-    }
-    for (int i = 0; i < 8; ++i)
+    words_from_le(data + bstart, blen, words);
+    b3_compress_words(cv, words, chunkIndex, blen, flags, compressed);
+    for (int i = 0; i < 8; i++)
       cv[i] = compressed[i];
-    flags = base;
-    data += 64;
-    len -= 64;
   }
+  cv_to_bytes(cv, out);
 }
 
 // Parent CV of two child CVs; isRoot applies the ROOT flag (top of tree).
