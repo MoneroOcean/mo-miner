@@ -248,24 +248,25 @@ private:
           typename ActiveArena::Round2Record>(
           queue_, round1, counts_[1], round2, counts_[2], overflow_);
     }
+    const mom_equihash::SplitRecordOutput round3{round3_heads_, round3_tails_};
     if (level_zero_) {
       constexpr unsigned partitions =
           std::is_same_v<ActiveArena, HybridArena> ? 2 : 4;
-      stages[3] = mom_equihash::submit_collision_round_bucketed_split_output_partitioned<
+      stages[3] = mom_equihash::submit_collision_round_bucketed_partitioned<
           Spec, 6, ActiveRound2, ActiveRound3, typename ActiveArena::Round2Record,
           typename ActiveArena::Round3Record, partitions>(
-          queue_, round2, counts_[2], round3_heads_, round3_tails_, counts_[3], overflow_);
+          queue_, round2, counts_[2], round3, counts_[3], overflow_);
       stages[4] = mom_equihash::submit_split_collision_round_bucketed_partitioned<
-          Spec, 5, ActiveRound3::local_bits, ActiveRound3, ActiveRound4,
+          Spec, ActiveRound3, ActiveRound4,
           typename ActiveArena::Round3Record, typename ActiveArena::Round4Record, 4>(
           queue_, round3_heads_, round3_tails_, counts_[3], round4, counts_[4], overflow_);
     } else {
-      stages[3] = mom_equihash::submit_collision_round_bucketed_split_output<
+      stages[3] = mom_equihash::submit_collision_round_bucketed<
           Spec, 6, ActiveRound2, ActiveRound3, typename ActiveArena::Round2Record,
           typename ActiveArena::Round3Record>(
-          queue_, round2, counts_[2], round3_heads_, round3_tails_, counts_[3], overflow_);
+          queue_, round2, counts_[2], round3, counts_[3], overflow_);
       stages[4] = mom_equihash::submit_split_collision_round_bucketed<
-          Spec, 5, ActiveRound3::local_bits, ActiveRound3, ActiveRound4,
+          Spec, ActiveRound3, ActiveRound4,
           typename ActiveArena::Round3Record, typename ActiveArena::Round4Record>(
           queue_, round3_heads_, round3_tails_, counts_[3], round4, counts_[4], overflow_);
     }
@@ -387,16 +388,16 @@ private:
   // Calculate the worst cached-input local-memory demand across this arena's collision stages.
   template <typename ActiveArena> static constexpr std::size_t cache_local_bytes() {
     return std::max(
-        {mom_equihash::partitioned_collision_local_bytes<
-             typename ActiveArena::Round1Layout, typename ActiveArena::Round1Record, 8, true>,
-         mom_equihash::partitioned_collision_local_bytes<
-             typename ActiveArena::Round2Layout, typename ActiveArena::Round2Record, 8, true>,
-         mom_equihash::partitioned_collision_local_bytes<
-             typename ActiveArena::Round3Layout, typename ActiveArena::Round3Record, 8, true>,
-         mom_equihash::partitioned_collision_local_bytes<
-             typename ActiveArena::Round4Layout, typename ActiveArena::Round4Record, 4, true>,
-         mom_equihash::partitioned_collision_local_bytes<
-             typename ActiveArena::Round5Layout, typename ActiveArena::Round5Record, 4, true>});
+        {mom_equihash::cached_collision_local_bytes<
+             typename ActiveArena::Round1Layout, 8, ActiveArena::Round1Record::word_count>,
+         mom_equihash::cached_collision_local_bytes<
+             typename ActiveArena::Round2Layout, 8, ActiveArena::Round2Record::word_count>,
+         mom_equihash::cached_collision_local_bytes<
+             typename ActiveArena::Round3Layout, 8, ActiveArena::Round3Record::word_count>,
+         mom_equihash::cached_collision_local_bytes<
+             typename ActiveArena::Round4Layout, 4, ActiveArena::Round4Record::word_count>,
+         mom_equihash::cached_collision_local_bytes<
+             typename ActiveArena::Round5Layout, 4, ActiveArena::Round5Record::word_count>});
   }
 
   static constexpr std::size_t required_cache_local_bytes =

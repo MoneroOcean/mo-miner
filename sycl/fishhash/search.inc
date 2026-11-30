@@ -1,3 +1,48 @@
+// Both searches fold the same three DAG items. NVPTX batches 48 independent loads to hide
+// latency (+19% on L4). Streaming three words at a time avoids the private-memory spill on Intel.
+template <bool Full, bool Prefetch>
+inline void fish_mix_round(uint32_t mix[32], const uint64_t* __restrict cache,
+                           const uint64_t* __restrict dag, uint32_t p0, uint32_t p1, uint32_t p2) {
+  uint64_t item0[16], item1[16], item2[16];
+  if constexpr (!Full) {
+    fish_dataset_item(cache, p0, item0);
+    fish_dataset_item(cache, p1, item1);
+    fish_dataset_item(cache, p2, item2);
+  }
+#if defined(__NVPTX__)
+  else {
+    const auto* q0 = dag + static_cast<size_t>(p0) * 16;
+    const auto* q1 = dag + static_cast<size_t>(p1) * 16;
+    const auto* q2 = dag + static_cast<size_t>(p2) * 16;
+    if constexpr (Prefetch) {
+      fish_dag_prefetch(q0);
+      fish_dag_prefetch(q1);
+      fish_dag_prefetch(q2);
+    }
+    for (unsigned j = 0; j < 16; ++j) item0[j] = fish_dag_ld(q0 + j);
+    for (unsigned j = 0; j < 16; ++j) item1[j] = fish_dag_ld(q1 + j);
+    for (unsigned j = 0; j < 16; ++j) item2[j] = fish_dag_ld(q2 + j);
+  }
+#endif
+  for (unsigned j = 0; j < 16; ++j) {
+    const auto word = [&](uint32_t page, const uint64_t item[16]) {
+#if !defined(__NVPTX__)
+      if constexpr (Full) return fish_dag_ld(dag + static_cast<size_t>(page) * 16 + j);
+#endif
+      return item[j];
+    };
+    const uint64_t current = mix[2 * j] | (static_cast<uint64_t>(mix[2 * j + 1]) << 32);
+    const uint64_t next = fish_mix_word(current, word(p0, item0), word(p1, item1), word(p2, item2));
+    mix[2 * j] = static_cast<uint32_t>(next);
+    mix[2 * j + 1] = static_cast<uint32_t>(next >> 32);
+  }
+}
+
+inline void fish_collapse_mix(const uint32_t mix[32], uint8_t hash[32]) {
+  for (unsigned i = 0; i < 32; i += 4)
+    store32_le_dev(hash + i, fish_fold(mix[i], mix[i + 1], mix[i + 2], mix[i + 3]));
+}
+
 template <bool FULL> class FishKernel;
 
 // Search kernel. FULL=true: gather 128B items from the prebuilt 4.6 GB DAG (fast, mining/bench).
@@ -45,72 +90,10 @@ submit_fishhash_search(sycl::queue& q, const uint8_t* d_input, unsigned input_si
           const uint32_t M = (uint32_t)FULL_DATASET_NUM_ITEMS;
           for (int i = 0; i < NUM_DATASET_ACCESSES; ++i) {
             const uint32_t p0 = mix[0] % M, p1 = mix[4] % M, p2 = mix[8] % M;
-            // Fold the fnv/mul-add per 16-u64 item element as it streams in, instead of materializing
-            // f0/f1/f2[16] + f1w/f2w[32] all at once. Each output (mix[2j],mix[2j+1]) depends only on
-            // f0[j]/f1[j]/f2[j] and its own old mix slot, so only 3 u64 stay live per element -- a much
-            // smaller register working set that lets more warps reside per SM (latency hiding on the
-            // random gather). Bit-identical to the original array form.
-            uint64_t lazy0[16], lazy1[16], lazy2[16];
-            if constexpr (!FULL) {
-              fish_dataset_item(d_cache, p0, lazy0);
-              fish_dataset_item(d_cache, p1, lazy1);
-              fish_dataset_item(d_cache, p2, lazy2);
-            }
-#if defined(__NVPTX__)
-            // NVIDIA (nvptx) only: for the FULL DAG path, issue all 48 independent 64-bit item loads up
-            // front in a tight batch (no arithmetic interleaved) so the LSU keeps many gather misses in
-            // flight per warp before any is consumed -- memory-level parallelism on the random 4.6 GB
-            // gather, the structure's latency limiter. +19% on L4. Off the FULL path this block is
-            // skipped (lazy items already live). The 48-u64 batch buffer spills registers on Intel
-            // (spir64) and collapses throughput ~13x, so spir64 takes the interleaved #else path below.
-            uint64_t b0[16], b1[16], b2[16];
-            if constexpr (FULL) {
-              const uint64_t* __restrict q0 = d_dag + (size_t)p0 * 16;
-              const uint64_t* __restrict q1 = d_dag + (size_t)p1 * 16;
-              const uint64_t* __restrict q2 = d_dag + (size_t)p2 * 16;
-              for (unsigned j = 0; j < 16; ++j)
-                b0[j] = fish_dag_ld(q0 + j);
-              for (unsigned j = 0; j < 16; ++j)
-                b1[j] = fish_dag_ld(q1 + j);
-              for (unsigned j = 0; j < 16; ++j)
-                b2[j] = fish_dag_ld(q2 + j);
-            }
-#endif
-            for (unsigned j = 0; j < 16; ++j) {
-              uint64_t f0j, f1j, f2j;
-              if constexpr (FULL) {
-#if defined(__NVPTX__)
-                f0j = b0[j];
-                f1j = b1[j];
-                f2j = b2[j];
-#else
-            // Intel (spir64): read each item element directly inside the fold so only 3 u64 stay
-            // live per iteration -- smaller register footprint => more resident warps.
-            f0j = fish_dag_ld(d_dag + (size_t)p0 * 16 + j);
-            f1j = fish_dag_ld(d_dag + (size_t)p1 * 16 + j);
-            f2j = fish_dag_ld(d_dag + (size_t)p2 * 16 + j);
-#endif
-              } else {
-                f0j = lazy0[j];
-                f1j = lazy1[j];
-                f2j = lazy2[j];
-              }
-              const uint32_t blo = fnv1_dev(mix[2 * j], (uint32_t)f1j);
-              const uint32_t bhi = fnv1_dev(mix[2 * j + 1], (uint32_t)(f1j >> 32));
-              const uint32_t clo = mix[2 * j] ^ (uint32_t)f2j;
-              const uint32_t chi = mix[2 * j + 1] ^ (uint32_t)(f2j >> 32);
-              const uint64_t b = (uint64_t)blo | ((uint64_t)bhi << 32);
-              const uint64_t c = (uint64_t)clo | ((uint64_t)chi << 32);
-              const uint64_t v = f0j * b + c;
-              mix[2 * j] = (uint32_t)v;
-              mix[2 * j + 1] = (uint32_t)(v >> 32);
-            }
+            fish_mix_round<FULL, false>(mix, d_cache, d_dag, p0, p1, p2);
           }
           uint8_t mix_hash[32];
-          for (unsigned i = 0; i < 32; i += 4) {
-            uint32_t h = fnv1_dev(fnv1_dev(fnv1_dev(mix[i], mix[i + 1]), mix[i + 2]), mix[i + 3]);
-            store32_le_dev(mix_hash + i, h);
-          }
+          fish_collapse_mix(mix, mix_hash);
           uint8_t final_data[96];
           for (unsigned i = 0; i < 64; ++i)
             final_data[i] = seed[i];
@@ -175,69 +158,10 @@ static sycl::event submit_karlsenhashv2_search(
             const uint32_t p0 = (mg[0] ^ mg[3] ^ mg[6]) % M;
             const uint32_t p1 = (mg[1] ^ mg[4] ^ mg[7]) % M;
             const uint32_t p2 = (mg[2] ^ mg[5] ^ rnd) % M;
-            uint64_t lazy0[16], lazy1[16], lazy2[16];
-            if constexpr (!FULL) {
-              fish_dataset_item(d_cache, p0, lazy0);
-              fish_dataset_item(d_cache, p1, lazy1);
-              fish_dataset_item(d_cache, p2, lazy2);
-            }
-#if defined(__NVPTX__)
-            uint64_t f0[16], f1[16], f2[16];
-            if constexpr (FULL) {
-              // NVIDIA (nvptx) only: batch the 48 independent gather loads split per item so the LSU
-              // keeps many random 4.6 GB DAG misses in flight per warp before consumption -- same
-              // latency-hiding win as FishHash. Spills registers on Intel (spir64), which takes the
-              // streaming path below instead.
-              const uint64_t* __restrict q0 = d_dag + (size_t)p0 * 16;
-              const uint64_t* __restrict q1 = d_dag + (size_t)p1 * 16;
-              const uint64_t* __restrict q2 = d_dag + (size_t)p2 * 16;
-              fish_dag_prefetch(q0);
-              fish_dag_prefetch(q1);
-              fish_dag_prefetch(q2);
-              for (unsigned k = 0; k < 16; ++k)
-                f0[k] = fish_dag_ld(q0 + k);
-              for (unsigned k = 0; k < 16; ++k)
-                f1[k] = fish_dag_ld(q1 + k);
-              for (unsigned k = 0; k < 16; ++k)
-                f2[k] = fish_dag_ld(q2 + k);
-            }
-#endif
-            for (unsigned j = 0; j < 16; ++j) {
-              uint64_t f0j, f1j, f2j;
-              if constexpr (FULL) {
-#if defined(__NVPTX__)
-                f0j = f0[j];
-                f1j = f1[j];
-                f2j = f2[j];
-#else
-            // Keep only one element from each random DAG record live while folding it. The former
-            // f0/f1/f2 + f1w/f2w arrays consumed hundreds of bytes of private storage per work-item
-            // and could spill catastrophically on otherwise portable SPIR-V targets.
-            f0j = fish_dag_ld(d_dag + (size_t)p0 * 16 + j);
-            f1j = fish_dag_ld(d_dag + (size_t)p1 * 16 + j);
-            f2j = fish_dag_ld(d_dag + (size_t)p2 * 16 + j);
-#endif
-              } else {
-                f0j = lazy0[j];
-                f1j = lazy1[j];
-                f2j = lazy2[j];
-              }
-              const uint32_t blo = fnv1_dev(mix[2 * j], (uint32_t)f1j);
-              const uint32_t bhi = fnv1_dev(mix[2 * j + 1], (uint32_t)(f1j >> 32));
-              const uint32_t clo = mix[2 * j] ^ (uint32_t)f2j;
-              const uint32_t chi = mix[2 * j + 1] ^ (uint32_t)(f2j >> 32);
-              const uint64_t b = (uint64_t)blo | ((uint64_t)bhi << 32);
-              const uint64_t c = (uint64_t)clo | ((uint64_t)chi << 32);
-              const uint64_t v = f0j * b + c;
-              mix[2 * j] = (uint32_t)v;
-              mix[2 * j + 1] = (uint32_t)(v >> 32);
-            }
+            fish_mix_round<FULL, true>(mix, d_cache, d_dag, p0, p1, p2);
           }
           uint8_t mix_hash[32];
-          for (unsigned i = 0; i < 32; i += 4) {
-            uint32_t hh = fnv1_dev(fnv1_dev(fnv1_dev(mix[i], mix[i + 1]), mix[i + 2]), mix[i + 3]);
-            store32_le_dev(mix_hash + i, hh);
-          }
+          fish_collapse_mix(mix, mix_hash);
           uint8_t final_hash[32];
           blake3_dev(final_hash, 32, mix_hash, 32);
 

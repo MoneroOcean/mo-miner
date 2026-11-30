@@ -170,22 +170,23 @@ const sycl::event seed_event = compute_queue.submit([&](sycl::handler& handler) 
              block_offset += EDGE_BLOCK_SIZE) {
           const uint64_t base_nonce =
               global_id * (seed_blocks_per_item * EDGE_BLOCK_SIZE) + block_offset;
-          uint64_t sip_v0 = seed_k0, sip_v1 = seed_k1, sip_v2 = seed_k2, sip_v3 = seed_k3;
+          const DeviceSipHash key{seed_k0, seed_k1, seed_k2, seed_k3};
           if (seed_two_pass) {
             // Every edge of a block is XORed with the block's last hash. Walking the block twice
             // (first for that last hash) keeps the 64 hashes out of thread-private memory.
+            auto state = key;
             uint64_t hash_last = 0;
             for (uint32_t step = 0; step < EDGE_BLOCK_SIZE; step++)
-              hash_last = siphash_step(sip_v0, sip_v1, sip_v2, sip_v3, base_nonce + step);
-            sip_v0 = seed_k0, sip_v1 = seed_k1, sip_v2 = seed_k2, sip_v3 = seed_k3;
+              hash_last = state.hash<2, 4>(base_nonce + step);
+            state = key;
             for (uint32_t step = 0; step < EDGE_BLOCK_SIZE; step++) {
-              const uint64_t hash = siphash_step(sip_v0, sip_v1, sip_v2, sip_v3, base_nonce + step);
+              const uint64_t hash = state.hash<2, 4>(base_nonce + step);
               place_edge(step == EDGE_BLOCK_MASK ? hash_last : hash ^ hash_last);
             }
             continue;
           }
           uint64_t hash_block[EDGE_BLOCK_SIZE];
-          siphash_fill_block(sip_v0, sip_v1, sip_v2, sip_v3, base_nonce, hash_block);
+          siphash_fill_block(key, base_nonce, hash_block);
           const uint64_t hash_last = hash_block[EDGE_BLOCK_MASK];
 
 #if defined(_WIN32) && defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)

@@ -278,9 +278,9 @@ struct Buffers {
   int transcript_rows = 128;
 };
 // Keep legacy source-JIT lifetime separate from actual compact admission tests.
-namespace compact_private {
-static bool selected(int, int, int, int) { return false; }
-}
+struct CompactProfile {
+  static bool supports(int, int, int, int) { return false; }
+};
 #include "pearl.inc"
 
 static void check(bool valid, const char* message) {

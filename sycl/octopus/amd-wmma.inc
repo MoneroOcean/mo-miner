@@ -23,9 +23,6 @@ struct OctopusAmdWmma {
     if (hipGetDeviceProperties(&properties, device) != hipSuccess ||
         !mom::amd::has_gfx12_int8_wmma(properties.gcnArchName) || !rtc.available())
       return false;
-    std::string arch = properties.gcnArchName;
-    if (const size_t colon = arch.find(':'); colon != std::string::npos)
-      arch.resize(colon);
     // WMMA lanes read aligned eight-byte operands: K is 1024, k advances by 16, and kh is 0 or 8.
     const std::string source = "#define OCTOPUS_M " + std::to_string(rows) + R"(
 typedef int v2i __attribute__((ext_vector_type(2)));
@@ -106,32 +103,10 @@ extern "C" __global__ void octopus_wmma(const signed char* A, const signed char*
     }
   }
 })";
-    const std::string arch_option = "--offload-arch=" + arch;
-    const char* options[] = {"-O3", "--std=c++17", arch_option.c_str()};
-    mom::HiprtcProgram program(rtc);
-    if (rtc.create_program(program.address(), source.c_str(), "octopus-wmma.hip", 0, nullptr, nullptr) !=
-        HIPRTC_SUCCESS)
-      return false;
-    if (rtc.compile_program(program.get(), 3, options) != HIPRTC_SUCCESS) {
-      size_t size = 0;
-      rtc.get_log_size(program.get(), &size);
-      std::string log(size, '\0');
-      if (size)
-        rtc.get_log(program.get(), log.data());
-      std::fprintf(stderr, "Octopus gfx12 WMMA compile failed: %s\n", log.c_str());
-      return false;
-    }
-    size_t size = 0;
-    if (rtc.get_code_size(program.get(), &size) != HIPRTC_SUCCESS) {
-      return false;
-    }
-    std::vector<char> code(size);
-    const bool ok = rtc.get_code(program.get(), code.data()) == HIPRTC_SUCCESS;
-    program.reset();
-    if (!ok || hipModuleLoadData(&module, code.data()) != hipSuccess ||
-        hipModuleGetFunction(&kernel, module, "octopus_wmma") != hipSuccess)
-      return false;
-    return true;
+    const auto code = mom::compileGfx12Wmma(rtc, source.c_str(), "octopus-wmma.hip",
+                                           properties.gcnArchName, "Octopus");
+    return !code.empty() && hipModuleLoadData(&module, code.data()) == hipSuccess &&
+           hipModuleGetFunction(&kernel, module, "octopus_wmma") == hipSuccess;
   }
 
   // Launch the compiled WMMA tile with the supplied stream and exact matrix strides.

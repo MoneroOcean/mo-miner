@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -128,8 +129,7 @@ constexpr uint32_t EDGE_BITS = 29, NUM_EDGES = 1u << EDGE_BITS, EDGE_BLOCK_SIZE 
 constexpr uint64_t EDGE_MASK = NUM_EDGES - 1;
 constexpr uint32_t MAX_TRIMMED_EDGE_COUNT = 64;
 #define MOM_SYCL_KERNEL_ARGS_RESTRICT
-static void siphash_fill_block(uint64_t&, uint64_t&, uint64_t&, uint64_t&, uint64_t,
-                                uint64_t* out) { std::fill_n(out, EDGE_BLOCK_SIZE, 0); }
+static void siphash_fill_block(std::array<uint64_t, 4>, uint64_t, uint64_t* out) { std::fill_n(out, EDGE_BLOCK_SIZE, 0); }
 struct C29Buffers {};
 struct C29Profile {
   C29Profile(unsigned, uint64_t, unsigned, sycl::device) {}

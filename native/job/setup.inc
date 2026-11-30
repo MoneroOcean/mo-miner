@@ -228,13 +228,13 @@ void Core::set_job(
     throw std::string("Nonce and mask must fit the configured 4-byte width");
   if (new_dev == DEV::RX_CPU && new_nonce_bytes != 4)
     throw std::string("RandomX requires a 4-byte nonce");
-  if (is_nonce_at_32_gpu_dev(new_dev) && new_dev != DEV::FISHHASH_GPU &&
-      (new_nonce_bytes != 8 || new_nonce_offset != 32))
-    throw std::string(new_algo_str + " requires an 8-byte nonce at offset 32");
-  if (new_dev == DEV::MISC_GPU && new_algo_str != "nexapow" && (new_nonce_bytes != 8 ||
-      new_nonce_offset != (new_algo_str == "xelishashv3" ? 40 : 72)))
-    throw std::string(new_algo_str + " requires an 8-byte nonce at offset " +
-      (new_algo_str == "xelishashv3" ? "40" : "72"));
+  const auto require_nonce64 = [&](unsigned offset) {
+    if (new_nonce_bytes != 8 || new_nonce_offset != offset)
+      throw new_algo_str + " requires an 8-byte nonce at offset " + std::to_string(offset);
+  };
+  if (is_nonce_at_32_gpu_dev(new_dev) || new_dev == DEV::BEAMHASH3_GPU) require_nonce64(32);
+  if (new_dev == DEV::MISC_GPU && new_algo_str != "nexapow")
+    require_nonce64(new_algo_str == "xelishashv3" ? 40 : 72);
   if (new_dev == DEV::VERTHASH_GPU && (new_nonce_bytes != 4 || new_nonce_offset != 76))
     throw std::string("verthash requires a 4-byte nonce at offset 76");
   // Zcash-family headers carry a 32-byte nonce at offset 108. Advance an 8-byte counter after any
@@ -242,9 +242,6 @@ void Core::set_job(
   if (new_dev == DEV::ZCASH_EQUIHASH_GPU &&
       (new_nonce_bytes != 8 || new_nonce_offset < 108 || new_nonce_offset > 132))
     throw std::string(new_algo_str + " requires an 8-byte counter inside its 32-byte nonce");
-  // BeamHash III: the blob is prework(32)||nonce(8)||extranonce(4); the 8-byte Beam nonce is at offset 32.
-  if (new_dev == DEV::BEAMHASH3_GPU && (new_nonce_bytes != 8 || new_nonce_offset != 32))
-    throw std::string("beamhash3 requires an 8-byte nonce at offset 32");
 
   FN new_fn{};
   uint8_t new_seed[MAX_BLOB_LEN]{};
@@ -312,28 +309,24 @@ void Core::set_job(
         "c30 requires a canonical 32-byte search header with an 8-byte nonce at offset 0; "
         "only test mode accepts the 40-byte header-plus-nonce vector at offset 32");
   }
-  // Apply the common fixed/minimum input bounds. NexaPow's 40-, 44- and 48-byte work blobs and
-  // BeamHash III's prework(32)||nonce(8)||extranonce(4) have their own layout checks; the cn/gpu,
-  // FishHash and KarlsenHashV2 layouts are refined below.
-  const unsigned min_input_len = new_dev == DEV::PEARLHASH_GPU ? 76
-    : new_dev == DEV::KARLSENHASHV2_GPU ? 80
-    : new_dev == DEV::MISC_GPU ? (new_algo_str == "xelishashv3" ? 112 : 80)
-    : new_dev == DEV::VERTHASH_GPU ? 80
-    : new_dev == DEV::ZCASH_EQUIHASH_GPU ? 140 // full Zcash/Flux header
-    : is_nonce_at_32_gpu_dev(new_dev) ? 40 : 0;
-  const bool exact_input_len = new_dev == DEV::PEARLHASH_GPU || new_dev == DEV::MISC_GPU ||
-    new_dev == DEV::VERTHASH_GPU || new_dev == DEV::ZCASH_EQUIHASH_GPU;
-  bool bad_input_len;
-  if (new_algo_str == "nexapow") {
-    bad_input_len = new_nonce_bytes != 8 ||
-      !mom::job_boundary::valid_nexapow_layout(new_input_len, new_nonce_offset);
-  } else if (new_dev == DEV::BEAMHASH3_GPU) {
-    bad_input_len = !mom::job_boundary::valid_beamhash3_input(new_input_len);
-  } else {
-    bad_input_len = exact_input_len ? new_input_len != min_input_len
-                                    : new_input_len < min_input_len;
-  }
-  if (bad_input_len)
+  const auto valid_input_length = [&] {
+    switch (new_dev) {
+      case DEV::MISC_GPU:
+        if (new_algo_str == "nexapow")
+          return new_nonce_bytes == 8 &&
+            mom::job_boundary::valid_nexapow_layout(new_input_len, new_nonce_offset);
+        return new_input_len == (new_algo_str == "xelishashv3" ? 112u : 80u);
+      case DEV::BEAMHASH3_GPU: return mom::job_boundary::valid_beamhash3_input(new_input_len);
+      case DEV::PEARLHASH_GPU: return new_input_len == 76;
+      case DEV::VERTHASH_GPU: return new_input_len == 80;
+      case DEV::ZCASH_EQUIHASH_GPU: return new_input_len == 140;
+      // Reject truncated blobs first. The protocol-specific checks below also verify the nonce offset.
+      case DEV::FISHHASH_GPU: return new_input_len >= 40;
+      case DEV::KARLSENHASHV2_GPU: return new_input_len >= 80;
+      default: return !is_nonce_at_32_gpu_dev(new_dev) || new_input_len >= 40;
+    }
+  };
+  if (!valid_input_length())
     throw std::string("Bad " + new_algo_str + " input length");
   if (new_dev == DEV::CN_GPU && !mom::job_boundary::valid_cn_gpu_input(new_input_len))
     throw std::string("cn/gpu input must be 1 to 135 bytes");

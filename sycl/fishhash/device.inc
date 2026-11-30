@@ -11,7 +11,6 @@ static constexpr uint8_t FISH_SEED[32] = {
 
 using FishResult = PowHits<>;
 
-// ---- LE load/store ----
 // The NVPTX pipelines leave BLAKE3's rounds rolled: each then reads its message schedule from a table
 // and its words from the thread stack. In the memory-bound cooperative kernels that traffic competes
 // with the DAG reads (RTX 5060 Ti: FishHash 32.47 -> 33.55 MH/s, KarlsenHashV2 31.51 -> 33.80).
@@ -19,79 +18,40 @@ using FishResult = PowHits<>;
 #define MOM_BLAKE3_UNROLL _Pragma("unroll")
 #endif
 #include "../blake3-device.inc"
-inline uint64_t load64_le_dev(const uint8_t* p) {
-  return (uint64_t)load32_le_dev(p) | ((uint64_t)load32_le_dev(p + 4) << 32);
-}
+#include "../ethash-keccak.inc"
 
-// ---- Keccak-f[1600] scalar (copied from etchash; IGC-safe) ----
-inline uint64_t rotl64_dev(uint64_t v, unsigned s) {
-  return (v << s) | (v >> (64 - s));
-}
-// Run the permutation used by fixed-cache and dataset derivation.
-inline void keccakf1600_dev(uint64_t st[25]) {
-  static constexpr uint64_t rndc[24] = {
-      0x0000000000000001ULL, 0x0000000000008082ULL, 0x800000000000808aULL, 0x8000000080008000ULL,
-      0x000000000000808bULL, 0x0000000080000001ULL, 0x8000000080008081ULL, 0x8000000000008009ULL,
-      0x000000000000008aULL, 0x0000000000000088ULL, 0x0000000080008009ULL, 0x000000008000000aULL,
-      0x000000008000808bULL, 0x800000000000008bULL, 0x8000000000008089ULL, 0x8000000000008003ULL,
-      0x8000000000008002ULL, 0x8000000000000080ULL, 0x000000000000800aULL, 0x800000008000000aULL,
-      0x8000000080008081ULL, 0x8000000000008080ULL, 0x0000000080000001ULL, 0x8000000080008008ULL};
-  static constexpr unsigned rotc[24] = {1,  3,  6,  10, 15, 21, 28, 36, 45, 55, 2,  14,
-                                        27, 41, 56, 8,  25, 43, 62, 18, 39, 61, 20, 44};
-  static constexpr unsigned piln[24] = {10, 7,  11, 17, 18, 3, 5,  16, 8,  21, 24, 4,
-                                        15, 23, 19, 13, 12, 2, 20, 14, 22, 9,  6,  1};
-  for (unsigned r = 0; r < 24; ++r) {
-    uint64_t bc[5];
-    for (unsigned i = 0; i < 5; ++i)
-      bc[i] = st[i] ^ st[i + 5] ^ st[i + 10] ^ st[i + 15] ^ st[i + 20];
-    for (unsigned i = 0; i < 5; ++i) {
-      const uint64_t t = bc[(i + 4) % 5] ^ rotl64_dev(bc[(i + 1) % 5], 1);
-      for (unsigned j = 0; j < 25; j += 5)
-        st[j + i] ^= t;
-    }
-    uint64_t t = st[1];
-    for (unsigned i = 0; i < 24; ++i) {
-      const unsigned j = piln[i];
-      bc[0] = st[j];
-      st[j] = rotl64_dev(t, rotc[i]);
-      t = bc[0];
-    }
-    for (unsigned j = 0; j < 25; j += 5) {
-      for (unsigned i = 0; i < 5; ++i)
-        bc[i] = st[j + i];
-      for (unsigned i = 0; i < 5; ++i)
-        st[j + i] ^= (~bc[(i + 1) % 5]) & bc[(i + 2) % 5];
-    }
-    st[0] ^= rndc[r];
-  }
-}
-// Keccak-512 (original Keccak, 0x01 pad; rate 72B/9 words). in_len <= 72. Output 8 u64 (64 bytes).
-// Hash one padded Keccak-512 block; callers must fit within its 72-byte rate.
-inline void keccak512_dev(uint64_t out[8], const uint8_t* in, unsigned in_len) {
-  uint8_t buf[72];
-  for (unsigned i = 0; i < 72; ++i)
-    buf[i] = (i < in_len) ? in[i] : 0;
-  buf[in_len] = 0x01;
-  buf[71] |= 0x80;
-  uint64_t st[25];
-  for (unsigned i = 0; i < 9; ++i)
-    st[i] = load64_le_dev(buf + i * 8);
-  for (unsigned i = 9; i < 25; ++i)
-    st[i] = 0;
-  keccakf1600_dev(st);
+// FishHash feeds either the four seed words or one eight-word cache node to legacy Keccak-512.
+// Padding fits in the nine-lane rate in both cases. Read all input before writing an aliased node.
+template <unsigned Words>
+inline void keccak512(uint64_t* out, const uint64_t* input) {
+  static_assert(Words == 4 || Words == 8);
+  uint64_t state[25]{};
+  for (unsigned i = 0; i < Words; ++i)
+    state[i] = input[i];
+  state[Words] = 1;
+  state[8] |= uint64_t{1} << 63;
+  keccakF1600(state);
   for (unsigned i = 0; i < 8; ++i)
-    out[i] = st[i];
-}
-inline void keccak512_words_dev(uint64_t io[8]) { // keccak512 of a 64-byte (8 u64) buffer in place
-  uint8_t buf[64];
-  for (unsigned i = 0; i < 8; ++i)
-    for (unsigned b = 0; b < 8; ++b)
-      buf[i * 8 + b] = (uint8_t)(io[i] >> (8 * b));
-  keccak512_dev(io, buf, 64);
+    out[i] = state[i];
 }
 
 inline uint32_t fnv1_dev(uint32_t u, uint32_t v) {
   return (u * FNV_PRIME) ^ v;
+}
+
+// Each u64 contains two independent FNV-1 lanes; carries must never cross the 32-bit boundary.
+inline uint64_t fish_fnv_pair(uint64_t a, uint64_t b) {
+  const uint32_t lo = fnv1_dev(static_cast<uint32_t>(a), static_cast<uint32_t>(b));
+  const uint32_t hi = fnv1_dev(static_cast<uint32_t>(a >> 32), static_cast<uint32_t>(b >> 32));
+  return lo | (static_cast<uint64_t>(hi) << 32);
+}
+
+inline uint64_t fish_mix_word(uint64_t mix, uint64_t first, uint64_t second, uint64_t third) {
+  return first * fish_fnv_pair(mix, second) + (mix ^ third);
+}
+
+inline uint32_t fish_fold(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+  return fnv1_dev(fnv1_dev(fnv1_dev(a, b), c), d);
 }
 
 // ---- dataset item (calculate_dataset_item_1024): 128 bytes = 16 u64 = 32 u32 ----
@@ -102,7 +62,7 @@ inline void fish_item_half(const uint64_t* __restrict cache, uint32_t index, uin
     mix[i] = cache[(index % LIGHT_CACHE_NUM_ITEMS) * 8 + i];
   // mix.word32s[0] ^= index  (low 32 bits of mix[0])
   mix[0] ^= (uint64_t)index;
-  keccak512_words_dev(mix);
+  keccak512<8>(mix, mix);
   for (uint32_t round = 0; round < (uint32_t)FULL_DATASET_ITEM_PARENTS; ++round) {
     // t = fnv1(index ^ round, mix.word32s[round % 16]);  word32s[w] = (w even) low : high of mix[w/2]
     const unsigned w = round % 16;
@@ -111,13 +71,10 @@ inline void fish_item_half(const uint64_t* __restrict cache, uint32_t index, uin
     const uint32_t parent = t % (uint32_t)LIGHT_CACHE_NUM_ITEMS;
     // mix = fnv1(mix, cache[parent]) over 16 u32
     const uint64_t* pc = cache + (size_t)parent * 8;
-    for (unsigned k = 0; k < 8; ++k) {
-      const uint32_t lo = fnv1_dev((uint32_t)mix[k], (uint32_t)pc[k]);
-      const uint32_t hi = fnv1_dev((uint32_t)(mix[k] >> 32), (uint32_t)(pc[k] >> 32));
-      mix[k] = (uint64_t)lo | ((uint64_t)hi << 32);
-    }
+    for (unsigned k = 0; k < 8; ++k)
+      mix[k] = fish_fnv_pair(mix[k], pc[k]);
   }
-  keccak512_words_dev(mix);
+  keccak512<8>(mix, mix);
 }
 // item -> 16 u64 (128 bytes)
 // Join two independently derived halves into a 128-byte dataset item.

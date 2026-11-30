@@ -8,6 +8,8 @@
 #include <type_traits>
 #include <vector>
 
+#include "../../sycl/sha256.h"
+
 #ifdef TEST_NEXAPOW_ACPP_HOST
 #define MOM_SYCL_ADAPTIVECPP_CUDA
 #define __acpp_if_target_sscp(...)

@@ -71,7 +71,7 @@ inline void make_state(const uint32_t* header, unsigned first, uint64_t state[25
   for (unsigned i = 1; i < 9; ++i)
     state[i] =
         static_cast<uint64_t>(header[i * 2]) | (static_cast<uint64_t>(header[i * 2 + 1]) << 32);
-  data_file::keccak(state);
+  data_file::keccakF1600(state);
 }
 
 inline uint32_t fnv1a(uint32_t a, uint32_t b) {
@@ -228,7 +228,7 @@ static sycl::event submit_search(State& s, uint32_t start_nonce, unsigned count,
       st[9] = static_cast<uint64_t>(header[18]) | (static_cast<uint64_t>(nonce) << 32);
       st[10] ^= 0x06u;
       st[16] ^= 0x8000000000000000ULL;
-      data_file::keccak(st);
+      data_file::keccakF1600(st);
       for (unsigned i = 0; i < 4; ++i)
         hashes[hash * 4 + i] = {static_cast<uint32_t>(st[i]), static_cast<uint32_t>(st[i] >> 32)};
     };
@@ -272,7 +272,7 @@ static sycl::event submit_search(State& s, uint32_t start_nonce, unsigned count,
             st[0] ^= static_cast<uint64_t>(header[18]) | (static_cast<uint64_t>(nonce) << 32);
             st[1] ^= 0x06u;
             st[8] ^= 0x8000000000000000ULL;
-            data_file::keccak(st);
+            data_file::keccakF1600(st);
             for (unsigned i = 0; i < 8; ++i) {
               const unsigned at = (lane * 16 + pass * 8 + i) * 2;
               combined[at] = static_cast<uint32_t>(st[i]);

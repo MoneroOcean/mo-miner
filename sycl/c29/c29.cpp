@@ -141,10 +141,9 @@ int c29(const unsigned job_ref, const unsigned c29_proof_size, const uint8_t* co
 
                                for (uint32_t block = 0; block < 1024; block += EDGE_BLOCK_SIZE) {
                                  const uint64_t base_nonce = gid * 1024 + block;
-                                 uint64_t v0 = k0, v1 = k1, v2 = k2, v3 = k3;
                                  uint64_t sip_block[EDGE_BLOCK_SIZE];
 
-                                 siphash_fill_block(v0, v1, v2, v3, base_nonce, sip_block);
+                                 siphash_fill_block({k0, k1, k2, k3}, base_nonce, sip_block);
                                  const uint64_t last = sip_block[EDGE_BLOCK_MASK];
 
                                  // Check each generated edge against target edges
@@ -251,7 +250,7 @@ int c29_portable_test(const uint8_t* const input, const unsigned input_size,
     uint64_t k[4];
   };
   rx_blake2b(blake_output, 32, input, input_size);
-  const uint64_t seed_k0 = k[0], seed_k1 = k[1], seed_k2 = k[2], seed_k3 = k[3];
+  const DeviceSipHash seed{k[0], k[1], k[2], k[3]};
 
   const UsmPtr<sycl::uint2> owner =
       mom_usm_alloc<sycl::uint2>(queue, 4, true, "c29 edge test allocation failed");
@@ -259,9 +258,8 @@ int c29_portable_test(const uint8_t* const input, const unsigned input_size,
   const sycl::event event = queue.submit([&](sycl::handler& handler) {
     handler.parallel_for(sycl::range<1>{4}, [=](sycl::id<1> item) {
       const uint32_t edge = item[0] == 3 ? 63u : item[0] == 2 ? 62u : item[0];
-      uint64_t v0 = seed_k0, v1 = seed_k1, v2 = seed_k2, v3 = seed_k3;
       uint64_t hash_block[EDGE_BLOCK_SIZE];
-      siphash_fill_block(v0, v1, v2, v3, 0, hash_block);
+      siphash_fill_block(seed, 0, hash_block);
       const uint64_t hash_last = hash_block[EDGE_BLOCK_MASK];
       const uint64_t hash_lookup =
           edge == EDGE_BLOCK_MASK ? hash_last : hash_block[edge] ^ hash_last;

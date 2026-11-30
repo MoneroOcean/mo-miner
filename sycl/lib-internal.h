@@ -25,6 +25,7 @@
 
 #include "device-state.h"
 #include "lib.h"
+#include "siphash.h"
 #include "workgroup-limits.h"
 
 // Keep the build-system define at this boundary. Algorithm code should prefer this compile-time
@@ -168,6 +169,8 @@ template <typename T> inline T mom_rotate(const T x, const T n) {
     return static_cast<T>(__builtin_rotateleft64(static_cast<uint64_t>(x),
                                                  static_cast<uint64_t>(n)));
 }
+using DeviceSipHash = mom::SipHash<mom_rotate<uint64_t>>;
+
 template <typename T> inline T mom_bitselect(const T a, const T b, const T c) {
   return (a & ~c) | (b & c);
 }

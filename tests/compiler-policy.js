@@ -4516,6 +4516,8 @@ int main(int argc, char** argv) {
         fs.writeFileSync(path.join(fixture, "owner.inc"), "namespace mom {\n" + owner + "}\n");
         fs.writeFileSync(path.join(fixture, "capability.inc"), "namespace mom {\n" +
           extractCppBlock(header, "inline bool hip_gfx12_int8_wmma_supported(") + "}\n");
+        fs.writeFileSync(path.join(fixture, "compile.inc"), "namespace mom {\n" +
+          extractCppBlock(header, "inline std::vector<char> compileGfx12Wmma(") + "}\n");
         for (const algorithm of ["octopus", "walahash"]) {
           const caller = fs.readFileSync(path.join(root, algorithm, "amd-wmma.inc"), "utf8");
           const start = caller.indexOf("struct ");
@@ -4548,12 +4550,22 @@ int main(int argc, char** argv) {
         ];
         for (const [algorithm, name] of ["Octopus", "WalaHash", "PearlHash"].entries()) {
           await t.test(name, {concurrency: false}, async (algorithmTest) => {
-            for (const [id, description] of cases.entries()) {
+            const faults = [...cases.entries()];
+            if (algorithm < 2) {faults.push([17, "empty compiler output cannot load a module"]);}
+            for (const [id, description] of faults) {
               await algorithmTest.test(name + ": " + description, () => {
                 const result = spawnSync(executable, [String(algorithm + 1), String(id)], {encoding: "utf8"});
                 assert.equal(result.status, 0, result.error?.message || result.stderr);
                 assert.equal(result.signal, null);
                 assert.equal(result.stdout, "PASS actual-source RTC lifetime\n");
+                if (algorithm < 2) {
+                  const prefix = algorithm === 0 ? "Octopus" : "WalaHash";
+                  const expected = id === 4
+                    ? `${prefix} gfx12 WMMA compile failed: fake compiler diagnostic\n`
+                    : id === 5 || id === 6 || id === 12
+                      ? `${prefix} gfx12 WMMA compile failed: \n` : "";
+                  assert.equal(result.stderr, expected);
+                }
               });
             }
 
@@ -6348,16 +6360,14 @@ int main(int argc, char** argv) {
       const end = host.indexOf("if (st.have_header &&", begin);
       assert.ok(begin >= 0 && end > begin);
       const admission = host.slice(begin, end);
-      const selected = extractCppBlock(host, "static bool selected(int m,int n,int k,int rank) {");
       const shape = extractCppBlock(policy, "  static bool supports(int m, int n, int requested_k, int requested_rank) {");
       const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-compact-admission-"));
       try {
         fs.copyFileSync(path.join(__dirname, "native/pearlhash-compact-admission.cpp"), path.join(fixture, "test.cpp"));
         const run = (/** @type {string} */ mode, /** @type {string} */ body,
-          /** @type {string} */ select, /** @type {RegExp | undefined} */ fail = undefined) => {
+          /** @type {string} */ shapeSource, /** @type {RegExp | undefined} */ fail = undefined) => {
           fs.writeFileSync(path.join(fixture, "admission.inc"), body);
-          fs.writeFileSync(path.join(fixture, "selected.inc"), select);
-          fs.writeFileSync(path.join(fixture, "shape.inc"), shape);
+          fs.writeFileSync(path.join(fixture, "shape.inc"), shapeSource);
           const executable = path.join(fixture, mode);
           const built = spawnSync("c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
             "-DMOM_SYCL_HAS_CUDA=1", "-DMOM_SYCL_HAS_HIP=1", "-I" + fixture, "-I" + root,
@@ -6367,16 +6377,15 @@ int main(int argc, char** argv) {
           assert.equal(result.status, fail ? 1 : 0, result.stdout + result.stderr);
           if (fail) {assert.match(result.stderr, fail);} else {assert.match(result.stdout, /COMPACT_ADMISSION_PASS cases=32/u);}
         };
-        await t.test("source-derived admission, stale-state reset and target scaling", () => run("healthy", admission, selected));
-        const flag = selected.replace("return CompactProfile::supports(m,n,k,rank);",
-          'return std::getenv("MOM_PRIVATE_COMPACT") && CompactProfile::supports(m,n,k,rank);');
-        assert.notEqual(flag, selected);
+        await t.test("source-derived admission, stale-state reset and target scaling", () => run("healthy", admission, shape));
+        const flag = shape.replace("return m > 0", 'return std::getenv("MOM_PRIVATE_COMPACT") && m > 0');
+        assert.notEqual(flag, shape);
         await t.test("old private-flag requirement really fails", () =>
           run("private-flag", admission, flag, /private flag still required/u));
-        const eager = admission.replace("cuda_native_int8_route && st.cuda.compact", "compact_private::selected(m,n,k,rank)");
+        const eager = admission.replace("cuda_native_int8_route && st.cuda.compact", "CompactProfile::supports(m,n,k,rank)");
         assert.notEqual(eager, admission);
         await t.test("pre-admission geometry really fails", () =>
-          run("eager-geometry", eager, selected, /wrong compact admission/u));
+          run("eager-geometry", eager, shape, /wrong compact admission/u));
       } finally {
         fs.rmSync(fixture, {recursive: true, force: true});
       }
@@ -7079,7 +7088,7 @@ int main(int argc, char** argv) {
         fs.writeFileSync(path.join(fixture, "result.inc"),
           extract(hits, "template <typename Word = uint8_t>", "// Claim the next hit slot") +
           hits.slice(hits.indexOf("// Copy completed hits")) +
-          extract(device, "struct EtchashResult : PowHits<> {", "struct Uint2 {"));
+          extractCppBlock(device, "struct EtchashResult : PowHits<> {") + ";");
         fs.writeFileSync(path.join(fixture, "cleanup.inc"),
           extract(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
         fs.writeFileSync(path.join(fixture, "selection.inc"),

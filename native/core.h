@@ -89,14 +89,14 @@ struct RandomXVmDeleter {
 inline bool is_ethash_dag_gpu_dev(const DEV dev) {
   return dev == DEV::PROGPOW_GPU || dev == DEV::ETHASH_FAMILY_GPU;
 }
-// FishHash's 40-byte form also puts the nonce at 32; its 180-byte FIP-9 form puts it at 172.
+// These hit-list searches always hash a 32-byte header followed by their nonce.
 inline bool is_nonce_at_32_gpu_dev(const DEV dev) {
-  return is_ethash_dag_gpu_dev(dev) || dev == DEV::AUTOLYKOS2_GPU || dev == DEV::FISHHASH_GPU;
+  return is_ethash_dag_gpu_dev(dev) || dev == DEV::AUTOLYKOS2_GPU;
 }
 // Single-header hash searches: a test returns one hash, mining returns a list of hit nonces.
 inline bool is_hit_list_gpu_dev(const DEV dev) {
-  return is_nonce_at_32_gpu_dev(dev) || dev == DEV::KARLSENHASHV2_GPU || dev == DEV::MISC_GPU ||
-    dev == DEV::VERTHASH_GPU;
+  return is_nonce_at_32_gpu_dev(dev) || dev == DEV::FISHHASH_GPU || dev == DEV::KARLSENHASHV2_GPU ||
+    dev == DEV::MISC_GPU || dev == DEV::VERTHASH_GPU;
 }
 // Equihash solvers return proofs out-of-band instead of running a conventional hash loop.
 inline bool is_equihash_gpu_dev(const DEV dev) {

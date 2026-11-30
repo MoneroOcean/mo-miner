@@ -37,26 +37,7 @@ constexpr uint32_t FNV_PRIME = 0x01000193U;
 constexpr uint64_t EPOCH_LENGTH = 1ULL << 19;
 using Result = PowHits<>;
 
-inline uint32_t load32(const uint8_t* const p) {
-  return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
-         (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
-}
-
-inline uint64_t load64(const uint8_t* const p) {
-  return static_cast<uint64_t>(load32(p)) | (static_cast<uint64_t>(load32(p + 4)) << 32);
-}
-
-// Store a little-endian 32-bit word.
-inline void store32(uint8_t* const p, const uint32_t x) {
-  p[0] = static_cast<uint8_t>(x);
-  p[1] = static_cast<uint8_t>(x >> 8);
-  p[2] = static_cast<uint8_t>(x >> 16);
-  p[3] = static_cast<uint8_t>(x >> 24);
-}
-
-inline uint64_t rotl64(const uint64_t x, const unsigned n) {
-  return mom_rotate(x, static_cast<uint64_t>(n));
-}
+#include "../little-endian.inc"
 
 inline uint32_t fnv_dev(const uint32_t x, const uint32_t y) {
   return x * FNV_PRIME ^ y;
@@ -65,70 +46,11 @@ inline uint64_t fnv64(const uint64_t x, const uint64_t y) {
   return x * static_cast<uint64_t>(FNV_PRIME) ^ y;
 }
 
-// Older Windows DPC++ needs explicit NVPTX unrolling to keep Keccak state out of local memory.
-// Restrict it to that device target so portable SPIR-V does not gain vendor loop-control metadata.
+// Windows DPC++ needs the NVPTX Keccak loops unrolled to keep their state in registers.
 #if defined(__SYCL_DEVICE_ONLY__) && defined(__NVPTX__)
-#define MOM_OCTOPUS_NVPTX_UNROLL _Pragma("unroll")
-#else
-#define MOM_OCTOPUS_NVPTX_UNROLL
+#define MOM_KECCAK_UNROLL _Pragma("unroll")
 #endif
-
-// Apply one Keccak-f round to the little-endian lane state.
-inline void keccak_round(uint64_t state[25], const unsigned round) {
-  static constexpr uint64_t round_constants[24] = {
-      0x0000000000000001ULL, 0x0000000000008082ULL, 0x800000000000808AULL, 0x8000000080008000ULL,
-      0x000000000000808BULL, 0x0000000080000001ULL, 0x8000000080008081ULL, 0x8000000000008009ULL,
-      0x000000000000008AULL, 0x0000000000000088ULL, 0x0000000080008009ULL, 0x000000008000000AULL,
-      0x000000008000808BULL, 0x800000000000008BULL, 0x8000000000008089ULL, 0x8000000000008003ULL,
-      0x8000000000008002ULL, 0x8000000000000080ULL, 0x000000000000800AULL, 0x800000008000000AULL,
-      0x8000000080008081ULL, 0x8000000000008080ULL, 0x0000000080000001ULL, 0x8000000080008008ULL,
-  };
-  static constexpr unsigned rotations[24] = {
-      1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14, 27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44,
-  };
-  static constexpr unsigned permutation[24] = {
-      10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1,
-  };
-
-  uint64_t column[5];
-  MOM_OCTOPUS_NVPTX_UNROLL
-  for (unsigned x = 0; x < 5; ++x)
-    column[x] = state[x] ^ state[x + 5] ^ state[x + 10] ^ state[x + 15] ^ state[x + 20];
-  MOM_OCTOPUS_NVPTX_UNROLL
-  for (unsigned x = 0; x < 5; ++x) {
-    const uint64_t d = column[(x + 4) % 5] ^ rotl64(column[(x + 1) % 5], 1);
-    MOM_OCTOPUS_NVPTX_UNROLL
-    for (unsigned y = 0; y < 25; y += 5)
-      state[x + y] ^= d;
-  }
-
-  uint64_t t = state[1];
-  MOM_OCTOPUS_NVPTX_UNROLL
-  for (unsigned i = 0; i < 24; ++i) {
-    const unsigned index = permutation[i];
-    const uint64_t previous = state[index];
-    state[index] = rotl64(t, rotations[i]);
-    t = previous;
-  }
-  MOM_OCTOPUS_NVPTX_UNROLL
-  for (unsigned y = 0; y < 25; y += 5) {
-    MOM_OCTOPUS_NVPTX_UNROLL
-    for (unsigned x = 0; x < 5; ++x)
-      column[x] = state[y + x];
-    MOM_OCTOPUS_NVPTX_UNROLL
-    for (unsigned x = 0; x < 5; ++x)
-      state[y + x] = column[x] ^ ((~column[(x + 1) % 5]) & column[(x + 2) % 5]);
-  }
-  state[0] ^= round_constants[round];
-}
-
-#undef MOM_OCTOPUS_NVPTX_UNROLL
-
-// Run the full Keccak-f permutation used by the cache and proof hash.
-inline void keccak(uint64_t state[25]) {
-  for (unsigned round = 0; round < 24; ++round)
-    keccak_round(state, round);
-}
+#include "../ethash-keccak.inc"
 
 // Hash one cache node in place with Keccak-512 padding, not SHA3 padding.
 inline void keccak_512_words_dev(uint32_t words[CACHE_NODE_WORDS]) {
@@ -137,85 +59,12 @@ inline void keccak_512_words_dev(uint32_t words[CACHE_NODE_WORDS]) {
     state[i] =
         static_cast<uint64_t>(words[i * 2]) | (static_cast<uint64_t>(words[i * 2 + 1]) << 32);
   state[8] = 0x8000000000000001ULL; // Keccak padding for a 64-byte input.
-  keccak(state);
+  keccakF1600(state);
   for (unsigned i = 0; i < 8; ++i) {
     words[i * 2] = static_cast<uint32_t>(state[i]);
     words[i * 2 + 1] = static_cast<uint32_t>(state[i] >> 32);
   }
 }
-
-// Bind the problem header to the polynomial value before dataset mixing.
-inline void keccak512_header_seed(const uint8_t header[HASH_LEN], const uint64_t value,
-                                  uint32_t out[CACHE_NODE_WORDS]) {
-  uint64_t state[25]{};
-  for (unsigned i = 0; i < 4; ++i)
-    state[i] = load64(header + i * 8);
-  state[4] = value;
-  state[5] = 1; // Keccak padding starts immediately after the 40-byte input.
-  state[8] = 0x8000000000000000ULL;
-  keccak(state);
-  for (unsigned i = 0; i < 8; ++i) {
-    out[i * 2] = static_cast<uint32_t>(state[i]);
-    out[i * 2 + 1] = static_cast<uint32_t>(state[i] >> 32);
-  }
-}
-
-// Finalize the seed and compressed dataset mix into the pool-facing proof hash.
-inline void keccak256_seed_mix(const uint32_t seed[CACHE_NODE_WORDS], const uint32_t mix[8],
-                               uint8_t out[HASH_LEN]) {
-  uint64_t state[25]{};
-  for (unsigned i = 0; i < 8; ++i)
-    state[i] = static_cast<uint64_t>(seed[i * 2]) | (static_cast<uint64_t>(seed[i * 2 + 1]) << 32);
-  for (unsigned i = 0; i < 4; ++i)
-    state[8 + i] =
-        static_cast<uint64_t>(mix[i * 2]) | (static_cast<uint64_t>(mix[i * 2 + 1]) << 32);
-  state[12] = 1; // Keccak padding after the 96-byte input.
-  state[16] = 0x8000000000000000ULL;
-  keccak(state);
-  for (unsigned i = 0; i < 4; ++i) {
-    store32(out + i * 8, static_cast<uint32_t>(state[i]));
-    store32(out + i * 8 + 4, static_cast<uint32_t>(state[i] >> 32));
-  }
-}
-
-struct SipHash {
-  uint64_t v0, v1, v2, v3;
-
-  // Apply one SipHash mixing round to the coefficient generator state.
-  void round() {
-    v0 += v1;
-    v2 += v3;
-    v1 = rotl64(v1, 13);
-    v3 = rotl64(v3, 16);
-    v1 ^= v0;
-    v3 ^= v2;
-    v0 = rotl64(v0, 32);
-    v2 += v1;
-    v0 += v3;
-    v1 = rotl64(v1, 17);
-    v3 = rotl64(v3, 21);
-    v1 ^= v2;
-    v3 ^= v0;
-    v2 = rotl64(v2, 32);
-  }
-
-  // Bind an aligned nonce into the SipHash-2-4 state used for polynomial coefficients.
-  void hash24(const uint64_t nonce) {
-    v3 ^= nonce;
-    round();
-    round();
-    v0 ^= nonce;
-    v2 ^= 0xFF;
-    round();
-    round();
-    round();
-    round();
-  }
-
-  uint64_t value() const {
-    return v0 ^ v1 ^ v2 ^ v3;
-  }
-};
 
 // Euclid's greatest common divisor.
 inline uint32_t gcd(uint32_t a, uint32_t b) {
@@ -293,10 +142,10 @@ static_assert(ETHASH_DAG_NODE_WORDS == CACHE_NODE_WORDS);
 inline void make_polynomial_coefficients(const uint8_t* const header, const uint64_t nonce,
                                          const uint32_t lane, const uint32_t offset,
                                          sycl::local_accessor<uint32_t, 1> coefficients) {
-  const uint64_t v0 = load64(header), v1 = load64(header + 8);
-  const uint64_t v2 = load64(header + 16), v3 = load64(header + 24);
-  SipHash sip{v0, v1, v2, v3};
-  sip.hash24((nonce / POLYNOMIAL_LANES) * POLYNOMIAL_LANES + lane);
+  const uint64_t v0 = load64_le_dev(header), v1 = load64_le_dev(header + 8);
+  const uint64_t v2 = load64_le_dev(header + 16), v3 = load64_le_dev(header + 24);
+  DeviceSipHash sip{v0, v1, v2, v3};
+  sip.hash<2, 4>((nonce / POLYNOMIAL_LANES) * POLYNOMIAL_LANES + lane);
   for (uint32_t row = 0; row < POLYNOMIAL_SIZE / POLYNOMIAL_LANES; ++row) {
     sip.round();
     coefficients[offset + row * POLYNOMIAL_LANES + lane] = static_cast<uint32_t>(sip.value()) % MOD;
@@ -342,8 +191,8 @@ inline void octopus_hash_scalar(
   sycl::group_barrier(item.get_group());
 
   if (lane == 0) {
-    const uint64_t v0 = load64(header), v1 = load64(header + 8);
-    const uint64_t v2 = load64(header + 16), v3 = load64(header + 24);
+    const uint64_t v0 = load64_le_dev(header), v1 = load64_le_dev(header + 8);
+    const uint64_t v2 = load64_le_dev(header + 16), v3 = load64_le_dev(header + 24);
     const uint32_t a = remap(v0), b = remap(v1);
     uint64_t c_input = v2;
     uint32_t c;
@@ -366,7 +215,7 @@ inline void octopus_hash_scalar(
     for (uint32_t i = 0; i < POLYNOMIAL_LANES; ++i)
       polynomial_hash = fnv64(polynomial_hash, polynomial[i]);
     uint32_t local_seed[CACHE_NODE_WORDS];
-    keccak512_header_seed(header, polynomial_hash, local_seed);
+    keccak512Header(header, polynomial_hash, local_seed);
     for (unsigned i = 0; i < CACHE_NODE_WORDS; ++i)
       seed[i] = local_seed[i];
   }
@@ -425,7 +274,7 @@ inline void octopus_hash_scalar(
     for (unsigned i = 0; i < 8; ++i)
       local_compressed[i] = compressed[i];
     uint8_t output[HASH_LEN];
-    keccak256_seed_mix(local_seed, local_compressed, output);
+    keccak256SeedMix(local_seed, local_compressed, output);
     if (is_test || mom_meets_target_be(output, target))
       mom_store_pow_hit(result, nonce, output);
   }
@@ -490,7 +339,7 @@ octopus_hash_batched(sycl::nd_item<1> item, const uint8_t* const header, const u
   for (uint32_t i = 0; i < POLYNOMIAL_LANES; ++i)
     polynomial_hash = fnv64(polynomial_hash, polynomial[i]);
   uint32_t seed[CACHE_NODE_WORDS];
-  keccak512_header_seed(header, polynomial_hash, seed);
+  keccak512Header(header, polynomial_hash, seed);
   uint32_t mix[PAGE_WORDS];
   for (unsigned word = 0; word < PAGE_WORDS; ++word)
     mix[word] = seed[word & (CACHE_NODE_WORDS - 1)];
@@ -525,7 +374,7 @@ octopus_hash_batched(sycl::nd_item<1> item, const uint8_t* const header, const u
     compressed[lane8] = fnv_dev(left, right);
   }
   uint8_t output[HASH_LEN];
-  keccak256_seed_mix(seed, compressed, output);
+  keccak256SeedMix(seed, compressed, output);
   if (is_test ? nonce == start : mom_meets_target_be(output, target))
     mom_store_pow_hit(result, nonce, output);
 }
@@ -584,7 +433,7 @@ inline void octopus_hash_cooperative(sycl::nd_item<1> item, const uint8_t* const
     }
   }
   uint32_t seed[CACHE_NODE_WORDS];
-  keccak512_header_seed(header, polynomial_hash, seed);
+  keccak512Header(header, polynomial_hash, seed);
   sycl::group_barrier(item.get_group());
   for (uint32_t access = 0; access < ACCESSES; ++access)
     coefficients[offset + access * WARP + lane] = polynomial[access];
@@ -636,7 +485,7 @@ inline void octopus_hash_cooperative(sycl::nd_item<1> item, const uint8_t* const
     }
   }
   uint8_t output[HASH_LEN];
-  keccak256_seed_mix(seed, final_mix, output);
+  keccak256SeedMix(seed, final_mix, output);
   if (active && (is_test ? nonce == start : mom_meets_target_be(output, target)))
     mom_store_pow_hit(result, nonce, output);
 }

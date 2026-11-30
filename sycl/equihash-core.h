@@ -58,21 +58,11 @@ struct ZHash144_5 : EquihashConfig<144, 5, 3> {
   }
   static_assert(bucket_bits + local_bits == collision_bits, "bucket split must cover the collision key");
 
-  static constexpr std::uint8_t personal_byte(const unsigned i) {
-    return i == 0 ? 'B' : i == 1 ? 'g' : i == 2 ? 'o' : i == 3 ? 'l' :
-           i == 4 ? 'd' : i == 5 ? 'P' : i == 6 ? 'o' : i == 7 ? 'W' :
-           i == 8 ? 144 : i == 12 ? 5 : 0;
-  }
+  static constexpr char personalization[] = "BgoldPoW";
 };
 
 struct Equihash192_7 : EquihashConfig<192, 7, 2> {
-
-  static constexpr std::uint8_t personal_byte(const unsigned i) {
-    return i == 0 ? 'Z' : i == 1 ? 'c' : i == 2 ? 'a' : i == 3 ? 's' :
-           i == 4 ? 'h' : i == 5 ? 'P' : i == 6 ? 'o' : i == 7 ? 'W' :
-           i == 8 ? 192 : i == 12 ? 7 : i == 9 ? 0 : i == 10 ? 0 : i == 11 ? 0 :
-           i == 13 ? 0 : i == 14 ? 0 : i == 15 ? 0 : 0;
-  }
+  static constexpr char personalization[] = "ZcashPoW";
 };
 
 template <typename Spec>
@@ -163,6 +153,7 @@ struct alignas(packed_bucket_level0_alignment(
     Spec::n, Spec::k,
     (LocalBits + (Spec::rounds - 1) * Spec::collision_bits + Spec::index_bits + 31) / 32))
     PackedBucketLevel0Record {
+  static constexpr unsigned field_count = Spec::rounds;
   static constexpr unsigned local_bits = LocalBits;
   // Tuned ZHash layouts keep the next collision key in the 16-byte head and omit only trailing
   // hash bits. Proof rehashing still validates every result; the omitted bits merely admit a few
@@ -639,9 +630,12 @@ template <typename Spec>
 // Personalize BLAKE2b for the Equihash parameters and hash the reusable first 128 header bytes.
 inline void hash_header_midstate(const std::uint8_t header[Spec::header_length],
                                  std::uint64_t h[8]) {
-  std::uint8_t personal[16];
-  for (unsigned i = 0; i < 16; ++i)
-    personal[i] = Spec::personal_byte(i);
+  // Eight ASCII bytes followed by n and k as little-endian uint32 values.
+  static_assert(sizeof(Spec::personalization) == 9 && Spec::n < 256 && Spec::k < 256);
+  std::uint8_t personal[16]{};
+  for (unsigned i = 0; i < 8; ++i) personal[i] = Spec::personalization[i];
+  personal[8] = Spec::n;
+  personal[12] = Spec::k;
   mom_blake2b::init(h, Spec::hash_length, personal);
   mom_blake2b::compress_bytes(h, header, 128, false);
 }

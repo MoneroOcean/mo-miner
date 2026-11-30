@@ -76,25 +76,13 @@ static sycl::event submit_gen_test(sycl::queue& q, const uint64_t* d_base_h,
             // acc now holds the twist accumulator for hash index `hash_idx` (sum over its 16-block prefix
             // up to and including this lane). Mask bytes 15/31/47/63, then emit the 4 sub-element rows for
             // the (up to) 4 entry indices e = hash_idx*4 + s that fall inside EQUIHASH_TEST_ROWS.
-            acc[3] &= 0xF8FFFFFFu;
-            acc[7] &= 0xF8FFFFFFu;
-            acc[11] &= 0xF8FFFFFFu;
-            acc[15] &= 0xF8FFFFFFu;
+            maskTwist(acc);
             for (unsigned s = 0; s < INDICES_PER_HASH; ++s) {
               const uint32_t e = hash_idx * INDICES_PER_HASH + s;
               if (e >= EQUIHASH_TEST_ROWS)
                 continue;
-              uint8_t sub[SUB_ELEMENT_BYTES];
-              const unsigned base_word = s * (SUB_ELEMENT_BYTES / 4);
-              for (unsigned w = 0; w < SUB_ELEMENT_BYTES / 4; ++w) {
-                const uint32_t v = acc[base_word + w];
-                sub[4 * w] = (uint8_t)(v & 0xFF);
-                sub[4 * w + 1] = (uint8_t)((v >> 8) & 0xFF);
-                sub[4 * w + 2] = (uint8_t)((v >> 16) & 0xFF);
-                sub[4 * w + 3] = (uint8_t)((v >> 24) & 0xFF);
-              }
               uint8_t row[HASH_LENGTH];
-              expand_array_25(sub, row);
+              expandRow25(acc + s * (SUB_ELEMENT_BYTES / 4), row);
               for (unsigned i = 0; i < HASH_LENGTH; ++i)
                 d_rows[(size_t)e * HASH_LENGTH + i] = row[i];
             }
@@ -239,9 +227,9 @@ static sycl::event submit_gen_fill_impl(sycl::queue& q, const uint64_t* d_base_h
           for (unsigned i = 0; i < 8; ++i)
             base_hp[i] = B2bPair{(uint32_t)(base_capture.h[i] & 0xffffffffull),
                                  (uint32_t)(base_capture.h[i] >> 32)};
-          const B2bPair m0{b2b_load32le(base_capture.pending + 0),
-                           b2b_load32le(base_capture.pending + 4)};
-          const B2bPair m1{b2b_load32le(base_capture.pending + 8), 0u};
+          const B2bPair m0{load32_le_dev(base_capture.pending + 0),
+                           load32_le_dev(base_capture.pending + 4)};
+          const B2bPair m1{load32_le_dev(base_capture.pending + 8), 0u};
           // m1.hi = g is set inside stock_hash_words_pair.
 
           uint32_t mine[16];
@@ -260,10 +248,7 @@ static sycl::event submit_gen_fill_impl(sycl::queue& q, const uint64_t* d_base_h
           for (unsigned i = 0; i < 16; ++i)
             acc[i] = zelhash_scan16(sg, mine[i]);
 #endif
-          acc[3] &= 0xF8FFFFFFu;
-          acc[7] &= 0xF8FFFFFFu;
-          acc[11] &= 0xF8FFFFFFu;
-          acc[15] &= 0xF8FFFFFFu;
+          maskTwist(acc);
 
 #if defined(MOM_EQ_FORWARD_MAP)
           uint32_t l0_forward[INDICES_PER_HASH] = {0xffffffffu, 0xffffffffu, 0xffffffffu,
@@ -276,16 +261,8 @@ static sycl::event submit_gen_fill_impl(sycl::queue& q, const uint64_t* d_base_h
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
             // AdaptiveCpp lowers this byte expansion faster than its fixed shift network. DPC++/NVPTX
             // instead uses the direct four-word slicer below; all later solver stages remain common.
-            uint8_t sub[SUB_ELEMENT_BYTES];
-            for (unsigned w = 0; w < SUB_ELEMENT_BYTES / 4; ++w) {
-              const uint32_t v = acc[base_word + w];
-              sub[4 * w] = (uint8_t)(v & 0xFF);
-              sub[4 * w + 1] = (uint8_t)((v >> 8) & 0xFF);
-              sub[4 * w + 2] = (uint8_t)((v >> 16) & 0xFF);
-              sub[4 * w + 3] = (uint8_t)((v >> 24) & 0xFF);
-            }
             uint8_t row[HASH_LENGTH];
-            expand_array_25(sub, row);
+            expandRow25(acc + base_word, row);
             row_to_fields(row, f);
 #else
             words_to_fields_25(acc + base_word, f);

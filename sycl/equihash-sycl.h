@@ -7,6 +7,13 @@
 
 namespace mom_equihash {
 
+using global_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
+                                          sycl::memory_scope::device,
+                                          sycl::access::address_space::global_space>;
+using local_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
+                                         sycl::memory_scope::work_group,
+                                         sycl::access::address_space::local_space>;
+
 template <std::size_t Count>
 // Reject non-final zero remainders that otherwise amplify duplicate-provenance candidates.
 inline bool has_nonzero_remainder(const std::uint32_t (&values)[Count]) {
@@ -19,16 +26,21 @@ struct alignas(16) SplitRecordHead {
   std::uint32_t words[4];
 };
 
+struct SplitRecordOutput {
+  SplitRecordHead* heads;
+  std::uint32_t* tails;
+};
+
 template <typename Record>
 // Separate the hot four-word head from cold trailing words without changing record contents.
-inline void store_split_record(SplitRecordHead* const heads, std::uint32_t* const tails,
-                               const std::size_t index, const Record& record) {
+inline void store_bucket_record(SplitRecordOutput output, const std::size_t index,
+                                const Record& record) {
   static_assert(Record::word_count == 5);
-  heads[index].words[0] = record.words[0];
-  heads[index].words[1] = record.words[1];
-  heads[index].words[2] = record.words[2];
-  heads[index].words[3] = record.words[3];
-  tails[index] = record.words[4];
+  output.heads[index].words[0] = record.words[0];
+  output.heads[index].words[1] = record.words[1];
+  output.heads[index].words[2] = record.words[2];
+  output.heads[index].words[3] = record.words[3];
+  output.tails[index] = record.words[4];
 }
 
 template <typename Record>
@@ -47,7 +59,8 @@ inline Record load_split_record(const SplitRecordHead* const heads,
 
 template <typename Record>
 // Use vector stores only when the record's compile-time size/alignment supports them.
-inline void store_aligned_record(Record* const output, const Record& record) {
+inline void store_bucket_record(Record* records, const std::size_t index, const Record& record) {
+  auto* const output = records + index;
   if constexpr (sizeof(Record) == 32 && Record::word_count <= 7) {
     auto* const dst = reinterpret_cast<sycl::uint4*>(output);
     dst[0] = sycl::uint4(record.words[0], record.words[1], record.words[2], record.words[3]);
@@ -66,6 +79,18 @@ inline void store_aligned_record(Record* const output, const Record& record) {
   } else {
     *output = record;
   }
+}
+
+// Keep the reservation count even when the row is dropped so retry decisions see every overflow.
+template <typename Layout, typename Output, typename Record>
+inline void append_bucket_record(Output output, std::uint32_t* counts, std::uint32_t* overflow,
+                                 const std::uint32_t field, const Record& record) {
+  const auto bucket = Layout::bucket_for(field);
+  const auto slot = global_atomic_u32(counts[bucket]).fetch_add(1u);
+  if (slot < Layout::bucket_slot_capacity)
+    store_bucket_record(output, bucket * Layout::bucket_slot_capacity + slot, record);
+  else
+    global_atomic_u32(*overflow).fetch_add(1u);
 }
 
 template <typename Spec, unsigned FieldCount>
@@ -368,9 +393,6 @@ inline sycl::event submit_generation_bucketed(
     SplitRecordHead* device_bucket_heads, std::uint32_t* device_bucket_tails,
     std::uint32_t* device_bucket_counts,
     std::uint32_t* device_overflow_count) {
-  using atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                      sycl::memory_scope::device,
-                                      sycl::access::address_space::global_space>;
 #if defined(MOM_SYCL_HAS_HIP)
   // WG64 cuts RX 9060 XT generation from 8.57 to 8.08 ms and the full solve by 1.6%; other
   // compiler targets retain the existing WG128 layout.
@@ -402,15 +424,8 @@ inline sycl::event submit_generation_bucketed(
             }
             PackedBucketLevel0Record<Spec, Layout::local_bits> record{};
             store_bucket_level0(record, fields, row_index);
-            const unsigned bucket = Layout::bucket_for(fields[0]);
-            const std::uint32_t slot = atomic_u32(device_bucket_counts[bucket]).fetch_add(1u);
-            if (slot < Layout::bucket_slot_capacity) {
-              store_split_record(device_bucket_heads, device_bucket_tails,
-                                 bucket * Layout::bucket_slot_capacity + slot,
-                                 record);
-            } else {
-              atomic_u32(device_overflow_count[0]).fetch_add(1u);
-            }
+            append_bucket_record<Layout>(SplitRecordOutput{device_bucket_heads, device_bucket_tails},
+                                         device_bucket_counts, device_overflow_count, fields[0], record);
           }
         }
       });
@@ -423,9 +438,6 @@ inline sycl::event submit_generation_bucketed_full(
     sycl::queue& queue, const std::uint64_t* device_midstate, const std::uint64_t* device_tail,
     PackedBucketLevel0Record<Spec, Layout::local_bits>* device_bucket,
     std::uint32_t* device_bucket_counts, std::uint32_t* device_overflow_count) {
-  using atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                      sycl::memory_scope::device,
-                                      sycl::access::address_space::global_space>;
   constexpr std::size_t work_group = 512;
   constexpr std::size_t global = 2097152;
   static_assert(global % work_group == 0);
@@ -446,98 +458,11 @@ inline sycl::event submit_generation_bucketed_full(
               fields[field] = digest24(digest, offset + field * Spec::collision_bytes);
             PackedBucketLevel0Record<Spec, Layout::local_bits> record{};
             store_bucket_level0(record, fields, row_index);
-            const unsigned bucket = Layout::bucket_for(fields[0]);
-            const std::uint32_t slot = atomic_u32(device_bucket_counts[bucket]).fetch_add(1u);
-            if (slot < Layout::bucket_slot_capacity)
-              store_aligned_record(device_bucket +
-                  bucket * Layout::bucket_slot_capacity + slot, record);
-            else
-              atomic_u32(device_overflow_count[0]).fetch_add(1u);
+            append_bucket_record<Layout>(device_bucket, device_bucket_counts, device_overflow_count,
+                                         fields[0], record);
           }
         }
       });
-}
-
-// Join one level-zero bucket and place each collision directly in its next-round bucket. This
-// preserves absolute parent slots while avoiding a full flat-arena write and scatter pass.
-template <typename Spec, typename InputLayout, typename OutputLayout, typename OutputRecord>
-class BucketCollisionDirectKernel;
-
-template <typename Spec, typename InputLayout, typename OutputLayout, typename OutputRecord>
-// Collide split level-zero heads per bucket and retain split parent records for later recovery.
-inline sycl::event submit_bucket_round_bucketed(
-    sycl::queue& queue, const SplitRecordHead* device_input_heads,
-    const std::uint32_t* device_input_tails, const std::uint32_t* device_input_counts,
-    SplitRecordHead* device_output_heads, std::uint32_t* device_output_tails,
-    std::uint32_t* device_output_counts, std::uint32_t* device_overflow_count) {
-  static_assert(sizeof(OutputRecord) == 20);
-  using global_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                             sycl::memory_scope::device,
-                                             sycl::access::address_space::global_space>;
-  using local_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                            sycl::memory_scope::work_group,
-                                            sycl::access::address_space::local_space>;
-  const size_t global =
-      static_cast<size_t>(InputLayout::bucket_count) * InputLayout::collision_work_group;
-  return queue.submit([&](sycl::handler& h) {
-    sycl::local_accessor<std::uint32_t, 1> bin_head(sycl::range<1>(InputLayout::local_bins), h);
-    sycl::local_accessor<std::uint16_t, 1> bin_next(
-        sycl::range<1>(InputLayout::bucket_slot_capacity), h);
-    h.parallel_for<BucketCollisionDirectKernel<Spec, InputLayout, OutputLayout, OutputRecord>>(
-        sycl::nd_range<1>(sycl::range<1>(global),
-                          sycl::range<1>(InputLayout::collision_work_group)),
-        [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const unsigned bucket = static_cast<unsigned>(item.get_group(0));
-          const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
-          const unsigned width = static_cast<unsigned>(item.get_local_range(0));
-          const std::uint32_t count =
-              device_input_counts[bucket] < InputLayout::bucket_slot_capacity
-                  ? device_input_counts[bucket] : InputLayout::bucket_slot_capacity;
-          const std::uint32_t base = bucket * InputLayout::bucket_slot_capacity;
-          for (unsigned i = lane; i < InputLayout::local_bins; i += width) {
-            bin_head[i] = 0;
-          }
-          sycl::group_barrier(item.get_group());
-          for (unsigned i = lane; i < count; i += width) {
-            unsigned bin;
-            if constexpr (PackedBucketLevel0Record<
-                              Spec, InputLayout::local_bits>::compact_selection_head) {
-              bin = device_input_heads[base + i].words[0] &
-                    (InputLayout::local_bins - 1u);
-            } else {
-              bin = (device_input_heads[base + i].words[3] >> 24) |
-                    ((device_input_tails[base + i] &
-                      ((1u << (InputLayout::local_bits - 8)) - 1u)) << 8);
-            }
-            bin_next[i] = static_cast<std::uint16_t>(
-                local_atomic_u32(bin_head[bin]).exchange(i + 1u));
-          }
-          sycl::group_barrier(item.get_group());
-          for (unsigned a = lane; a < count; a += width) {
-            unsigned link = bin_next[a];
-            while (link != 0) {
-              const unsigned b = link - 1u;
-              link = bin_next[b];
-              OutputRecord collision{};
-              std::uint32_t next_field = 0;
-              if (!make_split_generated_collision_unordered<Spec, InputLayout::local_bits>(
-                      device_input_heads[base + a], device_input_heads[base + b], bucket, a, b,
-                      InputLayout::bucket_slot_capacity, collision, next_field))
-                continue;
-              const unsigned output_bucket = OutputLayout::bucket_for(next_field);
-              const std::uint32_t slot =
-                  global_atomic_u32(device_output_counts[output_bucket]).fetch_add(1u);
-              if (slot >= OutputLayout::bucket_slot_capacity) {
-                global_atomic_u32(device_overflow_count[0]).fetch_add(1u);
-                continue;
-              }
-              const std::uint32_t output =
-                  output_bucket * OutputLayout::bucket_slot_capacity + slot;
-              store_split_record(device_output_heads, device_output_tails, output, collision);
-            }
-          }
-      });
-  });
 }
 
 template <typename Spec, typename InputLayout, typename OutputLayout, typename OutputRecord,
@@ -552,12 +477,6 @@ inline sycl::event submit_bucket_round_bucketed_full(
     const std::uint32_t* device_input_counts, OutputRecord* device_output,
     std::uint32_t* device_output_counts, std::uint32_t* device_overflow_count) {
   using InputRecord = PackedBucketLevel0Record<Spec, InputLayout::local_bits>;
-  using global_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                             sycl::memory_scope::device,
-                                             sycl::access::address_space::global_space>;
-  using local_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                            sycl::memory_scope::work_group,
-                                            sycl::access::address_space::local_space>;
   static_assert(InputLayout::local_bins % Partitions == 0);
   constexpr unsigned WorkGroup = InputLayout::collision_work_group;
   constexpr unsigned partition_bins = InputLayout::local_bins / Partitions;
@@ -629,15 +548,8 @@ inline sycl::event submit_bucket_round_bucketed_full(
                       a_record, b_record, bucket, a, b,
                       InputLayout::bucket_slot_capacity, collision, next_field))
                 continue;
-              const unsigned output_bucket = OutputLayout::bucket_for(next_field);
-              const std::uint32_t slot =
-                  global_atomic_u32(device_output_counts[output_bucket]).fetch_add(1u);
-              if (slot >= OutputLayout::bucket_slot_capacity) {
-                global_atomic_u32(device_overflow_count[0]).fetch_add(1u);
-                continue;
-              }
-              store_aligned_record(device_output +
-                  output_bucket * OutputLayout::bucket_slot_capacity + slot, collision);
+              append_bucket_record<OutputLayout>(device_output, device_output_counts,
+                                                 device_overflow_count, next_field, collision);
             }
           }
         });
@@ -648,366 +560,66 @@ template <typename InputLayout, unsigned Partitions>
 inline constexpr unsigned partitioned_collision_selected_capacity =
     (InputLayout::bucket_slot_capacity + Partitions - 1) / Partitions + 512;
 
-template <typename InputLayout, unsigned Partitions, bool CacheHead>
-inline constexpr std::size_t partitioned_split_collision_local_bytes =
-    (InputLayout::local_bins / Partitions) * sizeof(std::uint32_t) +
-    2 * partitioned_collision_selected_capacity<InputLayout, Partitions> *
-        sizeof(std::uint16_t) +
-    (CacheHead ? 4 * partitioned_collision_selected_capacity<InputLayout, Partitions> : 1) *
-        sizeof(std::uint32_t) +
-    sizeof(std::uint32_t);
+// Cached heads and cached full rows use the same bin table, index lists, and reservation count.
+template <typename Layout, unsigned Partitions, unsigned WordsPerRecord>
+inline constexpr std::size_t cached_collision_local_bytes =
+    (Layout::local_bins / Partitions + 1) * sizeof(std::uint32_t) +
+    partitioned_collision_selected_capacity<Layout, Partitions> *
+        (2 * sizeof(std::uint16_t) + WordsPerRecord * sizeof(std::uint32_t));
 
-template <typename Spec, typename InputLayout, typename OutputLayout, typename OutputRecord,
-          unsigned Partitions, bool CacheHead = false>
-class BucketCollisionPartitionedKernel;
-
-// Adapt the disjoint-bin partitioning used by the later full-record rounds to split records. Each
-// collision key belongs to exactly one partition; a skewed partition reports overflow for retry.
-template <typename Spec, typename InputLayout, typename OutputLayout, typename OutputRecord,
-          unsigned Partitions, bool CacheHead = false>
-// Partition split-head first-round work; optional head caching changes loads, not collision coverage.
-inline sycl::event submit_bucket_round_bucketed_partitioned(
-    sycl::queue& queue, const SplitRecordHead* device_input_heads,
-    const std::uint32_t* device_input_tails, const std::uint32_t* device_input_counts,
-    SplitRecordHead* device_output_heads, std::uint32_t* device_output_tails,
-    std::uint32_t* device_output_counts, std::uint32_t* device_overflow_count) {
-  static_assert(sizeof(OutputRecord) == 20 && Partitions > 1);
-  static_assert(InputLayout::local_bins % Partitions == 0);
-  using global_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                             sycl::memory_scope::device,
-                                             sycl::access::address_space::global_space>;
-  using local_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                            sycl::memory_scope::work_group,
-                                            sycl::access::address_space::local_space>;
-  constexpr unsigned work_group = InputLayout::collision_work_group;
-  constexpr unsigned partition_bins = InputLayout::local_bins / Partitions;
-  constexpr unsigned selected_capacity =
-      partitioned_collision_selected_capacity<InputLayout, Partitions>;
-  constexpr unsigned cached_words = CacheHead ? selected_capacity * 4 : 1;
-  const std::size_t global =
-      static_cast<std::size_t>(InputLayout::bucket_count) * Partitions * work_group;
-  return queue.submit([&](sycl::handler& handler) {
-    sycl::local_accessor<std::uint32_t, 1> bin_head(sycl::range<1>(partition_bins), handler);
-    sycl::local_accessor<std::uint16_t, 1> selected(sycl::range<1>(selected_capacity), handler);
-    // Cache each selected record's local bin here, then reuse the storage for collision links.
-    sycl::local_accessor<std::uint16_t, 1> bin_next(sycl::range<1>(selected_capacity), handler);
-    // Collision fields fit in the four-word head; tails remain global for selection/overlap checks.
-    sycl::local_accessor<std::uint32_t, 1> cached_heads(sycl::range<1>(cached_words), handler);
-    sycl::local_accessor<std::uint32_t, 0> selected_count(handler);
-    handler.parallel_for<BucketCollisionPartitionedKernel<
-        Spec, InputLayout, OutputLayout, OutputRecord, Partitions, CacheHead>>(
-        sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(work_group)),
-        [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const unsigned group = static_cast<unsigned>(item.get_group(0));
-          const unsigned bucket = group / Partitions;
-          const unsigned partition = group % Partitions;
-          const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
-          const unsigned width = static_cast<unsigned>(item.get_local_range(0));
-          const std::uint32_t count =
-              device_input_counts[bucket] < InputLayout::bucket_slot_capacity
-                  ? device_input_counts[bucket] : InputLayout::bucket_slot_capacity;
-          const std::uint32_t base = bucket * InputLayout::bucket_slot_capacity;
-          for (unsigned i = lane; i < partition_bins; i += width) {
-            bin_head[i] = 0;
-          }
-          if (lane == 0) {
-            selected_count = 0;
-          }
-          sycl::group_barrier(item.get_group());
-          for (unsigned i = lane; i < count; i += width) {
-            unsigned bin;
-            if constexpr (PackedBucketLevel0Record<
-                              Spec, InputLayout::local_bits>::compact_selection_head) {
-              bin = device_input_heads[base + i].words[0] &
-                    (InputLayout::local_bins - 1u);
-            } else {
-              bin = (device_input_heads[base + i].words[3] >> 24) |
-                    ((device_input_tails[base + i] &
-                      ((1u << (InputLayout::local_bits - 8)) - 1u)) << 8);
-            }
-            if (bin / partition_bins != partition) continue;
-            const unsigned slot = local_atomic_u32(selected_count).fetch_add(1u);
-            if (slot < selected_capacity) {
-              selected[slot] = static_cast<std::uint16_t>(i);
-              bin_next[slot] = static_cast<std::uint16_t>(bin % partition_bins);
-              if constexpr (CacheHead) {
-                for (unsigned word = 0; word < 4; ++word)
-                  cached_heads[word * selected_capacity + slot] =
-                      device_input_heads[base + i].words[word];
-              }
-            }
-          }
-          sycl::group_barrier(item.get_group());
-          const unsigned selected_size = selected_count;
-          if (selected_size > selected_capacity) {
-            if (lane == 0) {
-              global_atomic_u32(device_overflow_count[0]).fetch_add(1u);
-            }
-            return;
-          }
-          for (unsigned i = lane; i < selected_size; i += width) {
-            const unsigned bin = bin_next[i];
-            bin_next[i] = static_cast<std::uint16_t>(
-                local_atomic_u32(bin_head[bin]).exchange(i + 1u));
-          }
-          sycl::group_barrier(item.get_group());
-          for (unsigned ai = lane; ai < selected_size; ai += width) {
-            const unsigned a = selected[ai];
-            SplitRecordHead a_head{};
-            if constexpr (CacheHead) {
-              for (unsigned word = 0; word < 4; ++word)
-                a_head.words[word] = cached_heads[word * selected_capacity + ai];
-            } else {
-              a_head = device_input_heads[base + a];
-            }
-            unsigned link = bin_next[ai];
-            while (link != 0) {
-              const unsigned bi = link - 1u;
-              link = bin_next[bi];
-              const unsigned b = selected[bi];
-              SplitRecordHead b_head{};
-              if constexpr (CacheHead) {
-                for (unsigned word = 0; word < 4; ++word)
-                  b_head.words[word] = cached_heads[word * selected_capacity + bi];
-              } else {
-                b_head = device_input_heads[base + b];
-              }
-              OutputRecord collision{};
-              std::uint32_t next_field = 0;
-              if (!make_split_generated_collision_unordered<Spec, InputLayout::local_bits>(
-                      a_head, b_head, bucket, a, b,
-                      InputLayout::bucket_slot_capacity, collision, next_field))
-                continue;
-              const unsigned output_bucket = OutputLayout::bucket_for(next_field);
-              const std::uint32_t slot =
-                  global_atomic_u32(device_output_counts[output_bucket]).fetch_add(1u);
-              if (slot >= OutputLayout::bucket_slot_capacity) {
-                global_atomic_u32(device_overflow_count[0]).fetch_add(1u);
-                continue;
-              }
-              const std::uint32_t output =
-                  output_bucket * OutputLayout::bucket_slot_capacity + slot;
-              store_split_record(device_output_heads, device_output_tails, output, collision);
-            }
-          }
-        });
-  });
+template <bool Enabled>
+inline auto collision_cache(sycl::handler& handler, std::size_t words) {
+  if constexpr (Enabled)
+    return sycl::local_accessor<std::uint32_t, 1>(sycl::range<1>(words), handler);
+  else
+    return nullptr;
 }
 
-#ifndef MOM_SYCL_HAS_HIP
-template <typename Spec, unsigned FieldCount, typename InputLayout, typename OutputLayout,
-          typename InputRecord, typename OutputRecord>
-class CollisionBucketSplitOutputKernel;
-
-template <typename Spec, unsigned FieldCount, typename InputLayout, typename OutputLayout,
-          typename InputRecord, typename OutputRecord, unsigned Partitions>
-class CollisionBucketSplitOutputPartitionedKernel;
-
-template <typename Spec, unsigned FieldCount, typename InputLayout, typename OutputLayout,
-          typename InputRecord, typename OutputRecord, unsigned Partitions>
-// Partition later full-record collisions and emit hot/cold split records with bounded reservations.
-inline sycl::event submit_collision_round_bucketed_split_output_partitioned(
-    sycl::queue& queue, const InputRecord* device_input,
-    const std::uint32_t* device_input_counts, SplitRecordHead* device_output_heads,
-    std::uint32_t* device_output_tails, std::uint32_t* device_output_counts,
-    std::uint32_t* device_overflow_count) {
-  static_assert(FieldCount > 1 && Partitions > 1 && InputRecord::field_count == FieldCount);
-  static_assert(OutputRecord::word_count == 5 && OutputRecord::field_count + 1 == FieldCount);
-  static_assert(InputLayout::local_bins % Partitions == 0);
-  using global_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                             sycl::memory_scope::device,
-                                             sycl::access::address_space::global_space>;
-  using local_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                            sycl::memory_scope::work_group,
-                                            sycl::access::address_space::local_space>;
-  constexpr unsigned work_group = InputLayout::collision_work_group;
-  constexpr unsigned partition_bins = InputLayout::local_bins / Partitions;
-  constexpr unsigned selected_capacity =
-      partitioned_collision_selected_capacity<InputLayout, Partitions>;
-  const std::size_t global =
-      static_cast<std::size_t>(InputLayout::bucket_count) * Partitions * work_group;
-  return queue.submit([&](sycl::handler& handler) {
-    sycl::local_accessor<std::uint32_t, 1> bin_head(sycl::range<1>(partition_bins), handler);
-    sycl::local_accessor<std::uint16_t, 1> selected(sycl::range<1>(selected_capacity), handler);
-    sycl::local_accessor<std::uint16_t, 1> bin_next(sycl::range<1>(selected_capacity), handler);
-    sycl::local_accessor<std::uint32_t, 0> selected_count(handler);
-    handler.parallel_for<CollisionBucketSplitOutputPartitionedKernel<
-        Spec, FieldCount, InputLayout, OutputLayout, InputRecord, OutputRecord, Partitions>>(
-        sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(work_group)),
-        [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const unsigned group = static_cast<unsigned>(item.get_group(0));
-          const unsigned bucket = group / Partitions;
-          const unsigned partition = group % Partitions;
-          const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
-          const unsigned width = static_cast<unsigned>(item.get_local_range(0));
-          const std::uint32_t count =
-              device_input_counts[bucket] < InputLayout::bucket_slot_capacity
-                  ? device_input_counts[bucket] : InputLayout::bucket_slot_capacity;
-          const std::uint32_t base = bucket * InputLayout::bucket_slot_capacity;
-          for (unsigned i = lane; i < partition_bins; i += width) {
-            bin_head[i] = 0;
-          }
-          if (lane == 0) {
-            selected_count = 0;
-          }
-          sycl::group_barrier(item.get_group());
-          for (unsigned i = lane; i < count; i += width) {
-            const unsigned bin =
-                InputLayout::local_bin(load_bucket_field(device_input[base + i], bucket, 0));
-            if (bin / partition_bins != partition) continue;
-            const unsigned slot = local_atomic_u32(selected_count).fetch_add(1u);
-            if (slot < selected_capacity) {
-              selected[slot] = static_cast<std::uint16_t>(i);
-              bin_next[slot] = static_cast<std::uint16_t>(bin % partition_bins);
-            }
-          }
-          sycl::group_barrier(item.get_group());
-          const unsigned selected_size = selected_count;
-          if (selected_size > selected_capacity) {
-            if (lane == 0) {
-              global_atomic_u32(device_overflow_count[0]).fetch_add(1u);
-            }
-            return;
-          }
-          for (unsigned i = lane; i < selected_size; i += width) {
-            const unsigned bin = bin_next[i];
-            bin_next[i] = static_cast<std::uint16_t>(
-                local_atomic_u32(bin_head[bin]).exchange(i + 1u));
-          }
-          sycl::group_barrier(item.get_group());
-          for (unsigned ai = lane; ai < selected_size; ai += width) {
-            const unsigned a = selected[ai];
-            const InputRecord a_record = device_input[base + a];
-            unsigned link = bin_next[ai];
-            while (link != 0) {
-              const unsigned bi = link - 1u;
-              link = bin_next[bi];
-              const unsigned b = selected[bi];
-              const InputRecord b_record = device_input[base + b];
-              OutputRecord collision{};
-              std::uint32_t next_field = 0;
-              if (!make_bucket_collision_unordered<Spec>(a_record, b_record, bucket, a, b,
-                                                          InputLayout::bucket_slot_capacity,
-                                                          collision, next_field))
-                continue;
-              const unsigned output_bucket = OutputLayout::bucket_for(next_field);
-              const std::uint32_t slot =
-                  global_atomic_u32(device_output_counts[output_bucket]).fetch_add(1u);
-              if (slot >= OutputLayout::bucket_slot_capacity) {
-                global_atomic_u32(device_overflow_count[0]).fetch_add(1u);
-                continue;
-              }
-              store_split_record(device_output_heads, device_output_tails,
-                                 output_bucket * OutputLayout::bucket_slot_capacity + slot,
-                                 collision);
-            }
-          }
-        });
-  });
+template <typename Spec, typename Record>
+inline unsigned split_record_bin(const SplitRecordHead& head, const std::uint32_t* tail) {
+  if constexpr (Record::field_count == Spec::rounds) {
+    if constexpr (!Record::compact_selection_head) {
+      // The original level-zero encoding splits the local key across the head and tail.
+      return (head.words[3] >> 24) | ((*tail & ((1u << (Record::local_bits - 8)) - 1u)) << 8);
+    }
+  }
+  return head.words[0] & ((1u << Record::local_bits) - 1u);
 }
 
-template <typename Spec, unsigned FieldCount, typename InputLayout, typename OutputLayout,
-          typename InputRecord, typename OutputRecord>
-// Collide full records per bucket and split the output head from cold provenance storage.
-inline sycl::event submit_collision_round_bucketed_split_output(
-    sycl::queue& queue, const InputRecord* device_input,
-    const std::uint32_t* device_input_counts, SplitRecordHead* device_output_heads,
-    std::uint32_t* device_output_tails, std::uint32_t* device_output_counts,
-    std::uint32_t* device_overflow_count) {
-  static_assert(InputRecord::field_count == FieldCount && OutputRecord::word_count == 5 &&
-                OutputRecord::field_count + 1 == FieldCount);
-  using global_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                             sycl::memory_scope::device,
-                                             sycl::access::address_space::global_space>;
-  using local_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                            sycl::memory_scope::work_group,
-                                            sycl::access::address_space::local_space>;
-  const size_t global =
-      static_cast<size_t>(InputLayout::bucket_count) * InputLayout::collision_work_group;
-  return queue.submit([&](sycl::handler& h) {
-    sycl::local_accessor<std::uint32_t, 1> bin_head(sycl::range<1>(InputLayout::local_bins), h);
-    sycl::local_accessor<std::uint16_t, 1> bin_next(
-        sycl::range<1>(InputLayout::bucket_slot_capacity), h);
-    h.parallel_for<CollisionBucketSplitOutputKernel<Spec, FieldCount, InputLayout, OutputLayout,
-                                                     InputRecord, OutputRecord>>(
-        sycl::nd_range<1>(sycl::range<1>(global),
-                          sycl::range<1>(InputLayout::collision_work_group)),
-        [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const unsigned bucket = static_cast<unsigned>(item.get_group(0));
-          const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
-          const unsigned width = static_cast<unsigned>(item.get_local_range(0));
-          const std::uint32_t count =
-              device_input_counts[bucket] < InputLayout::bucket_slot_capacity
-                  ? device_input_counts[bucket] : InputLayout::bucket_slot_capacity;
-          const std::uint32_t base = bucket * InputLayout::bucket_slot_capacity;
-          for (unsigned i = lane; i < InputLayout::local_bins; i += width) {
-            bin_head[i] = 0;
-          }
-          sycl::group_barrier(item.get_group());
-          for (unsigned i = lane; i < count; i += width) {
-            const unsigned bin =
-                InputLayout::local_bin(load_bucket_field(device_input[base + i], bucket, 0));
-            bin_next[i] = static_cast<std::uint16_t>(
-                local_atomic_u32(bin_head[bin]).exchange(i + 1u));
-          }
-          sycl::group_barrier(item.get_group());
-          for (unsigned a = lane; a < count; a += width) {
-            const InputRecord a_record = device_input[base + a];
-            unsigned link = bin_next[a];
-            while (link != 0) {
-              const unsigned b = link - 1u;
-              link = bin_next[b];
-              const InputRecord b_record = device_input[base + b];
-              OutputRecord collision{};
-              std::uint32_t next_field = 0;
-              if (!make_bucket_collision_unordered<Spec>(a_record, b_record, bucket, a, b,
-                                                          InputLayout::bucket_slot_capacity,
-                                                          collision, next_field))
-                continue;
-              const unsigned output_bucket = OutputLayout::bucket_for(next_field);
-              const std::uint32_t slot =
-                  global_atomic_u32(device_output_counts[output_bucket]).fetch_add(1u);
-              if (slot >= OutputLayout::bucket_slot_capacity) {
-                global_atomic_u32(device_overflow_count[0]).fetch_add(1u);
-                continue;
-              }
-              store_split_record(device_output_heads, device_output_tails,
-                  output_bucket * OutputLayout::bucket_slot_capacity + slot, collision);
-            }
-          }
-        });
-  });
+template <typename Spec, typename Input, typename Output>
+inline bool collide_split_records(const SplitRecordHead& a, const SplitRecordHead& b,
+                                 const std::uint32_t* tails, unsigned bucket, unsigned base,
+                                 unsigned left, unsigned right, unsigned slots,
+                                 Output& out, std::uint32_t& field) {
+  static_assert(Input::word_count == 5 && Output::field_count + 1 == Input::field_count);
+  if constexpr (Input::field_count == Spec::rounds)
+    return make_split_generated_collision_unordered<Spec, Input::local_bits>(
+        a, b, bucket, left, right, slots, out, field);
+  else
+    return make_split_bucket_collision_unordered<Spec, Input::field_count, Input::local_bits, Input>(
+        a, b, bucket, tails, base + left, base + right, left, right, slots, out, field);
 }
-#endif
 
-template <typename Spec, unsigned FieldCount, unsigned LocalBits, typename InputLayout,
-          typename OutputLayout, typename InputRecord, typename OutputRecord>
+template <typename Spec, typename InputLayout, typename OutputLayout, typename InputRecord,
+          typename OutputRecord, typename Output>
 class SplitCollisionBucketKernel;
 
-template <typename Spec, unsigned FieldCount, unsigned LocalBits, typename InputLayout,
-          typename OutputLayout, typename InputRecord, typename OutputRecord>
+template <typename Spec, typename InputLayout, typename OutputLayout, typename InputRecord,
+          typename OutputRecord, typename Output>
 // Collide split input records per bucket, consulting cold tails only for exact parent-overlap checks.
 inline sycl::event submit_split_collision_round_bucketed(
     sycl::queue& queue, const SplitRecordHead* device_input_heads,
     const std::uint32_t* device_input_tails, const std::uint32_t* device_input_counts,
-    OutputRecord* device_output,
+    Output device_output,
     std::uint32_t* device_output_counts, std::uint32_t* device_overflow_count) {
-  static_assert(InputRecord::word_count == 5 && InputRecord::field_count == FieldCount);
-  static_assert(OutputRecord::field_count + 1 == FieldCount);
-  using global_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                             sycl::memory_scope::device,
-                                             sycl::access::address_space::global_space>;
-  using local_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                            sycl::memory_scope::work_group,
-                                            sycl::access::address_space::local_space>;
   const size_t global =
       static_cast<size_t>(InputLayout::bucket_count) * InputLayout::collision_work_group;
   return queue.submit([&](sycl::handler& h) {
     sycl::local_accessor<std::uint32_t, 1> bin_head(sycl::range<1>(InputLayout::local_bins), h);
     sycl::local_accessor<std::uint16_t, 1> bin_next(
         sycl::range<1>(InputLayout::bucket_slot_capacity), h);
-    h.parallel_for<SplitCollisionBucketKernel<Spec, FieldCount, LocalBits, InputLayout,
-                                               OutputLayout, InputRecord, OutputRecord>>(
+    h.parallel_for<SplitCollisionBucketKernel<Spec, InputLayout, OutputLayout, InputRecord,
+                                             OutputRecord, Output>>(
         sycl::nd_range<1>(sycl::range<1>(global),
                           sycl::range<1>(InputLayout::collision_work_group)),
         [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
@@ -1024,7 +636,8 @@ inline sycl::event submit_split_collision_round_bucketed(
           sycl::group_barrier(item.get_group());
           for (unsigned i = lane; i < count; i += width) {
             const unsigned bin =
-                packed_load(device_input_heads[base + i].words, 4, 0, LocalBits);
+                split_record_bin<Spec, InputRecord>(device_input_heads[base + i],
+                                                    device_input_tails + base + i);
             bin_next[i] = static_cast<std::uint16_t>(
                 local_atomic_u32(bin_head[bin]).exchange(i + 1u));
           }
@@ -1036,57 +649,41 @@ inline sycl::event submit_split_collision_round_bucketed(
               link = bin_next[b];
               OutputRecord collision{};
               std::uint32_t next_field = 0;
-              if (!make_split_bucket_collision_unordered<Spec, FieldCount, LocalBits, InputRecord>(
-                      device_input_heads[base + a], device_input_heads[base + b], bucket,
-                      device_input_tails, base + a, base + b, a, b,
+              if (!collide_split_records<Spec, InputRecord>(
+                      device_input_heads[base + a], device_input_heads[base + b],
+                      device_input_tails, bucket, base, a, b,
                       InputLayout::bucket_slot_capacity, collision, next_field))
                 continue;
-              const unsigned output_bucket = OutputLayout::bucket_for(next_field);
-              const std::uint32_t slot =
-                  global_atomic_u32(device_output_counts[output_bucket]).fetch_add(1u);
-              if (slot >= OutputLayout::bucket_slot_capacity) {
-                global_atomic_u32(device_overflow_count[0]).fetch_add(1u);
-                continue;
-              }
-              const std::uint32_t output =
-                  output_bucket * OutputLayout::bucket_slot_capacity + slot;
-              store_aligned_record(device_output + output, collision);
+              append_bucket_record<OutputLayout>(device_output, device_output_counts,
+                                                 device_overflow_count, next_field, collision);
             }
           }
         });
   });
 }
 
-template <typename Spec, unsigned FieldCount, unsigned LocalBits, typename InputLayout,
-          typename OutputLayout, typename InputRecord, typename OutputRecord,
-          unsigned Partitions, bool CacheHead = false>
+template <typename Spec, typename InputLayout, typename OutputLayout, typename InputRecord,
+          typename OutputRecord,
+          unsigned Partitions, bool CacheHead, typename Output>
 class SplitCollisionBucketPartitionedKernel;
 
 // Preserve the same partition and overflow contract while converting split round-one records to
 // the aligned representation used by the remaining rounds.
-template <typename Spec, unsigned FieldCount, unsigned LocalBits, typename InputLayout,
-          typename OutputLayout, typename InputRecord, typename OutputRecord,
-          unsigned Partitions, bool CacheHead = false>
+template <typename Spec, typename InputLayout, typename OutputLayout, typename InputRecord,
+          typename OutputRecord,
+          unsigned Partitions, bool CacheHead = false, typename Output>
 // Partition split input collisions into disjoint bins; optional caching retains the same overflow contract.
 inline sycl::event submit_split_collision_round_bucketed_partitioned(
     sycl::queue& queue, const SplitRecordHead* device_input_heads,
     const std::uint32_t* device_input_tails, const std::uint32_t* device_input_counts,
-    OutputRecord* device_output, std::uint32_t* device_output_counts,
+    Output device_output, std::uint32_t* device_output_counts,
     std::uint32_t* device_overflow_count) {
-  static_assert(InputRecord::word_count == 5 && InputRecord::field_count == FieldCount);
-  static_assert(OutputRecord::field_count + 1 == FieldCount && Partitions > 1);
+  static_assert(Partitions > 1);
   static_assert(InputLayout::local_bins % Partitions == 0);
-  using global_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                             sycl::memory_scope::device,
-                                             sycl::access::address_space::global_space>;
-  using local_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                            sycl::memory_scope::work_group,
-                                            sycl::access::address_space::local_space>;
   constexpr unsigned work_group = InputLayout::collision_work_group;
   constexpr unsigned partition_bins = InputLayout::local_bins / Partitions;
   constexpr unsigned selected_capacity =
       partitioned_collision_selected_capacity<InputLayout, Partitions>;
-  constexpr unsigned cached_words = CacheHead ? selected_capacity * 4 : 1;
   const std::size_t global =
       static_cast<std::size_t>(InputLayout::bucket_count) * Partitions * work_group;
   return queue.submit([&](sycl::handler& handler) {
@@ -1095,11 +692,10 @@ inline sycl::event submit_split_collision_round_bucketed_partitioned(
     // Cache each selected record's local bin here, then reuse the storage for collision links.
     sycl::local_accessor<std::uint16_t, 1> bin_next(sycl::range<1>(selected_capacity), handler);
     // Collision fields fit in the four-word head; tails remain global for selection/overlap checks.
-    sycl::local_accessor<std::uint32_t, 1> cached_heads(sycl::range<1>(cached_words), handler);
+    const auto cached_heads = collision_cache<CacheHead>(handler, selected_capacity * 4);
     sycl::local_accessor<std::uint32_t, 0> selected_count(handler);
     handler.parallel_for<SplitCollisionBucketPartitionedKernel<
-        Spec, FieldCount, LocalBits, InputLayout, OutputLayout, InputRecord, OutputRecord,
-        Partitions, CacheHead>>(
+        Spec, InputLayout, OutputLayout, InputRecord, OutputRecord, Partitions, CacheHead, Output>>(
         sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(work_group)),
         [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
           const unsigned group = static_cast<unsigned>(item.get_group(0));
@@ -1120,7 +716,8 @@ inline sycl::event submit_split_collision_round_bucketed_partitioned(
           sycl::group_barrier(item.get_group());
           for (unsigned i = lane; i < count; i += width) {
             const unsigned bin =
-                packed_load(device_input_heads[base + i].words, 4, 0, LocalBits);
+                split_record_bin<Spec, InputRecord>(device_input_heads[base + i],
+                                                    device_input_tails + base + i);
             if (bin / partition_bins != partition) continue;
             const unsigned slot = local_atomic_u32(selected_count).fetch_add(1u);
             if (slot < selected_capacity) {
@@ -1170,20 +767,12 @@ inline sycl::event submit_split_collision_round_bucketed_partitioned(
               }
               OutputRecord collision{};
               std::uint32_t next_field = 0;
-              if (!make_split_bucket_collision_unordered<Spec, FieldCount, LocalBits, InputRecord>(
-                      a_head, b_head, bucket, device_input_tails, base + a, base + b, a, b,
+              if (!collide_split_records<Spec, InputRecord>(
+                      a_head, b_head, device_input_tails, bucket, base, a, b,
                       InputLayout::bucket_slot_capacity, collision, next_field))
                 continue;
-              const unsigned output_bucket = OutputLayout::bucket_for(next_field);
-              const std::uint32_t slot =
-                  global_atomic_u32(device_output_counts[output_bucket]).fetch_add(1u);
-              if (slot >= OutputLayout::bucket_slot_capacity) {
-                global_atomic_u32(device_overflow_count[0]).fetch_add(1u);
-                continue;
-              }
-              store_aligned_record(
-                  device_output + output_bucket * OutputLayout::bucket_slot_capacity + slot,
-                  collision);
+              append_bucket_record<OutputLayout>(device_output, device_output_counts,
+                                                 device_overflow_count, next_field, collision);
             }
           }
         });
@@ -1191,24 +780,18 @@ inline sycl::event submit_split_collision_round_bucketed_partitioned(
 }
 
 template <typename Spec, unsigned FieldCount, typename InputLayout, typename OutputLayout,
-          typename InputRecord, typename OutputRecord>
+          typename InputRecord, typename OutputRecord, typename Output>
 class CollisionBucketDirectKernel;
 template <typename Spec, unsigned FieldCount, typename InputLayout, typename OutputLayout,
-          typename InputRecord, typename OutputRecord>
+          typename InputRecord, typename OutputRecord, typename Output>
 // Collide materialized records per bucket, retaining bounded writes and immediate-parent overlap rejection.
 inline sycl::event submit_collision_round_bucketed(
     sycl::queue& queue, const InputRecord* device_input, const std::uint32_t* device_input_counts,
-    OutputRecord* device_output,
+    Output device_output,
     std::uint32_t* device_output_counts, std::uint32_t* device_overflow_count) {
   static_assert(FieldCount > 1, "a bucketed collision round needs a next-round field");
   static_assert(InputRecord::field_count == FieldCount &&
                 OutputRecord::field_count + 1 == FieldCount);
-  using global_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                             sycl::memory_scope::device,
-                                             sycl::access::address_space::global_space>;
-  using local_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                            sycl::memory_scope::work_group,
-                                            sycl::access::address_space::local_space>;
   const size_t global =
       static_cast<size_t>(InputLayout::bucket_count) * InputLayout::collision_work_group;
   return queue.submit([&](sycl::handler& h) {
@@ -1216,7 +799,7 @@ inline sycl::event submit_collision_round_bucketed(
     sycl::local_accessor<std::uint16_t, 1> bin_next(
         sycl::range<1>(InputLayout::bucket_slot_capacity), h);
     h.parallel_for<CollisionBucketDirectKernel<Spec, FieldCount, InputLayout, OutputLayout,
-                                               InputRecord, OutputRecord>>(
+                                               InputRecord, OutputRecord, Output>>(
         sycl::nd_range<1>(sycl::range<1>(global),
                           sycl::range<1>(InputLayout::collision_work_group)),
         [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
@@ -1251,16 +834,8 @@ inline sycl::event submit_collision_round_bucketed(
                                                           InputLayout::bucket_slot_capacity,
                                                           collision, next_field))
                 continue;
-              const unsigned output_bucket = OutputLayout::bucket_for(next_field);
-              const std::uint32_t slot =
-                  global_atomic_u32(device_output_counts[output_bucket]).fetch_add(1u);
-              if (slot >= OutputLayout::bucket_slot_capacity) {
-                global_atomic_u32(device_overflow_count[0]).fetch_add(1u);
-                continue;
-              }
-              const std::uint32_t output =
-                  output_bucket * OutputLayout::bucket_slot_capacity + slot;
-              store_aligned_record(device_output + output, collision);
+              append_bucket_record<OutputLayout>(device_output, device_output_counts,
+                                                 device_overflow_count, next_field, collision);
             }
           }
         });
@@ -1268,46 +843,28 @@ inline sycl::event submit_collision_round_bucketed(
 }
 
 template <typename Spec, unsigned FieldCount, typename InputLayout, typename OutputLayout,
-          typename InputRecord, typename OutputRecord, unsigned Partitions, bool CacheInput = false>
+          typename InputRecord, typename OutputRecord, unsigned Partitions, bool CacheInput,
+          typename Output>
 class CollisionBucketPartitionedKernel;
-
-template <typename InputLayout, typename InputRecord, unsigned Partitions, bool CacheInput>
-inline constexpr std::size_t partitioned_collision_local_bytes =
-    (InputLayout::local_bins / Partitions) * sizeof(std::uint32_t) +
-    2 * partitioned_collision_selected_capacity<InputLayout, Partitions> *
-        sizeof(std::uint16_t) +
-    (CacheInput
-         ? partitioned_collision_selected_capacity<InputLayout, Partitions> *
-               InputRecord::word_count
-         : 1) *
-        sizeof(std::uint32_t) +
-    sizeof(std::uint32_t);
 
 // Split one bucket across disjoint local-bin ranges. Equal fields always select the same range, so
 // no collision pair crosses workgroups. Report an unusually skewed range as overflow instead of
 // silently dropping records; the owning solver can then retry with its alternative bucket layout.
 template <typename Spec, unsigned FieldCount, typename InputLayout, typename OutputLayout,
-          typename InputRecord, typename OutputRecord, unsigned Partitions, bool CacheInput = false>
+          typename InputRecord, typename OutputRecord, unsigned Partitions, bool CacheInput = false,
+          typename Output>
 inline sycl::event submit_collision_round_bucketed_partitioned(
     sycl::queue& queue, const InputRecord* device_input,
-    const std::uint32_t* device_input_counts, OutputRecord* device_output,
+    const std::uint32_t* device_input_counts, Output device_output,
     std::uint32_t* device_output_counts, std::uint32_t* device_overflow_count) {
   static_assert(FieldCount > 1 && Partitions > 1);
   static_assert(InputRecord::field_count == FieldCount &&
                 OutputRecord::field_count + 1 == FieldCount);
   static_assert(InputLayout::local_bins % Partitions == 0);
-  using global_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                             sycl::memory_scope::device,
-                                             sycl::access::address_space::global_space>;
-  using local_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                            sycl::memory_scope::work_group,
-                                            sycl::access::address_space::local_space>;
   constexpr unsigned work_group = InputLayout::collision_work_group;
   constexpr unsigned partition_bins = InputLayout::local_bins / Partitions;
   constexpr unsigned selected_capacity =
       partitioned_collision_selected_capacity<InputLayout, Partitions>;
-  constexpr unsigned cached_words =
-      CacheInput ? selected_capacity * InputRecord::word_count : 1;
   const std::size_t global =
       static_cast<std::size_t>(InputLayout::bucket_count) * Partitions * work_group;
   return queue.submit([&](sycl::handler& handler) {
@@ -1315,11 +872,12 @@ inline sycl::event submit_collision_round_bucketed_partitioned(
     sycl::local_accessor<std::uint16_t, 1> selected(sycl::range<1>(selected_capacity), handler);
     // Cache each selected record's local bin here, then reuse the storage for collision links.
     sycl::local_accessor<std::uint16_t, 1> bin_next(sycl::range<1>(selected_capacity), handler);
-    sycl::local_accessor<std::uint32_t, 1> cached_input(sycl::range<1>(cached_words), handler);
+    const auto cached_input =
+        collision_cache<CacheInput>(handler, selected_capacity * InputRecord::word_count);
     sycl::local_accessor<std::uint32_t, 0> selected_count(handler);
     handler.parallel_for<CollisionBucketPartitionedKernel<
         Spec, FieldCount, InputLayout, OutputLayout, InputRecord, OutputRecord, Partitions,
-        CacheInput>>(
+        CacheInput, Output>>(
         sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(work_group)),
         [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
           const unsigned group = static_cast<unsigned>(item.get_group(0));
@@ -1391,16 +949,8 @@ inline sycl::event submit_collision_round_bucketed_partitioned(
                       a_record, b_record, bucket, a, b, InputLayout::bucket_slot_capacity,
                       collision, next_field))
                 continue;
-              const unsigned output_bucket = OutputLayout::bucket_for(next_field);
-              const std::uint32_t slot =
-                  global_atomic_u32(device_output_counts[output_bucket]).fetch_add(1u);
-              if (slot >= OutputLayout::bucket_slot_capacity) {
-                global_atomic_u32(device_overflow_count[0]).fetch_add(1u);
-                continue;
-              }
-              store_aligned_record(
-                  device_output + output_bucket * OutputLayout::bucket_slot_capacity + slot,
-                  collision);
+              append_bucket_record<OutputLayout>(device_output, device_output_counts,
+                                                 device_overflow_count, next_field, collision);
             }
           }
         });
@@ -1414,12 +964,6 @@ inline sycl::event submit_zero_root_round_bucketed(
     sycl::queue& queue, const InputRecord* device_input,
     const std::uint32_t* device_input_counts, EquihashRootRecord<Spec>* device_roots,
     std::uint32_t* device_root_count, const std::uint32_t root_capacity) {
-  using global_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                             sycl::memory_scope::device,
-                                             sycl::access::address_space::global_space>;
-  using local_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                            sycl::memory_scope::work_group,
-                                            sycl::access::address_space::local_space>;
   const size_t global = static_cast<size_t>(Layout::bucket_count) * Layout::collision_work_group;
   return queue.submit([&](sycl::handler& h) {
     sycl::local_accessor<std::uint32_t, 1> bin_head(sycl::range<1>(Layout::local_bins), h);

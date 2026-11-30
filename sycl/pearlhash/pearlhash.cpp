@@ -78,7 +78,7 @@
 #include "../jit-cache.h"
 #endif
 
-#include "proof-axis.h"
+#include "claim.h"
 #include "../blake3-device.inc"
 #include "blake3.inc"
 #include "seed.inc"
@@ -104,18 +104,15 @@ namespace mom_pearlhash {
 // Optional source-JIT kernels express native layouts through CuTe while SYCL owns preparation
 // and device state. Missing tools or unsupported hardware retain the shared SYCL path; an error
 // after native submission must propagate instead of retrying on a potentially faulted queue.
-namespace compact_private {
-static bool selected(int m,int n,int k,int rank);
-}
+#include "host.inc"
+#include "compact-policy.inc"
+
 #include "cuda-jit.inc"
 
 #include "hip-jit.inc"
 
 #include "dispatch.inc"
 
-} // namespace mom_pearlhash
-
-namespace mom_pearlhash {
 // Whether discovery may default to the compact sm120a shape. Windows qualifies like Linux: its
 // release embeds the compact image, and a build whose NVRTC is older than 13.3 declines here.
 // Optional dependency/property failures must not hide an otherwise usable GPU.
@@ -136,18 +133,8 @@ bool compact_available(const sycl::device& device) noexcept {
 } // namespace mom_pearlhash
 
 // The separate ESIMD translation unit exports kernels only; host state and entrypoints live here.
-#include "claim.h"
 using namespace mom_pearlhash;
 
-#include "host.inc"
-#include "compact-policy.inc"
-namespace mom_pearlhash::compact_private {
-static bool selected(int m,int n,int k,int rank) {
-  // Shape selects the candidate; CUDA hardware/compiler/resource admission is
-  // still mandatory before its different proof pattern can become effective.
-  return CompactProfile::supports(m,n,k,rank);
-}
-}
 #include "state.inc"
 
 namespace {

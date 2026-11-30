@@ -101,8 +101,16 @@ static_assert(sizeof(AffineTablePoint) == 64);
 static_assert(alignof(AffineTablePoint) == 16);
 static_assert(sizeof(SearchResult) == 8 + 8 * SearchResult::kCapacity);
 
-#ifdef MOM_NEXAPOW_USE_NATIVE_FIELD
-// Load the shared 8x32 integer into the native 8x32 field limbs (identical layout).
+MOM_NEXAPOW_FIELD_INLINE Field field_zero() {
+  return {};
+}
+MOM_NEXAPOW_FIELD_INLINE Field field_one() {
+  Field result{};
+  result.n[0] = 1u;
+  return result;
+}
+#if defined(MOM_NEXAPOW_USE_NATIVE_FIELD) || defined(MOM_NEXAPOW_PORTABLE_FIELD32)
+// Both backends store canonical 8x32 limbs in the first eight words.
 MOM_NEXAPOW_FIELD_INLINE Field field_from_u256(const U256& value) {
   Field result{};
   for (uint32_t i = 0; i != 8u; ++i)
@@ -119,14 +127,9 @@ MOM_NEXAPOW_FIELD_INLINE U256 field_to_u256(const Field& value) {
     result.w[i] = value.n[i];
   return result;
 }
-MOM_NEXAPOW_FIELD_INLINE Field field_zero() {
-  return {};
-}
-MOM_NEXAPOW_FIELD_INLINE Field field_one() {
-  Field result{};
-  result.n[0] = 1u;
-  return result;
-}
+#endif
+
+#ifdef MOM_NEXAPOW_USE_NATIVE_FIELD
 // Multiply exact field values using the backend-selected limb representation.
 MOM_NEXAPOW_FIELD_INLINE Field field_mul(const Field& a, const Field& b) {
 #if defined(__SYCL_DEVICE_ONLY__) && defined(__NVPTX__)
@@ -178,30 +181,6 @@ MOM_NEXAPOW_FIELD_INLINE Field field_inverse(const Field& value) {
 #endif
 }
 #elif defined(MOM_NEXAPOW_PORTABLE_FIELD32)
-MOM_NEXAPOW_FIELD_INLINE Field field_from_u256(const U256& value) {
-  Field result{};
-  for (uint32_t i = 0; i != 8u; ++i)
-    result.n[i] = value.w[i];
-  return result;
-}
-// Canonicalize the selected field representation before conversion or comparison.
-MOM_NEXAPOW_FIELD_INLINE void field_normalize(Field&) {
-}
-// Canonicalize as needed and convert field limbs to the shared 8x32 integer representation.
-MOM_NEXAPOW_FIELD_INLINE U256 field_to_u256(const Field& value) {
-  U256 result{};
-  for (uint32_t i = 0; i != 8u; ++i)
-    result.w[i] = value.n[i];
-  return result;
-}
-MOM_NEXAPOW_FIELD_INLINE Field field_zero() {
-  return {};
-}
-MOM_NEXAPOW_FIELD_INLINE Field field_one() {
-  Field result{};
-  result.n[0] = 1u;
-  return result;
-}
 // Multiply exact field values using the backend-selected limb representation.
 MOM_NEXAPOW_FIELD_INLINE Field field_mul(const Field& a, const Field& b) {
   Field result{};
@@ -325,14 +304,6 @@ MOM_NEXAPOW_FIELD_INLINE U256 field_to_u256(Field value) {
   return result;
 }
 
-MOM_NEXAPOW_FIELD_INLINE Field field_zero() {
-  return {};
-}
-MOM_NEXAPOW_FIELD_INLINE Field field_one() {
-  Field result{};
-  result.n[0] = 1u;
-  return result;
-}
 // Multiply exact field values using the backend-selected limb representation.
 MOM_NEXAPOW_FIELD_INLINE Field field_mul(const Field& a, const Field& b) {
   Field result{};
@@ -553,7 +524,6 @@ inline HeaderContext make_header_context_mode(const uint8_t header[32], const ui
   static_assert(ExtraBytes == 0u || ExtraBytes == 4u || ExtraBytes == 8u);
   HeaderContext output{};
   output.extra_bytes = ExtraBytes;
-  (void)extranonce;
   for (uint32_t word = 0; word != 8u; ++word) {
     const uint32_t byte = 31u - 4u * word;
     output.words[word] = (static_cast<uint32_t>(header[byte]) << 24u) |
@@ -572,26 +542,8 @@ inline HeaderContext make_header_context_mode(const uint8_t header[32], const ui
                       (static_cast<uint32_t>(extranonce[5]) << 8u) | extranonce[6];
     output.word10_prefix = static_cast<uint32_t>(extranonce[7]) << 24u;
   }
-  uint32_t a = 0x6a09e667u, b = 0xbb67ae85u, c = 0x3c6ef372u, d = 0xa54ff53au;
-  uint32_t e = 0x510e527fu, f = 0x9b05688cu, g = 0x1f83d9abu, h = 0x5be0cd19u;
-  constexpr uint32_t precomputed_rounds = ExtraBytes == 0u ? 8u : ExtraBytes == 4u ? 9u : 10u;
-  for (uint32_t i = 0; i != precomputed_rounds; ++i) {
-    const uint32_t s1 = np_rotr(e, 6) ^ np_rotr(e, 11) ^ np_rotr(e, 25);
-    const uint32_t t1 = h + s1 + (g ^ (e & (f ^ g))) + kSha256K[i] + output.words[i];
-    const uint32_t s0 = np_rotr(a, 2) ^ np_rotr(a, 13) ^ np_rotr(a, 22);
-    const uint32_t t2 = s0 + ((a & b) | (c & (a | b)));
-    h = g;
-    g = f;
-    f = e;
-    e = d + t1;
-    d = c;
-    c = b;
-    b = a;
-    a = t1 + t2;
-  }
-  const uint32_t state[] = {a, b, c, d, e, f, g, h};
-  for (uint32_t i = 0; i != 8u; ++i)
-    output.state[i] = state[i];
+  constexpr unsigned prefixRounds = 8u + ExtraBytes / 4u;
+  mom_sha256::rounds<0, prefixRounds>(mom_sha256::kInitialState, output.words, output.state);
   return output;
 }
 
@@ -644,41 +596,10 @@ MOM_NEXAPOW_ALWAYS_INLINE void fast_header_sha256(const HeaderContext& context,
     w[12] = (static_cast<uint32_t>(nonce) << 24u) | 0x00800000u;
     w[15] = 392u;
   }
-  uint32_t a = context.state[0], b = context.state[1], c = context.state[2], d = context.state[3];
-  uint32_t e = context.state[4], f = context.state[5], g = context.state[6], h = context.state[7];
-  constexpr uint32_t first_round = ExtraBytes == 0u ? 8u : ExtraBytes == 4u ? 9u : 10u;
-#if defined(__SYCL_DEVICE_ONLY__)
-#pragma unroll
-#endif
-  for (uint32_t i = first_round; i != 64u; ++i) {
-    const uint32_t j = i & 15u;
-    if (i >= 16u) {
-      const uint32_t s0 = np_rotr(w[(j + 1u) & 15u], 7) ^ np_rotr(w[(j + 1u) & 15u], 18) ^
-                          (w[(j + 1u) & 15u] >> 3u);
-      const uint32_t s1 = np_rotr(w[(j + 14u) & 15u], 17) ^ np_rotr(w[(j + 14u) & 15u], 19) ^
-                          (w[(j + 14u) & 15u] >> 10u);
-      w[j] += s0 + w[(j + 9u) & 15u] + s1;
-    }
-    const uint32_t s1 = np_rotr(e, 6) ^ np_rotr(e, 11) ^ np_rotr(e, 25);
-    const uint32_t t1 = h + s1 + (g ^ (e & (f ^ g))) + kSha256K[i] + w[j];
-    const uint32_t s0 = np_rotr(a, 2) ^ np_rotr(a, 13) ^ np_rotr(a, 22);
-    const uint32_t t2 = s0 + ((a & b) | (c & (a | b)));
-    h = g;
-    g = f;
-    f = e;
-    e = d + t1;
-    d = c;
-    c = b;
-    b = a;
-    a = t1 + t2;
-  }
-  constexpr uint32_t initial[8] = {
-      0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
-      0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
-  };
-  const uint32_t state[] = {a, b, c, d, e, f, g, h};
-  for (uint32_t i = 0; i != 8u; ++i)
-    output[i] = initial[i] + state[i];
+  constexpr unsigned prefixRounds = 8u + ExtraBytes / 4u;
+  mom_sha256::rounds<prefixRounds, 64>(context.state, w, output);
+  for (unsigned i = 0; i < 8; ++i)
+    output[i] += mom_sha256::kInitialState[i];
 }
 
 // Hash the nonce-bearing work using invariant header state and the selected extranonce width.
@@ -700,43 +621,22 @@ MOM_NEXAPOW_ALWAYS_INLINE __attribute__((flatten)) void fast_sha256_32(const uin
     block[i] = input[i];
   block[8] = 0x80000000u;
   block[15] = 256u;
-  np_sha256_init(output);
-  np_sha256_words(output, block);
+  mom_sha256::init(output);
+  mom_sha256::compress(output, block);
 }
 
-// Derive the deterministic Schnorr nonce using cached fixed-size HMAC operations.
-MOM_NEXAPOW_ALWAYS_INLINE U256 fast_rfc6979(const uint32_t message[8], const U256& key) {
-  constexpr uint32_t initial_inner[8] = {
-      0xf454deadu, 0x9725214fu, 0x90daf2a0u, 0xdf1228eau,
-      0x64e5750fu, 0xa3924181u, 0x824a932bu, 0xf8e04e32u,
-  };
-  constexpr uint32_t initial_outer[8] = {
-      0xd385480fu, 0x7abb6477u, 0x37c9c538u, 0x5dd82467u,
-      0x8e043a72u, 0x753434b0u, 0xdeb82818u, 0x361d45a6u,
-  };
-  U256 message_value{};
-  for (uint32_t i = 0; i != 8u; ++i)
-    message_value.w[i] = message[7u - i];
-  const U256 reduced_message = np_reduce_mod(message_value, kGroupOrder);
-  uint32_t secret[8], reduced[8], hmac_key[8], v[8], inner[8], outer[8];
-  for (uint32_t i = 0; i != 8u; ++i) {
-    secret[i] = key.w[7u - i];
-    reduced[i] = reduced_message.w[7u - i];
-    v[i] = 0x01010101u;
-    inner[i] = initial_inner[i];
-    outer[i] = initial_outer[i];
+// SHA-256 emits its most significant word first; group arithmetic consumes little-endian limbs.
+MOM_NEXAPOW_ALWAYS_INLINE U256 hash_work(const HeaderContext& context, uint64_t nonce, U256& message) {
+  uint32_t first[8], mining[8], digest[8];
+  fast_header_sha256(context, nonce, first);
+  fast_sha256_32(first, mining);
+  fast_sha256_32(mining, digest);
+  U256 key{};
+  for (unsigned i = 0; i < 8; ++i) {
+    key.w[i] = mining[7 - i];
+    message.w[i] = digest[7 - i];
   }
-  np_hmac_update113(inner, outer, v, 0u, secret, reduced, hmac_key);
-  np_hmac_states(hmac_key, inner, outer);
-  np_hmac32(inner, outer, v, v);
-  np_hmac_update113(inner, outer, v, 1u, secret, reduced, hmac_key);
-  np_hmac_states(hmac_key, inner, outer);
-  np_hmac32(inner, outer, v, v);
-  np_hmac32(inner, outer, v, v);
-  U256 result{};
-  for (uint32_t i = 0; i != 8u; ++i)
-    result.w[i] = v[7u - i];
-  return result;
+  return key;
 }
 
 // Build and validate the Schnorr challenge using fixed SHA blocks for the compressed public key.
@@ -749,8 +649,8 @@ fast_challenge(const U256& nonce_x, const U256& public_x, const uint32_t public_
   block[8] = ((2u + public_y_lsb) << 24u) | (public_x.w[7] >> 8u);
   for (uint32_t i = 1u; i != 8u; ++i)
     block[8u + i] = (public_x.w[8u - i] << 24u) | (public_x.w[7u - i] >> 8u);
-  np_sha256_init(state);
-  np_sha256_words(state, block);
+  mom_sha256::init(state);
+  mom_sha256::compress(state, block);
   for (uint32_t i = 0; i != 8u; ++i)
     message[i] = h1.w[7u - i];
   block[0] = ((public_x.w[0] & 0xffu) << 24u) | (message[0] >> 8u);
@@ -760,10 +660,10 @@ fast_challenge(const U256& nonce_x, const U256& public_x, const uint32_t public_
   for (uint32_t i = 9u; i != 15u; ++i)
     block[i] = 0u;
   block[15] = 776u;
-  np_sha256_words(state, block);
+  mom_sha256::compress(state, block);
   for (uint32_t i = 0; i != 8u; ++i)
     challenge.w[i] = state[7u - i];
-  return !np_zero_p(challenge) && np_cmp(challenge, kGroupOrder) < 0;
+  return np_valid_scalar(challenge);
 }
 
 inline uint32_t reverse_bytes(const uint32_t value) {
@@ -779,13 +679,13 @@ signature_meets_target(const U256& r, const U256& s, const uint8_t target[32]) {
     block[i] = r.w[7u - i];
     block[8u + i] = s.w[7u - i];
   }
-  np_sha256_init(state);
-  np_sha256_words(state, block);
+  mom_sha256::init(state);
+  mom_sha256::compress(state, block);
   for (uint32_t i = 0; i != 16u; ++i)
     block[i] = 0u;
   block[0] = 0x80000000u;
   block[15] = 512u;
-  np_sha256_words(state, block);
+  mom_sha256::compress(state, block);
   for (uint32_t i = 0; i != 8u; ++i) {
     const uint32_t value = reverse_bytes(state[7u - i]);
     const uint32_t limit = (static_cast<uint32_t>(target[4u * i]) << 24u) |
@@ -1344,18 +1244,11 @@ public:
               const uint32_t ordinal = item.get_global_linear_id();
               if (ordinal >= count)
                 return;
-              uint32_t first_words[8], mining_words[8], h1_words[8];
-              fast_header_sha256(context, first_nonce + ordinal, first_words);
-              fast_sha256_32(first_words, mining_words);
-              fast_sha256_32(mining_words, h1_words);
-              U256 private_key{}, h1_value{};
-              for (uint32_t i = 0; i != 8u; ++i) {
-                private_key.w[i] = mining_words[7u - i];
-                h1_value.w[i] = h1_words[7u - i];
-              }
+              U256 h1_value{};
+              const U256 private_key = hash_work(context, first_nonce + ordinal, h1_value);
               private_keys[ordinal] = private_key;
               h1[ordinal] = h1_value;
-              valid[ordinal] = !np_zero_p(private_key) && np_cmp(private_key, kGroupOrder) < 0;
+              valid[ordinal] = np_valid_scalar(private_key);
             });
       });
       queue.submit([&](sycl::handler& handler) {
@@ -1366,12 +1259,9 @@ public:
               const uint32_t ordinal = item.get_global_linear_id();
               if (ordinal >= count || !valid[ordinal])
                 return;
-              uint32_t h1_words[8];
-              for (uint32_t i = 0; i != 8u; ++i)
-                h1_words[i] = h1[ordinal].w[7u - i];
-              const U256 nonce_key = fast_rfc6979(h1_words, private_keys[ordinal]);
+              const U256 nonce_key = np_rfc6979(h1[ordinal], private_keys[ordinal]);
               nonce_keys[ordinal] = nonce_key;
-              valid[ordinal] = !np_zero_p(nonce_key) && np_cmp(nonce_key, kGroupOrder) < 0;
+              valid[ordinal] = np_valid_scalar(nonce_key);
             });
       });
     } else
@@ -1383,21 +1273,13 @@ public:
               const uint32_t ordinal = item.get_global_linear_id();
               if (ordinal >= count)
                 return;
-              uint32_t first_words[8], mining_words[8], h1_words[8];
-              fast_header_sha256(context, first_nonce + ordinal, first_words);
-              fast_sha256_32(first_words, mining_words);
-              fast_sha256_32(mining_words, h1_words);
-              U256 private_key{}, h1_value{};
-              for (uint32_t i = 0; i != 8u; ++i) {
-                private_key.w[i] = mining_words[7u - i];
-                h1_value.w[i] = h1_words[7u - i];
-              }
-              const U256 nonce_key = fast_rfc6979(h1_words, private_key);
+              U256 h1_value{};
+              const U256 private_key = hash_work(context, first_nonce + ordinal, h1_value);
+              const U256 nonce_key = np_rfc6979(h1_value, private_key);
               private_keys[ordinal] = private_key;
               nonce_keys[ordinal] = nonce_key;
               h1[ordinal] = h1_value;
-              valid[ordinal] = !np_zero_p(private_key) && np_cmp(private_key, kGroupOrder) < 0 &&
-                               !np_zero_p(nonce_key) && np_cmp(nonce_key, kGroupOrder) < 0;
+              valid[ordinal] = np_valid_scalar(private_key) && np_valid_scalar(nonce_key);
             });
       });
     mark("hash");

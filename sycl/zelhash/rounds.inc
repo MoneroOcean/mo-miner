@@ -77,7 +77,7 @@ static sycl::event submit_round(sycl::queue& q, const uint32_t* d_in, uint32_t* 
                 continue;
               input_slot[pos] = (uint16_t)s;
               for (unsigned k = 0; k < IN_FIELDS - 1u; ++k)
-                staged[(size_t)k * LOCAL_SLOTS + pos] = load_follower<R, GPU_COMPACT>(g, k);
+                staged[(size_t)k * LOCAL_SLOTS + pos] = loadFollower<GPU_COMPACT>(g, R, k);
               const uint32_t previous = slm_atomic_u32(head[rest >> SPLIT_BITS]).exchange(pos + 1u);
               chain[pos] = (uint16_t)previous;
             }
@@ -213,7 +213,7 @@ static sycl::event submit_round(sycl::queue& q, const uint32_t* d_in, uint32_t* 
             for (unsigned k = 0; k < FOLLOWERS; ++k) {
               for (unsigned s = lid; s < cnt; s += lsz) {
                 const uint32_t* g = in_base + (size_t)s * IN_U32;
-                scratch32[s] = load_follower<R, GPU_COMPACT>(g, k);
+                scratch32[s] = loadFollower<GPU_COMPACT>(g, R, k);
               }
               sycl::group_barrier(it.get_group());
               for (unsigned j = 0; j < PAIRS_PER_LANE; ++j) {

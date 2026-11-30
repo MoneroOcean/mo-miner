@@ -1,6 +1,4 @@
-inline uint32_t b2b_load32le(const uint8_t* p) {
-  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
+#include "../little-endian.inc"
 
 // The personalized blake2b base state after absorbing the full 140-byte header: 8 chain words +
 // the 12 trailing pending bytes (header[128..139]) that have not yet been compressed. t0 is fixed at
@@ -138,9 +136,13 @@ inline void stock_hash_words_pair(const B2bPair base_h[8], B2bPair m0, B2bPair m
   }
 }
 
-// ---- ZelHash twist (NAIVE): for entry g sum stock hashes over [g & ~0xF .. g] lane-wise (u32 wrap),
-// then mask raw bytes 15/31/47/63 with &0xF8. Produces the 64-byte (16 u32) generator output.
-// Compute the reference twist by walking the aligned 16-hash block in scalar order.
+// Each 128-bit sub-element contributes five 25-bit fields. Clear its final three bits in byte order.
+inline void maskTwist(uint32_t acc[16]) {
+  for (unsigned word = 3; word < 16; word += 4)
+    acc[word] &= 0xf8ffffffu;
+}
+
+// Sum the stock hashes in this aligned 16-hash prefix, wrapping each 32-bit lane independently.
 inline void zelhash_twist_naive(const uint64_t base_h[8], const uint8_t base_pending[12],
                                 uint32_t g, uint32_t acc[16]) {
   const uint32_t start = g & 0xFFFFFFF0u;
@@ -152,24 +154,20 @@ inline void zelhash_twist_naive(const uint64_t base_h[8], const uint8_t base_pen
     for (unsigned i = 0; i < 16; ++i)
       acc[i] += tmp[i]; // lane-wise u32 add, wraparound
   }
-  // Mask bytes 15,31,47,63 (clear low 3 bits): each is the high byte of acc lane 3,7,11,15.
-  acc[3] &= 0xF8FFFFFFu;
-  acc[7] &= 0xF8FFFFFFu;
-  acc[11] &= 0xF8FFFFFFu;
-  acc[15] &= 0xF8FFFFFFu;
+  maskTwist(acc);
 }
 
-// ---- ExpandArray(in16, bitLen=25, bytePad=0) -> 20 bytes (5 fields of 25 bits in 4-byte BE slots).
-// Bit-exact port of Zcash util.cpp ExpandArray. Used on the (g%4) sub-element.
-// Expand the digest segment into big-endian padded 25-bit Equihash collision fields.
-inline void expand_array_25(const uint8_t in[SUB_ELEMENT_BYTES], uint8_t out[HASH_LENGTH]) {
+// Zcash ExpandArray reads the little-endian digest bytes as a big-endian bitstream.
+// Emit five consecutive 25-bit fields in padded four-byte big-endian slots.
+inline void expandRow25(const uint32_t* words, uint8_t out[HASH_LENGTH]) {
   constexpr unsigned BIT_LEN = COLLISION_BIT_LENGTH;  // 25
   constexpr unsigned OUT_WIDTH = (BIT_LEN + 7) >> 3;  // 4
   constexpr uint32_t BIT_MASK = (1u << BIT_LEN) - 1u; // 0x1FFFFFF
   uint32_t acc_value = 0;
   unsigned acc_bits = 0, j = 0;
   for (unsigned i = 0; i < SUB_ELEMENT_BYTES; ++i) {
-    acc_value = (acc_value << 8) | in[i];
+    const uint32_t byte = (words[i / 4] >> (8 * (i % 4))) & 0xffu;
+    acc_value = (acc_value << 8) | byte;
     acc_bits += 8;
     if (acc_bits >= BIT_LEN) {
       acc_bits -= BIT_LEN;
@@ -183,30 +181,15 @@ inline void expand_array_25(const uint8_t in[SUB_ELEMENT_BYTES], uint8_t out[HAS
   }
 }
 
-// ---- The expanded 20-byte collision row for entry index e (== ref indexHashRow(e)). ----
-// generateZelHash(e/4) -> 64B; take the (e%4) 16-byte sub-element; ExpandArray(25) -> 20 bytes.
-// Build one reference Flux leaf row from its stock hash segment and scalar twist.
+// Build the reference Flux leaf row from its stock hash segment and scalar twist.
 inline void entry_row_naive(const uint64_t base_h[8], const uint8_t base_pending[12], uint32_t e,
                             uint8_t row[HASH_LENGTH]) {
   uint32_t acc[16];
   zelhash_twist_naive(base_h, base_pending, e / INDICES_PER_HASH, acc);
-  // Reinterpret acc as 64 bytes (LE u32 words), slice the (e%4)-th 16-byte sub-element.
-  uint8_t sub[SUB_ELEMENT_BYTES];
-  const unsigned base_word = (e % INDICES_PER_HASH) * (SUB_ELEMENT_BYTES / 4); // *4 words
-  for (unsigned w = 0; w < SUB_ELEMENT_BYTES / 4; ++w) {
-    const uint32_t v = acc[base_word + w];
-    sub[4 * w] = (uint8_t)(v & 0xFF);
-    sub[4 * w + 1] = (uint8_t)((v >> 8) & 0xFF);
-    sub[4 * w + 2] = (uint8_t)((v >> 16) & 0xFF);
-    sub[4 * w + 3] = (uint8_t)((v >> 24) & 0xFF);
-  }
-  expand_array_25(sub, row);
+  expandRow25(acc + (e % INDICES_PER_HASH) * (SUB_ELEMENT_BYTES / 4), row);
 }
 
-// ---- Decode the 20-byte expanded row (5 big-endian 25-bit fields in 4-byte slots) into 5 u32s.
-// This matches the JS reference's xorRows()/hasCollision() field granularity exactly: field f lives
-// in row bytes [4f, 4f+4) big-endian, value in [0, 2^25). Collisions zero a whole field.
-// Decode the padded reference row into the solver's 25-bit collision fields.
+// Decode the padded big-endian row into the solver's collision fields.
 inline void row_to_fields(const uint8_t row[HASH_LENGTH], uint32_t f[NLEVELS]) {
   for (unsigned k = 0; k < NLEVELS; ++k) {
     const unsigned o = k * COLLISION_BYTE_LENGTH;
@@ -215,11 +198,7 @@ inline void row_to_fields(const uint8_t row[HASH_LENGTH], uint32_t f[NLEVELS]) {
   }
 }
 
-// The solver needs the five integer fields, not the intermediate 16-byte sub-element and 20-byte
-// ExpandArray row. Extract the same consecutive 25-bit big-endian bit groups directly from four
-// little-endian accumulator words. Besides removing two short-lived private arrays, this exposes a
-// fixed shift/or network to the device compiler instead of a byte loop with a running bit counter.
-// Extract collision fields directly from twisted hash words without materializing padded bytes.
+// Slice four little-endian words directly into five big-endian fields using fixed shifts.
 inline void words_to_fields_25(const uint32_t* w, uint32_t f[NLEVELS]) {
 #if defined(__NVPTX__)
   const uint32_t q0 = __builtin_bswap32(w[0]);

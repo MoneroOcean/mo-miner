@@ -1,17 +1,14 @@
-// Bounded device validation shipped with the miner: SHA-only compilation avoids the ECC kernels
-// when correctness tests probe a low-memory CPU/OpenCL device.
+// Bounded device validation shipped with the miner: compile only the SHA probe for low-memory
+// CPU/OpenCL devices instead of pulling in the Nexa ECC kernels.
 #include <sycl/sycl.hpp>
 
 #include <cstdint>
 #include <stdexcept>
 
 #include "../lib-internal.h"
+#include "../sha256.h"
 
 namespace mom_nexapow {
-
-#define MOM_NEXAPOW_SHA_ONLY
-#include "device.inc"
-#undef MOM_NEXAPOW_SHA_ONLY
 
 class TestShaKernel;
 
@@ -35,7 +32,7 @@ void nexapow_test_sha256d_49(sycl::queue& queue, const std::uint8_t input[49],
     queue.memcpy(device_input, input, 49);
     queue.submit([&](sycl::handler& handler) {
       handler.single_task<TestShaKernel>([=] {
-        np_sha256d_49(device_input, device_output);
+        mom_sha256::hashDoubleFixed<49>(device_input, device_output);
       });
     });
     sycl_wait_and_throw(queue.memcpy(output, device_output, 32), queue.get_device());

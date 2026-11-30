@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "../../sycl/sha256.h"
+
 namespace mom_nexapow {
 #include "../../sycl/nexapow/device.inc"
 #include "../../sycl/nexapow/field-8x32-portable.inc"
@@ -44,7 +46,7 @@ inline bool sign_reference(const uint8_t h1[32], const U256& private_key, uint8_
     return false;
   const Point public_key = np_affine(np_scalar_mul(private_key));
   for (unsigned counter = 0; counter != 256; ++counter) {
-    U256 k = np_rfc6979(h1, private_key, counter);
+    U256 k = np_rfc6979(np_from_be(h1), private_key, counter);
     if (np_zero_p(k) || np_cmp(k, kGroupOrder) >= 0)
       continue;
     const Point nonce_point = np_affine(np_scalar_mul(k));

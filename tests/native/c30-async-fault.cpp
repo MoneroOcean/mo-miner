@@ -110,7 +110,6 @@ static sycl::device get_dev(const std::string& dev) {
 static void sycl_wait_and_throw(sycl::event event, sycl::device) { event.wait_and_throw(); }
 #include "cleanup.inc"
 static bool mom_parse_env_ulong(const char*, unsigned long&) { return false; }
-struct C30DeviceKey { std::uint64_t k0, k1, k2, k3; };
 struct C30PackedEdge {};
 constexpr unsigned C30_BUCKET_COUNT = 2;
 #include "c30-types.inc"
@@ -146,14 +145,17 @@ namespace mom_c30 {
 constexpr unsigned kDefaultTrimRounds = 384, kDefaultSparseTrimStart = 64;
 constexpr unsigned kSeedBucketStride = 1, kTrimBucketStride = 1, kLowMemoryTrimBucketStride = 1;
 constexpr unsigned kMaxHostEdges = 64;
+template <typename T> struct EdgeBuffer {
+  std::array<T, kProofSize> storage{};
+  T* get() { return storage.data(); }
+  operator T*() { return get(); }
+};
 struct DeviceMemory {
-  std::array<std::array<sycl::uint2, kProofSize>, 2> edge_storage{};
-  std::array<std::array<C30PackedEdge, kProofSize>, 2> packed_storage{};
+  std::array<EdgeBuffer<sycl::uint2>, 2> edges{};
+  std::array<EdgeBuffer<C30PackedEdge>, 2> packed_edges{};
   std::array<std::array<std::uint32_t, C30_BUCKET_COUNT>, 2> count_storage{};
   std::array<std::uint32_t, kProofSize> u{}, v{}, recovered_storage{};
   std::uint32_t cursor_storage = 0, overflow_storage = 0;
-  std::array<sycl::uint2*, 2> edges{edge_storage[0].data(), edge_storage[1].data()};
-  std::array<C30PackedEdge*, 2> packed_edges{packed_storage[0].data(), packed_storage[1].data()};
   std::array<std::uint32_t*, 2> bucket_counts{count_storage[0].data(), count_storage[1].data()};
   std::uint32_t* cursors = &cursor_storage;
   std::uint32_t* overflow = &overflow_storage;
@@ -170,31 +172,23 @@ static std::uint32_t count_edges(const std::vector<std::uint32_t>& values) {
     sum += value;
   return sum;
 }
-static sycl::event c30_seed_fixed(sycl::queue& q, C30DeviceKey, std::uint32_t* counts,
-                                  unsigned, sycl::uint2*, std::uint32_t*) {
-  ++kernels;
-  counts[0] = kProofSize;
-  return {&q};
-}
-static sycl::event c30_seed_packed(sycl::queue& q, C30DeviceKey, std::uint32_t* counts,
-                                   unsigned, C30PackedEdge*, std::uint32_t*) {
+template <typename T>
+static sycl::event c30_seed(sycl::queue& q, mom_c30::host::SipKey, std::uint32_t* counts,
+                            unsigned, T*, std::uint32_t*) {
   ++kernels;
   counts[0] = kProofSize;
   return {&q};
 }
 template <typename T>
-static sycl::event trim(sycl::queue& q, T*, std::uint32_t*, unsigned,
+static sycl::event c30_trim(sycl::queue& q, T*, std::uint32_t*, unsigned,
                         std::uint32_t* out_counts, unsigned, T*, std::uint32_t*) {
   ++kernels;
   out_counts[0] = kProofSize;
   return {&q};
 }
-#define c30_trim_fixed trim
-#define c30_trim_sparse_fixed trim
-#define c30_trim_packed trim
-#define c30_trim_sparse_packed trim
+#define c30_trim_sparse c30_trim
 template <typename T>
-static sycl::event compact(sycl::queue& q, T*, std::uint32_t*, unsigned,
+static sycl::event c30_compact(sycl::queue& q, T*, std::uint32_t*, unsigned,
                            sycl::uint2* output, std::uint32_t* cursor) {
   ++kernels;
   *cursor = kProofSize;
@@ -202,16 +196,13 @@ static sycl::event compact(sycl::queue& q, T*, std::uint32_t*, unsigned,
     output[i] = sycl::uint2{100 + i, 200 + i};
   return {&q};
 }
-#define c30_compact compact
-#define c30_compact_packed compact
-static sycl::event c30_recover(sycl::queue& q, C30DeviceKey, std::uint32_t*,
-                               std::uint32_t*, std::uint32_t* out) {
+static sycl::event c30_recover(sycl::queue& q, mom_c30::host::SipKey, std::uint32_t*,
+                               std::uint32_t*, std::uint32_t* out, bool) {
   ++kernels;
   for (unsigned i = 0; i != kProofSize; ++i)
     out[i] = i;
   return {&q};
 }
-#define c30_recover32 c30_recover
 #include "solver.inc"
 }
 struct C30State {

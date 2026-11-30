@@ -2,11 +2,6 @@
 // 32-bit limbs, 64-bit products, and Jacobian secp256k1 points.  It is a correctness baseline for
 // every SYCL backend; vendor-specific field-multiply tuning can be added without changing this API.
 
-#ifndef MOM_NEXAPOW_CONSTANT
-#define MOM_NEXAPOW_CONSTANT static constexpr
-#endif
-
-#ifndef MOM_NEXAPOW_SHA_ONLY
 struct U256 {
   uint32_t w[8];
 };
@@ -21,7 +16,7 @@ static constexpr U256 kFieldPrime{{
     0xffffffffu,
     0xffffffffu,
 }};
-MOM_NEXAPOW_CONSTANT U256 kGroupOrder{{
+static constexpr U256 kGroupOrder{{
     0xd0364141u,
     0xbfd25e8cu,
     0xaf48a03bu,
@@ -76,6 +71,10 @@ inline bool np_zero_p(const U256& a) {
   for (unsigned i = 0; i < 8; ++i)
     value |= a.w[i];
   return value == 0;
+}
+
+inline bool np_valid_scalar(const U256& value) {
+  return !np_zero_p(value) && np_cmp(value, kGroupOrder) < 0;
 }
 
 // Convert protocol big-endian bytes into the internal little-endian 32-bit limb representation.
@@ -145,7 +144,7 @@ inline U256 np_sub_mod(const U256& a, const U256& b, const U256& modulus) {
   return result;
 }
 
-MOM_NEXAPOW_CONSTANT U256 kGroupR2{{
+static constexpr U256 kGroupR2{{
     0x67d7d140u,
     0x896cf214u,
     0x0e7cf878u,
@@ -472,156 +471,22 @@ inline bool np_quadratic_residue(const U256& value) {
   }
   return n.w[0] == 1u && !negative;
 }
-#endif
-
-MOM_NEXAPOW_CONSTANT uint32_t kSha256K[64] = {
-    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u,
-    0xab1c5ed5u, 0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu,
-    0x9bdc06a7u, 0xc19bf174u, 0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu,
-    0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau, 0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u,
-    0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u, 0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu,
-    0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u, 0xa2bfe8a1u, 0xa81a664bu,
-    0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u, 0x19a4c116u,
-    0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
-    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffaU, 0xa4506cebu, 0xbef9a3f7u,
-    0xc67178f2u,
-};
-
-inline uint32_t np_rotr(const uint32_t x, const unsigned n) {
-  return (x >> n) | (x << (32u - n));
-}
 
 #ifndef MOM_NEXAPOW_SHA_ATTR
 #define MOM_NEXAPOW_SHA_ATTR inline
 #endif
-// Compress one SHA-256 block already decoded into big-endian words.
-MOM_NEXAPOW_SHA_ATTR void np_sha256_words(uint32_t state[8], const uint32_t block[16]) {
-  uint32_t w[16];
-#if defined(__SYCL_DEVICE_ONLY__)
-#pragma unroll
-#endif
-  for (unsigned i = 0; i < 16; ++i)
-    w[i] = block[i];
-  uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
-  uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
-#if defined(__SYCL_DEVICE_ONLY__)
-#pragma unroll
-#endif
-  for (unsigned i = 0; i < 64; ++i) {
-    const unsigned j = i & 15u;
-    if (i >= 16) {
-      const uint32_t s0 =
-          np_rotr(w[(j + 1u) & 15u], 7) ^ np_rotr(w[(j + 1u) & 15u], 18) ^ (w[(j + 1u) & 15u] >> 3);
-      const uint32_t s1 = np_rotr(w[(j + 14u) & 15u], 17) ^ np_rotr(w[(j + 14u) & 15u], 19) ^
-                          (w[(j + 14u) & 15u] >> 10);
-      w[j] += s0 + w[(j + 9u) & 15u] + s1;
-    }
-    const uint32_t s1 = np_rotr(e, 6) ^ np_rotr(e, 11) ^ np_rotr(e, 25);
-    const uint32_t t1 = h + s1 + (g ^ (e & (f ^ g))) + kSha256K[i] + w[j];
-    const uint32_t s0 = np_rotr(a, 2) ^ np_rotr(a, 13) ^ np_rotr(a, 22);
-    const uint32_t t2 = s0 + ((a & b) | (c & (a | b)));
-    h = g;
-    g = f;
-    f = e;
-    e = d + t1;
-    d = c;
-    c = b;
-    b = a;
-    a = t1 + t2;
-  }
-  state[0] += a;
-  state[1] += b;
-  state[2] += c;
-  state[3] += d;
-  state[4] += e;
-  state[5] += f;
-  state[6] += g;
-  state[7] += h;
-}
-
-// Decode one byte block into SHA-256 words before compression.
-inline void np_sha256_block(uint32_t state[8], const uint8_t block[64]) {
-  uint32_t words[16];
-  for (unsigned i = 0; i < 16; ++i) {
-    words[i] = (static_cast<uint32_t>(block[4 * i]) << 24) |
-               (static_cast<uint32_t>(block[4 * i + 1]) << 16) |
-               (static_cast<uint32_t>(block[4 * i + 2]) << 8) | block[4 * i + 3];
-  }
-  np_sha256_words(state, words);
-}
-
-inline void np_sha256_init(uint32_t state[8]) {
-  constexpr uint32_t initial[8] = {
-      0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
-      0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
-  };
-  for (unsigned i = 0; i < 8; ++i)
-    state[i] = initial[i];
-}
-
-// Serialize the SHA-256 state words as the big-endian 32-byte digest.
-inline void np_sha256_output(const uint32_t state[8], uint8_t output[32]) {
-  for (unsigned i = 0; i < 8; ++i) {
-    output[4 * i] = static_cast<uint8_t>(state[i] >> 24);
-    output[4 * i + 1] = static_cast<uint8_t>(state[i] >> 16);
-    output[4 * i + 2] = static_cast<uint8_t>(state[i] >> 8);
-    output[4 * i + 3] = static_cast<uint8_t>(state[i]);
-  }
-}
-
-// All Echelon SHA inputs have a known length.  Keeping the length and block count in the type
-// removes runtime padding decisions and lets device compilers size the local buffer exactly.
-template <unsigned Length, unsigned Blocks>
-inline void np_sha256_fixed(const uint8_t* input, uint8_t output[32]) {
-  static_assert(Blocks * 64u >= Length + 9u, "SHA-256 block count is too small");
-  uint8_t padded[Blocks * 64u]{};
-  for (unsigned i = 0; i < Length; ++i)
-    padded[i] = input[i];
-  padded[Length] = 0x80;
-  const uint64_t bits = static_cast<uint64_t>(Length) * 8u;
-  for (unsigned i = 0; i < 8; ++i)
-    padded[Blocks * 64u - 1u - i] = static_cast<uint8_t>(bits >> (8u * i));
-  uint32_t state[8];
-  np_sha256_init(state);
-  for (unsigned offset = 0; offset < Blocks * 64u; offset += 64)
-    np_sha256_block(state, padded + offset);
-  np_sha256_output(state, output);
-}
-
-// Double-hash the 49-byte Echelon serialization with the fixed SHA padding layout.
-inline void np_sha256d_49(const uint8_t input[49], uint8_t output[32]) {
-  uint8_t first[32];
-  np_sha256_fixed<49, 1>(input, first);
-  np_sha256_fixed<32, 1>(first, output);
-}
-
-// Double-hash the 41-byte Nexa serialization with the fixed SHA padding layout.
-inline void np_sha256d_41(const uint8_t input[41], uint8_t output[32]) {
-  uint8_t first[32];
-  np_sha256_fixed<41, 1>(input, first);
-  np_sha256_fixed<32, 1>(first, output);
-}
-
-// Double-hash the 45-byte prefixed serialization with the fixed SHA padding layout.
-inline void np_sha256d_45(const uint8_t input[45], uint8_t output[32]) {
-  uint8_t first[32];
-  np_sha256_fixed<45, 1>(input, first);
-  np_sha256_fixed<32, 1>(first, output);
-}
-
-#ifndef MOM_NEXAPOW_SHA_ONLY
 // Precompute SHA-256 states for the HMAC key's inner and outer pads.
 MOM_NEXAPOW_SHA_ATTR void np_hmac_states(const uint32_t key[8], uint32_t inner[8],
                                          uint32_t outer[8]) {
   uint32_t block[16];
   for (unsigned i = 0; i < 16; ++i)
     block[i] = (i < 8 ? key[i] : 0) ^ 0x36363636u;
-  np_sha256_init(inner);
-  np_sha256_words(inner, block);
+  mom_sha256::init(inner);
+  mom_sha256::compress(inner, block);
   for (unsigned i = 0; i < 16; ++i)
     block[i] ^= 0x6a6a6a6au;
-  np_sha256_init(outer);
-  np_sha256_words(outer, block);
+  mom_sha256::init(outer);
+  mom_sha256::compress(outer, block);
 }
 
 // Finalize one HMAC digest from its precomputed outer-pad state.
@@ -634,7 +499,7 @@ MOM_NEXAPOW_SHA_ATTR void np_hmac_outer(const uint32_t digest[8], const uint32_t
   }
   block[8] = 0x80000000u;
   block[15] = 96u * 8u;
-  np_sha256_words(output, block);
+  mom_sha256::compress(output, block);
 }
 
 // Hash one fixed 32-byte HMAC message from the cached pad states.
@@ -647,7 +512,7 @@ MOM_NEXAPOW_SHA_ATTR void np_hmac32(const uint32_t inner[8], const uint32_t oute
   }
   block[8] = 0x80000000u;
   block[15] = 96u * 8u;
-  np_sha256_words(digest, block);
+  mom_sha256::compress(digest, block);
   np_hmac_outer(digest, outer, output);
 }
 
@@ -670,7 +535,7 @@ MOM_NEXAPOW_SHA_ATTR void np_hmac_update113(const uint32_t inner[8], const uint3
   block[8] = (static_cast<uint32_t>(marker) << 24) | (key[0] >> 8);
   for (unsigned i = 9; i < 16; ++i)
     block[i] = (key[i - 9] << 24) | (key[i - 8] >> 8);
-  np_sha256_words(digest, block);
+  mom_sha256::compress(digest, block);
   block[0] = (key[7] << 24) | (message[0] >> 8);
   for (unsigned i = 1; i < 8; ++i)
     block[i] = (message[i - 1] << 24) | (message[i] >> 8);
@@ -680,16 +545,12 @@ MOM_NEXAPOW_SHA_ATTR void np_hmac_update113(const uint32_t inner[8], const uint3
   block[12] = (algorithm[3] << 24) | 0x00800000u;
   block[13] = block[14] = 0;
   block[15] = 177u * 8u;
-  np_sha256_words(digest, block);
+  mom_sha256::compress(digest, block);
   np_hmac_outer(digest, outer, output);
 }
 
-#ifndef MOM_NEXAPOW_RFC6979_ATTR
-#define MOM_NEXAPOW_RFC6979_ATTR inline
-#endif
 // Derive the requested deterministic Schnorr nonce candidate from the reduced message and private key.
-MOM_NEXAPOW_RFC6979_ATTR U256 np_rfc6979(const uint8_t message[32], const U256& key,
-                                         const unsigned counter) {
+MOM_NEXAPOW_SHA_ATTR U256 np_rfc6979(const U256& message, const U256& key, unsigned counter = 0) {
   static constexpr uint32_t initial_inner[8] = {
       0xf454deadu, 0x9725214fu, 0x90daf2a0u, 0xdf1228eau,
       0x64e5750fu, 0xa3924181u, 0x824a932bu, 0xf8e04e32u,
@@ -698,7 +559,13 @@ MOM_NEXAPOW_RFC6979_ATTR U256 np_rfc6979(const uint8_t message[32], const U256& 
       0xd385480fu, 0x7abb6477u, 0x37c9c538u, 0x5dd82467u,
       0x8e043a72u, 0x753434b0u, 0xdeb82818u, 0x361d45a6u,
   };
-  const U256 reduced_message = np_reduce_mod(np_from_be(message), kGroupOrder);
+  // Copy the message limb by limb. A reference into a device buffer (or a whole-struct copy, which the
+  // compiler folds back into that reference) kept the inlined HMAC state out of registers on Arc A770:
+  // the RFC 6979 kernel ran 4.5x slower (NexaPoW 28.0 -> 19.6 MH/s).
+  U256 value{};
+  for (unsigned i = 0; i < 8; ++i)
+    value.w[i] = message.w[i];
+  const U256 reduced_message = np_reduce_mod(value, kGroupOrder);
   uint32_t secret[8], reduced[8], hmac_key[8], v[8], inner[8], outer[8];
   for (unsigned i = 0; i < 8; ++i) {
     secret[i] = key.w[7u - i];
@@ -713,7 +580,8 @@ MOM_NEXAPOW_RFC6979_ATTR U256 np_rfc6979(const uint8_t message[32], const U256& 
   np_hmac_update113(inner, outer, v, 1, secret, reduced, hmac_key);
   np_hmac_states(hmac_key, inner, outer);
   np_hmac32(inner, outer, v, v);
-  for (unsigned i = 0; i <= counter; ++i)
+  np_hmac32(inner, outer, v, v);
+  for (unsigned i = 0; i < counter; ++i)
     np_hmac32(inner, outer, v, v);
   U256 result{};
   for (unsigned i = 0; i < 8; ++i)
@@ -733,19 +601,19 @@ inline bool np_challenge(const U256& r, const Point& public_key, const uint8_t m
   for (unsigned i = 0; i < 32; ++i)
     input[65 + i] = message[i];
   uint8_t digest[32];
-  np_sha256_fixed<97, 2>(input, digest);
+  mom_sha256::hashFixed<97>(input, digest);
   out = np_from_be(digest);
-  return !np_zero_p(out) && np_cmp(out, kGroupOrder) < 0;
+  return np_valid_scalar(out);
 }
 
 // Create the deterministic Schnorr signature, rejecting invalid nonce or point outcomes.
 inline bool np_sign(const uint8_t h1[32], const U256& private_key, uint8_t signature[64]) {
-  if (np_zero_p(private_key) || np_cmp(private_key, kGroupOrder) >= 0)
+  if (!np_valid_scalar(private_key))
     return false;
   const Point public_key = np_affine(np_generator_mul(private_key));
   for (unsigned counter = 0; counter != 256; ++counter) {
-    U256 k = np_rfc6979(h1, private_key, counter);
-    if (np_zero_p(k) || np_cmp(k, kGroupOrder) >= 0)
+    U256 k = np_rfc6979(np_from_be(h1), private_key, counter);
+    if (!np_valid_scalar(k))
       continue;
     const Point nonce_point = np_affine(np_generator_mul(k));
     if (!np_quadratic_residue(nonce_point.y))
@@ -783,17 +651,16 @@ inline bool np_hash_one(const uint8_t header[32], const uint8_t extranonce[8],
   uint8_t serialized[49], mining_hash[32], h1[32], signature[64], internal_final[32];
   np_nonce_bytes(header, extranonce, miner_nonce, serialized, extra_bytes);
   if (extra_bytes == 0u)
-    np_sha256d_41(serialized, mining_hash);
+    mom_sha256::hashDoubleFixed<41>(serialized, mining_hash);
   else if (extra_bytes == 4u)
-    np_sha256d_45(serialized, mining_hash);
+    mom_sha256::hashDoubleFixed<45>(serialized, mining_hash);
   else
-    np_sha256d_49(serialized, mining_hash);
-  np_sha256_fixed<32, 1>(mining_hash, h1);
+    mom_sha256::hashDoubleFixed<49>(serialized, mining_hash);
+  mom_sha256::hashFixed<32>(mining_hash, h1);
   if (!np_sign(h1, np_from_be(mining_hash), signature))
     return false;
-  np_sha256_fixed<64, 2>(signature, internal_final);
+  mom_sha256::hashFixed<64>(signature, internal_final);
   for (unsigned i = 0; i < 32; ++i)
     final_hash[i] = internal_final[31u - i];
   return true;
 }
-#endif

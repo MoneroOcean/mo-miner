@@ -21,9 +21,6 @@ struct WalaHashAmdWmma {
     if (hipGetDeviceProperties(&properties, device) != hipSuccess ||
         !mom::amd::has_gfx12_int8_wmma(properties.gcnArchName) || !rtc.available())
       return false;
-    std::string arch = properties.gcnArchName;
-    if (const size_t colon = arch.find(':'); colon != std::string::npos)
-      arch.resize(colon);
     const char source[] = R"(
 typedef int v2i __attribute__((ext_vector_type(2)));
 typedef int v8i __attribute__((ext_vector_type(8)));
@@ -90,29 +87,9 @@ extern "C" __global__ void walahash_wmma(
     }
   }
 })";
-    const std::string arch_option = "--offload-arch=" + arch;
-    const char* options[] = {"-O3", "--std=c++17", arch_option.c_str()};
-    mom::HiprtcProgram program(rtc);
-    if (rtc.create_program(program.address(), source, "walahash-wmma.hip", 0, nullptr, nullptr) !=
-        HIPRTC_SUCCESS)
-      return false;
-    if (rtc.compile_program(program.get(), 3, options) != HIPRTC_SUCCESS) {
-      size_t size = 0;
-      rtc.get_log_size(program.get(), &size);
-      std::string log(size, '\0');
-      if (size)
-        rtc.get_log(program.get(), log.data());
-      std::fprintf(stderr, "WalaHash gfx12 WMMA compile failed: %s\n", log.c_str());
-      return false;
-    }
-    size_t size = 0;
-    if (rtc.get_code_size(program.get(), &size) != HIPRTC_SUCCESS) {
-      return false;
-    }
-    std::vector<char> code(size);
-    const bool ok = rtc.get_code(program.get(), code.data()) == HIPRTC_SUCCESS;
-    program.reset();
-    return ok && hipModuleLoadData(&module, code.data()) == hipSuccess &&
+    const auto code = mom::compileGfx12Wmma(rtc, source, "walahash-wmma.hip",
+                                           properties.gcnArchName, "WalaHash");
+    return !code.empty() && hipModuleLoadData(&module, code.data()) == hipSuccess &&
            hipModuleGetFunction(&kernel, module, "walahash_wmma") == hipSuccess;
   }
 

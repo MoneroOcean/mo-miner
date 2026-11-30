@@ -54,8 +54,6 @@ constexpr uint32_t KAWPOW_CNT_DAG       = 64;
 constexpr uint32_t KAWPOW_CNT_CACHE     = 11;
 constexpr uint32_t KAWPOW_CNT_MATH      = 18;
 constexpr uint32_t KAWPOW_DATA_LOADS    = 256 / (sizeof(uint32_t) * KAWPOW_LANES);
-constexpr uint32_t KAWPOW_DATASET_PARENTS = 512;
-constexpr uint32_t NODE_WORDS           = 16;
 constexpr uint32_t FNV_PRIME            = 0x01000193U;
 constexpr uint32_t FNV_OFFSET_BASIS     = 0x811c9dc5U;
 constexpr uint32_t MAX_KAWPOW_OUTPUTS   = 15;
@@ -79,6 +77,8 @@ struct KawpowResult {
   uint32_t output[MAX_KAWPOW_OUTPUTS][8];
   uint32_t mix_hash[MAX_KAWPOW_OUTPUTS][8];
 };
+// Older on-disk Keccak sidecars also compile the DAG helper when included by the search JIT.
+constexpr uint32_t NODE_WORDS = 16;
 struct Uint2 { uint32_t x, y; };
 struct alignas(16) DagLoad { uint32_t s[KAWPOW_DAG_LOADS]; };  // 16B-align -> one 128-bit dag load (see kawpow.cpp)
 struct Kiss99 { uint32_t z, w, jsr, jcong; };

@@ -97,8 +97,6 @@ int autolykos2(const unsigned, const uint32_t height, const uint8_t* const input
   if (effective_intensity >
       (std::numeric_limits<uint32_t>::max() - (state.workgroup - 1)) / 8U)
     throw std::string("Autolykos2 intensity is too large");
-  const size_t global_size =
-      mom_round_up_size(std::max(effective_intensity, state.workgroup), state.workgroup);
   if constexpr (mom_sycl_portable_opencl) {
     state.ensure_portable_results(effective_intensity);
     AutolykosPortableResult empty_portable_result{};
@@ -110,14 +108,14 @@ int autolykos2(const unsigned, const uint32_t height, const uint8_t* const input
 
   sycl::queue& q = state.queue;
   const uint32_t* const __restrict__ d_table = state.table;
-  // Portable OpenCL compiles out the split-table path below and uses per-nonce results. Other
-  // profiles share this result buffer between the split-table and monolithic paths.
-  PowHits<>* const d_result = mom_sycl_portable_opencl ? nullptr : state.result;
   const uint32_t local_size = state.workgroup;
   // Diagnostic: log split-search stage timings (this also pins the CUDA pipeline choice).
   const bool profile = mom_env_flag("MOM_AUTOLYKOS2_PROFILE").value_or(false);
 
 #if !defined(MOM_SYCL_PORTABLE_OPENCL)
+  const size_t global_size =
+      mom_round_up_size(std::max(effective_intensity, state.workgroup), state.workgroup);
+  PowHits<>* const d_result = state.result;
   // Split search defaults on; MOM_AUTOLYKOS2_SPLIT is a diagnostic override that also pins the
   // CUDA pipeline choice instead of timing both.
   const std::optional<bool> split_override = mom_env_flag("MOM_AUTOLYKOS2_SPLIT");
@@ -428,7 +426,8 @@ int autolykos2(const unsigned, const uint32_t height, const uint8_t* const input
       const uint32_t gid = item[0];
       const uint64_t nonce = start_nonce + gid;
       uint8_t index_hash[32];
-      autolykos_index_hash_portable_dev(job.message, nonce, height, n_len, n_len_divM, index_hash);
+      // The portable kernel derives every row, so the table lookup folds away at compile time.
+      autolykos_index_hash_dev(job.message, nonce, nullptr, height, n_len, n_len_divM, index_hash);
 
       uint32_t sum[8] = {};
 #pragma unroll

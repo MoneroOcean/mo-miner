@@ -51,7 +51,7 @@ struct PearlHashCudaSearch {
 
   // Restrict native GEMM to the supported tile-aligned dimensions and noise profile.
   static bool supports_shape(const int m, const int n, const int k, const int rank) {
-    if (compact_private::selected(m,n,k,rank)) return true;
+    if (CompactProfile::supports(m, n, k, rank)) return true;
     return m > 0 && n > 0 && m % 128 == 0 && n % 256 == 0 &&
            ((k == 4096 && rank == 256) || (k == 8192 && rank == 128));
   }
@@ -258,7 +258,7 @@ struct PearlHashCudaSearch {
       packed = false;
       return false;
     }
-    const bool want_compact=compact_private::selected(m,n,k,rank);
+    const bool want_compact=CompactProfile::supports(m, n, k, rank);
     // Compact fusion writes only Result; the old P16 transcript is deliberately unused.
     if (!want_compact && (!b.transcript || b.transcript_rows < 128))
       return false;
@@ -530,7 +530,7 @@ struct PearlHashCudaSearch {
     void* result = b.result;
     int debug_int = debug ? 1 : 0;
     if (compact) {
-      if (!compact_private::selected(m,n,k,128))
+      if (!CompactProfile::supports(m, n, k, 128))
         throw std::string("Compact shape changed after admission");
       // The selector kernel rewrites the packed selectors from Ap into Bp; the fused solver reads
       // them there. Its three compatibility slots and transcript output are unused here.

@@ -14,9 +14,6 @@ struct CompactProfile {
   static constexpr ProofAxis row_axis=kCompactRows, col_axis=kCompactCols;
 #include "shape.inc"
 };
-namespace compact_private {
-#include "selected.inc"
-}
 struct Buffers { ProofAxis proof_rows=kSquareAxis,proof_cols=kSquareAxis; };
 struct Native {
   bool admitted=false,compact=false,fault=false;
@@ -52,13 +49,13 @@ int main() {
   try {
     // The same legal shape must work without a private environment prerequisite.
     unsetenv("MOM_PRIVATE_COMPACT");
-    check(compact_private::selected(16320,15360,65536,128),"private flag still required");
+    check(CompactProfile::supports(16320,15360,65536,128),"private flag still required");
     setenv("MOM_PRIVATE_COMPACT","0",1);
-    check(compact_private::selected(16320,15360,65536,128),"private flag changes admission");
+    check(CompactProfile::supports(16320,15360,65536,128),"private flag changes admission");
     for(const auto& x:std::array<std::array<int,4>,5>{{
         {16321,15360,65536,128},{16320,15361,65536,128},{16320,15360,8192,128},
         {16320,15360,65536,256},{0,15360,65536,128}}})
-      check(!compact_private::selected(x[0],x[1],x[2],x[3]),"unsupported shape admitted");
+      check(!CompactProfile::supports(x[0],x[1],x[2],x[3]),"unsupported shape admitted");
     unsigned cases=0;
     for(bool hip_jit:{false,true})for(bool cuda_jit:{false,true})
       for(bool hip_ok:{false,true})for(bool cuda_ok:{false,true})

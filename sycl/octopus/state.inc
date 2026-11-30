@@ -77,8 +77,8 @@ public:
   bool ensure_points(const uint8_t next_header[HASH_LEN]) {
     if (points_ready && std::memcmp(points_header.data(), next_header, HASH_LEN) == 0)
       return false;
-    const uint64_t v0 = load64(next_header), v1 = load64(next_header + 8);
-    const uint64_t v2 = load64(next_header + 16), v3 = load64(next_header + 24);
+    const uint64_t v0 = load64_le_dev(next_header), v1 = load64_le_dev(next_header + 8);
+    const uint64_t v2 = load64_le_dev(next_header + 16), v3 = load64_le_dev(next_header + 24);
     const uint32_t a = remap(v0), b = remap(v1);
     uint64_t c_input = v2;
     uint32_t c;

@@ -95,7 +95,7 @@ constexpr uint32_t HASH_LEN = 32, CACHE_NODE_WORDS = 16, EPOCH_LENGTH = 1U << 19
 struct FastModData {};
 static FastModData make_fast_mod_data(uint64_t) { return {}; }
 static uint64_t dataset_size(uint32_t) { return ((2ULL << 18) + 3) * 64; }
-static uint64_t load64(const uint8_t* input) {
+static uint64_t load64_le_dev(const uint8_t* input) {
   uint64_t value;
   std::memcpy(&value, input, sizeof(value));
   return value;

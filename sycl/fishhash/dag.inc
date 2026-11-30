@@ -20,35 +20,27 @@ static sycl::event submit_fishhash_dag_gen(sycl::queue& q, const uint64_t* __res
   });
 }
 
-// ---- HOST: build the 72 MB light cache (keccak512 chain + 3 rounds), == ethash light cache ----
-// Reuse the padded device permutation for host cache derivation.
-static void keccak512_host(uint64_t out[8], const uint8_t* in, unsigned in_len) {
-  keccak512_dev(out, in, in_len);
-}
-// Build the fixed-seed cache with ordered in-place parent mixing.
-static void build_light_cache_host(std::vector<uint64_t>& cache /* N*8 */) {
-  cache.resize((size_t)LIGHT_CACHE_NUM_ITEMS * 8);
-  keccak512_host(&cache[0], FISH_SEED, 32);
+// Each cache round reads the newest previous node and the indexed parent before replacing this node.
+static void build_light_cache_host(std::vector<uint64_t>& cache) {
+  cache.resize(static_cast<size_t>(LIGHT_CACHE_NUM_ITEMS) * 8);
+  uint64_t seed[4];
+  for (unsigned i = 0; i < 4; ++i)
+    seed[i] = load64_le_dev(FISH_SEED + 8 * i);
+  keccak512<4>(cache.data(), seed);
   for (int i = 1; i < LIGHT_CACHE_NUM_ITEMS; ++i) {
-    uint8_t buf[64];
-    for (unsigned k = 0; k < 8; ++k)
-      for (unsigned b = 0; b < 8; ++b)
-        buf[k * 8 + b] = (uint8_t)(cache[(size_t)(i - 1) * 8 + k] >> (8 * b));
-    keccak512_host(&cache[(size_t)i * 8], buf, 64);
+    auto* node = cache.data() + static_cast<size_t>(i) * 8;
+    keccak512<8>(node, node - 8);
   }
-  for (int q = 0; q < LIGHT_CACHE_ROUNDS; ++q) {
+  for (int round = 0; round < LIGHT_CACHE_ROUNDS; ++round) {
     for (int i = 0; i < LIGHT_CACHE_NUM_ITEMS; ++i) {
-      const uint32_t t = (uint32_t)cache[(size_t)i * 8]; // word32s[0] = low 32 of word64s[0]
-      const uint32_t v = t % (uint32_t)LIGHT_CACHE_NUM_ITEMS;
-      const uint32_t w =
-          (uint32_t)(LIGHT_CACHE_NUM_ITEMS + (i - 1)) % (uint32_t)LIGHT_CACHE_NUM_ITEMS;
-      uint8_t x[64];
-      for (unsigned k = 0; k < 8; ++k) {
-        const uint64_t xr = cache[(size_t)v * 8 + k] ^ cache[(size_t)w * 8 + k];
-        for (unsigned b = 0; b < 8; ++b)
-          x[k * 8 + b] = (uint8_t)(xr >> (8 * b));
-      }
-      keccak512_host(&cache[(size_t)i * 8], x, 64);
+      auto* node = cache.data() + static_cast<size_t>(i) * 8;
+      const auto parent = static_cast<uint32_t>(node[0]) % LIGHT_CACHE_NUM_ITEMS;
+      const auto previous = i == 0 ? LIGHT_CACHE_NUM_ITEMS - 1 : i - 1;
+      uint64_t mixed[8];
+      for (unsigned k = 0; k < 8; ++k)
+        mixed[k] = cache[static_cast<size_t>(parent) * 8 + k] ^
+                   cache[static_cast<size_t>(previous) * 8 + k];
+      keccak512<8>(node, mixed);
     }
   }
 }

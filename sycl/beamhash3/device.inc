@@ -30,37 +30,6 @@ inline uint64_t rotl64(uint64_t x, unsigned b) {
   return mom_rotate(x, static_cast<uint64_t>(b));
 }
 
-// Generate one Beam SipHash value with two message rounds and four finalization rounds.
-inline uint64_t siphash24(uint64_t s0, uint64_t s1, uint64_t s2, uint64_t s3, uint64_t nonce) {
-  uint64_t v0 = s0, v1 = s1, v2 = s2, v3 = s3;
-  auto sip_round = [&]() {
-    v0 += v1;
-    v2 += v3;
-    v1 = rotl64(v1, 13);
-    v3 = rotl64(v3, 16);
-    v1 ^= v0;
-    v3 ^= v2;
-    v0 = rotl64(v0, 32);
-    v2 += v1;
-    v0 += v3;
-    v1 = rotl64(v1, 17);
-    v3 = rotl64(v3, 21);
-    v1 ^= v2;
-    v3 ^= v0;
-    v2 = rotl64(v2, 32);
-  };
-  v3 ^= nonce;
-  sip_round();
-  sip_round();
-  v0 ^= nonce;
-  v2 ^= 0xffull;
-  sip_round();
-  sip_round();
-  sip_round();
-  sip_round();
-  return v0 ^ v1 ^ v2 ^ v3;
-}
-
 #if defined(MOM_BEAMHASH3_INTEL_PAIR32)
 // Xe2 lowers SipHash's repeated uint64 additions through partial-int64 sequences. Keeping each word
 // as two uint32 halves avoids that compiler bottleneck while retaining the portable uint64 path.
@@ -171,7 +140,7 @@ inline void make_leaf(const uint64_t prePow[4], uint32_t index, uint64_t w[WORK_
 #else
   const uint64_t base = ((uint64_t)index << 3);
   for (unsigned i = 0; i < WORK_WORDS; ++i)
-    w[i] = siphash24(prePow[0], prePow[1], prePow[2], prePow[3], base + i);
+    w[i] = DeviceSipHash{prePow[0], prePow[1], prePow[2], prePow[3]}.hash<2, 4>(base + i);
 #endif
 }
 

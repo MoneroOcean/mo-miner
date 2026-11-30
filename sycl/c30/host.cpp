@@ -1,5 +1,6 @@
 // Host-side Cortex c30 graph, proof, and solution-hash implementation.
 #include "host.h"
+#include "../siphash.h"
 
 #include "crypto/randomx/blake2/blake2.h"
 #include "base/crypto/keccak.h"
@@ -14,33 +15,10 @@ namespace {
 constexpr std::uint32_t kEdgeMask = (1u << kEdgeBits) - 1u;
 constexpr std::uint32_t kEdgeBlockMask = 63u;
 
-std::uint64_t load_le64(const std::uint8_t* p) {
-  std::uint64_t value = 0;
-  for (unsigned i = 0; i < 8; ++i)
-    value |= static_cast<std::uint64_t>(p[i]) << (i * 8);
-  return value;
-}
+#include "../little-endian.inc"
 
 std::uint64_t rotate_left(const std::uint64_t value, const unsigned bits) {
   return (value << bits) | (value >> (64 - bits));
-}
-
-// Apply one Cortex SipHash mixing round; its 4/8 round counts differ from C29.
-void sip_round(std::uint64_t& v0, std::uint64_t& v1, std::uint64_t& v2, std::uint64_t& v3) {
-  v0 += v1;
-  v2 += v3;
-  v1 = rotate_left(v1, 13);
-  v3 = rotate_left(v3, 16);
-  v1 ^= v0;
-  v3 ^= v2;
-  v0 = rotate_left(v0, 32);
-  v2 += v1;
-  v0 += v3;
-  v1 = rotate_left(v1, 17);
-  v3 = rotate_left(v3, 21);
-  v1 ^= v2;
-  v3 ^= v0;
-  v2 = rotate_left(v2, 32);
 }
 
 using Graph = std::unordered_map<std::uint32_t, std::uint32_t>;
@@ -87,8 +65,8 @@ SipKey graph_key(const std::array<std::uint8_t, 32>& header, const std::uint64_t
   if (rx_blake2b_default(digest.data(), digest.size(), header_nonce.data(), header_nonce.size()) !=
       0)
     return {};
-  return {load_le64(digest.data()), load_le64(digest.data() + 8), load_le64(digest.data() + 16),
-          load_le64(digest.data() + 24)};
+  return {load64_le_dev(digest.data()), load64_le_dev(digest.data() + 8), load64_le_dev(digest.data() + 16),
+          load64_le_dev(digest.data() + 24)};
 }
 
 Endpoints edge(const SipKey& key, const std::uint32_t nonce) {
@@ -96,26 +74,13 @@ Endpoints edge(const SipKey& key, const std::uint32_t nonce) {
   // last is XORed with that block's final value.  It is not equivalent to two independent hashes.
   const std::uint32_t target = nonce & kEdgeBlockMask;
   const std::uint64_t first = static_cast<std::uint64_t>(nonce & ~kEdgeBlockMask);
-  std::uint64_t v0 = key.k0;
-  std::uint64_t v1 = key.k1;
-  std::uint64_t v2 = key.k2;
-  std::uint64_t v3 = key.k3;
+  mom::SipHash<rotate_left> state{key.k0, key.k1, key.k2, key.k3};
   std::uint64_t selected = 0;
   std::uint64_t last = 0;
-  for (std::uint32_t i = 0; i < 64; ++i) {
-    const std::uint64_t value_nonce = first + i;
-    v3 ^= value_nonce;
-    for (unsigned round = 0; round < 4; ++round)
-      sip_round(v0, v1, v2, v3);
-    v0 ^= value_nonce;
-    v2 ^= 0xff;
-    for (unsigned round = 0; round < 8; ++round)
-      sip_round(v0, v1, v2, v3);
-    const std::uint64_t value = (v0 ^ v1) ^ (v2 ^ v3);
+  for (std::uint32_t i = 0; i <= kEdgeBlockMask; ++i) {
+    last = state.hash<4, 8>(first + i);
     if (i == target)
-      selected = value;
-    if (i == kEdgeBlockMask)
-      last = value;
+      selected = last;
   }
   const std::uint64_t value = target == kEdgeBlockMask ? last : selected ^ last;
   return {static_cast<std::uint32_t>(value) & kEdgeMask,

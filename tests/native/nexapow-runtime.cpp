@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 
+#include "../../sycl/sha256.h"
+
 namespace mom_nexapow {
 #include "../../sycl/nexapow/device.inc"
 } // namespace mom_nexapow

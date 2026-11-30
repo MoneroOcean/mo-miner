@@ -199,26 +199,24 @@ inline void dense_l0_store(uint32_t* o, const uint32_t* f, uint32_t eh_index) {
   o[3] = (f[3] >> 21) | ((f[4] & 0x01ffffffu) << 4) | ((eh_index & 0x7u) << 29);
   o[4] = eh_index >> 3;
 }
-// Load follower field k (the fields after the one being collided) of a round-R record.
-template <unsigned R, bool GPU_COMPACT>
-inline uint32_t load_follower(const uint32_t* g, unsigned k) {
-  if constexpr (R == 0) {
-#if defined(MOM_SYCL_HAS_CUDA)
-    if constexpr (GPU_COMPACT)
-      return g[k] & 0x1ffffffu;
-#endif
-    switch (k) {
-    case 0:
-      return ((g[0] >> 25) & 0x7fu) | ((g[1] & 0x3ffffu) << 7);
-    case 1:
-      return (g[1] >> 18) | ((g[2] & 0x7ffu) << 14);
-    case 2:
-      return (g[2] >> 11) | ((g[3] & 0xfu) << 21);
-    default:
-      return (g[3] >> 4) & 0x01ffffffu;
-    }
-  } else {
+// Read field k after the active collision field. Only level zero packs fields across words.
+template <bool GPU_COMPACT>
+inline uint32_t loadFollower(const uint32_t* g, unsigned level, unsigned k) {
+  if (level != 0)
     return g[k + 1u];
+#if defined(MOM_SYCL_HAS_CUDA)
+  if constexpr (GPU_COMPACT)
+    return g[k] & 0x1ffffffu;
+#endif
+  switch (k) {
+  case 0:
+    return ((g[0] >> 25) & 0x7fu) | ((g[1] & 0x3ffffu) << 7);
+  case 1:
+    return (g[1] >> 18) | ((g[2] & 0x7ffu) << 14);
+  case 2:
+    return (g[2] >> 11) | ((g[3] & 0xfu) << 21);
+  default:
+    return (g[3] >> 4) & 0x01ffffffu;
   }
 }
 inline uint32_t dense_l0_load_index(const uint32_t* g) {

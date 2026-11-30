@@ -109,7 +109,7 @@ int etchash(const unsigned, const uint32_t block_height, const uint8_t* const in
             const uint64_t nonce = start_nonce + gid;
             if (lane == 0) {
               uint32_t seed[16];
-              keccak_512_header_nonce_dev(d_input, nonce, seed);
+              keccak512Header(d_input, nonce, seed);
 #pragma unroll
               for (unsigned w = 0; w < 16; ++w)
                 scratch[SEED_OFFSET + w] = seed[w];
@@ -156,7 +156,7 @@ int etchash(const unsigned, const uint32_t block_height, const uint8_t* const in
               compressed_mix[w] = scratch[CMIX_OFFSET + w];
 
             uint8_t final_hash[32];
-            keccak_256_seed_mix_dev(seed, compressed_mix, final_hash);
+            keccak256SeedMix(seed, compressed_mix, final_hash);
             if ((is_test && gid == 0) || mom_meets_target_be(final_hash, d_target)) {
               store_etchash_result(d_result, nonce, final_hash, compressed_mix);
             }

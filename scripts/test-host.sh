@@ -100,6 +100,8 @@ build_run sycl-env -UNDEBUG -pthread -I "$out" -I "$root/native" "$root/tests/na
   -Wl,--wrap=setenv
 
 extract_cpp ethash_dag_words.inc sycl/ethash-dag.inc 'inline bool ethash_dag_words_addressable('
+build_run ethash-keccak -UNDEBUG -I "$root/xmrig" "$root/tests/native/ethash-keccak.cpp" \
+  "$root/xmrig/base/crypto/keccak.cpp"
 build_run ethash-dag-words -UNDEBUG -I "$out" "$root/tests/native/ethash-dag-words.cpp"
 extract_cpp etchash_resolve_epochs.inc sycl/etchash/state.inc '  void resolve_epochs('
 build_run etchash-epoch -UNDEBUG -I "$out" "$root/tests/native/etchash-epoch.cpp"
@@ -173,15 +175,11 @@ node -e '
   'inline uint32_t dense_l0_load_index(' > "$out/$zelhash/zelhash_layout_math.inc"
 extract_cpp "$zelhash/zelhash_compact_store.inc" sycl/zelhash/layout.inc \
   'inline void dense_l0_store_compact('
-extract_cpp "$zelhash/zelhash_recovery_follower.inc" sycl/zelhash/recovery.inc \
-  'inline uint32_t recovery_follower('
 extract_cpp "$zelhash/zelhash_recovery_leaf.inc" sycl/zelhash/recovery.inc \
   '          if (lid < PROOF && valid[0]) {'
 extract_cpp "$zelhash/zelhash_state.inc" sycl/zelhash/state.inc 'unsigned zelhash_slot_capacity(' \
   'static unsigned zelhash_configured_slots(' 'class State {'
 printf ';\n' >> "$out/$zelhash/zelhash_state.inc"
-extract_cpp "$zelhash/zelhash_entry_guard.inc" sycl/zelhash/zelhash.cpp \
-  '  if (!input || !solution_out'
 extract_cpp "$zelhash/usm_ptr.inc" sycl/lib-internal.h 'class UsmPtr {'
 printf ';\n' >> "$out/$zelhash/usm_ptr.inc"
 extract_cpp "$zelhash/usm_alloc.inc" sycl/lib-internal.h 'UsmPtr<T> mom_usm_alloc(' \
@@ -240,6 +238,8 @@ build_run c30-host -I "$root/xmrig" -I "$root/sycl/c30" \
   "$root/tests/native/c30-host.cpp" \
   "$root/xmrig/crypto/randomx/blake2/blake2b.c" \
   "$root/xmrig/base/crypto/keccak.cpp"
+build_run c30-layout-hip -DMOM_C30_TEST_BUCKET_BITS=12 "$root/tests/native/c30-layout.cpp"
+build_run c30-layout-default -DMOM_C30_TEST_BUCKET_BITS=13 "$root/tests/native/c30-layout.cpp"
 build_run nvidia-features "$root/tests/native/nvidia-features.cpp"
 build_run nvidia-dot "$root/tests/native/nvidia-dot.cpp"
 build_run amd-features "$root/tests/native/amd-features.cpp"

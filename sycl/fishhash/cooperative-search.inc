@@ -117,13 +117,8 @@ static sycl::event submit_fishhash_search_coop(sycl::queue& q, const FishSeedJob
             };
             const Chunk f0 = fetch(0), f1 = fetch(2), f2 = fetch(4);
 #pragma unroll
-            for (unsigned w = 0; w < words; ++w) {
-              const uint64_t x = mix[w], y = f1[w];
-              const uint32_t lo = fnv1_dev(static_cast<uint32_t>(x), static_cast<uint32_t>(y));
-              const uint32_t hi = fnv1_dev(static_cast<uint32_t>(x >> 32),
-                                           static_cast<uint32_t>(y >> 32));
-              mix[w] = f0[w] * (lo | (static_cast<uint64_t>(hi) << 32)) + (x ^ f2[w]);
-            }
+            for (unsigned w = 0; w < words; ++w)
+              mix[w] = fish_mix_word(mix[w], f0[w], f1[w], f2[w]);
           }
 
           // Each digest word folds two adjacent u64s. SIMD8 already holds both in one lane.
@@ -134,10 +129,8 @@ static sycl::event submit_fishhash_search_coop(sycl::queue& q, const FishSeedJob
           else
             m1 = mix[1];
           if ((team_lane * words & 1u) == 0) {
-            const uint32_t folded = fnv1_dev(
-                fnv1_dev(fnv1_dev(static_cast<uint32_t>(m0), static_cast<uint32_t>(m0 >> 32)),
-                         static_cast<uint32_t>(m1)),
-                static_cast<uint32_t>(m1 >> 32));
+            const uint32_t folded = fish_fold(static_cast<uint32_t>(m0), static_cast<uint32_t>(m0 >> 32),
+                                              static_cast<uint32_t>(m1), static_cast<uint32_t>(m1 >> 32));
             work[16 + team_lane * words / 2] = folded;
           }
           sycl::group_barrier(it.get_group());
@@ -250,19 +243,13 @@ static sycl::event submit_karlsenhashv2_search_coop(
                 fish_dag_ld(d_dag + static_cast<size_t>(p1) * FISH_TEAM + team_lane);
             const uint64_t f2 =
                 fish_dag_ld(d_dag + static_cast<size_t>(p2) * FISH_TEAM + team_lane);
-            const uint32_t blo = fnv1_dev(static_cast<uint32_t>(mix), static_cast<uint32_t>(f1));
-            const uint32_t bhi =
-                fnv1_dev(static_cast<uint32_t>(mix >> 32), static_cast<uint32_t>(f1 >> 32));
-            const uint64_t b = static_cast<uint64_t>(blo) | (static_cast<uint64_t>(bhi) << 32);
-            mix = f0 * b + (mix ^ f2);
+            mix = fish_mix_word(mix, f0, f1, f2);
           }
 
           const uint64_t m1 = mom_select_from_group(sg, mix, team_base + (team_lane | 1u));
           if ((team_lane & 1u) == 0) {
-            const uint32_t folded = fnv1_dev(
-                fnv1_dev(fnv1_dev(static_cast<uint32_t>(mix), static_cast<uint32_t>(mix >> 32)),
-                         static_cast<uint32_t>(m1)),
-                static_cast<uint32_t>(m1 >> 32));
+            const uint32_t folded = fish_fold(static_cast<uint32_t>(mix), static_cast<uint32_t>(mix >> 32),
+                                              static_cast<uint32_t>(m1), static_cast<uint32_t>(m1 >> 32));
             work[team_lane >> 1] = folded;
           }
           sycl::group_barrier(it.get_group());

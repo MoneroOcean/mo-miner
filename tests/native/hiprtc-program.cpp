@@ -25,8 +25,9 @@ void* operator new(std::size_t size) {
     return memory;
   throw std::bad_alloc();
 }
-void operator delete(void* memory) noexcept { std::free(memory); }
-void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
+// Keep the malloc-backed replacement allocator opaque to GCC's new/delete pairing check.
+[[gnu::noinline]] void operator delete(void* memory) noexcept { std::free(memory); }
+[[gnu::noinline]] void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
 
 using hiprtcProgram = void*;
 using hiprtcResult = int;
@@ -42,6 +43,8 @@ struct hipDeviceProp_t { char gcnArchName[64] = "gfx1201:feature"; };
 static int fault = 0;
 static int handles[8];
 static bool program_live = false;
+static bool compile_options_match = true;
+static bool module_code_match = false;
 struct Counts {
   unsigned creates = 0;
   unsigned destroys = 0;
@@ -72,8 +75,9 @@ static hiprtcResult create_program(hiprtcProgram* output, const char* source, co
 }
 static hiprtcResult compile_program(hiprtcProgram program, int count, const char* const* options) {
   ++counts.compile;
-  (void)count;
-  (void)options;
+  compile_options_match = count == 3 && options &&
+      std::strcmp(options[0], "-O3") == 0 && std::strcmp(options[1], "--std=c++17") == 0 &&
+      std::strcmp(options[2], "--offload-arch=gfx1201") == 0;
   return !program || fault == 4 || fault == 5 || fault == 6 || fault == 9
       ? 1 : HIPRTC_SUCCESS;
 }
@@ -97,16 +101,17 @@ static hiprtcResult get_code_size(hiprtcProgram, std::size_t* size) {
   ++counts.code_size;
   if (fault == 7)
     return 1;
-  *size = 4096;
+  *size = fault == 17 ? 0 : 4096;
   if (fault == 10)
     fail_allocation = true;
   return HIPRTC_SUCCESS;
 }
 static hiprtcResult get_code(hiprtcProgram, char* output) {
   ++counts.code;
-  if (fault == 8)
+  if (fault == 8 || fault == 17)
     return 1;
   std::memset(output, 0, 4096);
+  std::memcpy(output, "fake code", 9);
   return HIPRTC_SUCCESS;
 }
 static hiprtcResult destroy_program(hiprtcProgram* program) {
@@ -129,10 +134,11 @@ static hipError_t hipGetDeviceProperties(hipDeviceProp_t* properties, hipDevice_
   return hipSuccess;
 }
 static const char* hipGetErrorString(hipError_t) { return "fake HIP error"; }
-static hipError_t hipModuleLoadData(hipModule_t* module, const void*) {
+static hipError_t hipModuleLoadData(hipModule_t* module, const void* image) {
   ++counts.module_load;
   if (program_live)
     ++counts.load_with_program;
+  module_code_match = image && std::memcmp(image, "fake code", 9) == 0;
   *module = &handles[1];
   return hipSuccess;
 }
@@ -192,6 +198,7 @@ void write(const std::filesystem::path&, const std::vector<char>&) {}
 
 #include "capability.inc"
 #include "owner.inc"
+#include "compile.inc"
 #include "octopus.inc"
 #include "walahash.inc"
 struct Buffers {
@@ -215,7 +222,7 @@ int main(int argc, char** argv) {
     const int algorithm = std::atoi(argv[1]);
     fault = std::atoi(argv[2]);
     check(algorithm >= 1 && algorithm <= 3, "invalid algorithm");
-    check(fault >= 0 && fault <= 16, "invalid case");
+    check(fault >= 0 && fault <= 17, "invalid case");
     if (fault == 15) {
       sycl::queue queue;
       std::string reason;
@@ -292,9 +299,15 @@ int main(int argc, char** argv) {
     check(counts.null_destroys == 0, "null program passed to destroy");
     const unsigned failure_calls[] = {
         counts.compile, counts.log_size, counts.log, counts.code_size, counts.code};
+    check(algorithm == 3 || !counts.compile || compile_options_match,
+          "HIPRTC compile options changed");
     if (fault >= 4 && fault <= 8)
       check(failure_calls[fault - 4] == 1, "fault injection stage was not reached");
+    if (fault == 17)
+      check(counts.code_size == 1 && counts.code == 0, "empty program image was read");
     check(counts.load_with_program == 0, "module loaded before compiler program destruction");
+    check(counts.module_load == (fault == 0 ? 1u : 0u), "module load count changed");
+    check(fault != 0 || module_code_match, "module load did not receive compiled code");
     check(result == (fault == 0), "fallback/success result changed");
     check(allocation == ((fault == 9 || fault == 10) && algorithm != 3),
           "allocation exception boundary changed");

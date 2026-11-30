@@ -281,11 +281,15 @@ static std::optional<bool> mom_env_flag(const char* name) {
 #include "cleanup.inc"
 
 class TestShaKernel;
-static void np_sha256d_49(const uint8_t input[49], uint8_t output[32]) {
+namespace mom_sha256 {
+template <unsigned Length>
+static void hashDoubleFixed(const uint8_t input[Length], uint8_t output[32]) {
+  static_assert(Length == 49);
   // Probe lifecycle tests isolate allocation/retirement, not SHA numerical qualification.
   for (unsigned i = 0; i < 32; ++i)
     output[i] = input[i] ^ input[48] ^ uint8_t(i);
 }
+} // namespace mom_sha256
 #include "probe.inc"
 
 #include "search-prefix.inc"

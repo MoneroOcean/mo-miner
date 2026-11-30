@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <ctime>
 #include <fstream>
 #include <limits>
@@ -37,6 +38,7 @@
 namespace mom_kawpow {
 
 #include "program.inc"
+#include "../keccak-f1600-pair.inc"
 #include "../ethash-dag.inc"
 #include "state.inc"
 
@@ -71,20 +73,21 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
     throw std::string("KawPow requires input, output, mix hash, nonce, a header of at least 40 "
                       "bytes, and nonzero intensity");
 
-  const bool loop_stats = kawpow_loop_stats();
-  const uint64_t t_enter = loop_stats ? mom_now_us() : 0;
+  // Only subgroup dispatch reports setup timings.
+  static const bool loop_stats =
+      !mom_sycl_portable_opencl && mom_env_flag("MOM_LOOP_STATS").value_or(false);
+  [[maybe_unused]] const uint64_t t_enter = loop_stats ? mom_now_us() : 0;
 
   SealParams seal_params{variant.seal, {}};
-  for (unsigned i = 0; i < 15; ++i)
-    seal_params.magic[i] = variant.magic[i];
+  // Kernels capture the words by value. The variant points to a host-side table.
+  std::copy_n(variant.magic, std::size(seal_params.magic), seal_params.magic);
 
   State& state = persistentDeviceState<State>(dev_str);
   std::lock_guard<std::mutex> state_lock(state.mutex);
   // Publish this call's seal into the state (under the mutex) so build_period_bundle bakes it into the
   // runtime-JIT source and the bundle cache key reflects it. A device shared across algos can switch seal.
   state.seal = seal_params.seal;
-  for (unsigned i = 0; i < 15; ++i)
-    state.magic[i] = seal_params.magic[i];
+  std::copy_n(seal_params.magic, std::size(seal_params.magic), state.magic);
   // Publish this call's inner-loop shape (32/11/18 for KawPoW/FiroPow/EvrProgPow; 16/6/9 for MeowPow)
   // so make_program(), the bundle cache key, the source-JIT shape bake, and the Intel kernel's runtime
   // template dispatch below all see the active variant's shape.
@@ -113,19 +116,19 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
       compact_test
           ? KAWPOW_PORTABLE_TEST_DAG_BYTES
           : (variant.chfast_init_items
-                 ? chfast_dag_bytes(size_epoch, variant.chfast_init_items, variant.chfast_growth_items)
+                 ? chfastBytes(size_epoch, variant.chfast_init_items, variant.chfast_growth_items, 128)
                  : dag_sizes[epoch]);
   // MeowPow scales the light cache with the DAG. Other variants use the classic cache size table.
   const uint64_t cache_bytes =
       compact_test
           ? KAWPOW_PORTABLE_TEST_CACHE_BYTES
           : (variant.chfast_cache_init_items
-                 ? chfast_cache_bytes(size_epoch, variant.chfast_cache_init_items,
-                                      variant.chfast_cache_growth_items)
+                 ? chfastBytes(size_epoch, variant.chfast_cache_init_items,
+                               variant.chfast_cache_growth_items, 64)
                  : cache_sizes[epoch]);
-  const uint64_t t_state = loop_stats ? mom_now_us() : 0;
+  [[maybe_unused]] const uint64_t t_state = loop_stats ? mom_now_us() : 0;
   state.ensure_epoch(epoch, cache_bytes, dag_bytes, !is_benchmark);
-  const uint64_t t_epoch = loop_stats ? mom_now_us() : 0;
+  [[maybe_unused]] const uint64_t t_epoch = loop_stats ? mom_now_us() : 0;
   state.ensure_period(period);
 
   uint64_t start_nonce = 0;

@@ -113,7 +113,7 @@ static sycl::event native_finish_esimd(
             state[word] = Word(0);
 #pragma unroll
           for (unsigned word = 0; word < 4; ++word)
-            state[word] = Word(load64(header + word * 8));
+            state[word] = Word(load64_le_dev(header + word * 8));
           state[4] = polynomial_hash;
           state[5] = Word(1);
           state[8] = Word(0x8000000000000000ULL);
@@ -191,8 +191,8 @@ static sycl::event native_finish_esimd(
 #pragma unroll
             for (unsigned word = 0; word < 4; ++word) {
               const uint64_t value = final_state[word][parallel];
-              store32(output + word * 8, static_cast<uint32_t>(value));
-              store32(output + word * 8 + 4, static_cast<uint32_t>(value >> 32));
+              store32_le_dev(output + word * 8, static_cast<uint32_t>(value));
+              store32_le_dev(output + word * 8 + 4, static_cast<uint32_t>(value >> 32));
             }
             const bool active = nonce >= start && nonce - start < count;
             if (active && (is_test ? nonce == start : mom_meets_target_be(output, target))) {

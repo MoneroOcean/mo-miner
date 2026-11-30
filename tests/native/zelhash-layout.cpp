@@ -18,7 +18,6 @@ namespace mom_zelhash {
 // clang-format off
 #include "zelhash_layout_math.inc"
 #include "../../sycl/zelhash/blake2b.inc"
-#include "zelhash_recovery_follower.inc"
 // clang-format on
 
 #if defined(MOM_EQ_ALIGNED_GPU_RECORDS)
@@ -96,15 +95,15 @@ static void test_layout() {
     require((record[0] & 0x1ffffffu) == fields[0], "dense active field");
     require(dense_l0_load_index(record) == leaf, "dense 26-bit leaf roundtrip");
     for (unsigned k = 0; k < 4; ++k) {
-      require(load_follower<0, false>(record, k) == fields[k + 1], "dense followers");
-      require(recovery_follower<false>(record, 0, k) == fields[k + 1], "recovery followers");
+      require(loadFollower<false>(record, 0, k) == fields[k + 1], "dense followers");
+      require(loadFollower<false>(fields, 1, k) == fields[k + 1], "later-level followers");
     }
 #if defined(MOM_EQ_ALIGNED_GPU_RECORDS)
     uint32_t compact[4];
     dense_l0_store_compact(compact, fields);
     require(collision_rest<0, true>(compact) == field_rest(fields[0]), "compact rest");
     for (unsigned k = 0; k < 4; ++k)
-      require(recovery_follower<true>(compact, 0, k) == fields[k + 1], "compact followers");
+      require(loadFollower<true>(compact, 0, k) == fields[k + 1], "compact followers");
 #endif
   }
   for (uint32_t leaf : {0u, 7u, 8u, 0x3ffffffu}) {
@@ -164,8 +163,8 @@ static void test_hash() {
     B2bPair paired[8];
     for (unsigned i = 0; i < 8; ++i)
       paired[i] = {static_cast<uint32_t>(base.h[i]), static_cast<uint32_t>(base.h[i] >> 32)};
-    const B2bPair m0 = {b2b_load32le(base.pending), b2b_load32le(base.pending + 4)};
-    const B2bPair m1 = {b2b_load32le(base.pending + 8), 0};
+    const B2bPair m0 = {load32_le_dev(base.pending), load32_le_dev(base.pending + 4)};
+    const B2bPair m1 = {load32_le_dev(base.pending + 8), 0};
     for (uint32_t hash_index : {0u, 1u, 15u, 16u, 31u, 0xffffffu}) {
       uint32_t native[16], pairs[16];
       stock_hash_words(base.h, base.pending, hash_index, native);

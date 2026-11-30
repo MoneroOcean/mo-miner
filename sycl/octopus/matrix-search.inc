@@ -160,8 +160,9 @@ static sycl::event native_make_a(sycl::queue& queue, const uint8_t* const header
           const unsigned lane = local & (NativeSubgroup - 1);
           const unsigned group =
               static_cast<unsigned>(item.get_group(0)) * 4 + local / NativeSubgroup;
-          SipHash sip{load64(header), load64(header + 8), load64(header + 16), load64(header + 24)};
-          sip.hash24((start & ~31ULL) + static_cast<uint64_t>(group) * 32ULL + lane);
+          DeviceSipHash sip{load64_le_dev(header), load64_le_dev(header + 8),
+                            load64_le_dev(header + 16), load64_le_dev(header + 24)};
+          sip.hash<2, 4>((start & ~31ULL) + static_cast<uint64_t>(group) * 32ULL + lane);
           for (unsigned row = 0; row < 32; ++row) {
             sip.round();
             int8_t value[NativeProducts];
@@ -631,7 +632,7 @@ static sycl::event native_finish(sycl::queue& queue, const uint8_t* const header
           sycl::group_barrier(subgroup);
 
           uint32_t seed[CACHE_NODE_WORDS];
-          keccak512_header_seed(header, polynomial_hash, seed);
+          keccak512Header(header, polynomial_hash, seed);
           sycl::group_barrier(subgroup);
 
 #if defined(OCTOPUS_ESIMD) || defined(MOM_SYCL_HAS_HIP)
@@ -776,7 +777,7 @@ static sycl::event native_finish(sycl::queue& queue, const uint8_t* const header
 #endif
 
           uint8_t output[HASH_LEN];
-          keccak256_seed_mix(seed, final_mix, output);
+          keccak256SeedMix(seed, final_mix, output);
           const bool active = nonce >= start && nonce - start < count;
           if (active && (is_test ? nonce == start : mom_meets_target_be(output, target)))
             mom_store_pow_hit(result, nonce, output);

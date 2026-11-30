@@ -1,12 +1,16 @@
 // Exercise the maintained compiler adapter without a HIP SDK, GPU, or shared library.
 #include <cassert>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 using hiprtcProgram = void*;
 using hiprtcResult = int;
+constexpr int HIPRTC_SUCCESS = 0;
 unsigned library_queries = 0, creates = 0, destroys = 0;
+bool compile_options_match = false;
 [[maybe_unused]] constexpr int RTLD_NOW = 1, RTLD_LOCAL = 0;
 void* dlopen(const char*, int) { ++library_queries; return nullptr; }
 void* dlsym(void*, const char*) { assert(false); return nullptr; }
@@ -14,8 +18,14 @@ hiprtcResult hiprtcCreateProgram(hiprtcProgram* output, const char*, const char*
                                 const char* const*, const char* const*) {
   *output = &creates; ++creates; return 0;
 }
-hiprtcResult hiprtcCompileProgram(hiprtcProgram program, int count, const char* const*) {
-  assert(program == &creates && count == 3); return 7;
+hiprtcResult hiprtcCompileProgram(hiprtcProgram program, int count, const char* const* options) {
+  assert(program == &creates && count == 3);
+  if (options) {
+    compile_options_match = std::strcmp(options[0], "-O3") == 0 &&
+        std::strcmp(options[1], "--std=c++17") == 0 &&
+        std::strcmp(options[2], "--offload-arch=gfx1201") == 0;
+  }
+  return 7;
 }
 hiprtcResult hiprtcGetProgramLogSize(hiprtcProgram, std::size_t* size) { *size = 4; return 0; }
 hiprtcResult hiprtcGetProgramLog(hiprtcProgram, char* out) { std::memcpy(out, "log", 4); return 0; }
@@ -47,7 +57,8 @@ int main() {
     assert(std::string(api.error_string(7)) == "failure");
     program.reset(); program.reset();
   }
-  assert(creates == 1 && destroys == 1 && library_queries == 0);
+  assert(mom::compileGfx12Wmma(api, "source", "test.hip", "gfx1201:feature", "Static test").empty());
+  assert(compile_options_match && creates == 2 && destroys == 2 && library_queries == 0);
 #else
   assert(!api.available() && api.error == "HIPRTC library is not installed");
   assert(library_queries == 3 && creates == 0 && destroys == 0);

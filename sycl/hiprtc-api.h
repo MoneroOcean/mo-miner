@@ -14,7 +14,9 @@
 #include <dlfcn.h>
 #endif
 
+#include <cstdio>
 #include <string>
+#include <vector>
 
 namespace mom {
 
@@ -186,5 +188,36 @@ public:
     reset();
   }
 };
+
+// Compile a gfx12 WMMA source and destroy its HIPRTC program before the caller loads the module.
+inline std::vector<char> compileGfx12Wmma(HiprtcApi& api, const char* source, const char* programName,
+                                          const char* architecture, const char* algorithm) {
+  std::string arch = architecture;
+  if (const size_t colon = arch.find(':'); colon != std::string::npos)
+    arch.resize(colon);
+  const std::string arch_option = "--offload-arch=" + arch;
+  const char* const options[] = {"-O3", "--std=c++17", arch_option.c_str()};
+
+  HiprtcProgram program(api);
+  if (api.create_program(program.address(), source, programName, 0, nullptr, nullptr) !=
+      HIPRTC_SUCCESS)
+    return {};
+  if (api.compile_program(program.get(), 3, options) != HIPRTC_SUCCESS) {
+    size_t size = 0;
+    api.get_log_size(program.get(), &size);
+    std::string log(size, '\0');
+    if (size)
+      api.get_log(program.get(), log.data());
+    std::fprintf(stderr, "%s gfx12 WMMA compile failed: %s\n", algorithm, log.c_str());
+    return {};
+  }
+  size_t size = 0;
+  if (api.get_code_size(program.get(), &size) != HIPRTC_SUCCESS || !size)
+    return {};
+  std::vector<char> code(size);
+  if (api.get_code(program.get(), code.data()) != HIPRTC_SUCCESS)
+    return {};
+  return code;
+}
 
 } // namespace mom

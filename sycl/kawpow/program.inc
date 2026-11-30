@@ -93,27 +93,10 @@ static int firo_find_largest_prime(int n) {
   return n;
 }
 
-// chfast/EIP-1057 full-dataset byte size for an epoch: largest_prime(init + epoch*growth) * 128.
-// Shared by FiroPow (1.5 GiB init) and EvrProgPow (3 GiB init); a multiple of 128 (so also of 64).
-static uint64_t chfast_dag_bytes(const uint32_t epoch, const int init_items,
-                                 const int growth_items) {
-  const int upper = init_items + static_cast<int>(epoch) * growth_items;
-  return static_cast<uint64_t>(firo_find_largest_prime(upper)) * 128ull;
-}
-
-// chfast light-cache byte size: largest_prime(init + epoch*growth) * 64. Only MeowPow needs this
-// (its epoch-110 dag-change scales the cache too); the other variants reuse the classic cache_sizes[]
-// table. A multiple of 64 (NODE_WORDS*4) so it tiles cleanly into 64-byte ethash nodes.
-static uint64_t chfast_cache_bytes(const uint32_t epoch, const int init_items,
-                                   const int growth_items) {
-  const int upper = init_items + static_cast<int>(epoch) * growth_items;
-  return static_cast<uint64_t>(firo_find_largest_prime(upper)) * 64ull;
-}
-
-// MOM_LOOP_STATS breaks a dispatch call into host-side phases.
-static bool kawpow_loop_stats() {
-  static const bool enabled = mom_env_flag("MOM_LOOP_STATS").value_or(false);
-  return enabled;
+// EIP-1057 sizes use a prime number of 128-byte dataset or 64-byte cache items.
+static uint64_t chfastBytes(uint32_t epoch, int initial, int growth, unsigned itemBytes) {
+  const int upper = initial + static_cast<int>(epoch) * growth;
+  return static_cast<uint64_t>(firo_find_largest_prime(upper)) * itemBytes;
 }
 
 struct KawpowCacheOp {
@@ -157,11 +140,6 @@ struct KawpowResult {
   uint64_t nonce[MAX_KAWPOW_OUTPUTS];
   uint32_t output[MAX_KAWPOW_OUTPUTS][8];
   uint32_t mix_hash[MAX_KAWPOW_OUTPUTS][8];
-};
-
-struct Uint2 {
-  uint32_t x;
-  uint32_t y;
 };
 
 // alignas(16): the per-loop dag read (device.inc) is the hottest global op (64/nonce); 16-byte

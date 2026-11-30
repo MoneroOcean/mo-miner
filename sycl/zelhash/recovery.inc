@@ -3,35 +3,10 @@ struct EqLevels {
   const uint32_t* l0_index;
 };
 
-// Reconstruct each final pair's level-3 nodes by rescanning only their recorded parent buckets.
-// A parent bucket contains about 8192 rows and about as many collision pairs; candidate recovery is
-// rare (~44 zero nodes before DistinctIndices) and therefore much cheaper than carrying a 26-bit
-// parent-pair identifier through all ~67 million survivors in every round.
-template <bool GPU_COMPACT>
-// Decode the retained remainder fields needed while reconstructing compact parent collisions.
-inline uint32_t recovery_follower(const uint32_t* g, unsigned level, unsigned k) {
-  if (level == 0) {
-#if defined(MOM_SYCL_HAS_CUDA)
-    if constexpr (GPU_COMPACT)
-      return g[k] & 0x1ffffffu;
-#endif
-    switch (k) {
-    case 0:
-      return ((g[0] >> 25) & 0x7fu) | ((g[1] & 0x3ffffu) << 7);
-    case 1:
-      return (g[1] >> 18) | ((g[2] & 0x7ffu) << 14);
-    case 2:
-      return (g[2] >> 11) | ((g[3] & 0xfu) << 21);
-    default:
-      return (g[3] >> 4) & 0x01ffffffu;
-    }
-  }
-  return g[k + 1u];
-}
-
 template <bool GPU_COMPACT> class ZelHashRecoverKernel;
+// Zero roots are rare. Rescan their recorded parent buckets to recover the leaves without carrying
+// a 26-bit parent-pair index through every survivor. Reject duplicate leaves before publication.
 template <bool GPU_COMPACT = false>
-// Reconstruct rare zero-root candidates from retained buckets, rejecting duplicate leaves before bounded publication.
 static sycl::event submit_recover(sycl::queue& q, EqLevels lv, const uint32_t* d_nslots,
                                   const EqCandidateRef* d_ref,
                                   uint32_t ref_count, EqCandidate* d_cand, uint32_t* d_cand_count,
@@ -139,8 +114,8 @@ static sycl::event submit_recover(sycl::queue& q, EqLevels lv, const uint32_t* d
                   const uint32_t* b = lv.level[parent_level] + b_pos * parent_u32;
                   bool match = true;
                   for (unsigned k = 0; k < level_fields(level); ++k) {
-                    if ((recovery_follower<GPU_COMPACT>(a, parent_level, k) ^
-                         recovery_follower<GPU_COMPACT>(b, parent_level, k)) != target[k]) {
+                    if ((loadFollower<GPU_COMPACT>(a, parent_level, k) ^
+                         loadFollower<GPU_COMPACT>(b, parent_level, k)) != target[k]) {
                       match = false;
                       break;
                     }

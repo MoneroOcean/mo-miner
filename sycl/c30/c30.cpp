@@ -191,8 +191,7 @@ struct Solver {
       stage = Clock::now();
     };
     report("allocation");
-    const host::SipKey host_key = host::graph_key(job.header, job.nonce);
-    const C30DeviceKey key{host_key.k0, host_key.k1, host_key.k2, host_key.k3};
+    const host::SipKey key = host::graph_key(job.header, job.nonce);
     // Tuning overrides: the trim round count (64..512) and the first round of sparse trimming.
     unsigned trim_rounds = kDefaultTrimRounds;
     unsigned long requested = 0;
@@ -213,10 +212,10 @@ struct Solver {
     const bool pair32 =
         device.get_info<sycl::info::device::vendor>().find("Intel") != std::string::npos;
     const sycl::event seed = memory.low_memory
-        ? c30_seed_packed(queue, key, memory.bucket_counts[0], kSeedBucketStride,
-                          memory.packed_edges[0], memory.overflow)
-        : c30_seed_fixed(queue, key, memory.bucket_counts[0], kSeedBucketStride,
-                         memory.edges[0], memory.overflow);
+        ? c30_seed(queue, key, memory.bucket_counts[0], kSeedBucketStride,
+                   memory.packed_edges[0].get(), memory.overflow)
+        : c30_seed(queue, key, memory.bucket_counts[0], kSeedBucketStride,
+                   memory.edges[0].get(), memory.overflow);
     sycl_wait_and_throw(seed, device);
     report("initial seed");
 
@@ -227,28 +226,23 @@ struct Solver {
     for (unsigned round = 0; round < trim_rounds; ++round) {
       queue.fill(memory.bucket_counts[output_index], 0u, C30_BUCKET_COUNT);
       const bool sparse = round >= sparse_trim_start;
+      const auto trim = [&](auto* input_edges, const std::uint32_t input_stride,
+                            auto* output_edges, const std::uint32_t output_stride) {
+        if (sparse)
+          return c30_trim_sparse(queue, input_edges, memory.bucket_counts[input_index],
+                                 input_stride, memory.bucket_counts[output_index], output_stride,
+                                 output_edges, memory.overflow);
+        return c30_trim(queue, input_edges, memory.bucket_counts[input_index], input_stride,
+                        memory.bucket_counts[output_index], output_stride, output_edges,
+                        memory.overflow);
+      };
       if (memory.low_memory) {
         const std::uint32_t input_stride = round ? kLowMemoryTrimBucketStride : kSeedBucketStride;
-        if (sparse)
-          trim_event = c30_trim_sparse_packed(
-              queue, memory.packed_edges[input_index], memory.bucket_counts[input_index],
-              input_stride, memory.bucket_counts[output_index], kLowMemoryTrimBucketStride,
-              memory.packed_edges[output_index], memory.overflow);
-        else
-          trim_event = c30_trim_packed(
-              queue, memory.packed_edges[input_index], memory.bucket_counts[input_index],
-              input_stride, memory.bucket_counts[output_index], kLowMemoryTrimBucketStride,
-              memory.packed_edges[output_index], memory.overflow);
-      } else if (sparse) {
-        trim_event = c30_trim_sparse_fixed(
-            queue, memory.edges[input_index], memory.bucket_counts[input_index],
-            fixed_strides[input_index], memory.bucket_counts[output_index],
-            fixed_strides[output_index], memory.edges[output_index], memory.overflow);
+        trim_event = trim(memory.packed_edges[input_index].get(), input_stride,
+                          memory.packed_edges[output_index].get(), kLowMemoryTrimBucketStride);
       } else {
-        trim_event = c30_trim_fixed(
-            queue, memory.edges[input_index], memory.bucket_counts[input_index],
-            fixed_strides[input_index], memory.bucket_counts[output_index],
-            fixed_strides[output_index], memory.edges[output_index], memory.overflow);
+        trim_event = trim(memory.edges[input_index].get(), fixed_strides[input_index],
+                          memory.edges[output_index].get(), fixed_strides[output_index]);
       }
       std::swap(input_index, output_index);
     }
@@ -272,13 +266,13 @@ struct Solver {
     sycl::event compact_event;
     if (memory.low_memory) {
       memory.allocate_edges(0, survivor_count);
-      compact_event = c30_compact_packed(
-          queue, memory.packed_edges[input_index], memory.bucket_counts[input_index],
-          kLowMemoryTrimBucketStride, memory.edges[0], memory.cursors);
+      compact_event = c30_compact(
+          queue, memory.packed_edges[input_index].get(), memory.bucket_counts[input_index],
+          kLowMemoryTrimBucketStride, memory.edges[0].get(), memory.cursors);
     } else {
       compact_event = c30_compact(
-          queue, memory.edges[input_index], memory.bucket_counts[input_index],
-          fixed_strides[input_index], memory.edges[output_index], memory.cursors);
+          queue, memory.edges[input_index].get(), memory.bucket_counts[input_index],
+          fixed_strides[input_index], memory.edges[output_index].get(), memory.cursors);
     }
     sycl_wait_and_throw(compact_event, device);
     std::uint32_t compacted = 0;
@@ -323,9 +317,8 @@ struct Solver {
       queue.memcpy(memory.target_u, target_u.data(), sizeof(target_u));
       queue.memcpy(memory.target_v, target_v.data(), sizeof(target_v));
       queue.fill(memory.recovered, std::numeric_limits<std::uint32_t>::max(), kProofSize);
-      const sycl::event recover_event = pair32
-          ? c30_recover32(queue, key, memory.target_u, memory.target_v, memory.recovered)
-          : c30_recover(queue, key, memory.target_u, memory.target_v, memory.recovered);
+      const sycl::event recover_event =
+          c30_recover(queue, key, memory.target_u, memory.target_v, memory.recovered, pair32);
       sycl_wait_and_throw(recover_event, device);
     }
 
@@ -342,7 +335,7 @@ struct Solver {
       throw std::runtime_error("c30 nonce recovery failed");
     std::sort(solution.edges.begin(), solution.edges.end());
     solution.hash = host::solution_hash(solution.edges);
-    if (!host::verify(host_key, solution.edges))
+    if (!host::verify(key, solution.edges))
       throw std::runtime_error("c30 host proof revalidation failed");
     return solution;
   }
@@ -363,16 +356,18 @@ struct C30State {
 int c30_portable_test(const mom_c30::Job& job, std::uint8_t* output, const std::string& dev_str) {
   sycl::queue queue(get_dev(dev_str), sycl::property::queue::in_order{});
   const sycl::device device = queue.get_device();
-  const mom_c30::host::SipKey host_key = mom_c30::host::graph_key(job.header, job.nonce);
-  const C30DeviceKey key{host_key.k0, host_key.k1, host_key.k2, host_key.k3};
+  const mom_c30::host::SipKey key = mom_c30::host::graph_key(job.header, job.nonce);
   const UsmPtr<sycl::uint2> owner =
       mom_usm_alloc<sycl::uint2>(queue, 4, true, "c30 edge test allocation failed");
   sycl::uint2* const endpoints = owner;
   const sycl::event event = queue.submit([&](sycl::handler& handler) {
     handler.parallel_for(sycl::range<1>{4}, [=](sycl::id<1> item) {
       const std::uint32_t edge = item[0] == 3 ? 63u : item[0] == 2 ? 62u : item[0];
-      const std::uint64_t hash = c30_edge_hash(key, edge);
-      endpoints[item] = sycl::uint2{c30_endpoint(hash, true), c30_other_endpoint(hash, true)};
+      std::uint64_t block[C30_EDGE_BLOCK_SIZE];
+      c30_sip_block(key, 0, block);
+      const auto last = block[C30_EDGE_BLOCK_MASK];
+      const auto hash = edge == C30_EDGE_BLOCK_MASK ? last : block[edge] ^ last;
+      endpoints[item] = sycl::uint2{c30_u(hash), c30_v(hash)};
     });
   });
   sycl_wait_and_throw(event, device);

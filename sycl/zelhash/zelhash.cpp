@@ -102,29 +102,20 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
     // CPU devices are the standards-portability oracle. Some OpenCL CPU implementations under
     // full-system emulation miscompile group scans even though the scalar kernel remains exact;
     // real-GPU lanes below still cross-check the optimized mining scan against these same rows.
-    if (state.device.is_cpu()) {
-      std::memcpy(solution_out, naive.data(), rows_bytes);
-      return 1;
+    bool match = true;
+    if (!state.device.is_cpu()) {
+      std::memset(state.rows, 0, rows_bytes);
+      sycl_wait_and_throw(submit_gen_test<false>(state.queue, state.base_h, state.base_pending,
+                                                 state.rows),
+                          state.device);
+      const auto first = std::mismatch(naive.begin(), naive.end(), state.rows.get()).first;
+      match = first == naive.end();
+      if (!match) {
+        const size_t entry = static_cast<size_t>(first - naive.begin()) / HASH_LENGTH;
+        std::fprintf(stderr, "zelhash: optimized scan != naive at entry %zu\n", entry);
+      }
     }
-
-    std::memset(state.rows, 0, rows_bytes);
-    sycl_wait_and_throw(submit_gen_test<false>(state.queue, state.base_h, state.base_pending,
-                                               state.rows),
-                        state.device);
-    std::vector<uint8_t> scan(state.rows.get(), state.rows.get() + rows_bytes);
-
-    const bool match = (naive == scan);
-    if (!match) {
-      // Report the first differing entry so the checker / log pinpoints the scan regression.
-      for (size_t e = 0; e < EQUIHASH_TEST_ROWS; ++e)
-        if (std::memcmp(naive.data() + e * HASH_LENGTH, scan.data() + e * HASH_LENGTH,
-                        HASH_LENGTH)) {
-          std::fprintf(stderr, "zelhash: optimized scan != naive at entry %zu\n", e);
-          break;
-        }
-    }
-    // Hand back the NAIVE rows (the reference-of-record); the checker also asserts naive==scan above.
-    std::memcpy(solution_out, naive.data(), (size_t)EQUIHASH_TEST_ROWS * HASH_LENGTH);
+    mom_equihash::pow::emit_test_rows(solution_out, naive.data(), naive.size());
     return match ? 1 : 0;
   }
 

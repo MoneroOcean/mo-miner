@@ -53,15 +53,14 @@
 
 #include "../../native/consts.h"
 #include "../../native/job-boundary.h"
+#include "../sha256.h"
 
 namespace mom_nexapow {
 
 #if !defined(MOM_NEXAPOW_HOST_TEST) && (defined(__clang__) || defined(__GNUC__))
 #define MOM_NEXAPOW_SHA_ATTR inline __attribute__((always_inline))
-#define MOM_NEXAPOW_RFC6979_ATTR inline __attribute__((always_inline))
 #endif
 #include "device.inc"
-#undef MOM_NEXAPOW_RFC6979_ATTR
 #undef MOM_NEXAPOW_SHA_ATTR
 
 struct Result {

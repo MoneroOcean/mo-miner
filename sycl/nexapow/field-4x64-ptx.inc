@@ -131,7 +131,8 @@ inline void mom_nexa_field64_ptx_shift_r62(uint64_t dest[5], uint64_t r[5], uint
 }
 
 // Multiply extended divstep limbs by a bounded signed matrix coefficient.
-inline void mom_nexa_field64_ptx_imult(uint64_t* r, uint64_t* a, int64_t b) {
+template <bool WithCarry = false>
+inline auto mom_nexa_field64_ptx_imult(uint64_t* r, uint64_t* a, int64_t b) {
   uint64_t t[MOM_NEXA_F64_PTX_NBBLOCK];
 
   if (b < 0) {
@@ -153,37 +154,14 @@ inline void mom_nexa_field64_ptx_imult(uint64_t* r, uint64_t* a, int64_t b) {
   MOM_NEXA_F64_PTX_UMULLO(r[3], t[3], b);
   MOM_NEXA_F64_PTX_MADDC(r[3], t[2], b, r[3]);
   MOM_NEXA_F64_PTX_UMULLO(r[4], t[4], b);
-  MOM_NEXA_F64_PTX_MADD(r[4], t[3], b, r[4]);
-}
-
-// Multiply extended signed divstep limbs and return the extra high carry limb.
-inline uint64_t mom_nexa_field64_ptx_imult_c(uint64_t* r, uint64_t* a, int64_t b) {
-  uint64_t t[MOM_NEXA_F64_PTX_NBBLOCK];
-  uint64_t carry;
-
-  if (b < 0) {
-    b = -b;
-    MOM_NEXA_F64_PTX_USUBO(t[0], 0ULL, a[0]);
-    MOM_NEXA_F64_PTX_USUBC(t[1], 0ULL, a[1]);
-    MOM_NEXA_F64_PTX_USUBC(t[2], 0ULL, a[2]);
-    MOM_NEXA_F64_PTX_USUBC(t[3], 0ULL, a[3]);
-    MOM_NEXA_F64_PTX_USUB(t[4], 0ULL, a[4]);
+  if constexpr (WithCarry) {
+    uint64_t carry;
+    MOM_NEXA_F64_PTX_MADDC(r[4], t[3], b, r[4]);
+    MOM_NEXA_F64_PTX_MADDS(carry, t[4], b, 0ULL);
+    return carry;
   } else {
-    MOM_NEXA_F64_PTX_LOAD(t, a);
+    MOM_NEXA_F64_PTX_MADD(r[4], t[3], b, r[4]);
   }
-
-  MOM_NEXA_F64_PTX_UMULLO(r[0], t[0], b);
-  MOM_NEXA_F64_PTX_UMULLO(r[1], t[1], b);
-  MOM_NEXA_F64_PTX_MADDO(r[1], t[0], b, r[1]);
-  MOM_NEXA_F64_PTX_UMULLO(r[2], t[2], b);
-  MOM_NEXA_F64_PTX_MADDC(r[2], t[1], b, r[2]);
-  MOM_NEXA_F64_PTX_UMULLO(r[3], t[3], b);
-  MOM_NEXA_F64_PTX_MADDC(r[3], t[2], b, r[3]);
-  MOM_NEXA_F64_PTX_UMULLO(r[4], t[4], b);
-  MOM_NEXA_F64_PTX_MADDC(r[4], t[3], b, r[4]);
-  MOM_NEXA_F64_PTX_MADDS(carry, t[4], b, 0ULL);
-
-  return carry;
 }
 
 // Form the extended limb product of a scalar with the secp256k1 field modulus.
@@ -292,8 +270,8 @@ inline void mom_nexa_field64_ptx_matrix_vec_mul_half(uint64_t dest[5], uint64_t 
   uint64_t t2[MOM_NEXA_F64_PTX_NBBLOCK];
   uint64_t c1, c2;
 
-  c1 = mom_nexa_field64_ptx_imult_c(t1, u, _11);
-  c2 = mom_nexa_field64_ptx_imult_c(t2, v, _12);
+  c1 = mom_nexa_field64_ptx_imult<true>(t1, u, _11);
+  c2 = mom_nexa_field64_ptx_imult<true>(t2, v, _12);
 
   MOM_NEXA_F64_PTX_UADDO(dest[0], t1[0], t2[0]);
   MOM_NEXA_F64_PTX_UADDC(dest[1], t1[1], t2[1]);

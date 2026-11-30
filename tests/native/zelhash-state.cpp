@@ -17,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-#include "../../native/consts.h"
+#include "../../sycl/equihash-pow.h"
 
 static unsigned assertions = 0;
 static void require(bool value, const char *label) {
@@ -121,15 +121,11 @@ static void reset_failure(unsigned fail = 0, bool throws = false) {
   fail_memset = false;
   fail_wait = false;
 }
-static bool entry_rejects([[maybe_unused]] const uint8_t *input,
-                          [[maybe_unused]] uint8_t *solution_out,
-                          [[maybe_unused]] const uint8_t *target, unsigned input_size,
-                          [[maybe_unused]] unsigned intensity, [[maybe_unused]] bool is_test,
-                          [[maybe_unused]] bool is_benchmark) {
+static bool entry_rejects(const uint8_t *input, uint8_t *output, const uint8_t *target,
+                          unsigned input_size, unsigned intensity, bool is_test, bool is_benchmark) {
   try {
-    // Mining alone filters by target, as zelhash() defines it; the guard is production code.
-    const bool filter_target = !is_test && !is_benchmark;
-#include "zelhash_entry_guard.inc"
+    mom_equihash::pow::require_entry("zelhash", input, input_size, HEADER_LEN, output, target,
+                                     intensity, is_test, is_benchmark);
     return false;
   } catch (const std::string &) {
     return true;

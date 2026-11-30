@@ -135,10 +135,12 @@ public:
           mom_equihash::load32_le(header + 136),
           level0_heads_, level0_tails_,
           bucket_counts_[0], overflow_counts_);
-      stages[1] = submit_first_round();
-      stages[2] = submit_second_round();
-      stages[3] = submit_third_round();
-      stages[4] = submit_fourth_round();
+      stages[1] = submit_split_round<Level0Record, Round1Record, InitialLayout, 8>(
+          level0_heads_, level0_tails_, mom_equihash::SplitRecordOutput{round1_heads_, round1_tails_});
+      stages[2] = submit_split_round<Round1Record, Round2Record, LaterLayout, 4>(
+          round1_heads_, round1_tails_, round2_.get());
+      stages[3] = submit_later_round(round2_.get(), round3_.get());
+      stages[4] = submit_later_round(round3_.get(), round4_.get());
 
       stages[5] = mom_equihash::submit_zero_root_round_bucketed<Spec, LaterLayout>(
           queue_, round4_.get(), bucket_counts_[4], candidate_roots_, zero_root_count_,
@@ -297,10 +299,10 @@ private:
       (Layout::recovered_valid_bytes + Layout::recovered_leaf_bytes) / sizeof(std::uint32_t);
 #ifdef MOM_SYCL_HAS_HIP
   static constexpr std::size_t required_cache_local_bytes = std::max({
-      mom_equihash::partitioned_split_collision_local_bytes<InitialLayout, 8, true>,
-      mom_equihash::partitioned_split_collision_local_bytes<InitialLayout, 4, true>,
-      mom_equihash::partitioned_collision_local_bytes<LaterLayout, Round2Record, 4, true>,
-      mom_equihash::partitioned_collision_local_bytes<LaterLayout, Round3Record, 4, true>});
+      mom_equihash::cached_collision_local_bytes<InitialLayout, 8, 4>,
+      mom_equihash::cached_collision_local_bytes<InitialLayout, 4, 4>,
+      mom_equihash::cached_collision_local_bytes<LaterLayout, 4, Round2Record::word_count>,
+      mom_equihash::cached_collision_local_bytes<LaterLayout, 4, Round3Record::word_count>});
   bool cache_partition_inputs_ = false;
 #endif
 
@@ -388,98 +390,59 @@ private:
     queue_.fill(counts_storage_, 0u, bucket_count_size + 6u);
   }
 
-  // Select the backend's first collision launch while preserving split-head output and overflow reporting.
-  sycl::event submit_first_round() {
-#if defined(MOM_SYCL_HAS_HIP) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-#ifdef MOM_SYCL_HAS_HIP
-    if (cache_partition_inputs_)
-      return mom_equihash::submit_bucket_round_bucketed_partitioned<
-          Spec, InitialLayout, InitialLayout, Round1Record, 8, true>(
-          queue_, level0_heads_, level0_tails_, bucket_counts_[0], round1_heads_, round1_tails_,
-          bucket_counts_[1], overflow_counts_ + 1);
-#else
-    // CUDA measures both schedules; HIP's cached variant can exceed CUDA's 48 KiB budget.
-    if (cuda_partition_)
-#endif
-    return mom_equihash::submit_bucket_round_bucketed_partitioned<
-        Spec, InitialLayout, InitialLayout, Round1Record, 8>(
-        queue_, level0_heads_, level0_tails_, bucket_counts_[0], round1_heads_, round1_tails_,
-        bucket_counts_[1], overflow_counts_ + 1);
-#endif
-#ifndef MOM_SYCL_HAS_HIP
-    return mom_equihash::submit_bucket_round_bucketed<Spec, InitialLayout, InitialLayout,
-                                                       Round1Record>(
-        queue_, level0_heads_, level0_tails_, bucket_counts_[0], round1_heads_, round1_tails_,
-        bucket_counts_[1], overflow_counts_ + 1);
-#endif
-  }
-
-  // Transition split first-round records into the later arena using supported partition/cache settings.
-  sycl::event submit_second_round() {
+  template <typename InputRecord, typename OutputRecord, typename OutputLayout, unsigned Partitions,
+            typename Output>
+  sycl::event submit_split_round(const mom_equihash::SplitRecordHead* heads,
+                                 const std::uint32_t* tails, Output output) {
+    constexpr unsigned round = Spec::rounds - OutputRecord::field_count;
+    auto* input_counts = bucket_counts_[round - 1];
+    auto* output_counts = bucket_counts_[round];
+    auto* overflow = overflow_counts_ + round;
 #if defined(MOM_SYCL_HAS_HIP) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
 #ifdef MOM_SYCL_HAS_HIP
     if (cache_partition_inputs_)
       return mom_equihash::submit_split_collision_round_bucketed_partitioned<
-          Spec, 5, InitialLayout::local_bits, InitialLayout, LaterLayout, Round1Record,
-          Round2Record, 4, true>(queue_, round1_heads_, round1_tails_, bucket_counts_[1], round2_,
-                                bucket_counts_[2], overflow_counts_ + 2);
+          Spec, InitialLayout, OutputLayout, InputRecord, OutputRecord, Partitions, true>(
+          queue_, heads, tails, input_counts, output, output_counts, overflow);
 #else
+    // CUDA measures both schedules. HIP's cached variant can exceed CUDA's 48 KiB budget.
     if (cuda_partition_)
 #endif
     return mom_equihash::submit_split_collision_round_bucketed_partitioned<
-        Spec, 5, InitialLayout::local_bits, InitialLayout, LaterLayout, Round1Record,
-        Round2Record, 4>(queue_, round1_heads_, round1_tails_, bucket_counts_[1], round2_,
-                         bucket_counts_[2], overflow_counts_ + 2);
+        Spec, InitialLayout, OutputLayout, InputRecord, OutputRecord, Partitions>(
+        queue_, heads, tails, input_counts, output, output_counts, overflow);
 #endif
 #ifndef MOM_SYCL_HAS_HIP
     return mom_equihash::submit_split_collision_round_bucketed<
-        Spec, 5, InitialLayout::local_bits, InitialLayout, LaterLayout, Round1Record,
-        Round2Record>(queue_, round1_heads_, round1_tails_, bucket_counts_[1], round2_,
-                      bucket_counts_[2], overflow_counts_ + 2);
+        Spec, InitialLayout, OutputLayout, InputRecord, OutputRecord>(
+        queue_, heads, tails, input_counts, output, output_counts, overflow);
 #endif
   }
 
-  // Dispatch the next bounded collision stage with partitioning only where configured.
-  sycl::event submit_third_round() {
+  template <typename InputRecord, typename OutputRecord>
+  sycl::event submit_later_round(const InputRecord* input, OutputRecord* output) {
+    constexpr unsigned fields = InputRecord::field_count;
+    constexpr unsigned round = Spec::rounds - OutputRecord::field_count;
+    auto* input_counts = bucket_counts_[round - 1];
+    auto* output_counts = bucket_counts_[round];
+    auto* overflow = overflow_counts_ + round;
 #if defined(MOM_SYCL_HAS_HIP) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
 #ifdef MOM_SYCL_HAS_HIP
     if (cache_partition_inputs_)
       return mom_equihash::submit_collision_round_bucketed_partitioned<
-          Spec, 4, LaterLayout, LaterLayout, Round2Record, Round3Record, 4, true>(
-          queue_, round2_, bucket_counts_[2], round3_, bucket_counts_[3], overflow_counts_ + 3);
+          Spec, fields, LaterLayout, LaterLayout, InputRecord, OutputRecord, 4, true>(
+          queue_, input, input_counts, output, output_counts, overflow);
 #else
     if (cuda_partition_)
 #endif
     return mom_equihash::submit_collision_round_bucketed_partitioned<
-        Spec, 4, LaterLayout, LaterLayout, Round2Record, Round3Record, 4>(
-        queue_, round2_, bucket_counts_[2], round3_, bucket_counts_[3], overflow_counts_ + 3);
+        Spec, fields, LaterLayout, LaterLayout, InputRecord, OutputRecord, 4>(
+        queue_, input, input_counts, output, output_counts, overflow);
 #endif
 #ifndef MOM_SYCL_HAS_HIP
-    return mom_equihash::submit_collision_round_bucketed<Spec, 4, LaterLayout, LaterLayout>(
-        queue_, round2_.get(), bucket_counts_[2], round3_.get(), bucket_counts_[3],
-        overflow_counts_ + 3);
-#endif
-  }
-
-  // Dispatch the final materialized collision stage, retaining parents for zero-root recovery.
-  sycl::event submit_fourth_round() {
-#if defined(MOM_SYCL_HAS_HIP) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-#ifdef MOM_SYCL_HAS_HIP
-    if (cache_partition_inputs_)
-      return mom_equihash::submit_collision_round_bucketed_partitioned<
-          Spec, 3, LaterLayout, LaterLayout, Round3Record, Round4Record, 4, true>(
-          queue_, round3_, bucket_counts_[3], round4_, bucket_counts_[4], overflow_counts_ + 4);
-#else
-    if (cuda_partition_)
-#endif
-    return mom_equihash::submit_collision_round_bucketed_partitioned<
-        Spec, 3, LaterLayout, LaterLayout, Round3Record, Round4Record, 4>(
-        queue_, round3_, bucket_counts_[3], round4_, bucket_counts_[4], overflow_counts_ + 4);
-#endif
-#ifndef MOM_SYCL_HAS_HIP
-    return mom_equihash::submit_collision_round_bucketed<Spec, 3, LaterLayout, LaterLayout>(
-        queue_, round3_.get(), bucket_counts_[3], round4_.get(), bucket_counts_[4],
-        overflow_counts_ + 4);
+    return mom_equihash::submit_collision_round_bucketed<
+        Spec, fields, LaterLayout, LaterLayout, InputRecord, OutputRecord>(
+        queue_, input, input_counts, output, output_counts, overflow);
 #endif
   }
 

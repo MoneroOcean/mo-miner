@@ -14,12 +14,6 @@ class AmdFinalKernel;
 namespace esimd = sycl::ext::intel::esimd;
 #endif
 
-inline uint64_t load64le(const uint8_t* p) {
-  uint64_t v = 0;
-  for (unsigned i = 0; i < 8; ++i)
-    v |= static_cast<uint64_t>(p[i]) << (8 * i);
-  return v;
-}
 inline uint64_t rotl64(uint64_t v, unsigned n) {
   return (v << n) | (v >> (64 - n));
 }
@@ -74,8 +68,8 @@ static unsigned matrix_rank(const uint8_t matrix[4096]) {
 
 // Advance the header-seeded generator until it produces a full-rank 64x64 nibble matrix.
 static void make_matrix(const uint8_t hash[32], uint8_t matrix[4096]) {
-  uint64_t s0 = load64le(hash), s1 = load64le(hash + 8), s2 = load64le(hash + 16),
-           s3 = load64le(hash + 24);
+  uint64_t s0 = load64_le_dev(hash), s1 = load64_le_dev(hash + 8), s2 = load64_le_dev(hash + 16),
+           s3 = load64_le_dev(hash + 24);
   do
     for (unsigned i = 0; i < 4096; i += 16) {
       const uint64_t v = s0 + rotl64(s0 + s3, 23), t = s1 << 17;
@@ -192,7 +186,7 @@ template <unsigned FullRounds = 24> inline void sha3f(uint64_t st[25]) {
 inline void sha3_256(uint8_t out[32], const uint8_t in[32]) {
   uint64_t st[25]{};
   for (unsigned i = 0; i < 4; ++i)
-    st[i] = load64le(in + 8 * i);
+    st[i] = load64_le_dev(in + 8 * i);
   st[4] ^= 0x06;
   st[16] ^= 0x8000000000000000ULL;
   sha3f(st);

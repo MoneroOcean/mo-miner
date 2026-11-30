@@ -89,7 +89,7 @@ int octopus(unsigned, uint32_t height, const uint8_t* input, unsigned input_size
                       "8-byte nonce, and nonzero intensity");
   if (!is_test && !target)
     throw std::string("octopus requires a target outside test mode");
-  const uint64_t start_nonce = load64(input + HASH_LEN);
+  const uint64_t start_nonce = load64_le_dev(input + HASH_LEN);
   if (static_cast<uint64_t>(intensity) - 1 > std::numeric_limits<uint64_t>::max() - start_nonce)
     throw std::string("octopus nonce range exceeds uint64 max");
   State& state = persistentDeviceState<State>(dev_str);
