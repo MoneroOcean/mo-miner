@@ -164,15 +164,6 @@ private:
 #   define LOG_DEBUG_WARN(x, ...)
 #endif
 
-// MOM PATCH BEGIN: mom links XMRig hash code without the XMRig logging backend, so compile used log calls away to avoid unresolved Log::print symbols.
-#undef LOG_INFO
-#undef LOG_WARN
-#undef LOG_VERBOSE
-#define LOG_INFO(x, ...)
-#define LOG_WARN(x, ...)
-#define LOG_VERBOSE(x, ...)
-// MOM PATCH END
-
 
 } /* namespace xmrig */
 

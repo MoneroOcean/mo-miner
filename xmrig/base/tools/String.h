@@ -20,6 +20,9 @@
 #define XMRIG_STRING_H
 
 
+#include "3rdparty/rapidjson/fwd.h"
+
+
 #include <utility>
 #include <vector>
 
@@ -43,6 +46,7 @@ public:
 
     String(const char *str, size_t size);
     String(const char *str);
+    String(const rapidjson::Value &value);
     String(const String &other);
 
     inline ~String() { delete [] m_data; }
@@ -75,6 +79,8 @@ public:
     inline String &operator=(std::nullptr_t)           { delete [] m_data; m_data = nullptr; m_size = 0; return *this; }
     inline String &operator=(String &&other) noexcept  { move(std::move(other)); return *this; }
 
+    rapidjson::Value toJSON() const;
+    rapidjson::Value toJSON(rapidjson::Document &doc) const;
     std::vector<String> split(char sep) const;
     String &toLower();
     String &toUpper();

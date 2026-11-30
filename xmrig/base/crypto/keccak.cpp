@@ -166,18 +166,6 @@ void xmrig::keccakf(uint64_t st[25], int rounds)
 // compute a keccak hash (md) of given byte length from "in"
 typedef uint64_t state_t[25];
 
-// MOM PATCH BEGIN: ICX optimizes these byte-buffer word loads incorrectly under strict aliasing; keep the loads alias-safe without disabling optimization.
-// Gate on the compiler actually doing TBAA + supporting __may_alias__ (GNU/Clang/icx), NOT on !_MSC_VER:
-// icx-cl on Windows defines _MSC_VER yet IS clang and DOES do TBAA, so the old !_MSC_VER guard wrongly
-// dropped it into the unprotected branch -> miscompiled (wrong, non-deterministic) cn hashes. Real MSVC
-// (cl.exe) defines neither __GNUC__ nor __clang__ and does no TBAA, so the plain typedef is correct there.
-#if defined(__GNUC__) || defined(__clang__)
-typedef uint64_t uint64_t_alias __attribute__((__may_alias__));
-#else
-typedef uint64_t uint64_t_alias;
-#endif
-// MOM PATCH END
-
 
 void xmrig::keccak(const uint8_t *in, int inlen, uint8_t *md, int mdlen)
 {
@@ -192,9 +180,7 @@ void xmrig::keccak(const uint8_t *in, int inlen, uint8_t *md, int mdlen)
 
     for ( ; inlen >= rsiz; inlen -= rsiz, in += rsiz) {
         for (i = 0; i < rsizw; i++) {
-            // MOM PATCH BEGIN: Use alias-safe word loads matching uint64_t_alias above.
-            st[i] ^= ((uint64_t_alias *) in)[i];
-            // MOM PATCH END
+            st[i] ^= ((uint64_t *) in)[i];
         }
 
         xmrig::keccakf(st, KECCAK_ROUNDS);
@@ -207,9 +193,7 @@ void xmrig::keccak(const uint8_t *in, int inlen, uint8_t *md, int mdlen)
     temp[rsiz - 1] |= 0x80;
 
     for (i = 0; i < rsizw; i++) {
-        // MOM PATCH BEGIN: Use alias-safe word loads matching uint64_t_alias above.
-        st[i] ^= ((uint64_t_alias *) temp)[i];
-        // MOM PATCH END
+        st[i] ^= ((uint64_t *) temp)[i];
     }
 
     keccakf(st, KECCAK_ROUNDS);

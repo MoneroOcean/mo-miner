@@ -45,6 +45,7 @@ public:
     Msr();
     ~Msr();
 
+    static const char *tag();
     static std::shared_ptr<Msr> get();
 
     inline bool write(const MsrItem &item, int32_t cpu = -1, bool verbose = true)   { return write(item.reg(), item.value(), cpu, item.mask(), verbose); }
