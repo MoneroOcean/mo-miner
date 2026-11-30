@@ -49,8 +49,12 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <cassert>
 
+extern "C" {
+#include "crypto/randomx/panthera/yespower.h"
+#include "crypto/randomx/panthera/KangarooTwelve.h"
+}
+
 #include "crypto/rx/Profiler.h"
-#include "base/net/stratum/Job.h"
 
 RandomX_ConfigurationMoneroV2::RandomX_ConfigurationMoneroV2()
 {
@@ -120,6 +124,25 @@ RandomX_ConfigurationYada::RandomX_ConfigurationYada()
 	ArgonIterations = 4;
 }
 
+RandomX_ConfigurationScala::RandomX_ConfigurationScala()
+{
+	Tweak_Panthera    = true;
+	ArgonMemory       = 131072;
+	ArgonIterations   = 2;
+	ArgonSalt         = "DefyXScala\x13";
+	CacheAccesses     = 2;
+	DatasetBaseSize   = 33554432;
+	ScratchpadL1_Size  = 65536;
+	ScratchpadL2_Size  = 131072;
+	ScratchpadL3_Size  = 262144;
+	ProgramSize       = 64;
+	ProgramIterations = 1024;
+	ProgramCount      = 4;
+
+	RANDOMX_FREQ_IADD_RS = 25;
+	RANDOMX_FREQ_CBRANCH = 16;
+}
+
 RandomX_ConfigurationBase::RandomX_ConfigurationBase()
 	: ArgonIterations(3)
 	, ArgonLanes(1)
@@ -165,6 +188,7 @@ RandomX_ConfigurationBase::RandomX_ConfigurationBase()
 	, Tweak_V2_AES(0)
 	, Tweak_V2_PREFETCH(0)
 	, Tweak_V2_COMMITMENT(0)
+	, CacheLineAlignMask_Calculated((DatasetBaseSize - 1) & ~(RANDOMX_DATASET_ITEM_SIZE - 1))
 {
 	fillAes4Rx4_Key[0] = rx_set_int_vec_i128(0x99e5d23f, 0x2f546d2b, 0xd1833ddb, 0x6421aadd);
 	fillAes4Rx4_Key[1] = rx_set_int_vec_i128(0xa5dfcde5, 0x06f79d53, 0xb6913f55, 0xb20e3450);
@@ -230,14 +254,10 @@ void RandomX_ConfigurationBase::Apply()
 
 	ScratchpadL3Mask_Calculated = (((ScratchpadL3_Size / sizeof(uint64_t)) - 1) * 8);
 	ScratchpadL3Mask64_Calculated = ((ScratchpadL3_Size / sizeof(uint64_t)) / 8 - 1) * 64;
+	CacheLineAlignMask_Calculated = (DatasetBaseSize - 1) & ~(RANDOMX_DATASET_ITEM_SIZE - 1);
 
 #if defined(XMRIG_FEATURE_ASM) && (defined(_M_X64) || defined(__x86_64__))
 	*(uint32_t*)(codeSshPrefetchTweaked + 3) = ArgonMemory * 16 - 1;
-	// Not needed right now because all variants use default dataset base size
-	//const uint32_t DatasetBaseMask = DatasetBaseSize - RANDOMX_DATASET_ITEM_SIZE;
-	//*(uint32_t*)(codeReadDatasetTweaked + 9) = DatasetBaseMask;
-	//*(uint32_t*)(codeReadDatasetTweaked + 24) = DatasetBaseMask;
-	//*(uint32_t*)(codeReadDatasetLightSshInitTweaked + 59) = DatasetBaseMask;
 
 	const bool hasBMI2 = xmrig::Cpu::info()->hasBMI2();
 
@@ -387,11 +407,29 @@ RandomX_ConfigurationWownero RandomX_WowneroConfig;
 RandomX_ConfigurationArqma RandomX_ArqmaConfig;
 RandomX_ConfigurationGraft RandomX_GraftConfig;
 RandomX_ConfigurationSafex RandomX_SafexConfig;
+RandomX_ConfigurationScala RandomX_ScalaConfig;
 RandomX_ConfigurationYada RandomX_YadaConfig;
 
 alignas(64) RandomX_ConfigurationBase RandomX_CurrentConfig;
 
 static std::mutex vm_pool_mutex;
+
+static void calculate_initial_hash(uint64_t (&tempHash)[8], const void* input, size_t inputSize)
+{
+	rx_blake2b_wrapper::run(tempHash, sizeof(tempHash), input, inputSize);
+	if (!RandomX_CurrentConfig.Tweak_Panthera) {
+		return;
+	}
+
+	// Panthera replaces the first 32 bytes of the BLAKE2b seed in each step.
+	yespower_params_t params = { YESPOWER_1_0, 2048, 8, NULL, 0 };
+	if (yespower_tls(reinterpret_cast<const uint8_t*>(tempHash), sizeof(tempHash), &params, reinterpret_cast<yespower_binary_t*>(tempHash))) {
+		memset(tempHash, 0, sizeof(tempHash));
+		return;
+	}
+	KangarooTwelve(reinterpret_cast<const unsigned char*>(tempHash), sizeof(tempHash),
+	               reinterpret_cast<unsigned char*>(tempHash), 32, nullptr, 0);
+}
 
 extern "C" {
 
@@ -599,7 +637,7 @@ extern "C" {
 		assert(inputSize == 0 || input != nullptr);
 		assert(output != nullptr);
 		alignas(16) uint64_t tempHash[8];
-		rx_blake2b_wrapper::run(tempHash, sizeof(tempHash), input, inputSize);
+		calculate_initial_hash(tempHash, input, inputSize);
 		machine->initScratchpad(&tempHash);
 		machine->resetRoundingMode();
 		for (uint32_t chain = 0; chain < RandomX_CurrentConfig.ProgramCount - 1; ++chain) {
@@ -611,7 +649,7 @@ extern "C" {
 	}
 
 	void randomx_calculate_hash_first(randomx_vm* machine, uint64_t (&tempHash)[8], const void* input, size_t inputSize) {
-		rx_blake2b_wrapper::run(tempHash, sizeof(tempHash), input, inputSize);
+		calculate_initial_hash(tempHash, input, inputSize);
 		machine->initScratchpad(tempHash);
 	}
 
@@ -626,15 +664,18 @@ extern "C" {
 		machine->run(&tempHash);
 
 		// Finish current hash and fill the scratchpad for the next hash at the same time
-		rx_blake2b_wrapper::run(tempHash, sizeof(tempHash), nextInput, nextInputSize);
+		calculate_initial_hash(tempHash, nextInput, nextInputSize);
 		machine->hashAndFill(output, tempHash);
 	}
 
 	void randomx_calculate_commitment(const void* input, size_t inputSize, const void* hash_in, void* com_out) {
-		uint8_t buf[xmrig::Job::kMaxBlobSize + RANDOMX_HASH_SIZE];
-		memcpy(buf, input, inputSize);
-		memcpy(buf + inputSize, hash_in, RANDOMX_HASH_SIZE);
-		rx_blake2b_wrapper::run(com_out, RANDOMX_HASH_SIZE, buf, inputSize + RANDOMX_HASH_SIZE);
+		// Hash both spans directly so the miner needs neither a blob limit nor a temporary allocation.
+		PROFILE_SCOPE(RandomX_Blake2b);
+		blake2b_state state;
+		rx_blake2b_init(&state, RANDOMX_HASH_SIZE);
+		rx_blake2b_update(&state, input, inputSize);
+		rx_blake2b_update(&state, hash_in, RANDOMX_HASH_SIZE);
+		rx_blake2b_final(&state, com_out, RANDOMX_HASH_SIZE);
 	}
 
 }

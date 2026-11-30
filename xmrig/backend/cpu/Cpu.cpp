@@ -21,7 +21,6 @@
 
 
 #include "backend/cpu/Cpu.h"
-#include "3rdparty/rapidjson/document.h"
 
 
 #if defined(XMRIG_FEATURE_HWLOC)
@@ -45,12 +44,6 @@ xmrig::ICpuInfo *xmrig::Cpu::info()
     }
 
     return cpuInfo;
-}
-
-
-rapidjson::Value xmrig::Cpu::toJSON(rapidjson::Document &doc)
-{
-    return info()->toJSON(doc);
 }
 
 

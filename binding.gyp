@@ -248,6 +248,19 @@
                 "xmrig/3rdparty/argon2/arch/generic/lib/argon2-arch.c",
                 "xmrig/crypto/randomx/jit_compiler_a64_static.S",
                 "xmrig/crypto/randomx/jit_compiler_a64.cpp"
+              ],
+              "conditions": [
+                [ "OS=='linux' and target_arch=='arm64'", {
+                  "sources": [
+                    "xmrig/backend/cpu/platform/BasicCpuInfo_arm_unix.cpp",
+                    "xmrig/backend/cpu/platform/lscpu_arm.cpp",
+                    "xmrig/base/tools/String.cpp"
+                  ],
+                  "defines": [
+                    "XMRIG_ARM=8",
+                    "XMRIG_OS_UNIX"
+                  ]
+                } ]
               ]
             } ]
           ],

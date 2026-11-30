@@ -20,9 +20,6 @@
 #define XMRIG_ASSEMBLY_H
 
 
-#include "3rdparty/rapidjson/fwd.h"
-
-
 namespace xmrig {
 
 
@@ -42,13 +39,10 @@ public:
     inline Assembly()                                                   {}
     inline Assembly(Id id) : m_id(id)                                   {}
     inline Assembly(const char *assembly) : m_id(parse(assembly))       {}
-    inline Assembly(const rapidjson::Value &value) : m_id(parse(value)) {}
 
     static Id parse(const char *assembly, Id defaultValue = AUTO);
-    static Id parse(const rapidjson::Value &value, Id defaultValue = AUTO);
 
     const char *toString() const;
-    rapidjson::Value toJSON() const;
 
     inline bool isEqual(const Assembly &other) const      { return m_id == other.m_id; }
     inline Id id() const                                  { return m_id; }

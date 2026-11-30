@@ -164,6 +164,14 @@ private:
 #   define LOG_DEBUG_WARN(x, ...)
 #endif
 
+// MoM omits the application log tags and their argument evaluation.
+#undef LOG_INFO
+#undef LOG_WARN
+#undef LOG_VERBOSE
+#define LOG_INFO(x, ...)
+#define LOG_WARN(x, ...)
+#define LOG_VERBOSE(x, ...)
+
 
 } /* namespace xmrig */
 

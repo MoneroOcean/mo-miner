@@ -22,6 +22,8 @@
 #include "base/tools/cryptonote/umul128.h"
 #include "crypto/common/VirtualMemory.h"
 
+#include <cassert> // MoM builds this source without the application headers.
+
 
 #if defined(XMRIG_ARM) || defined(XMRIG_RISCV)
 #   include "crypto/cn/CryptoNight_arm.h"

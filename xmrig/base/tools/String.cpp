@@ -17,7 +17,6 @@
  */
 
 #include "base/tools/String.h"
-#include "3rdparty/rapidjson/document.h"
 
 
 #include <cctype>
@@ -50,22 +49,6 @@ xmrig::String::String(const char *str) :
 }
 
 
-xmrig::String::String(const rapidjson::Value &value)
-{
-    if (!value.IsString()) {
-        return;
-    }
-
-    if ((m_size = value.GetStringLength()) == 0) {
-        return;
-    }
-
-    m_data = new char[m_size + 1];
-    memcpy(m_data, value.GetString(), m_size);
-    m_data[m_size] = '\0';
-}
-
-
 xmrig::String::String(const String &other) :
     m_size(other.m_size)
 {
@@ -91,22 +74,6 @@ bool xmrig::String::isEqual(const String &other) const
     }
 
     return (m_data != nullptr && other.m_data != nullptr && memcmp(m_data, other.m_data, m_size) == 0) || (m_data == nullptr && other.m_data == nullptr);
-}
-
-
-rapidjson::Value xmrig::String::toJSON() const
-{
-    using namespace rapidjson;
-
-    return isNull() ? Value(kNullType) : Value(StringRef(m_data));
-}
-
-
-rapidjson::Value xmrig::String::toJSON(rapidjson::Document &doc) const
-{
-    using namespace rapidjson;
-
-    return isNull() ? Value(kNullType) : Value(m_data, doc.GetAllocator());
 }
 
 

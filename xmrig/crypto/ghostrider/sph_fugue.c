@@ -957,8 +957,11 @@ fugue4_core(sph_fugue_context *sc, const void *data, size_t len)
 
 #define ROR(n, s)   do { \
 		sph_u32 tmp[n]; \
+		/* ICX miscompiles the overlapping memmove. Copy backwards to preserve the rotation. */ \
+		unsigned u; \
 		memcpy(tmp, S + ((s) - (n)), (n) * sizeof(sph_u32)); \
-		memmove(S + (n), S, ((s) - (n)) * sizeof(sph_u32)); \
+		for (u = (s) - 1; u >= (n); --u) \
+			S[u] = S[u - (n)]; \
 		memcpy(S, tmp, (n) * sizeof(sph_u32)); \
 	} while (0)
 

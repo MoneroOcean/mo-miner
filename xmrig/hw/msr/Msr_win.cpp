@@ -20,13 +20,14 @@
 #include "hw/msr/Msr.h"
 #include "backend/cpu/Cpu.h"
 #include "base/io/log/Log.h"
-#include "base/kernel/Platform.h"
 
 
 #include <string>
 #include <thread>
 #include <vector>
+#include <cassert>
 #include <windows.h>
+#include <winioctl.h>
 
 
 #define SERVICE_NAME    L"WinRing0_1_2_0"
@@ -38,6 +39,16 @@ namespace xmrig {
 
 
 static const wchar_t *kServiceName = SERVICE_NAME;
+
+
+static bool setThreadAffinity(int32_t cpu)
+{
+    if (cpu < 0 || cpu >= static_cast<int32_t>(sizeof(DWORD_PTR) * 8)) {
+        return false;
+    }
+
+    return SetThreadAffinityMask(GetCurrentThread(), static_cast<DWORD_PTR>(1) << cpu) != 0;
+}
 
 
 class MsrPrivate
@@ -213,7 +224,7 @@ bool xmrig::Msr::write(Callback &&callback)
 
     std::thread thread([&callback, &units, &success]() {
         for (int32_t pu : units) {
-            if (!Platform::setThreadAffinity(pu)) {
+            if (!setThreadAffinity(pu)) {
                 continue;
             }
 

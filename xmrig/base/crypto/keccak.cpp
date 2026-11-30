@@ -167,6 +167,15 @@ void xmrig::keccakf(uint64_t st[25], int rounds)
 typedef uint64_t state_t[25];
 
 
+// Byte inputs may be unaligned and do not alias uint64_t under ICX strict aliasing.
+static uint64_t loadWord(const uint8_t *p)
+{
+    uint64_t word;
+    memcpy(&word, p, sizeof(word));
+    return word;
+}
+
+
 void xmrig::keccak(const uint8_t *in, int inlen, uint8_t *md, int mdlen)
 {
     state_t st;
@@ -180,7 +189,7 @@ void xmrig::keccak(const uint8_t *in, int inlen, uint8_t *md, int mdlen)
 
     for ( ; inlen >= rsiz; inlen -= rsiz, in += rsiz) {
         for (i = 0; i < rsizw; i++) {
-            st[i] ^= ((uint64_t *) in)[i];
+            st[i] ^= loadWord(in + i * sizeof(uint64_t));
         }
 
         xmrig::keccakf(st, KECCAK_ROUNDS);
@@ -193,7 +202,7 @@ void xmrig::keccak(const uint8_t *in, int inlen, uint8_t *md, int mdlen)
     temp[rsiz - 1] |= 0x80;
 
     for (i = 0; i < rsizw; i++) {
-        st[i] ^= ((uint64_t *) temp)[i];
+        st[i] ^= loadWord(temp + i * sizeof(uint64_t));
     }
 
     keccakf(st, KECCAK_ROUNDS);

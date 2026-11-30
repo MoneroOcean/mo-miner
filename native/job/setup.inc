@@ -581,7 +581,6 @@ void Core::set_job(
 
     const unsigned job_ref = m_job_ref.load(std::memory_order_relaxed);
     const bool is_rx_v2 = new_algo_str == "rx/2";
-    const xmrig::Algorithm rx_algo(cpu_name2algo.at(new_algo_str));
     const unsigned input_len = m_input_len;
     const unsigned nonce_offset = m_nonce_offset;
     const uint32_t nicehash_mask = static_cast<uint32_t>(m_nicehash_mask);
@@ -602,7 +601,7 @@ void Core::set_job(
         const auto initial_nonce = static_cast<uint32_t>(
           new_nonce + (static_cast<uint64_t>(new_thread_id) * m_batch + batch_id) * nonce_unit);
         m_rx_threads.emplace_back(
-          [this, job_input, job_ref, is_rx_v2, rx_algo, input_len, nonce_offset,
+          [this, job_input, job_ref, is_rx_v2, input_len, nonce_offset,
            nicehash_mask, nonce_step, target, pool_id, job_id, job_token, is_mining, is_test, vm,
            initial_nonce, exhausted_threads, thread_count]() {
             try {
@@ -611,7 +610,7 @@ void Core::set_job(
               alignas(16) uint8_t raw_hash[HASH_LEN];
 
               if (is_test) {
-                randomx_calculate_hash(vm, job_input.data(), input_len, output, rx_algo);
+                randomx_calculate_hash(vm, job_input.data(), input_len, output);
                 if (is_rx_v2) {
                   std::memcpy(raw_hash, output, HASH_LEN);
                   randomx_calculate_commitment(
@@ -633,7 +632,7 @@ void Core::set_job(
               if (is_rx_v2) {
                 std::memcpy(prev_input, input, input_len);
               }
-              randomx_calculate_hash_first(vm, temp_hash, input, input_len, rx_algo);
+              randomx_calculate_hash_first(vm, temp_hash, input, input_len);
 
               unsigned pending_hashes = 0;
               bool nonce_exhausted = false;
@@ -644,7 +643,7 @@ void Core::set_job(
                 if (!nonce_exhausted) {
                   mom::job_boundary::store_nonce(input + nonce_offset, next_nonce, true);
                 }
-                randomx_calculate_hash_next(vm, temp_hash, input, input_len, output, rx_algo);
+                randomx_calculate_hash_next(vm, temp_hash, input, input_len, output);
 
                 const uint8_t* commitment = nullptr;
                 if (is_rx_v2) {

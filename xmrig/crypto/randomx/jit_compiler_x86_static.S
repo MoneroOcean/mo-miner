@@ -75,6 +75,13 @@
 
 #define db .byte
 
+// Force a resolved rel32 displacement when ICX assembles these copied JIT templates.
+.macro JMP_REL32 target
+    .byte 0xe9
+    .long \target - 1f
+1:
+.endm
+
 DECL(randomx_prefetch_scratchpad):
 	mov rdx, rax
 	and eax, RANDOMX_SCRATCHPAD_MASK
@@ -121,14 +128,14 @@ DECL(randomx_program_prologue_first_load):
 	mov dword ptr [rsp+8], 0xDFC0
 	mov dword ptr [rsp+12], 0xFFC0
 	mov dword ptr [rsp+32], -1
-	jmp DECL(randomx_program_imul_rcp_store)
+	JMP_REL32 DECL(randomx_program_imul_rcp_store)
 
 .balign 64
 	#include "asm/program_xmm_constants.inc"
 
 DECL(randomx_program_imul_rcp_store):
 	#include "asm/program_imul_rcp_store.inc"
-	jmp DECL(randomx_program_loop_begin)
+	JMP_REL32 DECL(randomx_program_loop_begin)
 
 .balign 64
 DECL(randomx_program_loop_begin):
@@ -349,7 +356,7 @@ DECL(randomx_sshash_init):
 	xor r14, r8
 	mov r15, qword ptr [r7_add+rip]
 	xor r15, r8
-	jmp DECL(randomx_program_end)
+	JMP_REL32 DECL(randomx_program_end)
 
 .balign 64
 	#include "asm/program_sshash_constants.inc"

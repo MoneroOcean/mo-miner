@@ -28,6 +28,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
+#include <algorithm>
 #include <stdexcept>
 #include <cstring>
 #include <climits>
@@ -161,6 +162,22 @@ namespace randomx {
 	#define epilogueOffset ((CodeSize - epilogueSize) & ~63)
 
 	constexpr int32_t superScalarHashOffset = 32768;
+
+	static void patchDatasetMask(uint8_t* begin, uint8_t* end, uint8_t modrm,
+		uint32_t originalMask, uint32_t datasetMask) {
+		const uint8_t operand[] = {
+			0x81, modrm,
+			static_cast<uint8_t>(originalMask),
+			static_cast<uint8_t>(originalMask >> 8),
+			static_cast<uint8_t>(originalMask >> 16),
+			static_cast<uint8_t>(originalMask >> 24)
+		};
+		uint8_t* match = std::search(begin, end, operand, operand + sizeof(operand));
+		if (match == end || std::search(match + sizeof(operand), end, operand, operand + sizeof(operand)) != end) {
+			throw std::runtime_error("Unrecognized RandomX dataset mask template");
+		}
+		memcpy(match + 2, &datasetMask, sizeof(datasetMask));
+	}
 
 	static const uint8_t NOP1[] = { 0x90 };
 	static const uint8_t NOP2[] = { 0x66, 0x90 };
@@ -351,6 +368,7 @@ namespace randomx {
 
 		generateProgramPrologue(prog, pcfg);
 
+		const uint32_t datasetBegin = codePos;
 		if (RandomX_CurrentConfig.Tweak_V2_PREFETCH) {
 			emit(codeReadDatasetV2, readDatasetV2Size, code, codePos);
 		}
@@ -358,12 +376,26 @@ namespace randomx {
 			emit(codeReadDataset, readDatasetSize, code, codePos);
 		}
 
+		// The assembly template contains the standard 2 GiB mask; smaller datasets need it narrowed.
+		if (RandomX_CurrentConfig.DatasetBaseSize != RandomX_MoneroConfig.DatasetBaseSize) {
+			const uint32_t defaultMask = RandomX_MoneroConfig.DatasetBaseSize - CacheLineSize;
+			patchDatasetMask(code + datasetBegin, code + codePos, 0xe1, defaultMask, CacheLineAlignMask);
+			patchDatasetMask(code + datasetBegin, code + codePos, 0xe2, defaultMask, CacheLineAlignMask);
+		}
+
 		generateProgramEpilogue(prog, pcfg);
 	}
 
 	void JitCompilerX86::generateProgramLight(Program& prog, ProgramConfiguration& pcfg, uint32_t datasetOffset) {
 		generateProgramPrologue(prog, pcfg);
+		const uint32_t datasetBegin = codePos;
 		emit(codeReadDatasetLightSshInit, readDatasetLightInitSize, code, codePos);
+		// This template masks the cache-line index before adding datasetOffset.
+		if (RandomX_CurrentConfig.DatasetBaseSize != RandomX_MoneroConfig.DatasetBaseSize) {
+			const uint32_t defaultMask = RandomX_MoneroConfig.DatasetBaseSize - CacheLineSize;
+			patchDatasetMask(code + datasetBegin, code + codePos, 0xe3,
+				defaultMask / CacheLineSize, CacheLineAlignMask / CacheLineSize);
+		}
 		*(uint32_t*)(code + codePos) = 0xc381;
 		codePos += 2;
 		emit32(datasetOffset / CacheLineSize, code, codePos);

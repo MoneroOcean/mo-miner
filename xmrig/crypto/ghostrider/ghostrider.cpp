@@ -42,6 +42,7 @@
 #include "crypto/cn/CryptoNight.h"
 #include "crypto/common/VirtualMemory.h"
 
+#include <cstring> // MoM builds this source without the application headers.
 #include <thread>
 #include <atomic>
 #include <uv.h>

@@ -22,7 +22,6 @@
 
 
 #include "backend/cpu/platform/BasicCpuInfo.h"
-#include "3rdparty/rapidjson/document.h"
 
 
 xmrig::BasicCpuInfo::BasicCpuInfo() :
@@ -46,56 +45,4 @@ xmrig::BasicCpuInfo::BasicCpuInfo() :
 const char *xmrig::BasicCpuInfo::backend() const
 {
     return "basic/1";
-}
-
-
-xmrig::CpuThreads xmrig::BasicCpuInfo::threads(const Algorithm &algorithm, uint32_t) const
-{
-#   ifdef XMRIG_ALGO_GHOSTRIDER
-    if (algorithm.family() == Algorithm::GHOSTRIDER) {
-        return CpuThreads(threads(), 8);
-    }
-#   endif
-
-    return CpuThreads(threads());
-}
-
-
-rapidjson::Value xmrig::BasicCpuInfo::toJSON(rapidjson::Document &doc) const
-{
-    using namespace rapidjson;
-    auto &allocator = doc.GetAllocator();
-
-    Value out(kObjectType);
-
-    out.AddMember("brand",      StringRef(brand()), allocator);
-    out.AddMember("aes",        hasAES(), allocator);
-    out.AddMember("avx2",       false, allocator);
-    out.AddMember("x64",        is64bit(), allocator); // DEPRECATED will be removed in the next major release.
-    out.AddMember("64_bit",     is64bit(), allocator);
-    out.AddMember("l2",         static_cast<uint64_t>(L2()), allocator);
-    out.AddMember("l3",         static_cast<uint64_t>(L3()), allocator);
-    out.AddMember("cores",      static_cast<uint64_t>(cores()), allocator);
-    out.AddMember("threads",    static_cast<uint64_t>(threads()), allocator);
-    out.AddMember("packages",   static_cast<uint64_t>(packages()), allocator);
-    out.AddMember("nodes",      static_cast<uint64_t>(nodes()), allocator);
-    out.AddMember("backend",    StringRef(backend()), allocator);
-    out.AddMember("msr",        "none", allocator);
-    out.AddMember("assembly",   "none", allocator);
-
-#   if (XMRIG_ARM == 8)
-    out.AddMember("arch", "aarch64", allocator);
-#   else
-    out.AddMember("arch", "aarch32", allocator);
-#   endif
-
-    Value flags(kArrayType);
-
-    if (hasAES()) {
-        flags.PushBack("aes", allocator);
-    }
-
-    out.AddMember("flags", flags, allocator);
-
-    return out;
 }

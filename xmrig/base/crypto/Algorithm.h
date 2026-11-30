@@ -23,9 +23,7 @@
 
 #include <functional>
 #include <vector>
-
-
-#include "3rdparty/rapidjson/fwd.h"
+#include <stdint.h>
 
 
 namespace xmrig {
@@ -79,6 +77,7 @@ public:
         RX_GRAFT        = 0x72151267,   // "rx/graft"         RandomGRAFT (Graft).
         RX_SFX          = 0x72151273,   // "rx/sfx"           RandomSFX (Safex Cash).
         RX_YADA         = 0x72151279,   // "rx/yada"          RandomYada (YadaCoin).
+        RX_XLA          = 0x721211ff,   // "panthera"         Panthera (Scala2).
         AR2_CHUKWA      = 0x61130000,   // "argon2/chukwa"    Argon2id (Chukwa).
         AR2_CHUKWA_V2   = 0x61140000,   // "argon2/chukwav2"  Argon2id (Chukwa v2).
         AR2_WRKZ        = 0x61120000,   // "argon2/wrkz"      Argon2id (WRKZ)
@@ -168,7 +167,6 @@ public:
     inline Algorithm() = default;
     inline Algorithm(const char *algo) : m_id(parse(algo))  {}
     inline Algorithm(Id id) : m_id(id)                      {}
-    Algorithm(const rapidjson::Value &value);
     Algorithm(uint32_t id);
 
     static inline constexpr bool isCN(Id id)                { return (id & 0xff000000) == CN_ANY; }
@@ -196,8 +194,6 @@ public:
     inline operator Algorithm::Id() const                   { return m_id; }
 
     const char *name() const;
-    rapidjson::Value toJSON() const;
-    rapidjson::Value toJSON(rapidjson::Document &doc) const;
 
     static Id parse(const char *name);
     static size_t count();
