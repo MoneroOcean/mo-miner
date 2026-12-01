@@ -36,6 +36,10 @@ function writeEnvFlagParser(fixture) {
     fs.readFileSync(path.join(__dirname, "../sycl/lib-internal.h"), "utf8"), "inline std::optional<bool> mom_env_flag("));
 }
 
+// Fixture executables finish in milliseconds; the limit only catches hangs. AddressSanitizer reports from the baseline
+// (unfixed) cases took over two seconds on a loaded CI runner, so a tight limit made those cases flaky.
+const FIXTURE_RUN_TIMEOUT = 20000;
+
 /** @param {string} source @param {string} start @param {string} end */
 function extractBetween(source, start, end) {
   const first = source.indexOf(start);
@@ -6298,7 +6302,7 @@ int main(int argc, char** argv) {
         assert.equal(compiled.status, 0, compiled.error?.message || compiled.stderr);
         for (const [targetFault, prepFault] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
           const result = spawnSync(executable, [String(targetFault), String(prepFault)],
-            {encoding: "utf8", timeout: 2000});
+            {encoding: "utf8", timeout: FIXTURE_RUN_TIMEOUT});
           assert.equal(result.error, undefined);
           assert.equal(result.signal, null);
           assert.equal(result.status, fixed ? 0 : 1, result.stderr);
@@ -6534,7 +6538,7 @@ int main(int argc, char** argv) {
         "-o", executable], {encoding: "utf8"});
       assert.equal(compiled.error, undefined);
       assert.equal(compiled.status, 0, compiled.stderr);
-      spawnOk(executable, [], {encoding: "utf8", timeout: 2000});
+      spawnOk(executable, [], {encoding: "utf8", timeout: FIXTURE_RUN_TIMEOUT});
     });
 
     test("Autolykos register-only index hash equals the byte-wise reference", {
@@ -6577,7 +6581,7 @@ int main(int argc, char** argv) {
         spawnOk("c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
           "-pedantic", ...(adaptiveCuda ? ["-DMOM_SYCL_ADAPTIVECPP_CUDA=1"] : []), "-I" + fixture,
           path.join(__dirname, "native/zhash-schedule-selection.cpp"), "-o", executable], {encoding: "utf8"});
-        const result = spawnOk(executable, [], {encoding: "utf8", timeout: 2000});
+        const result = spawnOk(executable, [], {encoding: "utf8", timeout: FIXTURE_RUN_TIMEOUT});
         assert.equal(result.stdout, "PASS actual-source ZHash scheduling selection\n");
       }
     });
@@ -6602,7 +6606,7 @@ int main(int argc, char** argv) {
           source, "-o", executable], {encoding: "utf8"});
         assert.equal(compiled.error, undefined);
         assert.equal(compiled.status, 0, compiled.stderr);
-        const result = spawnOk(executable, [], {encoding: "utf8", timeout: 2000});
+        const result = spawnOk(executable, [], {encoding: "utf8", timeout: FIXTURE_RUN_TIMEOUT});
         assert.equal(result.stdout, "PASS actual-source Equihash 192,7 arena selection\n");
       }
     });
@@ -6657,7 +6661,7 @@ int main(int argc, char** argv) {
               const error = mode >= 6 ? ": " + ["std::exception", "std::string", "unknown"][kind] : "";
               await caseTest.test((scalar ? "scalar: " : "batched: ") + name + error, () => {
                 const result = spawnOk(executable, [String(mode), String(kind), String(scalar)],
-                  {encoding: "utf8", timeout: 2000});
+                  {encoding: "utf8", timeout: FIXTURE_RUN_TIMEOUT});
                 assert.equal(result.stdout, "PASS actual-source Octopus DAG fault boundary\n");
               });
             }
@@ -6731,7 +6735,7 @@ int main(int argc, char** argv) {
         async (caseTest, {name, scenario, stage, kind}) => {
           await caseTest.test(name, () => {
             const result = spawnOk(executable, [String(scenario), String(stage), String(kind)],
-              {encoding: "utf8", timeout: 2000});
+              {encoding: "utf8", timeout: FIXTURE_RUN_TIMEOUT});
             assert.equal(result.stdout, "PASS actual-source Etchash probe fault boundary\n");
           });
         });
@@ -7435,7 +7439,7 @@ int main() {
                 await caseTest.test((guarded ? "fixed: " : "baseline: ") + name, () => {
                   const result = spawnSync(executable,
                     [String(stage), String(kind), String(secondary), String(mode)],
-                    {encoding: "utf8", timeout: 2000});
+                    {encoding: "utf8", timeout: FIXTURE_RUN_TIMEOUT});
                   assert.equal(result.error, undefined);
                   assert.equal(result.signal, null);
                   if (!guarded && stage) {
@@ -7496,7 +7500,7 @@ int main() {
               async (caseTest, {stage, kind, secondary, name}) => {
                 await caseTest.test((fixed ? "fixed: " : "baseline: ") + name, () => {
                   const result = spawnSync(executable, [String(stage), String(kind), String(secondary)],
-                    {encoding: "utf8", timeout: 2000});
+                    {encoding: "utf8", timeout: FIXTURE_RUN_TIMEOUT});
                   assert.equal(result.error, undefined);
                   assert.equal(result.signal, null);
                   if (!fixed && stage) {
@@ -7564,7 +7568,7 @@ int main() {
               async (caseTest, {stage, kind, secondary, name}) => {
                 await caseTest.test((fixed ? "fixed: " : "baseline: ") + name, () => {
                   const result = spawnSync(executable, [String(stage), String(kind), String(secondary)],
-                    {encoding: "utf8", timeout: 2000});
+                    {encoding: "utf8", timeout: FIXTURE_RUN_TIMEOUT});
                   assert.equal(result.error, undefined);
                   if (!fixed && stage) {
                     if (result.signal || /AddressSanitizer/.test(result.stderr)) {
@@ -7750,7 +7754,7 @@ int main() {
                   await caseTest.test(variant.name + ": " + name, () => {
                     const result = spawnSync(executable,
                       [String(stage), String(kind), String(secondary), String(shared)],
-                      {encoding: "utf8", timeout: 2000});
+                      {encoding: "utf8", timeout: FIXTURE_RUN_TIMEOUT});
                     assert.equal(result.error, undefined);
                     assert.equal(result.signal, null);
                     if (stage && !variant.guard) {
