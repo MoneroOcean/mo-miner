@@ -234,28 +234,28 @@ if (@(Get-BaseMissingComponents).Count -ne 0) { throw 'Ready base checks reporte
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   });
 
-  test("PowerShell tool resolver returns the canonical target of a directory junction", {skip: process.platform !== "win32"}, () => {
+  test("PowerShell tool resolver returns the canonical target of a directory junction", {skip: process.platform !== "win32"}, (t) => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mom-native-ci-realpath-"));
-    try {
-      const targetDir = path.join(tempRoot, "compiler", "2026.2", "bin");
-      const aliasDir = path.join(tempRoot, "compiler", "latest");
-      fs.mkdirSync(targetDir, {recursive: true});
-      const targetFile = path.join(targetDir, "icx-cl.exe");
-      const runtimeLibraryFile = path.join(path.dirname(targetDir), "lib", "libircmt.lib");
-      const redirectedLibraryDir = path.join(tempRoot, "other-compiler-runtime");
-      fs.writeFileSync(targetFile, "fixture executable path only\n");
-      fs.mkdirSync(path.dirname(runtimeLibraryFile), {recursive: true});
-      fs.writeFileSync(runtimeLibraryFile, "fixture Intel runtime library\n");
-      fs.mkdirSync(redirectedLibraryDir, {recursive: true});
-      fs.writeFileSync(path.join(redirectedLibraryDir, "libircmt.lib"), "redirected fixture library\n");
-      fs.symlinkSync(path.dirname(targetDir), aliasDir, "junction");
-      const aliasFile = path.join(aliasDir, "bin", "icx-cl.exe");
-      const missingFile = path.join(aliasDir, "bin", "missing.exe");
-      const expected = fs.realpathSync.native(targetFile);
-      const expectedLibraryDir = path.dirname(fs.realpathSync.native(runtimeLibraryFile));
-      /** @param {string} value */
-      const psQuote = value => `'${value.replace(/'/g, "''")}'`;
-      const script = `
+    t.after(() => fs.rmSync(tempRoot, {recursive: true, force: true}));
+    const targetDir = path.join(tempRoot, "compiler", "2026.2", "bin");
+    const aliasDir = path.join(tempRoot, "compiler", "latest");
+    fs.mkdirSync(targetDir, {recursive: true});
+    const targetFile = path.join(targetDir, "icx-cl.exe");
+    const runtimeLibraryFile = path.join(path.dirname(targetDir), "lib", "libircmt.lib");
+    const redirectedLibraryDir = path.join(tempRoot, "other-compiler-runtime");
+    fs.writeFileSync(targetFile, "fixture executable path only\n");
+    fs.mkdirSync(path.dirname(runtimeLibraryFile), {recursive: true});
+    fs.writeFileSync(runtimeLibraryFile, "fixture Intel runtime library\n");
+    fs.mkdirSync(redirectedLibraryDir, {recursive: true});
+    fs.writeFileSync(path.join(redirectedLibraryDir, "libircmt.lib"), "redirected fixture library\n");
+    fs.symlinkSync(path.dirname(targetDir), aliasDir, "junction");
+    const aliasFile = path.join(aliasDir, "bin", "icx-cl.exe");
+    const missingFile = path.join(aliasDir, "bin", "missing.exe");
+    const expected = fs.realpathSync.native(targetFile);
+    const expectedLibraryDir = path.dirname(fs.realpathSync.native(runtimeLibraryFile));
+    /** @param {string} value */
+    const psQuote = value => `'${value.replace(/'/g, "''")}'`;
+    const script = `
 $ErrorActionPreference = 'Stop'
 $tokens = $null; $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile(${psQuote(path.join(root, "scripts/native-windows-tools.ps1"))}, [ref]$tokens, [ref]$parseErrors)
@@ -321,13 +321,10 @@ if (-not $redirectRejected -or $env:LIB -cne $beforeRedirect) {
   throw 'A redirected Intel runtime directory was accepted or mutated LIB'
 }
 `;
-      const result = spawnSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
-        encoding: "utf8", timeout: 30000, windowsHide: true
-      });
-      assert.equal(result.error, undefined, result.error?.message);
-      assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
-    } finally {
-      fs.rmSync(tempRoot, {recursive: true, force: true});
-    }
+    const result = spawnSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
+      encoding: "utf8", timeout: 30000, windowsHide: true
+    });
+    assert.equal(result.error, undefined, result.error?.message);
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   });
 });

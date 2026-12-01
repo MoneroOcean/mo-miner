@@ -34,6 +34,8 @@ unchanged except for a narrowly required integration fix.
   that fails without it; avoid tests that pin source spelling or formatting.
 - Group tests by topic, aiming for 10–20 cases per leaf suite; split large fault matrices by
   algorithm, variant, or operation. Capture and assert expected fixture output.
+- Undo a test's setup (a temporary directory, a replaced global, stub or environment variable) with
+  `t.after(...)` right after making it, rather than wrapping the rest of the test in `try`/`finally`.
 
 ## Line economy
 

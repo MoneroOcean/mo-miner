@@ -348,7 +348,7 @@ test.describe("Native host development dispatch", () => {
 
   test("public npm entrypoint forwards host defaults and shell metacharacters without executing a builder", {
     skip: process.platform !== "linux", timeout: 30000,
-  }, () => {
+  }, (t) => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "mom-dev-public-npm-"));
     const preload = path.join(directory, "capture.js");
     const repo = path.resolve(__dirname, "..");
@@ -362,37 +362,34 @@ if (process.argv[1] === ${JSON.stringify(path.join(repo, "scripts", "dev.js"))})
   };
 }
 `);
-    try {
-      const literal = '{"path":"a b","meta":"& % ! $ ` ; >"}';
-      for (const {args, host, forwarded} of [
-        {args: [], host: null, forwarded: ["node", "mom.js"]},
-        {args: ["--", "mine", "config.json"], host: null, forwarded: ["node", "mom.js", "mine", "config.json"]},
-        {args: ["--", "mine", "config.json", literal], host: "1", forwarded: ["node", "mom.js", "mine", "config.json", literal]},
-        {args: [], host: "1", forwarded: ["node", "mom.js"]},
-        {args: ["--", "--host", "--", literal], host: null, forwarded: ["node", "mom.js", "--host", "--", literal]},
-        {args: ["--", "node", "mom.js", literal], host: "1", forwarded: ["node", "mom.js", literal]},
-        {args: ["--", "npm", "test", "--", "cpu", literal], host: null, forwarded: ["npm", "test", "--", "cpu", literal]},
-        {args: ["--", "--exec", "custom tool", literal], host: "1", forwarded: ["custom tool", literal]},
-      ]) {
-        const result = spawnSync("npm", ["run", "dev", ...args], {cwd: repo, encoding: "utf8", timeout: 10000,
-          env: {...process.env, NODE_OPTIONS: `--require=${preload}`, MOM_GPU_BACKEND: "amd", MOM_REUSE_BUILT_WORKER: "0",
-            MOM_DEV_HOST: host || ""}});
-        assert.equal(result.error, undefined);
-        assert.equal(result.status, 0);
-        assert.equal(/Unknown cli config/.test(result.stderr), false);
-        const rows = result.stdout.split(/\r?\n/).filter(line => line.startsWith("MOM_DEV_CAPTURE="));
-        assert.equal(rows.length, 1);
-        assert.ok(rows[0]);
-        const capture = JSON.parse(rows[0].slice("MOM_DEV_CAPTURE=".length));
-        assert.equal(capture.command, "bash");
-        assert.equal(capture.host, host);
-        assert.equal(capture.backend, "amd");
-        assert.equal(capture.shell, null);
-        assert.ok(capture.args[0].endsWith(host ? "scripts/multicompiler-entrypoint.sh" : "scripts/dev-container.sh"));
-        assert.deepEqual(capture.args.slice(1), forwarded);
-      }
-    } finally {
-      fs.rmSync(directory, {recursive: true, force: true});
+    t.after(() => fs.rmSync(directory, {recursive: true, force: true}));
+    const literal = '{"path":"a b","meta":"& % ! $ ` ; >"}';
+    for (const {args, host, forwarded} of [
+      {args: [], host: null, forwarded: ["node", "mom.js"]},
+      {args: ["--", "mine", "config.json"], host: null, forwarded: ["node", "mom.js", "mine", "config.json"]},
+      {args: ["--", "mine", "config.json", literal], host: "1", forwarded: ["node", "mom.js", "mine", "config.json", literal]},
+      {args: [], host: "1", forwarded: ["node", "mom.js"]},
+      {args: ["--", "--host", "--", literal], host: null, forwarded: ["node", "mom.js", "--host", "--", literal]},
+      {args: ["--", "node", "mom.js", literal], host: "1", forwarded: ["node", "mom.js", literal]},
+      {args: ["--", "npm", "test", "--", "cpu", literal], host: null, forwarded: ["npm", "test", "--", "cpu", literal]},
+      {args: ["--", "--exec", "custom tool", literal], host: "1", forwarded: ["custom tool", literal]},
+    ]) {
+      const result = spawnSync("npm", ["run", "dev", ...args], {cwd: repo, encoding: "utf8", timeout: 10000,
+        env: {...process.env, NODE_OPTIONS: `--require=${preload}`, MOM_GPU_BACKEND: "amd", MOM_REUSE_BUILT_WORKER: "0",
+          MOM_DEV_HOST: host || ""}});
+      assert.equal(result.error, undefined);
+      assert.equal(result.status, 0);
+      assert.equal(/Unknown cli config/.test(result.stderr), false);
+      const rows = result.stdout.split(/\r?\n/).filter(line => line.startsWith("MOM_DEV_CAPTURE="));
+      assert.equal(rows.length, 1);
+      assert.ok(rows[0]);
+      const capture = JSON.parse(rows[0].slice("MOM_DEV_CAPTURE=".length));
+      assert.equal(capture.command, "bash");
+      assert.equal(capture.host, host);
+      assert.equal(capture.backend, "amd");
+      assert.equal(capture.shell, null);
+      assert.ok(capture.args[0].endsWith(host ? "scripts/multicompiler-entrypoint.sh" : "scripts/dev-container.sh"));
+      assert.deepEqual(capture.args.slice(1), forwarded);
     }
   });
 });

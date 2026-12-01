@@ -129,42 +129,39 @@ void* mock_dlsym(void*,const char*);
 
   test("AdaptiveCpp CUDA wrapper supplies SDK includes without linking or changing host/HIP routing", {
     skip: process.platform === "win32",
-  }, () => {
+  }, (t) => {
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "mom-acpp-cuda-args-"));
     const wrapper = path.join(__dirname, "../scripts/cxx-adaptivecpp.sh");
     const host = path.join(temporary, "host-cxx");
-    try {
-      fs.writeFileSync(path.join(temporary, "acpp"), '#!/bin/sh\nprintf "ACPP\\n"\nprintf "%s\\n" "$@"\n', {mode: 0o755});
-      fs.writeFileSync(host, '#!/bin/sh\nprintf "HOST\\n"\nprintf "%s\\n" "$@"\n', {mode: 0o755});
-      /** @param {string} backend @param {string} cuda @param {string[]} args */
-      function invoke(backend, cuda, args) {
-        const result = childProcess.spawnSync("bash", [wrapper, ...args], {
-          encoding: "utf8", timeout: 10000,
-          env: {...process.env, PATH: temporary + path.delimiter + (process.env["PATH"] || ""),
-            MOM_ADAPTIVE_BACKEND: backend, MOM_ADAPTIVE_HOST_CXX: host, CUDA_PATH: cuda,
-            MOM_ROCM_ROOT: "/fixture/rocm root"},
-        });
-        assert.equal(result.error, undefined);
-        assert.equal(result.status, 0, result.stderr);
-        return result.stdout.trimEnd().split("\n");
-      }
-      const source = "sycl/pearlhash/pearlhash.cpp";
-      const argumentsIn = ["-fsycl", "-c", source, "-Ioriginal", "-o", "pearl.o"];
-      for (const cuda of ["", "/fixture/cuda sdk"]) {
-        const include = `-I${cuda || "/usr/local/cuda"}/include`;
-        assert.deepEqual(invoke("cuda", cuda, argumentsIn),
-          ["ACPP", include, "-c", source, "-Ioriginal", "-o", "pearl.o"]);
-        assert.deepEqual(invoke("cuda", cuda, ["-fsycl", "-shared", "pearl.o", "-o", "mom.node"]),
-          ["ACPP", include, "-shared", "pearl.o", "-o", "mom.node"]);
-      }
-      assert.deepEqual(invoke("cuda", "/fixture/cuda sdk", ["-c", "native/core.cpp", "-o", "core.o"]),
-        ["HOST", "-c", "native/core.cpp", "-o", "core.o"]);
-      assert.deepEqual(invoke("hip", "/fixture/cuda sdk", argumentsIn),
-        ["ACPP", "-I/fixture/rocm root/include", "-L/fixture/rocm root/lib",
-          "-c", source, "-Ioriginal", "-o", "pearl.o"]);
-    } finally {
-      fs.rmSync(temporary, {recursive: true, force: true});
+    t.after(() => fs.rmSync(temporary, {recursive: true, force: true}));
+    fs.writeFileSync(path.join(temporary, "acpp"), '#!/bin/sh\nprintf "ACPP\\n"\nprintf "%s\\n" "$@"\n', {mode: 0o755});
+    fs.writeFileSync(host, '#!/bin/sh\nprintf "HOST\\n"\nprintf "%s\\n" "$@"\n', {mode: 0o755});
+    /** @param {string} backend @param {string} cuda @param {string[]} args */
+    function invoke(backend, cuda, args) {
+      const result = childProcess.spawnSync("bash", [wrapper, ...args], {
+        encoding: "utf8", timeout: 10000,
+        env: {...process.env, PATH: temporary + path.delimiter + (process.env["PATH"] || ""),
+          MOM_ADAPTIVE_BACKEND: backend, MOM_ADAPTIVE_HOST_CXX: host, CUDA_PATH: cuda,
+          MOM_ROCM_ROOT: "/fixture/rocm root"},
+      });
+      assert.equal(result.error, undefined);
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trimEnd().split("\n");
     }
+    const source = "sycl/pearlhash/pearlhash.cpp";
+    const argumentsIn = ["-fsycl", "-c", source, "-Ioriginal", "-o", "pearl.o"];
+    for (const cuda of ["", "/fixture/cuda sdk"]) {
+      const include = `-I${cuda || "/usr/local/cuda"}/include`;
+      assert.deepEqual(invoke("cuda", cuda, argumentsIn),
+        ["ACPP", include, "-c", source, "-Ioriginal", "-o", "pearl.o"]);
+      assert.deepEqual(invoke("cuda", cuda, ["-fsycl", "-shared", "pearl.o", "-o", "mom.node"]),
+        ["ACPP", include, "-shared", "pearl.o", "-o", "mom.node"]);
+    }
+    assert.deepEqual(invoke("cuda", "/fixture/cuda sdk", ["-c", "native/core.cpp", "-o", "core.o"]),
+      ["HOST", "-c", "native/core.cpp", "-o", "core.o"]);
+    assert.deepEqual(invoke("hip", "/fixture/cuda sdk", argumentsIn),
+      ["ACPP", "-I/fixture/rocm root/include", "-L/fixture/rocm root/lib",
+        "-c", source, "-Ioriginal", "-o", "pearl.o"]);
   });
 
   const policyPath = require.resolve("../compiler-policy");
@@ -837,182 +834,173 @@ exit "\${FAKE_SMI_STATUS:-0}"
   test.describe("Linux and Windows emitted launcher policy", {concurrency: false}, () => {
     test("Linux Intel launchers preserve backend and sorted index while separating worker cohorts", {
       skip: process.platform === "win32" ? "Linux shell launcher requires POSIX /bin/sh" : false,
-    }, () => {
+    }, (t) => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-intel-launcher-"));
-      try {
-        const fixture = createLinuxLauncherFixture(root);
-        /** @type {Array<[string, string]>} */
-        const cohorts = [["intel", "oneapi"], ["intel_igpu", "dpcpp-opencl"],
-          ["INTEL", "oneapi"], ["InTeL_iGpU", "dpcpp-opencl"]];
-        for (const [backend, worker] of cohorts) {
-          const fields = launcherFields(runLinuxLauncher(fixture, {MOM_GPU_BACKEND: backend, MOM_GPU_INDEX: "0002"}));
-          assertLauncherAddon(fields, worker, backend);
-          assert.equal(fields.gpuBackend, backend.toLowerCase());
-          assert.equal(fields.gpuIndex, "2");
-          assert.equal(fields.selector, "level_zero:gpu");
-          assert.equal(fields.cudaVisible, "");
-          assert.equal(fields.hipVisible, "");
-        }
-        const explicit = launcherFields(runLinuxLauncher(fixture, {
-          MOM_GPU_BACKEND: "intel_igpu", MOM_NATIVE_PATH: "/caller/mom.node",
-          ONEAPI_DEVICE_SELECTOR: "level_zero:gpu:1", MOM_GPU_INDEX: "3",
-        }));
-        assert.equal(explicit.nativePath, "/caller/mom.node");
-        assert.equal(explicit.selector, "level_zero:gpu:1");
-        assert.equal(explicit.gpuBackend, "intel_igpu");
-        assert.equal(explicit.gpuIndex, "3");
-      } finally {
-        fs.rmSync(root, {recursive: true, force: true});
+      t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+      const fixture = createLinuxLauncherFixture(root);
+      /** @type {Array<[string, string]>} */
+      const cohorts = [["intel", "oneapi"], ["intel_igpu", "dpcpp-opencl"],
+        ["INTEL", "oneapi"], ["InTeL_iGpU", "dpcpp-opencl"]];
+      for (const [backend, worker] of cohorts) {
+        const fields = launcherFields(runLinuxLauncher(fixture, {MOM_GPU_BACKEND: backend, MOM_GPU_INDEX: "0002"}));
+        assertLauncherAddon(fields, worker, backend);
+        assert.equal(fields.gpuBackend, backend.toLowerCase());
+        assert.equal(fields.gpuIndex, "2");
+        assert.equal(fields.selector, "level_zero:gpu");
+        assert.equal(fields.cudaVisible, "");
+        assert.equal(fields.hipVisible, "");
       }
+      const explicit = launcherFields(runLinuxLauncher(fixture, {
+        MOM_GPU_BACKEND: "intel_igpu", MOM_NATIVE_PATH: "/caller/mom.node",
+        ONEAPI_DEVICE_SELECTOR: "level_zero:gpu:1", MOM_GPU_INDEX: "3",
+      }));
+      assert.equal(explicit.nativePath, "/caller/mom.node");
+      assert.equal(explicit.selector, "level_zero:gpu:1");
+      assert.equal(explicit.gpuBackend, "intel_igpu");
+      assert.equal(explicit.gpuIndex, "3");
     });
 
     test("Linux release launcher follows compiler-policy capability parsing", {
       skip: process.platform === "win32" ? "Linux shell launcher requires POSIX /bin/sh" : false,
-    }, () => {
+    }, (t) => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-nvidia-launcher-"));
-      try {
-        const fixture = createLinuxLauncherFixture(root);
-        /** @type {Array<[string, string]>} */
-        const legacyHints = [
-          ["5.0", "acpp-cuda"], ["50", "acpp-cuda"], ["6.0", "acpp-cuda"], ["60", "acpp-cuda"],
-          ["6.1", "acpp-cuda"], ["61", "acpp-cuda"], ["7", "acpp-cuda"], ["7.0", "acpp-cuda"],
-          ["70", "acpp-cuda"], ["7.5", "acpp-cuda"], ["75", "acpp-cuda"],
-          ["8.0", "dpcpp"], ["80", "dpcpp"], ["12.0", "dpcpp"], ["120", "dpcpp"],
-        ];
-        for (const [hint, addon] of legacyHints) {
-          const fields = launcherFields(runLinuxLauncher(fixture, {MOM_NVIDIA_COMPUTE_CAPABILITY: hint}));
-          assertLauncherAddon(fields, addon, `capability ${hint}`);
-          if (addon === "acpp-cuda") {
-            assert.equal(fields.selector, "", hint);
-            assert.equal(fields.acppMask, "cuda", hint);
-          } else {
-            assert.equal(fields.selector, "cuda:*", hint);
-            assert.equal(fields.acppMask, "", hint);
-          }
+      t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+      const fixture = createLinuxLauncherFixture(root);
+      /** @type {Array<[string, string]>} */
+      const legacyHints = [
+        ["5.0", "acpp-cuda"], ["50", "acpp-cuda"], ["6.0", "acpp-cuda"], ["60", "acpp-cuda"],
+        ["6.1", "acpp-cuda"], ["61", "acpp-cuda"], ["7", "acpp-cuda"], ["7.0", "acpp-cuda"],
+        ["70", "acpp-cuda"], ["7.5", "acpp-cuda"], ["75", "acpp-cuda"],
+        ["8.0", "dpcpp"], ["80", "dpcpp"], ["12.0", "dpcpp"], ["120", "dpcpp"],
+      ];
+      for (const [hint, addon] of legacyHints) {
+        const fields = launcherFields(runLinuxLauncher(fixture, {MOM_NVIDIA_COMPUTE_CAPABILITY: hint}));
+        assertLauncherAddon(fields, addon, `capability ${hint}`);
+        if (addon === "acpp-cuda") {
+          assert.equal(fields.selector, "", hint);
+          assert.equal(fields.acppMask, "cuda", hint);
+        } else {
+          assert.equal(fields.selector, "cuda:*", hint);
+          assert.equal(fields.acppMask, "", hint);
         }
-
-        const malformed = ["0", "7.00", "n/a", "8junk", "9007199254740992", String.raw`8\.0`, String.raw`\x38.0`];
-        for (const hint of malformed) {
-          const result = runLinuxLauncher(fixture, {MOM_NVIDIA_COMPUTE_CAPABILITY: hint});
-          assert.equal(result.error, undefined);
-          assert.equal(result.status, 2, hint);
-          assert.match(result.stderr, /Invalid MOM_NVIDIA_COMPUTE_CAPABILITY/);
-          assert.equal(result.stdout, "");
-        }
-
-        const modernStdoutFailure = launcherFields(runLinuxLauncher(fixture, {
-          FAKE_SMI_OUTPUT: "12.0\n", FAKE_SMI_STATUS: "1",
-        }));
-        assertLauncherAddon(modernStdoutFailure, "acpp-cuda", "failed query with modern stdout");
-
-        for (const rows of ["\n12.0\n", "12.0\n\n", "N/A\n12.0\n", "12.0\nN/A\n"]) {
-          const fields = launcherFields(runLinuxLauncher(fixture, {FAKE_SMI_OUTPUT: rows}));
-          assertLauncherAddon(fields, "acpp-cuda", `unknown rows ${JSON.stringify(rows)}`);
-        }
-
-        const selectedKnown = launcherFields(runLinuxLauncher(fixture, {
-          FAKE_SMI_OUTPUT: "7.0\n12.0\n", MOM_GPU_INDEX: "1",
-        }));
-        assertLauncherAddon(selectedKnown, "acpp-cuda", "mixed physical rows remain conservative");
-        assert.equal(selectedKnown.cudaVisible, "1");
-        assert.equal(selectedKnown.gpuIndex, "0");
-
-        const selectedMissing = launcherFields(runLinuxLauncher(fixture, {
-          FAKE_SMI_OUTPUT: "12.0\n", MOM_GPU_INDEX: "1",
-        }));
-        assertLauncherAddon(selectedMissing, "dpcpp", "logical index is not a physical-row lookup");
-        assert.equal(selectedMissing.cudaVisible, "1");
-        assert.equal(selectedMissing.gpuIndex, "0");
-        assert.equal(selectedMissing.selector, "cuda:0");
-
-        const selectedPadded = launcherFields(runLinuxLauncher(fixture, {
-          FAKE_SMI_OUTPUT: "7.0\n12.0\n", MOM_GPU_INDEX: "0001",
-        }));
-        assertLauncherAddon(selectedPadded, "acpp-cuda", "zero-padded logical index");
-        assert.equal(selectedPadded.cudaVisible, "1");
-        assert.equal(selectedPadded.gpuIndex, "0");
-
-        const selectedEight = launcherFields(runLinuxLauncher(fixture, {
-          FAKE_SMI_OUTPUT: "7.0\n12.0\n", MOM_GPU_INDEX: "08",
-        }));
-        assertLauncherAddon(selectedEight, "acpp-cuda", "zero-padded missing index");
-        assert.equal(selectedEight.cudaVisible, "8");
-        assert.equal(selectedEight.gpuIndex, "0");
-
-        const delayed = launcherFields(runLinuxLauncher(fixture, {FAKE_SMI_OUTPUT: "12.0\n", FAKE_SMI_DELAY: "3"}));
-        assertLauncherAddon(delayed, "acpp-cuda", "two-second query timeout");
-
-        const explicitAddon = runLinuxLauncher(fixture, {
-          MOM_NVIDIA_COMPUTE_CAPABILITY: "120",
-          MOM_NATIVE_PATH: "/explicit/mom.node",
-        });
-        const explicitFields = launcherFields(explicitAddon);
-        assert.equal(explicitFields.nativePath, "/explicit/mom.node");
-        assert.equal(explicitFields.selector, "cuda:*");
-      } finally {
-        fs.rmSync(root, {recursive: true, force: true});
       }
+
+      const malformed = ["0", "7.00", "n/a", "8junk", "9007199254740992", String.raw`8\.0`, String.raw`\x38.0`];
+      for (const hint of malformed) {
+        const result = runLinuxLauncher(fixture, {MOM_NVIDIA_COMPUTE_CAPABILITY: hint});
+        assert.equal(result.error, undefined);
+        assert.equal(result.status, 2, hint);
+        assert.match(result.stderr, /Invalid MOM_NVIDIA_COMPUTE_CAPABILITY/);
+        assert.equal(result.stdout, "");
+      }
+
+      const modernStdoutFailure = launcherFields(runLinuxLauncher(fixture, {
+        FAKE_SMI_OUTPUT: "12.0\n", FAKE_SMI_STATUS: "1",
+      }));
+      assertLauncherAddon(modernStdoutFailure, "acpp-cuda", "failed query with modern stdout");
+
+      for (const rows of ["\n12.0\n", "12.0\n\n", "N/A\n12.0\n", "12.0\nN/A\n"]) {
+        const fields = launcherFields(runLinuxLauncher(fixture, {FAKE_SMI_OUTPUT: rows}));
+        assertLauncherAddon(fields, "acpp-cuda", `unknown rows ${JSON.stringify(rows)}`);
+      }
+
+      const selectedKnown = launcherFields(runLinuxLauncher(fixture, {
+        FAKE_SMI_OUTPUT: "7.0\n12.0\n", MOM_GPU_INDEX: "1",
+      }));
+      assertLauncherAddon(selectedKnown, "acpp-cuda", "mixed physical rows remain conservative");
+      assert.equal(selectedKnown.cudaVisible, "1");
+      assert.equal(selectedKnown.gpuIndex, "0");
+
+      const selectedMissing = launcherFields(runLinuxLauncher(fixture, {
+        FAKE_SMI_OUTPUT: "12.0\n", MOM_GPU_INDEX: "1",
+      }));
+      assertLauncherAddon(selectedMissing, "dpcpp", "logical index is not a physical-row lookup");
+      assert.equal(selectedMissing.cudaVisible, "1");
+      assert.equal(selectedMissing.gpuIndex, "0");
+      assert.equal(selectedMissing.selector, "cuda:0");
+
+      const selectedPadded = launcherFields(runLinuxLauncher(fixture, {
+        FAKE_SMI_OUTPUT: "7.0\n12.0\n", MOM_GPU_INDEX: "0001",
+      }));
+      assertLauncherAddon(selectedPadded, "acpp-cuda", "zero-padded logical index");
+      assert.equal(selectedPadded.cudaVisible, "1");
+      assert.equal(selectedPadded.gpuIndex, "0");
+
+      const selectedEight = launcherFields(runLinuxLauncher(fixture, {
+        FAKE_SMI_OUTPUT: "7.0\n12.0\n", MOM_GPU_INDEX: "08",
+      }));
+      assertLauncherAddon(selectedEight, "acpp-cuda", "zero-padded missing index");
+      assert.equal(selectedEight.cudaVisible, "8");
+      assert.equal(selectedEight.gpuIndex, "0");
+
+      const delayed = launcherFields(runLinuxLauncher(fixture, {FAKE_SMI_OUTPUT: "12.0\n", FAKE_SMI_DELAY: "3"}));
+      assertLauncherAddon(delayed, "acpp-cuda", "two-second query timeout");
+
+      const explicitAddon = runLinuxLauncher(fixture, {
+        MOM_NVIDIA_COMPUTE_CAPABILITY: "120",
+        MOM_NATIVE_PATH: "/explicit/mom.node",
+      });
+      const explicitFields = launcherFields(explicitAddon);
+      assert.equal(explicitFields.nativePath, "/explicit/mom.node");
+      assert.equal(explicitFields.selector, "cuda:*");
     });
 
     test("Linux emitted launcher preserves inherited vendor masks and isolates indices once", {
       skip: process.platform === "win32" ? "Linux shell launcher requires POSIX /bin/sh" : false,
-    }, () => {
+    }, (t) => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-vendor-launcher-"));
-      try {
-        const fixture = createLinuxLauncherFixture(root);
-        for (const gpu of ["nvidia", "amd"]) {
-          const visible = gpu === "nvidia" ? "CUDA_VISIBLE_DEVICES" : "HIP_VISIBLE_DEVICES";
-          for (const rows of ["7.0\n12.0\n", "12.0\n8.0\n"]) {
-            const base = {MOM_GPU_BACKEND: gpu, FAKE_SMI_OUTPUT: rows};
-            const isolated = launcherFields(runLinuxLauncher(fixture, {...base, MOM_GPU_INDEX: "2"}));
-            assert.equal(isolated.gpuIndex, "0");
-            assert.equal(gpu === "nvidia" ? isolated.cudaVisible : isolated.hipVisible, "2");
-            if (gpu === "nvidia" && !rows.includes("7.0")) {assert.equal(isolated.selector, "cuda:0");}
-            for (const mask of ["", "-1", "1,0", "0,2,-1,1", "999,0", "GPU-a,GPU-b"]) {
-              const unchanged = launcherFields(runLinuxLauncher(fixture, {...base, [visible]: mask}));
-              assert.equal(gpu === "nvidia" ? unchanged.cudaVisible : unchanged.hipVisible, mask);
-              const rejected = runLinuxLauncher(fixture, {...base, [visible]: mask, MOM_GPU_INDEX: "0"});
-              assert.equal(rejected.error, undefined);
-              assert.equal(rejected.status, 2, mask);
-              assert.match(rejected.stderr, /cannot safely select within inherited/);
-              assert.equal(rejected.stdout, "");
-            }
-            for (const mask of ["2", "GPU-1234", "MIG-GPU-1234/1/2", "invalid", "9999"]) {
-              const preserved = launcherFields(runLinuxLauncher(fixture, {
-                ...base, [visible]: mask, MOM_GPU_INDEX: "0000", CUDA_DEVICE_ORDER: "PCI_BUS_ID",
-              }));
-              assert.equal(gpu === "nvidia" ? preserved.cudaVisible : preserved.hipVisible, mask);
-              assert.equal(preserved.gpuIndex, "0");
-              assert.equal(preserved.cudaOrder, "PCI_BUS_ID");
-              const outOfVisibleRange = runLinuxLauncher(fixture, {...base, [visible]: mask, MOM_GPU_INDEX: "1"});
-              assert.equal(outOfVisibleRange.error, undefined);
-              assert.equal(outOfVisibleRange.status, 2);
-              assert.equal(outOfVisibleRange.stdout, "");
-            }
+      t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+      const fixture = createLinuxLauncherFixture(root);
+      for (const gpu of ["nvidia", "amd"]) {
+        const visible = gpu === "nvidia" ? "CUDA_VISIBLE_DEVICES" : "HIP_VISIBLE_DEVICES";
+        for (const rows of ["7.0\n12.0\n", "12.0\n8.0\n"]) {
+          const base = {MOM_GPU_BACKEND: gpu, FAKE_SMI_OUTPUT: rows};
+          const isolated = launcherFields(runLinuxLauncher(fixture, {...base, MOM_GPU_INDEX: "2"}));
+          assert.equal(isolated.gpuIndex, "0");
+          assert.equal(gpu === "nvidia" ? isolated.cudaVisible : isolated.hipVisible, "2");
+          if (gpu === "nvidia" && !rows.includes("7.0")) {assert.equal(isolated.selector, "cuda:0");}
+          for (const mask of ["", "-1", "1,0", "0,2,-1,1", "999,0", "GPU-a,GPU-b"]) {
+            const unchanged = launcherFields(runLinuxLauncher(fixture, {...base, [visible]: mask}));
+            assert.equal(gpu === "nvidia" ? unchanged.cudaVisible : unchanged.hipVisible, mask);
+            const rejected = runLinuxLauncher(fixture, {...base, [visible]: mask, MOM_GPU_INDEX: "0"});
+            assert.equal(rejected.error, undefined);
+            assert.equal(rejected.status, 2, mask);
+            assert.match(rejected.stderr, /cannot safely select within inherited/);
+            assert.equal(rejected.stdout, "");
+          }
+          for (const mask of ["2", "GPU-1234", "MIG-GPU-1234/1/2", "invalid", "9999"]) {
+            const preserved = launcherFields(runLinuxLauncher(fixture, {
+              ...base, [visible]: mask, MOM_GPU_INDEX: "0000", CUDA_DEVICE_ORDER: "PCI_BUS_ID",
+            }));
+            assert.equal(gpu === "nvidia" ? preserved.cudaVisible : preserved.hipVisible, mask);
+            assert.equal(preserved.gpuIndex, "0");
+            assert.equal(preserved.cudaOrder, "PCI_BUS_ID");
+            const outOfVisibleRange = runLinuxLauncher(fixture, {...base, [visible]: mask, MOM_GPU_INDEX: "1"});
+            assert.equal(outOfVisibleRange.error, undefined);
+            assert.equal(outOfVisibleRange.status, 2);
+            assert.equal(outOfVisibleRange.stdout, "");
           }
         }
-        for (const mask of ["", "-1", "0,1"]) {
-          const alias = runLinuxLauncher(fixture, {
-            MOM_GPU_BACKEND: "amd", CUDA_VISIBLE_DEVICES: mask, MOM_GPU_INDEX: "0",
-          });
-          assert.equal(alias.error, undefined);
-          assert.equal(alias.status, 2);
-          assert.match(alias.stderr, /inherited CUDA_VISIBLE_DEVICES/);
-        }
-        const aliasPreserved = launcherFields(runLinuxLauncher(fixture, {
-          MOM_GPU_BACKEND: "amd", CUDA_VISIBLE_DEVICES: "GPU-1234", MOM_GPU_INDEX: "0",
-        }));
-        assert.equal(aliasPreserved.cudaVisible, "GPU-1234");
-        assert.equal(aliasPreserved.hipVisible, "");
-        for (const index of ["-1", "bad", "1024", "9".repeat(400)]) {
-          const invalid = runLinuxLauncher(fixture, {MOM_GPU_INDEX: index});
-          assert.equal(invalid.error, undefined);
-          assert.equal(invalid.status, 2, index);
-          assert.match(invalid.stderr, /MOM_GPU_INDEX/);
-          assert.equal(invalid.stdout, "");
-        }
-      } finally {
-        fs.rmSync(root, {recursive: true, force: true});
+      }
+      for (const mask of ["", "-1", "0,1"]) {
+        const alias = runLinuxLauncher(fixture, {
+          MOM_GPU_BACKEND: "amd", CUDA_VISIBLE_DEVICES: mask, MOM_GPU_INDEX: "0",
+        });
+        assert.equal(alias.error, undefined);
+        assert.equal(alias.status, 2);
+        assert.match(alias.stderr, /inherited CUDA_VISIBLE_DEVICES/);
+      }
+      const aliasPreserved = launcherFields(runLinuxLauncher(fixture, {
+        MOM_GPU_BACKEND: "amd", CUDA_VISIBLE_DEVICES: "GPU-1234", MOM_GPU_INDEX: "0",
+      }));
+      assert.equal(aliasPreserved.cudaVisible, "GPU-1234");
+      assert.equal(aliasPreserved.hipVisible, "");
+      for (const index of ["-1", "bad", "1024", "9".repeat(400)]) {
+        const invalid = runLinuxLauncher(fixture, {MOM_GPU_INDEX: index});
+        assert.equal(invalid.error, undefined);
+        assert.equal(invalid.status, 2, index);
+        assert.match(invalid.stderr, /MOM_GPU_INDEX/);
+        assert.equal(invalid.stdout, "");
       }
     });
 
@@ -1106,226 +1094,223 @@ exit "\${FAKE_SMI_STATUS:-0}"
 
     test("Windows release launcher routes workers through cmd.exe in a path with spaces", {
       skip: process.platform !== "win32",
-    }, () => {
+    }, (t) => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-nvidia-windows-"));
       const packageRoot = path.join(root, "package with spaces & (punctuation)");
       const launcher = path.join(packageRoot, "mom.cmd");
-      try {
-        for (const dir of ["helper", "miner"]) {fs.mkdirSync(path.join(packageRoot, dir), {recursive: true});}
-        for (const file of ["compiler-policy.js", "gpu-tuning.js", "helper/hash.js", "helper/validate.js",
-          "miner/algorithms.js", "GPU-CONFIG.md"]) {
-          fs.copyFileSync(path.join(__dirname, "..", file), path.join(packageRoot, file));
-        }
-        fs.copyFileSync(process.execPath, path.join(packageRoot, "mom-node.exe"));
-        fs.writeFileSync(launcher, extractWindowsLauncher().replace(/\r?\n/g, "\r\n"));
-        for (const family of ["oneapi", "dpcpp"]) {
-          fs.mkdirSync(path.join(packageRoot, "libs", family), {recursive: true});
-          fs.writeFileSync(path.join(packageRoot, "libs", family, "sycl-jit.dll"), family);
-        }
-        // A CPU-only bundle reports the real launcher's environment without loading any GPU library.
-        fs.writeFileSync(path.join(packageRoot, "mom.bundle.cjs"),
-          "require('node:fs').writeFileSync(require('node:path').join(__dirname,'fixture-launched.txt'),'launched');" +
-        "const fs=require('node:fs'),path=require('node:path');" +
-        "fs.writeFileSync(path.join(__dirname,'fixture-jit.txt'),(process.env.Path||'')" +
-        ".split(path.delimiter).map(dir=>path.join(dir,'sycl-jit.dll')).find(fs.existsSync)||'');" +
-        "require('node:fs').writeFileSync(1,JSON.stringify({args:process.argv.slice(2)," +
-        "nativePath:process.env.MOM_NATIVE_PATH,runtimeDir:process.env.MOM_RUNTIME_DIR," +
-        "gpuBackend:process.env.MOM_GPU_BACKEND," +
-        "selector:process.env.ONEAPI_DEVICE_SELECTOR||''," +
-        "urAdapters:process.env.UR_ADAPTERS_FORCE_LOAD||''," +
-        "cudaVisible:process.env.CUDA_VISIBLE_DEVICES||''," +
-        "hipVisible:process.env.HIP_VISIBLE_DEVICES||'',gpuIndex:process.env.MOM_GPU_INDEX||''," +
-        "cudaOrder:process.env.CUDA_DEVICE_ORDER||''," +
-        "acppMask:process.env.ACPP_VISIBILITY_MASK||''}));\n");
-        const queryFixture = path.join(packageRoot, "query-fixture.cjs");
-        fs.writeFileSync(queryFixture,
-          "const cp=require('node:child_process');const original=cp.spawnSync;" +
-        "cp.spawnSync=(command,...args)=>command==='nvidia-smi'?{" +
-        "status:Number(process.env.FAKE_SMI_STATUS||0),stdout:process.env.FAKE_SMI_OUTPUT||''," +
-        "error:process.env.FAKE_SMI_ERROR?{code:process.env.FAKE_SMI_ERROR}:undefined}" +
-        ":original(command,...args);\n");
-        /** @type {NodeJS.ProcessEnv} */
-        const env = {...process.env, MOM_GPU_BACKEND: "nvidia", VSCMD_VER: "fixture"};
-        env["Path"] = [path.join(packageRoot, "libs", "dpcpp"), env["Path"] || env["PATH"]]
-          .filter(Boolean).join(path.delimiter);
-        delete env["PATH"];
-        for (const key of ["MOM_GPU_INDEX", "MOM_NATIVE_PATH", "MOM_NATIVE_PATH_LAUNCHER_DEFAULT",
-          "MOM_RUNTIME_DIR", "ONEAPI_DEVICE_SELECTOR", "CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES",
-          "CUDA_DEVICE_ORDER", "MOM_NVIDIA_COMPUTE_CAPABILITY", "MOM_VENDOR_RUNTIME",
-          "FAKE_SMI_OUTPUT", "FAKE_SMI_STATUS", "FAKE_SMI_ERROR", "ACPP_VISIBILITY_MASK",
-          "UR_ADAPTERS_FORCE_LOAD", "UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS"]) {
-          delete env[key];
-        }
-        // NODE_OPTIONS consumes backslashes inside quoted values, so use Windows-compatible slashes.
-        env["NODE_OPTIONS"] = `--require "${queryFixture.replaceAll("\\", "/")}"`;
-        /** @param {Record<string, string | undefined>} overrides */
-        function launch(overrides) {
-          fs.rmSync(path.join(packageRoot, "fixture-launched.txt"), {force: true});
-          fs.rmSync(path.join(packageRoot, "fixture-jit.txt"), {force: true});
-          return childProcess.spawnSync(process.env["ComSpec"] || "cmd.exe",
-            windowsCmdArgs([launcher, "algos", "two words", "paren(value)"]), {
-              cwd: root, encoding: "utf8", timeout: 30000, windowsHide: true,
-              windowsVerbatimArguments: true, env: {...env, ...overrides},
-            });
-        }
-        // A false vendor branch must still parse; vendor paths must keep isolated indexes and argv.
-        const cpu = launch({MOM_GPU_BACKEND: "opencl", MOM_OPENCL_DEVICE_TYPE: "cpu"});
-        assert.equal(cpu.error, undefined);
-        assert.equal(cpu.status, 0, cpu.stderr);
-        assert.equal(JSON.parse(cpu.stdout).nativePath, path.join(packageRoot, "libs", "dpcpp-opencl", "mom.node"));
-        assert.equal(JSON.parse(cpu.stdout).selector, "opencl:cpu");
-        assert.equal(JSON.parse(cpu.stdout).urAdapters,
-          '"' + path.join(packageRoot, "libs", "dpcpp-opencl", "ur_adapter_opencl.dll") + '"');
-        assert.deepEqual(JSON.parse(cpu.stdout).args, ["algos", "two words", "paren(value)"]);
+      t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+      for (const dir of ["helper", "miner"]) {fs.mkdirSync(path.join(packageRoot, dir), {recursive: true});}
+      for (const file of ["compiler-policy.js", "gpu-tuning.js", "helper/hash.js", "helper/validate.js",
+        "miner/algorithms.js", "GPU-CONFIG.md"]) {
+        fs.copyFileSync(path.join(__dirname, "..", file), path.join(packageRoot, file));
+      }
+      fs.copyFileSync(process.execPath, path.join(packageRoot, "mom-node.exe"));
+      fs.writeFileSync(launcher, extractWindowsLauncher().replace(/\r?\n/g, "\r\n"));
+      for (const family of ["oneapi", "dpcpp"]) {
+        fs.mkdirSync(path.join(packageRoot, "libs", family), {recursive: true});
+        fs.writeFileSync(path.join(packageRoot, "libs", family, "sycl-jit.dll"), family);
+      }
+      // A CPU-only bundle reports the real launcher's environment without loading any GPU library.
+      fs.writeFileSync(path.join(packageRoot, "mom.bundle.cjs"),
+        "require('node:fs').writeFileSync(require('node:path').join(__dirname,'fixture-launched.txt'),'launched');" +
+      "const fs=require('node:fs'),path=require('node:path');" +
+      "fs.writeFileSync(path.join(__dirname,'fixture-jit.txt'),(process.env.Path||'')" +
+      ".split(path.delimiter).map(dir=>path.join(dir,'sycl-jit.dll')).find(fs.existsSync)||'');" +
+      "require('node:fs').writeFileSync(1,JSON.stringify({args:process.argv.slice(2)," +
+      "nativePath:process.env.MOM_NATIVE_PATH,runtimeDir:process.env.MOM_RUNTIME_DIR," +
+      "gpuBackend:process.env.MOM_GPU_BACKEND," +
+      "selector:process.env.ONEAPI_DEVICE_SELECTOR||''," +
+      "urAdapters:process.env.UR_ADAPTERS_FORCE_LOAD||''," +
+      "cudaVisible:process.env.CUDA_VISIBLE_DEVICES||''," +
+      "hipVisible:process.env.HIP_VISIBLE_DEVICES||'',gpuIndex:process.env.MOM_GPU_INDEX||''," +
+      "cudaOrder:process.env.CUDA_DEVICE_ORDER||''," +
+      "acppMask:process.env.ACPP_VISIBILITY_MASK||''}));\n");
+      const queryFixture = path.join(packageRoot, "query-fixture.cjs");
+      fs.writeFileSync(queryFixture,
+        "const cp=require('node:child_process');const original=cp.spawnSync;" +
+      "cp.spawnSync=(command,...args)=>command==='nvidia-smi'?{" +
+      "status:Number(process.env.FAKE_SMI_STATUS||0),stdout:process.env.FAKE_SMI_OUTPUT||''," +
+      "error:process.env.FAKE_SMI_ERROR?{code:process.env.FAKE_SMI_ERROR}:undefined}" +
+      ":original(command,...args);\n");
+      /** @type {NodeJS.ProcessEnv} */
+      const env = {...process.env, MOM_GPU_BACKEND: "nvidia", VSCMD_VER: "fixture"};
+      env["Path"] = [path.join(packageRoot, "libs", "dpcpp"), env["Path"] || env["PATH"]]
+        .filter(Boolean).join(path.delimiter);
+      delete env["PATH"];
+      for (const key of ["MOM_GPU_INDEX", "MOM_NATIVE_PATH", "MOM_NATIVE_PATH_LAUNCHER_DEFAULT",
+        "MOM_RUNTIME_DIR", "ONEAPI_DEVICE_SELECTOR", "CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES",
+        "CUDA_DEVICE_ORDER", "MOM_NVIDIA_COMPUTE_CAPABILITY", "MOM_VENDOR_RUNTIME",
+        "FAKE_SMI_OUTPUT", "FAKE_SMI_STATUS", "FAKE_SMI_ERROR", "ACPP_VISIBILITY_MASK",
+        "UR_ADAPTERS_FORCE_LOAD", "UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS"]) {
+        delete env[key];
+      }
+      // NODE_OPTIONS consumes backslashes inside quoted values, so use Windows-compatible slashes.
+      env["NODE_OPTIONS"] = `--require "${queryFixture.replaceAll("\\", "/")}"`;
+      /** @param {Record<string, string | undefined>} overrides */
+      function launch(overrides) {
+        fs.rmSync(path.join(packageRoot, "fixture-launched.txt"), {force: true});
+        fs.rmSync(path.join(packageRoot, "fixture-jit.txt"), {force: true});
+        return childProcess.spawnSync(process.env["ComSpec"] || "cmd.exe",
+          windowsCmdArgs([launcher, "algos", "two words", "paren(value)"]), {
+            cwd: root, encoding: "utf8", timeout: 30000, windowsHide: true,
+            windowsVerbatimArguments: true, env: {...env, ...overrides},
+          });
+      }
+      // A false vendor branch must still parse; vendor paths must keep isolated indexes and argv.
+      const cpu = launch({MOM_GPU_BACKEND: "opencl", MOM_OPENCL_DEVICE_TYPE: "cpu"});
+      assert.equal(cpu.error, undefined);
+      assert.equal(cpu.status, 0, cpu.stderr);
+      assert.equal(JSON.parse(cpu.stdout).nativePath, path.join(packageRoot, "libs", "dpcpp-opencl", "mom.node"));
+      assert.equal(JSON.parse(cpu.stdout).selector, "opencl:cpu");
+      assert.equal(JSON.parse(cpu.stdout).urAdapters,
+        '"' + path.join(packageRoot, "libs", "dpcpp-opencl", "ur_adapter_opencl.dll") + '"');
+      assert.deepEqual(JSON.parse(cpu.stdout).args, ["algos", "two words", "paren(value)"]);
+      assert.equal(fs.readFileSync(path.join(packageRoot, "fixture-jit.txt"), "utf8"),
+        path.join(packageRoot, "libs", "oneapi", "sycl-jit.dll"));
+      /** @type {Array<[string, string, string, string]>} */
+      const indexed = [["nvidia", "2", "dpcpp", "cudaVisible"], ["amd", "3", "acpp-hip", "hipVisible"]];
+      for (const [gpu, index, compiler, visible] of indexed) {
+        const result = launch({MOM_GPU_BACKEND: gpu, MOM_GPU_INDEX: index, MOM_NVIDIA_COMPUTE_CAPABILITY: "90"});
+        assert.equal(result.error, undefined);
+        assert.equal(result.status, 0, result.stderr);
+        const fields = JSON.parse(result.stdout);
+        assert.equal(fields.nativePath, path.join(packageRoot, "libs", compiler, "mom.node"));
+        assert.equal(fields.runtimeDir, path.join(packageRoot, "libs", compiler));
+        assert.equal(fields[visible], index);
+        assert.equal(fields.gpuIndex, "0");
+        assert.equal(fields.urAdapters, compiler === "dpcpp"
+          ? '"' + path.join(packageRoot, "libs", "dpcpp", "ur_adapter_cuda.dll") + '"' : "");
+        assert.deepEqual(fields.args, ["algos", "two words", "paren(value)"]);
         assert.equal(fs.readFileSync(path.join(packageRoot, "fixture-jit.txt"), "utf8"),
-          path.join(packageRoot, "libs", "oneapi", "sycl-jit.dll"));
-        /** @type {Array<[string, string, string, string]>} */
-        const indexed = [["nvidia", "2", "dpcpp", "cudaVisible"], ["amd", "3", "acpp-hip", "hipVisible"]];
-        for (const [gpu, index, compiler, visible] of indexed) {
-          const result = launch({MOM_GPU_BACKEND: gpu, MOM_GPU_INDEX: index, MOM_NVIDIA_COMPUTE_CAPABILITY: "90"});
+          path.join(packageRoot, "libs", "dpcpp", "sycl-jit.dll"),
+          "vendor launcher PATH must remain unchanged");
+      }
+      const intel = launch({MOM_GPU_BACKEND: "intel", MOM_GPU_INDEX: "1"});
+      assert.equal(intel.error, undefined);
+      assert.equal(intel.status, 0, intel.stderr);
+      assert.deepEqual(JSON.parse(intel.stdout), {
+        args: ["algos", "two words", "paren(value)"],
+        nativePath: path.join(packageRoot, "libs", "oneapi", "mom.node"),
+        runtimeDir: path.join(packageRoot, "libs", "oneapi"), selector: "level_zero:gpu",
+        gpuBackend: "intel",
+        cudaVisible: "", hipVisible: "", gpuIndex: "1", cudaOrder: "", acppMask: "",
+        urAdapters: ["ur_adapter_level_zero_v2.dll", "ur_adapter_opencl.dll"]
+          .map(name => '"' + path.join(packageRoot, "libs", "oneapi", name) + '"').join(","),
+      });
+      const integrated = launch({MOM_GPU_BACKEND: "intel_igpu", MOM_GPU_INDEX: "0002"});
+      assert.equal(integrated.error, undefined);
+      assert.equal(integrated.status, 0, integrated.stderr);
+      const integratedFields = JSON.parse(integrated.stdout);
+      assert.equal(integratedFields.nativePath, path.join(packageRoot, "libs", "dpcpp-opencl", "mom.node"));
+      assert.equal(integratedFields.runtimeDir, path.join(packageRoot, "libs", "dpcpp-opencl"));
+      assert.equal(integratedFields.selector, "level_zero:gpu");
+      assert.equal(integratedFields.gpuBackend, "intel_igpu");
+      assert.equal(integratedFields.gpuIndex, "0002");
+      assert.equal(integratedFields.urAdapters,
+        ["ur_adapter_level_zero_v2.dll", "ur_adapter_opencl.dll"]
+          .map(name => '"' + path.join(packageRoot, "libs", "dpcpp-opencl", name) + '"').join(","));
+      assert.equal(fs.readFileSync(path.join(packageRoot, "fixture-jit.txt"), "utf8"),
+        path.join(packageRoot, "libs", "oneapi", "sycl-jit.dll"));
+      const urOverride = '"C:\\external & (adapters)\\custom.dll"';
+      for (const gpu of ["opencl", "nvidia", "intel", "intel_igpu"]) {
+        const result = launch({MOM_GPU_BACKEND: gpu, MOM_OPENCL_DEVICE_TYPE: "cpu",
+          MOM_NVIDIA_COMPUTE_CAPABILITY: "90", UR_ADAPTERS_FORCE_LOAD: urOverride});
+        assert.equal(result.error, undefined);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(JSON.parse(result.stdout).urAdapters, urOverride);
+      }
+      const callerRuntime = path.join(packageRoot, "caller runtime");
+      fs.mkdirSync(callerRuntime);
+      fs.writeFileSync(path.join(callerRuntime, "sycl-jit.dll"), "caller");
+      const custom = launch({MOM_GPU_BACKEND: "opencl", MOM_OPENCL_DEVICE_TYPE: "cpu",
+        MOM_RUNTIME_DIR: callerRuntime, MOM_NATIVE_PATH: "caller-addon", UR_ADAPTERS_FORCE_LOAD: urOverride});
+      assert.equal(custom.error, undefined);
+      assert.equal(custom.status, 0, custom.stderr);
+      assert.equal(JSON.parse(custom.stdout).nativePath, "caller-addon");
+      assert.equal(JSON.parse(custom.stdout).runtimeDir, callerRuntime);
+      assert.equal(JSON.parse(custom.stdout).urAdapters, urOverride);
+      assert.equal(fs.readFileSync(path.join(packageRoot, "fixture-jit.txt"), "utf8"),
+        path.join(callerRuntime, "sycl-jit.dll"));
+      for (const gpu of ["nvidia", "amd"]) {
+        for (const index of ["bad", "-1"]) {
+          const rejected = launch({MOM_GPU_BACKEND: gpu, MOM_GPU_INDEX: index});
+          assert.equal(rejected.error, undefined);
+          assert.equal(rejected.status, 2, rejected.stderr);
+          assert.match(rejected.stdout, /MOM_GPU_INDEX must be a non-negative integer/);
+          assert.equal(fs.existsSync(path.join(packageRoot, "fixture-launched.txt")), false);
+        }
+      }
+      /** @type {Array<[string, string]>} */
+      const variants = [["7", "acpp-cuda"], ["7.0", "acpp-cuda"], ["70", "acpp-cuda"],
+        ["61", "acpp-cuda"], ["8.0", "dpcpp"], ["80", "dpcpp"], ["120", "dpcpp"]];
+      for (const [capability, compiler] of variants) {
+        const result = launch({MOM_NVIDIA_COMPUTE_CAPABILITY: capability});
+        assert.equal(result.error, undefined);
+        assert.equal(result.status, 0, result.stderr);
+        assert.deepEqual(JSON.parse(result.stdout), {
+          args: ["algos", "two words", "paren(value)"],
+          nativePath: path.join(packageRoot, "libs", compiler, "mom.node"),
+          runtimeDir: path.join(packageRoot, "libs", compiler),
+          gpuBackend: "nvidia",
+          selector: compiler === "dpcpp" ? "cuda:gpu" : "",
+          cudaVisible: "", hipVisible: "", gpuIndex: "", cudaOrder: "",
+          acppMask: compiler === "acpp-cuda" ? "cuda" : "",
+          urAdapters: compiler === "dpcpp"
+            ? '"' + path.join(packageRoot, "libs", "dpcpp", "ur_adapter_cuda.dll") + '"' : "",
+        }, capability);
+      }
+      for (const rows of ["12.0\n7.0\n", "7.0\n12.0\n", "12.0\n8.0\n", "12.0\n\n"]) {
+        for (const order of ["FASTEST_FIRST", "PCI_BUS_ID"]) {
+          const result = launch({FAKE_SMI_OUTPUT: rows, MOM_GPU_INDEX: "0001", CUDA_DEVICE_ORDER: order});
           assert.equal(result.error, undefined);
           assert.equal(result.status, 0, result.stderr);
           const fields = JSON.parse(result.stdout);
-          assert.equal(fields.nativePath, path.join(packageRoot, "libs", compiler, "mom.node"));
-          assert.equal(fields.runtimeDir, path.join(packageRoot, "libs", compiler));
-          assert.equal(fields[visible], index);
+          const key = rows.includes("7.0") || rows.endsWith("\n\n") ? "acpp-cuda" : "dpcpp";
+          assert.equal(fields.nativePath, path.join(packageRoot, "libs", key, "mom.node"));
+          assert.equal(fields.cudaVisible, "1");
           assert.equal(fields.gpuIndex, "0");
-          assert.equal(fields.urAdapters, compiler === "dpcpp"
-            ? '"' + path.join(packageRoot, "libs", "dpcpp", "ur_adapter_cuda.dll") + '"' : "");
-          assert.deepEqual(fields.args, ["algos", "two words", "paren(value)"]);
-          assert.equal(fs.readFileSync(path.join(packageRoot, "fixture-jit.txt"), "utf8"),
-            path.join(packageRoot, "libs", "dpcpp", "sycl-jit.dll"),
-            "vendor launcher PATH must remain unchanged");
+          assert.equal(fields.cudaOrder, order);
+          assert.equal(fields.selector, key === "dpcpp" ? "cuda:0" : "");
         }
-        const intel = launch({MOM_GPU_BACKEND: "intel", MOM_GPU_INDEX: "1"});
-        assert.equal(intel.error, undefined);
-        assert.equal(intel.status, 0, intel.stderr);
-        assert.deepEqual(JSON.parse(intel.stdout), {
-          args: ["algos", "two words", "paren(value)"],
-          nativePath: path.join(packageRoot, "libs", "oneapi", "mom.node"),
-          runtimeDir: path.join(packageRoot, "libs", "oneapi"), selector: "level_zero:gpu",
-          gpuBackend: "intel",
-          cudaVisible: "", hipVisible: "", gpuIndex: "1", cudaOrder: "", acppMask: "",
-          urAdapters: ["ur_adapter_level_zero_v2.dll", "ur_adapter_opencl.dll"]
-            .map(name => '"' + path.join(packageRoot, "libs", "oneapi", name) + '"').join(","),
-        });
-        const integrated = launch({MOM_GPU_BACKEND: "intel_igpu", MOM_GPU_INDEX: "0002"});
-        assert.equal(integrated.error, undefined);
-        assert.equal(integrated.status, 0, integrated.stderr);
-        const integratedFields = JSON.parse(integrated.stdout);
-        assert.equal(integratedFields.nativePath, path.join(packageRoot, "libs", "dpcpp-opencl", "mom.node"));
-        assert.equal(integratedFields.runtimeDir, path.join(packageRoot, "libs", "dpcpp-opencl"));
-        assert.equal(integratedFields.selector, "level_zero:gpu");
-        assert.equal(integratedFields.gpuBackend, "intel_igpu");
-        assert.equal(integratedFields.gpuIndex, "0002");
-        assert.equal(integratedFields.urAdapters,
-          ["ur_adapter_level_zero_v2.dll", "ur_adapter_opencl.dll"]
-            .map(name => '"' + path.join(packageRoot, "libs", "dpcpp-opencl", name) + '"').join(","));
-        assert.equal(fs.readFileSync(path.join(packageRoot, "fixture-jit.txt"), "utf8"),
-          path.join(packageRoot, "libs", "oneapi", "sycl-jit.dll"));
-        const urOverride = '"C:\\external & (adapters)\\custom.dll"';
-        for (const gpu of ["opencl", "nvidia", "intel", "intel_igpu"]) {
-          const result = launch({MOM_GPU_BACKEND: gpu, MOM_OPENCL_DEVICE_TYPE: "cpu",
-            MOM_NVIDIA_COMPUTE_CAPABILITY: "90", UR_ADAPTERS_FORCE_LOAD: urOverride});
-          assert.equal(result.error, undefined);
-          assert.equal(result.status, 0, result.stderr);
-          assert.equal(JSON.parse(result.stdout).urAdapters, urOverride);
+      }
+      for (const gpu of ["nvidia", "amd"]) {
+        const visible = gpu === "nvidia" ? "CUDA_VISIBLE_DEVICES" : "HIP_VISIBLE_DEVICES";
+        for (const mask of ["", "-1", "1,0", "0,2,-1,1", "999,0"]) {
+          const base = {MOM_GPU_BACKEND: gpu, [visible]: mask, FAKE_SMI_OUTPUT: "12.0\n7.0\n"};
+          const preserved = launch(base);
+          assert.equal(preserved.error, undefined);
+          assert.equal(preserved.status, 0, preserved.stderr);
+          assert.equal(JSON.parse(preserved.stdout)[gpu === "nvidia" ? "cudaVisible" : "hipVisible"], mask);
+          const rejected = launch({...base, MOM_GPU_INDEX: "0"});
+          assert.equal(rejected.error, undefined);
+          assert.equal(rejected.status, 2);
+          assert.match(rejected.stderr, /cannot safely select within inherited/);
+          assert.equal(rejected.stdout, "");
         }
-        const callerRuntime = path.join(packageRoot, "caller runtime");
-        fs.mkdirSync(callerRuntime);
-        fs.writeFileSync(path.join(callerRuntime, "sycl-jit.dll"), "caller");
-        const custom = launch({MOM_GPU_BACKEND: "opencl", MOM_OPENCL_DEVICE_TYPE: "cpu",
-          MOM_RUNTIME_DIR: callerRuntime, MOM_NATIVE_PATH: "caller-addon", UR_ADAPTERS_FORCE_LOAD: urOverride});
-        assert.equal(custom.error, undefined);
-        assert.equal(custom.status, 0, custom.stderr);
-        assert.equal(JSON.parse(custom.stdout).nativePath, "caller-addon");
-        assert.equal(JSON.parse(custom.stdout).runtimeDir, callerRuntime);
-        assert.equal(JSON.parse(custom.stdout).urAdapters, urOverride);
-        assert.equal(fs.readFileSync(path.join(packageRoot, "fixture-jit.txt"), "utf8"),
-          path.join(callerRuntime, "sycl-jit.dll"));
-        for (const gpu of ["nvidia", "amd"]) {
-          for (const index of ["bad", "-1"]) {
-            const rejected = launch({MOM_GPU_BACKEND: gpu, MOM_GPU_INDEX: index});
-            assert.equal(rejected.error, undefined);
-            assert.equal(rejected.status, 2, rejected.stderr);
-            assert.match(rejected.stdout, /MOM_GPU_INDEX must be a non-negative integer/);
-            assert.equal(fs.existsSync(path.join(packageRoot, "fixture-launched.txt")), false);
-          }
-        }
-        /** @type {Array<[string, string]>} */
-        const variants = [["7", "acpp-cuda"], ["7.0", "acpp-cuda"], ["70", "acpp-cuda"],
-          ["61", "acpp-cuda"], ["8.0", "dpcpp"], ["80", "dpcpp"], ["120", "dpcpp"]];
-        for (const [capability, compiler] of variants) {
-          const result = launch({MOM_NVIDIA_COMPUTE_CAPABILITY: capability});
-          assert.equal(result.error, undefined);
-          assert.equal(result.status, 0, result.stderr);
-          assert.deepEqual(JSON.parse(result.stdout), {
-            args: ["algos", "two words", "paren(value)"],
-            nativePath: path.join(packageRoot, "libs", compiler, "mom.node"),
-            runtimeDir: path.join(packageRoot, "libs", compiler),
-            gpuBackend: "nvidia",
-            selector: compiler === "dpcpp" ? "cuda:gpu" : "",
-            cudaVisible: "", hipVisible: "", gpuIndex: "", cudaOrder: "",
-            acppMask: compiler === "acpp-cuda" ? "cuda" : "",
-            urAdapters: compiler === "dpcpp"
-              ? '"' + path.join(packageRoot, "libs", "dpcpp", "ur_adapter_cuda.dll") + '"' : "",
-          }, capability);
-        }
-        for (const rows of ["12.0\n7.0\n", "7.0\n12.0\n", "12.0\n8.0\n", "12.0\n\n"]) {
-          for (const order of ["FASTEST_FIRST", "PCI_BUS_ID"]) {
-            const result = launch({FAKE_SMI_OUTPUT: rows, MOM_GPU_INDEX: "0001", CUDA_DEVICE_ORDER: order});
-            assert.equal(result.error, undefined);
-            assert.equal(result.status, 0, result.stderr);
-            const fields = JSON.parse(result.stdout);
-            const key = rows.includes("7.0") || rows.endsWith("\n\n") ? "acpp-cuda" : "dpcpp";
-            assert.equal(fields.nativePath, path.join(packageRoot, "libs", key, "mom.node"));
-            assert.equal(fields.cudaVisible, "1");
-            assert.equal(fields.gpuIndex, "0");
-            assert.equal(fields.cudaOrder, order);
-            assert.equal(fields.selector, key === "dpcpp" ? "cuda:0" : "");
-          }
-        }
-        for (const gpu of ["nvidia", "amd"]) {
-          const visible = gpu === "nvidia" ? "CUDA_VISIBLE_DEVICES" : "HIP_VISIBLE_DEVICES";
-          for (const mask of ["", "-1", "1,0", "0,2,-1,1", "999,0"]) {
-            const base = {MOM_GPU_BACKEND: gpu, [visible]: mask, FAKE_SMI_OUTPUT: "12.0\n7.0\n"};
-            const preserved = launch(base);
-            assert.equal(preserved.error, undefined);
-            assert.equal(preserved.status, 0, preserved.stderr);
-            assert.equal(JSON.parse(preserved.stdout)[gpu === "nvidia" ? "cudaVisible" : "hipVisible"], mask);
-            const rejected = launch({...base, MOM_GPU_INDEX: "0"});
-            assert.equal(rejected.error, undefined);
-            assert.equal(rejected.status, 2);
-            assert.match(rejected.stderr, /cannot safely select within inherited/);
-            assert.equal(rejected.stdout, "");
-          }
-          const single = launch({MOM_GPU_BACKEND: gpu, [visible]: "GPU-1234", MOM_GPU_INDEX: "0"});
-          assert.equal(single.error, undefined);
-          assert.equal(single.status, 0, single.stderr);
-          assert.equal(JSON.parse(single.stdout)[gpu === "nvidia" ? "cudaVisible" : "hipVisible"], "GPU-1234");
-          const outOfRange = launch({MOM_GPU_BACKEND: gpu, [visible]: "2", MOM_GPU_INDEX: "1"});
-          assert.equal(outOfRange.error, undefined);
-          assert.equal(outOfRange.status, 2);
-          assert.equal(outOfRange.stdout, "");
-        }
-        for (const fixture of [
-          {FAKE_SMI_OUTPUT: "12.0\n", FAKE_SMI_STATUS: "1"},
-          {FAKE_SMI_OUTPUT: "12.0\n", FAKE_SMI_ERROR: "ETIMEDOUT"},
-        ]) {
-          const result = launch(fixture);
-          assert.equal(result.error, undefined);
-          assert.equal(result.status, 0, result.stderr);
-          assert.equal(JSON.parse(result.stdout).nativePath, path.join(packageRoot, "libs", "acpp-cuda", "mom.node"));
-        }
-        for (const mask of ["", "-1", "0,1"]) {
-          const alias = launch({MOM_GPU_BACKEND: "amd", CUDA_VISIBLE_DEVICES: mask, MOM_GPU_INDEX: "0"});
-          assert.equal(alias.error, undefined);
-          assert.equal(alias.status, 2);
-          assert.match(alias.stderr, /inherited CUDA_VISIBLE_DEVICES/);
-          assert.equal(alias.stdout, "");
-        }
-      } finally {
-        fs.rmSync(root, {recursive: true, force: true});
+        const single = launch({MOM_GPU_BACKEND: gpu, [visible]: "GPU-1234", MOM_GPU_INDEX: "0"});
+        assert.equal(single.error, undefined);
+        assert.equal(single.status, 0, single.stderr);
+        assert.equal(JSON.parse(single.stdout)[gpu === "nvidia" ? "cudaVisible" : "hipVisible"], "GPU-1234");
+        const outOfRange = launch({MOM_GPU_BACKEND: gpu, [visible]: "2", MOM_GPU_INDEX: "1"});
+        assert.equal(outOfRange.error, undefined);
+        assert.equal(outOfRange.status, 2);
+        assert.equal(outOfRange.stdout, "");
+      }
+      for (const fixture of [
+        {FAKE_SMI_OUTPUT: "12.0\n", FAKE_SMI_STATUS: "1"},
+        {FAKE_SMI_OUTPUT: "12.0\n", FAKE_SMI_ERROR: "ETIMEDOUT"},
+      ]) {
+        const result = launch(fixture);
+        assert.equal(result.error, undefined);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(JSON.parse(result.stdout).nativePath, path.join(packageRoot, "libs", "acpp-cuda", "mom.node"));
+      }
+      for (const mask of ["", "-1", "0,1"]) {
+        const alias = launch({MOM_GPU_BACKEND: "amd", CUDA_VISIBLE_DEVICES: mask, MOM_GPU_INDEX: "0"});
+        assert.equal(alias.error, undefined);
+        assert.equal(alias.status, 2);
+        assert.match(alias.stderr, /inherited CUDA_VISIBLE_DEVICES/);
+        assert.equal(alias.stdout, "");
       }
     });
   });

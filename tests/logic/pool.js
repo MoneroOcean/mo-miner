@@ -204,24 +204,21 @@ describe("Wire logging and credential redaction", () => {
 });
 
 describe("Failover and donation eligibility", () => {
-  test("backup reactivation preserves numeric pool IDs", () => {
+  test("backup reactivation preserves numeric pool IDs", (t) => {
     const previousOpt = testGlobal.opt;
     const restored = {algo: "cn/0", dev: "cpu", job_id: "backup"};
     testGlobal.opt = mockPoolOptions();
     testGlobal.opt.pools.push(mockPoolConfig({last_job: restored}));
     /** @type {PoolJob | null} */
     let selected = null;
-    try {
-      pool.switch_pool(0, /** @param {PoolJob} job */ (job) => {
-        selected = job;
-        assert.ok(typeof job.algo === "string");
-        return keepMiningJob(job);
-      });
-      assert.equal(testGlobal.opt.pool_ids.active, 1);
-      assert.equal(selected, restored);
-    } finally {
-      testGlobal.opt = previousOpt;
-    }
+    t.after(() => {testGlobal.opt = previousOpt;});
+    pool.switch_pool(0, /** @param {PoolJob} job */ (job) => {
+      selected = job;
+      assert.ok(typeof job.algo === "string");
+      return keepMiningJob(job);
+    });
+    assert.equal(testGlobal.opt.pool_ids.active, 1);
+    assert.equal(selected, restored);
   });
 
   test("failover skips a stored backup job that set_job rejects", () => {
@@ -253,19 +250,16 @@ describe("Failover and donation eligibility", () => {
     }
   });
 
-  test("pool failover skips a donation pool at any index", () => {
+  test("pool failover skips a donation pool at any index", (t) => {
     const previousOpt = testGlobal.opt;
     testGlobal.opt = mockPoolOptions({opt: {pool_ids: {active: 0, primary: 0, donate: 1}}});
     testGlobal.opt.pools.push(mockPoolConfig(), mockPoolConfig({socket: {}}));
-    try {
-      pool.switch_pool(0, /** @param {PoolJob} job */ (job) => {
-        assert.ok(typeof job.algo === "string");
-        return keepMiningJob(job);
-      });
-      assert.equal(testGlobal.opt.pool_ids.active, 2);
-    } finally {
-      testGlobal.opt = previousOpt;
-    }
+    t.after(() => {testGlobal.opt = previousOpt;});
+    pool.switch_pool(0, /** @param {PoolJob} job */ (job) => {
+      assert.ok(typeof job.algo === "string");
+      return keepMiningJob(job);
+    });
+    assert.equal(testGlobal.opt.pool_ids.active, 2);
   });
 
   test("losing the active pool with no alive replacement pauses the workers", () => {
@@ -470,35 +464,32 @@ describe("Socket chunks and donation connection windows", () => {
     });
   });
 
-  test("late donation work after window expiry returns to primary without an error", async () => {
+  test("late donation work after window expiry returns to primary without an error", async (t) => {
     const primaryJob = {algo: "rx/0", dev: "cpu", job_id: "primary"};
     const previousLogError = helper.log_err;
     /** @type {string[]} */
     const errors = [];
     helper.log_err = (message) => errors.push(message);
-    try {
-      await withMockPool({
-        pool: {donation_until: Infinity, algo_params: {"rx/0": {dev: "cpu", perf: 1}}},
-        pool_time: {close_wait: 0.001},
-        opt: {pool_ids: {active: 0, primary: 1, donate: 0}, job: {algo: null}},
-      }, async ({socket, poolConfig}) => {
-        testGlobal.opt.pools.push(mockPoolConfig({last_job: primaryJob}));
-        /** @type {PoolJob[]} */
-        const jobs = [];
-        pool.connect_pool_throttle(0, recordJobs(jobs));
-        socket.emit("connect");
-        poolConfig.donation_until = 0;
-        poolConfig.logged_in = true;
-        socket.emit("data", Buffer.from(JSON.stringify({method: "job", params: {
-          algo: "rx/0", blob: "00", job_id: "late", target: "ffffffff",
-        }}) + "\n"));
-        assert.equal(testGlobal.opt.pool_ids.active, 1);
-        assert.deepEqual(jobs, [primaryJob]);
-        assert.deepEqual(errors, []);
-      });
-    } finally {
-      helper.log_err = previousLogError;
-    }
+    t.after(() => {helper.log_err = previousLogError;});
+    await withMockPool({
+      pool: {donation_until: Infinity, algo_params: {"rx/0": {dev: "cpu", perf: 1}}},
+      pool_time: {close_wait: 0.001},
+      opt: {pool_ids: {active: 0, primary: 1, donate: 0}, job: {algo: null}},
+    }, async ({socket, poolConfig}) => {
+      testGlobal.opt.pools.push(mockPoolConfig({last_job: primaryJob}));
+      /** @type {PoolJob[]} */
+      const jobs = [];
+      pool.connect_pool_throttle(0, recordJobs(jobs));
+      socket.emit("connect");
+      poolConfig.donation_until = 0;
+      poolConfig.logged_in = true;
+      socket.emit("data", Buffer.from(JSON.stringify({method: "job", params: {
+        algo: "rx/0", blob: "00", job_id: "late", target: "ffffffff",
+      }}) + "\n"));
+      assert.equal(testGlobal.opt.pool_ids.active, 1);
+      assert.deepEqual(jobs, [primaryJob]);
+      assert.deepEqual(errors, []);
+    });
   });
 
   test("a throttled donation connection rechecks the window before opening", async (t) => {

@@ -1043,7 +1043,7 @@ describe("Native donation tuning and protocol configuration", () => {
     });
   }
 
-  test("donation reconfiguration clears stale endpoint-specific modes", async () => {
+  test("donation reconfiguration clears stale endpoint-specific modes", async (t) => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "mom-nicehash-donation-"));
     const configFile = path.join(directory, "config.json");
     fs.writeFileSync(configFile, JSON.stringify({
@@ -1059,27 +1059,24 @@ describe("Native donation tuning and protocol configuration", () => {
       bench_algo_params: 0,
       algo_params: {"rx/0": {dev: "cpu", perf: 100}},
     }));
+    t.after(() => fs.rmSync(directory, {recursive: true, force: true}));
+    const previousLog = helper.log;
+    helper.log = noOp;
+    let miner;
     try {
-      const previousLog = helper.log;
-      helper.log = noOp;
-      let miner;
-      try {
-        miner = await loadMinerWithStubs({argv: ["node", "mom.js", "mine", configFile], algoParams: {"rx/0": "cpu"}});
-      } finally {
-        helper.log = previousLog;
-      }
-      const donation = requirePool(miner, miner.global.opt.pool_ids.donate);
-      assert.equal(donation.url, "mom.moneroocean.stream");
-      assert.equal(donation.port, 20001);
-      assert.equal(donation.is_nicehash, false);
-      assert.equal(donation.tls_verify, false);
-      assert.equal(donation.tls_fingerprint, "");
-      assert.equal(donation.is_keepalive, true);
-      assert.equal(donation.worker, "");
-      assert.equal(donation.pass, "mom");
+      miner = await loadMinerWithStubs({argv: ["node", "mom.js", "mine", configFile], algoParams: {"rx/0": "cpu"}});
     } finally {
-      fs.rmSync(directory, {recursive: true, force: true});
+      helper.log = previousLog;
     }
+    const donation = requirePool(miner, miner.global.opt.pool_ids.donate);
+    assert.equal(donation.url, "mom.moneroocean.stream");
+    assert.equal(donation.port, 20001);
+    assert.equal(donation.is_nicehash, false);
+    assert.equal(donation.tls_verify, false);
+    assert.equal(donation.tls_fingerprint, "");
+    assert.equal(donation.is_keepalive, true);
+    assert.equal(donation.worker, "");
+    assert.equal(donation.pass, "mom");
   });
 
 });

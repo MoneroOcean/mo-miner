@@ -274,7 +274,7 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
       }
     });
 
-    test("unset and empty compute addon keep default discovery", () => {
+    test("unset and empty compute addon keep default discovery", (t) => {
       const originalExists = fs.existsSync;
       const expected = path.join(path.dirname(process.execPath), "libs", "mom.node");
       fs.existsSync = (candidate) => {
@@ -282,14 +282,11 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
         // Stop before require(): this fixture must not load a real native addon from the host.
         throw new Error("Default addon discovery reached");
       };
-      try {
-        for (const selected of [undefined, ""]) {
-          withNativePath(selected, () => {
-            assert.throws(() => helper.create_core.call(quietHelper), /Default addon discovery reached/);
-          });
-        }
-      } finally {
-        fs.existsSync = originalExists;
+      t.after(() => {fs.existsSync = originalExists;});
+      for (const selected of [undefined, ""]) {
+        withNativePath(selected, () => {
+          assert.throws(() => helper.create_core.call(quietHelper), /Default addon discovery reached/);
+        });
       }
     });
   });

@@ -65,37 +65,34 @@ test.describe("Native TCP adapter", {concurrency: false}, () => {
     assert.equal(calls.length, literals.length);
   });
 
-  test("CLI bracketed IPv6 parsing uses the native isIP adapter", () => {
+  test("CLI bracketed IPv6 parsing uses the native isIP adapter", (t) => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "mom-native-cli-ip-"));
-    try {
-      const bundle = path.join(directory, "cli.cjs");
-      esbuild.buildSync({entryPoints: [path.join(__dirname, "../miner/cli.js")], outfile: bundle,
-        bundle: true, platform: "node", format: "cjs", external: ["node:*"],
-        alias: {"node:net": path.join(__dirname, "../runtime/net.js")}});
-      globalThis.__momIsIP = (value) => nodeNet.isIP(value);
-      const parseArgs = require(bundle);
-      const opt = {pools: [], pool_ids: {primary: null}, job: {algo: null}};
-      /** @type {string[]} */
-      const help = [];
-      /** @param {string} url @param {number} port @param {boolean} tls
-       * @param {string} login @param {string} pass */
-      const poolCreate = (url, port, tls, login, pass) => ({url, port, is_tls: tls, login, pass});
-      /** @param {string} [message] @returns {never} */
-      const printHelp = (message) => {help.push(message || ""); throw new Error(message);};
-      /** @param {string | null | undefined} algo */
-      const normalizeAlgoName = (algo) => algo;
-      const parsed = parseArgs({
-        o: {
-          is_config_file: () => false, load_config: () => undefined, opt_help: {}, parse_opt: () => false,
-          pool_create: poolCreate, print_help: printHelp,
-        }, opt, normalizeAlgoName,
-      })(["node", "mom.js", "mine", "[fe80::1%eth0]:3333tls", "wallet"], {result_hash_hex: null});
-      assert.equal(parsed, "mine");
-      assert.deepEqual(opt.pools[0], {url: "fe80::1%eth0", port: 3333, is_tls: true, login: "wallet", pass: "", use_subscribe: false});
-      assert.deepEqual(help, []);
-    } finally {
-      fs.rmSync(directory, {recursive: true, force: true});
-    }
+    t.after(() => fs.rmSync(directory, {recursive: true, force: true}));
+    const bundle = path.join(directory, "cli.cjs");
+    esbuild.buildSync({entryPoints: [path.join(__dirname, "../miner/cli.js")], outfile: bundle,
+      bundle: true, platform: "node", format: "cjs", external: ["node:*"],
+      alias: {"node:net": path.join(__dirname, "../runtime/net.js")}});
+    globalThis.__momIsIP = (value) => nodeNet.isIP(value);
+    const parseArgs = require(bundle);
+    const opt = {pools: [], pool_ids: {primary: null}, job: {algo: null}};
+    /** @type {string[]} */
+    const help = [];
+    /** @param {string} url @param {number} port @param {boolean} tls
+     * @param {string} login @param {string} pass */
+    const poolCreate = (url, port, tls, login, pass) => ({url, port, is_tls: tls, login, pass});
+    /** @param {string} [message] @returns {never} */
+    const printHelp = (message) => {help.push(message || ""); throw new Error(message);};
+    /** @param {string | null | undefined} algo */
+    const normalizeAlgoName = (algo) => algo;
+    const parsed = parseArgs({
+      o: {
+        is_config_file: () => false, load_config: () => undefined, opt_help: {}, parse_opt: () => false,
+        pool_create: poolCreate, print_help: printHelp,
+      }, opt, normalizeAlgoName,
+    })(["node", "mom.js", "mine", "[fe80::1%eth0]:3333tls", "wallet"], {result_hash_hex: null});
+    assert.equal(parsed, "mine");
+    assert.deepEqual(opt.pools[0], {url: "fe80::1%eth0", port: 3333, is_tls: true, login: "wallet", pass: "", use_subscribe: false});
+    assert.deepEqual(help, []);
   });
 
   test("forwards and clamps the native family-attempt timeout", () => {

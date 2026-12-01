@@ -146,159 +146,147 @@ test.describe("Release archive contracts", {concurrency: false}, () => {
     assert.equal(result.status, 0, result.stdout + result.stderr);
   }
 
-  test("release archive validation enforces the versioned canonical root", {skip: process.platform === "win32"}, () => {
+  test("release archive validation enforces the versioned canonical root", {skip: process.platform === "win32"}, (t) => {
     const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-validation-"));
-    try {
-      const packageDirectory = path.join(fixture, RELEASE_ROOT);
-      fs.mkdirSync(packageDirectory);
-      fs.writeFileSync(path.join(packageDirectory, "payload.txt"), "fixture payload\n");
-      for (const member of KAWPOW_SIDECAR_MEMBERS) {
-        const file = path.join(packageDirectory, member);
-        fs.mkdirSync(path.dirname(file), {recursive: true});
-        fs.writeFileSync(file, "fixture " + path.basename(member) + "\n");
-      }
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    const packageDirectory = path.join(fixture, RELEASE_ROOT);
+    fs.mkdirSync(packageDirectory);
+    fs.writeFileSync(path.join(packageDirectory, "payload.txt"), "fixture payload\n");
+    for (const member of KAWPOW_SIDECAR_MEMBERS) {
+      const file = path.join(packageDirectory, member);
+      fs.mkdirSync(path.dirname(file), {recursive: true});
+      fs.writeFileSync(file, "fixture " + path.basename(member) + "\n");
+    }
 
-      const validArchive = path.join(fixture, "valid.tgz");
-      createTarArchive(validArchive, fixture, [RELEASE_ROOT]);
-      const valid = validateLinuxArchive(validArchive, path.join(fixture, "mom-release-valid"));
-      assert.equal(valid.status, 0, valid.stdout + valid.stderr);
+    const validArchive = path.join(fixture, "valid.tgz");
+    createTarArchive(validArchive, fixture, [RELEASE_ROOT]);
+    const valid = validateLinuxArchive(validArchive, path.join(fixture, "mom-release-valid"));
+    assert.equal(valid.status, 0, valid.stdout + valid.stderr);
 
-      const damagedArchive = path.join(fixture, "damaged.tgz");
-      const damaged = fs.readFileSync(validArchive);
-      const crcOffset = damaged.length - 8;
-      damaged.writeUInt8(damaged.readUInt8(crcOffset) ^ 1, crcOffset);
-      fs.writeFileSync(damagedArchive, damaged);
-      const damagedResult = validateLinuxArchive(damagedArchive, path.join(fixture, "mom-release-damaged"));
-      assert.notEqual(damagedResult.status, 0);
-      assert.match(damagedResult.stderr, /CRC check failed/);
+    const damagedArchive = path.join(fixture, "damaged.tgz");
+    const damaged = fs.readFileSync(validArchive);
+    const crcOffset = damaged.length - 8;
+    damaged.writeUInt8(damaged.readUInt8(crcOffset) ^ 1, crcOffset);
+    fs.writeFileSync(damagedArchive, damaged);
+    const damagedResult = validateLinuxArchive(damagedArchive, path.join(fixture, "mom-release-damaged"));
+    assert.notEqual(damagedResult.status, 0);
+    assert.match(damagedResult.stderr, /CRC check failed/);
 
-      for (const member of ["nested/tests/data", "nested/DEVELOPMENT.md"]) {
-        const forbidden = path.join(packageDirectory, member);
-        fs.mkdirSync(path.dirname(forbidden), {recursive: true});
-        fs.writeFileSync(forbidden, "fixture");
-        const archive = path.join(fixture, "forbidden.tgz");
-        createTarArchive(archive, fixture, [RELEASE_ROOT]);
-        const result = validateLinuxArchive(archive, path.join(fixture, "mom-release-forbidden"));
-        assert.notEqual(result.status, 0);
-        assert.match(result.stderr, /release must not contain/);
-        fs.unlinkSync(forbidden);
-        if (member.includes("/tests/")) {fs.rmdirSync(path.dirname(forbidden));}
-      }
+    for (const member of ["nested/tests/data", "nested/DEVELOPMENT.md"]) {
+      const forbidden = path.join(packageDirectory, member);
+      fs.mkdirSync(path.dirname(forbidden), {recursive: true});
+      fs.writeFileSync(forbidden, "fixture");
+      const archive = path.join(fixture, "forbidden.tgz");
+      createTarArchive(archive, fixture, [RELEASE_ROOT]);
+      const result = validateLinuxArchive(archive, path.join(fixture, "mom-release-forbidden"));
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /release must not contain/);
+      fs.unlinkSync(forbidden);
+      if (member.includes("/tests/")) {fs.rmdirSync(path.dirname(forbidden));}
+    }
 
-      /** @type {Array<[string, string[], string | undefined, RegExp]>} */
-      const cases = [
-        ["wrong root", ["mom-vwrong"], undefined, /expected package root/i],
-        ["multiple roots", [RELEASE_ROOT, "second"], undefined, /expected package root/i],
-        ["missing root entry", ["payload.txt"], `s,^payload[.]txt$,${RELEASE_ROOT}/payload.txt,`,
-          /explicit package root directory/i],
-        ["repeated separator", [RELEASE_ROOT, `${RELEASE_ROOT}/payload.txt`],
-          `s,^${RELEASE_ROOT}/payload[.]txt$,${RELEASE_ROOT}//payload.txt,`, /noncanonical member/i],
-        ["dot component", [RELEASE_ROOT, `${RELEASE_ROOT}/payload.txt`],
-          `s,^${RELEASE_ROOT}/payload[.]txt$,${RELEASE_ROOT}/./payload.txt,`, /noncanonical member/i],
-        ["backslash", [RELEASE_ROOT, `${RELEASE_ROOT}/payload.txt`],
-          `s,^${RELEASE_ROOT}/payload[.]txt$,${RELEASE_ROOT}\\\\payload.txt,`, /noncanonical member/i],
-        ["trailing separator collision", [RELEASE_ROOT, `${RELEASE_ROOT}/payload.txt`],
-          `s,^${RELEASE_ROOT}/payload[.]txt$,${RELEASE_ROOT},`, /duplicate member/i],
-      ];
-      for (const [label, entries, transform, expected] of cases) {
-        const archive = path.join(fixture, `${label.replaceAll(" ", "-")}.tgz`);
-        if (label === "wrong root") {fs.mkdirSync(path.join(fixture, "mom-vwrong"));}
-        if (label === "multiple roots") {fs.mkdirSync(path.join(fixture, "second"));}
-        if (label === "missing root entry") {fs.writeFileSync(path.join(fixture, "payload.txt"), "fixture payload\n");}
-        createTarArchive(archive, fixture, entries, transform);
-        const result = validateLinuxArchive(archive, path.join(fixture, `mom-release-${label.replaceAll(" ", "-")}`));
-        assert.notEqual(result.status, 0, `${label} unexpectedly accepted`);
-        assert.match(result.stderr, expected, `${label}: ${result.stderr}`);
-      }
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
+    /** @type {Array<[string, string[], string | undefined, RegExp]>} */
+    const cases = [
+      ["wrong root", ["mom-vwrong"], undefined, /expected package root/i],
+      ["multiple roots", [RELEASE_ROOT, "second"], undefined, /expected package root/i],
+      ["missing root entry", ["payload.txt"], `s,^payload[.]txt$,${RELEASE_ROOT}/payload.txt,`,
+        /explicit package root directory/i],
+      ["repeated separator", [RELEASE_ROOT, `${RELEASE_ROOT}/payload.txt`],
+        `s,^${RELEASE_ROOT}/payload[.]txt$,${RELEASE_ROOT}//payload.txt,`, /noncanonical member/i],
+      ["dot component", [RELEASE_ROOT, `${RELEASE_ROOT}/payload.txt`],
+        `s,^${RELEASE_ROOT}/payload[.]txt$,${RELEASE_ROOT}/./payload.txt,`, /noncanonical member/i],
+      ["backslash", [RELEASE_ROOT, `${RELEASE_ROOT}/payload.txt`],
+        `s,^${RELEASE_ROOT}/payload[.]txt$,${RELEASE_ROOT}\\\\payload.txt,`, /noncanonical member/i],
+      ["trailing separator collision", [RELEASE_ROOT, `${RELEASE_ROOT}/payload.txt`],
+        `s,^${RELEASE_ROOT}/payload[.]txt$,${RELEASE_ROOT},`, /duplicate member/i],
+    ];
+    for (const [label, entries, transform, expected] of cases) {
+      const archive = path.join(fixture, `${label.replaceAll(" ", "-")}.tgz`);
+      if (label === "wrong root") {fs.mkdirSync(path.join(fixture, "mom-vwrong"));}
+      if (label === "multiple roots") {fs.mkdirSync(path.join(fixture, "second"));}
+      if (label === "missing root entry") {fs.writeFileSync(path.join(fixture, "payload.txt"), "fixture payload\n");}
+      createTarArchive(archive, fixture, entries, transform);
+      const result = validateLinuxArchive(archive, path.join(fixture, `mom-release-${label.replaceAll(" ", "-")}`));
+      assert.notEqual(result.status, 0, `${label} unexpectedly accepted`);
+      assert.match(result.stderr, expected, `${label}: ${result.stderr}`);
     }
   });
 
   test("Linux release archive validation requires nonempty KawPow sidecars after extraction", {
     skip: process.platform === "win32",
-  }, () => {
+  }, (t) => {
     const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-sidecars-"));
-    try {
-      const packageDirectory = path.join(fixture, RELEASE_ROOT);
-      fs.mkdirSync(path.join(packageDirectory, "libs", "dpcpp"), {recursive: true});
-      fs.writeFileSync(path.join(packageDirectory, KAWPOW_DEVICE_MEMBER), "fixture kawpow device\n");
-      const missingArchive = path.join(fixture, "missing.tgz");
-      createTarArchive(missingArchive, fixture, [RELEASE_ROOT]);
-      const missing = validateLinuxArchive(missingArchive, path.join(fixture, "mom-release-missing"), {
-        MOM_RELEASE_ARCHIVE_VALIDATION_ONLY: "0",
-      });
-      assert.notEqual(missing.status, 0);
-      assert.match(missing.stderr, /missing nonempty dpcpp\/kawpow_keccak\.inc/);
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    const packageDirectory = path.join(fixture, RELEASE_ROOT);
+    fs.mkdirSync(path.join(packageDirectory, "libs", "dpcpp"), {recursive: true});
+    fs.writeFileSync(path.join(packageDirectory, KAWPOW_DEVICE_MEMBER), "fixture kawpow device\n");
+    const missingArchive = path.join(fixture, "missing.tgz");
+    createTarArchive(missingArchive, fixture, [RELEASE_ROOT]);
+    const missing = validateLinuxArchive(missingArchive, path.join(fixture, "mom-release-missing"), {
+      MOM_RELEASE_ARCHIVE_VALIDATION_ONLY: "0",
+    });
+    assert.notEqual(missing.status, 0);
+    assert.match(missing.stderr, /missing nonempty dpcpp\/kawpow_keccak\.inc/);
 
-      fs.writeFileSync(path.join(packageDirectory, KAWPOW_KECCAK_MEMBER), "fixture kawpow keccak\n");
-      fs.writeFileSync(path.join(packageDirectory, KAWPOW_DEVICE_MEMBER), "");
-      const emptyArchive = path.join(fixture, "empty.tgz");
-      createTarArchive(emptyArchive, fixture, [RELEASE_ROOT]);
-      const empty = validateLinuxArchive(emptyArchive, path.join(fixture, "mom-release-empty"), {
-        MOM_RELEASE_ARCHIVE_VALIDATION_ONLY: "0",
-      });
-      assert.notEqual(empty.status, 0);
-      assert.match(empty.stderr, /missing nonempty dpcpp\/kawpow_device\.inc/);
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
-    }
+    fs.writeFileSync(path.join(packageDirectory, KAWPOW_KECCAK_MEMBER), "fixture kawpow keccak\n");
+    fs.writeFileSync(path.join(packageDirectory, KAWPOW_DEVICE_MEMBER), "");
+    const emptyArchive = path.join(fixture, "empty.tgz");
+    createTarArchive(emptyArchive, fixture, [RELEASE_ROOT]);
+    const empty = validateLinuxArchive(emptyArchive, path.join(fixture, "mom-release-empty"), {
+      MOM_RELEASE_ARCHIVE_VALIDATION_ONLY: "0",
+    });
+    assert.notEqual(empty.status, 0);
+    assert.match(empty.stderr, /missing nonempty dpcpp\/kawpow_device\.inc/);
   });
 
   test("Linux release archive validation rejects absolute and escaping hardlinks", {
     skip: process.platform === "win32",
-  }, () => {
+  }, (t) => {
     const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-hardlink-"));
-    try {
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
     /** @type {Array<[string, string]>} */
-      const cases = [["absolute", "/outside"], ["escaping", "../outside"]];
-      for (const [label, target] of cases) {
-        const archive = path.join(fixture, `${label}.tgz`);
-        createHardlinkArchive(archive, RELEASE_ROOT, target);
-        const result = validateLinuxArchive(archive, path.join(fixture, `mom-release-${label}`));
-        assert.notEqual(result.status, 0, `${label} hardlink unexpectedly accepted`);
-        assert.match(result.stderr, /hardlink target|unsafe member/i);
-      }
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
+    const cases = [["absolute", "/outside"], ["escaping", "../outside"]];
+    for (const [label, target] of cases) {
+      const archive = path.join(fixture, `${label}.tgz`);
+      createHardlinkArchive(archive, RELEASE_ROOT, target);
+      const result = validateLinuxArchive(archive, path.join(fixture, `mom-release-${label}`));
+      assert.notEqual(result.status, 0, `${label} hardlink unexpectedly accepted`);
+      assert.match(result.stderr, /hardlink target|unsafe member/i);
     }
   });
 
-  test("Linux release archive validation uses its private archive copy", {skip: process.platform === "win32"}, () => {
+  test("Linux release archive validation uses its private archive copy", {skip: process.platform === "win32"}, (t) => {
     const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-private-copy-"));
-    try {
-      const packageDirectory = path.join(fixture, RELEASE_ROOT);
-      fs.mkdirSync(packageDirectory);
-      fs.writeFileSync(path.join(packageDirectory, "payload.txt"), "fixture payload\n");
-      for (const member of KAWPOW_SIDECAR_MEMBERS) {
-        const file = path.join(packageDirectory, member);
-        fs.mkdirSync(path.dirname(file), {recursive: true});
-        fs.writeFileSync(file, "fixture " + path.basename(member) + "\n");
-      }
-      const archive = path.join(fixture, "valid.tgz");
-      createTarArchive(archive, fixture, [RELEASE_ROOT]);
-      const replacement = path.join(fixture, "replacement.tgz");
-      fs.writeFileSync(replacement, "not an archive\n");
-      const fakeBin = fs.mkdtempSync(path.join(fixture, "fake-bin-"));
-      const realTar = run("bash", ["-c", "command -v tar"]).stdout.trim();
-      writeExecutable(path.join(fakeBin, "tar"), [
-        "#!/usr/bin/env bash",
-        "\"$MOM_REAL_TAR\" \"$@\"",
-        "status=$?",
-        "if [[ \"$1\" == \"-tzf\" ]]; then cp -- \"$MOM_REPLACEMENT\" \"$MOM_SOURCE\"; fi",
-        "exit \"$status\"",
-        "",
-      ].join("\n"));
-      const result = validateLinuxArchive(archive, path.join(fixture, "mom-release-private"), {
-        PATH: `${fakeBin}${path.delimiter}${process.env["PATH"] ?? ""}`,
-        MOM_REAL_TAR: realTar,
-        MOM_REPLACEMENT: replacement,
-        MOM_SOURCE: archive,
-      });
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    const packageDirectory = path.join(fixture, RELEASE_ROOT);
+    fs.mkdirSync(packageDirectory);
+    fs.writeFileSync(path.join(packageDirectory, "payload.txt"), "fixture payload\n");
+    for (const member of KAWPOW_SIDECAR_MEMBERS) {
+      const file = path.join(packageDirectory, member);
+      fs.mkdirSync(path.dirname(file), {recursive: true});
+      fs.writeFileSync(file, "fixture " + path.basename(member) + "\n");
     }
+    const archive = path.join(fixture, "valid.tgz");
+    createTarArchive(archive, fixture, [RELEASE_ROOT]);
+    const replacement = path.join(fixture, "replacement.tgz");
+    fs.writeFileSync(replacement, "not an archive\n");
+    const fakeBin = fs.mkdtempSync(path.join(fixture, "fake-bin-"));
+    const realTar = run("bash", ["-c", "command -v tar"]).stdout.trim();
+    writeExecutable(path.join(fakeBin, "tar"), [
+      "#!/usr/bin/env bash",
+      "\"$MOM_REAL_TAR\" \"$@\"",
+      "status=$?",
+      "if [[ \"$1\" == \"-tzf\" ]]; then cp -- \"$MOM_REPLACEMENT\" \"$MOM_SOURCE\"; fi",
+      "exit \"$status\"",
+      "",
+    ].join("\n"));
+    const result = validateLinuxArchive(archive, path.join(fixture, "mom-release-private"), {
+      PATH: `${fakeBin}${path.delimiter}${process.env["PATH"] ?? ""}`,
+      MOM_REAL_TAR: realTar,
+      MOM_REPLACEMENT: replacement,
+      MOM_SOURCE: archive,
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
   });
 
   test("Windows release archive validation uses exact version and case-insensitive canonical members", () => {
@@ -413,44 +401,41 @@ ConvertTo-Json -InputObject $results -Compress
     assert.doesNotMatch(example, /test-windows-unified-release\.ps1/);
   });
 
-  test("Linux release packager uses only tag refs as implicit versions", {skip: process.platform === "win32"}, () => {
+  test("Linux release packager uses only tag refs as implicit versions", {skip: process.platform === "win32"}, (t) => {
     const source = fs.readFileSync(PACKAGE_SCRIPT, "utf8");
     const boundary = source.indexOf("\nroot=");
     assert.notEqual(boundary, -1, "version selection boundary is missing");
     const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-ref-version-"));
-    try {
-      fs.copyFileSync(path.join(repo, "package.json"), path.join(fixture, "package.json"));
-      const script = source.slice(0, boundary) + '\nprintf "%s\\n" "$version"\n';
-      const packageVersion = require(path.join(repo, "package.json")).version;
-      const cases = [
-        {type: "branch", ref: "123/merge", supplied: "", expected: packageVersion},
-        {type: "branch", ref: "0.8-maintenance", supplied: "", expected: packageVersion},
-        {type: "branch", ref: "master", supplied: "", expected: packageVersion},
-        {type: "tag", ref: "v9.8.7", supplied: "", expected: "9.8.7"},
-        {type: "", ref: "", supplied: "", expected: packageVersion},
-        {type: "branch", ref: "123/merge", supplied: "7.6.5", expected: "7.6.5"},
-        {type: "tag", ref: "v1/bad", supplied: "", expected: null},
-        {type: "branch", ref: "master", supplied: "1/bad", expected: null},
-      ];
-      for (const entry of cases) {
-        const result = run("bash", ["-c", script, "ref-version", entry.supplied], {
-          cwd: fixture, env: {...process.env, GITHUB_REF_TYPE: entry.type, GITHUB_REF_NAME: entry.ref},
-        });
-        assert.equal(result.signal, null, result.stdout + result.stderr);
-        if (entry.expected === null) {
-          assert.equal(result.status, 2, result.stdout + result.stderr);
-          assert.match(result.stderr, /Invalid release version/);
-        } else {
-          assert.equal(result.status, 0, result.stdout + result.stderr);
-          assert.equal(result.stdout.trim(), entry.expected);
-        }
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    fs.copyFileSync(path.join(repo, "package.json"), path.join(fixture, "package.json"));
+    const script = source.slice(0, boundary) + '\nprintf "%s\\n" "$version"\n';
+    const packageVersion = require(path.join(repo, "package.json")).version;
+    const cases = [
+      {type: "branch", ref: "123/merge", supplied: "", expected: packageVersion},
+      {type: "branch", ref: "0.8-maintenance", supplied: "", expected: packageVersion},
+      {type: "branch", ref: "master", supplied: "", expected: packageVersion},
+      {type: "tag", ref: "v9.8.7", supplied: "", expected: "9.8.7"},
+      {type: "", ref: "", supplied: "", expected: packageVersion},
+      {type: "branch", ref: "123/merge", supplied: "7.6.5", expected: "7.6.5"},
+      {type: "tag", ref: "v1/bad", supplied: "", expected: null},
+      {type: "branch", ref: "master", supplied: "1/bad", expected: null},
+    ];
+    for (const entry of cases) {
+      const result = run("bash", ["-c", script, "ref-version", entry.supplied], {
+        cwd: fixture, env: {...process.env, GITHUB_REF_TYPE: entry.type, GITHUB_REF_NAME: entry.ref},
+      });
+      assert.equal(result.signal, null, result.stdout + result.stderr);
+      if (entry.expected === null) {
+        assert.equal(result.status, 2, result.stdout + result.stderr);
+        assert.match(result.stderr, /Invalid release version/);
+      } else {
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.equal(result.stdout.trim(), entry.expected);
       }
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
     }
   });
 
-  test("source checkout preserves authenticated text and binary bytes with Windows autocrlf", () => {
+  test("source checkout preserves authenticated text and binary bytes with Windows autocrlf", (t) => {
     const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-checkout-bytes-"));
     const files = new Map([
       ["helper.sh", Buffer.from("#!/bin/sh\nprintf 'fixture\\n'\n")],
@@ -463,18 +448,15 @@ ConvertTo-Json -InputObject $results -Compress
       const result = run("git", ["-c", "core.autocrlf=true", ...args], {cwd: fixture});
       assert.equal(result.status, 0, result.stderr);
     };
-    try {
-      fs.copyFileSync(path.join(repo, ".gitattributes"), path.join(fixture, ".gitattributes"));
-      git(["init", "--quiet"]);
-      for (const [name, bytes] of files) {fs.writeFileSync(path.join(fixture, name), bytes);}
-      git(["add", "--", ".gitattributes", ...files.keys()]);
-      for (const name of files.keys()) {fs.unlinkSync(path.join(fixture, name));}
-      git(["checkout-index", "--all"]);
-      for (const [name, bytes] of files) {
-        assert.ok(fs.readFileSync(path.join(fixture, name)).equals(bytes), `${name}: checkout changed bytes`);
-      }
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    fs.copyFileSync(path.join(repo, ".gitattributes"), path.join(fixture, ".gitattributes"));
+    git(["init", "--quiet"]);
+    for (const [name, bytes] of files) {fs.writeFileSync(path.join(fixture, name), bytes);}
+    git(["add", "--", ".gitattributes", ...files.keys()]);
+    for (const name of files.keys()) {fs.unlinkSync(path.join(fixture, name));}
+    git(["checkout-index", "--all"]);
+    for (const [name, bytes] of files) {
+      assert.ok(fs.readFileSync(path.join(fixture, name)).equals(bytes), `${name}: checkout changed bytes`);
     }
   });
 
@@ -598,51 +580,48 @@ ConvertTo-Json -InputObject $results -Compress
 
   test("Linux combined archive keeps the compatibility mom.node as a hardlink", {
     skip: process.platform === "win32",
-  }, () => {
+  }, (t) => {
     const source = fs.readFileSync(PACKAGE_SCRIPT, "utf8");
     const packagingLine = source.split("\n").find(line =>
       line.includes('"$libs_dir/oneapi/mom.node"') && line.includes('"$libs_dir/mom.node"'));
     assert.ok(packagingLine, "compatibility mom.node packaging command is missing");
 
     const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-archive-"));
-    try {
-      const libs = path.join(fixture, "libs");
-      const oneapi = path.join(libs, "oneapi");
-      const sourceNode = path.join(oneapi, "mom.node");
-      const compatibilityNode = path.join(libs, "mom.node");
-      const payload = Buffer.from("mom-node-fixture\0payload\n");
-      fs.mkdirSync(oneapi, {recursive: true});
-      fs.writeFileSync(sourceNode, payload);
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    const libs = path.join(fixture, "libs");
+    const oneapi = path.join(libs, "oneapi");
+    const sourceNode = path.join(oneapi, "mom.node");
+    const compatibilityNode = path.join(libs, "mom.node");
+    const payload = Buffer.from("mom-node-fixture\0payload\n");
+    fs.mkdirSync(oneapi, {recursive: true});
+    fs.writeFileSync(sourceNode, payload);
 
-      const driver = path.join(fixture, "hardlink.sh");
-      fs.writeFileSync(driver, makeDriver(packagingLine.trim()));
-      const linked = run("bash", [driver, libs]);
-      assert.equal(linked.status, 0, linked.stdout + linked.stderr);
-      assert.equal(fs.lstatSync(compatibilityNode).isSymbolicLink(), false);
-      assert.equal(fs.statSync(sourceNode).ino, fs.statSync(compatibilityNode).ino);
-      assert.ok(fs.statSync(sourceNode).nlink >= 2);
-      assert.deepEqual(fs.readFileSync(compatibilityNode), payload);
+    const driver = path.join(fixture, "hardlink.sh");
+    fs.writeFileSync(driver, makeDriver(packagingLine.trim()));
+    const linked = run("bash", [driver, libs]);
+    assert.equal(linked.status, 0, linked.stdout + linked.stderr);
+    assert.equal(fs.lstatSync(compatibilityNode).isSymbolicLink(), false);
+    assert.equal(fs.statSync(sourceNode).ino, fs.statSync(compatibilityNode).ino);
+    assert.ok(fs.statSync(sourceNode).nlink >= 2);
+    assert.deepEqual(fs.readFileSync(compatibilityNode), payload);
 
-      const archive = path.join(fixture, "fixture.tar.gz");
-      const packed = run("tar", ["-C", fixture, "-czf", archive, "libs"]);
-      assert.equal(packed.status, 0, packed.stdout + packed.stderr);
-      const extracted = path.join(fixture, "extracted");
-      fs.mkdirSync(extracted);
-      const unpacked = run("tar", ["-C", extracted, "-xzf", archive]);
-      assert.equal(unpacked.status, 0, unpacked.stdout + unpacked.stderr);
-      const extractedSource = path.join(extracted, "libs", "oneapi", "mom.node");
-      const extractedCompatibility = path.join(extracted, "libs", "mom.node");
-      assert.equal(fs.statSync(extractedSource).ino, fs.statSync(extractedCompatibility).ino);
-      assert.deepEqual(fs.readFileSync(extractedCompatibility), payload);
+    const archive = path.join(fixture, "fixture.tar.gz");
+    const packed = run("tar", ["-C", fixture, "-czf", archive, "libs"]);
+    assert.equal(packed.status, 0, packed.stdout + packed.stderr);
+    const extracted = path.join(fixture, "extracted");
+    fs.mkdirSync(extracted);
+    const unpacked = run("tar", ["-C", extracted, "-xzf", archive]);
+    assert.equal(unpacked.status, 0, unpacked.stdout + unpacked.stderr);
+    const extractedSource = path.join(extracted, "libs", "oneapi", "mom.node");
+    const extractedCompatibility = path.join(extracted, "libs", "mom.node");
+    assert.equal(fs.statSync(extractedSource).ino, fs.statSync(extractedCompatibility).ino);
+    assert.deepEqual(fs.readFileSync(extractedCompatibility), payload);
 
-      const missing = path.join(fixture, "missing-libs");
-      fs.mkdirSync(path.join(missing, "oneapi"), {recursive: true});
-      const failed = run("bash", [driver, missing]);
-      assert.notEqual(failed.status, 0, failed.stdout + failed.stderr);
-      assert.equal(fs.existsSync(path.join(missing, "mom.node")), false);
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
-    }
+    const missing = path.join(fixture, "missing-libs");
+    fs.mkdirSync(path.join(missing, "oneapi"), {recursive: true});
+    const failed = run("bash", [driver, missing]);
+    assert.notEqual(failed.status, 0, failed.stdout + failed.stderr);
+    assert.equal(fs.existsSync(path.join(missing, "mom.node")), false);
   });
 
   test.describe("Linux GPU runtime selection", {concurrency: false}, () => {
@@ -657,160 +636,150 @@ ConvertTo-Json -InputObject $results -Compress
       {name: "an explicit backend override", devices: [["0x10de", "0x1df6"], ["0x1013", "0x00b8"]], override: "opencl", backend: "opencl", key: "dpcpp-opencl"},
     ];
     for (const entry of autoDetectCases) {
-      test(`Linux release launcher vendor autodetection: ${entry.name}`, {skip: process.platform === "win32"}, () => {
+      test(`Linux release launcher vendor autodetection: ${entry.name}`, {skip: process.platform === "win32"}, (t) => {
         const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-autodetect-"));
-        try {
-          const sysfs = path.join(fixture, "pci");
-          fs.mkdirSync(sysfs);
-          for (const [index, [vendor, device]] of entry.devices.entries()) {
-            const directory = path.join(sysfs, `0000:00:${index.toString().padStart(2, "0")}.0`);
-            fs.mkdirSync(directory);
-            fs.writeFileSync(path.join(directory, "vendor"), vendor + "\n");
-            fs.writeFileSync(path.join(directory, "device"), device + "\n");
-            fs.writeFileSync(path.join(directory, "class"), "0x030000\n");
-          }
-          const launcher = path.join(fixture, "mom");
-          // Exercise the generated launcher unchanged except for its read-only sysfs fixture root.
-          fs.writeFileSync(launcher, linuxReleaseLauncher().replaceAll("/sys/bus/pci/devices", sysfs));
-          fs.chmodSync(launcher, 0o755);
-          writeExecutable(path.join(fixture, "mom-bin"), [
-            "#!/usr/bin/env sh",
-            "printf '%s|%s\\n' \"$MOM_GPU_BACKEND\" \"$MOM_NATIVE_PATH\"",
-          ].join("\n"));
-          const result = run(launcher, ["algos"], {
-            env: {
-              PATH: process.env["PATH"] ?? "",
-              // A fixture capability avoids querying any real host GPU.
-              MOM_NVIDIA_COMPUTE_CAPABILITY: "7.0",
-              ...(entry.override ? {MOM_GPU_BACKEND: entry.override} : {}),
-            },
-          });
-          assert.equal(result.status, 0, result.stdout + result.stderr);
-          assert.equal(result.stdout.trim(), `${entry.backend}|${path.join(fixture, "libs", entry.key, "mom.node")}`);
-        } finally {
-          fs.rmSync(fixture, {recursive: true, force: true});
+        t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+        const sysfs = path.join(fixture, "pci");
+        fs.mkdirSync(sysfs);
+        for (const [index, [vendor, device]] of entry.devices.entries()) {
+          const directory = path.join(sysfs, `0000:00:${index.toString().padStart(2, "0")}.0`);
+          fs.mkdirSync(directory);
+          fs.writeFileSync(path.join(directory, "vendor"), vendor + "\n");
+          fs.writeFileSync(path.join(directory, "device"), device + "\n");
+          fs.writeFileSync(path.join(directory, "class"), "0x030000\n");
         }
+        const launcher = path.join(fixture, "mom");
+        // Exercise the generated launcher unchanged except for its read-only sysfs fixture root.
+        fs.writeFileSync(launcher, linuxReleaseLauncher().replaceAll("/sys/bus/pci/devices", sysfs));
+        fs.chmodSync(launcher, 0o755);
+        writeExecutable(path.join(fixture, "mom-bin"), [
+          "#!/usr/bin/env sh",
+          "printf '%s|%s\\n' \"$MOM_GPU_BACKEND\" \"$MOM_NATIVE_PATH\"",
+        ].join("\n"));
+        const result = run(launcher, ["algos"], {
+          env: {
+            PATH: process.env["PATH"] ?? "",
+            // A fixture capability avoids querying any real host GPU.
+            MOM_NVIDIA_COMPUTE_CAPABILITY: "7.0",
+            ...(entry.override ? {MOM_GPU_BACKEND: entry.override} : {}),
+          },
+        });
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.equal(result.stdout.trim(), `${entry.backend}|${path.join(fixture, "libs", entry.key, "mom.node")}`);
       });
     }
 
     test("Linux release launcher honors the documented OpenCL device type", {
       skip: process.platform === "win32",
-    }, () => {
+    }, (t) => {
       const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-launcher-"));
-      try {
-        const launcher = path.join(fixture, "mom");
-        const executable = path.join(fixture, "mom-bin");
-        fs.mkdirSync(path.join(fixture, "libs", "dpcpp-opencl"), {recursive: true});
-        fs.writeFileSync(launcher, linuxReleaseLauncher());
-        fs.writeFileSync(executable, [
-          "#!/usr/bin/env sh",
-          "printf '%s\\n' \"$ONEAPI_DEVICE_SELECTOR\" \"$MOM_NATIVE_PATH\" \"$MOM_COMMAND\"",
-        ].join("\n"));
-        fs.chmodSync(launcher, 0o755);
-        fs.chmodSync(executable, 0o755);
+      t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+      const launcher = path.join(fixture, "mom");
+      const executable = path.join(fixture, "mom-bin");
+      fs.mkdirSync(path.join(fixture, "libs", "dpcpp-opencl"), {recursive: true});
+      fs.writeFileSync(launcher, linuxReleaseLauncher());
+      fs.writeFileSync(executable, [
+        "#!/usr/bin/env sh",
+        "printf '%s\\n' \"$ONEAPI_DEVICE_SELECTOR\" \"$MOM_NATIVE_PATH\" \"$MOM_COMMAND\"",
+      ].join("\n"));
+      fs.chmodSync(launcher, 0o755);
+      fs.chmodSync(executable, 0o755);
 
-        const cpu = run(launcher, ["algos"], {
-          env: {PATH: process.env["PATH"] ?? "", MOM_GPU_BACKEND: "opencl", MOM_OPENCL_DEVICE_TYPE: "cpu"},
-        });
-        assert.equal(cpu.status, 0, cpu.stdout + cpu.stderr);
-        assert.deepEqual(cpu.stdout.trim().split(/\r?\n/), [
-          "opencl:cpu", path.join(fixture, "libs", "dpcpp-opencl", "mom.node"), "./mom",
-        ]);
+      const cpu = run(launcher, ["algos"], {
+        env: {PATH: process.env["PATH"] ?? "", MOM_GPU_BACKEND: "opencl", MOM_OPENCL_DEVICE_TYPE: "cpu"},
+      });
+      assert.equal(cpu.status, 0, cpu.stdout + cpu.stderr);
+      assert.deepEqual(cpu.stdout.trim().split(/\r?\n/), [
+        "opencl:cpu", path.join(fixture, "libs", "dpcpp-opencl", "mom.node"), "./mom",
+      ]);
 
-        const gpu = run(launcher, ["algos"], {
-          env: {PATH: process.env["PATH"] ?? "", MOM_COMMAND: "custom-mom", MOM_GPU_BACKEND: "opencl"},
-        });
-        assert.equal(gpu.status, 0, gpu.stdout + gpu.stderr);
-        assert.deepEqual(gpu.stdout.trim().split(/\r?\n/), [
-          "opencl:gpu", path.join(fixture, "libs", "dpcpp-opencl", "mom.node"), "custom-mom",
-        ]);
+      const gpu = run(launcher, ["algos"], {
+        env: {PATH: process.env["PATH"] ?? "", MOM_COMMAND: "custom-mom", MOM_GPU_BACKEND: "opencl"},
+      });
+      assert.equal(gpu.status, 0, gpu.stdout + gpu.stderr);
+      assert.deepEqual(gpu.stdout.trim().split(/\r?\n/), [
+        "opencl:gpu", path.join(fixture, "libs", "dpcpp-opencl", "mom.node"), "custom-mom",
+      ]);
 
-        const invalid = run(launcher, [], {
-          env: {PATH: process.env["PATH"] ?? "", MOM_GPU_BACKEND: "opencl", MOM_OPENCL_DEVICE_TYPE: "accelerator"},
-        });
-        assert.equal(invalid.status, 2, invalid.stdout + invalid.stderr);
-        assert.match(invalid.stderr, /MOM_OPENCL_DEVICE_TYPE must be gpu or cpu/);
-      } finally {
-        fs.rmSync(fixture, {recursive: true, force: true});
-      }
+      const invalid = run(launcher, [], {
+        env: {PATH: process.env["PATH"] ?? "", MOM_GPU_BACKEND: "opencl", MOM_OPENCL_DEVICE_TYPE: "accelerator"},
+      });
+      assert.equal(invalid.status, 2, invalid.stdout + invalid.stderr);
+      assert.match(invalid.stderr, /MOM_OPENCL_DEVICE_TYPE must be gpu or cpu/);
     });
 
     test("Linux release launcher keeps an explicit addon with its runtime cohort", {
       skip: process.platform === "win32",
-    }, () => {
+    }, (t) => {
       const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-runtime-"));
-      try {
-        const launcher = path.join(fixture, "mom");
-        const executable = path.join(fixture, "mom-bin");
-        fs.mkdirSync(path.join(fixture, "libs", "dpcpp"), {recursive: true});
-        fs.mkdirSync(path.join(fixture, "libs", "dpcpp-opencl"), {recursive: true});
-        fs.writeFileSync(launcher, linuxReleaseLauncher());
-        fs.chmodSync(launcher, 0o755);
-        writeExecutable(executable, [
-          "#!/usr/bin/env sh",
-          "printf '%s\\n' \"$MOM_NATIVE_PATH\" \"$MOM_RUNTIME_DIR\" \"$LD_LIBRARY_PATH\"",
-        ].join("\n"));
+      t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+      const launcher = path.join(fixture, "mom");
+      const executable = path.join(fixture, "mom-bin");
+      fs.mkdirSync(path.join(fixture, "libs", "dpcpp"), {recursive: true});
+      fs.mkdirSync(path.join(fixture, "libs", "dpcpp-opencl"), {recursive: true});
+      fs.writeFileSync(launcher, linuxReleaseLauncher());
+      fs.chmodSync(launcher, 0o755);
+      writeExecutable(executable, [
+        "#!/usr/bin/env sh",
+        "printf '%s\\n' \"$MOM_NATIVE_PATH\" \"$MOM_RUNTIME_DIR\" \"$LD_LIBRARY_PATH\"",
+      ].join("\n"));
 
-        const dpcpp = run(launcher, ["algos"], {
-          env: {
-            PATH: process.env["PATH"] ?? "",
-            MOM_GPU_BACKEND: "intel",
-            MOM_NATIVE_PATH: path.join(fixture, "libs", "dpcpp", "mom.node"),
-            LD_LIBRARY_PATH: "/host/lib",
-          },
-        });
-        assert.equal(dpcpp.status, 0, dpcpp.stdout + dpcpp.stderr);
-        assert.deepEqual(dpcpp.stdout.trim().split(/\r?\n/), [
-          path.join(fixture, "libs", "dpcpp", "mom.node"), "",
-          [path.join(fixture, "libs", "dpcpp"), path.join(fixture, "libs", "dpcpp", "hipSYCL"), "/host/lib"].join(":"),
-        ]);
-        assert.doesNotMatch(dpcpp.stdout, /oneapi/);
+      const dpcpp = run(launcher, ["algos"], {
+        env: {
+          PATH: process.env["PATH"] ?? "",
+          MOM_GPU_BACKEND: "intel",
+          MOM_NATIVE_PATH: path.join(fixture, "libs", "dpcpp", "mom.node"),
+          LD_LIBRARY_PATH: "/host/lib",
+        },
+      });
+      assert.equal(dpcpp.status, 0, dpcpp.stdout + dpcpp.stderr);
+      assert.deepEqual(dpcpp.stdout.trim().split(/\r?\n/), [
+        path.join(fixture, "libs", "dpcpp", "mom.node"), "",
+        [path.join(fixture, "libs", "dpcpp"), path.join(fixture, "libs", "dpcpp", "hipSYCL"), "/host/lib"].join(":"),
+      ]);
+      assert.doesNotMatch(dpcpp.stdout, /oneapi/);
 
-        const opencl = run(launcher, ["algos"], {
-          env: {
-            PATH: process.env["PATH"] ?? "",
-            MOM_GPU_BACKEND: "opencl",
-            MOM_NATIVE_PATH: path.join(fixture, "libs", "dpcpp-opencl", "mom.node"),
-            MOM_RUNTIME_DIR: path.join(fixture, "libs", "dpcpp-opencl"),
-            LD_LIBRARY_PATH: "/host/lib",
-          },
-        });
-        assert.equal(opencl.status, 0, opencl.stdout + opencl.stderr);
-        assert.deepEqual(opencl.stdout.trim().split(/\r?\n/), [
-          path.join(fixture, "libs", "dpcpp-opencl", "mom.node"),
-          path.join(fixture, "libs", "dpcpp-opencl"),
-          [path.join(fixture, "libs", "dpcpp-opencl"),
-            path.join(fixture, "libs", "dpcpp-opencl", "hipSYCL"),
-            path.join(fixture, "libs", "dpcpp"), "/host/lib"].join(":"),
-        ]);
-        assert.doesNotMatch(opencl.stdout, /oneapi/);
+      const opencl = run(launcher, ["algos"], {
+        env: {
+          PATH: process.env["PATH"] ?? "",
+          MOM_GPU_BACKEND: "opencl",
+          MOM_NATIVE_PATH: path.join(fixture, "libs", "dpcpp-opencl", "mom.node"),
+          MOM_RUNTIME_DIR: path.join(fixture, "libs", "dpcpp-opencl"),
+          LD_LIBRARY_PATH: "/host/lib",
+        },
+      });
+      assert.equal(opencl.status, 0, opencl.stdout + opencl.stderr);
+      assert.deepEqual(opencl.stdout.trim().split(/\r?\n/), [
+        path.join(fixture, "libs", "dpcpp-opencl", "mom.node"),
+        path.join(fixture, "libs", "dpcpp-opencl"),
+        [path.join(fixture, "libs", "dpcpp-opencl"),
+          path.join(fixture, "libs", "dpcpp-opencl", "hipSYCL"),
+          path.join(fixture, "libs", "dpcpp"), "/host/lib"].join(":"),
+      ]);
+      assert.doesNotMatch(opencl.stdout, /oneapi/);
 
-        const explicitOneapi = run(launcher, ["algos"], {
-          env: {
-            PATH: process.env["PATH"] ?? "",
-            MOM_GPU_BACKEND: "opencl",
-            MOM_NATIVE_PATH: path.join(fixture, "libs", "oneapi", "mom.node"),
-            MOM_RUNTIME_DIR: path.join(fixture, "libs", "oneapi"),
-            LD_LIBRARY_PATH: "/host/lib",
-          },
-        });
-        assert.equal(explicitOneapi.status, 0, explicitOneapi.stdout + explicitOneapi.stderr);
-        assert.deepEqual(explicitOneapi.stdout.trim().split(/\r?\n/), [
-          path.join(fixture, "libs", "oneapi", "mom.node"),
-          path.join(fixture, "libs", "oneapi"),
-          [path.join(fixture, "libs", "oneapi"),
-            path.join(fixture, "libs", "oneapi", "hipSYCL"), "/host/lib"].join(":"),
-        ]);
-        assert.doesNotMatch(explicitOneapi.stdout, /dpcpp/);
-      } finally {
-        fs.rmSync(fixture, {recursive: true, force: true});
-      }
+      const explicitOneapi = run(launcher, ["algos"], {
+        env: {
+          PATH: process.env["PATH"] ?? "",
+          MOM_GPU_BACKEND: "opencl",
+          MOM_NATIVE_PATH: path.join(fixture, "libs", "oneapi", "mom.node"),
+          MOM_RUNTIME_DIR: path.join(fixture, "libs", "oneapi"),
+          LD_LIBRARY_PATH: "/host/lib",
+        },
+      });
+      assert.equal(explicitOneapi.status, 0, explicitOneapi.stdout + explicitOneapi.stderr);
+      assert.deepEqual(explicitOneapi.stdout.trim().split(/\r?\n/), [
+        path.join(fixture, "libs", "oneapi", "mom.node"),
+        path.join(fixture, "libs", "oneapi"),
+        [path.join(fixture, "libs", "oneapi"), path.join(fixture, "libs", "oneapi", "hipSYCL"), "/host/lib"].join(":"),
+      ]);
+      assert.doesNotMatch(explicitOneapi.stdout, /dpcpp/);
     });
   });
 
   test("Linux QEMU release wrapper re-enters emulation for fork and subprocess workers", {
     skip: process.platform === "win32",
-  }, () => {
+  }, (t) => {
     const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom qemu-wrapper-"));
     const packageDir = path.join(fixture, "package");
     const fakeBin = path.join(fixture, "bin");
@@ -889,99 +858,93 @@ ConvertTo-Json -InputObject $results -Compress
       'exec "$@"',
       "",
     ].join("\n"));
-    try {
-      for (const mode of ["fork", "spawn"]) {
-        fs.writeFileSync(qemuLog, "");
-        /** @type {NodeJS.ProcessEnv} */
-        const env = {
-          ...process.env,
-          MOM_QEMU_LOG: qemuLog,
-          PATH: `${fakeBin}${path.delimiter}${process.env["PATH"] || ""}`,
-        };
-        delete env["MOM_RELEASE_QEMU_CHILD"];
-        const result = spawnSync(wrapper, [mode], {cwd: packageDir, env, encoding: "utf8", timeout: 30000});
-        const qemuTrace = fs.existsSync(qemuLog) ? fs.readFileSync(qemuLog, "utf8") : "<missing>";
-        assert.equal(result.error, undefined,
-          `${mode}: ${result.error?.message || "spawn failed"}\n${result.stdout}\n${result.stderr}\n${qemuTrace}`);
-        assert.equal(result.status, 7, `${mode}: ${result.stdout}${result.stderr}`);
-        assert.match(result.stdout, /STREAM_READY:0[\s\S]*SENT:0/);
-        assert.match(result.stdout, /STREAM_READY:1[\s\S]*SENT:1/);
-        const invocations = fs.readFileSync(qemuLog, "utf8").trim().split(/\r?\n/);
-        assert.equal(invocations.length, 3, `${mode}: ${invocations.join(" | ")}`);
-        assert.ok(invocations.every((line) => line.includes("mom-bin.real")), mode);
-      }
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    for (const mode of ["fork", "spawn"]) {
+      fs.writeFileSync(qemuLog, "");
+      /** @type {NodeJS.ProcessEnv} */
+      const env = {
+        ...process.env,
+        MOM_QEMU_LOG: qemuLog,
+        PATH: `${fakeBin}${path.delimiter}${process.env["PATH"] || ""}`,
+      };
+      delete env["MOM_RELEASE_QEMU_CHILD"];
+      const result = spawnSync(wrapper, [mode], {cwd: packageDir, env, encoding: "utf8", timeout: 30000});
+      const qemuTrace = fs.existsSync(qemuLog) ? fs.readFileSync(qemuLog, "utf8") : "<missing>";
+      assert.equal(result.error, undefined,
+        `${mode}: ${result.error?.message || "spawn failed"}\n${result.stdout}\n${result.stderr}\n${qemuTrace}`);
+      assert.equal(result.status, 7, `${mode}: ${result.stdout}${result.stderr}`);
+      assert.match(result.stdout, /STREAM_READY:0[\s\S]*SENT:0/);
+      assert.match(result.stdout, /STREAM_READY:1[\s\S]*SENT:1/);
+      const invocations = fs.readFileSync(qemuLog, "utf8").trim().split(/\r?\n/);
+      assert.equal(invocations.length, 3, `${mode}: ${invocations.join(" | ")}`);
+      assert.ok(invocations.every((line) => line.includes("mom-bin.real")), mode);
     }
   });
 
   test("Linux combined archive preserves an existing output before publication", {
     skip: process.platform === "win32",
-  }, () => {
+  }, (t) => {
     const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-packager-"));
-    try {
-      const script = path.join(fixture, "scripts", "package-linux-combined.sh");
-      const buildRoot = path.join(fixture, "build", "lin", "Release");
-      const archive = path.join(fixture, "published.tgz");
-      const fakeBin = path.join(fixture, "fake-bin");
-      const dockerLog = path.join(fixture, "docker.log");
-      const npxLog = path.join(fixture, "npx.log");
-      const seaNode = path.join(fixture, "sea-node");
-      const compilerKeys = ["oneapi", "dpcpp", "dpcpp-opencl", "acpp-cuda", "acpp-hip"];
-      fs.mkdirSync(path.dirname(script), {recursive: true});
-      fs.mkdirSync(fakeBin);
-      fs.copyFileSync(PACKAGE_SCRIPT, script);
-      fs.chmodSync(script, 0o755);
-      for (const key of compilerKeys) {
-        fs.mkdirSync(path.join(buildRoot, key), {recursive: true});
-        const addon = path.join(buildRoot, key, "mom.node");
-        const contents = `${key}\n`;
-        fs.writeFileSync(addon, contents);
-        fs.writeFileSync(`${addon}.build-profile`, [
-          "schema=1", `worker=${key}`,
-          `sha256=${createHash("sha256").update(contents).digest("hex")}`,
-          "portable=1", "cpu=unset", "",
-        ].join("\n"));
-      }
-      fs.writeFileSync(archive, "old archive\n");
-      fs.writeFileSync(seaNode, "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2\n");
-      fs.chmodSync(seaNode, 0o755);
-      // This fixture fails at esbuild; no real ELF tools should be required or executed.
-      for (const tool of ["patchelf", "readelf"]) {writeExecutable(path.join(fakeBin, tool), "#!/bin/sh\nexit 99\n");}
-      writeExecutable(path.join(fakeBin, "docker"), [
-        "#!/usr/bin/env bash",
-        "set -euo pipefail",
-        'printf \'%s\\n\' "$*" >> "$DOCKER_LOG"',
-        'if [ "$#" -ge 2 ] && [ "$1" = image ] && [ "$2" = inspect ]; then exit 0; fi',
-        "exit 99",
-        "",
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    const script = path.join(fixture, "scripts", "package-linux-combined.sh");
+    const buildRoot = path.join(fixture, "build", "lin", "Release");
+    const archive = path.join(fixture, "published.tgz");
+    const fakeBin = path.join(fixture, "fake-bin");
+    const dockerLog = path.join(fixture, "docker.log");
+    const npxLog = path.join(fixture, "npx.log");
+    const seaNode = path.join(fixture, "sea-node");
+    const compilerKeys = ["oneapi", "dpcpp", "dpcpp-opencl", "acpp-cuda", "acpp-hip"];
+    fs.mkdirSync(path.dirname(script), {recursive: true});
+    fs.mkdirSync(fakeBin);
+    fs.copyFileSync(PACKAGE_SCRIPT, script);
+    fs.chmodSync(script, 0o755);
+    for (const key of compilerKeys) {
+      fs.mkdirSync(path.join(buildRoot, key), {recursive: true});
+      const addon = path.join(buildRoot, key, "mom.node");
+      const contents = `${key}\n`;
+      fs.writeFileSync(addon, contents);
+      fs.writeFileSync(`${addon}.build-profile`, [
+        "schema=1", `worker=${key}`,
+        `sha256=${createHash("sha256").update(contents).digest("hex")}`,
+        "portable=1", "cpu=unset", "",
       ].join("\n"));
-      writeExecutable(path.join(fakeBin, "npx"), [
-        "#!/usr/bin/env bash",
-        "set -euo pipefail",
-        'printf \'%s\\n\' "$*" >> "$NPX_LOG"',
-        "exit 37",
-        "",
-      ].join("\n"));
-
-      const result = run("bash", [script, "1.2.3", archive], {
-        cwd: fixture,
-        env: {
-          ...process.env,
-          DOCKER_LOG: dockerLog,
-          MOM_MULTICOMPILER_IMAGE: "fake-image",
-          NODE_BIN: seaNode,
-          NPX_LOG: npxLog,
-          PATH: `${fakeBin}${path.delimiter}${process.env["PATH"] ?? ""}`,
-        },
-      });
-      assert.equal(result.status, 37, result.stdout + result.stderr);
-      assert.deepEqual(fs.readFileSync(archive), Buffer.from("old archive\n"));
-      assert.equal(fs.existsSync(dockerLog), false, "Native packaging must not invoke Docker");
-      assert.match(fs.readFileSync(npxLog, "utf8"), /--no-install esbuild/);
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
     }
+    fs.writeFileSync(archive, "old archive\n");
+    fs.writeFileSync(seaNode, "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2\n");
+    fs.chmodSync(seaNode, 0o755);
+    // This fixture fails at esbuild; no real ELF tools should be required or executed.
+    for (const tool of ["patchelf", "readelf"]) {writeExecutable(path.join(fakeBin, tool), "#!/bin/sh\nexit 99\n");}
+    writeExecutable(path.join(fakeBin, "docker"), [
+      "#!/usr/bin/env bash",
+      "set -euo pipefail",
+      'printf \'%s\\n\' "$*" >> "$DOCKER_LOG"',
+      'if [ "$#" -ge 2 ] && [ "$1" = image ] && [ "$2" = inspect ]; then exit 0; fi',
+      "exit 99",
+      "",
+    ].join("\n"));
+    writeExecutable(path.join(fakeBin, "npx"), [
+      "#!/usr/bin/env bash",
+      "set -euo pipefail",
+      'printf \'%s\\n\' "$*" >> "$NPX_LOG"',
+      "exit 37",
+      "",
+    ].join("\n"));
+
+    const result = run("bash", [script, "1.2.3", archive], {
+      cwd: fixture,
+      env: {
+        ...process.env,
+        DOCKER_LOG: dockerLog,
+        MOM_MULTICOMPILER_IMAGE: "fake-image",
+        NODE_BIN: seaNode,
+        NPX_LOG: npxLog,
+        PATH: `${fakeBin}${path.delimiter}${process.env["PATH"] ?? ""}`,
+      },
+    });
+    assert.equal(result.status, 37, result.stdout + result.stderr);
+    assert.deepEqual(fs.readFileSync(archive), Buffer.from("old archive\n"));
+    assert.equal(fs.existsSync(dockerLog), false, "Native packaging must not invoke Docker");
+    assert.match(fs.readFileSync(npxLog, "utf8"), /--no-install esbuild/);
   });
 
   test("Linux combined archive publishes atomically and cleans failed stages", {
@@ -1077,99 +1040,96 @@ ConvertTo-Json -InputObject $results -Compress
     assert.notEqual(start, -1, "runtime normalization function is missing");
     assert.notEqual(end, -1, "runtime normalization function boundary is missing");
     const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom runtime-isolation-"));
-    try {
-      const libs = path.join(fixture, "package", "libs");
-      const runtime = path.join(libs, "dpcpp");
-      const nested = path.join(runtime, "hipSYCL", "ext", "llvm", "bin");
-      const shared = path.join(libs, "dpcpp-opencl");
-      const poison = path.join(fixture, "poison-sdk");
-      for (const dir of [nested, shared, poison]) {fs.mkdirSync(dir, {recursive: true});}
-      const dep = path.join(fixture, "dep.c");
-      const parent = path.join(fixture, "parent.c");
-      const main = path.join(fixture, "main.c");
-      fs.writeFileSync(dep, "int dep(void) { return VALUE; }\n");
-      fs.writeFileSync(parent, "extern int dep(void); int parent(void) { return dep() + EXTRA; }\n");
-      fs.writeFileSync(main,
-        '#include <stdio.h>\nextern int parent(void); int main(void) { printf("%d\\n", parent()); }\n');
-      /** @param {string[]} args */
-      const compile = (args) => {
-        const result = run("cc", args);
-        assert.equal(result.status, 0, result.stdout + result.stderr);
-        assert.equal(result.signal, null);
-      };
-      /** @type {Array<[string, number, number]>} */
-      const libraryConfigs = [[runtime, 7, 1], [poison, 70, 10]];
-      for (const [dir, value, extra] of libraryConfigs) {
-        compile(["-shared", "-fPIC", `-DVALUE=${value}`, dep, "-Wl,-soname,libfixture-dep.so",
-          "-o", path.join(dir, "libfixture-dep.so")]);
-        compile(["-shared", "-fPIC", `-DEXTRA=${extra}`, parent, `-L${dir}`, "-lfixture-dep",
-          "-Wl,-soname,libfixture-parent.so", "-Wl,--disable-new-dtags",
-          `-Wl,-rpath,${poison}:$ORIGIN`, "-o", path.join(dir, "libfixture-parent.so")]);
-      }
-      const tool = path.join(nested, "tool");
-      const sharedWorker = path.join(shared, "mom.node");
-      for (const file of [tool, sharedWorker]) {
-        compile([main, `-L${runtime}`, "-lfixture-parent", "-Wl,--disable-new-dtags",
-          `-Wl,-rpath,${poison}:$ORIGIN:$ORIGIN/llvm-to-backend::`, "-o", file]);
-      }
-      const object = path.join(runtime, "compiler-input.o");
-      compile(["-c", "-DVALUE=7", dep, "-o", object]);
-      const objectBefore = fs.readFileSync(object);
-      const sdkBefore = fs.readFileSync(path.join(poison, "libfixture-parent.so"));
-      const negative = run(tool, [], {env: {PATH: process.env["PATH"] ?? "", LD_LIBRARY_PATH: runtime}});
-      assert.equal(negative.status, 0, negative.stdout + negative.stderr);
-      assert.equal(negative.stdout, "80\n", "legacy SDK RPATH must demonstrate the poisoned host first");
-      const driver = path.join(fixture, "normalize.sh");
-      fs.writeFileSync(driver, makeDriver(source.slice(start, end + 2) +
-      '\nnormalize_runtime_elfs "$libs_dir/dpcpp"\nnormalize_runtime_elfs "$libs_dir/dpcpp-opencl"'));
-      const normalized = run("bash", [driver, libs]);
-      assert.equal(normalized.status, 0, normalized.stdout + normalized.stderr);
-      assert.equal(normalized.signal, null);
-      assert.deepEqual(fs.readFileSync(object), objectBefore, "relocatable compiler inputs must not be rewritten");
-      assert.deepEqual(fs.readFileSync(path.join(poison, "libfixture-parent.so")), sdkBefore,
-        "host SDK must not be modified");
-      const inspect = run("readelf", ["-d", tool]);
-      assert.equal(inspect.status, 0, inspect.stdout + inspect.stderr);
-      assert.match(inspect.stdout, /\(RUNPATH\)/);
-      assert.doesNotMatch(inspect.stdout, /\(RPATH\)|poison-sdk|::/);
-      assert.match(inspect.stdout, /\$ORIGIN\/llvm-to-backend/, "safe nested plugin search must survive");
-      for (const file of [tool, sharedWorker]) {
-        const isolated = run(file, [], {env: {PATH: process.env["PATH"] ?? ""}});
-        assert.equal(isolated.status, 0, isolated.stdout + isolated.stderr);
-        assert.equal(isolated.stdout, "8\n",
-          "both nested/transitive and dpcpp-opencl shared runtime must resolve package libraries");
-        const selected = run(file, [], {env: {PATH: process.env["PATH"] ?? "", LD_LIBRARY_PATH: `${runtime}:${poison}`}});
-        assert.equal(selected.status, 0, selected.stdout + selected.stderr);
-        assert.equal(selected.stdout, "8\n", "launcher-selected runtime must beat poisoned host library paths");
-      }
-      fs.renameSync(path.join(fixture, "package"), path.join(fixture, "relocated"));
-      const relocated = run(path.join(fixture, "relocated", "libs", "dpcpp", "hipSYCL", "ext", "llvm", "bin", "tool"),
-        [], {env: {PATH: process.env["PATH"] ?? ""}});
-      assert.equal(relocated.status, 0, relocated.stdout + relocated.stderr);
-      assert.equal(relocated.stdout, "8\n");
-      for (const dependency of ["../outside/libfixture-dep.so", "/host-sdk/libfixture-dep.so"]) {
-        const qualified = path.join(fixture, dependency.startsWith("/") ? "absolute-needed" : "relative-needed");
-        const qualifiedRuntime = path.join(qualified, "dpcpp");
-        fs.mkdirSync(qualifiedRuntime, {recursive: true});
-        fs.mkdirSync(path.join(qualified, "dpcpp-opencl"));
-        const file = path.join(qualifiedRuntime, "libfixture-parent.so");
-        fs.copyFileSync(path.join(poison, "libfixture-parent.so"), file);
-        const altered = run("patchelf", ["--replace-needed", "libfixture-dep.so", dependency, file]);
-        assert.equal(altered.status, 0, altered.stdout + altered.stderr);
-        const before = fs.readFileSync(file);
-        const rejected = run("bash", [driver, qualified]);
-        assert.notEqual(rejected.status, 0, "path-qualified dependencies bypass package search paths");
-        assert.match(rejected.stderr, /path-qualified DT_NEEDED/);
-        assert.deepEqual(fs.readFileSync(file), before, "rejection must precede any metadata rewrite");
-      }
-      const malformed = path.join(fixture, "malformed");
-      fs.mkdirSync(path.join(malformed, "dpcpp"), {recursive: true});
-      fs.mkdirSync(path.join(malformed, "dpcpp-opencl"));
-      fs.writeFileSync(path.join(malformed, "dpcpp", "bad.so"), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0]));
-      const refused = run("bash", [driver, malformed]);
-      assert.notEqual(refused.status, 0, "malformed ELF must fail normalization before publication");
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    const libs = path.join(fixture, "package", "libs");
+    const runtime = path.join(libs, "dpcpp");
+    const nested = path.join(runtime, "hipSYCL", "ext", "llvm", "bin");
+    const shared = path.join(libs, "dpcpp-opencl");
+    const poison = path.join(fixture, "poison-sdk");
+    for (const dir of [nested, shared, poison]) {fs.mkdirSync(dir, {recursive: true});}
+    const dep = path.join(fixture, "dep.c");
+    const parent = path.join(fixture, "parent.c");
+    const main = path.join(fixture, "main.c");
+    fs.writeFileSync(dep, "int dep(void) { return VALUE; }\n");
+    fs.writeFileSync(parent, "extern int dep(void); int parent(void) { return dep() + EXTRA; }\n");
+    fs.writeFileSync(main,
+      '#include <stdio.h>\nextern int parent(void); int main(void) { printf("%d\\n", parent()); }\n');
+    /** @param {string[]} args */
+    const compile = (args) => {
+      const result = run("cc", args);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.equal(result.signal, null);
+    };
+    /** @type {Array<[string, number, number]>} */
+    const libraryConfigs = [[runtime, 7, 1], [poison, 70, 10]];
+    for (const [dir, value, extra] of libraryConfigs) {
+      compile(["-shared", "-fPIC", `-DVALUE=${value}`, dep, "-Wl,-soname,libfixture-dep.so",
+        "-o", path.join(dir, "libfixture-dep.so")]);
+      compile(["-shared", "-fPIC", `-DEXTRA=${extra}`, parent, `-L${dir}`, "-lfixture-dep",
+        "-Wl,-soname,libfixture-parent.so", "-Wl,--disable-new-dtags",
+        `-Wl,-rpath,${poison}:$ORIGIN`, "-o", path.join(dir, "libfixture-parent.so")]);
     }
+    const tool = path.join(nested, "tool");
+    const sharedWorker = path.join(shared, "mom.node");
+    for (const file of [tool, sharedWorker]) {
+      compile([main, `-L${runtime}`, "-lfixture-parent", "-Wl,--disable-new-dtags",
+        `-Wl,-rpath,${poison}:$ORIGIN:$ORIGIN/llvm-to-backend::`, "-o", file]);
+    }
+    const object = path.join(runtime, "compiler-input.o");
+    compile(["-c", "-DVALUE=7", dep, "-o", object]);
+    const objectBefore = fs.readFileSync(object);
+    const sdkBefore = fs.readFileSync(path.join(poison, "libfixture-parent.so"));
+    const negative = run(tool, [], {env: {PATH: process.env["PATH"] ?? "", LD_LIBRARY_PATH: runtime}});
+    assert.equal(negative.status, 0, negative.stdout + negative.stderr);
+    assert.equal(negative.stdout, "80\n", "legacy SDK RPATH must demonstrate the poisoned host first");
+    const driver = path.join(fixture, "normalize.sh");
+    fs.writeFileSync(driver, makeDriver(source.slice(start, end + 2) +
+    '\nnormalize_runtime_elfs "$libs_dir/dpcpp"\nnormalize_runtime_elfs "$libs_dir/dpcpp-opencl"'));
+    const normalized = run("bash", [driver, libs]);
+    assert.equal(normalized.status, 0, normalized.stdout + normalized.stderr);
+    assert.equal(normalized.signal, null);
+    assert.deepEqual(fs.readFileSync(object), objectBefore, "relocatable compiler inputs must not be rewritten");
+    assert.deepEqual(fs.readFileSync(path.join(poison, "libfixture-parent.so")), sdkBefore,
+      "host SDK must not be modified");
+    const inspect = run("readelf", ["-d", tool]);
+    assert.equal(inspect.status, 0, inspect.stdout + inspect.stderr);
+    assert.match(inspect.stdout, /\(RUNPATH\)/);
+    assert.doesNotMatch(inspect.stdout, /\(RPATH\)|poison-sdk|::/);
+    assert.match(inspect.stdout, /\$ORIGIN\/llvm-to-backend/, "safe nested plugin search must survive");
+    for (const file of [tool, sharedWorker]) {
+      const isolated = run(file, [], {env: {PATH: process.env["PATH"] ?? ""}});
+      assert.equal(isolated.status, 0, isolated.stdout + isolated.stderr);
+      assert.equal(isolated.stdout, "8\n",
+        "both nested/transitive and dpcpp-opencl shared runtime must resolve package libraries");
+      const selected = run(file, [], {env: {PATH: process.env["PATH"] ?? "", LD_LIBRARY_PATH: `${runtime}:${poison}`}});
+      assert.equal(selected.status, 0, selected.stdout + selected.stderr);
+      assert.equal(selected.stdout, "8\n", "launcher-selected runtime must beat poisoned host library paths");
+    }
+    fs.renameSync(path.join(fixture, "package"), path.join(fixture, "relocated"));
+    const relocated = run(path.join(fixture, "relocated", "libs", "dpcpp", "hipSYCL", "ext", "llvm", "bin", "tool"),
+      [], {env: {PATH: process.env["PATH"] ?? ""}});
+    assert.equal(relocated.status, 0, relocated.stdout + relocated.stderr);
+    assert.equal(relocated.stdout, "8\n");
+    for (const dependency of ["../outside/libfixture-dep.so", "/host-sdk/libfixture-dep.so"]) {
+      const qualified = path.join(fixture, dependency.startsWith("/") ? "absolute-needed" : "relative-needed");
+      const qualifiedRuntime = path.join(qualified, "dpcpp");
+      fs.mkdirSync(qualifiedRuntime, {recursive: true});
+      fs.mkdirSync(path.join(qualified, "dpcpp-opencl"));
+      const file = path.join(qualifiedRuntime, "libfixture-parent.so");
+      fs.copyFileSync(path.join(poison, "libfixture-parent.so"), file);
+      const altered = run("patchelf", ["--replace-needed", "libfixture-dep.so", dependency, file]);
+      assert.equal(altered.status, 0, altered.stdout + altered.stderr);
+      const before = fs.readFileSync(file);
+      const rejected = run("bash", [driver, qualified]);
+      assert.notEqual(rejected.status, 0, "path-qualified dependencies bypass package search paths");
+      assert.match(rejected.stderr, /path-qualified DT_NEEDED/);
+      assert.deepEqual(fs.readFileSync(file), before, "rejection must precede any metadata rewrite");
+    }
+    const malformed = path.join(fixture, "malformed");
+    fs.mkdirSync(path.join(malformed, "dpcpp"), {recursive: true});
+    fs.mkdirSync(path.join(malformed, "dpcpp-opencl"));
+    fs.writeFileSync(path.join(malformed, "dpcpp", "bad.so"), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0]));
+    const refused = run("bash", [driver, malformed]);
+    assert.notEqual(refused.status, 0, "malformed ELF must fail normalization before publication");
   });
 });

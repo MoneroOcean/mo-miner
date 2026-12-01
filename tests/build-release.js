@@ -95,103 +95,100 @@ test.describe("Explicit Engineering archive build", {concurrency: false}, () => 
     }
   });
 
-  test("actual npm release invocation repeats the child environment and stops before packaging on failure", () => {
+  test("actual npm release invocation repeats the child environment and stops before packaging on failure", (t) => {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-npm-release-test-"));
-    try {
-      fs.mkdirSync(path.join(temp, "scripts"));
-      const metadata = require("../package.json");
-      fs.writeFileSync(path.join(temp, "package.json"), JSON.stringify({version: metadata.version,
-        scripts: {"build:release": metadata.scripts["build:release"], nested: "node scripts/nested.cjs"}}));
-      fs.copyFileSync(path.join(__dirname, "../scripts/build-release.js"), path.join(temp, "scripts/build-release.js"));
-      fs.copyFileSync(path.join(__dirname, "../scripts/build-environment.js"), path.join(temp, "scripts/build-environment.js"));
-      fs.copyFileSync(path.join(__dirname, "../scripts/build-source-inputs.js"), path.join(temp, "scripts/build-source-inputs.js"));
-      fs.writeFileSync(path.join(temp, "scripts/nested.cjs"), [
-        '"use strict";',
-        'const {spawn} = require("node:child_process");',
-        'const {normalizeBuildEnvironment} = require("./build-environment");',
-        'const child = spawn(process.execPath, [process.env.npm_execpath, "run", "build:release", "--", "--engineering-archive"],',
-        '  {env: normalizeBuildEnvironment(process.env), stdio: "inherit"});',
-        'child.on("error", () => {process.exitCode = 1;});',
-        'child.on("exit", code => {process.exitCode = code ?? 1;});',
-      ].join("\n"));
-      const preload = path.join(temp, "capture.cjs");
-      // Intercept the real CLI's builder boundary; npm and the release CLI still run normally.
-      fs.writeFileSync(preload, [
-        '"use strict";',
-        'require("node:child_process").spawnSync = (command, args, options) => {',
-        '  console.log("FIXTURE_RELEASE=" + JSON.stringify({command, args, cwd: options.cwd,',
-        "    path: options.env[Object.keys(options.env).find(key => /^path$/i.test(key))],",
-        "    force: options.env.MOM_FORCE_REBUILD,",
-        "    backend: options.env.MOM_GPU_BACKEND, portable: options.env.MOM_PORTABLE_BUILD,",
-        "    lifecycle: options.env.npm_lifecycle_event}));",
-        "  return {status: Number(process.env.FIXTURE_RELEASE_STATUS || 0)};",
-        "};",
-      ].join("\n"));
-      const npmCli = process.env["npm_execpath"];
-      const command = npmCli ? process.execPath : "npm";
-      const npmArgs = [...(npmCli ? [npmCli] : []), "run", "build:release", "--", "--engineering-archive"];
-      const baseEnv = normalizeBuildEnvironment(process.env);
-      if (process.platform === "win32") {
-        const pathKeys = Object.keys(baseEnv).filter(key => /^path$/i.test(key));
-        const pathValue = baseEnv[pathKeys[0] || "PATH"] || "";
-        for (const key of pathKeys) {delete baseEnv[key];}
-        baseEnv["PATH"] = pathValue;
-      }
-      /** @type {NodeJS.ProcessEnv} */
-      const childEnv = {...baseEnv, NODE_OPTIONS: `--require=${JSON.stringify(preload)}`,
-        MOM_FORCE_REBUILD: "0", MOM_CPU_MARCH: "", MOM_LINUX_BUILD_PLAN_ONLY: "0",
-        MOM_DPCPP_IMPL: "", MOM_COMBINED_TARGETS: "", FIXTURE_RELEASE_STATUS: "0",
-        npm_config_update_notifier: "false", npm_config_audit: "false", npm_config_fund: "false"};
-      const direct = spawnSync(process.execPath, ["scripts/build-release.js", "--engineering-archive"], {
-        cwd: temp, encoding: "utf8", timeout: 20000, env: childEnv});
-      assert.equal(direct.status, 0, direct.stderr);
-      const directPaths = direct.stdout.split(/\r?\n/).filter(line => line.startsWith("FIXTURE_RELEASE="))
-        .map(line => JSON.parse(line.slice("FIXTURE_RELEASE=".length)).path);
-      /** @type {{command: string, args: string[], cwd: string, path: string, force: string,
-       * backend: string, portable: string, lifecycle: string}[][]} */
-      const repeated = [];
-      for (const status of [0, 0, 37]) {
-        const result = spawnSync(command, npmArgs, {cwd: temp, encoding: "utf8", timeout: 20000,
-          shell: !npmCli && process.platform === "win32",
-          env: {...childEnv, FIXTURE_RELEASE_STATUS: String(status)}});
-        assert.equal(result.error, undefined);
-        assert.equal(result.status, status);
-        const calls = result.stdout.split(/\r?\n/).filter(line => line.startsWith("FIXTURE_RELEASE="))
-          .map(line => JSON.parse(line.slice("FIXTURE_RELEASE=".length)));
-        assert.equal(calls.length, process.platform === "linux" || status !== 0 ? 1 : 2);
-        for (const call of calls) {
-          assert.equal(call.cwd, temp);
-          assert.equal(call.force, "0");
-          assert.equal(call.backend, "all");
-          assert.equal(call.portable, "1");
-          assert.equal(call.lifecycle, "build:release");
-          assert.equal(typeof call.path, "string");
-        }
-        assert.deepEqual(calls.map(call => call.path), directPaths.slice(0, calls.length));
-        repeated.push(calls);
-      }
-      assert.deepEqual(repeated[0], repeated[1]);
-      assert.deepEqual(repeated[2], repeated[0]?.slice(0, 1));
-      // A deliberate caller .bin path is not npm scaffolding and remains compiler context.
-      const callerPath = path.join(temp, "node_modules/.bin") + path.delimiter + (childEnv["PATH"] || "");
-      const changed = spawnSync(command, npmArgs, {cwd: temp, encoding: "utf8", timeout: 20000,
-        shell: !npmCli && process.platform === "win32", env: {...childEnv, PATH: callerPath}});
-      assert.equal(changed.status, 0);
-      const changedPaths = changed.stdout.split(/\r?\n/).filter(line => line.startsWith("FIXTURE_RELEASE="))
-        .map(line => JSON.parse(line.slice("FIXTURE_RELEASE=".length)).path);
-      assert.deepEqual(changedPaths, directPaths.map(() => callerPath));
-      assert.notDeepEqual(changedPaths, directPaths);
-      const nested = spawnSync(command, [...(npmCli ? [npmCli] : []), "run", "nested"], {
-        cwd: temp, encoding: "utf8", timeout: 20000,
-        shell: !npmCli && process.platform === "win32", env: childEnv});
-      assert.equal(nested.error, undefined);
-      assert.equal(nested.status, 0);
-      const nestedCalls = nested.stdout.split(/\r?\n/).filter(line => line.startsWith("FIXTURE_RELEASE="))
-        .map(line => JSON.parse(line.slice("FIXTURE_RELEASE=".length)));
-      assert.deepEqual(nestedCalls, repeated[0]);
-    } finally {
-      fs.rmSync(temp, {recursive: true, force: true});
+    t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+    fs.mkdirSync(path.join(temp, "scripts"));
+    const metadata = require("../package.json");
+    fs.writeFileSync(path.join(temp, "package.json"), JSON.stringify({version: metadata.version,
+      scripts: {"build:release": metadata.scripts["build:release"], nested: "node scripts/nested.cjs"}}));
+    fs.copyFileSync(path.join(__dirname, "../scripts/build-release.js"), path.join(temp, "scripts/build-release.js"));
+    fs.copyFileSync(path.join(__dirname, "../scripts/build-environment.js"), path.join(temp, "scripts/build-environment.js"));
+    fs.copyFileSync(path.join(__dirname, "../scripts/build-source-inputs.js"), path.join(temp, "scripts/build-source-inputs.js"));
+    fs.writeFileSync(path.join(temp, "scripts/nested.cjs"), [
+      '"use strict";',
+      'const {spawn} = require("node:child_process");',
+      'const {normalizeBuildEnvironment} = require("./build-environment");',
+      'const child = spawn(process.execPath, [process.env.npm_execpath, "run", "build:release", "--", "--engineering-archive"],',
+      '  {env: normalizeBuildEnvironment(process.env), stdio: "inherit"});',
+      'child.on("error", () => {process.exitCode = 1;});',
+      'child.on("exit", code => {process.exitCode = code ?? 1;});',
+    ].join("\n"));
+    const preload = path.join(temp, "capture.cjs");
+    // Intercept the real CLI's builder boundary; npm and the release CLI still run normally.
+    fs.writeFileSync(preload, [
+      '"use strict";',
+      'require("node:child_process").spawnSync = (command, args, options) => {',
+      '  console.log("FIXTURE_RELEASE=" + JSON.stringify({command, args, cwd: options.cwd,',
+      "    path: options.env[Object.keys(options.env).find(key => /^path$/i.test(key))],",
+      "    force: options.env.MOM_FORCE_REBUILD,",
+      "    backend: options.env.MOM_GPU_BACKEND, portable: options.env.MOM_PORTABLE_BUILD,",
+      "    lifecycle: options.env.npm_lifecycle_event}));",
+      "  return {status: Number(process.env.FIXTURE_RELEASE_STATUS || 0)};",
+      "};",
+    ].join("\n"));
+    const npmCli = process.env["npm_execpath"];
+    const command = npmCli ? process.execPath : "npm";
+    const npmArgs = [...(npmCli ? [npmCli] : []), "run", "build:release", "--", "--engineering-archive"];
+    const baseEnv = normalizeBuildEnvironment(process.env);
+    if (process.platform === "win32") {
+      const pathKeys = Object.keys(baseEnv).filter(key => /^path$/i.test(key));
+      const pathValue = baseEnv[pathKeys[0] || "PATH"] || "";
+      for (const key of pathKeys) {delete baseEnv[key];}
+      baseEnv["PATH"] = pathValue;
     }
+    /** @type {NodeJS.ProcessEnv} */
+    const childEnv = {...baseEnv, NODE_OPTIONS: `--require=${JSON.stringify(preload)}`,
+      MOM_FORCE_REBUILD: "0", MOM_CPU_MARCH: "", MOM_LINUX_BUILD_PLAN_ONLY: "0",
+      MOM_DPCPP_IMPL: "", MOM_COMBINED_TARGETS: "", FIXTURE_RELEASE_STATUS: "0",
+      npm_config_update_notifier: "false", npm_config_audit: "false", npm_config_fund: "false"};
+    const direct = spawnSync(process.execPath, ["scripts/build-release.js", "--engineering-archive"], {
+      cwd: temp, encoding: "utf8", timeout: 20000, env: childEnv});
+    assert.equal(direct.status, 0, direct.stderr);
+    const directPaths = direct.stdout.split(/\r?\n/).filter(line => line.startsWith("FIXTURE_RELEASE="))
+      .map(line => JSON.parse(line.slice("FIXTURE_RELEASE=".length)).path);
+    /** @type {{command: string, args: string[], cwd: string, path: string, force: string,
+     * backend: string, portable: string, lifecycle: string}[][]} */
+    const repeated = [];
+    for (const status of [0, 0, 37]) {
+      const result = spawnSync(command, npmArgs, {cwd: temp, encoding: "utf8", timeout: 20000,
+        shell: !npmCli && process.platform === "win32",
+        env: {...childEnv, FIXTURE_RELEASE_STATUS: String(status)}});
+      assert.equal(result.error, undefined);
+      assert.equal(result.status, status);
+      const calls = result.stdout.split(/\r?\n/).filter(line => line.startsWith("FIXTURE_RELEASE="))
+        .map(line => JSON.parse(line.slice("FIXTURE_RELEASE=".length)));
+      assert.equal(calls.length, process.platform === "linux" || status !== 0 ? 1 : 2);
+      for (const call of calls) {
+        assert.equal(call.cwd, temp);
+        assert.equal(call.force, "0");
+        assert.equal(call.backend, "all");
+        assert.equal(call.portable, "1");
+        assert.equal(call.lifecycle, "build:release");
+        assert.equal(typeof call.path, "string");
+      }
+      assert.deepEqual(calls.map(call => call.path), directPaths.slice(0, calls.length));
+      repeated.push(calls);
+    }
+    assert.deepEqual(repeated[0], repeated[1]);
+    assert.deepEqual(repeated[2], repeated[0]?.slice(0, 1));
+    // A deliberate caller .bin path is not npm scaffolding and remains compiler context.
+    const callerPath = path.join(temp, "node_modules/.bin") + path.delimiter + (childEnv["PATH"] || "");
+    const changed = spawnSync(command, npmArgs, {cwd: temp, encoding: "utf8", timeout: 20000,
+      shell: !npmCli && process.platform === "win32", env: {...childEnv, PATH: callerPath}});
+    assert.equal(changed.status, 0);
+    const changedPaths = changed.stdout.split(/\r?\n/).filter(line => line.startsWith("FIXTURE_RELEASE="))
+      .map(line => JSON.parse(line.slice("FIXTURE_RELEASE=".length)).path);
+    assert.deepEqual(changedPaths, directPaths.map(() => callerPath));
+    assert.notDeepEqual(changedPaths, directPaths);
+    const nested = spawnSync(command, [...(npmCli ? [npmCli] : []), "run", "nested"], {
+      cwd: temp, encoding: "utf8", timeout: 20000,
+      shell: !npmCli && process.platform === "win32", env: childEnv});
+    assert.equal(nested.error, undefined);
+    assert.equal(nested.status, 0);
+    const nestedCalls = nested.stdout.split(/\r?\n/).filter(line => line.startsWith("FIXTURE_RELEASE="))
+      .map(line => JSON.parse(line.slice("FIXTURE_RELEASE=".length)));
+    assert.deepEqual(nestedCalls, repeated[0]);
   });
 
   test("release builds override targeted workers without mutating caller environment", () => {
@@ -262,60 +259,57 @@ test.describe("Explicit Engineering archive build", {concurrency: false}, () => 
 
   test("Linux release owns the shared lock across build and packaging, including package-only", {
     skip: process.platform !== "linux",
-  }, () => {
+  }, (t) => {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-lock space-"));
-    try {
-      assert.equal(spawnSync("git", ["init", "--quiet", temp]).status, 0);
-      const lockDir = path.join(temp, ".git", "mom-locks");
-      const lock = path.join(lockDir, `mom-r-sh-${process.getuid?.()}.build.lock`);
-      fs.mkdirSync(lockDir);
-      fs.writeFileSync(lock, "");
-      const builder = path.join(temp, "builder space.sh");
-      const packager = path.join(temp, "packager space.sh");
-      const checkLock = 'if [ "$FIXTURE_REQUIRE_LOCK" = 1 ] && flock -n "$FIXTURE_LOCK" true; then exit 91; fi\n';
-      fs.writeFileSync(builder, "set -eu\n" + checkLock +
-        // eslint-disable-next-line no-template-curly-in-string -- Bash parameter expansion.
-        '[ "${MOM_NATIVE_BUILD_LOCK:-0}" = 1 ] || [ "${MOM_R_SH:-0}" = 1 ] || exit 92\nprintf "build\\n" >> "$FIXTURE_EVENTS"\nexit "$FIXTURE_BUILD_STATUS"\n');
-      fs.writeFileSync(packager, "set -eu\n" + checkLock +
-        '[ "$1" = 9.8.7 ] || exit 93\nprintf "package\\n" >> "$FIXTURE_EVENTS"\n');
-      const events = path.join(temp, "events");
-      for (const owner of ["release", "container", "native-dev"]) {
-        for (const packageOnly of [false, true]) {
-          for (const status of [0, 37]) {
-            fs.writeFileSync(events, "");
-            let calls = 0;
-            const result = buildRelease("linux", "x64", {MOM_RELEASE_VERSION: "9.8.7",
-              MOM_DEV_HOST: "1", MOM_R_SH: owner === "container" ? "1" : "0",
-              MOM_NATIVE_BUILD_LOCK: owner === "native-dev" ? "1" : "0"}, packageOnly,
-            (command, args, options) => {
-              calls++;
-              // Exercise the actual lifecycle shell, substituting only its producer paths.
-              const forwarded = args.map(arg => arg.endsWith("multicompiler-entrypoint.sh") ? builder :
-                arg.endsWith("package-linux-combined.sh") ? packager : arg);
-              // Stand in for the development parent's already-held lock without Docker.
-              const child = spawnSync(owner === "release" ? command : "flock",
-                owner === "release" ? forwarded : [lock, command, ...forwarded],
-                {cwd: temp, encoding: "utf8", timeout: 5000,
-                  env: {...process.env, ...options.env, FIXTURE_LOCK: lock, FIXTURE_EVENTS: events,
-                    FIXTURE_REQUIRE_LOCK: "1", FIXTURE_BUILD_STATUS: String(status)}});
-              assert.equal(child.error, undefined);
-              return child;
-            });
-            assert.equal(result, packageOnly ? 0 : status);
-            assert.equal(calls, 1);
-            assert.equal(fs.readFileSync(events, "utf8"), packageOnly ? "package\n" :
-              status === 0 ? "build\npackage\n" : "build\n");
-            assert.equal(spawnSync("flock", ["-n", lock, "true"]).status, 0);
-          }
+    t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+    assert.equal(spawnSync("git", ["init", "--quiet", temp]).status, 0);
+    const lockDir = path.join(temp, ".git", "mom-locks");
+    const lock = path.join(lockDir, `mom-r-sh-${process.getuid?.()}.build.lock`);
+    fs.mkdirSync(lockDir);
+    fs.writeFileSync(lock, "");
+    const builder = path.join(temp, "builder space.sh");
+    const packager = path.join(temp, "packager space.sh");
+    const checkLock = 'if [ "$FIXTURE_REQUIRE_LOCK" = 1 ] && flock -n "$FIXTURE_LOCK" true; then exit 91; fi\n';
+    fs.writeFileSync(builder, "set -eu\n" + checkLock +
+      // eslint-disable-next-line no-template-curly-in-string -- Bash parameter expansion.
+      '[ "${MOM_NATIVE_BUILD_LOCK:-0}" = 1 ] || [ "${MOM_R_SH:-0}" = 1 ] || exit 92\nprintf "build\\n" >> "$FIXTURE_EVENTS"\nexit "$FIXTURE_BUILD_STATUS"\n');
+    fs.writeFileSync(packager, "set -eu\n" + checkLock +
+      '[ "$1" = 9.8.7 ] || exit 93\nprintf "package\\n" >> "$FIXTURE_EVENTS"\n');
+    const events = path.join(temp, "events");
+    for (const owner of ["release", "container", "native-dev"]) {
+      for (const packageOnly of [false, true]) {
+        for (const status of [0, 37]) {
+          fs.writeFileSync(events, "");
+          let calls = 0;
+          const result = buildRelease("linux", "x64", {MOM_RELEASE_VERSION: "9.8.7",
+            MOM_DEV_HOST: "1", MOM_R_SH: owner === "container" ? "1" : "0",
+            MOM_NATIVE_BUILD_LOCK: owner === "native-dev" ? "1" : "0"}, packageOnly,
+          (command, args, options) => {
+            calls++;
+            // Exercise the actual lifecycle shell, substituting only its producer paths.
+            const forwarded = args.map(arg => arg.endsWith("multicompiler-entrypoint.sh") ? builder :
+              arg.endsWith("package-linux-combined.sh") ? packager : arg);
+            // Stand in for the development parent's already-held lock without Docker.
+            const child = spawnSync(owner === "release" ? command : "flock",
+              owner === "release" ? forwarded : [lock, command, ...forwarded],
+              {cwd: temp, encoding: "utf8", timeout: 5000,
+                env: {...process.env, ...options.env, FIXTURE_LOCK: lock, FIXTURE_EVENTS: events,
+                  FIXTURE_REQUIRE_LOCK: "1", FIXTURE_BUILD_STATUS: String(status)}});
+            assert.equal(child.error, undefined);
+            return child;
+          });
+          assert.equal(result, packageOnly ? 0 : status);
+          assert.equal(calls, 1);
+          assert.equal(fs.readFileSync(events, "utf8"), packageOnly ? "package\n" :
+            status === 0 ? "build\npackage\n" : "build\n");
+          assert.equal(spawnSync("flock", ["-n", lock, "true"]).status, 0);
         }
       }
-      assert.ok(fs.existsSync(lockDir));
-      const entrypoint = fs.readFileSync(path.join(__dirname, "../scripts/multicompiler-entrypoint.sh"), "utf8");
-      assert.match(entrypoint, /if \[ "\$\{MOM_DEV_HOST:-0\}" = 1 \] && \[ "\$\{MOM_NATIVE_BUILD_LOCK:-0\}" != 1 \] && \[ "\$\{MOM_R_SH:-0\}" != 1 \]; then/);
-      assert.match(entrypoint, /flock 9\n {2}export MOM_NATIVE_BUILD_LOCK=1\nfi/);
-    } finally {
-      fs.rmSync(temp, {recursive: true, force: true});
     }
+    assert.ok(fs.existsSync(lockDir));
+    const entrypoint = fs.readFileSync(path.join(__dirname, "../scripts/multicompiler-entrypoint.sh"), "utf8");
+    assert.match(entrypoint, /if \[ "\$\{MOM_DEV_HOST:-0\}" = 1 \] && \[ "\$\{MOM_NATIVE_BUILD_LOCK:-0\}" != 1 \] && \[ "\$\{MOM_R_SH:-0\}" != 1 \]; then/);
+    assert.match(entrypoint, /flock 9\n {2}export MOM_NATIVE_BUILD_LOCK=1\nfi/);
   });
 
   test("release builds reject inherited controls that skip or change policy workers", () => {

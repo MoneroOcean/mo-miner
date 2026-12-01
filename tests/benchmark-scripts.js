@@ -882,7 +882,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       }
     });
 
-    test("GPU benchmark runner stops promptly on a split compute-core error", () => {
+    test("GPU benchmark runner stops promptly on a split compute-core error", (t) => {
       const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-gpu-benchmark-error-test-"));
       const outputPath = path.join(temp, "report.json");
       fs.writeFileSync(path.join(temp, "mom.js"), `
@@ -900,23 +900,20 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       process.exitCode = 2;
     }
   `);
-      try {
-        const started = Date.now();
-        const output = spawnSync(process.execPath, [require.resolve("../scripts/benchmark-gpu-algos"),
-          "--output", outputPath, "--label", "fixture", "--samples", "1", "--warmup-samples", "0",
-          "--timeout-ms", "30000", "--algos", "fake",
-        ], {cwd: temp, encoding: "utf8", timeout: 5000});
-        assert.equal(output.error, undefined);
-        assert.equal(output.signal, null);
-        assert.equal(output.status, 1);
-        assert.equal(output.stdout, "\n=== fixture: fake (gpu1) ===\nERROR: Compute core error: fixture\n");
-        assert.match(output.stderr, /fixture failed: fake=compute-error/);
-        assert.ok(Date.now() - started < 5000);
-        const report = JSON.parse(fs.readFileSync(outputPath, "utf8"));
-        assert.equal(report.results[0]?.status, "compute-error");
-      } finally {
-        fs.rmSync(temp, {recursive: true, force: true});
-      }
+      t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+      const started = Date.now();
+      const output = spawnSync(process.execPath, [require.resolve("../scripts/benchmark-gpu-algos"),
+        "--output", outputPath, "--label", "fixture", "--samples", "1", "--warmup-samples", "0",
+        "--timeout-ms", "30000", "--algos", "fake",
+      ], {cwd: temp, encoding: "utf8", timeout: 5000});
+      assert.equal(output.error, undefined);
+      assert.equal(output.signal, null);
+      assert.equal(output.status, 1);
+      assert.equal(output.stdout, "\n=== fixture: fake (gpu1) ===\nERROR: Compute core error: fixture\n");
+      assert.match(output.stderr, /fixture failed: fake=compute-error/);
+      assert.ok(Date.now() - started < 5000);
+      const report = JSON.parse(fs.readFileSync(outputPath, "utf8"));
+      assert.equal(report.results[0]?.status, "compute-error");
     });
 
     test("release gate options reject ineffective limits", () => {
@@ -988,21 +985,18 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       assert.deepEqual(notices, ["Release benchmark still waiting for cooperative cleanup."]);
     });
 
-    test("release lifecycle chatter is opt-in deployment debug", async () => {
+    test("release lifecycle chatter is opt-in deployment debug", async (t) => {
       const previousError = console.error;
       /** @type {string[]} */
       const notices = [];
       console.error = (...args) => notices.push(args.join(" "));
-      try {
-        await runReleaseFixture("slow-close");
-        assert.equal(notices.some((notice) => notice.startsWith("[perf] ")), false);
+      t.after(() => {console.error = previousError;});
+      await runReleaseFixture("slow-close");
+      assert.equal(notices.some((notice) => notice.startsWith("[perf] ")), false);
 
-        notices.length = 0;
-        await runReleaseFixture("slow-close", "fake", "intel-linux", 2000, undefined, undefined, releaseFixture, true);
-        assert.ok(notices.includes("[perf] fake: requesting cooperative close"));
-      } finally {
-        console.error = previousError;
-      }
+      notices.length = 0;
+      await runReleaseFixture("slow-close", "fake", "intel-linux", 2000, undefined, undefined, releaseFixture, true);
+      assert.ok(notices.includes("[perf] fake: requesting cooperative close"));
     });
 
     for (const silent of [false, true]) {
@@ -1336,7 +1330,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
 
     test("host installer preserves an explicit GPU vendor selection across sudo", {
       skip: process.platform === "win32",
-    }, () => {
+    }, (t) => {
       const installer = path.join(__dirname, "..", "scripts", "install.sh");
       const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-install-sudo-test-"));
       const bin = path.join(temp, "bin");
@@ -1365,28 +1359,25 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         assert.equal(result.status, 77, `${result.stdout}\n${result.stderr}`);
         return fs.readFileSync(argsPath, "utf8").trim().split(/\r?\n/);
       };
-      try {
-        assert.deepEqual(run({MOM_INSTALL_GPU_VENDORS: "nvidia"}), [
-          "--preserve-env=MOM_INSTALL_GPU_VENDORS", "--", installer, "--fixture-argument",
-        ]);
-        assert.deepEqual(run({ROCM_PATH: "/fixture/rocm"}), [
-          "--preserve-env=ROCM_PATH", "--", installer, "--fixture-argument",
-        ]);
-        assert.deepEqual(run({HIP_PATH: "/fixture/hip"}), [
-          "--preserve-env=HIP_PATH", "--", installer, "--fixture-argument",
-        ]);
-        assert.deepEqual(run({
-          MOM_INSTALL_GPU_VENDORS: "nvidia", ROCM_PATH: "/fixture/rocm", HIP_PATH: "/fixture/hip",
-        }), ["--preserve-env=MOM_INSTALL_GPU_VENDORS,ROCM_PATH,HIP_PATH", "--", installer, "--fixture-argument"]);
-        assert.deepEqual(run({}), ["--", installer, "--fixture-argument"]);
-      } finally {
-        fs.rmSync(temp, {recursive: true, force: true});
-      }
+      t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+      assert.deepEqual(run({MOM_INSTALL_GPU_VENDORS: "nvidia"}), [
+        "--preserve-env=MOM_INSTALL_GPU_VENDORS", "--", installer, "--fixture-argument",
+      ]);
+      assert.deepEqual(run({ROCM_PATH: "/fixture/rocm"}), [
+        "--preserve-env=ROCM_PATH", "--", installer, "--fixture-argument",
+      ]);
+      assert.deepEqual(run({HIP_PATH: "/fixture/hip"}), [
+        "--preserve-env=HIP_PATH", "--", installer, "--fixture-argument",
+      ]);
+      assert.deepEqual(run({
+        MOM_INSTALL_GPU_VENDORS: "nvidia", ROCM_PATH: "/fixture/rocm", HIP_PATH: "/fixture/hip",
+      }), ["--preserve-env=MOM_INSTALL_GPU_VENDORS,ROCM_PATH,HIP_PATH", "--", installer, "--fixture-argument"]);
+      assert.deepEqual(run({}), ["--", installer, "--fixture-argument"]);
     });
 
     test("host installer adds the sudo user only to missing GPU access groups", {
       skip: process.platform === "win32",
-    }, () => {
+    }, (t) => {
       const installer = path.join(__dirname, "..", "scripts", "install.sh");
       const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-install-groups-test-"));
       const bin = path.join(temp, "bin");
@@ -1420,35 +1411,32 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         SUDO_USER: "fixture-user",
         PATH: `${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`,
       };
-      try {
-        const result = spawnSync("bash", [installer], {encoding: "utf8", env});
-        assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
-        assert.equal(fs.readFileSync(usermodLog, "utf8").trim(), "-aG render -- fixture-user");
-        assert.match(result.stdout, /Added fixture-user to the GPU access group\(s\): render/);
-        assert.match(result.stdout, /Sign out and back in/);
+      t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+      const result = spawnSync("bash", [installer], {encoding: "utf8", env});
+      assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+      assert.equal(fs.readFileSync(usermodLog, "utf8").trim(), "-aG render -- fixture-user");
+      assert.match(result.stdout, /Added fixture-user to the GPU access group\(s\): render/);
+      assert.match(result.stdout, /Sign out and back in/);
 
-        fs.rmSync(usermodLog);
-        const complete = spawnSync("bash", [installer], {encoding: "utf8", env: {
-          ...env, MOM_FIXTURE_GROUPS: "fixture-user render video",
-        }});
-        assert.equal(complete.status, 0, `${complete.stdout}\n${complete.stderr}`);
-        assert.equal(fs.existsSync(usermodLog), false);
-        assert.doesNotMatch(complete.stdout, /Added fixture-user/);
+      fs.rmSync(usermodLog);
+      const complete = spawnSync("bash", [installer], {encoding: "utf8", env: {
+        ...env, MOM_FIXTURE_GROUPS: "fixture-user render video",
+      }});
+      assert.equal(complete.status, 0, `${complete.stdout}\n${complete.stderr}`);
+      assert.equal(fs.existsSync(usermodLog), false);
+      assert.doesNotMatch(complete.stdout, /Added fixture-user/);
 
-        const directRootEnv = {...env};
-        delete directRootEnv["SUDO_UID"];
-        delete directRootEnv["SUDO_USER"];
-        const directRoot = spawnSync("bash", [installer], {encoding: "utf8", env: directRootEnv});
-        assert.equal(directRoot.status, 0, `${directRoot.stdout}\n${directRoot.stderr}`);
-        assert.equal(fs.existsSync(usermodLog), false);
-      } finally {
-        fs.rmSync(temp, {recursive: true, force: true});
-      }
+      const directRootEnv = {...env};
+      delete directRootEnv["SUDO_UID"];
+      delete directRootEnv["SUDO_USER"];
+      const directRoot = spawnSync("bash", [installer], {encoding: "utf8", env: directRootEnv});
+      assert.equal(directRoot.status, 0, `${directRoot.stdout}\n${directRoot.stderr}`);
+      assert.equal(fs.existsSync(usermodLog), false);
     });
 
     test("host installer does not add distro ROCm beside a coherent vendor core", {
       skip: process.platform === "win32",
-    }, () => {
+    }, (t) => {
       const sourceInstaller = path.join(__dirname, "..", "scripts", "install.sh");
       const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-install-rocm-test-"));
       const installer = path.join(temp, "install.sh");
@@ -1489,27 +1477,24 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       };
       delete env["ROCM_PATH"];
       delete env["HIP_PATH"];
-      try {
-        const preserved = spawnSync("bash", [installer], {encoding: "utf8", env});
-        assert.equal(preserved.status, 0, `${preserved.stdout}\n${preserved.stderr}`);
-        assert.match(preserved.stdout, /keeping the coherent ROCm core .*core-7\.14\/lib/);
-        const preservedApt = fs.readFileSync(aptLog, "utf8");
-        assert.match(preservedApt, /install -y --no-install-recommends libomp5/);
-        assert.doesNotMatch(preservedApt, /libamdhip64/);
+      t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+      const preserved = spawnSync("bash", [installer], {encoding: "utf8", env});
+      assert.equal(preserved.status, 0, `${preserved.stdout}\n${preserved.stderr}`);
+      assert.match(preserved.stdout, /keeping the coherent ROCm core .*core-7\.14\/lib/);
+      const preservedApt = fs.readFileSync(aptLog, "utf8");
+      assert.match(preservedApt, /install -y --no-install-recommends libomp5/);
+      assert.doesNotMatch(preservedApt, /libamdhip64/);
 
-        fs.rmSync(path.join(rocm, "lib", "libhiprtc-builtins.so.7"));
-        fs.rmSync(aptLog);
-        const installed = spawnSync("bash", [installer], {encoding: "utf8", env});
-        assert.equal(installed.status, 0, `${installed.stdout}\n${installed.stderr}`);
-        assert.match(fs.readFileSync(aptLog, "utf8"), /libamdhip64-7 libamdhip64-dev libhiprtc7 libhiprtc-builtins7/);
-      } finally {
-        fs.rmSync(temp, {recursive: true, force: true});
-      }
+      fs.rmSync(path.join(rocm, "lib", "libhiprtc-builtins.so.7"));
+      fs.rmSync(aptLog);
+      const installed = spawnSync("bash", [installer], {encoding: "utf8", env});
+      assert.equal(installed.status, 0, `${installed.stdout}\n${installed.stderr}`);
+      assert.match(fs.readFileSync(aptLog, "utf8"), /libamdhip64-7 libamdhip64-dev libhiprtc7 libhiprtc-builtins7/);
     });
 
     test("host installer preserves complete CUDA roots and rejects unsafe roots before download", {
       skip: process.platform === "win32",
-    }, () => {
+    }, (t) => {
       const sourceInstaller = path.join(__dirname, "..", "scripts", "install.sh");
       const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-install-cuda-test-"));
       const installer = path.join(temp, "install.sh");
@@ -1582,73 +1567,70 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         path.join(cudaTarget, "lib64", "libnvrtc.so.12"),
         path.join(cudaTarget, "lib64", "libnvrtc-builtins.so.12"),
       ];
-      try {
-        fs.mkdirSync(path.dirname(ptxas), {recursive: true});
-        fs.mkdirSync(include, {recursive: true});
-        fs.mkdirSync(path.dirname(headers[3]), {recursive: true});
-        fs.mkdirSync(path.dirname(libdevice), {recursive: true});
-        fs.mkdirSync(path.dirname(libraries[0]), {recursive: true});
-        fs.writeFileSync(ptxas, "ptxas fixture");
-        fs.chmodSync(ptxas, 0o755);
-        for (const header of headers) {fs.writeFileSync(header, "CUDA fixture");}
-        fs.writeFileSync(libdevice, "libdevice fixture");
-        for (const library of libraries) {fs.writeFileSync(library, "NVRTC fixture");}
-        fs.symlinkSync(cudaTarget, cudaRoot, "dir");
-        const linkTarget = fs.readlinkSync(cudaRoot);
-        /** @type {Map<string, Buffer>} */
-        const sdkBytes = new Map();
-        for (const file of [ptxas, ...headers, libdevice, ...libraries]) {sdkBytes.set(file, fs.readFileSync(file));}
+      t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+      fs.mkdirSync(path.dirname(ptxas), {recursive: true});
+      fs.mkdirSync(include, {recursive: true});
+      fs.mkdirSync(path.dirname(headers[3]), {recursive: true});
+      fs.mkdirSync(path.dirname(libdevice), {recursive: true});
+      fs.mkdirSync(path.dirname(libraries[0]), {recursive: true});
+      fs.writeFileSync(ptxas, "ptxas fixture");
+      fs.chmodSync(ptxas, 0o755);
+      for (const header of headers) {fs.writeFileSync(header, "CUDA fixture");}
+      fs.writeFileSync(libdevice, "libdevice fixture");
+      for (const library of libraries) {fs.writeFileSync(library, "NVRTC fixture");}
+      fs.symlinkSync(cudaTarget, cudaRoot, "dir");
+      const linkTarget = fs.readlinkSync(cudaRoot);
+      /** @type {Map<string, Buffer>} */
+      const sdkBytes = new Map();
+      for (const file of [ptxas, ...headers, libdevice, ...libraries]) {sdkBytes.set(file, fs.readFileSync(file));}
 
-        const complete = run();
-        assert.equal(complete.status, 0, `${complete.stdout}\n${complete.stderr}`);
-        assert.match(complete.stdout, /Keeping the complete CUDA source-JIT toolkit/);
-        assert.doesNotMatch(complete.stdout, /Installing the NVIDIA source-JIT toolchain/);
-        assert.equal(fs.lstatSync(cudaRoot).isSymbolicLink(), true);
-        assert.equal(fs.readlinkSync(cudaRoot), linkTarget);
-        for (const [file, bytes] of sdkBytes) {assert.deepEqual(fs.readFileSync(file), bytes);}
-        assert.equal(fs.existsSync(payloadRoot), false);
-        assert.equal(fs.existsSync(ldConfig), false);
-        assertNoToolkitDownload();
+      const complete = run();
+      assert.equal(complete.status, 0, `${complete.stdout}\n${complete.stderr}`);
+      assert.match(complete.stdout, /Keeping the complete CUDA source-JIT toolkit/);
+      assert.doesNotMatch(complete.stdout, /Installing the NVIDIA source-JIT toolchain/);
+      assert.equal(fs.lstatSync(cudaRoot).isSymbolicLink(), true);
+      assert.equal(fs.readlinkSync(cudaRoot), linkTarget);
+      for (const [file, bytes] of sdkBytes) {assert.deepEqual(fs.readFileSync(file), bytes);}
+      assert.equal(fs.existsSync(payloadRoot), false);
+      assert.equal(fs.existsSync(ldConfig), false);
+      assertNoToolkitDownload();
 
-        fs.rmSync(headers[2]);
-        resetLog();
-        const missing = run();
-        assert.notEqual(missing.status, 0, `${missing.stdout}\n${missing.stderr}`);
-        assert.match(missing.stderr, /repair the existing CUDA installation/);
-        assert.equal(fs.lstatSync(cudaRoot).isSymbolicLink(), true);
-        assert.equal(fs.readlinkSync(cudaRoot), linkTarget);
-        assert.equal(fs.existsSync(payloadRoot), false);
-        assertNoToolkitDownload();
+      fs.rmSync(headers[2]);
+      resetLog();
+      const missing = run();
+      assert.notEqual(missing.status, 0, `${missing.stdout}\n${missing.stderr}`);
+      assert.match(missing.stderr, /repair the existing CUDA installation/);
+      assert.equal(fs.lstatSync(cudaRoot).isSymbolicLink(), true);
+      assert.equal(fs.readlinkSync(cudaRoot), linkTarget);
+      assert.equal(fs.existsSync(payloadRoot), false);
+      assertNoToolkitDownload();
 
-        fs.writeFileSync(headers[2], "CUDA fixture");
-        fs.rmSync(cudaRoot);
-        const danglingTarget = path.join(temp, "missing-cuda-target");
-        fs.symlinkSync(danglingTarget, cudaRoot, "dir");
-        resetLog();
-        const dangling = run();
-        assert.notEqual(dangling.status, 0, `${dangling.stdout}\n${dangling.stderr}`);
-        assert.match(dangling.stderr, /repair the existing CUDA installation/);
-        assert.equal(fs.lstatSync(cudaRoot).isSymbolicLink(), true);
-        assert.equal(fs.readlinkSync(cudaRoot), danglingTarget);
-        assert.equal(fs.existsSync(payloadRoot), false);
-        assertNoToolkitDownload();
+      fs.writeFileSync(headers[2], "CUDA fixture");
+      fs.rmSync(cudaRoot);
+      const danglingTarget = path.join(temp, "missing-cuda-target");
+      fs.symlinkSync(danglingTarget, cudaRoot, "dir");
+      resetLog();
+      const dangling = run();
+      assert.notEqual(dangling.status, 0, `${dangling.stdout}\n${dangling.stderr}`);
+      assert.match(dangling.stderr, /repair the existing CUDA installation/);
+      assert.equal(fs.lstatSync(cudaRoot).isSymbolicLink(), true);
+      assert.equal(fs.readlinkSync(cudaRoot), danglingTarget);
+      assert.equal(fs.existsSync(payloadRoot), false);
+      assertNoToolkitDownload();
 
-        fs.rmSync(cudaRoot);
-        resetLog();
-        const absent = run();
-        assert.notEqual(absent.status, 0, `${absent.stdout}\n${absent.stderr}`);
-        assert.match(absent.stdout, /Installing the NVIDIA source-JIT toolchain/);
-        assert.match(fs.readFileSync(aptLog, "utf8"), /\bdownload\b/);
-        assert.equal(fs.existsSync(cudaRoot), false);
-        assert.equal(fs.existsSync(payloadRoot), false);
-      } finally {
-        fs.rmSync(temp, {recursive: true, force: true});
-      }
+      fs.rmSync(cudaRoot);
+      resetLog();
+      const absent = run();
+      assert.notEqual(absent.status, 0, `${absent.stdout}\n${absent.stderr}`);
+      assert.match(absent.stdout, /Installing the NVIDIA source-JIT toolchain/);
+      assert.match(fs.readFileSync(aptLog, "utf8"), /\bdownload\b/);
+      assert.equal(fs.existsSync(cudaRoot), false);
+      assert.equal(fs.existsSync(payloadRoot), false);
     });
 
     test("Linux development installer cleans only dedicated workspace names", {
       skip: process.platform !== "linux",
-    }, () => {
+    }, (t) => {
       const scripts = path.join(__dirname, "..", "scripts");
       const linux = path.join(scripts, "install-dev.sh");
       for (const workspace of ["/", "/tmp/compiler-workspace"]) {
@@ -1664,27 +1646,24 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       fs.writeFileSync(path.join(validationBin, "id"), "#!/bin/sh\nprintf '%s\\n' 0\n");
       fs.chmodSync(path.join(validationBin, "id"), 0o755);
       const validationEnv = {...process.env, PATH: `${validationBin}${path.delimiter}${process.env["PATH"] ?? ""}`};
-      try {
-        const validation = spawnSync("bash", [linux, "--component", "base", "--validate-only",
-          "--workspace", validationWorkspace], {encoding: "utf8", env: validationEnv});
-        assert.equal(validation.error, undefined, validation.error?.message);
-        assert.equal(validation.status, 0, validation.stderr);
-        assert.equal(fs.existsSync(validationWorkspace), false);
+      t.after(() => fs.rmSync(validationParent, {recursive: true, force: true}));
+      const validation = spawnSync("bash", [linux, "--component", "base", "--validate-only",
+        "--workspace", validationWorkspace], {encoding: "utf8", env: validationEnv});
+      assert.equal(validation.error, undefined, validation.error?.message);
+      assert.equal(validation.status, 0, validation.stderr);
+      assert.equal(fs.existsSync(validationWorkspace), false);
 
-        const wrongMarkerWorkspace = path.join(validationParent, "mom-dev-wrong-marker");
-        const wrongMarker = path.join(wrongMarkerWorkspace, ".mom-dev-workspace");
-        const sentinel = path.join(wrongMarkerWorkspace, "sentinel");
-        fs.mkdirSync(wrongMarkerWorkspace);
-        fs.writeFileSync(wrongMarker, "wrong marker");
-        fs.writeFileSync(sentinel, "keep");
-        const wrongMarkerResult = spawnSync("bash", [linux, "--component", "base",
-          "--workspace", wrongMarkerWorkspace], {encoding: "utf8", env: validationEnv});
-        assert.equal(wrongMarkerResult.status, 2, wrongMarkerResult.stderr);
-        assert.match(wrongMarkerResult.stderr, /\.mom-dev-workspace marker/);
-        assert.equal(fs.readFileSync(sentinel, "utf8"), "keep");
-      } finally {
-        fs.rmSync(validationParent, {recursive: true, force: true});
-      }
+      const wrongMarkerWorkspace = path.join(validationParent, "mom-dev-wrong-marker");
+      const wrongMarker = path.join(wrongMarkerWorkspace, ".mom-dev-workspace");
+      const sentinel = path.join(wrongMarkerWorkspace, "sentinel");
+      fs.mkdirSync(wrongMarkerWorkspace);
+      fs.writeFileSync(wrongMarker, "wrong marker");
+      fs.writeFileSync(sentinel, "keep");
+      const wrongMarkerResult = spawnSync("bash", [linux, "--component", "base",
+        "--workspace", wrongMarkerWorkspace], {encoding: "utf8", env: validationEnv});
+      assert.equal(wrongMarkerResult.status, 2, wrongMarkerResult.stderr);
+      assert.match(wrongMarkerResult.stderr, /\.mom-dev-workspace marker/);
+      assert.equal(fs.readFileSync(sentinel, "utf8"), "keep");
     });
 
     test("Windows development installer requires dedicated owned workspaces", () => {
@@ -1823,7 +1802,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
 
     test("development installer rejects invalid configuration before privilege escalation", {
       skip: process.platform === "win32",
-    }, () => {
+    }, (t) => {
       const linux = path.join(__dirname, "..", "scripts", "install-dev.sh");
       const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-dev-config-test-"));
       const bin = path.join(temp, "bin");
@@ -1867,32 +1846,29 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         ["MOM_LLVM_VERSION", "0"],
         ["MOM_BUILD_JOBS", "0"],
       ];
-      try {
-        for (const [name, value] of invalid) {
-          fs.rmSync(activity, {force: true});
-          const result = spawnSync("bash", [linux, "--component", "base", "--validate-only"], {
-            encoding: "utf8",
-            env: {
-              ...process.env,
-              ...valid,
-              [name]: value,
-              MOM_INSTALLER_ACTIVITY: activity,
-              PATH: `${bin}${path.delimiter}${process.env["PATH"] ?? ""}`,
-            },
-          });
-          assert.equal(result.status, 2, `${name}: ${result.stderr}`);
-          assert.equal(result.stderr.trim().split(/\r?\n/).length, 1, result.stderr);
-          assert.match(result.stderr, new RegExp(name));
-          assert.equal(fs.existsSync(activity), false, `${name} triggered activity`);
-        }
-      } finally {
-        fs.rmSync(temp, {recursive: true, force: true});
+      t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+      for (const [name, value] of invalid) {
+        fs.rmSync(activity, {force: true});
+        const result = spawnSync("bash", [linux, "--component", "base", "--validate-only"], {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            ...valid,
+            [name]: value,
+            MOM_INSTALLER_ACTIVITY: activity,
+            PATH: `${bin}${path.delimiter}${process.env["PATH"] ?? ""}`,
+          },
+        });
+        assert.equal(result.status, 2, `${name}: ${result.stderr}`);
+        assert.equal(result.stderr.trim().split(/\r?\n/).length, 1, result.stderr);
+        assert.match(result.stderr, new RegExp(name));
+        assert.equal(fs.existsSync(activity), false, `${name} triggered activity`);
       }
     });
 
     test("Linux validate-only runs unprivileged while installation still escalates", {
       skip: process.platform === "win32",
-    }, () => {
+    }, (t) => {
       const linux = path.join(__dirname, "..", "scripts", "install-dev.sh");
       const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-dev-validate-privilege-test-"));
       const bin = path.join(temp, "bin"), activity = path.join(temp, "activity");
@@ -1908,26 +1884,23 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       const env = {...process.env, MOM_INSTALLER_ACTIVITY: activity,
         PATH: `${bin}${path.delimiter}${process.env["PATH"] ?? ""}`};
       const workspace = path.join(temp, "mom-dev-validate-only");
-      try {
-        const validation = spawnSync("bash", [linux, "--component", "base", "--validate-only",
-          "--workspace", workspace], {encoding: "utf8", env});
-        assert.equal(validation.error, undefined, validation.error?.message);
-        assert.equal(validation.status, 0, validation.stderr);
-        assert.equal(fs.existsSync(activity), false, "read-only validation must not invoke sudo");
-        assert.equal(fs.existsSync(workspace), false, "read-only validation must not create its workspace");
+      t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+      const validation = spawnSync("bash", [linux, "--component", "base", "--validate-only",
+        "--workspace", workspace], {encoding: "utf8", env});
+      assert.equal(validation.error, undefined, validation.error?.message);
+      assert.equal(validation.status, 0, validation.stderr);
+      assert.equal(fs.existsSync(activity), false, "read-only validation must not invoke sudo");
+      assert.equal(fs.existsSync(workspace), false, "read-only validation must not create its workspace");
 
-        const installation = spawnSync("bash", [linux, "--component", "base", "--workspace",
-          path.join(temp, "mom-dev-install")], {encoding: "utf8", env});
-        assert.equal(installation.status, 99, installation.stderr);
-        assert.equal(fs.readFileSync(activity, "utf8"), "sudo\n", "installation should retain privilege escalation");
-      } finally {
-        fs.rmSync(temp, {recursive: true, force: true});
-      }
+      const installation = spawnSync("bash", [linux, "--component", "base", "--workspace",
+        path.join(temp, "mom-dev-install")], {encoding: "utf8", env});
+      assert.equal(installation.status, 99, installation.stderr);
+      assert.equal(fs.readFileSync(activity, "utf8"), "sudo\n", "installation should retain privilege escalation");
     });
 
     test("CUTLASS shell installer rejects files and symlinks before download", {
       skip: process.platform === "win32",
-    }, () => {
+    }, (t) => {
       const script = path.join(__dirname, "..", "scripts", "install-cutlass.sh");
       const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-cutlass-safety-test-"));
       const run = (/** @type {string} */ destination, /** @type {string} */ curlCalled) => spawnSync("bash", [
@@ -1935,41 +1908,38 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         'source "$1"; curl() { : > "$MOM_CURL_CALLED"; return 97; }; install_cutlass_headers "$2"',
         "mom-cutlass-safety", script, destination,
       ], {encoding: "utf8", env: {...process.env, MOM_CURL_CALLED: curlCalled}});
-      try {
-        const curlCalled = path.join(temp, "curl-called");
-        const file = path.join(temp, "destination-file");
-        fs.writeFileSync(file, "sentinel");
-        const fileResult = run(file, curlCalled);
-        assert.notEqual(fileResult.status, 0);
-        assert.match(fileResult.stderr, /not a directory/);
-        assert.equal(fs.readFileSync(file, "utf8"), "sentinel");
-        assert.equal(fs.existsSync(curlCalled), false);
+      t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+      const curlCalled = path.join(temp, "curl-called");
+      const file = path.join(temp, "destination-file");
+      fs.writeFileSync(file, "sentinel");
+      const fileResult = run(file, curlCalled);
+      assert.notEqual(fileResult.status, 0);
+      assert.match(fileResult.stderr, /not a directory/);
+      assert.equal(fs.readFileSync(file, "utf8"), "sentinel");
+      assert.equal(fs.existsSync(curlCalled), false);
 
-        const target = path.join(temp, "target");
-        const link = path.join(temp, "destination-link");
-        fs.mkdirSync(target);
-        fs.writeFileSync(path.join(target, "sentinel"), "sentinel");
-        fs.symlinkSync(target, link, "dir");
-        const linkResult = run(link, curlCalled);
-        assert.notEqual(linkResult.status, 0);
-        assert.match(linkResult.stderr, /destination symlink/);
-        assert.equal(fs.readFileSync(path.join(target, "sentinel"), "utf8"), "sentinel");
-        assert.equal(fs.existsSync(curlCalled), false);
+      const target = path.join(temp, "target");
+      const link = path.join(temp, "destination-link");
+      fs.mkdirSync(target);
+      fs.writeFileSync(path.join(target, "sentinel"), "sentinel");
+      fs.symlinkSync(target, link, "dir");
+      const linkResult = run(link, curlCalled);
+      assert.notEqual(linkResult.status, 0);
+      assert.match(linkResult.stderr, /destination symlink/);
+      assert.equal(fs.readFileSync(path.join(target, "sentinel"), "utf8"), "sentinel");
+      assert.equal(fs.existsSync(curlCalled), false);
 
-        const destination = path.join(temp, "destination");
-        const marker = path.join(destination, ".mom-version");
-        const sentinel = path.join(temp, "marker-sentinel");
-        fs.mkdirSync(destination);
-        fs.writeFileSync(sentinel, "keep");
-        fs.symlinkSync(sentinel, marker, "file");
-        const markerResult = run(destination, curlCalled);
-        assert.notEqual(markerResult.status, 0);
-        assert.match(markerResult.stderr, /version marker symlink/);
-        assert.equal(fs.existsSync(curlCalled), false);
-        assert.equal(fs.readFileSync(sentinel, "utf8"), "keep");
-      } finally {
-        fs.rmSync(temp, {recursive: true, force: true});
-      }
+      const destination = path.join(temp, "destination");
+      const marker = path.join(destination, ".mom-version");
+      const sentinel = path.join(temp, "marker-sentinel");
+      fs.mkdirSync(destination);
+      fs.writeFileSync(sentinel, "keep");
+      fs.symlinkSync(sentinel, marker, "file");
+      const markerResult = run(destination, curlCalled);
+      assert.notEqual(markerResult.status, 0);
+      assert.match(markerResult.stderr, /version marker symlink/);
+      assert.equal(fs.existsSync(curlCalled), false);
+      assert.equal(fs.readFileSync(sentinel, "utf8"), "keep");
     });
 
     test("release extractors reject unsafe workspaces and archive paths", {skip: process.platform === "win32"}, (t) => {
@@ -2120,7 +2090,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
 
     test("Linux deployment packaging forwards custom release version and archive", {
       skip: process.platform === "win32",
-    }, () => {
+    }, (t) => {
       const sourceRoot = path.join(__dirname, "..");
       const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-deploy-args-test-"));
       const scriptRoot = path.join(temp, "scripts");
@@ -2183,51 +2153,48 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
           PATH: `${bin}${path.delimiter}${process.env["PATH"] ?? ""}`,
         },
       });
-      try {
-        const result = runDeploy(evidenceRoot);
-        assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
-        assert.deepEqual(fs.readFileSync(path.join(temp, "build-args"), "utf8").trim().split(/\r?\n/), [
-          "1", "all", "all", "0", "0", "9.8.7", "npm", "run", "build:release", "--", "--engineering-archive", "--package-only",
-        ]);
-        assert.deepEqual(fs.readFileSync(argsPath, "utf8").trim().split(/\r?\n/), ["9.8.7"]);
-        const dockerArgs = fs.readFileSync(dockerArgsPath, "utf8").trim().split(/\r?\n/);
-        assert.ok(dockerArgs.includes("MOM_RELEASE_ARCHIVE=mom-v9.8.7-lin.tgz"));
-        assert.ok(dockerArgs.includes(`${path.join(evidenceRoot, "nvidia-linux")}:/mom-perf-evidence`));
-        assert.ok(dockerArgs.includes("MOM_RELEASE_PERF_EVIDENCE_DIR=/mom-perf-evidence"));
-        assert.match(dockerArgs.join("\n"), /export MOM_BENCHMARK_GRACEFUL_ONLY=1/);
-        const user = os.userInfo();
-        assert.ok(dockerArgs.includes(`MOM_RELEASE_PERF_EVIDENCE_UID=${user.uid}`));
-        assert.ok(dockerArgs.includes(`MOM_RELEASE_PERF_EVIDENCE_GID=${user.gid}`));
-        assert.equal(fs.statSync(evidenceRoot).mode & 0o777, 0o700);
-        assert.equal(fs.statSync(path.join(evidenceRoot, "nvidia-linux")).mode & 0o777, 0o700);
+      t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+      const result = runDeploy(evidenceRoot);
+      assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+      assert.deepEqual(fs.readFileSync(path.join(temp, "build-args"), "utf8").trim().split(/\r?\n/), [
+        "1", "all", "all", "0", "0", "9.8.7", "npm", "run", "build:release", "--", "--engineering-archive", "--package-only",
+      ]);
+      assert.deepEqual(fs.readFileSync(argsPath, "utf8").trim().split(/\r?\n/), ["9.8.7"]);
+      const dockerArgs = fs.readFileSync(dockerArgsPath, "utf8").trim().split(/\r?\n/);
+      assert.ok(dockerArgs.includes("MOM_RELEASE_ARCHIVE=mom-v9.8.7-lin.tgz"));
+      assert.ok(dockerArgs.includes(`${path.join(evidenceRoot, "nvidia-linux")}:/mom-perf-evidence`));
+      assert.ok(dockerArgs.includes("MOM_RELEASE_PERF_EVIDENCE_DIR=/mom-perf-evidence"));
+      assert.match(dockerArgs.join("\n"), /export MOM_BENCHMARK_GRACEFUL_ONLY=1/);
+      const user = os.userInfo();
+      assert.ok(dockerArgs.includes(`MOM_RELEASE_PERF_EVIDENCE_UID=${user.uid}`));
+      assert.ok(dockerArgs.includes(`MOM_RELEASE_PERF_EVIDENCE_GID=${user.gid}`));
+      assert.equal(fs.statSync(evidenceRoot).mode & 0o777, 0o700);
+      assert.equal(fs.statSync(path.join(evidenceRoot, "nvidia-linux")).mode & 0o777, 0o700);
 
-        const rootTarget = path.join(temp, "evidence-root-target");
-        const rootLink = path.join(temp, "evidence-root-link");
-        fs.mkdirSync(rootTarget);
-        fs.symlinkSync(rootTarget, rootLink);
-        fs.rmSync(dockerArgsPath, {force: true});
-        const rootSymlink = runDeploy(rootLink);
-        assert.equal(rootSymlink.status, 1, `${rootSymlink.stdout}\n${rootSymlink.stderr}`);
-        assert.match(rootSymlink.stderr, /MOM_RELEASE_PERF_EVIDENCE_DIR must not be a symlink/);
-        assert.equal(fs.existsSync(dockerArgsPath), false, "reject root symlinks before Docker dispatch");
+      const rootTarget = path.join(temp, "evidence-root-target");
+      const rootLink = path.join(temp, "evidence-root-link");
+      fs.mkdirSync(rootTarget);
+      fs.symlinkSync(rootTarget, rootLink);
+      fs.rmSync(dockerArgsPath, {force: true});
+      const rootSymlink = runDeploy(rootLink);
+      assert.equal(rootSymlink.status, 1, `${rootSymlink.stdout}\n${rootSymlink.stderr}`);
+      assert.match(rootSymlink.stderr, /MOM_RELEASE_PERF_EVIDENCE_DIR must not be a symlink/);
+      assert.equal(fs.existsSync(dockerArgsPath), false, "reject root symlinks before Docker dispatch");
 
-        const platformDir = path.join(evidenceRoot, "nvidia-linux");
-        const platformTarget = path.join(temp, "platform-evidence-target");
-        fs.mkdirSync(platformTarget);
-        fs.rmSync(platformDir, {recursive: true, force: true});
-        fs.symlinkSync(platformTarget, platformDir);
-        const platformSymlink = runDeploy(evidenceRoot);
-        assert.equal(platformSymlink.status, 1, `${platformSymlink.stdout}\n${platformSymlink.stderr}`);
-        assert.match(platformSymlink.stderr, /Performance evidence directory must not be a symlink/);
-        assert.equal(fs.existsSync(dockerArgsPath), false, "reject platform symlinks before Docker dispatch");
-      } finally {
-        fs.rmSync(temp, {recursive: true, force: true});
-      }
+      const platformDir = path.join(evidenceRoot, "nvidia-linux");
+      const platformTarget = path.join(temp, "platform-evidence-target");
+      fs.mkdirSync(platformTarget);
+      fs.rmSync(platformDir, {recursive: true, force: true});
+      fs.symlinkSync(platformTarget, platformDir);
+      const platformSymlink = runDeploy(evidenceRoot);
+      assert.equal(platformSymlink.status, 1, `${platformSymlink.stdout}\n${platformSymlink.stderr}`);
+      assert.match(platformSymlink.stderr, /Performance evidence directory must not be a symlink/);
+      assert.equal(fs.existsSync(dockerArgsPath), false, "reject platform symlinks before Docker dispatch");
     });
 
     test("dev container binds its repository and forwards npm arguments while preserving cache and stdin", {
       skip: process.platform === "win32",
-    }, () => {
+    }, (t) => {
       const sourceRoot = path.join(__dirname, "..");
       const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-r-sh-cache-test-"));
       const bin = path.join(temp, "bin");
@@ -2287,52 +2254,49 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         {name: "intel-integrated-uppercase", expected: "SYCL_CACHE_PERSISTENT=1", integrated: true,
           backend: "INTEL_IGPU"},
       ];
-      try {
-        for (const [index, testCase] of cases.entries()) {
-          const capture = path.join(temp, testCase.name + ".docker-args");
-          /** @type {NodeJS.ProcessEnv} */
-          const env = {...baseEnv, R_SH_CAPTURE: capture, MOM_GPU_LOCK_KEY: "cache-test-" + index};
-          if (testCase.setting !== undefined) {env["SYCL_CACHE_PERSISTENT"] = testCase.setting;}
-          if (testCase.stdin) {env["MOM_CONTAINER_STDIN"] = "1";}
-          if (testCase.integrated) {
-            env["MOM_GPU_BACKEND"] = testCase.backend || "intel_igpu";
-            delete env["MOM_GPU_TEST_VENDORS"];
-          }
-          if (testCase.npm) {
-            env["PATH"] = bin + path.delimiter + (process.env["PATH"] || "");
-            env["npm_config_update_notifier"] = "false";
-            env["npm_config_audit"] = "false";
-            env["npm_config_fund"] = "false";
-          }
-          const command = testCase.npm ? "npm" : "bash";
-          const commandArgs = testCase.npm
-            ? ["--prefix", temp, "run", "--silent", "dev", "--", ...forwarded]
-            : [copiedRsh, ...forwarded];
-          const result = spawnSync(command, commandArgs, {cwd: os.tmpdir(), encoding: "utf8", timeout: 10000, env});
-          assert.equal(result.error, undefined, result.error?.message);
-          assert.equal(result.status, 0, testCase.name + ": " + result.stderr);
-          const args = fs.readFileSync(capture, "utf8").trimEnd().split(/\r?\n/);
-          assert.deepEqual(args.slice(-forwarded.length), forwarded);
-          assert.ok(args.includes("--init"), "container init must reap orphaned helper descendants");
-          assert.ok(args.some((value) => value.includes(`source=${temp},`)));
-
-          const persistent = args.filter((value) => value.startsWith("SYCL_CACHE_PERSISTENT="));
-          assert.deepEqual(persistent, [testCase.expected]);
-          const envIndex = args.findIndex((value, position) =>
-            value === "--env" && args[position + 1] === testCase.expected);
-          assert.notEqual(envIndex, -1);
-          const cacheMounts = args.filter((value, position) => value === volume && args[position - 1] === "--mount");
-          assert.deepEqual(cacheMounts, [volume]);
-          assert.equal(args.filter((value) => value === "--gpus").length, 0);
-          assert.equal(args.includes("-i"), testCase.stdin === true);
-          if (testCase.integrated) {
-            assert.ok(args.includes("MOM_GPU_BACKEND=intel_igpu"));
-            assert.ok(args.includes("MOM_GPU_TEST_VENDORS=intel"));
-            assert.equal(args.includes("MOM_GPU_TEST_VENDORS=intel_igpu"), false);
-          }
+      t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+      for (const [index, testCase] of cases.entries()) {
+        const capture = path.join(temp, testCase.name + ".docker-args");
+        /** @type {NodeJS.ProcessEnv} */
+        const env = {...baseEnv, R_SH_CAPTURE: capture, MOM_GPU_LOCK_KEY: "cache-test-" + index};
+        if (testCase.setting !== undefined) {env["SYCL_CACHE_PERSISTENT"] = testCase.setting;}
+        if (testCase.stdin) {env["MOM_CONTAINER_STDIN"] = "1";}
+        if (testCase.integrated) {
+          env["MOM_GPU_BACKEND"] = testCase.backend || "intel_igpu";
+          delete env["MOM_GPU_TEST_VENDORS"];
         }
-      } finally {
-        fs.rmSync(temp, {recursive: true, force: true});
+        if (testCase.npm) {
+          env["PATH"] = bin + path.delimiter + (process.env["PATH"] || "");
+          env["npm_config_update_notifier"] = "false";
+          env["npm_config_audit"] = "false";
+          env["npm_config_fund"] = "false";
+        }
+        const command = testCase.npm ? "npm" : "bash";
+        const commandArgs = testCase.npm
+          ? ["--prefix", temp, "run", "--silent", "dev", "--", ...forwarded]
+          : [copiedRsh, ...forwarded];
+        const result = spawnSync(command, commandArgs, {cwd: os.tmpdir(), encoding: "utf8", timeout: 10000, env});
+        assert.equal(result.error, undefined, result.error?.message);
+        assert.equal(result.status, 0, testCase.name + ": " + result.stderr);
+        const args = fs.readFileSync(capture, "utf8").trimEnd().split(/\r?\n/);
+        assert.deepEqual(args.slice(-forwarded.length), forwarded);
+        assert.ok(args.includes("--init"), "container init must reap orphaned helper descendants");
+        assert.ok(args.some((value) => value.includes(`source=${temp},`)));
+
+        const persistent = args.filter((value) => value.startsWith("SYCL_CACHE_PERSISTENT="));
+        assert.deepEqual(persistent, [testCase.expected]);
+        const envIndex = args.findIndex((value, position) =>
+          value === "--env" && args[position + 1] === testCase.expected);
+        assert.notEqual(envIndex, -1);
+        const cacheMounts = args.filter((value, position) => value === volume && args[position - 1] === "--mount");
+        assert.deepEqual(cacheMounts, [volume]);
+        assert.equal(args.filter((value) => value === "--gpus").length, 0);
+        assert.equal(args.includes("-i"), testCase.stdin === true);
+        if (testCase.integrated) {
+          assert.ok(args.includes("MOM_GPU_BACKEND=intel_igpu"));
+          assert.ok(args.includes("MOM_GPU_TEST_VENDORS=intel"));
+          assert.equal(args.includes("MOM_GPU_TEST_VENDORS=intel_igpu"), false);
+        }
       }
     });
 
@@ -2376,66 +2340,61 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       assert.deepEqual(summary, {tests: 1, passed: 1, skipped: 0});
     });
 
-    test("release benchmark writes private per-algorithm evidence", async () => {
+    test("release benchmark writes private per-algorithm evidence", async (t) => {
       const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-evidence-test-"));
       const evidenceRoot = path.join(temp, "evidence");
-      try {
-        fs.mkdirSync(evidenceRoot, {mode: 0o755});
-        const summary = await runReleaseFixture("clean", "fake", "intel-linux", 30000, evidenceRoot);
-        assert.deepEqual(summary, {tests: 1, passed: 1, skipped: 0});
-        const files = fs.readdirSync(evidenceRoot).sort();
-        assert.deepEqual(files, ["fake.metadata.json", "fake.stderr.log", "fake.stdout.log"]);
-        if (process.platform !== "win32") {
-          assert.equal(fs.statSync(evidenceRoot).mode & 0o777, 0o700);
-          for (const file of files) {assert.equal(fs.statSync(path.join(evidenceRoot, file)).mode & 0o777, 0o600);}
-        }
-        const metadata = JSON.parse(fs.readFileSync(path.join(evidenceRoot, "fake.metadata.json"), "utf8"));
-        assert.equal(metadata.schema, "release-performance-benchmark-v3");
-        assert.equal(metadata.algo, "fake");
-        assert.equal(metadata.platform, "intel-linux");
-        assert.equal(new Date(metadata.startedAt).toISOString(), metadata.startedAt);
-        assert.equal(new Date(metadata.endedAt).toISOString(), metadata.endedAt);
-        assert.ok(Number.isSafeInteger(metadata.elapsedMs) && metadata.elapsedMs >= 0);
-        assert.equal(metadata.sampleCount, 4);
-        assert.equal(metadata.positiveSampleCount, 4);
-        assert.equal(metadata.warmupWindows, 1);
-        assert.equal(metadata.steadySamples, 3);
-        assert.equal(metadata.requiredSamples, 4);
-        assert.match(metadata.stdout, /hashrate:/);
-        assert.match(metadata.stderr, /LOOPSTAT/);
-        assert.deepEqual(metadata.rates, [80, 100, 100, 100].map((value) => ({
-          value, displayValue: value, unit: "H/s",
-        })));
-        assert.equal(metadata.windowCount, 3);
-        assert.deepEqual(metadata.cpuSamples, [
-          {timestamp: 1, wall_seconds: 10, cpu_percent: 100, dispatch_percent: 90,
-            message_seconds: 0.001, post_seconds: 0.002, iterations: 1, jobs: 1,
-            max_message_ms: 0.2, max_post_ms: 0.3},
-          {timestamp: 2, wall_seconds: 10, cpu_percent: 10, dispatch_percent: 90,
-            message_seconds: 0.001, post_seconds: 0.002, iterations: 1, jobs: 1,
-            max_message_ms: 0.2, max_post_ms: 0.3},
-          {timestamp: 3, wall_seconds: 10, cpu_percent: 10, dispatch_percent: 90,
-            message_seconds: 0.001, post_seconds: 0.002, iterations: 1, jobs: 1,
-            max_message_ms: 0.2, max_post_ms: 0.3},
-        ]);
-        assert.equal(metadata.loopStatsInvalid, false);
-        assert.equal(metadata.exitCode, 0);
-        assert.equal(metadata.signal, null);
-        assert.equal(metadata.gracefulClose, true);
-        assert.ok(metadata.stdoutBytes > 0);
-        assert.ok(metadata.stderrBytes > 0);
-        assert.deepEqual(metadata.verdict, {
-          selectedRate: {value: 100, displayValue: 100, unit: "H/s"},
-          minimumRate: 95,
-          performanceOk: true,
-          cpuFailure: null,
-          processOk: true,
-          passed: true,
-          failure: null,
-        });
-      } finally {
-        fs.rmSync(temp, {recursive: true, force: true});
+      t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+      fs.mkdirSync(evidenceRoot, {mode: 0o755});
+      const summary = await runReleaseFixture("clean", "fake", "intel-linux", 30000, evidenceRoot);
+      assert.deepEqual(summary, {tests: 1, passed: 1, skipped: 0});
+      const files = fs.readdirSync(evidenceRoot).sort();
+      assert.deepEqual(files, ["fake.metadata.json", "fake.stderr.log", "fake.stdout.log"]);
+      if (process.platform !== "win32") {
+        assert.equal(fs.statSync(evidenceRoot).mode & 0o777, 0o700);
+        for (const file of files) {assert.equal(fs.statSync(path.join(evidenceRoot, file)).mode & 0o777, 0o600);}
       }
+      const metadata = JSON.parse(fs.readFileSync(path.join(evidenceRoot, "fake.metadata.json"), "utf8"));
+      assert.equal(metadata.schema, "release-performance-benchmark-v3");
+      assert.equal(metadata.algo, "fake");
+      assert.equal(metadata.platform, "intel-linux");
+      assert.equal(new Date(metadata.startedAt).toISOString(), metadata.startedAt);
+      assert.equal(new Date(metadata.endedAt).toISOString(), metadata.endedAt);
+      assert.ok(Number.isSafeInteger(metadata.elapsedMs) && metadata.elapsedMs >= 0);
+      assert.equal(metadata.sampleCount, 4);
+      assert.equal(metadata.positiveSampleCount, 4);
+      assert.equal(metadata.warmupWindows, 1);
+      assert.equal(metadata.steadySamples, 3);
+      assert.equal(metadata.requiredSamples, 4);
+      assert.match(metadata.stdout, /hashrate:/);
+      assert.match(metadata.stderr, /LOOPSTAT/);
+      assert.deepEqual(metadata.rates, [80, 100, 100, 100].map((value) => ({value, displayValue: value, unit: "H/s"})));
+      assert.equal(metadata.windowCount, 3);
+      assert.deepEqual(metadata.cpuSamples, [
+        {timestamp: 1, wall_seconds: 10, cpu_percent: 100, dispatch_percent: 90,
+          message_seconds: 0.001, post_seconds: 0.002, iterations: 1, jobs: 1,
+          max_message_ms: 0.2, max_post_ms: 0.3},
+        {timestamp: 2, wall_seconds: 10, cpu_percent: 10, dispatch_percent: 90,
+          message_seconds: 0.001, post_seconds: 0.002, iterations: 1, jobs: 1,
+          max_message_ms: 0.2, max_post_ms: 0.3},
+        {timestamp: 3, wall_seconds: 10, cpu_percent: 10, dispatch_percent: 90,
+          message_seconds: 0.001, post_seconds: 0.002, iterations: 1, jobs: 1,
+          max_message_ms: 0.2, max_post_ms: 0.3},
+      ]);
+      assert.equal(metadata.loopStatsInvalid, false);
+      assert.equal(metadata.exitCode, 0);
+      assert.equal(metadata.signal, null);
+      assert.equal(metadata.gracefulClose, true);
+      assert.ok(metadata.stdoutBytes > 0);
+      assert.ok(metadata.stderrBytes > 0);
+      assert.deepEqual(metadata.verdict, {
+        selectedRate: {value: 100, displayValue: 100, unit: "H/s"},
+        minimumRate: 95,
+        performanceOk: true,
+        cpuFailure: null,
+        processOk: true,
+        passed: true,
+        failure: null,
+      });
     });
 
     test("release benchmark leaves no evidence when the evidence env is unset", async (t) => {
@@ -2449,13 +2408,10 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       });
       const previousEvidence = process.env["MOM_RELEASE_PERF_EVIDENCE_DIR"];
       delete process.env["MOM_RELEASE_PERF_EVIDENCE_DIR"];
-      try {
-        const summary = await runReleaseFixture("clean");
-        assert.deepEqual(summary, {tests: 1, passed: 1, skipped: 0});
-        assert.deepEqual(mkdirCalls, []);
-      } finally {
-        restoreEnv("MOM_RELEASE_PERF_EVIDENCE_DIR", previousEvidence);
-      }
+      t.after(() => restoreEnv("MOM_RELEASE_PERF_EVIDENCE_DIR", previousEvidence));
+      const summary = await runReleaseFixture("clean");
+      assert.deepEqual(summary, {tests: 1, passed: 1, skipped: 0});
+      assert.deepEqual(mkdirCalls, []);
     });
 
     for (const phase of ["write", "close"]) {
@@ -2772,7 +2728,7 @@ setTimeout(() => process.exit(0), 2000).unref();
       }
     });
 
-    test("release discovery rejects a fatal GPU diagnostic before starting the matrix", async () => {
+    test("release discovery rejects a fatal GPU diagnostic before starting the matrix", async (t) => {
       const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-fatal-discovery-test-"));
       const worker = path.join(temp, "worker.js");
       const evidence = path.join(temp, "evidence");
@@ -2786,17 +2742,14 @@ if (args[0] === "algos") {
 process.stderr.write("unexpected benchmark launch\\n");
 process.exit(2);
 `);
-      try {
-        const failure = await runReleaseFixture("discovery-fatal", "fake", "intel-linux", 30000,
-          evidence, undefined, worker).then(() => null, error => error);
-        assert.ok(failure instanceof Error);
-        assert.match(failure.message, /fatal GPU diagnostic: ZE_RESULT_ERROR_DEVICE_LOST/i);
-        assert.match(failure.message, /MOM_ALGORITHMS/);
-        assert.equal(fs.existsSync(path.join(evidence, "fake.stdout.log")), false);
-        assert.equal(fs.existsSync(path.join(evidence, "fake.metadata.json")), false);
-      } finally {
-        fs.rmSync(temp, {recursive: true, force: true});
-      }
+      t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+      const failure = await runReleaseFixture("discovery-fatal", "fake", "intel-linux", 30000,
+        evidence, undefined, worker).then(() => null, error => error);
+      assert.ok(failure instanceof Error);
+      assert.match(failure.message, /fatal GPU diagnostic: ZE_RESULT_ERROR_DEVICE_LOST/i);
+      assert.match(failure.message, /MOM_ALGORITHMS/);
+      assert.equal(fs.existsSync(path.join(evidence, "fake.stdout.log")), false);
+      assert.equal(fs.existsSync(path.join(evidence, "fake.metadata.json")), false);
     });
 
     test("release benchmark respects the numeric boundary after CUDA error code 4", async () => {
@@ -2862,24 +2815,21 @@ setTimeout(() => process.exit(0), 2000).unref();
       assert.equal(passed.verdict.passed, true);
     });
 
-    test("release benchmark evidence does not overwrite existing files", async () => {
+    test("release benchmark evidence does not overwrite existing files", async (t) => {
       const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-evidence-lock-test-"));
       const evidenceRoot = path.join(temp, "evidence");
-      try {
-        assert.deepEqual(await runReleaseFixture("clean", "fake", "intel-linux", 30000, evidenceRoot),
-          {tests: 1, passed: 1, skipped: 0});
-        const files = fs.readdirSync(evidenceRoot).sort();
-        const before = new Map(files.map((file) => [file, fs.readFileSync(path.join(evidenceRoot, file), "utf8")]));
-        await assert.rejects(
-          runReleaseFixture("clean", "fake", "intel-linux", 30000, evidenceRoot),
-          (error) => error instanceof Error &&
-          /** @type {NodeJS.ErrnoException} */ (error).code === "EEXIST");
-        assert.deepEqual(fs.readdirSync(evidenceRoot).sort(), files);
-        for (const file of files) {
-          assert.equal(fs.readFileSync(path.join(evidenceRoot, file), "utf8"), before.get(file));
-        }
-      } finally {
-        fs.rmSync(temp, {recursive: true, force: true});
+      t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+      assert.deepEqual(await runReleaseFixture("clean", "fake", "intel-linux", 30000, evidenceRoot),
+        {tests: 1, passed: 1, skipped: 0});
+      const files = fs.readdirSync(evidenceRoot).sort();
+      const before = new Map(files.map((file) => [file, fs.readFileSync(path.join(evidenceRoot, file), "utf8")]));
+      await assert.rejects(
+        runReleaseFixture("clean", "fake", "intel-linux", 30000, evidenceRoot),
+        (error) => error instanceof Error &&
+        /** @type {NodeJS.ErrnoException} */ (error).code === "EEXIST");
+      assert.deepEqual(fs.readdirSync(evidenceRoot).sort(), files);
+      for (const file of files) {
+        assert.equal(fs.readFileSync(path.join(evidenceRoot, file), "utf8"), before.get(file));
       }
     });
 

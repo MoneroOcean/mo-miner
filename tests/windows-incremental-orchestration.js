@@ -29,7 +29,7 @@ test.describe("Windows incremental build orchestration", {concurrency: false}, (
 
   test("Windows packaging reclaims interrupted default ZIP staging and preserves atomic publication", {
     skip: process.platform !== "win32",
-  }, () => {
+  }, (t) => {
     const packageSource = fs.readFileSync(path.join(scripts, "package-windows.ps1"), "utf8");
     const start = packageSource.indexOf("$archiveDirectory = [IO.Path]::GetDirectoryName($archiveFullPath)");
     const end = packageSource.indexOf("\nWrite-Output $Archive", start);
@@ -98,16 +98,13 @@ Write-Output 'PACKAGE_RETENTION_FIXTURE_OK'
       .replaceAll("__PUBLICATION__", () => quote(packageSource.slice(start, end)))
       .replaceAll("__SELECTION__", () => quote(packageSource.slice(start, selectionEnd)))
       .replace("__CLEANUP__", () => cleanup[0]);
-    try {
-      fs.writeFileSync(driver, driverSource);
-      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
-        {encoding: "utf8", windowsHide: true, timeout: 30000});
-      assert.equal(result.error, undefined);
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-      assert.match(result.stdout, /PACKAGE_RETENTION_FIXTURE_OK/);
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
-    }
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    fs.writeFileSync(driver, driverSource);
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
+      {encoding: "utf8", windowsHide: true, timeout: 30000});
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /PACKAGE_RETENTION_FIXTURE_OK/);
   });
 
   test("every Windows build entrypoint normalizes before compiler environment setup", () => {
@@ -129,7 +126,7 @@ Write-Output 'PACKAGE_RETENTION_FIXTURE_OK'
 
   test("Windows environment boundary consumes only successful npm scaffolds and rejects missing native status", {
     skip: process.platform !== "win32",
-  }, () => {
+  }, (t) => {
     const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mom-build-environment-")));
     const helper = fs.readFileSync(path.join(repo, "scripts/windows-incremental-build.ps1"), "utf8");
     const start = helper.indexOf("function Initialize-MomBuildEnvironment");
@@ -137,47 +134,44 @@ Write-Output 'PACKAGE_RETENTION_FIXTURE_OK'
     assert(start >= 0 && end > start);
     /** @param {string} value */
     const quote = value => `'${value.replace(/'/g, "''")}'`;
-    try {
-      const driver = path.join(fixture, "driver.ps1");
-      fs.writeFileSync(driver, [
-        "$ErrorActionPreference = 'Stop'",
-        helper.slice(start, end),
-        `$repo = ${quote(repo)}`,
-        "function node {",
-        "  param([string]$Script, [string]$Option)",
-        "  if (-not $Script.EndsWith('build-environment.js') -or $Option -ne '--json') { throw 'Wrong normalization CLI' }",
-        "  if ($null -ne $script:fixtureExit) { $global:LASTEXITCODE = $script:fixtureExit }",
-        "  return $script:fixtureOutput",
-        "}",
-        "foreach ($shadow in @(0, $null)) {",
-        "  $local:LASTEXITCODE = $shadow",
-        "  $env:PATH = 'before;; intentional bin '; $env:npm_package_json = 'fixture-anchor'",
-        "  $script:fixtureExit = 0; $script:fixtureOutput = '\"canonical;\\u03b2; ;\"'",
-        "  Initialize-MomBuildEnvironment $repo",
-        "  if ($env:PATH -ne ('canonical;' + [char]0x03b2 + '; ;') -or $env:npm_package_json) { throw 'Successful scaffold not consumed exactly' }",
-        "  $script:fixtureExit = 17; Initialize-MomBuildEnvironment $repo",
-        "  if ($env:PATH -ne ('canonical;' + [char]0x03b2 + '; ;')) { throw 'Repeated boundary changed normalized PATH' }",
-        "  $env:PATH = 'before;; intentional bin '; $env:npm_package_json = 'fixture-anchor'",
-        "  $script:fixtureExit = 3; $script:fixtureOutput = $null",
-        "  Initialize-MomBuildEnvironment $repo",
-        "  if ($env:PATH -ne 'before;; intentional bin ' -or $env:npm_package_json -ne 'fixture-anchor') { throw 'No-op changed caller environment' }",
-        "  foreach ($exit in @(17, $null, 0)) {",
-        "    $script:fixtureExit = $exit; $script:fixtureOutput = if ($exit -eq 0 -and $null -ne $exit) { '{}' } else { '\"changed\"' }",
-        "    $rejected = $false; try { Initialize-MomBuildEnvironment $repo } catch { $rejected = $true }",
-        "    if (-not $rejected -or $env:PATH -ne 'before;; intentional bin ' -or $env:npm_package_json -ne 'fixture-anchor') { throw 'Failed normalization changed environment or was admitted' }",
-        "  }",
-        "  $script:fixtureExit = 0; $script:fixtureOutput = '\"\"'",
-        "  Initialize-MomBuildEnvironment $repo",
-        "  if ($env:PATH -and $env:PATH -ne '') { throw 'Empty caller PATH rejected' }",
-        "}",
-      ].join("\n"));
-      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
-        {encoding: "utf8", timeout: 30000, windowsHide: true});
-      assert.equal(result.error, undefined);
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
-    }
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    const driver = path.join(fixture, "driver.ps1");
+    fs.writeFileSync(driver, [
+      "$ErrorActionPreference = 'Stop'",
+      helper.slice(start, end),
+      `$repo = ${quote(repo)}`,
+      "function node {",
+      "  param([string]$Script, [string]$Option)",
+      "  if (-not $Script.EndsWith('build-environment.js') -or $Option -ne '--json') { throw 'Wrong normalization CLI' }",
+      "  if ($null -ne $script:fixtureExit) { $global:LASTEXITCODE = $script:fixtureExit }",
+      "  return $script:fixtureOutput",
+      "}",
+      "foreach ($shadow in @(0, $null)) {",
+      "  $local:LASTEXITCODE = $shadow",
+      "  $env:PATH = 'before;; intentional bin '; $env:npm_package_json = 'fixture-anchor'",
+      "  $script:fixtureExit = 0; $script:fixtureOutput = '\"canonical;\\u03b2; ;\"'",
+      "  Initialize-MomBuildEnvironment $repo",
+      "  if ($env:PATH -ne ('canonical;' + [char]0x03b2 + '; ;') -or $env:npm_package_json) { throw 'Successful scaffold not consumed exactly' }",
+      "  $script:fixtureExit = 17; Initialize-MomBuildEnvironment $repo",
+      "  if ($env:PATH -ne ('canonical;' + [char]0x03b2 + '; ;')) { throw 'Repeated boundary changed normalized PATH' }",
+      "  $env:PATH = 'before;; intentional bin '; $env:npm_package_json = 'fixture-anchor'",
+      "  $script:fixtureExit = 3; $script:fixtureOutput = $null",
+      "  Initialize-MomBuildEnvironment $repo",
+      "  if ($env:PATH -ne 'before;; intentional bin ' -or $env:npm_package_json -ne 'fixture-anchor') { throw 'No-op changed caller environment' }",
+      "  foreach ($exit in @(17, $null, 0)) {",
+      "    $script:fixtureExit = $exit; $script:fixtureOutput = if ($exit -eq 0 -and $null -ne $exit) { '{}' } else { '\"changed\"' }",
+      "    $rejected = $false; try { Initialize-MomBuildEnvironment $repo } catch { $rejected = $true }",
+      "    if (-not $rejected -or $env:PATH -ne 'before;; intentional bin ' -or $env:npm_package_json -ne 'fixture-anchor') { throw 'Failed normalization changed environment or was admitted' }",
+      "  }",
+      "  $script:fixtureExit = 0; $script:fixtureOutput = '\"\"'",
+      "  Initialize-MomBuildEnvironment $repo",
+      "  if ($env:PATH -and $env:PATH -ne '') { throw 'Empty caller PATH rejected' }",
+      "}",
+    ].join("\n"));
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
+      {encoding: "utf8", timeout: 30000, windowsHide: true});
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
   });
 
   test("Windows caches preserve stable node-gyp paths and isolate worker DLL publication", () => {
@@ -301,74 +295,71 @@ Write-Output 'PACKAGE_RETENTION_FIXTURE_OK'
 
   test("Windows tracker receipts invalidate only matched objects and corrupt outputs", {
     skip: process.platform !== "win32",
-  }, () => {
+  }, (t) => {
     const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mom-incremental-tracker-")));
     /** @param {string} value */
     const quote = value => `'${value.replace(/'/g, "''")}'`;
-    try {
-      const driver = path.join(fixture, "driver.ps1");
-      fs.writeFileSync(driver, [
-        "$ErrorActionPreference = 'Stop'",
-        `. ${quote(path.join(repo, "scripts/windows-incremental-build.ps1"))}`,
-        `. ${quote(path.join(repo, "scripts/windows-msbuild-cache.ps1"))}`,
-        `$fixture = ${quote(fixture)}`,
-        "$build = Join-Path $fixture 'build'; $logs = Join-Path $build 'Release\\obj\\mom.tlog'",
-        "New-Item -ItemType Directory -Force $logs | Out-Null",
-        "$a = Join-Path $fixture 'a.cpp'; $b = Join-Path $fixture 'b.cpp'; $header = Join-Path $fixture 'shared.inc'",
-        "$oa = Join-Path $build 'Release\\a.obj'; $ob = Join-Path $build 'Release\\b.obj'",
-        "Set-Content $a 'a'; Set-Content $b 'b'; Set-Content $header 'header'",
-        "$secondHeader = Join-Path $fixture 'other.inc'; Set-Content $secondHeader 'other-header'",
-        "Set-Content $oa 'object-a'; Set-Content $ob 'object-b'",
-        "Set-Content (Join-Path $logs 'CL.read.1.tlog') @(('^' + $a),$header,('^' + $b),('^' + $a),$secondHeader) -Encoding Unicode",
-        "Set-Content (Join-Path $logs 'CL.write.1.tlog') @(('^' + $a),$oa,('^' + $b),$ob) -Encoding Unicode",
-        "$rows = @(Get-MomTrackedOutputs $build)",
-        "if ($rows.Count -ne 2) { throw 'Tracker did not preserve two independent outputs' }",
-        "$sdkDir = Join-Path $build 'toolchains'; New-Item -ItemType Directory $sdkDir | Out-Null",
-        "$sdkDll = Join-Path $sdkDir 'victim.dll'; Set-Content $sdkDll 'keep SDK'",
-        "Add-Content (Join-Path $logs 'CL.write.1.tlog') $sdkDll -Encoding Unicode",
-        "$rows = @(Get-MomTrackedOutputs $build)",
-        "if ($rows.Count -ne 2 -or $sdkDll -in @($rows.Path)) { throw 'Tracker admitted an SDK output' }",
-        "$rejected = $false",
-        "try { Repair-MomTrackedOutputs @{Outputs=@(@{Path=$oa;Hash='invalid';Inputs=@()},@{Path=$sdkDll;Hash='invalid';Inputs=@()})} $build } catch { $rejected=$true }",
-        "if (-not $rejected -or (Get-Content $sdkDll) -ne 'keep SDK' -or (Get-Content $oa) -ne 'object-a') { throw 'Invalid receipt mutated SDK or Release before rejection' }",
-        "$aRow = @($rows | Where-Object { $_.Path -eq $oa })[0]",
-        "if ($header -notin @($aRow.Inputs.Path) -or $secondHeader -notin @($aRow.Inputs.Path)) { throw 'Duplicate tracker roots discarded dependencies' }",
-        "$mtime = (Get-Item $header).LastWriteTimeUtc",
-        "Set-Content $header 'backdated-header'; (Get-Item $header).LastWriteTimeUtc = $mtime",
-        "Repair-MomTrackedOutputs @{Outputs=$rows} $build",
-        "if ((Test-Path $oa) -or -not (Test-Path $ob)) { throw 'Dependency edit invalidated wrong objects' }",
-        "Set-Content $oa 'rebuilt-object-a'",
-        "$rows = @(Get-MomTrackedOutputs $build)",
-        "Set-Content $ob 'corrupt-object-b'",
-        "Repair-MomTrackedOutputs @{Outputs=$rows} $build",
-        "if (-not (Test-Path $oa) -or (Test-Path $ob)) { throw 'Corruption invalidated wrong outputs' }",
-        "Set-Content $ob 'rebuilt-object-b'; Remove-Item -LiteralPath $secondHeader",
-        "$rejected = $false; try { Get-MomTrackedOutputs $build | Out-Null } catch { $rejected = $true }",
-        "if (-not $rejected) { throw 'Missing consumed dependency narrowed signed graph' }",
-        "$outside = Join-Path $fixture 'outside.obj'; Set-Content $outside 'keep'",
-        "$escaped = $build + '\\..\\outside.obj'; $rejected = $false",
-        "try { Repair-MomTrackedOutputs @{Outputs=@(@{Path=$escaped;Hash='invalid';Inputs=@()})} $build } catch { $rejected=$true }",
-        "if (-not $rejected -or -not (Test-Path $outside)) { throw 'Unsafe tracker output path was accepted' }",
-        "$outsideDir = Join-Path $fixture 'outside'; New-Item -ItemType Directory $outsideDir | Out-Null",
-        "$outsideObject = Join-Path $outsideDir 'victim.obj'; Set-Content $outsideObject 'keep'",
-        "$junction = Join-Path $build 'Release\\redirected'",
-        "New-Item -ItemType Junction -Path $junction -Value $outsideDir | Out-Null",
-        "$redirected = Join-Path $junction 'victim.obj'; $rejected = $false",
-        "try { Repair-MomTrackedOutputs @{Outputs=@(@{Path=$redirected;Hash='invalid';Inputs=@()})} $build } catch { $rejected=$true }",
-        "if (-not $rejected -or (Get-Content $outsideObject) -ne 'keep') { throw 'Junction output escaped build ownership' }",
-      ].join("\n"));
-      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
-        {encoding: "utf8", timeout: 30000, windowsHide: true});
-      assert.equal(result.error, undefined);
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
-    }
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    const driver = path.join(fixture, "driver.ps1");
+    fs.writeFileSync(driver, [
+      "$ErrorActionPreference = 'Stop'",
+      `. ${quote(path.join(repo, "scripts/windows-incremental-build.ps1"))}`,
+      `. ${quote(path.join(repo, "scripts/windows-msbuild-cache.ps1"))}`,
+      `$fixture = ${quote(fixture)}`,
+      "$build = Join-Path $fixture 'build'; $logs = Join-Path $build 'Release\\obj\\mom.tlog'",
+      "New-Item -ItemType Directory -Force $logs | Out-Null",
+      "$a = Join-Path $fixture 'a.cpp'; $b = Join-Path $fixture 'b.cpp'; $header = Join-Path $fixture 'shared.inc'",
+      "$oa = Join-Path $build 'Release\\a.obj'; $ob = Join-Path $build 'Release\\b.obj'",
+      "Set-Content $a 'a'; Set-Content $b 'b'; Set-Content $header 'header'",
+      "$secondHeader = Join-Path $fixture 'other.inc'; Set-Content $secondHeader 'other-header'",
+      "Set-Content $oa 'object-a'; Set-Content $ob 'object-b'",
+      "Set-Content (Join-Path $logs 'CL.read.1.tlog') @(('^' + $a),$header,('^' + $b),('^' + $a),$secondHeader) -Encoding Unicode",
+      "Set-Content (Join-Path $logs 'CL.write.1.tlog') @(('^' + $a),$oa,('^' + $b),$ob) -Encoding Unicode",
+      "$rows = @(Get-MomTrackedOutputs $build)",
+      "if ($rows.Count -ne 2) { throw 'Tracker did not preserve two independent outputs' }",
+      "$sdkDir = Join-Path $build 'toolchains'; New-Item -ItemType Directory $sdkDir | Out-Null",
+      "$sdkDll = Join-Path $sdkDir 'victim.dll'; Set-Content $sdkDll 'keep SDK'",
+      "Add-Content (Join-Path $logs 'CL.write.1.tlog') $sdkDll -Encoding Unicode",
+      "$rows = @(Get-MomTrackedOutputs $build)",
+      "if ($rows.Count -ne 2 -or $sdkDll -in @($rows.Path)) { throw 'Tracker admitted an SDK output' }",
+      "$rejected = $false",
+      "try { Repair-MomTrackedOutputs @{Outputs=@(@{Path=$oa;Hash='invalid';Inputs=@()},@{Path=$sdkDll;Hash='invalid';Inputs=@()})} $build } catch { $rejected=$true }",
+      "if (-not $rejected -or (Get-Content $sdkDll) -ne 'keep SDK' -or (Get-Content $oa) -ne 'object-a') { throw 'Invalid receipt mutated SDK or Release before rejection' }",
+      "$aRow = @($rows | Where-Object { $_.Path -eq $oa })[0]",
+      "if ($header -notin @($aRow.Inputs.Path) -or $secondHeader -notin @($aRow.Inputs.Path)) { throw 'Duplicate tracker roots discarded dependencies' }",
+      "$mtime = (Get-Item $header).LastWriteTimeUtc",
+      "Set-Content $header 'backdated-header'; (Get-Item $header).LastWriteTimeUtc = $mtime",
+      "Repair-MomTrackedOutputs @{Outputs=$rows} $build",
+      "if ((Test-Path $oa) -or -not (Test-Path $ob)) { throw 'Dependency edit invalidated wrong objects' }",
+      "Set-Content $oa 'rebuilt-object-a'",
+      "$rows = @(Get-MomTrackedOutputs $build)",
+      "Set-Content $ob 'corrupt-object-b'",
+      "Repair-MomTrackedOutputs @{Outputs=$rows} $build",
+      "if (-not (Test-Path $oa) -or (Test-Path $ob)) { throw 'Corruption invalidated wrong outputs' }",
+      "Set-Content $ob 'rebuilt-object-b'; Remove-Item -LiteralPath $secondHeader",
+      "$rejected = $false; try { Get-MomTrackedOutputs $build | Out-Null } catch { $rejected = $true }",
+      "if (-not $rejected) { throw 'Missing consumed dependency narrowed signed graph' }",
+      "$outside = Join-Path $fixture 'outside.obj'; Set-Content $outside 'keep'",
+      "$escaped = $build + '\\..\\outside.obj'; $rejected = $false",
+      "try { Repair-MomTrackedOutputs @{Outputs=@(@{Path=$escaped;Hash='invalid';Inputs=@()})} $build } catch { $rejected=$true }",
+      "if (-not $rejected -or -not (Test-Path $outside)) { throw 'Unsafe tracker output path was accepted' }",
+      "$outsideDir = Join-Path $fixture 'outside'; New-Item -ItemType Directory $outsideDir | Out-Null",
+      "$outsideObject = Join-Path $outsideDir 'victim.obj'; Set-Content $outsideObject 'keep'",
+      "$junction = Join-Path $build 'Release\\redirected'",
+      "New-Item -ItemType Junction -Path $junction -Value $outsideDir | Out-Null",
+      "$redirected = Join-Path $junction 'victim.obj'; $rejected = $false",
+      "try { Repair-MomTrackedOutputs @{Outputs=@(@{Path=$redirected;Hash='invalid';Inputs=@()})} $build } catch { $rejected=$true }",
+      "if (-not $rejected -or (Get-Content $outsideObject) -ne 'keep') { throw 'Junction output escaped build ownership' }",
+    ].join("\n"));
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
+      {encoding: "utf8", timeout: 30000, windowsHide: true});
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
   });
 
   test("oneAPI graph refresh clears only local generated Release and refuses nested junctions", {
     skip: process.platform !== "win32",
-  }, () => {
+  }, (t) => {
     const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mom-msbuild-retention-")));
     /** @param {string} value @returns {string} */
     const quote = value => "'" + value.replaceAll("'", "''") + "'";
@@ -411,21 +402,18 @@ Assert-Fixture ((Get-Content (Join-Path $outside 'marker')) -eq 'outside') 'fore
 Write-Output 'MSBUILD_RETENTION_FIXTURE_OK'
 `.replaceAll("__HELPER__", () => quote(path.join(repo, "scripts/windows-msbuild-cache.ps1")))
       .replaceAll("__DIRECTORY__", () => quote(fixture));
-    try {
-      fs.writeFileSync(driver, driverSource);
-      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
-        {encoding: "utf8", windowsHide: true, timeout: 30000});
-      assert.equal(result.error, undefined);
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-      assert.match(result.stdout, /MSBUILD_RETENTION_FIXTURE_OK/);
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
-    }
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    fs.writeFileSync(driver, driverSource);
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
+      {encoding: "utf8", windowsHide: true, timeout: 30000});
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /MSBUILD_RETENTION_FIXTURE_OK/);
   });
 
   test("Windows staging rejects root and restored destination junctions before mutation", {
     skip: process.platform !== "win32",
-  }, () => {
+  }, (t) => {
     const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mom-staging-boundary-")));
     /** @param {string} value @returns {string} */
     const quote = value => "'" + value.replaceAll("'", "''") + "'";
@@ -479,22 +467,19 @@ Write-Output 'STAGING_BOUNDARY_FIXTURE_OK'
 `.replaceAll("__HELPER__", () => quote(path.join(repo, "scripts/windows-msbuild-cache.ps1")))
       .replaceAll("__DIRECTORY__", () => quote(fixture)).replace("__ADMISSION__", () => quote(admission))
       .replace("__PUBLICATION__", () => quote(publication));
-    try {
-      fs.writeFileSync(driver, driverSource);
-      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
-        {encoding: "utf8", windowsHide: true, timeout: 30000});
-      assert.equal(result.error, undefined);
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-      assert.match(result.stdout, /STAGING_BOUNDARY_FIXTURE_OK/);
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
-    }
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    fs.writeFileSync(driver, driverSource);
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
+      {encoding: "utf8", windowsHide: true, timeout: 30000});
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /STAGING_BOUNDARY_FIXTURE_OK/);
   });
 
   for (const failure of ["none", "compile", "after-root-staging", "after-win-restore"]) {
     test(`Windows orchestration restores objects and the other platform after ${failure}`, {
       skip: process.platform !== "win32",
-    }, () => {
+    }, (t) => {
       const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mom-incremental-orchestration-")));
       const dir = path.join(fixture, "scripts");
       fs.mkdirSync(dir, {recursive: true});
@@ -551,42 +536,39 @@ Write-Output 'STAGING_BOUNDARY_FIXTURE_OK'
         "New-Item -ItemType Directory -Force $OutDir | Out-Null",
         "Set-Content (Join-Path $OutDir 'sycl.dll') 'current-portable'",
       ].join("\n"));
-      try {
-        const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-          "-File", path.join(dir, "build-windows-multicompiler.ps1"), "-Backend", "intel", "-Compiler", "oneapi"],
+      t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", path.join(dir, "build-windows-multicompiler.ps1"), "-Backend", "intel", "-Compiler", "oneapi"],
+      {encoding: "utf8", timeout: 30000, windowsHide: true});
+      assert.equal(result.error, undefined);
+      assert.equal(result.status === 0, failure === "none", result.stdout + result.stderr);
+      if (failureAnchor) { assert.match(result.stdout + result.stderr, /Fixture staging failure/); }
+      if (failure === "compile") { assert.match(result.stdout + result.stderr, /Fixture compilation failure/); }
+      assert.equal(fs.readFileSync(path.join(fixture, "build/lin/marker"), "utf8"), "linux");
+      assert.equal(fs.readFileSync(path.join(fixture, "build/win/obj/input.obj"), "utf8"), "object");
+      assert.equal(fs.readFileSync(path.join(fixture, "build/win/obj/input.tlog"), "utf8"), "tracker-log");
+      assert.equal(fs.readFileSync(path.join(fixture, "build/win/.incremental/oneapi/configure.json"), "utf8"), "configure-receipt");
+      assert.equal(fs.readFileSync(path.join(fixture, "build/win/compilers/preserved/sycl.dll"), "utf8"), "other-worker");
+      assert(!fs.existsSync(path.join(fixture, "build-platforms-hold")));
+      assert(!fs.existsSync(path.join(fixture, "build-windows-completed")));
+      if (failure === "none") {
+        assert.equal(fs.readFileSync(path.join(fixture, "build/win/compilers/oneapi/sycl.dll"), "utf8").trim(), "current-oneapi");
+        const cpu = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+          "-File", path.join(dir, "build-windows-multicompiler.ps1"), "-Scope", "cpu"],
         {encoding: "utf8", timeout: 30000, windowsHide: true});
-        assert.equal(result.error, undefined);
-        assert.equal(result.status === 0, failure === "none", result.stdout + result.stderr);
-        if (failureAnchor) { assert.match(result.stdout + result.stderr, /Fixture staging failure/); }
-        if (failure === "compile") { assert.match(result.stdout + result.stderr, /Fixture compilation failure/); }
-        assert.equal(fs.readFileSync(path.join(fixture, "build/lin/marker"), "utf8"), "linux");
-        assert.equal(fs.readFileSync(path.join(fixture, "build/win/obj/input.obj"), "utf8"), "object");
-        assert.equal(fs.readFileSync(path.join(fixture, "build/win/obj/input.tlog"), "utf8"), "tracker-log");
-        assert.equal(fs.readFileSync(path.join(fixture, "build/win/.incremental/oneapi/configure.json"), "utf8"), "configure-receipt");
-        assert.equal(fs.readFileSync(path.join(fixture, "build/win/compilers/preserved/sycl.dll"), "utf8"), "other-worker");
-        assert(!fs.existsSync(path.join(fixture, "build-platforms-hold")));
-        assert(!fs.existsSync(path.join(fixture, "build-windows-completed")));
-        if (failure === "none") {
-          assert.equal(fs.readFileSync(path.join(fixture, "build/win/compilers/oneapi/sycl.dll"), "utf8").trim(), "current-oneapi");
-          const cpu = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-            "-File", path.join(dir, "build-windows-multicompiler.ps1"), "-Scope", "cpu"],
-          {encoding: "utf8", timeout: 30000, windowsHide: true});
-          assert.equal(cpu.error, undefined);
-          assert.equal(cpu.status, 0, cpu.stdout + cpu.stderr);
-          assert.equal(fs.readFileSync(path.join(fixture, "build/win/Release/mom.node"), "utf8").trim(), "current-host");
-          assert.equal(fs.readFileSync(path.join(fixture, "build/win/compilers/oneapi/sycl.dll"), "utf8").trim(), "current-oneapi");
-          const portable = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-            "-File", path.join(dir, "build-windows-multicompiler.ps1"), "-Scope", "portable"],
-          {encoding: "utf8", timeout: 30000, windowsHide: true, env: {...process.env, MOM_FIXTURE_SCOPE: "portable"}});
-          assert.equal(portable.error, undefined);
-          assert.equal(portable.status, 0, portable.stdout + portable.stderr);
-          assert.equal(fs.readFileSync(path.join(fixture, "build/win/compilers/oneapi/sycl.dll"), "utf8").trim(), "current-oneapi");
-          assert.equal(fs.readFileSync(path.join(fixture, "build/win/compilers/dpcpp-opencl/sycl.dll"), "utf8").trim(), "current-portable");
-          assert.equal(fs.readFileSync(path.join(fixture, "build/win/compilers/dpcpp-opencl/portable-runtime.dll"), "utf8").trim(), "fixture-runtime");
-          assert(!fs.existsSync(path.join(fixture, "build/win/compilers/dpcpp-opencl/mom.node")));
-        }
-      } finally {
-        fs.rmSync(fixture, {recursive: true, force: true});
+        assert.equal(cpu.error, undefined);
+        assert.equal(cpu.status, 0, cpu.stdout + cpu.stderr);
+        assert.equal(fs.readFileSync(path.join(fixture, "build/win/Release/mom.node"), "utf8").trim(), "current-host");
+        assert.equal(fs.readFileSync(path.join(fixture, "build/win/compilers/oneapi/sycl.dll"), "utf8").trim(), "current-oneapi");
+        const portable = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+          "-File", path.join(dir, "build-windows-multicompiler.ps1"), "-Scope", "portable"],
+        {encoding: "utf8", timeout: 30000, windowsHide: true, env: {...process.env, MOM_FIXTURE_SCOPE: "portable"}});
+        assert.equal(portable.error, undefined);
+        assert.equal(portable.status, 0, portable.stdout + portable.stderr);
+        assert.equal(fs.readFileSync(path.join(fixture, "build/win/compilers/oneapi/sycl.dll"), "utf8").trim(), "current-oneapi");
+        assert.equal(fs.readFileSync(path.join(fixture, "build/win/compilers/dpcpp-opencl/sycl.dll"), "utf8").trim(), "current-portable");
+        assert.equal(fs.readFileSync(path.join(fixture, "build/win/compilers/dpcpp-opencl/portable-runtime.dll"), "utf8").trim(), "fixture-runtime");
+        assert(!fs.existsSync(path.join(fixture, "build/win/compilers/dpcpp-opencl/mom.node")));
       }
     });
   }

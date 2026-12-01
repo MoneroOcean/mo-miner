@@ -248,7 +248,7 @@ foreach ($value in @('0', '-2', ' 2', 'two', '99999999999')) {
   }
 
   for (const code of [0, 17]) {
-    test(`Windows release vectors preserve parent loader environment with child exit ${code}`, {skip: !WINDOWS}, () => {
+    test(`Windows release vectors preserve parent loader environment with child exit ${code}`, {skip: !WINDOWS}, (t) => {
       const source = readSource(path.join(repo, "scripts/test-windows-release-gpu.ps1"));
       const start = source.indexOf('  if ($env:MOM_DEPLOY_SKIP_VECTORS -ne "1") {');
       const end = source.indexOf("\n  $node = ", start);
@@ -257,83 +257,80 @@ foreach ($value in @('0', '-2', ' 2', 'two', '99999999999')) {
       const fixture = makeFixture();
       /** @param {string} value */
       const quote = value => "'" + value.replace(/'/g, "''") + "'";
-      try {
-        const vectorScript = path.join(fixture, "scripts/test-release-windows.ps1");
-        fs.mkdirSync(path.dirname(vectorScript), {recursive: true});
-        fs.writeFileSync(vectorScript, [
-          "param([string]$Archive, [string]$Suite)",
-          "if ($Archive -ne 'fixture.zip' -or $Suite -ne 'gpu-discrete') { exit 99 }",
-          "$env:MOM_NATIVE_PATH = 'FIXTURE_CHILD_NATIVE'",
-          "$env:MOM_NATIVE_PATH_LAUNCHER_DEFAULT = 'FIXTURE_CHILD_DEFAULT'",
-          "$env:MOM_RUNTIME_DIR = 'FIXTURE_CHILD_RUNTIME'",
-          "$env:Path = 'FIXTURE_CHILD_PATH'",
-          "Write-Output 'FIXTURE_VECTOR_STDOUT'",
-          "[Console]::Error.WriteLine('FIXTURE_VECTOR_STDERR')",
-          `exit ${code}`,
+      t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+      const vectorScript = path.join(fixture, "scripts/test-release-windows.ps1");
+      fs.mkdirSync(path.dirname(vectorScript), {recursive: true});
+      fs.writeFileSync(vectorScript, [
+        "param([string]$Archive, [string]$Suite)",
+        "if ($Archive -ne 'fixture.zip' -or $Suite -ne 'gpu-discrete') { exit 99 }",
+        "$env:MOM_NATIVE_PATH = 'FIXTURE_CHILD_NATIVE'",
+        "$env:MOM_NATIVE_PATH_LAUNCHER_DEFAULT = 'FIXTURE_CHILD_DEFAULT'",
+        "$env:MOM_RUNTIME_DIR = 'FIXTURE_CHILD_RUNTIME'",
+        "$env:Path = 'FIXTURE_CHILD_PATH'",
+        "Write-Output 'FIXTURE_VECTOR_STDOUT'",
+        "[Console]::Error.WriteLine('FIXTURE_VECTOR_STDERR')",
+        `exit ${code}`,
+      ].join("\n"));
+      /** @param {string} body */
+      const run = body => {
+        const driver = makeDriver(fixture, [
+          "$ErrorActionPreference = 'Stop'",
+          // The real release wrapper is invoked from another script. A function scope
+          // reproduces local automatic-variable shadows that a top-level fixture misses.
+          "function Invoke-NestedVectorStage {",
+          "$env:MOM_DEPLOY_SKIP_VECTORS = '0'",
+          "$env:MOM_NATIVE_PATH = 'FIXTURE_PARENT_NATIVE'",
+          "$env:MOM_NATIVE_PATH_LAUNCHER_DEFAULT = 'FIXTURE_PARENT_DEFAULT'",
+          "$env:MOM_RUNTIME_DIR = 'FIXTURE_PARENT_RUNTIME'",
+          "$parentPath = $env:Path",
+          `$root = ${quote(fixture)}`,
+          "$archivePath = 'fixture.zip'",
+          `$vectorLogPath = ${quote(path.join(fixture, "vectors.log"))}`,
+          "$vectorLogCreated = $false; $rejected = $false",
+          "try {", body, "} catch { $rejected = $true }",
+          "$log = Get-Content -LiteralPath $vectorLogPath -Raw",
+          "[pscustomobject]@{",
+          "  exitCode = $vectorExit; rejected = $rejected",
+          "  sameEnvironment = ($env:MOM_NATIVE_PATH -ceq 'FIXTURE_PARENT_NATIVE' -and",
+          "    $env:MOM_NATIVE_PATH_LAUNCHER_DEFAULT -ceq 'FIXTURE_PARENT_DEFAULT' -and",
+          "    $env:MOM_RUNTIME_DIR -ceq 'FIXTURE_PARENT_RUNTIME' -and $env:Path -ceq $parentPath)",
+          "  preferenceRestored = ($ErrorActionPreference -eq 'Stop')",
+          "  stdoutCaptured = $log.Contains('FIXTURE_VECTOR_STDOUT')",
+          "  stderrCaptured = $log.Contains('FIXTURE_VECTOR_STDERR')",
+          "} | ConvertTo-Json -Compress",
+          "}",
+          "Invoke-NestedVectorStage",
         ].join("\n"));
-        /** @param {string} body */
-        const run = body => {
-          const driver = makeDriver(fixture, [
-            "$ErrorActionPreference = 'Stop'",
-            // The real release wrapper is invoked from another script. A function scope
-            // reproduces local automatic-variable shadows that a top-level fixture misses.
-            "function Invoke-NestedVectorStage {",
-            "$env:MOM_DEPLOY_SKIP_VECTORS = '0'",
-            "$env:MOM_NATIVE_PATH = 'FIXTURE_PARENT_NATIVE'",
-            "$env:MOM_NATIVE_PATH_LAUNCHER_DEFAULT = 'FIXTURE_PARENT_DEFAULT'",
-            "$env:MOM_RUNTIME_DIR = 'FIXTURE_PARENT_RUNTIME'",
-            "$parentPath = $env:Path",
-            `$root = ${quote(fixture)}`,
-            "$archivePath = 'fixture.zip'",
-            `$vectorLogPath = ${quote(path.join(fixture, "vectors.log"))}`,
-            "$vectorLogCreated = $false; $rejected = $false",
-            "try {", body, "} catch { $rejected = $true }",
-            "$log = Get-Content -LiteralPath $vectorLogPath -Raw",
-            "[pscustomobject]@{",
-            "  exitCode = $vectorExit; rejected = $rejected",
-            "  sameEnvironment = ($env:MOM_NATIVE_PATH -ceq 'FIXTURE_PARENT_NATIVE' -and",
-            "    $env:MOM_NATIVE_PATH_LAUNCHER_DEFAULT -ceq 'FIXTURE_PARENT_DEFAULT' -and",
-            "    $env:MOM_RUNTIME_DIR -ceq 'FIXTURE_PARENT_RUNTIME' -and $env:Path -ceq $parentPath)",
-            "  preferenceRestored = ($ErrorActionPreference -eq 'Stop')",
-            "  stdoutCaptured = $log.Contains('FIXTURE_VECTOR_STDOUT')",
-            "  stderrCaptured = $log.Contains('FIXTURE_VECTOR_STDERR')",
-            "} | ConvertTo-Json -Compress",
-            "}",
-            "Invoke-NestedVectorStage",
-          ].join("\n"));
-          const result = runPowerShell(driver, []);
-          assert.equal(result.status, 0, result.stdout + result.stderr);
-          const line = result.stdout.trim().split(/\r?\n/).findLast(value => value.startsWith("{"));
-          assert(line, "fixture receipt is missing");
-          return JSON.parse(line);
-        };
-        const after = run(block);
-        assert.equal(after.exitCode, code);
-        assert.equal(after.rejected, code !== 0);
-        assert.equal(after.sameEnvironment, true);
-        assert.equal(after.preferenceRestored, true);
-        assert.equal(after.stdoutCaptured, true);
-        assert.equal(after.stderrCaptured, true);
-        // Independent negative control retains the native process/environment boundary
-        // but restores the local shadow that hid native global status in the real wrapper.
-        const shadowBlock = block.replaceAll("$global:LASTEXITCODE", "$LASTEXITCODE");
-        assert.notEqual(shadowBlock, block);
-        const shadow = run(shadowBlock);
-        assert.equal(shadow.exitCode, 1);
-        assert.equal(shadow.rejected, true);
-        assert.equal(shadow.sameEnvironment, true);
-        assert.equal(shadow.stdoutCaptured, true);
-        assert.equal(shadow.stderrCaptured, true);
-        // Execute the former in-process invocation against the identical mutating vector fixture.
-        const beforeBlock = block.replace(/& \$vectorPowerShell -NoProfile -ExecutionPolicy Bypass -File `\n +/, "& ");
-        assert.notEqual(beforeBlock, block);
-        const before = run(beforeBlock);
-        assert.equal(before.sameEnvironment, false);
-        assert.equal(before.exitCode, code);
-        assert.equal(before.rejected, code !== 0);
-      } finally {
-        fs.rmSync(fixture, {recursive: true, force: true});
-      }
+        const result = runPowerShell(driver, []);
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        const line = result.stdout.trim().split(/\r?\n/).findLast(value => value.startsWith("{"));
+        assert(line, "fixture receipt is missing");
+        return JSON.parse(line);
+      };
+      const after = run(block);
+      assert.equal(after.exitCode, code);
+      assert.equal(after.rejected, code !== 0);
+      assert.equal(after.sameEnvironment, true);
+      assert.equal(after.preferenceRestored, true);
+      assert.equal(after.stdoutCaptured, true);
+      assert.equal(after.stderrCaptured, true);
+      // Independent negative control retains the native process/environment boundary
+      // but restores the local shadow that hid native global status in the real wrapper.
+      const shadowBlock = block.replaceAll("$global:LASTEXITCODE", "$LASTEXITCODE");
+      assert.notEqual(shadowBlock, block);
+      const shadow = run(shadowBlock);
+      assert.equal(shadow.exitCode, 1);
+      assert.equal(shadow.rejected, true);
+      assert.equal(shadow.sameEnvironment, true);
+      assert.equal(shadow.stdoutCaptured, true);
+      assert.equal(shadow.stderrCaptured, true);
+      // Execute the former in-process invocation against the identical mutating vector fixture.
+      const beforeBlock = block.replace(/& \$vectorPowerShell -NoProfile -ExecutionPolicy Bypass -File `\n +/, "& ");
+      assert.notEqual(beforeBlock, block);
+      const before = run(beforeBlock);
+      assert.equal(before.sameEnvironment, false);
+      assert.equal(before.exitCode, code);
+      assert.equal(before.rejected, code !== 0);
     });
   }
 
@@ -866,7 +863,7 @@ Write-Output 'PUBLISH_OK'
     assert.match(result.stdout + result.stderr, /missing-release-fixture\.zip/);
   });
 
-  test("Windows toolchain readiness checks the artifacts consumed by each build", {skip: !WINDOWS}, () => {
+  test("Windows toolchain readiness checks the artifacts consumed by each build", {skip: !WINDOWS}, (t) => {
     const fixture = makeFixture();
     const cuda = path.join(fixture, "cuda");
     const hip = path.join(fixture, "hip");
@@ -912,43 +909,40 @@ $ErrorActionPreference = 'Stop'
       assert.equal(result.status, 0, result.stdout + result.stderr);
       return result.stdout.trim();
     };
-    try {
-      assert.equal(status(), "cuda=False;hip=True;dpcpp=False",
-        "a CUDA SDK without the stable UR adapter's NVML prerequisite must not qualify");
-      writeFiles(cuda, ["include/nvml.h"]);
-      assert.equal(status(), "cuda=False;hip=True;dpcpp=False");
-      writeFiles(cuda, ["lib/x64/nvml.lib"]);
-      assert.equal(status(), "cuda=True;hip=True;dpcpp=False");
-      fs.rmSync(path.join(cuda, "include/nvml.h"));
-      assert.equal(status(), "cuda=False;hip=True;dpcpp=False");
-      writeFiles(cuda, ["include/nvml.h"]);
-      fs.rmSync(path.join(cuda, "lib/x64/nvml.lib"));
-      assert.equal(status(), "cuda=False;hip=True;dpcpp=False");
-      writeFiles(cuda, ["lib/x64/nvml.lib"]);
-      writeFiles(dpcpp, ["bin/ur_win_proxy_loader.dll"]);
-      assert.equal(status(), "cuda=True;hip=True;dpcpp=True");
-      fs.rmSync(path.join(dpcpp, "bin/ur_loader.dll"));
-      assert.equal(status(), "cuda=True;hip=True;dpcpp=False",
-        "a proxy without its matching real UR loader must not qualify the toolchain");
-      const archive = path.join(fixture, "previous-toolchain.tar.gz");
-      fs.writeFileSync(archive, "preserve existing asset");
-      fs.writeFileSync(archive + ".sha256", "preserve existing digest");
-      fs.mkdirSync(path.join(dpcpp, "include"));
-      fs.mkdirSync(path.join(dpcpp, "lib"));
-      const packaging = runPowerShell(
-        path.join(repo, "scripts", "package-toolchain-win.ps1"),
-        ["-BuildDir", dpcpp, "-OutFile", archive]);
-      assert.notEqual(packaging.status, 0, packaging.stdout + packaging.stderr);
-      assert.match(packaging.stdout + packaging.stderr, /matching real UR loader/);
-      assert.equal(fs.readFileSync(archive, "utf8"), "preserve existing asset");
-      assert.equal(fs.readFileSync(archive + ".sha256", "utf8"), "preserve existing digest");
-      writeFiles(dpcpp, ["bin/ur_loader.dll"]);
-      fs.rmSync(path.join(cuda, "lib/x64/cudart_static.lib"));
-      fs.rmSync(path.join(hip, "include/hip/hiprtc.h"));
-      assert.equal(status(), "cuda=False;hip=False;dpcpp=True");
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
-    }
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    assert.equal(status(), "cuda=False;hip=True;dpcpp=False",
+      "a CUDA SDK without the stable UR adapter's NVML prerequisite must not qualify");
+    writeFiles(cuda, ["include/nvml.h"]);
+    assert.equal(status(), "cuda=False;hip=True;dpcpp=False");
+    writeFiles(cuda, ["lib/x64/nvml.lib"]);
+    assert.equal(status(), "cuda=True;hip=True;dpcpp=False");
+    fs.rmSync(path.join(cuda, "include/nvml.h"));
+    assert.equal(status(), "cuda=False;hip=True;dpcpp=False");
+    writeFiles(cuda, ["include/nvml.h"]);
+    fs.rmSync(path.join(cuda, "lib/x64/nvml.lib"));
+    assert.equal(status(), "cuda=False;hip=True;dpcpp=False");
+    writeFiles(cuda, ["lib/x64/nvml.lib"]);
+    writeFiles(dpcpp, ["bin/ur_win_proxy_loader.dll"]);
+    assert.equal(status(), "cuda=True;hip=True;dpcpp=True");
+    fs.rmSync(path.join(dpcpp, "bin/ur_loader.dll"));
+    assert.equal(status(), "cuda=True;hip=True;dpcpp=False",
+      "a proxy without its matching real UR loader must not qualify the toolchain");
+    const archive = path.join(fixture, "previous-toolchain.tar.gz");
+    fs.writeFileSync(archive, "preserve existing asset");
+    fs.writeFileSync(archive + ".sha256", "preserve existing digest");
+    fs.mkdirSync(path.join(dpcpp, "include"));
+    fs.mkdirSync(path.join(dpcpp, "lib"));
+    const packaging = runPowerShell(
+      path.join(repo, "scripts", "package-toolchain-win.ps1"),
+      ["-BuildDir", dpcpp, "-OutFile", archive]);
+    assert.notEqual(packaging.status, 0, packaging.stdout + packaging.stderr);
+    assert.match(packaging.stdout + packaging.stderr, /matching real UR loader/);
+    assert.equal(fs.readFileSync(archive, "utf8"), "preserve existing asset");
+    assert.equal(fs.readFileSync(archive + ".sha256", "utf8"), "preserve existing digest");
+    writeFiles(dpcpp, ["bin/ur_loader.dll"]);
+    fs.rmSync(path.join(cuda, "lib/x64/cudart_static.lib"));
+    fs.rmSync(path.join(hip, "include/hip/hiprtc.h"));
+    assert.equal(status(), "cuda=False;hip=False;dpcpp=True");
   });
 
   test("Windows portable source runtime ownership is explicit", () => {
@@ -1122,8 +1116,8 @@ if ($script:NodeCalls -ne 1) { throw 'portable suite did not reach its runner ex
       return;
     }
     const fixture = makeFixture();
-    try {
-      const driver = makeDriver(fixture, String.raw`
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    const driver = makeDriver(fixture, String.raw`
 param([string]$Root, [string]$Helper)
 $ErrorActionPreference = 'Stop'
 . $Helper
@@ -1132,93 +1126,87 @@ $env:ONEAPI_ROOT = Join-Path $Root 'oneapi'
 $env:MOM_DPCPP_DIR = Join-Path $Root 'nightly'
 Remove-Item Env:MOM_DPCPP_CUDA_DIR, Env:MOM_ACPP_DIR, Env:HIP_PATH, Env:ROCM_PATH, Env:CUDA_PATH -ErrorAction SilentlyContinue
 ` + assertions + source.slice(cleanupStart, cleanupEnd) + source.slice(start, end));
-      const portable = ["sycl9.dll", "ur_win_proxy_loader.dll", "ur_loader.dll", "OpenCL.dll",
-        "ur_adapter_opencl.dll", "ur_adapter_level_zero_v2.dll", "umf.dll", "libhwloc-15.dll", "libmmd.dll"];
-      const nightly = [...portable, "sycl-jit.dll", "ur_adapter_cuda.dll"];
-      const modes = ["complete", "missing-nightly-loader", "missing-nightly-adapter", "missing-oneapi-adapter",
-        "missing-oneapi-proxy", "missing-oneapi-umf", "missing-oneapi-hwloc",
-        "missing-oneapi-jit", "non-pe-oneapi-loader"];
-      for (const mode of modes) {
-        const root = path.join(fixture, mode);
-        /** @type {Array<[string, string, string[]]>} */
-        const families = [
-          [path.join(root, "nightly", "bin"), "nightly", nightly],
-          [path.join(root, "oneapi", "compiler", "latest", "bin"), "oneapi", [...portable, "sycl-jit.dll"]],
-          [path.join(root, "libs", "oneapi"), "stale-nightly", [...portable, "sycl-jit.dll"]],
-          [path.join(root, "libs", "dpcpp"), "stale-nightly", [...nightly, "mom.node", "sycl.dll", "source-only.txt"]],
-          [path.join(root, "libs", "dpcpp-opencl"), "stale-nightly", [...nightly, "mom.node", "sycl.dll", "source-only.txt"]],
-        ];
-        for (const [directory, family, files] of families) {
-          fs.mkdirSync(directory, {recursive: true});
-          for (const file of files) {fs.writeFileSync(path.join(directory, file), `MZ${family}:${file}`);}
-        }
-        for (const worker of ["dpcpp", "dpcpp-opencl"]) {
-          fs.mkdirSync(path.join(root, "libs", worker, "compiler-only"));
-          fs.writeFileSync(path.join(root, "libs", worker, "compiler-only", "nested.dll"), "stale");
-        }
-        if (mode === "missing-nightly-loader") {
-          fs.rmSync(path.join(root, "nightly", "bin", "ur_loader.dll"));
-        } else if (mode === "missing-nightly-adapter") {
-          fs.rmSync(path.join(root, "nightly", "bin", "ur_adapter_opencl.dll"));
-        } else if (mode === "missing-oneapi-adapter") {
-          fs.rmSync(path.join(root, "oneapi", "compiler", "latest", "bin", "ur_adapter_opencl.dll"));
-        } else if (mode === "missing-oneapi-proxy") {
-          fs.rmSync(path.join(root, "oneapi", "compiler", "latest", "bin", "ur_win_proxy_loader.dll"));
-        } else if (mode === "missing-oneapi-umf") {
-          fs.rmSync(path.join(root, "oneapi", "compiler", "latest", "bin", "umf.dll"));
-        } else if (mode === "missing-oneapi-hwloc") {
-          fs.rmSync(path.join(root, "oneapi", "compiler", "latest", "bin", "libhwloc-15.dll"));
-        } else if (mode === "missing-oneapi-jit") {
-          fs.rmSync(path.join(root, "oneapi", "compiler", "latest", "bin", "sycl-jit.dll"));
-        } else if (mode === "non-pe-oneapi-loader") {
-          fs.writeFileSync(path.join(root, "oneapi", "compiler", "latest", "bin", "ur_loader.dll"), "not a PE binary");
-        }
-        const result = runPowerShell(driver, ["-Root", root, "-Helper",
-          path.join(repo, "scripts", "windows-dll-deps.ps1")]);
-        const output = result.stdout + result.stderr;
-        if (mode !== "complete") {
-          assert.notEqual(result.status, 0, `${mode}: missing runtime unexpectedly accepted\n${output}`);
-          assert.match(output, mode === "missing-nightly-loader"
-            ? /matching DPC\+\+ Unified Runtime loader/ : mode === "missing-nightly-adapter"
-              ? /missing required Unified Runtime file/ : mode === "non-pe-oneapi-loader"
-                ? /not a Windows PE binary/ : mode === "missing-oneapi-jit"
-                  ? /matching oneAPI JIT library/ : /complete oneAPI runtime cohort/);
-          continue;
-        }
-        assert.equal(result.status, 0, output);
-        for (const file of nightly) {
-          assert.equal(fs.readFileSync(path.join(root, "libs", "dpcpp", file), "utf8"),
-            `MZnightly:${file}`, `DPC++ must preserve its own ${file}`);
-        }
-        for (const file of portable) {
-          assert.equal(fs.readFileSync(path.join(root, "libs", "oneapi", file), "utf8"),
-            `MZoneapi:${file}`, `oneAPI must replace a stale snapshot ${file}`);
-          assert.equal(fs.readFileSync(path.join(root, "libs", "dpcpp-opencl", file), "utf8"),
-            `MZoneapi:${file}`, `portable must replace a stale nightly ${file}`);
-        }
-        assert.equal(fs.readFileSync(path.join(root, "libs", "oneapi", "sycl-jit.dll"), "utf8"),
-          "MZoneapi:sycl-jit.dll");
-        assert.equal(fs.existsSync(path.join(root, "libs", "dpcpp-opencl", "sycl-jit.dll")), false,
-          "the portable worker must share the matching JIT without duplicating it");
-        assert.equal(fs.existsSync(path.join(root, "libs", "dpcpp-opencl", "ur_adapter_cuda.dll")), false,
-          "portable release must not retain its source-local nightly CUDA adapter");
-        for (const worker of ["dpcpp", "dpcpp-opencl"]) {
-          for (const file of ["mom.node", "sycl.dll"]) {
-            assert.equal(fs.readFileSync(path.join(root, "libs", worker, file), "utf8"),
-              `MZstale-nightly:${file}`, "runtime refresh must preserve native binaries");
-          }
-          assert.equal(fs.existsSync(path.join(root, "libs", worker, "source-only.txt")), false);
-          assert.equal(fs.existsSync(path.join(root, "libs", worker, "compiler-only")), false);
-        }
+    const portable = ["sycl9.dll", "ur_win_proxy_loader.dll", "ur_loader.dll", "OpenCL.dll",
+      "ur_adapter_opencl.dll", "ur_adapter_level_zero_v2.dll", "umf.dll", "libhwloc-15.dll", "libmmd.dll"];
+    const nightly = [...portable, "sycl-jit.dll", "ur_adapter_cuda.dll"];
+    const modes = ["complete", "missing-nightly-loader", "missing-nightly-adapter", "missing-oneapi-adapter",
+      "missing-oneapi-proxy", "missing-oneapi-umf", "missing-oneapi-hwloc",
+      "missing-oneapi-jit", "non-pe-oneapi-loader"];
+    for (const mode of modes) {
+      const root = path.join(fixture, mode);
+      /** @type {Array<[string, string, string[]]>} */
+      const families = [
+        [path.join(root, "nightly", "bin"), "nightly", nightly],
+        [path.join(root, "oneapi", "compiler", "latest", "bin"), "oneapi", [...portable, "sycl-jit.dll"]],
+        [path.join(root, "libs", "oneapi"), "stale-nightly", [...portable, "sycl-jit.dll"]],
+        [path.join(root, "libs", "dpcpp"), "stale-nightly", [...nightly, "mom.node", "sycl.dll", "source-only.txt"]],
+        [path.join(root, "libs", "dpcpp-opencl"), "stale-nightly", [...nightly, "mom.node", "sycl.dll", "source-only.txt"]],
+      ];
+      for (const [directory, family, files] of families) {
+        fs.mkdirSync(directory, {recursive: true});
+        for (const file of files) {fs.writeFileSync(path.join(directory, file), `MZ${family}:${file}`);}
       }
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
+      for (const worker of ["dpcpp", "dpcpp-opencl"]) {
+        fs.mkdirSync(path.join(root, "libs", worker, "compiler-only"));
+        fs.writeFileSync(path.join(root, "libs", worker, "compiler-only", "nested.dll"), "stale");
+      }
+      if (mode === "missing-nightly-loader") {
+        fs.rmSync(path.join(root, "nightly", "bin", "ur_loader.dll"));
+      } else if (mode === "missing-nightly-adapter") {
+        fs.rmSync(path.join(root, "nightly", "bin", "ur_adapter_opencl.dll"));
+      } else if (mode === "missing-oneapi-adapter") {
+        fs.rmSync(path.join(root, "oneapi", "compiler", "latest", "bin", "ur_adapter_opencl.dll"));
+      } else if (mode === "missing-oneapi-proxy") {
+        fs.rmSync(path.join(root, "oneapi", "compiler", "latest", "bin", "ur_win_proxy_loader.dll"));
+      } else if (mode === "missing-oneapi-umf") {
+        fs.rmSync(path.join(root, "oneapi", "compiler", "latest", "bin", "umf.dll"));
+      } else if (mode === "missing-oneapi-hwloc") {
+        fs.rmSync(path.join(root, "oneapi", "compiler", "latest", "bin", "libhwloc-15.dll"));
+      } else if (mode === "missing-oneapi-jit") {
+        fs.rmSync(path.join(root, "oneapi", "compiler", "latest", "bin", "sycl-jit.dll"));
+      } else if (mode === "non-pe-oneapi-loader") {
+        fs.writeFileSync(path.join(root, "oneapi", "compiler", "latest", "bin", "ur_loader.dll"), "not a PE binary");
+      }
+      const result = runPowerShell(driver, ["-Root", root, "-Helper",
+        path.join(repo, "scripts", "windows-dll-deps.ps1")]);
+      const output = result.stdout + result.stderr;
+      if (mode !== "complete") {
+        assert.notEqual(result.status, 0, `${mode}: missing runtime unexpectedly accepted\n${output}`);
+        assert.match(output, mode === "missing-nightly-loader"
+          ? /matching DPC\+\+ Unified Runtime loader/ : mode === "missing-nightly-adapter"
+            ? /missing required Unified Runtime file/ : mode === "non-pe-oneapi-loader"
+              ? /not a Windows PE binary/ : mode === "missing-oneapi-jit"
+                ? /matching oneAPI JIT library/ : /complete oneAPI runtime cohort/);
+        continue;
+      }
+      assert.equal(result.status, 0, output);
+      for (const file of nightly) {
+        assert.equal(fs.readFileSync(path.join(root, "libs", "dpcpp", file), "utf8"),
+          `MZnightly:${file}`, `DPC++ must preserve its own ${file}`);
+      }
+      for (const file of portable) {
+        assert.equal(fs.readFileSync(path.join(root, "libs", "oneapi", file), "utf8"),
+          `MZoneapi:${file}`, `oneAPI must replace a stale snapshot ${file}`);
+        assert.equal(fs.readFileSync(path.join(root, "libs", "dpcpp-opencl", file), "utf8"),
+          `MZoneapi:${file}`, `portable must replace a stale nightly ${file}`);
+      }
+      assert.equal(fs.readFileSync(path.join(root, "libs", "oneapi", "sycl-jit.dll"), "utf8"), "MZoneapi:sycl-jit.dll");
+      assert.equal(fs.existsSync(path.join(root, "libs", "dpcpp-opencl", "sycl-jit.dll")), false,
+        "the portable worker must share the matching JIT without duplicating it");
+      assert.equal(fs.existsSync(path.join(root, "libs", "dpcpp-opencl", "ur_adapter_cuda.dll")), false,
+        "portable release must not retain its source-local nightly CUDA adapter");
+      for (const worker of ["dpcpp", "dpcpp-opencl"]) {
+        for (const file of ["mom.node", "sycl.dll"]) {
+          assert.equal(fs.readFileSync(path.join(root, "libs", worker, file), "utf8"),
+            `MZstale-nightly:${file}`, "runtime refresh must preserve native binaries");
+        }
+        assert.equal(fs.existsSync(path.join(root, "libs", worker, "source-only.txt")), false);
+        assert.equal(fs.existsSync(path.join(root, "libs", worker, "compiler-only")), false);
+      }
     }
   });
 
-  test("Windows release workspace rejects a reparse ancestor before extraction", {
-    skip: !WINDOWS,
-  }, (t) => {
+  test("Windows release workspace rejects a reparse ancestor before extraction", {skip: !WINDOWS}, (t) => {
     const fixture = makeFixture();
     t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
     const target = path.join(fixture, "target");
@@ -1245,7 +1233,7 @@ Remove-Item Env:MOM_DPCPP_CUDA_DIR, Env:MOM_ACPP_DIR, Env:HIP_PATH, Env:ROCM_PAT
     assert.equal(fs.readFileSync(sentinel, "utf8"), "sentinel");
   });
 
-  test("Windows release validator accepts backslash roots and rejects unsafe inventories", {skip: !WINDOWS}, () => {
+  test("Windows release validator accepts backslash roots and rejects unsafe inventories", {skip: !WINDOWS}, (t) => {
     const fixture = makeFixture();
     const releaseRoot = `mom-v${require(path.join(repo, "package.json")).version}`;
     const archiveBuilder = makeDriver(fixture, `
@@ -1276,38 +1264,35 @@ try {
 }
 `);
     const validator = path.join(repo, "scripts/test-release-windows.ps1");
-    try {
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
     /** @type {Array<[string, RegExp | null]>} */
-      const cases = [
-        ["duplicate", /duplicate member/i],
-        ["multiple", /expected package root/i],
-        ["missing-root", /explicit package root directory/i],
-        ["backslash-root", null],
-      ];
-      for (const [mode, expected] of cases) {
-        const archive = path.join(fixture, `${mode}.zip`);
-        const created = runPowerShell(archiveBuilder, ["-Archive", archive, "-Mode", mode]);
-        assert.equal(created.status, 0, created.stdout + created.stderr);
-        const result = spawnSync("powershell.exe", [
-          "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", validator,
-          "-Archive", archive,
-        ], {
-          encoding: "utf8",
-          windowsHide: true,
-          timeout: 30000,
-          env: {...process.env,
-            MOM_RELEASE_ARCHIVE_VALIDATION_ONLY: "1",
-            MOM_RELEASE_TEST_DIR: path.join(fixture, `mom-release-${mode}-work`)},
-        });
-        if (expected) {
-          assert.notEqual(result.status, 0, result.stdout + result.stderr);
-          assert.match(result.stdout + result.stderr, expected);
-        } else {
-          assert.equal(result.status, 0, result.stdout + result.stderr);
-        }
+    const cases = [
+      ["duplicate", /duplicate member/i],
+      ["multiple", /expected package root/i],
+      ["missing-root", /explicit package root directory/i],
+      ["backslash-root", null],
+    ];
+    for (const [mode, expected] of cases) {
+      const archive = path.join(fixture, `${mode}.zip`);
+      const created = runPowerShell(archiveBuilder, ["-Archive", archive, "-Mode", mode]);
+      assert.equal(created.status, 0, created.stdout + created.stderr);
+      const result = spawnSync("powershell.exe", [
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", validator,
+        "-Archive", archive,
+      ], {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 30000,
+        env: {...process.env,
+          MOM_RELEASE_ARCHIVE_VALIDATION_ONLY: "1",
+          MOM_RELEASE_TEST_DIR: path.join(fixture, `mom-release-${mode}-work`)},
+      });
+      if (expected) {
+        assert.notEqual(result.status, 0, result.stdout + result.stderr);
+        assert.match(result.stdout + result.stderr, expected);
+      } else {
+        assert.equal(result.status, 0, result.stdout + result.stderr);
       }
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
     }
   });
 
@@ -1564,21 +1549,16 @@ try {
     }
   });
 
-  test("Windows HIP original directory-move outcome is diagnostic only", {
-    skip: !WINDOWS,
-  }, (t) => {
+  test("Windows HIP original directory-move outcome is diagnostic only", {skip: !WINDOWS}, (t) => {
     const fixture = makeAcppHipPublishFixture(makeFixture());
-    try {
-      const result = runAcppHipPublish(fixture, {mode: "move-evidence", readOnlySource: true});
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-      const evidence = result.stdout.split(/\r?\n/).find(line => line.startsWith("ORIGINAL_MOVE="));
-      assert.ok(evidence, result.stdout + result.stderr);
-      t.diagnostic(evidence.includes("failure")
-        ? `original Move-Item readonly fixture failed: ${evidence}`
-        : "original Move-Item readonly fixture did not reproduce a failure");
-    } finally {
-      fs.rmSync(fixture.root, {recursive: true, force: true});
-    }
+    t.after(() => fs.rmSync(fixture.root, {recursive: true, force: true}));
+    const result = runAcppHipPublish(fixture, {mode: "move-evidence", readOnlySource: true});
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const evidence = result.stdout.split(/\r?\n/).find(line => line.startsWith("ORIGINAL_MOVE="));
+    assert.ok(evidence, result.stdout + result.stderr);
+    t.diagnostic(evidence.includes("failure")
+      ? `original Move-Item readonly fixture failed: ${evidence}`
+      : "original Move-Item readonly fixture did not reproduce a failure");
   });
 
   test("Windows standalone opencl-cpu dispatch creates its tools directory before the manifest write", {
@@ -1721,9 +1701,7 @@ try {
     assert.equal(fs.readFileSync(path.join(build, "sentinel"), "utf8"), "preserve");
     assert(!fs.existsSync(path.join(fixture, "build-platforms-hold")));
     assert(!fs.existsSync(path.join(fixture, "build-windows-completed")));
-    for (const relative of ["include/nvml.h", "lib/x64/nvml.lib"]) {
-      fs.rmSync(path.join(cuda, ...relative.split("/")));
-    }
+    for (const relative of ["include/nvml.h", "lib/x64/nvml.lib"]) {fs.rmSync(path.join(cuda, ...relative.split("/")));}
     const toolchain = path.join(fixture, "toolchain/bin");
     fs.mkdirSync(toolchain, {recursive: true});
     for (const name of ["clang++.exe", "clang.exe", "lld-link.exe"]) {
@@ -1747,16 +1725,16 @@ try {
     }
   });
 
-  test("Windows CUDA installer rejects successful setup with missing SDK components", {skip: !WINDOWS}, () => {
+  test("Windows CUDA installer rejects successful setup with missing SDK components", {skip: !WINDOWS}, (t) => {
     const fixture = makeFixture();
-    try {
-      const cuda = path.join(fixture, "cuda");
-      makeIncompleteCuda(cuda);
-      const source = readSource(path.join(repo, "scripts/install-dev.ps1"));
-      const start = source.indexOf("function Install-Cuda {");
-      const end = source.indexOf("\nfunction Test-Dpcpp", start);
-      assert(start >= 0 && end > start);
-      const driver = makeDriver(fixture, String.raw`
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    const cuda = path.join(fixture, "cuda");
+    makeIncompleteCuda(cuda);
+    const source = readSource(path.join(repo, "scripts/install-dev.ps1"));
+    const start = source.indexOf("function Install-Cuda {");
+    const end = source.indexOf("\nfunction Test-Dpcpp", start);
+    assert(start >= 0 && end > start);
+    const driver = makeDriver(fixture, String.raw`
 param([string]$Helper, [string]$CudaDir, [string]$Workspace)
 $ErrorActionPreference = 'Stop'
 . $Helper
@@ -1768,15 +1746,12 @@ function Start-Process { [PSCustomObject]@{ExitCode=0} }
 function Install-CudaNvrtc { throw 'NVRTC_REACHED' }
 function Export-DevelopmentEnvironment { throw 'EXPORT_REACHED' }
 ` + source.slice(start, end) + "\nInstall-Cuda\n");
-      const result = runPowerShell(driver, ["-Helper", path.join(repo, "scripts/windows-install-helpers.ps1"),
-        "-CudaDir", cuda, "-Workspace", fixture]);
-      assert.notEqual(result.status, 0);
-      assert.match(result.stdout + result.stderr, /include\\nvml\.h/);
-      assert.match(result.stdout + result.stderr, /lib\\x64\\nvml\.lib/);
-      assert.doesNotMatch(result.stdout + result.stderr, /NVRTC_REACHED|EXPORT_REACHED/);
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
-    }
+    const result = runPowerShell(driver, ["-Helper", path.join(repo, "scripts/windows-install-helpers.ps1"),
+      "-CudaDir", cuda, "-Workspace", fixture]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stdout + result.stderr, /include\\nvml\.h/);
+    assert.match(result.stdout + result.stderr, /lib\\x64\\nvml\.lib/);
+    assert.doesNotMatch(result.stdout + result.stderr, /NVRTC_REACHED|EXPORT_REACHED/);
   });
 
   test("Windows DPCPP CUDA build fails closed when CUDA is required but missing", {skip: !WINDOWS}, (t) => {
@@ -1795,10 +1770,10 @@ function Export-DevelopmentEnvironment { throw 'EXPORT_REACHED' }
     assert.match(result.stdout + result.stderr, /CudaPath does not resolve/);
   });
 
-  test("Windows DPCPP CUDA build rejects a nonpositive MOM_BUILD_JOBS", {skip: !WINDOWS}, () => {
+  test("Windows DPCPP CUDA build rejects a nonpositive MOM_BUILD_JOBS", {skip: !WINDOWS}, (t) => {
     const fixture = makeFixture();
-    try {
-      const driver = makeDriver(fixture, `
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    const driver = makeDriver(fixture, `
 param([string]$ScriptPath)
 $ErrorActionPreference = 'Stop'
 $env:MOM_BUILD_JOBS = '0'
@@ -1811,16 +1786,11 @@ try {
   exit 92
 }
 `);
-      const result = runPowerShell(driver, ["-ScriptPath", path.join(repo, "scripts/build-sycl-cuda-win.ps1")]);
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
-    }
+    const result = runPowerShell(driver, ["-ScriptPath", path.join(repo, "scripts/build-sycl-cuda-win.ps1")]);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
   });
 
-  test("Windows AdaptiveCpp builder rejects a reparse destination before replacement", {
-    skip: !WINDOWS,
-  }, (t) => {
+  test("Windows AdaptiveCpp builder rejects a reparse destination before replacement", {skip: !WINDOWS}, (t) => {
     const fixture = makeFixture();
     t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
     const target = path.join(fixture, "target");
@@ -2275,62 +2245,51 @@ try {
     }
   });
 
-  test("Windows package validates all five PE workers before the first cleanup", {skip: !WINDOWS}, () => {
+  test("Windows package validates all five PE workers before the first cleanup", {skip: !WINDOWS}, (t) => {
     const state = makeWindowsPackageFixture();
-    try {
-      writeAllWindowsPackageWorkers(state.fixture);
-      const result = runWindowsPackageBoundary(state);
-      const output = result.stdout + result.stderr;
-      assert.equal(result.status, 0,
-        `complete worker fixture did not reach the cleanup boundary: ${result.status}\n${output}`);
-      assert.doesNotMatch(output, /TOOL_CALLED/);
-      assert.equal(fs.readFileSync(state.marker, "utf8"), "preserve previous archive");
-      assert.equal(fs.readFileSync(state.archive, "utf8"), "preserve previous archive");
-      assert.equal(fs.existsSync(path.join(state.fixture, "release-build")), false);
-    } finally {
-      fs.rmSync(state.fixture, {recursive: true, force: true});
-    }
+    t.after(() => fs.rmSync(state.fixture, {recursive: true, force: true}));
+    writeAllWindowsPackageWorkers(state.fixture);
+    const result = runWindowsPackageBoundary(state);
+    const output = result.stdout + result.stderr;
+    assert.equal(result.status, 0,
+      `complete worker fixture did not reach the cleanup boundary: ${result.status}\n${output}`);
+    assert.doesNotMatch(output, /TOOL_CALLED/);
+    assert.equal(fs.readFileSync(state.marker, "utf8"), "preserve previous archive");
+    assert.equal(fs.readFileSync(state.archive, "utf8"), "preserve previous archive");
+    assert.equal(fs.existsSync(path.join(state.fixture, "release-build")), false);
   });
 
-  test("Windows package preserves an existing archive when bundling fails", {skip: !WINDOWS}, () => {
+  test("Windows package preserves an existing archive when bundling fails", {skip: !WINDOWS}, (t) => {
     const state = makeWindowsPackageFixture();
-    try {
-      writeAllWindowsPackageWorkers(state.fixture);
-      state.driver = makeDriver(state.fixture, packageFailureDriverSource);
-      const result = runWindowsPackageBoundary(state);
-      const output = result.stdout + result.stderr;
-      assert.equal(result.status, 0,
-        `bundling failure fixture did not stop at the stubbed tool: ${result.status}\n${output}`);
-      assert.match(output, /NPM_FAILURE/);
-      assert.equal(fs.readFileSync(state.archive, "utf8"), "preserve previous archive");
-    } finally {
-      fs.rmSync(state.fixture, {recursive: true, force: true});
-    }
+    t.after(() => fs.rmSync(state.fixture, {recursive: true, force: true}));
+    writeAllWindowsPackageWorkers(state.fixture);
+    state.driver = makeDriver(state.fixture, packageFailureDriverSource);
+    const result = runWindowsPackageBoundary(state);
+    const output = result.stdout + result.stderr;
+    assert.equal(result.status, 0,
+      `bundling failure fixture did not stop at the stubbed tool: ${result.status}\n${output}`);
+    assert.match(output, /NPM_FAILURE/);
+    assert.equal(fs.readFileSync(state.archive, "utf8"), "preserve previous archive");
   });
 
-  test("Windows package rejects an archive file reparse point before cleanup", {
-    skip: !WINDOWS,
-  }, (t) => {
+  test("Windows package rejects an archive file reparse point before cleanup", {skip: !WINDOWS}, (t) => {
     const state = makeWindowsPackageFixture();
-    try {
-      writeAllWindowsPackageWorkers(state.fixture);
-      const target = path.join(state.fixture, "archive-target.bin");
-      fs.writeFileSync(target, "reparse-target");
-      fs.rmSync(state.archive);
-      if (!tryMakeFileSymlink(state.archive, target)) {
-        t.skip("file symlink creation is unavailable");
-        return;
-      }
-      const result = runWindowsPackageBoundary(state);
-      const output = result.stdout + result.stderr;
-      assert.notEqual(result.status, 0, output);
-      assert.match(output, /reparse point/);
-      assert.doesNotMatch(output, /FIRST_CLEANUP|TOOL_CALLED/);
-      assert.equal(fs.readFileSync(target, "utf8"), "reparse-target");
-      assert.equal(fs.lstatSync(state.archive).isSymbolicLink(), true);
-    } finally {
-      fs.rmSync(state.fixture, {recursive: true, force: true});
+    t.after(() => fs.rmSync(state.fixture, {recursive: true, force: true}));
+    writeAllWindowsPackageWorkers(state.fixture);
+    const target = path.join(state.fixture, "archive-target.bin");
+    fs.writeFileSync(target, "reparse-target");
+    fs.rmSync(state.archive);
+    if (!tryMakeFileSymlink(state.archive, target)) {
+      t.skip("file symlink creation is unavailable");
+      return;
     }
+    const result = runWindowsPackageBoundary(state);
+    const output = result.stdout + result.stderr;
+    assert.notEqual(result.status, 0, output);
+    assert.match(output, /reparse point/);
+    assert.doesNotMatch(output, /FIRST_CLEANUP|TOOL_CALLED/);
+    assert.equal(fs.readFileSync(target, "utf8"), "reparse-target");
+    assert.equal(fs.lstatSync(state.archive).isSymbolicLink(), true);
   });
 
   test("Windows archive publication creates or replaces a complete ZIP", {skip: !WINDOWS}, () => {
@@ -2371,19 +2330,16 @@ try {
     }
   });
 
-  test("Windows archive publication preserves output after replacement failure", {skip: !WINDOWS}, () => {
+  test("Windows archive publication preserves output after replacement failure", {skip: !WINDOWS}, (t) => {
     const state = makeArchivePublicationFixture(true);
-    try {
-      const result = runArchivePublication(state, "locked");
-      const output = result.stdout + result.stderr;
-      assert.equal(result.status, 0,
-        `locked archive fixture did not report replacement failure: ${result.status}\n${output}`);
-      assert.match(output, /REPLACE_FAILURE/);
-      assert.equal(fs.readFileSync(state.archive, "utf8"), "old-archive");
-      assert.deepEqual(archivePublicationTemps(state.archive), []);
-    } finally {
-      fs.rmSync(state.fixture, {recursive: true, force: true});
-    }
+    t.after(() => fs.rmSync(state.fixture, {recursive: true, force: true}));
+    const result = runArchivePublication(state, "locked");
+    const output = result.stdout + result.stderr;
+    assert.equal(result.status, 0,
+      `locked archive fixture did not report replacement failure: ${result.status}\n${output}`);
+    assert.match(output, /REPLACE_FAILURE/);
+    assert.equal(fs.readFileSync(state.archive, "utf8"), "old-archive");
+    assert.deepEqual(archivePublicationTemps(state.archive), []);
   });
 
   test("Windows unified release rejects unowned output directories before replacement", {skip: !WINDOWS}, (t) => {
@@ -2683,88 +2639,83 @@ try {
     });
   });
 
-  test("Windows toolchain restore migrates only the known owned predecessors", {skip: !WINDOWS}, () => {
+  test("Windows toolchain restore migrates only the known owned predecessors", {skip: !WINDOWS}, (t) => {
     const fixture = makeFixture();
-    try {
-      const script = path.join(repo, "scripts/restore-toolchain-win.ps1");
-      const payload = path.join(fixture, "payload");
-      const archive = path.join(fixture, "fixture-toolchain.tar.gz");
-      for (const file of [
-        "clang++.exe", "clang.exe", "lld-link.exe", "sycl-post-link.exe", "llvm-spirv.exe",
-        "llvm-link.exe", "clang-linker-wrapper.exe", "clang-offload-wrapper.exe", "sycl9.dll",
-        "sycl-jit.dll", "ur_win_proxy_loader.dll", "ur_loader.dll", "ur_adapter_cuda.dll",
-        "ur_adapter_opencl.dll", "ur_adapter_level_zero_v2.dll",
-      ]) {
-        fs.mkdirSync(path.join(payload, "bin"), {recursive: true});
-        fs.writeFileSync(path.join(payload, "bin", file), "fixture");
-      }
-      const pack = makeDriver(fixture, String.raw`
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    const script = path.join(repo, "scripts/restore-toolchain-win.ps1");
+    const payload = path.join(fixture, "payload");
+    const archive = path.join(fixture, "fixture-toolchain.tar.gz");
+    for (const file of [
+      "clang++.exe", "clang.exe", "lld-link.exe", "sycl-post-link.exe", "llvm-spirv.exe",
+      "llvm-link.exe", "clang-linker-wrapper.exe", "clang-offload-wrapper.exe", "sycl9.dll",
+      "sycl-jit.dll", "ur_win_proxy_loader.dll", "ur_loader.dll", "ur_adapter_cuda.dll",
+      "ur_adapter_opencl.dll", "ur_adapter_level_zero_v2.dll",
+    ]) {
+      fs.mkdirSync(path.join(payload, "bin"), {recursive: true});
+      fs.writeFileSync(path.join(payload, "bin", file), "fixture");
+    }
+    const pack = makeDriver(fixture, String.raw`
 param([string]$Payload, [string]$Archive)
 $ErrorActionPreference = 'Stop'
 & "$env:SystemRoot\system32\tar.exe" -C $Payload -czf $Archive bin
 if ($LASTEXITCODE -ne 0) { throw "FIXTURE_TAR_FAILED: $LASTEXITCODE" }
 `);
-      const packed = runPowerShell(pack, ["-Payload", payload, "-Archive", archive]);
-      assert.equal(packed.status, 0, packed.stdout + packed.stderr);
-      const restoreDriver = makeDriver(
-        fs.mkdtempSync(path.join(fixture, "restore-driver-")), toolchainRestoreDriverSource);
-      /** @param {string} name @param {string} marker */
-      const destination = (name, marker) => {
-        const directory = path.join(fixture, name);
-        fs.mkdirSync(directory);
-        fs.writeFileSync(path.join(directory, ".mom-toolchain-sha256"), marker);
-        fs.writeFileSync(path.join(directory, "old-sentinel"), "preserve until verified");
-        return directory;
-      };
-      for (const entry of [
-        {name: "current", marker: DPCPP_SHA256},
-        {name: "predecessor", marker: PRIOR_DPCPP_SHA256},
-        {name: "matched-predecessor", marker: MATCHED_DPCPP_SHA256},
-      ]) {
-        const directory = destination(entry.name, entry.marker);
-        const result = runPowerShell(restoreDriver, [
-          "-ScriptPath", script, "-Destination", directory, "-Archive", archive,
-        ]);
-        assert.equal(result.status, 0, result.stdout + result.stderr);
-        assert.equal(fs.readFileSync(path.join(directory, ".mom-toolchain-sha256"), "utf8"), DPCPP_SHA256);
-        assert.equal(fs.readFileSync(path.join(directory, "bin", "ur_loader.dll"), "utf8"), "fixture");
-        assert.equal(fs.existsSync(path.join(directory, "old-sentinel")), false);
-      }
-      const rejectDriver = makeDriver(fs.mkdtempSync(path.join(fixture, "reject-driver-")), toolchainDriverSource);
-      for (const entry of [
-        {name: "unrelated", marker: "f".repeat(64), expected: DPCPP_SHA256},
-        {name: "malformed", marker: PRIOR_DPCPP_SHA256 + "\n", expected: DPCPP_SHA256},
-        {name: "uppercase", marker: PRIOR_DPCPP_SHA256.toUpperCase(), expected: DPCPP_SHA256},
-        {name: "custom-target", marker: PRIOR_DPCPP_SHA256, expected: "0".repeat(64)},
-        {name: "custom-matched-target", marker: MATCHED_DPCPP_SHA256, expected: "0".repeat(64)},
-      ]) {
-        const directory = destination(entry.name, entry.marker);
-        assertRejected(rejectDriver, [
-          "-ScriptPath", script, "-Destination", directory, "-ExpectedText", "unowned nonempty",
-          "-Asset", DPCPP_ASSET, "-ExpectedSha256", entry.expected,
-        ], entry.name);
-        assert.equal(fs.readFileSync(path.join(directory, "old-sentinel"), "utf8"), "preserve until verified");
-      }
-      for (const entry of [
-        {name: "changed-owner", flag: "-ChangeMarker", error: /unowned nonempty/},
-        {name: "wrong-download", flag: "-WrongDigest", error: /SHA256 mismatch/},
-      ]) {
-        const directory = destination(entry.name, PRIOR_DPCPP_SHA256);
-        const result = runPowerShell(restoreDriver, [
-          "-ScriptPath", script, "-Destination", directory, "-Archive", archive, entry.flag,
-        ]);
-        assert.notEqual(result.status, 0, result.stdout + result.stderr);
-        assert.match(result.stdout + result.stderr, entry.error);
-        assert.equal(fs.readFileSync(path.join(directory, "old-sentinel"), "utf8"), "preserve until verified");
-      }
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
+    const packed = runPowerShell(pack, ["-Payload", payload, "-Archive", archive]);
+    assert.equal(packed.status, 0, packed.stdout + packed.stderr);
+    const restoreDriver = makeDriver(
+      fs.mkdtempSync(path.join(fixture, "restore-driver-")), toolchainRestoreDriverSource);
+    /** @param {string} name @param {string} marker */
+    const destination = (name, marker) => {
+      const directory = path.join(fixture, name);
+      fs.mkdirSync(directory);
+      fs.writeFileSync(path.join(directory, ".mom-toolchain-sha256"), marker);
+      fs.writeFileSync(path.join(directory, "old-sentinel"), "preserve until verified");
+      return directory;
+    };
+    for (const entry of [
+      {name: "current", marker: DPCPP_SHA256},
+      {name: "predecessor", marker: PRIOR_DPCPP_SHA256},
+      {name: "matched-predecessor", marker: MATCHED_DPCPP_SHA256},
+    ]) {
+      const directory = destination(entry.name, entry.marker);
+      const result = runPowerShell(restoreDriver, [
+        "-ScriptPath", script, "-Destination", directory, "-Archive", archive,
+      ]);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.equal(fs.readFileSync(path.join(directory, ".mom-toolchain-sha256"), "utf8"), DPCPP_SHA256);
+      assert.equal(fs.readFileSync(path.join(directory, "bin", "ur_loader.dll"), "utf8"), "fixture");
+      assert.equal(fs.existsSync(path.join(directory, "old-sentinel")), false);
+    }
+    const rejectDriver = makeDriver(fs.mkdtempSync(path.join(fixture, "reject-driver-")), toolchainDriverSource);
+    for (const entry of [
+      {name: "unrelated", marker: "f".repeat(64), expected: DPCPP_SHA256},
+      {name: "malformed", marker: PRIOR_DPCPP_SHA256 + "\n", expected: DPCPP_SHA256},
+      {name: "uppercase", marker: PRIOR_DPCPP_SHA256.toUpperCase(), expected: DPCPP_SHA256},
+      {name: "custom-target", marker: PRIOR_DPCPP_SHA256, expected: "0".repeat(64)},
+      {name: "custom-matched-target", marker: MATCHED_DPCPP_SHA256, expected: "0".repeat(64)},
+    ]) {
+      const directory = destination(entry.name, entry.marker);
+      assertRejected(rejectDriver, [
+        "-ScriptPath", script, "-Destination", directory, "-ExpectedText", "unowned nonempty",
+        "-Asset", DPCPP_ASSET, "-ExpectedSha256", entry.expected,
+      ], entry.name);
+      assert.equal(fs.readFileSync(path.join(directory, "old-sentinel"), "utf8"), "preserve until verified");
+    }
+    for (const entry of [
+      {name: "changed-owner", flag: "-ChangeMarker", error: /unowned nonempty/},
+      {name: "wrong-download", flag: "-WrongDigest", error: /SHA256 mismatch/},
+    ]) {
+      const directory = destination(entry.name, PRIOR_DPCPP_SHA256);
+      const result = runPowerShell(restoreDriver, [
+        "-ScriptPath", script, "-Destination", directory, "-Archive", archive, entry.flag,
+      ]);
+      assert.notEqual(result.status, 0, result.stdout + result.stderr);
+      assert.match(result.stdout + result.stderr, entry.error);
+      assert.equal(fs.readFileSync(path.join(directory, "old-sentinel"), "utf8"), "preserve until verified");
     }
   });
 
-  test("Windows toolchain restore rejects a reparse ownership marker", {
-    skip: !WINDOWS,
-  }, (t) => {
+  test("Windows toolchain restore rejects a reparse ownership marker", {skip: !WINDOWS}, (t) => {
     const fixture = makeFixture();
     t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
     const directory = path.join(fixture, "toolchain");

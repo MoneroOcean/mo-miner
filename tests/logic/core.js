@@ -856,21 +856,18 @@ describe("Configuration persistence and credential redaction", () => {
     }
   });
 
-  test("saved credential-bearing config is written with private permissions", async () => {
+  test("saved credential-bearing config is written with private permissions", async (t) => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "mom-save-config-"));
     const filename = path.join(directory, "config.json");
-    try {
-      await loadMinerWithStubs({argv: [
-        "node", "mom.js", "mine", "pool.example:443tls", "wallet", "secret",
-        "--bench_algo_params", "0", "--save_config", filename,
-      ]});
-      const saved = JSON.parse(fs.readFileSync(filename, "utf8"));
-      assert.equal(saved.pools[1].login, "wallet");
-      assert.equal(saved.pools[1].pass, "secret");
-      if (process.platform !== "win32") {assert.equal(fs.statSync(filename).mode & 0o777, 0o600);}
-    } finally {
-      fs.rmSync(directory, {recursive: true, force: true});
-    }
+    t.after(() => fs.rmSync(directory, {recursive: true, force: true}));
+    await loadMinerWithStubs({argv: [
+      "node", "mom.js", "mine", "pool.example:443tls", "wallet", "secret",
+      "--bench_algo_params", "0", "--save_config", filename,
+    ]});
+    const saved = JSON.parse(fs.readFileSync(filename, "utf8"));
+    assert.equal(saved.pools[1].login, "wallet");
+    assert.equal(saved.pools[1].pass, "secret");
+    if (process.platform !== "win32") {assert.equal(fs.statSync(filename).mode & 0o777, 0o600);}
   });
 
   test("saved config round-trips through the validated JSON loader", () => {
@@ -903,17 +900,14 @@ describe("Configuration persistence and credential redaction", () => {
     assert.deepEqual(loaded.algo_params, original.algo_params);
   });
 
-  test("config rejects a pool serving as both primary and donation target", () => {
+  test("config rejects a pool serving as both primary and donation target", (t) => {
     const {directory, result} = runConfigSource(JSON.stringify({
       pools: [{url: "pool.example", port: 443, login: "wallet"}],
       pool_ids: {primary: 0, donate: 0},
     }));
-    try {
-      assert.notEqual(result.status, 0);
-      assert.match(result.stderr, /primary and pool_ids\.donate must select different pools/);
-    } finally {
-      fs.rmSync(directory, {recursive: true, force: true});
-    }
+    t.after(() => fs.rmSync(directory, {recursive: true, force: true}));
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /primary and pool_ids\.donate must select different pools/);
   });
 
   test("config pools without a donation choice keep every user pool", () => {
@@ -1127,43 +1121,40 @@ describe("Configuration and numeric input validation", () => {
     }
   });
 
-  test("pool timers reject hot-loop values and delays beyond the Node timer limit", () => {
+  test("pool timers reject hot-loop values and delays beyond the Node timer limit", (t) => {
     const originalPrintHelp = opts.print_help;
     opts.print_help = (message) => {throw new Error(message);};
-    try {
-      const positiveTimers = [
-        "stats", "primary_reconnect", "first_job_wait",
-        "donate_interval", "donate_length", "keepalive",
-      ];
-      for (const timer of positiveTimers) {
-        const current = opts.create_default_opts();
-        assert.throws(() => opts.parse_opt(
-          current, opts.opt_help, `--pool_time.${timer}`, "0", ""
-        ), /param must be positive/);
-      }
-      const negativeZero = opts.create_default_opts();
+    t.after(() => {opts.print_help = originalPrintHelp;});
+    const positiveTimers = [
+      "stats", "primary_reconnect", "first_job_wait",
+      "donate_interval", "donate_length", "keepalive",
+    ];
+    for (const timer of positiveTimers) {
+      const current = opts.create_default_opts();
       assert.throws(() => opts.parse_opt(
-        negativeZero, opts.opt_help, "--pool_time.keepalive", "-0", ""
+        current, opts.opt_help, `--pool_time.${timer}`, "0", ""
       ), /param must be positive/);
-
-      const immediate = opts.create_default_opts();
-      assert.equal(opts.parse_opt(immediate, opts.opt_help, "--pool_time.connect_throttle", "0", ""), true);
-      assert.equal(opts.parse_opt(immediate, opts.opt_help, "--pool_time.close_wait", "0", ""), true);
-      assert.equal(immediate.pool_time.connect_throttle, 0);
-      assert.equal(immediate.pool_time.close_wait, 0);
-
-      const bounded = opts.create_default_opts();
-      assert.equal(opts.parse_opt(bounded, opts.opt_help, "--pool_time.stats", "2147483.647", ""), true);
-      assert.equal(bounded.pool_time.stats, 2147483.647);
-      assert.throws(() => opts.parse_opt(
-        bounded, opts.opt_help, "--pool_time.stats", "2147483.648", ""
-      ), /maximum timer delay/);
-      assert.throws(() => opts.parse_opt(
-        bounded, opts.opt_help, "--pool_time", JSON.stringify({donate_length: 0}), ""
-      ), /pool_time\.donate_length param must be positive/);
-    } finally {
-      opts.print_help = originalPrintHelp;
     }
+    const negativeZero = opts.create_default_opts();
+    assert.throws(() => opts.parse_opt(
+      negativeZero, opts.opt_help, "--pool_time.keepalive", "-0", ""
+    ), /param must be positive/);
+
+    const immediate = opts.create_default_opts();
+    assert.equal(opts.parse_opt(immediate, opts.opt_help, "--pool_time.connect_throttle", "0", ""), true);
+    assert.equal(opts.parse_opt(immediate, opts.opt_help, "--pool_time.close_wait", "0", ""), true);
+    assert.equal(immediate.pool_time.connect_throttle, 0);
+    assert.equal(immediate.pool_time.close_wait, 0);
+
+    const bounded = opts.create_default_opts();
+    assert.equal(opts.parse_opt(bounded, opts.opt_help, "--pool_time.stats", "2147483.647", ""), true);
+    assert.equal(bounded.pool_time.stats, 2147483.647);
+    assert.throws(() => opts.parse_opt(
+      bounded, opts.opt_help, "--pool_time.stats", "2147483.648", ""
+    ), /maximum timer delay/);
+    assert.throws(() => opts.parse_opt(
+      bounded, opts.opt_help, "--pool_time", JSON.stringify({donate_length: 0}), ""
+    ), /pool_time\.donate_length param must be positive/);
   });
 });
 
@@ -1249,29 +1240,26 @@ describe("Bounded options, devices, and pool endpoints", () => {
     }
   });
 
-  test("PearlHash JSON options and config accept only certificate V3", () => {
+  test("PearlHash JSON options and config accept only certificate V3", (t) => {
     const originalPrintHelp = opts.print_help;
     opts.print_help = (message) => {throw new Error(message);};
-    try {
-      const defaults = opts.create_default_opts();
-      assert.equal(opts.parse_opt(defaults, opts.opt_help, "--job", JSON.stringify({}), ""), true);
-      assert.equal(defaults.job.pearlhash_cert_version, undefined);
+    t.after(() => {opts.print_help = originalPrintHelp;});
+    const defaults = opts.create_default_opts();
+    assert.equal(opts.parse_opt(defaults, opts.opt_help, "--job", JSON.stringify({}), ""), true);
+    assert.equal(defaults.job.pearlhash_cert_version, undefined);
 
-      const configured = optionsWithValidPool();
-      opts.apply_config(configured, {job: {}});
-      assert.equal(configured.job.pearlhash_cert_version, undefined);
+    const configured = optionsWithValidPool();
+    opts.apply_config(configured, {job: {}});
+    assert.equal(configured.job.pearlhash_cert_version, undefined);
 
-      for (const version of [0, 1, 2, 4]) {
-        assert.throws(() => opts.parse_opt(
-          opts.create_default_opts(), opts.opt_help, "--job",
-          JSON.stringify({pearlhash_cert_version: version}), "",
-        ), /only supports PearlHash certificate version 3/);
-        assert.throws(() => opts.apply_config(optionsWithValidPool(), {
-          job: {pearlhash_cert_version: version},
-        }), /only supports PearlHash certificate version 3/);
-      }
-    } finally {
-      opts.print_help = originalPrintHelp;
+    for (const version of [0, 1, 2, 4]) {
+      assert.throws(() => opts.parse_opt(
+        opts.create_default_opts(), opts.opt_help, "--job",
+        JSON.stringify({pearlhash_cert_version: version}), "",
+      ), /only supports PearlHash certificate version 3/);
+      assert.throws(() => opts.apply_config(optionsWithValidPool(), {
+        job: {pearlhash_cert_version: version},
+      }), /only supports PearlHash certificate version 3/);
     }
   });
 
@@ -1498,27 +1486,24 @@ describe("Algorithm parameters and GPU tuning", () => {
     assert.equal(opt.job.algo, "CUCKAROO");
   });
 
-  test("algo-param aliases reject empty and normalized reserved map keys", () => {
+  test("algo-param aliases reject empty and normalized reserved map keys", (t) => {
     const originalPrintHelp = opts.print_help;
     opts.print_help = (message) => {throw new Error(message);};
-    try {
-      assert.throws(() => opts.parse_opt(
-        opts.create_default_opts(),
-        opts.opt_help,
-        "--new.algo_param.",
-        JSON.stringify({dev: "gpu1"}),
-        "",
-      ), /invalid algorithm name/);
-      assert.throws(() => opts.parse_opt(
-        opts.create_default_opts(),
-        opts.opt_help,
-        "--new.algo_param.__PROTO__",
-        JSON.stringify({dev: "gpu1"}),
-        "",
-      ), /Invalid option map key: __proto__/);
-    } finally {
-      opts.print_help = originalPrintHelp;
-    }
+    t.after(() => {opts.print_help = originalPrintHelp;});
+    assert.throws(() => opts.parse_opt(
+      opts.create_default_opts(),
+      opts.opt_help,
+      "--new.algo_param.",
+      JSON.stringify({dev: "gpu1"}),
+      "",
+    ), /invalid algorithm name/);
+    assert.throws(() => opts.parse_opt(
+      opts.create_default_opts(),
+      opts.opt_help,
+      "--new.algo_param.__PROTO__",
+      JSON.stringify({dev: "gpu1"}),
+      "",
+    ), /Invalid option map key: __proto__/);
   });
 
   test("PearlHash CLI algo params preserve named matrix tuning controls", () => {
@@ -1600,7 +1585,7 @@ describe("Algorithm parameters and GPU tuning", () => {
     }), /Invalid GPU backend/);
   });
 
-  test("direct source launch keeps per-algorithm compiler switching enabled", async () => {
+  test("direct source launch keeps per-algorithm compiler switching enabled", async (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-direct-policy-"));
     const dpcpp = path.join(root, "dpcpp", "mom.node");
     const adaptiveCpp = path.join(root, "acpp-cuda", "mom.node");
@@ -1609,20 +1594,17 @@ describe("Algorithm parameters and GPU tuning", () => {
     fs.writeFileSync(dpcpp, "test");
     fs.writeFileSync(adaptiveCpp, "test");
 
-    try {
-      const miner = await loadMinerWithStubs({env: {
-        MOM_GPU_BACKEND: "nvidia",
-        MOM_NVIDIA_COMPUTE_CAPABILITY: "12.0",
-        MOM_NATIVE_DIR: root,
-        MOM_NATIVE_PATH: "",
-        MOM_NATIVE_PATH_LAUNCHER_DEFAULT: "",
-      }});
-      assert.equal(miner.process.env["MOM_NATIVE_PATH"], dpcpp);
-      assert.equal(miner.process.env["MOM_NATIVE_PATH_LAUNCHER_DEFAULT"], dpcpp);
-      assert.equal(compilerPolicy.workerEnv("autolykos2", miner.process.env, "linux")["MOM_NATIVE_PATH"], adaptiveCpp);
-    } finally {
-      fs.rmSync(root, {recursive: true, force: true});
-    }
+    t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+    const miner = await loadMinerWithStubs({env: {
+      MOM_GPU_BACKEND: "nvidia",
+      MOM_NVIDIA_COMPUTE_CAPABILITY: "12.0",
+      MOM_NATIVE_DIR: root,
+      MOM_NATIVE_PATH: "",
+      MOM_NATIVE_PATH_LAUNCHER_DEFAULT: "",
+    }});
+    assert.equal(miner.process.env["MOM_NATIVE_PATH"], dpcpp);
+    assert.equal(miner.process.env["MOM_NATIVE_PATH_LAUNCHER_DEFAULT"], dpcpp);
+    assert.equal(compilerPolicy.workerEnv("autolykos2", miner.process.env, "linux")["MOM_NATIVE_PATH"], adaptiveCpp);
   });
 
   test("packaged launch preserves the launcher's atomic control runtime", async () => {
@@ -2344,7 +2326,7 @@ describe("PearlHash job and tuning propagation", () => {
     assert.equal(defaultV3Job.pearlhash_cert_version, 3);
   });
 
-  test("PearlHash CLI accepts only V3 and defaults benchmarks to V3", async () => {
+  test("PearlHash CLI accepts only V3 and defaults benchmarks to V3", async (t) => {
     const dev = "gpu1*[m=256;k=4096;rank=256]";
     /** @param {number | undefined} version */
     const bench = (version) => loadMinerWithStubs({
@@ -2372,14 +2354,11 @@ describe("PearlHash job and tuning propagation", () => {
 
     const originalPrintHelp = opts.print_help;
     opts.print_help = (message) => {throw new Error(message);};
-    try {
-      await assert.rejects(() => bench(2.5), /param must be a safe integer/);
-      await assert.rejects(() => bench(-1), /param must be non-negative/);
-      for (const version of [0, 1, 2, 4]) {
-        await assert.rejects(() => bench(version), /only supports PearlHash certificate version 3/);
-      }
-    } finally {
-      opts.print_help = originalPrintHelp;
+    t.after(() => {opts.print_help = originalPrintHelp;});
+    await assert.rejects(() => bench(2.5), /param must be a safe integer/);
+    await assert.rejects(() => bench(-1), /param must be non-negative/);
+    for (const version of [0, 1, 2, 4]) {
+      await assert.rejects(() => bench(version), /only supports PearlHash certificate version 3/);
     }
   });
 });

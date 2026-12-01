@@ -154,14 +154,11 @@ test.describe("Portable DAG modes", {concurrency: false}, () => {
 
   test("portable DAG modes preserve bounded CPU and integrated GPU fixture guards", {
     skip: process.platform === "win32" ? "requires a host C++ compiler" : false,
-  }, () => {
+  }, (t) => {
     const compiler = process.env["CXX"] || "c++";
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-portable-dag-"));
-    try {
-      runVariant(readSources(false), compiler, root, "lf");
-      runVariant(readSources(true), compiler, root, "crlf");
-    } finally {
-      fs.rmSync(root, {recursive: true, force: true});
-    }
+    t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+    runVariant(readSources(false), compiler, root, "lf");
+    runVariant(readSources(true), compiler, root, "crlf");
   });
 });

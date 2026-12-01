@@ -58,7 +58,7 @@ test.describe("Windows incremental builds", {concurrency: false}, () => {
     assert(parser.indexOf("Assert-MomBuildOutputTree $release $BuildRoot") < parser.indexOf("-File -Recurse"));
   });
 
-  test("MSBuild tracker admission rejects missing intermediates and empty inputs before publication", {skip: process.platform !== "win32"}, () => {
+  test("MSBuild tracker admission rejects missing intermediates and empty inputs before publication", {skip: process.platform !== "win32"}, (t) => {
     // Canonicalize only the new private root; leave deliberate junction/escape paths untouched.
     const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mom-win-tracker-coverage-")));
     /** @param {string} value @returns {string} */
@@ -143,21 +143,18 @@ Remove-Item -LiteralPath $read, $write
 Admit-Fixture $false
 Write-Output 'TRACKER_COVERAGE_FIXTURE_OK'
 `.replaceAll("__HELPER__", () => quote(helper)).replaceAll("__ROOT__", () => quote(fixture)).replace("__BLOCK__", () => block);
-    try {
-      fs.writeFileSync(driver, script);
-      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
-        {encoding: "utf8", windowsHide: true, timeout: 30000});
-      assert.equal(result.error, undefined, result.stdout + result.stderr);
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-      assert.match(result.stdout, /TRACKER_COVERAGE_FIXTURE_OK/);
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
-    }
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    fs.writeFileSync(driver, script);
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
+      {encoding: "utf8", windowsHide: true, timeout: 30000});
+    assert.equal(result.error, undefined, result.stdout + result.stderr);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /TRACKER_COVERAGE_FIXTURE_OK/);
   });
 
   for (const shadow of ["0", "$null"]) {
     for (const status of [0, 17, null]) {
-      test(`Windows incremental linker status ${status ?? "missing"} ignores local shadow ${shadow}`, {skip: process.platform !== "win32"}, () => {
+      test(`Windows incremental linker status ${status ?? "missing"} ignores local shadow ${shadow}`, {skip: process.platform !== "win32"}, (t) => {
         const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mom-win-link-status-")));
         /** @param {string} value @returns {string} */
         const quote = value => "'" + value.replaceAll("'", "''") + "'";
@@ -193,16 +190,13 @@ Write-Output 'LINK_STATUS_FIXTURE_OK'
           .replace("__NATIVE__", () => status === null ? "# No native status was produced."
             : `& powershell.exe -NoProfile -NonInteractive -Command 'exit ${status}'`)
           .replace("__STATUS__", () => status === null ? "$null" : String(status));
-        try {
-          fs.writeFileSync(driver, script);
-          const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
-            {encoding: "utf8", windowsHide: true, timeout: 30000});
-          assert.equal(result.error, undefined, result.stdout + result.stderr);
-          assert.equal(result.status, 0, result.stdout + result.stderr);
-          assert.match(result.stdout, /LINK_STATUS_FIXTURE_OK/);
-        } finally {
-          fs.rmSync(fixture, {recursive: true, force: true});
-        }
+        t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+        fs.writeFileSync(driver, script);
+        const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
+          {encoding: "utf8", windowsHide: true, timeout: 30000});
+        assert.equal(result.error, undefined, result.stdout + result.stderr);
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.match(result.stdout, /LINK_STATUS_FIXTURE_OK/);
       });
     }
   }
@@ -279,7 +273,7 @@ Write-Output 'LINK_STATUS_FIXTURE_OK'
     assert(source.indexOf("Assert-MomBuildOutputTree $out $platformRoot") < source.indexOf("Remove-Item -LiteralPath $out"));
   });
 
-  test("Windows publication rejects junction escapes without changing external sentinels", {skip: process.platform !== "win32"}, () => {
+  test("Windows publication rejects junction escapes without changing external sentinels", {skip: process.platform !== "win32"}, (t) => {
     const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mom-win-publication-")));
     /** @param {string} value @returns {string} */
     const quote = value => "'" + value.replaceAll("'", "''") + "'";
@@ -375,19 +369,16 @@ Write-Output 'PUBLICATION_FIXTURE_OK'
 `.replaceAll("__HELPER__", () => quote(helper)).replaceAll("__DIRECTORY__", () => quote(fixture))
       .replace("__SAVE__", () => save).replace("__BLOCKS__", () => blocks.map(quote).join(","))
       .replace("__RESET__", () => quote(reset));
-    try {
-      fs.writeFileSync(driver, source);
-      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
-        {encoding: "utf8", windowsHide: true, timeout: 30000});
-      assert.equal(result.error, undefined);
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-      assert.match(result.stdout, /PUBLICATION_FIXTURE_OK/);
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
-    }
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    fs.writeFileSync(driver, source);
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
+      {encoding: "utf8", windowsHide: true, timeout: 30000});
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /PUBLICATION_FIXTURE_OK/);
   });
 
-  test("Windows retention prunes only obsolete current-variant outputs and abandoned receipts", {skip: process.platform !== "win32"}, () => {
+  test("Windows retention prunes only obsolete current-variant outputs and abandoned receipts", {skip: process.platform !== "win32"}, (t) => {
     const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mom-win-retention-")));
     /** @param {string} value @returns {string} */
     const quote = value => "'" + value.replaceAll("'", "''") + "'";
@@ -436,19 +427,16 @@ Assert-Fixture $rejected 'junction cache admitted'
 Assert-Fixture ((Get-Content (Join-Path $outside 'obsolete.obj')) -eq 'outside') 'outside cache output removed'
 Write-Output 'RETENTION_FIXTURE_OK'
 `.replaceAll("__HELPER__", () => quote(helper)).replaceAll("__DIRECTORY__", () => quote(fixture));
-    try {
-      fs.writeFileSync(driver, source);
-      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
-        {encoding: "utf8", windowsHide: true, timeout: 30000});
-      assert.equal(result.error, undefined);
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-      assert.match(result.stdout, /RETENTION_FIXTURE_OK/);
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
-    }
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    fs.writeFileSync(driver, source);
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
+      {encoding: "utf8", windowsHide: true, timeout: 30000});
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /RETENTION_FIXTURE_OK/);
   });
 
-  test("PowerShell incremental receipts reject changed inputs, corruption and interrupted builds", {skip: process.platform !== "win32"}, () => {
+  test("PowerShell incremental receipts reject changed inputs, corruption and interrupted builds", {skip: process.platform !== "win32"}, (t) => {
     const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mom-win-incremental-")));
     /** @param {string} value @returns {string} */
     const quote = value => "'" + value.replaceAll("'", "''") + "'";
@@ -707,15 +695,12 @@ Assert-Fixture ($libraryCountAfter -eq 2) 'new library candidate missing or dupl
 Assert-Fixture ($next -ne $context) 'new library candidate reused key'
 Write-Output 'INCREMENTAL_FIXTURE_OK'
 `.replaceAll("__HELPER__", () => quote(helper)).replaceAll("__DIRECTORY__", () => quote(fixture));
-    try {
-      fs.writeFileSync(driver, source);
-      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
-        {encoding: "utf8", windowsHide: true, cwd: os.tmpdir(), timeout: 30000});
-      assert.equal(result.error, undefined);
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-      assert.match(result.stdout, /INCREMENTAL_FIXTURE_OK/);
-    } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
-    }
+    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    fs.writeFileSync(driver, source);
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
+      {encoding: "utf8", windowsHide: true, cwd: os.tmpdir(), timeout: 30000});
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /INCREMENTAL_FIXTURE_OK/);
   });
 });

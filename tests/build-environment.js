@@ -29,33 +29,30 @@ function npmEnvironment(original, platform = "linux") {
 }
 
 test.describe("Build environment normalization", () => {
-  test("actual npm CLI resolves shared distro run-script metadata without executing it", () => {
+  test("actual npm CLI resolves shared distro run-script metadata without executing it", (t) => {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-npm-layout-"));
-    try {
-      const cli = path.join(temp, "node_modules/npm/bin/npm-cli.js");
-      const runScript = path.join(temp, "node_modules/@npmcli/run-script");
-      fs.mkdirSync(path.dirname(cli), {recursive: true});
-      fs.mkdirSync(runScript, {recursive: true});
-      fs.writeFileSync(cli, "throw new Error('npm CLI must not execute');\n");
-      fs.writeFileSync(path.join(runScript, "package.json"), JSON.stringify({name: "@npmcli/run-script", main: "index.js"}));
-      fs.writeFileSync(path.join(runScript, "index.js"), "throw new Error('run-script must not execute');\n");
-      const env = npmEnvironment(process.platform === "win32" ? "C:\\caller\\bin;C:\\Windows" : "/caller/bin:/usr/bin", process.platform);
-      const oldCli = env.npm_execpath;
-      const api = process.platform === "win32" ? path.win32 : path.posix;
-      const key = process.platform === "win32" ? "Path" : "PATH";
-      assert.ok(oldCli && env[key]);
-      env.npm_execpath = cli;
-      env[key] = env[key].replace(api.resolve(api.dirname(oldCli), "../node_modules/@npmcli/run-script/lib/node-gyp-bin"),
-        path.join(runScript, "lib/node-gyp-bin"));
-      const normalized = normalizeBuildEnvironment(env);
-      assert.equal(normalized[key], process.platform === "win32" ? "C:\\caller\\bin;C:\\Windows" : "/caller/bin:/usr/bin");
-      assert.equal(normalized["npm_package_json"], undefined);
-      // Existing caller scaffolds cannot be removed merely because metadata resolves.
-      const shadowed = {...env, [key]: "caller-tools" + path.delimiter + env[key]};
-      assert.deepEqual(normalizeBuildEnvironment(shadowed), shadowed);
-    } finally {
-      fs.rmSync(temp, {recursive: true, force: true});
-    }
+    t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+    const cli = path.join(temp, "node_modules/npm/bin/npm-cli.js");
+    const runScript = path.join(temp, "node_modules/@npmcli/run-script");
+    fs.mkdirSync(path.dirname(cli), {recursive: true});
+    fs.mkdirSync(runScript, {recursive: true});
+    fs.writeFileSync(cli, "throw new Error('npm CLI must not execute');\n");
+    fs.writeFileSync(path.join(runScript, "package.json"), JSON.stringify({name: "@npmcli/run-script", main: "index.js"}));
+    fs.writeFileSync(path.join(runScript, "index.js"), "throw new Error('run-script must not execute');\n");
+    const env = npmEnvironment(process.platform === "win32" ? "C:\\caller\\bin;C:\\Windows" : "/caller/bin:/usr/bin", process.platform);
+    const oldCli = env.npm_execpath;
+    const api = process.platform === "win32" ? path.win32 : path.posix;
+    const key = process.platform === "win32" ? "Path" : "PATH";
+    assert.ok(oldCli && env[key]);
+    env.npm_execpath = cli;
+    env[key] = env[key].replace(api.resolve(api.dirname(oldCli), "../node_modules/@npmcli/run-script/lib/node-gyp-bin"),
+      path.join(runScript, "lib/node-gyp-bin"));
+    const normalized = normalizeBuildEnvironment(env);
+    assert.equal(normalized[key], process.platform === "win32" ? "C:\\caller\\bin;C:\\Windows" : "/caller/bin:/usr/bin");
+    assert.equal(normalized["npm_package_json"], undefined);
+    // Existing caller scaffolds cannot be removed merely because metadata resolves.
+    const shadowed = {...env, [key]: "caller-tools" + path.delimiter + env[key]};
+    assert.deepEqual(normalizeBuildEnvironment(shadowed), shadowed);
   });
 
   test("npm build environment removes one exact scaffold and only consumes its anchor", () => {

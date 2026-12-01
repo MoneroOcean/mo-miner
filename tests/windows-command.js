@@ -23,28 +23,25 @@ test.describe("Windows command handling", {concurrency: false}, () => {
     }
   });
 
-  test("Windows command builder preserves arguments through cmd.exe", {skip: process.platform !== "win32"}, () => {
+  test("Windows command builder preserves arguments through cmd.exe", {skip: process.platform !== "win32"}, (t) => {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-windows-command-"));
     const capture = path.join(temp, "capture.js");
     const batch = path.join(temp, "capture args.cmd");
     const expected = ["plain", "two words", "amp&ersand", "pipe|value", "paren(value)",
       "caret^value", "bang!value", "C:\\path with space\\", ""];
-    try {
-      fs.writeFileSync(capture, '"use strict";\nprocess.stdout.write(JSON.stringify(process.argv.slice(2)));\n');
-      fs.writeFileSync(batch,
-        '@echo off\r\nsetlocal DisableDelayedExpansion\r\n"%MOM_TEST_NODE%" "%~dp0capture.js" %*\r\n');
-      const result = spawnSync(process.env["ComSpec"] || "cmd.exe",
-        windowsCommand.windowsCmdArgs([batch, ...expected]), {
-          encoding: "utf8",
-          env: {...process.env, MOM_TEST_NODE: process.execPath},
-          windowsHide: true,
-          windowsVerbatimArguments: true,
-          timeout: 30000,
-        });
-      assert.equal(result.status, 0, result.stderr || result.error?.message);
-      assert.deepEqual(JSON.parse(result.stdout), expected);
-    } finally {
-      fs.rmSync(temp, {recursive: true, force: true});
-    }
+    t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+    fs.writeFileSync(capture, '"use strict";\nprocess.stdout.write(JSON.stringify(process.argv.slice(2)));\n');
+    fs.writeFileSync(batch,
+      '@echo off\r\nsetlocal DisableDelayedExpansion\r\n"%MOM_TEST_NODE%" "%~dp0capture.js" %*\r\n');
+    const result = spawnSync(process.env["ComSpec"] || "cmd.exe",
+      windowsCommand.windowsCmdArgs([batch, ...expected]), {
+        encoding: "utf8",
+        env: {...process.env, MOM_TEST_NODE: process.execPath},
+        windowsHide: true,
+        windowsVerbatimArguments: true,
+        timeout: 30000,
+      });
+    assert.equal(result.status, 0, result.stderr || result.error?.message);
+    assert.deepEqual(JSON.parse(result.stdout), expected);
   });
 });
