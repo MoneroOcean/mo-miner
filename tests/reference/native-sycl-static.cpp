@@ -16,7 +16,7 @@ namespace device_hash {
 }
 #include "../../sycl/pearlhash/blake3.inc"
 
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
   try {
 #ifdef MOM_NATIVE_GPU_PROBE
     // One linked multi-vendor image must honor explicit runtime visibility without probing or
@@ -44,14 +44,14 @@ int main(int argc, char **argv) {
     constexpr bool gpu = false;
 #endif
     hipsycl::rt::backend_loader loader;
-    loader.query_backends(); loader.query_backends();
+    loader.query_backends();
+    loader.query_backends();
     // GPU backends still need CPU host-memory operations; visibility cannot remove that backend.
-    if (loader.get_num_backends() != (gpu ? 2 : 1) || !loader.has_backend(name) ||
-        !loader.has_backend("omp") || loader.create("absent"))
+    if (loader.get_num_backends() != (gpu ? 2 : 1) || !loader.has_backend(name) || !loader.has_backend("omp") ||
+        loader.create("absent"))
       throw std::runtime_error("Static registry failed deduplication/isolation");
     std::unique_ptr<hipsycl::rt::backend> backend(loader.create(name));
-    if (!backend || backend->get_unique_backend_id() != id)
-      throw std::runtime_error("Static backend factory mismatch");
+    if (!backend || backend->get_unique_backend_id() != id) throw std::runtime_error("Static backend factory mismatch");
 
     sycl::queue queue(selector, sycl::property::queue::in_order{});
     if (gpu ? !queue.get_device().is_gpu() : !queue.get_device().is_cpu())
@@ -60,33 +60,47 @@ int main(int argc, char **argv) {
     std::array<std::uint8_t, 1024> input{};
     std::array<std::uint8_t, sizes.size() * 32> output{};
     for (unsigned i = 0; i < input.size(); ++i) input[i] = static_cast<std::uint8_t>(i * 7 + 3);
-    const auto release = [&queue](std::uint8_t *pointer) {sycl::free(pointer, queue);};
-    std::unique_ptr<std::uint8_t, decltype(release)> data(sycl::malloc_device<std::uint8_t>(input.size(), queue), release);
-    std::unique_ptr<std::uint8_t, decltype(release)> hashes(sycl::malloc_device<std::uint8_t>(output.size(), queue), release);
+    const auto release = [&queue](std::uint8_t* pointer) { sycl::free(pointer, queue); };
+    std::unique_ptr<std::uint8_t, decltype(release)> data(sycl::malloc_device<std::uint8_t>(input.size(), queue),
+                                                          release);
+    std::unique_ptr<std::uint8_t, decltype(release)> hashes(sycl::malloc_device<std::uint8_t>(output.size(), queue),
+                                                            release);
     if (!data || !hashes) throw std::bad_alloc();
     // A failed submission may leave earlier commands live. Finish them before USM/host arrays
     // unwind; normal execution still uses wait_and_throw below to report asynchronous faults.
-    struct Drain {sycl::queue &queue; ~Drain() {try {queue.wait();} catch (...) {}}} drain{queue};
+    struct Drain {
+      sycl::queue& queue;
+      ~Drain() {
+        try {
+          queue.wait();
+        } catch (...) {}
+      }
+    } drain{queue};
     const auto upload = queue.memcpy(data.get(), input.data(), input.size());
-    auto *source = data.get(); auto *target = hashes.get();
-    const auto kernel = queue.submit([&](sycl::handler &handler) {
+    auto* source = data.get();
+    auto* target = hashes.get();
+    const auto kernel = queue.submit([&](sycl::handler& handler) {
       handler.depends_on(upload);
       handler.parallel_for(sycl::range<1>(sizes.size()), [=](sycl::id<1> index) {
         device_hash::blake3_dev(target + index[0] * 32, 32, source, sizes[index[0]]);
       });
     });
-    queue.submit([&](sycl::handler &handler) {
-      handler.depends_on(kernel); handler.memcpy(output.data(), hashes.get(), output.size());
+    queue
+        .submit([&](sycl::handler& handler) {
+      handler.depends_on(kernel);
+      handler.memcpy(output.data(), hashes.get(), output.size());
     }).wait_and_throw();
     queue.wait_and_throw();
     for (unsigned i = 0; i < sizes.size(); ++i) {
-      std::uint8_t expected[32]; pearlhash_b3::b3(input.data(), sizes[i], nullptr, expected);
+      std::uint8_t expected[32];
+      pearlhash_b3::b3(input.data(), sizes[i], nullptr, expected);
       if (argc == 2 && std::strcmp(argv[1], "mismatch") == 0 && i == 0) expected[0] ^= 1;
       if (std::memcmp(output.data() + i * 32, expected, 32)) throw std::runtime_error("Static SYCL hash mismatch");
     }
-    std::printf("Static SYCL registry/USM/queue/event/BLAKE3 parity passed (%s; %s)\n", name, gpu ? "GPU JIT" : "CPU only; no JIT");
+    std::printf("Static SYCL registry/USM/queue/event/BLAKE3 parity passed (%s; %s)\n", name,
+                gpu ? "GPU JIT" : "CPU only; no JIT");
     return 0;
-  } catch (const std::exception &error) {
+  } catch (const std::exception& error) {
     std::fprintf(stderr, "%s\n", error.what());
     return 1;
   }

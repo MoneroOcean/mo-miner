@@ -55,9 +55,7 @@ module.exports = ({
   function connectSocket(pool) {
     // High-latency pool routes can exceed Node's 250ms per-address default.
     const options = {host: pool.url, port: pool.port, autoSelectFamilyAttemptTimeout: 1000};
-    if (pool.is_tls) {
-      return tls.connect({...options, rejectUnauthorized: pool.tls_verify === true});
-    }
+    if (pool.is_tls) {return tls.connect({...options, rejectUnauthorized: pool.tls_verify === true});}
     return net.connect(options);
   }
 
@@ -87,13 +85,9 @@ module.exports = ({
     // PearlHash seed slots are meaningful only when the native object-login capability is
     // advertised.  The pool-side extension filter will retain this request only after the pool
     // acknowledges it; until then any proxy-only slot/stride fields stay inert.
-    if (pool.requested_algos.includes("pearlhash")) {
-      pool.requested_extensions.push("pearl-seed-split");
-    }
+    if (pool.requested_algos.includes("pearlhash")) {pool.requested_extensions.push("pearl-seed-split");}
     // The proxy treats submit-result as a connection-wide promise, including after a switch.
-    if (algos.length) {
-      pool.requested_extensions.push("submit-result");
-    }
+    if (algos.length) {pool.requested_extensions.push("submit-result");}
     return {
       login: pool.login, pass: pool.pass, agent: o.agent_str,
       algo: algos, "algo-perf": algo_perfs,
@@ -122,8 +116,7 @@ module.exports = ({
     if (!json || json.method !== "mining.notify" || !Array.isArray(json.params) ||
       !Array.isArray(json.params[1])) {return;}
     const exact = JSON.parse(message, preserveJsonNumber);
-    if (!isObject(exact) || !Array.isArray(exact["params"]) ||
-      !Array.isArray(exact["params"][1])) {return;}
+    if (!isObject(exact) || !Array.isArray(exact["params"]) || !Array.isArray(exact["params"][1])) {return;}
     const words = exact["params"][1].map((word) => parseUint64Decimal(word).toString());
     if (words.length < 4) {return;}
     // Store as exact decimal strings (NOT BigInt) so the debug logger's JSON.stringify(json) still works.
@@ -158,17 +151,14 @@ module.exports = ({
       if (message.trim() === "") {continue;}
       const json = parsePoolLine(message);
       if (json === undefined) {
-        failPool(pool_log_str(pool_id,
-          `Can't parse ${Buffer.byteLength(message)}-byte message from the pool`
-        ));
+        failPool(pool_log_str(pool_id, `Can't parse ${Buffer.byteLength(message)}-byte message from the pool`));
         return true;
       }
       pool_log_json(pool_id, 2, "Got from the pool: ", json);
       try {
         pool_message(pool_id, json, setJob);
       } catch (error) {
-        failPool(pool_log_str(pool_id, "Can't process message from the pool") +
-          poolErrorText(pool_id, error));
+        failPool(pool_log_str(pool_id, "Can't process message from the pool") + poolErrorText(pool_id, error));
         return true;
       }
     }
@@ -200,9 +190,7 @@ module.exports = ({
   function scheduleInitialJobTimeout(pool_id, pool, socket, failPool) {
     pool.first_job_timer = setTimeout(function() {
       if (!isCurrentPoolSocket(pool_id, socket) || pool.last_job) {return;}
-      return failPool(pool_log_str(pool_id,
-        "No usable initial job from " + pool_str(pool_id) + " pool"
-      ));
+      return failPool(pool_log_str(pool_id, "No usable initial job from " + pool_str(pool_id) + " pool"));
     }, global.opt.pool_time.first_job_wait * 1000);
   }
 
@@ -244,15 +232,10 @@ module.exports = ({
     if (protocol === "beam" && pool.use_subscribe !== false) {
       // Beam JSON-RPC: a single `login` with the wallet/api_key (the pool replies with a `result`
       // message carrying code:0 and the nonceprefix). No mining.subscribe handshake.
-      return poolWrite(pool_id, {
-        jsonrpc: "2.0", id: "login", method: "login", api_key: pool.login
-      });
+      return poolWrite(pool_id, {jsonrpc: "2.0", id: "login", method: "login", api_key: pool.login});
     }
     if (protocol === "conflux" && pool.use_subscribe !== false) {
-      return poolWrite(pool_id, {
-        jsonrpc: "2.0", id: 1, method: "mining.subscribe",
-        params: [pool.login, ""]
-      });
+      return poolWrite(pool_id, {jsonrpc: "2.0", id: 1, method: "mining.subscribe", params: [pool.login, ""]});
     }
     if (usesMiningSubscribe(pool)) {
       pool.pending_subscribe = true;
@@ -291,8 +274,7 @@ module.exports = ({
   /** @param {number} pool_id @returns {boolean} */
   function donationConnectionAllowed(pool_id) {
     const pool = global.opt.pools[pool_id];
-    return pool_id !== global.opt.pool_ids.donate || Boolean(pool?.donation_until &&
-      pool.donation_until > Date.now());
+    return pool_id !== global.opt.pool_ids.donate || Boolean(pool?.donation_until && pool.donation_until > Date.now());
   }
 
   // Open the pool's connection unless it already has one or its donation window has closed.
@@ -349,20 +331,15 @@ module.exports = ({
 
     socket.on("data", poolDataHandler(pool_id, socket, setJob, failPool));
 
-    socket.on("end", function() {
-      return failPool(pool_log_str(pool_id, "Socket closed from the pool"));
-    });
+    socket.on("end", function() {return failPool(pool_log_str(pool_id, "Socket closed from the pool"));});
 
     socket.on("error", function(error) {
-      const code = error && typeof error.code === "string" && /^[A-Z0-9_]+$/.test(error.code)
-        ? ` (${error.code})` : "";
+      const code = error && typeof error.code === "string" && /^[A-Z0-9_]+$/.test(error.code) ? ` (${error.code})` : "";
       return failPool(pool_log_str(pool_id, "Socket error from the pool" + code));
     });
 
     // pool.js liveness deadlines report an unresponsive pool with the reason as the argument.
-    socket.on("timeout", function(reason) {
-      return failPool(pool_log_str(pool_id, String(reason)));
-    });
+    socket.on("timeout", function(reason) {return failPool(pool_log_str(pool_id, String(reason)));});
   }
 
   // Connect now, or once pool_time.connect_throttle has passed since the pool's last attempt.
@@ -371,8 +348,7 @@ module.exports = ({
     if (!donationConnectionAllowed(pool_id)) {return;}
     const pool = global.opt.pools[pool_id];
     if (!pool) {return;}
-    const waitTime = global.opt.pool_time.connect_throttle * 1000 -
-                    (Date.now() - pool.last_connect_time);
+    const waitTime = global.opt.pool_time.connect_throttle * 1000 - (Date.now() - pool.last_connect_time);
     if (waitTime <= 0) {return connect_pool(pool_id, setJob);}
     pool_log(pool_id, "Waiting " + Math.floor(waitTime / 1000) + "s to connect to the pool");
     return setTimeout(function() {

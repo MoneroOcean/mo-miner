@@ -20,13 +20,12 @@ class ChildProcess extends EventEmitter {
     for (const pipe of [this.stdin, this.stdout, this.stderr]) {
       pipe.once("close", () => {this.closed++; this.finish();});
     }
-    const entries = Object.entries(env).filter(([, value]) => value !== undefined)
-      .map(([name, value]) => {
-        if (!name || name.includes("=") || name.includes("\0") || String(value).includes("\0")) {
-          throw new TypeError("Invalid child environment");
-        }
-        return name + "=" + String(value);
-      });
+    const entries = Object.entries(env).filter(([, value]) => value !== undefined).map(([name, value]) => {
+      if (!name || name.includes("=") || name.includes("\0") || String(value).includes("\0")) {
+        throw new TypeError("Invalid child environment");
+      }
+      return name + "=" + String(value);
+    });
     const info = globalThis.__momSpawn([process.execPath, ...args], entries, (event, value) => this.receive(event, value));
     this.id = info.id; this.pid = info.pid;
     this.stdin.id = info.stdin; this.stdout.id = info.stdout; this.stderr.id = info.stderr;

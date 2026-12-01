@@ -552,9 +552,7 @@ function isolateCoffObjects(options) {
     record.relocationDigest = coffRelocationDigest(record.inspection.relocations, allDefinitions, entrySet, selected.prefix);
     record.inspection.relocations = [];
   }
-  for (const record of records) {
-    verifyCoffStable(record.path, record.bytes, record.sha256, "COFF input");
-  }
+  for (const record of records) {verifyCoffStable(record.path, record.bytes, record.sha256, "COFF input");}
   const mapPath = path.join(selected.output, "rename.map");
   // All semantic checks above run before creating the output directory. A malformed object,
   // unsupported format, or bad trust boundary therefore cannot create a partial receipt.

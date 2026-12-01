@@ -34,8 +34,7 @@ function patchHunk(section, marker) {
 
 /** @param {string[]} lines @param {"+" | "-"} marker */
 function changedSide(lines, marker) {
-  const body = lines.filter(line => line && (line[0] === marker || line[0] === " "))
-    .map(line => line.slice(1));
+  const body = lines.filter(line => line && (line[0] === marker || line[0] === " ")).map(line => line.slice(1));
   return body.join("\n");
 }
 

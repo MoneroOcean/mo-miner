@@ -9,34 +9,24 @@ static int init_result = 0, fail_attribute = 0, native_seen = -1, attribute_call
 static int major = 7, minor = 0;
 static bool throws_attribute = false;
 
-static int fake_init(unsigned) {
-  return init_result;
-}
+static int fake_init(unsigned) { return init_result; }
 
 static int fake_attribute(int* out, int attribute, int native) {
   ++attribute_calls;
   native_seen = native;
-  if (throws_attribute)
-    throw std::runtime_error("driver");
-  if (attribute == fail_attribute)
-    return 1;
+  if (throws_attribute) throw std::runtime_error("driver");
+  if (attribute == fail_attribute) return 1;
   *out = attribute == CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR ? major : minor;
   return 0;
 }
 
-static int fake_unused(...) {
-  return 0;
-}
+static int fake_unused(...) { return 0; }
 
-void* mock_dlopen(const char*, int) {
-  return reinterpret_cast<void*>(1);
-}
+void* mock_dlopen(const char*, int) { return reinterpret_cast<void*>(1); }
 
 void* mock_dlsym(void*, const char* name) {
-  if (std::strcmp(name, "cuInit") == 0)
-    return reinterpret_cast<void*>(&fake_init);
-  if (std::strcmp(name, "cuDeviceGetAttribute") == 0)
-    return reinterpret_cast<void*>(&fake_attribute);
+  if (std::strcmp(name, "cuInit") == 0) return reinterpret_cast<void*>(&fake_init);
+  if (std::strcmp(name, "cuDeviceGetAttribute") == 0) return reinterpret_cast<void*>(&fake_attribute);
   // The actual loader requires non-null unused symbols to instantiate; none are called.
   return reinterpret_cast<void*>(&fake_unused);
 }
@@ -91,5 +81,6 @@ int main() {
   assert(compute_capability(selected) == 0);
   minor = -1;
   assert(compute_capability(selected) == 0);
-  std::puts("selected-device nonzero native IDs, mismatch, missing functions, init/query failures, exceptions and malformed attributes PASS");
+  std::puts("selected-device nonzero native IDs, mismatch, missing functions, init/query failures, exceptions and "
+            "malformed attributes PASS");
 }

@@ -74,8 +74,7 @@ function windowsDpcppComponentInputs(root) {
 function windowsDpcppSdkInputs(sdk) {
   const baseKeys = "libraries,objects,wholeArchives", applicationKeys = "hipDriverLibrary,includeRoots,libraries,nvmlHeader,objects,wholeArchives",
     keys = Object.keys(sdk || {}).sort(), shape = keys.filter(key => !["cudaImages", "dpcppComponent", "hostComponent", "nvrtcSdk"].includes(key)).join(",");
-  if (!sdk || typeof sdk !== "object" || Array.isArray(sdk) ||
-      ![baseKeys, applicationKeys].includes(shape)) {
+  if (!sdk || typeof sdk !== "object" || Array.isArray(sdk) || ![baseKeys, applicationKeys].includes(shape)) {
     throw new Error("Invalid Windows SDK component selections");
   }
   if (Object.hasOwn(sdk, "dpcppComponent") && !absolute(sdk.dpcppComponent)) {throw new Error("Select an absolute Windows DPC++ component root");}

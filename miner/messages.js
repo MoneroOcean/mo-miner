@@ -45,9 +45,7 @@ function matchesTestResult(algo, actual, expected) {
  *   getAlgoParamsBenchCallback(): ((hashrate: number) => unknown) | null,
  * }} dependencies
  */
-module.exports = ({
-  fs, h, p, opt, submission, test, exit, getLastJob, getAlgoParamsBenchCallback,
-}) => {
+module.exports = ({fs, h, p, opt, submission, test, exit, getLastJob, getAlgoParamsBenchCallback}) => {
 
   /** @type {Record<number, number>} */
   let threadHashrates = Object.create(null);
@@ -58,9 +56,7 @@ module.exports = ({
   let cortexSubmitId = 72;
 
   function nextCortexSubmitId() {
-    if (cortexSubmitId === Number.MAX_SAFE_INTEGER) {
-      throw new Error("Cortex submit request id space exhausted");
-    }
+    if (cortexSubmitId === Number.MAX_SAFE_INTEGER) {throw new Error("Cortex submit request id space exhausted");}
     cortexSubmitId++;
     // ID 100 belongs to the concurrent ctxc_getWork request and must never identify a share.
     if (cortexSubmitId === 100) {cortexSubmitId++;}
@@ -71,28 +67,23 @@ module.exports = ({
   /** @param {unknown} pool_id @returns {PoolConfig | null} */
   function workerPool(pool_id) {
     const index = decimalInteger(pool_id);
-    return Number.isSafeInteger(index) && Object.hasOwn(opt.pools, index)
-      ? opt.pools[index] || null : null;
+    return Number.isSafeInteger(index) && Object.hasOwn(opt.pools, index) ? opt.pools[index] || null : null;
   }
 
-  function invalidWorkerMessage() {
-    return h.log_err("Invalid compute core message");
-  }
+  function invalidWorkerMessage() {return h.log_err("Invalid compute core message");}
 
   /** @param {string} proof @returns {Buffer | null} */
   function decodePearlProof(proof) {
     if (proof.length > MAX_PEARL_PROOF_BASE64) {return null;}
     const raw = Buffer.from(proof, "base64");
-    return raw.length > 0 && raw.length <= MAX_PEARL_PROOF_BYTES &&
-      raw.toString("base64") === proof ? raw : null;
+    return raw.length > 0 && raw.length <= MAX_PEARL_PROOF_BYTES && raw.toString("base64") === proof ? raw : null;
   }
 
   // Admit a native share result only with bounded, well-formed fields for every submit dialect.
   /** @param {unknown} value @returns {value is WorkerResult} */
   function isWorkerResult(value) {
     if (!isObject(value)) {return false;}
-    if (typeof value["pool_id"] !== "string" || !/^\d+$/.test(value["pool_id"]) ||
-        !isJobId(value["job_id"]) ||
+    if (typeof value["pool_id"] !== "string" || !/^\d+$/.test(value["pool_id"]) || !isJobId(value["job_id"]) ||
         !isJobToken(value["job_token"]) ||
         typeof value["worker_id"] !== "string" || value["worker_id"].length > MAX_WORKER_ID_CHARS ||
         !isNonceHex(value["nonce"])) {
@@ -100,26 +91,20 @@ module.exports = ({
     }
     for (const field of ["commitment", "hash", "mix_hash"]) {
       const hex = value[field];
-      if (hex !== undefined && (typeof hex !== "string" || !/^[0-9a-f]{64}$/i.test(hex))) {
-        return false;
-      }
+      if (hex !== undefined && (typeof hex !== "string" || !/^[0-9a-f]{64}$/i.test(hex))) {return false;}
     }
     const headerHash = value["header_hash"];
     if (headerHash !== undefined) {
       if (typeof headerHash !== "string") {return false;}
       const rawHeaderHash = submission.hexWithoutPrefix(headerHash);
-      if (rawHeaderHash.length > MAX_HEADER_HASH_HEX_CHARS || !/^[0-9a-f]{64,}$/i.test(rawHeaderHash)) {
-        return false;
-      }
+      if (rawHeaderHash.length > MAX_HEADER_HASH_HEX_CHARS || !/^[0-9a-f]{64,}$/i.test(rawHeaderHash)) {return false;}
     }
     const plainProof = value["plain_proof"];
-    if (plainProof !== undefined &&
-        (typeof plainProof !== "string" || plainProof.length > MAX_PEARL_PROOF_BASE64)) {
+    if (plainProof !== undefined && (typeof plainProof !== "string" || plainProof.length > MAX_PEARL_PROOF_BASE64)) {
       return false;
     }
     const jackpot = value["jackpot"];
-    if (jackpot !== undefined &&
-        (typeof jackpot !== "string" || !/^[0-9a-f]{64}$/.test(jackpot))) {return false;}
+    if (jackpot !== undefined && (typeof jackpot !== "string" || !/^[0-9a-f]{64}$/.test(jackpot))) {return false;}
     const adjustmentFactor = value["adjustment_factor"];
     if (adjustmentFactor !== undefined &&
         (typeof adjustmentFactor !== "string" || !/^[1-9]\d*$/.test(adjustmentFactor) ||
@@ -134,8 +119,7 @@ module.exports = ({
     }
     const edges = value["edges"];
     if (edges !== undefined &&
-        (typeof edges !== "string" || edges.length > MAX_EDGES_HEX_CHARS ||
-         !/^(?:[0-9a-f]{8})+$/i.test(edges))) {
+        (typeof edges !== "string" || edges.length > MAX_EDGES_HEX_CHARS || !/^(?:[0-9a-f]{8})+$/i.test(edges))) {
       return false;
     }
     return true;
@@ -144,8 +128,7 @@ module.exports = ({
   /** @param {PoolConfig} pool @param {{job_id: unknown, job_token: unknown}} value */
   function matchingPoolJob(pool, value) {
     const job = pool.last_job;
-    return job && job.job_token === value.job_token &&
-      String(job.job_id) === String(value.job_id) ? job : null;
+    return job && job.job_token === value.job_token && String(job.job_id) === String(value.job_id) ? job : null;
   }
 
   // Submit a worker's share in the dialect of the pool job that produced it. Results whose job token
@@ -156,18 +139,13 @@ module.exports = ({
     const v = msg.value;
     const pool_id = Number(v.pool_id);
     const pool = workerPool(pool_id);
-    if (!pool) {
-      return invalidWorkerMessage();
-    }
+    if (!pool) {return invalidWorkerMessage();}
     const job = matchingPoolJob(pool, v);
     if (!job) {return;}
     const jobId = job.job_id;
-    if (typeof jobId !== "string" && typeof jobId !== "number") {
-      return invalidWorkerMessage();
-    }
+    if (typeof jobId !== "string" && typeof jobId !== "number") {return invalidWorkerMessage();}
     const submitMode = job.submit_mode;
-    const nativeResult = job.submit_result === true && typeof v.hash === "string"
-      ? v.hash.toLowerCase() : null;
+    const nativeResult = job.submit_result === true && typeof v.hash === "string" ? v.hash.toLowerCase() : null;
     const send = (/** @type {UnknownRecord} */ body) =>
       p.pool_write(pool_id, {jsonrpc: "2.0", id: 3, ...body,
         ...(body["method"] === "mining.submit" && nativeResult !== null ? {result: nativeResult} : {})});
@@ -177,23 +155,13 @@ module.exports = ({
 
     // PearlHash: relay each captured proof; distinct winning seeds can share a job/header.
     // Token matching above excludes stale work without suppressing subsequent proofs.
-    if (submitMode === "pearlhash") {
-      return submit(pearlhashSubmitParams(pool, jobId, v));
-    }
-    if (submitMode === "erg") {
-      return submit(submission.ergSubmitParams(pool, job, v));
-    }
-    if (submitMode === "verthash") {
-      return submit([pool.login, jobId, job.extranonce2, job.ntime, v.nonce]);
-    }
-    if (submitMode === "echelon") {
-      return submit(submission.nexaSubmitParams(pool, job, v));
-    }
+    if (submitMode === "pearlhash") {return submit(pearlhashSubmitParams(pool, jobId, v));}
+    if (submitMode === "erg") {return submit(submission.ergSubmitParams(pool, job, v));}
+    if (submitMode === "verthash") {return submit([pool.login, jobId, job.extranonce2, job.ntime, v.nonce]);}
+    if (submitMode === "echelon") {return submit(submission.nexaSubmitParams(pool, job, v));}
     // ZIP-301 Equihash: mining.submit [worker, job_id, time, nonce2, compactSize-prefixed solution].
     // Rebuild nonce2 from the native search counter and the job's fixed nonce prefix/tail.
-    if (submitMode === "zelhash") {
-      return submit(submission.equihashSubmitParams(pool, job, v));
-    }
+    if (submitMode === "zelhash") {return submit(submission.equihashSubmitParams(pool, job, v));}
     // Iron Fish custom OBJECT Stratum v3: submit {miningRequestId, randomness (8-byte BE nonce)}.
     if (submitMode === "ironfish") {
       // Preserve the pool's request-ID type; the worker job_id is only used for matching.
@@ -224,9 +192,7 @@ module.exports = ({
     }
     if (submitMode === "cortex") {
       const headerHash = resultHeaderHash(v, job);
-      if (!headerHash || typeof v.edges !== "string" || v.edges.length !== 42 * 8) {
-        return invalidWorkerMessage();
-      }
+      if (!headerHash || typeof v.edges !== "string" || v.edges.length !== 42 * 8) {return invalidWorkerMessage();}
       // C30 can find another proof before the prior response arrives. Distinct JSON-RPC IDs keep
       // those responses unambiguous even when a pool processes submissions concurrently.
       let pending = pool.pending_cortex_submit_ids;
@@ -234,9 +200,7 @@ module.exports = ({
         pending = new Set();
         pool.pending_cortex_submit_ids = pending;
       }
-      if (pending.size >= MAX_PENDING_CORTEX_SUBMITS) {
-        return h.log_err("Too many pending Cortex submissions");
-      }
+      if (pending.size >= MAX_PENDING_CORTEX_SUBMITS) {return h.log_err("Too many pending Cortex submissions");}
       const requestId = nextCortexSubmitId();
       pending.add(requestId);
       return send({id: requestId, method: "ctxc_submitWork",
@@ -247,15 +211,11 @@ module.exports = ({
       // Beam JSON-RPC `solution`: TOP-LEVEL {id, nonce(16hex), output(208hex=104B)}. The native emits the
       // nonce as the big-endian hex of the LE-stored 8-byte blob nonce, so reverse it back to the raw
       // blob byte order the pool (and the nonceprefix) expect. The 104-byte solution is already raw.
-      if (typeof v.nonce !== "string" || typeof v.solution !== "string" ||
-          !/^[0-9a-f]{208}$/i.test(v.solution) ||
+      if (typeof v.nonce !== "string" || typeof v.solution !== "string" || !/^[0-9a-f]{208}$/i.test(v.solution) ||
           !/^[0-9a-f]{16}$/i.test(v.nonce)) {
         return invalidWorkerMessage();
       }
-      return send({
-        id: jobId, method: "solution",
-        nonce: submission.reverseHexBytes(v.nonce), output: v.solution,
-      });
+      return send({id: jobId, method: "solution", nonce: submission.reverseHexBytes(v.nonce), output: v.solution});
     }
 
     if (submitMode === "raven" || submitMode === "eth") {
@@ -307,13 +267,9 @@ module.exports = ({
     if (v.mix_hash) {
       const headerHash = resultHeaderHash(v, job);
       params.mixhash = v.mix_hash;
-      if (headerHash) {
-        params.header_hash = headerHash;
-      }
+      if (headerHash) {params.header_hash = headerHash;}
     }
-    if (v.commitment) {
-      params.commitment = v.commitment;
-    }
+    if (v.commitment) {params.commitment = v.commitment;}
     if (v.edges) {
       const proofsize = job.proofsize ?? 42;
       if (typeof proofsize !== "number" || !Number.isSafeInteger(proofsize) || proofsize <= 0 ||
@@ -322,9 +278,7 @@ module.exports = ({
       }
       params.pow = h.edge_hex2arr(v.edges);
       // for proofsize == 42 (Tari C29) we return nonce hex as usual
-      if (params.pow.length !== 42) {
-        params.nonce = Number.parseInt(v.nonce, 16);
-      }
+      if (params.pow.length !== 42) {params.nonce = Number.parseInt(v.nonce, 16);}
     }
     return params;
   }
@@ -341,28 +295,20 @@ module.exports = ({
   function handleLastNonce(msg) {
     const pool_id = msg.value["pool_id"];
     // Benchmark jobs have no pool; mining worker IDs are strings, unlike the active numeric ID.
-    if (pool_id === "") {
-      return;
-    }
+    if (pool_id === "") {return;}
     const pool = workerPool(pool_id);
     const nonce = msg.value["nonce"];
     const job_id = msg.value["job_id"];
     const job_token = msg.value["job_token"];
-    if (!pool || !isNonceHex(nonce) || !isJobId(job_id) || !isJobToken(job_token)) {
-      return invalidWorkerMessage();
-    }
-    if (Number(pool_id) === opt.pool_ids.active) {
-      return;
-    }
+    if (!pool || !isNonceHex(nonce) || !isJobId(job_id) || !isJobToken(job_token)) {return invalidWorkerMessage();}
+    if (Number(pool_id) === opt.pool_ids.active) {return;}
     const job = matchingPoolJob(pool, {job_id, job_token});
     if (!job) {return;}
     if (job.noncebytes !== undefined &&
         !submission.isValidNonce(nonce, job.noncebytes, job.xn, job.algo === "beamhash3")) {
       return invalidWorkerMessage();
     }
-    if (isNewerNonce(job.nonce, nonce)) {
-      job.nonce = nonce;
-    }
+    if (isNewerNonce(job.nonce, nonce)) {job.nonce = nonce;}
   }
 
   /** @param {unknown} previousNonce @param {string} nextNonce */
@@ -374,9 +320,7 @@ module.exports = ({
   }
 
   /** @param {string | null} algo */
-  function isRandomXAlgo(algo) {
-    return Boolean(algo && (algo.startsWith("rx/") || algo === "panthera"));
-  }
+  function isRandomXAlgo(algo) {return Boolean(algo && (algo.startsWith("rx/") || algo === "panthera"));}
 
   /** @param {{thread_id: number}} msg */
   function expectedTestThreads(msg) {
@@ -384,13 +328,10 @@ module.exports = ({
     if (isRandomXAlgo(opt.job.algo)) {
       if (!validThreadId(msg.thread_id, opt.job.dev)) {return 0;}
       let results = 0;
-      for (const dev of opt.job.dev.split(",")) {
-        results += h.get_dev_threads(dev) * h.get_dev_batch(dev);
-      }
+      for (const dev of opt.job.dev.split(",")) {results += h.get_dev_threads(dev) * h.get_dev_batch(dev);}
       return results;
     }
-    return opt.job.algo === "c29" && test.result_hash_hex
-      ? test.result_hash_hex.trim().split(/\s+/).length : threads;
+    return opt.job.algo === "c29" && test.result_hash_hex ? test.result_hash_hex.trim().split(/\s+/).length : threads;
   }
 
   // Collect one worker's test output; once every expected result arrived, compare and exit.
@@ -403,9 +344,7 @@ module.exports = ({
     }
     const testThreads = expectedTestThreads(msg);
     test.result = (test.result ? test.result + " " : "") + result;
-    if (++test.thread_tested < testThreads) {
-      return;
-    }
+    if (++test.thread_tested < testThreads) {return;}
 
     if (!test.result_hash_hex.split("|").some((expected) => matchesTestResult(opt.job.algo, test.result, expected))) {
       fs.writeSync(2, "FAILED: " + test.result + " != " + test.result_hash_hex + " " + testThreads + "\n");
@@ -433,8 +372,7 @@ module.exports = ({
         !validThreadId(msg.thread_id, lastJob.dev) || !Number.isFinite(rate) || rate < 0) {
       return invalidWorkerMessage();
     }
-    const jobIdentity = [lastJob.algo, lastJob.dev, lastJob.backend, lastJob.backend_request,
-      lastJob.job_token]
+    const jobIdentity = [lastJob.algo, lastJob.dev, lastJob.backend, lastJob.backend_request, lastJob.job_token]
       .map((value) => typeof value === "string" ? value : "")
       .join("\u0000");
     if (hashrateJobIdentity !== jobIdentity) {
@@ -442,24 +380,18 @@ module.exports = ({
       hashrateJobIdentity = jobIdentity;
     }
     threadHashrates[msg.thread_id] = rate;
-    if (Object.keys(threadHashrates).length < h.get_dev_threads(lastJob.dev)) {
-      return;
-    }
+    if (Object.keys(threadHashrates).length < h.get_dev_threads(lastJob.dev)) {return;}
 
     const hashrate = collectedHashrate();
-    const backend = lastJob.backend_request === "auto"
-      ? `auto[${lastJob.backend}]` : lastJob.backend;
+    const backend = lastJob.backend_request === "auto" ? `auto[${lastJob.backend}]` : lastJob.backend;
     // Bare cpu uses XMRig; numbered cpu devices use SYCL and still need the backend label.
-    const nativeCpuOnly = gpuTuning.parseDeviceList(lastJob.dev, lastJob.algo)
-      .every((entry) => entry.device === "cpu");
+    const nativeCpuOnly = gpuTuning.parseDeviceList(lastJob.dev, lastJob.algo).every((entry) => entry.device === "cpu");
     const device = nativeCpuOnly ? lastJob.dev : `${lastJob.dev}:${backend}`;
     h.log("Algo " + lastJob.algo + " (" + device + ") hashrate: " +
         h.formatHashrate(hashrate.totalHashrate) + " (" + hashrate.threadRates + ")");
     threadHashrates = Object.create(null);
     const callback = getAlgoParamsBenchCallback();
-    if (callback) {
-      return callback(hashrate.totalHashrate);
-    }
+    if (callback) {return callback(hashrate.totalHashrate);}
     return undefined;
   }
 
@@ -472,18 +404,12 @@ module.exports = ({
   // worker loss; other errors are only logged.
   /** @param {WorkerEvent} msg */
   function handleWorkerError(msg) {
-    if (msg.value["message"] === "Ignore duplicate job") {
-      return;
-    }
+    if (msg.value["message"] === "Ignore duplicate job") {return;}
     const message = typeof msg.value["message"] === "string" ? msg.value["message"] : "Unknown error";
     h.log_err("Compute core error: " + JSON.stringify(message.slice(0, 1024)));
-    if (test.result_hash_hex) {
-      return exit(1);
-    }
+    if (test.result_hash_hex) {return exit(1);}
     const callback = getAlgoParamsBenchCallback();
-    if (callback) {
-      return callback(0);
-    }
+    if (callback) {return callback(0);}
     if (msg.value["fatal"] === true) {
       // A fatal worker loss leaves normal mining without a worker to recover.
       return exit(1);
@@ -497,9 +423,7 @@ module.exports = ({
     if (!h.is_worker_event(msg)) {return invalidWorkerMessage();}
     const type = msg.type;
     const handler = ownValue(masterMessageHandlers, type);
-    if (handler) {
-      return handler(msg);
-    }
+    if (handler) {return handler(msg);}
     return h.log_err("Unknown compute core message type");
   }
 

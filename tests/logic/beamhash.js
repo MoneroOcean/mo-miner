@@ -16,12 +16,8 @@ test("BeamHash III share statuses use the common accepted/rejected accounting", 
   }, async ({socket, poolConfig}) => {
     pool.connect_pool_throttle(0, () => {throw new Error("Unexpected Beam job");});
     socket.emit("connect");
-    socket.emit("data", Buffer.from(JSON.stringify({
-      id: "login", method: "result", code: 0,
-    }) + "\n"));
-    socket.emit("data", Buffer.from(JSON.stringify({
-      id: 1, method: "result", code: 1,
-    }) + "\n"));
+    socket.emit("data", Buffer.from(JSON.stringify({id: "login", method: "result", code: 0}) + "\n"));
+    socket.emit("data", Buffer.from(JSON.stringify({id: 1, method: "result", code: 1}) + "\n"));
     socket.emit("data", Buffer.from(JSON.stringify({
       id: 2, method: "result", code: 2, description: "rejected",
     }) + "\n"));
@@ -51,12 +47,8 @@ test("BeamHash III pools build jobs from login nonceprefix and job push", async 
     }));
 
     socket.emit("data", Buffer.from(
-      JSON.stringify({
-        id: "login", method: "result", code: 0, nonceprefix: "a1b2", forkheight: 321,
-      }) + "\n" +
-      JSON.stringify({
-        id: "17", method: "job", input, difficulty: 881445,
-      }) + "\n"
+      JSON.stringify({id: "login", method: "result", code: 0, nonceprefix: "a1b2", forkheight: 321}) + "\n" +
+      JSON.stringify({id: "17", method: "job", input, difficulty: 881445}) + "\n"
     ));
 
     assert.ok(jobMessage);
@@ -78,9 +70,7 @@ test("BeamHash III rejects malformed login nonceprefix values", async () => {
     }, async ({socket, poolConfig}) => {
       pool.connect_pool_throttle(0, () => { throw new Error("unexpected Beam job"); });
       socket.emit("connect");
-      socket.emit("data", Buffer.from(JSON.stringify({
-        id: "login", method: "result", code: 0, nonceprefix,
-      }) + "\n"));
+      socket.emit("data", Buffer.from(JSON.stringify({id: "login", method: "result", code: 0, nonceprefix}) + "\n"));
       assert.equal(poolConfig.logged_in, false);
       assert.equal(poolConfig.job_state.beam_nonceprefix, undefined);
     });
@@ -94,9 +84,7 @@ test("BeamHash III accepts an omitted zero-byte login nonceprefix", async () => 
   }, async ({socket, poolConfig}) => {
     pool.connect_pool_throttle(0, () => { throw new Error("unexpected Beam job"); });
     socket.emit("connect");
-    socket.emit("data", Buffer.from(JSON.stringify({
-      id: "login", method: "result", code: 0,
-    }) + "\n"));
+    socket.emit("data", Buffer.from(JSON.stringify({id: "login", method: "result", code: 0}) + "\n"));
     assert.equal(poolConfig.logged_in, true);
     assert.equal(poolConfig.job_state.beam_nonceprefix, undefined);
   });
@@ -130,8 +118,7 @@ test("BeamHash III job construction rejects malformed prefixes", async () => {
 test("BeamHash III resumes valid saved counters and preserves its nonzero seed", async () => {
   const miner = await loadMinerWithStubs();
   for (const xn of ["", "a1b2", "001122334455"]) {
-    const fields = {algo: "beamhash3", header_hash: "22".repeat(32), xn,
-      difficulty: 1, job_id: "resume"};
+    const fields = {algo: "beamhash3", header_hash: "22".repeat(32), xn, difficulty: 1, job_id: "resume"};
     assert.equal(miner.getSetJob()(fields).nonce, (xn + "01").padEnd(16, "0"));
     const nonce = (xn + "02").padEnd(16, "0");
     assert.equal(miner.getSetJob()({...fields, nonce}).nonce, nonce);
@@ -162,9 +149,7 @@ test("BeamHash III snapshots each accepted prefix and resumes only current-job p
   for (const prefix of ["a1b2", ""]) {
     const miner = await loadMinerWithStubs();
     const setJob = miner.getSetJob();
-    await withMockPool({
-      pool: {protocol: "beam"}, opt: {job: {algo: "beamhash3"}},
-    }, async ({socket, poolConfig}) => {
+    await withMockPool({pool: {protocol: "beam"}, opt: {job: {algo: "beamhash3"}}}, async ({socket, poolConfig}) => {
       miner.global.opt.pools[0] = poolConfig;
       pool.connect_pool_throttle(0, (job) => {
         assert.equal(job.xn, poolConfig.job_state.beam_nonceprefix ?? "");
@@ -261,13 +246,7 @@ test("BeamHash III rejects malformed worker result fields", async () => {
     assert.doesNotThrow(() => miner.messageHandler({
       thread_id: 0,
       type: "result",
-      value: {
-        pool_id: "0",
-        worker_id: "worker",
-        job_id: "beam-job",
-        job_token: "token",
-        ...value,
-      },
+      value: {pool_id: "0", worker_id: "worker", job_id: "beam-job", job_token: "token", ...value},
     }));
   }
   assert.equal(miner.poolWrites.length, 0);

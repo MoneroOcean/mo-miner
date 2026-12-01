@@ -15,10 +15,8 @@
 // Minimal Win32 declarations instead of <windows.h>: the latter's _Interlocked* intrinsics clash with
 // MSVC's <atomic> under clang -fsycl ("ambiguous"). These locate the loaded module (GetModuleHandleEx +
 // GetModuleFileName) so the packaged kawpow_device.inc can ship beside it.
-extern "C" __declspec(dllimport) int __stdcall GetModuleHandleExA(unsigned long, const char*,
-                                                                  void**);
-extern "C" __declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void*, char*,
-                                                                            unsigned long);
+extern "C" __declspec(dllimport) int __stdcall GetModuleHandleExA(unsigned long, const char*, void**);
+extern "C" __declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void*, char*, unsigned long);
 #else
 #include <dlfcn.h> // dladdr: locate the loaded module so packaged device source can ship beside it
 #endif
@@ -46,16 +44,10 @@ inline uint32_t mom_shift_group_left(const sycl::sub_group& group, uint32_t valu
   return sycl::shift_group_left(group, value, delta);
 }
 
-constexpr uint32_t KAWPOW_LANES         = 16;
-constexpr uint32_t KAWPOW_REGS          = 32;
-constexpr uint32_t KAWPOW_DAG_LOADS     = 4;
-constexpr uint32_t KAWPOW_CACHE_WORDS   = 4096;
-constexpr uint32_t KAWPOW_CNT_DAG       = 64;
-constexpr uint32_t KAWPOW_CNT_CACHE     = 11;
-constexpr uint32_t KAWPOW_CNT_MATH      = 18;
-constexpr uint32_t KAWPOW_DATA_LOADS    = 256 / (sizeof(uint32_t) * KAWPOW_LANES);
-constexpr uint32_t FNV_PRIME            = 0x01000193U;
-constexpr uint32_t FNV_OFFSET_BASIS     = 0x811c9dc5U;
+constexpr uint32_t KAWPOW_LANES         = 16, KAWPOW_REGS          = 32, KAWPOW_DAG_LOADS     = 4;
+constexpr uint32_t KAWPOW_CACHE_WORDS   = 4096, KAWPOW_CNT_DAG       = 64, KAWPOW_CNT_CACHE     = 11;
+constexpr uint32_t KAWPOW_CNT_MATH      = 18, KAWPOW_DATA_LOADS    = 256 / (sizeof(uint32_t) * KAWPOW_LANES);
+constexpr uint32_t FNV_PRIME            = 0x01000193U, FNV_OFFSET_BASIS     = 0x811c9dc5U;
 constexpr uint32_t MAX_KAWPOW_OUTPUTS   = 15;
 constexpr uint32_t RAVENCOIN_KAWPOW[15] = {
   0x00000072, 0x00000041, 0x00000056, 0x00000045, 0x0000004E,
@@ -74,8 +66,7 @@ struct KawpowProgram {
 struct KawpowResult {
   uint32_t count;
   uint64_t nonce[MAX_KAWPOW_OUTPUTS];
-  uint32_t output[MAX_KAWPOW_OUTPUTS][8];
-  uint32_t mix_hash[MAX_KAWPOW_OUTPUTS][8];
+  uint32_t output[MAX_KAWPOW_OUTPUTS][8], mix_hash[MAX_KAWPOW_OUTPUTS][8];
 };
 // Older on-disk Keccak sidecars also compile the DAG helper when included by the search JIT.
 constexpr uint32_t NODE_WORDS = 16;
@@ -127,8 +118,7 @@ void KAWPOW_JIT_KERNEL_NAME(const uint8_t* d_input, const DagLoad* __restrict__ 
                      static_cast<uint32_t>(full_nonce >> 32),
                      JIT_SEAL, JIT_MAGIC, seed);
   // See MO_KAW_COLD: the mix loop must not carry these sixteen words in registers.
-  volatile uint32_t state2[8];
-  volatile uint32_t digest[8];
+  volatile uint32_t state2[8], digest[8];
   for (unsigned i = 0; i < 8; ++i)
     state2[i] = seed[i];
   const KawpowSgExchange ex{sg, static_cast<uint32_t>(sg.get_local_id()[0]) & ~(KAWPOW_LANES - 1u)};
@@ -154,11 +144,9 @@ void KAWPOW_JIT_KERNEL_NAME(const uint8_t* d_input, const DagLoad* __restrict__ 
 #if !defined(MOM_EMBEDDED_SYCL_JIT)
 // Read an optional JIT source candidate; empty/unreadable files allow the next candidate.
 static std::string kawpow_read_file(const std::string& path) {
-  if (path.empty())
-    return {};
+  if (path.empty()) return {};
   std::ifstream f(path, std::ios::binary);
-  if (!f)
-    return {};
+  if (!f) return {};
   std::stringstream ss;
   ss << f.rdbuf();
   return ss.str();
@@ -176,8 +164,7 @@ static std::string kawpow_module_dir() {
     if (n > 0 && n < sizeof(buf)) {
       const std::string p(buf, n);
       const size_t slash = p.find_last_of("/\\");
-      if (slash != std::string::npos)
-        return p.substr(0, slash);
+      if (slash != std::string::npos) return p.substr(0, slash);
     }
   }
   return {};
@@ -186,8 +173,7 @@ static std::string kawpow_module_dir() {
   if (dladdr(reinterpret_cast<const void*>(&kawpow_read_file), &info) && info.dli_fname) {
     const std::string p = info.dli_fname;
     const size_t slash = p.find_last_of('/');
-    if (slash != std::string::npos)
-      return p.substr(0, slash);
+    if (slash != std::string::npos) return p.substr(0, slash);
   }
   return {};
 #endif
@@ -217,8 +203,7 @@ static const std::string& kawpow_device_src() {
         dir.empty() ? std::string() : dir + "/../../sycl/kawpow/device.inc",
         "sycl/kawpow/device.inc",
     };
-    std::string device_path;
-    std::string device_source;
+    std::string device_path, device_source;
     for (const std::string& path : candidates) {
       device_source = kawpow_read_file(path);
       if (!device_source.empty()) {
@@ -231,8 +216,7 @@ static const std::string& kawpow_device_src() {
                         "sycl/kawpow/ (set MOM_KAWPOW_DEVICE_INC)");
 
     const size_t slash = device_path.find_last_of("/\\");
-    const std::string source_dir =
-        slash == std::string::npos ? std::string() : device_path.substr(0, slash);
+    const std::string source_dir = slash == std::string::npos ? std::string() : device_path.substr(0, slash);
     const std::string keccak_candidates[] = {
         source_dir.empty() ? std::string() : source_dir + "/keccak.inc",
         source_dir.empty() ? std::string() : source_dir + "/kawpow_keccak.inc",
@@ -244,17 +228,14 @@ static const std::string& kawpow_device_src() {
     std::string keccak_source;
     for (const std::string& path : keccak_candidates) {
       keccak_source = kawpow_read_file(path);
-      if (!keccak_source.empty())
-        break;
+      if (!keccak_source.empty()) break;
     }
-    if (keccak_source.empty())
-      throw std::string("kawpow JIT: cannot find kawpow_keccak.inc beside the device source");
+    if (keccak_source.empty()) throw std::string("kawpow JIT: cannot find kawpow_keccak.inc beside the device source");
 #endif
 
     const std::string marker = "#include \"keccak.inc\"";
     const size_t marker_pos = device_source.find(marker);
-    if (marker_pos == std::string::npos)
-      throw std::string("kawpow JIT: device source has no keccak include marker");
+    if (marker_pos == std::string::npos) throw std::string("kawpow JIT: device source has no keccak include marker");
     device_source.replace(marker_pos, marker.size(), keccak_source);
     return device_source;
   }();
@@ -275,18 +256,14 @@ static std::string kawpow_emit_baked(const KawpowProgram& p, const FastModData& 
     return r + "},";
   };
   std::string s = "static const KawpowProgram BAKED_PROGRAM = {{";
-  for (const auto& o : p.cache)
-    s += braces({o.src, o.dst, o.merge_mode, o.merge_shift});
+  for (const auto& o : p.cache) s += braces({o.src, o.dst, o.merge_mode, o.merge_shift});
   s += "},{";
-  for (const auto& o : p.math)
-    s += braces({o.src1, o.src2, o.dst, o.math_selector, o.merge_mode, o.merge_shift});
+  for (const auto& o : p.math) s += braces({o.src1, o.src2, o.dst, o.math_selector, o.merge_mode, o.merge_shift});
   s += "},{";
-  for (const auto& o : p.data)
-    s += braces({o.dst, o.merge_mode, o.merge_shift});
+  for (const auto& o : p.data) s += braces({o.dst, o.merge_mode, o.merge_shift});
   s += "}};\n";
-  s += "static const FastModData BAKED_DAGMOD = {" + std::to_string(m.reciprocal) + "," +
-       std::to_string(m.increment) + "," + std::to_string(m.shift) + "," +
-       std::to_string(m.divisor) + "};\n";
+  s += "static const FastModData BAKED_DAGMOD = {" + std::to_string(m.reciprocal) + "," + std::to_string(m.increment) +
+       "," + std::to_string(m.shift) + "," + std::to_string(m.divisor) + "};\n";
   return s;
 }
 
@@ -310,19 +287,17 @@ static std::string kawpow_emit_seal(const SealMode seal, const uint32_t magic[15
 // Bake the per-variant inner-loop shape (REGS/CNT_CACHE/CNT_MATH) as JIT_* macros the WRAPPER passes as
 // template args to kawpow_search_dev so the program-application chain unrolls to the active counts.
 // KawPoW/FiroPow/EvrProgPow 32/11/18; MeowPow 16/6/9. Injected after the device .inc, before the WRAPPER.
-static std::string kawpow_emit_shape(const uint32_t regs, const uint32_t cnt_cache,
-                                     const uint32_t cnt_math) {
-  return "#define JIT_REGS " + std::to_string(regs) + "\n#define JIT_CNT_CACHE " +
-         std::to_string(cnt_cache) + "\n#define JIT_CNT_MATH " + std::to_string(cnt_math) + "\n";
+static std::string kawpow_emit_shape(const uint32_t regs, const uint32_t cnt_cache, const uint32_t cnt_math) {
+  return "#define JIT_REGS " + std::to_string(regs) + "\n#define JIT_CNT_CACHE " + std::to_string(cnt_cache) +
+         "\n#define JIT_CNT_MATH " + std::to_string(cnt_math) + "\n";
 }
 
 // Every live runtime image needs a distinct free-function kernel symbol. The current and prefetched
 // period bundles coexist, and older DPC++ ProgramManager bookkeeping aliases two dynamic images that
 // both export `kawpow_search_jit`, eventually asserting while their images are removed. Hash the full
 // bundle key (including the DAG modulus) and retain the period in readable form.
-static std::string kawpow_jit_kernel_name(const uint64_t period, const FastModData& dag_mod,
-                                          const SealMode seal, const uint32_t magic[15],
-                                          const uint32_t regs, const uint32_t cnt_cache,
+static std::string kawpow_jit_kernel_name(const uint64_t period, const FastModData& dag_mod, const SealMode seal,
+                                          const uint32_t magic[15], const uint32_t regs, const uint32_t cnt_cache,
                                           const uint32_t cnt_math) {
   uint64_t hash = 1469598103934665603ull;
   const auto add = [&](const uint32_t word) {
@@ -336,8 +311,7 @@ static std::string kawpow_jit_kernel_name(const uint64_t period, const FastModDa
   add(dag_mod.shift);
   add(dag_mod.divisor);
   add(static_cast<uint32_t>(seal));
-  for (unsigned i = 0; i < 15; ++i)
-    add(magic[i]);
+  for (unsigned i = 0; i < 15; ++i) add(magic[i]);
   add(regs);
   add(cnt_cache);
   add(cnt_math);
@@ -351,8 +325,7 @@ static std::string kawpow_named_jit_wrapper(const std::string& kernel_name) {
   constexpr const char token[] = "KAWPOW_JIT_KERNEL_NAME";
   std::string wrapper = KAWPOW_JIT_WRAPPER;
   const size_t pos = wrapper.find(token);
-  if (pos == std::string::npos)
-    throw std::string("kawpow JIT: kernel-name placeholder is missing");
+  if (pos == std::string::npos) throw std::string("kawpow JIT: kernel-name placeholder is missing");
   wrapper.replace(pos, sizeof(token) - 1, kernel_name);
   return wrapper;
 }

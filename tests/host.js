@@ -5,12 +5,8 @@ const {spawnSync} = require("node:child_process");
 const path = require("node:path");
 const test = require("node:test");
 
-test.describe("Native host correctness", {
-  skip: process.platform !== "linux",
-}, () => {
-  test("production helpers and consensus references", {
-    timeout: 5 * 60 * 1000,
-  }, () => {
+test.describe("Native host correctness", {skip: process.platform !== "linux"}, () => {
+  test("production helpers and consensus references", {timeout: 5 * 60 * 1000}, () => {
     const root = path.join(__dirname, "..");
     const result = spawnSync("bash", [path.join(root, "scripts/test-host.sh")], {
       cwd: root,

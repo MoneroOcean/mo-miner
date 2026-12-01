@@ -30,8 +30,7 @@ function buildLinuxLlvmToolsCi(paths) {
   }
   fs.mkdirSync(workRoot, {mode: 0o700});
   exportLinuxLlvmTools(paths.output, bundle);
-  const handoffSha256 = fileHash(path.join(bundle, "handoff.json")),
-    expectation = {handoffSha256};
+  const handoffSha256 = fileHash(path.join(bundle, "handoff.json")), expectation = {handoffSha256};
   linuxLlvmToolHandoffInputs(bundle, expectation);
   const packed = packState(archive, workRoot, [name], 5 * 60 * 1000), members = listState(archive, [name]);
   if (packed.bytes > 1024 ** 3 || tarExpandedBytes(archive, members.length) > 1024 ** 3) {
@@ -61,8 +60,7 @@ function buildLinuxLlvmSdkHandoff(paths) {
     if (fs.lstatSync(item, {throwIfNoEntry: false})) {throw new Error("Linux installed LLVM SDK handoff refuses an existing same-run output");}
   }
   fs.mkdirSync(path.join(workRoot, paths.sdkName), {recursive: true, mode: 0o700});
-  const produced = exportLinuxLlvmSdk(paths.output, bundle),
-    expectation = {handoffSha256: produced.handoffSha256};
+  const produced = exportLinuxLlvmSdk(paths.output, bundle), expectation = {handoffSha256: produced.handoffSha256};
   linuxLlvmSdkHandoffInputs(bundle, expectation);
   const packed = packState(archive, workRoot, [paths.sdkName]), members = listState(archive, [paths.sdkName]);
   if (packed.bytes > 16 * 1024 ** 3 || tarExpandedBytes(archive, members.length) > 16 * 1024 ** 3) {

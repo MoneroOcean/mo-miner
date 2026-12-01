@@ -140,9 +140,7 @@ function inputRows(incoming, temp, suffix, pins, gpuPins, state) {
 }
 
 /** @param {fs.Stats} stat @returns {FileIdentity} */
-function fileIdentity(stat) {
-  return {dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs};
-}
+function fileIdentity(stat) {return {dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs};}
 
 /** @param {fs.Stats} stat @param {FileIdentity} identity */
 function sameIdentity(stat, identity) {

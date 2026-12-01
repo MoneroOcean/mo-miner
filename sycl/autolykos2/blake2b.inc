@@ -8,31 +8,21 @@ constexpr uint32_t CONST_MES_SIZE = 8192;
 constexpr uint32_t K_LEN = 32;
 constexpr uint32_t INIT_N_LEN = 0x04000000U;
 constexpr uint32_t MAX_N_LEN = 0x7FC9FF98U;
-constexpr uint32_t INCREASE_START = 600U * 1024U;
-constexpr uint32_t INCREASE_END = 4198400U;
-constexpr uint32_t INCREASE_PERIOD = 50U * 1024U;
+constexpr uint32_t INCREASE_START = 600U * 1024U, INCREASE_END = 4198400U, INCREASE_PERIOD = 50U * 1024U;
 constexpr uint32_t TABLE_ENTRY_BYTES = 32;
 
 // Select an IV word without device-global tables on the portable backend.
 inline uint64_t blake2b_iv(const unsigned index) {
   if constexpr (mom_sycl_portable_opencl) {
     switch (index) {
-    case 0:
-      return mom_blake2b::IV[0];
-    case 1:
-      return mom_blake2b::IV[1];
-    case 2:
-      return mom_blake2b::IV[2];
-    case 3:
-      return mom_blake2b::IV[3];
-    case 4:
-      return mom_blake2b::IV[4];
-    case 5:
-      return mom_blake2b::IV[5];
-    case 6:
-      return mom_blake2b::IV[6];
-    default:
-      return mom_blake2b::IV[7];
+    case 0: return mom_blake2b::IV[0];
+    case 1: return mom_blake2b::IV[1];
+    case 2: return mom_blake2b::IV[2];
+    case 3: return mom_blake2b::IV[3];
+    case 4: return mom_blake2b::IV[4];
+    case 5: return mom_blake2b::IV[5];
+    case 6: return mom_blake2b::IV[6];
+    default: return mom_blake2b::IV[7];
     }
   } else {
     return mom_blake2b::IV[index];
@@ -45,45 +35,23 @@ AUTOLYKOS_DEVICE_INLINE uint8_t blake2b_sigma(const unsigned round, const unsign
   // llvm-spirv switch phi with two identical incoming edges, which Mesa's SPIR-V validator rejects.
   uint64_t packed = 0x357b20c16df984aeULL;
   switch (round) {
-  case 0:
-    packed = 0xfedcba9876543210ULL;
-    break;
-  case 2:
-    packed = 0x491763eadf250c8bULL;
-    break;
-  case 3:
-    packed = 0x8f04a562ebcd1397ULL;
-    break;
-  case 4:
-    packed = 0xd386cb1efa427509ULL;
-    break;
-  case 5:
-    packed = 0x91ef57d438b0a6c2ULL;
-    break;
-  case 6:
-    packed = 0xb8293670a4def15cULL;
-    break;
-  case 7:
-    packed = 0xa2684f05931ce7bdULL;
-    break;
-  case 8:
-    packed = 0x5a417d2c803b9ef6ULL;
-    break;
-  case 9:
-    packed = 0x0dc3e9bf5167482aULL;
-    break;
-  case 10:
-    packed = 0xfedcba9876543210ULL;
-    break;
-  default:
-    break;
+  case 0: packed = 0xfedcba9876543210ULL; break;
+  case 2: packed = 0x491763eadf250c8bULL; break;
+  case 3: packed = 0x8f04a562ebcd1397ULL; break;
+  case 4: packed = 0xd386cb1efa427509ULL; break;
+  case 5: packed = 0x91ef57d438b0a6c2ULL; break;
+  case 6: packed = 0xb8293670a4def15cULL; break;
+  case 7: packed = 0xa2684f05931ce7bdULL; break;
+  case 8: packed = 0x5a417d2c803b9ef6ULL; break;
+  case 9: packed = 0x0dc3e9bf5167482aULL; break;
+  case 10: packed = 0xfedcba9876543210ULL; break;
+  default: break;
   }
   return static_cast<uint8_t>((packed >> (index * 4U)) & 0xfU);
 }
 
 struct AutolykosJobData {
-  uint8_t message[HASH_LEN];
-  uint8_t target[HASH_LEN];
+  uint8_t message[HASH_LEN], target[HASH_LEN];
 };
 
 struct AutolykosPortableResult {
@@ -97,19 +65,15 @@ struct AutolykosPortableResult {
 // and Intel Level Zero on Arc. M = floor(2^64 / n_len) + 1 is precomputed once on the host (modM),
 // then x % n_len == hi64( (M*x mod 2^64) * n_len ). Bit-exact for x, n_len in [1, 2^32).
 // Build the reciprocal for 32-bit remainder; zero denotes an unused modulus.
-inline uint64_t modM(const uint32_t d) {
-  return d ? (0xFFFFFFFFFFFFFFFFULL / d) + 1ULL : 0ULL;
-}
+inline uint64_t modM(const uint32_t d) { return d ? (0xFFFFFFFFFFFFFFFFULL / d) + 1ULL : 0ULL; }
 
 AUTOLYKOS_DEVICE_INLINE uint32_t mod_u32(const uint32_t x, const uint32_t d, const uint64_t M) {
-  return static_cast<uint32_t>(
-      mom_mul_hi_u64(M * static_cast<uint64_t>(x), static_cast<uint64_t>(d)));
+  return static_cast<uint32_t>(mom_mul_hi_u64(M * static_cast<uint64_t>(x), static_cast<uint64_t>(d)));
 }
 
 // Build a floor reciprocal for 64-bit division, handling exact reciprocal boundaries.
 inline uint64_t divM64(const uint32_t d) {
-  if (!d)
-    return 0;
+  if (!d) return 0;
   const uint64_t q = 0xFFFFFFFFFFFFFFFFULL / d;
   return (0xFFFFFFFFFFFFFFFFULL % d) == static_cast<uint64_t>(d - 1U) ? q + 1ULL : q;
 }
@@ -119,12 +83,10 @@ inline uint64_t divM64(const uint32_t d) {
 // x - q*d produces the exact remainder.
 // Reduce a 64-bit input with one correction; the floor reciprocal cannot overestimate.
 AUTOLYKOS_DEVICE_INLINE uint32_t mod_u64(const uint64_t x, const uint32_t d, const uint64_t M) {
-  if (d <= 1)
-    return 0;
+  if (d <= 1) return 0;
   const uint64_t q = mom_mul_hi_u64(x, M);
   uint64_t r = x - q * static_cast<uint64_t>(d);
-  if (r >= d)
-    r -= d;
+  if (r >= d) r -= d;
   return static_cast<uint32_t>(r);
 }
 
@@ -164,8 +126,7 @@ AUTOLYKOS_DEVICE_INLINE uint32_t bswap32_dev(const uint32_t value) {
 // Retain explicit portable shift halves; callers use nonzero shifts below 64.
 AUTOLYKOS_DEVICE_INLINE uint64_t rotr64_dev(const uint64_t value, const unsigned shift) {
   if constexpr (mom_sycl_portable_opencl) {
-    volatile uint64_t right = value >> shift;
-    volatile uint64_t left = value << (64U - shift);
+    volatile uint64_t right = value >> shift, left = value << (64U - shift);
     return right | left;
   } else {
     return (value >> shift) | (value << (64U - shift));
@@ -188,8 +149,7 @@ AUTOLYKOS_DEVICE_INLINE uint32_t load32_be_dev(const uint8_t* const input) {
 }
 
 AUTOLYKOS_DEVICE_INLINE uint64_t load64_be_dev(const uint8_t* const input) {
-  return (static_cast<uint64_t>(load32_be_dev(input)) << 32) |
-         static_cast<uint64_t>(load32_be_dev(input + 4));
+  return (static_cast<uint64_t>(load32_be_dev(input)) << 32) | static_cast<uint64_t>(load32_be_dev(input + 4));
 }
 
 // Read one little-endian 64-bit BLAKE2b message word.
@@ -234,20 +194,16 @@ AUTOLYKOS_DEVICE_INLINE uint64_t pack_be32_pair_as_blake_word(const uint32_t a, 
     result |= static_cast<uint64_t>(bv & 0xffU) << 56;
     return result;
   } else {
-    return (static_cast<uint64_t>((a >> 24) & 0xffU) << 0) |
-           (static_cast<uint64_t>((a >> 16) & 0xffU) << 8) |
-           (static_cast<uint64_t>((a >> 8) & 0xffU) << 16) |
-           (static_cast<uint64_t>(a & 0xffU) << 24) |
-           (static_cast<uint64_t>((b >> 24) & 0xffU) << 32) |
-           (static_cast<uint64_t>((b >> 16) & 0xffU) << 40) |
-           (static_cast<uint64_t>((b >> 8) & 0xffU) << 48) |
-           (static_cast<uint64_t>(b & 0xffU) << 56);
+    return (static_cast<uint64_t>((a >> 24) & 0xffU) << 0) | (static_cast<uint64_t>((a >> 16) & 0xffU) << 8) |
+           (static_cast<uint64_t>((a >> 8) & 0xffU) << 16) | (static_cast<uint64_t>(a & 0xffU) << 24) |
+           (static_cast<uint64_t>((b >> 24) & 0xffU) << 32) | (static_cast<uint64_t>((b >> 16) & 0xffU) << 40) |
+           (static_cast<uint64_t>((b >> 8) & 0xffU) << 48) | (static_cast<uint64_t>(b & 0xffU) << 56);
   }
 }
 
 // Apply Blake2b G with unsigned 64-bit wraparound and the reference rotation sequence.
-AUTOLYKOS_DEVICE_INLINE void blake2b_g(uint64_t& a, uint64_t& b, uint64_t& c, uint64_t& d,
-                                       const uint64_t x, const uint64_t y) {
+AUTOLYKOS_DEVICE_INLINE void blake2b_g(uint64_t& a, uint64_t& b, uint64_t& c, uint64_t& d, const uint64_t x,
+                                       const uint64_t y) {
   a = a + b + x;
   d = rotr64_dev(d ^ a, 32);
   c += d;
@@ -259,18 +215,15 @@ AUTOLYKOS_DEVICE_INLINE void blake2b_g(uint64_t& a, uint64_t& b, uint64_t& c, ui
 }
 
 // Compress one block with its cumulative byte count and optional final-block flag.
-AUTOLYKOS_DEVICE_INLINE void blake2b_compress_dev(uint64_t h[8], const uint64_t m[16],
-                                                  const uint64_t t, const bool last) {
+AUTOLYKOS_DEVICE_INLINE void blake2b_compress_dev(uint64_t h[8], const uint64_t m[16], const uint64_t t,
+                                                  const bool last) {
   uint64_t v[16];
 #pragma unroll
-  for (unsigned i = 0; i < 8; ++i)
-    v[i] = h[i];
+  for (unsigned i = 0; i < 8; ++i) v[i] = h[i];
 #pragma unroll
-  for (unsigned i = 0; i < 8; ++i)
-    v[i + 8] = blake2b_iv(i);
+  for (unsigned i = 0; i < 8; ++i) v[i + 8] = blake2b_iv(i);
   v[12] ^= t;
-  if (last)
-    v[14] = ~v[14];
+  if (last) v[14] = ~v[14];
 
   // Native builds unroll this loop and fold the constant table. The generic OpenCL profile keeps
   // the compact switch-based form to avoid multi-minute JIT compilation on CPU implementations.
@@ -304,67 +257,55 @@ AUTOLYKOS_DEVICE_INLINE void blake2b_compress_dev(uint64_t h[8], const uint64_t 
   }
 
 #pragma unroll
-  for (unsigned i = 0; i < 8; ++i)
-    h[i] ^= v[i] ^ v[i + 8];
+  for (unsigned i = 0; i < 8; ++i) h[i] ^= v[i] ^ v[i + 8];
 }
 
 // Initialize the unkeyed 32-byte digest parameters, not the 64-byte Blake2b default.
 AUTOLYKOS_DEVICE_INLINE void blake2b256_init_dev(uint64_t h[8]) {
 #pragma unroll
-  for (unsigned i = 0; i < 8; ++i)
-    h[i] = blake2b_iv(i);
+  for (unsigned i = 0; i < 8; ++i) h[i] = blake2b_iv(i);
   h[0] ^= 0x01010020ULL;
 }
 
 // Serialize the truncated digest as little-endian Blake2b lanes.
 AUTOLYKOS_DEVICE_INLINE void blake2b256_output_dev(const uint64_t h[8], uint8_t out[32]) {
 #pragma unroll
-  for (unsigned i = 0; i < 32; ++i)
-    out[i] = static_cast<uint8_t>(h[i >> 3] >> ((i & 7U) * 8U));
+  for (unsigned i = 0; i < 32; ++i) out[i] = static_cast<uint8_t>(h[i >> 3] >> ((i & 7U) * 8U));
 }
 
 // Hash at most one 128-byte block; the short search messages need no streaming state.
-AUTOLYKOS_DEVICE_INLINE void blake2b256_oneblock_dev(const uint8_t* const input, const uint32_t len,
-                                                     uint8_t out[32]) {
-  uint64_t h[8];
-  uint64_t m[16];
+AUTOLYKOS_DEVICE_INLINE void blake2b256_oneblock_dev(const uint8_t* const input, const uint32_t len, uint8_t out[32]) {
+  uint64_t h[8], m[16];
   blake2b256_init_dev(h);
 #pragma unroll
-  for (unsigned i = 0; i < 16; ++i)
-    m[i] = 0;
-  for (uint32_t i = 0; i < len; ++i) {
-    m[i >> 3] |= static_cast<uint64_t>(input[i]) << ((i & 7U) * 8U);
-  }
+  for (unsigned i = 0; i < 16; ++i) m[i] = 0;
+  for (uint32_t i = 0; i < len; ++i) { m[i >> 3] |= static_cast<uint64_t>(input[i]) << ((i & 7U) * 8U); }
   blake2b_compress_dev(h, m, len, true);
   blake2b256_output_dev(h, out);
 }
 
 // Reference row derivation for the no-table path and independent fast-table verification.
-AUTOLYKOS_DEVICE_INLINE void
-autolykos_prehash_digest_dev(const uint32_t index, const uint32_t height, uint8_t digest[32]) {
-  uint64_t h[8];
-  uint64_t m[16];
+AUTOLYKOS_DEVICE_INLINE void autolykos_prehash_digest_dev(const uint32_t index, const uint32_t height,
+                                                          uint8_t digest[32]) {
+  uint64_t h[8], m[16];
   blake2b256_init_dev(h);
 
   uint64_t ctr = 0;
   m[0] = pack_be32_pair_as_blake_word(index, height);
 #pragma unroll
-  for (unsigned i = 1; i < 16; ++i)
-    m[i] = bswap64_dev(ctr++);
+  for (unsigned i = 1; i < 16; ++i) m[i] = bswap64_dev(ctr++);
 
   uint64_t total = 0;
   for (unsigned block = 0; block < 64; ++block) {
     total += 128;
     blake2b_compress_dev(h, m, total, false);
 #pragma unroll
-    for (unsigned i = 0; i < 16; ++i)
-      m[i] = bswap64_dev(ctr++);
+    for (unsigned i = 0; i < 16; ++i) m[i] = bswap64_dev(ctr++);
   }
 
   m[0] = bswap64_dev(CONST_MES_SIZE / sizeof(uint64_t) - 1);
 #pragma unroll
-  for (unsigned i = 1; i < 16; ++i)
-    m[i] = 0;
+  for (unsigned i = 1; i < 16; ++i) m[i] = 0;
   total += 8;
   blake2b_compress_dev(h, m, total, true);
   blake2b256_output_dev(h, digest);

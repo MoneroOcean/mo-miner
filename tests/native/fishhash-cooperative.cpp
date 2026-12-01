@@ -16,25 +16,29 @@ constexpr bool mom_sycl_portable_opencl = false;
 constexpr bool fishhash_large_grf = true;
 struct Device {
   unsigned local_bytes = 8192;
-  bool subgroup16 = true;
-  bool gpu = true;
-  bool subgroup8 = true;
+  bool subgroup16 = true, gpu = true, subgroup8 = true;
   bool bmg_g21 = false;
   bool is_gpu() const { return gpu; }
 };
 namespace sycl { using device = Device; }
-struct Result { unsigned count; uint8_t hash[1][HASH_LEN]; };
-struct State { Device device; Result* result; unsigned fish_workgroup; unsigned karlsen_workgroup = 0; };
+struct Result {
+  unsigned count;
+  uint8_t hash[1][HASH_LEN];
+};
+struct State {
+  Device device;
+  Result* result;
+  unsigned fish_workgroup, karlsen_workgroup = 0;
+};
 bool mom_is_cuda(Device) { return false; }
 bool mom_is_hip(Device) { return false; }
 bool mom_is_bmg_g21(Device dev) { return dev.bmg_g21; }
 bool sycl_is_level_zero_gpu(Device) { return true; }
 bool sycl_supports_subgroup_size(Device device, unsigned width) { return width == 8 && device.subgroup8; }
 bool sycl_reqd_subgroup_16_supported(Device device) { return device.subgroup16; }
-bool sycl_workgroup_fits(Device device, unsigned size, size_t fixed_bytes,
-                        size_t item_bytes, size_t team_bytes, unsigned team_size) {
-  return mom_workgroup_fits(size, 512, 512, device.local_bytes, fixed_bytes,
-                           item_bytes, team_bytes, team_size);
+bool sycl_workgroup_fits(Device device, unsigned size, size_t fixed_bytes, size_t item_bytes, size_t team_bytes,
+                         unsigned team_size) {
+  return mom_workgroup_fits(size, 512, 512, device.local_bytes, fixed_bytes, item_bytes, team_bytes, team_size);
 }
 void sycl_wait_and_throw(int, Device) {}
 
@@ -64,10 +68,15 @@ int main() {
   setenv("MOM_FISHHASH_COOP", "1", 1);
   State unsupported{{}, nullptr, 0};
   int unavailableChoice = -1;
-  assert(!selectCooperative(unsupported, unavailableChoice, "fixture", true,
-                            [](bool, unsigned, bool) { assert(false); return 0; }));
+  assert(!selectCooperative(unsupported, unavailableChoice, "fixture", true, [](bool, unsigned, bool) {
+    assert(false);
+    return 0;
+  }));
   // An explicit override skips the probe in both directions; "false" used to force it on.
-  const auto unprobed = [](bool, unsigned, bool) { assert(false); return 0; };
+  const auto unprobed = [](bool, unsigned, bool) {
+    assert(false);
+    return 0;
+  };
   State forced{{}, nullptr, 128};
   int forcedChoice = -1;
   assert(selectCooperative(forced, forcedChoice, "fixture", true, unprobed));
@@ -96,8 +105,7 @@ int main() {
     const bool selected = selectCooperative(state, choice, "fixture", true, search);
     assert(probes == (mode == 0 ? 1 : 2));
     assert(timed == (mode == 2 ? 6 : 0));
-    if (mode != 2)
-      assert(!selected && choice == 0);
+    if (mode != 2) assert(!selected && choice == 0);
     assert(selectCooperative(state, choice, "fixture", true, search) == selected);
     assert(probes == (mode == 0 ? 1 : 2));
     assert(timed == (mode == 2 ? 6 : 0));

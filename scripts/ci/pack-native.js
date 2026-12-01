@@ -19,8 +19,7 @@ function packingPlan(env) {
   const artifacts = releaseArtifactNames(env),
     rawSha256 = sha256Pin(env, "NATIVE_RAW_SHA256"), metadataSha256 = sha256Pin(env, "NATIVE_METADATA_SHA256"),
     handoffSha256 = sha256Pin(env, "NATIVE_HANDOFF_SHA256");
-  if (!artifacts ||
-      rawSha256 === null || metadataSha256 === null || handoffSha256 === null) {
+  if (!artifacts || rawSha256 === null || metadataSha256 === null || handoffSha256 === null) {
     throw new Error("Native packing needs the exact raw executable, build metadata and independent SHA-256 pins");
   }
   return {...artifacts, rawSha256, metadataSha256, handoffSha256};
@@ -82,6 +81,4 @@ function main(command) {
 
 module.exports = {packingPlan, packNative};
 
-if (require.main === module) {
-  runNativeCiCli(() => main(process.argv[2]));
-}
+if (require.main === module) {runNativeCiCli(() => main(process.argv[2]));}

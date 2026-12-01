@@ -20,23 +20,23 @@
 #include "../../sycl/equihash-pow.h"
 
 static unsigned assertions = 0;
-static void require(bool value, const char *label) {
+static void require(bool value, const char* label) {
   ++assertions;
   if (value) return;
   std::fprintf(stderr, "ZelHash state regression: %s\n", label);
   std::abort();
 }
-static std::map<void *, size_t> live;
+static std::map<void*, size_t> live;
 static unsigned allocations = 0, fail_allocation = 0;
 static bool throw_allocation = false, fail_wait = false, fail_memset = false;
 namespace sycl {
 namespace info::device {
 struct global_mem_size {};
 struct max_mem_alloc_size {};
-}
+} // namespace info::device
 namespace property::queue {
 struct in_order {};
-}
+} // namespace property::queue
 struct property_list {
   template <class T> property_list(T) {}
 };
@@ -45,10 +45,8 @@ struct device {
   bool compact = false;
   bool is_cpu() const { return false; }
   template <class Info> uint64_t get_info() const {
-    if constexpr (std::is_same_v<Info, info::device::global_mem_size>)
-      return memory;
-    else
-      return max_allocation;
+    if constexpr (std::is_same_v<Info, info::device::global_mem_size>) return memory;
+    else return max_allocation;
   }
 };
 struct event {};
@@ -58,43 +56,42 @@ struct queue {
   void wait_and_throw() {
     if (fail_wait) throw std::runtime_error("wait failure");
   }
-  event memset(void *, int, size_t) {
+  event memset(void*, int, size_t) {
     if (fail_memset) throw std::runtime_error("memset failure");
     return {};
   }
 };
-template <class T> T *malloc_shared(size_t count, queue &) {
+template <class T> T* malloc_shared(size_t count, queue&) {
   ++allocations;
   if (allocations == fail_allocation) {
     if (throw_allocation) throw std::runtime_error("allocation failure");
     return nullptr;
   }
   // The boundary records production sizes but allocates only bookkeeping bytes, never GPU arenas.
-  void *result = std::malloc(16);
+  void* result = std::malloc(16);
   require(result != nullptr, "fixture allocator");
   live.emplace(result, count * sizeof(T));
-  return static_cast<T *>(result);
+  return static_cast<T*>(result);
 }
-template <class T> T *malloc_device(size_t count, queue &q) { return malloc_shared<T>(count, q); }
-template <class T> void free(T *pointer, queue &) {
+template <class T> T* malloc_device(size_t count, queue& q) { return malloc_shared<T>(count, q); }
+template <class T> void free(T* pointer, queue&) {
   require(live.erase(pointer) == 1, "each allocation released exactly once");
   std::free(pointer);
 }
-}
+} // namespace sycl
 static sycl::device configured;
-static sycl::device get_dev(const std::string &) { return configured; }
-static bool mom_is_cuda(const sycl::device &d) { return d.compact; }
-static bool mom_is_hip(const sycl::device &) { return false; }
-static bool mom_has_usm_device(const sycl::device &) { return true; }
-static bool mom_has_usm_shared(const sycl::device &) { return true; }
+static sycl::device get_dev(const std::string&) { return configured; }
+static bool mom_is_cuda(const sycl::device& d) { return d.compact; }
+static bool mom_is_hip(const sycl::device&) { return false; }
+static bool mom_has_usm_device(const sycl::device&) { return true; }
+static bool mom_has_usm_shared(const sycl::device&) { return true; }
 #include "usm_policy.inc"
-template <class F> static void sycl_cleanup_noexcept(const char *, F action) noexcept {
+template <class F> static void sycl_cleanup_noexcept(const char*, F action) noexcept {
   try {
     action();
-  } catch (...) {
-  }
+  } catch (...) {}
 }
-static void sycl_wait_and_throw(sycl::event, const sycl::device &) {
+static void sycl_wait_and_throw(sycl::event, const sycl::device&) {
   if (fail_memset) throw std::runtime_error("event failure");
 }
 #include "ulong_parser.inc"
@@ -121,15 +118,13 @@ static void reset_failure(unsigned fail = 0, bool throws = false) {
   fail_memset = false;
   fail_wait = false;
 }
-static bool entry_rejects(const uint8_t *input, uint8_t *output, const uint8_t *target,
-                          unsigned input_size, unsigned intensity, bool is_test, bool is_benchmark) {
+static bool entry_rejects(const uint8_t* input, uint8_t* output, const uint8_t* target, unsigned input_size,
+                          unsigned intensity, bool is_test, bool is_benchmark) {
   try {
-    mom_equihash::pow::require_entry("zelhash", input, input_size, HEADER_LEN, output, target,
-                                     intensity, is_test, is_benchmark);
+    mom_equihash::pow::require_entry("zelhash", input, input_size, HEADER_LEN, output, target, intensity, is_test,
+                                     is_benchmark);
     return false;
-  } catch (const std::string &) {
-    return true;
-  }
+  } catch (const std::string&) { return true; }
 }
 
 static void test_entry() {
@@ -139,13 +134,11 @@ static void test_entry() {
       require(!entry_rejects(bytes, bytes, bytes, 140, 1, test, bench), "valid entry accepted");
       require(entry_rejects(nullptr, bytes, bytes, 140, 1, test, bench), "null input rejected");
       require(entry_rejects(bytes, nullptr, bytes, 140, 1, test, bench), "null output rejected");
-      require(entry_rejects(bytes, bytes, nullptr, 140, 1, test, bench) == (!test && !bench),
-              "target contract");
+      require(entry_rejects(bytes, bytes, nullptr, 140, 1, test, bench) == (!test && !bench), "target contract");
       for (unsigned size : {0u, 139u, 141u, UINT32_MAX})
         require(entry_rejects(bytes, bytes, bytes, size, 1, test, bench), "exact header length");
       for (unsigned intensity : {0u, 2u, UINT32_MAX})
-        require(entry_rejects(bytes, bytes, bytes, 140, intensity, test, bench),
-                "single-solve intensity");
+        require(entry_rejects(bytes, bytes, bytes, 140, intensity, test, bench), "single-solve intensity");
     }
 }
 
@@ -166,20 +159,16 @@ static void test_capacity() {
   bool rejected = false;
   try {
     (void)zelhash_configured_slots(d);
-  } catch (const std::string &) {
-    rejected = true;
-  }
+  } catch (const std::string&) { rejected = true; }
   require(rejected, "below allocation minimum rejected by the workload");
   d = {};
-  for (const char *value : {"junk", "1x", "0", "-1", "999999999999999999999999999999999999", "1"}) {
+  for (const char* value : {"junk", "1x", "0", "-1", "999999999999999999999999999999999999", "1"}) {
     setenv("MOM_ZELHASH_SLOTS", value, 1);
     require(zelhash_slot_capacity(d) == MAX_SLOTS, "invalid override leaves discovery intact");
     rejected = false;
     try {
       (void)zelhash_configured_slots(d);
-    } catch (const std::string &) {
-      rejected = true;
-    }
+    } catch (const std::string&) { rejected = true; }
     require(rejected && allocations == 0 && live.empty(),
             "malformed or out-of-range capacity rejected without allocation");
   }
@@ -191,11 +180,8 @@ static void test_capacity() {
   rejected = false;
   try {
     (void)zelhash_configured_slots(d);
-  } catch (const std::string &) {
-    rejected = true;
-  }
-  require(rejected && allocations == 0 && live.empty(),
-          "leading whitespace rejected without allocation");
+  } catch (const std::string&) { rejected = true; }
+  require(rejected && allocations == 0 && live.empty(), "leading whitespace rejected without allocation");
   unsetenv("MOM_ZELHASH_SLOTS");
 }
 
@@ -225,9 +211,7 @@ static void test_lifetime() {
         bool rejected = false;
         try {
           state.ensure_io();
-        } catch (...) {
-          rejected = true;
-        }
+        } catch (...) { rejected = true; }
         require(rejected && live.empty(), "partial I/O is failure-atomic");
         require(!state.base_h && !state.base_pending && !state.rows, "I/O pointers reset");
         reset_failure();
@@ -244,15 +228,10 @@ static void test_lifetime() {
         bool rejected = false;
         try {
           state.ensure_arenas(false);
-        } catch (...) {
-          rejected = true;
-        }
-        require(rejected && live.size() == 3 && !state.arenas_built,
-                "partial arenas failure-atomic; I/O preserved");
-        for (const auto &pointer : state.level)
-          require(!pointer, "level pointer reset");
-        require(!state.l0_index && !state.nslots && !state.ref && !state.ref_count && !state.cand &&
-                    !state.cand_count,
+        } catch (...) { rejected = true; }
+        require(rejected && live.size() == 3 && !state.arenas_built, "partial arenas failure-atomic; I/O preserved");
+        for (const auto& pointer : state.level) require(!pointer, "level pointer reset");
+        require(!state.l0_index && !state.nslots && !state.ref && !state.ref_count && !state.cand && !state.cand_count,
                 "arena pointers reset");
         reset_failure();
         state.ensure_arenas(false);
@@ -267,11 +246,8 @@ static void test_lifetime() {
       bool rejected = false;
       try {
         state.ensure_arenas(false);
-      } catch (...) {
-        rejected = true;
-      }
-      require(rejected && live.size() == 3 && !state.arenas_built,
-              "retirement failure releases arenas");
+      } catch (...) { rejected = true; }
+      require(rejected && live.size() == 3 && !state.arenas_built, "retirement failure releases arenas");
       reset_failure();
       state.ensure_arenas(false);
     }
@@ -292,6 +268,5 @@ int main() {
   test_entry();
   test_capacity();
   test_lifetime();
-  std::printf("ZelHash source-bound CPU entry/capacity/lifetime passed: %u assertions\n",
-              assertions);
+  std::printf("ZelHash source-bound CPU entry/capacity/lifetime passed: %u assertions\n", assertions);
 }

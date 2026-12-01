@@ -35,9 +35,7 @@ module.exports = ({o, opt, normalizeAlgoName}) => {
       const match = uri.match(/^\[([^[]+)\]:(\d+(?:tls)?)$/);
       const host = match?.[1];
       const portText = match?.[2];
-      if (!host || !portText || net.isIP(host) !== 6) {
-        return o.print_help("Wrong pool URI: " + uri);
-      }
+      if (!host || !portText || net.isIP(host) !== 6) {return o.print_help("Wrong pool URI: " + uri);}
       const parsed = parsePoolPort(portText);
       return {url: host, port: parsed.port, is_tls: parsed.is_tls};
     }
@@ -78,9 +76,7 @@ module.exports = ({o, opt, normalizeAlgoName}) => {
   function parseTestArgs(args) {
     const algo = args.shift();
     const expected = args.shift();
-    if (algo === undefined || expected === undefined) {
-      return o.print_help("Directive \"test\" needs two parameters");
-    }
+    if (algo === undefined || expected === undefined) {return o.print_help("Directive \"test\" needs two parameters");}
     opt.job.algo = normalizeAlgoName(algo) || null;
     return expected;
   }

@@ -10,7 +10,7 @@
 #include <string>
 #include <type_traits>
 #include <vector>
-#include "mom_env_flag.inc"  // the production on/off switch parser (sycl/lib-internal.h)
+#include "mom_env_flag.inc" // the production on/off switch parser (sycl/lib-internal.h)
 
 namespace fixture_clock {
 static double seconds;
@@ -18,17 +18,26 @@ struct steady_clock {
   static std::chrono::duration<double> now() { return std::chrono::duration<double>(seconds); }
 };
 using std::chrono::duration;
-}
+} // namespace fixture_clock
 struct ProductionArena {};
 struct RetryArena {};
 struct HybridArena {};
-struct Spec { static constexpr unsigned header_length = 1; };
-struct Solution { std::array<unsigned char, 2> encoded; };
+struct Spec {
+  static constexpr unsigned header_length = 1;
+};
+struct Solution {
+  std::array<unsigned char, 2> encoded;
+};
 struct BucketArenaOverflow : std::runtime_error {
   BucketArenaOverflow() : std::runtime_error("bucket overflow") {}
 };
-struct Device { bool cuda = true; };
-struct Queue { Device device; Device get_device() const { return device; } };
+struct Device {
+  bool cuda = true;
+};
+struct Queue {
+  Device device;
+  Device get_device() const { return device; }
+};
 [[maybe_unused]] static bool mom_is_cuda(Device device) { return device.cuda; }
 static void require(bool value, const char* message) {
   if (!value) throw std::logic_error(message);
@@ -45,12 +54,10 @@ template <typename Arena = ProductionArena> struct Session {
   template <typename Layout, bool CacheInput>
   std::vector<Solution> run_layout(const std::uint8_t (&)[Spec::header_length]) {
     static_assert(!CacheInput, "fixture exercises the CUDA uncached path");
-    const int layout = std::is_same_v<Layout, RetryArena> ? 1 :
-                       std::is_same_v<Layout, HybridArena> ? 2 : 0;
+    const int layout = std::is_same_v<Layout, RetryArena> ? 1 : std::is_same_v<Layout, HybridArena> ? 2 : 0;
     calls.push_back(layout);
     fixture_clock::seconds += elapsed[layout];
-    if (static_cast<int>(calls.size()) == fault_call ||
-        static_cast<int>(calls.size()) == second_fault_call) {
+    if (static_cast<int>(calls.size()) == fault_call || static_cast<int>(calls.size()) == second_fault_call) {
       if (fault_kind == 0) throw BucketArenaOverflow();
       throw std::runtime_error(fault_kind == 1 ? "GPU runtime fault" : "root capacity fault");
     }
@@ -70,15 +77,17 @@ template <typename Arena = ProductionArena> struct Session {
 
 static const std::uint8_t header[1]{};
 static void clear_environment() {
-  for (const auto* name : {"MOM_EQUIHASH192_7_HYBRID_ARENA", "MOM_EQUIHASH192_7_RETRY_ARENA",
-                           "MOM_EQUIHASH192_7_PROFILE"}) unsetenv(name);
+  for (const auto* name :
+       {"MOM_EQUIHASH192_7_HYBRID_ARENA", "MOM_EQUIHASH192_7_RETRY_ARENA", "MOM_EQUIHASH192_7_PROFILE"})
+    unsetenv(name);
 }
 static void expect_calls(const Session<>& session, std::initializer_list<int> expected) {
   require(session.calls == std::vector<int>(expected), "layout dispatch order");
 }
 [[maybe_unused]] static void expect_error(Session<>& session, const char* expected) {
-  try { session.run_with_cache<false>(header); }
-  catch (const std::runtime_error& error) {
+  try {
+    session.run_with_cache<false>(header);
+  } catch (const std::runtime_error& error) {
     require(std::string(error.what()) == expected, "fault was replaced");
     return;
   }
@@ -169,8 +178,8 @@ static void run_checks() {
   non_cuda.queue_.device.cuda = false;
   non_cuda.run_with_cache<false>(header);
   expect_calls(non_cuda, {0});
-  for (const auto* name : {"MOM_EQUIHASH192_7_PROFILE", "MOM_EQUIHASH192_7_RETRY_ARENA",
-                           "MOM_EQUIHASH192_7_HYBRID_ARENA"}) {
+  for (const auto* name :
+       {"MOM_EQUIHASH192_7_PROFILE", "MOM_EQUIHASH192_7_RETRY_ARENA", "MOM_EQUIHASH192_7_HYBRID_ARENA"}) {
     setenv(name, "0", 1); // mom_env_flag: "0" leaves the automatic layout choice in place.
     Session<> off;
     off.queue_.device.cuda = false;
@@ -179,8 +188,9 @@ static void run_checks() {
     setenv(name, "1", 1);
     Session<> diagnostic;
     diagnostic.run_with_cache<false>(header);
-    const int expected = std::string(name).find("HYBRID") != std::string::npos ? 2 :
-                         std::string(name).find("RETRY") != std::string::npos ? 1 : 0;
+    const int expected = std::string(name).find("HYBRID") != std::string::npos  ? 2
+                         : std::string(name).find("RETRY") != std::string::npos ? 1
+                                                                                : 0;
     expect_calls(diagnostic, {expected});
     require(diagnostic.cuda_arena_ == -1, "diagnostic changed automatic choice");
     clear_environment();
@@ -198,8 +208,9 @@ static void run_checks() {
 }
 
 int main() {
-  try { run_checks(); }
-  catch (const std::exception& error) {
+  try {
+    run_checks();
+  } catch (const std::exception& error) {
     std::fprintf(stderr, "FAIL: %s\n", error.what());
     return 1;
   }

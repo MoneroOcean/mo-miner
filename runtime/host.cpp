@@ -8,13 +8,12 @@
 #include "../sycl/lib.h"
 #endif
 
-extern "C" SHConsoleContext *init_console_bindings(
-    SHRuntime *runtime, int argc, const char *const *argv) {
-  auto &rt = *_sh_get_hermes_runtime(runtime);
+extern "C" SHConsoleContext* init_console_bindings(SHRuntime* runtime, int argc, const char* const* argv) {
+  auto& rt = *_sh_get_hermes_runtime(runtime);
 #ifdef MOM_NATIVE_RUNTIME
-  auto *context = mom::runtime::createLoop(rt, create_worker);
+  auto* context = mom::runtime::createLoop(rt, create_worker);
 #else
-  auto *context = mom::runtime::createLoop(rt);
+  auto* context = mom::runtime::createLoop(rt);
 #endif
   try {
     mom::runtime::installProcess(rt, argc, argv);
@@ -27,11 +26,9 @@ extern "C" SHConsoleContext *init_console_bindings(
   return context;
 }
 
-extern "C" bool run_event_loop(SHRuntime *, SHConsoleContext *context) {
-  return mom::runtime::runLoop(context);
-}
+extern "C" bool run_event_loop(SHRuntime*, SHConsoleContext* context) { return mom::runtime::runLoop(context); }
 
-extern "C" void release_console_bindings(SHConsoleContext *context) {
+extern "C" void release_console_bindings(SHConsoleContext* context) {
   mom::runtime::closeLoop(context);
 #ifdef MOM_NATIVE_RUNTIME
   // Match the development addon's cleanup hook: all Core threads and callbacks must drain
@@ -39,4 +36,4 @@ extern "C" void release_console_bindings(SHConsoleContext *context) {
   sycl_cleanup();
 #endif
 }
-extern "C" void free_console_context(SHConsoleContext *context) {mom::runtime::freeLoop(context);}
+extern "C" void free_console_context(SHConsoleContext* context) { mom::runtime::freeLoop(context); }

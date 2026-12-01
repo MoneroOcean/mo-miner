@@ -101,15 +101,11 @@ const compilerPolicy = require("../../compiler-policy.js");
 const noOp = () => undefined;
 
 /** @param {PoolJob} _job @returns {never} */
-function unexpectedPoolJob(_job) {
-  throw new Error("unexpected pool job");
-}
+function unexpectedPoolJob(_job) {throw new Error("unexpected pool job");}
 
 /** @param {PoolJob} job @returns {MiningJob} */
 function completeMiningJob(job) {
-  if (typeof job.algo !== "string") {
-    throw new Error("pool job is missing mining fields");
-  }
+  if (typeof job.algo !== "string") {throw new Error("pool job is missing mining fields");}
   const {submit_mode: _submitMode, ...nativeJob} = job;
   return {...nativeJob, algo: job.algo, dev: typeof job.dev === "string" ? job.dev : "cpu"};
 }
@@ -204,9 +200,7 @@ async function loadMinerWithStubs(options = {}) {
       },
     pool_write: /** @param {number} pool_id @param {JsonObject} json */
       (pool_id, json) => {
-        if (typeof pool_id !== "number") {
-          throw new TypeError("pool_write requires a numeric pool ID");
-        }
+        if (typeof pool_id !== "number") {throw new TypeError("pool_write requires a numeric pool ID");}
         poolWrites.push({pool_id, json});
       },
     switch_pool: /** @param {number} pool_id */ (pool_id) => poolSwitches.push(pool_id),

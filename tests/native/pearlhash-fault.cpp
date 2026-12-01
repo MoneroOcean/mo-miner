@@ -10,33 +10,37 @@
 #include <string>
 #include <thread>
 #include <vector>
-#include "mom_env_flag.inc"  // the production on/off switch parser (sycl/lib-internal.h)
+#include "mom_env_flag.inc" // the production on/off switch parser (sycl/lib-internal.h)
 #include "claim.h"
+using mom_pearlhash::kSquareAxis;
 using mom_pearlhash::pearlhash_search_target_le;
 using mom_pearlhash::ProofAxis;
-using mom_pearlhash::kSquareAxis;
 
 enum class Stage {
-  success, unavailable, queue, preparation, event_a, event_b, launch, wait, query_a, query_b,
-  roots, noise, key_copy, target_copy, readback_a, readback_b
+  success,
+  unavailable,
+  queue,
+  preparation,
+  event_a,
+  event_b,
+  launch,
+  wait,
+  query_a,
+  query_b,
+  roots,
+  noise,
+  key_copy,
+  target_copy,
+  readback_a,
+  readback_b
 };
 
 struct Counters {
-  int roots = 0;
-  int noise = 0;
-  int preparation = 0;
-  int root_dependencies = 0;
-  int preparation_dependencies = 0;
-  int event_wait_a = 0;
-  int event_wait_b = 0;
-  int queue_wait = 0;
-  int launch = 0;
-  int wait = 0;
-  int fallback = 0;
-  int fail = 0;
-  int copies = 0;
-  int retired_copies = 0;
-  int derived_keys = 0;
+  int roots = 0, noise = 0, preparation = 0;
+  int root_dependencies = 0, preparation_dependencies = 0, event_wait_a = 0;
+  int event_wait_b = 0, queue_wait = 0, launch = 0;
+  int wait = 0, fallback = 0, fail = 0;
+  int copies = 0, retired_copies = 0, derived_keys = 0;
 } counts;
 
 static Stage failure_stage;
@@ -47,61 +51,53 @@ static constexpr uint32_t original_seed = 19;
 static uint32_t expected_attempt_seed = original_seed;
 
 static void require(bool condition, const char* message) {
-  if (!condition)
-    throw std::logic_error(message);
+  if (!condition) throw std::logic_error(message);
 }
 
 static void inject(Stage stage) {
-  if (failure_stage != stage)
-    return;
+  if (failure_stage != stage) return;
   if (string_error) {
     try {
       throw std::string("submitted fault");
     } catch (const std::string& error) {
-      if (!thrown_address)
-        thrown_address = &error;
+      if (!thrown_address) thrown_address = &error;
       throw;
     }
   }
   try {
     throw std::runtime_error("submitted fault");
   } catch (const std::exception& error) {
-    if (!thrown_address)
-      thrown_address = &error;
+    if (!thrown_address) thrown_address = &error;
     throw;
   }
 }
 
 namespace sycl {
-enum class backend {ext_oneapi_cuda, hip};
+enum class backend { ext_oneapi_cuda, hip };
 namespace info {
 namespace device {
 struct vendor_id {};
-}
+} // namespace device
 namespace event {
 struct command_execution_status {};
-}
-enum class event_command_status {submitted, running, complete};
-}
+} // namespace event
+enum class event_command_status { submitted, running, complete };
+} // namespace info
 struct queue;
-enum class event_kind {generic, roots, a_noise, b_noise, a_preparation, b_preparation};
+enum class event_kind { generic, roots, a_noise, b_noise, a_preparation, b_preparation };
 struct event {
   bool first;
   event_kind kind;
   const queue* owner;
-  event(bool first_value = false, event_kind kind_value = event_kind::generic,
-        const queue* owner_value = nullptr)
+  event(bool first_value = false, event_kind kind_value = event_kind::generic, const queue* owner_value = nullptr)
       : first(first_value), kind(kind_value), owner(owner_value) {}
-  template <typename T>
-  info::event_command_status get_info() {
+  template <typename T> info::event_command_status get_info() {
     inject(first ? Stage::query_a : Stage::query_b);
     return info::event_command_status::complete;
   }
   void wait_and_throw() {
-    if (first)
-      ++counts.event_wait_a;
-    else
-      ++counts.event_wait_b;
+    if (first) ++counts.event_wait_a;
+    else ++counts.event_wait_b;
     inject(first ? Stage::event_a : Stage::event_b);
   }
 };
@@ -129,9 +125,10 @@ struct queue {
   void memcpy(void* destination, const void* source, size_t size) {
     const int copy = counts.copies++;
     require(copy < 4, "unexpected queued copy");
-    inject(destination == key_address ? Stage::key_copy :
-           destination == target_address ? Stage::target_copy :
-           source == root_a_address ? Stage::readback_a : Stage::readback_b);
+    inject(destination == key_address      ? Stage::key_copy
+           : destination == target_address ? Stage::target_copy
+           : source == root_a_address      ? Stage::readback_a
+                                           : Stage::readback_b);
     pending.push_back({destination, source, size});
   }
   void wait_and_throw() {
@@ -141,27 +138,22 @@ struct queue {
       ++counts.retired_copies;
     }
     pending.clear();
-    if (cleanup_error && thrown_address)
-      throw std::logic_error("cleanup fault");
+    if (cleanup_error && thrown_address) throw std::logic_error("cleanup fault");
     inject(Stage::queue);
   }
 };
-}
-static bool mom_is_hip(const sycl::device& device) {
-  return device.selected == sycl::backend::hip;
-}
-static bool mom_is_cuda(const sycl::device& device) {
-  return device.selected == sycl::backend::ext_oneapi_cuda;
-}
+} // namespace sycl
+static bool mom_is_hip(const sycl::device& device) { return device.selected == sycl::backend::hip; }
+static bool mom_is_cuda(const sycl::device& device) { return device.selected == sycl::backend::ext_oneapi_cuda; }
 
 // Model the shared helper's GPU query/completion boundary; its polling/unwind policy has its own
 // actual-source tests. This fixture keeps device.is_gpu() false outside this dispatch boundary.
 static void sycl_wait_and_throw(sycl::event event, const sycl::device& device) {
   require(event.owner && event.owner->get_device().queue_id == device.queue_id &&
-              ((event.first && (event.kind == sycl::event_kind::a_noise ||
-                                event.kind == sycl::event_kind::a_preparation)) ||
-               (!event.first && (event.kind == sycl::event_kind::b_noise ||
-                                 event.kind == sycl::event_kind::b_preparation))),
+              ((event.first &&
+                (event.kind == sycl::event_kind::a_noise || event.kind == sycl::event_kind::a_preparation)) ||
+               (!event.first &&
+                (event.kind == sycl::event_kind::b_noise || event.kind == sycl::event_kind::b_preparation))),
           "HIP A/B completion event was waited on the wrong queue or stream side");
   (void)event.get_info<sycl::info::event::command_execution_status>();
   event.wait_and_throw();
@@ -169,13 +161,11 @@ static void sycl_wait_and_throw(sycl::event event, const sycl::device& device) {
 
 constexpr int kPearlhashWinners = 4;
 struct Winner {
-  unsigned row = 16;
-  unsigned col = 32;
+  unsigned row = 16, col = 32;
   uint8_t jackpot[32]{};
 };
 struct Result {
-  int found = 41;
-  int chk = 73;
+  int found = 41, chk = 73;
   uint32_t seed = 777;
   Winner winners[kPearlhashWinners];
 };
@@ -188,9 +178,7 @@ struct Buffers {
   uint8_t* cA = nullptr;
   uint8_t* cB = nullptr;
   ProofAxis proof_rows = kSquareAxis, proof_cols = kSquareAxis;
-  bool positive_inputs = false;
-  bool seed_prefix_inputs = false;
-  bool fixed_b_reuse = false;
+  bool positive_inputs = false, seed_prefix_inputs = false, fixed_b_reuse = false;
   uint32_t fixed_b_seed = 0;
 };
 using CV = std::array<uint8_t, 32>;
@@ -202,8 +190,7 @@ struct PearlHashClaim {
 };
 // Starts with a published claim so every path must visibly invalidate or replace it.
 struct Proof {
-  uint32_t seed;
-  uint32_t b_seed;
+  uint32_t seed, b_seed;
   int m, n, k, rank;
   ProofAxis proof_rows, proof_cols;
   uint8_t key[32];
@@ -229,9 +216,7 @@ struct PearlHashHipSearch {
   void fail(const std::string&) { ++counts.fail; }
 };
 struct PearlHashCudaSearch {
-  bool ensure(sycl::queue&, const Buffers&, int, int, int, int) {
-    return failure_stage != Stage::unavailable;
-  }
+  bool ensure(sycl::queue&, const Buffers&, int, int, int, int) { return failure_stage != Stage::unavailable; }
   void launch(const Buffers&, uint32_t seed, int, int, int, bool) {
     require(seed == expected_attempt_seed, "launch changed the attempt seed");
     ++counts.launch;
@@ -244,8 +229,7 @@ struct PearlHashCudaSearch {
   void fail(const std::string&) { ++counts.fail; }
 };
 struct PearlHashEventPair {
-  sycl::event a{true};
-  sycl::event b{false};
+  sycl::event a{true}, b{false};
 };
 
 static sycl::event k_roots(sycl::queue& q, const Buffers&, uint32_t seed, int, int, int) {
@@ -254,69 +238,53 @@ static sycl::event k_roots(sycl::queue& q, const Buffers&, uint32_t seed, int, i
   inject(Stage::roots);
   return sycl::event{true, sycl::event_kind::roots, &q};
 }
-static PearlHashEventPair k_noise(sycl::queue& a, sycl::queue& b, const Buffers&, int, int,
-                                  int, int, const sycl::event& roots) {
-  require(roots.kind == sycl::event_kind::roots && roots.owner == &a,
-          "noise lost the commitment-root dependency");
+static PearlHashEventPair k_noise(sycl::queue& a, sycl::queue& b, const Buffers&, int, int, int, int,
+                                  const sycl::event& roots) {
+  require(roots.kind == sycl::event_kind::roots && roots.owner == &a, "noise lost the commitment-root dependency");
   ++counts.root_dependencies;
-  if (a.selected.selected != sycl::backend::hip)
-    require(&a == &b, "non-HIP noise escaped the main queue");
-  else
-    require(&a != &b, "HIP A/B noise producers must use distinct queues");
+  if (a.selected.selected != sycl::backend::hip) require(&a == &b, "non-HIP noise escaped the main queue");
+  else require(&a != &b, "HIP A/B noise producers must use distinct queues");
   ++counts.noise;
   inject(Stage::noise);
-  return {sycl::event{true, sycl::event_kind::a_noise, &a},
-          sycl::event{false, sycl::event_kind::b_noise, &b}};
+  return {sycl::event{true, sycl::event_kind::a_noise, &a}, sycl::event{false, sycl::event_kind::b_noise, &b}};
 }
-static void fixture_compute_ab(sycl::queue&, const Buffers&, uint32_t seed, int, int, int, int,
-                               bool) {
+static void fixture_compute_ab(sycl::queue&, const Buffers&, uint32_t seed, int, int, int, int, bool) {
   require(seed == expected_attempt_seed, "preparation changed the attempt seed");
   ++counts.preparation;
   inject(Stage::preparation);
 }
 template <bool Dpasw = false, bool PackedCuda = false>
-static sycl::event compute_ab(sycl::queue& q, const Buffers& b, uint32_t seed, int m, int n, int k,
-                              int rank, bool portable, bool force_b_pack = false) {
+static sycl::event compute_ab(sycl::queue& q, const Buffers& b, uint32_t seed, int m, int n, int k, int rank,
+                              bool portable, bool force_b_pack = false) {
   (void)Dpasw;
   (void)PackedCuda;
   (void)force_b_pack;
   fixture_compute_ab(q, b, seed, m, n, k, rank, portable);
   return {};
 }
-static PearlHashEventPair compute_ab_amd_wmma(
-    sycl::queue& q, sycl::queue& prep, const Buffers& b, uint32_t seed, int m, int n, int k,
-    int rank, const sycl::event& a_noise, const sycl::event& b_noise) {
-  require(&q != &prep && a_noise.kind == sycl::event_kind::a_noise &&
-              a_noise.owner == &q && b_noise.kind == sycl::event_kind::b_noise &&
-              b_noise.owner == &prep,
+static PearlHashEventPair compute_ab_amd_wmma(sycl::queue& q, sycl::queue& prep, const Buffers& b, uint32_t seed, int m,
+                                              int n, int k, int rank, const sycl::event& a_noise,
+                                              const sycl::event& b_noise) {
+  require(&q != &prep && a_noise.kind == sycl::event_kind::a_noise && a_noise.owner == &q &&
+              b_noise.kind == sycl::event_kind::b_noise && b_noise.owner == &prep,
           "HIP preparation lost split noise queue/event ownership");
   ++counts.preparation_dependencies;
   fixture_compute_ab(q, b, seed, m, n, k, rank, true);
   return {sycl::event{true, sycl::event_kind::a_preparation, &q},
           sycl::event{false, sycl::event_kind::b_preparation, &prep}};
 }
-static void compute_ab_cpu(const Buffers&, uint32_t, int, int, int, int) {
-}
-static bool cuda_sycl_search_supports_shape(int, int) {
-  return false;
-}
-static size_t checked_elements(int n, int k, const char*) {
-  return static_cast<size_t>(n) * static_cast<size_t>(k);
-}
-static size_t checked_chunk_count(size_t bytes, const char*) {
-  return bytes / 1024 + (bytes % 1024 != 0);
-}
-static void search(sycl::queue&, const Buffers&, uint32_t seed, int, int, int, int, bool,
-                   bool = false) {
+static void compute_ab_cpu(const Buffers&, uint32_t, int, int, int, int) {}
+static bool cuda_sycl_search_supports_shape(int, int) { return false; }
+static size_t checked_elements(int n, int k, const char*) { return static_cast<size_t>(n) * static_cast<size_t>(k); }
+static size_t checked_chunk_count(size_t bytes, const char*) { return bytes / 1024 + (bytes % 1024 != 0); }
+static void search(sycl::queue&, const Buffers&, uint32_t seed, int, int, int, int, bool, bool = false) {
   require(seed == expected_attempt_seed, "fallback changed the attempt seed");
   ++counts.fallback;
 }
-static void search_cpu(
-    sycl::queue& q, const Buffers& b, uint32_t seed, int m, int n, int k, int rank, bool debug) {
+static void search_cpu(sycl::queue& q, const Buffers& b, uint32_t seed, int m, int n, int k, int rank, bool debug) {
   search(q, b, seed, m, n, k, rank, debug);
 }
-static void search_cuda(
-    sycl::queue& q, const Buffers& b, uint32_t seed, int m, int n, int k, int rank, bool debug) {
+static void search_cuda(sycl::queue& q, const Buffers& b, uint32_t seed, int m, int n, int k, int rank, bool debug) {
   search(q, b, seed, m, n, k, rank, debug);
 }
 
@@ -327,31 +295,24 @@ struct State {
   PearlHashCudaSearch cuda;
   sycl::queue prep_queue;
   double wait_ema_us = 0.0;
-  bool cuda_tensor = false;
-  bool cuda_matrix = false;
-  uint8_t key[32]{};
-  uint8_t header[76]{};
-  bool have_header = false;
-  bool header_pair_dist8 = false;
-  bool fixed_b_valid = false;
+  bool cuda_tensor = false, cuda_matrix = false;
+  uint8_t key[32]{}, header[76]{};
+  bool have_header = false, header_pair_dist8 = false, fixed_b_valid = false;
   uint32_t fixed_b_seed = 0;
 };
 
-static void derive_key(const uint8_t*, int, int, uint8_t* key, const ProofAxis&,
-                       const ProofAxis&) {
+static void derive_key(const uint8_t*, int, int, uint8_t* key, const ProofAxis&, const ProofAxis&) {
   ++counts.derived_keys;
   std::memset(key, 7, 32);
 }
-static void prepare_roots_cpu(const Buffers& b, uint32_t, int, int, int,
-                              const uint32_t* = nullptr) {
+static void prepare_roots_cpu(const Buffers& b, uint32_t, int, int, int, const uint32_t* = nullptr) {
   std::memset(b.cA, 3, 32);
   std::memset(b.cB, 4, 32);
 }
 template <typename Fn> static void sycl_cleanup_noexcept(const char*, Fn&& fn) noexcept {
   try {
     fn();
-  } catch (...) {
-  }
+  } catch (...) {}
 }
 
 static int run_copies(sycl::queue& q, State& st, Buffers& b, uint64_t* pseed, bool is_test) {
@@ -366,8 +327,7 @@ static int run_copies(sycl::queue& q, State& st, Buffers& b, uint64_t* pseed, bo
   uint8_t target[32];
   const uint8_t* const base_target = nullptr;
   bool reuse_fixed_b = false;
-  for (unsigned i = 0; i < 32; ++i)
-    target[i] = static_cast<uint8_t>(i);
+  for (unsigned i = 0; i < 32; ++i) target[i] = static_cast<uint8_t>(i);
 #include "upload.inc"
 #include "readback.inc"
 #include "commit.inc"
@@ -390,8 +350,7 @@ static int check_copies(bool readback) {
   st.fixed_b_valid = true;
   st.fixed_b_seed = 0xfeed1234u;
   uint64_t seed = original_seed;
-  bool caught = false;
-  bool same_exception = false;
+  bool caught = false, same_exception = false;
   int completed = -1;
   try {
     completed = run_copies(q, st, b, &seed, readback);
@@ -413,8 +372,7 @@ static int check_copies(bool readback) {
     }
   }
   require(counts.fallback == 0 && counts.fail == 0, "queued-copy fault retried another search");
-  require(seed == original_seed && g_pf.count == 0 && g_pf.leaves_a.empty() &&
-              g_pf.leaves_b.empty(),
+  require(seed == original_seed && g_pf.count == 0 && g_pf.leaves_a.empty() && g_pf.leaves_b.empty(),
           "queued-copy path committed a seed or proof");
   if (fault) {
     require(same_exception, "queue drain replaced the original exception");
@@ -459,10 +417,10 @@ static int run(bool dispatch, bool hip, sycl::queue& q, Buffers& b, uint64_t* ps
   const uint32_t attempt_seed = static_cast<uint32_t>(*pseed);
   constexpr int m = 2048, n = 2048, k = 2048, rank = 128;
   constexpr bool is_test = false;
-  PearlHashSearchBackend search_backend = dispatch
-      ? attempt(q, b, attempt_seed, m, n, k, rank, "native", &st.hip,
-                hip ? nullptr : &st.cuda, &st.prep_queue)
-      : hip ? PearlHashSearchBackend::hip_jit : PearlHashSearchBackend::cuda_jit;
+  PearlHashSearchBackend search_backend =
+      dispatch ? attempt(q, b, attempt_seed, m, n, k, rank, "native", &st.hip, hip ? nullptr : &st.cuda, &st.prep_queue)
+      : hip    ? PearlHashSearchBackend::hip_jit
+               : PearlHashSearchBackend::cuda_jit;
 #include "wait.inc"
 #include "commit-fixed-b.inc"
 #include "commit.inc"
@@ -470,16 +428,15 @@ static int run(bool dispatch, bool hip, sycl::queue& q, Buffers& b, uint64_t* ps
 
 struct PairObservation {
   bool reuse;
-  uint32_t producer_b_seed;
-  uint32_t committed_b_seed;
+  uint32_t producer_b_seed, committed_b_seed;
   bool cache_valid;
   uint32_t attempt_seed;
 };
 
 // This is deliberately assembled from the production state/header/seed/dispatch/commit blocks
 // by compiler-policy.js. It is a state-transition fixture, not an independent fixed-B model.
-static PairObservation run_pair_attempt(sycl::queue& q, State& st, Buffers& b, uint64_t* pseed,
-                                        bool pair_dist8, const uint8_t* input) {
+static PairObservation run_pair_attempt(sycl::queue& q, State& st, Buffers& b, uint64_t* pseed, bool pair_dist8,
+                                        const uint8_t* input) {
 #include "invalidate.inc"
 #include "state-invalidation.inc"
   constexpr int m = 2048, n = 2048, k = 8192, rank = 128;
@@ -492,8 +449,8 @@ static PairObservation run_pair_attempt(sycl::queue& q, State& st, Buffers& b, u
 #include "fixed-b-seed.inc"
   PearlHashSearchBackend search_backend;
   try {
-    search_backend = attempt(q, b, attempt_seed, m, n, k, rank, backend, &st.hip, &st.cuda,
-                              nullptr, false, true, false, pair_dist8, reuse_fixed_b);
+    search_backend = attempt(q, b, attempt_seed, m, n, k, rank, backend, &st.hip, &st.cuda, nullptr, false, true, false,
+                             pair_dist8, reuse_fixed_b);
 #include "wait.inc"
   }
 #include "pair-catch.inc"
@@ -510,8 +467,7 @@ static int check_pair_lifecycle() {
   result.found = 0;
   std::array<uint8_t, 32> key{}, target{};
   Buffers b{&result, key.data(), target.data()};
-  uint8_t first_header[76] = {1};
-  uint8_t changed_header[76] = {2};
+  uint8_t first_header[76] = {1}, changed_header[76] = {2};
   failure_stage = Stage::success;
   string_error = false;
   cleanup_error = false;
@@ -528,29 +484,23 @@ static int check_pair_lifecycle() {
   const PairObservation second = run_pair_attempt(q, st, b, &second_seed, true, first_header);
   require(second.reuse && second.producer_b_seed == original_seed && second.cache_valid,
           "same-header pair attempt did not reuse the committed B seed");
-  require(second.attempt_seed != first.attempt_seed,
-          "same-header pair lifecycle did not advance the A attempt seed");
-  require(second.committed_b_seed == original_seed,
-          "pair cache hit replaced the committed B seed");
+  require(second.attempt_seed != first.attempt_seed, "same-header pair lifecycle did not advance the A attempt seed");
+  require(second.committed_b_seed == original_seed, "pair cache hit replaced the committed B seed");
 
   // A header changes the keyed B roots/noise and must force a fresh B miss. This catches reuse
   // based only on the newly copied header rather than the header that was cached with fixed B.
   uint64_t changed_seed = original_seed + 2;
-  const PairObservation changed =
-      run_pair_attempt(q, st, b, &changed_seed, true, changed_header);
+  const PairObservation changed = run_pair_attempt(q, st, b, &changed_seed, true, changed_header);
   require(!changed.reuse && changed.producer_b_seed == changed_seed && changed.cache_valid,
           "header change reused fixed B from the previous header");
 
   // Switching away from the pair route invalidates the retained pair state; returning to pair
   // mode must be a miss even when the header bytes are unchanged.
   uint64_t ordinary_seed = original_seed + 3;
-  const PairObservation ordinary =
-      run_pair_attempt(q, st, b, &ordinary_seed, false, changed_header);
-  require(!ordinary.reuse && !ordinary.cache_valid,
-          "ordinary route retained pair fixed-B state");
+  const PairObservation ordinary = run_pair_attempt(q, st, b, &ordinary_seed, false, changed_header);
+  require(!ordinary.reuse && !ordinary.cache_valid, "ordinary route retained pair fixed-B state");
   uint64_t returned_seed = original_seed + 4;
-  const PairObservation returned =
-      run_pair_attempt(q, st, b, &returned_seed, true, changed_header);
+  const PairObservation returned = run_pair_attempt(q, st, b, &returned_seed, true, changed_header);
   require(!returned.reuse && returned.producer_b_seed == returned_seed && returned.cache_valid,
           "pair route after ordinary mode did not rebuild B");
 
@@ -561,13 +511,10 @@ static int check_pair_lifecycle() {
   bool caught = false;
   try {
     (void)run_pair_attempt(q, st, b, &failed_seed, true, changed_header);
-  } catch (const std::exception&) {
-    caught = true;
-  } catch (const std::string&) {
+  } catch (const std::exception&) { caught = true; } catch (const std::string&) {
     caught = true;
   }
-  require(caught && !st.fixed_b_valid && q.pending.empty(),
-          "pair producer fault published or retained fixed B");
+  require(caught && !st.fixed_b_valid && q.pending.empty(), "pair producer fault published or retained fixed B");
   failure_stage = Stage::success;
   expected_attempt_seed = original_seed;
   std::puts("PASS actual-source Pearl pair fixed-B lifecycle");
@@ -611,11 +558,10 @@ static int check_native_capture(bool hip) {
     require(seed == original_seed && g_pf.count == 0,
             "failed native capture committed a seed or exposed a stale claim");
   } else {
-    require(seed == result.seed && g_pf.count > 0 && g_pf.claims[0].proof.empty() &&
-                g_pf.leaves_a == a && g_pf.leaves_b == b,
+    require(seed == result.seed && g_pf.count > 0 && g_pf.claims[0].proof.empty() && g_pf.leaves_a == a &&
+                g_pf.leaves_b == b,
             "native capture did not retain the winning seed's exact leaves");
-    require(counts.copies == 2 && counts.retired_copies == 2,
-            "native capture failed to finish both readbacks");
+    require(counts.copies == 2 && counts.retired_copies == 2, "native capture failed to finish both readbacks");
   }
   std::puts("PASS actual-source Pearl native proof capture");
   return 0;
@@ -632,8 +578,8 @@ static int check_pair_decline() {
   failure_stage = Stage::unavailable;
   bool caught = false;
   try {
-    (void)attempt(q, b, original_seed, 2048, 2048, 8192, 128, "native",
-                  nullptr, &cuda, nullptr, false, false, false, true, false);
+    (void)attempt(q, b, original_seed, 2048, 2048, 8192, 128, "native", nullptr, &cuda, nullptr, false, false, false,
+                  true, false);
   } catch (const std::string& error) {
     caught = error == "PearlHash pair-dist8 CUDA route became unavailable after admission";
   }
@@ -646,8 +592,7 @@ static int check_pair_decline() {
 }
 
 int main(int argc, char** argv) {
-  if (argc != 5)
-    return 2;
+  if (argc != 5) return 2;
   const bool dispatch = std::atoi(argv[1]) != 0;
   const bool hip = std::atoi(argv[2]) != 0;
   failure_stage = static_cast<Stage>(std::atoi(argv[3]));
@@ -701,8 +646,7 @@ int main(int argc, char** argv) {
   g_pf.leaves_b.emplace_back();
   Buffers b{&result};
   uint64_t seed = original_seed;
-  bool caught = false;
-  bool same_exception = false;
+  bool caught = false, same_exception = false;
   int completed = -1;
   try {
     completed = run(dispatch, hip, q, b, &seed);
@@ -720,15 +664,13 @@ int main(int argc, char** argv) {
     if (fault) {
       require(same_exception, "submitted fault changed exception identity or type");
       require(counts.fallback == 0, "submitted fault retried the generic search");
-      require(result.found == 41 && result.chk == 73 && result.seed == 777,
-              "submitted fault reset the result");
+      require(result.found == 41 && result.chk == 73 && result.seed == 777, "submitted fault reset the result");
       require(seed == original_seed, "submitted fault committed a winning seed");
-      require(g_pf.count == 0 && g_pf.leaves_a.empty() && g_pf.leaves_b.empty(),
-              "submitted fault published a proof");
+      require(g_pf.count == 0 && g_pf.leaves_a.empty() && g_pf.leaves_b.empty(), "submitted fault published a proof");
       require(completed == -1, "submitted fault reached the result commit");
     } else {
-      require(completed == kPearlhashWinners && seed == 777 && g_pf.count == kPearlhashWinners && g_pf.claims[0].proof.empty() &&
-                  g_pf.leaves_a.empty() && g_pf.leaves_b.empty(),
+      require(completed == kPearlhashWinners && seed == 777 && g_pf.count == kPearlhashWinners &&
+                  g_pf.claims[0].proof.empty() && g_pf.leaves_a.empty() && g_pf.leaves_b.empty(),
               "successful path failed to capture the winning result");
       const bool unavailable = failure_stage == Stage::unavailable;
       require(counts.fallback == (unavailable ? 1 : 0), "unavailability fallback changed");
@@ -739,14 +681,11 @@ int main(int argc, char** argv) {
     require(counts.noise == (dispatch ? 1 : 0), "noise preparation was repeated");
     if (dispatch && hip) {
       if (failure_stage != Stage::roots) {
-        require(counts.root_dependencies == 1,
-                "HIP noise did not retain the commitment-root dependency");
+        require(counts.root_dependencies == 1, "HIP noise did not retain the commitment-root dependency");
         require(counts.noise == 1, "HIP split noise was not submitted exactly once");
       }
-      if (failure_stage != Stage::roots && failure_stage != Stage::noise &&
-          failure_stage != Stage::unavailable)
-        require(counts.preparation_dependencies == 1,
-                "HIP preparation did not retain both noise event dependencies");
+      if (failure_stage != Stage::roots && failure_stage != Stage::noise && failure_stage != Stage::unavailable)
+        require(counts.preparation_dependencies == 1, "HIP preparation did not retain both noise event dependencies");
 
       int expected_a = -1, expected_b = -1;
       switch (failure_stage) {
@@ -754,20 +693,15 @@ int main(int argc, char** argv) {
       case Stage::unavailable:
       case Stage::event_b:
       case Stage::launch:
-      case Stage::wait:
-        expected_a = expected_b = 1;
-        break;
+      case Stage::wait: expected_a = expected_b = 1; break;
       case Stage::event_a:
       case Stage::query_b:
         expected_a = 1;
         expected_b = 0;
         break;
       case Stage::query_a:
-      case Stage::preparation:
-        expected_a = expected_b = 0;
-        break;
-      default:
-        break;
+      case Stage::preparation: expected_a = expected_b = 0; break;
+      default: break;
       }
       if (expected_a >= 0) {
         require(counts.event_wait_a == expected_a && counts.event_wait_b == expected_b,

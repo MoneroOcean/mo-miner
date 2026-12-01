@@ -53,23 +53,19 @@ constexpr std::uint32_t kBucketBaseStride = 1u << (kEdgeBits - C30_BUCKET_BITS);
 constexpr std::uint32_t kSeedBucketStride = kBucketBaseStride * 65u / 64u;
 constexpr std::uint32_t kTrimBucketStride = kBucketBaseStride * 11u / 16u;
 constexpr std::uint32_t kLowMemoryTrimBucketStride = kBucketBaseStride * 21u / 32u;
-constexpr std::uint64_t kSeedCapacity =
-    static_cast<std::uint64_t>(C30_BUCKET_COUNT) * kSeedBucketStride;
-constexpr std::uint64_t kTrimCapacity =
-    static_cast<std::uint64_t>(C30_BUCKET_COUNT) * kTrimBucketStride;
+constexpr std::uint64_t kSeedCapacity = static_cast<std::uint64_t>(C30_BUCKET_COUNT) * kSeedBucketStride;
+constexpr std::uint64_t kTrimCapacity = static_cast<std::uint64_t>(C30_BUCKET_COUNT) * kTrimBucketStride;
 constexpr std::uint64_t kLowMemoryTrimCapacity =
     static_cast<std::uint64_t>(C30_BUCKET_COUNT) * kLowMemoryTrimBucketStride;
 constexpr std::uint64_t kMaxEdgeArrayBytes = kSeedCapacity * sizeof(sycl::uint2);
 constexpr std::uint64_t kSafetyReserve = 512ull * 1024ull * 1024ull;
 constexpr std::uint64_t kCounterBytes = 2ull * C30_BUCKET_COUNT * sizeof(std::uint32_t);
-constexpr std::uint64_t kRequiredDeviceBytes =
-    (kSeedCapacity + kTrimCapacity) * sizeof(sycl::uint2) + kCounterBytes;
+constexpr std::uint64_t kRequiredDeviceBytes = (kSeedCapacity + kTrimCapacity) * sizeof(sycl::uint2) + kCounterBytes;
 constexpr std::uint64_t kLowMemoryRequiredDeviceBytes =
     (kSeedCapacity + kLowMemoryTrimCapacity) * sizeof(C30PackedEdge) + kCounterBytes;
 constexpr std::uint64_t kLowMemoryReserve = 128ull * 1024ull * 1024ull;
 constexpr std::uint32_t kMaxHostEdges = 1u << 22;
-constexpr unsigned kDefaultTrimRounds = 384;
-constexpr unsigned kDefaultSparseTrimStart = 64;
+constexpr unsigned kDefaultTrimRounds = 384, kDefaultSparseTrimStart = 64;
 
 static_assert(sizeof(std::size_t) >= 8, "c30 requires a 64-bit host");
 static_assert(kEdgeCount == (1ull << 30), "Cortex c30 must use edge_bits=30");
@@ -78,10 +74,8 @@ static_assert(kProofSize == 42, "Cortex c30 must use proof_size=42");
 // Sum bucket counts in a wider type and reject impossible totals before narrowing kernel counters.
 std::uint32_t count_edges(const std::vector<std::uint32_t>& counts) {
   std::uint64_t total = 0;
-  for (const std::uint32_t count : counts)
-    total += count;
-  if (total > kEdgeCount)
-    throw std::runtime_error("c30 trim count overflow");
+  for (const std::uint32_t count : counts) total += count;
+  if (total > kEdgeCount) throw std::runtime_error("c30 trim count overflow");
   return static_cast<std::uint32_t>(total);
 }
 
@@ -103,13 +97,10 @@ struct DeviceMemory {
     const sycl::device device = queue.get_device();
     const std::uint64_t global_bytes = device.get_info<sycl::info::device::global_mem_size>();
     const std::uint64_t max_alloc = device.get_info<sycl::info::device::max_mem_alloc_size>();
-    if (!mom_has_usm_device(device))
-      throw std::runtime_error("c30 requires device USM");
+    if (!mom_has_usm_device(device)) throw std::runtime_error("c30 requires device USM");
     // Diagnostic: exercise the low-memory graph layout on a device that could hold the full one.
-    low_memory = mom_env_flag("MOM_C30_FORCE_LOW_MEMORY").value_or(false) ||
-                 max_alloc < kMaxEdgeArrayBytes ||
-                 global_bytes < kRequiredDeviceBytes + kSafetyReserve ||
-                 mom_intel_eu_simd_width(device) == 8;
+    low_memory = mom_env_flag("MOM_C30_FORCE_LOW_MEMORY").value_or(false) || max_alloc < kMaxEdgeArrayBytes ||
+                 global_bytes < kRequiredDeviceBytes + kSafetyReserve || mom_intel_eu_simd_width(device) == 8;
     if (low_memory && global_bytes < kLowMemoryRequiredDeviceBytes + kLowMemoryReserve)
       throw std::runtime_error("c30 needs 10.2-GiB low-memory graph storage plus reserve");
 
@@ -123,8 +114,7 @@ struct DeviceMemory {
     const auto words = [&](const std::size_t count) {
       return mom_usm_alloc<std::uint32_t>(queue, count, false, "c30 graph buffer allocation failed");
     };
-    for (auto& count_array : bucket_counts)
-      count_array = words(C30_BUCKET_COUNT);
+    for (auto& count_array : bucket_counts) count_array = words(C30_BUCKET_COUNT);
     cursors = words(C30_BUCKET_COUNT);
     overflow = words(1);
     target_u = words(kProofSize);
@@ -137,23 +127,19 @@ struct DeviceMemory {
 
   // Grow one graph arena after its prior work has completed; failed growth leaves no live capacity.
   void allocate_edges(const unsigned index, const std::uint64_t count) {
-    if (edge_capacity[index] >= count)
-      return;
+    if (edge_capacity[index] >= count) return;
     edges[index].reset();
     edge_capacity[index] = 0;
-    edges[index] =
-        mom_usm_alloc<sycl::uint2>(queue, count, false, "c30 graph arena allocation failed");
+    edges[index] = mom_usm_alloc<sycl::uint2>(queue, count, false, "c30 graph arena allocation failed");
     edge_capacity[index] = count;
   }
 
   // Grow the packed graph arena, clearing its old capacity before allocation can fail.
   void allocate_packed(const unsigned index, const std::uint64_t count) {
-    if (packed_capacity[index] >= count)
-      return;
+    if (packed_capacity[index] >= count) return;
     packed_edges[index].reset();
     packed_capacity[index] = 0;
-    packed_edges[index] =
-        mom_usm_alloc<C30PackedEdge>(queue, count, false, "c30 graph arena allocation failed");
+    packed_edges[index] = mom_usm_alloc<C30PackedEdge>(queue, count, false, "c30 graph arena allocation failed");
     packed_capacity[index] = count;
   }
 };
@@ -168,15 +154,11 @@ struct Solver {
   // Create an in-order pipeline so seed, trim, compact, and recovery submissions share dependencies.
   explicit Solver(const std::string& dev_str)
       : device(get_dev(dev_str)),
-        queue(device, mom_sycl_async_rethrow("c30"),
-              sycl::property_list{sycl::property::queue::in_order{}}),
-        memory(queue) {
-  }
+        queue(device, mom_sycl_async_rethrow("c30"), sycl::property_list{sycl::property::queue::in_order{}}),
+        memory(queue) {}
 
   ~Solver() {
-    sycl_cleanup_noexcept("c30", [&] {
-      queue.wait_and_throw();
-    });
+    sycl_cleanup_noexcept("c30", [&] { queue.wait_and_throw(); });
   }
 
   // Trim one graph, find a host cycle, then recover and verify exact sorted nonces before hashing.
@@ -197,53 +179,46 @@ struct Solver {
     unsigned trim_rounds = kDefaultTrimRounds;
     unsigned long requested = 0;
     if (mom_parse_env_ulong("MOM_C30_TRIM_ROUNDS", requested)) {
-      if (requested >= 64 && requested <= 512)
-        trim_rounds = static_cast<unsigned>(requested);
+      if (requested >= 64 && requested <= 512) trim_rounds = static_cast<unsigned>(requested);
     }
     unsigned sparse_trim_start = kDefaultSparseTrimStart;
     if (mom_parse_env_ulong("MOM_C30_SPARSE_TRIM_START", requested) &&
         requested <= std::numeric_limits<unsigned>::max()) {
       sparse_trim_start =
-          requested <= trim_rounds ? static_cast<unsigned>(requested)
-                                   : std::numeric_limits<unsigned>::max();
+          requested <= trim_rounds ? static_cast<unsigned>(requested) : std::numeric_limits<unsigned>::max();
     }
     std::vector<std::uint32_t> counts(C30_BUCKET_COUNT);
     queue.fill(memory.bucket_counts[0], 0u, C30_BUCKET_COUNT);
     queue.fill(memory.overflow, 0u, 1);
-    const bool pair32 =
-        device.get_info<sycl::info::device::vendor>().find("Intel") != std::string::npos;
-    const sycl::event seed = memory.low_memory
-        ? c30_seed(queue, key, memory.bucket_counts[0], kSeedBucketStride,
-                   memory.packed_edges[0].get(), memory.overflow)
-        : c30_seed(queue, key, memory.bucket_counts[0], kSeedBucketStride,
-                   memory.edges[0].get(), memory.overflow);
+    const bool pair32 = device.get_info<sycl::info::device::vendor>().find("Intel") != std::string::npos;
+    const sycl::event seed = memory.low_memory ? c30_seed(queue, key, memory.bucket_counts[0], kSeedBucketStride,
+                                                          memory.packed_edges[0].get(), memory.overflow)
+                                               : c30_seed(queue, key, memory.bucket_counts[0], kSeedBucketStride,
+                                                          memory.edges[0].get(), memory.overflow);
     sycl_wait_and_throw(seed, device);
     report("initial seed");
 
-    unsigned input_index = 0;
-    unsigned output_index = 1;
+    unsigned input_index = 0, output_index = 1;
     sycl::event trim_event;
     constexpr std::array<std::uint32_t, 2> fixed_strides = {kSeedBucketStride, kTrimBucketStride};
     for (unsigned round = 0; round < trim_rounds; ++round) {
       queue.fill(memory.bucket_counts[output_index], 0u, C30_BUCKET_COUNT);
       const bool sparse = round >= sparse_trim_start;
-      const auto trim = [&](auto* input_edges, const std::uint32_t input_stride,
-                            auto* output_edges, const std::uint32_t output_stride) {
+      const auto trim = [&](auto* input_edges, const std::uint32_t input_stride, auto* output_edges,
+                            const std::uint32_t output_stride) {
         if (sparse)
-          return c30_trim_sparse(queue, input_edges, memory.bucket_counts[input_index],
-                                 input_stride, memory.bucket_counts[output_index], output_stride,
-                                 output_edges, memory.overflow);
+          return c30_trim_sparse(queue, input_edges, memory.bucket_counts[input_index], input_stride,
+                                 memory.bucket_counts[output_index], output_stride, output_edges, memory.overflow);
         return c30_trim(queue, input_edges, memory.bucket_counts[input_index], input_stride,
-                        memory.bucket_counts[output_index], output_stride, output_edges,
-                        memory.overflow);
+                        memory.bucket_counts[output_index], output_stride, output_edges, memory.overflow);
       };
       if (memory.low_memory) {
         const std::uint32_t input_stride = round ? kLowMemoryTrimBucketStride : kSeedBucketStride;
-        trim_event = trim(memory.packed_edges[input_index].get(), input_stride,
-                          memory.packed_edges[output_index].get(), kLowMemoryTrimBucketStride);
+        trim_event = trim(memory.packed_edges[input_index].get(), input_stride, memory.packed_edges[output_index].get(),
+                          kLowMemoryTrimBucketStride);
       } else {
-        trim_event = trim(memory.edges[input_index].get(), fixed_strides[input_index],
-                          memory.edges[output_index].get(), fixed_strides[output_index]);
+        trim_event = trim(memory.edges[input_index].get(), fixed_strides[input_index], memory.edges[output_index].get(),
+                          fixed_strides[output_index]);
       }
       std::swap(input_index, output_index);
     }
@@ -253,27 +228,22 @@ struct Solver {
     std::uint32_t overflow = 0;
     {
       MomSyclHostTransferGuard host_transfers(queue, "c30 count readback");
-      queue.memcpy(counts.data(), memory.bucket_counts[input_index],
-                   C30_BUCKET_COUNT * sizeof(std::uint32_t));
+      queue.memcpy(counts.data(), memory.bucket_counts[input_index], C30_BUCKET_COUNT * sizeof(std::uint32_t));
       sycl_wait_and_throw(queue.memcpy(&overflow, memory.overflow, sizeof(overflow)), device);
     }
-    if (overflow)
-      throw std::runtime_error("c30 fixed bucket overflow");
+    if (overflow) throw std::runtime_error("c30 fixed bucket overflow");
     const std::uint32_t survivor_count = count_edges(counts);
-    if (survivor_count == 0)
-      return std::nullopt;
+    if (survivor_count == 0) return std::nullopt;
 
     queue.fill(memory.cursors, 0u, 1);
     sycl::event compact_event;
     if (memory.low_memory) {
       memory.allocate_edges(0, survivor_count);
-      compact_event = c30_compact(
-          queue, memory.packed_edges[input_index].get(), memory.bucket_counts[input_index],
-          kLowMemoryTrimBucketStride, memory.edges[0].get(), memory.cursors);
+      compact_event = c30_compact(queue, memory.packed_edges[input_index].get(), memory.bucket_counts[input_index],
+                                  kLowMemoryTrimBucketStride, memory.edges[0].get(), memory.cursors);
     } else {
-      compact_event = c30_compact(
-          queue, memory.edges[input_index].get(), memory.bucket_counts[input_index],
-          fixed_strides[input_index], memory.edges[output_index].get(), memory.cursors);
+      compact_event = c30_compact(queue, memory.edges[input_index].get(), memory.bucket_counts[input_index],
+                                  fixed_strides[input_index], memory.edges[output_index].get(), memory.cursors);
     }
     sycl_wait_and_throw(compact_event, device);
     std::uint32_t compacted = 0;
@@ -281,32 +251,26 @@ struct Solver {
       MomSyclHostTransferGuard host_transfers(queue, "c30 compact count readback");
       sycl_wait_and_throw(queue.memcpy(&compacted, memory.cursors, sizeof(compacted)), device);
     }
-    if (compacted != survivor_count)
-      throw std::runtime_error("c30 compact count mismatch");
+    if (compacted != survivor_count) throw std::runtime_error("c30 compact count mismatch");
     input_index = memory.low_memory ? 0 : output_index;
     report("trim rounds");
-    if (profile)
-      std::fprintf(stderr, "c30 profile rounds             %u\n", trim_rounds);
-    if (profile)
-      std::fprintf(stderr, "c30 profile survivors          %u\n", survivor_count);
+    if (profile) std::fprintf(stderr, "c30 profile rounds             %u\n", trim_rounds);
+    if (profile) std::fprintf(stderr, "c30 profile survivors          %u\n", survivor_count);
 
     if (survivor_count > kMaxHostEdges)
       throw std::runtime_error("c30 trimmed graph is too large for the host cycle search");
     std::vector<sycl::uint2> trimmed_edges(survivor_count);
     {
       MomSyclHostTransferGuard host_transfers(queue, "c30 graph readback");
-      sycl_wait_and_throw(
-          queue.memcpy(trimmed_edges.data(), memory.edges[input_index],
-                       static_cast<std::size_t>(survivor_count) * sizeof(sycl::uint2)),
-          device);
+      sycl_wait_and_throw(queue.memcpy(trimmed_edges.data(), memory.edges[input_index],
+                                       static_cast<std::size_t>(survivor_count) * sizeof(sycl::uint2)),
+                          device);
     }
     std::vector<host::Endpoints> trimmed(survivor_count);
-    for (std::size_t i = 0; i < trimmed.size(); ++i)
-      trimmed[i] = {trimmed_edges[i].x(), trimmed_edges[i].y()};
+    for (std::size_t i = 0; i < trimmed.size(); ++i) trimmed[i] = {trimmed_edges[i].x(), trimmed_edges[i].y()};
     const auto cycle = host::find_cycle(trimmed);
     report("copy/cycle search");
-    if (!cycle)
-      return std::nullopt;
+    if (!cycle) return std::nullopt;
 
     std::array<std::uint32_t, kProofSize> target_u{}, target_v{};
     for (unsigned i = 0; i < kProofSize; ++i) {
@@ -327,17 +291,15 @@ struct Solver {
     solution.nonce = job.nonce;
     {
       MomSyclHostTransferGuard host_transfers(queue, "c30 nonce readback");
-      sycl_wait_and_throw(
-          queue.memcpy(solution.edges.data(), memory.recovered, sizeof(solution.edges)), device);
+      sycl_wait_and_throw(queue.memcpy(solution.edges.data(), memory.recovered, sizeof(solution.edges)), device);
     }
     report("nonce recovery");
-    if (std::find(solution.edges.begin(), solution.edges.end(),
-                  std::numeric_limits<std::uint32_t>::max()) != solution.edges.end())
+    if (std::find(solution.edges.begin(), solution.edges.end(), std::numeric_limits<std::uint32_t>::max()) !=
+        solution.edges.end())
       throw std::runtime_error("c30 nonce recovery failed");
     std::sort(solution.edges.begin(), solution.edges.end());
     solution.hash = host::solution_hash(solution.edges);
-    if (!host::verify(key, solution.edges))
-      throw std::runtime_error("c30 host proof revalidation failed");
+    if (!host::verify(key, solution.edges)) throw std::runtime_error("c30 host proof revalidation failed");
     return solution;
   }
 };
@@ -349,8 +311,7 @@ namespace {
 struct C30State {
   mom_c30::Solver solver;
   std::mutex mutex;
-  explicit C30State(const std::string& dev_str) : solver(dev_str) {
-  }
+  explicit C30State(const std::string& dev_str) : solver(dev_str) {}
 };
 
 // Check four block-boundary endpoints on device without allocating the full C30 graph.
@@ -358,8 +319,7 @@ int c30_portable_test(const mom_c30::Job& job, std::uint8_t* output, const std::
   sycl::queue queue(get_dev(dev_str), sycl::property::queue::in_order{});
   const sycl::device device = queue.get_device();
   const mom_c30::host::SipKey key = mom_c30::host::graph_key(job.header, job.nonce);
-  const UsmPtr<sycl::uint2> owner =
-      mom_usm_alloc<sycl::uint2>(queue, 4, true, "c30 edge test allocation failed");
+  const UsmPtr<sycl::uint2> owner = mom_usm_alloc<sycl::uint2>(queue, 4, true, "c30 edge test allocation failed");
   sycl::uint2* const endpoints = owner;
   const sycl::event event = queue.submit([&](sycl::handler& handler) {
     handler.parallel_for(sycl::range<1>{4}, [=](sycl::id<1> item) {
@@ -382,14 +342,11 @@ int c30_portable_test(const mom_c30::Job& job, std::uint8_t* output, const std::
 } // namespace
 
 // Release cached solvers at ordered shutdown; errors must not escape the cleanup ABI.
-void c30_cleanup_states() noexcept {
-  clearPersistentDeviceStates<C30State>("c30");
-}
+void c30_cleanup_states() noexcept { clearPersistentDeviceStates<C30State>("c30"); }
 
 // Solve one Cortex header/nonce synchronously; the 40-byte test form supplies its own nonce.
-int c30(unsigned, const unsigned proof_size, const std::uint8_t* input, const unsigned input_size,
-        std::uint8_t* output, std::uint32_t* output_edges, std::uint64_t* nonce,
-        const std::string& dev_str) {
+int c30(unsigned, const unsigned proof_size, const std::uint8_t* input, const unsigned input_size, std::uint8_t* output,
+        std::uint32_t* output_edges, std::uint64_t* nonce, const std::string& dev_str) {
   if (!input || !output || !output_edges || !nonce)
     throw std::string("c30 requires input, output, edge, and nonce pointers");
   if (input_size != 32 && input_size != 40)
@@ -403,18 +360,14 @@ int c30(unsigned, const unsigned proof_size, const std::uint8_t* input, const un
   std::copy_n(input, job.header.size(), job.header.begin());
   if (input_size == 40) {
     job.nonce = 0;
-    for (unsigned i = 0; i < 8; ++i)
-      job.nonce |= static_cast<std::uint64_t>(input[32 + i]) << (8 * i);
-  } else
-    job.nonce = *nonce;
+    for (unsigned i = 0; i < 8; ++i) job.nonce |= static_cast<std::uint64_t>(input[32 + i]) << (8 * i);
+  } else job.nonce = *nonce;
   // MOM_C30_TEST_EDGE selects the bounded edge-endpoint test instead of a full solve.
-  if (mom_env_flag("MOM_C30_TEST_EDGE").value_or(false))
-    return c30_portable_test(job, output, dev_str);
+  if (mom_env_flag("MOM_C30_TEST_EDGE").value_or(false)) return c30_portable_test(job, output, dev_str);
   C30State& state = persistentDeviceState<C30State>(dev_str);
   std::lock_guard<std::mutex> lock(state.mutex);
   const std::optional<mom_c30::Solution> solution = state.solver.solve(job);
-  if (!solution)
-    return 0;
+  if (!solution) return 0;
   *nonce = solution->nonce;
   std::copy(solution->hash.begin(), solution->hash.end(), output);
   std::copy(solution->edges.begin(), solution->edges.end(), output_edges);

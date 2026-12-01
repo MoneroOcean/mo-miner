@@ -10,8 +10,7 @@
 // Return an aligned explicit batch, or zero when no usable override was supplied.
 static unsigned parse_pow_intensity_override(const unsigned local, const char* const env_name) {
   unsigned long parsed = 0;
-  if (!mom_parse_env_ulong(env_name, parsed) || parsed < local ||
-      parsed > std::numeric_limits<unsigned>::max())
+  if (!mom_parse_env_ulong(env_name, parsed) || parsed < local || parsed > std::numeric_limits<unsigned>::max())
     return 0;
   return round_down_to_multiple(static_cast<unsigned>(parsed), local);
 }
@@ -19,8 +18,7 @@ static unsigned parse_pow_intensity_override(const unsigned local, const char* c
 // Normalize optional compute-unit reporting before capacity heuristics divide by it.
 static PowDeviceProfile pow_device_profile(const sycl::device& dev) {
   return {std::max(1u, dev.get_info<sycl::info::device::max_compute_units>()),
-          dev.get_info<sycl::info::device::global_mem_size>(),
-          dev.get_info<sycl::info::device::max_mem_alloc_size>()};
+          dev.get_info<sycl::info::device::global_mem_size>(), dev.get_info<sycl::info::device::max_mem_alloc_size>()};
 }
 
 // Admit dataset memory plus runtime headroom, accounting for backends with conservative max_alloc.
@@ -43,24 +41,21 @@ static bool pow_has_dataset_memory(const sycl::device& dev, const uint64_t datas
 // 2020 guarantees for non-custom devices, so only the device work-group limits, which both sides
 // check, can reject a listed size. FishHash's scalar fallback has a fixed launch size, like Etchash.
 static unsigned pow_intensity(const sycl::device& dev, const char* const workgroup_env,
-                              const std::initializer_list<unsigned> allowed,
-                              const char* const intensity_env,
-                              const PowIntensityHeuristic& heuristic,
-                              const unsigned max_work_items_per_gib = 0) {
+                              const std::initializer_list<unsigned> allowed, const char* const intensity_env,
+                              const PowIntensityHeuristic& heuristic, const unsigned max_work_items_per_gib = 0) {
   const PowDeviceProfile profile = pow_device_profile(dev);
   const PowIntensityScale scale = select_pow_intensity_scale(profile, heuristic);
   // The batch scales with this alignment unit, which need not be the search kernel's launch size.
   const unsigned local = sycl_env_workgroup(dev, workgroup_env, allowed, scale.fallback_workgroup);
   const unsigned override = parse_pow_intensity_override(local, intensity_env);
-  if (override)
-    return override;
+  if (override) return override;
   return pow_intensity(profile, heuristic, local, max_work_items_per_gib);
 }
 
 // Bound the shared ProgPoW path; non-CUDA Firo, Evr and Meow use this heuristic too.
 static unsigned kawpow_intensity(const sycl::device& dev) {
-  return pow_intensity(dev, "MOM_KAWPOW_WORKGROUP", {64, 128, 256, 512},
-                       "MOM_KAWPOW_INTENSITY", progpow_intensity_heuristic);
+  return pow_intensity(dev, "MOM_KAWPOW_WORKGROUP", {64, 128, 256, 512}, "MOM_KAWPOW_INTENSITY",
+                       progpow_intensity_heuristic);
 }
 
 // Retain ProgPoW defaults except where Firo's measured CUDA source-JIT dispatch needs less depth.
@@ -70,14 +65,12 @@ static unsigned firopow_intensity(const sycl::device& dev) {
   // 21.01--21.09 MH/s, so keep the cross-ProgPoW Windows heuristic.
   return kawpow_intensity(dev);
 #else
-  if (!mom_is_cuda(dev))
-    return kawpow_intensity(dev);
+  if (!mom_is_cuda(dev)) return kawpow_intensity(dev);
   // Firo's one-period source-JIT kernel needs less queued work than the other ProgPoW variants.
   // A Linux RTX 5060 Ti sweep at 150 W retained workgroup 256 and 4,194,304 items at about
   // 21.1--21.2 MH/s; exact old/current-source runs agreed within 0.4%. Keep the shared kernel and
   // scale the portable device heuristic instead of introducing an NVIDIA algorithm fork.
-  return pow_intensity(dev, "MOM_KAWPOW_WORKGROUP", {64, 128, 256, 512},
-                       "MOM_KAWPOW_INTENSITY",
+  return pow_intensity(dev, "MOM_KAWPOW_WORKGROUP", {64, 128, 256, 512}, "MOM_KAWPOW_INTENSITY",
                        {{256, 16384, 48}, {256, 21846, 48}, {256, 21846, 36}});
 #endif
 }
@@ -87,8 +80,7 @@ static unsigned firopow_intensity(const sycl::device& dev) {
 // The Etchash and Octopus search kernels use fixed launch sizes, so MOM_ETCHASH_WORKGROUP only
 // changes this batch's alignment unit and scale.
 static unsigned etchash_intensity(const sycl::device& dev) {
-  return pow_intensity(dev, "MOM_ETCHASH_WORKGROUP", {32, 64, 128, 256, 512},
-                       "MOM_ETCHASH_INTENSITY",
+  return pow_intensity(dev, "MOM_ETCHASH_WORKGROUP", {32, 64, 128, 256, 512}, "MOM_ETCHASH_INTENSITY",
                        {{64, 32768, 36}, {64, 65536, 36}, {64, 131072, 40}}, 4);
 }
 
@@ -100,13 +92,11 @@ static unsigned octopus_intensity(const sycl::device& dev) {
     const unsigned override = parse_pow_intensity_override(local, "MOM_ETCHASH_INTENSITY");
     return override ? override : 4u * 1024 * 1024;
   }
-  if (!mom_is_hip(dev))
-    return etchash_intensity(dev);
+  if (!mom_is_hip(dev)) return etchash_intensity(dev);
   // AMD's queue-native WMMA pipeline reaches its throughput plateau with a deeper dispatch. On the
   // RX 9060 XT, 4,194,304 work-items sustained 29.18 MH/s while Etchash's 1,864,128 held 26.34 MH/s.
   // Scale the same device profiles instead of introducing a card-specific setting.
-  return pow_intensity(dev, "MOM_ETCHASH_WORKGROUP", {32, 64, 128, 256, 512},
-                       "MOM_ETCHASH_INTENSITY",
+  return pow_intensity(dev, "MOM_ETCHASH_WORKGROUP", {32, 64, 128, 256, 512}, "MOM_ETCHASH_INTENSITY",
                        {{64, 73728, 36}, {64, 147456, 36}, {64, 294912, 40}}, 9);
 }
 
@@ -128,8 +118,7 @@ static unsigned autolykos2_intensity(const sycl::device& dev) {
     heuristic = {{128, 8192, 12}, {128, 16384, 16}, {128, 16384, 10}};
 #endif
   }
-  return pow_intensity(dev, "MOM_AUTOLYKOS2_WORKGROUP", {32, 64, 128, 256},
-                       "MOM_AUTOLYKOS2_INTENSITY", heuristic);
+  return pow_intensity(dev, "MOM_AUTOLYKOS2_WORKGROUP", {32, 64, 128, 256}, "MOM_AUTOLYKOS2_INTENSITY", heuristic);
 }
 
 // Discovery probes the same native architecture boundary as the worker. This optional probe is
@@ -137,13 +126,10 @@ static unsigned autolykos2_intensity(const sycl::device& dev) {
 static bool amd_gfx12_int8_wmma_supported(const sycl::device& dev) {
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
   try {
-    if (!mom_is_hip(dev))
-      return false;
+    if (!mom_is_hip(dev)) return false;
     sycl::queue queue(dev);
     return mom::hip_gfx12_int8_wmma_supported(queue);
-  } catch (...) {
-    return false;
-  }
+  } catch (...) { return false; }
 #else
   (void)dev;
   return false;
@@ -155,15 +141,14 @@ static bool amd_gfx12_int8_wmma_supported(const sycl::device& dev) {
 // also fit required allocations and runtime headroom.
 static pearlhash_profile_t pearlhash_profile(const sycl::device& dev) {
   std::string vendor = dev.get_info<sycl::info::device::vendor>();
-  std::transform(vendor.begin(), vendor.end(), vendor.begin(), [](unsigned char c) {
-    return static_cast<char>(std::tolower(c));
-  });
+  std::transform(vendor.begin(), vendor.end(), vendor.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   pearlhash_profile_t profile = {131072, 131072, 2048, 128};
   const bool nvidia = vendor.find("nvidia") != std::string::npos;
   if (nvidia) {
     profile = dev.get_info<sycl::info::device::global_mem_size>() >= 8 * GiB
-      ? pearlhash_profile_t{131072, 524288, 8192, 128}
-      : pearlhash_profile_t{65536, 65536, 4096, 256};
+                  ? pearlhash_profile_t{131072, 524288, 8192, 128}
+                  : pearlhash_profile_t{65536, 65536, 4096, 256};
   } else if (vendor.find("intel") != std::string::npos) {
     // Keep width and backend probing optional: failed or unsupported queries retain the ordinary
     // profile instead of making discovery reject an otherwise usable Intel/portable device.
@@ -176,10 +161,9 @@ static pearlhash_profile_t pearlhash_profile(const sycl::device& dev) {
         execution_units = dev.get_info<sycl::info::device::max_compute_units>();
 #endif
         const auto capacity = pow_device_profile(dev);
-        const auto candidate = pearlhash_intel_capability_profile(
-            capacity, mom_intel_eu_simd_width(dev), true, true, execution_units);
-        if (pearlhash_required_memory_fits(capacity, candidate))
-          profile = candidate;
+        const auto candidate =
+            pearlhash_intel_capability_profile(capacity, mom_intel_eu_simd_width(dev), true, true, execution_units);
+        if (pearlhash_required_memory_fits(capacity, candidate)) profile = candidate;
       }
     } catch (...) {
       // Keep the conservative K2048/rank128 profile on incomplete device metadata.
@@ -206,10 +190,8 @@ static pearlhash_profile_t pearlhash_profile(const sycl::device& dev) {
       // The generic heuristic substitutes one CU for unknown reports; complete
       // SM-wave admission needs the actual nonzero count instead.
       capacity.compute_units = dev.get_info<sycl::info::device::max_compute_units>();
-      const auto candidate = pearlhash_nvidia_compact_profile_for(
-          capacity, mom_pearlhash::compact_available(dev));
-      if (candidate.m)
-        return candidate;
+      const auto candidate = pearlhash_nvidia_compact_profile_for(capacity, mom_pearlhash::compact_available(dev));
+      if (candidate.m) return candidate;
     } catch (...) {
       // Preserve ordinary discovery on missing optional runtime/device metadata.
     }
@@ -225,39 +207,31 @@ static unsigned fishhash_intensity(const sycl::device& dev) {
     // The Windows HIP cooperative path reaches its throughput knee at 7.46M (11.43/11.41 MH/s)
     // versus 10.71/10.67 at the old 1.86M default. 14.9M gains under 1%, so retain the lower-latency
     // 4x point. Local 128 matches the FishHash state's AMD workgroup and keeps all profile tiers.
-    return pow_intensity(dev, "MOM_FISHHASH_WORKGROUP", {64, 128, 256, 512},
-                         "MOM_FISHHASH_INTENSITY",
+    return pow_intensity(dev, "MOM_FISHHASH_WORKGROUP", {64, 128, 256, 512}, "MOM_FISHHASH_INTENSITY",
                          {{128, 65536, 36}, {128, 131072, 36}, {128, 262144, 40}});
   }
 #endif
   unsigned fallback_workgroup = 64;
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  if (mom_is_cuda(dev) && dev.get_info<sycl::info::device::max_compute_units>() >= 64)
-    fallback_workgroup = 256;
+  if (mom_is_cuda(dev) && dev.get_info<sycl::info::device::max_compute_units>() >= 64) fallback_workgroup = 256;
 #endif
-  return pow_intensity(dev, "MOM_FISHHASH_WORKGROUP", {64, 128, 256, 512},
-                       "MOM_FISHHASH_INTENSITY",
-                       {{fallback_workgroup, 32768, 36},
-                        {fallback_workgroup, 65536, 36},
-                        {fallback_workgroup, 131072, 40}});
+  return pow_intensity(
+      dev, "MOM_FISHHASH_WORKGROUP", {64, 128, 256, 512}, "MOM_FISHHASH_INTENSITY",
+      {{fallback_workgroup, 32768, 36}, {fallback_workgroup, 65536, 36}, {fallback_workgroup, 131072, 40}});
 }
 
 // Bound HooHash dispatch latency while amortizing Windows submission overhead.
 static unsigned hoohash_intensity(const sycl::device& dev) {
-  if (!dev.has(sycl::aspect::fp64) || !mom_has_usm_device(dev))
-    return 0;
+  if (!dev.has(sycl::aspect::fp64) || !mom_has_usm_device(dev)) return 0;
   const unsigned override = parse_pow_intensity_override(1, "MOM_HOOHASH_INTENSITY");
-  if (override)
-    return override;
+  if (override) return override;
 #if defined(_WIN32)
   // A longer WDDM/CUDA batch amortizes dispatch cost: 114688 measured 1.4164 MH/s versus
   // 1.3392 MH/s at 65536. Raising it to 262144 added only 0.45% while more than doubling
   // job-switch latency, so keep the smaller point on the throughput plateau.
-  if (mom_is_cuda(dev))
-    return 114688;
+  if (mom_is_cuda(dev)) return 114688;
   // RX 9060 XT reaches 1.75 MH/s here. Doubling the batch adds 1.1% and doubles dispatch time.
-  if (amd_gfx12_int8_wmma_supported(dev))
-    return 262144;
+  if (amd_gfx12_int8_wmma_supported(dev)) return 262144;
 #endif
   return 65536;
 }
@@ -267,24 +241,18 @@ static uint64_t xelishashv3_scratch_capacity(const sycl::device& dev) {
   constexpr uint64_t scratch_bytes = 531ULL * 1024;
   const uint64_t global_mem = dev.get_info<sycl::info::device::global_mem_size>();
   const uint64_t global_limit = (global_mem / 5) * 2 + (global_mem % 5) * 2 / 5;
-  return std::min<uint64_t>(dev.get_info<sycl::info::device::max_mem_alloc_size>(), global_limit) /
-         scratch_bytes;
+  return std::min<uint64_t>(dev.get_info<sycl::info::device::max_mem_alloc_size>(), global_limit) / scratch_bytes;
 }
 
 // Cap both explicit and automatic Xelis batches by scratch capacity; zero means unsupported.
 static unsigned xelishashv3_intensity(const sycl::device& dev) {
-  if (!mom_has_usm_device(dev))
-    return 0;
+  if (!mom_has_usm_device(dev)) return 0;
   const uint64_t memory_limit = xelishashv3_scratch_capacity(dev);
-  if (!memory_limit)
-    return 0;
+  if (!memory_limit) return 0;
   const unsigned override = parse_pow_intensity_override(1, "MOM_XELISHASHV3_INTENSITY");
-  if (override)
-    return static_cast<unsigned>(std::min<uint64_t>(override, memory_limit));
-  if (mom_is_linux_alchemist(dev))
-    return static_cast<unsigned>(std::min<uint64_t>(memory_limit, 7680));
-  const uint64_t compute_limit =
-      static_cast<uint64_t>(dev.get_info<sycl::info::device::max_compute_units>()) * 384ULL;
+  if (override) return static_cast<unsigned>(std::min<uint64_t>(override, memory_limit));
+  if (mom_is_linux_alchemist(dev)) return static_cast<unsigned>(std::min<uint64_t>(memory_limit, 7680));
+  const uint64_t compute_limit = static_cast<uint64_t>(dev.get_info<sycl::info::device::max_compute_units>()) * 384ULL;
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   // NVIDIA below SM 8.0 slows down past about 14K scratchpads (7.3 GiB) however many SMs it has.
   // Tesla V100S, 80 SMs: 10240 7.72, 14336 7.58, 20480 7.09 and its memory limit 24832 6.79
@@ -299,40 +267,31 @@ static unsigned xelishashv3_intensity(const sycl::device& dev) {
 
 // Keep the measured Level Zero occupancy knee; size other defaults by available device memory.
 static unsigned nexapow_intensity(const sycl::device& dev) {
-  if (!mom_has_usm_device(dev))
-    return 0;
+  if (!mom_has_usm_device(dev)) return 0;
   const unsigned override = parse_pow_intensity_override(1, "MOM_NEXAPOW_INTENSITY");
-  if (override)
-    return override;
+  if (override) return override;
   const uint64_t memory = dev.get_info<sycl::info::device::global_mem_size>();
   // The portable Level Zero path is compute-bound in its two fixed-base curve kernels. On the
   // 12-GiB B580, 2^21 is fully occupied and slightly faster than 2^22 through 2^24 while also
   // reducing transient allocations. Keep the larger batches for the separately measured backends.
-  if (sycl_is_level_zero_gpu(dev) && memory >= 10 * GiB)
-    return 1u << 21;
-  if (memory >= 15 * GiB)
-    return 1u << 23;
-  if (memory >= 10 * GiB)
-    return 1u << 22;
+  if (sycl_is_level_zero_gpu(dev) && memory >= 10 * GiB) return 1u << 21;
+  if (memory >= 15 * GiB) return 1u << 23;
+  if (memory >= 10 * GiB) return 1u << 22;
   return std::max(256u, dev.get_info<sycl::info::device::max_compute_units>() * 64u);
 }
 
 // Choose backend matrix-batch plateaus, guarding larger HIP/Level Zero defaults by memory.
 static unsigned walahash_intensity(const sycl::device& dev) {
-  if (!dev.is_gpu() || !mom_has_usm_device(dev) || !sycl_workgroup_fits(dev, 32))
-    return 0;
+  if (!dev.is_gpu() || !mom_has_usm_device(dev) || !sycl_workgroup_fits(dev, 32)) return 0;
   const unsigned override = parse_pow_intensity_override(1, "MOM_WALAHASH_INTENSITY");
-  if (override)
-    return override;
+  if (override) return override;
   const uint64_t global_mem = dev.get_info<sycl::info::device::global_mem_size>();
   const uint64_t max_alloc = dev.get_info<sycl::info::device::max_mem_alloc_size>();
-  if (mom_is_cuda(dev))
-    return 67108864;
+  if (mom_is_cuda(dev)) return 67108864;
   // The 33,554,432-nonce accelerated layout allocates two 1-GiB buffers. High-memory HIP
   // devices sustain this batch on both operating systems; select by backend/capacity rather than
   // a GPU model so future compatible devices inherit the measured default.
-  if (mom_is_hip(dev) && global_mem >= 8ULL * GiB)
-    return 33554432;
+  if (mom_is_hip(dev) && global_mem >= 8ULL * GiB) return 33554432;
   if (sycl_is_level_zero_gpu(dev) && global_mem >= 8ULL * GiB && max_alloc >= 2ULL * GiB)
     return 33554432; // Memory-guarded Intel matrix batch also fits under WDDM.
 #ifdef _WIN32
@@ -345,8 +304,7 @@ static unsigned walahash_intensity(const sycl::device& dev) {
 // Amortize Verthash dispatch on discrete Intel GPUs without imposing that depth on shared-memory GPUs.
 static unsigned verthash_intensity(const sycl::device& dev) {
   const unsigned override = parse_pow_intensity_override(16, "MOM_VERTHASH_INTENSITY");
-  if (override)
-    return override;
+  if (override) return override;
   if (sycl_is_level_zero_gpu(dev) && !is_integrated_gpu(dev)) {
 #ifdef _WIN32
     return 1u << 18; // 0.8% below the 524K peak with about twice the WDDM dispatch headroom.

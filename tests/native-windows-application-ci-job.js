@@ -22,14 +22,10 @@ function runnerTemp(t) {
 }
 
 /** @param {number} seconds */
-function deadlineIn(seconds) {
-  return String(Math.floor(Date.now() / 1000) + seconds);
-}
+function deadlineIn(seconds) {return String(Math.floor(Date.now() / 1000) + seconds);}
 
 /** @param {string} value */
-function digest(value) {
-  return crypto.createHash("sha256").update(value).digest("hex");
-}
+function digest(value) {return crypto.createHash("sha256").update(value).digest("hex");}
 
 /** Compose an actual descriptor using the public composer and reader-result-shaped fixture. @param {string} suffix @param {string[]} allowedImports @returns {any} */
 function composeFixture(suffix, allowedImports = ordinaryWindowsImports) {

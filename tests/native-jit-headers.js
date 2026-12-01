@@ -310,7 +310,7 @@ test.describe("Pearl producer and compiler-feature routing", {skip: process.plat
     root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-pearl-producer-"));
     const matrix = fs.readFileSync(path.join(__dirname, "../sycl/pearlhash/matrix.inc"), "utf8");
     const start = matrix.indexOf("    const size_t idx = id[0], i = idx /", matrix.indexOf("template <bool Dpasw"));
-    const packet = matrix.indexOf("template <bool IsA>\nstatic inline size_t nvidia_vector128_offset");
+    const packet = matrix.search(/template <bool IsA>\s*static inline size_t nvidia_vector128_offset/);
     assert.ok(start > 0 && packet > 0);
     fs.writeFileSync(path.join(root, "producer.inc"), matrix.slice(start, matrix.indexOf("\n  });", start)) + "\n");
     fs.writeFileSync(path.join(root, "packet.inc"), matrix.slice(packet, matrix.indexOf("\n}", packet) + 2) + "\n");
@@ -331,9 +331,7 @@ test.describe("Pearl producer and compiler-feature routing", {skip: process.plat
   }
   for (const [index, profile] of profiles.entries()) {
     for (const mode of ["packed", "portable", "tiled"]) {
-      test(`${profile.name}: ${mode} producer and executable tensor admission`, () => {
-        execute(index, mode);
-      });
+      test(`${profile.name}: ${mode} producer and executable tensor admission`, () => {execute(index, mode);});
     }
   }
 });

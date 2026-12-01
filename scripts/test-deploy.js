@@ -22,8 +22,7 @@ const discovery = "$ErrorActionPreference='Stop'; " +
  */
 function deployLinux(env, launch = spawn) {
   return new Promise((resolve, reject) => {
-    const child = launch("bash", [path.join(repo, "scripts", "test-deploy.sh")],
-      {cwd: repo, env, stdio: "inherit"});
+    const child = launch("bash", [path.join(repo, "scripts", "test-deploy.sh")], {cwd: repo, env, stdio: "inherit"});
     const forwarded = new Set();
     /** @param {NodeJS.Signals} signal */
     const forward = signal => {

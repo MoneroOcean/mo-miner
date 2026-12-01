@@ -16,29 +16,24 @@ static BaseState make_base_state(const uint8_t* header140) {
   BaseState st;
   mom_blake2b::init(st.h, HASH_OUTPUT, personal);
   mom_blake2b::compress_bytes(st.h, header140, 128, false);
-  for (unsigned i = 0; i < 12; ++i)
-    st.pending[i] = header140[128 + i];
+  for (unsigned i = 0; i < 12; ++i) st.pending[i] = header140[128 + i];
   return st;
 }
 
 // ---- Device-side stock hash: blake2b( base || htole32(g) ), 64 bytes -> 16 LE u32 lanes (acc[16]).
 // base->pending(12) + 4 nonce-index bytes = 16 pending bytes, then finalize (t0 = 128 + 16 = 144).
 // Hash one indexed header before applying ZelHash's stateful twist.
-inline void stock_hash_words(const uint64_t base_h[8], const uint8_t base_pending[12], uint32_t g,
-                             uint32_t out[16]) {
+inline void stock_hash_words(const uint64_t base_h[8], const uint8_t base_pending[12], uint32_t g, uint32_t out[16]) {
   uint8_t blk[128];
-  for (unsigned i = 0; i < 12; ++i)
-    blk[i] = base_pending[i];
+  for (unsigned i = 0; i < 12; ++i) blk[i] = base_pending[i];
   blk[12] = (uint8_t)(g & 0xFF);
   blk[13] = (uint8_t)((g >> 8) & 0xFF);
   blk[14] = (uint8_t)((g >> 16) & 0xFF);
   blk[15] = (uint8_t)((g >> 24) & 0xFF);
-  for (unsigned i = 16; i < 128; ++i)
-    blk[i] = 0;
+  for (unsigned i = 16; i < 128; ++i) blk[i] = 0;
 
   uint64_t h[8];
-  for (unsigned i = 0; i < 8; ++i)
-    h[i] = base_h[i];
+  for (unsigned i = 0; i < 8; ++i) h[i] = base_h[i];
   mom_blake2b::compress_bytes(h, blk, 144, true); // 128 base + 16 pending bytes; last block
 
   // Emit the 64-byte digest as 16 little-endian u32 words.
@@ -58,10 +53,8 @@ using B2bPair = mom_blake2b::Word;
 
 // Select message word I of the final block; only words 0 and 1 are non-zero.
 template <uint8_t I> inline B2bPair b2b_message_pair(const B2bPair m0, const B2bPair m1) {
-  if constexpr (I == 0)
-    return m0;
-  if constexpr (I == 1)
-    return m1;
+  if constexpr (I == 0) return m0;
+  if constexpr (I == 1) return m1;
   return B2bPair{0u, 0u};
 }
 
@@ -88,20 +81,17 @@ inline void b2b_rounds_pair(B2bPair (&v)[16], const B2bPair m0, const B2bPair m1
                    b2b_message_pair<mom_blake2b::SIGMA[R][13]>(m0, m1));
   mom_blake2b::mix(v[3], v[4], v[9], v[14], b2b_message_pair<mom_blake2b::SIGMA[R][14]>(m0, m1),
                    b2b_message_pair<mom_blake2b::SIGMA[R][15]>(m0, m1));
-  if constexpr (R + 1 < 12)
-    b2b_rounds_pair<R + 1>(v, m0, m1);
+  if constexpr (R + 1 < 12) b2b_rounds_pair<R + 1>(v, m0, m1);
 }
 
 // Pair-form stock hash. The message block is base_pending[0..11] || htole32(g) || zeros, so only the
 // first two message words are non-zero: m0={pending[0..3], pending[4..7]}, m1={pending[8..11], g}.
 // Pass those two precomputed (loop-invariant across the 16-block) as m0/m1.
 // Generate the stock indexed digest with paired words, matching native 64-bit BLAKE2b.
-inline void stock_hash_words_pair(const B2bPair base_h[8], B2bPair m0, B2bPair m1, uint32_t g,
-                                  uint32_t out[16]) {
+inline void stock_hash_words_pair(const B2bPair base_h[8], B2bPair m0, B2bPair m1, uint32_t g, uint32_t out[16]) {
   m1.hi = g; // bytes 12..15 of the block (htole32(g)); pending fills lo + m0
   B2bPair v[16];
-  for (unsigned i = 0; i < 8; ++i)
-    v[i] = base_h[i];
+  for (unsigned i = 0; i < 8; ++i) v[i] = base_h[i];
   for (unsigned i = 0; i < 8; ++i)
     v[i + 8] = B2bPair{(uint32_t)(mom_blake2b::IV[i] & 0xffffffffull), (uint32_t)(mom_blake2b::IV[i] >> 32)};
   v[12].lo ^= 144u; // t0 = 144; t1 = 0
@@ -113,9 +103,7 @@ inline void stock_hash_words_pair(const B2bPair base_h[8], B2bPair m0, B2bPair m
   // Intel gains about 12% from compile-time expansion, DPC++/CUDA gains 2.2%, and HIP is neutral, so
   // retain only this measured compiler/backend exception rather than forfeiting the portable win.
   const B2bPair zero{0u, 0u};
-  auto mw = [&](unsigned i) -> B2bPair {
-    return i == 0 ? m0 : (i == 1 ? m1 : zero);
-  };
+  auto mw = [&](unsigned i) -> B2bPair { return i == 0 ? m0 : (i == 1 ? m1 : zero); };
   for (unsigned r = 0; r < 12; ++r) {
     const uint8_t* s = mom_blake2b::SIGMA[r];
     mom_blake2b::mix(v[0], v[4], v[8], v[12], mw(s[0]), mw(s[1]));
@@ -138,21 +126,18 @@ inline void stock_hash_words_pair(const B2bPair base_h[8], B2bPair m0, B2bPair m
 
 // Each 128-bit sub-element contributes five 25-bit fields. Clear its final three bits in byte order.
 inline void maskTwist(uint32_t acc[16]) {
-  for (unsigned word = 3; word < 16; word += 4)
-    acc[word] &= 0xf8ffffffu;
+  for (unsigned word = 3; word < 16; word += 4) acc[word] &= 0xf8ffffffu;
 }
 
 // Sum the stock hashes in this aligned 16-hash prefix, wrapping each 32-bit lane independently.
-inline void zelhash_twist_naive(const uint64_t base_h[8], const uint8_t base_pending[12],
-                                uint32_t g, uint32_t acc[16]) {
+inline void zelhash_twist_naive(const uint64_t base_h[8], const uint8_t base_pending[12], uint32_t g,
+                                uint32_t acc[16]) {
   const uint32_t start = g & 0xFFFFFFF0u;
-  for (unsigned i = 0; i < 16; ++i)
-    acc[i] = 0;
+  for (unsigned i = 0; i < 16; ++i) acc[i] = 0;
   for (uint32_t g2 = start; g2 <= g; ++g2) {
     uint32_t tmp[16];
     stock_hash_words(base_h, base_pending, g2, tmp);
-    for (unsigned i = 0; i < 16; ++i)
-      acc[i] += tmp[i]; // lane-wise u32 add, wraparound
+    for (unsigned i = 0; i < 16; ++i) acc[i] += tmp[i]; // lane-wise u32 add, wraparound
   }
   maskTwist(acc);
 }
@@ -173,8 +158,7 @@ inline void expandRow25(const uint32_t* words, uint8_t out[HASH_LENGTH]) {
       acc_bits -= BIT_LEN;
       for (unsigned x = 0; x < OUT_WIDTH; ++x) {
         const unsigned shift = acc_bits + 8u * (OUT_WIDTH - x - 1);
-        out[j + x] =
-            (uint8_t)((acc_value >> shift) & ((BIT_MASK >> (8u * (OUT_WIDTH - x - 1))) & 0xFFu));
+        out[j + x] = (uint8_t)((acc_value >> shift) & ((BIT_MASK >> (8u * (OUT_WIDTH - x - 1))) & 0xFFu));
       }
       j += OUT_WIDTH;
     }
@@ -193,8 +177,7 @@ inline void entry_row_naive(const uint64_t base_h[8], const uint8_t base_pending
 inline void row_to_fields(const uint8_t row[HASH_LENGTH], uint32_t f[NLEVELS]) {
   for (unsigned k = 0; k < NLEVELS; ++k) {
     const unsigned o = k * COLLISION_BYTE_LENGTH;
-    f[k] = ((uint32_t)row[o] << 24) | ((uint32_t)row[o + 1] << 16) | ((uint32_t)row[o + 2] << 8) |
-           (uint32_t)row[o + 3];
+    f[k] = ((uint32_t)row[o] << 24) | ((uint32_t)row[o + 1] << 16) | ((uint32_t)row[o + 2] << 8) | (uint32_t)row[o + 3];
   }
 }
 
@@ -211,9 +194,7 @@ inline void words_to_fields_25(const uint32_t* w, uint32_t f[NLEVELS]) {
   f[3] = ((q2 & 0x1fffffu) << 4) | (q3 >> 28);
   f[4] = (q3 >> 3) & 0x1ffffffu;
 #else
-  const auto b = [=](unsigned i) {
-    return (w[i >> 2] >> (8u * (i & 3u))) & 0xffu;
-  };
+  const auto b = [=](unsigned i) { return (w[i >> 2] >> (8u * (i & 3u))) & 0xffu; };
   f[0] = (b(0) << 17) | (b(1) << 9) | (b(2) << 1) | (b(3) >> 7);
   f[1] = ((b(3) & 0x7fu) << 18) | (b(4) << 10) | (b(5) << 2) | (b(6) >> 6);
   f[2] = ((b(6) & 0x3fu) << 19) | (b(7) << 11) | (b(8) << 3) | (b(9) >> 5);

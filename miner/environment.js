@@ -36,13 +36,7 @@ module.exports = ({
   const discoveredDevices = new Map();
 
   /** @returns {CpuInfo} */
-  function fallbackCpuInfo() {
-    return {
-      cpu_sockets: 1,
-      cpu_threads: os.cpus().length || 1,
-      cpu_l3cache: 0,
-    };
-  }
+  function fallbackCpuInfo() {return {cpu_sockets: 1, cpu_threads: os.cpus().length || 1, cpu_l3cache: 0};}
 
   /** @param {string} cpuinfo */
   function cpuSocketCount(cpuinfo) {
@@ -56,8 +50,7 @@ module.exports = ({
     const size = sizeText.match(/^(\d+)([KMG])$/i);
     if (!size) {return 0;}
     const unit = size[2] && size[2].toUpperCase();
-    const multiplier = unit === "K" ? 1024 : unit === "M" ? 1024 * 1024 :
-      unit === "G" ? 1024 * 1024 * 1024 : 0;
+    const multiplier = unit === "K" ? 1024 : unit === "M" ? 1024 * 1024 : unit === "G" ? 1024 * 1024 * 1024 : 0;
     const bytes = Number(size[1]) * multiplier;
     return Number.isSafeInteger(bytes) ? bytes : 0;
   }
@@ -68,8 +61,7 @@ module.exports = ({
       if (fs.readFileSync(`${base}/type`, "utf8").trim() !== "Unified" ||
           fs.readFileSync(`${base}/level`, "utf8").trim() !== "3") {return 0;}
       const sharedCpuList = `${base}/shared_cpu_list`;
-      const id = fs.existsSync(sharedCpuList)
-        ? fs.readFileSync(sharedCpuList, "utf8").trim() : base;
+      const id = fs.existsSync(sharedCpuList) ? fs.readFileSync(sharedCpuList, "utf8").trim() : base;
       if (l3Ids.has(id)) {return 0;}
       l3Ids.add(id);
       return cacheSizeBytes(fs.readFileSync(`${base}/size`, "utf8").trim());
@@ -108,27 +100,20 @@ module.exports = ({
     }
   }
 
-  function useMsrTuning() {
-    return process.platform !== "win32" && process.env["MOM_SKIP_MSR"] !== "1";
-  }
+  function useMsrTuning() {return process.platform !== "win32" && process.env["MOM_SKIP_MSR"] !== "1";}
 
   // Validate the core's algo_params map: algorithm (or @backend:<algo>) keys to non-empty strings.
   /** @param {Record<string, string>} params @returns {Array<[string, string]>} */
   function validatedAlgoParamEntries(params) {
-    if (!isObject(params)) {
-      throw new Error("Algorithm parameters must be an object");
-    }
+    if (!isObject(params)) {throw new Error("Algorithm parameters must be an object");}
     const entries = Object.entries(params);
     for (const [key, value] of entries) {
       const algo = key.startsWith("@backend:") ? key.slice("@backend:".length) : key;
-      if (!/^[a-z0-9][a-z0-9_./-]*$/i.test(algo) ||
-          isReservedKey(algo) ||
+      if (!/^[a-z0-9][a-z0-9_./-]*$/i.test(algo) || isReservedKey(algo) ||
           (key.startsWith("@") && !key.startsWith("@backend:"))) {
         throw new Error(`Invalid algorithm parameter key: ${key}`);
       }
-      if (typeof value !== "string" || value === "") {
-        throw new Error(`Invalid algorithm parameters for ${key}`);
-      }
+      if (typeof value !== "string" || value === "") {throw new Error(`Invalid algorithm parameters for ${key}`);}
     }
     return entries;
   }
@@ -161,8 +146,7 @@ module.exports = ({
           tuning: {},
         };
       } else {
-        configured.dev = resolvedDeviceList(
-          algo, configured.dev, rawDev, configured.tuning);
+        configured.dev = resolvedDeviceList(algo, configured.dev, rawDev, configured.tuning);
       }
     }
   }
@@ -194,11 +178,8 @@ module.exports = ({
       }
       const requested = requestedJobBackend(algo);
       const hinted = ownValue(params, `@backend:${algo}`);
-      const resolved = requested === "auto"
-        ? compilerPolicy.validateBackend(hinted || jobBackend(algo))
-        : requested;
-      const label = requested === "auto" && resolved !== "auto"
-        ? `auto[${resolved}]` : resolved;
+      const resolved = requested === "auto" ? compilerPolicy.validateBackend(hinted || jobBackend(algo)) : requested;
+      const label = requested === "auto" && resolved !== "auto" ? `auto[${resolved}]` : resolved;
       result[algo] = `${dev}:${label}`;
     }
     return result;
@@ -219,9 +200,7 @@ module.exports = ({
     if (algo && requestedDev !== undefined) {
       algoParam = {
         ...algoParam,
-        dev: resolvedDeviceList(
-          algo, requestedDev, detected ? detected.dev : requestedDev,
-          algoParam.tuning),
+        dev: resolvedDeviceList(algo, requestedDev, detected ? detected.dev : requestedDev, algoParam.tuning),
       };
     }
     if (algo) {opt.job.algo = algo;}
@@ -238,9 +217,7 @@ module.exports = ({
       if (requestedParts[index]?.includes("^") || selectedProcesses.has(entry.device)) {
         boundedDevices.add(entry.device);
       }
-      selectedProcesses.set(
-        entry.device, (selectedProcesses.get(entry.device) || 0) + entry.processes
-      );
+      selectedProcesses.set(entry.device, (selectedProcesses.get(entry.device) || 0) + entry.processes);
     }
 
     // Map each requested device part onto this algorithm's discovered entries, keeping saved tuning
@@ -251,8 +228,7 @@ module.exports = ({
       const configured = gpuTuning.parseDeviceList(candidate.dev, candidateAlgo);
       const configuredDevices = new Set(configured.map((entry) => entry.device));
       // Retain saved per-device tuning, but recover actual discovery geometry for new devices.
-      const heuristic = [...configured, ...discovery.filter((entry) =>
-        !configuredDevices.has(entry.device))];
+      const heuristic = [...configured, ...discovery.filter((entry) => !configuredDevices.has(entry.device))];
       /** @type {ReturnType<typeof gpuTuning.parseDeviceList>} */
       const result = [];
       for (const [index, part] of requestedParts.entries()) {
@@ -308,14 +284,12 @@ module.exports = ({
             .reduce((total, entry) => total + entry.processes, 0));
         }
       }
-      const entries = resolvedEntries
-        .filter((entry) => discovered.has(entry.device))
-        .map((entry) => {
-          const remaining = remainingProcesses.get(entry.device) || 0;
-          const processes = Math.min(entry.processes, remaining);
-          remainingProcesses.set(entry.device, remaining - processes);
-          return processes ? {...entry, processes} : null;
-        })
+      const entries = resolvedEntries.filter((entry) => discovered.has(entry.device)).map((entry) => {
+        const remaining = remainingProcesses.get(entry.device) || 0;
+        const processes = Math.min(entry.processes, remaining);
+        remainingProcesses.set(entry.device, remaining - processes);
+        return processes ? {...entry, processes} : null;
+      })
         .filter((entry) => entry !== null);
       if (entries.length) {
         const dev = gpuTuning.formatDeviceList(entries);
@@ -327,8 +301,7 @@ module.exports = ({
         compatible[candidateAlgo] = {
           ...candidate,
           dev,
-          perf: !algo && candidate.perf !== null && candidate.perf > 0 && previous !== selected
-            ? null : candidate.perf,
+          perf: !algo && candidate.perf !== null && candidate.perf > 0 && previous !== selected ? null : candidate.perf,
         };
       }
     }
@@ -337,8 +310,5 @@ module.exports = ({
     return Object.keys(compatible).length > 0;
   }
 
-  return {
-    detectCpu, useMsrTuning, addAlgoParams, publicAlgoParams,
-    prepareAlgoParams, donationAlgoSupported,
-  };
+  return {detectCpu, useMsrTuning, addAlgoParams, publicAlgoParams, prepareAlgoParams, donationAlgoSupported};
 };

@@ -291,9 +291,7 @@ function resolveDpcppCompiler(root, record, environment, spawn = spawnSync) {
     const sha256 = fileHash(file), after = fs.statSync(file, {bigint: true});
     if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mtimeNs !== after.mtimeNs ||
         before.ctimeNs !== after.ctimeNs || sha256 !== row.sha256) {throw new Error("DPC++ frontend input changed or differs from its receipt: " + relative);}
-    if (relative === ".mom-toolchain-sha256") {
-      dpcppSdkIdentity(record.clangVersion, fs.readFileSync(file, "utf8"));
-    }
+    if (relative === ".mom-toolchain-sha256") {dpcppSdkIdentity(record.clangVersion, fs.readFileSync(file, "utf8"));}
     inputs[file] = sha256;
   }
   /** @param {string} command @param {string[]} args @param {string} label */
@@ -385,8 +383,7 @@ function windowsNativeGpuConfig(profile, input) {
   if (!["oneapi", "dpcpp", "dpcpp-opencl"].includes(profile)) {throw new Error("Unsupported Windows GPU config profile");}
   if (process.platform !== "linux" || process.arch !== "x64") {throw new Error("Windows GPU config is composed on Linux x64 only");}
 
-  const suffix = input.suffix, expectedDpcppName = "mom-native-dpcpp-cuda-inputs-" + suffix,
-    state = input.dpcppState;
+  const suffix = input.suffix, expectedDpcppName = "mom-native-dpcpp-cuda-inputs-" + suffix, state = input.dpcppState;
   if (!state || typeof state !== "object" || typeof state.root !== "string" || typeof state.name !== "string" ||
       typeof state.dpcppRoot !== "string" || typeof state.manifest !== "string" || !state.linux ||
       typeof state.linux.source !== "string" || typeof state.linux.sourceName !== "string" || typeof state.linux.prepared !== "string" ||
@@ -638,8 +635,7 @@ function composeWindowsAcppGpuConfig(profile, input) {
 /** Verify the pinned DPC++/CUDA input handoff; ACPP never uses that DPC++ compiler.
  * @param {any} state @param {string} expectedManifestSha256 @param {string} suffix */
 function admitAcppCudaInputs(state, expectedManifestSha256, suffix) {
-  const name = "mom-native-dpcpp-cuda-inputs-" + suffix,
-    sourceName = "mom-native-linux-source-prerequisites-" + suffix;
+  const name = "mom-native-dpcpp-cuda-inputs-" + suffix, sourceName = "mom-native-linux-source-prerequisites-" + suffix;
   if (!/^[a-f0-9]{64}$/.test(expectedManifestSha256 || "") || !state || typeof state !== "object" ||
       state.name !== name || state.root !== path.join("/tmp", name) || state.dpcppRoot !== path.join(state.root, "dpcpp") ||
       state.cudaRoot !== path.join(state.root, "cuda") || state.manifest !== path.join(state.root, "inputs.json") ||

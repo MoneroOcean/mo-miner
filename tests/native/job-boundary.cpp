@@ -12,31 +12,31 @@
 
 namespace {
 
+using mom::job_boundary::c29_completed_graphs;
+using mom::job_boundary::decode_hex;
 using mom::job_boundary::fishhash_nonce_offset;
+using mom::job_boundary::for_each_gpu_hit;
 using mom::job_boundary::load_nonce;
-using mom::job_boundary::nonce_overflowed;
-using mom::job_boundary::nonce_big_endian;
-using mom::job_boundary::nonce_with_offset;
 using mom::job_boundary::next_nonce_batch;
+using mom::job_boundary::nonce_big_endian;
+using mom::job_boundary::nonce_overflowed;
+using mom::job_boundary::nonce_with_offset;
 using mom::job_boundary::padded_u32_range_fits;
+using mom::job_boundary::parse_big_target;
+using mom::job_boundary::parse_share_target;
 using mom::job_boundary::parse_unsigned;
 using mom::job_boundary::pearl_seed_next;
 using mom::job_boundary::pearl_seed_start;
+using mom::job_boundary::ShareTarget;
 using mom::job_boundary::split_once;
 using mom::job_boundary::store_nonce;
+using mom::job_boundary::strip_hex_prefix;
 using mom::job_boundary::valid_beamhash3_input;
 using mom::job_boundary::valid_cn_gpu_input;
 using mom::job_boundary::valid_fishhash_layout;
 using mom::job_boundary::valid_karlsenhashv2_layout;
 using mom::job_boundary::valid_nexapow_layout;
 using mom::job_boundary::valid_pearlhash_shape;
-using mom::job_boundary::c29_completed_graphs;
-using mom::job_boundary::for_each_gpu_hit;
-using mom::job_boundary::decode_hex;
-using mom::job_boundary::parse_big_target;
-using mom::job_boundary::parse_share_target;
-using mom::job_boundary::ShareTarget;
-using mom::job_boundary::strip_hex_prefix;
 
 void test_parse_unsigned() {
   std::uint32_t value32 = 7;
@@ -80,8 +80,7 @@ void test_parse_unsigned() {
 }
 
 void test_split_once() {
-  std::string_view left;
-  std::string_view right;
+  std::string_view left, right;
   const std::string_view text = "alpha:beta";
   assert(split_once(text, ':', left, right));
   assert(left == "alpha");
@@ -163,28 +162,21 @@ void test_nonce_bytes() {
   assert(load_nonce<std::uint32_t>(storage.data() + 3, false) == value32);
 
   constexpr std::uint64_t beam_first = 0xa1b2010000000000ULL;
-  store_nonce(storage.data() + 1, beam_first,
-              nonce_big_endian("beamhash3", 44));
+  store_nonce(storage.data() + 1, beam_first, nonce_big_endian("beamhash3", 44));
   const std::array<std::uint8_t, 8> expected_first = {
-    0xa1, 0xb2, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0xa1, 0xb2, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
   };
-  for (std::size_t i = 0; i < expected_first.size(); ++i) {
-    assert(storage[i + 1] == expected_first[i]);
-  }
+  for (std::size_t i = 0; i < expected_first.size(); ++i) { assert(storage[i + 1] == expected_first[i]); }
 
-  store_nonce(storage.data() + 1, beam_first + 1,
-              nonce_big_endian("beamhash3", 44));
+  store_nonce(storage.data() + 1, beam_first + 1, nonce_big_endian("beamhash3", 44));
   const std::array<std::uint8_t, 8> expected_next = {
-    0xa1, 0xb2, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01,
+      0xa1, 0xb2, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01,
   };
-  for (std::size_t i = 0; i < expected_next.size(); ++i) {
-    assert(storage[i + 1] == expected_next[i]);
-  }
+  for (std::size_t i = 0; i < expected_next.size(); ++i) { assert(storage[i + 1] == expected_next[i]); }
 
   std::array<std::uint8_t, 180> fish_header{};
   const std::size_t fish_offset = fishhash_nonce_offset(fish_header.size());
-  store_nonce(fish_header.data() + fish_offset, value,
-              nonce_big_endian("fishhash", fish_header.size()));
+  store_nonce(fish_header.data() + fish_offset, value, nonce_big_endian("fishhash", fish_header.size()));
   assert(fish_offset == 172);
   assert(load_nonce<std::uint64_t>(fish_header.data() + fish_offset, true) == value);
 
@@ -192,8 +184,7 @@ void test_nonce_bytes() {
     std::array<std::uint8_t, 48> nexa_header{};
     const std::size_t nexa_offset = nexa_size - sizeof(value);
     assert(valid_nexapow_layout(nexa_size, nexa_offset));
-    store_nonce(nexa_header.data() + nexa_offset, value,
-                nonce_big_endian("nexapow", nexa_size));
+    store_nonce(nexa_header.data() + nexa_offset, value, nonce_big_endian("nexapow", nexa_size));
     assert(load_nonce<std::uint64_t>(nexa_header.data() + nexa_offset, true) == value);
   }
 }
@@ -213,15 +204,11 @@ void test_nonce_overflow() {
   assert(!nonce_with_offset<std::uint32_t>(0xabfffffd, 3, 1, 0xff000000, value32));
 
   std::uint64_t value64 = 0;
-  assert(nonce_with_offset<std::uint64_t>(
-    std::numeric_limits<std::uint64_t>::max(), 0, 9, 0, value64));
-  assert(!nonce_with_offset<std::uint64_t>(
-    std::numeric_limits<std::uint64_t>::max(), 1, 1, 0, value64));
-  assert(!nonce_with_offset<std::uint64_t>(
-    0, std::numeric_limits<std::uint64_t>::max(), 2, 0, value64));
+  assert(nonce_with_offset<std::uint64_t>(std::numeric_limits<std::uint64_t>::max(), 0, 9, 0, value64));
+  assert(!nonce_with_offset<std::uint64_t>(std::numeric_limits<std::uint64_t>::max(), 1, 1, 0, value64));
+  assert(!nonce_with_offset<std::uint64_t>(0, std::numeric_limits<std::uint64_t>::max(), 2, 0, value64));
 
-  std::uint32_t last = 0;
-  std::uint32_t next = 0;
+  std::uint32_t last = 0, next = 0;
   assert(next_nonce_batch<std::uint32_t>(0xfffffff8, 4, 1, 4, 0, last, next));
   assert(last == 0xfffffffb);
   assert(next == 0xfffffffc);
@@ -247,21 +234,16 @@ void test_pearl_seed_partition() {
     assert(pearl_seed_start(0, thread_id, 256, 256, thread_start));
     for (unsigned iteration = 0; iteration != 8; ++iteration) {
       assert(seen.insert(thread_start).second);
-      if (iteration + 1 != 8) {
-        assert(pearl_seed_next(thread_start, step, thread_start));
-      }
+      if (iteration + 1 != 8) { assert(pearl_seed_next(thread_start, step, thread_start)); }
     }
   }
   assert(seen.size() == 256 * 8);
 
   assert(!pearl_seed_start(0, 0, 1, 0, start));
-  assert(!pearl_seed_start(std::numeric_limits<std::uint32_t>::max(), 1, 2, 1,
-                           start));
-  assert(pearl_seed_start(std::numeric_limits<std::uint32_t>::max(), 0, 1, 1,
-                          start));
+  assert(!pearl_seed_start(std::numeric_limits<std::uint32_t>::max(), 1, 2, 1, start));
+  assert(pearl_seed_start(std::numeric_limits<std::uint32_t>::max(), 0, 1, 1, start));
   assert(!pearl_seed_next(start, step, start));
-  assert(pearl_seed_start(0, 0, 1, std::numeric_limits<std::uint32_t>::max(),
-                          start));
+  assert(pearl_seed_start(0, 0, 1, std::numeric_limits<std::uint32_t>::max(), start));
   assert(pearl_seed_next(start, std::numeric_limits<std::uint32_t>::max(), start));
   assert(start == std::numeric_limits<std::uint32_t>::max());
   assert(!pearl_seed_next(start, std::numeric_limits<std::uint32_t>::max(), start));
@@ -335,8 +317,7 @@ void test_c29_completed_graphs() {
   assert(c29_completed_graphs(-1) == 0); // drained
 
   std::uint64_t total = 0;
-  for (const int result : {0, 1, 1, 0, -1})
-    total += c29_completed_graphs(result);
+  for (const int result : {0, 1, 1, 0, -1}) total += c29_completed_graphs(result);
   assert(total == 2);
 }
 
@@ -354,9 +335,7 @@ void test_gpu_hits() {
     return 2;
   };
   std::vector<std::pair<std::uint64_t, std::uint8_t>> reported;
-  const auto report = [&](unsigned slot) {
-    reported.emplace_back(nonces[slot], hashes[slot * 32]);
-  };
+  const auto report = [&](unsigned slot) { reported.emplace_back(nonces[slot], hashes[slot * 32]); };
   assert(for_each_gpu_hit(dispatch(100), capacity, report));
   assert((reported == std::vector<std::pair<std::uint64_t, std::uint8_t>>{{103, 3}, {107, 7}}));
 
@@ -409,10 +388,8 @@ void test_share_targets() {
   using mom::job_boundary::write_compact_size16;
   std::uint8_t prefix[3]{};
   assert(write_compact_size16(252, prefix) == 1 && prefix[0] == 252);
-  assert(write_compact_size16(253, prefix) == 3 &&
-         prefix[0] == 253 && prefix[1] == 253 && prefix[2] == 0);
-  assert(write_compact_size16(400, prefix) == 3 &&
-         prefix[0] == 253 && prefix[1] == 0x90 && prefix[2] == 1);
+  assert(write_compact_size16(253, prefix) == 3 && prefix[0] == 253 && prefix[1] == 253 && prefix[2] == 0);
+  assert(write_compact_size16(400, prefix) == 3 && prefix[0] == 253 && prefix[1] == 0x90 && prefix[2] == 1);
 }
 
 } // namespace

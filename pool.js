@@ -6,9 +6,7 @@ const net = require("node:net");
 const tls = require("node:tls");
 const h = require("./helper.js");
 const o = require("./opts.js");
-const {
-  normalizeAlgoName, PROGPOW_ALGOS, ZCASH_HEADER_ALGOS, POOL_PROTOCOL_BY_ALGO,
-} = require("./miner/algorithms");
+const {normalizeAlgoName, PROGPOW_ALGOS, ZCASH_HEADER_ALGOS, POOL_PROTOCOL_BY_ALGO} = require("./miner/algorithms");
 const {hexWithoutPrefix, loginWorker} = require("./miner/submission");
 const {decimalInteger, isObject} = require("./helper/validate");
 const {isIdentifier} = require("./helper/worker-protocol");
@@ -61,24 +59,16 @@ function poolName(pool_id) {
 }
 
 /** @param {number} pool_id @param {string} str @returns {string} */
-function poolLogText(pool_id, str) {
-  return global.opt.log_level >= 1 ? "[" + poolName(pool_id) + "] " + str : str;
-}
+function poolLogText(pool_id, str) {return global.opt.log_level >= 1 ? "[" + poolName(pool_id) + "] " + str : str;}
 
 /** @param {number} pool_id @param {string} str @returns {void} */
-function poolLog(pool_id, str) {
-  h.log(poolLogText(pool_id, str));
-}
+function poolLog(pool_id, str) {h.log(poolLogText(pool_id, str));}
 
 /** @param {number} pool_id @param {string} str @returns {void} */
-function poolLog1(pool_id, str) {
-  h.log1(poolLogText(pool_id, str));
-}
+function poolLog1(pool_id, str) {h.log1(poolLogText(pool_id, str));}
 
 /** @param {number} pool_id @param {string} str @returns {void} */
-function poolLogErr(pool_id, str) {
-  h.log_err(poolLogText(pool_id, str));
-}
+function poolLogErr(pool_id, str) {h.log_err(poolLogText(pool_id, str));}
 
 // Remove the pool's login, wallet, worker, and password (including their JSON-escaped forms) from
 // text that is about to be logged. Short credentials are replaced only as whole tokens. The login is
@@ -110,10 +100,7 @@ function redactPoolText(pool_id, value) {
       text = text.split(needle).join("<redacted>");
     } else {
       const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      text = text.replace(
-        new RegExp(`(^|[^a-z0-9])${escaped}(?=$|[^a-z0-9])`, "gi"),
-        "$1<redacted>"
-      );
+      text = text.replace(new RegExp(`(^|[^a-z0-9])${escaped}(?=$|[^a-z0-9])`, "gi"), "$1<redacted>");
     }
   }
   return text;
@@ -121,9 +108,7 @@ function redactPoolText(pool_id, value) {
 
 /** @param {number} pool_id @param {number} level @param {string} prefix @param {PoolMessage | PoolJob | MiningJob} json @returns {void} */
 function poolLogJson(pool_id, level, prefix, json) {
-  if (global.opt.log_level < level) {
-    return;
-  }
+  if (global.opt.log_level < level) {return;}
   let message;
   try {
     message = redactPoolText(pool_id, JSON.stringify(json, (key, value) =>
@@ -145,23 +130,17 @@ const sessionFields = /** @type {const} */ (["inferred_protocol", "negotiated_ke
 /** @param {number} pool_id @param {PoolSocket | null} socket @returns {boolean} */
 function clearPoolConnection(pool_id, socket) {
   const pool = poolAt(pool_id);
-  if (socket && !isCurrentPoolSocket(pool_id, socket)) {
-    return false;
-  }
+  if (socket && !isCurrentPoolSocket(pool_id, socket)) {return false;}
   clearPoolKeepalive(pool);
   for (const key of connectionTimers) {
     clearTimeout(pool[key]);
     delete pool[key];
   }
-  if (pool.socket) {
-    pool.socket.destroy();
-  }
+  if (pool.socket) {pool.socket.destroy();}
   pool.socket = null;
   pool.last_job = null;
   pool.job_state = {};
-  for (const key of sessionFields) {
-    delete pool[key];
-  }
+  for (const key of sessionFields) {delete pool[key];}
   pool.pending_cortex_login = false;
   pool.pending_cortex_work = false;
   pool.pending_subscribe = false;
@@ -173,9 +152,7 @@ function clearPoolConnection(pool_id, socket) {
 
 /** @param {PoolConfig} pool @returns {void} */
 function clearPoolKeepalive(pool) {
-  if (pool.keepalive !== null) {
-    clearTimeout(pool.keepalive);
-  }
+  if (pool.keepalive !== null) {clearTimeout(pool.keepalive);}
   pool.keepalive = null;
 }
 
@@ -185,9 +162,7 @@ function clearPoolKeepalive(pool) {
  * @param {PoolSocket} socket @param {number} delay @param {string} reason
  * @returns {NodeJS.Timeout}
  */
-function poolDeadline(socket, delay, reason) {
-  return setTimeout(() => socket.emit("timeout", reason), delay);
-}
+function poolDeadline(socket, delay, reason) {return setTimeout(() => socket.emit("timeout", reason), delay);}
 
 /**
  * Handle one line from the pool's current socket: it proves the pool is alive, so it satisfies a
@@ -207,14 +182,10 @@ function receivePoolMessage(pool_id, json, setJob) {
 }
 
 /** @param {number} pool_id @param {PoolSocket} socket @returns {boolean} */
-function isCurrentPoolSocket(pool_id, socket) {
-  return poolAt(pool_id).socket === socket;
-}
+function isCurrentPoolSocket(pool_id, socket) {return poolAt(pool_id).socket === socket;}
 
 /** @param {string | null | undefined} algo @returns {string | null} */
-function protocolForAlgo(algo) {
-  return POOL_PROTOCOL_BY_ALGO.get(normalizeAlgoName(algo) || "") ?? null;
-}
+function protocolForAlgo(algo) {return POOL_PROTOCOL_BY_ALGO.get(normalizeAlgoName(algo) || "") ?? null;}
 
 // Beam packs the network difficulty into a 32-bit int (top 8 bits = order, low 24 = mantissa). The
 // native beamhash3 solver re-derives it from the low 4 bytes of the 32-byte big-endian target, so the
@@ -238,9 +209,7 @@ function defaultPoolProtocol() {
 
 /** @param {PoolConfig} pool @returns {string} */
 function poolProtocol(pool) {
-  if (pool.extensions?.includes("mo-native") && pool.inferred_protocol) {
-    return pool.inferred_protocol;
-  }
+  if (pool.extensions?.includes("mo-native") && pool.inferred_protocol) {return pool.inferred_protocol;}
   return normalizeAlgoName(pool.protocol || pool.inferred_protocol || defaultPoolProtocol()) || "login";
 }
 
@@ -255,14 +224,10 @@ function usesMiningSubscribe(pool) {
 }
 
 /** @param {PoolConfig} pool @returns {boolean} */
-function usesIronfish(pool) {
-  return poolProtocol(pool) === "ironfish";
-}
+function usesIronfish(pool) {return poolProtocol(pool) === "ironfish";}
 
 /** @param {PoolConfig} pool @returns {boolean} */
-function usesCortex(pool) {
-  return poolProtocol(pool) === "cortex";
-}
+function usesCortex(pool) {return poolProtocol(pool) === "cortex";}
 
 // Standard Pearl handshake (HeroMiners/LuckyPool/etc.): mining.subscribe + mining.authorize
 // {wallet,worker,pass}. This is the default for PearlHash pools. pearlpool.cloud uses the older single
@@ -273,9 +238,7 @@ function usesCortex(pool) {
 function pearlhashUsesSubscribe(pool) {
   // MOM_PEARLHASH_LOGIN forces pearlpool.cloud's login dialect for CLI mining.
   // The MO donate pool opts out via use_subscribe:false, so this env never affects donation.
-  if (process.env["MOM_PEARLHASH_LOGIN"]) {
-    return false;
-  }
+  if (process.env["MOM_PEARLHASH_LOGIN"]) {return false;}
   return poolProtocol(pool) === "pearlhash" && pool.use_subscribe !== false;
 }
 
@@ -294,13 +257,10 @@ function pearlhashDiffFromJobId(job_id) {
 module.exports.pool_write = function(pool_id, json) {
   const message = JSON.stringify(json);
   const pool = poolAt(pool_id);
-  if (!pool.socket) {
-    return poolLogJson(pool_id, 2, "Sent to the closed pool socket: ", json);
-  }
+  if (!pool.socket) {return poolLogJson(pool_id, 2, "Sent to the closed pool socket: ", json);}
 
   poolLogJson(pool_id, 2, "Sent to the pool: ", json);
-  if ((json["id"] === 3 &&
-       (json["method"] === "mining.submit" || json["method"] === "submit")) ||
+  if ((json["id"] === 3 && (json["method"] === "mining.submit" || json["method"] === "submit")) ||
       (poolProtocol(pool) === "beam" && json["method"] === "solution")) {
     ++pool.pending_submit_count;
   }
@@ -329,9 +289,7 @@ module.exports.pool_write = function(pool_id, json) {
   pool.keepalive = setTimeout(function() {
     pool.keepalive = null;
     const params = pool.worker_id === undefined ? {} : {id: pool.worker_id};
-    module.exports.pool_write(pool_id, {
-      jsonrpc: "2.0", id: 2, method: "keepalived", params
-    });
+    module.exports.pool_write(pool_id, {jsonrpc: "2.0", id: 2, method: "keepalived", params});
   }, global.opt.pool_time.keepalive * 1000);
 };
 
@@ -357,16 +315,11 @@ module.exports.waitForPendingShares = function(timeoutMs = 5000) {
 /** @param {number} pool_id @returns {void} */
 function softClosePool(pool_id) {
   const socket = poolAt(pool_id).socket;
-  if (!socket) {
-    return;
-  }
+  if (!socket) {return;}
   poolLog1(pool_id, "Soft closing the pool connection");
   setTimeout(function() {
     // do not do soft close if this pool became active again
-    if (pool_id === global.opt.pool_ids.active ||
-        !isCurrentPoolSocket(pool_id, socket)) {
-      return;
-    }
+    if (pool_id === global.opt.pool_ids.active || !isCurrentPoolSocket(pool_id, socket)) {return;}
     poolLog1(pool_id, "Soft closed the pool connection");
     clearPoolConnection(pool_id, socket);
   }, global.opt.pool_time.close_wait * 1000);
@@ -390,9 +343,7 @@ function poolErrorText(pool_id, error) {
 
 /** @param {number} pool_id @param {unknown} extensions @returns {void} */
 function applyLoginExtensions(pool_id, extensions) {
-  if (!Array.isArray(extensions)) {
-    return;
-  }
+  if (!Array.isArray(extensions)) {return;}
   const pool = poolAt(pool_id);
   pool.extensions = (pool.requested_extensions || []).filter((name) => extensions.includes(name));
   pool.negotiated_nicehash = extensions.includes("nicehash");
@@ -419,11 +370,8 @@ function xelisAuthorizeParams(pool) {
 /** @param {number} pool_id @param {unknown} result @returns {void} */
 function rememberPoolProtocol(pool_id, result) {
   const pool = poolAt(pool_id);
-  if (pool.protocol && !pool.extensions?.includes("mo-native")) {
-    return;
-  }
-  const offered = pool.use_subscribe === false && pool.algo_params
-    ? Object.keys(pool.algo_params) : [];
+  if (pool.protocol && !pool.extensions?.includes("mo-native")) {return;}
+  const offered = pool.use_subscribe === false && pool.algo_params ? Object.keys(pool.algo_params) : [];
   let resultAlgo = null;
   if (isObject(result)) {
     if (typeof result["algo"] === "string") {
@@ -432,23 +380,16 @@ function rememberPoolProtocol(pool_id, result) {
       resultAlgo = result["job"]["algo"];
     }
   }
-  const protocol = protocolForAlgo(
-    resultAlgo || (offered.length === 1 ? offered[0] : null) || algoFromPass(pool)
-  );
-  if (!protocol && !resultAlgo) {
-    return;
-  }
+  const protocol = protocolForAlgo(resultAlgo || (offered.length === 1 ? offered[0] : null) || algoFromPass(pool));
+  if (!protocol && !resultAlgo) {return;}
   pool.inferred_protocol = protocol || "login";
-  if (usesMiningSubscribe(pool)) {
-    clearPoolKeepalive(pool);
-  }
+  if (usesMiningSubscribe(pool)) {clearPoolKeepalive(pool);}
 }
 
 /** @param {unknown} value @returns {string} */
 function messageAlgorithm(value) {
   if (!isObject(value)) {return "";}
-  const nested = isObject(value["params"]) ? value["params"] :
-    isObject(value["job"]) ? value["job"] : null;
+  const nested = isObject(value["params"]) ? value["params"] : isObject(value["job"]) ? value["job"] : null;
   const outer = typeof value["algo"] === "string" ? normalizeAlgoName(value["algo"]) || "" : "";
   const inner = typeof nested?.["algo"] === "string" ? normalizeAlgoName(nested["algo"]) || "" : "";
   if (outer && inner && outer !== inner) {throw new Error("Conflicting pool algorithm markers");}
@@ -458,9 +399,7 @@ function messageAlgorithm(value) {
 /** @param {number} pool_id @param {string} algo */
 function preparePoolFamily(pool_id, algo) {
   const pool = poolAt(pool_id);
-  if (!pool.requested_algos?.includes(algo)) {
-    throw new Error("Pool assigned an unadvertised algorithm: " + algo);
-  }
+  if (!pool.requested_algos?.includes(algo)) {throw new Error("Pool assigned an unadvertised algorithm: " + algo);}
   if (pool.job_algo && pool.job_algo !== algo) {pool.job_state = {};}
   pool.job_algo = algo;
   pool.inferred_protocol = protocolForAlgo(algo) || "login";
@@ -522,20 +461,12 @@ module.exports.switch_pool = switchPool;
 /** @param {PoolJob} job @returns {bigint | number | null} */
 function jobTargetWork(job) {
   const target = job.target;
-  if (typeof job.algo !== "string") {
-    throw new Error("Pool job has no algorithm");
-  }
+  if (typeof job.algo !== "string") {throw new Error("Pool job has no algorithm");}
   // BeamHash III carries a PACKED 32-bit network difficulty (not a 256-bit boundary); the share rate is
   // in solutions, so report the packed difficulty itself rather than decoding job.target as a boundary.
-  if (job.algo === "beamhash3") {
-    return job.difficulty ? BigInt(job.difficulty) : null;
-  }
-  if (!target) {
-    return null;
-  }
-  if (PROGPOW_ALGOS.has(job.algo)) {
-    return h.kawpowTarget2diff(target);
-  }
+  if (job.algo === "beamhash3") {return job.difficulty ? BigInt(job.difficulty) : null;}
+  if (!target) {return null;}
+  if (PROGPOW_ALGOS.has(job.algo)) {return h.kawpowTarget2diff(target);}
   // PearlHash reports rank-128-equivalent GEMM MACs. V3 normalizes the target to rank 128, so
   // work/share = tiles/share * 16*16*k*128/rank and remains comparable across valid ranks.
   if (job.algo === "pearlhash") {
@@ -545,9 +476,7 @@ function jobTargetWork(job) {
     return h.pearlhashTargetWork(target, job.pearlhash_k, job.pearlhash_rank);
   }
   // These algorithms carry a full 256-bit target and report hashes, so convert it to hashes/share.
-  if (fullTargetAlgos.has(job.algo)) {
-    return h.target256ToWork(target);
-  }
+  if (fullTargetAlgos.has(job.algo)) {return h.target256ToWork(target);}
   return h.target2diff(target);
 }
 
@@ -560,9 +489,7 @@ function jobTargetDescription(job) {
 /** @param {number} pool_id @param {number} activePool @returns {void} */
 function activatePoolForJob(pool_id, activePool) {
   // only switch active pool once for its first job here
-  if (pool_id === activePool || poolAt(pool_id).last_job) {
-    return;
-  }
+  if (pool_id === activePool || poolAt(pool_id).last_job) {return;}
   if (pool_id === global.opt.pool_ids.primary) {
     poolLog(pool_id, "Switching active pool to primary " + poolName(pool_id) + " pool");
     softClosePool(activePool);
@@ -614,8 +541,7 @@ function handlePoolJob(pool_id, job, setJob) {
   pool.last_job = job;
   if (pool_id === global.opt.pool_ids.active) {
     const miningJob = setJob(job);
-    poolLog(pool_id, "Got new " + miningJob.algo + " algo job with " +
-                     jobTargetDescription(miningJob) +
+    poolLog(pool_id, "Got new " + miningJob.algo + " algo job with " + jobTargetDescription(miningJob) +
                      (miningJob.height ? " and " + miningJob.height + " height" : "")
     );
   } else {
@@ -635,15 +561,11 @@ function donationJobSupported(pool_id, algo, setJob) {
   if (pool_id !== global.opt.pool_ids.donate) {return true;}
   const pool = poolAt(pool_id);
   const inWindow = Date.now() < (pool.donation_until ?? 0);
-  if (inWindow && pool.algo_params && Object.hasOwn(pool.algo_params, algo)) {
-    return true;
-  }
+  if (inWindow && pool.algo_params && Object.hasOwn(pool.algo_params, algo)) {return true;}
   // The donation capability map already carries discovery's device and VRAM checks. Refuse any
   // proxy/pool assignment outside it before switching pools or allocating algorithm workers.
   // A queued job can arrive as the window expires; normal expiry is not a pool error.
-  if (inWindow) {
-    poolLogErr(pool_id, "Donation pool returned unsupported " + algo + " work");
-  }
+  if (inWindow) {poolLogErr(pool_id, "Donation pool returned unsupported " + algo + " work");}
   if (pool_id === global.opt.pool_ids.active) {
     switchPool(pool_id, setJob);
   } else {
@@ -682,9 +604,7 @@ function handleLoginResponse(pool_id, isError, isOk, errorText, _json) {
   loginSucceeded(pool_id);
   if (usesCortex(pool)) {
     pool.pending_cortex_work = true;
-    return module.exports.pool_write(pool_id, {
-      id: 100, jsonrpc: "2.0", method: "ctxc_getWork", params: [""],
-    });
+    return module.exports.pool_write(pool_id, {id: 100, jsonrpc: "2.0", method: "ctxc_getWork", params: [""]});
   }
 }
 
@@ -707,9 +627,7 @@ function handleSubscribeResponse(pool_id, isError, isOk, errorText, json) {
   if (pool.logged_in) {return;}
   pool.pending_authorize = true;
   const params = poolProtocol(pool) === "xelis" ? xelisAuthorizeParams(pool) : [pool.login, pool.pass];
-  return module.exports.pool_write(pool_id, {
-    jsonrpc: "2.0", id: 2, method: "mining.authorize", params
-  });
+  return module.exports.pool_write(pool_id, {jsonrpc: "2.0", id: 2, method: "mining.authorize", params});
 }
 
 // Route the job a pool sent before its login completed, now that the session accepts work.
@@ -771,8 +689,7 @@ function handleShareResponse(pool_id, isError, isOk, errorText) {
  */
 function handleCortexWorkResponse(pool_id, isError, _isOk, errorText) {
   poolAt(pool_id).pending_cortex_work = false;
-  return poolLogErr(pool_id, "Cortex getWork failed" +
-    (isError && errorText ? errorText : ": Invalid work response"));
+  return poolLogErr(pool_id, "Cortex getWork failed" + (isError && errorText ? errorText : ": Invalid work response"));
 }
 
 // Route an {id, result|error} reply to the handler for the request it answers.
@@ -783,12 +700,9 @@ function handlePoolResponse(pool_id, json, setJob) {
   let isOk   = "result" in json && json.result !== null && json.result !== false;
   const handler = poolResponseHandler(pool_id, json.id);
   // Conflux submit replies may use [accepted, reason]; array truthiness is not acceptance.
-  if (handler === handleShareResponse && poolProtocol(poolAt(pool_id)) === "conflux" &&
-      Array.isArray(json.result)) {
+  if (handler === handleShareResponse && poolProtocol(poolAt(pool_id)) === "conflux" && Array.isArray(json.result)) {
     isOk = json.result[0] === true;
-    if (!isError && !isOk) {
-      errorText = poolErrorText(pool_id, json.result[1]);
-    }
+    if (!isError && !isOk) {errorText = poolErrorText(pool_id, json.result[1]);}
   }
   const result = handler(pool_id, isError, isOk, errorText, json, setJob);
   if (handler !== ignorePoolResponse && !isError && isOk && json.id === 1) {
@@ -800,27 +714,21 @@ function handlePoolResponse(pool_id, json, setJob) {
 // Store worker id, negotiated extensions, extranonce, and dialect from a successful login result.
 /** @param {number} pool_id @param {unknown} result @returns {void} */
 function rememberPoolResponseMetadata(pool_id, result) {
-  if (!isObject(result)) {
-    return;
-  }
+  if (!isObject(result)) {return;}
 
   const pool = poolAt(pool_id);
   const workerId = result["id"];
   if (isIdentifier(workerId)) {pool.worker_id = workerId;}
   applyLoginExtensions(pool_id, result["extensions"]);
   const algo = messageAlgorithm(result);
-  if (algo && pool.extensions?.includes("mo-native")) {
-    preparePoolFamily(pool_id, algo);
-  }
+  if (algo && pool.extensions?.includes("mo-native")) {preparePoolFamily(pool_id, algo);}
   rememberPoolExtraNonceHex(pool_id, result["extra_nonce"]);
   rememberExtraNonceSize(pool, result["extra_nonce2_size"]);
   rememberPoolProtocol(pool_id, result);
 }
 
 /** @returns {undefined} */
-function ignorePoolResponse() {
-  return undefined;
-}
+function ignorePoolResponse() {return undefined;}
 
 /** @param {unknown} id @returns {unknown} */
 function normalizedResponseId(id) {
@@ -836,48 +744,28 @@ function poolResponseHandler(pool_id, id) {
   const pool = poolAt(pool_id);
   if (!isIdentifier(id)) {return ignorePoolResponse;}
   if (usesCortex(pool)) {
-    if (id === 72) {
-      return pool.pending_cortex_login ? handleLoginResponse : ignorePoolResponse;
-    }
-    if (id === 100) {
-      return pool.pending_cortex_work ? handleCortexWorkResponse : ignorePoolResponse;
-    }
+    if (id === 72) {return pool.pending_cortex_login ? handleLoginResponse : ignorePoolResponse;}
+    if (id === 100) {return pool.pending_cortex_work ? handleCortexWorkResponse : ignorePoolResponse;}
   } else if (usesIronfish(pool)) {
     return ignorePoolResponse;
   } else if (id === 1 && pool.requested_extensions !== undefined) {
     return handleLoginResponse;
   } else if (pool.use_subscribe === false) {
-    if (id === 1) {
-      return handleLoginResponse;
-    }
-    if (id === 2) {
-      return ignorePoolResponse;
-    }
+    if (id === 1) {return handleLoginResponse;}
+    if (id === 2) {return ignorePoolResponse;}
   } else if (poolProtocol(pool) === "conflux") {
-    if (id === 1) {
-      return handleLoginResponse;
-    }
+    if (id === 1) {return handleLoginResponse;}
   } else if (pearlhashUsesSubscribe(pool)) {
-    if (id === 1) {
-      return ignorePoolResponse;
-    } // subscribe ack/err (authorize already sent)
-    if (id === 2) {
-      return pool.pending_authorize ? handleAuthorizeResponse : ignorePoolResponse;
-    }
+    if (id === 1) {return ignorePoolResponse;} // subscribe ack/err (authorize already sent)
+    if (id === 2) {return pool.pending_authorize ? handleAuthorizeResponse : ignorePoolResponse;}
   } else if (usesMiningSubscribe(pool)) {
     if (id === 1) {
       return pool.pending_subscribe ? handleSubscribeResponse : ignorePoolResponse;
     } // mining.subscribe response
-    if (id === 2) {
-      return pool.pending_authorize ? handleAuthorizeResponse : ignorePoolResponse;
-    }
+    if (id === 2) {return pool.pending_authorize ? handleAuthorizeResponse : ignorePoolResponse;}
   } else {
-    if (id === 1) {
-      return handleLoginResponse;
-    } // login response
-    if (id === 2) {
-      return ignorePoolResponse;
-    } // keepalive response
+    if (id === 1) {return handleLoginResponse;} // login response
+    if (id === 2) {return ignorePoolResponse;} // keepalive response
   }
   if (usesCortex(pool)) {
     // IDs 72 and 100 are consumed above by login/getWork. Each submit uses the next safe integer
@@ -886,9 +774,7 @@ function poolResponseHandler(pool_id, id) {
       ? handleShareResponse : ignorePoolResponse;
   }
   // Share submits use id 3, and pool_write counts the pending ones.
-  if (id === 3 && pool.pending_submit_count > 0) {
-    return handleShareResponse;
-  }
+  if (id === 3 && pool.pending_submit_count > 0) {return handleShareResponse;}
   return ignorePoolResponse;
 }
 
@@ -901,9 +787,7 @@ function handleIronfishSubscribed(pool_id, json) {
   const body = isObject(json.body) ? json.body : {};
   const xn = body["xn"];
   const extraNonce = xn === undefined || xn === "" ? "" : validExtraNonce(xn);
-  if (!extraNonce && xn !== undefined && xn !== "") {
-    throw new Error("Invalid Iron Fish extranonce");
-  }
+  if (!extraNonce && xn !== undefined && xn !== "") {throw new Error("Invalid Iron Fish extranonce");}
   pool.job_state.ironfish_xn = extraNonce;
   return loginSucceeded(pool_id);
 }
@@ -922,9 +806,7 @@ function handleIronfishSubmitted(pool_id, json) {
  * @returns {boolean}
  */
 function handleIronfishMessage(pool_id, json, setJob) {
-  if (poolProtocol(poolAt(pool_id)) !== "ironfish") {
-    return false;
-  }
+  if (poolProtocol(poolAt(pool_id)) !== "ironfish") {return false;}
   if (json.error !== undefined && json.error !== null) {
     const pool = poolAt(pool_id);
     const nestedId = isObject(json.error) ? json.error["id"] : undefined;
@@ -972,8 +854,7 @@ function handleIronfishMessage(pool_id, json, setJob) {
 // MUST match it, so we stash a supplied prefix and seed the job nonce + nicehash mask from it.
 /** @param {PoolMessage} json @returns {json is BeamResultMessage} */
 function isBeamResult(json) {
-  return json.method === "result" && typeof json["code"] === "number" &&
-    Number.isSafeInteger(json["code"]);
+  return json.method === "result" && typeof json["code"] === "number" && Number.isSafeInteger(json["code"]);
 }
 
 /** @param {number} pool_id @param {BeamResultMessage} json @returns {void} */
@@ -983,13 +864,9 @@ function handleBeamResult(pool_id, json) {
   if (json.id === "login" || "nonceprefix" in json) {
     if (json.code === 0) {
       if (json.nonceprefix !== undefined) {
-        if (typeof json.nonceprefix !== "string") {
-          return loginFailed(pool_id, ": Invalid Beam nonce prefix");
-        }
+        if (typeof json.nonceprefix !== "string") {return loginFailed(pool_id, ": Invalid Beam nonce prefix");}
         const prefix = hexWithoutPrefix(json.nonceprefix);
-        if (!/^(?:[0-9a-f]{2}){0,6}$/i.test(prefix)) {
-          return loginFailed(pool_id, ": Invalid Beam nonce prefix");
-        }
+        if (!/^(?:[0-9a-f]{2}){0,6}$/i.test(prefix)) {return loginFailed(pool_id, ": Invalid Beam nonce prefix");}
         pool.job_state.beam_nonceprefix = prefix;
       }
       return loginSucceeded(pool_id);
@@ -1057,22 +934,12 @@ function routePoolMessage(pool_id, json, setJob) {
   if (markedAlgo && pool.requested_algos?.length && !pool.requested_algos.includes(markedAlgo)) {
     throw new Error("Pool assigned an unadvertised algorithm: " + markedAlgo);
   }
-  if (!nativeSwitching && typeof json.method === "string") {
-    rememberPoolProtocol(pool_id, json);
-  }
+  if (!nativeSwitching && typeof json.method === "string") {rememberPoolProtocol(pool_id, json);}
   const kind = controlKind(json);
-  if (kind) {
-    return nativeSwitching ? deferNativeControl(pool, json, kind) : applyPoolControl(pool_id, json);
-  }
-  if (nativeSwitching && jobAnnouncement) {
-    json = startNativeJob(pool_id, json, markedAlgo);
-  }
-  if (poolProtocol(pool) === "beam" && isBeamResult(json)) {
-    return handleBeamResult(pool_id, json);
-  }
-  if (handleIronfishMessage(pool_id, json, setJob)) {
-    return;
-  }
+  if (kind) {return nativeSwitching ? deferNativeControl(pool, json, kind) : applyPoolControl(pool_id, json);}
+  if (nativeSwitching && jobAnnouncement) {json = startNativeJob(pool_id, json, markedAlgo);}
+  if (poolProtocol(pool) === "beam" && isBeamResult(json)) {return handleBeamResult(pool_id, json);}
+  if (handleIronfishMessage(pool_id, json, setJob)) {return;}
   if (poolProtocol(pool) === "xelis" && json.method === "mining.ping") {
     return module.exports.pool_write(pool_id, {jsonrpc: "2.0", id: json.id, method: "mining.pong"});
   }
@@ -1080,8 +947,7 @@ function routePoolMessage(pool_id, json, setJob) {
     pool.job_state.pending_job = json;
     return;
   }
-  if (usesCortex(pool) && json.id === 100 && pool.pending_cortex_work &&
-      "error" in json && json.error !== null) {
+  if (usesCortex(pool) && json.id === 100 && pool.pending_cortex_work && "error" in json && json.error !== null) {
     return handlePoolResponse(pool_id, json, setJob);
   }
   // Miningcore answers the initial getWork as id 100, then pushes new protocol-v1 work as id 0.
@@ -1094,12 +960,8 @@ function routePoolMessage(pool_id, json, setJob) {
     }
     return handlePoolJob(pool_id, job, setJob);
   }
-  if (nativeSwitching && jobAnnouncement) {
-    throw new Error("Invalid native pool job");
-  }
-  if (responseEnvelope) {
-    return handlePoolResponse(pool_id, json, setJob);
-  }
+  if (nativeSwitching && jobAnnouncement) {throw new Error("Invalid native pool job");}
+  if (responseEnvelope) {return handlePoolResponse(pool_id, json, setJob);}
 
   poolLogJson(pool_id, 1, "Unknown message from the pool: ", json);
 }

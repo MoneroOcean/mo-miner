@@ -49,9 +49,7 @@ function parsePins(text) {
 
 /** Split a whitespace-separated artifact list and substitute the CI suffix.
  * @param {string} text @param {string} suffix */
-function names(text, suffix) {
-  return text.split(/\s+/).filter(Boolean).map(name => name.split("@").join(suffix));
-}
+function names(text, suffix) {return text.split(/\s+/).filter(Boolean).map(name => name.split("@").join(suffix));}
 
 /** download-artifact pattern for exact file-named artifacts. @param {string[]} files */
 function downloadPattern(files) {

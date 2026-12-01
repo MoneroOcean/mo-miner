@@ -37,8 +37,7 @@ constexpr unsigned LEVEL_NIDX[6] = {1, 2, 4, 8, 9, 0}; // min(2^L, 9); level5 = 
 // collision key remains live. Do not carry those dead words through the random bucket arenas. Level 4
 // also needs only its lead index (for canonical parent order); recovery uses the separately logged
 // source ID. Linear CUDA handoff records retain LEVEL_WORDS/LEVEL_NIDX until their mix has run.
-constexpr unsigned BUCKET_WORDS[6] = {7, 7, 7, 5, 1, 1};
-constexpr unsigned BUCKET_NIDX[6] = {1, 2, 4, 8, 1, 0};
+constexpr unsigned BUCKET_WORDS[6] = {7, 7, 7, 5, 1, 1}, BUCKET_NIDX[6] = {1, 2, 4, 8, 1, 0};
 constexpr unsigned BUCKET_WORK_BITS[6] = {448, 424, 400, 312, 48, 24};
 
 // ---- Bucketing: collide low 24 bits. RESTBITS in SLM, high BUCKBITS pick the global bucket. ----
@@ -51,54 +50,40 @@ constexpr unsigned NRESTBINS = 1u << RESTBITS;               // 1024
 // GiB. A slot overflow only drops that one element (collide clamps cnt<=NSLOTS); 7.5σ makes it astronomical.
 constexpr unsigned NSLOTS = 2368;
 
-using dev_atomic_u32 =
-    sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
-                     sycl::access::address_space::global_space>;
-using slm_atomic_u32 =
-    sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::work_group,
-                     sycl::access::address_space::local_space>;
+using dev_atomic_u32 = sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
+                                        sycl::access::address_space::global_space>;
+using slm_atomic_u32 = sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::work_group,
+                                        sycl::access::address_space::local_space>;
 
 // A "mixed" linear slot stores: LEVEL_WORDS[L] u64 workBits then LEVEL_NIDX[L] u32 indices. We store
 // the u64 work words as 2 u32 each (lo, hi). Bucket slots use the post-mix compact shapes above; level
 // 4 carries one explicit source word because its 16 dead work bits plus seven index-padding bits are
 // three bits short of the 26-bit recovery source ID.
-constexpr unsigned mixed_stride_u32(unsigned L) {
-  return 2 * LEVEL_WORDS[L] + LEVEL_NIDX[L];
-}
+constexpr unsigned mixed_stride_u32(unsigned L) { return 2 * LEVEL_WORDS[L] + LEVEL_NIDX[L]; }
 
 // Most bucket records do not need a trailing source word. A level-0 source is already its sole leaf
 // prefix; at levels 1..3 the <=26-bit linear source ID fits in dead work bits followed (only where
 // needed) by the unused high seven bits of stored 25-bit prefix indices. Level 4 is the compact-record
 // exception described above. merge_workbits() masks work padding and prefix copies mask to 25 bits,
 // so source metadata cannot affect PoW.
-constexpr unsigned bucket_source_u32(unsigned L) {
-  return L == 4 ? 1u : 0u;
-}
-constexpr unsigned bucket_stride_u32(unsigned L) {
-  return 2 * BUCKET_WORDS[L] + BUCKET_NIDX[L] + bucket_source_u32(L);
-}
+constexpr unsigned bucket_source_u32(unsigned L) { return L == 4 ? 1u : 0u; }
+constexpr unsigned bucket_stride_u32(unsigned L) { return 2 * BUCKET_WORDS[L] + BUCKET_NIDX[L] + bucket_source_u32(L); }
 constexpr unsigned SOURCE_BITS = 26;
 constexpr uint32_t SOURCE_MASK = (1u << SOURCE_BITS) - 1u;
 constexpr uint32_t INDEX_MASK = (1u << INDEX_BITS) - 1u;
-constexpr uint32_t low_mask_u32(unsigned bits) {
-  return bits >= 32 ? 0xffffffffu : ((1u << bits) - 1u);
-}
+constexpr uint32_t low_mask_u32(unsigned bits) { return bits >= 32 ? 0xffffffffu : ((1u << bits) - 1u); }
 
 // Spare bits a level-L bucket record offers for packing its source ID (work-word and index padding).
 constexpr unsigned bucket_source_capacity(unsigned L) {
-  if (L == 0)
-    return INDEX_BITS;
-  if (L == 4)
-    return 32;
+  if (L == 0) return INDEX_BITS;
+  if (L == 4) return 32;
   const unsigned work_spare = BUCKET_WORDS[L] * 64 - BUCKET_WORK_BITS[L];
   return work_spare + BUCKET_NIDX[L] * (32 - INDEX_BITS);
 }
 static_assert(NUM_ENTRIES + NUM_ENTRIES / 32 < (1ull << SOURCE_BITS),
               "Beam source IDs must fit the packed bucket field");
-static_assert(bucket_source_capacity(1) >= SOURCE_BITS &&
-                  bucket_source_capacity(2) >= SOURCE_BITS &&
-                  bucket_source_capacity(3) >= SOURCE_BITS &&
-                  bucket_source_capacity(4) >= SOURCE_BITS,
+static_assert(bucket_source_capacity(1) >= SOURCE_BITS && bucket_source_capacity(2) >= SOURCE_BITS &&
+                  bucket_source_capacity(3) >= SOURCE_BITS && bucket_source_capacity(4) >= SOURCE_BITS,
               "Every fused Beam level must carry its source ID losslessly");
 
 // Embed the recovery source reference in this level's spare record bits without changing work fields.
@@ -170,25 +155,19 @@ template <unsigned L> inline uint32_t bucket_load_source(const uint32_t* rec) {
 // level-5 word, so no wide linear scratch survives between rounds.
 constexpr unsigned max_bucket_stride_parity(unsigned parity) {
   unsigned m = 0;
-  for (unsigned L = parity; L < NUM_ROUNDS; L += 2)
-    m = std::max(m, bucket_stride_u32(L));
+  for (unsigned L = parity; L < NUM_ROUNDS; L += 2) m = std::max(m, bucket_stride_u32(L));
   return m;
 }
 constexpr unsigned MAX_BUCKET_STRIDE_EVEN = max_bucket_stride_parity(0);
 constexpr unsigned MAX_BUCKET_STRIDE_ODD = max_bucket_stride_parity(1);
-constexpr unsigned max_bucket_stride_all() {
-  return std::max(MAX_BUCKET_STRIDE_EVEN, MAX_BUCKET_STRIDE_ODD);
-}
+constexpr unsigned max_bucket_stride_all() { return std::max(MAX_BUCKET_STRIDE_EVEN, MAX_BUCKET_STRIDE_ODD); }
 constexpr unsigned max_mixed_stride() {
   unsigned m = 0;
-  for (unsigned L = 1; L <= NUM_ROUNDS; ++L)
-    m = std::max(m, mixed_stride_u32(L));
+  for (unsigned L = 1; L <= NUM_ROUNDS; ++L) m = std::max(m, mixed_stride_u32(L));
   return m;
 }
-constexpr unsigned MAX_BUCKET_STRIDE_ALL = max_bucket_stride_all();
-constexpr unsigned MAX_MIXED_STRIDE = max_mixed_stride();
-constexpr size_t GENERIC_COLLISION_LOCAL_BYTES =
-    static_cast<size_t>(NRESTBINS + 2 * NSLOTS) * sizeof(uint32_t);
+constexpr unsigned MAX_BUCKET_STRIDE_ALL = max_bucket_stride_all(), MAX_MIXED_STRIDE = max_mixed_stride();
+constexpr size_t GENERIC_COLLISION_LOCAL_BYTES = static_cast<size_t>(NRESTBINS + 2 * NSLOTS) * sizeof(uint32_t);
 constexpr size_t GENERIC_SCATTER_LOCAL_BYTES_PER_ITEM =
     static_cast<size_t>(MAX_BUCKET_STRIDE_ALL + 1) * sizeof(uint32_t);
 
@@ -221,26 +200,17 @@ static_assert(sizeof(BeamCompactRow) == 64, "A compact Beam row must remain exac
 static_assert(sizeof(BeamLevel4Row) == 16, "A thin Beam level-4 row must remain exactly 16 bytes");
 
 #if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-constexpr unsigned COMPACT_EARLY_BUCKET_BITS = 13;
-constexpr unsigned COMPACT_EARLY_SUBGROUP_BITS = 1;
-constexpr unsigned COMPACT_EARLY_NSLOTS = 4480;
+constexpr unsigned COMPACT_EARLY_BUCKET_BITS = 13, COMPACT_EARLY_SUBGROUP_BITS = 1, COMPACT_EARLY_NSLOTS = 4480;
 #else
-constexpr unsigned COMPACT_EARLY_BUCKET_BITS = 12;
-constexpr unsigned COMPACT_EARLY_SUBGROUP_BITS = 2;
-constexpr unsigned COMPACT_EARLY_NSLOTS = 8800;
+constexpr unsigned COMPACT_EARLY_BUCKET_BITS = 12, COMPACT_EARLY_SUBGROUP_BITS = 2, COMPACT_EARLY_NSLOTS = 8800;
 #endif
-constexpr unsigned COMPACT_LATE_BUCKET_BITS = 13;
-constexpr unsigned COMPACT_LATE_SUBGROUP_BITS = 1;
-constexpr unsigned COMPACT_LATE_NSLOTS = 4480;
+constexpr unsigned COMPACT_LATE_BUCKET_BITS = 13, COMPACT_LATE_SUBGROUP_BITS = 1, COMPACT_LATE_NSLOTS = 4480;
 constexpr unsigned COMPACT_BUCKET_SUBGROUP_BITS = 14;
 constexpr unsigned COMPACT_RESTBITS = COLLISION_BIT_SIZE - COMPACT_BUCKET_SUBGROUP_BITS;
 constexpr unsigned COMPACT_NRESTBINS = 1u << COMPACT_RESTBITS;
-static_assert(COMPACT_RESTBITS == 10,
-              "Compact Beam SLM geometry must retain 1024 collision chains");
-static_assert(COMPACT_EARLY_BUCKET_BITS + COMPACT_EARLY_SUBGROUP_BITS ==
-                  COMPACT_BUCKET_SUBGROUP_BITS &&
-              COMPACT_LATE_BUCKET_BITS + COMPACT_LATE_SUBGROUP_BITS ==
-                  COMPACT_BUCKET_SUBGROUP_BITS);
+static_assert(COMPACT_RESTBITS == 10, "Compact Beam SLM geometry must retain 1024 collision chains");
+static_assert(COMPACT_EARLY_BUCKET_BITS + COMPACT_EARLY_SUBGROUP_BITS == COMPACT_BUCKET_SUBGROUP_BITS &&
+              COMPACT_LATE_BUCKET_BITS + COMPACT_LATE_SUBGROUP_BITS == COMPACT_BUCKET_SUBGROUP_BITS);
 // Intel/HIP early rounds concentrate wide random writes into 4096 regions. CUDA keeps 8192
 // regions to avoid scanning four partitions per bucket. Thin late rounds use 8192 everywhere.
 constexpr unsigned compact_bucket_bits(unsigned level) {
@@ -249,25 +219,16 @@ constexpr unsigned compact_bucket_bits(unsigned level) {
 constexpr unsigned compact_subgroup_bits(unsigned level) {
   return level < 3 ? COMPACT_EARLY_SUBGROUP_BITS : COMPACT_LATE_SUBGROUP_BITS;
 }
-constexpr unsigned compact_nbuckets(unsigned level) {
-  return 1u << compact_bucket_bits(level);
-}
-constexpr unsigned compact_subgroups(unsigned level) {
-  return 1u << compact_subgroup_bits(level);
-}
-constexpr unsigned compact_nslots(unsigned level) {
-  return level < 3 ? COMPACT_EARLY_NSLOTS : COMPACT_LATE_NSLOTS;
-}
-constexpr size_t COMPACT_MAX_ROWS = std::max(
-    (size_t)compact_nbuckets(0) * compact_nslots(0),
-    (size_t)compact_nbuckets(3) * compact_nslots(3));
-constexpr unsigned COMPACT_MAX_NBUCKETS = std::max(compact_nbuckets(0), compact_nbuckets(3));
-constexpr unsigned COMPACT_LOCAL_CAP = 2560;
+constexpr unsigned compact_nbuckets(unsigned level) { return 1u << compact_bucket_bits(level); }
+constexpr unsigned compact_subgroups(unsigned level) { return 1u << compact_subgroup_bits(level); }
+constexpr unsigned compact_nslots(unsigned level) { return level < 3 ? COMPACT_EARLY_NSLOTS : COMPACT_LATE_NSLOTS; }
+constexpr size_t COMPACT_MAX_ROWS =
+    std::max((size_t)compact_nbuckets(0) * compact_nslots(0), (size_t)compact_nbuckets(3) * compact_nslots(3));
+constexpr unsigned COMPACT_MAX_NBUCKETS = std::max(compact_nbuckets(0), compact_nbuckets(3)), COMPACT_LOCAL_CAP = 2560;
 constexpr size_t COMPACT_COLLISION_LOCAL_BYTES =
     static_cast<size_t>(COMPACT_NRESTBINS + 2 * COMPACT_LOCAL_CAP + 1) * sizeof(uint32_t);
 // Paired logical subgroups retain each original 24-bit collision key in one workgroup.
-constexpr unsigned COMPACT_PAIRED_LOCAL_CAP = 2 * COMPACT_LOCAL_CAP;
-constexpr unsigned COMPACT_PAIRED_NRESTBINS = 2 * COMPACT_NRESTBINS;
+constexpr unsigned COMPACT_PAIRED_LOCAL_CAP = 2 * COMPACT_LOCAL_CAP, COMPACT_PAIRED_NRESTBINS = 2 * COMPACT_NRESTBINS;
 constexpr size_t COMPACT_PAIRED_COLLISION_LOCAL_BYTES =
     static_cast<size_t>(COMPACT_PAIRED_NRESTBINS) * sizeof(uint32_t) +
     2 * static_cast<size_t>(COMPACT_PAIRED_LOCAL_CAP) * sizeof(uint16_t) + sizeof(uint32_t);
@@ -284,8 +245,7 @@ inline bool beam_compact_enabled(const sycl::device& device) {
   (void)device;
   return false;
 #else
-  if (!mom_is_cuda(device) && !mom_is_hip(device) && !sycl_is_level_zero_gpu(device))
-    return false;
+  if (!mom_is_cuda(device) && !mom_is_hip(device) && !sycl_is_level_zero_gpu(device)) return false;
   // gpu-tuning.js layout writes MOM_BEAMHASH3_COMPACT; compact is the default where compiled.
   return mom_env_flag("MOM_BEAMHASH3_COMPACT").value_or(true);
 #endif
@@ -293,12 +253,10 @@ inline bool beam_compact_enabled(const sycl::device& device) {
 
 // A gpu-tuning.js workgroup override: any width from 16 up to `cap` replaces `fallback` when it still
 // fits the kernel's per-item local memory.
-inline unsigned beam_env_workgroup(const sycl::device& device, const char* const name,
-                                   const unsigned fallback, const unsigned cap,
-                                   const size_t per_item_local) {
+inline unsigned beam_env_workgroup(const sycl::device& device, const char* const name, const unsigned fallback,
+                                   const unsigned cap, const size_t per_item_local) {
   unsigned long parsed = 0;
-  if (!mom_parse_env_ulong(name, parsed) || parsed < 16)
-    return fallback;
+  if (!mom_parse_env_ulong(name, parsed) || parsed < 16) return fallback;
   const unsigned override = static_cast<unsigned>(std::min<unsigned long>(parsed, cap));
   return sycl_workgroup_fits(device, override, 0, per_item_local) ? override : fallback;
 }
@@ -307,22 +265,17 @@ inline unsigned beam_env_workgroup(const sycl::device& device, const char* const
 // Discovery and the solver share this admission: 0 means the device cannot host either kernel.
 unsigned beamhash3_workgroup(const sycl::device& device) {
   const bool compact = beam_compact_enabled(device);
-  const size_t fixed_local =
-      compact ? COMPACT_COLLISION_LOCAL_BYTES : GENERIC_COLLISION_LOCAL_BYTES;
-  const size_t per_item_local =
-      compact ? COMPACT_SEED_LOCAL_BYTES_PER_ITEM : GENERIC_SCATTER_LOCAL_BYTES_PER_ITEM;
+  const size_t fixed_local = compact ? COMPACT_COLLISION_LOCAL_BYTES : GENERIC_COLLISION_LOCAL_BYTES;
+  const size_t per_item_local = compact ? COMPACT_SEED_LOCAL_BYTES_PER_ITEM : GENERIC_SCATTER_LOCAL_BYTES_PER_ITEM;
   // 128 is the smallest width in both candidate lists below, so they cannot run out of choices.
-  if (!sycl_local_memory_fits(device, fixed_local) ||
-      !sycl_workgroup_fits(device, 128, 0, per_item_local))
-    return 0;
+  if (!sycl_local_memory_fits(device, fixed_local) || !sycl_workgroup_fits(device, 128, 0, per_item_local)) return 0;
 
   if (compact) {
     const unsigned preferred = (mom_is_hip(device) || sycl_is_level_zero_gpu(device)) ? 512 : 256;
     // gpu-tuning.js compact_workgroup (or workgroup).
-    return beam_env_workgroup(
-        device, "MOM_BEAMHASH3_COMPACT_WG",
-        sycl_default_workgroup(device, {128, 256, 512}, preferred, 0, per_item_local), 512,
-        per_item_local);
+    return beam_env_workgroup(device, "MOM_BEAMHASH3_COMPACT_WG",
+                              sycl_default_workgroup(device, {128, 256, 512}, preferred, 0, per_item_local), 512,
+                              per_item_local);
   }
 
   // With SLM-staged collision keys, a larger WG hides the wide-record latency. Packed/fused whole-
@@ -331,23 +284,17 @@ unsigned beamhash3_workgroup(const sycl::device& device) {
   // AdaptiveCpp peaks at WG640 (151.6 ms); HIP remains flat around its WG640 default.
   unsigned preferred = sycl_is_level_zero_gpu(device) ? 1024 : 640;
 #if !defined(MOM_SYCL_ADAPTIVECPP)
-  if (mom_is_cuda(device))
-    preferred = 768;
+  if (mom_is_cuda(device)) preferred = 768;
 #endif
   // gpu-tuning.js workgroup.
   return beam_env_workgroup(
       device, "MOM_BEAMHASH3_WORKGROUP",
-      sycl_default_workgroup(device, {128, 256, 384, 512, 640, 768, 1024}, preferred, 0,
-                             per_item_local),
-      1024, per_item_local);
+      sycl_default_workgroup(device, {128, 256, 384, 512, 640, 768, 1024}, preferred, 0, per_item_local), 1024,
+      per_item_local);
 }
 
-constexpr unsigned compact_work_bits(unsigned L) {
-  return BUCKET_WORK_BITS[L];
-}
-constexpr unsigned compact_tree_len(unsigned L) {
-  return 1u << L;
-}
+constexpr unsigned compact_work_bits(unsigned L) { return BUCKET_WORK_BITS[L]; }
+constexpr unsigned compact_tree_len(unsigned L) { return 1u << L; }
 
 // Read a packed 25-bit tree index, including a possible work-word crossing.
 inline uint32_t compact_get_index(const BeamCompactRow& row, unsigned work_bits, unsigned index) {
@@ -355,21 +302,18 @@ inline uint32_t compact_get_index(const BeamCompactRow& row, unsigned work_bits,
   const unsigned wi = bit >> 6;
   const unsigned off = bit & 63;
   uint64_t value = row.word[wi] >> off;
-  if (off > 64 - INDEX_BITS && wi + 1 < 8)
-    value |= row.word[wi + 1] << (64 - off);
+  if (off > 64 - INDEX_BITS && wi + 1 < 8) value |= row.word[wi + 1] << (64 - off);
   return (uint32_t)value & INDEX_MASK;
 }
 
 // Replace one packed tree index without disturbing the neighboring work/index bits.
-inline void compact_put_index(BeamCompactRow& row, unsigned work_bits, unsigned index,
-                              uint32_t value) {
+inline void compact_put_index(BeamCompactRow& row, unsigned work_bits, unsigned index, uint32_t value) {
   const unsigned bit = work_bits + index * INDEX_BITS;
   const unsigned wi = bit >> 6;
   const unsigned off = bit & 63;
   const uint64_t v = (uint64_t)(value & INDEX_MASK);
   row.word[wi] |= v << off;
-  if (off > 64 - INDEX_BITS && wi + 1 < 8)
-    row.word[wi + 1] |= v >> (64 - off);
+  if (off > 64 - INDEX_BITS && wi + 1 < 8) row.word[wi + 1] |= v >> (64 - off);
 }
 
 template <unsigned L>
@@ -379,12 +323,9 @@ inline BeamCompactRow compact_make_row(const uint64_t work[WORK_WORDS], const ui
   constexpr unsigned live_bits = compact_work_bits(L);
   constexpr unsigned full_words = live_bits / 64;
   constexpr unsigned tail_bits = live_bits & 63;
-  for (unsigned i = 0; i < full_words; ++i)
-    row.word[i] = work[i];
-  if constexpr (tail_bits != 0)
-    row.word[full_words] = work[full_words] & (~0ull >> (64 - tail_bits));
-  for (unsigned i = 0; i < compact_tree_len(L); ++i)
-    compact_put_index(row, live_bits, i, tree[i]);
+  for (unsigned i = 0; i < full_words; ++i) row.word[i] = work[i];
+  if constexpr (tail_bits != 0) row.word[full_words] = work[full_words] & (~0ull >> (64 - tail_bits));
+  for (unsigned i = 0; i < compact_tree_len(L); ++i) compact_put_index(row, live_bits, i, tree[i]);
   return row;
 }
 
@@ -394,12 +335,9 @@ inline void compact_load_work(const BeamCompactRow& row, uint64_t work[WORK_WORD
   constexpr unsigned live_bits = compact_work_bits(L);
   constexpr unsigned full_words = live_bits / 64;
   constexpr unsigned tail_bits = live_bits & 63;
-  for (unsigned i = 0; i < WORK_WORDS; ++i)
-    work[i] = 0;
-  for (unsigned i = 0; i < full_words; ++i)
-    work[i] = row.word[i];
-  if constexpr (tail_bits != 0)
-    work[full_words] = row.word[full_words] & (~0ull >> (64 - tail_bits));
+  for (unsigned i = 0; i < WORK_WORDS; ++i) work[i] = 0;
+  for (unsigned i = 0; i < full_words; ++i) work[i] = row.word[i];
+  if constexpr (tail_bits != 0) work[full_words] = row.word[full_words] & (~0ull >> (64 - tail_bits));
 }
 
 // Level 3 ends with a 200-bit tree starting at bit 312. Round 4 needs the first nine indices for
@@ -415,19 +353,16 @@ inline void compact_l3_tree_stream(const BeamCompactRow& row, uint64_t tree[4]) 
 }
 
 // Apply the last tree-dependent Beam mix using the retained level-three child trees.
-inline void compact_round4_mix(uint64_t work[WORK_WORDS], const uint64_t leader[4],
-                               const uint64_t follower[4]) {
+inline void compact_round4_mix(uint64_t work[WORK_WORDS], const uint64_t leader[4], const uint64_t follower[4]) {
   // applyMix(remLen=288, padNum=9): append leader's eight indices and the low 24 live bits of the
   // follower's first index to the 512-bit temporary value, then perform the standard rotated sum.
   uint64_t t[8];
-  for (unsigned i = 0; i < WORK_WORDS; ++i)
-    t[i] = work[i];
+  for (unsigned i = 0; i < WORK_WORDS; ++i) t[i] = work[i];
   t[4] |= leader[0] << 32;
   t[5] = (leader[0] >> 32) | (leader[1] << 32);
   t[6] = (leader[1] >> 32) | (leader[2] << 32);
   t[7] = (leader[2] >> 32) | (leader[3] << 32) | ((follower[0] & 0xffffffull) << 40);
-  const uint64_t result = rotl64(t[0], 29) + rotl64(t[1], 58) + rotl64(t[2], 23) +
-                          rotl64(t[3], 52) + rotl64(t[4], 17) + rotl64(t[5], 46) +
-                          rotl64(t[6], 11) + rotl64(t[7], 40);
+  const uint64_t result = rotl64(t[0], 29) + rotl64(t[1], 58) + rotl64(t[2], 23) + rotl64(t[3], 52) + rotl64(t[4], 17) +
+                          rotl64(t[5], 46) + rotl64(t[6], 11) + rotl64(t[7], 40);
   work[0] = rotl64(result, 24);
 }

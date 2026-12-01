@@ -3,8 +3,7 @@
 
 namespace {
 
-constexpr std::uint32_t C30_EDGE_MASK = (1u << mom_c30::kEdgeBits) - 1u;
-constexpr std::uint32_t C30_EDGE_BLOCK_MASK = 63u;
+constexpr std::uint32_t C30_EDGE_MASK = (1u << mom_c30::kEdgeBits) - 1u, C30_EDGE_BLOCK_MASK = 63u;
 constexpr std::uint32_t C30_EDGE_BLOCK_SIZE = C30_EDGE_BLOCK_MASK + 1u;
 #ifndef MOM_C30_BUCKET_BITS
 #ifdef MOM_SYCL_HAS_HIP
@@ -26,77 +25,53 @@ constexpr std::uint32_t C30_SEED_BLOCKS_PER_ITEM = 16u;
 #else
 constexpr std::uint32_t C30_SEED_BLOCKS_PER_ITEM = 1u;
 #endif
-constexpr std::uint32_t C30_BUCKET_BITS = MOM_C30_BUCKET_BITS;
-constexpr std::uint32_t C30_BUCKET_COUNT = 1u << C30_BUCKET_BITS;
+constexpr std::uint32_t C30_BUCKET_BITS = MOM_C30_BUCKET_BITS, C30_BUCKET_COUNT = 1u << C30_BUCKET_BITS;
 constexpr std::uint32_t C30_COUNTER_WORDS = 1u << (mom_c30::kEdgeBits - C30_BUCKET_BITS - 5u);
-constexpr std::uint32_t C30_COUNTER_WORDS_2 = C30_COUNTER_WORDS * 2u;
-constexpr std::uint32_t C30_SPARSE_EDGE_CAPACITY = 512u;
-constexpr std::uint32_t C30_SPARSE_TABLE_SIZE = 1024u;
-constexpr std::uint32_t C30_SPARSE_TABLE_MASK = C30_SPARSE_TABLE_SIZE - 1u;
-constexpr std::uint32_t C30_SPARSE_KEY_MASK = (1u << 19u) - 1u;
-constexpr std::uint32_t C30_SPARSE_DUPLICATE = 1u << 31u;
+constexpr std::uint32_t C30_COUNTER_WORDS_2 = C30_COUNTER_WORDS * 2u, C30_SPARSE_EDGE_CAPACITY = 512u;
+constexpr std::uint32_t C30_SPARSE_TABLE_SIZE = 1024u, C30_SPARSE_TABLE_MASK = C30_SPARSE_TABLE_SIZE - 1u;
+constexpr std::uint32_t C30_SPARSE_KEY_MASK = (1u << 19u) - 1u, C30_SPARSE_DUPLICATE = 1u << 31u;
 #if defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_HAS_HIP)
 constexpr std::size_t C30_SPARSE_LOCAL_SIZE = 64u;
 #else
 constexpr std::size_t C30_SPARSE_LOCAL_SIZE = 256u;
 #endif
-constexpr std::uint32_t C30_RECOVER_TABLE_SIZE = 128u;
-constexpr std::uint32_t C30_RECOVER_TABLE_MASK = C30_RECOVER_TABLE_SIZE - 1u;
+constexpr std::uint32_t C30_RECOVER_TABLE_SIZE = 128u, C30_RECOVER_TABLE_MASK = C30_RECOVER_TABLE_SIZE - 1u;
 
 #include "edge-layout.inc"
 
-inline std::uint32_t c30_u(std::uint64_t hash) {
-  return static_cast<std::uint32_t>(hash) & C30_EDGE_MASK;
-}
+inline std::uint32_t c30_u(std::uint64_t hash) { return static_cast<std::uint32_t>(hash) & C30_EDGE_MASK; }
 
-inline std::uint32_t c30_v(std::uint64_t hash) {
-  return static_cast<std::uint32_t>(hash >> 32) & C30_EDGE_MASK;
-}
+inline std::uint32_t c30_v(std::uint64_t hash) { return static_cast<std::uint32_t>(hash >> 32) & C30_EDGE_MASK; }
 
-inline std::uint32_t c30_u(const mom::SplitWord64 hash) {
-  return hash.lo & C30_EDGE_MASK;
-}
+inline std::uint32_t c30_u(const mom::SplitWord64 hash) { return hash.lo & C30_EDGE_MASK; }
 
-inline std::uint32_t c30_v(const mom::SplitWord64 hash) {
-  return hash.hi & C30_EDGE_MASK;
-}
+inline std::uint32_t c30_v(const mom::SplitWord64 hash) { return hash.hi & C30_EDGE_MASK; }
 
-using C30GlobalAtomic =
-    sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
-                     sycl::access::address_space::global_space>;
-using C30LocalAtomic =
-    sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::work_group,
-                     sycl::access::address_space::local_space>;
+using C30GlobalAtomic = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
+                                         sycl::access::address_space::global_space>;
+using C30LocalAtomic = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::work_group,
+                                        sycl::access::address_space::local_space>;
 
 // Atomically saturate packed local degree bits; only degree one versus at least two matters.
-inline void c30_degree_add(sycl::local_accessor<std::uint32_t, 1> counters,
-                           const std::uint32_t endpoint) {
+inline void c30_degree_add(sycl::local_accessor<std::uint32_t, 1> counters, const std::uint32_t endpoint) {
   const std::uint32_t high = endpoint >> C30_BUCKET_BITS;
   const std::uint32_t bit = 1u << (high & 31u);
   const std::uint32_t word = high >> 5;
   const std::uint32_t old = C30LocalAtomic(counters[word]).fetch_or(bit);
-  if (old & bit)
-    C30LocalAtomic(counters[word + C30_COUNTER_WORDS]).fetch_or(bit);
+  if (old & bit) C30LocalAtomic(counters[word + C30_COUNTER_WORDS]).fetch_or(bit);
 }
 
 // Test whether the local saturating counter retained an endpoint with degree at least two.
-inline bool c30_degree_two(const sycl::local_accessor<std::uint32_t, 1>& counters,
-                           const std::uint32_t endpoint) {
+inline bool c30_degree_two(const sycl::local_accessor<std::uint32_t, 1>& counters, const std::uint32_t endpoint) {
   const std::uint32_t high = endpoint >> C30_BUCKET_BITS;
   return (counters[(high >> 5) + C30_COUNTER_WORDS] & (1u << (high & 31u))) != 0;
 }
 
-inline std::uint32_t c30_bucket(const std::uint32_t endpoint) {
-  return endpoint & (C30_BUCKET_COUNT - 1u);
-}
+inline std::uint32_t c30_bucket(const std::uint32_t endpoint) { return endpoint & (C30_BUCKET_COUNT - 1u); }
 
-inline std::uint32_t c30_sparse_key(const std::uint32_t endpoint) {
-  return (endpoint >> C30_BUCKET_BITS) + 1u;
-}
+inline std::uint32_t c30_sparse_key(const std::uint32_t endpoint) { return (endpoint >> C30_BUCKET_BITS) + 1u; }
 
-inline std::uint32_t c30_sparse_slot(const std::uint32_t key) {
-  return (key * 0x9e3779b1u) & C30_SPARSE_TABLE_MASK;
-}
+inline std::uint32_t c30_sparse_slot(const std::uint32_t key) { return (key * 0x9e3779b1u) & C30_SPARSE_TABLE_MASK; }
 
 // Insert or mark a repeated endpoint in the bounded local sparse degree table.
 inline void c30_sparse_add(sycl::local_accessor<std::uint32_t, 1> table, const std::uint32_t key) {
@@ -109,8 +84,7 @@ inline void c30_sparse_add(sycl::local_accessor<std::uint32_t, 1> table, const s
       return;
     }
     if (value == 0) {
-      if (cell.compare_exchange_strong(value, key))
-        return;
+      if (cell.compare_exchange_strong(value, key)) return;
       if ((value & C30_SPARSE_KEY_MASK) == key) {
         cell.fetch_or(C30_SPARSE_DUPLICATE);
         return;
@@ -121,15 +95,12 @@ inline void c30_sparse_add(sycl::local_accessor<std::uint32_t, 1> table, const s
 }
 
 // Probe the sparse degree table for an endpoint seen at least twice.
-inline bool c30_sparse_degree_two(const sycl::local_accessor<std::uint32_t, 1>& table,
-                                  const std::uint32_t key) {
+inline bool c30_sparse_degree_two(const sycl::local_accessor<std::uint32_t, 1>& table, const std::uint32_t key) {
   std::uint32_t slot = c30_sparse_slot(key);
   for (std::uint32_t probe = 0; probe < C30_SPARSE_TABLE_SIZE; ++probe) {
     const std::uint32_t value = table[slot];
-    if ((value & C30_SPARSE_KEY_MASK) == key)
-      return (value & C30_SPARSE_DUPLICATE) != 0;
-    if (value == 0)
-      return false;
+    if ((value & C30_SPARSE_KEY_MASK) == key) return (value & C30_SPARSE_DUPLICATE) != 0;
+    if (value == 0) return false;
     slot = (slot + 1u) & C30_SPARSE_TABLE_MASK;
   }
   return false;
@@ -142,32 +113,27 @@ inline std::uint32_t c30_recover_slot(const std::uint32_t u, const std::uint32_t
 }
 
 // Index target edge pairs in the local recovery hash table for nonce matching.
-inline void c30_recover_insert(sycl::local_accessor<std::uint32_t, 1> table,
-                               const std::uint32_t* target_u, const std::uint32_t* target_v,
-                               const std::uint32_t index) {
+inline void c30_recover_insert(sycl::local_accessor<std::uint32_t, 1> table, const std::uint32_t* target_u,
+                               const std::uint32_t* target_v, const std::uint32_t index) {
   std::uint32_t slot = c30_recover_slot(target_u[index], target_v[index]);
   for (std::uint32_t probe = 0; probe < C30_RECOVER_TABLE_SIZE; ++probe) {
     C30LocalAtomic cell(table[slot]);
     std::uint32_t empty = 0;
-    if (cell.compare_exchange_strong(empty, index + 1u))
-      return;
+    if (cell.compare_exchange_strong(empty, index + 1u)) return;
     slot = (slot + 1u) & C30_RECOVER_TABLE_MASK;
   }
 }
 
 // Match regenerated endpoints to target pairs and atomically retain their smallest nonce.
-inline void c30_recover_matches(const sycl::local_accessor<std::uint32_t, 1>& table,
-                                const std::uint32_t* target_u, const std::uint32_t* target_v,
-                                std::uint32_t* recovered, const std::uint32_t u,
+inline void c30_recover_matches(const sycl::local_accessor<std::uint32_t, 1>& table, const std::uint32_t* target_u,
+                                const std::uint32_t* target_v, std::uint32_t* recovered, const std::uint32_t u,
                                 const std::uint32_t v, const std::uint32_t nonce) {
   std::uint32_t slot = c30_recover_slot(u, v);
   for (std::uint32_t probe = 0; probe < C30_RECOVER_TABLE_SIZE; ++probe) {
     const std::uint32_t entry = table[slot];
-    if (entry == 0)
-      return;
+    if (entry == 0) return;
     const std::uint32_t index = entry - 1u;
-    if (u == target_u[index] && v == target_v[index])
-      C30GlobalAtomic(recovered[index]).store(nonce);
+    if (u == target_u[index] && v == target_v[index]) C30GlobalAtomic(recovered[index]).store(nonce);
     slot = (slot + 1u) & C30_RECOVER_TABLE_MASK;
   }
 }
@@ -177,213 +143,184 @@ inline void c30_recover_matches(const sycl::local_accessor<std::uint32_t, 1>& ta
 // The old per-nonce kernel called this chain once for every nonce, repeating the same 64-state
 // walk roughly 64 times.
 template <typename Word>
-inline void c30_sip_block(const mom_c30::host::SipKey key, const std::uint32_t first,
-                          Word* values) {
-  using State =
-      std::conditional_t<std::is_same_v<Word, std::uint64_t>, DeviceSipHash, mom::SplitSipHash>;
+inline void c30_sip_block(const mom_c30::host::SipKey key, const std::uint32_t first, Word* values) {
+  using State = std::conditional_t<std::is_same_v<Word, std::uint64_t>, DeviceSipHash, mom::SplitSipHash>;
   State state{Word{key.k0}, Word{key.k1}, Word{key.k2}, Word{key.k3}};
-  for (std::uint32_t i = 0; i < C30_EDGE_BLOCK_SIZE; ++i)
-    values[i] = state.template hash<4, 8>(Word{first + i});
+  for (std::uint32_t i = 0; i < C30_EDGE_BLOCK_SIZE; ++i) values[i] = state.template hash<4, 8>(Word{first + i});
 }
 
 // Generate edge blocks into bounded buckets and flag every output-capacity overflow.
 template <typename Edge>
 sycl::event c30_seed(sycl::queue& queue, const mom_c30::host::SipKey key, std::uint32_t* counts,
-                     const std::uint32_t output_stride, Edge* output_edges,
-                     std::uint32_t* overflow) {
+                     const std::uint32_t output_stride, Edge* output_edges, std::uint32_t* overflow) {
   constexpr std::size_t local_size = C30_SEED_LOCAL_SIZE;
-  constexpr std::size_t work_items =
-      (1ull << mom_c30::kEdgeBits) / (C30_EDGE_BLOCK_SIZE * C30_SEED_BLOCKS_PER_ITEM);
+  constexpr std::size_t work_items = (1ull << mom_c30::kEdgeBits) / (C30_EDGE_BLOCK_SIZE * C30_SEED_BLOCKS_PER_ITEM);
   return queue.submit([&](sycl::handler& handler) {
-    handler.parallel_for(
-        sycl::nd_range<1>{sycl::range<1>{work_items}, sycl::range<1>{local_size}},
-        [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const std::uint32_t work_item = item.get_global_id(0);
-          for (std::uint32_t block = 0; block < C30_SEED_BLOCKS_PER_ITEM; ++block) {
-            const std::uint32_t first =
-                (work_item * C30_SEED_BLOCKS_PER_ITEM + block) * C30_EDGE_BLOCK_SIZE;
-            std::uint64_t values[C30_EDGE_BLOCK_SIZE];
-            c30_sip_block(key, first, values);
-            const std::uint64_t last = values[C30_EDGE_BLOCK_MASK];
-            for (std::uint32_t i = 0; i < C30_EDGE_BLOCK_SIZE; ++i) {
-              const std::uint64_t hash = i == C30_EDGE_BLOCK_MASK ? last : values[i] ^ last;
-              const std::uint32_t u = c30_u(hash);
-              const std::uint32_t bucket = c30_bucket(u);
-              const std::uint32_t slot = C30GlobalAtomic(counts[bucket]).fetch_add(1u);
-              if (slot >= output_stride) {
-                C30GlobalAtomic(*overflow).fetch_add(1u);
-                continue;
-              }
-              const std::uint32_t output = bucket * output_stride + slot;
-              c30_edge_write(output_edges, output, u, c30_v(hash));
-            }
+    handler.parallel_for(sycl::nd_range<1>{sycl::range<1>{work_items}, sycl::range<1>{local_size}},
+                         [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+      const std::uint32_t work_item = item.get_global_id(0);
+      for (std::uint32_t block = 0; block < C30_SEED_BLOCKS_PER_ITEM; ++block) {
+        const std::uint32_t first = (work_item * C30_SEED_BLOCKS_PER_ITEM + block) * C30_EDGE_BLOCK_SIZE;
+        std::uint64_t values[C30_EDGE_BLOCK_SIZE];
+        c30_sip_block(key, first, values);
+        const std::uint64_t last = values[C30_EDGE_BLOCK_MASK];
+        for (std::uint32_t i = 0; i < C30_EDGE_BLOCK_SIZE; ++i) {
+          const std::uint64_t hash = i == C30_EDGE_BLOCK_MASK ? last : values[i] ^ last;
+          const std::uint32_t u = c30_u(hash);
+          const std::uint32_t bucket = c30_bucket(u);
+          const std::uint32_t slot = C30GlobalAtomic(counts[bucket]).fetch_add(1u);
+          if (slot >= output_stride) {
+            C30GlobalAtomic(*overflow).fetch_add(1u);
+            continue;
           }
-        });
+          const std::uint32_t output = bucket * output_stride + slot;
+          c30_edge_write(output_edges, output, u, c30_v(hash));
+        }
+      }
+    });
   });
 }
 
 // Remove degree-one endpoints and rebucket survivors using the input and output record layout.
 template <typename Edge>
-sycl::event c30_trim(sycl::queue& queue, const Edge* input_edges,
-                     const std::uint32_t* input_counts, const std::uint32_t input_stride,
-                     std::uint32_t* output_counts, const std::uint32_t output_stride,
+sycl::event c30_trim(sycl::queue& queue, const Edge* input_edges, const std::uint32_t* input_counts,
+                     const std::uint32_t input_stride, std::uint32_t* output_counts, const std::uint32_t output_stride,
                      Edge* output_edges, std::uint32_t* overflow) {
   const std::size_t local_size = MOM_C30_TRIM_LOCAL_SIZE;
   return queue.submit([&](sycl::handler& handler) {
     sycl::local_accessor<std::uint32_t, 1> counters{sycl::range<1>{C30_COUNTER_WORDS_2}, handler};
-    handler.parallel_for(
-        sycl::nd_range<1>{sycl::range<1>{static_cast<std::size_t>(C30_BUCKET_COUNT) * local_size},
-                          sycl::range<1>{local_size}},
-        [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const std::uint32_t bucket = item.get_group(0), lane = item.get_local_id(0);
-          for (std::uint32_t i = lane; i < C30_COUNTER_WORDS_2; i += local_size)
-            counters[i] = 0;
-          sycl::group_barrier(item.get_group());
-          const std::uint32_t begin = bucket * input_stride;
-          const std::uint32_t end = begin + sycl::min(input_counts[bucket], input_stride);
-          for (std::uint32_t i = begin + lane; i < end; i += local_size)
-            c30_degree_add(counters, c30_edge_u(input_edges[i], bucket));
-          sycl::group_barrier(item.get_group());
-          for (std::uint32_t i = begin + lane; i < end; i += local_size) {
-            const Edge edge = input_edges[i];
-            const std::uint32_t u = c30_edge_u(edge, bucket);
-            if (!c30_degree_two(counters, u))
-              continue;
-            const std::uint32_t v = c30_edge_v(edge);
-            const std::uint32_t next_bucket = c30_bucket(v);
-            const std::uint32_t slot = C30GlobalAtomic(output_counts[next_bucket]).fetch_add(1u);
-            if (slot >= output_stride) {
-              C30GlobalAtomic(*overflow).fetch_add(1u);
-              continue;
-            }
-            c30_edge_write(output_edges, next_bucket * output_stride + slot, v, u);
-          }
-        });
+    handler.parallel_for(sycl::nd_range<1>{sycl::range<1>{static_cast<std::size_t>(C30_BUCKET_COUNT) * local_size},
+                                           sycl::range<1>{local_size}},
+                         [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+      const std::uint32_t bucket = item.get_group(0), lane = item.get_local_id(0);
+      for (std::uint32_t i = lane; i < C30_COUNTER_WORDS_2; i += local_size) counters[i] = 0;
+      sycl::group_barrier(item.get_group());
+      const std::uint32_t begin = bucket * input_stride;
+      const std::uint32_t end = begin + sycl::min(input_counts[bucket], input_stride);
+      for (std::uint32_t i = begin + lane; i < end; i += local_size)
+        c30_degree_add(counters, c30_edge_u(input_edges[i], bucket));
+      sycl::group_barrier(item.get_group());
+      for (std::uint32_t i = begin + lane; i < end; i += local_size) {
+        const Edge edge = input_edges[i];
+        const std::uint32_t u = c30_edge_u(edge, bucket);
+        if (!c30_degree_two(counters, u)) continue;
+        const std::uint32_t v = c30_edge_v(edge);
+        const std::uint32_t next_bucket = c30_bucket(v);
+        const std::uint32_t slot = C30GlobalAtomic(output_counts[next_bucket]).fetch_add(1u);
+        if (slot >= output_stride) {
+          C30GlobalAtomic(*overflow).fetch_add(1u);
+          continue;
+        }
+        c30_edge_write(output_edges, next_bucket * output_stride + slot, v, u);
+      }
+    });
   });
 }
 
 // Trim sparse buckets with a bounded local hash table and a quadratic fallback for dense buckets.
 template <typename Edge>
-sycl::event c30_trim_sparse(sycl::queue& queue, const Edge* input_edges,
-                            const std::uint32_t* input_counts, const std::uint32_t input_stride,
-                            std::uint32_t* output_counts, const std::uint32_t output_stride,
-                            Edge* output_edges, std::uint32_t* overflow) {
+sycl::event c30_trim_sparse(sycl::queue& queue, const Edge* input_edges, const std::uint32_t* input_counts,
+                            const std::uint32_t input_stride, std::uint32_t* output_counts,
+                            const std::uint32_t output_stride, Edge* output_edges, std::uint32_t* overflow) {
   constexpr std::size_t local_size = C30_SPARSE_LOCAL_SIZE;
   return queue.submit([&](sycl::handler& handler) {
     sycl::local_accessor<std::uint32_t, 1> table{sycl::range<1>{C30_SPARSE_TABLE_SIZE}, handler};
-    handler.parallel_for(
-        sycl::nd_range<1>{sycl::range<1>{static_cast<std::size_t>(C30_BUCKET_COUNT) * local_size},
-                          sycl::range<1>{local_size}},
-        [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const std::uint32_t bucket = item.get_group(0), lane = item.get_local_id(0);
-          const std::uint32_t begin = bucket * input_stride;
-          const std::uint32_t count = sycl::min(input_counts[bucket], input_stride);
-          const bool use_table = count <= C30_SPARSE_EDGE_CAPACITY;
-          if (use_table) {
-            for (std::uint32_t slot = lane; slot < C30_SPARSE_TABLE_SIZE; slot += local_size)
-              table[slot] = 0;
-          }
-          sycl::group_barrier(item.get_group());
-          if (use_table)
-            for (std::uint32_t slot = lane; slot < count; slot += local_size)
-              c30_sparse_add(table,
-                             c30_sparse_key(c30_edge_u(input_edges[begin + slot], bucket)));
-          sycl::group_barrier(item.get_group());
-          for (std::uint32_t slot = lane; slot < count; slot += local_size) {
-            const Edge edge = input_edges[begin + slot];
-            const std::uint32_t u = c30_edge_u(edge, bucket);
-            bool degree_two = use_table && c30_sparse_degree_two(table, c30_sparse_key(u));
-            if (!use_table) {
-              for (std::uint32_t other = 0; other < count; ++other) {
-                if (other == slot)
-                  continue;
-                if (c30_edge_u(input_edges[begin + other], bucket) == u) {
-                  degree_two = true;
-                  break;
-                }
-              }
+    handler.parallel_for(sycl::nd_range<1>{sycl::range<1>{static_cast<std::size_t>(C30_BUCKET_COUNT) * local_size},
+                                           sycl::range<1>{local_size}},
+                         [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+      const std::uint32_t bucket = item.get_group(0), lane = item.get_local_id(0);
+      const std::uint32_t begin = bucket * input_stride;
+      const std::uint32_t count = sycl::min(input_counts[bucket], input_stride);
+      const bool use_table = count <= C30_SPARSE_EDGE_CAPACITY;
+      if (use_table) {
+        for (std::uint32_t slot = lane; slot < C30_SPARSE_TABLE_SIZE; slot += local_size) table[slot] = 0;
+      }
+      sycl::group_barrier(item.get_group());
+      if (use_table)
+        for (std::uint32_t slot = lane; slot < count; slot += local_size)
+          c30_sparse_add(table, c30_sparse_key(c30_edge_u(input_edges[begin + slot], bucket)));
+      sycl::group_barrier(item.get_group());
+      for (std::uint32_t slot = lane; slot < count; slot += local_size) {
+        const Edge edge = input_edges[begin + slot];
+        const std::uint32_t u = c30_edge_u(edge, bucket);
+        bool degree_two = use_table && c30_sparse_degree_two(table, c30_sparse_key(u));
+        if (!use_table) {
+          for (std::uint32_t other = 0; other < count; ++other) {
+            if (other == slot) continue;
+            if (c30_edge_u(input_edges[begin + other], bucket) == u) {
+              degree_two = true;
+              break;
             }
-            if (!degree_two)
-              continue;
-            const std::uint32_t v = c30_edge_v(edge);
-            const std::uint32_t next_bucket = c30_bucket(v);
-            const std::uint32_t output_slot =
-                C30GlobalAtomic(output_counts[next_bucket]).fetch_add(1u);
-            if (output_slot >= output_stride) {
-              C30GlobalAtomic(*overflow).fetch_add(1u);
-              continue;
-            }
-            c30_edge_write(output_edges, next_bucket * output_stride + output_slot, v, u);
           }
-        });
+        }
+        if (!degree_two) continue;
+        const std::uint32_t v = c30_edge_v(edge);
+        const std::uint32_t next_bucket = c30_bucket(v);
+        const std::uint32_t output_slot = C30GlobalAtomic(output_counts[next_bucket]).fetch_add(1u);
+        if (output_slot >= output_stride) {
+          C30GlobalAtomic(*overflow).fetch_add(1u);
+          continue;
+        }
+        c30_edge_write(output_edges, next_bucket * output_stride + output_slot, v, u);
+      }
+    });
   });
 }
 
 // Flatten bounded survivors into the wide edge stream consumed by host cycle search.
 template <typename Edge>
-sycl::event c30_compact(sycl::queue& queue, const Edge* input_edges,
-                        const std::uint32_t* input_counts, const std::uint32_t input_stride,
-                        sycl::uint2* output_edges, std::uint32_t* output_count) {
+sycl::event c30_compact(sycl::queue& queue, const Edge* input_edges, const std::uint32_t* input_counts,
+                        const std::uint32_t input_stride, sycl::uint2* output_edges, std::uint32_t* output_count) {
   constexpr std::size_t local_size = 256;
   return queue.submit([&](sycl::handler& handler) {
-    handler.parallel_for(
-        sycl::nd_range<1>{sycl::range<1>{static_cast<std::size_t>(C30_BUCKET_COUNT) * local_size},
-                          sycl::range<1>{local_size}},
-        [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const std::uint32_t bucket = item.get_group(0);
-          const std::uint32_t begin = bucket * input_stride;
-          const std::uint32_t count = sycl::min(input_counts[bucket], input_stride);
-          for (std::uint32_t slot = item.get_local_id(0); slot < count;
-               slot += item.get_local_range(0)) {
-            const Edge edge = input_edges[begin + slot];
-            const std::uint32_t output = C30GlobalAtomic(*output_count).fetch_add(1u);
-            output_edges[output] = sycl::uint2{c30_edge_u(edge, bucket), c30_edge_v(edge)};
-          }
-        });
+    handler.parallel_for(sycl::nd_range<1>{sycl::range<1>{static_cast<std::size_t>(C30_BUCKET_COUNT) * local_size},
+                                           sycl::range<1>{local_size}},
+                         [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+      const std::uint32_t bucket = item.get_group(0);
+      const std::uint32_t begin = bucket * input_stride;
+      const std::uint32_t count = sycl::min(input_counts[bucket], input_stride);
+      for (std::uint32_t slot = item.get_local_id(0); slot < count; slot += item.get_local_range(0)) {
+        const Edge edge = input_edges[begin + slot];
+        const std::uint32_t output = C30GlobalAtomic(*output_count).fetch_add(1u);
+        output_edges[output] = sycl::uint2{c30_edge_u(edge, bucket), c30_edge_v(edge)};
+      }
+    });
   });
 }
 
 // Regenerate graph blocks and recover exact nonces with either native or split-word SipHash.
 template <typename Hash>
-sycl::event c30_recover_impl(sycl::queue& queue, const mom_c30::host::SipKey key,
-                             const std::uint32_t* target_u, const std::uint32_t* target_v,
-                             std::uint32_t* recovered) {
+sycl::event c30_recover_impl(sycl::queue& queue, const mom_c30::host::SipKey key, const std::uint32_t* target_u,
+                             const std::uint32_t* target_v, std::uint32_t* recovered) {
   constexpr std::size_t local_size = C30_SEED_LOCAL_SIZE;
   constexpr std::size_t block_count = 1ull << (mom_c30::kEdgeBits - 6u);
   return queue.submit([&](sycl::handler& handler) {
     sycl::local_accessor<std::uint32_t, 1> table{sycl::range<1>{C30_RECOVER_TABLE_SIZE}, handler};
-    handler.parallel_for(
-        sycl::nd_range<1>{sycl::range<1>{block_count}, sycl::range<1>{local_size}},
-        [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const std::uint32_t lane = item.get_local_id(0);
-          for (std::uint32_t slot = lane; slot < C30_RECOVER_TABLE_SIZE; slot += local_size)
-            table[slot] = 0;
-          sycl::group_barrier(item.get_group());
-          for (std::uint32_t index = lane; index < mom_c30::kProofSize; index += local_size)
-            c30_recover_insert(table, target_u, target_v, index);
-          sycl::group_barrier(item.get_group());
-          const std::uint32_t block = item.get_global_id(0);
-          Hash values[C30_EDGE_BLOCK_SIZE];
-          c30_sip_block(key, block * C30_EDGE_BLOCK_SIZE, values);
-          const Hash last = values[C30_EDGE_BLOCK_MASK];
-          for (std::uint32_t edge = 0; edge < C30_EDGE_BLOCK_SIZE; ++edge) {
-            const Hash hash = edge == C30_EDGE_BLOCK_MASK
-                                  ? last
-                                  : values[edge] ^ last;
-            const std::uint32_t u = c30_u(hash);
-            const std::uint32_t v = c30_v(hash);
-            c30_recover_matches(table, target_u, target_v, recovered, u, v,
-                                block * C30_EDGE_BLOCK_SIZE + edge);
-          }
-        });
+    handler.parallel_for(sycl::nd_range<1>{sycl::range<1>{block_count}, sycl::range<1>{local_size}},
+                         [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+      const std::uint32_t lane = item.get_local_id(0);
+      for (std::uint32_t slot = lane; slot < C30_RECOVER_TABLE_SIZE; slot += local_size) table[slot] = 0;
+      sycl::group_barrier(item.get_group());
+      for (std::uint32_t index = lane; index < mom_c30::kProofSize; index += local_size)
+        c30_recover_insert(table, target_u, target_v, index);
+      sycl::group_barrier(item.get_group());
+      const std::uint32_t block = item.get_global_id(0);
+      Hash values[C30_EDGE_BLOCK_SIZE];
+      c30_sip_block(key, block * C30_EDGE_BLOCK_SIZE, values);
+      const Hash last = values[C30_EDGE_BLOCK_MASK];
+      for (std::uint32_t edge = 0; edge < C30_EDGE_BLOCK_SIZE; ++edge) {
+        const Hash hash = edge == C30_EDGE_BLOCK_MASK ? last : values[edge] ^ last;
+        const std::uint32_t u = c30_u(hash);
+        const std::uint32_t v = c30_v(hash);
+        c30_recover_matches(table, target_u, target_v, recovered, u, v, block * C30_EDGE_BLOCK_SIZE + edge);
+      }
+    });
   });
 }
 
-sycl::event c30_recover(sycl::queue& queue, const mom_c30::host::SipKey key,
-                        const std::uint32_t* target_u, const std::uint32_t* target_v,
-                        std::uint32_t* recovered, const bool split_words) {
-  if (split_words)
-    return c30_recover_impl<mom::SplitWord64>(queue, key, target_u, target_v, recovered);
+sycl::event c30_recover(sycl::queue& queue, const mom_c30::host::SipKey key, const std::uint32_t* target_u,
+                        const std::uint32_t* target_v, std::uint32_t* recovered, const bool split_words) {
+  if (split_words) return c30_recover_impl<mom::SplitWord64>(queue, key, target_u, target_v, recovered);
   return c30_recover_impl<std::uint64_t>(queue, key, target_u, target_v, recovered);
 }
 

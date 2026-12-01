@@ -12,31 +12,26 @@
 constexpr unsigned N = 125, K = 4;
 constexpr unsigned COLLISION_BIT_LENGTH = N / (K + 1);                      // 25
 constexpr unsigned COLLISION_BYTE_LENGTH = (COLLISION_BIT_LENGTH + 7) >> 3; // 4
-constexpr unsigned HASH_LENGTH = (K + 1) * COLLISION_BYTE_LENGTH;   // 20  (== EQUIHASH_ROW_LEN)
-constexpr unsigned INDICES_PER_HASH = 512 / N;                      // 4
-constexpr unsigned HASH_OUTPUT = INDICES_PER_HASH * ((N + 7) >> 3); // 64
-constexpr unsigned SUB_ELEMENT_BYTES = (N + 7) >> 3;                // 16
+constexpr unsigned HASH_LENGTH = (K + 1) * COLLISION_BYTE_LENGTH;           // 20  (== EQUIHASH_ROW_LEN)
+constexpr unsigned INDICES_PER_HASH = 512 / N;                              // 4
+constexpr unsigned HASH_OUTPUT = INDICES_PER_HASH * ((N + 7) >> 3);         // 64
+constexpr unsigned SUB_ELEMENT_BYTES = (N + 7) >> 3;                        // 16
 constexpr uint64_t HEADER_LEN = 140;
-[[maybe_unused]] constexpr uint64_t NUM_ENTRIES = 1ull
-                                                  << (COLLISION_BIT_LENGTH + 1); // 2^26
-static_assert(HASH_LENGTH == EQUIHASH_ROW_LEN,
-              "row length must match the host-side dump buffer width");
+[[maybe_unused]] constexpr uint64_t NUM_ENTRIES = 1ull << (COLLISION_BIT_LENGTH + 1); // 2^26
+static_assert(HASH_LENGTH == EQUIHASH_ROW_LEN, "row length must match the host-side dump buffer width");
 
 constexpr unsigned ceil_div_u64(uint64_t value, unsigned divisor) {
   return static_cast<unsigned>((value + divisor - 1u) / divisor);
 }
 constexpr unsigned ceil_sqrt(unsigned value) {
   unsigned root = 0;
-  while (static_cast<uint64_t>(root) * root < value)
-    ++root;
+  while (static_cast<uint64_t>(root) * root < value) ++root;
   return root;
 }
 constexpr unsigned round_up(unsigned value, unsigned alignment) {
   return (value + alignment - 1u) / alignment * alignment;
 }
-constexpr unsigned round_down(unsigned value, unsigned alignment) {
-  return value / alignment * alignment;
-}
+constexpr unsigned round_down(unsigned value, unsigned alignment) { return value / alignment * alignment; }
 
 // Slots per bucket: the mean load plus `deviations` standard deviations, aligned (see below).
 constexpr unsigned bucket_capacity(unsigned buckets, unsigned deviations, unsigned alignment,
@@ -112,35 +107,20 @@ static_assert(MAX_SLOTS < (1u << 16));
 // The recovery key reserves 14 low bits for a slot; its upper bits identify the bucket.
 static_assert(MAX_SLOTS < (1u << 14) && NBUCKETS < (1u << 18));
 #endif
-inline uint32_t stored_rest(uint32_t word) {
-  return word & ((1u << RESTBITS) - 1u);
-}
+inline uint32_t stored_rest(uint32_t word) { return word & ((1u << RESTBITS) - 1u); }
 #if defined(MOM_SYCL_HAS_CUDA)
-inline uint32_t field_rest(uint32_t field) {
-  return (field & 0x1ffffffu) / NBUCKETS;
-}
-inline uint32_t field_bucket(uint32_t field) {
-  return (field & 0x1ffffffu) % NBUCKETS;
-}
-inline uint32_t field_from_parts(uint32_t bucket, uint32_t rest) {
-  return rest * NBUCKETS + bucket;
-}
+inline uint32_t field_rest(uint32_t field) { return (field & 0x1ffffffu) / NBUCKETS; }
+inline uint32_t field_bucket(uint32_t field) { return (field & 0x1ffffffu) % NBUCKETS; }
+inline uint32_t field_from_parts(uint32_t bucket, uint32_t rest) { return rest * NBUCKETS + bucket; }
 #else
-inline uint32_t field_rest(uint32_t field) {
-  return field & (NRESTBINS - 1u);
-}
-inline uint32_t field_bucket(uint32_t field) {
-  return field >> RESTBITS;
-}
-inline uint32_t field_from_parts(uint32_t bucket, uint32_t rest) {
-  return (bucket << RESTBITS) | rest;
-}
+inline uint32_t field_rest(uint32_t field) { return field & (NRESTBINS - 1u); }
+inline uint32_t field_bucket(uint32_t field) { return field >> RESTBITS; }
+inline uint32_t field_from_parts(uint32_t bucket, uint32_t rest) { return (bucket << RESTBITS) | rest; }
 #endif
 // Exact-bin key (the bits below the bucket) of a round-R record's next collision field.
 template <unsigned R, bool GPU_COMPACT> inline uint32_t collision_rest(const uint32_t* g) {
 #if defined(MOM_SYCL_HAS_CUDA)
-  if constexpr (GPU_COMPACT && R == 0u)
-    return (g[0] >> 25) | ((g[1] >> 25) << 7);
+  if constexpr (GPU_COMPACT && R == 0u) return (g[0] >> 25) | ((g[1] >> 25) << 7);
 #endif
   return R == 0u ? field_rest(g[0]) : stored_rest(g[0]);
 }
@@ -157,9 +137,7 @@ template <unsigned R, bool GPU_COMPACT> inline uint32_t collision_rest(const uin
 // CUDA keeps aligned 16-byte records through level 2 and the natural 8-byte level 3 used by the
 // final collision round. Physical 16-slot tiling below retains aligned transactions without the
 // cache-alias penalty previously seen with dense late records in bucket-major order.
-constexpr unsigned level_fields(unsigned L) {
-  return NLEVELS - L;
-} // 5,4,3,2,1
+constexpr unsigned level_fields(unsigned L) { return NLEVELS - L; } // 5,4,3,2,1
 #if !defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_HAS_HIP) && !defined(MOM_SYCL_ADAPTIVECPP)
 constexpr unsigned LEVEL_U32_TBL[NLEVELS] = {5, 4, 3, 2, 1};
 #else
@@ -173,8 +151,7 @@ constexpr unsigned level_u32(unsigned L, bool gpu_compact = false) {
 #else
   constexpr unsigned CUDA_U32_TBL[NLEVELS] = {4, 4, 4, 4, 2};
 #endif
-  if (gpu_compact)
-    return CUDA_U32_TBL[L];
+  if (gpu_compact) return CUDA_U32_TBL[L];
 #endif
   return gpu_compact && L == 1 ? 4u : LEVEL_U32_TBL[L];
 }
@@ -202,28 +179,19 @@ inline void dense_l0_store(uint32_t* o, const uint32_t* f, uint32_t eh_index) {
 }
 
 // Read field k after the active collision field. Only level zero packs fields across words.
-template <bool GPU_COMPACT>
-inline uint32_t loadFollower(const uint32_t* g, unsigned level, unsigned k) {
-  if (level != 0)
-    return g[k + 1u];
+template <bool GPU_COMPACT> inline uint32_t loadFollower(const uint32_t* g, unsigned level, unsigned k) {
+  if (level != 0) return g[k + 1u];
 #if defined(MOM_SYCL_HAS_CUDA)
-  if constexpr (GPU_COMPACT)
-    return g[k] & 0x1ffffffu;
+  if constexpr (GPU_COMPACT) return g[k] & 0x1ffffffu;
 #endif
   switch (k) {
-  case 0:
-    return ((g[0] >> 25) & 0x7fu) | ((g[1] & 0x3ffffu) << 7);
-  case 1:
-    return (g[1] >> 18) | ((g[2] & 0x7ffu) << 14);
-  case 2:
-    return (g[2] >> 11) | ((g[3] & 0xfu) << 21);
-  default:
-    return (g[3] >> 4) & 0x01ffffffu;
+  case 0: return ((g[0] >> 25) & 0x7fu) | ((g[1] & 0x3ffffu) << 7);
+  case 1: return (g[1] >> 18) | ((g[2] & 0x7ffu) << 14);
+  case 2: return (g[2] >> 11) | ((g[3] & 0xfu) << 21);
+  default: return (g[3] >> 4) & 0x01ffffffu;
   }
 }
-inline uint32_t dense_l0_load_index(const uint32_t* g) {
-  return (g[3] >> 29) | ((g[4] & 0x007fffffu) << 3);
-}
+inline uint32_t dense_l0_load_index(const uint32_t* g) { return (g[3] >> 29) | ((g[4] & 0x007fffffu) << 3); }
 #if !defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_HAS_HIP) && !defined(MOM_SYCL_ADAPTIVECPP)
 using IntelU32x4 = uint32_t __attribute__((ext_vector_type(4)));
 static_assert(sizeof(IntelU32x4) == 16);
@@ -258,9 +226,7 @@ inline void dense_l0_store_compact(uint32_t* o, const uint32_t* f) {
   store_aligned_u32x4(o, f[1] | ((rest & 0x7fu) << 25), f[2] | ((rest >> 7) << 25), f[3], f[4]);
 #else
   store_aligned_u32x4(o, f[0] | ((f[1] & 0x7fu) << 25), (f[1] >> 7) | ((f[2] & 0x3fffu) << 18),
-                      (f[2] >> 14) | ((f[3] & 0x1fffffu) << 11),
-                      (f[3] >> 21) | ((f[4] & 0x01ffffffu) << 4));
+                      (f[2] >> 14) | ((f[3] & 0x1fffffu) << 11), (f[3] >> 21) | ((f[4] & 0x01ffffffu) << 4));
 #endif
 }
 #endif
-

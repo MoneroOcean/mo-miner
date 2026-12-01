@@ -171,9 +171,7 @@ function prepareSdkSources(target, input, output, environment = process.env) {
   if (gitCheckout) {env["GIT_ALLOW_PROTOCOL"] = "file";}
   const recipe = sdkSourceRecipe(target);
   /** @param {string} command @param {string[]} args @param {string} label */
-  function query(command, args, label) {
-    return sourceQuery(env, command, args, label);
-  }
+  function query(command, args, label) {return sourceQuery(env, command, args, label);}
   // Reject Git replacement objects/lazy fetches and symlinks before creating any output.
   /** @type {string[]} */ const failures = [];
   for (const [name, component] of Object.entries(selectedComponents)) {

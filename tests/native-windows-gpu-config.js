@@ -157,8 +157,7 @@ function windowsSdkFixture(suffix, runnerTemp) {
   fs.writeFileSync(overlayPath, JSON.stringify({"case-sensitive": false, roots}) + "\n", {flag: "wx"});
   const pins = {resultSha256: "1".repeat(64), descriptorSha256: "2".repeat(64), filesSha256: "3".repeat(64), overlaySha256: sha256(overlayPath)},
     sdk = {sourceRoot: sdkRoot, overlay: overlayPath, includeRoots: [...sdkRoots], libraryRoots: [path.join(sdkRoot, "msvc/lib")]};
-  return {root, sdkRoot, overlayPath, files, pins, sdk,
-    admitted: {root, sdkRoot, overlayPath, pins, sdk, files}};
+  return {root, sdkRoot, overlayPath, files, pins, sdk, admitted: {root, sdkRoot, overlayPath, pins, sdk, files}};
 }
 
 /** @param {import("node:test").TestContext} t */

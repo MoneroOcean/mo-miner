@@ -69,7 +69,7 @@ test.describe("NVIDIA Tensor Core deferred JIT lowering", () => {
     assert.ok(s8Load.includes("wmma.load.a.sync.aligned.m16n16k16.row.shared.s8"));
     assert.ok(s8Load.includes("wmma.load.b.sync.aligned.m16n16k16.col.shared.s8"));
     assert.match(matrix, /cvta\.to\.shared\.u64 p,%\[tile\]/);
-    assert.match(matrix, /: \[tile\] "l"\(reinterpret_cast<uintptr_t>\(tile\)\) \\\n\s*: "memory"\)/);
+    assert.match(matrix, /: \[tile\] "l"\(reinterpret_cast<uintptr_t>\(tile\)\)\s*\\\n\s*: "memory"\)/);
     assert.ok(extractCppBlock(matrix, "[[gnu::always_inline]] inline void wmma_mma_f16(uint32_t d[8], const uint32_t a[8],")
       .includes('wmma.mma.sync" SUFFIX ".m16n16k16.row.col.f32.f32'));
     const s8Mma = extractCppBlock(matrix, "[[gnu::always_inline]] inline void wmma_mma_s8(uint32_t d[8], const uint32_t a[2],");

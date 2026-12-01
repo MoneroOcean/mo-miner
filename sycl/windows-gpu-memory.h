@@ -34,23 +34,19 @@ inline MomGpuMemoryUse mom_windows_gpu_memory_use(const unsigned vendor_id) {
   }();
   MomGpuMemoryUse use;
   IDXGIFactory1* factory = nullptr;
-  if (!create_factory ||
-      FAILED(create_factory(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))))
+  if (!create_factory || FAILED(create_factory(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))))
     return use;
   for (UINT index = 0;; ++index) {
     IDXGIAdapter1* adapter = nullptr;
-    if (factory->EnumAdapters1(index, &adapter) != S_OK)
-      break;
+    if (factory->EnumAdapters1(index, &adapter) != S_OK) break;
     DXGI_ADAPTER_DESC1 description{};
     IDXGIAdapter3* adapter3 = nullptr;
     if (SUCCEEDED(adapter->GetDesc1(&description)) && description.VendorId == vendor_id &&
         !(description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) &&
-        SUCCEEDED(adapter->QueryInterface(__uuidof(IDXGIAdapter3),
-                                          reinterpret_cast<void**>(&adapter3)))) {
+        SUCCEEDED(adapter->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&adapter3)))) {
       DXGI_QUERY_VIDEO_MEMORY_INFO local{}, non_local{};
       if (SUCCEEDED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local)) &&
-          SUCCEEDED(
-              adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &non_local))) {
+          SUCCEEDED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &non_local))) {
         use.dedicated += local.CurrentUsage;
         use.shared += non_local.CurrentUsage;
         use.valid = true;

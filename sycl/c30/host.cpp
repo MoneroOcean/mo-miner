@@ -12,8 +12,7 @@
 namespace mom_c30::host {
 namespace {
 
-constexpr std::uint32_t kEdgeMask = (1u << kEdgeBits) - 1u;
-constexpr std::uint32_t kEdgeBlockMask = 63u;
+constexpr std::uint32_t kEdgeMask = (1u << kEdgeBits) - 1u, kEdgeBlockMask = 63u;
 
 #include "../little-endian.inc"
 
@@ -24,8 +23,8 @@ std::uint64_t rotate_left(const std::uint64_t value, const unsigned bits) {
 using Graph = std::unordered_map<std::uint32_t, std::uint32_t>;
 
 // Follow alternating U/V parent links with a bounded walk; the numeric endpoint spaces overlap.
-std::vector<std::uint32_t> create_path(const Graph& graph_u, const Graph& graph_v,
-                                       const bool starts_in_u, const std::uint32_t start) {
+std::vector<std::uint32_t> create_path(const Graph& graph_u, const Graph& graph_v, const bool starts_in_u,
+                                       const std::uint32_t start) {
   std::vector<std::uint32_t> path{start};
   path.reserve(64);
   bool in_u = starts_in_u;
@@ -41,8 +40,7 @@ std::vector<std::uint32_t> create_path(const Graph& graph_u, const Graph& graph_
 }
 
 // Reverse a nonempty forest path while retaining the alternating graph-side ownership.
-void reverse_path(Graph& graph_u, Graph& graph_v, const std::vector<std::uint32_t>& path,
-                  const bool starts_in_u) {
+void reverse_path(Graph& graph_u, Graph& graph_v, const std::vector<std::uint32_t>& path, const bool starts_in_u) {
   Graph* graphs[2] = {&graph_u, &graph_v};
   for (std::size_t i = path.size() - 1; i > 0; --i) {
     const unsigned remove = starts_in_u ? ((i - 1) & 1u) : !((i - 1) & 1u);
@@ -51,20 +49,16 @@ void reverse_path(Graph& graph_u, Graph& graph_v, const std::vector<std::uint32_
   }
 }
 
-
 } // namespace
 
 // Derive the graph key from the 32-byte header and little-endian nonce using BLAKE2b-256.
 SipKey graph_key(const std::array<std::uint8_t, 32>& header, const std::uint64_t nonce) {
   std::array<std::uint8_t, 40> header_nonce{};
   std::copy(header.begin(), header.end(), header_nonce.begin());
-  for (unsigned i = 0; i < sizeof(nonce); ++i)
-    header_nonce[32 + i] = static_cast<std::uint8_t>(nonce >> (i * 8));
+  for (unsigned i = 0; i < sizeof(nonce); ++i) header_nonce[32 + i] = static_cast<std::uint8_t>(nonce >> (i * 8));
 
   std::array<std::uint8_t, 32> digest{};
-  if (rx_blake2b_default(digest.data(), digest.size(), header_nonce.data(), header_nonce.size()) !=
-      0)
-    return {};
+  if (rx_blake2b_default(digest.data(), digest.size(), header_nonce.data(), header_nonce.size()) != 0) return {};
   return {load64_le_dev(digest.data()), load64_le_dev(digest.data() + 8), load64_le_dev(digest.data() + 16),
           load64_le_dev(digest.data() + 24)};
 }
@@ -75,49 +69,40 @@ Endpoints edge(const SipKey& key, const std::uint32_t nonce) {
   const std::uint32_t target = nonce & kEdgeBlockMask;
   const std::uint64_t first = static_cast<std::uint64_t>(nonce & ~kEdgeBlockMask);
   mom::SipHash<rotate_left> state{key.k0, key.k1, key.k2, key.k3};
-  std::uint64_t selected = 0;
-  std::uint64_t last = 0;
+  std::uint64_t selected = 0, last = 0;
   for (std::uint32_t i = 0; i <= kEdgeBlockMask; ++i) {
     last = state.hash<4, 8>(first + i);
-    if (i == target)
-      selected = last;
+    if (i == target) selected = last;
   }
   const std::uint64_t value = target == kEdgeBlockMask ? last : selected ^ last;
-  return {static_cast<std::uint32_t>(value) & kEdgeMask,
-          static_cast<std::uint32_t>(value >> 32) & kEdgeMask};
+  return {static_cast<std::uint32_t>(value) & kEdgeMask, static_cast<std::uint32_t>(value >> 32) & kEdgeMask};
 }
 
 // Regenerate sorted in-range nonces and require one unbranched 42-edge bipartite cycle.
 bool verify(const SipKey& key, const std::array<std::uint32_t, kProofSize>& edges) {
   std::array<std::uint32_t, 2 * kProofSize> endpoints{};
-  std::uint32_t xor_u = 0;
-  std::uint32_t xor_v = 0;
+  std::uint32_t xor_u = 0, xor_v = 0;
 
   for (unsigned i = 0; i < kProofSize; ++i) {
-    if (edges[i] > kEdgeMask || (i && edges[i] <= edges[i - 1]))
-      return false;
+    if (edges[i] > kEdgeMask || (i && edges[i] <= edges[i - 1])) return false;
     const Endpoints pair = edge(key, edges[i]);
     endpoints[2 * i] = pair.u;
     endpoints[2 * i + 1] = pair.v;
     xor_u ^= pair.u;
     xor_v ^= pair.v;
   }
-  if (xor_u || xor_v)
-    return false;
+  if (xor_u || xor_v) return false;
 
-  unsigned length = 0;
-  unsigned current = 0;
+  unsigned length = 0, current = 0;
   do {
     unsigned match = current;
     for (unsigned i = current; (i = (i + 2) % (2 * kProofSize)) != current;) {
       if (endpoints[i] == endpoints[current]) {
-        if (match != current)
-          return false;
+        if (match != current) return false;
         match = i;
       }
     }
-    if (match == current)
-      return false;
+    if (match == current) return false;
     current = match ^ 1;
     ++length;
   } while (current != 0);
@@ -138,19 +123,16 @@ std::array<std::uint8_t, 32> solution_hash(const std::array<std::uint32_t, kProo
 
 // Maintain a bipartite forest and return the first 42-edge cycle within the bounded host handoff.
 std::optional<std::array<Endpoints, kProofSize>> find_cycle(const std::vector<Endpoints>& edges) {
-  if (edges.size() > (1u << 22))
-    return std::nullopt;
+  if (edges.size() > (1u << 22)) return std::nullopt;
   Graph graph_u, graph_v;
   graph_u.reserve(edges.size());
   graph_v.reserve(edges.size());
 
   for (const Endpoints edge : edges) {
     const auto u_link = graph_u.find(edge.u);
-    if (u_link != graph_u.end() && u_link->second == edge.v)
-      continue;
+    if (u_link != graph_u.end() && u_link->second == edge.v) continue;
     const auto v_link = graph_v.find(edge.v);
-    if (v_link != graph_v.end() && v_link->second == edge.u)
-      continue;
+    if (v_link != graph_v.end() && v_link->second == edge.u) continue;
     const auto path_u = create_path(graph_u, graph_v, true, edge.u);
     const auto path_v = create_path(graph_u, graph_v, false, edge.v);
     std::size_t join_u = path_u.size(), join_v = path_v.size();
@@ -165,17 +147,14 @@ std::optional<std::array<Endpoints, kProofSize>> find_cycle(const std::vector<En
         }
     }
     if (join_u != path_u.size()) {
-      if (1 + join_u + join_v != kProofSize)
-        continue;
+      if (1 + join_u + join_v != kProofSize) continue;
       std::array<Endpoints, kProofSize> cycle{};
       std::size_t output = 0;
       cycle[output++] = edge;
       for (std::size_t i = 0; i < join_u; ++i)
-        cycle[output++] =
-            i & 1u ? Endpoints{path_u[i + 1], path_u[i]} : Endpoints{path_u[i], path_u[i + 1]};
+        cycle[output++] = i & 1u ? Endpoints{path_u[i + 1], path_u[i]} : Endpoints{path_u[i], path_u[i + 1]};
       for (std::size_t i = 0; i < join_v; ++i)
-        cycle[output++] =
-            i & 1u ? Endpoints{path_v[i], path_v[i + 1]} : Endpoints{path_v[i + 1], path_v[i]};
+        cycle[output++] = i & 1u ? Endpoints{path_v[i], path_v[i + 1]} : Endpoints{path_v[i + 1], path_v[i]};
       return cycle;
     }
     if (path_u.size() > path_v.size()) {

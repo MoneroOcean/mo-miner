@@ -19,58 +19,46 @@ static bool fail_alloc, throw_free, throw_wait;
 static std::uint64_t scratch_limit = 100;
 
 static void require(bool ok, const char* message) {
-  if (!ok)
-    throw std::logic_error(message);
+  if (!ok) throw std::logic_error(message);
 }
 namespace sycl {
 struct device {};
 struct queue {
   void wait_and_throw() const {
     ++ledger.waits;
-    if (throw_wait)
-      throw std::runtime_error("original wait failure");
+    if (throw_wait) throw std::runtime_error("original wait failure");
   }
 };
 
 template <typename T> T* malloc_device(std::size_t count, const queue&) {
-  if (fail_alloc)
-    return nullptr;
+  if (fail_alloc) return nullptr;
   T* pointer = new T[count]{};
   ledger.live.insert(pointer);
   ++ledger.allocations;
   return pointer;
 }
 
-template <typename T> T* malloc_shared(std::size_t count, const queue& q) {
-  return malloc_device<T>(count, q);
-}
+template <typename T> T* malloc_shared(std::size_t count, const queue& q) { return malloc_device<T>(count, q); }
 
 template <typename T> void free(T* pointer, const queue&) {
-  if (!pointer)
-    return;
+  if (!pointer) return;
   void* raw = pointer;
-  if (!ledger.live.erase(raw))
-    ledger.invalid_free = true;
+  if (!ledger.live.erase(raw)) ledger.invalid_free = true;
   ++ledger.free_calls;
   ++ledger.frees[raw];
   delete[] pointer;
-  if (throw_free)
-    throw std::runtime_error("USM free failure");
+  if (throw_free) throw std::runtime_error("USM free failure");
 }
 } // namespace sycl
 template <typename Fn> void sycl_cleanup_noexcept(const char*, Fn&& fn) noexcept {
   try {
     fn();
-  } catch (...) {
-    ++ledger.suppressed;
-  }
+  } catch (...) { ++ledger.suppressed; }
 }
 #include "usm.inc"
 struct Result {};
 constexpr std::size_t WORDS = 2;
-static std::uint64_t xelishashv3_scratch_capacity(const sycl::device&) {
-  return scratch_limit;
-}
+static std::uint64_t xelishashv3_scratch_capacity(const sycl::device&) { return scratch_limit; }
 class State {
 public:
   sycl::device device;
@@ -101,38 +89,60 @@ static void allocate_all(State& state) {
 
 static void cleanup_cases() {
   reset();
-  { State state; allocate_all(state); }
-  require(ledger.free_calls == 5 && ledger.waits == 1 && ledger.live.empty() &&
-              !ledger.invalid_free,
+  {
+    State state;
+    allocate_all(state);
+  }
+  require(ledger.free_calls == 5 && ledger.waits == 1 && ledger.live.empty() && !ledger.invalid_free,
           "ordinary teardown leaked or repeated a resource");
   reset();
-  { State state; allocate_all(state); throw_free = true; }
-  require(ledger.free_calls == 5 && ledger.suppressed == 5 && ledger.live.empty() &&
-              !ledger.invalid_free,
+  {
+    State state;
+    allocate_all(state);
+    throw_free = true;
+  }
+  require(ledger.free_calls == 5 && ledger.suppressed == 5 && ledger.live.empty() && !ledger.invalid_free,
           "throwing frees did not detach every resource");
   reset();
-  { State state; allocate_all(state); throw_free = true; throw_wait = true; }
+  {
+    State state;
+    allocate_all(state);
+    throw_free = true;
+    throw_wait = true;
+  }
   require(ledger.free_calls == 5 && ledger.suppressed == 6 && ledger.live.empty(),
           "a failed teardown wait skipped a free");
 }
 
 static void grow_cases() {
   reset();
-  { State state; state.scratch = mom_usm_alloc<std::uint64_t>(state.queue, WORDS, false, "old");
-    state.capacity = 1; auto* const old = state.scratch.get(); fail_alloc = true;
+  {
+    State state;
+    state.scratch = mom_usm_alloc<std::uint64_t>(state.queue, WORDS, false, "old");
+    state.capacity = 1;
+    auto* const old = state.scratch.get();
+    fail_alloc = true;
     bool caught = false;
-    try { state.ensure(2); } catch (const std::string&) { caught = true; }
+    try {
+      state.ensure(2);
+    } catch (const std::string&) { caught = true; }
     require(caught && state.scratch.get() == old && state.capacity == 1 && ledger.free_calls == 0,
             "failed scratch growth discarded the old allocation");
-    fail_alloc = false; }
+    fail_alloc = false;
+  }
   reset();
-  { State state; state.scratch = mom_usm_alloc<std::uint64_t>(state.queue, WORDS, false, "old");
-    state.capacity = 1; auto* const old = state.scratch.get(); throw_free = true;
+  {
+    State state;
+    state.scratch = mom_usm_alloc<std::uint64_t>(state.queue, WORDS, false, "old");
+    state.capacity = 1;
+    auto* const old = state.scratch.get();
+    throw_free = true;
     state.ensure(2);
     auto* const replacement = state.scratch.get();
-    require(replacement != old && state.capacity == 2 && ledger.free_calls == 1 &&
-                ledger.frees[old] == 1 && !ledger.live.count(old) && ledger.live.count(replacement),
-            "scratch growth did not commit the replacement exactly once"); }
+    require(replacement != old && state.capacity == 2 && ledger.free_calls == 1 && ledger.frees[old] == 1 &&
+                !ledger.live.count(old) && ledger.live.count(replacement),
+            "scratch growth did not commit the replacement exactly once");
+  }
   require(ledger.free_calls == 2 && ledger.live.empty() && !ledger.invalid_free,
           "replacement teardown leaked or repeated a free");
 }

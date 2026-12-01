@@ -91,21 +91,19 @@ static_assert(Result::kCapacity == GPU_MAX_HITS);
 
 inline bool np_equal(const uint8_t* a, const uint8_t* b, const unsigned count) {
   uint8_t difference = 0;
-  for (unsigned i = 0; i < count; ++i)
-    difference |= static_cast<uint8_t>(a[i] ^ b[i]);
+  for (unsigned i = 0; i < count; ++i) difference |= static_cast<uint8_t>(a[i] ^ b[i]);
   return difference == 0;
 }
 
 // Evaluate the complete requested nonce batch with consensus ECC and report its first
 // Result::kCapacity qualifying hashes. The caller accounts for the entire batch, so keep hashing it.
-static int scan_host(const uint8_t* input, unsigned extra_bytes, uint64_t first, unsigned count,
-                     const uint8_t* target, bool is_test, uint8_t* output, uint64_t* pnonce) {
+static int scan_host(const uint8_t* input, unsigned extra_bytes, uint64_t first, unsigned count, const uint8_t* target,
+                     bool is_test, uint8_t* output, uint64_t* pnonce) {
   int hits = 0;
   for (unsigned i = 0; i < count; ++i) {
     uint8_t hash[32];
     const uint64_t nonce = first + i;
-    if (np_hash_one(input, input + 32, nonce, hash, extra_bytes) &&
-        (is_test || mom_meets_target_be(hash, target)) &&
+    if (np_hash_one(input, input + 32, nonce, hash, extra_bytes) && (is_test || mom_meets_target_be(hash, target)) &&
         hits < static_cast<int>(Result::kCapacity)) {
       pnonce[hits] = nonce;
       std::memcpy(output + hits * 32, hash, 32);
@@ -118,15 +116,14 @@ static int scan_host(const uint8_t* input, unsigned extra_bytes, uint64_t first,
 // Re-hash staged device candidates with consensus math and keep those inside the batch that meet
 // the target. A failing candidate (for example from an unstable GPU) is logged and dropped so the
 // rest of the job keeps mining instead of stopping until the pool's next job.
-static int verify_candidates(const uint8_t* input, unsigned extra_bytes, uint64_t first,
-                             unsigned count, const uint8_t* target, const uint64_t* candidates,
-                             unsigned candidate_count, uint8_t* output, uint64_t* pnonce) {
+static int verify_candidates(const uint8_t* input, unsigned extra_bytes, uint64_t first, unsigned count,
+                             const uint8_t* target, const uint64_t* candidates, unsigned candidate_count,
+                             uint8_t* output, uint64_t* pnonce) {
   int hits = 0;
   for (unsigned i = 0; i < candidate_count && hits < static_cast<int>(Result::kCapacity); ++i) {
     const uint64_t candidate = candidates[i];
     uint8_t hash[32];
-    if (candidate - first >= count ||
-        !np_hash_one(input, input + 32, candidate, hash, extra_bytes) ||
+    if (candidate - first >= count || !np_hash_one(input, input + 32, candidate, hash, extra_bytes) ||
         !mom_meets_target_be(hash, target)) {
       std::fprintf(stderr, "NexaPoW dropped GPU candidate %llu that failed host verification\n",
                    static_cast<unsigned long long>(candidate));
@@ -147,9 +144,7 @@ static int verify_candidates(const uint8_t* input, unsigned extra_bytes, uint64_
 static_assert(sycl_pipeline::SearchResult::kCapacity == Result::kCapacity);
 
 // Release device state before the compiler runtime unloads without escaping exceptions.
-void nexapow_cleanup_states() noexcept {
-  clearPersistentDeviceStates<State>("nexapow");
-}
+void nexapow_cleanup_states() noexcept { clearPersistentDeviceStates<State>("nexapow"); }
 
 #include "host.inc"
 #endif
@@ -159,22 +154,20 @@ void nexapow_cleanup_states() noexcept {
 using namespace mom_nexapow;
 
 // Validate the work-blob ABI and dispatch a serialized nonce batch without altering its fixed extranonce.
-int nexapow(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint8_t* output,
-            uint8_t*, uint64_t* pnonce, const uint8_t* target, const uint8_t*, unsigned intensity,
-            bool is_test, bool is_benchmark, const std::string& dev) {
+int nexapow(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint8_t* output, uint8_t*, uint64_t* pnonce,
+            const uint8_t* target, const uint8_t*, unsigned intensity, bool is_test, bool is_benchmark,
+            const std::string& dev) {
   if (!mom::job_boundary::valid_nexapow_size(input_size) || !intensity)
     throw std::string("nexapow requires a 40-, 44-, or 48-byte work blob and nonzero intensity");
-  if (!input || !output || !pnonce || (!target && !is_test))
-    throw std::string("nexapow received null work pointers");
+  if (!input || !output || !pnonce || (!target && !is_test)) throw std::string("nexapow received null work pointers");
 #ifndef MOM_NEXAPOW_HOST_TEST
   if (!mom::job_boundary::padded_u32_range_fits(intensity, sycl_pipeline::kWorkGroup))
     throw std::string("nexapow intensity is too large");
 #endif
   const unsigned extra_bytes = input_size - 40;
   const bool recorded_test = is_test && input_size == 48u;
-  if (recorded_test &&
-      (!np_equal(input, kRecordedHeader, 32) || !np_equal(input + 32, kRecordedExtranonce, 8) ||
-       !np_equal(input + 40, kRecordedMinerNonceBytes, 8)))
+  if (recorded_test && (!np_equal(input, kRecordedHeader, 32) || !np_equal(input + 32, kRecordedExtranonce, 8) ||
+                        !np_equal(input + 40, kRecordedMinerNonceBytes, 8)))
     throw std::string("nexapow test requires the recorded Echelon vector");
 
 #ifndef MOM_NEXAPOW_HOST_TEST
@@ -187,18 +180,15 @@ int nexapow(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint8
   (void)is_benchmark;
   (void)dev;
   const int hits = scan_host(input, extra_bytes, first, count, target, is_test, output, pnonce);
-  if (hits && recorded_test && !np_equal(output, kRecordedHash, 32))
-    throw std::string("nexapow host vector mismatch");
+  if (hits && recorded_test && !np_equal(output, kRecordedHash, 32)) throw std::string("nexapow host vector mismatch");
   return hits;
 #else
   // Validation knobs: test or require the staged GPU search instead of the recorded/host routes.
   const bool staged_test = is_test && mom_env_flag("MOM_NEXAPOW_STAGED_TEST").value_or(false);
-  const bool staged_required =
-      staged_test || mom_env_flag("MOM_NEXAPOW_STAGED_REQUIRE").value_or(false);
+  const bool staged_required = staged_test || mom_env_flag("MOM_NEXAPOW_STAGED_REQUIRE").value_or(false);
   // CPU CI runs the existing one-nonce SYCL ECC/search fallback, not just the SHA probe plus
   // host ECC. This test-only route avoids the multi-GiB staged table without changing mining.
-  const bool portable_cpu_test = is_test && !is_benchmark && state.device.is_cpu() &&
-                                 mom_portable_test_requested();
+  const bool portable_cpu_test = is_test && !is_benchmark && state.device.is_cpu() && mom_portable_test_requested();
   if (portable_cpu_test && staged_required)
     throw std::string("NexaPoW monolithic CPU test conflicts with required staged search");
   if (recorded_test && !staged_test && !portable_cpu_test) {
@@ -212,36 +202,27 @@ int nexapow(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint8
   std::string reason;
   if (!portable_cpu_test && state.portable.ensure(state.queue, state.device, &reason)) {
     if (mom_env_flag("MOM_NEXAPOW_STAGED_LOG").value_or(false) && !state.staged_logged) {
-      std::fprintf(
-          stderr,
-          "NexaPoW staged SYCL active (field=%s, table=%s, points=%u, bytes=%llu, count=%u)\n",
-          staged_field_name(state.device), state.portable.table_name(),
-          state.portable.table_points(),
-          static_cast<unsigned long long>(state.portable.table_bytes()),
-          count);
+      std::fprintf(stderr, "NexaPoW staged SYCL active (field=%s, table=%s, points=%u, bytes=%llu, count=%u)\n",
+                   staged_field_name(state.device), state.portable.table_name(), state.portable.table_points(),
+                   static_cast<unsigned long long>(state.portable.table_bytes()), count);
       state.staged_logged = true;
     }
     uint64_t candidates[Result::kCapacity];
     uint8_t test_target[32];
-    if (is_test)
-      std::memset(test_target, 0xff, sizeof(test_target));
+    if (is_test) std::memset(test_target, 0xff, sizeof(test_target));
     const uint8_t* portable_target = is_test ? test_target : target;
     // Once search can submit work, a failure must abort rather than reuse its queue for fallback.
-    const uint32_t candidate_count = state.portable.search(
-        state.queue, input, input + 32, first, portable_target, count, extra_bytes, candidates);
+    const uint32_t candidate_count =
+        state.portable.search(state.queue, input, input + 32, first, portable_target, count, extra_bytes, candidates);
     if (!candidate_count) {
-      if (recorded_test)
-        throw std::string("NexaPoW staged SYCL recorded vector found no candidate");
-      if (is_test)
-        throw std::string("NexaPoW staged SYCL test found no candidate");
+      if (recorded_test) throw std::string("NexaPoW staged SYCL recorded vector found no candidate");
+      if (is_test) throw std::string("NexaPoW staged SYCL test found no candidate");
       return 0;
     }
-    const int hits = verify_candidates(input, extra_bytes, first, count, portable_target,
-                                       candidates, candidate_count, output, pnonce);
-    if (is_test && !hits)
-      throw std::string("NexaPoW staged SYCL candidate verification failed");
-    if (recorded_test &&
-        (pnonce[0] != kRecordedMinerNonce || !np_equal(output, kRecordedHash, 32)))
+    const int hits = verify_candidates(input, extra_bytes, first, count, portable_target, candidates, candidate_count,
+                                       output, pnonce);
+    if (is_test && !hits) throw std::string("NexaPoW staged SYCL candidate verification failed");
+    if (recorded_test && (pnonce[0] != kRecordedMinerNonce || !np_equal(output, kRecordedHash, 32)))
       throw std::string("NexaPoW staged SYCL recorded vector mismatch");
     return hits;
   }
@@ -259,41 +240,33 @@ int nexapow(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint8
   Result found{};
   MomSyclHostTransferGuard host_transfers(state.queue, "nexapow monolithic host transfers");
   state.queue.memcpy(state.header, input, 32);
-  if (extra_bytes)
-    state.queue.memcpy(state.extranonce, input + 32, extra_bytes);
-  if (is_test)
-    state.queue.memset(state.target, 0xff, 32);
-  else
-    state.queue.memcpy(state.target, target, 32);
+  if (extra_bytes) state.queue.memcpy(state.extranonce, input + 32, extra_bytes);
+  if (is_test) state.queue.memset(state.target, 0xff, 32);
+  else state.queue.memcpy(state.target, target, 32);
   state.queue.memset(state.result, 0, sizeof(Result));
   const uint8_t* header = state.header;
   const uint8_t* extranonce = state.extranonce;
   const uint8_t* device_target = state.target;
   Result* result = state.result;
   const sycl::event search_event = state.queue.submit([&](sycl::handler& handler) {
-    handler.parallel_for<SearchKernel>(
-        sycl::range<1>(count), [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+    handler.parallel_for<SearchKernel>(sycl::range<1>(count), [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
       const uint64_t miner_nonce = first + id[0];
       uint8_t hash[32];
-      if (!np_hash_one(header, extranonce, miner_nonce, hash, extra_bytes))
-        return;
+      if (!np_hash_one(header, extranonce, miner_nonce, hash, extra_bytes)) return;
       if (mom_meets_target_be(hash, device_target)) {
-        using Atomic =
-            sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
-                             sycl::access::address_space::global_space>;
+        using Atomic = sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
+                                        sycl::access::address_space::global_space>;
         const uint32_t index = Atomic(result->count).fetch_add(1);
         if (index < Result::kCapacity) {
           result->miner_nonce[index] = miner_nonce;
-          for (unsigned i = 0; i < 32; ++i)
-            result->hash[index][i] = hash[i];
+          for (unsigned i = 0; i < 32; ++i) result->hash[index][i] = hash[i];
         }
       }
     });
   });
   sycl_wait_and_throw(search_event, state.device);
   sycl_wait_and_throw(state.queue.memcpy(&found, state.result, sizeof(found)), state.device);
-  if (!found.count)
-    return 0;
+  if (!found.count) return 0;
   const uint32_t hits = std::min(found.count, Result::kCapacity);
   for (uint32_t index = 0; index < hits; ++index) {
     pnonce[index] = found.miner_nonce[index];

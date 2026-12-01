@@ -91,9 +91,7 @@ using namespace mom_beamhash3;
 // Profiling distinguishes device-wide capacity from this compiled collision kernel's limit.
 // Never query/build a kernel bundle on the ordinary mining path.
 template <class KernelName>
-static void beamhash3_log_kernel_limit(const sycl::context& context,
-                                       const sycl::device& device,
-                                       const bool paired,
+static void beamhash3_log_kernel_limit(const sycl::context& context, const sycl::device& device, const bool paired,
                                        const unsigned selected_workgroup) {
   try {
     const auto platform_name = device.get_platform().get_info<sycl::info::platform::name>();
@@ -103,20 +101,16 @@ static void beamhash3_log_kernel_limit(const sycl::context& context,
     std::fprintf(stderr,
                  "beamhash3 compact round1 kernel-limit platform=%.120s paired=%u "
                  "selected_wg=%u device_max=%zu dim0_max=%zu local_mem=%zu",
-                 platform_name.c_str(), paired ? 1u : 0u, selected_workgroup,
-                 device_max, dim0_max, local_mem);
+                 platform_name.c_str(), paired ? 1u : 0u, selected_workgroup, device_max, dim0_max, local_mem);
     try {
       auto bundle = sycl::get_kernel_bundle<KernelName, sycl::bundle_state::executable>(
           context, std::vector<sycl::device>{device});
       auto kernel = bundle.template get_kernel<KernelName>();
-      const size_t kernel_max = kernel.template get_info<
-          sycl::info::kernel_device_specific::work_group_size>(device);
+      const size_t kernel_max = kernel.template get_info<sycl::info::kernel_device_specific::work_group_size>(device);
       std::fprintf(stderr, " kernel_max=%zu\n", kernel_max);
     } catch (const std::exception& error) {
       std::fprintf(stderr, " kernel_max=unavailable reason=%.160s\n", error.what());
-    } catch (...) {
-      std::fprintf(stderr, " kernel_max=unavailable\n");
-    }
+    } catch (...) { std::fprintf(stderr, " kernel_max=unavailable\n"); }
   } catch (...) {
     // The query is profiling-only; report failure without changing solver behavior.
     std::fprintf(stderr, "beamhash3 compact round1 kernel-limit query=unavailable\n");
@@ -133,10 +127,9 @@ static void beamhash3_log_kernel_limit(const sycl::context& context,
 //   mining (!is_test): the full Wagner solve; writes [count:u8][count*104-byte solution] to solution_out.
 int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const unsigned input_size,
               uint8_t* const solution_out, uint64_t* const /*pnonce*/, const uint8_t* const target,
-              const unsigned intensity, const bool is_test, const bool is_benchmark,
-              const std::string& dev_str) {
-  mom_equihash::pow::require_entry("beamhash3", input, input_size, BLOB_BYTES, solution_out, target,
-                                   intensity, is_test, is_benchmark);
+              const unsigned intensity, const bool is_test, const bool is_benchmark, const std::string& dev_str) {
+  mom_equihash::pow::require_entry("beamhash3", input, input_size, BLOB_BYTES, solution_out, target, intensity, is_test,
+                                   is_benchmark);
   State& state = persistentDeviceState<State>(dev_str);
   std::lock_guard<std::mutex> lock(state.mutex);
   state.ensure_io();
@@ -153,8 +146,7 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
     // Dump the first BEAMHASH3_TEST_ROWS raw 448-bit leaf rows.
     const size_t rows_bytes = (size_t)BEAMHASH3_TEST_ROWS * ROW_BYTES;
     std::memset(state.rows, 0, rows_bytes);
-    sycl_wait_and_throw(submit_gen_test(state.queue, state.prePow, state.rows),
-                        state.device);
+    sycl_wait_and_throw(submit_gen_test(state.queue, state.prePow, state.rows), state.device);
     mom_equihash::pow::emit_test_rows(solution_out, state.rows, rows_bytes);
     return 1;
   }
@@ -164,8 +156,7 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
   static const bool prof = mom_env_flag("MOM_BEAMHASH3_PROF").value_or(false);
   const bool log = is_test || prof;
   const unsigned wg = beamhash3_workgroup(state.device);
-  if (!wg)
-    throw std::string("BeamHash3 requires more local memory than this device provides");
+  if (!wg) throw std::string("BeamHash3 requires more local memory than this device provides");
   state.ensure_arenas(log);
   std::memset(solution_out, 0, SMALL_BLOB_SOL_LEN);
   const uint64_t t_start = mom_now_ms();
@@ -186,10 +177,8 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
   constexpr bool cuda_async_default = false;
 #endif
   // Diagnostic override of the per-OS default above.
-  static const bool cuda_async_enabled =
-      mom_env_flag("MOM_BEAMHASH3_CUDA_ASYNC").value_or(cuda_async_default);
-  const bool async_cuda = cuda_layout && !prof && cuda_async_enabled;
-  const bool async_pipeline = async_fused || async_cuda;
+  static const bool cuda_async_enabled = mom_env_flag("MOM_BEAMHASH3_CUDA_ASYNC").value_or(cuda_async_default);
+  const bool async_cuda = cuda_layout && !prof && cuda_async_enabled, async_pipeline = async_fused || async_cuda;
   sycl::event fused_tail;
 #if !defined(MOM_SYCL_PORTABLE_OPENCL)
   const bool compact_layout = beam_compact_enabled(state.device);
@@ -201,9 +190,8 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
     *state.cand_count = 0;
     // B580 uses measured per-round workgroup sizes: 768 for ordinary collision rounds, 640 for paired
     // round 1, and 1024 for paired round 4 when each fits the device.
-    const bool compact_pair_partitions =
-        sycl_is_level_zero_gpu(state.device) &&
-        sycl_workgroup_fits(state.device, 768, COMPACT_PAIRED_COLLISION_LOCAL_BYTES);
+    const bool compact_pair_partitions = sycl_is_level_zero_gpu(state.device) &&
+                                         sycl_workgroup_fits(state.device, 768, COMPACT_PAIRED_COLLISION_LOCAL_BYTES);
     const unsigned compact_round_wg =
         sycl_is_level_zero_gpu(state.device) &&
                 sycl_workgroup_fits(state.device, 768,
@@ -212,13 +200,11 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
             ? 768
             : wg;
     const unsigned compact_pair_round_wg =
-        compact_pair_partitions &&
-                sycl_workgroup_fits(state.device, 1024, COMPACT_PAIRED_COLLISION_LOCAL_BYTES)
+        compact_pair_partitions && sycl_workgroup_fits(state.device, 1024, COMPACT_PAIRED_COLLISION_LOCAL_BYTES)
             ? 1024
             : compact_round_wg;
     const unsigned compact_pair_round1_wg =
-        compact_pair_partitions &&
-                sycl_workgroup_fits(state.device, 640, COMPACT_PAIRED_COLLISION_LOCAL_BYTES)
+        compact_pair_partitions && sycl_workgroup_fits(state.device, 640, COMPACT_PAIRED_COLLISION_LOCAL_BYTES)
             ? 640
             : compact_round_wg;
     static unsigned compact_profile_call = 0;
@@ -227,76 +213,70 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
     const bool compact_profile = prof && compact_profile_call++ == (is_test ? 0u : 1u);
     uint64_t compact_stage_start = compact_profile ? mom_now_ms() : 0;
     auto compact_stage_done = [&](const char* name, sycl::event event) {
-      if (!compact_profile)
-        return;
+      if (!compact_profile) return;
       sycl_wait_and_throw(event, state.device);
       const uint64_t now = mom_now_ms();
-      std::fprintf(stderr, "beamhash3 compact %s: %llu ms\n", name,
-                   (unsigned long long)(now - compact_stage_start));
+      std::fprintf(stderr, "beamhash3 compact %s: %llu ms\n", name, (unsigned long long)(now - compact_stage_start));
       std::fflush(stderr);
       compact_stage_start = now;
     };
 #if defined(MOM_BEAMHASH3_ESIMD)
     // MOM_BEAMHASH3_ESIMD=0 is a diagnostic opt-out of the ESIMD compact seed kernel.
-    const bool use_esimd_seed = sycl_is_level_zero_gpu(state.device) &&
-                                mom_env_flag("MOM_BEAMHASH3_ESIMD").value_or(true);
+    const bool use_esimd_seed =
+        sycl_is_level_zero_gpu(state.device) && mom_env_flag("MOM_BEAMHASH3_ESIMD").value_or(true);
 #endif
     q.memset(state.compact_ns[0], 0, (size_t)compact_nbuckets(0) * sizeof(uint32_t));
 #if defined(MOM_BEAMHASH3_ESIMD)
-    auto compact_event =
-        use_esimd_seed ? submit_compact_seed_esimd(q, state.prePow, state.compact[0],
-                                                   state.compact_ns[0])
-                       : submit_compact_seed(q, state.prePow, state.compact[0],
-                                             state.compact_ns[0], wg);
+    auto compact_event = use_esimd_seed
+                             ? submit_compact_seed_esimd(q, state.prePow, state.compact[0], state.compact_ns[0])
+                             : submit_compact_seed(q, state.prePow, state.compact[0], state.compact_ns[0], wg);
 #else
-    auto compact_event = submit_compact_seed(q, state.prePow, state.compact[0],
-                                             state.compact_ns[0], wg);
+    auto compact_event = submit_compact_seed(q, state.prePow, state.compact[0], state.compact_ns[0], wg);
 #endif
     compact_stage_done("seed", compact_event);
 #if !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL)
     if (compact_profile && sycl_is_level_zero_gpu(state.device)) {
       if (compact_pair_partitions)
-        beamhash3_log_kernel_limit<BeamCompactRoundKernel<1, true>>(
-            state.queue.get_context(), state.device, true, compact_pair_round1_wg);
+        beamhash3_log_kernel_limit<BeamCompactRoundKernel<1, true>>(state.queue.get_context(), state.device, true,
+                                                                    compact_pair_round1_wg);
       else
-        beamhash3_log_kernel_limit<BeamCompactRoundKernel<1, false>>(
-            state.queue.get_context(), state.device, false, compact_round_wg);
+        beamhash3_log_kernel_limit<BeamCompactRoundKernel<1, false>>(state.queue.get_context(), state.device, false,
+                                                                     compact_round_wg);
     }
 #endif
     q.memset(state.compact_ns[1], 0, (size_t)compact_nbuckets(1) * sizeof(uint32_t));
     if (compact_pair_partitions)
-      compact_event = submit_compact_round<1, true>(
-          q, state.compact[0], state.compact_ns[0], state.compact[1], state.compact_ns[1], state.cand,
-          state.cand_count, State::CAND_CAP, compact_pair_round1_wg);
+      compact_event =
+          submit_compact_round<1, true>(q, state.compact[0], state.compact_ns[0], state.compact[1], state.compact_ns[1],
+                                        state.cand, state.cand_count, State::CAND_CAP, compact_pair_round1_wg);
     else
-      compact_event = submit_compact_round<1>(
-          q, state.compact[0], state.compact_ns[0], state.compact[1], state.compact_ns[1], state.cand,
-          state.cand_count, State::CAND_CAP, compact_round_wg);
+      compact_event =
+          submit_compact_round<1>(q, state.compact[0], state.compact_ns[0], state.compact[1], state.compact_ns[1],
+                                  state.cand, state.cand_count, State::CAND_CAP, compact_round_wg);
     compact_stage_done("round 1", compact_event);
     q.memset(state.compact_ns[0], 0, (size_t)compact_nbuckets(2) * sizeof(uint32_t));
-    compact_event = submit_compact_round<2>(
-        q, state.compact[1], state.compact_ns[1], state.compact[0], state.compact_ns[0], state.cand,
-        state.cand_count, State::CAND_CAP, compact_round_wg);
+    compact_event =
+        submit_compact_round<2>(q, state.compact[1], state.compact_ns[1], state.compact[0], state.compact_ns[0],
+                                state.cand, state.cand_count, State::CAND_CAP, compact_round_wg);
     compact_stage_done("round 2", compact_event);
     q.memset(state.compact_ns[1], 0, (size_t)compact_nbuckets(3) * sizeof(uint32_t));
-    compact_event = submit_compact_round<3>(
-        q, state.compact[0], state.compact_ns[0], state.compact[1], state.compact_ns[1], state.cand,
-        state.cand_count, State::CAND_CAP, compact_round_wg);
+    compact_event =
+        submit_compact_round<3>(q, state.compact[0], state.compact_ns[0], state.compact[1], state.compact_ns[1],
+                                state.cand, state.cand_count, State::CAND_CAP, compact_round_wg);
     compact_stage_done("round 3", compact_event);
     q.memset(state.compact_ns[0], 0, (size_t)compact_nbuckets(4) * sizeof(uint32_t));
     if (compact_pair_partitions)
-      compact_event = submit_compact_round<4, true>(
-          q, state.compact[1], state.compact_ns[1], state.compact[0], state.compact_ns[0], state.cand,
-          state.cand_count, State::CAND_CAP, compact_pair_round_wg);
+      compact_event =
+          submit_compact_round<4, true>(q, state.compact[1], state.compact_ns[1], state.compact[0], state.compact_ns[0],
+                                        state.cand, state.cand_count, State::CAND_CAP, compact_pair_round_wg);
     else
-      compact_event = submit_compact_round<4>(
-          q, state.compact[1], state.compact_ns[1], state.compact[0], state.compact_ns[0], state.cand,
-          state.cand_count, State::CAND_CAP, compact_round_wg);
+      compact_event =
+          submit_compact_round<4>(q, state.compact[1], state.compact_ns[1], state.compact[0], state.compact_ns[0],
+                                  state.cand, state.cand_count, State::CAND_CAP, compact_round_wg);
     compact_stage_done("round 4", compact_event);
-    auto compact_tail = submit_compact_final_thin(
-        q, reinterpret_cast<const BeamLevel4Row*>(state.compact[0].get()),
-        state.compact_ns[0], state.compact[1], state.cand, state.cand_count, State::CAND_CAP,
-        compact_round_wg);
+    auto compact_tail = submit_compact_final_thin(q, reinterpret_cast<const BeamLevel4Row*>(state.compact[0].get()),
+                                                  state.compact_ns[0], state.compact[1], state.cand, state.cand_count,
+                                                  State::CAND_CAP, compact_round_wg);
     compact_stage_done("round 5", compact_tail);
     sycl_wait_and_throw(compact_tail, state.device);
     if (log) {
@@ -311,12 +291,10 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
     // gpu-tuning.js scatter_workgroup.
     const unsigned scatter_wg = beam_env_workgroup(
         state.device, "MOM_BEAMHASH3_SCATTER_WG",
-        sycl_default_workgroup(state.device, {16, 32, 64, 128}, 128, 0,
-                               GENERIC_SCATTER_LOCAL_BYTES_PER_ITEM),
-        1024, GENERIC_SCATTER_LOCAL_BYTES_PER_ITEM);
+        sycl_default_workgroup(state.device, {16, 32, 64, 128}, 128, 0, GENERIC_SCATTER_LOCAL_BYTES_PER_ITEM), 1024,
+        GENERIC_SCATTER_LOCAL_BYTES_PER_ITEM);
 
-    for (unsigned i = 0; i <= NUM_ROUNDS; ++i)
-      state.mixed_count[i] = 0;
+    for (unsigned i = 0; i <= NUM_ROUNDS; ++i) state.mixed_count[i] = 0;
     *state.cand_count = 0;
     // GEN FUSION: there is no separate gen kernel / level-0 arena. Round-1 scatter regenerates each leaf
     // in-kernel (slot == leaf index), so round 1's "input count" is simply all 2^25 leaves.
@@ -327,16 +305,12 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
     // preserves the linear oslot as the tree-log source ID while eliminating levels 1..4's linear arena.
     const uint64_t t_gen0 = prof ? mom_now_ms() : 0;
     auto gen_clear = q.memset(state.bucket_ns[0], 0, (size_t)NBUCKETS * sizeof(uint32_t));
-    if (!async_pipeline)
-      sycl_wait_and_throw(gen_clear, state.device);
-    auto gen_scatter =
-        submit_mix_scatter<1>(q, nullptr, (uint32_t)NUM_ENTRIES, state.bucket[0],
-                              state.bucket_ns[0], scatter_wg, state.prePow);
-    if (!async_pipeline)
-      sycl_wait_and_throw(gen_scatter, state.device);
+    if (!async_pipeline) sycl_wait_and_throw(gen_clear, state.device);
+    auto gen_scatter = submit_mix_scatter<1>(q, nullptr, (uint32_t)NUM_ENTRIES, state.bucket[0], state.bucket_ns[0],
+                                             scatter_wg, state.prePow);
+    if (!async_pipeline) sycl_wait_and_throw(gen_scatter, state.device);
     if (prof) {
-      std::fprintf(stderr, "beamhash3 gen/mix/scatter r1: %llu ms\n",
-                   (unsigned long long)(mom_now_ms() - t_gen0));
+      std::fprintf(stderr, "beamhash3 gen/mix/scatter r1: %llu ms\n", (unsigned long long)(mom_now_ms() - t_gen0));
       std::fflush(stderr);
     }
 
@@ -348,13 +322,11 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
       constexpr unsigned CUR = L & 1u;
       constexpr unsigned NEXT = R & 1u;
       uint32_t in_count = 0;
-      if (!async_pipeline)
-        in_count = std::min<uint32_t>(state.mixed_count[L], (uint32_t)MIXED_CAP);
+      if (!async_pipeline) in_count = std::min<uint32_t>(state.mixed_count[L], (uint32_t)MIXED_CAP);
       if constexpr (R < NUM_ROUNDS)
         if (!cuda_layout) {
           auto clear = q.memset(state.bucket_ns[NEXT], 0, (size_t)NBUCKETS * sizeof(uint32_t));
-          if (!async_fused)
-            sycl_wait_and_throw(clear, state.device);
+          if (!async_fused) sycl_wait_and_throw(clear, state.device);
         }
       const uint64_t t_co = prof ? mom_now_ms() : 0;
       uint64_t t_collide_done = 0;
@@ -362,55 +334,39 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
         // NVIDIA keeps a linear/coalesced handoff: the direct fused random wide writes regress by
         // 8--33% there. One reusable max-stride bucket and one reusable linear arena still fit in
         // 6.76 GiB, while preserving the packed source-ID representation and fused leaf generation.
-        auto collide = submit_collide<R, false, false>(
-            q, state.bucket[0], state.bucket_ns[0], state.linear_mixed,
-            state.mixed_count + R, state.tree[R], nullptr, nullptr, wg);
-        if (async_cuda)
-          fused_tail = collide;
-        else
-          sycl_wait_and_throw(collide, state.device);
+        auto collide = submit_collide<R, false, false>(q, state.bucket[0], state.bucket_ns[0], state.linear_mixed,
+                                                       state.mixed_count + R, state.tree[R], nullptr, nullptr, wg);
+        if (async_cuda) fused_tail = collide;
+        else sycl_wait_and_throw(collide, state.device);
         t_collide_done = prof ? mom_now_ms() : 0;
         if constexpr (R < NUM_ROUNDS) {
           auto clear = q.memset(state.bucket_ns[0], 0, (size_t)NBUCKETS * sizeof(uint32_t));
-          if (async_cuda)
-            fused_tail = clear;
-          else
-            sycl_wait_and_throw(clear, state.device);
+          if (async_cuda) fused_tail = clear;
+          else sycl_wait_and_throw(clear, state.device);
           const uint32_t out_count =
-              async_cuda ? (uint32_t)MIXED_CAP
-                         : std::min<uint32_t>(state.mixed_count[R], (uint32_t)MIXED_CAP);
+              async_cuda ? (uint32_t)MIXED_CAP : std::min<uint32_t>(state.mixed_count[R], (uint32_t)MIXED_CAP);
           auto scatter =
               async_cuda
-                  ? submit_mix_scatter<R + 1, true>(q, state.linear_mixed, out_count,
-                                                    state.bucket[0], state.bucket_ns[0], scatter_wg,
-                                                    state.prePow, state.mixed_count + R)
-                  : submit_mix_scatter<R + 1, false>(q, state.linear_mixed,
-                                                     out_count, state.bucket[0], state.bucket_ns[0],
-                                                     scatter_wg, state.prePow, nullptr);
-          if (async_cuda)
-            fused_tail = scatter;
-          else
-            sycl_wait_and_throw(scatter, state.device);
+                  ? submit_mix_scatter<R + 1, true>(q, state.linear_mixed, out_count, state.bucket[0],
+                                                    state.bucket_ns[0], scatter_wg, state.prePow, state.mixed_count + R)
+                  : submit_mix_scatter<R + 1, false>(q, state.linear_mixed, out_count, state.bucket[0],
+                                                     state.bucket_ns[0], scatter_wg, state.prePow, nullptr);
+          if (async_cuda) fused_tail = scatter;
+          else sycl_wait_and_throw(scatter, state.device);
         }
       } else {
         if (level_zero_layout) {
           auto collide = submit_collide<R, true, true>(
-              q, state.bucket[CUR], state.bucket_ns[CUR], state.final_mixed,
-              state.mixed_count + R, state.tree[R], R < NUM_ROUNDS ? state.bucket[NEXT] : nullptr,
-              R < NUM_ROUNDS ? state.bucket_ns[NEXT] : nullptr, wg);
-          if (async_fused)
-            fused_tail = collide;
-          else
-            sycl_wait_and_throw(collide, state.device);
+              q, state.bucket[CUR], state.bucket_ns[CUR], state.final_mixed, state.mixed_count + R, state.tree[R],
+              R < NUM_ROUNDS ? state.bucket[NEXT] : nullptr, R < NUM_ROUNDS ? state.bucket_ns[NEXT] : nullptr, wg);
+          if (async_fused) fused_tail = collide;
+          else sycl_wait_and_throw(collide, state.device);
         } else {
           auto collide = submit_collide<R, true, false>(
-              q, state.bucket[CUR], state.bucket_ns[CUR], state.final_mixed,
-              state.mixed_count + R, state.tree[R], R < NUM_ROUNDS ? state.bucket[NEXT] : nullptr,
-              R < NUM_ROUNDS ? state.bucket_ns[NEXT] : nullptr, wg);
-          if (async_fused)
-            fused_tail = collide;
-          else
-            sycl_wait_and_throw(collide, state.device);
+              q, state.bucket[CUR], state.bucket_ns[CUR], state.final_mixed, state.mixed_count + R, state.tree[R],
+              R < NUM_ROUNDS ? state.bucket[NEXT] : nullptr, R < NUM_ROUNDS ? state.bucket_ns[NEXT] : nullptr, wg);
+          if (async_fused) fused_tail = collide;
+          else sycl_wait_and_throw(collide, state.device);
         }
       }
       if (!async_pipeline && (prof || log)) {
@@ -422,11 +378,11 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
           {
             std::vector<uint32_t> ns(NBUCKETS);
             MomSyclHostTransferGuard bucket_count_transfer(q, "beamhash3 bucket count readback");
-            sycl_wait_and_throw(q.memcpy(ns.data(), state.bucket_ns[cuda_layout ? 0 : CUR],
-                                         (size_t)NBUCKETS * sizeof(uint32_t)), state.device);
+            sycl_wait_and_throw(
+                q.memcpy(ns.data(), state.bucket_ns[cuda_layout ? 0 : CUR], (size_t)NBUCKETS * sizeof(uint32_t)),
+                state.device);
             for (uint32_t v : ns)
-              if (v > maxns)
-                maxns = v;
+              if (v > maxns) maxns = v;
           }
           if (cuda_layout) {
             std::fprintf(stderr,
@@ -436,11 +392,9 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
                          (unsigned long long)(t_end - t_collide_done), maxns, (unsigned)NSLOTS,
                          state.mixed_count[R] > MIXED_CAP ? " (OVERFLOW)" : "");
           } else {
-            std::fprintf(
-                stderr,
-                "beamhash3 round %u: in=%u out=%u  collide/advance=%llu ms  maxbucket=%u/%u%s\n", R,
-                in_count, out, (unsigned long long)(t_end - t_co), maxns, (unsigned)NSLOTS,
-                state.mixed_count[R] > MIXED_CAP ? " (OVERFLOW)" : "");
+            std::fprintf(stderr, "beamhash3 round %u: in=%u out=%u  collide/advance=%llu ms  maxbucket=%u/%u%s\n", R,
+                         in_count, out, (unsigned long long)(t_end - t_co), maxns, (unsigned)NSLOTS,
+                         state.mixed_count[R] > MIXED_CAP ? " (OVERFLOW)" : "");
           }
         } else {
           std::fprintf(stderr, "beamhash3 round %u: in=%u out=%u%s\n", R, in_count, out,
@@ -455,8 +409,7 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
     do_round(std::integral_constant<unsigned, 4>{});
     do_round(std::integral_constant<unsigned, 5>{});
     // mixed_count[5] is shared USM; complete the queued chain before the host sizes the final launch.
-    if (async_pipeline)
-      sycl_wait_and_throw(fused_tail, state.device);
+    if (async_pipeline) sycl_wait_and_throw(fused_tail, state.device);
     if (async_pipeline && log) {
       for (unsigned R = 1; R <= NUM_ROUNDS; ++R) {
         const uint32_t in = std::min<uint32_t>(state.mixed_count[R - 1], (uint32_t)MIXED_CAP);
@@ -470,14 +423,11 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
     // Final: level-5 survivors with merged 24-bit == 0 -> walk tree -> 32 distinct leaf indices.
     // (Leaf index == level-0 slot; recovery needs only the tree[] logs.)
     BeamLevels lv;
-    for (unsigned L = 0; L <= NUM_ROUNDS; ++L)
-      lv.tree[L] = state.tree[L];
-    const uint32_t fin_count =
-        std::min<uint32_t>(state.mixed_count[NUM_ROUNDS], (uint32_t)MIXED_CAP);
-    sycl_wait_and_throw(
-        submit_final(q, cuda_layout ? state.linear_mixed : state.final_mixed,
-                     fin_count, lv, state.cand, state.cand_count, State::CAND_CAP),
-        state.device);
+    for (unsigned L = 0; L <= NUM_ROUNDS; ++L) lv.tree[L] = state.tree[L];
+    const uint32_t fin_count = std::min<uint32_t>(state.mixed_count[NUM_ROUNDS], (uint32_t)MIXED_CAP);
+    sycl_wait_and_throw(submit_final(q, cuda_layout ? state.linear_mixed : state.final_mixed, fin_count, lv, state.cand,
+                                     state.cand_count, State::CAND_CAP),
+                        state.device);
   }
 
   const uint32_t cand_count = std::min<uint32_t>(*state.cand_count, State::CAND_CAP);
@@ -493,8 +443,7 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
   size_t distinct_count = 0;
   if (cand_count) {
     std::vector<BeamCandidate> cand_h(cand_count);
-    sycl_wait_and_throw(q.memcpy(cand_h.data(), state.cand, cand_count * sizeof(BeamCandidate)),
-                        state.device);
+    sycl_wait_and_throw(q.memcpy(cand_h.data(), state.cand, cand_count * sizeof(BeamCandidate)), state.device);
 
     const uint8_t* extranonce = input + PREWORK_BYTES + NONCE_BYTES; // 4 bytes
 
@@ -502,8 +451,7 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
     for (uint32_t ci = 0; ci < cand_count; ++ci) {
       const uint32_t* leaves = cand_h[ci].leaves;
       // Defensive: the device already filtered repeated leaves.
-      if (!mom_equihash::pow::leaves_distinct(leaves, NUM_LEAVES))
-        continue;
+      if (!mom_equihash::pow::leaves_distinct(leaves, NUM_LEAVES)) continue;
       std::array<uint8_t, 104> sol{};
       compress_indices(leaves, sol.data());
       std::memcpy(sol.data() + 100, extranonce, 4);
@@ -540,19 +488,15 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
       forced = seen[best].data();
     }
     n_solutions = static_cast<int>(mom_equihash::pow::pack_solutions(
-        seen, 104, SMALL_BLOB_SOL_LEN, forced != nullptr, solution_out,
-        [&](const auto& proof) -> const uint8_t* {
-      if (forced)
-        return proof.data() == forced ? forced : nullptr;
-      if (is_test || is_benchmark || packed == 0)
-        return proof.data();
+        seen, 104, SMALL_BLOB_SOL_LEN, forced != nullptr, solution_out, [&](const auto& proof) -> const uint8_t* {
+      if (forced) return proof.data() == forced ? forced : nullptr;
+      if (is_test || is_benchmark || packed == 0) return proof.data();
       uint8_t digest[32];
       mom_equihash::pow::sha256(proof.data(), proof.size(), digest);
       return beam_target_reached(digest, packed) ? proof.data() : nullptr;
     }));
     if (log) {
-      std::fprintf(stderr, "beamhash3 emitted solutions=%d (of %zu distinct):\n", n_solutions,
-                   distinct_count);
+      std::fprintf(stderr, "beamhash3 emitted solutions=%d (of %zu distinct):\n", n_solutions, distinct_count);
       mom_equihash::pow::log_solutions(solution_out, 104);
     }
   }
@@ -564,7 +508,6 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
   }
 
   // Bench and mining report distinct proofs (Sol/s); mining submits the solution_out[0] payload.
-  if (is_test)
-    return n_solutions > 0 ? 1 : 0;
+  if (is_test) return n_solutions > 0 ? 1 : 0;
   return (int)distinct_count;
 }

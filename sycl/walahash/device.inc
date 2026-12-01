@@ -14,9 +14,7 @@ class AmdFinalKernel;
 namespace esimd = sycl::ext::intel::esimd;
 #endif
 
-inline uint64_t rotl64(uint64_t v, unsigned n) {
-  return (v << n) | (v >> (64 - n));
-}
+inline uint64_t rotl64(uint64_t v, unsigned n) { return (v << n) | (v >> (64 - n)); }
 
 // Accumulate four packed int8 products; unsupported backends retain the scalar-equivalent path.
 template <bool Native> inline int32_t dot4(uint32_t a, uint32_t b, int32_t c) {
@@ -33,8 +31,7 @@ template <bool Native> inline int32_t dot4(uint32_t a, uint32_t b, int32_t c) {
     return static_cast<int32_t>(result);
   }
 #elif !defined(MOM_SYCL_ADAPTIVECPP) && !defined(WALAHASH_ESIMD)
-  if constexpr (Native)
-    return sycl::ext::oneapi::dot_acc(a, b, c);
+  if constexpr (Native) return sycl::ext::oneapi::dot_acc(a, b, c);
 #endif
   return c + static_cast<uint8_t>(a) * static_cast<uint8_t>(b) +
          static_cast<uint8_t>(a >> 8) * static_cast<uint8_t>(b >> 8) +
@@ -45,24 +42,19 @@ template <bool Native> inline int32_t dot4(uint32_t a, uint32_t b, int32_t c) {
 // Check the generated matrix with the consensus floating-elimination tolerance.
 static unsigned matrix_rank(const uint8_t matrix[4096]) {
   double a[4096];
-  for (unsigned i = 0; i < 4096; ++i)
-    a[i] = matrix[i];
+  for (unsigned i = 0; i < 4096; ++i) a[i] = matrix[i];
   bool selected[64]{};
   unsigned rank = 0;
   for (unsigned col = 0; col < 64; ++col) {
     unsigned row = 0;
-    while (row < 64 && (selected[row] || sycl::fabs(a[row * 64 + col]) <= 1e-9))
-      ++row;
-    if (row == 64)
-      continue;
+    while (row < 64 && (selected[row] || sycl::fabs(a[row * 64 + col]) <= 1e-9)) ++row;
+    if (row == 64) continue;
     ++rank;
     selected[row] = true;
-    for (unsigned j = col + 1; j < 64; ++j)
-      a[row * 64 + j] /= a[row * 64 + col];
+    for (unsigned j = col + 1; j < 64; ++j) a[row * 64 + j] /= a[row * 64 + col];
     for (unsigned i = 0; i < 64; ++i)
       if (i != row && sycl::fabs(a[i * 64 + col]) > 1e-9)
-        for (unsigned j = col + 1; j < 64; ++j)
-          a[i * 64 + j] -= a[row * 64 + j] * a[i * 64 + col];
+        for (unsigned j = col + 1; j < 64; ++j) a[i * 64 + j] -= a[row * 64 + j] * a[i * 64 + col];
   }
   return rank;
 }
@@ -80,8 +72,7 @@ static void make_matrix(const uint8_t hash[32], uint8_t matrix[4096]) {
       s0 ^= s3;
       s2 ^= t;
       s3 = rotl64(s3, 45);
-      for (unsigned j = 0; j < 16; ++j)
-        matrix[i + j] = static_cast<uint8_t>((v >> (4 * j)) & 15);
+      for (unsigned j = 0; j < 16; ++j) matrix[i + j] = static_cast<uint8_t>((v >> (4 * j)) & 15);
     }
   while (matrix_rank(matrix) != 64);
 }
@@ -187,13 +178,11 @@ template <unsigned FullRounds = 24> inline void sha3f(uint64_t st[25]) {
 // Hash a fixed 32-byte input with SHA3-256 domain separation.
 inline void sha3_256(uint8_t out[32], const uint8_t in[32]) {
   uint64_t st[25]{};
-  for (unsigned i = 0; i < 4; ++i)
-    st[i] = load64_le_dev(in + 8 * i);
+  for (unsigned i = 0; i < 4; ++i) st[i] = load64_le_dev(in + 8 * i);
   st[4] ^= 0x06;
   st[16] ^= 0x8000000000000000ULL;
   sha3f(st);
-  for (unsigned i = 0; i < 32; ++i)
-    out[i] = static_cast<uint8_t>(st[i / 8] >> (8 * (i % 8)));
+  for (unsigned i = 0; i < 32; ++i) out[i] = static_cast<uint8_t>(st[i / 8] >> (8 * (i % 8)));
 }
 
 #if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
@@ -216,7 +205,8 @@ inline void sha3_words64(uint32_t io[8]) {
 #include "amd-wmma.inc"
 #endif
 
-#if defined(WALAHASH_ESIMD) || defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA) || defined(MOM_SYCL_HAS_HIP)
+#if defined(WALAHASH_ESIMD) || defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA) || \
+    defined(MOM_SYCL_HAS_HIP)
 #if defined(__clang__) || defined(__GNUC__)
 #define MOM_WALAHASH_ALWAYS_INLINE inline __attribute__((always_inline))
 #else
@@ -224,8 +214,7 @@ inline void sha3_words64(uint32_t io[8]) {
 #endif
 // Apply a compile-time BLAKE3 message schedule so device code avoids dynamic permutation. The shared
 // b3_compress_words with unrolled rounds cost the release Arc B580 and A770 builds 1.2% and 1.0%.
-template <unsigned R>
-MOM_WALAHASH_ALWAYS_INLINE void b3_fixed_round(uint32_t st[16], const uint32_t m[16]) {
+template <unsigned R> MOM_WALAHASH_ALWAYS_INLINE void b3_fixed_round(uint32_t st[16], const uint32_t m[16]) {
   constexpr const uint8_t* sc = B3_MSG[R];
   b3_g(st, 0, 4, 8, 12, m[sc[0]], m[sc[1]]);
   b3_g(st, 1, 5, 9, 13, m[sc[2]], m[sc[3]]);
@@ -238,8 +227,8 @@ MOM_WALAHASH_ALWAYS_INLINE void b3_fixed_round(uint32_t st[16], const uint32_t m
 }
 
 // Compress one fixed-size block; the fixed-size paths consume only the eight chaining-value words.
-MOM_WALAHASH_ALWAYS_INLINE void b3_fixed(uint32_t out[8], const uint32_t cv[8],
-                                         const uint32_t m[16], uint32_t len, uint32_t flags) {
+MOM_WALAHASH_ALWAYS_INLINE void b3_fixed(uint32_t out[8], const uint32_t cv[8], const uint32_t m[16], uint32_t len,
+                                         uint32_t flags) {
   uint32_t st[16] = {cv[0],    cv[1],    cv[2],    cv[3],    cv[4], cv[5], cv[6], cv[7],
                      B3_IV[0], B3_IV[1], B3_IV[2], B3_IV[3], 0,     0,     len,   flags};
   b3_fixed_round<0>(st, m);
@@ -249,8 +238,7 @@ MOM_WALAHASH_ALWAYS_INLINE void b3_fixed(uint32_t out[8], const uint32_t cv[8],
   b3_fixed_round<4>(st, m);
   b3_fixed_round<5>(st, m);
   b3_fixed_round<6>(st, m);
-  for (unsigned i = 0; i < 8; ++i)
-    out[i] = st[i] ^ st[i + 8];
+  for (unsigned i = 0; i < 8; ++i) out[i] = st[i] ^ st[i + 8];
 }
 
 struct Blake3Cv {
@@ -260,14 +248,13 @@ struct Blake3Cv {
 // Cache the invariant first 64 bytes of an 80-byte work header.
 MOM_WALAHASH_ALWAYS_INLINE void b3_first_block_cv(Blake3Cv& cv, const uint8_t* input) {
   uint32_t m[16];
-  for (unsigned i = 0; i < 16; ++i)
-    m[i] = load32_le_dev(input + 4 * i);
+  for (unsigned i = 0; i < 16; ++i) m[i] = load32_le_dev(input + 4 * i);
   b3_fixed(cv.words, B3_IV, m, 64, 1);
 }
 
 // Hash the nonce-bearing header tail using the cached first-block chaining value.
-MOM_WALAHASH_ALWAYS_INLINE void b3_80_from_cv(uint32_t out[8], const Blake3Cv& cv,
-                                              const uint8_t* tail, uint64_t nonce) {
+MOM_WALAHASH_ALWAYS_INLINE void b3_80_from_cv(uint32_t out[8], const Blake3Cv& cv, const uint8_t* tail,
+                                              uint64_t nonce) {
   uint32_t m[16]{};
   m[0] = load32_le_dev(tail);
   m[1] = load32_le_dev(tail + 4);
@@ -279,31 +266,20 @@ MOM_WALAHASH_ALWAYS_INLINE void b3_80_from_cv(uint32_t out[8], const Blake3Cv& c
 // Hash a fixed 32-byte value with the BLAKE3 root flags.
 MOM_WALAHASH_ALWAYS_INLINE void b3_32(uint32_t out[8], const uint32_t input[8]) {
   uint32_t m[16]{};
-  for (unsigned i = 0; i < 8; ++i)
-    m[i] = input[i];
+  for (unsigned i = 0; i < 8; ++i) m[i] = input[i];
   b3_fixed(out, B3_IV, m, 32, 11);
 }
 #undef MOM_WALAHASH_ALWAYS_INLINE
 struct KeccakWord {
   uint32_t lo, hi;
 };
-inline KeccakWord operator^(KeccakWord a, KeccakWord b) {
-  return {a.lo ^ b.lo, a.hi ^ b.hi};
-}
-inline KeccakWord operator&(KeccakWord a, KeccakWord b) {
-  return {a.lo & b.lo, a.hi & b.hi};
-}
-inline KeccakWord operator|(KeccakWord a, KeccakWord b) {
-  return {a.lo | b.lo, a.hi | b.hi};
-}
-inline KeccakWord operator~(KeccakWord a) {
-  return {~a.lo, ~a.hi};
-}
+inline KeccakWord operator^(KeccakWord a, KeccakWord b) { return {a.lo ^ b.lo, a.hi ^ b.hi}; }
+inline KeccakWord operator&(KeccakWord a, KeccakWord b) { return {a.lo & b.lo, a.hi & b.hi}; }
+inline KeccakWord operator|(KeccakWord a, KeccakWord b) { return {a.lo | b.lo, a.hi | b.hi}; }
+inline KeccakWord operator~(KeccakWord a) { return {~a.lo, ~a.hi}; }
 #ifdef WALAHASH_ESIMD
 // Implement Keccak chi with ESIMD lane logic for the packed state.
-inline KeccakWord keccak_chi(KeccakWord a, KeccakWord b, KeccakWord c) {
-  return a ^ (~b & c);
-}
+inline KeccakWord keccak_chi(KeccakWord a, KeccakWord b, KeccakWord c) { return a ^ (~b & c); }
 #endif
 inline KeccakWord& operator^=(KeccakWord& a, KeccakWord b) {
   a.lo ^= b.lo;
@@ -314,17 +290,12 @@ inline KeccakWord& operator^=(KeccakWord& a, KeccakWord b) {
 // Rotate bit-interleaved even/odd halves; odd shifts also swap the halves.
 template <unsigned N> inline KeccakWord keccak_rotl(KeccakWord a) {
 #ifdef WALAHASH_ESIMD
-  if constexpr ((N & 1) == 0)
-    return {sycl::rotate(a.lo, N / 2u), sycl::rotate(a.hi, N / 2u)};
-  else
-    return {sycl::rotate(a.hi, (N + 1) / 2u), sycl::rotate(a.lo, N / 2u)};
+  if constexpr ((N & 1) == 0) return {sycl::rotate(a.lo, N / 2u), sycl::rotate(a.hi, N / 2u)};
+  else return {sycl::rotate(a.hi, (N + 1) / 2u), sycl::rotate(a.lo, N / 2u)};
 #else
   if constexpr ((N & 1) == 0)
-    return {mom_rotate(a.lo, static_cast<uint32_t>(N / 2u)),
-            mom_rotate(a.hi, static_cast<uint32_t>(N / 2u))};
-  else
-    return {mom_rotate(a.hi, static_cast<uint32_t>((N + 1) / 2u)),
-            mom_rotate(a.lo, static_cast<uint32_t>(N / 2u))};
+    return {mom_rotate(a.lo, static_cast<uint32_t>(N / 2u)), mom_rotate(a.hi, static_cast<uint32_t>(N / 2u))};
+  else return {mom_rotate(a.hi, static_cast<uint32_t>((N + 1) / 2u)), mom_rotate(a.lo, static_cast<uint32_t>(N / 2u))};
 #endif
 }
 
@@ -348,8 +319,7 @@ inline uint32_t keccak_expand(uint32_t x) {
 
 // Convert a little-endian 64-bit lane into even/odd-bit halves for packed permutation.
 inline KeccakWord keccak_pack(uint32_t lo, uint32_t hi) {
-  return {keccak_compact(lo) | (keccak_compact(hi) << 16),
-          keccak_compact(lo >> 1) | (keccak_compact(hi >> 1) << 16)};
+  return {keccak_compact(lo) | (keccak_compact(hi) << 16), keccak_compact(lo >> 1) | (keccak_compact(hi >> 1) << 16)};
 }
 
 // Recover the ordinary 64-bit lane words from their bit-interleaved halves.
@@ -358,25 +328,21 @@ inline void keccak_unpack(KeccakWord a, uint32_t& lo, uint32_t& hi) {
   hi = keccak_expand(a.lo >> 16) | keccak_expand(a.hi >> 16) << 1;
 }
 struct KeccakState {
-  KeccakWord a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18,
-      a19, a20, a21, a22, a23, a24;
+  KeccakWord a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22,
+      a23, a24;
 };
-constexpr uint32_t KECCAK_RC_LO[24] = {1, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 0,
-                                       1, 1, 1, 1, 0, 0, 0, 0, 1, 0, 1, 0};
-constexpr uint32_t KECCAK_RC_HI[24] = {
-    0,          0x89,       0x8000008b, 0x80008080, 0x8b,       0x8000,     0x80008088, 0x80000082,
-    0xb,        0xa,        0x8082,     0x8003,     0x808b,     0x8000000b, 0x8000008a, 0x80000081,
-    0x80000081, 0x80000008, 0x83,       0x80008003, 0x80008088, 0x80000088, 0x8000,     0x80008082};
+constexpr uint32_t KECCAK_RC_LO[24] = {1, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 0, 1, 0};
+constexpr uint32_t KECCAK_RC_HI[24] = {0,          0x89,       0x8000008b, 0x80008080, 0x8b,       0x8000,
+                                       0x80008088, 0x80000082, 0xb,        0xa,        0x8082,     0x8003,
+                                       0x808b,     0x8000000b, 0x8000008a, 0x80000081, 0x80000081, 0x80000008,
+                                       0x83,       0x80008003, 0x80008088, 0x80000088, 0x8000,     0x80008082};
 // Apply one Keccak-f round to the bit-interleaved state.
 inline void keccak_round(KeccakState& a, KeccakWord rc) {
-  const KeccakWord c0 = a.a0 ^ a.a5 ^ a.a10 ^ a.a15 ^ a.a20,
-                   c1 = a.a1 ^ a.a6 ^ a.a11 ^ a.a16 ^ a.a21,
-                   c2 = a.a2 ^ a.a7 ^ a.a12 ^ a.a17 ^ a.a22,
-                   c3 = a.a3 ^ a.a8 ^ a.a13 ^ a.a18 ^ a.a23,
+  const KeccakWord c0 = a.a0 ^ a.a5 ^ a.a10 ^ a.a15 ^ a.a20, c1 = a.a1 ^ a.a6 ^ a.a11 ^ a.a16 ^ a.a21,
+                   c2 = a.a2 ^ a.a7 ^ a.a12 ^ a.a17 ^ a.a22, c3 = a.a3 ^ a.a8 ^ a.a13 ^ a.a18 ^ a.a23,
                    c4 = a.a4 ^ a.a9 ^ a.a14 ^ a.a19 ^ a.a24;
-  const KeccakWord d0 = c4 ^ keccak_rotl<1>(c1), d1 = c0 ^ keccak_rotl<1>(c2),
-                   d2 = c1 ^ keccak_rotl<1>(c3), d3 = c2 ^ keccak_rotl<1>(c4),
-                   d4 = c3 ^ keccak_rotl<1>(c0);
+  const KeccakWord d0 = c4 ^ keccak_rotl<1>(c1), d1 = c0 ^ keccak_rotl<1>(c2), d2 = c1 ^ keccak_rotl<1>(c3),
+                   d3 = c2 ^ keccak_rotl<1>(c4), d4 = c3 ^ keccak_rotl<1>(c0);
   a.a0 ^= d0;
   a.a5 ^= d0;
   a.a10 ^= d0;
@@ -427,8 +393,8 @@ inline void keccak_round(KeccakState& a, KeccakWord rc) {
   a.a11 = keccak_rotl<6>(a.a7);
   a.a7 = keccak_rotl<3>(a.a10);
   a.a10 = keccak_rotl<1>(t);
-  const KeccakWord b0 = a.a0, b1 = a.a1, b5 = a.a5, b6 = a.a6, b10 = a.a10, b11 = a.a11,
-                   b15 = a.a15, b16 = a.a16, b20 = a.a20, b21 = a.a21;
+  const KeccakWord b0 = a.a0, b1 = a.a1, b5 = a.a5, b6 = a.a6, b10 = a.a10, b11 = a.a11, b15 = a.a15, b16 = a.a16,
+                   b20 = a.a20, b21 = a.a21;
 #ifdef WALAHASH_ESIMD
   a.a0 = keccak_chi(a.a0, a.a1, a.a2);
   a.a1 = keccak_chi(a.a1, a.a2, a.a3);
@@ -507,13 +473,10 @@ inline void sha3_words_init(KeccakState& a, const uint32_t io[8]) {
 inline void sha3_words_finish(KeccakState& a, uint32_t io[8]) {
   // SHA3-256 exposes only the first four lanes. Complete round 24 for that output row instead of
   // transforming the other 21 lanes that WalaHash immediately discards.
-  const KeccakWord c0 = a.a0 ^ a.a5 ^ a.a10 ^ a.a15 ^ a.a20,
-                   c1 = a.a1 ^ a.a6 ^ a.a11 ^ a.a16 ^ a.a21,
-                   c2 = a.a2 ^ a.a7 ^ a.a12 ^ a.a17 ^ a.a22,
-                   c3 = a.a3 ^ a.a8 ^ a.a13 ^ a.a18 ^ a.a23,
+  const KeccakWord c0 = a.a0 ^ a.a5 ^ a.a10 ^ a.a15 ^ a.a20, c1 = a.a1 ^ a.a6 ^ a.a11 ^ a.a16 ^ a.a21,
+                   c2 = a.a2 ^ a.a7 ^ a.a12 ^ a.a17 ^ a.a22, c3 = a.a3 ^ a.a8 ^ a.a13 ^ a.a18 ^ a.a23,
                    c4 = a.a4 ^ a.a9 ^ a.a14 ^ a.a19 ^ a.a24;
-  const KeccakWord x0 = a.a0 ^ c4 ^ keccak_rotl<1>(c1),
-                   x1 = keccak_rotl<44>(a.a6 ^ c0 ^ keccak_rotl<1>(c2)),
+  const KeccakWord x0 = a.a0 ^ c4 ^ keccak_rotl<1>(c1), x1 = keccak_rotl<44>(a.a6 ^ c0 ^ keccak_rotl<1>(c2)),
                    x2 = keccak_rotl<43>(a.a12 ^ c1 ^ keccak_rotl<1>(c3)),
                    x3 = keccak_rotl<21>(a.a18 ^ c2 ^ keccak_rotl<1>(c4)),
                    x4 = keccak_rotl<14>(a.a24 ^ c3 ^ keccak_rotl<1>(c0));
@@ -538,8 +501,7 @@ inline void sha3_words(uint32_t io[8]) {
   a.a4 = {2, 1};
   a.a16 = {0, 0x80000000};
 #pragma unroll 1
-  for (unsigned r = 0; r < 24; ++r)
-    keccak_round(a, {KECCAK_RC_LO[r], KECCAK_RC_HI[r]});
+  for (unsigned r = 0; r < 24; ++r) keccak_round(a, {KECCAK_RC_LO[r], KECCAK_RC_HI[r]});
   keccak_unpack(a.a0, io[0], io[1]);
   keccak_unpack(a.a1, io[2], io[3]);
   keccak_unpack(a.a2, io[4], io[5]);
@@ -550,8 +512,7 @@ inline void sha3_words(uint32_t io[8]) {
   // initial SHA3 state. The remaining rounds stay rolled to avoid inflating per-thread registers.
   keccak_round(a, {KECCAK_RC_LO[0], KECCAK_RC_HI[0]});
 #pragma unroll 1
-  for (unsigned r = 1; r < 23; ++r)
-    keccak_round(a, {KECCAK_RC_LO[r], KECCAK_RC_HI[r]});
+  for (unsigned r = 1; r < 23; ++r) keccak_round(a, {KECCAK_RC_LO[r], KECCAK_RC_HI[r]});
   sha3_words_finish(a, io);
 #endif
 }

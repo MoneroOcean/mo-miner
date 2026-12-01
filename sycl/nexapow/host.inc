@@ -1,6 +1,5 @@
 // Recorded-vector verification and staged-backend policy for the host dispatcher.
-static void test_recorded_vector(State& state, const uint8_t* input, uint8_t* output,
-                                 uint64_t* nonce) {
+static void test_recorded_vector(State& state, const uint8_t* input, uint8_t* output, uint64_t* nonce) {
   uint8_t serialized[49], mining_hash[32], final_hash[32];
   np_nonce_bytes(input, input + 32, kRecordedMinerNonce, serialized);
   nexapow_test_sha256d_49(state.queue, serialized, mining_hash);
@@ -15,8 +14,7 @@ static void test_recorded_vector(State& state, const uint8_t* input, uint8_t* ou
 // Describe the compiled field policy; AdaptiveCpp selects its representation at device JIT time.
 static const char* staged_field_name(const sycl::device& device) {
 #if defined(MOM_NEXAPOW_SYCL_NATIVE_FIELD)
-  if (mom_is_cuda(device))
-    return "nvptx-native";
+  if (mom_is_cuda(device)) return "nvptx-native";
   return "portable-10x26";
 #elif defined(MOM_NEXAPOW_PORTABLE_FIELD32)
   (void)device;

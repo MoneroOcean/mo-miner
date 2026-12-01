@@ -5,13 +5,15 @@
 
 namespace { unsigned queries = 0; }
 extern "C" int clGetPlatformIDs(cl_uint, cl_platform_id*, cl_uint* count) {
-  ++queries; *count = 0; return CL_PLATFORM_NOT_FOUND_KHR;
+  ++queries;
+  *count = 0;
+  return CL_PLATFORM_NOT_FOUND_KHR;
 }
 namespace ocl {
 decltype(::clGetPlatformIDs)* clGetPlatformIDs_ptr = &::clGetPlatformIDs;
 bool loadOCLLibrary() { return true; }
 void unloadOCLLibrary() {}
-}
+} // namespace ocl
 
 int main(int argc, char** argv) {
   const bool negative = argc == 2 && std::strcmp(argv[1], "negative") == 0;

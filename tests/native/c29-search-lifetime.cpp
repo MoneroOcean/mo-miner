@@ -14,12 +14,10 @@ static bool worker_started = false;
 static bool allow_body_finish = false;
 static bool after_guard = false;
 static bool allow_tail_finish = false;
-static bool cleanup_started = false;
-static bool cleanup_finished = false;
+static bool cleanup_started = false, cleanup_finished = false;
 
 static void require(const bool condition, const char* const message) {
-  if (!condition)
-    throw std::logic_error(message);
+  if (!condition) throw std::logic_error(message);
 }
 
 static void wait_for(bool& flag) {
@@ -29,18 +27,16 @@ static void wait_for(bool& flag) {
 
 namespace sycl {
 struct uint2 {};
-}
+} // namespace sycl
 
 #include "result-state.inc"
 #include "guard.inc"
 
 // The production destructor drains the queue through the noexcept cleanup boundary first.
-template <typename Cleanup>
-static void sycl_cleanup_noexcept(const char*, Cleanup&& cleanup) noexcept {
+template <typename Cleanup> static void sycl_cleanup_noexcept(const char*, Cleanup&& cleanup) noexcept {
   try {
     cleanup();
-  } catch (...) {
-  }
+  } catch (...) {}
 }
 
 struct FixtureQueue {
@@ -65,8 +61,8 @@ struct C29State {
 static void start_blocked_search(C29State& state) {
   const std::shared_ptr<C29ResultState> result_state = state.result_state;
   C29SearchCompletionGuard completion_guard(result_state, 17);
-  auto search = std::async(std::launch::async,
-      [result_state, completion_guard = std::move(completion_guard)]() mutable {
+  auto search =
+      std::async(std::launch::async, [result_state, completion_guard = std::move(completion_guard)]() mutable {
     {
 #include "local-guard.inc"
       {
@@ -123,8 +119,7 @@ int main() {
     wait_for(after_guard);
     {
       std::lock_guard<std::mutex> result_lock(result_state->mutex);
-      require(result_state->running_searches.empty(),
-              "callable-local completion guard did not retire the search");
+      require(result_state->running_searches.empty(), "callable-local completion guard did not retire the search");
     }
     {
       std::lock_guard<std::mutex> lock(control_mutex);

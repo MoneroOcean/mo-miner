@@ -68,7 +68,7 @@ struct queue {
     return submit(stages[pool.order.size()]);
   }
 };
-}
+} // namespace sycl
 static void sycl_wait_and_throw(const sycl::event&, const sycl::device&) { pool.complete(); }
 template <typename = uint8_t> struct PowHits {};
 struct State {
@@ -109,9 +109,11 @@ static sycl::event submit_round(sycl::queue& queue, Arguments...) {
 } // namespace zelhash
 
 static bool check(const std::vector<std::string>& expected, unsigned waits, bool hazardous) {
-  if (pool.order != expected || pool.waits != waits ||
-      (pool.early_release != 0) != hazardous || (pool.rerecord != 0) != hazardous) return false;
-  for (bool pending : pool.pending) if (pending) return false;
+  if (pool.order != expected || pool.waits != waits || (pool.early_release != 0) != hazardous ||
+      (pool.rerecord != 0) != hazardous)
+    return false;
+  for (bool pending : pool.pending)
+    if (pending) return false;
   hazardous_cases += hazardous;
   return true;
 }
@@ -130,8 +132,7 @@ static bool xelis(bool profile, bool esimd, bool fp64) {
 #else
   const bool per_stage = profile || esimd;
 #endif
-  return check({"stage 1", "stage 3", "stage 4"}, per_stage ? 3 : 1,
-               !CANDIDATE && !per_stage);
+  return check({"stage 1", "stage 3", "stage 4"}, per_stage ? 3 : 1, !CANDIDATE && !per_stage);
 }
 
 static bool zel(bool wait_stages, bool compact) {
@@ -146,14 +147,13 @@ static bool zel(bool wait_stages, bool compact) {
 #include "zel-call.inc"
     sycl_wait_and_throw(state.queue.submit("recovery"), state.device);
   }
-  return check({"r0", "r1", "r2", "r3", "recovery"}, wait_stages ? 5 : 1,
-               !CANDIDATE && !wait_stages);
+  return check({"r0", "r1", "r2", "r3", "recovery"}, wait_stages ? 5 : 1, !CANDIDATE && !wait_stages);
 }
 
 int main(int argc, char** argv) {
-  if (argc != 3 || std::strlen(argv[1]) != 1 || std::strlen(argv[2]) != 1 ||
-      (argv[1][0] != '0' && argv[1][0] != '1') ||
-      (argv[2][0] != '0' && argv[2][0] != '1')) return 2;
+  if (argc != 3 || std::strlen(argv[1]) != 1 || std::strlen(argv[2]) != 1 || (argv[1][0] != '0' && argv[1][0] != '1') ||
+      (argv[2][0] != '0' && argv[2][0] != '1'))
+    return 2;
   const bool compact = argv[1][0] == '1';
   emulate_in_order = argv[2][0] == '1';
   // Check the model's ordering directly: a queue owner protects the first
@@ -168,8 +168,7 @@ int main(int argc, char** argv) {
     pool.complete();
   }
   for (bool fp64 : {false, true}) {
-    if (!xelis(false, false, fp64) || !xelis(true, false, fp64) ||
-        !xelis(false, true, fp64)) return 11;
+    if (!xelis(false, false, fp64) || !xelis(true, false, fp64) || !xelis(false, true, fp64)) return 11;
   }
   if (!zel(false, compact) || !zel(true, compact)) return 12;
   std::printf("ASYNC_EVENT_LIFETIME candidate=%d portable=%d emulated=%d cases=8 hazardous=%u\n", CANDIDATE,

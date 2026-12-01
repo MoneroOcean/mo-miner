@@ -16,8 +16,7 @@ const momMultiAlgoProxyHost = "mom.moneroocean.stream";
 
 /** @param {unknown} url @returns {boolean} */
 function isMomMultiAlgoProxyUrl(url) {
-  return typeof url === "string" &&
-    url.toLowerCase().replace(/\.$/, "") === momMultiAlgoProxyHost;
+  return typeof url === "string" && url.toLowerCase().replace(/\.$/, "") === momMultiAlgoProxyHost;
 }
 
 /**
@@ -147,10 +146,7 @@ module.exports.opt_help = {
     },
     _map: {}
   },
-  pool_ids: {
-    primary: null,
-    donate:  0,
-  },
+  pool_ids: {primary: null, donate:  0},
   algo_param: {
     _help: "new algo params, defined by the following keys:",
     _template: {
@@ -177,11 +173,9 @@ function isPlainObject(value) {
 
 /** @param {unknown} value @returns {value is OptionSchema} */
 function isOptionSchema(value) {
-  return isPlainObject(value) &&
-    (value["_help"] === undefined || typeof value["_help"] === "string") &&
+  return isPlainObject(value) && (value["_help"] === undefined || typeof value["_help"] === "string") &&
     (value["_template"] === undefined || isPlainObject(value["_template"])) &&
-    (value["_array"] === undefined ||
-      (Array.isArray(value["_array"]) && value["_array"].every(isPlainObject))) &&
+    (value["_array"] === undefined || (Array.isArray(value["_array"]) && value["_array"].every(isPlainObject))) &&
     (value["_map"] === undefined || isPlainObject(value["_map"]));
 }
 
@@ -193,27 +187,18 @@ function nestedOptionSchema(value, key) {
 }
 
 /** @param {unknown} value @returns {value is UnknownRecord[]} */
-function isPlainObjectArray(value) {
-  return Array.isArray(value) && value.every(isPlainObject);
-}
+function isPlainObjectArray(value) {return Array.isArray(value) && value.every(isPlainObject);}
 const jobJsonFields = new Set([
   "algo", "dev", "blob_hex", "seed_hex", "height", "backend", "target", "nonce",
   "nicehash_mask", "noncebytes", "nonceoffset", "proofsize", "pearlhash_cert_version",
 ]);
-const jobIntegerFields = new Set([
-  "height", "noncebytes", "nonceoffset", "proofsize", "pearlhash_cert_version",
-]);
+const jobIntegerFields = new Set(["height", "noncebytes", "nonceoffset", "proofsize", "pearlhash_cert_version"]);
 const poolBooleanFields = ["is_tls", "tls_verify", "is_nicehash", "is_keepalive", "use_subscribe"];
 const poolRuntimeFields = new Set(
-  Object.keys(module.exports.opt_help.pool._template)
-    .filter((key) => key.startsWith("_")).map((key) => key.slice(1))
+  Object.keys(module.exports.opt_help.pool._template).filter((key) => key.startsWith("_")).map((key) => key.slice(1))
 );
 const poolProtocols = new Set(["login", ...POOL_PROTOCOL_BY_ALGO.values()]);
-const boundedIntegerOptions = new Map([
-  ["log_level", 3],
-  ["bench_algo_params", 2],
-  ["gpu_tune", 1],
-]);
+const boundedIntegerOptions = new Map([["log_level", 3], ["bench_algo_params", 2], ["gpu_tune", 1]]);
 const maxTimerSeconds = 0x7fffffff / 1000;
 const poolTimeKeys = publicKeys(module.exports.opt_help.pool_time);
 const timerOptions = new Set(poolTimeKeys.map((key) => "pool_time." + key));
@@ -230,60 +215,38 @@ const templateValidators = {
 
 /** @param {unknown} val @returns {unknown} */
 function cloneDefault(val) {
-  if (Array.isArray(val)) {
-    return val.map(cloneDefault);
-  }
-  if (!isPlainObject(val)) {
-    return val;
-  }
+  if (Array.isArray(val)) {return val.map(cloneDefault);}
+  if (!isPlainObject(val)) {return val;}
   /** @type {UnknownRecord} */
   const cloned = {};
-  for (const [key, value] of Object.entries(val)) {
-    cloned[key] = cloneDefault(value);
-  }
+  for (const [key, value] of Object.entries(val)) {cloned[key] = cloneDefault(value);}
   return cloned;
 }
 
 /** @param {string} key */
-function isPublicKey(key) {
-  return !key.startsWith("_");
-}
+function isPublicKey(key) {return !key.startsWith("_");}
 
 /** @param {object} object */
-function publicKeys(object) {
-  return Object.keys(object).filter(isPublicKey);
-}
+function publicKeys(object) {return Object.keys(object).filter(isPublicKey);}
 
 /** @param {unknown} value */
 function numberValue(value) {
-  if (typeof value === "number") {
-    return value;
-  }
-  if (typeof value === "string" && /^-?\d+(?:\.\d+)?$/.test(value)) {
-    return Number(value);
-  }
+  if (typeof value === "number") {return value;}
+  if (typeof value === "string" && /^-?\d+(?:\.\d+)?$/.test(value)) {return Number(value);}
   return Number.NaN;
 }
 
 // Validate and normalize a merged pool template in place; returns an error text or null.
 /** @param {UnknownRecord} pool */
 function validatePool(pool) {
-  if (typeof pool["url"] !== "string" || pool["url"] === "") {
-    return "url must be a non-empty string";
-  }
+  if (typeof pool["url"] !== "string" || pool["url"] === "") {return "url must be a non-empty string";}
   const port = numberValue(pool["port"]);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    return "port must be an integer from 1 to 65535";
-  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {return "port must be an integer from 1 to 65535";}
   pool["port"] = port;
   const invalidBoolean = poolBooleanFields.find((key) => typeof pool[key] !== "boolean");
-  if (invalidBoolean) {
-    return invalidBoolean + " must be boolean";
-  }
+  if (invalidBoolean) {return invalidBoolean + " must be boolean";}
   for (const key of ["login", "pass", "worker"]) {
-    if (typeof pool[key] !== "string") {
-      return key + " must be a string";
-    }
+    if (typeof pool[key] !== "string") {return key + " must be a string";}
   }
   try {pool["tls_fingerprint"] = normalizeTlsFingerprint(pool["tls_fingerprint"]);} catch (error) {
     return errorMessage(error);
@@ -292,12 +255,8 @@ function validatePool(pool) {
   if (pool["pearlhash_target_format"] !== "base" && pool["pearlhash_target_format"] !== "jackpot") {
     return "pearlhash_target_format must be base or jackpot";
   }
-  if (pool["protocol"] === null) {
-    return null;
-  }
-  if (typeof pool["protocol"] !== "string") {
-    return "protocol must be a string or null";
-  }
+  if (pool["protocol"] === null) {return null;}
+  if (typeof pool["protocol"] !== "string") {return "protocol must be a string or null";}
   const protocol = pool["protocol"].toLowerCase();
   pool["protocol"] = protocol;
   return poolProtocols.has(protocol) ? null : "protocol is not supported: " + protocol;
@@ -332,9 +291,7 @@ function parseJsonObject(arg, val) {
     const message = errorMessage(err);
     return module.exports.print_help("Can't parse option " + arg + " JSON param: " + message);
   }
-  if (!isPlainObject(parsed)) {
-    return optionError(arg, "JSON param must be an object");
-  }
+  if (!isPlainObject(parsed)) {return optionError(arg, "JSON param must be an object");}
   const algo = parsed["algo"];
   if (algo !== undefined && algo !== null && typeof algo !== "string") {
     return optionError(arg, "has invalid algo value");
@@ -350,21 +307,15 @@ function parseJsonObject(arg, val) {
 /** @param {string} arg @param {unknown} val */
 function parseNonNegativeNumber(arg, val) {
   const num = numberValue(val);
-  if (!Number.isFinite(num)) {
-    return optionError(arg, "param must be a number: " + val);
-  }
-  if (num < 0) {
-    return optionError(arg, "param must be non-negative: " + val);
-  }
+  if (!Number.isFinite(num)) {return optionError(arg, "param must be a number: " + val);}
+  if (num < 0) {return optionError(arg, "param must be non-negative: " + val);}
   return num;
 }
 
 /** @param {string} arg @param {unknown} val @param {string} keyPath */
 function parseOptionNumber(arg, val, keyPath) {
   const num = parseNonNegativeNumber(arg, val);
-  if (positiveTimerOptions.has(keyPath) && num <= 0) {
-    return optionError(arg, "param must be positive: " + val);
-  }
+  if (positiveTimerOptions.has(keyPath) && num <= 0) {return optionError(arg, "param must be positive: " + val);}
   if (timerOptions.has(keyPath) && num > maxTimerSeconds) {
     return optionError(arg, "param exceeds the maximum timer delay: " + val);
   }
@@ -374,18 +325,14 @@ function parseOptionNumber(arg, val, keyPath) {
 /** @param {string} arg @param {unknown} val */
 function parseNonNegativeInteger(arg, val) {
   const num = parseNonNegativeNumber(arg, val);
-  if (!Number.isSafeInteger(num)) {
-    return optionError(arg, "param must be a safe integer: " + val);
-  }
+  if (!Number.isSafeInteger(num)) {return optionError(arg, "param must be a safe integer: " + val);}
   return num;
 }
 
 /** @param {string} arg @param {unknown} val */
 function parsePearlHashCertVersion(arg, val) {
   const version = parseNonNegativeInteger(arg, val);
-  if (version !== 3) {
-    return optionError(arg, "only supports PearlHash certificate version 3: " + val);
-  }
+  if (version !== 3) {return optionError(arg, "only supports PearlHash certificate version 3: " + val);}
   return version;
 }
 
@@ -429,24 +376,19 @@ function parseJobField(arg, field, value, algo) {
 /** @param {string} arg @param {unknown} val @param {number} max */
 function parseBoundedInteger(arg, val, max) {
   const num = parseNonNegativeInteger(arg, val);
-  if (num > max) {
-    return optionError(arg, "param must be at most " + max + ": " + val);
-  }
+  if (num > max) {return optionError(arg, "param must be at most " + max + ": " + val);}
   return num;
 }
 
 /** @param {unknown} help */
-function isNumberOption(help) {
-  return Array.isArray(help) && typeof help[0] === "number";
-}
+function isNumberOption(help) {return Array.isArray(help) && typeof help[0] === "number";}
 
 // The JSON forms of an object option: --<key> for every object, plus --add.<key> for an array
 // template and --new.<key>.<name> for a map template.
 /** @param {string} arg @param {OptionSchema} keyHelp @param {string} keyPath
  * @param {string} newPrefix */
 function isJsonOptionArg(arg, keyHelp, keyPath, newPrefix) {
-  return arg === "--" + keyPath ||
-         ("_array" in keyHelp && arg === "--add." + keyPath) ||
+  return arg === "--" + keyPath || ("_array" in keyHelp && arg === "--add." + keyPath) ||
          ("_map" in keyHelp && arg.startsWith(newPrefix));
 }
 
@@ -460,18 +402,13 @@ function isJsonOptionArg(arg, keyHelp, keyPath, newPrefix) {
  * @returns {UnknownRecord}
  */
 function templateDefaults(arg, key, template, values) {
-  const unknown = Object.keys(values).find((field) =>
-    !isPublicKey(field) || !Object.hasOwn(template, field));
-  if (unknown) {
-    return optionError(arg, `has unsupported field: ${unknown}`);
-  }
+  const unknown = Object.keys(values).find((field) => !isPublicKey(field) || !Object.hasOwn(template, field));
+  if (unknown) {return optionError(arg, `has unsupported field: ${unknown}`);}
   /** @type {UnknownRecord} */
   const result = {};
   for (const key2 of publicKeys(template)) {
     const definition = template[key2];
-    if (!Array.isArray(definition)) {
-      return optionError(arg, `has invalid template field: ${key2}`);
-    }
+    if (!Array.isArray(definition)) {return optionError(arg, `has invalid template field: ${key2}`);}
     const defaultValue = definition[0];
     // template keys without a default (undefined) are required, so they must be supplied
     if (typeof defaultValue === "undefined" && !Object.hasOwn(values, key2)) {
@@ -488,9 +425,7 @@ function templateDefaults(arg, key, template, values) {
 /** @param {string} arg @param {UnknownRecord} parsed @param {UnknownRecord} value */
 function validatePoolOption(arg, parsed, value) {
   const err = validatePool(value);
-  if (err) {
-    return optionError(arg, "has invalid pool " + err);
-  }
+  if (err) {return optionError(arg, "has invalid pool " + err);}
   for (const [field, fallback] of Object.entries(hostPoolDefaults(value["url"]))) {
     if (!Object.hasOwn(parsed, field)) {value[field] = fallback;}
   }
@@ -504,18 +439,14 @@ function mapNameFromOption(arg, option) {
   const name = position === -1 ? "" : arg.slice(position + marker.length);
   if (option !== "algo_param") {return name;}
   const normalized = normalizeAlgoName(name);
-  if (!normalized) {
-    return optionError(arg, "has invalid algorithm name");
-  }
+  if (!normalized) {return optionError(arg, "has invalid algorithm name");}
   return normalized;
 }
 
 /** @param {string} arg @param {UnknownRecord} parsed @param {UnknownRecord} value */
 function validateDefaultMsrOption(arg, parsed, value) {
   const register = mapNameFromOption(arg, "default_msr");
-  if (!/^0x[0-9a-f]{1,8}$/i.test(register)) {
-    return optionError(arg, "has invalid MSR register");
-  }
+  if (!/^0x[0-9a-f]{1,8}$/i.test(register)) {return optionError(arg, "has invalid MSR register");}
   for (const field of ["value", "mask"]) {
     if (typeof value[field] !== "string" || !/^0x[0-9a-f]{1,16}$/i.test(value[field])) {
       return optionError(arg, `has invalid MSR ${field}: ${parsed[field]}`);
@@ -537,9 +468,7 @@ function validateAlgoParamOption(arg, parsed, value) {
   }
   if (value["perf"] !== null) {
     const perf = numberValue(value["perf"]);
-    if (!Number.isFinite(perf) || perf < 0) {
-      return optionError(arg, "has invalid perf value: " + parsed["perf"]);
-    }
+    if (!Number.isFinite(perf) || perf < 0) {return optionError(arg, "has invalid perf value: " + parsed["perf"]);}
     value["perf"] = perf;
   }
   value["backend"] = parseBackend(arg, value["backend"]);
@@ -555,9 +484,7 @@ function validateAlgoParamOption(arg, parsed, value) {
  * @param {UnknownRecord} val
  */
 function addArrayTemplateOption(opt, key, keyHelp, keyPath, arg, val) {
-  if (!("_array" in keyHelp) || arg !== "--add." + keyPath) {
-    return false;
-  }
+  if (!("_array" in keyHelp) || arg !== "--add." + keyPath) {return false;}
   const values = opt[key + "s"];
   if (!Array.isArray(values)) {return optionError(arg, "target is not an array");}
   values.push(val);
@@ -573,13 +500,9 @@ function addArrayTemplateOption(opt, key, keyHelp, keyPath, arg, val) {
  * @param {UnknownRecord} val
  */
 function addMapTemplateOption(opt, key, keyHelp, newPrefix, arg, val) {
-  if (!("_map" in keyHelp) || !arg.startsWith(newPrefix)) {
-    return false;
-  }
+  if (!("_map" in keyHelp) || !arg.startsWith(newPrefix)) {return false;}
   const key2 = mapNameFromOption(arg, key);
-  if (!key2 || isReservedKey(key2)) {
-    return module.exports.print_help("Invalid option map key: " + key2);
-  }
+  if (!key2 || isReservedKey(key2)) {return module.exports.print_help("Invalid option map key: " + key2);}
   const values = opt[key + "s"];
   if (!isPlainObject(values)) {return optionError(arg, "target is not a map");}
   values[key2] = val;
@@ -617,22 +540,15 @@ function applyJsonOption(opt, key, keyHelp, arg, parsed) {
   const target = opt[key];
   if (!isPlainObject(target)) {return optionError(arg, "target is not an object");}
   for (const key2 of Object.keys(parsed)) {
-    const supported = key === "job" ? jobJsonFields.has(key2) :
-      isPublicKey(key2) && Object.hasOwn(keyHelp, key2);
-    if (!supported) {
-      return optionError(arg, `has unsupported field: ${key2}`);
-    }
+    const supported = key === "job" ? jobJsonFields.has(key2) : isPublicKey(key2) && Object.hasOwn(keyHelp, key2);
+    if (!supported) {return optionError(arg, `has unsupported field: ${key2}`);}
     let value = parsed[key2];
     if (key === "job") {
       value = parseJobField(arg + "." + key2, key2, value, parsed["algo"]);
-    } else if (isNumberOption(keyHelp[key2])) {
-      value = parseOptionNumber(arg + "." + key2, value, key + "." + key2);
-    }
+    } else if (isNumberOption(keyHelp[key2])) {value = parseOptionNumber(arg + "." + key2, value, key + "." + key2);}
     target[key2] = value;
   }
-  if (key === "job" && Object.hasOwn(parsed, "dev")) {
-    target["dev_request"] = parsed["dev"];
-  }
+  if (key === "job" && Object.hasOwn(parsed, "dev")) {target["dev_request"] = parsed["dev"];}
   return true;
 }
 
@@ -647,9 +563,7 @@ function applyJsonOption(opt, key, keyHelp, arg, parsed) {
  */
 function parseJsonOption(opt, key, keyHelp, keyPath, newPrefix, arg, val) {
   const parsed = parseJsonObject(arg, val);
-  if (keyHelp._template) {
-    return applyTemplateOption(opt, key, keyHelp, keyPath, newPrefix, arg, parsed);
-  }
+  if (keyHelp._template) {return applyTemplateOption(opt, key, keyHelp, keyPath, newPrefix, arg, parsed);}
   return applyJsonOption(opt, key, keyHelp, arg, parsed);
 }
 
@@ -660,11 +574,7 @@ module.exports.set_default_opts = function(opt, opt_help) {
   for (const key of publicKeys(opt_help)) {
     const keyHelp = opt_help[key];
     const schema = nestedOptionSchema(keyHelp, key);
-    if (schema) {
-      setObjectDefault(opt, key, schema);
-    } else {
-      opt[key] = simpleDefault(keyHelp);
-    }
+    if (schema) {setObjectDefault(opt, key, schema);} else {opt[key] = simpleDefault(keyHelp);}
   }
 };
 
@@ -724,9 +634,7 @@ module.exports.create_default_opts = function() {
 };
 
 /** @param {unknown} keyHelp */
-function simpleDefault(keyHelp) {
-  return Array.isArray(keyHelp) ? cloneDefault(keyHelp[0]) : keyHelp;
-}
+function simpleDefault(keyHelp) {return Array.isArray(keyHelp) ? cloneDefault(keyHelp[0]) : keyHelp;}
 
 /** @param {UnknownRecord} opt @param {string} key @param {OptionSchema} keyHelp */
 function setObjectDefault(opt, key, keyHelp) {
@@ -743,11 +651,7 @@ function setObjectDefault(opt, key, keyHelp) {
 // The durable config: public options without the transient job, runtime pool state, or active id.
 /** @param {MinerOptions} opt */
 module.exports.saved_config = function(opt) {
-  const {
-    job: _job,
-    save_config: _saveConfig,
-    ...saved
-  } = opt;
+  const {job: _job, save_config: _saveConfig, ...saved} = opt;
   const {active: _active, ...pool_ids} = opt.pool_ids;
   return {
     ...saved,
@@ -760,21 +664,14 @@ module.exports.saved_config = function(opt) {
 
 /** @param {MinerOptions} opt */
 module.exports.redacted_options = function(opt) {
-  return {
-    ...opt,
-    pools: opt.pools.map((pool) => ({...pool, login: "<redacted>", pass: "<redacted>"})),
-  };
+  return {...opt, pools: opt.pools.map((pool) => ({...pool, login: "<redacted>", pass: "<redacted>"}))};
 };
 
 /** @param {string} arg @param {string} message @returns {never} */
-function optionError(arg, message) {
-  return module.exports.print_help("Option " + arg + " " + message);
-}
+function optionError(arg, message) {return module.exports.print_help("Option " + arg + " " + message);}
 
 /** @param {string} message @returns {never} */
-function configError(message) {
-  return module.exports.print_help("Invalid config: " + message);
-}
+function configError(message) {return module.exports.print_help("Invalid config: " + message);}
 
 /** @param {MinerOptions} opt @param {string} arg @param {unknown} value */
 function applyConfigOption(opt, arg, value) {
@@ -788,23 +685,17 @@ function applyConfigOption(opt, arg, value) {
 /** @param {MinerOptions} opt @param {"default_msrs" | "algo_params"} key
  * @param {string} option @param {unknown} values */
 function applyConfigMap(opt, key, option, values) {
-  if (!isPlainObject(values)) {
-    return configError(key + " must be an object");
-  }
+  if (!isPlainObject(values)) {return configError(key + " must be an object");}
   opt[key] = {};
   for (const [name, value] of Object.entries(values)) {
-    if (!name || isReservedKey(name)) {
-      return configError("invalid " + key + " key: " + name);
-    }
+    if (!name || isReservedKey(name)) {return configError("invalid " + key + " key: " + name);}
     applyConfigOption(opt, "--new." + option + "." + name, value);
   }
 }
 
 /** @param {unknown} value @returns {UnknownRecord} */
 function durablePoolFields(value) {
-  if (!isPlainObject(value)) {
-    return configError("pool must be an object");
-  }
+  if (!isPlainObject(value)) {return configError("pool must be an object");}
   return Object.fromEntries(Object.entries(value).filter(([key]) =>
     isPublicKey(key) && Object.hasOwn(module.exports.opt_help.pool._template, key)));
 }
@@ -812,29 +703,21 @@ function durablePoolFields(value) {
 /** Retain unknown fields so the option parser reports typos; discard only legacy runtime state.
  * @param {unknown} value @returns {UnknownRecord} */
 function configPoolFields(value) {
-  if (!isPlainObject(value)) {
-    return configError("pool must be an object");
-  }
+  if (!isPlainObject(value)) {return configError("pool must be an object");}
   return Object.fromEntries(Object.entries(value).filter(([key]) => !poolRuntimeFields.has(key)));
 }
 
 /** @param {MinerOptions} opt @param {unknown} value */
 function applyPoolIds(opt, value) {
-  if (!isPlainObject(value)) {
-    return configError("pool_ids must be an object");
-  }
+  if (!isPlainObject(value)) {return configError("pool_ids must be an object");}
   const unknown = Object.keys(value).find((key) => key !== "primary" && key !== "donate");
-  if (unknown) {
-    return configError("unsupported field: pool_ids." + unknown);
-  }
+  if (unknown) {return configError("unsupported field: pool_ids." + unknown);}
   for (const [key, id] of Object.entries(value)) {
     if (key === "donate" && id === null) {
       opt.pool_ids.donate = null;
       continue;
     }
-    if (!isSafeIntegerAtLeast(id, 0)) {
-      return configError("pool_ids." + key + " must be a non-negative integer");
-    }
+    if (!isSafeIntegerAtLeast(id, 0)) {return configError("pool_ids." + key + " must be a non-negative integer");}
     if (key === "primary") {opt.pool_ids.primary = id;}
     if (key === "donate") {opt.pool_ids.donate = id;}
   }
@@ -843,9 +726,7 @@ function applyPoolIds(opt, value) {
 /** @param {MinerOptions} opt */
 function validateConfigPoolIds(opt) {
   const validId = (/** @type {unknown} */ id) => isSafeIntegerAtLeast(id, 0) && id < opt.pools.length;
-  if (!validId(opt.pool_ids.primary)) {
-    return configError("pool_ids.primary does not select a pool");
-  }
+  if (!validId(opt.pool_ids.primary)) {return configError("pool_ids.primary does not select a pool");}
   if (opt.pool_ids.donate !== null && !validId(opt.pool_ids.donate)) {
     return configError("pool_ids.donate does not select a pool");
   }
@@ -858,9 +739,7 @@ function validateConfigPoolIds(opt) {
 // and maps replace their defaults; the result must name valid, distinct primary and donation pools.
 /** @param {MinerOptions} opt @param {unknown} values */
 module.exports.apply_config = function(opt, values) {
-  if (!isPlainObject(values)) {
-    return configError("root must be an object");
-  }
+  if (!isPlainObject(values)) {return configError("root must be an object");}
   for (const [key, value] of Object.entries(values)) {
     switch (key) {
       case "job":
@@ -868,13 +747,9 @@ module.exports.apply_config = function(opt, values) {
         applyConfigOption(opt, "--" + key, value);
         break;
       case "pools":
-        if (!Array.isArray(value)) {
-          return configError("pools must be an array");
-        }
+        if (!Array.isArray(value)) {return configError("pools must be an array");}
         opt.pools = [];
-        for (const pool of value) {
-          applyConfigOption(opt, "--add.pool", configPoolFields(pool));
-        }
+        for (const pool of value) {applyConfigOption(opt, "--add.pool", configPoolFields(pool));}
         break;
       case "default_msrs":
         applyConfigMap(opt, key, "default_msr", value);
@@ -923,9 +798,7 @@ module.exports.load_config = function(opt, configFile) {
 };
 
 /** @param {string} file */
-module.exports.is_config_file = function(file) {
-  return path.extname(file).toLowerCase() === ".json";
-};
+module.exports.is_config_file = function(file) {return path.extname(file).toLowerCase() === ".json";};
 
 // prints options help from opt_help
 /** @param {OptionSchema} opt_help @param {string} indent @param {string} baseKeyPath */
@@ -934,18 +807,12 @@ function printOptHelp(opt_help, indent, baseKeyPath) {
     const keyPath = baseKeyPath ? baseKeyPath + "." + key : key;
     const definition = opt_help[key];
     const schema = nestedOptionSchema(definition, keyPath);
-    if (schema) {
-      printObjectOptHelp(schema, indent, keyPath);
-    } else {
-      printSimpleOptHelp(definition, indent, keyPath);
-    }
+    if (schema) {printObjectOptHelp(schema, indent, keyPath);} else {printSimpleOptHelp(definition, indent, keyPath);}
   }
 }
 
 /** @param {string} line @param {string} help */
-function paddedHelp(line, help) {
-  return line.padEnd(36, " ") + help;
-}
+function paddedHelp(line, help) {return line.padEnd(36, " ") + help;}
 
 /** @param {OptionSchema} keyHelp @param {string} indent @param {string} keyPath */
 function printTemplateHeader(keyHelp, indent, keyPath) {
@@ -953,8 +820,7 @@ function printTemplateHeader(keyHelp, indent, keyPath) {
   if ("_array" in keyHelp) {
     console.log(paddedHelp(indent + "--add." + keyPath + fields, keyHelp._help || ""));
   } else if ("_map" in keyHelp) {
-    console.log(paddedHelp(
-      indent + "--new." + keyPath + ".<name>" + fields, keyHelp._help || ""));
+    console.log(paddedHelp(indent + "--new." + keyPath + ".<name>" + fields, keyHelp._help || ""));
   }
 }
 
@@ -965,16 +831,13 @@ function printTemplateFields(template, indent) {
     if (!Array.isArray(definition) || typeof definition[1] !== "string") {
       throw new Error(`Invalid option help template field: ${key}`);
     }
-    console.log(paddedHelp(indent + "  " + key + ": ",
-      definition[1] + defaultSuffix(definition[0])));
+    console.log(paddedHelp(indent + "  " + key + ": ", definition[1] + defaultSuffix(definition[0])));
   }
 }
 
 /** @param {OptionSchema} keyHelp @param {string} indent @param {string} keyPath */
 function printObjectOptHelp(keyHelp, indent, keyPath) {
-  if (typeof keyHelp._help === "undefined") {
-    return;
-  }
+  if (typeof keyHelp._help === "undefined") {return;}
   if ("_template" in keyHelp) {
     printTemplateHeader(keyHelp, indent, keyPath);
     printTemplateFields(keyHelp._template, indent);
@@ -994,18 +857,14 @@ function printSimpleOptHelp(keyHelp, indent, keyPath) {
 }
 
 function helpCommand() {
-  if (process.env["MOM_COMMAND"]) {
-    return process.env["MOM_COMMAND"];
-  }
+  if (process.env["MOM_COMMAND"]) {return process.env["MOM_COMMAND"];}
   const exe = path.basename(process.argv[1] || "");
   return releaseCommandNames.has(exe) ? "./" + exe : "node mom.js";
 }
 
 /** @param {string | undefined} errorText @returns {never} */
 function finishHelp(errorText) {
-  if (errorText) {
-    h.log_err(errorText);
-  }
+  if (errorText) {h.log_err(errorText);}
   process.exit(errorText ? 1 : 0);
 }
 
@@ -1045,9 +904,7 @@ module.exports.parse_opt = function(opt, opt_help, arg, val, baseKeyPath) {
   for (const key of publicKeys(opt_help)) {
     const keyHelp = opt_help[key];
     const keyPath = baseKeyPath ? baseKeyPath + "." + key : key;
-    if (parseOptionEntry(opt, key, keyHelp, keyPath, arg, val)) {
-      return true;
-    }
+    if (parseOptionEntry(opt, key, keyHelp, keyPath, arg, val)) {return true;}
   }
   return false;
 };
@@ -1061,9 +918,7 @@ module.exports.parse_opt = function(opt, opt_help, arg, val, baseKeyPath) {
  * @param {string} val
  */
 function parseObjectOption(opt, key, keyHelp, keyPath, arg, val) {
-  if (!("_help" in keyHelp)) {
-    return false;
-  }
+  if (!("_help" in keyHelp)) {return false;}
   const newPrefix = "--new." + keyPath + ".";
   // consider val as JSON string here
   if (isJsonOptionArg(arg, keyHelp, keyPath, newPrefix)) {
@@ -1074,8 +929,7 @@ function parseObjectOption(opt, key, keyHelp, keyPath, arg, val) {
   // Dotted job fields take the JSON form's path so both forms share one set of job checks.
   const fieldPrefix = "--" + keyPath + ".";
   const field = arg.slice(fieldPrefix.length);
-  if (keyPath === "job" && arg.startsWith(fieldPrefix) && isPublicKey(field) &&
-      Object.hasOwn(keyHelp, field)) {
+  if (keyPath === "job" && arg.startsWith(fieldPrefix) && isPublicKey(field) && Object.hasOwn(keyHelp, field)) {
     return applyJsonOption(opt, key, keyHelp, "--job", {[field]: val});
   }
   return module.exports.parse_opt(target, keyHelp, arg, val, keyPath);
@@ -1091,9 +945,7 @@ function parseObjectOption(opt, key, keyHelp, keyPath, arg, val) {
  * @param {string} val
  */
 function parseSimpleOption(opt, key, keyHelp, keyPath, arg, val) {
-  if (arg !== "--" + keyPath) {
-    return false;
-  }
+  if (arg !== "--" + keyPath) {return false;}
   const max = boundedIntegerOptions.get(keyPath);
   opt[key] = max === undefined ?
     (isNumberOption(keyHelp) ? parseOptionNumber(arg, val, keyPath) : val) :
@@ -1111,9 +963,7 @@ function parseSimpleOption(opt, key, keyHelp, keyPath, arg, val) {
  */
 function parseOptionEntry(opt, key, keyHelp, keyPath, arg, val) {
   const schema = nestedOptionSchema(keyHelp, keyPath);
-  if (schema) {
-    return parseObjectOption(opt, key, schema, keyPath, arg, val);
-  }
+  if (schema) {return parseObjectOption(opt, key, schema, keyPath, arg, val);}
   return parseSimpleOption(opt, key, keyHelp, keyPath, arg, val);
 }
 
@@ -1133,21 +983,15 @@ function templateItems(opt, key, keyHelp) {
   const collection = opt[key + "s"];
   let values;
   if ("_array" in keyHelp) {
-    if (!Array.isArray(collection)) {
-      throw new Error(`Invalid internal option collection: ${key}`);
-    }
+    if (!Array.isArray(collection)) {throw new Error(`Invalid internal option collection: ${key}`);}
     values = collection;
   } else if ("_map" in keyHelp) {
-    if (!isPlainObject(collection)) {
-      throw new Error(`Invalid internal option collection: ${key}`);
-    }
+    if (!isPlainObject(collection)) {throw new Error(`Invalid internal option collection: ${key}`);}
     values = Object.values(collection);
   } else {
     throw new Error(`Internal option template has no collection: ${key}`);
   }
-  if (!isPlainObjectArray(values)) {
-    throw new Error(`Invalid internal option collection: ${key}`);
-  }
+  if (!isPlainObjectArray(values)) {throw new Error(`Invalid internal option collection: ${key}`);}
   return values;
 }
 
@@ -1168,7 +1012,5 @@ function setInternalObject(opt, key, keyHelp) {
     if (!isPlainObject(target)) {throw new Error(`Invalid internal option object: ${key}`);}
     return module.exports.set_internal_opts(target, keyHelp);
   }
-  for (const item of templateItems(opt, key, keyHelp)) {
-    applyInternalTemplateValues(item, keyHelp._template);
-  }
+  for (const item of templateItems(opt, key, keyHelp)) {applyInternalTemplateValues(item, keyHelp._template);}
 }

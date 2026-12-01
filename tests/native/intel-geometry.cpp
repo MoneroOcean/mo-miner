@@ -20,15 +20,19 @@
 static unsigned device_query_total = 0;
 
 namespace sycl {
-struct exception : std::runtime_error { using std::runtime_error::runtime_error; };
+struct exception : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
 namespace info::device {
 struct vendor {};
 struct global_mem_size {};
 struct max_mem_alloc_size {};
-}
+} // namespace info::device
 #if !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL)
 enum class aspect { ext_intel_gpu_eu_simd_width };
-namespace ext::intel::info::device { struct gpu_eu_simd_width {}; }
+namespace ext::intel::info::device {
+struct gpu_eu_simd_width {};
+} // namespace ext::intel::info::device
 #endif
 struct device {
   bool gpu = true, advertised = true;
@@ -77,7 +81,7 @@ struct event {
 };
 struct queue {
   device d;
-  const device &get_device() const { return d; }
+  const device& get_device() const { return d; }
 };
 struct uint2 {
   std::uint32_t x, y;
@@ -85,12 +89,8 @@ struct uint2 {
 template <typename T> T* malloc_device(std::size_t count, queue&) {
   return static_cast<T*>(std::calloc(count, sizeof(T)));
 }
-template <typename T> T* malloc_shared(std::size_t count, queue& q) {
-  return malloc_device<T>(count, q);
-}
-template <typename T> void free(T* pointer, queue&) {
-  std::free(pointer);
-}
+template <typename T> T* malloc_shared(std::size_t count, queue& q) { return malloc_device<T>(count, q); }
+template <typename T> void free(T* pointer, queue&) { std::free(pointer); }
 } // namespace sycl
 
 // Generated from production, including its actual build guards; excluded profiles have no tags.
@@ -129,13 +129,12 @@ static uint64_t zelhash_h[8];
 static uint8_t zelhash_pending[12];
 static uint32_t zelhash_level[1], zelhash_index[1], zelhash_slots[1];
 template <bool GPU_COMPACT, bool LARGE_GRF = false>
-static sycl::event submit_gen_fill_impl(sycl::queue &, const uint64_t *h, const uint8_t *pending,
-                                        uint32_t *level, uint32_t *index, uint32_t *slots,
-                                        unsigned capacity) {
+static sycl::event submit_gen_fill_impl(sycl::queue&, const uint64_t* h, const uint8_t* pending, uint32_t* level,
+                                        uint32_t* index, uint32_t* slots, unsigned capacity) {
   ++zelhash_calls;
   return {LARGE_GRF, GPU_COMPACT,
-          h == zelhash_h && pending == zelhash_pending && level == zelhash_level &&
-              index == zelhash_index && slots == zelhash_slots && capacity == 123};
+          h == zelhash_h && pending == zelhash_pending && level == zelhash_level && index == zelhash_index &&
+              slots == zelhash_slots && capacity == 123};
 }
 #include "zelhash_generator_dispatch.inc"
 
@@ -147,9 +146,7 @@ constexpr unsigned C30_BUCKET_COUNT = 4, kProofSize = 42;
 struct C30PackedEdge {
   std::uint32_t words[3];
 };
-static bool mom_has_usm_device(const sycl::device&) {
-  return true;
-}
+static bool mom_has_usm_device(const sycl::device&) { return true; }
 // Production c30 DeviceMemory: layout selection, fit checks and partial-allocation cleanup, on the
 // production USM owner and allocator.
 #include "env_flag.inc"
@@ -158,8 +155,8 @@ static bool mom_has_usm_device(const sycl::device&) {
 #include "c30_device_memory.inc"
 
 // Construct the production arena on a device reporting the given memory limits.
-bool packed(const sycl::device& device, std::uint64_t global_bytes = 250,
-            std::uint64_t max_alloc = 100, const char* force = nullptr) {
+bool packed(const sycl::device& device, std::uint64_t global_bytes = 250, std::uint64_t max_alloc = 100,
+            const char* force = nullptr) {
   if (force ? setenv("MOM_C30_FORCE_LOW_MEMORY", force, 1) : unsetenv("MOM_C30_FORCE_LOW_MEMORY"))
     throw std::runtime_error("fixture ENV setup failed");
   sycl::queue queue{device};
@@ -185,14 +182,13 @@ void require(bool condition, const char* label) {
 }
 
 void test_zelhash_generator_policy() {
-  const auto check = [](const sycl::device &device, bool eligible, bool compact = false) {
+  const auto check = [](const sycl::device& device, bool eligible, bool compact = false) {
     sycl::queue q{device};
     const unsigned before = zelhash_calls;
-    const auto event = compact
-                           ? submit_gen_fill<true>(q, zelhash_h, zelhash_pending, zelhash_level,
-                                                   zelhash_index, zelhash_slots, 123)
-                           : submit_gen_fill<false>(q, zelhash_h, zelhash_pending, zelhash_level,
-                                                    zelhash_index, zelhash_slots, 123);
+    const auto event =
+        compact
+            ? submit_gen_fill<true>(q, zelhash_h, zelhash_pending, zelhash_level, zelhash_index, zelhash_slots, 123)
+            : submit_gen_fill<false>(q, zelhash_h, zelhash_pending, zelhash_level, zelhash_index, zelhash_slots, 123);
 #if defined(MOM_ZELHASH_INTEL_LARGE_GRF)
     require(event.large_grf == eligible, "Zel GenFill exact-width native choice");
 #else
@@ -232,9 +228,7 @@ void test_zelhash_generator_policy() {
   bool unrelated_threw = false;
   try {
     check(device, false);
-  } catch (const std::logic_error &) {
-    unrelated_threw = true;
-  }
+  } catch (const std::logic_error&) { unrelated_threw = true; }
   require(unrelated_threw ==
 #if defined(MOM_ZELHASH_INTEL_LARGE_GRF)
               true,
@@ -249,8 +243,8 @@ void test_kawpow_policy() {
   for (unsigned width : {8u, 0u, 4u, 16u, 32u}) {
     device = {};
     device.width = width;
-    require(kawpow_default_subgroup_exchange(device) ==
-            (!portable_profile && (!native_profile || width != 8)), "KawPow exact-width default");
+    require(kawpow_default_subgroup_exchange(device) == (!portable_profile && (!native_profile || width != 8)),
+            "KawPow exact-width default");
     require(device.queries == (native_profile ? 4u : 0u), "KawPow profile query count");
   }
   for (unsigned build : {0u, 29999u, 30000u, 34999u, 35000u, 37020u}) {
@@ -258,16 +252,13 @@ void test_kawpow_policy() {
     device.width = 16;
     device.driver_build = build;
     const bool allowed = build < 30000u || build >= 35000u;
-    require(kawpow_default_subgroup_exchange(device) == (!portable_profile && allowed),
-            "KawPow old driver boundaries");
-    require(device.queries == (native_profile && allowed ? 4u : 0u),
-            "KawPow affected driver skips optional query");
+    require(kawpow_default_subgroup_exchange(device) == (!portable_profile && allowed), "KawPow old driver boundaries");
+    require(device.queries == (native_profile && allowed ? 4u : 0u), "KawPow affected driver skips optional query");
   }
   device = {};
   device.level_zero = false;
   device.failure = 4;
-  require(kawpow_default_subgroup_exchange(device) == !portable_profile,
-          "KawPow non-Level-Zero default unchanged");
+  require(kawpow_default_subgroup_exchange(device) == !portable_profile, "KawPow non-Level-Zero default unchanged");
   require(device.queries == 0 && device.driver_queries == 0, "KawPow other backend short circuit");
   for (unsigned missing : {1u, 2u}) {
     device = {};
@@ -301,9 +292,7 @@ void test_kawpow_policy() {
   bool unrelated_threw = false;
   try {
     (void)kawpow_default_subgroup_exchange(device);
-  } catch (const std::logic_error&) {
-    unrelated_threw = true;
-  }
+  } catch (const std::logic_error&) { unrelated_threw = true; }
   require(unrelated_threw == native_profile, "KawPow unrelated error not swallowed");
 }
 
@@ -338,9 +327,7 @@ int main() {
   bool unrelated_threw = false;
   try {
     (void)mom_intel_eu_simd_width(device);
-  } catch (const std::logic_error&) {
-    unrelated_threw = true;
-  }
+  } catch (const std::logic_error&) { unrelated_threw = true; }
   require(unrelated_threw == native_profile, "unrelated error not swallowed");
   // mom_env_flag: only unset, empty, "0", "false" and "off" leave the full layout selectable.
   for (const char* force : {"1", "true", " 0", "00", "0false"}) {

@@ -20,17 +20,25 @@ std::vector<unsigned> nvidiaComputeCapabilities() {
   // Derive every calling convention/type from the pinned SDK; link only the system driver.
   static const auto init = systemDriverSymbol<SystemDriver::nvml, decltype(&nvmlInit_v2)>("nvmlInit_v2");
   static const auto shutdown = systemDriverSymbol<SystemDriver::nvml, decltype(&nvmlShutdown)>("nvmlShutdown");
-  static const auto countDevices = systemDriverSymbol<SystemDriver::nvml, decltype(&nvmlDeviceGetCount_v2)>("nvmlDeviceGetCount_v2");
-  static const auto deviceAt = systemDriverSymbol<SystemDriver::nvml, decltype(&nvmlDeviceGetHandleByIndex_v2)>("nvmlDeviceGetHandleByIndex_v2");
-  static const auto capability = systemDriverSymbol<SystemDriver::nvml, decltype(&nvmlDeviceGetCudaComputeCapability)>("nvmlDeviceGetCudaComputeCapability");
+  static const auto countDevices =
+      systemDriverSymbol<SystemDriver::nvml, decltype(&nvmlDeviceGetCount_v2)>("nvmlDeviceGetCount_v2");
+  static const auto deviceAt =
+      systemDriverSymbol<SystemDriver::nvml, decltype(&nvmlDeviceGetHandleByIndex_v2)>("nvmlDeviceGetHandleByIndex_v2");
+  static const auto capability = systemDriverSymbol<SystemDriver::nvml, decltype(&nvmlDeviceGetCudaComputeCapability)>(
+      "nvmlDeviceGetCudaComputeCapability");
   if (!init || !shutdown || !countDevices || !deviceAt || !capability || init() != NVML_SUCCESS) return {};
   // NVML init/shutdown are reference-counted. Own exactly our successful initialization,
   // including error/allocation unwinding; do not retire another adapter's NVML session.
   struct Session {
     decltype(shutdown) release;
     bool active = true;
-    ~Session() {if (active) (void)release();}
-    bool close() {active = false; return release() == NVML_SUCCESS;}
+    ~Session() {
+      if (active) (void)release();
+    }
+    bool close() {
+      active = false;
+      return release() == NVML_SUCCESS;
+    }
   } session{shutdown};
   unsigned count = 0;
   if (countDevices(&count) != NVML_SUCCESS || count > 4096) return {};
@@ -39,8 +47,9 @@ std::vector<unsigned> nvidiaComputeCapabilities() {
   for (unsigned index = 0; index < count; ++index) {
     nvmlDevice_t device = nullptr;
     int major = -1, minor = -1;
-    if (deviceAt(index, &device) != NVML_SUCCESS || !device ||
-        capability(device, &major, &minor) != NVML_SUCCESS || major <= 0 || minor < 0 || minor > 9) return {};
+    if (deviceAt(index, &device) != NVML_SUCCESS || !device || capability(device, &major, &minor) != NVML_SUCCESS ||
+        major <= 0 || minor < 0 || minor > 9)
+      return {};
     const auto sm = static_cast<uint64_t>(major) * 10 + static_cast<unsigned>(minor);
     if (sm > std::numeric_limits<unsigned>::max()) return {};
     result.push_back(static_cast<unsigned>(sm));
@@ -60,7 +69,7 @@ std::vector<DisplayAdapter> displayAdapters() {
   if (set == INVALID_HANDLE_VALUE) return {};
   struct List {
     HDEVINFO set;
-    ~List() {SetupDiDestroyDeviceInfoList(set);}
+    ~List() { SetupDiDestroyDeviceInfoList(set); }
   } list{set};
   std::vector<DisplayAdapter> result;
   SP_DEVINFO_DATA device{};
@@ -70,12 +79,14 @@ std::vector<DisplayAdapter> displayAdapters() {
     DWORD bus = 0;
     unsigned vendor = 0, product = 0;
     // Four hex digits; a terminating NUL fails the digit test before any read past it.
-    const auto hex = [](const wchar_t *text, unsigned &value) {
+    const auto hex = [](const wchar_t* text, unsigned& value) {
       value = 0;
       for (int i = 0; i < 4; ++i) {
         const wchar_t c = text[i];
-        const unsigned digit = c >= L'0' && c <= L'9' ? c - L'0' : c >= L'A' && c <= L'F' ? c - L'A' + 10 :
-                               c >= L'a' && c <= L'f' ? c - L'a' + 10 : 16;
+        const unsigned digit = c >= L'0' && c <= L'9'   ? c - L'0'
+                               : c >= L'A' && c <= L'F' ? c - L'A' + 10
+                               : c >= L'a' && c <= L'f' ? c - L'a' + 10
+                                                        : 16;
         if (digit > 15) return false;
         value = value * 16 + digit;
       }
@@ -84,10 +95,11 @@ std::vector<DisplayAdapter> displayAdapters() {
     // Instance IDs read PCI\VEN_xxxx&DEV_xxxx&... A partial list could look single-vendor, so
     // any unreadable adapter makes the whole answer unknown.
     if (index >= 64 || !SetupDiGetDeviceInstanceIdW(set, &device, id, 256, nullptr) ||
-        !SetupDiGetDeviceRegistryPropertyW(set, &device, SPDRP_BUSNUMBER, nullptr,
-                                           reinterpret_cast<PBYTE>(&bus), sizeof(bus), nullptr) ||
-        std::wcsncmp(id, L"PCI\\VEN_", 8) != 0 || !hex(id + 8, vendor) ||
-        std::wcsncmp(id + 12, L"&DEV_", 5) != 0 || !hex(id + 17, product)) return {};
+        !SetupDiGetDeviceRegistryPropertyW(set, &device, SPDRP_BUSNUMBER, nullptr, reinterpret_cast<PBYTE>(&bus),
+                                           sizeof(bus), nullptr) ||
+        std::wcsncmp(id, L"PCI\\VEN_", 8) != 0 || !hex(id + 8, vendor) || std::wcsncmp(id + 12, L"&DEV_", 5) != 0 ||
+        !hex(id + 17, product))
+      return {};
     result.push_back({vendor, product, bus});
   }
   return GetLastError() == ERROR_NO_MORE_ITEMS ? result : std::vector<DisplayAdapter>{};
@@ -95,4 +107,4 @@ std::vector<DisplayAdapter> displayAdapters() {
   return {};
 #endif
 }
-}
+} // namespace mom::runtime

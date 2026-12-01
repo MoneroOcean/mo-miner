@@ -21,8 +21,7 @@ public:
   Handle get() const noexcept { return program_; }
 
   void reset() noexcept {
-    if (Handle program = std::exchange(program_, nullptr))
-      (void)api_.destroy_program(&program);
+    if (Handle program = std::exchange(program_, nullptr)) (void)api_.destroy_program(&program);
   }
   ~RtcProgram() { reset(); }
 };
@@ -37,8 +36,7 @@ std::string rtc_error(Api& api, Status status, Handle program, const std::string
     log.resize(size);
     if (api.get_log(program, log.data()) == 0)
       log.resize(log.find('\0') == std::string::npos ? log.size() : log.find('\0'));
-    else
-      log.clear();
+    else log.clear();
   }
   return operation + ": " + api.error_string(status) + (log.empty() ? "" : "\n" + log);
 }

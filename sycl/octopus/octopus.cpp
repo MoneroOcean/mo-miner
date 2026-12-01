@@ -75,23 +75,20 @@ namespace mom_octopus {
 #include "state.inc"
 
 // Release device state before the compiler runtime unloads without escaping exceptions.
-void octopus_cleanup_states() noexcept {
-  clearPersistentDeviceStates<State>("octopus");
-}
+void octopus_cleanup_states() noexcept { clearPersistentDeviceStates<State>("octopus"); }
 
 } // namespace mom_octopus
 
 using namespace mom_octopus;
 
 // Validate work, serialize per-device resources, and dispatch one batch; only a found share updates outputs.
-int octopus(unsigned, uint32_t height, const uint8_t* input, unsigned input_size, uint8_t* output,
-            uint8_t*, uint64_t* nonce, const uint8_t* target, const uint8_t*,
-            unsigned intensity, bool is_test, bool is_benchmark, const std::string& dev_str) {
+int octopus(unsigned, uint32_t height, const uint8_t* input, unsigned input_size, uint8_t* output, uint8_t*,
+            uint64_t* nonce, const uint8_t* target, const uint8_t*, unsigned intensity, bool is_test, bool is_benchmark,
+            const std::string& dev_str) {
   if (!input || !output || !nonce || input_size < HASH_LEN + sizeof(uint64_t) || !intensity)
     throw std::string("octopus requires input, output, nonce, a 32-byte problem hash with an "
                       "8-byte nonce, and nonzero intensity");
-  if (!is_test && !target)
-    throw std::string("octopus requires a target outside test mode");
+  if (!is_test && !target) throw std::string("octopus requires a target outside test mode");
   const uint64_t start_nonce = load64_le_dev(input + HASH_LEN);
   if (static_cast<uint64_t>(intensity) - 1 > std::numeric_limits<uint64_t>::max() - start_nonce)
     throw std::string("octopus nonce range exceeds uint64 max");
@@ -108,10 +105,8 @@ int octopus(unsigned, uint32_t height, const uint8_t* input, unsigned input_size
   try {
     MomSyclHostTransferGuard host_transfers(state.queue, "octopus host transfers");
     if (state.shared_io) {
-      if (header_changed)
-        std::memcpy(state.header, input, HASH_LEN);
-      if (target_changed)
-        std::memcpy(state.target, target, HASH_LEN);
+      if (header_changed) std::memcpy(state.header, input, HASH_LEN);
+      if (target_changed) std::memcpy(state.target, target, HASH_LEN);
     } else {
       if (header_changed) {
 #ifdef MOM_OCTOPUS_HAS_SYCL_NATIVE
@@ -145,7 +140,7 @@ int octopus(unsigned, uint32_t height, const uint8_t* input, unsigned input_size
     const auto subgroup_sizes = state.device.get_info<sycl::info::device::sub_group_sizes>();
     // Older HIP GPUs can use wave64; their fallback must not launch a wave32-only kernel.
     const bool subgroup_32 = mom_is_cuda(state.device) ||
-        std::find(subgroup_sizes.begin(), subgroup_sizes.end(), 32u) != subgroup_sizes.end();
+                             std::find(subgroup_sizes.begin(), subgroup_sizes.end(), 32u) != subgroup_sizes.end();
 #endif
     bool searched = false;
     // Tests may require the native matrix route (MOM_OCTOPUS_TEST_NATIVE) or the full DAG
@@ -155,8 +150,7 @@ int octopus(unsigned, uint32_t height, const uint8_t* input, unsigned input_size
 #ifdef MOM_OCTOPUS_HAS_SYCL_NATIVE
     // Qualify hardware before a failed native launch can invalidate queue/interop queries. JIT
     // availability is deliberately not part of this predicate: supported-device failures must fail.
-    if (prove_native)
-      native_supported = native_matrix_supported(state.queue);
+    if (prove_native) native_supported = native_matrix_supported(state.queue);
     const bool sycl_native_device =
 #ifdef OCTOPUS_ESIMD
         sycl_is_level_zero_gpu(state.device) && state.device.has(sycl::aspect::ext_intel_matrix);
@@ -164,53 +158,47 @@ int octopus(unsigned, uint32_t height, const uint8_t* input, unsigned input_size
         mom_is_cuda(state.device) || mom_is_hip(state.device);
 #endif
     // Native matrix search is opt-in; compiler-policy.js sets MOM_OCTOPUS_SYCL_NATIVE per route.
-    if (mom_env_flag("MOM_OCTOPUS_SYCL_NATIVE").value_or(false) && state.full_dag &&
-        sycl_native_device && !scalar) {
-      if (has_input_copy_event)
-        sycl_wait_and_throw(input_copy_event, state.device);
-      searched = state.sycl_native.search(state.queue, state.header, state.dag, page_mod,
-                                          state.points, state.points_version, start_nonce, intensity,
-                                          state.target, state.result, is_test);
-      if (!searched)
-        std::memset(state.result, 0, sizeof(*state.result));
+    if (mom_env_flag("MOM_OCTOPUS_SYCL_NATIVE").value_or(false) && state.full_dag && sycl_native_device && !scalar) {
+      if (has_input_copy_event) sycl_wait_and_throw(input_copy_event, state.device);
+      searched =
+          state.sycl_native.search(state.queue, state.header, state.dag, page_mod, state.points, state.points_version,
+                                   start_nonce, intensity, state.target, state.result, is_test);
+      if (!searched) std::memset(state.result, 0, sizeof(*state.result));
     }
 #endif
-    const auto validation_failure = mom_octopus::test_path_failure(
-        is_test && mom_env_flag("MOM_OCTOPUS_TEST_FULL_DAG").value_or(false), state.full_dag,
-        prove_native, native_supported, searched);
+    const auto validation_failure =
+        mom_octopus::test_path_failure(is_test && mom_env_flag("MOM_OCTOPUS_TEST_FULL_DAG").value_or(false),
+                                       state.full_dag, prove_native, native_supported, searched);
     if (validation_failure == mom_octopus::TestPathFailure::full_dag)
       throw std::string("Octopus full-DAG validation could not run");
     if (validation_failure == mom_octopus::TestPathFailure::native)
       throw std::string("Octopus SYCL-native full-DAG validation could not run");
     if (!searched && state.full_dag) {
       if (scalar) {
-        sycl_wait_and_throw(search_scalar<true>(state.queue, state.header, state.cache, cache_mod,
-                                                state.dag, page_mod, start_nonce, intensity,
-                                                state.target, state.result, is_test),
+        sycl_wait_and_throw(search_scalar<true>(state.queue, state.header, state.cache, cache_mod, state.dag, page_mod,
+                                                start_nonce, intensity, state.target, state.result, is_test),
                             state.device);
 #if !defined(MOM_SYCL_PORTABLE_OPENCL)
       } else if (!mom_env_flag("MOM_OCTOPUS_BATCHED").value_or(false) && subgroup_32) {
-        sycl_wait_and_throw(search_cooperative(state.queue, state.header, state.dag, page_mod,
-                                               state.points, start_nonce, intensity, state.target,
-                                               state.result, is_test),
+        sycl_wait_and_throw(search_cooperative(state.queue, state.header, state.dag, page_mod, state.points,
+                                               start_nonce, intensity, state.target, state.result, is_test),
                             state.device);
 #endif
       } else {
-        sycl_wait_and_throw(search_batched<true>(state.queue, state.header, state.cache, cache_mod,
-                                                 state.dag, page_mod, state.points, start_nonce,
-                                                 intensity, state.target, state.result, is_test),
+        sycl_wait_and_throw(search_batched<true>(state.queue, state.header, state.cache, cache_mod, state.dag, page_mod,
+                                                 state.points, start_nonce, intensity, state.target, state.result,
+                                                 is_test),
                             state.device);
       }
     } else if (!searched) {
       if (scalar) {
-        sycl_wait_and_throw(search_scalar<false>(state.queue, state.header, state.cache, cache_mod,
-                                                 nullptr, page_mod, start_nonce, intensity,
-                                                 state.target, state.result, is_test),
+        sycl_wait_and_throw(search_scalar<false>(state.queue, state.header, state.cache, cache_mod, nullptr, page_mod,
+                                                 start_nonce, intensity, state.target, state.result, is_test),
                             state.device);
       } else {
-        sycl_wait_and_throw(search_batched<false>(state.queue, state.header, state.cache, cache_mod,
-                                                  nullptr, page_mod, state.points, start_nonce,
-                                                  intensity, state.target, state.result, is_test),
+        sycl_wait_and_throw(search_batched<false>(state.queue, state.header, state.cache, cache_mod, nullptr, page_mod,
+                                                  state.points, start_nonce, intensity, state.target, state.result,
+                                                  is_test),
                             state.device);
       }
     }

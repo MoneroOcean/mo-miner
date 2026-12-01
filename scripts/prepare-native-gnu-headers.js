@@ -77,14 +77,10 @@ function virtualHeader(relative) {
 
 /** Resolve an absolute package-list path under a fixture sysroot or the live root.
  * @param {string} sysroot @param {string} source */
-function underSysroot(sysroot, source) {
-  return sysroot === "/" ? source : path.join(sysroot, source.slice(1));
-}
+function underSysroot(sysroot, source) {return sysroot === "/" ? source : path.join(sysroot, source.slice(1));}
 
 /** @param {string} root @param {string} candidate */
-function within(root, candidate) {
-  return candidate === root || candidate.startsWith(root + path.sep);
-}
+function within(root, candidate) {return candidate === root || candidate.startsWith(root + path.sep);}
 
 /** @param {string} includeRoot @returns {HeaderRoot[]} */
 function linuxRoots(includeRoot) {

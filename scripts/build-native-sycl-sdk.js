@@ -23,9 +23,7 @@ const cudaPins = Object.freeze({
 
 /** CMake's -D values are list/interpolation syntax; compiler paths must stay literal argv.
  * @param {unknown} file @returns {file is string} */
-function cmakeCompilerPath(file) {
-  return absolutePath(file) && file.length <= 4096 && !/[;"$\\]/.test(file);
-}
+function cmakeCompilerPath(file) {return absolutePath(file) && file.length <= 4096 && !/[;"$\\]/.test(file);}
 
 /** Keep host compilation selectable without changing the LLVM compiler used for SYCL JIT ABI.
  * @param {string} llvm @param {{cc: string, cxx: string} | undefined} selected */

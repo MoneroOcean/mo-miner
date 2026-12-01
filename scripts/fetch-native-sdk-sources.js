@@ -738,8 +738,7 @@ function validateWindowsHostSdkLock() {
   /** @param {string} key @param {WindowsHostPackage | WindowsHostCabinet} row @param {"vsix"|"msi"|"cab"} format */
   function validateArchive(key, row, format) {
     const vendor = row.vendorFileName?.replace(/\\/g, "/");
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(key) || row.format !== format ||
-        !archiveLeaf(row.fileName, 128) ||
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(key) || row.format !== format || !archiveLeaf(row.fileName, 128) ||
         !vendor || vendor.startsWith("/") || vendor.split("/").some(part => !part || part === "." || part === ".." || part.includes(":")) ||
         typeof row.id !== "string" || !row.id || typeof row.version !== "string" || !row.version ||
         !/^[0-9a-f]{64}$/.test(row.sha256) || !Number.isSafeInteger(row.declaredBytes) || row.declaredBytes < 1 ||
@@ -805,9 +804,7 @@ function validateWindowsHostSdkLock() {
 
 /** Return the immutable package/member selector lock (not an SDK admission receipt).
  * @returns {Readonly<WindowsHostSdkLock>} */
-function windowsHostSdkCatalog() {
-  return freezeTree(validateWindowsHostSdkLock());
-}
+function windowsHostSdkCatalog() {return freezeTree(validateWindowsHostSdkLock());}
 
 /** Flatten only the fixed package and CAB rows into the generic immutable-archive contract.
  * Test seams may replace digests only; filenames, URLs and origins stay lock-owned.
@@ -907,9 +904,7 @@ function nvrtcSourceRecipe() {
 }
 
 /** Bind the original zstd source archive to the same producer recipe used by SDK admission. */
-function zstdSourceRecipe() {
-  return zstdBuildRecipe();
-}
+function zstdSourceRecipe() {return zstdBuildRecipe();}
 
 /** Bind the sysroot pins, not the producers that later compile against the prepared tree. */
 function sysrootSourceRecipe() {

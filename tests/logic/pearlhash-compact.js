@@ -24,8 +24,7 @@ function normalize(code) {
  * @param {string} code @param {string} declaration */
 function scalarBody(code, declaration) {
   const block = normalize(extractCppBlock(code, declaration));
-  return block.slice(block.indexOf("{") + 1, block.lastIndexOf("}"))
-    .replace(/static_assert\([^;]+;/gu, "")
+  return block.slice(block.indexOf("{") + 1, block.lastIndexOf("}")).replace(/static_assert\([^;]+;/gu, "")
     .replace(/#pragma unroll/gu, "")
     .replace(/\b(?:constexpr|const) (?:uint32_t|uint64_t|int|uint4) /gu, "const ")
     .replace(/\b(?:uint4|uint32_t) (?=[a-z])/gu, "let ")
@@ -72,8 +71,7 @@ function matrixExercise(code) {
     .replaceAll("SM80_16x8x32_S32U8U8S32_TN::fma", "fma");
   const pair = runInNewContext(`((Pair,bv,fragment_a,accumulator) => {
     ${bind(scalarBody(code, "__device__ __forceinline__ void mma_column_pair("))}})`, {ref, fma});
-  const finishText = bind(scalarBody(code,
-    "__device__ __forceinline__ void finish_pair_and_load_next_a("))
+  const finishText = bind(scalarBody(code, "__device__ __forceinline__ void finish_pair_and_load_next_a("))
     .replace("cute::cast_smem_ptr_to_uint(&storage.ebr_rank[owner*8192])", "owner*8192")
     .replace("RawBPair pending{};", "let pending={};")
     .replace(/a\((group\*4(?:\+\d+)?)\)=p\.([xyzw]);/gu, "fragment_a[$1]=p.$2;");
@@ -114,9 +112,7 @@ function matrixExercise(code) {
   }
 }
 
-test("PearlHash compact transposed MMA and last-use refill preserve every cell", () => {
-  matrixExercise(source());
-});
+test("PearlHash compact transposed MMA and last-use refill preserve every cell", () => {matrixExercise(source());});
 
 /** Execute the actual common bases and refill offsets; compare to the independent
  * rank-major-to-slab mapping, not a second copy of the optimized expression.
@@ -153,9 +149,7 @@ function addressExercise(code) {
   assert.equal(cases,786432);
 }
 
-test("PearlHash compact private-B row bases preserve every rank and refill address",()=>{
-  addressExercise(source());
-});
+test("PearlHash compact private-B row bases preserve every rank and refill address",()=>{addressExercise(source());});
 
 test("PearlHash compact B upload is a bijective aligned slab layout",()=>{
   const upload=normalize(extractCppBlock(source(),"__device__ __forceinline__ void upload_noise_words("));
@@ -261,9 +255,7 @@ function publicMapExercise(code) {
         for(let lane=0;lane<32;++lane) {
           const [row,col]=origin(blockM,blockN,wa,wb,lane),actual=new Set(),expected=new Set();
           for(let r=0;r<24;++r) {
-            for(let c=0;c<8;++c) {
-              expected.add(`${row+16*Math.floor(r/2)+r%2}:${col+64*Math.floor(c/2)+8*(c%2)}`);
-            }
+            for(let c=0;c<8;++c) {expected.add(`${row+16*Math.floor(r/2)+r%2}:${col+64*Math.floor(c/2)+8*(c%2)}`);}
           }
           // Public SM80 16x8 atom coordinates; CuTe agreement was independently established.
           // Native M is logical B and native N is logical A, not vice versa.
@@ -295,8 +287,7 @@ function groupOrderExercise(code) {
   const selector=extractCppBlock(code,"void selector_prepare(");
   const order=extractCppBlock(selector,"  if(warp==0){\n    const auto* g=groups[lane&15];");
   const flat=normalize(order);
-  const body=flat.slice(flat.indexOf("{")+1,flat.lastIndexOf("}"))
-    .replace(/#pragma unroll/gu,"")
+  const body=flat.slice(flat.indexOf("{")+1,flat.lastIndexOf("}")).replace(/#pragma unroll/gu,"")
     .replace(/\bconst auto\*/gu,"const ")
     .replace(/\bconst (?:uint32_t|unsigned|int) /gu,"const ")
     .replace(/\bunsigned index=/gu,"let index=")
@@ -334,9 +325,7 @@ function groupOrderExercise(code) {
   assert.ok(actual[15]<actual[14],"two-way pressure tie is deterministic");
 }
 
-test("PearlHash selector emits descending bank pressure with deterministic ties",()=>{
-  groupOrderExercise(source());
-});
+test("PearlHash selector emits descending bank pressure with deterministic ties",()=>{groupOrderExercise(source());});
 
 test("PearlHash compact policy binds canonical key, openings and target geometry", {
   skip:process.platform==="win32"?"requires a host C++ compiler":false,
@@ -366,7 +355,7 @@ test("compact NVIDIA profiles launch whole waves of the executed kernel CTA", {
   const kernel=normalize(source());
   /** @param {string} name */
   const constant=name=>{
-    const values=new Set([...kernel.matchAll(new RegExp(`constexpr int ${name}=(\\d+);`,"gu"))].map(m=>m[1]));
+    const values=new Set([...kernel.matchAll(new RegExp(`(?<!\\w)${name}=(\\d+)(?=[,;])`,"gu"))].map(m=>m[1]));
     assert.equal(values.size,1,name);return [...values][0];
   };
   const fixture=fs.mkdtempSync(path.join(os.tmpdir(),"mom-pearl-compact-cta-"));

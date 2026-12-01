@@ -34,8 +34,7 @@ const sampleValue = (result) => {
     if (!Number.isFinite(normalized) || normalized <= 0) {
       const value = sample["value"];
       const unit = sample["unit"];
-      if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 ||
-          typeof unit !== "string") {return null;}
+      if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || typeof unit !== "string") {return null;}
       normalized = parseRate(`${value} ${unit}`)?.value ?? NaN;
     }
     if (!Number.isFinite(normalized) || normalized <= 0) {return null;}
@@ -56,32 +55,23 @@ const sampleValue = (result) => {
 function validateReport(report) {
   if (!isObject(report)) {throw new Error("report must be a non-array object");}
   const label = report["label"];
-  if (typeof label !== "string" || !label.trim()) {
-    throw new Error("report label must be a nonempty string");
-  }
+  if (typeof label !== "string" || !label.trim()) {throw new Error("report label must be a nonempty string");}
   const rawResults = report["results"];
-  if (!Array.isArray(rawResults)) {
-    throw new Error("report results must be an array");
-  }
+  if (!Array.isArray(rawResults)) {throw new Error("report results must be an array");}
   const algos = new Set();
   /** @type {ReportResult[]} */
   const results = [];
   for (const result of rawResults) {
     if (!isObject(result)) {throw new Error("every result must be a non-array object");}
     const algo = result["algo"];
-    if (typeof algo !== "string" || !algo.trim()) {
-      throw new Error("every result algo must be a nonempty string");
-    }
-    if (algos.has(algo)) {
-      throw new Error(`duplicate result algo: ${algo}`);
-    }
+    if (typeof algo !== "string" || !algo.trim()) {throw new Error("every result algo must be a nonempty string");}
+    if (algos.has(algo)) {throw new Error(`duplicate result algo: ${algo}`);}
     const status = result["status"];
     const samples = result["samples"];
     if (typeof status !== "string" || !status.trim()) {
       throw new Error(`result ${algo} status must be a nonempty string`);
     }
-    if (!Array.isArray(samples) ||
-        (status === "ok" && !samples.length) ||
+    if (!Array.isArray(samples) || (status === "ok" && !samples.length) ||
         (samples.length && !sampleValue({algo, status, samples}))) {
       throw new Error(`result ${algo} samples are invalid`);
     }
@@ -93,14 +83,10 @@ function validateReport(report) {
 
 /** @param {unknown[]} reports @returns {string} */
 function renderComparison(reports) {
-  if (!Array.isArray(reports) || reports.length < 2) {
-    throw new Error("at least two reports are required");
-  }
+  if (!Array.isArray(reports) || reports.length < 2) {throw new Error("at least two reports are required");}
   const validReports = reports.map(validateReport);
-  const byAlgo = validReports.map((report) =>
-    new Map(report.results.map((result) => [result.algo, result])));
-  const algos = [...new Set(validReports.flatMap((report) =>
-    report.results.map((result) => result.algo)))].sort();
+  const byAlgo = validReports.map((report) => new Map(report.results.map((result) => [result.algo, result])));
+  const algos = [...new Set(validReports.flatMap((report) => report.results.map((result) => result.algo)))].sort();
   const lines = [
     `| Algorithm | ${validReports.map((report) => report.label).join(" | ")} |`,
     `| --- | ${validReports.map(() => "---:").join(" | ")} |`,

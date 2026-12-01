@@ -51,9 +51,7 @@ function regularFileSnapshot(file, label, maximum, maximumLinks = 1n) {
 }
 
 /** The distro-owned unzip binary is installed as a zip/unzip hardlink pair. */
-function trustedUnzipSnapshot() {
-  return regularFileSnapshot("/usr/bin/unzip", "unzip tool", 128 << 20, 2n);
-}
+function trustedUnzipSnapshot() {return regularFileSnapshot("/usr/bin/unzip", "unzip tool", 128 << 20, 2n);}
 
 /** @param {import("node:fs").BigIntStats} a @param {import("node:fs").BigIntStats} b */
 function sameSnapshot(a, b) {

@@ -5,12 +5,10 @@
 #include <cstdint>
 #include <limits>
 
-inline constexpr unsigned cn_gpu_lanes_per_hash = 16;
-inline constexpr unsigned cn_gpu_scratchpad_bytes = 2U << 20;
+inline constexpr unsigned cn_gpu_lanes_per_hash = 16, cn_gpu_scratchpad_bytes = 2U << 20;
 
 // Keep a required OpenCL transport first; unknown/mixed widths retain the portable L0 path.
-inline constexpr const char* cn_gpu_intel_backend(const bool needs_opencl,
-                                                const bool all_native_width8) {
+inline constexpr const char* cn_gpu_intel_backend(const bool needs_opencl, const bool all_native_width8) {
   return needs_opencl ? "sycl-opencl" : all_native_width8 ? "sycl-native" : "sycl-l0";
 }
 
@@ -20,23 +18,21 @@ inline constexpr unsigned cn_gpu_padded_batch(const unsigned batch) {
 }
 
 // Clamp requested/default batches to even global-memory and individual-allocation budgets.
-inline constexpr unsigned cn_gpu_intel_level_zero_batch(
-    const unsigned compute_units, const bool native_width8, const uint64_t global_mem,
-    const uint64_t max_alloc, const unsigned requested_batch = 0) {
+inline constexpr unsigned cn_gpu_intel_level_zero_batch(const unsigned compute_units, const bool native_width8,
+                                                        const uint64_t global_mem, const uint64_t max_alloc,
+                                                        const unsigned requested_batch = 0) {
   constexpr uint64_t reserve = 512ULL << 20;
   constexpr uint64_t bytes_per_hash = cn_gpu_scratchpad_bytes + 200 + 135 + 32;
-  if (!compute_units || global_mem <= reserve || !max_alloc)
-    return 0;
+  if (!compute_units || global_mem <= reserve || !max_alloc) return 0;
 
   // Budget every padded hash, not just its scratchpad; reported free memory is not reliable here.
-  const uint64_t capacity = std::min(
-      std::min((global_mem - reserve) / bytes_per_hash, max_alloc / cn_gpu_scratchpad_bytes),
-      static_cast<uint64_t>(std::numeric_limits<unsigned>::max() - 1U));
+  const uint64_t capacity =
+      std::min(std::min((global_mem - reserve) / bytes_per_hash, max_alloc / cn_gpu_scratchpad_bytes),
+               static_cast<uint64_t>(std::numeric_limits<unsigned>::max() - 1U));
   const unsigned even_capacity = static_cast<unsigned>(capacity) & ~1U;
-  const uint64_t default_batch = std::max<uint64_t>(
-      8, (static_cast<uint64_t>(compute_units) * (native_width8 ? 8U : 3U)) & ~7ULL);
-  return static_cast<unsigned>(std::min<uint64_t>(
-      requested_batch ? requested_batch : default_batch, even_capacity));
+  const uint64_t default_batch =
+      std::max<uint64_t>(8, (static_cast<uint64_t>(compute_units) * (native_width8 ? 8U : 3U)) & ~7ULL);
+  return static_cast<unsigned>(std::min<uint64_t>(requested_batch ? requested_batch : default_batch, even_capacity));
 }
 
 // A validated width-8 launch contains one hash team; the portable shape contains two.

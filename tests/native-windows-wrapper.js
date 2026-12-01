@@ -17,9 +17,7 @@ const gyp = fs.readFileSync(path.join(__dirname, "../binding.gyp"), "utf8");
 /** @typedef {{renamedSection: {from: string, to: string}, output: {sha256: string}, imageHashes: {before: Record<string, {sha256: string}>, after: Record<string, {sha256: string}>}}} WrapperManifest */
 
 /** @param {string} file @returns {boolean} */
-function regularFile(file) {
-  return Boolean(file && fs.statSync(file, {throwIfNoEntry: false})?.isFile());
-}
+function regularFile(file) {return Boolean(file && fs.statSync(file, {throwIfNoEntry: false})?.isFile());}
 
 /** @param {string} prefix @param {string} name @returns {string} */
 function specializationId(prefix, name) {return "uid" + prefix + "____" + name;}

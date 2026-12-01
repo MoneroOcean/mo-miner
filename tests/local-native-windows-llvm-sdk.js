@@ -80,9 +80,7 @@ function buildLocal(input, dependencies) {return buildLocalNativeWindowsLlvmSdk(
 describe("Local Windows LLVM SDK coordinator", {skip: process.platform !== "linux" || process.arch !== "x64"}, () => {
   test("guards scope before input inspection", () => {
     const calls = /** @type {string[]} */ ([]);
-    assert.throws(() => buildLocal(null, {
-      verifyScope() {calls.push("scope");},
-    }), /one workspace/);
+    assert.throws(() => buildLocal(null, {verifyScope() {calls.push("scope");}}), /one workspace/);
     assert.deepEqual(calls, ["scope"]);
   });
 

@@ -36,9 +36,7 @@ module.exports = ({
   const poolJobStringFields = [...sharedJobStringFields, "blob_hex", "dev", "nbits"];
 
   /** @param {unknown} value @returns {string | number | null} */
-  function poolJobId(value) {
-    return isJobId(value) ? value : null;
-  }
+  function poolJobId(value) {return isJobId(value) ? value : null;}
 
   // Admit a pushed or login job object only when every known field has its documented type, so
   // setJob never sees a wrong-typed field. Algorithm-specific checks happen when the job is built.
@@ -51,8 +49,7 @@ module.exports = ({
     for (const key of poolJobStringFields) {
       // A generic job's id becomes the worker ID carried back in each result.
       const maxStringChars = key === "id" ? MAX_WORKER_ID_CHARS : MAX_POOL_JOB_STRING_CHARS;
-      if (value[key] !== undefined &&
-          (typeof value[key] !== "string" || value[key].length > maxStringChars)) {
+      if (value[key] !== undefined && (typeof value[key] !== "string" || value[key].length > maxStringChars)) {
         return false;
       }
     }
@@ -69,14 +66,11 @@ module.exports = ({
           typeof value[key] === "string" && value[key].length > 0)) {
       return false;
     }
-    return hasValidJobNumbers(value) &&
-      (value["nonce"] === undefined || isJobNonce(value["nonce"]));
+    return hasValidJobNumbers(value) && (value["nonce"] === undefined || isJobNonce(value["nonce"]));
   }
 
   /** @param {PoolMessage} json @returns {json is ObjectParamsPoolMessage} */
-  function isJobNotification(json) {
-    return json.method === "job" && isObject(json.params);
-  }
+  function isJobNotification(json) {return json.method === "job" && isObject(json.params);}
 
   // Most pool notifications use mining.notify; control messages name their method explicitly.
   /** @param {PoolMessage} json @param {number} minimumParams @param {string} [method]
@@ -87,9 +81,7 @@ module.exports = ({
 
   // Beam JSON-RPC `job`: TOP-LEVEL {input(64hex), difficulty(int32), id, method:"job"} (no params array).
   /** @param {PoolMessage} json @returns {json is PoolMessage & {input: string}} */
-  function isBeamJobNotification(json) {
-    return json.method === "job" && typeof json["input"] === "string";
-  }
+  function isBeamJobNotification(json) {return json.method === "job" && typeof json["input"] === "string";}
 
   // Kaspa-family mining.notify carries 3 params:
   // [jobId(string), [u0,u1,u2,u3] (4 uint64 LE pre-pow words), timestamp(ms uint64)]. The 4 words are the
@@ -104,16 +96,13 @@ module.exports = ({
   /** @param {PoolMessage} json @returns {json is ArrayPoolMessage} */
   function isXelisJobNotification(json) {
     if (!isArrayNotification(json, 5)) {return false;}
-    const algo = typeof json.params[3] === "string"
-      ? normalizeAlgoName(json.params[3]) : null;
+    const algo = typeof json.params[3] === "string" ? normalizeAlgoName(json.params[3]) : null;
     return algo === "xelishashv3" && typeof json.params[4] === "boolean";
   }
 
   // Echelon accepts the four-field WildRig dialect plus the official five-field form.
   /** @param {PoolMessage} json @returns {json is ArrayPoolMessage} */
-  function isNexaJobNotification(json) {
-    return isArrayNotification(json, 4) && json.params.length <= 5;
-  }
+  function isNexaJobNotification(json) {return isArrayNotification(json, 4) && json.params.length <= 5;}
 
   // Pearl pools push mining.notify with OBJECT params; XMRig Proxy uses method "job" for later
   // updates with the same payload.
@@ -127,39 +116,31 @@ module.exports = ({
   // mining.notify carries the 180-byte FishHash v3 header; randomness is at byte offset 172.
   /** @param {PoolMessage} json @returns {json is BodyPoolMessage} */
   function isIronfishJobNotification(json) {
-    return json.method === "mining.notify" && isObject(json.body) &&
-      typeof json.body["header"] === "string";
+    return json.method === "mining.notify" && isObject(json.body) && typeof json.body["header"] === "string";
   }
 
   // Iron Fish mining.set_target carries a 64-hex BE 256-bit target in body.target.
   /** @param {PoolMessage} json @returns {json is BodyPoolMessage} */
   function isIronfishSetTargetNotification(json) {
-    return json.method === "mining.set_target" && isObject(json.body) &&
-      typeof json.body["target"] === "string";
+    return json.method === "mining.set_target" && isObject(json.body) && typeof json.body["target"] === "string";
   }
 
   /** @param {PoolMessage} json @returns {json is ResultArrayPoolMessage} */
   function isCortexWorkResponse(json) {
-    return (json.id === 100 || json.id === 0) &&
-      Array.isArray(json.result) && json.result.length >= 3;
+    return (json.id === 100 || json.id === 0) && Array.isArray(json.result) && json.result.length >= 3;
   }
 
   /** @param {PoolMessage} json @returns {json is ArrayPoolMessage} */
-  function isSetTargetNotification(json) {
-    return isArrayNotification(json, 1, "mining.set_target");
-  }
+  function isSetTargetNotification(json) {return isArrayNotification(json, 1, "mining.set_target");}
 
   /** @param {PoolMessage} json @returns {json is ArrayPoolMessage} */
-  function isSetDifficultyNotification(json) {
-    return isArrayNotification(json, 1, "mining.set_difficulty");
-  }
+  function isSetDifficultyNotification(json) {return isArrayNotification(json, 1, "mining.set_difficulty");}
 
   // Kaspa pushes a standalone set_extranonce (NO "mining." prefix) carrying [extranonce_hex, size]; it
   // also rides in the subscribe result. Either way the extranonce becomes the leading bytes of the nonce.
   /** @param {PoolMessage} json @returns {json is ArrayPoolMessage} */
   function isSetExtranonceNotification(json) {
-    return isArrayNotification(json, 1, "set_extranonce") ||
-      isArrayNotification(json, 1, "mining.set_extranonce");
+    return isArrayNotification(json, 1, "set_extranonce") || isArrayNotification(json, 1, "mining.set_extranonce");
   }
 
   /** @param {unknown} value @returns {string} */
@@ -233,23 +214,17 @@ module.exports = ({
       const publicKey = validHexBytes(params[2], 32);
       pool.job_state.xelis_extra_nonce = extraNonce && publicKey ? extraNonce : "";
       pool.job_state.xelis_public_key = extraNonce && publicKey ? publicKey : "";
-    } else if (extraNonce) {
-      pool.job_state.xelis_extra_nonce = extraNonce;
-    }
+    } else if (extraNonce) {pool.job_state.xelis_extra_nonce = extraNonce;}
   }
 
   /** @param {PoolConfig} pool */
-  function poolExtraNonce(pool) {
-    return hexWithoutPrefix(pool.job_state.extra_nonce || "");
-  }
+  function poolExtraNonce(pool) {return hexWithoutPrefix(pool.job_state.extra_nonce || "");}
 
   /** @param {unknown} value */
   function parseCortexHeight(value) {
     if (value === undefined || value === null || value === "") {return 0;}
     const hex = hexWithoutPrefix(value);
-    if (!hex || /[^0-9a-f]/i.test(hex)) {
-      return null;
-    }
+    if (!hex || /[^0-9a-f]/i.test(hex)) {return null;}
     const height = Number.parseInt(hex, 16);
     return Number.isSafeInteger(height) ? height : null;
   }
@@ -257,17 +232,11 @@ module.exports = ({
   // A non-negative safe integer sent as a JSON number or a decimal/0x-hex string.
   /** @param {unknown} value @param {string} label */
   function poolUnsignedInteger(value, label) {
-    if (typeof value !== "number" && typeof value !== "string") {
-      throw new Error(`Invalid ${label}`);
-    }
+    if (typeof value !== "number" && typeof value !== "string") {throw new Error(`Invalid ${label}`);}
     const text = String(value);
-    if (typeof value === "string" && !/^(?:\d+|0x[0-9a-f]+)$/i.test(text)) {
-      throw new Error(`Invalid ${label}`);
-    }
+    if (typeof value === "string" && !/^(?:\d+|0x[0-9a-f]+)$/i.test(text)) {throw new Error(`Invalid ${label}`);}
     const number = Number(text);
-    if (!Number.isSafeInteger(number) || number < 0) {
-      throw new Error(`Invalid ${label}`);
-    }
+    if (!Number.isSafeInteger(number) || number < 0) {throw new Error(`Invalid ${label}`);}
     return number;
   }
 
@@ -293,8 +262,7 @@ module.exports = ({
     const jobId = poolJobId(p[0]);
     const header = validHexBytes(p[1], 32);
     const extraNonce = validHexBytes(pool.job_state.extra_nonce, shortNonce ? 4 : 8);
-    if (jobId === null || !header || !extraNonce ||
-        pool.job_state.extra_nonce2_size !== (shortNonce ? 4 : 8)) {
+    if (jobId === null || !header || !extraNonce || pool.job_state.extra_nonce2_size !== (shortNonce ? 4 : 8)) {
       return null;
     }
     const common = {
@@ -309,8 +277,7 @@ module.exports = ({
       // prefix is separate from the worker's eight-byte search nonce.
       return {
         ...common,
-        blob: Buffer.from(header, "hex").reverse().toString("hex") +
-          extraNonce + "00".repeat(8),
+        blob: Buffer.from(header, "hex").reverse().toString("hex") + extraNonce + "00".repeat(8),
         height: poolUnsignedInteger(p[2], "Nexa height"), nbits, extra_nonce2_size: 4, nonceoffset: 36,
         nonce: "0000000000000000", nicehash_mask: "0000000000000000",
       };
@@ -318,9 +285,7 @@ module.exports = ({
     const nbits = validHexBytes(p[2], 4);
     const ntime = validHexBytes(p[3], 8);
     if (!nbits || !ntime || typeof p[4] !== "boolean") {return null;}
-    return {
-      ...common, blob: header + extraNonce + "00".repeat(8), nbits, ntime, nonceoffset: 40,
-    };
+    return {...common, blob: header + extraNonce + "00".repeat(8), nbits, ntime, nonceoffset: 40};
   }
 
   // Build a ZIP-301 Equihash job from mining.notify. The 8 notify fields go straight
@@ -394,9 +359,7 @@ module.exports = ({
     const timestamp = parseUint64Decimal(json.__kaspa_timestamp);
 
     let blob = "";
-    for (const word of words) {
-      blob += le8Hex(word);
-    }
+    for (const word of words) {blob += le8Hex(word);}
     blob += le8Hex(timestamp);          // timestamp word (offset 32)
     blob += "00".repeat(32);            // zero padding (offsets 40..71)
 
@@ -437,9 +400,7 @@ module.exports = ({
   /** @param {unknown} value */
   function xelisHex(value) {
     if (typeof value !== "number") {return hexWithoutPrefix(value);}
-    if (!Number.isSafeInteger(value) || value < 0) {
-      throw new Error("Invalid XELIS timestamp");
-    }
+    if (!Number.isSafeInteger(value) || value < 0) {throw new Error("Invalid XELIS timestamp");}
     return value.toString(16);
   }
 
@@ -453,14 +414,11 @@ module.exports = ({
   /** @param {unknown} value @param {string} label */
   function positiveDifficulty(value, label) {
     if (typeof value !== "number" &&
-        !(typeof value === "string" &&
-          /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value))) {
+        !(typeof value === "string" && /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value))) {
       throw new Error(`Invalid ${label} difficulty`);
     }
     const difficulty = typeof value === "number" ? value : Number(value);
-    if (!Number.isFinite(difficulty) || difficulty <= 0) {
-      throw new Error(`Invalid ${label} difficulty`);
-    }
+    if (!Number.isFinite(difficulty) || difficulty <= 0) {throw new Error(`Invalid ${label} difficulty`);}
     return difficulty;
   }
 
@@ -514,17 +472,14 @@ module.exports = ({
 
   /** @param {PoolMessage} json @returns {boolean} */
   function hasLoginJob(json) {
-    return !("error" in json && json.error !== null) &&
-      isObject(json.result) && Object.hasOwn(json.result, "job");
+    return !("error" in json && json.error !== null) && isObject(json.result) && Object.hasOwn(json.result, "job");
   }
 
   /**
    * @param {PoolMessage} json
    * @returns {json is PoolMessage & {result: UnknownRecord & {job: UnknownRecord}}}
    */
-  function isLoginJob(json) {
-    return isObject(json.result) && isObject(json.result["job"]);
-  }
+  function isLoginJob(json) {return isObject(json.result) && isObject(json.result["job"]);}
 
   /** @param {UnknownRecord & {job: UnknownRecord}} result @returns {PoolJob | null} */
   function loginJobWithResultMetadata(result) {
@@ -533,9 +488,7 @@ module.exports = ({
       "algo", "height", "seed_hash", "target", "difficulty", "extra_nonce", "extra_nonce2_size",
       "noncebytes", "nonceoffset", "xn", "nicehash_mask", "pearlhash_cert_version", "worker_id",
     ]) {
-      if (!Object.hasOwn(job, key) && Object.hasOwn(result, key)) {
-        job[key] = result[key];
-      }
+      if (!Object.hasOwn(job, key) && Object.hasOwn(result, key)) {job[key] = result[key];}
     }
     return isPoolJob(job) ? job : null;
   }
@@ -565,15 +518,11 @@ module.exports = ({
       : positiveDifficulty(suppliedDifficulty, "PearlHash");
     const certVersion = params["cert_version"] === undefined
       ? 3 : poolUnsignedInteger(params["cert_version"], "PearlHash certificate version");
-    if (certVersion !== 3) {
-      throw new Error("Unsupported PearlHash certificate version");
-    }
+    if (certVersion !== 3) {throw new Error("Unsupported PearlHash certificate version");}
     const advertisedEncodings = params["proof_encodings"];
-    const proofEncodings = Array.isArray(advertisedEncodings) &&
-      advertisedEncodings.length <= 8 &&
+    const proofEncodings = Array.isArray(advertisedEncodings) && advertisedEncodings.length <= 8 &&
       advertisedEncodings.every((encoding) => typeof encoding === "string")
-      ? [...new Set(advertisedEncodings.filter((encoding) =>
-        encoding === "none" || encoding === "gzip"))]
+      ? [...new Set(advertisedEncodings.filter((encoding) => encoding === "none" || encoding === "gzip"))]
       : [];
     const markedAlgo = typeof messageAlgo === "string" ? messageAlgo :
       typeof params["algo"] === "string" ? params["algo"] : null;
@@ -664,17 +613,13 @@ module.exports = ({
     const activePool  = global.opt.pool_ids.active;
 
     // do not care about not active pool
-    if (pool_id !== activePool) {
-      return;
-    }
+    if (pool_id !== activePool) {return;}
 
     // select already alive pool if possible, except donate pool (starting from primary pool)
     const primaryPool = global.opt.pool_ids.primary;
     const aliveJob = (primaryPool !== null && activateAlivePool(primaryPool, setJob, "the primary")) ||
       reactivateBackupPool(activePool, setJob);
-    if (aliveJob) {
-      return aliveJob;
-    }
+    if (aliveJob) {return aliveJob;}
 
     // The lost pool's job can no longer be submitted (its results are dropped), so stop hashing
     // it; the next pool job resumes the workers.
@@ -725,20 +670,15 @@ module.exports = ({
     if (protocol === "xelis") {
       // XELIS difficulty is an integer up to 256 bits, so keep its decimal string exact.
       const exactDifficulty = positiveUint256(raw, "XELIS difficulty");
-      pool.job_state.xelis_difficulty = typeof raw === "string" ? raw :
-        Number(exactDifficulty);
+      pool.job_state.xelis_difficulty = typeof raw === "string" ? raw : Number(exactDifficulty);
       return;
     }
     const difficulty = positiveDifficulty(raw, "pool");
     pool.job_state.eth_difficulty = difficulty;
-    if (protocol === "verthash") {
-      pool.job_state.verthash_difficulty = difficulty;
-    }
+    if (protocol === "verthash") {pool.job_state.verthash_difficulty = difficulty;}
     // Var-diff PearlHash pools may push a standalone set_difficulty; stash it so the next job picks
     // it up if the notify itself omits a diff field (otherwise jobTarget would fall back to MAX).
-    if (protocol === "pearlhash") {
-      pool.job_state.pearlhash_difficulty = difficulty;
-    }
+    if (protocol === "pearlhash") {pool.job_state.pearlhash_difficulty = difficulty;}
     // Kaspa pushes mining.set_difficulty [diff] (a float). Stash it and precompute the BE share target;
     // the next mining.notify (which carries no target) picks it up via kaspaNotifyJob.
     if (protocol === "kaspa" || protocol === "hoosat") {
@@ -775,14 +715,10 @@ module.exports = ({
     }
     const xnonce2 = "00".repeat(extraNonce2Size);
     const jobId = poolJobId(p[0]);
-    if (!Array.isArray(p[4]) || p[4].length > 64) {
-      throw new Error("Invalid Verthash merkle branch");
-    }
+    if (!Array.isArray(p[4]) || p[4].length > 64) {throw new Error("Invalid Verthash merkle branch");}
     const branches = p[4].map((branch) => validHexBytes(branch, 32));
     if (branches.some((branch) => !branch)) {throw new Error("Invalid Verthash merkle branch");}
-    if (typeof p[2] !== "string" || typeof p[3] !== "string") {
-      throw new Error("Invalid Verthash job fields");
-    }
+    if (typeof p[2] !== "string" || typeof p[3] !== "string") {throw new Error("Invalid Verthash job fields");}
     const previousHash = validHexBytes(p[1], 32);
     const coinbase1 = hexWithoutPrefix(p[2]);
     const coinbase2 = hexWithoutPrefix(p[3]);
@@ -798,13 +734,10 @@ module.exports = ({
     const hash256 = (data) => crypto.createHash("sha256").update(
       crypto.createHash("sha256").update(data).digest()).digest();
     let merkle = hash256(Buffer.from(coinbase1 + poolExtraNonce(pool) + xnonce2 + coinbase2, "hex"));
-    for (const branch of branches) {
-      merkle = hash256(Buffer.concat([merkle, Buffer.from(branch, "hex")]));
-    }
+    for (const branch of branches) {merkle = hash256(Buffer.concat([merkle, Buffer.from(branch, "hex")]));}
     /** @param {string} hex */
     const reverseWord = (hex) => Buffer.from(hex, "hex").reverse().toString("hex");
-    const previousHeader = [...Array(8).keys()].map((i) =>
-      reverseWord(previousHash.slice(i * 8, i * 8 + 8))).join("");
+    const previousHeader = [...Array(8).keys()].map((i) => reverseWord(previousHash.slice(i * 8, i * 8 + 8))).join("");
     // Verthash hashes the reference miner's internal 32-bit-word header: Stratum scalars and the
     // previous hash are byte-reversed per word, while the computed Merkle digest stays unchanged.
     const job = {
@@ -828,9 +761,7 @@ module.exports = ({
     const header = validHexBytes(json.result[0], 32);
     const target = validHexBytes(json.result[2], 32);
     const height = parseCortexHeight(json.result[3]);
-    if (!header || !target || height === null) {
-      return null;
-    }
+    if (!header || !target || height === null) {return null;}
     pool.job_state.cortex_nonce ??= crypto.randomBytes(6).toString("hex");
     return {
       algo: "c30", blob: header, header_hash: "0x" + header, job_id: header,
@@ -905,9 +836,7 @@ module.exports = ({
     const headerHash = validHexBytes(json.params[2], 32);
     const rawNtime = json.params[7];
     const ntime = rawNtime === undefined || rawNtime === "" ? "" : validHexBytes(rawNtime, 4);
-    if (jobId === null || !headerHash || (rawNtime !== undefined && rawNtime !== "" && !ntime)) {
-      return null;
-    }
+    if (jobId === null || !headerHash || (rawNtime !== undefined && rawNtime !== "" && !ntime)) {return null;}
     const target = decimalTarget(json.params[6], "Autolykos2");
     const extraNonce = poolExtraNonce(pool);
     return nonceAt32Job(pool, {
@@ -1005,31 +934,22 @@ module.exports = ({
       const loginAlgo = typeof messageAlgo === "string" ? normalizeAlgoName(messageAlgo) : null;
       const nativePearl = (loginAlgo === "pearlhash" || poolProtocol(pool) === "pearlhash") &&
         typeof rawJob["header"] === "string";
-      const job = nativePearl
-        ? pearlHashJob(pool, rawJob, messageAlgo)
-        : loginJobWithResultMetadata(json.result);
-      if (!job) {
-        throw new Error("Malformed login job");
-      }
+      const job = nativePearl ? pearlHashJob(pool, rawJob, messageAlgo) : loginJobWithResultMetadata(json.result);
+      if (!job) {throw new Error("Malformed login job");}
       pool.logged_in = true;
       return commitSubmitMode(nativePearl ? "pearlhash" : null, job);
     }
-    if (!pool.logged_in) {
-      return null;
-    }
+    if (!pool.logged_in) {return null;}
     const protocol = poolProtocol(pool);
 
     if (protocol === "cortex" && isCortexWorkResponse(json)) {
       return commitSubmitMode("cortex", cortexWorkJob(pool, json));
     }
-    if (isPearlHashJobNotification(json) &&
-        (protocol === "pearlhash" || pool.last_job?.submit_mode === "pearlhash")) {
+    if (isPearlHashJobNotification(json) && (protocol === "pearlhash" || pool.last_job?.submit_mode === "pearlhash")) {
       return commitSubmitMode("pearlhash", pearlHashJob(pool, json.params, json.algo));
     }
     if (protocol !== "pearlhash" && isJobNotification(json)) {
-      if (!isPoolJob(json.params)) {
-        throw new Error("Invalid generic pool job");
-      }
+      if (!isPoolJob(json.params)) {throw new Error("Invalid generic pool job");}
       return commitSubmitMode(null, json.params);
     }
     const dialect = notifyDialects.get(protocol);

@@ -11,13 +11,11 @@
 #include <vector>
 
 struct CtaCoordinate {
-  int row;
-  int column;
+  int row, column;
 };
 
 struct FixtureBlockIdx {
-  int x;
-  int y;
+  int x, y;
 };
 
 #define __device__
@@ -35,16 +33,13 @@ static CtaCoordinate source_swizzle(int block_x, int block_y, int m, int n, int 
 
 static void check_profile(const char* name, int m, int n, int k, bool expect_swizzle) {
   assert(m > 0 && n > 0 && m % 128 == 0 && n % 256 == 0);
-  const int grid_m = m / 128;
-  const int grid_n = n / 256;
+  const int grid_m = m / 128, grid_n = n / 256;
   const size_t count = static_cast<size_t>(grid_m) * static_cast<size_t>(grid_n);
   std::vector<uint8_t> seen(count, 0);
 
   bool moved = false;
-  const std::array<std::pair<int, int>, 4> corners = {{{0, 0},
-                                                        {0, grid_n - 1},
-                                                        {grid_m - 1, 0},
-                                                        {grid_m - 1, grid_n - 1}}};
+  const std::array<std::pair<int, int>, 4> corners = {
+      {{0, 0}, {0, grid_n - 1}, {grid_m - 1, 0}, {grid_m - 1, grid_n - 1}}};
   for (const auto& [block_x, block_y] : corners) {
     const CtaCoordinate first = source_swizzle(block_x, block_y, m, n, k);
     const CtaCoordinate second = source_swizzle(block_x, block_y, m, n, k);
@@ -60,22 +55,18 @@ static void check_profile(const char* name, int m, int n, int k, bool expect_swi
       assert(mapped.column >= 0 && mapped.column < grid_n);
       assert(static_cast<int64_t>(mapped.row) * 128 < m);
       assert(static_cast<int64_t>(mapped.column) * 256 < n);
-      if (mapped.row != block_x || mapped.column != block_y)
-        moved = true;
-      const size_t index = static_cast<size_t>(mapped.row) * static_cast<size_t>(grid_n) +
-          static_cast<size_t>(mapped.column);
+      if (mapped.row != block_x || mapped.column != block_y) moved = true;
+      const size_t index =
+          static_cast<size_t>(mapped.row) * static_cast<size_t>(grid_n) + static_cast<size_t>(mapped.column);
       assert(index < seen.size() && !seen[index]);
       seen[index] = 1;
-      if (!expect_swizzle)
-        assert(mapped.row == block_x && mapped.column == block_y);
+      if (!expect_swizzle) assert(mapped.row == block_x && mapped.column == block_y);
     }
   }
-  for (const uint8_t present : seen)
-    assert(present);
-  if (expect_swizzle)
-    assert(moved);
-  std::printf("PASS %s grid=%dx%d branch=%s ctas=%zu\n", name, grid_m, grid_n,
-              expect_swizzle ? "swizzled" : "fallback", count);
+  for (const uint8_t present : seen) assert(present);
+  if (expect_swizzle) assert(moved);
+  std::printf("PASS %s grid=%dx%d branch=%s ctas=%zu\n", name, grid_m, grid_n, expect_swizzle ? "swizzled" : "fallback",
+              count);
 }
 
 int main() {

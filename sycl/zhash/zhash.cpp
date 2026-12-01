@@ -62,14 +62,14 @@ using FastSession = Session<FastZHashArenaLayout>;
 // Discovery admits exactly the local memory the fast session and its safe-layout retry
 // require; 0 skips the device.
 unsigned zhash_intensity(const sycl::device& device) {
-  return sycl_local_memory_fits(device, std::max(FastZHashArenaLayout::local_memory_bytes,
-                                                 DefaultZHashArenaLayout::local_memory_bytes))
-             ? 1u : 0u;
+  return sycl_local_memory_fits(
+             device, std::max(FastZHashArenaLayout::local_memory_bytes, DefaultZHashArenaLayout::local_memory_bytes))
+             ? 1u
+             : 0u;
 }
 
 // Return a bounded device-generated reference row without allocating the full solver arenas.
-static int run_generation_test(const std::string& device_name, const std::uint8_t* input,
-                               std::uint8_t* output) {
+static int run_generation_test(const std::string& device_name, const std::uint8_t* input, std::uint8_t* output) {
   std::array<std::uint8_t, ZHashSpec::header_length> header;
   std::array<std::uint8_t, EQUIHASH_ROW_LEN> row_bytes{};
   std::memcpy(header.data(), input, header.size());
@@ -109,40 +109,30 @@ public:
   }
 
   explicit State(const std::string& device_name)
-      : queue(get_dev(device_name),
-              sycl::property_list{sycl::property::queue::in_order{}}),
-        session_options(options()),
+      : queue(get_dev(device_name), sycl::property_list{sycl::property::queue::in_order{}}), session_options(options()),
         profile(session_options.collect_stage_times) {
     create_fast_session();
   }
 
   // Retry an overflowing compact solve with the safe layout; only one large arena remains resident.
-  RunReport run(const std::uint8_t (&header)[ZHashSpec::header_length],
-                const bool force_safe_retry) {
-    if (!fast_session)
-      create_fast_session();
+  RunReport run(const std::uint8_t (&header)[ZHashSpec::header_length], const bool force_safe_retry) {
+    if (!fast_session) create_fast_session();
     RunReport report;
 #ifdef MOM_SYCL_ADAPTIVECPP_CUDA
-    if (cuda_schedule_ < 0 && !profile && mom_is_cuda(queue.get_device()))
-      report = select_cuda_schedule(header);
+    if (cuda_schedule_ < 0 && !profile && mom_is_cuda(queue.get_device())) report = select_cuda_schedule(header);
     else
 #endif
       report = fast_session->run(header);
     if (profile && profile_reports < 8)
-      std::fprintf(stderr, "ZHash fast overflow=%u,%u,%u,%u,%u bytes=%llu\n",
-                   report.overflow_counts[0], report.overflow_counts[1], report.overflow_counts[2],
-                   report.overflow_counts[3], report.overflow_counts[4],
-                   static_cast<unsigned long long>(report.device_bytes));
-    if (report.status == SessionStatus::device_error)
-      return report;
-    if (report.status != SessionStatus::capacity_overflow && !force_safe_retry)
-      return report;
+      std::fprintf(stderr, "ZHash fast overflow=%u,%u,%u,%u,%u bytes=%llu\n", report.overflow_counts[0],
+                   report.overflow_counts[1], report.overflow_counts[2], report.overflow_counts[3],
+                   report.overflow_counts[4], static_cast<unsigned long long>(report.device_bytes));
+    if (report.status == SessionStatus::device_error) return report;
+    if (report.status != SessionStatus::capacity_overflow && !force_safe_retry) return report;
 
     RunReport fast_report;
-    const bool compare_retries = force_safe_retry &&
-                                 report.status != SessionStatus::capacity_overflow;
-    if (compare_retries)
-      fast_report = report;
+    const bool compare_retries = force_safe_retry && report.status != SessionStatus::capacity_overflow;
+    if (compare_retries) fast_report = report;
     fast_session.reset();
     {
       Session<> safe_session(queue, session_options);
@@ -153,8 +143,7 @@ public:
       report.status = SessionStatus::device_error;
       report.error = "ZHash compact and safe layouts disagree";
     }
-    if (report.status != SessionStatus::capacity_overflow &&
-        report.status != SessionStatus::device_error)
+    if (report.status != SessionStatus::capacity_overflow && report.status != SessionStatus::device_error)
       create_fast_session();
     return report;
   }
@@ -164,9 +153,9 @@ private:
   static bool same_solutions(const RunReport& left, const RunReport& right) {
     return left.status == right.status && left.solutions.size() == right.solutions.size() &&
            std::all_of(left.solutions.begin(), left.solutions.end(), [&](const Solution& solution) {
-             return std::any_of(right.solutions.begin(), right.solutions.end(),
-                                [&](const Solution& other) { return solution.encoded == other.encoded; });
-           });
+      return std::any_of(right.solutions.begin(), right.solutions.end(),
+                         [&](const Solution& other) { return solution.encoded == other.encoded; });
+    });
   }
 
 #ifdef MOM_SYCL_ADAPTIVECPP_CUDA
@@ -184,10 +173,8 @@ private:
       fast_session->set_cuda_partition(schedule != 0);
       const auto begin = std::chrono::steady_clock::now();
       RunReport report = fast_session->run(header);
-      const double elapsed =
-          std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
-      if (report.status == SessionStatus::device_error)
-        return report;
+      const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+      if (report.status == SessionStatus::device_error) return report;
       if (report.status == SessionStatus::capacity_overflow) {
         // Leave bounded recovery to the normal safe-layout retry, with the legacy schedule.
         cuda_schedule_ = 0;
@@ -226,19 +213,16 @@ private:
 };
 
 // Release cached mining sessions at ordered shutdown without propagating cleanup failures.
-void zhash_cleanup_states() noexcept {
-  clearPersistentDeviceStates<State>("zhash");
-}
+void zhash_cleanup_states() noexcept { clearPersistentDeviceStates<State>("zhash"); }
 
 } // namespace mom_zhash
 
 // Adapt canonical solver results to the count-prefixed miner ABI, filtering targets only in mining mode.
-int zhash(unsigned, std::uint32_t, const std::uint8_t* input, const unsigned input_size,
-          std::uint8_t* solution_out, std::uint64_t*, const std::uint8_t* target,
-          const unsigned intensity, const bool is_test, const bool is_benchmark,
-          const std::string& device_name) {
-  mom_equihash::pow::require_entry("zhash", input, input_size, mom_zhash::ZHashSpec::header_length,
-                                   solution_out, target, intensity, is_test, is_benchmark);
+int zhash(unsigned, std::uint32_t, const std::uint8_t* input, const unsigned input_size, std::uint8_t* solution_out,
+          std::uint64_t*, const std::uint8_t* target, const unsigned intensity, const bool is_test,
+          const bool is_benchmark, const std::string& device_name) {
+  mom_equihash::pow::require_entry("zhash", input, input_size, mom_zhash::ZHashSpec::header_length, solution_out,
+                                   target, intensity, is_test, is_benchmark);
   // Test mode checks generation unless MOM_ZHASH_SOLVE requests the full solve.
   if (is_test && !mom_env_flag("MOM_ZHASH_SOLVE").value_or(false))
     return mom_zhash::run_generation_test(device_name, input, solution_out);
@@ -247,31 +231,27 @@ int zhash(unsigned, std::uint32_t, const std::uint8_t* input, const unsigned inp
   std::uint8_t header[mom_zhash::ZHashSpec::header_length];
   std::memcpy(header, input, sizeof(header));
   std::chrono::steady_clock::time_point run_start;
-  if (state.profile)
-    run_start = std::chrono::steady_clock::now();
+  if (state.profile) run_start = std::chrono::steady_clock::now();
   // MOM_ZHASH_RETRY_TEST forces the safe-layout retry in tests to compare both schedules.
-  auto report = state.run(
-      header, is_test && mom_env_flag("MOM_ZHASH_RETRY_TEST").value_or(false));
+  auto report = state.run(header, is_test && mom_env_flag("MOM_ZHASH_RETRY_TEST").value_or(false));
   if (state.profile && state.profile_reports++ < 8) {
     const auto run_end = std::chrono::steady_clock::now();
     const double wall_ms = std::chrono::duration<double, std::milli>(run_end - run_start).count();
     double staged_ms = 0;
-    for (const double elapsed : report.stage_ms)
-      staged_ms += elapsed;
+    for (const double elapsed : report.stage_ms) staged_ms += elapsed;
     std::fprintf(stderr,
                  "ZHash profile wall_ms=%.3f staged_ms=%.3f stage_ms="
                  "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f roots=%u solutions=%zu\n",
-                 wall_ms, staged_ms, report.stage_ms[0], report.stage_ms[1], report.stage_ms[2],
-                 report.stage_ms[3], report.stage_ms[4], report.stage_ms[5], report.zero_root_count,
-                 report.solutions.size());
+                 wall_ms, staged_ms, report.stage_ms[0], report.stage_ms[1], report.stage_ms[2], report.stage_ms[3],
+                 report.stage_ms[4], report.stage_ms[5], report.zero_root_count, report.solutions.size());
   }
   if (report.status == mom_zhash::SessionStatus::capacity_overflow ||
       report.status == mom_zhash::SessionStatus::device_error)
     throw report.error.empty() ? std::string("zhash solver failed") : report.error;
 
-  const unsigned count = mom_equihash::pow::emit_solutions(
-      report.solutions, mom_zhash::ZHashSpec::solution_length, is_test, is_benchmark, header,
-      sizeof(header), target, solution_out);
+  const unsigned count =
+      mom_equihash::pow::emit_solutions(report.solutions, mom_zhash::ZHashSpec::solution_length, is_test, is_benchmark,
+                                        header, sizeof(header), target, solution_out);
   // Bench and mining report distinct proofs (Sol/s); mining submits the solution_out[0] payload.
   return is_test ? static_cast<int>(count) : static_cast<int>(report.solutions.size());
 }

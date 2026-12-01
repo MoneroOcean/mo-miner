@@ -2,7 +2,7 @@
 
 #include "core.h"
 #include "hashrate-sampling.h"
-#include "../sycl/lib.h"   // pearlhash_claim()
+#include "../sycl/lib.h" // pearlhash_claim()
 
 #include "3rdparty/fmt/core.h"
 #include "backend/cpu/Cpu.h"

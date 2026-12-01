@@ -32,9 +32,7 @@ function normalizeBuildEnvironment(env, platform = process.platform) {
   while (true) {
     scaffold.push(api.resolve(directory, "node_modules", ".bin"));
     const parent = api.dirname(directory);
-    if (parent === directory) {
-      break;
-    }
+    if (parent === directory) {break;}
     directory = parent;
   }
   let nodeGypBin = api.resolve(api.dirname(npmCli), "../node_modules/@npmcli/run-script/lib/node-gyp-bin");
@@ -56,13 +54,9 @@ function normalizeBuildEnvironment(env, platform = process.platform) {
   const matches = (/** @type {number} */ offset) => scaffold.every((entry, index) => equal(entries[offset + index], entry));
   // A second identical scaffold could be deliberate caller PATH, or an unnormalized
   // outer npm invocation. Without that provenance neither layer can safely be removed.
-  if (!matches(0) || matches(scaffold.length)) {
-    return result;
-  }
+  if (!matches(0) || matches(scaffold.length)) {return result;}
   const original = entries.slice(scaffold.length).join(delimiter);
-  for (const key of paths) {
-    result[key] = original;
-  }
+  for (const key of paths) {result[key] = original;}
   delete result["npm_package_json"];
   return result;
 }
@@ -74,16 +68,12 @@ function releaseBuildEnvironment(env) {
   if (env["MOM_FORCE_REBUILD"] && !["0", "1"].includes(env["MOM_FORCE_REBUILD"])) {
     throw new Error("MOM_FORCE_REBUILD must be 0 or 1");
   }
-  if (env["MOM_CPU_MARCH"]) {
-    throw new Error("Unset MOM_CPU_MARCH before building a portable release");
-  }
+  if (env["MOM_CPU_MARCH"]) {throw new Error("Unset MOM_CPU_MARCH before building a portable release");}
   if (env["MOM_LINUX_BUILD_PLAN_ONLY"] === "1") {
     throw new Error("Unset MOM_LINUX_BUILD_PLAN_ONLY before building a release");
   }
   for (const name of ["MOM_DPCPP_IMPL", "MOM_COMBINED_TARGETS"]) {
-    if (env[name]) {
-      throw new Error(`Unset ${name} before building the policy-selected release workers`);
-    }
+    if (env[name]) {throw new Error(`Unset ${name} before building the policy-selected release workers`);}
   }
   return {...normalizeBuildEnvironment(env), MOM_GPU_BACKEND: "all", MOM_LINUX_BUILD_COMPILER: "all",
     MOM_PORTABLE_BUILD: "1", MOM_REUSE_BUILT_WORKER: "0"};

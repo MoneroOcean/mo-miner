@@ -9,8 +9,7 @@ static void individual_work(const uint8_t blob[BLOB_BYTES], uint64_t prePow[4]) 
   uint8_t block[128] = {0};
   std::memcpy(block, blob, BLOB_BYTES);
   mom_blake2b::compress_bytes(h, block, BLOB_BYTES, true);
-  for (unsigned i = 0; i < 4; ++i)
-    prePow[i] = h[i];
+  for (unsigned i = 0; i < 4; ++i) prePow[i] = h[i];
 }
 
 // CompressArray(25): pack 32 canonical 25-bit leaf indices into Beam's 100-byte solution payload,
@@ -18,8 +17,7 @@ static void individual_work(const uint8_t blob[BLOB_BYTES], uint64_t prePow[4]) 
 // byte b's bit k is stream bit b*8+k.
 static void compress_indices(const uint32_t idx[NUM_LEAVES], uint8_t out[100]) {
   // Build the 800-bit little-endian bit stream: out[byte] bit-k = field(byte*8+k).
-  for (unsigned i = 0; i < 100; ++i)
-    out[i] = 0;
+  for (unsigned i = 0; i < 100; ++i) out[i] = 0;
   for (unsigned f = 0; f < NUM_LEAVES; ++f) {
     const uint32_t v = idx[f] & ((1u << INDEX_BITS) - 1u);
     const unsigned base = f * INDEX_BITS; // bit position in the stream
@@ -45,12 +43,10 @@ static bool beam_target_reached(const uint8_t hash_be[32], uint32_t packed) {
   constexpr uint32_t MANTISSA_BITS = 24;
   constexpr uint32_t MAX_ORDER = 256u - MANTISSA_BITS - 1u; // s_MaxOrder
   constexpr uint32_t INF = (MAX_ORDER + 1u) << MANTISSA_BITS;
-  if (packed > INF)
-    return false; // invalid difficulty
+  if (packed > INF) return false; // invalid difficulty
 
   const uint32_t order = packed >> MANTISSA_BITS;
-  const uint64_t mantissa =
-      (uint64_t)((1u << MANTISSA_BITS) | (packed & ((1u << MANTISSA_BITS) - 1u)));
+  const uint64_t mantissa = (uint64_t)((1u << MANTISSA_BITS) | (packed & ((1u << MANTISSA_BITS) - 1u)));
 
   // a = hash (256-bit, big-endian) * mantissa, in 16 limbs of 16 bits (LSB-first), product fits 18 limbs.
   uint16_t hw[16];
@@ -81,8 +77,7 @@ static bool beam_target_reached(const uint8_t hash_be[32], uint32_t packed) {
   const uint32_t threshold = 280u - order; // order <= MAX_ORDER=231 -> threshold in [49,280]
   int highbit = -1;
   for (int limb = 17; limb >= 0 && highbit < 0; --limb) {
-    if (prod[limb] == 0)
-      continue;
+    if (prod[limb] == 0) continue;
     for (int b = 15; b >= 0; --b)
       if (prod[limb] & (1u << b)) {
         highbit = limb * 16 + b;
@@ -92,4 +87,3 @@ static bool beam_target_reached(const uint8_t hash_be[32], uint32_t packed) {
   // value < 2^threshold  <=>  highest set bit index < threshold (or value == 0).
   return (highbit < 0) || ((uint32_t)highbit < threshold);
 }
-

@@ -123,9 +123,7 @@ function openmpSdkPlan(archive, output, tools, jobs = 2, platform = process.plat
 
 /** Prevent source-side Python imports from adding bytecode to the pinned extraction.
  * @param {NodeJS.ProcessEnv} environment @returns {NodeJS.ProcessEnv} */
-function openmpSdkEnvironment(environment) {
-  return {...nativeSdkEnvironment(environment), ...sourceEnvironment};
-}
+function openmpSdkEnvironment(environment) {return {...nativeSdkEnvironment(environment), ...sourceEnvironment};}
 
 /** Verify the complete member listing; the shared LLVM catalog validator independently pins all archive roots.
  * @param {string} listing */
@@ -355,9 +353,7 @@ function verifyStaticOutput(file, label = "static library") {
 }
 
 /** @param {string} readelfText */
-function verifyOpenmpDynamicDependencies(readelfText) {
-  return nativeDependencies(readelfText);
-}
+function verifyOpenmpDynamicDependencies(readelfText) {return nativeDependencies(readelfText);}
 
 /** @param {unknown} value @returns {value is ReturnType<typeof sourceInputs>} */
 function isSourceInputRecord(value) {

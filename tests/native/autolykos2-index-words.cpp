@@ -29,13 +29,11 @@ int main() {
   // Small, power-of-two and odd row counts: the row index is a 64-bit remainder by this count.
   for (const uint32_t n_len : {1U, 2U, 255U, 256U, 65537U, 1U << 20, 104729U}) {
     std::vector<uint32_t> table(static_cast<size_t>(n_len) * 8U);
-    for (uint32_t& word : table)
-      word = static_cast<uint32_t>(next());
+    for (uint32_t& word : table) word = static_cast<uint32_t>(next());
     const uint64_t divisor = divM64(n_len);
     for (unsigned round = 0; round < 2000; ++round) {
       uint8_t message[32];
-      for (uint8_t& byte : message)
-        byte = static_cast<uint8_t>(next());
+      for (uint8_t& byte : message) byte = static_cast<uint8_t>(next());
       // Nonces with every byte position exercised, including the all-ones and zero edges.
       const uint64_t nonce = round == 0 ? 0 : round == 1 ? UINT64_MAX : next();
       uint8_t reference[32];

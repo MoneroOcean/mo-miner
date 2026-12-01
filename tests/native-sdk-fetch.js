@@ -53,9 +53,7 @@ function mockGit(options = {}) {
     } else if (args[0] === "-C" && args[2] === "symbolic-ref") {
       const root = args[1] || ""; assert.deepEqual(args.slice(3), ["HEAD", "refs/heads/mom-native-source"]);
       fs.writeFileSync(path.join(root, "HEAD"), "ref: refs/heads/mom-native-source\n");
-    } else if (args[0] === "-C" && args[2] === "fsck") {
-      assert.ok(pins.has(args[1] || ""));
-    }
+    } else if (args[0] === "-C" && args[2] === "fsck") {assert.ok(pins.has(args[1] || ""));}
   }
   return {run, calls};
 }

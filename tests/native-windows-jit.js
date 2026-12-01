@@ -329,9 +329,7 @@ test.describe("Static source-JIT immutable resource selection", () => {
 });
 
 /** @param {string} file @returns {string} */
-function cmakePath(file) {
-  return "\\$\\{MOM_SOURCE_REPO\\}/" + file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
+function cmakePath(file) {return "\\$\\{MOM_SOURCE_REPO\\}/" + file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");}
 
 /** @param {string[]} files @returns {string} */
 function manifestHash(files) {

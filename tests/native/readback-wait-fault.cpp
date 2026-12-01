@@ -36,19 +36,15 @@ namespace info {
 enum class event_command_status { submitted, running, complete };
 namespace event {
 struct command_execution_status {};
-}
-}
+} // namespace event
+} // namespace info
 
 struct device {
-  bool is_gpu() const {
-    return false;
-  }
+  bool is_gpu() const { return false; }
 };
 
 struct event {
-  template <class T> info::event_command_status get_info() const {
-    return info::event_command_status::complete;
-  }
+  template <class T> info::event_command_status get_info() const { return info::event_command_status::complete; }
   void wait_and_throw() const {
     ++control.waits;
     // Monolithic Nexa already caches its device; fault its actual wait, not an invented query.
@@ -85,14 +81,12 @@ struct queue {
     control.flush();
   }
 };
-}
+} // namespace sycl
 
 constexpr bool mom_sycl_portable_opencl = false;
-bool mom_is_opencl(const sycl::device&) {
-  return false;
-}
+bool mom_is_opencl(const sycl::device&) { return false; }
 #include "wait.inc"
-#include "mom_env_flag.inc"  // the production on/off switch parser (sycl/lib-internal.h)
+#include "mom_env_flag.inc" // the production on/off switch parser (sycl/lib-internal.h)
 #include "cleanup.inc"
 #include "search-result.inc"
 #include "monolithic-result.inc"
@@ -141,15 +135,11 @@ int main(int argc, char** argv) {
     if (kind == 0) throw std::runtime_error("primary query fault");
     if (kind == 1) throw std::string("primary query fault");
     throw 73;
-  } catch (...) {
-    control.primary = std::current_exception();
-  }
+  } catch (...) { control.primary = std::current_exception(); }
   bool original = false, overflow = false;
   try {
     owner_scope();
-  } catch (const BucketArenaOverflow&) {
-    overflow = true;
-  } catch (...) {
+  } catch (const BucketArenaOverflow&) { overflow = true; } catch (...) {
     original = std::current_exception() == control.primary;
   }
   // A guard-free baseline may leave a copy accepted. ASan observes the genuine stack/heap
@@ -160,7 +150,7 @@ int main(int argc, char** argv) {
     } catch (...) {}
   }
   const bool okay = control.fault ? control.triggered && original : (ROUTE != 3 || overflow);
-  std::printf("%s original=%d copies=%u waits=%u drains=%u pending=%d\n", okay ? "PASS" : "FAIL",
-              original, control.copies, control.waits, control.drains, control.destination != nullptr);
+  std::printf("%s original=%d copies=%u waits=%u drains=%u pending=%d\n", okay ? "PASS" : "FAIL", original,
+              control.copies, control.waits, control.drains, control.destination != nullptr);
   return okay && !control.destination ? 0 : 17;
 }

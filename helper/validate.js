@@ -5,9 +5,7 @@
 // the worker-process machinery in helper.js.
 
 /** @param {unknown} value @returns {value is UnknownRecord} */
-function isObject(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
+function isObject(value) {return value !== null && typeof value === "object" && !Array.isArray(value);}
 
 /** Text of a thrown value or a native `{message}` error event.
  * @param {unknown} value @returns {string} */
@@ -20,20 +18,14 @@ function errorMessage(value) {
 const reservedKeys = new Set(["__proto__", "constructor", "prototype"]);
 
 /** @param {string} key */
-function isReservedKey(key) {
-  return reservedKeys.has(key);
-}
+function isReservedKey(key) {return reservedKeys.has(key);}
 
 // The record's own value for an external name; never an inherited member such as "constructor".
 /** @template T @param {Readonly<Record<string, T>>} record @param {string} key @returns {T | undefined} */
-function ownValue(record, key) {
-  return Object.hasOwn(record, key) ? record[key] : undefined;
-}
+function ownValue(record, key) {return Object.hasOwn(record, key) ? record[key] : undefined;}
 
 /** @param {unknown} value @returns {value is number} */
-function isPositiveNumber(value) {
-  return typeof value === "number" && Number.isFinite(value) && value > 0;
-}
+function isPositiveNumber(value) {return typeof value === "number" && Number.isFinite(value) && value > 0;}
 
 /** @param {unknown} value @param {number} minimum @returns {value is number} */
 function isSafeIntegerAtLeast(value, minimum) {
@@ -59,9 +51,7 @@ function decimalInteger(value) {
 }
 
 /** @param {unknown} value */
-function parseUint64Decimal(value) {
-  return parseUnsignedDecimal(value, 0xffffffffffffffffn, "uint64 decimal");
-}
+function parseUint64Decimal(value) {return parseUnsignedDecimal(value, 0xffffffffffffffffn, "uint64 decimal");}
 
 module.exports = {
   isObject, errorMessage, isReservedKey, ownValue, isPositiveNumber, isSafeIntegerAtLeast,

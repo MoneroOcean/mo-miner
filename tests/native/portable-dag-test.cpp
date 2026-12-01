@@ -21,7 +21,9 @@ struct host_unified_memory {};
 inline unsigned host_unified_memory_queries = 0;
 inline bool fail_buffer_allocation = false;
 
-template <int> struct range { size_t size; };
+template <int> struct range {
+  size_t size;
+};
 template <typename T, int Dimensions> class buffer {
 public:
   explicit buffer(range<Dimensions>) {
@@ -49,21 +51,18 @@ public:
 
 class device {
 public:
-  explicit device(const bool cpu, const bool integrated = false)
-      : cpu_(cpu), integrated_(integrated) {}
+  explicit device(const bool cpu, const bool integrated = false) : cpu_(cpu), integrated_(integrated) {}
 
   bool is_cpu() const { return cpu_; }
   bool is_gpu() const { return !cpu_; }
-  template <typename Info>
-  bool get_info() const {
+  template <typename Info> bool get_info() const {
     (void)sizeof(Info);
     ++host_unified_memory_queries;
     return integrated_;
   }
 
 private:
-  bool cpu_;
-  bool integrated_;
+  bool cpu_, integrated_;
 };
 
 } // namespace sycl
@@ -79,8 +78,7 @@ using portable_fixture::FastModData;
 using namespace portable_fixture;
 
 void require(const bool condition, const char* const message) {
-  if (!condition)
-    throw std::runtime_error(message);
+  if (!condition) throw std::runtime_error(message);
 }
 
 void check_portable_result_growth() {
@@ -104,19 +102,17 @@ void set_portable_flag(const char* const value) {
     throw std::runtime_error("unable to set fixture environment");
 #else
   if (value) {
-    if (setenv("MOM_SYCL_PORTABLE_TEST", value, 1) != 0)
-      throw std::runtime_error("unable to set fixture environment");
+    if (setenv("MOM_SYCL_PORTABLE_TEST", value, 1) != 0) throw std::runtime_error("unable to set fixture environment");
   } else if (unsetenv("MOM_SYCL_PORTABLE_TEST") != 0) {
     throw std::runtime_error("unable to clear fixture environment");
   }
 #endif
 }
 
-void check_admission(const char* const label, const bool is_test, const bool is_benchmark,
-                     const sycl::device& device, const bool expected) {
+void check_admission(const char* const label, const bool is_test, const bool is_benchmark, const sycl::device& device,
+                     const bool expected) {
   // KawPow and Etchash both admit their bounded fixtures through this production predicate.
-  const bool admitted =
-      portable_fixture::mom_compact_correctness_test(is_test, is_benchmark, device);
+  const bool admitted = portable_fixture::mom_compact_correctness_test(is_test, is_benchmark, device);
   if (admitted != expected) {
     std::fprintf(stderr, "%s: admitted=%d expected=%d\n", label, admitted, expected);
     throw std::runtime_error("portable test admission mismatch");
@@ -127,24 +123,19 @@ void check_fast_mod(const uint32_t divisor) {
   const FastModData mod = portable_fixture::make_fast_mod_data(divisor);
   const uint32_t samples[] = {0, 1, divisor - 1, divisor, divisor + 1, UINT32_MAX};
   for (const uint32_t value : samples)
-    require(portable_fixture::fast_mod_dev(value, mod) == value % divisor,
-            "portable DAG modulus mismatch");
+    require(portable_fixture::fast_mod_dev(value, mod) == value % divisor, "portable DAG modulus mismatch");
 }
 
 void check_geometry() {
   constexpr uint64_t WORD_BYTES = sizeof(uint32_t);
-  constexpr uint64_t KAWPOW_DAG_LOAD_BYTES =
-      KAWPOW_DAG_LOADS * WORD_BYTES;
+  constexpr uint64_t KAWPOW_DAG_LOAD_BYTES = KAWPOW_DAG_LOADS * WORD_BYTES;
   constexpr uint64_t KAWPOW_DAG_ELEMENTS = KAWPOW_PORTABLE_TEST_DAG_BYTES / 256;
-  constexpr uint64_t KAWPOW_DAG_LOADS_TOTAL =
-      KAWPOW_PORTABLE_TEST_DAG_BYTES / KAWPOW_DAG_LOAD_BYTES;
-  constexpr uint64_t KAWPOW_LAST_LOAD =
-      (KAWPOW_DAG_ELEMENTS - 1) * KAWPOW_LANES + (KAWPOW_LANES - 1);
+  constexpr uint64_t KAWPOW_DAG_LOADS_TOTAL = KAWPOW_PORTABLE_TEST_DAG_BYTES / KAWPOW_DAG_LOAD_BYTES;
+  constexpr uint64_t KAWPOW_LAST_LOAD = (KAWPOW_DAG_ELEMENTS - 1) * KAWPOW_LANES + (KAWPOW_LANES - 1);
 
   require(KAWPOW_PORTABLE_TEST_CACHE_BYTES >= KAWPOW_CACHE_WORDS * WORD_BYTES,
           "ProgPoW fixture cache does not fill local cache");
-  require(KAWPOW_PORTABLE_TEST_CACHE_BYTES >= 16u * 1024u,
-          "ProgPoW fixture cache is below 16 KiB");
+  require(KAWPOW_PORTABLE_TEST_CACHE_BYTES >= 16u * 1024u, "ProgPoW fixture cache is below 16 KiB");
   require(KAWPOW_PORTABLE_TEST_DAG_BYTES % 256 == 0 && KAWPOW_DAG_ELEMENTS != 0,
           "ProgPoW fixture DAG geometry is not aligned");
   require(KAWPOW_LAST_LOAD < KAWPOW_DAG_LOADS_TOTAL,
@@ -152,8 +143,7 @@ void check_geometry() {
 
   constexpr uint64_t ETCHASH_PAGES = ETCHASH_PORTABLE_TEST_DAG_BYTES / ETHASH_MIX_BYTES;
   constexpr uint64_t ETCHASH_WORDS = ETCHASH_PORTABLE_TEST_DAG_BYTES / WORD_BYTES;
-  require(ETCHASH_PORTABLE_TEST_CACHE_BYTES % ETHASH_HASH_BYTES == 0,
-          "Etchash fixture cache is not node aligned");
+  require(ETCHASH_PORTABLE_TEST_CACHE_BYTES % ETHASH_HASH_BYTES == 0, "Etchash fixture cache is not node aligned");
   require(ETCHASH_PORTABLE_TEST_DAG_BYTES % ETHASH_MIX_BYTES == 0 && ETCHASH_PAGES != 0,
           "Etchash fixture DAG geometry is not page aligned");
   require(ETCHASH_PAGES * (ETHASH_MIX_BYTES / WORD_BYTES) == ETCHASH_WORDS,
@@ -166,34 +156,27 @@ void check_geometry() {
 void check_cache_key() {
   constexpr uint64_t compact_cache_words = KAWPOW_PORTABLE_TEST_CACHE_BYTES / sizeof(uint32_t);
   constexpr uint64_t compact_dag_words = ETCHASH_PORTABLE_TEST_DAG_BYTES / sizeof(uint32_t);
-  const uint64_t full_cache_words = cache_sizes[0] / sizeof(uint32_t);
-  const uint64_t full_dag_words = dag_sizes[0] / sizeof(uint32_t);
+  const uint64_t full_cache_words = cache_sizes[0] / sizeof(uint32_t), full_dag_words = dag_sizes[0] / sizeof(uint32_t);
   const void* const allocated = reinterpret_cast<const void*>(1);
 
-  require(portable_fixture::kawpow_cache_key_matches(
-              0, 0, compact_cache_words, compact_cache_words, compact_dag_words,
-              compact_dag_words, allocated, allocated),
+  require(portable_fixture::kawpow_cache_key_matches(0, 0, compact_cache_words, compact_cache_words, compact_dag_words,
+                                                     compact_dag_words, allocated, allocated),
           "KawPow did not reuse unchanged dimensions");
-  require(!portable_fixture::kawpow_cache_key_matches(
-              0, 0, compact_cache_words, full_cache_words, compact_dag_words,
-              compact_dag_words, allocated, allocated),
+  require(!portable_fixture::kawpow_cache_key_matches(0, 0, compact_cache_words, full_cache_words, compact_dag_words,
+                                                      compact_dag_words, allocated, allocated),
           "KawPow reused the DAG after only the light cache size changed");
 
-  require(portable_fixture::etchash_cache_key_matches(
-              0, 0, 0, 0, compact_cache_words, compact_cache_words, compact_dag_words,
-              compact_dag_words, allocated, allocated),
+  require(portable_fixture::etchash_cache_key_matches(0, 0, 0, 0, compact_cache_words, compact_cache_words,
+                                                      compact_dag_words, compact_dag_words, allocated, allocated),
           "Etchash compact key did not reuse an unchanged compact allocation");
-  require(!portable_fixture::etchash_cache_key_matches(
-              0, 0, 0, 0, compact_cache_words, full_cache_words, compact_dag_words,
-              full_dag_words, allocated, allocated),
+  require(!portable_fixture::etchash_cache_key_matches(0, 0, 0, 0, compact_cache_words, full_cache_words,
+                                                       compact_dag_words, full_dag_words, allocated, allocated),
           "Etchash compact key reused the full consensus dimensions");
-  require(!portable_fixture::etchash_cache_key_matches(
-              0, 0, 0, 0, full_cache_words, compact_cache_words, full_dag_words,
-              compact_dag_words, allocated, allocated),
+  require(!portable_fixture::etchash_cache_key_matches(0, 0, 0, 0, full_cache_words, compact_cache_words,
+                                                       full_dag_words, compact_dag_words, allocated, allocated),
           "Etchash full key reused the compact dimensions");
-  require(portable_fixture::etchash_cache_key_matches(
-              0, 0, 0, 0, full_cache_words, full_cache_words, full_dag_words,
-              full_dag_words, allocated, allocated),
+  require(portable_fixture::etchash_cache_key_matches(0, 0, 0, 0, full_cache_words, full_cache_words, full_dag_words,
+                                                      full_dag_words, allocated, allocated),
           "Etchash full key did not reuse an unchanged full allocation");
 }
 

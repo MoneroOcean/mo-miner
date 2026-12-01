@@ -3,8 +3,7 @@ struct CnGpuState {
   sycl::device device;
   sycl::queue queue;
   bool shared_scratch; // CPU or backends without device allocation need shared scratch/IO.
-  bool shared_io;
-  bool native_notice = false;
+  bool shared_io, native_notice = false;
   UsmPtr<uint8_t> inputs, outputs;
   UsmPtr<uint64_t> spads, lpads;
   MomBufferAllocation<uint8_t> buffered_inputs, buffered_outputs;
@@ -15,11 +14,10 @@ struct CnGpuState {
   std::mutex mutex;
   // Bind batch buffers and deterministic FP policy to one in-order queue.
   CnGpuState(const std::string& dev_str)
-      : device(get_dev(dev_str)), queue(device, mom_sycl_async_rethrow("cn/gpu"),
-                                        sycl::property_list{sycl::property::queue::in_order{}}),
+      : device(get_dev(dev_str)),
+        queue(device, mom_sycl_async_rethrow("cn/gpu"), sycl::property_list{sycl::property::queue::in_order{}}),
         shared_scratch(mom_io_usm_shared(device)),
-        shared_io(device.is_cpu() || sycl_is_level_zero_gpu(device) ||
-                  !mom_has_usm_device(device)) {
+        shared_io(device.is_cpu() || sycl_is_level_zero_gpu(device) || !mom_has_usm_device(device)) {
     if constexpr (!mom_sycl_portable_opencl) {
       mom_require_io_usm(device, "cn/gpu SYCL device does not support required allocations");
     }
@@ -49,8 +47,7 @@ struct CnGpuState {
   // Resize only after queued users finish; failure leaves no reusable capacity.
   void ensure_capacity(const unsigned batch, const unsigned input_size) {
     const size_t requested_input_cap = static_cast<size_t>(input_size) * batch;
-    if (batch <= batch_cap && requested_input_cap <= input_cap)
-      return;
+    if (batch <= batch_cap && requested_input_cap <= input_cap) return;
 
     // Resize lazily; steady-state jobs reuse allocations.
     queue.wait_and_throw();
@@ -65,12 +62,9 @@ struct CnGpuState {
       } else {
         const char* const failure = "Can't allocate cn/gpu SYCL buffers";
         inputs = mom_usm_alloc<uint8_t>(queue, requested_input_cap, shared_io, failure);
-        spads = mom_usm_alloc<uint64_t>(queue, static_cast<size_t>(25) * batch, shared_scratch,
-                                        failure);
-        lpads = mom_usm_alloc<uint64_t>(queue, static_cast<size_t>(CN_MEMORY8) * batch,
-                                        shared_scratch, failure);
-        outputs = mom_usm_alloc<uint8_t>(queue, static_cast<size_t>(HASH_LEN) * batch, shared_io,
-                                         failure);
+        spads = mom_usm_alloc<uint64_t>(queue, static_cast<size_t>(25) * batch, shared_scratch, failure);
+        lpads = mom_usm_alloc<uint64_t>(queue, static_cast<size_t>(CN_MEMORY8) * batch, shared_scratch, failure);
+        outputs = mom_usm_alloc<uint8_t>(queue, static_cast<size_t>(HASH_LEN) * batch, shared_io, failure);
       }
       input_cap = requested_input_cap;
       batch_cap = batch;
@@ -83,9 +77,7 @@ struct CnGpuState {
 };
 
 // Release device state before the compiler runtime unloads without escaping exceptions.
-void cn_gpu_cleanup_states() noexcept {
-  clearPersistentDeviceStates<CnGpuState>("cn/gpu");
-}
+void cn_gpu_cleanup_states() noexcept { clearPersistentDeviceStates<CnGpuState>("cn/gpu"); }
 
 struct CnGpuDevicePointers {
   uint8_t* inputs;
@@ -118,9 +110,7 @@ public:
   }
 
   // Device pointers captured by the kernels of this submission.
-  CnGpuDevicePointers pointers() const {
-    return pointers_;
-  }
+  CnGpuDevicePointers pointers() const { return pointers_; }
 };
 
 template <> class CnGpuViews<true> {
@@ -135,8 +125,7 @@ public:
       : inputs_(state.buffered_inputs.device_view<sycl::access_mode::read_write>(handler)),
         outputs_(state.buffered_outputs.device_view<sycl::access_mode::read_write>(handler)),
         spads_(state.buffered_spads.device_view<sycl::access_mode::read_write>(handler)),
-        lpads_(state.buffered_lpads.device_view<sycl::access_mode::read_write>(handler)) {
-  }
+        lpads_(state.buffered_lpads.device_view<sycl::access_mode::read_write>(handler)) {}
 
   // Device pointers of the bound accessors, valid only inside this submission's kernels.
   CnGpuDevicePointers pointers() const {

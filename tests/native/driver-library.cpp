@@ -5,18 +5,21 @@ static unsigned calls = 0;
 static const char* forwarded = nullptr;
 static int forwarded_flags = 0;
 static void* recordLoad(const char* name, int flags) {
-  ++calls; forwarded = name; forwarded_flags = flags; return &calls;
+  ++calls;
+  forwarded = name;
+  forwarded_flags = flags;
+  return &calls;
 }
-extern "C" void* __real_dlopen(const char* name, int flags) {return recordLoad(name, flags);}
-extern "C" char* __real_dlerror() {return nullptr;}
-extern "C" void* __real_dlsym(void*, const char*) {return nullptr;}
-extern "C" void* __real_dlvsym(void*, const char*, const char*) {return nullptr;}
+extern "C" void* __real_dlopen(const char* name, int flags) { return recordLoad(name, flags); }
+extern "C" char* __real_dlerror() { return nullptr; }
+extern "C" void* __real_dlsym(void*, const char*) { return nullptr; }
+extern "C" void* __real_dlvsym(void*, const char*, const char*) { return nullptr; }
 extern "C" void* __wrap_dlopen(const char* name, int flags);
 #ifdef MOM_TEST_KHRONOS_ICD
 // --wrap also rewrites __real_dlopen references back to dlopen. Intercept that final edge;
 // defining only __real_dlopen would accidentally invoke libc's actual loader in this fixture.
-extern "C" void* dlopen(const char* name, int flags) {return recordLoad(name, flags);}
-extern "C" char* dlerror() {return nullptr;}
+extern "C" void* dlopen(const char* name, int flags) { return recordLoad(name, flags); }
+extern "C" char* dlerror() { return nullptr; }
 extern "C" void* khrIcdOsLibraryLoad(const char* name);
 #endif
 

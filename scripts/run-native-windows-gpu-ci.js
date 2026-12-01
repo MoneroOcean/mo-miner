@@ -213,9 +213,7 @@ function runWindowsGpuCiJob(profile) {
     fs.unlinkSync(acpp.frontendTar);
     restore(plan, acpp.sdkTar, pins["ACPP_SDK_BUNDLE"] || "", "/tmp", acpp.sdkName);
   }
-  if (plan.cudaImages) {
-    restore(plan, plan.cudaImages.archive, plan.cudaImages.bundleSha256, "/tmp", plan.imagesName);
-  }
+  if (plan.cudaImages) {restore(plan, plan.cudaImages.archive, plan.cudaImages.bundleSha256, "/tmp", plan.imagesName);}
   if (plan.hipHeaders) {
     restore(plan, plan.hipHeaders.archive, pins["HIP_HEADERS_BUNDLE"] || "", "/tmp", plan.hipHeaders.name);
   }

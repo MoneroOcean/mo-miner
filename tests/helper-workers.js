@@ -285,8 +285,7 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
       try {
         for (const selected of [undefined, ""]) {
           withNativePath(selected, () => {
-            assert.throws(() => helper.create_core.call(quietHelper),
-              /Default addon discovery reached/);
+            assert.throws(() => helper.create_core.call(quietHelper), /Default addon discovery reached/);
           });
         }
       } finally {
@@ -343,8 +342,7 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
         });
         assert.equal(result.error, undefined, result.error && result.error.message);
         assert.equal(result.status, 0, `${mode}: ${result.stderr}`);
-        assert.equal((result.stdout.match(/HELPER_MALFORMED_WORKER_OK/g) || []).length, 1,
-          `${mode}: ${result.stdout}`);
+        assert.equal((result.stdout.match(/HELPER_MALFORMED_WORKER_OK/g) || []).length, 1, `${mode}: ${result.stdout}`);
       }
     });
 
@@ -378,8 +376,7 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
           }
           assert.equal(result.error, undefined, result.error && result.error.message);
           assert.equal(result.status, outcome === "clean" ? 0 : 1, result.stderr);
-          const line = result.stdout.split("\n")
-            .find((entry) => entry.startsWith("HELPER_EXPECTED_CLOSE_RESULT "));
+          const line = result.stdout.split("\n").find((entry) => entry.startsWith("HELPER_EXPECTED_CLOSE_RESULT "));
           assert.ok(line, result.stdout);
           const observed = JSON.parse(line.slice("HELPER_EXPECTED_CLOSE_RESULT ".length));
           assert.equal(observed.transport, transport);
@@ -403,11 +400,9 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
               assert.ok(observed.workerSignal !== null ||
             (typeof observed.workerCode === "number" && observed.workerCode !== 0), result.stdout);
               if (observed.workerSignal !== null) {
-                assert.match(observed.loggedErrors[0],
-                  new RegExp("with signal " + observed.workerSignal));
+                assert.match(observed.loggedErrors[0], new RegExp("with signal " + observed.workerSignal));
               } else {
-                assert.match(observed.loggedErrors[0],
-                  new RegExp("with code " + observed.workerCode));
+                assert.match(observed.loggedErrors[0], new RegExp("with code " + observed.workerCode));
               }
             }
           }
@@ -430,8 +425,7 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
         ["malformed", "{bad\n", /input was malformed/],
         ["trailing", '{"type":"close"', /input was malformed/],
         ["oversized", "x".repeat(1024 * 1024 + 1), /message line limit/],
-        ["oversized UTF-8", JSON.stringify({type: "close", note: "é".repeat(540000)}) + "\n",
-          /message line limit/],
+        ["oversized UTF-8", JSON.stringify({type: "close", note: "é".repeat(540000)}) + "\n", /message line limit/],
       ];
       for (const [name, input, expected] of malformedInputs) {
         const result = runStdinFixture(input);
@@ -445,20 +439,12 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
     test("worker dispatch stamps the final bench job topology", () => {
       const job = {
         type: "bench",
-        job: {
-          algo: "cn/gpu",
-          blob_hex: "00",
-          dev: "gpu1*[intensity=640],gpu1*[intensity=640],gpu1*[intensity=640]",
-        },
+        job: {algo: "cn/gpu", blob_hex: "00", dev: "gpu1*[intensity=640],gpu1*[intensity=640],gpu1*[intensity=640]"},
       };
-      const result = runStdinFixture(
-        JSON.stringify(job) + "\n{\"type\":\"close\"}\n",
-        {MOM_TEST_THREAD_ID: "2"},
-      );
+      const result = runStdinFixture(JSON.stringify(job) + "\n{\"type\":\"close\"}\n", {MOM_TEST_THREAD_ID: "2"});
       assert.equal(result.error, undefined, result.error && result.error.message);
       assert.equal(result.status, 0, result.stderr);
-      const marker = result.stdout.split("\n")
-        .find((line) => line.startsWith("HELPER_STDIN_BENCH "));
+      const marker = result.stdout.split("\n").find((line) => line.startsWith("HELPER_STDIN_BENCH "));
       assert.ok(marker, result.stdout);
       const finalJob = JSON.parse(marker.slice("HELPER_STDIN_BENCH ".length));
       assert.equal(finalJob.dev, "gpu1");
@@ -493,8 +479,7 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
       assert.equal(result.error, undefined, result.error && result.error.message);
       assert.equal(result.status, 0, result.stderr);
       assert.match(result.stdout, /HELPER_WORKER_REPLACEMENT_OK\n$/);
-      const pidLine = result.stdout.split("\n")
-        .find((line) => line.startsWith("HELPER_WORKER_REPLACEMENT_PIDS "));
+      const pidLine = result.stdout.split("\n").find((line) => line.startsWith("HELPER_WORKER_REPLACEMENT_PIDS "));
       assert.ok(pidLine, result.stdout);
       const pids = JSON.parse(pidLine.slice("HELPER_WORKER_REPLACEMENT_PIDS ".length));
       assert.equal(pids.length, 2, result.stdout);
@@ -550,8 +535,7 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
         });
         assert.equal(result.error, undefined, result.error && result.error.message);
         assert.equal(result.status, 0, result.stderr);
-        const line = result.stdout.split("\n")
-          .find((entry) => entry.startsWith("HELPER_SHUTDOWN_RESULT "));
+        const line = result.stdout.split("\n").find((entry) => entry.startsWith("HELPER_SHUTDOWN_RESULT "));
         assert.ok(line, result.stdout);
         assert.deepEqual(JSON.parse(line.slice("HELPER_SHUTDOWN_RESULT ".length)), expected);
       });
@@ -562,8 +546,7 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
       assert.equal(result.error, undefined, result.error && result.error.message);
       assert.equal(result.status, 0, result.stderr);
       assert.equal(result.signal, null, result.stderr);
-      const line = result.stdout.split("\n")
-        .find((entry) => entry.startsWith("HELPER_SHUTDOWN_RESULT "));
+      const line = result.stdout.split("\n").find((entry) => entry.startsWith("HELPER_SHUTDOWN_RESULT "));
       assert.ok(line, result.stdout);
       assert.deepEqual(JSON.parse(line.slice("HELPER_SHUTDOWN_RESULT ".length)), {
         code: 0, closeCalls: 1, closeEvents: 1, emittedTypes: ["close"], emergencyExits: 0,

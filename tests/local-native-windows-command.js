@@ -102,8 +102,7 @@ describe("Local Windows release coordinator", () => {
   });
 
   test("native preflight derives relay variables before composing its PowerShell hashtable", () => {
-    const body = command.windowsPreflightSource(),
-      payload = body.indexOf("$payload = [ordered]@{");
+    const body = command.windowsPreflightSource(), payload = body.indexOf("$payload = [ordered]@{");
     assert.ok(payload > 0);
     for (const variable of ["compilerBin", "compilerVersion", "compilerRoot", "oneApiRoot", "perlBin", "perlHome", "nativePerlRoot"]) {
       const assignment = body.indexOf("$" + variable + " =");

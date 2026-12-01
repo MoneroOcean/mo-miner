@@ -40,13 +40,9 @@ const stochasticSolutionAlgos = new Set(["beamhash3", "zelhash", "zhash"]);
 const cpuAssistedAlgos = new Set(["c29", "c30"]);
 
 /** @param {string} text @returns {string | null} */
-function matchFatalDeviceFailure(text) {
-  return fatalDeviceFailurePattern.exec(text)?.[0].slice(0, 160) || null;
-}
+function matchFatalDeviceFailure(text) {return fatalDeviceFailurePattern.exec(text)?.[0].slice(0, 160) || null;}
 
-function deploymentDebugEnabled() {
-  return process.env["MOM_DEPLOY_DEBUG"] === "1";
-}
+function deploymentDebugEnabled() {return process.env["MOM_DEPLOY_DEBUG"] === "1";}
 
 /** @typedef {{value: number, displayValue: number, unit: string}} Rate */
 /** @typedef {{timestamp: number, wall_seconds: number, cpu_percent: number,
@@ -75,18 +71,14 @@ class RunFailure extends Error {
 
 /** @param {{algo: string, reference: Rate | undefined}} row
  * @returns {row is {algo: string, reference: Rate}} */
-function hasReference(row) {
-  return row.reference !== undefined;
-}
+function hasReference(row) {return row.reference !== undefined;}
 
 /** @param {string} platform @param {string} algo @param {number} timeoutMs
  * @param {number} warmupCount */
 function benchmarkTimeout(platform, algo, timeoutMs, warmupCount) {
   let minimum = warmupCount > 1 ? 8 * 60 * 1000 : 0;
   // C30's first rate can take several minutes; later windows arrive about two minutes apart.
-  if (algo === "c30") {
-    minimum = Math.max(minimum, C30_TIMEOUT_MS);
-  }
+  if (algo === "c30") {minimum = Math.max(minimum, C30_TIMEOUT_MS);}
   // A cold B580 Windows cache can spend over 15 minutes in the device compiler. Later launches
   // reuse that cache and reach steady state normally, so keep the larger deadline case-specific.
   if (platform === "intel-windows" && algo === "nexapow") {
@@ -117,9 +109,7 @@ function parseOptions(argv, hostPlatform = process.platform) {
     throw new Error("--margin must be a number between zero and one");
   }
   const timeoutMs = Number(values["timeout-ms"]);
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
-    throw new Error("--timeout-ms must be a positive integer");
-  }
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {throw new Error("--timeout-ms must be a positive integer");}
   if (values.dev) {
     try {
       gpuTuning.parseDeviceList(values.dev, values.algo || "");
@@ -145,9 +135,7 @@ function isFile(file) {
 }
 
 /** @param {import("node:child_process").ChildProcess} child */
-function isRunning(child) {
-  return child.exitCode === null && child.signalCode === null;
-}
+function isRunning(child) {return child.exitCode === null && child.signalCode === null;}
 
 /** @param {import("node:child_process").ChildProcess} child */
 function hardStop(child) {
@@ -160,9 +148,7 @@ function hardStop(child) {
     const killer = spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], {stdio: "ignore"});
     killer.once("error", () => {if (isRunning(child)) {child.kill("SIGKILL");}});
     killer.once("close", (code) => {
-      if (code && isRunning(child)) {
-        child.kill("SIGKILL");
-      }
+      if (code && isRunning(child)) {child.kill("SIGKILL");}
     });
     return;
   }
@@ -189,9 +175,7 @@ function stop(child, onForce, cooperative = false) {
   // Guarded GPU runs wait for native cleanup even if stdin has already closed.
   const timer = setTimeout(() => {
     if (!isRunning(child)) {return;}
-    if (gracefulOnly) {
-      console.error("Release benchmark still waiting for cooperative cleanup.");
-    } else {force();}
+    if (gracefulOnly) {console.error("Release benchmark still waiting for cooperative cleanup.");} else {force();}
   }, GRACEFUL_CLOSE_TIMEOUT_MS);
   timer.unref();
   return timer;
@@ -237,9 +221,7 @@ function createRunner(miner, defaultTimeoutMs) {
           const base = path.join(evidenceRoot, encodeURIComponent(args[1] || "benchmark").replace(/\./g, "%2E"));
           // These bounded startup captures survive a stuck child. Final v3 metadata retains tails.
           for (const field of fields) {
-            liveFiles[field] = {
-              fd: fs.openSync(`${base}.${field}.log`, "wx", 0o600), bytes: 0,
-            };
+            liveFiles[field] = {fd: fs.openSync(`${base}.${field}.log`, "wx", 0o600), bytes: 0};
           }
         }
       } catch (error) {
@@ -294,9 +276,7 @@ function createRunner(miner, defaultTimeoutMs) {
         cleanup();
         if (benchmark && stderrPending) {
           const sample = parseLoopStats(stderrPending);
-          if (sample) {loopStats.push(sample);} else if (/\bLOOPSTAT\b/u.test(stderrPending)) {
-            loopStatsInvalid = true;
-          }
+          if (sample) {loopStats.push(sample);} else if (/\bLOOPSTAT\b/u.test(stderrPending)) {loopStatsInvalid = true;}
         }
         /** @type {RunResult} */
         const result = {code, signal, stdout, stderr, loopStats, loopStatsInvalid,
@@ -328,8 +308,7 @@ function createRunner(miner, defaultTimeoutMs) {
             requestClose();
           }
         }
-        const incoming = (field === "stdout" ? stdout : stderr).slice(-DIAGNOSTIC_OVERLAP_LENGTH) +
-          chunk.toString();
+        const incoming = (field === "stdout" ? stdout : stderr).slice(-DIAGNOSTIC_OVERLAP_LENGTH) + chunk.toString();
         const fatalMatch = matchFatalDeviceFailure(incoming);
         if (!fatalDeviceFailure && fatalMatch) {fatalDeviceFailure = fatalMatch;}
         if (field === "stdout") {
@@ -338,20 +317,15 @@ function createRunner(miner, defaultTimeoutMs) {
           stderr = appendOutputTail(stderr, chunk);
           if (benchmark) {
             stderrPending += chunk.toString();
-            const boundary = Math.max(stderrPending.lastIndexOf("\n"),
-              stderrPending.lastIndexOf("\r"));
+            const boundary = Math.max(stderrPending.lastIndexOf("\n"), stderrPending.lastIndexOf("\r"));
             if (boundary >= 0) {
               for (const line of stderrPending.slice(0, boundary + 1).split(/[\r\n]+/u)) {
                 const sample = parseLoopStats(line);
-                if (sample) {loopStats.push(sample);} else if (/\bLOOPSTAT\b/u.test(line)) {
-                  loopStatsInvalid = true;
-                }
+                if (sample) {loopStats.push(sample);} else if (/\bLOOPSTAT\b/u.test(line)) {loopStatsInvalid = true;}
               }
               stderrPending = stderrPending.slice(boundary + 1);
             }
-            if (stderrPending.length > maxCapturedOutput) {
-              stderrPending = stderrPending.slice(-maxCapturedOutput);
-            }
+            if (stderrPending.length > maxCapturedOutput) {stderrPending = stderrPending.slice(-maxCapturedOutput);}
           }
         }
         const combined = `${stdout}\n${stderr}`;
@@ -360,9 +334,7 @@ function createRunner(miner, defaultTimeoutMs) {
         const observed = fatalMatch || /\bCompute core error:/u.test(incoming) ||
           runtimeFaultPattern.test(incoming) ? incoming : combined;
         const shouldStop = stopWhen && stopWhen(observed);
-        if (!gracefulCloseRequested && ((benchmark && fatalDeviceFailure) || shouldStop)) {
-          requestClose();
-        }
+        if (!gracefulCloseRequested && ((benchmark && fatalDeviceFailure) || shouldStop)) {requestClose();}
       };
       const requestClose = () => {
         if (gracefulCloseRequested) {return;}
@@ -419,9 +391,7 @@ function createRunner(miner, defaultTimeoutMs) {
 }
 
 /** @param {RunResult} result */
-function output(result) {
-  return `${result.stdout}\n${result.stderr}`;
-}
+function output(result) {return `${result.stdout}\n${result.stderr}`;}
 
 /** @param {Rate[]} rates @returns {Rate | null} */
 function lastPositiveRate(rates) {
@@ -434,9 +404,7 @@ function lastPositiveRate(rates) {
 }
 
 /** @param {string} text @param {string} algo @returns {Rate | null} */
-function lastReportedRate(text, algo) {
-  return lastPositiveRate(reportedRates(text, algo));
-}
+function lastReportedRate(text, algo) {return lastPositiveRate(reportedRates(text, algo));}
 
 /** Select a robust steady rate while preserving the README unit for display.
  * Solution-count rates are discrete and skewed over short windows, so their longer sample set
@@ -448,9 +416,7 @@ function representativeRate(rates, reference, stochastic) {
   const selected = stochastic && sorted.length >= 5 ? sorted.slice(1, -1) : sorted;
   const middle = selected[Math.floor(selected.length / 2)];
   if (!middle) {return null;}
-  const value = stochastic
-    ? selected.reduce((sum, sample) => sum + sample.value, 0) / selected.length
-    : middle.value;
+  const value = stochastic ? selected.reduce((sum, sample) => sum + sample.value, 0) / selected.length : middle.value;
   if (!(value > 0)) {return null;}
   const unitScale = reference.value / reference.displayValue;
   return {value, displayValue: Number((value / unitScale).toFixed(2)), unit: reference.unit};
@@ -496,9 +462,7 @@ function writePrivateEvidence(file, content) {
       failure = /** @type {Error} */ (error);
     }
   }
-  if (failure) {
-    throw failure;
-  }
+  if (failure) {throw failure;}
 }
 
 /** @param {string} root */
@@ -580,25 +544,19 @@ async function main(options, onSummary = null) {
     throw new Error(`Release device discovery reported a fatal GPU diagnostic: ${discovery.fatalDeviceFailure}\n` +
       discoveryOutput.trim());
   }
-  if (discovery.code !== 0) {
-    throw new Error(`Release device discovery failed:\n${discoveryOutput.trim()}`);
-  }
+  if (discovery.code !== 0) {throw new Error(`Release device discovery failed:\n${discoveryOutput.trim()}`);}
   if (!/^gpu\d+:/m.test(discoveryOutput)) {
     console.log(`  ➖ ${platform}: no GPU is available`);
     const summary = {tests: 1, passed: 0, skipped: 1};
     if (onSummary) {onSummary(summary);}
     return summary;
   }
-  const marker = discoveryOutput.split(/\r?\n/)
-    .find((line) => line.startsWith("MOM_ALGORITHMS "));
+  const marker = discoveryOutput.split(/\r?\n/).find((line) => line.startsWith("MOM_ALGORITHMS "));
   if (!marker) {throw new Error("Release device discovery omitted MOM_ALGORITHMS");}
   const algoParams = JSON.parse(marker.slice("MOM_ALGORITHMS ".length));
-  if (!isObject(algoParams)) {
-    throw new Error("Release device discovery returned invalid MOM_ALGORITHMS");
-  }
+  if (!isObject(algoParams)) {throw new Error("Release device discovery returned invalid MOM_ALGORITHMS");}
 
-  const rows = readPerformanceFile(readme)
-    .map((row) => ({algo: row.algo, reference: row.performance[platform]}))
+  const rows = readPerformanceFile(readme).map((row) => ({algo: row.algo, reference: row.performance[platform]}))
     .filter(hasReference)
     .filter((row) => !algoFilter || row.algo === algoFilter);
   if (!rows.length) {throw new Error(`README has no performance rows for ${platform}`);}
@@ -625,9 +583,7 @@ async function main(options, onSummary = null) {
     } else if (algo === "cn/gpu") {
       if (platform.endsWith("-windows")) {
         warmupCount = 10;
-      } else if (platform === "intel-linux" || platform === "amd-linux") {
-        warmupCount = 2;
-      }
+      } else if (platform === "intel-linux" || platform === "amd-linux") {warmupCount = 2;}
     }
     const stochastic = stochasticSolutionAlgos.has(algo);
     const sampleCount = stochastic ? STOCHASTIC_SAMPLE_COUNT : STEADY_SAMPLE_COUNT;
@@ -644,9 +600,7 @@ async function main(options, onSummary = null) {
     if (selected.backend) {benchArgs.push("--job.backend", selected.backend);}
     const benchmarkStartedAt = Date.now();
     const commandTimeoutMs = benchmarkTimeout(platform, algo, timeoutMs, warmupCount);
-    if (deploymentDebugEnabled()) {
-      console.log(`[perf] ${algo}: starting benchmark (deadline ${commandTimeoutMs} ms)`);
-    }
+    if (deploymentDebugEnabled()) {console.log(`[perf] ${algo}: starting benchmark (deadline ${commandTimeoutMs} ms)`);}
     /** @type {RunResult} */
     let result;
     try {
@@ -667,8 +621,7 @@ async function main(options, onSummary = null) {
           const rates = reportedRates(text, algo);
           const positiveRates = rates.filter((sample) => sample.value > 0);
           if (positiveRates.length < requiredRates) {return false;}
-          rate = representativeRate(
-            positiveRates.slice(warmupCount, requiredRates), reference, stochastic);
+          rate = representativeRate(positiveRates.slice(warmupCount, requiredRates), reference, stochastic);
           return rate !== null;
         },
       });
@@ -699,8 +652,7 @@ async function main(options, onSummary = null) {
         cpuFailure = "CPU telemetry contains invalid LOOPSTAT records";
       } else if (postSetupSamples.length < 2) {
         cpuFailure = "CPU telemetry missing or has fewer than two post-setup active windows";
-      } else if (postSetupSamples.some((sample) =>
-        !Number.isFinite(sample.cpu_percent) || sample.cpu_percent < 0)) {
+      } else if (postSetupSamples.some((sample) => !Number.isFinite(sample.cpu_percent) || sample.cpu_percent < 0)) {
         cpuFailure = "CPU telemetry contains an invalid CPU value";
       } else {
         for (let index = 1; index < postSetupSamples.length; index += 1) {
@@ -733,8 +685,7 @@ async function main(options, onSummary = null) {
           computeFailure || (sampleWindowComplete ? null : "Insufficient hashrate samples"),
       });
     if (result.fatalDeviceFailure) {
-      failures.push(`${algo}: fatal GPU device diagnostic: ${result.fatalDeviceFailure}\n` +
-        benchmarkOutput.trim());
+      failures.push(`${algo}: fatal GPU device diagnostic: ${result.fatalDeviceFailure}\n` + benchmarkOutput.trim());
       console.log(`  ✖ ${algo}: fatal GPU device diagnostic; stopping the matrix`);
       break;
     }
@@ -762,17 +713,14 @@ async function main(options, onSummary = null) {
       failures.push(`${algo}: insufficient hashrate samples (need ${requiredRates})`);
     } else if (!performanceOk) {
       // Retain the measured window in ordinary deployment failures, even without an evidence path.
-      const samples = reportedRates(benchmarkOutput, algo)
-        .filter((sample) => sample.value > 0).slice(0, requiredRates)
+      const samples = reportedRates(benchmarkOutput, algo).filter((sample) => sample.value > 0).slice(0, requiredRates)
         .map((sample) => `${sample.displayValue} ${sample.unit}`).join(", ");
       failures.push(`${algo}: ${rate.value} H/s is below ${minimum} H/s; ` +
         `samples: [${samples}] (first ${warmupCount} warm-up)`);
     }
     if (ok) {summary.passed++;}
   }
-  if (failures.length) {
-    throw new Error(`Release performance regressions:\n${failures.join("\n")}`);
-  }
+  if (failures.length) {throw new Error(`Release performance regressions:\n${failures.join("\n")}`);}
   return summary;
 }
 

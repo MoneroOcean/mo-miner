@@ -31,8 +31,8 @@
 #include "../../native/job-boundary.h"
 #include "../../native/consts.h"
 
-#if !defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_HAS_HIP) && !defined(__NVPTX__) && \
-    !defined(__AMDGCN__) && !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL) && \
+#if !defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_HAS_HIP) && !defined(__NVPTX__) && !defined(__AMDGCN__) && \
+    !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL) &&                                     \
     __has_include(<sycl/ext/intel/experimental/grf_size_properties.hpp>)
 #include <sycl/ext/intel/experimental/grf_size_properties.hpp>
 #define MOM_FISHHASH_INTEL_LARGE_GRF 1
@@ -62,9 +62,9 @@ using namespace mom_fishhash;
 
 // Both algorithms use the same fixed DAG and host transfer lifetime.
 template <bool Karlsen>
-static int searchFixedDag(const uint8_t* input, unsigned input_size, uint8_t* output,
-                          uint64_t* pnonce, const uint8_t* target, unsigned intensity,
-                          bool is_test, bool is_benchmark, const std::string& dev_str) {
+static int searchFixedDag(const uint8_t* input, unsigned input_size, uint8_t* output, uint64_t* pnonce,
+                          const uint8_t* target, unsigned intensity, bool is_test, bool is_benchmark,
+                          const std::string& dev_str) {
   constexpr const char* algorithm = Karlsen ? "karlsenhashv2" : "fishhash";
   if (!input || !output || !pnonce || !target || !intensity)
     throw std::string(algorithm) + " requires input, output, nonce, target, and nonzero intensity";
@@ -76,17 +76,15 @@ static int searchFixedDag(const uint8_t* input, unsigned input_size, uint8_t* ou
     if (!mom::job_boundary::valid_karlsenhashv2_layout(input_size, nonce_off))
       throw std::string("karlsenhashv2 requires an 80-byte header with nonce at offset 72");
   } else if (!mom::job_boundary::valid_fishhash_layout(input_size, nonce_off)) {
-    throw std::string(
-        "fishhash requires a 40-byte header with nonce at offset 32 or a 180-byte header with "
-        "nonce at offset 172");
+    throw std::string("fishhash requires a 40-byte header with nonce at offset 32 or a 180-byte header with "
+                      "nonce at offset 172");
   }
 
   // Only the 180-byte Iron Fish FIP-9 header encodes the nonce in big-endian order.
   const bool bigEndian = !Karlsen && input_size == 180;
   uint64_t start_nonce = 0;
   if (bigEndian) {
-    for (unsigned i = 0; i < 8; ++i)
-      start_nonce = (start_nonce << 8) | input[nonce_off + i];
+    for (unsigned i = 0; i < 8; ++i) start_nonce = (start_nonce << 8) | input[nonce_off + i];
   } else {
     std::memcpy(&start_nonce, input + nonce_off, sizeof(start_nonce));
   }
@@ -95,55 +93,54 @@ static int searchFixedDag(const uint8_t* input, unsigned input_size, uint8_t* ou
   // The cooperative kernels take the header as a cached BLAKE3 state and the nonce's block. Host
   // work only, done before any device copy borrows the caller's buffers.
   const FishSeedJob seed = fish_seed_job(input, input_size, static_cast<unsigned>(nonce_off),
-                                         Karlsen ? 2 : bigEndian ? 11 : 8, target, bigEndian);
+                                         Karlsen     ? 2
+                                         : bigEndian ? 11
+                                                     : 8,
+                                         target, bigEndian);
 #endif
 
   State& state = persistentDeviceState<State>(dev_str);
   std::lock_guard<std::mutex> lock(state.mutex);
   const bool lightTest = state.prepareJob(input_size, is_test, is_benchmark);
   // Device copies borrow the caller's job bytes until the queue finishes using them.
-  MomSyclHostTransferGuard host_transfers(state.queue, Karlsen ? "karlsenhashv2 host transfers" : "fishhash host transfers");
+  MomSyclHostTransferGuard host_transfers(state.queue,
+                                          Karlsen ? "karlsenhashv2 host transfers" : "fishhash host transfers");
   mom_usm_upload(state.queue, state.input, input, input_size, state.shared_io);
   mom_usm_upload(state.queue, state.target, target, HASH_LEN, state.shared_io);
   const auto search = [&]([[maybe_unused]] bool cooperative, unsigned count, bool test) {
     if constexpr (Karlsen) {
 #if !defined(MOM_SYCL_PORTABLE_OPENCL)
       if (cooperative)
-        return submit_karlsenhashv2_search_coop(state.queue, seed, start_nonce, state.dag, count,
-                                               state.target, state.result, test,
-                                               state.karlsen_workgroup,
-                                               fishhash_large_grf && mom_is_bmg_g21(state.device));
+        return submit_karlsenhashv2_search_coop(state.queue, seed, start_nonce, state.dag, count, state.target,
+                                                state.result, test, state.karlsen_workgroup,
+                                                fishhash_large_grf && mom_is_bmg_g21(state.device));
 #endif
       if (lightTest)
-        return submit_karlsenhashv2_search<false>(state.queue, state.input, input_size, start_nonce,
-                                                 state.cache, nullptr, count, state.target, state.result, test);
-      return submit_karlsenhashv2_search<true>(state.queue, state.input, input_size, start_nonce,
-                                              nullptr, state.dag, count, state.target, state.result, test);
+        return submit_karlsenhashv2_search<false>(state.queue, state.input, input_size, start_nonce, state.cache,
+                                                  nullptr, count, state.target, state.result, test);
+      return submit_karlsenhashv2_search<true>(state.queue, state.input, input_size, start_nonce, nullptr, state.dag,
+                                               count, state.target, state.result, test);
     } else {
 #if !defined(MOM_SYCL_PORTABLE_OPENCL)
       if (cooperative) {
         auto kernel = submit_fishhash_search_coop<16>;
 #if defined(__linux__) && defined(PEARLHASH_ESIMD)
-        if (state.fish_team == 8)
-          kernel = submit_fishhash_search_coop<8>;
+        if (state.fish_team == 8) kernel = submit_fishhash_search_coop<8>;
 #endif
         unsigned workgroup = state.fish_workgroup;
 #if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
         // The 40-byte header peaks at the original CUDA geometry used by Karlsen.
-        if (!bigEndian)
-          workgroup = state.karlsen_workgroup;
+        if (!bigEndian) workgroup = state.karlsen_workgroup;
 #endif
-        return kernel(state.queue, seed, start_nonce, state.dag, count, state.target,
-                      state.result, test, bigEndian, workgroup);
+        return kernel(state.queue, seed, start_nonce, state.dag, count, state.target, state.result, test, bigEndian,
+                      workgroup);
       }
 #endif
       if (lightTest)
-        return submit_fishhash_search<false>(state.queue, state.input, input_size, start_nonce,
-                                            state.cache, nullptr, count, state.target, state.result,
-                                            test, nonce_off, bigEndian);
-      return submit_fishhash_search<true>(state.queue, state.input, input_size, start_nonce,
-                                          nullptr, state.dag, count, state.target, state.result,
-                                          test, nonce_off, bigEndian);
+        return submit_fishhash_search<false>(state.queue, state.input, input_size, start_nonce, state.cache, nullptr,
+                                             count, state.target, state.result, test, nonce_off, bigEndian);
+      return submit_fishhash_search<true>(state.queue, state.input, input_size, start_nonce, nullptr, state.dag, count,
+                                          state.target, state.result, test, nonce_off, bigEndian);
     }
   };
   int& choice = Karlsen ? state.karlsenhashv2Cooperative : state.fishhashCooperative;
@@ -152,8 +149,7 @@ static int searchFixedDag(const uint8_t* input, unsigned input_size, uint8_t* ou
   sycl_wait_and_throw(search(cooperative, intensity, is_test), state.device);
 
   // Diagnostic: log the mining hashrate per device.
-  static const bool perf_log =
-      mom_env_flag(Karlsen ? "MOM_KARLSEN_PERF" : "MOM_FISHHASH_PERF").value_or(false);
+  static const bool perf_log = mom_env_flag(Karlsen ? "MOM_KARLSEN_PERF" : "MOM_FISHHASH_PERF").value_or(false);
   if (perf_log && !is_test) {
     auto& window = Karlsen ? state.karlsenhashv2Rate : state.fishhashRate;
     window.record(intensity, [&](double hashesPerSecond, double) {
@@ -164,17 +160,15 @@ static int searchFixedDag(const uint8_t* input, unsigned input_size, uint8_t* ou
 }
 
 int fishhash(const unsigned, const uint32_t, const uint8_t* const input, const unsigned input_size,
-             uint8_t* const output, uint8_t* const /*mix_hash*/, uint64_t* const pnonce,
-             const uint8_t* const target, const uint8_t* const /*seed_hash*/,
-             const unsigned intensity, const bool is_test, const bool is_benchmark,
+             uint8_t* const output, uint8_t* const /*mix_hash*/, uint64_t* const pnonce, const uint8_t* const target,
+             const uint8_t* const /*seed_hash*/, const unsigned intensity, const bool is_test, const bool is_benchmark,
              const std::string& dev_str) {
   return searchFixedDag<false>(input, input_size, output, pnonce, target, intensity, is_test, is_benchmark, dev_str);
 }
 
-int karlsenhashv2(const unsigned, const uint32_t, const uint8_t* const input,
-                  const unsigned input_size, uint8_t* const output, uint8_t* const /*mix_hash*/,
-                  uint64_t* const pnonce, const uint8_t* const target,
-                  const uint8_t* const /*seed_hash*/, const unsigned intensity, const bool is_test,
-                  const bool is_benchmark, const std::string& dev_str) {
+int karlsenhashv2(const unsigned, const uint32_t, const uint8_t* const input, const unsigned input_size,
+                  uint8_t* const output, uint8_t* const /*mix_hash*/, uint64_t* const pnonce,
+                  const uint8_t* const target, const uint8_t* const /*seed_hash*/, const unsigned intensity,
+                  const bool is_test, const bool is_benchmark, const std::string& dev_str) {
   return searchFixedDag<true>(input, input_size, output, pnonce, target, intensity, is_test, is_benchmark, dev_str);
 }

@@ -36,23 +36,26 @@ namespace {
 namespace mom_kawpow {
 #include "../../sycl/kawpow/program.inc"
 }
-}
+} // namespace
 
 // Same values and assembly order as KawpowState::build_period_bundle. The source/PRNG/emitters
 // themselves are the original implementation, not a separate fixture version of the algorithm.
 std::pair<std::string, std::string> nativeKawpowSource(const std::string& algo, uint64_t period) {
   using namespace mom_kawpow;
-  const auto& variant = algo == "kawpow" ? KAWPOW_VARIANT : algo == "firopow" ? FIROPOW_VARIANT :
-      algo == "evrprogpow" ? EVRPROGPOW_VARIANT : MEOWPOW_VARIANT;
+  const auto& variant = algo == "kawpow"       ? KAWPOW_VARIANT
+                        : algo == "firopow"    ? FIROPOW_VARIANT
+                        : algo == "evrprogpow" ? EVRPROGPOW_VARIANT
+                                               : MEOWPOW_VARIANT;
   if (algo != "kawpow" && algo != "firopow" && algo != "evrprogpow" && algo != "meowpow")
     throw std::runtime_error("Unknown maintained source-JIT algorithm");
   const auto mod = make_fast_mod_data(67108859);
-  const auto name = kawpow_jit_kernel_name(period, mod, variant.seal, variant.magic,
-      variant.regs, variant.cnt_cache, variant.cnt_math);
+  const auto name = kawpow_jit_kernel_name(period, mod, variant.seal, variant.magic, variant.regs, variant.cnt_cache,
+                                           variant.cnt_math);
   return {name, std::string(KAWPOW_JIT_PRELUDE) + kawpow_device_src() +
-      kawpow_emit_baked(make_program(period, variant.regs, variant.cnt_cache, variant.cnt_math), mod) +
-      kawpow_emit_seal(variant.seal, variant.magic) +
-      kawpow_emit_shape(variant.regs, variant.cnt_cache, variant.cnt_math) + kawpow_named_jit_wrapper(name)};
+                    kawpow_emit_baked(make_program(period, variant.regs, variant.cnt_cache, variant.cnt_math), mod) +
+                    kawpow_emit_seal(variant.seal, variant.magic) +
+                    kawpow_emit_shape(variant.regs, variant.cnt_cache, variant.cnt_math) +
+                    kawpow_named_jit_wrapper(name)};
 }
 
 // Shared byte-exact output for the standalone bootstrap and full compiler proof.

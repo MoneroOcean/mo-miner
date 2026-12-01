@@ -18,9 +18,8 @@
 
 #include <sycl/sycl.hpp>
 
-#if !defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_HAS_HIP) && \
-    !defined(__NVPTX__) && !defined(__AMDGCN__) && \
-    !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL) && \
+#if !defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_HAS_HIP) && !defined(__NVPTX__) && !defined(__AMDGCN__) && \
+    !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL) &&                                     \
     __has_include(<sycl/ext/intel/experimental/grf_size_properties.hpp>)
 #include <sycl/ext/intel/experimental/grf_size_properties.hpp>
 #define MOM_ZELHASH_INTEL_LARGE_GRF 1
@@ -70,11 +69,10 @@ using namespace mom_zelhash;
 // Mining filters complete canonical proofs by target; benchmarks count all recovered proofs.
 int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const unsigned input_size,
             uint8_t* const solution_out, uint64_t* const /*pnonce*/, const uint8_t* const target,
-            const unsigned intensity, const bool is_test, const bool is_benchmark,
-            const std::string& dev_str) {
+            const unsigned intensity, const bool is_test, const bool is_benchmark, const std::string& dev_str) {
   const bool filter_target = !is_test && !is_benchmark;
-  mom_equihash::pow::require_entry("zelhash", input, input_size, HEADER_LEN, solution_out, target,
-                                   intensity, is_test, is_benchmark);
+  mom_equihash::pow::require_entry("zelhash", input, input_size, HEADER_LEN, solution_out, target, intensity, is_test,
+                                   is_benchmark);
   State& state = persistentDeviceState<State>(dev_str);
   std::lock_guard<std::mutex> lock(state.mutex);
   state.ensure_io();
@@ -94,9 +92,7 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
     // on-device before handing the rows back. The standalone checker diffs them vs the JS oracle.
     const size_t rows_bytes = (size_t)EQUIHASH_TEST_ROWS * HASH_LENGTH;
     std::memset(state.rows, 0, rows_bytes);
-    sycl_wait_and_throw(submit_gen_test<true>(state.queue, state.base_h, state.base_pending,
-                                              state.rows),
-                        state.device);
+    sycl_wait_and_throw(submit_gen_test<true>(state.queue, state.base_h, state.base_pending, state.rows), state.device);
     std::vector<uint8_t> naive(state.rows.get(), state.rows.get() + rows_bytes);
 
     // CPU devices are the standards-portability oracle. Some OpenCL CPU implementations under
@@ -105,8 +101,7 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
     bool match = true;
     if (!state.device.is_cpu()) {
       std::memset(state.rows, 0, rows_bytes);
-      sycl_wait_and_throw(submit_gen_test<false>(state.queue, state.base_h, state.base_pending,
-                                                 state.rows),
+      sycl_wait_and_throw(submit_gen_test<false>(state.queue, state.base_h, state.base_pending, state.rows),
                           state.device);
       const auto first = std::mismatch(naive.begin(), naive.end(), state.rows.get()).first;
       match = first == naive.end();
@@ -136,12 +131,11 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
 #if defined(_WIN32)
   // Windows event completion has high host/driver overhead on the measured Level Zero and HIP
   // backends. CUDA gains over 60% with DPC++ and AdaptiveCpp after exact proofs on both.
-  const bool async_chain =
-      !prof && (sycl_is_level_zero_gpu(state.device) || mom_is_hip(state.device) ||
-                (mom_is_cuda(state.device) && cuda_async_enabled));
-#else
-  const bool async_chain = !prof && (sycl_is_level_zero_gpu(state.device) ||
+  const bool async_chain = !prof && (sycl_is_level_zero_gpu(state.device) || mom_is_hip(state.device) ||
                                      (mom_is_cuda(state.device) && cuda_async_enabled));
+#else
+  const bool async_chain =
+      !prof && (sycl_is_level_zero_gpu(state.device) || (mom_is_cuda(state.device) && cuda_async_enabled));
 #endif
   const bool wait_stages = !async_chain;
 
@@ -152,8 +146,7 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
   *state.ref_count = 0;
   *state.cand_count = 0;
   auto reset = q.memset(state.nslots, 0, (size_t)NSTORED_LEVELS * NBUCKETS * sizeof(uint32_t));
-  if (wait_stages)
-    sycl_wait_and_throw(reset, state.device);
+  if (wait_stages) sycl_wait_and_throw(reset, state.device);
 
   // The block-local pair list is distributed at a compile-time fixed count per lane. The work-group
   // size tracks the selected bucket geometry and amortizes each super-bucket across roughly eight
@@ -164,34 +157,28 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
   const uint64_t t_gen0 = mom_now_ms();
 #if defined(MOM_EQ_ALIGNED_GPU_RECORDS)
   auto gen = state.gpu_compact
-                 ? submit_gen_fill<true>(q, state.base_h, state.base_pending, state.level[0],
-                                         state.l0_index,
+                 ? submit_gen_fill<true>(q, state.base_h, state.base_pending, state.level[0], state.l0_index,
                                          state.nslots + 0u * NBUCKETS, state.slot_capacity)
-                 : submit_gen_fill<false>(q, state.base_h, state.base_pending, state.level[0],
-                                          nullptr, state.nslots + 0u * NBUCKETS,
-                                          state.slot_capacity);
+                 : submit_gen_fill<false>(q, state.base_h, state.base_pending, state.level[0], nullptr,
+                                          state.nslots + 0u * NBUCKETS, state.slot_capacity);
 #else
-  auto gen =
-      submit_gen_fill<false>(q, state.base_h, state.base_pending, state.level[0], nullptr,
-                             state.nslots + 0u * NBUCKETS, state.slot_capacity);
+  auto gen = submit_gen_fill<false>(q, state.base_h, state.base_pending, state.level[0], nullptr,
+                                    state.nslots + 0u * NBUCKETS, state.slot_capacity);
 #endif
-  if (wait_stages)
-    sycl_wait_and_throw(gen, state.device);
+  if (wait_stages) sycl_wait_and_throw(gen, state.device);
   // Rounds 0..3: collide field R over (bucket, RESTBITS), XOR -> level R+1.
   const uint64_t t_r0 = mom_now_ms();
   uint64_t t_round[4] = {0, 0, 0, 0};
 #if defined(MOM_SYCL_HAS_CUDA)
   // The combined Intel+CUDA build must retain both layouts and select by the actual queue backend.
   [[maybe_unused]] const auto round_events = state.gpu_compact
-      ? run_collision_rounds<true>(state, wg, wait_stages, prof, t_round)
-      : run_collision_rounds<false>(state, wg, wait_stages, prof, t_round);
+                                                 ? run_collision_rounds<true>(state, wg, wait_stages, prof, t_round)
+                                                 : run_collision_rounds<false>(state, wg, wait_stages, prof, t_round);
 #elif defined(MOM_SYCL_HAS_HIP) || defined(MOM_SYCL_ADAPTIVECPP)
-  [[maybe_unused]] const auto round_events =
-      run_collision_rounds<true>(state, wg, wait_stages, prof, t_round);
+  [[maybe_unused]] const auto round_events = run_collision_rounds<true>(state, wg, wait_stages, prof, t_round);
 #else
   // oneAPI Intel-only artifact: do not instantiate the bad-on-Xe 16-byte writer at all.
-  [[maybe_unused]] const auto round_events =
-      run_collision_rounds<false>(state, wg, wait_stages, prof, t_round);
+  [[maybe_unused]] const auto round_events = run_collision_rounds<false>(state, wg, wait_stages, prof, t_round);
 #endif
   const uint64_t t_rounds_end = mom_now_ms();
 
@@ -199,26 +186,21 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
   const uint64_t t_final = mom_now_ms();
 
   EqLevels lv;
-  for (unsigned L = 0; L < NSTORED_LEVELS; ++L)
-    lv.level[L] = state.level[L];
+  for (unsigned L = 0; L < NSTORED_LEVELS; ++L) lv.level[L] = state.level[L];
   lv.l0_index = state.l0_index;
   auto submit_recovery = [&](uint32_t count, const uint32_t* device_count) {
 #if defined(MOM_SYCL_HAS_CUDA)
     if (state.gpu_compact)
-      return submit_recover<true>(q, lv, state.nslots, state.ref, count, state.cand,
-                                  state.cand_count, State::CAND_CAP, wg,
-                                  state.slot_capacity, device_count);
-    return submit_recover<false>(q, lv, state.nslots, state.ref, count, state.cand,
-                                 state.cand_count, State::CAND_CAP, wg,
-                                 state.slot_capacity, device_count);
+      return submit_recover<true>(q, lv, state.nslots, state.ref, count, state.cand, state.cand_count, State::CAND_CAP,
+                                  wg, state.slot_capacity, device_count);
+    return submit_recover<false>(q, lv, state.nslots, state.ref, count, state.cand, state.cand_count, State::CAND_CAP,
+                                 wg, state.slot_capacity, device_count);
 #elif defined(MOM_SYCL_HAS_HIP) || defined(MOM_SYCL_ADAPTIVECPP)
-    return submit_recover<true>(q, lv, state.nslots, state.ref, count, state.cand,
-                                state.cand_count, State::CAND_CAP, wg,
-                                state.slot_capacity, device_count);
+    return submit_recover<true>(q, lv, state.nslots, state.ref, count, state.cand, state.cand_count, State::CAND_CAP,
+                                wg, state.slot_capacity, device_count);
 #else
-    return submit_recover<false>(q, lv, state.nslots, state.ref, count, state.cand,
-                                 state.cand_count, State::CAND_CAP, wg,
-                                 state.slot_capacity, device_count);
+    return submit_recover<false>(q, lv, state.nslots, state.ref, count, state.cand, state.cand_count, State::CAND_CAP,
+                                 wg, state.slot_capacity, device_count);
 #endif
   };
 
@@ -228,15 +210,14 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
     sycl_wait_and_throw(submit_recovery(State::CAND_CAP, state.ref_count), state.device);
   } else {
     const uint32_t ref_n = std::min<uint32_t>(*state.ref_count, State::CAND_CAP);
-    if (ref_n != 0)
-      sycl_wait_and_throw(submit_recovery(ref_n, nullptr), state.device);
+    if (ref_n != 0) sycl_wait_and_throw(submit_recovery(ref_n, nullptr), state.device);
   }
 #if defined(MOM_EQ_FORWARD_MAP)
   if (state.gpu_compact) {
     const uint32_t recovered = std::min<uint32_t>(*state.cand_count, State::CAND_CAP);
     if (recovered != 0) {
-      sycl_wait_and_throw(submit_l0_invert(q, state.l0_index, state.cand, recovered * (1u << K),
-                                           state.invert_target, state.invert_next, state.invert_head),
+      sycl_wait_and_throw(submit_l0_invert(q, state.l0_index, state.cand, recovered * (1u << K), state.invert_target,
+                                           state.invert_next, state.invert_head),
                           state.device);
     }
   }
@@ -247,10 +228,8 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
                  "[eq-prof] gen-fill %llums | r0 %llu r1 %llu r2 %llu r3 %llu (rounds %llums) | "
                  "recovery %llums\n",
                  (unsigned long long)(t_r0 - t_gen0), (unsigned long long)(t_round[0] - t_r0),
-                 (unsigned long long)(t_round[1] - t_round[0]),
-                 (unsigned long long)(t_round[2] - t_round[1]),
-                 (unsigned long long)(t_round[3] - t_round[2]),
-                 (unsigned long long)(t_rounds_end - t_r0),
+                 (unsigned long long)(t_round[1] - t_round[0]), (unsigned long long)(t_round[2] - t_round[1]),
+                 (unsigned long long)(t_round[3] - t_round[2]), (unsigned long long)(t_rounds_end - t_r0),
                  (unsigned long long)(t_rounds - t_final));
     std::fflush(stderr);
   }
@@ -263,22 +242,20 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
   if (log) {
     // Survivor counters are diagnostic-only; normal mining needs just the candidate readback below.
     std::vector<uint32_t> ns_host((size_t)NSTORED_LEVELS * NBUCKETS);
-    sycl_wait_and_throw(q.memcpy(ns_host.data(), state.nslots, ns_host.size() * sizeof(uint32_t)),
-                        state.device);
+    sycl_wait_and_throw(q.memcpy(ns_host.data(), state.nslots, ns_host.size() * sizeof(uint32_t)), state.device);
     for (unsigned L = 0; L < NSTORED_LEVELS; ++L) {
       uint64_t sum = 0, overflow = 0;
       for (unsigned bkt = 0; bkt < NBUCKETS; ++bkt) {
         const uint32_t c = ns_host[(size_t)L * NBUCKETS + bkt];
         sum += std::min<uint32_t>(c, state.slot_capacity);
-        if (c > state.slot_capacity)
-          overflow += c - state.slot_capacity;
+        if (c > state.slot_capacity) overflow += c - state.slot_capacity;
       }
-      std::fprintf(stderr, "zelhash level %u survivors=%llu dropped=%llu (%.4f%%)\n", L,
-                   (unsigned long long)sum, (unsigned long long)overflow,
+      std::fprintf(stderr, "zelhash level %u survivors=%llu dropped=%llu (%.4f%%)\n", L, (unsigned long long)sum,
+                   (unsigned long long)overflow,
                    100.0 * (double)overflow / (double)(sum + overflow ? sum + overflow : 1));
     }
-    std::fprintf(stderr, "zelhash zero-nodes=%u candidates=%u (solve %llums)\n", *state.ref_count,
-                 cand_count, (unsigned long long)(t_rounds - t_gen0));
+    std::fprintf(stderr, "zelhash zero-nodes=%u candidates=%u (solve %llums)\n", *state.ref_count, cand_count,
+                 (unsigned long long)(t_rounds - t_gen0));
     std::fflush(stderr);
   }
 
@@ -287,16 +264,14 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
   if (cand_n) {
     // Device recovery already produced the 16 leaf indices, so copy back only this tiny list.
     std::vector<EqCandidate> cand_h(cand_n);
-    sycl_wait_and_throw(q.memcpy(cand_h.data(), state.cand, cand_n * sizeof(EqCandidate)),
-                        state.device);
+    sycl_wait_and_throw(q.memcpy(cand_h.data(), state.cand, cand_n * sizeof(EqCandidate)), state.device);
 
     // De-dup distinct solutions (the same proof can surface via several candidates).
     std::vector<std::array<uint8_t, 52>> seen;
     for (uint32_t ci = 0; ci < cand_n; ++ci) {
       // Each candidate is one recovered final-zero pair; DistinctIndices requires unique leaves.
       std::vector<uint32_t> leaves(cand_h[ci].leaves, cand_h[ci].leaves + (1u << K));
-      if (!mom_equihash::pow::leaves_distinct(leaves.data(), 1u << K))
-        continue;
+      if (!mom_equihash::pow::leaves_distinct(leaves.data(), 1u << K)) continue;
 
       // Canonical IndicesBefore ordering, then compress to 52 bytes.
       mom_equihash::pow::canonicalize_leaves<K>(leaves.data());
@@ -315,14 +290,14 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
     if (is_test || filter_target) {
       n_solutions = static_cast<int>(mom_equihash::pow::pack_solutions(
           seen, 52, SMALL_BLOB_SOL_LEN, false, solution_out, [&](const auto& proof) -> const uint8_t* {
-        return !filter_target ||
-            mom_equihash::pow::meets_target(input, HEADER_LEN, proof.data(), proof.size(), target)
-            ? proof.data() : nullptr;
+        return !filter_target || mom_equihash::pow::meets_target(input, HEADER_LEN, proof.data(), proof.size(), target)
+                   ? proof.data()
+                   : nullptr;
       }));
     }
     if (log) {
-      std::fprintf(stderr, "zelhash %s solutions=%d (of %zu distinct):\n",
-                   is_test ? "distinct" : "target-passing", n_solutions, seen.size());
+      std::fprintf(stderr, "zelhash %s solutions=%d (of %zu distinct):\n", is_test ? "distinct" : "target-passing",
+                   n_solutions, seen.size());
       mom_equihash::pow::log_solutions(solution_out, 52);
     }
   }
@@ -331,8 +306,8 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
   static const bool perf_log = mom_env_flag("MOM_ZELHASH_PERF").value_or(false);
   if (perf_log && !is_test) {
     state.solutionRate.record(distinct_count, [&](double solutionsPerSecond, double solvesPerSecond) {
-      std::fprintf(stderr, "[zelhash] %.2f Sol/s, %.2f solve/s (%s)\n", solutionsPerSecond,
-                   solvesPerSecond, dev_str.c_str());
+      std::fprintf(stderr, "[zelhash] %.2f Sol/s, %.2f solve/s (%s)\n", solutionsPerSecond, solvesPerSecond,
+                   dev_str.c_str());
       std::fflush(stderr);
     });
   }
@@ -345,8 +320,7 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
   }
   if (log) {
     std::fprintf(stderr, "zelhash solve done (%llu ms, %d target-passing, %zu distinct)\n",
-                 (unsigned long long)(mom_now_ms() - t_start), n_solutions,
-                 distinct_count);
+                 (unsigned long long)(mom_now_ms() - t_start), n_solutions, distinct_count);
     std::fflush(stderr);
   }
 
@@ -357,7 +331,6 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
   //  * bench and mining: report the raw solver throughput (distinct proofs found this solve,
   //    target-independent) so the core's m_hash_count accounting yields Sol/s. Mining submits the
   //    target-passing payload counted in solution_out[0].
-  if (is_test)
-    return n_solutions > 0 ? 1 : 0;
+  if (is_test) return n_solutions > 0 ? 1 : 0;
   return (int)distinct_count;
 }

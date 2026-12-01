@@ -27,15 +27,12 @@ template <auto Rotate, typename Word = std::uint64_t> struct SipHash {
   Word value() const { return (v0 ^ v1) ^ (v2 ^ v3); }
 
   // Advance the live state by one nonce. Cuckoo edge blocks keep these lanes for the next nonce.
-  template <unsigned Compress, unsigned Finalize>
-  [[gnu::always_inline]] Word hash(Word nonce) {
+  template <unsigned Compress, unsigned Finalize> [[gnu::always_inline]] Word hash(Word nonce) {
     v3 = v3 ^ nonce;
-    for (unsigned i = 0; i < Compress; ++i)
-      round();
+    for (unsigned i = 0; i < Compress; ++i) round();
     v0 = v0 ^ nonce;
     v2 = v2 ^ Word{0xff};
-    for (unsigned i = 0; i < Finalize; ++i)
-      round();
+    for (unsigned i = 0; i < Finalize; ++i) round();
     return value();
   }
 };
@@ -49,27 +46,20 @@ struct SplitWord64 {
   explicit constexpr SplitWord64(std::uint64_t value)
       : lo(static_cast<std::uint32_t>(value)), hi(static_cast<std::uint32_t>(value >> 32)) {}
 
-  explicit constexpr operator std::uint64_t() const {
-    return lo | (static_cast<std::uint64_t>(hi) << 32);
-  }
+  explicit constexpr operator std::uint64_t() const { return lo | (static_cast<std::uint64_t>(hi) << 32); }
 
   friend constexpr SplitWord64 operator+(SplitWord64 a, SplitWord64 b) {
     const std::uint32_t lo = a.lo + b.lo;
     return {lo, a.hi + b.hi + (lo < a.lo)};
   }
 
-  friend constexpr SplitWord64 operator^(SplitWord64 a, SplitWord64 b) {
-    return {a.lo ^ b.lo, a.hi ^ b.hi};
-  }
+  friend constexpr SplitWord64 operator^(SplitWord64 a, SplitWord64 b) { return {a.lo ^ b.lo, a.hi ^ b.hi}; }
 
   static constexpr SplitWord64 rotate_left(SplitWord64 word, unsigned bits) {
-    if (bits & 32u)
-      word = {word.hi, word.lo};
+    if (bits & 32u) word = {word.hi, word.lo};
     const unsigned shift = bits & 31u;
-    if (!shift)
-      return word;
-    return {(word.lo << shift) | (word.hi >> (32 - shift)),
-            (word.hi << shift) | (word.lo >> (32 - shift))};
+    if (!shift) return word;
+    return {(word.lo << shift) | (word.hi >> (32 - shift)), (word.hi << shift) | (word.lo >> (32 - shift))};
   }
 };
 

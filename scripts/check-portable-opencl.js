@@ -36,9 +36,7 @@ function stringOperand(words, start, end) {
 /** @param {string} filePath @returns {ModuleReport} */
 function validateModule(filePath) {
   const data = fs.readFileSync(filePath);
-  if (data.length < 20 || data.length % 4 !== 0) {
-    return {errors: ["not a complete SPIR-V word stream"], warnings: []};
-  }
+  if (data.length < 20 || data.length % 4 !== 0) {return {errors: ["not a complete SPIR-V word stream"], warnings: []};}
   const words = new Uint32Array(data.buffer, data.byteOffset, data.length / 4);
   if (words[0] !== SPIRV_MAGIC) {return {errors: ["invalid SPIR-V magic"], warnings: []};}
 
@@ -60,9 +58,7 @@ function validateModule(filePath) {
       if (opcode === OP_EXTENSION) {
         if (wordCount < 2) {throw new Error("missing extension name");}
         const extension = stringOperand(words, cursor + 1, end).text;
-        if (/^SPV_(?:INTEL|NV|AMD)_/.test(extension)) {
-          errors.push(`vendor SPIR-V extension ${extension}`);
-        }
+        if (/^SPV_(?:INTEL|NV|AMD)_/.test(extension)) {errors.push(`vendor SPIR-V extension ${extension}`);}
       } else if (opcode === OP_CAPABILITY) {
         if (wordCount < 2) {throw new Error("missing capability operand");}
         if (words[cursor + 1] === CAPABILITY_GENERIC_POINTER) {
@@ -89,8 +85,7 @@ function validateModule(filePath) {
 
 /** @param {string} directory @returns {DirectoryReport} */
 function validateDirectory(directory) {
-  const files = fs.readdirSync(directory)
-    .filter((name) => name.endsWith(".spv"))
+  const files = fs.readdirSync(directory).filter((name) => name.endsWith(".spv"))
     .sort((a, b) => a.localeCompare(b, undefined, {numeric: true}));
   if (!files.length) {return {files, errors: ["no dumped .spv images found"], warnings: []};}
 

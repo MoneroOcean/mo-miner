@@ -22,8 +22,7 @@ int main() {
       const uint8_t extranonce[8]{};
       uint8_t hash[32]{};
       mom_nexapow::np_hash_one(header, extranonce, 0, hash);
-      for (unsigned i = 0; i < 32; ++i)
-        output[i] = hash[i];
+      for (unsigned i = 0; i < 32; ++i) output[i] = hash[i];
     });
   });
   return 0;

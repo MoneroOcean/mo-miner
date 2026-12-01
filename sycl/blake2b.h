@@ -15,23 +15,15 @@ static constexpr std::uint64_t IV[8] = {
 };
 
 static constexpr std::uint8_t SIGMA[12][16] = {
-    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
-    {14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3},
-    {11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4},
-    {7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8},
-    {9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13},
-    {2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9},
-    {12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11},
-    {13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10},
-    {6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5},
-    {10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0},
-    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
-    {14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3},
+    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}, {14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3},
+    {11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4}, {7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8},
+    {9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13}, {2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9},
+    {12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11}, {13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10},
+    {6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5}, {10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0},
+    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}, {14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3},
 };
 
-inline std::uint64_t rotr64(const std::uint64_t x, const unsigned n) {
-  return (x >> n) | (x << (64 - n));
-}
+inline std::uint64_t rotr64(const std::uint64_t x, const unsigned n) { return (x >> n) | (x << (64 - n)); }
 
 inline std::uint64_t load64_le(const std::uint8_t* const p) {
   return static_cast<std::uint64_t>(p[0]) | (static_cast<std::uint64_t>(p[1]) << 8) |
@@ -41,8 +33,8 @@ inline std::uint64_t load64_le(const std::uint8_t* const p) {
 }
 
 // The BLAKE2b G mixing primitive on four state words.
-inline void g(std::uint64_t& a, std::uint64_t& b, std::uint64_t& c, std::uint64_t& d,
-              const std::uint64_t x, const std::uint64_t y) {
+inline void g(std::uint64_t& a, std::uint64_t& b, std::uint64_t& c, std::uint64_t& d, const std::uint64_t x,
+              const std::uint64_t y) {
   a += b + x;
   d = rotr64(d ^ a, 32);
   c += d;
@@ -55,16 +47,14 @@ inline void g(std::uint64_t& a, std::uint64_t& b, std::uint64_t& c, std::uint64_
 
 // Compress one block of 16 little-endian message words. `count` is the total number of bytes
 // absorbed so far (messages here stay below 2^64 bytes); `last` marks the final block.
-inline void compress(std::uint64_t h[8], const std::uint64_t m[16], const std::uint64_t count,
-                     const bool last) {
+inline void compress(std::uint64_t h[8], const std::uint64_t m[16], const std::uint64_t count, const bool last) {
   std::uint64_t v[16];
   for (unsigned i = 0; i < 8; ++i) {
     v[i] = h[i];
     v[i + 8] = IV[i];
   }
   v[12] ^= count;
-  if (last)
-    v[14] = ~v[14];
+  if (last) v[14] = ~v[14];
   for (unsigned r = 0; r < 12; ++r) {
     const std::uint8_t* const s = SIGMA[r];
     g(v[0], v[4], v[8], v[12], m[s[0]], m[s[1]]);
@@ -76,16 +66,14 @@ inline void compress(std::uint64_t h[8], const std::uint64_t m[16], const std::u
     g(v[2], v[7], v[8], v[13], m[s[12]], m[s[13]]);
     g(v[3], v[4], v[9], v[14], m[s[14]], m[s[15]]);
   }
-  for (unsigned i = 0; i < 8; ++i)
-    h[i] ^= v[i] ^ v[i + 8];
+  for (unsigned i = 0; i < 8; ++i) h[i] ^= v[i] ^ v[i + 8];
 }
 
 // Load and compress one 128-byte block.
-inline void compress_bytes(std::uint64_t h[8], const std::uint8_t block[128],
-                           const std::uint64_t count, const bool last) {
+inline void compress_bytes(std::uint64_t h[8], const std::uint8_t block[128], const std::uint64_t count,
+                           const bool last) {
   std::uint64_t m[16];
-  for (unsigned i = 0; i < 16; ++i)
-    m[i] = load64_le(block + 8 * i);
+  for (unsigned i = 0; i < 16; ++i) m[i] = load64_le(block + 8 * i);
   compress(h, m, count, last);
 }
 
@@ -95,17 +83,14 @@ inline void init(std::uint64_t h[8], const unsigned out_len, const std::uint8_t 
   parameter[0] = static_cast<std::uint8_t>(out_len);
   parameter[2] = 1; // fanout
   parameter[3] = 1; // depth
-  for (unsigned i = 0; i < 16; ++i)
-    parameter[48 + i] = personal[i];
-  for (unsigned i = 0; i < 8; ++i)
-    h[i] = IV[i] ^ load64_le(parameter + 8 * i);
+  for (unsigned i = 0; i < 16; ++i) parameter[48 + i] = personal[i];
+  for (unsigned i = 0; i < 8; ++i) h[i] = IV[i] ^ load64_le(parameter + 8 * i);
 }
 
 // Equihash-family personalisation: an 8-byte ASCII tag followed by le32(n) and le32(k).
 inline void equihash_personal(const char tag[8], const std::uint32_t n, const std::uint32_t k,
                               std::uint8_t personal[16]) {
-  for (unsigned i = 0; i < 8; ++i)
-    personal[i] = static_cast<std::uint8_t>(tag[i]);
+  for (unsigned i = 0; i < 8; ++i) personal[i] = static_cast<std::uint8_t>(tag[i]);
   for (unsigned i = 0; i < 4; ++i) {
     personal[8 + i] = static_cast<std::uint8_t>(n >> (8 * i));
     personal[12 + i] = static_cast<std::uint8_t>(k >> (8 * i));
@@ -114,8 +99,7 @@ inline void equihash_personal(const char tag[8], const std::uint32_t n, const st
 
 // One 64-bit BLAKE2b word held as native 32-bit halves.
 struct Word {
-  std::uint32_t lo;
-  std::uint32_t hi;
+  std::uint32_t lo, hi;
 };
 
 // BLAKE2b's 64-bit G primitive expressed as two native 32-bit halves. PTX uses explicit carry
@@ -139,16 +123,14 @@ inline void mix(Word& a, Word& b, Word& c, Word& d, const Word x, const Word y) 
                "xor.b32 t0, %2, %4; xor.b32 t1, %3, %5;\n"
                "shf.l.wrap.b32 %2, t1, t0, 1; shf.l.wrap.b32 %3, t0, t1, 1;\n"
                "}\n"
-               : "+&r"(al), "+&r"(ah), "+&r"(bl), "+&r"(bh), "+&r"(cl), "+&r"(ch), "+&r"(dl),
-                 "+&r"(dh)
+               : "+&r"(al), "+&r"(ah), "+&r"(bl), "+&r"(bh), "+&r"(cl), "+&r"(ch), "+&r"(dl), "+&r"(dh)
                : "r"(x.lo), "r"(x.hi), "r"(y.lo), "r"(y.hi));
   a = {al, ah};
   b = {bl, bh};
   c = {cl, ch};
   d = {dl, dh};
 #else
-  std::uint32_t lo = a.lo + b.lo;
-  std::uint32_t carry = lo < b.lo ? 1u : 0u;
+  std::uint32_t lo = a.lo + b.lo, carry = lo < b.lo ? 1u : 0u;
   a.lo = lo + x.lo;
   carry += a.lo < x.lo ? 1u : 0u;
   a.hi = a.hi + b.hi + x.hi + carry;
@@ -162,8 +144,7 @@ inline void mix(Word& a, Word& b, Word& c, Word& d, const Word x, const Word y) 
   c.hi = c.hi + d.hi + (lo < d.lo ? 1u : 0u);
   c.lo = lo;
   {
-    const std::uint32_t old_lo = b.lo ^ c.lo;
-    const std::uint32_t old_hi = b.hi ^ c.hi;
+    const std::uint32_t old_lo = b.lo ^ c.lo, old_hi = b.hi ^ c.hi;
     b.lo = (old_lo >> 24) | (old_hi << 8);
     b.hi = (old_hi >> 24) | (old_lo << 8);
   }
@@ -174,8 +155,7 @@ inline void mix(Word& a, Word& b, Word& c, Word& d, const Word x, const Word y) 
   carry += a.lo < y.lo ? 1u : 0u;
   a.hi = a.hi + b.hi + y.hi + carry;
   {
-    const std::uint32_t old_lo = d.lo ^ a.lo;
-    const std::uint32_t old_hi = d.hi ^ a.hi;
+    const std::uint32_t old_lo = d.lo ^ a.lo, old_hi = d.hi ^ a.hi;
     d.lo = (old_lo >> 16) | (old_hi << 16);
     d.hi = (old_hi >> 16) | (old_lo << 16);
   }
@@ -184,8 +164,7 @@ inline void mix(Word& a, Word& b, Word& c, Word& d, const Word x, const Word y) 
   c.hi = c.hi + d.hi + (lo < d.lo ? 1u : 0u);
   c.lo = lo;
   {
-    const std::uint32_t old_lo = b.lo ^ c.lo;
-    const std::uint32_t old_hi = b.hi ^ c.hi;
+    const std::uint32_t old_lo = b.lo ^ c.lo, old_hi = b.hi ^ c.hi;
     b.lo = (old_lo << 1) | (old_hi >> 31);
     b.hi = (old_hi << 1) | (old_lo >> 31);
   }

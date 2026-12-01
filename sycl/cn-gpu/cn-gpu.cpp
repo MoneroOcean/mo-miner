@@ -16,8 +16,7 @@
 #if defined(MOM_SYCL_HAS_CUDA) && !defined(__SYCL_DEVICE_ONLY__)
 #include "../cuda-api.h"
 #endif
-#if defined(MOM_SYCL_HAS_CUDA) && !defined(__SYCL_DEVICE_ONLY__) && \
-    !defined(MOM_EMBEDDED_CUDA_IMAGES)
+#if defined(MOM_SYCL_HAS_CUDA) && !defined(__SYCL_DEVICE_ONLY__) && !defined(MOM_EMBEDDED_CUDA_IMAGES)
 #include <filesystem>
 #include <iomanip>
 #include <sstream>
@@ -46,8 +45,8 @@ const char* cn_gpu_compile_options(const sycl::device& device) {
 
 // cn_gpu owns the full submit chain so the hot path is visible in one function.
 // Validate and pad the batch, then sequence expansion, recurrence, and finalization.
-void cn_gpu(const uint8_t* const inputs, const unsigned input_size, uint8_t* const output,
-            const unsigned batch, const std::string& dev_str, const std::string& backend) {
+void cn_gpu(const uint8_t* const inputs, const unsigned input_size, uint8_t* const output, const unsigned batch,
+            const std::string& dev_str, const std::string& backend) {
   const unsigned batch_eff = cn_gpu_padded_batch(batch);
   if (!inputs || !output || !input_size || !batch_eff || input_size >= HASH_DATA_AREA)
     throw std::string("cn/gpu requires a padded input below 136 bytes and a valid batch");
@@ -73,32 +72,27 @@ void cn_gpu(const uint8_t* const inputs, const unsigned input_size, uint8_t* con
   // Initial Keccak pads each input into its 200-byte state.
   [[maybe_unused]] const sycl::event initial_keccak = q.submit([&](sycl::handler& h) {
     CnGpuActiveViews cn_views(state, h);
-    h.parallel_for(
-        sycl::nd_range(sycl::range(mom_round_up_size(batch, WORKGROUP_SIZE)),
-                       sycl::range(WORKGROUP_SIZE)),
-        [=](sycl::nd_item<1> nd) {
-          const auto [d_inputs, d_spads, d_lpads, d_outputs, d_spads4, d_lpads4, d_lpads16] =
-              cn_views.pointers();
-          const auto t = nd.get_global_id(0);
-          if (t >= batch) {
-            // Odd batches add one recurrence lane. Initialize that lane deterministically; rounded
-            // work-items beyond it have no backing allocation.
-            if (t < batch_eff) {
-              for (unsigned i = 0; i < 25; ++i) {
-                d_spads[25 * t + i] = 0;
-              }
-            }
-            return;
-          }
+    h.parallel_for(sycl::nd_range(sycl::range(mom_round_up_size(batch, WORKGROUP_SIZE)), sycl::range(WORKGROUP_SIZE)),
+                   [=](sycl::nd_item<1> nd) {
+      const auto [d_inputs, d_spads, d_lpads, d_outputs, d_spads4, d_lpads4, d_lpads16] = cn_views.pointers();
+      const auto t = nd.get_global_id(0);
+      if (t >= batch) {
+        // Odd batches add one recurrence lane. Initialize that lane deterministically; rounded
+        // work-items beyond it have no backing allocation.
+        if (t < batch_eff) {
+          for (unsigned i = 0; i < 25; ++i) { d_spads[25 * t + i] = 0; }
+        }
+        return;
+      }
 
-          uint8_t spad[200];
-          std::memcpy(spad, &d_inputs[input_size * t], input_size);
-          spad[input_size] = 1;
-          std::memset(spad + input_size + 1, 0, 200 - input_size - 1);
-          spad[HASH_DATA_AREA - 1] |= 0x80;
-          keccak(reinterpret_cast<uint64_t*>(spad));
-          std::memcpy(&d_spads[25 * t], spad, 200);
-        });
+      uint8_t spad[200];
+      std::memcpy(spad, &d_inputs[input_size * t], input_size);
+      spad[input_size] = 1;
+      std::memset(spad + input_size + 1, 0, 200 - input_size - 1);
+      spad[HASH_DATA_AREA - 1] |= 0x80;
+      keccak(reinterpret_cast<uint64_t*>(spad));
+      std::memcpy(&d_spads[25 * t], spad, 200);
+    });
   });
 
   // Expand Keccak state into each 2 MiB scratchpad (one thread per 512-byte stripe). Windows
@@ -117,8 +111,7 @@ void cn_gpu(const uint8_t* const inputs, const unsigned input_size, uint8_t* con
         native_expansion = true;
       } else if (!state.native_notice) {
         state.native_notice = true;
-        std::fprintf(stderr, "cn/gpu native expansion unavailable, using SYCL: %s\n",
-                     reason.c_str());
+        std::fprintf(stderr, "cn/gpu native expansion unavailable, using SYCL: %s\n", reason.c_str());
       }
     }
   }
@@ -132,31 +125,26 @@ void cn_gpu(const uint8_t* const inputs, const unsigned input_size, uint8_t* con
         unsigned expand_wg = WORKGROUP_SIZE;
 #if defined(_WIN32)
         // Eight-thread blocks improve Windows CUDA by 7.9%; other paths retain sixteen.
-        if (mom_is_cuda(state.device))
-          expand_wg = 8;
+        if (mom_is_cuda(state.device)) expand_wg = 8;
 #endif
         const unsigned wg_size = std::min(expand_wg, stripes);
-        h.parallel_for(sycl::nd_range(sycl::range(mom_round_up_size(total_threads, wg_size)),
-                                     sycl::range(wg_size)),
+        h.parallel_for(sycl::nd_range(sycl::range(mom_round_up_size(total_threads, wg_size)), sycl::range(wg_size)),
                        [=](sycl::nd_item<1> nd) {
-                         const auto [d_inputs, d_spads, d_lpads, d_outputs, d_spads4, d_lpads4,
-                                     d_lpads16] = cn_views.pointers();
-                         const auto t = nd.get_global_id(0);
-                         if (t >= total_threads)
-                           return;
+          const auto [d_inputs, d_spads, d_lpads, d_outputs, d_spads4, d_lpads4, d_lpads16] = cn_views.pointers();
+          const auto t = nd.get_global_id(0);
+          if (t >= total_threads) return;
 
-                         const unsigned stripe = t % stripes;
-                         const size_t hash_idx = t / stripes;
-                         const uint64_t* const spad = &d_spads[hash_idx * 25];
-                         uint64_t* const lpad = &d_lpads[hash_idx * CN_MEMORY8];
-                         generate512<IntelNative64>(stripe, spad, &lpad[stripe * 64]);
-                       });
+          const unsigned stripe = t % stripes;
+          const size_t hash_idx = t / stripes;
+          const uint64_t* const spad = &d_spads[hash_idx * 25];
+          uint64_t* const lpad = &d_lpads[hash_idx * CN_MEMORY8];
+          generate512<IntelNative64>(stripe, spad, &lpad[stripe * 64]);
+        });
       });
     };
     // Width-8 Intel spills the pair32 expansion. Keep the existing Xe2/CUDA/HIP choice elsewhere.
 #if !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL)
-    if (use_native_width8)
-      submit_expansion.template operator()<true>();
+    if (use_native_width8) submit_expansion.template operator()<true>();
     else
 #endif
       submit_expansion.template operator()<false>();
@@ -171,10 +159,8 @@ void cn_gpu(const uint8_t* const inputs, const unsigned input_size, uint8_t* con
   // native width and synchronize the whole workgroup; width-16 Intel and other proven paths keep
   // the narrower subgroup barrier.
   const bool use_narrow_recurrence_barriers =
-      !mom_sycl_adaptivecpp && !mom_sycl_portable_opencl && state.device.is_gpu() &&
-      !use_native_width8;
-  const unsigned recurrence_workgroup =
-      cn_gpu_recurrence_group_size(use_native_width8);
+      !mom_sycl_adaptivecpp && !mom_sycl_portable_opencl && state.device.is_gpu() && !use_native_width8;
+  const unsigned recurrence_workgroup = cn_gpu_recurrence_group_size(use_native_width8);
   const unsigned hashes_per_group = recurrence_workgroup / WORKGROUP_SIZE;
   q.submit([&](sycl::handler& h) {
     CnGpuActiveViews cn_views(state, h);
@@ -189,11 +175,9 @@ void cn_gpu(const uint8_t* const inputs, const unsigned input_size, uint8_t* con
     const auto vi1 = sycl::local_accessor<sycl::int4, 1>(sycl::range(recurrence_workgroup), h);
     const auto vf0 = sycl::local_accessor<sycl::float4, 1>(sycl::range(recurrence_workgroup), h);
     const auto recurrence_range =
-        sycl::nd_range(sycl::range(static_cast<size_t>(batch_eff) * WORKGROUP_SIZE),
-                       sycl::range(recurrence_workgroup));
+        sycl::nd_range(sycl::range(static_cast<size_t>(batch_eff) * WORKGROUP_SIZE), sycl::range(recurrence_workgroup));
     const auto recurrence_kernel = [=](sycl::nd_item<1> nd) {
-      const auto [d_inputs, d_spads, d_lpads, d_outputs, d_spads4, d_lpads4, d_lpads16] =
-          cn_views.pointers();
+      const auto [d_inputs, d_spads, d_lpads, d_outputs, d_spads4, d_lpads4, d_lpads16] = cn_views.pointers();
       const unsigned lid = nd.get_local_id();
       const unsigned sub = lid >> 4;     // independent hash within the workgroup
       const unsigned l = lid & 15U;      // 0..15 lane role within the hash
@@ -218,9 +202,8 @@ void cn_gpu(const uint8_t* const inputs, const unsigned input_size, uint8_t* con
 
         cn_recurrence_barrier(nd, use_narrow_recurrence_barriers);
 
-        single_compute_wrap(vi[cn_lane_select(l, 0)], vi[cn_lane_select(l, 1)],
-                            vi[cn_lane_select(l, 2)], vi[cn_lane_select(l, 3)], lm,
-                            cn_lane_count(l), sf, vf + l, vo + l);
+        single_compute_wrap(vi[cn_lane_select(l, 0)], vi[cn_lane_select(l, 1)], vi[cn_lane_select(l, 2)],
+                            vi[cn_lane_select(l, 3)], lm, cn_lane_count(l), sf, vf + l, vo + l);
 
         cn_recurrence_barrier(nd, use_narrow_recurrence_barriers);
 
@@ -235,8 +218,7 @@ void cn_gpu(const uint8_t* const inputs, const unsigned input_size, uint8_t* con
         cn_recurrence_barrier(nd, use_narrow_recurrence_barriers);
 
         const float xf = sycl::fabs(cn_gpu_reduce_staged_float(vf4, vi4, l));
-        vo4[l] = cn_gpu_reduce_staged_int(vo4, vi4, l) ^
-                 static_cast<int32_t>(xf * 16777216.0f);
+        vo4[l] = cn_gpu_reduce_staged_int(vo4, vi4, l) ^ static_cast<int32_t>(xf * 16777216.0f);
         vf4[l] = xf * 0.015625f;
 
         cn_recurrence_barrier(nd, use_narrow_recurrence_barriers);
@@ -245,11 +227,8 @@ void cn_gpu(const uint8_t* const inputs, const unsigned input_size, uint8_t* con
         s = vo[0][0] ^ vo[0][1] ^ vo[0][2] ^ vo[0][3];
       }
     };
-    if (use_native_width8)
-      h.parallel_for(recurrence_range, [=](sycl::nd_item<1> nd) { recurrence_kernel(nd); });
-    else
-      h.parallel_for(recurrence_range,
-                     [=](sycl::nd_item<1> nd) MOM_REQD_SG_16 { recurrence_kernel(nd); });
+    if (use_native_width8) h.parallel_for(recurrence_range, [=](sycl::nd_item<1> nd) { recurrence_kernel(nd); });
+    else h.parallel_for(recurrence_range, [=](sycl::nd_item<1> nd) MOM_REQD_SG_16 { recurrence_kernel(nd); });
   });
 
   // AES uses eight lanes per hash; width-8 Intel need not emulate a wider subgroup. Odd batches
@@ -261,12 +240,11 @@ void cn_gpu(const uint8_t* const inputs, const unsigned input_size, uint8_t* con
   if (use_gpu_aes) { // GPU path replaces the AES local-memory ring with subgroup shuffles.
     q.submit([&](sycl::handler& h) {
       CnGpuActiveViews cn_views(state, h);
-      const AesTable aes0(sycl::range(256), h), aes1(sycl::range(256), h),
-          aes2(sycl::range(256), h), aes3(sycl::range(256), h);
+      const AesTable aes0(sycl::range(256), h), aes1(sycl::range(256), h), aes2(sycl::range(256), h),
+          aes3(sycl::range(256), h);
       const auto aes_range = sycl::nd_range(sycl::range(batch_eff, 8), sycl::range(aes_wg, 8));
       const auto aes_kernel = [=](sycl::nd_item<2> nd) {
-        const auto [d_inputs, d_spads, d_lpads, d_outputs, d_spads4, d_lpads4, d_lpads16] =
-            cn_views.pointers();
+        const auto [d_inputs, d_spads, d_lpads, d_outputs, d_spads4, d_lpads4, d_lpads16] = cn_views.pointers();
         const unsigned l1 = nd.get_local_id(1);
         aes_fill_tables(aes0, aes1, aes2, aes3, nd);
 
@@ -295,14 +273,12 @@ void cn_gpu(const uint8_t* const inputs, const unsigned input_size, uint8_t* con
           x ^= lpad[i1];
           const sycl::uint4 x2l = next_row_value(x2s);
           x ^= x2l;
-          for (unsigned j = 0; j < 10; ++j)
-            aes_round(&x, key.u4[j], aes0, aes1, aes2, aes3);
+          for (unsigned j = 0; j < 10; ++j) aes_round(&x, key.u4[j], aes0, aes1, aes2, aes3);
           const sycl::uint4 x1s = x;
           x ^= lpad[i1 + 8];
           const sycl::uint4 x1l = next_row_value(x1s);
           x ^= x1l;
-          for (unsigned j = 0; j < 10; ++j)
-            aes_round(&x, key.u4[j], aes0, aes1, aes2, aes3);
+          for (unsigned j = 0; j < 10; ++j) aes_round(&x, key.u4[j], aes0, aes1, aes2, aes3);
           x2s = x;
         }
 
@@ -310,106 +286,90 @@ void cn_gpu(const uint8_t* const inputs, const unsigned input_size, uint8_t* con
         x ^= x2l;
 
         for (unsigned i = 0; i < 16; ++i) {
-          for (unsigned j = 0; j < 10; ++j)
-            aes_round(&x, key.u4[j], aes0, aes1, aes2, aes3);
+          for (unsigned j = 0; j < 10; ++j) aes_round(&x, key.u4[j], aes0, aes1, aes2, aes3);
           const sycl::uint4 x1s = x;
           const sycl::uint4 x1l = next_row_value(x1s);
           x ^= x1l;
         }
         mom_vec_store(x, l1 + 4, spad);
       };
-      if (use_native_width8)
-        h.parallel_for(aes_range, [=](sycl::nd_item<2> nd) { aes_kernel(nd); });
-      else
-        h.parallel_for(aes_range,
-                       [=](sycl::nd_item<2> nd) MOM_REQD_SG_16 { aes_kernel(nd); });
+      if (use_native_width8) h.parallel_for(aes_range, [=](sycl::nd_item<2> nd) { aes_kernel(nd); });
+      else h.parallel_for(aes_range, [=](sycl::nd_item<2> nd) MOM_REQD_SG_16 { aes_kernel(nd); });
     });
   } else
 #endif
   { // CPU/portable path keeps the barriered local-memory exchange for stable behavior.
     q.submit([&](sycl::handler& h) {
       CnGpuActiveViews cn_views(state, h);
-      const AesTable aes0(sycl::range(256), h), aes1(sycl::range(256), h),
-          aes2(sycl::range(256), h), aes3(sycl::range(256), h);
+      const AesTable aes0(sycl::range(256), h), aes1(sycl::range(256), h), aes2(sycl::range(256), h),
+          aes3(sycl::range(256), h);
       const auto x1 = sycl::local_accessor<sycl::uint4, 2>(sycl::range(aes_wg, 8), h);
       const auto x2 = sycl::local_accessor<sycl::uint4, 2>(sycl::range(aes_wg, 8), h);
-      h.parallel_for(
-          sycl::nd_range(sycl::range(batch_eff, 8), sycl::range(aes_wg, 8)),
-          [=](sycl::nd_item<2> nd) {
-            const auto [d_inputs, d_spads, d_lpads, d_outputs, d_spads4, d_lpads4, d_lpads16] =
-                cn_views.pointers();
-            const unsigned l0 = nd.get_local_id(0), l1 = nd.get_local_id(1);
-            aes_fill_tables(aes0, aes1, aes2, aes3, nd);
+      h.parallel_for(sycl::nd_range(sycl::range(batch_eff, 8), sycl::range(aes_wg, 8)), [=](sycl::nd_item<2> nd) {
+        const auto [d_inputs, d_spads, d_lpads, d_outputs, d_spads4, d_lpads4, d_lpads16] = cn_views.pointers();
+        const unsigned l0 = nd.get_local_id(0), l1 = nd.get_local_id(1);
+        aes_fill_tables(aes0, aes1, aes2, aes3, nd);
 
-            nd.barrier(sycl::access::fence_space::local_space);
+        nd.barrier(sycl::access::fence_space::local_space);
 
-            const auto spad = d_spads4 + (nd.get_global_id(0) * (25 * 2));
-            const sycl::uint4* const lpad = &d_lpads16[nd.get_global_id(0) * CN_MEMORY16];
-            sycl::uint4 x;
-            mom_vec_load(x, l1 + 4, spad);
-            alignas(32) AesKey key;
-            mom_vec_load(key.u8[0], 1, spad);
-            aes_expand_key(key.u);
-            sycl::uint4 &x1s = x1[l0][l1], &x1l = x1[l0][(l1 + 1) % 8], &x2s = x2[l0][l1],
-                        &x2l = x2[l0][(l1 + 1) % 8];
-            x2s = sycl::uint4(0);
+        const auto spad = d_spads4 + (nd.get_global_id(0) * (25 * 2));
+        const sycl::uint4* const lpad = &d_lpads16[nd.get_global_id(0) * CN_MEMORY16];
+        sycl::uint4 x;
+        mom_vec_load(x, l1 + 4, spad);
+        alignas(32) AesKey key;
+        mom_vec_load(key.u8[0], 1, spad);
+        aes_expand_key(key.u);
+        sycl::uint4 &x1s = x1[l0][l1], &x1l = x1[l0][(l1 + 1) % 8], &x2s = x2[l0][l1], &x2l = x2[l0][(l1 + 1) % 8];
+        x2s = sycl::uint4(0);
 
-            nd.barrier(sycl::access::fence_space::local_space);
+        nd.barrier(sycl::access::fence_space::local_space);
 
-            for (unsigned i = 0, i1 = l1; i < CN_MEMORY16 / 8; ++i, i1 = (i1 + 16) % CN_MEMORY16) {
-              x ^= lpad[i1];
-              x ^= x2l;
-              for (unsigned j = 0; j < 10; ++j)
-                aes_round(&x, key.u4[j], aes0, aes1, aes2, aes3);
-              x1s = x;
-              nd.barrier(sycl::access::fence_space::local_space);
-              x ^= lpad[i1 + 8];
-              x ^= x1l;
-              for (unsigned j = 0; j < 10; ++j)
-                aes_round(&x, key.u4[j], aes0, aes1, aes2, aes3);
-              x2s = x;
-              nd.barrier(sycl::access::fence_space::local_space);
-            }
+        for (unsigned i = 0, i1 = l1; i < CN_MEMORY16 / 8; ++i, i1 = (i1 + 16) % CN_MEMORY16) {
+          x ^= lpad[i1];
+          x ^= x2l;
+          for (unsigned j = 0; j < 10; ++j) aes_round(&x, key.u4[j], aes0, aes1, aes2, aes3);
+          x1s = x;
+          nd.barrier(sycl::access::fence_space::local_space);
+          x ^= lpad[i1 + 8];
+          x ^= x1l;
+          for (unsigned j = 0; j < 10; ++j) aes_round(&x, key.u4[j], aes0, aes1, aes2, aes3);
+          x2s = x;
+          nd.barrier(sycl::access::fence_space::local_space);
+        }
 
-            x ^= x2l;
+        x ^= x2l;
 
-            for (unsigned i = 0; i < 16; ++i) {
-              for (unsigned j = 0; j < 10; ++j)
-                aes_round(&x, key.u4[j], aes0, aes1, aes2, aes3);
-              nd.barrier(sycl::access::fence_space::local_space);
-              x1s = x;
-              nd.barrier(sycl::access::fence_space::local_space);
-              x ^= x1l;
-            }
-            mom_vec_store(x, l1 + 4, spad);
-          });
+        for (unsigned i = 0; i < 16; ++i) {
+          for (unsigned j = 0; j < 10; ++j) aes_round(&x, key.u4[j], aes0, aes1, aes2, aes3);
+          nd.barrier(sycl::access::fence_space::local_space);
+          x1s = x;
+          nd.barrier(sycl::access::fence_space::local_space);
+          x ^= x1l;
+        }
+        mom_vec_store(x, l1 + 4, spad);
+      });
     });
   }
 
   sycl::event final_event =
-      q.submit([&](sycl::handler&
-                       h) { // Final Keccak stays on device; the host scratchpad argument is unused.
-        CnGpuActiveViews cn_views(state, h);
-        h.parallel_for(sycl::nd_range(sycl::range(mom_round_up_size(batch, WORKGROUP_SIZE)),
-                                      sycl::range(WORKGROUP_SIZE)),
-                       [=](sycl::nd_item<1> nd) {
-                         const auto [d_inputs, d_spads, d_lpads, d_outputs, d_spads4, d_lpads4,
-                                     d_lpads16] = cn_views.pointers();
-                         const auto t = nd.get_global_id(0);
-                         if (t >= batch)
-                           return;
+      q.submit([&](sycl::handler& h) { // Final Keccak stays on device; the host scratchpad argument is unused.
+    CnGpuActiveViews cn_views(state, h);
+    h.parallel_for(sycl::nd_range(sycl::range(mom_round_up_size(batch, WORKGROUP_SIZE)), sycl::range(WORKGROUP_SIZE)),
+                   [=](sycl::nd_item<1> nd) {
+      const auto [d_inputs, d_spads, d_lpads, d_outputs, d_spads4, d_lpads4, d_lpads16] = cn_views.pointers();
+      const auto t = nd.get_global_id(0);
+      if (t >= batch) return;
 
-                         uint64_t* const spad = &d_spads[25 * t];
-                         keccak(spad);
+      uint64_t* const spad = &d_spads[25 * t];
+      keccak(spad);
 
-                         uint64_t* const out =
-                             reinterpret_cast<uint64_t*>(d_outputs + HASH_LEN * t);
-                         out[0] = spad[0];
-                         out[1] = spad[1];
-                         out[2] = spad[2];
-                         out[3] = spad[3];
-                       });
-      });
+      uint64_t* const out = reinterpret_cast<uint64_t*>(d_outputs + HASH_LEN * t);
+      out[0] = spad[0];
+      out[1] = spad[1];
+      out[2] = spad[2];
+      out[3] = spad[3];
+    });
+  });
 
   // Finish kernels before a pageable readback can block inside the runtime copy submission.
 #if defined(_WIN32) && defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)

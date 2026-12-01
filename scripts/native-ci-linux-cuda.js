@@ -39,8 +39,7 @@ function nvrtcStatePaths(paths, platform, environment = paths.env || process.env
   if (environment[`MOM_NATIVE_NVRTC_${key}_SOURCE_DIR`] !== source || environment[`MOM_NATIVE_NVRTC_${key}_SDK_DIR`] !== sdkRoot) {
     throw new Error(`Native NVRTC ${platform} roots must exactly match this workflow run`);
   }
-  return {platform, source, sourceName, sdkRoot, sdkName,
-    evidence, evidenceName, proofParent, verificationTar};
+  return {platform, source, sourceName, sdkRoot, sdkName, evidence, evidenceName, proofParent, verificationTar};
 }
 
 /** Same-run build-only CUDA image inputs and the admitted image/license-source handoff.
@@ -322,8 +321,7 @@ function buildLinuxCudaImageTree(state, compiler, env, manifestSha256) {
     runNode("scripts/prepare-native-nvrtc-sdk.js", [cohort, source, sdk], env, 15 * 60 * 1000);
   }
   const modern = nvrtcSdkInputs("linux", state.linux.sdkRoot, {cohort: "linux"}), baseline = nvrtcSdkInputs("linux", state.sdk126, {cohort: "linux-12.6"});
-  const version = spawnSync(compiler, ["--version"],
-    {encoding: "utf8", env, timeout: 30000, maxBuffer: 1 << 20});
+  const version = spawnSync(compiler, ["--version"], {encoding: "utf8", env, timeout: 30000, maxBuffer: 1 << 20});
   const identity = (version.stdout || "") + (version.stderr || "");
   if (version.error || version.signal || version.status !== 0 || !/2026\.2/.test(identity)) {
     throw new Error("CUDA image worker requires the existing Intel 2026.2 compiler", {cause: version.error});

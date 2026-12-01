@@ -44,8 +44,7 @@ function requireEmbeddedCudaReceipt(graph, imageFiles) {
   for (const source of cudaKernelSources) {
     const rows = graph.compiled.filter((row) => row && row.file === source);
     const row = rows[0];
-    if (rows.length !== 1 || !row || !Array.isArray(row.flags) ||
-        !row.flags.includes("-DMOM_EMBEDDED_CUDA_IMAGES") ||
+    if (rows.length !== 1 || !row || !Array.isArray(row.flags) || !row.flags.includes("-DMOM_EMBEDDED_CUDA_IMAGES") ||
         row.flags.some((/** @type {unknown} */ flag) => typeof flag !== "string" ||
           flag.startsWith("-DMOM_STATIC_NVRTC") || flag.startsWith("-DMOM_EMBEDDED_NVRTC_HEADERS") ||
           /nvrtc-headers\.inc/i.test(flag))) {
@@ -189,9 +188,7 @@ function windowsApplicationInputs(value, root) {
   const app = validateWindowsApplication(value, root), {cudaImages: imagePath, ...sdkDescriptor} = app.sdk,
     selected = windowsDpcppSdkInputs(sdkDescriptor), sdk = selected.link;
   const embeddedImages = imagePath ? nativeCudaImages.cudaImageInputs(imagePath, root) : null;
-  if (embeddedImages) {
-    rejectStaticNvrtcArchives([...sdk.libraries, ...sdk.wholeArchives]);
-  }
+  if (embeddedImages) {rejectStaticNvrtcArchives([...sdk.libraries, ...sdk.wholeArchives]);}
   const files = /** @type {Record<string, string>} */ ({...selected.files});
   for (const [file, hash] of Object.entries(embeddedImages?.files || {})) {
     if (Object.hasOwn(files, file) && files[file] !== hash) {throw new Error("Windows CUDA image input conflicts with an admitted SDK component: " + file);}

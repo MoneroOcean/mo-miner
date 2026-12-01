@@ -53,24 +53,20 @@ public:
       throw std::string("hoohash cannot select round-to-nearest arithmetic");
   }
   ~RoundingToNearest() {
-    if (previous_ != FE_TONEAREST)
-      std::fesetround(previous_);
+    if (previous_ != FE_TONEAREST) std::fesetround(previous_);
   }
 };
 
 static constexpr uint64_t FOUR_OVER_PI[] = {
-    0x0000000000000001ULL, 0x45f306dc9c882a53ULL, 0xf84eafa3ea69bb81ULL, 0xb6c52b3278872083ULL,
-    0xfca2c757bd778ac3ULL, 0x6e48dc74849ba5c0ULL, 0x0c925dd413a32439ULL, 0xfc3bd63962534e7dULL,
-    0xd1046bea5d768909ULL, 0xd338e04d68befc82ULL, 0x7323ac7306a673e9ULL, 0x3908bf177bf25076ULL,
-    0x3ff12fffbc0b301fULL, 0xde5e2316b414da3eULL, 0xda6cfd9e4f96136eULL, 0x9e8c7ecd3cbfd45aULL,
-    0xea4f758fd7cbe2f6ULL, 0x7a0e73ef14a525d4ULL, 0xd7f6bf623f1aba10ULL, 0xac06608df8f6d757ULL};
+    0x0000000000000001ULL, 0x45f306dc9c882a53ULL, 0xf84eafa3ea69bb81ULL, 0xb6c52b3278872083ULL, 0xfca2c757bd778ac3ULL,
+    0x6e48dc74849ba5c0ULL, 0x0c925dd413a32439ULL, 0xfc3bd63962534e7dULL, 0xd1046bea5d768909ULL, 0xd338e04d68befc82ULL,
+    0x7323ac7306a673e9ULL, 0x3908bf177bf25076ULL, 0x3ff12fffbc0b301fULL, 0xde5e2316b414da3eULL, 0xda6cfd9e4f96136eULL,
+    0x9e8c7ecd3cbfd45aULL, 0xea4f758fd7cbe2f6ULL, 0x7a0e73ef14a525d4ULL, 0xd7f6bf623f1aba10ULL, 0xac06608df8f6d757ULL};
 
 inline uint64_t shl_join(uint64_t a, uint64_t b, unsigned shift) {
   return shift ? (a << shift) | (b >> (64 - shift)) : a;
 }
-inline uint64_t mul_hi64(uint64_t a, uint64_t b) {
-  return mom_mul_hi_u64(a, b);
-}
+inline uint64_t mul_hi64(uint64_t a, uint64_t b) { return mom_mul_hi_u64(a, b); }
 
 // Reduce large positive finite arguments with the multiword 4/pi table.
 inline void trig_reduce(double x, uint64_t& octant, double& reduced) {
@@ -108,8 +104,7 @@ inline double periodic_position(double x) {
     uint64_t octant;
     trig_reduce(sycl::fabs(x), octant, reduced);
     reduced += octant * 0.785398163397448309616;
-    if (negative)
-      reduced = -reduced;
+    if (negative) reduced = -reduced;
   } else {
     constexpr double TWO_OVER_PI = 0.636619772367581343076;
     const double turns = sycl::rint(x * TWO_OVER_PI);
@@ -118,10 +113,8 @@ inline double periodic_position(double x) {
     reduced = sycl::fma(-turns, sycl::bit_cast<double>(0x3ae8a2e03707344aULL), reduced);
     reduced += static_cast<double>(static_cast<int64_t>(turns) & 3) * 1.57079632679489661923;
   }
-  if (reduced < 0)
-    reduced += 6.28318530717958647693;
-  else if (reduced >= 6.28318530717958647693)
-    reduced -= 6.28318530717958647693;
+  if (reduced < 0) reduced += 6.28318530717958647693;
+  else if (reduced >= 6.28318530717958647693) reduced -= 6.28318530717958647693;
   return reduced * 15645.56752570568075;
 }
 
@@ -129,23 +122,16 @@ inline double periodic_position(double x) {
 inline double periodic_lookup(const double* table, double x) {
   const double position = periodic_position(x);
   unsigned index = static_cast<unsigned>(position);
-  if (index >= PERIODIC_LUT_SIZE)
-    index = PERIODIC_LUT_SIZE - 1;
+  if (index >= PERIODIC_LUT_SIZE) index = PERIODIC_LUT_SIZE - 1;
   return sycl::fma(position - index, table[index + 1] - table[index], table[index]);
 }
 
 // Approximate the consensus nonlinear branch for candidate filtering, not submission.
 inline double complex_value(double x, const double* exp_lut, const double* sin2_lut) {
-  const double a = x * .000001 / 8 - sycl::floor(x * .000001 / 8),
-               b = x * .000001 / 4 - sycl::floor(x * .000001 / 4);
-  const double y = b < .25   ? x + (1 + b)
-                   : b < .5  ? x - (1 + b)
-                   : b < .75 ? x * (1 + b)
-                             : x / (1 + b);
-  if (a < .33)
-    return periodic_lookup(exp_lut, y);
-  if (a < .66)
-    return periodic_lookup(sin2_lut, y);
+  const double a = x * .000001 / 8 - sycl::floor(x * .000001 / 8), b = x * .000001 / 4 - sycl::floor(x * .000001 / 4);
+  const double y = b < .25 ? x + (1 + b) : b < .5 ? x - (1 + b) : b < .75 ? x * (1 + b) : x / (1 + b);
+  if (a < .33) return periodic_lookup(exp_lut, y);
+  if (a < .66) return periodic_lookup(sin2_lut, y);
   return static_cast<double>(sycl::rsqrt(static_cast<float>(sycl::fabs(y) + 1)));
 }
 
@@ -155,8 +141,7 @@ inline double finite_complex(double x, const double* exp_lut, const double* sin2
   unsigned rounds = 1;
   while (sycl::isnan(result) || sycl::isinf(result)) {
     x *= .1;
-    if (x <= 1e-13)
-      return 0;
+    if (x <= 1e-13) return 0;
     ++rounds;
     result = complex_value(x, exp_lut, sin2_lut);
   }
@@ -182,8 +167,7 @@ inline bool pair_complex_branch(float hi, float lo) {
     ++quotient;
     pair_add(hi, lo, -1024, 0);
   }
-  constexpr float threshold_hi = 20.48f;
-  constexpr float threshold_lo = static_cast<float>(20.48 - static_cast<double>(threshold_hi));
+  constexpr float threshold_hi = 20.48f, threshold_lo = static_cast<float>(20.48 - static_cast<double>(threshold_hi));
   return hi < threshold_hi || (hi == threshold_hi && lo <= threshold_lo);
 }
 class State {
@@ -201,11 +185,9 @@ public:
   bool matrix_ready = false;
   // Require FP64/device USM and upload immutable filter LUTs once per device.
   explicit State(const std::string& dev_str)
-      : device(get_dev(dev_str)),
-        queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
+      : device(get_dev(dev_str)), queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
         // 256 is admitted only as an explicit override; the defaults stop at 128.
-        workgroup(sycl_env_workgroup(device, "MOM_HOOHASH_WORKGROUP",
-                                     {1, 2, 4, 8, 16, 32, 64, 128, 256},
+        workgroup(sycl_env_workgroup(device, "MOM_HOOHASH_WORKGROUP", {1, 2, 4, 8, 16, 32, 64, 128, 256},
                                      mom_is_cuda(device) ? 128 : 64)) {
     if (!device.has(sycl::aspect::fp64) || !mom_has_usm_device(device))
       throw std::string("hoohash requires FP64 and SYCL device USM");
@@ -227,9 +209,7 @@ public:
     }
     MomSyclHostTransferGuard host_transfers(queue, "hoohash LUT uploads");
     queue.memcpy(exp_lut, exp_host.get(), sizeof(double) * (PERIODIC_LUT_SIZE + 1));
-    sycl_wait_and_throw(
-        queue.memcpy(sin2_lut, sin2_host.get(), sizeof(double) * (PERIODIC_LUT_SIZE + 1)),
-        device);
+    sycl_wait_and_throw(queue.memcpy(sin2_lut, sin2_host.get(), sizeof(double) * (PERIODIC_LUT_SIZE + 1)), device);
   }
 
   // Drain accepted work before the members release device storage; teardown cannot throw.
@@ -239,31 +219,26 @@ public:
 };
 
 // Release device state before the compiler runtime unloads without escaping exceptions.
-void hoohash_cleanup_states() noexcept {
-  clearPersistentDeviceStates<State>("hoohash");
-}
+void hoohash_cleanup_states() noexcept { clearPersistentDeviceStates<State>("hoohash"); }
 
 // Append the little-endian nonce and derive the first digest plus its big-endian word XOR.
 inline uint32_t prepare_first(const uint8_t* input, uint64_t nonce, uint8_t first[32]) {
   uint8_t pre[80];
-  for (unsigned i = 0; i < 72; ++i)
-    pre[i] = input[i];
-  for (unsigned i = 0; i < 8; ++i)
-    pre[72 + i] = static_cast<uint8_t>(nonce >> (8 * i));
+  for (unsigned i = 0; i < 72; ++i) pre[i] = input[i];
+  for (unsigned i = 0; i < 8; ++i) pre[72 + i] = static_cast<uint8_t>(nonce >> (8 * i));
   blake3_dev(first, 32, pre, 80);
   uint32_t hash_mod = 0;
   for (unsigned i = 0; i < 8; ++i)
-    hash_mod ^= static_cast<uint32_t>(first[4 * i]) << 24 |
-                static_cast<uint32_t>(first[4 * i + 1]) << 16 |
+    hash_mod ^= static_cast<uint32_t>(first[4 * i]) << 24 | static_cast<uint32_t>(first[4 * i + 1]) << 16 |
                 static_cast<uint32_t>(first[4 * i + 2]) << 8 | first[4 * i + 3];
   return hash_mod;
 }
 
 // Approximate matrix mixing for GPU filtering; canonical host math decides valid shares.
-inline __attribute__((always_inline)) void
-filter_hash(const uint8_t first[32], uint32_t hash_mod, uint64_t nonce, const double* matrix,
-            const double* exp_lut, const double* sin2_lut, const FloatPair* normal,
-            uint8_t out[32]) {
+inline __attribute__((always_inline)) void filter_hash(const uint8_t first[32], uint32_t hash_mod, uint64_t nonce,
+                                                       const double* matrix, const double* exp_lut,
+                                                       const double* sin2_lut, const FloatPair* normal,
+                                                       uint8_t out[32]) {
   uint8_t mixed[32];
   uint64_t even = 0;
   bool complex_branch = true;
@@ -271,19 +246,16 @@ filter_hash(const uint8_t first[32], uint32_t hash_mod, uint64_t nonce, const do
   const bool zero_first_nibble = !(first[0] >> 4);
   for (unsigned row = 0; row < 64; ++row) {
     float product_hi = 0, product_lo = 0;
-    if (zero_first_nibble)
-      complex_branch = true;
+    if (zero_first_nibble) complex_branch = true;
     for (unsigned j = 0; j < 64; ++j) {
       const uint8_t value = (j & 1) ? first[j / 2] & 15 : first[j / 2] >> 4;
       if (value) {
         const unsigned k = row * 64 + j;
         if (complex_branch) {
-          const double term = finite_complex(matrix[k] * hash_mod * value +
-                                                 static_cast<double>(nonce & 255),
-                                             exp_lut, sin2_lut) *
-                              value * 1234;
-          const float hi = static_cast<float>(term),
-                      lo = static_cast<float>(term - static_cast<double>(hi));
+          const double term =
+              finite_complex(matrix[k] * hash_mod * value + static_cast<double>(nonce & 255), exp_lut, sin2_lut) *
+              value * 1234;
+          const float hi = static_cast<float>(term), lo = static_cast<float>(term - static_cast<double>(hi));
           pair_add(product_hi, product_lo, hi, lo);
         } else {
           const FloatPair term = normal[k * 16 + value];
@@ -293,10 +265,8 @@ filter_hash(const uint8_t first[32], uint32_t hash_mod, uint64_t nonce, const do
       }
     }
     const uint64_t value = static_cast<uint64_t>(static_cast<double>(product_hi) + product_lo);
-    if (row & 1)
-      mixed[row / 2] = first[row / 2] ^ static_cast<uint8_t>(even + value);
-    else
-      even = value;
+    if (row & 1) mixed[row / 2] = first[row / 2] ^ static_cast<uint8_t>(even + value);
+    else even = value;
   }
   blake3_dev(out, 32, mixed, 32);
 }
@@ -312,23 +282,20 @@ static sycl::event search(State& s, uint64_t first_nonce, unsigned count) {
   Result* result = s.result;
   const size_t global = mom_round_up_size(count, s.workgroup);
   return s.queue.submit([&](sycl::handler& h) {
-    h.parallel_for<SearchKernel>(
-        sycl::nd_range<1>(global, s.workgroup),
-        [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const size_t id = item.get_global_linear_id();
-          if (id >= count)
-            return;
-          const uint64_t nonce = first_nonce + id;
-          uint8_t first[32], out[32];
-          const uint32_t hash_mod = prepare_first(input, nonce, first);
-          filter_hash(first, hash_mod, nonce, matrix, exp_lut, sin2_lut, normal, out);
-          if (mom_meets_target_le(out, target)) {
-            using Atomic =
-                sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
-                                 sycl::access::address_space::global_space>;
-            Atomic(result->offset).fetch_min(static_cast<uint32_t>(id));
-          }
-        });
+    h.parallel_for<SearchKernel>(sycl::nd_range<1>(global, s.workgroup),
+                                 [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+      const size_t id = item.get_global_linear_id();
+      if (id >= count) return;
+      const uint64_t nonce = first_nonce + id;
+      uint8_t first[32], out[32];
+      const uint32_t hash_mod = prepare_first(input, nonce, first);
+      filter_hash(first, hash_mod, nonce, matrix, exp_lut, sin2_lut, normal, out);
+      if (mom_meets_target_le(out, target)) {
+        using Atomic = sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
+                                        sycl::access::address_space::global_space>;
+        Atomic(result->offset).fetch_min(static_cast<uint32_t>(id));
+      }
+    });
   });
 }
 
@@ -346,8 +313,7 @@ static sycl::event test_hash(State& s, uint64_t nonce) {
       const uint32_t hash_mod = prepare_first(input, nonce, first);
       filter_hash(first, hash_mod, nonce, matrix, exp_lut, sin2_lut, normal, out);
       result->offset = 0;
-      for (unsigned i = 0; i < 32; ++i)
-        result->hash[i] = out[i];
+      for (unsigned i = 0; i < 32; ++i) result->hash[i] = out[i];
     });
   });
 }
@@ -356,14 +322,11 @@ static sycl::event test_hash(State& s, uint64_t nonce) {
 
 using namespace mom_hoohash;
 // Search with the GPU filter, then recompute each candidate under canonical host math.
-int hoohash(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint8_t* output,
-            uint8_t*, uint64_t* pnonce, const uint8_t* target, const uint8_t*, unsigned intensity,
-            bool is_test, bool, const std::string& dev_str) {
+int hoohash(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint8_t* output, uint8_t*, uint64_t* pnonce,
+            const uint8_t* target, const uint8_t*, unsigned intensity, bool is_test, bool, const std::string& dev_str) {
   if (!input || !output || !pnonce || !target || input_size != 80 || !intensity)
-    throw std::string(
-      "hoohash requires input, output, nonce, target, an 80-byte header, and nonzero intensity");
-  if (const char* error = mom_hoohash_math_error())
-    throw std::string(error);
+    throw std::string("hoohash requires input, output, nonce, target, an 80-byte header, and nonzero intensity");
+  if (const char* error = mom_hoohash_math_error()) throw std::string(error);
   RoundingToNearest rounding;
   State& state = persistentDeviceState<State>(dev_str);
   std::lock_guard<std::mutex> lock(state.mutex);
@@ -380,9 +343,7 @@ int hoohash(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint8
         const float hi = static_cast<float>(term);
         normal[k * 16 + value] = {hi, static_cast<float>(term - static_cast<double>(hi))};
       }
-    sycl_wait_and_throw(
-        state.queue.memcpy(state.normal, normal.get(), sizeof(FloatPair) * 4096 * 16),
-        state.device);
+    sycl_wait_and_throw(state.queue.memcpy(state.normal, normal.get(), sizeof(FloatPair) * 4096 * 16), state.device);
     std::memcpy(state.matrix_seed, input, 32);
     state.matrix_ready = true;
   }
@@ -394,8 +355,7 @@ int hoohash(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint8
     Result result;
     MomSyclHostTransferGuard result_transfer(state.queue, "hoohash test result readback");
     sycl_wait_and_throw(state.queue.memcpy(&result.offset, state.result, sizeof(result.offset)), state.device);
-    if (result.offset)
-      return 0;
+    if (result.offset) return 0;
     mom_hoohash_canonical_hash(input, *pnonce, output);
     return 1;
   }
@@ -415,11 +375,9 @@ int hoohash(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint8
     Result result;
     MomSyclHostTransferGuard result_transfer(state.queue, "hoohash result readback");
     sycl_wait_and_throw(state.queue.memcpy(&result.offset, state.result, sizeof(result.offset)), state.device);
-    if (result.offset == UINT32_MAX)
-      break;
+    if (result.offset == UINT32_MAX) break;
 
-    if (result.offset >= remaining)
-      throw std::string("hoohash GPU returned a nonce outside its search range");
+    if (result.offset >= remaining) throw std::string("hoohash GPU returned a nonce outside its search range");
     const uint64_t candidate_nonce = first_nonce + result.offset;
     uint8_t* const hash = output + hits * HASH_LEN;
     mom_hoohash_canonical_hash(input, candidate_nonce, hash);

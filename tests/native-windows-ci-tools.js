@@ -73,9 +73,7 @@ describe("Windows native CI tool preparation", () => {
     }
     assert.match(ioDispatch, /ConvertTo-Json -Compress -Depth 4/);
     assert.match(ioDispatch, /Invoke-NativeStage 'windows-controller-io'/);
-    for (const key of ["git", "cmake", "cc", "cxx", "ninja"]) {
-      assert.match(hermes, new RegExp(`\\b${key}\\s*=`));
-    }
+    for (const key of ["git", "cmake", "cc", "cxx", "ninja"]) {assert.match(hermes, new RegExp(`\\b${key}\\s*=`));}
     assert.match(hermesDispatch, /ConvertTo-Json -Compress -Depth 3/);
     assert.match(hermesDispatch, /Invoke-NativeStage 'windows-controller-hermes'/);
     assert.match(hermes, /cxx = \$compiler/);
@@ -142,13 +140,9 @@ describe("Windows native CI tool preparation", () => {
 
   test("Test-Python waits for a delayed native version probe to finish", {skip: process.platform !== "win32"}, () => {
     const versionMatch = /^\$pythonVersion = '([^']+)'$/m.exec(installer);
-    if (!versionMatch) {
-      throw new Error("Pinned Python version was not found in install-dev.ps1");
-    }
+    if (!versionMatch) {throw new Error("Pinned Python version was not found in install-dev.ps1");}
     const pythonVersion = versionMatch[1];
-    if (!pythonVersion) {
-      throw new Error("Pinned Python version capture was empty");
-    }
+    if (!pythonVersion) {throw new Error("Pinned Python version capture was empty");}
     /** @param {string} value */
     const psQuote = value => `'${value.replace(/'/g, "''")}'`;
     const script = `

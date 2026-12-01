@@ -61,8 +61,7 @@ inline constexpr uint64_t GiB = 1024ULL * MiB;
 // extension. Algorithms opt in one allocation at a time by asking for a device_view() inside the
 // existing queue submission. This keeps allocation policy at compile time and adds no native hot-
 // kernel branch.
-template <typename T>
-class MomBufferAllocation {
+template <typename T> class MomBufferAllocation {
   std::unique_ptr<sycl::buffer<T, 1>> buffer_;
   size_t count_ = 0;
 
@@ -73,10 +72,8 @@ public:
 
   // Reuse sufficient capacity; growth replaces storage only after the caller retires its work.
   void allocate(const size_t count) {
-    if (!count)
-      throw std::string("SYCL buffer allocation size must be nonzero");
-    if (count_ >= count)
-      return;
+    if (!count) throw std::string("SYCL buffer allocation size must be nonzero");
+    if (count_ >= count) return;
     release();
     buffer_ = std::make_unique<sycl::buffer<T, 1>>(sycl::range<1>{count});
     count_ = count;
@@ -89,27 +86,23 @@ public:
 
   size_t capacity() const noexcept { return count_; }
 
-  template <sycl::access_mode Mode>
-  auto device_view(sycl::handler& handler) {
-    if (!buffer_)
-      throw std::string("SYCL buffer is not allocated");
+  template <sycl::access_mode Mode> auto device_view(sycl::handler& handler) {
+    if (!buffer_) throw std::string("SYCL buffer is not allocated");
     return sycl::accessor<T, 1, Mode, sycl::target::device>{*buffer_, handler};
   }
 
   // Enqueue an upload; source storage must outlive the returned event, including error unwind.
   sycl::event write(sycl::queue& queue, const T* const source, const size_t count) {
-    if (!buffer_ || count > count_ || (!source && count))
-      throw std::string("Invalid SYCL buffer write");
+    if (!buffer_ || count > count_ || (!source && count)) throw std::string("Invalid SYCL buffer write");
     return queue.submit([&](sycl::handler& handler) {
-      auto view = sycl::accessor<T, 1, sycl::access_mode::write, sycl::target::device>{
-        *buffer_, handler, sycl::range<1>{count}};
+      auto view = sycl::accessor<T, 1, sycl::access_mode::write, sycl::target::device>{*buffer_, handler,
+                                                                                       sycl::range<1>{count}};
       handler.copy(source, view);
     });
   }
 
   sycl::event fill(sycl::queue& queue, const T& value) {
-    if (!buffer_)
-      throw std::string("SYCL buffer is not allocated");
+    if (!buffer_) throw std::string("SYCL buffer is not allocated");
     return queue.submit([&](sycl::handler& handler) {
       auto view = device_view<sycl::access_mode::write>(handler);
       handler.fill(view, value);
@@ -118,8 +111,7 @@ public:
 
   // A host accessor waits for pending buffer users before exposing completed values.
   void read(T* const destination, const size_t count) {
-    if (!buffer_ || count > count_ || (!destination && count))
-      throw std::string("Invalid SYCL buffer read");
+    if (!buffer_ || count > count_ || (!destination && count)) throw std::string("Invalid SYCL buffer read");
     sycl::host_accessor view{*buffer_, sycl::read_only};
     std::copy_n(view.begin(), count, destination);
   }
@@ -137,11 +129,10 @@ public:
 // lane within the sub-group, correct at both 16 and 32 lanes. Gating on the per-pass
 // __NVPTX__ (not a build macro) lets the combined build emit sg16 in its spir64 image and
 // no requirement in its nvptx image, so each device loads the image that fits it.
-#if defined(__NVPTX__) || defined(MOM_SYCL_ADAPTIVECPP) || \
-    defined(MOM_SYCL_PORTABLE_OPENCL)
-  #define MOM_REQD_SG(width)
+#if defined(__NVPTX__) || defined(MOM_SYCL_ADAPTIVECPP) || defined(MOM_SYCL_PORTABLE_OPENCL)
+#define MOM_REQD_SG(width)
 #else
-  #define MOM_REQD_SG(width) [[sycl::reqd_sub_group_size(width)]]
+#define MOM_REQD_SG(width) [[sycl::reqd_sub_group_size(width)]]
 #endif
 #define MOM_REQD_SG_16 MOM_REQD_SG(16)
 
@@ -163,38 +154,25 @@ template <typename T> inline T mom_rotate(const T x, const T n) {
     volatile T left = static_cast<T>(x << shift);
     return shift ? static_cast<T>(left | (x >> (bits - shift))) : x;
   } else if constexpr (sizeof(T) == sizeof(uint32_t))
-    return static_cast<T>(__builtin_rotateleft32(static_cast<uint32_t>(x),
-                                                 static_cast<uint32_t>(n)));
-  else
-    return static_cast<T>(__builtin_rotateleft64(static_cast<uint64_t>(x),
-                                                 static_cast<uint64_t>(n)));
+    return static_cast<T>(__builtin_rotateleft32(static_cast<uint32_t>(x), static_cast<uint32_t>(n)));
+  else return static_cast<T>(__builtin_rotateleft64(static_cast<uint64_t>(x), static_cast<uint64_t>(n)));
 }
 using DeviceSipHash = mom::SipHash<mom_rotate<uint64_t>>;
 
-template <typename T> inline T mom_bitselect(const T a, const T b, const T c) {
-  return (a & ~c) | (b & c);
-}
+template <typename T> inline T mom_bitselect(const T a, const T b, const T c) { return (a & ~c) | (b & c); }
 
 // offset is in units of N elements (matching the SYCL vec load/store contract).
-template <typename VecT, typename T>
-inline void mom_vec_load(VecT& v, const size_t offset, const T* const p) {
+template <typename VecT, typename T> inline void mom_vec_load(VecT& v, const size_t offset, const T* const p) {
   if constexpr (mom_sycl_adaptivecpp)
-    for (size_t i = 0; i < v.size(); ++i) {
-      v[i] = p[offset * v.size() + i];
-    }
-  else
-    v.load(offset, p);
+    for (size_t i = 0; i < v.size(); ++i) { v[i] = p[offset * v.size() + i]; }
+  else v.load(offset, p);
 }
 
 // Mirror mom_vec_load's vector-sized offset on runtimes without compatible vec::store support.
-template <typename VecT, typename T>
-inline void mom_vec_store(const VecT& v, const size_t offset, T* const p) {
+template <typename VecT, typename T> inline void mom_vec_store(const VecT& v, const size_t offset, T* const p) {
   if constexpr (mom_sycl_adaptivecpp)
-    for (size_t i = 0; i < v.size(); ++i) {
-      p[offset * v.size() + i] = v[i];
-    }
-  else
-    v.store(offset, p);
+    for (size_t i = 0; i < v.size(); ++i) { p[offset * v.size() + i] = v[i]; }
+  else v.store(offset, p);
 }
 
 // Publish an algorithm's DPC++ program build options. DPC++ reads SYCL_PROGRAM_COMPILE_OPTIONS once,
@@ -203,11 +181,9 @@ inline void mom_vec_store(const VecT& v, const size_t offset, T* const p) {
 // sycl_set_compile_options() on the worker's loop thread before its compute thread exists: setenv
 // may reallocate the environment under concurrent readers.
 inline void mom_set_compile_options_env(const char* const value) {
-  if (!value || !*value)
-    return;
+  if (!value || !*value) return;
   const char* const current = std::getenv("SYCL_PROGRAM_COMPILE_OPTIONS");
-  if (current && std::strcmp(current, value) == 0)
-    return;
+  if (current && std::strcmp(current, value) == 0) return;
 #ifdef _WIN32
   _putenv_s("SYCL_PROGRAM_COMPILE_OPTIONS", value);
 #else
@@ -221,15 +197,12 @@ bool mom_strict_device_checks();
 // Parse a base-10 unsigned long, requiring the variable to be present, non-empty, and fully numeric.
 inline bool mom_parse_env_ulong(const char* const name, unsigned long& out) {
   const char* const value = std::getenv(name);
-  if (!value || !*value)
-    return false;
+  if (!value || !*value) return false;
   unsigned long parsed = 0;
   for (const char* cursor = value; *cursor; ++cursor) {
-    if (*cursor < '0' || *cursor > '9')
-      return false;
+    if (*cursor < '0' || *cursor > '9') return false;
     const unsigned long digit = static_cast<unsigned long>(*cursor - '0');
-    if (parsed > (std::numeric_limits<unsigned long>::max() - digit) / 10)
-      return false;
+    if (parsed > (std::numeric_limits<unsigned long>::max() - digit) / 10) return false;
     parsed = parsed * 10 + digit;
   }
   out = parsed;
@@ -239,8 +212,7 @@ inline bool mom_parse_env_ulong(const char* const name, unsigned long& out) {
 // Keep the caller's fallback intact if the decimal override does not fit the device's u32 range.
 inline bool mom_parse_env_u32(const char* name, uint32_t& out) {
   unsigned long parsed = 0;
-  if (!mom_parse_env_ulong(name, parsed) || parsed > std::numeric_limits<uint32_t>::max())
-    return false;
+  if (!mom_parse_env_ulong(name, parsed) || parsed > std::numeric_limits<uint32_t>::max()) return false;
   out = static_cast<uint32_t>(parsed);
   return true;
 }
@@ -250,10 +222,8 @@ inline bool mom_parse_env_u32(const char* name, uint32_t& out) {
 // and any other value turns it on.
 inline std::optional<bool> mom_env_flag(const char* const name) {
   const char* const value = std::getenv(name);
-  if (!value || !*value)
-    return std::nullopt;
-  return std::strcmp(value, "0") != 0 && std::strcmp(value, "false") != 0 &&
-         std::strcmp(value, "off") != 0;
+  if (!value || !*value) return std::nullopt;
+  return std::strcmp(value, "0") != 0 && std::strcmp(value, "false") != 0 && std::strcmp(value, "off") != 0;
 }
 
 // Optional Intel geometry for host-side performance policy, not a requested subgroup size.
@@ -261,8 +231,7 @@ inline std::optional<bool> mom_env_flag(const char* const name) {
 inline unsigned mom_intel_eu_simd_width(const sycl::device& device) {
 #if !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL)
   try {
-    if (device.is_gpu() &&
-        device.get_info<sycl::info::device::vendor>().find("Intel") != std::string::npos &&
+    if (device.is_gpu() && device.get_info<sycl::info::device::vendor>().find("Intel") != std::string::npos &&
         device.has(sycl::aspect::ext_intel_gpu_eu_simd_width))
       return device.get_info<sycl::ext::intel::info::device::gpu_eu_simd_width>();
   } catch (const sycl::exception&) {
@@ -275,9 +244,8 @@ inline unsigned mom_intel_eu_simd_width(const sycl::device& device) {
 }
 
 inline bool sycl_is_level_zero_gpu(const sycl::device& device) {
-  return
-    device.is_gpu() &&
-    device.get_platform().get_info<sycl::info::platform::name>().find("Level-Zero") != std::string::npos;
+  return device.is_gpu() &&
+         device.get_platform().get_info<sycl::info::platform::name>().find("Level-Zero") != std::string::npos;
 }
 
 inline bool sycl_supports_subgroup_size(const sycl::device& device, unsigned width) {
@@ -313,8 +281,7 @@ inline bool mom_is_linux_alchemist(const sycl::device& device) {
 
 // Identify physically shared GPU memory, not the separate capability to allocate shared USM.
 inline bool is_integrated_gpu(const sycl::device& device) {
-  if (!device.is_gpu())
-    return false;
+  if (!device.is_gpu()) return false;
   // SYCL 2020 deprecated this query in favor of USM aspects, but those describe allocation
   // support rather than whether GPU memory is physically shared with the host. Device discovery
   // needs the latter distinction and every supported runtime still implements this SYCL 1.2.1
@@ -332,16 +299,12 @@ inline bool is_integrated_gpu(const sycl::device& device) {
 
 // MOM_SYCL_PORTABLE_TEST opts into bounded correctness fixtures. Each algorithm still gates its
 // fixture on test mode and its own device policy.
-inline bool mom_portable_test_requested() {
-  return mom_env_flag("MOM_SYCL_PORTABLE_TEST").value_or(false);
-}
+inline bool mom_portable_test_requested() { return mom_env_flag("MOM_SYCL_PORTABLE_TEST").value_or(false); }
 
 // Admit synthetic compact datasets only for explicit correctness tests on CPUs or integrated GPUs.
 // The mining and benchmark paths keep their consensus-sized datasets even if the flag is inherited.
-inline bool mom_compact_correctness_test(const bool is_test, const bool is_benchmark,
-                                         const sycl::device& device) {
-  return is_test && !is_benchmark && mom_portable_test_requested() &&
-         (device.is_cpu() || is_integrated_gpu(device));
+inline bool mom_compact_correctness_test(const bool is_test, const bool is_benchmark, const sycl::device& device) {
+  return is_test && !is_benchmark && mom_portable_test_requested() && (device.is_cpu() || is_integrated_gpu(device));
 }
 
 // Intel exposes versions such as 1.6.32224 (Level Zero) or 24.52.032224 (OpenCL). Return the
@@ -352,8 +315,7 @@ inline uint32_t mom_driver_build(const sycl::device& device) {
   uint32_t component = 0, largest = 0;
   for (const char c : version) {
     if (c >= '0' && c <= '9') {
-      component = component > (UINT32_MAX - 9u) / 10u ? UINT32_MAX
-                                                       : component * 10u + static_cast<uint32_t>(c - '0');
+      component = component > (UINT32_MAX - 9u) / 10u ? UINT32_MAX : component * 10u + static_cast<uint32_t>(c - '0');
     } else {
       largest = std::max(largest, component);
       component = 0;
@@ -394,14 +356,11 @@ inline bool mom_has_usm_shared(const sycl::device& device) {
 }
 
 // Job I/O buffers live in shared USM on CPUs and on devices without device USM, else in device USM.
-inline bool mom_io_usm_shared(const sycl::device& device) {
-  return device.is_cpu() || !mom_has_usm_device(device);
-}
+inline bool mom_io_usm_shared(const sycl::device& device) { return device.is_cpu() || !mom_has_usm_device(device); }
 
 // The single-blob searches need shared USM everywhere and device USM on GPUs; throw `failure` otherwise.
 inline void mom_require_io_usm(const sycl::device& device, const char* const failure) {
-  if (!mom_has_usm_shared(device) || (!device.is_cpu() && !mom_has_usm_device(device)))
-    throw std::string(failure);
+  if (!mom_has_usm_shared(device) || (!device.is_cpu() && !mom_has_usm_device(device))) throw std::string(failure);
 }
 
 inline uint32_t mom_select_from_group(const sycl::sub_group& group, uint32_t value, uint32_t lane) {
@@ -420,21 +379,15 @@ inline uint32_t mom_shift_group_left(const sycl::sub_group& group, uint32_t valu
 }
 
 // Apply lane selection component-wise; all participating lanes must execute the same operation.
-inline sycl::uint4 mom_select_from_group(const sycl::sub_group& group, const sycl::uint4 value,
-                                         uint32_t lane) {
-  return sycl::uint4(mom_select_from_group(group, value.x(), lane),
-                     mom_select_from_group(group, value.y(), lane),
-                     mom_select_from_group(group, value.z(), lane),
-                     mom_select_from_group(group, value.w(), lane));
+inline sycl::uint4 mom_select_from_group(const sycl::sub_group& group, const sycl::uint4 value, uint32_t lane) {
+  return sycl::uint4(mom_select_from_group(group, value.x(), lane), mom_select_from_group(group, value.y(), lane),
+                     mom_select_from_group(group, value.z(), lane), mom_select_from_group(group, value.w(), lane));
 }
 
 // Shift each component identically; callers must not consume lanes beyond the subgroup boundary.
-inline sycl::uint4 mom_shift_group_left(const sycl::sub_group& group, const sycl::uint4 value,
-                                        uint32_t delta) {
-  return sycl::uint4(mom_shift_group_left(group, value.x(), delta),
-                     mom_shift_group_left(group, value.y(), delta),
-                     mom_shift_group_left(group, value.z(), delta),
-                     mom_shift_group_left(group, value.w(), delta));
+inline sycl::uint4 mom_shift_group_left(const sycl::sub_group& group, const sycl::uint4 value, uint32_t delta) {
+  return sycl::uint4(mom_shift_group_left(group, value.x(), delta), mom_shift_group_left(group, value.y(), delta),
+                     mom_shift_group_left(group, value.z(), delta), mom_shift_group_left(group, value.w(), delta));
 }
 
 inline bool mom_is_opencl(const sycl::device& device) {
@@ -449,10 +402,8 @@ inline bool mom_is_opencl(const sycl::device& device) {
 // recognition can otherwise form unsupported i128 SPIR-V. Intel's frontend must
 // retain its original wide product; the narrowed ESIMD form miscomputes on DG2.
 inline uint64_t mom_mul_wide_u32(const uint32_t a, const uint32_t b) {
-#if defined(MOM_SYCL_PORTABLE_OPENCL) || \
-    (defined(MOM_XELISHASHV3_ESIMD) && !defined(__INTEL_LLVM_COMPILER))
-  const uint32_t a0 = static_cast<uint16_t>(a), a1 = a >> 16,
-                 b0 = static_cast<uint16_t>(b), b1 = b >> 16;
+#if defined(MOM_SYCL_PORTABLE_OPENCL) || (defined(MOM_XELISHASHV3_ESIMD) && !defined(__INTEL_LLVM_COMPILER))
+  const uint32_t a0 = static_cast<uint16_t>(a), a1 = a >> 16, b0 = static_cast<uint16_t>(b), b1 = b >> 16;
   const uint64_t p0 = a0 * b0, p1 = a0 * b1, p2 = a1 * b0, p3 = a1 * b1;
   return p0 + ((p1 + p2) << 16) + (p3 << 32);
 #else
@@ -463,10 +414,9 @@ inline uint64_t mom_mul_wide_u32(const uint32_t a, const uint32_t b) {
 // Return the upper product half, retaining carries on runtimes without a usable 64-bit mul_hi.
 inline uint64_t mom_mul_hi_u64(const uint64_t a, const uint64_t b) {
 #if defined(MOM_SYCL_ADAPTIVECPP) || defined(MOM_SYCL_PORTABLE_OPENCL)
-  const uint32_t a0 = static_cast<uint32_t>(a), a1 = a >> 32,
-                 b0 = static_cast<uint32_t>(b), b1 = b >> 32;
-  const uint64_t p0 = mom_mul_wide_u32(a0, b0), p1 = mom_mul_wide_u32(a0, b1),
-                 p2 = mom_mul_wide_u32(a1, b0), p3 = mom_mul_wide_u32(a1, b1);
+  const uint32_t a0 = static_cast<uint32_t>(a), a1 = a >> 32, b0 = static_cast<uint32_t>(b), b1 = b >> 32;
+  const uint64_t p0 = mom_mul_wide_u32(a0, b0), p1 = mom_mul_wide_u32(a0, b1), p2 = mom_mul_wide_u32(a1, b0),
+                 p3 = mom_mul_wide_u32(a1, b1);
   const uint64_t carry = (p0 >> 32) + static_cast<uint32_t>(p1) + static_cast<uint32_t>(p2);
   return p3 + (p1 >> 32) + (p2 >> 32) + (carry >> 32);
 #else
@@ -480,75 +430,60 @@ inline bool sycl_local_memory_fits(const sycl::device& device, const size_t byte
 
 // Validate one-dimensional launch and scratch requirements against the selected device's limits.
 inline bool sycl_workgroup_fits(const sycl::device& device, const unsigned workgroup,
-                                const size_t fixed_local_bytes = 0,
-                                const size_t local_bytes_per_item = 0,
-                                const size_t local_bytes_per_team = 0,
-                                const unsigned team_size = 1) {
-  return mom_workgroup_fits(
-      workgroup, device.get_info<sycl::info::device::max_work_group_size>(),
-      device.get_info<sycl::info::device::max_work_item_sizes<1>>()[0],
-      device.get_info<sycl::info::device::local_mem_size>(), fixed_local_bytes,
-      local_bytes_per_item, local_bytes_per_team, team_size);
+                                const size_t fixed_local_bytes = 0, const size_t local_bytes_per_item = 0,
+                                const size_t local_bytes_per_team = 0, const unsigned team_size = 1) {
+  return mom_workgroup_fits(workgroup, device.get_info<sycl::info::device::max_work_group_size>(),
+                            device.get_info<sycl::info::device::max_work_item_sizes<1>>()[0],
+                            device.get_info<sycl::info::device::local_mem_size>(), fixed_local_bytes,
+                            local_bytes_per_item, local_bytes_per_team, team_size);
 }
 
 // The DPC++ SPIR image requests subgroup 16. CUDA and AdaptiveCpp deliberately omit that attribute
 // and use their native subgroup, while the standards-only OpenCL image uses local-memory fallbacks.
 inline bool sycl_reqd_subgroup_16_supported(const sycl::device& device) {
-  if constexpr (mom_sycl_adaptivecpp || mom_sycl_portable_opencl)
-    return true;
-  if (mom_is_cuda(device) || mom_is_hip(device))
-    return true;
+  if constexpr (mom_sycl_adaptivecpp || mom_sycl_portable_opencl) return true;
+  if (mom_is_cuda(device) || mom_is_hip(device)) return true;
   return sycl_supports_subgroup_size(device, 16);
 }
 
 // Prefer the largest admissible size at or below the request, then the smallest legal fallback.
-inline unsigned sycl_default_workgroup(
-  const sycl::device& device, const std::initializer_list<unsigned> allowed,
-  const unsigned preferred, const size_t fixed_local_bytes = 0,
-  const size_t local_bytes_per_item = 0, const size_t local_bytes_per_team = 0,
-  const unsigned team_size = 1
-) {
+inline unsigned sycl_default_workgroup(const sycl::device& device, const std::initializer_list<unsigned> allowed,
+                                       const unsigned preferred, const size_t fixed_local_bytes = 0,
+                                       const size_t local_bytes_per_item = 0, const size_t local_bytes_per_team = 0,
+                                       const unsigned team_size = 1) {
   unsigned selected = 0;
   for (const unsigned candidate : allowed) {
-    if (candidate <= preferred && sycl_workgroup_fits(
-          device, candidate, fixed_local_bytes, local_bytes_per_item,
-          local_bytes_per_team, team_size)) {
+    if (candidate <= preferred && sycl_workgroup_fits(device, candidate, fixed_local_bytes, local_bytes_per_item,
+                                                      local_bytes_per_team, team_size)) {
       selected = std::max(selected, candidate);
     }
   }
-  if (selected)
-    return selected;
+  if (selected) return selected;
 
   unsigned smallest = 0;
   for (const unsigned candidate : allowed) {
-    if (sycl_workgroup_fits(device, candidate, fixed_local_bytes, local_bytes_per_item,
-                           local_bytes_per_team, team_size) &&
+    if (sycl_workgroup_fits(device, candidate, fixed_local_bytes, local_bytes_per_item, local_bytes_per_team,
+                            team_size) &&
         (!smallest || candidate < smallest))
       smallest = candidate;
   }
-  if (!smallest)
-    throw std::string("No valid SYCL workgroup size");
+  if (!smallest) throw std::string("No valid SYCL workgroup size");
   return smallest;
 }
 
 // Resolve a workgroup tuning override: `name` wins only when it is one of `allowed` and fits the
 // same local-memory budget; an unset, malformed or unsupported value keeps the default above.
-inline unsigned sycl_env_workgroup(
-  const sycl::device& device, const char* const name,
-  const std::initializer_list<unsigned> allowed, const unsigned preferred,
-  const size_t fixed_local_bytes = 0, const size_t local_bytes_per_item = 0,
-  const size_t local_bytes_per_team = 0, const unsigned team_size = 1
-) {
-  const unsigned fallback = sycl_default_workgroup(device, allowed, preferred, fixed_local_bytes,
-                                                   local_bytes_per_item, local_bytes_per_team,
-                                                   team_size);
+inline unsigned sycl_env_workgroup(const sycl::device& device, const char* const name,
+                                   const std::initializer_list<unsigned> allowed, const unsigned preferred,
+                                   const size_t fixed_local_bytes = 0, const size_t local_bytes_per_item = 0,
+                                   const size_t local_bytes_per_team = 0, const unsigned team_size = 1) {
+  const unsigned fallback = sycl_default_workgroup(device, allowed, preferred, fixed_local_bytes, local_bytes_per_item,
+                                                   local_bytes_per_team, team_size);
   uint32_t parsed = 0;
-  if (!mom_parse_env_u32(name, parsed))
-    return fallback;
+  if (!mom_parse_env_u32(name, parsed)) return fallback;
   for (const unsigned candidate : allowed)
-    if (candidate == parsed && sycl_workgroup_fits(device, candidate, fixed_local_bytes,
-                                                   local_bytes_per_item, local_bytes_per_team,
-                                                   team_size))
+    if (candidate == parsed && sycl_workgroup_fits(device, candidate, fixed_local_bytes, local_bytes_per_item,
+                                                   local_bytes_per_team, team_size))
       return candidate;
   return fallback;
 }
@@ -556,7 +491,9 @@ inline unsigned sycl_env_workgroup(
 // Branch-free modulo by a runtime divisor via multiply-shift (Granlund-Montgomery).
 // Shared by the kawpow/etchash/autolykos2 kernels. Layout must stay byte-compatible
 // with the FastModData mirror in kawpow/jit.inc.
-struct FastModData { uint32_t reciprocal, increment, shift, divisor; };
+struct FastModData {
+  uint32_t reciprocal, increment, shift, divisor;
+};
 
 // Count leading zeroes for a nonzero host value; zero is excluded by make_fast_mod_data.
 inline uint32_t mom_clz32(const uint32_t value) {
@@ -571,11 +508,10 @@ inline uint32_t mom_clz32(const uint32_t value) {
 
 // Precompute the exact reciprocal/shift representation for a positive 32-bit modulus.
 inline FastModData make_fast_mod_data(const uint32_t divisor) {
-  if (!divisor)
-    throw std::string("Fast modulus divisor must be positive");
-  FastModData data{};  // increment defaults to 0
+  if (!divisor) throw std::string("Fast modulus divisor must be positive");
+  FastModData data{}; // increment defaults to 0
   data.divisor = divisor;
-  if ((divisor & (divisor - 1U)) == 0) {  // power of two: exact shift, reciprocal 1
+  if ((divisor & (divisor - 1U)) == 0) { // power of two: exact shift, reciprocal 1
     data.reciprocal = 1;
     data.shift = 31U - mom_clz32(divisor);
   } else {
@@ -597,12 +533,10 @@ inline FastModData make_fast_mod_data(const uint32_t divisor) {
 // Align a range upward without wrapping either uint64_t arithmetic or the host's size_t.
 inline size_t mom_round_up_size(const uint64_t value, const uint64_t step) {
   const uint64_t maximum = std::numeric_limits<size_t>::max();
-  if (!step || step > maximum || value > maximum)
-    throw std::string("SYCL range is too large");
+  if (!step || step > maximum || value > maximum) throw std::string("SYCL range is too large");
   const uint64_t remainder = value % step;
   const uint64_t padding = remainder ? step - remainder : 0;
-  if (padding > maximum - value)
-    throw std::string("SYCL range is too large");
+  if (padding > maximum - value) throw std::string("SYCL range is too large");
   return static_cast<size_t>(value + padding);
 }
 
@@ -628,8 +562,7 @@ inline void sycl_wait_and_throw(sycl::event event, const sycl::device& device) {
     // Several GPU backends busy-spin a host core inside native event waits. Polling the event status
     // with a short sleep keeps GPU mining from pinning one CPU thread while preserving exact completion.
     // CPU devices keep the native wait because their "kernel" work is host work and should not be hidden.
-    const bool poll_wait = (!mom_sycl_portable_opencl || !mom_is_opencl(device)) &&
-                           device.is_gpu();
+    const bool poll_wait = (!mom_sycl_portable_opencl || !mom_is_opencl(device)) && device.is_gpu();
     if (poll_wait) {
       while (event.get_info<sycl::info::event::command_execution_status>() !=
              sycl::info::event_command_status::complete) {
@@ -648,8 +581,7 @@ inline void sycl_wait_and_throw(sycl::event event, const sycl::device& device) {
     // A failed device/backend/status query can leave accepted work using caller-owned host buffers.
     try {
       event.wait_and_throw();
-    } catch (...) {
-    }
+    } catch (...) {}
     throw;
   }
   event.wait_and_throw();
@@ -658,19 +590,16 @@ inline void sycl_wait_and_throw(sycl::event event, const sycl::device& device) {
 // Make suppressed teardown failures opt-in diagnostics without replacing the original failure.
 inline void sycl_log_cleanup_exception(const char* const scope, const char* const message) noexcept {
   if (!mom_env_flag("MOM_SYCL_CLEANUP_DEBUG").value_or(false)) return;
-  std::fprintf(stderr, "MOM_SYCL_CLEANUP_DEBUG %s ignored cleanup exception: %s\n",
-               scope, message ? message : "unknown");
+  std::fprintf(stderr, "MOM_SYCL_CLEANUP_DEBUG %s ignored cleanup exception: %s\n", scope,
+               message ? message : "unknown");
   std::fflush(stderr);
 }
 
 // Attempt cleanup once, preserving the active exception even for non-standard runtime failures.
-template <typename Fn>
-inline void sycl_cleanup_noexcept(const char* const scope, Fn&& fn) noexcept {
+template <typename Fn> inline void sycl_cleanup_noexcept(const char* const scope, Fn&& fn) noexcept {
   try {
     fn();
-  } catch (const std::exception& e) {
-    sycl_log_cleanup_exception(scope, e.what());
-  } catch (...) {
+  } catch (const std::exception& e) { sycl_log_cleanup_exception(scope, e.what()); } catch (...) {
     sycl_log_cleanup_exception(scope, "non-standard exception");
   }
 }
@@ -689,8 +618,7 @@ public:
   MomSyclHostTransferGuard& operator=(const MomSyclHostTransferGuard&) = delete;
 
   ~MomSyclHostTransferGuard() noexcept {
-    if (std::uncaught_exceptions() > exceptions_)
-      sycl_cleanup_noexcept(scope_, [&] { queue_.wait_and_throw(); });
+    if (std::uncaught_exceptions() > exceptions_) sycl_cleanup_noexcept(scope_, [&] { queue_.wait_and_throw(); });
   }
 };
 
@@ -714,9 +642,7 @@ inline sycl::async_handler mom_sycl_async_rethrow(const char* const algorithm) {
 // In-order queue properties. Event timestamps cost submission time, so only diagnostic profilers
 // enable them.
 inline sycl::property_list mom_in_order_properties(const bool profile) {
-  if (profile)
-    return sycl::property_list{sycl::property::queue::in_order{},
-                               sycl::property::queue::enable_profiling{}};
+  if (profile) return sycl::property_list{sycl::property::queue::in_order{}, sycl::property::queue::enable_profiling{}};
   return sycl::property_list{sycl::property::queue::in_order{}};
 }
 
@@ -739,16 +665,14 @@ bool mom_hip_free_split(void* pointer) noexcept;
 // alive for longer (declare UsmPtr members after the queue) and retire kernels using the storage
 // first. Teardown never throws: a failed free is reported only under MOM_SYCL_CLEANUP_DEBUG.
 // Converts implicitly to the raw pointer that kernels capture and runtime calls take.
-template <typename T>
-class UsmPtr {
+template <typename T> class UsmPtr {
   T* pointer_ = nullptr;
   sycl::queue* queue_ = nullptr;
 
 public:
   UsmPtr() = default;
   UsmPtr(T* const pointer, sycl::queue& queue) noexcept : pointer_(pointer), queue_(&queue) {}
-  UsmPtr(UsmPtr&& other) noexcept
-      : pointer_(std::exchange(other.pointer_, nullptr)), queue_(other.queue_) {}
+  UsmPtr(UsmPtr&& other) noexcept : pointer_(std::exchange(other.pointer_, nullptr)), queue_(other.queue_) {}
   UsmPtr& operator=(UsmPtr&& other) noexcept {
     if (this != &other) {
       reset();
@@ -762,12 +686,10 @@ public:
   ~UsmPtr() { reset(); }
 
   void reset() noexcept {
-    if (!pointer_)
-      return;
+    if (!pointer_) return;
     T* const pointer = std::exchange(pointer_, nullptr);
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
-    if (mom_hip_free_split(pointer))
-      return;
+    if (mom_hip_free_split(pointer)) return;
 #endif
     sycl_cleanup_noexcept("USM free", [&] { sycl::free(pointer, *queue_); });
   }
@@ -779,30 +701,25 @@ public:
 
 // Allocate `count` elements of shared or device USM on `queue`; a null result throws `failure`.
 template <typename T>
-UsmPtr<T> mom_usm_alloc(sycl::queue& queue, const size_t count, const bool shared,
-                        const char* const failure) {
+UsmPtr<T> mom_usm_alloc(sycl::queue& queue, const size_t count, const bool shared, const char* const failure) {
   T* pointer = nullptr;
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
   if (!shared && count >= MOM_HIP_SPLIT_MIN_BYTES / sizeof(T) &&
       count <= std::numeric_limits<size_t>::max() / sizeof(T))
     pointer = static_cast<T*>(mom_hip_alloc_split(queue, count * sizeof(T)));
 #endif
-  if (!pointer)
-    pointer = shared ? sycl::malloc_shared<T>(count, queue) : sycl::malloc_device<T>(count, queue);
-  if (!pointer)
-    throw std::string(failure);
+  if (!pointer) pointer = shared ? sycl::malloc_shared<T>(count, queue) : sycl::malloc_device<T>(count, queue);
+  if (!pointer) throw std::string(failure);
   return UsmPtr<T>(pointer, queue);
 }
 
 // The caller retires the previous uses first. Release the old allocation before replacing it
 // to avoid doubling peak device memory. A failed replacement leaves the count at zero.
 template <typename T>
-void mom_resize_usm(sycl::queue& queue, UsmPtr<T>& buffer, uint64_t& count,
-                    const uint64_t requested, const bool shared, const char* failure) {
-  if (buffer && count == requested)
-    return;
-  if (requested > std::numeric_limits<size_t>::max() / sizeof(T))
-    throw std::string(failure);
+void mom_resize_usm(sycl::queue& queue, UsmPtr<T>& buffer, uint64_t& count, const uint64_t requested, const bool shared,
+                    const char* failure) {
+  if (buffer && count == requested) return;
+  if (requested > std::numeric_limits<size_t>::max() / sizeof(T)) throw std::string(failure);
   buffer.reset();
   count = 0;
   buffer = mom_usm_alloc<T>(queue, static_cast<size_t>(requested), shared, failure);
@@ -811,25 +728,21 @@ void mom_resize_usm(sycl::queue& queue, UsmPtr<T>& buffer, uint64_t& count,
 
 // Copy job bytes into I/O USM: a host copy for shared USM, else an in-order queue copy. A device copy
 // reads `src` later, so the caller holds a MomSyclHostTransferGuard until the queue has finished.
-inline void mom_usm_upload(sycl::queue& queue, void* const dst, const void* const src,
-                           const size_t bytes, const bool shared) {
-  if (shared)
-    std::memcpy(dst, src, bytes);
-  else
-    queue.memcpy(dst, src, bytes);
+inline void mom_usm_upload(sycl::queue& queue, void* const dst, const void* const src, const size_t bytes,
+                           const bool shared) {
+  if (shared) std::memcpy(dst, src, bytes);
+  else queue.memcpy(dst, src, bytes);
 }
 
 // Monotonic milliseconds for host-side progress and profiling logs.
 inline uint64_t mom_now_ms() {
-  return std::chrono::duration_cast<std::chrono::milliseconds>(
-             std::chrono::steady_clock::now().time_since_epoch())
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
       .count();
 }
 
 // Monotonic microseconds for host-side phase profiling and timed route selection.
 inline uint64_t mom_now_us() {
-  return std::chrono::duration_cast<std::chrono::microseconds>(
-             std::chrono::steady_clock::now().time_since_epoch())
+  return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch())
       .count();
 }
 
@@ -838,15 +751,12 @@ class MomSyclRateWindow {
   uint64_t start = 0, total = 0, samples = 0;
 
 public:
-  template <class Report>
-  void record(uint64_t count, const Report& report) {
+  template <class Report> void record(uint64_t count, const Report& report) {
     const uint64_t now = mom_now_ms();
-    if (!start)
-      start = now;
+    if (!start) start = now;
     total += count;
     ++samples;
-    if (now - start < 2000)
-      return;
+    if (now - start < 2000) return;
     const double seconds = static_cast<double>(now - start) / 1000.0;
     report(static_cast<double>(total) / seconds, static_cast<double>(samples) / seconds);
     start = now;
@@ -857,10 +767,7 @@ public:
 
 // Format a log duration in ms, seconds or minutes, whichever reads best.
 inline void mom_format_duration_ms(char* const out, const size_t out_size, const uint64_t ms) {
-  if (ms < 1000)
-    std::snprintf(out, out_size, "%llums", static_cast<unsigned long long>(ms));
-  else if (ms < 60000)
-    std::snprintf(out, out_size, "%.2f s", static_cast<double>(ms) / 1000.0);
-  else
-    std::snprintf(out, out_size, "%.2f min", static_cast<double>(ms) / 60000.0);
+  if (ms < 1000) std::snprintf(out, out_size, "%llums", static_cast<unsigned long long>(ms));
+  else if (ms < 60000) std::snprintf(out, out_size, "%.2f s", static_cast<double>(ms) / 1000.0);
+  else std::snprintf(out, out_size, "%.2f min", static_cast<double>(ms) / 60000.0);
 }

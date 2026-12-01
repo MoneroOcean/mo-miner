@@ -2,13 +2,16 @@
 // or semantics. Isolation must preserve each COMDAT, not accidentally share one implementation.
 #include <cstdio>
 namespace llvm {
-template<unsigned N> struct State { State(); unsigned value; };
-template<unsigned N> State<N>::State() : value(MOM_COMPILER_VALUE) {}
+template <unsigned N> struct State {
+  State();
+  unsigned value;
+};
+template <unsigned N> State<N>::State() : value(MOM_COMPILER_VALUE) {}
 template struct State<0>;
 #ifdef MOM_COMPILER_INCOMPLETE
 int missing_compiler_entry();
 #endif
-}
+} // namespace llvm
 #ifdef MOM_COMPILER_HOST
 extern "C" int isolated_compiler();
 int main() {

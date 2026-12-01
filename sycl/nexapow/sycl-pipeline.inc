@@ -1,5 +1,4 @@
-#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) && !defined(MOM_NEXAPOW_FORCE_PORTABLE) && \
-    !defined(MOM_NEXAPOW_PORTABLE_FIELD32)
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) && !defined(MOM_NEXAPOW_FORCE_PORTABLE) && !defined(MOM_NEXAPOW_PORTABLE_FIELD32)
 #define MOM_NEXAPOW_ACPP_PTX_FIELD
 #endif
 #include "field-10x26-ref.inc"
@@ -16,8 +15,8 @@ namespace sycl_pipeline {
 #else
 #define MOM_NEXAPOW_ALWAYS_INLINE inline
 #endif
-#if defined(MOM_NEXAPOW_SYCL_NATIVE_FIELD) && !defined(MOM_NEXAPOW_FORCE_PORTABLE) &&              \
-    defined(__SYCL_DEVICE_ONLY__) && defined(__NVPTX__)
+#if defined(MOM_NEXAPOW_SYCL_NATIVE_FIELD) && !defined(MOM_NEXAPOW_FORCE_PORTABLE) && defined(__SYCL_DEVICE_ONLY__) && \
+    defined(__NVPTX__)
 #define MOM_NEXAPOW_USE_NATIVE_FIELD
 #endif
 #if defined(MOM_NEXAPOW_USE_NATIVE_FIELD) || defined(MOM_NEXAPOW_PORTABLE_FIELD32) || \
@@ -27,25 +26,18 @@ namespace sycl_pipeline {
 #define MOM_NEXAPOW_FIELD_INLINE inline
 #endif
 
-constexpr uint32_t kWorkGroup = 128u;
-constexpr uint32_t kPublicCurveWorkGroup = 64u;
-constexpr uint32_t kNonceCurveWorkGroup = 128u;
+constexpr uint32_t kWorkGroup = 128u, kPublicCurveWorkGroup = 64u, kNonceCurveWorkGroup = 128u;
 constexpr uint32_t kCompactPoints = 32u * 255u;
 
 struct TableLayout {
-  uint32_t wide_bits;
-  uint32_t wide_rows;
-  uint32_t narrow_bits;
+  uint32_t wide_bits, wide_rows, narrow_bits;
   uint32_t total_rows;
 };
 static_assert(std::is_trivially_copyable<TableLayout>::value);
 
-constexpr TableLayout kSmallTable{22u, 4u, 21u, 12u};
-constexpr TableLayout kLargeTable{24u, 3u, 23u, 11u};
+constexpr TableLayout kSmallTable{22u, 4u, 21u, 12u}, kLargeTable{24u, 3u, 23u, 11u};
 
-constexpr uint32_t table_entries(const uint32_t bits) {
-  return (1u << bits) - 1u;
-}
+constexpr uint32_t table_entries(const uint32_t bits) { return (1u << bits) - 1u; }
 constexpr uint32_t table_points(const TableLayout layout) {
   return layout.wide_rows * table_entries(layout.wide_bits) +
          (layout.total_rows - layout.wide_rows) * table_entries(layout.narrow_bits);
@@ -85,9 +77,7 @@ static_assert(sizeof(AffineTablePoint) == 64);
 static_assert(alignof(AffineTablePoint) == 16);
 static_assert(sizeof(SearchResult) == 8 + 8 * SearchResult::kCapacity);
 
-MOM_NEXAPOW_FIELD_INLINE Field field_zero() {
-  return {};
-}
+MOM_NEXAPOW_FIELD_INLINE Field field_zero() { return {}; }
 MOM_NEXAPOW_FIELD_INLINE Field field_one() {
   Field result{};
   result.n[0] = 1u;
@@ -98,8 +88,7 @@ namespace field32 = mom_nexa_field32_hybrid_ptx;
 
 // PTX inversion, residue and group arithmetic operate on four little-endian 64-bit limbs.
 MOM_NEXAPOW_FIELD_INLINE void pack_limbs64(const uint32_t words[8], uint64_t limbs[4]) {
-  for (unsigned i = 0; i < 4; ++i)
-    limbs[i] = words[2 * i] | (static_cast<uint64_t>(words[2 * i + 1]) << 32);
+  for (unsigned i = 0; i < 4; ++i) limbs[i] = words[2 * i] | (static_cast<uint64_t>(words[2 * i + 1]) << 32);
 }
 
 MOM_NEXAPOW_FIELD_INLINE void unpack_limbs64(const uint64_t limbs[4], uint32_t words[8]) {
@@ -119,15 +108,10 @@ constexpr bool field_uses_8x32() { return true; }
 // Every representation-dependent operation specializes identically; no Field crosses to the host.
 inline __attribute__((always_inline)) bool field_uses_8x32() {
   __acpp_if_target_sscp(
-    namespace jit = sycl::AdaptiveCpp_jit;
-    namespace q = jit::reflection_query;
-    return jit::knows<q::compiler_backend>() &&
-           jit::reflect<q::compiler_backend>() == jit::compiler_backend::ptx &&
-           jit::knows<q::target_vendor_id>() &&
-           jit::reflect<q::target_vendor_id>() == jit::vendor_id::nvidia &&
-           jit::knows<q::target_arch>() && jit::reflect<q::target_arch>() >= 61;
-  )
-  return false;
+      namespace jit = sycl::AdaptiveCpp_jit; namespace q = jit::reflection_query;
+      return jit::knows<q::compiler_backend>() && jit::reflect<q::compiler_backend>() == jit::compiler_backend::ptx &&
+             jit::knows<q::target_vendor_id>() && jit::reflect<q::target_vendor_id>() == jit::vendor_id::nvidia &&
+             jit::knows<q::target_arch>() && jit::reflect<q::target_arch>() >= 61;) return false;
 }
 #endif
 
@@ -135,20 +119,17 @@ inline __attribute__((always_inline)) bool field_uses_8x32() {
 // Both backends store canonical 8x32 limbs in the first eight words.
 MOM_NEXAPOW_FIELD_INLINE Field field_from_u256(const U256& value) {
   Field result{};
-  for (uint32_t i = 0; i != 8u; ++i)
-    result.n[i] = value.w[i];
+  for (uint32_t i = 0; i != 8u; ++i) result.n[i] = value.w[i];
   return result;
 }
 
 // Canonicalize the selected field representation before conversion or comparison.
-MOM_NEXAPOW_FIELD_INLINE void field_normalize(Field&) {
-}
+MOM_NEXAPOW_FIELD_INLINE void field_normalize(Field&) {}
 
 // Canonicalize as needed and convert field limbs to the shared 8x32 integer representation.
 MOM_NEXAPOW_FIELD_INLINE U256 field_to_u256(const Field& value) {
   U256 result{};
-  for (uint32_t i = 0; i != 8u; ++i)
-    result.w[i] = value.n[i];
+  for (uint32_t i = 0; i != 8u; ++i) result.w[i] = value.n[i];
   return result;
 }
 
@@ -167,8 +148,7 @@ MOM_NEXAPOW_FIELD_INLINE Field field_square(const Field& value) {
 }
 
 // Reduce limb magnitude without requiring a fully canonical field encoding.
-MOM_NEXAPOW_FIELD_INLINE void field_normalize_weak(Field&) {
-}
+MOM_NEXAPOW_FIELD_INLINE void field_normalize_weak(Field&) {}
 
 // Subtract modulo the field prime using the backend-selected limb representation.
 MOM_NEXAPOW_FIELD_INLINE Field field_sub(const Field& a, const Field& b) {
@@ -187,8 +167,7 @@ MOM_NEXAPOW_FIELD_INLINE Field field_from_u256(const U256& value) {
   }
 #endif
   Field result{};
-  for (uint32_t i = 0; i != 10u; ++i)
-    result.n[i] = np_window_value(value, 26u * i, i == 9u ? 22u : 26u);
+  for (uint32_t i = 0; i != 10u; ++i) result.n[i] = np_window_value(value, 26u * i, i == 9u ? 22u : 26u);
   return result;
 }
 
@@ -197,9 +176,8 @@ MOM_NEXAPOW_FIELD_INLINE void field_normalize(Field& value) {
 #ifdef MOM_NEXAPOW_ACPP_PTX_FIELD
   if (field_uses_8x32()) return;
 #endif
-  uint32_t t0 = value.n[0], t1 = value.n[1], t2 = value.n[2], t3 = value.n[3], t4 = value.n[4],
-           t5 = value.n[5], t6 = value.n[6], t7 = value.n[7], t8 = value.n[8], t9 = value.n[9], m,
-           x = t9 >> 22u;
+  uint32_t t0 = value.n[0], t1 = value.n[1], t2 = value.n[2], t3 = value.n[3], t4 = value.n[4], t5 = value.n[5],
+           t6 = value.n[6], t7 = value.n[7], t8 = value.n[8], t9 = value.n[9], m, x = t9 >> 22u;
   t9 &= 0x03fffffu;
   t0 += x * 0x3d1u;
   t1 += x << 6u;
@@ -228,8 +206,7 @@ MOM_NEXAPOW_FIELD_INLINE void field_normalize(Field& value) {
   t9 += t8 >> 26u;
   t8 &= 0x3ffffffu;
   m &= t8;
-  x = (t9 >> 22u) | ((t9 == 0x03fffffu) & (m == 0x3ffffffu) &
-                     ((t1 + 0x40u + ((t0 + 0x3d1u) >> 26u)) > 0x3ffffffu));
+  x = (t9 >> 22u) | ((t9 == 0x03fffffu) & (m == 0x3ffffffu) & ((t1 + 0x40u + ((t0 + 0x3d1u) >> 26u)) > 0x3ffffffu));
   t0 += x * 0x3d1u;
   t1 += x << 6u;
   t1 += t0 >> 26u;
@@ -251,8 +228,7 @@ MOM_NEXAPOW_FIELD_INLINE void field_normalize(Field& value) {
   t9 = (t9 + (t8 >> 26u)) & 0x03fffffu;
   t8 &= 0x3ffffffu;
   const uint32_t normalized[] = {t0, t1, t2, t3, t4, t5, t6, t7, t8, t9};
-  for (uint32_t i = 0; i != 10u; ++i)
-    value.n[i] = normalized[i];
+  for (uint32_t i = 0; i != 10u; ++i) value.n[i] = normalized[i];
 }
 
 // Canonicalize as needed and convert field limbs to the shared 8x32 integer representation.
@@ -269,8 +245,7 @@ MOM_NEXAPOW_FIELD_INLINE U256 field_to_u256(Field value) {
   for (uint32_t i = 0; i != 10u; ++i) {
     const uint32_t low = 26u * i, word = low >> 5u, shift = low & 31u;
     result.w[word] |= value.n[i] << shift;
-    if (shift && word != 7u)
-      result.w[word + 1u] |= value.n[i] >> (32u - shift);
+    if (shift && word != 7u) result.w[word + 1u] |= value.n[i] >> (32u - shift);
   }
   return result;
 }
@@ -329,8 +304,7 @@ MOM_NEXAPOW_FIELD_INLINE Field field_sub(const Field& a, const Field& b) {
     return result;
   }
 #endif
-  for (uint32_t i = 0; i != 10u; ++i)
-    result.n[i] = 4u * prime[i] - b.n[i] + a.n[i];
+  for (uint32_t i = 0; i != 10u; ++i) result.n[i] = 4u * prime[i] - b.n[i] + a.n[i];
   return result;
 }
 
@@ -352,8 +326,7 @@ MOM_NEXAPOW_FIELD_INLINE Field field_inverse(const Field& value) {
 }
 
 // Compute a*b-c*d in the selected field representation for curve-point updates.
-MOM_NEXAPOW_FIELD_INLINE Field field_mul_sub_mul(const Field& a, const Field& b, const Field& c,
-                                                 const Field& d) {
+MOM_NEXAPOW_FIELD_INLINE Field field_mul_sub_mul(const Field& a, const Field& b, const Field& c, const Field& d) {
 #if defined(MOM_NEXAPOW_USE_NATIVE_FIELD) || defined(MOM_NEXAPOW_PORTABLE_FIELD32) || \
     defined(MOM_NEXAPOW_ACPP_PTX_FIELD)
   if (field_uses_8x32()) {
@@ -390,10 +363,8 @@ template <bool Add> MOM_NEXAPOW_ALWAYS_INLINE U256 group_op(const U256& a, const
     uint64_t lhs[4], rhs[4], output[4];
     pack_limbs64(a.w, lhs);
     pack_limbs64(b.w, rhs);
-    if constexpr (Add)
-      mom_nexa_field64_ptx::add_mod(output, lhs, rhs, order);
-    else
-      mom_nexa_field64_ptx::sub_mod(output, lhs, rhs, order);
+    if constexpr (Add) mom_nexa_field64_ptx::add_mod(output, lhs, rhs, order);
+    else mom_nexa_field64_ptx::sub_mod(output, lhs, rhs, order);
     U256 result{};
     unpack_limbs64(output, result.w);
     return result;
@@ -404,8 +375,7 @@ template <bool Add> MOM_NEXAPOW_ALWAYS_INLINE U256 group_op(const U256& a, const
 
 // Reduce high group-product limbs by folding the complement of the group order.
 template <uint32_t HighLimbs, uint32_t OutputLimbs>
-MOM_NEXAPOW_ALWAYS_INLINE void group_fold_complement(uint32_t* output, const uint32_t* low,
-                                                     const uint32_t* high) {
+MOM_NEXAPOW_ALWAYS_INLINE void group_fold_complement(uint32_t* output, const uint32_t* low, const uint32_t* high) {
   constexpr uint32_t complement[5] = {
       0x2fc9bebfu, 0x402da173u, 0x50b75fc4u, 0x45512319u, 1u,
   };
@@ -425,8 +395,7 @@ MOM_NEXAPOW_ALWAYS_INLINE void group_fold_complement(uint32_t* output, const uin
 #endif
     for (uint32_t limb = 0; limb != HighLimbs; ++limb) {
       const int factor = static_cast<int>(column) - static_cast<int>(limb);
-      if (factor >= 0 && factor < 5)
-        np_comba_add_product(lower, upper, high[limb], complement[factor]);
+      if (factor >= 0 && factor < 5) np_comba_add_product(lower, upper, high[limb], complement[factor]);
     }
     output[column] = static_cast<uint32_t>(lower);
     carry = np_comba_carry(lower, upper);
@@ -437,24 +406,20 @@ MOM_NEXAPOW_ALWAYS_INLINE void group_fold_complement(uint32_t* output, const uin
 MOM_NEXAPOW_ALWAYS_INLINE U256 group_mul(const U256& a, const U256& b) {
   uint32_t product[16], work[13], high[5];
 #if defined(MOM_NEXAPOW_USE_NATIVE_FIELD) || defined(MOM_NEXAPOW_ACPP_PTX_FIELD)
-  if (field_uses_8x32())
-    field32::detail::mul_256_comba32(a.w, b.w, product);
+  if (field_uses_8x32()) field32::detail::mul_256_comba32(a.w, b.w, product);
   else
 #endif
     np_comba_mul(a, b, product);
   group_fold_complement<8, 13>(work, product, product + 8);
-  for (uint32_t i = 0; i != 5u; ++i)
-    high[i] = work[8u + i];
+  for (uint32_t i = 0; i != 5u; ++i) high[i] = work[8u + i];
   group_fold_complement<5, 9>(work, work, high);
   uint32_t overflow = work[8];
   group_fold_complement<1, 9>(work, work, &overflow);
   overflow = work[8];
   group_fold_complement<1, 9>(work, work, &overflow);
   U256 result{}, reduced{};
-  for (uint32_t i = 0; i != 8u; ++i)
-    result.w[i] = work[i];
-  if (!np_sub_raw(result, kGroupOrder, reduced))
-    result = reduced;
+  for (uint32_t i = 0; i != 8u; ++i) result.w[i] = work[i];
+  if (!np_sub_raw(result, kGroupOrder, reduced)) result = reduced;
   return result;
 }
 
@@ -477,8 +442,7 @@ inline HeaderContext make_header_context_mode(const uint8_t header[32], const ui
   } else if constexpr (ExtraBytes == 8u) {
     output.words[8] = 0x10000000u | (static_cast<uint32_t>(extranonce[0]) << 16u) |
                       (static_cast<uint32_t>(extranonce[1]) << 8u) | extranonce[2];
-    output.words[9] = (static_cast<uint32_t>(extranonce[3]) << 24u) |
-                      (static_cast<uint32_t>(extranonce[4]) << 16u) |
+    output.words[9] = (static_cast<uint32_t>(extranonce[3]) << 24u) | (static_cast<uint32_t>(extranonce[4]) << 16u) |
                       (static_cast<uint32_t>(extranonce[5]) << 8u) | extranonce[6];
     output.word10_prefix = static_cast<uint32_t>(extranonce[7]) << 24u;
   }
@@ -490,17 +454,15 @@ inline HeaderContext make_header_context_mode(const uint8_t header[32], const ui
 // Select the work-blob serialization layout before preparing invariant SHA state.
 inline HeaderContext make_header_context(const uint8_t header[32], const uint8_t extranonce[8],
                                          const unsigned extra_bytes) {
-  if (extra_bytes == 0u)
-    return make_header_context_mode<0u>(header, extranonce);
-  if (extra_bytes == 4u)
-    return make_header_context_mode<4u>(header, extranonce);
+  if (extra_bytes == 0u) return make_header_context_mode<0u>(header, extranonce);
+  if (extra_bytes == 4u) return make_header_context_mode<4u>(header, extranonce);
   return make_header_context_mode<8u>(header, extranonce);
 }
 
 // Hash the nonce-bearing work using invariant header state and the selected extranonce width.
 template <unsigned ExtraBytes>
-MOM_NEXAPOW_ALWAYS_INLINE void fast_header_sha256(const HeaderContext& context,
-                                                  const uint64_t nonce, uint32_t output[8]) {
+MOM_NEXAPOW_ALWAYS_INLINE void fast_header_sha256(const HeaderContext& context, const uint64_t nonce,
+                                                  uint32_t output[8]) {
   uint32_t w[16] = {
       context.words[0],
       context.words[1],
@@ -538,27 +500,21 @@ MOM_NEXAPOW_ALWAYS_INLINE void fast_header_sha256(const HeaderContext& context,
   }
   constexpr unsigned prefixRounds = 8u + ExtraBytes / 4u;
   mom_sha256::rounds<prefixRounds, 64>(context.state, w, output);
-  for (unsigned i = 0; i < 8; ++i)
-    output[i] += mom_sha256::kInitialState[i];
+  for (unsigned i = 0; i < 8; ++i) output[i] += mom_sha256::kInitialState[i];
 }
 
 // Hash the nonce-bearing work using invariant header state and the selected extranonce width.
-MOM_NEXAPOW_ALWAYS_INLINE void fast_header_sha256(const HeaderContext& context,
-                                                  const uint64_t nonce, uint32_t output[8]) {
-  if (context.extra_bytes == 0u)
-    fast_header_sha256<0u>(context, nonce, output);
-  else if (context.extra_bytes == 4u)
-    fast_header_sha256<4u>(context, nonce, output);
-  else
-    fast_header_sha256<8u>(context, nonce, output);
+MOM_NEXAPOW_ALWAYS_INLINE void fast_header_sha256(const HeaderContext& context, const uint64_t nonce,
+                                                  uint32_t output[8]) {
+  if (context.extra_bytes == 0u) fast_header_sha256<0u>(context, nonce, output);
+  else if (context.extra_bytes == 4u) fast_header_sha256<4u>(context, nonce, output);
+  else fast_header_sha256<8u>(context, nonce, output);
 }
 
 // Hash a fixed 32-byte word digest with compile-time SHA padding.
-MOM_NEXAPOW_ALWAYS_INLINE __attribute__((flatten)) void fast_sha256_32(const uint32_t input[8],
-                                                                       uint32_t output[8]) {
+MOM_NEXAPOW_ALWAYS_INLINE __attribute__((flatten)) void fast_sha256_32(const uint32_t input[8], uint32_t output[8]) {
   uint32_t block[16]{};
-  for (uint32_t i = 0; i != 8u; ++i)
-    block[i] = input[i];
+  for (uint32_t i = 0; i != 8u; ++i) block[i] = input[i];
   block[8] = 0x80000000u;
   block[15] = 256u;
   mom_sha256::init(output);
@@ -580,40 +536,33 @@ MOM_NEXAPOW_ALWAYS_INLINE U256 hash_work(const HeaderContext& context, uint64_t 
 }
 
 // Build and validate the Schnorr challenge using fixed SHA blocks for the compressed public key.
-MOM_NEXAPOW_ALWAYS_INLINE __attribute__((flatten)) bool
-fast_challenge(const U256& nonce_x, const U256& public_x, const uint32_t public_y_lsb,
-               const U256& h1, U256& challenge) {
+MOM_NEXAPOW_ALWAYS_INLINE __attribute__((flatten)) bool fast_challenge(const U256& nonce_x, const U256& public_x,
+                                                                       const uint32_t public_y_lsb, const U256& h1,
+                                                                       U256& challenge) {
   uint32_t block[16]{}, state[8], message[8];
-  for (uint32_t i = 0; i != 8u; ++i)
-    block[i] = nonce_x.w[7u - i];
+  for (uint32_t i = 0; i != 8u; ++i) block[i] = nonce_x.w[7u - i];
   block[8] = ((2u + public_y_lsb) << 24u) | (public_x.w[7] >> 8u);
-  for (uint32_t i = 1u; i != 8u; ++i)
-    block[8u + i] = (public_x.w[8u - i] << 24u) | (public_x.w[7u - i] >> 8u);
+  for (uint32_t i = 1u; i != 8u; ++i) block[8u + i] = (public_x.w[8u - i] << 24u) | (public_x.w[7u - i] >> 8u);
   mom_sha256::init(state);
   mom_sha256::compress(state, block);
-  for (uint32_t i = 0; i != 8u; ++i)
-    message[i] = h1.w[7u - i];
+  for (uint32_t i = 0; i != 8u; ++i) message[i] = h1.w[7u - i];
   block[0] = ((public_x.w[0] & 0xffu) << 24u) | (message[0] >> 8u);
-  for (uint32_t i = 1u; i != 8u; ++i)
-    block[i] = (message[i - 1u] << 24u) | (message[i] >> 8u);
+  for (uint32_t i = 1u; i != 8u; ++i) block[i] = (message[i - 1u] << 24u) | (message[i] >> 8u);
   block[8] = (message[7] << 24u) | 0x00800000u;
-  for (uint32_t i = 9u; i != 15u; ++i)
-    block[i] = 0u;
+  for (uint32_t i = 9u; i != 15u; ++i) block[i] = 0u;
   block[15] = 776u;
   mom_sha256::compress(state, block);
-  for (uint32_t i = 0; i != 8u; ++i)
-    challenge.w[i] = state[7u - i];
+  for (uint32_t i = 0; i != 8u; ++i) challenge.w[i] = state[7u - i];
   return np_valid_scalar(challenge);
 }
 
 inline uint32_t reverse_bytes(const uint32_t value) {
-  return (value >> 24u) | ((value >> 8u) & 0x0000ff00u) | ((value << 8u) & 0x00ff0000u) |
-         (value << 24u);
+  return (value >> 24u) | ((value >> 8u) & 0x0000ff00u) | ((value << 8u) & 0x00ff0000u) | (value << 24u);
 }
 
 // Hash the serialized Schnorr signature and compare its display-order digest to the inclusive target.
-MOM_NEXAPOW_ALWAYS_INLINE __attribute__((flatten)) bool
-signature_meets_target(const U256& r, const U256& s, const uint8_t target[32]) {
+MOM_NEXAPOW_ALWAYS_INLINE __attribute__((flatten)) bool signature_meets_target(const U256& r, const U256& s,
+                                                                               const uint8_t target[32]) {
   uint32_t block[16], state[8];
   for (uint32_t i = 0; i != 8u; ++i) {
     block[i] = r.w[7u - i];
@@ -621,8 +570,7 @@ signature_meets_target(const U256& r, const U256& s, const uint8_t target[32]) {
   }
   mom_sha256::init(state);
   mom_sha256::compress(state, block);
-  for (uint32_t i = 0; i != 16u; ++i)
-    block[i] = 0u;
+  for (uint32_t i = 0; i != 16u; ++i) block[i] = 0u;
   block[0] = 0x80000000u;
   block[15] = 512u;
   mom_sha256::compress(state, block);
@@ -631,37 +579,31 @@ signature_meets_target(const U256& r, const U256& s, const uint8_t target[32]) {
     const uint32_t limit = (static_cast<uint32_t>(target[4u * i]) << 24u) |
                            (static_cast<uint32_t>(target[4u * i + 1u]) << 16u) |
                            (static_cast<uint32_t>(target[4u * i + 2u]) << 8u) | target[4u * i + 3u];
-    if (value != limit)
-      return value < limit;
+    if (value != limit) return value < limit;
   }
   return true;
 }
 
 // Complete the Schnorr signature from the staged point and hash its serialized result.
 MOM_NEXAPOW_ALWAYS_INLINE void finish_signature(const uint32_t ordinal, const uint64_t first_nonce,
-                                                const U256& public_x, const uint32_t public_y_lsb,
-                                                const U256& nonce_x, const Field& nonce_y,
-                                                const Field& nonce_z, const U256& h1,
+                                                const U256& public_x, const uint32_t public_y_lsb, const U256& nonce_x,
+                                                const Field& nonce_y, const Field& nonce_z, const U256& h1,
                                                 const U256& private_key, const U256& nonce_key,
                                                 const uint8_t target[32], SearchResult* result) {
   U256 challenge{};
-  if (!fast_challenge(nonce_x, public_x, public_y_lsb, h1, challenge))
-    return;
+  if (!fast_challenge(nonce_x, public_x, public_y_lsb, h1, challenge)) return;
   const U256 product = group_mul(challenge, private_key);
   const U256 positive = group_op<true>(nonce_key, product);
   const U256 negative = group_op<false>(product, nonce_key);
   const bool positive_candidate = signature_meets_target(nonce_x, positive, target);
   const bool negative_candidate = signature_meets_target(nonce_x, negative, target);
-  if (!positive_candidate && !negative_candidate)
-    return;
+  if (!positive_candidate && !negative_candidate) return;
   const bool residue = field_quadratic_residue(field_mul(nonce_y, nonce_z));
-  if (residue ? !positive_candidate : !negative_candidate)
-    return;
+  if (residue ? !positive_candidate : !negative_candidate) return;
   using Atomic = sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
                                   sycl::access::address_space::global_space>;
   const uint32_t index = Atomic(result->count).fetch_add(1u);
-  if (index < SearchResult::kCapacity)
-    result->nonce[index] = first_nonce + ordinal;
+  if (index < SearchResult::kCapacity) result->nonce[index] = first_nonce + ordinal;
 }
 
 constexpr uint32_t table_bits(const TableLayout layout, const uint32_t row) {
@@ -669,34 +611,28 @@ constexpr uint32_t table_bits(const TableLayout layout, const uint32_t row) {
 }
 constexpr uint32_t table_start(const TableLayout layout, const uint32_t row) {
   return row < layout.wide_rows ? row * layout.wide_bits
-                                : layout.wide_rows * layout.wide_bits +
-                                      (row - layout.wide_rows) * layout.narrow_bits;
+                                : layout.wide_rows * layout.wide_bits + (row - layout.wide_rows) * layout.narrow_bits;
 }
 constexpr uint32_t table_offset(const TableLayout layout, const uint32_t row) {
   const uint32_t wide_entries = table_entries(layout.wide_bits);
   const uint32_t narrow_entries = table_entries(layout.narrow_bits);
   return row < layout.wide_rows ? row * wide_entries
-                                : layout.wide_rows * wide_entries +
-                                      (row - layout.wide_rows) * narrow_entries;
+                                : layout.wide_rows * wide_entries + (row - layout.wide_rows) * narrow_entries;
 }
 constexpr bool table_layout_is_complete(const TableLayout layout) {
   const uint32_t last = layout.total_rows - 1u;
   return table_start(layout, last) + table_bits(layout, last) == 256u &&
-         table_offset(layout, last) + table_entries(table_bits(layout, last)) ==
-             table_points(layout);
+         table_offset(layout, last) + table_entries(table_bits(layout, last)) == table_points(layout);
 }
 static_assert(table_layout_is_complete(kSmallTable));
 static_assert(table_layout_is_complete(kLargeTable));
 // Gather the requested affine generator-table entry in the backend's field representation.
-MOM_NEXAPOW_ALWAYS_INLINE AffineTablePoint load_table_point(const AffineTablePoint* table,
-                                                            const uint64_t index) {
+MOM_NEXAPOW_ALWAYS_INLINE AffineTablePoint load_table_point(const AffineTablePoint* table, const uint64_t index) {
 #ifdef MOM_NEXAPOW_USE_NATIVE_FIELD
   const uint32_t* input = reinterpret_cast<const uint32_t*>(table + index);
   AffineTablePoint result{};
-#define MOM_NEXAPOW_LOAD4(offset, a, b, c, d)                                                      \
-  asm volatile("ld.global.nc.v4.u32 {%0,%1,%2,%3}, [%4];"                                          \
-               : "=r"(a), "=r"(b), "=r"(c), "=r"(d)                                                \
-               : "l"(input + offset))
+#define MOM_NEXAPOW_LOAD4(offset, a, b, c, d) \
+  asm volatile("ld.global.nc.v4.u32 {%0,%1,%2,%3}, [%4];" : "=r"(a), "=r"(b), "=r"(c), "=r"(d) : "l"(input + offset))
   MOM_NEXAPOW_LOAD4(0, result.x.w[0], result.x.w[1], result.x.w[2], result.x.w[3]);
   MOM_NEXAPOW_LOAD4(4, result.x.w[4], result.x.w[5], result.x.w[6], result.x.w[7]);
   MOM_NEXAPOW_LOAD4(8, result.y.w[0], result.y.w[1], result.y.w[2], result.y.w[3]);
@@ -711,13 +647,10 @@ MOM_NEXAPOW_ALWAYS_INLINE AffineTablePoint load_table_point(const AffineTablePoi
 #endif
 }
 
-inline CurvePoint infinity() {
-  return {field_zero(), field_zero(), field_zero(), field_zero(), true};
-}
+inline CurvePoint infinity() { return {field_zero(), field_zero(), field_zero(), field_zero(), true}; }
 
 // Add two finite affine points into the Jacobian representation used by staged multiplication.
-MOM_NEXAPOW_ALWAYS_INLINE CurvePoint add_affine_pair(const U256& x1, const U256& y1, const U256& x2,
-                                                     const U256& y2) {
+MOM_NEXAPOW_ALWAYS_INLINE CurvePoint add_affine_pair(const U256& x1, const U256& y1, const U256& x2, const U256& y2) {
   const Field ax1 = field_from_u256(x1), ay1 = field_from_u256(y1);
   const Field h = field_sub(field_from_u256(x2), ax1);
   const Field r = field_sub(field_from_u256(y2), ay1);
@@ -731,11 +664,9 @@ MOM_NEXAPOW_ALWAYS_INLINE CurvePoint add_affine_pair(const U256& x1, const U256&
 }
 
 // Add a finite table point to a Jacobian accumulator, retaining the infinity fast path.
-MOM_NEXAPOW_ALWAYS_INLINE CurvePoint add_affine(const CurvePoint& point, const U256& x,
-                                                const U256& y) {
+MOM_NEXAPOW_ALWAYS_INLINE CurvePoint add_affine(const CurvePoint& point, const U256& x, const U256& y) {
   const Field affine_x = field_from_u256(x), affine_y = field_from_u256(y);
-  if (__builtin_expect(point.infinity, 0))
-    return {affine_x, affine_y, field_one(), field_one(), false};
+  if (__builtin_expect(point.infinity, 0)) return {affine_x, affine_y, field_one(), field_one(), false};
   const Field h = field_sub(field_mul(affine_x, point.zz), point.x);
   const Field r = field_sub(field_mul(affine_y, point.zzz), point.y);
   const Field hh = field_square(h), hhh = field_mul(h, hh);
@@ -757,8 +688,7 @@ inline AffineTablePoint affine(const CurvePoint& point) {
 inline uint32_t window_value(const U256& scalar, const uint32_t low, const uint32_t width) {
   const uint32_t limb = low >> 5u, shift = low & 31u;
   uint64_t value = static_cast<uint64_t>(scalar.w[limb]) >> shift;
-  if (shift && limb != 7u)
-    value |= static_cast<uint64_t>(scalar.w[limb + 1u]) << (32u - shift);
+  if (shift && limb != 7u) value |= static_cast<uint64_t>(scalar.w[limb + 1u]) << (32u - shift);
   return static_cast<uint32_t>(value) & ((1u << width) - 1u);
 }
 
@@ -766,10 +696,8 @@ inline uint32_t window_value(const U256& scalar, const uint32_t low, const uint3
 MOM_NEXAPOW_ALWAYS_INLINE CurvePoint multiply(const U256& scalar, const AffineTablePoint* table,
                                               const TableLayout layout) {
   const uint32_t wide_entries = table_entries(layout.wide_bits);
-  const uint32_t first_digit =
-      window_value(scalar, table_start(layout, 0u), table_bits(layout, 0u));
-  const uint32_t second_digit =
-      window_value(scalar, table_start(layout, 1u), table_bits(layout, 1u));
+  const uint32_t first_digit = window_value(scalar, table_start(layout, 0u), table_bits(layout, 0u));
+  const uint32_t second_digit = window_value(scalar, table_start(layout, 1u), table_bits(layout, 1u));
   CurvePoint result;
   if (__builtin_expect(first_digit && second_digit, 1)) {
     const AffineTablePoint first = load_table_point(table, first_digit - 1u);
@@ -790,11 +718,9 @@ MOM_NEXAPOW_ALWAYS_INLINE CurvePoint multiply(const U256& scalar, const AffineTa
 #pragma unroll 1
 #endif
   for (uint32_t row = 2u; row != layout.total_rows; ++row) {
-    const uint32_t digit =
-        window_value(scalar, table_start(layout, row), table_bits(layout, row));
+    const uint32_t digit = window_value(scalar, table_start(layout, row), table_bits(layout, row));
     if (__builtin_expect(digit != 0u, 1)) {
-      const AffineTablePoint point =
-          load_table_point(table, table_offset(layout, row) + digit - 1u);
+      const AffineTablePoint point = load_table_point(table, table_offset(layout, row) + digit - 1u);
       result = add_affine(result, point.x, point.y);
     }
   }
@@ -802,8 +728,7 @@ MOM_NEXAPOW_ALWAYS_INLINE CurvePoint multiply(const U256& scalar, const AffineTa
 }
 
 // Store a staged curve point and expose its Z factor for batch inversion.
-MOM_NEXAPOW_ALWAYS_INLINE Field store_curve(const CurvePoint& point, const uint32_t index,
-                                            const PointPlanes& output) {
+MOM_NEXAPOW_ALWAYS_INLINE Field store_curve(const CurvePoint& point, const uint32_t index, const PointPlanes& output) {
   if (point.infinity) {
     output.x[index] = output.y[index] = output.z[index] = field_zero();
     return field_zero();
@@ -824,10 +749,8 @@ inline void tree_up(const sycl::nd_item<1>& item, const sycl::local_accessor<Fie
       tree[node] = field_mul(tree[2u * node], tree[2u * node + 1u]);
     }
 #ifdef MOM_NEXAPOW_USE_NATIVE_FIELD
-    if (nodes >= 64u)
-      item.barrier(sycl::access::fence_space::local_space);
-    else
-      sycl::group_barrier(item.get_sub_group());
+    if (nodes >= 64u) item.barrier(sycl::access::fence_space::local_space);
+    else sycl::group_barrier(item.get_sub_group());
 #else
     item.barrier(sycl::access::fence_space::local_space);
 #endif
@@ -854,10 +777,8 @@ inline void tree_down(const sycl::nd_item<1>& item, const sycl::local_accessor<F
       tree[2u * node + 1u] = field_mul(inverse, left);
     }
 #ifdef MOM_NEXAPOW_USE_NATIVE_FIELD
-    if (nodes >= 32u)
-      item.barrier(sycl::access::fence_space::local_space);
-    else
-      sycl::group_barrier(item.get_sub_group());
+    if (nodes >= 32u) item.barrier(sycl::access::fence_space::local_space);
+    else sycl::group_barrier(item.get_sub_group());
 #else
     item.barrier(sycl::access::fence_space::local_space);
 #endif
@@ -901,18 +822,15 @@ class NexaPowSyclSearch {
   std::string error_;
 
   // Release one owned USM allocation and optionally retain its first cleanup exception.
-  template <typename T> static void release_one(T*& pointer, sycl::queue& queue,
-                                               const bool checked = false) {
-    if (!pointer)
-      return;
+  template <typename T> static void release_one(T*& pointer, sycl::queue& queue, const bool checked = false) {
+    if (!pointer) return;
     // A throwing free may already have retired it; never retry the same pointer.
     T* allocation = pointer;
     pointer = nullptr;
     try {
       sycl::free(allocation, queue);
     } catch (...) {
-      if (checked)
-        throw;
+      if (checked) throw;
     }
   }
 
@@ -937,11 +855,9 @@ class NexaPowSyclSearch {
 
   // Grow the staged nonce scratch as one allocation group and unwind incomplete setup.
   void allocate_buffers(sycl::queue& queue, const uint32_t count) {
-    if (count <= capacity_ && result_)
-      return;
+    if (count <= capacity_ && result_) return;
     release_buffers(queue);
-    const size_t blocks =
-        (static_cast<size_t>(count) + sycl_pipeline::kWorkGroup - 1u) / sycl_pipeline::kWorkGroup;
+    const size_t blocks = (static_cast<size_t>(count) + sycl_pipeline::kWorkGroup - 1u) / sycl_pipeline::kWorkGroup;
     try {
       private_keys_ = sycl::malloc_device<U256>(count, queue);
       nonce_keys_ = sycl::malloc_device<U256>(count, queue);
@@ -957,9 +873,8 @@ class NexaPowSyclSearch {
       inverses_ = sycl::malloc_device<Field>(blocks, queue);
       target_ = sycl::malloc_device<uint8_t>(32, queue);
       result_ = sycl::malloc_device<SearchResult>(1, queue);
-      if (!private_keys_ || !nonce_keys_ || !h1_ || !valid_ || !public_.x || !public_.y ||
-          !public_.z || !nonce_.x || !nonce_.y || !nonce_.z || !products_ || !inverses_ ||
-          !target_ || !result_)
+      if (!private_keys_ || !nonce_keys_ || !h1_ || !valid_ || !public_.x || !public_.y || !public_.z || !nonce_.x ||
+          !nonce_.y || !nonce_.z || !products_ || !inverses_ || !target_ || !result_)
         throw std::string("NexaPoW staged SYCL buffer allocation failed");
     } catch (...) {
       release_buffers(queue);
@@ -969,18 +884,15 @@ class NexaPowSyclSearch {
   }
 
   // Build the selected fixed-base generator table, then normalize its points with batched inversion.
-  bool setup_tables(sycl::queue& queue, const sycl_pipeline::TableLayout layout,
-                    std::string& failure) {
+  bool setup_tables(sycl::queue& queue, const sycl_pipeline::TableLayout layout, std::string& failure) {
     Affine* compact = nullptr;
     Affine* shifted = nullptr;
     try {
       compact = sycl::malloc_device<Affine>(sycl_pipeline::kCompactPoints, queue);
       shifted = sycl::malloc_device<Affine>(7u * sycl_pipeline::kCompactPoints, queue);
-      if (!compact || !shifted)
-        throw std::string("NexaPoW staged SYCL seed-table allocation failed");
+      if (!compact || !shifted) throw std::string("NexaPoW staged SYCL seed-table allocation failed");
       table_ = sycl::malloc_device<Affine>(sycl_pipeline::table_points(layout), queue);
-      if (!table_)
-        throw std::string("NexaPoW staged SYCL table allocation failed");
+      if (!table_) throw std::string("NexaPoW staged SYCL table allocation failed");
     } catch (...) {
       // Allocation-only absence is recoverable: no table commands have been submitted yet.
       release_one(compact, queue);
@@ -994,51 +906,46 @@ class NexaPowSyclSearch {
     try {
       queue.memcpy(compact, kGeneratorWindow8, sizeof(kGeneratorWindow8));
       queue.submit([&](sycl::handler& handler) {
-        handler.parallel_for<sycl_pipeline::ShiftedTableKernel>(
-            sycl::range<1>(7u * sycl_pipeline::kCompactPoints),
-            [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-              const uint32_t ordinal = id[0], bank = ordinal / sycl_pipeline::kCompactPoints;
-              const uint32_t within = ordinal % sycl_pipeline::kCompactPoints;
-              const uint32_t row = within / 255u, digit = within % 255u + 1u;
-              const uint32_t shift = bank + 1u, low = (digit << shift) & 255u;
-              const uint32_t high = digit >> (8u - shift);
-              sycl_pipeline::CurvePoint sum = sycl_pipeline::infinity();
-              if (low)
-                sum = sycl_pipeline::add_affine(sum, compact[row * 255u + low - 1u].x,
-                                                compact[row * 255u + low - 1u].y);
-              if (high && row + 1u != 32u)
-                sum = sycl_pipeline::add_affine(sum, compact[(row + 1u) * 255u + high - 1u].x,
-                                                compact[(row + 1u) * 255u + high - 1u].y);
-              shifted[ordinal] = high && row + 1u == 32u ? Affine{} : sycl_pipeline::affine(sum);
-            });
+        handler.parallel_for<sycl_pipeline::ShiftedTableKernel>(sycl::range<1>(7u * sycl_pipeline::kCompactPoints),
+                                                                [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+          const uint32_t ordinal = id[0], bank = ordinal / sycl_pipeline::kCompactPoints;
+          const uint32_t within = ordinal % sycl_pipeline::kCompactPoints;
+          const uint32_t row = within / 255u, digit = within % 255u + 1u;
+          const uint32_t shift = bank + 1u, low = (digit << shift) & 255u;
+          const uint32_t high = digit >> (8u - shift);
+          sycl_pipeline::CurvePoint sum = sycl_pipeline::infinity();
+          if (low)
+            sum = sycl_pipeline::add_affine(sum, compact[row * 255u + low - 1u].x, compact[row * 255u + low - 1u].y);
+          if (high && row + 1u != 32u)
+            sum = sycl_pipeline::add_affine(sum, compact[(row + 1u) * 255u + high - 1u].x,
+                                            compact[(row + 1u) * 255u + high - 1u].y);
+          shifted[ordinal] = high && row + 1u == 32u ? Affine{} : sycl_pipeline::affine(sum);
+        });
       });
       for (uint32_t window = 0; window != layout.total_rows; ++window) {
-        const uint32_t entries = sycl_pipeline::table_entries(
-            sycl_pipeline::table_bits(layout, window));
+        const uint32_t entries = sycl_pipeline::table_entries(sycl_pipeline::table_bits(layout, window));
         Affine* output = table_ + sycl_pipeline::table_offset(layout, window);
         queue.submit([&](sycl::handler& handler) {
-          handler.parallel_for<sycl_pipeline::LargeTableKernel>(
-              sycl::range<1>(entries), [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-                const uint32_t ordinal = id[0];
-                const uint32_t digit = ordinal + 1u;
-                const uint32_t start = sycl_pipeline::table_start(layout, window);
-                const uint32_t shift = start & 7u, row = start / 8u;
-                const Affine* input =
-                    shift ? shifted + (shift - 1u) * sycl_pipeline::kCompactPoints : compact;
-                sycl_pipeline::CurvePoint sum = sycl_pipeline::infinity();
-                for (uint32_t part = 0; part != 3u; ++part) {
-                  const uint32_t part_digit = (digit >> (8u * part)) & 255u;
-                  if (part_digit)
-                    sum = sycl_pipeline::add_affine(sum,
-                                                    input[(row + part) * 255u + part_digit - 1u].x,
-                                                    input[(row + part) * 255u + part_digit - 1u].y);
-                }
-                output[ordinal] = sycl_pipeline::affine(sum);
-              });
+          handler.parallel_for<sycl_pipeline::LargeTableKernel>(sycl::range<1>(entries),
+                                                                [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+            const uint32_t ordinal = id[0];
+            const uint32_t digit = ordinal + 1u;
+            const uint32_t start = sycl_pipeline::table_start(layout, window);
+            const uint32_t shift = start & 7u, row = start / 8u;
+            const Affine* input = shift ? shifted + (shift - 1u) * sycl_pipeline::kCompactPoints : compact;
+            sycl_pipeline::CurvePoint sum = sycl_pipeline::infinity();
+            for (uint32_t part = 0; part != 3u; ++part) {
+              const uint32_t part_digit = (digit >> (8u * part)) & 255u;
+              if (part_digit)
+                sum = sycl_pipeline::add_affine(sum, input[(row + part) * 255u + part_digit - 1u].x,
+                                                input[(row + part) * 255u + part_digit - 1u].y);
+            }
+            output[ordinal] = sycl_pipeline::affine(sum);
+          });
         });
       }
-      const U256 check_scalar{{0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
-                               0xffffffffu, 0xffffffffu, 0xffffffffu}};
+      const U256 check_scalar{
+          {0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu}};
       const Affine* table = table_;
       const sycl::event table_check = queue.submit([&](sycl::handler& handler) {
         handler.single_task<sycl_pipeline::TableCheckKernel>([=]() MOM_SYCL_KERNEL_ARGS_RESTRICT {
@@ -1074,27 +981,21 @@ public:
     return layout_.wide_bits == sycl_pipeline::kLargeTable.wide_bits ? "large" : "small";
   }
 
-  uint32_t table_points() const {
-    return sycl_pipeline::table_points(layout_);
-  }
+  uint32_t table_points() const { return sycl_pipeline::table_points(layout_); }
 
-  uint64_t table_bytes() const {
-    return static_cast<uint64_t>(table_points()) * sizeof(Affine);
-  }
+  uint64_t table_bytes() const { return static_cast<uint64_t>(table_points()) * sizeof(Affine); }
 
   // Choose a capacity-compatible fixed-base table and initialize it before staged search.
   bool ensure(sycl::queue& queue, const sycl::device& device, std::string* reason = nullptr) {
     if (checked_) {
-      if (reason)
-        *reason = error_;
+      if (reason) *reason = error_;
       return enabled_;
     }
     const uint64_t memory = device.get_info<sycl::info::device::global_mem_size>();
     if (memory < (uint64_t{5} << 30)) {
       checked_ = true;
       error_ = "the staged SYCL table requires at least 5 GiB of device memory";
-      if (reason)
-        *reason = error_;
+      if (reason) *reason = error_;
       return false;
     }
 
@@ -1116,20 +1017,17 @@ public:
     };
 
     std::string first_failure;
-    if (!try_setup(preferred, first_failure) &&
-        preferred.wide_bits == sycl_pipeline::kLargeTable.wide_bits) {
+    if (!try_setup(preferred, first_failure) && preferred.wide_bits == sycl_pipeline::kLargeTable.wide_bits) {
       const std::string large_failure = first_failure;
       std::string small_failure;
       if (!try_setup(sycl_pipeline::kSmallTable, small_failure))
-        error_ = "large table setup failed: " + large_failure + "; small table setup failed: " +
-                 small_failure;
+        error_ = "large table setup failed: " + large_failure + "; small table setup failed: " + small_failure;
     } else if (!first_failure.empty()) {
       error_ = first_failure;
     }
     // Latch only a completed setup decision, never a submitted-work exception.
     checked_ = true;
-    if (reason)
-      *reason = error_;
+    if (reason) *reason = error_;
     return enabled_;
   }
 
@@ -1142,20 +1040,19 @@ public:
 
   // Run the staged hash, ECC, batch-inversion, and signature pipeline for the requested nonce batch.
   // Returns how many candidate nonces (at most kCapacity) it wrote; the host re-verifies each.
-  uint32_t search(sycl::queue& queue, const uint8_t header[32], const uint8_t extranonce[8],
-                  const uint64_t first_nonce, const uint8_t target[32], const uint32_t count,
-                  const unsigned extra_bytes, uint64_t found_nonces[SearchResult::kCapacity]) {
+  uint32_t search(sycl::queue& queue, const uint8_t header[32], const uint8_t extranonce[8], const uint64_t first_nonce,
+                  const uint8_t target[32], const uint32_t count, const unsigned extra_bytes,
+                  uint64_t found_nonces[SearchResult::kCapacity]) {
     using namespace sycl_pipeline;
     // Diagnostic: time each stage of the second search (the first one includes setup).
     const bool stats = mom_env_flag("MOM_NEXAPOW_STATS").value_or(false) && searches_++ == 1u;
     // Linux Alchemist runs SHA256d and RFC6979 faster in separate kernels.
     const auto device = queue.get_device();
-    const bool split_hash = mom_env_flag("MOM_NEXAPOW_SPLIT_HASH").value_or(
-        !sycl_is_level_zero_gpu(device) || mom_is_linux_alchemist(device));
+    const bool split_hash = mom_env_flag("MOM_NEXAPOW_SPLIT_HASH")
+                                .value_or(!sycl_is_level_zero_gpu(device) || mom_is_linux_alchemist(device));
     auto last = std::chrono::steady_clock::now();
     const auto mark = [&](const char* stage) {
-      if (!stats)
-        return;
+      if (!stats) return;
       queue.wait_and_throw();
       const auto now = std::chrono::steady_clock::now();
       std::fprintf(stderr, "NEXAPOW_SYCL_STATS %s=%.3fms\n", stage,
@@ -1179,48 +1076,42 @@ public:
       queue.submit([&](sycl::handler& handler) {
         handler.parallel_for<InitialHashKernel>(
             sycl::nd_range<1>(global, kWorkGroup),
-            [=](sycl::nd_item<1> item)
-                [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
-              const uint32_t ordinal = item.get_global_linear_id();
-              if (ordinal >= count)
-                return;
-              U256 h1_value{};
-              const U256 private_key = hash_work(context, first_nonce + ordinal, h1_value);
-              private_keys[ordinal] = private_key;
-              h1[ordinal] = h1_value;
-              valid[ordinal] = np_valid_scalar(private_key);
-            });
+            [=](sycl::nd_item<1> item) [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
+          const uint32_t ordinal = item.get_global_linear_id();
+          if (ordinal >= count) return;
+          U256 h1_value{};
+          const U256 private_key = hash_work(context, first_nonce + ordinal, h1_value);
+          private_keys[ordinal] = private_key;
+          h1[ordinal] = h1_value;
+          valid[ordinal] = np_valid_scalar(private_key);
+        });
       });
       queue.submit([&](sycl::handler& handler) {
         handler.parallel_for<Rfc6979Kernel>(
             sycl::nd_range<1>(global, kWorkGroup),
-            [=](sycl::nd_item<1> item)
-                [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
-              const uint32_t ordinal = item.get_global_linear_id();
-              if (ordinal >= count || !valid[ordinal])
-                return;
-              const U256 nonce_key = np_rfc6979(h1[ordinal], private_keys[ordinal]);
-              nonce_keys[ordinal] = nonce_key;
-              valid[ordinal] = np_valid_scalar(nonce_key);
-            });
+            [=](sycl::nd_item<1> item) [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
+          const uint32_t ordinal = item.get_global_linear_id();
+          if (ordinal >= count || !valid[ordinal]) return;
+          const U256 nonce_key = np_rfc6979(h1[ordinal], private_keys[ordinal]);
+          nonce_keys[ordinal] = nonce_key;
+          valid[ordinal] = np_valid_scalar(nonce_key);
+        });
       });
     } else
       queue.submit([&](sycl::handler& handler) {
-        handler.parallel_for<HashKernel>(
-            sycl::nd_range<1>(global, kWorkGroup),
-            [=](sycl::nd_item<1> item)
-                [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
-              const uint32_t ordinal = item.get_global_linear_id();
-              if (ordinal >= count)
-                return;
-              U256 h1_value{};
-              const U256 private_key = hash_work(context, first_nonce + ordinal, h1_value);
-              const U256 nonce_key = np_rfc6979(h1_value, private_key);
-              private_keys[ordinal] = private_key;
-              nonce_keys[ordinal] = nonce_key;
-              h1[ordinal] = h1_value;
-              valid[ordinal] = np_valid_scalar(private_key) && np_valid_scalar(nonce_key);
-            });
+        handler.parallel_for<HashKernel>(sycl::nd_range<1>(global, kWorkGroup),
+                                         [=](sycl::nd_item<1> item)
+                                             [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
+          const uint32_t ordinal = item.get_global_linear_id();
+          if (ordinal >= count) return;
+          U256 h1_value{};
+          const U256 private_key = hash_work(context, first_nonce + ordinal, h1_value);
+          const U256 nonce_key = np_rfc6979(h1_value, private_key);
+          private_keys[ordinal] = private_key;
+          nonce_keys[ordinal] = nonce_key;
+          h1[ordinal] = h1_value;
+          valid[ordinal] = np_valid_scalar(private_key) && np_valid_scalar(nonce_key);
+        });
       });
     mark("hash");
     const Planes public_points = public_, nonce_points = nonce_;
@@ -1229,112 +1120,93 @@ public:
     const uint8_t* device_target = target_;
     SearchResult* result = result_;
     queue.submit([&](sycl::handler& handler) {
-      handler.parallel_for<PublicCurveKernel>(
-          sycl::nd_range<1>(global, kPublicCurveWorkGroup),
-          [=](sycl::nd_item<1> item)
-              [[sycl::reqd_work_group_size(kPublicCurveWorkGroup)]]
-              MOM_SYCL_KERNEL_ARGS_RESTRICT {
-            const uint32_t ordinal = item.get_global_linear_id();
-            if (ordinal < count)
-              store_curve(multiply(private_keys[ordinal], table, layout), ordinal, public_points);
-          });
+      handler.parallel_for<PublicCurveKernel>(sycl::nd_range<1>(global, kPublicCurveWorkGroup),
+                                              [=](sycl::nd_item<1> item)
+                                                  [[sycl::reqd_work_group_size(kPublicCurveWorkGroup)]]
+                                                  MOM_SYCL_KERNEL_ARGS_RESTRICT {
+        const uint32_t ordinal = item.get_global_linear_id();
+        if (ordinal < count) store_curve(multiply(private_keys[ordinal], table, layout), ordinal, public_points);
+      });
     });
     mark("public");
     queue.submit([&](sycl::handler& handler) {
-      handler.parallel_for<NonceCurveKernel>(
-          sycl::nd_range<1>(global, kNonceCurveWorkGroup),
-          [=](sycl::nd_item<1> item)
-              [[sycl::reqd_work_group_size(kNonceCurveWorkGroup)]]
-              MOM_SYCL_KERNEL_ARGS_RESTRICT {
-            const uint32_t ordinal = item.get_global_linear_id();
-            if (ordinal < count && valid[ordinal])
-              store_curve(multiply(nonce_keys[ordinal], table, layout), ordinal, nonce_points);
-          });
+      handler.parallel_for<NonceCurveKernel>(sycl::nd_range<1>(global, kNonceCurveWorkGroup),
+                                             [=](sycl::nd_item<1> item)
+                                                 [[sycl::reqd_work_group_size(kNonceCurveWorkGroup)]]
+                                                 MOM_SYCL_KERNEL_ARGS_RESTRICT {
+        const uint32_t ordinal = item.get_global_linear_id();
+        if (ordinal < count && valid[ordinal])
+          store_curve(multiply(nonce_keys[ordinal], table, layout), ordinal, nonce_points);
+      });
     });
     mark("nonce");
     queue.submit([&](sycl::handler& handler) {
       sycl::local_accessor<Field, 1> tree(sycl::range<1>(2u * kWorkGroup), handler);
       handler.parallel_for<ProductsKernel>(
           sycl::nd_range<1>(global, kWorkGroup),
-          [=](sycl::nd_item<1> item)
-              [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
-            const uint32_t ordinal = item.get_global_linear_id(),
-                           lane = item.get_local_linear_id();
-            Field value = field_one();
-            if (ordinal < count && valid[ordinal])
-              value = field_mul(public_points.z[ordinal], nonce_points.z[ordinal]);
-            tree[kWorkGroup + lane] = value;
-            item.barrier(sycl::access::fence_space::local_space);
-            tree_up(item, tree);
-            if (!lane)
-              products[item.get_group_linear_id()] = tree[1];
-          });
+          [=](sycl::nd_item<1> item) [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
+        const uint32_t ordinal = item.get_global_linear_id(), lane = item.get_local_linear_id();
+        Field value = field_one();
+        if (ordinal < count && valid[ordinal]) value = field_mul(public_points.z[ordinal], nonce_points.z[ordinal]);
+        tree[kWorkGroup + lane] = value;
+        item.barrier(sycl::access::fence_space::local_space);
+        tree_up(item, tree);
+        if (!lane) products[item.get_group_linear_id()] = tree[1];
+      });
     });
     mark("products");
     const uint32_t blocks = static_cast<uint32_t>(global / kWorkGroup);
-    const size_t inverse_global =
-        (static_cast<size_t>(blocks) + kWorkGroup - 1u) / kWorkGroup * kWorkGroup;
+    const size_t inverse_global = (static_cast<size_t>(blocks) + kWorkGroup - 1u) / kWorkGroup * kWorkGroup;
     queue.submit([&](sycl::handler& handler) {
       sycl::local_accessor<Field, 1> tree(sycl::range<1>(2u * kWorkGroup), handler);
-      handler.parallel_for<BlockInverseKernel>(
-          sycl::nd_range<1>(inverse_global, kWorkGroup),
-          [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-            const uint32_t ordinal = item.get_global_linear_id(), lane = item.get_local_linear_id();
-            tree[kWorkGroup + lane] = ordinal < blocks ? products[ordinal] : field_one();
-            item.barrier(sycl::access::fence_space::local_space);
-            tree_up(item, tree);
-            if (!lane)
-              tree[1] = field_inverse(tree[1]);
-            tree_root_barrier(item);
-            tree_down(item, tree);
-            if (ordinal < blocks)
-              inverses[ordinal] = tree[kWorkGroup + lane];
-          });
+      handler.parallel_for<BlockInverseKernel>(sycl::nd_range<1>(inverse_global, kWorkGroup),
+                                               [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+        const uint32_t ordinal = item.get_global_linear_id(), lane = item.get_local_linear_id();
+        tree[kWorkGroup + lane] = ordinal < blocks ? products[ordinal] : field_one();
+        item.barrier(sycl::access::fence_space::local_space);
+        tree_up(item, tree);
+        if (!lane) tree[1] = field_inverse(tree[1]);
+        tree_root_barrier(item);
+        tree_down(item, tree);
+        if (ordinal < blocks) inverses[ordinal] = tree[kWorkGroup + lane];
+      });
     });
     mark("inverse");
     const sycl::event finish = queue.submit([&](sycl::handler& handler) {
       sycl::local_accessor<Field, 1> tree(sycl::range<1>(2u * kWorkGroup), handler);
-      handler.parallel_for<FinishKernel>(
-          sycl::nd_range<1>(global, kWorkGroup),
-          [=](sycl::nd_item<1> item)
-              [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
-            const uint32_t ordinal = item.get_global_linear_id(), lane = item.get_local_linear_id();
-            Field value = field_one();
-            const bool active = ordinal < count && valid[ordinal];
-            if (active)
-              value = field_mul(public_points.z[ordinal], nonce_points.z[ordinal]);
-            tree[kWorkGroup + lane] = value;
-            item.barrier(sycl::access::fence_space::local_space);
-            tree_up(item, tree);
-            if (!lane)
-              tree[1] = inverses[item.get_group_linear_id()];
-            tree_root_barrier(item);
-            tree_down(item, tree);
-            if (!active)
-              return;
-            const Field product_inverse = tree[kWorkGroup + lane];
-            const Field public_inverse = field_mul(nonce_points.z[ordinal], product_inverse);
-            const Field nonce_inverse = field_mul(public_points.z[ordinal], product_inverse);
-            const U256 public_x =
-                field_to_u256(field_mul(public_points.x[ordinal], public_inverse));
-            const U256 public_y =
-                field_to_u256(field_mul(public_points.y[ordinal], public_inverse));
-            const U256 nonce_x = field_to_u256(field_mul(nonce_points.x[ordinal], nonce_inverse));
-            finish_signature(ordinal, first_nonce, public_x, public_y.w[0] & 1u, nonce_x,
-                             nonce_points.y[ordinal], nonce_points.z[ordinal], h1[ordinal],
-                             private_keys[ordinal], nonce_keys[ordinal], device_target, result);
-          });
+      handler.parallel_for<FinishKernel>(sycl::nd_range<1>(global, kWorkGroup),
+                                         [=](sycl::nd_item<1> item)
+                                             [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
+        const uint32_t ordinal = item.get_global_linear_id(), lane = item.get_local_linear_id();
+        Field value = field_one();
+        const bool active = ordinal < count && valid[ordinal];
+        if (active) value = field_mul(public_points.z[ordinal], nonce_points.z[ordinal]);
+        tree[kWorkGroup + lane] = value;
+        item.barrier(sycl::access::fence_space::local_space);
+        tree_up(item, tree);
+        if (!lane) tree[1] = inverses[item.get_group_linear_id()];
+        tree_root_barrier(item);
+        tree_down(item, tree);
+        if (!active) return;
+        const Field product_inverse = tree[kWorkGroup + lane];
+        const Field public_inverse = field_mul(nonce_points.z[ordinal], product_inverse);
+        const Field nonce_inverse = field_mul(public_points.z[ordinal], product_inverse);
+        const U256 public_x = field_to_u256(field_mul(public_points.x[ordinal], public_inverse));
+        const U256 public_y = field_to_u256(field_mul(public_points.y[ordinal], public_inverse));
+        const U256 nonce_x = field_to_u256(field_mul(nonce_points.x[ordinal], nonce_inverse));
+        finish_signature(ordinal, first_nonce, public_x, public_y.w[0] & 1u, nonce_x, nonce_points.y[ordinal],
+                         nonce_points.z[ordinal], h1[ordinal], private_keys[ordinal], nonce_keys[ordinal],
+                         device_target, result);
+      });
     });
     // Do not submit the host copy behind the search: some runtimes busy-spin during that
     // submission. Complete the final kernel with the shared low-CPU wait first.
     sycl_wait_and_throw(finish, queue.get_device());
     mark("finish");
     sycl_wait_and_throw(queue.memcpy(&found, result_, sizeof(found)), queue.get_device());
-    if (!found.count)
-      return 0;
+    if (!found.count) return 0;
     const uint32_t candidates = std::min(found.count, SearchResult::kCapacity);
-    for (uint32_t index = 0; index < candidates; ++index)
-      found_nonces[index] = found.nonce[index];
+    for (uint32_t index = 0; index < candidates; ++index) found_nonces[index] = found.nonce[index];
     return candidates;
   }
 };

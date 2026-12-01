@@ -801,9 +801,7 @@ test.describe("Unused CUDA cleanup isolation", {skip: process.platform !== "linu
         assert.equal(run.status, 0, run.error?.message || run.stderr);
       }
       for (const [mode, label] of ["unused", "module only", "completion event only", "context only", "retained primary only", "start event only", "all resources"].entries()) {
-        test(`${label}: no foreign-driver probe and idempotent release`, () => {
-          execute(mode);
-        });
+        test(`${label}: no foreign-driver probe and idempotent release`, () => {execute(mode);});
       }
     });
   }
@@ -893,7 +891,7 @@ test.describe("Native GPU Core build boundary", () => {
   });
   test("native mode retires SYCL state after draining Core workers", () => {
     const host = read("runtime/host.cpp");
-    assert.match(host, /release_console_bindings\(SHConsoleContext \*context\) \{\s*mom::runtime::closeLoop\(context\);[\s\S]*?sycl_cleanup\(\);/);
+    assert.match(host, /release_console_bindings\(SHConsoleContext\s*\*\s*context\)\s*\{\s*mom::runtime::closeLoop\(context\);[\s\S]*?sycl_cleanup\(\);/);
   });
   test("the complete graph and primitive use the same reviewed runtime configuration", () => {
     const build = read("scripts/native-gpu-build.js");

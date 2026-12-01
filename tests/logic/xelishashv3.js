@@ -47,12 +47,10 @@ test("XELIS v3 jobs infer the versioned subscribe and authorize protocol", async
     assert.equal(jobMessage.algo, "xelishashv3");
     assert.equal(jobMessage.submit_mode, "xelis");
     assert.equal(jobMessage.job_id, jobId);
-    assert.equal(jobMessage.blob,
-      header + "0000019726D97F49" + "00".repeat(8) + extraNonce + publicKey);
+    assert.equal(jobMessage.blob, header + "0000019726D97F49" + "00".repeat(8) + extraNonce + publicKey);
     assert.equal(jobMessage.noncebytes, 8);
     assert.equal(jobMessage.nonceoffset, 40);
-    assert.equal(jobMessage.target,
-      (((1n << 256n) - 1n) / 512n).toString(16).padStart(64, "0"));
+    assert.equal(jobMessage.target, (((1n << 256n) - 1n) / 512n).toString(16).padStart(64, "0"));
 
     socket.emit("data", Buffer.from(JSON.stringify({jsonrpc: "2.0", id: 4, method: "mining.ping"}) + "\n"));
     assert.ok(writes[2]);
@@ -138,8 +136,7 @@ test("XELIS legacy v3 alias accepts extranonce and public-key updates", async ()
     assert.ok(writes[1]);
     assert.ok(jobMessage);
     assert.deepEqual(writes[1].params, ["xel:wallet", "mom", "x"]);
-    assert.equal(jobMessage.blob, "aa".repeat(32) + "0000000000000001" + "00".repeat(8) +
-      newExtraNonce + newPublicKey);
+    assert.equal(jobMessage.blob, "aa".repeat(32) + "0000000000000001" + "00".repeat(8) + newExtraNonce + newPublicKey);
   });
 });
 
@@ -185,10 +182,7 @@ test("XELIS rejects invalid pool difficulty before building a job", async () => 
         {jsonrpc: "2.0", id: 1, result: ["session", extraNonce, 32, publicKey]},
         {jsonrpc: "2.0", id: 2, result: true},
         {method: "mining.set_difficulty", params: [difficulty]},
-        {
-          method: "mining.notify",
-          params: ["aa".repeat(16), "1", "11".repeat(32), "xel/v3", true],
-        },
+        {method: "mining.notify", params: ["aa".repeat(16), "1", "11".repeat(32), "xel/v3", true]},
       ].map((message) => JSON.stringify(message)).join("\n") + "\n"));
       assert.equal(socket.destroyed, true, String(difficulty));
     });
@@ -214,16 +208,12 @@ test("XELIS keeps full 256-bit pool difficulty exact", async () => {
       {jsonrpc: "2.0", id: 1, result: ["session", extraNonce, 32, publicKey]},
       {jsonrpc: "2.0", id: 2, result: true},
       {method: "mining.set_difficulty", params: [difficulty]},
-      {
-        method: "mining.notify",
-        params: ["aa".repeat(16), "1", "11".repeat(32), "xel/v3", true],
-      },
+      {method: "mining.notify", params: ["aa".repeat(16), "1", "11".repeat(32), "xel/v3", true]},
     ].map((message) => JSON.stringify(message)).join("\n") + "\n"));
 
     assert.ok(jobMessage);
     assert.equal(poolConfig.job_state.xelis_difficulty, difficulty);
-    assert.equal(jobMessage.target,
-      (((1n << 256n) - 1n) / BigInt(difficulty)).toString(16).padStart(64, "0"));
+    assert.equal(jobMessage.target, (((1n << 256n) - 1n) / BigInt(difficulty)).toString(16).padStart(64, "0"));
     assert.equal(jobMessage.difficulty, undefined);
   });
 });
@@ -331,8 +321,7 @@ test("XELIS submit preserves a numeric pool job ID", async () => {
     },
   });
 
-  assert.deepEqual(miner.poolWrites[0]?.json.params,
-    ["worker", 0, "0011223344556677"]);
+  assert.deepEqual(miner.poolWrites[0]?.json.params, ["worker", 0, "0011223344556677"]);
 });
 
 test("XELIS jobs keep the 112-byte blob and nonce offset", async () => {

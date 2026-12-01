@@ -91,11 +91,7 @@ async function checkBatch(core, definition) {
       clearTimeout(timer);
       if (failure) {
         reject(failure);
-      } else if (!checked) {
-        reject(new Error("Worker closed before scalar verification"));
-      } else {
-        resolve(null);
-      }
+      } else if (!checked) {reject(new Error("Worker closed before scalar verification"));} else {resolve(null);}
     }, (error) => {
       clearTimeout(timer);
       reject(error);

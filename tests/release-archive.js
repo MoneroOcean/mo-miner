@@ -35,12 +35,9 @@ test.describe("Release archive contracts", {concurrency: false}, () => {
       assert.ok(windows.includes(file), `package-windows.ps1 must ship ${file}`);
     }
   });
-  const PACKAGE_SCRIPT = path.join(repo, "scripts",
-    "package-linux-combined.sh");
-  const LINUX_RELEASE_TEST_SCRIPT = path.join(repo, "scripts",
-    "test-release-linux.sh");
-  const WINDOWS_RELEASE_TEST_SCRIPT = path.join(repo, "scripts",
-    "test-release-windows.ps1");
+  const PACKAGE_SCRIPT = path.join(repo, "scripts", "package-linux-combined.sh");
+  const LINUX_RELEASE_TEST_SCRIPT = path.join(repo, "scripts", "test-release-linux.sh");
+  const WINDOWS_RELEASE_TEST_SCRIPT = path.join(repo, "scripts", "test-release-windows.ps1");
   const RELEASE_ROOT = `mom-v${require(path.join(repo, "package.json")).version}`;
   const KAWPOW_DEVICE_MEMBER = "libs/dpcpp/kawpow_device.inc";
   const KAWPOW_KECCAK_MEMBER = "libs/dpcpp/kawpow_keccak.inc";
@@ -69,13 +66,7 @@ test.describe("Release archive contracts", {concurrency: false}, () => {
 
   /** @param {string} command @returns {string} */
   function makeDriver(command) {
-    return [
-      "#!/usr/bin/env bash",
-      "set -euo pipefail",
-      'libs_dir="$1"',
-      command,
-      "",
-    ].join("\n");
+    return ["#!/usr/bin/env bash", "set -euo pipefail", 'libs_dir="$1"', command, ""].join("\n");
   }
 
   /**
@@ -123,11 +114,7 @@ test.describe("Release archive contracts", {concurrency: false}, () => {
   function validateLinuxArchive(archive, workDirectory, extraEnv = {}) {
     return run("bash", [LINUX_RELEASE_TEST_SCRIPT, archive], {
       cwd: repo,
-      env: {...process.env,
-        MOM_RELEASE_ARCHIVE_VALIDATION_ONLY: "1",
-        MOM_RELEASE_TEST_DIR: workDirectory,
-        ...extraEnv,
-      },
+      env: {...process.env, MOM_RELEASE_ARCHIVE_VALIDATION_ONLY: "1", MOM_RELEASE_TEST_DIR: workDirectory, ...extraEnv},
     });
   }
 
@@ -135,9 +122,7 @@ test.describe("Release archive contracts", {concurrency: false}, () => {
  * @param {string} [transform] */
   function createTarArchive(archive, baseDirectory, entries, transform) {
     const args = ["-C", baseDirectory, "-czf", archive];
-    if (transform) {
-      args.push("--transform", transform);
-    }
+    if (transform) {args.push("--transform", transform);}
     args.push(...entries);
     const result = run("tar", args);
     assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -161,9 +146,7 @@ test.describe("Release archive contracts", {concurrency: false}, () => {
     assert.equal(result.status, 0, result.stdout + result.stderr);
   }
 
-  test("release archive validation enforces the versioned canonical root", {
-    skip: process.platform === "win32",
-  }, () => {
+  test("release archive validation enforces the versioned canonical root", {skip: process.platform === "win32"}, () => {
     const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-validation-"));
     try {
       const packageDirectory = path.join(fixture, RELEASE_ROOT);
@@ -219,15 +202,9 @@ test.describe("Release archive contracts", {concurrency: false}, () => {
       ];
       for (const [label, entries, transform, expected] of cases) {
         const archive = path.join(fixture, `${label.replaceAll(" ", "-")}.tgz`);
-        if (label === "wrong root") {
-          fs.mkdirSync(path.join(fixture, "mom-vwrong"));
-        }
-        if (label === "multiple roots") {
-          fs.mkdirSync(path.join(fixture, "second"));
-        }
-        if (label === "missing root entry") {
-          fs.writeFileSync(path.join(fixture, "payload.txt"), "fixture payload\n");
-        }
+        if (label === "wrong root") {fs.mkdirSync(path.join(fixture, "mom-vwrong"));}
+        if (label === "multiple roots") {fs.mkdirSync(path.join(fixture, "second"));}
+        if (label === "missing root entry") {fs.writeFileSync(path.join(fixture, "payload.txt"), "fixture payload\n");}
         createTarArchive(archive, fixture, entries, transform);
         const result = validateLinuxArchive(archive, path.join(fixture, `mom-release-${label.replaceAll(" ", "-")}`));
         assert.notEqual(result.status, 0, `${label} unexpectedly accepted`);
@@ -245,8 +222,7 @@ test.describe("Release archive contracts", {concurrency: false}, () => {
     try {
       const packageDirectory = path.join(fixture, RELEASE_ROOT);
       fs.mkdirSync(path.join(packageDirectory, "libs", "dpcpp"), {recursive: true});
-      fs.writeFileSync(path.join(packageDirectory, KAWPOW_DEVICE_MEMBER),
-        "fixture kawpow device\n");
+      fs.writeFileSync(path.join(packageDirectory, KAWPOW_DEVICE_MEMBER), "fixture kawpow device\n");
       const missingArchive = path.join(fixture, "missing.tgz");
       createTarArchive(missingArchive, fixture, [RELEASE_ROOT]);
       const missing = validateLinuxArchive(missingArchive, path.join(fixture, "mom-release-missing"), {
@@ -255,8 +231,7 @@ test.describe("Release archive contracts", {concurrency: false}, () => {
       assert.notEqual(missing.status, 0);
       assert.match(missing.stderr, /missing nonempty dpcpp\/kawpow_keccak\.inc/);
 
-      fs.writeFileSync(path.join(packageDirectory, KAWPOW_KECCAK_MEMBER),
-        "fixture kawpow keccak\n");
+      fs.writeFileSync(path.join(packageDirectory, KAWPOW_KECCAK_MEMBER), "fixture kawpow keccak\n");
       fs.writeFileSync(path.join(packageDirectory, KAWPOW_DEVICE_MEMBER), "");
       const emptyArchive = path.join(fixture, "empty.tgz");
       createTarArchive(emptyArchive, fixture, [RELEASE_ROOT]);
@@ -289,9 +264,7 @@ test.describe("Release archive contracts", {concurrency: false}, () => {
     }
   });
 
-  test("Linux release archive validation uses its private archive copy", {
-    skip: process.platform === "win32",
-  }, () => {
+  test("Linux release archive validation uses its private archive copy", {skip: process.platform === "win32"}, () => {
     const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-private-copy-"));
     try {
       const packageDirectory = path.join(fixture, RELEASE_ROOT);
@@ -440,9 +413,7 @@ ConvertTo-Json -InputObject $results -Compress
     assert.doesNotMatch(example, /test-windows-unified-release\.ps1/);
   });
 
-  test("Linux release packager uses only tag refs as implicit versions", {
-    skip: process.platform === "win32",
-  }, () => {
+  test("Linux release packager uses only tag refs as implicit versions", {skip: process.platform === "win32"}, () => {
     const source = fs.readFileSync(PACKAGE_SCRIPT, "utf8");
     const boundary = source.indexOf("\nroot=");
     assert.notEqual(boundary, -1, "version selection boundary is missing");
@@ -580,9 +551,7 @@ ConvertTo-Json -InputObject $results -Compress
         fs.mkdirSync(path.dirname(oldArchiveTarget), {recursive: true});
         fs.writeFileSync(oldArchiveTarget, "old archive\n");
         fs.symlinkSync(path.relative(archiveDirectory, oldArchiveTarget), archive);
-      } else if (options.existing) {
-        fs.writeFileSync(archive, "old archive\n");
-      }
+      } else if (options.existing) {fs.writeFileSync(archive, "old archive\n");}
       fs.writeFileSync(script, makePublicationHarness(source));
       fs.chmodSync(script, 0o755);
 
@@ -632,8 +601,7 @@ ConvertTo-Json -InputObject $results -Compress
   }, () => {
     const source = fs.readFileSync(PACKAGE_SCRIPT, "utf8");
     const packagingLine = source.split("\n").find(line =>
-      line.includes('"$libs_dir/oneapi/mom.node"') &&
-    line.includes('"$libs_dir/mom.node"'));
+      line.includes('"$libs_dir/oneapi/mom.node"') && line.includes('"$libs_dir/mom.node"'));
     assert.ok(packagingLine, "compatibility mom.node packaging command is missing");
 
     const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-archive-"));
@@ -689,9 +657,7 @@ ConvertTo-Json -InputObject $results -Compress
       {name: "an explicit backend override", devices: [["0x10de", "0x1df6"], ["0x1013", "0x00b8"]], override: "opencl", backend: "opencl", key: "dpcpp-opencl"},
     ];
     for (const entry of autoDetectCases) {
-      test(`Linux release launcher vendor autodetection: ${entry.name}`, {
-        skip: process.platform === "win32",
-      }, () => {
+      test(`Linux release launcher vendor autodetection: ${entry.name}`, {skip: process.platform === "win32"}, () => {
         const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-autodetect-"));
         try {
           const sysfs = path.join(fixture, "pci");
@@ -744,11 +710,7 @@ ConvertTo-Json -InputObject $results -Compress
         fs.chmodSync(executable, 0o755);
 
         const cpu = run(launcher, ["algos"], {
-          env: {
-            PATH: process.env["PATH"] ?? "",
-            MOM_GPU_BACKEND: "opencl",
-            MOM_OPENCL_DEVICE_TYPE: "cpu",
-          },
+          env: {PATH: process.env["PATH"] ?? "", MOM_GPU_BACKEND: "opencl", MOM_OPENCL_DEVICE_TYPE: "cpu"},
         });
         assert.equal(cpu.status, 0, cpu.stdout + cpu.stderr);
         assert.deepEqual(cpu.stdout.trim().split(/\r?\n/), [
@@ -756,11 +718,7 @@ ConvertTo-Json -InputObject $results -Compress
         ]);
 
         const gpu = run(launcher, ["algos"], {
-          env: {
-            PATH: process.env["PATH"] ?? "",
-            MOM_COMMAND: "custom-mom",
-            MOM_GPU_BACKEND: "opencl",
-          },
+          env: {PATH: process.env["PATH"] ?? "", MOM_COMMAND: "custom-mom", MOM_GPU_BACKEND: "opencl"},
         });
         assert.equal(gpu.status, 0, gpu.stdout + gpu.stderr);
         assert.deepEqual(gpu.stdout.trim().split(/\r?\n/), [
@@ -768,11 +726,7 @@ ConvertTo-Json -InputObject $results -Compress
         ]);
 
         const invalid = run(launcher, [], {
-          env: {
-            PATH: process.env["PATH"] ?? "",
-            MOM_GPU_BACKEND: "opencl",
-            MOM_OPENCL_DEVICE_TYPE: "accelerator",
-          },
+          env: {PATH: process.env["PATH"] ?? "", MOM_GPU_BACKEND: "opencl", MOM_OPENCL_DEVICE_TYPE: "accelerator"},
         });
         assert.equal(invalid.status, 2, invalid.stdout + invalid.stderr);
         assert.match(invalid.stderr, /MOM_OPENCL_DEVICE_TYPE must be gpu or cpu/);
@@ -808,8 +762,7 @@ ConvertTo-Json -InputObject $results -Compress
         assert.equal(dpcpp.status, 0, dpcpp.stdout + dpcpp.stderr);
         assert.deepEqual(dpcpp.stdout.trim().split(/\r?\n/), [
           path.join(fixture, "libs", "dpcpp", "mom.node"), "",
-          [path.join(fixture, "libs", "dpcpp"),
-            path.join(fixture, "libs", "dpcpp", "hipSYCL"), "/host/lib"].join(":"),
+          [path.join(fixture, "libs", "dpcpp"), path.join(fixture, "libs", "dpcpp", "hipSYCL"), "/host/lib"].join(":"),
         ]);
         assert.doesNotMatch(dpcpp.stdout, /oneapi/);
 
@@ -946,9 +899,7 @@ ConvertTo-Json -InputObject $results -Compress
           PATH: `${fakeBin}${path.delimiter}${process.env["PATH"] || ""}`,
         };
         delete env["MOM_RELEASE_QEMU_CHILD"];
-        const result = spawnSync(wrapper, [mode], {
-          cwd: packageDir, env, encoding: "utf8", timeout: 30000,
-        });
+        const result = spawnSync(wrapper, [mode], {cwd: packageDir, env, encoding: "utf8", timeout: 30000});
         const qemuTrace = fs.existsSync(qemuLog) ? fs.readFileSync(qemuLog, "utf8") : "<missing>";
         assert.equal(result.error, undefined,
           `${mode}: ${result.error?.message || "spawn failed"}\n${result.stdout}\n${result.stderr}\n${qemuTrace}`);
@@ -969,8 +920,7 @@ ConvertTo-Json -InputObject $results -Compress
   }, () => {
     const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-packager-"));
     try {
-      const script = path.join(fixture, "scripts",
-        "package-linux-combined.sh");
+      const script = path.join(fixture, "scripts", "package-linux-combined.sh");
       const buildRoot = path.join(fixture, "build", "lin", "Release");
       const archive = path.join(fixture, "published.tgz");
       const fakeBin = path.join(fixture, "fake-bin");
@@ -997,9 +947,7 @@ ConvertTo-Json -InputObject $results -Compress
       fs.writeFileSync(seaNode, "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2\n");
       fs.chmodSync(seaNode, 0o755);
       // This fixture fails at esbuild; no real ELF tools should be required or executed.
-      for (const tool of ["patchelf", "readelf"]) {
-        writeExecutable(path.join(fakeBin, tool), "#!/bin/sh\nexit 99\n");
-      }
+      for (const tool of ["patchelf", "readelf"]) {writeExecutable(path.join(fakeBin, tool), "#!/bin/sh\nexit 99\n");}
       writeExecutable(path.join(fakeBin, "docker"), [
         "#!/usr/bin/env bash",
         "set -euo pipefail",
@@ -1135,9 +1083,7 @@ ConvertTo-Json -InputObject $results -Compress
       const nested = path.join(runtime, "hipSYCL", "ext", "llvm", "bin");
       const shared = path.join(libs, "dpcpp-opencl");
       const poison = path.join(fixture, "poison-sdk");
-      for (const dir of [nested, shared, poison]) {
-        fs.mkdirSync(dir, {recursive: true});
-      }
+      for (const dir of [nested, shared, poison]) {fs.mkdirSync(dir, {recursive: true});}
       const dep = path.join(fixture, "dep.c");
       const parent = path.join(fixture, "parent.c");
       const main = path.join(fixture, "main.c");

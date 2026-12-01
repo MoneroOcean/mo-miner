@@ -12,14 +12,10 @@ const maxCapturedOutput = 1024 * 1024;
 const platformColumns = Object.fromEntries(Object.values(gpuVendors).flatMap((vendor) =>
   ["linux", "windows"].map((os) => [`${vendor}-${os}`, true])));
 /** @type {{os: string, column: "Linux" | "Windows"}[]} */
-const performanceColumns = [
-  {os: "linux", column: "Linux"}, {os: "windows", column: "Windows"},
-];
+const performanceColumns = [{os: "linux", column: "Linux"}, {os: "windows", column: "Windows"}];
 
 /** @param {string} line @returns {string[]} */
-function cells(line) {
-  return line.trim().replace(/^\||\|$/g, "").split("|").map((cell) => cell.trim());
-}
+function cells(line) {return line.trim().replace(/^\||\|$/g, "").split("|").map((cell) => cell.trim());}
 
 /** @param {string} cell @returns {Rate | null} */
 function parseRate(cell) {
@@ -48,8 +44,7 @@ function parseRate(cell) {
 function reportedRates(text, algo) {
   const escaped = algo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return [...text.matchAll(
-    new RegExp(`Algo ${escaped} \\([^)]*\\) hashrate: ([0-9]+(?:\\.[0-9]+)?)\\s+` +
-      "(g/s|I/s|Sol/s|[KMGTP]?H/s)", "gi")
+    new RegExp(`Algo ${escaped} \\([^)]*\\) hashrate: ([0-9]+(?:\\.[0-9]+)?)\\s+(g/s|I/s|Sol/s|[KMGTP]?H/s)`, "gi")
   )].map((match) => parseRate(`${match[1]} ${match[2]}`))
     .filter((rate) => rate !== null);
 }
@@ -70,9 +65,7 @@ function parseReadmePerformance(markdown) {
   const headerLine = lines[headerIndex];
   if (headerLine === undefined) {throw new Error("README GPU performance header is missing");}
   const header = cells(headerLine);
-  const indexes = {
-    GPU: header.indexOf("GPU"), Linux: header.indexOf("Linux"), Windows: header.indexOf("Windows"),
-  };
+  const indexes = {GPU: header.indexOf("GPU"), Linux: header.indexOf("Linux"), Windows: header.indexOf("Windows")};
   if (Object.values(indexes).includes(-1)) {throw new Error("README performance columns are missing");}
   /** @type {PerformanceRow[]} */
   const rows = [];
@@ -105,16 +98,13 @@ function parseReadmePerformance(markdown) {
 }
 
 /** @param {string} file @returns {PerformanceRow[]} */
-function readPerformanceFile(file) {
-  return parseReadmePerformance(fs.readFileSync(file, "utf8"));
-}
+function readPerformanceFile(file) {return parseReadmePerformance(fs.readFileSync(file, "utf8"));}
 
 if (require.main === module) {
   const [file = "README.md", platform] = process.argv.slice(2);
   const rows = readPerformanceFile(file);
   const selected = platform
-    ? rows.filter((row) => row.performance[platform])
-      .map((row) => ({algo: row.algo, ...row.performance[platform]}))
+    ? rows.filter((row) => row.performance[platform]).map((row) => ({algo: row.algo, ...row.performance[platform]}))
     : rows;
   process.stdout.write(`${JSON.stringify(selected, null, 2)}\n`);
 }

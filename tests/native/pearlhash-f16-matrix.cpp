@@ -20,9 +20,8 @@ static void check_alignment() {
 }
 
 static void check_cache_remap(uint32_t rows, uint32_t cols, uint32_t cache_block) {
-  const bool blocked = cache_block > 1 &&
-      uint64_t(cache_block) * cache_block <= std::numeric_limits<uint32_t>::max() &&
-      rows % cache_block == 0 && cols % cache_block == 0;
+  const bool blocked = cache_block > 1 && uint64_t(cache_block) * cache_block <= std::numeric_limits<uint32_t>::max() &&
+                       rows % cache_block == 0 && cols % cache_block == 0;
   const uint64_t count = uint64_t(rows) * cols;
   const bool exhaustive = count <= (1U << 22);
   std::vector<bool> seen(exhaustive ? static_cast<size_t>(count) : 0);
@@ -32,9 +31,8 @@ static void check_cache_remap(uint32_t rows, uint32_t cols, uint32_t cache_block
       const uint32_t area = cache_block * cache_block, block = g / area, inner = g % area;
       row = (block / (cols / cache_block)) * cache_block + inner / cache_block;
       col = (block % (cols / cache_block)) * cache_block + inner % cache_block;
-      const uint64_t inverse =
-          (uint64_t(row / cache_block) * (cols / cache_block) + col / cache_block) * area +
-          (row % cache_block) * cache_block + col % cache_block;
+      const uint64_t inverse = (uint64_t(row / cache_block) * (cols / cache_block) + col / cache_block) * area +
+                               (row % cache_block) * cache_block + col % cache_block;
       assert(inverse == g);
     }
     assert(row < rows && col < cols);
@@ -49,8 +47,8 @@ static void check_cache_remap(uint32_t rows, uint32_t cols, uint32_t cache_block
     for (bool present : seen) assert(present);
   } else {
     // Full production shapes are bounded samples plus the analytic inverse, not a huge CPU sweep.
-    for (uint32_t g : {0U, 1U, cols - 1, cols, static_cast<uint32_t>(count / 2),
-                       static_cast<uint32_t>(count - 1)}) check(g);
+    for (uint32_t g : {0U, 1U, cols - 1, cols, static_cast<uint32_t>(count / 2), static_cast<uint32_t>(count - 1)})
+      check(g);
   }
 }
 
@@ -108,11 +106,10 @@ int main() {
   check_alignment();
   for (uint32_t block : {0U, 1U, 3U, 8U, 16U, UINT32_MAX}) check_cache_remap(8, 8, block);
   for (uint32_t block : {0U, 1U, 64U, 128U}) check_cache_remap(128, 512, block);
-  check_cache_remap(1024, 4096, 64); // Pilot tile grid, exhaustive within a fixed 4-Mtile bound.
+  check_cache_remap(1024, 4096, 64);  // Pilot tile grid, exhaustive within a fixed 4-Mtile bound.
   check_cache_remap(8192, 32768, 64); // Full profile tile grid, sampled/inverse-checked.
   for (int rank : {128, 256, 512, 1024}) {
-    for (int permutation : {1, 73, 255})
-      check_matrix(16 * rank, rank, false, permutation);
+    for (int permutation : {1, 73, 255}) check_matrix(16 * rank, rank, false, permutation);
   }
   // Two packed int8 words per lane stage all 256 canonical half operands exactly once.
   std::array<bool, 256> staged{};
@@ -129,7 +126,7 @@ int main() {
   }
   for (bool present : staged) assert(present);
   check_matrix(16384, 1024, true); // Exactly 2^24 remains representable at each rank boundary.
-  check_matrix(2112, 128, false); // Legal K%rank tail is excluded, as in the verifier.
+  check_matrix(2112, 128, false);  // Legal K%rank tail is excluded, as in the verifier.
   check_matrix(8256, 512, false);
   assert(static_cast<uint32_t>(static_cast<int32_t>(-1.0f)) == UINT32_MAX);
   assert(static_cast<uint32_t>(static_cast<int32_t>(-16646144.0f)) == uint32_t(-16646144));

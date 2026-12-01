@@ -915,12 +915,8 @@ function buildWindowsLlvmSdk(output, phaseName, environment = process.env) {
       !inputsCurrent ? "LLVM 21 source, tool inputs or configure outputs changed during a build phase" : "unexpected PE tool or DLL in build output"})};
   writeBuildCheckpoint(output, nextCheckpoint);
   if (!record.pass) {throw new Error("Windows LLVM 21 phase failed; inspect " + reference.log.path);}
-  if (!inputsCurrent) {
-    throw new Error("LLVM 21 inputs or configure outputs changed during a build phase");
-  }
-  if (!noPeTools) {
-    throw new Error("Windows LLVM 21 aggregate produced a target executable or DLL");
-  }
+  if (!inputsCurrent) {throw new Error("LLVM 21 inputs or configure outputs changed during a build phase");}
+  if (!noPeTools) {throw new Error("Windows LLVM 21 aggregate produced a target executable or DLL");}
   if (nextCheckpoint.stage === "built") {
     verifyWindowsTargetPaths(plan.build, receipt.targets);
     writeCurrentResult(output, receipt, plan, nextCheckpoint);

@@ -359,9 +359,7 @@ test.describe("Native deployment dispatcher", () => {
           .filter(name => !before.includes(name));
         assert.equal(added.length, debug ? 1 : 0);
         assert.deepEqual(fs.readdirSync(temp), []);
-        if (!debug) {
-          assert.doesNotMatch(result.stdout, /\[perf\] .*starting benchmark|\[deploy\] Debug logs:/);
-        }
+        if (!debug) {assert.doesNotMatch(result.stdout, /\[perf\] .*starting benchmark|\[deploy\] Debug logs:/);}
         if (debug) {
           assert.match(added[0] || "", /^amd-windows-[a-f0-9]{32}$/);
           const evidence = path.join(debugRoot, added[0] || "");

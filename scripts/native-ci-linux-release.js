@@ -520,9 +520,7 @@ function auditLinuxNativeComponentTree(state, descriptorAdmission, inputArchives
       !objectRelative || path.isAbsolute(objectRelative) || objectRelative === ".." || objectRelative.startsWith(".." + path.sep)) {
     throw new Error(receiptPinMessage);
   }
-  if (fileHash(object) !== manifest.producer.objectSha256) {
-    throw new Error(receiptPinMessage);
-  }
+  if (fileHash(object) !== manifest.producer.objectSha256) {throw new Error(receiptPinMessage);}
   const {value: producerReceipt} = readBuildJsonSnapshot(receipt, undefined,
     {sha256: manifest.producer.sha256, message: receiptPinMessage});
   if (state.profile === "core") {
@@ -785,8 +783,7 @@ function auditLinuxNativeSdkDescriptorCudaImages(state, dpcppInputs) {
  * @param {Pick<ReturnType<typeof auditLinuxNativeSdkDescriptorCudaImages>, "include" | "includeSha256" | "sidecar" | "sidecarSha256"> | undefined} images
  * @param {Record<string, string> | undefined} linkInputs */
 function verifyLinuxCudaImageLinkInputs(images, linkInputs) {
-  if (!images?.includeSha256 || !images.sidecarSha256 ||
-      linkInputs?.[images.include] !== images.includeSha256 ||
+  if (!images?.includeSha256 || !images.sidecarSha256 || linkInputs?.[images.include] !== images.includeSha256 ||
       linkInputs?.[images.sidecar] !== images.sidecarSha256) {
     throw new Error("CUDA image include or sidecar differs from the admitted link inputs");
   }

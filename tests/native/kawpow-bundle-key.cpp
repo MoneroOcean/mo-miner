@@ -18,15 +18,13 @@ struct MomExecutableKernelBundle {
 struct State {
   std::unique_ptr<MomExecutableKernelBundle> period_bundle;
   uint64_t period_bundle_period = UINT64_MAX;
-  uint32_t period_bundle_epoch = UINT32_MAX;
-  uint32_t period_bundle_dag_items = 0;
+  uint32_t period_bundle_epoch = UINT32_MAX, period_bundle_dag_items = 0;
   SealMode period_bundle_seal = SealMode::KAWPOW;
   uint32_t period_bundle_magic[15] = {};
   uint32_t period_bundle_regs = 32, period_bundle_cnt_cache = 11, period_bundle_cnt_math = 18;
   std::unique_ptr<MomExecutableKernelBundle> next_bundle;
   uint64_t next_bundle_period = UINT64_MAX;
-  uint32_t next_bundle_epoch = UINT32_MAX;
-  uint32_t next_bundle_dag_items = 0;
+  uint32_t next_bundle_epoch = UINT32_MAX, next_bundle_dag_items = 0;
   SealMode next_bundle_seal = SealMode::KAWPOW;
   uint32_t next_bundle_magic[15] = {};
   uint32_t next_bundle_regs = 32, next_bundle_cnt_cache = 11, next_bundle_cnt_math = 18;
@@ -36,9 +34,8 @@ struct State {
   uint32_t regs = 32, cnt_cache = 11, cnt_math = 18;
   unsigned builds = 0;
 
-  std::unique_ptr<MomExecutableKernelBundle> build_period_bundle(
-      uint64_t, const FastModData dag_mod, SealMode, const uint32_t*, uint32_t, uint32_t,
-      uint32_t) {
+  std::unique_ptr<MomExecutableKernelBundle> build_period_bundle(uint64_t, const FastModData dag_mod, SealMode,
+                                                                 const uint32_t*, uint32_t, uint32_t, uint32_t) {
     ++builds;
     return std::make_unique<MomExecutableKernelBundle>(MomExecutableKernelBundle{dag_mod.divisor});
   }

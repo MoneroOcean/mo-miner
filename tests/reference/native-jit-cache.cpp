@@ -7,13 +7,13 @@
 #include <stdexcept>
 #include <string>
 
-extern "C" bool mom_acpp_set_appdb_cache_tag(const unsigned char *) noexcept;
+extern "C" bool mom_acpp_set_appdb_cache_tag(const unsigned char*) noexcept;
 
-static void require(bool value, const char *message) {
+static void require(bool value, const char* message) {
   if (!value) throw std::runtime_error(message);
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
   require(argc == 3, "expected mode and isolated storage root");
   const std::string mode = argv[1], root = argv[2];
   require(mode == "untagged" || mode == "a" || mode == "b", "unknown mode");
@@ -31,7 +31,7 @@ int main(int argc, char **argv) {
     tag[0] ^= 1;
     require(!mom_acpp_set_appdb_cache_tag(tag.data()), "conflicting tag accepted");
   }
-  auto &storage = hipsycl::common::filesystem::persistent_storage::get();
+  auto& storage = hipsycl::common::filesystem::persistent_storage::get();
   require(storage.get_base_dir() == root, "explicit appdb root changed");
   require(!mom_acpp_set_appdb_cache_tag(tag.data()), "late tag accepted");
   require(storage.generate_app_dir("") == root + "/apps/global", "global directory changed");

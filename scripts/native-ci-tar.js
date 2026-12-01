@@ -158,9 +158,7 @@ function tarExpandedBytes(archive, expectedMembers, timeoutMs = 15 * 60 * 1000) 
   const listing = runTar("list", ["--list", "--verbose", "--numeric-owner", "--full-time", "--quoting-style=literal", "--file", archive],
       timeoutMs, names ? 8 << 20 : 128 << 20),
     lines = listing.split("\n").filter(Boolean);
-  if (lines.length !== count) {
-    throw new Error("Native SDK tar size listing differs from its admitted member list");
-  }
+  if (lines.length !== count) {throw new Error("Native SDK tar size listing differs from its admitted member list");}
   let total = 0n;
   for (const [index, line] of lines.entries()) {
     const match = /^\S+\s+\S+\s+(\d+)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:\s+(.*))?$/.exec(line);
@@ -185,9 +183,7 @@ function admitStateMembers(archive, root, files, maximumBytes, timeoutMs = 60000
   const members = listState(archive, [root], timeoutMs),
     actual = members.map(name => name.replace(/\/$/, "")).sort(),
     expected = [root, ...files.map(name => root + "/" + name)].sort();
-  if (actual.join("\0") !== expected.join("\0")) {
-    throw new Error(archive + " has missing or unexpected members");
-  }
+  if (actual.join("\0") !== expected.join("\0")) {throw new Error(archive + " has missing or unexpected members");}
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || tarExpandedBytes(archive, members, timeoutMs) > maximumBytes) {
     throw new Error(archive + " exceeds its bounded expansion limit");
   }

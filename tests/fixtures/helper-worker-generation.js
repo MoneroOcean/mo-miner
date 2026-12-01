@@ -17,9 +17,7 @@ if (process.env["MOM_CLUSTER_WORKER"] === "1") {
   process.stdin.on("data", (input) => {
     if (!input.includes('"type":"close"')) {return;}
     if (source === "stale") {
-      for (const type of ["hashrate", "test", "error", "result", "last_nonce"]) {
-        send(type, source);
-      }
+      for (const type of ["hashrate", "test", "error", "result", "last_nonce"]) {send(type, source);}
     }
     setImmediate(() => process.exit(0));
   });
@@ -39,9 +37,7 @@ if (process.env["MOM_CLUSTER_WORKER"] === "1") {
     finished = true;
     if (settleTimer) {clearTimeout(settleTimer);}
     const targets = helper.closeWorkers(1000);
-    const workers = targets
-      .filter((target) => target.type === "subprocess")
-      .map((target) => target.worker);
+    const workers = targets.filter((target) => target.type === "subprocess").map((target) => target.worker);
     /** @param {boolean} cleanupPassed */
     const report = (cleanupPassed) => {
       const observed = messages.map((message) => `${message.type}:${message.source}`).sort();
@@ -68,11 +64,7 @@ if (process.env["MOM_CLUSTER_WORKER"] === "1") {
     if (messages.length >= 3 && !settleTimer) {settleTimer = setTimeout(finish, 50);}
   }
 
-  helper.recreate_threads("cpu", handleMessage, {
-    MOM_TEST_WORKER_GENERATION: "stale",
-  });
-  helper.recreate_threads("cpu", handleMessage, {
-    MOM_TEST_WORKER_GENERATION: "current",
-  });
+  helper.recreate_threads("cpu", handleMessage, {MOM_TEST_WORKER_GENERATION: "stale"});
+  helper.recreate_threads("cpu", handleMessage, {MOM_TEST_WORKER_GENERATION: "current"});
   setTimeout(finish, 3000);
 }

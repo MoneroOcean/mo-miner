@@ -9,8 +9,7 @@
 static uint32_t fixture_lop3(uint32_t a, uint32_t b, uint32_t c, unsigned truth) {
   uint32_t result = 0;
   for (unsigned bit = 0; bit < 32; ++bit) {
-    const unsigned index = (((a >> bit) & 1u) << 2) |
-                           (((b >> bit) & 1u) << 1) | ((c >> bit) & 1u);
+    const unsigned index = (((a >> bit) & 1u) << 2) | (((b >> bit) & 1u) << 1) | ((c >> bit) & 1u);
     result |= ((truth >> index) & 1u) << bit;
   }
   return result;

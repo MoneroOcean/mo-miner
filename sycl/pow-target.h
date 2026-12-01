@@ -10,8 +10,7 @@
 // Compare 32-byte big-endian values (byte 0 is the most significant).
 inline bool mom_meets_target_be(const uint8_t* const hash, const uint8_t* const target) {
   for (unsigned i = 0; i < 32; ++i) {
-    if (hash[i] != target[i])
-      return hash[i] < target[i];
+    if (hash[i] != target[i]) return hash[i] < target[i];
   }
   return true;
 }
@@ -19,8 +18,7 @@ inline bool mom_meets_target_be(const uint8_t* const hash, const uint8_t* const 
 // Compare 32-byte little-endian values (byte 31 is the most significant).
 inline bool mom_meets_target_le(const uint8_t* const hash, const uint8_t* const target) {
   for (int i = 31; i >= 0; --i) {
-    if (hash[i] != target[i])
-      return hash[i] < target[i];
+    if (hash[i] != target[i]) return hash[i] < target[i];
   }
   return true;
 }

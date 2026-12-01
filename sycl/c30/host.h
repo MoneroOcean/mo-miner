@@ -11,15 +11,12 @@
 namespace mom_c30::host {
 
 struct SipKey {
-  std::uint64_t k0;
-  std::uint64_t k1;
-  std::uint64_t k2;
+  std::uint64_t k0, k1, k2;
   std::uint64_t k3;
 };
 
 struct Endpoints {
-  std::uint32_t u;
-  std::uint32_t v;
+  std::uint32_t u, v;
 };
 
 SipKey graph_key(const std::array<std::uint8_t, 32>& header, std::uint64_t nonce);
@@ -31,7 +28,6 @@ std::array<std::uint8_t, 32> solution_hash(const std::array<std::uint32_t, kProo
 
 // Finds one simple 42-cycle in a trimmed endpoint graph. Nonces are recovered separately because
 // retaining endpoint pairs avoids repeating the stateful SipHash chain during every trim round.
-std::optional<std::array<Endpoints, kProofSize>> find_cycle(
-    const std::vector<Endpoints>& trimmed_edges);
+std::optional<std::array<Endpoints, kProofSize>> find_cycle(const std::vector<Endpoints>& trimmed_edges);
 
 } // namespace mom_c30::host

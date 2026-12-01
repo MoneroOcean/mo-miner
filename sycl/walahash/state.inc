@@ -14,7 +14,8 @@ public:
 #ifdef MOM_SYCL_HAS_HIP
   WalaHashAmdWmma amd_wmma;
 #endif
-#if defined(WALAHASH_ESIMD) || defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA) || defined(MOM_SYCL_HAS_HIP)
+#if defined(WALAHASH_ESIMD) || defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA) || \
+    defined(MOM_SYCL_HAS_HIP)
   Blake3Cv prehash_cv{};
 #endif
 #if defined(WALAHASH_ESIMD) || defined(MOM_SYCL_HAS_HIP)
@@ -25,10 +26,8 @@ public:
 #endif
 #endif
   // Create per-device in-order ownership and fixed work buffers.
-  explicit State(const std::string& dev)
-      : device(get_dev(dev)), queue(device, sycl::property::queue::in_order{}) {
-    if (!mom_has_usm_device(device))
-      throw std::string("walahash requires SYCL device USM");
+  explicit State(const std::string& dev) : device(get_dev(dev)), queue(device, sycl::property::queue::in_order{}) {
+    if (!mom_has_usm_device(device)) throw std::string("walahash requires SYCL device USM");
     const char* const failure = "Can't allocate walahash buffers";
     matrix = mom_usm_alloc<uint8_t>(queue, 4096, false, failure);
     input = mom_usm_alloc<uint8_t>(queue, 72, false, failure);
@@ -43,8 +42,7 @@ public:
 #if defined(WALAHASH_ESIMD) || defined(MOM_SYCL_HAS_HIP)
   // Grow nonce scratch to the padded backend capacity; a failed allocation leaves capacity zero.
   void ensure(unsigned count) {
-    if (count <= capacity)
-      return;
+    if (count <= capacity) return;
     constexpr unsigned alignment =
 #if defined(MOM_SYCL_HAS_HIP)
         64;

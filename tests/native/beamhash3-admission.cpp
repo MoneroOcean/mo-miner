@@ -23,12 +23,9 @@ struct device {
   std::size_t local_memory = 64 * 1024;
   bool cuda = false;
   template <class Info> auto get_info() const {
-    if constexpr (std::is_same_v<Info, info::device::local_mem_size>)
-      return local_memory;
-    else if constexpr (std::is_same_v<Info, info::device::max_work_group_size>)
-      return std::size_t{1024};
-    else
-      return std::array<std::size_t, 1>{1024};
+    if constexpr (std::is_same_v<Info, info::device::local_mem_size>) return local_memory;
+    else if constexpr (std::is_same_v<Info, info::device::max_work_group_size>) return std::size_t{1024};
+    else return std::array<std::size_t, 1>{1024};
   }
 };
 } // namespace sycl
@@ -41,10 +38,8 @@ static bool sycl_is_level_zero_gpu(const sycl::device&) { return false; }
 #include "beam_workgroup_helpers.inc"
 
 // Fixture geometry: the admission contract, not today's layout byte counts, is under test.
-constexpr std::size_t GENERIC_COLLISION_LOCAL_BYTES = 20000;
-constexpr std::size_t GENERIC_SCATTER_LOCAL_BYTES_PER_ITEM = 200;
-constexpr std::size_t COMPACT_COLLISION_LOCAL_BYTES = 24000;
-constexpr std::size_t COMPACT_SEED_LOCAL_BYTES_PER_ITEM = 100;
+constexpr std::size_t GENERIC_COLLISION_LOCAL_BYTES = 20000, GENERIC_SCATTER_LOCAL_BYTES_PER_ITEM = 200;
+constexpr std::size_t COMPACT_COLLISION_LOCAL_BYTES = 24000, COMPACT_SEED_LOCAL_BYTES_PER_ITEM = 100;
 
 // Production beam_compact_enabled and beamhash3_workgroup from sycl/beamhash3/layout.inc.
 #include "beamhash3_workgroup.inc"

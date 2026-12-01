@@ -21,8 +21,7 @@ let flushed = false;
 /** @param {ConsoleMethod} method @param {unknown[]} args */
 function bufferConsoleOutput(method, args) {
   const text = format(...args);
-  const retained = text.length > MAX_BUFFERED_CHARACTERS
-    ? text.slice(-MAX_BUFFERED_CHARACTERS) : text;
+  const retained = text.length > MAX_BUFFERED_CHARACTERS ? text.slice(-MAX_BUFFERED_CHARACTERS) : text;
   buffered.push({method, text: retained});
   bufferedCharacters += retained.length + 1;
   while (bufferedCharacters > MAX_BUFFERED_CHARACTERS && buffered.length > 1) {
@@ -31,9 +30,7 @@ function bufferConsoleOutput(method, args) {
   }
 }
 
-for (const method of METHODS) {
-  console[method] = (...args) => bufferConsoleOutput(method, args);
-}
+for (const method of METHODS) {console[method] = (...args) => bufferConsoleOutput(method, args);}
 
 function flushBufferedOutput() {
   if (flushed || buffered.length === 0) {return;}
@@ -42,9 +39,7 @@ function flushBufferedOutput() {
   // The process `exit` event cannot wait for asynchronous console streams. Synchronous writes make
   // the failure tail deterministic under a heavily parallel test run.
   fs.writeSync(2, "\nSuppressed debug output:\n");
-  for (const {method, text} of buffered) {
-    fs.writeSync(method === "log" || method === "info" ? 1 : 2, text + "\n");
-  }
+  for (const {method, text} of buffered) {fs.writeSync(method === "log" || method === "info" ? 1 : 2, text + "\n");}
 }
 
 process.on("exit", (code) => {

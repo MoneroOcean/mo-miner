@@ -22,11 +22,7 @@ const testArgs = [
 // perf.js reads these; MOM_PERF_SAMPLES is forwarded as-is when set.
 /** @type {Record<string, string | undefined>} */
 const testEnv = {};
-if (algo === "gpu") {
-  testEnv["MOM_PERF_GPU_ONLY"] = "1";
-} else if (algo) {
-  testEnv["MOM_PERF_ALGO"] = algo;
-}
+if (algo === "gpu") {testEnv["MOM_PERF_GPU_ONLY"] = "1";} else if (algo) {testEnv["MOM_PERF_ALGO"] = algo;}
 if (process.env["MOM_PERF_SAMPLES"]) {testEnv["MOM_PERF_SAMPLES"] = process.env["MOM_PERF_SAMPLES"];}
 
 const runner = resolveNodeRunner(testArgs, testEnv);

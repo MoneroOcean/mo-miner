@@ -311,8 +311,7 @@ test.describe("Maintained Windows COFF graph isolation", {skip: toolchainSkip}, 
 
   test("rejects a COFF tool that mutates itself during version admission before output creation", {skip: process.platform !== "linux"}, t => {
     const selected = fixture(t), changingTool = path.join(selected.directory, "self-mutating-objcopy"), output = path.join(selected.directory, "self-mutating-output");
-    const source = "#!" + process.execPath + "\n" +
-      'const fs=require("fs"),args=process.argv.slice(2);' +
+    const source = "#!" + process.execPath + '\nconst fs=require("fs"),args=process.argv.slice(2);' +
       'if(args[0]==="--version"){fs.appendFileSync(__filename,"\\n");process.stdout.write("LLVM self-mutating objcopy\\n");}' +
       "\n";
     fs.writeFileSync(changingTool, source, {flag: "wx", mode: 0o755}); fs.chmodSync(changingTool, 0o755);
@@ -323,8 +322,7 @@ test.describe("Maintained Windows COFF graph isolation", {skip: toolchainSkip}, 
 
   test("rejects synthetic symbol metadata over the aggregate cap before output creation", {skip: process.platform !== "linux"}, t => {
     const selected = fixture(t), noisyNm = path.join(selected.directory, "noisy-nm"), output = path.join(selected.directory, "too-many-symbols");
-    const source = "#!" + process.execPath + "\n" +
-      "const args=process.argv.slice(2);" +
+    const source = "#!" + process.execPath + "\nconst args=process.argv.slice(2);" +
       "if(args[0]===\"--version\"){process.stdout.write(\"LLVM synthetic nm\\n\");process.exit(0);}" +
       "if(!args.includes(\"--defined-only\"))process.exit(0);" +
       "let text=\"\";for(let index=0;index<200001;index++)text+=\"s\"+index.toString(36)+\" T 0 0\\n\";process.stdout.write(text);" +
@@ -337,8 +335,7 @@ test.describe("Maintained Windows COFF graph isolation", {skip: toolchainSkip}, 
 
   test("rejects an objcopy output symlink", {skip: process.platform !== "linux"}, t => {
     const selected = fixture(t), symlinkTool = path.join(selected.directory, "symlink-objcopy"), output = path.join(selected.directory, "symlink-output");
-    const source = "#!" + process.execPath + "\n" +
-      "const fs=require(\"fs\"),args=process.argv.slice(2);" +
+    const source = "#!" + process.execPath + "\nconst fs=require(\"fs\"),args=process.argv.slice(2);" +
       "if(args[0]===\"--version\"){process.stdout.write(\"LLVM symlink objcopy\\n\");process.exit(0);}" +
       "fs.symlinkSync(args.at(-2),args.at(-1));\n";
     fs.writeFileSync(symlinkTool, source, {flag: "wx", mode: 0o755}); fs.chmodSync(symlinkTool, 0o755);

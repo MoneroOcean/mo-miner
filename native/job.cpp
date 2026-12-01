@@ -17,7 +17,7 @@
 #include <limits>
 #include <thread>
 
-const constexpr unsigned MAX_BLOB_LEN    = 512;
+const constexpr unsigned MAX_BLOB_LEN = 512;
 #include "job/algorithms.inc"
 
 #include "job/setup.inc"
@@ -26,22 +26,18 @@ const constexpr unsigned MAX_BLOB_LEN    = 512;
 // thread starts; compute threads never write the environment (other threads read it concurrently).
 // DPC++ applies the options at the process's first program build, so later jobs cannot change them.
 void Core::prepare(const Message& first) {
-  if (first.name != "job" && first.name != "bench" && first.name != "test")
-    return;
+  if (first.name != "job" && first.name != "bench" && first.name != "test") return;
   const auto algo = first.values.find("algo");
   const auto dev = first.values.find("dev");
-  if (algo == first.values.end() || dev == first.values.end() || !gpu_algos.contains(algo->second))
-    return;
+  if (algo == first.values.end() || dev == first.values.end() || !gpu_algos.contains(algo->second)) return;
   // Any call below delay-loads the optional Windows SYCL DLL, which CPU-only addons lack: a failed
   // delay load is not a C++ exception, so jobs that need neither setting must not reach it.
   const SyclCompileOptions options = sycl_compile_options_for(algo->second);
   const bool strict_checks = algo->second == "c29"; // the only kernel with a strict device check
-  if (options == SyclCompileOptions::none && !strict_checks)
-    return;
+  if (options == SyclCompileOptions::none && !strict_checks) return;
   try {
     // Tests and benchmarks fail on device states that only slow mining down (see sycl/lib.h).
-    if (strict_checks)
-      sycl_set_strict_device_checks(first.name != "job");
+    if (strict_checks) sycl_set_strict_device_checks(first.name != "job");
     if (options != SyclCompileOptions::none)
       sycl_set_compile_options(algo->second, dev->second.substr(0, dev->second.find('*')));
   } catch (...) {
@@ -60,8 +56,7 @@ void Core::get_algo_params(const MessageValues& v) {
       throw std::string("Invalid unsigned algo_params topology");
     return value;
   };
-  const unsigned cpu_sockets = topology("cpu_sockets");
-  const unsigned cpu_threads = topology("cpu_threads");
+  const unsigned cpu_sockets = topology("cpu_sockets"), cpu_threads = topology("cpu_threads");
   const unsigned cpu_l3cache = topology("cpu_l3cache");
   const auto cpu = mom::cpu::normalize_cpu_topology(cpu_sockets, cpu_threads, cpu_l3cache);
   MessageValues result;
@@ -71,8 +66,7 @@ void Core::get_algo_params(const MessageValues& v) {
   // CPU-only Windows workers must not delay-load the optional SYCL DLL.
   if (!mom_native_env_enabled("MOM_SKIP_SYCL_ALGO_PARAMS")) {
     std::map<std::string, DEV> families;
-    for (const auto& [name, algo] : gpu_algos)
-      families.emplace(name, algo.dev);
+    for (const auto& [name, algo] : gpu_algos) families.emplace(name, algo.dev);
     algo_params(families, result);
   }
   send_msg("algo_params", std::move(result));

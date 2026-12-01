@@ -10,11 +10,14 @@
 #endif
 
 namespace mom::runtime {
-enum class SystemDriver { cuda, nvml
+enum class SystemDriver {
+  cuda,
+  nvml
 #ifdef _WIN32
   // Windows ships this API with the display driver. Linux's HIP runtime is an application
   // component and must stay static; do not add a corresponding Linux loader exception.
-  , hip
+  ,
+  hip
 #endif
 };
 
@@ -22,11 +25,13 @@ enum class SystemDriver { cuda, nvml
 // for this process; neither a stale pointer nor an unrelated globally exported shim is callable.
 template <SystemDriver Driver> auto systemDriverLibrary() {
 #ifdef _WIN32
-  static const HMODULE library = LoadLibraryExA(Driver == SystemDriver::cuda ? "nvcuda.dll" :
-                                               Driver == SystemDriver::nvml ? "nvml.dll" : "amdhip64_7.dll",
-                                               nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  static const HMODULE library = LoadLibraryExA(Driver == SystemDriver::cuda   ? "nvcuda.dll"
+                                                : Driver == SystemDriver::nvml ? "nvml.dll"
+                                                                               : "amdhip64_7.dll",
+                                                nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
 #else
-  static void* const library = dlopen(Driver == SystemDriver::cuda ? "libcuda.so.1" : "libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
+  static void* const library =
+      dlopen(Driver == SystemDriver::cuda ? "libcuda.so.1" : "libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
 #endif
   return library;
 }

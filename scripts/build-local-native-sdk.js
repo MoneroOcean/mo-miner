@@ -149,9 +149,7 @@ function regularFile(file, label) {
 
 /** Bind every compiler source component to its expected, non-link directory before and after inventory admission.
  * @param {string} file @param {string} output */
-function verifyCompilerSourceRoots(file, output) {
-  verifyPreparedSourceRoots(file, output, "compiler");
-}
+function verifyCompilerSourceRoots(file, output) {verifyPreparedSourceRoots(file, output, "compiler");}
 
 /** @param {string} file @param {string} output @param {typeof verifyPreparedSdkSources} verify */
 function verifyCompilerSources(file, output, verify) {

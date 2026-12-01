@@ -30,7 +30,9 @@ void mom_host_jit_probe(int* output) {output[0] = 29;}
     struct Retire {
       sycl::detail::jit_compiler& compiler;
       sycl_device_binaries binaries;
-      ~Retire() {if (binaries) compiler.destroyDeviceBinaries(binaries);}
+      ~Retire() {
+        if (binaries) compiler.destroyDeviceBinaries(binaries);
+      }
     } retire{compiler, compiled.first};
     if (!compiled.first || compiled.first->NumDeviceBinaries != 1 || compiled.second != "mom-native-host$")
       throw std::runtime_error("Runtime lost JIT binary ownership/prefix");
@@ -41,7 +43,8 @@ void mom_host_jit_probe(int* output) {output[0] = 29;}
     if (!attempt) first = bytes;
     else if (bytes != first) throw std::runtime_error("Host-JIT cache/recovery changed the compiled image");
     if (target == "spirv") {
-      uint32_t magic = 0; std::memcpy(&magic, image.BinaryStart, sizeof(magic));
+      uint32_t magic = 0;
+      std::memcpy(&magic, image.BinaryStart, sizeof(magic));
       if (image.Format != SYCL_DEVICE_BINARY_TYPE_SPIRV || magic != 0x07230203)
         throw std::runtime_error("Runtime did not retain the SPIR-V image");
     } else if (bytes.find(".target " + target) == std::string::npos)
@@ -60,11 +63,12 @@ void mom_host_jit_probe(int* output) {output[0] = 29;}
       try {
         const auto bad = compiler.compileSYCL("mom-native-invalid", "not C++;", {}, {"-std=c++17"}, &log, format);
         compiler.destroyDeviceBinaries(bad.first);
-      } catch (const sycl::exception& error) {rejected = error.code() == sycl::errc::build;}
+      } catch (const sycl::exception& error) { rejected = error.code() == sycl::errc::build; }
       if (!rejected) throw std::runtime_error("Host-JIT did not reject malformed source");
     }
   }
-  std::printf("Static DPC++ host-JIT: %s binding/source/cache/recovery/registration/retirement passed\n", target.c_str());
+  std::printf("Static DPC++ host-JIT: %s binding/source/cache/recovery/registration/retirement passed\n",
+              target.c_str());
 }
 #endif
 #if defined(MOM_NATIVE_DPCPP_L0) || defined(MOM_NATIVE_DPCPP_CUDA) || defined(MOM_NATIVE_DPCPP_OPENCL)
@@ -74,16 +78,16 @@ void mom_host_jit_probe(int* output) {output[0] = 29;}
 #ifdef MOM_NATIVE_DPCPP_OPENCL
 #include <CL/cl.h>
 #include <CL/cl_ext.h>
-namespace ur::opencl {ur_result_t urAdapterGetDdiTables(ur_dditable_t*);}
+namespace ur::opencl { ur_result_t urAdapterGetDdiTables(ur_dditable_t*); }
 namespace ocl {
 extern decltype(::clGetPlatformIDs)* clGetPlatformIDs_ptr;
 bool loadOCLLibrary();
 void unloadOCLLibrary();
-}
+} // namespace ocl
 #endif
 #ifdef MOM_NATIVE_DPCPP_L0
-namespace ur::level_zero {ur_result_t urAdapterGetDdiTables(ur_dditable_t*);}
-namespace umf {ur_result_t getProviderNativeError(const char*, int32_t);}
+namespace ur::level_zero { ur_result_t urAdapterGetDdiTables(ur_dditable_t*); }
+namespace umf { ur_result_t getProviderNativeError(const char*, int32_t); }
 extern "C" ur_result_t mom_ur_level_zero_v2_factory(ur_dditable_t*);
 #endif
 #ifdef MOM_NATIVE_DPCPP_CUDA
@@ -92,11 +96,11 @@ extern "C" ur_result_t mom_ur_cuda_factory(ur_dditable_t*);
 
 int main() try {
 #ifdef MOM_NATIVE_DPCPP_JIT_ONLY
-  // Reuse the exact original runtime-bridge checks on Windows without enumerating drivers.
-  // This build-only lane has no platform/device/queue dispatch or mining qualification.
-  #ifndef MOM_NATIVE_DPCPP_JIT
-    #error MOM_NATIVE_DPCPP_JIT_ONLY requires the real source-JIT bridge
-  #endif
+// Reuse the exact original runtime-bridge checks on Windows without enumerating drivers.
+// This build-only lane has no platform/device/queue dispatch or mining qualification.
+#ifndef MOM_NATIVE_DPCPP_JIT
+#error MOM_NATIVE_DPCPP_JIT_ONLY requires the real source-JIT bridge
+#endif
   check_source_jit();
   return 0;
 #else
@@ -114,7 +118,8 @@ int main() try {
   ur_dditable_t opencl{};
   uint32_t adapters = 123;
   if (ur::opencl::urAdapterGetDdiTables(&opencl) != UR_RESULT_SUCCESS || !opencl.Adapter.pfnGet ||
-      !opencl.Platform.pfnGet || !opencl.EnqueueExp.pfnKernelLaunchWithArgsExp || urLoaderInit(0, nullptr) != UR_RESULT_SUCCESS ||
+      !opencl.Platform.pfnGet || !opencl.EnqueueExp.pfnKernelLaunchWithArgsExp ||
+      urLoaderInit(0, nullptr) != UR_RESULT_SUCCESS ||
       opencl.Adapter.pfnGet(0, nullptr, &adapters) != UR_RESULT_ERROR_UNINITIALIZED || adapters)
     throw std::runtime_error("Static OpenCL adapter/ICD registration failed");
 #endif
@@ -124,8 +129,8 @@ int main() try {
 #ifdef MOM_NATIVE_DPCPP_CUDA
   ur_dditable_t cuda{};
   if (mom_ur_cuda_factory(nullptr) != UR_RESULT_ERROR_INVALID_NULL_POINTER ||
-      mom_ur_cuda_factory(&cuda) != UR_RESULT_SUCCESS || !cuda.Adapter.pfnGet ||
-      !cuda.Platform.pfnGet || !cuda.Device.pfnGet || !cuda.EnqueueExp.pfnKernelLaunchWithArgsExp ||
+      mom_ur_cuda_factory(&cuda) != UR_RESULT_SUCCESS || !cuda.Adapter.pfnGet || !cuda.Platform.pfnGet ||
+      !cuda.Device.pfnGet || !cuda.EnqueueExp.pfnKernelLaunchWithArgsExp ||
       urLoaderInit(0, nullptr) != UR_RESULT_SUCCESS)
     throw std::runtime_error("Static CUDA adapter/loader registration failed");
   uint32_t cuda_count = 0;
@@ -134,7 +139,8 @@ int main() try {
 #endif
 #ifdef MOM_NATIVE_DPCPP_L0
   // A shared static image must retain this provider's real translator, not OpenCL's unused stub.
-  if (umf::getProviderNativeError("Level Zero", UR_RESULT_ERROR_OUT_OF_HOST_MEMORY) != UR_RESULT_ERROR_OUT_OF_HOST_MEMORY ||
+  if (umf::getProviderNativeError("Level Zero", UR_RESULT_ERROR_OUT_OF_HOST_MEMORY) !=
+          UR_RESULT_ERROR_OUT_OF_HOST_MEMORY ||
       umf::getProviderNativeError("OpenCL", UR_RESULT_ERROR_OUT_OF_HOST_MEMORY) != UR_RESULT_ERROR_UNKNOWN)
     throw std::runtime_error("Static adapters changed provider-specific error translation");
   // An absent-device check alone could pass with a broken static registry. Admit the complete
@@ -154,8 +160,8 @@ int main() try {
   // V2 shares only opaque handles/table ABI with V1, never its implementation symbols.
   ur_dditable_t v2{};
   if (mom_ur_level_zero_v2_factory(nullptr) != UR_RESULT_ERROR_INVALID_NULL_POINTER ||
-      mom_ur_level_zero_v2_factory(&v2) != UR_RESULT_SUCCESS || !v2.Adapter.pfnGet ||
-      !v2.Platform.pfnGet || !v2.EnqueueExp.pfnKernelLaunchWithArgsExp)
+      mom_ur_level_zero_v2_factory(&v2) != UR_RESULT_SUCCESS || !v2.Adapter.pfnGet || !v2.Platform.pfnGet ||
+      !v2.EnqueueExp.pfnKernelLaunchWithArgsExp)
     throw std::runtime_error("Static Level Zero V2 dispatch table is incomplete");
   count = 123;
   if (v2.Adapter.pfnGet(0, nullptr, &count) != UR_RESULT_ERROR_UNSUPPORTED_VERSION || count)
@@ -174,8 +180,10 @@ int main() try {
       throw std::runtime_error("This baseline must have no GPU driver/device access");
 #endif
     bool missing = false;
-    try {const sycl::device device{sycl::gpu_selector_v}; (void)device;}
-    catch (const sycl::exception&) {missing = true;}
+    try {
+      const sycl::device device{sycl::gpu_selector_v};
+      (void)device;
+    } catch (const sycl::exception&) { missing = true; }
     if (!missing) throw std::runtime_error("Unavailable device unexpectedly admitted");
     if (sycl::range<3>{2, 3, 5}.size() != 30 || sycl::sqrt(25.0f) != 5.0f)
       throw std::runtime_error("Maintained host SYCL API mismatch");
@@ -184,5 +192,6 @@ int main() try {
   return 0;
 #endif
 } catch (const std::exception& error) {
-  std::fprintf(stderr, "%s\n", error.what()); return 1;
+  std::fprintf(stderr, "%s\n", error.what());
+  return 1;
 }

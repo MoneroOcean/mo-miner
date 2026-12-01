@@ -14,8 +14,7 @@
 int main() {
   std::array<uint8_t, 97> bytes{};
   for (unsigned sample = 0; sample < 256; ++sample) {
-    for (unsigned i = 0; i < bytes.size(); ++i)
-      bytes[i] = static_cast<uint8_t>((sample + 3) * (i + 5) + (i ^ sample));
+    for (unsigned i = 0; i < bytes.size(); ++i) bytes[i] = static_cast<uint8_t>((sample + 3) * (i + 5) + (i ^ sample));
     // Offset the header by one byte so accidental aligned loads are exercised too.
     const auto* input = bytes.data() + 1;
     uint8_t reference[64];
@@ -28,10 +27,8 @@ int main() {
     }
     keccak_512_words_dev(node);
     xmrig::keccak(input, 64, reference, 64);
-    for (unsigned i = 0; i < 16; ++i)
-      assert(node[i] == load32_le_dev(reference + i * 4));
-    for (unsigned i = 0; i < 8; ++i)
-      mix[i] = load32_le_dev(input + 64 + i * 4);
+    for (unsigned i = 0; i < 16; ++i) assert(node[i] == load32_le_dev(reference + i * 4));
+    for (unsigned i = 0; i < 8; ++i) mix[i] = load32_le_dev(input + 64 + i * 4);
     uint8_t digest[32];
     keccak256SeedMix(seed, mix, digest);
     xmrig::keccak(input, 96, reference, 32);

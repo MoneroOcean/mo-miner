@@ -44,9 +44,7 @@ const recipeFiles = Object.freeze(["scripts/build-native-windows-acpp-sdk.js", "
 
 /** Paths passed to CMake must stay literal; spaces are fine, shell/CMake syntax is not.
  * @param {unknown} value @returns {value is string} */
-function literal(value) {
-  return absolutePath(value) && path.normalize(value) === value && !/[;"$`\\]/.test(value);
-}
+function literal(value) {return absolutePath(value) && path.normalize(value) === value && !/[;"$`\\]/.test(value);}
 
 /** @param {string[]} values @param {string} label */
 function requirePaths(values, label) {
@@ -288,9 +286,7 @@ function admitSource(source, output, environment, execute = (command, args) =>
 
 /** Only explicit immediate shared-library roots are retained for pinned native LLVM tools.
  * @param {ReturnType<typeof windowsAcppStaticHostPlan>} plan @returns {string[]} */
-function nativeRuntimeInputs(plan) {
-  return nativeRuntimeLibraries(plan.nativeRuntimeRoots, "Windows ACPP");
-}
+function nativeRuntimeInputs(plan) {return nativeRuntimeLibraries(plan.nativeRuntimeRoots, "Windows ACPP");}
 
 /** Let the frozen Ninja edge own object-library composition: llvm-to-host also embeds CBS
  * objects from another target. Every explicit member must match the audited compile database.

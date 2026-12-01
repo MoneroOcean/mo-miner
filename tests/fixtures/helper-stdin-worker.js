@@ -11,9 +11,7 @@ const from = new EventEmitter();
 helper.create_core = () => ({
   from,
   emit_to(type, data) {
-    if (type === "bench") {
-      process.stdout.write("HELPER_STDIN_BENCH " + JSON.stringify(data) + "\n");
-    }
+    if (type === "bench") {process.stdout.write("HELPER_STDIN_BENCH " + JSON.stringify(data) + "\n");}
     if (type === "close") {setImmediate(() => from.emit("close"));}
   },
 });

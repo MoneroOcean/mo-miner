@@ -35,8 +35,7 @@ void test_zero_hash_dispatch_is_inert() {
 void test_cpu_dispatch_interval_is_unchanged() {
   unsigned remaining = 10;
   for (unsigned dispatch = 1; dispatch < 10; ++dispatch) {
-    expect("CPU dispatch waits for interval",
-           !mom::hashrate_check_due(1, false, remaining, 10));
+    expect("CPU dispatch waits for interval", !mom::hashrate_check_due(1, false, remaining, 10));
     expect("CPU dispatch decrements counter", remaining == 10 - dispatch);
   }
   expect("tenth CPU dispatch is due", mom::hashrate_check_due(1, false, remaining, 10));

@@ -12,4 +12,4 @@ struct DisplayAdapter {
 // Present PCI display adapters for single-vendor backend detection; Windows only (Linux reads
 // sysfs from JS). Empty means unknown, which leaves the backend unselected.
 std::vector<DisplayAdapter> displayAdapters();
-}
+} // namespace mom::runtime

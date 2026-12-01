@@ -35,11 +35,7 @@ if (!h.cluster_process()) {
   // A controlling test harness drives mine and bench through stdin and owns their exit deadline.
   const controlStdin = process.env["MOM_BENCHMARK_CONTROL_STDIN"] === "1";
   /** @type {MinerTestState} */
-  const test = {
-    result_hash_hex: null,
-    thread_tested:   0,
-    result:          ""
-  };
+  const test = {result_hash_hex: null, thread_tested:   0, result:          ""};
   let exiting = false;
 
   const WORKER_CLOSE_GRACE_MS = 3000;
@@ -48,15 +44,9 @@ if (!h.cluster_process()) {
   // Exit through the native core's exit hook once buffered stdout and stderr have been written.
   /** @param {number} code */
   function exitAfterFlush(code) {
-    const finish = () => {
-      h.exit_now(code);
-    };
+    const finish = () => {h.exit_now(code);};
 
-    setImmediate(() => {
-      process.stdout.write("", () => {
-        process.stderr.write("", finish);
-      });
-    });
+    setImmediate(() => {process.stdout.write("", () => {process.stderr.write("", finish);});});
   }
 
   function closeComputeCore() {
@@ -104,14 +94,11 @@ if (!h.cluster_process()) {
     if (controlledMine) {
       // Mine mode's controller still owns pool sockets and timers, so terminate it only after native
       // core and workers complete their natural cleanup; controller teardown releases its resources.
-      Promise.all([coreClose, ...workerTargets.map(waitForWorkerClose)])
-        .then(() => p.waitForPendingShares())
+      Promise.all([coreClose, ...workerTargets.map(waitForWorkerClose)]).then(() => p.waitForPendingShares())
         .then(() => exitAfterFlush(/** @type {number} */ (process.exitCode ?? code)));
       return false;
     }
-    if (force && !harnessOwnsDeadline) {
-      setTimeout(() => exitAfterFlush(code), PROCESS_EXIT_GRACE_MS).unref();
-    }
+    if (force && !harnessOwnsDeadline) {setTimeout(() => exitAfterFlush(code), PROCESS_EXIT_GRACE_MS).unref();}
     return false;
   }
 
@@ -170,8 +157,7 @@ if (!h.cluster_process()) {
     // Intel and AMD CryptoNight-GPU workers need two complete windows to reach their steady rate on
     // both operating systems. Exclude those cold windows from profitability and tuning decisions.
     const gpuVendor = compilerPolicy.gpuFromEnv(process.env);
-    const warmupSamples = algo === "cn/gpu" &&
-      ["intel", "intel_igpu", "amd"].includes(gpuVendor) ? 2 : 0;
+    const warmupSamples = algo === "cn/gpu" && ["intel", "intel_igpu", "amd"].includes(gpuVendor) ? 2 : 0;
     /** @type {number[]} */
     const rates = [];
     /** @param {number} hashrate */
@@ -206,9 +192,7 @@ if (!h.cluster_process()) {
     h.messageWorkers({type: "bench", job: lastJob = job});
   }
 
-  const gpuAutotune = require("./miner/gpu-autotune")({
-    h, opt: global.opt, gpuTuning, benchAlgo: benchAlgo,
-  });
+  const gpuAutotune = require("./miner/gpu-autotune")({h, opt: global.opt, gpuTuning, benchAlgo: benchAlgo});
 
   // do global.opt.algo_params benchmarks if perf === null
   /** @param {() => unknown} cb */
@@ -300,8 +284,7 @@ if (!h.cluster_process()) {
 
   function donationAlgoParams() {
     return Object.fromEntries(Object.entries(global.opt.algo_params)
-      .filter(([algo, params]) => moneroOceanAlgos.has(algo) &&
-      donationAlgoSupported(algo, params.dev) &&
+      .filter(([algo, params]) => moneroOceanAlgos.has(algo) && donationAlgoSupported(algo, params.dev) &&
       isPositiveNumber(params.perf)));
   }
 
@@ -314,25 +297,18 @@ if (!h.cluster_process()) {
     const measured = donationAlgoParams();
     const primaryAlgo = normalizeAlgoName(global.opt.job.algo);
     // The unified proxy supports fixed PearlHash mining, but not MO profitability switching.
-    const primaryParams = primaryAlgo &&
-      (moneroOceanAlgos.has(primaryAlgo) || primaryAlgo === "pearlhash")
+    const primaryParams = primaryAlgo && (moneroOceanAlgos.has(primaryAlgo) || primaryAlgo === "pearlhash")
       ? ownValue(global.opt.algo_params, primaryAlgo) || null : null;
     // Prefer the current proxy-supported algorithm so a short donation interval can reuse its setup.
     // For other external-pool algorithms, let MO choose among measured algos on the same devices.
-    const selected = primaryParams && primaryAlgo &&
-      donationAlgoSupported(primaryAlgo, primaryParams.dev) ? {
-        [primaryAlgo]: {
-          ...primaryParams,
-          perf: isPositiveNumber(primaryParams.perf) ? primaryParams.perf : 1,
-        },
-      } : measured;
+    const selected = primaryParams && primaryAlgo && donationAlgoSupported(primaryAlgo, primaryParams.dev) ? {
+      [primaryAlgo]: {...primaryParams, perf: isPositiveNumber(primaryParams.perf) ? primaryParams.perf : 1},
+    } : measured;
     const selectedAlgos = Object.keys(selected);
     if (!selectedAlgos.length) {
       h.log1("Donation mining is disabled because no compatible benchmark is available");
       global.opt.pools.splice(poolId, 1);
-      if (global.opt.pool_ids.primary !== null && global.opt.pool_ids.primary > poolId) {
-        global.opt.pool_ids.primary--;
-      }
+      if (global.opt.pool_ids.primary !== null && global.opt.pool_ids.primary > poolId) {global.opt.pool_ids.primary--;}
       global.opt.pool_ids.donate = null;
       return;
     }
@@ -368,11 +344,7 @@ if (!h.cluster_process()) {
   function installExitHandlers() {
     process.on("SIGINT", onExitSignal);
     process.on("SIGTERM", onExitSignal);
-    if (process.platform === "win32") {
-      process.on("SIGBREAK", onExitSignal);
-    } else {
-      process.on("SIGHUP", onExitSignal);
-    }
+    if (process.platform === "win32") {process.on("SIGBREAK", onExitSignal);} else {process.on("SIGHUP", onExitSignal);}
   }
 
   // Controlled tests may close mine or bench through this pipe. Windows emulates SIGTERM by
@@ -409,9 +381,7 @@ if (!h.cluster_process()) {
 
   function startAfterAlgoParams() {
     try {
-      if (!prepareAlgoParams()) {
-        return errorExit("No supported algorithms for the selected mining devices");
-      }
+      if (!prepareAlgoParams()) {return errorExit("No supported algorithms for the selected mining devices");}
     } catch (error) {
       return errorExit(errorMessage(error));
     }
@@ -531,8 +501,7 @@ if (!h.cluster_process()) {
       errorExit(`No automatic GPU tuning is available for ${algo} on the selected device`);
       return false;
     }
-    global.opt.job.dev = resolvedDeviceList(
-      algo, global.opt.job.dev, heuristicDev, configuredTuning(algo));
+    global.opt.job.dev = resolvedDeviceList(algo, global.opt.job.dev, heuristicDev, configuredTuning(algo));
     return true;
   }
 

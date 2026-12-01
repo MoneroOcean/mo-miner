@@ -27,14 +27,12 @@ inline void hip_queue_identity(sycl::queue& queue, hipDevice_t& device, hipStrea
   hipDevice_t candidate_device = -1;
   hipStream_t candidate_stream = nullptr;
   // Submitted interop and native identity faults are not optional-backend unavailability.
-  sycl::event event = queue.AdaptiveCpp_enqueue_custom_operation(
-      [&](sycl::interop_handle& handle) {
-        candidate_stream = handle.get_native_queue<sycl::backend::hip>();
-        status = hipStreamGetDevice(candidate_stream, &candidate_device);
-      });
+  sycl::event event = queue.AdaptiveCpp_enqueue_custom_operation([&](sycl::interop_handle& handle) {
+    candidate_stream = handle.get_native_queue<sycl::backend::hip>();
+    status = hipStreamGetDevice(candidate_stream, &candidate_device);
+  });
   event.wait_and_throw();
-  if (status != hipSuccess)
-    throw std::string("hipStreamGetDevice: ") + hipGetErrorString(status);
+  if (status != hipSuccess) throw std::string("hipStreamGetDevice: ") + hipGetErrorString(status);
   device = candidate_device;
   stream = candidate_stream;
 }
@@ -48,21 +46,17 @@ inline void hip_queue_device(sycl::queue& queue, hipDevice_t& device) {
 // Queue-interop errors intentionally propagate to mining callers; optional discovery callers may
 // catch them and retain the ordinary profile. Keep this query shared with the worker route so the
 // native/default capability boundary cannot drift.
-inline bool hip_gfx12_int8_wmma_supported(sycl::queue& queue,
-                                          std::string* const reason = nullptr) {
+inline bool hip_gfx12_int8_wmma_supported(sycl::queue& queue, std::string* const reason = nullptr) {
   hipDevice_t device = -1;
   hipStream_t stream = nullptr;
   hipDeviceProp_t properties{};
   hip_queue_identity(queue, device, stream);
   const hipError_t properties_status = hipGetDeviceProperties(&properties, device);
   if (properties_status != hipSuccess) {
-    if (reason)
-      *reason = std::string("hipGetDeviceProperties: ") +
-                hipGetErrorString(properties_status);
+    if (reason) *reason = std::string("hipGetDeviceProperties: ") + hipGetErrorString(properties_status);
     return false;
   }
-  if (mom::amd::has_gfx12_int8_wmma(properties.gcnArchName))
-    return true;
+  if (mom::amd::has_gfx12_int8_wmma(properties.gcnArchName)) return true;
   if (reason)
     *reason = std::string("gfx12 WMMA is unavailable on ") +
               (properties.gcnArchName[0] ? properties.gcnArchName : "an unknown architecture");
@@ -79,15 +73,13 @@ class HiprtcApi {
   void* library_ = nullptr;
 #endif
 
-  template <typename T>
-  bool load_symbol(T& output, const char* const name) {
+  template <typename T> bool load_symbol(T& output, const char* const name) {
 #if defined(_WIN32)
     output = reinterpret_cast<T>(GetProcAddress(library_, name));
 #else
     output = reinterpret_cast<T>(dlsym(library_, name));
 #endif
-    if (output)
-      return true;
+    if (output) return true;
     error = std::string("missing HIPRTC symbol ") + name;
     return false;
   }
@@ -111,26 +103,20 @@ class HiprtcApi {
     const char* const names[] = {"hiprtc.dll",     "hiprtc0701.dll", "hiprtc0700.dll",
                                  "hiprtc0604.dll", "hiprtc0603.dll", "hiprtc0507.dll"};
     for (const char* const name : names)
-      if ((library_ = LoadLibraryA(name)))
-        break;
+      if ((library_ = LoadLibraryA(name))) break;
 #else
     const char* const names[] = {"libhiprtc.so", "libhiprtc.so.7", "libhiprtc.so.6"};
     for (const char* const name : names)
-      if ((library_ = dlopen(name, RTLD_NOW | RTLD_LOCAL)))
-        break;
+      if ((library_ = dlopen(name, RTLD_NOW | RTLD_LOCAL))) break;
 #endif
     if (!library_) {
       error = "HIPRTC library is not installed";
       return;
     }
-    (void)(load_symbol(create_program, "hiprtcCreateProgram") &&
-           load_symbol(compile_program, "hiprtcCompileProgram") &&
-           load_symbol(get_log_size, "hiprtcGetProgramLogSize") &&
-           load_symbol(get_log, "hiprtcGetProgramLog") &&
-           load_symbol(get_code_size, "hiprtcGetCodeSize") &&
-           load_symbol(get_code, "hiprtcGetCode") &&
-           load_symbol(destroy_program, "hiprtcDestroyProgram") &&
-           load_symbol(error_string, "hiprtcGetErrorString"));
+    (void)(load_symbol(create_program, "hiprtcCreateProgram") && load_symbol(compile_program, "hiprtcCompileProgram") &&
+           load_symbol(get_log_size, "hiprtcGetProgramLogSize") && load_symbol(get_log, "hiprtcGetProgramLog") &&
+           load_symbol(get_code_size, "hiprtcGetCodeSize") && load_symbol(get_code, "hiprtcGetCode") &&
+           load_symbol(destroy_program, "hiprtcDestroyProgram") && load_symbol(error_string, "hiprtcGetErrorString"));
 #endif
   }
 
@@ -149,8 +135,8 @@ public:
   std::string error;
 
   bool available() const {
-    return create_program && compile_program && get_log_size && get_log &&
-           get_code_size && get_code && destroy_program && error_string;
+    return create_program && compile_program && get_log_size && get_log && get_code_size && get_code &&
+           destroy_program && error_string;
   }
 
   static HiprtcApi& instance() {
@@ -165,30 +151,24 @@ using HiprtcProgram = RtcProgram<HiprtcApi, hiprtcProgram>;
 inline std::vector<char> compileGfx12Wmma(HiprtcApi& api, const char* source, const char* programName,
                                           const char* architecture, const char* algorithm) {
   std::string arch = architecture;
-  if (const size_t colon = arch.find(':'); colon != std::string::npos)
-    arch.resize(colon);
+  if (const size_t colon = arch.find(':'); colon != std::string::npos) arch.resize(colon);
   const std::string arch_option = "--offload-arch=" + arch;
   const char* const options[] = {"-O3", "--std=c++17", arch_option.c_str()};
 
   HiprtcProgram program(api);
-  if (api.create_program(program.address(), source, programName, 0, nullptr, nullptr) !=
-      HIPRTC_SUCCESS)
-    return {};
+  if (api.create_program(program.address(), source, programName, 0, nullptr, nullptr) != HIPRTC_SUCCESS) return {};
   if (api.compile_program(program.get(), 3, options) != HIPRTC_SUCCESS) {
     size_t size = 0;
     api.get_log_size(program.get(), &size);
     std::string log(size, '\0');
-    if (size)
-      api.get_log(program.get(), log.data());
+    if (size) api.get_log(program.get(), log.data());
     std::fprintf(stderr, "%s gfx12 WMMA compile failed: %s\n", algorithm, log.c_str());
     return {};
   }
   size_t size = 0;
-  if (api.get_code_size(program.get(), &size) != HIPRTC_SUCCESS || !size)
-    return {};
+  if (api.get_code_size(program.get(), &size) != HIPRTC_SUCCESS || !size) return {};
   std::vector<char> code(size);
-  if (api.get_code(program.get(), code.data()) != HIPRTC_SUCCESS)
-    return {};
+  if (api.get_code(program.get(), code.data()) != HIPRTC_SUCCESS) return {};
   return code;
 }
 

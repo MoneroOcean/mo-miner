@@ -4,8 +4,7 @@
 // callers must reconstitute the exact descriptor's external SDK/tool inputs before restore.
 const fs = require("node:fs"), path = require("node:path"), {createHash} = require("node:crypto");
 const {hasExactBuildFields, fileHash} = require("./build-source-inputs");
-const ciTar = require("./native-ci-tar"),
-  ciWindowsLlvm = require("./native-ci-windows-llvm");
+const ciTar = require("./native-ci-tar"), ciWindowsLlvm = require("./native-ci-windows-llvm");
 const {buildPhases} = require("./build-native-windows-llvm-sdk");
 
 const maxArchiveBytes = 16 * 1024 ** 3, maxExpandedBytes = 64 * 1024 ** 3,
@@ -95,9 +94,7 @@ function stateBindings(state) {
 }
 
 /** @param {unknown} value */
-function manifestDigest(value) {
-  return createHash("sha256").update(JSON.stringify(value) + "\n").digest("hex");
-}
+function manifestDigest(value) {return createHash("sha256").update(JSON.stringify(value) + "\n").digest("hex");}
 
 /** @param {ReturnType<typeof ciWindowsLlvm.windowsNativeLlvmCiStatePaths>} state @param {number} capMs */
 function operationTimeout(state, capMs) {

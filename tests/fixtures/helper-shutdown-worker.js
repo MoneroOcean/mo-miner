@@ -34,18 +34,14 @@ helper.create_core = () => ({
     if (type === "close") {
       observed.closeCalls++;
       if (observed.closeCalls > 1) {throw new Error("duplicate native close");}
-      if (mode === "ipc-signal") {
-        process.nextTick(() => process.emit("SIGTERM"));
-      }
+      if (mode === "ipc-signal") {process.nextTick(() => process.emit("SIGTERM"));}
       setImmediate(() => setImmediate(() => {
         observed.closeEvents++;
         from.emit("close");
       }));
       return;
     }
-    if (observed.closeCalls > 0) {
-      throw new Error("command after native close: " + type);
-    }
+    if (observed.closeCalls > 0) {throw new Error("command after native close: " + type);}
   },
 });
 

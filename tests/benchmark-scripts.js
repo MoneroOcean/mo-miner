@@ -49,9 +49,7 @@ test.describe("Correctness test dispatcher", {concurrency: false}, () => {
         return {command: "fixture-hardware-runner", args, env: runnerEnv};
       },
       /** @param {string} command @param {string[]} args @param {{env: NodeJS.ProcessEnv}} options */
-      spawnAndExit(command, args, options) {
-        calls.push({command, args: Array.from(args), env: {...options.env}});
-      },
+      spawnAndExit(command, args, options) {calls.push({command, args: Array.from(args), env: {...options.env}});},
     };
     try {
       runInNewContext(source, {
@@ -91,8 +89,7 @@ test.describe("Correctness test dispatcher", {concurrency: false}, () => {
 
   test("npm exposes only maintained commands with matching descriptions", () => {
     const metadata = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
-    const expected = ["dev", "build:release", "check", "lint", "test", "test:perf",
-      "test:deploy", "typecheck"].sort();
+    const expected = ["dev", "build:release", "check", "lint", "test", "test:perf", "test:deploy", "typecheck"].sort();
     assert.deepEqual(Object.keys(metadata.scripts).sort(), expected);
     assert.deepEqual(Object.keys(metadata.scriptDescriptions).sort(), expected);
     for (const description of Object.values(metadata.scriptDescriptions)) {
@@ -128,8 +125,7 @@ test.describe("Correctness test dispatcher", {concurrency: false}, () => {
         });
         assert.equal(result.error, undefined);
         const markers = result.stdout.split(/\r?\n/).filter(line => line.startsWith("FIXTURE_"));
-        assert.deepEqual(markers, fail ? ["FIXTURE_CHECK"]
-          : ["FIXTURE_CHECK", 'FIXTURE_HASH=["gpu-integrated"]']);
+        assert.deepEqual(markers, fail ? ["FIXTURE_CHECK"] : ["FIXTURE_CHECK", 'FIXTURE_HASH=["gpu-integrated"]']);
         if (fail) {
           assert.notEqual(result.status, 0, result.stderr);
         } else {
@@ -443,10 +439,7 @@ test.describe("Deployment dispatcher failure boundaries", {concurrency: false,
     assert.equal(result.events.filter(event => event.kind === "linux-lane").length, 0);
   });
   test("clean deployment rejects archive reuse and malformed rebuild controls before dispatch", () => {
-    for (const controls of [
-      {MOM_FORCE_REBUILD: "1", MOM_DEPLOY_REUSE_ARCHIVE: "1"},
-      {MOM_FORCE_REBUILD: "yes"},
-    ]) {
+    for (const controls of [{MOM_FORCE_REBUILD: "1", MOM_DEPLOY_REUSE_ARCHIVE: "1"}, {MOM_FORCE_REBUILD: "yes"}]) {
       const result = deploy(controls);
       assert.equal(result.status, 2);
       assert.match(result.output, /MOM_FORCE_REBUILD/);
@@ -724,8 +717,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
     evidenceRoot, additionalAlgo, minerFixture = releaseFixture, debug = false) {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-benchmark-test-"));
     const readme = path.join(temp, "README.md");
-    const gpu = platform.startsWith("intel-") ? "B580" :
-      platform.startsWith("nvidia-") ? "5060 Ti" : "9060 XT";
+    const gpu = platform.startsWith("intel-") ? "B580" : platform.startsWith("nvidia-") ? "5060 Ti" : "9060 XT";
     fs.writeFileSync(readme, [
       "| Algo / coin / pool | GPU | Linux | Windows |",
       "| --- | --- | --- | --- |",
@@ -743,14 +735,8 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
     console.log = (...args) => output.push(args.join(" "));
     process.env["MOM_RELEASE_FIXTURE_MODE"] = mode;
     process.env["MOM_RELEASE_FIXTURE_ALGO"] = algo;
-    if (debug) {
-      process.env["MOM_DEPLOY_DEBUG"] = "1";
-    } else {
-      delete process.env["MOM_DEPLOY_DEBUG"];
-    }
-    if (evidenceRoot !== undefined) {
-      process.env["MOM_RELEASE_PERF_EVIDENCE_DIR"] = evidenceRoot;
-    }
+    if (debug) {process.env["MOM_DEPLOY_DEBUG"] = "1";} else {delete process.env["MOM_DEPLOY_DEBUG"];}
+    if (evidenceRoot !== undefined) {process.env["MOM_RELEASE_PERF_EVIDENCE_DIR"] = evidenceRoot;}
     try {
       const result = await release.main(release.parseOptions([
         "--platform", platform, "--miner", minerFixture, "--readme", readme,
@@ -819,10 +805,8 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
 
     test("GPU benchmark graceful-only mode disables signal fallbacks", () => {
       const source = fs.readFileSync(path.join(__dirname, "../scripts/benchmark-gpu-algos.js"), "utf8");
-      assert.match(source,
-        /const gracefulOnly = process\.env\["MOM_BENCHMARK_GRACEFUL_ONLY"\] === "1";/);
-      assert.match(source,
-        /else if \(!gracefulOnly\) \{\s*killProcessTree\(child, "SIGTERM"\);\s*\}/);
+      assert.match(source, /const gracefulOnly = process\.env\["MOM_BENCHMARK_GRACEFUL_ONLY"\] === "1";/);
+      assert.match(source, /else if \(!gracefulOnly\) \{\s*killProcessTree\(child, "SIGTERM"\);\s*\}/);
       assert.match(source,
         /if \(!gracefulOnly\) \{\s*forceTimer = setTimeout\(\(\) => killProcessTree\(child, "SIGKILL"\), 10000\);\s*\}/);
     });
@@ -943,8 +927,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         assert.equal(output.error, undefined);
         assert.equal(output.signal, null);
         assert.equal(output.status, 1);
-        assert.equal(output.stdout, "\n=== fixture: fake (gpu1) ===\n" +
-        "ERROR: Compute core error: fixture\n");
+        assert.equal(output.stdout, "\n=== fixture: fake (gpu1) ===\nERROR: Compute core error: fixture\n");
         assert.match(output.stderr, /fixture failed: fake=compute-error/);
         assert.ok(Date.now() - started < 5000);
         const report = JSON.parse(fs.readFileSync(outputPath, "utf8"));
@@ -955,9 +938,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
     });
 
     test("release gate options reject ineffective limits", () => {
-      const options = release.parseOptions([
-        "--platform", "intel-linux", "--margin", "0.1", "--timeout-ms", "1",
-      ]);
+      const options = release.parseOptions(["--platform", "intel-linux", "--margin", "0.1", "--timeout-ms", "1"]);
       assert.equal(options.platform, "intel-linux");
       assert.equal(options.margin, 0.1);
       assert.equal(options.timeoutMs, 1);
@@ -965,9 +946,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       assert.throws(() => release.parseOptions([
         "--platform", "intel-linux", "--timeout-ms", "NaN",
       ]), /positive integer/);
-      assert.throws(() => release.parseOptions([
-        "--platform", "intel-linux", "--margin", "1",
-      ]), /between zero and one/);
+      assert.throws(() => release.parseOptions(["--platform", "intel-linux", "--margin", "1"]), /between zero and one/);
       assert.throws(() => release.parseOptions([
         "--platform", "intel-linux", "--dev", "gpu1 & whoami",
       ]), /--dev invalid device entry/);
@@ -1002,9 +981,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         }
         fs.rmSync(temp, {recursive: true, force: true});
       }
-      assert.deepEqual(notices, [
-        "Release command deadline reached after 2000 ms; stopping the command.",
-      ]);
+      assert.deepEqual(notices, ["Release command deadline reached after 2000 ms; stopping the command."]);
     });
 
     test("release graceful-only close waits for natural worker teardown without a kill deadline", async (t) => {
@@ -1034,9 +1011,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
           process.env["MOM_BENCHMARK_GRACEFUL_ONLY"] = previous;
         }
       }
-      assert.deepEqual(notices, [
-        "Release benchmark still waiting for cooperative cleanup.",
-      ]);
+      assert.deepEqual(notices, ["Release benchmark still waiting for cooperative cleanup."]);
     });
 
     test("release lifecycle chatter is opt-in deployment debug", async () => {
@@ -1049,8 +1024,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         assert.equal(notices.some((notice) => notice.startsWith("[perf] ")), false);
 
         notices.length = 0;
-        await runReleaseFixture("slow-close", "fake", "intel-linux", 2000,
-          undefined, undefined, releaseFixture, true);
+        await runReleaseFixture("slow-close", "fake", "intel-linux", 2000, undefined, undefined, releaseFixture, true);
         assert.ok(notices.includes("[perf] fake: requesting cooperative close"));
       } finally {
         console.error = previousError;
@@ -1259,51 +1233,41 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
 
       const powershellHash = "319405c20146e2ad20324d2ae895e222c5e5b58fdad0cccb93d360995aada893";
       const powershellInstaller = fs.readFileSync(path.join(scripts, "install.ps1"), "utf8");
-      assert.match(powershellInstaller,
-        new RegExp(`cutlassHelperSha256 = "${powershellHash}"`, "i"));
+      assert.match(powershellInstaller, new RegExp(`cutlassHelperSha256 = "${powershellHash}"`, "i"));
       assert.match(powershellInstaller, /Get-FileHash -Algorithm SHA256 \$helper/);
       assert.match(powershellInstaller, /mo-miner\/v0\.9\.0\/scripts\/install-cutlass\.ps1/);
       assert.doesNotMatch(powershellInstaller, /mo-miner\/master\/scripts\/install-cutlass\.ps1/);
       assert.match(powershellInstaller, /function Assert-Authenticode/);
       assert.match(powershellInstaller,
         /Invoke-WebRequest[^\n]*\$fallbackVsBuildToolsUrl[\s\S]*?Assert-Authenticode \$vsInstaller/);
-      assert.match(powershellInstaller,
-        /Invoke-WebRequest[^\n]*\$url[\s\S]*?Assert-Authenticode \$cudaInstaller/);
-      assert.match(powershellInstaller,
-        /Invoke-WebRequest[^\n]*\$openClCpuUrl[\s\S]*?Assert-Authenticode \$installer/);
+      assert.match(powershellInstaller, /Invoke-WebRequest[^\n]*\$url[\s\S]*?Assert-Authenticode \$cudaInstaller/);
+      assert.match(powershellInstaller, /Invoke-WebRequest[^\n]*\$openClCpuUrl[\s\S]*?Assert-Authenticode \$installer/);
       assert.match(powershellInstaller,
         /Get-FileHash -Algorithm SHA256 \$sevenZipMsi[\s\S]*?Install-MsiPackage \$sevenZipMsi/);
-      assert.match(powershellInstaller,
-        /if \(\$DryRun\)[\s\S]*?exit 0\s*}[\s\S]*?Install-OpenClCpuRuntime/);
+      assert.match(powershellInstaller, /if \(\$DryRun\)[\s\S]*?exit 0\s*}[\s\S]*?Install-OpenClCpuRuntime/);
 
-      const oneApiInstaller = fs.readFileSync(path.join(__dirname, "..", "scripts",
-        "install-oneapi.bat"), "utf8");
+      const oneApiInstaller = fs.readFileSync(path.join(__dirname, "..", "scripts", "install-oneapi.bat"), "utf8");
       assert.match(oneApiInstaller, /\$id=New-Guid; \$id\.Guid/);
       assert.match(oneApiInstaller, /%TEMP%\\mom-oneapi-%RUN_ID%/);
       assert.doesNotMatch(oneApiInstaller, /oneapi_webimage_extracted/);
     });
 
     test("development installer authenticates artifacts at their acquisition boundary", () => {
-      const installer = fs.readFileSync(path.join(__dirname, "..", "scripts", "install-dev.ps1"),
-        "utf8");
-      const helpers = fs.readFileSync(path.join(__dirname, "..", "scripts",
-        "windows-install-helpers.ps1"), "utf8");
+      const installer = fs.readFileSync(path.join(__dirname, "..", "scripts", "install-dev.ps1"), "utf8");
+      const helpers = fs.readFileSync(path.join(__dirname, "..", "scripts", "windows-install-helpers.ps1"), "utf8");
       const adaptiveCpp = fs.readFileSync(path.join(__dirname, "..", "scripts",
         "build-windows-adaptivecpp-base.ps1"), "utf8");
       const installMsi = installer.match(/function Install-Msi\([\s\S]*?\n}/)?.[0] ?? "";
       assert.doesNotMatch(installMsi, /Assert-Authenticode/);
       assert.match(installer,
         /Download 'https:\/\/www\.7-zip\.org\/a\/7z2409-x64\.msi' \$sevenZip\s+Assert-Sha256 \$sevenZip \$sevenZipSha256\s+Install-Msi \$sevenZip/);
-      assert.match(installer,
-        /Download \$hipSdkUrl \$sdkExe\s+Assert-Sha256 \$sdkExe \$hipSdkSha256\s+\$sevenZip/);
+      assert.match(installer, /Download \$hipSdkUrl \$sdkExe\s+Assert-Sha256 \$sdkExe \$hipSdkSha256\s+\$sevenZip/);
       assert.match(adaptiveCpp,
         /Download \$bootstrapUrl \$bootstrapInstaller }\s+Assert-Sha256 \$bootstrapInstaller \$bootstrapSha256\s+Remove-Item \$bootstrapDir/);
       assert.match(installer,
         /Download 'https:\/\/aka\.ms\/vs\/17\/release\/vs_BuildTools\.exe' \$installer\s+Assert-Authenticode \$installer/);
-      assert.match(installer,
-        /Download \$openClCpuUrl \$installer\s+Assert-Authenticode \$installer/);
-      assert.match(installer,
-        /Download \$cudaUrl \$installer\s+Assert-Authenticode \$installer/);
+      assert.match(installer, /Download \$openClCpuUrl \$installer\s+Assert-Authenticode \$installer/);
+      assert.match(installer, /Download \$cudaUrl \$installer\s+Assert-Authenticode \$installer/);
       assert.match(helpers,
         /'--retry','5','--retry-all-errors','--retry-delay','5',[\s\S]*?'--continue-at','-','-o',\$OutFile,\$Url/);
       assert.match(installer,
@@ -1375,8 +1339,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       const windows = fs.readFileSync(path.join(__dirname, "..", "scripts", "install-dev.ps1"), "utf8");
       assert.match(windows,
         /\$perlUrl = 'https:\/\/github\.com\/StrawberryPerl\/Perl-Dist-Strawberry\/releases\/download\/SP_54231_64bit\/strawberry-perl-5\.42\.3\.1-64bit-portable\.zip'/);
-      assert.match(windows,
-        /\$perlSha256 = '6a081a811781c30aca51dbc036afd93092af91e3297901f02c17043795a10690'/);
+      assert.match(windows, /\$perlSha256 = '6a081a811781c30aca51dbc036afd93092af91e3297901f02c17043795a10690'/);
       assert.match(windows, /\$valid = @\([^\n]*'perl'\)/);
       assert.match(windows, /\$defaultComponents = @\([^\n]*'perl'\)/);
 
@@ -1392,8 +1355,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         const branch = windows.match(new RegExp(
           `if \\(\\$components -contains '${name}'\\) \\{[\\s\\S]*?\\n\\}`))?.[0] ?? "";
         assert.ok(branch, `Windows ${name} install branch is missing`);
-        assert.doesNotMatch(branch, /Install-Perl/,
-          `Perl must remain optional for the ${name} fast setup`);
+        assert.doesNotMatch(branch, /Install-Perl/, `Perl must remain optional for the ${name} fast setup`);
       }
     });
 
@@ -1403,8 +1365,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       assert.ok(installPerl, "Windows Perl installer is missing");
       assert.match(installPerl, /Install-7Zip/);
       assert.match(installPerl, /Download \$perlUrl \$archive[\s\S]*?Assert-Sha256 \$archive \$perlSha256/);
-      assert.match(installPerl,
-        /'x','-y','-bso0','-bd','-r',"-o\$extractDir",\$archive,'perl\\\*','c\\bin\\\*\.dll'/);
+      assert.match(installPerl, /'x','-y','-bso0','-bd','-r',"-o\$extractDir",\$archive,'perl\\\*','c\\bin\\\*\.dll'/);
       assert.match(installPerl, /\.mom-perl-sha256/);
       assert.match(installPerl, /Assert-NoReparseAncestor \$perlRoot/);
       assert.match(installPerl, /Test-Perl \$extractDir[\s\S]*?Remove-Item -LiteralPath \$perlRoot/);
@@ -1413,8 +1374,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         .map(match => match[1]);
       assert.deepEqual([...new Set(perlPaths)].sort(), ["c\\bin", "perl\\bin"].sort());
       assert.doesNotMatch(installPerl, /Install-Msi|gcc\.exe|g\+\+\.exe|mingw32-make\.exe/);
-      assert.match(windows,
-        /if \(\$components -contains 'perl'\) \{\s+Install-Perl\s+\}/);
+      assert.match(windows, /if \(\$components -contains 'perl'\) \{\s+Install-Perl\s+\}/);
     });
 
     test("host installer preserves an explicit GPU vendor selection across sudo", {
@@ -1442,13 +1402,9 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         /** @type {TestEnvironment} */
         const env = {...process.env, MOM_SUDO_ARGS: argsPath,
           PATH: `${bin}${path.delimiter}${process.env["PATH"] ?? ""}`};
-        for (const name of ["MOM_INSTALL_GPU_VENDORS", "ROCM_PATH", "HIP_PATH"]) {
-          delete env[name];
-        }
+        for (const name of ["MOM_INSTALL_GPU_VENDORS", "ROCM_PATH", "HIP_PATH"]) {delete env[name];}
         Object.assign(env, configured);
-        const result = spawnSync("bash", [installer, "--fixture-argument"], {
-          encoding: "utf8", env,
-        });
+        const result = spawnSync("bash", [installer, "--fixture-argument"], {encoding: "utf8", env});
         assert.equal(result.status, 77, `${result.stdout}\n${result.stderr}`);
         return fs.readFileSync(argsPath, "utf8").trim().split(/\r?\n/);
       };
@@ -1464,10 +1420,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         ]);
         assert.deepEqual(run({
           MOM_INSTALL_GPU_VENDORS: "nvidia", ROCM_PATH: "/fixture/rocm", HIP_PATH: "/fixture/hip",
-        }), [
-          "--preserve-env=MOM_INSTALL_GPU_VENDORS,ROCM_PATH,HIP_PATH", "--", installer,
-          "--fixture-argument",
-        ]);
+        }), ["--preserve-env=MOM_INSTALL_GPU_VENDORS,ROCM_PATH,HIP_PATH", "--", installer, "--fixture-argument"]);
         assert.deepEqual(run({}), ["--", installer, "--fixture-argument"]);
       } finally {
         fs.rmSync(temp, {recursive: true, force: true});
@@ -1591,8 +1544,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         fs.rmSync(aptLog);
         const installed = spawnSync("bash", [installer], {encoding: "utf8", env});
         assert.equal(installed.status, 0, `${installed.stdout}\n${installed.stderr}`);
-        assert.match(fs.readFileSync(aptLog, "utf8"),
-          /libamdhip64-7 libamdhip64-dev libhiprtc7 libhiprtc-builtins7/);
+        assert.match(fs.readFileSync(aptLog, "utf8"), /libamdhip64-7 libamdhip64-dev libhiprtc7 libhiprtc-builtins7/);
       } finally {
         fs.rmSync(temp, {recursive: true, force: true});
       }
@@ -1624,8 +1576,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         assert.equal(isolated.includes(realPath), false, `real path leaked: ${realPath}`);
       }
       fs.writeFileSync(installer, isolated, {mode: 0o755});
-      fs.writeFileSync(path.join(temp, "install-cutlass.sh"),
-        "install_cutlass_headers() { :; }\n");
+      fs.writeFileSync(path.join(temp, "install-cutlass.sh"), "install_cutlass_headers() { :; }\n");
       fs.mkdirSync(bin);
       fs.writeFileSync(path.join(bin, "id"), "#!/bin/sh\nprintf '%s\\n' 0\n", {mode: 0o755});
       fs.writeFileSync(path.join(bin, "ldconfig"), [
@@ -1682,20 +1633,14 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         fs.mkdirSync(path.dirname(libraries[0]), {recursive: true});
         fs.writeFileSync(ptxas, "ptxas fixture");
         fs.chmodSync(ptxas, 0o755);
-        for (const header of headers) {
-          fs.writeFileSync(header, "CUDA fixture");
-        }
+        for (const header of headers) {fs.writeFileSync(header, "CUDA fixture");}
         fs.writeFileSync(libdevice, "libdevice fixture");
-        for (const library of libraries) {
-          fs.writeFileSync(library, "NVRTC fixture");
-        }
+        for (const library of libraries) {fs.writeFileSync(library, "NVRTC fixture");}
         fs.symlinkSync(cudaTarget, cudaRoot, "dir");
         const linkTarget = fs.readlinkSync(cudaRoot);
         /** @type {Map<string, Buffer>} */
         const sdkBytes = new Map();
-        for (const file of [ptxas, ...headers, libdevice, ...libraries]) {
-          sdkBytes.set(file, fs.readFileSync(file));
-        }
+        for (const file of [ptxas, ...headers, libdevice, ...libraries]) {sdkBytes.set(file, fs.readFileSync(file));}
 
         const complete = run();
         assert.equal(complete.status, 0, `${complete.stdout}\n${complete.stderr}`);
@@ -1703,9 +1648,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         assert.doesNotMatch(complete.stdout, /Installing the NVIDIA source-JIT toolchain/);
         assert.equal(fs.lstatSync(cudaRoot).isSymbolicLink(), true);
         assert.equal(fs.readlinkSync(cudaRoot), linkTarget);
-        for (const [file, bytes] of sdkBytes) {
-          assert.deepEqual(fs.readFileSync(file), bytes);
-        }
+        for (const [file, bytes] of sdkBytes) {assert.deepEqual(fs.readFileSync(file), bytes);}
         assert.equal(fs.existsSync(payloadRoot), false);
         assert.equal(fs.existsSync(ldConfig), false);
         assertNoToolkitDownload();
@@ -1763,10 +1706,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       fs.mkdirSync(validationBin);
       fs.writeFileSync(path.join(validationBin, "id"), "#!/bin/sh\nprintf '%s\\n' 0\n");
       fs.chmodSync(path.join(validationBin, "id"), 0o755);
-      const validationEnv = {
-        ...process.env,
-        PATH: `${validationBin}${path.delimiter}${process.env["PATH"] ?? ""}`,
-      };
+      const validationEnv = {...process.env, PATH: `${validationBin}${path.delimiter}${process.env["PATH"] ?? ""}`};
       try {
         const validation = spawnSync("bash", [linux, "--component", "base", "--validate-only",
           "--workspace", validationWorkspace], {encoding: "utf8", env: validationEnv});
@@ -1834,8 +1774,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
     test("combined Dockerfile uses canonical installer defaults", () => {
       const scripts = path.join(__dirname, "..", "scripts");
       const dockerfile = fs.readFileSync(path.join(scripts, "build-combined.dockerfile"), "utf8");
-      const intelRuntime = fs.readFileSync(path.join(scripts, "install-intel-compute-runtime.sh"),
-        "utf8");
+      const intelRuntime = fs.readFileSync(path.join(scripts, "install-intel-compute-runtime.sh"), "utf8");
       assert.match(dockerfile,
         /RUN bash \/tmp\/mom-install-dev\/install-dev\.sh \\\n {6}--component base,node,oneapi,cuda,dpcpp/);
       assert.match(dockerfile, /COPY scripts\/install-intel-compute-runtime\.sh/);
@@ -1849,8 +1788,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       assert.match(intelRuntime, /ocl-icd-libopencl1 "\$\{packages\[@\]\}"/);
       assert.equal((intelRuntime.match(/[0-9a-f]{64}/g) ?? []).length, 8);
       assert.doesNotMatch(intelRuntime, /\/latest(?:\/|\b)/);
-      assert.match(dockerfile,
-        /export MOM_AUTOLYKOS2_INTENSITY="\$\{MOM_AUTOLYKOS2_INTENSITY:-\}"/);
+      assert.match(dockerfile, /export MOM_AUTOLYKOS2_INTENSITY="\$\{MOM_AUTOLYKOS2_INTENSITY:-\}"/);
       assert.match(dockerfile,
         /for v in MOM_CN_GPU_INTENSITY MOM_NEXAPOW_INTENSITY MOM_AUTOLYKOS2_INTENSITY MOM_AUTOLYKOS2_WORKGROUP MOM_AUTOLYKOS2_SPLIT MOM_AUTOLYKOS2_PROFILE ONEAPI_DEVICE_SELECTOR ZE_AFFINITY_MASK; do\\n/);
       assert.doesNotMatch(dockerfile, /^ARG (?:NODE_VERSION|DPCPP_RELEASE|DPCPP_ASSET)=/m);
@@ -1866,8 +1804,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         /\. \(Join-Path \$PSScriptRoot 'windows-install-helpers\.ps1'\)\n\. \(Join-Path \$PSScriptRoot 'import-vcvars\.ps1'\)/);
       assert.match(amdBuilder, /\nImport-MomVcVars64\n/);
       assert.doesNotMatch(amdBuilder, /\$vswhere|\$vsRoot|\$vcvars|\$vcenv/);
-      assert.match(amdBuilder,
-        /Remove-Item -LiteralPath \$acpp, \$source, \$build -Recurse -Force/);
+      assert.match(amdBuilder, /Remove-Item -LiteralPath \$acpp, \$source, \$build -Recurse -Force/);
 
       const currentTest = read("tests", "windows", "test-windows-current-multicompiler.ps1");
       assert.match(currentTest, /\[ValidateSet\('intel','intel_igpu','nvidia','amd','opencl'\)\]/);
@@ -1899,19 +1836,15 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       const releaseMatrixDispatch = releaseWindows.indexOf("& $node tests/run-hash.js $Suite");
       assert.ok(restoreSmokeBackend > releaseWindows.indexOf(gpuSmokeSelector));
       assert.ok(restoreSmokeBackend < releaseMatrixDispatch);
-      assert.match(releaseWindows,
-        /\$Suite -eq 'gpu-multi'\) \{ \$env:MOM_REQUIRE_MULTI_GPU_TESTS = '1' \}/);
-      assert.match(releaseWindows,
-        /\$Suite -eq 'gpu-integrated'\) \{ \$env:MOM_REQUIRE_INTEGRATED_GPU_TESTS = '1' \}/);
+      assert.match(releaseWindows, /\$Suite -eq 'gpu-multi'\) \{ \$env:MOM_REQUIRE_MULTI_GPU_TESTS = '1' \}/);
+      assert.match(releaseWindows, /\$Suite -eq 'gpu-integrated'\) \{ \$env:MOM_REQUIRE_INTEGRATED_GPU_TESTS = '1' \}/);
       assert.match(releaseWindows, /Windows gpu-integrated release test requires an Intel integrated GPU/);
       assert.match(releaseWindows, /Intel\.\*\\\[integrated\\\]/);
       assert.match(releaseWindows, /Get-CimInstance Win32_VideoController/);
-      assert.match(releaseWindows,
-        /if \(\$gpuVendors\.Count -ne 1 -or \$gpuVendors\[0\] -ne '8086'\) \{ return \}/);
+      assert.match(releaseWindows, /if \(\$gpuVendors\.Count -ne 1 -or \$gpuVendors\[0\] -ne '8086'\) \{ return \}/);
 
       const releaseLinux = read("scripts", "test-release-linux.sh");
-      assert.match(releaseLinux,
-        /all\|cpu\|gpu\|gpu-discrete\|gpu-integrated\|gpu-multi\|gpu-portable-cpu/);
+      assert.match(releaseLinux, /all\|cpu\|gpu\|gpu-discrete\|gpu-integrated\|gpu-multi\|gpu-portable-cpu/);
       assert.match(releaseLinux, /MOM_REQUIRE_INTEGRATED_GPU_TESTS=1/);
       assert.match(releaseLinux, /gpu-integrated suite requires an Intel integrated GPU/);
       assert.match(releaseLinux, /Intel\.\*\\\[integrated\\\]/);
@@ -1923,8 +1856,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       assert.match(deploy, /-Suite gpu-multi/);
       assert.match(deploy,
         /-v "\$evidence_root:\/mom-perf-evidence"[\s\S]*MOM_RELEASE_PERF_EVIDENCE_DIR=\/mom-perf-evidence/);
-      assert.match(deploy,
-        /chown -R "\$MOM_RELEASE_PERF_EVIDENCE_UID:\$MOM_RELEASE_PERF_EVIDENCE_GID"/);
+      assert.match(deploy, /chown -R "\$MOM_RELEASE_PERF_EVIDENCE_UID:\$MOM_RELEASE_PERF_EVIDENCE_GID"/);
       const windowsGpuGate = read("scripts", "test-windows-release-gpu.ps1");
       assert.match(windowsGpuGate, /\$env:MOM_BENCHMARK_GRACEFUL_ONLY = "1"/);
       assert.match(deploy,
@@ -2083,9 +2015,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       }
     });
 
-    test("release extractors reject unsafe workspaces and archive paths", {
-      skip: process.platform === "win32",
-    }, () => {
+    test("release extractors reject unsafe workspaces and archive paths", {skip: process.platform === "win32"}, () => {
       const root = path.join(__dirname, "..");
       const archiveRoot = `mom-v${require(path.join(root, "package.json")).version}`;
       const linux = path.join(root, "scripts", "test-release-linux.sh");
@@ -2114,9 +2044,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         const safeRoot = path.join(temp, archiveRoot);
         fs.mkdirSync(safeRoot);
         fs.writeFileSync(path.join(safeRoot, "payload"), "safe");
-        const safeCreated = spawnSync("tar", ["-czf", safeArchive, "-C", temp, archiveRoot], {
-          encoding: "utf8",
-        });
+        const safeCreated = spawnSync("tar", ["-czf", safeArchive, "-C", temp, archiveRoot], {encoding: "utf8"});
         assert.equal(safeCreated.status, 0, safeCreated.stderr);
         const unrelatedWorkspace = path.join(temp, "mom-release-unrelated");
         const sentinel = path.join(unrelatedWorkspace, "sentinel");
@@ -2131,8 +2059,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         const wrongMarkerWorkspace = path.join(temp, "mom-release-wrong-marker");
         const wrongMarkerSentinel = path.join(wrongMarkerWorkspace, "sentinel");
         fs.mkdirSync(wrongMarkerWorkspace);
-        fs.writeFileSync(path.join(wrongMarkerWorkspace, ".mom-release-test-workspace"),
-          "wrong marker");
+        fs.writeFileSync(path.join(wrongMarkerWorkspace, ".mom-release-test-workspace"), "wrong marker");
         fs.writeFileSync(wrongMarkerSentinel, "keep");
         const wrongMarker = spawnSync("bash", [linux, safeArchive], {
           encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: wrongMarkerWorkspace},
@@ -2162,8 +2089,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         assert.equal(fs.readFileSync(markedSentinel, "utf8"), "keep");
 
         const result = spawnSync("bash", [linux, archive], {
-          encoding: "utf8", env: {...process.env,
-            MOM_RELEASE_TEST_DIR: path.join(temp, "mom-release-work")},
+          encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: path.join(temp, "mom-release-work")},
         });
         assert.notEqual(result.status, 0);
         assert.match(result.stderr, /noncanonical member/);
@@ -2185,8 +2111,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         ], {encoding: "utf8"});
         assert.equal(symlinkCreated.status, 0, symlinkCreated.stderr);
         const symlinkResult = spawnSync("bash", [linux, symlinkArchive], {
-          encoding: "utf8", env: {...process.env,
-            MOM_RELEASE_TEST_DIR: path.join(temp, "mom-release-symlink-work")},
+          encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: path.join(temp, "mom-release-symlink-work")},
         });
         assert.notEqual(symlinkResult.status, 0);
         assert.match(symlinkResult.stderr, /unsafe member|symbolic link/i);
@@ -2206,8 +2131,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         ], {encoding: "utf8"});
         assert.equal(duplicateCreated.status, 0, duplicateCreated.stderr);
         const duplicateResult = spawnSync("bash", [linux, duplicateArchive], {
-          encoding: "utf8", env: {...process.env,
-            MOM_RELEASE_TEST_DIR: path.join(temp, "mom-release-duplicate-work")},
+          encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: path.join(temp, "mom-release-duplicate-work")},
         });
         assert.notEqual(duplicateResult.status, 0);
         assert.match(duplicateResult.stderr, /duplicate member/i);
@@ -2218,8 +2142,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         ], {encoding: "utf8"});
         assert.equal(multipleRootsCreated.status, 0, multipleRootsCreated.stderr);
         const multipleRootsResult = spawnSync("bash", [linux, multipleRootsArchive], {
-          encoding: "utf8", env: {...process.env,
-            MOM_RELEASE_TEST_DIR: path.join(temp, "mom-release-roots-work")},
+          encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: path.join(temp, "mom-release-roots-work")},
         });
         assert.notEqual(multipleRootsResult.status, 0);
         assert.match(multipleRootsResult.stderr, /expected package root/i);
@@ -2227,8 +2150,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         fs.rmSync(temp, {recursive: true, force: true});
       }
 
-      const windows = fs.readFileSync(path.join(root,
-        "scripts", "test-release-windows.ps1"), "utf8");
+      const windows = fs.readFileSync(path.join(root, "scripts", "test-release-windows.ps1"), "utf8");
       assert.match(windows, /\$workLeaf -notmatch '\^mom-release-/);
       assert.match(windows, /\$workspaceMarker = Join-Path \$workDir '\.mom-release-test-workspace'/);
       assert.match(windows, /\[IO\.FileAttributes\]::ReparsePoint/);
@@ -2256,8 +2178,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       fs.mkdirSync(scriptRoot, {recursive: true});
       fs.mkdirSync(bin);
       fs.mkdirSync(evidenceRoot);
-      fs.copyFileSync(path.join(sourceRoot, "scripts", "test-deploy.sh"),
-        path.join(scriptRoot, "test-deploy.sh"));
+      fs.copyFileSync(path.join(sourceRoot, "scripts", "test-deploy.sh"), path.join(scriptRoot, "test-deploy.sh"));
       fs.writeFileSync(path.join(temp, "package.json"), JSON.stringify({version: "1.0.0",
         scripts: {"build:release": "node scripts/build-release.js"}}));
       for (const name of ["build-release.js", "build-environment.js", "build-source-inputs.js"]) {
@@ -2314,13 +2235,10 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         assert.deepEqual(fs.readFileSync(path.join(temp, "build-args"), "utf8").trim().split(/\r?\n/), [
           "1", "all", "all", "0", "0", "9.8.7", "npm", "run", "build:release", "--", "--engineering-archive", "--package-only",
         ]);
-        assert.deepEqual(fs.readFileSync(argsPath, "utf8").trim().split(/\r?\n/), [
-          "9.8.7",
-        ]);
+        assert.deepEqual(fs.readFileSync(argsPath, "utf8").trim().split(/\r?\n/), ["9.8.7"]);
         const dockerArgs = fs.readFileSync(dockerArgsPath, "utf8").trim().split(/\r?\n/);
         assert.ok(dockerArgs.includes("MOM_RELEASE_ARCHIVE=mom-v9.8.7-lin.tgz"));
-        assert.ok(dockerArgs.includes(
-          `${path.join(evidenceRoot, "nvidia-linux")}:/mom-perf-evidence`));
+        assert.ok(dockerArgs.includes(`${path.join(evidenceRoot, "nvidia-linux")}:/mom-perf-evidence`));
         assert.ok(dockerArgs.includes("MOM_RELEASE_PERF_EVIDENCE_DIR=/mom-perf-evidence"));
         assert.match(dockerArgs.join("\n"), /export MOM_BENCHMARK_GRACEFUL_ONLY=1/);
         const user = os.userInfo();
@@ -2419,17 +2337,9 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         for (const [index, testCase] of cases.entries()) {
           const capture = path.join(temp, testCase.name + ".docker-args");
           /** @type {NodeJS.ProcessEnv} */
-          const env = {
-            ...baseEnv,
-            R_SH_CAPTURE: capture,
-            MOM_GPU_LOCK_KEY: "cache-test-" + index,
-          };
-          if (testCase.setting !== undefined) {
-            env["SYCL_CACHE_PERSISTENT"] = testCase.setting;
-          }
-          if (testCase.stdin) {
-            env["MOM_CONTAINER_STDIN"] = "1";
-          }
+          const env = {...baseEnv, R_SH_CAPTURE: capture, MOM_GPU_LOCK_KEY: "cache-test-" + index};
+          if (testCase.setting !== undefined) {env["SYCL_CACHE_PERSISTENT"] = testCase.setting;}
+          if (testCase.stdin) {env["MOM_CONTAINER_STDIN"] = "1";}
           if (testCase.integrated) {
             env["MOM_GPU_BACKEND"] = testCase.backend || "intel_igpu";
             delete env["MOM_GPU_TEST_VENDORS"];
@@ -2444,12 +2354,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
           const commandArgs = testCase.npm
             ? ["--prefix", temp, "run", "--silent", "dev", "--", ...forwarded]
             : [copiedRsh, ...forwarded];
-          const result = spawnSync(command, commandArgs, {
-            cwd: os.tmpdir(),
-            encoding: "utf8",
-            timeout: 10000,
-            env,
-          });
+          const result = spawnSync(command, commandArgs, {cwd: os.tmpdir(), encoding: "utf8", timeout: 10000, env});
           assert.equal(result.error, undefined, result.error?.message);
           assert.equal(result.status, 0, testCase.name + ": " + result.stderr);
           const args = fs.readFileSync(capture, "utf8").trimEnd().split(/\r?\n/);
@@ -2462,8 +2367,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
           const envIndex = args.findIndex((value, position) =>
             value === "--env" && args[position + 1] === testCase.expected);
           assert.notEqual(envIndex, -1);
-          const cacheMounts = args.filter((value, position) =>
-            value === volume && args[position - 1] === "--mount");
+          const cacheMounts = args.filter((value, position) => value === volume && args[position - 1] === "--mount");
           assert.deepEqual(cacheMounts, [volume]);
           assert.equal(args.filter((value) => value === "--gpus").length, 0);
           assert.equal(args.includes("-i"), testCase.stdin === true);
@@ -2488,8 +2392,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         "Algo equihash192_7 (gpu1:auto[sycl]) hashrate: 9.16 I/s",
         "Algo equihash192_7 (gpu1:auto[sycl]) hashrate: malformed H/s",
       ].join("\n");
-      assert.deepEqual(release.reportedRates(text, "equihash192_7").map((rate) => rate.value),
-        [1.5e15, 1200, 9.16]);
+      assert.deepEqual(release.reportedRates(text, "equihash192_7").map((rate) => rate.value), [1.5e15, 1200, 9.16]);
       const last = release.lastReportedRate(text, "equihash192_7");
       assert.ok(last);
       assert.equal(last.value, 9.16);
@@ -2530,12 +2433,9 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         assert.deepEqual(files, ["fake.metadata.json", "fake.stderr.log", "fake.stdout.log"]);
         if (process.platform !== "win32") {
           assert.equal(fs.statSync(evidenceRoot).mode & 0o777, 0o700);
-          for (const file of files) {
-            assert.equal(fs.statSync(path.join(evidenceRoot, file)).mode & 0o777, 0o600);
-          }
+          for (const file of files) {assert.equal(fs.statSync(path.join(evidenceRoot, file)).mode & 0o777, 0o600);}
         }
-        const metadata = JSON.parse(fs.readFileSync(
-          path.join(evidenceRoot, "fake.metadata.json"), "utf8"));
+        const metadata = JSON.parse(fs.readFileSync(path.join(evidenceRoot, "fake.metadata.json"), "utf8"));
         assert.equal(metadata.schema, "release-performance-benchmark-v3");
         assert.equal(metadata.algo, "fake");
         assert.equal(metadata.platform, "intel-linux");
@@ -2678,8 +2578,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
     });
 
     test("release benchmark rejects compute faults before and after its steady window", async () => {
-      for (const mode of ["compute-error-after-rate", "compute-error-after-samples",
-        "compute-error-trimmed"]) {
+      for (const mode of ["compute-error-after-rate", "compute-error-after-samples", "compute-error-trimmed"]) {
         await assert.rejects(runReleaseFixture(mode), /Compute core error was reported/);
       }
     });
@@ -2720,8 +2619,7 @@ if (process.argv[2] === "algos") {
 }
 `);
           try {
-            await assert.rejects(runReleaseFixture(mode, "fake", "intel-linux", 30000,
-              evidence, undefined, worker));
+            await assert.rejects(runReleaseFixture(mode, "fake", "intel-linux", 30000, evidence, undefined, worker));
             const metadata = JSON.parse(fs.readFileSync(path.join(evidence, "fake.metadata.json"), "utf8"));
             const expectedFatal = mode === "cuda-unloading" ? "cudaErrorCudartUnloading" :
               mode === "cuda-code" ? "CUDA:4" : null;
@@ -2916,8 +2814,7 @@ setTimeout(() => process.exit(0), 2000).unref();
           assert.equal(metadata.gracefulClose, true);
           assert.equal(metadata.verdict.passed, false);
           if (mode === "oversized") {
-            assert.equal(fs.statSync(path.join(evidence, "fake.stderr.log")).size,
-              performance.maxCapturedOutput);
+            assert.equal(fs.statSync(path.join(evidence, "fake.stderr.log")).size, performance.maxCapturedOutput);
             assert.match(fs.readFileSync(path.join(evidence, "fake.stderr.log"), "utf8"),
               /CUDA_ERROR_DEVICE_UNAVAILABLE/);
             assert.doesNotMatch(metadata.stderr, /CUDA_ERROR_DEVICE_UNAVAILABLE/);
@@ -3030,8 +2927,7 @@ setTimeout(() => process.exit(0), 2000).unref();
         assert.deepEqual(await runReleaseFixture("clean", "fake", "intel-linux", 30000, evidenceRoot),
           {tests: 1, passed: 1, skipped: 0});
         const files = fs.readdirSync(evidenceRoot).sort();
-        const before = new Map(files.map((file) => [file,
-          fs.readFileSync(path.join(evidenceRoot, file), "utf8")]));
+        const before = new Map(files.map((file) => [file, fs.readFileSync(path.join(evidenceRoot, file), "utf8")]));
         await assert.rejects(
           runReleaseFixture("clean", "fake", "intel-linux", 30000, evidenceRoot),
           (error) => error instanceof Error &&
@@ -3080,8 +2976,7 @@ setTimeout(() => process.exit(0), 2000).unref();
     });
 
     test("release benchmark evidence uses an exclusive temporary and atomic publication", () => {
-      const source = fs.readFileSync(path.join(__dirname, "..", "scripts", "check-release-performance.js"),
-        "utf8");
+      const source = fs.readFileSync(path.join(__dirname, "..", "scripts", "check-release-performance.js"), "utf8");
       assert.match(source, /lstatSync\(file\)/);
       assert.match(source, /openSync\(temporary, "wx"/);
       assert.match(source, /fsyncSync\(fd\)/);
@@ -3102,8 +2997,7 @@ setTimeout(() => process.exit(0), 2000).unref();
       const previous = process.env["MOM_VERTHASH_DATA"];
       delete process.env["MOM_VERTHASH_DATA"];
       try {
-        assert.deepEqual(await runReleaseFixture("clean", "verthash"),
-          {tests: 1, passed: 1, skipped: 0});
+        assert.deepEqual(await runReleaseFixture("clean", "verthash"), {tests: 1, passed: 1, skipped: 0});
       } finally {
         if (previous !== undefined) {process.env["MOM_VERTHASH_DATA"] = previous;}
       }
@@ -3131,11 +3025,7 @@ setTimeout(() => process.exit(0), 2000).unref();
       const env = {...process.env};
       delete env["MOM_VERTHASH_DATA"];
       delete env["NODE_OPTIONS"];
-      const result = spawnSync(process.execPath, ["-e", probe], {
-        cwd: repoRoot,
-        env,
-        encoding: "utf8",
-      });
+      const result = spawnSync(process.execPath, ["-e", probe], {cwd: repoRoot, env, encoding: "utf8"});
       assert.equal(result.status, 0, result.stderr || result.stdout);
       assert.equal(result.signal, null);
       assert.equal(result.stdout.trim(), "verthash-vector-probe:passed");
@@ -3167,8 +3057,7 @@ setTimeout(() => process.exit(0), 2000).unref();
 
     test("release benchmark excludes CPU-assisted cycle solvers from the high CPU guard", async () => {
       for (const algo of ["c29", "c30"]) {
-        assert.deepEqual(await runReleaseFixture("cpu-high", algo),
-          {tests: 1, passed: 1, skipped: 0});
+        assert.deepEqual(await runReleaseFixture("cpu-high", algo), {tests: 1, passed: 1, skipped: 0});
       }
     });
 
@@ -3191,8 +3080,7 @@ setTimeout(() => process.exit(0), 2000).unref();
     });
 
     test("release benchmark trims solution-count outliers before averaging", async () => {
-      assert.deepEqual(await runReleaseFixture("stochastic", "zhash"),
-        {tests: 1, passed: 1, skipped: 0});
+      assert.deepEqual(await runReleaseFixture("stochastic", "zhash"), {tests: 1, passed: 1, skipped: 0});
     });
 
     test("release benchmark discards ten cn/gpu warmup windows on Windows", async () => {
@@ -3204,12 +3092,10 @@ setTimeout(() => process.exit(0), 2000).unref();
       for (const platform of ["nvidia-linux", "nvidia-windows"]) {
         assert.deepEqual(await runReleaseFixture("pearl-clock-ramp", "pearlhash", platform),
           {tests: 1, passed: 1, skipped: 0});
-        await assert.rejects(runReleaseFixture("pearl-clock-slow", "pearlhash", platform),
-          /94 H\/s is below 95 H\/s/);
+        await assert.rejects(runReleaseFixture("pearl-clock-slow", "pearlhash", platform), /94 H\/s is below 95 H\/s/);
       }
       for (const platform of ["intel-linux", "amd-linux"]) {
-        await assert.rejects(runReleaseFixture("pearl-clock-ramp", "pearlhash", platform),
-          /88 H\/s is below 95 H\/s/);
+        await assert.rejects(runReleaseFixture("pearl-clock-ramp", "pearlhash", platform), /88 H\/s is below 95 H\/s/);
       }
     });
 
@@ -3220,9 +3106,7 @@ setTimeout(() => process.exit(0), 2000).unref();
     });
 
     test("GPU comparison validates reports and normalizes old samples", () => {
-      const baseline = {label: "base", results: [{
-        algo: "nexapow", status: "ok", samples: [{value: 2, unit: "KH/s"}],
-      }]};
+      const baseline = {label: "base", results: [{algo: "nexapow", status: "ok", samples: [{value: 2, unit: "KH/s"}]}]};
       const candidate = {label: "new", results: [{
         algo: "nexapow", status: "ok", samples: [
           {value: 2.1, unit: "KH/s", value_per_second: 2100},

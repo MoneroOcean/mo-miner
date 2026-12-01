@@ -21,7 +21,9 @@ void mom_static_jit_probe(int* output) { output[0] = 17; }
 // a later verifier rejects one; the result itself must outlive this guard and its views.
 struct Images {
   const jit::RTCBundleInfo& bundle;
-  ~Images() {for (const auto& image : bundle.DevImgInfos) jit::destroyBinary(image.BinaryInfo.BinaryStart);}
+  ~Images() {
+    for (const auto& image : bundle.DevImgInfos) jit::destroyBinary(image.BinaryInfo.BinaryStart);
+  }
 };
 
 static void require(bool condition, const char* message) {
@@ -57,7 +59,8 @@ static void verify(const jit::RTCResult& result, jit::BinaryFormat format, const
     for (const auto& symbol : image.SymbolTable)
       found_kernel |= std::string(symbol.c_str()).find(kernel) != std::string::npos;
     if (format == jit::BinaryFormat::SPIRV) {
-      uint32_t magic = 0; std::memcpy(&magic, binary.BinaryStart, sizeof(magic));
+      uint32_t magic = 0;
+      std::memcpy(&magic, binary.BinaryStart, sizeof(magic));
       require(magic == 0x07230203, "Invalid SPIR-V image");
     } else {
       const std::string ptx(reinterpret_cast<const char*>(binary.BinaryStart), binary.BinarySize);
@@ -75,10 +78,12 @@ int main(int argc, char** argv) try {
     return 0;
   }
   const std::string target = argc >= 2 ? argv[1] : "spirv";
-  require(argc <= 3 && (target == "spirv" || target == "sm_61" || target == "sm_120"), "Expected spirv, sm_61 or sm_120 [algorithm]");
+  require(argc <= 3 && (target == "spirv" || target == "sm_61" || target == "sm_120"),
+          "Expected spirv, sm_61 or sm_120 [algorithm]");
   const auto format = target == "spirv" ? jit::BinaryFormat::SPIRV : jit::BinaryFormat::PTX;
   const std::string cpu = target == "spirv" ? "" : target;
-  const auto generated = argc == 3 ? nativeKawpowSource(argv[2], 607046) : std::make_pair(std::string("mom_static_jit_probe"), std::string(source));
+  const auto generated = argc == 3 ? nativeKawpowSource(argv[2], 607046)
+                                   : std::make_pair(std::string("mom_static_jit_probe"), std::string(source));
   // Keep the in-memory source name relative: Windows VFS rejects the Linux-only root form.
   const jit::InMemoryFile file{"mom-native-jit-probe.cpp", generated.second.c_str()};
   const jit::View<jit::InMemoryFile> includes{nullptr, 0};
@@ -99,10 +104,12 @@ int main(int argc, char** argv) try {
   const auto again = jit::compileSYCL(file, includes, args, {nullptr, 0}, false, format);
   verify(again, format, cpu, generated.first);
   const auto hash_again = jit::calculateHash(file, includes, args, format);
-  require(!hash_again.failed() && std::strcmp(hash.getHash(), hash_again.getHash()) == 0, "Failed compilation contaminated source hashing");
+  require(!hash_again.failed() && std::strcmp(hash.getHash(), hash_again.getHash()) == 0,
+          "Failed compilation contaminated source hashing");
   std::printf("Maintained static SYCL JIT: %s%s%s source/cache/error-recovery/hash/binary-lifecycle passed\n",
-      target.c_str(), argc == 3 ? " " : "", argc == 3 ? argv[2] : "");
+              target.c_str(), argc == 3 ? " " : "", argc == 3 ? argv[2] : "");
   return 0;
 } catch (const std::exception& error) {
-  std::fprintf(stderr, "%s\n", error.what()); return 1;
+  std::fprintf(stderr, "%s\n", error.what());
+  return 1;
 }

@@ -2,30 +2,23 @@ class KawpowSgKernel;
 
 // Admit shuffles only when selected subgroup widths can hold complete 16-lane teams.
 static bool kawpow_subgroup_exchange_supported(const sycl::device& device) {
-  if (!device.is_gpu() || mom_sycl_portable_opencl)
-    return false;
+  if (!device.is_gpu() || mom_sycl_portable_opencl) return false;
   try {
-    if (!sycl_reqd_subgroup_16_supported(device))
-      return false;
-    if (!mom_sycl_adaptivecpp || mom_is_cuda(device))
-      return true;
+    if (!sycl_reqd_subgroup_16_supported(device)) return false;
+    if (!mom_sycl_adaptivecpp || mom_is_cuda(device)) return true;
     // AdaptiveCpp drops the required-width attribute. Every possible native width must hold a
     // complete ProgPoW team; knowing that some wider subgroup exists does not force its selection.
     const auto sizes = device.get_info<sycl::info::device::sub_group_sizes>();
     return !sizes.empty() && std::all_of(sizes.begin(), sizes.end(), [](const size_t size) {
       return mom_subgroup_supports_team(size, KAWPOW_LANES);
     });
-  } catch (...) {
-    return false;
-  }
+  } catch (...) { return false; }
 }
 
 // Choose exchange policy while retaining driver-correctness and EU-width workarounds.
 static bool kawpow_default_subgroup_exchange(const sycl::device& device) {
-  if (!kawpow_subgroup_exchange_supported(device))
-    return false;
-  if (!sycl_is_level_zero_gpu(device))
-    return true;
+  if (!kawpow_subgroup_exchange_supported(device)) return false;
+  if (!sycl_is_level_zero_gpu(device)) return true;
   const uint32_t build = mom_driver_build(device);
   // Keep the affected NEO driver family's local-memory correctness workaround. Native Level Zero
   // EU width 8 also benefits from local-memory exchange (+4.5--5.4% in matched runs); unknown and
@@ -37,15 +30,13 @@ class State {
 public:
   sycl::device device;
   sycl::queue queue;
-  bool shared_io;
-  bool shared_dag;
+  bool shared_io, shared_dag;
   UsmPtr<uint8_t> input;
   UsmPtr<uint32_t> light_cache;
   UsmPtr<uint32_t> dag;
   UsmPtr<KawpowResult> result;
   uint32_t input_cap = 0;
-  uint64_t light_cache_words = 0;
-  uint64_t dag_words = 0;
+  uint64_t light_cache_words = 0, dag_words = 0;
   uint32_t epoch = UINT32_MAX;
   uint64_t period = UINT64_MAX;
   KawpowProgram program{};
@@ -64,9 +55,7 @@ public:
   // search-kernel template instantiation. Participates in the bundle cache key (a shape change rebuilds:
   // the CUDA JIT bakes a different program; the Intel kernel branches on it but the baked program
   // changes shape). regs<=KAWPOW_REGS, cnt_cache<=KAWPOW_CNT_CACHE, cnt_math<=KAWPOW_CNT_MATH.
-  uint32_t regs = KAWPOW_REGS;
-  uint32_t cnt_cache = KAWPOW_CNT_CACHE;
-  uint32_t cnt_math = KAWPOW_CNT_MATH;
+  uint32_t regs = KAWPOW_REGS, cnt_cache = KAWPOW_CNT_CACHE, cnt_math = KAWPOW_CNT_MATH;
 
   // Per-period executable bundles (Intel: program/dag spec constants baked in; CUDA: source-JIT'd
   // kernel). The next period's bundle is built on a worker thread while the current one mines, so
@@ -76,18 +65,13 @@ public:
   uint32_t period_bundle_epoch = UINT32_MAX;
   uint32_t period_bundle_dag_items = 0; // bundles bake the DAG modulus (compact test vs full DAG)
   SealMode period_bundle_seal = SealMode::KAWPOW;
-  uint32_t period_bundle_magic[15] = {};
-  uint32_t period_bundle_regs = KAWPOW_REGS;
-  uint32_t period_bundle_cnt_cache = KAWPOW_CNT_CACHE;
+  uint32_t period_bundle_magic[15] = {}, period_bundle_regs = KAWPOW_REGS, period_bundle_cnt_cache = KAWPOW_CNT_CACHE;
   uint32_t period_bundle_cnt_math = KAWPOW_CNT_MATH;
   std::unique_ptr<MomExecutableKernelBundle> next_bundle;
   uint64_t next_bundle_period = UINT64_MAX;
-  uint32_t next_bundle_epoch = UINT32_MAX;
-  uint32_t next_bundle_dag_items = 0;
+  uint32_t next_bundle_epoch = UINT32_MAX, next_bundle_dag_items = 0;
   SealMode next_bundle_seal = SealMode::KAWPOW;
-  uint32_t next_bundle_magic[15] = {};
-  uint32_t next_bundle_regs = KAWPOW_REGS;
-  uint32_t next_bundle_cnt_cache = KAWPOW_CNT_CACHE;
+  uint32_t next_bundle_magic[15] = {}, next_bundle_regs = KAWPOW_REGS, next_bundle_cnt_cache = KAWPOW_CNT_CACHE;
   uint32_t next_bundle_cnt_math = KAWPOW_CNT_MATH;
   std::thread prefetch_thread;
 
@@ -101,15 +85,10 @@ public:
 
   // Bind allocations and launch policy to one device shared by all variants.
   explicit State(const std::string& dev_str)
-      : device(get_dev(dev_str)),
-        queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
-        shared_io(mom_io_usm_shared(device)),
-        shared_dag(shared_io),
-        workgroup(kawpow_workgroup(device)),
+      : device(get_dev(dev_str)), queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
+        shared_io(mom_io_usm_shared(device)), shared_dag(shared_io), workgroup(kawpow_workgroup(device)),
         default_subgroup_exchange(kawpow_default_subgroup_exchange(device)) {
-    if (!mom_has_usm_shared(device)) {
-      throw std::string("kawpow SYCL device does not support required allocations");
-    }
+    if (!mom_has_usm_shared(device)) { throw std::string("kawpow SYCL device does not support required allocations"); }
 
     if (device.is_gpu() && sycl_is_level_zero_gpu(device) && !default_subgroup_exchange) {
       std::fprintf(stderr, "kawpow: Intel driver build %u uses stable local-memory exchange\n",
@@ -119,8 +98,7 @@ public:
 
   // Join background compilation and drain kernels before releasing their state.
   ~State() {
-    if (prefetch_thread.joinable())
-      prefetch_thread.join();
+    if (prefetch_thread.joinable()) prefetch_thread.join();
     sycl_cleanup_noexcept("kawpow wait", [&] { queue.wait_and_throw(); });
     sycl_cleanup_noexcept("kawpow release", [&] { release(); });
   }
@@ -138,16 +116,14 @@ public:
 #elif defined(MOM_SYCL_ADAPTIVECPP_CUDA)
     const unsigned gpu_default = 128;
 #else
-    const bool wide_cuda =
-        mom_is_cuda(dev) && dev.get_info<sycl::info::device::max_compute_units>() >= 48;
+    const bool wide_cuda = mom_is_cuda(dev) && dev.get_info<sycl::info::device::max_compute_units>() >= 48;
     const unsigned gpu_default = wide_cuda ? 128 : 256;
 #endif
     // Both exchanges use the cache; reserve the exact share[WG] and offsets[WG/16] footprint so
     // changing to the SLM fallback never inherits a workgroup that only fits the subgroup path.
     // intensity.inc admits the same override set when it sizes the batch.
-    return sycl_env_workgroup(
-        dev, "MOM_KAWPOW_WORKGROUP", {64, 128, 256, 512}, dev.is_cpu() ? 128 : gpu_default,
-        KAWPOW_CACHE_WORDS * sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), KAWPOW_LANES);
+    return sycl_env_workgroup(dev, "MOM_KAWPOW_WORKGROUP", {64, 128, 256, 512}, dev.is_cpu() ? 128 : gpu_default,
+                              KAWPOW_CACHE_WORDS * sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), KAWPOW_LANES);
   }
 
   // DAG nodes per dispatch, or 0 for one dispatch; MOM_KAWPOW_DAG_CHUNK_NODES overrides.
@@ -183,8 +159,7 @@ public:
 
   // Grow job buffers only after queued consumers finish.
   void ensure_input(const unsigned input_size) {
-    if (input && input_size <= input_cap && result)
-      return;
+    if (input && input_size <= input_cap && result) return;
     queue.wait_and_throw();
     input.reset();
     result.reset();
@@ -197,8 +172,8 @@ public:
 
   // Variants may change buffer sizes at the same epoch. Even when MeowPow scales the sizes,
   // the seed uses the unscaled epoch.
-  void ensure_epoch(const uint32_t new_epoch, const uint64_t new_cache_bytes,
-                    const uint64_t new_dag_bytes, const bool should_log) {
+  void ensure_epoch(const uint32_t new_epoch, const uint64_t new_cache_bytes, const uint64_t new_dag_bytes,
+                    const bool should_log) {
     if (new_epoch >= 2048 || !new_cache_bytes || !new_dag_bytes ||
         new_cache_bytes % (NODE_WORDS * sizeof(uint32_t)) != 0 ||
         new_dag_bytes % (NODE_WORDS * sizeof(uint32_t)) != 0) {
@@ -207,16 +182,14 @@ public:
 
     const uint64_t new_light_cache_words = new_cache_bytes / sizeof(uint32_t);
     const uint64_t new_dag_words = new_dag_bytes / sizeof(uint32_t);
-    if (!ethash_dag_words_addressable(new_dag_words))
-      throw std::string("KawPow DAG exceeds 32-bit word addressing");
-    if (epoch == new_epoch && light_cache_words == new_light_cache_words &&
-        dag_words == new_dag_words && light_cache && dag)
+    if (!ethash_dag_words_addressable(new_dag_words)) throw std::string("KawPow DAG exceeds 32-bit word addressing");
+    if (epoch == new_epoch && light_cache_words == new_light_cache_words && dag_words == new_dag_words && light_cache &&
+        dag)
       return;
 
     std::vector<uint32_t> host_cache;
     const uint64_t start_ms = mom_now_ms();
-    compute_light_cache(host_cache, new_cache_bytes, new_epoch,
-                        "Can't calculate kawpow light cache");
+    compute_light_cache(host_cache, new_cache_bytes, new_epoch, "Can't calculate kawpow light cache");
 
     queue.wait_and_throw();
     // Invalidate the old key before an in-place rebuild can fail; it must not remain reusable.
@@ -225,15 +198,11 @@ public:
     mom_resize_usm(queue, light_cache, light_cache_words, new_light_cache_words, shared_dag, failure);
     mom_resize_usm(queue, dag, dag_words, new_dag_words, shared_dag, failure);
 
-    upload_ethash_light_cache(queue, device, light_cache, host_cache, shared_dag,
-                              "kawpow cache upload");
-    const uint32_t light_nodes =
-        static_cast<uint32_t>(new_light_cache_words / NODE_WORDS);
+    upload_ethash_light_cache(queue, device, light_cache, host_cache, shared_dag, "kawpow cache upload");
+    const uint32_t light_nodes = static_cast<uint32_t>(new_light_cache_words / NODE_WORDS);
     generate_ethash_dag<KAWPOW_DATASET_PARENTS>(
-        queue, device, light_cache, light_nodes, dag,
-        static_cast<uint32_t>(new_dag_words / NODE_WORDS),
-        ethash_dag_workgroup(device, "MOM_KAWPOW_DAG_WORKGROUP"),
-        kawpow_dag_chunk_nodes(device));
+        queue, device, light_cache, light_nodes, dag, static_cast<uint32_t>(new_dag_words / NODE_WORDS),
+        ethash_dag_workgroup(device, "MOM_KAWPOW_DAG_WORKGROUP"), kawpow_dag_chunk_nodes(device));
 
     epoch = new_epoch;
     if (should_log) {
@@ -247,8 +216,8 @@ public:
   void ensure_period(const uint64_t new_period) {
     // The program shape (regs/cnt_*) can change with the algo even at an unchanged period, so rebuild
     // when either changes. period_shape tracks the shape the cached program was generated with.
-    if (period == new_period && program_shape_regs == regs &&
-        program_shape_cnt_cache == cnt_cache && program_shape_cnt_math == cnt_math)
+    if (period == new_period && program_shape_regs == regs && program_shape_cnt_cache == cnt_cache &&
+        program_shape_cnt_math == cnt_math)
       return;
     program = make_program(new_period, regs, cnt_cache, cnt_math);
     period = new_period;
@@ -256,8 +225,7 @@ public:
     program_shape_cnt_cache = cnt_cache;
     program_shape_cnt_math = cnt_math;
   }
-  uint32_t program_shape_regs = KAWPOW_REGS;
-  uint32_t program_shape_cnt_cache = KAWPOW_CNT_CACHE;
+  uint32_t program_shape_regs = KAWPOW_REGS, program_shape_cnt_cache = KAWPOW_CNT_CACHE;
   uint32_t program_shape_cnt_math = KAWPOW_CNT_MATH;
 
   // build_seal / build_magic / build_regs+cnt are passed by value (not read from the members) so the
@@ -265,9 +233,8 @@ public:
   // the source-JIT path bakes the seal/shape; the Intel spec-const path gets seal+shape via SealParams at
   // launch (and the per-shape make_program already bakes the right program into the spec constant).
   std::unique_ptr<MomExecutableKernelBundle>
-  build_period_bundle(const uint64_t new_period, const FastModData dag_mod,
-                      const SealMode build_seal, const uint32_t build_magic[15],
-                      const uint32_t build_regs, const uint32_t build_cnt_cache,
+  build_period_bundle(const uint64_t new_period, const FastModData dag_mod, const SealMode build_seal,
+                      const uint32_t build_magic[15], const uint32_t build_regs, const uint32_t build_cnt_cache,
                       const uint32_t build_cnt_math) {
 #if defined(MOM_SYCL_ADAPTIVECPP) || defined(MOM_SYCL_PORTABLE_OPENCL)
     (void)new_period;
@@ -286,8 +253,7 @@ public:
     // unavailable (see cuda_use_jit). MOM_KAWPOW_JIT=0/1 forces a path (1 = JIT, no fallback).
     if (mom_is_cuda(device)) {
       if (cuda_use_jit.load() < 0) {
-        if (const std::optional<bool> forced = mom_env_flag("MOM_KAWPOW_JIT"))
-          cuda_use_jit.store(*forced ? 1 : 0);
+        if (const std::optional<bool> forced = mom_env_flag("MOM_KAWPOW_JIT")) cuda_use_jit.store(*forced ? 1 : 0);
       }
       if (cuda_use_jit.load() != 0) { // 1 (committed JIT) or -1 (undecided -> try JIT)
         try {
@@ -297,18 +263,15 @@ public:
           // evrprogpow compute the correct seal on CUDA; emitted after kawpow_device_src() (defines
           // SealMode) and before the WRAPPER (reads JIT_SEAL/JIT_MAGIC).
           namespace syclex = sycl::ext::oneapi::experimental;
-          const std::string kernel_name =
-              kawpow_jit_kernel_name(new_period, dag_mod, build_seal, build_magic, build_regs,
-                                     build_cnt_cache, build_cnt_math);
+          const std::string kernel_name = kawpow_jit_kernel_name(new_period, dag_mod, build_seal, build_magic,
+                                                                 build_regs, build_cnt_cache, build_cnt_math);
           const std::string src =
               std::string(KAWPOW_JIT_PRELUDE) + kawpow_device_src() +
-              kawpow_emit_baked(
-                  make_program(new_period, build_regs, build_cnt_cache, build_cnt_math), dag_mod) +
+              kawpow_emit_baked(make_program(new_period, build_regs, build_cnt_cache, build_cnt_math), dag_mod) +
               kawpow_emit_seal(build_seal, build_magic) +
-              kawpow_emit_shape(build_regs, build_cnt_cache, build_cnt_math) +
-              kawpow_named_jit_wrapper(kernel_name);
-          auto kb_src = syclex::create_kernel_bundle_from_source(
-              queue.get_context(), syclex::source_language::sycl, src);
+              kawpow_emit_shape(build_regs, build_cnt_cache, build_cnt_math) + kawpow_named_jit_wrapper(kernel_name);
+          auto kb_src =
+              syclex::create_kernel_bundle_from_source(queue.get_context(), syclex::source_language::sycl, src);
           // Diagnostic: MOM_KAWPOW_JIT_OPTS passes extra kernel_compiler build options.
           const char* const jit_opts = std::getenv("MOM_KAWPOW_JIT_OPTS");
           // Build for THIS device explicitly: without the device list the kernel_compiler targets a
@@ -317,17 +280,14 @@ public:
           const std::vector<sycl::device> jit_devs{device};
           auto exe =
               (jit_opts && *jit_opts)
-                  ? syclex::build(kb_src, jit_devs,
-                                  syclex::properties{syclex::build_options{std::string(jit_opts)}})
+                  ? syclex::build(kb_src, jit_devs, syclex::properties{syclex::build_options{std::string(jit_opts)}})
                   : syclex::build(kb_src, jit_devs);
           cuda_use_jit.store(1);
-          return std::make_unique<sycl::kernel_bundle<sycl::bundle_state::executable>>(
-              std::move(exe));
+          return std::make_unique<sycl::kernel_bundle<sycl::bundle_state::executable>>(std::move(exe));
         } catch (const std::exception& e) {
           // Committed to JIT (user forced it, or an earlier period already JIT'd): a failure now is a
           // real error. Undecided (first build probing): fall back permanently to spec-const.
-          if (cuda_use_jit.load() == 1)
-            throw;
+          if (cuda_use_jit.load() == 1) throw;
           fprintf(stderr,
                   "kawpow: CUDA source-JIT unavailable (%s); using the slower AOT "
                   "spec-constant kernel\n",
@@ -339,64 +299,54 @@ public:
     }
 #endif
     // Intel/spir64: SYCL-2020 specialization constants fold the per-period program at JIT time.
-    auto input = sycl::get_kernel_bundle<sycl::bundle_state::input>(
-        queue.get_context(), {device}, {sycl::get_kernel_id<KawpowSgKernel>()});
+    auto input = sycl::get_kernel_bundle<sycl::bundle_state::input>(queue.get_context(), {device},
+                                                                    {sycl::get_kernel_id<KawpowSgKernel>()});
     input.set_specialization_constant<kawpow_program_id>(
         make_program(new_period, build_regs, build_cnt_cache, build_cnt_math));
     input.set_specialization_constant<kawpow_dag_mod_id>(dag_mod);
-    return std::make_unique<sycl::kernel_bundle<sycl::bundle_state::executable>>(
-        sycl::build(input));
+    return std::make_unique<sycl::kernel_bundle<sycl::bundle_state::executable>>(sycl::build(input));
 #endif
   }
 
   // The seal AND the inner-loop shape participate in the cache key: a device's State is shared
   // across the kawpow/firopow/evrprogpow/meowpow entrypoints, so an algo switch can change the seal or
   // shape even when period/epoch are unchanged -- it must force a rebuild. `b*` are the current call's.
-  static bool bundle_key_eq(const SealMode a, const uint32_t am[15], const uint32_t ar,
-                            const uint32_t ac, const uint32_t amth, const SealMode b,
-                            const uint32_t bm[15], const uint32_t br, const uint32_t bc,
-                            const uint32_t bmth) {
-    if (a != b || ar != br || ac != bc || amth != bmth)
-      return false;
+  static bool bundle_key_eq(const SealMode a, const uint32_t am[15], const uint32_t ar, const uint32_t ac,
+                            const uint32_t amth, const SealMode b, const uint32_t bm[15], const uint32_t br,
+                            const uint32_t bc, const uint32_t bmth) {
+    if (a != b || ar != br || ac != bc || amth != bmth) return false;
     for (unsigned i = 0; i < 15; ++i)
-      if (am[i] != bm[i])
-        return false;
+      if (am[i] != bm[i]) return false;
     return true;
   }
 
   // Reuse or await the matching executable, then prefetch the following period.
-  void ensure_period_bundle(const uint64_t new_period, const uint32_t new_epoch,
-                            const FastModData dag_mod, const bool prefetch_next) {
+  void ensure_period_bundle(const uint64_t new_period, const uint32_t new_epoch, const FastModData dag_mod,
+                            const bool prefetch_next) {
     const bool current_matches =
-        period_bundle && period_bundle_period == new_period &&
-        period_bundle_epoch == new_epoch && period_bundle_dag_items == dag_mod.divisor &&
-        bundle_key_eq(period_bundle_seal, period_bundle_magic, period_bundle_regs,
-                      period_bundle_cnt_cache, period_bundle_cnt_math, seal, magic, regs, cnt_cache,
-                      cnt_math);
+        period_bundle && period_bundle_period == new_period && period_bundle_epoch == new_epoch &&
+        period_bundle_dag_items == dag_mod.divisor &&
+        bundle_key_eq(period_bundle_seal, period_bundle_magic, period_bundle_regs, period_bundle_cnt_cache,
+                      period_bundle_cnt_math, seal, magic, regs, cnt_cache, cnt_math);
     if (current_matches) {
       // A mining job following a benchmark may reuse the benchmark's current bundle. Start the
       // normal next-period prefetch then, without rebuilding the current period.
-      if (!prefetch_next || prefetch_thread.joinable() || next_bundle)
-        return;
+      if (!prefetch_next || prefetch_thread.joinable() || next_bundle) return;
     } else {
-      if (prefetch_thread.joinable())
-        prefetch_thread.join();
+      if (prefetch_thread.joinable()) prefetch_thread.join();
       if (next_bundle && next_bundle_period == new_period && next_bundle_epoch == new_epoch &&
           next_bundle_dag_items == dag_mod.divisor &&
-          bundle_key_eq(next_bundle_seal, next_bundle_magic, next_bundle_regs,
-                        next_bundle_cnt_cache, next_bundle_cnt_math, seal, magic, regs, cnt_cache,
-                        cnt_math)) {
+          bundle_key_eq(next_bundle_seal, next_bundle_magic, next_bundle_regs, next_bundle_cnt_cache,
+                        next_bundle_cnt_math, seal, magic, regs, cnt_cache, cnt_math)) {
         period_bundle = std::move(next_bundle);
       } else {
-        period_bundle =
-            build_period_bundle(new_period, dag_mod, seal, magic, regs, cnt_cache, cnt_math);
+        period_bundle = build_period_bundle(new_period, dag_mod, seal, magic, regs, cnt_cache, cnt_math);
       }
       period_bundle_period = new_period;
       period_bundle_epoch = new_epoch;
       period_bundle_dag_items = dag_mod.divisor;
       period_bundle_seal = seal;
-      for (unsigned i = 0; i < 15; ++i)
-        period_bundle_magic[i] = magic[i];
+      for (unsigned i = 0; i < 15; ++i) period_bundle_magic[i] = magic[i];
       period_bundle_regs = regs;
       period_bundle_cnt_cache = cnt_cache;
       period_bundle_cnt_math = cnt_math;
@@ -404,15 +354,13 @@ public:
       next_bundle.reset();
     }
 
-    if (!prefetch_next)
-      return;
+    if (!prefetch_next) return;
 
     next_bundle_period = new_period + 1;
     next_bundle_epoch = new_epoch;
     next_bundle_dag_items = dag_mod.divisor;
     next_bundle_seal = seal;
-    for (unsigned i = 0; i < 15; ++i)
-      next_bundle_magic[i] = magic[i];
+    for (unsigned i = 0; i < 15; ++i) next_bundle_magic[i] = magic[i];
     next_bundle_regs = regs;
     next_bundle_cnt_cache = cnt_cache;
     next_bundle_cnt_math = cnt_math;
@@ -420,17 +368,14 @@ public:
     // switch writing state.* on the next call (FiroPow rebuilds every block, so this runs).
     SealMode pf_seal = seal;
     std::array<uint32_t, 15> pf_magic;
-    for (unsigned i = 0; i < 15; ++i)
-      pf_magic[i] = magic[i];
+    for (unsigned i = 0; i < 15; ++i) pf_magic[i] = magic[i];
     const uint32_t pf_regs = regs, pf_cnt_cache = cnt_cache, pf_cnt_math = cnt_math;
-    prefetch_thread = std::thread([this, next_period = new_period + 1, dag_mod, pf_seal, pf_magic,
-                                   pf_regs, pf_cnt_cache, pf_cnt_math] {
+    prefetch_thread = std::thread(
+        [this, next_period = new_period + 1, dag_mod, pf_seal, pf_magic, pf_regs, pf_cnt_cache, pf_cnt_math] {
       try {
-        next_bundle = build_period_bundle(next_period, dag_mod, pf_seal, pf_magic.data(), pf_regs,
-                                          pf_cnt_cache, pf_cnt_math);
-      } catch (...) {
-        next_bundle.reset();
-      }
+        next_bundle =
+            build_period_bundle(next_period, dag_mod, pf_seal, pf_magic.data(), pf_regs, pf_cnt_cache, pf_cnt_math);
+      } catch (...) { next_bundle.reset(); }
     });
   }
 };

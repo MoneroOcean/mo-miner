@@ -65,8 +65,7 @@ function validateConfig(value) {
   if (!fs.statSync(repo).isDirectory() || path.basename(output) === "" || output === repo) {
     throw new Error("CUDA image build needs an existing source root and a separate output directory");
   }
-  if (!Array.isArray(value["compilers"]) || !value["compilers"].length ||
-      value["compilers"].length > maxCompilers) {
+  if (!Array.isArray(value["compilers"]) || !value["compilers"].length || value["compilers"].length > maxCompilers) {
     throw new Error("CUDA image build config needs a directory output and 1–16 compiler recipes");
   }
   const timeoutMs = value["timeoutMs"] === undefined ? defaultTimeoutMs : value["timeoutMs"];

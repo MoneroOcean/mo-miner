@@ -285,6 +285,4 @@ function main(command) {
 
 module.exports = {packagePlan, preflightPackage, packageNative};
 
-if (require.main === module) {
-  runNativeCiCli(() => main(process.argv[2]));
-}
+if (require.main === module) {runNativeCiCli(() => main(process.argv[2]));}

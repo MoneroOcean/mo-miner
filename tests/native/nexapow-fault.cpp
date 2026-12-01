@@ -46,8 +46,7 @@ static uint64_t device_memory = uint64_t{16} << 30;
 static void* readback_destination = nullptr;
 
 static void require(bool value, const char* reason) {
-  if (!value)
-    throw std::logic_error(reason);
+  if (!value) throw std::logic_error(reason);
 }
 namespace sycl {
 struct exception : std::runtime_error {
@@ -55,36 +54,35 @@ struct exception : std::runtime_error {
 };
 }
 static void inject(const char* stage, bool forced = false) {
-  if (!forced && fault != stage)
-    return;
+  if (!forced && fault != stage) return;
   try {
-    if (error_kind == 0)
-      throw sycl::exception("submitted fixture fault");
-    if (error_kind == 1)
-      throw std::string("submitted fixture fault");
-    if (error_kind == 2)
-      throw std::runtime_error("submitted fixture fault");
+    if (error_kind == 0) throw sycl::exception("submitted fixture fault");
+    if (error_kind == 1) throw std::string("submitted fixture fault");
+    if (error_kind == 2) throw std::runtime_error("submitted fixture fault");
     throw 37;
   } catch (...) {
     injected = std::current_exception();
-    if (probe_mode && !probe_primary)
-      probe_primary = injected;
+    if (probe_mode && !probe_primary) probe_primary = injected;
     throw;
   }
 }
-struct U256 { uint32_t w[8]{}; };
-struct Point { U256 x{}, y{}; };
+struct U256 {
+  uint32_t w[8]{};
+};
+struct Point {
+  U256 x{}, y{};
+};
 static void complete_readback() {
-  if (!readback_destination)
-    return;
+  if (!readback_destination) return;
   std::memset(readback_destination, 0, sizeof(Point));
-  if (numerical_mismatch && (!first_only || counts.setup == 1))
-    static_cast<Point*>(readback_destination)->x.w[0] = 1;
+  if (numerical_mismatch && (!first_only || counts.setup == 1)) static_cast<Point*>(readback_destination)->x.w[0] = 1;
   readback_destination = nullptr;
 }
 namespace sycl_pipeline {
 constexpr uint32_t kWorkGroup = 128, kCompactPoints = 4;
-struct TableLayout { uint32_t wide_bits, wide_rows, narrow_bits, total_rows; };
+struct TableLayout {
+  uint32_t wide_bits, wide_rows, narrow_bits, total_rows;
+};
 constexpr TableLayout kSmallTable{22, 4, 21, 12}, kLargeTable{24, 3, 23, 11};
 // Only geometry/math is mocked. No virtual GiB allocation or device operation occurs.
 constexpr uint32_t table_points(TableLayout v) { return v.wide_bits == 24 ? 3 : 2; }
@@ -95,7 +93,9 @@ constexpr uint32_t table_offset(TableLayout, uint32_t) { return 0; }
 using Field = U256;
 using AffineTablePoint = Point;
 using CurvePoint = Point;
-struct PointPlanes { Field *x = nullptr, *y = nullptr, *z = nullptr; };
+struct PointPlanes {
+  Field *x = nullptr, *y = nullptr, *z = nullptr;
+};
 struct SearchResult {
   uint32_t count = 0, pad = 0;
   uint64_t nonce = 0;
@@ -114,7 +114,11 @@ inline Point np_scalar_mul(U256) { return {}; }
 inline int np_cmp(U256 a, U256 b) { return std::memcmp(&a, &b, sizeof(a)); }
 class SearchKernel;
 namespace sycl {
-namespace info { namespace device { struct global_mem_size {}; } }
+namespace info {
+namespace device {
+struct global_mem_size {};
+}
+}
 struct device {
   bool is_cpu() const { return cpu_device; }
   template <typename T> uint64_t get_info() const {
@@ -133,21 +137,20 @@ template <int N> struct id {
 };
 struct handler {
   template <typename K, typename F> void parallel_for(range<1>, F f) {
-    if constexpr (std::is_same_v<K, SearchKernel>)
-      f(id<1>{0});
+    if constexpr (std::is_same_v<K, SearchKernel>) f(id<1>{0});
   }
   template <typename K, typename F> void single_task(F f) {
-    if (probe_mode)
-      f();
+    if (probe_mode) f();
   }
 };
-struct event { bool copy; };
+struct event {
+  bool copy;
+};
 struct queue {
   device get_device() const { return {}; }
   event memcpy(void* dest, const void* source, size_t bytes) {
     ++counts.copies;
-    if (probe_mode && counts.copies == 2)
-      inject("probe-copy");
+    if (probe_mode && counts.copies == 2) inject("probe-copy");
     if (bytes == sizeof(Point)) {
       ++counts.readbacks;
       inject("readback");
@@ -166,13 +169,10 @@ struct queue {
   }
   template <typename F> event submit(F f) {
     ++counts.submits;
-    if (probe_mode)
-      inject("probe-dispatch");
+    if (probe_mode) inject("probe-dispatch");
     inject("dispatch");
-    if (counts.submits == 2)
-      inject("table-row-dispatch");
-    if (counts.submits == 13)
-      inject("selfcheck-dispatch");
+    if (counts.submits == 2) inject("table-row-dispatch");
+    if (counts.submits == 13) inject("selfcheck-dispatch");
     handler h;
     f(h);
     ++counts.pending;
@@ -182,16 +182,14 @@ struct queue {
     ++counts.cleanup_waits;
     complete_readback();
     counts.pending = 0;
-    if (cleanup_wait_error)
-      throw std::runtime_error("cleanup wait fixture error");
+    if (cleanup_wait_error) throw std::runtime_error("cleanup wait fixture error");
   }
 };
 template <typename T> T* malloc_device(size_t count, queue&) {
   if (probe_mode) {
     ++probe_allocation_attempts;
     if (fault == "probe-allocation" && probe_allocation_attempts == unsigned(allocation_step)) {
-      if (error_kind == -1)
-        return nullptr;
+      if (error_kind == -1) return nullptr;
       inject("probe-allocation");
     }
     auto* result = new T[count]{};
@@ -200,16 +198,11 @@ template <typename T> T* malloc_device(size_t count, queue&) {
     mock_sizes[result] = count;
     return result;
   }
-  int step = count == sycl_pipeline::kCompactPoints ? 1 :
-      count == 7 * sycl_pipeline::kCompactPoints ? 2 : 3;
-  if (step == 1)
-    ++counts.setup;
-  if (step == 3)
-    count == 3 ? ++counts.large : ++counts.small;
-  if (fault == "allocation" && step == allocation_step &&
-      (!first_only || counts.setup == 1)) {
-    if (error_kind == -1)
-      return nullptr;
+  int step = count == sycl_pipeline::kCompactPoints ? 1 : count == 7 * sycl_pipeline::kCompactPoints ? 2 : 3;
+  if (step == 1) ++counts.setup;
+  if (step == 3) count == 3 ? ++counts.large : ++counts.small;
+  if (fault == "allocation" && step == allocation_step && (!first_only || counts.setup == 1)) {
+    if (error_kind == -1) return nullptr;
     inject("allocation");
   }
   auto* result = new T[count]{};
@@ -220,8 +213,7 @@ template <typename T> T* malloc_device(size_t count, queue&) {
 }
 template <typename T> void free(T* value, queue&) {
   ++release_attempts[value];
-  if (counts.pending)
-    ++counts.free_before_drain;
+  if (counts.pending) ++counts.free_before_drain;
   const size_t size = mock_sizes.at(value);
   if (probe_mode && (probe_free_fault_mask & (size == 49 ? 1u : 2u))) {
     ++counts.free_faults;
@@ -233,8 +225,9 @@ template <typename T> void free(T* value, queue&) {
     }
     inject(size == 49 ? "probe-free-input" : "probe-free-output", true);
   }
-  const char* cleanup_stage = size == sycl_pipeline::kCompactPoints ? "free-compact" :
-      size == 7 * sycl_pipeline::kCompactPoints ? "free-shifted" : "free-table";
+  const char* cleanup_stage = size == sycl_pipeline::kCompactPoints       ? "free-compact"
+                              : size == 7 * sycl_pipeline::kCompactPoints ? "free-shifted"
+                                                                          : "free-table";
   if (!counts.free_faults && fault == cleanup_stage) {
     ++counts.free_faults;
     failed_retirement = value;
@@ -265,11 +258,9 @@ template <typename T, memory_order, memory_scope, access::address_space> struct 
 };
 }
 static void sycl_wait_and_throw(sycl::event event, const sycl::device&) {
-  if (!counts.monolithic)
-    ++counts.waits;
+  if (!counts.monolithic) ++counts.waits;
   inject(event.copy ? "readback-wait" : "kernel-wait");
-  if (probe_mode)
-    inject("probe-wait");
+  if (probe_mode) inject("probe-wait");
   complete_readback();
   counts.pending = 0;
 }
@@ -284,25 +275,24 @@ static std::optional<bool> mom_env_flag(const char* name) {
 
 class TestShaKernel;
 namespace mom_sha256 {
-template <unsigned Length>
-static void hashDoubleFixed(const uint8_t input[Length], uint8_t output[32]) {
+template <unsigned Length> static void hashDoubleFixed(const uint8_t input[Length], uint8_t output[32]) {
   static_assert(Length == 49);
   // Probe lifecycle tests isolate allocation/retirement, not SHA numerical qualification.
-  for (unsigned i = 0; i < 32; ++i)
-    output[i] = input[i] ^ input[48] ^ uint8_t(i);
+  for (unsigned i = 0; i < 32; ++i) output[i] = input[i] ^ input[48] ^ uint8_t(i);
 }
 } // namespace mom_sha256
 #include "probe.inc"
 
 #include "search-prefix.inc"
-  uint32_t search(sycl::queue&, const uint8_t[32], const uint8_t[8], uint64_t first,
-                  const uint8_t[32], uint32_t count, unsigned, uint64_t found[]) {
-    ++counts.searches;
-    inject("search");
-    found[0] = first + (invalid_candidate ? count : count == 1 ? 0 : 1);
-    return found_candidate ? 1 : 0;
-  }
-};
+uint32_t search(sycl::queue&, const uint8_t[32], const uint8_t[8], uint64_t first, const uint8_t[32], uint32_t count,
+                unsigned, uint64_t found[]) {
+  ++counts.searches;
+  inject("search");
+  found[0] = first + (invalid_candidate ? count : count == 1 ? 0 : 1);
+  return found_candidate ? 1 : 0;
+}
+}
+;
 
 static bool np_hash_one(const uint8_t*, const uint8_t*, uint64_t, uint8_t*, unsigned);
 #include "pow-target.h"
@@ -321,8 +311,7 @@ struct State {
   ~State() { portable.release(queue); }
 };
 static std::unique_ptr<State> state;
-template <typename StateType>
-static StateType& persistentDeviceState(const std::string&) { return *state; }
+template <typename StateType> static StateType& persistentDeviceState(const std::string&) { return *state; }
 static bool mom_portable_test_requested() { return monolithic_test_enabled; }
 static const char* staged_field_name(const sycl::device&) { return "host-fixture"; }
 static void test_recorded_vector(State&, const uint8_t*, uint8_t*, uint64_t*) {
@@ -377,17 +366,14 @@ struct Attempt {
   }
   void run() {
     try {
-      result = nexapow(0, 0, input, input_size, output, nullptr, nonce, target, nullptr, intensity,
-                       is_test, is_benchmark, "same-device-epoch");
-    } catch (...) {
-      error = std::current_exception();
-    }
+      result = nexapow(0, 0, input, input_size, output, nullptr, nonce, target, nullptr, intensity, is_test,
+                       is_benchmark, "same-device-epoch");
+    } catch (...) { error = std::current_exception(); }
   }
 
   void unchanged() const {
     require(nonce[0] == 19, "failed attempt committed nonce");
-    for (uint8_t v : output)
-      require(v == 0xcc, "failed attempt committed output");
+    for (uint8_t v : output) require(v == 0xcc, "failed attempt committed output");
   }
 };
 static int passed = 0, failed = 0;
@@ -404,14 +390,12 @@ static void test(const std::string& name, const std::function<void()>& body) {
     std::printf("not ok %d - %s\n  # %s\n", passed + failed + 1, name.c_str(), error.what());
     ++failed;
   } catch (...) {
-    std::printf("not ok %d - %s\n  # unexpected exception type\n",
-                passed + failed + 1, name.c_str());
+    std::printf("not ok %d - %s\n  # unexpected exception type\n", passed + failed + 1, name.c_str());
     ++failed;
   }
   // Only reclaim test-owned mock memory after a recorded negative; never native/GPU state.
   state.reset();
-  for (const auto& owner : mock_owners)
-    owner.second();
+  for (const auto& owner : mock_owners) owner.second();
   mock_owners.clear();
   mock_sizes.clear();
   allocations.clear();
@@ -430,14 +414,11 @@ static void probe_tests() {
   };
   const auto run = [] {
     uint8_t input[49], output[32]{};
-    for (unsigned i = 0; i < 49; ++i)
-      input[i] = uint8_t(i + 17);
+    for (unsigned i = 0; i < 49; ++i) input[i] = uint8_t(i + 17);
     sycl::queue queue;
     try {
       nexapow_test_sha256d_49(queue, input, output);
-    } catch (...) {
-      return std::current_exception();
-    }
+    } catch (...) { return std::current_exception(); }
     for (unsigned i = 0; i < 32; ++i)
       require(output[i] == uint8_t(input[i] ^ input[48] ^ uint8_t(i)),
               "probe cleanup changed successful mock digest bytes");
@@ -445,8 +426,8 @@ static void probe_tests() {
   };
   probe_test("success completes copies then frees once", [&] {
     require(!run(), "healthy probe failed");
-    require(counts.copies == 2 && counts.submits == 1 && counts.waits == 1 &&
-            counts.cleanup_waits == 0 && release_attempts.size() == 2,
+    require(counts.copies == 2 && counts.submits == 1 && counts.waits == 1 && counts.cleanup_waits == 0 &&
+                release_attempts.size() == 2,
             "healthy probe changed completion/free trace");
   });
   for (int step : {1, 2}) {
@@ -457,17 +438,17 @@ static void probe_tests() {
         error_kind = kind;
         const auto error = run();
         require(bool(error), "probe allocation failure was hidden");
-        if (kind >= 0)
-          require(error == probe_primary, "probe allocation exception was replaced");
-        require(allocations.empty() && counts.copies == 0 && counts.submits == 0 &&
-                counts.cleanup_waits == 0, "probe partial allocation leaked or queued work");
+        if (kind >= 0) require(error == probe_primary, "probe allocation exception was replaced");
+        require(allocations.empty() && counts.copies == 0 && counts.submits == 0 && counts.cleanup_waits == 0,
+                "probe partial allocation leaked or queued work");
       });
     }
   }
   for (int kind : {-1, 0, 1, 2, 3}) {
     for (bool retired : {false, true}) {
       probe_test("second allocation with free fault kind=" + std::to_string(kind) +
-                 (retired ? " retired" : " uncertain"), [=] {
+                     (retired ? " retired" : " uncertain"),
+                 [=] {
         fault = "probe-allocation";
         allocation_step = 2;
         error_kind = kind;
@@ -476,11 +457,11 @@ static void probe_tests() {
         expected_uncertain_allocations = retired ? 0 : 1;
         const auto error = run();
         require(bool(error), "probe second allocation failure hidden");
-        if (kind >= 0)
-          require(error == probe_primary, "probe free replaced the allocation exception");
+        if (kind >= 0) require(error == probe_primary, "probe free replaced the allocation exception");
         else {
-          try { std::rethrow_exception(error); }
-          catch (const std::runtime_error& value) {
+          try {
+            std::rethrow_exception(error);
+          } catch (const std::runtime_error& value) {
             require(std::string(value.what()) == "NexaPoW test probe allocation failed",
                     "probe free replaced null-allocation failure");
           }
@@ -494,7 +475,8 @@ static void probe_tests() {
     for (int kind : {0, 1, 2, 3}) {
       for (bool retired : {false, true}) {
         probe_test(std::string(stage) + " dual cleanup fault kind=" + std::to_string(kind) +
-                   (retired ? " retired" : " uncertain"), [=] {
+                       (retired ? " retired" : " uncertain"),
+                   [=] {
           fault = stage;
           error_kind = kind;
           probe_free_fault_mask = 3;
@@ -502,8 +484,8 @@ static void probe_tests() {
           expected_uncertain_allocations = retired ? 0 : 2;
           const auto error = run();
           require(error && error == probe_primary, "probe cleanup replaced submitted failure");
-          require(release_attempts.size() == 2 && counts.free_faults == 2 &&
-                  counts.cleanup_waits == 1 && counts.pending == 0,
+          require(release_attempts.size() == 2 && counts.free_faults == 2 && counts.cleanup_waits == 1 &&
+                      counts.pending == 0,
                   "probe primary cleanup skipped a pointer or drain");
         });
       }
@@ -513,7 +495,8 @@ static void probe_tests() {
     for (int kind : {0, 1, 2, 3}) {
       for (bool retired : {false, true}) {
         probe_test("completed free mask=" + std::to_string(mask) + " kind=" + std::to_string(kind) +
-                   (retired ? " retired" : " uncertain"), [=] {
+                       (retired ? " retired" : " uncertain"),
+                   [=] {
           error_kind = kind;
           probe_free_fault_mask = mask;
           retire_then_throw = retired;
@@ -532,8 +515,8 @@ int main(int argc, char** argv) {
   std::puts("TAP version 13");
   if (argc > 1 && std::string(argv[1]) == "probe") {
     probe_tests();
-    std::printf("1..%d\n# tests %d\n# pass %d\n# fail %d\n# skipped 0\n",
-                passed + failed, passed + failed, passed, failed);
+    std::printf("1..%d\n# tests %d\n# pass %d\n# fail %d\n# skipped 0\n", passed + failed, passed + failed, passed,
+                failed);
     return failed ? 1 : 0;
   }
   for (unsigned width : {40u, 44u, 48u}) {
@@ -543,20 +526,19 @@ int main(int argc, char** argv) {
         Attempt a;
         a.input_size = width;
         a.intensity = 3;
-        if (!hit)
-          std::memset(a.target, 0, 32);
+        if (!hit) std::memset(a.target, 0, 32);
         a.run();
         require(!a.error && a.result == (hit ? 3 : 0), "CPU search result mismatch");
         require(hash_calls == 3 && scanned_nonces == std::vector<uint64_t>{19, 20, 21},
                 "CPU did not scan entire accounted batch");
-        require(!counts.query && !counts.setup && !counts.submits && !counts.monolithic &&
-                    !counts.searches && !counts.copies, "CPU entered a SYCL search path");
+        require(!counts.query && !counts.setup && !counts.submits && !counts.monolithic && !counts.searches &&
+                    !counts.copies,
+                "CPU entered a SYCL search path");
         if (hit)
-          require(a.nonce[0] == 19 && a.nonce[1] == 20 && a.nonce[2] == 21 &&
-                      a.output[0] == 0x11 && a.output[64] == 0x11,
+          require(a.nonce[0] == 19 && a.nonce[1] == 20 && a.nonce[2] == 21 && a.output[0] == 0x11 &&
+                      a.output[64] == 0x11,
                   "CPU did not report every winner in batch order");
-        else
-          a.unchanged();
+        else a.unchanged();
       });
     }
   }
@@ -594,8 +576,7 @@ int main(int argc, char** argv) {
     a.intensity = 1;
     std::memset(a.target, 0, 32);
     a.run();
-    require(!a.error && a.result == 0 && hash_calls == 1 && !counts.setup,
-            "CPU count-one nohit mismatch");
+    require(!a.error && a.result == 0 && hash_calls == 1 && !counts.setup, "CPU count-one nohit mismatch");
     a.unchanged();
   });
   test("CPU staged test opt-in retains SYCL search", [] {
@@ -612,8 +593,7 @@ int main(int argc, char** argv) {
     device_memory = uint64_t{4} << 30;
     Attempt a;
     a.run();
-    require(a.error && !counts.monolithic && !hash_calls,
-            "CPU staged requirement did not fail closed");
+    require(a.error && !counts.monolithic && !hash_calls, "CPU staged requirement did not fail closed");
     a.unchanged();
   });
   test("CPU portable test executes one SYCL hash without staged setup", [] {
@@ -624,18 +604,18 @@ int main(int argc, char** argv) {
     a.run();
     require(!a.error && a.result == 1 && a.nonce[0] == kRecordedMinerNonce && hash_calls == 1,
             "portable CPU test bypassed the recorded-nonce SYCL hash");
-    require(counts.monolithic == 1 && counts.submits == 1 && !counts.query && !counts.setup &&
-                !counts.searches, "portable CPU test built the staged table or skipped SYCL");
+    require(counts.monolithic == 1 && counts.submits == 1 && !counts.query && !counts.setup && !counts.searches,
+            "portable CPU test built the staged table or skipped SYCL");
   });
   for (const bool benchmark : {false, true}) {
-    test(std::string("CPU compact test switch does not change ") +
-             (benchmark ? "benchmarking" : "mining"), [=] {
+    test(std::string("CPU compact test switch does not change ") + (benchmark ? "benchmarking" : "mining"), [=] {
       cpu_device = monolithic_test_enabled = true;
       Attempt a;
       a.is_benchmark = benchmark;
       a.run();
-      require(!a.error && a.result == 2 && hash_calls == a.intensity && !counts.monolithic &&
-                  !counts.setup && !counts.submits, "test switch changed production CPU routing");
+      require(!a.error && a.result == 2 && hash_calls == a.intensity && !counts.monolithic && !counts.setup &&
+                  !counts.submits,
+              "test switch changed production CPU routing");
     });
   }
   test("GPU test ignores CPU-only monolithic switch", [] {
@@ -644,8 +624,8 @@ int main(int argc, char** argv) {
     a.is_test = true;
     a.input_size = 40;
     a.run();
-    require(!a.error && a.result == 1 && counts.setup == 1 && counts.searches == 1 &&
-                !counts.monolithic, "CPU test switch changed GPU routing");
+    require(!a.error && a.result == 1 && counts.setup == 1 && counts.searches == 1 && !counts.monolithic,
+            "CPU test switch changed GPU routing");
   });
   test("CPU monolithic test rejects a required staged route", [] {
     cpu_device = monolithic_test_enabled = staged_require_enabled = true;
@@ -673,7 +653,8 @@ int main(int argc, char** argv) {
     for (int kind : {-1, 0, 1, 2, 3}) {
       for (bool only : {true, false}) {
         test("allocation step=" + std::to_string(step) + " kind=" + std::to_string(kind) +
-             (only ? " first-only" : " both-layouts"), [=] {
+                 (only ? " first-only" : " both-layouts"),
+             [=] {
           fault = "allocation";
           allocation_step = step;
           error_kind = kind;
@@ -689,8 +670,7 @@ int main(int argc, char** argv) {
     }
   }
   for (bool only : {true, false}) {
-    test(only ? "completed numeric mismatch selects small" :
-                "completed numeric mismatch selects monolithic", [=] {
+    test(only ? "completed numeric mismatch selects small" : "completed numeric mismatch selects monolithic", [=] {
       numerical_mismatch = true;
       first_only = only;
       Attempt a;
@@ -701,12 +681,13 @@ int main(int argc, char** argv) {
       require(counts.monolithic == (only ? 0 : 1), "wrong completed numeric fallback");
     });
   }
-  for (const char* stage : {"copy", "dispatch", "table-row-dispatch", "selfcheck-dispatch",
-                            "kernel-wait", "readback", "readback-wait"}) {
+  for (const char* stage :
+       {"copy", "dispatch", "table-row-dispatch", "selfcheck-dispatch", "kernel-wait", "readback", "readback-wait"}) {
     for (int kind : {0, 1, 2, 3}) {
       for (bool cleanup_error : {false, true}) {
         test(std::string(stage) + " error=" + std::to_string(kind) +
-             (cleanup_error ? " cleanup-wait-error abort/retry" : " drain/abort/retry"), [=] {
+                 (cleanup_error ? " cleanup-wait-error abort/retry" : " drain/abort/retry"),
+             [=] {
           fault = stage;
           error_kind = kind;
           cleanup_wait_error = cleanup_error;
@@ -735,7 +716,8 @@ int main(int argc, char** argv) {
     for (int kind : {0, 1, 2, 3}) {
       for (bool retired : {false, true}) {
         test(std::string(stage) + " completed-cleanup error=" + std::to_string(kind) +
-             (retired ? " retired-then-threw" : " threw-before-retirement"), [=] {
+                 (retired ? " retired-then-threw" : " threw-before-retirement"),
+             [=] {
           fault = stage;
           error_kind = kind;
           retire_then_throw = retired;
@@ -745,13 +727,13 @@ int main(int argc, char** argv) {
           a.run();
           require(a.error && a.error == injected, "completed cleanup error was hidden/replaced");
           a.unchanged();
-          require(counts.setup == 1 && counts.small == 0 && counts.monolithic == 0 &&
-                  counts.searches == 0, "cleanup failure enabled smaller/monolithic/search fallback");
+          require(counts.setup == 1 && counts.small == 0 && counts.monolithic == 0 && counts.searches == 0,
+                  "cleanup failure enabled smaller/monolithic/search fallback");
           require(failed_retirement && release_attempts.at(failed_retirement) == 1,
                   "uncertain or retired allocation was released more than once");
-          require(allocations.size() == expected_uncertain_allocations &&
-                  counts.cleanup_waits == 1 &&
-                  counts.free_before_drain == 0, "cleanup failure did not drain/reclaim safely");
+          require(allocations.size() == expected_uncertain_allocations && counts.cleanup_waits == 1 &&
+                      counts.free_before_drain == 0,
+                  "cleanup failure did not drain/reclaim safely");
         });
       }
     }
@@ -793,13 +775,12 @@ int main(int argc, char** argv) {
     invalid_candidate = true;
     Attempt a;
     a.run();
-    require(!a.error && a.result == 0 && counts.monolithic == 0,
-            "invalid candidate was committed, thrown, or retried");
+    require(!a.error && a.result == 0 && counts.monolithic == 0, "invalid candidate was committed, thrown, or retried");
     a.unchanged();
   });
   state.reset();
   probe_tests();
-  std::printf("1..%d\n# tests %d\n# pass %d\n# fail %d\n# skipped 0\n",
-              passed + failed, passed + failed, passed, failed);
+  std::printf("1..%d\n# tests %d\n# pass %d\n# fail %d\n# skipped 0\n", passed + failed, passed + failed, passed,
+              failed);
   return failed ? 1 : 0;
 }

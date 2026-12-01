@@ -34,15 +34,13 @@ class NvrtcApi {
   void* builtins_library_ = nullptr;
 #endif
 
-  template <typename T>
-  bool load_symbol(T& output, const char* const name) {
+  template <typename T> bool load_symbol(T& output, const char* const name) {
 #if defined(_WIN32)
     output = reinterpret_cast<T>(GetProcAddress(library_, name));
 #else
     output = reinterpret_cast<T>(dlsym(library_, name));
 #endif
-    if (output)
-      return true;
+    if (output) return true;
     error = std::string("missing NVRTC symbol ") + name;
     return false;
   }
@@ -70,25 +68,20 @@ class NvrtcApi {
     error_string = &nvrtcGetErrorString;
 #else
 #if defined(_WIN32)
-    const char* const names[] = {
-      "nvrtc64_130_0.dll", "nvrtc64_120_0.dll", "nvrtc64_121_0.dll", "nvrtc64_122_0.dll"
-    };
+    const char* const names[] = {"nvrtc64_130_0.dll", "nvrtc64_120_0.dll", "nvrtc64_121_0.dll", "nvrtc64_122_0.dll"};
     for (const char* const name : names) {
-      if ((library_ = LoadLibraryA(name)))
-        break;
+      if ((library_ = LoadLibraryA(name))) break;
     }
 #else
-    const char* const names[] = {
-      "/opt/mom/nvrtc-13.3.33/lib/libnvrtc.so.13.3.33",
-      "libnvrtc.so", "libnvrtc.so.13", "libnvrtc.so.12"
-    };
+    const char* const names[] = {"/opt/mom/nvrtc-13.3.33/lib/libnvrtc.so.13.3.33", "libnvrtc.so", "libnvrtc.so.13",
+                                 "libnvrtc.so.12"};
     for (const char* const name : names) {
       if ((library_ = dlopen(name, RTLD_NOW | RTLD_LOCAL))) {
         // NVRTC opens its builtins by SONAME, not relative to this absolute
         // compiler path. Keep the matching dependency loaded without changing
         // the application's SDK, global linker configuration, or environment.
-        if (name[0] == '/' && !(builtins_library_ = dlopen(
-              "/opt/mom/nvrtc-13.3.33/lib/libnvrtc-builtins.so.13.3", RTLD_NOW | RTLD_LOCAL))) {
+        if (name[0] == '/' && !(builtins_library_ = dlopen("/opt/mom/nvrtc-13.3.33/lib/libnvrtc-builtins.so.13.3",
+                                                           RTLD_NOW | RTLD_LOCAL))) {
           error = "the managed NVRTC builtins library is not installed";
           return;
         }
@@ -106,17 +99,12 @@ class NvrtcApi {
     version = reinterpret_cast<decltype(version)>(dlsym(library_, "nvrtcVersion"));
 #endif
     const bool ptx =
-      load_symbol(create_program, "nvrtcCreateProgram") &&
-      load_symbol(compile_program, "nvrtcCompileProgram") &&
-      load_symbol(get_log_size, "nvrtcGetProgramLogSize") &&
-      load_symbol(get_log, "nvrtcGetProgramLog") &&
-      load_symbol(get_ptx_size, "nvrtcGetPTXSize") &&
-      load_symbol(get_ptx, "nvrtcGetPTX") &&
-      load_symbol(destroy_program, "nvrtcDestroyProgram") &&
-      load_symbol(error_string, "nvrtcGetErrorString");
+        load_symbol(create_program, "nvrtcCreateProgram") && load_symbol(compile_program, "nvrtcCompileProgram") &&
+        load_symbol(get_log_size, "nvrtcGetProgramLogSize") && load_symbol(get_log, "nvrtcGetProgramLog") &&
+        load_symbol(get_ptx_size, "nvrtcGetPTXSize") && load_symbol(get_ptx, "nvrtcGetPTX") &&
+        load_symbol(destroy_program, "nvrtcDestroyProgram") && load_symbol(error_string, "nvrtcGetErrorString");
     if (ptx) {
-      (void)(load_symbol(get_cubin_size, "nvrtcGetCUBINSize") &&
-             load_symbol(get_cubin, "nvrtcGetCUBIN") &&
+      (void)(load_symbol(get_cubin_size, "nvrtcGetCUBINSize") && load_symbol(get_cubin, "nvrtcGetCUBIN") &&
              load_symbol(get_num_supported_archs, "nvrtcGetNumSupportedArchs") &&
              load_symbol(get_supported_archs, "nvrtcGetSupportedArchs"));
     }
@@ -144,13 +132,12 @@ public:
   std::string error;
 
   bool ptx_available() const {
-    return create_program && compile_program && get_log_size && get_log &&
-           get_ptx_size && get_ptx && destroy_program && error_string;
+    return create_program && compile_program && get_log_size && get_log && get_ptx_size && get_ptx && destroy_program &&
+           error_string;
   }
 
   bool cubin_available() const {
-    return ptx_available() && get_cubin_size && get_cubin && get_num_supported_archs &&
-           get_supported_archs;
+    return ptx_available() && get_cubin_size && get_cubin && get_num_supported_archs && get_supported_archs;
   }
 
   static NvrtcApi& instance() {
@@ -167,37 +154,31 @@ using NvrtcProgram = RtcProgram<NvrtcApi, nvrtcProgram>;
 inline int nvrtc_target_arch(NvrtcApi& api, int device_arch, int max_count) {
   int count = 0;
   nvrtcResult status = api.get_num_supported_archs(&count);
-  if (status != NVRTC_SUCCESS)
-    throw std::runtime_error(rtc_error(api, status, nullptr, "nvrtcGetNumSupportedArchs"));
-  if (count <= 0 || count > max_count)
-    throw std::runtime_error("invalid NVRTC architecture count");
+  if (status != NVRTC_SUCCESS) throw std::runtime_error(rtc_error(api, status, nullptr, "nvrtcGetNumSupportedArchs"));
+  if (count <= 0 || count > max_count) throw std::runtime_error("invalid NVRTC architecture count");
   std::vector<int> archs(static_cast<size_t>(count));
   status = api.get_supported_archs(archs.data());
-  if (status != NVRTC_SUCCESS)
-    throw std::runtime_error(rtc_error(api, status, nullptr, "nvrtcGetSupportedArchs"));
+  if (status != NVRTC_SUCCESS) throw std::runtime_error(rtc_error(api, status, nullptr, "nvrtcGetSupportedArchs"));
   int target = 0;
   for (int arch : archs)
-    if (arch <= device_arch && arch > target)
-      target = arch;
+    if (arch <= device_arch && arch > target) target = arch;
   return target;
 }
 
 // Compile to a bounded CUBIN or PTX. Destroy the program (including on failure) before the
 // caller passes the image to the driver. Header arrays, when present, are owned by the caller.
-inline std::vector<char> compile_nvrtc(NvrtcApi& api, const char* source, const char* filename,
-                                       const char* algorithm, const std::vector<std::string>& options,
-                                       bool cubin, size_t max_bytes, int header_count = 0,
-                                       const char* const* headers = nullptr, const char* const* names = nullptr) {
+inline std::vector<char> compile_nvrtc(NvrtcApi& api, const char* source, const char* filename, const char* algorithm,
+                                       const std::vector<std::string>& options, bool cubin, size_t max_bytes,
+                                       int header_count = 0, const char* const* headers = nullptr,
+                                       const char* const* names = nullptr) {
   NvrtcProgram program(api);
   const auto check = [&](nvrtcResult status, const char* operation) {
     if (status != NVRTC_SUCCESS)
       throw std::runtime_error(rtc_error(api, status, program.get(), std::string(operation) + "(" + algorithm + ")"));
   };
-  check(api.create_program(program.address(), source, filename, header_count, headers, names),
-        "nvrtcCreateProgram");
+  check(api.create_program(program.address(), source, filename, header_count, headers, names), "nvrtcCreateProgram");
   std::vector<const char*> argv;
-  for (const auto& option : options)
-    argv.push_back(option.c_str());
+  for (const auto& option : options) argv.push_back(option.c_str());
   check(api.compile_program(program.get(), static_cast<int>(argv.size()), argv.data()), "nvrtcCompileProgram");
   size_t bytes = 0;
   check((cubin ? api.get_cubin_size : api.get_ptx_size)(program.get(), &bytes),

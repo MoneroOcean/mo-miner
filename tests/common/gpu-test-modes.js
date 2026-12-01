@@ -33,19 +33,13 @@ const gpuVectorsByAlgo = new Map(gpuAlgos.map((algo) => [
 const fastVectorByAlgo = new Map();
 
 for (const definition of fastVectors) {
-  if (!definition.gpu) {
-    throw new Error(`SYCL CPU vector is absent from GPU coverage: ${definition.name}`);
-  }
+  if (!definition.gpu) {throw new Error(`SYCL CPU vector is absent from GPU coverage: ${definition.name}`);}
   const algo = definition.job.algo;
-  if (fastVectorByAlgo.has(algo)) {
-    throw new Error(`${algo} must have exactly one fast portable vector`);
-  }
+  if (fastVectorByAlgo.has(algo)) {throw new Error(`${algo} must have exactly one fast portable vector`);}
   fastVectorByAlgo.set(algo, definition);
 }
 for (const algo of gpuAlgos) {
-  if (!fastVectorByAlgo.has(algo)) {
-    throw new Error(`${algo} must have exactly one fast portable vector`);
-  }
+  if (!fastVectorByAlgo.has(algo)) {throw new Error(`${algo} must have exactly one fast portable vector`);}
 }
 
 function requestedVendors() {
@@ -53,15 +47,11 @@ function requestedVendors() {
   if (configured) {
     const vendors = configured.split(",").map((value) => value.trim().toLowerCase()).filter(Boolean);
     if (vendors.includes("all")) {
-      if (vendors.length !== 1) {
-        throw new Error("MOM_GPU_TEST_VENDORS=all cannot be combined with vendors");
-      }
+      if (vendors.length !== 1) {throw new Error("MOM_GPU_TEST_VENDORS=all cannot be combined with vendors");}
       return supportedVendors;
     }
     const invalid = vendors.filter((vendor) => !supportedVendors.includes(vendor));
-    if (invalid.length) {
-      throw new Error(`Unknown MOM_GPU_TEST_VENDORS: ${invalid.join(", ")}`);
-    }
+    if (invalid.length) {throw new Error(`Unknown MOM_GPU_TEST_VENDORS: ${invalid.join(", ")}`);}
     return supportedVendors.filter((vendor) => vendors.includes(vendor));
   }
   const backend = (process.env["MOM_GPU_BACKEND"] || "").toLowerCase();
@@ -75,16 +65,12 @@ function requestedVendors() {
 function requestedAlgos() {
   const configured = process.env["MOM_GPU_TEST_ALGO"];
   if (!configured) {return gpuAlgos;}
-  if (!gpuAlgos.includes(configured)) {
-    throw new Error(`Unknown MOM_GPU_TEST_ALGO: ${configured}`);
-  }
+  if (!gpuAlgos.includes(configured)) {throw new Error(`Unknown MOM_GPU_TEST_ALGO: ${configured}`);}
   return [configured];
 }
 
 /** @param {HashVectorDefinition} definition @returns {HashVectorDefinition} */
-function copyDefinition(definition) {
-  return JSON.parse(JSON.stringify(definition));
-}
+function copyDefinition(definition) {return JSON.parse(JSON.stringify(definition));}
 
 /** @param {HashVectorDefinition} copy @param {string} dev */
 function replaceDevice(copy, dev) {
@@ -152,8 +138,7 @@ function cloneForOpenclSycl(definition, dev, deviceType) {
   replaceDevice(copy, dev);
   copy.gpu = deviceType === "gpu";
   if (deviceType === "cpu") {copy.expected = definition.syclCpuExpected ?? copy.expected;}
-  const minimumTimeout = deviceType === "cpu" &&
-      process.env["MOM_RELEASE_EMULATE_INTEL_CPU"] === "1"
+  const minimumTimeout = deviceType === "cpu" && process.env["MOM_RELEASE_EMULATE_INTEL_CPU"] === "1"
     ? EMULATED_CPU_TIMEOUT_MS
     : TEST_TIMEOUT_MS;
   copy.timeoutMs = Math.max(copy.timeoutMs || 0, minimumTimeout);
@@ -201,23 +186,17 @@ function cloneForIntelIntegrated(definition, dev, backend) {
   if (portable) {
     copy.timeoutMs = TEST_TIMEOUT_MS;
   } else {
-    const minimumTimeout = integratedDagAlgos.has(copy.job.algo)
-      ? INTEGRATED_DAG_TIMEOUT_MS
-      : TEST_TIMEOUT_MS;
+    const minimumTimeout = integratedDagAlgos.has(copy.job.algo) ? INTEGRATED_DAG_TIMEOUT_MS : TEST_TIMEOUT_MS;
     copy.timeoutMs = Math.max(copy.timeoutMs || 0, minimumTimeout);
   }
   return copy;
 }
 
 /** @param {string} algo @returns {HashVectorDefinition[]} */
-function gpuVectorsFor(algo) {
-  return gpuVectorsByAlgo.get(algo) || [];
-}
+function gpuVectorsFor(algo) {return gpuVectorsByAlgo.get(algo) || [];}
 
 /** @param {string} algo @returns {HashVectorDefinition | undefined} */
-function fastVectorFor(algo) {
-  return fastVectorByAlgo.get(algo);
-}
+function fastVectorFor(algo) {return fastVectorByAlgo.get(algo);}
 
 /** @param {Record<string, string> | undefined} params @param {string} algo @param {string} dev */
 function configuredDeviceSupports(params, algo, dev) {

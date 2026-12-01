@@ -14,9 +14,8 @@ function formatDurationMs(durationMs, raw = String(durationMs)) {
 
 /** @param {string} text */
 function rewriteReporterDurations(text) {
-  return text
-    .replace(/\(([0-9]+(?:\.[0-9]+)?)ms\)/g, (_match, raw) =>
-      `(${formatDurationMs(Number.parseFloat(raw), raw)})`)
+  return text.replace(/\(([0-9]+(?:\.[0-9]+)?)ms\)/g, (_match, raw) =>
+    `(${formatDurationMs(Number.parseFloat(raw), raw)})`)
     .replace(/\bduration_ms ([0-9]+(?:\.[0-9]+)?)/g, (match, raw) => {
       const formatted = formatDurationMs(Number.parseFloat(raw), raw);
       return formatted.endsWith("ms") ? match : `duration ${formatted}`;
@@ -49,9 +48,7 @@ class SpacedSpecReporter extends Transform {
   // Insert a blank line before each test-group header (▶) so groups stand apart,
   // but only once we've already printed something.
   /** @param {string} text */
-  spaceBeforeGroupHeader(text) {
-    return /^\s*▶ /.test(text) && this.lastPrintedNonEmptyLine ? "\n" + text : text;
-  }
+  spaceBeforeGroupHeader(text) {return /^\s*▶ /.test(text) && this.lastPrintedNonEmptyLine ? "\n" + text : text;}
 
   /** @param {string} line */
   rewriteLine(line) {

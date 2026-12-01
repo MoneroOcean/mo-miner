@@ -108,7 +108,7 @@ test.describe("Native process environment", {concurrency: false}, () => {
     const runtime = fs.readFileSync(path.join(__dirname, "../runtime/event-loop.cpp"), "utf8");
     const fixture = fs.readFileSync(path.join(__dirname, "native/environment-enumeration.cpp"), "utf8");
     const declaration = '  binding(*owner, "__momEnvKeys", 0, [](SHConsoleContext &owner, const Value *) -> Value {';
-    const body = extractCppBlock(runtime, declaration).replace(declaration, "Array enumerate(Owner &owner) {");
+    const body = extractCppBlock(runtime, declaration).replace(/^[^\n]*/u, "Array enumerate(Owner &owner) {");
     assert.equal((fixture.match(/\/\* MOM_ENV_ENUMERATION_BODY \*\//g) || []).length, 1);
     const source = fixture.replace("/* MOM_ENV_ENUMERATION_BODY */", body);
     for (const windows of [false, true]) {

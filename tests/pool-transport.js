@@ -161,9 +161,7 @@ test.describe("Pool transport", {concurrency: false}, () => {
         const workerBytes = Buffer.from(workerId);
         const workerOffset = response.indexOf(workerBytes);
         const multibyteOffset = workerBytes.findIndex((byte) => byte > 0x7f);
-        if (workerOffset < 0 || multibyteOffset < 0) {
-          throw new Error("Loopback response has no multibyte worker id");
-        }
+        if (workerOffset < 0 || multibyteOffset < 0) {throw new Error("Loopback response has no multibyte worker id");}
         const splitAt = workerOffset + multibyteOffset + 1;
         socket.write(response.subarray(0, splitAt));
         setImmediate(() => socket.write(response.subarray(splitAt)));

@@ -11,18 +11,14 @@ using uint4 = std::array<uint32_t, 4>;
 inline uint64_t rotate(const uint64_t value, const uint64_t amount) {
   return std::rotl(value, static_cast<int>(amount & 63U));
 }
-inline uint64_t bitselect(const uint64_t a, const uint64_t b, const uint64_t c) {
-  return (a & ~c) | (b & c);
-}
+inline uint64_t bitselect(const uint64_t a, const uint64_t b, const uint64_t c) { return (a & ~c) | (b & c); }
 } // namespace sycl
 
 #include "../../sycl/cn-gpu/launch.h"
 template <typename T> inline T mom_rotate(const T value, const T amount) {
   return std::rotl(value, static_cast<int>(amount & (sizeof(T) * 8 - 1)));
 }
-template <typename T> inline T mom_bitselect(const T a, const T b, const T c) {
-  return (a & ~c) | (b & c);
-}
+template <typename T> inline T mom_bitselect(const T a, const T b, const T c) { return (a & ~c) | (b & c); }
 
 #include "../../sycl/cn-gpu/crypto.inc"
 
@@ -35,8 +31,7 @@ int main() {
   static_assert(cn_gpu_scratchpad_word_offset(last_hash) == 2251799812112384ULL);
   std::printf("CN/GPU scratchpad word offsets: 8191=%zu 8192=%zu 8193=%zu %u=%zu\n",
               cn_gpu_scratchpad_word_offset(8191), cn_gpu_scratchpad_word_offset(8192),
-              cn_gpu_scratchpad_word_offset(8193), last_hash,
-              cn_gpu_scratchpad_word_offset(last_hash));
+              cn_gpu_scratchpad_word_offset(8193), last_hash, cn_gpu_scratchpad_word_offset(last_hash));
 
   uint64_t seed = 0x9e3779b97f4a7c15ULL;
   for (unsigned sample = 0; sample < 64; ++sample) {

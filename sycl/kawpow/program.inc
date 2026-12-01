@@ -1,36 +1,24 @@
-constexpr uint32_t KAWPOW_EPOCH_LENGTH = 7500;
-constexpr uint32_t KAWPOW_PERIOD_LENGTH = 3;
+constexpr uint32_t KAWPOW_EPOCH_LENGTH = 7500, KAWPOW_PERIOD_LENGTH = 3;
 // FiroPow: consensus DAG epoch selection is in epoch.h; the ProgPoW program changes every block.
 constexpr uint32_t FIROPOW_PERIOD_LENGTH = 1;
 // EvrProgPow: same seal structure as KawPoW (different magic), DAG epoch every 12000 blocks.
-constexpr uint32_t EVRPROGPOW_EPOCH_LENGTH = 12000;
-constexpr uint32_t EVRPROGPOW_PERIOD_LENGTH = 3;
+constexpr uint32_t EVRPROGPOW_EPOCH_LENGTH = 12000, EVRPROGPOW_PERIOD_LENGTH = 3;
 // MeowPow (Meowcoin): KawPoW with classic-Ethereum DAG sizing but a SHORTER ProgPoW inner loop
 // (REGS 16, CNT_CACHE 6, CNT_MATH 9) and a longer period (6). Same DAG epoch (7500) as KawPoW.
-constexpr uint32_t MEOWPOW_EPOCH_LENGTH = 7500;
-constexpr uint32_t MEOWPOW_PERIOD_LENGTH = 6;
-constexpr uint32_t KAWPOW_LANES = 16;
-constexpr uint32_t KAWPOW_REGS = 32;
-constexpr uint32_t KAWPOW_DAG_LOADS = 4;
-constexpr uint32_t KAWPOW_CACHE_WORDS = 4096;
-constexpr uint32_t KAWPOW_CNT_DAG = 64;
-constexpr uint32_t KAWPOW_CNT_CACHE = 11;
-constexpr uint32_t KAWPOW_CNT_MATH = 18;
+constexpr uint32_t MEOWPOW_EPOCH_LENGTH = 7500, MEOWPOW_PERIOD_LENGTH = 6;
+constexpr uint32_t KAWPOW_LANES = 16, KAWPOW_REGS = 32, KAWPOW_DAG_LOADS = 4, KAWPOW_CACHE_WORDS = 4096;
+constexpr uint32_t KAWPOW_CNT_DAG = 64, KAWPOW_CNT_CACHE = 11, KAWPOW_CNT_MATH = 18;
 // MeowPow's shorter inner loop (the only ProgPoW variant here that changes these): HALF the registers,
 // ~half the cache/math ops. REGS<=KAWPOW_REGS so the shared 32-wide mix[]/KawpowProgram layout fits.
-constexpr uint32_t MEOWPOW_REGS = 16;
-constexpr uint32_t MEOWPOW_CNT_CACHE = 6;
-constexpr uint32_t MEOWPOW_CNT_MATH = 9;
-constexpr uint32_t KAWPOW_DATA_LOADS = 256 / (sizeof(uint32_t) * KAWPOW_LANES);
-constexpr uint32_t KAWPOW_DATASET_PARENTS = 512;
+constexpr uint32_t MEOWPOW_REGS = 16, MEOWPOW_CNT_CACHE = 6, MEOWPOW_CNT_MATH = 9;
+constexpr uint32_t KAWPOW_DATA_LOADS = 256 / (sizeof(uint32_t) * KAWPOW_LANES), KAWPOW_DATASET_PARENTS = 512;
 constexpr uint32_t NODE_WORDS = 16;
-constexpr uint32_t FNV_PRIME = 0x01000193U;
-constexpr uint32_t FNV_OFFSET_BASIS = 0x811c9dc5U;
+constexpr uint32_t FNV_PRIME = 0x01000193U, FNV_OFFSET_BASIS = 0x811c9dc5U;
 constexpr uint32_t MAX_KAWPOW_OUTPUTS = 15;
 
-constexpr uint32_t RAVENCOIN_KAWPOW[15] = {
-    0x00000072, 0x00000041, 0x00000056, 0x00000045, 0x0000004E, 0x00000043, 0x0000004F, 0x00000049,
-    0x0000004E, 0x0000004B, 0x00000041, 0x00000057, 0x00000050, 0x0000004F, 0x00000057};
+constexpr uint32_t RAVENCOIN_KAWPOW[15] = {0x00000072, 0x00000041, 0x00000056, 0x00000045, 0x0000004E,
+                                           0x00000043, 0x0000004F, 0x00000049, 0x0000004E, 0x0000004B,
+                                           0x00000041, 0x00000057, 0x00000050, 0x0000004F, 0x00000057};
 
 // EvrProgPow seal magic: ASCII "EVRMORE-PROGPOW" (hyphen 0x2D at index 7). Same 15-word placement
 // (st[10..24] initial / st[16..24] final) and seal structure as KawPoW -- only the data differs.
@@ -75,21 +63,16 @@ constexpr uint32_t MEOWPOW_DAGCHANGE_EPOCH = 110;               // block 960000 
 // Trial-divide an odd candidate greater than one; callers remove even candidates.
 static bool firo_is_odd_prime(const int number) {
   for (int64_t d = 3; d * d <= static_cast<int64_t>(number); d += 2)
-    if (number % d == 0)
-      return false;
+    if (number % d == 0) return false;
   return true;
 }
 
 // Round consensus item counts down to a prime, returning zero below the valid range.
 static int firo_find_largest_prime(int n) {
-  if (n < 2)
-    return 0;
-  if (n == 2)
-    return 2;
-  if (n % 2 == 0)
-    --n;
-  while (!firo_is_odd_prime(n))
-    n -= 2;
+  if (n < 2) return 0;
+  if (n == 2) return 2;
+  if (n % 2 == 0) --n;
+  while (!firo_is_odd_prime(n)) n -= 2;
   return n;
 }
 
@@ -100,25 +83,17 @@ static uint64_t chfastBytes(uint32_t epoch, int initial, int growth, unsigned it
 }
 
 struct KawpowCacheOp {
-  uint32_t src;
-  uint32_t dst;
-  uint32_t merge_mode;
+  uint32_t src, dst, merge_mode;
   uint32_t merge_shift;
 };
 
 struct KawpowMathOp {
-  uint32_t src1;
-  uint32_t src2;
-  uint32_t dst;
-  uint32_t math_selector;
-  uint32_t merge_mode;
-  uint32_t merge_shift;
+  uint32_t src1, src2, dst;
+  uint32_t math_selector, merge_mode, merge_shift;
 };
 
 struct KawpowDataOp {
-  uint32_t dst;
-  uint32_t merge_mode;
-  uint32_t merge_shift;
+  uint32_t dst, merge_mode, merge_shift;
 };
 
 struct KawpowProgram {
@@ -138,8 +113,7 @@ constexpr sycl::specialization_id<bool> kawpow_cpu_offset_barrier_id;
 struct KawpowResult {
   uint32_t count;
   uint64_t nonce[MAX_KAWPOW_OUTPUTS];
-  uint32_t output[MAX_KAWPOW_OUTPUTS][8];
-  uint32_t mix_hash[MAX_KAWPOW_OUTPUTS][8];
+  uint32_t output[MAX_KAWPOW_OUTPUTS][8], mix_hash[MAX_KAWPOW_OUTPUTS][8];
 };
 
 // alignas(16): the per-loop dag read (device.inc) is the hottest global op (64/nonce); 16-byte
@@ -152,9 +126,7 @@ struct alignas(16) DagLoad {
 };
 
 struct Kiss99 {
-  uint32_t z;
-  uint32_t w;
-  uint32_t jsr;
+  uint32_t z, w, jsr;
   uint32_t jcong;
 };
 
@@ -165,28 +137,23 @@ struct Kiss99 {
 // seal mode + magic words baked into the kernel. KawPoW and EvrProgPow share SealMode::KAWPOW (magic
 // differs); FiroPow uses SealMode::FIRO (no magic). SealMode is defined in device.inc.
 struct KawpowVariant {
-  uint32_t epoch_length;
-  uint32_t period_length;
+  uint32_t epoch_length, period_length;
   SealMode seal;
   const uint32_t* magic; // 15 words; ignored for SealMode::FIRO
   // Dataset sizing: chfast_init_items == 0 means classic Ethereum sizing (data_sizes.h table, KawPoW);
   // otherwise chfast/EIP-1057 sizing largest_prime(init + epoch*growth)*128 -- FiroPow 1.5 GiB init,
   // EvrProgPow 3 GiB init. Light cache sizing is identical across all three variants.
-  int chfast_init_items;
-  int chfast_growth_items;
+  int chfast_init_items, chfast_growth_items;
   // Light-cache chfast sizing (init/growth in 64-byte items). 0 == use the classic cache_sizes[] table
   // (KawPoW/FiroPow/EvrProgPow). MeowPow sets these because its epoch-110 dag-change scales the cache.
-  int chfast_cache_init_items;
-  int chfast_cache_growth_items;
+  int chfast_cache_init_items, chfast_cache_growth_items;
   // MeowPow "dag change" hard fork (Meowcoin core): for epoch >= this threshold, the DATASET AND CACHE
   // SIZES are computed with a scaled epoch (epoch*4) while the keccak SEED keeps the real epoch. 0
   // disables it (KawPoW/FiroPow/EvrProgPow). MeowPow uses MEOWPOW_DAGCHANGE_EPOCH (110, block 960000).
   uint32_t dagchange_epoch;
   // Inner-loop ProgPoW shape. KawPoW/FiroPow/EvrProgPow = 32/11/18; MeowPow = 16/6/9. These drive both
   // make_program() (host) and the search-kernel template instantiation (REGS/CNT_CACHE/CNT_MATH).
-  uint32_t regs;
-  uint32_t cnt_cache;
-  uint32_t cnt_math;
+  uint32_t regs, cnt_cache, cnt_math;
 };
 
 constexpr KawpowVariant KAWPOW_VARIANT{
@@ -233,11 +200,9 @@ constexpr KawpowVariant MEOWPOW_VARIANT{MEOWPOW_EPOCH_LENGTH,
 // permutation, the kiss99 draw count, and the math src index modulus (REGS*(REGS-1): %992 KawPoW,
 // %240 meowpow). The output arrays stay sized at the 18/11 max; meowpow fills only the active prefix.
 KawpowProgram make_program(const uint64_t period, const uint32_t regs = KAWPOW_REGS,
-                           const uint32_t cnt_cache = KAWPOW_CNT_CACHE,
-                           const uint32_t cnt_math = KAWPOW_CNT_MATH) {
+                           const uint32_t cnt_cache = KAWPOW_CNT_CACHE, const uint32_t cnt_math = KAWPOW_CNT_MATH) {
   KawpowProgram program{};
-  uint32_t dst_seq[KAWPOW_REGS];
-  uint32_t src_seq[KAWPOW_REGS];
+  uint32_t dst_seq[KAWPOW_REGS], src_seq[KAWPOW_REGS];
 
   for (uint32_t i = 0; i < regs; ++i) {
     dst_seq[i] = i;
@@ -245,19 +210,15 @@ KawpowProgram make_program(const uint64_t period, const uint32_t regs = KAWPOW_R
   }
 
   uint32_t fnv_hash = FNV_OFFSET_BASIS;
-  Kiss99 rnd{fnv1a(fnv_hash, static_cast<uint32_t>(period)),
-             fnv1a(fnv_hash, static_cast<uint32_t>(period >> 32)),
-             fnv1a(fnv_hash, static_cast<uint32_t>(period)),
-             fnv1a(fnv_hash, static_cast<uint32_t>(period >> 32))};
+  Kiss99 rnd{fnv1a(fnv_hash, static_cast<uint32_t>(period)), fnv1a(fnv_hash, static_cast<uint32_t>(period >> 32)),
+             fnv1a(fnv_hash, static_cast<uint32_t>(period)), fnv1a(fnv_hash, static_cast<uint32_t>(period >> 32))};
 
   for (uint32_t i = regs; i > 1; --i) {
     std::swap(dst_seq[i - 1], dst_seq[kiss99(rnd) % i]);
     std::swap(src_seq[i - 1], src_seq[kiss99(rnd) % i]);
   }
 
-  uint32_t dst_counter = 0;
-  uint32_t src_counter = 0;
-  uint32_t cache_counter = 0;
+  uint32_t dst_counter = 0, src_counter = 0, cache_counter = 0;
   uint32_t math_counter = 0;
 
   for (uint32_t i = 0; i < cnt_cache || i < cnt_math; ++i) {
@@ -274,8 +235,7 @@ KawpowProgram make_program(const uint64_t period, const uint32_t regs = KAWPOW_R
       const uint32_t src_rnd = kiss99(rnd) % (regs * (regs - 1));
       const uint32_t src1 = src_rnd % regs;
       uint32_t src2 = src_rnd / regs;
-      if (src2 >= src1)
-        ++src2;
+      if (src2 >= src1) ++src2;
 
       const uint32_t math_selector = kiss99(rnd);
       const uint32_t merge_selector = kiss99(rnd);

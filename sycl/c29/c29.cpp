@@ -52,8 +52,7 @@
 
 namespace {
 
-int c29_portable_test(const uint8_t* input, unsigned input_size, uint8_t* output,
-                      const std::string& dev_str);
+int c29_portable_test(const uint8_t* input, unsigned input_size, uint8_t* output, const std::string& dev_str);
 
 } // namespace
 
@@ -61,14 +60,12 @@ int c29_portable_test(const uint8_t* input, unsigned input_size, uint8_t* output
 
 // Poll this job's asynchronous cycle search, or seed a new graph when input is supplied.
 // Completed proofs recover exact edge nonces before returning the pool-ordered hash.
-int c29(const unsigned job_ref, const unsigned c29_proof_size, const uint8_t* const input,
-        const unsigned input_size, uint8_t* const output, uint32_t* const output_edges,
-        uint64_t* const pnonce, const std::string& dev_str) {
+int c29(const unsigned job_ref, const unsigned c29_proof_size, const uint8_t* const input, const unsigned input_size,
+        uint8_t* const output, uint32_t* const output_edges, uint64_t* const pnonce, const std::string& dev_str) {
   try {
     if (!output || !output_edges || !pnonce || (input_size && !input))
       throw std::string("c29 requires output, edge, nonce, and nonempty-input pointers");
-    if (c29_proof_size != 32 && c29_proof_size != 42)
-      throw std::string("c29 requires proof size 32 or 42");
+    if (c29_proof_size != 32 && c29_proof_size != 42) throw std::string("c29 requires proof size 32 or 42");
 
     // MOM_C29_TEST_EDGE selects the bounded edge-endpoint test. It starts no asynchronous search,
     // so its empty-input poll drains immediately.
@@ -84,8 +81,7 @@ int c29(const unsigned job_ref, const unsigned c29_proof_size, const uint8_t* co
     // Pop only this job's solution; another device/job may still own the other queue entries.
     bool has_solution = false;
     std::vector<sycl::uint2> solution;
-    uint64_t solution_seed[4]{};
-    uint64_t solution_nonce = 0;
+    uint64_t solution_seed[4]{}, solution_nonce = 0;
 
     {
       std::lock_guard<std::mutex> lock(result_state->mutex);
@@ -109,11 +105,9 @@ int c29(const unsigned job_ref, const unsigned c29_proof_size, const uint8_t* co
       // V into the high half recreates SipHash's U|(V<<32) edge before exact nonce recovery.
       std::vector<uint64_t> recovery_edges;
       recovery_edges.reserve(c29_proof_size);
-      for (const auto& edge : solution)
-        recovery_edges.push_back(static_cast<uint64_t>(edge.x()) << 32 | edge.y());
+      for (const auto& edge : solution) recovery_edges.push_back(static_cast<uint64_t>(edge.x()) << 32 | edge.y());
 
-      const uint64_t k0 = solution_seed[0], k1 = solution_seed[1], k2 = solution_seed[2],
-                     k3 = solution_seed[3];
+      const uint64_t k0 = solution_seed[0], k1 = solution_seed[1], k2 = solution_seed[2], k3 = solution_seed[3];
 
       sycl::buffer<uint64_t, 1> buffer_edges{recovery_edges.data(), sycl::range<1>{c29_proof_size}};
       sycl::buffer<uint32_t, 1> buffer_nonces{sycl::range<1>{c29_proof_size}};
@@ -131,46 +125,41 @@ int c29(const unsigned job_ref, const unsigned c29_proof_size, const uint8_t* co
         sycl::local_accessor<uint32_t, 1> local_nonces{sycl::range<1>{c29_proof_size}, handler};
         handler.parallel_for(sycl::nd_range<1>(sycl::range<1>(2048 * 256), sycl::range<1>(256)),
                              [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-                               const uint32_t gid = item.get_global_id(0);
-                               const uint32_t lid = item.get_local_id(0);
+          const uint32_t gid = item.get_global_id(0);
+          const uint32_t lid = item.get_local_id(0);
 
-                               if (lid < c29_proof_size)
-                                 local_nonces[lid] = NUM_EDGES;
+          if (lid < c29_proof_size) local_nonces[lid] = NUM_EDGES;
 
-                               item.barrier(sycl::access::fence_space::local_space);
+          item.barrier(sycl::access::fence_space::local_space);
 
-                               for (uint32_t block = 0; block < 1024; block += EDGE_BLOCK_SIZE) {
-                                 const uint64_t base_nonce = gid * 1024 + block;
-                                 uint64_t sip_block[EDGE_BLOCK_SIZE];
+          for (uint32_t block = 0; block < 1024; block += EDGE_BLOCK_SIZE) {
+            const uint64_t base_nonce = gid * 1024 + block;
+            uint64_t sip_block[EDGE_BLOCK_SIZE];
 
-                                 siphash_fill_block({k0, k1, k2, k3}, base_nonce, sip_block);
-                                 const uint64_t last = sip_block[EDGE_BLOCK_MASK];
+            siphash_fill_block({k0, k1, k2, k3}, base_nonce, sip_block);
+            const uint64_t last = sip_block[EDGE_BLOCK_MASK];
 
-                                 // Check each generated edge against target edges
-                                 for (int32_t s = EDGE_BLOCK_MASK; s >= 0; s--) {
-                                   const uint64_t lookup =
-                                       s == EDGE_BLOCK_MASK ? last : sip_block[s] ^ last;
-                                   const uint64_t u = lookup & EDGE_MASK;
-                                   const uint64_t v = (lookup >> 32) & EDGE_MASK;
-                                   const uint64_t edge_a = u | (v << 32);
+            // Check each generated edge against target edges
+            for (int32_t s = EDGE_BLOCK_MASK; s >= 0; s--) {
+              const uint64_t lookup = s == EDGE_BLOCK_MASK ? last : sip_block[s] ^ last;
+              const uint64_t u = lookup & EDGE_MASK;
+              const uint64_t v = (lookup >> 32) & EDGE_MASK;
+              const uint64_t edge_a = u | (v << 32);
 
-                                   // U and V share a numeric range but are distinct graph sides.
-                                   for (uint32_t idx = 0; idx < c29_proof_size; idx++) {
-                                     if (acc_edges[idx] == edge_a)
-                                       sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed,
-                                                        sycl::memory_scope::work_group,
-                                                        sycl::access::address_space::local_space>(
-                                           local_nonces[idx])
-                                           .fetch_min(base_nonce + s);
-                                   }
-                                 }
-                               }
+              // U and V share a numeric range but are distinct graph sides.
+              for (uint32_t idx = 0; idx < c29_proof_size; idx++) {
+                if (acc_edges[idx] == edge_a)
+                  sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::work_group,
+                                   sycl::access::address_space::local_space>(local_nonces[idx])
+                      .fetch_min(base_nonce + s);
+              }
+            }
+          }
 
-                               item.barrier(sycl::access::fence_space::local_space);
+          item.barrier(sycl::access::fence_space::local_space);
 
-                               if (lid < c29_proof_size)
-                                 c29_global_atomic(acc_nonces, lid).fetch_min(local_nonces[lid]);
-                             });
+          if (lid < c29_proof_size) c29_global_atomic(acc_nonces, lid).fetch_min(local_nonces[lid]);
+        });
       });
 
       std::vector<uint32_t> nonces(c29_proof_size, NUM_EDGES);
@@ -185,8 +174,7 @@ int c29(const unsigned job_ref, const unsigned c29_proof_size, const uint8_t* co
 
       // Reject unresolved or out-of-range nonces before sorting and packing an incomplete proof.
       for (const uint32_t nonce : nonces) {
-        if (!mom_c29::is_valid_nonce(nonce))
-          throw std::string("c29 proof recovery left an edge nonce unresolved");
+        if (!mom_c29::is_valid_nonce(nonce)) throw std::string("c29 proof recovery left an edge nonce unresolved");
       }
 
       // Cuckaroo29 requires the recovered edge nonces in ascending order.
@@ -199,15 +187,13 @@ int c29(const unsigned job_ref, const unsigned c29_proof_size, const uint8_t* co
 
       for (const uint32_t nonce : nonces) {
         for (uint32_t bit = 0; bit < EDGE_BITS; bit++, bit_pos++)
-          if (nonce & (1u << bit))
-            packed[bit_pos / 8] |= (1u << (bit_pos % 8));
+          if (nonce & (1u << bit)) packed[bit_pos / 8] |= (1u << (bit_pos % 8));
       }
 
       rx_blake2b(output, 32, packed.data(), packed_len);
 
       // Reverse the 32-byte hash in place to match the pool's expected byte order.
-      for (int i = 0; i < 16; i++)
-        std::swap(output[i], output[31 - i]);
+      for (int i = 0; i < 16; i++) std::swap(output[i], output[31 - i]);
 
       *pnonce = solution_nonce;
       std::memcpy(output_edges, nonces.data(), c29_proof_size * sizeof(uint32_t));
@@ -219,9 +205,8 @@ int c29(const unsigned job_ref, const unsigned c29_proof_size, const uint8_t* co
         uint64_t k[4];
       };
       rx_blake2b(blake_output, 32, input, input_size);
-      start_new_c29_solution_search(k[0], k[1], k[2], k[3], job_ref, *pnonce, c29_proof_size,
-                                    compute_queue, state.buffers, result_state,
-                                    state.search_futures);
+      start_new_c29_solution_search(k[0], k[1], k[2], k[3], job_ref, *pnonce, c29_proof_size, compute_queue,
+                                    state.buffers, result_state, state.search_futures);
 
       return 0; // no immediate results
     } else {    // poll: -1 once every worker has drained, otherwise 0 (still searching)
@@ -239,8 +224,8 @@ namespace {
 
 // MOM_C29_TEST_EDGE guard: derive the graph key from the header and return the endpoints of edges
 // 0, 1, 62 and 63 of the first SipHash block, without trimming or cycle search.
-int c29_portable_test(const uint8_t* const input, const unsigned input_size,
-                      uint8_t* const output, const std::string& dev_str) {
+int c29_portable_test(const uint8_t* const input, const unsigned input_size, uint8_t* const output,
+                      const std::string& dev_str) {
   // CPU-compatible bounded guard; full C29 vectors retain end-to-end solver coverage on discrete
   // GPUs.
   sycl::queue queue(get_dev(dev_str), sycl::property::queue::in_order{});
@@ -252,8 +237,7 @@ int c29_portable_test(const uint8_t* const input, const unsigned input_size,
   rx_blake2b(blake_output, 32, input, input_size);
   const DeviceSipHash seed{k[0], k[1], k[2], k[3]};
 
-  const UsmPtr<sycl::uint2> owner =
-      mom_usm_alloc<sycl::uint2>(queue, 4, true, "c29 edge test allocation failed");
+  const UsmPtr<sycl::uint2> owner = mom_usm_alloc<sycl::uint2>(queue, 4, true, "c29 edge test allocation failed");
   sycl::uint2* const endpoints = owner;
   const sycl::event event = queue.submit([&](sycl::handler& handler) {
     handler.parallel_for(sycl::range<1>{4}, [=](sycl::id<1> item) {
@@ -261,8 +245,7 @@ int c29_portable_test(const uint8_t* const input, const unsigned input_size,
       uint64_t hash_block[EDGE_BLOCK_SIZE];
       siphash_fill_block(seed, 0, hash_block);
       const uint64_t hash_last = hash_block[EDGE_BLOCK_MASK];
-      const uint64_t hash_lookup =
-          edge == EDGE_BLOCK_MASK ? hash_last : hash_block[edge] ^ hash_last;
+      const uint64_t hash_lookup = edge == EDGE_BLOCK_MASK ? hash_last : hash_block[edge] ^ hash_last;
       endpoints[item] = sycl::uint2{static_cast<uint32_t>(hash_lookup & EDGE_MASK),
                                     static_cast<uint32_t>((hash_lookup >> 32) & EDGE_MASK)};
     });

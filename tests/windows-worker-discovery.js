@@ -21,14 +21,10 @@ function available(t, files) {
 }
 
 /** @param {string} gpu @param {NodeJS.ProcessEnv} [extra] @returns {NodeJS.ProcessEnv} */
-function environment(gpu, extra = {}) {
-  return {MOM_GPU_BACKEND: gpu, MOM_NVIDIA_COMPUTE_CAPABILITY: "86", ...extra};
-}
+function environment(gpu, extra = {}) {return {MOM_GPU_BACKEND: gpu, MOM_NVIDIA_COMPUTE_CAPABILITY: "86", ...extra};}
 
 /** @param {string} root @param {string} compiler */
-function addon(root, compiler) {
-  return path.join(root, compiler, "mom.node");
-}
+function addon(root, compiler) {return path.join(root, compiler, "mom.node");}
 
 test.describe("Windows source worker discovery", {concurrency: false}, () => {
   test("plain Windows source loading prepares the oneAPI runtime without binding a vendor", (t) => {
@@ -88,8 +84,7 @@ test.describe("Windows source worker discovery", {concurrency: false}, () => {
   });
 
   test("oneAPI source export carries its matched dynamically loaded runtime and DLL closure", () => {
-    const builder = fs.readFileSync(path.join(repo, "scripts",
-      "build-windows-multicompiler.ps1"), "utf8");
+    const builder = fs.readFileSync(path.join(repo, "scripts", "build-windows-multicompiler.ps1"), "utf8");
     const start = builder.indexOf("      Save-Compiler oneapi\n");
     const end = builder.indexOf("\n    # Targeted Intel builds", start);
     assert.ok(start > 0 && end > start);
@@ -99,8 +94,7 @@ test.describe("Windows source worker discovery", {concurrency: false}, () => {
     assert.ok(exportSource.indexOf("Remove-Item Env:MOM_DPCPP_DIR, Env:MOM_ACPP_DIR") <
       exportSource.indexOf("Copy-MominerDllClosure"));
     assert.match(exportSource, /finally \{[\s\S]*\$env:MOM_DPCPP_DIR = \$oneApiSavedDpcpp[\s\S]*\$env:MOM_ACPP_DIR = \$oneApiSavedAcpp/);
-    const runtimeHelper = fs.readFileSync(path.join(repo, "scripts",
-      "windows-dll-deps.ps1"), "utf8");
+    const runtimeHelper = fs.readFileSync(path.join(repo, "scripts", "windows-dll-deps.ps1"), "utf8");
     const patterns = runtimeHelper.slice(runtimeHelper.indexOf("function Copy-MominerOptionalRuntimeFiles"),
       runtimeHelper.indexOf("function Copy-MominerHipDynamicRuntimeFiles"));
     assert.match(patterns, /'sycl\*\.dll'/);
@@ -126,9 +120,7 @@ test.describe("Windows source worker discovery", {concurrency: false}, () => {
       assert.equal(result["MOM_SYCL_COMPILER"], compiler);
       const runtimePaths = result["PATH"]?.split(path.delimiter);
       assert.equal(runtimePaths?.[0], path.dirname(native));
-      if (compiler === "dpcpp-opencl") {
-        assert.equal(runtimePaths?.[2], path.join(source, "oneapi"));
-      }
+      if (compiler === "dpcpp-opencl") {assert.equal(runtimePaths?.[2], path.join(source, "oneapi"));}
     });
   }
 
@@ -139,8 +131,7 @@ test.describe("Windows source worker discovery", {concurrency: false}, () => {
   });
 
   test("packaged workers and shared runtime never cross into source outputs", (t) => {
-    available(t, [addon(packaged, "dpcpp-opencl"), addon(source, "dpcpp-opencl"),
-      addon(source, "oneapi")]);
+    available(t, [addon(packaged, "dpcpp-opencl"), addon(source, "dpcpp-opencl"), addon(source, "oneapi")]);
     const result = policy.workerEnv("etchash", environment("intel_igpu", {Path: "existing"}), "win32");
     assert.equal(result["MOM_NATIVE_PATH"], addon(packaged, "dpcpp-opencl"));
     assert.deepEqual(result["Path"]?.split(path.delimiter), [

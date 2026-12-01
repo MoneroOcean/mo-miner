@@ -64,9 +64,7 @@ test("ZelHash-family pools build the 140-byte header from the ZIP-301 notify", a
       assert.equal(jobMessage.blob.slice(200, 208), ntime);
       assert.equal(jobMessage.blob.slice(208, 216), bits);
       assert.equal(jobMessage.blob.slice(216), "0a1b" + "0".repeat(60));
-      socket.emit("data", Buffer.from(JSON.stringify({
-        method: "mining.set_extranonce", params: ["abcd1234"],
-      }) + "\n"));
+      socket.emit("data", Buffer.from(JSON.stringify({method: "mining.set_extranonce", params: ["abcd1234"]}) + "\n"));
       assert.equal(poolConfig.job_state.extra_nonce, "abcd1234");
       assert.equal(jobMessage.nonce1_len, 2);
       assert.equal(jobMessage.ntime, ntime);
@@ -142,8 +140,7 @@ test("ZelHash counter serialization preserves padding, byte order, and the job t
         [poolConfig.login, "counter-job", "01020304", wire + tail, solution]);
     }
     for (const nonce of ["", "gg", "f".repeat(17), "0x"]) {
-      assert.throws(() => equihashSubmitParams(poolConfig, job,
-        {nonce, solution}), /Invalid nonce/);
+      assert.throws(() => equihashSubmitParams(poolConfig, job, {nonce, solution}), /Invalid nonce/);
     }
     assert.deepEqual(job, original);
   }

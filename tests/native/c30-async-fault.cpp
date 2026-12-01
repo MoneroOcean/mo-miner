@@ -16,7 +16,7 @@
 #include <thread>
 #include <utility>
 #include <vector>
-#include "mom_env_flag.inc"  // the production on/off switch parser (sycl/lib-internal.h)
+#include "mom_env_flag.inc" // the production on/off switch parser (sycl/lib-internal.h)
 
 static int kind, fault_wait, layout, owner;
 static int waits, kernels, copies, cycles, calls, errors, clears, results;
@@ -28,16 +28,23 @@ static bool m_has_fn = true;
 static std::string last_error;
 static std::exception_ptr original_error;
 static void require(bool ok, const char* detail) {
-  if (!ok)
-    throw std::logic_error(detail);
+  if (!ok) throw std::logic_error(detail);
 }
 namespace sycl {
-struct exception : std::runtime_error { using std::runtime_error::runtime_error; };
+struct exception : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
 using exception_list = std::vector<std::exception_ptr>;
 using async_handler = std::function<void(exception_list)>;
-namespace info::device { struct vendor {}; }
-namespace property::queue { struct in_order {}; }
-struct property_list { explicit property_list(property::queue::in_order) {} };
+namespace info::device {
+struct vendor {};
+}
+namespace property::queue {
+struct in_order {};
+}
+struct property_list {
+  explicit property_list(property::queue::in_order) {}
+};
 struct device {
   template <typename T> std::string get_info() const { return "Intel"; }
 };
@@ -64,11 +71,9 @@ struct queue {
   queue(device, async_handler h, property_list) : handler(std::move(h)) {}
   event memcpy(void* out, const void* in, std::size_t n) {
     ++copies;
-    if (copy_fault == copies && !copy_throw_after_enqueue)
-      std::rethrow_exception(original_error);
+    if (copy_fault == copies && !copy_throw_after_enqueue) std::rethrow_exception(original_error);
     pending_copies.push_back({out, in, n});
-    if (copy_fault == copies)
-      std::rethrow_exception(original_error);
+    if (copy_fault == copies) std::rethrow_exception(original_error);
     return {this};
   }
   template <typename T> event fill(T* out, T value, std::size_t n) {
@@ -76,15 +81,13 @@ struct queue {
     return {this};
   }
   void complete() {
-    for (const PendingCopy& copy : pending_copies)
-      std::memcpy(copy.destination, copy.source, copy.bytes);
+    for (const PendingCopy& copy : pending_copies) std::memcpy(copy.destination, copy.source, copy.bytes);
     pending_copies.clear();
   }
   void wait_and_throw() {
     ++cleanup_waits;
     complete();
-    if (cleanup_error)
-      throw std::string("secondary C30 cleanup fault");
+    if (cleanup_error) throw std::string("secondary C30 cleanup fault");
   }
 };
 void event::wait_and_throw() const {
@@ -92,13 +95,10 @@ void event::wait_and_throw() const {
   value->complete();
   exception_list pending;
   if (kind && waits == fault_wait) {
-    if (kind == 3)
-      original_error = std::make_exception_ptr(std::logic_error("C30 non-SYCL completion fault"));
-    else
-      original_error = std::make_exception_ptr(exception("C30 submitted completion fault"));
+    if (kind == 3) original_error = std::make_exception_ptr(std::logic_error("C30 non-SYCL completion fault"));
+    else original_error = std::make_exception_ptr(exception("C30 submitted completion fault"));
     pending.push_back(original_error);
-    if (kind == 2)
-      pending.push_back(std::make_exception_ptr(exception("C30 second completion fault")));
+    if (kind == 2) pending.push_back(std::make_exception_ptr(exception("C30 second completion fault")));
   }
   value->handler(pending);
 }
@@ -114,17 +114,17 @@ struct C30PackedEdge {};
 constexpr unsigned C30_BUCKET_COUNT = 2;
 #include "c30-types.inc"
 namespace mom_c30::host {
-struct SipKey { std::uint64_t k0, k1, k2, k3; };
-struct Endpoints { std::uint32_t u = 0, v = 0; };
-static SipKey graph_key(const std::array<std::uint8_t, 32>&, std::uint64_t nonce) {
-  return {nonce, 2, 3, 4};
-}
-static std::optional<std::array<Endpoints, kProofSize>>
-find_cycle(const std::vector<Endpoints>& edges) {
+struct SipKey {
+  std::uint64_t k0, k1, k2, k3;
+};
+struct Endpoints {
+  std::uint32_t u = 0, v = 0;
+};
+static SipKey graph_key(const std::array<std::uint8_t, 32>&, std::uint64_t nonce) { return {nonce, 2, 3, 4}; }
+static std::optional<std::array<Endpoints, kProofSize>> find_cycle(const std::vector<Endpoints>& edges) {
   require(edges.size() == kProofSize, "graph handoff changed endpoint count");
   for (unsigned i = 0; i != kProofSize; ++i)
-    require(edges[i].u == 100 + i && edges[i].v == 200 + i,
-            "graph handoff changed endpoint values or representation");
+    require(edges[i].u == 100 + i && edges[i].v == 200 + i, "graph handoff changed endpoint values or representation");
   graph_handoff_ok = true;
   ++cycles;
   return std::array<Endpoints, kProofSize>{};
@@ -136,8 +136,7 @@ static std::array<std::uint8_t, 32> solution_hash(const std::array<std::uint32_t
 }
 static bool verify(SipKey, const std::array<std::uint32_t, kProofSize>& edges) {
   for (unsigned i = 0; i != kProofSize; ++i)
-    if (edges[i] != i)
-      return false;
+    if (edges[i] != i) return false;
   return true;
 }
 }
@@ -168,39 +167,36 @@ struct DeviceMemory {
 };
 static std::uint32_t count_edges(const std::vector<std::uint32_t>& values) {
   std::uint32_t sum = 0;
-  for (const auto value : values)
-    sum += value;
+  for (const auto value : values) sum += value;
   return sum;
 }
 template <typename T>
-static sycl::event c30_seed(sycl::queue& q, mom_c30::host::SipKey, std::uint32_t* counts,
-                            unsigned, T*, std::uint32_t*) {
+static sycl::event c30_seed(sycl::queue& q, mom_c30::host::SipKey, std::uint32_t* counts, unsigned, T*,
+                            std::uint32_t*) {
   ++kernels;
   counts[0] = kProofSize;
   return {&q};
 }
 template <typename T>
-static sycl::event c30_trim(sycl::queue& q, T*, std::uint32_t*, unsigned,
-                        std::uint32_t* out_counts, unsigned, T*, std::uint32_t*) {
+static sycl::event c30_trim(sycl::queue& q, T*, std::uint32_t*, unsigned, std::uint32_t* out_counts, unsigned, T*,
+                            std::uint32_t*) {
   ++kernels;
   out_counts[0] = kProofSize;
   return {&q};
 }
 #define c30_trim_sparse c30_trim
 template <typename T>
-static sycl::event c30_compact(sycl::queue& q, T*, std::uint32_t*, unsigned,
-                           sycl::uint2* output, std::uint32_t* cursor) {
+static sycl::event c30_compact(sycl::queue& q, T*, std::uint32_t*, unsigned, sycl::uint2* output,
+                               std::uint32_t* cursor) {
   ++kernels;
   *cursor = kProofSize;
-  for (unsigned i = 0; i != kProofSize; ++i)
-    output[i] = sycl::uint2{100 + i, 200 + i};
+  for (unsigned i = 0; i != kProofSize; ++i) output[i] = sycl::uint2{100 + i, 200 + i};
   return {&q};
 }
-static sycl::event c30_recover(sycl::queue& q, mom_c30::host::SipKey, std::uint32_t*,
-                               std::uint32_t*, std::uint32_t* out, bool) {
+static sycl::event c30_recover(sycl::queue& q, mom_c30::host::SipKey, std::uint32_t*, std::uint32_t*,
+                               std::uint32_t* out, bool) {
   ++kernels;
-  for (unsigned i = 0; i != kProofSize; ++i)
-    out[i] = i;
+  for (unsigned i = 0; i != kProofSize; ++i) out[i] = i;
   return {&q};
 }
 #include "solver.inc"
@@ -211,8 +207,7 @@ struct C30State {
   C30State() : solver("fixture") {}
 };
 static C30State* active;
-template <typename State>
-static State& persistentDeviceState(const std::string& dev) {
+template <typename State> static State& persistentDeviceState(const std::string& dev) {
   require(dev == "fixture", "entry device binding changed");
   return *active;
 }
@@ -221,9 +216,8 @@ static int c30_portable_test(const mom_c30::Job&, std::uint8_t*, const std::stri
 }
 #include "entry.inc"
 #include "job-boundary.inc"
-static int call(unsigned job, unsigned proof, const std::uint8_t* input, unsigned n,
-                 std::uint8_t* output, std::uint32_t* edges, std::uint64_t* nonce,
-                 const std::string& dev) {
+static int call(unsigned job, unsigned proof, const std::uint8_t* input, unsigned n, std::uint8_t* output,
+                std::uint32_t* edges, std::uint64_t* nonce, const std::string& dev) {
   ++calls;
   return c30(job, proof, input, n, output, edges, nonce, dev);
 }
@@ -258,7 +252,9 @@ static void compute_owner(std::uint8_t* output, std::uint32_t* edges) {
   const std::string m_dev_str = "fixture", m_algo_str = "c30";
   const unsigned m_pearlhash_n = 1, m_pearlhash_k = 1, m_pearlhash_rank = 1;
   const std::uint64_t m_target = 1, m_nonce_step = 1, m_nicehash_mask = 0;
-  struct { decltype(&call) gpu_cuckaroo = call; } m_fn;
+  struct {
+    decltype(&call) gpu_cuckaroo = call;
+  } m_fn;
   const int m_pool_id = 1, m_job_id = 2, m_job_token = 3;
   std::uint8_t target[32];
   std::memset(target, 255, sizeof(target));
@@ -271,141 +267,126 @@ static void compute_owner(std::uint8_t* output, std::uint32_t* edges) {
     try {
       switch (m_dev) {
 #include "dispatch.inc"
-        default: throw std::logic_error("unexpected Core route");
+      default: throw std::logic_error("unexpected Core route");
       }
 #include "compute-catch.inc"
 #include "accounting.inc"
 #include "nonce-commit.inc"
-  }
-}
-
-static void run() {
-  C30State state;
-  active = &state;
-  graph_handoff_ok = false;
-  std::uint8_t input[32]{}, output[32];
-  std::memset(output, 23, sizeof(output));
-  std::uint32_t edges[42];
-  std::fill_n(edges, 42, 99);
-  std::uint64_t nonce = 71;
-  if (owner) {
-    compute_owner(output, edges);
-    require(errors == (kind ? 1 : 0) && clears == (kind ? 1 : 0) && m_has_fn != (kind != 0),
-            "Core did not clear and report the completion error");
-    require(calls == (kind ? 1 : 2), "Core dispatched another graph after the fault");
-    require(m_hash_count == (kind ? 0 : 2) && results == (kind ? 0 : 2) &&
-            m_nonce64 == (kind ? 71 : 73), "fault committed Core hashes/results/nonce");
-    if (kind)
-      require(last_error == (kind == 3
-          ? "Compute function exception: C30 non-SYCL completion fault"
-          : "Compute function exception: C30 submitted completion fault"), "Core error detail changed");
-  } else {
-    bool caught = false;
-    int result = -9;
-    try {
-      result = call(9, 42, input, sizeof(input), output, edges, &nonce, "fixture");
-    } catch (const std::exception&) {
-      caught = true;
-      require(std::current_exception() == original_error, "completion exception identity changed");
     }
-    require(caught == (kind != 0) && result == (kind ? -9 : 1), "completion error was swallowed");
   }
-  if (kind) {
-    require(waits == fault_wait, "solver passed a faulted wait into another stage");
-    require(output[0] == 23 && edges[0] == 99 && nonce == 71, "fault committed entry output/nonce");
-    const int kernels_before[] = {0, 1, 385, 385, 386, 386, 386, 387, 387};
-    const int copies_before[] = {0, 0, 0, 2, 2, 3, 4, 6, 7};
-    require(kernels == kernels_before[fault_wait] && copies == copies_before[fault_wait],
-            "solver continued submitting kernels/readbacks after failed completion");
-    require(cycles == (fault_wait >= 7 ? 1 : 0), "fault advanced CPU cycle search");
-  } else {
-    require(output[0] == 42 && edges[41] == 41 && cycles == calls && graph_handoff_ok,
-            "successful graph changed");
-  }
-  if (owner && !kind) {
-    m_nonce64 = UINT64_MAX;
-    compute_owner(output, edges);
-    require(!m_has_fn && m_nonce64 == UINT64_MAX && reported_last_nonce == m_nonce64,
-            "exhausted C30 worker lost its last valid nonce before close/job replacement");
-    m_nonce64 = 71;
-  }
-  // Only an explicit later job reactivates the owner; reuse is not claimed as real GPU recovery.
-  kind = 0;
-  m_has_fn = true;
-  const int before = calls;
-  if (owner)
-    compute_owner(output, edges);
-  else
-    require(call(10, 42, input, sizeof(input), output, edges, &nonce, "fixture") == 1,
-            "later explicit graph failed");
-  require(calls == before + (owner ? 2 : 1) && output[0] == 42 && edges[41] == 41,
-          "later explicit job did not resume the normal success path");
-}
 
-static void run_copy_fault() {
-  C30State state;
-  active = &state;
-  std::uint8_t input[32]{}, output[32];
-  std::memset(output, 23, sizeof(output));
-  std::uint32_t edges[42];
-  std::fill_n(edges, 42, 99);
-  std::uint64_t nonce = 71;
-  try {
-    if (copy_error_kind == 0)
-      throw std::runtime_error("C30 copy submission fault");
-    if (copy_error_kind == 1)
-      throw std::string("C30 copy submission fault");
-    throw 37;
-  } catch (...) {
-    original_error = std::current_exception();
-  }
-  std::exception_ptr caught;
-  try {
-    call(9, 42, input, sizeof(input), output, edges, &nonce, "fixture");
-  } catch (...) {
-    caught = std::current_exception();
-  }
-  require(caught == original_error, "copy submission changed the original exception");
-  require(sycl::pending_copies.empty(), "copy submission unwound host locals before drain");
-  require(cleanup_waits == 1, "copy failure did not retire exactly once before solver destruction");
-  require(copies == copy_fault && calls == 1, "copy submission retried another graph or transfer");
-  require(cycles == (copy_fault >= 5 ? 1 : 0), "copy failure advanced the cycle search");
-  require(output[0] == 23 && edges[0] == 99 && nonce == 71, "copy failure committed output/nonce");
-}
-
-int main(int argc, char** argv) {
-  if (argc != 5 && argc != 6 && argc != 7)
-    return 2;
-  const bool copy_case = argc >= 6 && std::strcmp(argv[1], "copies") == 0;
-  if (copy_case) {
-    if (argc != 6 && argc != 7)
-      return 2;
-    copy_fault = std::atoi(argv[2]);
-    copy_error_kind = std::atoi(argv[3]);
-    cleanup_error = std::atoi(argv[4]) != 0;
-    layout = std::atoi(argv[5]);
-    if (argc == 7 && std::strcmp(argv[6], "after-enqueue") != 0)
-      return 2;
-    copy_throw_after_enqueue = argc == 7;
-  } else {
-    if (argc != 5)
-      return 2;
-    kind = std::atoi(argv[1]);
-    fault_wait = std::atoi(argv[2]);
-    layout = std::atoi(argv[3]);
-    owner = std::atoi(argv[4]);
-  }
-  unsetenv("MOM_C30_TEST_EDGE");
-  unsetenv("MOM_C30_PROFILE");
-  try {
-    if (copy_case)
-      run_copy_fault();
+  static void run() {
+    C30State state;
+    active = &state;
+    graph_handoff_ok = false;
+    std::uint8_t input[32]{}, output[32];
+    std::memset(output, 23, sizeof(output));
+    std::uint32_t edges[42];
+    std::fill_n(edges, 42, 99);
+    std::uint64_t nonce = 71;
+    if (owner) {
+      compute_owner(output, edges);
+      require(errors == (kind ? 1 : 0) && clears == (kind ? 1 : 0) && m_has_fn != (kind != 0),
+              "Core did not clear and report the completion error");
+      require(calls == (kind ? 1 : 2), "Core dispatched another graph after the fault");
+      require(m_hash_count == (kind ? 0 : 2) && results == (kind ? 0 : 2) && m_nonce64 == (kind ? 71 : 73),
+              "fault committed Core hashes/results/nonce");
+      if (kind)
+        require(last_error == (kind == 3 ? "Compute function exception: C30 non-SYCL completion fault"
+                                         : "Compute function exception: C30 submitted completion fault"),
+                "Core error detail changed");
+    } else {
+      bool caught = false;
+      int result = -9;
+      try {
+        result = call(9, 42, input, sizeof(input), output, edges, &nonce, "fixture");
+      } catch (const std::exception&) {
+        caught = true;
+        require(std::current_exception() == original_error, "completion exception identity changed");
+      }
+      require(caught == (kind != 0) && result == (kind ? -9 : 1), "completion error was swallowed");
+    }
+    if (kind) {
+      require(waits == fault_wait, "solver passed a faulted wait into another stage");
+      require(output[0] == 23 && edges[0] == 99 && nonce == 71, "fault committed entry output/nonce");
+      const int kernels_before[] = {0, 1, 385, 385, 386, 386, 386, 387, 387};
+      const int copies_before[] = {0, 0, 0, 2, 2, 3, 4, 6, 7};
+      require(kernels == kernels_before[fault_wait] && copies == copies_before[fault_wait],
+              "solver continued submitting kernels/readbacks after failed completion");
+      require(cycles == (fault_wait >= 7 ? 1 : 0), "fault advanced CPU cycle search");
+    } else {
+      require(output[0] == 42 && edges[41] == 41 && cycles == calls && graph_handoff_ok, "successful graph changed");
+    }
+    if (owner && !kind) {
+      m_nonce64 = UINT64_MAX;
+      compute_owner(output, edges);
+      require(!m_has_fn && m_nonce64 == UINT64_MAX && reported_last_nonce == m_nonce64,
+              "exhausted C30 worker lost its last valid nonce before close/job replacement");
+      m_nonce64 = 71;
+    }
+    // Only an explicit later job reactivates the owner; reuse is not claimed as real GPU recovery.
+    kind = 0;
+    m_has_fn = true;
+    const int before = calls;
+    if (owner) compute_owner(output, edges);
     else
-      run();
-    std::puts("PASS actual-source C30 asynchronous completion boundary");
-    return 0;
-  } catch (const std::exception& error) {
-    std::fprintf(stderr, "%s\n", error.what());
-    return 1;
+      require(call(10, 42, input, sizeof(input), output, edges, &nonce, "fixture") == 1, "later explicit graph failed");
+    require(calls == before + (owner ? 2 : 1) && output[0] == 42 && edges[41] == 41,
+            "later explicit job did not resume the normal success path");
   }
-}
+
+  static void run_copy_fault() {
+    C30State state;
+    active = &state;
+    std::uint8_t input[32]{}, output[32];
+    std::memset(output, 23, sizeof(output));
+    std::uint32_t edges[42];
+    std::fill_n(edges, 42, 99);
+    std::uint64_t nonce = 71;
+    try {
+      if (copy_error_kind == 0) throw std::runtime_error("C30 copy submission fault");
+      if (copy_error_kind == 1) throw std::string("C30 copy submission fault");
+      throw 37;
+    } catch (...) { original_error = std::current_exception(); }
+    std::exception_ptr caught;
+    try {
+      call(9, 42, input, sizeof(input), output, edges, &nonce, "fixture");
+    } catch (...) { caught = std::current_exception(); }
+    require(caught == original_error, "copy submission changed the original exception");
+    require(sycl::pending_copies.empty(), "copy submission unwound host locals before drain");
+    require(cleanup_waits == 1, "copy failure did not retire exactly once before solver destruction");
+    require(copies == copy_fault && calls == 1, "copy submission retried another graph or transfer");
+    require(cycles == (copy_fault >= 5 ? 1 : 0), "copy failure advanced the cycle search");
+    require(output[0] == 23 && edges[0] == 99 && nonce == 71, "copy failure committed output/nonce");
+  }
+
+  int main(int argc, char** argv) {
+    if (argc != 5 && argc != 6 && argc != 7) return 2;
+    const bool copy_case = argc >= 6 && std::strcmp(argv[1], "copies") == 0;
+    if (copy_case) {
+      if (argc != 6 && argc != 7) return 2;
+      copy_fault = std::atoi(argv[2]);
+      copy_error_kind = std::atoi(argv[3]);
+      cleanup_error = std::atoi(argv[4]) != 0;
+      layout = std::atoi(argv[5]);
+      if (argc == 7 && std::strcmp(argv[6], "after-enqueue") != 0) return 2;
+      copy_throw_after_enqueue = argc == 7;
+    } else {
+      if (argc != 5) return 2;
+      kind = std::atoi(argv[1]);
+      fault_wait = std::atoi(argv[2]);
+      layout = std::atoi(argv[3]);
+      owner = std::atoi(argv[4]);
+    }
+    unsetenv("MOM_C30_TEST_EDGE");
+    unsetenv("MOM_C30_PROFILE");
+    try {
+      if (copy_case) run_copy_fault();
+      else run();
+      std::puts("PASS actual-source C30 asynchronous completion boundary");
+      return 0;
+    } catch (const std::exception& error) {
+      std::fprintf(stderr, "%s\n", error.what());
+      return 1;
+    }
+  }

@@ -26,12 +26,12 @@ LLD_HAS_DRIVER(elf)
 
 // Link generated GPU objects as data, not application libraries. This opt-in primitive uses
 // private evidence/cache files; it never invokes ld.lld or evaluates an external source file.
-static std::string link_amdgpu(const std::string &input, const std::string &output,
-                               bool reject = false) {
-  const std::vector<std::string> arguments{"ld.lld", "-m", "elf64_amdgpu", "--shared",
-      "--no-undefined", "--build-id=none", "--threads=1", "-o", output, input};
-  std::vector<const char *> argv;
-  for (const auto &argument : arguments) argv.push_back(argument.c_str());
+static std::string link_amdgpu(const std::string& input, const std::string& output, bool reject = false) {
+  const std::vector<std::string> arguments{
+      "ld.lld",          "-m",          "elf64_amdgpu", "--shared", "--no-undefined",
+      "--build-id=none", "--threads=1", "-o",           output,     input};
+  std::vector<const char*> argv;
+  for (const auto& argument : arguments) argv.push_back(argument.c_str());
   std::string errors, messages;
   llvm::raw_string_ostream stderr_stream(errors), stdout_stream(messages);
   const auto result = lld::lldMain(argv, stdout_stream, stderr_stream, {{lld::Gnu, lld::elf::link}});
@@ -44,8 +44,11 @@ static std::string link_amdgpu(const std::string &input, const std::string &outp
   auto bytes = llvm::MemoryBuffer::getFile(output);
   if (!bytes) throw std::runtime_error("Cannot preserve linked HSA image");
   auto object = llvm::object::ObjectFile::createObjectFile(bytes.get()->getMemBufferRef());
-  if (!object) {llvm::consumeError(object.takeError()); throw std::runtime_error("Invalid linked HSA image");}
-  const auto *elf = llvm::dyn_cast<llvm::object::ELF64LEObjectFile>(object->get());
+  if (!object) {
+    llvm::consumeError(object.takeError());
+    throw std::runtime_error("Invalid linked HSA image");
+  }
+  const auto* elf = llvm::dyn_cast<llvm::object::ELF64LEObjectFile>(object->get());
   if (!elf || elf->getELFFile().getHeader().e_type != llvm::ELF::ET_DYN ||
       elf->getELFFile().getHeader().e_machine != llvm::ELF::EM_AMDGPU ||
       elf->getELFFile().getHeader().e_ident[llvm::ELF::EI_OSABI] != llvm::ELF::ELFOSABI_AMDGPU_HSA) {
@@ -55,25 +58,28 @@ static std::string link_amdgpu(const std::string &input, const std::string &outp
 }
 #endif
 
-struct Variant {const char *cpu, *features; bool ptx;};
+struct Variant {
+  const char *cpu, *features;
+  bool ptx;
+};
 
 // These are test targets spanning older/newer devices, not production tuning or dispatch policy.
-static void compile(const Variant &variant, const std::string &directory) {
+static void compile(const Variant& variant, const std::string& directory) {
   llvm::LLVMContext context;
   const std::string triple = variant.ptx ? "nvptx64-nvidia-cuda" : "amdgcn-amd-amdhsa";
   const std::string ir = std::string("define ") + (variant.ptx ? "ptx_kernel" : "amdgpu_kernel") +
-      " void @probe(ptr addrspace(1) %out, i32 %value) {\n"
-      "entry:\n %sum = add i32 %value, 7\n store i32 %sum, ptr addrspace(1) %out\n ret void\n}\n";
+                         " void @probe(ptr addrspace(1) %out, i32 %value) {\n"
+                         "entry:\n %sum = add i32 %value, 7\n store i32 %sum, ptr addrspace(1) %out\n ret void\n}\n";
   llvm::SMDiagnostic diagnostic;
   auto module = llvm::parseAssemblyString(ir, diagnostic, context);
-  if (!module) {throw std::runtime_error("Cannot parse JIT fixture");}
+  if (!module) { throw std::runtime_error("Cannot parse JIT fixture"); }
   std::string error;
-  const auto *target = llvm::TargetRegistry::lookupTarget(triple, error);
-  if (!target) {throw std::runtime_error(error);}
-  std::unique_ptr<llvm::TargetMachine> machine(target->createTargetMachine(llvm::Triple(triple),
-      variant.cpu, variant.features, llvm::TargetOptions{}, llvm::Reloc::PIC_, std::nullopt,
-      llvm::CodeGenOptLevel::Aggressive));
-  if (!machine) {throw std::runtime_error("Cannot create JIT target");}
+  const auto* target = llvm::TargetRegistry::lookupTarget(triple, error);
+  if (!target) { throw std::runtime_error(error); }
+  std::unique_ptr<llvm::TargetMachine> machine(
+      target->createTargetMachine(llvm::Triple(triple), variant.cpu, variant.features, llvm::TargetOptions{},
+                                  llvm::Reloc::PIC_, std::nullopt, llvm::CodeGenOptLevel::Aggressive));
+  if (!machine) { throw std::runtime_error("Cannot create JIT target"); }
   module->setTargetTriple(llvm::Triple(triple));
   module->setDataLayout(machine->createDataLayout());
 
@@ -102,25 +108,34 @@ static void compile(const Variant &variant, const std::string &directory) {
   emission.run(*module);
   const std::string result(bytes.begin(), bytes.end());
   if (variant.ptx ? result.find(".target " + std::string(variant.cpu)) == std::string::npos ||
-      result.find(".entry probe") == std::string::npos
-      : result.size() < 4 || result.compare(0, 4, "\x7f" "ELF") != 0) {
+                        result.find(".entry probe") == std::string::npos
+                  : result.size() < 4 || result.compare(0, 4,
+                                                        "\x7f"
+                                                        "ELF") != 0) {
     throw std::runtime_error("JIT fixture produced invalid device output");
   }
   std::ofstream file(directory + "/" + variant.cpu + (variant.ptx ? ".ptx" : ".o"), std::ios::binary);
   file.write(result.data(), static_cast<std::streamsize>(result.size()));
   file.close();
-  if (!file) {throw std::runtime_error("Cannot preserve JIT output");}
+  if (!file) { throw std::runtime_error("Cannot preserve JIT output"); }
   llvm::outs() << variant.cpu << ": " << result.size() << " bytes\n";
 #ifdef MOM_NATIVE_AMDGPU_LINK_PROBE
   if (!variant.ptx) {
     const std::string base = directory + "/" + variant.cpu;
     const auto linked = link_amdgpu(base + ".o", base + ".hsaco");
     const std::string bad = directory + "/invalid.o";
-    {std::ofstream malformed(bad, std::ios::binary); malformed << "not a valid GPU object\n";
-      malformed.close(); if (!malformed) throw std::runtime_error("Cannot preserve malformed GPU object");}
-    {std::ofstream diagnostic(directory + "/" + variant.cpu + "-invalid-link.log");
+    {
+      std::ofstream malformed(bad, std::ios::binary);
+      malformed << "not a valid GPU object\n";
+      malformed.close();
+      if (!malformed) throw std::runtime_error("Cannot preserve malformed GPU object");
+    }
+    {
+      std::ofstream diagnostic(directory + "/" + variant.cpu + "-invalid-link.log");
       diagnostic << link_amdgpu(bad, base + "-invalid.hsaco", true);
-      diagnostic.close(); if (!diagnostic) throw std::runtime_error("Cannot preserve linker rejection");}
+      diagnostic.close();
+      if (!diagnostic) throw std::runtime_error("Cannot preserve linker rejection");
+    }
     if (linked != link_amdgpu(base + ".o", base + "-repeated.hsaco")) {
       throw std::runtime_error("A rejected link contaminated subsequent GPU output");
     }
@@ -129,17 +144,26 @@ static void compile(const Variant &variant, const std::string &directory) {
 #endif
 }
 
-int main(int argc, char **argv) {
-  if (argc != 2) {return 2;}
+int main(int argc, char** argv) {
+  if (argc != 2) { return 2; }
   try {
-    LLVMInitializeNVPTXTargetInfo(); LLVMInitializeNVPTXTarget();
-    LLVMInitializeNVPTXTargetMC(); LLVMInitializeNVPTXAsmPrinter();
-    LLVMInitializeAMDGPUTargetInfo(); LLVMInitializeAMDGPUTarget();
-    LLVMInitializeAMDGPUTargetMC(); LLVMInitializeAMDGPUAsmPrinter();
-    for (const Variant variant : {Variant{"sm_61", "+ptx64", true}, {"sm_120", "+ptx87", true},
-        {"gfx900", "", false}, {"gfx1200", "", false}}) {compile(variant, argv[1]);}
-  } catch (const std::exception &error) {
-    llvm::errs() << error.what() << '\n'; return 1;
+    LLVMInitializeNVPTXTargetInfo();
+    LLVMInitializeNVPTXTarget();
+    LLVMInitializeNVPTXTargetMC();
+    LLVMInitializeNVPTXAsmPrinter();
+    LLVMInitializeAMDGPUTargetInfo();
+    LLVMInitializeAMDGPUTarget();
+    LLVMInitializeAMDGPUTargetMC();
+    LLVMInitializeAMDGPUAsmPrinter();
+    for (const Variant variant : {Variant{"sm_61", "+ptx64", true},
+                                  {"sm_120", "+ptx87", true},
+                                  {"gfx900", "", false},
+                                  {"gfx1200", "", false}}) {
+      compile(variant, argv[1]);
+    }
+  } catch (const std::exception& error) {
+    llvm::errs() << error.what() << '\n';
+    return 1;
   }
   return 0;
 }

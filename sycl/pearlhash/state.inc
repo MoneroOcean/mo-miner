@@ -1,7 +1,6 @@
 // Persistent queues, backend buffer layouts, and lazy winning-tile state.
 template <typename T> static T* alloc_buffer(sycl::queue& q, size_t count) {
-  return q.get_device().is_cpu() ? sycl::malloc_shared<T>(count, q)
-                                 : sycl::malloc_device<T>(count, q);
+  return q.get_device().is_cpu() ? sycl::malloc_shared<T>(count, q) : sycl::malloc_device<T>(count, q);
 }
 
 // Optional USM is a best-effort optimization: a SYCL allocation failure declines only that route.
@@ -10,37 +9,30 @@ template <typename T> static T* alloc_optional(sycl::queue& q, const size_t coun
   try {
     return alloc_buffer<T>(q, count);
   } catch (const sycl::exception& error) {
-    if (error.code() == sycl::errc::memory_allocation ||
-        error.code() == sycl::errc::feature_not_supported)
+    if (error.code() == sycl::errc::memory_allocation || error.code() == sycl::errc::feature_not_supported)
       return nullptr;
     throw;
   }
 }
 
 // Allocate a mandatory buffer and fail before kernels can observe a null pointer.
-template <typename T>
-static T* alloc_required(sycl::queue& q, const size_t count, const char* const name) {
+template <typename T> static T* alloc_required(sycl::queue& q, const size_t count, const char* const name) {
   T* const result = alloc_buffer<T>(q, count);
-  if (!result)
-    throw std::string("Can't allocate PearlHash ") + name;
+  if (!result) throw std::string("Can't allocate PearlHash ") + name;
   return result;
 }
 
 // Best-effort release of all partial/full buffer allocations; cleanup must not replace the original error.
 static void free_allocations(sycl::queue& q, Buffers& b) noexcept {
   for (void* pointer :
-       {static_cast<void*>(b.EAL), static_cast<void*>(b.EBR), static_cast<void*>(b.EBRt),
-        static_cast<void*>(b.Ap), static_cast<void*>(b.Bp), static_cast<void*>(b.EARp1),
-        static_cast<void*>(b.EARp2), static_cast<void*>(b.EBLq1), static_cast<void*>(b.EBLq2),
-        static_cast<void*>(b.cA),
-        static_cast<void*>(b.cB), static_cast<void*>(b.key), static_cast<void*>(b.target),
-        static_cast<void*>(b.CVA), static_cast<void*>(b.CVB),
+       {static_cast<void*>(b.EAL), static_cast<void*>(b.EBR), static_cast<void*>(b.EBRt), static_cast<void*>(b.Ap),
+        static_cast<void*>(b.Bp), static_cast<void*>(b.EARp1), static_cast<void*>(b.EARp2), static_cast<void*>(b.EBLq1),
+        static_cast<void*>(b.EBLq2), static_cast<void*>(b.cA), static_cast<void*>(b.cB), static_cast<void*>(b.key),
+        static_cast<void*>(b.target), static_cast<void*>(b.CVA), static_cast<void*>(b.CVB),
         static_cast<void*>(b.transcript), static_cast<void*>(b.result)}) {
-    if (pointer)
-      try {
+    if (pointer) try {
         sycl::free(pointer, q);
-      } catch (...) {
-      }
+      } catch (...) {}
   }
   b = Buffers{};
 }
@@ -49,8 +41,7 @@ static void free_allocations(sycl::queue& q, Buffers& b) noexcept {
 // use the exact count helper and reserve the runtime headroom already shared by profile discovery.
 static bool pearlhash_required_layout_admitted(const PowDeviceProfile& capacity,
                                                const PearlHashAllocationCounts& counts) {
-  if (capacity.max_alloc && counts.max_alloc > capacity.max_alloc)
-    return false;
+  if (capacity.max_alloc && counts.max_alloc > capacity.max_alloc) return false;
   if (capacity.global_mem) {
     if (capacity.global_mem < pearlhash_runtime_reserve_bytes ||
         counts.total_bytes > capacity.global_mem - pearlhash_runtime_reserve_bytes)
@@ -68,15 +59,13 @@ static Buffers alloc_buffers(sycl::queue& q, int m, int n, int k, int rank, bool
   // initialization declines: the portable fallback must use the same key.
   b.proof_rows = hip_jit ? kAmdLaneRows : kSquareAxis;
   b.proof_cols = hip_jit ? kAmdLaneCols : kSquareAxis;
-  const pearlhash_profile_t shape = {static_cast<unsigned>(m), static_cast<unsigned>(n),
-                                     static_cast<unsigned>(k), static_cast<unsigned>(rank)};
+  const pearlhash_profile_t shape = {static_cast<unsigned>(m), static_cast<unsigned>(n), static_cast<unsigned>(k),
+                                     static_cast<unsigned>(rank)};
   PearlHashAllocationCounts counts{};
-  if (!pearlhash_allocation_counts(shape, counts))
-    throw std::string("Invalid PearlHash allocation dimensions");
+  if (!pearlhash_allocation_counts(shape, counts)) throw std::string("Invalid PearlHash allocation dimensions");
   const sycl::device device = q.get_device();
-  const PowDeviceProfile capacity = {
-      1, device.get_info<sycl::info::device::global_mem_size>(),
-      device.get_info<sycl::info::device::max_mem_alloc_size>()};
+  const PowDeviceProfile capacity = {1, device.get_info<sycl::info::device::global_mem_size>(),
+                                     device.get_info<sycl::info::device::max_mem_alloc_size>()};
   if (!pearlhash_required_layout_admitted(capacity, counts))
     throw std::string("PearlHash required allocation exceeds device capacity");
   try {
@@ -98,24 +87,18 @@ static Buffers alloc_buffers(sycl::queue& q, int m, int n, int k, int rank, bool
     b.CVA = alloc_required<uint8_t>(q, counts.cva_bytes, "CVA");
     b.CVB = alloc_required<uint8_t>(q, counts.cvb_bytes, "CVB");
     b.result = sycl::malloc_shared<Result>(1, q);
-    if (!b.result)
-      throw std::string("Can't allocate PearlHash result");
+    if (!b.result) throw std::string("Can't allocate PearlHash result");
     b.result->found = 0;
     // Only the CUDA source-JIT search reads a global transcript, as bounded row slices. The
     // portable and native routes and the fused HIP kernel keep theirs in registers or LDS.
     constexpr uint64_t transcript_limit = 1024ULL << 20;
-    const int transcript_rows = cuda_jit
-        ? std::min(m, static_cast<int>((transcript_limit * 4 / static_cast<unsigned>(n)) /
-                                      128) * 128)
-        : 0;
-    const uint64_t transcript_bytes =
-        static_cast<uint64_t>(transcript_rows / 16) * (n / 16) * 16U * sizeof(uint32_t);
+    const int transcript_rows =
+        cuda_jit ? std::min(m, static_cast<int>((transcript_limit * 4 / static_cast<unsigned>(n)) / 128) * 128) : 0;
+    const uint64_t transcript_bytes = static_cast<uint64_t>(transcript_rows / 16) * (n / 16) * 16U * sizeof(uint32_t);
     if (transcript_bytes > 0 && transcript_bytes <= transcript_limit &&
         pearlhash_optional_allocation_fits(capacity, counts, transcript_bytes)) {
-      b.transcript = alloc_optional<uint32_t>(
-          q, static_cast<size_t>(transcript_bytes / sizeof(uint32_t)));
-      if (b.transcript)
-        b.transcript_rows = transcript_rows;
+      b.transcript = alloc_optional<uint32_t>(q, static_cast<size_t>(transcript_bytes / sizeof(uint32_t)));
+      if (b.transcript) b.transcript_rows = transcript_rows;
     }
     return b;
   } catch (...) {
@@ -129,31 +112,27 @@ namespace {
 // proof semantics. mom.js obtains defaults from GPU-CONFIG.md and passes explicit config values.
 // One persistent in-order queue + device buffer set per GPU; the seed search reuses them.
 struct State {
-  sycl::queue queue;
-  sycl::queue prep_queue;
+  sycl::queue queue, prep_queue;
 // SSCP's generic image does not compile search_cuda_direct's inline-PTX MMA body. Enabling
 // the separate NVRTC JIT must not also admit that uncompiled fallback; direct images keep it.
-#if defined(MOM_SYCL_HAS_CUDA) && !(defined(MOM_SYCL_ADAPTIVECPP) && \
-    (defined(__ACPP_ENABLE_LLVM_SSCP_TARGET__) || defined(__HIPSYCL_ENABLE_LLVM_SSCP_TARGET__)))
-  const bool cuda_tensor = mom::nvidia::has_int8_async_matrix(
-      mom::nvidia::compute_capability(queue.get_device()));
+#if defined(MOM_SYCL_HAS_CUDA) && !(defined(MOM_SYCL_ADAPTIVECPP) && (defined(__ACPP_ENABLE_LLVM_SSCP_TARGET__) || \
+                                                                      defined(__HIPSYCL_ENABLE_LLVM_SSCP_TARGET__)))
+  const bool cuda_tensor = mom::nvidia::has_int8_async_matrix(mom::nvidia::compute_capability(queue.get_device()));
 #else
   static constexpr bool cuda_tensor = false;
 #endif
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   // SM 7.x Tensor Cores: FP16 WMMA on Volta, int8 WMMA on Turing. Diagnostic:
   // MOM_PEARLHASH_CUDA_MATRIX=0 keeps them on the DP4A search that Pascal uses.
-  const bool cuda_matrix =
-      mom::nvidia::has_f16_mma_8x8x4(mom::nvidia::compute_capability(queue.get_device())) &&
-      mom_env_flag("MOM_PEARLHASH_CUDA_MATRIX").value_or(true);
+  const bool cuda_matrix = mom::nvidia::has_f16_mma_8x8x4(mom::nvidia::compute_capability(queue.get_device())) &&
+                           mom_env_flag("MOM_PEARLHASH_CUDA_MATRIX").value_or(true);
 #else
   static constexpr bool cuda_matrix = false;
 #endif
   PearlHashHipSearch hip;
   PearlHashCudaSearch cuda;
   int m = 0, n = 0, k = 0, rank = 0;
-  bool hip_jit_buffers = false;
-  bool cuda_jit_buffers = false;
+  bool hip_jit_buffers = false, cuda_jit_buffers = false;
   // The first successful native-pair attempt supplies the retained B seed.  This flag is
   // deliberately cleared at pearlhash entry and committed only after the full attempt/validation
   // path completes, so a producer, queue, or proof-readback fault can never expose partial B state.
@@ -161,26 +140,20 @@ struct State {
   uint32_t fixed_b_seed = 0;
   Buffers b{};
   uint8_t key[32] = {0}, header[76] = {0};
-  bool have_header = false;
-  bool header_pair_dist8 = false;
+  bool have_header = false, header_pair_dist8 = false;
   CompactRootPath compact_roots;
-  std::array<uint8_t,32> compact_a{},compact_b{};
+  std::array<uint8_t, 32> compact_a{}, compact_b{};
   bool native_notice = false;
   double wait_ema_us = 0.0; // EMA of recent attempt wall times (us); paces the pre-wait sleep below
   std::mutex mutex;
   explicit State(const std::string& dev_str)
       : queue(get_dev(dev_str), sycl::property::queue::in_order{}),
-        prep_queue(queue.get_context(), queue.get_device(), sycl::property::queue::in_order{}) {
-  }
+        prep_queue(queue.get_context(), queue.get_device(), sycl::property::queue::in_order{}) {}
 
   // Drain both preparation/search queues before releasing native modules and their shared buffer graph.
   void release() noexcept {
-    sycl_cleanup_noexcept("pearlhash queue", [&] {
-      queue.wait_and_throw();
-    });
-    sycl_cleanup_noexcept("pearlhash prep queue", [&] {
-      prep_queue.wait_and_throw();
-    });
+    sycl_cleanup_noexcept("pearlhash queue", [&] { queue.wait_and_throw(); });
+    sycl_cleanup_noexcept("pearlhash prep queue", [&] { prep_queue.wait_and_throw(); });
     hip.release();
     cuda.release();
     free_allocations(queue, b);
@@ -214,9 +187,7 @@ struct State {
     have_header = false;
     fixed_b_valid = false;
   }
-  ~State() {
-    release();
-  }
+  ~State() { release(); }
 };
 
 // One winning tile of the captured attempt and its lazily built PlainProof.
@@ -228,8 +199,7 @@ struct PearlHashClaim {
 };
 // Attempt captured by pearlhash() on a find; pearlhash_claim() builds each winner's proof lazily.
 thread_local struct PearlHashFound {
-  uint32_t seed;
-  uint32_t b_seed;
+  uint32_t seed, b_seed;
   int m, n, k, rank;
   ProofAxis proof_rows, proof_cols;
   uint8_t key[32];

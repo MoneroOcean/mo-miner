@@ -10,24 +10,16 @@ namespace mom_zhash {
 
 using ZHashSpec = mom_equihash::ZHash144_5;
 
-template <unsigned BucketBits, unsigned SlotsPerBucket>
-struct ZHashBucketLayout {
+template <unsigned BucketBits, unsigned SlotsPerBucket> struct ZHashBucketLayout {
   static_assert(BucketBits < ZHashSpec::collision_bits && SlotsPerBucket != 0,
                 "ZHash bucket geometry must be non-zero");
-  static constexpr unsigned bucket_bits = BucketBits;
-  static constexpr unsigned bucket_count = 1u << bucket_bits;
-  static constexpr unsigned local_bits = ZHashSpec::collision_bits - BucketBits;
-  static constexpr unsigned local_bins = 1u << local_bits;
+  static constexpr unsigned bucket_bits = BucketBits, bucket_count = 1u << bucket_bits;
+  static constexpr unsigned local_bits = ZHashSpec::collision_bits - BucketBits, local_bins = 1u << local_bits;
   static constexpr unsigned collision_work_group = ZHashSpec::collision_work_group;
   static constexpr unsigned bucket_slot_capacity = SlotsPerBucket;
-  static constexpr std::size_t slot_count =
-      static_cast<std::size_t>(bucket_count) * bucket_slot_capacity;
-  static constexpr unsigned bucket_for(const std::uint32_t field) {
-    return field >> local_bits;
-  }
-  static constexpr unsigned local_bin(const std::uint32_t field) {
-    return field & (local_bins - 1u);
-  }
+  static constexpr std::size_t slot_count = static_cast<std::size_t>(bucket_count) * bucket_slot_capacity;
+  static constexpr unsigned bucket_for(const std::uint32_t field) { return field >> local_bits; }
+  static constexpr unsigned local_bin(const std::uint32_t field) { return field & (local_bins - 1u); }
   static constexpr std::size_t local_memory_bytes =
       static_cast<std::size_t>(local_bins) * sizeof(std::uint32_t) +
       static_cast<std::size_t>(bucket_slot_capacity) * sizeof(std::uint16_t);
@@ -35,27 +27,27 @@ struct ZHashBucketLayout {
 
 // Initial and later rounds can tune their bucket geometry independently. This lets a backend
 // reduce collision work without truncating the arena or changing the portable layout.
-template <unsigned SlotsPerBucket, unsigned LaterSlotsPerBucket = SlotsPerBucket,
-          unsigned LaterBucketBits = 12, unsigned InitialBucketBits = 12>
+template <unsigned SlotsPerBucket, unsigned LaterSlotsPerBucket = SlotsPerBucket, unsigned LaterBucketBits = 12,
+          unsigned InitialBucketBits = 12>
 struct ZHashArenaLayout : ZHashBucketLayout<InitialBucketBits, SlotsPerBucket> {
   using InitialLayout = ZHashBucketLayout<InitialBucketBits, SlotsPerBucket>;
   using LaterLayout = ZHashBucketLayout<LaterBucketBits, LaterSlotsPerBucket>;
   static constexpr unsigned max_candidate_roots = 8192;
 
-  using Level0Record =
-      mom_equihash::PackedBucketLevel0Record<ZHashSpec, InitialLayout::local_bits>;
-  using Round1Record = mom_equihash::PackedBucketCollisionRecord<
-      ZHashSpec, 5, InitialLayout::local_bits, InitialLayout::bucket_bits,
-      InitialLayout::bucket_slot_capacity>;
-  using Round2Record = mom_equihash::PackedBucketCollisionRecord<
-      ZHashSpec, 4, LaterLayout::local_bits, InitialLayout::bucket_bits,
-      InitialLayout::bucket_slot_capacity>;
-  using Round3Record = mom_equihash::PackedBucketCollisionRecord<
-      ZHashSpec, 3, LaterLayout::local_bits, LaterLayout::bucket_bits,
-      LaterLayout::bucket_slot_capacity>;
-  using Round4Record = std::conditional_t<mom_equihash::compact_zhash_records,
-      mom_equihash::PackedBucketCollisionRecord<ZHashSpec, 2, LaterLayout::local_bits,
-          LaterLayout::bucket_bits, LaterLayout::bucket_slot_capacity>,
+  using Level0Record = mom_equihash::PackedBucketLevel0Record<ZHashSpec, InitialLayout::local_bits>;
+  using Round1Record =
+      mom_equihash::PackedBucketCollisionRecord<ZHashSpec, 5, InitialLayout::local_bits, InitialLayout::bucket_bits,
+                                                InitialLayout::bucket_slot_capacity>;
+  using Round2Record =
+      mom_equihash::PackedBucketCollisionRecord<ZHashSpec, 4, LaterLayout::local_bits, InitialLayout::bucket_bits,
+                                                InitialLayout::bucket_slot_capacity>;
+  using Round3Record =
+      mom_equihash::PackedBucketCollisionRecord<ZHashSpec, 3, LaterLayout::local_bits, LaterLayout::bucket_bits,
+                                                LaterLayout::bucket_slot_capacity>;
+  using Round4Record = std::conditional_t<
+      mom_equihash::compact_zhash_records,
+      mom_equihash::PackedBucketCollisionRecord<ZHashSpec, 2, LaterLayout::local_bits, LaterLayout::bucket_bits,
+                                                LaterLayout::bucket_slot_capacity>,
       mom_equihash::CollisionRoundRecord<ZHashSpec, 4>>;
   using RootRecord = mom_equihash::EquihashRootRecord<ZHashSpec>;
 
@@ -64,46 +56,40 @@ struct ZHashArenaLayout : ZHashBucketLayout<InitialBucketBits, SlotsPerBucket> {
   static constexpr std::size_t round2_bytes = LaterLayout::slot_count * sizeof(Round2Record);
   static constexpr std::size_t round3_bytes = LaterLayout::slot_count * sizeof(Round3Record);
   static constexpr std::size_t round4_bytes = LaterLayout::slot_count * sizeof(Round4Record);
-  static constexpr std::size_t candidate_root_bytes =
-      max_candidate_roots * sizeof(RootRecord);
+  static constexpr std::size_t candidate_root_bytes = max_candidate_roots * sizeof(RootRecord);
   static constexpr std::size_t recovered_leaf_bytes =
       max_candidate_roots * ZHashSpec::proof_indices * sizeof(std::uint32_t);
   static constexpr std::size_t recovered_valid_bytes = max_candidate_roots;
   static constexpr std::size_t verified_field_bytes =
       max_candidate_roots * ZHashSpec::proof_indices * ZHashSpec::rounds * sizeof(std::uint32_t);
-  static constexpr std::size_t local_memory_bytes =
-      InitialLayout::local_memory_bytes > LaterLayout::local_memory_bytes
-          ? InitialLayout::local_memory_bytes : LaterLayout::local_memory_bytes;
+  static constexpr std::size_t local_memory_bytes = InitialLayout::local_memory_bytes > LaterLayout::local_memory_bytes
+                                                        ? InitialLayout::local_memory_bytes
+                                                        : LaterLayout::local_memory_bytes;
 
   // Level zero plus four retained provenance arenas. Canonical ordering is deferred until root
   // recovery, so hot collision rounds need no parallel minimum-index arenas or flat root scratch.
   static constexpr std::size_t provenance_bytes =
       level0_bytes + round1_bytes + round2_bytes + round3_bytes + round4_bytes;
   static constexpr std::size_t bucket_counts_bytes =
-      (2u * InitialLayout::bucket_count + 3u * LaterLayout::bucket_count) *
-      sizeof(std::uint32_t);
+      (2u * InitialLayout::bucket_count + 3u * LaterLayout::bucket_count) * sizeof(std::uint32_t);
   static constexpr std::size_t counter_bytes =
       ((ZHashSpec::header_length + 7u) & ~std::size_t{7}) + 8u * sizeof(std::uint64_t) +
-      11u * sizeof(std::uint32_t);  // five output/overflow counts and zero-root count
+      11u * sizeof(std::uint32_t); // five output/overflow counts and zero-root count
 
   // This is the exact sum of requested device allocations, excluding allocator/runtime metadata.
-  static constexpr std::size_t device_bytes =
-      provenance_bytes + bucket_counts_bytes + candidate_root_bytes +
-      recovered_leaf_bytes + recovered_valid_bytes + verified_field_bytes + counter_bytes;
+  static constexpr std::size_t device_bytes = provenance_bytes + bucket_counts_bytes + candidate_root_bytes +
+                                              recovered_leaf_bytes + recovered_valid_bytes + verified_field_bytes +
+                                              counter_bytes;
 
   static constexpr std::size_t logical_row_count = ZHashSpec::row_count;
 
   static constexpr bool is_valid() {
     return InitialLayout::local_bits <= 16 && LaterLayout::local_bits <= 16 &&
-           InitialLayout::bucket_slot_capacity <= 65535 &&
-           LaterLayout::bucket_slot_capacity <= 65535;
+           InitialLayout::bucket_slot_capacity <= 65535 && LaterLayout::bucket_slot_capacity <= 65535;
   }
-  static constexpr bool holds_logical_rows() {
-    return InitialLayout::slot_count >= logical_row_count;
-  }
+  static constexpr bool holds_logical_rows() { return InitialLayout::slot_count >= logical_row_count; }
   static_assert(is_valid(), "ZHash layout has incompatible local bucket geometry");
-  static_assert(sizeof(Level0Record) == 20 && sizeof(Round1Record) <= 20 &&
-                    sizeof(Round2Record) == 16,
+  static_assert(sizeof(Level0Record) == 20 && sizeof(Round1Record) <= 20 && sizeof(Round2Record) == 16,
                 "ZHash packed record ABI changed; update the footprint contract");
   static_assert(sizeof(Round3Record) == (mom_equihash::compact_zhash_records ? 12 : 16) &&
                     sizeof(Round4Record) == sizeof(Round3Record),
@@ -199,16 +185,12 @@ public:
 
   // Publish the proof outcome without overwriting a terminal overflow or device failure.
   void finish(const bool solved) {
-    if (running()) {
-      status_ = solved ? SessionStatus::solved : SessionStatus::no_solution;
-    }
+    if (running()) { status_ = solved ? SessionStatus::solved : SessionStatus::no_solution; }
   }
 
   // Stop an active attempt on runtime failure while retaining earlier terminal statuses.
   void device_error() {
-    if (running()) {
-      status_ = SessionStatus::device_error;
-    }
+    if (running()) { status_ = SessionStatus::device_error; }
   }
 
   bool running() const { return status_ == SessionStatus::running; }
@@ -230,9 +212,7 @@ private:
   std::size_t capacity_;
   SessionStatus status_ = SessionStatus::idle;
   unsigned stage_ = 0;
-  std::uint32_t overflow_count_ = 0;
-  std::uint32_t root_count_ = 0;
-  std::uint32_t zero_root_count_ = 0;
+  std::uint32_t overflow_count_ = 0, root_count_ = 0, zero_root_count_ = 0;
 };
 
-}  // namespace mom_zhash
+} // namespace mom_zhash

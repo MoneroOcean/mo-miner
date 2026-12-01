@@ -61,10 +61,7 @@ const logicSuite = [
 
 /** @type {Record<string, string[]>} */
 const suites = {
-  all: [
-    ...(hasLogicSuite ? [...logicSuite, ...addonSuite] : []),
-    "tests/all.js",
-  ],
+  all: [...(hasLogicSuite ? [...logicSuite, ...addonSuite] : []), "tests/all.js"],
   logic: logicSuite,
   host: ["tests/host.js", ...logicSuite, "tests/hoohash-host.js", "tests/pearlhash-claim.js"],
   cpu: ["tests/cpu.js", ...addonSuite],

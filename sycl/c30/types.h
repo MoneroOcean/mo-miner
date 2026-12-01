@@ -9,8 +9,7 @@
 
 namespace mom_c30 {
 
-inline constexpr unsigned kEdgeBits = 30;
-inline constexpr unsigned kProofSize = 42;
+inline constexpr unsigned kEdgeBits = 30, kProofSize = 42;
 
 struct Job {
   // Cortex's graph key is Blake2b(header || nonce_le).  The Cortex vector uses a 32-byte seal hash.

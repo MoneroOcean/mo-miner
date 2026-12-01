@@ -147,7 +147,5 @@ Promise.all([require("./native-transport")(), timers(), require("./native-tls")(
 // connection, timers and their JS references are live. These cases must never pass as successes.
 if (["timer", "nextTick"].includes(process.env["MOM_AOT_FAILURE"] || "")) {
   const fail = () => {throw new Error("EXPECTED_AOT_ASYNC_FAILURE");};
-  if (process.env["MOM_AOT_FAILURE"] === "nextTick") {
-    process.nextTick(fail);
-  } else {setTimeout(fail, 2);}
+  if (process.env["MOM_AOT_FAILURE"] === "nextTick") {process.nextTick(fail);} else {setTimeout(fail, 2);}
 }

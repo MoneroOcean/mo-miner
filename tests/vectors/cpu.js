@@ -1,9 +1,7 @@
 "use strict";
 
 /** @param {string} str @param {number} n */
-function dup(str, n) {
-  return Array(n).fill(str).join(" ");
-}
+function dup(str, n) {return Array(n).fill(str).join(" ");}
 
 module.exports = [
   {
@@ -57,8 +55,7 @@ module.exports = [
       algo: "ghostrider",
       dev: "cpu*8",
       blob_hex:
-        "000000208c246d0b90c3b389c4086e8b672ee040" +
-        "d64db5b9648527133e217fbfa48da64c0f3c0a0b" +
+        "000000208c246d0b90c3b389c4086e8b672ee040d64db5b9648527133e217fbfa48da64c0f3c0a0b" +
         "0e8350800568b40fbb323ac3ccdf2965de51b9aa" +
         "eb939b4f11ff81c49b74a16156ff251c00000000",
     },
@@ -79,29 +76,16 @@ module.exports = [
     job: {algo: "argon2/wrkz"},
     expected: "35e083d4b9c64c2a68820a431f61311998a8cd1864dba4077e25b7f121d54bd1",
   },
-  {
-    name: "cn/0",
-    job: {algo: "cn/0"},
-    expected: "1a3ffbee909b420d91f7be6e5fb56db71b3110d886011e877ee5786afd080100",
-  },
-  {
-    name: "cn/1",
-    job: {algo: "cn/1"},
-    expected: "f22d3d6203d2a08b41d9027278d8bcc983acada9b68e52e3c689692a50e921d9",
-  },
-  {
-    name: "cn/2",
-    job: {algo: "cn/2"},
-    expected: "97378282cf10e7ad033f7b8074c40e14d06e7f609dddda787680b58c05f43d21",
-  },
+  {name: "cn/0", job: {algo: "cn/0"}, expected: "1a3ffbee909b420d91f7be6e5fb56db71b3110d886011e877ee5786afd080100"},
+  {name: "cn/1", job: {algo: "cn/1"}, expected: "f22d3d6203d2a08b41d9027278d8bcc983acada9b68e52e3c689692a50e921d9"},
+  {name: "cn/2", job: {algo: "cn/2"}, expected: "97378282cf10e7ad033f7b8074c40e14d06e7f609dddda787680b58c05f43d21"},
   {
     name: "cn/r height 1806260",
     job: {
       algo: "cn/r",
       height: 1806260,
       blob_hex:
-        "54686973206973206120746573742054686973206973" +
-        "20612074657374205468697320697320612074657374",
+        "5468697320697320612074657374205468697320697320612074657374205468697320697320612074657374",
     },
     expected: "f759588ad57e758467295443a9bd71490abff8e9dad1b95b6bf2f5d0d78387bc",
   },
@@ -115,36 +99,16 @@ module.exports = [
     job: {algo: "cn/half"},
     expected: "5d4fbc356097ea6440b0888edeb635ddc84a0e397c868456895c3f29be7312a7",
   },
-  {
-    name: "cn/xao",
-    job: {algo: "cn/xao"},
-    expected: "9a29d0c4afdc639b6553b1c83735114c5d77162142975cb850c0a51f6407bd33",
-  },
-  {
-    name: "cn/rto",
-    job: {algo: "cn/rto"},
-    expected: "82661e1c6e6436668406327a9bb11319a5561615dfec1c9ee3884a6c1ceb76a5",
-  },
-  {
-    name: "cn/rwz",
-    job: {algo: "cn/rwz"},
-    expected: "5f56c6b0996ba23e0bba0729c99074855a10e3087fdbfe947533547376f075b8",
-  },
-  {
-    name: "cn/zls",
-    job: {algo: "cn/zls"},
-    expected: "516e33c6e446abbccdad18c04cd9a25e64102853b20a42dfdeaa8b599ecf40e2",
-  },
+  {name: "cn/xao", job: {algo: "cn/xao"}, expected: "9a29d0c4afdc639b6553b1c83735114c5d77162142975cb850c0a51f6407bd33"},
+  {name: "cn/rto", job: {algo: "cn/rto"}, expected: "82661e1c6e6436668406327a9bb11319a5561615dfec1c9ee3884a6c1ceb76a5"},
+  {name: "cn/rwz", job: {algo: "cn/rwz"}, expected: "5f56c6b0996ba23e0bba0729c99074855a10e3087fdbfe947533547376f075b8"},
+  {name: "cn/zls", job: {algo: "cn/zls"}, expected: "516e33c6e446abbccdad18c04cd9a25e64102853b20a42dfdeaa8b599ecf40e2"},
   {
     name: "cn/double",
     job: {algo: "cn/double"},
     expected: "aefbb3f0cc88046d119f6c54b96d90c9e884ea3b5983a60d50a42d7d3ebe4821",
   },
-  {
-    name: "cn/ccx",
-    job: {algo: "cn/ccx"},
-    expected: "b3a16786d2c985ecadc45f910527c7a196f0e1e97c8709381d7d419335f81672",
-  },
+  {name: "cn/ccx", job: {algo: "cn/ccx"}, expected: "b3a16786d2c985ecadc45f910527c7a196f0e1e97c8709381d7d419335f81672"},
   {
     name: "cn/upx2",
     job: {algo: "cn/upx2"},

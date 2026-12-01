@@ -45,8 +45,7 @@ int test_footprint() {
   static_assert(mom_zhash::DefaultZHashArenaLayout::device_bytes == 3329417468ull);
   static_assert(mom_zhash::DefaultZHashArenaLayout::local_memory_bytes == 34816);
 #endif
-  static_assert(mom_zhash::DefaultZHashArenaLayout::device_bytes + 512ull * 1024 * 1024 <=
-                4ull * 1024 * 1024 * 1024);
+  static_assert(mom_zhash::DefaultZHashArenaLayout::device_bytes + 512ull * 1024 * 1024 <= 4ull * 1024 * 1024 * 1024);
   static_assert(Tiny::slot_count == 2097152);
   static_assert(Tiny::level0_bytes == Tiny::slot_count * 20);
   static_assert(sizeof(mom_zhash::DefaultZHashArenaLayout::Round1Record) == 20);
@@ -55,28 +54,22 @@ int test_footprint() {
   constexpr unsigned late_record_bytes = mom_equihash::compact_zhash_records ? 12 : 16;
   static_assert(Tiny::round3_bytes == Tiny::LaterLayout::slot_count * late_record_bytes);
   static_assert(Tiny::round4_bytes == Tiny::round3_bytes);
-  constexpr std::size_t expected = Tiny::provenance_bytes + Tiny::bucket_counts_bytes +
-                                   Tiny::candidate_root_bytes + Tiny::recovered_leaf_bytes +
-                                   Tiny::recovered_valid_bytes + Tiny::verified_field_bytes +
-                                   Tiny::counter_bytes;
+  constexpr std::size_t expected = Tiny::provenance_bytes + Tiny::bucket_counts_bytes + Tiny::candidate_root_bytes +
+                                   Tiny::recovered_leaf_bytes + Tiny::recovered_valid_bytes +
+                                   Tiny::verified_field_bytes + Tiny::counter_bytes;
   static_assert(Tiny::device_bytes == expected);
-  if (!Tiny::is_valid() || Tiny::device_bytes != expected)
-    return 1;
+  if (!Tiny::is_valid() || Tiny::device_bytes != expected) return 1;
   return 0;
 }
 
 int test_lifecycle() {
   mom_zhash::ZHashSessionLifecycle lifecycle(Tiny::slot_count);
-  if (!lifecycle.begin() || lifecycle.status() != mom_zhash::SessionStatus::running)
-    return 1;
-  if (!lifecycle.generated(0) || lifecycle.stage() != 1)
-    return 2;
+  if (!lifecycle.begin() || lifecycle.status() != mom_zhash::SessionStatus::running) return 1;
+  if (!lifecycle.generated(0) || lifecycle.stage() != 1) return 2;
   for (unsigned round = 0; round < 4; ++round) {
-    if (!lifecycle.flat_output(12u - round) || !lifecycle.scattered(0))
-      return 3;
+    if (!lifecycle.flat_output(12u - round) || !lifecycle.scattered(0)) return 3;
   }
-  if (lifecycle.stage() != 5 || !lifecycle.flat_output(1) || !lifecycle.roots(1, 1))
-    return 4;
+  if (lifecycle.stage() != 5 || !lifecycle.flat_output(1) || !lifecycle.roots(1, 1)) return 4;
   lifecycle.finish(true);
   if (lifecycle.status() != mom_zhash::SessionStatus::solved || lifecycle.root_count() != 1 ||
       lifecycle.zero_root_count() != 1)
@@ -86,16 +79,11 @@ int test_lifecycle() {
 
 int test_overflow_resets_attempt() {
   mom_zhash::ZHashSessionLifecycle lifecycle(4);
-  if (!lifecycle.begin() || !lifecycle.generated(0))
-    return 1;
-  if (lifecycle.flat_output(5) || lifecycle.status() != mom_zhash::SessionStatus::capacity_overflow)
-    return 2;
-  if (!lifecycle.begin() || lifecycle.status() != mom_zhash::SessionStatus::running)
-    return 3;
-  if (lifecycle.generated(1) || lifecycle.status() != mom_zhash::SessionStatus::capacity_overflow)
-    return 4;
-  if (!lifecycle.begin() || !lifecycle.generated(0))
-    return 5;
+  if (!lifecycle.begin() || !lifecycle.generated(0)) return 1;
+  if (lifecycle.flat_output(5) || lifecycle.status() != mom_zhash::SessionStatus::capacity_overflow) return 2;
+  if (!lifecycle.begin() || lifecycle.status() != mom_zhash::SessionStatus::running) return 3;
+  if (lifecycle.generated(1) || lifecycle.status() != mom_zhash::SessionStatus::capacity_overflow) return 4;
+  if (!lifecycle.begin() || !lifecycle.generated(0)) return 5;
   if (!lifecycle.flat_output(1) || lifecycle.scattered(1) ||
       lifecycle.status() != mom_zhash::SessionStatus::capacity_overflow)
     return 6;
@@ -105,12 +93,9 @@ int test_overflow_resets_attempt() {
 } // namespace
 
 int main() {
-  if (const int result = test_footprint())
-    return 10 + result;
-  if (const int result = test_lifecycle())
-    return 20 + result;
-  if (const int result = test_overflow_resets_attempt())
-    return 30 + result;
+  if (const int result = test_footprint()) return 10 + result;
+  if (const int result = test_lifecycle()) return 20 + result;
+  if (const int result = test_overflow_resets_attempt()) return 30 + result;
   std::cout << "ZHash session layout/lifecycle: PASS\n";
   return 0;
 }

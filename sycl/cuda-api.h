@@ -2,8 +2,7 @@
 
 #pragma once
 
-#if (defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)) && \
-    !defined(__SYCL_DEVICE_ONLY__)
+#if (defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)) && !defined(__SYCL_DEVICE_ONLY__)
 
 #include <cuda.h>
 #if defined(MOM_EMBEDDED_CUDA_IMAGES)
@@ -19,11 +18,9 @@ namespace mom {
 
 // Process-lifetime driver entrypoints; optional acceleration must check availability before use.
 class CudaDriverApi {
-  template <typename T>
-  bool load_symbol(T& output, const char* const name) {
+  template <typename T> bool load_symbol(T& output, const char* const name) {
     output = runtime::systemDriverSymbol<runtime::SystemDriver::cuda, T>(name);
-    if (output)
-      return true;
+    if (output) return true;
     error = std::string("missing CUDA driver symbol ") + name;
     return false;
   }
@@ -35,24 +32,17 @@ class CudaDriverApi {
       error = "the CUDA driver library is not installed";
       return;
     }
-    const bool basic =
-      load_symbol(init, "cuInit") &&
-      load_symbol(device_attribute, "cuDeviceGetAttribute") &&
-      load_symbol(retain_primary, "cuDevicePrimaryCtxRetain") &&
-      load_symbol(release_primary, "cuDevicePrimaryCtxRelease") &&
-      load_symbol(set_current, "cuCtxSetCurrent") &&
-      load_symbol(module_load, "cuModuleLoadData") &&
-      load_symbol(module_unload, "cuModuleUnload") &&
-      load_symbol(module_function, "cuModuleGetFunction") &&
-      load_symbol(launch, "cuLaunchKernel") &&
-      load_symbol(event_create, "cuEventCreate") &&
-      load_symbol(event_destroy, "cuEventDestroy") &&
-      load_symbol(event_record, "cuEventRecord") &&
-      load_symbol(event_query, "cuEventQuery") &&
-      load_symbol(error_string, "cuGetErrorString");
+    const bool basic = load_symbol(init, "cuInit") && load_symbol(device_attribute, "cuDeviceGetAttribute") &&
+                       load_symbol(retain_primary, "cuDevicePrimaryCtxRetain") &&
+                       load_symbol(release_primary, "cuDevicePrimaryCtxRelease") &&
+                       load_symbol(set_current, "cuCtxSetCurrent") && load_symbol(module_load, "cuModuleLoadData") &&
+                       load_symbol(module_unload, "cuModuleUnload") &&
+                       load_symbol(module_function, "cuModuleGetFunction") && load_symbol(launch, "cuLaunchKernel") &&
+                       load_symbol(event_create, "cuEventCreate") && load_symbol(event_destroy, "cuEventDestroy") &&
+                       load_symbol(event_record, "cuEventRecord") && load_symbol(event_query, "cuEventQuery") &&
+                       load_symbol(error_string, "cuGetErrorString");
     if (basic) {
-      (void)(load_symbol(synchronize, "cuCtxSynchronize") &&
-             load_symbol(function_attribute, "cuFuncSetAttribute") &&
+      (void)(load_symbol(synchronize, "cuCtxSynchronize") && load_symbol(function_attribute, "cuFuncSetAttribute") &&
              load_symbol(event_elapsed, "cuEventElapsedTime"));
     }
   }
@@ -81,14 +71,12 @@ public:
   std::string error;
 
   bool basic_available() const {
-    return init && device_attribute && retain_primary && release_primary &&
-           set_current && module_load && module_unload && module_function && launch &&
-           event_create && event_destroy && event_record && event_query && error_string;
+    return init && device_attribute && retain_primary && release_primary && set_current && module_load &&
+           module_unload && module_function && launch && event_create && event_destroy && event_record && event_query &&
+           error_string;
   }
 
-  bool extended_available() const {
-    return basic_available() && synchronize && function_attribute && event_elapsed;
-  }
+  bool extended_available() const { return basic_available() && synchronize && function_attribute && event_elapsed; }
 
   static CudaDriverApi& instance() {
     // The process owns the compiler/driver libraries. Do not unload them underneath live SYCL state.
@@ -98,13 +86,10 @@ public:
 };
 
 // Preserve the failing native operation in a recoverable host exception.
-inline void cuda_check(CudaDriverApi& api, const CUresult status,
-                       const char* const operation) {
-  if (status == CUDA_SUCCESS)
-    return;
+inline void cuda_check(CudaDriverApi& api, const CUresult status, const char* const operation) {
+  if (status == CUDA_SUCCESS) return;
   const char* detail = nullptr;
-  if (api.error_string)
-    (void)api.error_string(status, &detail);
+  if (api.error_string) (void)api.error_string(status, &detail);
   throw std::string(operation) + ": " + (detail ? detail : "CUDA driver error");
 }
 
@@ -117,24 +102,19 @@ inline bool cuda_image_retryable(const CUresult status) {
 }
 
 template <typename Loader>
-CUresult cuda_load_image_candidates(const cuda_images::Candidates& candidates, CUmodule* module,
-                                    Loader&& loader) {
-  if (!module)
-    return CUDA_ERROR_INVALID_VALUE;
+CUresult cuda_load_image_candidates(const cuda_images::Candidates& candidates, CUmodule* module, Loader&& loader) {
+  if (!module) return CUDA_ERROR_INVALID_VALUE;
   *module = nullptr;
   const cuda_images::Blob* const images[] = {&candidates.primary, &candidates.compatibility};
   CUresult last_status = CUDA_ERROR_INVALID_IMAGE;
   bool attempted = false;
   for (const cuda_images::Blob* const image : images) {
-    if (!image->data || !image->size)
-      continue;
+    if (!image->data || !image->size) continue;
     attempted = true;
     last_status = loader(module, image->data);
-    if (last_status == CUDA_SUCCESS)
-      return last_status;
+    if (last_status == CUDA_SUCCESS) return last_status;
     *module = nullptr;
-    if (!cuda_image_retryable(last_status))
-      return last_status;
+    if (!cuda_image_retryable(last_status)) return last_status;
   }
   return attempted ? last_status : CUDA_ERROR_INVALID_IMAGE;
 }
@@ -143,10 +123,8 @@ CUresult cuda_load_image_candidates(const cuda_images::Candidates& candidates, C
 // Manually launched work is invisible to SYCL queue drains. Retire it on an error before callers
 // can reuse/free its buffers; the cleanup status must not replace the original driver failure.
 // Native callers require synchronize before submitting work. Successful calls never synchronize.
-inline void cuda_check_submitted(CudaDriverApi& api, const CUresult status,
-                                 const char* const operation) {
-  if (status != CUDA_SUCCESS)
-    (void)api.synchronize();
+inline void cuda_check_submitted(CudaDriverApi& api, const CUresult status, const char* const operation) {
+  if (status != CUDA_SUCCESS) (void)api.synchronize();
   cuda_check(api, status, operation);
 }
 

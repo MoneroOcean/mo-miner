@@ -5,6 +5,9 @@ static void initialize_legacy() { legacy = 73; }
 using Initializer = void (*)();
 [[gnu::used, gnu::section(".ctors")]] static Initializer initialize = initialize_legacy;
 int main() {
-  if (legacy != 73) {std::fputs("Legacy static initializer was not called\n", stderr); return 1;}
+  if (legacy != 73) {
+    std::fputs("Legacy static initializer was not called\n", stderr);
+    return 1;
+  }
   std::puts("Legacy static initializer passed");
 }

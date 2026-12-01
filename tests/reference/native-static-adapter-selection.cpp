@@ -12,15 +12,15 @@ ur_result_t factory(ur_dditable_t* table, unsigned index) {
   *table = {};
   return UR_RESULT_SUCCESS;
 }
-}
+} // namespace
 namespace ur::level_zero {
-ur_result_t urAdapterGetDdiTables(ur_dditable_t* table) {return factory(table, 0);}
-}
+ur_result_t urAdapterGetDdiTables(ur_dditable_t* table) { return factory(table, 0); }
+} // namespace ur::level_zero
 namespace ur::opencl {
-ur_result_t urAdapterGetDdiTables(ur_dditable_t* table) {return factory(table, 2);}
-}
-extern "C" ur_result_t mom_ur_cuda_factory(ur_dditable_t* table) {return factory(table, 1);}
-extern "C" ur_result_t mom_ur_level_zero_v2_factory(ur_dditable_t* table) {return factory(table, 3);}
+ur_result_t urAdapterGetDdiTables(ur_dditable_t* table) { return factory(table, 2); }
+} // namespace ur::opencl
+extern "C" ur_result_t mom_ur_cuda_factory(ur_dditable_t* table) { return factory(table, 1); }
+extern "C" ur_result_t mom_ur_level_zero_v2_factory(ur_dditable_t* table) { return factory(table, 3); }
 
 int main(int argc, char** argv) {
   if (argc != 2 || !argv[1][0]) return 85;

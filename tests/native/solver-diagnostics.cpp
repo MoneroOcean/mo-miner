@@ -5,15 +5,21 @@
 #include <cstring>
 #include <optional>
 #include <vector>
-#include "mom_env_flag.inc"  // the production on/off switch parser (sycl/lib-internal.h)
+#include "mom_env_flag.inc" // the production on/off switch parser (sycl/lib-internal.h)
 
 static unsigned copies, waits, reports;
 static std::size_t bytes;
-static int report(FILE*, const char*, ...) { ++reports; return 0; }
+static int report(FILE*, const char*, ...) {
+  ++reports;
+  return 0;
+}
 static int flush(FILE*) { return 0; }
 struct Queue {
   int memcpy(void* dst, const void* src, std::size_t count) {
-    ++copies; bytes += count; std::memcpy(dst, src, count); return 0;
+    ++copies;
+    bytes += count;
+    std::memcpy(dst, src, count);
+    return 0;
   }
 };
 static void sycl_wait_and_throw(int, int) { ++waits; }
@@ -30,14 +36,15 @@ struct State {
 };
 static unsigned mom_now_ms() { return 1; }
 static bool zel(bool is_test, bool is_benchmark, bool expected) {
-  State state; Queue q;
+  State state;
+  Queue q;
   const unsigned cand_count = 1;
   const uint64_t t_rounds = 1, t_gen0 = 0;
 #include "zel-setup.inc"
 #include "zel-diagnostic.inc"
-  return state.arena_log == expected && copies == unsigned(expected) &&
-    waits == unsigned(expected) && bytes == (expected ? sizeof(uint32_t) * NSTORED_LEVELS * NBUCKETS : 0) &&
-    reports == (expected ? NSTORED_LEVELS + 1 : 0);
+  return state.arena_log == expected && copies == unsigned(expected) && waits == unsigned(expected) &&
+         bytes == (expected ? sizeof(uint32_t) * NSTORED_LEVELS * NBUCKETS : 0) &&
+         reports == (expected ? NSTORED_LEVELS + 1 : 0);
 }
 static bool beam(bool is_test, bool is_benchmark, bool expected) {
   State state;

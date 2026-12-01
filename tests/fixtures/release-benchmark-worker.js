@@ -18,11 +18,9 @@ if (args[0] !== "bench" || args[1] !== algo) {
 }
 
 if (algo === "pearlhash") {
-  const certIndexes = args.flatMap((value, index) =>
-    value === "--job.pearlhash_cert_version" ? [index] : []);
+  const certIndexes = args.flatMap((value, index) => value === "--job.pearlhash_cert_version" ? [index] : []);
   const certIndex = certIndexes[0];
-  if (certIndexes.length !== 1 || certIndex === undefined || args[certIndex + 1] !== "3" ||
-      args.includes("--job")) {
+  if (certIndexes.length !== 1 || certIndex === undefined || args[certIndex + 1] !== "3" || args.includes("--job")) {
     process.stderr.write("PearlHash benchmark option contract failed\n");
     process.exit(5);
   }
@@ -81,18 +79,14 @@ if (cpuSamples) {
 }
 if (mode === "cpu-malformed") {process.stderr.write("\nLOOPSTAT malformed");}
 const reportSamples = () => {
-  for (const sample of samples) {
-    process.stdout.write(`Algo ${algo} (gpu0) hashrate: ${sample} H/s\n`);
-  }
+  for (const sample of samples) {process.stdout.write(`Algo ${algo} (gpu0) hashrate: ${sample} H/s\n`);}
 };
 if (mode === "late-samples") {setTimeout(reportSamples, 75);} else {reportSamples();}
 if (mode === "compute-error" || mode === "compute-error-after-rate") {
   process.stdout.write("ERROR: Compute core ");
   setTimeout(() => process.stdout.write("error: fixture\n"), 10);
 }
-if (mode === "crash") {
-  process.exit(42);
-}
+if (mode === "crash") {process.exit(42);}
 
 process.stdin.setEncoding("utf8");
 let input = "";

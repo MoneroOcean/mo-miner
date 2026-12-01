@@ -36,14 +36,10 @@ static bool mom_native_env_enabled(const char* const name) {
 // MOM_DEBUG_STARTUP trace line "<message><detail>" for diagnosing worker startup and message
 // hangs. The variable is read once, and callers pass dynamic text as `detail` so that no string
 // is built when tracing is off (send_msg runs on every hashrate and share message).
-static void debug_async_worker(const std::string_view message,
-                               const std::string_view detail = {}) {
+static void debug_async_worker(const std::string_view message, const std::string_view detail = {}) {
   static const bool enabled = mom_native_env_enabled("MOM_DEBUG_STARTUP");
-  if (!enabled) {
-    return;
-  }
-  std::fprintf(stderr, "MOM_DEBUG_STARTUP %.*s%.*s\n",
-               static_cast<int>(message.size()), message.data(),
+  if (!enabled) { return; }
+  std::fprintf(stderr, "MOM_DEBUG_STARTUP %.*s%.*s\n", static_cast<int>(message.size()), message.data(),
                static_cast<int>(detail.size()), detail.data());
   std::fflush(stderr);
 }
@@ -52,8 +48,7 @@ struct Message {
   std::string name;
   MessageValues values;
 
-  Message(std::string name, MessageValues values)
-    : name(std::move(name)), values(std::move(values)) {}
+  Message(std::string name, MessageValues values) : name(std::move(name)), values(std::move(values)) {}
 };
 
 template <typename T> class MessageQueue {
@@ -61,7 +56,6 @@ template <typename T> class MessageQueue {
   std::deque<T> m_buff;
 
 public:
-
   // The two trace lines bracket the only blocking step, the queue lock.
   void write(T data) {
     debug_async_worker("MessageQueue write locking");
@@ -84,7 +78,7 @@ public:
 // and finish() run on the compute thread (or owner on failed launch), never touching JS handles. Each runtime
 // adapter owns queued payloads until delivery and releases its keepalive only after the final event.
 struct WorkerEvent {
-  enum class Type {progress, complete, error};
+  enum class Type { progress, complete, error };
   Type type;
   std::string name;
   MessageValues values;
@@ -112,7 +106,9 @@ class AsyncWorker {
   std::atomic<bool> m_accepting{true};
 
   void terminal(WorkerEvent::Type type, std::string message = {}) noexcept {
-    try {m_events->publish(WorkerEvent(type, std::move(message)));} catch (...) {}
+    try {
+      m_events->publish(WorkerEvent(type, std::move(message)));
+    } catch (...) {}
   }
 
   // Compute-thread body: run Execute() and publish exactly one terminal event (complete or
@@ -142,18 +138,20 @@ class AsyncWorker {
   // channel opened leaves the worker startable again.
   void start() {
     bool expected = false;
-    if (!m_started.compare_exchange_strong(expected, true)) {return;}
+    if (!m_started.compare_exchange_strong(expected, true)) { return; }
     bool opened = false;
     try {
       m_events->start();
       opened = true;
-      m_thread = std::thread([this] {run();});
+      m_thread = std::thread([this] { run(); });
     } catch (...) {
       if (opened) {
         m_accepting = false;
         m_stopped = true;
         m_events->finish();
-      } else {m_started = false;}
+      } else {
+        m_started = false;
+      }
       throw;
     }
   }
@@ -164,35 +162,35 @@ protected:
   // Derived destructors must stop while their resources are still alive; the base destructor
   // repeats this idempotently. Never release an event channel underneath its compute thread.
   void stop() {
-    if (m_started && !m_stopped && m_accepting.exchange(false)) {
-      fromNode.write(Message("close", {}));
-    }
-    if (m_thread.joinable()) {m_thread.join();}
+    if (m_started && !m_stopped && m_accepting.exchange(false)) { fromNode.write(Message("close", {})); }
+    if (m_thread.joinable()) { m_thread.join(); }
   }
 
   // Runs on the posting (loop) thread with the first message, before the compute thread exists:
   // the only point where process-wide setup such as an environment write cannot race it.
   virtual void prepare(const Message&) {}
   void sendToNode(Message message) {
-    try {m_events->publish(WorkerEvent(std::move(message)));} catch (...) {}
+    try {
+      m_events->publish(WorkerEvent(std::move(message)));
+    } catch (...) {}
   }
   virtual void Execute() = 0;
 
 public:
   explicit AsyncWorker(std::unique_ptr<WorkerEvents> events) : m_events(std::move(events)) {
-    if (!m_events) {throw std::invalid_argument("Worker event channel is required");}
+    if (!m_events) { throw std::invalid_argument("Worker event channel is required"); }
   }
-  virtual ~AsyncWorker() {stop();}
+  virtual ~AsyncWorker() { stop(); }
   // Queue a controller message for the compute thread, starting it on first use. "close" is the
   // last message accepted; posting after the worker stopped throws.
   void post(Message message) {
-    if (!m_accepting.load()) {throw std::string("AsyncWorker is stopped");}
-    if (!m_started.load()) {prepare(message);}
+    if (!m_accepting.load()) { throw std::string("AsyncWorker is stopped"); }
+    if (!m_started.load()) { prepare(message); }
     start();
-    if (!m_accepting.load()) {throw std::string("AsyncWorker is stopped");}
+    if (!m_accepting.load()) { throw std::string("AsyncWorker is stopped"); }
     const bool closes = message.name == "close";
     fromNode.write(std::move(message));
-    if (closes) {m_accepting = false;}
+    if (closes) { m_accepting = false; }
   }
 };
 

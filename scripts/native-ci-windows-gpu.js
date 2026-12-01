@@ -238,9 +238,7 @@ function windowsGpuProfileCiPreflight(profile, configSource, expectedConfigSha25
   const workflowFiles = /** @type {Array<[string, string]>} */ ([[environment["GITHUB_OUTPUT"] || "", "GitHub output"],
     [environment["GITHUB_STEP_SUMMARY"] || "", "GitHub step summary"]]);
   if (workflowFiles.some(([name]) => !name)) {throw new Error("Windows GPU profile CI requires GitHub output and summary files");}
-  for (const [name, label] of workflowFiles) {
-    windowsControllerRegularFile(name, label);
-  }
+  for (const [name, label] of workflowFiles) {windowsControllerRegularFile(name, label);}
   if (path.resolve(environment["GITHUB_OUTPUT"] || "") === path.resolve(environment["GITHUB_STEP_SUMMARY"] || "") ||
       [state.root, state.output, state.archive].some(file => fs.existsSync(file))) {
     throw new Error("Windows GPU profile CI requires distinct workflow reports and fresh producer/output paths");

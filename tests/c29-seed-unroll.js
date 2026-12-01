@@ -20,21 +20,15 @@ function seedUnrollDirectives() {
   const loopIndex = loopLines[0];
   assert.ok(loopIndex !== undefined);
   let end = loopIndex - 1;
-  while (end >= 0 && lines[end]?.trim() === "") {
-    --end;
-  }
+  while (end >= 0 && lines[end]?.trim() === "") {--end;}
   assert.equal(lines[end]?.trim(), "#endif", "The pragma guard must end immediately before the seed loop");
 
   let pragmaIndex = end - 1;
-  while (pragmaIndex >= 0 && lines[pragmaIndex]?.trim().startsWith("//")) {
-    --pragmaIndex;
-  }
+  while (pragmaIndex >= 0 && lines[pragmaIndex]?.trim().startsWith("//")) {--pragmaIndex;}
   assert.equal(lines[pragmaIndex]?.trim(), pragma, "The seed loop must use unroll_count(2)");
 
   let guardIndex = pragmaIndex - 1;
-  while (guardIndex >= 0 && lines[guardIndex]?.trim().startsWith("//")) {
-    --guardIndex;
-  }
+  while (guardIndex >= 0 && lines[guardIndex]?.trim().startsWith("//")) {--guardIndex;}
   assert.equal(lines[guardIndex]?.trim(), guard, "The seed unroll pragma must be Windows AdaptiveCPP HIP-only");
 
   const meaningful = lines.slice(guardIndex, end + 1).map(line => line.trim())
@@ -46,9 +40,7 @@ function seedUnrollDirectives() {
 }
 
 test.describe("C29 seed unroll guard", {concurrency: false}, () => {
-  test("keeps the exact HIP-specific unroll pragma adjacent to the seed loop", () => {
-    seedUnrollDirectives();
-  });
+  test("keeps the exact HIP-specific unroll pragma adjacent to the seed loop", () => {seedUnrollDirectives();});
 
   test("preprocesses only for Windows AdaptiveCPP HIP",
     {skip: process.platform === "win32" ? "c++ preprocessing fixture is Linux-only" : false}, () => {

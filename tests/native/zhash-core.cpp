@@ -10,8 +10,7 @@
 
 namespace {
 
-template <std::size_t N, std::size_t Characters>
-void from_hex(const char (&text)[Characters], std::uint8_t (&out)[N]) {
+template <std::size_t N, std::size_t Characters> void from_hex(const char (&text)[Characters], std::uint8_t (&out)[N]) {
   static_assert(Characters == 2 * N + 1, "fixture hex length mismatch");
   for (std::size_t i = 0; i < N; ++i) {
     const auto digit = [](const char c) -> unsigned {
@@ -21,8 +20,7 @@ void from_hex(const char (&text)[Characters], std::uint8_t (&out)[N]) {
                                     : 0xffu;
     };
     const unsigned high = digit(text[2 * i]), low = digit(text[2 * i + 1]);
-    if (high > 15 || low > 15)
-      std::abort();
+    if (high > 15 || low > 15) std::abort();
     out[i] = static_cast<std::uint8_t>((high << 4) | low);
   }
 }
@@ -36,12 +34,8 @@ struct SmallBuckets {
   static constexpr unsigned local_bins = 4;
   static constexpr unsigned bucket_slot_capacity = 4;
   static constexpr unsigned local_bits = 2;
-  static constexpr unsigned bucket_for(const std::uint32_t field) {
-    return field >> local_bits;
-  }
-  static constexpr unsigned local_bin(const std::uint32_t field) {
-    return field & 3u;
-  }
+  static constexpr unsigned bucket_for(const std::uint32_t field) { return field >> local_bits; }
+  static constexpr unsigned local_bin(const std::uint32_t field) { return field & 3u; }
 };
 
 struct TinyScatter {
@@ -49,12 +43,8 @@ struct TinyScatter {
   static constexpr unsigned local_bins = 4;
   static constexpr unsigned bucket_slot_capacity = 2;
   static constexpr unsigned local_bits = 2;
-  static constexpr unsigned bucket_for(const std::uint32_t field) {
-    return field >> local_bits;
-  }
-  static constexpr unsigned local_bin(const std::uint32_t field) {
-    return field & 3u;
-  }
+  static constexpr unsigned bucket_for(const std::uint32_t field) { return field >> local_bits; }
+  static constexpr unsigned local_bin(const std::uint32_t field) { return field & 3u; }
 };
 
 struct SyntheticTree {
@@ -63,17 +53,12 @@ struct SyntheticTree {
   static constexpr unsigned bucket_slot_capacity = 64;
   static constexpr unsigned local_bits = 8;
   static constexpr unsigned collision_work_group = 256;
-  static constexpr unsigned bucket_for(const std::uint32_t field) {
-    return field >> local_bits;
-  }
-  static constexpr unsigned local_bin(const std::uint32_t field) {
-    return field & (local_bins - 1u);
-  }
+  static constexpr unsigned bucket_for(const std::uint32_t field) { return field >> local_bits; }
+  static constexpr unsigned local_bin(const std::uint32_t field) { return field & (local_bins - 1u); }
 };
 
 template <typename Spec>
-mom_equihash::PackedLevel0Record<Spec> level0(const std::uint32_t (&fields)[Spec::rounds],
-                                              const std::uint32_t leaf) {
+mom_equihash::PackedLevel0Record<Spec> level0(const std::uint32_t (&fields)[Spec::rounds], const std::uint32_t leaf) {
   mom_equihash::PackedLevel0Record<Spec> record{};
   mom_equihash::store_level0<Spec>(record, fields, leaf);
   return record;
@@ -83,53 +68,38 @@ int test_bucket_level0_packing() {
   using Spec = mom_equihash::ZHash144_5;
   using Record = mom_equihash::PackedBucketLevel0Record<Spec, 12>;
   constexpr std::uint32_t bucket = 0x345u;
-  const std::uint32_t fields[Spec::rounds] = {
-      0x345abcu, 0x102030u, 0x405060u, 0x708090u, 0xa0b0c0u, 0xd0e0f0u};
+  const std::uint32_t fields[Spec::rounds] = {0x345abcu, 0x102030u, 0x405060u, 0x708090u, 0xa0b0c0u, 0xd0e0f0u};
   constexpr std::uint32_t leaf = 0x1abcdeu;
   Record record{};
   mom_equihash::store_bucket_level0<Spec, 12>(record, fields, leaf);
 
-  if (mom_equihash::load_bucket_level0_field<Spec, 12>(record, bucket, 0) != fields[0])
-    return 1;
+  if (mom_equihash::load_bucket_level0_field<Spec, 12>(record, bucket, 0) != fields[0]) return 1;
   for (unsigned field = 1; field < Spec::rounds - 1; ++field)
     if (mom_equihash::load_bucket_level0_field<Spec, 12>(record, bucket, field) != fields[field])
       return 1 + static_cast<int>(field);
   const std::uint32_t expected_final =
-      Record::compact_selection_head ? fields[Spec::rounds - 1] & 0xfffffu
-                                     : fields[Spec::rounds - 1];
-  if (mom_equihash::load_bucket_level0_field<Spec, 12>(record, bucket, Spec::rounds - 1) !=
-      expected_final)
-    return 6;
-  if (mom_equihash::load_bucket_level0_leaf<Spec, 12>(record) != leaf)
-    return 7;
+      Record::compact_selection_head ? fields[Spec::rounds - 1] & 0xfffffu : fields[Spec::rounds - 1];
+  if (mom_equihash::load_bucket_level0_field<Spec, 12>(record, bucket, Spec::rounds - 1) != expected_final) return 6;
+  if (mom_equihash::load_bucket_level0_leaf<Spec, 12>(record) != leaf) return 7;
   if constexpr (Record::compact_selection_head) {
-    if ((record.words[0] & 0xfffu) != (fields[0] & 0xfffu)) {
-      return 8;
-    }
+    if ((record.words[0] & 0xfffu) != (fields[0] & 0xfffu)) { return 8; }
   }
 
   using Record11 = mom_equihash::PackedBucketLevel0Record<Spec, 11>;
   const std::uint32_t bucket11 = fields[0] >> 11;
   Record11 record11{};
   mom_equihash::store_bucket_level0<Spec, 11>(record11, fields, leaf);
-  if (mom_equihash::load_bucket_level0_field<Spec, 11>(record11, bucket11, 0) != fields[0])
-    return 9;
+  if (mom_equihash::load_bucket_level0_field<Spec, 11>(record11, bucket11, 0) != fields[0]) return 9;
   for (unsigned field = 1; field < Spec::rounds - 1; ++field)
-    if (mom_equihash::load_bucket_level0_field<Spec, 11>(record11, bucket11, field) !=
-        fields[field])
+    if (mom_equihash::load_bucket_level0_field<Spec, 11>(record11, bucket11, field) != fields[field])
       return 9 + static_cast<int>(field);
   const std::uint32_t expected_final11 =
-      Record11::compact_selection_head ? fields[Spec::rounds - 1] & 0x1fffffu
-                                       : fields[Spec::rounds - 1];
-  if (mom_equihash::load_bucket_level0_field<Spec, 11>(record11, bucket11, Spec::rounds - 1) !=
-      expected_final11)
+      Record11::compact_selection_head ? fields[Spec::rounds - 1] & 0x1fffffu : fields[Spec::rounds - 1];
+  if (mom_equihash::load_bucket_level0_field<Spec, 11>(record11, bucket11, Spec::rounds - 1) != expected_final11)
     return 14;
-  if (mom_equihash::load_bucket_level0_leaf<Spec, 11>(record11) != leaf)
-    return 15;
+  if (mom_equihash::load_bucket_level0_leaf<Spec, 11>(record11) != leaf) return 15;
   if constexpr (Record11::compact_selection_head) {
-    if ((record11.words[0] & 0x7ffu) != (fields[0] & 0x7ffu)) {
-      return 16;
-    }
+    if ((record11.words[0] & 0x7ffu) != (fields[0] & 0x7ffu)) { return 16; }
   }
   return 0;
 }
@@ -137,10 +107,8 @@ int test_bucket_level0_packing() {
 template <unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots>
 int test_round3_record(const std::uint32_t bucket) {
   using Spec = mom_equihash::ZHash144_5;
-  using Record = mom_equihash::PackedBucketCollisionRecord<
-      Spec, 3, LocalBits, ParentBucketBits, ParentSlots>;
-  const std::uint32_t fields[3] = {
-      (bucket << LocalBits) | 0x345u, 0x123456u, 0xfedcbau};
+  using Record = mom_equihash::PackedBucketCollisionRecord<Spec, 3, LocalBits, ParentBucketBits, ParentSlots>;
+  const std::uint32_t fields[3] = {(bucket << LocalBits) | 0x345u, 0x123456u, 0xfedcbau};
   constexpr std::uint32_t left = ParentSlots - 2;
   constexpr std::uint32_t right = ParentSlots - 1;
   Record record{};
@@ -148,11 +116,9 @@ int test_round3_record(const std::uint32_t bucket) {
   if (mom_equihash::load_bucket_collision_field(record, bucket, 0) != fields[0] ||
       mom_equihash::load_bucket_collision_field(record, bucket, 1) != fields[1])
     return 1;
-  const std::uint32_t trailing_mask = static_cast<std::uint32_t>(
-      mom_equihash::packed_mask(Spec::collision_bits - Record::trailing_bits_omitted));
-  if (mom_equihash::load_bucket_collision_field(record, bucket, 2) !=
-      (fields[2] & trailing_mask))
-    return 2;
+  const std::uint32_t trailing_mask =
+      static_cast<std::uint32_t>(mom_equihash::packed_mask(Spec::collision_bits - Record::trailing_bits_omitted));
+  if (mom_equihash::load_bucket_collision_field(record, bucket, 2) != (fields[2] & trailing_mask)) return 2;
   if (mom_equihash::load_bucket_collision_parent(record, false) != bucket * ParentSlots + left ||
       mom_equihash::load_bucket_collision_parent(record, true) != bucket * ParentSlots + right)
     return 3;
@@ -161,10 +127,8 @@ int test_round3_record(const std::uint32_t bucket) {
 }
 
 int test_round3_packing() {
-  if (const int result = test_round3_record<12, 12, 8704>(0x345u))
-    return result;
-  if (const int result = test_round3_record<11, 13, 5632>(0x1234u))
-    return 10 + result;
+  if (const int result = test_round3_record<12, 12, 8704>(0x345u)) return result;
+  if (const int result = test_round3_record<11, 13, 5632>(0x1234u)) return 10 + result;
   return 0;
 }
 
@@ -187,10 +151,8 @@ int test_bucket_stage() {
   input[5] = level0<Spec>(e, 40);
   std::uint32_t counts[SmallBuckets::bucket_count] = {3, 2};
   Collision output[2]{};
-  const std::uint32_t total =
-      mom_equihash::bucket_round_reference<Spec, SmallBuckets>(input, counts, output, 2);
-  if (total != 2)
-    return 1;
+  const std::uint32_t total = mom_equihash::bucket_round_reference<Spec, SmallBuckets>(input, counts, output, 2);
+  if (total != 2) return 1;
   if (mom_equihash::load_collision_left<Spec>(output[0]) != 0 ||
       mom_equihash::load_collision_right<Spec>(output[0]) != 1)
     return 2;
@@ -198,15 +160,12 @@ int test_bucket_stage() {
       mom_equihash::load_collision_right<Spec>(output[1]) != 4)
     return 3;
   for (unsigned i = 0; i < Spec::rounds - 1; ++i) {
-    if (mom_equihash::load_collision_field<Spec>(output[0], i) != (a[i + 1] ^ b[i + 1]))
-      return 4;
-    if (mom_equihash::load_collision_field<Spec>(output[1], i) != (d[i + 1] ^ e[i + 1]))
-      return 5;
+    if (mom_equihash::load_collision_field<Spec>(output[0], i) != (a[i + 1] ^ b[i + 1])) return 4;
+    if (mom_equihash::load_collision_field<Spec>(output[1], i) != (d[i + 1] ^ e[i + 1])) return 5;
   }
 
   Collision one[1]{};
-  if (mom_equihash::bucket_round_reference<Spec, SmallBuckets>(input, counts, one, 1) != 2)
-    return 6;
+  if (mom_equihash::bucket_round_reference<Spec, SmallBuckets>(input, counts, one, 1) != 2) return 6;
   return 0;
 }
 
@@ -216,35 +175,26 @@ int test_scatter_overflow_and_two_rounds() {
   using First = mom_equihash::PackedCollisionRecord<Spec>;
   using Second = mom_equihash::PackedCollisionRecord<Spec, Spec::rounds - 2>;
 
-  const std::uint32_t scatter_fields[4][Spec::rounds] = {{1, 10, 20, 30, 40, 50},
-                                                         {2, 11, 21, 31, 41, 51},
-                                                         {3, 12, 22, 32, 42, 52},
-                                                         {4, 13, 23, 33, 43, 53}};
-  Level0 scatter_input[4],
-      scatter_output[TinyScatter::bucket_count * TinyScatter::bucket_slot_capacity]{};
-  for (unsigned i = 0; i < 4; ++i)
-    scatter_input[i] = level0<Spec>(scatter_fields[i], 100 + i);
+  const std::uint32_t scatter_fields[4][Spec::rounds] = {
+      {1, 10, 20, 30, 40, 50}, {2, 11, 21, 31, 41, 51}, {3, 12, 22, 32, 42, 52}, {4, 13, 23, 33, 43, 53}};
+  Level0 scatter_input[4], scatter_output[TinyScatter::bucket_count * TinyScatter::bucket_slot_capacity]{};
+  for (unsigned i = 0; i < 4; ++i) scatter_input[i] = level0<Spec>(scatter_fields[i], 100 + i);
   std::uint32_t scatter_counts[TinyScatter::bucket_count] = {}, scatter_overflow = 0;
   const std::uint32_t stored = mom_equihash::scatter_level0_reference<Spec, TinyScatter>(
       scatter_input, 4, scatter_output, scatter_counts, &scatter_overflow);
-  if (stored != 3 || scatter_overflow != 1 || scatter_counts[0] != 3 || scatter_counts[1] != 1)
-    return 1;
+  if (stored != 3 || scatter_overflow != 1 || scatter_counts[0] != 3 || scatter_counts[1] != 1) return 1;
   if (mom_equihash::load_level0_leaf<Spec>(scatter_output[0]) != 100 ||
       mom_equihash::load_level0_leaf<Spec>(scatter_output[1]) != 101 ||
       mom_equihash::load_level0_leaf<Spec>(scatter_output[2]) != 103)
     return 2;
 
-  const std::uint32_t round_fields[4][Spec::rounds] = {{1, 4, 10, 20, 30, 40},
-                                                       {1, 6, 15, 25, 35, 45},
-                                                       {2, 7, 8, 30, 40, 50},
-                                                       {2, 5, 13, 35, 45, 55}};
+  const std::uint32_t round_fields[4][Spec::rounds] = {
+      {1, 4, 10, 20, 30, 40}, {1, 6, 15, 25, 35, 45}, {2, 7, 8, 30, 40, 50}, {2, 5, 13, 35, 45, 55}};
   Level0 level0_input[TinyScatter::bucket_count * SmallBuckets::bucket_slot_capacity]{};
-  for (unsigned i = 0; i < 4; ++i)
-    level0_input[i] = level0<Spec>(round_fields[i], 100 + i * 100);
+  for (unsigned i = 0; i < 4; ++i) level0_input[i] = level0<Spec>(round_fields[i], 100 + i * 100);
   const std::uint32_t level0_counts[SmallBuckets::bucket_count] = {4, 0};
   First first_round[8]{};
-  if (mom_equihash::bucket_round_reference<Spec, SmallBuckets>(level0_input, level0_counts,
-                                                               first_round, 8) != 2)
+  if (mom_equihash::bucket_round_reference<Spec, SmallBuckets>(level0_input, level0_counts, first_round, 8) != 2)
     return 3;
   if (mom_equihash::load_collision_left<Spec>(first_round[0]) != 0 ||
       mom_equihash::load_collision_right<Spec>(first_round[0]) != 1 ||
@@ -257,8 +207,7 @@ int test_scatter_overflow_and_two_rounds() {
   std::uint32_t first_arena_min[SmallBuckets::bucket_count * SmallBuckets::bucket_slot_capacity]{};
   std::uint32_t first_arena_counts[SmallBuckets::bucket_count] = {}, first_overflow = 0;
   if (mom_equihash::scatter_collision_reference<Spec, Spec::rounds - 1, SmallBuckets>(
-          first_round, first_min, 2, first_arena, first_arena_min, first_arena_counts,
-          &first_overflow) != 2 ||
+          first_round, first_min, 2, first_arena, first_arena_min, first_arena_counts, &first_overflow) != 2 ||
       first_overflow != 0 || first_arena_counts[0] != 2)
     return 5;
   Second second_round[2]{};
@@ -266,20 +215,16 @@ int test_scatter_overflow_and_two_rounds() {
   if (mom_equihash::collision_round_reference<Spec, Spec::rounds - 1, SmallBuckets>(
           first_arena, first_arena_min, first_arena_counts, second_round, second_min, 2) != 1)
     return 6;
-  if (second_min[0] != 100 ||
-      mom_equihash::load_collision_left<Spec, Spec::rounds - 2>(second_round[0]) != 0 ||
+  if (second_min[0] != 100 || mom_equihash::load_collision_left<Spec, Spec::rounds - 2>(second_round[0]) != 0 ||
       mom_equihash::load_collision_right<Spec, Spec::rounds - 2>(second_round[0]) != 1)
     return 7;
   for (unsigned i = 0; i < Spec::rounds - 2; ++i) {
-    const std::uint32_t expected =
-        mom_equihash::load_collision_field<Spec, Spec::rounds - 1>(first_arena[0], i + 1) ^
-        mom_equihash::load_collision_field<Spec, Spec::rounds - 1>(first_arena[1], i + 1);
-    if (mom_equihash::load_collision_field<Spec, Spec::rounds - 2>(second_round[0], i) != expected)
-      return 8;
+    const std::uint32_t expected = mom_equihash::load_collision_field<Spec, Spec::rounds - 1>(first_arena[0], i + 1) ^
+                                   mom_equihash::load_collision_field<Spec, Spec::rounds - 1>(first_arena[1], i + 1);
+    if (mom_equihash::load_collision_field<Spec, Spec::rounds - 2>(second_round[0], i) != expected) return 8;
   }
   First overlap[2] = {first_arena[0], first_arena[0]};
-  const std::uint32_t overlap_min[2] = {100, 200},
-                      overlap_counts[SmallBuckets::bucket_count] = {2, 0};
+  const std::uint32_t overlap_min[2] = {100, 200}, overlap_counts[SmallBuckets::bucket_count] = {2, 0};
   if (mom_equihash::collision_round_reference<Spec, Spec::rounds - 1, SmallBuckets>(
           overlap, overlap_min, overlap_counts, second_round, second_min, 2) != 0)
     return 9;
@@ -318,13 +263,12 @@ int test_complete_synthetic_tree() {
   view.level0_capacity = arena_size;
   Round1 first_flat[arena_size]{};
   std::uint32_t first_flat_min[arena_size]{};
-  if (mom_equihash::bucket_round_reference_checked<Spec, SyntheticTree>(
-          level0, level0_counts, first_flat, first_flat_min, arena_size, view) != 16)
+  if (mom_equihash::bucket_round_reference_checked<Spec, SyntheticTree>(level0, level0_counts, first_flat,
+                                                                        first_flat_min, arena_size, view) != 16)
     return 1;
 
   Round1 round1[arena_size]{};
-  std::uint32_t round1_min[arena_size]{}, round1_counts[SyntheticTree::bucket_count] = {},
-                                          overflow = 0;
+  std::uint32_t round1_min[arena_size]{}, round1_counts[SyntheticTree::bucket_count] = {}, overflow = 0;
   if (mom_equihash::scatter_collision_reference<Spec, Spec::rounds - 1, SyntheticTree>(
           first_flat, first_flat_min, 16, round1, round1_min, round1_counts, &overflow) != 16 ||
       overflow != 0)
@@ -379,27 +323,22 @@ int test_complete_synthetic_tree() {
 
   Root roots[arena_size]{};
   std::uint32_t root_min[arena_size]{};
-  if (mom_equihash::collision_round_reference_checked<Spec, 2, SyntheticTree>(
-          round4, round4_min, round4_counts, roots, root_min, arena_size, view) != 1)
+  if (mom_equihash::collision_round_reference_checked<Spec, 2, SyntheticTree>(round4, round4_min, round4_counts, roots,
+                                                                              root_min, arena_size, view) != 1)
     return 9;
-  if (!mom_equihash::is_zero_root<Spec>(roots[0]))
-    return 10;
+  if (!mom_equihash::is_zero_root<Spec>(roots[0])) return 10;
 
   std::uint32_t leaves[Spec::proof_indices]{};
   std::uint8_t solution[Spec::solution_length]{}, expected_solution[Spec::solution_length]{};
-  if (!mom_equihash::recover_solution<Spec>(view, roots[0], leaves, solution))
-    return 11;
+  if (!mom_equihash::recover_solution<Spec>(view, roots[0], leaves, solution)) return 11;
   for (unsigned i = 0; i < Spec::proof_indices; ++i)
-    if (leaves[i] != i)
-      return 12;
+    if (leaves[i] != i) return 12;
   mom_equihash::encode_indices<Spec>(leaves, expected_solution);
-  if (std::memcmp(solution, expected_solution, sizeof(solution)) != 0)
-    return 13;
+  if (std::memcmp(solution, expected_solution, sizeof(solution)) != 0) return 13;
 
   Root nonzero = roots[0];
   const std::uint32_t one[1] = {1};
-  mom_equihash::store_collision<Spec, 1>(nonzero, one,
-                                         mom_equihash::load_collision_left<Spec, 1>(roots[0]),
+  mom_equihash::store_collision<Spec, 1>(nonzero, one, mom_equihash::load_collision_left<Spec, 1>(roots[0]),
                                          mom_equihash::load_collision_right<Spec, 1>(roots[0]));
   if (mom_equihash::is_zero_root<Spec>(nonzero) ||
       mom_equihash::recover_solution<Spec>(view, nonzero, leaves, solution))
@@ -410,16 +349,13 @@ int test_complete_synthetic_tree() {
   overlap_round4[1] = round4[0];
   mom_equihash::ProvenanceView<Spec> overlap_view = view;
   overlap_view.round4 = overlap_round4;
-  if (mom_equihash::recover_solution<Spec>(overlap_view, roots[0], leaves, solution))
-    return 15;
+  if (mom_equihash::recover_solution<Spec>(overlap_view, roots[0], leaves, solution)) return 15;
   return 0;
 }
 
-template <typename Spec>
-int test_blake2b_pair() {
+template <typename Spec> int test_blake2b_pair() {
   std::uint8_t header[Spec::header_length];
-  for (unsigned i = 0; i < Spec::header_length; ++i)
-    header[i] = static_cast<std::uint8_t>(11u + 37u * i);
+  for (unsigned i = 0; i < Spec::header_length; ++i) header[i] = static_cast<std::uint8_t>(11u + 37u * i);
   std::uint64_t midstate[8];
   mom_equihash::hash_header_midstate<Spec>(header, midstate);
   const std::uint64_t first = mom_equihash::load64_le(header + 128);
@@ -429,8 +365,7 @@ int test_blake2b_pair() {
     std::uint64_t scalar[8], pair[8];
     mom_equihash::hash_words_from_tail<Spec>(midstate, first, second, indices[i], scalar);
     mom_equihash::hash_words_from_tail_pair(midstate, first, second, indices[i], pair);
-    if (std::memcmp(scalar, pair, sizeof(scalar)) != 0)
-      return static_cast<int>(i + 1u);
+    if (std::memcmp(scalar, pair, sizeof(scalar)) != 0) return static_cast<int>(i + 1u);
   }
   return 0;
 }
@@ -442,20 +377,13 @@ int main() {
   static_assert(Spec::row_count == (1u << 25) && Spec::hash_count == 11184811);
   static_assert(Spec::level0_words == 6 && Spec::collision_record_words == 6);
   static_assert(mom_equihash::PackedCollisionRecord<Spec, Spec::rounds - 2>::word_count == 5);
-  if (const int result = test_bucket_stage())
-    return 5 + result;
-  if (const int result = test_bucket_level0_packing())
-    return 80 + result;
-  if (const int result = test_round3_packing())
-    return 100 + result;
-  if (const int result = test_scatter_overflow_and_two_rounds())
-    return 20 + result;
-  if (const int result = test_complete_synthetic_tree())
-    return 40 + result;
-  if (const int result = test_blake2b_pair<mom_equihash::ZHash144_5>())
-    return 60 + result;
-  if (const int result = test_blake2b_pair<mom_equihash::Equihash192_7>())
-    return 70 + result;
+  if (const int result = test_bucket_stage()) return 5 + result;
+  if (const int result = test_bucket_level0_packing()) return 80 + result;
+  if (const int result = test_round3_packing()) return 100 + result;
+  if (const int result = test_scatter_overflow_and_two_rounds()) return 20 + result;
+  if (const int result = test_complete_synthetic_tree()) return 40 + result;
+  if (const int result = test_blake2b_pair<mom_equihash::ZHash144_5>()) return 60 + result;
+  if (const int result = test_blake2b_pair<mom_equihash::Equihash192_7>()) return 70 + result;
   std::uint8_t header[Spec::header_length], solution[Spec::solution_length];
   from_hex("0400000008e9694cc2120ec1b5733cc12687b609058eec4f7046a521ad1d1e3049b400003e7420ed6f40659"
            "de0305ef9b7ec037f4380ed9848bc1c015691c90aa16ff39300000000000000000000000000000000000000"
@@ -466,25 +394,21 @@ int main() {
            "fcb6715f437eb0addf858f9419c03f93a1be742e6377d4dcc4b9196afd811592ee4589cecfa321e7a9d5675"
            "338e7834923fe12b49f743a8d4",
            solution);
-  if (!mom_equihash::verify_solution<Spec>(header, solution))
-    return 1;
+  if (!mom_equihash::verify_solution<Spec>(header, solution)) return 1;
   std::uint32_t indices[Spec::proof_indices];
   mom_equihash::decode_indices<Spec>(solution, indices);
   const std::uint32_t first = indices[0];
   indices[0] = indices[1];
   indices[1] = first;
   mom_equihash::encode_indices<Spec>(indices, solution);
-  if (mom_equihash::verify_solution<Spec>(header, solution))
-    return 2;
+  if (mom_equihash::verify_solution<Spec>(header, solution)) return 2;
   mom_equihash::encode_indices<Spec>(indices, solution);
   const std::uint32_t second = indices[0];
   indices[0] = indices[1];
   indices[1] = second;
   mom_equihash::encode_indices<Spec>(indices, solution);
-  if (!mom_equihash::verify_solution<Spec>(header, solution))
-    return 3;
+  if (!mom_equihash::verify_solution<Spec>(header, solution)) return 3;
   solution[0] ^= 0x80;
-  if (mom_equihash::verify_solution<Spec>(header, solution))
-    return 4;
+  if (mom_equihash::verify_solution<Spec>(header, solution)) return 4;
   return 0;
 }

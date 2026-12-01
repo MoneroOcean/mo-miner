@@ -1,26 +1,22 @@
 // Per-device epoch/cache/DAG ownership; callers serialize work through State::mutex.
 inline bool is_prime(const uint64_t value) {
-  if (value < 2 || (value % 2) == 0)
-    return value == 2;
+  if (value < 2 || (value % 2) == 0) return value == 2;
   for (uint64_t divisor = 3; divisor <= value / divisor; divisor += 2)
-    if (value % divisor == 0)
-      return false;
+    if (value % divisor == 0) return false;
   return true;
 }
 
 // Choose the protocol epoch cache size with a prime number of 64-byte nodes.
 inline uint64_t cache_size(const uint32_t epoch) {
   uint64_t size = (1ULL << 24) + (1ULL << 16) * epoch - 64;
-  while (!is_prime(size / 64))
-    size -= 128;
+  while (!is_prime(size / 64)) size -= 128;
   return size;
 }
 
 // Choose the protocol epoch DAG size with a prime number of 256-byte pages.
 inline uint64_t dataset_size(const uint32_t epoch) {
   uint64_t size = (1ULL << 32) + (1ULL << 24) * epoch - 256;
-  while (!is_prime(size / 256))
-    size -= 512;
+  while (!is_prime(size / 256)) size -= 512;
   return size;
 }
 
@@ -38,15 +34,11 @@ public:
 #ifdef MOM_OCTOPUS_HAS_SYCL_NATIVE
   OctopusSyclNativeSearch sycl_native;
 #endif
-  uint32_t epoch = std::numeric_limits<uint32_t>::max();
-  uint32_t cache_nodes = 0;
-  uint32_t dag_nodes = 0;
+  uint32_t epoch = std::numeric_limits<uint32_t>::max(), cache_nodes = 0, dag_nodes = 0;
   std::array<uint8_t, HASH_LEN> points_header{};
   std::array<uint8_t, HASH_LEN> target_copy{};
   uint64_t points_version = 0;
-  bool points_ready = false;
-  bool target_ready = false;
-  bool full_dag = false;
+  bool points_ready = false, target_ready = false, full_dag = false;
   bool dag_attempted = false;
   std::mutex mutex;
 
@@ -75,8 +67,7 @@ public:
 
   // Refresh header-dependent evaluation points only when the problem hash changes.
   bool ensure_points(const uint8_t next_header[HASH_LEN]) {
-    if (points_ready && std::memcmp(points_header.data(), next_header, HASH_LEN) == 0)
-      return false;
+    if (points_ready && std::memcmp(points_header.data(), next_header, HASH_LEN) == 0) return false;
     const uint64_t v0 = load64_le_dev(next_header), v1 = load64_le_dev(next_header + 8);
     const uint64_t v2 = load64_le_dev(next_header + 16), v3 = load64_le_dev(next_header + 24);
     const uint32_t a = remap(v0), b = remap(v1);
@@ -89,18 +80,15 @@ public:
     uint32_t wpow = 1, w2pow = 1;
     std::array<uint32_t, POLYNOMIAL_SIZE> host_points;
     for (uint32_t exponent = 0; exponent < POLYNOMIAL_SIZE; ++exponent) {
-      host_points[exponent] =
-          mod_field(static_cast<uint64_t>(a) * w2pow + static_cast<uint64_t>(b) * wpow + c);
+      host_points[exponent] = mod_field(static_cast<uint64_t>(a) * w2pow + static_cast<uint64_t>(b) * wpow + c);
       wpow = mod_field(static_cast<uint64_t>(wpow) * w);
       w2pow = mod_field(static_cast<uint64_t>(w2pow) * w2);
     }
     MomSyclHostTransferGuard host_points_transfers(queue, "octopus points upload");
     // A failed copy must not leave the previous header marked ready.
     points_ready = false;
-    if (shared_io)
-      std::memcpy(points, host_points.data(), sizeof(host_points));
-    else
-      sycl_wait_and_throw(queue.memcpy(points, host_points.data(), sizeof(host_points)), device);
+    if (shared_io) std::memcpy(points, host_points.data(), sizeof(host_points));
+    else sycl_wait_and_throw(queue.memcpy(points, host_points.data(), sizeof(host_points)), device);
     std::memcpy(points_header.data(), next_header, HASH_LEN);
     points_ready = true;
     points_version = next_points_version.fetch_add(1, std::memory_order_relaxed);
@@ -110,8 +98,7 @@ public:
   // Resolve explicit DAG policy (MOM_OCTOPUS_LIGHT forces the light-cache route) before automatic
   // device-capacity selection.
   bool wants_full_dag() const {
-    if (device.is_cpu() || shared_io || mom_env_flag("MOM_OCTOPUS_LIGHT").value_or(false))
-      return false;
+    if (device.is_cpu() || shared_io || mom_env_flag("MOM_OCTOPUS_LIGHT").value_or(false)) return false;
     const uint64_t bytes = dataset_size(epoch);
     const uint64_t reserve = 512ULL << 20;
     const uint64_t memory = device.get_info<sycl::info::device::global_mem_size>();
@@ -126,36 +113,31 @@ public:
     std::vector<uint32_t> host_cache;
     compute_light_cache(host_cache, bytes, next_epoch, "Can't calculate octopus light cache");
     queue.wait_and_throw();
-    cache = mom_usm_alloc<uint32_t>(queue, host_cache.size(), shared_io,
-                                    "Can't allocate octopus light cache");
+    cache = mom_usm_alloc<uint32_t>(queue, host_cache.size(), shared_io, "Can't allocate octopus light cache");
     upload_ethash_light_cache(queue, device, cache, host_cache, shared_io, "octopus cache upload");
     cache_nodes = nodes;
   }
 
   // Build the optional full DAG lazily; failed allocation leaves the light-cache route available.
   void ensure_dag(const bool log) {
-    if (full_dag || dag_attempted)
-      return;
+    if (full_dag || dag_attempted) return;
     const bool available = wants_full_dag();
     dag_attempted = true;
-    if (!available)
-      return;
+    if (!available) return;
     const uint64_t bytes = dataset_size(epoch);
     const uint32_t nodes = static_cast<uint32_t>(bytes / (CACHE_NODE_WORDS * sizeof(uint32_t)));
     UsmPtr<uint32_t> candidate;
     try {
-      candidate = mom_usm_alloc<uint32_t>(queue, static_cast<size_t>(bytes / sizeof(uint32_t)),
-                                          shared_io, "Can't allocate octopus DAG");
+      candidate = mom_usm_alloc<uint32_t>(queue, static_cast<size_t>(bytes / sizeof(uint32_t)), shared_io,
+                                          "Can't allocate octopus DAG");
     } catch (...) {
       return; // The light path remains correct on small or fragmented devices.
     }
 
     const uint64_t start = mom_now_ms();
-    const uint32_t chunk =
-        1U << 18; // Keep individual dispatches below Windows WDDM watchdog limits.
+    const uint32_t chunk = 1U << 18; // Keep individual dispatches below Windows WDDM watchdog limits.
     try {
-      generate_ethash_dag<DATASET_PARENTS, size_t>(queue, device, cache, cache_nodes, candidate,
-                                                   nodes, 128, chunk);
+      generate_ethash_dag<DATASET_PARENTS, size_t>(queue, device, cache, cache_nodes, candidate, nodes, 128, chunk);
     } catch (...) {
       // Drain first: unwinding frees the candidate, which no accepted build may still write.
       sycl_cleanup_noexcept("octopus DAG wait", [&] { queue.wait_and_throw(); });
@@ -186,7 +168,6 @@ public:
       build_cache(next_epoch);
       epoch = next_epoch;
     }
-    if (!test || mom_env_flag("MOM_OCTOPUS_TEST_FULL_DAG").value_or(false))
-      ensure_dag(log);
+    if (!test || mom_env_flag("MOM_OCTOPUS_TEST_FULL_DAG").value_or(false)) ensure_dag(log);
   }
 };

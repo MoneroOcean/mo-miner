@@ -11,17 +11,26 @@
 using namespace mom_pearlhash;
 
 namespace sycl {
-enum class backend {cuda, ext_oneapi_cuda, hip, other};
-struct device {backend value; backend get_backend() const {return value;}};
-struct queue {device value; device get_device() const {return value;}};
-}
-static bool mom_is_hip(sycl::device device) {return device.value == sycl::backend::hip;}
-struct Buffers {ProofAxis proof_rows, proof_cols;};
+enum class backend { cuda, ext_oneapi_cuda, hip, other };
+struct device {
+  backend value;
+  backend get_backend() const { return value; }
+};
+struct queue {
+  device value;
+  device get_device() const { return value; }
+};
+} // namespace sycl
+static bool mom_is_hip(sycl::device device) { return device.value == sycl::backend::hip; }
+struct Buffers {
+  ProofAxis proof_rows, proof_cols;
+};
 constexpr int pearlhash_portable_er = 4, pearlhash_portable_ec = 4;
 static int actual_rows = 0, actual_cols = 0;
 #include "signature.inc"
 static void search_t(sycl::queue&, const Buffers&, uint32_t, int, int, int, int, bool) {
-  actual_rows = Rows; actual_cols = Cols;
+  actual_rows = Rows;
+  actual_cols = Cols;
 }
 #include "dispatch.inc"
 

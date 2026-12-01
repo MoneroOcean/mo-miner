@@ -86,9 +86,7 @@ function verifyLlvmHostCompileFlag(rows, target, resolveSource) {
     if (source === target) {
       targetRows++;
       if (count !== 1) {throw new Error("AMDGPULibCalls.cpp must have exactly one host-only -fno-builtin option");}
-    } else if (count) {
-      throw new Error("-fno-builtin escaped the AMDGPULibCalls.cpp source row");
-    }
+    } else if (count) {throw new Error("-fno-builtin escaped the AMDGPULibCalls.cpp source row");}
   }
   if (targetRows !== 1) {throw new Error("LLVM compile database must contain exactly one AMDGPULibCalls.cpp host-option row");}
   return {path: target, flag: "-fno-builtin", compileCommands: rows.length};

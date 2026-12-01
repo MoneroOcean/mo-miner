@@ -10,12 +10,10 @@
 
 namespace mom_equihash {
 
-using global_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                          sycl::memory_scope::device,
-                                          sycl::access::address_space::global_space>;
-using local_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed,
-                                         sycl::memory_scope::work_group,
-                                         sycl::access::address_space::local_space>;
+using global_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
+                                           sycl::access::address_space::global_space>;
+using local_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::work_group,
+                                          sycl::access::address_space::local_space>;
 
 template <std::size_t Count>
 // Reject non-final zero remainders that otherwise amplify duplicate-provenance candidates.
@@ -36,8 +34,7 @@ struct SplitRecordOutput {
 
 template <typename Record>
 // Separate the hot four-word head from cold trailing words without changing record contents.
-inline void store_bucket_record(SplitRecordOutput output, const std::size_t index,
-                                const Record& record) {
+inline void store_bucket_record(SplitRecordOutput output, const std::size_t index, const Record& record) {
   static_assert(Record::word_count == 5);
   output.heads[index].words[0] = record.words[0];
   output.heads[index].words[1] = record.words[1];
@@ -48,8 +45,8 @@ inline void store_bucket_record(SplitRecordOutput output, const std::size_t inde
 
 template <typename Record>
 // Reassemble the exact packed record from disjoint head and tail streams.
-inline Record load_split_record(const SplitRecordHead* const heads,
-                                const std::uint32_t* const tails, const std::size_t index) {
+inline Record load_split_record(const SplitRecordHead* const heads, const std::uint32_t* const tails,
+                                const std::size_t index) {
   static_assert(Record::word_count == 5);
   Record record{};
   record.words[0] = heads[index].words[0];
@@ -71,14 +68,11 @@ inline void store_bucket_record(Record* records, const std::size_t index, const 
                          Record::word_count > 6 ? record.words[6] : 0, 0);
   } else if constexpr (sizeof(Record) == 16 && Record::word_count <= 4) {
     *reinterpret_cast<sycl::uint4*>(output) =
-        sycl::uint4(record.words[0], record.words[1], record.words[2],
-                    Record::word_count > 3 ? record.words[3] : 0);
+        sycl::uint4(record.words[0], record.words[1], record.words[2], Record::word_count > 3 ? record.words[3] : 0);
   } else if constexpr (sizeof(Record) == 24 && alignof(Record) >= alignof(std::uint64_t)) {
     auto* const dst = reinterpret_cast<std::uint64_t*>(output);
     const auto* const src = reinterpret_cast<const std::uint64_t*>(&record);
-    for (unsigned i = 0; i < 3; ++i) {
-      dst[i] = src[i];
-    }
+    for (unsigned i = 0; i < 3; ++i) { dst[i] = src[i]; }
   } else {
     *output = record;
   }
@@ -92,13 +86,12 @@ inline void append_bucket_record(Output output, std::uint32_t* counts, std::uint
   const auto slot = global_atomic_u32(counts[bucket]).fetch_add(1u);
   if (slot < Layout::bucket_slot_capacity)
     store_bucket_record(output, bucket * Layout::bucket_slot_capacity + slot, record);
-  else
-    global_atomic_u32(*overflow).fetch_add(1u);
+  else global_atomic_u32(*overflow).fetch_add(1u);
 }
 
 template <typename Spec, unsigned FieldCount>
-inline std::uint32_t load_bucket_field(const PackedCollisionRecord<Spec, FieldCount>& record,
-                                       const std::uint32_t, const unsigned field) {
+inline std::uint32_t load_bucket_field(const PackedCollisionRecord<Spec, FieldCount>& record, const std::uint32_t,
+                                       const unsigned field) {
   return load_collision_field<Spec, FieldCount>(record, field);
 }
 
@@ -109,59 +102,48 @@ inline std::uint32_t load_generated_field(const PackedBucketLevel0Record<Spec, L
 }
 
 template <typename Spec, unsigned FieldCount>
-inline std::uint32_t load_bucket_parent(const PackedCollisionRecord<Spec, FieldCount>& record,
-                                        const bool right) {
-  return right ? load_collision_right<Spec, FieldCount>(record)
-               : load_collision_left<Spec, FieldCount>(record);
+inline std::uint32_t load_bucket_parent(const PackedCollisionRecord<Spec, FieldCount>& record, const bool right) {
+  return right ? load_collision_right<Spec, FieldCount>(record) : load_collision_left<Spec, FieldCount>(record);
 }
 
-template <typename Spec, unsigned FieldCount, unsigned LocalBits, unsigned ParentBucketBits,
-          unsigned ParentSlots>
-inline std::uint32_t load_bucket_field(
-    const PackedBucketCollisionRecord<Spec, FieldCount, LocalBits, ParentBucketBits, ParentSlots>&
-        record,
-    const std::uint32_t bucket, const unsigned field) {
+template <typename Spec, unsigned FieldCount, unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots>
+inline std::uint32_t
+load_bucket_field(const PackedBucketCollisionRecord<Spec, FieldCount, LocalBits, ParentBucketBits, ParentSlots>& record,
+                  const std::uint32_t bucket, const unsigned field) {
   return load_bucket_collision_field(record, bucket, field);
 }
 
-template <typename Spec, unsigned FieldCount, unsigned LocalBits, unsigned ParentBucketBits,
-          unsigned ParentSlots>
+template <typename Spec, unsigned FieldCount, unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots>
 inline std::uint32_t load_bucket_parent(
-    const PackedBucketCollisionRecord<Spec, FieldCount, LocalBits, ParentBucketBits, ParentSlots>&
-        record,
+    const PackedBucketCollisionRecord<Spec, FieldCount, LocalBits, ParentBucketBits, ParentSlots>& record,
     const bool right) {
   return load_bucket_collision_parent(record, right);
 }
 
-template <typename Spec, unsigned FieldCount, unsigned LocalBits, unsigned ParentBucketBits,
-          unsigned ParentSlots>
+template <typename Spec, unsigned FieldCount, unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots>
 // Detect shared immediate parents from bucket-relative provenance before generating another collision.
 inline bool bucket_parents_overlap(
     const PackedBucketCollisionRecord<Spec, FieldCount, LocalBits, ParentBucketBits, ParentSlots>& a,
     const PackedBucketCollisionRecord<Spec, FieldCount, LocalBits, ParentBucketBits, ParentSlots>& b) {
-  using Record = PackedBucketCollisionRecord<Spec, FieldCount, LocalBits, ParentBucketBits,
-                                             ParentSlots>;
+  using Record = PackedBucketCollisionRecord<Spec, FieldCount, LocalBits, ParentBucketBits, ParentSlots>;
   constexpr unsigned parent = Record::parent_bit;
   const std::uint32_t a_bucket = packed_load(a.words, Record::word_count, parent, ParentBucketBits);
   const std::uint32_t b_bucket = packed_load(b.words, Record::word_count, parent, ParentBucketBits);
   if (a_bucket != b_bucket) return false;
-  const std::uint32_t a_left = packed_load(
-      a.words, Record::word_count, parent + ParentBucketBits, Record::parent_slot_bits);
+  const std::uint32_t a_left =
+      packed_load(a.words, Record::word_count, parent + ParentBucketBits, Record::parent_slot_bits);
   const std::uint32_t a_right = packed_load(
-      a.words, Record::word_count, parent + ParentBucketBits + Record::parent_slot_bits,
-      Record::parent_slot_bits);
-  const std::uint32_t b_left = packed_load(
-      b.words, Record::word_count, parent + ParentBucketBits, Record::parent_slot_bits);
+      a.words, Record::word_count, parent + ParentBucketBits + Record::parent_slot_bits, Record::parent_slot_bits);
+  const std::uint32_t b_left =
+      packed_load(b.words, Record::word_count, parent + ParentBucketBits, Record::parent_slot_bits);
   const std::uint32_t b_right = packed_load(
-      b.words, Record::word_count, parent + ParentBucketBits + Record::parent_slot_bits,
-      Record::parent_slot_bits);
+      b.words, Record::word_count, parent + ParentBucketBits + Record::parent_slot_bits, Record::parent_slot_bits);
   return a_left == b_left || a_left == b_right || a_right == b_left || a_right == b_right;
 }
 
 // Store a collision with absolute parent slots (bucket * input_slots + local slot).
 template <typename Spec, unsigned FieldCount>
-inline void store_bucket_output(PackedCollisionRecord<Spec, FieldCount>& record,
-                                const std::uint32_t fields[FieldCount],
+inline void store_bucket_output(PackedCollisionRecord<Spec, FieldCount>& record, const std::uint32_t fields[FieldCount],
                                 const std::uint32_t bucket, const std::uint32_t left_slot,
                                 const std::uint32_t right_slot, const std::uint32_t input_slots) {
   const std::uint32_t base = bucket * input_slots;
@@ -169,25 +151,23 @@ inline void store_bucket_output(PackedCollisionRecord<Spec, FieldCount>& record,
 }
 
 // Store a collision with bucket-relative parent references; input_slots is implied by the record.
-template <typename Spec, unsigned FieldCount, unsigned LocalBits, unsigned ParentBucketBits,
-          unsigned ParentSlots>
-inline void store_bucket_output(
-    PackedBucketCollisionRecord<Spec, FieldCount, LocalBits, ParentBucketBits, ParentSlots>& record,
-    const std::uint32_t fields[FieldCount], const std::uint32_t bucket,
-    const std::uint32_t left_slot, const std::uint32_t right_slot, const std::uint32_t) {
+template <typename Spec, unsigned FieldCount, unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots>
+inline void
+store_bucket_output(PackedBucketCollisionRecord<Spec, FieldCount, LocalBits, ParentBucketBits, ParentSlots>& record,
+                    const std::uint32_t fields[FieldCount], const std::uint32_t bucket, const std::uint32_t left_slot,
+                    const std::uint32_t right_slot, const std::uint32_t) {
   store_bucket_collision(record, fields, bucket, left_slot, right_slot);
 }
 
 template <typename Spec, typename InputRecord, typename OutputRecord>
 // Build an initial collision with slot-ordered parents; full canonical leaf order is checked after recovery.
-inline bool make_generated_collision_unordered(
-    const InputRecord& a, const InputRecord& b, const std::uint32_t bucket,
-    const std::uint32_t a_slot, const std::uint32_t b_slot, const std::uint32_t input_slots,
-    OutputRecord& out, std::uint32_t& next_field) {
+inline bool make_generated_collision_unordered(const InputRecord& a, const InputRecord& b, const std::uint32_t bucket,
+                                               const std::uint32_t a_slot, const std::uint32_t b_slot,
+                                               const std::uint32_t input_slots, OutputRecord& out,
+                                               std::uint32_t& next_field) {
   std::uint32_t values[Spec::rounds - 1];
   for (unsigned i = 0; i < Spec::rounds - 1; ++i)
-    values[i] = load_generated_field(a, bucket, i + 1) ^
-                load_generated_field(b, bucket, i + 1);
+    values[i] = load_generated_field(a, bucket, i + 1) ^ load_generated_field(b, bucket, i + 1);
   // Optimized Equihash solvers prune a non-final zero remainder: it overwhelmingly comes from
   // duplicate provenance and otherwise multiplies into millions of unusable late-round trees.
   // Every emitted root is still reconstructed and independently verified before it is returned.
@@ -205,10 +185,10 @@ inline bool make_generated_collision_unordered(
 
 template <typename Spec, unsigned LocalBits, typename OutputRecord>
 // Generate the first collision from hot heads, deferring omitted tail-bit validation to proof rehash.
-inline bool make_split_generated_collision_unordered(
-    const SplitRecordHead& a, const SplitRecordHead& b, const std::uint32_t bucket,
-    const std::uint32_t a_slot, const std::uint32_t b_slot, const std::uint32_t input_slots,
-    OutputRecord& out, std::uint32_t& next_field) {
+inline bool make_split_generated_collision_unordered(const SplitRecordHead& a, const SplitRecordHead& b,
+                                                     const std::uint32_t bucket, const std::uint32_t a_slot,
+                                                     const std::uint32_t b_slot, const std::uint32_t input_slots,
+                                                     OutputRecord& out, std::uint32_t& next_field) {
   using InputRecord = PackedBucketLevel0Record<Spec, LocalBits>;
   std::uint32_t values[Spec::rounds - 1];
 #ifdef MOM_SYCL_HAS_HIP
@@ -226,13 +206,11 @@ inline bool make_split_generated_collision_unordered(
 #endif
   {
     if constexpr (InputRecord::compact_selection_head) {
-      constexpr unsigned final_field_bit =
-          LocalBits + (Spec::rounds - 2) * Spec::collision_bits;
+      constexpr unsigned final_field_bit = LocalBits + (Spec::rounds - 2) * Spec::collision_bits;
       for (unsigned i = 0; i < Spec::rounds - 1; ++i) {
         const unsigned bit = LocalBits + i * Spec::collision_bits;
         const unsigned width = i == Spec::rounds - 2 ? 128 - final_field_bit : Spec::collision_bits;
-        values[i] = packed_load(a.words, 4, bit, width) ^
-                    packed_load(b.words, 4, bit, width);
+        values[i] = packed_load(a.words, 4, bit, width) ^ packed_load(b.words, 4, bit, width);
       }
     } else {
       for (unsigned i = 0; i < Spec::rounds - 1; ++i)
@@ -250,23 +228,18 @@ inline bool make_split_generated_collision_unordered(
   return true;
 }
 
-template <typename Spec, unsigned FieldCount, unsigned LocalBits, typename InputRecord,
-          typename OutputRecord>
+template <typename Spec, unsigned FieldCount, unsigned LocalBits, typename InputRecord, typename OutputRecord>
 // Join split records, consulting cold tails for parent overlap while XOR fields stay in hot heads.
-inline bool make_split_bucket_collision_unordered(
-    const SplitRecordHead& a, const SplitRecordHead& b, const std::uint32_t bucket,
-    const std::uint32_t* tails, const std::size_t a_index, const std::size_t b_index,
-    const std::uint32_t a_slot, const std::uint32_t b_slot,
-    const std::uint32_t input_slots, OutputRecord& out, std::uint32_t& next_field) {
+inline bool
+make_split_bucket_collision_unordered(const SplitRecordHead& a, const SplitRecordHead& b, const std::uint32_t bucket,
+                                      const std::uint32_t* tails, const std::size_t a_index, const std::size_t b_index,
+                                      const std::uint32_t a_slot, const std::uint32_t b_slot,
+                                      const std::uint32_t input_slots, OutputRecord& out, std::uint32_t& next_field) {
   static_assert(InputRecord::word_count == 5);
-  static_assert(LocalBits + (FieldCount - 1) * Spec::collision_bits +
-                    InputRecord::parent_bucket_bits <=
-                128);
+  static_assert(LocalBits + (FieldCount - 1) * Spec::collision_bits + InputRecord::parent_bucket_bits <= 128);
   constexpr unsigned parent_bit = LocalBits + (FieldCount - 1) * Spec::collision_bits;
-  const std::uint32_t a_bucket = packed_load(a.words, 4, parent_bit,
-                                              InputRecord::parent_bucket_bits);
-  const std::uint32_t b_bucket = packed_load(b.words, 4, parent_bit,
-                                              InputRecord::parent_bucket_bits);
+  const std::uint32_t a_bucket = packed_load(a.words, 4, parent_bit, InputRecord::parent_bucket_bits);
+  const std::uint32_t b_bucket = packed_load(b.words, 4, parent_bit, InputRecord::parent_bucket_bits);
   if (a_bucket == b_bucket) {
     InputRecord a_record{}, b_record{};
     for (unsigned i = 0; i < 4; ++i) {
@@ -275,30 +248,23 @@ inline bool make_split_bucket_collision_unordered(
     }
     a_record.words[4] = tails[a_index];
     b_record.words[4] = tails[b_index];
-    const std::uint32_t a_left = load_bucket_parent(a_record, false);
-    const std::uint32_t a_right = load_bucket_parent(a_record, true);
-    const std::uint32_t b_left = load_bucket_parent(b_record, false);
-    const std::uint32_t b_right = load_bucket_parent(b_record, true);
-    if (a_left == b_left || a_left == b_right || a_right == b_left || a_right == b_right)
-      return false;
+    const std::uint32_t a_left = load_bucket_parent(a_record, false), a_right = load_bucket_parent(a_record, true);
+    const std::uint32_t b_left = load_bucket_parent(b_record, false), b_right = load_bucket_parent(b_record, true);
+    if (a_left == b_left || a_left == b_right || a_right == b_left || a_right == b_right) return false;
   }
   std::uint32_t values[FieldCount - 1];
   if constexpr (Spec::collision_bits == 24 && FieldCount == 5 && LocalBits == 12 &&
                 InputRecord::parent_bucket_bits == 12) {
-    values[0] = ((a.words[0] >> 12) | ((a.words[1] & 0xfu) << 20)) ^
-                ((b.words[0] >> 12) | ((b.words[1] & 0xfu) << 20));
-    values[1] = ((a.words[1] >> 4) & 0xffffffu) ^
-                ((b.words[1] >> 4) & 0xffffffu);
-    values[2] = ((a.words[1] >> 28) | ((a.words[2] & 0xfffffu) << 4)) ^
-                ((b.words[1] >> 28) | ((b.words[2] & 0xfffffu) << 4));
-    values[3] = ((a.words[2] >> 20) | ((a.words[3] & 0xfffu) << 12)) ^
-                ((b.words[2] >> 20) | ((b.words[3] & 0xfffu) << 12));
+    values[0] = ((a.words[0] >> 12) | ((a.words[1] & 0xfu) << 20)) ^ ((b.words[0] >> 12) | ((b.words[1] & 0xfu) << 20));
+    values[1] = ((a.words[1] >> 4) & 0xffffffu) ^ ((b.words[1] >> 4) & 0xffffffu);
+    values[2] =
+        ((a.words[1] >> 28) | ((a.words[2] & 0xfffffu) << 4)) ^ ((b.words[1] >> 28) | ((b.words[2] & 0xfffffu) << 4));
+    values[3] =
+        ((a.words[2] >> 20) | ((a.words[3] & 0xfffu) << 12)) ^ ((b.words[2] >> 20) | ((b.words[3] & 0xfffu) << 12));
   } else {
     for (unsigned i = 0; i < FieldCount - 1; ++i)
-      values[i] = packed_load(a.words, 4, LocalBits + i * Spec::collision_bits,
-                              Spec::collision_bits) ^
-                  packed_load(b.words, 4, LocalBits + i * Spec::collision_bits,
-                              Spec::collision_bits);
+      values[i] = packed_load(a.words, 4, LocalBits + i * Spec::collision_bits, Spec::collision_bits) ^
+                  packed_load(b.words, 4, LocalBits + i * Spec::collision_bits, Spec::collision_bits);
   }
   if (!has_nonzero_remainder(values)) return false;
   next_field = values[0];
@@ -312,23 +278,23 @@ inline bool make_split_bucket_collision_unordered(
 
 template <typename Spec, typename InputRecord, typename OutputRecord>
 // Build a later collision after immediate-parent overlap rejection; rehash validates compact trailing fields.
-inline bool make_bucket_collision_unordered(
-    const InputRecord& a, const InputRecord& b, const std::uint32_t bucket,
-    const std::uint32_t a_slot, const std::uint32_t b_slot, const std::uint32_t input_slots,
-    OutputRecord& out, std::uint32_t& next_field) {
+inline bool make_bucket_collision_unordered(const InputRecord& a, const InputRecord& b, const std::uint32_t bucket,
+                                            const std::uint32_t a_slot, const std::uint32_t b_slot,
+                                            const std::uint32_t input_slots, OutputRecord& out,
+                                            std::uint32_t& next_field) {
   constexpr unsigned fields = InputRecord::field_count;
   static_assert(OutputRecord::field_count + 1 == fields);
   if (bucket_parents_overlap(a, b)) return false;
-  if constexpr (requires { InputRecord::local_bits; OutputRecord::local_bits; }) {
+  if constexpr (requires {
+                  InputRecord::local_bits;
+                  OutputRecord::local_bits;
+                }) {
     if constexpr (Spec::n == 192 && fields == 7 && InputRecord::local_bits == 12 &&
-                  InputRecord::parent_bucket_bits == 12 &&
-                  InputRecord::parent_slot_bits == 14 && OutputRecord::local_bits == 12 &&
-                  OutputRecord::parent_bucket_bits == 12 &&
+                  InputRecord::parent_bucket_bits == 12 && InputRecord::parent_slot_bits == 14 &&
+                  OutputRecord::local_bits == 12 && OutputRecord::parent_bucket_bits == 12 &&
                   OutputRecord::parent_slot_bits == 14) {
       std::uint32_t x[5];
-      for (unsigned i = 0; i < 5; ++i) {
-        x[i] = a.words[i] ^ b.words[i];
-      }
+      for (unsigned i = 0; i < 5; ++i) { x[i] = a.words[i] ^ b.words[i]; }
       const std::uint32_t v1 = (x[1] >> 4) & 0xffffffu;
       const std::uint32_t v2 = (x[1] >> 28) | ((x[2] & 0xfffffu) << 4);
       const std::uint32_t v3 = (x[2] >> 20) | ((x[3] & 0xfffu) << 12);
@@ -354,26 +320,21 @@ inline bool make_bucket_collision_unordered(
     if (!has_nonzero_remainder(values)) return false;
   }
   next_field = values[0];
-  if (a_slot < b_slot)
-    store_bucket_output(out, values, bucket, a_slot, b_slot, input_slots);
-  else
-    store_bucket_output(out, values, bucket, b_slot, a_slot, input_slots);
+  if (a_slot < b_slot) store_bucket_output(out, values, bucket, a_slot, b_slot, input_slots);
+  else store_bucket_output(out, values, bucket, b_slot, a_slot, input_slots);
   return true;
 }
 
 template <typename Spec, typename InputRecord>
 // Accept only zero-remainder final pairs with distinct immediate parents and retain their root references.
-inline bool make_bucket_root_unordered(
-    const InputRecord& a, const InputRecord& b, const std::uint32_t bucket,
-    const std::uint32_t a_slot, const std::uint32_t b_slot,
-    const std::uint32_t input_slots, EquihashRootRecord<Spec>& root) {
-  const std::uint32_t field =
-      load_bucket_field(a, bucket, 1) ^ load_bucket_field(b, bucket, 1);
+inline bool make_bucket_root_unordered(const InputRecord& a, const InputRecord& b, const std::uint32_t bucket,
+                                       const std::uint32_t a_slot, const std::uint32_t b_slot,
+                                       const std::uint32_t input_slots, EquihashRootRecord<Spec>& root) {
+  const std::uint32_t field = load_bucket_field(a, bucket, 1) ^ load_bucket_field(b, bucket, 1);
   if (field != 0) return false;
   const std::uint32_t a_left = load_bucket_parent(a, false), a_right = load_bucket_parent(a, true);
   const std::uint32_t b_left = load_bucket_parent(b, false), b_right = load_bucket_parent(b, true);
-  if (a_left == b_left || a_left == b_right || a_right == b_left || a_right == b_right)
-    return false;
+  if (a_left == b_left || a_left == b_right || a_right == b_left || a_right == b_right) return false;
   const std::uint32_t base = bucket * input_slots;
   if (a_slot < b_slot) {
     store_collision<Spec, 1>(root, &field, base + a_slot, base + b_slot);
@@ -390,12 +351,11 @@ inline bool make_bucket_root_unordered(
 // kernel argument restrict promise below.
 template <typename Spec, typename Layout> class GenerateBucketedKernel;
 template <typename Spec, typename Layout>
-inline sycl::event submit_generation_bucketed(
-    sycl::queue& queue, const std::uint64_t* device_midstate, const std::uint64_t tail_first,
-    const std::uint32_t tail_second,
-    SplitRecordHead* device_bucket_heads, std::uint32_t* device_bucket_tails,
-    std::uint32_t* device_bucket_counts,
-    std::uint32_t* device_overflow_count) {
+inline sycl::event submit_generation_bucketed(sycl::queue& queue, const std::uint64_t* device_midstate,
+                                              const std::uint64_t tail_first, const std::uint32_t tail_second,
+                                              SplitRecordHead* device_bucket_heads, std::uint32_t* device_bucket_tails,
+                                              std::uint32_t* device_bucket_counts,
+                                              std::uint32_t* device_overflow_count) {
 #if defined(MOM_SYCL_HAS_HIP)
   // WG64 cuts RX 9060 XT generation from 8.57 to 8.08 ms and the full solve by 1.6%; other
   // compiler targets retain the existing WG128 layout.
@@ -412,71 +372,69 @@ inline sycl::event submit_generation_bucketed(
   return queue.parallel_for<GenerateBucketedKernel<Spec, Layout>>(
       sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(work_group)),
       [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-        for (std::uint32_t hash = static_cast<std::uint32_t>(item.get_global_id(0));
-             hash < Spec::hash_count; hash += static_cast<std::uint32_t>(global)) {
-          std::uint64_t digest[8];
-          hash_words_from_tail<Spec>(device_midstate, tail_first, tail_second, hash, digest);
-          for (unsigned segment = 0; segment < Spec::indices_per_hash; ++segment) {
-            const unsigned row_index = hash * Spec::indices_per_hash + segment;
-            if (row_index >= Spec::row_count) continue;
-            std::uint32_t fields[Spec::rounds];
-            const unsigned offset = segment * Spec::segment_bytes;
-            for (unsigned field = 0; field < Spec::rounds; ++field) {
-              const unsigned o = offset + field * Spec::collision_bytes;
-              fields[field] = digest24(digest, o);
-            }
-            PackedBucketLevel0Record<Spec, Layout::local_bits> record{};
-            store_bucket_level0(record, fields, row_index);
-            append_bucket_record<Layout>(SplitRecordOutput{device_bucket_heads, device_bucket_tails},
-                                         device_bucket_counts, device_overflow_count, fields[0], record);
-          }
+    for (std::uint32_t hash = static_cast<std::uint32_t>(item.get_global_id(0)); hash < Spec::hash_count;
+         hash += static_cast<std::uint32_t>(global)) {
+      std::uint64_t digest[8];
+      hash_words_from_tail<Spec>(device_midstate, tail_first, tail_second, hash, digest);
+      for (unsigned segment = 0; segment < Spec::indices_per_hash; ++segment) {
+        const unsigned row_index = hash * Spec::indices_per_hash + segment;
+        if (row_index >= Spec::row_count) continue;
+        std::uint32_t fields[Spec::rounds];
+        const unsigned offset = segment * Spec::segment_bytes;
+        for (unsigned field = 0; field < Spec::rounds; ++field) {
+          const unsigned o = offset + field * Spec::collision_bytes;
+          fields[field] = digest24(digest, o);
         }
-      });
+        PackedBucketLevel0Record<Spec, Layout::local_bits> record{};
+        store_bucket_level0(record, fields, row_index);
+        append_bucket_record<Layout>(SplitRecordOutput{device_bucket_heads, device_bucket_tails}, device_bucket_counts,
+                                     device_overflow_count, fields[0], record);
+      }
+    }
+  });
 }
 
 template <typename Spec, typename Layout> class GenerateBucketedFullKernel;
 template <typename Spec, typename Layout>
 // Generate full level-zero records directly into bounded buckets with explicit overflow accounting.
-inline sycl::event submit_generation_bucketed_full(
-    sycl::queue& queue, const std::uint64_t* device_midstate, const std::uint64_t* device_tail,
-    PackedBucketLevel0Record<Spec, Layout::local_bits>* device_bucket,
-    std::uint32_t* device_bucket_counts, std::uint32_t* device_overflow_count) {
+inline sycl::event submit_generation_bucketed_full(sycl::queue& queue, const std::uint64_t* device_midstate,
+                                                   const std::uint64_t* device_tail,
+                                                   PackedBucketLevel0Record<Spec, Layout::local_bits>* device_bucket,
+                                                   std::uint32_t* device_bucket_counts,
+                                                   std::uint32_t* device_overflow_count) {
   constexpr std::size_t work_group = 512;
   constexpr std::size_t global = 2097152;
   static_assert(global % work_group == 0);
   return queue.parallel_for<GenerateBucketedFullKernel<Spec, Layout>>(
       sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(work_group)),
       [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-        for (std::uint32_t hash = static_cast<std::uint32_t>(item.get_global_id(0));
-             hash < Spec::hash_count; hash += global) {
-          std::uint64_t digest[8];
-          hash_words_from_tail<Spec>(device_midstate, device_tail[0],
-                                     static_cast<std::uint32_t>(device_tail[1]), hash, digest);
-          for (unsigned segment = 0; segment < Spec::indices_per_hash; ++segment) {
-            const unsigned row_index = hash * Spec::indices_per_hash + segment;
-            if (row_index >= Spec::row_count) continue;
-            std::uint32_t fields[Spec::rounds];
-            const unsigned offset = segment * Spec::segment_bytes;
-            for (unsigned field = 0; field < Spec::rounds; ++field)
-              fields[field] = digest24(digest, offset + field * Spec::collision_bytes);
-            PackedBucketLevel0Record<Spec, Layout::local_bits> record{};
-            store_bucket_level0(record, fields, row_index);
-            append_bucket_record<Layout>(device_bucket, device_bucket_counts, device_overflow_count,
-                                         fields[0], record);
-          }
-        }
-      });
+    for (std::uint32_t hash = static_cast<std::uint32_t>(item.get_global_id(0)); hash < Spec::hash_count;
+         hash += global) {
+      std::uint64_t digest[8];
+      hash_words_from_tail<Spec>(device_midstate, device_tail[0], static_cast<std::uint32_t>(device_tail[1]), hash,
+                                 digest);
+      for (unsigned segment = 0; segment < Spec::indices_per_hash; ++segment) {
+        const unsigned row_index = hash * Spec::indices_per_hash + segment;
+        if (row_index >= Spec::row_count) continue;
+        std::uint32_t fields[Spec::rounds];
+        const unsigned offset = segment * Spec::segment_bytes;
+        for (unsigned field = 0; field < Spec::rounds; ++field)
+          fields[field] = digest24(digest, offset + field * Spec::collision_bytes);
+        PackedBucketLevel0Record<Spec, Layout::local_bits> record{};
+        store_bucket_level0(record, fields, row_index);
+        append_bucket_record<Layout>(device_bucket, device_bucket_counts, device_overflow_count, fields[0], record);
+      }
+    }
+  });
 }
 
 template <typename InputLayout, unsigned Partitions>
 inline constexpr unsigned partitioned_collision_selected_capacity =
     (InputLayout::bucket_slot_capacity + Partitions - 1) / Partitions + 512;
 
-template <typename InputLayout, unsigned Partitions>
-struct PartitionedCollisionScratch {
+template <typename InputLayout, unsigned Partitions> struct PartitionedCollisionScratch {
   static constexpr unsigned partition_bins = InputLayout::local_bins / Partitions;
-  static constexpr unsigned selected_capacity =
-      partitioned_collision_selected_capacity<InputLayout, Partitions>;
+  static constexpr unsigned selected_capacity = partitioned_collision_selected_capacity<InputLayout, Partitions>;
 
   sycl::local_accessor<std::uint32_t, 1> head;
   sycl::local_accessor<std::uint16_t, 1> selected;
@@ -484,18 +442,14 @@ struct PartitionedCollisionScratch {
   sycl::local_accessor<std::uint32_t, 0> count;
 
   explicit PartitionedCollisionScratch(sycl::handler& handler)
-      : head(sycl::range<1>(partition_bins), handler),
-        selected(sycl::range<1>(selected_capacity), handler),
-        next(sycl::range<1>(selected_capacity), handler),
-        count(handler) {}
+      : head(sycl::range<1>(partition_bins), handler), selected(sycl::range<1>(selected_capacity), handler),
+        next(sycl::range<1>(selected_capacity), handler), count(handler) {}
 
   void clear(sycl::nd_item<1> item) const {
     const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
     const unsigned width = static_cast<unsigned>(item.get_local_range(0));
-    for (unsigned i = lane; i < partition_bins; i += width)
-      head[i] = 0;
-    if (lane == 0)
-      count = 0;
+    for (unsigned i = lane; i < partition_bins; i += width) head[i] = 0;
+    if (lane == 0) count = 0;
     sycl::group_barrier(item.get_group());
   }
 
@@ -515,32 +469,27 @@ struct PartitionedCollisionScratch {
     sycl::group_barrier(item.get_group());
     const unsigned selected_count = count;
     if (selected_count > selected_capacity) {
-      if (item.get_local_id(0) == 0)
-        global_atomic_u32(overflow_count[0]).fetch_add(1u);
+      if (item.get_local_id(0) == 0) global_atomic_u32(overflow_count[0]).fetch_add(1u);
       return 0;
     }
-    for (unsigned i = item.get_local_id(0); i < selected_count;
-         i += item.get_local_range(0)) {
+    for (unsigned i = item.get_local_id(0); i < selected_count; i += item.get_local_range(0)) {
       const unsigned bin = next[i];
-      next[i] = static_cast<std::uint16_t>(
-          local_atomic_u32(head[bin]).exchange(i + 1u));
+      next[i] = static_cast<std::uint16_t>(local_atomic_u32(head[bin]).exchange(i + 1u));
     }
     sycl::group_barrier(item.get_group());
     return selected_count;
   }
 };
 
-template <typename Spec, typename InputLayout, typename OutputLayout, typename OutputRecord,
-          unsigned Partitions = 4>
+template <typename Spec, typename InputLayout, typename OutputLayout, typename OutputRecord, unsigned Partitions = 4>
 class BucketCollisionDirectFullKernel;
-template <typename Spec, typename InputLayout, typename OutputLayout, typename OutputRecord,
-          unsigned Partitions = 4>
+template <typename Spec, typename InputLayout, typename OutputLayout, typename OutputRecord, unsigned Partitions = 4>
 // Partition full-record first-round collisions into disjoint local-bin ranges, preserving bounded output.
-inline sycl::event submit_bucket_round_bucketed_full(
-    sycl::queue& queue,
-    const PackedBucketLevel0Record<Spec, InputLayout::local_bits>* device_input,
-    const std::uint32_t* device_input_counts, OutputRecord* device_output,
-    std::uint32_t* device_output_counts, std::uint32_t* device_overflow_count) {
+inline sycl::event
+submit_bucket_round_bucketed_full(sycl::queue& queue,
+                                  const PackedBucketLevel0Record<Spec, InputLayout::local_bits>* device_input,
+                                  const std::uint32_t* device_input_counts, OutputRecord* device_output,
+                                  std::uint32_t* device_output_counts, std::uint32_t* device_overflow_count) {
   using InputRecord = PackedBucketLevel0Record<Spec, InputLayout::local_bits>;
   static_assert(InputLayout::local_bins % Partitions == 0);
   constexpr unsigned WorkGroup = InputLayout::collision_work_group;
@@ -548,44 +497,41 @@ inline sycl::event submit_bucket_round_bucketed_full(
   const size_t global = static_cast<size_t>(InputLayout::bucket_count) * Partitions * WorkGroup;
   return queue.submit([&](sycl::handler& h) {
     Scratch scratch(h);
-    h.parallel_for<BucketCollisionDirectFullKernel<Spec, InputLayout, OutputLayout, OutputRecord,
-                                                    Partitions>>(
+    h.parallel_for<BucketCollisionDirectFullKernel<Spec, InputLayout, OutputLayout, OutputRecord, Partitions>>(
         sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(WorkGroup)),
         [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const unsigned group = static_cast<unsigned>(item.get_group(0));
-          const unsigned bucket = group / Partitions;
-          const unsigned partition = group % Partitions;
-          const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
-          const unsigned width = static_cast<unsigned>(item.get_local_range(0));
-          const auto count = std::min(device_input_counts[bucket], InputLayout::bucket_slot_capacity);
-          const std::uint32_t base = bucket * InputLayout::bucket_slot_capacity;
-          scratch.clear(item);
-          for (unsigned i = lane; i < count; i += width) {
-            const unsigned bin = InputLayout::local_bin(
-                load_bucket_level0_field(device_input[base + i], bucket, 0));
-            scratch.select(i, bin, partition);
-          }
-          const unsigned selected_size = scratch.link(item, device_overflow_count);
-          for (unsigned ai = lane; ai < selected_size; ai += width) {
-            const unsigned a = scratch.selected[ai];
-            const InputRecord a_record = device_input[base + a];
-            unsigned link = scratch.next[ai];
-            while (link != 0) {
-              const unsigned bi = link - 1u;
-              link = scratch.next[bi];
-              const unsigned b = scratch.selected[bi];
-              const InputRecord b_record = device_input[base + b];
-              OutputRecord collision{};
-              std::uint32_t next_field = 0;
-              if (!make_generated_collision_unordered<Spec>(
-                      a_record, b_record, bucket, a, b,
-                      InputLayout::bucket_slot_capacity, collision, next_field))
-                continue;
-              append_bucket_record<OutputLayout>(device_output, device_output_counts,
-                                                 device_overflow_count, next_field, collision);
-            }
-          }
-        });
+      const unsigned group = static_cast<unsigned>(item.get_group(0));
+      const unsigned bucket = group / Partitions;
+      const unsigned partition = group % Partitions;
+      const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
+      const unsigned width = static_cast<unsigned>(item.get_local_range(0));
+      const auto count = std::min(device_input_counts[bucket], InputLayout::bucket_slot_capacity);
+      const std::uint32_t base = bucket * InputLayout::bucket_slot_capacity;
+      scratch.clear(item);
+      for (unsigned i = lane; i < count; i += width) {
+        const unsigned bin = InputLayout::local_bin(load_bucket_level0_field(device_input[base + i], bucket, 0));
+        scratch.select(i, bin, partition);
+      }
+      const unsigned selected_size = scratch.link(item, device_overflow_count);
+      for (unsigned ai = lane; ai < selected_size; ai += width) {
+        const unsigned a = scratch.selected[ai];
+        const InputRecord a_record = device_input[base + a];
+        unsigned link = scratch.next[ai];
+        while (link != 0) {
+          const unsigned bi = link - 1u;
+          link = scratch.next[bi];
+          const unsigned b = scratch.selected[bi];
+          const InputRecord b_record = device_input[base + b];
+          OutputRecord collision{};
+          std::uint32_t next_field = 0;
+          if (!make_generated_collision_unordered<Spec>(a_record, b_record, bucket, a, b,
+                                                        InputLayout::bucket_slot_capacity, collision, next_field))
+            continue;
+          append_bucket_record<OutputLayout>(device_output, device_output_counts, device_overflow_count, next_field,
+                                             collision);
+        }
+      }
+    });
   });
 }
 
@@ -596,12 +542,9 @@ inline constexpr std::size_t cached_collision_local_bytes =
     partitioned_collision_selected_capacity<Layout, Partitions> *
         (2 * sizeof(std::uint16_t) + WordsPerRecord * sizeof(std::uint32_t));
 
-template <bool Enabled>
-inline auto collision_cache(sycl::handler& handler, std::size_t words) {
-  if constexpr (Enabled)
-    return sycl::local_accessor<std::uint32_t, 1>(sycl::range<1>(words), handler);
-  else
-    return nullptr;
+template <bool Enabled> inline auto collision_cache(sycl::handler& handler, std::size_t words) {
+  if constexpr (Enabled) return sycl::local_accessor<std::uint32_t, 1>(sycl::range<1>(words), handler);
+  else return nullptr;
 }
 
 template <typename Spec, typename Record>
@@ -616,405 +559,353 @@ inline unsigned split_record_bin(const SplitRecordHead& head, const std::uint32_
 }
 
 template <typename Spec, typename Input, typename Output>
-inline bool collide_split_records(const SplitRecordHead& a, const SplitRecordHead& b,
-                                 const std::uint32_t* tails, unsigned bucket, unsigned base,
-                                 unsigned left, unsigned right, unsigned slots,
-                                 Output& out, std::uint32_t& field) {
+inline bool collide_split_records(const SplitRecordHead& a, const SplitRecordHead& b, const std::uint32_t* tails,
+                                  unsigned bucket, unsigned base, unsigned left, unsigned right, unsigned slots,
+                                  Output& out, std::uint32_t& field) {
   static_assert(Input::word_count == 5 && Output::field_count + 1 == Input::field_count);
   if constexpr (Input::field_count == Spec::rounds)
-    return make_split_generated_collision_unordered<Spec, Input::local_bits>(
-        a, b, bucket, left, right, slots, out, field);
+    return make_split_generated_collision_unordered<Spec, Input::local_bits>(a, b, bucket, left, right, slots, out,
+                                                                             field);
   else
     return make_split_bucket_collision_unordered<Spec, Input::field_count, Input::local_bits, Input>(
         a, b, bucket, tails, base + left, base + right, left, right, slots, out, field);
 }
 
-template <typename Spec, typename InputLayout, typename OutputLayout, typename InputRecord,
-          typename OutputRecord, typename Output>
+template <typename Spec, typename InputLayout, typename OutputLayout, typename InputRecord, typename OutputRecord,
+          typename Output>
 class SplitCollisionBucketKernel;
 
-template <typename Spec, typename InputLayout, typename OutputLayout, typename InputRecord,
-          typename OutputRecord, typename Output>
+template <typename Spec, typename InputLayout, typename OutputLayout, typename InputRecord, typename OutputRecord,
+          typename Output>
 // Collide split input records per bucket, consulting cold tails only for exact parent-overlap checks.
-inline sycl::event submit_split_collision_round_bucketed(
-    sycl::queue& queue, const SplitRecordHead* device_input_heads,
-    const std::uint32_t* device_input_tails, const std::uint32_t* device_input_counts,
-    Output device_output,
-    std::uint32_t* device_output_counts, std::uint32_t* device_overflow_count) {
-  const size_t global =
-      static_cast<size_t>(InputLayout::bucket_count) * InputLayout::collision_work_group;
+inline sycl::event submit_split_collision_round_bucketed(sycl::queue& queue, const SplitRecordHead* device_input_heads,
+                                                         const std::uint32_t* device_input_tails,
+                                                         const std::uint32_t* device_input_counts, Output device_output,
+                                                         std::uint32_t* device_output_counts,
+                                                         std::uint32_t* device_overflow_count) {
+  const size_t global = static_cast<size_t>(InputLayout::bucket_count) * InputLayout::collision_work_group;
   return queue.submit([&](sycl::handler& h) {
     sycl::local_accessor<std::uint32_t, 1> bin_head(sycl::range<1>(InputLayout::local_bins), h);
-    sycl::local_accessor<std::uint16_t, 1> bin_next(
-        sycl::range<1>(InputLayout::bucket_slot_capacity), h);
-    h.parallel_for<SplitCollisionBucketKernel<Spec, InputLayout, OutputLayout, InputRecord,
-                                             OutputRecord, Output>>(
-        sycl::nd_range<1>(sycl::range<1>(global),
-                          sycl::range<1>(InputLayout::collision_work_group)),
+    sycl::local_accessor<std::uint16_t, 1> bin_next(sycl::range<1>(InputLayout::bucket_slot_capacity), h);
+    h.parallel_for<SplitCollisionBucketKernel<Spec, InputLayout, OutputLayout, InputRecord, OutputRecord, Output>>(
+        sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(InputLayout::collision_work_group)),
         [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const unsigned bucket = static_cast<unsigned>(item.get_group(0));
-          const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
-          const unsigned width = static_cast<unsigned>(item.get_local_range(0));
-          const auto count = std::min(device_input_counts[bucket], InputLayout::bucket_slot_capacity);
-          const std::uint32_t base = bucket * InputLayout::bucket_slot_capacity;
-          for (unsigned i = lane; i < InputLayout::local_bins; i += width) {
-            bin_head[i] = 0;
-          }
-          sycl::group_barrier(item.get_group());
-          for (unsigned i = lane; i < count; i += width) {
-            const unsigned bin =
-                split_record_bin<Spec, InputRecord>(device_input_heads[base + i],
-                                                    device_input_tails + base + i);
-            bin_next[i] = static_cast<std::uint16_t>(
-                local_atomic_u32(bin_head[bin]).exchange(i + 1u));
-          }
-          sycl::group_barrier(item.get_group());
-          for (unsigned a = lane; a < count; a += width) {
-            unsigned link = bin_next[a];
-            while (link != 0) {
-              const unsigned b = link - 1u;
-              link = bin_next[b];
-              OutputRecord collision{};
-              std::uint32_t next_field = 0;
-              if (!collide_split_records<Spec, InputRecord>(
-                      device_input_heads[base + a], device_input_heads[base + b],
-                      device_input_tails, bucket, base, a, b,
-                      InputLayout::bucket_slot_capacity, collision, next_field))
-                continue;
-              append_bucket_record<OutputLayout>(device_output, device_output_counts,
-                                                 device_overflow_count, next_field, collision);
-            }
-          }
-        });
+      const unsigned bucket = static_cast<unsigned>(item.get_group(0));
+      const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
+      const unsigned width = static_cast<unsigned>(item.get_local_range(0));
+      const auto count = std::min(device_input_counts[bucket], InputLayout::bucket_slot_capacity);
+      const std::uint32_t base = bucket * InputLayout::bucket_slot_capacity;
+      for (unsigned i = lane; i < InputLayout::local_bins; i += width) { bin_head[i] = 0; }
+      sycl::group_barrier(item.get_group());
+      for (unsigned i = lane; i < count; i += width) {
+        const unsigned bin =
+            split_record_bin<Spec, InputRecord>(device_input_heads[base + i], device_input_tails + base + i);
+        bin_next[i] = static_cast<std::uint16_t>(local_atomic_u32(bin_head[bin]).exchange(i + 1u));
+      }
+      sycl::group_barrier(item.get_group());
+      for (unsigned a = lane; a < count; a += width) {
+        unsigned link = bin_next[a];
+        while (link != 0) {
+          const unsigned b = link - 1u;
+          link = bin_next[b];
+          OutputRecord collision{};
+          std::uint32_t next_field = 0;
+          if (!collide_split_records<Spec, InputRecord>(device_input_heads[base + a], device_input_heads[base + b],
+                                                        device_input_tails, bucket, base, a, b,
+                                                        InputLayout::bucket_slot_capacity, collision, next_field))
+            continue;
+          append_bucket_record<OutputLayout>(device_output, device_output_counts, device_overflow_count, next_field,
+                                             collision);
+        }
+      }
+    });
   });
 }
 
-template <typename Spec, typename InputLayout, typename OutputLayout, typename InputRecord,
-          typename OutputRecord,
+template <typename Spec, typename InputLayout, typename OutputLayout, typename InputRecord, typename OutputRecord,
           unsigned Partitions, bool CacheHead, typename Output>
 class SplitCollisionBucketPartitionedKernel;
 
 // Preserve the same partition and overflow contract while converting split round-one records to
 // the aligned representation used by the remaining rounds.
-template <typename Spec, typename InputLayout, typename OutputLayout, typename InputRecord,
-          typename OutputRecord,
+template <typename Spec, typename InputLayout, typename OutputLayout, typename InputRecord, typename OutputRecord,
           unsigned Partitions, bool CacheHead = false, typename Output>
 // Partition split input collisions into disjoint bins; optional caching retains the same overflow contract.
 inline sycl::event submit_split_collision_round_bucketed_partitioned(
-    sycl::queue& queue, const SplitRecordHead* device_input_heads,
-    const std::uint32_t* device_input_tails, const std::uint32_t* device_input_counts,
-    Output device_output, std::uint32_t* device_output_counts,
+    sycl::queue& queue, const SplitRecordHead* device_input_heads, const std::uint32_t* device_input_tails,
+    const std::uint32_t* device_input_counts, Output device_output, std::uint32_t* device_output_counts,
     std::uint32_t* device_overflow_count) {
   static_assert(Partitions > 1);
   static_assert(InputLayout::local_bins % Partitions == 0);
   constexpr unsigned work_group = InputLayout::collision_work_group;
   using Scratch = PartitionedCollisionScratch<InputLayout, Partitions>;
-  const std::size_t global =
-      static_cast<std::size_t>(InputLayout::bucket_count) * Partitions * work_group;
+  const std::size_t global = static_cast<std::size_t>(InputLayout::bucket_count) * Partitions * work_group;
   return queue.submit([&](sycl::handler& handler) {
     Scratch scratch(handler);
-    const auto cached_heads =
-        collision_cache<CacheHead>(handler, Scratch::selected_capacity * 4);
-    handler.parallel_for<SplitCollisionBucketPartitionedKernel<
-        Spec, InputLayout, OutputLayout, InputRecord, OutputRecord, Partitions, CacheHead, Output>>(
+    const auto cached_heads = collision_cache<CacheHead>(handler, Scratch::selected_capacity * 4);
+    handler.parallel_for<SplitCollisionBucketPartitionedKernel<Spec, InputLayout, OutputLayout, InputRecord,
+                                                               OutputRecord, Partitions, CacheHead, Output>>(
         sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(work_group)),
         [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const unsigned group = static_cast<unsigned>(item.get_group(0));
-          const unsigned bucket = group / Partitions;
-          const unsigned partition = group % Partitions;
-          const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
-          const unsigned width = static_cast<unsigned>(item.get_local_range(0));
-          const auto count = std::min(device_input_counts[bucket], InputLayout::bucket_slot_capacity);
-          const std::uint32_t base = bucket * InputLayout::bucket_slot_capacity;
-          scratch.clear(item);
-          for (unsigned i = lane; i < count; i += width) {
-            const unsigned bin =
-                split_record_bin<Spec, InputRecord>(device_input_heads[base + i],
-                                                    device_input_tails + base + i);
-            const unsigned slot = scratch.select(i, bin, partition);
-            if constexpr (CacheHead) {
-              if (slot < Scratch::selected_capacity) {
-                for (unsigned word = 0; word < 4; ++word)
-                  cached_heads[word * Scratch::selected_capacity + slot] =
-                      device_input_heads[base + i].words[word];
-              }
-            }
+      const unsigned group = static_cast<unsigned>(item.get_group(0));
+      const unsigned bucket = group / Partitions;
+      const unsigned partition = group % Partitions;
+      const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
+      const unsigned width = static_cast<unsigned>(item.get_local_range(0));
+      const auto count = std::min(device_input_counts[bucket], InputLayout::bucket_slot_capacity);
+      const std::uint32_t base = bucket * InputLayout::bucket_slot_capacity;
+      scratch.clear(item);
+      for (unsigned i = lane; i < count; i += width) {
+        const unsigned bin =
+            split_record_bin<Spec, InputRecord>(device_input_heads[base + i], device_input_tails + base + i);
+        const unsigned slot = scratch.select(i, bin, partition);
+        if constexpr (CacheHead) {
+          if (slot < Scratch::selected_capacity) {
+            for (unsigned word = 0; word < 4; ++word)
+              cached_heads[word * Scratch::selected_capacity + slot] = device_input_heads[base + i].words[word];
           }
-          const unsigned selected_size = scratch.link(item, device_overflow_count);
-          for (unsigned ai = lane; ai < selected_size; ai += width) {
-            const unsigned a = scratch.selected[ai];
-            SplitRecordHead a_head{};
-            if constexpr (CacheHead) {
-              for (unsigned word = 0; word < 4; ++word)
-                a_head.words[word] = cached_heads[word * Scratch::selected_capacity + ai];
-            } else {
-              a_head = device_input_heads[base + a];
-            }
-            unsigned link = scratch.next[ai];
-            while (link != 0) {
-              const unsigned bi = link - 1u;
-              link = scratch.next[bi];
-              const unsigned b = scratch.selected[bi];
-              SplitRecordHead b_head{};
-              if constexpr (CacheHead) {
-                for (unsigned word = 0; word < 4; ++word)
-                  b_head.words[word] = cached_heads[word * Scratch::selected_capacity + bi];
-              } else {
-                b_head = device_input_heads[base + b];
-              }
-              OutputRecord collision{};
-              std::uint32_t next_field = 0;
-              if (!collide_split_records<Spec, InputRecord>(
-                      a_head, b_head, device_input_tails, bucket, base, a, b,
-                      InputLayout::bucket_slot_capacity, collision, next_field))
-                continue;
-              append_bucket_record<OutputLayout>(device_output, device_output_counts,
-                                                 device_overflow_count, next_field, collision);
-            }
+        }
+      }
+      const unsigned selected_size = scratch.link(item, device_overflow_count);
+      for (unsigned ai = lane; ai < selected_size; ai += width) {
+        const unsigned a = scratch.selected[ai];
+        SplitRecordHead a_head{};
+        if constexpr (CacheHead) {
+          for (unsigned word = 0; word < 4; ++word)
+            a_head.words[word] = cached_heads[word * Scratch::selected_capacity + ai];
+        } else {
+          a_head = device_input_heads[base + a];
+        }
+        unsigned link = scratch.next[ai];
+        while (link != 0) {
+          const unsigned bi = link - 1u;
+          link = scratch.next[bi];
+          const unsigned b = scratch.selected[bi];
+          SplitRecordHead b_head{};
+          if constexpr (CacheHead) {
+            for (unsigned word = 0; word < 4; ++word)
+              b_head.words[word] = cached_heads[word * Scratch::selected_capacity + bi];
+          } else {
+            b_head = device_input_heads[base + b];
           }
-        });
+          OutputRecord collision{};
+          std::uint32_t next_field = 0;
+          if (!collide_split_records<Spec, InputRecord>(a_head, b_head, device_input_tails, bucket, base, a, b,
+                                                        InputLayout::bucket_slot_capacity, collision, next_field))
+            continue;
+          append_bucket_record<OutputLayout>(device_output, device_output_counts, device_overflow_count, next_field,
+                                             collision);
+        }
+      }
+    });
   });
 }
 
-template <typename Spec, unsigned FieldCount, typename InputLayout, typename OutputLayout,
-          typename InputRecord, typename OutputRecord, typename Output>
+template <typename Spec, unsigned FieldCount, typename InputLayout, typename OutputLayout, typename InputRecord,
+          typename OutputRecord, typename Output>
 class CollisionBucketDirectKernel;
-template <typename Spec, unsigned FieldCount, typename InputLayout, typename OutputLayout,
-          typename InputRecord, typename OutputRecord, typename Output>
+template <typename Spec, unsigned FieldCount, typename InputLayout, typename OutputLayout, typename InputRecord,
+          typename OutputRecord, typename Output>
 // Collide materialized records per bucket, retaining bounded writes and immediate-parent overlap rejection.
-inline sycl::event submit_collision_round_bucketed(
-    sycl::queue& queue, const InputRecord* device_input, const std::uint32_t* device_input_counts,
-    Output device_output,
-    std::uint32_t* device_output_counts, std::uint32_t* device_overflow_count) {
+inline sycl::event submit_collision_round_bucketed(sycl::queue& queue, const InputRecord* device_input,
+                                                   const std::uint32_t* device_input_counts, Output device_output,
+                                                   std::uint32_t* device_output_counts,
+                                                   std::uint32_t* device_overflow_count) {
   static_assert(FieldCount > 1, "a bucketed collision round needs a next-round field");
-  static_assert(InputRecord::field_count == FieldCount &&
-                OutputRecord::field_count + 1 == FieldCount);
-  const size_t global =
-      static_cast<size_t>(InputLayout::bucket_count) * InputLayout::collision_work_group;
+  static_assert(InputRecord::field_count == FieldCount && OutputRecord::field_count + 1 == FieldCount);
+  const size_t global = static_cast<size_t>(InputLayout::bucket_count) * InputLayout::collision_work_group;
   return queue.submit([&](sycl::handler& h) {
     sycl::local_accessor<std::uint32_t, 1> bin_head(sycl::range<1>(InputLayout::local_bins), h);
-    sycl::local_accessor<std::uint16_t, 1> bin_next(
-        sycl::range<1>(InputLayout::bucket_slot_capacity), h);
-    h.parallel_for<CollisionBucketDirectKernel<Spec, FieldCount, InputLayout, OutputLayout,
-                                               InputRecord, OutputRecord, Output>>(
-        sycl::nd_range<1>(sycl::range<1>(global),
-                          sycl::range<1>(InputLayout::collision_work_group)),
+    sycl::local_accessor<std::uint16_t, 1> bin_next(sycl::range<1>(InputLayout::bucket_slot_capacity), h);
+    h.parallel_for<
+        CollisionBucketDirectKernel<Spec, FieldCount, InputLayout, OutputLayout, InputRecord, OutputRecord, Output>>(
+        sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(InputLayout::collision_work_group)),
         [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const unsigned bucket = static_cast<unsigned>(item.get_group(0));
-          const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
-          const unsigned width = static_cast<unsigned>(item.get_local_range(0));
-          const auto count = std::min(device_input_counts[bucket], InputLayout::bucket_slot_capacity);
-          const std::uint32_t base = bucket * InputLayout::bucket_slot_capacity;
-          for (unsigned i = lane; i < InputLayout::local_bins; i += width) {
-            bin_head[i] = 0;
-          }
-          sycl::group_barrier(item.get_group());
-          for (unsigned i = lane; i < count; i += width) {
-            const unsigned bin =
-                InputLayout::local_bin(load_bucket_field(device_input[base + i], bucket, 0));
-            bin_next[i] = static_cast<std::uint16_t>(
-                local_atomic_u32(bin_head[bin]).exchange(i + 1u));
-          }
-          sycl::group_barrier(item.get_group());
-          for (unsigned a = lane; a < count; a += width) {
-            const InputRecord a_record = device_input[base + a];
-            unsigned link = bin_next[a];
-            while (link != 0) {
-              const unsigned b = link - 1u;
-              link = bin_next[b];
-              const InputRecord b_record = device_input[base + b];
-              OutputRecord collision{};
-              std::uint32_t next_field = 0;
-              if (!make_bucket_collision_unordered<Spec>(a_record, b_record, bucket, a, b,
-                                                          InputLayout::bucket_slot_capacity,
-                                                          collision, next_field))
-                continue;
-              append_bucket_record<OutputLayout>(device_output, device_output_counts,
-                                                 device_overflow_count, next_field, collision);
-            }
-          }
-        });
+      const unsigned bucket = static_cast<unsigned>(item.get_group(0));
+      const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
+      const unsigned width = static_cast<unsigned>(item.get_local_range(0));
+      const auto count = std::min(device_input_counts[bucket], InputLayout::bucket_slot_capacity);
+      const std::uint32_t base = bucket * InputLayout::bucket_slot_capacity;
+      for (unsigned i = lane; i < InputLayout::local_bins; i += width) { bin_head[i] = 0; }
+      sycl::group_barrier(item.get_group());
+      for (unsigned i = lane; i < count; i += width) {
+        const unsigned bin = InputLayout::local_bin(load_bucket_field(device_input[base + i], bucket, 0));
+        bin_next[i] = static_cast<std::uint16_t>(local_atomic_u32(bin_head[bin]).exchange(i + 1u));
+      }
+      sycl::group_barrier(item.get_group());
+      for (unsigned a = lane; a < count; a += width) {
+        const InputRecord a_record = device_input[base + a];
+        unsigned link = bin_next[a];
+        while (link != 0) {
+          const unsigned b = link - 1u;
+          link = bin_next[b];
+          const InputRecord b_record = device_input[base + b];
+          OutputRecord collision{};
+          std::uint32_t next_field = 0;
+          if (!make_bucket_collision_unordered<Spec>(a_record, b_record, bucket, a, b,
+                                                     InputLayout::bucket_slot_capacity, collision, next_field))
+            continue;
+          append_bucket_record<OutputLayout>(device_output, device_output_counts, device_overflow_count, next_field,
+                                             collision);
+        }
+      }
+    });
   });
 }
 
-template <typename Spec, unsigned FieldCount, typename InputLayout, typename OutputLayout,
-          typename InputRecord, typename OutputRecord, unsigned Partitions, bool CacheInput,
-          typename Output>
+template <typename Spec, unsigned FieldCount, typename InputLayout, typename OutputLayout, typename InputRecord,
+          typename OutputRecord, unsigned Partitions, bool CacheInput, typename Output>
 class CollisionBucketPartitionedKernel;
 
 // Split one bucket across disjoint local-bin ranges. Equal fields always select the same range, so
 // no collision pair crosses workgroups. Report an unusually skewed range as overflow instead of
 // silently dropping records; the owning solver can then retry with its alternative bucket layout.
-template <typename Spec, unsigned FieldCount, typename InputLayout, typename OutputLayout,
-          typename InputRecord, typename OutputRecord, unsigned Partitions, bool CacheInput = false,
-          typename Output>
-inline sycl::event submit_collision_round_bucketed_partitioned(
-    sycl::queue& queue, const InputRecord* device_input,
-    const std::uint32_t* device_input_counts, Output device_output,
-    std::uint32_t* device_output_counts, std::uint32_t* device_overflow_count) {
+template <typename Spec, unsigned FieldCount, typename InputLayout, typename OutputLayout, typename InputRecord,
+          typename OutputRecord, unsigned Partitions, bool CacheInput = false, typename Output>
+inline sycl::event
+submit_collision_round_bucketed_partitioned(sycl::queue& queue, const InputRecord* device_input,
+                                            const std::uint32_t* device_input_counts, Output device_output,
+                                            std::uint32_t* device_output_counts, std::uint32_t* device_overflow_count) {
   static_assert(FieldCount > 1 && Partitions > 1);
-  static_assert(InputRecord::field_count == FieldCount &&
-                OutputRecord::field_count + 1 == FieldCount);
+  static_assert(InputRecord::field_count == FieldCount && OutputRecord::field_count + 1 == FieldCount);
   static_assert(InputLayout::local_bins % Partitions == 0);
   constexpr unsigned work_group = InputLayout::collision_work_group;
   using Scratch = PartitionedCollisionScratch<InputLayout, Partitions>;
-  const std::size_t global =
-      static_cast<std::size_t>(InputLayout::bucket_count) * Partitions * work_group;
+  const std::size_t global = static_cast<std::size_t>(InputLayout::bucket_count) * Partitions * work_group;
   return queue.submit([&](sycl::handler& handler) {
     Scratch scratch(handler);
     const auto cached_input =
         collision_cache<CacheInput>(handler, Scratch::selected_capacity * InputRecord::word_count);
-    handler.parallel_for<CollisionBucketPartitionedKernel<
-        Spec, FieldCount, InputLayout, OutputLayout, InputRecord, OutputRecord, Partitions,
-        CacheInput, Output>>(
+    handler.parallel_for<CollisionBucketPartitionedKernel<Spec, FieldCount, InputLayout, OutputLayout, InputRecord,
+                                                          OutputRecord, Partitions, CacheInput, Output>>(
         sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(work_group)),
         [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const unsigned group = static_cast<unsigned>(item.get_group(0));
-          const unsigned bucket = group / Partitions;
-          const unsigned partition = group % Partitions;
-          const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
-          const unsigned width = static_cast<unsigned>(item.get_local_range(0));
-          const auto count = std::min(device_input_counts[bucket], InputLayout::bucket_slot_capacity);
-          const std::uint32_t base = bucket * InputLayout::bucket_slot_capacity;
-          scratch.clear(item);
-          for (unsigned i = lane; i < count; i += width) {
-            const unsigned bin =
-                InputLayout::local_bin(load_bucket_field(device_input[base + i], bucket, 0));
-            const unsigned slot = scratch.select(i, bin, partition);
-            if (slot < Scratch::selected_capacity) {
-              if constexpr (CacheInput) {
-                for (unsigned word = 0; word < InputRecord::word_count; ++word)
-                  cached_input[word * Scratch::selected_capacity + slot] =
-                      device_input[base + i].words[word];
-              }
-            }
+      const unsigned group = static_cast<unsigned>(item.get_group(0));
+      const unsigned bucket = group / Partitions;
+      const unsigned partition = group % Partitions;
+      const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
+      const unsigned width = static_cast<unsigned>(item.get_local_range(0));
+      const auto count = std::min(device_input_counts[bucket], InputLayout::bucket_slot_capacity);
+      const std::uint32_t base = bucket * InputLayout::bucket_slot_capacity;
+      scratch.clear(item);
+      for (unsigned i = lane; i < count; i += width) {
+        const unsigned bin = InputLayout::local_bin(load_bucket_field(device_input[base + i], bucket, 0));
+        const unsigned slot = scratch.select(i, bin, partition);
+        if (slot < Scratch::selected_capacity) {
+          if constexpr (CacheInput) {
+            for (unsigned word = 0; word < InputRecord::word_count; ++word)
+              cached_input[word * Scratch::selected_capacity + slot] = device_input[base + i].words[word];
           }
-          const unsigned selected_size = scratch.link(item, device_overflow_count);
-          for (unsigned ai = lane; ai < selected_size; ai += width) {
-            const unsigned a = scratch.selected[ai];
-            InputRecord a_record{};
-            if constexpr (CacheInput) {
-              for (unsigned word = 0; word < InputRecord::word_count; ++word)
-                a_record.words[word] = cached_input[word * Scratch::selected_capacity + ai];
-            } else {
-              a_record = device_input[base + a];
-            }
-            unsigned link = scratch.next[ai];
-            while (link != 0) {
-              const unsigned bi = link - 1u;
-              link = scratch.next[bi];
-              const unsigned b = scratch.selected[bi];
-              InputRecord b_record{};
-              if constexpr (CacheInput) {
-                for (unsigned word = 0; word < InputRecord::word_count; ++word)
-                  b_record.words[word] = cached_input[word * Scratch::selected_capacity + bi];
-              } else {
-                b_record = device_input[base + b];
-              }
-              OutputRecord collision{};
-              std::uint32_t next_field = 0;
-              if (!make_bucket_collision_unordered<Spec>(
-                      a_record, b_record, bucket, a, b, InputLayout::bucket_slot_capacity,
-                      collision, next_field))
-                continue;
-              append_bucket_record<OutputLayout>(device_output, device_output_counts,
-                                                 device_overflow_count, next_field, collision);
-            }
+        }
+      }
+      const unsigned selected_size = scratch.link(item, device_overflow_count);
+      for (unsigned ai = lane; ai < selected_size; ai += width) {
+        const unsigned a = scratch.selected[ai];
+        InputRecord a_record{};
+        if constexpr (CacheInput) {
+          for (unsigned word = 0; word < InputRecord::word_count; ++word)
+            a_record.words[word] = cached_input[word * Scratch::selected_capacity + ai];
+        } else {
+          a_record = device_input[base + a];
+        }
+        unsigned link = scratch.next[ai];
+        while (link != 0) {
+          const unsigned bi = link - 1u;
+          link = scratch.next[bi];
+          const unsigned b = scratch.selected[bi];
+          InputRecord b_record{};
+          if constexpr (CacheInput) {
+            for (unsigned word = 0; word < InputRecord::word_count; ++word)
+              b_record.words[word] = cached_input[word * Scratch::selected_capacity + bi];
+          } else {
+            b_record = device_input[base + b];
           }
-        });
+          OutputRecord collision{};
+          std::uint32_t next_field = 0;
+          if (!make_bucket_collision_unordered<Spec>(a_record, b_record, bucket, a, b,
+                                                     InputLayout::bucket_slot_capacity, collision, next_field))
+            continue;
+          append_bucket_record<OutputLayout>(device_output, device_output_counts, device_overflow_count, next_field,
+                                             collision);
+        }
+      }
+    });
   });
 }
 
 template <typename Spec, typename Layout, typename InputRecord> class ZeroRootBucketKernel;
 template <typename Spec, typename Layout, typename InputRecord>
 // Emit only zero-XOR root pairs; reservation counts may exceed capacity but writes never do.
-inline sycl::event submit_zero_root_round_bucketed(
-    sycl::queue& queue, const InputRecord* device_input,
-    const std::uint32_t* device_input_counts, EquihashRootRecord<Spec>* device_roots,
-    std::uint32_t* device_root_count, const std::uint32_t root_capacity) {
+inline sycl::event
+submit_zero_root_round_bucketed(sycl::queue& queue, const InputRecord* device_input,
+                                const std::uint32_t* device_input_counts, EquihashRootRecord<Spec>* device_roots,
+                                std::uint32_t* device_root_count, const std::uint32_t root_capacity) {
   const size_t global = static_cast<size_t>(Layout::bucket_count) * Layout::collision_work_group;
   return queue.submit([&](sycl::handler& h) {
     sycl::local_accessor<std::uint32_t, 1> bin_head(sycl::range<1>(Layout::local_bins), h);
-    sycl::local_accessor<std::uint16_t, 1> bin_next(
-        sycl::range<1>(Layout::bucket_slot_capacity), h);
+    sycl::local_accessor<std::uint16_t, 1> bin_next(sycl::range<1>(Layout::bucket_slot_capacity), h);
     h.parallel_for<ZeroRootBucketKernel<Spec, Layout, InputRecord>>(
-        sycl::nd_range<1>(sycl::range<1>(global),
-                          sycl::range<1>(Layout::collision_work_group)),
+        sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(Layout::collision_work_group)),
         [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const unsigned bucket = static_cast<unsigned>(item.get_group(0));
-          const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
-          const unsigned width = static_cast<unsigned>(item.get_local_range(0));
-          const auto count = std::min(device_input_counts[bucket], Layout::bucket_slot_capacity);
-          const std::uint32_t base = bucket * Layout::bucket_slot_capacity;
-          for (unsigned i = lane; i < Layout::local_bins; i += width) {
-            bin_head[i] = 0;
-          }
-          sycl::group_barrier(item.get_group());
-          for (unsigned i = lane; i < count; i += width) {
-            const unsigned bin =
-                Layout::local_bin(load_bucket_field(device_input[base + i], bucket, 0));
-            bin_next[i] = static_cast<std::uint16_t>(
-                local_atomic_u32(bin_head[bin]).exchange(i + 1u));
-          }
-          sycl::group_barrier(item.get_group());
-          for (unsigned a = lane; a < count; a += width) {
-            unsigned link = bin_next[a];
-            while (link != 0) {
-              const unsigned b = link - 1u;
-              link = bin_next[b];
-              EquihashRootRecord<Spec> root{};
-              if (!make_bucket_root_unordered<Spec>(
-                      device_input[base + a], device_input[base + b], bucket, a, b,
-                      Layout::bucket_slot_capacity, root))
-                continue;
-              const std::uint32_t output = global_atomic_u32(device_root_count[0]).fetch_add(1u);
-              if (output < root_capacity) {
-                device_roots[output] = root;
-              }
-            }
-          }
-        });
+      const unsigned bucket = static_cast<unsigned>(item.get_group(0));
+      const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
+      const unsigned width = static_cast<unsigned>(item.get_local_range(0));
+      const auto count = std::min(device_input_counts[bucket], Layout::bucket_slot_capacity);
+      const std::uint32_t base = bucket * Layout::bucket_slot_capacity;
+      for (unsigned i = lane; i < Layout::local_bins; i += width) { bin_head[i] = 0; }
+      sycl::group_barrier(item.get_group());
+      for (unsigned i = lane; i < count; i += width) {
+        const unsigned bin = Layout::local_bin(load_bucket_field(device_input[base + i], bucket, 0));
+        bin_next[i] = static_cast<std::uint16_t>(local_atomic_u32(bin_head[bin]).exchange(i + 1u));
+      }
+      sycl::group_barrier(item.get_group());
+      for (unsigned a = lane; a < count; a += width) {
+        unsigned link = bin_next[a];
+        while (link != 0) {
+          const unsigned b = link - 1u;
+          link = bin_next[b];
+          EquihashRootRecord<Spec> root{};
+          if (!make_bucket_root_unordered<Spec>(device_input[base + a], device_input[base + b], bucket, a, b,
+                                                Layout::bucket_slot_capacity, root))
+            continue;
+          const std::uint32_t output = global_atomic_u32(device_root_count[0]).fetch_add(1u);
+          if (output < root_capacity) { device_roots[output] = root; }
+        }
+      }
+    });
   });
 }
 
 template <typename Layout> class SumBucketCountsKernel;
 template <typename Layout>
 // Sum stored rows rather than overflow reservations for diagnostic round totals.
-inline sycl::event submit_sum_bucket_counts(sycl::queue& queue,
-                                            const std::uint32_t* device_counts,
+inline sycl::event submit_sum_bucket_counts(sycl::queue& queue, const std::uint32_t* device_counts,
                                             std::uint32_t* device_total) {
   constexpr unsigned width = 256;
   return queue.submit([&](sycl::handler& h) {
     sycl::local_accessor<std::uint32_t, 1> sums(sycl::range<1>(width), h);
-    h.parallel_for<SumBucketCountsKernel<Layout>>(
-        sycl::nd_range<1>(sycl::range<1>(width), sycl::range<1>(width)),
-        [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
-          std::uint32_t sum = 0;
-          for (unsigned bucket = lane; bucket < Layout::bucket_count; bucket += width)
-            sum += device_counts[bucket] < Layout::bucket_slot_capacity
-                       ? device_counts[bucket] : Layout::bucket_slot_capacity;
-          sums[lane] = sum;
-          for (unsigned stride = width / 2; stride != 0; stride /= 2) {
-            sycl::group_barrier(item.get_group());
-            if (lane < stride) {
-              sums[lane] += sums[lane + stride];
-            }
-          }
-          if (lane == 0) {
-            device_total[0] = sums[0];
-          }
-        });
+    h.parallel_for<SumBucketCountsKernel<Layout>>(sycl::nd_range<1>(sycl::range<1>(width), sycl::range<1>(width)),
+                                                  [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+      const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
+      std::uint32_t sum = 0;
+      for (unsigned bucket = lane; bucket < Layout::bucket_count; bucket += width)
+        sum +=
+            device_counts[bucket] < Layout::bucket_slot_capacity ? device_counts[bucket] : Layout::bucket_slot_capacity;
+      sums[lane] = sum;
+      for (unsigned stride = width / 2; stride != 0; stride /= 2) {
+        sycl::group_barrier(item.get_group());
+        if (lane < stride) { sums[lane] += sums[lane + stride]; }
+      }
+      if (lane == 0) { device_total[0] = sums[0]; }
+    });
   });
 }
 
-template <typename Spec, typename Round2, typename Round3, typename Round4>
-class RecoverRootLeavesKernel;
+template <typename Spec, typename Round2, typename Round3, typename Round4> class RecoverRootLeavesKernel;
 // Expand one provenance layer: replace each of `count` record slots by its two parent references,
 // doubling `count`. A slot outside the arena rejects the candidate before it is dereferenced.
 template <typename Record>
-inline bool expand_recovery_round(const Record* records, std::uint32_t* current,
-                                  std::uint32_t* next, unsigned& count,
+inline bool expand_recovery_round(const Record* records, std::uint32_t* current, std::uint32_t* next, unsigned& count,
                                   const std::uint32_t arena_capacity) {
   for (unsigned i = 0; i < count; ++i) {
     if (current[i] >= arena_capacity) return false;
@@ -1023,17 +914,15 @@ inline bool expand_recovery_round(const Record* records, std::uint32_t* current,
     next[2 * i + 1] = load_bucket_parent(record, true);
   }
   count *= 2;
-  for (unsigned i = 0; i < count; ++i) {
-    current[i] = next[i];
-  }
+  for (unsigned i = 0; i < count; ++i) { current[i] = next[i]; }
   return true;
 }
 
 template <typename Record>
 // Expand one split-record provenance layer only after checking every parent reference.
-inline bool expand_split_recovery_round(
-    const SplitRecordHead* heads, const std::uint32_t* tails, std::uint32_t* current,
-    std::uint32_t* next, unsigned& count, const std::uint32_t arena_capacity) {
+inline bool expand_split_recovery_round(const SplitRecordHead* heads, const std::uint32_t* tails,
+                                        std::uint32_t* current, std::uint32_t* next, unsigned& count,
+                                        const std::uint32_t arena_capacity) {
   for (unsigned i = 0; i < count; ++i) {
     if (current[i] >= arena_capacity) return false;
     const auto record = load_split_record<Record>(heads, tails, current[i]);
@@ -1041,104 +930,92 @@ inline bool expand_split_recovery_round(
     next[2 * i + 1] = load_bucket_collision_parent(record, true);
   }
   count *= 2;
-  for (unsigned i = 0; i < count; ++i) {
-    current[i] = next[i];
-  }
+  for (unsigned i = 0; i < count; ++i) { current[i] = next[i]; }
   return true;
 }
 
-template <typename Spec, unsigned Level0LocalBits, typename Round1, typename Round2,
-          typename Round3, typename Round4>
+template <typename Spec, unsigned Level0LocalBits, typename Round1, typename Round2, typename Round3, typename Round4>
 // Expand bounded parent trees and canonicalize recovered leaf subtrees before independent verification.
-inline sycl::event submit_recover_root_leaves(
-    sycl::queue& queue, const SplitRecordHead* level0_heads, const std::uint32_t* level0_tails,
-    const SplitRecordHead* round1_heads, const std::uint32_t* round1_tails,
-    const Round2* round2, const Round3* round3, const Round4* round4,
-    const EquihashRootRecord<Spec>* roots,
-    const std::uint32_t* candidate_count, std::uint32_t* leaves, std::uint8_t* valid,
-    const std::uint32_t candidate_begin, const std::uint32_t candidate_size,
-    const std::uint32_t initial_capacity,
-    const std::uint32_t later_capacity) {
+inline sycl::event
+submit_recover_root_leaves(sycl::queue& queue, const SplitRecordHead* level0_heads, const std::uint32_t* level0_tails,
+                           const SplitRecordHead* round1_heads, const std::uint32_t* round1_tails, const Round2* round2,
+                           const Round3* round3, const Round4* round4, const EquihashRootRecord<Spec>* roots,
+                           const std::uint32_t* candidate_count, std::uint32_t* leaves, std::uint8_t* valid,
+                           const std::uint32_t candidate_begin, const std::uint32_t candidate_size,
+                           const std::uint32_t initial_capacity, const std::uint32_t later_capacity) {
   return queue.parallel_for<RecoverRootLeavesKernel<Spec, Round2, Round3, Round4>>(
       sycl::range<1>(candidate_size), [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-        const unsigned candidate = candidate_begin + static_cast<unsigned>(id[0]);
-        if (candidate >= candidate_count[0]) {
-          valid[candidate] = 0;
-          return;
-        }
-        std::uint32_t current[Spec::proof_indices], next[Spec::proof_indices];
-        bool ok = true;
-        const auto& root = roots[candidate];
-        current[0] = load_collision_left<Spec, 1>(root);
-        current[1] = load_collision_right<Spec, 1>(root);
-        unsigned count = 2;
-        ok = ok && expand_recovery_round(round4, current, next, count, later_capacity);
-        ok = ok && expand_recovery_round(round3, current, next, count, later_capacity);
-        ok = ok && expand_recovery_round(round2, current, next, count, later_capacity);
-        ok = ok && expand_split_recovery_round<Round1>(
-                       round1_heads, round1_tails, current, next, count, initial_capacity);
-        for (unsigned i = 0; ok && i < count; ++i) {
-          ok = current[i] < initial_capacity;
-          if (ok) {
-            const auto record = load_split_record<PackedBucketLevel0Record<Spec, Level0LocalBits>>(
-                level0_heads, level0_tails, current[i]);
-            leaves[candidate * Spec::proof_indices + i] = load_bucket_level0_leaf(record);
-          }
-        }
-        if (ok)
-          pow::canonicalize_leaves<Spec::k>(leaves + candidate * Spec::proof_indices);
-        valid[candidate] = ok;
-      });
+    const unsigned candidate = candidate_begin + static_cast<unsigned>(id[0]);
+    if (candidate >= candidate_count[0]) {
+      valid[candidate] = 0;
+      return;
+    }
+    std::uint32_t current[Spec::proof_indices], next[Spec::proof_indices];
+    bool ok = true;
+    const auto& root = roots[candidate];
+    current[0] = load_collision_left<Spec, 1>(root);
+    current[1] = load_collision_right<Spec, 1>(root);
+    unsigned count = 2;
+    ok = ok && expand_recovery_round(round4, current, next, count, later_capacity);
+    ok = ok && expand_recovery_round(round3, current, next, count, later_capacity);
+    ok = ok && expand_recovery_round(round2, current, next, count, later_capacity);
+    ok = ok && expand_split_recovery_round<Round1>(round1_heads, round1_tails, current, next, count, initial_capacity);
+    for (unsigned i = 0; ok && i < count; ++i) {
+      ok = current[i] < initial_capacity;
+      if (ok) {
+        const auto record =
+            load_split_record<PackedBucketLevel0Record<Spec, Level0LocalBits>>(level0_heads, level0_tails, current[i]);
+        leaves[candidate * Spec::proof_indices + i] = load_bucket_level0_leaf(record);
+      }
+    }
+    if (ok) pow::canonicalize_leaves<Spec::k>(leaves + candidate * Spec::proof_indices);
+    valid[candidate] = ok;
+  });
 }
 
 template <typename Spec> class HashRecoveredLeavesKernel;
 template <typename Spec> class VerifyRecoveredLeavesKernel;
 template <typename Spec>
 // Rehash recovered leaves and verify their complete collision tree; invalid roots remain rejected.
-inline sycl::event submit_verify_recovered_leaves(
-    sycl::queue& queue, const std::uint8_t* header, const std::uint64_t* midstate,
-    const std::uint32_t* candidate_count, const std::uint32_t* leaves,
-    std::uint32_t* fields, std::uint8_t* valid, const std::uint32_t candidate_begin,
-    const std::uint32_t candidate_size) {
+inline sycl::event submit_verify_recovered_leaves(sycl::queue& queue, const std::uint8_t* header,
+                                                  const std::uint64_t* midstate, const std::uint32_t* candidate_count,
+                                                  const std::uint32_t* leaves, std::uint32_t* fields,
+                                                  std::uint8_t* valid, const std::uint32_t candidate_begin,
+                                                  const std::uint32_t candidate_size) {
   // Every caller's queue is in order, so the verify kernel below sees the fields this one writes.
-  queue.parallel_for<HashRecoveredLeavesKernel<Spec>>(
-      sycl::range<1>(candidate_size * Spec::proof_indices),
-      [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-        const unsigned local_item = static_cast<unsigned>(id[0]);
-        const unsigned candidate = candidate_begin + local_item / Spec::proof_indices;
-        const unsigned item = candidate * Spec::proof_indices + local_item % Spec::proof_indices;
-        if (candidate >= candidate_count[0] || !valid[candidate]) return;
-        Row<Spec> row{};
-        row_from_index_midstate<Spec>(midstate, header, leaves[item], row);
-        for (unsigned field = 0; field < Spec::rounds; ++field)
-          fields[item * Spec::rounds + field] = row.fields[field];
-      });
-  return queue.parallel_for<VerifyRecoveredLeavesKernel<Spec>>(
-      sycl::range<1>(candidate_size), [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-        const unsigned candidate = candidate_begin + static_cast<unsigned>(id[0]);
-        if (candidate >= candidate_count[0] || !valid[candidate]) return;
-        const unsigned leaf_base = candidate * Spec::proof_indices;
-        bool ok = pow::leaves_distinct(leaves + leaf_base, Spec::proof_indices);
-        for (unsigned level = 0; ok && level < Spec::k; ++level) {
-          const unsigned half = 1u << level, step = 2u * half;
-          const unsigned active_fields = Spec::rounds - level;
-          for (unsigned begin = 0; ok && begin < Spec::proof_indices; begin += step) {
-            const unsigned left = (leaf_base + begin) * Spec::rounds;
-            const unsigned right = (leaf_base + begin + half) * Spec::rounds;
-            if (fields[left] != fields[right] ||
-                leaves[leaf_base + begin] >= leaves[leaf_base + begin + half]) {
-              ok = false;
-              break;
-            }
-            for (unsigned field = 0; field + 1 < active_fields; ++field)
-              fields[left + field] = fields[left + field + 1] ^ fields[right + field + 1];
-          }
+  queue.parallel_for<HashRecoveredLeavesKernel<Spec>>(sycl::range<1>(candidate_size * Spec::proof_indices),
+                                                      [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+    const unsigned local_item = static_cast<unsigned>(id[0]);
+    const unsigned candidate = candidate_begin + local_item / Spec::proof_indices;
+    const unsigned item = candidate * Spec::proof_indices + local_item % Spec::proof_indices;
+    if (candidate >= candidate_count[0] || !valid[candidate]) return;
+    Row<Spec> row{};
+    row_from_index_midstate<Spec>(midstate, header, leaves[item], row);
+    for (unsigned field = 0; field < Spec::rounds; ++field) fields[item * Spec::rounds + field] = row.fields[field];
+  });
+  return queue.parallel_for<VerifyRecoveredLeavesKernel<Spec>>(sycl::range<1>(candidate_size),
+                                                               [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+    const unsigned candidate = candidate_begin + static_cast<unsigned>(id[0]);
+    if (candidate >= candidate_count[0] || !valid[candidate]) return;
+    const unsigned leaf_base = candidate * Spec::proof_indices;
+    bool ok = pow::leaves_distinct(leaves + leaf_base, Spec::proof_indices);
+    for (unsigned level = 0; ok && level < Spec::k; ++level) {
+      const unsigned half = 1u << level, step = 2u * half;
+      const unsigned active_fields = Spec::rounds - level;
+      for (unsigned begin = 0; ok && begin < Spec::proof_indices; begin += step) {
+        const unsigned left = (leaf_base + begin) * Spec::rounds;
+        const unsigned right = (leaf_base + begin + half) * Spec::rounds;
+        if (fields[left] != fields[right] || leaves[leaf_base + begin] >= leaves[leaf_base + begin + half]) {
+          ok = false;
+          break;
         }
-        if (ok) {
-          ok = fields[leaf_base * Spec::rounds] == 0;
-        }
-        valid[candidate] = ok;
-      });
+        for (unsigned field = 0; field + 1 < active_fields; ++field)
+          fields[left + field] = fields[left + field + 1] ^ fields[right + field + 1];
+      }
+    }
+    if (ok) { ok = fields[leaf_base * Spec::rounds] == 0; }
+    valid[candidate] = ok;
+  });
 }
 
-}  // namespace mom_equihash
+} // namespace mom_equihash

@@ -310,9 +310,7 @@ function cleanEnvironment(input, plan, helperDirectory) {
 
 /** Only immediate shared libraries under the pinned native LLVM runtime roots are admitted.
  * @param {ReturnType<typeof windowsComgrSdkPlan>} plan @returns {string[]} */
-function nativeRuntimeInputs(plan) {
-  return nativeRuntimeLibraries(plan.nativeRuntimeRoots, "Windows COMGR");
-}
+function nativeRuntimeInputs(plan) {return nativeRuntimeLibraries(plan.nativeRuntimeRoots, "Windows COMGR");}
 
 /** Verify both CMake's compiler identity and the selected oneAPI 2026.2 version.
  * @param {string} build */

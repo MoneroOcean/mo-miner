@@ -72,6 +72,4 @@ function main(args) {
 
 module.exports = {runtimeLocation, admitCandidate, admitBinary, main};
 
-if (require.main === module) {
-  runNativeCiCli(() => main(process.argv.slice(2)));
-}
+if (require.main === module) {runNativeCiCli(() => main(process.argv.slice(2)));}

@@ -5,13 +5,29 @@
 
 static unsigned queries, selected, events, modules, primaries;
 struct Driver {
-  static Driver& instance() {++queries; static Driver driver; return driver;}
-  bool basic_available() const {return true;}
-  bool extended_available() const {return true;}
-  int (*set_current)(void*) = +[](void*) {++selected; return 0;};
-  int (*event_destroy)(void*) = +[](void*) {++events; return 0;};
-  int (*module_unload)(void*) = +[](void*) {++modules; return 0;};
-  int (*release_primary)(int) = +[](int) {++primaries; return 0;};
+  static Driver& instance() {
+    ++queries;
+    static Driver driver;
+    return driver;
+  }
+  bool basic_available() const { return true; }
+  bool extended_available() const { return true; }
+  int (*set_current)(void*) = +[](void*) {
+    ++selected;
+    return 0;
+  };
+  int (*event_destroy)(void*) = +[](void*) {
+    ++events;
+    return 0;
+  };
+  int (*module_unload)(void*) = +[](void*) {
+    ++modules;
+    return 0;
+  };
+  int (*release_primary)(int) = +[](int) {
+    ++primaries;
+    return 0;
+  };
 };
 using CnGpuCudaDriverApi = Driver;
 using PearlHashCudaDriverApi = Driver;
@@ -34,11 +50,12 @@ int main(int argc, char** argv) try {
   state.started = mode == 5 || mode == 6 ? &state : nullptr;
 #endif
   const bool owned = state.module || state.done || state.context || state.retained_primary || state.started;
-  state.release(); state.release();
+  state.release();
+  state.release();
   if (queries != unsigned(owned) || selected != unsigned(mode == 3 || mode == 6) ||
       events != unsigned(mode == 2 || mode == 6) + unsigned(MOM_TEST_PEARL && (mode == 5 || mode == 6)) ||
-      modules != unsigned(mode == 1 || mode == 6) || primaries != unsigned(mode == 4 || mode == 6) ||
-      state.module || state.done || state.context || state.retained_primary || state.enabled)
+      modules != unsigned(mode == 1 || mode == 6) || primaries != unsigned(mode == 4 || mode == 6) || state.module ||
+      state.done || state.context || state.retained_primary || state.enabled)
     throw std::runtime_error("Cleanup probed an unused driver or changed partial-resource ownership");
 #if MOM_TEST_PEARL
   if (state.started || state.checked || state.packed || state.compact || state.selector_kernel)

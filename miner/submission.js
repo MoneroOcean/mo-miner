@@ -3,9 +3,7 @@
 // Pool and job hex fields may carry a 0x prefix. A missing or non-string value yields "", which
 // every caller then rejects through its own length or digit check.
 /** @param {unknown} value */
-function hexWithoutPrefix(value) {
-  return typeof value === "string" ? value.replace(/^0x/i, "") : "";
-}
+function hexWithoutPrefix(value) {return typeof value === "string" ? value.replace(/^0x/i, "") : "";}
 
 /** @param {unknown} value */
 function normalizedFullNonce(value) {
@@ -56,12 +54,7 @@ function nexaSubmitParams(pool, job, value) {
     // fixed extranonce(4) || complete worker nonce(8).
     return [pool.login, job.job_id, extraNonce, "00000000", nonce];
   }
-  return [
-    pool.login,
-    job.job_id,
-    extraNonce + nonce,
-    hexWithoutPrefix(job.ntime),
-  ];
+  return [pool.login, job.job_id, extraNonce + nonce, hexWithoutPrefix(job.ntime)];
 }
 
 // The submit nonce2 = the 32-byte header nonce after the pool's nonce1 prefix. The header nonce is
@@ -87,11 +80,7 @@ function equihashNonce2(job, nonceHex) {
 
 // A native ZIP-301 proof includes its canonical CompactSize prefix.
 /** @type {ReadonlyMap<string, [number, string]>} */
-const equihashProofs = new Map([
-  ["zelhash", [52, "34"]],
-  ["zhash", [100, "64"]],
-  ["equihash192_7", [400, "fd9001"]],
-]);
+const equihashProofs = new Map([["zelhash", [52, "34"]], ["zhash", [100, "64"]], ["equihash192_7", [400, "fd9001"]]]);
 
 /** @param {Pick<PoolConfig, "login">} pool @param {PoolJob} job
  * @param {Pick<WorkerResult, "nonce" | "solution">} value */
@@ -102,8 +91,7 @@ function equihashSubmitParams(pool, job, value) {
   const [bytes, prefix] = layout;
   if (solution.length !== bytes * 2 + prefix.length ||
       solution.slice(0, prefix.length).toLowerCase() !== prefix) {return null;}
-  return [pool.login, job.job_id, hexWithoutPrefix(job.ntime),
-    equihashNonce2(job, value.nonce), solution];
+  return [pool.login, job.job_id, hexWithoutPrefix(job.ntime), equihashNonce2(job, value.nonce), solution];
 }
 
 // Wallet and worker for the PearlHash and XELIS mining.authorize (XELIS submits repeat the worker,

@@ -19,9 +19,7 @@ function npmEnvironment(original, platform = "linux") {
   while (true) {
     prefix.push(api.resolve(directory, "node_modules", ".bin"));
     const parent = api.dirname(directory);
-    if (parent === directory) {
-      break;
-    }
+    if (parent === directory) {break;}
     directory = parent;
   }
   prefix.push(api.resolve(api.dirname(npmCli), "../node_modules/@npmcli/run-script/lib/node-gyp-bin"));
@@ -117,9 +115,7 @@ test.describe("Build environment normalization", () => {
     const env = {...process.env};
     // npm merges case-insensitive PATH keys; this fixture supplies one fresh key.
     for (const key of Object.keys(env)) {
-      if (/^path$/i.test(key)) {
-        delete env[key];
-      }
+      if (/^path$/i.test(key)) {delete env[key];}
     }
     Object.assign(env, fixture);
     const plain = spawnSync(process.execPath, [helper, "--path"], {env, encoding: "utf8", timeout: 5000});

@@ -487,9 +487,7 @@ function createGpuAppdbDirectory() {
 /** @param {unknown} error @param {string} directory @returns {Error} */
 function preserveGpuAppdbError(error, directory) {
   const failure = error instanceof Error ? error : new Error("Native GPU qualification failed");
-  if (!failure.message.includes(directory)) {
-    failure.message += "; ACPP AppDB cache preserved at " + directory;
-  }
+  if (!failure.message.includes(directory)) {failure.message += "; ACPP AppDB cache preserved at " + directory;}
   return failure;
 }
 
@@ -526,9 +524,7 @@ function snapshotFile(file, platform, label, singleLink = false) {
   const info = regularPath(file, file, platform, label);
   if (singleLink && info.nlink !== 1) {throw new Error("Native archive " + label + " must not be hard-linked");}
   const hash = fileHash(file), after = regularPath(file, file, platform, label);
-  if (!sameFileIdentity(after, info)) {
-    throw new Error("Native archive " + label + " changed while being inspected");
-  }
+  if (!sameFileIdentity(after, info)) {throw new Error("Native archive " + label + " changed while being inspected");}
   return {...info, hash};
 }
 

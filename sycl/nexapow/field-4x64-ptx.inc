@@ -19,94 +19,82 @@
 
 #include <stdint.h>
 
-#define MOM_NEXA_F64_PTX_UADDO(c, a, b)                                                            \
-  asm volatile("add.cc.u64 %0, %1, %2;" : "=l"(c) : "l"(a), "l"(b) : "memory");
-#define MOM_NEXA_F64_PTX_UADDC(c, a, b)                                                            \
-  asm volatile("addc.cc.u64 %0, %1, %2;" : "=l"(c) : "l"(a), "l"(b) : "memory");
-#define MOM_NEXA_F64_PTX_UADD(c, a, b)                                                             \
-  asm volatile("addc.u64 %0, %1, %2;" : "=l"(c) : "l"(a), "l"(b));
+#define MOM_NEXA_F64_PTX_UADDO(c, a, b) asm volatile("add.cc.u64 %0, %1, %2;" : "=l"(c) : "l"(a), "l"(b) : "memory");
+#define MOM_NEXA_F64_PTX_UADDC(c, a, b) asm volatile("addc.cc.u64 %0, %1, %2;" : "=l"(c) : "l"(a), "l"(b) : "memory");
+#define MOM_NEXA_F64_PTX_UADD(c, a, b)  asm volatile("addc.u64 %0, %1, %2;" : "=l"(c) : "l"(a), "l"(b));
 
-#define MOM_NEXA_F64_PTX_UADDO1(c, a)                                                              \
-  asm volatile("add.cc.u64 %0, %0, %1;" : "+l"(c) : "l"(a) : "memory");
-#define MOM_NEXA_F64_PTX_UADDC1(c, a)                                                              \
-  asm volatile("addc.cc.u64 %0, %0, %1;" : "+l"(c) : "l"(a) : "memory");
-#define MOM_NEXA_F64_PTX_UADD1(c, a) asm volatile("addc.u64 %0, %0, %1;" : "+l"(c) : "l"(a));
+#define MOM_NEXA_F64_PTX_UADDO1(c, a) asm volatile("add.cc.u64 %0, %0, %1;" : "+l"(c) : "l"(a) : "memory");
+#define MOM_NEXA_F64_PTX_UADDC1(c, a) asm volatile("addc.cc.u64 %0, %0, %1;" : "+l"(c) : "l"(a) : "memory");
+#define MOM_NEXA_F64_PTX_UADD1(c, a)  asm volatile("addc.u64 %0, %0, %1;" : "+l"(c) : "l"(a));
 
-#define MOM_NEXA_F64_PTX_USUBO(c, a, b)                                                            \
-  asm volatile("sub.cc.u64 %0, %1, %2;" : "=l"(c) : "l"(a), "l"(b) : "memory");
-#define MOM_NEXA_F64_PTX_USUBC(c, a, b)                                                            \
-  asm volatile("subc.cc.u64 %0, %1, %2;" : "=l"(c) : "l"(a), "l"(b) : "memory");
-#define MOM_NEXA_F64_PTX_USUB(c, a, b)                                                             \
-  asm volatile("subc.u64 %0, %1, %2;" : "=l"(c) : "l"(a), "l"(b));
+#define MOM_NEXA_F64_PTX_USUBO(c, a, b) asm volatile("sub.cc.u64 %0, %1, %2;" : "=l"(c) : "l"(a), "l"(b) : "memory");
+#define MOM_NEXA_F64_PTX_USUBC(c, a, b) asm volatile("subc.cc.u64 %0, %1, %2;" : "=l"(c) : "l"(a), "l"(b) : "memory");
+#define MOM_NEXA_F64_PTX_USUB(c, a, b)  asm volatile("subc.u64 %0, %1, %2;" : "=l"(c) : "l"(a), "l"(b));
 
-#define MOM_NEXA_F64_PTX_USUBO1(c, a)                                                              \
-  asm volatile("sub.cc.u64 %0, %0, %1;" : "+l"(c) : "l"(a) : "memory");
-#define MOM_NEXA_F64_PTX_USUBC1(c, a)                                                              \
-  asm volatile("subc.cc.u64 %0, %0, %1;" : "+l"(c) : "l"(a) : "memory");
-#define MOM_NEXA_F64_PTX_USUB1(c, a) asm volatile("subc.u64 %0, %0, %1;" : "+l"(c) : "l"(a));
+#define MOM_NEXA_F64_PTX_USUBO1(c, a) asm volatile("sub.cc.u64 %0, %0, %1;" : "+l"(c) : "l"(a) : "memory");
+#define MOM_NEXA_F64_PTX_USUBC1(c, a) asm volatile("subc.cc.u64 %0, %0, %1;" : "+l"(c) : "l"(a) : "memory");
+#define MOM_NEXA_F64_PTX_USUB1(c, a)  asm volatile("subc.u64 %0, %0, %1;" : "+l"(c) : "l"(a));
 
-#define MOM_NEXA_F64_PTX_UMULLO(lo, a, b)                                                          \
-  asm volatile("mul.lo.u64 %0, %1, %2;" : "=l"(lo) : "l"(a), "l"(b));
-#define MOM_NEXA_F64_PTX_UMULHI(hi, a, b)                                                          \
-  asm volatile("mul.hi.u64 %0, %1, %2;" : "=l"(hi) : "l"(a), "l"(b));
-#define MOM_NEXA_F64_PTX_MADDO(r, a, b, c)                                                         \
+#define MOM_NEXA_F64_PTX_UMULLO(lo, a, b) asm volatile("mul.lo.u64 %0, %1, %2;" : "=l"(lo) : "l"(a), "l"(b));
+#define MOM_NEXA_F64_PTX_UMULHI(hi, a, b) asm volatile("mul.hi.u64 %0, %1, %2;" : "=l"(hi) : "l"(a), "l"(b));
+#define MOM_NEXA_F64_PTX_MADDO(r, a, b, c) \
   asm volatile("mad.hi.cc.u64 %0, %1, %2, %3;" : "=l"(r) : "l"(a), "l"(b), "l"(c) : "memory");
-#define MOM_NEXA_F64_PTX_MADDC(r, a, b, c)                                                         \
+#define MOM_NEXA_F64_PTX_MADDC(r, a, b, c) \
   asm volatile("madc.hi.cc.u64 %0, %1, %2, %3;" : "=l"(r) : "l"(a), "l"(b), "l"(c) : "memory");
-#define MOM_NEXA_F64_PTX_MADD(r, a, b, c)                                                          \
+#define MOM_NEXA_F64_PTX_MADD(r, a, b, c) \
   asm volatile("madc.hi.u64 %0, %1, %2, %3;" : "=l"(r) : "l"(a), "l"(b), "l"(c));
-#define MOM_NEXA_F64_PTX_MADDS(r, a, b, c)                                                         \
+#define MOM_NEXA_F64_PTX_MADDS(r, a, b, c) \
   asm volatile("madc.hi.s64 %0, %1, %2, %3;" : "=l"(r) : "l"(a), "l"(b), "l"(c));
 
-#define MOM_NEXA_F64_PTX_SUBP(r)                                                                   \
-  {                                                                                                \
-    MOM_NEXA_F64_PTX_USUBO1(r[0], 0xFFFFFFFEFFFFFC2FULL);                                          \
-    MOM_NEXA_F64_PTX_USUBC1(r[1], 0xFFFFFFFFFFFFFFFFULL);                                          \
-    MOM_NEXA_F64_PTX_USUBC1(r[2], 0xFFFFFFFFFFFFFFFFULL);                                          \
-    MOM_NEXA_F64_PTX_USUBC1(r[3], 0xFFFFFFFFFFFFFFFFULL);                                          \
-    MOM_NEXA_F64_PTX_USUB1(r[4], 0ULL);                                                            \
+#define MOM_NEXA_F64_PTX_SUBP(r)                          \
+  {                                                       \
+    MOM_NEXA_F64_PTX_USUBO1(r[0], 0xFFFFFFFEFFFFFC2FULL); \
+    MOM_NEXA_F64_PTX_USUBC1(r[1], 0xFFFFFFFFFFFFFFFFULL); \
+    MOM_NEXA_F64_PTX_USUBC1(r[2], 0xFFFFFFFFFFFFFFFFULL); \
+    MOM_NEXA_F64_PTX_USUBC1(r[3], 0xFFFFFFFFFFFFFFFFULL); \
+    MOM_NEXA_F64_PTX_USUB1(r[4], 0ULL);                   \
   }
 
-#define MOM_NEXA_F64_PTX_MM64 0xD838091DD2253531ULL
+#define MOM_NEXA_F64_PTX_MM64    0xD838091DD2253531ULL
 #define MOM_NEXA_F64_PTX_NBBLOCK 5
-#define MOM_NEXA_F64_PTX_MSK62 0x3FFFFFFFFFFFFFFFULL
+#define MOM_NEXA_F64_PTX_MSK62   0x3FFFFFFFFFFFFFFFULL
 
 #define MOM_NEXA_F64_PTX_IS_NEGATIVE(x) (((int64_t)(x[4])) < 0LL)
-#define MOM_NEXA_F64_PTX_IS_ZERO(a) ((a[4] | a[3] | a[2] | a[1] | a[0]) == 0ULL)
-#define MOM_NEXA_F64_PTX_IS_ONE(a)                                                                 \
+#define MOM_NEXA_F64_PTX_IS_ZERO(a)     ((a[4] | a[3] | a[2] | a[1] | a[0]) == 0ULL)
+#define MOM_NEXA_F64_PTX_IS_ONE(a) \
   ((a[4] == 0ULL) && (a[3] == 0ULL) && (a[2] == 0ULL) && (a[1] == 0ULL) && (a[0] == 1ULL))
 #define MOM_NEXA_F64_PTX_SLEFT128(a, b, n) (((b) << (n)) | ((a) >> (64 - (n))))
 
-#define MOM_NEXA_F64_PTX_ADDP(r)                                                                   \
-  {                                                                                                \
-    MOM_NEXA_F64_PTX_UADDO1(r[0], 0xFFFFFFFEFFFFFC2FULL);                                          \
-    MOM_NEXA_F64_PTX_UADDC1(r[1], 0xFFFFFFFFFFFFFFFFULL);                                          \
-    MOM_NEXA_F64_PTX_UADDC1(r[2], 0xFFFFFFFFFFFFFFFFULL);                                          \
-    MOM_NEXA_F64_PTX_UADDC1(r[3], 0xFFFFFFFFFFFFFFFFULL);                                          \
-    MOM_NEXA_F64_PTX_UADD1(r[4], 0ULL);                                                            \
+#define MOM_NEXA_F64_PTX_ADDP(r)                          \
+  {                                                       \
+    MOM_NEXA_F64_PTX_UADDO1(r[0], 0xFFFFFFFEFFFFFC2FULL); \
+    MOM_NEXA_F64_PTX_UADDC1(r[1], 0xFFFFFFFFFFFFFFFFULL); \
+    MOM_NEXA_F64_PTX_UADDC1(r[2], 0xFFFFFFFFFFFFFFFFULL); \
+    MOM_NEXA_F64_PTX_UADDC1(r[3], 0xFFFFFFFFFFFFFFFFULL); \
+    MOM_NEXA_F64_PTX_UADD1(r[4], 0ULL);                   \
   }
 
-#define MOM_NEXA_F64_PTX_NEG(r)                                                                    \
-  {                                                                                                \
-    MOM_NEXA_F64_PTX_USUBO(r[0], 0ULL, r[0]);                                                      \
-    MOM_NEXA_F64_PTX_USUBC(r[1], 0ULL, r[1]);                                                      \
-    MOM_NEXA_F64_PTX_USUBC(r[2], 0ULL, r[2]);                                                      \
-    MOM_NEXA_F64_PTX_USUBC(r[3], 0ULL, r[3]);                                                      \
-    MOM_NEXA_F64_PTX_USUB(r[4], 0ULL, r[4]);                                                       \
+#define MOM_NEXA_F64_PTX_NEG(r)               \
+  {                                           \
+    MOM_NEXA_F64_PTX_USUBO(r[0], 0ULL, r[0]); \
+    MOM_NEXA_F64_PTX_USUBC(r[1], 0ULL, r[1]); \
+    MOM_NEXA_F64_PTX_USUBC(r[2], 0ULL, r[2]); \
+    MOM_NEXA_F64_PTX_USUBC(r[3], 0ULL, r[3]); \
+    MOM_NEXA_F64_PTX_USUB(r[4], 0ULL, r[4]);  \
   }
 
-#define MOM_NEXA_F64_PTX_LOAD(r, a)                                                                \
-  {                                                                                                \
-    (r)[0] = (a)[0];                                                                               \
-    (r)[1] = (a)[1];                                                                               \
-    (r)[2] = (a)[2];                                                                               \
-    (r)[3] = (a)[3];                                                                               \
-    (r)[4] = (a)[4];                                                                               \
+#define MOM_NEXA_F64_PTX_LOAD(r, a) \
+  {                                 \
+    (r)[0] = (a)[0];                \
+    (r)[1] = (a)[1];                \
+    (r)[2] = (a)[2];                \
+    (r)[3] = (a)[3];                \
+    (r)[4] = (a)[4];                \
   }
 
-#define MOM_NEXA_F64_PTX_SWAP(tmp, x, y)                                                           \
-  tmp = x;                                                                                         \
-  x = y;                                                                                           \
+#define MOM_NEXA_F64_PTX_SWAP(tmp, x, y) \
+  tmp = x;                               \
+  x = y;                                 \
   y = tmp;
 
 namespace mom_nexa_field64_ptx {
@@ -131,8 +119,7 @@ inline void mom_nexa_field64_ptx_shift_r62(uint64_t dest[5], uint64_t r[5], uint
 }
 
 // Multiply extended divstep limbs by a bounded signed matrix coefficient.
-template <bool WithCarry = false>
-inline auto mom_nexa_field64_ptx_imult(uint64_t* r, uint64_t* a, int64_t b) {
+template <bool WithCarry = false> inline auto mom_nexa_field64_ptx_imult(uint64_t* r, uint64_t* a, int64_t b) {
   uint64_t t[MOM_NEXA_F64_PTX_NBBLOCK];
 
   if (b < 0) {
@@ -166,8 +153,7 @@ inline auto mom_nexa_field64_ptx_imult(uint64_t* r, uint64_t* a, int64_t b) {
 
 // Form the extended limb product of a scalar with the secp256k1 field modulus.
 inline void mom_nexa_field64_ptx_mul_p(uint64_t* r, uint64_t a) {
-  uint64_t ah;
-  uint64_t al;
+  uint64_t ah, al;
 
   MOM_NEXA_F64_PTX_UMULLO(al, a, 0x1000003D1ULL);
   MOM_NEXA_F64_PTX_UMULHI(ah, a, 0x1000003D1ULL);
@@ -200,25 +186,20 @@ inline uint32_t mom_nexa_field64_ptx_ctz(uint64_t x) {
 }
 
 // Batch 62 binary-GCD steps into the signed transformation matrix used for field inversion.
-inline void mom_nexa_field64_ptx_div_step62(uint64_t u[5], uint64_t v[5], int32_t* pos, int64_t* uu,
-                                            int64_t* uv, int64_t* vu, int64_t* vv,
-                                            int* jac = nullptr) {
+inline void mom_nexa_field64_ptx_div_step62(uint64_t u[5], uint64_t v[5], int32_t* pos, int64_t* uu, int64_t* uv,
+                                            int64_t* vu, int64_t* vv, int* jac = nullptr) {
   *uu = 1;
   *uv = 0;
   *vu = 0;
   *vv = 1;
 
-  uint32_t bitCount = 62;
-  uint32_t zeros;
-  uint64_t u0 = u[0];
-  uint64_t v0 = v[0];
+  uint32_t bitCount = 62, zeros;
+  uint64_t u0 = u[0], v0 = v[0];
 
-  uint64_t uh;
-  uint64_t vh;
+  uint64_t uh, vh;
   int64_t w, x, y, z;
 
-  while (*pos > 0 && (u[*pos] | v[*pos]) == 0)
-    (*pos)--;
+  while (*pos > 0 && (u[*pos] | v[*pos]) == 0) (*pos)--;
   if (*pos == 0) {
     uh = u[0];
     vh = v[0];
@@ -236,20 +217,17 @@ inline void mom_nexa_field64_ptx_div_step62(uint64_t u[5], uint64_t v[5], int32_
   while (true) {
     zeros = mom_nexa_field64_ptx_ctz(v0 | (1ULL << bitCount));
 
-    if (jac)
-      *jac ^= zeros & ((u0 >> 1) ^ (u0 >> 2));
+    if (jac) *jac ^= zeros & ((u0 >> 1) ^ (u0 >> 2));
     v0 >>= zeros;
     vh >>= zeros;
     *uu <<= zeros;
     *uv <<= zeros;
     bitCount -= zeros;
 
-    if (bitCount == 0)
-      break;
+    if (bitCount == 0) break;
 
     if (vh < uh) {
-      if (jac)
-        *jac ^= (u0 & v0) >> 1;
+      if (jac) *jac ^= (u0 & v0) >> 1;
       MOM_NEXA_F64_PTX_SWAP(w, uh, vh);
       MOM_NEXA_F64_PTX_SWAP(x, u0, v0);
       MOM_NEXA_F64_PTX_SWAP(y, *uu, *vu);
@@ -264,10 +242,9 @@ inline void mom_nexa_field64_ptx_div_step62(uint64_t u[5], uint64_t v[5], int32_
 }
 
 // Apply one row of the divstep transformation to extended signed limbs.
-inline void mom_nexa_field64_ptx_matrix_vec_mul_half(uint64_t dest[5], uint64_t u[5], uint64_t v[5],
-                                                     int64_t _11, int64_t _12, uint64_t* carry) {
-  uint64_t t1[MOM_NEXA_F64_PTX_NBBLOCK];
-  uint64_t t2[MOM_NEXA_F64_PTX_NBBLOCK];
+inline void mom_nexa_field64_ptx_matrix_vec_mul_half(uint64_t dest[5], uint64_t u[5], uint64_t v[5], int64_t _11,
+                                                     int64_t _12, uint64_t* carry) {
+  uint64_t t1[MOM_NEXA_F64_PTX_NBBLOCK], t2[MOM_NEXA_F64_PTX_NBBLOCK];
   uint64_t c1, c2;
 
   c1 = mom_nexa_field64_ptx_imult<true>(t1, u, _11);
@@ -282,11 +259,9 @@ inline void mom_nexa_field64_ptx_matrix_vec_mul_half(uint64_t dest[5], uint64_t 
 }
 
 // Apply the complete divstep matrix while preserving signed carry limbs.
-inline void mom_nexa_field64_ptx_matrix_vec_mul(uint64_t u[5], uint64_t v[5], int64_t _11,
-                                                int64_t _12, int64_t _21, int64_t _22) {
-  uint64_t t1[MOM_NEXA_F64_PTX_NBBLOCK];
-  uint64_t t2[MOM_NEXA_F64_PTX_NBBLOCK];
-  uint64_t t3[MOM_NEXA_F64_PTX_NBBLOCK];
+inline void mom_nexa_field64_ptx_matrix_vec_mul(uint64_t u[5], uint64_t v[5], int64_t _11, int64_t _12, int64_t _21,
+                                                int64_t _22) {
+  uint64_t t1[MOM_NEXA_F64_PTX_NBBLOCK], t2[MOM_NEXA_F64_PTX_NBBLOCK], t3[MOM_NEXA_F64_PTX_NBBLOCK];
   uint64_t t4[MOM_NEXA_F64_PTX_NBBLOCK];
 
   mom_nexa_field64_ptx_imult(t1, u, _11);
@@ -323,25 +298,16 @@ inline uint64_t mom_nexa_field64_ptx_add_ch(uint64_t r[5], uint64_t a[5], uint64
 
 // Invert a field value in place through batched binary-GCD transformations.
 inline void mom_nexa_field64_ptx_mod_inv(uint64_t* R) {
-  uint64_t u[MOM_NEXA_F64_PTX_NBBLOCK];
-  uint64_t v[MOM_NEXA_F64_PTX_NBBLOCK];
-  uint64_t r[MOM_NEXA_F64_PTX_NBBLOCK];
-  uint64_t s[MOM_NEXA_F64_PTX_NBBLOCK];
-  uint64_t tr[MOM_NEXA_F64_PTX_NBBLOCK];
-  uint64_t ts[MOM_NEXA_F64_PTX_NBBLOCK];
-  uint64_t r0[MOM_NEXA_F64_PTX_NBBLOCK];
-  uint64_t s0[MOM_NEXA_F64_PTX_NBBLOCK];
+  uint64_t u[MOM_NEXA_F64_PTX_NBBLOCK], v[MOM_NEXA_F64_PTX_NBBLOCK], r[MOM_NEXA_F64_PTX_NBBLOCK];
+  uint64_t s[MOM_NEXA_F64_PTX_NBBLOCK], tr[MOM_NEXA_F64_PTX_NBBLOCK], ts[MOM_NEXA_F64_PTX_NBBLOCK];
+  uint64_t r0[MOM_NEXA_F64_PTX_NBBLOCK], s0[MOM_NEXA_F64_PTX_NBBLOCK];
 
-  int64_t uu;
-  int64_t uv;
-  int64_t vu;
+  int64_t uu, uv, vu;
   int64_t vv;
 
-  uint64_t mr0;
-  uint64_t ms0;
+  uint64_t mr0, ms0;
 
-  uint64_t carryR;
-  uint64_t carryS;
+  uint64_t carryR, carryS;
 
   int32_t pos = MOM_NEXA_F64_PTX_NBBLOCK - 1;
 
@@ -409,10 +375,8 @@ inline void mom_nexa_field64_ptx_mod_inv(uint64_t* R) {
     return;
   }
 
-  while (MOM_NEXA_F64_PTX_IS_NEGATIVE(r))
-    MOM_NEXA_F64_PTX_ADDP(r);
-  while (!MOM_NEXA_F64_PTX_IS_NEGATIVE(r))
-    MOM_NEXA_F64_PTX_SUBP(r);
+  while (MOM_NEXA_F64_PTX_IS_NEGATIVE(r)) MOM_NEXA_F64_PTX_ADDP(r);
+  while (!MOM_NEXA_F64_PTX_IS_NEGATIVE(r)) MOM_NEXA_F64_PTX_SUBP(r);
   MOM_NEXA_F64_PTX_ADDP(r);
 
   MOM_NEXA_F64_PTX_LOAD(R, r);
@@ -420,8 +384,7 @@ inline void mom_nexa_field64_ptx_mod_inv(uint64_t* R) {
 
 // Evaluate the field residue predicate with the native extended-limb path.
 inline bool mom_nexa_field64_ptx_is_quad(const uint64_t r[4]) {
-  uint64_t u[5] = {0xFFFFFFFEFFFFFC2FULL, UINT64_MAX, UINT64_MAX, UINT64_MAX, 0};
-  uint64_t v[5] = {r[0], r[1], r[2], r[3], 0};
+  uint64_t u[5] = {0xFFFFFFFEFFFFFC2FULL, UINT64_MAX, UINT64_MAX, UINT64_MAX, 0}, v[5] = {r[0], r[1], r[2], r[3], 0};
   int32_t pos = 4;
   int jac = 0;
   while (!MOM_NEXA_F64_PTX_IS_ZERO(v)) {
@@ -430,16 +393,12 @@ inline bool mom_nexa_field64_ptx_is_quad(const uint64_t r[4]) {
     mom_nexa_field64_ptx_matrix_vec_mul(u, v, uu, uv, vu, vv);
     const bool u_negative = MOM_NEXA_F64_PTX_IS_NEGATIVE(u);
     const bool v_negative = MOM_NEXA_F64_PTX_IS_NEGATIVE(v);
-    if (u_negative)
-      MOM_NEXA_F64_PTX_NEG(u);
-    if (v_negative)
-      MOM_NEXA_F64_PTX_NEG(v);
+    if (u_negative) MOM_NEXA_F64_PTX_NEG(u);
+    if (v_negative) MOM_NEXA_F64_PTX_NEG(v);
     mom_nexa_field64_ptx_shift_r62(u);
     mom_nexa_field64_ptx_shift_r62(v);
-    if (v_negative && ((u[0] & 3u) == 3u))
-      jac ^= 1;
-    if (u_negative && v_negative)
-      jac ^= 1;
+    if (v_negative && ((u[0] & 3u) == 3u)) jac ^= 1;
+    if (u_negative && v_negative) jac ^= 1;
   }
   return MOM_NEXA_F64_PTX_IS_ONE(u) && !(jac & 1);
 }
@@ -460,8 +419,7 @@ inline void add_mod(uint64_t* r, const uint64_t* a, const uint64_t* b, const uin
   MOM_NEXA_F64_PTX_USUBC(reduced[3], sum[3], modulus[3]);
   MOM_NEXA_F64_PTX_USUB(reduced[4], sum[4], 0ULL);
   const uint64_t underflow = reduced[4];
-  for (unsigned i = 0; i != 4; ++i)
-    r[i] = (reduced[i] & ~underflow) | (sum[i] & underflow);
+  for (unsigned i = 0; i != 4; ++i) r[i] = (reduced[i] & ~underflow) | (sum[i] & underflow);
 }
 
 // Subtract canonical four-limb values modulo the supplied modulus with explicit borrow handling.
@@ -489,9 +447,7 @@ inline void inverse(uint64_t r[4]) {
 }
 
 // Report whether a canonical four-limb field element is a quadratic residue.
-inline bool is_quadratic_residue(const uint64_t r[4]) {
-  return detail::mom_nexa_field64_ptx_is_quad(r);
-}
+inline bool is_quadratic_residue(const uint64_t r[4]) { return detail::mom_nexa_field64_ptx_is_quad(r); }
 
 } // namespace mom_nexa_field64_ptx
 

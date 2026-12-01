@@ -108,8 +108,7 @@ test.describe("Pinned GNU header producer fixtures", {concurrency: false, skip: 
     assert.throws(() => prepareLinuxGnuHeaders(selected.include, path.join(selected.root, "invalid"), selected.records), /Malformed GNU package file path/);
   });
   test("maps C++ target paths before the generic architecture/system roots", () => {
-    assert.equal(virtualHeader("x86_64-linux-gnu/c++/13/bits/c++config.h"),
-      "include/mom-cxx-target/bits/c++config.h");
+    assert.equal(virtualHeader("x86_64-linux-gnu/c++/13/bits/c++config.h"), "include/mom-cxx-target/bits/c++config.h");
     assert.equal(virtualHeader("x86_64-linux-gnu/sys/types.h"), "include/mom-system-target/sys/types.h");
     assert.equal(virtualHeader("c++/13/backward/hash_fun.h"), "include/mom-cxx/backward/hash_fun.h");
     assert.equal(virtualHeader("features.h"), "include/mom-system/features.h");
@@ -126,8 +125,7 @@ test.describe("Pinned GNU header producer fixtures", {concurrency: false, skip: 
     assert.equal(result.executed, false);
     assert.equal(result.publicationQualified, false);
     assert.deepEqual(verifyLinuxGnuHeaders(selected.output), result);
-    assert.equal(fs.readFileSync(path.join(selected.output, "include/mom-system/linux/if.h"), "utf8"),
-      "linux/if.h");
+    assert.equal(fs.readFileSync(path.join(selected.output, "include/mom-system/linux/if.h"), "utf8"), "linux/if.h");
   });
 
   test("builds the shared header-plus-copyright handoff and preserves its public receipt shapes", context => {

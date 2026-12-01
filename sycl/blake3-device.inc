@@ -12,25 +12,20 @@
 #define MOM_BLAKE3_CONST const
 #endif
 static MOM_BLAKE3_CONST uint32_t B3_IV[8] = {0x6A09E667u, 0xBB67AE85u, 0x3C6EF372u, 0xA54FF53Au,
-                                      0x510E527Fu, 0x9B05688Cu, 0x1F83D9ABu, 0x5BE0CD19u};
-static MOM_BLAKE3_CONST uint8_t B3_MSG[7][16] = {{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
-                                          {2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8},
-                                          {3, 4, 10, 12, 13, 2, 7, 14, 6, 5, 9, 0, 11, 15, 8, 1},
-                                          {10, 7, 12, 9, 14, 3, 13, 15, 4, 0, 11, 2, 5, 8, 1, 6},
-                                          {12, 13, 9, 11, 15, 10, 14, 8, 7, 2, 5, 3, 0, 1, 6, 4},
-                                          {9, 14, 11, 5, 8, 12, 15, 1, 13, 3, 0, 10, 2, 6, 4, 7},
-                                          {11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13}};
+                                             0x510E527Fu, 0x9B05688Cu, 0x1F83D9ABu, 0x5BE0CD19u};
+static MOM_BLAKE3_CONST uint8_t B3_MSG[7][16] = {
+    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}, {2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8},
+    {3, 4, 10, 12, 13, 2, 7, 14, 6, 5, 9, 0, 11, 15, 8, 1}, {10, 7, 12, 9, 14, 3, 13, 15, 4, 0, 11, 2, 5, 8, 1, 6},
+    {12, 13, 9, 11, 15, 10, 14, 8, 7, 2, 5, 3, 0, 1, 6, 4}, {9, 14, 11, 5, 8, 12, 15, 1, 13, 3, 0, 10, 2, 6, 4, 7},
+    {11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13}};
 #undef MOM_BLAKE3_CONST
 
 #include "little-endian.inc"
 
-static inline uint32_t rotr32_dev(uint32_t w, uint32_t c) {
-  return (w >> c) | (w << (32 - c));
-}
+static inline uint32_t rotr32_dev(uint32_t w, uint32_t c) { return (w >> c) | (w << (32 - c)); }
 
 // Mix one BLAKE3 column/diagonal with the protocol's fixed rotations and 32-bit wraparound.
-static inline void b3_g(uint32_t* s, unsigned a, unsigned b, unsigned c, unsigned d, uint32_t x,
-                 uint32_t y) {
+static inline void b3_g(uint32_t* s, unsigned a, unsigned b, unsigned c, unsigned d, uint32_t x, uint32_t y) {
   s[a] = s[a] + s[b] + x;
   s[d] = rotr32_dev(s[d] ^ s[a], 16);
   s[c] = s[c] + s[d];
@@ -56,21 +51,18 @@ static inline void b3_round(uint32_t st[16], const uint32_t* m, unsigned r) {
 
 // Compress one padded block into the 16 BLAKE3 output words. The first eight form
 // the chaining value. The chunk counter is zero for a single chunk.
-static inline void b3_compress_words(const uint32_t cv[8], const uint32_t m[16], uint64_t counter,
-                                     uint32_t block_len, uint32_t flags, uint32_t st[16]) {
+static inline void b3_compress_words(const uint32_t cv[8], const uint32_t m[16], uint64_t counter, uint32_t block_len,
+                                     uint32_t flags, uint32_t st[16]) {
   MOM_BLAKE3_UNROLL
-  for (unsigned i = 0; i < 8; ++i)
-    st[i] = cv[i];
+  for (unsigned i = 0; i < 8; ++i) st[i] = cv[i];
   MOM_BLAKE3_UNROLL
-  for (unsigned i = 0; i < 4; ++i)
-    st[8 + i] = B3_IV[i];
+  for (unsigned i = 0; i < 4; ++i) st[8 + i] = B3_IV[i];
   st[12] = (uint32_t)counter;
   st[13] = (uint32_t)(counter >> 32);
   st[14] = block_len;
   st[15] = flags;
   MOM_BLAKE3_UNROLL
-  for (unsigned r = 0; r < 7; ++r)
-    b3_round(st, m, r);
+  for (unsigned r = 0; r < 7; ++r) b3_round(st, m, r);
   MOM_BLAKE3_UNROLL
   for (unsigned i = 0; i < 8; ++i) {
     st[i] ^= st[i + 8];
@@ -79,31 +71,28 @@ static inline void b3_compress_words(const uint32_t cv[8], const uint32_t m[16],
 }
 
 // Decode all 64 bytes. The caller pads a partial final block and supplies its valid length.
-static inline void b3_compress_block(const uint32_t cv[8], const uint8_t block[64], uint8_t block_len,
-                              uint64_t counter, uint8_t flags, uint32_t out[16]) {
+static inline void b3_compress_block(const uint32_t cv[8], const uint8_t block[64], uint8_t block_len, uint64_t counter,
+                                     uint8_t flags, uint32_t out[16]) {
   uint32_t m[16];
   MOM_BLAKE3_UNROLL
-  for (unsigned i = 0; i < 16; ++i)
-    m[i] = load32_le_dev(block + 4 * i);
+  for (unsigned i = 0; i < 16; ++i) m[i] = load32_le_dev(block + 4 * i);
   b3_compress_words(cv, m, counter, block_len, flags, out);
 }
 
 // Advance the chaining value without serializing the extended output to bytes.
-static inline void b3_compress_inplace(uint32_t cv[8], const uint8_t block[64], uint8_t block_len,
-                                uint64_t counter, uint8_t flags) {
+static inline void b3_compress_inplace(uint32_t cv[8], const uint8_t block[64], uint8_t block_len, uint64_t counter,
+                                       uint8_t flags) {
   uint32_t words[16];
   b3_compress_block(cv, block, block_len, counter, flags, words);
   MOM_BLAKE3_UNROLL
-  for (unsigned i = 0; i < 8; ++i)
-    cv[i] = words[i];
+  for (unsigned i = 0; i < 8; ++i) cv[i] = words[i];
 }
 
 // Hash a single chunk (at most 1024 bytes) and return at most 64 root-output bytes.
 // Bounds are a caller invariant: device code deliberately has no general multi-chunk path.
 static inline void blake3_dev(uint8_t* out, unsigned out_len, const uint8_t* in, unsigned in_len) {
   uint32_t cv[8];
-  for (unsigned i = 0; i < 8; ++i)
-    cv[i] = B3_IV[i];
+  for (unsigned i = 0; i < 8; ++i) cv[i] = B3_IV[i];
   unsigned pos = 0;
   while (in_len - pos > 64) {
     b3_compress_inplace(cv, in + pos, 64, 0, pos == 0 ? 1u : 0u);
@@ -111,11 +100,8 @@ static inline void blake3_dev(uint8_t* out, unsigned out_len, const uint8_t* in,
   }
   const unsigned last_len = in_len - pos;
   uint8_t block[64];
-  for (unsigned i = 0; i < 64; ++i)
-    block[i] = i < last_len ? in[pos + i] : 0;
+  for (unsigned i = 0; i < 64; ++i) block[i] = i < last_len ? in[pos + i] : 0;
   uint32_t words[16];
-  b3_compress_block(cv, block, (uint8_t)last_len, 0, (pos == 0 ? 1u : 0u) | 2u | 8u,
-                    words);
-  for (unsigned i = 0; i < out_len; ++i)
-    out[i] = (uint8_t)(words[i / 4] >> (8 * (i % 4)));
+  b3_compress_block(cv, block, (uint8_t)last_len, 0, (pos == 0 ? 1u : 0u) | 2u | 8u, words);
+  for (unsigned i = 0; i < out_len; ++i) out[i] = (uint8_t)(words[i / 4] >> (8 * (i % 4)));
 }

@@ -18,14 +18,12 @@
 namespace {
 
 struct HipSplitTable {
-  size_t part_bytes = 0;
-  size_t parts = 0;
+  size_t part_bytes = 0, parts = 0;
   hipDevice_t device = -1;
   std::vector<hipMemGenericAllocationHandle_t> handles;
 };
 
-constexpr size_t HIP_SPLIT_MAX_PART_BYTES = size_t{2} << 30;
-constexpr size_t HIP_SPLIT_GRANULE_BYTES = size_t{2} << 20;
+constexpr size_t HIP_SPLIT_MAX_PART_BYTES = size_t{2} << 30, HIP_SPLIT_GRANULE_BYTES = size_t{2} << 20;
 
 std::mutex hip_split_mutex;
 std::unordered_map<void*, HipSplitTable> hip_split_tables;
@@ -35,8 +33,7 @@ void hip_split_release(void* const base, const HipSplitTable& table, const size_
   (void)hipSetDevice(table.device);
   for (size_t part = 0; part < mapped; ++part)
     (void)hipMemUnmap(static_cast<char*>(base) + part * table.part_bytes, table.part_bytes);
-  for (const hipMemGenericAllocationHandle_t handle : table.handles)
-    (void)hipMemRelease(handle);
+  for (const hipMemGenericAllocationHandle_t handle : table.handles) (void)hipMemRelease(handle);
   (void)hipMemAddressFree(base, table.parts * table.part_bytes);
 }
 
@@ -51,17 +48,13 @@ void* mom_hip_alloc_split(sycl::queue& queue, const size_t bytes) {
   constexpr bool split_by_default = false;
 #endif
   static const bool split = mom_env_flag("MOM_HIP_SPLIT_TABLES").value_or(split_by_default);
-  if (!split || !bytes || !mom_is_hip(queue.get_device()))
-    return nullptr;
+  if (!split || !bytes || !mom_is_hip(queue.get_device())) return nullptr;
   HipSplitTable table;
   try {
     mom::hip_queue_device(queue, table.device);
-  } catch (...) {
-    return nullptr;
-  }
+  } catch (...) { return nullptr; }
   table.parts = (bytes - 1) / HIP_SPLIT_MAX_PART_BYTES + 1;
-  table.part_bytes = ((bytes - 1) / table.parts / HIP_SPLIT_GRANULE_BYTES + 1) *
-                     HIP_SPLIT_GRANULE_BYTES;
+  table.part_bytes = ((bytes - 1) / table.parts / HIP_SPLIT_GRANULE_BYTES + 1) * HIP_SPLIT_GRANULE_BYTES;
   const size_t part = table.part_bytes;
   void* base = nullptr;
   if (hipSetDevice(table.device) != hipSuccess ||
@@ -78,14 +71,11 @@ void* mom_hip_alloc_split(sycl::queue& queue, const size_t bytes) {
   while (mapped < table.parts) {
     void* const at = static_cast<char*>(base) + mapped * part;
     hipMemGenericAllocationHandle_t handle{};
-    if (hipMemCreate(&handle, part, &physical, 0) != hipSuccess)
-      break;
+    if (hipMemCreate(&handle, part, &physical, 0) != hipSuccess) break;
     table.handles.push_back(handle);
-    if (hipMemMap(at, part, 0, handle, 0) != hipSuccess)
-      break;
+    if (hipMemMap(at, part, 0, handle, 0) != hipSuccess) break;
     ++mapped;
-    if (hipMemSetAccess(at, part, &access, 1) != hipSuccess)
-      break;
+    if (hipMemSetAccess(at, part, &access, 1) != hipSuccess) break;
     if (mapped == table.parts) {
       const std::lock_guard<std::mutex> lock(hip_split_mutex);
       hip_split_tables.emplace(base, std::move(table));
@@ -102,8 +92,7 @@ bool mom_hip_free_split(void* const pointer) noexcept {
   {
     const std::lock_guard<std::mutex> lock(hip_split_mutex);
     const auto found = hip_split_tables.find(pointer);
-    if (found == hip_split_tables.end())
-      return false;
+    if (found == hip_split_tables.end()) return false;
     table = std::move(found->second);
     hip_split_tables.erase(found);
   }

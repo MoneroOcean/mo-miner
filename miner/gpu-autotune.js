@@ -43,11 +43,8 @@ module.exports = function({h, opt, gpuTuning, benchAlgo}) {
       const isBaseline = index++ === 0;
       const dev = gpuTuning.formatDeviceEntry(candidate);
       benchAlgo(algo, function(/** @type {number} */ rate) {
-        const measuredRate = typeof rate === "number" && Number.isFinite(rate) && rate >= 0
-          ? rate : 0;
-        if (measuredRate !== rate) {
-          h.log_err(`Ignoring invalid ${algo} tuning rate for ${dev}`);
-        }
+        const measuredRate = typeof rate === "number" && Number.isFinite(rate) && rate >= 0 ? rate : 0;
+        if (measuredRate !== rate) {h.log_err(`Ignoring invalid ${algo} tuning rate for ${dev}`);}
         if (isBaseline) {baselineRate = measuredRate;}
         if (measuredRate > bestRate) {
           fastest = candidate;

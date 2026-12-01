@@ -75,8 +75,7 @@ protected:
   void Execute() override {
     for (;;) {
       for (const Message& message : fromNode.drain()) {
-        if (message.name == "close")
-          return;
+        if (message.name == "close") return;
         const char* const value = std::getenv(name);
         seen = value ? value : "";
       }
@@ -102,8 +101,7 @@ static void test_loop_thread_publication() {
   }
   const std::lock_guard lock(setenv_mutex);
   assert(setenv_threads.size() == before + 1);
-  for (const std::thread::id thread : setenv_threads)
-    assert(thread == std::this_thread::get_id());
+  for (const std::thread::id thread : setenv_threads) assert(thread == std::this_thread::get_id());
 }
 
 int main() {

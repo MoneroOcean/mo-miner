@@ -79,7 +79,7 @@ struct SharedStorage {
 
 )===CUDA"
 #include "cuda-common.inc"
-R"===CUDA(
+    R"===CUDA(
 // Express the checkpoint XOR tree as ternary logic: NVRTC otherwise emits binary XORs here.
 __device__ __forceinline__ uint32_t pearlhash_xor3(uint32_t a, uint32_t b, uint32_t c) {
   uint32_t out;
@@ -92,8 +92,7 @@ extern "C" __global__ __launch_bounds__(256)
 void pearlhash_cuda_hash(const uint32_t* transcript, const unsigned char* key,
                      const unsigned char* target, PearlHashResult* result,
                      uint32_t seed, int m, int n, int row_offset, int debug_checksum) {
-  const uint32_t tile = blockIdx.x * blockDim.x + threadIdx.x;
-  const uint32_t tile_columns = uint32_t(n) / 16u;
+  const uint32_t tile = blockIdx.x * blockDim.x + threadIdx.x, tile_columns = uint32_t(n) / 16u;
   const uint32_t tile_count = (uint32_t(m) / 16u) * tile_columns;
   if (tile >= tile_count) return;
   uint32_t transcript_words[kTranscriptWords], message[kTranscriptWords], state[16];
@@ -108,15 +107,13 @@ void pearlhash_cuda_hash(const uint32_t* transcript, const unsigned char* key,
   // classes by four column-pair classes inside each 64x64 warp tile.  Invert
   // that dense index before hashing; treating it as ordinary row-major 16x16
   // tiles would give the wrong physical proof origin for every nonzero class.
-  const uint32_t warp_tiles_n = uint32_t(n) / 64u;
-  const uint32_t warp_tile = tile / 16u;
+  const uint32_t warp_tiles_n = uint32_t(n) / 64u, warp_tile = tile / 16u;
   const uint32_t slot = tile % 16u;
   const uint32_t row = uint32_t(row_offset) + (warp_tile / warp_tiles_n) * 64u +
                        (slot / 4u) * 2u;
   const uint32_t col = (warp_tile % warp_tiles_n) * 64u + (slot % 4u) * 2u;
 #else
-  const uint32_t tile_row = tile / tile_columns;
-  const uint32_t tile_col = tile % tile_columns;
+  const uint32_t tile_row = tile / tile_columns, tile_col = tile % tile_columns;
   const uint32_t row = uint32_t(row_offset) + tile_row * 16u;
   const uint32_t col = tile_col * 16u;
 #endif
@@ -140,8 +137,7 @@ void pearlhash_cuda_gemm(const int8_t* __restrict__ ap, const int8_t* __restrict
                 "PearlHash global matrix offsets must be 64-bit");
   // Nearby CTAs reuse A/B through L2. Rank-128 groups also leave room for the neighboring
   // group, which can begin while the previous group's final CTAs are still active.
-  int block_m = int(blockIdx.x);
-  int block_n = int(blockIdx.y);
+  int block_m = int(blockIdx.x), block_n = int(blockIdx.y);
   swizzle_full_grid(block_m, block_n, m / 128, n / 256, k == 8192 ? 2 : 16);
   auto cta_coord = make_coord(block_m, block_n, _);
   Tensor gA = local_tile(mA, CtaTile{}, cta_coord, Step<_1, X, _1>{});
@@ -160,8 +156,7 @@ void pearlhash_cuda_gemm(const int8_t* __restrict__ ap, const int8_t* __restrict
   auto tBsB = copy_b.partition_D(sB);
 
   constexpr int stages = 2;
-  int tiles_left = size<3>(tAgA);
-  int next_tile = 0;
+  int tiles_left = size<3>(tAgA), next_tile = 0;
   copy(gmem_copy, tAgA(_, _, _, next_tile), tAsA(_, _, _, 0));
   copy(gmem_copy, tBgB(_, _, _, next_tile), tBsB(_, _, _, 0));
   cp_async_fence();
@@ -172,8 +167,7 @@ void pearlhash_cuda_gemm(const int8_t* __restrict__ ap, const int8_t* __restrict
 
   const int warp = int(threadIdx.x) >> 5;
   const int lane = int(threadIdx.x) & 31;
-  const int warp_m = warp >> 2;
-  const int warp_n = warp & 3;
+  const int warp_m = warp >> 2, warp_n = warp & 3;
   TiledMma mma;
   auto thread_mma = mma.get_slice(lane);
   Tensor identity = make_identity_tensor(make_shape(64, 64));
@@ -200,8 +194,7 @@ void pearlhash_cuda_gemm(const int8_t* __restrict__ ap, const int8_t* __restrict
   Tensor thread_smem_b = smem_thread_b.partition_S(warp_b);
   Tensor thread_reg_b = smem_thread_b.retile_D(fragment_b);
 
-  int read_stage = 0;
-  int write_stage = 1;
+  int read_stage = 0, write_stage = 1;
   auto stage_a = thread_smem_a(_, _, _, read_stage);
   auto stage_b = thread_smem_b(_, _, _, read_stage);
   constexpr int k_blocks = size<2>(fragment_a);
@@ -242,8 +235,7 @@ void pearlhash_cuda_gemm(const int8_t* __restrict__ ap, const int8_t* __restrict
       uint32_t lane_part = 0;
       CUTE_UNROLL
       for (int tile = 0; tile < 16; ++tile) {
-        const int tile_r = tile >> 2;
-        const int tile_c = tile & 3;
+        const int tile_r = tile >> 2, tile_c = tile & 3;
         const int lo = ((tile_c * 2) * 4 + tile_r) * 4;
         const int hi = ((tile_c * 2 + 1) * 4 + tile_r) * 4;
         const uint32_t v0 = uint32_t(accumulator(lo));
@@ -278,8 +270,7 @@ void pearlhash_cuda_gemm(const int8_t* __restrict__ ap, const int8_t* __restrict
   }
 
   const int local_tile = lane >> 1;
-  const int tile_r = local_tile >> 2;
-  const int tile_c = local_tile & 3;
+  const int tile_r = local_tile >> 2, tile_c = local_tile & 3;
   const uint64_t global_tile =
     (uint64_t(block_m) * 8u + uint64_t(warp_m * 4 + tile_r)) * uint64_t(n / 16) +
     uint64_t(block_n) * 16u + uint64_t(warp_n * 4 + tile_c);
@@ -320,14 +311,12 @@ __device__ __forceinline__ void load_packed128(
 extern "C" __global__ __launch_bounds__(256)
 void pearlhash_cuda_gemm(const int8_t* __restrict__ ap, const int8_t* __restrict__ bp,
                          int m, int n, int k, uint32_t* transcript_out) {
-  int block_m = int(blockIdx.x);
-  int block_n = int(blockIdx.y);
+  int block_m = int(blockIdx.x), block_n = int(blockIdx.y);
   swizzle_full_grid(block_m, block_n, m / 128, n / 256, k == 8192 ? 2 : 16);
 
   const int warp = int(threadIdx.x) >> 5;
   const int lane = int(threadIdx.x) & 31;
-  const int warp_m = warp >> 2;
-  const int warp_n = warp & 3;
+  const int warp_m = warp >> 2, warp_n = warp & 3;
   TiledMma mma;
   auto thread_mma = mma.get_slice(lane);
 
@@ -403,12 +392,10 @@ void pearlhash_cuda_gemm(const int8_t* __restrict__ ap, const int8_t* __restrict
     constexpr int stages_per_rank = PEARLHASH_RANK / 128;
     if (rank_chunk % stages_per_rank == 0) {
       const int transcript_word = (rank_chunk - 1) & 15;
-      uint32_t lane_part_even = 0;
-      uint32_t lane_part_odd = 0;
+      uint32_t lane_part_even = 0, lane_part_odd = 0;
       CUTE_UNROLL
       for (int tile_index = 0; tile_index < 16; ++tile_index) {
-        const int tile_r = tile_index >> 2;
-        const int tile_c = tile_index & 3;
+        const int tile_r = tile_index >> 2, tile_c = tile_index & 3;
         const int lo = ((tile_c * 2) * 4 + tile_r) * 4;
         const int hi = ((tile_c * 2 + 1) * 4 + tile_r) * 4;
         const uint32_t v0 = uint32_t(accumulator(lo));

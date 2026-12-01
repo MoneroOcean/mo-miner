@@ -54,9 +54,7 @@ function engineeringArchiveCommands(platform, packageOnly = false, releaseVersio
  */
 function releaseVersion(env) {
   const value = (env["MOM_RELEASE_VERSION"] || version).replace(/^[vV]/, "");
-  if (!/^[0-9]/.test(value) || /[^0-9A-Za-z.-]/.test(value)) {
-    throw new Error(`Invalid release version: ${value}`);
-  }
+  if (!/^[0-9]/.test(value) || /[^0-9A-Za-z.-]/.test(value)) {throw new Error(`Invalid release version: ${value}`);}
   return value;
 }
 
@@ -74,9 +72,7 @@ function releaseVersion(env) {
  * @returns {number}
  */
 function buildEngineeringArchive(platform, arch, env, packageOnly = false, spawn = spawnSync) {
-  if (arch !== "x64") {
-    throw new Error("Native release builds support Linux and Windows x86-64 only");
-  }
+  if (arch !== "x64") {throw new Error("Native release builds support Linux and Windows x86-64 only");}
   const commands = engineeringArchiveCommands(platform, packageOnly, releaseVersion(env));
   const buildEnv = releaseBuildEnvironment(env);
   for (const [command, ...args] of commands) {
@@ -164,8 +160,7 @@ function bindPackingReceipt(output, binary, sourceHash, packing, value) {
   if (!stat?.isFile() || stat.isSymbolicLink()) {throw new Error("Native packer did not write a regular result receipt");}
   const {value: saved, sha256: receiptHash} = readBuildJsonSnapshot(receiptPath);
   const source = result["source"], artifact = result["artifact"], tool = result["tool"], logs = result["logs"];
-  if (!isDeepStrictEqual(saved, value) ||
-      !source || typeof source !== "object" || Array.isArray(source) ||
+  if (!isDeepStrictEqual(saved, value) || !source || typeof source !== "object" || Array.isArray(source) ||
       !artifact || typeof artifact !== "object" || Array.isArray(artifact) ||
       !tool || typeof tool !== "object" || Array.isArray(tool) ||
       !logs || typeof logs !== "object" || Array.isArray(logs)) {
@@ -231,9 +226,7 @@ function packNativeEntrypoint(options, spawn = spawnSync) {
   const record = value => Boolean(value && typeof value === "object" && !Array.isArray(value));
   /** @param {string} file @param {string} label @param {number} maximum */
   const regularFile = (file, label, maximum) => {
-    if (!canonicalAbsolute(file)) {
-      throw new Error("Native entrypoint packing requires a canonical absolute " + label);
-    }
+    if (!canonicalAbsolute(file)) {throw new Error("Native entrypoint packing requires a canonical absolute " + label);}
     const stat = fs.lstatSync(file, {bigint: true}), real = fs.realpathSync(file), sameReal = process.platform === "win32" ? real.toLowerCase() === file.toLowerCase() : real === file;
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n || stat.size < 1n || stat.size > BigInt(maximum) || !sameReal) {
       throw new Error("Native entrypoint packing requires a bounded, singly-linked regular " + label);

@@ -11,9 +11,7 @@
 template <typename Word = uint8_t> struct PowHits {
   uint32_t count;
 };
-template <typename Word> uint32_t mom_store_pow_hit(PowHits<Word>*, uint64_t, const Word*) {
-  return GPU_MAX_HITS;
-}
+template <typename Word> uint32_t mom_store_pow_hit(PowHits<Word>*, uint64_t, const Word*) { return GPU_MAX_HITS; }
 
 // Deterministic seed chain: each epoch's seed hash encodes that epoch, so tests name pool seeds.
 ethash_h256_t ethash_get_seedhash(const uint64_t epoch) {
@@ -34,8 +32,7 @@ struct EpochResolver {
 #include "etchash_resolve_epochs.inc"
 };
 
-static bool resolves(const uint32_t height, const uint8_t* const seed, uint32_t& epoch,
-                     uint32_t& seed_epoch) {
+static bool resolves(const uint32_t height, const uint8_t* const seed, uint32_t& epoch, uint32_t& seed_epoch) {
   EpochResolver resolver;
   try {
     resolver.resolve_epochs(height, seed, epoch, seed_epoch);

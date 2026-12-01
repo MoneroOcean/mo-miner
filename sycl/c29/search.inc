@@ -1,8 +1,6 @@
 // Walk the stateful 64-nonce SipHash block; callers apply the final-word XOR to its edges.
-inline __attribute__((always_inline)) void siphash_fill_block(DeviceSipHash state, uint64_t base,
-                                                             uint64_t* output) {
-  for (uint32_t offset = 0; offset < EDGE_BLOCK_SIZE; ++offset)
-    output[offset] = state.hash<2, 4>(base + offset);
+inline __attribute__((always_inline)) void siphash_fill_block(DeviceSipHash state, uint64_t base, uint64_t* output) {
+  for (uint32_t offset = 0; offset < EDGE_BLOCK_SIZE; ++offset) output[offset] = state.hash<2, 4>(base + offset);
 }
 
 struct C29SearchCompletionGuard {
@@ -19,32 +17,25 @@ struct C29SearchCompletionGuard {
   C29SearchCompletionGuard(const C29SearchCompletionGuard&) = delete;
   C29SearchCompletionGuard& operator=(const C29SearchCompletionGuard&) = delete;
   C29SearchCompletionGuard(C29SearchCompletionGuard&& other) noexcept
-      : result_state(std::move(other.result_state)), job_ref(other.job_ref) {
-  }
+      : result_state(std::move(other.result_state)), job_ref(other.job_ref) {}
 
   // Release this job's running count without disturbing searches belonging to other jobs.
   ~C29SearchCompletionGuard() noexcept {
-    if (!result_state)
-      return;
+    if (!result_state) return;
 
     std::lock_guard<std::mutex> lock(result_state->mutex);
     const auto it = result_state->running_searches.find(job_ref);
-    if (it == result_state->running_searches.end())
-      return;
-    if (it->second > 1)
-      --it->second;
-    else
-      result_state->running_searches.erase(it);
+    if (it == result_state->running_searches.end()) return;
+    if (it->second > 1) --it->second;
+    else result_state->running_searches.erase(it);
   }
 };
 
 // Worker function that performs GPU trimming and cycle finding in an owned async task.
-static void start_new_c29_solution_search(const uint64_t seed_k0, const uint64_t seed_k1,
-                                          const uint64_t seed_k2, const uint64_t seed_k3,
-                                          const unsigned job_ref, const uint64_t nonce,
+static void start_new_c29_solution_search(const uint64_t seed_k0, const uint64_t seed_k1, const uint64_t seed_k2,
+                                          const uint64_t seed_k3, const unsigned job_ref, const uint64_t nonce,
                                           const unsigned c29_proof_size, sycl::queue& compute_queue,
-                                          C29Buffers& c29_buffers,
-                                          std::shared_ptr<C29ResultState> result_state,
+                                          C29Buffers& c29_buffers, std::shared_ptr<C29ResultState> result_state,
                                           std::vector<std::future<void>>& search_futures) {
   try {
     const sycl::device device = compute_queue.get_device();
@@ -58,15 +49,12 @@ static void start_new_c29_solution_search(const uint64_t seed_k0, const uint64_t
     try {
       // c29() holds C29State::mutex here; active futures remain owned until a later ready reap.
       for (auto it = search_futures.begin(); it != search_futures.end();) {
-        if (it->wait_for(std::chrono::seconds(0)) == std::future_status::ready)
-          it = search_futures.erase(it);
-        else
-          ++it;
+        if (it->wait_for(std::chrono::seconds(0)) == std::future_status::ready) it = search_futures.erase(it);
+        else ++it;
       }
       C29SearchCompletionGuard completion_guard(result_state, job_ref);
-      auto search = std::async(std::launch::async,
-          [=, trimmed_edges = std::move(trimmed_edges),
-           completion_guard = std::move(completion_guard)]() mutable {
+      auto search = std::async(std::launch::async, [=, trimmed_edges = std::move(trimmed_edges),
+                                                    completion_guard = std::move(completion_guard)]() mutable {
         // Move out of the future's callable before entering the body: implementations may retain
         // the callable after invocation, but the running-search count must end with this body.
         C29SearchCompletionGuard active_completion_guard = std::move(completion_guard);
@@ -89,17 +77,13 @@ static void start_new_c29_solution_search(const uint64_t seed_k0, const uint64_t
               }
             }
           }
-        } catch (const std::exception& e) {
-          printf("Error in solution search worker: %s\n", e.what());
-        } catch (...) {
+        } catch (const std::exception& e) { printf("Error in solution search worker: %s\n", e.what()); } catch (...) {
           printf("Error in solution search worker: unknown exception\n");
         }
       });
       search_futures.push_back(std::move(search));
       profile.mark("cycle search launched");
-    } catch (const std::exception& e) {
-      printf("Error starting solution search worker: %s\n", e.what());
-    } catch (...) {
+    } catch (const std::exception& e) { printf("Error starting solution search worker: %s\n", e.what()); } catch (...) {
       printf("Error starting solution search worker: unknown exception\n");
     }
   } catch (const sycl::exception& e) {

@@ -7,10 +7,8 @@
 
 namespace sycl {
 inline float fma(float a, float b, float c) { return std::fma(a, b, c); }
-inline uint32_t mul_hi(uint32_t a, uint32_t b) {
-  return static_cast<uint32_t>((static_cast<uint64_t>(a) * b) >> 32);
-}
-}
+inline uint32_t mul_hi(uint32_t a, uint32_t b) { return static_cast<uint32_t>((static_cast<uint64_t>(a) * b) >> 32); }
+} // namespace sycl
 #ifdef MOM_SYCL_PORTABLE_OPENCL
 constexpr bool mom_sycl_portable_opencl = true;
 #else
@@ -18,8 +16,7 @@ constexpr bool mom_sycl_portable_opencl = false;
 #endif
 #include "field.inc"
 
-static void check(const uint32_t* coefficients, const uint32_t* points,
-                  uint32_t lane, uint32_t offset) {
+static void check(const uint32_t* coefficients, const uint32_t* points, uint32_t lane, uint32_t offset) {
   constexpr uint32_t WARP = 32;
 #include "polynomial.inc"
 #ifdef MOM_SYCL_ADAPTIVECPP_CUDA
@@ -48,8 +45,7 @@ int main() {
     return random % MOD;
   };
   for (unsigned pattern = 0; pattern < 4; ++pattern) {
-    for (auto& value : coefficients)
-      value = pattern == 0 ? 0 : pattern == 1 ? 1 : pattern == 2 ? MOD - 1 : next();
+    for (auto& value : coefficients) value = pattern == 0 ? 0 : pattern == 1 ? 1 : pattern == 2 ? MOD - 1 : next();
     for (auto& point : points) point = next();
     // Include field endpoints in every lane as well as independent random points.
     for (unsigned lane = 0; lane < 32; ++lane) {

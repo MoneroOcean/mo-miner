@@ -327,8 +327,7 @@ function admitInputs(plan, config) {
   if (version.error || version.signal || version.status !== 0 || !/2026\.2/.test(version.stdout || "")) {
     throw new Error("Selected Windows JIT host compiler is not Intel 2026.2", {cause: version.error});
   }
-  if (descriptor.tools.clangResourceInclude !==
-      "/opt/intel/oneapi/compiler/2026.2/lib/clang/23/include") {
+  if (descriptor.tools.clangResourceInclude !== "/opt/intel/oneapi/compiler/2026.2/lib/clang/23/include") {
     throw new Error("Windows JIT host compiler/resource headers differ from the pinned Intel 2026.2 runtime");
   }
   const nativeInputs = windowsJitNativeToolInputs(nativeJitTools);

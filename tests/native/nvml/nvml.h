@@ -2,7 +2,7 @@
 #pragma once
 struct nvmlDevice_st;
 using nvmlDevice_t = nvmlDevice_st*;
-enum nvmlReturn_t {NVML_SUCCESS = 0, NVML_ERROR_UNKNOWN = 999};
+enum nvmlReturn_t { NVML_SUCCESS = 0, NVML_ERROR_UNKNOWN = 999 };
 extern "C" {
 nvmlReturn_t nvmlInit_v2();
 nvmlReturn_t nvmlShutdown();

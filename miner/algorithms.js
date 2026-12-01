@@ -33,6 +33,4 @@ const POOL_PROTOCOL_BY_ALGO = new Map([
 for (const algo of PROGPOW_ALGOS) {POOL_PROTOCOL_BY_ALGO.set(algo, "raven");}
 for (const algo of ZCASH_HEADER_ALGOS) {POOL_PROTOCOL_BY_ALGO.set(algo, "zelhash");}
 
-module.exports = {
-  normalizeAlgoName, PROGPOW_ALGOS, ZCASH_HEADER_ALGOS, KASPA_HEADER_ALGOS, POOL_PROTOCOL_BY_ALGO,
-};
+module.exports = {normalizeAlgoName, PROGPOW_ALGOS, ZCASH_HEADER_ALGOS, KASPA_HEADER_ALGOS, POOL_PROTOCOL_BY_ALGO};

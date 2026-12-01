@@ -1,37 +1,25 @@
 template <bool GPU_COMPACT>
 // Return the events so their native handles stay owned until recovery completes the whole chain.
 // Optional per-stage waits remain diagnostic/backend policy only.
-static std::array<sycl::event, 4> run_collision_rounds(
-    State& state, unsigned wg, bool wait_stages, bool prof, uint64_t t_round[4]) {
+static std::array<sycl::event, 4> run_collision_rounds(State& state, unsigned wg, bool wait_stages, bool prof,
+                                                       uint64_t t_round[4]) {
   sycl::queue& q = state.queue;
-  auto r0 = submit_round<0, GPU_COMPACT>(q, state.level[0], state.level[1],
-                                         state.nslots + 0u * NBUCKETS,
+  auto r0 = submit_round<0, GPU_COMPACT>(q, state.level[0], state.level[1], state.nslots + 0u * NBUCKETS,
                                          state.nslots + 1u * NBUCKETS, wg, state.slot_capacity);
-  if (wait_stages)
-    sycl_wait_and_throw(r0, state.device);
-  if (prof)
-    t_round[0] = mom_now_ms();
-  auto r1 = submit_round<1, GPU_COMPACT>(q, state.level[1], state.level[2],
-                                         state.nslots + 1u * NBUCKETS,
+  if (wait_stages) sycl_wait_and_throw(r0, state.device);
+  if (prof) t_round[0] = mom_now_ms();
+  auto r1 = submit_round<1, GPU_COMPACT>(q, state.level[1], state.level[2], state.nslots + 1u * NBUCKETS,
                                          state.nslots + 2u * NBUCKETS, wg, state.slot_capacity);
-  if (wait_stages)
-    sycl_wait_and_throw(r1, state.device);
-  if (prof)
-    t_round[1] = mom_now_ms();
-  auto r2 = submit_round<2, GPU_COMPACT>(q, state.level[2], state.level[3],
-                                         state.nslots + 2u * NBUCKETS,
+  if (wait_stages) sycl_wait_and_throw(r1, state.device);
+  if (prof) t_round[1] = mom_now_ms();
+  auto r2 = submit_round<2, GPU_COMPACT>(q, state.level[2], state.level[3], state.nslots + 2u * NBUCKETS,
                                          state.nslots + 3u * NBUCKETS, wg, state.slot_capacity);
-  if (wait_stages)
-    sycl_wait_and_throw(r2, state.device);
-  if (prof)
-    t_round[2] = mom_now_ms();
-  auto r3 = submit_round<3, GPU_COMPACT>(
-      q, state.level[3], nullptr, state.nslots + 3u * NBUCKETS, nullptr, wg, state.slot_capacity,
-      state.ref, state.ref_count, State::CAND_CAP);
-  if (wait_stages)
-    sycl_wait_and_throw(r3, state.device);
-  if (prof)
-    t_round[3] = mom_now_ms();
+  if (wait_stages) sycl_wait_and_throw(r2, state.device);
+  if (prof) t_round[2] = mom_now_ms();
+  auto r3 = submit_round<3, GPU_COMPACT>(q, state.level[3], nullptr, state.nslots + 3u * NBUCKETS, nullptr, wg,
+                                         state.slot_capacity, state.ref, state.ref_count, State::CAND_CAP);
+  if (wait_stages) sycl_wait_and_throw(r3, state.device);
+  if (prof) t_round[3] = mom_now_ms();
   return {r0, r1, r2, r3};
 }
 
@@ -60,8 +48,8 @@ static void compress_indices(const std::vector<uint32_t>& idx, uint8_t out[52]) 
     // CompressArray (Zcash util.cpp): read bit_len bits from each IN_WIDTH input element, low byte_pad=0.
     if ((i % IN_WIDTH) == 0) {
       // begin a new input element: take its BIT_LEN low bits
-      uint32_t v = ((uint32_t)in[i] << 24) | ((uint32_t)in[i + 1] << 16) |
-                   ((uint32_t)in[i + 2] << 8) | (uint32_t)in[i + 3];
+      uint32_t v =
+          ((uint32_t)in[i] << 24) | ((uint32_t)in[i + 1] << 16) | ((uint32_t)in[i + 2] << 8) | (uint32_t)in[i + 3];
       v &= bit_mask;
       acc_value = (acc_value << BIT_LEN) | v;
       acc_bits += BIT_LEN;

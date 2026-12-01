@@ -6,7 +6,7 @@
 #include <stdexcept>
 #include <vector>
 
-#define DEV inline
+#define DEV          inline
 #define PEARLHASH_ER 12
 #define PEARLHASH_EC 4
 #ifndef PEARLHASH_K
@@ -21,15 +21,17 @@ struct __amdgpu_buffer_rsrc_t {
 };
 
 static int uniform_reads;
-static int __builtin_amdgcn_readfirstlane(int tile) { ++uniform_reads; return tile; }
-static __amdgpu_buffer_rsrc_t __builtin_amdgcn_make_buffer_rsrc(
-    void* base, short stride, uint64_t bytes, uint32_t flags) {
+static int __builtin_amdgcn_readfirstlane(int tile) {
+  ++uniform_reads;
+  return tile;
+}
+static __amdgpu_buffer_rsrc_t __builtin_amdgcn_make_buffer_rsrc(void* base, short stride, uint64_t bytes,
+                                                                uint32_t flags) {
   return {static_cast<const uint8_t*>(base), bytes, stride, flags};
 }
-static v2i __builtin_amdgcn_raw_buffer_load_b64(
-    __amdgpu_buffer_rsrc_t resource, int offset, int scalar_offset, int cache_flags) {
-  if (resource.stride != 0 || resource.flags != 0x31004000u || cache_flags != 0 ||
-      offset < 0 || scalar_offset < 0)
+static v2i __builtin_amdgcn_raw_buffer_load_b64(__amdgpu_buffer_rsrc_t resource, int offset, int scalar_offset,
+                                                int cache_flags) {
+  if (resource.stride != 0 || resource.flags != 0x31004000u || cache_flags != 0 || offset < 0 || scalar_offset < 0)
     throw std::runtime_error("invalid gfx12 resource or load bounds");
   if (uint64_t(offset) + uint64_t(scalar_offset) + 8 > resource.bytes)
     return {}; // gfx12's descriptor bounds mask an incomplete final wave group.
@@ -55,15 +57,13 @@ static v2i load_b(__amdgpu_buffer_rsrc_t b_resource, int kk, int lane, int j) {
 }
 
 static uint8_t canonical_byte(const uint64_t row, const uint64_t depth) {
-  return static_cast<uint8_t>((row * 37u + depth * 101u + (depth >> 8) * 13u +
-                               (row >> 4) * 7u) & 255u);
+  return static_cast<uint8_t>((row * 37u + depth * 101u + (depth >> 8) * 13u + (row >> 4) * 7u) & 255u);
 }
 
 static uint32_t canonical_word(const uint64_t row, const uint64_t depth) {
   uint32_t word = 0;
   for (int byte = 0; byte < 4; ++byte)
-    word |= static_cast<uint32_t>(canonical_byte(row, depth + static_cast<uint64_t>(byte))) <<
-        (byte * 8);
+    word |= static_cast<uint32_t>(canonical_byte(row, depth + static_cast<uint64_t>(byte))) << (byte * 8);
   return word;
 }
 
@@ -73,21 +73,17 @@ static void check_layout(const int k) {
   size_t covered = 0;
   for (int row = 0; row < 16; ++row) {
     for (int depth = 0; depth < k; ++depth) {
-      const size_t offset = amd_wmma_offset(static_cast<size_t>(row),
-                                            static_cast<size_t>(depth), k);
+      const size_t offset = amd_wmma_offset(static_cast<size_t>(row), static_cast<size_t>(depth), k);
       if (offset >= tile_bytes || seen[offset])
         throw std::runtime_error("WMMA pack offset is out of range or aliases a byte");
       seen[offset] = 1;
       ++covered;
-      if ((depth & 3) == 0 && (offset & 3) != 0)
-        throw std::runtime_error("four-byte A producer word is not aligned");
+      if ((depth & 3) == 0 && (offset & 3) != 0) throw std::runtime_error("four-byte A producer word is not aligned");
     }
   }
-  if (covered != tile_bytes)
-    throw std::runtime_error("WMMA pack offset does not cover one complete tile");
+  if (covered != tile_bytes) throw std::runtime_error("WMMA pack offset does not cover one complete tile");
   for (const uint8_t byte : seen)
-    if (!byte)
-      throw std::runtime_error("WMMA pack offset left an uncovered byte");
+    if (!byte) throw std::runtime_error("WMMA pack offset left an uncovered byte");
 
   // Check the exact two-phase lane expression independently of the packed writes. This catches
   // a helper that is bijective but does not match the wave64 b64 load's lane/phase decomposition.
@@ -96,10 +92,9 @@ static void check_layout(const int k) {
       for (int phase = 0; phase < 2; ++phase) {
         for (int byte = 0; byte < 4; ++byte) {
           const int depth = kk + (lane >> 5) * 8 + ((lane >> 4) & 1) * 4 + phase * 16 + byte;
-          const size_t helper_offset = amd_wmma_offset(static_cast<size_t>(lane & 15),
-                                                       static_cast<size_t>(depth), k);
-          const size_t load_offset = static_cast<size_t>(kk / 32) * 512 +
-              static_cast<size_t>(lane) * 8 + static_cast<size_t>(phase) * 4 + byte;
+          const size_t helper_offset = amd_wmma_offset(static_cast<size_t>(lane & 15), static_cast<size_t>(depth), k);
+          const size_t load_offset = static_cast<size_t>(kk / 32) * 512 + static_cast<size_t>(lane) * 8 +
+                                     static_cast<size_t>(phase) * 4 + byte;
           if (helper_offset != load_offset)
             throw std::runtime_error("WMMA helper disagrees with wave64 two-phase load mapping");
         }
@@ -117,9 +112,8 @@ static std::vector<int8_t> pack_input(const int k, const int tiles) {
       for (int depth = 0; depth < k; depth += 4) {
         const uint32_t word = canonical_word(global_row, static_cast<uint64_t>(depth));
         const size_t offset = static_cast<size_t>(tile) * tile_bytes +
-            amd_wmma_offset(static_cast<size_t>(row), static_cast<size_t>(depth), k);
-        if ((offset & 3) != 0 ||
-            offset + sizeof(word) > static_cast<size_t>(tile + 1) * tile_bytes)
+                              amd_wmma_offset(static_cast<size_t>(row), static_cast<size_t>(depth), k);
+        if ((offset & 3) != 0 || offset + sizeof(word) > static_cast<size_t>(tile + 1) * tile_bytes)
           throw std::runtime_error("packed A word is not contained in its tile");
         std::memcpy(input.data() + offset, &word, sizeof(word));
       }
@@ -129,8 +123,7 @@ static std::vector<int8_t> pack_input(const int k, const int tiles) {
 }
 
 static v2i expected_load(const int first, const int group, const int kk, const int lane) {
-  const uint64_t row = static_cast<uint64_t>(first + group) * 16 +
-      static_cast<uint64_t>(lane & 15);
+  const uint64_t row = static_cast<uint64_t>(first + group) * 16 + static_cast<uint64_t>(lane & 15);
   v2i expected{};
   for (int phase = 0; phase < 2; ++phase) {
     const int depth = kk + (lane >> 5) * 8 + ((lane >> 4) & 1) * 4 + phase * 16;
@@ -150,10 +143,9 @@ int main() try {
     const auto b_resource = pearlhash_input_resource<4>(input.data(), first);
     if (uniform_reads != before + 4)
       throw std::runtime_error("resource base and extent must both be explicitly wave-uniform");
-    const uint8_t* const expected_base = reinterpret_cast<const uint8_t*>(input.data()) +
-        first * tile_bytes;
-    if (a_resource.base != expected_base || a_resource.bytes != 12 * tile_bytes ||
-        b_resource.base != expected_base || b_resource.bytes != 4 * tile_bytes)
+    const uint8_t* const expected_base = reinterpret_cast<const uint8_t*>(input.data()) + first * tile_bytes;
+    if (a_resource.base != expected_base || a_resource.bytes != 12 * tile_bytes || b_resource.base != expected_base ||
+        b_resource.bytes != 4 * tile_bytes)
       throw std::runtime_error("resource changed its wide base or group extent");
     for (int group = 0; group < 12; ++group) {
       for (int kk = 0; kk < PEARLHASH_K; kk += 32) {
@@ -199,7 +191,8 @@ int main() try {
       }
     }
   }
-  std::puts("PASS actual-source HIP resource flags, A12/B4 bases, extents, K32 wave64 pack offsets, and independent row/depth loads");
+  std::puts("PASS actual-source HIP resource flags, A12/B4 bases, extents, K32 wave64 pack offsets, and independent "
+            "row/depth loads");
   return 0;
 } catch (const std::exception& error) {
   std::fprintf(stderr, "FAIL %s\n", error.what());

@@ -76,7 +76,9 @@ int main() {
                 if ((kk + 32) % PEARLHASH_RANK == 0 && row < m && col < n)
                   cells[kk / PEARLHASH_RANK][size_t(row) * n + col] = uint32_t(acc[i][j][e]);
               }
-          struct { unsigned x; } threadIdx{thread};
+          struct {
+            unsigned x;
+          } threadIdx{thread};
 #include "lane-row.inc"
 #include "checkpoint-fold.inc"
         }
@@ -89,7 +91,9 @@ int main() {
       const int tile_row = (wave / 2) * PEARLHASH_ER, tile_col = (wave % 2) * PEARLHASH_EC;
       const bool active_wave = true;
       for (int lane = 0; lane < 64; ++lane) {
-        struct { unsigned x; } threadIdx{unsigned(wave * 64 + lane)};
+        struct {
+          unsigned x;
+        } threadIdx{unsigned(wave * 64 + lane)};
 #include "lane-row.inc"
 #include "coordinates.inc"
         const bool publishes = (
@@ -98,8 +102,7 @@ int main() {
         const bool complete = (wave / 2) == 0;
         require(publishes == complete, "tail group published, or a complete group did not");
         if (!publishes) continue;
-        require(kAmdLaneRows.valid(int(proof_row), row_offset + m) &&
-                    kAmdLaneCols.valid(int(proof_col), n),
+        require(kAmdLaneRows.valid(int(proof_row), row_offset + m) && kAmdLaneCols.valid(int(proof_col), n),
                 "published opening is not canonical inside the matrix");
         std::array<uint32_t, 16> expected{};
         for (int t = 0; t < checkpoints; ++t) {
@@ -121,8 +124,8 @@ int main() {
     for (int row = 0; row < group_rows; ++row)
       for (int col = 0; col < n; ++col)
         require(covered[size_t(row) * n + col] == 1, "openings do not cover complete groups once");
-    std::printf("CPU lane transcript oracle passed: K=%d rank=%d checkpoints=%d openings=%u\n",
-                PEARLHASH_K, PEARLHASH_RANK, checkpoints, openings);
+    std::printf("CPU lane transcript oracle passed: K=%d rank=%d checkpoints=%d openings=%u\n", PEARLHASH_K,
+                PEARLHASH_RANK, checkpoints, openings);
     return 0;
   } catch (const std::exception& error) {
     std::fprintf(stderr, "%s\n", error.what());

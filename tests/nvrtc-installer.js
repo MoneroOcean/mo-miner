@@ -95,8 +95,7 @@ function run(f, option = "", extra = {}, conditional = false) {
     env: env(f, extra), encoding: "utf8", timeout: 60000, maxBuffer: 1024 * 1024
   });
   assert.ifError(result.error);
-  assert.equal(fs.readFileSync(path.join(f.legacy, "libnvrtc.so.12"), "utf8"),
-    "another application owns this SDK");
+  assert.equal(fs.readFileSync(path.join(f.legacy, "libnvrtc.so.12"), "utf8"), "another application owns this SDK");
   return result;
 }
 
@@ -107,9 +106,7 @@ function success(result) { assert.equal(result.status, 0, result.stderr); }
 function failure(result) { assert.notEqual(result.status, 0, result.stdout); }
 
 /** @param {ReturnType<typeof fixture>} f */
-function noTemporaryFiles(f) {
-  assert.ok(!fs.readdirSync(f.root).some(name => name.startsWith(".mom-nvrtc-")));
-}
+function noTemporaryFiles(f) {assert.ok(!fs.readdirSync(f.root).some(name => name.startsWith(".mom-nvrtc-")));}
 
 function installed() { const f = fixture(); success(run(f)); return f; }
 

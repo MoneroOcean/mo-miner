@@ -44,9 +44,7 @@ MO_KAW_AINLINE uint32_t kiss99(Kiss99& st) {
   return (mwc ^ st.jcong) + st.jsr;
 }
 
-inline uint32_t merge_shift(const uint32_t selector) {
-  return ((selector >> 16) % 31) + 1;
-}
+inline uint32_t merge_shift(const uint32_t selector) { return ((selector >> 16) % 31) + 1; }
 
 MO_KAW_AINLINE uint32_t rotl32_dev(const uint32_t value, const uint32_t shift) {
   const uint32_t s = shift & 31U;
@@ -58,9 +56,7 @@ MO_KAW_AINLINE uint32_t rotr32_dev(const uint32_t value, const uint32_t shift) {
   return (value >> s) | (value << ((0U - s) & 31U));
 }
 
-MO_KAW_AINLINE uint32_t fnv_dev(const uint32_t x, const uint32_t y) {
-  return x * FNV_PRIME ^ y;
-}
+MO_KAW_AINLINE uint32_t fnv_dev(const uint32_t x, const uint32_t y) { return x * FNV_PRIME ^ y; }
 
 MO_KAW_AINLINE uint32_t mul_hi_dev(const uint32_t a, const uint32_t b) {
   return static_cast<uint32_t>((static_cast<uint64_t>(a) * b) >> 32);
@@ -69,72 +65,39 @@ MO_KAW_AINLINE uint32_t mul_hi_dev(const uint32_t a, const uint32_t b) {
 // The CUDA source-JIT links the SYCL builtins only after optimization, so sycl::clz, popcount and min
 // would each stay a call inside the unrolled program. The compiler builtins lower to one instruction.
 #if defined(MO_KAW_JIT_FOLD)
-MO_KAW_AINLINE uint32_t clz_dev(const uint32_t x) {
-  return x ? static_cast<uint32_t>(__builtin_clz(x)) : 32U;
-}
-MO_KAW_AINLINE uint32_t popcount_dev(const uint32_t x) {
-  return static_cast<uint32_t>(__builtin_popcount(x));
-}
-MO_KAW_AINLINE uint32_t min_dev(const uint32_t a, const uint32_t b) {
-  return a < b ? a : b;
-}
+MO_KAW_AINLINE uint32_t clz_dev(const uint32_t x) { return x ? static_cast<uint32_t>(__builtin_clz(x)) : 32U; }
+MO_KAW_AINLINE uint32_t popcount_dev(const uint32_t x) { return static_cast<uint32_t>(__builtin_popcount(x)); }
+MO_KAW_AINLINE uint32_t min_dev(const uint32_t a, const uint32_t b) { return a < b ? a : b; }
 #else
-inline uint32_t clz_dev(const uint32_t x) {
-  return sycl::clz(x);
-}
-inline uint32_t popcount_dev(const uint32_t x) {
-  return sycl::popcount(x);
-}
-inline uint32_t min_dev(const uint32_t a, const uint32_t b) {
-  return sycl::min(a, b);
-}
+inline uint32_t clz_dev(const uint32_t x) { return sycl::clz(x); }
+inline uint32_t popcount_dev(const uint32_t x) { return sycl::popcount(x); }
+inline uint32_t min_dev(const uint32_t a, const uint32_t b) { return sycl::min(a, b); }
 #endif
 
 // Interpret the consensus math selector; the final selector maps to population count.
-MO_KAW_AINLINE uint32_t random_math_dev(const uint32_t a, const uint32_t b,
-                                        const uint32_t selector) {
+MO_KAW_AINLINE uint32_t random_math_dev(const uint32_t a, const uint32_t b, const uint32_t selector) {
   switch (selector) {
-  case 0:
-    return a + b;
-  case 1:
-    return a * b;
-  case 2:
-    return mul_hi_dev(a, b);
-  case 3:
-    return min_dev(a, b);
-  case 4:
-    return rotl32_dev(a, b);
-  case 5:
-    return rotr32_dev(a, b);
-  case 6:
-    return a & b;
-  case 7:
-    return a | b;
-  case 8:
-    return a ^ b;
-  case 9:
-    return clz_dev(a) + clz_dev(b);
-  default:
-    return popcount_dev(a) + popcount_dev(b);
+  case 0: return a + b;
+  case 1: return a * b;
+  case 2: return mul_hi_dev(a, b);
+  case 3: return min_dev(a, b);
+  case 4: return rotl32_dev(a, b);
+  case 5: return rotr32_dev(a, b);
+  case 6: return a & b;
+  case 7: return a | b;
+  case 8: return a ^ b;
+  case 9: return clz_dev(a) + clz_dev(b);
+  default: return popcount_dev(a) + popcount_dev(b);
   }
 }
 
 // Merge a program result with consensus unsigned wraparound arithmetic.
-MO_KAW_AINLINE void random_merge_dev(uint32_t& a, const uint32_t b, const uint32_t mode,
-                                     const uint32_t shift) {
+MO_KAW_AINLINE void random_merge_dev(uint32_t& a, const uint32_t b, const uint32_t mode, const uint32_t shift) {
   switch (mode) {
-  case 0:
-    a = (a * 33) + b;
-    break;
-  case 1:
-    a = (a ^ b) * 33;
-    break;
-  case 2:
-    a = rotl32_dev(a, shift) ^ b;
-    break;
-  default:
-    a = rotr32_dev(a, shift) ^ b;
-    break;
+  case 0: a = (a * 33) + b; break;
+  case 1: a = (a ^ b) * 33; break;
+  case 2: a = rotl32_dev(a, shift) ^ b; break;
+  default: a = rotr32_dev(a, shift) ^ b; break;
   }
 }
 
@@ -143,10 +106,8 @@ MO_KAW_AINLINE void random_merge_dev(uint32_t& a, const uint32_t b, const uint32
 // CNT_CACHE/CNT_MATH are template non-type params (default to the KawPoW 11/18) so meowpow can run the
 // shorter 6/9 sequence with the SAME KawpowProgram layout (arrays still sized at the 18/11 max; only
 // the active prefix is generated/applied). KawPoW/FiroPow/EvrProgPow keep the defaults -> bit-identical.
-template <unsigned I, typename LocalDag, unsigned CNT_CACHE = KAWPOW_CNT_CACHE,
-          unsigned CNT_MATH = KAWPOW_CNT_MATH>
-MO_KAW_AINLINE void apply_progpow_ops_dev(uint32_t* mix, const LocalDag& c_dag,
-                                          const KawpowProgram& program) {
+template <unsigned I, typename LocalDag, unsigned CNT_CACHE = KAWPOW_CNT_CACHE, unsigned CNT_MATH = KAWPOW_CNT_MATH>
+MO_KAW_AINLINE void apply_progpow_ops_dev(uint32_t* mix, const LocalDag& c_dag, const KawpowProgram& program) {
   if constexpr (I < CNT_MATH) {
     if constexpr (I < CNT_CACHE) {
       const KawpowCacheOp op = program.cache[I];
@@ -164,8 +125,7 @@ MO_KAW_AINLINE void apply_progpow_ops_dev(uint32_t* mix, const LocalDag& c_dag,
 
 template <unsigned I>
 // Unroll DAG-load merges so baked JIT selectors can constant-fold.
-MO_KAW_AINLINE void apply_progpow_data_dev(uint32_t* mix, const DagLoad data_dag,
-                                           const KawpowProgram& program) {
+MO_KAW_AINLINE void apply_progpow_data_dev(uint32_t* mix, const DagLoad data_dag, const KawpowProgram& program) {
   if constexpr (I < KAWPOW_DATA_LOADS) {
     const KawpowDataOp op = program.data[I];
     random_merge_dev(mix[op.dst], data_dag.s[I], op.merge_mode, op.merge_shift);
@@ -175,8 +135,8 @@ MO_KAW_AINLINE void apply_progpow_data_dev(uint32_t* mix, const DagLoad data_dag
 
 #include "keccak.inc"
 MO_KAW_AINLINE uint32_t bswap32_dev(const uint32_t value) {
-  return ((value & 0x000000FFU) << 24) | ((value & 0x0000FF00U) << 8) |
-         ((value & 0x00FF0000U) >> 8) | ((value & 0xFF000000U) >> 24);
+  return ((value & 0x000000FFU) << 24) | ((value & 0x0000FF00U) << 8) | ((value & 0x00FF0000U) >> 8) |
+         ((value & 0xFF000000U) >> 24);
 }
 
 // Cross-lane exchange policies for the search loop. The GPU instantiation maps
@@ -191,13 +151,10 @@ struct KawpowSgExchange {
   // must stay within the group (base 0 or 16). On a 16-wide Intel sub-group this
   // is always 0, reproducing the original lane indices.
   uint32_t base;
-  inline uint32_t lane(const uint32_t l) const {
-    return base + l;
-  }
+  inline uint32_t lane(const uint32_t l) const { return base + l; }
 
   // Broadcast the selected nonce seed without crossing the 16-lane team boundary.
-  inline void seed(uint32_t& s0, uint32_t& s1, const MO_KAW_COLD uint32_t* const state2,
-                   const uint32_t h0) const {
+  inline void seed(uint32_t& s0, uint32_t& s1, const MO_KAW_COLD uint32_t* const state2, const uint32_t h0) const {
     s0 = mom_select_from_group(sg, state2[0], lane(h0));
     s1 = mom_select_from_group(sg, state2[1], lane(h0));
   }
@@ -208,8 +165,7 @@ struct KawpowSgExchange {
   }
 
   // Fold team lane hashes and retain only this work-item's nonce digest.
-  inline void digest(MO_KAW_COLD uint32_t* const digest_out, const uint32_t lane_hash,
-                     const bool keep) const {
+  inline void digest(MO_KAW_COLD uint32_t* const digest_out, const uint32_t lane_hash, const bool keep) const {
     // Each lane j folds fnv1a(fnv1a(basis, lane_hash[j]), lane_hash[j + 8]); lanes
     // 0..7 hold the eight results, which are then distributed to every lane.
     // shift_group_left by 8 stays within each 16-lane group on a 32-wide warp
@@ -221,8 +177,7 @@ struct KawpowSgExchange {
 #pragma unroll
     for (unsigned i = 0; i < 8; ++i) {
       const uint32_t value = mom_select_from_group(sg, fold, lane(i));
-      if (keep)
-        digest_out[i] = value;
+      if (keep) digest_out[i] = value;
     }
   }
 };
@@ -235,8 +190,7 @@ struct KawpowSlmExchange {
   bool cpu_offset_barrier;
 
   // Publish the selected seed through local memory before all lanes consume it.
-  inline void seed(uint32_t& s0, uint32_t& s1, const MO_KAW_COLD uint32_t* const state2,
-                   const uint32_t h0) const {
+  inline void seed(uint32_t& s0, uint32_t& s1, const MO_KAW_COLD uint32_t* const state2, const uint32_t h0) const {
     if (lane_id == h0) {
       share[0] = state2[0];
       share[1] = state2[1];
@@ -248,30 +202,23 @@ struct KawpowSlmExchange {
 
   // Broadcast via local memory; CPU scheduling needs a second fence before reuse.
   inline uint32_t offset(const uint32_t mix0, const uint32_t src_lane) const {
-    if (lane_id == src_lane)
-      *offsets = mix0;
+    if (lane_id == src_lane) *offsets = mix0;
     item.barrier(sycl::access::fence_space::local_space);
     const uint32_t selected = *offsets;
-    if (cpu_offset_barrier)
-      item.barrier(sycl::access::fence_space::local_space);
+    if (cpu_offset_barrier) item.barrier(sycl::access::fence_space::local_space);
     return selected;
   }
 
   // Fold published lane hashes, then fence before the shared slots are reused.
-  inline void digest(MO_KAW_COLD uint32_t* const digest_out, const uint32_t lane_hash,
-                     const bool keep) const {
+  inline void digest(MO_KAW_COLD uint32_t* const digest_out, const uint32_t lane_hash, const bool keep) const {
     share[lane_id] = lane_hash;
     item.barrier(sycl::access::fence_space::local_space);
 
     uint32_t digest_temp[8];
-    for (unsigned i = 0; i < 8; ++i)
-      digest_temp[i] = FNV_OFFSET_BASIS;
-    for (unsigned i = 0; i < KAWPOW_LANES; ++i) {
-      digest_temp[i % 8] = fnv1a(digest_temp[i % 8], share[i]);
-    }
+    for (unsigned i = 0; i < 8; ++i) digest_temp[i] = FNV_OFFSET_BASIS;
+    for (unsigned i = 0; i < KAWPOW_LANES; ++i) { digest_temp[i % 8] = fnv1a(digest_temp[i % 8], share[i]); }
     if (keep) {
-      for (unsigned i = 0; i < 8; ++i)
-        digest_out[i] = digest_temp[i];
+      for (unsigned i = 0; i < 8; ++i) digest_out[i] = digest_temp[i];
     }
     item.barrier(sycl::access::fence_space::local_space);
   }
@@ -281,14 +228,12 @@ struct KawpowSlmExchange {
 // computed cooperatively; the work-item keeps the digest of its own nonce.
 // REGS/CNT_CACHE/CNT_MATH are template non-type params (default to the KawPoW 32/11/18); meowpow
 // instantiates 16/6/9. mix[] is always sized at the 32-reg max so the KawpowProgram layout is shared.
-template <typename Exchange, typename LocalDag, unsigned REGS = KAWPOW_REGS,
-          unsigned CNT_CACHE = KAWPOW_CNT_CACHE, unsigned CNT_MATH = KAWPOW_CNT_MATH>
-MO_KAW_AINLINE void
-kawpow_search_dev(const Exchange& ex, const uint32_t lane_id,
-                  const MO_KAW_COLD uint32_t* const state2,
-                  const LocalDag& c_dag, const DagLoad* const __restrict__ dag,
-                  const KawpowProgram& program, const FastModData dag_mod,
-                  MO_KAW_COLD uint32_t* const digest) {
+template <typename Exchange, typename LocalDag, unsigned REGS = KAWPOW_REGS, unsigned CNT_CACHE = KAWPOW_CNT_CACHE,
+          unsigned CNT_MATH = KAWPOW_CNT_MATH>
+MO_KAW_AINLINE void kawpow_search_dev(const Exchange& ex, const uint32_t lane_id,
+                                      const MO_KAW_COLD uint32_t* const state2, const LocalDag& c_dag,
+                                      const DagLoad* const __restrict__ dag, const KawpowProgram& program,
+                                      const FastModData dag_mod, MO_KAW_COLD uint32_t* const digest) {
   for (uint32_t h0 = 0; h0 < KAWPOW_LANES; ++h0) {
     uint32_t mix[KAWPOW_REGS];
     uint32_t s0, s1;
@@ -315,8 +260,7 @@ kawpow_search_dev(const Exchange& ex, const uint32_t lane_id,
 
     uint32_t lane_hash = FNV_OFFSET_BASIS;
     MO_KAW_UNROLL
-    for (unsigned i = 0; i < REGS; ++i)
-      lane_hash = fnv1a(lane_hash, mix[i]);
+    for (unsigned i = 0; i < REGS; ++i) lane_hash = fnv1a(lane_hash, mix[i]);
 
     ex.digest(digest, lane_hash, h0 == lane_id);
   }
@@ -327,76 +271,61 @@ kawpow_search_dev(const Exchange& ex, const uint32_t lane_id,
 // a structurally different seal with NO magic array -- just keccak padding constants. The seal is
 // selected per-algo via the SealMode passed to the kernel; the program/DAG machinery is identical for
 // all three (only EPOCH_LENGTH and PERIOD_LENGTH change, and those live host-side).
-enum class SealMode : uint32_t {
-  KAWPOW = 0,
-  FIRO = 1
-};
+enum class SealMode : uint32_t { KAWPOW = 0, FIRO = 1 };
 
 // Initial keccak-f800 absorb of header+nonce. KAWPOW/EVR: st[10..24] = the 15-word magic array.
 // FIRO: st[10]=0x00000001, st[18]=0x80008081, all other high words zero (keccak padding, no magic).
 // `magic` is read only in KAWPOW mode (FIRO ignores it).
-MO_KAW_AINLINE void kawpow_initial_dev(const uint8_t* const input, const uint32_t nonce_low,
-                                       const uint32_t nonce_high, const SealMode seal,
-                                       const uint32_t* const magic, uint32_t state2[8]) {
+MO_KAW_AINLINE void kawpow_initial_dev(const uint8_t* const input, const uint32_t nonce_low, const uint32_t nonce_high,
+                                       const SealMode seal, const uint32_t* const magic, uint32_t state2[8]) {
   uint32_t st[25];
   const uint32_t* const job_words = reinterpret_cast<const uint32_t*>(input);
-  for (unsigned i = 0; i < 8; ++i)
-    st[i] = job_words[i];
+  for (unsigned i = 0; i < 8; ++i) st[i] = job_words[i];
   st[8] = nonce_low;
   st[9] = nonce_high;
   if (seal == SealMode::FIRO) {
-    for (unsigned i = 10; i < 25; ++i)
-      st[i] = 0;
+    for (unsigned i = 10; i < 25; ++i) st[i] = 0;
     st[10] = 0x00000001U;
     st[18] = 0x80008081U;
   } else {
-    for (unsigned i = 10; i < 25; ++i)
-      st[i] = magic[i - 10];
+    for (unsigned i = 10; i < 25; ++i) st[i] = magic[i - 10];
   }
   keccak_f800_dev(st);
-  for (unsigned i = 0; i < 8; ++i)
-    state2[i] = st[i];
+  for (unsigned i = 0; i < 8; ++i) state2[i] = st[i];
 }
 
 // Final keccak-f800 absorb of seed-hash (state2) + digest (mix). KAWPOW/EVR: st[16..24] = magic[0..8].
 // FIRO: st[17]=0x00000001, st[24]=0x80008081, all other high words (st[16], st[18..23]) zero.
-MO_KAW_AINLINE void kawpow_final_dev(const uint32_t state2[8], const uint32_t digest[8],
-                                     const SealMode seal, const uint32_t* const magic,
-                                     uint32_t final_state[25]) {
+MO_KAW_AINLINE void kawpow_final_dev(const uint32_t state2[8], const uint32_t digest[8], const SealMode seal,
+                                     const uint32_t* const magic, uint32_t final_state[25]) {
   for (unsigned i = 0; i < 8; ++i) {
     final_state[i] = state2[i];
     final_state[i + 8] = digest[i];
   }
   if (seal == SealMode::FIRO) {
-    for (unsigned i = 16; i < 25; ++i)
-      final_state[i] = 0;
+    for (unsigned i = 16; i < 25; ++i) final_state[i] = 0;
     final_state[17] = 0x00000001U;
     final_state[24] = 0x80008081U;
   } else {
-    for (unsigned i = 16; i < 25; ++i)
-      final_state[i] = magic[i - 16];
+    for (unsigned i = 16; i < 25; ++i) final_state[i] = magic[i - 16];
   }
   keccak_f800_dev(final_state);
 }
 
 // Compare the leading big-endian 64 bits against the compact pool target.
 MO_KAW_AINLINE bool kawpow_meets_target_words(const uint32_t output[8], const uint64_t target) {
-  const uint32_t hash_hi = bswap32_dev(output[0]);
-  const uint32_t hash_lo = bswap32_dev(output[1]);
-  const uint32_t target_hi = static_cast<uint32_t>(target >> 32);
-  const uint32_t target_lo = static_cast<uint32_t>(target);
+  const uint32_t hash_hi = bswap32_dev(output[0]), hash_lo = bswap32_dev(output[1]);
+  const uint32_t target_hi = static_cast<uint32_t>(target >> 32), target_lo = static_cast<uint32_t>(target);
   return hash_hi < target_hi || (hash_hi == target_hi && hash_lo <= target_lo);
 }
 
 // Reserve a bounded hit slot; excess hits increment count but store no payload.
-inline void store_kawpow_result(KawpowResult* const result, const uint64_t nonce,
-                                const uint32_t output[8], const uint32_t mix_hash[8]) {
-  using atomic_ref =
-      sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
-                       sycl::access::address_space::global_space>;
+inline void store_kawpow_result(KawpowResult* const result, const uint64_t nonce, const uint32_t output[8],
+                                const uint32_t mix_hash[8]) {
+  using atomic_ref = sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
+                                      sycl::access::address_space::global_space>;
   const uint32_t index = atomic_ref(result->count).fetch_add(1);
-  if (index >= MAX_KAWPOW_OUTPUTS)
-    return;
+  if (index >= MAX_KAWPOW_OUTPUTS) return;
 
   result->nonce[index] = nonce;
   for (unsigned i = 0; i < 8; ++i) {

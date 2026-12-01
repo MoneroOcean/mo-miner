@@ -8,14 +8,11 @@ struct WalaHashAmdWmma {
 
   // Compile/cache the optional gfx12 WMMA mix kernel in the owning SYCL context.
   bool ensure(sycl::queue& queue) {
-    if (!mom_is_hip(queue.get_device()))
-      return false;
-    if (checked)
-      return kernel != nullptr;
+    if (!mom_is_hip(queue.get_device())) return false;
+    if (checked) return kernel != nullptr;
     mom::hip_queue_device(queue, device);
     checked = true;
-    if (hipSetDevice(device) != hipSuccess)
-      return false;
+    if (hipSetDevice(device) != hipSuccess) return false;
     hipDeviceProp_t properties{};
     mom::HiprtcApi& rtc = mom::HiprtcApi::instance();
     if (hipGetDeviceProperties(&properties, device) != hipSuccess ||
@@ -87,17 +84,14 @@ extern "C" __global__ void walahash_wmma(
     }
   }
 })";
-    const auto code = mom::compileGfx12Wmma(rtc, source, "walahash-wmma.hip",
-                                           properties.gcnArchName, "WalaHash");
+    const auto code = mom::compileGfx12Wmma(rtc, source, "walahash-wmma.hip", properties.gcnArchName, "WalaHash");
     return !code.empty() && hipModuleLoadData(&module, code.data()) == hipSuccess &&
            hipModuleGetFunction(&kernel, module, "walahash_wmma") == hipSuccess;
   }
 
   // Launch the matrix mix on the supplied native stream with the padded nonce layout.
-  bool launch(const int8_t* a, const uint8_t* hashes, uint8_t* mixed, const unsigned count,
-              hipStream_t stream) {
-    if (hipSetDevice(device) != hipSuccess)
-      return false;
+  bool launch(const int8_t* a, const uint8_t* hashes, uint8_t* mixed, const unsigned count, hipStream_t stream) {
+    if (hipSetDevice(device) != hipSuccess) return false;
     void* aa = const_cast<int8_t*>(a);
     void* hh = const_cast<uint8_t*>(hashes);
     void* mm = mixed;
@@ -105,28 +99,23 @@ extern "C" __global__ void walahash_wmma(
     void* args[] = {&aa, &hh, &mm, &n};
     constexpr unsigned threads = 256;
     const unsigned waves = count / 64, blocks = (waves * 32 + threads - 1) / threads;
-    return hipModuleLaunchKernel(kernel, blocks, 1, 1, threads, 1, 1, 0, stream, args, nullptr) ==
-           hipSuccess;
+    return hipModuleLaunchKernel(kernel, blocks, 1, 1, threads, 1, 1, 0, stream, args, nullptr) == hipSuccess;
   }
 
   ~WalaHashAmdWmma() {
-    if (device >= 0)
-      (void)hipSetDevice(device);
-    if (module)
-      (void)hipModuleUnload(module);
+    if (device >= 0) (void)hipSetDevice(device);
+    if (module) (void)hipModuleUnload(module);
   }
 };
 
 // Launch the runtime-compiled HIP WMMA mix on the caller's stream.
-static sycl::event walahash_amd_mix(sycl::queue& queue, WalaHashAmdWmma& wmma,
-                                    const int8_t* matrix, const uint8_t* hashes, uint8_t* mixed,
-                                    const unsigned count) {
+static sycl::event walahash_amd_mix(sycl::queue& queue, WalaHashAmdWmma& wmma, const int8_t* matrix,
+                                    const uint8_t* hashes, uint8_t* mixed, const unsigned count) {
   return queue.AdaptiveCpp_enqueue_custom_operation(
       [&wmma, matrix, hashes, mixed, count](sycl::interop_handle& handle) {
-        if (!wmma.launch(matrix, hashes, mixed, count,
-                         handle.get_native_queue<sycl::backend::hip>()))
-          throw std::string("WalaHash gfx12 WMMA launch failed");
-      });
+    if (!wmma.launch(matrix, hashes, mixed, count, handle.get_native_queue<sycl::backend::hip>()))
+      throw std::string("WalaHash gfx12 WMMA launch failed");
+  });
 }
 
 } // namespace

@@ -72,8 +72,7 @@ function isLoginParams(value) {
   return Array.isArray(record.algo) && record.algo.every((algo) => typeof algo === "string") &&
     typeof record.pass === "string" && typeof performance === "object" &&
     performance !== null && !Array.isArray(performance) &&
-    Object.values(performance).every((rate) =>
-      typeof rate === "number" && Number.isFinite(rate));
+    Object.values(performance).every((rate) => typeof rate === "number" && Number.isFinite(rate));
 }
 
 /** @param {{params?: unknown} | undefined} message @returns {LoginParams} */
@@ -85,8 +84,7 @@ function requireLoginParams(message) {
 
 /** @param {Awaited<ReturnType<ReturnType<typeof benchmarkHarness>["execution"]["runMinerBench"]>>} result */
 function requireBenchmarkResult(result) {
-  assert.ok("hashrate" in result && typeof result.hashrate === "number" &&
-    Number.isFinite(result.hashrate));
+  assert.ok("hashrate" in result && typeof result.hashrate === "number" && Number.isFinite(result.hashrate));
   return result;
 }
 
@@ -118,8 +116,7 @@ describe("Worker failures and benchmark recovery", () => {
   test("duplicate worker jobs remain ignored even when marked fatal", async () => {
     const miner = await loadMinerWithStubs();
     const errorCount = miner.loggedErrors.length;
-    miner.messageHandler({type: "error", thread_id: 0,
-      value: {message: "Ignore duplicate job", fatal: true}});
+    miner.messageHandler({type: "error", thread_id: 0, value: {message: "Ignore duplicate job", fatal: true}});
     assert.equal(miner.process.exitCode, null);
     assert.equal(miner.loggedErrors.length, errorCount);
   });
@@ -131,8 +128,7 @@ describe("Worker failures and benchmark recovery", () => {
     });
     assert.equal(requireJobMessage(miner.sentMessages[0]).algo, "etchash");
 
-    miner.messageHandler({type: "error", thread_id: 0,
-      value: {message: "worker exited", fatal: true}});
+    miner.messageHandler({type: "error", thread_id: 0, value: {message: "worker exited", fatal: true}});
 
     assert.equal(requireAlgoParam(miner, "etchash").perf, 0);
     assert.equal(requireJobMessage(miner.sentMessages[1]).algo, "kawpow");
@@ -164,9 +160,7 @@ function benchmarkHarness(graceful = true, missingGpu = false, runNodeResult = {
   const execution = makeMinerExecution({
     compilerPolicy: {parseReportedAlgoParam: () => ({})},
     getAutoAlgoParams: async () => ({}),
-    runNode: async (_args) => ({
-      code: null, signal: null, error: null, stdout: "", stderr: "", ...runNodeResult,
-    }),
+    runNode: async (_args) => ({code: null, signal: null, error: null, stdout: "", stderr: "", ...runNodeResult}),
     formatFailure: (title, _args, result) =>
       `${title}: ${result.error?.message || result.signal || `exit ${result.code}`}`,
     emitGitHubError: noOp,
@@ -177,9 +171,7 @@ function benchmarkHarness(graceful = true, missingGpu = false, runNodeResult = {
         stdout: new PassThrough(),
         stderr: new PassThrough(),
       });
-      if (graceful) {
-        child.stdin.on("data", () => setImmediate(() => child.emit("close", 0, null)));
-      }
+      if (graceful) {child.stdin.on("data", () => setImmediate(() => child.emit("close", 0, null)));}
       children.push(child);
       envs.push(env);
       return child;
@@ -213,15 +205,13 @@ describe("Native PearlHash verification evidence", () => {
         "PEARLHASH_TEST search_checksum_match=true", "PEARLHASH_TEST jackpot_match=true",
         "PEARLHASH_TEST search_checksum_match=true\nPEARLHASH_TEST jackpot_match=false"]) {
         const harness = benchmarkHarness(true, false, {code: 0, stdout: `PASSED\n${marker}`});
-        const selected = backend === undefined
-          ? definition : {...definition, job: {...definition.job, backend}};
+        const selected = backend === undefined ? definition : {...definition, job: {...definition.job, backend}};
         await assert.rejects(harness.execution.runMinerTest(selected), /did not report a clean pass/);
       }
       const harness = benchmarkHarness(true, false, {
         code: 0, stdout: "PASSED\nPEARLHASH_TEST search_checksum_match=true\nPEARLHASH_TEST jackpot_match=true",
       });
-      const selected = backend === undefined
-        ? definition : {...definition, job: {...definition.job, backend}};
+      const selected = backend === undefined ? definition : {...definition, job: {...definition.job, backend}};
       await harness.execution.runMinerTest(selected);
     }
   });
@@ -248,9 +238,7 @@ describe("Native PearlHash verification evidence", () => {
       const harness = benchmarkHarness(true, false, {code: 0, stdout: `PASSED\n${markers}`});
       await assert.rejects(harness.execution.runMinerTest(definition), /did not report a clean pass/);
     }
-    const harness = benchmarkHarness(true, false, {
-      code: 0, stdout: `PASSED\n${seeds}`, stderr: reference,
-    });
+    const harness = benchmarkHarness(true, false, {code: 0, stdout: `PASSED\n${seeds}`, stderr: reference});
     await harness.execution.runMinerTest(definition);
   });
 });
@@ -300,16 +288,7 @@ describe("Hashrate backend labels", () => {
 describe("Job identity, nonce progress, and hashrate samples", () => {
   test("mine can skip algo benchmark before connecting", async () => {
     const miner = await loadMinerWithStubs({
-      argv: [
-        "node",
-        "mom.js",
-        "mine",
-        "pool.example:1",
-        "wallet",
-        "x~kawpow",
-        "--bench_algo_params",
-        "0",
-      ],
+      argv: ["node", "mom.js", "mine", "pool.example:1", "wallet", "x~kawpow", "--bench_algo_params", "0"],
       algoParams: {kawpow: "gpu1*[intensity=1]"},
     });
 
@@ -363,22 +342,16 @@ describe("Job identity, nonce progress, and hashrate samples", () => {
 
   test("NiceHash defaults protect trailing generic four-byte nonce slots", async () => {
     for (const {algo, blob_hex, noncebytes, nonceoffset, expected} of [
-      {algo: "cn/0", blob_hex: "00".repeat(43), noncebytes: 4, nonceoffset: 39,
-        expected: "000000ff"},
-      {algo: "cn/0", blob_hex: "00".repeat(43), noncebytes: 8, nonceoffset: 35,
-        expected: "ff00000000000000"},
-      {algo: "c29", blob_hex: "00".repeat(43), noncebytes: 4, nonceoffset: 39,
-        expected: "ff000000"},
-      {algo: "verthash", blob_hex: "00".repeat(80), noncebytes: 4, nonceoffset: 76,
-        expected: "ff000000"},
+      {algo: "cn/0", blob_hex: "00".repeat(43), noncebytes: 4, nonceoffset: 39, expected: "000000ff"},
+      {algo: "cn/0", blob_hex: "00".repeat(43), noncebytes: 8, nonceoffset: 35, expected: "ff00000000000000"},
+      {algo: "c29", blob_hex: "00".repeat(43), noncebytes: 4, nonceoffset: 39, expected: "ff000000"},
+      {algo: "verthash", blob_hex: "00".repeat(80), noncebytes: 4, nonceoffset: 76, expected: "ff000000"},
     ]) {
       const miner = await loadMinerWithStubs();
       const poolConfig = miner.global.opt.pools[0];
       poolConfig.is_nicehash = true;
       miner.global.opt.job.dev = "cpu";
-      const job = miner.getSetJob()({
-        algo, blob_hex, noncebytes, nonceoffset, difficulty: 1, job_id: algo,
-      });
+      const job = miner.getSetJob()({algo, blob_hex, noncebytes, nonceoffset, difficulty: 1, job_id: algo});
       assert.equal(job.nicehash_mask, expected, algo);
     }
 
@@ -452,10 +425,7 @@ describe("Job identity, nonce progress, and hashrate samples", () => {
 
     const miner = await loadMinerWithStubs();
     const setJob = miner.getSetJob();
-    const shared = {
-      blob_hex: "00".repeat(40), noncebytes: 8, nonceoffset: 0,
-      xn: "a1b2", difficulty: 1,
-    };
+    const shared = {blob_hex: "00".repeat(40), noncebytes: 8, nonceoffset: 0, xn: "a1b2", difficulty: 1};
     const first = setJob({...shared, algo: "c29", job_id: "c29-first"});
     const switched = setJob({...shared, algo: "kawpow", nonceoffset: 32, job_id: "kawpow"});
     const second = setJob({...shared, algo: "c29", job_id: "c29-second"});
@@ -517,8 +487,7 @@ describe("Job identity, nonce progress, and hashrate samples", () => {
 
   test("saved progress never moves backwards from a numeric nonce", async () => {
     const miner = await loadMinerWithStubs();
-    const job = {algo: "cn/0", blob_hex: "00".repeat(43), nonce: 0x20,
-      xn: "00", difficulty: 1, job_id: "numeric"};
+    const job = {algo: "cn/0", blob_hex: "00".repeat(43), nonce: 0x20, xn: "00", difficulty: 1, job_id: "numeric"};
     const nativeJob = miner.getSetJob()(job);
     const poolConfig = miner.global.opt.pools[0];
     poolConfig.last_job = job;
@@ -533,9 +502,7 @@ describe("Job identity, nonce progress, and hashrate samples", () => {
 
   test("hashrate aggregation drops partial samples when the worker shape changes", async () => {
     const miner = await loadMinerWithStubs({
-      argv: [
-        "node", "mom.js", "mine", "pool.example:1", "wallet", "--bench_algo_params", "0",
-      ],
+      argv: ["node", "mom.js", "mine", "pool.example:1", "wallet", "--bench_algo_params", "0"],
       algoParams: {"cn/0": "cpu,cpu"},
     });
     const setJob = miner.getSetJob();
@@ -553,9 +520,7 @@ describe("Job identity, nonce progress, and hashrate samples", () => {
 
   test("hashrate aggregation drops partial samples when the live job token changes", async () => {
     const miner = await loadMinerWithStubs({
-      argv: [
-        "node", "mom.js", "mine", "pool.example:1", "wallet", "--bench_algo_params", "0",
-      ],
+      argv: ["node", "mom.js", "mine", "pool.example:1", "wallet", "--bench_algo_params", "0"],
       algoParams: {"cn/0": "cpu,cpu"},
     });
     const setJob = miner.getSetJob();
@@ -576,9 +541,7 @@ describe("Job identity, nonce progress, and hashrate samples", () => {
 
   test("pool job identifiers retain their wire type", async () => {
     const miner = await loadMinerWithStubs();
-    miner.getSetJob()({
-      algo: "cn/0", blob_hex: "00".repeat(43), difficulty: 1, job_id: 17,
-    });
+    miner.getSetJob()({algo: "cn/0", blob_hex: "00".repeat(43), difficulty: 1, job_id: 17});
 
     assert.equal(requireJobMessage(miner.sentMessages.at(-1)).job_id, 17);
   });
@@ -642,9 +605,7 @@ describe("Fixed-algorithm and device selection", () => {
       assert.equal(requireAlgoParam(miner, "rx/0").dev, expectedDev);
       const donation = requirePool(miner, miner.global.opt.pool_ids.donate);
       assert.equal(requirePoolAlgoParam(donation, "rx/0").dev, expectedDev);
-      const job = miner.getSetJob()({
-        algo: "rx/0", blob: "00".repeat(43), difficulty: 1, job_id: "cpu-selection",
-      });
+      const job = miner.getSetJob()({algo: "rx/0", blob: "00".repeat(43), difficulty: 1, job_id: "cpu-selection"});
       assert.equal(job.dev, expectedDev);
       assert.equal(Object.hasOwn(job, "dev_request"), false);
     });
@@ -688,22 +649,13 @@ describe("Fixed-algorithm and device selection", () => {
       algoParams: {kawpow: "gpu1*[intensity=4096;workgroup=256]"},
     });
 
-    assert.equal(
-      requireAlgoParam(miner, "kawpow").dev,
-      "gpu1*[intensity=4096;workgroup=128]",
-    );
+    assert.equal(requireAlgoParam(miner, "kawpow").dev, "gpu1*[intensity=4096;workgroup=128]");
   });
 
   test("fixed-algorithm selection narrows the benchmark before it starts", async () => {
     const miner = await loadMinerWithStubs({
-      argv: [
-        "node", "mom.js", "mine", "pool.example:1", "wallet",
-        "--job.algo", "kawpow", "--job.dev", "gpu1",
-      ],
-      algoParams: {
-        kawpow: "gpu1*[intensity=1]",
-        etchash: "gpu2*[intensity=1]",
-      },
+      argv: ["node", "mom.js", "mine", "pool.example:1", "wallet", "--job.algo", "kawpow", "--job.dev", "gpu1"],
+      algoParams: {kawpow: "gpu1*[intensity=1]", etchash: "gpu2*[intensity=1]"},
       waitForMessageType: "bench",
     });
 
@@ -727,8 +679,7 @@ describe("Automatic mining device eligibility and tuning", () => {
   ]) {
     test(`automatic mining selects only discovered devices requested by ${dev}`, async () => {
       const miner = await loadMinerWithStubs({
-        argv: ["node", "mom.js", "mine", "pool.example:1", "wallet",
-          "--job.dev", dev, "--bench_algo_params", "0"],
+        argv: ["node", "mom.js", "mine", "pool.example:1", "wallet", "--job.dev", dev, "--bench_algo_params", "0"],
         algoParams: {
           "rx/0": "cpu*8^4", etchash: "gpu1*[intensity=64],gpu2*[intensity=128]",
           "cn/gpu": "gpu2*[intensity=32]",
@@ -751,8 +702,7 @@ describe("Automatic mining device eligibility and tuning", () => {
       algoParams: {"rx/0": "cpu*8^4", etchash: "gpu1*[intensity=64],gpu2*[intensity=128]"},
     });
     assert.equal(requireAlgoParam(miner, "rx/0").dev, "cpu*8^4");
-    assert.equal(requireAlgoParam(miner, "etchash").dev,
-      "gpu1*[intensity=64],gpu2*[intensity=128]");
+    assert.equal(requireAlgoParam(miner, "etchash").dev, "gpu1*[intensity=64],gpu2*[intensity=128]");
   });
 
   test("an unsupported automatic device fails before benchmarking or pool connection", async () => {
@@ -802,9 +752,7 @@ describe("Automatic mining device geometry, rates, and donation", () => {
   test("automatic device narrowing invalidates cached rates and benchmarks only the selection", async () => {
     const miner = await loadMinerWithStubs({
       argv: ["node", "mom.js", "mine", "pool.example:1", "wallet", "--job.dev", "gpu1",
-        "--new.algo_param.etchash", JSON.stringify({
-          dev: "gpu1*[intensity=64],gpu2*[intensity=128]", perf: 50,
-        })],
+        "--new.algo_param.etchash", JSON.stringify({dev: "gpu1*[intensity=64],gpu2*[intensity=128]", perf: 50})],
       algoParams: {"rx/0": "cpu", etchash: "gpu1*[intensity=64],gpu2*[intensity=128]"},
       waitForMessageType: "bench",
     });
@@ -870,15 +818,13 @@ describe("Automatic mining device geometry, rates, and donation", () => {
       algoParams: {etchash: "gpu1*[intensity=64],gpu2*[intensity=128]"},
       waitForMessageType: "bench",
     });
-    assert.equal(requireAlgoParam(miner, "etchash").dev,
-      "gpu1*[intensity=64]^2,gpu2*[intensity=128]");
+    assert.equal(requireAlgoParam(miner, "etchash").dev, "gpu1*[intensity=64]^2,gpu2*[intensity=128]");
     assert.equal(requireAlgoParam(miner, "etchash").perf, null);
     for (let thread_id = 0; thread_id < 3; ++thread_id) {
       miner.messageHandler({type: "hashrate", thread_id, value: {hashrate: "1"}});
     }
     const donation = requirePool(miner, miner.global.opt.pool_ids.donate);
-    assert.equal(requirePoolAlgoParam(donation, "etchash").dev,
-      "gpu1*[intensity=64]^2,gpu2*[intensity=128]");
+    assert.equal(requirePoolAlgoParam(donation, "etchash").dev, "gpu1*[intensity=64]^2,gpu2*[intensity=128]");
   });
 
   test("bare automatic GPU selection retains heuristic worker geometry for mining and donation", async () => {
@@ -891,14 +837,12 @@ describe("Automatic mining device geometry, rates, and donation", () => {
     const expected = "gpu1*[intensity=64],gpu1*[intensity=128]";
     assert.equal(requireAlgoParam(miner, "etchash").dev, expected);
     assert.equal(requireAlgoParam(miner, "etchash").perf, 50);
-    assert.equal(requirePoolAlgoParam(requirePool(miner, miner.global.opt.pool_ids.donate), "etchash").dev,
-      expected);
+    assert.equal(requirePoolAlgoParam(requirePool(miner, miner.global.opt.pool_ids.donate), "etchash").dev, expected);
   });
 
   test("unsupported algorithm-specific automatic tuning fails cleanly before any dispatch", async () => {
     const miner = await loadMinerWithStubs({
-      argv: ["node", "mom.js", "mine", "pool.example:1", "wallet",
-        "--job.dev", "gpu1*2", "--bench_algo_params", "0"],
+      argv: ["node", "mom.js", "mine", "pool.example:1", "wallet", "--job.dev", "gpu1*2", "--bench_algo_params", "0"],
       algoParams: {c30: "gpu1*[intensity=1]", kawpow: "gpu1*[intensity=64]"},
     });
     assert.equal(miner.process.exitCode, 1);
@@ -915,15 +859,13 @@ describe("Automatic mining device geometry, rates, and donation", () => {
         "--new.algo_param.etchash", '{"dev":"gpu1","perf":50}'],
       algoParams: {etchash: "gpu1*[intensity=64],gpu2*[intensity=128;dag_workgroup=64]^3"},
     });
-    assert.equal(requireAlgoParam(miner, "etchash").dev,
-      "gpu2*[intensity=128;dag_workgroup=64]^3");
+    assert.equal(requireAlgoParam(miner, "etchash").dev, "gpu2*[intensity=128;dag_workgroup=64]^3");
     assert.equal(requireAlgoParam(miner, "etchash").perf, null);
   });
 
   test("an explicit one-process automatic GPU limit caps duplicate heuristic workers", async () => {
     const miner = await loadMinerWithStubs({
-      argv: ["node", "mom.js", "mine", "pool.example:1", "wallet",
-        "--job.dev", "gpu1^1", "--bench_algo_params", "0"],
+      argv: ["node", "mom.js", "mine", "pool.example:1", "wallet", "--job.dev", "gpu1^1", "--bench_algo_params", "0"],
       algoParams: {etchash: "gpu1*[intensity=64],gpu1*[intensity=128]"},
     });
     assert.equal(requireAlgoParam(miner, "etchash").dev, "gpu1*[intensity=64]");
@@ -938,8 +880,7 @@ describe("Automatic mining device geometry, rates, and donation", () => {
     assert.equal(requireAlgoParam(miner, "rx/0").dev, "cpu*8^4");
     assert.equal(requireAlgoParam(miner, "rx/0").perf, 50);
     assert.deepEqual(miner.sentMessages, []);
-    assert.equal(requirePoolAlgoParam(requirePool(miner, miner.global.opt.pool_ids.donate), "rx/0").dev,
-      "cpu*8^4");
+    assert.equal(requirePoolAlgoParam(requirePool(miner, miner.global.opt.pool_ids.donate), "rx/0").dev, "cpu*8^4");
   });
 
   for (const {algo, field, first, second} of [
@@ -1003,11 +944,7 @@ describe("Native donation tuning and protocol configuration", () => {
         "--new.algo_param.c30", JSON.stringify({dev: "gpu1", perf: 200}),
         "--new.algo_param.rx/0", JSON.stringify({dev: "cpu", perf: 10}),
       ],
-      algoParams: {
-        kawpow: "gpu1*[intensity=1]",
-        etchash: "gpu1*[intensity=1]",
-        "rx/0": "cpu",
-      },
+      algoParams: {kawpow: "gpu1*[intensity=1]", etchash: "gpu1*[intensity=1]", "rx/0": "cpu"},
     });
 
     assert.deepEqual(Object.keys(miner.global.opt.algo_params).sort(), ["etchash", "kawpow"]);
@@ -1127,10 +1064,7 @@ describe("Native donation tuning and protocol configuration", () => {
       helper.log = noOp;
       let miner;
       try {
-        miner = await loadMinerWithStubs({
-          argv: ["node", "mom.js", "mine", configFile],
-          algoParams: {"rx/0": "cpu"},
-        });
+        miner = await loadMinerWithStubs({argv: ["node", "mom.js", "mine", configFile], algoParams: {"rx/0": "cpu"}});
       } finally {
         helper.log = previousLog;
       }
@@ -1159,11 +1093,7 @@ describe("Donation discovery and runtime device isolation", () => {
         "--new.algo_param.rx/0", JSON.stringify({dev: "cpu^6", perf: 100}),
         "--new.algo_param.cn/gpu", JSON.stringify({dev: "gpu1", perf: 1000}),
       ],
-      algoParams: {
-        "argon2/chukwa": "cpu^4",
-        "rx/0": "cpu^6",
-        "cn/gpu": "gpu1*[intensity=1]",
-      },
+      algoParams: {"argon2/chukwa": "cpu^4", "rx/0": "cpu^6", "cn/gpu": "gpu1*[intensity=1]"},
     });
 
     const donation = requirePool(miner, miner.global.opt.pool_ids.donate);
@@ -1210,10 +1140,7 @@ describe("Donation discovery and runtime device isolation", () => {
         "--job.algo", "verthash", "--job.dev", "gpu1", "--bench_algo_params", "0",
         "--new.algo_param.cn/gpu", JSON.stringify({dev: "gpu1", perf: 100}),
       ],
-      algoParams: {
-        verthash: "gpu1*[intensity=1]",
-        "cn/gpu": "gpu2*[intensity=1]",
-      },
+      algoParams: {verthash: "gpu1*[intensity=1]", "cn/gpu": "gpu2*[intensity=1]"},
     });
 
     assert.equal(miner.global.opt.pool_ids.donate, null);
@@ -1227,10 +1154,7 @@ describe("Donation discovery and runtime device isolation", () => {
         "--new.algo_param.kawpow", JSON.stringify({dev: "gpu2", perf: 100}),
         "--new.algo_param.cn/gpu", JSON.stringify({dev: "gpu1", perf: 10}),
       ],
-      algoParams: {
-        kawpow: "gpu2*[intensity=1]",
-        "cn/gpu": "gpu1*[intensity=1]",
-      },
+      algoParams: {kawpow: "gpu2*[intensity=1]", "cn/gpu": "gpu1*[intensity=1]"},
     });
 
     assert.equal(requireAlgoParam(miner, "kawpow").dev, "gpu1");
@@ -1247,10 +1171,7 @@ describe("Donation discovery and runtime device isolation", () => {
         "--new.algo_param.cn/gpu", JSON.stringify({dev: "gpu1", perf: 100}),
         "--new.algo_param.rx/0", JSON.stringify({dev: "cpu", perf: 10}),
       ],
-      algoParams: {
-        "cn/gpu": "gpu2*[intensity=1]",
-        "rx/0": "cpu",
-      },
+      algoParams: {"cn/gpu": "gpu2*[intensity=1]", "rx/0": "cpu"},
     });
 
     const donation = requirePool(miner, miner.global.opt.pool_ids.donate);
@@ -1267,10 +1188,7 @@ describe("Donation discovery and runtime device isolation", () => {
         "--bench_algo_params", "0",
         "--new.algo_param.cn/gpu", JSON.stringify({dev: "gpu1^4", perf: 1000}),
       ],
-      algoParams: {
-        verthash: "gpu1*[intensity=1]",
-        "cn/gpu": "gpu1*[intensity=1]",
-      },
+      algoParams: {verthash: "gpu1*[intensity=1]", "cn/gpu": "gpu1*[intensity=1]"},
     });
 
     const donation = requirePool(miner, miner.global.opt.pool_ids.donate);
@@ -1287,10 +1205,7 @@ describe("Donation discovery and runtime device isolation", () => {
       ],
       // Donation selection consumes the same capability-filtered discovery map as normal mining.
       // An unavailable candidate must not be restored merely because it has a measured rate.
-      algoParams: {
-        verthash: "gpu1*[intensity=1]",
-        kawpow: "gpu1*[intensity=1]",
-      },
+      algoParams: {verthash: "gpu1*[intensity=1]", kawpow: "gpu1*[intensity=1]"},
     });
 
     const donation = requirePool(miner, miner.global.opt.pool_ids.donate);
@@ -1461,20 +1376,8 @@ describe("Algorithm benchmarks and job metadata", () => {
 
   test("bench_algo_params 2 benchmarks all detected algos", async () => {
     const miner = await loadMinerWithStubs({
-      argv: [
-        "node",
-        "mom.js",
-        "mine",
-        "pool.example:1",
-        "wallet",
-        "--bench_algo_params",
-        "2",
-      ],
-      algoParams: {
-        "argon2/chukwa": "cpu",
-        "argon2/chukwav2": "cpu",
-        "cn/0": "cpu",
-      },
+      argv: ["node", "mom.js", "mine", "pool.example:1", "wallet", "--bench_algo_params", "2"],
+      algoParams: {"argon2/chukwa": "cpu", "argon2/chukwav2": "cpu", "cn/0": "cpu"},
       waitForMessageType: "bench",
     });
 
@@ -1503,10 +1406,7 @@ describe("Algorithm benchmarks and job metadata", () => {
       const miner = await loadMinerWithStubs({
         platform,
         env: {MOM_GPU_BACKEND: backend},
-        algoParams: {
-          "cn/gpu": "gpu1*[intensity=768],gpu1*[intensity=768]",
-          "rx/2": "cpu",
-        },
+        algoParams: {"cn/gpu": "gpu1*[intensity=768],gpu1*[intensity=768]", "rx/2": "cpu"},
         waitForMessageType: "bench",
       });
 
@@ -1528,10 +1428,7 @@ describe("Algorithm benchmarks and job metadata", () => {
 
   test("gpu_tune compares two samples and benchmarks the materially faster saved tuning", async () => {
     const miner = await loadMinerWithStubs({
-      argv: [
-        "node", "mom.js", "mine", "pool.example:1", "wallet",
-        "--gpu_tune", "1",
-      ],
+      argv: ["node", "mom.js", "mine", "pool.example:1", "wallet", "--gpu_tune", "1"],
       algoParams: {etchash: "gpu1*[intensity=4096]"},
       waitForMessageType: "bench",
     });
@@ -1583,10 +1480,7 @@ describe("Algorithm benchmarks and job metadata", () => {
     ]) {
       await assert.rejects(
         loadMinerWithStubs({
-          argv: [
-            "node", "mom.js", "test", "kawpow", "expected",
-            "--job", JSON.stringify({[field]: value}),
-          ],
+          argv: ["node", "mom.js", "test", "kawpow", "expected", "--job", JSON.stringify({[field]: value})],
         }),
         expected,
       );
@@ -1618,10 +1512,7 @@ describe("Algorithm benchmarks and job metadata", () => {
   });
 
   test("C30 benchmark jobs use the official Cortex header and external nonce", async () => {
-    const miner = await loadMinerWithStubs({
-      argv: ["node", "mom.js", "bench", "c30"],
-      waitForMessageType: "bench",
-    });
+    const miner = await loadMinerWithStubs({argv: ["node", "mom.js", "bench", "c30"], waitForMessageType: "bench"});
     const job = requireJobMessage(miner.sentMessages.find((msg) => msg.type === "bench"));
     assert.equal(job.proofsize, 42);
     assert.equal(job.noncebytes, 8);
@@ -1632,9 +1523,7 @@ describe("Algorithm benchmarks and job metadata", () => {
   });
 
   test("NexaPoW benchmark jobs use the recorded Echelon work format", async () => {
-    const miner = await loadMinerWithStubs({
-      argv: ["node", "mom.js", "bench", "nexapow"], waitForMessageType: "bench",
-    });
+    const miner = await loadMinerWithStubs({argv: ["node", "mom.js", "bench", "nexapow"], waitForMessageType: "bench"});
     const job = requireJobMessage(miner.sentMessages.find((msg) => msg.type === "bench"));
     assert.ok(job.blob_hex);
     assert.equal(job.noncebytes, 8);
@@ -1646,9 +1535,7 @@ describe("Algorithm benchmarks and job metadata", () => {
 
   test("ZHash-family benchmark jobs use fixed 140-byte headers and nonce metadata", async () => {
     for (const algo of ["zhash", "equihash192_7"]) {
-      const miner = await loadMinerWithStubs({
-        argv: ["node", "mom.js", "bench", algo], waitForMessageType: "bench",
-      });
+      const miner = await loadMinerWithStubs({argv: ["node", "mom.js", "bench", algo], waitForMessageType: "bench"});
       const job = requireJobMessage(miner.sentMessages.find((msg) => msg.type === "bench"));
       assert.ok(job.blob_hex);
       assert.equal(job.algo, algo);
@@ -1692,11 +1579,7 @@ describe("Benchmark harness lifecycle and fault handling", () => {
       } else {
         child.stdout.write("Algo pearlhash (gpu1) hashrate: 3940000000000 H/s\n");
       }
-      if (fault === "cleanup") {
-        requireTimer(harness.timers.at(-1)).callback();
-      } else {
-        child.emit("close", 0, null);
-      }
+      if (fault === "cleanup") {requireTimer(harness.timers.at(-1)).callback();} else {child.emit("close", 0, null);}
       await failure;
     }
   });
@@ -1758,9 +1641,7 @@ describe("Benchmark harness lifecycle and fault handling", () => {
       assert.equal(shutdown.cleared, true);
 
       const timedOut = benchmarkHarness(true, true);
-      const timedOutRun = timedOut.execution.runMinerBench({
-        name: "fake", gpu: true, job: {algo: "fake", dev: "gpu1"},
-      });
+      const timedOutRun = timedOut.execution.runMinerBench({name: "fake", gpu: true, job: {algo: "fake", dev: "gpu1"}});
       await benchChild(timedOut);
       requireTimer(timedOut.timers[0]).callback();
       await assert.rejects(timedOutRun, /Timed out/);
@@ -1847,15 +1728,12 @@ describe("Benchmark harness lifecycle and fault handling", () => {
     try {
       for (const position of ["before", "after", "trimmed", "oversized", "oversized-split"]) {
         const harness = benchmarkHarness(false);
-        const run = harness.execution.runMinerBench({
-          name: "fake", benchSamples: 1, job: {algo: "fake", dev: "gpu1"},
-        });
+        const run = harness.execution.runMinerBench({name: "fake", benchSamples: 1, job: {algo: "fake", dev: "gpu1"}});
         const rejected = assert.rejects(run, /Compute core error was reported/);
         const child = await benchChild(harness);
         if (position !== "before") {child.stdout.write("Algo fake (gpu1) hashrate: 100 H/s\n");}
         if (position === "oversized") {
-          child.stderr.write("ERROR: Compute core error: oversized fixture\n" +
-          "x".repeat(1024 * 1024 + 4096));
+          child.stderr.write("ERROR: Compute core error: oversized fixture\n" + "x".repeat(1024 * 1024 + 4096));
         } else {
           child.stderr.write("ERROR: Compute core ");
           child.stderr.write("error: controlled fixture\n" +
@@ -1902,11 +1780,7 @@ describe("Pool login advertisement and worker identity", () => {
   test("pool login does not infer algo from pass when benchmarks are skipped", async () => {
     await withMockPool({
       pool: {pass: "x~kawpow"},
-      opt: {
-        bench_algo_params: 0,
-        job: {algo: null},
-        algo_params: {kawpow: {dev: "gpu1*[intensity=1]", perf: null}},
-      },
+      opt: {bench_algo_params: 0, job: {algo: null}, algo_params: {kawpow: {dev: "gpu1*[intensity=1]", perf: null}}},
     }, async ({socket, writes}) => {
       pool.connect_pool_throttle(0, unexpectedPoolJob);
       socket.emit("connect");
@@ -1932,8 +1806,7 @@ describe("Pool login advertisement and worker identity", () => {
       assert.deepEqual(loginParams.algo, ["pearlhash"]);
       assert.deepEqual(loginParams["algo-perf"], {});
       assert.deepEqual(poolConfig["requested_algos"], ["pearlhash"]);
-      assert.deepEqual(poolConfig["requested_extensions"],
-        ["mo-native", "pearl-seed-split", "submit-result"]);
+      assert.deepEqual(poolConfig["requested_extensions"], ["mo-native", "pearl-seed-split", "submit-result"]);
     });
   });
 
@@ -2006,9 +1879,7 @@ describe("Pool login advertisement and worker identity", () => {
 
   test("PearlHash config worker overrides a dotted login worker", async () => {
     await withMockPool({
-      pool: {
-        login: "prl1wallet.embedded", worker: "configured", protocol: "pearlhash", use_subscribe: true,
-      },
+      pool: {login: "prl1wallet.embedded", worker: "configured", protocol: "pearlhash", use_subscribe: true},
       opt: {job: {algo: "pearlhash"}},
     }, async ({socket, writes, poolConfig}) => {
       pool.connect_pool_throttle(0, unexpectedPoolJob);
@@ -2080,14 +1951,8 @@ describe("Donation protocol routing", () => {
     const headerHash = "54".repeat(32);
     const bound = "7067388259113537318333190002971674063283542741642755394446115914399301849";
     await withMockPool({
-      pool: {
-        use_subscribe: false,
-        algo_params: {autolykos2: {dev: "gpu1*[intensity=1]", perf: 1}},
-      },
-      opt: {
-        job: {algo: "pearlhash"},
-        algo_params: {autolykos2: {dev: "gpu1*[intensity=1]", perf: 1}},
-      },
+      pool: {use_subscribe: false, algo_params: {autolykos2: {dev: "gpu1*[intensity=1]", perf: 1}}},
+      opt: {job: {algo: "pearlhash"}, algo_params: {autolykos2: {dev: "gpu1*[intensity=1]", perf: 1}}},
     }, async ({socket, writes, poolConfig}) => {
       pool.connect_pool_throttle(0, /** @param {PoolJob} job */ (job) => {
         const miningJob = completeMiningJob(job);
@@ -2100,11 +1965,7 @@ describe("Donation protocol routing", () => {
       socket.emit("data", Buffer.from([
         {jsonrpc: "2.0", id: 1, error: null, result: {id: "worker", algo: "autolykos2"}},
         {method: "mining.set_difficulty", params: [1], algo: "autolykos2"},
-        {
-          method: "mining.notify",
-          params: ["203d", 614400, headerHash, "", "", 2, bound, "", true],
-          algo: "autolykos2",
-        },
+        {method: "mining.notify", params: ["203d", 614400, headerHash, "", "", 2, bound, "", true], algo: "autolykos2"},
       ].map((message) => {
         const encoded = JSON.stringify(message);
         if (encoded === undefined) {throw new Error("unable to encode test pool message");}

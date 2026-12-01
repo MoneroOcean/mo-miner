@@ -47,9 +47,7 @@ test.describe("Native TCP adapter", {concurrency: false}, () => {
   });
 
   /** @param {{autoSelectFamilyAttemptTimeout?: number | null}=} options */
-  function socket(options = {}) {
-    return new Socket({host: "127.0.0.1", port: 1234, ...options});
-  }
+  function socket(options = {}) {return new Socket({host: "127.0.0.1", port: 1234, ...options});}
 
   test("isIP matches native literal semantics without coercing nonstrings", () => {
     const literals = [

@@ -41,7 +41,10 @@ extern "C" void __sycl_unregister_lib(void*);
 extern "C" void mom_native_sycl_prepare_shutdown();
 #endif
 namespace {
-struct StaticImages { void* descriptor; bool registered; bool failed; };
+struct StaticImages {
+  void* descriptor;
+  bool registered, failed;
+};
 enum ImageProfileSlot : unsigned { dpcppSlot, oneapiSlot, dpcppOpenclSlot, noImageSlot };
 StaticImages staticImages[noImageSlot]{};
 
@@ -71,8 +74,7 @@ void forgetImages(ImageProfileSlot profile, void* descriptor) {
 void activateImages(ImageProfileSlot profile, const char* key) {
   if (profile == noImageSlot) return;
   auto& image = staticImages[profile];
-  if (!image.descriptor || image.failed)
-    throw std::string("Native GPU images are unavailable: ") + key;
+  if (!image.descriptor || image.failed) throw std::string("Native GPU images are unavailable: ") + key;
   if (!image.registered) {
     // addImages is non-transactional: unregister skips uncommitted images and cannot roll
     // back their partial maps. Never retry or unregister a throwing registration; discard
@@ -83,10 +85,10 @@ void activateImages(ImageProfileSlot profile, const char* key) {
     image.failed = false;
   }
 }
-}
+} // namespace
 // Only static offload-wrapper imports are remapped. Runtime-compiled SYCL JIT images keep
 // the original registration API and the already-selected process's ordinary SYCL runtime.
-#define MOM_IMAGE_GATE(name, profile) \
+#define MOM_IMAGE_GATE(name, profile)                                                         \
   extern "C" void mom_native_register_##name(void* image) { rememberImages(profile, image); } \
   extern "C" void mom_native_unregister_##name(void* image) { forgetImages(profile, image); }
 #ifdef MOM_NATIVE_GPU_DPCPP
@@ -115,7 +117,10 @@ std::atomic<const GpuTable*> active{nullptr};
 void requireHipScratch() {
   const char* root = "/tmp";
   for (const char* name : {"TMPDIR", "TMP", "TEMP", "TEMPDIR"}) {
-    if (const char* value = std::getenv(name)) {root = value; break;}
+    if (const char* value = std::getenv(name)) {
+      root = value;
+      break;
+    }
   }
   const char* prefix = "Native HIP JIT needs a writable temporary directory: ";
   if (*root != '/' || std::strlen(root) > 4096)
@@ -134,13 +139,22 @@ const GpuTable* select() {
   ImageProfileSlot images = noImageSlot;
 #endif
 #ifdef MOM_NATIVE_GPU_DPCPP
-  if (std::strcmp(key, "dpcpp") == 0) {table = mom_native_gpu_dpcpp(); images = dpcppSlot;}
+  if (std::strcmp(key, "dpcpp") == 0) {
+    table = mom_native_gpu_dpcpp();
+    images = dpcppSlot;
+  }
 #endif
 #ifdef MOM_NATIVE_GPU_ONEAPI
-  if (std::strcmp(key, "oneapi") == 0) {table = mom_native_gpu_oneapi(); images = oneapiSlot;}
+  if (std::strcmp(key, "oneapi") == 0) {
+    table = mom_native_gpu_oneapi();
+    images = oneapiSlot;
+  }
 #endif
 #ifdef MOM_NATIVE_GPU_DPCPP_OPENCL
-  if (std::strcmp(key, "dpcpp-opencl") == 0) {table = mom_native_gpu_dpcpp_opencl(); images = dpcppOpenclSlot;}
+  if (std::strcmp(key, "dpcpp-opencl") == 0) {
+    table = mom_native_gpu_dpcpp_opencl();
+    images = dpcppOpenclSlot;
+  }
 #endif
 #ifdef MOM_NATIVE_GPU_ACPP_CUDA
   if (std::strcmp(key, "acpp-cuda") == 0) table = mom_native_gpu_acpp_cuda();
@@ -155,8 +169,7 @@ const GpuTable* select() {
 #endif
   // Unsupported keys fail locally, never through a fallback with the wrong kernel/image ABI.
   // The table is trusted linked code generated from the same lib.h, not external protocol data.
-  if (!table || !table->sycl_cleanup)
-    throw std::string("Native GPU compiler is not linked: ") + key;
+  if (!table || !table->sycl_cleanup) throw std::string("Native GPU compiler is not linked: ") + key;
 #if defined(MOM_NATIVE_GPU_DPCPP) || defined(MOM_NATIVE_GPU_ONEAPI) || defined(MOM_NATIVE_GPU_DPCPP_OPENCL)
   // Selection's function-static initialization serializes first entry. Failed selection is
   // still retryable: no profile's images are registered before its factory validates.
@@ -165,7 +178,7 @@ const GpuTable* select() {
   active.store(table, std::memory_order_release);
   return table;
 }
-}
+} // namespace
 
 const GpuTable& selectedGpu() {
   static const GpuTable* const table = select();

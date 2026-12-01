@@ -9,15 +9,12 @@ struct OctopusAmdWmma {
 
   // Compile/cache the gfx12 WMMA specialization for the requested row count.
   bool ensure(sycl::queue& queue, const unsigned requested_rows) {
-    if (!requested_rows || requested_rows % 64 || !mom_is_hip(queue.get_device()))
-      return false;
-    if (checked)
-      return kernel != nullptr && rows == requested_rows;
+    if (!requested_rows || requested_rows % 64 || !mom_is_hip(queue.get_device())) return false;
+    if (checked) return kernel != nullptr && rows == requested_rows;
     mom::hip_queue_device(queue, device);
     checked = true;
     rows = requested_rows;
-    if (hipSetDevice(device) != hipSuccess)
-      return false;
+    if (hipSetDevice(device) != hipSuccess) return false;
     hipDeviceProp_t properties{};
     mom::HiprtcApi& rtc = mom::HiprtcApi::instance();
     if (hipGetDeviceProperties(&properties, device) != hipSuccess ||
@@ -103,16 +100,14 @@ extern "C" __global__ void octopus_wmma(const signed char* A, const signed char*
     }
   }
 })";
-    const auto code = mom::compileGfx12Wmma(rtc, source.c_str(), "octopus-wmma.hip",
-                                           properties.gcnArchName, "Octopus");
+    const auto code = mom::compileGfx12Wmma(rtc, source.c_str(), "octopus-wmma.hip", properties.gcnArchName, "Octopus");
     return !code.empty() && hipModuleLoadData(&module, code.data()) == hipSuccess &&
            hipModuleGetFunction(&kernel, module, "octopus_wmma") == hipSuccess;
   }
 
   // Launch the compiled WMMA tile with the supplied stream and exact matrix strides.
   bool launch(const int8_t* a, const int8_t* b, int32_t* c, hipStream_t stream) {
-    if (hipSetDevice(device) != hipSuccess)
-      return false;
+    if (hipSetDevice(device) != hipSuccess) return false;
     void* aa = const_cast<int8_t*>(a);
     void* bb = const_cast<int8_t*>(b);
     void* cc = c;
@@ -120,22 +115,18 @@ extern "C" __global__ void octopus_wmma(const signed char* A, const signed char*
     constexpr unsigned threads = 256;
     const unsigned waves = (rows / 32) * (1024 / 32);
     const unsigned blocks = (waves * 32 + threads - 1) / threads;
-    return hipModuleLaunchKernel(kernel, blocks, 1, 1, threads, 1, 1, 0, stream, args, nullptr) ==
-           hipSuccess;
+    return hipModuleLaunchKernel(kernel, blocks, 1, 1, threads, 1, 1, 0, stream, args, nullptr) == hipSuccess;
   }
 
   ~OctopusAmdWmma() {
-    if (device >= 0)
-      (void)hipSetDevice(device);
-    if (module)
-      (void)hipModuleUnload(module);
+    if (device >= 0) (void)hipSetDevice(device);
+    if (module) (void)hipModuleUnload(module);
   }
 };
 
 // Launch the HIP-compiled WMMA polynomial kernel with the caller's stream ordering.
-static sycl::event octopus_amd_gemm(sycl::queue& queue, OctopusAmdWmma& wmma,
-                                    const int8_t* a, const int8_t* b, int32_t* c,
-                                    bool& logged) {
+static sycl::event octopus_amd_gemm(sycl::queue& queue, OctopusAmdWmma& wmma, const int8_t* a, const int8_t* b,
+                                    int32_t* c, bool& logged) {
   // Diagnostic: confirm once that the WMMA route is active.
   if (!logged && mom_env_flag("MOM_OCTOPUS_AMD_WMMA_LOG").value_or(false)) {
     std::fprintf(stderr, "Octopus gfx12 WMMA active\n");

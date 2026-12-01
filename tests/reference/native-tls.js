@@ -67,8 +67,7 @@ module.exports = async function tlsChecks() {
   const ca = fs.readFileSync(process.env["MOM_AOT_TLS_CA"] || "", "utf8");
   const expiredCa = fs.readFileSync(process.env["MOM_AOT_TLS_EXPIRED_CA"] || "", "utf8");
   if (process.env["MOM_AOT_FAILURE"] === "tlsWrite") {
-    return [await attempt("large", {port, ca}, "writeError", true),
-      await attempt("recovered", {port, ca}, "success")];
+    return [await attempt("large", {port, ca}, "writeError", true), await attempt("recovered", {port, ca}, "success")];
   }
   const results = [];
   results.push(await attempt("trusted", {port, ca}, "success"));

@@ -14,8 +14,7 @@ test.describe("HooHash host verification", {concurrency: false}, () => {
     skip: process.platform === "win32",
   }, () => {
     const root = path.join(__dirname, "..");
-    const vector = vectors.find(({name}) => name.includes("hoohash canonical-host") &&
-    name.includes("intensity=1"));
+    const vector = vectors.find(({name}) => name.includes("hoohash canonical-host") && name.includes("intensity=1"));
     assert.ok(vector, "canonical HooHash vector is missing");
 
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "mom-hoohash-host-"));

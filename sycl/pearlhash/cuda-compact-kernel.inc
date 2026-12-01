@@ -38,14 +38,9 @@ __device__ __forceinline__ uint32_t rotl13(uint32_t x) {
 
 )MOM_PEARL"
 #include "cuda-common.inc"
-R"MOM_PEARL(
-constexpr int kCtaM = 192;
-constexpr int kCtaN = 256;
-constexpr int kRank = 128;
-constexpr int kK32 = 32;
-constexpr int kPitchA = 208;
-constexpr int kPitchB = 256;
-constexpr int kAccumulatorsPerLane = 192;
+    R"MOM_PEARL(
+constexpr int kCtaM = 192, kCtaN = 256, kRank = 128, kK32 = 32;
+constexpr int kPitchA = 208, kPitchB = 256, kAccumulatorsPerLane = 192;
 constexpr uint32_t kByteBias = 0x40404040u;
 constexpr int kSharedBytes = kRank * kPitchA + kRank * kPitchB + 2 * 192 * 32 + kTranscriptWords * 256 * 4;
 
@@ -83,8 +78,7 @@ static_assert(sizeof(ReconstructSharedStorage) == kSharedBytes,
 // kByteBias (the +32 upload bias of both rows cancels). Whole-warp collective.
 __device__ __forceinline__ uint4 rank_pair_packet(
     const uint8_t* first, const uint8_t* second) {
-  uint4 lhs;
-  uint4 rhs;
+  uint4 lhs, rhs;
   PearlRawLDSM::copy(*reinterpret_cast<const cute::uint128_t*>(first), lhs.x,
                     lhs.y, lhs.z, lhs.w);
   PearlRawLDSM::copy(*reinterpret_cast<const cute::uint128_t*>(second), rhs.x,
@@ -101,8 +95,7 @@ __device__ __forceinline__ void apply_a_prefix(uint4& packet, uint32_t seed,
                                                 int kfuture, int lane) {
   if (lane >= 4)
     return;
-  uint32_t low = 0;
-  uint32_t high = 0;
+  uint32_t low = 0, high = 0;
 #pragma unroll
   for (int byte = 0; byte < 4; ++byte) {
     low |= (((seed >> unsigned(kfuture + lane * 4 + byte)) & 1u) ^ 1u)
@@ -358,8 +351,7 @@ __device__ __forceinline__ void compact_gemm_impl(
       uint64_t(row_offset) + uint64_t(m) > 0xffffffffu)
     return;
 
-  int block_m = int(blockIdx.x);
-  int block_n = int(blockIdx.y);
+  int block_m = int(blockIdx.x), block_n = int(blockIdx.y);
   swizzle_with_tails(block_m, block_n, m, n, k);
 
   const int thread = int(threadIdx.x);
@@ -367,10 +359,8 @@ __device__ __forceinline__ void compact_gemm_impl(
   // Exchange the two pairs in the second row group to spread the extra A-packet work.
   const int warp = physical_warp ^ ((physical_warp >> 2) << 1);
   const int lane = thread & 31;
-  const int warp_m = warp >> 2;
-  const int warp_n = warp & 3;
-  const uint64_t global_row_base = uint64_t(block_m) * kCtaM;
-  const uint64_t global_col_base = uint64_t(block_n) * kCtaN;
+  const int warp_m = warp >> 2, warp_n = warp & 3;
+  const uint64_t global_row_base = uint64_t(block_m) * kCtaM, global_col_base = uint64_t(block_n) * kCtaN;
 
   upload_noise_words<kCtaM,kPitchA>(storage.eal_rank,eal,global_row_base,thread);
   upload_noise_words<kCtaN,kPitchB>(storage.ebr_rank,ebr,global_col_base,thread);

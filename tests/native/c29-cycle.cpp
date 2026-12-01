@@ -11,27 +11,20 @@
 namespace {
 
 struct Edge {
-  uint32_t u;
-  uint32_t v;
+  uint32_t u, v;
 
-  uint32_t x() const {
-    return u;
-  }
+  uint32_t x() const { return u; }
 
-  uint32_t y() const {
-    return v;
-  }
+  uint32_t y() const { return v; }
 };
 
 std::set<uint64_t> canonical_edge_set(const std::vector<Edge>& edges) {
   std::set<uint64_t> result;
-  for (const Edge& edge : edges)
-    result.insert(static_cast<uint64_t>(edge.u) << 32 | edge.v);
+  for (const Edge& edge : edges) result.insert(static_cast<uint64_t>(edge.u) << 32 | edge.v);
   return result;
 }
 
-void assert_ordered_cycle(const std::vector<Edge>& actual,
-                          const std::vector<Edge>& expected) {
+void assert_ordered_cycle(const std::vector<Edge>& actual, const std::vector<Edge>& expected) {
   assert(actual.size() == expected.size());
   for (std::size_t index = 0; index < expected.size(); ++index) {
     assert(actual[index].u == expected[index].u);
@@ -49,16 +42,14 @@ std::vector<Edge> make_ring(const uint32_t half, const uint32_t offset = 0) {
   return edges;
 }
 
-void assert_single_ring(const std::vector<Edge>& edges, const uint32_t target,
-                        const std::set<uint64_t>& expected) {
+void assert_single_ring(const std::vector<Edge>& edges, const uint32_t target, const std::set<uint64_t>& expected) {
   const auto cycles = mom_c29::find_cycles(edges, target);
   assert(cycles.size() == 1);
   assert(cycles.front().size() == target);
   assert(canonical_edge_set(cycles.front()) == expected);
 }
 
-void assert_valid_ring_cycles(const std::vector<std::vector<Edge>>& cycles,
-                              const uint32_t target,
+void assert_valid_ring_cycles(const std::vector<std::vector<Edge>>& cycles, const uint32_t target,
                               const std::set<uint64_t>& expected) {
   assert(!cycles.empty());
   for (const auto& cycle : cycles) {
@@ -115,20 +106,23 @@ void test_ring_length(const uint32_t half) {
 int main() {
   // Equal numeric IDs on opposite bipartite sides must not be treated as a path intersection.
   const std::vector<Edge> edges = {
-    {7, 6}, {4, 5}, {5, 7}, {4, 4}, {5, 5}, {6, 6}, {4, 6}, {5, 4},
+      {7, 6}, {4, 5}, {5, 7}, {4, 4}, {5, 5}, {6, 6}, {4, 6}, {5, 4},
   };
   const auto cycles = mom_c29::find_cycles(edges, 4);
   assert(cycles.size() == 1);
   assert(cycles.front().size() == 4);
   const std::set<uint64_t> expected = {
-    (uint64_t{4} << 32) | 4,
-    (uint64_t{4} << 32) | 5,
-    (uint64_t{5} << 32) | 4,
-    (uint64_t{5} << 32) | 5,
+      (uint64_t{4} << 32) | 4,
+      (uint64_t{4} << 32) | 5,
+      (uint64_t{5} << 32) | 4,
+      (uint64_t{5} << 32) | 5,
   };
   assert(canonical_edge_set(cycles.front()) == expected);
   const std::vector<Edge> expected_order = {
-    {5, 4}, {4, 4}, {4, 5}, {5, 5},
+      {5, 4},
+      {4, 4},
+      {4, 5},
+      {5, 5},
   };
   assert_ordered_cycle(cycles.front(), expected_order);
 
@@ -136,25 +130,27 @@ int main() {
   repeated_edges.push_back(edges.back());
   const auto repeated_cycles = mom_c29::find_cycles(repeated_edges, 4);
   assert(repeated_cycles.size() == 2);
-  for (const auto& cycle : repeated_cycles)
-    assert_ordered_cycle(cycle, expected_order);
+  for (const auto& cycle : repeated_cycles) assert_ordered_cycle(cycle, expected_order);
 
   // Closing a non-target cycle must not replace an edge in the spanning forest and hide a later
   // target-length cycle in the same component.
   const std::vector<Edge> mixed_cycles = {
-    {1, 1}, {6, 3}, {1, 3}, {2, 8}, {6, 8}, {2, 1}, {7, 8}, {7, 3},
+      {1, 1}, {6, 3}, {1, 3}, {2, 8}, {6, 8}, {2, 1}, {7, 8}, {7, 3},
   };
   const auto target_cycles = mom_c29::find_cycles(mixed_cycles, 4);
   assert(target_cycles.size() == 1);
   const std::set<uint64_t> expected_target = {
-    (uint64_t{6} << 32) | 3,
-    (uint64_t{6} << 32) | 8,
-    (uint64_t{7} << 32) | 3,
-    (uint64_t{7} << 32) | 8,
+      (uint64_t{6} << 32) | 3,
+      (uint64_t{6} << 32) | 8,
+      (uint64_t{7} << 32) | 3,
+      (uint64_t{7} << 32) | 8,
   };
   assert(canonical_edge_set(target_cycles.front()) == expected_target);
   const std::vector<Edge> expected_target_order = {
-    {7, 3}, {7, 8}, {6, 8}, {6, 3},
+      {7, 3},
+      {7, 8},
+      {6, 8},
+      {6, 3},
   };
   assert_ordered_cycle(target_cycles.front(), expected_target_order);
 
@@ -162,8 +158,7 @@ int main() {
   repeated_mixed_cycles.push_back(mixed_cycles.back());
   const auto repeated_target_cycles = mom_c29::find_cycles(repeated_mixed_cycles, 4);
   assert(repeated_target_cycles.size() == 2);
-  for (const auto& cycle : repeated_target_cycles)
-    assert_ordered_cycle(cycle, expected_target_order);
+  for (const auto& cycle : repeated_target_cycles) assert_ordered_cycle(cycle, expected_target_order);
 
   test_ring_length(16);
   test_ring_length(21);

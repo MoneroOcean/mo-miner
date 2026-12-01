@@ -7,7 +7,7 @@ namespace device_hash {
 }
 #pragma clang force_cuda_host_device end
 
-extern "C" __attribute__((global)) void mom_device_blake3(std::uint8_t *out,
-    const std::uint8_t *input, unsigned length) {
+extern "C"
+    __attribute__((global)) void mom_device_blake3(std::uint8_t* out, const std::uint8_t* input, unsigned length) {
   device_hash::blake3_dev(out, 32, input, length);
 }

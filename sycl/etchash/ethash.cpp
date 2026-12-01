@@ -33,28 +33,21 @@ void keccak512(void* out, const void* in, const unsigned bytes) {
 extern "C" ethash_h256_t ethash_get_seedhash(uint64_t epoch) {
   // Seed hash = keccak256 applied `epoch` times; epoch 0 yields the all-zero hash.
   ethash_h256_t result{};
-  for (uint64_t i = 0; i < epoch; ++i)
-    keccak256(&result, &result, 32);
+  for (uint64_t i = 0; i < epoch; ++i) keccak256(&result, &result, 32);
   return result;
 }
 
 // Validate node dimensions, then build the cache in consensus in-place mixing order.
-extern "C" bool ethash_compute_cache_nodes(void* nodes_ptr, uint64_t cache_size,
-                                           const ethash_h256_t* seed) {
-  if (!nodes_ptr || !seed || cache_size < sizeof(EthashNode) ||
-      cache_size % sizeof(EthashNode) != 0)
-    return false;
+extern "C" bool ethash_compute_cache_nodes(void* nodes_ptr, uint64_t cache_size, const ethash_h256_t* seed) {
+  if (!nodes_ptr || !seed || cache_size < sizeof(EthashNode) || cache_size % sizeof(EthashNode) != 0) return false;
   const uint64_t node_count = cache_size / sizeof(EthashNode);
-  if (node_count > std::numeric_limits<uint32_t>::max() / ETHASH_NODE_WORDS)
-    return false;
+  if (node_count > std::numeric_limits<uint32_t>::max() / ETHASH_NODE_WORDS) return false;
   const uint32_t num_nodes = static_cast<uint32_t>(node_count);
   auto* nodes = static_cast<EthashNode*>(nodes_ptr);
 
   // Sequentially seed the cache: each node is keccak512 of the previous one.
   keccak512(nodes[0].bytes, seed, 32);
-  for (uint32_t i = 1; i != num_nodes; ++i) {
-    keccak512(nodes[i].bytes, nodes[i - 1].bytes, 64);
-  }
+  for (uint32_t i = 1; i != num_nodes; ++i) { keccak512(nodes[i].bytes, nodes[i - 1].bytes, 64); }
 
   // RandMemoHash passes: mix each node with its predecessor (wrapping) XORed
   // against a pseudo-randomly chosen node, then re-hash in place.
@@ -62,9 +55,7 @@ extern "C" bool ethash_compute_cache_nodes(void* nodes_ptr, uint64_t cache_size,
     for (uint32_t i = 0; i != num_nodes; ++i) {
       const uint32_t idx = nodes[i].words[0] % num_nodes;
       EthashNode data = nodes[(num_nodes - 1 + i) % num_nodes];
-      for (uint32_t w = 0; w != ETHASH_NODE_WORDS; ++w) {
-        data.words[w] ^= nodes[idx].words[w];
-      }
+      for (uint32_t w = 0; w != ETHASH_NODE_WORDS; ++w) { data.words[w] ^= nodes[idx].words[w]; }
       keccak512(nodes[i].bytes, data.bytes, sizeof(data));
     }
   }

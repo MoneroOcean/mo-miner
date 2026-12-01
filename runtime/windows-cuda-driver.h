@@ -30,7 +30,8 @@ template <class Result, class... Args> struct WindowsCudaCall<Result (*)(Args...
       return std::string_view(Name) == "cuInit" ? CUDA_ERROR_NO_DEVICE : CUDA_ERROR_NOT_INITIALIZED;
     } else if constexpr (std::is_same_v<Result, nvmlReturn_t>) return NVML_ERROR_UNINITIALIZED;
     else if constexpr (std::is_same_v<Result, const char*>) return "NVIDIA management driver unavailable";
-    else static_assert(std::is_same_v<Result, CUresult>, "Review the missing-driver fallback for this NVIDIA result type");
+    else
+      static_assert(std::is_same_v<Result, CUresult>, "Review the missing-driver fallback for this NVIDIA result type");
   }
 };
 } // namespace mom::runtime

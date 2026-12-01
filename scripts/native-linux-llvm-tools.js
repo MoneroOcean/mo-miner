@@ -201,8 +201,7 @@ function validateHandoff(handoff, expectedSha256, archivePolicy, role) {
   const expectedKeys = role === "tools" ? ["archiveSha256", "buildOnly", "compiled", "files", "format", "publicationQualified", "receipts", "recipe", "runId", "sourceArchive", "version"] :
       ["archiveSha256", "buildOnly", "compiled", "files", "format", "frontend", "publicationQualified", "receipts", "recipe", "runId", "sourceArchive", "version"],
     expectedFormat = role === "tools" ? format : acppFrontendFormat;
-  if (!hasExactBuildFields(row, expectedKeys) ||
-      row.version !== 1 || row.format !== expectedFormat ||
+  if (!hasExactBuildFields(row, expectedKeys) || row.version !== 1 || row.format !== expectedFormat ||
       typeof row.runId !== "string" || !/^[0-9a-f-]{36}$/.test(row.runId) || row.buildOnly !== true || row.compiled !== true ||
       row.publicationQualified !== false || !/^[a-f0-9]{64}$/.test(row.archiveSha256 || "") || !Array.isArray(row.files) ||
       row.files.length < (role === "tools" ? toolRows.length : 3) + receiptNames.length + 1 ||

@@ -19,20 +19,16 @@ inline std::uint32_t c30_edge_v(const C30PackedEdge edge) {
   return edge.v_low | (static_cast<std::uint32_t>(edge.high & 0x3fffu) << 16u);
 }
 
-inline std::uint32_t c30_edge_u(const sycl::uint2 edge, const std::uint32_t) {
-  return edge.x();
-}
+inline std::uint32_t c30_edge_u(const sycl::uint2 edge, const std::uint32_t) { return edge.x(); }
 
-inline std::uint32_t c30_edge_v(const sycl::uint2 edge) {
-  return edge.y();
-}
+inline std::uint32_t c30_edge_v(const sycl::uint2 edge) { return edge.y(); }
 
 inline void c30_edge_write(sycl::uint2* edges, const std::uint32_t index, const std::uint32_t u,
                            const std::uint32_t v) {
   edges[index] = sycl::uint2{u, v};
 }
 
-inline void c30_edge_write(C30PackedEdge* edges, const std::uint32_t index,
-                           const std::uint32_t u, const std::uint32_t v) {
+inline void c30_edge_write(C30PackedEdge* edges, const std::uint32_t index, const std::uint32_t u,
+                           const std::uint32_t v) {
   edges[index] = c30_pack_edge(u, v);
 }

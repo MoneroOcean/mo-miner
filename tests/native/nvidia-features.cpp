@@ -13,8 +13,7 @@ int main() {
     assert(has_f16_mma_8x8x4(sm) == (sm >= 70));
     assert(has_int8_mma(sm) == (sm >= 75));
     assert(has_int8_async_matrix(sm) == (sm >= 80));
-    if (sm)
-      assert(compute_capability(sm / 10, sm % 10) == sm);
+    if (sm) assert(compute_capability(sm / 10, sm % 10) == sm);
   }
   // P100 has FP64 and V100 has Tensor Cores, but neither fact implies Ampere's int8/async ISA.
   assert(!has_dp4a(60));

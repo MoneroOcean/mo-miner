@@ -15,9 +15,7 @@ function nativeDevEnvironment(env) {
     throw new Error(`Unknown MOM_GPU_BACKEND: ${backend}`);
   }
   const reuse = env["MOM_REUSE_BUILT_WORKER"] || "0";
-  if (!["0", "1"].includes(reuse)) {
-    throw new Error("MOM_REUSE_BUILT_WORKER must be 0 or 1");
-  }
+  if (!["0", "1"].includes(reuse)) {throw new Error("MOM_REUSE_BUILT_WORKER must be 0 or 1");}
   if (reuse === "1") {
     // Container workers may have a different Node ABI/SDK; source-only reuse cannot validate that.
     throw new Error("MOM_REUSE_BUILT_WORKER=1 is unsupported in native development; unset it and use ordinary npm run dev, which validates incremental caches");
@@ -82,9 +80,7 @@ function runDev(platform, arch, env, args, spawn = spawnSync) {
   if (args[0] === "--exec") {
     args = args.slice(1);
     if (!args[0]) {throw new Error("--exec requires a command");}
-  } else if (!/^(node(?:\.exe)?|npm(?:\.cmd)?)$/i.test(args[0] || "")) {
-    args = ["node", "mom.js", ...args];
-  }
+  } else if (!/^(node(?:\.exe)?|npm(?:\.cmd)?)$/i.test(args[0] || "")) {args = ["node", "mom.js", ...args];}
   /** @type {string[][]} */
   const commands = [];
   let runtimeEnv = env;

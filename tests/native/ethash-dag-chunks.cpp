@@ -36,8 +36,7 @@ struct device {
 struct handler {
   template <typename Kernel> void parallel_for(const nd_range<1> range, Kernel kernel) {
     assert(range.global.size % range.local.size == 0);
-    for (size_t id = 0; id < range.global.size; ++id)
-      kernel(nd_item<1>{id});
+    for (size_t id = 0; id < range.global.size; ++id) kernel(nd_item<1>{id});
   }
 };
 } // namespace sycl
@@ -57,9 +56,7 @@ struct Queue {
     return {};
   }
 };
-namespace sycl {
-using queue = Queue;
-}
+namespace sycl { using queue = Queue; }
 
 // Upload lifetime is exercised separately with the production guard and fault injection.
 struct MomSyclHostTransferGuard {
@@ -71,9 +68,7 @@ struct FastModData {
   uint32_t divisor;
 };
 static FastModData make_fast_mod_data(const uint32_t divisor) { return {divisor}; }
-static uint32_t fast_mod_dev(const uint32_t value, const FastModData data) {
-  return value % data.divisor;
-}
+static uint32_t fast_mod_dev(const uint32_t value, const FastModData data) { return value % data.divisor; }
 #include "round-up-size.inc"
 static void sycl_wait_and_throw(sycl::event, const sycl::device&) {
   trace += 'W';
@@ -97,8 +92,7 @@ namespace fixture {
 // Deterministic stand-ins: the property is dispatch order and node coverage, not hash values.
 static uint32_t fnv_dev(const uint32_t a, const uint32_t b) { return (a * 0x01000193u) ^ b; }
 static void keccak_512_words_dev(uint32_t* const node) {
-  for (unsigned word = 0; word < 16; ++word)
-    node[word] = node[word] * 0x9e3779b1u + word + 1;
+  for (unsigned word = 0; word < 16; ++word) node[word] = node[word] * 0x9e3779b1u + word + 1;
 }
 #include "sycl/ethash-dag.inc"
 } // namespace fixture
@@ -116,26 +110,22 @@ struct KawPowPolicy {
 template <typename DagWordIndex = uint32_t>
 static std::vector<uint32_t> generate(const uint32_t total, const uint32_t chunk) {
   std::vector<uint32_t> light(7 * fixture::ETHASH_DAG_NODE_WORDS);
-  for (size_t i = 0; i < light.size(); ++i)
-    light[i] = static_cast<uint32_t>(i * 2654435761u);
+  for (size_t i = 0; i < light.size(); ++i) light[i] = static_cast<uint32_t>(i * 2654435761u);
   std::vector<uint32_t> dag(total * fixture::ETHASH_DAG_NODE_WORDS, 0xa5a5a5a5u);
   Queue queue;
   trace.clear();
-  fixture::generate_ethash_dag<8, DagWordIndex>(queue, sycl::device{}, light.data(), 7,
-                                                dag.data(), total, 4, chunk);
+  fixture::generate_ethash_dag<8, DagWordIndex>(queue, sycl::device{}, light.data(), 7, dag.data(), total, 4, chunk);
   return dag;
 }
 
-static std::vector<uint32_t> generate_slice(const uint32_t total, const uint32_t start,
-                                            const uint32_t count) {
+static std::vector<uint32_t> generate_slice(const uint32_t total, const uint32_t start, const uint32_t count) {
   std::vector<uint32_t> light(7 * fixture::ETHASH_DAG_NODE_WORDS);
-  for (size_t i = 0; i < light.size(); ++i)
-    light[i] = static_cast<uint32_t>(i * 2654435761u);
+  for (size_t i = 0; i < light.size(); ++i) light[i] = static_cast<uint32_t>(i * 2654435761u);
   std::vector<uint32_t> dag(total * fixture::ETHASH_DAG_NODE_WORDS, 0xa5a5a5a5u);
   Queue queue;
   trace.clear();
-  const sycl::event event = fixture::submit_ethash_dag_chunk<8, size_t>(
-      queue, light.data(), make_fast_mod_data(7), dag.data(), start, count, 4);
+  const sycl::event event = fixture::submit_ethash_dag_chunk<8, size_t>(queue, light.data(), make_fast_mod_data(7),
+                                                                        dag.data(), start, count, 4);
   sycl_wait_and_throw(event, sycl::device{});
   return dag;
 }
@@ -158,29 +148,24 @@ static void generate_high_size_t_node() {
   dag[0] = untouched;
 
   std::vector<uint32_t> light(7 * fixture::ETHASH_DAG_NODE_WORDS);
-  for (size_t i = 0; i < light.size(); ++i)
-    light[i] = static_cast<uint32_t>(i * 2654435761u);
+  for (size_t i = 0; i < light.size(); ++i) light[i] = static_cast<uint32_t>(i * 2654435761u);
   const FastModData light_mod = make_fast_mod_data(7);
   uint32_t expected[fixture::ETHASH_DAG_NODE_WORDS];
   fixture::ethash_dataset_node_dev<8>(node, light.data(), light_mod, expected);
 
   Queue queue;
   trace.clear();
-  sycl_wait_and_throw(fixture::submit_ethash_dag_chunk<8, size_t>(
-                          queue, light.data(), light_mod, dag, node, 1, 4),
+  sycl_wait_and_throw(fixture::submit_ethash_dag_chunk<8, size_t>(queue, light.data(), light_mod, dag, node, 1, 4),
                       sycl::device{});
   assert(trace == "SW");
   assert(dag[0] == untouched);
-  for (unsigned word = 0; word < fixture::ETHASH_DAG_NODE_WORDS; ++word)
-    assert(dag[base + word] == expected[word]);
+  for (unsigned word = 0; word < fixture::ETHASH_DAG_NODE_WORDS; ++word) assert(dag[base + word] == expected[word]);
   assert(munmap(mapping, bytes) == 0);
 }
 
 static void set(const char* const name, const char* const value) {
-  if (value)
-    setenv(name, value, 1);
-  else
-    unsetenv(name);
+  if (value) setenv(name, value, 1);
+  else unsetenv(name);
 }
 
 int main() {
@@ -192,9 +177,7 @@ int main() {
     try {
       mom_round_up_size(maximum_range, step);
       assert(false);
-    } catch (const std::string& error) {
-      assert(error == "SYCL range is too large");
-    }
+    } catch (const std::string& error) { assert(error == "SYCL range is too large"); }
   }
 
   const std::vector<uint32_t> whole = generate(10, 0);
@@ -222,9 +205,7 @@ int main() {
   try {
     generate(10, 3);
     assert(false);
-  } catch (const std::runtime_error& error) {
-    assert(std::string(error.what()) == "submitted DAG fault");
-  }
+  } catch (const std::runtime_error& error) { assert(std::string(error.what()) == "submitted DAG fault"); }
   assert(trace == "SWSW");
   fail_wait = 0;
 
@@ -235,8 +216,7 @@ int main() {
 #else
   constexpr uint32_t wddm = 0;
 #endif
-  for (const char* const name : {"MOM_KAWPOW_DAG_CHUNK_NODES", "MOM_ETCHASH_DAG_CHUNK_NODES"})
-    set(name, nullptr);
+  for (const char* const name : {"MOM_KAWPOW_DAG_CHUNK_NODES", "MOM_ETCHASH_DAG_CHUNK_NODES"}) set(name, nullptr);
   assert(KawPowPolicy::kawpow_dag_chunk_nodes(discrete) == 0);
   assert(KawPowPolicy::kawpow_dag_chunk_nodes(integrated) == 1u << 12);
   assert(KawPowPolicy::kawpow_dag_chunk_nodes(cuda) == wddm);

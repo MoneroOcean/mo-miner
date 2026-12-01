@@ -18,8 +18,7 @@ const gpuTuning = require("./gpu-tuning");
 const isWindowsProcess = process.platform === "win32";
 const developmentBuildPlatform = isWindowsProcess ? "win" : "lin";
 const isExplicitWorker = process.env["MOM_CLUSTER_WORKER"] === "1";
-const isWorkerProcess = isExplicitWorker ||
-  (!isWindowsProcess && !cluster.isPrimary);
+const isWorkerProcess = isExplicitWorker || (!isWindowsProcess && !cluster.isPrimary);
 // The controller picks a backend left unset (workers inherit it) before anything reads it, starting
 // with the AMD worker choice below. An explicitly empty value still selects no backend: native
 // parity harnesses rely on that.
@@ -27,8 +26,7 @@ if (!isWorkerProcess && process.env["MOM_GPU_BACKEND"] === undefined) {
   const detected = require("./helper/gpu-detect").detectGpuBackend();
   if (detected) {process.env["MOM_GPU_BACKEND"] = detected;}
 }
-const useSubprocessWorkers = isWindowsProcess ||
-  process.env["MOM_USE_SUBPROCESS_WORKERS"] === "1" ||
+const useSubprocessWorkers = isWindowsProcess || process.env["MOM_USE_SUBPROCESS_WORKERS"] === "1" ||
   (process.env["MOM_GPU_BACKEND"] || "").toLowerCase() === "amd";
 
 /** @returns {number | "master"} */
@@ -72,9 +70,7 @@ function isNativeCoreModule(value) {
 }
 
 /** @param {unknown} value @returns {value is NativeCoreWorker} */
-function isNativeCoreWorker(value) {
-  return isObject(value) && typeof value["sendToCpp"] === "function";
-}
+function isNativeCoreWorker(value) {return isObject(value) && typeof value["sendToCpp"] === "function";}
 
 // Admit only a complete, well-typed job before it crosses into a worker or the native core. Pearl
 // shapes are validated as a whole because the native kernel trusts their derived dimensions.
@@ -94,13 +90,11 @@ function isNativeJob(value) {
     const pearlShapeFields = ["pearlhash_n", "pearlhash_k", "pearlhash_rank"];
     const hasPearlShape = pearlShapeFields.some((field) => value[field] !== undefined);
     const baseTarget = value["pearlhash_base_target"];
-    if (baseTarget !== undefined &&
-        (typeof baseTarget !== "string" || !/^(?:0x)?[0-9a-f]{1,64}$/i.test(baseTarget))) {
+    if (baseTarget !== undefined && (typeof baseTarget !== "string" || !/^(?:0x)?[0-9a-f]{1,64}$/i.test(baseTarget))) {
       return false;
     }
     if (hasPearlShape || baseTarget !== undefined) {
-      if (value["intensity"] === undefined ||
-          pearlShapeFields.some((field) => value[field] === undefined)) {
+      if (value["intensity"] === undefined || pearlShapeFields.some((field) => value[field] === undefined)) {
         return false;
       }
       try {
@@ -114,8 +108,7 @@ function isNativeJob(value) {
   }
   if (value["nonce"] !== undefined && !isJobNonce(value["nonce"])) {return false;}
   if (value["nicehash_mask"] !== undefined && !isNonceHex(value["nicehash_mask"])) {return false;}
-  return ["job_id", "pool_id", "worker_id"].every((field) =>
-    value[field] === undefined || isIdentifier(value[field]));
+  return ["job_id", "pool_id", "worker_id"].every((field) => value[field] === undefined || isIdentifier(value[field]));
 }
 
 /** @param {unknown} value @returns {value is WorkerCommand} */
@@ -123,9 +116,7 @@ function isWorkerCommand(value) {
   if (!isObject(value)) {return false;}
   const type = value["type"];
   if (type === "close" || type === "pause") {return value["job"] === undefined;}
-  if ((type !== "bench" && type !== "job" && type !== "test") || !isNativeJob(value["job"])) {
-    return false;
-  }
+  if ((type !== "bench" && type !== "job" && type !== "test") || !isNativeJob(value["job"])) {return false;}
   if (type !== "job") {return true;}
   const job = value["job"];
   return isTargetHex(job.target) &&
@@ -143,9 +134,7 @@ module.exports.is_worker_event = isWorkerEvent;
 // Exit on a later turn so the current handler can finish logging. Unlike the controller's exit, a
 // worker does not wait for its output streams to drain.
 /** @param {number} code */
-function reallyExit(code) {
-  setImmediate(() => module.exports.exit_now(code));
-}
+function reallyExit(code) {setImmediate(() => module.exports.exit_now(code));}
 
 /** @param {NodeJS.ProcessEnv} extra */
 function childEnv(extra) {
@@ -182,8 +171,7 @@ function withWindowsWorkerPath(env) {
 function withWindowsPathEntries(env, entries) {
   const pathKey = normalizeWindowsPathKey(env);
   const pathValue = env[pathKey] || "";
-  env[pathKey] = [...entries, pathValue]
-    .filter((entry) => typeof entry === "string" && entry !== "")
+  env[pathKey] = [...entries, pathValue].filter((entry) => typeof entry === "string" && entry !== "")
     .join(path.delimiter);
   return env;
 }
@@ -211,18 +199,12 @@ function appendRecentText(current, chunk, limit = 8192) {
 const WORKER_REPLACE_CLOSE_GRACE_MS = 3000;
 
 /** @param {string} str */
-function timestamped(str) {
-  return (new Date().toISOString().replace(/T/, " ").replace(/\..+/, "")) + " " + str;
-}
+function timestamped(str) {return (new Date().toISOString().replace(/T/, " ").replace(/\..+/, "")) + " " + str;}
 
-function logLevel() {
-  return isWorkerProcess ? workerLogLevel : global.opt.log_level;
-}
+function logLevel() {return isWorkerProcess ? workerLogLevel : global.opt.log_level;}
 
 /** @param {string} str */
-module.exports.log = function(str) {
-  console.log(timestamped(logLevel() >= 1 ? "[0] " + str : str));
-};
+module.exports.log = function(str) {console.log(timestamped(logLevel() >= 1 ? "[0] " + str : str));};
 
 /** @param {number} level */
 function makeLevelLogger(level) {
@@ -249,9 +231,7 @@ module.exports.log2 = makeLevelLogger(2);
 module.exports.log3 = makeLevelLogger(3);
 
 /** @param {string} str */
-module.exports.log_err = function(str) {
-  console.error(timestamped("ERROR: " + str));
-};
+module.exports.log_err = function(str) {console.error(timestamped("ERROR: " + str));};
 
 /** Resolve the addon and prepare only its matching Windows loader directory.
  * @param {NodeJS.ProcessEnv} [env]
@@ -329,9 +309,7 @@ module.exports.create_core = function() {
 
 /** @param {number} code */
 module.exports.exit_now = function(code) {
-  if (coreModuleForExit && coreModuleForExit.exitNow) {
-    coreModuleForExit.exitNow(code);
-  }
+  if (coreModuleForExit && coreModuleForExit.exitNow) {coreModuleForExit.exitNow(code);}
   process.exit(code);
 };
 
@@ -347,9 +325,7 @@ function forwardCoreMessages(computeCore) {
   for (const name of ["test", "last_nonce", "result", "hashrate", "algo_params"]) {
     computeCore.from.on(name, function(v) { sendWorkerMessage(name, v); });
   }
-  computeCore.from.on("error", function(error) {
-    sendWorkerMessage("error", {message: errorMessage(error)});
-  });
+  computeCore.from.on("error", function(error) {sendWorkerMessage("error", {message: errorMessage(error)});});
 }
 
 // The first signal asks the core to close cleanly; a second one exits immediately.
@@ -363,11 +339,7 @@ function installWorkerExitHandlers(closeWorkerProcess) {
   };
   process.on("SIGINT", receiveSignal);
   process.on("SIGTERM", receiveSignal);
-  if (process.platform === "win32") {
-    process.on("SIGBREAK", receiveSignal);
-  } else {
-    process.on("SIGHUP", receiveSignal);
-  }
+  if (process.platform === "win32") {process.on("SIGBREAK", receiveSignal);} else {process.on("SIGHUP", receiveSignal);}
 }
 
 /** @param {ComputeCore} computeCore @param {WorkerJobCommand} msg @param {number} workerThreadId */
@@ -375,8 +347,7 @@ function startWorkerJob(computeCore, msg, workerThreadId) {
   // Worker topology is owned at dispatch; capture the count before per-worker device selection/tuning.
   const workerThreadCount = module.exports.get_dev_threads(msg.job.dev);
   // find dev for this specific thread from msg.job.dev list
-  const selected = gpuTuning.parseDeviceEntry(
-    module.exports.get_thread_dev(workerThreadId, msg.job.dev), msg.job.algo);
+  const selected = gpuTuning.parseDeviceEntry(module.exports.get_thread_dev(workerThreadId, msg.job.dev), msg.job.algo);
   gpuTuning.applyNativeJobTuning(msg.job, selected, msg.job.algo);
   msg.job.thread_id = workerThreadId;
   msg.job.thread_num = workerThreadCount;
@@ -418,9 +389,7 @@ function readStdinMessages(handleMessage, onEnd) {
       const lineBytes = Buffer.byteLength(line);
       input = input.slice(eol + 1);
       inputBytes -= lineBytes + 1;
-      if (lineBytes > MAX_WORKER_MESSAGE_LINE) {
-        return fail("Worker IPC input exceeded the message line limit");
-      }
+      if (lineBytes > MAX_WORKER_MESSAGE_LINE) {return fail("Worker IPC input exceeded the message line limit");}
       if (!line) {continue;}
       let message;
       try {
@@ -428,13 +397,9 @@ function readStdinMessages(handleMessage, onEnd) {
       } catch {
         return fail("Worker IPC input was malformed");
       }
-      if (!handleMessage(message)) {
-        return fail("Worker IPC input was malformed");
-      }
+      if (!handleMessage(message)) {return fail("Worker IPC input was malformed");}
     }
-    if (inputBytes > MAX_WORKER_MESSAGE_LINE) {
-      return fail("Worker IPC input exceeded the message line limit");
-    }
+    if (inputBytes > MAX_WORKER_MESSAGE_LINE) {return fail("Worker IPC input exceeded the message line limit");}
   });
   process.stdin.on("error", error => fail("Worker IPC input error: " + error.message));
   process.stdin.once("end", function() {
@@ -471,11 +436,7 @@ module.exports.cluster_process = function() {
     // Let the event loop drain so the native SYCL cleanup hook runs.
     if (cluster.worker) {
       cluster.worker.disconnect();
-    } else if (process.disconnect) {
-      process.disconnect();
-    } else {
-      process.stdin.destroy();
-    }
+    } else if (process.disconnect) {process.disconnect();} else {process.stdin.destroy();}
   });
 
   installWorkerExitHandlers(closeWorkerProcess);
@@ -547,15 +508,11 @@ module.exports.get_dev_batch = function(dev) {
 
 /** @param {SubprocessWorker | ClusterWorker} worker @param {WorkerCommand} msg */
 function markExpectedClose(worker, msg) {
-  if (msg.type === "close" && !expectedWorkerCloses.has(worker)) {
-    expectedWorkerCloses.set(worker, "requested");
-  }
+  if (msg.type === "close" && !expectedWorkerCloses.has(worker)) {expectedWorkerCloses.set(worker, "requested");}
 }
 
 /** @param {SubprocessWorker | ClusterWorker} worker @param {WorkerCommand} msg */
-function isUnexpectedSendError(worker, msg) {
-  return msg.type !== "close" && !expectedWorkerCloses.has(worker);
-}
+function isUnexpectedSendError(worker, msg) {return msg.type !== "close" && !expectedWorkerCloses.has(worker);}
 
 /**
  * @param {number} workerId
@@ -579,9 +536,7 @@ function emitClusterSendError(clusterWorker, msg, error) {
 }
 
 /** @param {ClusterWorker} clusterWorker */
-function canSendClusterWorker(clusterWorker) {
-  return !clusterWorker.isConnected || clusterWorker.isConnected();
-}
+function canSendClusterWorker(clusterWorker) {return !clusterWorker.isConnected || clusterWorker.isConnected();}
 
 /** @param {ClusterWorker} clusterWorker @param {WorkerCommand} msg */
 function sendClusterMessage(clusterWorker, msg) {
@@ -590,8 +545,7 @@ function sendClusterMessage(clusterWorker, msg) {
       if (error) {emitClusterSendError(clusterWorker, msg, error);}
     });
   } catch (error) {
-    emitClusterSendError(clusterWorker, msg,
-      error instanceof Error ? error : new Error(errorMessage(error)));
+    emitClusterSendError(clusterWorker, msg, error instanceof Error ? error : new Error(errorMessage(error)));
     return false;
   }
   return true;
@@ -628,9 +582,7 @@ module.exports.messageWorkers = function(msg) {
 };
 
 /** @param {SubprocessWorker} worker */
-function isSubprocessClosed(worker) {
-  return worker.exitCode !== null || worker.signalCode !== null || worker.killed;
-}
+function isSubprocessClosed(worker) {return worker.exitCode !== null || worker.signalCode !== null || worker.killed;}
 
 /** @param {SubprocessWorker} worker @param {NodeJS.Signals} [signal] */
 function killProcessTree(worker, signal = "SIGKILL") {
@@ -638,9 +590,7 @@ function killProcessTree(worker, signal = "SIGKILL") {
     worker.kill(signal);
     return false;
   }
-  const killer = childProcess.spawn("taskkill", ["/pid", String(worker.pid), "/t", "/f"], {
-    stdio: "ignore",
-  });
+  const killer = childProcess.spawn("taskkill", ["/pid", String(worker.pid), "/t", "/f"], {stdio: "ignore"});
   killer.on("error", function() { worker.kill(signal); });
   return true;
 }
@@ -674,11 +624,7 @@ module.exports.closeWorkers = function(forceAfterMs) {
 
 /** @param {WorkerMessageHandler} messageHandler @param {number} threadId @param {string} message */
 function workerError(messageHandler, threadId, message) {
-  messageHandler({
-    type: "error",
-    value: {message, fatal: true},
-    thread_id: threadId,
-  });
+  messageHandler({type: "error", value: {message, fatal: true}, thread_id: threadId});
 }
 
 /**
@@ -688,8 +634,7 @@ function workerError(messageHandler, threadId, message) {
  * @param {string[]} [detail]
  */
 function workerExitMessage(threadId, code, signal, detail = []) {
-  return "Worker " + threadId + " exited unexpectedly" +
-    (signal ? " with signal " + signal : " with code " + code) +
+  return "Worker " + threadId + " exited unexpectedly" + (signal ? " with signal " + signal : " with code " + code) +
     (detail.length ? ". " + detail.join(" | ") : "");
 }
 
@@ -717,9 +662,7 @@ function handleExpectedWorkerExit(worker, workerId, code, signal, detail = []) {
 /** @param {WorkerMessageHandler} messageHandler @param {number} generation */
 function forWorkerGeneration(messageHandler, generation) {
   return function(/** @type {WorkerEvent} */ message) {
-    if (generation === workerGeneration) {
-      messageHandler(message);
-    }
+    if (generation === workerGeneration) {messageHandler(message);}
   };
 }
 
@@ -730,10 +673,7 @@ function forWorkerGeneration(messageHandler, generation) {
 /** @param {number} i @param {NodeJS.ProcessEnv} env @param {WorkerMessageHandler} messageHandler */
 function createSubprocessThread(i, env, messageHandler) {
   const thread = childProcess.spawn(
-    process.execPath, process.argv.slice(1), {
-      env: {...env, MOM_CLUSTER_WORKER: "1"},
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    process.execPath, process.argv.slice(1), {env: {...env, MOM_CLUSTER_WORKER: "1"}, stdio: ["pipe", "pipe", "pipe"]});
   let output = "";
   let outputBytes = 0;
   let recentStdout = "";
@@ -780,8 +720,7 @@ function createSubprocessThread(i, env, messageHandler) {
         if (lineBytes > MAX_WORKER_MESSAGE_LINE) {
           const proof = message.value["plain_proof"];
           // Only proof-bearing results get the larger budget; all other envelope fields stay small.
-          if (message.type !== "result" || typeof proof !== "string" ||
-              proof.length > MAX_PEARL_PROOF_BASE64 ||
+          if (message.type !== "result" || typeof proof !== "string" || proof.length > MAX_PEARL_PROOF_BASE64 ||
               lineBytes - proof.length > MAX_PROOF_EVENT_OVERHEAD) {
             failWorker("Worker " + i + " exceeded the worker output line limit");
             continue;
@@ -796,8 +735,7 @@ function createSubprocessThread(i, env, messageHandler) {
         }
       }
     }
-    const pendingLimit = output.startsWith(WORKER_MESSAGE_PREFIX) ?
-      MAX_WORKER_PROOF_LINE : MAX_WORKER_MESSAGE_LINE;
+    const pendingLimit = output.startsWith(WORKER_MESSAGE_PREFIX) ? MAX_WORKER_PROOF_LINE : MAX_WORKER_MESSAGE_LINE;
     if (outputBytes > pendingLimit) {
       failWorker("Worker " + i + " exceeded the worker output line limit");
       output = "";
@@ -806,8 +744,7 @@ function createSubprocessThread(i, env, messageHandler) {
   });
   thread.stdout.on("end", function() {
     // Never retain even a truncated IPC payload in unexpected-exit diagnostics.
-    if (output && !output.startsWith(WORKER_MESSAGE_PREFIX) &&
-        !WORKER_MESSAGE_PREFIX.startsWith(output)) {
+    if (output && !output.startsWith(WORKER_MESSAGE_PREFIX) && !WORKER_MESSAGE_PREFIX.startsWith(output)) {
       const visible = filterWorkerStdoutLine(output);
       if (visible) {recentStdout = appendRecentText(recentStdout, visible);}
     }
@@ -826,9 +763,7 @@ function createSubprocessThread(i, env, messageHandler) {
   for (const pipe of [thread.stdin, thread.stdout, thread.stderr]) {
     pipe.on("error", error => failWorker("Worker " + i + " IPC error: " + error.message));
   }
-  thread.on("error", function(error) {
-    failWorker("Worker " + i + " failed to start: " + error.message);
-  });
+  thread.on("error", function(error) {failWorker("Worker " + i + " failed to start: " + error.message);});
   thread.on("exit", function(code, signal) {
     const current = workerProcs[i] === thread;
     if (current) {
@@ -915,9 +850,7 @@ module.exports.recreate_threads = function(dev, messageHandler, extraEnv = {}) {
 
 // Run step again each time it calls next; callers recurse through asynchronous callbacks.
 /** @param {(next: () => void) => unknown} step */
-module.exports.repeat = function(step) {
-  step(() => module.exports.repeat(step));
-};
+module.exports.repeat = function(step) {step(() => module.exports.repeat(step));};
 
 // The hash and target arithmetic is part of helper's API for pool, miner, and test callers.
 const hash = require("./helper/hash");

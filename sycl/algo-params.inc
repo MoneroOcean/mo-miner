@@ -1,77 +1,59 @@
-static std::string gpu_tuning_entry(const std::string& dev_str, const char* const field,
-                                    const unsigned value) {
+static std::string gpu_tuning_entry(const std::string& dev_str, const char* const field, const unsigned value) {
   return dev_str + "*[" + field + "=" + std::to_string(value) + "]";
 }
 
 template <typename Fn> static void for_each_default_gpu(Fn&& fn) {
   for (const auto& dev_pair : str2dev) {
-    if (dev_pair.first.starts_with("gpu"))
-      fn(dev_pair.first, dev_pair.second);
+    if (dev_pair.first.starts_with("gpu")) fn(dev_pair.first, dev_pair.second);
   }
 }
 
 // Clamp an explicit CN batch to the supplied bound; zero/malformed input keeps the default.
 static unsigned cn_gpu_env_intensity(const unsigned default_batch, const unsigned max_batch) {
   unsigned long requested = 0;
-  if (!mom_parse_env_ulong("MOM_CN_GPU_INTENSITY", requested) || requested == 0)
-    return default_batch;
-  if (requested > max_batch)
-    return max_batch;
+  if (!mom_parse_env_ulong("MOM_CN_GPU_INTENSITY", requested) || requested == 0) return default_batch;
+  if (requested > max_batch) return max_batch;
   return static_cast<unsigned>(requested);
 }
 
 // Admit CN-capable devices and partition scratch batches, retaining backend-specific pacing hints.
 static void add_gpu_cn_algo_dev(std::string& result_dev, std::string& backend_hint) {
 #if defined(_WIN32)
-  constexpr unsigned hip_cn_total_per_cu = 96;
-  constexpr unsigned hip_cn_worker_per_cu = 96;
+  constexpr unsigned hip_cn_total_per_cu = 96, hip_cn_worker_per_cu = 96;
 #else
-  constexpr unsigned hip_cn_total_per_cu = 120;
-  constexpr unsigned hip_cn_worker_per_cu = 40;
+  constexpr unsigned hip_cn_total_per_cu = 120, hip_cn_worker_per_cu = 40;
 #endif
-  bool saw_intel_level_zero = false;
-  bool needs_intel_opencl = false;
-  bool all_intel_native_width8 = true;
+  bool saw_intel_level_zero = false, needs_intel_opencl = false, all_intel_native_width8 = true;
   const auto eligible_device = [](const sycl::device& dev) {
     if constexpr (!mom_sycl_portable_opencl) {
-      if (!mom_has_usm_shared(dev) || !mom_has_usm_device(dev) ||
-          !sycl_reqd_subgroup_16_supported(dev))
-        return false;
+      if (!mom_has_usm_shared(dev) || !mom_has_usm_device(dev) || !sycl_reqd_subgroup_16_supported(dev)) return false;
     }
     return true;
   };
   const auto intel_level_zero = [](const sycl::device& dev) {
-    return sycl_is_level_zero_gpu(dev) &&
-        dev.get_info<sycl::info::device::vendor>().find("Intel") != std::string::npos;
+    return sycl_is_level_zero_gpu(dev) && dev.get_info<sycl::info::device::vendor>().find("Intel") != std::string::npos;
   };
   const auto prefers_level_zero = [&](const sycl::device& dev, const unsigned compute_units) {
     // Older NEO builds and whole 64-EU slice groups prefer Level Zero. Other Intel geometry
     // requires OpenCL to avoid long-dispatch scheduler resets; no product-name table is needed.
     const uint32_t build = sycl_is_level_zero_gpu(dev) ? mom_driver_build(dev) : 0;
-    return (build >= 30000u && build < 35000u) ||
-        (intel_level_zero(dev) && compute_units % 64u == 0u);
+    return (build >= 30000u && build < 35000u) || (intel_level_zero(dev) && compute_units % 64u == 0u);
   };
   // The transport hint is shared: qualify every eligible Intel device before emitting batches.
   for_each_default_gpu([&](const std::string&, const sycl::device& dev) {
-    if (!eligible_device(dev) || !intel_level_zero(dev))
-      return;
+    if (!eligible_device(dev) || !intel_level_zero(dev)) return;
     const unsigned compute_units = dev.get_info<sycl::info::device::max_compute_units>();
-    if (!compute_units)
-      return;
+    if (!compute_units) return;
     saw_intel_level_zero = true;
     needs_intel_opencl = needs_intel_opencl || !prefers_level_zero(dev, compute_units);
-    all_intel_native_width8 = all_intel_native_width8 &&
-        mom_intel_eu_simd_width(dev) == 8;
+    all_intel_native_width8 = all_intel_native_width8 && mom_intel_eu_simd_width(dev) == 8;
   });
-  if (saw_intel_level_zero)
-    backend_hint = cn_gpu_intel_backend(needs_intel_opencl, all_intel_native_width8);
+  if (saw_intel_level_zero) backend_hint = cn_gpu_intel_backend(needs_intel_opencl, all_intel_native_width8);
   const bool native_intel_batches = backend_hint == "sycl-native";
   for_each_default_gpu([&](const std::string& dev_str, const sycl::device& dev) {
-    if (!eligible_device(dev))
-      return;
+    if (!eligible_device(dev)) return;
     const unsigned max_compute_units = dev.get_info<sycl::info::device::max_compute_units>();
-    if (!max_compute_units)
-      return;
+    if (!max_compute_units) return;
     const bool prefer_intel_level_zero = prefers_level_zero(dev, max_compute_units);
     const unsigned score = pow_device_score(pow_device_profile(dev));
     unsigned batch_multiplier = score >= 5 ? 8 : (score >= 3 ? 6 : 4);
@@ -98,14 +80,12 @@ static void add_gpu_cn_algo_dev(std::string& result_dev, std::string& backend_hi
       const uint64_t max_alloc = dev.get_info<sycl::info::device::max_mem_alloc_size>();
       // Matched native width-8 runs favor eight hashes/EU; wider and unknown widths retain three.
       const bool native_width8 = native_intel_batches && intel_level_zero(dev);
-      const unsigned default_batch = cn_gpu_intel_level_zero_batch(
-          max_compute_units, native_width8, global_mem, max_alloc);
-      const unsigned requested_batch = cn_gpu_env_intensity(
-          default_batch, std::numeric_limits<unsigned>::max());
-      const unsigned best_batch = cn_gpu_intel_level_zero_batch(
-          max_compute_units, native_width8, global_mem, max_alloc, requested_batch);
-      if (best_batch)
-        add_result_dev(result_dev, gpu_tuning_entry(dev_str, "intensity", best_batch));
+      const unsigned default_batch =
+          cn_gpu_intel_level_zero_batch(max_compute_units, native_width8, global_mem, max_alloc);
+      const unsigned requested_batch = cn_gpu_env_intensity(default_batch, std::numeric_limits<unsigned>::max());
+      const unsigned best_batch =
+          cn_gpu_intel_level_zero_batch(max_compute_units, native_width8, global_mem, max_alloc, requested_batch);
+      if (best_batch) add_result_dev(result_dev, gpu_tuning_entry(dev_str, "intensity", best_batch));
       return;
     }
     // Keep each allocation batch a multiple of eight hashes.
@@ -116,15 +96,11 @@ static void add_gpu_cn_algo_dev(std::string& result_dev, std::string& backend_hi
     // queue. Keep the platform's geometry-scaled worker count inside the total heuristic; an
     // allocation-only split collapses it to one worker.
     const unsigned transport_batch =
-        mom_is_hip(dev)
-            ? std::max(8u, max_compute_units * hip_cn_worker_per_cu)
-            : max_alloc_batch;
-    const unsigned max_thread_batch =
-        std::min(std::min(max_alloc_batch, transport_batch), max_batch);
+        mom_is_hip(dev) ? std::max(8u, max_compute_units * hip_cn_worker_per_cu) : max_alloc_batch;
+    const unsigned max_thread_batch = std::min(std::min(max_alloc_batch, transport_batch), max_batch);
     const unsigned default_batch = std::min(max_compute_units * batch_multiplier, max_batch);
     const unsigned best_batch = cn_gpu_env_intensity(default_batch, max_batch);
-    if (!max_thread_batch)
-      return;
+    if (!max_thread_batch) return;
     unsigned used_batch = 0;
     while (used_batch < best_batch) {
       const unsigned current_batch = std::min(best_batch - used_batch, max_thread_batch);
@@ -138,12 +114,11 @@ static void add_gpu_cn_algo_dev(std::string& result_dev, std::string& backend_hi
 static void add_gpu_c29_algo_dev(std::string& result_dev) {
   for_each_default_gpu([&](const std::string& dev_str, const sycl::device& dev) {
     // The fixed C29 arenas, 1024-work-item stages, and largest trim counter all have to fit.
-    if (!pow_has_dataset_memory(dev, 4 * GiB, 8 * GiB) ||
-        !sycl_workgroup_fits(dev, 1024) || !sycl_local_memory_fits(dev, 32 * KiB))
+    if (!pow_has_dataset_memory(dev, 4 * GiB, 8 * GiB) || !sycl_workgroup_fits(dev, 1024) ||
+        !sycl_local_memory_fits(dev, 32 * KiB))
       return;
-    add_result_dev(result_dev,
-                   dev_str + "*[seed_workgroup=" + std::to_string(c29_seed_local_size()) +
-                       ";seed_blocks=" + std::to_string(c29_seed_blocks_per_item()) + "]");
+    add_result_dev(result_dev, dev_str + "*[seed_workgroup=" + std::to_string(c29_seed_local_size()) +
+                                   ";seed_blocks=" + std::to_string(c29_seed_blocks_per_item()) + "]");
   });
 }
 
@@ -159,14 +134,10 @@ constexpr uint64_t c30_minimum_local_memory = 32 * KiB;
 // Check the allocation model required by the selected implementation, not just GPU vendor.
 static bool gpu_usm_supported(const sycl::device& dev, const GpuUsm required) {
   switch (required) {
-  case GpuUsm::none:
-    return true;
-  case GpuUsm::shared:
-    return mom_has_usm_shared(dev);
-  case GpuUsm::device:
-    return mom_has_usm_device(dev);
-  case GpuUsm::both:
-    return mom_has_usm_shared(dev) && mom_has_usm_device(dev);
+  case GpuUsm::none: return true;
+  case GpuUsm::shared: return mom_has_usm_shared(dev);
+  case GpuUsm::device: return mom_has_usm_device(dev);
+  case GpuUsm::both: return mom_has_usm_shared(dev) && mom_has_usm_device(dev);
   }
   return false;
 }
@@ -174,24 +145,18 @@ static bool gpu_usm_supported(const sycl::device& dev, const GpuUsm required) {
 // Apply shared dataset/launch admission, then expose the algorithm's own primary tuning dimension.
 // Secondary launch controls stay algorithm-specific and are overridden in the same tuning model.
 static void add_gpu_dataset_algo_dev(std::string& result_dev, const uint64_t dataset_bytes,
-                                     const uint64_t min_global_mem,
-                                     unsigned (*intensity)(const sycl::device&),
-                                     const char* const field,
-                                     const GpuUsm required_usm = GpuUsm::both,
-                                     const unsigned minimum_workgroup = 0,
-                                     const uint64_t minimum_local_memory = 0,
-                                     const bool requires_subgroup_16 = false,
-                                     const bool emit_tuning = true) {
+                                     const uint64_t min_global_mem, unsigned (*intensity)(const sycl::device&),
+                                     const char* const field, const GpuUsm required_usm = GpuUsm::both,
+                                     const unsigned minimum_workgroup = 0, const uint64_t minimum_local_memory = 0,
+                                     const bool requires_subgroup_16 = false, const bool emit_tuning = true) {
   for_each_default_gpu([&](const std::string& dev_str, const sycl::device& dev) {
-    if (!pow_has_dataset_memory(dev, dataset_bytes, min_global_mem) ||
-        !gpu_usm_supported(dev, required_usm) ||
+    if (!pow_has_dataset_memory(dev, dataset_bytes, min_global_mem) || !gpu_usm_supported(dev, required_usm) ||
         (minimum_workgroup && !sycl_workgroup_fits(dev, minimum_workgroup)) ||
         !sycl_local_memory_fits(dev, minimum_local_memory) ||
         (requires_subgroup_16 && !sycl_reqd_subgroup_16_supported(dev)))
       return;
     const unsigned value = intensity(dev);
-    if (!value)
-      return;
+    if (!value) return;
     add_result_dev(result_dev, emit_tuning ? gpu_tuning_entry(dev_str, field, value) : dev_str);
   });
 }
@@ -199,28 +164,22 @@ static void add_gpu_dataset_algo_dev(std::string& result_dev, const uint64_t dat
 // Expose the complete Pearl shape so benchmarking and mining use the same memory-safe profile.
 static void add_gpu_pearlhash_algo_dev(std::string& result_dev) {
   for_each_default_gpu([&](const std::string& dev_str, const sycl::device& dev) {
-    if (!pow_has_dataset_memory(dev, 512 * MiB, 2 * GiB) ||
-        !gpu_usm_supported(dev, GpuUsm::both) || !sycl_workgroup_fits(dev, 256))
+    if (!pow_has_dataset_memory(dev, 512 * MiB, 2 * GiB) || !gpu_usm_supported(dev, GpuUsm::both) ||
+        !sycl_workgroup_fits(dev, 256))
       return;
     const auto profile = pearlhash_profile(dev);
-    if (!profile.m)
-      return;
-    add_result_dev(result_dev,
-                   dev_str + "*[m=" + std::to_string(profile.m) +
-                       ";n=" + std::to_string(profile.n) +
-                       ";k=" + std::to_string(profile.k) +
-                       ";rank=" + std::to_string(profile.rank) + "]");
+    if (!profile.m) return;
+    add_result_dev(result_dev, dev_str + "*[m=" + std::to_string(profile.m) + ";n=" + std::to_string(profile.n) +
+                                   ";k=" + std::to_string(profile.k) + ";rank=" + std::to_string(profile.rank) + "]");
   });
 }
 
 // Resolve a filtered public device name; never silently substitute another device after failure.
 sycl::device get_dev(const std::string& dev_str) {
-  if (str2dev.empty())
-    update_str2dev();
+  if (str2dev.empty()) update_str2dev();
   const auto device = str2dev.find(dev_str);
   if (device == str2dev.end()) {
-    throw std::string("Unknown compute platform " + dev_str +
-                      ". Available compute platforms: " + available_dev_str());
+    throw std::string("Unknown compute platform " + dev_str + ". Available compute platforms: " + available_dev_str());
   }
   return device->second;
 }
@@ -233,9 +192,8 @@ sycl::device get_dev(const std::string& dev_str) {
 // with it; BMG-G21 loses on ZHash and C29 and gains about 1% on C30. None of those is routed
 // here. An explicit SYCL_PROGRAM_COMPILE_OPTIONS wins.
 static const char* alchemist_large_grf_options(const sycl::device& device) {
-  return mom_is_linux_alchemist(device) && !std::getenv("SYCL_PROGRAM_COMPILE_OPTIONS")
-             ? "-ze-opt-large-register-file"
-             : nullptr;
+  return mom_is_linux_alchemist(device) && !std::getenv("SYCL_PROGRAM_COMPILE_OPTIONS") ? "-ze-opt-large-register-file"
+                                                                                        : nullptr;
 }
 
 // Publish the program build options of the algorithm a worker is about to run. DPC++ reads them
@@ -252,100 +210,80 @@ void sycl_set_compile_options(const std::string& algo, const std::string& dev_st
     case SyclCompileOptions::autolykos2: options = std::getenv("MOM_AUTOLYKOS2_COMPILE_OPTIONS"); break;
     case SyclCompileOptions::cnGpu: options = cn_gpu_compile_options(get_dev(dev_str)); break;
     case SyclCompileOptions::nexapow: options = mom_nexapow::nexapow_compile_options(get_dev(dev_str)); break;
-    case SyclCompileOptions::alchemistLargeGrf:
-      options = alchemist_large_grf_options(get_dev(dev_str));
-      break;
+    case SyclCompileOptions::alchemistLargeGrf: options = alchemist_large_grf_options(get_dev(dev_str)); break;
     case SyclCompileOptions::none: return;
     }
     mom_set_compile_options_env(options);
-  } catch (...) {
-  }
+  } catch (...) {}
 }
 
 // Append resource-based defaults for the same families the worker can dispatch. They are
 // starting heuristics; measured tuning is applied later by the controller.
 void algo_params(const std::map<std::string, DEV>& gpu_algos, std::map<std::string, std::string>& result) {
-  if (!gpu_algos.empty() && str2dev.empty())
-    update_str2dev(true);
+  if (!gpu_algos.empty() && str2dev.empty()) update_str2dev(true);
   for (const auto& [algo, dev] : gpu_algos) {
     std::string result_dev;
     // Dataset bytes (largest single allocation) and minimum global memory per GPU algo.
     if (dev == DEV::CN_GPU) {
       std::string backend_hint;
       add_gpu_cn_algo_dev(result_dev, backend_hint);
-      if (!backend_hint.empty())
-        result["@backend:" + algo] = backend_hint;
+      if (!backend_hint.empty()) result["@backend:" + algo] = backend_hint;
     } else if (dev == DEV::C29_GPU || dev == DEV::C30_GPU) {
       if (dev == DEV::C30_GPU)
-        add_gpu_dataset_algo_dev(
-            result_dev, 6240 * MiB, 11 * GiB, [](const sycl::device&) { return 1u; },
-            "intensity", GpuUsm::both, 512, c30_minimum_local_memory);
-      else
-        add_gpu_c29_algo_dev(result_dev);
+        add_gpu_dataset_algo_dev(result_dev, 6240 * MiB, 11 * GiB, [](const sycl::device&) { return 1u; }, "intensity",
+                                 GpuUsm::both, 512, c30_minimum_local_memory);
+      else add_gpu_c29_algo_dev(result_dev);
     } else if (dev == DEV::PROGPOW_GPU)
-      add_gpu_dataset_algo_dev(result_dev, 5 * GiB, 6 * GiB,
-                               algo == "firopow" ? firopow_intensity : kawpow_intensity,
+      add_gpu_dataset_algo_dev(result_dev, 5 * GiB, 6 * GiB, algo == "firopow" ? firopow_intensity : kawpow_intensity,
                                "intensity", GpuUsm::shared, 64, 20 * KiB, true);
     else if (dev == DEV::ETHASH_FAMILY_GPU) {
       if (algo == "octopus")
-        add_gpu_dataset_algo_dev(result_dev, 4300 * MiB, 6 * GiB, octopus_intensity,
-                                 "intensity", GpuUsm::both, 128);
+        add_gpu_dataset_algo_dev(result_dev, 4300 * MiB, 6 * GiB, octopus_intensity, "intensity", GpuUsm::both, 128);
       else
-        add_gpu_dataset_algo_dev(result_dev, 4300 * MiB, 5 * GiB, etchash_intensity,
-                                 "intensity", GpuUsm::both, 128, 9 * KiB, true);
+        add_gpu_dataset_algo_dev(result_dev, 4300 * MiB, 5 * GiB, etchash_intensity, "intensity", GpuUsm::both, 128,
+                                 9 * KiB, true);
     } else if (dev == DEV::AUTOLYKOS2_GPU)
-      add_gpu_dataset_algo_dev(
-          result_dev, 1 * GiB, 3 * GiB, autolykos2_intensity, "intensity",
-          mom_sycl_portable_opencl ? GpuUsm::none : GpuUsm::both, 32);
-    else if (dev == DEV::PEARLHASH_GPU)
-      add_gpu_pearlhash_algo_dev(result_dev);
+      add_gpu_dataset_algo_dev(result_dev, 1 * GiB, 3 * GiB, autolykos2_intensity, "intensity",
+                               mom_sycl_portable_opencl ? GpuUsm::none : GpuUsm::both, 32);
+    else if (dev == DEV::PEARLHASH_GPU) add_gpu_pearlhash_algo_dev(result_dev);
     else if (dev == DEV::FISHHASH_GPU || dev == DEV::KARLSENHASHV2_GPU) {
       // Both share the DAG and can use the 128-lane scalar kernel when cooperative search is unavailable.
-      add_gpu_dataset_algo_dev(
-          result_dev, 4608 * MiB, 6 * GiB, fishhash_intensity, "intensity", GpuUsm::both, 128);
+      add_gpu_dataset_algo_dev(result_dev, 4608 * MiB, 6 * GiB, fishhash_intensity, "intensity", GpuUsm::both, 128);
     } else if (dev == DEV::MISC_GPU) {
       // These algorithms return a zero intensity when their device requirements are unmet.
       unsigned (*intensity)(const sycl::device&) = nullptr;
-      if (algo == "hoohash")
-        intensity = hoohash_intensity;
-      else if (algo == "walahash")
-        intensity = walahash_intensity;
-      else if (algo == "xelishashv3")
-        intensity = xelishashv3_intensity;
-      else if (algo == "nexapow")
-        intensity = nexapow_intensity;
+      if (algo == "hoohash") intensity = hoohash_intensity;
+      else if (algo == "walahash") intensity = walahash_intensity;
+      else if (algo == "xelishashv3") intensity = xelishashv3_intensity;
+      else if (algo == "nexapow") intensity = nexapow_intensity;
       if (intensity)
         for_each_default_gpu([&](const std::string& dev_str, const sycl::device& dev) {
           if (const unsigned value = intensity(dev))
             add_result_dev(result_dev, gpu_tuning_entry(dev_str, "intensity", value));
         });
     } else if (dev == DEV::VERTHASH_GPU)
-      add_gpu_dataset_algo_dev(result_dev, 1224 * MiB, 2 * GiB, verthash_intensity,
-                               "intensity", GpuUsm::both, 64, 8 * KiB);
+      add_gpu_dataset_algo_dev(result_dev, 1224 * MiB, 2 * GiB, verthash_intensity, "intensity", GpuUsm::both, 64,
+                               8 * KiB);
     else if (dev == DEV::ZCASH_EQUIHASH_GPU) {
       // These solvers' admissions reuse the session layouts' local-memory requirement.
       if (algo == "equihash192_7")
-        add_gpu_dataset_algo_dev(
-            result_dev, 1152 * MiB, 8 * GiB, mom_equihash192_7::equihash192_7_intensity,
-            "intensity", GpuUsm::device, 1024);
-      else if (algo == "zhash")
-        add_gpu_dataset_algo_dev(result_dev, 906 * MiB, 4 * GiB, mom_zhash::zhash_intensity,
+        add_gpu_dataset_algo_dev(result_dev, 1152 * MiB, 8 * GiB, mom_equihash192_7::equihash192_7_intensity,
                                  "intensity", GpuUsm::device, 1024);
+      else if (algo == "zhash")
+        add_gpu_dataset_algo_dev(result_dev, 906 * MiB, 4 * GiB, mom_zhash::zhash_intensity, "intensity",
+                                 GpuUsm::device, 1024);
       else {
         // Validate that the solver has usable capacity, but let each workload process derive its
         // own aligned slot count. A discovery process may see a different allocation limit.
-        add_gpu_dataset_algo_dev(
-            result_dev, 1856 * MiB, 8 * GiB, mom_zelhash::zelhash_slot_capacity, "slots",
-            GpuUsm::both, 1024, 0, true, false);
+        add_gpu_dataset_algo_dev(result_dev, 1856 * MiB, 8 * GiB, mom_zelhash::zelhash_slot_capacity, "slots",
+                                 GpuUsm::both, 1024, 0, true, false);
       }
     } else if (dev == DEV::BEAMHASH3_GPU) {
       // The reported workgroup and solver share one device/compiler heuristic, including its
       // local-memory admission (0 skips the device).
-      add_gpu_dataset_algo_dev(
-          result_dev, 3000 * MiB, 8 * GiB, mom_beamhash3::beamhash3_workgroup,
-          "workgroup", GpuUsm::both, 128);
+      add_gpu_dataset_algo_dev(result_dev, 3000 * MiB, 8 * GiB, mom_beamhash3::beamhash3_workgroup, "workgroup",
+                               GpuUsm::both, 128);
     }
-    if (!result_dev.empty())
-      add_result_dev(result[algo], result_dev);
+    if (!result_dev.empty()) add_result_dev(result[algo], result_dev);
   }
 }

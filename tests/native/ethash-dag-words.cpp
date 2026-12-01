@@ -26,6 +26,6 @@ int main() {
   assert(first == 1921);
   assert(dag_sizes[first] == UINT64_C(17188256896));
   std::printf("Ethash DAG word limit: 5 boundaries + %u immutable epochs; "
-              "first rejected=%u, DAG=%llu bytes\n", epochs, first,
-              static_cast<unsigned long long>(dag_sizes[first]));
+              "first rejected=%u, DAG=%llu bytes\n",
+              epochs, first, static_cast<unsigned long long>(dag_sizes[first]));
 }

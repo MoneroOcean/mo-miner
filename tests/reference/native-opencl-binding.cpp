@@ -8,7 +8,7 @@ namespace ocl {
 extern decltype(::clGetPlatformIDs)* clGetPlatformIDs_ptr;
 bool loadOCLLibrary();
 void unloadOCLLibrary();
-}
+} // namespace ocl
 
 int main(int argc, char** argv) {
   const bool required = argc == 2 && std::strcmp(argv[1], "--require-linked") == 0;

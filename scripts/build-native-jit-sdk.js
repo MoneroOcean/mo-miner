@@ -224,9 +224,7 @@ async function buildJitSdk(value, output, environment = process.env, stage = "al
   const supportLibraries = jitSupportLibraries(c, initial);
   /** @type {Record<string,string>} */ const versions = {};
   const selectedCompilers = /** @type {[string, string][]} */ ([[cc, "host C"], [cxx, "host C++"], [embeddedJit23, "embedded Clang23 JIT"]]);
-  for (const [file, label] of selectedCompilers) {
-    versions[file] = queryCompilerVersion(file, env, label);
-  }
+  for (const [file, label] of selectedCompilers) {versions[file] = queryCompilerVersion(file, env, label);}
   const compilerIdentities = jitCompilerIdentities(plan, initial, versions);
   if (!isDeepStrictEqual(initial, buildFileInputs(Object.keys(initial)))) {throw new Error("Selected compiler or SDK inputs changed during identity queries");}
   if (initialize) {fs.mkdirSync(selectedOutput, {mode: 0o700});}

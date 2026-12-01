@@ -1,33 +1,25 @@
-enum class PearlHashSearchBackend {
-  sycl,
-  hip_jit,
-  cuda_jit
-};
+enum class PearlHashSearchBackend { sycl, hip_jit, cuda_jit };
 
 // Prepare this seed's commitments/matrices, select a compatible search, and report the backend used.
-static PearlHashSearchBackend
-attempt(sycl::queue& q, Buffers& b, uint32_t seed, int m, int n, int k, int rank,
-        const std::string& backend, PearlHashHipSearch* hip, PearlHashCudaSearch* cuda,
-        sycl::queue* hip_prep_queue, bool validate_native = false, bool cuda_tensor = false,
-        bool cuda_matrix = false, bool pair_dist8 = false, bool fixed_b_reuse = false,
-        const sycl::event* roots_override = nullptr) {
+static PearlHashSearchBackend attempt(sycl::queue& q, Buffers& b, uint32_t seed, int m, int n, int k, int rank,
+                                      const std::string& backend, PearlHashHipSearch* hip, PearlHashCudaSearch* cuda,
+                                      sycl::queue* hip_prep_queue, bool validate_native = false,
+                                      bool cuda_tensor = false, bool cuda_matrix = false, bool pair_dist8 = false,
+                                      bool fixed_b_reuse = false, const sycl::event* roots_override = nullptr) {
   const sycl::device device = q.get_device();
   // Only the already-admitted native CUDA pair route may skip B preparation.  Every other
   // backend keeps the original single-seed producer contract, including all AMD/Intel paths.
   b.fixed_b_reuse = pair_dist8 && fixed_b_reuse;
   // A second producer queue belongs only to HIP; CUDA/portable preparation stays on q.
-  if (!hip || (hip_prep_queue && !mom_is_hip(device)))
-    hip_prep_queue = nullptr;
+  if (!hip || (hip_prep_queue && !mom_is_hip(device))) hip_prep_queue = nullptr;
   // Diagnostic: MOM_PEARLHASH_STATS times the first few searches' stages.
   static thread_local unsigned stats_attempts = 0;
   const bool stats = mom_env_flag("MOM_PEARLHASH_STATS").value_or(false) && stats_attempts++ < 3;
   auto stats_last = std::chrono::steady_clock::now();
   auto mark = [&](const char* stage) {
-    if (!stats)
-      return;
+    if (!stats) return;
     q.wait_and_throw();
-    if (hip_prep_queue)
-      hip_prep_queue->wait_and_throw();
+    if (hip_prep_queue) hip_prep_queue->wait_and_throw();
     const auto now = std::chrono::steady_clock::now();
     const double ms = std::chrono::duration<double, std::milli>(now - stats_last).count();
     std::fprintf(stderr, "PEARLHASH_SYCL_STATS %s=%.3fms\n", stage, ms);
@@ -48,8 +40,7 @@ attempt(sycl::queue& q, Buffers& b, uint32_t seed, int m, int n, int k, int rank
   mark("roots");
   PearlHashEventPair noise_ready;
 #if defined(_WIN32)
-  if (windows_cpu)
-    prepare_noise_cpu(b, m, n, k, rank);
+  if (windows_cpu) prepare_noise_cpu(b, m, n, k, rank);
   else {
 #endif
     sycl::queue& noise_b_queue = hip_prep_queue ? *hip_prep_queue : q;
@@ -75,28 +66,24 @@ attempt(sycl::queue& q, Buffers& b, uint32_t seed, int m, int n, int k, int rank
   [[maybe_unused]] const bool try_jit = backend == "auto" || backend == "native";
   [[maybe_unused]] const bool tuned_sycl = try_jit || backend == "sycl-native";
 #if defined(MOM_SYCL_HAS_CUDA)
-  const bool cuda_sycl =
-      is_cuda && tuned_sycl && cuda_tensor && cuda_sycl_search_supports_shape(m, n);
+  const bool cuda_sycl = is_cuda && tuned_sycl && cuda_tensor && cuda_sycl_search_supports_shape(m, n);
 #else
   (void)cuda_tensor;
   constexpr bool cuda_sycl = false;
 #endif
 #if defined(PEARLHASH_ESIMD) || defined(MOM_PEARLHASH_HAS_ESIMD)
   const unsigned esimd_width = [&] {
-    if (!tuned_sycl || is_cuda)
-      return 0u;
+    if (!tuned_sycl || is_cuda) return 0u;
     try {
       // MOM_PEARLHASH_ESIMD also admits Intel OpenCL devices to the ESIMD route (diagnostic).
       const bool supported_backend = sycl_is_level_zero_gpu(device) ||
-          (mom_is_opencl(device) && mom_env_flag("MOM_PEARLHASH_ESIMD").value_or(false));
+                                     (mom_is_opencl(device) && mom_env_flag("MOM_PEARLHASH_ESIMD").value_or(false));
       // Integrated Intel GPUs can lack the LSC prefetch used by this search even with matrix support.
       const bool discrete_gpu = device.is_gpu() && !is_integrated_gpu(device);
       const bool intel_matrix = discrete_gpu && device.has(sycl::aspect::ext_intel_matrix);
       // Query the DPAS layout before preparation; unknown widths retain the portable reference.
-      const unsigned width =
-          supported_backend && intel_matrix ? esimd_search_width(device) : 0u;
-      return pearlhash_esimd_route(tuned_sycl, supported_backend, discrete_gpu, intel_matrix, width)
-          ? width : 0u;
+      const unsigned width = supported_backend && intel_matrix ? esimd_search_width(device) : 0u;
+      return pearlhash_esimd_route(tuned_sycl, supported_backend, discrete_gpu, intel_matrix, width) ? width : 0u;
     } catch (...) {
       // An unavailable capability query keeps the portable search.
       return 0u;
@@ -112,8 +99,7 @@ attempt(sycl::queue& q, Buffers& b, uint32_t seed, int m, int n, int k, int rank
 #if defined(MOM_SYCL_HAS_HIP)
   if (try_jit && hip && hip->ensure(q, b, m, n, k, rank)) {
     sycl::queue& prep = hip_prep_queue ? *hip_prep_queue : q;
-    PearlHashEventPair ready = compute_ab_amd_wmma(q, prep, b, seed, m, n, k, rank,
-                                                    noise_ready.a, noise_ready.b);
+    PearlHashEventPair ready = compute_ab_amd_wmma(q, prep, b, seed, m, n, k, rank, noise_ready.a, noise_ready.b);
     // Reuse the shared low-CPU wait, including its query-fault retirement and OpenCL policy.
     sycl_wait_and_throw(ready.a, device);
     sycl_wait_and_throw(ready.b, prep.get_device());
@@ -129,24 +115,20 @@ attempt(sycl::queue& q, Buffers& b, uint32_t seed, int m, int n, int k, int rank
     if (cuda->compact) {
       // Ap/Bp are unused by the raw solver; reuse their first K words for
       // canonical packed input and sorted output instead of another allocation.
-      q.parallel_for(sycl::range<1>(static_cast<size_t>(k)),[=](sycl::id<1> id) {
-        const size_t i=id[0];
-        reinterpret_cast<uint32_t*>(b.Ap)[i]=static_cast<uint32_t>(b.EARp1[i]) |
-            (static_cast<uint32_t>(b.EARp2[i])<<8) |
-            (static_cast<uint32_t>(b.EBLq1[i])<<16) |
-            (static_cast<uint32_t>(b.EBLq2[i])<<24);
+      q.parallel_for(sycl::range<1>(static_cast<size_t>(k)), [=](sycl::id<1> id) {
+        const size_t i = id[0];
+        reinterpret_cast<uint32_t*>(b.Ap)[i] =
+            static_cast<uint32_t>(b.EARp1[i]) | (static_cast<uint32_t>(b.EARp2[i]) << 8) |
+            (static_cast<uint32_t>(b.EBLq1[i]) << 16) | (static_cast<uint32_t>(b.EBLq2[i]) << 24);
       });
-    } else if (rank == 128)
-      compute_ab<false, true>(q, b, seed, m, n, k, rank, /*portable=*/true);
-    else
-      compute_ab(q, b, seed, m, n, k, rank, /*portable=*/true);
+    } else if (rank == 128) compute_ab<false, true>(q, b, seed, m, n, k, rank, /*portable=*/true);
+    else compute_ab(q, b, seed, m, n, k, rank, /*portable=*/true);
     q.wait_and_throw();
     mark("ab");
     cuda->launch(b, seed, m, n, k, dbg);
     return PearlHashSearchBackend::cuda_jit;
   }
-  if (pair_dist8)
-    throw std::string("PearlHash pair-dist8 CUDA route became unavailable after admission");
+  if (pair_dist8) throw std::string("PearlHash pair-dist8 CUDA route became unavailable after admission");
 #endif
   // If the optional native route declined after split submission, rejoin the prep queue before
   // the shared path reads the noise tables. Successful native dispatches already returned above.
@@ -156,9 +138,8 @@ attempt(sycl::queue& q, Buffers& b, uint32_t seed, int m, int n, int k, int rank
   }
 #if defined(PEARLHASH_ESIMD)
   // Paired DG2 proofs/rates are qualified on oneAPI Level Zero; combined AOT/OpenCL stay ordinary.
-  const bool use_dpasw = pearlhash_dpasw_route(
-      !use_portable && q.get_backend() == sycl::backend::ext_oneapi_level_zero, esimd_width,
-      esimd_width == 8u && dpasw_esimd_device(device), rank);
+  const bool use_dpasw = pearlhash_dpasw_route(!use_portable && q.get_backend() == sycl::backend::ext_oneapi_level_zero,
+                                               esimd_width, esimd_width == 8u && dpasw_esimd_device(device), rank);
 #endif
   if (device.is_cpu()) {
     q.wait_and_throw();
@@ -167,19 +148,16 @@ attempt(sycl::queue& q, Buffers& b, uint32_t seed, int m, int n, int k, int rank
     // CUDA uses the same column-major B' layout in both generators. Tile an oversized B' to
     // avoid DPC++'s signed 1D range limit without changing the selected CUDA search.
     const bool tiled_cuda_b =
-        cuda_sycl && checked_elements(n, k, "N*K") >
-                         static_cast<size_t>(std::numeric_limits<int>::max());
+        cuda_sycl && checked_elements(n, k, "N*K") > static_cast<size_t>(std::numeric_limits<int>::max());
 #if defined(PEARLHASH_ESIMD)
-    if (use_dpasw)
-      compute_ab<true>(q, b, seed, m, n, k, rank, /*portable=*/false);
+    if (use_dpasw) compute_ab<true>(q, b, seed, m, n, k, rank, /*portable=*/false);
     else
 #endif
       compute_ab(q, b, seed, m, n, k, rank, /*portable=*/use_portable || tiled_cuda_b);
   }
   mark("ab");
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  if (is_cuda && tuned_sycl && cuda_matrix &&
-      pearlhash_tensor_search_supports(b, m, n, k, rank)) {
+  if (is_cuda && tuned_sycl && cuda_matrix && pearlhash_tensor_search_supports(b, m, n, k, rank)) {
     search_tensor(q, b, seed, m, n, k, rank, dbg);
     mark("search_tensor");
     return PearlHashSearchBackend::sycl;
@@ -206,14 +184,12 @@ attempt(sycl::queue& q, Buffers& b, uint32_t seed, int m, int n, int k, int rank
     return PearlHashSearchBackend::sycl;
   }
 #endif
-  if (device.is_cpu())
-    search_cpu(q, b, seed, m, n, k, rank, dbg);
+  if (device.is_cpu()) search_cpu(q, b, seed, m, n, k, rank, dbg);
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   else if (is_cuda && tuned_sycl)
     search_t<pearlhash_portable_er, pearlhash_portable_ec, true>(q, b, seed, m, n, k, rank, dbg);
 #endif
-  else
-    search(q, b, seed, m, n, k, rank, dbg);
+  else search(q, b, seed, m, n, k, rank, dbg);
   mark("search_portable");
   return PearlHashSearchBackend::sycl;
 }

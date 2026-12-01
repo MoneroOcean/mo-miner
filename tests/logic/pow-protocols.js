@@ -12,14 +12,7 @@ describe("Raven, Eth, and Conflux jobs and submissions", () => {
     const setJob = miner.getSetJob();
     const headerHash = "00".repeat(32);
 
-    setJob({
-      algo: "kawpow",
-      blob: headerHash,
-      difficulty: 1,
-      id: "worker",
-      job_id: "job",
-      submit_mode: "raven",
-    });
+    setJob({algo: "kawpow", blob: headerHash, difficulty: 1, id: "worker", job_id: "job", submit_mode: "raven"});
 
     const jobMessage = miner.sentMessages.find((msg) => msg.type === "job");
     assert.ok(jobMessage);
@@ -36,12 +29,7 @@ describe("Raven, Eth, and Conflux jobs and submissions", () => {
     const setJob = miner.getSetJob();
     const headerHash = "00".repeat(32);
 
-    setJob({
-      algo: "kawpow",
-      blob: headerHash,
-      difficulty: 1,
-      job_id: "job",
-    });
+    setJob({algo: "kawpow", blob: headerHash, difficulty: 1, job_id: "job"});
 
     const jobMessage = miner.sentMessages.find((msg) => msg.type === "job");
     assert.ok(jobMessage);
@@ -57,18 +45,14 @@ describe("Raven, Eth, and Conflux jobs and submissions", () => {
     assert.throws(() => setJob({
       algo: "cn/0", blob: "00".repeat(43), job_id: "missing-difficulty",
     }), /Invalid cn\/0 job difficulty/);
-    assert.throws(() => setJob({
-      algo: "cn/0", difficulty: 1, job_id: "missing-blob",
-    }), /Invalid cn\/0 job blob/);
+    assert.throws(() => setJob({algo: "cn/0", difficulty: 1, job_id: "missing-blob"}), /Invalid cn\/0 job blob/);
     assert.throws(() => setJob({
       algo: "cn/0", blob: "00".repeat(64 * 1024 + 1), difficulty: 1, job_id: "oversized-blob",
     }), /Invalid cn\/0 job blob/);
     assert.throws(() => setJob({
       algo: "beamhash3", difficulty: 1, header_hash: "00", job_id: "short-prework",
     }), /Invalid BeamHash III prework/);
-    const numericMaskJob = {
-      algo: "cn/0", blob_hex: "00".repeat(43), difficulty: 1, job_id: "numeric-mask",
-    };
+    const numericMaskJob = {algo: "cn/0", blob_hex: "00".repeat(43), difficulty: 1, job_id: "numeric-mask"};
     Reflect.set(numericMaskJob, "nicehash_mask", 1);
     assert.throws(() => setJob(numericMaskJob), /Invalid cn\/0 nonce mask/);
     // Zero targets passed JS admission and then failed in every worker as "Bad target hex".
@@ -85,9 +69,7 @@ describe("Raven, Eth, and Conflux jobs and submissions", () => {
     const miner = await loadMinerWithStubs();
     const setJob = miner.getSetJob();
 
-    setJob({
-      algo: "cn/0", blob_hex: "00".repeat(43), difficulty: 1, job_id: "zero-nonce", nonce: 0,
-    });
+    setJob({algo: "cn/0", blob_hex: "00".repeat(43), difficulty: 1, job_id: "zero-nonce", nonce: 0});
 
     const jobMessage = miner.sentMessages.find((msg) => msg.type === "job");
     assert.ok(jobMessage?.job);
@@ -267,9 +249,7 @@ describe("Raven, Eth, and Conflux jobs and submissions", () => {
   test("generic submit uses the normalized raw pool header hash", async () => {
     const miner = await loadMinerWithStubs();
     const headerHash = "44".repeat(32);
-    miner.global.opt.pools[0].last_job = {
-      job_id: "job", job_token: "token", blob: "0x" + headerHash + "aa",
-    };
+    miner.global.opt.pools[0].last_job = {job_id: "job", job_token: "token", blob: "0x" + headerHash + "aa"};
 
     miner.messageHandler({thread_id: 0, type: "result", value: {
       pool_id: "0", worker_id: "worker", job_id: "job", job_token: "token", nonce: "00000001",
@@ -302,8 +282,7 @@ describe("PearlHash proof negotiation and claims", () => {
           },
         }) + "\n"));
         const expected = version === undefined ? 3 : Number(version);
-        assert.deepEqual(jobs.map((job) => job.pearlhash_cert_version),
-          expected === 3 ? [3] : []);
+        assert.deepEqual(jobs.map((job) => job.pearlhash_cert_version), expected === 3 ? [3] : []);
         assert.deepEqual(poolConfig.job_state["pearlhash_proof_encodings"],
           expected === 3 ? ["none", "gzip"] : undefined);
       });
@@ -342,9 +321,7 @@ describe("PearlHash proof negotiation and claims", () => {
       });
       const target = "01".repeat(32);
       socket.emit("data", Buffer.from(JSON.stringify({
-        method: "mining.notify", params: {
-          job_id: "451610", header: "00".repeat(76), target, cert_version: 3,
-        },
+        method: "mining.notify", params: {job_id: "451610", header: "00".repeat(76), target, cert_version: 3},
       }) + "\n"));
       assert.equal(jobs.length, 1);
       assert.equal(jobs[0]?.pearlhash_base_target, target);
@@ -366,9 +343,7 @@ describe("PearlHash proof negotiation and claims", () => {
       socket.emit("connect");
       const target = "01".repeat(32);
       /** @param {string} job_id */
-      const params = (job_id) => ({
-        job_id, header: "00".repeat(76), target, cert_version: 3,
-      });
+      const params = (job_id) => ({job_id, header: "00".repeat(76), target, cert_version: 3});
       socket.emit("data", Buffer.from([
         {id: 2, jsonrpc: "2.0", error: null, result: true},
         {method: "mining.notify", params: params("first"), id: null, jsonrpc: "2.0"},
@@ -435,9 +410,7 @@ describe("PearlHash proof negotiation and claims", () => {
 
     const mo = await loadMinerWithStubs();
     mo.global.opt.pools[0].job_state["pearlhash_proof_encodings"] = ["none", "gzip"];
-    mo.global.opt.pools[0].last_job = {
-      job_id: "job1", job_token: "token", submit_mode: "pearlhash",
-    };
+    mo.global.opt.pools[0].last_job = {job_id: "job1", job_token: "token", submit_mode: "pearlhash"};
     mo.messageHandler({thread_id: 0, type: "result", value: result});
     mo.messageHandler({thread_id: 0, type: "result", value: {...result}});
     const first = /** @type {Record<string, unknown>} */ (mo.poolWrites[0]?.json.params);
@@ -450,9 +423,7 @@ describe("PearlHash proof negotiation and claims", () => {
 
     const external = await loadMinerWithStubs();
     external.global.opt.pools[0].job_state["pearlhash_proof_encodings"] = ["none"];
-    external.global.opt.pools[0].last_job = {
-      job_id: "job1", job_token: "token", submit_mode: "pearlhash",
-    };
+    external.global.opt.pools[0].last_job = {job_id: "job1", job_token: "token", submit_mode: "pearlhash"};
     external.messageHandler({thread_id: 0, type: "result", value: result});
     const externalParams = /** @type {Record<string, unknown>} */ (external.poolWrites[0]?.json.params);
     assert.equal(externalParams["plain_proof"], proof);
@@ -461,18 +432,14 @@ describe("PearlHash proof negotiation and claims", () => {
 
   test("PearlHash claims are atomic, native-endian, and stable across retries", async () => {
     const miner = await loadMinerWithStubs();
-    miner.global.opt.pools[0].last_job = {
-      job_id: "job1", job_token: "token", submit_mode: "pearlhash",
-    };
+    miner.global.opt.pools[0].last_job = {job_id: "job1", job_token: "token", submit_mode: "pearlhash"};
     const base = {
       pool_id: "0", job_id: "job1", job_token: "token", worker_id: "worker",
       nonce: "0000000000000001", plain_proof: Buffer.from("proof").toString("base64"),
       jackpot: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
       adjustment_factor: "65536",
     };
-    for (let retry = 0; retry < 2; retry++) {
-      miner.messageHandler({thread_id: 0, type: "result", value: {...base}});
-    }
+    for (let retry = 0; retry < 2; retry++) {miner.messageHandler({thread_id: 0, type: "result", value: {...base}});}
     assert.equal(miner.poolWrites.length, 2);
     const first = JSON.stringify(miner.poolWrites[0]?.json);
     const second = JSON.stringify(miner.poolWrites[1]?.json);
@@ -514,16 +481,12 @@ describe("PearlHash proof negotiation and claims", () => {
     };
     const serialize = async (extra = {}) => {
       const miner = await loadMinerWithStubs();
-      miner.global.opt.pools[0].last_job = {
-        job_id: "job", job_token: "token", submit_mode: "eth",
-      };
+      miner.global.opt.pools[0].last_job = {job_id: "job", job_token: "token", submit_mode: "eth"};
       miner.messageHandler({thread_id: 0, type: "result", value: {...result, ...extra}});
       return JSON.stringify(miner.poolWrites[0]?.json);
     };
     const baseline = await serialize();
-    const withClaim = await serialize({
-      jackpot: "0123456789abcdef".repeat(4), adjustment_factor: "524288",
-    });
+    const withClaim = await serialize({jackpot: "0123456789abcdef".repeat(4), adjustment_factor: "524288"});
     assert.equal(withClaim, baseline);
   });
 });
@@ -575,15 +538,10 @@ describe("Ergo submission metadata and targets", () => {
           method: "mining.notify", params: ["reused", "11".repeat(32), "22".repeat(32), true],
         }) + "\n"));
         socket.emit("data", Buffer.from(JSON.stringify({
-          method: "job", params: {
-            algo: "cn/0", job_id: "reused", blob: "00".repeat(43), target: "ff".repeat(8),
-          },
+          method: "job", params: {algo: "cn/0", job_id: "reused", blob: "00".repeat(43), target: "ff".repeat(8)},
         }) + "\n"));
         poolConfig.inferred_protocol = "eth";
-        const value = {
-          pool_id: "0", worker_id: "worker", job_id: "reused", nonce: "00000001",
-          hash: "33".repeat(32),
-        };
+        const value = {pool_id: "0", worker_id: "worker", job_id: "reused", nonce: "00000001", hash: "33".repeat(32)};
         miner.messageHandler({type: "result", thread_id: 0, value: {...value, job_token: "1"}});
         assert.equal(miner.poolWrites.length, 0);
         miner.messageHandler({type: "result", thread_id: 0, value: {...value, job_token: "2"}});
@@ -622,9 +580,7 @@ describe("Ergo submission metadata and targets", () => {
         const {blob, nonce} = job;
         miner.global.opt.pools.push(s.mockPoolConfig());
         miner.global.opt.pool_ids.active = 1;
-        socket.emit("data", Buffer.from(JSON.stringify({
-          method: "mining.set_extranonce", params: ["ffff", 2],
-        }) + "\n"));
+        socket.emit("data", Buffer.from(JSON.stringify({method: "mining.set_extranonce", params: ["ffff", 2]}) + "\n"));
         poolConfig.inferred_protocol = "echelon";
         miner.messageHandler({type: "result", thread_id: 0, value: {
           pool_id: "0", worker_id: "worker", job_id: "erg-job", job_token: "erg-token",
@@ -671,8 +627,7 @@ describe("Ergo submission metadata and targets", () => {
       expectedTarget: s.helper.ethDiff2Target(s.helper.target2diff("c6100000"))},
     {name: "explicit difficulty before compact target", fields: {target: "10000000", difficulty: 2},
       expectedTarget: s.helper.ethDiff2Target(2)},
-    {name: "difficulty without target", fields: {difficulty: 2},
-      expectedTarget: s.helper.ethDiff2Target(2)},
+    {name: "difficulty without target", fields: {difficulty: 2}, expectedTarget: s.helper.ethDiff2Target(2)},
   ]) {
     test(`Autolykos MoneroOcean jobs preserve ${name} conversion`, async () => {
       const miner = await loadMinerWithStubs();
@@ -681,9 +636,7 @@ describe("Ergo submission metadata and targets", () => {
         miner.global.opt.pools[0] = poolConfig;
         pool.connect_pool_throttle(0, setJob);
         socket.emit("data", Buffer.from(JSON.stringify({
-          method: "job", params: {
-            algo: "autolykos2", job_id: "mo-target", blob: "11".repeat(32), ...fields,
-          },
+          method: "job", params: {algo: "autolykos2", job_id: "mo-target", blob: "11".repeat(32), ...fields},
         }) + "\n"));
         const jobs = miner.sentMessages.filter((message) => message.type === "job");
         assert.equal(jobs.length, 1);
@@ -753,8 +706,7 @@ describe("NiceHash nonce prefixes and saved progress", () => {
         xn, nonce, difficulty: 1, job_id: "resume",
       });
       assert.equal(job.nonce, nonce);
-      assert.equal(job.nicehash_mask, "ff".repeat(Math.min(xn.length / 2, noncebytes))
-        .padEnd(noncebytes * 2, "0"));
+      assert.equal(job.nicehash_mask, "ff".repeat(Math.min(xn.length / 2, noncebytes)).padEnd(noncebytes * 2, "0"));
     }
   });
 

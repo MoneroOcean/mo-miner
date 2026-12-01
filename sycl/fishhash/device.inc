@@ -5,9 +5,9 @@ constexpr int FULL_DATASET_ITEM_PARENTS = 512;
 constexpr int NUM_DATASET_ACCESSES = 32;
 constexpr int LIGHT_CACHE_ROUNDS = 3;
 // fixed FishHash seed (FishHash.cpp)
-static constexpr uint8_t FISH_SEED[32] = {
-    0xeb, 0x01, 0x63, 0xae, 0xf2, 0xab, 0x1c, 0x5a, 0x66, 0x31, 0x0c, 0x1c, 0x14, 0xd6, 0x0f, 0x42,
-    0x55, 0xa9, 0xb3, 0x9b, 0x0e, 0xdf, 0x26, 0x53, 0x98, 0x44, 0xf1, 0x17, 0xad, 0x67, 0x21, 0x19};
+static constexpr uint8_t FISH_SEED[32] = {0xeb, 0x01, 0x63, 0xae, 0xf2, 0xab, 0x1c, 0x5a, 0x66, 0x31, 0x0c,
+                                          0x1c, 0x14, 0xd6, 0x0f, 0x42, 0x55, 0xa9, 0xb3, 0x9b, 0x0e, 0xdf,
+                                          0x26, 0x53, 0x98, 0x44, 0xf1, 0x17, 0xad, 0x67, 0x21, 0x19};
 
 using FishResult = PowHits<>;
 
@@ -22,22 +22,17 @@ using FishResult = PowHits<>;
 
 // FishHash feeds either the four seed words or one eight-word cache node to legacy Keccak-512.
 // Padding fits in the nine-lane rate in both cases. Read all input before writing an aliased node.
-template <unsigned Words>
-inline void keccak512(uint64_t* out, const uint64_t* input) {
+template <unsigned Words> inline void keccak512(uint64_t* out, const uint64_t* input) {
   static_assert(Words == 4 || Words == 8);
   uint64_t state[25]{};
-  for (unsigned i = 0; i < Words; ++i)
-    state[i] = input[i];
+  for (unsigned i = 0; i < Words; ++i) state[i] = input[i];
   state[Words] = 1;
   state[8] |= uint64_t{1} << 63;
   keccakF1600(state);
-  for (unsigned i = 0; i < 8; ++i)
-    out[i] = state[i];
+  for (unsigned i = 0; i < 8; ++i) out[i] = state[i];
 }
 
-inline uint32_t fnv1_dev(uint32_t u, uint32_t v) {
-  return (u * FNV_PRIME) ^ v;
-}
+inline uint32_t fnv1_dev(uint32_t u, uint32_t v) { return (u * FNV_PRIME) ^ v; }
 
 // Each u64 contains two independent FNV-1 lanes; carries must never cross the 32-bit boundary.
 inline uint64_t fish_fnv_pair(uint64_t a, uint64_t b) {
@@ -58,8 +53,7 @@ inline uint32_t fish_fold(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
 // item_state for one 64-byte half. cache: light cache (LIGHT_CACHE_NUM_ITEMS x 8 u64).
 // Derive one dataset half through the ordered light-cache parent accesses.
 inline void fish_item_half(const uint64_t* __restrict cache, uint32_t index, uint64_t mix[8]) {
-  for (unsigned i = 0; i < 8; ++i)
-    mix[i] = cache[(index % LIGHT_CACHE_NUM_ITEMS) * 8 + i];
+  for (unsigned i = 0; i < 8; ++i) mix[i] = cache[(index % LIGHT_CACHE_NUM_ITEMS) * 8 + i];
   // mix.word32s[0] ^= index  (low 32 bits of mix[0])
   mix[0] ^= (uint64_t)index;
   keccak512<8>(mix, mix);
@@ -71,8 +65,7 @@ inline void fish_item_half(const uint64_t* __restrict cache, uint32_t index, uin
     const uint32_t parent = t % (uint32_t)LIGHT_CACHE_NUM_ITEMS;
     // mix = fnv1(mix, cache[parent]) over 16 u32
     const uint64_t* pc = cache + (size_t)parent * 8;
-    for (unsigned k = 0; k < 8; ++k)
-      mix[k] = fish_fnv_pair(mix[k], pc[k]);
+    for (unsigned k = 0; k < 8; ++k) mix[k] = fish_fnv_pair(mix[k], pc[k]);
   }
   keccak512<8>(mix, mix);
 }

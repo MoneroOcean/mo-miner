@@ -58,9 +58,7 @@ async function transport(encrypted, fingerprint = "") {
     if (!pool.socket) {throw new Error("Loopback connection was not created");}
     pool.socket.once("close", () => {
       clearTimeout(deadline);
-      if (received.length !== 2) {
-        reject(new Error("Incomplete loopback response"));
-      } else {resolve(undefined);}
+      if (received.length !== 2) {reject(new Error("Incomplete loopback response"));} else {resolve(undefined);}
     });
   });
   return {received, login};

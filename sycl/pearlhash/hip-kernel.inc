@@ -27,14 +27,12 @@ typedef int v8i __attribute__((ext_vector_type(4)));
 // Mirrors the host Result layout in matrix.inc: up to four distinct winning tiles per attempt.
 constexpr int kPearlHashWinners = 4;
 struct PearlHashWinner {
-  uint32_t row;
-  uint32_t col;
+  uint32_t row, col;
   uint8_t jackpot[32];
 };
 struct PearlHashResult {
   int found;
-  uint32_t seed;
-  uint32_t chk;
+  uint32_t seed, chk;
   PearlHashWinner winners[kPearlHashWinners];
 };
 

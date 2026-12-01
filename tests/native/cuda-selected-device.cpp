@@ -5,13 +5,16 @@
 using CUdevice = int;
 namespace sycl {
 enum class backend { cuda, ext_oneapi_cuda };
-struct device { int ordinal; bool fail = false; };
-template <backend Kind> int get_native(const device &selected) {
+struct device {
+  int ordinal;
+  bool fail = false;
+};
+template <backend Kind> int get_native(const device& selected) {
   (void)Kind;
-  if (selected.fail) {throw std::runtime_error("interop failed");}
+  if (selected.fail) { throw std::runtime_error("interop failed"); }
   return selected.ordinal;
 }
-}
+} // namespace sycl
 #include "selection.inc"
 
 int main() {
@@ -20,8 +23,12 @@ int main() {
     assert(PearlSelection::native_device(sycl::device{ordinal}) == ordinal);
   }
   unsigned failures = 0;
-  try {CnSelection::native_device(sycl::device{7, true});} catch (const std::runtime_error &) {++failures;}
-  try {PearlSelection::native_device(sycl::device{7, true});} catch (const std::runtime_error &) {++failures;}
+  try {
+    CnSelection::native_device(sycl::device{7, true});
+  } catch (const std::runtime_error&) { ++failures; }
+  try {
+    PearlSelection::native_device(sycl::device{7, true});
+  } catch (const std::runtime_error&) { ++failures; }
   assert(failures == 2);
   std::puts("Selected native CUDA ordinals and interop errors preserved; GPU calls=0");
 }

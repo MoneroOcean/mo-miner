@@ -22,16 +22,12 @@ test("Nexa pools use Echelon jobs and exact Stratum difficulty targets", async (
     });
     socket.emit("connect");
     assert.ok(writes[0]);
-    assert.deepEqual(writes[0], {
-      jsonrpc: "2.0", id: 1, method: "mining.subscribe", params: [opts.agent_str],
-    });
+    assert.deepEqual(writes[0], {jsonrpc: "2.0", id: 1, method: "mining.subscribe", params: [opts.agent_str]});
     socket.emit("data", Buffer.from([
       {id: 1, result: [[["mining.set_difficulty", "session"]], "0000000000000001", 8], error: null},
       {id: 2, result: true, error: null},
       {id: null, method: "mining.set_difficulty", params: [2.5]},
-      {id: null, method: "mining.notify", params: [
-        "4f", header, "1b02fab2", "0000000063b1fb60", true,
-      ]},
+      {id: null, method: "mining.notify", params: ["4f", header, "1b02fab2", "0000000063b1fb60", true]},
     ].map((message) => JSON.stringify(message)).join("\n") + "\n"));
     assert.ok(writes[1]);
     assert.ok(job);
@@ -105,8 +101,7 @@ test("Nexa numeric job IDs survive native result matching and submission", async
 test("Nexa official Echelon jobs require the clean-jobs boolean", async () => {
   let dispatched = 0;
   await withMockPool({
-    pool: {protocol: "echelon", logged_in: true,
-      job_state: {extra_nonce: "0000000000000001", extra_nonce2_size: 8}},
+    pool: {protocol: "echelon", logged_in: true, job_state: {extra_nonce: "0000000000000001", extra_nonce2_size: 8}},
     opt: {job: {algo: "nexapow"}},
   }, async ({socket}) => {
     pool.connect_pool_throttle(0, (job) => {
@@ -156,8 +151,7 @@ test("Nexa four-field jobs separate the pool prefix from the eight-byte worker n
     }) + "\n"));
     const job = poolConfig.last_job;
     assert.ok(job);
-    assert.equal(job.blob, Buffer.from(wireHeader).reverse().toString("hex") +
-      "10203040" + "00".repeat(8));
+    assert.equal(job.blob, Buffer.from(wireHeader).reverse().toString("hex") + "10203040" + "00".repeat(8));
     assert.equal(job.height, 1234567);
     assert.equal(job["nbits"], "1d00ffff");
     assert.equal(job.ntime, undefined);
@@ -189,8 +183,7 @@ test("Nexa four-field submission sends the complete worker nonce with the job's 
   const write = miner.poolWrites[0];
   assert.ok(write);
   assert.equal(write.json.method, "mining.submit");
-  assert.deepEqual(write.json.params,
-    [poolConfig.login, "short-job", "10203040", "00000000", "5060708090a0b0c0"]);
+  assert.deepEqual(write.json.params, [poolConfig.login, "short-job", "10203040", "00000000", "5060708090a0b0c0"]);
 });
 
 test("Nexa four-field submission rejects an invalid fixed prefix", () => {

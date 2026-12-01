@@ -16,35 +16,29 @@ unsigned zelhash_slot_capacity(const sycl::device& device) {
   for (unsigned level = 0; level < NSTORED_LEVELS; ++level) {
     const uint64_t level_words = level_u32(level, gpu_compact);
     words_per_slot += level_words;
-    if (max_alloc)
-      capacity = std::min(capacity, max_alloc / (NBUCKETS * level_words * sizeof(uint32_t)));
+    if (max_alloc) capacity = std::min(capacity, max_alloc / (NBUCKETS * level_words * sizeof(uint32_t)));
   }
   if (level_u32(0, gpu_compact) == 4u) {
     ++words_per_slot; // separate level-0 recovery index
-    if (max_alloc)
-      capacity = std::min(capacity, max_alloc / (NBUCKETS * sizeof(uint32_t)));
+    if (max_alloc) capacity = std::min(capacity, max_alloc / (NBUCKETS * sizeof(uint32_t)));
   }
-  if (arena_budget)
-    capacity = std::min(capacity, arena_budget / (NBUCKETS * words_per_slot * sizeof(uint32_t)));
+  if (arena_budget) capacity = std::min(capacity, arena_budget / (NBUCKETS * words_per_slot * sizeof(uint32_t)));
 
   const unsigned aligned = round_down(
-      static_cast<unsigned>(std::min<uint64_t>(capacity, std::numeric_limits<unsigned>::max())),
-      SLOT_ALIGNMENT);
+      static_cast<unsigned>(std::min<uint64_t>(capacity, std::numeric_limits<unsigned>::max())), SLOT_ALIGNMENT);
   return aligned < MIN_SLOTS ? 0u : aligned;
 }
 
 // Resolve the workload's slot stride, rejecting an unusable device or MOM_ZELHASH_SLOTS value.
 static unsigned zelhash_configured_slots(const sycl::device& device) {
   const unsigned capacity = zelhash_slot_capacity(device);
-  if (!capacity)
-    throw std::string("zelhash device has insufficient allocation capacity");
+  if (!capacity) throw std::string("zelhash device has insufficient allocation capacity");
 
   // Keep the public tuning override bounded by this device-derived capacity. This lets additional
   // architectures sweep a safe stride with one binary while automatic mode remains portable.
   if (const char* value = std::getenv("MOM_ZELHASH_SLOTS"); value && *value) {
     unsigned long requested = 0;
-    if (!mom_parse_env_ulong("MOM_ZELHASH_SLOTS", requested) ||
-        requested < MIN_SLOTS || requested > capacity ||
+    if (!mom_parse_env_ulong("MOM_ZELHASH_SLOTS", requested) || requested < MIN_SLOTS || requested > capacity ||
         requested % SLOT_ALIGNMENT != 0u)
       throw std::string("MOM_ZELHASH_SLOTS must be a supported 16-slot-aligned capacity");
     return static_cast<unsigned>(requested);
@@ -85,10 +79,8 @@ public:
 
   // Select backend record layout and capacity before creating persistent ordered solver state.
   explicit State(const std::string& dev_str)
-      : device(get_dev(dev_str)),
-        queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
-        shared_io(mom_io_usm_shared(device)),
-        gpu_compact(mom_is_cuda(device) || mom_is_hip(device)),
+      : device(get_dev(dev_str)), queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
+        shared_io(mom_io_usm_shared(device)), gpu_compact(mom_is_cuda(device) || mom_is_hip(device)),
         slot_capacity(zelhash_configured_slots(device)) {
     mom_require_io_usm(device, "zelhash SYCL device does not support required allocations");
   }
@@ -105,8 +97,7 @@ public:
 
   // Clear layout-specific arenas and recovery scratch so failed construction can be retried cleanly.
   void free_all_arenas() {
-    for (auto& arena : level)
-      arena.reset();
+    for (auto& arena : level) arena.reset();
     l0_index.reset();
     nslots.reset();
     ref.reset();
@@ -123,15 +114,13 @@ public:
 
   // Lazily allocate the tiny header/test buffers; a failure leaves none of them allocated.
   void ensure_io() {
-    if (base_h && base_pending && rows)
-      return;
+    if (base_h && base_pending && rows) return;
     // Both the host (base-state write, test-row readback) and the device touch these, so keep them
     // shared even on discrete GPUs.
     constexpr const char* failure = "Can't allocate zelhash I/O buffers";
     auto new_base_h = mom_usm_alloc<uint64_t>(queue, 8, true, failure);
     auto new_base_pending = mom_usm_alloc<uint8_t>(queue, 12, true, failure);
-    auto new_rows =
-        mom_usm_alloc<uint8_t>(queue, (size_t)EQUIHASH_TEST_ROWS * HASH_LENGTH, true, failure);
+    auto new_rows = mom_usm_alloc<uint8_t>(queue, (size_t)EQUIHASH_TEST_ROWS * HASH_LENGTH, true, failure);
     base_h = std::move(new_base_h);
     base_pending = std::move(new_base_pending);
     rows = std::move(new_rows);
@@ -140,8 +129,7 @@ public:
   // Allocate the capacity-selected Wagner levels, per-level counters and bounded recovery output on
   // the first solve; any failure releases every arena so a later solve retries from scratch.
   void ensure_arenas(bool log) {
-    if (arenas_built)
-      return;
+    if (arenas_built) return;
     const uint64_t t0 = mom_now_ms();
     free_all_arenas();
     try {
@@ -174,12 +162,10 @@ public:
       }
 #endif
       // Touch the counter array (lazily mapped USM device allocs surface OOM here, not mid-kernel).
-      sycl_wait_and_throw(
-          queue.memset(nslots, 0, (size_t)NSTORED_LEVELS * NBUCKETS * sizeof(uint32_t)), device);
+      sycl_wait_and_throw(queue.memset(nslots, 0, (size_t)NSTORED_LEVELS * NBUCKETS * sizeof(uint32_t)), device);
       arenas_built = true;
       if (log) {
-        std::fprintf(stderr,
-                     "zelhash Wagner arenas (~%.1f GiB, %u slots/bucket) allocated (%llu ms)\n",
+        std::fprintf(stderr, "zelhash Wagner arenas (~%.1f GiB, %u slots/bucket) allocated (%llu ms)\n",
                      (double)total / (1024.0 * 1024.0 * 1024.0), slot_capacity,
                      (unsigned long long)(mom_now_ms() - t0));
         std::fflush(stderr);
@@ -192,6 +178,4 @@ public:
 };
 
 // Drain persistent device states during ordered shutdown without propagating cleanup errors.
-void zelhash_cleanup_states() noexcept {
-  clearPersistentDeviceStates<State>("zelhash");
-}
+void zelhash_cleanup_states() noexcept { clearPersistentDeviceStates<State>("zelhash"); }

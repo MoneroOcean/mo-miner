@@ -18,9 +18,7 @@ test.describe("Portable DAG modes", {concurrency: false}, () => {
  * @param {string} message
  * @returns {never}
  */
-  function fail(message) {
-    throw new Error(`portable DAG fixture: ${message}`);
-  }
+  function fail(message) {throw new Error(`portable DAG fixture: ${message}`);}
 
   /**
  * @param {string} source
@@ -47,9 +45,7 @@ test.describe("Portable DAG modes", {concurrency: false}, () => {
       if (source[index] === "(") {depth++;}
       if (source[index] === ")") {
         depth--;
-        if (depth === 0) {
-          return source.slice(open + 1, index).replace(/\s+/g, " ").trim();
-        }
+        if (depth === 0) {return source.slice(open + 1, index).replace(/\s+/g, " ").trim();}
       }
     }
     fail("unterminated DAG cache reuse predicate");
@@ -64,17 +60,12 @@ test.describe("Portable DAG modes", {concurrency: false}, () => {
     const etchash = variant.etchash;
     const program = variant.program;
     const internal = variant.internal;
-    const kawpowCacheWords = extractLine(
-      program, /^constexpr uint32_t KAWPOW_CACHE_WORDS = .*;\r?$/m, "KAWPOW_CACHE_WORDS");
-    const kawpowLanes = extractLine(
-      program, /^constexpr uint32_t KAWPOW_LANES = .*;\r?$/m, "KAWPOW_LANES");
-    const kawpowDagLoads = extractLine(
-      program, /^constexpr uint32_t KAWPOW_DAG_LOADS = .*;\r?$/m, "KAWPOW_DAG_LOADS");
+    // One production statement declares LANES, REGS, DAG_LOADS and CACHE_WORDS together.
+    const kawpowConstants = extractLine(program, /^constexpr uint32_t KAWPOW_LANES = .*;\r?$/m, "KAWPOW_LANES");
     const parser = extractCppBlock(internal, "inline std::optional<bool> mom_env_flag");
     const integratedGpu = extractCppBlock(internal, "inline bool is_integrated_gpu");
     const portableTestRequested = extractCppBlock(internal, "inline bool mom_portable_test_requested");
-    const compactCorrectnessTest = extractCppBlock(internal,
-      "inline bool mom_compact_correctness_test");
+    const compactCorrectnessTest = extractCppBlock(internal, "inline bool mom_compact_correctness_test");
     const fastModStart = internal.indexOf("struct FastModData");
     const fastModEnd = internal.indexOf("#if defined(_WIN32)", fastModStart);
     if (fastModStart < 0 || fastModEnd < 0) {fail("missing production fast modulus block");}
@@ -84,17 +75,11 @@ test.describe("Portable DAG modes", {concurrency: false}, () => {
       "#pragma once",
       "",
       "namespace portable_fixture {",
-      kawpowCacheWords,
-      kawpowLanes,
-      kawpowDagLoads,
-      extractLine(kawpow, /^constexpr uint64_t KAWPOW_PORTABLE_TEST_CACHE_BYTES = .*;\r?$/m,
-        "KawPow cache geometry"),
-      extractLine(kawpow, /^constexpr uint64_t KAWPOW_PORTABLE_TEST_DAG_BYTES = .*;\r?$/m,
-        "KawPow DAG geometry"),
+      kawpowConstants,
+      extractLine(kawpow, /^constexpr uint64_t KAWPOW_PORTABLE_TEST_CACHE_BYTES = .*;\r?$/m, "KawPow cache geometry"),
+      extractLine(kawpow, /^constexpr uint64_t KAWPOW_PORTABLE_TEST_DAG_BYTES = .*;\r?$/m, "KawPow DAG geometry"),
       extractLine(etchash, /^constexpr uint64_t ETCHASH_PORTABLE_TEST_CACHE_BYTES = .*;\r?$/m,
-        "Etchash cache geometry"),
-      extractLine(etchash, /^constexpr uint64_t ETCHASH_PORTABLE_TEST_DAG_BYTES = .*;\r?$/m,
-        "Etchash DAG geometry"),
+        "Etchash cache and DAG geometry"),
       parser,
       integratedGpu,
       portableTestRequested,
@@ -163,14 +148,10 @@ test.describe("Portable DAG modes", {concurrency: false}, () => {
       "-I", includeDir, "-o", executable,
     ], {cwd: repoRoot, encoding: "utf8", timeout: 10000});
     if (compile.error) {throw compile.error;}
-    if (compile.status !== 0) {
-      fail(`${label} compile failed\n${compile.stdout}\n${compile.stderr}`);
-    }
+    if (compile.status !== 0) {fail(`${label} compile failed\n${compile.stdout}\n${compile.stderr}`);}
     const result = spawnSync(executable, [], {cwd: repoRoot, encoding: "utf8", timeout: 5000});
     if (result.error) {throw result.error;}
-    if (result.status !== 0) {
-      fail(`${label} runtime failed\n${result.stdout}\n${result.stderr}`);
-    }
+    if (result.status !== 0) {fail(`${label} runtime failed\n${result.stdout}\n${result.stderr}`);}
     assert.equal(result.stdout.trim(), "portable DAG fixture PASS", `${label} output`);
   }
 

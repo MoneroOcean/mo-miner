@@ -12,9 +12,7 @@ struct local_mem_size {};
 } // namespace info::device
 struct device {
   std::size_t local_memory = 0;
-  template <class Info> std::size_t get_info() const {
-    return local_memory;
-  }
+  template <class Info> std::size_t get_info() const { return local_memory; }
 };
 } // namespace sycl
 
@@ -50,8 +48,8 @@ static sycl::device with_local_memory(const std::size_t bytes) {
 int main() {
   using Layout = mom_equihash192_7::Solver::Layout;
   constexpr std::size_t equihash = Layout::local_memory_bytes;
-  static_assert(equihash == Layout::local_bins * sizeof(std::uint32_t) +
-                               Layout::bucket_slot_capacity * sizeof(std::uint16_t));
+  static_assert(equihash ==
+                Layout::local_bins * sizeof(std::uint32_t) + Layout::bucket_slot_capacity * sizeof(std::uint16_t));
   assert(mom_equihash192_7::equihash192_7_intensity(with_local_memory(equihash)) == 1);
   assert(mom_equihash192_7::equihash192_7_intensity(with_local_memory(equihash - 1)) == 0);
 

@@ -5,8 +5,7 @@ const cluster = clusterModule.default ?? clusterModule;
 const fs = require("node:fs");
 const failureMode = process.env["MOM_WORKER_FAILURE_MODE"] || "";
 const normalCloseMode = /^normal-close-(?:clean|nonzero|signal)$/.test(failureMode);
-const workerMode = process.env["MOM_CLUSTER_WORKER"] === "1" ||
-  !cluster.isPrimary;
+const workerMode = process.env["MOM_CLUSTER_WORKER"] === "1" || !cluster.isPrimary;
 
 if (workerMode) {
   if (normalCloseMode) {
@@ -33,15 +32,11 @@ if (workerMode) {
           from.emit("close");
           if (failureMode === "normal-close-nonzero") {
             process.exit(7);
-          } else if (failureMode === "normal-close-signal") {
-            process.kill(process.pid, "SIGKILL");
-          }
+          } else if (failureMode === "normal-close-signal") {process.kill(process.pid, "SIGKILL");}
         });
       },
     });
-    if (!workerHelper.cluster_process()) {
-      throw new Error("normal-close fixture did not enter worker mode");
-    }
+    if (!workerHelper.cluster_process()) {throw new Error("normal-close fixture did not enter worker mode");}
   } else if (failureMode === "unexpected-exit") {
     setImmediate(() => process.exit(0));
   } else if (failureMode === "oversized" || failureMode === "oversized-terminated") {
@@ -50,8 +45,7 @@ if (workerMode) {
       failureMode === "bounded-proof") {
     const note = "é".repeat(failureMode === "oversized-utf8" ? 540000 :
       failureMode === "oversized-utf8-proof" ? 34000 : 1);
-    const value = failureMode === "oversized-utf8" ? {note} :
-      {note, plain_proof: "A".repeat(1024 * 1024)};
+    const value = failureMode === "oversized-utf8" ? {note} : {note, plain_proof: "A".repeat(1024 * 1024)};
     const event = {type: "result", thread_id: Number(process.env["thread_id"]), value};
     process.stdout.write("MOM_WORKER_MESSAGE " + JSON.stringify(event) + "\n");
   } else if (failureMode !== "unwritable" && failureMode !== "read-error") {
@@ -59,9 +53,7 @@ if (workerMode) {
   }
   if (!normalCloseMode) {setInterval(() => process.stdout.write(""), 1000);}
 } else if (normalCloseMode) {
-  if (process.env["MOM_WORKER_TRANSPORT"] !== "cluster") {
-    process.env["MOM_USE_SUBPROCESS_WORKERS"] = "1";
-  }
+  if (process.env["MOM_WORKER_TRANSPORT"] !== "cluster") {process.env["MOM_USE_SUBPROCESS_WORKERS"] = "1";}
   const parentHelper = require("../../helper.js");
   global.opt = require("../../opts").create_default_opts();
   /** @type {string[]} */
@@ -104,9 +96,7 @@ if (workerMode) {
   let finished = false;
 
   /** @param {ReturnType<typeof helper.messageWorkers>[number] | undefined} target */
-  function subprocessWorker(target) {
-    return target?.type === "subprocess" ? target.worker : null;
-  }
+  function subprocessWorker(target) {return target?.type === "subprocess" ? target.worker : null;}
 
   /** @param {number} status @param {string} message */
   function finish(status, message) {
@@ -124,8 +114,7 @@ if (workerMode) {
    * @param {number} expectedErrors */
   function finishAfterWorkerExit(worker, expectedErrors) {
     const workerExited = () => worker.exitCode !== null || worker.signalCode !== null;
-    const done = () => finish(errorCount === expectedErrors ? 0 : 1,
-      "unexpected worker error count: " + errorCount);
+    const done = () => finish(errorCount === expectedErrors ? 0 : 1, "unexpected worker error count: " + errorCount);
     if (workerExited()) {
       done();
     } else {

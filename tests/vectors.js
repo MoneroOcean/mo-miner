@@ -49,7 +49,4 @@ for (const definition of hashTests) {
   perfTests.push(perfDefinition);
 }
 
-module.exports = {
-  hashTests,
-  perfTests,
-};
+module.exports = {hashTests, perfTests};

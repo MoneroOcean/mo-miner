@@ -31,13 +31,10 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
       .replaceAll("static_cast<unsigned>(", "(");
     const packA = offset(["i", "c", "k"], scalar(extract(matrix, /ap\[([^\]]*\(c & 31\))\] = v;/u)));
     // Independent hardware-layout oracle: each 32x8 VNNI bank contains four-row words.
-    const packB = offset(["r", "j", "k"],
-      "Math.floor(j / 8) * k * 8 + Math.floor(r / 4) * 32 + (j % 8) * 4 + r % 4");
-    const wordColumn = offset(["word", "k"], scalar(extract(matrix,
-      /const size_t j = (\(word \/[^;]+);/u))
+    const packB = offset(["r", "j", "k"], "Math.floor(j / 8) * k * 8 + Math.floor(r / 4) * 32 + (j % 8) * 4 + r % 4");
+    const wordColumn = offset(["word", "k"], scalar(extract(matrix, /const size_t j = (\(word \/[^;]+);/u))
       .replace("word / (k * 2)", "Math.floor(word / (k * 2))"));
-    const wordRow = offset(["word", "k"], scalar(extract(matrix,
-      /const size_t r0 = (\(\(word \/[^;]+);/u))
+    const wordRow = offset(["word", "k"], scalar(extract(matrix, /const size_t r0 = (\(\(word \/[^;]+);/u))
       .replace("word / 8", "Math.floor(word / 8)"));
     assert.match(matrix, /packed\.store\(word,\s*sycl::multi_ptr<int8_t,/);
     for (const k of [64, 2048, 4096, 4160, 65536]) {
@@ -52,15 +49,12 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
       }
     }
     const innerOffset = scalar(extract(kernel, /const unsigned innerOffset = ([^;]+);/u));
-    const aBase = scalar(extract(kernel, /aBand0\[r\] = Ap \+ ([^;]+);/u))
-      .replaceAll("band", "band0");
+    const aBase = scalar(extract(kernel, /aBand0\[r\] = Ap \+ ([^;]+);/u)).replaceAll("band", "band0");
     const bIndex = extract(kernel, /bBand\[([^\]]+)\] \+ innerOffset\);/u);
-    const bBase = scalar(extract(kernel, /bBand\[i\] = Bp \+ ([^;]+);/u))
-      .replace(/\bi\b/gu, `(${bIndex})`);
+    const bBase = scalar(extract(kernel, /bBand\[i\] = Bp \+ ([^;]+);/u)).replace(/\bi\b/gu, `(${bIndex})`);
     assert.match(kernel, /a0\[r\] = esimd_ns::block_load<int8_t, AN>\(aBand0\[r\] \+ innerOffset\);/u);
     assert.match(kernel, /a1\[r\] = esimd_ns::block_load<int8_t, AN>\(aBand1\[r\] \+ innerOffset\);/u);
-    assert.equal(scalar(extract(kernel, /aBand1\[r\] = Ap \+ ([^;]+);/u)),
-      "(band + 1) * k * 8 + aHalfOffset");
+    assert.equal(scalar(extract(kernel, /aBand1\[r\] = Ap \+ ([^;]+);/u)), "(band + 1) * k * 8 + aHalfOffset");
     const loadA = offset(["band0", "k", "p", "aHalfOffset"], `(${aBase}) + (${innerOffset})`);
     const loadB = offset(["colBase", "c", "half", "k", "p"], `(${bBase}) + (${innerOffset})`);
     // Large packed-band offsets must stay wide even though the inner K offset fits in 32 bits.
@@ -68,10 +62,8 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
       for (const band of [0, 1, 65535]) {
         for (const p of [0, k - 32]) {
           for (const half of [0, 1]) {
-            assert.equal(loadA(band, k, p, half * 128),
-              (band * (k / 32) + p / 32) * 256 + half * 128);
-            assert.equal(loadB(band, 1, half, k, p),
-              ((2 * (band + 1) + half) * k + p) * 8);
+            assert.equal(loadA(band, k, p, half * 128), (band * (k / 32) + p / 32) * 256 + half * 128);
+            assert.equal(loadB(band, 1, half, k, p), ((2 * (band + 1) + half) * k + p) * 8);
           }
         }
       }
@@ -99,8 +91,8 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
     /** @type {(wi: number, tilesH: number, tilesW: number, rows?: number) => [number, number]} */
     const map = vm.runInNewContext(`(wi,tilesH,tilesW,ER=2) => {
     const pearlhash_dpasw_block_rows=${blockRows}, pearlhash_dpasw_block_columns=${blockColumns};
-    const BH=${extract(kernel, /constexpr int BH = ([^;]*);/u)};
-    const BW=${extract(kernel, /constexpr int BW = ([^;]*);/u)};
+    const BH=${extract(kernel, /\bBH = ([^,;]*)[,;]/u)};
+    const BW=${extract(kernel, /\bBW = ([^;]*);/u)};
     const blocked=${extract(kernel, /const bool blocked = ([^;]*);/u)};
     const blocksW=${extract(kernel, /const int blocksW = ([^;]*);/u)};
     ${mapping} return [Rg,Cg];
@@ -144,13 +136,9 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
         const leftSet = new Set(leftOffsets), rightSet = new Set(rightOffsets);
         assert.equal(leftSet.size, 2 * columns);
         assert.equal(rightSet.size, 2 * columns);
-        for (const offset of leftOffsets) {
-          assert(!rightSet.has(offset));
-        }
+        for (const offset of leftOffsets) {assert(!rightSet.has(offset));}
         const allOffsets = [...leftOffsets, ...rightOffsets].sort((a, b) => a - b);
-        for (let i = 0; i < allOffsets.length; i++) {
-          assert.equal(allOffsets[i], (2 * colBase + i) * stride);
-        }
+        for (let i = 0; i < allOffsets.length; i++) {assert.equal(allOffsets[i], (2 * colBase + i) * stride);}
       }
     }
     // Width 16 fills one local group across two rows; width 18 uses two-item groups. Both must
@@ -161,9 +149,7 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
     ]) {
       const count = height * width;
       const local = localSize(count, rows);
-      if (expectedLocal !== undefined) {
-        assert.equal(local, expectedLocal);
-      }
+      if (expectedLocal !== undefined) {assert.equal(local, expectedLocal);}
       const seen = new Set();
       for (let item = 0; item < count; item++) {
         const [row, column] = map(item, height, width, rows);
@@ -318,9 +304,7 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
 
   test("PearlHash wide ESIMD specializes common K values and retains other profiles", () => {
     const source = fs.readFileSync(path.join(__dirname, "../sycl/pearlhash/esimd-search.inc"), "utf8");
-    const branch = source.match(
-      /if \(pearlhash_wide_pipeline_route\(width, rank, n\)\) \{([\s\S]*?)\n {4}\}/u
-    )?.[1];
+    const branch = source.match(/if \(pearlhash_wide_pipeline_route\(width, rank, n\)\) \{([\s\S]*?)\n {4}\}/u)?.[1];
     assert.ok(branch, "Missing capability/shape-gated ESIMD dispatch");
     // Execute the production dispatch without requiring an Intel compiler or GPU.
     const body = branch.replace(
@@ -337,9 +321,7 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
 
   const verifierPath = process.env["MOM_NODE_POWHASH_PATH"];
   const device = process.env["MOM_PEARLHASH_CLAIM_DEVICE"];
-  const skip = !verifierPath || !device
-    ? "set MOM_NODE_POWHASH_PATH and MOM_PEARLHASH_CLAIM_DEVICE"
-    : false;
+  const skip = !verifierPath || !device ? "set MOM_NODE_POWHASH_PATH and MOM_PEARLHASH_CLAIM_DEVICE" : false;
   const m = Number(process.env["MOM_PEARLHASH_CLAIM_M"] || 128);
   const n = Number(process.env["MOM_PEARLHASH_CLAIM_N"] || 128);
   const k = Number(process.env["MOM_PEARLHASH_CLAIM_K"] || 2048);
@@ -360,12 +342,8 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
     const expectedFactor = 16 * 16 * Math.floor(k / rank) * 128;
     const maximumTarget = (1n << 256n) - 1n;
     const baseTargetValue = maximumTarget / BigInt(expectedFactor);
-    const baseTarget = Buffer.from(
-      baseTargetValue.toString(16).padStart(64, "0"), "hex"
-    ).reverse();
-    const workerTarget = Buffer.from(
-      (baseTargetValue * BigInt(expectedFactor)).toString(16).padStart(64, "0"), "hex"
-    );
+    const baseTarget = Buffer.from(baseTargetValue.toString(16).padStart(64, "0"), "hex").reverse();
+    const workerTarget = Buffer.from((baseTargetValue * BigInt(expectedFactor)).toString(16).padStart(64, "0"), "hex");
 
     /** @type {Record<string, string> | undefined} */
     let claim;

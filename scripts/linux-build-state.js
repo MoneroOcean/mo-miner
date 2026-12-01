@@ -75,9 +75,7 @@ function assertOutputTree() {
 }
 assertOutputTree();
 
-function inputs() {
-  return sourceInputs(root);
-}
+function inputs() {return sourceInputs(root);}
 
 /** @param {string} name @param {boolean} [filesOnly] @returns {string[] | null} */
 function optionalSdkMetadata(name, filesOnly = false) {

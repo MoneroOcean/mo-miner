@@ -20,7 +20,9 @@ int main(int argc, char** argv) try {
   if (mode > 3) return 2;
   if (mode) {
     bool rejected = false;
-    try {(void)kawpow_device_src();} catch (const std::string&) {rejected = true;}
+    try {
+      (void)kawpow_device_src();
+    } catch (const std::string&) { rejected = true; }
     if (!rejected) throw std::runtime_error("Malformed/missing embedded source was accepted");
     mode = 0; // C++ retries a failed static initializer; a bad attempt must not poison its cache.
   }
@@ -31,10 +33,13 @@ int main(int argc, char** argv) try {
   expected.replace(marker, sizeof("#include \"keccak.inc\"") - 1, fixture_resource("kawpow-keccak.inc"));
   if (source != expected) throw std::runtime_error("Embedded source differs from maintained fragments");
   const auto before = reads;
-  if (&kawpow_device_src() != &source || reads != before) throw std::runtime_error("Source cache was reread or replaced");
+  if (&kawpow_device_src() != &source || reads != before)
+    throw std::runtime_error("Source cache was reread or replaced");
   std::puts("Original KawPow fragments assembled byte-for-byte, cached and retryable without disk input");
 } catch (const std::exception& error) {
-  std::fprintf(stderr, "%s\n", error.what()); return 1;
+  std::fprintf(stderr, "%s\n", error.what());
+  return 1;
 } catch (const std::string& error) {
-  std::fprintf(stderr, "%s\n", error.c_str()); return 1;
+  std::fprintf(stderr, "%s\n", error.c_str());
+  return 1;
 }

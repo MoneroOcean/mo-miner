@@ -12,9 +12,7 @@ const selectedTests = selectedAlgo
   ? perfTests.filter((definition) => definition.algo === selectedAlgo)
   : gpuOnly ? perfTests.filter((definition) => definition.gpu) : perfTests;
 
-if (selectedAlgo && selectedTests.length === 0) {
-  throw new Error(`Unknown perf algo: ${selectedAlgo}`);
-}
+if (selectedAlgo && selectedTests.length === 0) {throw new Error(`Unknown perf algo: ${selectedAlgo}`);}
 
 // Algos whose auto config must resolve to a GPU with a named intensity.
 const gpuIntensityAlgos = new Set([

@@ -45,8 +45,7 @@ struct queue {
     pending_bytes = bytes;
     // Model the backend boundary under investigation: the transfer is accepted, then submission
     // reports an error before returning its event to the caller.
-    if (fail_submit)
-      std::rethrow_exception(primary);
+    if (fail_submit) std::rethrow_exception(primary);
     return {};
   }
 
@@ -65,32 +64,26 @@ struct queue {
       pending_bytes = 0;
     }
     // Cleanup faults must never replace the original transfer exception.
-    if (cleanup_error && std::uncaught_exceptions())
-      throw std::runtime_error("secondary cache-upload cleanup fault");
+    if (cleanup_error && std::uncaught_exceptions()) throw std::runtime_error("secondary cache-upload cleanup fault");
   }
 };
 } // namespace sycl
 
 static sycl::queue* active_queue = nullptr;
 
-#include "mom_env_flag.inc"  // the production on/off switch parser (sycl/lib-internal.h)
+#include "mom_env_flag.inc" // the production on/off switch parser (sycl/lib-internal.h)
 #include "cleanup.inc"
 
 static void require(const bool condition, const char* const message) {
-  if (!condition)
-    throw std::logic_error(message);
+  if (!condition) throw std::logic_error(message);
 }
 
 static std::exception_ptr make_primary(const int kind) {
   try {
-    if (kind == 0)
-      throw std::runtime_error("original cache-upload fault");
-    if (kind == 1)
-      throw std::string("original cache-upload fault");
+    if (kind == 0) throw std::runtime_error("original cache-upload fault");
+    if (kind == 1) throw std::string("original cache-upload fault");
     throw 37;
-  } catch (...) {
-    return std::current_exception();
-  }
+  } catch (...) { return std::current_exception(); }
 }
 
 static std::array<std::uint8_t, 4096> wala_matrix;
@@ -103,8 +96,7 @@ struct WalaState {
   std::uint8_t* matrix;
 };
 
-[[maybe_unused]] static void make_matrix(const std::uint8_t* const input,
-                                          std::uint8_t* const matrix) {
+[[maybe_unused]] static void make_matrix(const std::uint8_t* const input, std::uint8_t* const matrix) {
   std::fill_n(matrix, 4096, input[0]);
 }
 
@@ -145,10 +137,8 @@ static void run_scope(sycl::queue& queue, const bool shared) {
 struct CaseResult {
   bool caught = false;
   std::exception_ptr exception;
-  bool pending_after = false;
-  bool invalid = false;
-  unsigned case_copies = 0;
-  unsigned case_drains = 0;
+  bool pending_after = false, invalid = false;
+  unsigned case_copies = 0, case_drains = 0;
 };
 
 static CaseResult run_case(const bool shared, const int kind, const bool secondary) {
@@ -168,15 +158,12 @@ static CaseResult run_case(const bool shared, const int kind, const bool seconda
   std::exception_ptr caught;
   try {
     run_scope(queue, shared);
-  } catch (...) {
-    caught = std::current_exception();
-  }
+  } catch (...) { caught = std::current_exception(); }
 
   // All source owners in the extracted production span have now left scope. A negative control
   // still has an accepted copy; drain it only to make the lifetime failure deterministic.
   source_retired = true;
-  if (pending)
-    queue.wait_and_throw();
+  if (pending) queue.wait_and_throw();
 
   return {caught != nullptr, caught, pending, invalid_lifetime, copies, drains};
 }
@@ -184,8 +171,7 @@ static CaseResult run_case(const bool shared, const int kind, const bool seconda
 static void check_case(const CaseResult& result, const bool expected_fault, const bool shared,
                        const bool expected_hazard, const int expected_kind) {
   require(result.caught == expected_fault, "cache-upload primary exception was swallowed");
-  require(expected_fault ? result.exception == primary : !result.exception,
-          "cache-upload exception identity was lost");
+  require(expected_fault ? result.exception == primary : !result.exception, "cache-upload exception identity was lost");
   if (expected_fault) {
     try {
       std::rethrow_exception(result.exception);
@@ -197,17 +183,14 @@ static void check_case(const CaseResult& result, const bool expected_fault, cons
               "cache-upload std::string exception was replaced");
     } catch (const int error) {
       require(expected_kind == 2 && error == 37, "cache-upload unknown exception was replaced");
-    } catch (...) {
-      require(false, "cache-upload exception type changed");
-    }
+    } catch (...) { require(false, "cache-upload exception type changed"); }
   }
   require(!result.pending_after, "cache-upload left an accepted copy pending");
   require(result.invalid == expected_hazard, "cache-upload lifetime hazard expectation changed");
   const unsigned expected_copies = shared ? 0u : 1u;
   require(result.case_copies == expected_copies, "cache-upload copy count changed");
   if (shared || !expected_fault)
-    require(result.case_drains == (shared ? 0u : 1u),
-            "healthy cache-upload path added or skipped a queue drain");
+    require(result.case_drains == (shared ? 0u : 1u), "healthy cache-upload path added or skipped a queue drain");
   else
     require(result.case_drains >= 1u && result.case_drains <= 2u,
             "cache-upload fault skipped or excessively repeated cleanup");

@@ -59,7 +59,8 @@ function extractCppBlock(source, declaration) {
   const comments = commentRanges(source);
   // Indentation reflects nesting, so the anchor's own leading indentation must match exactly.
   const indentation = /^[ \t]*/.exec(declaration)?.[0] ?? "";
-  const anchor = new RegExp(`^${indentation}${declarationPattern(declaration)}`, "gm");
+  // A short template header may share the anchor's line; templateStart then finds nothing earlier.
+  const anchor = new RegExp(`^${indentation}(?:template\\s*<[^{};\\n]*>\\s*)?${declarationPattern(declaration)}`, "gm");
   const matches = [...source.matchAll(anchor)]
     .filter(({index}) => !comments.some(([begin, end]) => index >= begin && index < end));
   assert.equal(matches.length, 1, `Missing or ambiguous C++ declaration: ${declaration}`);

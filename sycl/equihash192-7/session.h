@@ -36,9 +36,8 @@ public:
       : std::overflow_error("Equihash(192,7) bucket arena overflow" + detail) {}
 };
 
-template <typename Arena = ProductionArena, unsigned Round0WorkGroup = 1024,
-          unsigned Round1WorkGroup = 1024, unsigned Round2WorkGroup = 1024,
-          unsigned Round3WorkGroup = 1024, unsigned Round4WorkGroup = 1024,
+template <typename Arena = ProductionArena, unsigned Round0WorkGroup = 1024, unsigned Round1WorkGroup = 1024,
+          unsigned Round2WorkGroup = 1024, unsigned Round3WorkGroup = 1024, unsigned Round4WorkGroup = 1024,
           unsigned Round5WorkGroup = 1024, unsigned RootWorkGroup = 1024,
           unsigned Round0Partitions = default_round0_partitions>
 class Session {
@@ -58,12 +57,10 @@ public:
   // Create an ordered queue and allocate persistent storage after checking the device limits.
   // MOM_EQUIHASH192_7_PROFILE enables queue profiling and per-stage timing reports.
   explicit Session(const sycl::device& device)
-      : queue_(device,
-               mom_in_order_properties(mom_env_flag("MOM_EQUIHASH192_7_PROFILE").value_or(false))),
+      : queue_(device, mom_in_order_properties(mom_env_flag("MOM_EQUIHASH192_7_PROFILE").value_or(false))),
         level_zero_(sycl_is_level_zero_gpu(device)) {
 #ifdef MOM_SYCL_HAS_HIP
-    cache_partition_inputs_ =
-        device.get_info<sycl::info::device::local_mem_size>() >= required_cache_local_bytes;
+    cache_partition_inputs_ = device.get_info<sycl::info::device::local_mem_size>() >= required_cache_local_bytes;
 #endif
     allocate();
   }
@@ -95,16 +92,12 @@ private:
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
     if constexpr (std::is_same_v<Arena, ProductionArena>) {
       // Profiling and explicit geometry diagnostics retain their single-layout contract.
-      if (mom_is_cuda(queue_.get_device()) &&
-          !mom_env_flag("MOM_EQUIHASH192_7_PROFILE").value_or(false)) {
-        if (cuda_arena_ < 0)
-          return select_cuda_arena<CacheInput>(header);
+      if (mom_is_cuda(queue_.get_device()) && !mom_env_flag("MOM_EQUIHASH192_7_PROFILE").value_or(false)) {
+        if (cuda_arena_ < 0) return select_cuda_arena<CacheInput>(header);
         if (cuda_arena_ == 1) {
           try {
             return run_layout<RetryArena, CacheInput>(header);
-          } catch (const BucketArenaOverflow&) {
-            return run_layout<Arena, CacheInput>(header);
-          }
+          } catch (const BucketArenaOverflow&) { return run_layout<Arena, CacheInput>(header); }
         }
       }
     }
@@ -143,28 +136,23 @@ private:
       for (unsigned step = 0; step < 6; ++step) {
         active = order[step];
         const auto begin = std::chrono::steady_clock::now();
-        auto solutions = active ? run_layout<RetryArena, CacheInput>(header)
-                                : run_layout<Arena, CacheInput>(header);
-        const double elapsed =
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
-        if (step == 0)
-          reference = solutions;
+        auto solutions = active ? run_layout<RetryArena, CacheInput>(header) : run_layout<Arena, CacheInput>(header);
+        const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+        if (step == 0) reference = solutions;
         else if (!std::equal(reference.begin(), reference.end(), solutions.begin(), solutions.end(),
-                            [](const auto& a, const auto& b) { return a.encoded == b.encoded; }))
+                             [](const auto& a, const auto& b) { return a.encoded == b.encoded; }))
           throw std::runtime_error("Equihash(192,7) CUDA arena proof mismatch");
-        if (step >= 2)
-          seconds[active] += elapsed;
+        if (step >= 2) seconds[active] += elapsed;
       }
     } catch (const BucketArenaOverflow&) {
-      auto solutions = active ? run_layout<Arena, CacheInput>(header)
-                              : run_layout<RetryArena, CacheInput>(header);
+      auto solutions = active ? run_layout<Arena, CacheInput>(header) : run_layout<RetryArena, CacheInput>(header);
       cuda_arena_ = 1 - active;
       return solutions;
     }
     // Retain the old layout across small timing differences; this is a per-device session choice.
     cuda_arena_ = seconds[1] * 1.02 < seconds[0] ? 1 : 0;
-    std::fprintf(stderr, "equihash192_7: selected %u-bit buckets (12-bit %.2f, 13-bit %.2f I/s)\n",
-                 12u + cuda_arena_, 2.0 / seconds[0], 2.0 / seconds[1]);
+    std::fprintf(stderr, "equihash192_7: selected %u-bit buckets (12-bit %.2f, 13-bit %.2f I/s)\n", 12u + cuda_arena_,
+                 2.0 / seconds[0], 2.0 / seconds[1]);
     return reference;
   }
 #endif
@@ -173,11 +161,8 @@ private:
   // Run all collision stages in compatible retained storage, then recover, verify, and deduplicate roots.
   std::vector<Solution> run_layout(const std::uint8_t (&header)[Spec::header_length]) {
     const auto started = std::chrono::steady_clock::now();
-    const bool profile =
-        mom_env_flag("MOM_EQUIHASH192_7_PROFILE").value_or(false) && profile_reports_ < 8;
-    if (profile) {
-      ++profile_reports_;
-    }
+    const bool profile = mom_env_flag("MOM_EQUIHASH192_7_PROFILE").value_or(false) && profile_reports_ < 8;
+    if (profile) { ++profile_reports_; }
     static_assert(ActiveArena::Layout::slot_count == Layout::slot_count);
     using ActiveRound0 = LaunchLayout<Round0WorkGroup, typename ActiveArena::Level0Layout>;
     using ActiveRound1 = LaunchLayout<Round1WorkGroup, typename ActiveArena::Round1Layout>;
@@ -185,10 +170,8 @@ private:
     using ActiveRound3 = LaunchLayout<Round3WorkGroup, typename ActiveArena::Round3Layout>;
     using ActiveRound4 = LaunchLayout<Round4WorkGroup, typename ActiveArena::Round4Layout>;
     using ActiveRound5 = LaunchLayout<Round5WorkGroup, typename ActiveArena::Round5Layout>;
-    constexpr unsigned active_root_work_group =
-        std::is_same_v<ActiveArena, HybridArena> ? 512 : RootWorkGroup;
-    using ActiveRound6 =
-        LaunchLayout<active_root_work_group, typename ActiveArena::Round6Layout>;
+    constexpr unsigned active_root_work_group = std::is_same_v<ActiveArena, HybridArena> ? 512 : RootWorkGroup;
+    using ActiveRound6 = LaunchLayout<active_root_work_group, typename ActiveArena::Round6Layout>;
     auto* level0 = reinterpret_cast<typename ActiveArena::Level0Record*>(level0_.get());
     auto* round1 = reinterpret_cast<typename ActiveArena::Round1Record*>(round1_.get());
     auto* round2 = reinterpret_cast<typename ActiveArena::Round2Record*>(round2_.get());
@@ -207,91 +190,90 @@ private:
     queue_.memcpy(input_, input.data(), sizeof(input));
     clear();
     std::array<sycl::event, 9> stages;
-    stages[0] = mom_equihash::submit_generation_bucketed_full<Spec, ActiveRound0>(
-        queue_, input_, input_ + 8, level0, counts_[0], overflow_);
-    constexpr unsigned round0_partitions =
-        std::is_same_v<ActiveArena, HybridArena> ? 2 : Round0Partitions;
-    stages[1] = mom_equihash::submit_bucket_round_bucketed_full<
-        Spec, ActiveRound0, ActiveRound1, typename ActiveArena::Round1Record, round0_partitions>(
+    stages[0] = mom_equihash::submit_generation_bucketed_full<Spec, ActiveRound0>(queue_, input_, input_ + 8, level0,
+                                                                                  counts_[0], overflow_);
+    constexpr unsigned round0_partitions = std::is_same_v<ActiveArena, HybridArena> ? 2 : Round0Partitions;
+    stages[1] = mom_equihash::submit_bucket_round_bucketed_full<Spec, ActiveRound0, ActiveRound1,
+                                                                typename ActiveArena::Round1Record, round0_partitions>(
         queue_, level0, counts_[0], round1, counts_[1], overflow_);
 #ifdef MOM_SYCL_HAS_HIP
-    stages[2] = mom_equihash::submit_collision_round_bucketed_partitioned<
-        Spec, 7, ActiveRound1, ActiveRound2, typename ActiveArena::Round1Record,
-        typename ActiveArena::Round2Record, 8, CacheInput>(
-        queue_, round1, counts_[1], round2, counts_[2], overflow_);
-    stages[3] = mom_equihash::submit_collision_round_bucketed_partitioned<
-        Spec, 6, ActiveRound2, ActiveRound3, typename ActiveArena::Round2Record,
-        typename ActiveArena::Round3Record, 8, CacheInput>(
-        queue_, round2, counts_[2], round3, counts_[3], overflow_);
-    stages[4] = mom_equihash::submit_collision_round_bucketed_partitioned<
-        Spec, 5, ActiveRound3, ActiveRound4, typename ActiveArena::Round3Record,
-        typename ActiveArena::Round4Record, 8, CacheInput>(
-        queue_, round3, counts_[3], round4, counts_[4], overflow_);
-    stages[5] = mom_equihash::submit_collision_round_bucketed_partitioned<
-        Spec, 4, ActiveRound4, ActiveRound5, typename ActiveArena::Round4Record,
-        typename ActiveArena::Round5Record, 4, CacheInput>(
-        queue_, round4, counts_[4], round5, counts_[5], overflow_);
-    stages[6] = mom_equihash::submit_collision_round_bucketed_partitioned<
-        Spec, 3, ActiveRound5, ActiveRound6, typename ActiveArena::Round5Record,
-        typename ActiveArena::Round6Record, 4, CacheInput>(queue_, round5, counts_[5], round6,
-                                                           counts_[6], overflow_);
+    stages[2] =
+        mom_equihash::submit_collision_round_bucketed_partitioned<Spec, 7, ActiveRound1, ActiveRound2,
+                                                                  typename ActiveArena::Round1Record,
+                                                                  typename ActiveArena::Round2Record, 8, CacheInput>(
+            queue_, round1, counts_[1], round2, counts_[2], overflow_);
+    stages[3] =
+        mom_equihash::submit_collision_round_bucketed_partitioned<Spec, 6, ActiveRound2, ActiveRound3,
+                                                                  typename ActiveArena::Round2Record,
+                                                                  typename ActiveArena::Round3Record, 8, CacheInput>(
+            queue_, round2, counts_[2], round3, counts_[3], overflow_);
+    stages[4] =
+        mom_equihash::submit_collision_round_bucketed_partitioned<Spec, 5, ActiveRound3, ActiveRound4,
+                                                                  typename ActiveArena::Round3Record,
+                                                                  typename ActiveArena::Round4Record, 8, CacheInput>(
+            queue_, round3, counts_[3], round4, counts_[4], overflow_);
+    stages[5] =
+        mom_equihash::submit_collision_round_bucketed_partitioned<Spec, 4, ActiveRound4, ActiveRound5,
+                                                                  typename ActiveArena::Round4Record,
+                                                                  typename ActiveArena::Round5Record, 4, CacheInput>(
+            queue_, round4, counts_[4], round5, counts_[5], overflow_);
+    stages[6] =
+        mom_equihash::submit_collision_round_bucketed_partitioned<Spec, 3, ActiveRound5, ActiveRound6,
+                                                                  typename ActiveArena::Round5Record,
+                                                                  typename ActiveArena::Round6Record, 4, CacheInput>(
+            queue_, round5, counts_[5], round6, counts_[6], overflow_);
 #else
     if (level_zero_) {
       constexpr unsigned partitions = 1u << (15 - ActiveRound1::bucket_bits);
-      stages[2] = mom_equihash::submit_collision_round_bucketed_partitioned<
-          Spec, 7, ActiveRound1, ActiveRound2, typename ActiveArena::Round1Record,
-          typename ActiveArena::Round2Record, partitions>(queue_, round1, counts_[1], round2,
-                                                          counts_[2], overflow_);
+      stages[2] =
+          mom_equihash::submit_collision_round_bucketed_partitioned<Spec, 7, ActiveRound1, ActiveRound2,
+                                                                    typename ActiveArena::Round1Record,
+                                                                    typename ActiveArena::Round2Record, partitions>(
+              queue_, round1, counts_[1], round2, counts_[2], overflow_);
     } else {
       stages[2] = mom_equihash::submit_collision_round_bucketed<
-          Spec, 7, ActiveRound1, ActiveRound2, typename ActiveArena::Round1Record,
-          typename ActiveArena::Round2Record>(
+          Spec, 7, ActiveRound1, ActiveRound2, typename ActiveArena::Round1Record, typename ActiveArena::Round2Record>(
           queue_, round1, counts_[1], round2, counts_[2], overflow_);
     }
     const mom_equihash::SplitRecordOutput round3{round3_heads_, round3_tails_};
     if (level_zero_) {
-      constexpr unsigned partitions =
-          std::is_same_v<ActiveArena, HybridArena> ? 2 : 4;
-      stages[3] = mom_equihash::submit_collision_round_bucketed_partitioned<
-          Spec, 6, ActiveRound2, ActiveRound3, typename ActiveArena::Round2Record,
-          typename ActiveArena::Round3Record, partitions>(
-          queue_, round2, counts_[2], round3, counts_[3], overflow_);
+      constexpr unsigned partitions = std::is_same_v<ActiveArena, HybridArena> ? 2 : 4;
+      stages[3] =
+          mom_equihash::submit_collision_round_bucketed_partitioned<Spec, 6, ActiveRound2, ActiveRound3,
+                                                                    typename ActiveArena::Round2Record,
+                                                                    typename ActiveArena::Round3Record, partitions>(
+              queue_, round2, counts_[2], round3, counts_[3], overflow_);
       stages[4] = mom_equihash::submit_split_collision_round_bucketed_partitioned<
-          Spec, ActiveRound3, ActiveRound4,
-          typename ActiveArena::Round3Record, typename ActiveArena::Round4Record, 4>(
+          Spec, ActiveRound3, ActiveRound4, typename ActiveArena::Round3Record, typename ActiveArena::Round4Record, 4>(
           queue_, round3_heads_, round3_tails_, counts_[3], round4, counts_[4], overflow_);
     } else {
       stages[3] = mom_equihash::submit_collision_round_bucketed<
-          Spec, 6, ActiveRound2, ActiveRound3, typename ActiveArena::Round2Record,
-          typename ActiveArena::Round3Record>(
+          Spec, 6, ActiveRound2, ActiveRound3, typename ActiveArena::Round2Record, typename ActiveArena::Round3Record>(
           queue_, round2, counts_[2], round3, counts_[3], overflow_);
       stages[4] = mom_equihash::submit_split_collision_round_bucketed<
-          Spec, ActiveRound3, ActiveRound4,
-          typename ActiveArena::Round3Record, typename ActiveArena::Round4Record>(
+          Spec, ActiveRound3, ActiveRound4, typename ActiveArena::Round3Record, typename ActiveArena::Round4Record>(
           queue_, round3_heads_, round3_tails_, counts_[3], round4, counts_[4], overflow_);
     }
     if (level_zero_) {
-      stages[5] = mom_equihash::submit_collision_round_bucketed_partitioned<
-          Spec, 4, ActiveRound4, ActiveRound5, typename ActiveArena::Round4Record,
-          typename ActiveArena::Round5Record, 2>(
+      stages[5] = mom_equihash::submit_collision_round_bucketed_partitioned<Spec, 4, ActiveRound4, ActiveRound5,
+                                                                            typename ActiveArena::Round4Record,
+                                                                            typename ActiveArena::Round5Record, 2>(
           queue_, round4, counts_[4], round5, counts_[5], overflow_);
-      stages[6] = mom_equihash::submit_collision_round_bucketed_partitioned<
-          Spec, 3, ActiveRound5, ActiveRound6, typename ActiveArena::Round5Record,
-          typename ActiveArena::Round6Record, 2>(queue_, round5, counts_[5], round6, counts_[6],
-                                                 overflow_);
+      stages[6] = mom_equihash::submit_collision_round_bucketed_partitioned<Spec, 3, ActiveRound5, ActiveRound6,
+                                                                            typename ActiveArena::Round5Record,
+                                                                            typename ActiveArena::Round6Record, 2>(
+          queue_, round5, counts_[5], round6, counts_[6], overflow_);
     } else {
       stages[5] = mom_equihash::submit_collision_round_bucketed<
-          Spec, 4, ActiveRound4, ActiveRound5, typename ActiveArena::Round4Record,
-          typename ActiveArena::Round5Record>(
+          Spec, 4, ActiveRound4, ActiveRound5, typename ActiveArena::Round4Record, typename ActiveArena::Round5Record>(
           queue_, round4, counts_[4], round5, counts_[5], overflow_);
-      stages[6] = mom_equihash::submit_collision_round_bucketed<Spec, 3, ActiveRound5, ActiveRound6,
-                                                                typename ActiveArena::Round5Record,
-                                                                typename ActiveArena::Round6Record>(
+      stages[6] = mom_equihash::submit_collision_round_bucketed<
+          Spec, 3, ActiveRound5, ActiveRound6, typename ActiveArena::Round5Record, typename ActiveArena::Round6Record>(
           queue_, round5, counts_[5], round6, counts_[6], overflow_);
     }
 #endif
-    stages[7] = mom_equihash::submit_zero_root_round_bucketed<Spec, ActiveRound6>(
-        queue_, round6, counts_[6], roots_, root_count_, root_capacity);
+    stages[7] = mom_equihash::submit_zero_root_round_bucketed<Spec, ActiveRound6>(queue_, round6, counts_[6], roots_,
+                                                                                  root_count_, root_capacity);
     stages[8] = submit_recover_leaves<ActiveArena>(
 #ifdef MOM_SYCL_HAS_HIP
         queue_, level0, round1, round2, round3, round4, round5, round6,
@@ -310,58 +292,46 @@ private:
       std::vector<std::uint32_t> bucket_counts(count_stride);
       MomSyclHostTransferGuard overflow_transfer(queue_, "equihash192_7 overflow readback");
       constexpr std::array<std::uint32_t, 7> capacities{
-          ActiveRound0::bucket_slot_capacity, ActiveRound1::bucket_slot_capacity,
-          ActiveRound2::bucket_slot_capacity, ActiveRound3::bucket_slot_capacity,
-          ActiveRound4::bucket_slot_capacity, ActiveRound5::bucket_slot_capacity,
+          ActiveRound0::bucket_slot_capacity, ActiveRound1::bucket_slot_capacity, ActiveRound2::bucket_slot_capacity,
+          ActiveRound3::bucket_slot_capacity, ActiveRound4::bucket_slot_capacity, ActiveRound5::bucket_slot_capacity,
           ActiveRound6::bucket_slot_capacity};
       for (unsigned round = 0; round < counts_.size(); ++round) {
         sycl_wait_and_throw(
-            queue_.memcpy(bucket_counts.data(), counts_[round],
-                          bucket_counts.size() * sizeof(bucket_counts[0])),
+            queue_.memcpy(bucket_counts.data(), counts_[round], bucket_counts.size() * sizeof(bucket_counts[0])),
             queue_.get_device());
         const auto maximum = *std::max_element(bucket_counts.begin(), bucket_counts.end());
-        if (maximum > capacities[round])
-          detail += " r" + std::to_string(round) + "=" + std::to_string(maximum);
+        if (maximum > capacities[round]) detail += " r" + std::to_string(round) + "=" + std::to_string(maximum);
       }
       throw BucketArenaOverflow(detail);
     }
     if (root_count > root_capacity)
-      throw std::overflow_error("Equihash(192,7) root arena overflow: " +
-                                std::to_string(root_count));
+      throw std::overflow_error("Equihash(192,7) root arena overflow: " + std::to_string(root_count));
     const auto device_done = std::chrono::steady_clock::now();
-    std::vector<std::uint32_t> leaves(
-        static_cast<std::size_t>(root_count) * Spec::proof_indices);
+    std::vector<std::uint32_t> leaves(static_cast<std::size_t>(root_count) * Spec::proof_indices);
     std::vector<std::uint8_t> valid(root_count);
     MomSyclHostTransferGuard result_transfer(queue_, "equihash192_7 readback");
     if (root_count != 0) {
       queue_.memcpy(valid.data(), valid_, valid.size());
-      sycl_wait_and_throw(
-          queue_.memcpy(leaves.data(), leaves_, leaves.size() * sizeof(leaves[0])),
-          queue_.get_device());
+      sycl_wait_and_throw(queue_.memcpy(leaves.data(), leaves_, leaves.size() * sizeof(leaves[0])),
+                          queue_.get_device());
     }
     std::vector<Solution> solutions;
     for (std::uint32_t candidate = 0; candidate < root_count; ++candidate) {
       if (!valid[candidate]) continue;
       Solution solution;
-      std::copy_n(leaves.data() + candidate * Spec::proof_indices,
-                  Spec::proof_indices, solution.indices.begin());
+      std::copy_n(leaves.data() + candidate * Spec::proof_indices, Spec::proof_indices, solution.indices.begin());
       mom_equihash::encode_indices<Spec>(solution.indices.data(), solution.encoded.data());
-      if (mom_equihash::verify_solution<Spec>(header, solution.encoded.data()))
-        solutions.push_back(solution);
+      if (mom_equihash::verify_solution<Spec>(header, solution.encoded.data())) solutions.push_back(solution);
     }
-    std::sort(solutions.begin(), solutions.end(), [](const auto& left, const auto& right) {
-      return left.encoded < right.encoded;
-    });
-    solutions.erase(
-        std::unique(solutions.begin(), solutions.end(), [](const auto& left, const auto& right) {
-          return left.encoded == right.encoded;
-        }),
-        solutions.end());
+    std::sort(solutions.begin(), solutions.end(),
+              [](const auto& left, const auto& right) { return left.encoded < right.encoded; });
+    solutions.erase(std::unique(solutions.begin(), solutions.end(),
+                                [](const auto& left, const auto& right) { return left.encoded == right.encoded; }),
+                    solutions.end());
     const auto host_done = std::chrono::steady_clock::now();
     if (profile) {
       std::array<double, 9> stage_ms{};
-      for (unsigned i = 0; i < stages.size(); ++i)
-        stage_ms[i] = mom_event_ms(stages[i]);
+      for (unsigned i = 0; i < stages.size(); ++i) stage_ms[i] = mom_event_ms(stages[i]);
       const auto elapsed_ms = [](const auto begin, const auto end) {
         return std::chrono::duration<double, std::milli>(end - begin).count();
       };
@@ -370,16 +340,13 @@ private:
                    "roots=%u unique=%zu wall_ms=%.3f host_ms=%.3f "
                    "stage_ms=gen:%.3f,r0:%.3f,r1:%.3f,r2:%.3f,r3:%.3f,r4:%.3f,r5:%.3f,root:%.3f,"
                    "recover:%.3f\n",
-                   ActiveRound0::bucket_count, ActiveRound0::bucket_slot_capacity,
-                   ActiveRound1::bucket_count, ActiveRound1::bucket_slot_capacity,
-                   ActiveRound2::bucket_count, ActiveRound2::bucket_slot_capacity,
-                   ActiveRound3::bucket_count, ActiveRound3::bucket_slot_capacity,
-                   ActiveRound4::bucket_count, ActiveRound4::bucket_slot_capacity,
-                   ActiveRound5::bucket_count, ActiveRound5::bucket_slot_capacity,
-                   ActiveRound6::bucket_count, ActiveRound6::bucket_slot_capacity, root_count,
-                   solutions.size(), elapsed_ms(started, device_done),
-                   elapsed_ms(device_done, host_done), stage_ms[0], stage_ms[1], stage_ms[2],
-                   stage_ms[3], stage_ms[4], stage_ms[5], stage_ms[6], stage_ms[7], stage_ms[8]);
+                   ActiveRound0::bucket_count, ActiveRound0::bucket_slot_capacity, ActiveRound1::bucket_count,
+                   ActiveRound1::bucket_slot_capacity, ActiveRound2::bucket_count, ActiveRound2::bucket_slot_capacity,
+                   ActiveRound3::bucket_count, ActiveRound3::bucket_slot_capacity, ActiveRound4::bucket_count,
+                   ActiveRound4::bucket_slot_capacity, ActiveRound5::bucket_count, ActiveRound5::bucket_slot_capacity,
+                   ActiveRound6::bucket_count, ActiveRound6::bucket_slot_capacity, root_count, solutions.size(),
+                   elapsed_ms(started, device_done), elapsed_ms(device_done, host_done), stage_ms[0], stage_ms[1],
+                   stage_ms[2], stage_ms[3], stage_ms[4], stage_ms[5], stage_ms[6], stage_ms[7], stage_ms[8]);
     }
     return solutions;
   }
@@ -387,27 +354,24 @@ private:
 #ifdef MOM_SYCL_HAS_HIP
   // Calculate the worst cached-input local-memory demand across this arena's collision stages.
   template <typename ActiveArena> static constexpr std::size_t cache_local_bytes() {
-    return std::max(
-        {mom_equihash::cached_collision_local_bytes<
-             typename ActiveArena::Round1Layout, 8, ActiveArena::Round1Record::word_count>,
-         mom_equihash::cached_collision_local_bytes<
-             typename ActiveArena::Round2Layout, 8, ActiveArena::Round2Record::word_count>,
-         mom_equihash::cached_collision_local_bytes<
-             typename ActiveArena::Round3Layout, 8, ActiveArena::Round3Record::word_count>,
-         mom_equihash::cached_collision_local_bytes<
-             typename ActiveArena::Round4Layout, 4, ActiveArena::Round4Record::word_count>,
-         mom_equihash::cached_collision_local_bytes<
-             typename ActiveArena::Round5Layout, 4, ActiveArena::Round5Record::word_count>});
+    return std::max({mom_equihash::cached_collision_local_bytes<typename ActiveArena::Round1Layout, 8,
+                                                                ActiveArena::Round1Record::word_count>,
+                     mom_equihash::cached_collision_local_bytes<typename ActiveArena::Round2Layout, 8,
+                                                                ActiveArena::Round2Record::word_count>,
+                     mom_equihash::cached_collision_local_bytes<typename ActiveArena::Round3Layout, 8,
+                                                                ActiveArena::Round3Record::word_count>,
+                     mom_equihash::cached_collision_local_bytes<typename ActiveArena::Round4Layout, 4,
+                                                                ActiveArena::Round4Record::word_count>,
+                     mom_equihash::cached_collision_local_bytes<typename ActiveArena::Round5Layout, 4,
+                                                                ActiveArena::Round5Record::word_count>});
   }
 
   static constexpr std::size_t required_cache_local_bytes =
-      std::max({cache_local_bytes<Arena>(), cache_local_bytes<RetryArena>(),
-                cache_local_bytes<HybridArena>()});
+      std::max({cache_local_bytes<Arena>(), cache_local_bytes<RetryArena>(), cache_local_bytes<HybridArena>()});
 #endif
 
   static constexpr std::size_t count_stride =
-      std::max({Layout::bucket_count, RetryArena::Layout::bucket_count,
-                HybridArena::Layout::bucket_count});
+      std::max({Layout::bucket_count, RetryArena::Layout::bucket_count, HybridArena::Layout::bucket_count});
   // UsmPtr members free on queue_, so they follow it; the plain pointers alias counts_storage_.
   // run_layout reinterprets the record arenas per active layout through .get().
   sycl::queue queue_;
@@ -440,8 +404,7 @@ private:
   UsmPtr<std::uint32_t> leaves_;
   UsmPtr<std::uint8_t> valid_;
 
-  template <typename T>
-  UsmPtr<T> allocate(const std::size_t count) {
+  template <typename T> UsmPtr<T> allocate(const std::size_t count) {
     return mom_usm_alloc<T>(queue_, count, false, "Equihash(192,7) session device allocation failed");
   }
 
@@ -449,10 +412,9 @@ private:
   // a throw unwinds the members allocated so far.
   void allocate() {
     const auto device = queue_.get_device();
-    const std::uint64_t required = Arena::arena_bytes +
-        7ull * count_stride * sizeof(std::uint32_t) + 512ull * 1024ull * 1024ull;
-    if (!mom_has_usm_device(device) ||
-        device.get_info<sycl::info::device::global_mem_size>() < required ||
+    const std::uint64_t required =
+        Arena::arena_bytes + 7ull * count_stride * sizeof(std::uint32_t) + 512ull * 1024ull * 1024ull;
+    if (!mom_has_usm_device(device) || device.get_info<sycl::info::device::global_mem_size>() < required ||
         device.get_info<sycl::info::device::max_work_group_size>() < Root::collision_work_group ||
         device.get_info<sycl::info::device::local_mem_size>() < Layout::local_memory_bytes)
       throw std::runtime_error("Equihash(192,7) direct arena is unsupported on this device");
@@ -472,8 +434,7 @@ private:
     // One counter allocation holds the seven per-round bucket counts, then the overflow and
     // root counts that run_layout reads back as one status pair.
     counts_storage_ = allocate<std::uint32_t>(7 * count_stride + 2);
-    for (unsigned i = 0; i < counts_.size(); ++i)
-      counts_[i] = counts_storage_ + i * count_stride;
+    for (unsigned i = 0; i < counts_.size(); ++i) counts_[i] = counts_storage_ + i * count_stride;
     overflow_ = counts_storage_ + 7 * count_stride;
     root_count_ = overflow_ + 1;
     roots_ = allocate<typename Arena::RootRecord>(root_capacity);
@@ -482,9 +443,7 @@ private:
   }
 
   // Reset attempt counters in queue order; prior record bytes remain unreachable behind zero counts.
-  void clear() {
-    queue_.fill(counts_storage_, 0u, 7 * count_stride + 2);
-  }
+  void clear() { queue_.fill(counts_storage_, 0u, 7 * count_stride + 2); }
 };
 
-}  // namespace mom_equihash192_7::direct
+} // namespace mom_equihash192_7::direct

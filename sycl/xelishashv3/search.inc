@@ -21,8 +21,7 @@ static void search(State& s, uint64_t first, unsigned count, bool test, bool use
 #endif
     try {
       const sycl::event event = submit();
-      if (required || s.profile)
-        sycl_wait_and_throw(event, s.device);
+      if (required || s.profile) sycl_wait_and_throw(event, s.device);
       return event;
     } catch (...) {
       std::fprintf(stderr, "XelisHashV3 %s failed\n", stage);
@@ -35,17 +34,15 @@ static void search(State& s, uint64_t first, unsigned count, bool test, bool use
   [[maybe_unused]] const auto stage1_event = run_stage("stage 1", false, [&] {
     return s.queue.submit([&](sycl::handler& h) {
       const auto submit = [&]<unsigned Lanes>() {
-        h.parallel_for<Stage1Kernel<Native, Lanes>>(
-            sycl::range<1>(static_cast<size_t>(count) * Lanes),
-            [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-              const size_t nonce = id[0] / Lanes;
-              stage1<Lanes>(input, scratch + nonce * WORDS, first + nonce, id[0] % Lanes);
-            });
+        h.parallel_for<Stage1Kernel<Native, Lanes>>(sycl::range<1>(static_cast<size_t>(count) * Lanes),
+                                                    [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+          const size_t nonce = id[0] / Lanes;
+          stage1<Lanes>(input, scratch + nonce * WORDS, first + nonce, id[0] % Lanes);
+        });
       };
 #ifdef MOM_XELISHASHV3_PARALLEL_SCRATCH
       // Eight lanes fill independent ChaCha blocks for the same nonce.
-      if (parallel_scratch)
-        return submit.template operator()<8>();
+      if (parallel_scratch) return submit.template operator()<8>();
 #endif
       submit.template operator()<1>();
     });
@@ -60,10 +57,9 @@ static void search(State& s, uint64_t first, unsigned count, bool test, bool use
         return run_stage("stage 3", false, [&] {
           return s.queue.submit([&](sycl::handler& h) {
             h.parallel_for<Stage3EsimdKernel<Native, Fp64>>(
-                sycl::range<1>(count),
-                [=](sycl::id<1> id) SYCL_ESIMD_KERNEL MOM_SYCL_KERNEL_ARGS_RESTRICT {
-                  stage3<Native, true, Fp64>(scratch + id[0] * WORDS, lut);
-                });
+                sycl::range<1>(count), [=](sycl::id<1> id) SYCL_ESIMD_KERNEL MOM_SYCL_KERNEL_ARGS_RESTRICT {
+              stage3<Native, true, Fp64>(scratch + id[0] * WORDS, lut);
+            });
           });
         });
       }
@@ -71,15 +67,15 @@ static void search(State& s, uint64_t first, unsigned count, bool test, bool use
 #endif
     return run_stage("stage 3", false, [&] {
       return s.queue.submit([&](sycl::handler& h) {
-        h.parallel_for<Stage3Kernel<Native, Fp64>>(
-            sycl::range<1>(count), [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+        h.parallel_for<Stage3Kernel<Native, Fp64>>(sycl::range<1>(count),
+                                                   [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
           stage3<Native, false, Fp64>(scratch + id[0] * WORDS, lut);
         });
       });
     });
   };
-  [[maybe_unused]] const auto stage3_event = lut ? submit_stage3.template operator()<true>()
-                                                : submit_stage3.template operator()<false>();
+  [[maybe_unused]] const auto stage3_event =
+      lut ? submit_stage3.template operator()<true>() : submit_stage3.template operator()<false>();
   const auto stage3_end = s.profile ? Clock::now() : Clock::time_point{};
   const auto stage4_start = s.profile ? Clock::now() : Clock::time_point{};
   run_stage("stage 4", true, [&] {
@@ -88,8 +84,8 @@ static void search(State& s, uint64_t first, unsigned count, bool test, bool use
       if (parallel_scratch) {
         sycl::local_accessor<uint32_t, 1> tree(ScratchChunks * 8, h);
         const sycl::nd_range<1> range{static_cast<size_t>(count) * ScratchLanes, ScratchLanes};
-        return h.parallel_for<ParallelStage4Kernel<Native>>(
-            range, [=](sycl::nd_item<1> it) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+        return h.parallel_for<ParallelStage4Kernel<Native>>(range,
+                                                            [=](sycl::nd_item<1> it) MOM_SYCL_KERNEL_ARGS_RESTRICT {
           const size_t nonce = it.get_group_linear_id();
           auto* nodes = tree.template get_multi_ptr<sycl::access::decorated::no>().get();
           uint8_t hash[32];
@@ -99,30 +95,21 @@ static void search(State& s, uint64_t first, unsigned count, bool test, bool use
         });
       }
 #endif
-      h.parallel_for<Stage4Kernel<Native>>(
-          sycl::range<1>(count), [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+      h.parallel_for<Stage4Kernel<Native>>(sycl::range<1>(count), [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
         uint8_t hash[32];
         stage4(scratch + id[0] * WORDS, hash);
-        if (test ? id[0] == 0 : mom_meets_target_be(hash, target))
-          mom_store_pow_hit(result, first + id[0], hash);
+        if (test ? id[0] == 0 : mom_meets_target_be(hash, target)) mom_store_pow_hit(result, first + id[0], hash);
       });
     });
   });
   const auto stage4_end = s.profile ? Clock::now() : Clock::time_point{};
   const auto total_end = s.profile ? Clock::now() : Clock::time_point{};
   if (s.profile && s.profile_reports++ < 8) {
-    const double wall_ms =
-        std::chrono::duration<double, std::milli>(total_end - total_start).count();
-    const double stage1_ms =
-        std::chrono::duration<double, std::milli>(stage1_end - stage1_start).count();
-    const double stage3_ms =
-        std::chrono::duration<double, std::milli>(stage3_end - stage3_start).count();
-    const double stage4_ms =
-        std::chrono::duration<double, std::milli>(stage4_end - stage4_start).count();
-    std::fprintf(
-        stderr,
-        "XelisHashV3 profile count=%u native=%u esimd=%u wall_ms=%.3f stage_ms=%.3f,%.3f,%.3f\n",
-        s.profile_reports, Native ? 1u : 0u, use_esimd ? 1u : 0u, wall_ms, stage1_ms, stage3_ms,
-        stage4_ms);
+    const double wall_ms = std::chrono::duration<double, std::milli>(total_end - total_start).count();
+    const double stage1_ms = std::chrono::duration<double, std::milli>(stage1_end - stage1_start).count();
+    const double stage3_ms = std::chrono::duration<double, std::milli>(stage3_end - stage3_start).count();
+    const double stage4_ms = std::chrono::duration<double, std::milli>(stage4_end - stage4_start).count();
+    std::fprintf(stderr, "XelisHashV3 profile count=%u native=%u esimd=%u wall_ms=%.3f stage_ms=%.3f,%.3f,%.3f\n",
+                 s.profile_reports, Native ? 1u : 0u, use_esimd ? 1u : 0u, wall_ms, stage1_ms, stage3_ms, stage4_ms);
   }
 }

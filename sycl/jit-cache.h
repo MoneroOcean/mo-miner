@@ -43,32 +43,25 @@ inline std::filesystem::path file(const std::string& filename) {
 }
 
 // Bound cache input before allocation; a missing, oversized or unreadable entry is just a miss.
-inline std::vector<char> read(const std::filesystem::path& path,
-                              const size_t max_bytes = 64 * 1024 * 1024) {
+inline std::vector<char> read(const std::filesystem::path& path, const size_t max_bytes = 64 * 1024 * 1024) {
   try {
     std::ifstream stream(path, std::ios::binary | std::ios::ate);
-    if (!stream)
-      return {};
+    if (!stream) return {};
     const std::streamsize size = stream.tellg();
     if (size <= 0 || static_cast<uintmax_t>(size) > max_bytes ||
         static_cast<uintmax_t>(size) > std::numeric_limits<size_t>::max())
       return {};
     std::vector<char> bytes(static_cast<size_t>(size));
     stream.seekg(0);
-    if (!stream.read(bytes.data(), size))
-      return {};
+    if (!stream.read(bytes.data(), size)) return {};
     return bytes;
-  } catch (...) {
-    return {};
-  }
+  } catch (...) { return {}; }
 }
 
 // Let a fresh compile replace a rejected image by rename. Unlinking here could delete a
 // newer image another worker published while the driver was checking the old bytes.
-template <typename Loader>
-inline bool load(const std::filesystem::path& path, Loader loader) {
-  if (path.empty())
-    return false;
+template <typename Loader> inline bool load(const std::filesystem::path& path, Loader loader) {
+  if (path.empty()) return false;
   const auto image = read(path);
   return !image.empty() && loader(image.data());
 }
@@ -77,8 +70,7 @@ inline bool load(const std::filesystem::path& path, Loader loader) {
 inline void write(const std::filesystem::path& path, const std::vector<char>& bytes) noexcept {
   std::filesystem::path temporary;
   try {
-    if (path.empty() || bytes.empty())
-      return;
+    if (path.empty() || bytes.empty()) return;
 
     static std::atomic<uint64_t> counter{0};
     std::random_device random;
@@ -88,8 +80,7 @@ inline void write(const std::filesystem::path& path, const std::vector<char>& by
     temporary += ".tmp-" + std::to_string(sequence) + "-" + std::to_string(entropy);
 
     const std::filesystem::path parent = path.parent_path();
-    if (!parent.empty())
-      std::filesystem::create_directories(parent);
+    if (!parent.empty()) std::filesystem::create_directories(parent);
     {
       std::ofstream stream;
       stream.exceptions(std::ios::failbit | std::ios::badbit);

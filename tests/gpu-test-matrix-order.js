@@ -10,14 +10,10 @@ const {addDiscreteCases, addGenericCases, addIntegratedCases, orderedLanes} = re
 
 /** @typedef {Parameters<typeof addDiscreteCases>[0]} MatrixPlan */
 /** @param {MatrixPlan} plan */
-function executionCases(plan) {
-  return orderedLanes(plan).flatMap(({lane}) => [...lane.discrete, ...lane.serial]);
-}
+function executionCases(plan) {return orderedLanes(plan).flatMap(({lane}) => [...lane.discrete, ...lane.serial]);}
 
 /** @param {string} _algo @param {string} vendor */
-function pearlBackend(_algo, vendor) {
-  return {backend: vendor === "amd" ? "native" : "sycl-native"};
-}
+function pearlBackend(_algo, vendor) {return {backend: vendor === "amd" ? "native" : "sycl-native"};}
 
 /** @param {ReturnType<typeof executionCases>[number]} entry */
 function selectedDefinition(entry) {
@@ -35,13 +31,9 @@ function standaloneMatrix() {
     __dirname: path.join(__dirname, "common"),
     require: (/** @type {string} */ name) => {
       if (name === "../../compiler-policy") {return policy;}
-      if (name === "./miner-command") {
-        return {...require("./common/miner-command"), hasReleaseExecutable: true};
-      }
+      if (name === "./miner-command") {return {...require("./common/miner-command"), hasReleaseExecutable: true};}
       if (name === "./gpu-test-modes") {return require("./common/gpu-test-modes");}
-      if (name === "../../scripts/check-portable-opencl") {
-        return require("../scripts/check-portable-opencl");
-      }
+      if (name === "../../scripts/check-portable-opencl") {return require("../scripts/check-portable-opencl");}
       return require(name);
     },
   });
@@ -128,8 +120,7 @@ describe("GPU matrix vendor-major execution", {concurrency: false}, () => {
       "nvidia gpu4: NVIDIA GPU", "nvidia gpu4: NVIDIA GPU (sycl fallback)",
       "nvidia gpu4: NVIDIA GPU (sycl-native fallback)",
     ]);
-    assert.deepEqual(cases.map((entry) => selectedDefinition(entry).job.backend),
-      ["native", "sycl", "sycl-native"]);
+    assert.deepEqual(cases.map((entry) => selectedDefinition(entry).job.backend), ["native", "sycl", "sycl-native"]);
     await assert.rejects(candidateMatrix.addDiscreteCases(new Map(), "pearlhash", ["nvidia"],
       async (algo) => ({
         skipped: false,

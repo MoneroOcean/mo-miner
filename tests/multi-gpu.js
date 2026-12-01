@@ -4,12 +4,7 @@ const {describe, it} = require("node:test");
 
 const compilerPolicy = require("../compiler-policy");
 const {getGpuDevices, runMinerTest} = require("./common/miner-command");
-const {
-  TEST_TIMEOUT_MS,
-  cloneForDiscreteGpu,
-  fastVectorFor,
-  requestedVendors,
-} = require("./common/gpu-test-modes");
+const {TEST_TIMEOUT_MS, cloneForDiscreteGpu, fastVectorFor, requestedVendors} = require("./common/gpu-test-modes");
 
 /** @param {HashVectorDefinition} testCase @param {string[]} devices @returns {HashVectorDefinition} */
 function replaceDeviceList(testCase, devices) {
@@ -27,10 +22,7 @@ async function runCombined(vendor, devices) {
   const first = devices[0];
   if (!definition || !first) {throw new Error("No cn/gpu device vector");}
   const backend = compilerPolicy.selection("cn/gpu", vendor, process.platform)?.backend || "sycl";
-  const testCase = replaceDeviceList(
-    cloneForDiscreteGpu(definition, vendor, first, backend),
-    devices
-  );
+  const testCase = replaceDeviceList(cloneForDiscreteGpu(definition, vendor, first, backend), devices);
   const result = await runMinerTest(testCase);
   if (result.skipped) {throw new Error(result.reason);}
 }
@@ -39,9 +31,7 @@ describe("GPU multi-worker correctness", {timeout: 30 * 60 * 1000}, () => {
   for (const vendor of requestedVendors()) {
     it(`${vendor}: two workers on one discrete GPU`, {timeout: TEST_TIMEOUT_MS}, async (t) => {
       const result = await getGpuDevices(vendor, {algo: "cn/gpu", integrated: false});
-      if (result.skipped) {
-        return t.skip(result.reason);
-      }
+      if (result.skipped) {return t.skip(result.reason);}
       const first = result.devices[0];
       if (!first) {return t.skip(`No discrete ${vendor} GPU is available`);}
       await runCombined(vendor, [first.dev, first.dev]);
@@ -53,9 +43,7 @@ describe("GPU multi-worker correctness", {timeout: 30 * 60 * 1000}, () => {
         const reason = result.skipped
           ? result.reason
           : `Only ${result.devices.length} discrete ${vendor} GPU is available`;
-        if (process.env["MOM_REQUIRE_SAME_VENDOR_MULTI_GPU_TESTS"] === "1") {
-          throw new Error(reason);
-        }
+        if (process.env["MOM_REQUIRE_SAME_VENDOR_MULTI_GPU_TESTS"] === "1") {throw new Error(reason);}
         return t.skip(reason);
       }
       await runCombined(vendor, result.devices.map((device) => device.dev));
@@ -74,9 +62,7 @@ describe("GPU multi-worker correctness", {timeout: 30 * 60 * 1000}, () => {
     });
     if (available.length < 2) {
       const details = discoveries.map(({vendor, result}) => (
-        result.skipped
-          ? `${vendor}: ${result.reason}`
-          : `${vendor}: ${result.devices.length} discrete GPU(s) available`
+        result.skipped ? `${vendor}: ${result.reason}` : `${vendor}: ${result.devices.length} discrete GPU(s) available`
       ));
       const reason = `Mixed-vendor concurrency requires at least two distinct vendors with a discrete GPU; ${details.join("; ")}`;
       if (process.env["MOM_REQUIRE_MULTI_GPU_TESTS"] === "1") {throw new Error(reason);}

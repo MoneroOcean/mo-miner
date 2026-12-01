@@ -53,9 +53,7 @@ module.exports = ({
       return {job};
     }
 
-    if (definition.gpu) {
-      return {skipped: true, reason: "GPU device is not available in this environment"};
-    }
+    if (definition.gpu) {return {skipped: true, reason: "GPU device is not available in this environment"};}
 
     throw new Error(`No auto device config detected for ${job.algo}`);
   }
@@ -100,9 +98,7 @@ module.exports = ({
   }
 
   /** @param {RunResult} result */
-  function minerFailed(result) {
-    return result.error || result.code !== 0;
-  }
+  function minerFailed(result) {return result.error || result.code !== 0;}
 
   /** @param {HashDefinition} definition @param {RunResult} result @param {string} output */
   function minerReportedPass(definition, result, output) {
@@ -120,23 +116,14 @@ module.exports = ({
   /** @param {HashDefinition} definition @returns {Promise<TestResult | SkipResult>} */
   async function runMinerTest(definition) {
     const job = {...definition.job};
-    const args = [
-      "mom.js",
-      "test",
-      job.algo,
-      expectedHash(definition),
-      "--job",
-      JSON.stringify(job),
-    ];
+    const args = ["mom.js", "test", job.algo, expectedHash(definition), "--job", JSON.stringify(job)];
     let result = await runNode(args, {timeoutMs: definition.timeoutMs, env: definition.env});
 
     if (!result.error && definition.gpu && isMissingGpuOutput(result)) {
       return {skipped: true, reason: "Requested SYCL device is not available in this environment"};
     }
 
-    if (minerFailed(result)) {
-      result = await maybeDebugRerun(definition, args, result);
-    }
+    if (minerFailed(result)) {result = await maybeDebugRerun(definition, args, result);}
     assertMinerSuccess(definition, args, result, `${result.stdout}\n${result.stderr}`);
 
     return {skipped: false};
@@ -197,20 +184,14 @@ module.exports = ({
         // Measurement is complete; a long cooperative close must not overwrite a valid sample.
         cancel(timeout);
         shutdownTimer = schedule(() => {
-          result.error = result.error || new Error(
-            `Benchmark child did not exit after ${shutdownGraceMs}ms`
-          );
+          result.error = result.error || new Error(`Benchmark child did not exit after ${shutdownGraceMs}ms`);
           result.signal = result.signal || "SIGKILL";
           killProcessTree(child);
           child.stdout.destroy();
           child.stderr.destroy();
           finish();
         }, shutdownGraceMs);
-        if (child.stdin?.writable) {
-          child.stdin.write("close\n");
-        } else {
-          killProcessTree(child, "SIGINT");
-        }
+        if (child.stdin?.writable) {child.stdin.write("close\n");} else {killProcessTree(child, "SIGINT");}
       };
 
       const finish = () => {
@@ -218,16 +199,13 @@ module.exports = ({
         settled = true;
         cancel(timeout);
         if (shutdownTimer) {cancel(shutdownTimer);}
-        if (!result.error && result.code === 0 && !result.signal &&
-            typeof hashrate === "number" && hashrate > 0) {
+        if (!result.error && result.code === 0 && !result.signal && typeof hashrate === "number" && hashrate > 0) {
           return resolve({hashrate, dev, stdout: result.stdout, stderr: result.stderr});
         }
         if (!result.error && definition.gpu && isMissingGpuOutput(result)) {
           return resolve({skipped: true, reason: "GPU device is not available in this environment"});
         }
-        reject(new Error(formatFailure(
-          `${definition.name} did not report a clean hashrate sample`, args, result
-        )));
+        reject(new Error(formatFailure(`${definition.name} did not report a clean hashrate sample`, args, result)));
       };
 
       const timeout = schedule(() => {
@@ -262,9 +240,7 @@ module.exports = ({
       child.stdout.on("data", (chunk) => onData("stdout", chunk));
       child.stderr.on("data", (chunk) => onData("stderr", chunk));
       child.stdin?.on("error", (error) => { if (!stopping) {result.error = error;} });
-      child.on("error", (error) => {
-        result.error = error;
-      });
+      child.on("error", (error) => {result.error = error;});
       child.on("close", (code, signal) => {
         if (settled) {return;}
         result.code = code;
@@ -281,14 +257,10 @@ module.exports = ({
   }
 
   /** @param {HashDefinition} definition */
-  function benchSampleTimeoutMs(definition) {
-    return definition.timeoutMs || 150 * 1000;
-  }
+  function benchSampleTimeoutMs(definition) {return definition.timeoutMs || 150 * 1000;}
 
   /** @param {HashDefinition} definition */
-  function benchmarkTimeoutMs(definition) {
-    return benchSampleCount(definition) * benchSampleTimeoutMs(definition);
-  }
+  function benchmarkTimeoutMs(definition) {return benchSampleCount(definition) * benchSampleTimeoutMs(definition);}
 
   /** @param {HashDefinition} definition */
   function benchmarkShutdownGraceMs(definition) {

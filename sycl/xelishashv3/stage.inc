@@ -29,12 +29,10 @@ template <bool Native> inline void scratch_store(uint64_t* p, uint64_t value) {
 template <bool Esimd> inline uint64_t stage3_load(const uint64_t* p) {
 #ifdef MOM_XELISHASHV3_ESIMD
   if constexpr (Esimd) {
-    constexpr auto properties =
-        esimd::properties{esimd::cache_hint_L1<esimd::cache_hint::uncached>,
-                          esimd::cache_hint_L2<esimd::cache_hint::cached>, esimd::alignment<8>};
+    constexpr auto properties = esimd::properties{esimd::cache_hint_L1<esimd::cache_hint::uncached>,
+                                                  esimd::cache_hint_L2<esimd::cache_hint::cached>, esimd::alignment<8>};
     return esimd::gather<uint64_t, 1, 1>(p, esimd::simd<uint64_t, 1>(0), properties)[0];
-  } else
-    return *p;
+  } else return *p;
 #else
   (void)Esimd;
   return *p;
@@ -48,11 +46,9 @@ template <bool Esimd> inline void stage3_store(uint64_t* p, uint64_t value) {
     constexpr auto properties =
         esimd::properties{esimd::cache_hint_L1<esimd::cache_hint::uncached>,
                           esimd::cache_hint_L2<esimd::cache_hint::write_back>, esimd::alignment<8>};
-    esimd::scatter<uint64_t, 1, 1>(p, esimd::simd<uint64_t, 1>(0), esimd::simd<uint64_t, 1>(value),
-                                   properties);
+    esimd::scatter<uint64_t, 1, 1>(p, esimd::simd<uint64_t, 1>(0), esimd::simd<uint64_t, 1>(value), properties);
     return;
-  } else
-    *p = value;
+  } else *p = value;
 #else
   (void)Esimd;
   *p = value;
@@ -64,8 +60,7 @@ template <bool Esimd> inline void stage3_order_writes() {
   if constexpr (Esimd) {
     // Windows Level Zero has returned stale L2 data after the dependent scatters on some boots.
     // Keep the narrow group scope, but clean dirty lines before this work-item reads them again.
-    esimd::fence<esimd::memory_kind::global, esimd::fence_flush_op::clean,
-                 esimd::fence_scope::group>();
+    esimd::fence<esimd::memory_kind::global, esimd::fence_flush_op::clean, esimd::fence_scope::group>();
   }
 #else
   (void)Esimd;
@@ -73,25 +68,21 @@ template <bool Esimd> inline void stage3_order_writes() {
 }
 
 // Generate one ChaCha stream block from the stage key, nonce, counter, and round count.
-inline void chacha_block(uint32_t out[16], const uint8_t key[32], const uint8_t nonce[12],
-                         uint32_t counter) {
+inline void chacha_block(uint32_t out[16], const uint8_t key[32], const uint8_t nonce[12], uint32_t counter) {
   uint32_t x[16] = {0x61707865, 0x3320646e, 0x79622d32, 0x6b206574};
-  for (unsigned i = 0; i < 8; ++i)
-    x[4 + i] = load32_le_dev(key + 4 * i);
+  for (unsigned i = 0; i < 8; ++i) x[4 + i] = load32_le_dev(key + 4 * i);
   x[12] = counter;
-  for (unsigned i = 0; i < 3; ++i)
-    x[13 + i] = load32_le_dev(nonce + 4 * i);
+  for (unsigned i = 0; i < 3; ++i) x[13 + i] = load32_le_dev(nonce + 4 * i);
   uint32_t v[16];
-  for (unsigned i = 0; i < 16; ++i)
-    v[i] = x[i];
-#define QR(a, b, c, d)                                                                             \
-  v[a] += v[b];                                                                                    \
-  v[d] = mom_rotate(v[d] ^ v[a], 16u);                                                              \
-  v[c] += v[d];                                                                                    \
-  v[b] = mom_rotate(v[b] ^ v[c], 12u);                                                              \
-  v[a] += v[b];                                                                                    \
-  v[d] = mom_rotate(v[d] ^ v[a], 8u);                                                               \
-  v[c] += v[d];                                                                                    \
+  for (unsigned i = 0; i < 16; ++i) v[i] = x[i];
+#define QR(a, b, c, d)                 \
+  v[a] += v[b];                        \
+  v[d] = mom_rotate(v[d] ^ v[a], 16u); \
+  v[c] += v[d];                        \
+  v[b] = mom_rotate(v[b] ^ v[c], 12u); \
+  v[a] += v[b];                        \
+  v[d] = mom_rotate(v[d] ^ v[a], 8u);  \
+  v[c] += v[d];                        \
   v[b] = mom_rotate(v[b] ^ v[c], 7u)
   for (unsigned round = 0; round < 4; ++round) {
     QR(0, 4, 8, 12);
@@ -104,29 +95,23 @@ inline void chacha_block(uint32_t out[16], const uint8_t key[32], const uint8_t 
     QR(3, 4, 9, 14);
   }
 #undef QR
-  for (unsigned i = 0; i < 16; ++i)
-    out[i] = v[i] + x[i];
+  for (unsigned i = 0; i < 16; ++i) out[i] = v[i] + x[i];
 }
 
 // Stage 1 derives one nonce's scratchpad with BLAKE3-keyed ChaCha blocks.
 template <unsigned Lanes>
 inline void stage1(const uint8_t source[112], uint64_t* scratch, uint64_t nonce, unsigned lane) {
   uint8_t input[112], buffer[64], key[32], chain_nonce[12];
-  for (unsigned i = 0; i < 112; ++i)
-    input[i] = source[i];
-  for (unsigned i = 0; i < 8; ++i)
-    input[40 + i] = nonce >> (8 * (7 - i));
+  for (unsigned i = 0; i < 112; ++i) input[i] = source[i];
+  for (unsigned i = 0; i < 8; ++i) input[40 + i] = nonce >> (8 * (7 - i));
   blake3_dev(buffer, 32, input, 112);
-  for (unsigned i = 0; i < 12; ++i)
-    chain_nonce[i] = buffer[i];
+  for (unsigned i = 0; i < 12; ++i) chain_nonce[i] = buffer[i];
   uint32_t* dst = reinterpret_cast<uint32_t*>(scratch);
   constexpr unsigned blocks = (BYTES / 4) / 64;
   for (unsigned chunk = 0; chunk < 4; ++chunk) {
     if (chunk)
-      for (unsigned i = 0; i < 32; ++i)
-        buffer[i] = key[i];
-    for (unsigned i = 0; i < 32; ++i)
-      buffer[32 + i] = chunk * 32 + i < 112 ? input[chunk * 32 + i] : 0;
+      for (unsigned i = 0; i < 32; ++i) buffer[i] = key[i];
+    for (unsigned i = 0; i < 32; ++i) buffer[32 + i] = chunk * 32 + i < 112 ? input[chunk * 32 + i] : 0;
     blake3_dev(key, 32, buffer, 64);
     uint32_t* const chunk_words = dst + chunk * blocks * 16;
     for (unsigned block = lane; block < blocks - 1; block += Lanes)
@@ -136,23 +121,19 @@ inline void stage1(const uint8_t source[112], uint64_t* scratch, uint64_t nonce,
       uint32_t last[16];
       chacha_block(last, key, chain_nonce, blocks - 1);
       if (lane == (blocks - 1) % Lanes)
-        for (unsigned i = 0; i < 16; ++i)
-          chunk_words[(blocks - 1) * 16 + i] = last[i];
-      for (unsigned i = 0; i < 12; ++i)
-        chain_nonce[i] = static_cast<uint8_t>(last[13 + i / 4] >> (8 * (i & 3)));
+        for (unsigned i = 0; i < 16; ++i) chunk_words[(blocks - 1) * 16 + i] = last[i];
+      for (unsigned i = 0; i < 12; ++i) chain_nonce[i] = static_cast<uint8_t>(last[13 + i / 4] >> (8 * (i & 3)));
     }
   }
 }
 
 // Run the data-dependent mixing loop in one work-item per nonce; scratch accesses remain sequential.
-template <bool Native, bool Esimd = false, bool Fp64 = true>
-inline void stage3(uint64_t* scratch, const double* lut) {
+template <bool Native, bool Esimd = false, bool Fp64 = true> inline void stage3(uint64_t* scratch, const double* lut) {
   // Stage 3 is the consensus-critical dependent walk. NVPTX overlaps one iteration's reads/writes;
   // ESIMD and portable SYCL share the straight-line ordering because that pipeline did not help B580.
   uint64_t* a_mem = scratch;
   uint64_t* b_mem = scratch + HALF;
-  uint64_t addr_a = stage3_load<Esimd>(b_mem + HALF - 1),
-           addr_b = stage3_load<Esimd>(a_mem + HALF - 1) >> 32;
+  uint64_t addr_a = stage3_load<Esimd>(b_mem + HALF - 1), addr_b = stage3_load<Esimd>(a_mem + HALF - 1) >> 32;
   uint32_t r = 0;
   for (uint32_t i = 0; i < 2; ++i) {
     uint64_t ma = stage3_load<Esimd>(a_mem + map_index<Esimd>(addr_a)),
@@ -164,8 +145,8 @@ inline void stage3(uint64_t* scratch, const double* lut) {
     // the route explicitly: Tesla V100S 6.26 -> 6.79 KH/s.
 #if defined(__NVPTX__) && (!defined(MOM_SYCL_ADAPTIVECPP) || defined(__CUDA_ARCH__)) || \
     defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-    uint64_t read_a = map_index<Esimd>(result), next_a = scratch_load<Native>(a_mem + read_a),
-             write_a = HALF + 1, write_b = HALF + 1, pending_t = 0;
+    uint64_t read_a = map_index<Esimd>(result), next_a = scratch_load<Native>(a_mem + read_a), write_a = HALF + 1,
+             write_b = HALF + 1, pending_t = 0;
     uint32_t pending_ij = 0;
     bool pending = false;
     for (uint32_t j = 0; j < HALF; ++j) {
@@ -177,16 +158,13 @@ inline void stage3(uint64_t* scratch, const double* lut) {
         old_a = scratch_load<Native>(a_mem + write_a);
         old_b = scratch_load<Native>(b_mem + write_b);
         pending_b = old_b ^ old_a ^ rotr64(pending_t, pending_ij);
-        if (write_a == r)
-          c = pending_t;
-        else if (write_b + HALF == r)
-          c = pending_b;
+        if (write_a == r) c = pending_t;
+        else if (write_b + HALF == r) c = pending_b;
       }
       r = r < WORDS - 1 ? r + 1 : 0;
       const uint32_t op = rotl64(result, static_cast<uint32_t>(c)) & 15;
       if (pending) {
-        if (write_b == baddr)
-          b = pending_b;
+        if (write_b == baddr) b = pending_b;
         scratch_store<Native>(b_mem + write_b, pending_b);
         scratch_store<Native>(a_mem + write_a, pending_t);
       }
@@ -196,17 +174,15 @@ inline void stage3(uint64_t* scratch, const double* lut) {
       const uint64_t idx = map_index<Esimd>(seed);
       read_a = map_index<Esimd>(result);
       next_a = scratch_load<Native>(a_mem + read_a);
-      pending_t = (murmur(v) & (1ULL << 58) ? scratch_load<Native>(b_mem + idx)
-                                            : scratch_load<Native>(a_mem + idx)) ^
-                  result;
+      pending_t =
+          (murmur(v) & (1ULL << 58) ? scratch_load<Native>(b_mem + idx) : scratch_load<Native>(a_mem + idx)) ^ result;
       write_a = map_index<Esimd>(pending_t ^ result ^ 0x9e3779b97f4a7c15ULL);
       write_b = map_index<Esimd>(write_a ^ ~result ^ 0xd2b74407b1ce6e93ULL);
       pending_ij = i + j;
       pending = true;
     }
     if (pending) {
-      const uint64_t old_a = scratch_load<Native>(a_mem + write_a),
-                     old_b = scratch_load<Native>(b_mem + write_b);
+      const uint64_t old_a = scratch_load<Native>(a_mem + write_a), old_b = scratch_load<Native>(b_mem + write_b);
       scratch_store<Native>(b_mem + write_b, old_b ^ old_a ^ rotr64(pending_t, pending_ij));
       scratch_store<Native>(a_mem + write_a, pending_t);
     }
@@ -216,8 +192,8 @@ inline void stage3(uint64_t* scratch, const double* lut) {
                      b = stage3_load<Esimd>(b_mem + map_index<Esimd>(a ^ ~rotr64(result, r))),
                      c = stage3_load<Esimd>(scratch + r);
       r = r < WORDS - 1 ? r + 1 : 0;
-      const uint64_t v = operation<Esimd, Fp64>(rotl64(result, static_cast<uint32_t>(c)) & 15,
-                                               a, b, c, r, result, i, j, lut),
+      const uint64_t v = operation<Esimd, Fp64>(rotl64(result, static_cast<uint32_t>(c)) & 15, a, b, c, r, result, i, j,
+                                                lut),
                      seed = v ^ result;
       result = rotl64(seed, r);
       const uint64_t idx = map_index<Esimd>(seed),
@@ -225,8 +201,8 @@ inline void stage3(uint64_t* scratch, const double* lut) {
                                                    : stage3_load<Esimd>(a_mem + idx)) ^
                          result,
                      ia = map_index<Esimd>(t ^ result ^ 0x9e3779b97f4a7c15ULL),
-                     ib = map_index<Esimd>(ia ^ ~result ^ 0xd2b74407b1ce6e93ULL),
-                     old = stage3_load<Esimd>(a_mem + ia), old_b = stage3_load<Esimd>(b_mem + ib);
+                     ib = map_index<Esimd>(ia ^ ~result ^ 0xd2b74407b1ce6e93ULL), old = stage3_load<Esimd>(a_mem + ia),
+                     old_b = stage3_load<Esimd>(b_mem + ib);
       stage3_store<Esimd>(a_mem + ia, t);
       stage3_store<Esimd>(b_mem + ib, old_b ^ old ^ rotr64(t, i + j));
       // Only this work-item consumes the dependent stores; avoid a system-wide commit fence.
@@ -242,8 +218,7 @@ inline void stage3(uint64_t* scratch, const double* lut) {
 inline void b3_scratch_cv(uint32_t cv[8], const uint32_t* m, uint64_t counter, uint32_t flags) {
   uint32_t st[16];
   b3_compress_words(cv, m, counter, 64, flags, st);
-  for (unsigned i = 0; i < 8; ++i)
-    cv[i] = st[i];
+  for (unsigned i = 0; i < 8; ++i) cv[i] = st[i];
 }
 
 // Combine two BLAKE3 tree nodes; only the final parent sets ROOT.
@@ -255,42 +230,33 @@ inline void b3_parent(const uint32_t left[8], const uint32_t right[8], uint32_t 
     m[i + 8] = right[i];
   }
   b3_scratch_cv(cv, m, 0, 4u | (root ? 8u : 0u));
-  for (unsigned i = 0; i < 8; ++i)
-    out[i] = cv[i];
+  for (unsigned i = 0; i < 8; ++i) out[i] = cv[i];
 }
 
 inline void b3_scratch_chunk(const uint32_t* words, unsigned chunk, uint32_t cv[8]) {
-  for (unsigned i = 0; i < 8; ++i)
-    cv[i] = B3_IV[i];
+  for (unsigned i = 0; i < 8; ++i) cv[i] = B3_IV[i];
   for (unsigned block = 0; block < 16; ++block)
-    b3_scratch_cv(cv, words + chunk * 256 + block * 16, chunk,
-                      (block == 0 ? 1u : 0u) | (block == 15 ? 2u : 0u));
+    b3_scratch_cv(cv, words + chunk * 256 + block * 16, chunk, (block == 0 ? 1u : 0u) | (block == 15 ? 2u : 0u));
 }
 
 #ifdef MOM_XELISHASHV3_PARALLEL_SCRATCH
 // Each group reduces one scratchpad. Lane zero emits the root after the last merge.
-inline bool stage4_parallel(sycl::nd_item<1> it, const uint64_t* scratch, uint32_t* nodes,
-                            uint8_t hash[32]) {
+inline bool stage4_parallel(sycl::nd_item<1> it, const uint64_t* scratch, uint32_t* nodes, uint8_t hash[32]) {
   const unsigned lane = it.get_local_linear_id();
   const auto* words = reinterpret_cast<const uint32_t*>(scratch);
   for (unsigned chunk = lane; chunk < ScratchChunks; chunk += ScratchLanes) {
     uint32_t cv[8];
     b3_scratch_chunk(words, chunk, cv);
-    for (unsigned i = 0; i < 8; ++i)
-      nodes[chunk * 8 + i] = cv[i];
+    for (unsigned i = 0; i < 8; ++i) nodes[chunk * 8 + i] = cv[i];
   }
   // An unpaired subtree stays in place until its sibling is ready at a larger stride.
   for (unsigned stride = 1; stride < ScratchChunks; stride *= 2) {
     sycl::group_barrier(it.get_group());
-    for (unsigned left = 2 * stride * lane; left + stride < ScratchChunks;
-         left += 2 * stride * ScratchLanes)
-      b3_parent(nodes + 8 * left, nodes + 8 * (left + stride), nodes + 8 * left,
-                2 * stride >= ScratchChunks);
+    for (unsigned left = 2 * stride * lane; left + stride < ScratchChunks; left += 2 * stride * ScratchLanes)
+      b3_parent(nodes + 8 * left, nodes + 8 * (left + stride), nodes + 8 * left, 2 * stride >= ScratchChunks);
   }
-  if (lane != 0)
-    return false;
-  for (unsigned i = 0; i < 8; ++i)
-    store32_le_dev(hash + 4 * i, nodes[i]);
+  if (lane != 0) return false;
+  for (unsigned i = 0; i < 8; ++i) store32_le_dev(hash + 4 * i, nodes[i]);
   return true;
 }
 #endif
@@ -314,6 +280,5 @@ inline void stage4(const uint64_t* scratch, uint8_t hash[32]) {
   }
   uint32_t root[8];
   b3_parent(stack[0], stack[1], root, true);
-  for (unsigned i = 0; i < 8; ++i)
-    store32_le_dev(hash + 4 * i, root[i]);
+  for (unsigned i = 0; i < 8; ++i) store32_le_dev(hash + 4 * i, root[i]);
 }

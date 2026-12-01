@@ -23,7 +23,7 @@ namespace mom_zelhash {
 #if defined(MOM_EQ_ALIGNED_GPU_RECORDS)
 // Record arithmetic uses the exact source body; this scalar boundary does not prove vector
 // lowering.
-inline void store_aligned_u32x4(uint32_t *out, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+inline void store_aligned_u32x4(uint32_t* out, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
   out[0] = a;
   out[1] = b;
   out[2] = c;
@@ -35,7 +35,7 @@ inline void store_aligned_u32x4(uint32_t *out, uint32_t a, uint32_t b, uint32_t 
 
 using namespace mom_zelhash;
 static unsigned assertions = 0;
-static void require(bool condition, const char *message) {
+static void require(bool condition, const char* message) {
   ++assertions;
   if (condition) return;
   std::fprintf(stderr, "ZelHash layout regression: %s\n", message);
@@ -50,17 +50,16 @@ static uint32_t random_word() {
 }
 
 template <bool GPU_COMPACT>
-static uint32_t recover_leaf(const std::vector<uint32_t> &records,
-                             const std::vector<uint32_t> &index, uint32_t bucket, uint32_t slot,
-                             unsigned slot_capacity, bool valid_input = true) {
+static uint32_t recover_leaf(const std::vector<uint32_t>& records, const std::vector<uint32_t>& index, uint32_t bucket,
+                             uint32_t slot, unsigned slot_capacity, bool valid_input = true) {
   constexpr unsigned PROOF = 1u << K;
   const unsigned lid = 0;
   const uint32_t valid[] = {valid_input};
   const uint32_t node_bucket[] = {bucket}, node_slot[] = {slot};
   uint32_t next_slot[] = {0xabcdef12u};
   struct Levels {
-    const uint32_t *level[1];
-    const uint32_t *l0_index;
+    const uint32_t* level[1];
+    const uint32_t* l0_index;
   };
   const Levels lv = {{records.data()}, index.data()};
 #include "zelhash_recovery_leaf.inc"
@@ -89,8 +88,7 @@ static void test_layout() {
   }
   for (unsigned sample = 0; sample < 10000; ++sample) {
     uint32_t fields[5];
-    for (auto &field : fields)
-      field = random_word() & 0x1ffffffu;
+    for (auto& field : fields) field = random_word() & 0x1ffffffu;
     const uint32_t leaf = random_word() & 0x3ffffffu;
     uint32_t record[5];
     dense_l0_store(record, fields, leaf);
@@ -104,8 +102,7 @@ static void test_layout() {
     uint32_t compact[4];
     dense_l0_store_compact(compact, fields);
     require(collision_rest<0, true>(compact) == field_rest(fields[0]), "compact rest");
-    for (unsigned k = 0; k < 4; ++k)
-      require(loadFollower<true>(compact, 0, k) == fields[k + 1], "compact followers");
+    for (unsigned k = 0; k < 4; ++k) require(loadFollower<true>(compact, 0, k) == fields[k + 1], "compact followers");
 #endif
   }
   for (uint32_t leaf : {0u, 7u, 8u, 0x3ffffffu}) {
@@ -122,8 +119,7 @@ static void test_layout() {
       require(physical < seen.size() && !seen[physical], "CUDA tile bijection");
       seen[physical] = true;
     }
-  require(cuda_record_pos(NBUCKETS - 1, MAX_SLOTS - 1) + 1 ==
-              static_cast<size_t>(NBUCKETS) * MAX_SLOTS,
+  require(cuda_record_pos(NBUCKETS - 1, MAX_SLOTS - 1) + 1 == static_cast<size_t>(NBUCKETS) * MAX_SLOTS,
           "last CUDA slot extent");
 #endif
   const unsigned capacity = 16;
@@ -141,14 +137,12 @@ static void test_layout() {
 #if defined(MOM_EQ_FORWARD_MAP)
   require(recover_leaf<true>(records, indices, bucket, slot, capacity) == (bucket << 14 | slot),
           "CUDA recovery produces forward inversion target");
-  for (const auto& [edge_bucket, edge_slot] :
-       {std::pair{0u, 0u}, std::pair{NBUCKETS - 1u, MAX_SLOTS - 1u}}) {
+  for (const auto& [edge_bucket, edge_slot] : {std::pair{0u, 0u}, std::pair{NBUCKETS - 1u, MAX_SLOTS - 1u}}) {
     const auto key = recover_leaf<true>({}, {}, edge_bucket, edge_slot, MAX_SLOTS);
     require((key >> 14) == edge_bucket && (key & 0x3fffu) == edge_slot && key != 0xffffffffu,
             "forward recovery boundary key and sentinel separation");
   }
-  require(recover_leaf<true>({}, {}, NBUCKETS - 1u, MAX_SLOTS - 1u, MAX_SLOTS, false) ==
-              0xabcdef12u,
+  require(recover_leaf<true>({}, {}, NBUCKETS - 1u, MAX_SLOTS - 1u, MAX_SLOTS, false) == 0xabcdef12u,
           "invalid compact node does not touch forward target");
 #else
   require(recover_leaf<true>(records, indices, bucket, slot, capacity) == indices[position],
@@ -160,8 +154,7 @@ static void test_layout() {
 static void test_hash() {
   for (unsigned header_case = 0; header_case < 8; ++header_case) {
     uint8_t header[140];
-    for (auto &byte : header)
-      byte = static_cast<uint8_t>(random_word());
+    for (auto& byte : header) byte = static_cast<uint8_t>(random_word());
     const BaseState base = make_base_state(header);
     B2bPair paired[8];
     for (unsigned i = 0; i < 8; ++i)
@@ -180,11 +173,9 @@ static void test_hash() {
         const uint32_t g = block * 16 + lane;
         uint32_t stock[16], naive[16], masked[16];
         stock_hash_words_pair(paired, m0, m1, g, stock);
-        for (unsigned word = 0; word < 16; ++word)
-          accumulated[word] += stock[word];
+        for (unsigned word = 0; word < 16; ++word) accumulated[word] += stock[word];
         std::copy(accumulated, accumulated + 16, masked);
-        for (unsigned word : {3u, 7u, 11u, 15u})
-          masked[word] &= 0xf8ffffffu;
+        for (unsigned word : {3u, 7u, 11u, 15u}) masked[word] &= 0xf8ffffffu;
         zelhash_twist_naive(base.h, base.pending, g, naive);
         require(std::equal(masked, masked + 16, naive), "16-hash u32 prefix equals naive twist");
         for (unsigned sub = 0; sub < 4; ++sub) {
@@ -193,8 +184,7 @@ static void test_hash() {
           words_to_fields_25(masked + 4 * sub, fields);
           entry_row_naive(base.h, base.pending, g * 4 + sub, row);
           row_to_fields(row, reference_fields);
-          require(std::equal(fields, fields + 5, reference_fields),
-                  "word slicer equals expanded row");
+          require(std::equal(fields, fields + 5, reference_fields), "word slicer equals expanded row");
         }
       }
     }

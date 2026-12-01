@@ -50,8 +50,7 @@ function stableRegular(file, maximum, label) {
     if (bytes !== before.size || !sameStat(before, after) || !sameStat(before, afterPath) || fs.realpathSync(file) !== file) {
       throw new Error(label + " changed while hashing");
     }
-    return {bytes: Number(before.size), sha256: hash.digest("hex"), mode,
-      identity: identityOf(before)};
+    return {bytes: Number(before.size), sha256: hash.digest("hex"), mode, identity: identityOf(before)};
   } finally {fs.closeSync(fd);}
 }
 

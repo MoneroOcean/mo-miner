@@ -21,11 +21,9 @@
 // Portable OpenCL can hit driver watchdogs long before the ND-range size limit. Bound MACs
 // as K grows; other backends retain their existing launcher limit. Shapes validate K upstream.
 static size_t pearlhash_portable_launch_groups(int k, bool opencl) {
-  if (k <= 0)
-    throw std::string("Invalid PearlHash launch K");
+  if (k <= 0) throw std::string("Invalid PearlHash launch K");
   constexpr size_t max_groups = size_t{1} << 22;
-  if (!opencl)
-    return max_groups;
+  if (!opencl) return max_groups;
   const uint64_t groups = (uint64_t{1} << 32) / (uint64_t{256} * k);
   return static_cast<size_t>(std::max<uint64_t>(1, std::min<uint64_t>(max_groups, groups)));
 }
@@ -38,21 +36,18 @@ static size_t pearlhash_portable_launch_groups(int k, bool opencl) {
 // SYCL root/noise stages. CPU mining is not a performance target; deterministic correctness across
 // OpenCL implementations is more useful than another fragile JIT shape. GPU devices never call
 // this function and retain the measured parallel implementation unchanged.
-static void search_cpu(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, int n, int k,
-                       int rank, bool dbg) {
+static void search_cpu(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, int n, int k, int rank, bool dbg) {
   q.wait_and_throw();
   const ProofAxis& row_axis = bb.proof_rows;
   const ProofAxis& col_axis = bb.proof_cols;
   const int rows = static_cast<int>(row_axis.count()), cols = static_cast<int>(col_axis.count());
-  if (rows * cols > 256)
-    throw std::string("PearlHash host search opening exceeds 256 cells");
+  if (rows * cols > 256) throw std::string("PearlHash host search opening exceeds 256 cells");
   const int nb = k / rank;
   for (uint32_t row_tile = 0; row_tile < row_axis.tiles(static_cast<uint32_t>(m)); ++row_tile) {
     const int row_base = static_cast<int>(row_axis.origin(row_tile));
     for (uint32_t col_tile = 0; col_tile < col_axis.tiles(static_cast<uint32_t>(n)); ++col_tile) {
       const int col_base = static_cast<int>(col_axis.origin(col_tile));
-      uint32_t acc[256]{};
-      uint32_t transcript[16]{};
+      uint32_t acc[256]{}, transcript[16]{};
       for (int boundary = 0; boundary < nb; ++boundary) {
         const int end = (boundary + 1) * rank;
         for (int depth = boundary * rank; depth < end; ++depth) {
@@ -67,14 +62,11 @@ static void search_cpu(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, 
           }
         }
         uint32_t part = 0;
-        for (int i = 0; i < rows * cols; ++i)
-          part ^= acc[i];
+        for (int i = 0; i < rows * cols; ++i) part ^= acc[i];
         const int slot = boundary % 16;
         transcript[slot] = rotl(transcript[slot], 13) ^ part;
       }
-      if (dbg)
-        bb.result->chk +=
-            tile_mix(static_cast<uint32_t>(row_base), static_cast<uint32_t>(col_base), transcript);
+      if (dbg) bb.result->chk += tile_mix(static_cast<uint32_t>(row_base), static_cast<uint32_t>(col_base), transcript);
       uint8_t jackpot[32];
       if (tile_wins(transcript, bb.cA, bb.target, jackpot)) {
         if (const int slot = bb.result->found++; slot < kPearlhashWinners) {
@@ -82,8 +74,7 @@ static void search_cpu(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, 
           bb.result->seed = seed;
           winner.row = static_cast<uint32_t>(row_base);
           winner.col = static_cast<uint32_t>(col_base);
-          for (int i = 0; i < 32; ++i)
-            winner.jackpot[i] = jackpot[i];
+          for (int i = 0; i < 32; ++i) winner.jackpot[i] = jackpot[i];
         }
       }
     }
@@ -94,11 +85,9 @@ static void search_cpu(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, 
 // occupy the optional instruction flags. Unsupported instruction bodies remain compiler-gated.
 template <int ER, int EC, bool Native = false, int Rows = 16, int Cols = 16>
 // Submit the selected portable/native SYCL tile specialization without changing proof semantics.
-static void search_t(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, int n, int k,
-                     int rank, bool dbg) {
-  constexpr int WG = (Rows * Cols) / (ER * EC); // work-items per tile
-  [[maybe_unused]] constexpr int BW =
-      Cols / EC; // micro-tile blocks per row (unused on the empty nvptx pass)
+static void search_t(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, int n, int k, int rank, bool dbg) {
+  constexpr int WG = (Rows * Cols) / (ER * EC);  // work-items per tile
+  [[maybe_unused]] constexpr int BW = Cols / EC; // micro-tile blocks per row (unused on the empty nvptx pass)
   static_assert(Rows * Cols <= 256 && Rows % ER == 0 && Cols % EC == 0,
                 "pearlhash portable: micro-tiles must divide the proof of at most 256 cells");
   static_assert((WG & (WG - 1)) == 0, "pearlhash portable: work-group size must be a power of two");
@@ -123,22 +112,18 @@ static void search_t(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, in
       if (mom_parse_env_ulong("MOM_PEARLHASH_AMD_DP4A_CACHE_BLOCK", configured) &&
           configured <= static_cast<unsigned long>(std::numeric_limits<int>::max()))
         cache_block = static_cast<int>(configured);
-      else
-        cache_block = 0;
+      else cache_block = 0;
     }
   }
 #endif
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   // Pascal's DP4A search reuses the matrix panels in L2 with 16x16 tile blocks, as the SM 7.x
   // tensor search does (tensor-search.inc).
-  if constexpr (Native)
-    cache_block = pearlhash_cuda_legacy_cache_block();
+  if constexpr (Native) cache_block = pearlhash_cuda_legacy_cache_block();
 #endif
-  const bool blocked = cache_block > 1 &&
-                       static_cast<uint64_t>(cache_block) * cache_block <=
-                         std::numeric_limits<uint32_t>::max() &&
-                       tilesH % static_cast<uint32_t>(cache_block) == 0 &&
-                       tilesW % static_cast<uint32_t>(cache_block) == 0;
+  const bool blocked =
+      cache_block > 1 && static_cast<uint64_t>(cache_block) * cache_block <= std::numeric_limits<uint32_t>::max() &&
+      tilesH % static_cast<uint32_t>(cache_block) == 0 && tilesW % static_cast<uint32_t>(cache_block) == 0;
   const uint32_t blocksW = blocked ? tilesW / static_cast<uint32_t>(cache_block) : 0;
   // A full 131072-square 2x2 search contains exactly 2^32 work-items. AdaptiveCpp's HIP launcher
   // cannot represent that as one ND-range (hipErrorInvalidValue), even though the group count is
@@ -153,10 +138,9 @@ static void search_t(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, in
       // Explicit capture list (not [=]): keeps the kernel-lambda layout identical across the host, spir64
       // and nvptx passes (the nvptx body is #ifdef'd out below), so the dual-compiler combined build's
       // "Unexpected kernel lambda size" static assert stays satisfied.
-      h.parallel_for(
-          sycl::nd_range<1>(group_count * WG, WG),
-          [B, seed, red, tilesW, k4, rank, nb, dbg, cache_block, blocked, blocksW,
-           group_base](sycl::nd_item<1> it) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+      h.parallel_for(sycl::nd_range<1>(group_count * WG, WG),
+                     [B, seed, red, tilesW, k4, rank, nb, dbg, cache_block, blocked, blocksW,
+                      group_base](sycl::nd_item<1> it) MOM_SYCL_KERNEL_ARGS_RESTRICT {
         const uint32_t g = static_cast<uint32_t>(group_base + it.get_group(0));
         uint32_t R, C;
         if (blocked) {
@@ -173,52 +157,43 @@ static void search_t(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, in
         const uint32_t rowBase = B.proof_rows.origin(R), colBase = B.proof_cols.origin(C);
         // A'/B' read as int32 words (4 packed int8) straight from global -- the L2 absorbs the per-tile
         // reuse (each 128KB tile slice stays resident), which is why no SLM staging is needed.
-        auto A32 = sycl::address_space_cast<sycl::access::address_space::global_space,
-                                            sycl::access::decorated::no>(
+        auto A32 = sycl::address_space_cast<sycl::access::address_space::global_space, sycl::access::decorated::no>(
             reinterpret_cast<const int32_t*>(B.Ap));
-        auto B32 = sycl::address_space_cast<sycl::access::address_space::global_space,
-                                            sycl::access::decorated::no>(
+        auto B32 = sycl::address_space_cast<sycl::access::address_space::global_space, sycl::access::decorated::no>(
             reinterpret_cast<const int32_t*>(B.Bp));
         // This work-item's opened rows and columns are fixed for the whole K loop. Word offsets fit
         // uint32: valid_pearlhash_shape bounds m*k and n*k below 2^31.
         uint32_t a_offset[ER], b_offset[EC];
         for (int i = 0; i < ER; i++)
-          a_offset[i] = (rowBase + B.proof_rows.component(static_cast<uint32_t>(r0 + i))) *
-                        static_cast<uint32_t>(k4);
+          a_offset[i] = (rowBase + B.proof_rows.component(static_cast<uint32_t>(r0 + i))) * static_cast<uint32_t>(k4);
         for (int j = 0; j < EC; j++)
-          b_offset[j] = (colBase + B.proof_cols.component(static_cast<uint32_t>(c0 + j))) *
-                        static_cast<uint32_t>(k4);
+          b_offset[j] = (colBase + B.proof_cols.component(static_cast<uint32_t>(c0 + j))) * static_cast<uint32_t>(k4);
         uint32_t acc[ER][EC];
         for (int i = 0; i < ER; i++)
-          for (int j = 0; j < EC; j++)
-            acc[i][j] = 0;
+          for (int j = 0; j < EC; j++) acc[i][j] = 0;
         uint32_t pX[16];
-        for (int w = 0; w < 16; w++)
-          pX[w] = 0; // this work-item's partial 16-word transcript
+        for (int w = 0; w < 16; w++) pX[w] = 0; // this work-item's partial 16-word transcript
         for (int rc = 0; rc < nb; rc++) {
           const int c4lo = rc * (rank / 4), c4hi = c4lo + (rank / 4);
           for (int c4 = c4lo; c4 < c4hi; c4++) {
             {
               int32_t bw[EC];
-              for (int j = 0; j < EC; j++)
-                bw[j] = B32[static_cast<size_t>(b_offset[j]) + static_cast<size_t>(c4)];
+              for (int j = 0; j < EC; j++) bw[j] = B32[static_cast<size_t>(b_offset[j]) + static_cast<size_t>(c4)];
               for (int i = 0; i < ER; i++) {
                 const int32_t aw = A32[static_cast<size_t>(a_offset[i]) + static_cast<size_t>(c4)];
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
                 if constexpr (Native) {
                   for (int j = 0; j < EC; j++)
-                    acc[i][j] = mom::nvidia::dot4_s8<true>(static_cast<uint32_t>(aw),
-                                                         static_cast<uint32_t>(bw[j]), acc[i][j]);
+                    acc[i][j] =
+                        mom::nvidia::dot4_s8<true>(static_cast<uint32_t>(aw), static_cast<uint32_t>(bw[j]), acc[i][j]);
                 } else
 #endif
                 {
-                  const int a0 = (int8_t)aw, a1 = (int8_t)(aw >> 8), a2 = (int8_t)(aw >> 16),
-                            a3 = (int8_t)(aw >> 24);
+                  const int a0 = (int8_t)aw, a1 = (int8_t)(aw >> 8), a2 = (int8_t)(aw >> 16), a3 = (int8_t)(aw >> 24);
                   for (int j = 0; j < EC; j++) { // dp4a: 4 int8 MACs (one ALU op on Intel/AMD GPUs)
                     const int32_t b = bw[j];
-                    const int product =
-                        a0 * static_cast<int8_t>(b) + a1 * static_cast<int8_t>(b >> 8) +
-                        a2 * static_cast<int8_t>(b >> 16) + a3 * static_cast<int8_t>(b >> 24);
+                    const int product = a0 * static_cast<int8_t>(b) + a1 * static_cast<int8_t>(b >> 8) +
+                                        a2 * static_cast<int8_t>(b >> 16) + a3 * static_cast<int8_t>(b >> 24);
                     acc[i][j] += static_cast<uint32_t>(product);
                   }
                 }
@@ -227,28 +202,24 @@ static void search_t(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, in
           }
           uint32_t lx = 0;
           for (int i = 0; i < ER; i++)
-            for (int j = 0; j < EC; j++)
-              lx ^= (uint32_t)acc[i][j];
+            for (int j = 0; j < EC; j++) lx ^= (uint32_t)acc[i][j];
           const int slot = rc % 16;
           pX[slot] = rotl(pX[slot], 13) ^ lx; // cumulative tile XOR folded by transcript slot
         }
         // Single batched work-group reduction: XOR every work-item's 16-word partial transcript together.
         auto grp = it.get_group();
-        for (int w = 0; w < 16; w++)
-          red[lid * 16 + w] = pX[w];
+        for (int w = 0; w < 16; w++) red[lid * 16 + w] = pX[w];
         sycl::group_barrier(grp);
         for (int half = WG >> 1; half > 0; half >>= 1) {
           if (lid < half)
-            for (int w = 0; w < 16; w++)
-              red[lid * 16 + w] ^= red[(lid + half) * 16 + w];
+            for (int w = 0; w < 16; w++) red[lid * 16 + w] ^= red[(lid + half) * 16 + w];
           sycl::group_barrier(grp);
         }
         if (lid == 0) {
           // The per-work-item folds are linear over XOR, so their reduction is the exact shared
           // rotl-fold of each cumulative tile part used by search_esimd and CUDA-SYCL.
           uint32_t t16[16];
-          for (int w = 0; w < 16; w++)
-            t16[w] = red[w];
+          for (int w = 0; w < 16; w++) t16[w] = red[w];
           if (dbg) {
             sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
                              sycl::access::address_space::global_space>
@@ -265,24 +236,21 @@ static void search_t(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, in
               B.result->seed = seed;
               winner.row = (uint32_t)rowBase;
               winner.col = (uint32_t)colBase;
-              for (int i = 0; i < 32; ++i)
-                winner.jackpot[i] = jackpot[i];
+              for (int i = 0; i < 32; ++i) winner.jackpot[i] = jackpot[i];
             }
           }
         }
       });
     });
     // Force completion between portable pieces rather than coalescing them into one long batch.
-    if (bounded_opencl)
-      launch.wait_and_throw();
+    if (bounded_opencl) launch.wait_and_throw();
   }
 }
 
 // Run the portable search at the measured B580 OpenCL 4x4 micro-tile. Retuning changes the typed
 // constants above rather than adding a preprocessor variant. SLM staging and software-pipelined prefetch were both measured slower on
 // the B580 (the L2 already absorbs the A'/B' reuse; IGC schedules the loads better than a manual pipeline).
-static void search(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, int n, int k, int rank,
-                   bool dbg) {
+static void search(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, int n, int k, int rank, bool dbg) {
   // Openings map through bb's axes; only their counts select a work-group tiling. The CUDA pair
   // pattern shares the 16x16 tiling below.
 #if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
@@ -301,16 +269,11 @@ static void search(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, int 
     // dispatch, so each hot kernel contains no runtime tile branch. MOM_PEARLHASH_AMD_DP4A_TILE is a
     // tuning/validation override; 2x2 remains the measured default until the final AMD SSCP sweep.
     const char* const tile = std::getenv("MOM_PEARLHASH_AMD_DP4A_TILE");
-    if (tile && !std::strcmp(tile, "1x1"))
-      return search_t<1, 1>(q, bb, seed, m, n, k, rank, dbg);
-    if (tile && !std::strcmp(tile, "2x4"))
-      return search_t<2, 4>(q, bb, seed, m, n, k, rank, dbg);
-    if (tile && !std::strcmp(tile, "4x2"))
-      return search_t<4, 2>(q, bb, seed, m, n, k, rank, dbg);
-    if (tile && !std::strcmp(tile, "4x4"))
-      return search_t<4, 4>(q, bb, seed, m, n, k, rank, dbg);
-    if (tile && !std::strcmp(tile, "8x2"))
-      return search_t<8, 2>(q, bb, seed, m, n, k, rank, dbg);
+    if (tile && !std::strcmp(tile, "1x1")) return search_t<1, 1>(q, bb, seed, m, n, k, rank, dbg);
+    if (tile && !std::strcmp(tile, "2x4")) return search_t<2, 4>(q, bb, seed, m, n, k, rank, dbg);
+    if (tile && !std::strcmp(tile, "4x2")) return search_t<4, 2>(q, bb, seed, m, n, k, rank, dbg);
+    if (tile && !std::strcmp(tile, "4x4")) return search_t<4, 4>(q, bb, seed, m, n, k, rank, dbg);
+    if (tile && !std::strcmp(tile, "8x2")) return search_t<8, 2>(q, bb, seed, m, n, k, rank, dbg);
     return search_t<2, 2>(q, bb, seed, m, n, k, rank, dbg);
   }
 #endif

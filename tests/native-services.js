@@ -16,7 +16,7 @@ const {tempDir} = require("./common/temp-dir");
 test.describe("Native service compilation portability", {skip: process.platform !== "linux"}, () => {
   test("production gzip bounds compile with Windows min/max macros", (t) => {
     const source = fs.readFileSync(path.join(__dirname, "../runtime/services.cpp"), "utf8");
-    const expressions = [...source.matchAll(/if \((bytes\.size|capacity) > ([^\n]+)\) \{throw JSError\(rt, "Gzip (?:input|output) is too large"\);\}/g)]
+    const expressions = [...source.matchAll(/if \((bytes\.size|capacity) > ([^\n]+)\) \{\s*throw JSError\(rt, "Gzip (?:input|output) is too large"\);\s*\}/g)]
       .map(match => match[2]);
     assert.equal(expressions.length, 2);
     const directory = tempDir(t, "mom-service-windows-macros-");

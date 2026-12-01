@@ -21,9 +21,7 @@ const algoEntries = [
   ["c30", intensityFields],
   ["etchash", new Set(["intensity", "dag_workgroup", "dag_chunk"])],
   ["octopus", intensityFields],
-  ["autolykos2", new Set([
-    "intensity", "workgroup", "prehash_workgroup", "table_chunk", "search_mode",
-  ])],
+  ["autolykos2", new Set(["intensity", "workgroup", "prehash_workgroup", "table_chunk", "search_mode"])],
   ["hoohash", new Set(["intensity", "workgroup"])],
   ["walahash", intensityFields],
   ["xelishashv3", intensityFields],
@@ -62,10 +60,7 @@ const mainFieldByAlgo = new Map([
   ["beamhash3", "workgroup"],
 ]);
 const workgroups64To512 = [64, 128, 256, 512];
-const workgroupsByAlgo = new Map([
-  ["autolykos2", [32, 64, 128, 256]],
-  ["hoohash", [64, 128, 256]],
-]);
+const workgroupsByAlgo = new Map([["autolykos2", [32, 64, 128, 256]], ["hoohash", [64, 128, 256]]]);
 for (const algo of [...PROGPOW_ALGOS, ...fishhashAlgos]) {workgroupsByAlgo.set(algo, workgroups64To512);}
 const tuningFieldOrder = [
   "intensity", "seed_workgroup", "m", "slots", "workgroup",
@@ -109,9 +104,7 @@ function validateInteger(field, value, label) {
   if (field === "seed_blocks" && ![4, 8, 16, 32].includes(number)) {
     throw new Error(`${label} must be 4, 8, 16, or 32`);
   }
-  if (field === "slots" && number % 16 !== 0) {
-    throw new Error(`${label} must be a multiple of 16`);
-  }
+  if (field === "slots" && number % 16 !== 0) {throw new Error(`${label} must be a multiple of 16`);}
   return number;
 }
 
@@ -127,18 +120,12 @@ function validateInteger(field, value, label) {
 function validatePearlHashShape(m, n, k, rank, context = "PearlHash shape") {
   /** @param {unknown} value @param {string} field */
   const normalize = (value, field) => parseInteger(value, `${context}.${field}`, 1, INT32_MAX);
-  const shape = {
-    m: normalize(m, "m"), n: normalize(n, "n"),
-    k: normalize(k, "k"), rank: normalize(rank, "rank"),
-  };
+  const shape = {m: normalize(m, "m"), n: normalize(n, "n"), k: normalize(k, "k"), rank: normalize(rank, "rank")};
   checkPearlHashLimits(shape, context);
-  if (shape.m * shape.rank > INT32_MAX || shape.n * shape.rank > INT32_MAX ||
-      shape.m * shape.k > INT32_MAX) {
+  if (shape.m * shape.rank > INT32_MAX || shape.n * shape.rank > INT32_MAX || shape.m * shape.k > INT32_MAX) {
     throw new Error(`${context} exceeds the supported signed-index range`);
   }
-  if ((shape.m / 16) * (shape.n / 16) > INT32_MAX) {
-    throw new Error(`${context} exceeds the supported tile range`);
-  }
+  if ((shape.m / 16) * (shape.n / 16) > INT32_MAX) {throw new Error(`${context} exceeds the supported tile range`);}
   if (BigInt(shape.m) * BigInt(shape.n) * BigInt(shape.k) > UINT64_MAX) {
     throw new Error(`${context} exceeds the supported matrix-product range`);
   }
@@ -153,9 +140,7 @@ function validatePearlHashShape(m, n, k, rank, context = "PearlHash shape") {
  * @returns {GpuTuning}
  */
 function validateTuning(algo, tuning, context = "tuning") {
-  if (!isObject(tuning)) {
-    throw new Error(`${context} must be an object`);
-  }
+  if (!isObject(tuning)) {throw new Error(`${context} must be an object`);}
   const allowed = allowedFields(algo);
   /** @type {GpuTuning} */
   const result = {};
@@ -168,9 +153,7 @@ function validateTuning(algo, tuning, context = "tuning") {
       Object.assign(result, {[field]: validateInteger(field, value, `${context}.${field}`)});
     } else {
       const normalized = typeof value === "string" ? value.toLowerCase() : "";
-      if (!choices.has(normalized)) {
-        throw new Error(`${context}.${field} must be one of ${[...choices].join(", ")}`);
-      }
+      if (!choices.has(normalized)) {throw new Error(`${context}.${field} must be one of ${[...choices].join(", ")}`);}
       Object.assign(result, {[field]: normalized});
     }
   }
@@ -238,9 +221,7 @@ function parseExpandedTuning(algo, text, context) {
 function parseDeviceEntry(entry, algo = "") {
   if (typeof entry !== "string") {throw new Error("device entry must be a string");}
   const text = entry.trim();
-  const match = text.match(
-    /^(cpu\d*|gpu\d+)(?:\*([1-9]\d*)|\*\[([^\]]*)\])?(?:\^([1-9]\d*))?$/i
-  );
+  const match = text.match(/^(cpu\d*|gpu\d+)(?:\*([1-9]\d*)|\*\[([^\]]*)\])?(?:\^([1-9]\d*))?$/i);
   if (!match) {throw new Error(`invalid device entry: ${entry}`);}
   const matchedDevice = match[1];
   if (!matchedDevice) {throw new Error(`invalid device entry: ${entry}`);}
@@ -263,11 +244,7 @@ function parseDeviceEntry(entry, algo = "") {
   if (!Number.isSafeInteger(processes) || processes > 1024) {
     throw new Error(`${text} process count must be at most 1024`);
   }
-  return {
-    device,
-    tuning,
-    processes,
-  };
+  return {device, tuning, processes};
 }
 
 /**
@@ -281,9 +258,7 @@ function parseDeviceList(dev, algo = "") {
 }
 
 /** @param {string} algo @returns {keyof GpuTuning} */
-function primaryTuningField(algo) {
-  return mainFieldByAlgo.get(algo) || "intensity";
-}
+function primaryTuningField(algo) {return mainFieldByAlgo.get(algo) || "intensity";}
 
 /** @param {string} dev @param {string} algo */
 function needsPrimaryTuning(dev, algo) {
@@ -303,17 +278,13 @@ function formatDeviceEntry(entry) {
   ).sort(([left], [right]) =>
     (tuningFieldPosition.get(left) ?? tuningFieldOrder.length) -
     (tuningFieldPosition.get(right) ?? tuningFieldOrder.length));
-  const tuning = fields.length
-    ? `*[${fields.map(([key, value]) => `${key}=${value}`).join(";")}]`
-    : "";
+  const tuning = fields.length ? `*[${fields.map(([key, value]) => `${key}=${value}`).join(";")}]` : "";
   const processes = entry.processes > 1 ? `^${entry.processes}` : "";
   return `${entry.device}${cpuIntensity ? `*${cpuIntensity}` : ""}${tuning}${processes}`;
 }
 
 /** @param {DeviceEntry[]} entries */
-function formatDeviceList(entries) {
-  return entries.map((entry) => formatDeviceEntry(entry)).join(",");
-}
+function formatDeviceList(entries) {return entries.map((entry) => formatDeviceEntry(entry)).join(",");}
 
 /** @param {DeviceEntry} entry */
 function nativeJobDevice(entry) {
@@ -344,8 +315,7 @@ function applyNativeJobTuning(job, entry, algo = "") {
   const inheritedPearlM = algo === "pearlhash" ? job.intensity : undefined;
   const pearlM = entry.tuning.m ?? inheritedPearlM;
   job.dev = nativeJobDevice(entry);
-  job.intensity = algo === "pearlhash" && pearlM !== undefined
-    ? pearlM : nativeJobIntensity(entry, algo);
+  job.intensity = algo === "pearlhash" && pearlM !== undefined ? pearlM : nativeJobIntensity(entry, algo);
   if (algo !== "pearlhash") {return job;}
   const tuning = entry.tuning;
   // Pearl workers are independent processes, so each may use its own matrix
@@ -358,8 +328,7 @@ function applyNativeJobTuning(job, entry, algo = "") {
   // Any tuned dimension has been copied into the job above, so these cover it too.
   if (!job.pearlhash_base_target && job.pearlhash_n === undefined &&
       job.pearlhash_k === undefined && job.pearlhash_rank === undefined) {return job;}
-  if (job.pearlhash_n === undefined || job.pearlhash_k === undefined ||
-      job.pearlhash_rank === undefined) {
+  if (job.pearlhash_n === undefined || job.pearlhash_k === undefined || job.pearlhash_rank === undefined) {
     throw new Error("PearlHash job shape is incomplete");
   }
   const shape = validatePearlHashShape(
@@ -370,8 +339,7 @@ function applyNativeJobTuning(job, entry, algo = "") {
   job.pearlhash_rank = shape.rank;
   if (job.pearlhash_base_target) {
     // Retuning a worker's matrix must preserve the job's certificate scaling.
-    job.target = pearlhashTarget(
-      job.pearlhash_base_target, shape.k, shape.rank, job.pearlhash_cert_version);
+    job.target = pearlhashTarget(job.pearlhash_base_target, shape.k, shape.rank, job.pearlhash_cert_version);
   }
   return job;
 }
@@ -384,15 +352,9 @@ const progpowEnv = {
 const fishhashEnv = {workgroup: "MOM_FISHHASH_WORKGROUP"};
 /** @type {Record<string, Partial<Record<keyof GpuTuning, string | string[]>>>} */
 const envByAlgo = {
-  "c29": {
-    seed_workgroup: "MOM_C29_SEED_LOCAL_SIZE",
-    seed_blocks: "MOM_C29_SEED_BLOCKS",
-  },
+  "c29": {seed_workgroup: "MOM_C29_SEED_LOCAL_SIZE", seed_blocks: "MOM_C29_SEED_BLOCKS"},
   ...Object.fromEntries([...PROGPOW_ALGOS].map((algo) => [algo, progpowEnv])),
-  "etchash": {
-    dag_workgroup: "MOM_ETCHASH_DAG_WORKGROUP",
-    dag_chunk: "MOM_ETCHASH_DAG_CHUNK_NODES",
-  },
+  "etchash": {dag_workgroup: "MOM_ETCHASH_DAG_WORKGROUP", dag_chunk: "MOM_ETCHASH_DAG_CHUNK_NODES"},
   "autolykos2": {
     workgroup: "MOM_AUTOLYKOS2_WORKGROUP",
     prehash_workgroup: "MOM_AUTOLYKOS2_PREHASH_WORKGROUP",
@@ -403,12 +365,7 @@ const envByAlgo = {
   "walahash": {intensity: "MOM_WALAHASH_INTENSITY"},
   "xelishashv3": {intensity: "MOM_XELISHASHV3_INTENSITY"},
   "nexapow": {intensity: "MOM_NEXAPOW_INTENSITY"},
-  "pearlhash": {
-    cache_block: [
-      "MOM_PEARLHASH_AMD_DP4A_CACHE_BLOCK",
-      "MOM_PEARLHASH_CU_BLK",
-    ],
-  },
+  "pearlhash": {cache_block: ["MOM_PEARLHASH_AMD_DP4A_CACHE_BLOCK", "MOM_PEARLHASH_CU_BLK"]},
   "zelhash": {slots: "MOM_ZELHASH_SLOTS"},
   // workgroup also sizes the compact layout (native clamps that to 512); an explicit
   // compact_workgroup is written after it and therefore wins.
@@ -428,9 +385,7 @@ function tuningEnvironment(algo, tuning) {
   for (const [field, envNames] of Object.entries(envByAlgo[algo] || {})) {
     if (!isTuningField(field)) {throw new Error(`Invalid ${algo} tuning environment field: ${field}`);}
     if (normalized[field] === undefined) {continue;}
-    for (const envName of Array.isArray(envNames) ? envNames : [envNames]) {
-      env[envName] = String(normalized[field]);
-    }
+    for (const envName of Array.isArray(envNames) ? envNames : [envNames]) {env[envName] = String(normalized[field]);}
   }
   if (normalized.search_mode && normalized.search_mode !== "auto") {
     const cooperative = normalized.search_mode === "cooperative" ? "1" : "0";
@@ -448,11 +403,7 @@ function tuningEnvironment(algo, tuning) {
 
 /** @param {DeviceEntry} entry @param {Partial<GpuTuning>} changes @returns {DeviceEntry} */
 function tuningCandidate(entry, changes) {
-  return {
-    device: entry.device,
-    processes: entry.processes,
-    tuning: {...entry.tuning, ...changes},
-  };
+  return {device: entry.device, processes: entry.processes, tuning: {...entry.tuning, ...changes}};
 }
 
 /** @param {number} value @param {number} numerator @param {number} denominator @param {number} [alignment] */
@@ -484,16 +435,9 @@ function autotuneCandidates(algo, entry) {
   const intensity = Number(base.intensity || 0);
   if (intensity && !fixedIntensityAlgos.has(algo)) {
     if (algo === "cn/gpu") {
-      add("intensity", [
-        alignedScale(intensity, 1, 2, 8),
-        alignedScale(intensity, 3, 4, 8),
-      ]);
+      add("intensity", [alignedScale(intensity, 1, 2, 8), alignedScale(intensity, 3, 4, 8)]);
     } else {
-      add("intensity", [
-        alignedScale(intensity, 1, 2),
-        alignedScale(intensity, 3, 4),
-        alignedScale(intensity, 5, 4),
-      ]);
+      add("intensity", [alignedScale(intensity, 1, 2), alignedScale(intensity, 3, 4), alignedScale(intensity, 5, 4)]);
     }
   }
   const workgroups = workgroupsByAlgo.get(algo);
@@ -505,10 +449,7 @@ function autotuneCandidates(algo, entry) {
     add("search_mode", ["scalar", "cooperative"]);
   } else if (algo === "pearlhash" && base.m) {
     // Smaller user shapes would scale below PearlHash's m >= 128 minimum; skip those variants.
-    add("m", [
-      alignedScale(base.m, 1, 4, 64),
-      alignedScale(base.m, 1, 2, 64),
-    ].filter((m) => m >= 128));
+    add("m", [alignedScale(base.m, 1, 4, 64), alignedScale(base.m, 1, 2, 64)].filter((m) => m >= 128));
   } else if (algo === "beamhash3" && base.workgroup) {
     const maximum = base.workgroup;
     add("workgroup", [384, 512, 640, 768, 1024].filter((value) => value <= maximum));

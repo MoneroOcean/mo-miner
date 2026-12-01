@@ -26,18 +26,15 @@ State reference(const State& input) {
   State first = input;
   for (unsigned lane = 0; lane < 16; ++lane) {
     const unsigned b = 16 * (lane / 4) + lane % 4;
-    first.words[lane] = input.words[b] ^ input.words[b + 4] ^
-                        input.words[b + 8] ^ input.words[b + 12];
-    first.weights[lane] = (input.weights[b] + input.weights[b + 4]) +
-                          (input.weights[b + 8] + input.weights[b + 12]);
+    first.words[lane] = input.words[b] ^ input.words[b + 4] ^ input.words[b + 8] ^ input.words[b + 12];
+    first.weights[lane] = (input.weights[b] + input.weights[b + 4]) + (input.weights[b + 8] + input.weights[b + 12]);
   }
   State second = first;
   for (unsigned lane = 0; lane < 16; ++lane) {
     const unsigned b = 16 * (lane / 4) + lane % 4;
-    const float xf = std::fabs((first.weights[b] + first.weights[b + 4]) +
-                               (first.weights[b + 8] + first.weights[b + 12]));
-    second.words[lane] = first.words[lane] ^ first.words[lane + 4] ^
-                         first.words[lane + 8] ^ first.words[lane + 12] ^
+    const float xf =
+        std::fabs((first.weights[b] + first.weights[b + 4]) + (first.weights[b + 8] + first.weights[b + 12]));
+    second.words[lane] = first.words[lane] ^ first.words[lane + 4] ^ first.words[lane + 8] ^ first.words[lane + 12] ^
                          static_cast<int32_t>(xf * 16777216.0f);
     second.weights[lane] = xf * 0.015625f;
   }
@@ -53,8 +50,8 @@ State staged(State state, const Order& first_order, const Order& second_order) {
   }
   for (const unsigned lane : second_order) {
     const float xf = std::fabs(cn_gpu_reduce_staged_float(state.weights.data(), seed.data(), lane));
-    state.words[lane] = cn_gpu_reduce_staged_int(state.words.data(), seed.data(), lane) ^
-                        static_cast<int32_t>(xf * 16777216.0f);
+    state.words[lane] =
+        cn_gpu_reduce_staged_int(state.words.data(), seed.data(), lane) ^ static_cast<int32_t>(xf * 16777216.0f);
     state.weights[lane] = xf * 0.015625f;
   }
   for (unsigned index = 32; index < seed.size(); ++index)
@@ -69,19 +66,17 @@ State old_in_place(State state, const Order& order) {
   }
   for (const unsigned lane : order) {
     const float xf = std::fabs(cn_gpu_reduce_float(state.weights.data(), lane));
-    state.words[lane] ^= state.words[lane + 4] ^ state.words[lane + 8] ^ state.words[lane + 12] ^
-                         static_cast<int32_t>(xf * 16777216.0f);
+    state.words[lane] ^=
+        state.words[lane + 4] ^ state.words[lane + 8] ^ state.words[lane + 12] ^ static_cast<int32_t>(xf * 16777216.0f);
     state.weights[lane] = xf * 0.015625f;
   }
   return state;
 }
 
 bool equal(const State& a, const State& b) {
-  if (a.words != b.words)
-    return false;
+  if (a.words != b.words) return false;
   for (unsigned index = 0; index < a.weights.size(); ++index)
-    if (std::bit_cast<uint32_t>(a.weights[index]) != std::bit_cast<uint32_t>(b.weights[index]))
-      return false;
+    if (std::bit_cast<uint32_t>(a.weights[index]) != std::bit_cast<uint32_t>(b.weights[index])) return false;
   return true;
 }
 

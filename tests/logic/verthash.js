@@ -250,8 +250,7 @@ test("Verthash submit uses stored metadata for its current job", async () => {
   }});
   const write = miner.poolWrites[0];
   assert.ok(write);
-  assert.deepEqual(JSON.parse(JSON.stringify(write.json.params)),
-    ["user", "old", "00000000", "65000000", "12345678"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(write.json.params)), ["user", "old", "00000000", "65000000", "12345678"]);
   assert.ok(Array.isArray(write.json.params));
   assert.equal(write.json.params[3], poolConfig.last_job.ntime);
   assert.equal(write.json.params[4], "12345678");

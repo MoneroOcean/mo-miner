@@ -14,10 +14,8 @@ int main() {
       return 1;
     for (const size_t count : {size_t{1}, groups - 1, groups, groups + 1, size_t{1} << 26}) {
       size_t covered = 0;
-      for (size_t base = 0; base < count; base += groups)
-        covered += std::min(groups, count - base);
-      if (covered != count)
-        return 1;
+      for (size_t base = 0; base < count; base += groups) covered += std::min(groups, count - base);
+      if (covered != count) return 1;
     }
   }
   for (const int k : {0, -1}) {

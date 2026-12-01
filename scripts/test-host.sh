@@ -86,9 +86,9 @@ sycl_profiles=(native acpp portable cuda hip acpp-cuda)
 
 # Compile the production flush loops without importing SYCL or duplicating ownership.
 extract_cpp beam_compact_flush.inc sycl/beamhash3/compact-solver.inc \
-  '          for (unsigned r = subgroup; r < lsz; r += subgroups) {'
+  '      for (unsigned r = subgroup; r < lsz; r += subgroups) {'
 extract_cpp beam_generic_flush.inc sycl/beamhash3/generic-solver.inc \
-  '            for (unsigned r = warp_id; r < lsz; r += wg_warps) {'
+  '        for (unsigned r = warp_id; r < lsz; r += wg_warps) {'
 build_run beamhash3-scatter -UNDEBUG -I "$out" "$root/tests/native/beamhash3-scatter.cpp"
 extract_cpp beam_workgroup_helpers.inc sycl/lib-internal.h 'inline bool mom_parse_env_ulong(' \
   'inline std::optional<bool> mom_env_flag(' 'inline bool sycl_local_memory_fits(' \
@@ -177,7 +177,7 @@ node -e '
 extract_cpp "$zelhash/zelhash_compact_store.inc" sycl/zelhash/layout.inc \
   'inline void dense_l0_store_compact('
 extract_cpp "$zelhash/zelhash_recovery_leaf.inc" sycl/zelhash/recovery.inc \
-  '          if (lid < PROOF && valid[0]) {'
+  '      if (lid < PROOF && valid[0]) {'
 extract_cpp "$zelhash/zelhash_state.inc" sycl/zelhash/state.inc 'unsigned zelhash_slot_capacity(' \
   'static unsigned zelhash_configured_slots(' 'class State {'
 printf ';\n' >> "$out/$zelhash/zelhash_state.inc"

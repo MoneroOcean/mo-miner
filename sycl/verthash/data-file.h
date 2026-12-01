@@ -42,8 +42,7 @@ inline std::uint64_t rotateKeccakLane(std::uint64_t value, unsigned shift) {
 
 // Hash the short graph-node messages; callers must fit within the 136-byte SHA3 rate.
 inline Node sha3_256(const std::uint8_t* input, const std::size_t size) {
-  if (size >= 136)
-    throw std::runtime_error("Verthash generator SHA3 input is too large");
+  if (size >= 136) throw std::runtime_error("Verthash generator SHA3 input is too large");
   std::array<std::uint8_t, 200> bytes{};
   std::memcpy(bytes.data(), input, size);
   bytes[size] = 0x06;
@@ -69,18 +68,15 @@ inline Node sha256(const std::uint8_t* input, const std::size_t size) {
 // Stream dataset validation without materializing the entire file in host memory.
 inline Node sha256_file(const std::filesystem::path& path) {
   std::ifstream input(path, std::ios::binary);
-  if (!input)
-    throw std::runtime_error("Cannot read Verthash data file: " + path.string());
+  if (!input) throw std::runtime_error("Cannot read Verthash data file: " + path.string());
   mom_sha256::Sha256 hash;
   std::array<std::uint8_t, 1024 * 1024> buffer{};
   while (input) {
     input.read(reinterpret_cast<char*>(buffer.data()), buffer.size());
     const std::streamsize count = input.gcount();
-    if (count > 0)
-      hash.update(buffer.data(), static_cast<std::size_t>(count));
+    if (count > 0) hash.update(buffer.data(), static_cast<std::size_t>(count));
   }
-  if (!input.eof())
-    throw std::runtime_error("Cannot verify Verthash data file: " + path.string());
+  if (!input.eof()) throw std::runtime_error("Cannot verify Verthash data file: " + path.string());
   Node digest{};
   hash.finish(digest.data());
   return digest;
@@ -88,9 +84,7 @@ inline Node sha256_file(const std::filesystem::path& path) {
 
 // Bound supported graph dimensions before calculating node count.
 inline constexpr std::uint64_t graph_nodes(const unsigned index) {
-  return index >= 1 && index <= expected_index
-             ? (std::uint64_t{1} << index) * (index + 1) * index
-             : 0;
+  return index >= 1 && index <= expected_index ? (std::uint64_t{1} << index) * (index + 1) * index : 0;
 }
 
 static_assert(graph_nodes(expected_index) * Node{}.size() == expected_bytes);
@@ -99,8 +93,7 @@ static_assert(graph_nodes(expected_index) * Node{}.size() == expected_bytes);
 inline Node varint(const std::int64_t value) {
   Node result{};
   std::uint64_t encoded = static_cast<std::uint64_t>(value) << 1;
-  if (value < 0)
-    encoded = ~encoded;
+  if (value < 0) encoded = ~encoded;
   unsigned index = 0;
   while (encoded >= 0x80) {
     result[index++] = static_cast<std::uint8_t>(encoded) | 0x80;
@@ -114,15 +107,12 @@ class Graph {
 public:
   // Create the private graph file and reserve a high identifier bit for storage addressing.
   Graph(const std::filesystem::path& path, const unsigned index, const Node& public_key)
-      : file_(path, std::ios::binary | std::ios::in | std::ios::out | std::ios::trunc),
-        index_(index), public_key_(public_key) {
-    if (!file_)
-      throw std::runtime_error("Cannot create Verthash data file: " + path.string());
-    if (graph_nodes(index_) == 0)
-      throw std::runtime_error("Unsupported Verthash data index");
+      : file_(path, std::ios::binary | std::ios::in | std::ios::out | std::ios::trunc), index_(index),
+        public_key_(public_key) {
+    if (!file_) throw std::runtime_error("Cannot create Verthash data file: " + path.string());
+    if (graph_nodes(index_) == 0) throw std::runtime_error("Unsupported Verthash data index");
     std::uint64_t power = 1;
-    while (power <= graph_nodes(index_))
-      power <<= 1;
+    while (power <= graph_nodes(index_)) power <<= 1;
     power_ = power;
   }
 
@@ -137,8 +127,7 @@ public:
     if (index_ == 1) {
       butterfly(1, count);
       file_.flush();
-      if (!file_)
-        throw std::runtime_error("Failed writing Verthash data file");
+      if (!file_) throw std::runtime_error("Failed writing Verthash data file");
       return;
     }
 
@@ -188,15 +177,12 @@ public:
       }
     }
     file_.flush();
-    if (!file_)
-      throw std::runtime_error("Failed writing Verthash data file");
+    if (!file_) throw std::runtime_error("Failed writing Verthash data file");
   }
 
 private:
   // Remove the reserved identifier bit to obtain the zero-based file node index.
-  std::uint64_t stored_id(const std::uint64_t id) const {
-    return id & ~power_;
-  }
+  std::uint64_t stored_id(const std::uint64_t id) const { return id & ~power_; }
 
   // Seek/read one graph node; switching read/write direction requires clearing stream state.
   Node read_node(const std::uint64_t id) {
@@ -204,8 +190,7 @@ private:
     file_.clear();
     file_.seekg(static_cast<std::streamoff>(stored_id(id) * result.size()));
     file_.read(reinterpret_cast<char*>(result.data()), result.size());
-    if (!file_)
-      throw std::runtime_error("Failed reading temporary Verthash graph");
+    if (!file_) throw std::runtime_error("Failed reading temporary Verthash graph");
     return result;
   }
 
@@ -214,13 +199,11 @@ private:
     file_.clear();
     file_.seekp(static_cast<std::streamoff>(stored_id(id) * value.size()));
     file_.write(reinterpret_cast<const char*>(value.data()), value.size());
-    if (!file_)
-      throw std::runtime_error("Failed writing temporary Verthash graph");
+    if (!file_) throw std::runtime_error("Failed writing temporary Verthash graph");
   }
 
   // Hash the public key, padded identifier, and ordered parent nodes into one graph node.
-  Node make_node(const std::uint64_t id, const Node* first = nullptr,
-                 const Node* second = nullptr) const {
+  Node make_node(const std::uint64_t id, const Node* first = nullptr, const Node* second = nullptr) const {
     std::array<std::uint8_t, 128> input{};
     std::size_t size = 0;
     auto append = [&](const Node& value) {
@@ -229,25 +212,21 @@ private:
     };
     append(public_key_);
     append(varint(static_cast<std::int64_t>(id)));
-    if (first)
-      append(*first);
-    if (second)
-      append(*second);
+    if (first) append(*first);
+    if (second) append(*second);
     return sha3_256(input.data(), size);
   }
 
   // Append butterfly levels in reference parent order, including the index-zero base case.
   void butterfly(unsigned index, std::uint64_t& count) {
-    if (index == 0)
-      index = 1;
+    if (index == 0) index = 1;
     const std::uint64_t width = std::uint64_t{1} << index;
     const std::uint64_t begin = count - width;
     for (unsigned level = 1; level < 2 * index; ++level) {
       const unsigned shift = level > index ? level - index : index - level;
       for (std::uint64_t i = 0; i < width; ++i) {
-        const std::uint64_t previous = ((i >> shift) & 1) == 0
-                                           ? i + (std::uint64_t{1} << shift)
-                                           : i - (std::uint64_t{1} << shift);
+        const std::uint64_t previous =
+            ((i >> shift) & 1) == 0 ? i + (std::uint64_t{1} << shift) : i - (std::uint64_t{1} << shift);
         const Node first = read_node(begin + (level - 1) * width + previous);
         const Node second = read_node(count - width);
         write_node(count, make_node(count, &first, &second));
@@ -281,58 +260,47 @@ inline std::filesystem::path temporary_path(const std::filesystem::path& path) {
   for (unsigned attempt = 0; attempt < 32; ++attempt) {
     const std::uint64_t entropy =
         (static_cast<std::uint64_t>(random()) << 32) ^ random() ^
-        static_cast<std::uint64_t>(std::chrono::high_resolution_clock::now()
-                                       .time_since_epoch().count()) ^
+        static_cast<std::uint64_t>(std::chrono::high_resolution_clock::now().time_since_epoch().count()) ^
         sequence.fetch_add(1, std::memory_order_relaxed);
     std::filesystem::path temporary = path;
     temporary += ".tmp." + std::to_string(entropy);
     std::error_code error;
     const bool exists = std::filesystem::exists(temporary, error);
-    if (error)
-      throw std::runtime_error("Cannot inspect Verthash temporary path: " + error.message());
-    if (!exists)
-      return temporary;
+    if (error) throw std::runtime_error("Cannot inspect Verthash temporary path: " + error.message());
+    if (!exists) return temporary;
   }
   throw std::runtime_error("Cannot allocate a unique Verthash temporary path");
 }
 
 // Generate and verify a private sibling, retaining any pre-existing invalid target for diagnosis.
 inline void generate(const std::filesystem::path& path, const unsigned index = expected_index) {
-  if (graph_nodes(index) == 0)
-    throw std::runtime_error("Unsupported Verthash data index");
+  if (graph_nodes(index) == 0) throw std::runtime_error("Unsupported Verthash data index");
   const std::filesystem::path parent = path.parent_path();
   if (!parent.empty()) {
     std::error_code error;
     std::filesystem::create_directories(parent, error);
-    if (error)
-      throw std::runtime_error("Cannot create Verthash data directory: " + error.message());
+    if (error) throw std::runtime_error("Cannot create Verthash data directory: " + error.message());
   }
   const auto complete = [&] {
-    if (index == expected_index)
-      return has_expected_hash(path);
+    if (index == expected_index) return has_expected_hash(path);
     std::error_code error;
     return std::filesystem::is_regular_file(path, error) && !error &&
            std::filesystem::file_size(path, error) == graph_nodes(index) * Node{}.size() && !error;
   };
-  if (complete())
-    return;
+  if (complete()) return;
   std::error_code target_error;
   const bool target_exists = std::filesystem::exists(path, target_error);
-  if (target_error)
-    throw std::runtime_error("Cannot access Verthash data file: " + target_error.message());
-  if (target_exists && complete())
-    return;
-  if (target_exists)
-    throw std::runtime_error("Invalid Verthash data file; remove it to regenerate: " +
-                             path.string());
+  if (target_error) throw std::runtime_error("Cannot access Verthash data file: " + target_error.message());
+  if (target_exists && complete()) return;
+  if (target_exists) throw std::runtime_error("Invalid Verthash data file; remove it to regenerate: " + path.string());
 
   // Concurrent first runs may duplicate work, but each writes a private verified temporary and
   // reuses a valid file installed by another process instead of sharing mutable generation state.
   const std::filesystem::path temporary = temporary_path(path);
   try {
-    static constexpr std::array<std::uint8_t, 32> seed = {
-        'V','e','r','t','h','a','s','h',' ','P','r','o','o','f','-','o','f','-','S','p','a','c','e',' ',
-        'D','a','t','a','f','i','l','e'};
+    static constexpr std::array<std::uint8_t, 32> seed = {'V', 'e', 'r', 't', 'h', 'a', 's', 'h', ' ', 'P', 'r',
+                                                          'o', 'o', 'f', '-', 'o', 'f', '-', 'S', 'p', 'a', 'c',
+                                                          'e', ' ', 'D', 'a', 't', 'a', 'f', 'i', 'l', 'e'};
     const Node public_key = sha3_256(seed.data(), seed.size());
     {
       Graph graph(temporary, index, public_key);
@@ -366,8 +334,7 @@ inline void generate(const std::filesystem::path& path, const unsigned index = e
 
 // Honor the explicit dataset path override, otherwise use the working-directory default.
 inline std::filesystem::path selection() {
-  if (const char* configured = std::getenv("MOM_VERTHASH_DATA"); configured && *configured)
-    return configured;
+  if (const char* configured = std::getenv("MOM_VERTHASH_DATA"); configured && *configured) return configured;
   return "verthash.dat";
 }
 

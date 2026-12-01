@@ -29,8 +29,7 @@ TempDirectory make_temp_directory() {
     const std::filesystem::path path =
         base / ("mom-jit-cache-test-" + std::to_string(stamp) + "-" + std::to_string(attempt));
     std::error_code error;
-    if (std::filesystem::create_directory(path, error))
-      return {path};
+    if (std::filesystem::create_directory(path, error)) return {path};
     assert(!error);
   }
   assert(false);
@@ -43,13 +42,11 @@ void test_hash() {
   assert(mom::jit_cache::hash("abc") == mom::jit_cache::hash(std::string("abc")));
 }
 
-unsigned temporary_entries(const std::filesystem::path& parent,
-                           const std::filesystem::path& target) {
+unsigned temporary_entries(const std::filesystem::path& parent, const std::filesystem::path& target) {
   const std::string prefix = target.filename().string() + ".tmp-";
   unsigned entries = 0;
   for (const auto& entry : std::filesystem::directory_iterator(parent)) {
-    if (entry.path().filename().string().compare(0, prefix.size(), prefix) == 0)
-      ++entries;
+    if (entry.path().filename().string().compare(0, prefix.size(), prefix) == 0) ++entries;
   }
   return entries;
 }
@@ -63,9 +60,8 @@ void test_read_write(const std::filesystem::path& root) {
 
   assert(mom::jit_cache::read(root / "missing.bin").empty());
   // A rejected image must fall through to recompilation. A missing image never reaches the driver.
-  assert(mom::jit_cache::load(explicit_path, [&](const char* image) {
-    return std::equal(bytes.begin(), bytes.end(), image);
-  }));
+  assert(mom::jit_cache::load(explicit_path,
+                              [&](const char* image) { return std::equal(bytes.begin(), bytes.end(), image); }));
   // A different worker can publish a new image while this driver is checking the old one.
   const std::vector<char> replacement{'n', 'e', 'w'};
   assert(!mom::jit_cache::load(explicit_path, [&](const char*) {
@@ -73,7 +69,10 @@ void test_read_write(const std::filesystem::path& root) {
     return false;
   }));
   assert(mom::jit_cache::read(explicit_path) == replacement);
-  assert(!mom::jit_cache::load(root / "missing.bin", [](const char*) { assert(false); return true; }));
+  assert(!mom::jit_cache::load(root / "missing.bin", [](const char*) {
+    assert(false);
+    return true;
+  }));
   const std::filesystem::path empty_path = root / "empty.bin";
   {
     std::ofstream stream(empty_path, std::ios::binary);
@@ -155,14 +154,12 @@ void test_concurrent_writes(const std::filesystem::path& root) {
   threads.reserve(writers);
   for (unsigned i = 0; i < writers; ++i) {
     threads.emplace_back([&] {
-      while (!start.load(std::memory_order_acquire))
-        std::this_thread::yield();
+      while (!start.load(std::memory_order_acquire)) std::this_thread::yield();
       mom::jit_cache::write(path, bytes);
     });
   }
   start.store(true, std::memory_order_release);
-  for (auto& thread : threads)
-    thread.join();
+  for (auto& thread : threads) thread.join();
 
   assert(mom::jit_cache::read(path) == bytes);
   unsigned entries = 0;

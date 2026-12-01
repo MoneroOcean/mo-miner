@@ -13,7 +13,7 @@ int main() {
   }
   if (dlopen("mom-forbidden-application.so", RTLD_NOW)) return 87;
   bool isolated = false;
-  std::thread other([&] {isolated = dlerror() == nullptr;});
+  std::thread other([&] { isolated = dlerror() == nullptr; });
   other.join();
   if (!isolated || !dlerror() || dlerror()) return 88;
   void* self = dlopen(nullptr, RTLD_NOW);

@@ -15,8 +15,7 @@ const vectors = [
     job: {
       algo: "nexapow", dev: "gpu1*[intensity=1]", noncebytes: 8, nonceoffset: 40,
       target: "ff".repeat(32),
-      blob_hex: "0a4ac49b2d02e3c8d12c7093255ba7c49624f9c374d9f1c2f8e37c58705e74b0" +
-        "10000000000000001182dc5800000000",
+      blob_hex: "0a4ac49b2d02e3c8d12c7093255ba7c49624f9c374d9f1c2f8e37c58705e74b010000000000000001182dc5800000000",
     },
     expected: "00000042cbc240375242e14641488a0e2dca7b54458a2cea23dc1d2c178bb188",
   },
@@ -58,8 +57,7 @@ const vectors = [
     env: {MOM_C30_TEST_EDGE: "1"},
     job: {
       algo: "c30", dev: "gpu1", proofsize: 42, noncebytes: 8, nonceoffset: 32,
-      blob_hex: "8bbb8897a7967634e15bae662ee23e16e8c85669f3ca0a9e6584f8f4aa41f220" +
-        "d42008d90000001e",
+      blob_hex: "8bbb8897a7967634e15bae662ee23e16e8c85669f3ca0a9e6584f8f4aa41f220d42008d90000001e",
     },
     expected: "c48b882d2d166f29779c36235d4c8e140833a20f387ad915e26cae3fae4be53c",
   },
@@ -70,8 +68,7 @@ const vectors = [
     timeoutMs: 15 * 60 * 1000,
     job: {
       algo: "c30", dev: "gpu1", proofsize: 42, noncebytes: 8, nonceoffset: 32,
-      blob_hex: "8bbb8897a7967634e15bae662ee23e16e8c85669f3ca0a9e6584f8f4aa41f220" +
-        "d42008d90000001e",
+      blob_hex: "8bbb8897a7967634e15bae662ee23e16e8c85669f3ca0a9e6584f8f4aa41f220d42008d90000001e",
     },
     expected: "2028e22aa12ab3b07ec6f0c574b28298565d47d8b02625fbfb85b37da0e9b4e4",
   },
@@ -111,8 +108,7 @@ const vectors = [
       noncebytes: 8,
       nonceoffset: 32,
       target: "ff".repeat(32),
-      blob_hex: "8c03f99c72afad07ad0fe89d28c83a6aad5118558d52a2800fcfaec46bd5d97f" +
-        "95071b0600778435",
+      blob_hex: "8c03f99c72afad07ad0fe89d28c83a6aad5118558d52a2800fcfaec46bd5d97f95071b0600778435",
     },
     expected: "000000000013df09cedb71556c0744d461ab9acb3cce92a4b4ec924be585e704",
   },

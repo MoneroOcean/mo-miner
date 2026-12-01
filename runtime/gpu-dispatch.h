@@ -5,4 +5,4 @@ struct GpuTable;
 const GpuTable& selectedGpu();
 // The event loop must have joined/drained Core workers before retiring their algorithm state.
 void cleanupGpu() noexcept;
-}
+} // namespace mom::runtime

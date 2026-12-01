@@ -360,8 +360,7 @@ int main(int argc, char **argv) {
     /** Compile the actual patched body; mocks supply dependencies, not loader decisions.
      * @param {string} bodyText @param {string[]} defines @param {string} scenario */
     const run = (bodyText, defines, scenario) => {
-      const tag = (defines.join("_") || "dynamic") + "-" + scenario +
-        "-" + (bodyText === body ? "applied" : "broken");
+      const tag = (defines.join("_") || "dynamic") + "-" + scenario + "-" + (bodyText === body ? "applied" : "broken");
       const file = path.join(root, "loader-" + tag + ".cpp"), executable = path.join(root, "loader-" + tag);
       fs.writeFileSync(file, prefix + bodyText + suffix);
       const warningFlags = bodyText === body ? [] : ["-Wno-unused-but-set-variable"];

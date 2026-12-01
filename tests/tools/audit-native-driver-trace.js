@@ -8,12 +8,11 @@ const {auditNativeTrace, auditNativeHeaders, isLibraryPath} = require("../../scr
  * The inspector independently validates every search root before this helper is used.
  * @param {string[]} search @param {string} origin @param {string} name */
 function librarySearches(search, origin, name) {
-  return search.flatMap(value => value.split(":"))
-    .flatMap(value => {
-      const directory = value.replace(/\$\{ORIGIN\}|\$ORIGIN(?=\/|$)/g, origin);
-      const prefix = directory ? directory.replace(/\/$/, "") + "/" : "";
-      return [prefix + name, ...[4, 3, 2].map(level => prefix + `glibc-hwcaps/x86-64-v${level}/` + name)];
-    });
+  return search.flatMap(value => value.split(":")).flatMap(value => {
+    const directory = value.replace(/\$\{ORIGIN\}|\$ORIGIN(?=\/|$)/g, origin);
+    const prefix = directory ? directory.replace(/\/$/, "") + "/" : "";
+    return [prefix + name, ...[4, 3, 2].map(level => prefix + `glibc-hwcaps/x86-64-v${level}/` + name)];
+  });
 }
 
 /** Failed lookups include dlopen entrypoints, ordinary loader paths and the literal alias

@@ -192,9 +192,7 @@ void* mock_dlsym(void*,const char*);
     } finally {
       childProcess.spawnSync = originalSpawnSync;
       delete require.cache[policyPath];
-      if (previousModule) {
-        require.cache[policyPath] = previousModule;
-      }
+      if (previousModule) {require.cache[policyPath] = previousModule;}
     }
   }
 
@@ -324,22 +322,14 @@ void* mock_dlsym(void*,const char*);
 
     test("NVIDIA capability overrides accept canonical forms and reject malformed values", () => {
     /** @type {[string, number][]} */
-      const accepted = [
-        ["7", 70], ["7.0", 70], ["70", 70], ["12.0", 120], ["120", 120],
-        ["  7.5 \t", 75],
-      ];
+      const accepted = [["7", 70], ["7.0", 70], ["70", 70], ["12.0", 120], ["120", 120], ["  7.5 \t", 75]];
       /** @type {string[]} */
-      const rejected = [
-        "0", "0.0", "0.7", "-7", "7.", "7.00", "7.5.0", ".5", "1e2",
-        "9007199254740992",
-      ];
+      const rejected = ["0", "0.0", "0.7", "-7", "7.", "7.00", "7.5.0", ".5", "1e2", "9007199254740992"];
       const {policy, calls} = loadPolicy({status: 0, stdout: "", stderr: ""});
       /** @type {Record<string, number | null>} */
       const acceptedValues = {};
       for (const [value, expected] of accepted) {
-        acceptedValues[value] = policy.nvidiaComputeCapability({
-          MOM_NVIDIA_COMPUTE_CAPABILITY: value,
-        });
+        acceptedValues[value] = policy.nvidiaComputeCapability({MOM_NVIDIA_COMPUTE_CAPABILITY: value});
         assert.equal(acceptedValues[value], expected, value);
       }
       for (const value of rejected) {
@@ -379,12 +369,8 @@ void* mock_dlsym(void*,const char*);
         const [call] = calls;
         assert.ok(call);
         assert.equal(call.command, "nvidia-smi");
-        assert.deepEqual(call.args, [
-          "--query-gpu=compute_cap", "--format=csv,noheader,nounits",
-        ]);
-        assert.deepEqual(call.options, {
-          encoding: "utf8", timeout: 2000, windowsHide: true,
-        });
+        assert.deepEqual(call.args, ["--query-gpu=compute_cap", "--format=csv,noheader,nounits"]);
+        assert.deepEqual(call.options, {encoding: "utf8", timeout: 2000, windowsHide: true});
       }
     });
 
@@ -480,9 +466,7 @@ void* mock_dlsym(void*,const char*);
         try {
           assert.equal(policy.nvidiaComputeCapability({}), null);
           assert.equal(policy.nvidiaComputeCapability({MOM_GPU_INDEX: "0"}), null);
-          const worker = policy.workerEnv("etchash", {
-            MOM_GPU_BACKEND: "nvidia", MOM_NATIVE_DIR: root,
-          }, "linux");
+          const worker = policy.workerEnv("etchash", {MOM_GPU_BACKEND: "nvidia", MOM_NATIVE_DIR: root}, "linux");
           assert.equal(worker["MOM_SYCL_COMPILER"], "acpp-cuda");
           const nativePath = worker["MOM_NATIVE_PATH"];
           assert.ok(nativePath);
@@ -569,8 +553,7 @@ void* mock_dlsym(void*,const char*);
     test("invalid explicit NVIDIA indices never fall back to another GPU", () => {
       const {policy, calls} = loadPolicy({status: 0, stdout: "7.0\n8.0\n", stderr: ""});
       for (const index of ["-1", "no", "1024"]) {
-        assert.throws(() => policy.nvidiaComputeCapability({MOM_GPU_INDEX: index}),
-          /Invalid MOM_GPU_INDEX/);
+        assert.throws(() => policy.nvidiaComputeCapability({MOM_GPU_INDEX: index}), /Invalid MOM_GPU_INDEX/);
       }
       assert.equal(calls.length, 0);
     });
@@ -629,8 +612,7 @@ void* mock_dlsym(void*,const char*);
     test("NVIDIA routing keeps legacy and modern compiler choices across configured algorithms", () => {
       const {policy, calls} = loadPolicy({status: 0, stdout: "", stderr: ""});
       const config = policy.parse();
-      const algorithms = [...new Set(config.policies
-        .filter(({gpu}) => gpu === "nvidia")
+      const algorithms = [...new Set(config.policies.filter(({gpu}) => gpu === "nvidia")
         .flatMap(({overrides}) => Object.keys(overrides)))].sort();
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-nvidia-routing-"));
       for (const artifact of Object.values(config.artifacts)) {
@@ -693,20 +675,14 @@ void* mock_dlsym(void*,const char*);
   /** @typedef {{root: string, bin: string, launcher: string}} LinuxLauncherFixture */
   /** @typedef {{line: string, expression: string}} WindowsBootstrap */
 
-  const linuxLauncherSourcePath = path.join(
-    __dirname, "..", "scripts", "package-linux-combined.sh",
-  );
-  const windowsLauncherSourcePath = path.join(
-    __dirname, "..", "scripts", "package-windows.ps1",
-  );
+  const linuxLauncherSourcePath = path.join(__dirname, "..", "scripts", "package-linux-combined.sh");
+  const windowsLauncherSourcePath = path.join(__dirname, "..", "scripts", "package-windows.ps1");
 
   /** @returns {string} */
   function extractLinuxLauncher() {
     const source = fs.readFileSync(linuxLauncherSourcePath, "utf8");
     const match = source.match(/cat\s*>\s*"\$package_dir\/mom"\s*<<\s*'EOF'\r?\n([\s\S]*?)\r?\nEOF\r?$/m);
-    if (!match || match[1] === undefined) {
-      throw new Error("Linux release launcher heredoc was not found");
-    }
+    if (!match || match[1] === undefined) {throw new Error("Linux release launcher heredoc was not found");}
     return match[1];
   }
 
@@ -715,9 +691,7 @@ void* mock_dlsym(void*,const char*);
     const source = fs.readFileSync(windowsLauncherSourcePath, "utf8");
     // The single-quoted here-string written to the package's mom.cmd is the emitted launcher.
     const hereString = source.match(/@'\r?\n([\s\S]*?)\r?\n'@[^\r\n]*"\$packageDir[\\/]mom\.cmd"/);
-    if (!hereString || hereString[1] === undefined) {
-      throw new Error("Windows mom.cmd here-string was not found");
-    }
+    if (!hereString || hereString[1] === undefined) {throw new Error("Windows mom.cmd here-string was not found");}
     return hereString[1];
   }
 
@@ -727,9 +701,7 @@ void* mock_dlsym(void*,const char*);
       candidate.includes("MOM_VENDOR_RUNTIME") && candidate.includes(' -e "'));
     if (!line) {throw new Error("Windows NVIDIA -e launcher line was not found");}
     const expression = line.match(/-e "([^"]+)"/);
-    if (!expression || expression[1] === undefined) {
-      throw new Error("Windows NVIDIA -e expression was not found");
-    }
+    if (!expression || expression[1] === undefined) {throw new Error("Windows NVIDIA -e expression was not found");}
     return {line, expression: expression[1]};
   }
 
@@ -780,11 +752,7 @@ exit "\${FAKE_SMI_STATUS:-0}"
     env["PATH"] = `${fixture.bin}${path.delimiter}${process.env["PATH"] || ""}`;
     env["MOM_GPU_BACKEND"] = "nvidia";
     for (const [key, value] of Object.entries(overrides)) {
-      if (value === undefined) {
-        delete env[key];
-      } else {
-        env[key] = value;
-      }
+      if (value === undefined) {delete env[key];} else {env[key] = value;}
     }
     const result = childProcess.spawnSync(fixture.launcher, [], {
       cwd: fixture.root, encoding: "utf8", env, timeout: 10000,
@@ -832,10 +800,7 @@ exit "\${FAKE_SMI_STATUS:-0}"
   /** @param {string} expression @param {Record<string, string | undefined>} overrides @returns {LauncherRun} */
   function runWindowsBootstrapExpression(expression, overrides) {
   /** @type {NodeJS.ProcessEnv} */
-    const env = {...process.env,
-      MOM_DIR: `${path.resolve(__dirname, "..")}${path.sep}`,
-      MOM_GPU_BACKEND: "nvidia",
-    };
+    const env = {...process.env, MOM_DIR: `${path.resolve(__dirname, "..")}${path.sep}`, MOM_GPU_BACKEND: "nvidia"};
     for (const name of ["MOM_GPU_INDEX", "MOM_NVIDIA_COMPUTE_CAPABILITY", "CUDA_VISIBLE_DEVICES",
       "HIP_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "FAKE_SMI_OUTPUT", "FAKE_SMI_STATUS", "FAKE_SMI_ERROR"]) {
       delete env[name];
@@ -880,9 +845,7 @@ exit "\${FAKE_SMI_STATUS:-0}"
         const cohorts = [["intel", "oneapi"], ["intel_igpu", "dpcpp-opencl"],
           ["INTEL", "oneapi"], ["InTeL_iGpU", "dpcpp-opencl"]];
         for (const [backend, worker] of cohorts) {
-          const fields = launcherFields(runLinuxLauncher(fixture, {
-            MOM_GPU_BACKEND: backend, MOM_GPU_INDEX: "0002",
-          }));
+          const fields = launcherFields(runLinuxLauncher(fixture, {MOM_GPU_BACKEND: backend, MOM_GPU_INDEX: "0002"}));
           assertLauncherAddon(fields, worker, backend);
           assert.equal(fields.gpuBackend, backend.toLowerCase());
           assert.equal(fields.gpuIndex, "2");
@@ -917,9 +880,7 @@ exit "\${FAKE_SMI_STATUS:-0}"
           ["8.0", "dpcpp"], ["80", "dpcpp"], ["12.0", "dpcpp"], ["120", "dpcpp"],
         ];
         for (const [hint, addon] of legacyHints) {
-          const fields = launcherFields(runLinuxLauncher(fixture, {
-            MOM_NVIDIA_COMPUTE_CAPABILITY: hint,
-          }));
+          const fields = launcherFields(runLinuxLauncher(fixture, {MOM_NVIDIA_COMPUTE_CAPABILITY: hint}));
           assertLauncherAddon(fields, addon, `capability ${hint}`);
           if (addon === "acpp-cuda") {
             assert.equal(fields.selector, "", hint);
@@ -930,13 +891,9 @@ exit "\${FAKE_SMI_STATUS:-0}"
           }
         }
 
-        const malformed = [
-          "0", "7.00", "n/a", "8junk", "9007199254740992", String.raw`8\.0`, String.raw`\x38.0`,
-        ];
+        const malformed = ["0", "7.00", "n/a", "8junk", "9007199254740992", String.raw`8\.0`, String.raw`\x38.0`];
         for (const hint of malformed) {
-          const result = runLinuxLauncher(fixture, {
-            MOM_NVIDIA_COMPUTE_CAPABILITY: hint,
-          });
+          const result = runLinuxLauncher(fixture, {MOM_NVIDIA_COMPUTE_CAPABILITY: hint});
           assert.equal(result.error, undefined);
           assert.equal(result.status, 2, hint);
           assert.match(result.stderr, /Invalid MOM_NVIDIA_COMPUTE_CAPABILITY/);
@@ -982,9 +939,7 @@ exit "\${FAKE_SMI_STATUS:-0}"
         assert.equal(selectedEight.cudaVisible, "8");
         assert.equal(selectedEight.gpuIndex, "0");
 
-        const delayed = launcherFields(runLinuxLauncher(fixture, {
-          FAKE_SMI_OUTPUT: "12.0\n", FAKE_SMI_DELAY: "3",
-        }));
+        const delayed = launcherFields(runLinuxLauncher(fixture, {FAKE_SMI_OUTPUT: "12.0\n", FAKE_SMI_DELAY: "3"}));
         assertLauncherAddon(delayed, "acpp-cuda", "two-second query timeout");
 
         const explicitAddon = runLinuxLauncher(fixture, {
@@ -1012,9 +967,7 @@ exit "\${FAKE_SMI_STATUS:-0}"
             const isolated = launcherFields(runLinuxLauncher(fixture, {...base, MOM_GPU_INDEX: "2"}));
             assert.equal(isolated.gpuIndex, "0");
             assert.equal(gpu === "nvidia" ? isolated.cudaVisible : isolated.hipVisible, "2");
-            if (gpu === "nvidia" && !rows.includes("7.0")) {
-              assert.equal(isolated.selector, "cuda:0");
-            }
+            if (gpu === "nvidia" && !rows.includes("7.0")) {assert.equal(isolated.selector, "cuda:0");}
             for (const mask of ["", "-1", "1,0", "0,2,-1,1", "999,0", "GPU-a,GPU-b"]) {
               const unchanged = launcherFields(runLinuxLauncher(fixture, {...base, [visible]: mask}));
               assert.equal(gpu === "nvidia" ? unchanged.cudaVisible : unchanged.hipVisible, mask);
@@ -1031,9 +984,7 @@ exit "\${FAKE_SMI_STATUS:-0}"
               assert.equal(gpu === "nvidia" ? preserved.cudaVisible : preserved.hipVisible, mask);
               assert.equal(preserved.gpuIndex, "0");
               assert.equal(preserved.cudaOrder, "PCI_BUS_ID");
-              const outOfVisibleRange = runLinuxLauncher(fixture, {
-                ...base, [visible]: mask, MOM_GPU_INDEX: "1",
-              });
+              const outOfVisibleRange = runLinuxLauncher(fixture, {...base, [visible]: mask, MOM_GPU_INDEX: "1"});
               assert.equal(outOfVisibleRange.error, undefined);
               assert.equal(outOfVisibleRange.status, 2);
               assert.equal(outOfVisibleRange.stdout, "");

@@ -35,8 +35,7 @@ void check_batch(const unsigned batch) {
             "last group stays inside allocated hashes");
 
     // Exhaust small launches; integer-limit cases above need no huge allocation or GPU.
-    if (padded > 2048)
-      continue;
+    if (padded > 2048) continue;
     std::vector<unsigned> lanes(padded * cn_gpu_lanes_per_hash);
     for (uint64_t group = 0; group < groups; ++group) {
       for (unsigned lid = 0; lid < group_size; ++lid) {
@@ -44,34 +43,28 @@ void check_batch(const unsigned batch) {
         const unsigned lane = lid % cn_gpu_lanes_per_hash;
         const uint64_t hash = group * hashes_per_group + sub;
         require(hash < padded, "no unallocated padding hash");
-        require(sub * cn_gpu_lanes_per_hash + lane < group_size,
-                "local-memory slice stays inside workgroup");
+        require(sub * cn_gpu_lanes_per_hash + lane < group_size, "local-memory slice stays inside workgroup");
         ++lanes[hash * cn_gpu_lanes_per_hash + lane];
       }
     }
-    for (const unsigned count : lanes)
-      require(count == 1, "every hash lane executes exactly once");
+    for (const unsigned count : lanes) require(count == 1, "every hash lane executes exactly once");
   }
 }
 
-void check_intel_batch(const unsigned compute_units, const bool native_width8,
-                       const uint64_t global_mem, const uint64_t max_alloc,
-                       const unsigned requested, const unsigned expected,
+void check_intel_batch(const unsigned compute_units, const bool native_width8, const uint64_t global_mem,
+                       const uint64_t max_alloc, const unsigned requested, const unsigned expected,
                        const char* const label) {
   constexpr uint64_t reserve = 512ULL << 20;
   constexpr uint64_t scratch_bytes = 2ULL << 20;
   constexpr uint64_t bytes_per_hash = scratch_bytes + 200 + 135 + 32;
-  const unsigned batch = cn_gpu_intel_level_zero_batch(
-      compute_units, native_width8, global_mem, max_alloc, requested);
+  const unsigned batch = cn_gpu_intel_level_zero_batch(compute_units, native_width8, global_mem, max_alloc, requested);
   require(batch == expected, label);
-  if (!batch)
-    return;
+  if (!batch) return;
   const unsigned padded = cn_gpu_padded_batch(batch);
   require(padded != 0, "Intel batch padding does not overflow");
   require(static_cast<uint64_t>(padded) * scratch_bytes <= max_alloc,
           "padded Intel scratch fits the largest allocation");
-  require(global_mem > reserve &&
-              static_cast<uint64_t>(padded) * bytes_per_hash <= global_mem - reserve,
+  require(global_mem > reserve && static_cast<uint64_t>(padded) * bytes_per_hash <= global_mem - reserve,
           "padded Intel buffers fit after the memory reserve");
 }
 
@@ -96,10 +89,8 @@ int main() {
             "required OpenCL takes priority over width tuning");
   require(cn_gpu_padded_batch(0) == 0, "reject empty batch");
   require(cn_gpu_padded_batch(max_batch) == 0, "reject overflowing padding");
-  for (unsigned batch = 1; batch <= 65; ++batch)
-    check_batch(batch);
-  for (const unsigned batch : std::array<unsigned, 7>{
-           1535, 1536, 1537, 2047, 2048, max_batch - 2, max_batch - 1})
+  for (unsigned batch = 1; batch <= 65; ++batch) check_batch(batch);
+  for (const unsigned batch : std::array<unsigned, 7>{1535, 1536, 1537, 2047, 2048, max_batch - 2, max_batch - 1})
     check_batch(batch);
 
   check_intel_batch(512, true, 16 * GiB, 8 * GiB, 0, 4096, "native width8 uses eight hashes/EU");
@@ -114,14 +105,12 @@ int main() {
   check_intel_batch(512, true, 16 * GiB, GiB, 0, 512, "clamp scratch to maximum allocation");
   check_intel_batch(512, true, reserve + bytes_per_hash, 8 * GiB, 0, 0,
                     "one hash of capacity cannot fit its even padding");
-  check_intel_batch(512, true, 16 * GiB, scratch_bytes, 0, 0,
-                    "one scratch allocation cannot fit even padding");
+  check_intel_batch(512, true, 16 * GiB, scratch_bytes, 0, 0, "one scratch allocation cannot fit even padding");
   for (const bool needs_opencl : {false, true}) {
     for (const bool all_width8 : {false, true}) {
       const char* const backend = cn_gpu_intel_backend(needs_opencl, all_width8);
       const bool native_width8 = std::strcmp(backend, "sycl-native") == 0;
-      check_intel_batch(512, native_width8, 16 * GiB, 8 * GiB, 0,
-                        !needs_opencl && all_width8 ? 4096 : 1536,
+      check_intel_batch(512, native_width8, 16 * GiB, 8 * GiB, 0, !needs_opencl && all_width8 ? 4096 : 1536,
                         "mixed, unknown, or required-OpenCL transport stays shallow");
     }
   }
@@ -132,9 +121,8 @@ int main() {
                       "explicit unsigned limit leaves room for padding");
   }
   for (const unsigned requested : {0U, 1U, 23U, 24U, 25U, max_batch}) {
-    check_intel_batch(512, true, reserve + 25 * bytes_per_hash, 25 * scratch_bytes,
-                      requested, requested && requested < 24 ? requested : 24,
-                      "odd override is bounded by padded capacity");
+    check_intel_batch(512, true, reserve + 25 * bytes_per_hash, 25 * scratch_bytes, requested,
+                      requested && requested < 24 ? requested : 24, "odd override is bounded by padded capacity");
   }
 
   std::puts("CN/GPU launch host test passed");

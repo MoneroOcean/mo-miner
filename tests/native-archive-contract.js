@@ -75,9 +75,7 @@ function fixture(t, platform = hostPlatform) {
           fs.unlinkSync(path.join(options.cwd, noticeName)); fs.linkSync(path.join(options.cwd, archiveExecutableName), path.join(options.cwd, noticeName));
         } else if (state.corrupt === "symlink") {
           fs.unlinkSync(path.join(options.cwd, noticeName)); fs.symlinkSync(archiveExecutableName, path.join(options.cwd, noticeName));
-        } else if (state.corrupt === "setuid") {
-          fs.chmodSync(path.join(options.cwd, archiveExecutableName), 0o4755);
-        }
+        } else if (state.corrupt === "setuid") {fs.chmodSync(path.join(options.cwd, archiveExecutableName), 0o4755);}
         return {status: 0, stdout: "", stderr: ""};
       }
       if (command === process.execPath) {

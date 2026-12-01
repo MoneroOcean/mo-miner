@@ -89,8 +89,7 @@ unsigned equihash192_7_intensity(const sycl::device& device) {
 class GenerationTestKernel;
 
 // Return the first personalized device hash as a bounded generation guard, without solving.
-static int run_generation_test(const std::string& device_name, const std::uint8_t* input,
-                               std::uint8_t* output) {
+static int run_generation_test(const std::string& device_name, const std::uint8_t* input, std::uint8_t* output) {
   using Spec = direct::Spec;
   std::array<std::uint8_t, Spec::header_length> header;
   std::array<std::uint8_t, Spec::hash_length> digest{};
@@ -103,8 +102,7 @@ static int run_generation_test(const std::string& device_name, const std::uint8_
       handler.single_task<GenerationTestKernel>([=] {
         std::uint8_t value[Spec::hash_length];
         mom_equihash::hash_index<Spec>(header.data(), 0, value);
-        for (unsigned i = 0; i < Spec::hash_length; ++i)
-          result[i] = value[i];
+        for (unsigned i = 0; i < Spec::hash_length; ++i) result[i] = value[i];
       });
     });
   }
@@ -115,25 +113,21 @@ static int run_generation_test(const std::string& device_name, const std::uint8_
 struct State {
   std::mutex mutex;
   Solver solver;
-  explicit State(const std::string& device_name) : solver(get_dev(device_name)) {
-  }
+  explicit State(const std::string& device_name) : solver(get_dev(device_name)) {}
 };
 
 // Release cached device solvers at ordered shutdown without propagating late runtime failures.
-void equihash192_7_cleanup_states() noexcept {
-  clearPersistentDeviceStates<State>("equihash192_7");
-}
+void equihash192_7_cleanup_states() noexcept { clearPersistentDeviceStates<State>("equihash192_7"); }
 
 } // namespace mom_equihash192_7
 
 // Solve one header and emit bounded count-prefixed canonical proofs; mining alone filters the target.
 int equihash192_7(unsigned, std::uint32_t, const std::uint8_t* input, const unsigned input_size,
-                  std::uint8_t* solution_out, std::uint64_t*, const std::uint8_t* target,
-                  const unsigned intensity, const bool is_test, const bool is_benchmark,
-                  const std::string& device_name) {
+                  std::uint8_t* solution_out, std::uint64_t*, const std::uint8_t* target, const unsigned intensity,
+                  const bool is_test, const bool is_benchmark, const std::string& device_name) {
   using Spec = mom_equihash192_7::direct::Spec;
-  mom_equihash::pow::require_entry("equihash192_7", input, input_size, Spec::header_length,
-                                   solution_out, target, intensity, is_test, is_benchmark);
+  mom_equihash::pow::require_entry("equihash192_7", input, input_size, Spec::header_length, solution_out, target,
+                                   intensity, is_test, is_benchmark);
   // Test mode checks generation unless MOM_EQUIHASH192_7_SOLVE requests the full solve.
   if (is_test && !mom_env_flag("MOM_EQUIHASH192_7_SOLVE").value_or(false))
     return mom_equihash192_7::run_generation_test(device_name, input, solution_out);
@@ -142,7 +136,6 @@ int equihash192_7(unsigned, std::uint32_t, const std::uint8_t* input, const unsi
   std::uint8_t header[Spec::header_length];
   std::memcpy(header, input, sizeof(header));
   auto solutions = state.solver.run(header);
-  return static_cast<int>(mom_equihash::pow::emit_solutions(
-      solutions, Spec::solution_length, is_test, is_benchmark, header, sizeof(header), target,
-      solution_out));
+  return static_cast<int>(mom_equihash::pow::emit_solutions(solutions, Spec::solution_length, is_test, is_benchmark,
+                                                            header, sizeof(header), target, solution_out));
 }

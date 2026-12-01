@@ -27,8 +27,7 @@ const prefix = "MOM_WORKER_MESSAGE ";
  * value: {plain_proof?: string, message?: string, fatal?: boolean, [key: string]: unknown}}} FixtureEvent */
 /** @param {import("node:test").TestContext} t @param {string} [transport] */
 function fixture(t, transport = "subprocess") {
-  const saved = {spawn: cp.spawn, fork: cluster.fork, env: process.env,
-    opt: global.opt, stdout: process.stdout.write};
+  const saved = {spawn: cp.spawn, fork: cluster.fork, env: process.env, opt: global.opt, stdout: process.stdout.write};
   assert.ok(cluster.workers);
   const clusterWorkers = cluster.workers;
   process.env = {...process.env};
@@ -127,16 +126,12 @@ test.describe("Worker preparation and proof envelope safety", {concurrency: fals
           return retired;
         };
         const getDevThreads = f.h.get_dev_threads;
-        if (failure === "device") {
-          f.h.get_dev_threads = require("../helper").get_dev_threads;
-        }
+        if (failure === "device") {f.h.get_dev_threads = require("../helper").get_dev_threads;}
         /** @type {FixtureEvent[]} */
         const replacements = [];
         assert.throws(() => f.h.recreate_threads(failure === "device" ? "cpu^0" : "cpu",
           message => replacements.push(message), (_dev, index) => {
-            if (index === (failure === "first-env" ? 0 : 1)) {
-              throw new Error("incompatible donation tuning");
-            }
+            if (index === (failure === "first-env" ? 0 : 1)) {throw new Error("incompatible donation tuning");}
             return {};
           }));
         f.h.get_dev_threads = getDevThreads;
@@ -192,9 +187,7 @@ test.describe("Worker preparation and proof envelope safety", {concurrency: fals
       if (mode === "envelope-cap") {
         f.wire(result("A".repeat(1024 * 1024), 0, {other: "x".repeat(MAX_PROOF_EVENT_OVERHEAD)}));
       }
-      if (mode === "non-proof") {
-        f.wire({type: "hashrate", thread_id: 0, value: {other: "x".repeat(1024 * 1024)}});
-      }
+      if (mode === "non-proof") {f.wire({type: "hashrate", thread_id: 0, value: {other: "x".repeat(1024 * 1024)}});}
       if (mode === "pending-ordinary") {f.workers[0].stdout.write("x".repeat(1024 * 1024 + 1));}
       if (mode === "pending-ipc") {
         f.workers[0].stdout.write(prefix + "x".repeat(MAX_PEARL_PROOF_BASE64 + MAX_PROOF_EVENT_OVERHEAD));

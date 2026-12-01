@@ -28,7 +28,7 @@ struct steady_clock {
   }
 };
 using std::chrono::duration;
-}
+} // namespace fixture_clock
 struct Control {
   std::vector<int> calls;
   unsigned fast_created = 0, active_fast = 0, active_safe = 0, fast_calls = 0;
@@ -48,7 +48,8 @@ struct Control {
     report.stage_ms.fill(call);
     if (!empty) {
       Solution a{}, b{};
-      a.encoded = {1, 2}; b.encoded = {3, 4};
+      a.encoded = {1, 2};
+      b.encoded = {3, 4};
       report.solutions = partition ? std::vector<Solution>{b, a} : std::vector<Solution>{a, b};
     }
     if ((!safe && static_cast<int>(call) == mismatch_call) || (safe && safe_mismatch)) {
@@ -64,7 +65,9 @@ struct Control {
     return report;
   }
 };
-struct Device { bool cuda; };
+struct Device {
+  bool cuda;
+};
 struct Queue {
   Control* control;
   bool cuda;
@@ -77,7 +80,8 @@ struct FastSession {
   bool cuda_partition_ = false;
   FastSession(Queue queue, const SessionOptions&) : control(*queue.control) {
     require(!control.active_fast && !control.active_safe, "overlapping arenas");
-    ++control.fast_created; ++control.active_fast;
+    ++control.fast_created;
+    ++control.active_fast;
   }
   ~FastSession() { --control.active_fast; }
 #ifdef MOM_SYCL_ADAPTIVECPP_CUDA
@@ -126,8 +130,9 @@ static void expect_calls(const MiningState& state, std::initializer_list<int> ex
 }
 
 static void expect_runtime_fault(MiningState& state, bool safe = false) {
-  try { state.run(header, safe); }
-  catch (const std::runtime_error& error) {
+  try {
+    state.run(header, safe);
+  } catch (const std::runtime_error& error) {
     require(std::string(error.what()) == (safe ? "safe runtime fault" : "fast runtime fault"),
             "runtime fault replaced");
     return;
@@ -138,8 +143,8 @@ static void expect_runtime_fault(MiningState& state, bool safe = false) {
 static void checks() {
   MiningState base;
   const auto first = base.run(header, false);
-  require(first.root_count == 1 && first.device_bytes == 1001 && first.flat_counts[0] == 1 &&
-          first.stage_ms[0] == 1 && first.solutions.front().encoded[0] == 1,
+  require(first.root_count == 1 && first.device_bytes == 1001 && first.flat_counts[0] == 1 && first.stage_ms[0] == 1 &&
+              first.solutions.front().encoded[0] == 1,
           "selector did not return the original flat report");
 #ifdef MOM_SYCL_ADAPTIVECPP_CUDA
   expect_calls(base, {0, 1, 0, 1, 1, 0});
@@ -153,18 +158,20 @@ static void checks() {
     threshold.run(header, false);
     require(threshold.cuda_schedule_ == (flat == 1.05 ? 1 : 0), "five-percent boundary or warmup bias");
   }
-  for (int step = 2; step <= 6; ++step) for (int kind = 0; kind < 3; ++kind) {
-    MiningState mismatch;
-    mismatch.control.mismatch_call = step; mismatch.control.mismatch_kind = kind;
-    const auto report = mismatch.run(header, false);
-    require(report.status == SessionStatus::device_error &&
-            report.error == "ZHash CUDA scheduling proof mismatch", "full proof/status mismatch ignored");
-    require(mismatch.cuda_schedule_ == -1 && mismatch.control.fast_calls == static_cast<unsigned>(step),
-            "proof mismatch cached or continued");
-  }
+  for (int step = 2; step <= 6; ++step)
+    for (int kind = 0; kind < 3; ++kind) {
+      MiningState mismatch;
+      mismatch.control.mismatch_call = step;
+      mismatch.control.mismatch_kind = kind;
+      const auto report = mismatch.run(header, false);
+      require(report.status == SessionStatus::device_error && report.error == "ZHash CUDA scheduling proof mismatch",
+              "full proof/status mismatch ignored");
+      require(mismatch.cuda_schedule_ == -1 && mismatch.control.fast_calls == static_cast<unsigned>(step),
+              "proof mismatch cached or continued");
+    }
   for (unsigned step = 2; step < 6; ++step)
-    for (double invalid : {0., -1., std::numeric_limits<double>::infinity(),
-                            std::numeric_limits<double>::quiet_NaN()}) {
+    for (double invalid :
+         {0., -1., std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
       MiningState timing;
       fixture_clock::elapsed[step] = invalid;
       timing.run(header, false);
@@ -187,10 +194,11 @@ static void checks() {
     require(device.cuda_schedule_ == -1 && device.control.fast_calls == static_cast<unsigned>(step),
             "device fault cached or continued");
     MiningState overflow;
-    overflow.control.fault_call = step; overflow.control.fault = SessionStatus::capacity_overflow;
+    overflow.control.fault_call = step;
+    overflow.control.fault = SessionStatus::capacity_overflow;
     require(overflow.run(header, false).status == SessionStatus::solved, "bounded overflow did not retry");
     require(overflow.cuda_schedule_ == 0 && !overflow.fast_session->cuda_partition_ &&
-            overflow.control.fast_calls == static_cast<unsigned>(step) && overflow.control.calls.back() == 2,
+                overflow.control.fast_calls == static_cast<unsigned>(step) && overflow.control.calls.back() == 2,
             "overflow did not stop calibration with conservative retry");
     overflow.run(header, false);
     require(overflow.control.calls.back() == 0, "overflow fallback choice not cached");
@@ -211,34 +219,44 @@ static void checks() {
   }
   for (int choice : {0, 1}) {
     MiningState later;
-    later.cuda_schedule_ = choice; later.fast_session.reset(); later.create_fast_session();
+    later.cuda_schedule_ = choice;
+    later.fast_session.reset();
+    later.create_fast_session();
 #ifdef MOM_SYCL_ADAPTIVECPP_CUDA
     const int effective_choice = choice;
     require(later.fast_session->cuda_partition_ == (choice == 1), "recreated session lost preference");
 #else
     const int effective_choice = 0;
 #endif
-    later.control.fault_call = 1; later.control.fault = SessionStatus::capacity_overflow;
+    later.control.fault_call = 1;
+    later.control.fault = SessionStatus::capacity_overflow;
     later.run(header, false);
     expect_calls(later, {effective_choice, 2});
     require(later.fast_session != nullptr, "successful safe retry failed to restore fast session");
     later.run(header, false);
     require(later.control.calls.back() == effective_choice, "safe retry lost cached schedule");
     MiningState device;
-    device.cuda_schedule_ = choice; device.fast_session.reset(); device.create_fast_session();
+    device.cuda_schedule_ = choice;
+    device.fast_session.reset();
+    device.create_fast_session();
     device.control.fault_call = 1;
     const auto device_report = device.run(header, true);
     require(device_report.status == SessionStatus::device_error && device_report.error == "fast reported fault" &&
-            device.cuda_schedule_ == choice, "cached device fault changed preference or was masked");
+                device.cuda_schedule_ == choice,
+            "cached device fault changed preference or was masked");
     expect_calls(device, {effective_choice});
     MiningState runtime;
-    runtime.cuda_schedule_ = choice; runtime.fast_session.reset(); runtime.create_fast_session();
+    runtime.cuda_schedule_ = choice;
+    runtime.fast_session.reset();
+    runtime.create_fast_session();
     runtime.control.throw_call = 1;
     expect_runtime_fault(runtime);
     expect_calls(runtime, {effective_choice});
     for (auto status : {SessionStatus::device_error, SessionStatus::capacity_overflow}) {
       MiningState failure;
-      failure.cuda_schedule_ = choice; failure.fast_session.reset(); failure.create_fast_session();
+      failure.cuda_schedule_ = choice;
+      failure.fast_session.reset();
+      failure.create_fast_session();
       failure.control.safe_status = status;
       const auto report = failure.run(header, true);
       require(report.status == status && report.error == "safe reported fault", "safe fault overwritten");
@@ -262,6 +280,10 @@ static void checks() {
 }
 
 int main() {
-  try { checks(); }
-  catch (const std::exception& error) { std::fprintf(stderr, "FAIL: %s\n", error.what()); return 1; }
+  try {
+    checks();
+  } catch (const std::exception& error) {
+    std::fprintf(stderr, "FAIL: %s\n", error.what());
+    return 1;
+  }
 }

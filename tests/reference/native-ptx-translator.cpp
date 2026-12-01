@@ -18,10 +18,11 @@
 // This is evidence output only: neither the translator nor its resolver reads these files.
 class RecordedTranslator : public hipsycl::compiler::LLVMToPtxTranslator {
   std::string filename;
+
 public:
-  RecordedTranslator(const std::vector<std::string> &kernels, std::string file)
+  RecordedTranslator(const std::vector<std::string>& kernels, std::string file)
       : LLVMToPtxTranslator(kernels), filename(std::move(file)) {}
-  bool translateToBackendFormat(llvm::Module &module, std::string &out) override {
+  bool translateToBackendFormat(llvm::Module& module, std::string& out) override {
     std::string bytes;
     llvm::raw_string_ostream stream(bytes);
     llvm::WriteBitcodeToFile(module, stream);
@@ -32,49 +33,57 @@ public:
   }
 };
 
-static void compile(const char *directory, unsigned sm, unsigned version, bool fast, bool full,
-                    const std::string &fault = {}, const std::string &library = {}) {
+static void compile(const char* directory, unsigned sm, unsigned version, bool fast, bool full,
+                    const std::string& fault = {}, const std::string& library = {}) {
   llvm::LLVMContext context;
   llvm::SMDiagnostic diagnostic;
   // Assembly parsing requires a trailing sentinel; executable byte resources are length-delimited.
   auto input = llvm::MemoryBuffer::getMemBufferCopy(embedded_resource("device.ll"), "device");
   auto module = llvm::parseIR(input->getMemBufferRef(), diagnostic, context);
-  if (!module) {diagnostic.print("native-ptx", llvm::errs()); throw std::runtime_error("Cannot parse maintained device IR fixture");}
+  if (!module) {
+    diagnostic.print("native-ptx", llvm::errs());
+    throw std::runtime_error("Cannot parse maintained device IR fixture");
+  }
   std::vector<std::string> kernels{"mom_device_blake3"};
   std::string generic;
   if (full) {
     hipsycl::common::hcf_container hcf{std::string(embedded_resource("generic.hcf"))};
     const auto *images = hcf.root_node()->get_subnode("images"), *names = hcf.root_node()->get_subnode("kernels");
-    const auto *image = images ? images->get_subnode("llvm-ir.global") : nullptr;
+    const auto* image = images ? images->get_subnode("llvm-ir.global") : nullptr;
     // AdaptiveCpp emits normal and offset dispatch variants for each of the two parallel_fors.
     if (!image || !names || names->subnodes.size() != 4 || !hcf.get_binary_attachment(image, generic))
       throw std::runtime_error("Invalid generic SYCL compiler image");
     kernels = names->get_subnodes();
   }
-  const std::string filename = std::string(directory) + (full ? "/generic-sm_" : "/sm_") + std::to_string(sm) + (fast ? "-fast" : "");
+  const std::string filename =
+      std::string(directory) + (full ? "/generic-sm_" : "/sm_") + std::to_string(sm) + (fast ? "-fast" : "");
   // A negative target/version case must not overwrite the positive oracle's input snapshot.
   const bool invalidTarget = sm == 999 || version == 999;
   RecordedTranslator translator(kernels, filename + (invalidTarget ? "-invalid.bc" : ".bc"));
   if (fault != "no-resolver")
-    translator.provideBitcodeLibraryResolver([&](const std::string &name) -> std::string_view {
+    translator.provideBitcodeLibraryResolver([&](const std::string& name) -> std::string_view {
       if (name == library && fault == "missing") return {};
       if (name == library && fault == "corrupt") return "not bitcode";
       return embedded_resource(name);
     });
-  const auto configure = [&](hipsycl::compiler::LLVMToBackendTranslator &compiler) {
+  const auto configure = [&](hipsycl::compiler::LLVMToBackendTranslator& compiler) {
     if (!compiler.setBuildOption("ptx-target-device", sm) || !compiler.setBuildOption("ptx-version", version) ||
-        (fast && !compiler.setBuildFlag("fast-math"))) throw std::runtime_error("Target/math policy rejected");
-    if (full && (!compiler.setBuildOption("known-group-size-x", 32) ||
-        !compiler.setBuildOption("known-group-size-y", 1) || !compiler.setBuildOption("known-group-size-z", 1)))
+        (fast && !compiler.setBuildFlag("fast-math")))
+      throw std::runtime_error("Target/math policy rejected");
+    if (full &&
+        (!compiler.setBuildOption("known-group-size-x", 32) || !compiler.setBuildOption("known-group-size-y", 1) ||
+         !compiler.setBuildOption("known-group-size-z", 1)))
       throw std::runtime_error("Workgroup specialization rejected");
   };
   configure(translator);
   std::string ptx;
-  const bool ok = full ? translator.fullTransformation(generic, ptx) : translator.translateToBackendFormat(*module, ptx);
+  const bool ok =
+      full ? translator.fullTransformation(generic, ptx) : translator.translateToBackendFormat(*module, ptx);
   if (!fault.empty()) {
     const auto errors = translator.getErrorLogAsString();
-    const std::string expected = fault == "no-resolver" ? "requires an embedded bitcode-library resolver" :
-        fault == "missing" ? "Missing embedded bitcode library: " + library : "Could not load LLVM module";
+    const std::string expected = fault == "no-resolver" ? "requires an embedded bitcode-library resolver"
+                                 : fault == "missing"   ? "Missing embedded bitcode library: " + library
+                                                        : "Could not load LLVM module";
     if (ok || !ptx.empty() || errors.find(expected) == std::string::npos)
       throw std::runtime_error("Embedded resource failure did not fail closed: " + fault + ": " + errors);
     llvm::outs() << fault << ": " << library << " rejected\n";
@@ -101,14 +110,13 @@ static void compile(const char *directory, unsigned sm, unsigned version, bool f
   if (!output) throw std::runtime_error("Cannot preserve translated PTX");
   if (ptx.find(".target sm_" + std::to_string(sm)) == std::string::npos)
     throw std::runtime_error("PTX lost the requested device");
-  for (const auto &kernel : kernels)
-    if (ptx.find(".entry " + kernel) == std::string::npos)
-      throw std::runtime_error("PTX lost a generated kernel");
+  for (const auto& kernel : kernels)
+    if (ptx.find(".entry " + kernel) == std::string::npos) throw std::runtime_error("PTX lost a generated kernel");
   if (full && ptx.find(".maxntid 32, 1, 1") == std::string::npos)
     throw std::runtime_error("PTX lost runtime workgroup specialization");
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
   if (argc != 2) return 2;
   try {
     for (const bool full : {false, true}) {
@@ -121,11 +129,10 @@ int main(int argc, char **argv) {
     compile(argv[1], 61, 999, false, false);
     compile(argv[1], 61, 64, false, true, "no-resolver");
     for (const std::string library : {"libdevice.10.bc", "libkernel-sscp-ptx-full.bc"})
-      for (const std::string fault : {"missing", "corrupt"})
-        compile(argv[1], 61, 64, false, true, fault, library);
+      for (const std::string fault : {"missing", "corrupt"}) compile(argv[1], 61, 64, false, true, fault, library);
     llvm::outs() << "AdaptiveCpp in-process generic SYCL/PTX passed (maintained primitive; no GPU)\n";
     return 0;
-  } catch (const std::exception &error) {
+  } catch (const std::exception& error) {
     llvm::errs() << error.what() << '\n';
     return 1;
   }

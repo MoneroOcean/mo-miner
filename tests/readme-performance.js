@@ -5,26 +5,19 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 
-const {parseRate, parseReadmePerformance, platformColumns} =
-  require("../scripts/readme-performance");
+const {parseRate, parseReadmePerformance, platformColumns} = require("../scripts/readme-performance");
 const {gpuAlgos, requestedAlgos} = require("./common/gpu-test-modes");
 const opts = require("../opts");
 const createCli = require("../miner/cli");
 
 test.describe("README performance contracts", {concurrency: false}, () => {
-  const alignedMarkdownFiles = [
-    "README.md", "DEVELOPMENT.md", "GPU-CONFIG.md",
-  ];
+  const alignedMarkdownFiles = ["README.md", "DEVELOPMENT.md", "GPU-CONFIG.md"];
 
   /** @param {string} cell */
-  function trimCell(cell) {
-    return cell.trim();
-  }
+  function trimCell(cell) {return cell.trim();}
 
   /** @param {string} line */
-  function splitCells(line) {
-    return line.split("|").slice(1, -1).map(trimCell);
-  }
+  function splitCells(line) {return line.split("|").slice(1, -1).map(trimCell);}
 
   /** @param {string} text */
   function requiredRate(text) {
@@ -57,8 +50,7 @@ test.describe("README performance contracts", {concurrency: false}, () => {
       assert.equal(cells[1], "A770", "borrowed B580 references belong to A770");
       assert.equal(cells[3], "-", "borrowed B580 references are Linux-only");
       assert.match(evidence, /\(B580\)\*$/);
-      assert.match(cells[2] || "",
-        /^[0-9]+(?:\.[0-9]+)?\s+(g\/s|I\/s|Sol\/s|[KMGTP]?H\/s)(?: \(\d+%\*\))?$/);
+      assert.match(cells[2] || "", /^[0-9]+(?:\.[0-9]+)?\s+(g\/s|I\/s|Sol\/s|[KMGTP]?H\/s)(?: \(\d+%\*\))?$/);
     }
     for (const [index, cell] of cells.slice(2, 4).entries()) {
       if (!parseRate(cell)) {continue;}
@@ -71,9 +63,7 @@ test.describe("README performance contracts", {concurrency: false}, () => {
         assert.match(evidence, /\(rechecking\)$/);
       } else {
         assert.match(cell, /\(\d+%\*?\)$/);
-        if (cells[1] === "A770" && evidence.includes("*")) {
-          assert.match(cell, /\(\d+%\*\)$/);
-        }
+        if (cells[1] === "A770" && evidence.includes("*")) {assert.match(cell, /\(\d+%\*\)$/);}
       }
     }
   }
@@ -120,8 +110,7 @@ test.describe("README performance contracts", {concurrency: false}, () => {
     const markdown = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8");
     const rows = performanceTable(markdown).split("\n").slice(2).map(splitCells);
     for (let index = 0; index < rows.length; index += 4) {
-      assert.deepEqual(rows.slice(index, index + 4).map((cells) => cells[1]),
-        ["B580", "A770", "5060 Ti", "9060 XT"]);
+      assert.deepEqual(rows.slice(index, index + 4).map((cells) => cells[1]), ["B580", "A770", "5060 Ti", "9060 XT"]);
     }
   });
 
@@ -129,9 +118,7 @@ test.describe("README performance contracts", {concurrency: false}, () => {
     const markdown = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8");
     const table = performanceTable(markdown);
     assert.doesNotMatch(table, /MoM\/search|\/local|\(local reference\)|Reference unavailable/);
-    for (const line of table.split("\n").slice(2)) {
-      assertRateEvidence(splitCells(line));
-    }
+    for (const line of table.split("\n").slice(2)) {assertRateEvidence(splitCells(line));}
   });
 
   test("borrowed B580 references retain cross-GPU markers", () => {
@@ -151,8 +138,7 @@ test.describe("README performance contracts", {concurrency: false}, () => {
   test("approximate A770 measured references mark their percentages", () => {
     for (const evidence of ["WildRig*", "SRBMiner*", "lolMiner*"]) {
       assertRateEvidence(["", "A770", "13.96 MH/s (148%*)", "-", evidence]);
-      assert.throws(() =>
-        assertRateEvidence(["", "A770", "13.96 MH/s (148%)", "-", evidence]));
+      assert.throws(() => assertRateEvidence(["", "A770", "13.96 MH/s (148%)", "-", evidence]));
     }
   });
 
@@ -228,10 +214,8 @@ test.describe("README performance contracts", {concurrency: false}, () => {
     const start = markdown.indexOf("## GPU memory requirements");
     const end = markdown.indexOf("\n# Install", start);
     assert.ok(start >= 0 && end > start, "GPU memory requirements section must exist");
-    const listItems = [...markdown.slice(start, end).matchAll(/^- [^\n]*(?:\n {2}[^\n]*)*/gm)]
-      .map((match) => match[0]);
-    const listed = listItems.flatMap((item) =>
-      [...item.matchAll(/`([^`]+)`/g)].map((match) => match[1]));
+    const listItems = [...markdown.slice(start, end).matchAll(/^- [^\n]*(?:\n {2}[^\n]*)*/gm)].map((match) => match[0]);
+    const listed = listItems.flatMap((item) => [...item.matchAll(/`([^`]+)`/g)].map((match) => match[1]));
     const expected = [...new Set([...gpuAlgos, "verthash"])];
     assert.equal(listed.length, expected.length, "each GPU algorithm must appear exactly once");
     assert.deepEqual([...listed].sort(), [...expected].sort());
@@ -262,8 +246,7 @@ test.describe("README performance contracts", {concurrency: false}, () => {
     assert.equal(row.algo, "c29");
     assert.deepEqual(Object.keys(row.performance).sort(),
       ["amd-linux", "amd-windows", "intel-linux", "intel-windows", "nvidia-linux", "nvidia-windows"]);
-    assert.throws(() => parseReadmePerformance(markdown.replace("`c29`", "`c29 & whoami`")),
-      /invalid algorithm name/);
+    assert.throws(() => parseReadmePerformance(markdown.replace("`c29`", "`c29 & whoami`")), /invalid algorithm name/);
   });
 
   test("README benchmark examples parse without shell-specific JSON quoting", () => {

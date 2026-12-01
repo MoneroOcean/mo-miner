@@ -20,18 +20,12 @@ const makeEnvironment = require("../../miner/environment");
 const diagnostics = require("../../helper/diagnostics");
 const {normalizeFingerprint} = require("../../pool/tls");
 /** @param {NodeJS.Platform} platform @param {NodeJS.ProcessEnv} env */
-function mockProcess(platform, env) {
-  return {platform, env};
-}
+function mockProcess(platform, env) {return {platform, env};}
 /** @param {(path: string, encoding: "utf8") => string} readFileSync
  * @param {(path: string) => string[]} readdirSync */
-function mockFileSystem(readFileSync, readdirSync) {
-  return {existsSync: () => true, readFileSync, readdirSync};
-}
+function mockFileSystem(readFileSync, readdirSync) {return {existsSync: () => true, readFileSync, readdirSync};}
 /** @param {Array<import("node:os").CpuInfo>} cpus */
-function mockOperatingSystem(cpus) {
-  return {cpus: () => cpus};
-}
+function mockOperatingSystem(cpus) {return {cpus: () => cpus};}
 const environmentDeps = {
   fs, os, process, opt: opts.create_default_opts(), compilerPolicy,
   gpuTuning: require("../../gpu-tuning"), normalizeAlgoName,
@@ -43,15 +37,9 @@ const environmentDeps = {
 
 describe("Algorithm names and pool defaults", () => {
   test("Cuckaroo aliases normalize to the short algorithm names", () => {
-    for (const name of ["c29", "cuckaroo", "cuckaroo29", "c29xtm"]) {
-      assert.equal(normalizeAlgoName(name), "c29");
-    }
-    for (const name of ["c30", "cuckaroo30", "c30ctx"]) {
-      assert.equal(normalizeAlgoName(name), "c30");
-    }
-    for (const name of ["kawpow", "kawpow1", "kawpow4"]) {
-      assert.equal(normalizeAlgoName(name), "kawpow");
-    }
+    for (const name of ["c29", "cuckaroo", "cuckaroo29", "c29xtm"]) {assert.equal(normalizeAlgoName(name), "c29");}
+    for (const name of ["c30", "cuckaroo30", "c30ctx"]) {assert.equal(normalizeAlgoName(name), "c30");}
+    for (const name of ["kawpow", "kawpow1", "kawpow4"]) {assert.equal(normalizeAlgoName(name), "kawpow");}
   });
 
   test("algorithm normalization preserves empty values and rejects non-strings", () => {
@@ -62,17 +50,11 @@ describe("Algorithm names and pool defaults", () => {
 
     /** @type {unknown[]} */
     const invalid = [0, false, NaN, 1, true, {}, []];
-    for (const value of invalid) {
-      assert.throws(() => Reflect.apply(normalizeAlgoName, null, [value]), TypeError);
-    }
+    for (const value of invalid) {assert.throws(() => Reflect.apply(normalizeAlgoName, null, [value]), TypeError);}
   });
 
   test("MoM pool defaults to JSON login only for the canonical endpoint", () => {
-    for (const host of [
-      "mom.moneroocean.stream",
-      "MOM.MONEROOCEAN.STREAM",
-      "mom.moneroocean.stream.",
-    ]) {
+    for (const host of ["mom.moneroocean.stream", "MOM.MONEROOCEAN.STREAM", "mom.moneroocean.stream."]) {
       assert.equal(opts.pool_create(host, 20001, true, "user", "pass").use_subscribe, false, host);
     }
     for (const host of [
@@ -86,18 +68,12 @@ describe("Algorithm names and pool defaults", () => {
 
     const configured = opts.create_default_opts();
     opts.apply_config(configured, {
-      pools: [{
-        url: "MOM.MONEROOCEAN.STREAM.", port: 20001, is_tls: true, login: "user",
-        use_subscribe: true,
-      }],
+      pools: [{url: "MOM.MONEROOCEAN.STREAM.", port: 20001, is_tls: true, login: "user", use_subscribe: true}],
       pool_ids: {primary: 0, donate: null},
     });
     assert.equal(configured.pools[0]?.use_subscribe, true);
 
-    for (const [url, expected] of [
-      ["mom.moneroocean.stream", false],
-      ["other.moneroocean.stream", true],
-    ]) {
+    for (const [url, expected] of [["mom.moneroocean.stream", false], ["other.moneroocean.stream", true]]) {
       const defaults = opts.create_default_opts();
       opts.apply_config(defaults, {
         pools: [{url, port: 20001, is_tls: true, login: "user"}],
@@ -173,9 +149,7 @@ describe("TLS certificate pin configuration", () => {
   test("missing and empty optional pins remain disabled", () => {
     assert.equal(normalizeFingerprint(undefined), ""); assert.equal(normalizeFingerprint(""), "");
   });
-  test("plain SHA-256 pins are case insensitive", () => {
-    assert.equal(normalizeFingerprint(pin.toUpperCase()), pin);
-  });
+  test("plain SHA-256 pins are case insensitive", () => {assert.equal(normalizeFingerprint(pin.toUpperCase()), pin);});
   test("conventional colon-separated fingerprints normalize to 64 hex digits", () => {
     assert.equal(normalizeFingerprint(colonPin), pin);
   });
@@ -266,9 +240,7 @@ describe("Automatic mining device selection and primary handshake", () => {
 
   test("late fixed algorithm options retain the normal positional handshake", () => {
     for (const algo of ["kawpow", "CUCKAROO", "pearlhash"]) {
-      const opt = parseMiningArgs([
-        "pool.example:3333", "wallet", "--job.dev", "gpu1", "--job.algo", algo,
-      ]);
+      const opt = parseMiningArgs(["pool.example:3333", "wallet", "--job.dev", "gpu1", "--job.algo", algo]);
       assert.equal(opt.job.algo, normalizeAlgoName(algo));
       assert.equal(opt.pools[1]?.use_subscribe, true);
     }
@@ -276,17 +248,13 @@ describe("Automatic mining device selection and primary handshake", () => {
 
   test("fixed job JSON retains normal pool defaults", () => {
     for (const host of ["pool.example", "mom.moneroocean.stream"]) {
-      const opt = parseMiningArgs([
-        host + ":3333", "wallet", "--job", JSON.stringify({algo: "kawpow", dev: "gpu1"}),
-      ]);
+      const opt = parseMiningArgs([host + ":3333", "wallet", "--job", JSON.stringify({algo: "kawpow", dev: "gpu1"})]);
       assert.equal(opt.pools[1]?.use_subscribe, opts.pool_create(host, 3333, false, "wallet", "").use_subscribe);
     }
   });
 
   test("automatic job JSON records the same concrete device restriction", () => {
-    const opt = parseMiningArgs([
-      "switching.example:3333", "wallet", "--job", JSON.stringify({dev: "gpu2^2"}),
-    ]);
+    const opt = parseMiningArgs(["switching.example:3333", "wallet", "--job", JSON.stringify({dev: "gpu2^2"})]);
     assert.equal(opt.job.dev_request, "gpu2^2");
     assert.equal(opt.pools[1]?.use_subscribe, false);
   });
@@ -329,8 +297,7 @@ describe("Automatic mining device selection and primary handshake", () => {
 
   test("direct device options reject malformed lists before startup", () => {
     withOptionErrors(() => {
-      for (const dev of ["", "gpu", "gpu1x", "gpu1024", "cpu^0", "gpu1,,gpu2", "gpu1^1025",
-        "gpu1*[constructor=1]"]) {
+      for (const dev of ["", "gpu", "gpu1x", "gpu1024", "cpu^0", "gpu1,,gpu2", "gpu1^1025", "gpu1*[constructor=1]"]) {
         assert.throws(() => parseMiningArgs([
           "switching.example:3333", "wallet", "--job.dev", dev,
         ]), /invalid dev value/);
@@ -392,9 +359,7 @@ describe("Automatic mining device selection and primary handshake", () => {
   });
 
   test("saved auto config retains only the explicit device selection from the job", () => {
-    const opt = parseMiningArgs([
-      "switching.example:3333", "wallet", "--job.dev", "gpu2^2",
-    ]);
+    const opt = parseMiningArgs(["switching.example:3333", "wallet", "--job.dev", "gpu2^2"]);
     opt.job.height = 123;
     opt.job.nonce = 456;
     opt.job.backend = "sycl";
@@ -404,9 +369,7 @@ describe("Automatic mining device selection and primary handshake", () => {
   });
 
   test("saved auto config reload restores both device intent and the login handshake", () => {
-    const original = parseMiningArgs([
-      "switching.example:3333", "wallet", "--job.dev", "gpu1,gpu2^2",
-    ]);
+    const original = parseMiningArgs(["switching.example:3333", "wallet", "--job.dev", "gpu1,gpu2^2"]);
     const loaded = parseMiningArgs(["saved.json"], JSON.parse(JSON.stringify(opts.saved_config(original))));
     assert.equal(loaded.job.algo, null);
     assert.equal(loaded.job.dev_request, "gpu1,gpu2^2");
@@ -415,9 +378,7 @@ describe("Automatic mining device selection and primary handshake", () => {
 
   test("default and fixed saved configs retain legacy job omission", () => {
     assert.equal(Object.hasOwn(opts.saved_config(opts.create_default_opts()), "job"), false);
-    const fixed = parseMiningArgs([
-      "pool.example:3333", "wallet", "--job.algo", "kawpow", "--job.dev", "gpu1",
-    ]);
+    const fixed = parseMiningArgs(["pool.example:3333", "wallet", "--job.algo", "kawpow", "--job.dev", "gpu1"]);
     assert.equal(Object.hasOwn(opts.saved_config(fixed), "job"), false);
   });
 
@@ -500,14 +461,10 @@ describe("CLI lifecycle and runtime boundaries", () => {
   test("controlled mine waits for the core and live workers before exiting", async () => {
     const stdin = new PassThrough();
     /** @type {EventEmitter & {exitCode: number | null, signalCode: string | null, killed: boolean}} */
-    const subprocess = Object.assign(new EventEmitter(), {
-      exitCode: null, signalCode: null, killed: true,
-    });
+    const subprocess = Object.assign(new EventEmitter(), {exitCode: null, signalCode: null, killed: true});
     let clusterClosed = false;
     /** @type {EventEmitter & {isDead: () => boolean}} */
-    const cluster = Object.assign(new EventEmitter(), {
-      isDead: () => clusterClosed,
-    });
+    const cluster = Object.assign(new EventEmitter(), {isDead: () => clusterClosed});
     const miner = await loadMinerWithStubs({
       argv: ["node", "mom.js", "mine", "pool.example:1", "user", "--bench_algo_params", "0"],
       env: {MOM_BENCHMARK_CONTROL_STDIN: "1", MOM_SKIP_MSR: "1"},
@@ -568,9 +525,7 @@ describe("CLI lifecycle and runtime boundaries", () => {
   test("controlled mine handles already-closed core and workers", async () => {
     const stdin = new PassThrough();
     /** @type {EventEmitter & {exitCode: number | null, signalCode: string | null, killed: boolean}} */
-    const subprocess = Object.assign(new EventEmitter(), {
-      exitCode: 0, signalCode: null, killed: false,
-    });
+    const subprocess = Object.assign(new EventEmitter(), {exitCode: 0, signalCode: null, killed: false});
     /** @type {EventEmitter & {isDead: () => boolean}} */
     const cluster = Object.assign(new EventEmitter(), {isDead: () => true});
     const miner = await loadMinerWithStubs({
@@ -596,8 +551,7 @@ describe("CLI lifecycle and runtime boundaries", () => {
       env: {MOM_BENCHMARK_CONTROL_STDIN: "1", MOM_SKIP_MSR: "1"},
       stdin, deferCoreResponses: true,
     });
-    miner.messageHandler({type: "error", thread_id: 0,
-      value: {message: "runtime error", fatal: true}});
+    miner.messageHandler({type: "error", thread_id: 0, value: {message: "runtime error", fatal: true}});
     assert.equal(miner.process.exitCode, 1);
     assert.deepEqual(miner.workerCloseDeadlines, [null]);
     assert.deepEqual(miner.exitCodes, []);
@@ -624,8 +578,7 @@ describe("CLI lifecycle and runtime boundaries", () => {
       env: {MOM_BENCHMARK_CONTROL_STDIN: undefined, MOM_SKIP_MSR: "1"},
       deferCoreResponses: true,
     });
-    const error = {type: "error", thread_id: 0,
-      value: {message: "runtime error", fatal: true}};
+    const error = {type: "error", thread_id: 0, value: {message: "runtime error", fatal: true}};
     miner.messageHandler(error);
     miner.messageHandler(error);
     await new Promise((resolve) => setImmediate(resolve));
@@ -660,22 +613,16 @@ describe("CLI lifecycle and runtime boundaries", () => {
   });
 
   test("MSR tuning can be disabled for portable deployment tests", () => {
-    const environment = makeEnvironment({
-      ...environmentDeps, process: mockProcess("linux", {MOM_SKIP_MSR: "1"}),
-    });
+    const environment = makeEnvironment({...environmentDeps, process: mockProcess("linux", {MOM_SKIP_MSR: "1"})});
     assert.equal(environment.useMsrTuning(), false);
 
-    const normal = makeEnvironment({
-      ...environmentDeps, process: mockProcess("linux", {}),
-    });
+    const normal = makeEnvironment({...environmentDeps, process: mockProcess("linux", {})});
     assert.equal(normal.useMsrTuning(), true);
   });
 
   test("Windows always leaves MSR tuning disabled", () => {
     for (const env of [{}, {MOM_SKIP_MSR: "0"}, {MOM_SKIP_MSR: "1"}]) {
-      const environment = makeEnvironment({
-        ...environmentDeps, process: mockProcess("win32", env),
-      });
+      const environment = makeEnvironment({...environmentDeps, process: mockProcess("win32", env)});
       assert.equal(environment.useMsrTuning(), false, `MOM_SKIP_MSR=${env.MOM_SKIP_MSR ?? "unset"}`);
     }
   });
@@ -697,9 +644,7 @@ describe("CLI lifecycle and runtime boundaries", () => {
       ]),
       process: mockProcess("linux", {}),
     });
-    assert.deepEqual(environment.detectCpu(), {
-      cpu_sockets: 1, cpu_threads: 3, cpu_l3cache: 0,
-    });
+    assert.deepEqual(environment.detectCpu(), {cpu_sockets: 1, cpu_threads: 3, cpu_l3cache: 0});
   });
 
   test("correctness mode blocks real pool sockets", () => {
@@ -786,9 +731,7 @@ describe("CLI lifecycle and runtime boundaries", () => {
     if (loaded.length) { throw new Error("controller modules loaded: " + loaded.join(",")); }
     process.stdout.write("cluster-boundary-ok");
   `;
-    const result = spawnSync(process.execPath, ["-e", script], {
-      cwd: repoRoot, encoding: "utf8", timeout: 5000,
-    });
+    const result = spawnSync(process.execPath, ["-e", script], {cwd: repoRoot, encoding: "utf8", timeout: 5000});
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, "cluster-boundary-ok");
   });
@@ -872,8 +815,7 @@ describe("Configuration persistence and credential redaction", () => {
 
       const incoming = {
         plain_proof: "incoming-proof",
-        auth: {worker_id: "incoming-worker", login: "incoming-login", pass: "incoming-pass",
-          wallet: "incoming-wallet"},
+        auth: {worker_id: "incoming-worker", login: "incoming-login", pass: "incoming-pass", wallet: "incoming-wallet"},
         visible: "visible-incoming",
       };
       const incomingSnapshot = structuredClone(incoming);
@@ -925,9 +867,7 @@ describe("Configuration persistence and credential redaction", () => {
       const saved = JSON.parse(fs.readFileSync(filename, "utf8"));
       assert.equal(saved.pools[1].login, "wallet");
       assert.equal(saved.pools[1].pass, "secret");
-      if (process.platform !== "win32") {
-        assert.equal(fs.statSync(filename).mode & 0o777, 0o600);
-      }
+      if (process.platform !== "win32") {assert.equal(fs.statSync(filename).mode & 0o777, 0o600);}
     } finally {
       fs.rmSync(directory, {recursive: true, force: true});
     }
@@ -943,9 +883,7 @@ describe("Configuration persistence and credential redaction", () => {
     }];
     original.pool_ids = {active: 0, primary: 0, donate: null};
     original.default_msrs = {"0x1a4": {value: "0xf", mask: "0xffffffffffffffff"}};
-    original.algo_params = {
-      nexapow: {dev: "gpu1", perf: 123, backend: "auto", tuning: {intensity: 128}},
-    };
+    original.algo_params = {nexapow: {dev: "gpu1", perf: 123, backend: "auto", tuning: {intensity: 128}}};
 
     const saved = opts.saved_config(original);
     assert.deepEqual(saved.job, {dev: "cpu"});
@@ -981,14 +919,10 @@ describe("Configuration persistence and credential redaction", () => {
   test("config pools without a donation choice keep every user pool", () => {
     const opt = opts.create_default_opts();
     opts.apply_config(opt, {
-      pools: [
-        {url: "a.example", port: 1, login: "wallet-a"},
-        {url: "b.example", port: 2, login: "wallet-b"},
-      ],
+      pools: [{url: "a.example", port: 1, login: "wallet-a"}, {url: "b.example", port: 2, login: "wallet-b"}],
       pool_ids: {primary: 1},
     });
-    assert.deepEqual(opt.pools.map((pool) => pool.url),
-      ["a.example", "b.example", "mom.moneroocean.stream"]);
+    assert.deepEqual(opt.pools.map((pool) => pool.url), ["a.example", "b.example", "mom.moneroocean.stream"]);
     assert.deepEqual(opt.pool_ids, {active: 0, primary: 1, donate: 2});
   });
 });
@@ -1008,10 +942,7 @@ function runConfigSource(source) {
 
 describe("Configuration and numeric input validation", () => {
   test("config files reject unknown and prototype-mutating fields", () => {
-    const valid = {
-      pools: [{url: "pool.example", port: 443, login: "wallet"}],
-      pool_ids: {primary: 0, donate: null},
-    };
+    const valid = {pools: [{url: "pool.example", port: 443, login: "wallet"}], pool_ids: {primary: 0, donate: null}};
     const cases = [
       JSON.stringify({...valid, surprise: true}),
       JSON.stringify({...valid, pool_time: {typo: 1}}),
@@ -1057,10 +988,7 @@ describe("Configuration and numeric input validation", () => {
   });
 
   test("default options do not share array or map references", () => {
-    const optHelp = {
-      pool: {_array: [{url: "a", nested: {enabled: true}}]},
-      algo_param: {_map: {rx: {dev: "cpu"}}},
-    };
+    const optHelp = {pool: {_array: [{url: "a", nested: {enabled: true}}]}, algo_param: {_map: {rx: {dev: "cpu"}}}};
     /** @type {CloneDefaults} */
     const one = {};
     /** @type {CloneDefaults} */
@@ -1083,21 +1011,11 @@ describe("Configuration and numeric input validation", () => {
   });
 
   test("internal options reject replaced template collections", () => {
-    const mapHelp = {
-      value: {_template: {_internal: [0, "internal"]}, _map: {}},
-    };
-    const arrayHelp = {
-      value: {_template: {_internal: [0, "internal"]}, _array: []},
-    };
+    const mapHelp = {value: {_template: {_internal: [0, "internal"]}, _map: {}}};
+    const arrayHelp = {value: {_template: {_internal: [0, "internal"]}, _array: []}};
 
-    assert.throws(
-      () => opts.set_internal_opts({values: null}, mapHelp),
-      /Invalid internal option collection: value/,
-    );
-    assert.throws(
-      () => opts.set_internal_opts({values: {}}, arrayHelp),
-      /Invalid internal option collection: value/,
-    );
+    assert.throws(() => opts.set_internal_opts({values: null}, mapHelp), /Invalid internal option collection: value/);
+    assert.throws(() => opts.set_internal_opts({values: {}}, arrayHelp), /Invalid internal option collection: value/);
   });
 
   test("internal pool defaults give each pool its own fresh job state", () => {
@@ -1111,12 +1029,7 @@ describe("Configuration and numeric input validation", () => {
   });
 
   test("unparsed CLI options fail before runtime startup", () => {
-    const result = spawnSync(process.execPath, [
-      "mom.js",
-      "bench",
-      "rx/0",
-      "--definitely-bad-option",
-    ], {
+    const result = spawnSync(process.execPath, ["mom.js", "bench", "rx/0", "--definitely-bad-option"], {
       cwd: repoRoot,
       encoding: "utf8",
       timeout: 5000,
@@ -1128,13 +1041,7 @@ describe("Configuration and numeric input validation", () => {
   });
 
   test("JSON options reject non-object values cleanly", () => {
-    const result = spawnSync(process.execPath, [
-      "mom.js",
-      "bench",
-      "rx/0",
-      "--job",
-      "null",
-    ], {
+    const result = spawnSync(process.execPath, ["mom.js", "bench", "rx/0", "--job", "null"], {
       cwd: repoRoot,
       encoding: "utf8",
       timeout: 5000,
@@ -1152,11 +1059,7 @@ describe("Configuration and numeric input validation", () => {
     for (const [field, value] of invalidFields) {
       const result = spawnSync(process.execPath, [
         "mom.js", "bench", "rx/0", "--job", JSON.stringify({[field]: value}),
-      ], {
-        cwd: repoRoot,
-        encoding: "utf8",
-        timeout: 5000,
-      });
+      ], {cwd: repoRoot, encoding: "utf8", timeout: 5000});
       assert.notEqual(result.status, 0, field);
       assert.match(result.stderr, new RegExp("invalid " + field + " value"), field);
       assert.doesNotMatch(result.stderr, /TypeError|Cannot find module|Compute core/);
@@ -1164,13 +1067,7 @@ describe("Configuration and numeric input validation", () => {
   });
 
   test("numeric CLI options reject non-numeric values", () => {
-    const result = spawnSync(process.execPath, [
-      "mom.js",
-      "bench",
-      "rx/0",
-      "--log_level",
-      "nope",
-    ], {
+    const result = spawnSync(process.execPath, ["mom.js", "bench", "rx/0", "--log_level", "nope"], {
       cwd: repoRoot,
       encoding: "utf8",
       timeout: 5000,
@@ -1188,11 +1085,7 @@ describe("Configuration and numeric input validation", () => {
       "rx/0",
       "--pool_time",
       JSON.stringify({stats: true}),
-    ], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      timeout: 5000,
-    });
+    ], {cwd: repoRoot, encoding: "utf8", timeout: 5000});
 
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /pool_time\.stats param must be a number/);
@@ -1206,11 +1099,7 @@ describe("Configuration and numeric input validation", () => {
       "rx/0",
       "--pool_time",
       JSON.stringify({stats: -1}),
-    ], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      timeout: 5000,
-    });
+    ], {cwd: repoRoot, encoding: "utf8", timeout: 5000});
 
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /pool_time\.stats param must be non-negative/);
@@ -1221,19 +1110,13 @@ describe("Configuration and numeric input validation", () => {
     const opt = opts.create_default_opts();
     assert.equal(opts.parse_opt(opt, opts.opt_help, "--log_level", "2", ""), true);
     assert.equal(opt.log_level, 2);
-    assert.equal(opts.parse_opt(
-      opt, opts.opt_help, "--pool_time", JSON.stringify({stats: "12"}), "",
-    ), true);
+    assert.equal(opts.parse_opt(opt, opts.opt_help, "--pool_time", JSON.stringify({stats: "12"}), ""), true);
     assert.equal(opt.pool_time.stats, 12);
-    assert.equal(opts.parse_opt(
-      opt, opts.opt_help, "--pool_time", JSON.stringify({stats: "0.5"}), "",
-    ), true);
+    assert.equal(opts.parse_opt(opt, opts.opt_help, "--pool_time", JSON.stringify({stats: "0.5"}), ""), true);
     assert.equal(opt.pool_time.stats, 0.5);
 
     for (const value of ["1e2", "0x10", "+1", " 1", "1 "]) {
-      const result = spawnSync(process.execPath, [
-        "mom.js", "bench", "rx/0", "--log_level", value,
-      ], {
+      const result = spawnSync(process.execPath, ["mom.js", "bench", "rx/0", "--log_level", value], {
         cwd: repoRoot,
         encoding: "utf8",
         timeout: 5000,
@@ -1264,19 +1147,13 @@ describe("Configuration and numeric input validation", () => {
       ), /param must be positive/);
 
       const immediate = opts.create_default_opts();
-      assert.equal(opts.parse_opt(
-        immediate, opts.opt_help, "--pool_time.connect_throttle", "0", ""
-      ), true);
-      assert.equal(opts.parse_opt(
-        immediate, opts.opt_help, "--pool_time.close_wait", "0", ""
-      ), true);
+      assert.equal(opts.parse_opt(immediate, opts.opt_help, "--pool_time.connect_throttle", "0", ""), true);
+      assert.equal(opts.parse_opt(immediate, opts.opt_help, "--pool_time.close_wait", "0", ""), true);
       assert.equal(immediate.pool_time.connect_throttle, 0);
       assert.equal(immediate.pool_time.close_wait, 0);
 
       const bounded = opts.create_default_opts();
-      assert.equal(opts.parse_opt(
-        bounded, opts.opt_help, "--pool_time.stats", "2147483.647", ""
-      ), true);
+      assert.equal(opts.parse_opt(bounded, opts.opt_help, "--pool_time.stats", "2147483.647", ""), true);
       assert.equal(bounded.pool_time.stats, 2147483.647);
       assert.throws(() => opts.parse_opt(
         bounded, opts.opt_help, "--pool_time.stats", "2147483.648", ""
@@ -1301,11 +1178,7 @@ function optionsWithValidPool() {
 describe("Bounded options, devices, and pool endpoints", () => {
   test("bounded numeric options accept every documented CLI and saved-config value", () => {
   /** @type {Array<["log_level" | "bench_algo_params" | "gpu_tune", number[]]>} */
-    const documented = [
-      ["log_level", [0, 1, 2, 3]],
-      ["bench_algo_params", [0, 1, 2]],
-      ["gpu_tune", [0, 1]],
-    ];
+    const documented = [["log_level", [0, 1, 2, 3]], ["bench_algo_params", [0, 1, 2]], ["gpu_tune", [0, 1]]];
     for (const [name, values] of documented) {
       for (const value of values) {
         const cli = opts.create_default_opts();
@@ -1355,9 +1228,7 @@ describe("Bounded options, devices, and pool endpoints", () => {
 
     for (const [name, values] of Object.entries(invalid)) {
       for (const [value, message] of values) {
-        const cli = spawnSync(process.execPath, [
-          "mom.js", "bench", "rx/0", "--" + name, String(value),
-        ], {
+        const cli = spawnSync(process.execPath, ["mom.js", "bench", "rx/0", "--" + name, String(value)], {
           cwd: repoRoot,
           encoding: "utf8",
           timeout: 5000,
@@ -1383,9 +1254,7 @@ describe("Bounded options, devices, and pool endpoints", () => {
     opts.print_help = (message) => {throw new Error(message);};
     try {
       const defaults = opts.create_default_opts();
-      assert.equal(opts.parse_opt(
-        defaults, opts.opt_help, "--job", JSON.stringify({}), "",
-      ), true);
+      assert.equal(opts.parse_opt(defaults, opts.opt_help, "--job", JSON.stringify({}), ""), true);
       assert.equal(defaults.job.pearlhash_cert_version, undefined);
 
       const configured = optionsWithValidPool();
@@ -1407,13 +1276,7 @@ describe("Bounded options, devices, and pool endpoints", () => {
   });
 
   test("JSON dev options reject invalid device specs", () => {
-    const result = spawnSync(process.execPath, [
-      "mom.js",
-      "bench",
-      "rx/0",
-      "--job",
-      JSON.stringify({dev: "cpu^0"}),
-    ], {
+    const result = spawnSync(process.execPath, ["mom.js", "bench", "rx/0", "--job", JSON.stringify({dev: "cpu^0"})], {
       cwd: repoRoot,
       encoding: "utf8",
       timeout: 5000,
@@ -1433,23 +1296,14 @@ describe("Bounded options, devices, and pool endpoints", () => {
       JSON.stringify({dev: "gpu1x*1280"}),
       "--pool_time",
       JSON.stringify({stats: -1}),
-    ], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      timeout: 5000,
-    });
+    ], {cwd: repoRoot, encoding: "utf8", timeout: 5000});
 
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /invalid dev value: gpu1x\*1280/);
   });
 
   test("mine pool URI rejects out-of-range ports", () => {
-    const result = spawnSync(process.execPath, [
-      "mom.js",
-      "mine",
-      "pool.example:70000",
-      "user",
-    ], {
+    const result = spawnSync(process.execPath, ["mom.js", "mine", "pool.example:70000", "user"], {
       cwd: repoRoot,
       encoding: "utf8",
       timeout: 5000,
@@ -1508,11 +1362,7 @@ describe("Bounded options, devices, and pool endpoints", () => {
       "rx/0",
       "--add.pool",
       JSON.stringify({url: "pool.example", port: true, login: "user"}),
-    ], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      timeout: 5000,
-    });
+    ], {cwd: repoRoot, encoding: "utf8", timeout: 5000});
 
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /invalid pool port/);
@@ -1526,11 +1376,7 @@ describe("Bounded options, devices, and pool endpoints", () => {
       "rx/0",
       "--new.algo_param.rx/0",
       JSON.stringify({perf: true}),
-    ], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      timeout: 5000,
-    });
+    ], {cwd: repoRoot, encoding: "utf8", timeout: 5000});
 
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /invalid perf value: true/);
@@ -1544,11 +1390,7 @@ describe("Bounded options, devices, and pool endpoints", () => {
       "pearlhash",
       "--new.algo_param.pearlhash",
       JSON.stringify({dev: "gpu1", backend: "unknown"}),
-    ], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      timeout: 5000,
-    });
+    ], {cwd: repoRoot, encoding: "utf8", timeout: 5000});
 
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /Invalid GPU backend: unknown/);
@@ -1588,9 +1430,7 @@ describe("Algorithm parameters and GPU tuning", () => {
         "",
       ), true);
       assert.deepEqual(Object.keys(opt.algo_params), [canonical]);
-      assert.deepEqual(opt.algo_params[canonical], {
-        dev: "gpu1", perf: 12.5, backend: "auto", tuning,
-      });
+      assert.deepEqual(opt.algo_params[canonical], {dev: "gpu1", perf: 12.5, backend: "auto", tuning});
     }
 
     const collision = opts.create_default_opts();
@@ -1611,9 +1451,7 @@ describe("Algorithm parameters and GPU tuning", () => {
 
   test("config algo-param aliases save and round-trip canonical keys", () => {
   /** @param {number} perf @param {Record<string, number>} [tuning] */
-    function param(perf, tuning = {}) {
-      return {dev: "gpu1", perf, backend: "auto", tuning};
-    }
+    function param(perf, tuning = {}) {return {dev: "gpu1", perf, backend: "auto", tuning};}
     const original = optionsWithValidPool();
     opts.apply_config(original, {
       algo_params: {
@@ -1655,9 +1493,7 @@ describe("Algorithm parameters and GPU tuning", () => {
       "",
     ), true);
     assert.deepEqual(Object.keys(opt.default_msrs), ["0x1A4"]);
-    assert.deepEqual(opt.default_msrs["0x1A4"], {
-      value: "0xf", mask: "0xFFFFFFFFFFFFFFFF",
-    });
+    assert.deepEqual(opt.default_msrs["0x1A4"], {value: "0xf", mask: "0xFFFFFFFFFFFFFFFF"});
     assert.equal(opts.parse_opt(opt, opts.opt_help, "--job.algo", "CUCKAROO", ""), true);
     assert.equal(opt.job.algo, "CUCKAROO");
   });
@@ -1691,11 +1527,7 @@ describe("Algorithm parameters and GPU tuning", () => {
       opt,
       opts.opt_help,
       "--new.algo_param.pearlhash",
-      JSON.stringify({
-        dev: "gpu1*8192",
-        backend: "native",
-        tuning: {m: 8192, n: 32768, k: 2048, rank: 128},
-      }),
+      JSON.stringify({dev: "gpu1*8192", backend: "native", tuning: {m: 8192, n: 32768, k: 2048, rank: 128}}),
       "",
     ), true);
     assert.ok(opt.algo_params["pearlhash"]);
@@ -1713,21 +1545,14 @@ describe("Algorithm parameters and GPU tuning", () => {
       "algos",
       "--new.algo_param.pearlhash",
       JSON.stringify({dev: "gpu1*8192", m: 8192}),
-    ], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      timeout: 5000,
-    });
+    ], {cwd: repoRoot, encoding: "utf8", timeout: 5000});
 
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /unsupported field: m/);
   });
 
   test("algos CLI reports mocked parameters and exits successfully", async () => {
-    const miner = await loadMinerWithStubs({
-      argv: ["node", "mom.js", "algos"],
-      algoParams: {"rx/0": "cpu"},
-    });
+    const miner = await loadMinerWithStubs({argv: ["node", "mom.js", "algos"], algoParams: {"rx/0": "cpu"}});
     await flushLifecycleCallbacks();
     assert.equal(miner.process.exitCode, 0);
     assert.equal(miner.createdCoreCount(), 1);
@@ -1763,19 +1588,12 @@ describe("Algorithm parameters and GPU tuning", () => {
         pearlhash: "gpu1*[m=8192]",
         "rx/0": "cpu*8",
       }))),
-      {
-        autolykos2: "gpu1*[intensity=8]:auto[sycl-native]",
-        pearlhash: "gpu1*[m=8192]:sycl",
-        "rx/0": "cpu*8",
-      },
+      {autolykos2: "gpu1*[intensity=8]:auto[sycl-native]", pearlhash: "gpu1*[m=8192]:sycl", "rx/0": "cpu*8"},
     );
   });
 
   test("discovered GPU backend hints reject unknown backends", () => {
-    const environment = makeEnvironment({
-      ...environmentDeps,
-      opt: opts.create_default_opts(),
-    });
+    const environment = makeEnvironment({...environmentDeps, opt: opts.create_default_opts()});
     assert.throws(() => environment.addAlgoParams({
       "cn/gpu": "gpu1*[intensity=1536]",
       "@backend:cn/gpu": "invalid-backend",
@@ -1801,9 +1619,7 @@ describe("Algorithm parameters and GPU tuning", () => {
       }});
       assert.equal(miner.process.env["MOM_NATIVE_PATH"], dpcpp);
       assert.equal(miner.process.env["MOM_NATIVE_PATH_LAUNCHER_DEFAULT"], dpcpp);
-      assert.equal(compilerPolicy.workerEnv(
-        "autolykos2", miner.process.env, "linux"
-      )["MOM_NATIVE_PATH"], adaptiveCpp);
+      assert.equal(compilerPolicy.workerEnv("autolykos2", miner.process.env, "linux")["MOM_NATIVE_PATH"], adaptiveCpp);
     } finally {
       fs.rmSync(root, {recursive: true, force: true});
     }
@@ -1825,9 +1641,7 @@ describe("Algorithm parameters and GPU tuning", () => {
   });
 
   test("GPU tuning precedence is entry, named object, then automatic heuristic", async () => {
-    const miner = await loadMinerWithStubs({env: {
-      MOM_GPU_BACKEND: "nvidia", MOM_NVIDIA_COMPUTE_CAPABILITY: "12.0",
-    }});
+    const miner = await loadMinerWithStubs({env: {MOM_GPU_BACKEND: "nvidia", MOM_NVIDIA_COMPUTE_CAPABILITY: "12.0"}});
     miner.global.opt.algo_params = {
       kawpow: {
         dev: "gpu1*[workgroup=128]",
@@ -1840,25 +1654,13 @@ describe("Algorithm parameters and GPU tuning", () => {
       JSON.parse(JSON.stringify(miner.publicAlgoParams({
         kawpow: "gpu1*[intensity=1000;workgroup=64;dag_workgroup=32]",
       }))),
-      {
-        kawpow:
-        "gpu1*[intensity=2000;workgroup=128;dag_workgroup=64]:auto[sycl-native]",
-      },
+      {kawpow: "gpu1*[intensity=2000;workgroup=128;dag_workgroup=64]:auto[sycl-native]"},
     );
   });
 
   test("explicit GPU process counts are not multiplied by duplicate heuristic matches", async () => {
-    const miner = await loadMinerWithStubs({env: {
-      MOM_GPU_BACKEND: "nvidia", MOM_NVIDIA_COMPUTE_CAPABILITY: "12.0",
-    }});
-    miner.global.opt.algo_params = {
-      kawpow: {
-        dev: "gpu1^2",
-        perf: null,
-        backend: "auto",
-        tuning: {},
-      },
-    };
+    const miner = await loadMinerWithStubs({env: {MOM_GPU_BACKEND: "nvidia", MOM_NVIDIA_COMPUTE_CAPABILITY: "12.0"}});
+    miner.global.opt.algo_params = {kawpow: {dev: "gpu1^2", perf: null, backend: "auto", tuning: {}}};
     assert.deepEqual(
       JSON.parse(JSON.stringify(miner.publicAlgoParams({kawpow: "gpu1*8,gpu1*16"}))),
       {kawpow: "gpu1*[intensity=24]^2:auto[sycl-native]"},
@@ -1866,31 +1668,17 @@ describe("Algorithm parameters and GPU tuning", () => {
   });
 
   test("Beam layout-only tuning keeps its layout-specific workgroup automatic", async () => {
-    const miner = await loadMinerWithStubs({env: {
-      MOM_GPU_BACKEND: "nvidia", MOM_NVIDIA_COMPUTE_CAPABILITY: "12.0",
-    }});
-    miner.global.opt.algo_params = {
-      beamhash3: {
-        dev: "gpu1*[layout=full]",
-        perf: null,
-        backend: "auto",
-        tuning: {},
-      },
-    };
+    const miner = await loadMinerWithStubs({env: {MOM_GPU_BACKEND: "nvidia", MOM_NVIDIA_COMPUTE_CAPABILITY: "12.0"}});
+    miner.global.opt.algo_params = {beamhash3: {dev: "gpu1*[layout=full]", perf: null, backend: "auto", tuning: {}}};
     assert.deepEqual(
-      JSON.parse(JSON.stringify(miner.publicAlgoParams({
-        beamhash3: "gpu1*[workgroup=256]",
-      }))),
+      JSON.parse(JSON.stringify(miner.publicAlgoParams({beamhash3: "gpu1*[workgroup=256]"}))),
       {beamhash3: "gpu1*[layout=full]:auto[sycl-native]"},
     );
   });
 
   test("direct GPU benchmark fills omitted primary tuning from device heuristics", async () => {
     const miner = await loadMinerWithStubs({
-      argv: [
-        "node", "mom.js", "bench", "kawpow",
-        "--job.dev", "gpu1*[workgroup=128]",
-      ],
+      argv: ["node", "mom.js", "bench", "kawpow", "--job.dev", "gpu1*[workgroup=128]"],
       algoParams: {kawpow: "gpu1*[intensity=4096;workgroup=256]"},
       waitForMessageType: "bench",
     });
@@ -1957,10 +1745,7 @@ describe("Algorithm parameters and GPU tuning", () => {
         const miner = await loadMinerWithStubs({
           argv,
           env: {MOM_GPU_BACKEND: "intel", MOM_SKIP_MSR: "1"},
-          algoParams: {
-            "cn/gpu": "gpu1*[intensity=1536]",
-            "@backend:cn/gpu": "sycl-l0",
-          },
+          algoParams: {"cn/gpu": "gpu1*[intensity=1536]", "@backend:cn/gpu": "sycl-l0"},
           waitForMessageType: messageType,
         });
         const message = miner.sentMessages.find((item) => item.type === messageType);
@@ -1969,8 +1754,7 @@ describe("Algorithm parameters and GPU tuning", () => {
         // loadMinerWithStubs emits one mocked algo_params response per control core.
         assert.equal(miner.createdCoreCount(), scenario.controlCores,
           `${directive} ${scenario.name} control discovery count`);
-        assert.equal(message.job.dev, "gpu1*[intensity=1536]",
-          `${directive} ${scenario.name} resolved device`);
+        assert.equal(message.job.dev, "gpu1*[intensity=1536]", `${directive} ${scenario.name} resolved device`);
         assert.equal(message.job["backend_request"], scenario.requestedBackend,
           `${directive} ${scenario.name} requested backend`);
         assert.equal(message.job["backend"], scenario.resolvedBackend,
@@ -1986,8 +1770,7 @@ describe("Direct benchmark and native worker commands", () => {
   for (const {name, job, msr, error, defaults} of [
     {name: "rejects a malformed blob before setup", job: {blob_hex: "zz"}, msr: "success",
       error: "Invalid rx/0 job blob"},
-    {name: "rejects a malformed nonce before setup", job: {nonce: "zz"}, msr: "success",
-      error: "Invalid rx/0 nonce"},
+    {name: "rejects a malformed nonce before setup", job: {nonce: "zz"}, msr: "success", error: "Invalid rx/0 nonce"},
     {name: "dispatches once with MSRs skipped", job: {}, msr: "skip", error: null},
     {name: "dispatches its validated snapshot after MSR success", job: {}, msr: "success", error: null},
     {name: "dispatches its validated snapshot after MSR failure", job: {}, msr: "failure", error: null},
@@ -2039,9 +1822,7 @@ describe("Direct benchmark and native worker commands", () => {
         ...${JSON.stringify(defaults ? ["--new.default_msr.0x1a4", JSON.stringify({value: "0xf"})] : [])}];
       try { require("./mom.js"); } catch (error) { observed.error = error.message; }
     `;
-      const result = spawnSync(process.execPath, ["-e", script], {
-        cwd: repoRoot, encoding: "utf8", timeout: 5000,
-      });
+      const result = spawnSync(process.execPath, ["-e", script], {cwd: repoRoot, encoding: "utf8", timeout: 5000});
       assert.equal(result.status, 0, result.stderr);
       assert.deepEqual(JSON.parse(result.stdout), {
         workers: error ? 0 : 1,
@@ -2160,10 +1941,8 @@ describe("Direct benchmark and native worker commands", () => {
     check({...baseJob, pearlhash_k: 32768, pearlhash_rank: 2048}, false);
     check({...baseJob, pearlhash_k: 3072, pearlhash_rank: 192}, false);
     check({...baseJob, pearlhash_k: 4160, pearlhash_rank: 256}, true);
-    check({...baseJob, intensity: 131072, pearlhash_n: 524288, pearlhash_k: 8192,
-      pearlhash_rank: 128}, true);
-    check({...baseJob, intensity: 131072, pearlhash_n: 524288, pearlhash_k: 8320,
-      pearlhash_rank: 128}, true);
+    check({...baseJob, intensity: 131072, pearlhash_n: 524288, pearlhash_k: 8192, pearlhash_rank: 128}, true);
+    check({...baseJob, intensity: 131072, pearlhash_n: 524288, pearlhash_k: 8320, pearlhash_rank: 128}, true);
     check({...baseJob, intensity: 131072, pearlhash_n: 4194304}, false);
   });
 
@@ -2223,8 +2002,7 @@ describe("Direct benchmark and native worker commands", () => {
     assert.deepEqual(ordinary.exitCodes, [1]);
 
     const nonTest = await loadMinerWithStubs({env: {MOM_GPU_TEST_GRACEFUL_ONLY: "1"}});
-    nonTest.messageHandler({type: "error", thread_id: 0,
-      value: {message: "runtime error", fatal: true}});
+    nonTest.messageHandler({type: "error", thread_id: 0, value: {message: "runtime error", fatal: true}});
     assert.equal(nonTest.process.exitCode, 1);
     assert.deepEqual(nonTest.workerCloseDeadlines, [3000]);
   });
@@ -2232,9 +2010,7 @@ describe("Direct benchmark and native worker commands", () => {
 
 /** @param {number} [count] */
 async function flushLifecycleCallbacks(count = 2) {
-  for (let i = 0; i < count; ++i) {
-    await new Promise((resolve) => setImmediate(resolve));
-  }
+  for (let i = 0; i < count; ++i) {await new Promise((resolve) => setImmediate(resolve));}
 }
 
 describe("Shutdown callbacks and listener cleanup", () => {
@@ -2264,9 +2040,7 @@ describe("Shutdown callbacks and listener cleanup", () => {
     {name: "error", event: "error", value: {message: "late MSR response"}},
   ]) {
     test("late MSR " + response.name + " response after shutdown is ignored", async () => {
-      const miner = await loadMinerWithStubs({
-        deferCoreResponses: true, platform: "linux", env: {MOM_SKIP_MSR: "0"},
-      });
+      const miner = await loadMinerWithStubs({deferCoreResponses: true, platform: "linux", env: {MOM_SKIP_MSR: "0"}});
       miner.coreEvents.emit("algo_params", {});
       assert.equal(miner.coreEvents.listenerCount("read_msr"), 1);
       assert.equal(miner.coreEvents.listenerCount("error"), 2);
@@ -2302,10 +2076,7 @@ describe("Shutdown callbacks and listener cleanup", () => {
   });
 
   test("delayed last benchmark result after shutdown cannot connect a pool", async () => {
-    const miner = await loadMinerWithStubs({
-      algoParams: {etchash: "gpu1"},
-      waitForMessageType: "bench",
-    });
+    const miner = await loadMinerWithStubs({algoParams: {etchash: "gpu1"}, waitForMessageType: "bench"});
     assert.equal(miner.sentMessages.filter((message) => message.type === "bench").length, 1);
 
     miner.process.emit("SIGTERM");
@@ -2347,9 +2118,7 @@ describe("Shutdown callbacks and listener cleanup", () => {
     const initialMessages = miner.sentMessages.slice();
 
     miner.process.emit("SIGTERM");
-    const nativeJob = setJob({
-      algo: "rx/2", blob_hex: "11".repeat(43), difficulty: 1, job_id: "late",
-    });
+    const nativeJob = setJob({algo: "rx/2", blob_hex: "11".repeat(43), difficulty: 1, job_id: "late"});
 
     assert.equal(nativeJob.algo, "rx/2");
     assert.equal(miner.recreatedThreadCount(), initialWorkers);
@@ -2395,8 +2164,7 @@ describe("Difficulty and target conversion", () => {
     assert.equal(helper.fullDiff2Target(1.5), "aa".repeat(32));
     assert.equal(helper.fullDiff2Target(".5"), "ff".repeat(32));
     assert.equal(helper.fullDiff2Target("1."), "ff".repeat(32));
-    assert.equal(helper.fullDiff2Target("1.e1"),
-      (((1n << 256n) - 1n) / 10n).toString(16).padStart(64, "0"));
+    assert.equal(helper.fullDiff2Target("1.e1"), (((1n << 256n) - 1n) / 10n).toString(16).padStart(64, "0"));
     assert.throws(() => helper.fullDiff2Target("not-a-number"), /Invalid decimal value/);
   });
 
@@ -2419,10 +2187,8 @@ describe("Difficulty and target conversion", () => {
 
     assert.equal(amdTarget, "0".repeat(59) + "80000");
     assert.equal(nvidiaTarget, "0".repeat(59) + "80000");
-    assert.equal(helper.pearlhashTargetWork(amdTarget, 2048, 128),
-      (1n << 256n) - 524288n);
-    assert.equal(helper.pearlhashTargetWork(nvidiaTarget, 4096, 256),
-      (1n << 256n) - 524288n);
+    assert.equal(helper.pearlhashTargetWork(amdTarget, 2048, 128), (1n << 256n) - 524288n);
+    assert.equal(helper.pearlhashTargetWork(nvidiaTarget, 4096, 256), (1n << 256n) - 524288n);
   });
 
   test("PearlHash V3 target overflow saturates at the largest usable target", () => {
@@ -2431,10 +2197,8 @@ describe("Difficulty and target conversion", () => {
 
   test("PearlHash V3 targets apply rank normalization and reject legacy versions", () => {
     const target = helper.pearlhashTarget("1", 4096, 256);
-    assert.equal(helper.pearlhashTarget("1", 2048, 128, 3),
-      helper.pearlhashTarget("1", 2048, 128));
-    assert.equal(helper.pearlhashTargetWork(target, 4096, 256),
-      helper.target256ToWork(target) * 524288n);
+    assert.equal(helper.pearlhashTarget("1", 2048, 128, 3), helper.pearlhashTarget("1", 2048, 128));
+    assert.equal(helper.pearlhashTargetWork(target, 4096, 256), helper.target256ToWork(target) * 524288n);
     assert.doesNotThrow(() => helper.pearlhashTarget("1", 8192, 128));
     assert.throws(() => helper.pearlhashTarget("1", 2048, 64, 3), /rank must be a power of two between 128/);
     assert.doesNotThrow(() => helper.pearlhashTarget("1", 4160, 256));
@@ -2458,9 +2222,7 @@ describe("Difficulty and target conversion", () => {
 
   test("fractional PearlHash difficulty produces a full target", async () => {
     const miner = await loadMinerWithStubs();
-    miner.getSetJob()({
-      algo: "pearlhash", blob: "00".repeat(76), difficulty: 1.5, job_id: "job",
-    });
+    miner.getSetJob()({algo: "pearlhash", blob: "00".repeat(76), difficulty: 1.5, job_id: "job"});
     const message = miner.sentMessages.find((item) => item.type === "job");
     assert.ok(message);
     assert.ok(message.job);
@@ -2590,11 +2352,7 @@ describe("PearlHash job and tuning propagation", () => {
         "node", "mom.js", "bench", "pearlhash", "--job.dev", dev,
         ...(version === undefined ? [] : ["--job.pearlhash_cert_version", String(version)]),
       ],
-      env: {
-        MOM_GPU_BACKEND: "nvidia",
-        MOM_NVIDIA_COMPUTE_CAPABILITY: "12.0",
-        MOM_SKIP_MSR: "1",
-      },
+      env: {MOM_GPU_BACKEND: "nvidia", MOM_NVIDIA_COMPUTE_CAPABILITY: "12.0", MOM_SKIP_MSR: "1"},
     });
     /** @param {Awaited<ReturnType<typeof loadMinerWithStubs>>} miner */
     const benchJob = (miner) => {
@@ -2648,9 +2406,7 @@ describe("Reporting and worker result validation", () => {
 
   test("malformed worker messages cannot crash or mutate the master", async () => {
     const miner = await loadMinerWithStubs();
-    const backgroundJob = {
-      job_id: "background", job_token: "background-token", nonce: "fffffffffffffffe",
-    };
+    const backgroundJob = {job_id: "background", job_token: "background-token", nonce: "fffffffffffffffe"};
     miner.global.opt.pools.push(s.mockPoolConfig({last_job: backgroundJob}));
     const backgroundPool = miner.global.opt.pools[1];
     assert.ok(backgroundPool);
@@ -2666,12 +2422,8 @@ describe("Reporting and worker result validation", () => {
       {type: "last_nonce", value: {pool_id: 99, nonce: "1"}},
       {type: "last_nonce", value: {pool_id: 1, nonce: "not-hex"}},
       {type: "last_nonce", value: {pool_id: 1, nonce: "1".repeat(17)}},
-      {type: "last_nonce", value: {
-        pool_id: 1, job_id: "x".repeat(257), job_token: "background-token", nonce: "1",
-      }},
-      {type: "last_nonce", value: {
-        pool_id: 1, job_id: "background", job_token: "x".repeat(257), nonce: "1",
-      }},
+      {type: "last_nonce", value: {pool_id: 1, job_id: "x".repeat(257), job_token: "background-token", nonce: "1"}},
+      {type: "last_nonce", value: {pool_id: 1, job_id: "background", job_token: "x".repeat(257), nonce: "1"}},
       {type: "hashrate", thread_id: "__proto__", value: {hashrate: "1"}},
       {type: "hashrate", thread_id: 0, value: {hashrate: "not-a-rate"}},
       {type: "test", thread_id: 0, value: {result: 1}},
@@ -2732,22 +2484,15 @@ describe("Reporting and worker result validation", () => {
     const currentJob = {job_id: "reused", job_token: "new-token", nonce: "1"};
     miner.global.opt.pools.push(s.mockPoolConfig({last_job: currentJob}));
 
-    const result = {
-      pool_id: "1", job_id: "reused", worker_id: "worker", nonce: "2",
-      hash: "11".repeat(32),
-    };
-    miner.messageHandler({
-      thread_id: 0, type: "result", value: {...result, job_token: "old-token"},
-    });
+    const result = {pool_id: "1", job_id: "reused", worker_id: "worker", nonce: "2", hash: "11".repeat(32)};
+    miner.messageHandler({thread_id: 0, type: "result", value: {...result, job_token: "old-token"}});
     miner.messageHandler({thread_id: 0, type: "last_nonce", value: {
       pool_id: "1", job_id: "reused", job_token: "old-token", nonce: "2",
     }});
     assert.equal(miner.poolWrites.length, 0);
     assert.equal(currentJob.nonce, "1");
 
-    miner.messageHandler({
-      thread_id: 0, type: "result", value: {...result, job_token: "new-token"},
-    });
+    miner.messageHandler({thread_id: 0, type: "result", value: {...result, job_token: "new-token"}});
     miner.messageHandler({thread_id: 0, type: "last_nonce", value: {
       pool_id: "1", job_id: "reused", job_token: "new-token", nonce: "2",
     }});
@@ -2813,9 +2558,7 @@ describe("Reporting and worker result validation", () => {
         argv: ["node", "mom.js", "test", algo, "expected", "--job.dev", "cpu*2^2,cpu^3"],
         waitForMessageType: "test",
       });
-      for (let thread_id = 0; thread_id < 5; ++thread_id) {
-        assert.equal(miner.expectedTestThreads({thread_id}), 7);
-      }
+      for (let thread_id = 0; thread_id < 5; ++thread_id) {assert.equal(miner.expectedTestThreads({thread_id}), 7);}
       assert.equal(miner.expectedTestThreads({thread_id: -1}), 0);
       assert.equal(miner.expectedTestThreads({thread_id: 5}), 0);
       const order = [0, 2, 1, 3, 0, 4, 1];

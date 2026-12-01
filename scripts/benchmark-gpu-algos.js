@@ -6,9 +6,7 @@ const path = require("node:path");
 const {parseArgs} = require("node:util");
 const compilerPolicy = require("../compiler-policy");
 const {isObject} = require("../helper/validate");
-const {
-  appendOutputTail, maxCapturedOutput, reportedRates,
-} = require("./readme-performance");
+const {appendOutputTail, maxCapturedOutput, reportedRates} = require("./readme-performance");
 
 /** @typedef {{value: number, unit: string, value_per_second: number}} BenchmarkSample */
 /** @typedef {{timestamp: number, wall_seconds: number, cpu_percent: number,
@@ -66,9 +64,7 @@ function parseOptions(argv, platform = process.platform, arch = process.arch) {
 }
 
 /** @param {string[]} args */
-function minerArgs(args) {
-  return ["mom.js", ...args];
-}
+function minerArgs(args) {return ["mom.js", ...args];}
 
 /** @param {number} timeoutMs @returns {Record<string, string>} */
 function discoverGpuJobs(timeoutMs) {
@@ -87,13 +83,10 @@ function discoverGpuJobs(timeoutMs) {
   const json = match[1];
   if (!json) {throw new Error(`algorithms did not return MOM_ALGORITHMS:\n${text}`);}
   const params = JSON.parse(json);
-  if (!isObject(params)) {
-    throw new Error("algorithms returned an invalid MOM_ALGORITHMS object");
-  }
+  if (!isObject(params)) {throw new Error("algorithms returned an invalid MOM_ALGORITHMS object");}
   // The algorithms output includes a human-readable backend annotation. Feed only the underlying device
   // specification back to bench; the miner will resolve and display the backend for that run.
-  return Object.fromEntries(Object.entries(params)
-    .filter(([, dev]) => typeof dev === "string" && /^gpu\d+/.test(dev))
+  return Object.fromEntries(Object.entries(params).filter(([, dev]) => typeof dev === "string" && /^gpu\d+/.test(dev))
     .map(([algo, reported]) => [algo, compilerPolicy.parseReportedAlgoParam(reported).dev]));
 }
 
@@ -197,12 +190,8 @@ function benchmark(algo, dev, options) {
       if (child.exitCode !== null || child.signalCode !== null) {return;}
       if (child.stdin.writable) {
         child.stdin.end("close\n");
-      } else if (!gracefulOnly) {
-        killProcessTree(child, "SIGTERM");
-      }
-      if (!gracefulOnly) {
-        forceTimer = setTimeout(() => killProcessTree(child, "SIGKILL"), 10000);
-      }
+      } else if (!gracefulOnly) {killProcessTree(child, "SIGTERM");}
+      if (!gracefulOnly) {forceTimer = setTimeout(() => killProcessTree(child, "SIGKILL"), 10000);}
     };
     /** @param {string} text */
     const detectFatalOutput = (text) => {
@@ -222,15 +211,11 @@ function benchmark(algo, dev, options) {
       for (const rate of reportedRates(text, algo)) {
         if (rate.value <= 0) {continue;}
         // Keep the printed pair for reports and one prefix-independent value for comparisons.
-        const sample = {
-          value: rate.displayValue, unit: rate.unit, value_per_second: rate.value,
-        };
+        const sample = {value: rate.displayValue, unit: rate.unit, value_per_second: rate.value};
         observedSamples.push(sample);
         // A miner can print once more while handling our graceful close. Never let that
         // teardown-time line replace the requested final steady sample in JSON.
-        if (observedSamples.length > warmupSamples && samples.length < samplesWanted) {
-          samples.push(sample);
-        }
+        if (observedSamples.length > warmupSamples && samples.length < samplesWanted) {samples.push(sample);}
       }
       if (samples.length >= samplesWanted) {requestStop("ok");}
     };
@@ -267,9 +252,7 @@ function benchmark(algo, dev, options) {
         }
         stderrPending = stderrPending.slice(boundary + 1);
       }
-      if (stderrPending.length > maxCapturedOutput) {
-        stderrPending = stderrPending.slice(-maxCapturedOutput);
-      }
+      if (stderrPending.length > maxCapturedOutput) {stderrPending = stderrPending.slice(-maxCapturedOutput);}
     });
     child.on("error", error => {
       stderr = appendOutputTail(stderr, `\n${error.stack || error}`);
@@ -295,29 +278,21 @@ function benchmark(algo, dev, options) {
       finish(abnormal || runtimeDiagnostic || fatalStatus || requestedStatus ||
         (samples.length >= samplesWanted ? "ok" : "exit-before-samples"));
     });
-    const timer = setTimeout(() =>
-      requestStop(samples.length >= samplesWanted ? "ok" : "timeout"), timeoutMs);
+    const timer = setTimeout(() => requestStop(samples.length >= samplesWanted ? "ok" : "timeout"), timeoutMs);
   });
 }
 
 /** @param {BenchmarkOptions} options */
 async function main(options) {
-  const {outputPath, label, samplesWanted, warmupSamples, timeoutMs, requested, backend, dev} =
-    options;
+  const {outputPath, label, samplesWanted, warmupSamples, timeoutMs, requested, backend, dev} = options;
   fs.mkdirSync(path.dirname(outputPath), {recursive: true});
   const jobs = discoverGpuJobs(timeoutMs);
-  if (Object.keys(jobs).length === 0) {
-    throw new Error("algorithms did not report any GPU jobs");
-  }
+  if (Object.keys(jobs).length === 0) {throw new Error("algorithms did not report any GPU jobs");}
   const algos = requested.length ? requested : Object.keys(jobs).sort();
   if (dev) {
-    if (algos.length !== 1) {
-      throw new Error("--dev requires exactly one algorithm");
-    }
+    if (algos.length !== 1) {throw new Error("--dev requires exactly one algorithm");}
     const algo = algos[0];
-    if (!algo || !jobs[algo]) {
-      throw new Error("--dev cannot override an undetected algorithm");
-    }
+    if (!algo || !jobs[algo]) {throw new Error("--dev cannot override an undetected algorithm");}
     jobs[algo] = dev;
   }
   /** @type {BenchmarkReport} */

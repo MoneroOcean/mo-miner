@@ -216,8 +216,6 @@ function main(command) {
   }
 }
 
-if (require.main === module) {
-  runNativeCiCli(() => main(process.argv[2]));
-}
+if (require.main === module) {runNativeCiCli(() => main(process.argv[2]));}
 
 module.exports = {jobEnvironment, sealComponent};

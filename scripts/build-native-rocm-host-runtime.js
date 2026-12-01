@@ -326,8 +326,7 @@ function packageOrigin(file, env, dpkgQuery, expectedPackage) {
   if (!packageId) {throw new Error("Static ROCm dependency package ownership is ambiguous: " + file);}
   const field = String.fromCharCode(36), format = ["Package", "Architecture", "Version", "db:Status-Abbrev"]
     .map(name => field + "{" + name + "}").join("\\t") + "\\n";
-  const status = query(dpkgQuery, ["-W", "-f=" + format, packageId], env,
-    "static archive package status");
+  const status = query(dpkgQuery, ["-W", "-f=" + format, packageId], env, "static archive package status");
   return parsePackageOrigin(file, owners, status, fileHash(file), expectedPackage);
 }
 
@@ -658,9 +657,7 @@ function buildRocmHostRuntimeWithTemporaryDirectories(c, destination, environmen
   const queryLog = (name, command, args) => fs.writeFileSync(path.join(destination, name + ".log"), query(command, args, env, name), {flag: "wx"});
   /** @type {Array<[string, string]>} */ const identityTools = [["cmake", c.tools.cmake], ["ninja", c.tools.ninja], ["pkg-config", c.tools.pkgConfig],
     ["dpkg-query", c.tools.dpkgQuery], ["python3", c.tools.python3], ["llvm-config", path.join(llvm, "bin/llvm-config")]];
-  for (const [name, command] of identityTools) {
-    queryLog(name + "-identity", command, ["--version"]);
-  }
+  for (const [name, command] of identityTools) {queryLog(name + "-identity", command, ["--version"]);}
   fs.writeFileSync(path.join(destination, "before.json"), JSON.stringify({startedAt: Date.now(), before, sourceState, sourceArchives,
     packageDirectories: pkgDirectories}, null, 2) + "\n", {flag: "wx"});
 
@@ -727,9 +724,7 @@ function buildRocmHostRuntimeWithTemporaryDirectories(c, destination, environmen
   fs.mkdirSync(sdkLib, {recursive: true});
   /** @type {Array<[string, string]>} */ const stagedHsaArchives = [[archiveNames.hsa, path.join(hsaLib, archiveNames.hsa)],
     [archiveNames.hsakmt, path.join(hsaLib, archiveNames.hsakmt)]];
-  for (const [name, sourceFile] of stagedHsaArchives) {
-    copy(sourceFile, path.join(sdkLib, name));
-  }
+  for (const [name, sourceFile] of stagedHsaArchives) {copy(sourceFile, path.join(sdkLib, name));}
   const aliasFile = path.join(hsaLib, "cmake/hsa-runtime64/hsacore.so.link");
   regularPath(aliasFile, "HSA alias script"); fs.mkdirSync(path.join(sdkLib, "cmake/hsa-runtime64"), {recursive: true});
   fs.copyFileSync(aliasFile, path.join(sdkLib, "cmake/hsa-runtime64/hsacore.so.link"), fs.constants.COPYFILE_EXCL);

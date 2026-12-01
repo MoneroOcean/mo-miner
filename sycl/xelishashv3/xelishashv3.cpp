@@ -26,21 +26,13 @@
 #ifdef MOM_XELISHASHV3_HOST_TEST
 #include <cmath>
 namespace sycl {
-inline int clz(uint64_t x) {
-  return x ? __builtin_clzll(x) : 64;
-}
+inline int clz(uint64_t x) { return x ? __builtin_clzll(x) : 64; }
 inline uint64_t mul_hi(uint64_t a, uint64_t b) {
   return static_cast<uint64_t>((static_cast<unsigned __int128>(a) * b) >> 64);
 }
-inline float fma(float a, float b, float c) {
-  return std::fma(a, b, c);
-}
-inline double fma(double a, double b, double c) {
-  return std::fma(a, b, c);
-}
-inline float rsqrt(float x) {
-  return 1.0f / std::sqrt(x);
-}
+inline float fma(float a, float b, float c) { return std::fma(a, b, c); }
+inline double fma(double a, double b, double c) { return std::fma(a, b, c); }
+inline float rsqrt(float x) { return 1.0f / std::sqrt(x); }
 } // namespace sycl
 inline uint64_t mom_rotate(uint64_t x, uint64_t n) {
   const uint64_t shift = n & 63;
@@ -83,9 +75,7 @@ namespace mom_xelishashv3 {
 #include "state.inc"
 
 // Release device state before the compiler runtime unloads without escaping exceptions.
-void xelishashv3_cleanup_states() noexcept {
-  clearPersistentDeviceStates<State>("xelishashv3");
-}
+void xelishashv3_cleanup_states() noexcept { clearPersistentDeviceStates<State>("xelishashv3"); }
 
 #include "search.inc"
 
@@ -93,12 +83,11 @@ void xelishashv3_cleanup_states() noexcept {
 
 using namespace mom_xelishashv3;
 // Validate the fixed header, resize per-device scratch, and search a serialized nonce batch.
-int xelishashv3(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint8_t* output,
-                uint8_t*, uint64_t* nonce, const uint8_t* target, const uint8_t*,
-                unsigned intensity, bool is_test, bool, const std::string& dev) try {
+int xelishashv3(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint8_t* output, uint8_t*,
+                uint64_t* nonce, const uint8_t* target, const uint8_t*, unsigned intensity, bool is_test, bool,
+                const std::string& dev) try {
   if (!input || !output || !nonce || !target || input_size != 112 || !intensity)
-    throw std::string(
-      "xelishashv3 requires input, output, nonce, target, a 112-byte header, and nonzero intensity");
+    throw std::string("xelishashv3 requires input, output, nonce, target, a 112-byte header, and nonzero intensity");
   State& s = persistentDeviceState<State>(dev);
   std::lock_guard<std::mutex> lock(s.mutex);
   s.ensure(intensity);
@@ -112,8 +101,8 @@ int xelishashv3(unsigned, uint32_t, const uint8_t* input, unsigned input_size, u
   // The cached ESIMD gathers require newer Intel hardware; XeLP lacks those LSC instructions.
   // The matrix capability keeps these older devices on the ordinary kernel without a SKU list.
   const bool alchemist = mom_is_linux_alchemist(s.device);
-  const bool use_esimd = native && sycl_is_level_zero_gpu(s.device) &&
-                         s.device.has(sycl::aspect::ext_intel_matrix) && !alchemist;
+  const bool use_esimd =
+      native && sycl_is_level_zero_gpu(s.device) && s.device.has(sycl::aspect::ext_intel_matrix) && !alchemist;
 #else
   const bool alchemist = false;
   const bool use_esimd = false;
@@ -126,12 +115,9 @@ int xelishashv3(unsigned, uint32_t, const uint8_t* input, unsigned input_size, u
   parallel_device = parallel_device || mom::nvidia::compute_capability(s.device) == 120;
 #endif
   const bool parallel_scratch =
-      native && parallel_device &&
-      sycl_workgroup_fits(s.device, ScratchLanes, ScratchChunks * 8 * sizeof(uint32_t));
-  if (native)
-    search<true>(s, *nonce, intensity, is_test, use_esimd, parallel_scratch);
-  else
-    search<false>(s, *nonce, intensity, is_test);
+      native && parallel_device && sycl_workgroup_fits(s.device, ScratchLanes, ScratchChunks * 8 * sizeof(uint32_t));
+  if (native) search<true>(s, *nonce, intensity, is_test, use_esimd, parallel_scratch);
+  else search<false>(s, *nonce, intensity, is_test);
   PowHits<> hits;
   MomSyclHostTransferGuard result_transfer(s.queue, "xelishashv3 result readback");
   sycl_wait_and_throw(s.queue.memcpy(&hits, s.result, sizeof(hits)), s.device);

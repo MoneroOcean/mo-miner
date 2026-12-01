@@ -41,10 +41,8 @@ int main() {
   require(!mom_workgroup_fits(31, 32, 32, 264, 128, 4, 4, 16), "incomplete team");
   require(!mom_workgroup_fits(16, 32, 32, 264, 128, 4, 4, 32), "team exceeds workgroup");
   require(mom_workgroup_fits(1, maximum, maximum, maximum, maximum), "maximum fixed fit");
-  require(!mom_workgroup_fits(1, maximum, maximum, maximum, maximum, 1),
-          "fixed plus per-item overflow cannot fit");
-  require(!mom_workgroup_fits(2, maximum, maximum, maximum, 0, maximum),
-          "per-item multiplication overflow cannot fit");
+  require(!mom_workgroup_fits(1, maximum, maximum, maximum, maximum, 1), "fixed plus per-item overflow cannot fit");
+  require(!mom_workgroup_fits(2, maximum, maximum, maximum, 0, maximum), "per-item multiplication overflow cannot fit");
   require(!mom_workgroup_fits(32, maximum, maximum, maximum, 0, 0, maximum, 16),
           "per-team multiplication overflow cannot fit");
 
@@ -54,15 +52,15 @@ int main() {
   } kawpow[] = {{64, 16656}, {128, 16928}, {256, 17472}, {512, 18560}};
   for (const auto& fixture : kawpow) {
     // The common ProgPoW search allocates uint32 cache[4096], share[WG], and offsets[WG/16].
-    require(mom_workgroup_fits(fixture.workgroup, 1024, 1024, fixture.bytes,
-                               4096 * sizeof(std::uint32_t), sizeof(std::uint32_t),
-                               sizeof(std::uint32_t), 16), "exact ProgPoW scratch fit");
-    require(!mom_workgroup_fits(fixture.workgroup, 1024, 1024, fixture.bytes - 1,
-                                4096 * sizeof(std::uint32_t), sizeof(std::uint32_t),
-                                sizeof(std::uint32_t), 16), "ProgPoW scratch one below");
-    require(mom_workgroup_fits(fixture.workgroup, 1024, 1024, 65536,
-                               4096 * sizeof(std::uint32_t), sizeof(std::uint32_t),
-                               sizeof(std::uint32_t), 16), "ordinary ProgPoW sizes unchanged");
+    require(mom_workgroup_fits(fixture.workgroup, 1024, 1024, fixture.bytes, 4096 * sizeof(std::uint32_t),
+                               sizeof(std::uint32_t), sizeof(std::uint32_t), 16),
+            "exact ProgPoW scratch fit");
+    require(!mom_workgroup_fits(fixture.workgroup, 1024, 1024, fixture.bytes - 1, 4096 * sizeof(std::uint32_t),
+                                sizeof(std::uint32_t), sizeof(std::uint32_t), 16),
+            "ProgPoW scratch one below");
+    require(mom_workgroup_fits(fixture.workgroup, 1024, 1024, 65536, 4096 * sizeof(std::uint32_t),
+                               sizeof(std::uint32_t), sizeof(std::uint32_t), 16),
+            "ordinary ProgPoW sizes unchanged");
   }
   for (const unsigned subgroup : {16u, 32u, 64u})
     require(mom_subgroup_supports_team(subgroup, 16), "native subgroup holds complete teams");

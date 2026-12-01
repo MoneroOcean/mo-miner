@@ -1405,9 +1405,7 @@ test.describe("Native prerequisite provenance and transport", () => {
     }
 
     /** @param {{pythonSourceReceipt: string}} state @param {unknown} receipt */
-    function writeReceipt(state, receipt) {
-      fs.writeFileSync(state.pythonSourceReceipt, JSON.stringify(receipt) + "\n");
-    }
+    function writeReceipt(state, receipt) {fs.writeFileSync(state.pythonSourceReceipt, JSON.stringify(receipt) + "\n");}
 
     test("accepts a historical lower-case helper digest without mutating the receipt", t => {
       const {state, receipt} = fixture(t), current = receipt.helperSha256,
@@ -3147,8 +3145,7 @@ test.describe("Linux native application producer handoff", () => {
     packState(archive, source, [name]);
     const members = listState(archive, [name]);
     assert.equal(tarExpandedBytes(archive, members.length), 48);
-    const reserve = 4 * 1024 * 1024 * 1024,
-      preflight = linuxNativeSdkDiskPreflight(48, 48 + reserve, reserve);
+    const reserve = 4 * 1024 * 1024 * 1024, preflight = linuxNativeSdkDiskPreflight(48, 48 + reserve, reserve);
     assert.equal(preflight.requiredTempBytes, 48 + reserve);
     assert.throws(() => linuxNativeSdkDiskPreflight(48, 47 + reserve, reserve), /Insufficient disk/);
     assert.throws(() => linuxNativeSdkDiskPreflight(48, 48 + reserve, reserve - 1), /Insufficient disk/);
@@ -3715,9 +3712,7 @@ test.describe("Windows LLVM 21 CI phase frontdoor", () => {
     fs.writeFileSync(descriptorFile, JSON.stringify(descriptor) + "\n", {flag: "wx"});
     const toolFixtures = /** @type {Array<[string,string]>} */ ([[cmake, "cmake tool fixture\n"], [ninja, "ninja tool fixture\n"],
       [archive, "not the pinned archive\n"]]);
-    for (const [file, bytes] of toolFixtures) {
-      fs.writeFileSync(file, bytes, {flag: "wx"});
-    }
+    for (const [file, bytes] of toolFixtures) {fs.writeFileSync(file, bytes, {flag: "wx"});}
     const environment = /** @type {NodeJS.ProcessEnv} */ ({RUNNER_TEMP: runnerTemp, MOM_NATIVE_CI_SUFFIX: "ci-" + run + "-1",
         MOM_NATIVE_WINDOWS_LLVM_DIR: root, MOM_NATIVE_WINDOWS_LLVM_DEADLINE_EPOCH: deadlineEpoch, MOM_AOT_BUILD_ONLY: "1", MOM_BUILD_JOBS: "2",
         MOM_NATIVE_WINDOWS_LLVM_RUN_DEADLINE_EPOCH: String(Math.ceil((Date.now() + 7 * 60 * 60 * 1000) / 1000)), GITHUB_JOB: "llvm_configure",

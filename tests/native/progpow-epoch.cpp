@@ -6,13 +6,11 @@
 namespace {
 
 struct EpochCase {
-  std::uint32_t height;
-  std::uint32_t epoch;
+  std::uint32_t height, epoch;
 };
 
 void check(const EpochCase test) {
-  if (mom_kawpow::firopow_epoch(test.height) != test.epoch)
-    std::abort();
+  if (mom_kawpow::firopow_epoch(test.height) != test.epoch) std::abort();
 }
 
 } // namespace

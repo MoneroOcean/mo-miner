@@ -673,9 +673,7 @@ function inspectCoreProject(file, label = "Windows Core project", libuvInclude) 
   const text = readBuildText(file);
   const requirements = /** @type {Array<[string, string]>} */ ([ ["ConfigurationType", "StaticLibrary"], ["PlatformToolset", "v143"], ["RuntimeLibrary", "MultiThreaded"],
     ["ExceptionHandling", "Sync"], ["LanguageStandard", "stdcpp20"], ["WholeProgramOptimization", "false"]]);
-  for (const [tag, expected] of requirements) {
-    requireProjectValues(text, tag, expected);
-  }
+  for (const [tag, expected] of requirements) {requireProjectValues(text, tag, expected);}
   const sources = [...text.matchAll(/<(?:ClCompile|MASM)\s+Include\s*=\s*"[^"]+"/gi)];
   if (!sources.length || !/\bMOM_NATIVE_RUNTIME\b/.test(text)) {
     throw new Error(`${label} is not the maintained v143 static Core project`);

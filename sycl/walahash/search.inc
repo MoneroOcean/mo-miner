@@ -1,7 +1,6 @@
 // Portable and accelerated search submissions; in-order queues connect the staged routes.
 template <bool Native, bool FixedHashes, bool SplitKeccak = false>
-static sycl::event search(State& s, uint64_t first, unsigned count, bool is_test,
-                          const unsigned work_group) {
+static sycl::event search(State& s, uint64_t first, unsigned count, bool is_test, const unsigned work_group) {
   const size_t global = mom_round_up_size(count, work_group);
   const uint8_t* matrix = s.matrix;
   const uint8_t* input = s.input;
@@ -18,76 +17,64 @@ static sycl::event search(State& s, uint64_t first, unsigned count, bool is_test
 #else
         [=](sycl::nd_item<1> it) MOM_SYCL_KERNEL_ARGS_RESTRICT {
 #endif
-          const unsigned gid = it.get_global_id(0);
-          if (gid >= count)
-            return;
-          const uint64_t nonce = first + gid;
-          uint32_t pow_words[8];
-          uint8_t* pow = reinterpret_cast<uint8_t*>(pow_words);
+      const unsigned gid = it.get_global_id(0);
+      if (gid >= count) return;
+      const uint64_t nonce = first + gid;
+      uint32_t pow_words[8];
+      uint8_t* pow = reinterpret_cast<uint8_t*>(pow_words);
 #if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-          if constexpr (FixedHashes) {
-            b3_80_from_cv(pow_words, prehash_cv, input + 64, nonce);
-            if constexpr (SplitKeccak)
-              sha3_words(pow_words);
-            else
-              sha3_words64(pow_words);
-          } else
+      if constexpr (FixedHashes) {
+        b3_80_from_cv(pow_words, prehash_cv, input + 64, nonce);
+        if constexpr (SplitKeccak) sha3_words(pow_words);
+        else sha3_words64(pow_words);
+      } else
 #endif
-          {
-            uint8_t pre[80];
-            for (unsigned i = 0; i < 72; ++i)
-              pre[i] = input[i];
-            for (unsigned i = 0; i < 8; ++i)
-              pre[72 + i] = nonce >> (8 * i);
-            blake3_dev(pow, 32, pre, 80);
-            sha3_256(pow, pow);
-          }
-          uint32_t vec[16];
+      {
+        uint8_t pre[80];
+        for (unsigned i = 0; i < 72; ++i) pre[i] = input[i];
+        for (unsigned i = 0; i < 8; ++i) pre[72 + i] = nonce >> (8 * i);
+        blake3_dev(pow, 32, pre, 80);
+        sha3_256(pow, pow);
+      }
+      uint32_t vec[16];
 #pragma unroll
-          for (unsigned k = 0; k < 16; ++k) {
-            const unsigned j = 4 * k;
-            vec[k] = static_cast<uint32_t>(pow[j >> 1] >> 4) |
-                     static_cast<uint32_t>(pow[j >> 1] & 15) << 8 |
-                     static_cast<uint32_t>(pow[(j + 2) >> 1] >> 4) << 16 |
-                     static_cast<uint32_t>(pow[(j + 2) >> 1] & 15) << 24;
-          }
-          auto m4 = sycl::address_space_cast<sycl::access::address_space::global_space,
-                                             sycl::access::decorated::no>(
-              reinterpret_cast<const uint32_t*>(matrix));
-          uint32_t mixed_words[8];
-          uint8_t* mixed = reinterpret_cast<uint8_t*>(mixed_words);
-          for (unsigned i = 0; i < 64; i += 4) {
-            int32_t acc[4]{};
+      for (unsigned k = 0; k < 16; ++k) {
+        const unsigned j = 4 * k;
+        vec[k] = static_cast<uint32_t>(pow[j >> 1] >> 4) | static_cast<uint32_t>(pow[j >> 1] & 15) << 8 |
+                 static_cast<uint32_t>(pow[(j + 2) >> 1] >> 4) << 16 |
+                 static_cast<uint32_t>(pow[(j + 2) >> 1] & 15) << 24;
+      }
+      auto m4 = sycl::address_space_cast<sycl::access::address_space::global_space, sycl::access::decorated::no>(
+          reinterpret_cast<const uint32_t*>(matrix));
+      uint32_t mixed_words[8];
+      uint8_t* mixed = reinterpret_cast<uint8_t*>(mixed_words);
+      for (unsigned i = 0; i < 64; i += 4) {
+        int32_t acc[4]{};
 #pragma unroll
-            for (unsigned k = 0; k < 16; ++k) {
-              const uint32_t b = vec[k];
+        for (unsigned k = 0; k < 16; ++k) {
+          const uint32_t b = vec[k];
 #pragma unroll
-              for (unsigned r = 0; r < 4; ++r)
-                acc[r] = dot4<Native>(m4[(i + r) * 16 + k], b, acc[r]);
-            }
-            uint8_t nibble[4];
-            for (unsigned r = 0; r < 4; ++r)
-              nibble[r] = (acc[r] & 15) ^ ((acc[r] >> 4) & 15) ^ ((acc[r] >> 8) & 15);
-            mixed[i / 2] = pow[i / 2] ^ static_cast<uint8_t>(nibble[0] << 4 | nibble[1]);
-            mixed[i / 2 + 1] = pow[i / 2 + 1] ^ static_cast<uint8_t>(nibble[2] << 4 | nibble[3]);
-          }
+          for (unsigned r = 0; r < 4; ++r) acc[r] = dot4<Native>(m4[(i + r) * 16 + k], b, acc[r]);
+        }
+        uint8_t nibble[4];
+        for (unsigned r = 0; r < 4; ++r) nibble[r] = (acc[r] & 15) ^ ((acc[r] >> 4) & 15) ^ ((acc[r] >> 8) & 15);
+        mixed[i / 2] = pow[i / 2] ^ static_cast<uint8_t>(nibble[0] << 4 | nibble[1]);
+        mixed[i / 2 + 1] = pow[i / 2 + 1] ^ static_cast<uint8_t>(nibble[2] << 4 | nibble[3]);
+      }
 #if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-          if constexpr (FixedHashes)
-            b3_32(pow_words, mixed_words);
-          else
+      if constexpr (FixedHashes) b3_32(pow_words, mixed_words);
+      else
 #endif
-            blake3_dev(pow, 32, mixed, 32);
-          if ((is_test && gid == 0) || mom_meets_target_le(pow, target))
-            mom_store_pow_hit(result, nonce, pow);
-        });
+        blake3_dev(pow, 32, mixed, 32);
+      if ((is_test && gid == 0) || mom_meets_target_le(pow, target)) mom_store_pow_hit(result, nonce, pow);
+    });
   });
 }
 
 #ifdef WALAHASH_ESIMD
 // The ESIMD matrix kernels need Intel matrix support and a non-OpenCL device.
 static bool supportsEsimd(const sycl::device& d) {
-  return d.is_gpu() && d.has(sycl::aspect::ext_intel_matrix) &&
-         d.get_backend() != sycl::backend::opencl;
+  return d.is_gpu() && d.has(sycl::aspect::ext_intel_matrix) && d.get_backend() != sycl::backend::opencl;
 }
 
 // Hash each nonce and pack its nibble vector into 16-nonce DPAS tiles.
@@ -97,21 +84,18 @@ static sycl::event prehash(State& s, uint64_t first, unsigned count) {
   uint8_t* hashes = s.hashes;
   auto* vectors = reinterpret_cast<uint32_t*>(s.vectors.get());
   return s.queue.submit([&](sycl::handler& h) {
-    h.parallel_for<PrehashKernel>(
-        sycl::range<1>(count), [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+    h.parallel_for<PrehashKernel>(sycl::range<1>(count), [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
       const unsigned gid = id[0], lane = gid & 15, tile = gid >> 4;
       uint32_t pow[8];
       b3_80_from_cv(pow, prehash_cv, input + 64, first + gid);
       sha3_words(pow);
       auto hash32 = reinterpret_cast<uint32_t*>(hashes);
-      for (unsigned i = 0; i < 8; ++i)
-        hash32[(size_t)gid * 8 + i] = pow[i];
+      for (unsigned i = 0; i < 8; ++i) hash32[(size_t)gid * 8 + i] = pow[i];
       // Each DPAS lane consumes four consecutive nibble values as one word.
       for (unsigned k = 0; k < 16; ++k) {
         const uint32_t bytes = pow[k >> 1] >> (16 * (k & 1));
         vectors[static_cast<size_t>(tile) * 256 + k * 16 + lane] =
-            ((bytes >> 4) & 15u) | ((bytes & 15u) << 8) |
-            (((bytes >> 12) & 15u) << 16) | (((bytes >> 8) & 15u) << 24);
+            ((bytes >> 4) & 15u) | ((bytes & 15u) << 8) | (((bytes >> 12) & 15u) << 16) | (((bytes >> 8) & 15u) << 24);
       }
     });
   });
@@ -125,9 +109,8 @@ template <unsigned Width> static sycl::event multiply_esimd(State& s, unsigned c
   uint8_t* mixed = s.mixed;
   const unsigned stride = s.capacity;
   return s.queue.submit([&](sycl::handler& h) {
-    h.parallel_for(
-        sycl::range<1>(mom_round_up_size(count, 16) / 16),
-        [=](sycl::id<1> id) SYCL_ESIMD_KERNEL MOM_SYCL_KERNEL_ARGS_RESTRICT {
+    h.parallel_for(sycl::range<1>(mom_round_up_size(count, 16) / 16),
+                   [=](sycl::id<1> id) SYCL_ESIMD_KERNEL MOM_SYCL_KERNEL_ARGS_RESTRICT {
       const size_t tile = id[0];
       for (unsigned band = 0; band < 8; ++band) {
         esimd::simd<int32_t, 128> acc = 0;
@@ -140,13 +123,10 @@ template <unsigned Width> static sycl::event multiply_esimd(State& s, unsigned c
         const esimd::simd<uint32_t, 16> hash_offsets(0, 32);
         for (unsigned pair = 0; pair < 4; ++pair) {
           const unsigned byte = band * 4 + pair;
-          const auto hi = nibble.template select<16, 1>(pair * 32),
-                     lo = nibble.template select<16, 1>(pair * 32 + 16);
+          const auto hi = nibble.template select<16, 1>(pair * 32), lo = nibble.template select<16, 1>(pair * 32 + 16);
           const esimd::simd<uint8_t, 16> packed = esimd::convert<uint8_t>((hi << 4) | lo);
-          const auto original =
-              esimd::gather<uint8_t, 16>(hashes + tile * 512 + byte, hash_offsets);
-          esimd::block_store<uint8_t, 16>(mixed + (size_t)byte * stride + tile * 16,
-                                          original ^ packed);
+          const auto original = esimd::gather<uint8_t, 16>(hashes + tile * 512 + byte, hash_offsets);
+          esimd::block_store<uint8_t, 16>(mixed + (size_t)byte * stride + tile * 16, original ^ packed);
         }
       }
     });
@@ -160,17 +140,14 @@ static sycl::event finalize(State& s, uint64_t first, unsigned count, bool is_te
   const uint8_t* target = s.target;
   PowHits<>* result = s.result;
   return s.queue.submit([&](sycl::handler& h) {
-    h.parallel_for<FinalKernel>(
-        sycl::range<1>(count), [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+    h.parallel_for<FinalKernel>(sycl::range<1>(count), [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
       const unsigned gid = id[0];
       uint32_t block[8], pow[8];
-      for (unsigned i = 0; i < 32; ++i)
-        reinterpret_cast<uint8_t*>(block)[i] = mixed[(size_t)i * stride + gid];
+      for (unsigned i = 0; i < 32; ++i) reinterpret_cast<uint8_t*>(block)[i] = mixed[(size_t)i * stride + gid];
       b3_32(pow, block);
       // ESIMD runs only on little-endian Intel GPUs, matching the packed block view above.
       const uint8_t* const hash = reinterpret_cast<const uint8_t*>(pow);
-      if ((is_test && gid == 0) || mom_meets_target_le(hash, target))
-        mom_store_pow_hit(result, first + gid, hash);
+      if ((is_test && gid == 0) || mom_meets_target_le(hash, target)) mom_store_pow_hit(result, first + gid, hash);
     });
   });
 }
@@ -183,15 +160,13 @@ static sycl::event prehash_amd(State& s, uint64_t first, unsigned count) {
   const Blake3Cv prehash_cv = s.prehash_cv;
   uint8_t* hashes = s.hashes;
   return s.queue.submit([&](sycl::handler& h) {
-    h.parallel_for<AmdPrehashKernel>(
-        sycl::range<1>(count), [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+    h.parallel_for<AmdPrehashKernel>(sycl::range<1>(count), [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
       const unsigned gid = id[0];
       uint32_t pow[8];
       b3_80_from_cv(pow, prehash_cv, input + 64, first + gid);
       sha3_words(pow);
       const uint8_t* bytes = reinterpret_cast<const uint8_t*>(pow);
-      for (unsigned i = 0; i < 32; ++i)
-        hashes[(size_t)gid * 32 + i] = bytes[i];
+      for (unsigned i = 0; i < 32; ++i) hashes[(size_t)gid * 32 + i] = bytes[i];
     });
   });
 }
@@ -202,18 +177,15 @@ static sycl::event finalize_amd(State& s, uint64_t first, unsigned count, bool i
   const uint8_t* target = s.target;
   PowHits<>* result = s.result;
   return s.queue.submit([&](sycl::handler& h) {
-    h.parallel_for<AmdFinalKernel>(
-        sycl::range<1>(count), [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+    h.parallel_for<AmdFinalKernel>(sycl::range<1>(count), [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
       const unsigned gid = id[0];
       uint32_t pow_words[8];
       uint8_t* pow = reinterpret_cast<uint8_t*>(pow_words);
       uint32_t block_words[8];
       uint8_t* block = reinterpret_cast<uint8_t*>(block_words);
-      for (unsigned i = 0; i < 32; ++i)
-        block[i] = mixed[(size_t)gid * 32 + i];
+      for (unsigned i = 0; i < 32; ++i) block[i] = mixed[(size_t)gid * 32 + i];
       b3_32(pow_words, block_words);
-      if ((is_test && gid == 0) || mom_meets_target_le(pow, target))
-        mom_store_pow_hit(result, first + gid, pow);
+      if ((is_test && gid == 0) || mom_meets_target_le(pow, target)) mom_store_pow_hit(result, first + gid, pow);
     });
   });
 }

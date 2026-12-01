@@ -289,9 +289,7 @@ function runLocalJitSdkChild(context, tools, dependencies = {}) {
     current = auditCompiler(paths.output, config, last || "configure");
   }
   /** @param {string[]} args @param {string} label */
-  function execute(args, label) {
-    run(process.execPath, args, {label, env, cwd: repo});
-  }
+  function execute(args, label) {run(process.execPath, args, {label, env, cwd: repo});}
   if (!outputStat) {
     execute([producer("build-native-jit-sdk.js"), paths.configFile, paths.output, "configure"], "Local JIT SDK configure");
     auditCompiler(paths.output, config, "configure"); current = {stage: "configure"};

@@ -50,9 +50,7 @@ namespace mom_walahash {
 #include "state.inc"
 
 // Release device state before the compiler runtime unloads without escaping exceptions.
-void walahash_cleanup_states() noexcept {
-  clearPersistentDeviceStates<State>("walahash");
-}
+void walahash_cleanup_states() noexcept { clearPersistentDeviceStates<State>("walahash"); }
 
 #include "search.inc"
 
@@ -60,19 +58,17 @@ void walahash_cleanup_states() noexcept {
 
 using namespace mom_walahash;
 // Validate the fixed header, serialize device buffers, and search one nonce batch on the selected backend.
-int walahash(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint8_t* output,
-             uint8_t*, uint64_t* pnonce, const uint8_t* target, const uint8_t*, unsigned intensity,
-             bool is_test, bool, const std::string& dev) {
+int walahash(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint8_t* output, uint8_t*, uint64_t* pnonce,
+             const uint8_t* target, const uint8_t*, unsigned intensity, bool is_test, bool, const std::string& dev) {
   if (!input || !output || !pnonce || !target || input_size != 80 || !intensity)
-    throw std::string(
-      "walahash requires input, output, nonce, target, an 80-byte header, and nonzero intensity");
-  if (!mom::job_boundary::padded_u32_range_fits(intensity, 256))
-    throw std::string("WalaHash intensity is too large");
+    throw std::string("walahash requires input, output, nonce, target, an 80-byte header, and nonzero intensity");
+  if (!mom::job_boundary::padded_u32_range_fits(intensity, 256)) throw std::string("WalaHash intensity is too large");
   State& state = persistentDeviceState<State>(dev);
   std::lock_guard<std::mutex> lock(state.mutex);
   MomSyclHostTransferGuard host_transfers(state.queue, "walahash host transfers");
   state.queue.memcpy(state.input, input, 72);
-#if defined(WALAHASH_ESIMD) || defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA) || defined(MOM_SYCL_HAS_HIP)
+#if defined(WALAHASH_ESIMD) || defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA) || \
+    defined(MOM_SYCL_HAS_HIP)
   b3_first_block_cv(state.prehash_cv, input);
 #endif
   state.queue.memcpy(state.target, target, 32);
@@ -80,33 +76,27 @@ int walahash(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint
   bool native = mom_env_flag("MOM_WALAHASH_SYCL_NATIVE").value_or(true);
 #ifdef MOM_SYCL_HAS_CUDA
   // Native=true selects DP4A even in the non-fixed-hash kernel. Gate both dispatches together.
-  if (mom_is_cuda(state.device) && !mom::nvidia::has_dp4a(state.cuda_sm))
-    native = false;
+  if (mom_is_cuda(state.device) && !mom::nvidia::has_dp4a(state.cuda_sm)) native = false;
 #endif
 #ifdef WALAHASH_ESIMD
   const bool intel_fast = native && supportsEsimd(state.device);
-  if (intel_fast)
-    state.ensure(intensity);
+  if (intel_fast) state.ensure(intensity);
 #endif
-  unsigned fused_work_group =
-      sycl_default_workgroup(state.device, {32, 64, 128, 256}, 256);
+  unsigned fused_work_group = sycl_default_workgroup(state.device, {32, 64, 128, 256}, 256);
 #if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   // Fixed hashes need only integer math; AdaptiveCpp independently gates DP4A at JIT target reflection.
   // Validation knob: fail instead of silently using the generic kernel.
   const bool cuda_require = mom_env_flag("MOM_WALAHASH_CUDA_REQUIRE").value_or(false);
   const bool cuda_device = state.device.is_gpu() && mom_is_cuda(state.device);
   const bool cuda_fast = native && cuda_device && sycl_workgroup_fits(state.device, 128);
-  if (cuda_require && !cuda_fast)
-    throw std::string("WalaHash CUDA fixed-hash path required but unavailable");
+  if (cuda_require && !cuda_fast) throw std::string("WalaHash CUDA fixed-hash path required but unavailable");
 #endif
 #ifdef MOM_SYCL_HAS_HIP
-  const bool amd_fast =
-      native && sycl_workgroup_fits(state.device, 256) && state.amd_wmma.ensure(state.queue);
+  const bool amd_fast = native && sycl_workgroup_fits(state.device, 256) && state.amd_wmma.ensure(state.queue);
   // Validation knob: fail instead of silently using the generic kernel.
   if (mom_env_flag("MOM_WALAHASH_AMD_WMMA_REQUIRE").value_or(false) && !amd_fast)
     throw std::string("WalaHash gfx12 WMMA required but unavailable");
-  if (amd_fast)
-    state.ensure(intensity);
+  if (amd_fast) state.ensure(intensity);
 #endif
   if (!state.matrix_ready || std::memcmp(state.matrix_seed, input, 32)) {
     state.matrix_ready = false;
@@ -137,10 +127,8 @@ int walahash(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint
   if (intel_fast) {
     const unsigned width = mom::intel_matrix::dpas_width(state.device);
     prehash(state, *pnonce, intensity);
-    if (width == 8)
-      multiply_esimd<8>(state, intensity);
-    else
-      multiply_esimd<16>(state, intensity);
+    if (width == 8) multiply_esimd<8>(state, intensity);
+    else multiply_esimd<16>(state, intensity);
     search_event = finalize(state, *pnonce, intensity, is_test);
     dispatched = true;
   }
@@ -149,8 +137,7 @@ int walahash(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint
   if (!dispatched && cuda_fast) {
 #if defined(__linux__) && defined(MOM_SYCL_HAS_CUDA)
     // SM 12.0 executes the split 32-bit Keccak lanes faster on this fixed header.
-    if (state.cuda_sm == 120)
-      search_event = search<true, true, true>(state, *pnonce, intensity, is_test, 128);
+    if (state.cuda_sm == 120) search_event = search<true, true, true>(state, *pnonce, intensity, is_test, 128);
     else
 #endif
       search_event = search<true, true>(state, *pnonce, intensity, is_test, 128);
@@ -163,9 +150,8 @@ int walahash(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint
     // mix this batch's padded tiles; capacity can exceed it after a larger earlier batch.
     const unsigned matrix_count = mom_round_up_size(intensity, 64);
     prehash_amd(state, *pnonce, matrix_count);
-    walahash_amd_mix(
-        state.queue, state.amd_wmma, reinterpret_cast<int8_t*>(state.matrix.get()), state.hashes,
-        state.mixed, matrix_count);
+    walahash_amd_mix(state.queue, state.amd_wmma, reinterpret_cast<int8_t*>(state.matrix.get()), state.hashes,
+                     state.mixed, matrix_count);
     search_event = finalize_amd(state, *pnonce, intensity, is_test);
     dispatched = true;
   }
@@ -174,8 +160,7 @@ int walahash(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint
     search_event = search<true, false>(state, *pnonce, intensity, is_test, fused_work_group);
     dispatched = true;
   }
-  if (!dispatched)
-    search_event = search<false, false>(state, *pnonce, intensity, is_test, fused_work_group);
+  if (!dispatched) search_event = search<false, false>(state, *pnonce, intensity, is_test, fused_work_group);
   // Some runtimes busy-spin while submitting a host copy behind live kernels. Complete the GPU
   // search with the shared low-CPU wait before enqueuing the already-ready result copy.
   sycl_wait_and_throw(search_event, state.device);

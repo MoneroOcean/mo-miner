@@ -91,9 +91,7 @@ test("Cortex getWork errors and malformed replies clear pending work and redact 
       socket.emit("data", Buffer.from(JSON.stringify({
         id: 100,
         error: {message: "cortex-wallet rejected cortex-secret"},
-        result: [
-          "0x" + "ab".repeat(32), "0x" + "00".repeat(32), "0x" + "ff".repeat(32), "1",
-        ],
+        result: ["0x" + "ab".repeat(32), "0x" + "00".repeat(32), "0x" + "ff".repeat(32), "1"],
       }) + "\n"));
       assert.equal(poolConfig["pending_cortex_work"], false);
       assert.equal(dispatched, 0);
@@ -140,9 +138,7 @@ test("Cortex submit relays nonce, seal hash, and 42 proof edges", async () => {
   const miner = await loadMinerWithStubs();
   const poolConfig = miner.global.opt.pools[0];
   poolConfig.worker = "rig";
-  poolConfig.last_job = {
-    job_id: "job", job_token: "token", submit_mode: "cortex", header_hash: "0x" + "ab".repeat(32),
-  };
+  poolConfig.last_job = {job_id: "job", job_token: "token", submit_mode: "cortex", header_hash: "0x" + "ab".repeat(32)};
   const edges = "00000001".repeat(42);
   miner.messageHandler({thread_id: 0, type: "result", value: {
     pool_id: "0", worker_id: "worker", job_id: "job", job_token: "token",
@@ -167,9 +163,7 @@ test("Cortex submit relays nonce, seal hash, and 42 proof edges", async () => {
 test("Cortex submit rejects a proof without exactly 42 edges", async () => {
   const miner = await loadMinerWithStubs();
   const poolConfig = miner.global.opt.pools[0];
-  poolConfig.last_job = {
-    job_id: "job", job_token: "token", submit_mode: "cortex", header_hash: "0x" + "ab".repeat(32),
-  };
+  poolConfig.last_job = {job_id: "job", job_token: "token", submit_mode: "cortex", header_hash: "0x" + "ab".repeat(32)};
   miner.messageHandler({thread_id: 0, type: "result", value: {
     pool_id: "0", worker_id: "worker", job_id: "job", job_token: "token",
     nonce: "0000000000000002",
@@ -181,22 +175,17 @@ test("Cortex submit rejects a proof without exactly 42 edges", async () => {
 test("Cortex submit IDs respect the pending limit and skip the reserved work ID", async () => {
   const miner = await loadMinerWithStubs();
   const poolConfig = miner.global.opt.pools[0];
-  poolConfig.last_job = {
-    job_id: "job", job_token: "token", submit_mode: "cortex", header_hash: "0x" + "ab".repeat(32),
-  };
+  poolConfig.last_job = {job_id: "job", job_token: "token", submit_mode: "cortex", header_hash: "0x" + "ab".repeat(32)};
   const value = {
     pool_id: "0", worker_id: "worker", job_id: "job", job_token: "token",
     nonce: "0000000000000002", hash: "00".repeat(32), edges: "00000001".repeat(42),
   };
-  poolConfig.pending_cortex_submit_ids = new Set(
-    Array.from({length: 4096}, (_unused, index) => index));
+  poolConfig.pending_cortex_submit_ids = new Set(Array.from({length: 4096}, (_unused, index) => index));
   miner.messageHandler({thread_id: 0, type: "result", value});
   assert.equal(miner.poolWrites.length, 0);
   poolConfig.pending_cortex_submit_ids.clear();
 
-  for (let i = 0; i < 28; ++i) {
-    miner.messageHandler({thread_id: 0, type: "result", value});
-  }
+  for (let i = 0; i < 28; ++i) {miner.messageHandler({thread_id: 0, type: "result", value});}
   assert.equal(miner.poolWrites[26]?.json.id, 99);
   assert.equal(miner.poolWrites[27]?.json.id, 101);
   assert.ok(miner.poolWrites.every(({json}) => json.id !== 100));

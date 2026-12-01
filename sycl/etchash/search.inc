@@ -4,11 +4,10 @@ template <bool INLINE_PAIR, unsigned WIDTH> class EtchashSearchKernel; // distin
 // Keccak. Identical to the 0.7.0 kernel except the two per-nonce Keccaks select their permutation by
 // INLINE_PAIR. The caller picks the instantiation per device from State::use_inline_pair().
 template <bool INLINE_PAIR, unsigned WIDTH>
-static sycl::event etchash_search_kernel(
-    sycl::queue& q, const uint8_t* const d_input, const uint64_t start_nonce,
-    const uint32_t* const __restrict__ d_dag, const FastModData dag_mod,
-    const uint32_t intensity, const uint8_t* const d_target, EtchashResult* const d_result,
-    const bool is_test) {
+static sycl::event etchash_search_kernel(sycl::queue& q, const uint8_t* const d_input, const uint64_t start_nonce,
+                                         const uint32_t* const __restrict__ d_dag, const FastModData dag_mod,
+                                         const uint32_t intensity, const uint8_t* const d_target,
+                                         EtchashResult* const d_result, const bool is_test) {
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   // NVIDIA below SM 8.0: at this kernel's ~92 registers an SM keeps about 20 warps resident. Groups
   // of 64 fill them with half the barrier width; 256 fits only two groups (16 warps), and 32 would
@@ -31,137 +30,123 @@ static sycl::event etchash_search_kernel(
         sycl::nd_range<1>(sycl::range<1>(mom_round_up_size(intensity, GROUP4_WORKGROUP)),
                           sycl::range<1>(GROUP4_WORKGROUP)),
         [=](sycl::nd_item<1> item) MOM_REQD_SG(WIDTH) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const uint32_t lid = static_cast<uint32_t>(item.get_local_id(0));
-          const uint32_t group_hash_base =
-              static_cast<uint32_t>(item.get_group(0)) * GROUP4_WORKGROUP;
-          const uint32_t own_hash = group_hash_base + lid;
+      const uint32_t lid = static_cast<uint32_t>(item.get_local_id(0));
+      const uint32_t group_hash_base = static_cast<uint32_t>(item.get_group(0)) * GROUP4_WORKGROUP;
+      const uint32_t own_hash = group_hash_base + lid;
 
-          if constexpr (mom_sycl_portable_opencl) {
-            uint32_t seed[16] = {};
-            if (own_hash < intensity) {
-              keccak_512_header_nonce_pair_dev<INLINE_PAIR>(d_input, start_nonce + own_hash, seed);
-            }
+      if constexpr (mom_sycl_portable_opencl) {
+        uint32_t seed[16] = {};
+        if (own_hash < intensity) {
+          keccak_512_header_nonce_pair_dev<INLINE_PAIR>(d_input, start_nonce + own_hash, seed);
+        }
 #pragma unroll
-            for (unsigned w = 0; w < 16; ++w)
-              seeds[lid * 16 + w] = seed[w];
-          } else if (own_hash < intensity) {
-            uint32_t seed[16];
-            keccak_512_header_nonce_pair_dev<INLINE_PAIR>(d_input, start_nonce + own_hash, seed);
+        for (unsigned w = 0; w < 16; ++w) seeds[lid * 16 + w] = seed[w];
+      } else if (own_hash < intensity) {
+        uint32_t seed[16];
+        keccak_512_header_nonce_pair_dev<INLINE_PAIR>(d_input, start_nonce + own_hash, seed);
 #pragma unroll
-            for (unsigned w = 0; w < 16; ++w)
-              seeds[lid * 16 + w] = seed[w];
-          }
-          item.barrier(sycl::access::fence_space::local_space);
+        for (unsigned w = 0; w < 16; ++w) seeds[lid * 16 + w] = seed[w];
+      }
+      item.barrier(sycl::access::fence_space::local_space);
 
 #if !defined(MOM_SYCL_PORTABLE_OPENCL)
-          const auto sg = item.get_sub_group();
-          const uint32_t sg_lane = static_cast<uint32_t>(sg.get_local_id()[0]);
-          const uint32_t sg_group4_base = sg_lane & ~3U;
+      const auto sg = item.get_sub_group();
+      const uint32_t sg_lane = static_cast<uint32_t>(sg.get_local_id()[0]), sg_group4_base = sg_lane & ~3U;
 #endif
-          const uint32_t lane4 = lid & 3U;
-          const uint32_t group4_base = lid & ~3U;
+      const uint32_t lane4 = lid & 3U;
+      const uint32_t group4_base = lid & ~3U;
 
-          for (unsigned owner = 0; owner < 4; ++owner) {
-            const uint32_t owner_lid = group4_base + owner;
-            const uint32_t hash_index = group_hash_base + owner_lid;
-            const bool active = hash_index < intensity;
-            if constexpr (!mom_sycl_portable_opencl) {
-              if (!active)
-                continue;
-            }
+      for (unsigned owner = 0; owner < 4; ++owner) {
+        const uint32_t owner_lid = group4_base + owner;
+        const uint32_t hash_index = group_hash_base + owner_lid;
+        const bool active = hash_index < intensity;
+        if constexpr (!mom_sycl_portable_opencl) {
+          if (!active) continue;
+        }
 
-            const uint32_t seed_base = owner_lid * 16;
-            const uint32_t seed0 = seeds[seed_base];
-            uint32_t mix[8];
+        const uint32_t seed_base = owner_lid * 16;
+        const uint32_t seed0 = seeds[seed_base];
+        uint32_t mix[8];
 #pragma unroll
-            for (unsigned w = 0; w < 8; ++w)
-              mix[w] = seeds[seed_base + ((lane4 * 8 + w) & 15U)];
+        for (unsigned w = 0; w < 8; ++w) mix[w] = seeds[seed_base + ((lane4 * 8 + w) & 15U)];
 
-            // Each run of eight accesses takes its page seeds from one lane's mix words in order.
-            // Unrolling the run makes the word index static, keeping mix in registers; a dynamic
-            // index sent mix through local memory on every access (AdaptiveCpp CUDA on Volta).
-            for (unsigned run = 0; run < ETHASH_ACCESSES; run += 8) {
-              const uint32_t selected_lane = (run & (ETHASH_MIX_WORDS - 1)) >> 3;
+        // Each run of eight accesses takes its page seeds from one lane's mix words in order.
+        // Unrolling the run makes the word index static, keeping mix in registers; a dynamic
+        // index sent mix through local memory on every access (AdaptiveCpp CUDA on Volta).
+        for (unsigned run = 0; run < ETHASH_ACCESSES; run += 8) {
+          const uint32_t selected_lane = (run & (ETHASH_MIX_WORDS - 1)) >> 3;
 #pragma unroll
-              for (unsigned selected_word = 0; selected_word < 8; ++selected_word) {
-                const unsigned i = run + selected_word;
-                const uint32_t page_candidate =
-                    lane4 == selected_lane
-                        ? fast_mod_dev(fnv_dev(seed0 ^ i, mix[selected_word]), dag_mod)
-                        : 0;
-                uint32_t page;
+          for (unsigned selected_word = 0; selected_word < 8; ++selected_word) {
+            const unsigned i = run + selected_word;
+            const uint32_t page_candidate =
+                lane4 == selected_lane ? fast_mod_dev(fnv_dev(seed0 ^ i, mix[selected_word]), dag_mod) : 0;
+            uint32_t page;
 #if defined(MOM_SYCL_PORTABLE_OPENCL)
-                exchange[lid] = page_candidate;
-                item.barrier(sycl::access::fence_space::local_space);
-                page = exchange[group4_base + selected_lane];
-                item.barrier(sycl::access::fence_space::local_space);
-#else
-                page = mom_select_from_group(sg, page_candidate, sg_group4_base + selected_lane);
-#endif
-                const uint32_t base = page * ETHASH_MIX_WORDS + lane4 * 8;
-                const auto dag_words =
-                    *reinterpret_cast<const sycl::vec<uint64_t, 4>*>(d_dag + base);
-#pragma unroll
-                for (unsigned w = 0; w < 4; ++w) {
-                  const uint64_t dag_pair = dag_words[w];
-                  mix[w * 2] = fnv_dev(mix[w * 2], static_cast<uint32_t>(dag_pair));
-                  mix[w * 2 + 1] = fnv_dev(mix[w * 2 + 1], static_cast<uint32_t>(dag_pair >> 32));
-                }
-              }
-            }
-
-            const uint32_t compressed0 = fnv_fold4_dev(mix);
-            const uint32_t compressed1 = fnv_fold4_dev(mix + 4);
-
-            uint32_t compressed_mix[8];
-#if defined(MOM_SYCL_PORTABLE_OPENCL)
-            exchange[lid * 2] = compressed0;
-            exchange[lid * 2 + 1] = compressed1;
+            exchange[lid] = page_candidate;
             item.barrier(sycl::access::fence_space::local_space);
-#pragma unroll
-            for (unsigned lane = 0; lane < 4; ++lane) {
-              compressed_mix[lane * 2] = exchange[(group4_base + lane) * 2];
-              compressed_mix[lane * 2 + 1] = exchange[(group4_base + lane) * 2 + 1];
-            }
+            page = exchange[group4_base + selected_lane];
             item.barrier(sycl::access::fence_space::local_space);
 #else
-#pragma unroll
-            for (unsigned lane = 0; lane < 4; ++lane) {
-              compressed_mix[lane * 2] =
-                  mom_select_from_group(sg, compressed0, sg_group4_base + lane);
-              compressed_mix[lane * 2 + 1] =
-                  mom_select_from_group(sg, compressed1, sg_group4_base + lane);
-            }
+            page = mom_select_from_group(sg, page_candidate, sg_group4_base + selected_lane);
 #endif
-
-            if (active && lane4 == owner) {
-              uint32_t seed[16];
+            const uint32_t base = page * ETHASH_MIX_WORDS + lane4 * 8;
+            const auto dag_words = *reinterpret_cast<const sycl::vec<uint64_t, 4>*>(d_dag + base);
 #pragma unroll
-              for (unsigned w = 0; w < 16; ++w)
-                seed[w] = seeds[seed_base + w];
-
-              uint8_t final_hash[32];
-              keccak_256_seed_mix_pair_dev<INLINE_PAIR>(seed, compressed_mix, final_hash);
-              if ((is_test && hash_index == 0) || mom_meets_target_be(final_hash, d_target)) {
-                store_etchash_result(d_result, start_nonce + hash_index, final_hash,
-                                     compressed_mix);
-              }
+            for (unsigned w = 0; w < 4; ++w) {
+              const uint64_t dag_pair = dag_words[w];
+              mix[w * 2] = fnv_dev(mix[w * 2], static_cast<uint32_t>(dag_pair));
+              mix[w * 2 + 1] = fnv_dev(mix[w * 2 + 1], static_cast<uint32_t>(dag_pair >> 32));
             }
           }
-        });
+        }
+
+        const uint32_t compressed0 = fnv_fold4_dev(mix);
+        const uint32_t compressed1 = fnv_fold4_dev(mix + 4);
+
+        uint32_t compressed_mix[8];
+#if defined(MOM_SYCL_PORTABLE_OPENCL)
+        exchange[lid * 2] = compressed0;
+        exchange[lid * 2 + 1] = compressed1;
+        item.barrier(sycl::access::fence_space::local_space);
+#pragma unroll
+        for (unsigned lane = 0; lane < 4; ++lane) {
+          compressed_mix[lane * 2] = exchange[(group4_base + lane) * 2];
+          compressed_mix[lane * 2 + 1] = exchange[(group4_base + lane) * 2 + 1];
+        }
+        item.barrier(sycl::access::fence_space::local_space);
+#else
+#pragma unroll
+        for (unsigned lane = 0; lane < 4; ++lane) {
+          compressed_mix[lane * 2] = mom_select_from_group(sg, compressed0, sg_group4_base + lane);
+          compressed_mix[lane * 2 + 1] = mom_select_from_group(sg, compressed1, sg_group4_base + lane);
+        }
+#endif
+
+        if (active && lane4 == owner) {
+          uint32_t seed[16];
+#pragma unroll
+          for (unsigned w = 0; w < 16; ++w) seed[w] = seeds[seed_base + w];
+
+          uint8_t final_hash[32];
+          keccak_256_seed_mix_pair_dev<INLINE_PAIR>(seed, compressed_mix, final_hash);
+          if ((is_test && hash_index == 0) || mom_meets_target_be(final_hash, d_target)) {
+            store_etchash_result(d_result, start_nonce + hash_index, final_hash, compressed_mix);
+          }
+        }
+      }
+    });
   });
 }
 
 template <bool INLINE_PAIR>
-static sycl::event submit_etchash_search_gpu(
-    sycl::queue& q, const uint8_t* input, uint64_t start_nonce, const uint32_t* dag,
-    FastModData mod, uint32_t count, const uint8_t* target, EtchashResult* result, bool test) {
+static sycl::event submit_etchash_search_gpu(sycl::queue& q, const uint8_t* input, uint64_t start_nonce,
+                                             const uint32_t* dag, FastModData mod, uint32_t count,
+                                             const uint8_t* target, EtchashResult* result, bool test) {
   auto kernel = etchash_search_kernel<INLINE_PAIR, 16>;
 #if defined(__linux__) && defined(PEARLHASH_ESIMD)
   // The startup self-test checks Alchemist's faster SIMD8 kernel against the original reference.
   if constexpr (INLINE_PAIR) {
-    if (mom_is_linux_alchemist(q.get_device()))
-      kernel = etchash_search_kernel<true, 8>;
+    if (mom_is_linux_alchemist(q.get_device())) kernel = etchash_search_kernel<true, 8>;
   }
 #endif
   return kernel(q, input, start_nonce, dag, mod, count, target, result, test);

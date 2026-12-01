@@ -17,21 +17,21 @@ struct Item {
   Group group;
   auto get_sub_group() const { return group; }
 };
-struct alignas(16) BeamCompactRow { uint32_t value[16]; };
+struct alignas(16) BeamCompactRow {
+  uint32_t value[16];
+};
 constexpr uint32_t SENTINEL = 0xffffffffu, SLOT_BITS = 12, NSLOTS = 2368;
 constexpr unsigned ROW_U32 = sizeof(BeamCompactRow) / sizeof(uint32_t);
 
 // The subgroup coordinates mirror each kernel's setup; the flush loops are production code.
-static void compact_flush(Item it, unsigned lsz, uint32_t* stage,
-                          uint32_t* destination, BeamCompactRow* d_out) {
+static void compact_flush(Item it, unsigned lsz, uint32_t* stage, uint32_t* destination, BeamCompactRow* d_out) {
   auto sg = it.get_sub_group();
   const unsigned sg_size = sg.get_local_range()[0], lane = sg.get_local_id()[0];
   const unsigned subgroups = sg.get_group_range()[0], subgroup = sg.get_group_id()[0];
   uint32_t* output = reinterpret_cast<uint32_t*>(d_out);
 #include "beam_compact_flush.inc"
 }
-static void generic_flush(Item it, unsigned lsz, unsigned OUT_ST, uint32_t* stage,
-                          uint32_t* dst, uint32_t* d_bucket) {
+static void generic_flush(Item it, unsigned lsz, unsigned OUT_ST, uint32_t* stage, uint32_t* dst, uint32_t* d_bucket) {
   auto sg = it.get_sub_group();
   const unsigned sg_sz = sg.get_local_range()[0], lane = sg.get_local_id()[0];
   const unsigned wg_warps = sg.get_group_range()[0], warp_id = sg.get_group_id()[0];
@@ -74,14 +74,13 @@ static std::vector<Group> topology(unsigned wg, unsigned width, unsigned arrange
   return mapping;
 }
 
-static void check(bool compact, const std::vector<Group>& mapping, unsigned words,
-                  bool drops, unsigned contiguous_width) {
+static void check(bool compact, const std::vector<Group>& mapping, unsigned words, bool drops,
+                  unsigned contiguous_width) {
   const unsigned wg = mapping.size();
   std::vector<uint32_t> stage(wg * words), dst(wg);
   for (unsigned row = 0; row < wg; ++row) {
     dst[row] = drops && row % 3 == 0 ? SENTINEL : row;
-    for (unsigned word = 0; word < words; ++word)
-      stage[row * words + word] = row * words + word + 1;
+    for (unsigned word = 0; word < words; ++word) stage[row * words + word] = row * words + word + 1;
   }
   std::vector<unsigned> counts(wg * words), writer(wg * words, UINT32_MAX);
   std::vector<BeamCompactRow> compact_out(wg);
@@ -90,12 +89,9 @@ static void check(bool compact, const std::vector<Group>& mapping, unsigned word
     std::fill(generic_out.begin(), generic_out.end(), 0);
     for (auto& row : compact_out)
       for (auto& value : row.value) value = 0;
-    if (compact)
-      compact_flush({mapping[lid]}, wg, stage.data(), dst.data(), compact_out.data());
-    else
-      generic_flush({mapping[lid]}, wg, words, stage.data(), dst.data(), generic_out.data());
-    const uint32_t* values = compact ? reinterpret_cast<const uint32_t*>(compact_out.data())
-                                    : generic_out.data();
+    if (compact) compact_flush({mapping[lid]}, wg, stage.data(), dst.data(), compact_out.data());
+    else generic_flush({mapping[lid]}, wg, words, stage.data(), dst.data(), generic_out.data());
+    const uint32_t* values = compact ? reinterpret_cast<const uint32_t*>(compact_out.data()) : generic_out.data();
     // Isolated per-item output records every writer after the production WG barrier.
     for (unsigned cell = 0; cell < wg * words; ++cell) {
       if (!values[cell]) continue;
@@ -138,5 +134,6 @@ int main() {
     }
   }
   std::printf("Beam scatter: %u source-extracted ownership cases, %u full-SG writer checks; "
-              "complete values copied exactly once\n", cases, contiguous_full);
+              "complete values copied exactly once\n",
+              cases, contiguous_full);
 }

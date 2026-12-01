@@ -500,8 +500,7 @@ function parseImports(text) {
 /** Validate the PE shape and fail closed if delay imports could hide an application DLL. */
 /** @param {string} text */
 function validatePeHeaders(text) {
-  if (!/^Format:[ \t]+COFF-x86-64[ \t]*$/m.test(text) ||
-      !/^[ \t]*Magic:[ \t]+0x20B[ \t]*$/m.test(text)) {
+  if (!/^Format:[ \t]+COFF-x86-64[ \t]*$/m.test(text) || !/^[ \t]*Magic:[ \t]+0x20B[ \t]*$/m.test(text)) {
     throw new Error("Windows controller output is not a PE32+ x86-64 executable");
   }
   const fields = [...text.matchAll(/^[ \t]*(DelayImportDescriptorRVA|DelayImportDescriptorSize):[ \t]*0x([0-9a-f]+)[ \t]*$/gim)];

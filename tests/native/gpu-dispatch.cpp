@@ -12,7 +12,7 @@
 #include <thread>
 #include <vector>
 
-enum Lane {Hip, Cuda, Dpcpp, Intel, Opencl, Count};
+enum Lane { Hip, Cuda, Dpcpp, Intel, Opencl, Count };
 static std::array<std::atomic<unsigned>, Count> factories{}, closes{};
 static constexpr std::array<unsigned, Count> markers{100, 150, 200, 300, 400};
 
@@ -27,7 +27,9 @@ static unsigned unregister_calls = 0;
 // have been registered before the offload wrapper registers its image-retirement callback.
 extern "C" void mom_native_sycl_prepare_shutdown() {
   static const bool prepared = [] {
-    std::atexit([] { if (registered) std::_Exit(90); });
+    std::atexit([] {
+      if (registered) std::_Exit(90);
+    });
     return true;
   }();
   (void)prepared;
@@ -64,8 +66,7 @@ static struct ImageLifetime {
   ImageLifetime() {
     if (std::getenv("MOM_TEST_OMIT_IMAGES")) return;
     // Convert an expected producer-contract abort into a deterministic, core-free death test.
-    if (std::getenv("MOM_TEST_ALIAS_IMAGES"))
-      std::signal(SIGABRT, [](int) { std::_Exit(88); });
+    if (std::getenv("MOM_TEST_ALIAS_IMAGES")) std::signal(SIGABRT, [](int) { std::_Exit(88); });
     if (std::getenv("MOM_TEST_EAGER_IMAGES")) {
       __sycl_register_lib(&images[0]);
       __sycl_register_lib(&images[1]);
@@ -95,18 +96,18 @@ __attribute__((destructor(110))) static void runtime_shutdown() {
   partial_image = nullptr; // Only final process/runtime teardown discards failed bookkeeping.
 }
 
-template<Lane lane> static uint64_t fakeWork(unsigned a, uint64_t b) {return a + b + markers[lane];}
-template<Lane lane> static void fakeCleanup() noexcept {++closes[lane];}
-template<Lane lane> static const mom::runtime::GpuTable* fakeFactory() {
+template <Lane lane> static uint64_t fakeWork(unsigned a, uint64_t b) { return a + b + markers[lane]; }
+template <Lane lane> static void fakeCleanup() noexcept { ++closes[lane]; }
+template <Lane lane> static const mom::runtime::GpuTable* fakeFactory() {
   ++factories[lane];
   static const mom::runtime::GpuTable table{fakeWork<lane>, fakeCleanup<lane>};
   return std::getenv("MOM_TEST_NULL_FACTORY") ? nullptr : &table;
 }
-extern "C" const mom::runtime::GpuTable* mom_native_gpu_acpp_hip() {return fakeFactory<Hip>();}
-extern "C" const mom::runtime::GpuTable* mom_native_gpu_acpp_cuda() {return fakeFactory<Cuda>();}
-extern "C" const mom::runtime::GpuTable* mom_native_gpu_dpcpp() {return fakeFactory<Dpcpp>();}
-extern "C" const mom::runtime::GpuTable* mom_native_gpu_oneapi() {return fakeFactory<Intel>();}
-extern "C" const mom::runtime::GpuTable* mom_native_gpu_dpcpp_opencl() {return fakeFactory<Opencl>();}
+extern "C" const mom::runtime::GpuTable* mom_native_gpu_acpp_hip() { return fakeFactory<Hip>(); }
+extern "C" const mom::runtime::GpuTable* mom_native_gpu_acpp_cuda() { return fakeFactory<Cuda>(); }
+extern "C" const mom::runtime::GpuTable* mom_native_gpu_dpcpp() { return fakeFactory<Dpcpp>(); }
+extern "C" const mom::runtime::GpuTable* mom_native_gpu_oneapi() { return fakeFactory<Intel>(); }
+extern "C" const mom::runtime::GpuTable* mom_native_gpu_dpcpp_opencl() { return fakeFactory<Opencl>(); }
 
 // Distinct markers catch image aliases, while counts expose initialization/cleanup ownership.
 static void expectCounts(int lane, unsigned opened, unsigned closed) {
@@ -125,7 +126,9 @@ int main(int argc, char** argv) {
   if (mode == "unused") return 0;
   if (mode == "scratch-error" || mode == "scratch-retry") {
     bool rejected = false;
-    try {work(7, 11);} catch (const std::string& message) {
+    try {
+      work(7, 11);
+    } catch (const std::string& message) {
       rejected = message.starts_with("Native HIP JIT needs a writable temporary directory:");
     }
     if (!rejected) return 7;
@@ -137,7 +140,9 @@ int main(int argc, char** argv) {
   if (mode == "registration-fault" || mode == "missing-images") {
     for (unsigned i = 0; i < 2; ++i) {
       bool rejected = false;
-      try {work(7, 11);} catch (const std::string&) {rejected = true;}
+      try {
+        work(7, 11);
+      } catch (const std::string&) { rejected = true; }
       assert(rejected && !active_image && !registered);
       assert(registration_calls == (mode == "registration-fault" ? 1u : 0u));
       assert(unregister_calls == 0);
@@ -149,9 +154,9 @@ int main(int argc, char** argv) {
   }
   if (mode == "reject" || mode == "retry") {
     bool rejected = false;
-    try {work(7, 11);} catch (const std::string& message) {
-      rejected = message.starts_with("Native GPU compiler is not linked:");
-    }
+    try {
+      work(7, 11);
+    } catch (const std::string& message) { rejected = message.starts_with("Native GPU compiler is not linked:"); }
     assert(rejected);
     sycl_cleanup();
     for (const auto& count : closes) assert(count == 0);
@@ -169,7 +174,7 @@ int main(int argc, char** argv) {
   }
   const uint64_t expected = 0x100000003ULL + 7 + markers[lane];
   std::vector<std::thread> threads;
-  for (unsigned i = 0; i < 16; ++i) threads.emplace_back([&] {assert(work(7, 0x100000003ULL) == expected);});
+  for (unsigned i = 0; i < 16; ++i) threads.emplace_back([&] { assert(work(7, 0x100000003ULL) == expected); });
   for (auto& thread : threads) thread.join();
   expectCounts(lane, 1, 0);
   const int image = lane == Dpcpp ? 0 : lane == Intel ? 1 : lane == Opencl ? 2 : -1;
@@ -177,7 +182,8 @@ int main(int argc, char** argv) {
   assert(registered == (image < 0 ? 0u : 1u));
   assert(setenv("MOM_SYCL_COMPILER", lane == Dpcpp ? "acpp-hip" : "dpcpp", 1) == 0);
   assert(work(7, 0x100000003ULL) == expected); // A worker cannot retarget live state by changing env.
-  sycl_cleanup(); sycl_cleanup();
+  sycl_cleanup();
+  sycl_cleanup();
   expectCounts(lane, 1, 2);
   std::puts("Generated GPU forwards: immutable route, first-entry concurrency and owned cleanup passed");
 }

@@ -18,12 +18,12 @@ namespace mom::runtime {
 using namespace facebook::jsi;
 namespace {
 // libuv uses UTF-8 on both systems and reports required capacity when a path does not fit.
-template <typename Read> std::string osPath(Runtime &rt, Read read) {
+template <typename Read> std::string osPath(Runtime& rt, Read read) {
   std::vector<char> buffer(4096);
   for (;;) {
     size_t size = buffer.size();
     const int status = read(buffer.data(), &size);
-    if (!status) {return std::string(buffer.data(), size);}
+    if (!status) { return std::string(buffer.data(), size); }
     if (status != UV_ENOBUFS || buffer.size() >= 1024 * 1024 || size > 1024 * 1024) {
       throw JSError(rt, uv_strerror(status));
     }
@@ -33,7 +33,7 @@ template <typename Read> std::string osPath(Runtime &rt, Read read) {
 
 } // namespace
 
-const char *prepareWorkerDirectory(std::vector<std::string> &environment) {
+const char* prepareWorkerDirectory(std::vector<std::string>& environment) {
 #ifndef _WIN32
   if (std::find(environment.begin(), environment.end(), "MOM_CLUSTER_WORKER=1") == environment.end()) return nullptr;
   // A system GPU driver's empty RUNPATH entry otherwise imports libraries from the miner's
@@ -43,9 +43,10 @@ const char *prepareWorkerDirectory(std::vector<std::string> &environment) {
     throw std::runtime_error("Native worker requires a root-owned, non-writable filesystem root");
   const auto caller = std::filesystem::current_path();
   bool dataset = false;
-  const char *paths[] = {"HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "MOM_JIT_CACHE_DIR",
-    "MOM_VERTHASH_DATA", "ACPP_APPDB_DIR", "HIPSYCL_APPDB_DIR", "SYCL_CACHE_DIR", "CUDA_CACHE_PATH"};
-  for (auto &entry : environment) {
+  const char* paths[] = {
+      "HOME",           "XDG_CACHE_HOME",    "XDG_DATA_HOME",  "MOM_JIT_CACHE_DIR", "MOM_VERTHASH_DATA",
+      "ACPP_APPDB_DIR", "HIPSYCL_APPDB_DIR", "SYCL_CACHE_DIR", "CUDA_CACHE_PATH"};
+  for (auto& entry : environment) {
     const auto separator = entry.find('=');
     if (separator == std::string::npos) continue;
     const auto key = entry.substr(0, separator), value = entry.substr(separator + 1);
@@ -67,7 +68,7 @@ const char *prepareWorkerDirectory(std::vector<std::string> &environment) {
 #endif
 }
 
-void installProcess(Runtime &rt, int argc, const char *const *argv) {
+void installProcess(Runtime& rt, int argc, const char* const* argv) {
   Object info(rt);
 #ifdef _WIN32
   info.setProperty(rt, "platform", "win32");
@@ -90,19 +91,18 @@ void installProcess(Runtime &rt, int argc, const char *const *argv) {
   }
   info.setProperty(rt, "arguments", std::move(arguments));
   rt.global().setProperty(rt, "__momProcessInfo", std::move(info));
-  binding(rt, "__momCwd", 0, [](Runtime &rt, const Value *) -> Value {
-    return String::createFromUtf8(rt, osPath(rt, uv_cwd));
-  });
-  binding(rt, "__momChdir", 1, [](Runtime &rt, const Value *args) -> Value {
+  binding(rt, "__momCwd", 0,
+          [](Runtime& rt, const Value*) -> Value { return String::createFromUtf8(rt, osPath(rt, uv_cwd)); });
+  binding(rt, "__momChdir", 1, [](Runtime& rt, const Value* args) -> Value {
     const auto directory = args[0].asString(rt).utf8(rt);
     // Node chdir, unlike fs path APIs, passes a C string to libuv. Preserve its NUL truncation.
     const int status = uv_chdir(directory.c_str());
-    if (status) {throw JSError(rt, codedError(rt, uv_err_name(status), uv_strerror(status)));}
+    if (status) { throw JSError(rt, codedError(rt, uv_err_name(status), uv_strerror(status))); }
     return Value::undefined();
   });
-  binding(rt, "__momExitNow", 1, [](Runtime &rt, const Value *args) -> Value {
+  binding(rt, "__momExitNow", 1, [](Runtime& rt, const Value* args) -> Value {
     const double code = args[0].asNumber();
-    if (!integerInRange(code, INT32_MIN, INT32_MAX)) {throw JSError(rt, "Invalid process exit code");}
+    if (!integerInRange(code, INT32_MIN, INT32_MAX)) { throw JSError(rt, "Invalid process exit code"); }
     // process.exit is explicitly forced, unlike exitCode/event-loop completion. Flush our own
     // synchronous output, then let the OS close handles; never unwind through generated C frames.
     std::fflush(nullptr);
@@ -110,12 +110,12 @@ void installProcess(Runtime &rt, int argc, const char *const *argv) {
   });
 }
 
-int processExitCode(Runtime &rt) {
+int processExitCode(Runtime& rt) {
   const auto code = rt.global().getPropertyAsObject(rt, "process").getProperty(rt, "exitCode");
-  if (code.isUndefined()) {return 0;}
+  if (code.isUndefined()) { return 0; }
   const double value = code.asNumber();
   // A replaced JS descriptor must not turn NaN/out-of-range input into undefined native casts.
-  if (!integerInRange(value, INT32_MIN, INT32_MAX)) {throw JSError(rt, "Invalid final process exit code");}
+  if (!integerInRange(value, INT32_MIN, INT32_MAX)) { throw JSError(rt, "Invalid final process exit code"); }
   return static_cast<int>(value);
 }
 } // namespace mom::runtime

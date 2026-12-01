@@ -156,9 +156,7 @@ function resolveOneapiCompiler(config, environment, spawn = spawnSync) {
   const tools = {clang: icpx, clangC: icx, llvmNm: config.tools.llvmNm,
     llvmReadobj: config.tools.llvmReadobj, llvmObjcopy: config.tools.llvmObjcopy};
   const configurationFiles = [];
-  for (const [label, version] of /** @type {Array<[string, string]>} */ ([
-    ["icpx", cxxVersion], ["icx", cVersion],
-  ])) {
+  for (const [label, version] of /** @type {Array<[string, string]>} */ ([["icpx", cxxVersion], ["icx", cVersion]])) {
     const paths = [...version.matchAll(/^\s*Configuration file:\s*(.*?)\s*$/gm)].map(match => match[1] || "");
     if (paths.length > 1 || paths.some(file => !file)) {throw new Error("Windows oneAPI " + label + " has ambiguous compiler configuration evidence");}
     if (paths[0]) {configurationFiles.push(intelRootFile(root, paths[0], label + " configuration", false));}

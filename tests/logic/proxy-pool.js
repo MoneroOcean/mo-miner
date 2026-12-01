@@ -10,9 +10,7 @@ const SEED = "22".repeat(32);
 const TARGET = "33".repeat(32);
 
 /** @param {import("node:events").EventEmitter} socket @param {UnknownRecord} message */
-function emitPoolMessage(socket, message) {
-  socket.emit("data", Buffer.from(JSON.stringify(message) + "\n"));
-}
+function emitPoolMessage(socket, message) {socket.emit("data", Buffer.from(JSON.stringify(message) + "\n"));}
 
 /** @param {string[]} algos @returns {Record<string, {dev: string, perf: number, backend: string, tuning: {}}>} */
 function positiveAlgoParams(algos) {
@@ -29,9 +27,7 @@ describe("Capability negotiation and PearlHash seeds", () => {
     const cases = [
       {
         name: "zero positive perfs keep legacy login",
-        algoParams: {
-          kawpow: {dev: "gpu1", perf: 0}, c29: {dev: "gpu1", perf: -1},
-        },
+        algoParams: {kawpow: {dev: "gpu1", perf: 0}, c29: {dev: "gpu1", perf: -1}},
         algos: [], perfs: {}, extensions: [], accepted: [], ack: [], legacyJob: true,
       },
       {
@@ -124,9 +120,7 @@ describe("Capability negotiation and PearlHash seeds", () => {
     const configurePearl = (miner, extensions) => {
       miner.global.opt.job.algo = "pearlhash";
       miner.global.opt.job.dev = "cpu";
-      miner.global.opt.algo_params["pearlhash"] = {
-        dev: "cpu", perf: 1, backend: "auto", tuning: {},
-      };
+      miner.global.opt.algo_params["pearlhash"] = {dev: "cpu", perf: 1, backend: "auto", tuning: {}};
       miner.global.opt.pools[0]["extensions"] = extensions;
     };
     const work = {
@@ -184,24 +178,18 @@ describe("Capability negotiation and PearlHash seeds", () => {
   test("Pearl seed metadata strings are bounded before bigint conversion", async () => {
     const miner = await loadMinerWithStubs();
     miner.global.opt.job.algo = "pearlhash";
-    miner.global.opt.algo_params["pearlhash"] = {
-      dev: "cpu", perf: 1, backend: "auto", tuning: {},
-    };
+    miner.global.opt.algo_params["pearlhash"] = {dev: "cpu", perf: 1, backend: "auto", tuning: {}};
     const poolConfig = /** @type {import("./support").TestPoolConfig} */
       (miner.global.opt.pools[/** @type {number} */ (miner.global.opt.pool_ids.active)]);
     poolConfig["extensions"] = ["mo-native", "pearl-seed-split"];
     const setJob = miner.getSetJob();
     assert.ok(setJob);
-    const work = {
-      algo: "pearlhash", blob_hex: "00".repeat(76), difficulty: 1, job_id: "seed-bounds",
-    };
+    const work = {algo: "pearlhash", blob_hex: "00".repeat(76), difficulty: 1, job_id: "seed-bounds"};
     const originalBigInt = global.BigInt;
     let oversizedConversions = 0;
     global.BigInt = new Proxy(originalBigInt, {
       apply(target, thisArg, args) {
-        if (typeof args[0] === "string" && args[0].length > 16 && /^\d+$/.test(args[0])) {
-          oversizedConversions++;
-        }
+        if (typeof args[0] === "string" && args[0].length > 16 && /^\d+$/.test(args[0])) {oversizedConversions++;}
         return Reflect.apply(target, thisArg, args);
       },
     });
@@ -267,9 +255,7 @@ describe("Capability negotiation and PearlHash seeds", () => {
       pool: {use_subscribe: false, login: "wallet", pass: "x"},
       opt: {job: {algo: "pearlhash"}, algo_params: positiveAlgoParams(["pearlhash"])},
     }, async ({socket}) => {
-      pool.connect_pool_throttle(0, () => {
-        assert.fail("malformed Pearl seed partition reached the miner");
-      });
+      pool.connect_pool_throttle(0, () => {assert.fail("malformed Pearl seed partition reached the miner");});
       socket.emit("connect");
       emitPoolMessage(socket, {
         id: 1, jsonrpc: "2.0", error: null,
@@ -342,9 +328,7 @@ describe("Capability negotiation and PearlHash seeds", () => {
 
 describe("Native family switching and controls", () => {
   test("native job markers switch generic and protocol-specific families", async () => {
-    const algoParams = positiveAlgoParams([
-      "rx/0", "kawpow", "etchash", "autolykos2", "c29", "cn/0",
-    ]);
+    const algoParams = positiveAlgoParams(["rx/0", "kawpow", "etchash", "autolykos2", "c29", "cn/0"]);
     /** @type {PoolJob[]} */
     const jobs = [];
     await withMockPool({
@@ -373,10 +357,7 @@ describe("Native family switching and controls", () => {
         params: ["raven", HEADER, SEED, TARGET, true, 100],
       });
       assert.equal(poolConfig.job_state.extra_nonce, undefined);
-      emitPoolMessage(socket, {
-        method: "mining.notify", algo: "etchash",
-        params: ["eth", SEED, HEADER, true],
-      });
+      emitPoolMessage(socket, {method: "mining.notify", algo: "etchash", params: ["eth", SEED, HEADER, true]});
       emitPoolMessage(socket, {
         method: "mining.notify", algo: "autolykos2",
         params: ["erg", 200, HEADER, "", "", 0, "1", "00000002"],
@@ -391,9 +372,7 @@ describe("Native family switching and controls", () => {
       });
     });
 
-    assert.deepEqual(jobs.map((job) => [
-      job.algo, job.submit_mode, job.protocol, job.submit_result,
-    ]), [
+    assert.deepEqual(jobs.map((job) => [job.algo, job.submit_mode, job.protocol, job.submit_result]), [
       ["rx/0", null, "login", true],
       ["kawpow", "raven", "raven", true],
       ["etchash", "eth", "eth", true],
@@ -410,10 +389,7 @@ describe("Native family switching and controls", () => {
     const jobs = [];
     await withMockPool({
       pool: {use_subscribe: false, login: "wallet", pass: "x"},
-      opt: {
-        job: {algo: "rx/0"},
-        algo_params: positiveAlgoParams(["kawpow", "etchash"]),
-      },
+      opt: {job: {algo: "rx/0"}, algo_params: positiveAlgoParams(["kawpow", "etchash"])},
     }, async ({socket, poolConfig}) => {
       pool.connect_pool_throttle(0, (job) => {
         jobs.push(job);
@@ -442,10 +418,7 @@ describe("Native family switching and controls", () => {
       assert.ok(Array.isArray(pendingControls));
       assert.equal(pendingControls.length, 6);
 
-      emitPoolMessage(socket, {
-        method: "mining.notify", algo: "etchash",
-        params: ["new", SEED, HEADER, true],
-      });
+      emitPoolMessage(socket, {method: "mining.notify", algo: "etchash", params: ["new", SEED, HEADER, true]});
       assert.equal(jobs.length, 2);
       assert.equal(jobs[0]?.submit_mode, "raven");
       assert.equal(jobs[1]?.algo, "etchash");
@@ -495,9 +468,7 @@ describe("Native family switching and controls", () => {
           method: "mining.notify", algo: "kawpow1",
           params: ["first", HEADER, SEED, TARGET, true, 100],
         });
-        emitPoolMessage(socket, {
-          method: "mining.set_extranonce", params: [scenario.later, 4],
-        });
+        emitPoolMessage(socket, {method: "mining.set_extranonce", params: [scenario.later, 4]});
         emitPoolMessage(socket, {
           method: "mining.notify", algo: "kawpow1",
           params: ["second", HEADER, SEED, TARGET, true, 101],
@@ -530,8 +501,7 @@ describe("Native family switching and controls", () => {
 describe("Generic nonce prefix adaptation", () => {
   test("negotiated generic jobs convert pool nonce prefixes through the real miner adapter", async () => {
     const cases = [
-      {noncebytes: 4, prefix: "a1b2", remaining: 2, blobBytes: 43,
-        expectedNonce: "a1b20000", expectedMask: "ffff0000"},
+      {noncebytes: 4, prefix: "a1b2", remaining: 2, blobBytes: 43, expectedNonce: "a1b20000", expectedMask: "ffff0000"},
       {noncebytes: 8, prefix: "a1b2c3", remaining: 5, blobBytes: 47,
         expectedNonce: "a1b2c30000000000", expectedMask: "ffffff0000000000"},
     ];
@@ -543,10 +513,7 @@ describe("Generic nonce prefix adaptation", () => {
       const nativeJobs = [];
       await withMockPool({
         pool: {use_subscribe: false, login: "wallet", pass: "x"},
-        opt: {
-          job: {algo: "cn/0"},
-          algo_params: {"cn/0": {dev: "cpu", perf: 1, backend: "auto", tuning: {}}},
-        },
+        opt: {job: {algo: "cn/0"}, algo_params: {"cn/0": {dev: "cpu", perf: 1, backend: "auto", tuning: {}}}},
       }, async ({socket, writes, poolConfig}) => {
         miner.global.opt.pools[0] = poolConfig;
         pool.connect_pool_throttle(0, (job) => {
@@ -563,9 +530,7 @@ describe("Generic nonce prefix adaptation", () => {
           id: 1, jsonrpc: "2.0", error: null,
           result: {id: "worker", extensions: ["mo-native"]},
         });
-        emitPoolMessage(socket, {
-          method: "mining.set_extranonce", params: [scenario.prefix, scenario.remaining],
-        });
+        emitPoolMessage(socket, {method: "mining.set_extranonce", params: [scenario.prefix, scenario.remaining]});
         emitPoolMessage(socket, {
           method: "job",
           params: {
@@ -585,9 +550,7 @@ describe("Generic nonce prefix adaptation", () => {
         assert.equal(firstNative.nicehash_mask, scenario.expectedMask);
 
         const replacementPrefix = scenario.noncebytes === 8 ? "ddeeff" : "ddee";
-        emitPoolMessage(socket, {
-          method: "mining.set_extranonce", params: [replacementPrefix, scenario.remaining],
-        });
+        emitPoolMessage(socket, {method: "mining.set_extranonce", params: [replacementPrefix, scenario.remaining]});
         emitPoolMessage(socket, {
           method: "job",
           params: {
@@ -611,10 +574,7 @@ describe("Generic nonce prefix adaptation", () => {
     const nativeJobs = [];
     await withMockPool({
       pool: {use_subscribe: false, login: "wallet", pass: "x"},
-      opt: {
-        job: {algo: "cn/0"},
-        algo_params: {"cn/0": {dev: "cpu", perf: 1, backend: "auto", tuning: {}}},
-      },
+      opt: {job: {algo: "cn/0"}, algo_params: {"cn/0": {dev: "cpu", perf: 1, backend: "auto", tuning: {}}}},
     }, async ({socket, poolConfig}) => {
       miner.global.opt.pools[0] = poolConfig;
       pool.connect_pool_throttle(0, (job) => {
@@ -623,13 +583,8 @@ describe("Generic nonce prefix adaptation", () => {
         return nativeJob;
       });
       socket.emit("connect");
-      emitPoolMessage(socket, {
-        id: 1, jsonrpc: "2.0", error: null,
-        result: {id: "worker", extensions: ["mo-native"]},
-      });
-      emitPoolMessage(socket, {
-        method: "mining.set_extranonce", params: ["a1b2", 1],
-      });
+      emitPoolMessage(socket, {id: 1, jsonrpc: "2.0", error: null, result: {id: "worker", extensions: ["mo-native"]}});
+      emitPoolMessage(socket, {method: "mining.set_extranonce", params: ["a1b2", 1]});
       emitPoolMessage(socket, {
         method: "job",
         params: {
@@ -646,21 +601,13 @@ describe("Generic nonce prefix adaptation", () => {
     const explicitSetJob = explicit.getSetJob();
     await withMockPool({
       pool: {use_subscribe: false, login: "wallet", pass: "x"},
-      opt: {
-        job: {algo: "cn/0"},
-        algo_params: {"cn/0": {dev: "cpu", perf: 1, backend: "auto", tuning: {}}},
-      },
+      opt: {job: {algo: "cn/0"}, algo_params: {"cn/0": {dev: "cpu", perf: 1, backend: "auto", tuning: {}}}},
     }, async ({socket, poolConfig}) => {
       explicit.global.opt.pools[0] = poolConfig;
       pool.connect_pool_throttle(0, explicitSetJob);
       socket.emit("connect");
-      emitPoolMessage(socket, {
-        id: 1, jsonrpc: "2.0", error: null,
-        result: {id: "worker", extensions: ["mo-native"]},
-      });
-      emitPoolMessage(socket, {
-        method: "mining.set_extranonce", params: ["a1b2", 2],
-      });
+      emitPoolMessage(socket, {id: 1, jsonrpc: "2.0", error: null, result: {id: "worker", extensions: ["mo-native"]}});
+      emitPoolMessage(socket, {method: "mining.set_extranonce", params: ["a1b2", 2]});
       emitPoolMessage(socket, {
         method: "job",
         params: {
@@ -679,21 +626,13 @@ describe("Generic nonce prefix adaptation", () => {
     const setJob = miner.getSetJob();
     await withMockPool({
       pool: {use_subscribe: false, is_nicehash: true, login: "wallet", pass: "x"},
-      opt: {
-        job: {algo: "cn/0"},
-        algo_params: {"cn/0": {dev: "cpu", perf: 1, backend: "auto", tuning: {}}},
-      },
+      opt: {job: {algo: "cn/0"}, algo_params: {"cn/0": {dev: "cpu", perf: 1, backend: "auto", tuning: {}}}},
     }, async ({socket, poolConfig}) => {
       miner.global.opt.pools[0] = poolConfig;
       pool.connect_pool_throttle(0, setJob);
       socket.emit("connect");
-      emitPoolMessage(socket, {
-        id: 1, jsonrpc: "2.0", error: null,
-        result: {id: "worker", extensions: ["mo-native"]},
-      });
-      emitPoolMessage(socket, {
-        method: "mining.set_extranonce", params: ["", 4],
-      });
+      emitPoolMessage(socket, {id: 1, jsonrpc: "2.0", error: null, result: {id: "worker", extensions: ["mo-native"]}});
+      emitPoolMessage(socket, {method: "mining.set_extranonce", params: ["", 4]});
       emitPoolMessage(socket, {
         method: "job",
         params: {
@@ -712,20 +651,14 @@ describe("Generic nonce prefix adaptation", () => {
 describe("Reconnect, algorithm aliases, and invalid markers", () => {
   test("reconnect clears native negotiation and pending controls", async () => {
     await withMockPool({
-      pool: {
-        use_subscribe: false, login: "wallet", pass: "x",
-        is_keepalive: false, is_nicehash: false,
-      },
+      pool: {use_subscribe: false, login: "wallet", pass: "x", is_keepalive: false, is_nicehash: false},
       opt: {job: {algo: "rx/0"}, algo_params: positiveAlgoParams(["kawpow"])},
     }, async ({socket, poolConfig, switched}) => {
       pool.connect_pool_throttle(0, (job) => completeMiningJob(job));
       socket.emit("connect");
       emitPoolMessage(socket, {
         id: 1, jsonrpc: "2.0", error: null,
-        result: {
-          id: "worker", algo: "kawpow",
-          extensions: ["mo-native", "submit-result", "keepalive", "nicehash"],
-        },
+        result: {id: "worker", algo: "kawpow", extensions: ["mo-native", "submit-result", "keepalive", "nicehash"]},
       });
       emitPoolMessage(socket, {method: "mining.set_extranonce", params: ["aabb", 2]});
       emitPoolMessage(socket, {
@@ -859,10 +792,7 @@ describe("Reconnect, algorithm aliases, and invalid markers", () => {
         return completeMiningJob(job);
       });
       socket.emit("connect");
-      emitPoolMessage(socket, {
-        id: 1, jsonrpc: "2.0", error: null,
-        result: {id: "worker", extensions: ["mo-native"]},
-      });
+      emitPoolMessage(socket, {id: 1, jsonrpc: "2.0", error: null, result: {id: "worker", extensions: ["mo-native"]}});
       emitPoolMessage(socket, {
         method: "job", algo: "rx/0",
         params: {algo: "kawpow", job_id: "conflict", blob_hex: "00".repeat(43), difficulty: 1},

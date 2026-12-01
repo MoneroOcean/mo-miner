@@ -293,16 +293,12 @@ function mapWindowsLlvmSdkLibraries(names, roots, files, sdkRoot, label) {
  * tools:{clangCl:{path:string,sha256:string},lldLink:{path:string,sha256:string,linkTarget?:string},llvmNm:{path:string,sha256:string},clangResourceInclude:string},
  * libraryPolicy?:{msvcLibraries:string[],ucrtLibraries:string[],importLibraries:string[]}}} input
  * @returns {{descriptor:Record<string,unknown>,provenance:Record<string,unknown>}} */
-function composeWindowsLlvmSdkDescriptor(input) {
-  return composeWindowsLlvmDescriptor(input, []);
-}
+function composeWindowsLlvmSdkDescriptor(input) {return composeWindowsLlvmDescriptor(input, []);}
 
 /** Local builds retain the same SDK/tool/runtime admission without inventing CI provenance.
  * @param {Omit<Parameters<typeof composeWindowsLlvmSdkDescriptor>[0],"hermesExpectation"> &
  * {hermesExpectation:{kind:"hermes",localBuildId:string,handoffSha256:string}}} input */
-function composeLocalWindowsLlvmSdkDescriptor(input) {
-  return composeWindowsLlvmDescriptor(input, ["localBuildId"]);
-}
+function composeLocalWindowsLlvmSdkDescriptor(input) {return composeWindowsLlvmDescriptor(input, ["localBuildId"]);}
 
 /** Only the transport entrypoint differs; the descriptor and source policy stay shared.
  * @param {Parameters<typeof composeWindowsLlvmSdkDescriptor>[0] | Parameters<typeof composeLocalWindowsLlvmSdkDescriptor>[0]} input

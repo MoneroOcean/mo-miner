@@ -18,8 +18,8 @@ static int mom_native_ascii_iequal(const char* a, const char* b, size_t length) 
 
 static int mom_native_portable_cpu_tests_enabled(void) {
   char value[2] = {0, 0};
-  return GetEnvironmentVariableA("MOM_REQUIRE_PORTABLE_CPU_TESTS", value, sizeof(value)) == 1 &&
-      value[0] == '1' && value[1] == 0;
+  return GetEnvironmentVariableA("MOM_REQUIRE_PORTABLE_CPU_TESTS", value, sizeof(value)) == 1 && value[0] == '1' &&
+         value[1] == 0;
 }
 
 /* Is this the Intel CPU OpenCL runtime's ICD under its registered Program Files root? */
@@ -27,11 +27,10 @@ static int mom_native_portable_cpu_opencl_path(const char* name, size_t length) 
   static const char root[] = "C:\\Program Files (x86)\\Common Files\\Intel\\Shared Libraries\\";
   static const char filename[] = "intelocl64.dll";
   const size_t rootLength = sizeof(root) - 1, filenameLength = sizeof(filename) - 1;
-  if (length < rootLength + filenameLength || !mom_native_ascii_iequal(name, root, rootLength))
-    return 0;
+  if (length < rootLength + filenameLength || !mom_native_ascii_iequal(name, root, rootLength)) return 0;
   const char* leaf = strrchr(name, '\\');
   return leaf && (size_t)(name + length - (leaf + 1)) == filenameLength &&
-      mom_native_ascii_iequal(leaf + 1, filename, filenameLength);
+         mom_native_ascii_iequal(leaf + 1, filename, filenameLength);
 }
 
 /* Preserve the registered spelling; reject paths Windows could normalize outside System32.
@@ -43,16 +42,18 @@ static void* mom_native_opencl_load_driver(const char* name) {
   size_t length = 0;
   for (; name[length]; ++length) {
     const unsigned char c = (unsigned char)name[length];
-    if (length >= 32767 || c < 32 || c == 127 || c == '/' || c == '"' ||
-        c == '?' || c == '*' || c == '<' || c == '>' || c == '|' || (c == ':' && length != 1)) return NULL;
+    if (length >= 32767 || c < 32 || c == 127 || c == '/' || c == '"' || c == '?' || c == '*' || c == '<' || c == '>' ||
+        c == '|' || (c == ':' && length != 1))
+      return NULL;
   }
   const int absolute = strchr(name, '\\') != NULL;
-  const int portableCpu = absolute && mom_native_portable_cpu_tests_enabled() &&
-      mom_native_portable_cpu_opencl_path(name, length);
+  const int portableCpu =
+      absolute && mom_native_portable_cpu_tests_enabled() && mom_native_portable_cpu_opencl_path(name, length);
   size_t start = 0;
   if (absolute) {
-    if (!((name[0] >= 'A' && name[0] <= 'Z') || (name[0] >= 'a' && name[0] <= 'z')) ||
-        name[1] != ':' || name[2] != '\\') return NULL;
+    if (!((name[0] >= 'A' && name[0] <= 'Z') || (name[0] >= 'a' && name[0] <= 'z')) || name[1] != ':' ||
+        name[2] != '\\')
+      return NULL;
     char system[MAX_PATH];
     if (!portableCpu) {
       const unsigned count = GetSystemDirectoryA(system, MAX_PATH);
@@ -70,6 +71,5 @@ static void* mom_native_opencl_load_driver(const char* name) {
       start = i + 1;
     }
   }
-  return LoadLibraryExA(name, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32 |
-      (absolute ? LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR : 0));
+  return LoadLibraryExA(name, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32 | (absolute ? LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR : 0));
 }

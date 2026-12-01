@@ -23,8 +23,7 @@ namespace mom_nexapow {
 
 namespace {
 
-constexpr uint32_t kDefaultCount = 8;
-constexpr uint32_t kMaximumCount = 1u << 20;
+constexpr uint32_t kDefaultCount = 8, kMaximumCount = 1u << 20;
 constexpr uint64_t kRecordedNonce = 0x1182dc5800000000ULL;
 constexpr uint32_t kCompletedMarker = 0x4e455841u;
 static_assert(kMaximumCount <= std::numeric_limits<uint64_t>::max() - kRecordedNonce - 1u);
@@ -40,22 +39,18 @@ constexpr uint8_t kRecordedHash[32] = {
 };
 
 struct Work {
-  uint8_t header[32];
-  uint8_t extranonce[8];
+  uint8_t header[32], extranonce[8];
 };
 
 struct RecordedResult {
   uint64_t nonce;
-  uint32_t ok;
-  uint32_t marker;
+  uint32_t ok, marker;
   uint8_t hash[32];
 };
 
 struct BenchmarkResult {
-  uint64_t nonce;
-  uint64_t digest;
-  uint32_t ordinal;
-  uint32_t ok;
+  uint64_t nonce, digest;
+  uint32_t ordinal, ok;
 };
 
 class RecordedKernel;
@@ -63,22 +58,17 @@ class BenchmarkKernel;
 
 template <typename T> class DeviceBuffer {
 public:
-  DeviceBuffer(sycl::queue& queue, const size_t count)
-      : queue_(queue), data_(sycl::malloc_device<T>(count, queue)) {
-    if (!data_)
-      throw std::runtime_error("SYCL device allocation failed");
+  DeviceBuffer(sycl::queue& queue, const size_t count) : queue_(queue), data_(sycl::malloc_device<T>(count, queue)) {
+    if (!data_) throw std::runtime_error("SYCL device allocation failed");
   }
   ~DeviceBuffer() {
     try {
       sycl::free(data_, queue_);
-    } catch (...) {
-    }
+    } catch (...) {}
   }
   DeviceBuffer(const DeviceBuffer&) = delete;
   DeviceBuffer& operator=(const DeviceBuffer&) = delete;
-  T* get() const {
-    return data_;
-  }
+  T* get() const { return data_; }
 
 private:
   sycl::queue& queue_;
@@ -94,30 +84,22 @@ struct Config {
 uint32_t parse_count(const std::string& text) {
   uint32_t value = 0;
   const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
-  if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || !value ||
-      value > kMaximumCount)
+  if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || !value || value > kMaximumCount)
     throw std::runtime_error("count must be in [1, " + std::to_string(kMaximumCount) + "]");
   return value;
 }
 
 Config parse_args(const int argc, char** argv) {
   Config config;
-  if (const char* value = std::getenv("NEXAPOW_COUNT"))
-    config.count = parse_count(value);
-  if (const char* value = std::getenv("NEXAPOW_DEVICE"))
-    config.device = value;
+  if (const char* value = std::getenv("NEXAPOW_COUNT")) config.count = parse_count(value);
+  if (const char* value = std::getenv("NEXAPOW_DEVICE")) config.device = value;
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
-    if (arg == "--count" && i + 1 < argc)
-      config.count = parse_count(argv[++i]);
-    else if (arg.compare(0, 8, "--count=") == 0)
-      config.count = parse_count(arg.substr(8));
-    else if (arg == "--device" && i + 1 < argc)
-      config.device = argv[++i];
-    else if (arg.compare(0, 9, "--device=") == 0)
-      config.device = arg.substr(9);
-    else if (arg == "--list-devices")
-      config.list_devices = true;
+    if (arg == "--count" && i + 1 < argc) config.count = parse_count(argv[++i]);
+    else if (arg.compare(0, 8, "--count=") == 0) config.count = parse_count(arg.substr(8));
+    else if (arg == "--device" && i + 1 < argc) config.device = argv[++i];
+    else if (arg.compare(0, 9, "--device=") == 0) config.device = arg.substr(9);
+    else if (arg == "--list-devices") config.list_devices = true;
     else if (arg == "--help") {
       std::cout << "usage: nexapow-runtime [--device INDEX|SUBSTRING] [--count 1.." << kMaximumCount
                 << "] [--list-devices]\n"
@@ -127,14 +109,12 @@ Config parse_args(const int argc, char** argv) {
       throw std::runtime_error("unknown or incomplete argument: " + arg);
     }
   }
-  if (config.device.empty())
-    throw std::runtime_error("device selector must not be empty");
+  if (config.device.empty()) throw std::runtime_error("device selector must not be empty");
   return config;
 }
 
 std::string lowercase(std::string value) {
-  for (char& character : value)
-    character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+  for (char& character : value) character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
   return value;
 }
 
@@ -142,34 +122,28 @@ size_t select_device(const std::vector<sycl::device>& devices, const std::string
   size_t index = 0;
   const auto parsed = std::from_chars(selector.data(), selector.data() + selector.size(), index);
   if (parsed.ec == std::errc{} && parsed.ptr == selector.data() + selector.size()) {
-    if (index >= devices.size())
-      throw std::runtime_error("device index is out of range");
+    if (index >= devices.size()) throw std::runtime_error("device index is out of range");
     return index;
   }
   const std::string needle = lowercase(selector);
   size_t match = devices.size();
   for (size_t i = 0; i < devices.size(); ++i) {
     const std::string name = lowercase(devices[i].get_info<sycl::info::device::name>());
-    if (name.find(needle) == std::string::npos)
-      continue;
-    if (match != devices.size())
-      throw std::runtime_error("device selector matches more than one GPU");
+    if (name.find(needle) == std::string::npos) continue;
+    if (match != devices.size()) throw std::runtime_error("device selector matches more than one GPU");
     match = i;
   }
-  if (match == devices.size())
-    throw std::runtime_error("device selector matches no GPU");
+  if (match == devices.size()) throw std::runtime_error("device selector matches no GPU");
   return match;
 }
 
 void print_devices(const std::vector<sycl::device>& devices) {
   for (size_t i = 0; i < devices.size(); ++i) {
     const auto& device = devices[i];
-    std::cout << "device_index=" << i
-              << " name=" << std::quoted(device.get_info<sycl::info::device::name>())
+    std::cout << "device_index=" << i << " name=" << std::quoted(device.get_info<sycl::info::device::name>())
               << " vendor=" << std::quoted(device.get_info<sycl::info::device::vendor>())
               << " driver=" << std::quoted(device.get_info<sycl::info::device::driver_version>())
-              << " platform="
-              << std::quoted(device.get_platform().get_info<sycl::info::platform::name>()) << '\n';
+              << " platform=" << std::quoted(device.get_platform().get_info<sycl::info::platform::name>()) << '\n';
   }
 }
 
@@ -185,14 +159,12 @@ uint64_t digest_hash(const uint8_t hash[32]) {
 double event_milliseconds(const sycl::event& event) {
   const uint64_t start = event.get_profiling_info<sycl::info::event_profiling::command_start>();
   const uint64_t end = event.get_profiling_info<sycl::info::event_profiling::command_end>();
-  if (end <= start)
-    throw std::runtime_error("invalid SYCL event profiling timestamps");
+  if (end <= start) throw std::runtime_error("invalid SYCL event profiling timestamps");
   return static_cast<double>(end - start) / 1.0e6;
 }
 
 template <typename Clock>
-double wall_milliseconds(const std::chrono::time_point<Clock>& start,
-                         const std::chrono::time_point<Clock>& end) {
+double wall_milliseconds(const std::chrono::time_point<Clock>& start, const std::chrono::time_point<Clock>& end) {
   return std::chrono::duration<double, std::milli>(end - start).count();
 }
 
@@ -211,10 +183,8 @@ std::string hash_hex(const uint8_t hash[32]) {
 int main(int argc, char** argv) {
   try {
     const Config config = parse_args(argc, argv);
-    const std::vector<sycl::device> devices =
-        sycl::device::get_devices(sycl::info::device_type::gpu);
-    if (devices.empty())
-      throw std::runtime_error("no visible SYCL GPU devices");
+    const std::vector<sycl::device> devices = sycl::device::get_devices(sycl::info::device_type::gpu);
+    if (devices.empty()) throw std::runtime_error("no visible SYCL GPU devices");
     if (config.list_devices) {
       print_devices(devices);
       return 0;
@@ -233,12 +203,10 @@ int main(int argc, char** argv) {
     std::memcpy(work.header, kRecordedHeader, sizeof(work.header));
     std::memcpy(work.extranonce, kRecordedExtranonce, sizeof(work.extranonce));
 
-    std::cout << "device_index=" << device_index
-              << " name=" << std::quoted(device.get_info<sycl::info::device::name>())
+    std::cout << "device_index=" << device_index << " name=" << std::quoted(device.get_info<sycl::info::device::name>())
               << " vendor=" << std::quoted(device.get_info<sycl::info::device::vendor>())
               << " driver=" << std::quoted(device.get_info<sycl::info::device::driver_version>())
-              << " platform="
-              << std::quoted(device.get_platform().get_info<sycl::info::platform::name>()) << '\n';
+              << " platform=" << std::quoted(device.get_platform().get_info<sycl::info::platform::name>()) << '\n';
     std::cout << "config count=" << config.count << " default_count=" << kDefaultCount
               << " maximum_count=" << kMaximumCount << '\n';
 
@@ -249,12 +217,10 @@ int main(int argc, char** argv) {
       RecordedResult* output = recorded_device.get();
       handler.single_task<RecordedKernel>([=]() {
         uint8_t hash[32]{};
-        const bool ok =
-            mom_nexapow::np_hash_one(work.header, work.extranonce, kRecordedNonce, hash);
+        const bool ok = mom_nexapow::np_hash_one(work.header, work.extranonce, kRecordedNonce, hash);
         output->nonce = kRecordedNonce;
         output->ok = ok ? 1u : 0u;
-        for (unsigned i = 0; i < 32; ++i)
-          output->hash[i] = hash[i];
+        for (unsigned i = 0; i < 32; ++i) output->hash[i] = hash[i];
         output->marker = kCompletedMarker;
       });
     });
@@ -262,12 +228,11 @@ int main(int argc, char** argv) {
     RecordedResult recorded{};
     queue.memcpy(&recorded, recorded_device.get(), sizeof(recorded)).wait_and_throw();
     const auto recorded_wall_end = std::chrono::steady_clock::now();
-    if (recorded.marker != kCompletedMarker || recorded.nonce != kRecordedNonce ||
-        recorded.ok != 1 || std::memcmp(recorded.hash, kRecordedHash, sizeof(kRecordedHash)) != 0)
+    if (recorded.marker != kCompletedMarker || recorded.nonce != kRecordedNonce || recorded.ok != 1 ||
+        std::memcmp(recorded.hash, kRecordedHash, sizeof(kRecordedHash)) != 0)
       throw std::runtime_error("recorded device vector mismatch");
-    std::cout << std::fixed << std::setprecision(3) << "recorded status=PASS nonce=0x" << std::hex
-              << recorded.nonce << std::dec << " hash=" << hash_hex(recorded.hash)
-              << " event_ms=" << event_milliseconds(recorded_event)
+    std::cout << std::fixed << std::setprecision(3) << "recorded status=PASS nonce=0x" << std::hex << recorded.nonce
+              << std::dec << " hash=" << hash_hex(recorded.hash) << " event_ms=" << event_milliseconds(recorded_event)
               << " wall_ms=" << wall_milliseconds(recorded_wall_start, recorded_wall_end) << '\n';
 
     const uint64_t first_nonce = kRecordedNonce + 1;
@@ -287,8 +252,7 @@ int main(int argc, char** argv) {
       });
     });
     benchmark_event.wait_and_throw();
-    queue.memcpy(results.data(), result_device.get(), results.size() * sizeof(results[0]))
-        .wait_and_throw();
+    queue.memcpy(results.data(), result_device.get(), results.size() * sizeof(results[0])).wait_and_throw();
     const auto benchmark_wall_end = std::chrono::steady_clock::now();
 
     uint32_t processed = 0, success = 0;
@@ -296,27 +260,23 @@ int main(int argc, char** argv) {
     for (uint32_t i = 0; i < config.count; ++i) {
       const BenchmarkResult& result = results[i];
       if (result.ordinal != i || result.nonce != first_nonce + i || result.ok > 1)
-        throw std::runtime_error("benchmark count accounting mismatch at ordinal " +
-                                 std::to_string(i));
+        throw std::runtime_error("benchmark count accounting mismatch at ordinal " + std::to_string(i));
       ++processed;
       success += result.ok;
       checksum = (checksum ^ result.nonce) * 1099511628211ULL;
       checksum = (checksum ^ result.digest) * 1099511628211ULL;
       checksum = (checksum ^ result.ok) * 1099511628211ULL;
     }
-    if (processed != config.count)
-      throw std::runtime_error("benchmark processed count mismatch");
-    if (success != config.count)
-      throw std::runtime_error("one or more benchmark nonces failed to hash");
+    if (processed != config.count) throw std::runtime_error("benchmark processed count mismatch");
+    if (success != config.count) throw std::runtime_error("one or more benchmark nonces failed to hash");
     const double benchmark_event_ms = event_milliseconds(benchmark_event);
     const double rate = static_cast<double>(config.count) * 1000.0 / benchmark_event_ms;
-    std::cout << "benchmark status=PASS count=" << config.count << " processed=" << processed
-              << " success=" << success << " failed=" << (config.count - success)
-              << " first_nonce=0x" << std::hex << first_nonce << " last_nonce=0x"
-              << (first_nonce + config.count - 1u) << " checksum=0x" << checksum << std::dec
+    std::cout << "benchmark status=PASS count=" << config.count << " processed=" << processed << " success=" << success
+              << " failed=" << (config.count - success) << " first_nonce=0x" << std::hex << first_nonce
+              << " last_nonce=0x" << (first_nonce + config.count - 1u) << " checksum=0x" << checksum << std::dec
               << " event_ms=" << benchmark_event_ms
-              << " wall_ms=" << wall_milliseconds(benchmark_wall_start, benchmark_wall_end)
-              << " rate_hps=" << rate << '\n';
+              << " wall_ms=" << wall_milliseconds(benchmark_wall_start, benchmark_wall_end) << " rate_hps=" << rate
+              << '\n';
     return 0;
   } catch (const std::exception& error) {
     std::cerr << "status=FAIL error=" << std::quoted(error.what()) << '\n';

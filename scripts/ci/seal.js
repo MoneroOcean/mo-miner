@@ -50,6 +50,4 @@ function seal(args, environment = process.env) {
 
 module.exports = {maxHandoffBytes, canonicalFile, seal};
 
-if (require.main === module) {
-  runNativeCiCli(() => seal(process.argv.slice(2)));
-}
+if (require.main === module) {runNativeCiCli(() => seal(process.argv.slice(2)));}

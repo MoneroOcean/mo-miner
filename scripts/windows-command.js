@@ -2,9 +2,7 @@
 
 /** @param {string} arg @returns {string} */
 function quoteWindowsCmdArg(arg) {
-  if (/["%\r\n\0]/.test(arg)) {
-    throw new Error("Windows cmd.exe cannot safely preserve this argument");
-  }
+  if (/["%\r\n\0]/.test(arg)) {throw new Error("Windows cmd.exe cannot safely preserve this argument");}
   if (arg.length === 0) {return '""';}
   if (!/[\s&|<>()^]/.test(arg)) {return arg;}
   // CommandLineToArgvW treats backslashes immediately before a closing quote as escapes. Doubling
@@ -13,13 +11,9 @@ function quoteWindowsCmdArg(arg) {
 }
 
 /** @param {string[]} args @returns {string} */
-function buildWindowsCmd(args) {
-  return args.map(quoteWindowsCmdArg).join(" ");
-}
+function buildWindowsCmd(args) {return args.map(quoteWindowsCmdArg).join(" ");}
 
 /** @param {string[]} args @returns {string[]} */
-function windowsCmdArgs(args) {
-  return ["/d", "/v:off", "/s", "/c", `"${buildWindowsCmd(args)}"`];
-}
+function windowsCmdArgs(args) {return ["/d", "/v:off", "/s", "/c", `"${buildWindowsCmd(args)}"`];}
 
 module.exports = {buildWindowsCmd, quoteWindowsCmdArg, windowsCmdArgs};

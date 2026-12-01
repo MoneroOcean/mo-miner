@@ -19,7 +19,8 @@ template <class Result, class... Args> struct WindowsHipCall<Result (*)(Args...)
     if (function) return function(args...);
     if constexpr (std::is_same_v<Result, hipError_t>) return hipErrorNoDevice;
     else if constexpr (std::is_same_v<Result, const char*>) return "AMD HIP system driver is unavailable";
-    else static_assert(std::is_same_v<Result, hipError_t>, "Review the missing-driver fallback for this HIP result type");
+    else
+      static_assert(std::is_same_v<Result, hipError_t>, "Review the missing-driver fallback for this HIP result type");
   }
 };
 } // namespace mom::runtime

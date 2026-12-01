@@ -7,16 +7,15 @@ struct AutolykosPipelineSelection {
   double split_us = 0, mono_us = 0;
   bool monolithic = false;
 
-  static bool eligible(const bool cuda, const bool table, const bool test,
-                       const bool split_override, const bool profile_override) {
+  static bool eligible(const bool cuda, const bool table, const bool test, const bool split_override,
+                       const bool profile_override) {
     return cuda && table && !test && !split_override && !profile_override;
   }
 
   // Relearn only when the workload shape changes; an override never alters the cached choice.
-  bool select(const uint32_t next_n, const uint32_t next_intensity,
-              const unsigned next_workgroup, const bool allowed, const bool fallback) {
-    if (!allowed)
-      return fallback;
+  bool select(const uint32_t next_n, const uint32_t next_intensity, const unsigned next_workgroup, const bool allowed,
+              const bool fallback) {
+    if (!allowed) return fallback;
     if (n != next_n || intensity != next_intensity || workgroup != next_workgroup) {
       *this = {};
       n = next_n;
@@ -28,19 +27,16 @@ struct AutolykosPipelineSelection {
 
   // Count only completed batches and keep split across noise; 5% is a throughput margin.
   void observe(const double elapsed_us) {
-    if (phase >= 6 || !std::isfinite(elapsed_us) || elapsed_us <= 0)
-      return;
+    if (phase >= 6 || !std::isfinite(elapsed_us) || elapsed_us <= 0) return;
     if (phase >= 2) {
       double& total = phase == 2 || phase == 5 ? split_us : mono_us;
-      if (!std::isfinite(total + elapsed_us))
-        return;
+      if (!std::isfinite(total + elapsed_us)) return;
       total += elapsed_us;
     }
     if (++phase == 6) {
       monolithic = mono_us <= split_us / 1.05;
       std::fprintf(stderr, "Autolykos2: selected %s pipeline (split %.2f, monolithic %.2f MH/s)\n",
-                   monolithic ? "monolithic" : "split", 2.0 * intensity / split_us,
-                   2.0 * intensity / mono_us);
+                   monolithic ? "monolithic" : "split", 2.0 * intensity / split_us, 2.0 * intensity / mono_us);
     }
   }
 };
@@ -54,13 +50,10 @@ struct State {
   MomBufferAllocation<AutolykosPortableResult> portable_results;
   UsmPtr<PowHits<>> result;
   UsmPtr<uint32_t> table_mismatches;
-  uint32_t table_height = UINT32_MAX;
-  uint32_t table_n = 0;
-  uint32_t table_cap_n = 0;
+  uint32_t table_height = UINT32_MAX, table_n = 0, table_cap_n = 0;
   uint32_t bhashes_cap = 0;
   bool subgroup_coop_verified = false;
-  unsigned workgroup;
-  unsigned prehash_workgroup;
+  unsigned workgroup, prehash_workgroup;
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   AutolykosPipelineSelection pipeline_selection;
 #endif
@@ -76,10 +69,8 @@ struct State {
 
   // Bind launch policy to one device; portable builds use buffers instead of shared USM.
   explicit State(const std::string& dev_str)
-      : device(get_dev(dev_str)),
-        queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
-        workgroup(autolykos_workgroup(device)),
-        prehash_workgroup(autolykos_prehash_workgroup(device)) {
+      : device(get_dev(dev_str)), queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
+        workgroup(autolykos_workgroup(device)), prehash_workgroup(autolykos_prehash_workgroup(device)) {
     if constexpr (!mom_sycl_portable_opencl) {
       if (!mom_has_usm_shared(device)) {
         throw std::string("autolykos2 SYCL device does not support shared allocations");
@@ -134,9 +125,7 @@ struct State {
   // CUDA/HIP path: eight lanes own one 256-bit accumulator. This lowers the scalar kernel's register
   // footprint and turns every random table row into one contiguous 32-byte subgroup transaction.
   // gpu-tuning.js search_mode writes MOM_AUTOLYKOS2_SUBGROUP_COOP; it defaults on.
-  static bool autolykos_subgroup_coop() {
-    return mom_env_flag("MOM_AUTOLYKOS2_SUBGROUP_COOP").value_or(true);
-  }
+  static bool autolykos_subgroup_coop() { return mom_env_flag("MOM_AUTOLYKOS2_SUBGROUP_COOP").value_or(true); }
 
   // Diagnostic opt-in: cross-check one scalar/cooperative search per state.
   static bool autolykos_subgroup_coop_verify() {
@@ -146,26 +135,21 @@ struct State {
   // Allocate shared hits lazily; portable builds instead retain per-nonce buffer results.
   void ensure_result() {
     if constexpr (!mom_sycl_portable_opencl) {
-      if (!result)
-        result = mom_usm_alloc<PowHits<>>(queue, 1, true,
-                                          "Can't allocate autolykos2 SYCL result buffer");
+      if (!result) result = mom_usm_alloc<PowHits<>>(queue, 1, true, "Can't allocate autolykos2 SYCL result buffer");
     }
   }
 
   // Drain outstanding users before growing the portable per-nonce output buffer.
   void ensure_portable_results(const uint32_t count) {
-    if constexpr (!mom_sycl_portable_opencl)
-      return;
-    if (portable_results.capacity() >= count)
-      return;
+    if constexpr (!mom_sycl_portable_opencl) return;
+    if (portable_results.capacity() >= count) return;
     queue.wait_and_throw();
     portable_results.allocate(count);
   }
 
   // Grow split-search intermediate storage only after its queued users finish.
   void ensure_bhashes(const uint32_t intensity) {
-    if (bhashes && bhashes_cap >= intensity)
-      return;
+    if (bhashes && bhashes_cap >= intensity) return;
     queue.wait_and_throw();
     bhashes.reset();
     bhashes_cap = 0;
@@ -183,21 +167,17 @@ struct State {
       (void)n_len;
       return false;
     } else {
-      if (is_test || device.is_cpu())
-        return false;
+      if (is_test || device.is_cpu()) return false;
       // Diagnostic override: force the precomputed table on or off.
-      if (const std::optional<bool> forced = mom_env_flag("MOM_AUTOLYKOS2_TABLE"))
-        return *forced;
-      if (!mom_has_usm_device(device))
-        return false;
+      if (const std::optional<bool> forced = mom_env_flag("MOM_AUTOLYKOS2_TABLE")) return *forced;
+      if (!mom_has_usm_device(device)) return false;
 
       // The correct on-the-fly path needs no table. Select it automatically on lower-memory GPUs so
       // the advertised 3-GiB minimum is real; 8-GiB-class devices retain the full-speed table.
       const uint64_t table_bytes = static_cast<uint64_t>(n_len) * TABLE_ENTRY_BYTES;
       const uint64_t global_bytes = device.get_info<sycl::info::device::global_mem_size>();
       constexpr uint64_t reserve = 512ULL * MiB;
-      if (table_bytes > global_bytes || global_bytes - table_bytes < reserve)
-        return false;
+      if (table_bytes > global_bytes || global_bytes - table_bytes < reserve) return false;
       return mom_is_hip(device) || sycl_is_level_zero_gpu(device) ||
              device.get_info<sycl::info::device::max_mem_alloc_size>() >= table_bytes;
     }
@@ -208,12 +188,10 @@ struct State {
   // table would invalidate every share until the next block.
   void verify_table(const uint32_t height, const uint32_t n_len) {
     const unsigned mode = autolykos_table_verify_mode();
-    if (!mode)
-      return;
+    if (!mode) return;
 
     if (!table_mismatches)
-      table_mismatches = mom_usm_alloc<uint32_t>(queue, 1, true,
-                                                 "Can't allocate autolykos2 verify counter");
+      table_mismatches = mom_usm_alloc<uint32_t>(queue, 1, true, "Can't allocate autolykos2 verify counter");
     *table_mismatches = 0;
 
     const uint32_t stride = mode >= 2 ? 1 : 65521; // prime; ~3.3k of 216M rows in default mode
@@ -223,46 +201,39 @@ struct State {
     const uint32_t local = prehash_workgroup;
 
     sycl_wait_and_throw(queue.submit([&](sycl::handler& h) {
-      h.parallel_for(
-          sycl::nd_range<1>(sycl::range<1>(mom_round_up_size(count, local)), sycl::range<1>(local)),
-          [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-            const uint32_t gid = item.get_global_id(0);
-            if (gid >= count)
-              return;
-            const uint32_t row = gid * stride;
-            if (row >= n_len)
-              return;
+      h.parallel_for(sycl::nd_range<1>(sycl::range<1>(mom_round_up_size(count, local)), sycl::range<1>(local)),
+                     [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+        const uint32_t gid = item.get_global_id(0);
+        if (gid >= count) return;
+        const uint32_t row = gid * stride;
+        if (row >= n_len) return;
 
-            uint8_t digest[32];
-            autolykos_prehash_digest_dev(row, height, digest);
-            uint32_t expected[8];
-            digest_to_limbs_dev(digest, expected);
+        uint8_t digest[32];
+        autolykos_prehash_digest_dev(row, height, digest);
+        uint32_t expected[8];
+        digest_to_limbs_dev(digest, expected);
 
-            const uint32_t* const stored =
-                d_table + static_cast<uint64_t>(row) * (TABLE_ENTRY_BYTES / sizeof(uint32_t));
-            bool differs = false;
+        const uint32_t* const stored = d_table + static_cast<uint64_t>(row) * (TABLE_ENTRY_BYTES / sizeof(uint32_t));
+        bool differs = false;
 #pragma unroll
-            for (unsigned i = 0; i < 8; ++i)
-              differs |= stored[i] != expected[i];
-            if (differs) {
-              sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
-                               sycl::access::address_space::global_space>(*d_mismatches)
-                  .fetch_add(1);
-            }
-          });
+        for (unsigned i = 0; i < 8; ++i) differs |= stored[i] != expected[i];
+        if (differs) {
+          sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
+                           sycl::access::address_space::global_space>(*d_mismatches)
+              .fetch_add(1);
+        }
+      });
     }),
                         device);
 
     if (*table_mismatches) {
-      throw std::string("Autolykos2 table verification failed: ") +
-          std::to_string(*table_mismatches) + " of " + std::to_string(count) +
-          " sampled rows differ";
+      throw std::string("Autolykos2 table verification failed: ") + std::to_string(*table_mismatches) + " of " +
+          std::to_string(count) + " sampled rows differ";
     }
   }
 
   // Rebuild and verify the height-specific table before publishing its reuse key.
-  void ensure_table(const uint32_t height, const uint32_t n_len, const bool is_test,
-                    const bool should_log) {
+  void ensure_table(const uint32_t height, const uint32_t n_len, const bool is_test, const bool should_log) {
     if (!should_use_table(is_test, n_len)) {
       if (table) {
         queue.wait_and_throw();
@@ -274,8 +245,7 @@ struct State {
       return;
     }
 
-    if (table && table_height == height && table_n == n_len)
-      return;
+    if (table && table_height == height && table_n == n_len) return;
     if (!mom_has_usm_device(device)) {
       throw std::string("autolykos2 SYCL GPU device does not support device allocations");
     }
@@ -286,9 +256,8 @@ struct State {
       queue.wait_and_throw();
       table.reset();
       table_cap_n = 0;
-      table = mom_usm_alloc<uint32_t>(
-          queue, static_cast<uint64_t>(n_len) * (TABLE_ENTRY_BYTES / sizeof(uint32_t)), false,
-          "Can't allocate autolykos2 table");
+      table = mom_usm_alloc<uint32_t>(queue, static_cast<uint64_t>(n_len) * (TABLE_ENTRY_BYTES / sizeof(uint32_t)),
+                                      false, "Can't allocate autolykos2 table");
       table_cap_n = n_len;
     }
 
@@ -302,18 +271,14 @@ struct State {
       const uint32_t current_rows = chunk_rows ? std::min(chunk_rows, n_len - start_row) : n_len;
       const uint32_t chunk_start = start_row;
       build_event = q.submit([&](sycl::handler& h) {
-        h.parallel_for(
-            sycl::nd_range<1>(sycl::range<1>(mom_round_up_size(current_rows, local)),
-                              sycl::range<1>(local)),
-            [=](sycl::nd_item<1> item) {
-              const uint32_t local_row = item.get_global_id(0);
-              if (local_row >= current_rows)
-                return;
-              autolykos_table_row_store_dev(d_table, chunk_start + local_row, height);
-            });
+        h.parallel_for(sycl::nd_range<1>(sycl::range<1>(mom_round_up_size(current_rows, local)), sycl::range<1>(local)),
+                       [=](sycl::nd_item<1> item) {
+          const uint32_t local_row = item.get_global_id(0);
+          if (local_row >= current_rows) return;
+          autolykos_table_row_store_dev(d_table, chunk_start + local_row, height);
+        });
       });
-      if (!chunk_rows)
-        break;
+      if (!chunk_rows) break;
       start_row += current_rows;
     }
     sycl_wait_and_throw(build_event, device);
@@ -325,8 +290,7 @@ struct State {
     if (should_log || mom_env_flag("MOM_LOOP_STATS").value_or(false)) {
       char elapsed[32];
       mom_format_duration_ms(elapsed, sizeof(elapsed), mom_now_ms() - start_ms);
-      std::fprintf(stderr, "Autolykos2 table for height %u N %u calculated (%s)\n", height, n_len,
-                   elapsed);
+      std::fprintf(stderr, "Autolykos2 table for height %u N %u calculated (%s)\n", height, n_len, elapsed);
     }
   }
 };

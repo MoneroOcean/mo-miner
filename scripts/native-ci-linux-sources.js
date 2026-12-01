@@ -413,9 +413,7 @@ function verifyGitSource(paths, source, git, target) {
 
 /** Verify the run-scoped fetched bare Git root before passing it to the original producer.
  * @param {ReturnType<typeof ciPaths>} paths @param {ReturnType<typeof hermesStatePaths>} state @param {string} git */
-function verifyHermesSource(paths, state, git) {
-  return verifyGitSource(paths, state.source, git, "hermes");
-}
+function verifyHermesSource(paths, state, git) {return verifyGitSource(paths, state.source, git, "hermes");}
 
 /** Check the one ACPP checkout path that the source-only handoff promises to preserve.
  * Full HEAD/diff/file/patch admission remains in verifyPreparedSdkSources().
@@ -636,9 +634,7 @@ function buildDpcppCudaInputs(paths) {
 /** Use acquisition's shared offline verifier after every transport; the public producer also
  * checks original archive digests before compilation.
  * @param {ReturnType<typeof ciPaths>} paths */
-function verifyIoSource(paths) {
-  return verifyIoArchives(paths.ioSource);
-}
+function verifyIoSource(paths) {return verifyIoArchives(paths.ioSource);}
 
 /** The LLVM/OpenSSL and libuv/zlib source state tar. @param {{suffix: string}} paths */
 function sourcesTarName(paths) {return "native-llvm21-state-" + paths.suffix + "-sources.tar";}

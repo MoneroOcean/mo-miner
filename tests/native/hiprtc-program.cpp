@@ -21,8 +21,7 @@ void* operator new(std::size_t size) {
     ++allocation_faults;
     throw std::bad_alloc();
   }
-  if (void* memory = std::malloc(size ? size : 1))
-    return memory;
+  if (void* memory = std::malloc(size ? size : 1)) return memory;
   throw std::bad_alloc();
 }
 // Keep the malloc-backed replacement allocator opaque to GCC's new/delete pairing check.
@@ -39,32 +38,27 @@ using hipEvent_t = void*;
 using hipError_t = int;
 constexpr int HIPRTC_SUCCESS = 0;
 constexpr int hipSuccess = 0;
-struct hipDeviceProp_t { char gcnArchName[64] = "gfx1201:feature"; };
+struct hipDeviceProp_t {
+  char gcnArchName[64] = "gfx1201:feature";
+};
 static int fault = 0;
 static int handles[8];
 static bool program_live = false;
 static bool compile_options_match = true;
 static bool module_code_match = false;
 struct Counts {
-  unsigned creates = 0;
-  unsigned destroys = 0;
-  unsigned null_destroys = 0;
-  unsigned compile = 0;
-  unsigned log_size = 0;
-  unsigned log = 0;
-  unsigned code_size = 0;
-  unsigned code = 0;
-  unsigned module_load = 0;
+  unsigned creates = 0, destroys = 0, null_destroys = 0;
+  unsigned compile = 0, log_size = 0, log = 0;
+  unsigned code_size = 0, code = 0, module_load = 0;
   unsigned load_with_program = 0;
 } counts;
 
-static hiprtcResult create_program(hiprtcProgram* output, const char* source, const char* name,
-                                  int, const char* const*, const char* const*) {
+static hiprtcResult create_program(hiprtcProgram* output, const char* source, const char* name, int, const char* const*,
+                                   const char* const*) {
   ++counts.creates;
   (void)source;
   (void)name;
-  if (fault == 2)
-    return 1;
+  if (fault == 2) return 1;
   if (fault == 12) {
     *output = nullptr;
     return HIPRTC_SUCCESS;
@@ -75,43 +69,35 @@ static hiprtcResult create_program(hiprtcProgram* output, const char* source, co
 }
 static hiprtcResult compile_program(hiprtcProgram program, int count, const char* const* options) {
   ++counts.compile;
-  compile_options_match = count == 3 && options &&
-      std::strcmp(options[0], "-O3") == 0 && std::strcmp(options[1], "--std=c++17") == 0 &&
-      std::strcmp(options[2], "--offload-arch=gfx1201") == 0;
-  return !program || fault == 4 || fault == 5 || fault == 6 || fault == 9
-      ? 1 : HIPRTC_SUCCESS;
+  compile_options_match = count == 3 && options && std::strcmp(options[0], "-O3") == 0 &&
+                          std::strcmp(options[1], "--std=c++17") == 0 &&
+                          std::strcmp(options[2], "--offload-arch=gfx1201") == 0;
+  return !program || fault == 4 || fault == 5 || fault == 6 || fault == 9 ? 1 : HIPRTC_SUCCESS;
 }
 static hiprtcResult get_log_size(hiprtcProgram program, std::size_t* size) {
   ++counts.log_size;
-  if (!program || fault == 5)
-    return 1;
+  if (!program || fault == 5) return 1;
   *size = 4096;
-  if (fault == 9)
-    fail_allocation = true;
+  if (fault == 9) fail_allocation = true;
   return HIPRTC_SUCCESS;
 }
 static hiprtcResult get_log(hiprtcProgram, char* output) {
   ++counts.log;
-  if (fault == 6)
-    return 1;
+  if (fault == 6) return 1;
   std::strcpy(output, "fake compiler diagnostic");
   return HIPRTC_SUCCESS;
 }
 static hiprtcResult get_code_size(hiprtcProgram, std::size_t* size) {
   ++counts.code_size;
-  if (fault == 7)
-    return 1;
+  if (fault == 7) return 1;
   *size = fault == 17 ? 0 : 4096;
-  if (fault == 18)
-    *size = 64 * 1024 * 1024 + 1;
-  if (fault == 10)
-    fail_allocation = true;
+  if (fault == 18) *size = 64 * 1024 * 1024 + 1;
+  if (fault == 10) fail_allocation = true;
   return HIPRTC_SUCCESS;
 }
 static hiprtcResult get_code(hiprtcProgram, char* output) {
   ++counts.code;
-  if (fault == 8 || fault == 17)
-    return 1;
+  if (fault == 8 || fault == 17) return 1;
   std::memset(output, 0, 4096);
   std::memcpy(output, "fake code", 9);
   return HIPRTC_SUCCESS;
@@ -129,17 +115,14 @@ static hiprtcResult destroy_program(hiprtcProgram* program) {
 static const char* error_string(hiprtcResult) { return "fake compiler error"; }
 static hipError_t hipSetDevice(hipDevice_t) { return hipSuccess; }
 static hipError_t hipGetDeviceProperties(hipDeviceProp_t* properties, hipDevice_t) {
-  if (fault == 15)
-    return 1;
-  if (fault == 11)
-    std::strcpy(properties->gcnArchName, "gfx1100");
+  if (fault == 15) return 1;
+  if (fault == 11) std::strcpy(properties->gcnArchName, "gfx1100");
   return hipSuccess;
 }
 static const char* hipGetErrorString(hipError_t) { return "fake HIP error"; }
 static hipError_t hipModuleLoadData(hipModule_t* module, const void* image) {
   ++counts.module_load;
-  if (program_live)
-    ++counts.load_with_program;
+  if (program_live) ++counts.load_with_program;
   module_code_match = image && std::memcmp(image, "fake code", 9) == 0;
   *module = &handles[1];
   return hipSuccess;
@@ -156,16 +139,17 @@ static hipError_t hipEventDestroy(hipEvent_t) { return hipSuccess; }
 static hipError_t hipModuleUnload(hipModule_t) { return hipSuccess; }
 namespace sycl {
 struct device {};
-struct queue { device get_device() const { return {}; } };
-}
+struct queue {
+  device get_device() const { return {}; }
+};
+} // namespace sycl
 static bool mom_is_hip(const sycl::device&) { return true; }
 namespace mom {
 namespace amd {
 bool has_gfx12_int8_wmma(const char* arch) { return std::strncmp(arch, "gfx12", 5) == 0; }
-}
+} // namespace amd
 void hip_queue_identity(sycl::queue&, hipDevice_t& device, hipStream_t& stream) {
-  if (fault == 16)
-    throw std::runtime_error("fake HIP interop");
+  if (fault == 16) throw std::runtime_error("fake HIP interop");
   device = 0;
   stream = &handles[5];
 }
@@ -195,8 +179,8 @@ std::uint64_t hash(const std::string&) { return 1; }
 std::filesystem::path file(const std::string&) { return {}; }
 template <typename Loader> bool load(const std::filesystem::path&, Loader) { return false; }
 void write(const std::filesystem::path&, const std::vector<char>&) {}
-}
-}
+} // namespace jit_cache
+} // namespace mom
 
 #include "capability.inc"
 #include "owner.inc"
@@ -215,8 +199,7 @@ using mom_pearlhash::kAmdLaneRows;
 #include "pearl.inc"
 
 static void check(bool valid, const char* message) {
-  if (!valid)
-    throw std::runtime_error(message);
+  if (!valid) throw std::runtime_error(message);
 }
 
 int main(int argc, char** argv) {
@@ -229,10 +212,8 @@ int main(int argc, char** argv) {
     if (fault == 15) {
       sycl::queue queue;
       std::string reason;
-      check(!mom::hip_gfx12_int8_wmma_supported(queue, &reason),
-            "HIP capability property failure was accepted");
-      check(reason == "hipGetDeviceProperties: fake HIP error",
-            "HIP capability property failure lost its reason");
+      check(!mom::hip_gfx12_int8_wmma_supported(queue, &reason), "HIP capability property failure was accepted");
+      check(reason == "hipGetDeviceProperties: fake HIP error", "HIP capability property failure lost its reason");
       std::puts("PASS capability property failure");
       return 0;
     }
@@ -242,8 +223,7 @@ int main(int argc, char** argv) {
         (void)mom::hip_gfx12_int8_wmma_supported(queue);
         check(false, "HIP capability interop failure was swallowed");
       } catch (const std::runtime_error& error) {
-        check(std::string(error.what()) == "fake HIP interop",
-              "HIP capability interop failure changed");
+        check(std::string(error.what()) == "fake HIP interop", "HIP capability interop failure changed");
         std::puts("PASS capability interop propagation");
         return 0;
       }
@@ -264,8 +244,7 @@ int main(int argc, char** argv) {
     if (fault == 14) {
       {
         mom::HiprtcProgram program(mom::HiprtcApi::instance());
-        check(create_program(program.address(), "source", "owner", 0, nullptr, nullptr) == 0,
-              "owner create failed");
+        check(create_program(program.address(), "source", "owner", 0, nullptr, nullptr) == 0, "owner create failed");
         program.reset();
         check(program.get() == nullptr, "reset retained handle");
         program.reset();
@@ -274,8 +253,7 @@ int main(int argc, char** argv) {
       std::puts("PASS explicit reset");
       return 0;
     }
-    bool result = false;
-    bool allocation = false;
+    bool result = false, allocation = false;
     sycl::queue queue;
     try {
       if (algorithm == 1) {
@@ -288,30 +266,22 @@ int main(int argc, char** argv) {
         PearlHashHipSearch value;
         result = value.ensure(queue, Buffers{}, 256, 256, 2048, 128);
       }
-    } catch (const std::bad_alloc&) {
-      allocation = true;
-    }
+    } catch (const std::bad_alloc&) { allocation = true; }
     const bool has_program = fault != 1 && fault != 2 && fault != 11 && fault != 12;
     check(counts.creates == (fault == 1 || fault == 11 ? 0u : 1u), "create count changed");
     check(counts.destroys == (has_program ? 1u : 0u), "temporary program not destroyed once");
     check(!program_live, "temporary program leaked");
     check(counts.null_destroys == 0, "null program passed to destroy");
-    const unsigned failure_calls[] = {
-        counts.compile, counts.log_size, counts.log, counts.code_size, counts.code};
-    check(algorithm == 3 || !counts.compile || compile_options_match,
-          "HIPRTC compile options changed");
-    if (fault >= 4 && fault <= 8)
-      check(failure_calls[fault - 4] == 1, "fault injection stage was not reached");
-    if (fault == 17 || fault == 18)
-      check(counts.code_size == 1 && counts.code == 0, "invalid program image was read");
+    const unsigned failure_calls[] = {counts.compile, counts.log_size, counts.log, counts.code_size, counts.code};
+    check(algorithm == 3 || !counts.compile || compile_options_match, "HIPRTC compile options changed");
+    if (fault >= 4 && fault <= 8) check(failure_calls[fault - 4] == 1, "fault injection stage was not reached");
+    if (fault == 17 || fault == 18) check(counts.code_size == 1 && counts.code == 0, "invalid program image was read");
     check(counts.load_with_program == 0, "module loaded before compiler program destruction");
     check(counts.module_load == (fault == 0 ? 1u : 0u), "module load count changed");
     check(fault != 0 || module_code_match, "module load did not receive compiled code");
     check(result == (fault == 0), "fallback/success result changed");
-    check(allocation == ((fault == 9 || fault == 10) && algorithm != 3),
-          "allocation exception boundary changed");
-    check(allocation_faults == (fault == 9 || fault == 10 ? 1u : 0u),
-          "allocation injection did not execute");
+    check(allocation == ((fault == 9 || fault == 10) && algorithm != 3), "allocation exception boundary changed");
+    check(allocation_faults == (fault == 9 || fault == 10 ? 1u : 0u), "allocation injection did not execute");
     std::puts("PASS actual-source RTC lifetime");
     return 0;
   } catch (const std::exception& error) {

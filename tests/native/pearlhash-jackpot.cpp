@@ -16,10 +16,8 @@ int main() {
       state ^= state << 5;
       word = sample == 0 ? 0u : sample == 1 ? UINT32_MAX : state;
     }
-    for (unsigned i = 0; i < sizeof(input); ++i)
-      input[i] = static_cast<uint8_t>(words[i / 4] >> (8 * (i % 4)));
-    for (unsigned i = 0; i < sizeof(key); ++i)
-      key[i] = static_cast<uint8_t>(state + i * 37u + sample);
+    for (unsigned i = 0; i < sizeof(input); ++i) input[i] = static_cast<uint8_t>(words[i / 4] >> (8 * (i % 4)));
+    for (unsigned i = 0; i < sizeof(key); ++i) key[i] = static_cast<uint8_t>(state + i * 37u + sample);
     pearlhash_b3::b3(input, sizeof(input), key, expected);
     pearlhash_b3::b3_keyed_64_words(words, key, actual);
     if (std::memcmp(expected, actual, sizeof(actual)) != 0) {
