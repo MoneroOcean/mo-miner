@@ -1,7 +1,7 @@
 "use strict";
 
 const bytes = require("./bytes");
-const {ByteStream, highWaterMark} = require("./byte-stream");
+const { ByteStream, highWaterMark } = require("./byte-stream");
 
 // Native mode alone resolves node:net here. Controller/pool sources and Engineering Mode remain
 // unchanged. OS handles stay private integers; all callbacks run on the language runtime thread.
@@ -33,7 +33,7 @@ class Socket extends ByteStream {
 
   /** @param {string} event @param {unknown} value */
   receive(event, value) {
-    if (this.ignoresEvent(event)) {return;}
+    if (this.ignoresEvent(event)) { return; }
     if (event === "connect") {
       this.connecting = false;
       this.flushPending();
@@ -56,7 +56,7 @@ class Socket extends ByteStream {
       this.destroyed = true;
       this.writable = false;
       const error = this.failure || new Error("Socket closed before write completion");
-      for (const entry of [...this.pending, ...this.writes]) {entry.callback?.(error);}
+      for (const entry of [ ...this.pending, ...this.writes ]) { entry.callback?.(error); }
       this.pending = [];
       this.writes.length = 0;
       this.writableLength = 0;
@@ -65,20 +65,20 @@ class Socket extends ByteStream {
   }
 
   // TLS overrides readiness until authentication completes, even after TCP emits connect.
-  ready() {return !this.connecting;}
+  ready() { return !this.connecting; }
 
   flushPending() {
     while (this.pending.length && !this.destroyed) {
       const entry = this.pending.shift();
-      if (entry) {this.send(entry.data, entry.callback);}
+      if (entry) { this.send(entry.data, entry.callback); }
     }
-    if (!this.destroyed && this.ending) {globalThis.__momTCPEnd(this.id);}
+    if (!this.destroyed && this.ending) { globalThis.__momTCPEnd(this.id); }
   }
 
   /** @param {Buffer} data @param {((error?: Error) => void) | undefined} callback */
   send(data, callback) {
     // Match stream error timing even when the OS bridge rejects a write synchronously.
-    this.writes.push({size: data.length, ...(callback ? {callback} : {})});
+    this.writes.push({ size: data.length, ...(callback ? { callback } : {}) });
     try {
       return globalThis.__momTCPWrite(this.id, data);
     } catch (error) {
@@ -86,7 +86,7 @@ class Socket extends ByteStream {
       this.writableLength -= data.length;
       this.failure ??= error instanceof Error ? error : new Error(String(error));
       this.destroy();
-      process.nextTick(() => {callback?.(this.failure); this.emit("error", this.failure);});
+      process.nextTick(() => { callback?.(this.failure); this.emit("error", this.failure); });
       return false;
     }
   }
@@ -95,12 +95,12 @@ class Socket extends ByteStream {
    * @param {BufferEncoding | ((error?: Error) => void)} [encoding]
    * @param {(error?: Error) => void} [callback] */
   write(data, encoding, callback) {
-    if (typeof encoding === "function") {callback = encoding;}
+    if (typeof encoding === "function") { callback = encoding; }
     const value = bytes(data, typeof encoding === "string" ? encoding : "utf8");
-    if (this.destroyed || !this.writable) {return this.rejectWrite("Socket", callback);}
+    if (this.destroyed || !this.writable) { return this.rejectWrite("Socket", callback); }
     this.reserve(value.length, "Socket");
     if (!this.ready()) {
-      this.pending.push({data: value, ...(callback ? {callback} : {})});
+      this.pending.push({ data: value, ...(callback ? { callback } : {}) });
       return this.writableLength < highWaterMark;
     }
     return this.send(value, callback);
@@ -108,9 +108,9 @@ class Socket extends ByteStream {
 
   /** @param {string | ArrayBufferView} [data] */
   end(data) {
-    if (this.writeEndData(data, (value) => this.write(value))) {return this;}
+    if (this.writeEndData(data, (value) => this.write(value))) { return this; }
     this.writable = false;
-    if (!this.destroyed && this.ready()) {globalThis.__momTCPEnd(this.id);}
+    if (!this.destroyed && this.ready()) { globalThis.__momTCPEnd(this.id); }
     return this;
   }
 
@@ -119,7 +119,7 @@ class Socket extends ByteStream {
 /** @param {{host: string, port: number}} options @param {() => void} [callback] */
 function connect(options, callback) {
   const socket = new Socket(options);
-  if (callback) {socket.once("connect", callback);}
+  if (callback) { socket.once("connect", callback); }
   return socket;
 }
 
@@ -130,4 +130,4 @@ function isIP(value) {
   return typeof value === "string" ? globalThis.__momIsIP(value) : 0;
 }
 
-module.exports = {Socket, connect, isIP};
+module.exports = { Socket, connect, isIP };

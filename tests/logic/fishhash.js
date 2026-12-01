@@ -1,7 +1,7 @@
 "use strict";
 
 const s = require("./support");
-const {describe, test, helper, pool, loadMinerWithStubs, withMockPool, sendLines} = s;
+const { describe, test, helper, pool, loadMinerWithStubs, withMockPool, sendLines } = s;
 /** @type {typeof import("node:assert/strict")} */
 const assert = s.assert;
 const unexpectedPoolJob = s.unexpectedPoolJob;
@@ -12,7 +12,8 @@ const completeMiningJob = s.completeMiningJob;
 /** @typedef {PoolJob} KaspaJob */
 /** @typedef {PoolJob} HooJob */
 
-const IRONFISH_POOL = {pool: {login: "ironfishwallet.worker", protocol: "ironfish"}, opt: {job: {algo: "fishhash"}}};
+const IRONFISH_POOL = { pool: { login: "ironfishwallet.worker", protocol: "ironfish" },
+  opt: { job: { algo: "fishhash" }}};
 
 describe("Iron Fish jobs, handshake, and submission", () => {
   test("Iron Fish pools build FishHash v3 jobs from object stratum notify", async () => {
@@ -20,7 +21,7 @@ describe("Iron Fish jobs, handshake, and submission", () => {
     let jobMessage;
     const header = "11".repeat(180);
     const target = "0f".repeat(32);
-    await withMockPool(IRONFISH_POOL, async ({socket, writes, poolConfig}) => {
+    await withMockPool(IRONFISH_POOL, async ({ socket, writes, poolConfig }) => {
       pool.connect_pool_throttle(0, /** @param {PoolJob} job */ (job) => {
         jobMessage = job;
         return completeMiningJob(job);
@@ -33,9 +34,9 @@ describe("Iron Fish jobs, handshake, and submission", () => {
       assert.equal(subscribeBody["version"], 3);
 
       sendLines(socket,
-        {method: "mining.subscribed", body: {xn: "a1b2"}},
-        {method: "mining.set_target", body: {target}},
-        {method: "mining.notify", body: {miningRequestId: 17, header}});
+        { method: "mining.subscribed", body: { xn: "a1b2" }},
+        { method: "mining.set_target", body: { target }},
+        { method: "mining.notify", body: { miningRequestId: 17, header }});
 
       assert.ok(jobMessage);
       assert.equal(poolConfig.job_state.ironfish_xn, "a1b2");
@@ -50,7 +51,7 @@ describe("Iron Fish jobs, handshake, and submission", () => {
   });
 
   test("Iron Fish keeps its object handshake when login mode is disabled", async () => {
-    await withMockPool({pool: {protocol: "ironfish", use_subscribe: false}}, async ({socket, writes}) => {
+    await withMockPool({ pool: { protocol: "ironfish", use_subscribe: false }}, async ({ socket, writes }) => {
       pool.connect_pool_throttle(0, unexpectedPoolJob);
       socket.emit("connect");
       assert.equal(writes[0]?.method, "mining.subscribe");
@@ -63,18 +64,18 @@ describe("Iron Fish jobs, handshake, and submission", () => {
     let jobMessage;
     let dispatched = 0;
     const header = "11".repeat(180);
-    await withMockPool(IRONFISH_POOL, async ({socket, poolConfig}) => {
+    await withMockPool(IRONFISH_POOL, async ({ socket, poolConfig }) => {
       pool.connect_pool_throttle(0, /** @param {PoolJob} job */ (job) => {
         ++dispatched;
         jobMessage = job;
         return completeMiningJob(job);
       });
       socket.emit("connect");
-      sendLines(socket, {method: "mining.notify", body: {miningRequestId: 17, header}});
+      sendLines(socket, { method: "mining.notify", body: { miningRequestId: 17, header }});
       assert.equal(dispatched, 0);
       assert.ok(poolConfig.job_state.pending_job);
 
-      sendLines(socket, {method: "mining.subscribed", body: {xn: "a1b2"}});
+      sendLines(socket, { method: "mining.subscribed", body: { xn: "a1b2" }});
       assert.equal(poolConfig.logged_in, true);
       assert.equal(poolConfig.job_state.pending_job, undefined);
       assert.equal(dispatched, 1);
@@ -82,7 +83,7 @@ describe("Iron Fish jobs, handshake, and submission", () => {
       assert.equal(jobMessage.job_id, 17);
       assert.equal(jobMessage.algo, "fishhash");
 
-      sendLines(socket, {method: "mining.subscribed", body: {xn: "a1b2"}});
+      sendLines(socket, { method: "mining.subscribed", body: { xn: "a1b2" }});
       assert.equal(dispatched, 1);
     });
   });
@@ -90,20 +91,20 @@ describe("Iron Fish jobs, handshake, and submission", () => {
   test("Iron Fish clears a queued notify on subscription failure", async () => {
     const header = "11".repeat(180);
     const failures = [
-      {id: 0, error: {id: 1, message: "subscription failed"}},
-      {id: 1, error: "subscription failed"},
-      {method: "mining.subscribed", error: "subscription failed"},
-      {error: "subscription failed"},
+      { id: 0, error: { id: 1, message: "subscription failed" }},
+      { id: 1, error: "subscription failed" },
+      { method: "mining.subscribed", error: "subscription failed" },
+      { error: "subscription failed" },
     ];
     for (const failure of failures) {
       let dispatched = 0;
-      await withMockPool(IRONFISH_POOL, async ({socket, poolConfig}) => {
+      await withMockPool(IRONFISH_POOL, async ({ socket, poolConfig }) => {
         pool.connect_pool_throttle(0, /** @param {PoolJob} job */ (job) => {
           ++dispatched;
           return completeMiningJob(job);
         });
         socket.emit("connect");
-        sendLines(socket, {method: "mining.notify", body: {miningRequestId: 17, header}});
+        sendLines(socket, { method: "mining.notify", body: { miningRequestId: 17, header }});
         assert.equal(dispatched, 0);
         assert.ok(poolConfig.job_state.pending_job);
 
@@ -122,7 +123,7 @@ describe("Iron Fish jobs, handshake, and submission", () => {
     let nativeJob;
     const header = "11".repeat(180);
     const target = "0f".repeat(32);
-    await withMockPool(IRONFISH_POOL, async ({socket, poolConfig}) => {
+    await withMockPool(IRONFISH_POOL, async ({ socket, poolConfig }) => {
       miner.global.opt.pools[0] = poolConfig;
       pool.connect_pool_throttle(0, /** @param {PoolJob} job */ (job) => {
         const prepared = setJob(job);
@@ -131,9 +132,9 @@ describe("Iron Fish jobs, handshake, and submission", () => {
       });
       socket.emit("connect");
       sendLines(socket,
-        {method: "mining.subscribed", body: {xn: "a1b2"}},
-        {method: "mining.set_target", body: {target}},
-        {method: "mining.notify", body: {miningRequestId: 17, header}});
+        { method: "mining.subscribed", body: { xn: "a1b2" }},
+        { method: "mining.set_target", body: { target }},
+        { method: "mining.notify", body: { miningRequestId: 17, header }});
     });
 
     assert.ok(nativeJob);
@@ -149,8 +150,8 @@ describe("Iron Fish jobs, handshake, and submission", () => {
 
   test("FishHash benchmark jobs use v3 and legacy header nonce offsets", async () => {
     const defaultBenchmark = await loadMinerWithStubs({
-      argv: ["node", "mom.js", "bench", "fishhash"],
-      algoParams: {fishhash: "gpu1*[intensity=1]"},
+      argv: [ "node", "mom.js", "bench", "fishhash" ],
+      algoParams: { fishhash: "gpu1*[intensity=1]" },
       waitForMessageType: "bench",
     });
     const defaultMessage = defaultBenchmark.sentMessages.find((message) => message.type === "bench");
@@ -161,8 +162,8 @@ describe("Iron Fish jobs, handshake, and submission", () => {
     assert.equal(defaultMessage.job.blob_hex?.length, 360);
 
     const shortBenchmark = await loadMinerWithStubs({
-      argv: ["node", "mom.js", "bench", "fishhash", "--job", JSON.stringify({blob_hex: "00".repeat(40)})],
-      algoParams: {fishhash: "gpu1*[intensity=1]"},
+      argv: [ "node", "mom.js", "bench", "fishhash", "--job", JSON.stringify({ blob_hex: "00".repeat(40) }) ],
+      algoParams: { fishhash: "gpu1*[intensity=1]" },
       waitForMessageType: "bench",
     });
     const shortMessage = shortBenchmark.sentMessages.find((message) => message.type === "bench");
@@ -174,10 +175,10 @@ describe("Iron Fish jobs, handshake, and submission", () => {
   });
 
   test("Iron Fish submit preserves pool ID and emits the v3 body", async () => {
-    const cases = [{job_id: 17}, {job_id: "17"}];
+    const cases = [{ job_id: 17 }, { job_id: "17" }];
     for (const item of cases) {
       const miner = await loadMinerWithStubs();
-      const job = {job_id: item.job_id, job_token: "token", submit_mode: "ironfish"};
+      const job = { job_id: item.job_id, job_token: "token", submit_mode: "ironfish" };
       miner.global.opt.pools[0].last_job = job;
       const nonce = "0000000000000005";
       const value = {
@@ -185,26 +186,26 @@ describe("Iron Fish jobs, handshake, and submission", () => {
         hash: "00".repeat(32),
       };
 
-      miner.messageHandler({thread_id: 0, type: "result", value});
+      miner.messageHandler({ thread_id: 0, type: "result", value });
 
       assert.equal(miner.poolWrites.length, 1);
       const write = miner.poolWrites[0];
       assert.ok(write);
       assert.equal(write.json.id, 2);
       assert.equal(write.json.method, "mining.submit");
-      assert.deepEqual(write.json["body"], {miningRequestId: item.job_id, randomness: nonce});
+      assert.deepEqual(write.json["body"], { miningRequestId: item.job_id, randomness: nonce });
       assert.equal(value.nonce, nonce);
       assert.equal(miner.global.opt.pools[0].last_job, job);
     }
   });
 
   test("Iron Fish pools reject malformed 180-byte notify headers", async () => {
-    for (const header of [undefined, "00".repeat(179), "gg".repeat(180)]) {
-      await withMockPool(IRONFISH_POOL, async ({socket, poolConfig}) => {
+    for (const header of [ undefined, "00".repeat(179), "gg".repeat(180) ]) {
+      await withMockPool(IRONFISH_POOL, async ({ socket, poolConfig }) => {
         pool.connect_pool_throttle(0, unexpectedPoolJob);
         socket.emit("connect");
-        const body = header === undefined ? {miningRequestId: 17} : {miningRequestId: 17, header};
-        sendLines(socket, {method: "mining.notify", body});
+        const body = header === undefined ? { miningRequestId: 17 } : { miningRequestId: 17, header };
+        sendLines(socket, { method: "mining.notify", body });
         assert.equal(poolConfig.last_job, null);
       });
     }
@@ -216,9 +217,9 @@ describe("Kaspa-family exact jobs, targets, and submission", () => {
   /** @type {KaspaJob | undefined} */
     let jobMessage;
     await withMockPool({
-      pool: {login: "kaspa:qzwallet.mom", protocol: "kaspa"},
-      opt: {job: {algo: "karlsenhashv2"}},
-    }, async ({socket, writes, poolConfig}) => {
+      pool: { login: "kaspa:qzwallet.mom", protocol: "kaspa" },
+      opt: { job: { algo: "karlsenhashv2" }},
+    }, async ({ socket, writes, poolConfig }) => {
       pool.connect_pool_throttle(0, /** @param {PoolJob} job */ (job) => {
         jobMessage = job;
         return completeMiningJob(job);
@@ -281,17 +282,17 @@ describe("Kaspa-family exact jobs, targets, and submission", () => {
     /** @type {PoolJob | undefined} */
     let jobMessage;
     await withMockPool({
-      pool: {login: "kaspa:qzwallet.mom", protocol: "kaspa"},
-      opt: {job: {algo: "karlsenhashv2"}},
-    }, async ({socket, poolConfig}) => {
+      pool: { login: "kaspa:qzwallet.mom", protocol: "kaspa" },
+      opt: { job: { algo: "karlsenhashv2" }},
+    }, async ({ socket, poolConfig }) => {
       pool.connect_pool_throttle(0, /** @param {PoolJob} job */ (job) => {
         jobMessage = job;
         return completeMiningJob(job);
       });
       socket.emit("connect");
       socket.emit("data", Buffer.from(
-        JSON.stringify({jsonrpc: "2.0", id: 1, error: null, result: [null, "56e0"]}) + "\n" +
-      JSON.stringify({jsonrpc: "2.0", id: 2, error: null, result: true}) + "\n" + notify
+        JSON.stringify({ jsonrpc: "2.0", id: 1, error: null, result: [ null, "56e0" ]}) + "\n" +
+      JSON.stringify({ jsonrpc: "2.0", id: 2, error: null, result: true }) + "\n" + notify
       ));
 
       assert.ok(jobMessage);
@@ -307,7 +308,7 @@ describe("Kaspa-family exact jobs, targets, and submission", () => {
   });
 
   test("Kaspa-family jobs reject decimal words outside uint64", async () => {
-    await withMockPool({pool: {protocol: "kaspa"}, opt: {job: {algo: "karlsenhashv2"}}}, async ({socket}) => {
+    await withMockPool({ pool: { protocol: "kaspa" }, opt: { job: { algo: "karlsenhashv2" }}}, async ({ socket }) => {
       pool.connect_pool_throttle(0, unexpectedPoolJob);
       socket.emit("data", Buffer.from(
         '{"id":null,"method":"mining.notify","params":["7a",[18446744073709551616,1,2,3],4]}\n'
@@ -317,7 +318,7 @@ describe("Kaspa-family exact jobs, targets, and submission", () => {
   });
 
   test("Kaspa-family jobs reject timestamps outside uint64", async () => {
-    await withMockPool({pool: {protocol: "kaspa"}, opt: {job: {algo: "karlsenhashv2"}}}, async ({socket}) => {
+    await withMockPool({ pool: { protocol: "kaspa" }, opt: { job: { algo: "karlsenhashv2" }}}, async ({ socket }) => {
       pool.connect_pool_throttle(0, unexpectedPoolJob);
       socket.emit("data", Buffer.from(
         "{\"id\":null,\"method\":\"mining.notify\",\"params\":[\"7a\",[1,2,3,4],18446744073709551616]}\n"
@@ -328,9 +329,9 @@ describe("Kaspa-family exact jobs, targets, and submission", () => {
 
   test("Kaspa-family exact target conversion handles huge finite difficulty", async () => {
     await withMockPool({
-      pool: {protocol: "kaspa"},
-      opt: {job: {algo: "karlsenhashv2"}},
-    }, async ({socket, poolConfig}) => {
+      pool: { protocol: "kaspa" },
+      opt: { job: { algo: "karlsenhashv2" }},
+    }, async ({ socket, poolConfig }) => {
       pool.connect_pool_throttle(0, unexpectedPoolJob);
       socket.emit("data", Buffer.from('{"id":null,"method":"mining.set_difficulty","params":[1e300]}\n'));
       assert.equal(poolConfig.job_state["kaspa_target"], "0".repeat(64));
@@ -341,18 +342,18 @@ describe("Kaspa-family exact jobs, targets, and submission", () => {
   test("Kaspa and HooHash targets preserve fractional difficulty exactly", async () => {
     const base = (1n << 224n) - 1n;
     /** @param {bigint} value @returns {string} */
-    function targetHex(value) {return value.toString(16).padStart(64, "0");}
+    function targetHex(value) { return value.toString(16).padStart(64, "0"); }
 
     /** @param {string} protocol @param {number | string} difficulty @returns {Promise<string | undefined>} */
     async function targetFor(protocol, difficulty) {
     /** @type {string | undefined} */
       let target;
       await withMockPool({
-        pool: {protocol},
-        opt: {job: {algo: protocol === "hoosat" ? "hoohash" : "karlsenhashv2"}},
-      }, async ({socket, poolConfig}) => {
+        pool: { protocol },
+        opt: { job: { algo: protocol === "hoosat" ? "hoohash" : "karlsenhashv2" }},
+      }, async ({ socket, poolConfig }) => {
         pool.connect_pool_throttle(0, unexpectedPoolJob);
-        sendLines(socket, {id: null, method: "mining.set_difficulty", params: [difficulty]});
+        sendLines(socket, { id: null, method: "mining.set_difficulty", params: [ difficulty ]});
         const kaspaTarget = poolConfig.job_state["kaspa_target"];
         target = typeof kaspaTarget === "string" ? kaspaTarget : undefined;
         assert.equal(socket.destroyed, undefined);
@@ -378,10 +379,10 @@ describe("Kaspa-family exact jobs, targets, and submission", () => {
   });
 
   test("Kaspa-family jobs reject malformed, oversized, and nonpositive difficulties", async () => {
-    for (const difficulty of [0, -1, "bad-difficulty", `.${"0".repeat(1001)}1`, "1".repeat(4097)]) {
-      await withMockPool({pool: {protocol: "kaspa"}, opt: {job: {algo: "karlsenhashv2"}}}, async ({socket}) => {
+    for (const difficulty of [ 0, -1, "bad-difficulty", `.${"0".repeat(1001)}1`, "1".repeat(4097) ]) {
+      await withMockPool({ pool: { protocol: "kaspa" }, opt: { job: { algo: "karlsenhashv2" }}}, async ({ socket }) => {
         pool.connect_pool_throttle(0, unexpectedPoolJob);
-        sendLines(socket, {id: null, method: "mining.set_difficulty", params: [difficulty]});
+        sendLines(socket, { id: null, method: "mining.set_difficulty", params: [ difficulty ]});
         assert.equal(socket.destroyed, true);
       });
     }
@@ -390,7 +391,7 @@ describe("Kaspa-family exact jobs, targets, and submission", () => {
   test("Kaspa-family submit uses mining.submit [wallet.worker, job_id, 0x+nonce]", async () => {
     const miner = await loadMinerWithStubs();
     miner.global.opt.pools[0].login = "kaspa:qzwallet.mom";
-    miner.global.opt.pools[0].last_job = {job_id: "7a", job_token: "token", submit_mode: "kaspa"};
+    miner.global.opt.pools[0].last_job = { job_id: "7a", job_token: "token", submit_mode: "kaspa" };
 
     miner.messageHandler({
       thread_id: 0,
@@ -411,7 +412,8 @@ describe("Kaspa-family exact jobs, targets, and submission", () => {
     const write = miner.poolWrites[0];
     assert.ok(write);
     assert.equal(write.json.method, "mining.submit");
-    assert.equal(JSON.stringify(write.json.params), JSON.stringify(["kaspa:qzwallet.mom", "7a", "0x56e0000000abcdef"]));
+    assert.equal(JSON.stringify(write.json.params),
+      JSON.stringify([ "kaspa:qzwallet.mom", "7a", "0x56e0000000abcdef" ]));
   });
 });
 
@@ -420,8 +422,8 @@ describe("Hoosat and HooHash protocol", () => {
   /** @type {HooJob | undefined} */
     let jobMessage;
     await withMockPool({
-      pool: {login: "hoosat:qzwallet.mom", protocol: "hoosat"},
-    }, async ({socket, writes, poolConfig}) => {
+      pool: { login: "hoosat:qzwallet.mom", protocol: "hoosat" },
+    }, async ({ socket, writes, poolConfig }) => {
       pool.connect_pool_throttle(0, /** @param {PoolJob} job */ (job) => {
         jobMessage = job;
         return completeMiningJob(job);
@@ -430,10 +432,10 @@ describe("Hoosat and HooHash protocol", () => {
       assert.ok(writes[0]);
       assert.equal(writes[0].method, "mining.subscribe");
       sendLines(socket,
-        {jsonrpc: "2.0", id: 1, error: null, result: [null, "56e0"]},
-        {jsonrpc: "2.0", id: 2, error: null, result: true},
-        {id: null, method: "mining.set_difficulty", params: [4.25]},
-        {id: null, method: "mining.notify", params: ["7a", [1, 2, 3, 4], 1781909733171]});
+        { jsonrpc: "2.0", id: 1, error: null, result: [ null, "56e0" ]},
+        { jsonrpc: "2.0", id: 2, error: null, result: true },
+        { id: null, method: "mining.set_difficulty", params: [ 4.25 ]},
+        { id: null, method: "mining.notify", params: [ "7a", [ 1, 2, 3, 4 ], 1781909733171 ]});
 
       assert.ok(jobMessage);
       assert.equal(poolConfig.job_state.kaspa_difficulty, 4.25);
@@ -450,23 +452,23 @@ describe("Hoosat and HooHash protocol", () => {
     const setJob = miner.getSetJob();
 
     await withMockPool({
-      pool: {login: "hoosat:qzwallet.mom", protocol: "hoosat"},
-      opt: {job: {algo: "hoohash"}},
-    }, async ({socket, writes, poolConfig}) => {
+      pool: { login: "hoosat:qzwallet.mom", protocol: "hoosat" },
+      opt: { job: { algo: "hoohash" }},
+    }, async ({ socket, writes, poolConfig }) => {
       miner.global.opt.pools[0] = poolConfig;
       pool.connect_pool_throttle(0, setJob);
       socket.emit("connect");
       assert.equal(writes[0]?.method, "mining.subscribe");
 
       sendLines(socket,
-        {jsonrpc: "2.0", id: 1, error: null, result: [null, "56e0"]},
-        {jsonrpc: "2.0", id: 2, error: null, result: true},
-        {id: null, method: "mining.set_difficulty", params: [0.01]},
-        {id: null, method: "mining.notify", params: ["7a", [1, 2, 3, 4], 1781909733171]});
+        { jsonrpc: "2.0", id: 1, error: null, result: [ null, "56e0" ]},
+        { jsonrpc: "2.0", id: 2, error: null, result: true },
+        { id: null, method: "mining.set_difficulty", params: [ 0.01 ]},
+        { id: null, method: "mining.notify", params: [ "7a", [ 1, 2, 3, 4 ], 1781909733171 ]});
 
       assert.equal(poolConfig.logged_in, true);
       assert.equal(writes[1]?.method, "mining.authorize");
-      assert.deepEqual(writes[1]?.params, ["hoosat:qzwallet.mom", "x"]);
+      assert.deepEqual(writes[1]?.params, [ "hoosat:qzwallet.mom", "x" ]);
       const job = poolConfig.last_job;
       assert.ok(job);
       assert.equal(job.algo, "hoohash");
@@ -474,7 +476,7 @@ describe("Hoosat and HooHash protocol", () => {
       assert.equal(job.target, poolConfig.job_state["kaspa_target"]);
       assert.equal(job.target, (((1n << 224n) - 1n) * 100n).toString(16).padStart(64, "0"));
 
-      miner.messageHandler({thread_id: 0, type: "result", value: {
+      miner.messageHandler({ thread_id: 0, type: "result", value: {
         pool_id: "0", worker_id: "worker", job_id: "7a", job_token: job["job_token"],
         nonce: "56e0000000abcdef", hash: "12".repeat(32),
       }});
@@ -483,7 +485,7 @@ describe("Hoosat and HooHash protocol", () => {
       assert.ok(write);
       assert.deepEqual(write.json, {
         jsonrpc: "2.0", id: 3, method: "mining.submit",
-        params: ["hoosat:qzwallet.mom", "7a", "0x56e0000000abcdef", "12".repeat(32)],
+        params: [ "hoosat:qzwallet.mom", "7a", "0x56e0000000abcdef", "12".repeat(32) ],
       });
     });
   });
@@ -491,8 +493,8 @@ describe("Hoosat and HooHash protocol", () => {
   test("Hoosat submit includes the exact verified HooHash", async () => {
     const miner = await loadMinerWithStubs();
     miner.global.opt.pools[0].login = "hoosat:qzwallet.mom";
-    miner.global.opt.pools[0].last_job = {job_id: "7a", job_token: "token", submit_mode: "hoosat"};
-    miner.messageHandler({thread_id: 0, type: "result", value: {
+    miner.global.opt.pools[0].last_job = { job_id: "7a", job_token: "token", submit_mode: "hoosat" };
+    miner.messageHandler({ thread_id: 0, type: "result", value: {
       pool_id: "0", worker_id: "worker", job_id: "7a", job_token: "token",
       nonce: "56e0000000abcdef", hash: "12".repeat(32),
     }});
@@ -501,7 +503,7 @@ describe("Hoosat and HooHash protocol", () => {
     assert.ok(write);
     assert.deepEqual(JSON.parse(JSON.stringify(write.json)), {
       jsonrpc: "2.0", id: 3, method: "mining.submit",
-      params: ["hoosat:qzwallet.mom", "7a", "0x56e0000000abcdef", "12".repeat(32)],
+      params: [ "hoosat:qzwallet.mom", "7a", "0x56e0000000abcdef", "12".repeat(32) ],
     });
   });
 });

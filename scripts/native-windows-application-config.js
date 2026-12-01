@@ -2,9 +2,9 @@
 
 // Compose already-admitted inputs; this is not a substitute for the source readers.
 const path = require("node:path");
-const {isDeepStrictEqual} = require("node:util");
-const {validateWindowsLlvmSdkConfig, validateWindowsControllerConfig} = require("./build-native-windows-controller");
-const {isObject} = require("../helper/validate");
+const { isDeepStrictEqual } = require("node:util");
+const { validateWindowsLlvmSdkConfig, validateWindowsControllerConfig } = require("./build-native-windows-controller");
+const { isObject } = require("../helper/validate");
 
 const hash = /^[a-f0-9]{64}$/;
 
@@ -21,7 +21,7 @@ function admittedHandoff(value, kind) {
  * for producer admission. Local builds call the shared descriptor composer directly.
  * @param {unknown} input */
 function composeWindowsApplicationConfig(input) {
-  if (!isObject(input)) {throw new Error("Invalid Windows application config composition input");}
+  if (!isObject(input)) { throw new Error("Invalid Windows application config composition input"); }
   admittedHandoff(input["io"], "io");
   admittedHandoff(input["hermes"], "hermes");
   return composeWindowsApplicationDescriptor(input);
@@ -32,16 +32,16 @@ function composeWindowsApplicationConfig(input) {
  * Hermes compiler rather than treating the executable as a Windows support-library member.
  * @param {unknown} input */
 function composeWindowsApplicationDescriptor(input) {
-  if (!isObject(input)) {throw new Error("Invalid Windows application config composition input");}
+  if (!isObject(input)) { throw new Error("Invalid Windows application config composition input"); }
   const row = input;
   if (!isObject(row["tools"]) || !isObject(row["io"]) || !isObject(row["hermes"]) || !isObject(row["hermesAot"]) ||
       !isObject(row["llvmDescriptor"]) || !Array.isArray(row["allowedImports"])) {
     throw new Error("Windows application config input is incomplete");
   }
-  const expectedInputKeys = ["allowedImports", "hermes", "hermesAot", "io", "llvmDescriptor", "tools"],
+  const expectedInputKeys = [ "allowedImports", "hermes", "hermesAot", "io", "llvmDescriptor", "tools" ],
     hasApplication = Object.hasOwn(row, "application");
-  if (!isDeepStrictEqual(Object.keys(row).sort(), [...expectedInputKeys, ...(hasApplication ? ["application"] : [])].sort()) ||
-      hasApplication && !isObject(row["application"])) {throw new Error("Windows application config input has an unexpected shape");}
+  if (!isDeepStrictEqual(Object.keys(row).sort(), [ ...expectedInputKeys, ...(hasApplication ? [ "application" ] : []) ].sort()) ||
+      hasApplication && !isObject(row["application"])) { throw new Error("Windows application config input has an unexpected shape"); }
   const llvm = validateWindowsLlvmSdkConfig(row["llvmDescriptor"]), io = /** @type {{libraries?: unknown}} */ (row["io"]),
     hermes = /** @type {{hermes?: unknown,intelRuntime?: unknown}} */ (row["hermes"]),
     hermesAot = /** @type {{artifacts?: unknown,files?: unknown}} */ (row["hermesAot"]);
@@ -57,7 +57,7 @@ function composeWindowsApplicationDescriptor(input) {
   }
   const tools = row["tools"], shermaot = tools["shermaot"], llvmReadobj = tools["llvmReadobj"];
   const hasObjdump = Object.hasOwn(tools, "llvmObjdump");
-  if (!isDeepStrictEqual(Object.keys(tools).sort(), ["llvmReadobj", "shermaot", ...(hasObjdump ? ["llvmObjdump"] : [])].sort()) ||
+  if (!isDeepStrictEqual(Object.keys(tools).sort(), [ "llvmReadobj", "shermaot", ...(hasObjdump ? [ "llvmObjdump" ] : []) ].sort()) ||
       typeof shermaot !== "string" || typeof llvmReadobj !== "string" || hasObjdump && typeof tools["llvmObjdump"] !== "string") {
     throw new Error("Windows application config needs explicit shermaot and llvm-readobj paths");
   }
@@ -67,13 +67,13 @@ function composeWindowsApplicationDescriptor(input) {
   }
   const config = {
     version: 1,
-    tools: {...llvm.tools, shermaot, llvmReadobj, ...(hasObjdump ? {llvmObjdump: tools["llvmObjdump"]} : {})},
-    hermes: {...hermes.hermes, shermaot},
-    windowsSdk: {...llvm.windowsSdk, allowedImports: [...row["allowedImports"]]},
-    libraries: {...io.libraries},
-    ...(Object.hasOwn(row, "application") ? {application: row["application"]} : {}),
+    tools: { ...llvm.tools, shermaot, llvmReadobj, ...(hasObjdump ? { llvmObjdump: tools["llvmObjdump"] } : {}) },
+    hermes: { ...hermes.hermes, shermaot },
+    windowsSdk: { ...llvm.windowsSdk, allowedImports: [ ...row["allowedImports"] ]},
+    libraries: { ...io.libraries },
+    ...(Object.hasOwn(row, "application") ? { application: row["application"] } : {}),
   };
   return validateWindowsControllerConfig(config);
 }
 
-module.exports = {composeWindowsApplicationConfig, composeWindowsApplicationDescriptor};
+module.exports = { composeWindowsApplicationConfig, composeWindowsApplicationDescriptor };

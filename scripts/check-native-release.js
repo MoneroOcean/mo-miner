@@ -1,19 +1,19 @@
 "use strict";
 
 // Qualification driver only: it builds nothing and never treats the build receipt as a pass.
-const fs = require("node:fs"), os = require("node:os"), path = require("node:path"), {spawnSync} = require("node:child_process");
-const {isDeepStrictEqual} = require("node:util");
-const {isObject: record} = require("../helper/validate");
-const {hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot} = require("./build-source-inputs");
-const {matchesProducerReceipt} = require("./build-release");
-const {validCiSuffix} = require("./native-ci-job");
-const {nativeNoticeName, maximumNoticeBytes, nativeNoticeFile, validateNoticeAssemblyMetadata} = require("./package-native-release");
-const {nativeDependencies, auditNativeGlibc, auditNativeVersionNeeds, auditNativeTrace} = require("./native-audit");
-const {linuxGlibcBaseline} = require("./native-linux-sysroot");
-const {elfReport} = require("./native-elf");
-const {verifyNativePeMap} = require("./native-pe-audit");
+const fs = require("node:fs"), os = require("node:os"), path = require("node:path"), { spawnSync } = require("node:child_process");
+const { isDeepStrictEqual } = require("node:util");
+const { isObject: record } = require("../helper/validate");
+const { hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot } = require("./build-source-inputs");
+const { matchesProducerReceipt } = require("./build-release");
+const { validCiSuffix } = require("./native-ci-job");
+const { nativeNoticeName, maximumNoticeBytes, nativeNoticeFile, validateNoticeAssemblyMetadata } = require("./package-native-release");
+const { nativeDependencies, auditNativeGlibc, auditNativeVersionNeeds, auditNativeTrace } = require("./native-audit");
+const { linuxGlibcBaseline } = require("./native-linux-sysroot");
+const { elfReport } = require("./native-elf");
+const { verifyNativePeMap } = require("./native-pe-audit");
 const gpuTuning = require("../gpu-tuning");
-const {hashTests} = require("../tests/vectors");
+const { hashTests } = require("../tests/vectors");
 
 const repo = path.resolve(__dirname, "..");
 const suiteTimeoutMs = 28 * 60 * 1000;
@@ -52,7 +52,7 @@ function outsideDirectory(base, candidate, platform) {
 
 /** @param {string} file @param {string} expected @param {string} platform @param {string} label */
 function regularPath(file, expected, platform, label) {
-  const info = fs.lstatSync(file, {bigint: true});
+  const info = fs.lstatSync(file, { bigint: true });
   if (!info.isFile() || info.isSymbolicLink() || !samePath(fs.realpathSync(file), fs.realpathSync(expected), platform)) {
     throw new Error("Native candidate " + label + " must be the expected regular file");
   }
@@ -63,9 +63,9 @@ function regularPath(file, expected, platform, label) {
  * transient rewrite whose original bytes are restored before the post-run check.
  * @param {import("node:fs").BigIntStats} info */
 function fileIdentity(info) {
-  if (info.size > BigInt(Number.MAX_SAFE_INTEGER)) {throw new Error("Native qualification file exceeds the safe byte-count limit");}
-  return {size: Number(info.size), mode: Number(info.mode), dev: info.dev.toString(), ino: info.ino.toString(),
-    nlink: Number(info.nlink), mtimeNs: info.mtimeNs.toString(), ctimeNs: info.ctimeNs.toString()};
+  if (info.size > BigInt(Number.MAX_SAFE_INTEGER)) { throw new Error("Native qualification file exceeds the safe byte-count limit"); }
+  return { size: Number(info.size), mode: Number(info.mode), dev: info.dev.toString(), ino: info.ino.toString(),
+    nlink: Number(info.nlink), mtimeNs: info.mtimeNs.toString(), ctimeNs: info.ctimeNs.toString() };
 }
 
 /** @param {ReturnType<typeof fileIdentity>} left @param {ReturnType<typeof fileIdentity>} right */
@@ -78,8 +78,9 @@ function sameFileIdentity(left, right) {
 function checkExecutableFormat(file, platform) {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
   try {
-    const stat = fs.fstatSync(fd, {bigint: true}), size = platform === "win32" ? 4096 : 64, header = Buffer.alloc(size);
-    if (!stat.isFile() || stat.size < size || fs.readSync(fd, header, 0, size, 0) !== size) {throw new Error("Native candidate executable is truncated");}
+    const stat = fs.fstatSync(fd, { bigint: true }), size = platform === "win32" ? 4096 : 64,
+      header = Buffer.alloc(size);
+    if (!stat.isFile() || stat.size < size || fs.readSync(fd, header, 0, size, 0) !== size) { throw new Error("Native candidate executable is truncated"); }
     if (platform === "linux") {
       // Both the raw executable and UPX loader must retain ASLR. A packed loader can omit
       // PT_INTERP, so check ET_DYN here; raw layout is also checked before compaction.
@@ -95,9 +96,9 @@ function checkExecutableFormat(file, platform) {
           header.readUInt16LE(pe + 24) !== 0x20b) {
         throw new Error("Native candidate is not a supported Windows x86-64 PE executable");
       }
-    } else {throw new Error("Unsupported native candidate target: " + platform);}
+    } else { throw new Error("Unsupported native candidate target: " + platform); }
     return fileIdentity(stat);
-  } finally {fs.closeSync(fd);}
+  } finally { fs.closeSync(fd); }
 }
 
 /** Dependency evidence comes from the raw linked executable, never an opaque packed stub.
@@ -123,7 +124,7 @@ function admitTransportedSource(value, entrypoint, source, sourceInfo, platform)
   const canonicalAbsolute = file => typeof file === "string" && file.length <= 4096 && path.isAbsolute(file) &&
     path.resolve(file) === file && !/[\0\r\n]/.test(file);
   const name = platform === "win32" ? "mom.exe" : "mom", link = value["sourceEntrypoint"];
-  if (!record(link) || !hasExactBuildFields(link, ["path", "sha256"]) || !canonicalAbsolute(link["path"]) ||
+  if (!record(link) || !hasExactBuildFields(link, [ "path", "sha256" ]) || !canonicalAbsolute(link["path"]) ||
       path.basename(link["path"]) !== "entrypoint.json" || typeof link["sha256"] !== "string" || !hashPattern.test(link["sha256"])) {
     throw new Error("Relocated native source requires a canonical original entrypoint binding");
   }
@@ -134,10 +135,10 @@ function admitTransportedSource(value, entrypoint, source, sourceInfo, platform)
       !samePath(fs.realpathSync(originalEntrypoint), originalEntrypoint, process.platform)) {
     throw new Error("Native original entrypoint must be a bounded canonical file outside the packed entrypoint");
   }
-  const {value: original, sha256: originalHash} = readBuildJsonSnapshot(originalEntrypoint, undefined, {
+  const { value: original, sha256: originalHash } = readBuildJsonSnapshot(originalEntrypoint, undefined, {
     sha256: link["sha256"], message: "Native original entrypoint differs from its packed source binding",
   });
-  assertSnapshotUnchanged(originalEntrypoint, platform, "original entrypoint", {...originalInfo, hash: originalHash});
+  assertSnapshotUnchanged(originalEntrypoint, platform, "original entrypoint", { ...originalInfo, hash: originalHash });
   const originSource = record(original) ? original["source"] : undefined,
     originArtifact = record(original) ? original["artifact"] : undefined,
     originProducer = record(original) ? original["producerReceipt"] : undefined,
@@ -172,7 +173,7 @@ function admitTransportedSource(value, entrypoint, source, sourceInfo, platform)
       !isDeepStrictEqual(value["recipe"], original["recipe"]) || !record(components)) {
     throw new Error("Native packed entrypoint differs from its original raw provenance chain");
   }
-  const expectedComponents = {...originComponents};
+  const expectedComponents = { ...originComponents };
   if (producerPath !== transportedProducerPath) {
     if (Object.hasOwn(expectedComponents, transportedProducerPath)) {
       throw new Error("Native transported producer receipt collides with an original component");
@@ -183,7 +184,7 @@ function admitTransportedSource(value, entrypoint, source, sourceInfo, platform)
   if (!isDeepStrictEqual(components, expectedComponents)) {
     throw new Error("Native packed component hashes do not preserve the original map with only the producer relocated");
   }
-  return {sourcePath, metadata: {path: originalEntrypoint, hash: originalHash, info: originalInfo}};
+  return { sourcePath, metadata: { path: originalEntrypoint, hash: originalHash, info: originalInfo }};
 }
 
 /** Admit build metadata without reopening build-only SDK libraries. These hashes bind
@@ -195,37 +196,38 @@ function admitProvenance(value, source, artifact, platform, producerSource = sou
   /** @param {unknown} reference @param {string | undefined} expected @param {string} label @param {boolean} [json] */
   const bind = (reference, expected, label, json = false) => {
     if (!record(reference) || typeof reference["path"] !== "string" || typeof reference["sha256"] !== "string" ||
-        !hashPattern.test(reference["sha256"])) {throw new Error("Native provenance requires a valid " + label);}
+        !hashPattern.test(reference["sha256"])) { throw new Error("Native provenance requires a valid " + label); }
     const file = absoluteFile(reference["path"], label);
-    if (expected && !samePath(file, expected, platform)) {throw new Error("Native provenance has an unexpected " + label);}
+    if (expected && !samePath(file, expected, platform)) { throw new Error("Native provenance has an unexpected " + label); }
     const info = regularPath(file, file, platform, label), hash = reference["sha256"];
     const message = "Native provenance hash differs: " + label,
-      receipt = json ? readBuildJsonSnapshot(file, undefined, {sha256: hash, message}) : undefined;
-    if (!receipt && fileHash(file) !== hash) {throw new Error(message);}
-    metadata.push({path: file, hash, info});
-    return {file, hash, value: receipt?.value};
+      receipt = json ? readBuildJsonSnapshot(file, undefined, { sha256: hash, message }) : undefined;
+    if (!receipt && fileHash(file) !== hash) { throw new Error(message); }
+    metadata.push({ path: file, hash, info });
+    return { file, hash, value: receipt?.value };
   };
-  const {value: config} = bind({path: value["configFile"], sha256: value["configHash"]}, undefined, "descriptor", true);
+  const { value: config } = bind({ path: value["configFile"], sha256: value["configHash"] }, undefined, "descriptor",
+    true);
   let configHash = value["configHash"];
   if (value["generatedDescriptor"] !== undefined) {
-    if (platform !== "win32") {throw new Error("Generated native descriptors are Windows-only");}
+    if (platform !== "win32") { throw new Error("Generated native descriptors are Windows-only"); }
     bind(value["generatedDescriptor"], undefined, "generated descriptor");
     configHash = /** @type {Record<string, unknown>} */ (value["generatedDescriptor"])["sha256"];
   }
   const producer = bind(value["producerReceipt"], path.join(path.dirname(source), "result.json"), "producer receipt", true);
-  const rawArtifact = {path: producerSource, sha256: fileHash(source), bytes: fs.statSync(source).size};
+  const rawArtifact = { path: producerSource, sha256: fileHash(source), bytes: fs.statSync(source).size };
   if (typeof configHash !== "string" || !matchesProducerReceipt(producer.value, rawArtifact, configHash,
     platform === "win32" ? "x86_64-pc-windows-msvc" : undefined)) {
     throw new Error("Native producer receipt does not bind its raw executable, target and descriptor");
   }
   const components = value["componentHashes"];
-  if (!record(components) || components[producer.file] !== producer.hash) {throw new Error("Native component hashes must include the producer receipt");}
-  for (const [file, hash] of Object.entries(components)) {
-    if (file !== producer.file) {bind({path: file, sha256: hash}, undefined, "component metadata");}
+  if (!record(components) || components[producer.file] !== producer.hash) { throw new Error("Native component hashes must include the producer receipt"); }
+  for (const [ file, hash ] of Object.entries(components)) {
+    if (file !== producer.file) { bind({ path: file, sha256: hash }, undefined, "component metadata"); }
   }
   const packed = !samePath(source, artifact, platform);
   if (packed) {
-    const {value: packing} = bind(value["packingReceipt"], path.join(path.dirname(artifact), "result.json"), "packing receipt", true);
+    const { value: packing } = bind(value["packingReceipt"], path.join(path.dirname(artifact), "result.json"), "packing receipt", true);
     const matches = (/** @type {unknown} */ item, /** @type {string} */ file) => record(item) &&
       item["path"] === file && item["sha256"] === fileHash(file) && item["bytes"] === fs.statSync(file).size;
     if (!record(packing) || packing["buildOnly"] !== true || packing["publicationQualified"] !== false ||
@@ -233,33 +235,34 @@ function admitProvenance(value, source, artifact, platform, producerSource = sou
         typeof packing["restoredSha256"] !== "string" || !hashPattern.test(packing["restoredSha256"]) ||
         !record(packing["payloadAudit"]) || platform === "linux" &&
           (packing["restoredSha256"] !== fileHash(source) || packing["payloadAudit"]["exactOriginalBytes"] !== true) ||
-        !record(packing["logs"]) || !hasExactBuildFields(packing["logs"], ["integrity", "pack", "restore"])) {
+        !record(packing["logs"]) || !hasExactBuildFields(packing["logs"], [ "integrity", "pack", "restore" ])) {
       throw new Error("Native packing receipt does not bind its executable round trip and saved logs");
     }
-    for (const stage of ["pack", "integrity", "restore"]) {
+    for (const stage of [ "pack", "integrity", "restore" ]) {
       bind(packing["logs"][stage], path.join(path.dirname(artifact), stage + ".log"), "packing " + stage + " log");
     }
-  } else if (value["packingReceipt"] !== undefined) {throw new Error("Unpacked native candidates cannot claim a packing receipt");}
+  } else if (value["packingReceipt"] !== undefined) { throw new Error("Unpacked native candidates cannot claim a packing receipt"); }
   if (value["notices"] !== undefined) {
-    const {file} = bind(value["notices"], path.join(path.dirname(artifact), nativeNoticeName), "distribution notices");
+    const { file } = bind(value["notices"], path.join(path.dirname(artifact), nativeNoticeName),
+      "distribution notices");
     const bytes = /** @type {Record<string, unknown>} */ (value["notices"])["bytes"];
     if (typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > (8 << 20) || fs.statSync(file).size !== bytes) {
       throw new Error("Native distribution notice byte count differs from its bounded metadata");
     }
   }
   // Read the descriptor only as metadata: its SDK paths need not exist on the clean test host.
-  if (!record(config)) {throw new Error("Native provenance descriptor must be an object");}
-  return {metadata, producer};
+  if (!record(config)) { throw new Error("Native provenance descriptor must be an object"); }
+  return { metadata, producer };
 }
 
 /** @param {string} entrypoint @param {string} platform @param {string} arch */
 function admitCandidate(entrypoint, platform, arch) {
   const entry = absoluteFile(entrypoint, "entrypoint.json");
-  if (path.basename(entry).toLowerCase() !== "entrypoint.json" || !["linux", "win32"].includes(platform) || arch !== "x64") {
+  if (path.basename(entry).toLowerCase() !== "entrypoint.json" || ![ "linux", "win32" ].includes(platform) || arch !== "x64") {
     throw new Error("Native CPU qualification currently supports Linux/Windows x86-64 entrypoint.json candidates only");
   }
   const receiptInfo = regularPath(entry, entry, platform, "entrypoint.json");
-  const {value, sha256: entryHash} = readBuildJsonSnapshot(entry);
+  const { value, sha256: entryHash } = readBuildJsonSnapshot(entry);
   if (!record(value) || value["version"] !== 1 || value["target"] !== platform || value["buildOnly"] !== true || value["publicationQualified"] !== false ||
       !record(value["artifact"]) || !record(value["source"])) {
     throw new Error("Native entrypoint receipt is malformed, wrong-target, or not an unpublished build-only candidate");
@@ -294,14 +297,14 @@ function admitCandidate(entrypoint, platform, arch) {
   if (!sameFileIdentity(artifactInfo, artifactHeader) || !sameFileIdentity(sourceInfo, sourceHeader)) {
     throw new Error("Native candidate changed during format inspection");
   }
-  if (platform === "linux" && !(artifactInfo.mode & 0o111)) {throw new Error("Linux native candidate is not executable");}
+  if (platform === "linux" && !(artifactInfo.mode & 0o111)) { throw new Error("Linux native candidate is not executable"); }
   const transported = localSource ? undefined : admitTransportedSource(value, entry, sourceFile, sourceInfo, platform),
     provenance = admitProvenance(value, sourceFile, artifactFile, platform, transported?.sourcePath),
-    metadata = transported ? [transported.metadata, ...provenance.metadata] : provenance.metadata;
+    metadata = transported ? [ transported.metadata, ...provenance.metadata ] : provenance.metadata;
   validateNoticeAssemblyMetadata(value["noticeAssembly"], value["notices"]);
-  if (fileHash(entry) !== entryHash || receiptInfo.size !== fs.statSync(entry).size) {throw new Error("Native entrypoint receipt changed during admission");}
-  return {entrypoint: entry, entryHash, entrypointInfo: receiptInfo, entryRecord: value, artifact: artifactFile, artifactHash, artifactBytes,
-    artifactInfo: artifactHeader, source: sourceFile, sourceHash, sourceInfo: sourceHeader, metadata, producer: provenance.producer, platform};
+  if (fileHash(entry) !== entryHash || receiptInfo.size !== fs.statSync(entry).size) { throw new Error("Native entrypoint receipt changed during admission"); }
+  return { entrypoint: entry, entryHash, entrypointInfo: receiptInfo, entryRecord: value, artifact: artifactFile, artifactHash, artifactBytes,
+    artifactInfo: artifactHeader, source: sourceFile, sourceHash, sourceInfo: sourceHeader, metadata, producer: provenance.producer, platform };
 }
 
 /** Build a test environment that cannot inherit an old candidate, GPU selector, pool guard
@@ -311,11 +314,11 @@ function testEnvironment(executable, source, platform) {
   const blocked = /^(?:MOM_|NODE_OPTIONS$|NODE_PATH$|FORCE_COLOR$|NO_COLOR$|LD_(?:LIBRARY_PATH|PRELOAD|AUDIT)$|DYLD_|CUDA_|HIP_|HSA_|ROCR_|ZE_|SYCL_|ACPP_|HIPSYCL_|ONEAPI_|OCL_ICD|OPENCL_VENDOR_PATH|VK_ICD|NVIDIA_VISIBLE_DEVICES$|GPU_DEVICE_ORDINAL$)/i;
   /** @type {NodeJS.ProcessEnv} */
   const env = {};
-  for (const [key, value] of Object.entries(source)) {if (value !== undefined && !blocked.test(key)) {env[key] = value;}}
+  for (const [ key, value ] of Object.entries(source)) { if (value !== undefined && !blocked.test(key)) { env[key] = value; } }
   if (platform === "win32") {
-    const rootKey = Object.keys(env).find(key => ["systemroot", "windir"].includes(key.toLowerCase()));
+    const rootKey = Object.keys(env).find(key => [ "systemroot", "windir" ].includes(key.toLowerCase()));
     const root = rootKey ? env[rootKey] : undefined, pathKey = Object.keys(env).find(key => key.toLowerCase() === "path") || "Path";
-    if (root) {env[pathKey] = path.join(root, "System32");}
+    if (root) { env[pathKey] = path.join(root, "System32"); }
   } else {
     // Node harnesses use process.execPath; the native candidate must not find a compiler
     // or helper executable in the build host's inherited PATH.
@@ -345,7 +348,7 @@ function createNativeTraceDirectory() {
     }
     return directory;
   } catch (error) {
-    try {fs.rmSync(directory, {recursive: true, force: true});} catch { /* no candidate has been started */ }
+    try { fs.rmSync(directory, { recursive: true, force: true }); } catch { /* no candidate has been started */ }
     throw error;
   }
 }
@@ -353,7 +356,7 @@ function createNativeTraceDirectory() {
 /** After tracing, read only a fresh, private regular log up to the bounded 32 MiB read limit.
  * @param {string} directory @param {string} file @returns {{text: string, bytes: number}} */
 function readNativeTrace(directory, file) {
-  const root = fs.lstatSync(directory, {bigint: true}), entry = fs.lstatSync(file, {bigint: true}),
+  const root = fs.lstatSync(directory, { bigint: true }), entry = fs.lstatSync(file, { bigint: true }),
     currentUid = typeof process.getuid === "function" ? BigInt(process.getuid()) : undefined;
   if (!root.isDirectory() || root.isSymbolicLink() || (currentUid !== undefined && root.uid !== currentUid) ||
       !samePath(fs.realpathSync(directory), directory, "linux") || path.dirname(file) !== directory ||
@@ -364,7 +367,7 @@ function readNativeTrace(directory, file) {
   }
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
-    const before = fs.fstatSync(fd, {bigint: true});
+    const before = fs.fstatSync(fd, { bigint: true });
     if (!before.isFile() || before.dev !== entry.dev || before.ino !== entry.ino || before.nlink !== 1n ||
         before.size !== entry.size || before.size > BigInt(maxNativeTraceBytes)) {
       throw new Error("Native syscall trace changed before bounded read");
@@ -373,22 +376,22 @@ function readNativeTrace(directory, file) {
     let bytes = 0;
     while (bytes < contents.length) {
       const read = fs.readSync(fd, contents, bytes, contents.length - bytes, bytes);
-      if (read === 0) {break;}
+      if (read === 0) { break; }
       bytes += read;
     }
-    const after = fs.fstatSync(fd, {bigint: true});
+    const after = fs.fstatSync(fd, { bigint: true });
     if (bytes !== Number(before.size) || bytes > maxNativeTraceBytes || after.dev !== before.dev || after.ino !== before.ino ||
         after.nlink !== before.nlink || after.size !== before.size || after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs) {
       throw new Error("Native syscall trace changed while being read");
     }
-    return {text: contents.toString("utf8", 0, bytes), bytes};
-  } finally {fs.closeSync(fd);}
+    return { text: contents.toString("utf8", 0, bytes), bytes };
+  } finally { fs.closeSync(fd); }
 }
 
 /** @param {unknown} error @param {string} directory @returns {Error} */
 function preserveNativeTraceError(error, directory) {
   const failure = error instanceof Error ? error : new Error("Native syscall qualification failed");
-  if (!failure.message.includes(directory)) {failure.message += "; syscall traces preserved at " + directory;}
+  if (!failure.message.includes(directory)) { failure.message += "; syscall traces preserved at " + directory; }
   return failure;
 }
 
@@ -398,10 +401,10 @@ function preserveNativeTraceError(error, directory) {
  * @param {number} processCount @param {number} expectedStatus @param {typeof spawnSync} runner
  * @param {NodeJS.ProcessEnv} env @param {() => void} assertUnchanged */
 function runNativeTraceInvocation(executable, invocation, tracePath, directory, processCount, expectedStatus, runner, env, assertUnchanged) {
-  if (fs.existsSync(tracePath)) {throw new Error("Native syscall trace path was not fresh");}
-  const args = ["-f", "-qq", "-s", "4096", "-e", "trace=file,process", "-o", tracePath, "--", executable, ...invocation];
-  const result = runner(nativeTraceTool, args, {cwd: repo, env, encoding: "utf8", timeout: nativeTraceTimeoutMs,
-    maxBuffer: 1 << 20, windowsHide: true});
+  if (fs.existsSync(tracePath)) { throw new Error("Native syscall trace path was not fresh"); }
+  const args = [ "-f", "-qq", "-s", "4096", "-e", "trace=file,process", "-o", tracePath, "--", executable, ...invocation ];
+  const result = runner(nativeTraceTool, args, { cwd: repo, env, encoding: "utf8", timeout: nativeTraceTimeoutMs,
+    maxBuffer: 1 << 20, windowsHide: true });
   assertUnchanged();
   const trace = readNativeTrace(directory, tracePath);
   auditNativeTrace(trace.text, executable, processCount);
@@ -409,9 +412,9 @@ function runNativeTraceInvocation(executable, invocation, tracePath, directory, 
   const output = (result.stdout || "") + "\n" + (result.stderr || "");
   if (result.error || result.signal || result.status !== expectedStatus) {
     const status = result.error ? "error: " + result.error.message : "exit " + String(result.status) + (result.signal ? " signal " + result.signal : "");
-    throw Object.assign(new Error("Native syscall tracee failed (" + status + ")"), {stdout: result.stdout || "", stderr: result.stderr || ""});
+    throw Object.assign(new Error("Native syscall tracee failed (" + status + ")"), { stdout: result.stdout || "", stderr: result.stderr || "" });
   }
-  return {stdout: result.stdout || "", stderr: result.stderr || "", bytes: trace.bytes, output};
+  return { stdout: result.stdout || "", stderr: result.stderr || "", bytes: trace.bytes, output };
 }
 
 /** @typedef {{suite: string, suitePassed: boolean, executable: string, sha256: string, bytes: number,
@@ -429,16 +432,16 @@ function runNativeTraceSuite(candidate, executable, assertUnchanged, options) {
   const directory = createNativeTraceDirectory(), runner = options.spawn || spawnSync,
     env = testEnvironment(executable, options.env || process.env, "linux");
   try {
-    const cli = runNativeTraceInvocation(executable, ["invalid-directive"], path.join(directory, "cli.strace"), directory,
-      1, 1, runner, {...env, MOM_COMMAND: "./mom"}, assertUnchanged);
-    const cliMarkers = ["Unknown directive invalid-directive", "--save_config:"];
+    const cli = runNativeTraceInvocation(executable, [ "invalid-directive" ], path.join(directory, "cli.strace"), directory,
+      1, 1, runner, { ...env, MOM_COMMAND: "./mom" }, assertUnchanged);
+    const cliMarkers = [ "Unknown directive invalid-directive", "--save_config:" ];
     if (cliMarkers.some(marker => !cli.output.includes(marker))) {
       throw Object.assign(new Error("Native syscall CLI trace did not produce the expected invalid-directive response"),
-        {stdout: cli.stdout, stderr: cli.stderr});
+        { stdout: cli.stdout, stderr: cli.stderr });
     }
 
     const vector = hashTests.find(definition => !definition.gpu && definition.job.algo === "cn/0"),
-      job = vector ? {...vector.job, dev: "cpu"} : undefined;
+      job = vector ? { ...vector.job, dev: "cpu" } : undefined;
     if (!vector || !job || typeof job.dev !== "string" || typeof vector.expected !== "string" && !Array.isArray(vector.expected)) {
       throw new Error("Native syscall trace requires a maintained CPU hash vector");
     }
@@ -447,18 +450,18 @@ function runNativeTraceSuite(candidate, executable, assertUnchanged, options) {
     if (!Number.isSafeInteger(workerProcesses) || workerProcesses < 1 || workerProcesses > 1024) {
       throw new Error("Maintained CPU trace vector has an invalid same-executable worker topology");
     }
-    const cpu = runNativeTraceInvocation(executable, ["test", job.algo, expected, "--job", JSON.stringify(job)],
+    const cpu = runNativeTraceInvocation(executable, [ "test", job.algo, expected, "--job", JSON.stringify(job) ],
       path.join(directory, "cpu.strace"), directory, processCount, 0, runner, env, assertUnchanged);
     if (!cpu.output.includes("PASSED") || /\bFAILED\b/.test(cpu.output)) {
       throw Object.assign(new Error("Native syscall CPU trace did not pass the maintained " + job.algo + " vector"),
-        {stdout: cpu.stdout, stderr: cpu.stderr});
+        { stdout: cpu.stdout, stderr: cpu.stderr });
     }
     assertSnapshotUnchanged(nativeTraceTool, "linux", "syscall tracer", tracer);
-    return {suite: "trace", suitePassed: true, executable, sha256: candidate.artifactHash, bytes: candidate.artifactBytes,
+    return { suite: "trace", suitePassed: true, executable, sha256: candidate.artifactHash, bytes: candidate.artifactBytes,
       stdout: cli.stdout + cpu.stdout + "[native-release-check] syscall trace matched candidate-only launches: CLI=1, CPU " +
         job.algo + "=" + processCount + "; trace bytes=" + cli.bytes + "+" + cpu.bytes + "; trace logs: " + directory + "\n",
-      stderr: cli.stderr + cpu.stderr};
-  } catch (error) {throw preserveNativeTraceError(error, directory);}
+      stderr: cli.stderr + cpu.stderr };
+  } catch (error) { throw preserveNativeTraceError(error, directory); }
 }
 
 /** A discrete GPU qualification gets one private AdaptiveCpp database. The test child must not
@@ -466,7 +469,7 @@ function runNativeTraceSuite(candidate, executable, assertUnchanged, options) {
  * @returns {string} */
 function createGpuAppdbDirectory() {
   const tempRoot = fs.realpathSync(os.tmpdir());
-  if (!fs.statSync(tempRoot).isDirectory()) {throw new Error("System temporary path is not a directory");}
+  if (!fs.statSync(tempRoot).isDirectory()) { throw new Error("System temporary path is not a directory"); }
   const directory = fs.mkdtempSync(path.join(tempRoot, "mom-native-acpp-appdb-"));
   try {
     const info = fs.lstatSync(directory), currentUid = typeof process.getuid === "function" ? process.getuid() : undefined;
@@ -479,7 +482,7 @@ function createGpuAppdbDirectory() {
     }
     return directory;
   } catch (error) {
-    try {fs.rmSync(directory, {recursive: true, force: true});} catch { /* no child has been started */ }
+    try { fs.rmSync(directory, { recursive: true, force: true }); } catch { /* no child has been started */ }
     throw error;
   }
 }
@@ -487,7 +490,7 @@ function createGpuAppdbDirectory() {
 /** @param {unknown} error @param {string} directory @returns {Error} */
 function preserveGpuAppdbError(error, directory) {
   const failure = error instanceof Error ? error : new Error("Native GPU qualification failed");
-  if (!failure.message.includes(directory)) {failure.message += "; ACPP AppDB cache preserved at " + directory;}
+  if (!failure.message.includes(directory)) { failure.message += "; ACPP AppDB cache preserved at " + directory; }
   return failure;
 }
 
@@ -501,7 +504,7 @@ function assertVectorSuiteSummary(output, suite, algo = "") {
     hashTests.filter(test => test.gpu && !test.portableOnly && test.job.algo === algo).length;
   const portableCoverageComplete = portableCpuVectors.length > 0 && portableCpuAlgos.size > 0 &&
     portableCpuVectors.length === portableCpuAlgos.size && portableCpuAlgos.size === gpuAlgos.size &&
-    [...gpuAlgos].every(name => portableCpuAlgos.has(name));
+    [ ...gpuAlgos ].every(name => portableCpuAlgos.has(name));
   const countComplete = suite === "cpu" ? count === vectors : suite === "gpu-portable-cpu" ? count === vectors : count >= vectors + 2;
   if (!summary || !vectors || suite === "gpu-portable-cpu" && !portableCoverageComplete || !countComplete || Number(summary[2]) < 1 || summary[1] !== summary[3] ||
       summary[4] !== "0" || summary[5] !== "0" || summary[6] !== "0") {
@@ -514,7 +517,7 @@ function assertVectorSuiteSummary(output, suite, algo = "") {
 
 /** @param {unknown} value @param {string[]} keys @param {string} label */
 function exactRecord(value, keys, label) {
-  if (!record(value) || !hasExactBuildFields(value, keys)) {throw new Error("Native archive " + label + " is malformed");}
+  if (!record(value) || !hasExactBuildFields(value, keys)) { throw new Error("Native archive " + label + " is malformed"); }
   return value;
 }
 
@@ -522,10 +525,10 @@ function exactRecord(value, keys, label) {
  * @param {string} file @param {string} platform @param {string} label @param {boolean} [singleLink] */
 function snapshotFile(file, platform, label, singleLink = false) {
   const info = regularPath(file, file, platform, label);
-  if (singleLink && info.nlink !== 1) {throw new Error("Native archive " + label + " must not be hard-linked");}
+  if (singleLink && info.nlink !== 1) { throw new Error("Native archive " + label + " must not be hard-linked"); }
   const hash = fileHash(file), after = regularPath(file, file, platform, label);
-  if (!sameFileIdentity(after, info)) {throw new Error("Native archive " + label + " changed while being inspected");}
-  return {...info, hash};
+  if (!sameFileIdentity(after, info)) { throw new Error("Native archive " + label + " changed while being inspected"); }
+  return { ...info, hash };
 }
 
 /** @param {string} file @param {string} platform @param {string} label @param {ReturnType<typeof snapshotFile>} original */
@@ -546,25 +549,25 @@ function assertSnapshotUnchanged(file, platform, label, original) {
  * @param {typeof spawnSync} runner @returns {{snapshot: ReturnType<typeof snapshotFile>, evidence: ColdStartPreflight}} */
 function windowsColdStartPreflight(executable, original, environment, runner) {
   assertSnapshotUnchanged(executable, "win32", "cold-start executable", original);
-  const env = {...testEnvironment(executable, environment, "win32"), MOM_COMMAND: "./mom"}, args = ["invalid-directive"];
-  const result = runner(executable, args, {cwd: repo, env, encoding: "utf8", timeout: 30000, maxBuffer: 1 << 20, windowsHide: true});
+  const env = { ...testEnvironment(executable, environment, "win32"), MOM_COMMAND: "./mom" }, args = [ "invalid-directive" ];
+  const result = runner(executable, args, { cwd: repo, env, encoding: "utf8", timeout: 30000, maxBuffer: 1 << 20, windowsHide: true });
   const after = snapshotFile(executable, "win32", "cold-start executable");
   if (after.hash !== original.hash || after.size !== original.size || after.mode !== original.mode ||
       after.dev !== original.dev || after.ino !== original.ino || after.nlink !== original.nlink || after.mtimeNs !== original.mtimeNs) {
     throw new Error("Native Windows cold-start preflight changed executable identity, bytes, size, mode or mtime");
   }
-  const markers = ["Unknown directive invalid-directive", "--save_config:"], output = (result.stdout || "") + "\n" + (result.stderr || "");
+  const markers = [ "Unknown directive invalid-directive", "--save_config:" ], output = (result.stdout || "") + "\n" + (result.stderr || "");
   if (result.error || result.signal || result.status !== 1 || typeof result.stdout !== "string" || typeof result.stderr !== "string" ||
       markers.some(marker => !output.includes(marker))) {
     const status = result.error ? "error: " + result.error.message : "exit " + String(result.status) + (result.signal ? " signal " + result.signal : "");
     throw Object.assign(new Error("Native Windows cold-start preflight did not produce the expected invalid-directive CLI response (" + status + ")"),
-      {stdout: typeof result.stdout === "string" ? result.stdout : "", stderr: typeof result.stderr === "string" ? result.stderr : ""});
+      { stdout: typeof result.stdout === "string" ? result.stdout : "", stderr: typeof result.stderr === "string" ? result.stderr : "" });
   }
-  const evidence = /** @type {ColdStartPreflight} */ ({phase: "windows-cold-start-preflight", executable, args, status: 1, expectedStatus: 1, outputMarkers: markers,
+  const evidence = /** @type {ColdStartPreflight} */ ({ phase: "windows-cold-start-preflight", executable, args, status: 1, expectedStatus: 1, outputMarkers: markers,
     sha256: original.hash, bytes: original.size,
-    identity: {mode: original.mode, dev: original.dev, ino: original.ino, nlink: original.nlink, mtimeNs: original.mtimeNs},
-    ctimeNs: {before: original.ctimeNs, after: after.ctimeNs}});
-  return {snapshot: {...original, ctimeNs: after.ctimeNs}, evidence};
+    identity: { mode: original.mode, dev: original.dev, ino: original.ino, nlink: original.nlink, mtimeNs: original.mtimeNs },
+    ctimeNs: { before: original.ctimeNs, after: after.ctimeNs }});
+  return { snapshot: { ...original, ctimeNs: after.ctimeNs }, evidence };
 }
 
 /** Bind a flat archive to the already-admitted candidate and an explicitly selected tool.
@@ -573,18 +576,18 @@ function windowsColdStartPreflight(executable, original, environment, runner) {
  * @param {ReturnType<typeof admitCandidate>} candidate @param {{path: string, tool: string}} request
  * @param {typeof spawnSync} runner */
 function admitNativeArchive(candidate, request, runner) {
-  if (!request || typeof request !== "object") {throw new Error("Native archive qualification requires an archive and explicit tool path");}
+  if (!request || typeof request !== "object") { throw new Error("Native archive qualification requires an archive and explicit tool path"); }
   const archivePath = absoluteFile(request.path, "archive path"), selectedToolPath = absoluteFile(request.tool, "archive tool path"),
     toolPath = absoluteFile(fs.realpathSync(selectedToolPath), "resolved archive tool path");
   const expectedName = candidate.platform === "win32" ? "mom.exe" : "mom";
   const archivePattern = candidate.platform === "win32" ? /^mom-v[0-9][0-9A-Za-z.-]*-win\.zip$/ : /^mom-v[0-9][0-9A-Za-z.-]*-lin\.tgz$/;
   const receiptPath = path.join(path.dirname(archivePath), "native-package.json");
   const archive = snapshotFile(archivePath, candidate.platform, "file"), receiptFile = snapshotFile(receiptPath, candidate.platform, "receipt"), tool = snapshotFile(toolPath, candidate.platform, "tool");
-  const {value: receiptValue} = readBuildJsonSnapshot(receiptPath, undefined, {
+  const { value: receiptValue } = readBuildJsonSnapshot(receiptPath, undefined, {
       sha256: receiptFile.hash, message: "Native archive receipt changed while being read",
     }), version = record(receiptValue) ? receiptValue["version"] : undefined,
-    keys = ["archive", "buildOnly", "entryHash", "entrypoint", "executable", "exactOriginalBytes", "members", "notices", "publicationQualified", "tool", "version"],
-    lateKeys = [...keys, "originNotices"];
+    keys = [ "archive", "buildOnly", "entryHash", "entrypoint", "executable", "exactOriginalBytes", "members", "notices", "publicationQualified", "tool", "version" ],
+    lateKeys = [ ...keys, "originNotices" ];
   const requiredKeys = version === 2 ? lateKeys : keys, receiptKeys = Object.keys(record(receiptValue) ? receiptValue : {});
   if (requiredKeys.some(key => !receiptKeys.includes(key)) || receiptKeys.some(key => !requiredKeys.includes(key) && key !== "noticeAssembly")) {
     throw new Error("Native archive receipt is malformed");
@@ -600,15 +603,15 @@ function admitNativeArchive(candidate, request, runner) {
   const receipt = /** @type {{version: unknown, buildOnly: unknown, publicationQualified: unknown, exactOriginalBytes: unknown,
    entrypoint: unknown, entryHash: unknown, archive: unknown, executable: unknown, tool: unknown, notices: unknown,
    originNotices?: unknown, noticeAssembly?: unknown, members: unknown}} */ (receiptValue);
-  const packageArchive = /** @type {{bytes: number, path: string, sha256: string}} */ (exactRecord(receipt.archive, ["bytes", "path", "sha256"], "archive binding"));
-  const executable = /** @type {{bytes: number, path: string, sha256: string}} */ (exactRecord(receipt.executable, ["bytes", "path", "sha256"], "executable binding"));
-  const packageTool = /** @type {{path: string, sha256: string}} */ (exactRecord(receipt.tool, ["path", "sha256"], "tool binding"));
-  const notices = /** @type {{bytes: number, path: string, sha256: string}} */ (exactRecord(receipt.notices, ["bytes", "path", "sha256"], "notice binding"));
+  const packageArchive = /** @type {{bytes: number, path: string, sha256: string}} */ (exactRecord(receipt.archive, [ "bytes", "path", "sha256" ], "archive binding"));
+  const executable = /** @type {{bytes: number, path: string, sha256: string}} */ (exactRecord(receipt.executable, [ "bytes", "path", "sha256" ], "executable binding"));
+  const packageTool = /** @type {{path: string, sha256: string}} */ (exactRecord(receipt.tool, [ "path", "sha256" ], "tool binding"));
+  const notices = /** @type {{bytes: number, path: string, sha256: string}} */ (exactRecord(receipt.notices, [ "bytes", "path", "sha256" ], "notice binding"));
   const candidateNoticeValue = candidate.entryRecord["notices"];
   /** @type {{bytes: number, path: string, sha256: string} | undefined} */
   let candidateNotices;
   if (candidateNoticeValue !== undefined) {
-    candidateNotices = /** @type {{bytes: number, path: string, sha256: string}} */ (exactRecord(candidateNoticeValue, ["bytes", "path", "sha256"], "candidate notice binding"));
+    candidateNotices = /** @type {{bytes: number, path: string, sha256: string}} */ (exactRecord(candidateNoticeValue, [ "bytes", "path", "sha256" ], "candidate notice binding"));
   }
   const candidateAssembly = validateNoticeAssemblyMetadata(candidate.entryRecord["noticeAssembly"], candidateNoticeValue),
     packageAssembly = validateNoticeAssemblyMetadata(receipt["noticeAssembly"], notices);
@@ -654,11 +657,11 @@ function admitNativeArchive(candidate, request, runner) {
       assertSnapshotUnchanged(receiptPath, candidate.platform, "receipt", receiptFile);
       assertSnapshotUnchanged(toolPath, candidate.platform, "tool", tool);
       assertSnapshotUnchanged(notices.path, candidate.platform, "notice", noticeSnapshot);
-      if (!samePath(fs.realpathSync(selectedToolPath), toolPath, candidate.platform)) {throw new Error("Native archive selected tool changed during qualification");}
+      if (!samePath(fs.realpathSync(selectedToolPath), toolPath, candidate.platform)) { throw new Error("Native archive selected tool changed during qualification"); }
     };
     /** @param {string[]} args @param {string} label */
     const runTool = (args, label) => {
-      const result = runner(toolPath, ["-E", "tar", ...args], {cwd: stage, encoding: "utf8", timeout: 300000, maxBuffer: 1 << 20, windowsHide: true});
+      const result = runner(toolPath, [ "-E", "tar", ...args ], { cwd: stage, encoding: "utf8", timeout: 300000, maxBuffer: 1 << 20, windowsHide: true });
       if (result.error || result.signal || result.status !== 0 || typeof result.stdout !== "string") {
         throw new Error("Native archive " + label + " failed" + (result.error ? ": " + result.error.message : ""));
       }
@@ -666,16 +669,16 @@ function admitNativeArchive(candidate, request, runner) {
     };
     const lines = (/** @type {string} */ output, /** @type {string} */ label) => {
       const result = output.replace(/\r/g, "").split("\n");
-      if (result.at(-1) === "") {result.pop();}
-      if (result.length !== 2 || result.some(line => !line)) {throw new Error("Native archive " + label + " must list exactly two members");}
+      if (result.at(-1) === "") { result.pop(); }
+      if (result.length !== 2 || result.some(line => !line)) { throw new Error("Native archive " + label + " must list exactly two members"); }
       return result;
     };
-    const listed = lines(runTool(["tf", archivePath], "member listing"), "member listing");
+    const listed = lines(runTool([ "tf", archivePath ], "member listing"), "member listing");
     assertInputsUnchanged();
-    if (listed[0] !== expectedName || listed[1] !== nativeNoticeName) {throw new Error("Native archive contains a foreign, duplicate or non-flat member");}
-    const verbose = lines(runTool(["tvf", archivePath], "type listing"), "type listing");
+    if (listed[0] !== expectedName || listed[1] !== nativeNoticeName) { throw new Error("Native archive contains a foreign, duplicate or non-flat member"); }
+    const verbose = lines(runTool([ "tvf", archivePath ], "type listing"), "type listing");
     assertInputsUnchanged();
-    const expectedSizes = [candidate.artifactBytes, notices.bytes];
+    const expectedSizes = [ candidate.artifactBytes, notices.bytes ];
     for (let index = 0; index < 2; index++) {
       const match = verbose[index]?.match(/^(-[rwxStTs-]{9})\s+\d+\s+\S+\s+\S+\s+(\d+)\s+.*$/);
       if (!match || !verbose[index]?.endsWith(" " + listed[index])) {
@@ -684,13 +687,13 @@ function admitNativeArchive(candidate, request, runner) {
       if (candidate.platform === "linux" && index === 0 && /[sStT]/.test(match[1] || "")) {
         throw new Error("Native archive executable member must not have set-ID or sticky permission bits");
       }
-      if (Number(match[2]) !== expectedSizes[index]) {throw new Error("Native archive declared member size differs from the admitted candidate");}
+      if (Number(match[2]) !== expectedSizes[index]) { throw new Error("Native archive declared member size differs from the admitted candidate"); }
     }
     assertInputsUnchanged();
-    runTool(["xf", archivePath, "--", expectedName, nativeNoticeName], "extraction");
+    runTool([ "xf", archivePath, "--", expectedName, nativeNoticeName ], "extraction");
     assertInputsUnchanged();
     const contents = fs.readdirSync(stage).sort();
-    if (contents.length !== 2 || contents[0] !== [expectedName, nativeNoticeName].sort()[0] || contents[1] !== [expectedName, nativeNoticeName].sort()[1]) {
+    if (contents.length !== 2 || contents[0] !== [ expectedName, nativeNoticeName ].sort()[0] || contents[1] !== [ expectedName, nativeNoticeName ].sort()[1]) {
       throw new Error("Native archive extraction produced unexpected files");
     }
     const stageInfo = fs.lstatSync(stage), executablePath = path.join(stage, expectedName), extracted = snapshotFile(executablePath, candidate.platform, "executable member", true);
@@ -700,21 +703,23 @@ function admitNativeArchive(candidate, request, runner) {
       throw new Error("Native archive executable member differs from the admitted candidate or has unsafe permission bits");
     }
     const noticePath = path.join(stage, nativeNoticeName), extractedNotice = nativeNoticeFile(noticePath);
-    if (fs.lstatSync(noticePath).nlink !== 1) {throw new Error("Native archive notice member must not be hard-linked");}
+    if (fs.lstatSync(noticePath).nlink !== 1) {
+      throw new Error("Native archive notice member must not be hard-linked");
+    }
     if (extractedNotice.bytes !== notices.bytes || extractedNotice.sha256 !== notices.sha256) {
       throw new Error("Native archive notice member differs from its package receipt");
     }
-    return {stage, stageInfo, path: archivePath, archive, receiptPath, receipt: receiptFile, selectedToolPath, toolPath, tool, executablePath, executable: extracted,
-      noticePath, noticesPath: notices.path, noticeSnapshot, notices};
+    return { stage, stageInfo, path: archivePath, archive, receiptPath, receipt: receiptFile, selectedToolPath, toolPath, tool, executablePath, executable: extracted,
+      noticePath, noticesPath: notices.path, noticeSnapshot, notices };
   } catch (error) {
-    fs.rmSync(stage, {recursive: true, force: true});
+    fs.rmSync(stage, { recursive: true, force: true });
     throw error;
   }
 }
 
 /** @param {ReturnType<typeof admitCandidate>} candidate @param {ReturnType<typeof admitNativeArchive>} archive */
 function assertArchiveUnchanged(candidate, archive) {
-  const stageInfo = fs.lstatSync(archive.stage), members = fs.readdirSync(archive.stage).sort(), expected = [candidate.platform === "win32" ? "mom.exe" : "mom", nativeNoticeName].sort();
+  const stageInfo = fs.lstatSync(archive.stage), members = fs.readdirSync(archive.stage).sort(), expected = [ candidate.platform === "win32" ? "mom.exe" : "mom", nativeNoticeName ].sort();
   if (!stageInfo.isDirectory() || stageInfo.isSymbolicLink() || stageInfo.dev !== archive.stageInfo.dev || stageInfo.ino !== archive.stageInfo.ino ||
       members.length !== 2 || members[0] !== expected[0] || members[1] !== expected[1]) {
     throw new Error("Native archive extraction directory or members changed during qualification");
@@ -724,7 +729,7 @@ function assertArchiveUnchanged(candidate, archive) {
   assertSnapshotUnchanged(archive.toolPath, candidate.platform, "tool", archive.tool);
   assertSnapshotUnchanged(archive.noticesPath, candidate.platform, "notice", archive.noticeSnapshot);
   assertSnapshotUnchanged(archive.executablePath, candidate.platform, "executable member", archive.executable);
-  if (!samePath(fs.realpathSync(archive.selectedToolPath), archive.toolPath, candidate.platform)) {throw new Error("Native archive selected tool changed during qualification");}
+  if (!samePath(fs.realpathSync(archive.selectedToolPath), archive.toolPath, candidate.platform)) { throw new Error("Native archive selected tool changed during qualification"); }
   const notice = nativeNoticeFile(archive.noticePath), originalNotice = nativeNoticeFile(archive.noticesPath);
   if (fs.lstatSync(archive.noticePath).nlink !== 1 || notice.sha256 !== archive.notices.sha256 || notice.bytes !== archive.notices.bytes ||
       originalNotice.sha256 !== archive.notices.sha256 || originalNotice.bytes !== archive.notices.bytes || fileHash(candidate.entrypoint) !== candidate.entryHash) {
@@ -740,20 +745,20 @@ function assertArchiveUnchanged(candidate, archive) {
  * @param {string} executable @param {() => void} assertUnchanged @param {CheckOptions} options @param {string} platform
  * @returns {NativeSuiteResult} */
 function runNativeSuite(candidate, suite, executable, assertUnchanged, options, platform) {
-  if (suite === "trace") {return runNativeTraceSuite(candidate, executable, assertUnchanged, options);}
+  if (suite === "trace") { return runNativeTraceSuite(candidate, executable, assertUnchanged, options); }
   const runner = options.spawn || spawnSync;
   if (suite === "cli") {
-    const env = {...testEnvironment(executable, options.env || process.env, platform), MOM_COMMAND: "./mom"};
+    const env = { ...testEnvironment(executable, options.env || process.env, platform), MOM_COMMAND: "./mom" };
     const normalize = (/** @type {string} */ text) => text.replaceAll("\r\n", "\n").replace(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d /gm, "");
     const failures = [], transcripts = [];
-    for (const [args, marker] of /** @type {[string[], string][]} */ ([[[], "No directive specified"], [["invalid-directive"], "Unknown directive invalid-directive"]])) {
+    for (const [ args, marker ] of /** @type {[string[], string][]} */ ([[[], "No directive specified" ], [[ "invalid-directive" ], "Unknown directive invalid-directive" ]])) {
       const invoke = (/** @type {string} */ command, /** @type {string[]} */ tokens) => {
-        const result = runner(command, tokens, {cwd: repo, env, encoding: "utf8", timeout: 30000, maxBuffer: 1 << 20, windowsHide: true});
+        const result = runner(command, tokens, { cwd: repo, env, encoding: "utf8", timeout: 30000, maxBuffer: 1 << 20, windowsHide: true });
         assertUnchanged();
         return result;
       };
       // This is the unchanged controller as a test oracle, never a production Node dependency.
-      const expected = invoke(process.execPath, ["--max-old-space-size=128", "--require", path.join(repo, "tests/common/no-pool-network.js"), path.join(repo, "mom.js"), ...args]);
+      const expected = invoke(process.execPath, [ "--max-old-space-size=128", "--require", path.join(repo, "tests/common/no-pool-network.js"), path.join(repo, "mom.js"), ...args ]);
       const actual = invoke(executable, args), ok = (/** @type {typeof actual} */ result) =>
         !result.error && !result.signal && result.status === 1 && typeof result.stdout === "string" && typeof result.stderr === "string";
       const output = (expected.stdout || "") + (expected.stderr || "");
@@ -763,31 +768,31 @@ function runNativeSuite(candidate, suite, executable, assertUnchanged, options, 
           normalize(actual.stdout || "") !== normalize(expected.stdout || "") || normalize(actual.stderr || "") !== normalize(expected.stderr || "")) {
         failures.push(args[0] || "help");
       }
-      transcripts.push({args, expected: {status: expected.status, signal: expected.signal, error: expected.error?.message, stdout: expected.stdout, stderr: expected.stderr},
-        actual: {status: actual.status, signal: actual.signal, error: actual.error?.message, stdout: actual.stdout, stderr: actual.stderr}});
+      transcripts.push({ args, expected: { status: expected.status, signal: expected.signal, error: expected.error?.message, stdout: expected.stdout, stderr: expected.stderr },
+        actual: { status: actual.status, signal: actual.signal, error: actual.error?.message, stdout: actual.stdout, stderr: actual.stderr }});
     }
-    if (failures.length) {throw Object.assign(new Error("Native CLI transcript parity failed: " + failures.join(", ")), {stdout: JSON.stringify(transcripts, null, 2), stderr: ""});}
-    return {suite, suitePassed: true, executable, sha256: candidate.artifactHash, bytes: candidate.artifactBytes,
-      stdout: "[native-release-check] Complete CLI output matched the original Node controller (2/2).\n", stderr: ""};
+    if (failures.length) { throw Object.assign(new Error("Native CLI transcript parity failed: " + failures.join(", ")), { stdout: JSON.stringify(transcripts, null, 2), stderr: "" }); }
+    return { suite, suitePassed: true, executable, sha256: candidate.artifactHash, bytes: candidate.artifactBytes,
+      stdout: "[native-release-check] Complete CLI output matched the original Node controller (2/2).\n", stderr: "" };
   }
   const env = testEnvironment(executable, options.env || process.env, platform);
   let appdbDirectory;
   if (suite === "gpu" && options.gpu) {
     delete env["MOM_SKIP_SYCL_ALGO_PARAMS"];
-    Object.assign(env, {MOM_GPU_BACKEND: options.gpu.vendor, MOM_GPU_TEST_VENDORS: options.gpu.vendor,
-      MOM_GPU_TEST_ALGO: options.gpu.algo, MOM_REQUIRE_GPU_TESTS: "1"});
+    Object.assign(env, { MOM_GPU_BACKEND: options.gpu.vendor, MOM_GPU_TEST_VENDORS: options.gpu.vendor,
+      MOM_GPU_TEST_ALGO: options.gpu.algo, MOM_REQUIRE_GPU_TESTS: "1" });
     appdbDirectory = createGpuAppdbDirectory();
     env["ACPP_APPDB_DIR"] = appdbDirectory;
   } else if (suite === "gpu-portable-cpu") {
     // This lane is fixed: caller-selected algorithms, vendors, devices, and SYCL runtimes must not
     // narrow or redirect the same-artifact portable CPU check.
     delete env["MOM_SKIP_SYCL_ALGO_PARAMS"];
-    Object.assign(env, {MOM_GPU_BACKEND: "opencl", MOM_OPENCL_DEVICE_TYPE: "cpu", ONEAPI_DEVICE_SELECTOR: "opencl:cpu",
-      MOM_REQUIRE_PORTABLE_CPU_TESTS: "1"});
+    Object.assign(env, { MOM_GPU_BACKEND: "opencl", MOM_OPENCL_DEVICE_TYPE: "cpu", ONEAPI_DEVICE_SELECTOR: "opencl:cpu",
+      MOM_REQUIRE_PORTABLE_CPU_TESTS: "1" });
   }
   const testSuite = suite === "gpu" ? "gpu-discrete" : suite;
   try {
-    const result = runner(process.execPath, [path.join(repo, "tests", "run-hash.js"), testSuite], {
+    const result = runner(process.execPath, [ path.join(repo, "tests", "run-hash.js"), testSuite ], {
       cwd: repo, env, encoding: "utf8",
       timeout: suiteTimeoutMs, maxBuffer: maxOutputBytes, windowsHide: true,
     });
@@ -801,18 +806,18 @@ function runNativeSuite(candidate, suite, executable, assertUnchanged, options, 
     try {
       assertVectorSuiteSummary(result.stdout || "", suite, options.gpu?.algo);
     } catch (error) {
-      throw Object.assign(error instanceof Error ? error : new Error(String(error)), {stdout: result.stdout || "", stderr: result.stderr || ""});
+      throw Object.assign(error instanceof Error ? error : new Error(String(error)), { stdout: result.stdout || "", stderr: result.stderr || "" });
     }
-    const passed = {suite, suitePassed: true, executable, sha256: candidate.artifactHash, bytes: candidate.artifactBytes,
-      stdout: result.stdout || "", stderr: result.stderr || ""};
+    const passed = { suite, suitePassed: true, executable, sha256: candidate.artifactHash, bytes: candidate.artifactBytes,
+      stdout: result.stdout || "", stderr: result.stderr || "" };
     if (appdbDirectory) {
       const completedDirectory = appdbDirectory;
-      fs.rmSync(completedDirectory, {recursive: true});
+      fs.rmSync(completedDirectory, { recursive: true });
       appdbDirectory = undefined;
     }
     return passed;
   } catch (error) {
-    if (appdbDirectory) {throw preserveGpuAppdbError(error, appdbDirectory);}
+    if (appdbDirectory) { throw preserveGpuAppdbError(error, appdbDirectory); }
     throw error;
   }
 }
@@ -822,7 +827,7 @@ function runNativeSuite(candidate, suite, executable, assertUnchanged, options, 
  * archive?: string, gpu?: {vendor: string, algo: string}, coldStartPreflight?: ColdStartPreflight}} */
 function checkNativeRelease(entrypoint, suite, options = {}) {
   validateSuite(suite, options.gpu);
-  if (suite === "trace") {throw new Error("Native syscall trace is runtime-only and requires an explicit executable SHA256");}
+  if (suite === "trace") { throw new Error("Native syscall trace is runtime-only and requires an explicit executable SHA256"); }
   const gpu = options.gpu;
   const platform = options.platform || process.platform, arch = options.arch || process.arch;
   const candidate = admitCandidate(entrypoint, platform, arch);
@@ -831,34 +836,34 @@ function checkNativeRelease(entrypoint, suite, options = {}) {
   const archive = options.archive === undefined ? undefined : admitNativeArchive(candidate, options.archive, options.spawn || spawnSync);
   try {
     const executable = archive?.executablePath || candidate.artifact;
-    const assertUnchanged = () => {assertCandidateUnchanged(candidate); if (archive) {assertArchiveUnchanged(candidate, archive);}};
+    const assertUnchanged = () => { assertCandidateUnchanged(candidate); if (archive) { assertArchiveUnchanged(candidate, archive); } };
     assertUnchanged();
     let coldStartPreflight;
     if (candidate.platform === "win32") {
-      const original = archive ? archive.executable : {...candidate.artifactInfo, hash: candidate.artifactHash};
+      const original = archive ? archive.executable : { ...candidate.artifactInfo, hash: candidate.artifactHash };
       const warmed = windowsColdStartPreflight(executable, original, options.env || process.env, options.spawn || spawnSync);
       coldStartPreflight = warmed.evidence;
-      if (archive) {archive.executable = warmed.snapshot;} else {
-        candidate.artifactInfo = {...candidate.artifactInfo, ctimeNs: warmed.snapshot.ctimeNs};
+      if (archive) { archive.executable = warmed.snapshot; } else {
+        candidate.artifactInfo = { ...candidate.artifactInfo, ctimeNs: warmed.snapshot.ctimeNs };
         if (samePath(candidate.source, candidate.artifact, candidate.platform)) {
-          candidate.sourceInfo = {...candidate.sourceInfo, ctimeNs: warmed.snapshot.ctimeNs};
+          candidate.sourceInfo = { ...candidate.sourceInfo, ctimeNs: warmed.snapshot.ctimeNs };
         }
       }
       // Formal runs are strict against the checked post-preflight ctime; other baselines stay original.
       assertUnchanged();
     }
     const result = runNativeSuite(candidate, /** @type {"cpu" | "cli" | "gpu" | "gpu-portable-cpu"} */ (suite), executable, assertUnchanged, options, platform);
-    return {...result, ...(coldStartPreflight ? {coldStartPreflight} : {}), ...(gpu ? {gpu: {...gpu}} : {}),
-      ...(archive ? {executable: candidate.artifact, archive: archive.path} : {})};
-  } finally {if (archive) {fs.rmSync(archive.stage, {recursive: true, force: true});}}
+    return { ...result, ...(coldStartPreflight ? { coldStartPreflight } : {}), ...(gpu ? { gpu: { ...gpu }} : {}),
+      ...(archive ? { executable: candidate.artifact, archive: archive.path } : {}) };
+  } finally { if (archive) { fs.rmSync(archive.stage, { recursive: true, force: true }); } }
 }
 
 /** Keep the same vector and device-selection contract at both runtime entrypoints.
  * @param {string} suite @param {CheckOptions['gpu']} gpu */
 function validateSuite(suite, gpu) {
-  if (!["cpu", "cli", "gpu", "gpu-portable-cpu", "trace"].includes(suite)) {throw new Error("Unsupported native qualification suite: " + suite + "; choose cpu, cli, gpu, gpu-portable-cpu or trace");}
-  if (suite === "gpu" ? !gpu || !hasExactBuildFields(gpu, ["algo", "vendor"]) ||
-      !["intel", "nvidia", "amd"].includes(gpu.vendor) ||
+  if (![ "cpu", "cli", "gpu", "gpu-portable-cpu", "trace" ].includes(suite)) { throw new Error("Unsupported native qualification suite: " + suite + "; choose cpu, cli, gpu, gpu-portable-cpu or trace"); }
+  if (suite === "gpu" ? !gpu || !hasExactBuildFields(gpu, [ "algo", "vendor" ]) ||
+      ![ "intel", "nvidia", "amd" ].includes(gpu.vendor) ||
       !hashTests.some(test => test.gpu && !test.portableOnly && test.job.algo === gpu.algo) : gpu !== undefined) {
     throw new Error("Native GPU qualification requires one explicit supported vendor and algorithm; GPU settings apply only to the gpu suite");
   }
@@ -868,23 +873,23 @@ function validateSuite(suite, gpu) {
  * The resulting artifact hash, not the raw-image hash, binds a later target-host runtime check.
  * @param {string} entrypoint @param {Pick<CheckOptions, "audit" | "spawn" | "archive">} [options] */
 function auditNativeRelease(entrypoint, options = {}) {
-  if (!record(options) || Object.keys(options).some(key => !["audit", "spawn", "archive"].includes(key))) {
+  if (!record(options) || Object.keys(options).some(key => ![ "audit", "spawn", "archive" ].includes(key))) {
     throw new Error("Build audit accepts only audit, spawn and archive options; the target comes from the candidate");
   }
   const entry = absoluteFile(entrypoint, "entrypoint.json"), target = readBuildJson(entry)?.target;
-  if (typeof target !== "string" || !["linux", "win32"].includes(target)) {throw new Error("Native build audit requires a valid candidate target");}
+  if (typeof target !== "string" || ![ "linux", "win32" ].includes(target)) { throw new Error("Native build audit requires a valid candidate target"); }
   const candidate = admitCandidate(entry, target, "x64");
   (options.audit || auditRawExecutable)(candidate.source, candidate.platform);
   assertCandidateUnchanged(candidate);
   const archive = options.archive === undefined ? undefined : admitNativeArchive(candidate, options.archive, options.spawn || spawnSync);
   try {
-    assertCandidateUnchanged(candidate); if (archive) {assertArchiveUnchanged(candidate, archive);}
-    return {scope: "build-audit", target, entrypoint: candidate.entrypoint, entryHash: candidate.entryHash,
+    assertCandidateUnchanged(candidate); if (archive) { assertArchiveUnchanged(candidate, archive); }
+    return { scope: "build-audit", target, entrypoint: candidate.entrypoint, entryHash: candidate.entryHash,
       sourceSha256: candidate.sourceHash, sha256: candidate.artifactHash, bytes: candidate.artifactBytes,
       executable: candidate.artifact, buildEvidencePassed: true, runtimeTested: false,
       archiveChecked: archive !== undefined, publicationQualified: false,
-      ...(archive ? {archive: archive.path, archiveSha256: archive.archive.hash} : {})};
-  } finally {if (archive) {fs.rmSync(archive.stage, {recursive: true, force: true});}}
+      ...(archive ? { archive: archive.path, archiveSha256: archive.archive.hash } : {}) };
+  } finally { if (archive) { fs.rmSync(archive.stage, { recursive: true, force: true }); } }
 }
 
 /** Run the maintained suites on a transported image, never reinterpret or rewrite build paths.
@@ -892,18 +897,18 @@ function auditNativeRelease(entrypoint, options = {}) {
  * @param {string} executable @param {string} expectedSha256 @param {string} suite
  * @param {Pick<CheckOptions, "env" | "spawn" | "gpu">} [options] */
 function checkNativeExecutable(executable, expectedSha256, suite, options = {}) {
-  if (!record(options) || Object.keys(options).some(key => !["env", "spawn", "gpu"].includes(key))) {
+  if (!record(options) || Object.keys(options).some(key => ![ "env", "spawn", "gpu" ].includes(key))) {
     throw new Error("Runtime-only checks accept only env, spawn and gpu options; build/target overrides are forbidden");
   }
   validateSuite(suite, options.gpu);
   const platform = process.platform;
-  if (!["linux", "win32"].includes(platform) || process.arch !== "x64") {throw new Error("Native runtime checks require a Linux/Windows x64 host");}
-  if (suite === "trace" && platform !== "linux") {throw new Error("Native syscall trace qualification supports Linux only");}
-  if (typeof expectedSha256 !== "string" || !hashPattern.test(expectedSha256)) {throw new Error("Runtime-only checks require an explicit expected SHA256 from the builder audit");}
+  if (![ "linux", "win32" ].includes(platform) || process.arch !== "x64") { throw new Error("Native runtime checks require a Linux/Windows x64 host"); }
+  if (suite === "trace" && platform !== "linux") { throw new Error("Native syscall trace qualification supports Linux only"); }
+  if (typeof expectedSha256 !== "string" || !hashPattern.test(expectedSha256)) { throw new Error("Runtime-only checks require an explicit expected SHA256 from the builder audit"); }
   const file = absoluteFile(executable, "runtime executable"), original = snapshotFile(file, platform, "runtime executable");
-  if (original.hash !== expectedSha256) {throw new Error("Native runtime executable differs from the builder audit's expected SHA256");}
+  if (original.hash !== expectedSha256) { throw new Error("Native runtime executable differs from the builder audit's expected SHA256"); }
   checkExecutableFormat(file, platform);
-  if (platform === "linux" && !(original.mode & 0o111)) {throw new Error("Linux native runtime executable is not executable");}
+  if (platform === "linux" && !(original.mode & 0o111)) { throw new Error("Linux native runtime executable is not executable"); }
   let baseline = original, coldStartPreflight;
   if (platform === "win32") {
     const warmed = windowsColdStartPreflight(file, original, options.env || process.env, options.spawn || spawnSync);
@@ -911,49 +916,49 @@ function checkNativeExecutable(executable, expectedSha256, suite, options = {}) 
   }
   const unchanged = () => assertSnapshotUnchanged(file, platform, "runtime executable", baseline);
   unchanged();
-  const result = runNativeSuite({artifactHash: original.hash, artifactBytes: original.size}, /** @type {"cpu" | "cli" | "gpu" | "gpu-portable-cpu" | "trace"} */ (suite),
+  const result = runNativeSuite({ artifactHash: original.hash, artifactBytes: original.size }, /** @type {"cpu" | "cli" | "gpu" | "gpu-portable-cpu" | "trace"} */ (suite),
     file, unchanged, options, platform);
-  return {...result, scope: "runtime-only", target: platform, buildProvenanceChecked: false, publicationQualified: false,
-    ...(coldStartPreflight ? {coldStartPreflight} : {}),
-    ...(options.gpu ? {gpu: {...options.gpu}} : {})};
+  return { ...result, scope: "runtime-only", target: platform, buildProvenanceChecked: false, publicationQualified: false,
+    ...(coldStartPreflight ? { coldStartPreflight } : {}),
+    ...(options.gpu ? { gpu: { ...options.gpu }} : {}) };
 }
 
 /** @param {ReturnType<typeof admitCandidate>} candidate */
 function assertCandidateUnchanged(candidate) {
   const check = (/** @type {string} */ file, /** @type {string} */ hash,
     /** @type {ReturnType<typeof fileIdentity>} */ original, /** @type {string} */ label) =>
-    assertSnapshotUnchanged(file, candidate.platform, "candidate " + label, {...original, hash});
+    assertSnapshotUnchanged(file, candidate.platform, "candidate " + label, { ...original, hash });
   check(candidate.entrypoint, candidate.entryHash, candidate.entrypointInfo, "entrypoint");
   check(candidate.artifact, candidate.artifactHash, candidate.artifactInfo, "artifact");
   check(candidate.source, candidate.sourceHash, candidate.sourceInfo, "raw source");
-  for (const item of candidate.metadata) {check(item.path, item.hash, item.info, "provenance");}
+  for (const item of candidate.metadata) { check(item.path, item.hash, item.info, "provenance"); }
 }
 
 if (require.main === module) {
   try {
-    const [entrypoint, suite, ...args] = process.argv.slice(2);
+    const [ entrypoint, suite, ...args ] = process.argv.slice(2);
     let expectedSha256;
-    if (args[0] === "--sha256" && typeof args[1] === "string") {expectedSha256 = args[1]; args.splice(0, 2);}
+    if (args[0] === "--sha256" && typeof args[1] === "string") { expectedSha256 = args[1]; args.splice(0, 2); }
     let gpu;
     if (suite === "gpu" && args[0] === "--vendor" && args[1] && args[2] === "--algo" && args[3]) {
-      gpu = {vendor: args[1], algo: args[3]}; args.splice(0, 4);
+      gpu = { vendor: args[1], algo: args[3] }; args.splice(0, 4);
     }
     let archive;
-    if (args.length === 0) {archive = undefined;} else if (args.length === 4 && args[0] === "--archive" && typeof args[1] === "string" && args[2] === "--tool" && typeof args[3] === "string") {
-      archive = {path: args[1], tool: args[3]};
-    } else {archive = null;}
+    if (args.length === 0) { archive = undefined; } else if (args.length === 4 && args[0] === "--archive" && typeof args[1] === "string" && args[2] === "--tool" && typeof args[3] === "string") {
+      archive = { path: args[1], tool: args[3] };
+    } else { archive = null; }
     if (!entrypoint || !suite || archive === null) {
       throw new Error("Usage: check-native-release.js /candidate/entrypoint.json audit|cpu|cli|gpu|gpu-portable-cpu [--vendor intel|nvidia|amd --algo <algorithm>] [--archive /archive --tool /cmake] | /executable cpu|cli|gpu|gpu-portable-cpu|trace --sha256 <builder-hash> [--vendor intel|nvidia|amd --algo <algorithm>]");
     }
-    const options = {...(archive ? {archive} : {}), ...(gpu ? {gpu} : {})};
+    const options = { ...(archive ? { archive } : {}), ...(gpu ? { gpu } : {}) };
     if (suite === "audit" && expectedSha256 === undefined) {
       console.log(JSON.stringify(auditNativeRelease(entrypoint, options)));
     } else {
       const result = expectedSha256 === undefined ? checkNativeRelease(entrypoint, suite, options) :
         checkNativeExecutable(entrypoint, expectedSha256, suite, options);
-      if (result.stdout) {process.stdout.write(result.stdout);}
-      if (result.stderr) {process.stderr.write(result.stderr);}
-      if (result.coldStartPreflight) {console.log(JSON.stringify({coldStartPreflight: result.coldStartPreflight}));}
+      if (result.stdout) { process.stdout.write(result.stdout); }
+      if (result.stderr) { process.stderr.write(result.stderr); }
+      if (result.coldStartPreflight) { console.log(JSON.stringify({ coldStartPreflight: result.coldStartPreflight })); }
       console.log("[native-release-check] " + (expectedSha256 === undefined ? "" : "runtime-only ") + result.suite +
         (result.gpu ? " " + result.gpu.vendor + "/" + result.gpu.algo : "") + " suite passed for " +
         ("archive" in result ? result.archive : result.executable) + "; SHA256=" + result.sha256 +
@@ -963,12 +968,12 @@ if (require.main === module) {
   } catch (error) {
     if (error && typeof error === "object") {
       const details = /** @type {{stdout?: string, stderr?: string}} */ (error);
-      if (details.stdout) {process.stdout.write(details.stdout);}
-      if (details.stderr) {process.stderr.write(details.stderr);}
+      if (details.stdout) { process.stdout.write(details.stdout); }
+      if (details.stderr) { process.stderr.write(details.stderr); }
     }
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;
   }
 }
 
-module.exports = {checkNativeRelease, auditNativeRelease, checkNativeExecutable, admitCandidate, suiteTimeoutMs};
+module.exports = { checkNativeRelease, auditNativeRelease, checkNativeExecutable, admitCandidate, suiteTimeoutMs };

@@ -19,11 +19,11 @@ const sourceJobAlgos = new Set([
 /** @param {HashJob} sourceJob @returns {HashJob} */
 function perfJob(sourceJob) {
   const algo = sourceJob.algo;
-  if (!sourceJobAlgos.has(algo)) {return {algo};}
+  if (!sourceJobAlgos.has(algo)) { return { algo }; }
 
-  const job = {...sourceJob};
+  const job = { ...sourceJob };
   delete job.dev;
-  if (algo === "nexapow") {job["target"] = "00".repeat(32);}
+  if (algo === "nexapow") { job["target"] = "00".repeat(32); }
   return job;
 }
 
@@ -33,7 +33,7 @@ const perfTests = [];
 const seenAlgos = new Set();
 for (const definition of hashTests) {
   const algo = definition.job.algo;
-  if (seenAlgos.has(algo)) {continue;}
+  if (seenAlgos.has(algo)) { continue; }
   seenAlgos.add(algo);
 
   /** @type {PerfDefinition} */
@@ -45,8 +45,8 @@ for (const definition of hashTests) {
       (algo === "c30" ? 6 : algo === "nexapow" ? 5 : 3) * 60 * 1000,
     job: perfJob(definition.job),
   };
-  if (definition.gpu !== undefined) {perfDefinition.gpu = definition.gpu;}
+  if (definition.gpu !== undefined) { perfDefinition.gpu = definition.gpu; }
   perfTests.push(perfDefinition);
 }
 
-module.exports = {hashTests, perfTests};
+module.exports = { hashTests, perfTests };

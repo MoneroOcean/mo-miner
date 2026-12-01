@@ -7,7 +7,7 @@ module.exports = [
     gpu: true,
     syclCpu: true,
     portableOnly: true,
-    env: {MOM_C29_TEST_EDGE: "1"},
+    env: { MOM_C29_TEST_EDGE: "1" },
     job: {
       algo: "c29",
       dev: "gpu1",
@@ -54,7 +54,7 @@ module.exports = [
     name: "zelhash gpu1 (block 400000 solve)",
     gpu: true,
     timeoutMs: 15 * 60 * 1000,
-    env: {MOM_ZELHASH_SOLVE: "1"},
+    env: { MOM_ZELHASH_SOLVE: "1" },
     job: {
       algo: "zelhash",
       dev: "gpu1",
@@ -84,7 +84,7 @@ module.exports = [
     name: "equihash192_7 gpu1 recorded-mainnet",
     gpu: true,
     timeoutMs: 15 * 60 * 1000,
-    env: {MOM_EQUIHASH192_7_SOLVE: "1"},
+    env: { MOM_EQUIHASH192_7_SOLVE: "1" },
     job: {
       algo: "equihash192_7",
       dev: "gpu1*[intensity=1]",
@@ -132,7 +132,7 @@ module.exports = [
     name: "zhash gpu1 (BTCGPU validator vector)",
     gpu: true,
     timeoutMs: 15 * 60 * 1000,
-    env: {MOM_ZHASH_SOLVE: "1", MOM_ZHASH_RETRY_TEST: "1"},
+    env: { MOM_ZHASH_SOLVE: "1", MOM_ZHASH_RETRY_TEST: "1" },
     job: {
       algo: "zhash",
       dev: "gpu1*[intensity=1]",
@@ -251,7 +251,7 @@ module.exports = [
     name: "beamhash3 gpu1*[workgroup=128] (M4 keystone solve)",
     gpu: true,
     timeoutMs: 15 * 60 * 1000,
-    env: {MOM_BEAMHASH3_SOLVE: "1"},
+    env: { MOM_BEAMHASH3_SOLVE: "1" },
     job: {
       algo: "beamhash3",
       dev: "gpu1*[workgroup=128]",

@@ -2,9 +2,9 @@
 
 // Shared read-only admission for the composed Microsoft Windows host SDK inputs.
 const fs = require("node:fs"), path = require("node:path");
-const {hasExactBuildFields, fileHash, readBuildJsonSnapshot} = require("./build-source-inputs");
-const {windowsHostSdkCatalog} = require("./fetch-native-sdk-sources");
-const {safeRelative, walkTree} = require("./prepare-native-windows-sdk");
+const { hasExactBuildFields, fileHash, readBuildJsonSnapshot } = require("./build-source-inputs");
+const { windowsHostSdkCatalog } = require("./fetch-native-sdk-sources");
+const { safeRelative, walkTree } = require("./prepare-native-windows-sdk");
 
 /**
  * Re-admit the existing composed Windows host-SDK tree and its package-origin inventory.
@@ -13,7 +13,7 @@ const {safeRelative, walkTree} = require("./prepare-native-windows-sdk");
  * @param {{resultSha256:string,descriptorSha256:string,filesSha256:string,overlaySha256:string}} pins
  */
 function windowsHostSdkInputs(windowsSdkRoot, pins) {
-  const pinKeys = ["resultSha256", "descriptorSha256", "filesSha256", "overlaySha256"];
+  const pinKeys = [ "resultSha256", "descriptorSha256", "filesSha256", "overlaySha256" ];
   if (typeof windowsSdkRoot !== "string" || !path.isAbsolute(windowsSdkRoot) || /[\r\n\0]/.test(windowsSdkRoot) ||
       !hasExactBuildFields(pins, pinKeys) || Object.values(pins).some(hash => typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash))) {
     throw new Error("Windows host-SDK inputs require a canonical root and four explicit file pins");
@@ -30,9 +30,9 @@ function windowsHostSdkInputs(windowsSdkRoot, pins) {
     const stat = fs.lstatSync(file);
     const message = "Windows host-SDK receipt differs from its external pin: " + label;
     if (!stat.isFile() || stat.nlink !== 1 || fs.realpathSync(file) !== file ||
-        stat.size < 1 || stat.size > (8 << 20)) {throw new Error(message);}
-    const {value} = readBuildJsonSnapshot(file, undefined, {sha256: expected, message});
-    if (fileHash(file) !== expected) {throw new Error("Windows host-SDK receipt changed while reading: " + label);}
+        stat.size < 1 || stat.size > (8 << 20)) { throw new Error(message); }
+    const { value } = readBuildJsonSnapshot(file, undefined, { sha256: expected, message });
+    if (fileHash(file) !== expected) { throw new Error("Windows host-SDK receipt changed while reading: " + label); }
     return value;
   }
   const result = readPinnedJson(resultPath, pins.resultSha256, "result"),
@@ -54,7 +54,7 @@ function windowsHostSdkInputs(windowsSdkRoot, pins) {
       result.descriptor?.path !== sdkPath || result.descriptor.sha256 !== pins.descriptorSha256 ||
       result.overlay?.path !== overlayPath || result.overlay.sha256 !== pins.overlaySha256 ||
       result.provenance?.path !== filesPath || result.provenance.sha256 !== pins.filesSha256 ||
-      !hasExactBuildFields(sdk, ["sourceRoot", "overlay", "includeRoots", "libraryRoots"]) || sdk.sourceRoot !== sdkRoot || sdk.overlay !== overlayPath ||
+      !hasExactBuildFields(sdk, [ "sourceRoot", "overlay", "includeRoots", "libraryRoots" ]) || sdk.sourceRoot !== sdkRoot || sdk.overlay !== overlayPath ||
       !Array.isArray(sdk.includeRoots) || !sdk.includeRoots.length || !Array.isArray(sdk.libraryRoots) || !sdk.libraryRoots.length ||
       !Array.isArray(manifest.files) || manifest.files.length !== result.selectedFileCount || manifest.files.length > 50000 ||
       !Array.isArray(manifest.origins)) {
@@ -63,24 +63,24 @@ function windowsHostSdkInputs(windowsSdkRoot, pins) {
 
   const actualTree = walkTree(sdkRoot), files = new Map(), originCounts = new Map(); let inventoryBytes = 0;
   for (const row of manifest.files) {
-    if (!row || !hasExactBuildFields(row, ["path", "sha256", "bytes", "origins"]) || safeRelative(row.path) !== row.path ||
+    if (!row || !hasExactBuildFields(row, [ "path", "sha256", "bytes", "origins" ]) || safeRelative(row.path) !== row.path ||
         !/^[a-f0-9]{64}$/.test(row.sha256 || "") || !Number.isSafeInteger(row.bytes) || row.bytes < 0 ||
         !Array.isArray(row.origins) || !row.origins.length || row.origins.length > 128 ||
         (inventoryBytes += row.bytes) > (2 * 1024 ** 3)) {
       throw new Error("Windows host-SDK file inventory row is invalid");
     }
     const key = row.path.normalize("NFC").toLowerCase();
-    if (files.has(key)) {throw new Error("Windows host-SDK inventory has a case alias");}
+    if (files.has(key)) { throw new Error("Windows host-SDK inventory has a case alias"); }
     files.set(key, row);
     for (const origin of row.origins) {
       const packagePin = lock.packages[origin?.package];
-      if (!hasExactBuildFields(origin, ["package", "packageSha256", "member", "sha256", "bytes"]) ||
+      if (!hasExactBuildFields(origin, [ "package", "packageSha256", "member", "sha256", "bytes" ]) ||
           !/^[a-z0-9.-]{1,128}$/.test(origin.package || "") || !/^[a-f0-9]{64}$/.test(origin.packageSha256 || "") ||
           !packagePin || origin.packageSha256 !== packagePin.sha256 ||
           safeRelative(origin.member) !== origin.member || origin.sha256 !== row.sha256 || origin.bytes !== row.bytes) {
         throw new Error("Windows host-SDK source origin is malformed");
       }
-      const key = JSON.stringify({destination: row.path, ...origin}); originCounts.set(key, (originCounts.get(key) || 0) + 1);
+      const key = JSON.stringify({ destination: row.path, ...origin }); originCounts.set(key, (originCounts.get(key) || 0) + 1);
     }
   }
   if (actualTree.files.length !== files.size || actualTree.bytes !== inventoryBytes || manifest.origins.length > 100000) {
@@ -93,21 +93,21 @@ function windowsHostSdkInputs(windowsSdkRoot, pins) {
     }
   }
   for (const origin of manifest.origins) {
-    if (!hasExactBuildFields(origin, ["destination", "package", "packageSha256", "member", "sha256", "bytes"]) ||
+    if (!hasExactBuildFields(origin, [ "destination", "package", "packageSha256", "member", "sha256", "bytes" ]) ||
         safeRelative(origin.destination) !== origin.destination || !/^[a-f0-9]{64}$/.test(origin.sha256 || "")) {
       throw new Error("Windows host-SDK origin index is malformed");
     }
     const key = JSON.stringify(origin), count = originCounts.get(key) || 0;
-    if (!count) {throw new Error("Windows host-SDK origin index is not bound to a selected file");}
-    if (count === 1) {originCounts.delete(key);} else {originCounts.set(key, count - 1);}
+    if (!count) { throw new Error("Windows host-SDK origin index is not bound to a selected file"); }
+    if (count === 1) { originCounts.delete(key); } else { originCounts.set(key, count - 1); }
   }
-  if (originCounts.size) {throw new Error("Windows host-SDK selected file is missing a source origin");}
-  const metadataPins = /** @type {Array<[string,string]>} */ ([[resultPath, pins.resultSha256], [sdkPath, pins.descriptorSha256],
-    [filesPath, pins.filesSha256], [overlayPath, pins.overlaySha256]]);
-  for (const [file, expected] of metadataPins) {
-    if (fileHash(file) !== expected) {throw new Error("Windows host-SDK inputs changed during admission");}
+  if (originCounts.size) { throw new Error("Windows host-SDK selected file is missing a source origin"); }
+  const metadataPins = /** @type {Array<[string,string]>} */ ([[ resultPath, pins.resultSha256 ], [ sdkPath, pins.descriptorSha256 ],
+    [ filesPath, pins.filesSha256 ], [ overlayPath, pins.overlaySha256 ]]);
+  for (const [ file, expected ] of metadataPins) {
+    if (fileHash(file) !== expected) { throw new Error("Windows host-SDK inputs changed during admission"); }
   }
-  return {root, sdkRoot, resultPath, sdkPath, filesPath, overlayPath, pins: {...pins}, result, sdk, manifest, files, actualTree};
+  return { root, sdkRoot, resultPath, sdkPath, filesPath, overlayPath, pins: { ...pins }, result, sdk, manifest, files, actualTree };
 }
 
-module.exports = {windowsHostSdkInputs};
+module.exports = { windowsHostSdkInputs };

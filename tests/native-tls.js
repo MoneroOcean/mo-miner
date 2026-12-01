@@ -3,20 +3,20 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const nodeTls = require("node:tls");
-const {TLSSocket, connect} = require("../runtime/tls");
+const { TLSSocket, connect } = require("../runtime/tls");
 const fs = require("node:fs"), path = require("node:path");
-const {spawnSync} = require("node:child_process");
-const {extractCppBlock} = require("./common/cpp-source");
-const {tempDir} = require("./common/temp-dir");
+const { spawnSync } = require("node:child_process");
+const { extractCppBlock } = require("./common/cpp-source");
+const { tempDir } = require("./common/temp-dir");
 const compiler = process.env["CXX"] || "c++";
 
-test.describe("Native certificate verification diagnostics", {skip: process.platform !== "linux"}, () => {
+test.describe("Native certificate verification diagnostics", { skip: process.platform !== "linux" }, () => {
   test("production error mapping retains certificate failures and rejects unknown errors generically", (t) => {
     const directory = tempDir(t, "mom-tls-errors-");
     const source = fs.readFileSync(path.join(__dirname, "../runtime/tls.cpp"), "utf8");
-    const names = ["INVALID_PURPOSE", "INVALID_CA", "CERT_REVOKED", "CERT_REJECTED", "CERT_UNTRUSTED",
+    const names = [ "INVALID_PURPOSE", "INVALID_CA", "CERT_REVOKED", "CERT_REJECTED", "CERT_UNTRUSTED",
       "CERT_SIGNATURE_FAILURE", "UNABLE_TO_GET_ISSUER_CERT", "PATH_LENGTH_EXCEEDED", "CERT_CHAIN_TOO_LONG",
-      "CERT_HAS_EXPIRED", "CERT_NOT_YET_VALID", "DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN"];
+      "CERT_HAS_EXPIRED", "CERT_NOT_YET_VALID", "DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN" ];
     const file = path.join(directory, "errors.cpp"), executable = path.join(directory, "errors");
     fs.writeFileSync(file, "#include <openssl/x509_vfy.h>\n#include <cassert>\n#include <cstring>\n" +
       extractCppBlock(source, "const char *verificationCode(") + "int main(){\n" +
@@ -26,9 +26,9 @@ test.describe("Native certificate verification diagnostics", {skip: process.plat
       'assert(std::strcmp(verificationCode(X509_V_ERR_IP_ADDRESS_MISMATCH),"ERR_TLS_CERT_ALTNAME_INVALID")==0);\n' +
       'assert(std::strcmp(verificationCode(-1),"CERTIFICATE_VERIFY_FAILED")==0);\n}\n');
     /** @type {Array<[string, string[]]>} */
-    const commands = [[compiler, ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", file, "-o", executable]], [executable, []]];
-    for (const [command, args] of commands) {
-      const result = spawnSync(command, args, {encoding: "utf8", timeout: 30000});
+    const commands = [[ compiler, [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", file, "-o", executable ]], [ executable, []]];
+    for (const [ command, args ] of commands) {
+      const result = spawnSync(command, args, { encoding: "utf8", timeout: 30000 });
       assert.equal(result.status, 0, result.error?.message || result.stderr);
     }
   });
@@ -78,10 +78,10 @@ test.describe("Native certificate verification diagnostics", {skip: process.plat
       "assert(!verificationIp(\"::1%lo%eth0\"));",
       "}", "",
     ].join("\n"));
-    const result = spawnSync(compiler, ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", file, "-lcrypto", "-o", executable],
-      {encoding: "utf8", timeout: 30000});
+    const result = spawnSync(compiler, [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", file, "-lcrypto", "-o", executable ],
+      { encoding: "utf8", timeout: 30000 });
     assert.equal(result.status, 0, result.error?.message || result.stderr);
-    const run = spawnSync(executable, [], {encoding: "utf8", timeout: 30000});
+    const run = spawnSync(executable, [], { encoding: "utf8", timeout: 30000 });
     assert.equal(run.status, 0, run.error?.message || run.stderr);
   });
 
@@ -102,15 +102,15 @@ test.describe("Native certificate verification diagnostics", {skip: process.plat
       "assert(certificateFingerprint256(nullptr).empty()); X509_free(certificate);",
       "}", "",
     ].join("\n"));
-    const result = spawnSync(compiler, ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", file, "-lcrypto", "-o", executable],
-      {encoding: "utf8", timeout: 30000});
+    const result = spawnSync(compiler, [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", file, "-lcrypto", "-o", executable ],
+      { encoding: "utf8", timeout: 30000 });
     assert.equal(result.status, 0, result.error?.message || result.stderr);
-    const run = spawnSync(executable, [certificateFile], {encoding: "utf8", timeout: 30000});
+    const run = spawnSync(executable, [ certificateFile ], { encoding: "utf8", timeout: 30000 });
     assert.equal(run.status, 0, run.error?.message || run.stderr);
   });
 });
 
-test.describe("Native TLS adapter", {concurrency: false}, () => {
+test.describe("Native TLS adapter", { concurrency: false }, () => {
   /** @type {(event: string, value?: unknown) => void} */
   let dispatch;
   /** @type {unknown[]} */
@@ -123,88 +123,88 @@ test.describe("Native TLS adapter", {concurrency: false}, () => {
   let endings;
   /** @type {Record<string, unknown>} */
   const saved = {};
-  const names = ["__momTCPConnect", "__momTCPWrite", "__momTLSConfigure", "__momHandleClose", "__momTCPEnd"];
+  const names = [ "__momTCPConnect", "__momTCPWrite", "__momTLSConfigure", "__momHandleClose", "__momTCPEnd" ];
   test.beforeEach(() => {
-    names.forEach((name) => {saved[name] = Reflect.get(globalThis, name);});
+    names.forEach((name) => { saved[name] = Reflect.get(globalThis, name); });
     configuration = []; writes = []; closes = []; endings = [];
-    globalThis.__momTCPConnect = (_host, _port, callback) => {dispatch = callback; return 9;};
-    globalThis.__momTLSConfigure = (...args) => {configuration = args;};
-    globalThis.__momTCPWrite = (_id, data) => {writes.push(Buffer.from(data).toString()); return true;};
-    globalThis.__momHandleClose = (id) => {closes.push(id);};
-    globalThis.__momTCPEnd = (id) => {endings.push(id);};
+    globalThis.__momTCPConnect = (_host, _port, callback) => { dispatch = callback; return 9; };
+    globalThis.__momTLSConfigure = (...args) => { configuration = args; };
+    globalThis.__momTCPWrite = (_id, data) => { writes.push(Buffer.from(data).toString()); return true; };
+    globalThis.__momHandleClose = (id) => { closes.push(id); };
+    globalThis.__momTCPEnd = (id) => { endings.push(id); };
   });
   test.afterEach(() => {
     names.forEach((name) => {
-      if (saved[name] === undefined) {Reflect.deleteProperty(globalThis, name);} else {Reflect.set(globalThis, name, saved[name]);}
+      if (saved[name] === undefined) { Reflect.deleteProperty(globalThis, name); } else { Reflect.set(globalThis, name, saved[name]); }
     });
   });
-  function socket() {return new TLSSocket({host: "127.0.0.1", port: 1234});}
+  function socket() { return new TLSSocket({ host: "127.0.0.1", port: 1234 }); }
 
   function secure(authorized = true, authorizationError = "", fingerprint256 = "") {
-    dispatch("secureConnect", {authorized, authorizationError, fingerprint256});
+    dispatch("secureConnect", { authorized, authorizationError, fingerprint256 });
   }
 
   test("default certificate verification is enabled without implicit SNI", () => {
-    socket(); assert.deepEqual(configuration, [9, "127.0.0.1", "", true, null]);
+    socket(); assert.deepEqual(configuration, [ 9, "127.0.0.1", "", true, null ]);
   });
   test("verification can only be disabled explicitly", () => {
-    const client = new TLSSocket({host: "127.0.0.1", port: 1234, rejectUnauthorized: false});
+    const client = new TLSSocket({ host: "127.0.0.1", port: 1234, rejectUnauthorized: false });
     assert.equal(client.encrypted, true);
     assert.equal(configuration[3], false);
   });
   test("explicit servername controls both SNI and verified peer identity", () => {
-    const client = new TLSSocket({host: "127.0.0.1", port: 1234, servername: "pool.example"});
+    const client = new TLSSocket({ host: "127.0.0.1", port: 1234, servername: "pool.example" });
     assert.equal(client.encrypted, true);
-    assert.deepEqual(configuration.slice(1, 3), ["pool.example", "pool.example"]);
+    assert.deepEqual(configuration.slice(1, 3), [ "pool.example", "pool.example" ]);
   });
   test("custom CA text and Buffer arrays preserve PEM contents", () => {
-    const client = new TLSSocket({host: "127.0.0.1", port: 1234, ca: ["first", Buffer.from("second")]});
+    const client = new TLSSocket({ host: "127.0.0.1", port: 1234, ca: [ "first", Buffer.from("second") ]});
     assert.equal(client.encrypted, true);
     assert.equal(configuration[4], "first\nsecond");
   });
   test("typed-array and DataView CAs preserve their exact byte ranges", () => {
-    const first = Uint8Array.from([120, 102, 105, 114, 115, 116, 121]);
+    const first = Uint8Array.from([ 120, 102, 105, 114, 115, 116, 121 ]);
     const typed = new Uint8Array(first.buffer, 1, 5);
-    const firstClient = new TLSSocket({host: "127.0.0.1", port: 1234, ca: typed});
+    const firstClient = new TLSSocket({ host: "127.0.0.1", port: 1234, ca: typed });
     assert.equal(firstClient.encrypted, true);
     assert.equal(configuration[4], "first");
-    const second = Uint8Array.from([120, 115, 101, 99, 111, 110, 100, 121]);
+    const second = Uint8Array.from([ 120, 115, 101, 99, 111, 110, 100, 121 ]);
     const view = new DataView(second.buffer, 1, 6);
-    const secondClient = new TLSSocket({host: "127.0.0.1", port: 1234, ca: view});
+    const secondClient = new TLSSocket({ host: "127.0.0.1", port: 1234, ca: view });
     assert.equal(secondClient.encrypted, true);
     assert.equal(configuration[4], "second");
   });
   test("invalid CA types fail and release the pending TCP handle", () => {
-    assert.throws(() => new TLSSocket({host: "127.0.0.1", port: 1234,
-      ca: /** @type {string} */ (/** @type {unknown} */ (42))}), TypeError);
-    assert.deepEqual(closes, [9]);
+    assert.throws(() => new TLSSocket({ host: "127.0.0.1", port: 1234,
+      ca: /** @type {string} */ (/** @type {unknown} */ (42)) }), TypeError);
+    assert.deepEqual(closes, [ 9 ]);
   });
   test("native TLS initialization failures release pending TCP ownership", () => {
-    globalThis.__momTLSConfigure = () => {throw new Error("configuration failed");};
-    assert.throws(socket, /configuration failed/); assert.deepEqual(closes, [9]);
+    globalThis.__momTLSConfigure = () => { throw new Error("configuration failed"); };
+    assert.throws(socket, /configuration failed/); assert.deepEqual(closes, [ 9 ]);
   });
   test("writes queued before and during TCP connect cannot precede secureConnect", () => {
     const client = socket(); client.write("before");
     client.on("connect", () => client.write("during"));
     dispatch("connect"); assert.deepEqual(writes, []); assert.equal(client.connecting, false);
-    secure(); assert.deepEqual(writes, ["before", "during"]); assert.equal(client.authorized, true);
+    secure(); assert.deepEqual(writes, [ "before", "during" ]); assert.equal(client.authorized, true);
   });
   test("getPeerCertificate is empty until secureConnect and exposes the SHA-256 pin before listeners", () => {
     const client = socket(), fingerprint256 = "AA:BB";
     let observed;
     assert.deepEqual(client.getPeerCertificate(), {});
-    client.once("secureConnect", () => {observed = client.getPeerCertificate();});
+    client.once("secureConnect", () => { observed = client.getPeerCertificate(); });
     secure(true, "", fingerprint256);
-    assert.deepEqual(observed, {fingerprint256});
-    assert.deepEqual(client.getPeerCertificate(), {fingerprint256});
+    assert.deepEqual(observed, { fingerprint256 });
+    assert.deepEqual(client.getPeerCertificate(), { fingerprint256 });
   });
   test("missing peer fingerprint remains visibly absent for fail-closed pin checks", () => {
     const client = socket();
     secure(true, "");
-    assert.deepEqual(client.getPeerCertificate(), {fingerprint256: ""});
+    assert.deepEqual(client.getPeerCertificate(), { fingerprint256: "" });
   });
   test("TLS connect callback waits for authentication, not raw TCP", () => {
-    let count = 0; connect({host: "127.0.0.1", port: 1234}, () => count++);
+    let count = 0; connect({ host: "127.0.0.1", port: 1234 }, () => count++);
     dispatch("connect"); assert.equal(count, 0); secure(); assert.equal(count, 1);
   });
   test("unauthorized but explicitly permitted connections retain failure metadata", () => {
@@ -214,13 +214,13 @@ test.describe("Native TLS adapter", {concurrency: false}, () => {
   });
   test("certificate rejection metadata is observable on the failed socket", () => {
     const client = socket(); client.on("error", () => undefined);
-    dispatch("error", Object.assign(new Error("certificate failed"), {authorizationError: "CERT_HAS_EXPIRED"}));
+    dispatch("error", Object.assign(new Error("certificate failed"), { authorizationError: "CERT_HAS_EXPIRED" }));
     assert.equal(client.authorizationError, "CERT_HAS_EXPIRED"); assert.equal(client.ready(), false);
   });
   test("end waits for authentication and all pre-handshake writes", () => {
     const client = socket(); client.end("final"); dispatch("connect");
     assert.deepEqual(writes, []); assert.deepEqual(endings, []);
-    secure(); assert.deepEqual(writes, ["final"]); assert.deepEqual(endings, [9]);
+    secure(); assert.deepEqual(writes, [ "final" ]); assert.deepEqual(endings, [ 9 ]);
   });
   test("cancelling a handshake cannot resurrect it through a stale secure event", () => {
     const client = socket(); client.write("secret"); client.destroy(); secure();
@@ -231,7 +231,7 @@ test.describe("Native TLS adapter", {concurrency: false}, () => {
     client.on("secureConnect", () => secureCount++); client.on("connect", () => connectCount++);
     client.on("close", () => closeCount++);
     dispatch("close", false); secure(); dispatch("connect"); dispatch("close", false);
-    assert.deepEqual([secureCount, connectCount, closeCount], [0, 0, 1]);
+    assert.deepEqual([ secureCount, connectCount, closeCount ], [ 0, 0, 1 ]);
     assert.deepEqual(writes, []);
   });
   test("application data before authentication is an explicit fatal bridge error", () => {

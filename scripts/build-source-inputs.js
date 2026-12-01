@@ -1,9 +1,9 @@
 "use strict";
 
-const fs = require("node:fs"), path = require("node:path"), {createHash} = require("node:crypto");
-const {isDeepStrictEqual} = require("node:util");
+const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto");
+const { isDeepStrictEqual } = require("node:util");
 
-const includeOptions = ["-idirafter", "-isystem", "-iquote", "-imsvc", "-I"];
+const includeOptions = [ "-idirafter", "-isystem", "-iquote", "-imsvc", "-I" ];
 
 /** Extract explicit include directories and CUDA's implied include directory from compiler argv.
  * @param {string[]} args */
@@ -18,7 +18,7 @@ function compilerIncludePaths(args) {
     const option = includeOptions.find(flag => arg.startsWith(flag));
     if (option) {
       const selected = arg === option ? args[++index] : arg.slice(option.length);
-      if (selected) {paths.push(selected);}
+      if (selected) { paths.push(selected); }
     }
   }
   return paths;
@@ -39,8 +39,8 @@ function buildPathsOverlap(left, right) {
 /** Optional include flags may point to missing paths; other filesystem errors block caching.
  * @param {string} directory */
 function isBuildIncludeDirectory(directory) {
-  try {return fs.statSync(directory).isDirectory();} catch (error) {
-    if (!(error instanceof Error) || !("code" in error) || !["ENOENT", "ENOTDIR"].includes(String(error.code))) {throw error;}
+  try { return fs.statSync(directory).isDirectory(); } catch (error) {
+    if (!(error instanceof Error) || !("code" in error) || ![ "ENOENT", "ENOTDIR" ].includes(String(error.code))) { throw error; }
     return false;
   }
 }
@@ -61,41 +61,43 @@ function nativeBuildJobs(environment = process.env) {
 function fileHash(file) {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
   try {
-    const before = fs.fstatSync(fd, {bigint: true});
-    if (!before.isFile()) {throw new Error("Build input is not a regular file: " + file);}
+    const before = fs.fstatSync(fd, { bigint: true });
+    if (!before.isFile()) { throw new Error("Build input is not a regular file: " + file); }
     const buffer = Buffer.allocUnsafe(64 << 10), hash = createHash("sha256");
     let bytes = 0n;
     while (bytes <= before.size) {
       const remaining = before.size - bytes + 1n;
       const size = fs.readSync(fd, buffer, 0, Number(remaining < BigInt(buffer.length) ? remaining : BigInt(buffer.length)), null);
-      if (!size) {break;}
+      if (!size) { break; }
       bytes += BigInt(size); hash.update(buffer.subarray(0, size));
     }
-    const after = fs.fstatSync(fd, {bigint: true});
+    const after = fs.fstatSync(fd, { bigint: true });
     if (bytes !== before.size || after.size !== before.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) {
       throw new Error("Build input changed while hashing: " + file);
     }
     return hash.digest("hex");
-  } finally {fs.closeSync(fd);}
+  } finally { fs.closeSync(fd); }
 }
 
 /** Inventory a bounded regular-file tree. Directory records are optional because some SDK
  * receipts bind empty directories while others intentionally bind only regular files.
  * @param {string} root @param {{maxFiles: number, maxBytes: number, maxEntries?: number, directoryRecords?: boolean, label: string}} options */
-function inventoryRegularFileTree(root, {maxFiles, maxBytes, maxEntries = Infinity, directoryRecords = false, label}) {
+function inventoryRegularFileTree(root,
+  { maxFiles, maxBytes, maxEntries = Infinity, directoryRecords = false, label }) {
   const files = Object.create(null), digest = createHash("sha256"); let count = 0, entries = 0, bytes = 0;
   /** @param {string} directory */
   function visit(directory) {
     const stat = fs.lstatSync(directory);
-    if (!stat.isDirectory()) {throw new Error(label + " contains a non-directory path");}
-    for (const entry of fs.readdirSync(directory, {withFileTypes: true}).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!stat.isDirectory()) { throw new Error(label + " contains a non-directory path"); }
+    for (const entry of fs.readdirSync(directory,
+      { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       const file = path.join(directory, entry.name), relative = path.relative(root, file).split(path.sep).join("/");
       if (!relative || relative.length > 4096 || /[\\\0\r\n]/.test(relative) || Array.from(relative).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {
         throw new Error(label + " has an invalid path");
       }
-      if (++entries > maxEntries) {throw new Error(label + " has too many entries");}
+      if (++entries > maxEntries) { throw new Error(label + " has too many entries"); }
       if (entry.isDirectory()) {
-        if (directoryRecords) {digest.update(relative + "\0<directory>\n");}
+        if (directoryRecords) { digest.update(relative + "\0<directory>\n"); }
         visit(file); continue;
       }
       const child = fs.lstatSync(file);
@@ -106,14 +108,14 @@ function inventoryRegularFileTree(root, {maxFiles, maxBytes, maxEntries = Infini
     }
   }
   visit(root);
-  if (!count) {throw new Error(label + " is empty");}
-  return {files, count, bytes, sha256: digest.digest("hex")};
+  if (!count) { throw new Error(label + " is empty"); }
+  return { files, count, bytes, sha256: digest.digest("hex") };
 }
 
 /** Keep directory names in code-unit order for build receipts and cache keys.
  * @param {string} directory */
 function sortedBuildEntries(directory) {
-  return fs.readdirSync(directory, {withFileTypes: true}).sort((a, b) =>
+  return fs.readdirSync(directory, { withFileTypes: true }).sort((a, b) =>
     a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 }
 
@@ -122,20 +124,20 @@ function sortedBuildEntries(directory) {
 function walk(directory, visit) {
   for (const entry of sortedBuildEntries(directory)) {
     const file = path.join(directory, entry.name);
-    if (entry.isDirectory()) {walk(file, visit);} else {visit(file);}
+    if (entry.isDirectory()) { walk(file, visit); } else { visit(file); }
   }
 }
 
-const engineeringGraph = ["binding.gyp", "runtime/system-driver.h", "scripts/linux-build-state.js", "scripts/build-source-inputs.js",
+const engineeringGraph = [ "binding.gyp", "runtime/system-driver.h", "scripts/linux-build-state.js", "scripts/build-source-inputs.js",
   "scripts/build-helpers.sh", "scripts/build-environment.js", "scripts/cpu-cflags.sh", "scripts/cpu-optflags.sh",
   "scripts/cpu-feature.sh", "scripts/cxx-combined.sh", "scripts/cxx-adaptivecpp.sh", "scripts/cxx-oneapi.sh",
-  "scripts/combined-build.sh", "scripts/adaptivecpp-entrypoint.sh", "scripts/multicompiler-entrypoint.sh"];
+  "scripts/combined-build.sh", "scripts/adaptivecpp-entrypoint.sh", "scripts/multicompiler-entrypoint.sh" ];
 
 /** Source membership and contents, not mtimes: added/removed headers and backdated edits
  * invalidate a receipt too. Application JS is deliberately absent from Engineering inputs.
  * @param {string} root @param {readonly string[]} [directories] @param {readonly string[]} [leaves] */
-function sourceInputs(root, directories = ["native", "sycl", "xmrig"], leaves = engineeringGraph) {
-  if (!path.isAbsolute(root) || [...directories, ...leaves].some(name => typeof name !== "string" ||
+function sourceInputs(root, directories = [ "native", "sycl", "xmrig" ], leaves = engineeringGraph) {
+  if (!path.isAbsolute(root) || [ ...directories, ...leaves ].some(name => typeof name !== "string" ||
       /[\\:\0]/.test(name) || name.split("/").some(part => !part || part === "." || part === ".."))) {
     throw new Error("Build sources need an absolute root and explicit relative input names");
   }
@@ -143,25 +145,27 @@ function sourceInputs(root, directories = ["native", "sycl", "xmrig"], leaves = 
   const files = {};
   for (const directory of directories) {
     const source = path.join(root, directory);
-    if (!fs.lstatSync(source).isDirectory()) {throw new Error("Build source root is not a real directory: " + source);}
-    walk(source, file => {files[path.relative(root, file).split(path.sep).join("/")] = fileHash(file);});
+    if (!fs.lstatSync(source).isDirectory()) {
+      throw new Error("Build source root is not a real directory: " + source);
+    }
+    walk(source, file => { files[path.relative(root, file).split(path.sep).join("/")] = fileHash(file); });
   }
-  const graph = Object.fromEntries(leaves.map(name => [name, fileHash(path.join(root, name))]));
-  for (const [name, value] of Object.entries(files)) {if (/\.gypi?$/.test(name)) {graph[name] = value;}}
-  return {files, graph};
+  const graph = Object.fromEntries(leaves.map(name => [ name, fileHash(path.join(root, name)) ]));
+  for (const [ name, value ] of Object.entries(files)) { if (/\.gypi?$/.test(name)) { graph[name] = value; } }
+  return { files, graph };
 }
 
 /** Native kernel/Core caches share content tracking, but exclude the fresh AOT controller.
  * Include the whole selected source subtree so newly introduced conditional headers count.
  * @param {string} root @param {"cpu" | "gpu"} kind */
 function nativeSourceInputs(root, kind) {
-  if (!["cpu", "gpu"].includes(kind)) {throw new Error("Unknown native source scope");}
-  const common = ["binding.gyp", "package.json", "scripts/build-source-inputs.js", "scripts/native-object-cache.js"];
-  const leaves = kind === "cpu" ? ["scripts/build-native-core.js", "scripts/build-native-windows-core.js",
+  if (![ "cpu", "gpu" ].includes(kind)) { throw new Error("Unknown native source scope"); }
+  const common = [ "binding.gyp", "package.json", "scripts/build-source-inputs.js", "scripts/native-object-cache.js" ];
+  const leaves = kind === "cpu" ? [ "scripts/build-native-core.js", "scripts/build-native-windows-core.js",
     "scripts/windows-incremental-build.ps1", "scripts/windows-msbuild-cache.ps1",
     "scripts/native-gpu-table.js", "scripts/native-compiler-isolation.js", "scripts/native-audit.js", "sycl/lib.h",
-    "scripts/cpu-cflags.sh", "scripts/cpu-optflags.sh", "scripts/cpu-feature.sh"] :
-    ["scripts/native-gpu-build.js", "scripts/build-native-gpu.js", "scripts/build-native-windows-gpu.js", "scripts/native-windows-wrapper.js",
+    "scripts/cpu-cflags.sh", "scripts/cpu-optflags.sh", "scripts/cpu-feature.sh" ] :
+    [ "scripts/native-gpu-build.js", "scripts/build-native-gpu.js", "scripts/build-native-windows-gpu.js", "scripts/native-windows-wrapper.js",
       "scripts/build-native-windows-controller.js", "scripts/build-native-release.js", "scripts/build-environment.js",
       "runtime/adaptivecpp-static.patch", "runtime/adaptivecpp-jit.patch",
       "tests/native/dpcpp-static/static-windows.h", "scripts/native-gpu-table.js",
@@ -172,17 +176,18 @@ function nativeSourceInputs(root, kind) {
       "scripts/native-dpcpp-pins.js", "scripts/native-comgr-inputs.js", "scripts/native-resources.js", "scripts/native-jit-headers.js",
       "scripts/native-cuda-images.js", "scripts/native-cuda-images.cpp", "scripts/native-linux-sysroot.js",
       "scripts/check-portable-opencl.js", "scripts/cxx-combined.sh", "scripts/combined-build.sh", "runtime/driver-library.cpp",
-      "runtime/compiler-gate.cpp", "runtime/system-driver.h", "runtime/static-constructors.ld"];
+      "runtime/compiler-gate.cpp", "runtime/system-driver.h", "runtime/static-constructors.ld" ];
   // Kernels also include shared native headers (constants, job bounds, JIT headers and CPU
   // scheduling). Inventory that whole tree, including future conditional headers, in both lanes.
-  return sourceInputs(root, kind === "cpu" ? ["native", "xmrig"] : ["sycl", "native", "xmrig"], [...common, ...leaves]);
+  return sourceInputs(root, kind === "cpu" ? [ "native", "xmrig" ] : [ "sycl", "native", "xmrig" ],
+    [ ...common, ...leaves ]);
 }
 
 /** A changed or legacy receipt must request a rebuild, never bless cached objects with a new
  * timestamp/hash. Keep diagnostics bounded; formatting large source diffs can itself OOM.
  * @param {unknown} expected @param {ReturnType<typeof sourceInputs>} actual @param {string} label */
 function verifySourceInputs(expected, actual, label) {
-  if (!isDeepStrictEqual(expected, actual)) {throw new Error(label + " source inputs are stale or missing; rebuild this component");}
+  if (!isDeepStrictEqual(expected, actual)) { throw new Error(label + " source inputs are stale or missing; rebuild this component"); }
 }
 
 /** @param {import("node:fs").Stats} a @param {import("node:fs").Stats} b */
@@ -198,33 +203,33 @@ function readBuildBytes(file, maximum = 8 << 20, expected) {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
   try {
     const stat = fs.fstatSync(fd);
-    if (expected && !sameBuildFile(stat, expected)) {throw new Error("Build receipt changed before admission: " + file);}
+    if (expected && !sameBuildFile(stat, expected)) { throw new Error("Build receipt changed before admission: " + file); }
     if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > (256 << 20) || !stat.isFile() || stat.size < 1 || stat.size > maximum) {
       throw new Error("Invalid or excessive build receipt: " + file);
     }
     const data = Buffer.alloc(stat.size + 1);
     let size = 0;
-    for (let n; size < data.length && (n = fs.readSync(fd, data, size, data.length - size, null));) {size += n;}
+    for (let n; size < data.length && (n = fs.readSync(fd, data, size, data.length - size, null));) { size += n; }
     const after = fs.fstatSync(fd);
     if (size !== stat.size || !sameBuildFile(stat, after)) {
       throw new Error("Build receipt changed during admission: " + file);
     }
     return data.subarray(0, size);
-  } finally {fs.closeSync(fd);}
+  } finally { fs.closeSync(fd); }
 }
 
 /** @param {string} file @param {number} [maximum] */
-function readBuildText(file, maximum = 8 << 20) {return readBuildBytes(file, maximum).toString("utf8");}
+function readBuildText(file, maximum = 8 << 20) { return readBuildBytes(file, maximum).toString("utf8"); }
 
 /** @param {string} file @param {number} [maximum] */
-function readBuildJson(file, maximum) {return JSON.parse(readBuildText(file, maximum));}
+function readBuildJson(file, maximum) { return JSON.parse(readBuildText(file, maximum)); }
 
 /** Retain the digest of the bytes actually parsed so callers can compare it with a receipt pin.
  * @param {string} file @param {number} [maximum] @param {{sha256:string, message:string}} [pin] */
 function readBuildJsonSnapshot(file, maximum, pin) {
   const bytes = readBuildBytes(file, maximum), sha256 = createHash("sha256").update(bytes).digest("hex");
-  if (pin && sha256 !== pin.sha256) {throw new Error(pin.message);}
-  return {value: JSON.parse(bytes.toString("utf8")), sha256};
+  if (pin && sha256 !== pin.sha256) { throw new Error(pin.message); }
+  return { value: JSON.parse(bytes.toString("utf8")), sha256 };
 }
 
 /** @param {unknown} value @param {readonly string[]} keys @param {string} label */
@@ -238,16 +243,16 @@ function requireBuildFields(value, keys, label) {
 /** Compare field names directly because JSON keys may contain delimiter characters.
  * @param {unknown} value @param {readonly string[]} keys @returns {boolean} */
 function hasExactBuildFields(value, keys) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {return false;}
+  if (!value || typeof value !== "object" || Array.isArray(value)) { return false; }
   const actual = Object.keys(value).sort();
-  return actual.length === keys.length && [...keys].sort().every((key, index) => key === actual[index]);
+  return actual.length === keys.length && [ ...keys ].sort().every((key, index) => key === actual[index]);
 }
 
 /** Admit an exact local file path before opening producer state or tools.
  * @param {string} file @param {string} label @param {number} [maximum] */
 function canonicalBuildFile(file, label, maximum = 8 << 20) {
-  if (typeof file !== "string") {throw new Error(label + " path is invalid");}
-  const stat = fs.lstatSync(file, {throwIfNoEntry: false});
+  if (typeof file !== "string") { throw new Error(label + " path is invalid"); }
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (!stat?.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > maximum || fs.realpathSync(file) !== file) {
     throw new Error(label + " is not a bounded canonical regular file: " + file);
   }
@@ -263,14 +268,14 @@ function readCanonicalBuildJson(file, maximum, label) {
     throw new Error(label + " changed during admission");
   }
   let value;
-  try {value = JSON.parse(bytes.toString("utf8"));} catch (error) {throw new Error(label + " is invalid JSON", {cause: error});}
-  return {value, sha256, identity};
+  try { value = JSON.parse(bytes.toString("utf8")); } catch (error) { throw new Error(label + " is invalid JSON", { cause: error }); }
+  return { value, sha256, identity };
 }
 
 /** @param {string} directory @param {string} label @param {boolean} [allowMissing] */
 function canonicalBuildDirectory(directory, label, allowMissing = false) {
-  const stat = fs.lstatSync(directory, {throwIfNoEntry: false});
-  if (!stat && allowMissing) {return false;}
+  const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
+  if (!stat && allowMissing) { return false; }
   if (!stat?.isDirectory() || fs.realpathSync(directory) !== directory) {
     throw new Error(label + " is not a canonical directory: " + directory);
   }
@@ -281,13 +286,13 @@ function canonicalBuildDirectory(directory, label, allowMissing = false) {
  * @param {string} directory @param {readonly string[]} expected */
 function hasBuildDirectoryEntries(directory, expected) {
   const remaining = new Set(expected);
-  if (remaining.size !== expected.length) {return false;}
+  if (remaining.size !== expected.length) { return false; }
   const handle = fs.opendirSync(directory);
   try {
     for (let entry; (entry = handle.readSync()) !== null;) {
-      if (!remaining.delete(entry.name)) {return false;}
+      if (!remaining.delete(entry.name)) { return false; }
     }
-  } finally {handle.closeSync();}
+  } finally { handle.closeSync(); }
   return remaining.size === 0;
 }
 
@@ -303,7 +308,7 @@ function verifyBuildDirectoryEntries(directory, expected, label) {
 function verifyStableBuildBytes(file, expected, label) {
   const before = canonicalBuildFile(file, label);
   const stale = label + " is stale or changed; preserve it for inspection";
-  if (before.size !== expected.length) {throw new Error(stale);}
+  if (before.size !== expected.length) { throw new Error(stale); }
   const bytes = readBuildBytes(file, before.size, before);
   const after = canonicalBuildFile(file, label);
   if (!sameBuildFile(before, after) || !bytes.equals(expected)) {
@@ -322,32 +327,32 @@ function verifyStableBuildJson(file, expected, label) {
  * NMake (-MV) quotes paths containing spaces and preserves Windows backslashes verbatim.
  * @param {string} text @param {string} base @param {"make" | "nmake"} [format] @returns {string[] | null} */
 function buildDependencies(text, base, format = "make") {
-  if (text.length > (4 << 20) || !path.isAbsolute(base) || !["make", "nmake"].includes(format)) {return null;}
+  if (text.length > (4 << 20) || !path.isAbsolute(base) || ![ "make", "nmake" ].includes(format)) { return null; }
   const unfolded = text.replace(/\\\r?\n/g, " "), gyp = unfolded.match(/^deps_[^\n]*?\s*:=([^\n]*)/m);
-  if (gyp && format !== "make") {return null;}
-  const bodies = gyp ? [gyp[1] || ""] : unfolded.trim().split(/\r?\n/).filter(line => !/^cmd_[^\n]*?\s*:=/.test(line))
+  if (gyp && format !== "make") { return null; }
+  const bodies = gyp ? [ gyp[1] || "" ] : unfolded.trim().split(/\r?\n/).filter(line => !/^cmd_[^\n]*?\s*:=/.test(line))
     .map(line => line.match(/^(?:[A-Za-z]:)?(?:\\.|[^:\n])+:(?!=)[ \t]*(.*)$/)?.[1]);
-  if (bodies.some(body => body === undefined || /[$\0]|(?:^|[^\\])#/.test(body))) {return null;}
+  if (bodies.some(body => body === undefined || /[$\0]|(?:^|[^\\])#/.test(body))) { return null; }
   if (format === "nmake") {
     const body = bodies.join(" "), tokens = [], expression = /"([^"\r\n]+)"|([^\s"]+)/g;
     let end = 0, match;
     while ((match = expression.exec(body)) !== null) {
-      if ((match.index === end && end !== 0) || /\S/.test(body.slice(end, match.index))) {return null;}
+      if ((match.index === end && end !== 0) || /\S/.test(body.slice(end, match.index))) { return null; }
       tokens.push(match[1] || match[2] || ""); end = expression.lastIndex;
     }
-    if (!tokens.length || tokens.length > 65536 || /\S/.test(body.slice(end))) {return null;}
-    return [...new Set(tokens.map(token => path.resolve(base, token)))];
+    if (!tokens.length || tokens.length > 65536 || /\S/.test(body.slice(end))) { return null; }
+    return [ ...new Set(tokens.map(token => path.resolve(base, token))) ];
   }
   const tokens = bodies.join(" ").match(/(?:\\.|[^\s])+/g) || [];
-  if (!tokens.length || tokens.length > 65536) {return null;}
-  return [...new Set(tokens.map(token => path.resolve(base, token.replace(/\\(.)/g, "$1"))))];
+  if (!tokens.length || tokens.length > 65536) { return null; }
+  return [ ...new Set(tokens.map(token => path.resolve(base, token.replace(/\\(.)/g, "$1")))) ];
 }
 
 /** Capture only explicitly selected files; no SDK/build-directory traversal.
  * @param {string[]} files @returns {Record<string, string>} */
 function buildFileInputs(files) {
-  if (files.length > 65536 || files.some(file => !path.isAbsolute(file) || /[\r\n\0]/.test(file))) {throw new Error("SDK build inputs must be bounded absolute file paths");}
-  return Object.fromEntries([...new Set(files)].sort().map(file => [file, fileHash(file)]));
+  if (files.length > 65536 || files.some(file => !path.isAbsolute(file) || /[\r\n\0]/.test(file))) { throw new Error("SDK build inputs must be bounded absolute file paths"); }
+  return Object.fromEntries([ ...new Set(files) ].sort().map(file => [ file, fileHash(file) ]));
 }
 
 /** Freeze newly discovered SDK headers after compilation, rejecting inputs changed mid-build.
@@ -357,24 +362,24 @@ function buildFileInputs(files) {
  * @param {string[]} depfiles @param {string} repo @param {string} output @param {number} startedAt
  * @param {Record<string, string>} initial */
 function completeBuildInputs(depfiles, repo, output, startedAt, initial) {
-  const files = new Set(Object.keys(initial)), roots = [repo, output].map(root => fs.realpathSync(root) + path.sep);
+  const files = new Set(Object.keys(initial)), roots = [ repo, output ].map(root => fs.realpathSync(root) + path.sep);
   for (const file of depfiles) {
     const deps = buildDependencies(readBuildText(file, 4 << 20), repo);
-    if (!deps?.length) {throw new Error("Incomplete native compiler dependency graph");}
+    if (!deps?.length) { throw new Error("Incomplete native compiler dependency graph"); }
     for (const dependency of deps) {
       const real = fs.realpathSync(dependency);
-      if (!roots.some(root => real.startsWith(root))) {files.add(real);}
+      if (!roots.some(root => real.startsWith(root))) { files.add(real); }
     }
   }
-  const current = buildFileInputs([...files]);
-  for (const [file, hash] of Object.entries(initial)) {if (current[file] !== hash) {throw new Error("Native SDK input changed during compilation: " + file);}}
+  const current = buildFileInputs([ ...files ]);
+  for (const [ file, hash ] of Object.entries(initial)) { if (current[file] !== hash) { throw new Error("Native SDK input changed during compilation: " + file); } }
   for (const file of files) {
-    if (!Object.hasOwn(initial, file) && fs.statSync(file).ctimeMs > startedAt) {throw new Error("New native SDK dependency changed during compilation: " + file);}
+    if (!Object.hasOwn(initial, file) && fs.statSync(file).ctimeMs > startedAt) { throw new Error("New native SDK dependency changed during compilation: " + file); }
   }
   return current;
 }
 
-module.exports = {compilerIncludePaths, containsBuildPath, buildPathsOverlap, isBuildIncludeDirectory, nativeBuildJobs, fileHash, inventoryRegularFileTree, sortedBuildEntries, walk, sourceInputs, nativeSourceInputs, verifySourceInputs, readBuildBytes, readBuildJson, readBuildText,
+module.exports = { compilerIncludePaths, containsBuildPath, buildPathsOverlap, isBuildIncludeDirectory, nativeBuildJobs, fileHash, inventoryRegularFileTree, sortedBuildEntries, walk, sourceInputs, nativeSourceInputs, verifySourceInputs, readBuildBytes, readBuildJson, readBuildText,
   hasExactBuildFields, requireBuildFields, canonicalBuildFile, readBuildJsonSnapshot, readCanonicalBuildJson, canonicalBuildDirectory, hasBuildDirectoryEntries,
   verifyBuildDirectoryEntries, verifyStableBuildBytes, verifyStableBuildJson,
-  buildDependencies, buildFileInputs, completeBuildInputs};
+  buildDependencies, buildFileInputs, completeBuildInputs };

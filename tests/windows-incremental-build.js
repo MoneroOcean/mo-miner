@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const {spawnSync} = require("node:child_process");
+const { spawnSync } = require("node:child_process");
 const test = require("node:test");
 
 const repo = path.resolve(__dirname, "..");
@@ -13,14 +13,14 @@ const helper = path.join(repo, "scripts/windows-incremental-build.ps1");
 // Run a PowerShell driver and return its stdout; the test fails unless the driver exits 0.
 /** @param {string} driver @param {string} [cwd] */
 function runPowerShellDriver(driver, cwd) {
-  const args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver];
-  const result = spawnSync("powershell.exe", args, {encoding: "utf8", windowsHide: true, timeout: 30000, cwd});
+  const args = [ "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver ];
+  const result = spawnSync("powershell.exe", args, { encoding: "utf8", windowsHide: true, timeout: 30000, cwd });
   assert.equal(result.error, undefined, result.stdout + result.stderr);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   return result.stdout;
 }
 
-test.describe("Windows incremental builds", {concurrency: false}, () => {
+test.describe("Windows incremental builds", { concurrency: false }, () => {
   test("PowerShell 5 build setup replaces inherited module paths before npm handling", () => {
     const source = fs.readFileSync(helper, "utf8");
     const setup = source.slice(source.indexOf("function Initialize-MomBuildEnvironment"));
@@ -30,13 +30,13 @@ test.describe("Windows incremental builds", {concurrency: false}, () => {
     assert.match(setup.slice(0, modulePath), /\$PSVersionTable\.PSVersion\.Major -eq 5/u);
   });
 
-  test("PowerShell 5 module imports work with a poisoned inherited module path", {skip: process.platform !== "win32"}, () => {
+  test("PowerShell 5 module imports work with a poisoned inherited module path", { skip: process.platform !== "win32" }, () => {
     /** @param {string} value */
     const quote = value => "'" + value.replaceAll("'", "''") + "'";
-    const environment = {...process.env};
+    const environment = { ...process.env };
     delete environment["npm_package_json"];
     for (const key of Object.keys(environment)) {
-      if (key.toUpperCase() === "PSMODULEPATH") {delete environment[key];}
+      if (key.toUpperCase() === "PSMODULEPATH") { delete environment[key]; }
     }
     environment["PSModulePath"] = "C:\\PowerShell 7\\Modules";
     const command = [
@@ -50,8 +50,8 @@ test.describe("Windows incremental builds", {concurrency: false}, () => {
       "if ($hash.Hash -notmatch '^[0-9A-F]{64}$') { throw 'Get-FileHash did not return a SHA-256 digest.' }",
       "Write-Output 'WINDOWS_POWERSHELL_MODULE_PATH_ISOLATED'",
     ].join("; ");
-    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command],
-      {encoding: "utf8", windowsHide: true, timeout: 15000, env: environment});
+    const result = spawnSync("powershell.exe", [ "-NoProfile", "-NonInteractive", "-Command", command ],
+      { encoding: "utf8", windowsHide: true, timeout: 15000, env: environment });
     assert.equal(result.error, undefined, result.stdout + result.stderr);
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /WINDOWS_POWERSHELL_MODULE_PATH_ISOLATED/u);
@@ -68,7 +68,7 @@ test.describe("Windows incremental builds", {concurrency: false}, () => {
     assert(parser.indexOf("Assert-MomBuildOutputTree $release $BuildRoot") < parser.indexOf("-File -Recurse"));
   });
 
-  test("MSBuild tracker admission rejects missing intermediates and empty inputs before publication", {skip: process.platform !== "win32"}, (t) => {
+  test("MSBuild tracker admission rejects missing intermediates and empty inputs before publication", { skip: process.platform !== "win32" }, (t) => {
     // Canonicalize only the new private root; leave deliberate junction/escape paths untouched.
     const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mom-win-tracker-coverage-")));
     /** @param {string} value @returns {string} */
@@ -153,14 +153,14 @@ Remove-Item -LiteralPath $read, $write
 Admit-Fixture $false
 Write-Output 'TRACKER_COVERAGE_FIXTURE_OK'
 `.replaceAll("__HELPER__", () => quote(helper)).replaceAll("__ROOT__", () => quote(fixture)).replace("__BLOCK__", () => block);
-    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
     fs.writeFileSync(driver, script);
     assert.match(runPowerShellDriver(driver), /TRACKER_COVERAGE_FIXTURE_OK/);
   });
 
-  for (const shadow of ["0", "$null"]) {
-    for (const status of [0, 17, null]) {
-      test(`Windows incremental linker status ${status ?? "missing"} ignores local shadow ${shadow}`, {skip: process.platform !== "win32"}, (t) => {
+  for (const shadow of [ "0", "$null" ]) {
+    for (const status of [ 0, 17, null ]) {
+      test(`Windows incremental linker status ${status ?? "missing"} ignores local shadow ${shadow}`, { skip: process.platform !== "win32" }, (t) => {
         const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mom-win-link-status-")));
         /** @param {string} value @returns {string} */
         const quote = value => "'" + value.replaceAll("'", "''") + "'";
@@ -196,32 +196,33 @@ Write-Output 'LINK_STATUS_FIXTURE_OK'
           .replace("__NATIVE__", () => status === null ? "# No native status was produced."
             : `& powershell.exe -NoProfile -NonInteractive -Command 'exit ${status}'`)
           .replace("__STATUS__", () => status === null ? "$null" : String(status));
-        t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+        t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
         fs.writeFileSync(driver, script);
         assert.match(runPowerShellDriver(driver), /LINK_STATUS_FIXTURE_OK/);
       });
     }
   }
 
-  test("fingerprint keys are identical across fresh PowerShell processes", {skip: process.platform !== "win32"}, () => {
+  test("fingerprint keys are identical across fresh PowerShell processes", { skip: process.platform !== "win32" },
+    () => {
     /** @param {string} expression @returns {string} */
-    function key(expression) {
-      const command = `. '${helper.replaceAll("'", "''")}'; Get-MomBuildKey (${expression})`;
-      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command],
-        {encoding: "utf8", windowsHide: true, timeout: 30000});
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-      assert.match(result.stdout.trim(), /^[A-F0-9]{64}$/);
-      return result.stdout.trim();
-    }
-    assert.equal(key("@{ b=@(@{ y=2; x=1 }); a='value' }"), key("@{ a='value'; b=@(@{ x=1; y=2 }) }"));
-  });
+      function key(expression) {
+        const command = `. '${helper.replaceAll("'", "''")}'; Get-MomBuildKey (${expression})`;
+        const result = spawnSync("powershell.exe", [ "-NoProfile", "-NonInteractive", "-Command", command ],
+          { encoding: "utf8", windowsHide: true, timeout: 30000 });
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.match(result.stdout.trim(), /^[A-F0-9]{64}$/);
+        return result.stdout.trim();
+      }
+      assert.equal(key("@{ b=@(@{ y=2; x=1 }); a='value' }"), key("@{ a='value'; b=@(@{ x=1; y=2 }) }"));
+    });
 
   test("Windows SYCL workers keep per-variant objects and use compiler dependencies", () => {
     const source = fs.readFileSync(helper, "utf8");
     assert.match(source, /'-MD', '-MF', \$dep, '-MT', 'mom'/);
     assert.match(source, /Get-MomBuildHash \$_\.Path/);
     assert.match(source, /MOM_FORCE_REBUILD/);
-    for (const name of ["build-sycl-cuda-win.ps1", "build-sycl-adaptivecpp-win.ps1"]) {
+    for (const name of [ "build-sycl-cuda-win.ps1", "build-sycl-adaptivecpp-win.ps1" ]) {
       const worker = fs.readFileSync(path.join(repo, "scripts", name), "utf8");
       assert.match(worker, /build\\\.incremental\\sycl-/);
       assert.match(worker, /Invoke-MomIncrementalLink/);
@@ -239,7 +240,7 @@ Write-Output 'LINK_STATUS_FIXTURE_OK'
     assert.match(source, /"-fno-strict-aliasing",\$inc\) \+ \$syclIncludes/);
   });
 
-  test("DPC++ header isolation removes poisoned search paths in Windows PowerShell", {skip: process.platform !== "win32"}, () => {
+  test("DPC++ header isolation removes poisoned search paths in Windows PowerShell", { skip: process.platform !== "win32" }, () => {
     const source = fs.readFileSync(path.join(repo, "scripts/build-sycl-cuda-win.ps1"), "utf8"),
       cleanup = source.match(/^Remove-Item Env:CPATH[^\r\n]+/m)?.[0],
       includes = source.match(/^\$syclIncludes = [^\r\n]+/m)?.[0];
@@ -251,8 +252,8 @@ Write-Output 'LINK_STATUS_FIXTURE_OK'
       if ($env:CPATH -or $env:CPLUS_INCLUDE_PATH -or $env:C_INCLUDE_PATH) { throw 'Inherited header path survived' }
       if ($syclIncludes.Count -ne 2 -or $syclIncludes[0] -ne '-IC:\\selected-dpcpp\\include\\sycl' -or
           $syclIncludes[1] -ne '-IC:\\selected-dpcpp\\include') { throw 'Wrong selected header paths' }`;
-    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command],
-      {encoding: "utf8", windowsHide: true, timeout: 30000});
+    const result = spawnSync("powershell.exe", [ "-NoProfile", "-NonInteractive", "-Command", command ],
+      { encoding: "utf8", windowsHide: true, timeout: 30000 });
     assert.equal(result.error, undefined);
     assert.equal(result.status, 0, result.stdout + result.stderr);
   });
@@ -261,11 +262,11 @@ Write-Output 'LINK_STATUS_FIXTURE_OK'
     const setup = fs.readFileSync(helper, "utf8").split("function Initialize-MomSyclOutput")[1]?.split("function Get-MomBuildHash")[0] || "";
     const mkdirAt = setup.indexOf("New-Item -ItemType Directory");
     const removeAt = setup.indexOf("Remove-Item -LiteralPath $publishedOutput");
-    for (const leaf of ["$out", "$publishedOutput"]) {
+    for (const leaf of [ "$out", "$publishedOutput" ]) {
       const guardAt = setup.indexOf(`Assert-MomBuildArtifactPath ${leaf} $buildRoot`);
       assert(guardAt >= 0 && guardAt < mkdirAt && guardAt < removeAt);
     }
-    for (const name of ["build-sycl-cuda-win.ps1", "build-sycl-adaptivecpp-win.ps1"]) {
+    for (const name of [ "build-sycl-cuda-win.ps1", "build-sycl-adaptivecpp-win.ps1" ]) {
       const source = fs.readFileSync(path.join(repo, "scripts", name), "utf8");
       const outputSetup = source.indexOf("Initialize-MomSyclOutput $obj $OutDir");
       assert(outputSetup > 0 && outputSetup < source.indexOf("Initialize-MomIncrementalBuild $obj"));
@@ -275,7 +276,7 @@ Write-Output 'LINK_STATUS_FIXTURE_OK'
     assert(source.indexOf("Assert-MomBuildOutputTree $out $platformRoot") < source.indexOf("Remove-Item -LiteralPath $out"));
   });
 
-  test("Windows publication rejects junction escapes without changing external sentinels", {skip: process.platform !== "win32"}, (t) => {
+  test("Windows publication rejects junction escapes without changing external sentinels", { skip: process.platform !== "win32" }, (t) => {
     const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mom-win-publication-")));
     /** @param {string} value @returns {string} */
     const quote = value => "'" + value.replaceAll("'", "''") + "'";
@@ -288,8 +289,8 @@ Write-Output 'LINK_STATUS_FIXTURE_OK'
     const cuda = fs.readFileSync(path.join(repo, "scripts/build-sycl-cuda-win.ps1"), "utf8");
     const acpp = fs.readFileSync(path.join(repo, "scripts/build-sycl-adaptivecpp-win.ps1"), "utf8");
     const multi = fs.readFileSync(path.join(repo, "scripts/build-windows-multicompiler.ps1"), "utf8");
-    const blocks = [extract(cuda, "$variant = if", "$buildContext = Initialize-"),
-      extract(acpp, "$obj = ", "$python = ")];
+    const blocks = [ extract(cuda, "$variant = if", "$buildContext = Initialize-"),
+      extract(acpp, "$obj = ", "$python = ") ];
     const save = extract(multi, "function Save-Compiler(", "function Save-DpcppRuntime(");
     const reset = extract(multi, "$out = Join-Path $repo 'build\\compilers'", "  # node-gyp requires");
     const driver = path.join(fixture, "driver.ps1");
@@ -371,12 +372,12 @@ Write-Output 'PUBLICATION_FIXTURE_OK'
 `.replaceAll("__HELPER__", () => quote(helper)).replaceAll("__DIRECTORY__", () => quote(fixture))
       .replace("__SAVE__", () => save).replace("__BLOCKS__", () => blocks.map(quote).join(","))
       .replace("__RESET__", () => quote(reset));
-    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
     fs.writeFileSync(driver, source);
     assert.match(runPowerShellDriver(driver), /PUBLICATION_FIXTURE_OK/);
   });
 
-  test("Windows retention prunes only obsolete current-variant outputs and abandoned receipts", {skip: process.platform !== "win32"}, (t) => {
+  test("Windows retention prunes only obsolete current-variant outputs and abandoned receipts", { skip: process.platform !== "win32" }, (t) => {
     const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mom-win-retention-")));
     /** @param {string} value @returns {string} */
     const quote = value => "'" + value.replaceAll("'", "''") + "'";
@@ -425,12 +426,12 @@ Assert-Fixture $rejected 'junction cache admitted'
 Assert-Fixture ((Get-Content (Join-Path $outside 'obsolete.obj')) -eq 'outside') 'outside cache output removed'
 Write-Output 'RETENTION_FIXTURE_OK'
 `.replaceAll("__HELPER__", () => quote(helper)).replaceAll("__DIRECTORY__", () => quote(fixture));
-    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
     fs.writeFileSync(driver, source);
     assert.match(runPowerShellDriver(driver), /RETENTION_FIXTURE_OK/);
   });
 
-  test("PowerShell incremental receipts reject changed inputs, corruption and interrupted builds", {skip: process.platform !== "win32"}, (t) => {
+  test("PowerShell incremental receipts reject changed inputs, corruption and interrupted builds", { skip: process.platform !== "win32" }, (t) => {
     const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mom-win-incremental-")));
     /** @param {string} value @returns {string} */
     const quote = value => "'" + value.replaceAll("'", "''") + "'";
@@ -689,7 +690,7 @@ Assert-Fixture ($libraryCountAfter -eq 2) 'new library candidate missing or dupl
 Assert-Fixture ($next -ne $context) 'new library candidate reused key'
 Write-Output 'INCREMENTAL_FIXTURE_OK'
 `.replaceAll("__HELPER__", () => quote(helper)).replaceAll("__DIRECTORY__", () => quote(fixture));
-    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
     fs.writeFileSync(driver, source);
     assert.match(runPowerShellDriver(driver, os.tmpdir()), /INCREMENTAL_FIXTURE_OK/);
   });

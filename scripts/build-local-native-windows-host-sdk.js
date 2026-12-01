@@ -1,19 +1,20 @@
 "use strict";
 
 // Local WSL acquisition/extraction adapter for the shared build-only Windows host SDK.
-const fs = require("node:fs"), path = require("node:path"), {isDeepStrictEqual} = require("node:util");
+const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
 const local = require("./build-local-native-sdk");
-const {canonicalBuildDirectory, fileHash} = require("./build-source-inputs");
-const {fetchWindowsHostSdkArchives, verifyWindowsHostSdkArchives} = require("./fetch-native-sdk-sources");
-const {prepareWindowsHostSdk} = require("./prepare-native-windows-sdk");
-const {windowsHostSdkInputs} = require("./native-windows-host-sdk-inputs");
+const { canonicalBuildDirectory, fileHash } = require("./build-source-inputs");
+const { fetchWindowsHostSdkArchives, verifyWindowsHostSdkArchives } = require("./fetch-native-sdk-sources");
+const { prepareWindowsHostSdk } = require("./prepare-native-windows-sdk");
+const { windowsHostSdkInputs } = require("./native-windows-host-sdk-inputs");
 const repo = fs.realpathSync(path.resolve(__dirname, ".."));
 
 /** Hash the exact public producer receipt names; the shared reader validates their content and tree.
  * @param {string} root @returns {{resultSha256:string,descriptorSha256:string,filesSha256:string,overlaySha256:string}} */
 function windowsHostSdkPins(root) {
-  return {resultSha256: fileHash(path.join(root, "result.json")), descriptorSha256: fileHash(path.join(root, "sdk.json")),
-    filesSha256: fileHash(path.join(root, "files.json")), overlaySha256: fileHash(path.join(root, "vfs-overlay.json"))};
+  return { resultSha256: fileHash(path.join(root, "result.json")), descriptorSha256: fileHash(path.join(root, "sdk.json")),
+    filesSha256: fileHash(path.join(root, "files.json")),
+    overlaySha256: fileHash(path.join(root, "vfs-overlay.json")) };
 }
 
 /**
@@ -33,33 +34,33 @@ async function buildLocalNativeWindowsHostSdk(input, dependencies = {}) {
   const workspace = (dependencies.admitWorkspace || local.admitWorkspace)(input.workspace, repo),
     root = path.join(workspace, "windows-host-sdk"), archiveRoot = path.join(root, "archives"), sdkRoot = path.join(root, "sdk"),
     workRoot = sdkRoot + ".work";
-  if (!canonicalBuildDirectory(root, "Local Windows host-SDK workspace", true)) {fs.mkdirSync(root, {mode: 0o700});}
+  if (!canonicalBuildDirectory(root, "Local Windows host-SDK workspace", true)) { fs.mkdirSync(root, { mode: 0o700 }); }
   const entries = fs.readdirSync(root).sort();
-  if (entries.some(name => !["archives", "sdk"].includes(name))) {
+  if (entries.some(name => ![ "archives", "sdk" ].includes(name))) {
     throw new Error("Local Windows host-SDK workspace contains unknown entries; preserve it and investigate");
   }
   const archivesExist = canonicalBuildDirectory(archiveRoot, "Local Windows host-SDK archives", true), sdkExists = canonicalBuildDirectory(sdkRoot, "Local Windows host SDK", true),
-    workStat = fs.lstatSync(workRoot, {throwIfNoEntry: false});
-  if (workStat) {throw new Error("Local Windows host-SDK preparation has an incomplete work directory; preserve it and investigate");}
-  if (sdkExists && !archivesExist) {throw new Error("Local Windows host SDK exists without its original verified archives; preserve it and investigate");}
+    workStat = fs.lstatSync(workRoot, { throwIfNoEntry: false });
+  if (workStat) { throw new Error("Local Windows host-SDK preparation has an incomplete work directory; preserve it and investigate"); }
+  if (sdkExists && !archivesExist) { throw new Error("Local Windows host SDK exists without its original verified archives; preserve it and investigate"); }
 
-  const environment = {...process.env, ...(dependencies.environment || {}), MOM_AOT_BUILD_ONLY: "1"},
+  const environment = { ...process.env, ...(dependencies.environment || {}), MOM_AOT_BUILD_ONLY: "1" },
     fetchArchives = dependencies.fetchArchives || fetchWindowsHostSdkArchives,
     verifyArchives = dependencies.verifyArchives || verifyWindowsHostSdkArchives,
     prepareSdk = dependencies.prepareSdk || prepareWindowsHostSdk,
     readSdk = dependencies.readSdk || windowsHostSdkInputs;
-  if (!archivesExist) {await fetchArchives(archiveRoot, environment, true);}
+  if (!archivesExist) { await fetchArchives(archiveRoot, environment, true); }
   const sourceBefore = verifyArchives(archiveRoot), fetchReceipt = path.join(archiveRoot, "fetch.json"),
     fetchReceiptSha256 = fileHash(fetchReceipt);
-  if (!sdkExists) {prepareSdk(archiveRoot, sdkRoot, environment);}
+  if (!sdkExists) { prepareSdk(archiveRoot, sdkRoot, environment); }
   const pins = windowsHostSdkPins(sdkRoot), admitted = readSdk(sdkRoot, pins), sourceAfter = verifyArchives(archiveRoot);
   if (admitted.result?.fetchReceipt?.path !== fetchReceipt || admitted.result.fetchReceipt.sha256 !== fetchReceiptSha256 ||
       !isDeepStrictEqual(sourceBefore, sourceAfter) || fetchReceiptSha256 !== fileHash(fetchReceipt) ||
       !isDeepStrictEqual(pins, windowsHostSdkPins(sdkRoot))) {
     throw new Error("Local Windows host-SDK inputs changed or lost original archive binding during admission; preserve the cache and investigate");
   }
-  return {workspace, root: sdkRoot, pins, admitted, archiveRoot, fetchReceipt, fetchReceiptSha256,
-    source: sourceAfter, buildOnly: true, compiled: false, publicationQualified: false};
+  return { workspace, root: sdkRoot, pins, admitted, archiveRoot, fetchReceipt, fetchReceiptSha256,
+    source: sourceAfter, buildOnly: true, compiled: false, publicationQualified: false };
 }
 
-module.exports = {buildLocalNativeWindowsHostSdk, windowsHostSdkPins};
+module.exports = { buildLocalNativeWindowsHostSdk, windowsHostSdkPins };

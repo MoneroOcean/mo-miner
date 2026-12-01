@@ -21,7 +21,7 @@ function declarationPattern(declaration) {
   assert.ok(tokens, "Empty C++ declaration anchor");
   return tokens.map((token, index) => {
     const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    if (index === 0) {return escaped;}
+    if (index === 0) { return escaped; }
     const previous = tokens[index - 1] ?? "";
     return (/\w$/.test(previous) && /^\w/.test(token) ? "\\s+" : "\\s*") + escaped;
   }).join("");
@@ -33,7 +33,7 @@ function commentRanges(source) {
   /** @type {Array<[number, number]>} */
   const ranges = [];
   for (const token of source.matchAll(literalOrBrace)) {
-    if (token[0].startsWith("/")) {ranges.push([token.index, token.index + token[0].length]);}
+    if (token[0].startsWith("/")) { ranges.push([ token.index, token.index + token[0].length ]); }
   }
   return ranges;
 }
@@ -44,7 +44,7 @@ function commentRanges(source) {
 function templateStart(source, start) {
   const header = /template\s*<[^{};]*>(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*$/
     .exec(source.slice(Math.max(0, start - 1024), start));
-  if (!header) {return start;}
+  if (!header) { return start; }
   const begin = start - header[0].length;
   return source.lastIndexOf("\n", begin - 1) + 1;
 }
@@ -61,8 +61,8 @@ function extractCppBlock(source, declaration) {
   const indentation = /^[ \t]*/.exec(declaration)?.[0] ?? "";
   // A short template header may share the anchor's line; templateStart then finds nothing earlier.
   const anchor = new RegExp(`^${indentation}(?:template\\s*<[^{};\\n]*>\\s*)?${declarationPattern(declaration)}`, "gm");
-  const matches = [...source.matchAll(anchor)]
-    .filter(({index}) => !comments.some(([begin, end]) => index >= begin && index < end));
+  const matches = [ ...source.matchAll(anchor) ]
+    .filter(({ index }) => !comments.some(([ begin, end ]) => index >= begin && index < end));
   assert.equal(matches.length, 1, `Missing or ambiguous C++ declaration: ${declaration}`);
   const match = matches[0];
   assert.ok(match);
@@ -75,7 +75,7 @@ function extractCppBlock(source, declaration) {
       ++depth;
     } else if (token[0] === "}") {
       assert.ok(depth > 0, declaration);
-      if (--depth === 0) {return source.slice(first, tokens.lastIndex) + "\n";}
+      if (--depth === 0) { return source.slice(first, tokens.lastIndex) + "\n"; }
     }
   }
   assert.fail(`Missing closing C++ body: ${declaration}`);
@@ -83,7 +83,7 @@ function extractCppBlock(source, declaration) {
 
 // Shell fixtures: `node tests/common/cpp-source.js FILE DECLARATION...` prints each block in order.
 if (require.main === module) {
-  const [file, ...declarations] = process.argv.slice(2);
+  const [ file, ...declarations ] = process.argv.slice(2);
   if (!file || declarations.length === 0) {
     process.stderr.write("usage: cpp-source.js FILE DECLARATION...\n");
     process.exit(2);
@@ -92,4 +92,4 @@ if (require.main === module) {
   process.stdout.write(declarations.map(declaration => extractCppBlock(source, declaration)).join(""));
 }
 
-module.exports = {readSyclSource, extractCppBlock};
+module.exports = { readSyclSource, extractCppBlock };

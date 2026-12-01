@@ -2,7 +2,7 @@
 
 const path = require("node:path");
 const fs = require("node:fs");
-const {createRequire} = require("node:module");
+const { createRequire } = require("node:module");
 
 /** Remove only the contiguous scaffold installed by npm run-script's set-path.js.
  * Consuming its package anchor makes subsequent native build boundaries idempotent;
@@ -12,7 +12,7 @@ const {createRequire} = require("node:module");
  * @returns {NodeJS.ProcessEnv}
  */
 function normalizeBuildEnvironment(env, platform = process.platform) {
-  const result = {...env};
+  const result = { ...env };
   const paths = Object.keys(env).filter(key => platform === "win32" ? /^path$/i.test(key) : key === "PATH");
   const firstPath = paths[0];
   const value = firstPath ? env[firstPath] : undefined;
@@ -22,7 +22,7 @@ function normalizeBuildEnvironment(env, platform = process.platform) {
   if (!value || paths.some(key => env[key] !== value) || !packageJson || !npmCli ||
       !env["npm_lifecycle_event"] || !api.isAbsolute(packageJson) || !api.isAbsolute(npmCli) ||
       api.basename(packageJson) !== "package.json" || api.basename(npmCli) !== "npm-cli.js" ||
-      [value, packageJson, npmCli].some(item => /[\r\n\0]/.test(item))) {
+      [ value, packageJson, npmCli ].some(item => /[\r\n\0]/.test(item))) {
     return result;
   }
 
@@ -32,7 +32,7 @@ function normalizeBuildEnvironment(env, platform = process.platform) {
   while (true) {
     scaffold.push(api.resolve(directory, "node_modules", ".bin"));
     const parent = api.dirname(directory);
-    if (parent === directory) {break;}
+    if (parent === directory) { break; }
     directory = parent;
   }
   let nodeGypBin = api.resolve(api.dirname(npmCli), "../node_modules/@npmcli/run-script/lib/node-gyp-bin");
@@ -54,9 +54,9 @@ function normalizeBuildEnvironment(env, platform = process.platform) {
   const matches = (/** @type {number} */ offset) => scaffold.every((entry, index) => equal(entries[offset + index], entry));
   // A second identical scaffold could be deliberate caller PATH, or an unnormalized
   // outer npm invocation. Without that provenance neither layer can safely be removed.
-  if (!matches(0) || matches(scaffold.length)) {return result;}
+  if (!matches(0) || matches(scaffold.length)) { return result; }
   const original = entries.slice(scaffold.length).join(delimiter);
-  for (const key of paths) {result[key] = original;}
+  for (const key of paths) { result[key] = original; }
   delete result["npm_package_json"];
   return result;
 }
@@ -65,18 +65,18 @@ function normalizeBuildEnvironment(env, platform = process.platform) {
  * but must not silently reuse host-only objects or omit policy-selected workers.
  * @param {NodeJS.ProcessEnv} env @returns {NodeJS.ProcessEnv} */
 function releaseBuildEnvironment(env) {
-  if (env["MOM_FORCE_REBUILD"] && !["0", "1"].includes(env["MOM_FORCE_REBUILD"])) {
+  if (env["MOM_FORCE_REBUILD"] && ![ "0", "1" ].includes(env["MOM_FORCE_REBUILD"])) {
     throw new Error("MOM_FORCE_REBUILD must be 0 or 1");
   }
-  if (env["MOM_CPU_MARCH"]) {throw new Error("Unset MOM_CPU_MARCH before building a portable release");}
+  if (env["MOM_CPU_MARCH"]) { throw new Error("Unset MOM_CPU_MARCH before building a portable release"); }
   if (env["MOM_LINUX_BUILD_PLAN_ONLY"] === "1") {
     throw new Error("Unset MOM_LINUX_BUILD_PLAN_ONLY before building a release");
   }
-  for (const name of ["MOM_DPCPP_IMPL", "MOM_COMBINED_TARGETS"]) {
-    if (env[name]) {throw new Error(`Unset ${name} before building the policy-selected release workers`);}
+  for (const name of [ "MOM_DPCPP_IMPL", "MOM_COMBINED_TARGETS" ]) {
+    if (env[name]) { throw new Error(`Unset ${name} before building the policy-selected release workers`); }
   }
-  return {...normalizeBuildEnvironment(env), MOM_GPU_BACKEND: "all", MOM_LINUX_BUILD_COMPILER: "all",
-    MOM_PORTABLE_BUILD: "1", MOM_REUSE_BUILT_WORKER: "0"};
+  return { ...normalizeBuildEnvironment(env), MOM_GPU_BACKEND: "all", MOM_LINUX_BUILD_COMPILER: "all",
+    MOM_PORTABLE_BUILD: "1", MOM_REUSE_BUILT_WORKER: "0" };
 }
 
 /** Pinned SDK source tools must not inherit Git replacement/attribute hooks or Tar options.
@@ -84,8 +84,8 @@ function releaseBuildEnvironment(env) {
  * @param {NodeJS.ProcessEnv} environment */
 function sdkSourceEnvironment(environment) {
   const env = releaseBuildEnvironment(environment);
-  for (const key of Object.keys(env)) {if (key.startsWith("GIT_") || key === "TAR_OPTIONS") {delete env[key];}}
-  return Object.assign(env, {GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1", LC_ALL: "C"});
+  for (const key of Object.keys(env)) { if (key.startsWith("GIT_") || key === "TAR_OPTIONS") { delete env[key]; } }
+  return Object.assign(env, { GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1", LC_ALL: "C" });
 }
 
 /** Native SDK builds must not inherit compiler/setup hooks. Windows INCLUDE/LIB remain
@@ -96,17 +96,17 @@ function sdkSourceEnvironment(environment) {
 function nativeSdkEnvironment(environment) {
   const env = sdkSourceEnvironment(environment);
   for (const key of Object.keys(env)) {
-    if (/^(?:CMAKE_.*|CC|CXX|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS|CL|_CL_|LINK|_LINK_|PYTHONPATH|PYTHONHOME|BASH_ENV|BASH_FUNC_.*|ENV|LD_PRELOAD|DYLD_INSERT_LIBRARIES)$/i.test(key)) {delete env[key];}
+    if (/^(?:CMAKE_.*|CC|CXX|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS|CL|_CL_|LINK|_LINK_|PYTHONPATH|PYTHONHOME|BASH_ENV|BASH_FUNC_.*|ENV|LD_PRELOAD|DYLD_INSERT_LIBRARIES)$/i.test(key)) { delete env[key]; }
   }
   // Loaded here so the PATH normalizer and release policy stay a dependency-free helper.
   return require("./native-linux-sysroot").applyLinuxSysrootEnvironment(env);
 }
 
-module.exports = {normalizeBuildEnvironment, releaseBuildEnvironment, sdkSourceEnvironment, nativeSdkEnvironment};
+module.exports = { normalizeBuildEnvironment, releaseBuildEnvironment, sdkSourceEnvironment, nativeSdkEnvironment };
 
 if (require.main === module) {
   const mode = process.argv[2];
-  if (process.argv.length !== 3 || !["--path", "--json"].includes(mode || "")) {
+  if (process.argv.length !== 3 || ![ "--path", "--json" ].includes(mode || "")) {
     process.stderr.write("Expected --path or --json\n");
     process.exitCode = 1;
   } else {

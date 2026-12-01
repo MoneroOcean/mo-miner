@@ -1,16 +1,16 @@
 "use strict";
 
-const {describe, it} = require("node:test");
+const { describe, it } = require("node:test");
 
-const {runMinerTest} = require("./miner-command");
-const {hashTests} = require("../vectors");
+const { runMinerTest } = require("./miner-command");
+const { hashTests } = require("../vectors");
 
 /** @param {string} title @param {(definition: HashVectorDefinition) => boolean} predicate @param {number} defaultTimeoutMs */
 function runHashSuite(title, predicate, defaultTimeoutMs) {
   describe(title, () => {
     for (const definition of hashTests.filter(predicate)) {
       // Per-vector timeout overrides the suite default (GPU vectors are slower).
-      it(definition.name, {timeout: definition.timeoutMs || defaultTimeoutMs}, async (t) => {
+      it(definition.name, { timeout: definition.timeoutMs || defaultTimeoutMs }, async (t) => {
         // runMinerTest throws on any failure, so a returned result is either a
         // skip or a clean pass; the test passes simply by not throwing.
         const result = await runMinerTest(definition);
@@ -25,4 +25,4 @@ function runHashSuite(title, predicate, defaultTimeoutMs) {
   });
 }
 
-module.exports = {runHashSuite};
+module.exports = { runHashSuite };

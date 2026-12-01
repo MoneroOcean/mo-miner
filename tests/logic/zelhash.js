@@ -1,7 +1,7 @@
 "use strict";
 
 const s = require("./support");
-const {test, pool, loadMinerWithStubs, withMockPool} = s;
+const { test, pool, loadMinerWithStubs, withMockPool } = s;
 /** @type {typeof import("node:assert/strict")} */
 const assert = s.assert;
 /** @type {(job: PoolJob) => MiningJob} */
@@ -17,11 +17,11 @@ test("ZelHash-family pools build the 140-byte header from the ZIP-301 notify", a
   const ntime    = "90e44f5d";
   const bits     = "ce28421d";
   const target   = "0000000a42ce000000000000000000000000000000000000000000000000000c";
-  for (const algo of ["zelhash", "zhash", "equihash192_7"]) {
+  for (const algo of [ "zelhash", "zhash", "equihash192_7" ]) {
     await withMockPool({
-      pool: {is_keepalive: true, login: "t1fluxwallet.worker"},
-      opt: {job: {algo}}, pool_time: {keepalive: 0.001, first_job_wait: 0.001},
-    }, async ({socket, writes, poolConfig}) => {
+      pool: { is_keepalive: true, login: "t1fluxwallet.worker" },
+      opt: { job: { algo }}, pool_time: { keepalive: 0.001, first_job_wait: 0.001 },
+    }, async ({ socket, writes, poolConfig }) => {
       /** @type {ZelJob | undefined} */
       let jobMessage;
       pool.connect_pool_throttle(0, /** @param {PoolJob} job */ (job) => {
@@ -44,7 +44,7 @@ test("ZelHash-family pools build the 140-byte header from the ZIP-301 notify", a
       assert.ok(writes[1]);
       assert.ok(jobMessage);
       assert.equal(writes[1].method, "mining.authorize");
-      assert.deepEqual(writes[1].params, ["t1fluxwallet.worker", "x"]);
+      assert.deepEqual(writes[1].params, [ "t1fluxwallet.worker", "x" ]);
       assert.equal(poolConfig.job_state.extra_nonce, "0a1b");
       assert.equal(poolConfig.job_state.zelhash_target, target);
       assert.equal(jobMessage.algo, algo);
@@ -64,7 +64,8 @@ test("ZelHash-family pools build the 140-byte header from the ZIP-301 notify", a
       assert.equal(jobMessage.blob.slice(200, 208), ntime);
       assert.equal(jobMessage.blob.slice(208, 216), bits);
       assert.equal(jobMessage.blob.slice(216), "0a1b" + "0".repeat(60));
-      socket.emit("data", Buffer.from(JSON.stringify({method: "mining.set_extranonce", params: ["abcd1234"]}) + "\n"));
+      socket.emit("data",
+        Buffer.from(JSON.stringify({ method: "mining.set_extranonce", params: [ "abcd1234" ]}) + "\n"));
       assert.equal(poolConfig.job_state.extra_nonce, "abcd1234");
       assert.equal(jobMessage.nonce1_len, 2);
       assert.equal(jobMessage.ntime, ntime);
@@ -116,31 +117,31 @@ test("ZelHash submit uses stored ZIP-301 metadata for its current job", async ()
 });
 
 test("ZelHash counter serialization preserves padding, byte order, and the job tail", async () => {
-  const {equihashSubmitParams} = require("../../miner/submission");
+  const { equihashSubmitParams } = require("../../miner/submission");
   const miner = await loadMinerWithStubs();
   const poolConfig = miner.global.opt.pools[0];
   assert.ok(poolConfig);
   const solution = "34" + "ab".repeat(52);
   const cases = [
-    ["7", "0700000000000000"],
-    ["0", "0000000000000000"],
-    ["0123456789abcdef", "efcdab8967452301"],
-    ["0x0123456789ABCDEF", "EFCDAB8967452301"],
+    [ "7", "0700000000000000" ],
+    [ "0", "0000000000000000" ],
+    [ "0123456789abcdef", "efcdab8967452301" ],
+    [ "0x0123456789ABCDEF", "EFCDAB8967452301" ],
   ];
-  for (const prefixBytes of [0, 2, 24]) {
+  for (const prefixBytes of [ 0, 2, 24 ]) {
     const tail = "ab".repeat(24 - prefixBytes);
     const job = {
       job_id: "counter-job", ntime: "01020304", nonce1_len: prefixBytes, algo: "zelhash",
       blob: "00".repeat(108) + "cd".repeat(prefixBytes) + "77".repeat(8) + tail,
     };
-    const original = {...job};
-    for (const [nonce, wire] of cases) {
+    const original = { ...job };
+    for (const [ nonce, wire ] of cases) {
       assert.ok(nonce && wire);
-      assert.deepEqual(equihashSubmitParams(poolConfig, job, {nonce, solution}),
-        [poolConfig.login, "counter-job", "01020304", wire + tail, solution]);
+      assert.deepEqual(equihashSubmitParams(poolConfig, job, { nonce, solution }),
+        [ poolConfig.login, "counter-job", "01020304", wire + tail, solution ]);
     }
-    for (const nonce of ["", "gg", "f".repeat(17), "0x"]) {
-      assert.throws(() => equihashSubmitParams(poolConfig, job, {nonce, solution}), /Invalid nonce/);
+    for (const nonce of [ "", "gg", "f".repeat(17), "0x" ]) {
+      assert.throws(() => equihashSubmitParams(poolConfig, job, { nonce, solution }), /Invalid nonce/);
     }
     assert.deepEqual(job, original);
   }
@@ -148,8 +149,8 @@ test("ZelHash counter serialization preserves padding, byte order, and the job t
 
 test("ZHash variants submit their full CompactSize-prefixed proofs", async () => {
   const variants = /** @type {Array<[string, string, number]>} */
-    ([["zhash", "64", 100], ["equihash192_7", "fd9001", 400]]);
-  for (const [algo, prefix, bytes] of variants) {
+    ([[ "zhash", "64", 100 ], [ "equihash192_7", "fd9001", 400 ]]);
+  for (const [ algo, prefix, bytes ] of variants) {
     const miner = await loadMinerWithStubs();
     const solution = prefix + "cd".repeat(bytes);
     miner.global.opt.pools[0].inferred_protocol = "zelhash";
@@ -162,11 +163,11 @@ test("ZHash variants submit their full CompactSize-prefixed proofs", async () =>
       pool_id: "0", worker_id: "worker", job_id: "job1", job_token: "token", nonce: "0000000000000007",
       hash: "00".repeat(32), solution,
     };
-    for (const invalid of [solution.slice(0, -2), "00" + solution.slice(2)]) {
-      miner.messageHandler({thread_id: 0, type: "result", value: {...result, solution: invalid}});
+    for (const invalid of [ solution.slice(0, -2), "00" + solution.slice(2) ]) {
+      miner.messageHandler({ thread_id: 0, type: "result", value: { ...result, solution: invalid }});
     }
     assert.equal(miner.poolWrites.length, 0);
-    miner.messageHandler({thread_id: 0, type: "result", value: result});
+    miner.messageHandler({ thread_id: 0, type: "result", value: result });
     const write = miner.poolWrites[0];
     assert.ok(write);
     assert.deepEqual(write.json.params, [

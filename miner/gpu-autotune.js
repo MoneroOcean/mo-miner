@@ -1,6 +1,6 @@
 "use strict";
 
-const {errorMessage, ownValue} = require("../helper/validate");
+const { errorMessage, ownValue } = require("../helper/validate");
 
 // Optional first-run empirical tuner. The C++ side supplies safe device-derived defaults; this
 // layer only compares a small neighborhood and persists a materially faster device string.
@@ -17,7 +17,7 @@ const {errorMessage, ownValue} = require("../helper/validate");
  *   benchAlgo(algo: string, callback: (rate: number) => void, dev: string, samples: number): void,
  * }} dependencies
  */
-module.exports = function({h, opt, gpuTuning, benchAlgo}) {
+module.exports = function({ h, opt, gpuTuning, benchAlgo }) {
   const MIN_SWITCH_GAIN = 1.02; // do not save benchmark noise as hardware-specific configuration
 
   // Benchmark the entry's candidates in order and report the fastest one, keeping the baseline unless
@@ -26,7 +26,7 @@ module.exports = function({h, opt, gpuTuning, benchAlgo}) {
   function tuneEntry(algo, entry, done) {
     const candidates = gpuTuning.autotuneCandidates(algo, entry);
     const baseline = candidates[0];
-    if (!baseline || candidates.length < 2) {return done(entry);}
+    if (!baseline || candidates.length < 2) { return done(entry); }
     let index = 0;
     let fastest = baseline;
     let baselineRate = 0;
@@ -44,8 +44,8 @@ module.exports = function({h, opt, gpuTuning, benchAlgo}) {
       const dev = gpuTuning.formatDeviceEntry(candidate);
       benchAlgo(algo, function(/** @type {number} */ rate) {
         const measuredRate = typeof rate === "number" && Number.isFinite(rate) && rate >= 0 ? rate : 0;
-        if (measuredRate !== rate) {h.log_err(`Ignoring invalid ${algo} tuning rate for ${dev}`);}
-        if (isBaseline) {baselineRate = measuredRate;}
+        if (measuredRate !== rate) { h.log_err(`Ignoring invalid ${algo} tuning rate for ${dev}`); }
+        if (isBaseline) { baselineRate = measuredRate; }
         if (measuredRate > bestRate) {
           fastest = candidate;
           bestRate = measuredRate;
@@ -70,8 +70,8 @@ module.exports = function({h, opt, gpuTuning, benchAlgo}) {
       h.log_err(`Skipping ${algo} GPU tuning: ${errorMessage(error)}`);
       return done();
     }
-    const gpuEntries = entries.map((entry, index) => ({entry, index}))
-      .filter(({entry}) => entry.device.startsWith("gpu"));
+    const gpuEntries = entries.map((entry, index) => ({ entry, index }))
+      .filter(({ entry }) => entry.device.startsWith("gpu"));
     let nextGpu = 0;
     h.repeat(function(/** @type {() => void} */ next) {
       const current = gpuEntries[nextGpu++];
@@ -86,5 +86,5 @@ module.exports = function({h, opt, gpuTuning, benchAlgo}) {
     });
   }
 
-  return {tuneAlgo};
+  return { tuneAlgo };
 };

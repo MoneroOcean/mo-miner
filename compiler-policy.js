@@ -2,9 +2,9 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const {spawnSync} = require("node:child_process");
-const {validatePearlHashShape} = require("./gpu-tuning");
-const {isSafeIntegerAtLeast} = require("./helper/validate");
+const { spawnSync } = require("node:child_process");
+const { validatePearlHashShape } = require("./gpu-tuning");
+const { isSafeIntegerAtLeast } = require("./helper/validate");
 
 /** @typedef {{m: number, n: number, k: number, rank: number}} PearlHashProfile */
 /** @typedef {{linux: string, win32: string}} CompilerArtifact */
@@ -39,12 +39,12 @@ const policyFile = path.join(__dirname, "GPU-CONFIG.md");
 let cached;
 /** @type {(number | null)[] | undefined} */
 let cachedNvidiaSms;
-const legacyNvidiaPortableAlgos = new Set(["cn/gpu", "pearlhash", "octopus", "nexapow"]);
-const genericBackends = new Set(["sycl", "sycl-opencl", "sycl-l0"]);
-const adaptiveCppBackends = new Set(["auto", "sycl", "sycl-native", "native"]);
-const dpcppCompilerKeys = new Set(["oneapi", "dpcpp", "dpcpp-opencl"]);
+const legacyNvidiaPortableAlgos = new Set([ "cn/gpu", "pearlhash", "octopus", "nexapow" ]);
+const genericBackends = new Set([ "sycl", "sycl-opencl", "sycl-l0" ]);
+const adaptiveCppBackends = new Set([ "auto", "sycl", "sycl-native", "native" ]);
+const dpcppCompilerKeys = new Set([ "oneapi", "dpcpp", "dpcpp-opencl" ]);
 /** @type {Record<string, {name: string, mask: string}>} */
-const adaptiveCppTargets = {"acpp-cuda": {name: "CUDA", mask: "cuda"}, "acpp-hip": {name: "HIP", mask: "hip"}};
+const adaptiveCppTargets = { "acpp-cuda": { name: "CUDA", mask: "cuda" }, "acpp-hip": { name: "HIP", mask: "hip" }};
 /** @type {Record<string, string>} */
 const syclNativeVariables = {
   octopus: "MOM_OCTOPUS_SYCL_NATIVE",
@@ -54,10 +54,10 @@ const syclNativeVariables = {
 const policyKeyPattern = /^[a-z0-9][a-z0-9-]*$/;
 
 /** @param {string} line */
-function cells(line) {return line.trim().replace(/^\||\|$/g, "").split("|").map((v) => v.trim().replace(/`/g, ""));}
+function cells(line) { return line.trim().replace(/^\||\|$/g, "").split("|").map((v) => v.trim().replace(/`/g, "")); }
 
 /** @param {string[]} row */
-function isSeparator(row) {return row.every((v) => /^:?-{3,}:?$/.test(v));}
+function isSeparator(row) { return row.every((v) => /^:?-{3,}:?$/.test(v)); }
 
 // Split markdown into its pipe tables, each a list of cell rows.
 /** @param {string} markdown @returns {string[][][]} */
@@ -74,24 +74,24 @@ function tables(markdown) {
       table = [];
     }
   }
-  if (table.length) {result.push(table);}
+  if (table.length) { result.push(table); }
   return result;
 }
 
 /** @param {string} value @returns {PearlHashProfile | null} */
 function parsePearlHashProfile(value) {
-  if (!optionalPolicyValue(value)) {return null;}
+  if (!optionalPolicyValue(value)) { return null; }
   const match = value.match(/^(\d+)x(\d+)x(\d+)\/(\d+)$/);
-  if (!match) {throw new Error(`Invalid PearlHash profile: ${value}`);}
+  if (!match) { throw new Error(`Invalid PearlHash profile: ${value}`); }
   try {
     return validatePearlHashShape(match[1], match[2], match[3], match[4], "PearlHash profile");
   } catch (error) {
-    throw new Error(`Invalid PearlHash profile: ${value}`, {cause: error});
+    throw new Error(`Invalid PearlHash profile: ${value}`, { cause: error });
   }
 }
 
 /** @param {string | undefined} value @returns {string | undefined} */
-function optionalPolicyValue(value) {return !value || value === "—" || value === "-" ? undefined : value;}
+function optionalPolicyValue(value) { return !value || value === "—" || value === "-" ? undefined : value; }
 
 // Parse GPU-CONFIG.md's artifact, default-policy, and per-algorithm override tables, rejecting
 // unknown compiler keys, invalid backends, and duplicate rows.
@@ -101,74 +101,74 @@ function parse(markdown = fs.readFileSync(policyFile, "utf8")) {
     header: table[0] || [],
     rows: table.slice(2).filter((row) => !isSeparator(row)),
   }));
-  const artifactTable = parsed.find(({header}) => header[0] === "Key");
-  const defaultTable = parsed.find(({header}) => header[0] === "OS");
-  const overrideTable = parsed.find(({header}) => header[0] === "Algorithm");
-  if (!artifactTable || !defaultTable || !overrideTable) {throw new Error("GPU-CONFIG.md tables are missing");}
+  const artifactTable = parsed.find(({ header }) => header[0] === "Key");
+  const defaultTable = parsed.find(({ header }) => header[0] === "OS");
+  const overrideTable = parsed.find(({ header }) => header[0] === "Algorithm");
+  if (!artifactTable || !defaultTable || !overrideTable) { throw new Error("GPU-CONFIG.md tables are missing"); }
   /** @type {Record<string, CompilerArtifact>} */
   const artifacts = {};
   for (const row of artifactTable.rows) {
-    const [key, linux, win32] = row;
-    if (!key || !linux || !win32) {throw new Error("GPU artifact row is incomplete");}
+    const [ key, linux, win32 ] = row;
+    if (!key || !linux || !win32) { throw new Error("GPU artifact row is incomplete"); }
     if (!policyKeyPattern.test(key) || Object.hasOwn(artifacts, key)) {
       throw new Error(`Invalid or duplicate GPU artifact key: ${key}`);
     }
-    artifacts[key] = {linux, win32};
+    artifacts[key] = { linux, win32 };
   }
   const policyKeys = new Set();
   const policies = defaultTable.rows.map((row) => {
-    const [os, gpu, defaultCompiler, defaultBackend, profile = ""] = row;
-    if (!os || !gpu || !defaultCompiler || !defaultBackend) {throw new Error("GPU policy row is incomplete");}
+    const [ os, gpu, defaultCompiler, defaultBackend, profile = "" ] = row;
+    if (!os || !gpu || !defaultCompiler || !defaultBackend) { throw new Error("GPU policy row is incomplete"); }
     const normalizedOs = os.toLowerCase();
     const normalizedGpu = gpu.toLowerCase();
     const policyKey = `${normalizedOs}/${normalizedGpu}`;
-    if (policyKeys.has(policyKey)) {throw new Error(`Duplicate GPU policy row: ${policyKey}`);}
+    if (policyKeys.has(policyKey)) { throw new Error(`Duplicate GPU policy row: ${policyKey}`); }
     policyKeys.add(policyKey);
-    if (!Object.hasOwn(artifacts, defaultCompiler)) {throw new Error(`Unknown GPU compiler key: ${defaultCompiler}`);}
+    if (!Object.hasOwn(artifacts, defaultCompiler)) { throw new Error(`Unknown GPU compiler key: ${defaultCompiler}`); }
     validateBackend(defaultBackend);
     return {
       os: normalizedOs, gpu: normalizedGpu, defaultCompiler, defaultBackend,
       overrides: {}, pearlhashProfile: parsePearlHashProfile(profile),
     };
   });
-  const policiesByKey = new Map(policies.map((policy) => [`${policy.os}/${policy.gpu}`, policy]));
+  const policiesByKey = new Map(policies.map((policy) => [ `${policy.os}/${policy.gpu}`, policy ]));
   for (const row of overrideTable.rows) {
-    const [algo, os, gpu, compiler = "", backend = ""] = row;
-    if (!algo || !os || !gpu) {throw new Error("GPU override row is incomplete");}
+    const [ algo, os, gpu, compiler = "", backend = "" ] = row;
+    if (!algo || !os || !gpu) { throw new Error("GPU override row is incomplete"); }
     const policyKey = `${os.toLowerCase()}/${gpu.toLowerCase()}`;
     const policy = policiesByKey.get(policyKey);
-    if (!policy) {throw new Error(`Unknown GPU policy row: ${policyKey}`);}
-    if (Object.hasOwn(policy.overrides, algo)) {throw new Error(`Duplicate GPU override: ${policyKey}/${algo}`);}
+    if (!policy) { throw new Error(`Unknown GPU policy row: ${policyKey}`); }
+    if (Object.hasOwn(policy.overrides, algo)) { throw new Error(`Duplicate GPU override: ${policyKey}/${algo}`); }
     const compilerValue = optionalPolicyValue(compiler);
     const backendValue = optionalPolicyValue(backend);
-    if (!compilerValue && !backendValue) {throw new Error(`GPU override row is empty: ${policyKey}/${algo}`);}
+    if (!compilerValue && !backendValue) { throw new Error(`GPU override row is empty: ${policyKey}/${algo}`); }
     if (compilerValue && !Object.hasOwn(artifacts, compilerValue)) {
       throw new Error(`Unknown GPU compiler key: ${compilerValue}`);
     }
-    if (backendValue) {validateBackend(backendValue);}
+    if (backendValue) { validateBackend(backendValue); }
     /** @type {CompilerOverride} */
     const override = {};
-    if (compilerValue) {override.compiler = compilerValue;}
-    if (backendValue) {override.backend = backendValue;}
+    if (compilerValue) { override.compiler = compilerValue; }
+    if (backendValue) { override.backend = backendValue; }
     Object.defineProperty(policy.overrides, algo, {
       configurable: true, enumerable: true, value: override, writable: true,
     });
   }
-  return {artifacts, policies};
+  return { artifacts, policies };
 }
 
 /** @param {string} platform */
-function osName(platform) {return platform === "win32" ? "windows" : "linux";}
+function osName(platform) { return platform === "win32" ? "windows" : "linux"; }
 
 /** @returns {CompilerConfig} */
-function policyConfig() {return cached || (cached = parse());}
+function policyConfig() { return cached || (cached = parse()); }
 
 // The platform's worker addon path for a compiler key from the artifact table.
 /** @param {string} key @param {unknown} platform */
 function artifactAddon(key, platform) {
   const artifacts = policyConfig().artifacts;
   const artifact = Object.hasOwn(artifacts, key) ? artifacts[key] : undefined;
-  if (!artifact) {throw new Error(`Unknown GPU compiler key: ${key}`);}
+  if (!artifact) { throw new Error(`Unknown GPU compiler key: ${key}`); }
   return artifact[platform === "win32" ? "win32" : "linux"];
 }
 
@@ -177,15 +177,15 @@ function artifactAddon(key, platform) {
 // an invalid device string such as gpu1*[intensity=8]:auto[sycl]:auto[sycl] to a worker.
 /** @param {unknown} value */
 function parseReportedAlgoParam(value) {
-  if (typeof value !== "string") {throw new Error("Reported algorithm parameters must be a string");}
+  if (typeof value !== "string") { throw new Error("Reported algorithm parameters must be a string"); }
   const text = value;
   const colon = text.lastIndexOf(":");
-  if (colon < 0) {return {dev: text};}
+  if (colon < 0) { return { dev: text }; }
   const shownBackend = text.slice(colon + 1);
   const auto = shownBackend.match(/^auto\[([^\]]+)\]$/);
-  if (auto && auto[1] && validBackends.has(auto[1])) {return {dev: text.slice(0, colon), backend: "auto"};}
-  if (validBackends.has(shownBackend)) {return {dev: text.slice(0, colon), backend: shownBackend};}
-  return {dev: text};
+  if (auto && auto[1] && validBackends.has(auto[1])) { return { dev: text.slice(0, colon), backend: "auto" }; }
+  if (validBackends.has(shownBackend)) { return { dev: text.slice(0, colon), backend: shownBackend }; }
+  return { dev: text };
 }
 
 // Choose the compiler artifact and backend for an algorithm on a GPU vendor and OS. NVIDIA GPUs
@@ -198,28 +198,28 @@ function parseReportedAlgoParam(value) {
  * @returns {CompilerSelection | null}
  */
 function selection(algo, gpu, platform = process.platform, nvidiaSm = null) {
-  if (typeof algo !== "string") {throw new Error("GPU algorithm must be a string");}
-  if (typeof gpu !== "string") {throw new Error("GPU name must be a string");}
-  if (typeof platform !== "string") {throw new Error("Platform must be a string");}
+  if (typeof algo !== "string") { throw new Error("GPU algorithm must be a string"); }
+  if (typeof gpu !== "string") { throw new Error("GPU name must be a string"); }
+  if (typeof platform !== "string") { throw new Error("Platform must be a string"); }
   if (nvidiaSm !== null && !isSafeIntegerAtLeast(nvidiaSm, 0)) {
     throw new Error("Invalid NVIDIA compute capability: expected a non-negative safe integer or null");
   }
   const row = policyConfig().policies.find((p) => p.os === osName(platform) && p.gpu === gpu.toLowerCase());
-  if (!row) {return null;}
+  if (!row) { return null; }
   const override = Object.hasOwn(row.overrides, algo) ? row.overrides[algo] : undefined;
   let key = override?.compiler ?? row.defaultCompiler;
   const legacyNvidia = row.gpu === "nvidia" && nvidiaSm !== null && nvidiaSm < 80;
-  if (legacyNvidia) {key = "acpp-cuda";}
+  if (legacyNvidia) { key = "acpp-cuda"; }
   const addon = artifactAddon(key, platform);
   let backend = override?.backend ?? row.defaultBackend;
   if (legacyNvidia && (legacyNvidiaPortableAlgos.has(algo) || (algo === "walahash" && nvidiaSm < 61))) {
     backend = "sycl";
   }
   // Pearl's packed integer dot path needs DP4A, not the SM80 tensor/copy instructions.
-  if (legacyNvidia && algo === "pearlhash" && nvidiaSm >= 61) {backend = "sycl-native";}
+  if (legacyNvidia && algo === "pearlhash" && nvidiaSm >= 61) { backend = "sycl-native"; }
   // Octopus's polynomial GEMM runs exactly on SM 7.x Tensor Cores: FP16 on Volta, int8 on Turing.
-  if (legacyNvidia && algo === "octopus" && nvidiaSm >= 70) {backend = "sycl-native";}
-  return {key, addon, backend, pearlhashProfile: row.pearlhashProfile};
+  if (legacyNvidia && algo === "octopus" && nvidiaSm >= 70) { backend = "sycl-native"; }
+  return { key, addon, backend, pearlhashProfile: row.pearlhashProfile };
 }
 
 // The selection for the GPU vendor that env names. An NVIDIA GPU of unknown compute capability counts
@@ -233,12 +233,12 @@ function envSelection(algo, env = process.env, platform = process.platform) {
 // Parse a compute capability ("8.6", "86", or a number) into its SM number, or null.
 /** @param {unknown} value @returns {number | null} */
 function parseNvidiaSm(value) {
-  if (typeof value !== "number" && typeof value !== "string") {return null;}
+  if (typeof value !== "number" && typeof value !== "string") { return null; }
   const text = typeof value === "string" ? value.trim() : value.toString();
   const match = text.match(/^([1-9]\d*)(?:\.(\d))?$/);
-  if (!match) {return null;}
+  if (!match) { return null; }
   const major = Number(match[1]);
-  if (!Number.isSafeInteger(major)) {return null;}
+  if (!Number.isSafeInteger(major)) { return null; }
   const sm = match[2] === undefined && major >= 10 ? major : major * 10 + Number(match[2] || 0);
   return Number.isSafeInteger(sm) && sm > 0 ? sm : null;
 }
@@ -250,7 +250,7 @@ function nvidiaComputeCapability(env = process.env) {
   gpuIndex(env);
   if (env["MOM_NVIDIA_COMPUTE_CAPABILITY"]) {
     const sm = parseNvidiaSm(env["MOM_NVIDIA_COMPUTE_CAPABILITY"]);
-    if (sm === null) {throw new Error("Invalid MOM_NVIDIA_COMPUTE_CAPABILITY");}
+    if (sm === null) { throw new Error("Invalid MOM_NVIDIA_COMPUTE_CAPABILITY"); }
     return sm;
   }
   if (cachedNvidiaSms === undefined) {
@@ -261,8 +261,8 @@ function nvidiaComputeCapability(env = process.env) {
       cachedNvidiaSms = Array.isArray(values) ? values.map(parseNvidiaSm) : [];
     } else {
       const result = spawnSync("nvidia-smi",
-        ["--query-gpu=compute_cap", "--format=csv,noheader,nounits"],
-        {encoding: "utf8", timeout: 2000, windowsHide: true});
+        [ "--query-gpu=compute_cap", "--format=csv,noheader,nounits" ],
+        { encoding: "utf8", timeout: 2000, windowsHide: true });
       if (!result.error && result.status === 0 && typeof result.stdout === "string") {
         const output = result.stdout.replace(/\r?\n$/, "");
         cachedNvidiaSms = output === "" ? [] : output.split(/\r?\n/).map(parseNvidiaSm);
@@ -276,15 +276,15 @@ function nvidiaComputeCapability(env = process.env) {
   return cachedNvidiaSms.length && cachedNvidiaSms.every((sm) => sm !== null) ? Math.min(...cachedNvidiaSms) : null;
 }
 
-const validBackends = new Set(["auto", "sycl", "sycl-opencl", "sycl-l0", "sycl-native", "native"]);
+const validBackends = new Set([ "auto", "sycl", "sycl-opencl", "sycl-l0", "sycl-native", "native" ]);
 
 /** @param {unknown} value @returns {string} */
 function validateBackend(value) {
-  if (value === undefined || value === null || value === "") {return "auto";}
-  if (typeof value !== "string") {throw new Error(`Invalid GPU backend type: ${typeof value}`);}
+  if (value === undefined || value === null || value === "") { return "auto"; }
+  if (typeof value !== "string") { throw new Error(`Invalid GPU backend type: ${typeof value}`); }
   const backend = value.toLowerCase();
   if (!validBackends.has(backend)) {
-    throw new Error(`Invalid GPU backend: ${value}; expected ${[...validBackends].join(", ")}`);
+    throw new Error(`Invalid GPU backend: ${value}; expected ${[ ...validBackends ].join(", ")}`);
   }
   return backend;
 }
@@ -298,8 +298,8 @@ function gpuFromEnv(env = process.env) {
 
 /** @param {NodeJS.ProcessEnv} env @returns {string | null} */
 function gpuIndex(env) {
-  if (typeof env["MOM_GPU_INDEX"] === "undefined" || env["MOM_GPU_INDEX"] === "") {return null;}
-  if (typeof env["MOM_GPU_INDEX"] !== "string") {throw new Error("Invalid MOM_GPU_INDEX: expected a string");}
+  if (typeof env["MOM_GPU_INDEX"] === "undefined" || env["MOM_GPU_INDEX"] === "") { return null; }
+  if (typeof env["MOM_GPU_INDEX"] !== "string") { throw new Error("Invalid MOM_GPU_INDEX: expected a string"); }
   const index = env["MOM_GPU_INDEX"];
   const number = Number(index);
   if (!/^\d+$/.test(index) || !Number.isSafeInteger(number) || number > 1023) {
@@ -314,11 +314,11 @@ function gpuIndex(env) {
 function vendorDeviceEnv(env) {
   const gpu = gpuFromEnv(env);
   const index = gpuIndex(env);
-  if (index === null || (gpu !== "nvidia" && gpu !== "amd")) {return {};}
+  if (index === null || (gpu !== "nvidia" && gpu !== "amd")) { return {}; }
   const visible = gpu === "nvidia" ? "CUDA_VISIBLE_DEVICES" : "HIP_VISIBLE_DEVICES";
   // HIP also accepts CUDA_VISIBLE_DEVICES when its own mask is absent. Never replace either
   // inherited restriction, including an empty mask or a list truncated by an invalid token.
-  const masks = gpu === "amd" ? [visible, "CUDA_VISIBLE_DEVICES"] : [visible];
+  const masks = gpu === "amd" ? [ visible, "CUDA_VISIBLE_DEVICES" ] : [ visible ];
   const inherited = masks.filter((name) => env[name] !== undefined);
   for (const name of inherited) {
     const mask = env[name];
@@ -330,7 +330,7 @@ function vendorDeviceEnv(env) {
   }
   // Once isolated, zero is the runtime's logical ordinal. Repeated worker-policy calls must
   // preserve the one-device mask rather than reinterpret the original index against it.
-  return inherited.length ? {MOM_GPU_INDEX: "0"} : {[visible]: String(Number(index)), MOM_GPU_INDEX: "0"};
+  return inherited.length ? { MOM_GPU_INDEX: "0" } : { [visible]: String(Number(index)), MOM_GPU_INDEX: "0" };
 }
 
 /** @param {NodeJS.ProcessEnv} env */
@@ -349,7 +349,7 @@ function openclDeviceType(env) {
 /** @param {string} name @param {NodeJS.ProcessEnv} env @returns {string | null} */
 function executableFromPath(name, env) {
   for (const directory of (env["PATH"] || "").split(path.delimiter)) {
-    if (!directory) {continue;}
+    if (!directory) { continue; }
     const candidate = path.join(directory, name);
     try {
       fs.accessSync(candidate, fs.constants.X_OK);
@@ -364,7 +364,7 @@ function executableFromPath(name, env) {
 // The lib or lib64 directory under root that contains every named library, if any.
 /** @param {string} root @param {string[]} libraries @returns {string | null} */
 function runtimeLibraryDirectory(root, libraries) {
-  for (const name of ["lib", "lib64"]) {
+  for (const name of [ "lib", "lib64" ]) {
     const directory = path.join(root, name);
     let entries;
     try {
@@ -392,22 +392,22 @@ function runtimeLibraryDirectory(root, libraries) {
 function linuxVendorRuntimeDirectory(gpu, env) {
   if (gpu === "amd") {
     const hipconfig = executableFromPath("hipconfig", env);
-    const roots = [env["ROCM_PATH"], env["HIP_PATH"], hipconfig ? path.dirname(path.dirname(hipconfig)) : null];
+    const roots = [ env["ROCM_PATH"], env["HIP_PATH"], hipconfig ? path.dirname(path.dirname(hipconfig)) : null ];
     for (const root of roots) {
       if (root) {
         const directory = runtimeLibraryDirectory(root, [
           "libamdhip64.so.7", "libamd_comgr.so.3", "libhsa-runtime64.so.1",
           "libhiprtc.so.7", "libhiprtc-builtins.so.7",
         ]);
-        if (directory) {return directory;}
+        if (directory) { return directory; }
       }
     }
   }
   if (gpu === "nvidia") {
-    for (const root of [env["CUDA_PATH"], env["CUDA_HOME"]]) {
+    for (const root of [ env["CUDA_PATH"], env["CUDA_HOME"] ]) {
       if (root) {
-        const directory = runtimeLibraryDirectory(root, ["libnvrtc.so"]);
-        if (directory) {return directory;}
+        const directory = runtimeLibraryDirectory(root, [ "libnvrtc.so" ]);
+        if (directory) { return directory; }
       }
     }
   }
@@ -433,12 +433,12 @@ function workerEnv(algo, env = process.env, platform = process.platform, request
     return vendorDeviceEnv(env);
   }
   const gpu = gpuFromEnv(env);
-  if (!gpu) {return {};}
+  if (!gpu) { return {}; }
   const intelGpu = gpu === "intel" || gpu === "intel_igpu";
   const deviceEnv = vendorDeviceEnv(env);
   const sm = gpu === "nvidia" ? nvidiaComputeCapability(env) : null;
   let selected = envSelection(algo, env, platform);
-  if (!selected || !selected.addon || selected.addon === "—") {return deviceEnv;}
+  if (!selected || !selected.addon || selected.addon === "—") { return deviceEnv; }
   const explicitBackend = validateBackend(requestedBackend);
   const backend = explicitBackend === "auto" ? selected.backend : explicitBackend;
   const genericBackend = genericBackends.has(backend);
@@ -452,24 +452,24 @@ function workerEnv(algo, env = process.env, platform = process.platform, request
     explicitBackend !== "auto" && genericBackend && backend !== selected.backend;
   if ((genericFallback || nvidiaNexaPortable) && selected.key !== (nvidiaNexaPortable ? "acpp-cuda" : "dpcpp-opencl")) {
     const key = nvidiaNexaPortable ? "acpp-cuda" : "dpcpp-opencl";
-    selected = {...selected, key, addon: artifactAddon(key, platform)};
+    selected = { ...selected, key, addon: artifactAddon(key, platform) };
   }
   // Native workers use the same policy, but never search for an addon or set application-DLL paths.
   if (globalThis.__momNativeCore !== undefined) {
-    return {MOM_SYCL_COMPILER: selected.key, ...kernelWorkerEnv(algo, gpu, selected.key, backend, env)};
+    return { MOM_SYCL_COMPILER: selected.key, ...kernelWorkerEnv(algo, gpu, selected.key, backend, env) };
   }
   const platformBuild = platform === "win32" ? "win" : "lin";
-  const roots = [path.join(__dirname, "libs"), path.join(__dirname, "build", platformBuild, "Release")];
+  const roots = [ path.join(__dirname, "libs"), path.join(__dirname, "build", platformBuild, "Release") ];
   // The Windows multicompiler build exports worker/runtime pairs separately from node-gyp.
   // Keep packaged and legacy workers first, and resolve runtimes beside the selected addon.
-  if (platform === "win32") {roots.push(path.join(__dirname, "build", "win", "compilers"));}
-  if (env["MOM_NATIVE_DIR"]) {roots.unshift(env["MOM_NATIVE_DIR"]);}
+  if (platform === "win32") { roots.push(path.join(__dirname, "build", "win", "compilers")); }
+  if (env["MOM_NATIVE_DIR"]) { roots.unshift(env["MOM_NATIVE_DIR"]); }
   const addon = roots.map((root) => path.resolve(root, selected.addon)).find(fs.existsSync);
   if (!addon) {
     const missing = `Missing ${selected.addon} for ${gpu}/${algo}`;
     // Falling back to the default tuned image is not safe on integrated Intel GPUs: XeLP
     // can fail linking its ESIMD/DPAS code before the requested portable kernel is submitted.
-    if (env["MOM_COMPILER_POLICY_STRICT"] === "1" || gpu === "intel_igpu") {throw new Error(missing);}
+    if (env["MOM_COMPILER_POLICY_STRICT"] === "1" || gpu === "intel_igpu") { throw new Error(missing); }
     if (gpu === "nvidia" && (sm ?? 0) < 80) {
       const capability = sm === null ? "unknown NVIDIA compute capability" : `NVIDIA compute capability SM${sm}`;
       throw new Error(`${missing}: ${capability} cannot use the SM80-only default worker`);
@@ -485,7 +485,7 @@ function workerEnv(algo, env = process.env, platform = process.platform, request
     ...kernelWorkerEnv(algo, gpu, selected.key, backend, env),
   };
   const localBuild = path.join(__dirname, "build", platformBuild);
-  if (fs.existsSync(localBuild)) {result["MOM_JIT_CACHE_DIR"] = path.join(localBuild, ".jit-cache");}
+  if (fs.existsSync(localBuild)) { result["MOM_JIT_CACHE_DIR"] = path.join(localBuild, ".jit-cache"); }
   if (dpcppCompilerKeys.has(selected.key)) {
     Object.assign(result, dpcppCacheEnv(algo, selected.key, intelGpu, platform, env, localBuild));
   }
@@ -500,7 +500,7 @@ function workerEnv(algo, env = process.env, platform = process.platform, request
  * @returns {NodeJS.ProcessEnv} */
 function dpcppCacheEnv(algo, key, intelGpu, platform, env, localBuild) {
   /** @type {NodeJS.ProcessEnv} */
-  const result = {SYCL_CACHE_PERSISTENT: env["SYCL_CACHE_PERSISTENT"] ?? "1"};
+  const result = { SYCL_CACHE_PERSISTENT: env["SYCL_CACHE_PERSISTENT"] ?? "1" };
   if (platform === "win32" && intelGpu) {
     const cacheRoot = env["SYCL_CACHE_DIR"] || (fs.existsSync(localBuild)
       ? path.join(localBuild, ".sycl-cache")
@@ -528,7 +528,7 @@ function runtimeSearchPathEnv(libDir, key, gpu, platform, env) {
   if (platform !== "win32") {
     const vendorRuntime = linuxVendorRuntimeDirectory(gpu, env);
     return {
-      LD_LIBRARY_PATH: [libDir, path.join(libDir, "hipSYCL"), sharedRuntime, vendorRuntime, env["LD_LIBRARY_PATH"]]
+      LD_LIBRARY_PATH: [ libDir, path.join(libDir, "hipSYCL"), sharedRuntime, vendorRuntime, env["LD_LIBRARY_PATH"] ]
         .filter(Boolean).join(path.delimiter),
     };
   }
@@ -538,7 +538,8 @@ function runtimeSearchPathEnv(libDir, key, gpu, platform, env) {
   // Windows environments answer hasOwn("Path") for an inherited "PATH" too, and a second spelling would sit beside it.
   const pathKey = Object.keys(env).find((name) => name.toLowerCase() === "path") || "PATH";
   return {
-    [pathKey]: [libDir, path.join(libDir, "hipSYCL"), sharedRuntime, env[pathKey]].filter(Boolean).join(path.delimiter),
+    [pathKey]: [ libDir, path.join(libDir, "hipSYCL"), sharedRuntime,
+      env[pathKey] ].filter(Boolean).join(path.delimiter),
   };
 }
 
@@ -549,8 +550,8 @@ function kernelWorkerEnv(algo, gpu, key, backend, env) {
   /** @type {NodeJS.ProcessEnv} */
   const result = vendorDeviceEnv(env);
   const syclNativeVariable = syclNativeVariables[algo];
-  if (syclNativeVariable) {result[syclNativeVariable] = backend === "sycl-native" ? "1" : "0";}
-  const index = gpuIndex({...env, ...result});
+  if (syclNativeVariable) { result[syclNativeVariable] = backend === "sycl-native" ? "1" : "0"; }
+  const index = gpuIndex({ ...env, ...result });
   // Select only the matching backend; an ACPP CUDA image must not be sent through llvm-spirv.
   const acppTarget = adaptiveCppTargets[key];
   if (acppTarget) {

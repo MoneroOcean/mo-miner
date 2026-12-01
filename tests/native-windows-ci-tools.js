@@ -1,7 +1,7 @@
 "use strict";
 
-const test = require("node:test"), {describe} = require("node:test"), assert = require("node:assert/strict");
-const {spawnSync} = require("node:child_process");
+const test = require("node:test"), { describe } = require("node:test"), assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs"), path = require("node:path");
 const os = require("node:os");
 
@@ -50,13 +50,13 @@ describe("Windows native CI tool preparation", () => {
   test("Core selection and CI dispatch preserve the explicit tool environment", () => {
     const core = helper.slice(helper.indexOf("    'core' {"), helper.indexOf("    'io' {")),
       dispatch = wrapper.slice(wrapper.indexOf("  'core' {"), wrapper.indexOf("  'io' {"));
-    for (const key of ["nodeGyp", "msbuild", "dumpbin", "python", "compiler"]) {assert.match(core, new RegExp(`\\b${key}\\s*=`));}
+    for (const key of [ "nodeGyp", "msbuild", "dumpbin", "python", "compiler" ]) { assert.match(core, new RegExp(`\\b${key}\\s*=`)); }
     assert.match(core, /Resolve-Application 'npm\.cmd'/);
     assert.match(core, /'node_modules\\node-gyp\\bin\\node-gyp\.js'/);
     assert.match(core, /'C:\\Tools\\mom\\python-3\.12\.10\\python\.exe'/);
     assert.match(helper, /Microsoft\.VisualStudio\.Component\.Windows11SDK\.26100/);
     assert.match(helper, /Microsoft\.VisualStudio\.Component\.VC\.CMake\.Project/);
-    for (const name of ["NODE_GYP", "MSBUILD", "DUMPBIN", "PYTHON", "COMPILER"]) {
+    for (const name of [ "NODE_GYP", "MSBUILD", "DUMPBIN", "PYTHON", "COMPILER" ]) {
       assert.match(dispatch, new RegExp(`MOM_NATIVE_WINDOWS_CORE_${name} = \\$tools\\.`));
     }
     assert.match(dispatch, /Invoke-NativeStage 'windows-native-core'/);
@@ -68,12 +68,12 @@ describe("Windows native CI tool preparation", () => {
     const hermes = helper.slice(helper.indexOf("    'hermes' {"));
     const ioDispatch = wrapper.slice(wrapper.indexOf("  'io' {"), wrapper.indexOf("  'hermes' {")), hermesDispatch = wrapper.slice(wrapper.indexOf("  'hermes' {"));
     assert.match(io, /openssl = \[ordered\]@\{/);
-    for (const key of ["cmake", "cc", "ninja", "ar", "link", "make", "perl", "rc", "tar"]) {
+    for (const key of [ "cmake", "cc", "ninja", "ar", "link", "make", "perl", "rc", "tar" ]) {
       assert.match(io, new RegExp(`\\b${key}\\s*=`));
     }
     assert.match(ioDispatch, /ConvertTo-Json -Compress -Depth 4/);
     assert.match(ioDispatch, /Invoke-NativeStage 'windows-controller-io'/);
-    for (const key of ["git", "cmake", "cc", "cxx", "ninja"]) {assert.match(hermes, new RegExp(`\\b${key}\\s*=`));}
+    for (const key of [ "git", "cmake", "cc", "cxx", "ninja" ]) { assert.match(hermes, new RegExp(`\\b${key}\\s*=`)); }
     assert.match(hermesDispatch, /ConvertTo-Json -Compress -Depth 3/);
     assert.match(hermesDispatch, /Invoke-NativeStage 'windows-controller-hermes'/);
     assert.match(hermes, /cxx = \$compiler/);
@@ -119,7 +119,7 @@ describe("Windows native CI tool preparation", () => {
 
   test("base readiness shares its six exact checks and reports missing check names", () => {
     const checks = installer.slice(installer.indexOf("function Get-BaseMissingComponents"), installer.indexOf("function Test-Component"));
-    for (const name of ["Test-VsBuildTools", "Test-Python", "Test-Git", "cmake.exe", "ninja.exe", "7z.exe"]) {
+    for (const name of [ "Test-VsBuildTools", "Test-Python", "Test-Git", "cmake.exe", "ninja.exe", "7z.exe" ]) {
       assert.ok(checks.includes(name), `base readiness must check ${name}`);
     }
     const base = installer.slice(installer.indexOf("function Test-Component"), installer.indexOf("if ($ValidateOnly)"));
@@ -138,11 +138,11 @@ describe("Windows native CI tool preparation", () => {
     assert.match(python, /\$reported -eq "Python \$pythonVersion"/);
   });
 
-  test("Test-Python waits for a delayed native version probe to finish", {skip: process.platform !== "win32"}, () => {
+  test("Test-Python waits for a delayed native version probe to finish", { skip: process.platform !== "win32" }, () => {
     const versionMatch = /^\$pythonVersion = '([^']+)'$/m.exec(installer);
-    if (!versionMatch) {throw new Error("Pinned Python version was not found in install-dev.ps1");}
+    if (!versionMatch) { throw new Error("Pinned Python version was not found in install-dev.ps1"); }
     const pythonVersion = versionMatch[1];
-    if (!pythonVersion) {throw new Error("Pinned Python version capture was empty");}
+    if (!pythonVersion) { throw new Error("Pinned Python version capture was empty"); }
     /** @param {string} value */
     const psQuote = value => `'${value.replace(/'/g, "''")}'`;
     const script = `
@@ -186,14 +186,14 @@ try {
   Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 `;
-    const result = spawnSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
+    const result = spawnSync("powershell.exe", [ "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64") ], {
       encoding: "utf8", timeout: 30000, windowsHide: true
     });
     assert.equal(result.error, undefined, result.error?.message);
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   });
 
-  test("PowerShell base readiness names each failed check without invoking installers", {skip: process.platform !== "win32"}, () => {
+  test("PowerShell base readiness names each failed check without invoking installers", { skip: process.platform !== "win32" }, () => {
     /** @param {string} value */
     const psQuote = value => `'${value.replace(/'/g, "''")}'`;
     const script = `
@@ -227,26 +227,26 @@ $script:ready = @{}
 foreach ($name in $required) { $script:ready[$name] = $true }
 if (@(Get-BaseMissingComponents).Count -ne 0) { throw 'Ready base checks reported a missing dependency' }
 `;
-    const result = spawnSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
+    const result = spawnSync("powershell.exe", [ "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64") ], {
       encoding: "utf8", timeout: 15000, windowsHide: true
     });
     assert.equal(result.error, undefined, result.error?.message);
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   });
 
-  test("PowerShell tool resolver returns the canonical target of a directory junction", {skip: process.platform !== "win32"}, (t) => {
+  test("PowerShell tool resolver returns the canonical target of a directory junction", { skip: process.platform !== "win32" }, (t) => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mom-native-ci-realpath-"));
-    t.after(() => fs.rmSync(tempRoot, {recursive: true, force: true}));
+    t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
     const targetDir = path.join(tempRoot, "compiler", "2026.2", "bin");
     const aliasDir = path.join(tempRoot, "compiler", "latest");
-    fs.mkdirSync(targetDir, {recursive: true});
+    fs.mkdirSync(targetDir, { recursive: true });
     const targetFile = path.join(targetDir, "icx-cl.exe");
     const runtimeLibraryFile = path.join(path.dirname(targetDir), "lib", "libircmt.lib");
     const redirectedLibraryDir = path.join(tempRoot, "other-compiler-runtime");
     fs.writeFileSync(targetFile, "fixture executable path only\n");
-    fs.mkdirSync(path.dirname(runtimeLibraryFile), {recursive: true});
+    fs.mkdirSync(path.dirname(runtimeLibraryFile), { recursive: true });
     fs.writeFileSync(runtimeLibraryFile, "fixture Intel runtime library\n");
-    fs.mkdirSync(redirectedLibraryDir, {recursive: true});
+    fs.mkdirSync(redirectedLibraryDir, { recursive: true });
     fs.writeFileSync(path.join(redirectedLibraryDir, "libircmt.lib"), "redirected fixture library\n");
     fs.symlinkSync(path.dirname(targetDir), aliasDir, "junction");
     const aliasFile = path.join(aliasDir, "bin", "icx-cl.exe");
@@ -321,7 +321,7 @@ if (-not $redirectRejected -or $env:LIB -cne $beforeRedirect) {
   throw 'A redirected Intel runtime directory was accepted or mutated LIB'
 }
 `;
-    const result = spawnSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
+    const result = spawnSync("powershell.exe", [ "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64") ], {
       encoding: "utf8", timeout: 30000, windowsHide: true
     });
     assert.equal(result.error, undefined, result.error?.message);

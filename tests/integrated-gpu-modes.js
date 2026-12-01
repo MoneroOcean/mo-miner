@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const compilerPolicy = require("../compiler-policy");
 const gpuTuning = require("../gpu-tuning");
-const {addIntegratedCases} = require("./common/gpu-test-matrix");
+const { addIntegratedCases } = require("./common/gpu-test-matrix");
 
 const {
   TEST_TIMEOUT_MS,
@@ -16,27 +16,27 @@ const {
 
 /** @param {Record<string, string | undefined>} values @param {() => void} callback */
 function withEnv(values, callback) {
-  const previous = new Map(Object.keys(values).map((key) => [key, process.env[key]]));
+  const previous = new Map(Object.keys(values).map((key) => [ key, process.env[key] ]));
   try {
-    for (const [key, value] of Object.entries(values)) {
-      if (value === undefined) {delete process.env[key];} else {process.env[key] = value;}
+    for (const [ key, value ] of Object.entries(values)) {
+      if (value === undefined) { delete process.env[key]; } else { process.env[key] = value; }
     }
     callback();
   } finally {
-    for (const [key, value] of previous) {
-      if (value === undefined) {delete process.env[key];} else {process.env[key] = value;}
+    for (const [ key, value ] of previous) {
+      if (value === undefined) { delete process.env[key]; } else { process.env[key] = value; }
     }
   }
 }
 
-test.describe("Integrated GPU test modes", {concurrency: false}, () => {
+test.describe("Integrated GPU test modes", { concurrency: false }, () => {
   test("default integrated tests preserve consensus gold and inherited compact mode is cleared", () => {
-    withEnv({MOM_INTEGRATED_PORTABLE_TEST: undefined, MOM_SYCL_PORTABLE_TEST: "1"}, () => {
+    withEnv({ MOM_INTEGRATED_PORTABLE_TEST: undefined, MOM_SYCL_PORTABLE_TEST: "1" }, () => {
       for (const algo of gpuAlgos) {
         const definition = fastVectorFor(algo);
         assert.ok(definition, `missing fast vector for ${algo}`);
         const copy = cloneForIntelIntegrated(definition, "gpu2", "sycl-native");
-        const minimumTimeout = ["kawpow", "firopow", "evrprogpow", "meowpow", "etchash"]
+        const minimumTimeout = [ "kawpow", "firopow", "evrprogpow", "meowpow", "etchash" ]
           .includes(algo) ? 3 * 60 * 60 * 1000 : TEST_TIMEOUT_MS;
         const device = copy.job["dev"];
         const env = copy.env;
@@ -62,7 +62,7 @@ test.describe("Integrated GPU test modes", {concurrency: false}, () => {
   });
 
   test("opt-in integrated fixtures use portable gold, bounded labels, and normal timeout", () => {
-    withEnv({MOM_INTEGRATED_PORTABLE_TEST: "1", MOM_SYCL_PORTABLE_TEST: "inherited"}, () => {
+    withEnv({ MOM_INTEGRATED_PORTABLE_TEST: "1", MOM_SYCL_PORTABLE_TEST: "inherited" }, () => {
       for (const algo of gpuAlgos) {
         const definition = fastVectorFor(algo);
         assert.ok(definition, `missing fast vector for ${algo}`);
@@ -89,24 +89,24 @@ test.describe("Integrated GPU test modes", {concurrency: false}, () => {
   });
 
   test("portable integrated discovery bypass is limited to the four bounded vectors", async (t) => {
-    t.mock.method(compilerPolicy, "selection", () => ({backend: "sycl"}));
-    const envKeys = ["MOM_INTEGRATED_PORTABLE_TEST", "MOM_REQUIRE_INTEGRATED_GPU_TESTS"];
-    const previous = new Map(envKeys.map((key) => [key, process.env[key]]));
+    t.mock.method(compilerPolicy, "selection", () => ({ backend: "sycl" }));
+    const envKeys = [ "MOM_INTEGRATED_PORTABLE_TEST", "MOM_REQUIRE_INTEGRATED_GPU_TESTS" ];
+    const previous = new Map(envKeys.map((key) => [ key, process.env[key] ]));
     delete process.env["MOM_INTEGRATED_PORTABLE_TEST"];
     delete process.env["MOM_REQUIRE_INTEGRATED_GPU_TESTS"];
     try {
       /** @param {Record<string, string>} [params] @returns {Parameters<typeof addIntegratedCases>[2]} */
       const presentDevice = (params = {}) => ({
-        openclCpu: async () => ({skipped: true, reason: "unused"}),
-        openclGpu: async () => ({skipped: true, reason: "unused"}),
-        intelIntegrated: async () => ({skipped: false,
-          devices: [{dev: "gpu2", description: "Intel UHD Graphics 750", integrated: true}],
-          params}),
+        openclCpu: async () => ({ skipped: true, reason: "unused" }),
+        openclGpu: async () => ({ skipped: true, reason: "unused" }),
+        intelIntegrated: async () => ({ skipped: false,
+          devices: [{ dev: "gpu2", description: "Intel UHD Graphics 750", integrated: true }],
+          params }),
       });
       /** @type {Parameters<typeof addIntegratedCases>[0]} */
       const defaultPlan = new Map();
       await addIntegratedCases(defaultPlan, "c29", presentDevice());
-      const defaultCases = [...defaultPlan.values()].flatMap(({serial}) => serial);
+      const defaultCases = [ ...defaultPlan.values() ].flatMap(({ serial }) => serial);
       assert.equal(defaultCases.length, 1);
       assert.match(defaultCases[0]?.reason || "", /c29 is not available on Intel UHD Graphics 750/);
       assert.equal(defaultCases[0]?.definitions.length, 0,
@@ -115,16 +115,16 @@ test.describe("Integrated GPU test modes", {concurrency: false}, () => {
       process.env["MOM_INTEGRATED_PORTABLE_TEST"] = "1";
       process.env["MOM_REQUIRE_INTEGRATED_GPU_TESTS"] = "1";
       const vectors = new Map([
-        ["c29", /c29 portable edge generation/],
-        ["zelhash", /zelhash gpu1 gen/],
-        ["equihash192_7", /equihash192_7 gpu1 generation/],
-        ["zhash", /zhash gpu1 generation/],
+        [ "c29", /c29 portable edge generation/ ],
+        [ "zelhash", /zelhash gpu1 gen/ ],
+        [ "equihash192_7", /equihash192_7 gpu1 generation/ ],
+        [ "zhash", /zhash gpu1 generation/ ],
       ]);
-      for (const [algo, expectedName] of vectors) {
+      for (const [ algo, expectedName ] of vectors) {
         /** @type {Parameters<typeof addIntegratedCases>[0]} */
         const plan = new Map();
         await addIntegratedCases(plan, algo, presentDevice());
-        const cases = [...plan.values()].flatMap(({serial}) => serial);
+        const cases = [ ...plan.values() ].flatMap(({ serial }) => serial);
         assert.equal(cases.length, 1, `${algo} should retain its present-device bounded vector`);
         const entry = cases[0];
         assert.ok(entry);
@@ -157,21 +157,21 @@ test.describe("Integrated GPU test modes", {concurrency: false}, () => {
       /** @type {Parameters<typeof addIntegratedCases>[0]} */
       const hoohashPlan = new Map();
       await addIntegratedCases(hoohashPlan, "hoohash", presentDevice());
-      const hoohashCases = [...hoohashPlan.values()].flatMap(({serial}) => serial);
+      const hoohashCases = [ ...hoohashPlan.values() ].flatMap(({ serial }) => serial);
       assert.equal(hoohashCases.length, 1);
       assert.match(hoohashCases[0]?.reason || "", /hoohash is not available on Intel UHD Graphics 750/);
       assert.equal(hoohashCases[0]?.required, true);
       assert.equal(hoohashCases[0]?.definitions.length, 0,
         "HooHash FP64/device-USM full-mining gates must not be bypassed");
     } finally {
-      for (const [key, value] of previous) {
-        if (value === undefined) {delete process.env[key];} else {process.env[key] = value;}
+      for (const [ key, value ] of previous) {
+        if (value === undefined) { delete process.env[key]; } else { process.env[key] = value; }
       }
     }
   });
 
   test("discrete GPU consensus vectors clear inherited compact-test switches", () => {
-    withEnv({MOM_INTEGRATED_PORTABLE_TEST: "1", MOM_SYCL_PORTABLE_TEST: "1"}, () => {
+    withEnv({ MOM_INTEGRATED_PORTABLE_TEST: "1", MOM_SYCL_PORTABLE_TEST: "1" }, () => {
       const definition = fastVectorFor("kawpow");
       assert.ok(definition);
       const copy = cloneForDiscreteGpu(definition, "intel", "gpu2", "sycl");

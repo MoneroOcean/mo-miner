@@ -1,16 +1,16 @@
 "use strict";
 
 const fs = require("node:fs"), os = require("node:os"), path = require("node:path"),
-  {createHash} = require("node:crypto"), test = require("node:test"), assert = require("node:assert/strict");
-const {dependencyPins, checkNativeNoticeReview} = require("../scripts/check-native-notices");
-const {nativePathSource} = require("../scripts/native-bundle");
-const {execFileSync} = require("node:child_process");
-const {tempDir} = require("./common/temp-dir");
+  { createHash } = require("node:crypto"), test = require("node:test"), assert = require("node:assert/strict");
+const { dependencyPins, checkNativeNoticeReview } = require("../scripts/check-native-notices");
+const { nativePathSource } = require("../scripts/native-bundle");
+const { execFileSync } = require("node:child_process");
+const { tempDir } = require("./common/temp-dir");
 
 function trackedLicenseSections() {
   const notice = fs.readFileSync(path.join(__dirname, "..", "THIRD-PARTY-NOTICES.txt"), "utf8");
-  const pins = dependencyPins(), components = [...pins.archives.llvm.licenseMembers.map(({component}) => component),
-    pins.runtime.linuxCudart.license.noticeComponent];
+  const pins = dependencyPins(), components = [ ...pins.archives.llvm.licenseMembers.map(({ component }) => component),
+    pins.runtime.linuxCudart.license.noticeComponent ];
   return components.map(component => {
     const marker = "================================================================================\nComponents: " + component + "\n\n", start = notice.indexOf(marker);
     assert.notEqual(start, -1, "tracked notice must include " + component);
@@ -23,52 +23,53 @@ function trackedLicenseSections() {
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-native-notice-review-")), runtimeDirectory = path.join(root, "runtime"),
     evidenceDirectory = path.join(runtimeDirectory, "license-evidence");
-  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
-  fs.mkdirSync(evidenceDirectory, {recursive: true});
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(evidenceDirectory, { recursive: true });
   const manifestPath = path.join(runtimeDirectory, "native-notice-review.json"), noticePath = path.join(root, "THIRD-PARTY-NOTICES.txt"),
     body = Buffer.from("Reviewed notice fixture\n" + trackedLicenseSections(), "utf8");
   const sourceManifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "runtime/native-notice-review.json"), "utf8"));
-  for (const name of ["sdk_license.rtf", "sdk_third_party_notices.rtf"]) {
+  for (const name of [ "sdk_license.rtf", "sdk_third_party_notices.rtf" ]) {
     fs.copyFileSync(path.join(__dirname, "..", "runtime/license-evidence", name), path.join(evidenceDirectory, name));
   }
   fs.writeFileSync(noticePath, body);
-  const manifest = {version: 1, notice: {bytes: body.length, sha256: createHash("sha256").update(body).digest("hex")},
+  const manifest = { version: 1,
+    notice: { bytes: body.length, sha256: createHash("sha256").update(body).digest("hex") },
     redistributionEvidence: JSON.parse(JSON.stringify(sourceManifest.redistributionEvidence)),
-    dependencies: JSON.parse(JSON.stringify(dependencyPins()))};
+    dependencies: JSON.parse(JSON.stringify(dependencyPins())) };
   fs.writeFileSync(manifestPath, JSON.stringify(manifest));
-  return {root, manifestPath, noticePath, body, manifest};
+  return { root, manifestPath, noticePath, body, manifest };
 }
 
 /** @param {ReturnType<typeof fixture>} f */
-function save(f) {fs.writeFileSync(f.manifestPath, JSON.stringify(f.manifest));}
+function save(f) { fs.writeFileSync(f.manifestPath, JSON.stringify(f.manifest)); }
 
 test.describe("native notice review", () => {
   test("Git preserves pinned notice and license bytes across clean checkouts", t => {
     const root = tempDir(t, "mom-notice-checkout-");
-    const repo = path.join(__dirname, ".."), files = ["THIRD-PARTY-NOTICES.txt",
-      "runtime/license-evidence/sdk_license.rtf", "runtime/license-evidence/sdk_third_party_notices.rtf"];
-    const git = (/** @type {string[]} */ args) => execFileSync("git", ["-c", "core.autocrlf=true", ...args], {cwd: root, stdio: "pipe", maxBuffer: 4 << 20});
-    git(["init", "--quiet", "--object-format=sha1"]);
+    const repo = path.join(__dirname, ".."), files = [ "THIRD-PARTY-NOTICES.txt",
+      "runtime/license-evidence/sdk_license.rtf", "runtime/license-evidence/sdk_third_party_notices.rtf" ];
+    const git = (/** @type {string[]} */ args) => execFileSync("git", [ "-c", "core.autocrlf=true", ...args ], { cwd: root, stdio: "pipe", maxBuffer: 4 << 20 });
+    git([ "init", "--quiet", "--object-format=sha1" ]);
     fs.copyFileSync(path.join(repo, ".gitattributes"), path.join(root, ".gitattributes"));
     for (const file of files) {
-      fs.mkdirSync(path.dirname(path.join(root, file)), {recursive: true});
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
       fs.copyFileSync(path.join(repo, file), path.join(root, file));
     }
-    git(["add", "--", ".gitattributes", ...files]);
+    git([ "add", "--", ".gitattributes", ...files ]);
     const checkout = path.join(root, "checkout"); fs.mkdirSync(checkout);
-    git(["checkout-index", "--all", "--prefix=" + checkout + path.sep]);
+    git([ "checkout-index", "--all", "--prefix=" + checkout + path.sep ]);
     for (const file of files) {
       const digest = (/** @type {Buffer} */ bytes) => createHash("sha256").update(bytes).digest("hex"),
         expected = digest(fs.readFileSync(path.join(repo, file)));
-      assert.equal(digest(git(["show", ":" + file])), expected, "indexed bytes: " + file);
+      assert.equal(digest(git([ "show", ":" + file ])), expected, "indexed bytes: " + file);
       assert.equal(digest(fs.readFileSync(path.join(checkout, file))), expected, "checked-out bytes: " + file);
     }
   });
 
   test("pin snapshot covers exact native-source cohorts and semantic runtime inputs", () => {
     const pins = JSON.parse(JSON.stringify(dependencyPins()));
-    assert.deepEqual(Object.keys(pins).sort(), ["archives", "buildNode", "bundledModules", "cutlass", "git", "nvrtc", "packingTool", "runtime"]);
-    assert.deepEqual(Object.keys(pins.git).sort(), ["acpp", "compiler", "hermes", "linux", "rocm", "windows"]);
+    assert.deepEqual(Object.keys(pins).sort(), [ "archives", "buildNode", "bundledModules", "cutlass", "git", "nvrtc", "packingTool", "runtime" ]);
+    assert.deepEqual(Object.keys(pins.git).sort(), [ "acpp", "compiler", "hermes", "linux", "rocm", "windows" ]);
     assert.equal(pins.nvrtc.linux12_6.cohort, "linux-12.6");
     assert.equal(pins.nvrtc.linux13_3.version, "13.3.33");
     assert.equal(pins.archives.openssl.version, "3.5.9");
@@ -81,10 +82,10 @@ test.describe("native notice review", () => {
     assert.equal(pins.packingTool.version, "5.2.1");
     assert.equal(pins.packingTool.source.notices.some((/** @type {{member: string}} */ row) => row.member.includes("lzma-sdk")), true);
     assert.deepEqual(Object.keys(pins.bundledModules).sort(),
-      ["base64-js", "buffer", "core-js-pure", "events", "ieee754", "safe-buffer", "string_decoder"]);
+      [ "base64-js", "buffer", "core-js-pure", "events", "ieee754", "safe-buffer", "string_decoder" ]);
     assert.equal(pins.bundledModules["buffer"].version, "6.0.3");
     assert.equal(pins.bundledModules["buffer"].integrity.startsWith("sha512-"), true);
-    assert.deepEqual(Object.keys(pins.runtime).sort(), ["linuxCudart", "windowsAmdhip", "windowsCudart", "windowsHostSdk", "windowsIntelRuntime"]);
+    assert.deepEqual(Object.keys(pins.runtime).sort(), [ "linuxCudart", "windowsAmdhip", "windowsCudart", "windowsHostSdk", "windowsIntelRuntime" ]);
     assert.equal(pins.runtime.linuxCudart.manifest.sha256, "9c598598457a6463eb92889080c16b2b9dc04150e501b8bfc1536d403ba70aaf");
     assert.equal(pins.runtime.linuxCudart.archive.sha256, "f74689258a60fd9c5bdfa7679458527a55e22442691ba678dcfaeffbf4391ef9");
     assert.equal(pins.runtime.linuxCudart.libraries.cudartStatic.sha256, "5a90415e481a710fa00676f9fe1bbae703f33450c4fd3f35146a3f2980567b06");
@@ -97,10 +98,10 @@ test.describe("native notice review", () => {
     assert.ok(notices.includes("Copyright (c) 2007-2019 University of Illinois at Urbana-Champaign."), "Clang NCSA attribution is retained");
     assert.ok(notices.includes("Copyright (c) 2011-2019 by the contributors listed in CREDITS.TXT"), "LLD NCSA attribution is retained");
     assert.deepEqual(llvm.licenseMembers, [
-      {component: "LLVM Clang subproject license (llvm-project-21.1.8.src/clang/LICENSE.TXT)",
-        member: "llvm-project-21.1.8.src/clang/LICENSE.TXT", sha256: "ebcd9bbf783a73d05c53ba4d586b8d5813dcdf3bbec50265860ccc885e606f47"},
-      {component: "LLVM LLD subproject license (llvm-project-21.1.8.src/lld/LICENSE.TXT)",
-        member: "llvm-project-21.1.8.src/lld/LICENSE.TXT", sha256: "f7891568956e34643eb6a0db1462db30820d40d7266e2a78063f2fe233ece5a0"},
+      { component: "LLVM Clang subproject license (llvm-project-21.1.8.src/clang/LICENSE.TXT)",
+        member: "llvm-project-21.1.8.src/clang/LICENSE.TXT", sha256: "ebcd9bbf783a73d05c53ba4d586b8d5813dcdf3bbec50265860ccc885e606f47" },
+      { component: "LLVM LLD subproject license (llvm-project-21.1.8.src/lld/LICENSE.TXT)",
+        member: "llvm-project-21.1.8.src/lld/LICENSE.TXT", sha256: "f7891568956e34643eb6a0db1462db30820d40d7266e2a78063f2fe233ece5a0" },
     ]);
   });
 
@@ -155,7 +156,8 @@ test.describe("native notice review", () => {
       "Copyright (c) 2007-2019 University of Illinois at Urbana-Champaign.",
       "Copyright (c) 2007-2019 Unreviewed replacement.");
     fs.writeFileSync(f.noticePath, changed);
-    f.manifest.notice = {bytes: Buffer.byteLength(changed), sha256: createHash("sha256").update(changed).digest("hex")};
+    f.manifest.notice = { bytes: Buffer.byteLength(changed),
+      sha256: createHash("sha256").update(changed).digest("hex") };
     save(f);
     assert.throws(() => checkNativeNoticeReview(f.manifestPath, f.noticePath), /pinned license member: llvm-project-21\.1\.8\.src\/clang\/LICENSE\.TXT/);
   });
@@ -178,9 +180,9 @@ test.describe("native notice review", () => {
   test("re-pinning a non-newline CUDA license suffix does not satisfy its archive-member pin", t => {
     const f = fixture(t), original = fs.readFileSync(f.noticePath);
     assert.equal(original.at(-1), 0x0a, "fixture ends with the archived CUDA license's source LF");
-    fs.writeFileSync(f.noticePath, Buffer.concat([original.subarray(0, -1), Buffer.from("XY", "utf8")]));
+    fs.writeFileSync(f.noticePath, Buffer.concat([ original.subarray(0, -1), Buffer.from("XY", "utf8") ]));
     const body = fs.readFileSync(f.noticePath);
-    f.manifest.notice = {bytes: body.length, sha256: createHash("sha256").update(body).digest("hex")};
+    f.manifest.notice = { bytes: body.length, sha256: createHash("sha256").update(body).digest("hex") };
     save(f);
     assert.throws(() => checkNativeNoticeReview(f.manifestPath, f.noticePath), /pinned license member: cuda_cudart-linux-x86_64-12\.6\.77-archive\/LICENSE/);
   });
@@ -237,7 +239,7 @@ test.describe("native notice review", () => {
 
   /** @param {import("node:test").TestContext} t */
   test("non-UTF-8 notice bytes are rejected", t => {
-    const f = fixture(t); fs.writeFileSync(f.noticePath, Buffer.from([0xff, 0xfe]));
+    const f = fixture(t); fs.writeFileSync(f.noticePath, Buffer.from([ 0xff, 0xfe ]));
     assert.throws(() => checkNativeNoticeReview(f.manifestPath, f.noticePath), /valid UTF-8/);
   });
 
@@ -256,14 +258,14 @@ test.describe("native notice review", () => {
 
   /** @param {import("node:test").TestContext} t */
   test("notice bytes containing NUL are rejected", t => {
-    const f = fixture(t); fs.writeFileSync(f.noticePath, Buffer.from([0x61, 0, 0x62]));
+    const f = fixture(t); fs.writeFileSync(f.noticePath, Buffer.from([ 0x61, 0, 0x62 ]));
     assert.throws(() => checkNativeNoticeReview(f.manifestPath, f.noticePath), /NUL/);
   });
 
   /** @param {import("node:test").TestContext} t */
   test("executable notice files are rejected", t => {
     const f = fixture(t);
-    if (process.platform === "win32") {t.skip("Windows does not expose POSIX executable mode bits"); return;}
+    if (process.platform === "win32") { t.skip("Windows does not expose POSIX executable mode bits"); return; }
     fs.chmodSync(f.noticePath, 0o744);
     assert.throws(() => checkNativeNoticeReview(f.manifestPath, f.noticePath), /non-executable/);
   });
@@ -271,7 +273,7 @@ test.describe("native notice review", () => {
   /** @param {import("node:test").TestContext} t */
   test("symlinked parent paths are rejected for metadata and notice files", t => {
     const f = fixture(t);
-    if (process.platform === "win32") {t.skip("Directory symlinks may require elevated Windows privileges"); return;}
+    if (process.platform === "win32") { t.skip("Directory symlinks may require elevated Windows privileges"); return; }
     const alias = path.join(f.root, "alias"); fs.symlinkSync(f.root, alias, "dir");
     assert.throws(() => checkNativeNoticeReview(path.join(alias, "runtime", path.basename(f.manifestPath)), f.noticePath), /canonical absolute path/);
     assert.throws(() => checkNativeNoticeReview(f.manifestPath, path.join(alias, path.basename(f.noticePath))), /symlink/);

@@ -2,13 +2,13 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const {repoRoot, resolveNodeRunner, spawnAndExit} = require("./common/miner-command");
+const { repoRoot, resolveNodeRunner, spawnAndExit } = require("./common/miner-command");
 
 // Release packages contain hash vectors but omit source-only policy and build tests.
 const hasLogicSuite = fs.existsSync(path.join(repoRoot, "opts.js"));
 // A standalone candidate has no N-API addon. Its CPU vectors exercise the real Core through
 // the application; development-addon lifecycle checks remain part of Engineering Mode.
-const addonSuite = process.env["MOM_TEST_EXECUTABLE"] ? [] : ["tests/native-addon.js"];
+const addonSuite = process.env["MOM_TEST_EXECUTABLE"] ? [] : [ "tests/native-addon.js" ];
 const logicSuite = [
   "tests/native-notices.js", "tests/native-msr.js", "tests/native-rocm-hip-headers.js",
   "tests/logic.js", "tests/native-runtime.js", "tests/native-application.js", "tests/native-object-cache.js", "tests/native-controller-incremental.js", "tests/native-gpu-incremental.js", "tests/native-cpu-incremental.js", "tests/native-windows-core-incremental.js", "tests/native-build-inputs.js", "tests/native-hermes-flags.js", "tests/native-tls.js", "tests/native-environment.js", "tests/native-gpu-symbols.js", "tests/native-pe-pages.js",
@@ -61,17 +61,17 @@ const logicSuite = [
 
 /** @type {Record<string, string[]>} */
 const suites = {
-  all: [...(hasLogicSuite ? [...logicSuite, ...addonSuite] : []), "tests/all.js"],
+  all: [ ...(hasLogicSuite ? [ ...logicSuite, ...addonSuite ] : []), "tests/all.js" ],
   logic: logicSuite,
-  host: ["tests/host.js", ...logicSuite, "tests/hoohash-host.js", "tests/pearlhash-claim.js"],
-  cpu: ["tests/cpu.js", ...addonSuite],
-  engineering: ["tests/cpu.js", ...addonSuite, "tests/portable-gpu-cpu.js"],
-  gpu: ["tests/gpu.js"],
-  "gpu-discrete": ["tests/discrete-gpu.js"],
-  "gpu-fishhash-batch": ["tests/fishhash-batch.js"],
-  "gpu-integrated": ["tests/integrated-gpu.js"],
-  "gpu-multi": ["tests/multi-gpu.js"],
-  "gpu-portable-cpu": ["tests/portable-gpu-cpu.js"],
+  host: [ "tests/host.js", ...logicSuite, "tests/hoohash-host.js", "tests/pearlhash-claim.js" ],
+  cpu: [ "tests/cpu.js", ...addonSuite ],
+  engineering: [ "tests/cpu.js", ...addonSuite, "tests/portable-gpu-cpu.js" ],
+  gpu: [ "tests/gpu.js" ],
+  "gpu-discrete": [ "tests/discrete-gpu.js" ],
+  "gpu-fishhash-batch": [ "tests/fishhash-batch.js" ],
+  "gpu-integrated": [ "tests/integrated-gpu.js" ],
+  "gpu-multi": [ "tests/multi-gpu.js" ],
+  "gpu-portable-cpu": [ "tests/portable-gpu-cpu.js" ],
 };
 
 const suite = process.argv[2] || "all";
@@ -109,17 +109,17 @@ const configuredVendors = process.env["MOM_GPU_TEST_VENDORS"];
 // OpenCL owns the generic matrix. Clear inherited vendor labels before either runner can schedule
 // the same physical GPU again through a native backend.
 const vendorEnv = usesVendorMatrix && configuredVendors
-  ? {MOM_GPU_TEST_VENDORS: portableOpencl ? undefined : configuredVendors}
+  ? { MOM_GPU_TEST_VENDORS: portableOpencl ? undefined : configuredVendors }
   : {};
 // Source suites assert maintained build policy; documented developer build controls (tuned CPU,
 // forced rebuilds, disabled caches, plan-only or reused archives) would otherwise change it.
-const developerBuildControls = ["MOM_CPU_MARCH", "MOM_FORCE_REBUILD", "MOM_NATIVE_CACHE", "MOM_LINUX_BUILD_PLAN_ONLY",
-  "MOM_DPCPP_IMPL", "MOM_COMBINED_TARGETS", "MOM_DEPLOY_REUSE_ARCHIVE"];
+const developerBuildControls = [ "MOM_CPU_MARCH", "MOM_FORCE_REBUILD", "MOM_NATIVE_CACHE", "MOM_LINUX_BUILD_PLAN_ONLY",
+  "MOM_DPCPP_IMPL", "MOM_COMBINED_TARGETS", "MOM_DEPLOY_REUSE_ARCHIVE" ];
 const runnerEnv = sourceOnly
-  ? {...vendorEnv, ...Object.fromEntries(developerBuildControls.map(key => [key, undefined]))}
+  ? { ...vendorEnv, ...Object.fromEntries(developerBuildControls.map(key => [ key, undefined ])) }
   : vendorEnv;
 // Source checks must not build a development container or probe GPU runtimes.
 const runner = sourceOnly
-  ? {command: process.execPath, args: testArgs, env: runnerEnv}
+  ? { command: process.execPath, args: testArgs, env: runnerEnv }
   : resolveNodeRunner(testArgs, runnerEnv);
-spawnAndExit(runner.command, runner.args, {env: runner.env});
+spawnAndExit(runner.command, runner.args, { env: runner.env });

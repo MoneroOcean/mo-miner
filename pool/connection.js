@@ -1,10 +1,10 @@
 "use strict";
 
-const {StringDecoder} = require("node:string_decoder");
-const {normalizeAlgoName} = require("../miner/algorithms");
-const {loginWorker} = require("../miner/submission");
-const {normalizeFingerprint} = require("./tls");
-const {isObject, isPositiveNumber, parseUint64Decimal} = require("../helper/validate");
+const { StringDecoder } = require("node:string_decoder");
+const { normalizeAlgoName } = require("../miner/algorithms");
+const { loginWorker } = require("../miner/submission");
+const { normalizeFingerprint } = require("./tls");
+const { isObject, isPositiveNumber, parseUint64Decimal } = require("../helper/validate");
 
 /**
  * @param {{
@@ -54,8 +54,8 @@ module.exports = ({
   /** @param {PoolConfig} pool @returns {PoolSocket} */
   function connectSocket(pool) {
     // High-latency pool routes can exceed Node's 250ms per-address default.
-    const options = {host: pool.url, port: pool.port, autoSelectFamilyAttemptTimeout: 1000};
-    if (pool.is_tls) {return tls.connect({...options, rejectUnauthorized: pool.tls_verify === true});}
+    const options = { host: pool.url, port: pool.port, autoSelectFamilyAttemptTimeout: 1000 };
+    if (pool.is_tls) { return tls.connect({ ...options, rejectUnauthorized: pool.tls_verify === true }); }
     return net.connect(options);
   }
 
@@ -68,30 +68,30 @@ module.exports = ({
     const algo_perfs = {};
     const algoParams = pool.algo_params || global.opt.algo_params;
     const fixedAlgo = normalizeAlgoName(global.opt.job.algo);
-    for (const [algo, params] of Object.entries(algoParams)) {
+    for (const [ algo, params ] of Object.entries(algoParams)) {
       const perf = params?.perf;
       const measured = isPositiveNumber(perf);
       // A fixed unbenchmarked job still advertises its capability so a proxy cannot assign a
       // default algorithm; omitting its unknown rate is safer than inventing one.
-      if (!measured && algo !== fixedAlgo) {continue;}
+      if (!measured && algo !== fixedAlgo) { continue; }
       // The pool's historical KawPow identifier is kawpow1, and cycle-algorithm performance is
       // reported in solutions rather than raw edges.
       const poolAlgo = algo === "kawpow" ? "kawpow1" : algo;
       algos.push(poolAlgo);
-      if (measured) {algo_perfs[poolAlgo] = algo === "c29" ? perf / 42 : perf;}
+      if (measured) { algo_perfs[poolAlgo] = algo === "c29" ? perf / 42 : perf; }
     }
     pool.requested_algos = algos.map((algo) => normalizeAlgoName(algo) || algo);
-    pool.requested_extensions = algos.length ? ["mo-native"] : [];
+    pool.requested_extensions = algos.length ? [ "mo-native" ] : [];
     // PearlHash seed slots are meaningful only when the native object-login capability is
     // advertised.  The pool-side extension filter will retain this request only after the pool
     // acknowledges it; until then any proxy-only slot/stride fields stay inert.
-    if (pool.requested_algos.includes("pearlhash")) {pool.requested_extensions.push("pearl-seed-split");}
+    if (pool.requested_algos.includes("pearlhash")) { pool.requested_extensions.push("pearl-seed-split"); }
     // The proxy treats submit-result as a connection-wide promise, including after a switch.
-    if (algos.length) {pool.requested_extensions.push("submit-result");}
+    if (algos.length) { pool.requested_extensions.push("submit-result"); }
     return {
       login: pool.login, pass: pool.pass, agent: o.agent_str,
       algo: algos, "algo-perf": algo_perfs,
-      ...(pool.requested_extensions.length ? {extensions: pool.requested_extensions} : {}),
+      ...(pool.requested_extensions.length ? { extensions: pool.requested_extensions } : {}),
     };
   }
 
@@ -100,7 +100,7 @@ module.exports = ({
     try {
       /** @type {unknown} */
       const json = JSON.parse(message);
-      if (!isObject(json)) {return undefined;}
+      if (!isObject(json)) { return undefined; }
       attachKaspaPrecisePrePow(json, message);
       return json;
     } catch {
@@ -114,11 +114,11 @@ module.exports = ({
   /** @param {PoolMessage} json @param {string} message */
   function attachKaspaPrecisePrePow(json, message) {
     if (!json || json.method !== "mining.notify" || !Array.isArray(json.params) ||
-      !Array.isArray(json.params[1])) {return;}
+      !Array.isArray(json.params[1])) { return; }
     const exact = JSON.parse(message, preserveJsonNumber);
-    if (!isObject(exact) || !Array.isArray(exact["params"]) || !Array.isArray(exact["params"][1])) {return;}
+    if (!isObject(exact) || !Array.isArray(exact["params"]) || !Array.isArray(exact["params"][1])) { return; }
     const words = exact["params"][1].map((word) => parseUint64Decimal(word).toString());
-    if (words.length < 4) {return;}
+    if (words.length < 4) { return; }
     // Store as exact decimal strings (NOT BigInt) so the debug logger's JSON.stringify(json) still works.
     json.__kaspa_words = words.slice(0, 4);
     json.__kaspa_timestamp = parseUint64Decimal(exact["params"][2]).toString();
@@ -142,8 +142,8 @@ module.exports = ({
   function handlePoolLines(pool_id, socket, messages, setJob, failPool) {
     for (const message of messages) {
       // Processing a line can close or replace this socket; never consume its remaining work.
-      if (!isCurrentPoolSocket(pool_id, socket)) {return true;}
-      if (message.trim() === "") {continue;}
+      if (!isCurrentPoolSocket(pool_id, socket)) { return true; }
+      if (message.trim() === "") { continue; }
       const json = parsePoolLine(message);
       if (json === undefined) {
         failPool(pool_log_str(pool_id, `Can't parse ${Buffer.byteLength(message)}-byte message from the pool`));
@@ -168,7 +168,7 @@ module.exports = ({
    */
   function poolErrorHandler(pool_id, socket, setJob) {
     return function(message) {
-      if (!clear_pool_connection(pool_id, socket)) {return;}
+      if (!clear_pool_connection(pool_id, socket)) { return; }
       h.log_err(String(message));
       return switchPool(pool_id, setJob);
     };
@@ -184,7 +184,7 @@ module.exports = ({
    */
   function scheduleInitialJobTimeout(pool_id, pool, socket, failPool) {
     pool.first_job_timer = setTimeout(function() {
-      if (!isCurrentPoolSocket(pool_id, socket) || pool.last_job) {return;}
+      if (!isCurrentPoolSocket(pool_id, socket) || pool.last_job) { return; }
       return failPool(pool_log_str(pool_id, "No usable initial job from " + pool_str(pool_id) + " pool"));
     }, global.opt.pool_time.first_job_wait * 1000);
   }
@@ -192,7 +192,7 @@ module.exports = ({
   // Send the dialect's opening handshake once the transport (and TLS pin) is ready.
   /** @param {number} pool_id @param {PoolSocket} socket @param {PoolConfig} pool */
   function handlePoolConnect(pool_id, socket, pool) {
-    if (!isCurrentPoolSocket(pool_id, socket)) {return;}
+    if (!isCurrentPoolSocket(pool_id, socket)) { return; }
     pool_log1(pool_id, "Connected to the pool");
     const protocol = poolProtocol(pool);
     if (protocol === "ironfish") {
@@ -201,7 +201,7 @@ module.exports = ({
       // No separate authorize. extend:["mining.submitted"] requests the submit-result push.
       return poolWrite(pool_id, {
         id: 1, method: "mining.subscribe",
-        body: {version: 3, agent: o.agent_str, publicAddress: pool.login, extend: ["mining.submitted"]}
+        body: { version: 3, agent: o.agent_str, publicAddress: pool.login, extend: [ "mining.submitted" ]}
       });
     }
     if (protocol === "cortex") {
@@ -209,7 +209,7 @@ module.exports = ({
       pool.pending_cortex_login = true;
       return poolWrite(pool_id, {
         id: 72, jsonrpc: "2.0", method: "ctxc_submitLogin",
-        params: [pool.login], worker: pool.worker || "mom",
+        params: [ pool.login ], worker: pool.worker || "mom",
       });
     }
     if (pearlhashUsesSubscribe(pool)) {
@@ -218,26 +218,26 @@ module.exports = ({
       // supported") and drops the connection if no authorize follows promptly. So don't wait on the
       // subscribe reply; authorize immediately. authorize takes OBJECT params {wallet,worker,pass}.
       pool.pending_authorize = true;
-      poolWrite(pool_id, {jsonrpc: "2.0", id: 1, method: "mining.subscribe", params: [o.agent_str]});
+      poolWrite(pool_id, { jsonrpc: "2.0", id: 1, method: "mining.subscribe", params: [ o.agent_str ]});
       return poolWrite(pool_id, {
         jsonrpc: "2.0", id: 2, method: "mining.authorize",
-        params: {...loginWorker(pool), pass: pool.pass}
+        params: { ...loginWorker(pool), pass: pool.pass }
       });
     }
     if (protocol === "beam" && pool.use_subscribe !== false) {
       // Beam JSON-RPC: a single `login` with the wallet/api_key (the pool replies with a `result`
       // message carrying code:0 and the nonceprefix). No mining.subscribe handshake.
-      return poolWrite(pool_id, {jsonrpc: "2.0", id: "login", method: "login", api_key: pool.login});
+      return poolWrite(pool_id, { jsonrpc: "2.0", id: "login", method: "login", api_key: pool.login });
     }
     if (protocol === "conflux" && pool.use_subscribe !== false) {
-      return poolWrite(pool_id, {jsonrpc: "2.0", id: 1, method: "mining.subscribe", params: [pool.login, ""]});
+      return poolWrite(pool_id, { jsonrpc: "2.0", id: 1, method: "mining.subscribe", params: [ pool.login, "" ]});
     }
     if (usesMiningSubscribe(pool)) {
       pool.pending_subscribe = true;
-      const params = protocol === "xelis" ? [o.agent_str, ["xel/v3"]] : [o.agent_str];
-      return poolWrite(pool_id, {jsonrpc: "2.0", id: 1, method: "mining.subscribe", params});
+      const params = protocol === "xelis" ? [ o.agent_str, [ "xel/v3" ]] : [ o.agent_str ];
+      return poolWrite(pool_id, { jsonrpc: "2.0", id: 1, method: "mining.subscribe", params });
     }
-    return poolWrite(pool_id, {jsonrpc: "2.0", id: 1, method: "login", params: poolLoginParams(pool)});
+    return poolWrite(pool_id, { jsonrpc: "2.0", id: 1, method: "login", params: poolLoginParams(pool) });
   }
 
   // Accumulate socket data into lines, bounded by max_pool_data_buffer.
@@ -252,17 +252,17 @@ module.exports = ({
     let buffered = "";
     const decoder = new StringDecoder("utf8");
     return function(data) {
-      if (!isCurrentPoolSocket(pool_id, socket)) {return;}
+      if (!isCurrentPoolSocket(pool_id, socket)) { return; }
       buffered += typeof data === "string" ? data : decoder.write(data);
       if (Buffer.byteLength(buffered) > max_pool_data_buffer) {
         buffered = "";
         failPool(pool_log_str(pool_id, "Pool message buffer limit exceeded"));
         return;
       }
-      if (!buffered.includes("\n")) {return;}
+      if (!buffered.includes("\n")) { return; }
       const messages = buffered.split("\n");
       buffered = messages.pop() ?? "";
-      if (handlePoolLines(pool_id, socket, messages, setJob, failPool)) {buffered = "";}
+      if (handlePoolLines(pool_id, socket, messages, setJob, failPool)) { buffered = ""; }
     };
   }
 
@@ -276,19 +276,19 @@ module.exports = ({
   // Every listener is bound to this socket, so a replaced socket's late events change nothing.
   /** @param {number} pool_id @param {(job: PoolJob) => MiningJob} setJob */
   function connect_pool(pool_id, setJob) {
-    if (!donationConnectionAllowed(pool_id)) {return;}
+    if (!donationConnectionAllowed(pool_id)) { return; }
     const pool = global.opt.pools[pool_id];
-    if (!pool) {return;}
+    if (!pool) { return; }
 
     // do not connect to already connected pools
-    if (pool.socket) {return;}
+    if (pool.socket) { return; }
 
     const poolType = pool_id === global.opt.pool_ids.primary ? "primary" :
       pool_id === global.opt.pool_ids.donate ? "donate" : "backup";
     pool_log(pool_id, "Connecting to " + poolType + " " + pool_str(pool_id) + " pool");
     pool.last_connect_time = Date.now();
     const fingerprint = normalizeFingerprint(pool.tls_fingerprint);
-    if (fingerprint && !pool.is_tls) {throw new Error("tls_fingerprint requires a TLS pool");}
+    if (fingerprint && !pool.is_tls) { throw new Error("tls_fingerprint requires a TLS pool"); }
     assertPoolNetworkAllowed(pool);
     let socket;
     try {
@@ -310,10 +310,10 @@ module.exports = ({
     // TCP connect precedes certificate verification. Never queue login credentials until the
     // TLS handshake and optional leaf pin have both passed (in Node and the native runtime).
     socket.once(pool.is_tls ? "secureConnect" : "connect", function () {
-      if (!isCurrentPoolSocket(pool_id, socket)) {return;}
+      if (!isCurrentPoolSocket(pool_id, socket)) { return; }
       if (fingerprint) {
         let actual = "";
-        try {actual = normalizeFingerprint(socket.getPeerCertificate?.().fingerprint256);} catch {
+        try { actual = normalizeFingerprint(socket.getPeerCertificate?.().fingerprint256); } catch {
           // Missing or malformed peer metadata is a failed pin, never permission to log in.
         }
         if (actual !== fingerprint) {
@@ -326,7 +326,7 @@ module.exports = ({
 
     socket.on("data", poolDataHandler(pool_id, socket, setJob, failPool));
 
-    socket.on("end", function() {return failPool(pool_log_str(pool_id, "Socket closed from the pool"));});
+    socket.on("end", function() { return failPool(pool_log_str(pool_id, "Socket closed from the pool")); });
 
     socket.on("error", function(error) {
       const code = error && typeof error.code === "string" && /^[A-Z0-9_]+$/.test(error.code) ? ` (${error.code})` : "";
@@ -334,26 +334,26 @@ module.exports = ({
     });
 
     // pool.js liveness deadlines report an unresponsive pool with the reason as the argument.
-    socket.on("timeout", function(reason) {return failPool(pool_log_str(pool_id, String(reason)));});
+    socket.on("timeout", function(reason) { return failPool(pool_log_str(pool_id, String(reason))); });
   }
 
   // Connect now, or once pool_time.connect_throttle has passed since the pool's last attempt.
   /** @param {number} pool_id @param {(job: PoolJob) => MiningJob} setJob @returns {void | NodeJS.Timeout} */
   function connectPoolThrottle(pool_id, setJob) {
-    if (!donationConnectionAllowed(pool_id)) {return;}
+    if (!donationConnectionAllowed(pool_id)) { return; }
     const pool = global.opt.pools[pool_id];
-    if (!pool) {return;}
+    if (!pool) { return; }
     const waitTime = global.opt.pool_time.connect_throttle * 1000 - (Date.now() - pool.last_connect_time);
-    if (waitTime <= 0) {return connect_pool(pool_id, setJob);}
+    if (waitTime <= 0) { return connect_pool(pool_id, setJob); }
     pool_log(pool_id, "Waiting " + Math.floor(waitTime / 1000) + "s to connect to the pool");
     return setTimeout(function() {
       // A failover connect can be overtaken while it waits (the primary returned first). Opening
       // a pool that is no longer active, primary or donating would leave an unused connection.
       const ids = global.opt.pool_ids;
-      if (pool_id !== ids.active && pool_id !== ids.primary && pool_id !== ids.donate) {return;}
+      if (pool_id !== ids.active && pool_id !== ids.primary && pool_id !== ids.donate) { return; }
       return connect_pool(pool_id, setJob);
     }, waitTime);
   }
 
-  return {connectPoolThrottle};
+  return { connectPoolThrottle };
 };

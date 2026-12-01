@@ -1,16 +1,17 @@
 "use strict";
 
 // Decimal unit prefixes, largest first: hash counts go up to EH, hash rates up to PH/s.
-const hashCountUnits = ["E", "P", "T", "G", "M", "K"]
-  .map((prefix, index) => ({value: 1000n ** BigInt(6 - index), suffix: prefix + "H"}));
-const hashrateUnits = hashCountUnits.slice(1).map((unit) => ({value: Number(unit.value), suffix: unit.suffix + "/s"}));
+const hashCountUnits = [ "E", "P", "T", "G", "M", "K" ]
+  .map((prefix, index) => ({ value: 1000n ** BigInt(6 - index), suffix: prefix + "H" }));
+const hashrateUnits = hashCountUnits.slice(1).map((unit) => ({ value: Number(unit.value), suffix: unit.suffix +
+"/s" }));
 
 /** @param {string | number} hashrate */
 module.exports.formatHashrate = function(hashrate) {
   const rate = Number.parseFloat(String(hashrate));
-  if (!Number.isFinite(rate)) {return String(hashrate);}
+  if (!Number.isFinite(rate)) { return String(hashrate); }
   for (const unit of hashrateUnits) {
-    if (Math.abs(rate) >= unit.value) {return (rate / unit.value).toFixed(2) + " " + unit.suffix;}
+    if (Math.abs(rate) >= unit.value) { return (rate / unit.value).toFixed(2) + " " + unit.suffix; }
   }
   return rate.toFixed(2) + " H/s";
 };
@@ -28,9 +29,9 @@ module.exports.formatHashCount = function(hashes) {
   const text = typeof hashes === "string" ? hashes.trim() : "";
   let count = typeof hashes === "bigint" ? hashes
     : /^[+-]?\d+$/.test(text) ? BigInt(text) : BigInt(Math.round(Number(hashes) || 0));
-  if (count < 0n) {count = 0n;} // counts are unsigned; clamp negatives to zero
+  if (count < 0n) { count = 0n; } // counts are unsigned; clamp negatives to zero
   for (const unit of hashCountUnits) {
-    if (count >= unit.value) {return formatHashCountValue(count, unit);}
+    if (count >= unit.value) { return formatHashCountValue(count, unit); }
   }
   return count.toString() + " H";
 };
@@ -40,7 +41,7 @@ module.exports.formatHashCount = function(hashes) {
 module.exports.pack_msr = function(msrs) {
   /** @type {Record<string, string>} */
   const packed = {};
-  for (const [key, val] of Object.entries(msrs)) {packed["msr:" + key] = val.value + "," + val.mask;}
+  for (const [ key, val ] of Object.entries(msrs)) { packed["msr:" + key] = val.value + "," + val.mask; }
   return packed;
 };
 
@@ -48,12 +49,12 @@ module.exports.pack_msr = function(msrs) {
 module.exports.unpack_msr = function(msrs) {
   /** @type {Record<string, MsrSetting>} */
   const unpacked = {};
-  for (const [key, val] of Object.entries(msrs)) {
-    if (!key.startsWith("msr:0x")) {continue;}
+  for (const [ key, val ] of Object.entries(msrs)) {
+    if (!key.startsWith("msr:0x")) { continue; }
     const parts = val.split(",");
-    const [value, mask] = parts;
-    if (parts.length !== 2 || value === undefined || mask === undefined) {continue;}
-    unpacked[key.substring(4)] = {value, mask};
+    const [ value, mask ] = parts;
+    if (parts.length !== 2 || value === undefined || mask === undefined) { continue; }
+    unpacked[key.substring(4)] = { value, mask };
   }
   return unpacked;
 };
@@ -61,7 +62,7 @@ module.exports.unpack_msr = function(msrs) {
 /** @param {unknown} target @param {number} maxLength */
 function targetHex(target, maxLength) {
   const hex = typeof target === "string" ? target.replace(/^0x/i, "") : "";
-  if (!hex || hex.length > maxLength || /[^0-9a-f]/i.test(hex)) {throw new Error("Invalid target");}
+  if (!hex || hex.length > maxLength || /[^0-9a-f]/i.test(hex)) { throw new Error("Invalid target"); }
   return hex;
 }
 
@@ -75,13 +76,13 @@ module.exports.UINT256_MAX = UINT256_MAX;
 /** @param {unknown} target */
 module.exports.target2diff = function(target) {
   let hex = targetHex(target, 16);
-  if (hex.length % 2 !== 0) {throw new Error("Invalid target");}
-  if (hex.length === 8) {hex = "00000000" + hex;}
+  if (hex.length % 2 !== 0) { throw new Error("Invalid target"); }
+  if (hex.length === 8) { hex = "00000000" + hex; }
   // Reverse the little-endian bytes into big-endian hex for BigInt.
   const bytes = hex.match(/.{2}/g);
-  if (!bytes) {throw new Error("Invalid target");}
+  if (!bytes) { throw new Error("Invalid target"); }
   const div = BigInt("0x" + bytes.reverse().join(""));
-  if (div === 0n) {return 0;}
+  if (div === 0n) { return 0; }
   return UINT64_MAX / div;
 };
 
@@ -89,7 +90,7 @@ module.exports.target2diff = function(target) {
 module.exports.kawpowTarget2diff = function(target) {
   const hex = targetHex(target, 64);
   const div = BigInt("0x" + hex.slice(0, 16).padEnd(16, "0"));
-  if (div === 0n) {return 0;}
+  if (div === 0n) { return 0; }
   return UINT64_MAX / div;
 };
 
@@ -101,12 +102,12 @@ function decimalToRatio(value) {
   if (typeof value !== "string" && typeof value !== "number" && typeof value !== "bigint") {
     throw new Error("Invalid decimal value");
   }
-  if (typeof value === "number" && !Number.isFinite(value)) {throw new Error("Invalid decimal value");}
+  if (typeof value === "number" && !Number.isFinite(value)) { throw new Error("Invalid decimal value"); }
   const raw = String(value);
-  if (raw.length > 4096) {throw new Error("Decimal value is too large");}
+  if (raw.length > 4096) { throw new Error("Decimal value is too large"); }
   const text = raw.trim().toLowerCase();
   const m = text.match(/^([+-])?(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:e([+-]?\d+))?$/);
-  if (!m) {throw new Error("Invalid decimal value");}
+  if (!m) { throw new Error("Invalid decimal value"); }
   const fraction = m[3] ?? m[4] ?? "";
   const digits = ((m[2] || "0") + fraction).replace(/^0+/, "") || "0";
   const exp = BigInt(m[5] || "0");
@@ -118,14 +119,14 @@ function decimalToRatio(value) {
   const scale = BigInt(fraction.length);
   let numerator = BigInt(digits);
   let denominator = 10n ** scale;
-  if (exp > 0n) {numerator *= 10n ** exp;} else if (exp < 0n) {denominator *= 10n ** (-exp);}
-  if (m[1] === "-") {numerator = -numerator;}
-  return [numerator, denominator];
+  if (exp > 0n) { numerator *= 10n ** exp; } else if (exp < 0n) { denominator *= 10n ** (-exp); }
+  if (m[1] === "-") { numerator = -numerator; }
+  return [ numerator, denominator ];
 }
 
 // clamp a 256-bit target to UINT256_MAX and render as 64 lowercase hex chars
 /** @param {bigint} target */
-function target256ToHex(target) {return (target > UINT256_MAX ? UINT256_MAX : target).toString(16).padStart(64, "0");}
+function target256ToHex(target) { return (target > UINT256_MAX ? UINT256_MAX : target).toString(16).padStart(64, "0"); }
 
 // parse a (possibly 0x-prefixed, short) 256-bit target hex string into a BigInt
 /** @param {unknown} target */
@@ -139,23 +140,23 @@ module.exports.ethDiff2Target = function(diff, multiplier = 1n) {
   if (typeof multiplier !== "bigint" || multiplier <= 0n) {
     throw new Error("Eth difficulty multiplier must be a positive bigint");
   }
-  const [numerator, denominator] = decimalToRatio(diff);
-  if (numerator <= 0n) {return "0".repeat(64);}
+  const [ numerator, denominator ] = decimalToRatio(diff);
+  if (numerator <= 0n) { return "0".repeat(64); }
   return target256ToHex((ETH_STRATUM_DIFF1_TARGET * multiplier * denominator) / numerator);
 };
 
 /** @param {unknown} diff @param {bigint} [base=UINT256_MAX] */
 module.exports.fullDiff2Target = function(diff, base = UINT256_MAX) {
-  if (typeof base !== "bigint" || base <= 0n) {throw new Error("Full difficulty base must be a positive bigint");}
-  const [numerator, denominator] = decimalToRatio(diff);
-  if (numerator <= 0n) {return target256ToHex(UINT256_MAX);}
+  if (typeof base !== "bigint" || base <= 0n) { throw new Error("Full difficulty base must be a positive bigint"); }
+  const [ numerator, denominator ] = decimalToRatio(diff);
+  if (numerator <= 0n) { return target256ToHex(UINT256_MAX); }
   return target256ToHex((base * denominator) / numerator);
 };
 
 /** @param {unknown} target */
 module.exports.target256ToWork = function(target) {
   const div = parseTarget256(target);
-  if (div === 0n) {return 0n;}
+  if (div === 0n) { return 0n; }
   return UINT256_MAX / div;
 };
 
@@ -170,7 +171,7 @@ const PEARLHASH_MAX_RANK = 1024;
 /** @param {{m?: number, n?: number, k?: number, rank?: number}} shape @param {string} context */
 function checkPearlHashLimits(shape, context) {
   /** @type {("m" | "n")[]} */
-  const matrixFields = ["m", "n"];
+  const matrixFields = [ "m", "n" ];
   for (const field of matrixFields) {
     const value = shape[field];
     if (value !== undefined && (!Number.isSafeInteger(value) ||
@@ -178,7 +179,7 @@ function checkPearlHashLimits(shape, context) {
       throw new Error(`${context}.${field} must be a multiple of 32 between 128 and ` + PEARLHASH_MAX_DIMENSION);
     }
   }
-  const {k, rank} = shape;
+  const { k, rank } = shape;
   if (k !== undefined && (!Number.isSafeInteger(k) || k < 1024 || k > PEARLHASH_MAX_K || k % 64 !== 0)) {
     throw new Error(`${context}.k must be a multiple of 64 between 1024 and ${PEARLHASH_MAX_K}`);
   }
@@ -194,19 +195,19 @@ module.exports.checkPearlHashLimits = checkPearlHashLimits;
 
 /** @param {number} k @param {number} rank */
 function pearlhashEffectiveK(k, rank) {
-  if (k === undefined || rank === undefined) {throw new Error("PearlHash K/rank is missing");}
-  checkPearlHashLimits({k, rank}, "PearlHash");
+  if (k === undefined || rank === undefined) { throw new Error("PearlHash K/rank is missing"); }
+  checkPearlHashLimits({ k, rank }, "PearlHash");
   return k - (k % rank);
 }
 
 // V3 normalizes the target to rank 128: the miner reports rank-128-equivalent GEMM MACs.
 /** @param {number} k @param {number} rank */
-function pearlhashScale(k, rank) {return 16n * 16n * BigInt(pearlhashEffectiveK(k, rank) / rank * 128);}
+function pearlhashScale(k, rank) { return 16n * 16n * BigInt(pearlhashEffectiveK(k, rank) / rank * 128); }
 
 /** @param {unknown} baseTarget @param {number} k @param {number} rank
  * @param {number} [certVersion] */
 module.exports.pearlhashTarget = function(baseTarget, k, rank, certVersion = 3) {
-  if (certVersion !== 3) {throw new Error("Unsupported PearlHash certificate version");}
+  if (certVersion !== 3) { throw new Error("Unsupported PearlHash certificate version"); }
   const base = parseTarget256(baseTarget);
   return target256ToHex(base * pearlhashScale(k, rank));
 };
@@ -221,18 +222,18 @@ module.exports.pearlhashTargetWork = function(target, k, rank) {
 /** @param {string | number | bigint} diff */
 module.exports.diff2target = function(diff) {
   const d = BigInt(diff);
-  if (d <= 0n) {return "0000000000000000";}
+  if (d <= 0n) { return "0000000000000000"; }
   const hexBE = (UINT64_MAX / d).toString(16).padStart(16, "0");
   const bytes = hexBE.match(/.{2}/g);
-  if (!bytes) {throw new Error("Invalid difficulty");}
+  if (!bytes) { throw new Error("Invalid difficulty"); }
   const hexLE = bytes.reverse().join("");
   return hexLE.startsWith("00000000") ? hexLE.slice(8) : hexLE;
 };
 
 /** @param {string} hex */
 module.exports.edge_hex2arr = function(hex) {
-  if (!/^(?:[0-9a-f]{8})+$/i.test(hex)) {throw new Error("Invalid edge proof");}
+  if (!/^(?:[0-9a-f]{8})+$/i.test(hex)) { throw new Error("Invalid edge proof"); }
   const pow = [];
-  for (let i = 0; i < hex.length; i += 8) {pow.push(Number.parseInt(hex.slice(i, i + 8), 16));}
+  for (let i = 0; i < hex.length; i += 8) { pow.push(Number.parseInt(hex.slice(i, i + 8), 16)); }
   return pow;
 };

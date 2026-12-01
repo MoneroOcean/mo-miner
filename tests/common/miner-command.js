@@ -1,12 +1,12 @@
 "use strict";
 
-const {spawn} = require("node:child_process");
+const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const compilerPolicy = require("../../compiler-policy");
-const {windowsCmdArgs} = require("../../scripts/windows-command");
-const {formatHashrate} = require("../../helper/hash");
-const {isObject} = require("../../helper/validate");
+const { windowsCmdArgs } = require("../../scripts/windows-command");
+const { formatHashrate } = require("../../helper/hash");
+const { isObject } = require("../../helper/validate");
 
 /** @typedef {{cwd?: string, env?: TestEnvironment | undefined, timeoutMs?: number | undefined}} RunOptions */
 /** @typedef {{code: number | null, signal: NodeJS.Signals | null, error: Error | null, stdout: string, stderr: string}} RunResult */
@@ -24,7 +24,7 @@ const {isObject} = require("../../helper/validate");
 /** @typedef {{params: Record<string, string>, stdout: string, stderr: string}} AlgoParamsReport */
 
 const repoRoot = path.join(__dirname, "..", "..");
-const releaseExecutableNames = process.platform === "win32" ? ["mom.exe", "mom.cmd"] : ["mom"];
+const releaseExecutableNames = process.platform === "win32" ? [ "mom.exe", "mom.cmd" ] : [ "mom" ];
 const defaultReleaseExecutable = process.platform === "win32" ? "mom.exe" : "mom";
 // Source and release parity use identical vectors. An explicit candidate must never silently
 // fall back to Node or an older repository executable when it is missing or malformed.
@@ -47,11 +47,11 @@ function normalizeAlgoParamsEnv(env = {}) {
   const values = new Map();
   /** @param {string} rawKey @returns {string} */
   const normalizeKey = (rawKey) => process.platform === "win32" ? rawKey.toUpperCase() : rawKey;
-  for (const [rawKey, rawValue] of Object.entries(process.env)) {
+  for (const [ rawKey, rawValue ] of Object.entries(process.env)) {
     const key = normalizeKey(rawKey);
     values.set(key, rawValue == null ? "" : String(rawValue));
   }
-  for (const [rawKey, rawValue] of Object.entries(env)) {
+  for (const [ rawKey, rawValue ] of Object.entries(env)) {
     const key = normalizeKey(rawKey);
     if (rawValue === undefined) {
       values.delete(key);
@@ -59,7 +59,7 @@ function normalizeAlgoParamsEnv(env = {}) {
     }
     values.set(key, rawValue == null ? "" : String(rawValue));
   }
-  return JSON.stringify([...values.entries()].sort(([left], [right]) => left.localeCompare(right)));
+  return JSON.stringify([ ...values.entries() ].sort(([ left ], [ right ]) => left.localeCompare(right)));
 }
 
 /** @param {(env: TestEnvironment) => Promise<AlgoParamsReport>} probe @returns {(env: TestEnvironment) => Promise<AlgoParamsReport>} */
@@ -68,11 +68,11 @@ function createAlgoParamsReportCache(probe) {
   return (env) => {
     const key = normalizeAlgoParamsEnv(env);
     const cached = cache.get(key);
-    if (cached) {return cached;}
+    if (cached) { return cached; }
     const report = probe(env);
     cache.set(key, report);
     report.catch(() => {
-      if (cache.get(key) === report) {cache.delete(key);}
+      if (cache.get(key) === report) { cache.delete(key); }
     });
     return report;
   };
@@ -80,11 +80,12 @@ function createAlgoParamsReportCache(probe) {
 
 // Units printed by helper/hash.js formatHashrate; parsing them back is the test-side oracle.
 /** @type {Record<string, number>} */
-const hashrateUnitMultipliers = {"PH/s": 1e15, "TH/s": 1e12, "GH/s": 1e9, "MH/s": 1e6, "KH/s": 1e3, "H/s": 1};
+const hashrateUnitMultipliers = { "PH/s": 1e15, "TH/s": 1e12, "GH/s": 1e9, "MH/s": 1e6, "KH/s": 1e3, "H/s": 1 };
 
 /** @param {Runner} runner */
 function quoteCommand(runner) {
-  return [runner.command, ...runner.args].map((arg) => (/^[A-Za-z0-9_./:=+-]+$/.test(arg) ? arg : JSON.stringify(arg)))
+  return [ runner.command,
+    ...runner.args ].map((arg) => (/^[A-Za-z0-9_./:=+-]+$/.test(arg) ? arg : JSON.stringify(arg)))
     .join(" ");
 }
 
@@ -97,17 +98,17 @@ function parseFormattedHashrate(value, unit) {
 
 /** @param {number[]} samples */
 function medianHashrate(samples) {
-  const sorted = [...samples].sort((a, b) => a - b);
+  const sorted = [ ...samples ].sort((a, b) => a - b);
   return sorted[Math.floor(sorted.length / 2)];
 }
 
 /** @param {string[]} args @returns {Runner} */
 function wrapWindowsCmd(args) {
-  return {command: process.env["ComSpec"] || "cmd.exe", args: windowsCmdArgs(args), windowsVerbatimArguments: true};
+  return { command: process.env["ComSpec"] || "cmd.exe", args: windowsCmdArgs(args), windowsVerbatimArguments: true };
 }
 
 /** @param {string} label @param {string} text */
-function formatOutput(label, text) {return text ? `\n${label}:\n${text.trimEnd()}` : `\n${label}: <empty>`;}
+function formatOutput(label, text) { return text ? `\n${label}:\n${text.trimEnd()}` : `\n${label}: <empty>`; }
 
 /** @param {string} title @param {string[]} args @param {RunResult} result */
 function formatFailure(title, args, result) {
@@ -126,7 +127,7 @@ function formatFailure(title, args, result) {
 
 /** @param {string} title @param {string} message */
 function emitGitHubError(title, message) {
-  if (!process.env["GITHUB_ACTIONS"]) {return;}
+  if (!process.env["GITHUB_ACTIONS"]) { return; }
 
   /** @param {string} value */
   const escape = (value) => value.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
@@ -135,31 +136,33 @@ function emitGitHubError(title, message) {
 
 /** @param {string[]} args @returns {Runner} */
 function resolveReleaseCommand(args) {
-  if (!/\.cmd$/i.test(releaseExecutable)) {return {command: releaseExecutable, args: args.slice(1)};}
+  if (!/\.cmd$/i.test(releaseExecutable)) { return { command: releaseExecutable, args: args.slice(1) }; }
 
   const packageDir = path.dirname(releaseExecutable);
   const nodeExe = path.join(packageDir, "mom-node.exe");
   const bundle = path.join(packageDir, "mom.bundle.cjs");
-  if (fs.existsSync(nodeExe) && fs.existsSync(bundle)) {return {command: nodeExe, args: [bundle, ...args.slice(1)]};}
-  return wrapWindowsCmd([releaseExecutable, ...args.slice(1)]);
+  if (fs.existsSync(nodeExe) && fs.existsSync(bundle)) {
+    return { command: nodeExe, args: [ bundle, ...args.slice(1) ]};
+  }
+  return wrapWindowsCmd([ releaseExecutable, ...args.slice(1) ]);
 }
 
 /** @param {string[]} args @returns {Runner} */
 function resolveMinerCommand(args) {
-  if (hasReleaseExecutable && args[0] === "mom.js") {return resolveReleaseCommand(args);}
-  return {command: process.execPath, args};
+  if (hasReleaseExecutable && args[0] === "mom.js") { return resolveReleaseCommand(args); }
+  return { command: process.execPath, args };
 }
 
 /** @param {string} command @param {string[]} args @param {RunOptions} [options] */
 function spawnAndExit(command, args, options = {}) {
   const child = spawn(command, args, {
     cwd: options.cwd || repoRoot,
-    env: options.env ? {...process.env, ...options.env} : process.env,
+    env: options.env ? { ...process.env, ...options.env } : process.env,
     stdio: "inherit",
   });
 
   child.on("exit", (code, signal) => {
-    if (signal) {process.kill(process.pid, signal);}
+    if (signal) { process.kill(process.pid, signal); }
     process.exit(code === null ? 1 : code);
   });
 
@@ -169,7 +172,7 @@ function spawnAndExit(command, args, options = {}) {
   });
 }
 
-function isInsideRsh() {return process.env["MOM_R_SH"] === "1" || fs.existsSync("/.dockerenv");}
+function isInsideRsh() { return process.env["MOM_R_SH"] === "1" || fs.existsSync("/.dockerenv"); }
 
 function shouldUseDirectNode() {
   return process.platform === "win32" || process.env["MOM_DEV_HOST"] === "1" || isInsideRsh() || hasReleaseExecutable;
@@ -178,34 +181,34 @@ function shouldUseDirectNode() {
 /** @param {string[]} testArgs @param {TestEnvironment} env @returns {Runner} */
 function resolveRshRunner(testArgs, env) {
   const entries = Object.entries(env);
-  const unsetArgs = entries.filter(([, value]) => value === undefined).flatMap(([key]) => ["-u", key]);
-  const valueArgs = entries.filter((entry) => entry[1] !== undefined).map(([key, value]) => `${key}=${value}`);
-  const envArgs = [...unsetArgs, ...valueArgs];
-  const args = envArgs.length ? ["env", ...envArgs, "node", ...testArgs] : ["node", ...testArgs];
-  return {command: "./scripts/dev-container.sh", args};
+  const unsetArgs = entries.filter(([ , value ]) => value === undefined).flatMap(([ key ]) => [ "-u", key ]);
+  const valueArgs = entries.filter((entry) => entry[1] !== undefined).map(([ key, value ]) => `${key}=${value}`);
+  const envArgs = [ ...unsetArgs, ...valueArgs ];
+  const args = envArgs.length ? [ "env", ...envArgs, "node", ...testArgs ] : [ "node", ...testArgs ];
+  return { command: "./scripts/dev-container.sh", args };
 }
 
 /** @param {string[]} testArgs @param {TestEnvironment} [env] @returns {Runner} */
 function resolveNodeRunner(testArgs, env = {}) {
-  if (shouldUseDirectNode()) {return {command: process.execPath, args: testArgs, env};}
+  if (shouldUseDirectNode()) { return { command: process.execPath, args: testArgs, env }; }
 
-  if (fs.existsSync(path.join(repoRoot, "scripts/dev-container.sh"))) {return resolveRshRunner(testArgs, env);}
+  if (fs.existsSync(path.join(repoRoot, "scripts/dev-container.sh"))) { return resolveRshRunner(testArgs, env); }
 
-  return {command: "./docker-mom.sh", args: ["node", ...testArgs], env};
+  return { command: "./docker-mom.sh", args: [ "node", ...testArgs ], env };
 }
 
 /** @param {RunResult} result */
 function isMissingGpuOutput(result) {
   const output = `${result.stdout}\n${result.stderr}`;
-  if (result.error) {return false;}
+  if (result.error) { return false; }
   // A run that reported a clean pass clearly found its device; do not let
   // diagnostic stderr (e.g. a SYCL runtime buffer/info notice) misclassify it.
-  if (result.stdout.includes("PASSED")) {return false;}
+  if (result.stdout.includes("PASSED")) { return false; }
   // Preserve actionable compiler/JIT/crash diagnostics. Some of them mention a SYCL device in their surrounding worker
   // error, which the availability pattern below must not turn into a misleading "device unavailable" skip.
   if (/\[AdaptiveCpp Error\]|Code object construction failed|Worker \d+ exited unexpectedly|LLVM ERROR|fatal error/i
-    .test(output)) {return false;}
-  if (result.code === 0 && result.stdout.trim() === "" && result.stderr.trim() === "") {return true;}
+    .test(output)) { return false; }
+  if (result.code === 0 && result.stdout.trim() === "" && result.stderr.trim() === "") { return true; }
   return [
     /Unknown compute platform gpu|No device of requested type|gpu[0-9]+.*not found/i,
     /No SYCL (?:GPU )?device(?: is)? (?:available|found)|SYCL (?:GPU )?device (?:is )?(?:unavailable|not found)/i,
@@ -214,20 +217,20 @@ function isMissingGpuOutput(result) {
 }
 
 /** @param {string} value */
-function escapeRegExp(value) {return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");}
+function escapeRegExp(value) { return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
 
 /** @param {TestEnvironment} [extra] @returns {TestEnvironment} */
 function childEnv(extra = {}) {
-  const env = {...process.env};
-  for (const [key, value] of Object.entries(extra)) {
-    if (value === undefined) {delete env[key];} else {env[key] = value;}
+  const env = { ...process.env };
+  for (const [ key, value ] of Object.entries(extra)) {
+    if (value === undefined) { delete env[key]; } else { env[key] = value; }
   }
-  if (process.platform !== "win32") {return env;}
+  if (process.platform !== "win32") { return env; }
   return withWindowsTestPath(env);
 }
 
 /** @param {string} entry @returns {string | null} */
-function releasePathEntry(entry) {return hasReleaseExecutable ? entry : null;}
+function releasePathEntry(entry) { return hasReleaseExecutable ? entry : null; }
 
 /** @param {TestEnvironment} env @returns {TestEnvironment} */
 function withWindowsTestPath(env) {
@@ -243,7 +246,7 @@ function withWindowsTestPath(env) {
 function withWindowsPathEntries(env, entries) {
   const pathKey = normalizeWindowsPathKey(env);
   const pathValue = env[pathKey] || "";
-  env[pathKey] = [...entries, pathValue].filter(Boolean).join(path.delimiter);
+  env[pathKey] = [ ...entries, pathValue ].filter(Boolean).join(path.delimiter);
   return env;
 }
 
@@ -251,7 +254,7 @@ function withWindowsPathEntries(env, entries) {
 function normalizeWindowsPathKey(env) {
   const pathKey = Object.keys(env).find((key) => key.toLowerCase() === "path") || "Path";
   for (const key of Object.keys(env)) {
-    if (key.toLowerCase() === "path" && key !== pathKey) {delete env[key];}
+    if (key.toLowerCase() === "path" && key !== pathKey) { delete env[key]; }
   }
   return pathKey;
 }
@@ -264,20 +267,20 @@ function killProcessTree(child, signal = "SIGKILL") {
   }
   if (process.platform !== "win32") {
     // Let the parent mark its workers as expected before the hard-kill fallback reaches them.
-    const pids = signal === "SIGINT" || process.platform !== "linux" ? [child.pid] : processTreePids(child.pid);
+    const pids = signal === "SIGINT" || process.platform !== "linux" ? [ child.pid ] : processTreePids(child.pid);
     for (const pid of pids) {
-      try {process.kill(pid, signal);} catch { /* process already exited */ }
+      try { process.kill(pid, signal); } catch { /* process already exited */ }
     }
     return false;
   }
-  const killer = spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], {stdio: "ignore"});
+  const killer = spawn("taskkill", [ "/pid", String(child.pid), "/t", "/f" ], { stdio: "ignore" });
   killer.on("error", () => child.kill(signal));
   return true;
 }
 
 /** @param {number} pid @param {Set<number>} [seen] @returns {number[]} */
 function processTreePids(pid, seen = new Set()) {
-  if (seen.has(pid)) {return [];}
+  if (seen.has(pid)) { return []; }
   seen.add(pid);
   /** @type {number[]} */
   let children = [];
@@ -285,7 +288,7 @@ function processTreePids(pid, seen = new Set()) {
     children = fs.readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8")
       .trim().split(/\s+/).filter(Boolean).map(Number);
   } catch { /* /proc is unavailable or the process exited */ }
-  return [pid, ...children.flatMap(child => processTreePids(child, seen))];
+  return [ pid, ...children.flatMap(child => processTreePids(child, seen)) ];
 }
 
 /** @param {import("node:child_process").ChildProcess} child */
@@ -296,22 +299,22 @@ function detachChild(child) {
 }
 
 /** @returns {BufferedRunResult} */
-function createRunResult() {return {code: null, signal: null, error: null, stdout: "", stderr: ""};}
+function createRunResult() { return { code: null, signal: null, error: null, stdout: "", stderr: "" }; }
 
 /** @param {string[]} args @param {TestEnvironment} [env] @param {string} [cwd] @returns {SpawnedMiner} */
 function spawnMiner(args, env, cwd = repoRoot) {
-  if (!hasReleaseExecutable && args[0] === "mom.js") {args = [path.join(repoRoot, "mom.js"), ...args.slice(1)];}
-  const {command, args: commandArgs, windowsVerbatimArguments} = resolveMinerCommand(args);
+  if (!hasReleaseExecutable && args[0] === "mom.js") { args = [ path.join(repoRoot, "mom.js"), ...args.slice(1) ]; }
+  const { command, args: commandArgs, windowsVerbatimArguments } = resolveMinerCommand(args);
   const spawnEnv = childEnv(env);
   if (env?.["MOM_BENCHMARK_CONTROL_STDIN"] === "1") {
     return spawn(command, commandArgs, {
-      cwd, env: spawnEnv, stdio: ["pipe", "pipe", "pipe"],
-      ...(windowsVerbatimArguments ? {windowsVerbatimArguments: true} : {}),
+      cwd, env: spawnEnv, stdio: [ "pipe", "pipe", "pipe" ],
+      ...(windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
   }
   return spawn(command, commandArgs, {
-    cwd, env: spawnEnv, stdio: ["ignore", "pipe", "pipe"],
-    ...(windowsVerbatimArguments ? {windowsVerbatimArguments: true} : {}),
+    cwd, env: spawnEnv, stdio: [ "ignore", "pipe", "pipe" ],
+    ...(windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
   });
 }
 
@@ -320,7 +323,7 @@ function appendOutput(result, streamName, chunk) {
   let streams = result[outputBuffers];
   if (!streams) {
     const created = {};
-    Object.defineProperty(result, outputBuffers, {value: created});
+    Object.defineProperty(result, outputBuffers, { value: created });
     streams = created;
   }
   const existing = streams[streamName] || Buffer.from(result[streamName] || "", "utf8");
@@ -330,9 +333,9 @@ function appendOutput(result, streamName, chunk) {
     tail = Buffer.from(incoming.subarray(incoming.length - MAX_CAPTURED_OUTPUT_BYTES));
   } else if (existing.length + incoming.length > MAX_CAPTURED_OUTPUT_BYTES) {
     const keep = MAX_CAPTURED_OUTPUT_BYTES - incoming.length;
-    tail = Buffer.concat([existing.subarray(-keep), incoming], MAX_CAPTURED_OUTPUT_BYTES);
+    tail = Buffer.concat([ existing.subarray(-keep), incoming ], MAX_CAPTURED_OUTPUT_BYTES);
   } else {
-    tail = Buffer.concat([existing, incoming], existing.length + incoming.length);
+    tail = Buffer.concat([ existing, incoming ], existing.length + incoming.length);
   }
   streams[streamName] = tail;
   const text = tail.toString("utf8");
@@ -345,7 +348,7 @@ function appendOutput(result, streamName, chunk) {
   let start = encoded.length - MAX_CAPTURED_OUTPUT_BYTES;
   while (true) {
     const byte = encoded[start];
-    if (byte === undefined || (byte & 0xc0) !== 0x80) {break;}
+    if (byte === undefined || (byte & 0xc0) !== 0x80) { break; }
     start++;
   }
   result[streamName] = encoded.subarray(start).toString("utf8");
@@ -363,15 +366,15 @@ function runNode(args, options = {}) {
     let forceResolveTimeout = null;
 
     const finish = () => {
-      if (settled) {return;}
+      if (settled) { return; }
       settled = true;
       clearTimeout(timeout);
-      if (forceResolveTimeout) {clearTimeout(forceResolveTimeout);}
+      if (forceResolveTimeout) { clearTimeout(forceResolveTimeout); }
       resolve(result);
     };
 
     const timeout = setTimeout(() => {
-      if (settled) {return;}
+      if (settled) { return; }
       result.error = new Error(`Timed out after ${timeoutMs}ms`);
       killProcessTree(child);
       forceResolveTimeout = setTimeout(() => {
@@ -383,7 +386,7 @@ function runNode(args, options = {}) {
 
     child.stdout.on("data", (chunk) => appendOutput(result, "stdout", chunk));
     child.stderr.on("data", (chunk) => appendOutput(result, "stderr", chunk));
-    child.on("error", (error) => {result.error = error;});
+    child.on("error", (error) => { result.error = error; });
     child.on("close", (code, signal) => {
       result.code = code;
       result.signal = signal;
@@ -395,35 +398,35 @@ function runNode(args, options = {}) {
 /** @param {string} json @returns {Record<string, string>} */
 function parseAlgoParams(json) {
   const value = JSON.parse(json);
-  if (!isObject(value)) {throw new Error("MOM_ALGORITHMS was not an object");}
+  if (!isObject(value)) { throw new Error("MOM_ALGORITHMS was not an object"); }
   /** @type {Record<string, string>} */
   const params = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry !== "string") {throw new Error("MOM_ALGORITHMS was not a string-valued object");}
+  for (const [ key, entry ] of Object.entries(value)) {
+    if (typeof entry !== "string") { throw new Error("MOM_ALGORITHMS was not a string-valued object"); }
     params[key] = entry;
   }
   return params;
 }
 
 /** @param {unknown} error */
-function errorMessage(error) {return error instanceof Error ? error.message : String(error);}
+function errorMessage(error) { return error instanceof Error ? error.message : String(error); }
 
 /** @param {TestEnvironment} env @returns {Promise<Record<string, string>>} */
-async function getAutoAlgoParams(env) {return (await getAutoAlgoParamsReport(env)).params;}
+async function getAutoAlgoParams(env) { return (await getAutoAlgoParamsReport(env)).params; }
 
 /** @param {TestEnvironment} env @returns {Promise<AlgoParamsReport>} */
 function detectAlgoParams(env) {
   // Invoke the miner directly. The old extra Node wrapper applied the selected compiler
   // environment twice around release launchers, allowing an inherited libsycl with the same SONAME
   // to pre-empt the runtime beside the selected addon.
-  const args = ["mom.js", "algos"];
-  return runNode(args, {timeoutMs: ALGO_PARAMS_TIMEOUT_MS, env}).then((result) => {
+  const args = [ "mom.js", "algos" ];
+  return runNode(args, { timeoutMs: ALGO_PARAMS_TIMEOUT_MS, env }).then((result) => {
     if (result.error || result.code !== 0) {
       throw new Error(formatFailure("Unable to detect algorithms", args, result));
     }
 
     const line = result.stdout.trim().split(/\r?\n/).reverse().find((entry) => entry.startsWith("MOM_ALGORITHMS "));
-    if (!line) {throw new Error(formatFailure("Algorithms output did not contain JSON marker", args, result));}
+    if (!line) { throw new Error(formatFailure("Algorithms output did not contain JSON marker", args, result)); }
     return {
       params: parseAlgoParams(line.slice("MOM_ALGORITHMS ".length)),
       stdout: result.stdout,
@@ -435,7 +438,7 @@ function detectAlgoParams(env) {
 const getCachedAlgoParamsReport = createAlgoParamsReportCache(detectAlgoParams);
 
 /** @param {TestEnvironment} env @returns {Promise<AlgoParamsReport>} */
-async function getAutoAlgoParamsReport(env) {return getCachedAlgoParamsReport(env);}
+async function getAutoAlgoParamsReport(env) { return getCachedAlgoParamsReport(env); }
 
 /** @param {string} output @returns {Array<{dev: string, description: string}>} */
 function parseSyclCpuDevices(output) {
@@ -445,7 +448,7 @@ function parseSyclCpuDevices(output) {
     const match = line.match(/^(cpu\d+):\s+(.+)$/);
     const dev = match?.[1];
     const description = match?.[2];
-    if (dev && description) {devices.push({dev, description});}
+    if (dev && description) { devices.push({ dev, description }); }
   }
   return devices;
 }
@@ -456,32 +459,32 @@ function parseGpuDevices(output, integrated = null) {
   const devices = new Map();
   for (const line of output.split(/\r?\n/)) {
     const match = line.match(/^(gpu\d+):\s+(.+)$/);
-    if (!match) {continue;}
+    if (!match) { continue; }
     const dev = match[1];
     const description = match[2];
-    if (!dev || !description) {continue;}
+    if (!dev || !description) { continue; }
     const isIntegrated = /\s\[integrated\]$/i.test(description);
-    if (integrated !== null && isIntegrated !== integrated) {continue;}
-    devices.set(dev, {dev, description, integrated: isIntegrated});
+    if (integrated !== null && isIntegrated !== integrated) { continue; }
+    devices.set(dev, { dev, description, integrated: isIntegrated });
   }
-  return [...devices.values()];
+  return [ ...devices.values() ];
 }
 
 /** @param {string} output @returns {Array<{dev: string, description: string}>} */
 function parseDiscreteGpuDevices(output) {
-  return parseGpuDevices(output, false).map(({dev, description}) => ({dev, description}));
+  return parseGpuDevices(output, false).map(({ dev, description }) => ({ dev, description }));
 }
 
 /** @param {string} vendor @param {{algo?: string, integrated?: boolean | null, backend?: string, env?: TestEnvironment}} [options] @returns {TestEnvironment} */
 function gpuDeviceDiscoveryEnv(vendor, options = {}) {
-  const baseEnv = {MOM_GPU_BACKEND: vendor, ...(options.env || {})};
-  const discoveryEnv = {...process.env, ...baseEnv};
+  const baseEnv = { MOM_GPU_BACKEND: vendor, ...(options.env || {}) };
+  const discoveryEnv = { ...process.env, ...baseEnv };
   // A standalone candidate contains its own Core and workers. Resolving a development addon
   // here can reject a valid release before its own `mom algos` discovery runs.
   const selectedEnv = hasReleaseExecutable
     ? compilerPolicy.vendorDeviceEnv(discoveryEnv)
     : compilerPolicy.workerEnv(options.algo || "etchash", discoveryEnv, process.platform, options.backend || "auto");
-  return {...baseEnv, ...selectedEnv};
+  return { ...baseEnv, ...selectedEnv };
 }
 
 /** @param {string} vendor @param {{algo?: string, integrated?: boolean | null, backend?: string, env?: TestEnvironment}} [options] */
@@ -498,15 +501,15 @@ async function getGpuDevices(vendor, options = {}) {
   try {
     report = await getAutoAlgoParamsReport(gpuDeviceDiscoveryEnv(vendor, options));
   } catch (error) {
-    return {skipped: true, reason: `${vendor} GPU discovery failed: ${errorMessage(error)}`};
+    return { skipped: true, reason: `${vendor} GPU discovery failed: ${errorMessage(error)}` };
   }
   const integrated = Object.hasOwn(options, "integrated") ? options.integrated : false;
   const devices = parseGpuDevices(`${report.stdout}\n${report.stderr}`, integrated);
   if (!devices.length) {
     const kind = integrated === null ? "" : integrated ? " integrated" : " discrete";
-    return {skipped: true, reason: `No${kind} ${vendor} GPU is available in this environment`};
+    return { skipped: true, reason: `No${kind} ${vendor} GPU is available in this environment` };
   }
-  return {skipped: false, devices, params: report.params};
+  return { skipped: false, devices, params: report.params };
 }
 
 /** @param {string} message @returns {SkippedResult} */
@@ -516,7 +519,7 @@ function syclCpuUnavailable(message) {
     throw new Error(message);
   }
 
-  return {skipped: true, reason: message};
+  return { skipped: true, reason: message };
 }
 
 /** @param {unknown} error @returns {SkippedResult} */
@@ -526,13 +529,13 @@ function syclCpuDetectionFailure(error) {
     emitGitHubError("SYCL CPU device unavailable", message);
     throw error;
   }
-  return {skipped: true, reason: `SYCL CPU device detection failed: ${message}`};
+  return { skipped: true, reason: `SYCL CPU device detection failed: ${message}` };
 }
 
 /** @param {TestEnvironment} env @returns {Promise<CpuDeviceResult>} */
 async function getFirstSyclCpuDevice(env) {
   const assumedDevice = assumedSyclCpuDevice();
-  if (assumedDevice) {return assumedDevice;}
+  if (assumedDevice) { return assumedDevice; }
 
   let report;
   try {
@@ -544,7 +547,7 @@ async function getFirstSyclCpuDevice(env) {
   const output = `${report.stdout}\n${report.stderr}`;
   const devices = parseSyclCpuDevices(output);
   const first = devices[0];
-  if (first) {return {skipped: false, ...first};}
+  if (first) { return { skipped: false, ...first }; }
 
   const message = [
     "No SYCL CPU device was reported by algorithms output.",
@@ -556,14 +559,14 @@ async function getFirstSyclCpuDevice(env) {
 
 /** @param {string} reportMessage */
 function missingSyclCpuMessage(reportMessage) {
-  if (process.env["GITHUB_ACTIONS"]) {return reportMessage;}
+  if (process.env["GITHUB_ACTIONS"]) { return reportMessage; }
   return "SYCL CPU device is not available in this environment";
 }
 
 /** @returns {CpuDeviceResult | null} */
 function assumedSyclCpuDevice() {
-  if (!process.env["MOM_ASSUME_SYCL_CPU"]) {return null;}
-  return {skipped: false, dev: process.env["MOM_ASSUME_SYCL_CPU"], description: "configured by MOM_ASSUME_SYCL_CPU"};
+  if (!process.env["MOM_ASSUME_SYCL_CPU"]) { return null; }
+  return { skipped: false, dev: process.env["MOM_ASSUME_SYCL_CPU"], description: "configured by MOM_ASSUME_SYCL_CPU" };
 }
 
 const execution = require("./miner-execution")({

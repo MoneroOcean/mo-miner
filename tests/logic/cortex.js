@@ -1,7 +1,7 @@
 "use strict";
 
 const s = require("./support");
-const {test, helper, pool, loadMinerWithStubs, withMockPool, unexpectedPoolJob} = s;
+const { test, helper, pool, loadMinerWithStubs, withMockPool, unexpectedPoolJob } = s;
 /** @type {typeof import("node:assert/strict")} */
 const assert = s.assert;
 /** @type {(job: PoolJob) => MiningJob} */
@@ -14,9 +14,9 @@ test("Cortex RPC builds c30 jobs from ctxc_getWork", async () => {
   let job = null;
   let dispatched = 0;
   await withMockPool({
-    pool: {protocol: "cortex", login: "0xwallet", worker: "rig"},
-    opt: {job: {algo: "c30"}},
-  }, async ({socket, writes}) => {
+    pool: { protocol: "cortex", login: "0xwallet", worker: "rig" },
+    opt: { job: { algo: "c30" }},
+  }, async ({ socket, writes }) => {
     pool.connect_pool_throttle(0, /** @param {PoolJob} value */ (value) => {
       ++dispatched;
       job = value;
@@ -26,12 +26,12 @@ test("Cortex RPC builds c30 jobs from ctxc_getWork", async () => {
     assert.ok(writes[0]);
     assert.equal(writes.length, 1);
     assert.equal(writes[0].method, "ctxc_submitLogin");
-    assert.deepEqual(writes[0].params, ["0xwallet"]);
+    assert.deepEqual(writes[0].params, [ "0xwallet" ]);
     socket.emit("data", Buffer.from('{"jsonrpc":"2.0","id":"72","result":true}\n'));
     assert.equal(writes[1]?.method, "ctxc_getWork");
     socket.emit("data", Buffer.from('{"jsonrpc":"2.0","id":72,"result":true}\n'));
     assert.equal(writes.length, 2);
-    socket.emit("data", Buffer.from(JSON.stringify({jsonrpc: "2.0", id: "100", result: [
+    socket.emit("data", Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: "100", result: [
       "0x" + "ab".repeat(32), "0x" + "00".repeat(32), "0x" + "ff".repeat(32), "0x1234",
     ]}) + "\n"));
     assert.ok(job);
@@ -44,11 +44,11 @@ test("Cortex RPC builds c30 jobs from ctxc_getWork", async () => {
     const nonce = String(job.nonce);
     assert.match(nonce, /^[0-9a-f]{12}$/);
     assert.equal(dispatched, 1);
-    socket.emit("data", Buffer.from(JSON.stringify({jsonrpc: "2.0", id: 100, result: [
+    socket.emit("data", Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 100, result: [
       "0x" + "cd".repeat(32), "0x" + "00".repeat(32), "0x" + "ff".repeat(32), "0x1235",
     ]}) + "\n"));
     assert.equal(dispatched, 1);
-    socket.emit("data", Buffer.from(JSON.stringify({jsonrpc: "2.0", id: 0, result: [
+    socket.emit("data", Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 0, result: [
       "0x" + "ef".repeat(32), "0x" + "00".repeat(32), "0x" + "ff".repeat(32), "0x1236",
     ]}) + "\n"));
     assert.equal(dispatched, 2);
@@ -58,8 +58,8 @@ test("Cortex RPC builds c30 jobs from ctxc_getWork", async () => {
 
 test("Cortex keeps its RPC handshake when subscribe mode is disabled", async () => {
   await withMockPool({
-    pool: {protocol: "cortex", use_subscribe: false, login: "cortex-wallet"},
-  }, async ({socket, writes, poolConfig}) => {
+    pool: { protocol: "cortex", use_subscribe: false, login: "cortex-wallet" },
+  }, async ({ socket, writes, poolConfig }) => {
     pool.connect_pool_throttle(0, unexpectedPoolJob);
     socket.emit("connect");
     assert.equal(writes[0]?.method, "ctxc_submitLogin");
@@ -79,8 +79,8 @@ test("Cortex getWork errors and malformed replies clear pending work and redact 
   try {
     let dispatched = 0;
     await withMockPool({
-      pool: {protocol: "cortex", login: "cortex-wallet", pass: "cortex-secret"},
-    }, async ({socket, poolConfig}) => {
+      pool: { protocol: "cortex", login: "cortex-wallet", pass: "cortex-secret" },
+    }, async ({ socket, poolConfig }) => {
       pool.connect_pool_throttle(0, /** @param {PoolJob} job */ (job) => {
         ++dispatched;
         return completeMiningJob(job);
@@ -90,8 +90,8 @@ test("Cortex getWork errors and malformed replies clear pending work and redact 
       assert.equal(poolConfig["pending_cortex_work"], true);
       socket.emit("data", Buffer.from(JSON.stringify({
         id: 100,
-        error: {message: "cortex-wallet rejected cortex-secret"},
-        result: ["0x" + "ab".repeat(32), "0x" + "00".repeat(32), "0x" + "ff".repeat(32), "1"],
+        error: { message: "cortex-wallet rejected cortex-secret" },
+        result: [ "0x" + "ab".repeat(32), "0x" + "00".repeat(32), "0x" + "ff".repeat(32), "1" ],
       }) + "\n"));
       assert.equal(poolConfig["pending_cortex_work"], false);
       assert.equal(dispatched, 0);
@@ -118,8 +118,8 @@ test("Cortex invalid login results report failure and clear login pending state"
   const logs = [];
   helper.log_err = (message) => logs.push(message);
   try {
-    for (const response of [{id: 72, error: null}, {id: 72, result: null}, {id: 72, result: false}]) {
-      await withMockPool({pool: {protocol: "cortex"}}, async ({socket, poolConfig}) => {
+    for (const response of [{ id: 72, error: null }, { id: 72, result: null }, { id: 72, result: false }]) {
+      await withMockPool({ pool: { protocol: "cortex" }}, async ({ socket, poolConfig }) => {
         pool.connect_pool_throttle(0, unexpectedPoolJob);
         socket.emit("connect");
         socket.emit("data", Buffer.from(JSON.stringify(response) + "\n"));
@@ -138,9 +138,10 @@ test("Cortex submit relays nonce, seal hash, and 42 proof edges", async () => {
   const miner = await loadMinerWithStubs();
   const poolConfig = miner.global.opt.pools[0];
   poolConfig.worker = "rig";
-  poolConfig.last_job = {job_id: "job", job_token: "token", submit_mode: "cortex", header_hash: "0x" + "ab".repeat(32)};
+  poolConfig.last_job = { job_id: "job", job_token: "token", submit_mode: "cortex", header_hash: "0x" +
+"ab".repeat(32) };
   const edges = "00000001".repeat(42);
-  miner.messageHandler({thread_id: 0, type: "result", value: {
+  miner.messageHandler({ thread_id: 0, type: "result", value: {
     pool_id: "0", worker_id: "worker", job_id: "job", job_token: "token",
     nonce: "0000000000000002",
     hash: "00".repeat(32), edges,
@@ -149,22 +150,23 @@ test("Cortex submit relays nonce, seal hash, and 42 proof edges", async () => {
   assert.ok(write);
   assert.deepEqual(write.json, {
     jsonrpc: "2.0", id: 73, method: "ctxc_submitWork",
-    params: ["0x0000000000000002", "0x" + "ab".repeat(32), "0x" + edges], worker: "rig",
+    params: [ "0x0000000000000002", "0x" + "ab".repeat(32), "0x" + edges ], worker: "rig",
   });
-  assert.deepEqual([.../** @type {Set<number>} */ (poolConfig.pending_cortex_submit_ids)], [73]);
-  miner.messageHandler({thread_id: 0, type: "result", value: {
+  assert.deepEqual([ .../** @type {Set<number>} */ (poolConfig.pending_cortex_submit_ids) ], [ 73 ]);
+  miner.messageHandler({ thread_id: 0, type: "result", value: {
     pool_id: "0", worker_id: "worker", job_id: "job", job_token: "token",
     nonce: "0000000000000003", hash: "00".repeat(32), edges,
   }});
   assert.equal(miner.poolWrites[1]?.json.id, 74);
-  assert.deepEqual([.../** @type {Set<number>} */ (poolConfig.pending_cortex_submit_ids)], [73, 74]);
+  assert.deepEqual([ .../** @type {Set<number>} */ (poolConfig.pending_cortex_submit_ids) ], [ 73, 74 ]);
 });
 
 test("Cortex submit rejects a proof without exactly 42 edges", async () => {
   const miner = await loadMinerWithStubs();
   const poolConfig = miner.global.opt.pools[0];
-  poolConfig.last_job = {job_id: "job", job_token: "token", submit_mode: "cortex", header_hash: "0x" + "ab".repeat(32)};
-  miner.messageHandler({thread_id: 0, type: "result", value: {
+  poolConfig.last_job = { job_id: "job", job_token: "token", submit_mode: "cortex", header_hash: "0x" +
+"ab".repeat(32) };
+  miner.messageHandler({ thread_id: 0, type: "result", value: {
     pool_id: "0", worker_id: "worker", job_id: "job", job_token: "token",
     nonce: "0000000000000002",
     hash: "00".repeat(32), edges: "00000001".repeat(41),
@@ -175,18 +177,19 @@ test("Cortex submit rejects a proof without exactly 42 edges", async () => {
 test("Cortex submit IDs respect the pending limit and skip the reserved work ID", async () => {
   const miner = await loadMinerWithStubs();
   const poolConfig = miner.global.opt.pools[0];
-  poolConfig.last_job = {job_id: "job", job_token: "token", submit_mode: "cortex", header_hash: "0x" + "ab".repeat(32)};
+  poolConfig.last_job = { job_id: "job", job_token: "token", submit_mode: "cortex", header_hash: "0x" +
+"ab".repeat(32) };
   const value = {
     pool_id: "0", worker_id: "worker", job_id: "job", job_token: "token",
     nonce: "0000000000000002", hash: "00".repeat(32), edges: "00000001".repeat(42),
   };
-  poolConfig.pending_cortex_submit_ids = new Set(Array.from({length: 4096}, (_unused, index) => index));
-  miner.messageHandler({thread_id: 0, type: "result", value});
+  poolConfig.pending_cortex_submit_ids = new Set(Array.from({ length: 4096 }, (_unused, index) => index));
+  miner.messageHandler({ thread_id: 0, type: "result", value });
   assert.equal(miner.poolWrites.length, 0);
   poolConfig.pending_cortex_submit_ids.clear();
 
-  for (let i = 0; i < 28; ++i) {miner.messageHandler({thread_id: 0, type: "result", value});}
+  for (let i = 0; i < 28; ++i) { miner.messageHandler({ thread_id: 0, type: "result", value }); }
   assert.equal(miner.poolWrites[26]?.json.id, 99);
   assert.equal(miner.poolWrites[27]?.json.id, 101);
-  assert.ok(miner.poolWrites.every(({json}) => json.id !== 100));
+  assert.ok(miner.poolWrites.every(({ json }) => json.id !== 100));
 });

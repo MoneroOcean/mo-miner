@@ -1,14 +1,14 @@
 "use strict";
 
-const {Transform} = require("node:stream");
-const {spec} = require("node:test/reporters");
+const { Transform } = require("node:stream");
+const { spec } = require("node:test/reporters");
 
 // `raw` is the original numeric token from the reporter; sub-second durations
 // echo it verbatim so we never reformat (and thus widen) the printed value.
 /** @param {number} durationMs @param {string} [raw] */
 function formatDurationMs(durationMs, raw = String(durationMs)) {
-  if (durationMs >= 60 * 1000) {return `${(durationMs / (60 * 1000)).toFixed(2)} min`;}
-  if (durationMs >= 1000) {return `${(durationMs / 1000).toFixed(2)} s`;}
+  if (durationMs >= 60 * 1000) { return `${(durationMs / (60 * 1000)).toFixed(2)} min`; }
+  if (durationMs >= 1000) { return `${(durationMs / 1000).toFixed(2)} s`; }
   return `${raw}ms`;
 }
 
@@ -24,7 +24,7 @@ function rewriteReporterDurations(text) {
 
 class SpacedSpecReporter extends Transform {
   constructor() {
-    super({writableObjectMode: true});
+    super({ writableObjectMode: true });
     this.pendingText = "";
     this.lastPrintedNonEmptyLine = "";
     this.reporter = spec();
@@ -48,12 +48,12 @@ class SpacedSpecReporter extends Transform {
   // Insert a blank line before each test-group header (▶) so groups stand apart,
   // but only once we've already printed something.
   /** @param {string} text */
-  spaceBeforeGroupHeader(text) {return /^\s*▶ /.test(text) && this.lastPrintedNonEmptyLine ? "\n" + text : text;}
+  spaceBeforeGroupHeader(text) { return /^\s*▶ /.test(text) && this.lastPrintedNonEmptyLine ? "\n" + text : text; }
 
   /** @param {string} line */
   rewriteLine(line) {
     const rewritten = this.spaceBeforeGroupHeader(rewriteReporterDurations(line));
-    if (rewritten.trim()) {this.lastPrintedNonEmptyLine = rewritten.trimEnd();}
+    if (rewritten.trim()) { this.lastPrintedNonEmptyLine = rewritten.trimEnd(); }
     return rewritten;
   }
 
@@ -64,7 +64,7 @@ class SpacedSpecReporter extends Transform {
    * @param {(error?: Error | null) => void} callback
    */
   _transform(event, encoding, callback) {
-    if (this.reporter.write(event, encoding)) {return callback();}
+    if (this.reporter.write(event, encoding)) { return callback(); }
     this.reporter.once("drain", callback);
   }
 

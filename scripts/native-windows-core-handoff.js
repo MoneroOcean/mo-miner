@@ -1,14 +1,14 @@
 "use strict";
 
 // Admit the exact three-file Windows Core transport without rewriting its producer receipt.
-const fs = require("node:fs"), path = require("node:path"), {isDeepStrictEqual} = require("node:util");
-const {hasExactBuildFields, fileHash, readCanonicalBuildJson, nativeSourceInputs, verifySourceInputs} = require("./build-source-inputs");
-const {isStaticArchive} = require("./native-audit");
-const {ioPins} = require("./build-native-io");
+const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
+const { hasExactBuildFields, fileHash, readCanonicalBuildJson, nativeSourceInputs, verifySourceInputs } = require("./build-source-inputs");
+const { isStaticArchive } = require("./native-audit");
+const { ioPins } = require("./build-native-io");
 
 const maxArchiveBytes = 256 * 1024 * 1024, maxReceiptBytes = 8 * 1024 * 1024;
 const hashPattern = /^[a-f0-9]{64}$/;
-const coreFiles = ["cpu-core.lib", "handoff.json", "inputs.json"];
+const coreFiles = [ "cpu-core.lib", "handoff.json", "inputs.json" ];
 const repo = path.resolve(__dirname, "..");
 
 /** @param {unknown} value @returns {value is string} */
@@ -48,15 +48,15 @@ function windowsNativeCoreHandoffInputs(root, expected) {
     receiptRecord = readCanonicalBuildJson(receiptFile, maxReceiptBytes, "Windows Core handoff producer receipt"),
     handoff = handoffRecord.value, receipt = receiptRecord.value;
   if (handoffRecord.sha256 !== expected.handoffSha256 ||
-      !hasExactBuildFields(handoff, ["format", "target", "architecture", "archive", "producer", "libuv", "buildOnly", "executed", "publicationQualified"]) ||
+      !hasExactBuildFields(handoff, [ "format", "target", "architecture", "archive", "producer", "libuv", "buildOnly", "executed", "publicationQualified" ]) ||
       handoff.format !== "mom-native-windows-core-handoff-v1" || handoff.target !== "win32" ||
       handoff.architecture !== "x64" || handoff.buildOnly !== true || handoff.executed !== false || handoff.publicationQualified !== false ||
-      !hasExactBuildFields(handoff.archive, ["file", "bytes", "sha256"]) || handoff.archive.file !== "cpu-core.lib" ||
+      !hasExactBuildFields(handoff.archive, [ "file", "bytes", "sha256" ]) || handoff.archive.file !== "cpu-core.lib" ||
       !Number.isSafeInteger(handoff.archive.bytes) || handoff.archive.bytes < 8 || handoff.archive.bytes > maxArchiveBytes ||
       typeof handoff.archive.sha256 !== "string" || !hashPattern.test(handoff.archive.sha256) ||
-      !hasExactBuildFields(handoff.producer, ["script", "receipt", "receiptSha256"]) || handoff.producer.script !== "scripts/build-native-windows-core.js" ||
+      !hasExactBuildFields(handoff.producer, [ "script", "receipt", "receiptSha256" ]) || handoff.producer.script !== "scripts/build-native-windows-core.js" ||
       handoff.producer.receipt !== "inputs.json" || handoff.producer.receiptSha256 !== receiptRecord.sha256 ||
-      !hasExactBuildFields(handoff.libuv, ["version", "archiveSha256", "fetchReceiptSha256"]) || handoff.libuv.version !== "1.51.0" ||
+      !hasExactBuildFields(handoff.libuv, [ "version", "archiveSha256", "fetchReceiptSha256" ]) || handoff.libuv.version !== "1.51.0" ||
       handoff.libuv.archiveSha256 !== ioPins.libuv.sha256 || typeof handoff.libuv.fetchReceiptSha256 !== "string" ||
       !hashPattern.test(handoff.libuv.fetchReceiptSha256)) {
     throw new Error("Windows Core handoff differs from its pinned build-only producer contract");
@@ -80,7 +80,7 @@ function windowsNativeCoreHandoffInputs(root, expected) {
   }
   const headerHashes = receipt.headerHashes;
   if (!headerHashes || typeof headerHashes !== "object" || Array.isArray(headerHashes) || !Object.keys(headerHashes).length ||
-      Object.keys(headerHashes).length > 4096 || Object.entries(headerHashes).some(([file, hash]) => !producerAbsolutePath(file) ||
+      Object.keys(headerHashes).length > 4096 || Object.entries(headerHashes).some(([ file, hash ]) => !producerAbsolutePath(file) ||
         !/\.(?:h|hpp|inc)$/i.test(file) || typeof hash !== "string" || !hashPattern.test(hash))) {
     throw new Error("Windows Core producer receipt has malformed libuv header provenance");
   }
@@ -90,18 +90,18 @@ function windowsNativeCoreHandoffInputs(root, expected) {
     throw new Error("Windows Core producer receipt omits its exact libuv uv.h / uv/win.h pair");
   }
   verifySourceInputs(receipt.sourceState, nativeSourceInputs(repo, "cpu"), "Windows Core handoff");
-  const archiveIdentity = {dev: archiveStat.dev, ino: archiveStat.ino, size: archiveStat.size};
+  const archiveIdentity = { dev: archiveStat.dev, ino: archiveStat.ino, size: archiveStat.size };
   verifyUnchangedFile(handoffFile, handoffRecord.identity, handoffRecord.sha256, "handoff receipt");
   verifyUnchangedFile(receiptFile, receiptRecord.identity, receiptRecord.sha256, "producer receipt");
   verifyUnchangedFile(archive, archiveIdentity, handoff.archive.sha256, "archive");
-  const files = {[handoffFile]: handoffRecord.sha256, [receiptFile]: receiptRecord.sha256, [archive]: handoff.archive.sha256};
+  const files = { [handoffFile]: handoffRecord.sha256, [receiptFile]: receiptRecord.sha256, [archive]: handoff.archive.sha256 };
   const finalRootStat = fs.lstatSync(root);
   if (!finalRootStat.isDirectory() || finalRootStat.isSymbolicLink() || finalRootStat.dev !== rootStat.dev || finalRootStat.ino !== rootStat.ino ||
       !isDeepStrictEqual(fs.readdirSync(root).sort(), coreFiles) || fs.realpathSync(root) !== root) {
     throw new Error("Windows Core handoff membership changed during admission");
   }
-  return {kind: "core", handoff: handoffFile, handoffSha256: handoffRecord.sha256,
-    receiptFile, receiptSha256: receiptRecord.sha256, archive, archiveSha256: handoff.archive.sha256, bytes: handoff.archive.bytes, files};
+  return { kind: "core", handoff: handoffFile, handoffSha256: handoffRecord.sha256,
+    receiptFile, receiptSha256: receiptRecord.sha256, archive, archiveSha256: handoff.archive.sha256, bytes: handoff.archive.bytes, files };
 }
 
-module.exports = {windowsNativeCoreHandoffInputs};
+module.exports = { windowsNativeCoreHandoffInputs };

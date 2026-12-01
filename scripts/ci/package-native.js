@@ -3,15 +3,15 @@
 // Late native packaging job: re-admit the same-run raw executable, packed executable, packed build
 // bundle and original build handoff, then package and audit through the existing release APIs.
 // The candidate is never executed and nothing is rebuilt.
-const fs = require("node:fs"), path = require("node:path"), {spawnSync} = require("node:child_process");
-const ci = require("../native-ci-tar"), {hasExactBuildFields, hasBuildDirectoryEntries, fileHash, readBuildJson} = require("../build-source-inputs");
-const {applicationBuildFiles, releaseArtifactNames, sha256Pin, runnerPath, admitReleaseFile,
-  canonicalExecutable: resolveCanonicalExecutable, runNativeCiCli} = require("../native-ci-job");
-const {auditNativeRelease} = require("../check-native-release"), {packageNativeRelease} = require("../package-native-release");
-const {checkNativeNoticeReview} = require("../check-native-notices");
+const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
+const ci = require("../native-ci-tar"), { hasExactBuildFields, hasBuildDirectoryEntries, fileHash, readBuildJson } = require("../build-source-inputs");
+const { applicationBuildFiles, releaseArtifactNames, sha256Pin, runnerPath, admitReleaseFile,
+  canonicalExecutable: resolveCanonicalExecutable, runNativeCiCli } = require("../native-ci-job");
+const { auditNativeRelease } = require("../check-native-release"), { packageNativeRelease } = require("../package-native-release");
+const { checkNativeNoticeReview } = require("../check-native-notices");
 
 const hashPattern = /^[a-f0-9]{64}$/;
-const packedFiles = ["entrypoint.json", "result.json", "pack.log", "integrity.log", "restore.log"];
+const packedFiles = [ "entrypoint.json", "result.json", "pack.log", "integrity.log", "restore.log" ];
 
 /** @typedef {{version: number, notice: {bytes: number, sha256: string}, dependencies: unknown}} NoticeReview */
 /** @typedef {{stateRoot: string, workspace: string, ci: Pick<typeof ci, "admitStateMembers" | "extractState" | "packState">,
@@ -28,7 +28,7 @@ function packagePlan(env) {
       packedBundleSha256 === null || rawSha256 === null || originalBundleSha256 === null || originalHandoffSha256 === null) {
     return null;
   }
-  return {...artifacts, packedBundleSha256, rawSha256, originalBundleSha256, originalHandoffSha256};
+  return { ...artifacts, packedBundleSha256, rawSha256, originalBundleSha256, originalHandoffSha256 };
 }
 
 /** Resolve CMake from PATH the way `command -v` does: the first executable regular file named cmake.
@@ -37,10 +37,10 @@ function findCmakeOnPath(searchPath) {
   for (const directory of searchPath.split(path.delimiter)) {
     const candidate = path.join(directory || ".", "cmake");
     try {
-      if (!fs.statSync(candidate).isFile()) {continue;}
+      if (!fs.statSync(candidate).isFile()) { continue; }
       fs.accessSync(candidate, fs.constants.X_OK);
       return candidate;
-    } catch {continue;}
+    } catch { continue; }
   }
   return null;
 }
@@ -49,13 +49,13 @@ function findCmakeOnPath(searchPath) {
  * @param {NodeJS.ProcessEnv} env */
 function resolveCmake(env) {
   const found = findCmakeOnPath(env["PATH"] ?? "");
-  if (found === null) {throw new Error("CMake is required for native package creation and archive audit.");}
+  if (found === null) { throw new Error("CMake is required for native package creation and archive audit."); }
   let cmake;
-  try {cmake = fs.realpathSync(found);} catch {throw new Error("CMake on PATH could not be resolved to a canonical file.");}
-  if (!canonicalExecutable(cmake)) {throw new Error("CMake on PATH is not a canonical absolute executable file.");}
-  const result = spawnSync(cmake, ["--version"], {encoding: "utf8", timeout: 60000, maxBuffer: 1 << 20,
-    stdio: ["ignore", "pipe", "pipe"]});
-  if (result.error || result.signal || result.status !== 0) {throw new Error("CMake on PATH failed its version check.");}
+  try { cmake = fs.realpathSync(found); } catch { throw new Error("CMake on PATH could not be resolved to a canonical file."); }
+  if (!canonicalExecutable(cmake)) { throw new Error("CMake on PATH is not a canonical absolute executable file."); }
+  const result = spawnSync(cmake, [ "--version" ], { encoding: "utf8", timeout: 60000, maxBuffer: 1 << 20,
+    stdio: [ "ignore", "pipe", "pipe" ]});
+  if (result.error || result.signal || result.status !== 0) { throw new Error("CMake on PATH failed its version check."); }
   const banner = (result.stdout + result.stderr).replace(/\n+$/, "").split("\n")[0] || "";
   if (!/^cmake version\s[0-9]+(\.[0-9]+){1,2}([+-][0-9A-Za-z.-]+)?$/.test(banner)) {
     throw new Error("CMake on PATH returned an invalid version banner.");
@@ -80,15 +80,15 @@ function preflightPackage(env, io) {
  * @param {string | undefined} file @returns {file is string} */
 function canonicalExecutable(file) {
   // The canonical-path comparison below implies an absolute, normalized path.
-  if (!file || Array.from(file).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {return false;}
-  try {return resolveCanonicalExecutable(file) === file;} catch {return false;}
+  if (!file || Array.from(file).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) { return false; }
+  try { return resolveCanonicalExecutable(file) === file; } catch { return false; }
 }
 
 /** Require a canonical real directory holding exactly the named entries.
  * @param {string} directory @param {readonly string[]} names @param {string} label */
 function exactDirectory(directory, names, label) {
   ci.canonicalDirectory(directory, "Native packaging " + label);
-  if (!hasBuildDirectoryEntries(directory, names)) {throw new Error("Unexpected native packaging " + label + " contents");}
+  if (!hasBuildDirectoryEntries(directory, names)) { throw new Error("Unexpected native packaging " + label + " contents"); }
 }
 
 /** Package the admitted packed candidate with the reviewed notices, audit before and after, and seal
@@ -97,14 +97,16 @@ function exactDirectory(directory, names, label) {
 function packageNative(env, io) {
   const plan = packagePlan(env), temp = env["RUNNER_TEMP"], cmake = env["MOM_CMAKE_PATH"],
     planMismatch = "Late native package paths, pins, platform or run identity differ from the exact fresh attempt plan";
-  if (!canonicalExecutable(cmake)) {throw new Error("Resolved CMake path is missing, non-executable or non-canonical");}
+  if (!canonicalExecutable(cmake)) {
+    throw new Error("Resolved CMake path is missing, non-executable or non-canonical");
+  }
   if (plan === null || temp === undefined || !path.isAbsolute(temp) || path.resolve(temp) !== temp || fs.realpathSync(temp) !== temp) {
     throw new Error(planMismatch);
   }
-  const {suffix, platform, target, binary} = plan, workspace = fs.realpathSync(io.workspace),
+  const { suffix, platform, target, binary } = plan, workspace = fs.realpathSync(io.workspace),
     inputRoot = path.join(temp, "native-package-inputs"), incoming = path.join(temp, "incoming"),
-    inputDirs = {raw: path.join(inputRoot, "raw"), packed: path.join(inputRoot, "packed-executable")},
-    tarFiles = {packed: path.join(incoming, plan.packedBuild + ".tar"), original: path.join(incoming, plan.applicationBuild + ".tar")},
+    inputDirs = { raw: path.join(inputRoot, "raw"), packed: path.join(inputRoot, "packed-executable") },
+    tarFiles = { packed: path.join(incoming, plan.packedBuild + ".tar"), original: path.join(incoming, plan.applicationBuild + ".tar") },
     rawDirectory = path.join(temp, "native-raw"), raw = path.join(rawDirectory, binary), producer = path.join(rawDirectory, "result.json"),
     packedRoot = path.join(io.stateRoot, plan.packedBuild), originalRoot = path.join(io.stateRoot, plan.applicationBuild),
     originalEntry = path.join(originalRoot, "entrypoint.json"), originalConfig = path.join(originalRoot, "application-config.json"),
@@ -116,14 +118,14 @@ function packageNative(env, io) {
     metadataName = `native-${platform}-package-metadata-${suffix}`, metadataRoot = path.join(outputRoot, metadataName),
     metadataTar = path.join(temp, metadataName + ".tar"), outputFile = env["GITHUB_OUTPUT"];
   if (workspace !== path.resolve(io.workspace) || workspace !== path.resolve(env["GITHUB_WORKSPACE"] || "") ||
-      [rawDirectory, originalRoot, packedRoot, runTempConfig, outputRoot, metadataRoot, metadataTar].some(file => fs.existsSync(file)) ||
+      [ rawDirectory, originalRoot, packedRoot, runTempConfig, outputRoot, metadataRoot, metadataTar ].some(file => fs.existsSync(file)) ||
       outputFile === undefined || !path.isAbsolute(outputFile)) {
     throw new Error(planMismatch);
   }
-  for (const directory of [...Object.values(inputDirs), incoming]) {
-    if (directory !== incoming && path.dirname(directory) !== inputRoot) {throw new Error("Native download directory escaped its bounded root");}
+  for (const directory of [ ...Object.values(inputDirs), incoming ]) {
+    if (directory !== incoming && path.dirname(directory) !== inputRoot) { throw new Error("Native download directory escaped its bounded root"); }
     const stat = fs.lstatSync(directory);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(directory) !== directory) {throw new Error("Native download root is not canonical");}
+    if (!stat.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(directory) !== directory) { throw new Error("Native download root is not canonical"); }
   }
 
   const noticeReview = io.checkNativeNoticeReview(undefined, noticeBody),
@@ -141,23 +143,23 @@ function packageNative(env, io) {
       throw new Error("Reviewed notice body or manifest changed during packaging");
     }
   };
-  const noticeReviewAudit = {version: 1, manifest: {file: "runtime/native-notice-review.json",
-    bytes: noticeManifestInfo.bytes, sha256: noticeManifestInfo.sha256}, snapshot: noticeReview};
+  const noticeReviewAudit = { version: 1, manifest: { file: "runtime/native-notice-review.json",
+    bytes: noticeManifestInfo.bytes, sha256: noticeManifestInfo.sha256 }, snapshot: noticeReview };
 
   // The raw and packed executables share one file name, so each keeps its own download directory.
-  exactDirectory(inputDirs.raw, [binary], "raw executable artifact");
+  exactDirectory(inputDirs.raw, [ binary ], "raw executable artifact");
   const rawDownload = path.join(inputDirs.raw, binary), rawInfo = admitReleaseFile(rawDownload, plan.rawSha256, (1 << 30) - 1, "raw executable");
-  exactDirectory(inputDirs.packed, [binary], "packed executable artifact");
+  exactDirectory(inputDirs.packed, [ binary ], "packed executable artifact");
   const packedInfo = admitReleaseFile(path.join(inputDirs.packed, binary), null, (1 << 30) - 1, "packed executable");
-  exactDirectory(incoming, [plan.packedBuild + ".tar", plan.applicationBuild + ".tar"], "incoming build bundle");
+  exactDirectory(incoming, [ plan.packedBuild + ".tar", plan.applicationBuild + ".tar" ], "incoming build bundle");
   admitReleaseFile(tarFiles.packed, plan.packedBundleSha256, 128 << 20, "packed-build bundle");
   admitReleaseFile(tarFiles.original, plan.originalBundleSha256, 128 << 20, "original-build bundle");
 
-  io.ci.admitStateMembers(tarFiles.packed, plan.packedBuild, [binary, ...packedFiles], 128 << 20);
+  io.ci.admitStateMembers(tarFiles.packed, plan.packedBuild, [ binary, ...packedFiles ], 128 << 20);
   io.ci.admitStateMembers(tarFiles.original, plan.applicationBuild, applicationBuildFiles, 128 << 20);
-  io.ci.extractState(tarFiles.packed, io.stateRoot, [plan.packedBuild], [plan.packedBuild], 60000);
-  io.ci.extractState(tarFiles.original, io.stateRoot, [plan.applicationBuild], [plan.applicationBuild], 60000);
-  exactDirectory(packedRoot, [binary, ...packedFiles], "restored packed candidate");
+  io.ci.extractState(tarFiles.packed, io.stateRoot, [ plan.packedBuild ], [ plan.packedBuild ], 60000);
+  io.ci.extractState(tarFiles.original, io.stateRoot, [ plan.applicationBuild ], [ plan.applicationBuild ], 60000);
+  exactDirectory(packedRoot, [ binary, ...packedFiles ], "restored packed candidate");
   exactDirectory(originalRoot, applicationBuildFiles, "restored original handoff");
   const packedArtifact = admitReleaseFile(path.join(packedRoot, binary), null, (1 << 30) - 1, "packed candidate"),
     candidateEntryInfo = admitReleaseFile(entrypoint, null, 8 << 20, "packed entrypoint"),
@@ -198,15 +200,15 @@ function packageNative(env, io) {
       packing.source?.path !== raw || packing.source.sha256 !== plan.rawSha256 || packing.source.bytes !== rawInfo.bytes ||
       packing.artifact?.path !== path.join(packedRoot, binary) || packing.artifact.sha256 !== packedArtifact.sha256 ||
       packing.artifact.bytes !== packedArtifact.bytes || packing.buildOnly !== true || packing.publicationQualified !== false ||
-      !hasExactBuildFields(packing.logs, ["integrity", "pack", "restore"])) {
+      !hasExactBuildFields(packing.logs, [ "integrity", "pack", "restore" ])) {
     throw new Error("Packed artifact, original handoff, raw executable or retained packing evidence does not join the pinned build");
   }
-  for (const stage of ["pack", "integrity", "restore"]) {
+  for (const stage of [ "pack", "integrity", "restore" ]) {
     const logPath = path.join(packedRoot, stage + ".log"), row = packing.logs[stage];
-    if (row?.path !== logPath || !hashPattern.test(row.sha256 || "")) {throw new Error("Packed receipt has an invalid " + stage + " log binding");}
+    if (row?.path !== logPath || !hashPattern.test(row.sha256 || "")) { throw new Error("Packed receipt has an invalid " + stage + " log binding"); }
     admitReleaseFile(logPath, row.sha256, 8 << 20, stage + " log");
   }
-  fs.mkdirSync(rawDirectory, {mode: 0o700});
+  fs.mkdirSync(rawDirectory, { mode: 0o700 });
   fs.copyFileSync(rawDownload, raw, fs.constants.COPYFILE_EXCL);
   fs.copyFileSync(originProducer, producer, fs.constants.COPYFILE_EXCL);
   fs.copyFileSync(originalConfig, runTempConfig, fs.constants.COPYFILE_EXCL);
@@ -223,18 +225,18 @@ function packageNative(env, io) {
     throw new Error("Existing build-only audit did not admit the packed candidate and its original build chain");
   }
   const version = JSON.parse(fs.readFileSync(path.join(workspace, "package.json"), "utf8")).version;
-  if (typeof version !== "string") {throw new Error("Workspace package.json has no release version");}
+  if (typeof version !== "string") { throw new Error("Workspace package.json has no release version"); }
   const archiveName = `mom-v${version}-${target === "win32" ? "win.zip" : "lin.tgz"}`,
     archivePath = path.join(outputRoot, archiveName), packageReceipt = path.join(outputRoot, "native-package.json");
   assertNoticeReviewStable();
   let packaged;
-  try {packaged = io.packageNativeRelease(entrypoint, cmake, version, undefined, {output: outputRoot, notices: noticeBody});} finally {
+  try { packaged = io.packageNativeRelease(entrypoint, cmake, version, undefined, { output: outputRoot, notices: noticeBody }); } finally {
     assertNoticeReviewStable();
   }
   if (packaged.archive?.path !== archivePath || packaged.archive.sha256 !== fileHash(archivePath) ||
       packaged.executable?.path !== path.join(packedRoot, binary) || packaged.executable.sha256 !== packedArtifact.sha256 ||
       packaged.executable.bytes !== packedArtifact.bytes || packaged.buildOnly !== true || packaged.publicationQualified !== false ||
-      packaged.members?.join("\0") !== [binary, "THIRD-PARTY-NOTICES.txt"].join("\0")) {
+      packaged.members?.join("\0") !== [ binary, "THIRD-PARTY-NOTICES.txt" ].join("\0")) {
     throw new Error("Existing late-notice package API returned a receipt for different bytes or members");
   }
   const archiveInfo = admitReleaseFile(archivePath, packaged.archive.sha256, 1 << 30, "native release archive"),
@@ -244,28 +246,28 @@ function packageNative(env, io) {
         "packaged third-party notices").bytes !== noticeReview.notice.bytes) {
     throw new Error("Late package archive bytes or selected notice body are missing");
   }
-  const postAudit = io.auditNativeRelease(entrypoint, {archive: {path: archivePath, tool: cmake}});
+  const postAudit = io.auditNativeRelease(entrypoint, { archive: { path: archivePath, tool: cmake }});
   if (postAudit.scope !== "build-audit" || postAudit.target !== target || postAudit.archiveChecked !== true ||
       postAudit.buildEvidencePassed !== true || postAudit.runtimeTested !== false || postAudit.publicationQualified !== false ||
       postAudit.sha256 !== packedArtifact.sha256 || postAudit.archiveSha256 !== packaged.archive.sha256 ||
       fileHash(entrypoint) !== candidateEntryInfo.sha256) {
     throw new Error("Existing archive audit did not admit the exact two-member build-only package");
   }
-  fs.mkdirSync(metadataRoot, {mode: 0o700});
+  fs.mkdirSync(metadataRoot, { mode: 0o700 });
   fs.copyFileSync(packageReceipt, path.join(metadataRoot, "native-package.json"), fs.constants.COPYFILE_EXCL);
-  fs.writeFileSync(path.join(metadataRoot, "build-audit.json"), JSON.stringify({beforePackaging: preAudit, archive: postAudit}, null, 2) + "\n",
-    {flag: "wx", mode: 0o600});
+  fs.writeFileSync(path.join(metadataRoot, "build-audit.json"), JSON.stringify({ beforePackaging: preAudit, archive: postAudit }, null, 2) + "\n",
+    { flag: "wx", mode: 0o600 });
   fs.writeFileSync(path.join(metadataRoot, "native-notice-review.json"), JSON.stringify(noticeReviewAudit, null, 2) + "\n",
-    {flag: "wx", mode: 0o600});
+    { flag: "wx", mode: 0o600 });
   admitReleaseFile(path.join(metadataRoot, "native-notice-review.json"), null, 8 << 20, "notice review snapshot");
   if (admitReleaseFile(path.join(metadataRoot, "native-package.json"), packageInfo.sha256, 8 << 20, "copied package receipt").sha256 !== packageInfo.sha256) {
     throw new Error("Package receipt changed while retaining the audit metadata");
   }
-  const metadataBundle = io.ci.packState(metadataTar, outputRoot, [metadataName], 60000),
+  const metadataBundle = io.ci.packState(metadataTar, outputRoot, [ metadataName ], 60000),
     metadataBundleInfo = admitReleaseFile(metadataTar, null, 16 << 20, "package metadata tar");
   if (!Number.isSafeInteger(metadataBundle?.bytes) || metadataBundle.bytes < 1 || metadataBundle.bytes > 16 << 20 ||
-      metadataBundle.bytes !== metadataBundleInfo.bytes) {throw new Error("Native package metadata tar exceeds its bounded receipt-only size");}
-  io.ci.admitStateMembers(metadataTar, metadataName, ["build-audit.json", "native-package.json", "native-notice-review.json"], 16 << 20);
+      metadataBundle.bytes !== metadataBundleInfo.bytes) { throw new Error("Native package metadata tar exceeds its bounded receipt-only size"); }
+  io.ci.admitStateMembers(metadataTar, metadataName, [ "build-audit.json", "native-package.json", "native-notice-review.json" ], 16 << 20);
   fs.appendFileSync(outputFile, `archive_artifact_name=native-${platform}-application-package-${suffix}\n` +
     `archive_sha256=${packaged.archive.sha256}\narchive_file=${archivePath}\n` +
     `metadata_artifact_name=${metadataName}.tar\nmetadata_file=${metadataTar}\n`);
@@ -274,15 +276,15 @@ function packageNative(env, io) {
 /** Run one workflow step: `preflight` before downloads, `package` after them. @param {string | undefined} command */
 function main(command) {
   if (command === "preflight") {
-    preflightPackage(process.env, {checkNativeNoticeReview});
+    preflightPackage(process.env, { checkNativeNoticeReview });
   } else if (command === "package") {
-    packageNative(process.env, {stateRoot: "/tmp", workspace: process.cwd(), ci, checkNativeNoticeReview, auditNativeRelease,
-      packageNativeRelease});
+    packageNative(process.env, { stateRoot: "/tmp", workspace: process.cwd(), ci, checkNativeNoticeReview, auditNativeRelease,
+      packageNativeRelease });
   } else {
     throw new Error("Usage: node scripts/ci/package-native.js preflight|package");
   }
 }
 
-module.exports = {packagePlan, preflightPackage, packageNative};
+module.exports = { packagePlan, preflightPackage, packageNative };
 
-if (require.main === module) {runNativeCiCli(() => main(process.argv[2]));}
+if (require.main === module) { runNativeCiCli(() => main(process.argv[2])); }

@@ -1,34 +1,34 @@
 "use strict";
 
 // Native CI Linux work roots, pinned source fetches and their re-admission, DPC++/CUDA inputs and target GNU headers.
-const fs = require("node:fs"), path = require("node:path"), {spawnSync} = require("node:child_process");
-const {isDeepStrictEqual} = require("node:util");
-const {appendWorkflowOutputs, canonicalExecutable, ciSuffix, ioOpenSslChildTimeout, jsonHash, runNode} = require("./native-ci-job");
-const {hasExactBuildFields, fileHash, readBuildJson} = require("./build-source-inputs");
-const {verifyIoArchives, gitSourceComponents, sourceRecipe, origins, verifyZstdArchive} = require("./fetch-native-sdk-sources");
-const {hermesPins} = require("./build-native-hermes");
-const {auditGnuHeaders} = require("./prepare-native-gnu-headers");
-const {zstdPin} = require("./build-native-zstd");
-const {sdkSourceEnvironment} = require("./build-environment");
-const {syclRevision} = require("./native-sycl-inputs");
-const {sdkComponents, prepareSdkSources, verifyPreparedSdkSources} = require("./prepare-native-sdk-sources");
-const {stageDpcppCudaInputs} = require("./native-dpcpp-cuda-inputs");
-const {archiveName: llvmArchiveName} = require("./native-llvm-sdk");
-const {linuxNativeSdkLldPath} = require("./native-linux-sdk-config");
-const {extractState, listState, packState, temp} = require("./native-ci-tar");
-const {applyLinuxSysrootEnvironment, prepareLinuxSysroot} = require("./native-linux-sysroot");
+const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
+const { isDeepStrictEqual } = require("node:util");
+const { appendWorkflowOutputs, canonicalExecutable, ciSuffix, ioOpenSslChildTimeout, jsonHash, runNode } = require("./native-ci-job");
+const { hasExactBuildFields, fileHash, readBuildJson } = require("./build-source-inputs");
+const { verifyIoArchives, gitSourceComponents, sourceRecipe, origins, verifyZstdArchive } = require("./fetch-native-sdk-sources");
+const { hermesPins } = require("./build-native-hermes");
+const { auditGnuHeaders } = require("./prepare-native-gnu-headers");
+const { zstdPin } = require("./build-native-zstd");
+const { sdkSourceEnvironment } = require("./build-environment");
+const { syclRevision } = require("./native-sycl-inputs");
+const { sdkComponents, prepareSdkSources, verifyPreparedSdkSources } = require("./prepare-native-sdk-sources");
+const { stageDpcppCudaInputs } = require("./native-dpcpp-cuda-inputs");
+const { archiveName: llvmArchiveName } = require("./native-llvm-sdk");
+const { linuxNativeSdkLldPath } = require("./native-linux-sdk-config");
+const { extractState, listState, packState, temp } = require("./native-ci-tar");
+const { applyLinuxSysrootEnvironment, prepareLinuxSysroot } = require("./native-linux-sysroot");
 const repo = path.resolve(__dirname, "..");
 
-const rocmParserSource = Object.freeze({url: "https://files.pythonhosted.org/packages/3c/ba/d8d168a4b54cae66eaf13d1d9197ca9349c94653815e061f79e7eed86c01/CppHeaderParser-2.7.4.tar.gz",
-  sha256: "382b30416d95b0a5e8502b214810dcac2a56432917e2651447d3abe253e3cc42", bytes: 54445, directory: "CppHeaderParser-2.7.4"});
+const rocmParserSource = Object.freeze({ url: "https://files.pythonhosted.org/packages/3c/ba/d8d168a4b54cae66eaf13d1d9197ca9349c94653815e061f79e7eed86c01/CppHeaderParser-2.7.4.tar.gz",
+  sha256: "382b30416d95b0a5e8502b214810dcac2a56432917e2651447d3abe253e3cc42", bytes: 54445, directory: "CppHeaderParser-2.7.4" });
 
-const rocmPythonDependencies = Object.freeze({ply: "3.11-6", xxd: "2:9.1.0016-1ubuntu7.20"});
+const rocmPythonDependencies = Object.freeze({ ply: "3.11-6", xxd: "2:9.1.0016-1ubuntu7.20" });
 
-const rocmOpenGLDependencies = Object.freeze({"libegl-dev": "1.7.0-1build1", "libopengl-dev": "1.7.0-1build1"});
+const rocmOpenGLDependencies = Object.freeze({ "libegl-dev": "1.7.0-1build1", "libopengl-dev": "1.7.0-1build1" });
 
 /** @type {Readonly<Record<string,string>>} */
-const rocmPinnedHostPackages = Object.freeze({"python3-ply": rocmPythonDependencies.ply, xxd: rocmPythonDependencies.xxd,
-  ...rocmOpenGLDependencies});
+const rocmPinnedHostPackages = Object.freeze({ "python3-ply": rocmPythonDependencies.ply, xxd: rocmPythonDependencies.xxd,
+  ...rocmOpenGLDependencies });
 
 /** @returns {{suffix: string, source: string, sourceName: string, ioSource: string, ioSourceName: string,
  * zstdSource: string, zstdSourceName: string, zstdSdkRoot: string, zstdSdkName: string,
@@ -61,7 +61,7 @@ function ciPaths() {
     rocmHipHeadersRoot = path.join(temp, rocmHipHeadersName), rocmHostSdkRoot = path.join(temp, "mom-native-rocm-host-sdk-" + suffix),
     linuxSdkDescriptorRoot = path.join(temp, linuxSdkDescriptorName);
   const jobs = process.env["MOM_BUILD_JOBS"];
-  if (process.env["MOM_AOT_BUILD_ONLY"] !== "1" || !["2", "4"].includes(jobs || "") ||
+  if (process.env["MOM_AOT_BUILD_ONLY"] !== "1" || ![ "2", "4" ].includes(jobs || "") ||
       process.env["MOM_NATIVE_SOURCE_DIR"] !== source || process.env["MOM_NATIVE_LINUX_SDK_DIR"] !== sdkRoot ||
       process.env["MOM_NATIVE_IO_SOURCE_DIR"] !== ioSource || process.env["MOM_NATIVE_IO_SDK_DIR"] !== ioSdkRoot ||
       process.env["MOM_NATIVE_LINUX_SOURCES_DIR"] !== linuxSource ||
@@ -74,13 +74,13 @@ function ciPaths() {
       process.env["MOM_NATIVE_LINUX_SDK_DESCRIPTOR_DIR"] !== linuxSdkDescriptorRoot) {
     throw new Error("Native CI paths, bounded jobs, or build-only mode differ from the run plan");
   }
-  return {suffix, source, sourceName, ioSource, ioSourceName, linuxSource, linuxSourceName, zstdSource, zstdSourceName, zstdSdkRoot, zstdSdkName,
+  return { suffix, source, sourceName, ioSource, ioSourceName, linuxSource, linuxSourceName, zstdSource, zstdSourceName, zstdSdkRoot, zstdSdkName,
     sdkRoot, sdkName, output, ioSdkRoot, ioSdkName, ioSdk, opensslSdk, opensslTools,
     linuxJitResourcesRoot, linuxJitResourcesName,
     rocmComgrSdkRoot, rocmResourcesRoot, rocmHipHeadersRoot, rocmHostSdkRoot, linuxSdkDescriptorRoot, linuxSdkDescriptorName,
     runnerTemp: fs.realpathSync(runnerTemp),
     // native-job.yml prepares the pinned glibc sysroot first and exports MOM_LINUX_SYSROOT.
-    env: applyLinuxSysrootEnvironment({...process.env, MOM_AOT_BUILD_ONLY: "1", MOM_BUILD_JOBS: jobs, OMP_NUM_THREADS: jobs})};
+    env: applyLinuxSysrootEnvironment({ ...process.env, MOM_AOT_BUILD_ONLY: "1", MOM_BUILD_JOBS: jobs, OMP_NUM_THREADS: jobs }) };
 }
 
 /** Fetch the pinned sysroot packages from the mirror release, prepare the glibc sysroot at this job's
@@ -90,11 +90,11 @@ function ciPaths() {
 function prepareLinuxSysrootCi(paths) {
   const root = path.join(temp, "mom-native-linux-sysroot-" + paths.suffix), packages = path.join(paths.runnerTemp, "mom-linux-sysroot-packages"),
     envFile = process.env["GITHUB_ENV"] || "";
-  if (process.env["MOM_NATIVE_LINUX_SYSROOT_DIR"] !== root || !path.isAbsolute(envFile) || !fs.lstatSync(envFile, {throwIfNoEntry: false})?.isFile()) {
+  if (process.env["MOM_NATIVE_LINUX_SYSROOT_DIR"] !== root || !path.isAbsolute(envFile) || !fs.lstatSync(envFile, { throwIfNoEntry: false })?.isFile()) {
     throw new Error("Native CI sysroot needs this run's work root and a GitHub environment file");
   }
-  runNode("scripts/fetch-native-sdk-sources.js", ["sysroot", packages, "--allow-network"], paths.env, 10 * 60 * 1000);
-  runNode("scripts/fetch-native-sdk-sources.js", ["verify-sysroot", packages], paths.env, 2 * 60 * 1000);
+  runNode("scripts/fetch-native-sdk-sources.js", [ "sysroot", packages, "--allow-network" ], paths.env, 10 * 60 * 1000);
+  runNode("scripts/fetch-native-sdk-sources.js", [ "verify-sysroot", packages ], paths.env, 2 * 60 * 1000);
   const sysroot = prepareLinuxSysroot(packages, root);
   fs.appendFileSync(envFile, "MOM_LINUX_SYSROOT=" + sysroot.output + "\n", "utf8");
   console.log("[native-ci] Selected the glibc " + sysroot.baseline + " sysroot " + sysroot.root);
@@ -104,11 +104,11 @@ function prepareLinuxSysrootCi(paths) {
  * @param {Pick<ReturnType<typeof ciPaths>, "suffix" | "runnerTemp" | "zstdSource" | "zstdSourceName" | "zstdSdkRoot" | "zstdSdkName">} paths */
 function zstdStatePaths(paths) {
   const sourceTar = path.join(paths.runnerTemp, "native-zstd-state-" + paths.suffix + "-sources.tar");
-  return {source: paths.zstdSource, sourceName: paths.zstdSourceName, sdkRoot: paths.zstdSdkRoot, sdkName: paths.zstdSdkName,
+  return { source: paths.zstdSource, sourceName: paths.zstdSourceName, sdkRoot: paths.zstdSdkRoot, sdkName: paths.zstdSdkName,
     archive: path.join(paths.zstdSource, "zstd-" + zstdPin.version + ".tar.gz"), sourceTar,
     incomingTar: path.join(paths.runnerTemp, "incoming", path.basename(sourceTar)),
     sdkTar: path.join(paths.runnerTemp, "native-linux-zstd-sdk-" + paths.suffix + ".tar"),
-    toolsFile: path.join(temp, paths.zstdSdkName + "-tools.json")};
+    toolsFile: path.join(temp, paths.zstdSdkName + "-tools.json") };
 }
 
 /** The OpenMP SDK reuses the exact same-run LLVM/OpenSSL source tar and original archive paths.
@@ -122,9 +122,9 @@ function openmpStatePaths(paths, environment = process.env) {
       !path.isAbsolute(paths.runnerTemp) || fs.realpathSync(paths.runnerTemp) !== paths.runnerTemp) {
     throw new Error("Native OpenMP SDK root must exactly match this workflow run");
   }
-  return {source: paths.source, sourceName: paths.sourceName, archive: path.join(paths.source, llvmArchiveName),
+  return { source: paths.source, sourceName: paths.sourceName, archive: path.join(paths.source, llvmArchiveName),
     sdkRoot, sdkName, sourceTar, incomingTar: path.join(paths.runnerTemp, "incoming", path.basename(sourceTar)),
-    sdkTar: path.join(paths.runnerTemp, "native-linux-openmp-sdk-" + paths.suffix + ".tar"), toolsFile};
+    sdkTar: path.join(paths.runnerTemp, "native-linux-openmp-sdk-" + paths.suffix + ".tar"), toolsFile };
 }
 
 /** Hermes uses a separate same-run source and SDK root, independent of the LLVM/I/O graph.
@@ -135,10 +135,10 @@ function hermesStatePaths(paths, environment = process.env) {
   if (environment["MOM_NATIVE_HERMES_SOURCE_DIR"] !== source || environment["MOM_NATIVE_HERMES_SDK_DIR"] !== sdkRoot) {
     throw new Error("Native Hermes CI roots must exactly match this workflow run");
   }
-  return {source, sourceName, sdkRoot, sdkName,
+  return { source, sourceName, sdkRoot, sdkName,
     sourceTar: path.join(paths.runnerTemp, "native-hermes-state-" + paths.suffix + "-sources.tar"),
     incomingTar: path.join(paths.runnerTemp, "incoming", "native-hermes-state-" + paths.suffix + "-sources.tar"),
-    sdkTar: path.join(paths.runnerTemp, "native-linux-hermes-sdk-" + paths.suffix + ".tar")};
+    sdkTar: path.join(paths.runnerTemp, "native-linux-hermes-sdk-" + paths.suffix + ".tar") };
 }
 
 /** ACPP source inputs are an independent source-only cohort, with the prepared checkout and
@@ -150,9 +150,9 @@ function acppStatePaths(paths, environment = process.env) {
   if (environment["MOM_NATIVE_ACPP_SOURCE_DIR"] !== source) {
     throw new Error("Native ACPP CI source root must exactly match this workflow run");
   }
-  return {source, sourceName, prepared, preparedCheckout: path.join(prepared, "acpp"), fetchReceipt: path.join(source, "fetch.json"),
+  return { source, sourceName, prepared, preparedCheckout: path.join(prepared, "acpp"), fetchReceipt: path.join(source, "fetch.json"),
     rootsFile: path.join(source, "roots.json"), preparedReceipt: path.join(prepared, "sources.json"), sourceTar,
-    incomingTar: path.join(paths.runnerTemp, "incoming", path.basename(sourceTar))};
+    incomingTar: path.join(paths.runnerTemp, "incoming", path.basename(sourceTar)) };
 }
 
 /** Pinned Linux SDK source and patch state, kept together at its original /tmp paths.
@@ -164,10 +164,10 @@ function linuxSourceStatePaths(paths, environment = process.env) {
   if (environment["MOM_NATIVE_LINUX_SOURCES_DIR"] !== source) {
     throw new Error("Native Linux SDK source root must exactly match this workflow run");
   }
-  return {source, sourceName, prepared, rootsFile: path.join(source, "roots.json"), fetchReceipt: path.join(source, "fetch.json"),
+  return { source, sourceName, prepared, rootsFile: path.join(source, "roots.json"), fetchReceipt: path.join(source, "fetch.json"),
     linuxPrepared, compilerPrepared, preparedReceipt: path.join(linuxPrepared, "sources.json"),
     compilerPreparedReceipt: path.join(compilerPrepared, "sources.json"), sourceTar,
-    incomingTar: path.join(paths.runnerTemp, "incoming", path.basename(sourceTar))};
+    incomingTar: path.join(paths.runnerTemp, "incoming", path.basename(sourceTar)) };
 }
 
 /** Same-run DPC++23/CUDA 12.6 input handoff. The source tar is independently re-admitted;
@@ -180,46 +180,46 @@ function dpcppCudaInputsStatePaths(paths, environment = process.env) {
       fs.realpathSync(paths.runnerTemp) !== paths.runnerTemp) {
     throw new Error("Native DPC++/CUDA input root must exactly match this workflow run");
   }
-  return {linux, name, root, dpcppRoot: path.join(root, "dpcpp"), cudaRoot: path.join(root, "cuda"),
+  return { linux, name, root, dpcppRoot: path.join(root, "dpcpp"), cudaRoot: path.join(root, "cuda"),
     manifest: path.join(root, "inputs.json"), cudaVersionEvidence: path.join(root, "cuda-nvcc-version.txt"),
     cudaProbeEvidence: path.join(root, "cuda-nvcc-cmake-probe.txt"), cudaCmakeSource: path.join(root, "cuda-cmake-probe"),
     cudaCmakeLists: path.join(root, "cuda-cmake-probe", "CMakeLists.txt"), cudaCmakeEvidence: path.join(root, "cuda-cmake-probe.json"),
     cudaCmakeBuild: path.join(paths.runnerTemp, ".dpcpp-cuda-cmake-probe-" + paths.suffix), sdkTar,
-    incomingSourceTar: path.join(paths.runnerTemp, "incoming", path.basename(linux.sourceTar))};
+    incomingSourceTar: path.join(paths.runnerTemp, "incoming", path.basename(linux.sourceTar)) };
 }
 
 /** Keep target GNU headers in a separate small same-run input tar, not in compiler caches.
  * @param {Pick<ReturnType<typeof ciPaths>, "suffix" | "runnerTemp">} paths @param {NodeJS.ProcessEnv} [environment]
  * @param {"x86_64-unknown-linux-gnu" | "x86_64-w64-windows-gnu"} [target] */
 function gnuHeadersStatePaths(paths, environment = process.env, target = "x86_64-unknown-linux-gnu") {
-  if (!["x86_64-unknown-linux-gnu", "x86_64-w64-windows-gnu"].includes(target)) {throw new Error("Unsupported GNU header CI target");}
+  if (![ "x86_64-unknown-linux-gnu", "x86_64-w64-windows-gnu" ].includes(target)) { throw new Error("Unsupported GNU header CI target"); }
   const windows = target === "x86_64-w64-windows-gnu", name = windows ? "mom-native-windows-gnu-headers-" + paths.suffix : "mom-native-gnu-headers-" + paths.suffix,
     root = path.join(temp, name), variable = windows ? "MOM_NATIVE_WINDOWS_GNU_HEADERS_DIR" : "MOM_NATIVE_GNU_HEADERS_DIR";
   if (environment[variable] !== root || fs.realpathSync(paths.runnerTemp) !== paths.runnerTemp) {
     throw new Error("Native GNU header root must exactly match this workflow run");
   }
-  return {target, name, root, sdkTar: path.join(paths.runnerTemp, `native-${windows ? "windows" : "linux"}-gnu-headers-${paths.suffix}.tar`)};
+  return { target, name, root, sdkTar: path.join(paths.runnerTemp, `native-${windows ? "windows" : "linux"}-gnu-headers-${paths.suffix}.tar`) };
 }
 
 /** Reuse the public target-aware header producer; package installation belongs to the explicit CI step.
  * @param {ReturnType<typeof ciPaths>} paths @param {"x86_64-unknown-linux-gnu" | "x86_64-w64-windows-gnu"} target */
 function buildGnuHeaders(paths, target) {
   const state = gnuHeadersStatePaths(paths, paths.env, target);
-  if (fs.lstatSync(state.root, {throwIfNoEntry: false}) || fs.lstatSync(state.sdkTar, {throwIfNoEntry: false})) {
+  if (fs.lstatSync(state.root, { throwIfNoEntry: false }) || fs.lstatSync(state.sdkTar, { throwIfNoEntry: false })) {
     throw new Error("GNU header stage refuses an existing output");
   }
-  runNode("scripts/prepare-native-gnu-headers.js", ["build", state.root, target], paths.env, 5 * 60 * 1000);
+  runNode("scripts/prepare-native-gnu-headers.js", [ "build", state.root, target ], paths.env, 5 * 60 * 1000);
   auditGnuHeaders(state, target);
-  packState(state.sdkTar, temp, [state.name]);
-  listState(state.sdkTar, [state.name]);
+  packState(state.sdkTar, temp, [ state.name ]);
+  listState(state.sdkTar, [ state.name ]);
   console.log(`[native-ci] Admitted ${target} GNU target headers and bounded package copyright bodies; build-only, not publication qualified.`);
 }
 
 /** Preserve the established Linux entry point. @param {ReturnType<typeof ciPaths>} paths */
-function buildLinuxGnuHeaders(paths) {buildGnuHeaders(paths, "x86_64-unknown-linux-gnu");}
+function buildLinuxGnuHeaders(paths) { buildGnuHeaders(paths, "x86_64-unknown-linux-gnu"); }
 
 /** @param {ReturnType<typeof ciPaths>} paths */
-function buildWindowsGnuHeaders(paths) {buildGnuHeaders(paths, "x86_64-w64-windows-gnu");}
+function buildWindowsGnuHeaders(paths) { buildGnuHeaders(paths, "x86_64-w64-windows-gnu"); }
 
 /** Pinned ROCm source roots remain bare Git repositories because their existing producers
  * consume the exact commits with `git archive`; no second prepared-source format is needed.
@@ -232,31 +232,33 @@ function rocmSourceStatePaths(paths, environment = process.env) {
   if (environment["MOM_NATIVE_ROCM_SOURCE_DIR"] !== source) {
     throw new Error("Native ROCm source root must exactly match this workflow run");
   }
-  return {source, sourceName, rootsFile: path.join(source, "roots.json"), fetchReceipt: path.join(source, "fetch.json"), sourceTar,
+  return { source, sourceName, rootsFile: path.join(source, "roots.json"), fetchReceipt: path.join(source, "fetch.json"), sourceTar,
     pythonSourceRoot, pythonArchive, pythonSourceReceipt,
-    incomingTar: path.join(paths.runnerTemp, "incoming", path.basename(sourceTar))};
+    incomingTar: path.join(paths.runnerTemp, "incoming", path.basename(sourceTar)) };
 }
 
 /** Fetch one pinned pure-Python build tool alongside the ROCm source roots; it is installed offline later.
  * @param {Pick<ReturnType<typeof rocmSourceStatePaths>, "pythonSourceRoot" | "pythonArchive" | "pythonSourceReceipt">} state
  * @param {NodeJS.ProcessEnv} env */
 function fetchRocmParserSource(state, env) {
-  if (fs.existsSync(state.pythonSourceRoot)) {throw new Error("ROCm parser source handoff refuses an existing output");}
-  fs.mkdirSync(state.pythonSourceRoot, {mode: 0o700});
+  if (fs.existsSync(state.pythonSourceRoot)) {
+    throw new Error("ROCm parser source handoff refuses an existing output");
+  }
+  fs.mkdirSync(state.pythonSourceRoot, { mode: 0o700 });
   const partial = path.join(state.pythonSourceRoot, ".CppHeaderParser-2.7.4.download"), curl = canonicalExecutable("/usr/bin/curl"),
-    result = spawnSync(curl, ["--fail", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https",
+    result = spawnSync(curl, [ "--fail", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https",
       "--max-redirs", "5", "--retry", "5", "--connect-timeout", "15", "--max-time", "90",
-      "--max-filesize", String(rocmParserSource.bytes), "--output", partial, rocmParserSource.url], {env, stdio: "inherit", timeout: 2 * 60 * 1000});
-  if (result.error || result.signal || result.status !== 0) {throw new Error("Pinned ROCm parser source fetch failed", {cause: result.error});}
+      "--max-filesize", String(rocmParserSource.bytes), "--output", partial, rocmParserSource.url ], { env, stdio: "inherit", timeout: 2 * 60 * 1000 });
+  if (result.error || result.signal || result.status !== 0) { throw new Error("Pinned ROCm parser source fetch failed", { cause: result.error }); }
   const stat = fs.lstatSync(partial);
   if (!stat.isFile() || stat.size !== rocmParserSource.bytes || fileHash(partial) !== rocmParserSource.sha256) {
     throw new Error("Pinned ROCm parser source archive failed its size/SHA-256 check");
   }
   fs.renameSync(partial, state.pythonArchive);
-  fs.writeFileSync(state.pythonSourceReceipt, JSON.stringify({version: 1, target: "rocm-parser-source", url: rocmParserSource.url,
-    archive: {path: state.pythonArchive, bytes: rocmParserSource.bytes, sha256: rocmParserSource.sha256},
-    helperSha256: fileHash(__filename), producerSha256: fileHash(path.join(repo, "scripts/build-native-rocm-host-runtime.js"))}, null, 2) + "\n",
-  {flag: "wx", mode: 0o600});
+  fs.writeFileSync(state.pythonSourceReceipt, JSON.stringify({ version: 1, target: "rocm-parser-source", url: rocmParserSource.url,
+    archive: { path: state.pythonArchive, bytes: rocmParserSource.bytes, sha256: rocmParserSource.sha256 },
+    helperSha256: fileHash(__filename), producerSha256: fileHash(path.join(repo, "scripts/build-native-rocm-host-runtime.js")) }, null, 2) + "\n",
+  { flag: "wx", mode: 0o600 });
 }
 
 /** The helper digest records acquisition history, not the current reader's identity.
@@ -264,9 +266,9 @@ function fetchRocmParserSource(state, env) {
  * helper edits must not force a refetch of identical source bytes.
  * @param {any} receipt @param {string} pythonArchive @param {string} producerSha256 */
 function assertRocmParserReceipt(receipt, pythonArchive, producerSha256) {
-  if (!hasExactBuildFields(receipt, ["version", "target", "url", "archive", "helperSha256", "producerSha256"]) || receipt.version !== 1 ||
+  if (!hasExactBuildFields(receipt, [ "version", "target", "url", "archive", "helperSha256", "producerSha256" ]) || receipt.version !== 1 ||
       receipt.target !== "rocm-parser-source" || receipt.url !== rocmParserSource.url ||
-      !hasExactBuildFields(receipt.archive, ["path", "bytes", "sha256"]) || receipt.archive.path !== pythonArchive ||
+      !hasExactBuildFields(receipt.archive, [ "path", "bytes", "sha256" ]) || receipt.archive.path !== pythonArchive ||
       receipt.archive.bytes !== rocmParserSource.bytes || receipt.archive.sha256 !== rocmParserSource.sha256 ||
       typeof receipt.helperSha256 !== "string" || !/^[a-f0-9]{64}$/.test(receipt.helperSha256) ||
       receipt.producerSha256 !== producerSha256) {
@@ -281,7 +283,7 @@ function verifyRocmParserSource(state) {
   assertRocmParserReceipt(receipt, state.pythonArchive, fileHash(producer));
   const stat = fs.lstatSync(state.pythonArchive);
   if (!stat.isFile() || fs.realpathSync(state.pythonArchive) !== state.pythonArchive || stat.size !== rocmParserSource.bytes ||
-      fileHash(state.pythonArchive) !== rocmParserSource.sha256) {throw new Error("ROCm parser source archive changed after acquisition");}
+      fileHash(state.pythonArchive) !== rocmParserSource.sha256) { throw new Error("ROCm parser source archive changed after acquisition"); }
   return receipt;
 }
 
@@ -291,18 +293,18 @@ function verifyRocmParserSource(state) {
 function assertGitFetchProvenance(receipt, roots, target, source, git, gitSha256, fetcherSha256) {
   const root = path.join(source, "roots", target), recipe = sourceRecipe(target), origin = origins[target],
     revision = target === "hermes" ? hermesPins.revision : syclRevision;
-  if (!hasExactBuildFields(receipt, ["version", "target", "status", "networked", "buildOnly", "compiled", "publicationQualified", "git", "fetcherSha256", "recipe", "components"]) ||
+  if (!hasExactBuildFields(receipt, [ "version", "target", "status", "networked", "buildOnly", "compiled", "publicationQualified", "git", "fetcherSha256", "recipe", "components" ]) ||
       receipt.version !== 1 || receipt.target !== target || receipt.status !== "PASS" || receipt.networked !== true ||
       receipt.buildOnly !== true || receipt.compiled !== false || receipt.publicationQualified !== false ||
-      !hasExactBuildFields(receipt.git, ["path", "sha256"]) || receipt.git.path !== git || receipt.git.sha256 !== gitSha256 ||
-      receipt.fetcherSha256 !== fetcherSha256 || !hasExactBuildFields(receipt.recipe, ["sha256", "files"]) ||
+      !hasExactBuildFields(receipt.git, [ "path", "sha256" ]) || receipt.git.path !== git || receipt.git.sha256 !== gitSha256 ||
+      receipt.fetcherSha256 !== fetcherSha256 || !hasExactBuildFields(receipt.recipe, [ "sha256", "files" ]) ||
       receipt.recipe.sha256 !== jsonHash(JSON.stringify(recipe)) || !isDeepStrictEqual(receipt.recipe.files, recipe.graph) ||
-      !origin || !hasExactBuildFields(receipt.components, [target]) ||
-      !hasExactBuildFields(receipt.components[target], ["origin", "revision", "root", "gitDirectory", "shallow", "partialClone"]) ||
+      !origin || !hasExactBuildFields(receipt.components, [ target ]) ||
+      !hasExactBuildFields(receipt.components[target], [ "origin", "revision", "root", "gitDirectory", "shallow", "partialClone" ]) ||
       receipt.components[target].origin !== origin || receipt.components[target].revision !== revision ||
       receipt.components[target].root !== root || receipt.components[target].gitDirectory !== "bare" ||
       receipt.components[target].shallow !== true || receipt.components[target].partialClone !== false ||
-      !hasExactBuildFields(roots, [target]) || roots[target] !== root) {
+      !hasExactBuildFields(roots, [ target ]) || roots[target] !== root) {
     throw new Error(`Native ${target} fetch receipt does not bind this run's original pinned source and producer inputs`);
   }
 }
@@ -329,23 +331,23 @@ function assertAcppFetchProvenance(receipt, roots, source, git, gitSha256, fetch
 function assertSdkFetchProvenance(receipt, roots, target, source, expectedFetcherSha256, producerGit) {
   const selected = gitSourceComponents(target), names = /** @type {(keyof typeof origins)[]} */ (Object.keys(selected).sort()),
     recipe = sourceRecipe(target);
-  if (!hasExactBuildFields(receipt, ["version", "target", "status", "networked", "buildOnly", "compiled", "publicationQualified", "git", "fetcherSha256", "recipe", "components"]) ||
+  if (!hasExactBuildFields(receipt, [ "version", "target", "status", "networked", "buildOnly", "compiled", "publicationQualified", "git", "fetcherSha256", "recipe", "components" ]) ||
       receipt.version !== 1 || receipt.target !== target || receipt.status !== "PASS" || receipt.networked !== true ||
       receipt.buildOnly !== true || receipt.compiled !== false || receipt.publicationQualified !== false ||
-      !hasExactBuildFields(receipt.git, ["path", "sha256"]) || typeof receipt.git.path !== "string" ||
+      !hasExactBuildFields(receipt.git, [ "path", "sha256" ]) || typeof receipt.git.path !== "string" ||
       !path.posix.isAbsolute(receipt.git.path) || path.posix.normalize(receipt.git.path) !== receipt.git.path ||
       /[\r\n\0]/.test(receipt.git.path) || typeof receipt.git.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(receipt.git.sha256) ||
       producerGit && (receipt.git.path !== producerGit.path || receipt.git.sha256 !== producerGit.sha256) ||
       typeof receipt.fetcherSha256 !== "string" || !/^[a-f0-9]{64}$/.test(receipt.fetcherSha256) ||
       expectedFetcherSha256 !== undefined && (!/^[a-f0-9]{64}$/.test(expectedFetcherSha256) || receipt.fetcherSha256 !== expectedFetcherSha256) ||
-      !hasExactBuildFields(receipt.recipe, ["sha256", "files"]) ||
+      !hasExactBuildFields(receipt.recipe, [ "sha256", "files" ]) ||
       receipt.recipe.sha256 !== jsonHash(JSON.stringify(recipe)) || !isDeepStrictEqual(receipt.recipe.files, recipe.graph) ||
       !hasExactBuildFields(roots, names) || !hasExactBuildFields(receipt.components, names)) {
     throw new Error(`Native ${target} source fetch receipt does not bind this run's complete pinned source cohort`);
   }
   for (const name of names) {
     const root = path.join(source, "roots", name), component = receipt.components[name], selectedComponent = selected[name];
-    if (!selectedComponent || !hasExactBuildFields(component, ["origin", "revision", "root", "gitDirectory", "shallow", "partialClone"]) ||
+    if (!selectedComponent || !hasExactBuildFields(component, [ "origin", "revision", "root", "gitDirectory", "shallow", "partialClone" ]) ||
         component.origin !== origins[name] || component.revision !== selectedComponent.revision || component.root !== root ||
         component.gitDirectory !== "bare" || component.shallow !== true || component.partialClone !== false || roots[name] !== root) {
       throw new Error(`Native ${target} source fetch receipt changed its pinned component: ` + name);
@@ -385,15 +387,15 @@ function verifyBareSdkSourceRoot(root, origin, revision, git, env, label) {
   }
   /** @param {string[]} args */
   const gitText = args => {
-    const result = spawnSync(git, args, {encoding: "utf8", env, timeout: 60_000, maxBuffer: 8 << 20});
+    const result = spawnSync(git, args, { encoding: "utf8", env, timeout: 60_000, maxBuffer: 8 << 20 });
     if (result.error || result.signal || result.status !== 0) {
-      throw new Error(`Native ${label} pinned Git root verification failed`, {cause: result.error});
+      throw new Error(`Native ${label} pinned Git root verification failed`, { cause: result.error });
     }
     return result.stdout || "";
   };
-  if (gitText(["-C", root, "rev-parse", "--is-bare-repository"]).trim() !== "true" ||
-      gitText(["-C", root, "rev-parse", "--verify", revision + "^{commit}"]).trim() !== revision ||
-      gitText(["-C", root, "rev-parse", "--verify", "refs/heads/mom-native-source^{commit}"]).trim() !== revision) {
+  if (gitText([ "-C", root, "rev-parse", "--is-bare-repository" ]).trim() !== "true" ||
+      gitText([ "-C", root, "rev-parse", "--verify", revision + "^{commit}" ]).trim() !== revision ||
+      gitText([ "-C", root, "rev-parse", "--verify", "refs/heads/mom-native-source^{commit}" ]).trim() !== revision) {
     throw new Error(`Native ${label} Git root is not the fetched pinned shallow revision`);
   }
 }
@@ -406,14 +408,14 @@ function verifyGitSource(paths, source, git, target) {
     origin = origins[target];
   assertGitFetchProvenance(receipt, roots, target, source, git, fileHash(git),
     fileHash(path.join(repo, "scripts/fetch-native-sdk-sources.js")));
-  const env = {...sdkSourceEnvironment(paths.env), GIT_ALLOW_PROTOCOL: "file"};
+  const env = { ...sdkSourceEnvironment(paths.env), GIT_ALLOW_PROTOCOL: "file" };
   verifyBareSdkSourceRoot(root, origin, revision, git, env, target);
   return receipt;
 }
 
 /** Verify the run-scoped fetched bare Git root before passing it to the original producer.
  * @param {ReturnType<typeof ciPaths>} paths @param {ReturnType<typeof hermesStatePaths>} state @param {string} git */
-function verifyHermesSource(paths, state, git) {return verifyGitSource(paths, state.source, git, "hermes");}
+function verifyHermesSource(paths, state, git) { return verifyGitSource(paths, state.source, git, "hermes"); }
 
 /** Check the one ACPP checkout path that the source-only handoff promises to preserve.
  * Full HEAD/diff/file/patch admission remains in verifyPreparedSdkSources().
@@ -432,7 +434,7 @@ function verifyAcppSource(paths, state, git) {
   const fetchReceipt = verifyGitSource(paths, state.source, git, "acpp"),
     preparedReceipt = verifyPreparedSdkSources(state.preparedReceipt, "acpp");
   assertAcppPreparedSource(preparedReceipt, state);
-  return {fetchReceipt, preparedReceipt};
+  return { fetchReceipt, preparedReceipt };
 }
 
 /** @typedef {Pick<ReturnType<typeof linuxSourceStatePaths>, "source" | "fetchReceipt" | "rootsFile" |
@@ -444,19 +446,19 @@ function verifyAcppSource(paths, state, git) {
 function verifyLinuxSources(paths, state, git) {
   const receipt = readBuildJson(state.fetchReceipt), roots = readBuildJson(state.rootsFile);
   assertSdkFetchProvenance(receipt, roots, "compiler", state.source);
-  const env = {...sdkSourceEnvironment(paths.env), GIT_ALLOW_PROTOCOL: "file", GIT_NO_LAZY_FETCH: "1"};
+  const env = { ...sdkSourceEnvironment(paths.env), GIT_ALLOW_PROTOCOL: "file", GIT_NO_LAZY_FETCH: "1" };
   const components = sdkComponents("compiler");
   const names = /** @type {(keyof typeof components)[]} */ (Object.keys(components));
   for (const name of names) {
     const component = components[name];
-    if (!component || !origins[name]) {throw new Error("Native compiler SDK source selection omitted a pinned component: " + name);}
+    if (!component || !origins[name]) { throw new Error("Native compiler SDK source selection omitted a pinned component: " + name); }
     verifyBareSdkSourceRoot(path.join(state.source, "roots", name), origins[name], component.revision, git, env, "compiler " + name);
   }
   const preparedReceipt = verifyPreparedSdkSources(state.preparedReceipt, "linux"),
     compilerPreparedReceipt = verifyPreparedSdkSources(state.compilerPreparedReceipt, "compiler");
   assertPreparedSdkPaths(preparedReceipt, "linux", state.linuxPrepared);
   assertPreparedSdkPaths(compilerPreparedReceipt, "compiler", state.compilerPrepared);
-  return {fetchReceipt: receipt, preparedReceipt, compilerPreparedReceipt};
+  return { fetchReceipt: receipt, preparedReceipt, compilerPreparedReceipt };
 }
 
 /** Exact source roots and preparation outputs for the shared Linux/compiler source handoff.
@@ -467,17 +469,17 @@ function linuxSourcePreparationPlan(state, roots) {
   if (!hasExactBuildFields(roots, compilerNames) || compilerNames.some(name => roots[name] !== path.join(state.source, "roots", name))) {
     throw new Error("Native Linux source handoff needs the exact ten compiler-target bare roots");
   }
-  const linuxRoots = Object.fromEntries(linuxNames.map(name => [name, roots[name]]));
+  const linuxRoots = Object.fromEntries(linuxNames.map(name => [ name, roots[name] ]));
   return [
-    {target: "linux", roots: linuxRoots, output: state.linuxPrepared},
-    {target: "compiler", roots: Object.fromEntries(compilerNames.map(name => [name, roots[name]])), output: state.compilerPrepared},
+    { target: "linux", roots: linuxRoots, output: state.linuxPrepared },
+    { target: "compiler", roots: Object.fromEntries(compilerNames.map(name => [ name, roots[name] ])), output: state.compilerPrepared },
   ];
 }
 
 /** The fetcher runs once for the superset cohort; preparation then produces two independent
  * target receipts from the same original bare roots without rewriting either receipt.
  * @param {ReturnType<typeof linuxSourceStatePaths>} state @param {string} git */
-function linuxSourceFetchArgs(state, git) {return ["compiler", git, state.source, "--allow-network"];}
+function linuxSourceFetchArgs(state, git) { return [ "compiler", git, state.source, "--allow-network" ]; }
 
 /** Fetch the exact pinned shared source cohort and prepare both existing consumer views offline.
  * @param {ReturnType<typeof ciPaths>} paths */
@@ -485,20 +487,20 @@ function fetchLinuxSources(paths) {
   const state = linuxSourceStatePaths(paths), git = canonicalExecutable("/usr/bin/git");
   runNode("scripts/fetch-native-sdk-sources.js", linuxSourceFetchArgs(state, git), paths.env, 15 * 60 * 1000);
   const receipt = readBuildJson(state.fetchReceipt), roots = readBuildJson(state.rootsFile), fetcher = path.join(repo, "scripts/fetch-native-sdk-sources.js");
-  assertSdkFetchProvenance(receipt, roots, "compiler", state.source, fileHash(fetcher), {path: git, sha256: fileHash(git)});
+  assertSdkFetchProvenance(receipt, roots, "compiler", state.source, fileHash(fetcher), { path: git, sha256: fileHash(git) });
   const plan = linuxSourcePreparationPlan(state, roots);
   fs.mkdirSync(state.prepared);
-  for (const preparation of plan) {prepareSdkSources(preparation.target, preparation.roots, preparation.output, paths.env);}
+  for (const preparation of plan) { prepareSdkSources(preparation.target, preparation.roots, preparation.output, paths.env); }
   verifyLinuxSources(paths, state, git);
-  packState(state.sourceTar, temp, [state.sourceName]);
-  listState(state.sourceTar, [state.sourceName]);
-  const outputs = {bundle_sha256: fileHash(state.sourceTar)};
+  packState(state.sourceTar, temp, [ state.sourceName ]);
+  listState(state.sourceTar, [ state.sourceName ]);
+  const outputs = { bundle_sha256: fileHash(state.sourceTar) };
   appendWorkflowOutputs(paths.env, outputs);
   return outputs;
 }
 
 /** @param {Pick<ReturnType<typeof rocmSourceStatePaths>, "source">} state @param {string} git */
-function rocmSourceFetchArgs(state, git) {return ["rocm", git, state.source, "--allow-network"];}
+function rocmSourceFetchArgs(state, git) { return [ "rocm", git, state.source, "--allow-network" ]; }
 
 /** Re-admit the immutable same-run ROCm acquisition receipt and each pinned bare Git root.
  * @param {Pick<ReturnType<typeof ciPaths>, "env">} paths
@@ -507,10 +509,10 @@ function rocmSourceFetchArgs(state, git) {return ["rocm", git, state.source, "--
 function verifyRocmSources(paths, state, git) {
   const receipt = readBuildJson(state.fetchReceipt), roots = readBuildJson(state.rootsFile);
   assertSdkFetchProvenance(receipt, roots, "rocm", state.source);
-  const env = {...sdkSourceEnvironment(paths.env), GIT_ALLOW_PROTOCOL: "file", GIT_NO_LAZY_FETCH: "1"};
-  for (const [name, component] of Object.entries(gitSourceComponents("rocm"))) {
+  const env = { ...sdkSourceEnvironment(paths.env), GIT_ALLOW_PROTOCOL: "file", GIT_NO_LAZY_FETCH: "1" };
+  for (const [ name, component ] of Object.entries(gitSourceComponents("rocm"))) {
     const origin = origins[/** @type {keyof typeof origins} */ (name)];
-    if (!origin) {throw new Error("Native ROCm source selection omitted its pinned origin: " + name);}
+    if (!origin) { throw new Error("Native ROCm source selection omitted its pinned origin: " + name); }
     verifyBareSdkSourceRoot(path.join(state.source, "roots", name), origin, component.revision, git, env, "ROCm " + name);
   }
   verifyRocmParserSource(state);
@@ -522,11 +524,11 @@ function fetchRocmSources(paths) {
   const state = rocmSourceStatePaths(paths), git = canonicalExecutable("/usr/bin/git"), fetcher = path.join(repo, "scripts/fetch-native-sdk-sources.js");
   runNode("scripts/fetch-native-sdk-sources.js", rocmSourceFetchArgs(state, git), paths.env, 15 * 60 * 1000);
   assertSdkFetchProvenance(readBuildJson(state.fetchReceipt), readBuildJson(state.rootsFile), "rocm", state.source, fileHash(fetcher),
-    {path: git, sha256: fileHash(git)});
+    { path: git, sha256: fileHash(git) });
   fetchRocmParserSource(state, paths.env);
   verifyRocmSources(paths, state, git);
-  packState(state.sourceTar, temp, [state.sourceName]);
-  listState(state.sourceTar, [state.sourceName]);
+  packState(state.sourceTar, temp, [ state.sourceName ]);
+  listState(state.sourceTar, [ state.sourceName ]);
 }
 
 /** Use the repository's signed oneAPI package route; its oneapi component also installs the existing
@@ -535,27 +537,27 @@ function fetchRocmSources(paths) {
 function provisionOneApi(paths, workspace = "/var/tmp/mom-dev-native-llvm21-" + path.basename(paths.source).replace(/^mom-native-prerequisites-/, ""),
   budgetMs = 90 * 60 * 1000) {
   const installer = path.join(repo, "scripts/install-dev.sh");
-  if (!Number.isInteger(budgetMs) || budgetMs < 1 || budgetMs > 90 * 60 * 1000) {throw new Error("Invalid bounded oneAPI provisioning budget");}
+  if (!Number.isInteger(budgetMs) || budgetMs < 1 || budgetMs > 90 * 60 * 1000) { throw new Error("Invalid bounded oneAPI provisioning budget"); }
   const deadline = Date.now() + budgetMs;
   const validateTimeout = Math.min(2 * 60 * 1000, deadline - Date.now());
-  if (validateTimeout <= 0) {throw new Error("Intel 2026.2 provisioning budget expired");}
-  const existing = spawnSync(installer, ["--component", "oneapi", "--jobs", "4", "--validate-only"],
-    {cwd: repo, env: paths.env, stdio: "inherit", timeout: validateTimeout});
+  if (validateTimeout <= 0) { throw new Error("Intel 2026.2 provisioning budget expired"); }
+  const existing = spawnSync(installer, [ "--component", "oneapi", "--jobs", "4", "--validate-only" ],
+    { cwd: repo, env: paths.env, stdio: "inherit", timeout: validateTimeout });
   const installed = !existing.error && !existing.signal && existing.status === 0;
   /** @param {string[]} [extra] */
   const sudo = (extra = []) => {
     const timeout = Math.min(45 * 60 * 1000, deadline - Date.now());
-    if (timeout <= 0) {throw new Error("Intel 2026.2 provisioning budget expired");}
-    const result = spawnSync("sudo", ["env", "MOM_BUILD_JOBS=4", "MOM_DEV_WORKSPACE=" + workspace, installer,
-      "--component", "oneapi", "--jobs", "4", ...extra], {cwd: repo, env: paths.env, stdio: "inherit", timeout});
+    if (timeout <= 0) { throw new Error("Intel 2026.2 provisioning budget expired"); }
+    const result = spawnSync("sudo", [ "env", "MOM_BUILD_JOBS=4", "MOM_DEV_WORKSPACE=" + workspace, installer,
+      "--component", "oneapi", "--jobs", "4", ...extra ], { cwd: repo, env: paths.env, stdio: "inherit", timeout });
     if (result.error || result.signal || result.status !== 0) {
-      throw new Error("Intel 2026.2 signed APT provisioning or validation failed", {cause: result.error});
+      throw new Error("Intel 2026.2 signed APT provisioning or validation failed", { cause: result.error });
     }
   };
-  if (!installed) {sudo(); sudo(["--validate-only"]);}
-  for (const file of ["/usr/bin/cmake", "/usr/bin/ninja", "/usr/bin/python3", "/usr/bin/ld"]) {
+  if (!installed) { sudo(); sudo([ "--validate-only" ]); }
+  for (const file of [ "/usr/bin/cmake", "/usr/bin/ninja", "/usr/bin/python3", "/usr/bin/ld" ]) {
     try {
-      if (!fs.statSync(file).isFile()) {throw new Error();}
+      if (!fs.statSync(file).isFile()) { throw new Error(); }
       fs.accessSync(file, fs.constants.X_OK);
     } catch {
       throw new Error("Missing Linux LLVM build prerequisite: " + file);
@@ -569,21 +571,21 @@ function provisionOneApi(paths, workspace = "/var/tmp/mom-dev-native-llvm21-" + 
 function provisionDpcppCudaInputs(paths, workspace, budgetMs = 40 * 60 * 1000) {
   const installer = path.join(repo, "scripts/install-dev.sh");
   if (!Number.isInteger(budgetMs) || budgetMs < 1 || budgetMs > 45 * 60 * 1000 ||
-      ["/opt/dpcpp", "/usr/local/cuda-12.6", "/usr/local/cuda"].some(file => fs.lstatSync(file, {throwIfNoEntry: false}))) {
+      [ "/opt/dpcpp", "/usr/local/cuda-12.6", "/usr/local/cuda" ].some(file => fs.lstatSync(file, { throwIfNoEntry: false }))) {
     throw new Error("DPC++/CUDA provisioning needs fresh install roots and a bounded budget");
   }
   const deadline = Date.now() + budgetMs;
   /** @param {string[]} extra */
   const sudo = extra => {
     const timeout = Math.min(40 * 60 * 1000, deadline - Date.now());
-    if (timeout <= 0) {throw new Error("DPC++/CUDA input provisioning budget expired");}
-    const result = spawnSync("sudo", ["env", "MOM_BUILD_JOBS=4", "MOM_DEV_WORKSPACE=" + workspace, installer,
-      "--component", "dpcpp,cuda", "--jobs", "4", ...extra], {cwd: repo, env: paths.env, stdio: "inherit", timeout});
+    if (timeout <= 0) { throw new Error("DPC++/CUDA input provisioning budget expired"); }
+    const result = spawnSync("sudo", [ "env", "MOM_BUILD_JOBS=4", "MOM_DEV_WORKSPACE=" + workspace, installer,
+      "--component", "dpcpp,cuda", "--jobs", "4", ...extra ], { cwd: repo, env: paths.env, stdio: "inherit", timeout });
     if (result.error || result.signal || result.status !== 0) {
-      throw new Error("Pinned DPC++/CUDA provisioning or validation failed", {cause: result.error});
+      throw new Error("Pinned DPC++/CUDA provisioning or validation failed", { cause: result.error });
     }
   };
-  sudo([]); sudo(["--validate-only"]);
+  sudo([]); sudo([ "--validate-only" ]);
 }
 
 /** Reject an unpinned or redirected source tar before any extraction or provisioning.
@@ -606,27 +608,27 @@ function dpcppCudaInputPins(environment) {
   if (!/^[a-f0-9]{64}$/.test(bundleSha256) || !/^[a-f0-9]{64}$/.test(manifestSha256)) {
     throw new Error("DPC++/CUDA bundle and manifest must both have external SHA-256 pins");
   }
-  return {bundleSha256, manifestSha256};
+  return { bundleSha256, manifestSha256 };
 }
 
 /** Restore and verify Linux sources, provision the pinned compiler and minimal CUDA inputs, then retain a raw same-run tar.
  * @param {ReturnType<typeof ciPaths>} paths */
 function buildDpcppCudaInputs(paths) {
   const state = dpcppCudaInputsStatePaths(paths, paths.env), git = canonicalExecutable("/usr/bin/git");
-  if (fs.lstatSync(state.root, {throwIfNoEntry: false}) || fs.lstatSync(state.sdkTar, {throwIfNoEntry: false})) {
+  if (fs.lstatSync(state.root, { throwIfNoEntry: false }) || fs.lstatSync(state.sdkTar, { throwIfNoEntry: false })) {
     throw new Error("DPC++/CUDA input stage refuses an existing output");
   }
   const sourceTarSha256 = dpcppSourceArchivePin(state.incomingSourceTar, paths.env["MOM_NATIVE_LINUX_SOURCE_BUNDLE_SHA256"] || "");
-  extractState(state.incomingSourceTar, temp, [state.linux.sourceName]);
+  extractState(state.incomingSourceTar, temp, [ state.linux.sourceName ]);
   verifyLinuxSources(paths, state.linux, git);
   fs.unlinkSync(state.incomingSourceTar);
   const workspace = "/var/tmp/mom-dev-native-dpcpp-cuda-" + paths.suffix;
-  if (fs.lstatSync(workspace, {throwIfNoEntry: false})) {throw new Error("DPC++/CUDA installer workspace already exists");}
+  if (fs.lstatSync(workspace, { throwIfNoEntry: false })) { throw new Error("DPC++/CUDA installer workspace already exists"); }
   provisionDpcppCudaInputs(paths, workspace);
-  stageDpcppCudaInputs(state, {dpcpp: "/opt/dpcpp", cuda: "/usr/local/cuda-12.6"},
-    {kind: "source-tar", sha256: sourceTarSha256}, paths.env);
-  packState(state.sdkTar, temp, [state.name]); listState(state.sdkTar, [state.name]);
-  const outputs = {bundle_sha256: fileHash(state.sdkTar), manifest_sha256: fileHash(state.manifest)};
+  stageDpcppCudaInputs(state, { dpcpp: "/opt/dpcpp", cuda: "/usr/local/cuda-12.6" },
+    { kind: "source-tar", sha256: sourceTarSha256 }, paths.env);
+  packState(state.sdkTar, temp, [ state.name ]); listState(state.sdkTar, [ state.name ]);
+  const outputs = { bundle_sha256: fileHash(state.sdkTar), manifest_sha256: fileHash(state.manifest) };
   appendWorkflowOutputs(paths.env, outputs);
   return outputs;
 }
@@ -634,18 +636,18 @@ function buildDpcppCudaInputs(paths) {
 /** Use acquisition's shared offline verifier after every transport; the public producer also
  * checks original archive digests before compilation.
  * @param {ReturnType<typeof ciPaths>} paths */
-function verifyIoSource(paths) {return verifyIoArchives(paths.ioSource);}
+function verifyIoSource(paths) { return verifyIoArchives(paths.ioSource); }
 
 /** The LLVM/OpenSSL and libuv/zlib source state tar. @param {{suffix: string}} paths */
-function sourcesTarName(paths) {return "native-llvm21-state-" + paths.suffix + "-sources.tar";}
+function sourcesTarName(paths) { return "native-llvm21-state-" + paths.suffix + "-sources.tar"; }
 
 /** Restore the pinned source state, verify it, then remove the consumed transfer file to leave room
  * for the producer's own state tar.
  * @param {ReturnType<typeof ciPaths>} paths @param {string} [deadlineEpoch] */
 function restoreSources(paths, deadlineEpoch) {
-  const file = path.join(paths.runnerTemp, "incoming", sourcesTarName(paths)), roots = [paths.sourceName, paths.ioSourceName];
+  const file = path.join(paths.runnerTemp, "incoming", sourcesTarName(paths)), roots = [ paths.sourceName, paths.ioSourceName ];
   extractState(file, temp, roots, roots, deadlineEpoch ? ioOpenSslChildTimeout(deadlineEpoch, 30 * 60 * 1000, Date.now(), 5 * 60 * 1000) : undefined);
-  runNode("scripts/fetch-native-sdk-sources.js", ["verify-build", paths.source], paths.env,
+  runNode("scripts/fetch-native-sdk-sources.js", [ "verify-build", paths.source ], paths.env,
     deadlineEpoch ? ioOpenSslChildTimeout(deadlineEpoch, 2 * 60 * 1000, Date.now(), 5 * 60 * 1000) : 2 * 60 * 1000);
   verifyIoSource(paths);
   fs.unlinkSync(file);
@@ -655,9 +657,9 @@ function restoreSources(paths, deadlineEpoch) {
  * @param {ReturnType<typeof ciPaths>} paths */
 function fetchHermesSource(paths) {
   const state = hermesStatePaths(paths), git = canonicalExecutable("/usr/bin/git");
-  runNode("scripts/fetch-native-sdk-sources.js", ["hermes", git, state.source, "--allow-network"], paths.env, 15 * 60 * 1000);
+  runNode("scripts/fetch-native-sdk-sources.js", [ "hermes", git, state.source, "--allow-network" ], paths.env, 15 * 60 * 1000);
   verifyHermesSource(paths, state, git);
-  packState(state.sourceTar, temp, [state.sourceName]);
+  packState(state.sourceTar, temp, [ state.sourceName ]);
 }
 
 /** Fetch the pinned ACPP bare Git root, prepare its original working checkout offline, and
@@ -666,26 +668,27 @@ function fetchHermesSource(paths) {
 function fetchAcppSource(paths) {
   const state = acppStatePaths(paths), git = canonicalExecutable("/usr/bin/git");
   // The fetcher is the only networked step; the existing preparer allows only local Git transport.
-  runNode("scripts/fetch-native-sdk-sources.js", ["acpp", git, state.source, "--allow-network"], paths.env, 15 * 60 * 1000);
+  runNode("scripts/fetch-native-sdk-sources.js", [ "acpp", git, state.source, "--allow-network" ], paths.env, 15 * 60 * 1000);
   verifyGitSource(paths, state.source, git, "acpp");
   prepareSdkSources("acpp", readBuildJson(state.rootsFile), state.prepared, paths.env);
   verifyAcppSource(paths, state, git);
-  packState(state.sourceTar, temp, [state.sourceName]);
-  listState(state.sourceTar, [state.sourceName]);
+  packState(state.sourceTar, temp, [ state.sourceName ]);
+  listState(state.sourceTar, [ state.sourceName ]);
 }
 
 /** Fetch only the original pinned source archive and preserve its immutable receipt at the same /tmp path. @param {ReturnType<typeof ciPaths>} paths */
 function fetchZstdSource(paths) {
   const state = zstdStatePaths(paths);
-  runNode("scripts/fetch-native-sdk-sources.js", ["zstd", state.source, "--allow-network"], paths.env, 15 * 60 * 1000);
+  runNode("scripts/fetch-native-sdk-sources.js", [ "zstd", state.source, "--allow-network" ], paths.env,
+    15 * 60 * 1000);
   verifyZstdArchive(state.source);
-  packState(state.sourceTar, temp, [state.sourceName]);
+  packState(state.sourceTar, temp, [ state.sourceName ]);
 }
 
-module.exports = {sourcesTarName, acppStatePaths, assertAcppFetchProvenance, assertAcppPreparedSource, assertHermesFetchProvenance,
+module.exports = { sourcesTarName, acppStatePaths, assertAcppFetchProvenance, assertAcppPreparedSource, assertHermesFetchProvenance,
   assertPreparedSdkPaths, assertRocmParserReceipt, assertSdkFetchProvenance, buildDpcppCudaInputs, buildLinuxGnuHeaders,
   buildWindowsGnuHeaders, ciPaths, dpcppCudaInputPins, dpcppCudaInputsStatePaths, dpcppSourceArchivePin, fetchAcppSource,
   fetchHermesSource, fetchLinuxSources, fetchRocmParserSource, fetchRocmSources, fetchZstdSource, gnuHeadersStatePaths,
   hermesStatePaths, linuxSourceFetchArgs, prepareLinuxSysrootCi, linuxSourcePreparationPlan, linuxSourceStatePaths, openmpStatePaths, provisionOneApi,
   restoreSources, rocmParserSource, rocmPinnedHostPackages, rocmSourceFetchArgs, rocmSourceStatePaths, verifyAcppSource,
-  verifyHermesSource, verifyIoSource, verifyLinuxSources, verifyRocmParserSource, verifyRocmSources, zstdStatePaths};
+  verifyHermesSource, verifyIoSource, verifyLinuxSources, verifyRocmParserSource, verifyRocmSources, zstdStatePaths };

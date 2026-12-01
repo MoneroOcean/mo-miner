@@ -1,5 +1,5 @@
 "use strict";
 
-const {defineGpuTestMatrix} = require("./common/gpu-test-matrix");
+const { defineGpuTestMatrix } = require("./common/gpu-test-matrix");
 
-defineGpuTestMatrix({discreteOnly: true});
+defineGpuTestMatrix({ discreteOnly: true });

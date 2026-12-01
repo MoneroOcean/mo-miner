@@ -1,7 +1,7 @@
 "use strict";
 const fs = require("node:fs"), path = require("node:path"), test = require("node:test"), assert = require("node:assert/strict");
-const {nativePeFixture} = require("./common/native-pe-fixture"), {auditNativePePayload} = require("../scripts/native-pe-audit");
-const {tempDir} = require("./common/temp-dir");
+const { nativePeFixture } = require("./common/native-pe-fixture"), { auditNativePePayload } = require("../scripts/native-pe-audit");
+const { tempDir } = require("./common/temp-dir");
 
 /** Small synthetic loader tables and payloads, not a compiled/mining execution claim. */
 function image() {
@@ -21,7 +21,7 @@ function image() {
   b.writeUInt32LE(data + 1312, f.optional + 208); b.writeUInt32LE(24, f.optional + 212);
   b.writeUInt16LE(17, data + 1024); b.write("ExitProcess\0", data + 1026);
   b.writeUInt16LE(29, data + 1072); b.write("CloseHandle\0", data + 1074); b.write("KERNEL32.dll\0", data + 1152);
-  for (const start of [data + 1280, data + 1312]) {b.writeBigUInt64LE(BigInt(data + 1024), start); b.writeBigUInt64LE(BigInt(data + 1072), start + 8);}
+  for (const start of [ data + 1280, data + 1312 ]) { b.writeBigUInt64LE(BigInt(data + 1024), start); b.writeBigUInt64LE(BigInt(data + 1072), start + 8); }
   return f;
 }
 
@@ -30,20 +30,20 @@ function pair(t) {
   const root = tempDir(t, "mom-pe-audit-");
   const source = path.join(root, "raw.exe"), restored = path.join(root, "restored.exe"), f = image();
   fs.writeFileSync(source, f.bytes); fs.writeFileSync(restored, f.bytes);
-  return {...f, source, restored, check: () => auditNativePePayload(source, restored), change: (/** @type {(data: Buffer) => void} */ fn) => {
+  return { ...f, source, restored, check: () => auditNativePePayload(source, restored), change: (/** @type {(data: Buffer) => void} */ fn) => {
     const data = Buffer.from(f.bytes); fn(data); fs.writeFileSync(restored, data);
-  }};
+  } };
 }
 
 test.describe("Native PE exact loader bindings", () => {
-  test("identical initialized payloads and bindings pass", t => {const p = pair(t), result = p.check(); assert.equal(result.payloads.length, 3); assert.equal(result.exportBindings.length, 64);});
+  test("identical initialized payloads and bindings pass", t => { const p = pair(t), result = p.check(); assert.equal(result.payloads.length, 3); assert.equal(result.exportBindings.length, 64); });
   test("equivalent export tables may move inside the exact export directory", t => {
-    const p = pair(t); p.change(b => {b.copy(b, 8192 + 256, 8192 + 144, 8192 + 152); b.writeUInt32LE(8192 + 256, 8192 + 64);}); assert.doesNotThrow(p.check);
+    const p = pair(t); p.change(b => { b.copy(b, 8192 + 256, 8192 + 144, 8192 + 152); b.writeUInt32LE(8192 + 256, 8192 + 64); }); assert.doesNotThrow(p.check);
   });
   test("export name order still satisfies Windows binary lookup", t => {
-    const p = pair(t); p.change(b => {b.writeUInt32LE(8192 + 208, 8192 + 144); b.writeUInt32LE(8192 + 192, 8192 + 148);}); assert.throws(p.check, /Unsorted/);
+    const p = pair(t); p.change(b => { b.writeUInt32LE(8192 + 208, 8192 + 144); b.writeUInt32LE(8192 + 192, 8192 + 148); }); assert.throws(p.check, /Unsorted/);
   });
-  test("changed export function RVAs are rejected", t => {const p = pair(t); p.change(b => b.writeUInt32LE(4144, 8192 + 128)); assert.throws(p.check, /bindings/);});
+  test("changed export function RVAs are rejected", t => { const p = pair(t); p.change(b => b.writeUInt32LE(4144, 8192 + 128)); assert.throws(p.check, /bindings/); });
   test("export names and ordinals remain exact", t => {
     const p = pair(t); p.change(b => b.write("Alpha", 8192 + 192)); assert.throws(p.check, /bindings/);
     p.change(b => b.writeUInt16LE(1, 8192 + 160)); assert.throws(p.check, /bindings/);
@@ -59,14 +59,14 @@ test.describe("Native PE exact loader bindings", () => {
       b.writeUInt32LE(0, 8192 + 768); b.fill(0, 8192 + 1280, 8192 + 1304); b.fill(0, p.optional + 208, p.optional + 216);
     }); assert.doesNotThrow(p.check);
   });
-  test("imported names stay case-sensitive", t => {const p = pair(t); p.change(b => b.write("exitProcess", 8192 + 1026)); assert.throws(p.check, /bindings/);});
-  test("same imported symbols cannot bind to different IAT slots", t => {const p = pair(t); p.change(b => b.writeUInt32LE(8192 + 1320, 8192 + 784)); assert.throws(p.check, /bindings/);});
+  test("imported names stay case-sensitive", t => { const p = pair(t); p.change(b => b.write("exitProcess", 8192 + 1026)); assert.throws(p.check, /bindings/); });
+  test("same imported symbols cannot bind to different IAT slots", t => { const p = pair(t); p.change(b => b.writeUInt32LE(8192 + 1320, 8192 + 784)); assert.throws(p.check, /bindings/); });
   test("ordinal imports retain their exact value", t => {
     const p = pair(t), data = Buffer.from(p.bytes); data.writeBigUInt64LE((1n << 63n) | 17n, 8192 + 1280); data.copy(data, 8192 + 1312, 8192 + 1280, 8192 + 1288);
     fs.writeFileSync(p.source, data); fs.writeFileSync(p.restored, data); assert.doesNotThrow(p.check);
     data.writeBigUInt64LE((1n << 63n) | 18n, 8192 + 1280); fs.writeFileSync(p.restored, data); assert.throws(p.check, /bindings/);
   });
-  test("excessive export tables fail before allocation", t => {const p = pair(t); p.change(b => b.writeUInt32LE(16385, 8192 + 52)); assert.throws(p.check, /count/);});
+  test("excessive export tables fail before allocation", t => { const p = pair(t); p.change(b => b.writeUInt32LE(16385, 8192 + 52)); assert.throws(p.check, /count/); });
   test("images without exports still audit every payload byte", t => {
     const p = pair(t), data = Buffer.from(p.bytes); data.fill(0, p.optional + 112, p.optional + 120);
     fs.writeFileSync(p.source, data); fs.writeFileSync(p.restored, data); assert.doesNotThrow(p.check);
@@ -75,10 +75,10 @@ test.describe("Native PE exact loader bindings", () => {
 });
 
 test.describe("Native PE payload and metadata trust boundaries", () => {
-  test("real code bytes cannot disappear into a metadata exception", t => {const p = pair(t); p.change(b => {b[4219] = 1;}); assert.throws(p.check, /payload/);});
-  test("ordinary read-only resources remain byte-identical", t => {const p = pair(t); p.change(b => {b[8192 + 2304] = 1;}); assert.throws(p.check, /payload/);});
+  test("real code bytes cannot disappear into a metadata exception", t => { const p = pair(t); p.change(b => { b[4219] = 1; }); assert.throws(p.check, /payload/); });
+  test("ordinary read-only resources remain byte-identical", t => { const p = pair(t); p.change(b => { b[8192 + 2304] = 1; }); assert.throws(p.check, /payload/); });
   test("unreferenced bytes inside an export directory are still exact application payload", t => {
-    const p = pair(t); p.change(b => {b[8192 + 300] = 1;}); assert.throws(p.check, /payload/);
+    const p = pair(t); p.change(b => { b[8192 + 300] = 1; }); assert.throws(p.check, /payload/);
   });
   test("raw alignment bytes outside VirtualSize do not become application payload", t => {
     const p = pair(t), data = Buffer.from(p.bytes); data.writeUInt32LE(4090, p.table + 8); fs.writeFileSync(p.source, data);
@@ -88,11 +88,11 @@ test.describe("Native PE payload and metadata trust boundaries", () => {
     const p = pair(t), data = Buffer.from(p.bytes); data.writeUInt32LE(0xc0000040, p.table + 40 + 36);
     fs.writeFileSync(p.source, data); fs.writeFileSync(p.restored, data); assert.throws(p.check, /read-only/);
   });
-  test("out-of-section metadata references are rejected", t => {const p = pair(t); p.change(b => b.writeUInt32LE(0xfffffff0, 8192 + 64)); assert.throws(p.check, /escapes/);});
+  test("out-of-section metadata references are rejected", t => { const p = pair(t); p.change(b => b.writeUInt32LE(0xfffffff0, 8192 + 64)); assert.throws(p.check, /escapes/); });
   test("unterminated export names cannot scan another section", t => {
-    const p = pair(t); p.change(b => {b.writeUInt32LE(12287, 8192 + 144); b[12287] = 97;}); assert.throws(p.check, /Unterminated/);
+    const p = pair(t); p.change(b => { b.writeUInt32LE(12287, 8192 + 144); b[12287] = 97; }); assert.throws(p.check, /Unterminated/);
   });
-  test("malformed import-directory sizes fail closed", t => {const p = pair(t); p.change(b => b.writeUInt32LE(4095, p.optional + 124)); assert.throws(p.check, /header|directory/);});
+  test("malformed import-directory sizes fail closed", t => { const p = pair(t); p.change(b => b.writeUInt32LE(4095, p.optional + 124)); assert.throws(p.check, /header|directory/); });
   test("metadata references cannot exempt executable pages", t => {
     const p = pair(t), data = Buffer.from(p.bytes); data.writeBigUInt64LE(4352n, 8192 + 1280); data.writeBigUInt64LE(4352n, 8192 + 1312); data.write("ExitProcess\0", 4354);
     fs.writeFileSync(p.source, data); fs.writeFileSync(p.restored, data); assert.throws(p.check, /read-only/);

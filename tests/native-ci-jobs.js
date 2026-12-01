@@ -4,27 +4,27 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const {describe, test} = require("node:test");
+const { describe, test } = require("node:test");
 const job = require("../scripts/ci/job");
 const chain = require("../scripts/ci/chain");
-const {cacheKey} = require("../scripts/ci/cache");
-const {reuseCachedLinuxLlvm} = require("../scripts/native-ci-linux-llvm");
-const {tempDir} = require("./common/temp-dir");
+const { cacheKey } = require("../scripts/ci/cache");
+const { reuseCachedLinuxLlvm } = require("../scripts/native-ci-linux-llvm");
+const { tempDir } = require("./common/temp-dir");
 
 /** @param {import("node:test").TestContext} t */
 function workspace(t) {
   const root = fs.realpathSync(tempDir(t, "mom-ci-jobs-"));
-  const files = {GITHUB_ENV: path.join(root, "env"), GITHUB_OUTPUT: path.join(root, "output")};
-  for (const file of Object.values(files)) {fs.writeFileSync(file, "");}
-  return {root, files, environment: {MOM_NATIVE_CI_SUFFIX: "ci-123-2", RUNNER_TEMP: root, ...files}};
+  const files = { GITHUB_ENV: path.join(root, "env"), GITHUB_OUTPUT: path.join(root, "output") };
+  for (const file of Object.values(files)) { fs.writeFileSync(file, ""); }
+  return { root, files, environment: { MOM_NATIVE_CI_SUFFIX: "ci-123-2", RUNNER_TEMP: root, ...files }};
 }
 
-describe("Native CI job preparation", {skip: process.platform !== "linux"}, () => {
+describe("Native CI job preparation", { skip: process.platform !== "linux" }, () => {
   test("exports work roots and pins and plans exact transfers", t => {
-    const {root, files, environment} = workspace(t);
-    job.prepareJob({...environment, NATIVE_JOB_PINS: "MOM_NATIVE_WINDOWS_GPU_PROFILE=oneapi\nMOM_X_SHA256=" + "a".repeat(64) + "\n",
+    const { root, files, environment } = workspace(t);
+    job.prepareJob({ ...environment, NATIVE_JOB_PINS: "MOM_NATIVE_WINDOWS_GPU_PROFILE=oneapi\nMOM_X_SHA256=" + "a".repeat(64) + "\n",
       NATIVE_JOB_DOWNLOAD: "native-a-@.tar\n native-b-@.tar", NATIVE_JOB_UPLOAD: "native-c-@.tar native-exe-@=out-@/mom",
-      NATIVE_JOB_DIAGNOSTICS: "logs-@=/tmp/x-@/*.log"}, root);
+      NATIVE_JOB_DIAGNOSTICS: "logs-@=/tmp/x-@/*.log" }, root);
     const env = fs.readFileSync(files.GITHUB_ENV, "utf8"), output = fs.readFileSync(files.GITHUB_OUTPUT, "utf8");
     assert.match(env, /^MOM_NATIVE_LINUX_SDK_DIR=\/tmp\/mom-native-llvm21-sdk-ci-123-2$/m);
     assert.match(env, /^MOM_NATIVE_WINDOWS_GPU_DIR=\/tmp\/mom-native-windows-gpu-oneapi-ci-123-2$/m);
@@ -36,7 +36,7 @@ describe("Native CI job preparation", {skip: process.platform !== "linux"}, () =
   });
 
   test("rejects a work root left by an earlier job on the same runner", t => {
-    const {root, files, environment} = workspace(t);
+    const { root, files, environment } = workspace(t);
     fs.mkdirSync(path.join(root, "mom-native-llvm21-sdk-ci-123-2"));
     assert.throws(() => job.prepareJob(environment, root), /work roots from an earlier job/);
     assert.equal(fs.readFileSync(files.GITHUB_ENV, "utf8"), "");
@@ -46,79 +46,79 @@ describe("Native CI job preparation", {skip: process.platform !== "linux"}, () =
     assert.throws(() => job.parsePins("MOM_A="), /malformed, empty or repeated/);
     assert.throws(() => job.parsePins("MOM_A=1\nMOM_A=2"), /malformed, empty or repeated/);
     assert.throws(() => job.parsePins("PATH=/tmp"), /malformed/);
-    assert.throws(() => job.downloadPattern(["../x.tar"]), /plain file names/);
-    assert.throws(() => job.uploadPlan(["a", "b", "c", "d", "e"], "/r"), /at most 4/);
-    assert.throws(() => job.uploadPlan(["raw-*.tar"], "/r"), /malformed/);
-    assert.throws(() => job.uploadPlan(["dist=out/a.tar=old"], "/r"), /malformed/);
-    assert.throws(() => job.uploadPlan(["=a.tar"], "/r"), /malformed/);
-    assert.deepEqual(job.uploadPlan(["dist=out/*.tar", "a.tar", "/abs/b.tar"], "/r"), [
-      {name: "dist", path: "/r/out/*.tar"}, {name: "", path: "/r/a.tar"}, {name: "", path: "/abs/b.tar"},
+    assert.throws(() => job.downloadPattern([ "../x.tar" ]), /plain file names/);
+    assert.throws(() => job.uploadPlan([ "a", "b", "c", "d", "e" ], "/r"), /at most 4/);
+    assert.throws(() => job.uploadPlan([ "raw-*.tar" ], "/r"), /malformed/);
+    assert.throws(() => job.uploadPlan([ "dist=out/a.tar=old" ], "/r"), /malformed/);
+    assert.throws(() => job.uploadPlan([ "=a.tar" ], "/r"), /malformed/);
+    assert.deepEqual(job.uploadPlan([ "dist=out/*.tar", "a.tar", "/abs/b.tar" ], "/r"), [
+      { name: "dist", path: "/r/out/*.tar" }, { name: "", path: "/r/a.tar" }, { name: "", path: "/abs/b.tar" },
     ]);
-    assert.equal(job.downloadPattern(["one.tar"]), "one.tar");
-    assert.throws(() => job.nativeCiEnvironment({MOM_NATIVE_CI_SUFFIX: "../x"}), /MOM_NATIVE_CI_SUFFIX/);
+    assert.equal(job.downloadPattern([ "one.tar" ]), "one.tar");
+    assert.throws(() => job.nativeCiEnvironment({ MOM_NATIVE_CI_SUFFIX: "../x" }), /MOM_NATIVE_CI_SUFFIX/);
   });
 });
 
-describe("Chained CI phases", {skip: process.platform !== "linux"}, () => {
+describe("Chained CI phases", { skip: process.platform !== "linux" }, () => {
   test("hand off outputs, retire consumed inputs and reset only new work roots", t => {
-    const {root, environment} = workspace(t), deadline = String(Math.floor(Date.now() / 1000) + 3600),
+    const { root, environment } = workspace(t), deadline = String(Math.floor(Date.now() / 1000) + 3600),
       existing = path.join(root, "kept-ci-123-2");
     fs.mkdirSync(existing);
-    const context = chain.chainContext({...environment, MOM_CI_DEADLINE_EPOCH: deadline});
+    const context = chain.chainContext({ ...environment, MOM_CI_DEADLINE_EPOCH: deadline });
     const state = path.join(root, "state-ci-123-2.tar"), extracted = path.join(root, "extracted-ci-123-2"), other = path.join(root, "unrelated");
     fs.writeFileSync(state, "state");
-    fs.mkdirSync(path.join(extracted, "ro"), {recursive: true});
+    fs.mkdirSync(path.join(extracted, "ro"), { recursive: true });
     fs.writeFileSync(path.join(extracted, "ro", "file"), "x");
     fs.chmodSync(path.join(extracted, "ro"), 0o500);
     fs.mkdirSync(other);
-    chain.handOff(context, ["state-ci-123-2.tar"]);
+    chain.handOff(context, [ "state-ci-123-2.tar" ]);
     assert.equal(fs.readFileSync(path.join(context.incoming, "state-ci-123-2.tar"), "utf8"), "state");
-    assert.throws(() => chain.handOff(context, ["state-ci-123-2.tar"]), /ENOENT/);
+    assert.throws(() => chain.handOff(context, [ "state-ci-123-2.tar" ]), /ENOENT/);
     fs.writeFileSync(path.join(root, "final-ci-123-2.tar"), "final");
-    chain.resetWorkRoots(context, ["final-ci-123-2.tar"]);
-    assert.deepEqual([fs.existsSync(extracted), fs.existsSync(existing), fs.existsSync(other), fs.existsSync(path.join(root, "final-ci-123-2.tar"))],
-      [false, true, true, true]);
-    chain.retire(context, ["state-ci-123-2.tar"]);
+    chain.resetWorkRoots(context, [ "final-ci-123-2.tar" ]);
+    assert.deepEqual([ fs.existsSync(extracted), fs.existsSync(existing), fs.existsSync(other), fs.existsSync(path.join(root, "final-ci-123-2.tar")) ],
+      [ false, true, true, true ]);
+    chain.retire(context, [ "state-ci-123-2.tar" ]);
     assert.equal(fs.existsSync(path.join(context.incoming, "state-ci-123-2.tar")), false);
     fs.writeFileSync(path.join(context.incoming, "keep-ci-123-2.tar"), "keep");
-    for (const name of ["../keep-ci-123-2.tar", ".", "..", ""]) {
-      assert.throws(() => chain.handOff(context, [name]), /must name one incoming file/);
-      assert.throws(() => chain.retire(context, [name]), /must name one incoming file/);
+    for (const name of [ "../keep-ci-123-2.tar", ".", "..", "" ]) {
+      assert.throws(() => chain.handOff(context, [ name ]), /must name one incoming file/);
+      assert.throws(() => chain.retire(context, [ name ]), /must name one incoming file/);
     }
     assert.equal(fs.readFileSync(path.join(context.incoming, "keep-ci-123-2.tar"), "utf8"), "keep");
   });
 
   test("bounds each phase by 55 minutes and the job deadline, and runs phases with fresh workflow files", t => {
-    const {environment} = workspace(t), now = Date.now(), deadline = Math.floor(now / 1000) + 600;
-    const context = chain.chainContext({...environment, MOM_CI_DEADLINE_EPOCH: String(deadline)});
+    const { environment } = workspace(t), now = Date.now(), deadline = Math.floor(now / 1000) + 600;
+    const context = chain.chainContext({ ...environment, MOM_CI_DEADLINE_EPOCH: String(deadline) });
     assert.equal(chain.phaseDeadline(context, now), String(deadline));
-    assert.equal(chain.phaseDeadline({...context, deadlineEpoch: deadline + 7200}, now), String(Math.floor(now / 1000) + 3300));
+    assert.equal(chain.phaseDeadline({ ...context, deadlineEpoch: deadline + 7200 }, now), String(Math.floor(now / 1000) + 3300));
     assert.throws(() => chain.phaseDeadline(context, (deadline - 60) * 1000), /no time for the next phase/);
     assert.ok(context.runDeadlineEpoch > deadline);
     const script = "const fs=require('node:fs');fs.appendFileSync(process.env.GITHUB_OUTPUT,'bundle_sha256=" + "b".repeat(64) + "\\n');" +
       "fs.appendFileSync(process.env.GITHUB_ENV,'MOM_Y=1\\n');";
-    const result = chain.runPhaseCommand(context, "phase", [process.execPath, "-e", script], process.env);
-    assert.deepEqual(result, {outputs: {bundle_sha256: "b".repeat(64)}, exported: {MOM_Y: "1"}});
+    const result = chain.runPhaseCommand(context, "phase", [ process.execPath, "-e", script ], process.env);
+    assert.deepEqual(result, { outputs: { bundle_sha256: "b".repeat(64) }, exported: { MOM_Y: "1" }});
     assert.equal(chain.requiredOutput(result.outputs, "bundle_sha256"), "b".repeat(64));
     assert.throws(() => chain.requiredOutput(result.outputs, "manifest_sha256"), /did not report/);
-    assert.throws(() => chain.runPhaseCommand(context, "fails", [process.execPath, "-e", "process.exit(3)"], process.env), /phase failed: fails/);
-    assert.throws(() => chain.chainContext({...environment, MOM_CI_DEADLINE_EPOCH: "1000000000"}), /MOM_CI_DEADLINE_EPOCH aggregate deadline is invalid or expired/);
+    assert.throws(() => chain.runPhaseCommand(context, "fails", [ process.execPath, "-e", "process.exit(3)" ], process.env), /phase failed: fails/);
+    assert.throws(() => chain.chainContext({ ...environment, MOM_CI_DEADLINE_EPOCH: "1000000000" }), /MOM_CI_DEADLINE_EPOCH aggregate deadline is invalid or expired/);
   });
 });
 
-describe("Cached SDK work roots", {skip: process.platform !== "linux"}, () => {
+describe("Cached SDK work roots", { skip: process.platform !== "linux" }, () => {
   test("a restored Linux LLVM root that fails admission is removed so the job rebuilds it", t => {
-    const {root} = workspace(t), sdkRoot = path.join(root, "mom-native-llvm21-sdk-ci-123-2"), output = path.join(sdkRoot, "linux-llvm21-sdk");
-    assert.equal(reuseCachedLinuxLlvm({sdkRoot, output}), false, "a cache miss builds from scratch");
-    fs.mkdirSync(path.join(output, "build"), {recursive: true});
+    const { root } = workspace(t), sdkRoot = path.join(root, "mom-native-llvm21-sdk-ci-123-2"), output = path.join(sdkRoot, "linux-llvm21-sdk");
+    assert.equal(reuseCachedLinuxLlvm({ sdkRoot, output }), false, "a cache miss builds from scratch");
+    fs.mkdirSync(path.join(output, "build"), { recursive: true });
     fs.writeFileSync(path.join(output, "result.json"), "{}\n");
     fs.chmodSync(path.join(output, "build"), 0o500);
-    assert.equal(reuseCachedLinuxLlvm({sdkRoot, output}), false);
+    assert.equal(reuseCachedLinuxLlvm({ sdkRoot, output }), false);
     assert.equal(fs.existsSync(sdkRoot), false);
   });
 
   test("cache keys exist only for the maintained SDK roots", () => {
-    assert.throws(() => cacheKey("windows-everything", {MOM_NATIVE_CI_SUFFIX: "ci", MOM_BUILD_JOBS: "4"}), /Unknown native CI cache/);
+    assert.throws(() => cacheKey("windows-everything", { MOM_NATIVE_CI_SUFFIX: "ci", MOM_BUILD_JOBS: "4" }), /Unknown native CI cache/);
   });
 });
 
@@ -129,7 +129,7 @@ describe("Workflow stage deadlines", () => {
     const read = (/** @type {string} */ dir) => fs.readdirSync(dir).filter(name => /\.(js|yml)$/.test(name))
       .map(name => fs.readFileSync(path.join(dir, name), "utf8")).join("\n");
     const scripts = read(path.join(repo, "scripts")), wrappers = read(ci), workflowText = read(workflows);
-    const readNames = new Set([...scripts.matchAll(/(?:environment|env|process\.env)\[\s*"(MOM_[A-Z_]*DEADLINE_EPOCH)"\s*\]/g)]
+    const readNames = new Set([ ...scripts.matchAll(/(?:environment|env|process\.env)\[\s*"(MOM_[A-Z_]*DEADLINE_EPOCH)"\s*\]/g) ]
       .map(match => match[1] || ""));
     assert.ok(readNames.has("MOM_NATIVE_WINDOWS_GPU_DEADLINE_EPOCH"));
     for (const name of readNames) {

@@ -1,12 +1,12 @@
 "use strict";
 
-const {spawn, spawnSync} = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
-const {parseArgs} = require("node:util");
+const { parseArgs } = require("node:util");
 const compilerPolicy = require("../compiler-policy");
-const {isObject} = require("../helper/validate");
-const {appendOutputTail, maxCapturedOutput, reportedRates} = require("./readme-performance");
+const { isObject } = require("../helper/validate");
+const { appendOutputTail, maxCapturedOutput, reportedRates } = require("./readme-performance");
 
 /** @typedef {{value: number, unit: string, value_per_second: number}} BenchmarkSample */
 /** @typedef {{timestamp: number, wall_seconds: number, cpu_percent: number,
@@ -39,18 +39,18 @@ function integerOption(value, name, minimum) {
 
 /** @param {string[]} argv @param {string} [platform] @param {string} [arch] */
 function parseOptions(argv, platform = process.platform, arch = process.arch) {
-  const {values} = parseArgs({args: argv, options: {
-    output: {type: "string", default: "gpu-benchmark.json"},
-    label: {type: "string", default: `${platform}-${arch}`},
-    samples: {type: "string", default: "3"},
-    "warmup-samples": {type: "string", default: "1"},
-    "timeout-ms": {type: "string", default: "150000"},
-    algos: {type: "string", default: ""},
-    backend: {type: "string", default: ""},
-    dev: {type: "string"},
+  const { values } = parseArgs({ args: argv, options: {
+    output: { type: "string", default: "gpu-benchmark.json" },
+    label: { type: "string", default: `${platform}-${arch}` },
+    samples: { type: "string", default: "3" },
+    "warmup-samples": { type: "string", default: "1" },
+    "timeout-ms": { type: "string", default: "150000" },
+    algos: { type: "string", default: "" },
+    backend: { type: "string", default: "" },
+    dev: { type: "string" },
   }});
   const backend = values.backend;
-  if (backend) {compilerPolicy.validateBackend(backend);}
+  if (backend) { compilerPolicy.validateBackend(backend); }
   return {
     outputPath: path.resolve(values.output),
     label: values.label,
@@ -64,30 +64,30 @@ function parseOptions(argv, platform = process.platform, arch = process.arch) {
 }
 
 /** @param {string[]} args */
-function minerArgs(args) {return ["mom.js", ...args];}
+function minerArgs(args) { return [ "mom.js", ...args ]; }
 
 /** @param {number} timeoutMs @returns {Record<string, string>} */
 function discoverGpuJobs(timeoutMs) {
   // Discovery initializes GPU runtimes; graceful-only mode must let it exit naturally.
-  const report = spawnSync(process.execPath, minerArgs(["algos"]), {
+  const report = spawnSync(process.execPath, minerArgs([ "algos" ]), {
     encoding: "utf8", env: process.env,
-    ...(process.env["MOM_BENCHMARK_GRACEFUL_ONLY"] === "1" ? {} : {timeout: timeoutMs}),
+    ...(process.env["MOM_BENCHMARK_GRACEFUL_ONLY"] === "1" ? {} : { timeout: timeoutMs }),
   });
   const text = `${report.stdout || ""}\n${report.stderr || ""}`;
-  if (report.error) {throw new Error(`algorithms failed: ${report.error.message}`);}
+  if (report.error) { throw new Error(`algorithms failed: ${report.error.message}`); }
   if (report.status !== 0) {
     throw new Error(`algorithms exited with ${report.signal || `code ${report.status}`}:\n${text}`);
   }
   const match = text.match(/MOM_ALGORITHMS\s+(\{[^\r\n]+\})/);
-  if (!match) {throw new Error(`algorithms did not return MOM_ALGORITHMS:\n${text}`);}
+  if (!match) { throw new Error(`algorithms did not return MOM_ALGORITHMS:\n${text}`); }
   const json = match[1];
-  if (!json) {throw new Error(`algorithms did not return MOM_ALGORITHMS:\n${text}`);}
+  if (!json) { throw new Error(`algorithms did not return MOM_ALGORITHMS:\n${text}`); }
   const params = JSON.parse(json);
-  if (!isObject(params)) {throw new Error("algorithms returned an invalid MOM_ALGORITHMS object");}
+  if (!isObject(params)) { throw new Error("algorithms returned an invalid MOM_ALGORITHMS object"); }
   // The algorithms output includes a human-readable backend annotation. Feed only the underlying device
   // specification back to bench; the miner will resolve and display the backend for that run.
-  return Object.fromEntries(Object.entries(params).filter(([, dev]) => typeof dev === "string" && /^gpu\d+/.test(dev))
-    .map(([algo, reported]) => [algo, compilerPolicy.parseReportedAlgoParam(reported).dev]));
+  return Object.fromEntries(Object.entries(params).filter(([ , dev ]) => typeof dev === "string" && /^gpu\d+/.test(dev))
+    .map(([ algo, reported ]) => [ algo, compilerPolicy.parseReportedAlgoParam(reported).dev ]));
 }
 
 /** @param {import("node:child_process").ChildProcess} child @param {NodeJS.Signals} signal */
@@ -97,20 +97,20 @@ function killProcessTree(child, signal) {
     return;
   }
   if (process.platform !== "win32") {
-    try {process.kill(-child.pid, signal);} catch {child.kill(signal);}
+    try { process.kill(-child.pid, signal); } catch { child.kill(signal); }
     return;
   }
-  const killer = spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], {stdio: "ignore"});
+  const killer = spawn("taskkill", [ "/pid", String(child.pid), "/t", "/f" ], { stdio: "ignore" });
   killer.once("error", () => child.kill(signal));
   killer.once("close", (code) => {
-    if (code && child.exitCode === null && child.signalCode === null) {child.kill(signal);}
+    if (code && child.exitCode === null && child.signalCode === null) { child.kill(signal); }
   });
 }
 
 /** @param {string} line @returns {LoopStatsSample | undefined} */
 function parseLoopStats(line) {
   const match = line.match(loopStatsPattern);
-  if (!match) {return undefined;}
+  if (!match) { return undefined; }
   const sample = {
     timestamp: Number(match[1]), wall_seconds: Number(match[2]), cpu_percent: Number(match[3]),
     dispatch_percent: Number(match[4]), message_seconds: Number(match[5]),
@@ -123,7 +123,7 @@ function parseLoopStats(line) {
 /** @param {string} algo @param {string} dev @param {BenchmarkOptions} options
  * @returns {Promise<BenchmarkResult>} */
 function benchmark(algo, dev, options) {
-  const {backend, samplesWanted, warmupSamples, timeoutMs} = options;
+  const { backend, samplesWanted, warmupSamples, timeoutMs } = options;
   return new Promise(resolve => {
     // Intel recovery can require a host reboot after an externally signalled compute worker. Its
     // guarded benchmark lane therefore relies only on MoM's control pipe and patient observation.
@@ -134,7 +134,7 @@ function benchmark(algo, dev, options) {
     /** @type {BenchmarkSample[]} */
     const observedSamples = [];
     // The miner treats MOM_LOOP_STATS as an on/off switch: unset, "", "0", "false" and "off" are off.
-    const captureLoopStats = !["", "0", "false", "off"].includes(process.env["MOM_LOOP_STATS"] ?? "");
+    const captureLoopStats = ![ "", "0", "false", "off" ].includes(process.env["MOM_LOOP_STATS"] ?? "");
     /** @type {LoopStatsSample[]} */
     const loopStats = [];
     let stdout = "";
@@ -146,11 +146,11 @@ function benchmark(algo, dev, options) {
     let fatalStatus = "";
     /** @type {NodeJS.Timeout | undefined} */
     let forceTimer;
-    const jobArgs = ["bench", algo, "--job.dev", dev];
-    if (backend) {jobArgs.push("--job.backend", backend);}
+    const jobArgs = [ "bench", algo, "--job.dev", dev ];
+    if (backend) { jobArgs.push("--job.backend", backend); }
     const child = spawn(process.execPath, minerArgs(jobArgs), {
-      env: {...process.env, MOM_BENCHMARK_CONTROL_STDIN: "1"},
-      stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
+      env: { ...process.env, MOM_BENCHMARK_CONTROL_STDIN: "1" },
+      stdio: [ "pipe", "pipe", "pipe" ], windowsHide: true,
       detached: process.platform !== "win32",
     });
     child.stdin.on("error", error => {
@@ -162,18 +162,18 @@ function benchmark(algo, dev, options) {
 
     /** @param {string} status */
     const finish = (status) => {
-      if (settled) {return;}
+      if (settled) { return; }
       settled = true;
       clearTimeout(timer);
       clearTimeout(forceTimer);
       process.off("SIGINT", interrupt);
       process.off("SIGTERM", interrupt);
       /** @type {BenchmarkResult} */
-      const result = {algo, dev, status,
+      const result = { algo, dev, status,
         warmup_samples: observedSamples.slice(0, warmupSamples), samples,
         elapsed_ms: Date.now() - started,
-        stdout_tail: stdout.slice(-2000), stderr_tail: stderr.slice(-2000)};
-      if (captureLoopStats) {result.loop_stats = loopStats;}
+        stdout_tail: stdout.slice(-2000), stderr_tail: stderr.slice(-2000) };
+      if (captureLoopStats) { result.loop_stats = loopStats; }
       resolve(result);
     };
     // Do not start the next algorithm until mom.js has closed and reaped every compute worker. The
@@ -182,16 +182,16 @@ function benchmark(algo, dev, options) {
     // bounded hard-kill fallback only for a genuinely stuck miner.
     /** @param {string} status */
     const requestStop = (status) => {
-      if (requestedStatus || settled) {return;}
+      if (requestedStatus || settled) { return; }
       requestedStatus = status;
       clearTimeout(timer);
       // exitCode/signalCode can become visible just before the "exit" callback. Let that callback
       // classify the real termination instead of racing it with the requested successful status.
-      if (child.exitCode !== null || child.signalCode !== null) {return;}
+      if (child.exitCode !== null || child.signalCode !== null) { return; }
       if (child.stdin.writable) {
         child.stdin.end("close\n");
-      } else if (!gracefulOnly) {killProcessTree(child, "SIGTERM");}
-      if (!gracefulOnly) {forceTimer = setTimeout(() => killProcessTree(child, "SIGKILL"), 10000);}
+      } else if (!gracefulOnly) { killProcessTree(child, "SIGTERM"); }
+      if (!gracefulOnly) { forceTimer = setTimeout(() => killProcessTree(child, "SIGKILL"), 10000); }
     };
     /** @param {string} text */
     const detectFatalOutput = (text) => {
@@ -209,15 +209,15 @@ function benchmark(algo, dev, options) {
     /** @param {string} text */
     const collectRates = (text) => {
       for (const rate of reportedRates(text, algo)) {
-        if (rate.value <= 0) {continue;}
+        if (rate.value <= 0) { continue; }
         // Keep the printed pair for reports and one prefix-independent value for comparisons.
-        const sample = {value: rate.displayValue, unit: rate.unit, value_per_second: rate.value};
+        const sample = { value: rate.displayValue, unit: rate.unit, value_per_second: rate.value };
         observedSamples.push(sample);
         // A miner can print once more while handling our graceful close. Never let that
         // teardown-time line replace the requested final steady sample in JSON.
-        if (observedSamples.length > warmupSamples && samples.length < samplesWanted) {samples.push(sample);}
+        if (observedSamples.length > warmupSamples && samples.length < samplesWanted) { samples.push(sample); }
       }
-      if (samples.length >= samplesWanted) {requestStop("ok");}
+      if (samples.length >= samplesWanted) { requestStop("ok"); }
     };
     /** @param {Buffer | string} chunk */
     const scan = (chunk) => {
@@ -242,27 +242,27 @@ function benchmark(algo, dev, options) {
       stderr = appendOutputTail(stderr, text);
       detectFatalOutput(stderr);
       process.stderr.write(data);
-      if (!captureLoopStats) {return;}
+      if (!captureLoopStats) { return; }
       stderrPending += text;
       const boundary = Math.max(stderrPending.lastIndexOf("\n"), stderrPending.lastIndexOf("\r"));
       if (boundary >= 0) {
         for (const line of stderrPending.slice(0, boundary + 1).split(/[\r\n]+/u)) {
           const sample = parseLoopStats(line);
-          if (sample) {loopStats.push(sample);}
+          if (sample) { loopStats.push(sample); }
         }
         stderrPending = stderrPending.slice(boundary + 1);
       }
-      if (stderrPending.length > maxCapturedOutput) {stderrPending = stderrPending.slice(-maxCapturedOutput);}
+      if (stderrPending.length > maxCapturedOutput) { stderrPending = stderrPending.slice(-maxCapturedOutput); }
     });
     child.on("error", error => {
       stderr = appendOutputTail(stderr, `\n${error.stack || error}`);
       finish("spawn-error");
     });
     child.on("close", (code, signal) => {
-      if (stdoutPending) {collectRates(stdoutPending);}
+      if (stdoutPending) { collectRates(stdoutPending); }
       if (captureLoopStats && stderrPending) {
         const sample = parseLoopStats(stderrPending);
-        if (sample) {loopStats.push(sample);}
+        if (sample) { loopStats.push(sample); }
       }
       // Accept only the SIGTERM that this harness requested (on Windows Node emulates it by directly
       // terminating the child). A later assertion reports SIGABRT and the stuck-worker fallback
@@ -284,15 +284,15 @@ function benchmark(algo, dev, options) {
 
 /** @param {BenchmarkOptions} options */
 async function main(options) {
-  const {outputPath, label, samplesWanted, warmupSamples, timeoutMs, requested, backend, dev} = options;
-  fs.mkdirSync(path.dirname(outputPath), {recursive: true});
+  const { outputPath, label, samplesWanted, warmupSamples, timeoutMs, requested, backend, dev } = options;
+  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
   const jobs = discoverGpuJobs(timeoutMs);
-  if (Object.keys(jobs).length === 0) {throw new Error("algorithms did not report any GPU jobs");}
+  if (Object.keys(jobs).length === 0) { throw new Error("algorithms did not report any GPU jobs"); }
   const algos = requested.length ? requested : Object.keys(jobs).sort();
   if (dev) {
-    if (algos.length !== 1) {throw new Error("--dev requires exactly one algorithm");}
+    if (algos.length !== 1) { throw new Error("--dev requires exactly one algorithm"); }
     const algo = algos[0];
-    if (!algo || !jobs[algo]) {throw new Error("--dev cannot override an undetected algorithm");}
+    if (!algo || !jobs[algo]) { throw new Error("--dev cannot override an undetected algorithm"); }
     jobs[algo] = dev;
   }
   /** @type {BenchmarkReport} */
@@ -304,7 +304,7 @@ async function main(options) {
   };
   for (const algo of algos) {
     if (!jobs[algo]) {
-      report.results.push({algo, status: "not-detected", samples: []});
+      report.results.push({ algo, status: "not-detected", samples: []});
     } else {
       console.log(`\n=== ${label}: ${algo} (${jobs[algo]}) ===`);
       report.results.push(await benchmark(algo, jobs[algo], options));
@@ -336,4 +336,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = {main, parseLoopStats, parseOptions};
+module.exports = { main, parseLoopStats, parseOptions };

@@ -4,8 +4,8 @@
 // scripts derive and verify, the caller's producer pins, and the exact artifact transfer plan. Artifact
 // lists name files with "@" standing for MOM_NATIVE_CI_SUFFIX, the suffix every producer embeds.
 // Also owns the deadline and bounded-runner helpers the job scripts share.
-const fs = require("node:fs"), path = require("node:path"), {spawnSync} = require("node:child_process");
-const {ciSuffix, ciScopedEntries, runNativeCiCli} = require("../native-ci-job");
+const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
+const { ciSuffix, ciScopedEntries, runNativeCiCli } = require("../native-ci-job");
 
 /** Environment name suffix -> /tmp/mom-native-<stem>-<suffix>. */
 const roots = Object.freeze({
@@ -28,10 +28,11 @@ const maxUploads = 4, repo = path.resolve(__dirname, "../..");
  * @param {NodeJS.ProcessEnv} environment @returns {Record<string, string>} */
 function nativeCiEnvironment(environment) {
   const suffix = ciSuffix(environment), profile = environment["MOM_NATIVE_WINDOWS_GPU_PROFILE"] || "";
-  if (!/^[a-z-]{0,32}$/.test(profile)) {throw new Error("Native CI GPU profile is malformed");}
-  const values = Object.fromEntries(Object.entries(roots).map(([name, stem]) =>
-    ["MOM_NATIVE_" + name + "_DIR", "/tmp/mom-native-" + stem + "-" + suffix]));
-  return profile ? {...values, MOM_NATIVE_WINDOWS_GPU_DIR: `/tmp/mom-native-windows-gpu-${profile}-${suffix}`} : values;
+  if (!/^[a-z-]{0,32}$/.test(profile)) { throw new Error("Native CI GPU profile is malformed"); }
+  const values = Object.fromEntries(Object.entries(roots).map(([ name, stem ]) =>
+    [ "MOM_NATIVE_" + name + "_DIR", "/tmp/mom-native-" + stem + "-" + suffix ]));
+  return profile ? { ...values,
+    MOM_NATIVE_WINDOWS_GPU_DIR: `/tmp/mom-native-windows-gpu-${profile}-${suffix}` } : values;
 }
 
 /** Parse caller pins: one KEY=value per line; values come from producer job outputs and must be present.
@@ -41,7 +42,7 @@ function parsePins(text) {
   const pins = {};
   for (const line of text.split("\n").map(row => row.trim()).filter(Boolean)) {
     const match = /^(MOM_[A-Z0-9_]+)=(\S.*)$/.exec(line), key = match?.[1] || "";
-    if (!match || Object.hasOwn(pins, key)) {throw new Error("Native CI pin line is malformed, empty or repeated: " + line.split("=")[0]);}
+    if (!match || Object.hasOwn(pins, key)) { throw new Error("Native CI pin line is malformed, empty or repeated: " + line.split("=")[0]); }
     pins[key] = match[2] || "";
   }
   return pins;
@@ -49,25 +50,25 @@ function parsePins(text) {
 
 /** Split a whitespace-separated artifact list and substitute the CI suffix.
  * @param {string} text @param {string} suffix */
-function names(text, suffix) {return text.split(/\s+/).filter(Boolean).map(name => name.split("@").join(suffix));}
+function names(text, suffix) { return text.split(/\s+/).filter(Boolean).map(name => name.split("@").join(suffix)); }
 
 /** download-artifact pattern for exact file-named artifacts. @param {string[]} files */
 function downloadPattern(files) {
-  if (files.some(file => !/^[A-Za-z0-9._-]+$/.test(file))) {throw new Error("Native CI download names must be plain file names");}
+  if (files.some(file => !/^[A-Za-z0-9._-]+$/.test(file))) { throw new Error("Native CI download names must be plain file names"); }
   return files.length > 1 ? "{" + files.join(",") + "}" : files[0] || "";
 }
 
 /** Each upload is "file" (archive:false, artifact name == file name) or "name=path" (zip archive).
  * Relative paths are under RUNNER_TEMP. @param {string[]} rows @param {string} runnerTemp */
 function uploadPlan(rows, runnerTemp) {
-  if (rows.length > maxUploads) {throw new Error("Native CI jobs upload at most " + maxUploads + " artifacts");}
+  if (rows.length > maxUploads) { throw new Error("Native CI jobs upload at most " + maxUploads + " artifacts"); }
   return rows.map(row => {
     // A named upload has exactly one "=" and a valid name; an unnamed one may not use globs.
-    const named = row.includes("="), [name = "", file = "", ...extra] = named ? row.split("=") : ["", row];
+    const named = row.includes("="), [ name = "", file = "", ...extra ] = named ? row.split("=") : [ "", row ];
     if (!file || extra.length || /[\s,{}]/.test(row) || (named ? !/^[A-Za-z0-9._-]+$/.test(name) : /[*?]/.test(file))) {
       throw new Error("Native CI upload is malformed: " + row);
     }
-    return {name, path: path.isAbsolute(file) ? file : path.join(runnerTemp, file)};
+    return { name, path: path.isAbsolute(file) ? file : path.join(runnerTemp, file) };
   });
 }
 
@@ -88,7 +89,7 @@ function ciDeadline(environment, nowMs = Date.now()) {
  * @param {number} endMs @param {number} capMs @param {number} reserveMs @param {string} message */
 function boundedStepMs(endMs, capMs, reserveMs, message) {
   const ms = Math.min(capMs, endMs - Date.now() - reserveMs);
-  if (!Number.isSafeInteger(endMs) || !Number.isSafeInteger(ms) || ms < 1000) {throw new Error(message);}
+  if (!Number.isSafeInteger(endMs) || !Number.isSafeInteger(ms) || ms < 1000) { throw new Error(message); }
   return ms;
 }
 
@@ -97,11 +98,11 @@ function boundedStepMs(endMs, capMs, reserveMs, message) {
  * @param {string} script @param {string[]} args @param {number} timeoutMs from boundedStepMs @param {string} label */
 function runBoundedNode(script, args, timeoutMs, label) {
   const seconds = Math.floor(timeoutMs / 1000), memoryScope = path.join(repo, "scripts/run-bounded-native-ci.sh");
-  const result = spawnSync(memoryScope, [fs.realpathSync("/usr/bin/timeout"), "--signal=TERM", "--kill-after=5s", seconds + "s",
-    process.execPath, path.join(repo, script), ...args], {cwd: repo, env: process.env, stdio: "inherit", timeout: timeoutMs + 10000});
+  const result = spawnSync(memoryScope, [ fs.realpathSync("/usr/bin/timeout"), "--signal=TERM", "--kill-after=5s", seconds + "s",
+    process.execPath, path.join(repo, script), ...args ], { cwd: repo, env: process.env, stdio: "inherit", timeout: timeoutMs + 10000 });
   if (result.error || result.signal || result.status !== 0) {
     const reason = result.status === 124 ? " (deadline)" : result.signal ? " (" + result.signal + ")" : "";
-    throw new Error(label + ": " + script + reason, {cause: result.error});
+    throw new Error(label + ": " + script + reason, { cause: result.error });
   }
 }
 
@@ -111,30 +112,31 @@ function runBoundedNode(script, args, timeoutMs, label) {
 function prepareJob(environment, temp = "/tmp") {
   const envFile = environment["GITHUB_ENV"] || "", outputFile = environment["GITHUB_OUTPUT"] || "",
     runnerTemp = environment["RUNNER_TEMP"] || "", suffix = ciSuffix(environment);
-  if (![envFile, outputFile, runnerTemp].every(file => path.isAbsolute(file))) {throw new Error("Native CI job needs GITHUB_ENV, GITHUB_OUTPUT and RUNNER_TEMP");}
-  const stale = [...ciScopedEntries([temp], suffix)];
-  if (stale.length) {throw new Error("Native CI job found work roots from an earlier job: " + stale.join(", "));}
-  const pins = parsePins(environment["NATIVE_JOB_PINS"] || ""), values = {...nativeCiEnvironment({...environment, ...pins}), ...pins},
+  if (![ envFile, outputFile, runnerTemp ].every(file => path.isAbsolute(file))) { throw new Error("Native CI job needs GITHUB_ENV, GITHUB_OUTPUT and RUNNER_TEMP"); }
+  const stale = [ ...ciScopedEntries([ temp ], suffix) ];
+  if (stale.length) { throw new Error("Native CI job found work roots from an earlier job: " + stale.join(", ")); }
+  const pins = parsePins(environment["NATIVE_JOB_PINS"] || ""), values = { ...nativeCiEnvironment({ ...environment, ...pins }), ...pins },
     uploads = uploadPlan(names(environment["NATIVE_JOB_UPLOAD"] || "", suffix), runnerTemp),
     diagnostics = uploadPlan(names(environment["NATIVE_JOB_DIAGNOSTICS"] || "", suffix), runnerTemp);
-  if (diagnostics.length > 1 || diagnostics.some(row => !row.name)) {throw new Error("Native CI diagnostics must be one name=path entry");}
+  if (diagnostics.length > 1 || diagnostics.some(row => !row.name)) { throw new Error("Native CI diagnostics must be one name=path entry"); }
   /** @type {Record<string, string>} */
-  const outputs = {pattern: downloadPattern(names(environment["NATIVE_JOB_DOWNLOAD"] || "", suffix)),
-    diagnostics_name: diagnostics[0]?.name || "", diagnostics_path: diagnostics[0]?.path || ""};
+  const outputs = { pattern: downloadPattern(names(environment["NATIVE_JOB_DOWNLOAD"] || "", suffix)),
+    diagnostics_name: diagnostics[0]?.name || "", diagnostics_path: diagnostics[0]?.path || "" };
   uploads.forEach((row, index) => {
     outputs[`upload_${index + 1}`] = row.path;
     outputs[`upload_${index + 1}_name`] = row.name;
   });
-  fs.appendFileSync(envFile, Object.entries(values).map(([key, value]) => key + "=" + value).join("\n") + "\n", "utf8");
-  fs.appendFileSync(outputFile, Object.entries(outputs).map(([key, value]) => key + "=" + value).join("\n") + "\n", "utf8");
-  return {values, outputs};
+  fs.appendFileSync(envFile, Object.entries(values).map(([ key, value ]) => key + "=" + value).join("\n") + "\n",
+    "utf8");
+  fs.appendFileSync(outputFile, Object.entries(outputs).map(([ key, value ]) => key + "=" + value).join("\n") + "\n", "utf8");
+  return { values, outputs };
 }
 
-module.exports = {roots, nativeCiEnvironment, parsePins, names, downloadPattern, uploadPlan, prepareJob, ciDeadline, boundedStepMs, runBoundedNode};
+module.exports = { roots, nativeCiEnvironment, parsePins, names, downloadPattern, uploadPlan, prepareJob, ciDeadline, boundedStepMs, runBoundedNode };
 
 if (require.main === module) {
   runNativeCiCli(() => {
-    if (process.argv.length !== 2) {throw new Error("Usage: job.js (inside a native workflow job)");}
+    if (process.argv.length !== 2) { throw new Error("Usage: job.js (inside a native workflow job)"); }
     prepareJob(process.env);
   });
 }

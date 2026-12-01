@@ -16,8 +16,8 @@ if (!h.cluster_process()) {
   const os = require("node:os");
   const compilerPolicy = require("./compiler-policy.js");
   const gpuTuning = require("./gpu-tuning.js");
-  const {normalizeAlgoName} = require("./miner/algorithms");
-  const {isObject, errorMessage, isPositiveNumber, ownValue} = require("./helper/validate");
+  const { normalizeAlgoName } = require("./miner/algorithms");
+  const { isObject, errorMessage, isPositiveNumber, ownValue } = require("./helper/validate");
   const o = require("./opts.js");
   const p = require("./pool.js");
   global.opt = o.create_default_opts();
@@ -35,7 +35,7 @@ if (!h.cluster_process()) {
   // A controlling test harness drives mine and bench through stdin and owns their exit deadline.
   const controlStdin = process.env["MOM_BENCHMARK_CONTROL_STDIN"] === "1";
   /** @type {MinerTestState} */
-  const test = {result_hash_hex: null, thread_tested:   0, result:          ""};
+  const test = { result_hash_hex: null, thread_tested:   0, result:          "" };
   let exiting = false;
 
   const WORKER_CLOSE_GRACE_MS = 3000;
@@ -44,13 +44,13 @@ if (!h.cluster_process()) {
   // Exit through the native core's exit hook once buffered stdout and stderr have been written.
   /** @param {number} code */
   function exitAfterFlush(code) {
-    const finish = () => {h.exit_now(code);};
+    const finish = () => { h.exit_now(code); };
 
-    setImmediate(() => {process.stdout.write("", () => {process.stderr.write("", finish);});});
+    setImmediate(() => { process.stdout.write("", () => { process.stderr.write("", finish); }); });
   }
 
   function closeComputeCore() {
-    if (!computeCore) {return;}
+    if (!computeCore) { return; }
     if (Object.keys(global.opt.default_msrs).length) {
       computeCore.emit_to("write_msr", h.pack_msr(global.opt.default_msrs));
     }
@@ -62,12 +62,12 @@ if (!h.cluster_process()) {
   function waitForWorkerClose(target) {
     if (target.type === "subprocess") {
       const worker = target.worker;
-      if (worker.exitCode !== null || worker.signalCode !== null) {return Promise.resolve();}
+      if (worker.exitCode !== null || worker.signalCode !== null) { return Promise.resolve(); }
       /** @type {Promise<void>} */
       return new Promise((resolve) => worker.once("close", () => resolve()));
     }
     const worker = target.worker;
-    if (worker.isDead && worker.isDead()) {return Promise.resolve();}
+    if (worker.isDead && worker.isDead()) { return Promise.resolve(); }
     /** @type {Promise<void>} */
     return new Promise((resolve) => worker.once("exit", () => resolve()));
   }
@@ -82,7 +82,7 @@ if (!h.cluster_process()) {
     const controlledMine = directive === "mine" && controlStdin;
     // A second exit() (e.g. SIGINT during shutdown) must not re-run teardown; just honor force.
     if (exiting) {
-      if (force && !harnessOwnsDeadline) {exitAfterFlush(code);}
+      if (force && !harnessOwnsDeadline) { exitAfterFlush(code); }
       return false;
     }
     exiting = true;
@@ -94,11 +94,11 @@ if (!h.cluster_process()) {
     if (controlledMine) {
       // Mine mode's controller still owns pool sockets and timers, so terminate it only after native
       // core and workers complete their natural cleanup; controller teardown releases its resources.
-      Promise.all([coreClose, ...workerTargets.map(waitForWorkerClose)]).then(() => p.waitForPendingShares())
+      Promise.all([ coreClose, ...workerTargets.map(waitForWorkerClose) ]).then(() => p.waitForPendingShares())
         .then(() => exitAfterFlush(/** @type {number} */ (process.exitCode ?? code)));
       return false;
     }
-    if (force && !harnessOwnsDeadline) {setTimeout(() => exitAfterFlush(code), PROCESS_EXIT_GRACE_MS).unref();}
+    if (force && !harnessOwnsDeadline) { setTimeout(() => exitAfterFlush(code), PROCESS_EXIT_GRACE_MS).unref(); }
     return false;
   }
 
@@ -109,10 +109,10 @@ if (!h.cluster_process()) {
   }
 
   const submission = require("./miner/submission");
-  const parseArgs = require("./miner/cli")({o, opt: global.opt, normalizeAlgoName});
+  const parseArgs = require("./miner/cli")({ o, opt: global.opt, normalizeAlgoName });
   directive = parseArgs(process.argv, test);
 
-  const {expectedTestThreads, matchesTestResult, messageHandler, resetHashrates} = require("./miner/messages")({
+  const { expectedTestThreads, matchesTestResult, messageHandler, resetHashrates } = require("./miner/messages")({
     fs, h, p, opt: global.opt, submission, test, exit, getLastJob: () => lastJob,
     getAlgoParamsBenchCallback: () => algoParamsBenchCallback,
   });
@@ -140,10 +140,10 @@ if (!h.cluster_process()) {
    * @param {number} [samples]
    */
   function benchAlgo(algo, cb, dev = null, samples = 1) {
-    if (exiting) {return;}
+    if (exiting) { return; }
     const configured = ownValue(global.opt.algo_params, algo);
     const benchmarkDev = dev || configured?.dev;
-    if (!benchmarkDev) {throw new Error(`No device is configured for ${algo}`);}
+    if (!benchmarkDev) { throw new Error(`No device is configured for ${algo}`); }
     const job = prepareBenchmarkJob({
       algo:     algo,
       dev:      benchmarkDev,
@@ -157,12 +157,12 @@ if (!h.cluster_process()) {
     // Intel and AMD CryptoNight-GPU workers need two complete windows to reach their steady rate on
     // both operating systems. Exclude those cold windows from profitability and tuning decisions.
     const gpuVendor = compilerPolicy.gpuFromEnv(process.env);
-    const warmupSamples = algo === "cn/gpu" && ["intel", "intel_igpu", "amd"].includes(gpuVendor) ? 2 : 0;
+    const warmupSamples = algo === "cn/gpu" && [ "intel", "intel_igpu", "amd" ].includes(gpuVendor) ? 2 : 0;
     /** @type {number[]} */
     const rates = [];
     /** @param {number} hashrate */
     const finish = function(hashrate) {
-      if (algoParamsBenchCallback !== record) {return;}
+      if (algoParamsBenchCallback !== record) { return; }
       algoParamsBenchCallback = null;
       resetHashrates();
       clearTimeout(timeout);
@@ -170,9 +170,9 @@ if (!h.cluster_process()) {
     };
     /** @param {number} hashrate */
     const record = function(hashrate) {
-      if (!(hashrate > 0)) {return finish(0);}
+      if (!(hashrate > 0)) { return finish(0); }
       rates.push(hashrate);
-      if (rates.length < samples + warmupSamples) {return;}
+      if (rates.length < samples + warmupSamples) { return; }
       const measuredRates = rates.slice(warmupSamples);
       return finish(measuredRates.reduce((sum, rate) => sum + rate, 0) / measuredRates.length);
     };
@@ -189,10 +189,10 @@ if (!h.cluster_process()) {
       Math.max(0, samples + warmupSamples - 1) * additionalSampleMinutes)*60*1000);
     algoParamsBenchCallback = record;
     setAlgoMsr(algo);
-    h.messageWorkers({type: "bench", job: lastJob = job});
+    h.messageWorkers({ type: "bench", job: lastJob = job });
   }
 
-  const gpuAutotune = require("./miner/gpu-autotune")({h, opt: global.opt, gpuTuning, benchAlgo: benchAlgo});
+  const gpuAutotune = require("./miner/gpu-autotune")({ h, opt: global.opt, gpuTuning, benchAlgo: benchAlgo });
 
   // do global.opt.algo_params benchmarks if perf === null
   /** @param {() => unknown} cb */
@@ -201,7 +201,7 @@ if (!h.cluster_process()) {
     const algos = Object.keys(global.opt.algo_params).filter((algo) =>
       (global.opt.bench_algo_params === 2 || defaultBenchAlgos.has(algo)) &&
       ownValue(global.opt.algo_params, algo)?.perf === null);
-    if (algos.length) {h.log("Doing algo benchmarks...");}
+    if (algos.length) { h.log("Doing algo benchmarks..."); }
     h.repeat(function(next) {
       const algo = algos.shift();
       if (!algo) {
@@ -211,22 +211,22 @@ if (!h.cluster_process()) {
       }
       const benchmark = () => benchAlgo(algo, function(hashrate) {
         const params = ownValue(global.opt.algo_params, algo);
-        if (!params) {throw new Error(`Missing benchmark parameters for ${algo}`);}
+        if (!params) { throw new Error(`Missing benchmark parameters for ${algo}`); }
         params.perf = hashrate;
         return next();
       });
-      if (global.opt.gpu_tune) {return gpuAutotune.tuneAlgo(algo, benchmark);}
+      if (global.opt.gpu_tune) { return gpuAutotune.tuneAlgo(algo, benchmark); }
       return benchmark();
     });
   }
 
   function saveConfig() {
     const saveFile = global.opt.save_config;
-    if (!saveFile) {return;}
+    if (!saveFile) { return; }
     h.log("Saving config file to " + saveFile);
     try {
-      fs.writeFileSync(saveFile, JSON.stringify(o.saved_config(global.opt), null, 2), {mode: 0o600});
-      if (process.platform !== "win32") {fs.chmodSync(saveFile, 0o600);}
+      fs.writeFileSync(saveFile, JSON.stringify(o.saved_config(global.opt), null, 2), { mode: 0o600 });
+      if (process.platform !== "win32") { fs.chmodSync(saveFile, 0o600); }
     } catch {
       h.log_err("Error saving " + saveFile + " file");
     }
@@ -254,7 +254,7 @@ if (!h.cluster_process()) {
           default: break;
         }
         const primaryPool = global.opt.pool_ids.primary;
-        if (primaryPool !== null) {p.connect_pool_throttle(primaryPool, setJob);}
+        if (primaryPool !== null) { p.connect_pool_throttle(primaryPool, setJob); }
       }, global.opt.pool_time.primary_reconnect * 1000);
     }
   }
@@ -262,15 +262,15 @@ if (!h.cluster_process()) {
   // Open one donation window: allow and connect the donation pool, then switch away when it ends.
   function startDonationWindow() {
     const poolId = global.opt.pool_ids.donate;
-    if (poolId === null) {return;}
+    if (poolId === null) { return; }
     const pool = global.opt.pools[poolId];
-    if (!pool) {return;}
+    if (!pool) { return; }
     const duration = global.opt.pool_time.donate_length * 1000;
     const until = Date.now() + duration;
     pool.donation_until = until;
     p.connect_pool_throttle(poolId, setJob);
     setTimeout(function() {
-      if (pool.donation_until !== until) {return;}
+      if (pool.donation_until !== until) { return; }
       pool.donation_until = 0;
       p.switch_pool(poolId, setJob);
     }, duration);
@@ -284,7 +284,7 @@ if (!h.cluster_process()) {
 
   function donationAlgoParams() {
     return Object.fromEntries(Object.entries(global.opt.algo_params)
-      .filter(([algo, params]) => moneroOceanAlgos.has(algo) && donationAlgoSupported(algo, params.dev) &&
+      .filter(([ algo, params ]) => moneroOceanAlgos.has(algo) && donationAlgoSupported(algo, params.dev) &&
       isPositiveNumber(params.perf)));
   }
 
@@ -293,7 +293,7 @@ if (!h.cluster_process()) {
   // selected devices. Without any, drop the donation pool.
   function configureDonationMining() {
     const poolId = global.opt.pool_ids.donate;
-    if (poolId === null) {return;}
+    if (poolId === null) { return; }
     const measured = donationAlgoParams();
     const primaryAlgo = normalizeAlgoName(global.opt.job.algo);
     // The unified proxy supports fixed PearlHash mining, but not MO profitability switching.
@@ -302,33 +302,35 @@ if (!h.cluster_process()) {
     // Prefer the current proxy-supported algorithm so a short donation interval can reuse its setup.
     // For other external-pool algorithms, let MO choose among measured algos on the same devices.
     const selected = primaryParams && primaryAlgo && donationAlgoSupported(primaryAlgo, primaryParams.dev) ? {
-      [primaryAlgo]: {...primaryParams, perf: isPositiveNumber(primaryParams.perf) ? primaryParams.perf : 1},
+      [primaryAlgo]: { ...primaryParams, perf: isPositiveNumber(primaryParams.perf) ? primaryParams.perf : 1 },
     } : measured;
     const selectedAlgos = Object.keys(selected);
     if (!selectedAlgos.length) {
       h.log1("Donation mining is disabled because no compatible benchmark is available");
       global.opt.pools.splice(poolId, 1);
-      if (global.opt.pool_ids.primary !== null && global.opt.pool_ids.primary > poolId) {global.opt.pool_ids.primary--;}
+      if (global.opt.pool_ids.primary !== null && global.opt.pool_ids.primary > poolId) {
+        global.opt.pool_ids.primary--;
+      }
       global.opt.pool_ids.donate = null;
       return;
     }
     const pool = global.opt.pools[poolId];
-    if (!pool) {throw new Error(`Unknown donation pool ${poolId}`);}
+    if (!pool) { throw new Error(`Unknown donation pool ${poolId}`); }
     // Route every donation algorithm through the unified MO proxy endpoint. Endpoint settings a
     // config gave this pool (TLS pins, nicehash mode, protocol, worker) cannot apply to the proxy.
-    Object.assign(pool, o.donation_pool_create(), {algo_params: selected, donation_until: 0});
+    Object.assign(pool, o.donation_pool_create(), { algo_params: selected, donation_until: 0 });
   }
 
   // Save the config, finish option setup, and connect to the primary pool with periodic timers.
   function startMining() {
-    if (exiting) {return;}
+    if (exiting) { return; }
     saveConfig();
     h.log2("Options: " + JSON.stringify(o.redacted_options(global.opt)));
     o.set_internal_opts(global.opt, o.opt_help);
     h.log3("Internal options: " + JSON.stringify(o.redacted_options(global.opt)));
     configureDonationMining();
     const primaryPool = global.opt.pool_ids.primary;
-    if (primaryPool === null) {throw new Error("Primary pool is not configured");}
+    if (primaryPool === null) { throw new Error("Primary pool is not configured"); }
     global.opt.pool_ids.active = primaryPool;
     p.connect_pool_throttle(primaryPool, setJob);
     scheduleShareStats();
@@ -337,34 +339,38 @@ if (!h.cluster_process()) {
   }
 
   function onExitSignal() {
-    if (controlStdin) {process.stdin.destroy();}
+    if (controlStdin) { process.stdin.destroy(); }
     exit(0, true);
   }
 
   function installExitHandlers() {
     process.on("SIGINT", onExitSignal);
     process.on("SIGTERM", onExitSignal);
-    if (process.platform === "win32") {process.on("SIGBREAK", onExitSignal);} else {process.on("SIGHUP", onExitSignal);}
+    if (process.platform === "win32") {
+      process.on("SIGBREAK", onExitSignal);
+    } else {
+      process.on("SIGHUP", onExitSignal);
+    }
   }
 
   // Controlled tests may close mine or bench through this pipe. Windows emulates SIGTERM by terminating only the
   // parent, so an explicit close lets compute workers and N-API/SYCL cleanup hooks run before the process exits.
   function installControlPipe() {
-    if (!controlStdin) {return;}
+    if (!controlStdin) { return; }
     const maxControlLine = 64;
     let input = "";
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", function(chunk) {
-      if (exiting) {return;}
+      if (exiting) { return; }
       input += chunk;
       let eol;
       while ((eol = input.indexOf("\n")) !== -1) {
-        if (eol > maxControlLine) {return onExitSignal();}
+        if (eol > maxControlLine) { return onExitSignal(); }
         const command = input.slice(0, eol).trim();
         input = input.slice(eol + 1);
-        if (command === "close") {return onExitSignal();}
+        if (command === "close") { return onExitSignal(); }
       }
-      if (input.length > maxControlLine) {return onExitSignal();}
+      if (input.length > maxControlLine) { return onExitSignal(); }
     });
     process.stdin.resume();
   }
@@ -380,18 +386,18 @@ if (!h.cluster_process()) {
 
   function startAfterAlgoParams() {
     try {
-      if (!prepareAlgoParams()) {return errorExit("No supported algorithms for the selected mining devices");}
+      if (!prepareAlgoParams()) { return errorExit("No supported algorithms for the selected mining devices"); }
     } catch (error) {
       return errorExit(errorMessage(error));
     }
-    if (global.opt.bench_algo_params !== 0) {return benchAlgos(startMining);}
+    if (global.opt.bench_algo_params !== 0) { return benchAlgos(startMining); }
     return startMining();
   }
 
   // Create the controller's control core once. Late core errors (for example a refused write_msr)
   // are logged instead of crashing when no request is waiting for a response.
   function createComputeCore() {
-    if (computeCore) {return computeCore;}
+    if (computeCore) { return computeCore; }
     // The control core performs device discovery/MSR work before an algorithm worker exists. A
     // package launcher already selected an addon and matching runtime; preserve that atomic choice.
     // A source or standalone-native launch needs that policy choice here; native mode selects a
@@ -409,10 +415,10 @@ if (!h.cluster_process()) {
     // Native command failures after startup (for example write_msr under kernel lockdown) have no
     // onceCoreResponse listener; log them instead of letting EventEmitter throw on "error".
     core.from.on("error", (error) => {
-      if (core.from.listenerCount("error") === 1) {h.log_err("Compute core error: " + errorMessage(error));}
+      if (core.from.listenerCount("error") === 1) { h.log_err("Compute core error: " + errorMessage(error)); }
     });
     computeCoreClose = new Promise((resolve) => core.from.once("close", () => {
-      if (process.exitCode == null) {process.exitCode = 0;}
+      if (process.exitCode == null) { process.exitCode = 0; }
       resolve();
     }));
     return core;
@@ -429,13 +435,13 @@ if (!h.cluster_process()) {
     /** @param {unknown} value */
     function handleResult(value) {
       cleanup();
-      if (exiting) {return;}
+      if (exiting) { return; }
       return onResult(value);
     }
     /** @param {unknown} value */
     function handleError(value) {
       cleanup();
-      if (exiting) {return;}
+      if (exiting) { return; }
       return onError(value);
     }
     emitter.once(name, handleResult);
@@ -446,14 +452,14 @@ if (!h.cluster_process()) {
   // MSRs nothing was saved, so exit must not write the configured defaults back either.
   /** @param {() => unknown} onRead @param {(error?: unknown) => unknown} onError */
   function readMsrThen(onRead, onError) {
-    const unavailable = (/** @type {unknown} */ error = undefined) => {global.opt.default_msrs = {}; return onError(error);};
-    if (!useMsrTuning()) {return unavailable();}
+    const unavailable = (/** @type {unknown} */ error = undefined) => { global.opt.default_msrs = {}; return onError(error); };
+    if (!useMsrTuning()) { return unavailable(); }
     onceCoreResponse("read_msr", function(v) {
-      if (!isStringRecord(v)) {return errorExit("Malformed MSR response");}
+      if (!isStringRecord(v)) { return errorExit("Malformed MSR response"); }
       global.opt.default_msrs = h.unpack_msr(v);
       return onRead();
     }, function(v) {
-      if (v) {h.log("Can't access MSR: " + JSON.stringify(errorMessage(v)));}
+      if (v) { h.log("Can't access MSR: " + JSON.stringify(errorMessage(v))); }
       return unavailable(v);
     });
     return createComputeCore().emit_to("read_msr", h.pack_msr(global.opt.default_msrs));
@@ -478,14 +484,14 @@ if (!h.cluster_process()) {
   /** @returns {string} */
   function directAlgo() {
     const algo = normalizeAlgoName(global.opt.job.algo);
-    if (!algo) {throw new Error("A mining algorithm is required");}
+    if (!algo) { throw new Error("A mining algorithm is required"); }
     return algo;
   }
 
   /** @returns {NativeJob} */
   function directJob() {
-    const {dev_request: _devRequest, ...job} = global.opt.job;
-    return {...job, algo: directAlgo(), dev: job.dev};
+    const { dev_request: _devRequest, ...job } = global.opt.job;
+    return { ...job, algo: directAlgo(), dev: job.dev };
   }
 
   /** @param {Record<string, string>} params */
@@ -510,10 +516,10 @@ if (!h.cluster_process()) {
       gpuTuning.parseDeviceList(global.opt.job.dev, algo).some((entry) => entry.device.startsWith("gpu"));
     // Explicit intensity does not resolve a device-dependent backend. Use the same discovery
     // hints as mining so bench/test do not silently select a different runtime.
-    if (!needsTuning && !autoGpuBackend) {return start();}
+    if (!needsTuning && !autoGpuBackend) { return start(); }
     return requestAlgoParams("Can't derive automatic GPU tuning", function(params) {
-      if (autoGpuBackend) {addAlgoParams(params);}
-      if (!needsTuning || resolveDirectJobTuning(params)) {start();}
+      if (autoGpuBackend) { addAlgoParams(params); }
+      if (!needsTuning || resolveDirectJobTuning(params)) { start(); }
     });
   }
 
@@ -521,7 +527,7 @@ if (!h.cluster_process()) {
     const algo = directAlgo();
     const job = prepareTestJob(directJob());
     recreateWorkers(algo, job.dev);
-    h.messageWorkers({type: "test", job});
+    h.messageWorkers({ type: "test", job });
   }
 
   // Start the bench directive's workers, applying the algorithm's MSR preset when MSR access works.
@@ -529,7 +535,7 @@ if (!h.cluster_process()) {
     const job = prepareBenchmarkJob(directJob());
     const startBenchJob = () => {
       lastJob = job;
-      h.messageWorkers({type: "bench", job});
+      h.messageWorkers({ type: "bench", job });
     };
     recreateWorkers(job.algo, job.dev);
     readMsrThen(function() {

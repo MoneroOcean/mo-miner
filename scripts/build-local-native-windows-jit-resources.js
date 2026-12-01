@@ -2,48 +2,48 @@
 
 // Admit the local Linux JIT inputs, then stage the corresponding Windows GNU
 // source-JIT resources without borrowing CI run identities or transport receipts.
-const fs = require("node:fs"), path = require("node:path"), {isDeepStrictEqual} = require("node:util");
+const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
 const local = require("./build-local-native-sdk"), localJit = require("./build-local-native-jit-sdk"),
   nativeCi = require("./native-ci-linux-jit"), dpcppInputs = require("./native-dpcpp-cuda-inputs"),
   gnuHeaders = require("./prepare-native-gnu-headers"), jitSdk = require("./native-jit-sdk"),
   windowsResources = require("./native-windows-jit-resources"), resourceBuilder = require("./prepare-native-sycl-jit-resources");
-const {verifyBuildDirectoryEntries, canonicalBuildDirectory, canonicalBuildFile, fileHash, readBuildJson, readBuildJsonSnapshot} = require("./build-source-inputs");
+const { verifyBuildDirectoryEntries, canonicalBuildDirectory, canonicalBuildFile, fileHash, readBuildJson, readBuildJsonSnapshot } = require("./build-source-inputs");
 
 const repo = fs.realpathSync(path.resolve(__dirname, "..")), linuxTarget = "x86_64-unknown-linux-gnu",
   windowsTarget = "x86_64-w64-windows-gnu", oneapiCompiler = "/opt/intel/oneapi/compiler/2026.2/bin";
 
 /** @param {string} workspace */
 function localWindowsJitResourcePaths(workspace) {
-  if (!path.isAbsolute(workspace) || path.resolve(workspace) !== workspace) {throw new Error("Local Windows JIT workspace must be canonical and absolute");}
+  if (!path.isAbsolute(workspace) || path.resolve(workspace) !== workspace) { throw new Error("Local Windows JIT workspace must be canonical and absolute"); }
   const root = path.join(workspace, "windows-jit-resources");
-  return {root, gnu: path.join(root, "windows-gnu-headers"), emitter: path.join(root, "emitter"),
-    profile: path.join(root, "resource-profile.json"), resources: path.join(root, "resources")};
+  return { root, gnu: path.join(root, "windows-gnu-headers"), emitter: path.join(root, "emitter"),
+    profile: path.join(root, "resource-profile.json"), resources: path.join(root, "resources") };
 }
 
 /** Validate the exact source/LLVM paths returned by buildLocalNativeSdk and reuse the existing JIT context reader.
  * @param {unknown} value */
 function admittedLocalSdkContext(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {throw new Error("Local Windows JIT needs the admitted buildLocalNativeSdk result");}
+  if (!value || typeof value !== "object" || Array.isArray(value)) { throw new Error("Local Windows JIT needs the admitted buildLocalNativeSdk result"); }
   const sdk = /** @type {{workspace?:unknown,compilerFetch?:unknown,compilerSources?:unknown,buildInputs?:unknown,llvmSdk?:unknown}} */ (value);
-  if (typeof sdk.workspace !== "string") {throw new Error("Local Windows JIT needs the admitted SDK workspace path");}
+  if (typeof sdk.workspace !== "string") { throw new Error("Local Windows JIT needs the admitted SDK workspace path"); }
   const workspace = local.admitWorkspace(sdk.workspace, repo), support = local.supportPaths(workspace);
   if (sdk.compilerFetch !== support.compilerFetch || sdk.compilerSources !== support.compilerSources ||
       sdk.buildInputs !== support.buildInputs || sdk.llvmSdk !== support.llvmSdk) {
     throw new Error("Local Windows JIT SDK result does not match the marked workspace paths");
   }
   const context = localJit.localJitSdkContext(localJit.localJitSdkContextFromWorkspace(workspace));
-  return {workspace, support: context.support, inputs: context.inputs, resources: context.resources};
+  return { workspace, support: context.support, inputs: context.inputs, resources: context.resources };
 }
 
 /** @param {{cmake:string,ninja:string,cc:string,cxx:string}} tools */
 function validateTools(tools) {
-  if (!tools || typeof tools !== "object" || Array.isArray(tools)) {throw new Error("Local Windows JIT tools are required");}
+  if (!tools || typeof tools !== "object" || Array.isArray(tools)) { throw new Error("Local Windows JIT tools are required"); }
   local.localJitToolsReceipt(tools);
   if (tools.cc !== path.join(oneapiCompiler, "icx") || tools.cxx !== path.join(oneapiCompiler, "icpx")) {
     throw new Error("Local Windows JIT resource admission requires the selected Intel 2026.2 icx/icpx tools");
   }
-  for (const [name, file] of Object.entries(tools)) {
-    if (fs.realpathSync(file) !== file || !fs.statSync(file).isFile()) {throw new Error("Local JIT tool is not canonical: " + name);}
+  for (const [ name, file ] of Object.entries(tools)) {
+    if (fs.realpathSync(file) !== file || !fs.statSync(file).isFile()) { throw new Error("Local JIT tool is not canonical: " + name); }
     fs.accessSync(file, fs.constants.X_OK);
   }
 }
@@ -55,7 +55,7 @@ function validateTools(tools) {
 function auditInputs(context, tools, env, auditDpcpp, auditLinux) {
   const state = local.localDpcppCudaState(context.support);
   canonicalBuildFile(state.manifest, "Local DPC++/CUDA manifest");
-  const {value: record, sha256: manifestSha256} = readBuildJsonSnapshot(state.manifest, 8 << 20);
+  const { value: record, sha256: manifestSha256 } = readBuildJsonSnapshot(state.manifest, 8 << 20);
   if (record?.source?.origin !== "workspace-prepared-receipts" || record.source.workspaceRoot !== context.workspace) {
     throw new Error("Local Windows JIT requires the original prepared-receipt DPC++ source provenance");
   }
@@ -68,16 +68,16 @@ function auditInputs(context, tools, env, auditDpcpp, auditLinux) {
   }
   const baseRoot = path.join(context.resources.root, "base", "base"), baseManifest = path.join(context.resources.root, "base", "base-manifest.json");
   canonicalBuildDirectory(baseRoot, "Admitted local Linux JIT base"); canonicalBuildFile(baseManifest, "Admitted local Linux JIT base manifest", 8 << 20);
-  return {dpcpp, dpcppManifestSha256: manifestSha256, linux, base: {baseRoot, baseManifest, baseManifestSha256: fileHash(baseManifest)}};
+  return { dpcpp, dpcppManifestSha256: manifestSha256, linux, base: { baseRoot, baseManifest, baseManifestSha256: fileHash(baseManifest) }};
 }
 
 /** @param {ReturnType<typeof localWindowsJitResourcePaths>} paths @param {boolean} allowMissing */
 function checkManagedRoot(paths, allowMissing) {
   if (!canonicalBuildDirectory(paths.root, "Local Windows JIT managed output", allowMissing)) {
-    if (fs.realpathSync(path.dirname(paths.root)) !== path.dirname(paths.root)) {throw new Error("Local Windows JIT workspace parent is not canonical");}
+    if (fs.realpathSync(path.dirname(paths.root)) !== path.dirname(paths.root)) { throw new Error("Local Windows JIT workspace parent is not canonical"); }
     return false;
   }
-  verifyBuildDirectoryEntries(paths.root, ["emitter", "resources", "resource-profile.json", "windows-gnu-headers"], "Local Windows JIT output");
+  verifyBuildDirectoryEntries(paths.root, [ "emitter", "resources", "resource-profile.json", "windows-gnu-headers" ], "Local Windows JIT output");
   canonicalBuildDirectory(paths.gnu, "Local Windows GNU headers"); canonicalBuildDirectory(paths.emitter, "Local Windows JIT emitter");
   canonicalBuildDirectory(paths.resources, "Local Windows JIT resources"); canonicalBuildFile(paths.profile, "Local Windows JIT resource profile", 1 << 20);
   return true;
@@ -86,8 +86,8 @@ function checkManagedRoot(paths, allowMissing) {
 /** @param {string} root */
 function windowsGnuReceiptPins(root) {
   const result = path.join(root, "result.json"), copyrights = path.join(root, "copyrights.json"), targetHeaders = path.join(root, "target-headers.json");
-  for (const file of [result, copyrights, targetHeaders]) {canonicalBuildFile(file, "Local Windows GNU producer receipt", 8 << 20);}
-  return {result: fileHash(result), copyrights: fileHash(copyrights), targetHeaders: fileHash(targetHeaders)};
+  for (const file of [ result, copyrights, targetHeaders ]) { canonicalBuildFile(file, "Local Windows GNU producer receipt", 8 << 20); }
+  return { result: fileHash(result), copyrights: fileHash(copyrights), targetHeaders: fileHash(targetHeaders) };
 }
 
 /** Produce or re-admit the stable Windows-target resource handoff used by the local WSL coordinator.
@@ -100,12 +100,12 @@ function windowsGnuReceiptPins(root) {
  * buildEmitter?:typeof jitSdk.buildJitEmitter,admitEmitter?:typeof windowsResources.admitEmitter,
  * prepareResources?:typeof resourceBuilder.prepare,verifyResources?:typeof resourceBuilder.verifyJitResources}} [dependencies] */
 function buildLocalWindowsJitResources(localSdk, tools, dependencies = {}) {
-  if (process.platform !== "linux" || process.arch !== "x64") {throw new Error("Local Windows JIT resource production requires Linux x64 (WSL2)");}
+  if (process.platform !== "linux" || process.arch !== "x64") { throw new Error("Local Windows JIT resource production requires Linux x64 (WSL2)"); }
   const verifyScope = dependencies.verifyScope || local.verifyCurrentMemoryScope;
   verifyScope();
   const context = admittedLocalSdkContext(localSdk), paths = localWindowsJitResourcePaths(context.workspace),
     jobs = String(local.localBuildJobs(dependencies.environment || process.env)),
-    env = {...(dependencies.environment || process.env), MOM_AOT_BUILD_ONLY: "1", MOM_BUILD_JOBS: jobs, OMP_NUM_THREADS: jobs},
+    env = { ...(dependencies.environment || process.env), MOM_AOT_BUILD_ONLY: "1", MOM_BUILD_JOBS: jobs, OMP_NUM_THREADS: jobs },
     auditDpcpp = dependencies.auditDpcpp || dpcppInputs.auditDpcppCudaInputs,
     auditLinux = dependencies.auditLinux || nativeCi.auditLinuxJitResourceTree,
     buildGnu = dependencies.buildGnu || gnuHeaders.buildGnuHeaderHandoff,
@@ -119,9 +119,9 @@ function buildLocalWindowsJitResources(localSdk, tools, dependencies = {}) {
   /** @type {ReturnType<typeof gnuHeaders.auditGnuHeaders>} */ let initialGnu;
   /** @type {ReturnType<typeof windowsGnuReceiptPins>} */ let initialGnuPins;
   if (!reused) {
-    fs.mkdirSync(paths.root, {mode: 0o700});
-    buildGnu({root: paths.gnu}, windowsTarget);
-    initialGnu = auditGnu({root: paths.gnu, target: windowsTarget}, windowsTarget);
+    fs.mkdirSync(paths.root, { mode: 0o700 });
+    buildGnu({ root: paths.gnu }, windowsTarget);
+    initialGnu = auditGnu({ root: paths.gnu, target: windowsTarget }, windowsTarget);
     initialGnuPins = windowsGnuReceiptPins(paths.gnu);
     const targetHeaders = readBuildJson(path.join(paths.gnu, "target-headers.json"));
     if (!Array.isArray(targetHeaders) || !targetHeaders.length || targetHeaders.length > 16384 ||
@@ -131,29 +131,29 @@ function buildLocalWindowsJitResources(localSdk, tools, dependencies = {}) {
     buildEmitter(context.inputs.dpcppRoot, paths.emitter, env, targetHeaders);
     const emitterFile = path.join(paths.emitter, "result.json"); canonicalBuildFile(emitterFile, "Local Windows JIT emitter receipt", 16 << 20);
     const emitter = admitEmitter(paths.emitter, context.inputs.dpcppRoot, paths.gnu, initialGnu.headers, fileHash(emitterFile)),
-      profile = windowsResources.profileFromAdmissions(before.base, {root: paths.gnu, notices: initialGnu.notices}, emitter);
-    fs.writeFileSync(paths.profile, JSON.stringify(profile, null, 2) + "\n", {flag: "wx", mode: 0o600});
+      profile = windowsResources.profileFromAdmissions(before.base, { root: paths.gnu, notices: initialGnu.notices }, emitter);
+    fs.writeFileSync(paths.profile, JSON.stringify(profile, null, 2) + "\n", { flag: "wx", mode: 0o600 });
     prepareResources(profile, paths.resources);
   } else {
-    initialGnu = auditGnu({root: paths.gnu, target: windowsTarget}, windowsTarget);
+    initialGnu = auditGnu({ root: paths.gnu, target: windowsTarget }, windowsTarget);
     initialGnuPins = windowsGnuReceiptPins(paths.gnu);
   }
 
   checkManagedRoot(paths, false);
-  const gnuAdmission = auditGnu({root: paths.gnu, target: windowsTarget}, windowsTarget),
+  const gnuAdmission = auditGnu({ root: paths.gnu, target: windowsTarget }, windowsTarget),
     gnuAdmissionPins = windowsGnuReceiptPins(paths.gnu),
     emitterFile = path.join(paths.emitter, "result.json"); canonicalBuildFile(emitterFile, "Local Windows JIT emitter receipt", 16 << 20);
   const emitter = admitEmitter(paths.emitter, context.inputs.dpcppRoot,
       paths.gnu, gnuAdmission.headers, fileHash(emitterFile)),
-    profile = windowsResources.profileFromAdmissions(before.base, {root: paths.gnu, notices: gnuAdmission.notices}, emitter),
-    {value: profileFile, sha256: profileSha256} = readBuildJsonSnapshot(paths.profile, 1 << 20);
-  if (!isDeepStrictEqual(profileFile, profile)) {throw new Error("Local Windows JIT profile differs from its admitted producer inputs");}
+    profile = windowsResources.profileFromAdmissions(before.base, { root: paths.gnu, notices: gnuAdmission.notices }, emitter),
+    { value: profileFile, sha256: profileSha256 } = readBuildJsonSnapshot(paths.profile, 1 << 20);
+  if (!isDeepStrictEqual(profileFile, profile)) { throw new Error("Local Windows JIT profile differs from its admitted producer inputs"); }
   const resourceAdmission = verifyResources(paths.resources, windowsTarget);
   if (resourceAdmission?.target !== windowsTarget || resourceAdmission.directory !== paths.resources ||
       !/^[a-f0-9]{64}$/.test(resourceAdmission.manifestHash || "")) {
     throw new Error("Local Windows JIT resource payload failed its maintained target admission");
   }
-  const after = auditInputs(context, tools, env, auditDpcpp, auditLinux), checkedGnu = auditGnu({root: paths.gnu, target: windowsTarget}, windowsTarget),
+  const after = auditInputs(context, tools, env, auditDpcpp, auditLinux), checkedGnu = auditGnu({ root: paths.gnu, target: windowsTarget }, windowsTarget),
     checkedGnuPins = windowsGnuReceiptPins(paths.gnu),
     checkedEmitter = admitEmitter(paths.emitter, context.inputs.dpcppRoot, paths.gnu, checkedGnu.headers, fileHash(emitterFile)),
     checkedResources = verifyResources(paths.resources, windowsTarget);
@@ -165,18 +165,18 @@ function buildLocalWindowsJitResources(localSdk, tools, dependencies = {}) {
       resourceAdmission.manifestHash !== checkedResources.manifestHash || checkedResources?.target !== windowsTarget || checkedResources.directory !== paths.resources) {
     throw new Error("Local Windows JIT inputs or outputs changed during producer admission");
   }
-  return {workspace: context.workspace, root: paths.root, target: windowsTarget, gnu: {root: paths.gnu,
+  return { workspace: context.workspace, root: paths.root, target: windowsTarget, gnu: { root: paths.gnu,
     receiptFile: path.join(paths.gnu, "result.json"), receiptSha256: fileHash(path.join(paths.gnu, "result.json")),
     copyrightsFile: path.join(paths.gnu, "copyrights.json"), copyrightsSha256: fileHash(path.join(paths.gnu, "copyrights.json")),
-    targetHeadersFile: path.join(paths.gnu, "target-headers.json"), targetHeadersSha256: checkedGnuPins.targetHeaders, admission: checkedGnu},
-  emitter: {root: paths.emitter, receiptFile: emitter.receiptFile, receiptSha256: checkedEmitter.receiptSha256,
-    fixture: checkedEmitter.fixture, compiler: checkedEmitter.compiler},
-  profile: {path: paths.profile, sha256: profileSha256, record: profile},
-  resources: {root: paths.resources, manifestFile: path.join(paths.resources, "manifest.json"), manifestSha256: resourceAdmission.manifestHash},
-  linux: {root: context.resources.root, manifestSha256: before.linux.resources.manifestHash},
-  dpcpp: {root: context.inputs.dpcppRoot, manifestFile: path.join(context.support.dpcppCudaRoot, "inputs.json"),
-    manifestSha256: before.dpcppManifestSha256, sourceOrigin: before.dpcpp.source},
-  buildOnly: true, executed: false, publicationQualified: false, reused};
+    targetHeadersFile: path.join(paths.gnu, "target-headers.json"), targetHeadersSha256: checkedGnuPins.targetHeaders, admission: checkedGnu },
+  emitter: { root: paths.emitter, receiptFile: emitter.receiptFile, receiptSha256: checkedEmitter.receiptSha256,
+    fixture: checkedEmitter.fixture, compiler: checkedEmitter.compiler },
+  profile: { path: paths.profile, sha256: profileSha256, record: profile },
+  resources: { root: paths.resources, manifestFile: path.join(paths.resources, "manifest.json"), manifestSha256: resourceAdmission.manifestHash },
+  linux: { root: context.resources.root, manifestSha256: before.linux.resources.manifestHash },
+  dpcpp: { root: context.inputs.dpcppRoot, manifestFile: path.join(context.support.dpcppCudaRoot, "inputs.json"),
+    manifestSha256: before.dpcppManifestSha256, sourceOrigin: before.dpcpp.source },
+  buildOnly: true, executed: false, publicationQualified: false, reused };
 }
 
-module.exports = {localWindowsJitResourcePaths, buildLocalWindowsJitResources};
+module.exports = { localWindowsJitResourcePaths, buildLocalWindowsJitResources };

@@ -1,8 +1,8 @@
 "use strict";
 
-const {describe, test} = require("node:test");
+const { describe, test } = require("node:test");
 const assert = require("node:assert/strict");
-const {spawnSync} = require("node:child_process");
+const { spawnSync } = require("node:child_process");
 const events = require("node:events");
 const fs = require("node:fs");
 const net = require("node:net");
@@ -10,7 +10,7 @@ const path = require("node:path");
 const tls = require("node:tls");
 const vm = require("node:vm");
 
-const {formatHashrate, parseFormattedHashrate} = require("../common/miner-command");
+const { formatHashrate, parseFormattedHashrate } = require("../common/miner-command");
 const specReporter = require("../common/spec-reporter");
 const repoRoot = path.join(__dirname, "..", "..");
 
@@ -101,7 +101,7 @@ const compilerPolicy = require("../../compiler-policy.js");
 const noOp = () => undefined;
 
 /** @param {PoolJob} _job @returns {never} */
-function unexpectedPoolJob(_job) {throw new Error("unexpected pool job");}
+function unexpectedPoolJob(_job) { throw new Error("unexpected pool job"); }
 
 // Deliver JSON messages from the pool as newline-terminated lines in one socket chunk.
 /** @param {import("node:events").EventEmitter} socket @param {...unknown} messages */
@@ -111,9 +111,9 @@ function sendLines(socket, ...messages) {
 
 /** @param {PoolJob} job @returns {MiningJob} */
 function completeMiningJob(job) {
-  if (typeof job.algo !== "string") {throw new Error("pool job is missing mining fields");}
-  const {submit_mode: _submitMode, ...nativeJob} = job;
-  return {...nativeJob, algo: job.algo, dev: typeof job.dev === "string" ? job.dev : "cpu"};
+  if (typeof job.algo !== "string") { throw new Error("pool job is missing mining fields"); }
+  const { submit_mode: _submitMode, ...nativeJob } = job;
+  return { ...nativeJob, algo: job.algo, dev: typeof job.dev === "string" ? job.dev : "cpu" };
 }
 
 /** @param {MinerStubOptions} [options] @returns {Promise<{
@@ -132,7 +132,7 @@ function completeMiningJob(job) {
 async function loadMinerWithStubs(options = {}) {
   const source = fs.readFileSync(path.join(repoRoot, "mom.js"), "utf8");
   /** @type {{exports: VmExports}} */
-  const moduleStub = {exports: {}};
+  const moduleStub = { exports: {}};
   /** @type {{opt?: TestOptions}} */
   const globalStub = {};
   const coreEvents = new events.EventEmitter();
@@ -173,18 +173,18 @@ async function loadMinerWithStubs(options = {}) {
       return {
         from: coreEvents,
         emit_to: /** @param {string} name */ (name) => {
-          if (options.deferCoreResponses) {return;}
+          if (options.deferCoreResponses) { return; }
           if (name === "algo_params") {
             const event = options.algoParamsError ? "error" : "algo_params";
-            const value = options.algoParamsError ? {message: "algo params failed"} : algoParams;
+            const value = options.algoParamsError ? { message: "algo params failed" } : algoParams;
             setImmediate(() => coreEvents.emit(event, value));
           }
-          if (name === "read_msr") {setImmediate(() => coreEvents.emit("error", {message: "skip"}));}
+          if (name === "read_msr") { setImmediate(() => coreEvents.emit("error", { message: "skip" })); }
         },
       };
     },
     exit_now: /** @param {number} code */ (code) => exitCodes.push(code),
-    recreate_threads: () => {++recreatedThreadCount;},
+    recreate_threads: () => { ++recreatedThreadCount; },
     closeWorkers: /** @param {number} deadline */ (deadline) => {
       workerCloseDeadlines.push(deadline);
       return options.closeWorkerTargets || [];
@@ -206,8 +206,8 @@ async function loadMinerWithStubs(options = {}) {
       },
     pool_write: /** @param {number} pool_id @param {JsonObject} json */
       (pool_id, json) => {
-        if (typeof pool_id !== "number") {throw new TypeError("pool_write requires a numeric pool ID");}
-        poolWrites.push({pool_id, json});
+        if (typeof pool_id !== "number") { throw new TypeError("pool_write requires a numeric pool ID"); }
+        poolWrites.push({ pool_id, json });
       },
     switch_pool: /** @param {number} pool_id */ (pool_id) => poolSwitches.push(pool_id),
   };
@@ -216,8 +216,8 @@ async function loadMinerWithStubs(options = {}) {
   // the test runner and eventually trigger MaxListenersExceededWarning.
   /** @type {StubProcess} */
   const processStub = Object.assign(new events.EventEmitter(), {
-    argv: options.argv || ["node", "mom.js", "mine", "pool.example:1", "user"],
-    env: {...process.env, ...(options.env || {})},
+    argv: options.argv || [ "node", "mom.js", "mine", "pool.example:1", "user" ],
+    env: { ...process.env, ...(options.env || {}) },
     platform: options.platform || process.platform,
     stderr: process.stderr,
     stdin: options.stdin || process.stdin,
@@ -238,31 +238,31 @@ async function loadMinerWithStubs(options = {}) {
   /** @param {(...args: never[]) => void} callback @param {number | undefined} delay
    * @param {...never} args */
   const detachedSetTimeout = function(callback, delay, ...args) {
-    const record = {callback: () => {
+    const record = { callback: () => {
       clearTimeout(timer);
       record.cleared = true;
       callback(...args);
-    }, delay: delay ?? 0, cleared: false};
+    }, delay: delay ?? 0, cleared: false };
     const timer = setTimeout(record.callback, delay);
     timers.push(record);
     capturedTimers.set(timer, record);
-    if (timer.unref) {timer.unref();}
+    if (timer.unref) { timer.unref(); }
     return timer;
   };
   /** @param {ReturnType<typeof setTimeout> | undefined} timer */
   const capturedClearTimeout = (timer) => {
     const record = timer && capturedTimers.get(timer);
-    if (record) {record.cleared = true;}
+    if (record) { record.cleared = true; }
     clearTimeout(timer);
   };
   /** @param {string} id */
   const requireStub = (id) => {
-    if (id === "node:fs") {return fsStub;}
-    if (id === "./helper.js") {return helperStub;}
-    if (id === "./pool.js") {return poolStub;}
-    if (id === "./opts.js") {return opts;}
-    if (id === "./compiler-policy.js") {return require("../../compiler-policy.js");}
-    if (id === "./gpu-tuning.js") {return require("../../gpu-tuning.js");}
+    if (id === "node:fs") { return fsStub; }
+    if (id === "./helper.js") { return helperStub; }
+    if (id === "./pool.js") { return poolStub; }
+    if (id === "./opts.js") { return opts; }
+    if (id === "./compiler-policy.js") { return require("../../compiler-policy.js"); }
+    if (id === "./gpu-tuning.js") { return require("../../gpu-tuning.js"); }
     if (id === "./miner/gpu-autotune") {
       const create = require(path.join(repoRoot, id));
       return (/** @type {Parameters<typeof import("../../miner/gpu-autotune")>[0]} */ dependencies) => {
@@ -270,7 +270,7 @@ async function loadMinerWithStubs(options = {}) {
         return create(dependencies);
       };
     }
-    if (id.startsWith("./miner/") || id.startsWith("./helper/")) {return require(path.join(repoRoot, id));}
+    if (id.startsWith("./miner/") || id.startsWith("./helper/")) { return require(path.join(repoRoot, id)); }
     return require(id);
   };
 
@@ -291,12 +291,12 @@ async function loadMinerWithStubs(options = {}) {
     await new Promise((resolve) => setImmediate(resolve));
   }
   const testExports = moduleStub.exports.__test;
-  if (!testExports) {throw new Error("VM miner did not expose test helpers");}
-  if (!globalStub.opt) {throw new Error("VM miner did not initialize global options");}
-  if (!capturedBenchAlgo) {throw new Error("VM miner did not initialize benchmarking");}
+  if (!testExports) { throw new Error("VM miner did not expose test helpers"); }
+  if (!globalStub.opt) { throw new Error("VM miner did not initialize global options"); }
+  if (!capturedBenchAlgo) { throw new Error("VM miner did not initialize benchmarking"); }
   return {
     getSetJob: () => {
-      if (!capturedSetJob) {throw new Error("VM miner did not register a pool job callback");}
+      if (!capturedSetJob) { throw new Error("VM miner did not register a pool job callback"); }
       return capturedSetJob;
     },
     global: /** @type {TestGlobal} */ (globalStub),
@@ -351,9 +351,9 @@ function mockPoolOptions(options = {}) {
   return {
     log_level: 0,
     job: {},
-    pools: [mockPoolConfig(options.pool)],
-    pool_ids: {active: 0, primary: 0, donate: null},
-    pool_time: {first_job_wait: 0.001, connect_throttle: 60, close_wait: 60, keepalive: 60, ...options.pool_time},
+    pools: [ mockPoolConfig(options.pool) ],
+    pool_ids: { active: 0, primary: 0, donate: null },
+    pool_time: { first_job_wait: 0.001, connect_throttle: 60, close_wait: 60, keepalive: 60, ...options.pool_time },
     algo_params: {},
     bench_algo_params: 1,
     default_msrs: {},
@@ -366,7 +366,7 @@ function mockPoolOptions(options = {}) {
 // Cancel the per-connection timers that pool.js clear_pool_connection would, so none outlives a test.
 /** @param {TestPoolConfig} poolConfig */
 function clearPoolTimers(poolConfig) {
-  if (poolConfig.keepalive !== null) {clearTimeout(poolConfig.keepalive);}
+  if (poolConfig.keepalive !== null) { clearTimeout(poolConfig.keepalive); }
   poolConfig.keepalive = null;
   clearTimeout(poolConfig.first_job_timer);
   clearTimeout(poolConfig.response_timer);
@@ -396,8 +396,8 @@ async function withMockPool(options, callback) {
 
   try {
     const mockPool = testGlobal.opt && testGlobal.opt.pools[0];
-    if (!mockPool) {throw new Error("mock pool was not created");}
-    return await callback({socket, writes, switched: () => switched, poolConfig: mockPool});
+    if (!mockPool) { throw new Error("mock pool was not created"); }
+    return await callback({ socket, writes, switched: () => switched, poolConfig: mockPool });
   } finally {
     if (testGlobal.opt) {
       for (const poolConfig of testGlobal.opt.pools) {
@@ -408,13 +408,13 @@ async function withMockPool(options, callback) {
     await new Promise((resolve) => setTimeout(resolve, 5));
     net.connect = originalConnect;
     pool.switch_pool = originalSwitchPool;
-    if (previousOpt) {testGlobal.opt = previousOpt;} else {delete testGlobal.opt;}
+    if (previousOpt) { testGlobal.opt = previousOpt; } else { delete testGlobal.opt; }
   }
 }
 
 /** @param {{messageHandler: (message: TestMessage) => void}} miner @param {string} [rate] */
 function completeOneBenchmark(miner, rate = "1") {
-  miner.messageHandler({type: "hashrate", thread_id: 0, value: {hashrate: rate}});
+  miner.messageHandler({ type: "hashrate", thread_id: 0, value: { hashrate: rate }});
 }
 
 module.exports = {

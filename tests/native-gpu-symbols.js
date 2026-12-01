@@ -1,6 +1,6 @@
 "use strict";
 const fs = require("node:fs"), os = require("node:os"), path = require("node:path"), test = require("node:test"), assert = require("node:assert/strict");
-const {spawnSync} = require("node:child_process");
+const { spawnSync } = require("node:child_process");
 const llvm = "/usr/lib/llvm-21/bin", patch = fs.readFileSync(path.join(__dirname, "../runtime/adaptivecpp-jit.patch"), "utf8");
 /** @param {string} name */
 function block(name) {
@@ -9,11 +9,11 @@ function block(name) {
   return patch.slice(start, end < 0 ? undefined : end).split("\n").filter(line => line.startsWith("+") && !line.startsWith("+++")).map(line => line.slice(1)).join("\n");
 }
 
-test.describe("Native Windows ELF and PTX symbol identity", {skip: process.platform !== "linux" || !fs.existsSync(path.join(llvm, "llvm-config")), timeout: 30000}, () => {
+test.describe("Native Windows ELF and PTX symbol identity", { skip: process.platform !== "linux" || !fs.existsSync(path.join(llvm, "llvm-config")), timeout: 30000 }, () => {
   let root = "", executable = "";
   const run = (/** @type {string} */ command, /** @type {string[]} */ args, /** @type {string} */ input = "") => spawnSync(command, args,
-    {input, encoding: "utf8", timeout: 10000, maxBuffer: 2 << 20});
-  test.after(() => {if (root) {fs.rmSync(root, {recursive: true, force: true});}});
+    { input, encoding: "utf8", timeout: 10000, maxBuffer: 2 << 20 });
+  test.after(() => { if (root) { fs.rmSync(root, { recursive: true, force: true }); } });
   test.before(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-gpu-symbols-")); executable = path.join(root, "probe");
     const helper = block("include/hipSYCL/common/string_utils.hpp");
@@ -45,53 +45,53 @@ int main(int argc, char **argv) {
   FlavoredModule.print(llvm::outs(), nullptr); return 0;
 }\n`;
     const file = path.join(root, "probe.cpp"); fs.writeFileSync(file, source);
-    const flags = run(path.join(llvm, "llvm-config"), ["--cxxflags", "--ldflags", "--libs", "core", "--system-libs"]);
+    const flags = run(path.join(llvm, "llvm-config"), [ "--cxxflags", "--ldflags", "--libs", "core", "--system-libs" ]);
     assert.equal(flags.status, 0, flags.error?.message || flags.stderr);
-    const compile = run(path.join(llvm, "clang++"), [file, ...flags.stdout.trim().split(/\s+/), "-std=c++17", "-O1", "-o", executable]);
+    const compile = run(path.join(llvm, "clang++"), [ file, ...flags.stdout.trim().split(/\s+/), "-std=c++17", "-O1", "-o", executable ]);
     assert.equal(compile.status, 0, compile.error?.message || compile.stderr);
   });
   const expected = (/** @type {string} */ name) => /[^A-Za-z0-9_.$]/.test(name) || name.startsWith("__acpp_elf_") ? "__acpp_elf_" + Buffer.from(name).toString("hex") : name;
-  for (const name of ["", "kernel", "_Z17ordinary_kernelv", "__acpp_sscp_kernel", "?kernel@mom@@YAXXZ", "?data@mom@@3HA", "?kernel", "x@y", "x@@y", "@", "__acpp_elf_", "__acpp_elf_3f6b65726e656c406d6f6d4040594158585a", "a.b_42", "kernel@\u00e9", "kernel-\u00e9", "$kernel", "9kernel"]) {
-    test("exact shared symbol encoding: " + JSON.stringify(name), () => {const r = run(executable, [name]); assert.equal(r.status, 0, r.stderr); assert.equal(r.stdout, expected(name));}); // eslint-disable-line no-loop-func -- Executable is assigned once in the suite's before hook.
+  for (const name of [ "", "kernel", "_Z17ordinary_kernelv", "__acpp_sscp_kernel", "?kernel@mom@@YAXXZ", "?data@mom@@3HA", "?kernel", "x@y", "x@@y", "@", "__acpp_elf_", "__acpp_elf_3f6b65726e656c406d6f6d4040594158585a", "a.b_42", "kernel@\u00e9", "kernel-\u00e9", "$kernel", "9kernel" ]) {
+    test("exact shared symbol encoding: " + JSON.stringify(name), () => { const r = run(executable, [ name ]); assert.equal(r.status, 0, r.stderr); assert.equal(r.stdout, expected(name)); }); // eslint-disable-line no-loop-func -- Executable is assigned once in the suite's before hook.
   }
   test("original Windows names fail ELF version parsing; production names link with exact identities", () => {
-    for (const fixed of [false, true]) {
-      const ir = run(executable, [fixed ? "--after" : "--before"]); assert.equal(ir.status, 0, ir.stderr);
+    for (const fixed of [ false, true ]) {
+      const ir = run(executable, [ fixed ? "--after" : "--before" ]); assert.equal(ir.status, 0, ir.stderr);
       const object = path.join(root, fixed ? "after.o" : "before.o"), image = path.join(root, fixed ? "after.hsaco" : "before.hsaco");
-      const emit = run(path.join(llvm, "llc"), ["-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx900", "-filetype=obj", "-o", object, "-"], ir.stdout);
+      const emit = run(path.join(llvm, "llc"), [ "-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx900", "-filetype=obj", "-o", object, "-" ], ir.stdout);
       assert.equal(emit.status, 0, emit.error?.message || emit.stderr);
-      const link = run(path.join(llvm, "ld.lld"), ["-shared", "--no-undefined", object, "-o", image]);
-      if (!fixed) {assert.notEqual(link.status, 0); assert.match(link.stderr, /has undefined version/); continue;}
+      const link = run(path.join(llvm, "ld.lld"), [ "-shared", "--no-undefined", object, "-o", image ]);
+      if (!fixed) { assert.notEqual(link.status, 0); assert.match(link.stderr, /has undefined version/); continue; }
       assert.equal(link.status, 0, link.error?.message || link.stderr);
       const kernel = expected("?kernel@mom@@YAXXZ"), reserved = expected(kernel);
-      const symbols = run(path.join(llvm, "llvm-nm"), ["--defined-only", image]); assert.equal(symbols.status, 0, symbols.stderr);
-      for (const name of [kernel, reserved, expected("?data@mom@@3HA")]) {assert.ok(symbols.stdout.split("\n").some(line => line.endsWith(" " + name)), name);}
+      const symbols = run(path.join(llvm, "llvm-nm"), [ "--defined-only", image ]); assert.equal(symbols.status, 0, symbols.stderr);
+      for (const name of [ kernel, reserved, expected("?data@mom@@3HA") ]) { assert.ok(symbols.stdout.split("\n").some(line => line.endsWith(" " + name)), name); }
       assert.ok(!symbols.stdout.includes(kernel + ".1"), "No order-dependent LLVM rename suffix");
-      const metadata = run(path.join(llvm, "llvm-readobj"), ["--notes", image]); assert.equal(metadata.status, 0, metadata.stderr);
+      const metadata = run(path.join(llvm, "llvm-readobj"), [ "--notes", image ]); assert.equal(metadata.status, 0, metadata.stderr);
       assert.ok(metadata.stdout.includes(kernel + ".kd"), "AMDGPU metadata matches the runtime lookup");
     }
   });
   test("original MSVC names reproduce the PTX abort; production names emit exact kernel and data identities", () => {
-    for (const fixed of [false, true]) {
-      const ir = run(executable, [fixed ? "--after-ptx" : "--before-ptx"]); assert.equal(ir.status, 0, ir.stderr);
+    for (const fixed of [ false, true ]) {
+      const ir = run(executable, [ fixed ? "--after-ptx" : "--before-ptx" ]); assert.equal(ir.status, 0, ir.stderr);
       // The deliberately invalid baseline aborts LLVM: never generate a host core dump.
-      const emit = run("/bin/sh", ["-c", 'ulimit -c 0; exec "$@"', "llc", path.join(llvm, "llc"),
-        "-mtriple=nvptx64-nvidia-cuda", "-mcpu=sm_80", "-filetype=asm", "-o", "-", "-"], ir.stdout);
-      if (!fixed) {assert.equal(emit.error, undefined, "Baseline fails promptly, not by timeout"); assert.notEqual(emit.status, 0); assert.match(emit.stderr, /LLVM ERROR: Symbol name with unsupported characters/); continue;}
+      const emit = run("/bin/sh", [ "-c", 'ulimit -c 0; exec "$@"', "llc", path.join(llvm, "llc"),
+        "-mtriple=nvptx64-nvidia-cuda", "-mcpu=sm_80", "-filetype=asm", "-o", "-", "-" ], ir.stdout);
+      if (!fixed) { assert.equal(emit.error, undefined, "Baseline fails promptly, not by timeout"); assert.notEqual(emit.status, 0); assert.match(emit.stderr, /LLVM ERROR: Symbol name with unsupported characters/); continue; }
       assert.equal(emit.status, 0, emit.error?.message || emit.stderr);
       const kernel = expected("?kernel@mom@@YAXXZ");
       assert.ok(emit.stdout.includes(".entry " + kernel + "("), "PTX entry matches CUDA runtime lookup");
-      for (const name of [expected(kernel), expected("?data@mom@@3HA")]) {assert.ok(emit.stdout.includes(" " + name + " ="), name);}
+      for (const name of [ expected(kernel), expected("?data@mom@@3HA") ]) { assert.ok(emit.stdout.includes(" " + name + " ="), name); }
       assert.ok(!emit.stdout.includes(kernel + ".1"), "No order-dependent LLVM rename suffix");
     }
   });
   test("both final translators and SSCP lookups share one mapping without changing Engineering or cache identities", () => {
-    for (const backend of ["hip", "cuda"]) {
+    for (const backend of [ "hip", "cuda" ]) {
       const queue = block(`src/runtime/${backend}/${backend}_queue.cpp`);
       assert.match(queue, /#if defined\(_WIN32\) && defined\(ACPP_STATIC_RUNTIME\)\n[\s\S]*common::device_symbol_name\(kernel_name\)/);
       assert.match(queue, /module, image_kernel_name, num_groups/);
     }
-    for (const backend of ["amdgpu", "ptx"]) {
+    for (const backend of [ "amdgpu", "ptx" ]) {
       const translator = block(`src/compiler/llvm-to-backend/${backend}/LLVMTo${backend === "amdgpu" ? "Amdgpu" : "Ptx"}.cpp`);
       assert.match(translator, /optimization\.run\(FlavoredModule, modules\);\n#ifdef _WIN32\n {2}normalizeWindowsDeviceSymbols\(FlavoredModule\);\n#endif/);
     }

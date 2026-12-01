@@ -2,19 +2,19 @@
 
 // Fetch pinned SDK inputs; compilation and extraction stay separate. Vendor binaries are
 // explicitly named cohorts, never presented as source-built components.
-const fs = require("node:fs"), path = require("node:path"), {spawn, spawnSync} = require("node:child_process"), {createHash} = require("node:crypto");
-const {isDeepStrictEqual} = require("node:util");
-const {Readable, Transform} = require("node:stream"), {pipeline} = require("node:stream/promises");
-const {setTimeout: sleep} = require("node:timers/promises");
-const {sdkComponents, sdkSourceEnvironment} = require("./prepare-native-sdk-sources");
-const {hasExactBuildFields, fileHash, sourceInputs, readBuildText} = require("./build-source-inputs");
-const {ioPins} = require("./build-native-io");
-const {archiveName: llvmArchiveName, archiveSha256: llvmArchiveSha256} = require("./native-llvm-sdk");
-const {opensslPin, opensslBuildRecipe} = require("./build-native-openssl");
-const {hermesPins} = require("./build-native-hermes");
-const {zstdPin, zstdBuildRecipe} = require("./build-native-zstd");
-const {linuxSysrootPackages, linuxSysrootRelease, linuxSysrootOrigins} = require("./native-linux-sysroot");
-const {libdrmPin, libdrmBuildRecipe} = require("./build-native-libdrm");
+const fs = require("node:fs"), path = require("node:path"), { spawn, spawnSync } = require("node:child_process"), { createHash } = require("node:crypto");
+const { isDeepStrictEqual } = require("node:util");
+const { Readable, Transform } = require("node:stream"), { pipeline } = require("node:stream/promises");
+const { setTimeout: sleep } = require("node:timers/promises");
+const { sdkComponents, sdkSourceEnvironment } = require("./prepare-native-sdk-sources");
+const { hasExactBuildFields, fileHash, sourceInputs, readBuildText } = require("./build-source-inputs");
+const { ioPins } = require("./build-native-io");
+const { archiveName: llvmArchiveName, archiveSha256: llvmArchiveSha256 } = require("./native-llvm-sdk");
+const { opensslPin, opensslBuildRecipe } = require("./build-native-openssl");
+const { hermesPins } = require("./build-native-hermes");
+const { zstdPin, zstdBuildRecipe } = require("./build-native-zstd");
+const { linuxSysrootPackages, linuxSysrootRelease, linuxSysrootOrigins } = require("./native-linux-sysroot");
+const { libdrmPin, libdrmBuildRecipe } = require("./build-native-libdrm");
 
 const repo = path.resolve(__dirname, ".."), origins = Object.freeze({
   dpcpp: "https://github.com/intel/llvm.git", emhash: "https://github.com/ktprime/emhash.git",
@@ -31,14 +31,14 @@ const ioArchiveUrls = Object.freeze({
   // Use upstream's byte-identical release asset as the stable CI download endpoint.
   zlib: "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz",
 });
-const ioArchiveOrigins = Object.freeze({libuv: ["https://dist.libuv.org"],
-  zlib: ["https://github.com", "https://release-assets.githubusercontent.com"]});
+const ioArchiveOrigins = Object.freeze({ libuv: [ "https://dist.libuv.org" ],
+  zlib: [ "https://github.com", "https://release-assets.githubusercontent.com" ]});
 const maxIoArchiveBytes = 128 << 20, ioArchiveTimeoutMs = 10 * 60 * 1000, maxArchiveRedirects = 3;
 const buildArchiveUrls = Object.freeze({
   llvm: "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/llvm-project-21.1.8.src.tar.xz",
   openssl: "https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz",
 });
-const buildArchiveOrigins = Object.freeze(["https://github.com", "https://release-assets.githubusercontent.com"]);
+const buildArchiveOrigins = Object.freeze([ "https://github.com", "https://release-assets.githubusercontent.com" ]);
 const maxBuildArchiveBytes = 192 << 20, buildArchiveTimeoutMs = 10 * 60 * 1000;
 const maxWindowsOpenSslArchiveBytes = 128 << 20;
 const zstdArchiveUrl = "https://github.com/facebook/zstd/releases/download/v" + zstdPin.version + "/zstd-" + zstdPin.version + ".tar.gz";
@@ -47,7 +47,7 @@ const maxSysrootArchiveBytes = 8 << 20;
 const nvrtcArchiveOrigin = "https://developer.download.nvidia.com", maxNvrtcArchiveBytes = 320 << 20;
 const windowsHostOrigin = "https://download.visualstudio.microsoft.com", maxWindowsHostArchiveBytes = 64 << 20;
 // A transient network error, 429 or 5xx is retried after these delays; pinned hashes are never retried into success.
-const archiveRetryDelaysMs = Object.freeze([2000, 8000]), gitFetchAttempts = 3;
+const archiveRetryDelaysMs = Object.freeze([ 2000, 8000 ]), gitFetchAttempts = 3;
 /** @type {WeakSet<object>} */ const transientErrors = new WeakSet();
 
 /** Mark an error as a transient network failure. @param {unknown} error */
@@ -78,20 +78,21 @@ const windowsHostLock = /** @type {WindowsHostSdkLock} */ (require("../runtime/w
  * @returns {Record<string, {revision: string, patches: string[]}>} */
 function gitSourceComponents(target) {
   if (target === "hermes") {
-    return {hermes: {revision: hermesPins.revision, patches: ["hermes-host-rejections.patch", "hermes-clang-cl.patch"]}};
+    return { hermes: { revision: hermesPins.revision, patches: [ "hermes-host-rejections.patch", "hermes-clang-cl.patch" ]}};
   }
   if (target === "acpp") {
-    const {syclRevision} = require("./native-sycl-inputs");
-    return {acpp: {revision: syclRevision, patches: ["adaptivecpp-static.patch", "adaptivecpp-jit.patch"]}};
+    const { syclRevision } = require("./native-sycl-inputs");
+    return { acpp: { revision: syclRevision, patches: [ "adaptivecpp-static.patch", "adaptivecpp-jit.patch" ]}};
   }
   if (target === "rocm") {
-    const {pins} = require("./build-native-rocm-host-runtime"), {revision, patches} = require("./native-comgr-inputs"),
+    const { pins } = require("./build-native-rocm-host-runtime"),
+      { revision, patches } = require("./native-comgr-inputs"),
       resourceSource = readBuildText(path.join(__dirname, "build-native-rocm-resources.js"), 1 << 20),
-      clrRevision = [...resourceSource.matchAll(/^const clrRevision = "([0-9a-f]{40})";$/gm)][0]?.[1];
+      clrRevision = [ ...resourceSource.matchAll(/^const clrRevision = "([0-9a-f]{40})";$/gm) ][0]?.[1];
     // The HIPRTC and host-runtime producers pin CLR independently; reject source-cohort drift.
-    if (!clrRevision || pins.clr !== clrRevision) {throw new Error("ROCm source consumers disagree on the pinned CLR revision");}
-    return {rocmLlvm: {revision, patches: patches.map(file => path.basename(file))}, clr: {revision: pins.clr, patches: []},
-      hip: {revision: pins.hip, patches: []}, rocr: {revision: pins.rocr, patches: []}};
+    if (!clrRevision || pins.clr !== clrRevision) { throw new Error("ROCm source consumers disagree on the pinned CLR revision"); }
+    return { rocmLlvm: { revision, patches: patches.map(file => path.basename(file)) }, clr: { revision: pins.clr, patches: []},
+      hip: { revision: pins.hip, patches: []}, rocr: { revision: pins.rocr, patches: []}};
   }
   return sdkComponents(target);
 }
@@ -100,55 +101,55 @@ function gitSourceComponents(target) {
 function sourceRecipe(target) {
   const components = gitSourceComponents(target);
   let producers;
-  if (target === "hermes") {producers = ["scripts/build-native-hermes.js"];} else if (target === "acpp") {
-    producers = ["scripts/build-native-sycl-sdk.js", "scripts/prepare-native-sdk-sources.js", "scripts/native-sycl-inputs.js", "scripts/native-hcf.js", "scripts/native-jit-link.js",
-      "scripts/native-audit.js", "scripts/native-resources.js"];
+  if (target === "hermes") { producers = [ "scripts/build-native-hermes.js" ]; } else if (target === "acpp") {
+    producers = [ "scripts/build-native-sycl-sdk.js", "scripts/prepare-native-sdk-sources.js", "scripts/native-sycl-inputs.js", "scripts/native-hcf.js", "scripts/native-jit-link.js",
+      "scripts/native-audit.js", "scripts/native-resources.js" ];
   } else if (target === "rocm") {
-    producers = ["scripts/build-native-comgr-sdk.js", "scripts/build-native-rocm-host-runtime.js", "scripts/build-native-rocm-resources.js",
-      "scripts/native-comgr-inputs.js", "scripts/build-native-sycl-sdk.js", "scripts/native-sycl-inputs.js", "scripts/native-hcf.js", "scripts/native-audit.js"];
-  } else {producers = ["scripts/prepare-native-sdk-sources.js", "scripts/native-dpcpp-pins.js"];}
-  const files = [...producers, "scripts/build-source-inputs.js", "scripts/build-environment.js",
-    ...new Set(Object.values(components).flatMap(component => component.patches.map(name => "runtime/" + name)))];
+    producers = [ "scripts/build-native-comgr-sdk.js", "scripts/build-native-rocm-host-runtime.js", "scripts/build-native-rocm-resources.js",
+      "scripts/native-comgr-inputs.js", "scripts/build-native-sycl-sdk.js", "scripts/native-sycl-inputs.js", "scripts/native-hcf.js", "scripts/native-audit.js" ];
+  } else { producers = [ "scripts/prepare-native-sdk-sources.js", "scripts/native-dpcpp-pins.js" ]; }
+  const files = [ ...producers, "scripts/build-source-inputs.js", "scripts/build-environment.js",
+    ...new Set(Object.values(components).flatMap(component => component.patches.map(name => "runtime/" + name))) ];
   return sourceInputs(repo, [], files);
 }
 
 /** @param {string} file */
 function executableGit(file) {
-  try {if (!path.isAbsolute(file) || !fs.statSync(file).isFile()) {return false;} fs.accessSync(file, fs.constants.X_OK); return true;} catch {return false;}
+  try { if (!path.isAbsolute(file) || !fs.statSync(file).isFile()) { return false; } fs.accessSync(file, fs.constants.X_OK); return true; } catch { return false; }
 }
 
 /** @param {string} git @param {string[]} args @param {NodeJS.ProcessEnv} env @param {string} log @param {number} deadline @returns {Promise<void>} */
 function runGit(git, args, env, log, deadline) {
   return new Promise((resolve, reject) => {
     const remaining = deadline - Date.now();
-    if (remaining <= 0) {reject(new Error("10 minute SDK source component deadline exceeded")); return;}
-    const fd = fs.openSync(log, "a"), child = spawn(git, args, {env, detached: true, stdio: ["ignore", fd, fd]});
+    if (remaining <= 0) { reject(new Error("10 minute SDK source component deadline exceeded")); return; }
+    const fd = fs.openSync(log, "a"), child = spawn(git, args, { env, detached: true, stdio: [ "ignore", fd, fd ]});
     let timedOut = false, settled = false, killed = false;
     /** @type {number | null | undefined} */ let code;
     /** @type {NodeJS.Signals | null | undefined} */ let signal;
     /** @type {Error | undefined} */ let failure;
     /** @type {NodeJS.Timeout | undefined} */ let killTimer;
     const settle = () => {
-      if (settled || (!failure && code === undefined) || (timedOut && !killed)) {return;}
-      settled = true; clearTimeout(timer); if (!timedOut) {clearTimeout(killTimer);} fs.closeSync(fd);
-      if (failure) {reject(failure); return;}
-      if (timedOut || code !== 0) {reject(new Error(timedOut ? "10 minute SDK source component deadline exceeded" : `git failed (${code ?? signal}); log: ${log}`)); return;}
+      if (settled || (!failure && code === undefined) || (timedOut && !killed)) { return; }
+      settled = true; clearTimeout(timer); if (!timedOut) { clearTimeout(killTimer); } fs.closeSync(fd);
+      if (failure) { reject(failure); return; }
+      if (timedOut || code !== 0) { reject(new Error(timedOut ? "10 minute SDK source component deadline exceeded" : `git failed (${code ?? signal}); log: ${log}`)); return; }
       resolve();
     };
     const timer = setTimeout(() => {
       timedOut = true;
-      try {if (child.pid) {process.kill(-child.pid, "SIGTERM");} else {child.kill("SIGTERM");}} catch {child.kill("SIGTERM");}
+      try { if (child.pid) { process.kill(-child.pid, "SIGTERM"); } else { child.kill("SIGTERM"); } } catch { child.kill("SIGTERM"); }
       // Keep escalation alive after the Git leader exits; a descendant may ignore TERM.
       killTimer = setTimeout(() => {
         try {
           // detached gives this command a private PGID equal to its PID; signal only while that group exists.
-          if (child.pid) {process.kill(-child.pid, 0); process.kill(-child.pid, "SIGKILL");} else {child.kill("SIGKILL");}
-        } catch (error) {if (Reflect.get(Object(error), "code") !== "ESRCH") {failure = error instanceof Error ? error : new Error("Cannot kill timed-out Git process group");}}
+          if (child.pid) { process.kill(-child.pid, 0); process.kill(-child.pid, "SIGKILL"); } else { child.kill("SIGKILL"); }
+        } catch (error) { if (Reflect.get(Object(error), "code") !== "ESRCH") { failure = error instanceof Error ? error : new Error("Cannot kill timed-out Git process group"); } }
         killed = true; settle();
       }, 2000);
     }, remaining);
-    child.once("error", error => {failure = error; code = null; settle();});
-    child.once("close", (exitCode, exitSignal) => {code = exitCode; signal = exitSignal; settle();});
+    child.once("error", error => { failure = error; code = null; settle(); });
+    child.once("close", (exitCode, exitSignal) => { code = exitCode; signal = exitSignal; settle(); });
   });
 }
 
@@ -166,15 +167,17 @@ async function fetchSdkSources(target, git, output, environment = process.env, a
     throw new Error("SDK fetch needs an absolute executable Git and complete pinned origin cohort");
   }
   const parent = fs.realpathSync(path.dirname(output)), destination = path.join(parent, path.basename(output));
-  if (fs.existsSync(destination) || (() => {try {fs.lstatSync(destination); return true;} catch {return false;}})() ||
+  if (fs.existsSync(destination) || (() => {
+    try { fs.lstatSync(destination); return true; } catch { return false; }
+  })() ||
       destination === repo || destination.startsWith(repo + path.sep) || !fs.statSync(parent).isDirectory()) {
     throw new Error("SDK source output must be a new absolute directory outside the repository");
   }
   const tool = fs.realpathSync(git), toolHash = fileHash(tool), recipeFor = dependencies.sourceRecipe || sourceRecipe;
   const recipe = recipeFor(target), fetcherHash = fileHash(__filename);
-  const env = {...sdkSourceEnvironment(environment), GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "https"};
-  const version = spawnSync(tool, ["--version"], {env, encoding: "utf8", timeout: 5000, maxBuffer: 4096});
-  if (version.error || version.status !== 0 || !/^git version \d+\./.test(version.stdout || "")) {throw new Error("SDK fetch tool is not a working Git executable");}
+  const env = { ...sdkSourceEnvironment(environment), GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "https" };
+  const version = spawnSync(tool, [ "--version" ], { env, encoding: "utf8", timeout: 5000, maxBuffer: 4096 });
+  if (version.error || version.status !== 0 || !/^git version \d+\./.test(version.stdout || "")) { throw new Error("SDK fetch tool is not a working Git executable"); }
   const run = dependencies.run || runGit, retryDelaysMs = dependencies.retryDelaysMs || archiveRetryDelaysMs;
   fs.mkdirSync(destination); fs.mkdirSync(path.join(destination, "roots")); fs.mkdirSync(path.join(destination, "logs"));
   const template = path.join(destination, ".empty-git-template"); fs.mkdirSync(template);
@@ -185,59 +188,59 @@ async function fetchSdkSources(target, git, output, environment = process.env, a
   /** @param {keyof typeof origins} name */
   async function one(name) {
     const component = selected[name], origin = origins[name];
-    if (!component) {throw new Error("SDK source cohort changed during fetch: " + name);}
+    if (!component) { throw new Error("SDK source cohort changed during fetch: " + name); }
     const revision = component.revision, root = path.join(destination, "roots", name), log = path.join(destination, "logs", name + ".log"), deadline = Date.now() + 600000;
     fs.mkdirSync(root); roots[name] = root;
     const gitRun = (/** @type {string[]} */ args) => run(tool, args, env, log, deadline);
-    if (fs.readdirSync(template).length) {throw new Error("Git template directory changed during SDK fetch");}
-    await gitRun(["init", "--bare", `--template=${template}`, "--quiet", root]);
-    await gitRun(["-C", root, "remote", "add", "origin", origin]);
+    if (fs.readdirSync(template).length) { throw new Error("Git template directory changed during SDK fetch"); }
+    await gitRun([ "init", "--bare", `--template=${template}`, "--quiet", root ]);
+    await gitRun([ "-C", root, "remote", "add", "origin", origin ]);
     // Only the network step is retried; the fetched revision is still checked below.
     for (let attempt = 1; ; attempt++) {
       try {
-        await gitRun(["-C", root, "fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "origin", revision]);
+        await gitRun([ "-C", root, "fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "origin", revision ]);
         break;
       } catch (error) {
-        if (attempt >= gitFetchAttempts || Date.now() >= deadline) {throw error;}
+        if (attempt >= gitFetchAttempts || Date.now() >= deadline) { throw error; }
         console.error("[native-sdk] Git fetch retry " + attempt + " after a failure: " + name);
         await sleep(retryDelaysMs[attempt - 1] ?? 0);
       }
     }
-    await gitRun(["-C", root, "cat-file", "-e", revision + "^{commit}"]);
+    await gitRun([ "-C", root, "cat-file", "-e", revision + "^{commit}" ]);
     // FETCH_HEAD alone is not cloned by Git-aware SDK producers. Keep the pinned commit
     // reachable (also safe from Git GC) and make a normal offline clone transfer it.
-    await gitRun(["-C", root, "update-ref", "refs/heads/mom-native-source", revision]);
-    await gitRun(["-C", root, "symbolic-ref", "HEAD", "refs/heads/mom-native-source"]);
-    await gitRun(["-C", root, "fsck", "--connectivity-only", "--no-reflogs"]);
+    await gitRun([ "-C", root, "update-ref", "refs/heads/mom-native-source", revision ]);
+    await gitRun([ "-C", root, "symbolic-ref", "HEAD", "refs/heads/mom-native-source" ]);
+    await gitRun([ "-C", root, "fsck", "--connectivity-only", "--no-reflogs" ]);
     const config = readBuildText(path.join(root, "config"), 65536), remote = config.match(/\[remote "origin"\]([\s\S]*?)(?=\n\[|$)/)?.[1];
     if (!/\[core\][\s\S]*?\bbare\s*=\s*true/i.test(config) || remote?.match(/^\s*url\s*=\s*(.*?)\s*$/m)?.[1] !== origin ||
         /partialclone|promisor/i.test(config) || !fs.existsSync(path.join(root, "shallow")) ||
         fs.readdirSync(path.join(root, "objects", "pack")).some(file => file.endsWith(".promisor"))) {
       throw new Error("Fetched SDK Git root is not complete, shallow, and non-promisor: " + name);
     }
-    fetched[name] = {origin, revision, root, gitDirectory: "bare", shallow: true, partialClone: false};
+    fetched[name] = { origin, revision, root, gitDirectory: "bare", shallow: true, partialClone: false };
   }
   async function worker() {
     while (!stopped) {
       const index = next++;
-      if (index >= names.length) {return;}
+      if (index >= names.length) { return; }
       const name = names[index];
-      if (!name) {return;}
-      try {await one(name);} catch (error) {failures.push(error instanceof Error ? error.message : "SDK source fetch failed"); stopped = true;}
+      if (!name) { return; }
+      try { await one(name); } catch (error) { failures.push(error instanceof Error ? error.message : "SDK source fetch failed"); stopped = true; }
     }
   }
-  await Promise.all(Array.from({length: Math.min(4, names.length)}, () => worker()));
-  if (failures.length) {throw new Error(failures.join("\n"));}
+  await Promise.all(Array.from({ length: Math.min(4, names.length) }, () => worker()));
+  if (failures.length) { throw new Error(failures.join("\n")); }
   if (fileHash(tool) !== toolHash || fileHash(__filename) !== fetcherHash ||
       JSON.stringify(recipeFor(target)) !== JSON.stringify(recipe) ||
       names.some(name => fetched[name]?.revision !== selected[name]?.revision)) {
     throw new Error("Git tool, SDK source pins, or preparation recipe changed during fetch");
   }
-  const provenance = {version: 1, target, status: "PASS", networked: true, buildOnly: true, compiled: false, publicationQualified: false,
-    git: {path: tool, sha256: toolHash}, fetcherSha256: fetcherHash,
-    recipe: {sha256: createHash("sha256").update(JSON.stringify(recipe)).digest("hex"), files: recipe.graph}, components: fetched};
-  fs.writeFileSync(path.join(destination, "roots.json"), JSON.stringify(roots, null, 2) + "\n", {flag: "wx"});
-  fs.writeFileSync(path.join(destination, "fetch.json"), JSON.stringify(provenance, null, 2) + "\n", {flag: "wx"});
+  const provenance = { version: 1, target, status: "PASS", networked: true, buildOnly: true, compiled: false, publicationQualified: false,
+    git: { path: tool, sha256: toolHash }, fetcherSha256: fetcherHash,
+    recipe: { sha256: createHash("sha256").update(JSON.stringify(recipe)).digest("hex"), files: recipe.graph }, components: fetched };
+  fs.writeFileSync(path.join(destination, "roots.json"), JSON.stringify(roots, null, 2) + "\n", { flag: "wx" });
+  fs.writeFileSync(path.join(destination, "fetch.json"), JSON.stringify(provenance, null, 2) + "\n", { flag: "wx" });
   return provenance;
 }
 
@@ -254,20 +257,22 @@ function archiveLeaf(value, maximum = 255) {
  * @param {string} output @param {NodeJS.ProcessEnv} environment @param {boolean} allowNetwork
  * @param {PinnedArchiveCohort} cohort */
 async function fetchArchiveCohort(output, environment, allowNetwork, cohort) {
-  const {target, sourceLabel, archiveLabel, specs, pins, maxBytes, timeoutMs, recipeFor, pinSnapshot, fetchImpl,
-    retryDelaysMs = archiveRetryDelaysMs} = cohort;
-  if (!["linux", "win32"].includes(process.platform) || environment["MOM_AOT_BUILD_ONLY"] !== "1" || !allowNetwork) {
+  const { target, sourceLabel, archiveLabel, specs, pins, maxBytes, timeoutMs, recipeFor, pinSnapshot, fetchImpl,
+    retryDelaysMs = archiveRetryDelaysMs } = cohort;
+  if (![ "linux", "win32" ].includes(process.platform) || environment["MOM_AOT_BUILD_ONLY"] !== "1" || !allowNetwork) {
     throw new Error(sourceLabel + " fetch requires Linux/Windows, MOM_AOT_BUILD_ONLY=1, and explicit --allow-network");
   }
   const outputError = sourceLabel + " output must be a new absolute directory outside the repository";
-  if (typeof output !== "string" || !path.isAbsolute(output) || /[\r\n\0]/.test(output)) {throw new Error(outputError);}
+  if (typeof output !== "string" || !path.isAbsolute(output) || /[\r\n\0]/.test(output)) {
+    throw new Error(outputError);
+  }
   const parent = fs.realpathSync(path.dirname(output)), destination = path.join(parent, path.basename(output));
   if (destination !== path.resolve(output) || destination === repo || destination.startsWith(repo + path.sep) ||
-      (() => {try {fs.lstatSync(destination); return true;} catch {return false;}})() || !fs.statSync(parent).isDirectory()) {throw new Error(outputError);}
+      (() => { try { fs.lstatSync(destination); return true; } catch { return false; } })() || !fs.statSync(parent).isDirectory()) { throw new Error(outputError); }
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1) {
     throw new Error(sourceLabel + " fetch limits are invalid");
   }
-  if (typeof fetchImpl !== "function") {throw new Error(sourceLabel + " fetch needs the built-in HTTPS fetch implementation");}
+  if (typeof fetchImpl !== "function") { throw new Error(sourceLabel + " fetch needs the built-in HTTPS fetch implementation"); }
   const names = Object.keys(specs).sort();
   const fileNames = names.map(name => specs[name]?.fileName);
   if (!names.length || !hasExactBuildFields(pins, names) || names.some(name =>
@@ -282,7 +287,7 @@ async function fetchArchiveCohort(output, environment, allowNetwork, cohort) {
   }
   const initialSpecs = JSON.stringify(specs), initialPins = pinSnapshot();
   const recipe = recipeFor(), recipeJson = JSON.stringify(recipe), fetcherHash = fileHash(__filename);
-  fs.mkdirSync(destination, {mode: 0o700});
+  fs.mkdirSync(destination, { mode: 0o700 });
   let staging = "";
   /** @type {Array<{path: string, dev: number, ino: number}>} */ const promoted = [];
   /** @type {Record<string, {path: string, url: string, sha256: string, bytes: number}>} */ const archives = {};
@@ -290,29 +295,29 @@ async function fetchArchiveCohort(output, environment, allowNetwork, cohort) {
   function unlinkIfOwned(file, dev, ino) {
     try {
       const stat = fs.lstatSync(file);
-      if (stat.isFile() && !stat.isSymbolicLink() && stat.dev === dev && stat.ino === ino) {fs.unlinkSync(file);}
-    } catch (error) {if (Reflect.get(Object(error), "code") !== "ENOENT") {throw error;}}
+      if (stat.isFile() && !stat.isSymbolicLink() && stat.dev === dev && stat.ino === ino) { fs.unlinkSync(file); }
+    } catch (error) { if (Reflect.get(Object(error), "code") !== "ENOENT") { throw error; } }
   }
   try {
     staging = fs.mkdtempSync(path.join(destination, ".download-"));
     for (const name of names) {
       const pin = pins[name], spec = specs[name];
-      if (!pin || !spec) {throw new Error(archiveLabel + " cohort changed during fetch: " + name);}
+      if (!pin || !spec) { throw new Error(archiveLabel + " cohort changed during fetch: " + name); }
       const url = spec.url, parsed = new URL(url), approvedOrigins = spec.origins;
       if (parsed.protocol !== "https:" || !approvedOrigins?.includes(parsed.origin) || approvedOrigins.some(origin => {
-        try {const candidate = new URL(origin); return candidate.protocol !== "https:" || candidate.origin !== origin;} catch {return true;}
-      })) {throw new Error(archiveLabel + " URL is outside the approved HTTPS origins: " + name);}
+        try { const candidate = new URL(origin); return candidate.protocol !== "https:" || candidate.origin !== origin; } catch { return true; }
+      })) { throw new Error(archiveLabel + " URL is outside the approved HTTPS origins: " + name); }
       const controller = new AbortController(), timer = setTimeout(() => controller.abort(), timeoutMs);
       const temporary = path.join(staging, spec.fileName), finalPath = path.join(destination, spec.fileName);
       /** Download one attempt into the staging file; only network failures, 429 and 5xx are marked transient. */
       const attempt = async () => {
         let current = parsed;
         for (let redirects = 0; ; redirects++) {
-          const response = await fetchImpl(current.href, {redirect: "manual", signal: controller.signal}).catch(error => {throw transient(error);});
+          const response = await fetchImpl(current.href, { redirect: "manual", signal: controller.signal }).catch(error => { throw transient(error); });
           if (response.status >= 300 && response.status < 400) {
             const location = response.headers?.get("location");
-            try {await response.body?.cancel();} catch { /* discard an untrusted redirect body */ }
-            if (!location || redirects >= maxArchiveRedirects) {throw new Error(archiveLabel + " redirect is missing or excessive: " + name);}
+            try { await response.body?.cancel(); } catch { /* discard an untrusted redirect body */ }
+            if (!location || redirects >= maxArchiveRedirects) { throw new Error(archiveLabel + " redirect is missing or excessive: " + name); }
             const next = new URL(location, current);
             if (next.protocol !== "https:" || !approvedOrigins.includes(next.origin)) {
               throw new Error(archiveLabel + " redirect left its approved HTTPS origin: " + name);
@@ -321,34 +326,34 @@ async function fetchArchiveCohort(output, environment, allowNetwork, cohort) {
             continue;
           }
           if (response.status !== 200 || !response.body) {
-            try {await response.body?.cancel();} catch { /* discard an invalid response body */ }
+            try { await response.body?.cancel(); } catch { /* discard an invalid response body */ }
             const error = new Error(archiveLabel + " download did not return a complete response: " + name + " (HTTP " + response.status + ")");
             throw response.status === 429 || response.status >= 500 ? transient(error) : error;
           }
           if (typeof response.url !== "string" || !response.url || !approvedOrigins.includes(new URL(response.url).origin)) {
-            try {await response.body.cancel();} catch { /* discard an untrusted response body */ }
+            try { await response.body.cancel(); } catch { /* discard an untrusted response body */ }
             throw new Error(archiveLabel + " response left its approved HTTPS origin: " + name);
           }
           const contentLength = response.headers?.get("content-length");
           if (contentLength !== null && contentLength !== undefined) {
             if (!/^(0|[1-9][0-9]*)$/.test(contentLength) || !Number.isSafeInteger(Number(contentLength))) {
-              try {await response.body.cancel();} catch { /* discard a response with invalid metadata */ }
+              try { await response.body.cancel(); } catch { /* discard a response with invalid metadata */ }
               throw new Error(archiveLabel + " has an invalid Content-Length: " + name);
             }
             if (Number(contentLength) > maxBytes) {
-              try {await response.body.cancel();} catch { /* discard an oversized response */ }
+              try { await response.body.cancel(); } catch { /* discard an oversized response */ }
               throw new Error(archiveLabel + " exceeds its configured archive bound: " + name);
             }
           }
           const hash = createHash("sha256"), oversized = new Error(archiveLabel + " exceeds its configured archive bound: " + name);
           let bytes = 0;
-          const limiter = new Transform({transform(chunk, _encoding, callback) {
+          const limiter = new Transform({ transform(chunk, _encoding, callback) {
             bytes += chunk.length;
-            if (bytes > maxBytes) {callback(oversized); return;}
+            if (bytes > maxBytes) { callback(oversized); return; }
             hash.update(chunk); callback(null, chunk);
-          }});
-          await pipeline(Readable.fromWeb(response.body), limiter, fs.createWriteStream(temporary, {flags: "wx", mode: 0o600}),
-            {signal: controller.signal}).catch(error => {throw error === oversized ? error : transient(error);});
+          } });
+          await pipeline(Readable.fromWeb(response.body), limiter, fs.createWriteStream(temporary, { flags: "wx", mode: 0o600 }),
+            { signal: controller.signal }).catch(error => { throw error === oversized ? error : transient(error); });
           const sha256 = hash.digest("hex");
           if (sha256 !== pin.sha256) {
             throw new Error(archiveLabel + " SHA256 differs from its pinned original: " + name +
@@ -357,10 +362,10 @@ async function fetchArchiveCohort(output, environment, allowNetwork, cohort) {
           fs.chmodSync(temporary, 0o444);
           fs.linkSync(temporary, finalPath); // Atomic no-clobber promotion within the new output directory.
           const stat = fs.lstatSync(finalPath);
-          promoted.push({path: finalPath, dev: stat.dev, ino: stat.ino});
+          promoted.push({ path: finalPath, dev: stat.dev, ino: stat.ino });
           fs.unlinkSync(temporary);
-          if (!stat.isFile() || stat.isSymbolicLink() || (stat.mode & 0o222) !== 0) {throw new Error("Promoted " + archiveLabel + " is not read-only: " + name);}
-          return {path: finalPath, url, sha256, bytes};
+          if (!stat.isFile() || stat.isSymbolicLink() || (stat.mode & 0o222) !== 0) { throw new Error("Promoted " + archiveLabel + " is not read-only: " + name); }
+          return { path: finalPath, url, sha256, bytes };
         }
       };
       try {
@@ -369,38 +374,40 @@ async function fetchArchiveCohort(output, environment, allowNetwork, cohort) {
             archives[name] = await attempt();
             break;
           } catch (error) {
-            fs.rmSync(temporary, {force: true});
+            fs.rmSync(temporary, { force: true });
             const delay = retryDelaysMs[retry];
-            if (controller.signal.aborted || delay === undefined || !transientErrors.has(Object(error))) {throw error;}
+            if (controller.signal.aborted || delay === undefined || !transientErrors.has(Object(error))) {
+              throw error;
+            }
             console.error("[native-sdk] " + archiveLabel + " retry " + (retry + 1) + " after a transient failure: " + name);
-            await sleep(delay, undefined, {signal: controller.signal});
+            await sleep(delay, undefined, { signal: controller.signal });
           }
         }
       } catch (error) {
-        if (controller.signal.aborted) {throw new Error(archiveLabel + " component deadline exceeded: " + name, {cause: error});}
+        if (controller.signal.aborted) { throw new Error(archiveLabel + " component deadline exceeded: " + name, { cause: error }); }
         throw error;
-      } finally {clearTimeout(timer);}
+      } finally { clearTimeout(timer); }
     }
     if (fileHash(__filename) !== fetcherHash || JSON.stringify(specs) !== initialSpecs ||
         JSON.stringify(recipeFor()) !== recipeJson || pinSnapshot() !== initialPins) {
       throw new Error(archiveLabel + " fetcher, pins, or recipe changed during download");
     }
-    const provenance = {version: 1, target, status: "PASS", networked: true, buildOnly: true, compiled: false, publicationQualified: false,
-      fetcherSha256: fetcherHash, recipe: {sha256: createHash("sha256").update(recipeJson).digest("hex"), files: recipe.graph}, archives};
+    const provenance = { version: 1, target, status: "PASS", networked: true, buildOnly: true, compiled: false, publicationQualified: false,
+      fetcherSha256: fetcherHash, recipe: { sha256: createHash("sha256").update(recipeJson).digest("hex"), files: recipe.graph }, archives };
     const receipt = path.join(staging, "fetch.json"), receiptTarget = path.join(destination, "fetch.json");
-    fs.writeFileSync(receipt, JSON.stringify(provenance, null, 2) + "\n", {flag: "wx", mode: 0o600});
+    fs.writeFileSync(receipt, JSON.stringify(provenance, null, 2) + "\n", { flag: "wx", mode: 0o600 });
     fs.chmodSync(receipt, 0o444); fs.linkSync(receipt, receiptTarget);
     const receiptStat = fs.lstatSync(receiptTarget);
-    promoted.push({path: receiptTarget, dev: receiptStat.dev, ino: receiptStat.ino});
-    if (!receiptStat.isFile() || receiptStat.isSymbolicLink() || (receiptStat.mode & 0o222) !== 0) {throw new Error(archiveLabel + " fetch receipt is not read-only");}
-    fs.rmSync(staging, {recursive: true});
+    promoted.push({ path: receiptTarget, dev: receiptStat.dev, ino: receiptStat.ino });
+    if (!receiptStat.isFile() || receiptStat.isSymbolicLink() || (receiptStat.mode & 0o222) !== 0) { throw new Error(archiveLabel + " fetch receipt is not read-only"); }
+    fs.rmSync(staging, { recursive: true });
     return provenance;
   } catch (error) {
-    if (staging) {try {fs.rmSync(staging, {recursive: true, force: true});} catch { /* retain the original download error */ }}
+    if (staging) { try { fs.rmSync(staging, { recursive: true, force: true }); } catch { /* retain the original download error */ } }
     for (const file of promoted.reverse()) {
-      try {unlinkIfOwned(file.path, file.dev, file.ino);} catch { /* do not mask the fetch failure */ }
+      try { unlinkIfOwned(file.path, file.dev, file.ino); } catch { /* do not mask the fetch failure */ }
     }
-    try {fs.rmdirSync(destination);} catch { /* preserve anything not created by this fetch */ }
+    try { fs.rmdirSync(destination); } catch { /* preserve anything not created by this fetch */ }
     throw error;
   }
 }
@@ -421,12 +428,12 @@ async function fetchIoArchives(output, environment = process.env, allowNetwork =
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > ioArchiveTimeoutMs) {
     throw new Error("I/O source fetch limits may only be narrowed from their production bounds");
   }
-  const hashes = /** @type {ArchiveHashes} */ (Object.fromEntries(names.map(name => [name, {sha256: pins[name].sha256}])));
+  const hashes = /** @type {ArchiveHashes} */ (Object.fromEntries(names.map(name => [ name, { sha256: pins[name].sha256 }])));
   const catalog = ioArchiveCatalog(hashes), specs = /** @type {ArchiveSpecs} */ (Object.fromEntries(names.map(name =>
-    [name, {...catalog[name], origins: ioArchiveOrigins[name]}])));
-  return fetchArchiveCohort(output, environment, allowNetwork, {target: "io", sourceLabel: "I/O source", archiveLabel: "I/O archive",
+    [ name, { ...catalog[name], origins: ioArchiveOrigins[name] }])));
+  return fetchArchiveCohort(output, environment, allowNetwork, { target: "io", sourceLabel: "I/O source", archiveLabel: "I/O archive",
     specs, pins: hashes, maxBytes, timeoutMs, recipeFor: dependencies.recipe || ioSourceRecipe,
-    pinSnapshot: () => JSON.stringify(pins), fetchImpl: dependencies.fetch || globalThis.fetch});
+    pinSnapshot: () => JSON.stringify(pins), fetchImpl: dependencies.fetch || globalThis.fetch });
 }
 
 /** Pinned original sources needed by the cold LLVM/OpenSSL SDK build; extraction stays separate.
@@ -435,32 +442,32 @@ async function fetchIoArchives(output, environment = process.env, allowNetwork =
  *   recipe?: typeof buildSourceRecipe}} [dependencies] */
 async function fetchBuildArchives(output, environment = process.env, allowNetwork = false, dependencies = {}) {
   const expected = buildArchiveCatalog(dependencies.hashes), names = /** @type {BuildArchiveName[]} */ (Object.keys(expected).sort());
-  const hashes = Object.fromEntries(names.map(name => [name, {sha256: expected[name].sha256}]));
+  const hashes = Object.fromEntries(names.map(name => [ name, { sha256: expected[name].sha256 }]));
   const maxBytes = dependencies.maxBytes ?? maxBuildArchiveBytes, timeoutMs = dependencies.timeoutMs ?? buildArchiveTimeoutMs;
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > maxBuildArchiveBytes ||
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > buildArchiveTimeoutMs) {
     throw new Error("Native SDK source fetch limits may only be narrowed from their production bounds");
   }
-  const specs = /** @type {ArchiveSpecs} */ (Object.fromEntries(names.map(name => [name,
-    {fileName: expected[name].fileName, url: expected[name].url, origins: buildArchiveOrigins}])));
-  return fetchArchiveCohort(output, environment, allowNetwork, {target: "build", sourceLabel: "Native SDK source", archiveLabel: "Native SDK source archive",
+  const specs = /** @type {ArchiveSpecs} */ (Object.fromEntries(names.map(name => [ name,
+    { fileName: expected[name].fileName, url: expected[name].url, origins: buildArchiveOrigins }])));
+  return fetchArchiveCohort(output, environment, allowNetwork, { target: "build", sourceLabel: "Native SDK source", archiveLabel: "Native SDK source archive",
     specs, pins: hashes, maxBytes, timeoutMs, recipeFor: dependencies.recipe || buildSourceRecipe,
-    pinSnapshot: () => JSON.stringify(hashes), fetchImpl: dependencies.fetch || globalThis.fetch});
+    pinSnapshot: () => JSON.stringify(hashes), fetchImpl: dependencies.fetch || globalThis.fetch });
 }
 
 /** Fetch the original Windows OpenSSL archive through the shared bounded cohort path.
  * @param {string} output @param {NodeJS.ProcessEnv} [environment] @param {boolean} [allowNetwork]
  * @param {{fetch?: IoArchiveFetch, hashes?: ArchiveHashes, timeoutMs?: number}} [dependencies] */
 async function fetchWindowsOpenSslArchives(output, environment = process.env, allowNetwork = false, dependencies = {}) {
-  const catalog = windowsOpenSslArchiveCatalog(dependencies.hashes), hashes = {openssl: {sha256: catalog.openssl.sha256}},
+  const catalog = windowsOpenSslArchiveCatalog(dependencies.hashes), hashes = { openssl: { sha256: catalog.openssl.sha256 }},
     timeoutMs = dependencies.timeoutMs ?? buildArchiveTimeoutMs;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > buildArchiveTimeoutMs) {
     throw new Error("Windows OpenSSL source fetch timeout may only be narrowed from its production bound");
   }
-  const specs = {openssl: {...catalog.openssl, origins: buildArchiveOrigins}};
-  return fetchArchiveCohort(output, environment, allowNetwork, {target: "windows-openssl", sourceLabel: "Windows OpenSSL source",
+  const specs = { openssl: { ...catalog.openssl, origins: buildArchiveOrigins }};
+  return fetchArchiveCohort(output, environment, allowNetwork, { target: "windows-openssl", sourceLabel: "Windows OpenSSL source",
     archiveLabel: "OpenSSL source archive", specs, pins: hashes, maxBytes: maxWindowsOpenSslArchiveBytes, timeoutMs,
-    recipeFor: opensslBuildRecipe, pinSnapshot: () => JSON.stringify(hashes), fetchImpl: dependencies.fetch || globalThis.fetch});
+    recipeFor: opensslBuildRecipe, pinSnapshot: () => JSON.stringify(hashes), fetchImpl: dependencies.fetch || globalThis.fetch });
 }
 
 /** Acquire the producer-pinned zstd source archive; extraction/build remain separate.
@@ -469,16 +476,16 @@ async function fetchWindowsOpenSslArchives(output, environment = process.env, al
  * @param {{fetch?: IoArchiveFetch, hashes?: ArchiveHashes, maxBytes?: number, timeoutMs?: number,
  *   recipe?: typeof zstdSourceRecipe}} [dependencies] */
 async function fetchZstdArchive(output, environment = process.env, allowNetwork = false, dependencies = {}) {
-  const catalog = zstdArchiveCatalog(dependencies.hashes), hashes = {zstd: {sha256: catalog["zstd"].sha256}};
+  const catalog = zstdArchiveCatalog(dependencies.hashes), hashes = { zstd: { sha256: catalog["zstd"].sha256 }};
   const maxBytes = dependencies.maxBytes ?? maxZstdArchiveBytes, timeoutMs = dependencies.timeoutMs ?? buildArchiveTimeoutMs;
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > maxZstdArchiveBytes ||
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > buildArchiveTimeoutMs) {
     throw new Error("zstd source fetch limits may only be narrowed from their production bounds");
   }
-  const specs = {zstd: {...catalog["zstd"], origins: buildArchiveOrigins}};
-  return fetchArchiveCohort(output, environment, allowNetwork, {target: "zstd", sourceLabel: "zstd source", archiveLabel: "zstd source archive",
+  const specs = { zstd: { ...catalog["zstd"], origins: buildArchiveOrigins }};
+  return fetchArchiveCohort(output, environment, allowNetwork, { target: "zstd", sourceLabel: "zstd source", archiveLabel: "zstd source archive",
     specs, pins: hashes, maxBytes, timeoutMs, recipeFor: dependencies.recipe || zstdSourceRecipe,
-    pinSnapshot: () => JSON.stringify(hashes), fetchImpl: dependencies.fetch || globalThis.fetch});
+    pinSnapshot: () => JSON.stringify(hashes), fetchImpl: dependencies.fetch || globalThis.fetch });
 }
 
 /** Acquire the pinned glibc sysroot packages from the project's mirror release only.
@@ -486,22 +493,23 @@ async function fetchZstdArchive(output, environment = process.env, allowNetwork 
  * @param {{fetch?: IoArchiveFetch, hashes?: ArchiveHashes}} [dependencies] */
 async function fetchSysrootPackages(output, environment = process.env, allowNetwork = false, dependencies = {}) {
   const catalog = sysrootArchiveCatalog(dependencies.hashes), hashes = /** @type {ArchiveHashes} */ (Object.fromEntries(
-    Object.entries(catalog).map(([name, row]) => [name, {sha256: row.sha256}])));
-  const specs = /** @type {ArchiveSpecs} */ (Object.fromEntries(Object.entries(catalog).map(([name, row]) => [name, {...row, origins: linuxSysrootOrigins}])));
-  return fetchArchiveCohort(output, environment, allowNetwork, {target: "sysroot", sourceLabel: "Linux sysroot input",
+    Object.entries(catalog).map(([ name, row ]) => [ name, { sha256: row.sha256 }])));
+  const specs = /** @type {ArchiveSpecs} */ (Object.fromEntries(Object.entries(catalog).map(([ name, row ]) => [ name, { ...row, origins: linuxSysrootOrigins }])));
+  return fetchArchiveCohort(output, environment, allowNetwork, { target: "sysroot", sourceLabel: "Linux sysroot input",
     archiveLabel: "Linux sysroot package", specs, pins: hashes, maxBytes: maxSysrootArchiveBytes, timeoutMs: buildArchiveTimeoutMs,
-    recipeFor: sysrootSourceRecipe, pinSnapshot: () => JSON.stringify(hashes), fetchImpl: dependencies.fetch || globalThis.fetch});
+    recipeFor: sysrootSourceRecipe, pinSnapshot: () => JSON.stringify(hashes), fetchImpl: dependencies.fetch || globalThis.fetch });
 }
 
 /** Acquire the pinned upstream libdrm release archive from the same mirror release.
  * @param {string} output @param {NodeJS.ProcessEnv} [environment] @param {boolean} [allowNetwork]
  * @param {{fetch?: IoArchiveFetch, hashes?: ArchiveHashes}} [dependencies] */
 async function fetchLibdrmArchive(output, environment = process.env, allowNetwork = false, dependencies = {}) {
-  const catalog = libdrmArchiveCatalog(dependencies.hashes), hashes = {libdrm: {sha256: catalog.libdrm.sha256}};
-  return fetchArchiveCohort(output, environment, allowNetwork, {target: "libdrm", sourceLabel: "libdrm source", archiveLabel: "libdrm source archive",
-    specs: {libdrm: {...catalog.libdrm, origins: linuxSysrootOrigins}}, pins: hashes, maxBytes: maxSysrootArchiveBytes,
+  const catalog = libdrmArchiveCatalog(dependencies.hashes), hashes = { libdrm: { sha256: catalog.libdrm.sha256 }};
+  return fetchArchiveCohort(output, environment, allowNetwork, { target: "libdrm", sourceLabel: "libdrm source", archiveLabel: "libdrm source archive",
+    specs: { libdrm: { ...catalog.libdrm, origins: linuxSysrootOrigins }}, pins: hashes,
+    maxBytes: maxSysrootArchiveBytes,
     timeoutMs: buildArchiveTimeoutMs, recipeFor: libdrmBuildRecipe, pinSnapshot: () => JSON.stringify(hashes),
-    fetchImpl: dependencies.fetch || globalThis.fetch});
+    fetchImpl: dependencies.fetch || globalThis.fetch });
 }
 
 /** Acquire only the selected vendor compiler archive cohort, using the existing bounded
@@ -511,16 +519,16 @@ async function fetchLibdrmArchive(output, environment = process.env, allowNetwor
  *   recipe?: typeof nvrtcSourceRecipe}} [dependencies] */
 async function fetchNvrtcArchives(platform, output, environment = process.env, allowNetwork = false, dependencies = {}) {
   const cohort = dependencies.cohort === undefined ? platform : dependencies.cohort, catalog = nvrtcArchiveCatalog(platform, dependencies.hashes, cohort);
-  const hashes = Object.fromEntries(Object.entries(catalog).map(([name, item]) => [name, {sha256: item.sha256}]));
+  const hashes = Object.fromEntries(Object.entries(catalog).map(([ name, item ]) => [ name, { sha256: item.sha256 }]));
   const maxBytes = dependencies.maxBytes ?? maxNvrtcArchiveBytes, timeoutMs = dependencies.timeoutMs ?? buildArchiveTimeoutMs;
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > maxNvrtcArchiveBytes ||
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > buildArchiveTimeoutMs) {
     throw new Error("NVRTC vendor input limits may only be narrowed from their production bounds");
   }
-  const specs = Object.fromEntries(Object.entries(catalog).map(([name, item]) => [name, {...item, origins: [nvrtcArchiveOrigin]}]));
-  return fetchArchiveCohort(output, environment, allowNetwork, {target: "nvrtc-" + cohort, sourceLabel: "NVRTC vendor input",
+  const specs = Object.fromEntries(Object.entries(catalog).map(([ name, item ]) => [ name, { ...item, origins: [ nvrtcArchiveOrigin ]}]));
+  return fetchArchiveCohort(output, environment, allowNetwork, { target: "nvrtc-" + cohort, sourceLabel: "NVRTC vendor input",
     archiveLabel: "NVRTC vendor archive", specs, pins: hashes, maxBytes, timeoutMs, recipeFor: dependencies.recipe || nvrtcSourceRecipe,
-    pinSnapshot: () => JSON.stringify(hashes), fetchImpl: dependencies.fetch || globalThis.fetch});
+    pinSnapshot: () => JSON.stringify(hashes), fetchImpl: dependencies.fetch || globalThis.fetch });
 }
 
 /** Keep OS-specific compiler pins distinct. Only fixture digests may be substituted;
@@ -529,29 +537,29 @@ async function fetchNvrtcArchives(platform, output, environment = process.env, a
  * @param {"linux" | "windows"} platform @param {ArchiveHashes} [hashes] @param {"linux" | "windows" | "linux-12.6"} [cohort]
  * @returns {Record<string, {fileName: string, sha256: string, url: string}>} */
 function nvrtcArchiveCatalog(platform, hashes, cohort = platform) {
-  if (platform !== "linux" && platform !== "windows") {throw new Error("NVRTC vendor input target must be linux or windows");}
-  const {nvrtcCohortInfo} = require("./probe-static-nvrtc"), pins = nvrtcCohortInfo(platform, cohort), names = Object.keys(pins.archives).sort();
+  if (platform !== "linux" && platform !== "windows") { throw new Error("NVRTC vendor input target must be linux or windows"); }
+  const { nvrtcCohortInfo } = require("./probe-static-nvrtc"), pins = nvrtcCohortInfo(platform, cohort), names = Object.keys(pins.archives).sort();
   if (hashes && (!hasExactBuildFields(hashes, names) ||
       names.some(name => !/^[0-9a-f]{64}$/.test(hashes[name]?.sha256 || "")))) {
     throw new Error("NVRTC vendor fetch needs the exact pinned compiler archive cohort");
   }
-  return Object.fromEntries(Object.entries(pins.archives).map(([name, pin]) => [name, {...pin, sha256: hashes?.[name]?.sha256 || pin.sha256,
-    url: `${nvrtcArchiveOrigin}/compute/cuda/redist/${name === "nvrtc" ? "cuda_nvrtc" : "libnvptxcompiler"}/${platform}-x86_64/${pin.fileName}`} ]));
+  return Object.fromEntries(Object.entries(pins.archives).map(([ name, pin ]) => [ name, { ...pin, sha256: hashes?.[name]?.sha256 || pin.sha256,
+    url: `${nvrtcArchiveOrigin}/compute/cuda/redist/${name === "nvrtc" ? "cuda_nvrtc" : "libnvptxcompiler"}/${platform}-x86_64/${pin.fileName}` }]));
 }
 
 /** Canonical source archive cohort; test seams may replace digests but not names or URLs.
  * @param {ArchiveHashes} [hashes] @returns {Record<BuildArchiveName, {fileName: string, sha256: string, url: string}>} */
 function buildArchiveCatalog(hashes) {
   const canonical = /** @type {Record<BuildArchiveName, {fileName: string, sha256: string, url: string}>} */ ({
-    llvm: {fileName: llvmArchiveName, sha256: llvmArchiveSha256, url: buildArchiveUrls.llvm},
-    openssl: {fileName: "openssl-" + opensslPin.version + ".tar.gz", sha256: opensslPin.sha256, url: buildArchiveUrls.openssl},
+    llvm: { fileName: llvmArchiveName, sha256: llvmArchiveSha256, url: buildArchiveUrls.llvm },
+    openssl: { fileName: "openssl-" + opensslPin.version + ".tar.gz", sha256: opensslPin.sha256, url: buildArchiveUrls.openssl },
   });
-  if (!hashes) {return canonical;}
+  if (!hashes) { return canonical; }
   const names = /** @type {BuildArchiveName[]} */ (Object.keys(canonical).sort());
   if (!hasExactBuildFields(hashes, names) || names.some(name => !/^[0-9a-f]{64}$/.test(hashes[name]?.sha256 || ""))) {
     throw new Error("Native SDK source fetch needs the exact pinned LLVM/OpenSSL archive cohort");
   }
-  const result = Object.fromEntries(names.map(name => [name, {...canonical[name], sha256: hashes[name]?.sha256 || ""}]));
+  const result = Object.fromEntries(names.map(name => [ name, { ...canonical[name], sha256: hashes[name]?.sha256 || "" }]));
   return /** @type {Record<BuildArchiveName, {fileName: string, sha256: string, url: string}>} */ (result);
 }
 
@@ -561,8 +569,8 @@ function windowsOpenSslArchiveCatalog(hashes) {
   if (hashes && (Object.keys(hashes).join(",") !== "openssl" || !/^[0-9a-f]{64}$/.test(hashes["openssl"]?.sha256 || ""))) {
     throw new Error("Windows OpenSSL source fetch needs its exact pinned archive cohort");
   }
-  return {openssl: {fileName: "openssl-" + opensslPin.version + ".tar.gz", sha256: hashes?.["openssl"]?.sha256 || opensslPin.sha256,
-    url: buildArchiveUrls.openssl}};
+  return { openssl: { fileName: "openssl-" + opensslPin.version + ".tar.gz", sha256: hashes?.["openssl"]?.sha256 || opensslPin.sha256,
+    url: buildArchiveUrls.openssl }};
 }
 
 /** Share the canonical I/O names and origins between acquisition and offline admission.
@@ -574,8 +582,8 @@ function ioArchiveCatalog(hashes) {
       names.some(name => !/^[0-9a-f]{64}$/.test(hashes[name]?.sha256 || "")))) {
     throw new Error("I/O source fetch needs the exact pinned libuv/zlib archive cohort");
   }
-  return Object.fromEntries(names.map(name => [name, {fileName: ioPins[name].directory + ".tar.gz",
-    sha256: hashes?.[name]?.sha256 || ioPins[name].sha256, url: ioArchiveUrls[name]}]));
+  return Object.fromEntries(names.map(name => [ name, { fileName: ioPins[name].directory + ".tar.gz",
+    sha256: hashes?.[name]?.sha256 || ioPins[name].sha256, url: ioArchiveUrls[name] }]));
 }
 
 /** All archive cohorts use the same bounded receipt, identity and race checks. Keep this
@@ -588,14 +596,14 @@ function verifyArchiveCohort(output, target, catalog, recipeFor, maximum) {
   if (typeof output !== "string" || !path.isAbsolute(output) || /[\r\n\0]/.test(output)) {
     throw new Error("Native SDK source verification needs an absolute output directory");
   }
-  const directory = path.resolve(output), directoryStat = fs.lstatSync(directory, {bigint: true});
-  if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) {throw new Error("Native SDK source output must be a real directory");}
+  const directory = path.resolve(output), directoryStat = fs.lstatSync(directory, { bigint: true });
+  if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) { throw new Error("Native SDK source output must be a real directory"); }
   const canonicalDirectory = fs.realpathSync(directory);
   if (canonicalDirectory !== directory || directory === repo || directory.startsWith(repo + path.sep)) {
     throw new Error("Native SDK source output must be canonical and outside the repository");
   }
-  const entries = Object.entries(catalog).sort(([left], [right]) => left.localeCompare(right)), names = entries.map(([name]) => name);
-  const expectedFiles = ["fetch.json", ...entries.map(([, item]) => item.fileName)].sort();
+  const entries = Object.entries(catalog).sort(([ left ], [ right ]) => left.localeCompare(right)), names = entries.map(([ name ]) => name);
+  const expectedFiles = [ "fetch.json", ...entries.map(([ , item ]) => item.fileName) ].sort();
   if (!isDeepStrictEqual(fs.readdirSync(directory).sort(), expectedFiles)) {
     throw new Error("Native SDK source output must contain only its receipt and pinned archive cohort");
   }
@@ -618,7 +626,7 @@ function verifyArchiveCohort(output, target, catalog, recipeFor, maximum) {
   if (!graph || typeof graph !== "object" || Array.isArray(graph) ||
       !isDeepStrictEqual(Object.keys(graph).sort(), Object.keys(recipe.graph).sort()) ||
       Object.values(graph).some(value => typeof value !== "string" || !/^[0-9a-f]{64}$/.test(value)) ||
-      receipt.recipe.sha256 !== createHash("sha256").update(JSON.stringify({files: {}, graph})).digest("hex")) {
+      receipt.recipe.sha256 !== createHash("sha256").update(JSON.stringify({ files: {}, graph })).digest("hex")) {
     throw new Error("Native SDK source receipt has stale builder recipe provenance");
   }
   if (!receipt.archives || !hasExactBuildFields(receipt.archives, names)) {
@@ -626,27 +634,27 @@ function verifyArchiveCohort(output, target, catalog, recipeFor, maximum) {
   }
 
   /** @type {[string, import("node:fs").BigIntStats, string][]} */
-  const snapshots = [[receiptPath, verifiedReceipt.snapshot, "fetch receipt"]];
-  for (const [name, expected] of entries) {
+  const snapshots = [[ receiptPath, verifiedReceipt.snapshot, "fetch receipt" ]];
+  for (const [ name, expected ] of entries) {
     const archive = receipt.archives[name], file = path.join(canonicalDirectory, expected.fileName);
     const before = readonlyArchiveStat(file, name, maximum);
     if (!archive || archive.path !== file || archive.url !== expected.url || archive.sha256 !== expected.sha256 ||
         !Number.isSafeInteger(archive.bytes) || BigInt(archive.bytes) !== before.size) {
       throw new Error("Native SDK source receipt metadata does not match the pinned " + name + " archive");
     }
-    if (fileHash(file) !== expected.sha256) {throw new Error("Native SDK source archive digest differs from its pin: " + name);}
+    if (fileHash(file) !== expected.sha256) { throw new Error("Native SDK source archive digest differs from its pin: " + name); }
     const after = readonlyArchiveStat(file, name, maximum);
     if (!sameFileIdentity(before, after)) {
       throw new Error("Native SDK source archive changed during verification: " + name);
     }
-    snapshots.push([file, before, name]);
+    snapshots.push([ file, before, name ]);
   }
-  for (const [file, snapshot, label] of snapshots) {
+  for (const [ file, snapshot, label ] of snapshots) {
     if (!sameFileIdentity(snapshot, readonlyArchiveStat(file, label, maximum))) {
       throw new Error("Native SDK source " + label + " changed during verification");
     }
   }
-  const directoryAfter = fs.lstatSync(directory, {bigint: true});
+  const directoryAfter = fs.lstatSync(directory, { bigint: true });
   if (!directoryAfter.isDirectory() || directoryAfter.isSymbolicLink() || !sameFileIdentity(directoryStat, directoryAfter) ||
       !isDeepStrictEqual(fs.readdirSync(directory).sort(), expectedFiles)) {
     throw new Error("Native SDK source output changed during verification");
@@ -711,8 +719,8 @@ function verifyNvrtcArchives(platform, output, dependencies = {}) {
 
 /** @template T @param {T} value @returns {T} */
 function freezeTree(value) {
-  if (!value || typeof value !== "object" || Object.isFrozen(value)) {return value;}
-  for (const item of Object.values(/** @type {Record<string, unknown>} */ (value))) {freezeTree(item);}
+  if (!value || typeof value !== "object" || Object.isFrozen(value)) { return value; }
+  for (const item of Object.values(/** @type {Record<string, unknown>} */ (value))) { freezeTree(item); }
   return /** @type {T} */ (Object.freeze(value));
 }
 
@@ -725,8 +733,8 @@ function safeRelativeSdkPath(value) {
 /** Validate the maintained lock before it can drive URLs, receipt names or output paths. */
 function validateWindowsHostSdkLock() {
   const lock = /** @type {WindowsHostSdkLock} */ (windowsHostLock);
-  const expectedRoots = ["sdk/include/ucrt", "sdk/include/shared", "sdk/include/um", "sdk/include/winrt",
-    "sdk/lib/ucrt", "sdk/lib/um", "msvc/include", "msvc/lib"];
+  const expectedRoots = [ "sdk/include/ucrt", "sdk/include/shared", "sdk/include/um", "sdk/include/winrt",
+    "sdk/lib/ucrt", "sdk/lib/um", "msvc/include", "msvc/lib" ];
   const lockHash = lock?.sourceCatalog?.sha256;
   if (!lock || lock.version !== 1 || lock.target !== "windows-host" || !/^[0-9a-f]{64}$/.test(lockHash || "") ||
       !Number.isSafeInteger(lock.sourceCatalog.bytes) || lock.sourceCatalog.bytes < 1 ||
@@ -750,12 +758,12 @@ function validateWindowsHostSdkLock() {
       throw new Error("Windows host-SDK archive URL is outside the pinned vendor origin: " + key);
     }
     const localName = row.fileName.toLowerCase();
-    if (localNames.has(localName)) {throw new Error("Windows host-SDK archive filename collides: " + row.fileName);}
+    if (localNames.has(localName)) { throw new Error("Windows host-SDK archive filename collides: " + row.fileName); }
     localNames.add(localName);
   }
-  if (!packageKeys.length || !cabinetKeys.length) {throw new Error("Windows host-SDK archive lock is empty");}
-  for (const [key, row] of Object.entries(lock.packages)) {
-    if (!row || (row.format !== "vsix" && row.format !== "msi")) {throw new Error("Windows host-SDK package format is invalid: " + key);}
+  if (!packageKeys.length || !cabinetKeys.length) { throw new Error("Windows host-SDK archive lock is empty"); }
+  for (const [ key, row ] of Object.entries(lock.packages)) {
+    if (!row || (row.format !== "vsix" && row.format !== "msi")) { throw new Error("Windows host-SDK package format is invalid: " + key); }
     validateArchive(key, row, row.format);
   }
   const selectedPackages = new Set();
@@ -767,8 +775,8 @@ function validateWindowsHostSdkLock() {
         !expectedRoots.some(root => selection.destinationPrefix === root || selection.destinationPrefix.startsWith(root + "/"))) {
       throw new Error("Windows host-SDK package selection escapes its fixed source roots");
     }
-    const signature = [selection.package, selection.sourcePrefix, selection.destinationPrefix, selection.kind].join("\0");
-    if (selectionKeys.has(signature)) {throw new Error("Windows host-SDK package selection is duplicated");}
+    const signature = [ selection.package, selection.sourcePrefix, selection.destinationPrefix, selection.kind ].join("\0");
+    if (selectionKeys.has(signature)) { throw new Error("Windows host-SDK package selection is duplicated"); }
     selectionKeys.add(signature); selectedPackages.add(selection.package);
     selectedRoots.add(expectedRoots.find(root => selection.destinationPrefix === root || selection.destinationPrefix.startsWith(root + "/")));
   }
@@ -782,29 +790,29 @@ function validateWindowsHostSdkLock() {
   const relations = new Map();
   for (const msiKey of msiKeys) {
     const msi = lock.packages[msiKey], mediaRows = lock.msiCabinets[msiKey];
-    if (!msi || !mediaRows) {throw new Error("Windows host-SDK MSI package mapping is incomplete: " + msiKey);}
+    if (!msi || !mediaRows) { throw new Error("Windows host-SDK MSI package mapping is incomplete: " + msiKey); }
     const seenDisks = new Set();
     for (const relation of mediaRows) {
       if (!relation || typeof relation.diskId !== "string" || !/^\d+$/.test(relation.diskId) || seenDisks.has(relation.diskId) ||
-          !lock.cabinets[relation.cabinet]) {throw new Error("Windows host-SDK MSI Media relation is malformed: " + msiKey);}
+          !lock.cabinets[relation.cabinet]) { throw new Error("Windows host-SDK MSI Media relation is malformed: " + msiKey); }
       seenDisks.add(relation.diskId);
       const key = relation.cabinet, cabinet = lock.cabinets[key];
       if (!cabinet || cabinet.msiKey !== msiKey || cabinet.diskId !== relation.diskId || cabinet.id !== msi.id ||
-          cabinet.version !== msi.version) {throw new Error("Windows host-SDK CAB does not match its pinned MSI Media row: " + key);}
+          cabinet.version !== msi.version) { throw new Error("Windows host-SDK CAB does not match its pinned MSI Media row: " + key); }
       relations.set(key, (relations.get(key) || 0) + 1);
     }
-    if (!seenDisks.size) {throw new Error("Windows host-SDK MSI has no pinned CAB Media rows: " + msiKey);}
+    if (!seenDisks.size) { throw new Error("Windows host-SDK MSI has no pinned CAB Media rows: " + msiKey); }
   }
-  for (const [key, row] of Object.entries(lock.cabinets)) {
+  for (const [ key, row ] of Object.entries(lock.cabinets)) {
     validateArchive(key, row, "cab");
-    if (relations.get(key) !== 1) {throw new Error("Windows host-SDK CAB is missing or multiply linked to MSI Media: " + key);}
+    if (relations.get(key) !== 1) { throw new Error("Windows host-SDK CAB is missing or multiply linked to MSI Media: " + key); }
   }
   return lock;
 }
 
 /** Return the immutable package/member selector lock (not an SDK admission receipt).
  * @returns {Readonly<WindowsHostSdkLock>} */
-function windowsHostSdkCatalog() {return freezeTree(validateWindowsHostSdkLock());}
+function windowsHostSdkCatalog() { return freezeTree(validateWindowsHostSdkLock()); }
 
 /** Flatten only the fixed package and CAB rows into the generic immutable-archive contract.
  * Test seams may replace digests only; filenames, URLs and origins stay lock-owned.
@@ -812,23 +820,23 @@ function windowsHostSdkCatalog() {return freezeTree(validateWindowsHostSdkLock()
  * @returns {Record<string, {fileName: string, sha256: string, url: string}>} */
 function windowsHostSdkArchiveCatalog(hashes) {
   const lock = windowsHostSdkCatalog(), rows = new Map();
-  for (const [key, row] of Object.entries(lock.packages)) {rows.set("package." + key, row);}
-  for (const [key, row] of Object.entries(lock.cabinets)) {rows.set("cab." + key, row);}
-  const names = [...rows.keys()].sort();
+  for (const [ key, row ] of Object.entries(lock.packages)) { rows.set("package." + key, row); }
+  for (const [ key, row ] of Object.entries(lock.cabinets)) { rows.set("cab." + key, row); }
+  const names = [ ...rows.keys() ].sort();
   if (hashes && (!hasExactBuildFields(hashes, names) ||
       names.some(name => !/^[0-9a-f]{64}$/.test(hashes[name]?.sha256 || "")))) {
     throw new Error("Windows host-SDK fetch needs the exact pinned package/CAB cohort");
   }
   return Object.fromEntries(names.map(key => {
     const row = rows.get(key);
-    if (!row) {throw new Error("Windows host-SDK archive lock changed while building its catalog");}
-    return [key, {fileName: row.fileName, url: row.url, sha256: hashes?.[key]?.sha256 || row.sha256}];
+    if (!row) { throw new Error("Windows host-SDK archive lock changed while building its catalog"); }
+    return [ key, { fileName: row.fileName, url: row.url, sha256: hashes?.[key]?.sha256 || row.sha256 }];
   }));
 }
 
 /** Bind this acquisition lock, not its later extraction/build consumers. */
 function windowsHostSdkSourceRecipe() {
-  return sourceInputs(repo, [], ["runtime/windows-host-sdk.json", "scripts/build-source-inputs.js"]);
+  return sourceInputs(repo, [], [ "runtime/windows-host-sdk.json", "scripts/build-source-inputs.js" ]);
 }
 
 /** Fetch the fixed Windows host-SDK archive cohort; this does not extract/install/admit an SDK.
@@ -836,13 +844,13 @@ function windowsHostSdkSourceRecipe() {
  * @param {{fetch?: IoArchiveFetch, hashes?: ArchiveHashes}} [dependencies] */
 async function fetchWindowsHostSdkArchives(output, environment = process.env, allowNetwork = false, dependencies = {}) {
   const catalog = windowsHostSdkArchiveCatalog(dependencies.hashes), hashes = /** @type {ArchiveHashes} */ (Object.fromEntries(
-    Object.entries(catalog).map(([name, row]) => [name, {sha256: row.sha256}])));
-  const specs = /** @type {ArchiveSpecs} */ (Object.fromEntries(Object.entries(catalog).map(([name, row]) =>
-    [name, {...row, origins: [windowsHostOrigin]}])));
-  return fetchArchiveCohort(output, environment, allowNetwork, {target: "windows-host", sourceLabel: "Windows host-SDK input",
+    Object.entries(catalog).map(([ name, row ]) => [ name, { sha256: row.sha256 }])));
+  const specs = /** @type {ArchiveSpecs} */ (Object.fromEntries(Object.entries(catalog).map(([ name, row ]) =>
+    [ name, { ...row, origins: [ windowsHostOrigin ]}])));
+  return fetchArchiveCohort(output, environment, allowNetwork, { target: "windows-host", sourceLabel: "Windows host-SDK input",
     archiveLabel: "Windows host-SDK payload", specs, pins: hashes, maxBytes: maxWindowsHostArchiveBytes,
     timeoutMs: buildArchiveTimeoutMs, recipeFor: windowsHostSdkSourceRecipe, pinSnapshot: () => JSON.stringify(hashes),
-    fetchImpl: dependencies.fetch || globalThis.fetch});
+    fetchImpl: dependencies.fetch || globalThis.fetch });
 }
 
 /** Verify the acquired Windows host-SDK package/CAB bytes without network, extraction, or admission.
@@ -854,7 +862,7 @@ function verifyWindowsHostSdkArchives(output, dependencies = {}) {
 
 /** @param {string} file @param {string} label @param {number} maximum @returns {import("node:fs").BigIntStats} */
 function readonlyArchiveStat(file, label, maximum) {
-  const stat = fs.lstatSync(file, {bigint: true});
+  const stat = fs.lstatSync(file, { bigint: true });
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n || (stat.mode & 0o222n) !== 0n || stat.size < 1n || stat.size > BigInt(maximum)) {
     throw new Error("Native SDK source " + label + " must be a bounded, read-only, single-link regular file");
   }
@@ -873,54 +881,54 @@ function readReadonlyArchiveReceipt(file) {
   const pathStat = readonlyArchiveStat(file, "fetch receipt", 1 << 20), flags = fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOFOLLOW || 0);
   const fd = fs.openSync(file, flags);
   try {
-    const before = fs.fstatSync(fd, {bigint: true});
+    const before = fs.fstatSync(fd, { bigint: true });
     if (!before.isFile() || !sameFileIdentity(pathStat, before) || before.size < 1n || before.size > (1n << 20n)) {
       throw new Error("Native SDK source fetch receipt changed before reading");
     }
     const data = Buffer.alloc(Number(before.size) + 1); let size = 0;
-    for (let count; size < data.length && (count = fs.readSync(fd, data, size, data.length - size, null));) {size += count;}
-    const after = fs.fstatSync(fd, {bigint: true}), pathAfter = readonlyArchiveStat(file, "fetch receipt", 1 << 20);
+    for (let count; size < data.length && (count = fs.readSync(fd, data, size, data.length - size, null));) { size += count; }
+    const after = fs.fstatSync(fd, { bigint: true }), pathAfter = readonlyArchiveStat(file, "fetch receipt", 1 << 20);
     if (BigInt(size) !== before.size || !sameFileIdentity(before, after) || !sameFileIdentity(before, pathAfter)) {
       throw new Error("Native SDK source fetch receipt changed during verification");
     }
-    return {receipt: JSON.parse(data.subarray(0, size).toString("utf8")), snapshot: before};
-  } finally {fs.closeSync(fd);}
+    return { receipt: JSON.parse(data.subarray(0, size).toString("utf8")), snapshot: before };
+  } finally { fs.closeSync(fd); }
 }
 
 /** Archive mode's recipe binds the external pins to this acquisition contract. */
 function ioSourceRecipe() {
-  return sourceInputs(repo, [], ["scripts/build-native-io.js", "scripts/build-source-inputs.js"]);
+  return sourceInputs(repo, [], [ "scripts/build-native-io.js", "scripts/build-source-inputs.js" ]);
 }
 
 /** Bind source-pin definitions, not downstream LLVM build policy. Compiled SDK receipts
  * track their own full recipes; Windows configure changes cannot invalidate Linux sources. */
 function buildSourceRecipe() {
-  return sourceInputs(repo, [], ["scripts/native-llvm-sdk.js", "scripts/build-native-openssl.js", "scripts/build-source-inputs.js"]);
+  return sourceInputs(repo, [], [ "scripts/native-llvm-sdk.js", "scripts/build-native-openssl.js", "scripts/build-source-inputs.js" ]);
 }
 
 /** Bind vendor pins and the existing compiler proof recipe; no claim of source rebuild. */
 function nvrtcSourceRecipe() {
-  return sourceInputs(repo, [], ["scripts/probe-static-nvrtc.js", "scripts/build-source-inputs.js"]);
+  return sourceInputs(repo, [], [ "scripts/probe-static-nvrtc.js", "scripts/build-source-inputs.js" ]);
 }
 
 /** Bind the original zstd source archive to the same producer recipe used by SDK admission. */
-function zstdSourceRecipe() {return zstdBuildRecipe();}
+function zstdSourceRecipe() { return zstdBuildRecipe(); }
 
 /** Bind the sysroot pins, not the producers that later compile against the prepared tree. */
 function sysrootSourceRecipe() {
-  return sourceInputs(repo, [], ["scripts/native-linux-sysroot.js", "scripts/build-source-inputs.js"]);
+  return sourceInputs(repo, [], [ "scripts/native-linux-sysroot.js", "scripts/build-source-inputs.js" ]);
 }
 
 /** Package files keep their mirrored asset names, keyed by the asset's package stem (libstdcxx-14-dev);
  * fixture seams replace only digests. @param {ArchiveHashes} [hashes]
  * @returns {Record<string, {fileName: string, sha256: string, url: string}>} */
 function sysrootArchiveCatalog(hashes) {
-  const rows = linuxSysrootPackages.map(row => ({...row, key: row.asset.split("_")[0] || ""})), names = rows.map(row => row.key).sort();
+  const rows = linuxSysrootPackages.map(row => ({ ...row, key: row.asset.split("_")[0] || "" })), names = rows.map(row => row.key).sort();
   if (hashes && (!hasExactBuildFields(hashes, names) || names.some(name => !/^[0-9a-f]{64}$/.test(hashes[name]?.sha256 || "")))) {
     throw new Error("Linux sysroot fetch needs the exact pinned package cohort");
   }
-  return Object.fromEntries(rows.map(row => [row.key, {fileName: row.asset,
-    sha256: hashes?.[row.key]?.sha256 || row.sha256, url: linuxSysrootRelease + row.asset}]));
+  return Object.fromEntries(rows.map(row => [ row.key, { fileName: row.asset,
+    sha256: hashes?.[row.key]?.sha256 || row.sha256, url: linuxSysrootRelease + row.asset }]));
 }
 
 /** @param {ArchiveHashes} [hashes] */
@@ -928,7 +936,7 @@ function libdrmArchiveCatalog(hashes) {
   if (hashes && (Object.keys(hashes).join(",") !== "libdrm" || !/^[0-9a-f]{64}$/.test(hashes["libdrm"]?.sha256 || ""))) {
     throw new Error("libdrm source fetch needs the exact pinned archive cohort");
   }
-  return {libdrm: {fileName: libdrmPin.fileName, sha256: hashes?.["libdrm"]?.sha256 || libdrmPin.sha256, url: libdrmPin.url}};
+  return { libdrm: { fileName: libdrmPin.fileName, sha256: hashes?.["libdrm"]?.sha256 || libdrmPin.sha256, url: libdrmPin.url }};
 }
 
 /** Keep the one-source archive's public name and release URL fixed; fixture seams replace only its digest.
@@ -937,20 +945,21 @@ function zstdArchiveCatalog(hashes) {
   if (hashes && (Object.keys(hashes).join(",") !== "zstd" || !/^[0-9a-f]{64}$/.test(hashes["zstd"]?.sha256 || ""))) {
     throw new Error("zstd source fetch needs the exact pinned archive cohort");
   }
-  return {zstd: {fileName: "zstd-" + zstdPin.version + ".tar.gz", sha256: hashes?.["zstd"]?.sha256 || zstdPin.sha256, url: zstdArchiveUrl}};
+  return { zstd: { fileName: "zstd-" + zstdPin.version + ".tar.gz", sha256: hashes?.["zstd"]?.sha256 || zstdPin.sha256, url: zstdArchiveUrl }};
 }
 
 if (require.main === module) {
   (async () => {
     try {
-      const [target = "", first, second, permission, ...extra] = process.argv.slice(2);
+      const [ target = "", first, second, permission, ...extra ] = process.argv.slice(2);
       const verify = target.startsWith("verify-"), name = verify ? target.slice(7) : target;
       const archives = /** @type {const} */ ([
-        ["build", fetchBuildArchives, verifyBuildArchives], ["io", fetchIoArchives, verifyIoArchives],
-        ["libdrm", fetchLibdrmArchive, verifyLibdrmArchive], ["sysroot", fetchSysrootPackages, verifySysrootPackages],
-        ["windows-host-sdk", fetchWindowsHostSdkArchives, verifyWindowsHostSdkArchives], ["zstd", fetchZstdArchive, verifyZstdArchive],
+        [ "build", fetchBuildArchives, verifyBuildArchives ], [ "io", fetchIoArchives, verifyIoArchives ],
+        [ "libdrm", fetchLibdrmArchive, verifyLibdrmArchive ],
+        [ "sysroot", fetchSysrootPackages, verifySysrootPackages ],
+        [ "windows-host-sdk", fetchWindowsHostSdkArchives, verifyWindowsHostSdkArchives ], [ "zstd", fetchZstdArchive, verifyZstdArchive ],
       ]);
-      const archive = archives.find(([key]) => key === name);
+      const archive = archives.find(([ key ]) => key === name);
       const nvrtc = /^nvrtc-(linux-12\.6|linux|windows)$/.test(name);
       if (archive || nvrtc) {
         // Offline verification takes only the directory. Fetching also requires an explicit network opt-in.
@@ -959,33 +968,33 @@ if (require.main === module) {
           throw new Error("Usage: fetch-native-sdk-sources.js " + command + (verify ? " /absolute/source-output" : " /new/absolute/output --allow-network"));
         }
         if (archive) {
-          const [, fetch, admit] = archive;
-          if (verify) {admit(first);} else {await fetch(first, process.env, true);}
+          const [ , fetch, admit ] = archive;
+          if (verify) { admit(first); } else { await fetch(first, process.env, true); }
         } else {
           const cohort = /** @type {"linux" | "windows" | "linux-12.6"} */ (name.slice(6)),
             platform = cohort === "linux-12.6" ? "linux" : cohort;
           if (verify) {
-            verifyNvrtcArchives(platform, first, {cohort});
+            verifyNvrtcArchives(platform, first, { cohort });
           } else {
-            await fetchNvrtcArchives(platform, first, process.env, true, {cohort});
+            await fetchNvrtcArchives(platform, first, process.env, true, { cohort });
           }
         }
         console.log(`[native-sdk] ${verify ? "Verified" : "Fetched"} pinned ${name} archives. No extraction or compilation.`);
       } else {
-        if (!["linux", "windows", "compiler", "hermes", "acpp", "rocm"].includes(target) || !first || !second || permission !== "--allow-network" || extra.length) {
+        if (![ "linux", "windows", "compiler", "hermes", "acpp", "rocm" ].includes(target) || !first || !second || permission !== "--allow-network" || extra.length) {
           throw new Error("Usage: fetch-native-sdk-sources.js linux|windows|compiler|hermes|acpp|rocm /absolute/git /new/absolute/output --allow-network" +
             " | <archive> /new/absolute/output --allow-network | verify-<archive> /absolute/source-output. Archives: " +
-            archives.map(([key]) => key).join(", ") + ", nvrtc-linux, nvrtc-linux-12.6, nvrtc-windows");
+            archives.map(([ key ]) => key).join(", ") + ", nvrtc-linux, nvrtc-linux-12.6, nvrtc-windows");
         }
         await fetchSdkSources(/** @type {GitSourceTarget} */ (target), first, second, process.env, true);
         console.log(`[native-sdk] Fetched original ${target} Git roots; no source extraction or compilation.`);
       }
-    } catch (error) {console.error(error instanceof Error ? error.message : "SDK source fetch failed"); process.exitCode = 1;}
+    } catch (error) { console.error(error instanceof Error ? error.message : "SDK source fetch failed"); process.exitCode = 1; }
   })();
 }
 
-module.exports = {fetchSdkSources, fetchArchiveCohort, fetchIoArchives, fetchBuildArchives, fetchWindowsOpenSslArchives, fetchNvrtcArchives, fetchWindowsHostSdkArchives,
+module.exports = { fetchSdkSources, fetchArchiveCohort, fetchIoArchives, fetchBuildArchives, fetchWindowsOpenSslArchives, fetchNvrtcArchives, fetchWindowsHostSdkArchives,
   verifyBuildArchives, verifyWindowsOpenSslArchives, verifyIoArchives, verifyNvrtcArchives, verifyWindowsHostSdkArchives,
   ioArchiveUrls, buildArchiveUrls, nvrtcArchiveCatalog, zstdArchiveCatalog, origins, runGit, gitSourceComponents, sourceRecipe, ioSourceRecipe, buildSourceRecipe,
   nvrtcSourceRecipe, zstdSourceRecipe, fetchZstdArchive, verifyZstdArchive, windowsHostSdkCatalog, windowsHostSdkArchiveCatalog,
-  verifySysrootPackages, sysrootArchiveCatalog, libdrmArchiveCatalog};
+  verifySysrootPackages, sysrootArchiveCatalog, libdrmArchiveCatalog };

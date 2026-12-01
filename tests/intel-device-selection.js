@@ -1,15 +1,15 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const {spawnSync} = require("node:child_process");
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
-const {extractCppBlock} = require("./common/cpp-source");
+const { extractCppBlock } = require("./common/cpp-source");
 
-test.describe("Native Intel device selection", {skip: process.platform === "win32"}, () => {
+test.describe("Native Intel device selection", { skip: process.platform === "win32" }, () => {
   let temporary = "";
   let executable = "";
 
@@ -21,9 +21,9 @@ test.describe("Native Intel device selection", {skip: process.platform === "win3
     // update_str2dev is a function-try-block: its handler follows the extracted try body.
     const update = extractCppBlock(runtime, "static void update_str2dev(").trimEnd();
     const handler = extractCppBlock(runtime.slice(runtime.indexOf(update) + update.length).trimStart(), "catch (...)");
-    const discovery = ["static std::string gpu_identity_key(", "static unsigned gpu_number(",
+    const discovery = [ "static std::string gpu_identity_key(", "static unsigned gpu_number(",
       "static std::string selected_gpu_backend(", "static unsigned selected_stable_gpu_number(",
-      "static void sort_gpus_by_name("].map(anchor => extractCppBlock(runtime, anchor)).join("") +
+      "static void sort_gpus_by_name(" ].map(anchor => extractCppBlock(runtime, anchor)).join("") +
       update + " " + handler + extractCppBlock(runtime, "static std::string available_dev_str() {");
     temporary = fs.mkdtempSync(path.join(os.tmpdir(), "mom-intel-selection-"));
     executable = path.join(temporary, "selection");
@@ -158,22 +158,22 @@ int main(int argc, char** argv) {
     fs.writeFileSync(file, source);
     const compile = spawnSync(process.env["CXX"] || "c++", [
       "-std=c++20", "-O0", "-Wall", "-Wextra", "-Werror", file, "-o", executable,
-    ], {encoding: "utf8"});
+    ], { encoding: "utf8" });
     assert.equal(compile.status, 0, compile.stderr);
   });
 
   test.after(() => {
-    if (temporary) {fs.rmSync(temporary, {recursive: true, force: true});}
+    if (temporary) { fs.rmSync(temporary, { recursive: true, force: true }); }
   });
 
   /** @param {string} backend @param {string} mode @param {string} index */
   function run(backend, mode = "mixed", index = "") {
-    const env = {...process.env};
+    const env = { ...process.env };
     delete env["MOM_GPU_BACKEND"];
     delete env["MOM_GPU_INDEX"];
-    if (backend) {env["MOM_GPU_BACKEND"] = backend;}
-    if (index) {env["MOM_GPU_INDEX"] = index;}
-    return spawnSync(executable, [mode], {env, encoding: "utf8"});
+    if (backend) { env["MOM_GPU_BACKEND"] = backend; }
+    if (index) { env["MOM_GPU_INDEX"] = index; }
+    return spawnSync(executable, [ mode ], { env, encoding: "utf8" });
   }
 
   const cpu = "cpu1:CPU:OpenCL\n";
@@ -181,7 +181,7 @@ int main(int argc, char** argv) {
   const integrated = "gpu4:Z Discrete-looking:OpenCL\n";
   const all = cpu + "gpu1:A AMD:OpenCL\n" + discrete + "gpu3:N NVIDIA:CUDA\n" + integrated;
 
-  for (const backend of ["intel", "INTEL", "intel_igpu", "INTEL_IGPU"]) {
+  for (const backend of [ "intel", "INTEL", "intel_igpu", "INTEL_IGPU" ]) {
     test(`${backend} selects only the requested Intel memory class`, () => {
       const result = run(backend);
       assert.equal(result.status, 0, result.stderr);
@@ -189,7 +189,7 @@ int main(int argc, char** argv) {
     });
   }
 
-  for (const backend of ["", "all", "opencl", "cpu"]) {
+  for (const backend of [ "", "all", "opencl", "cpu" ]) {
     test(`${backend || "unset"} leaves generic native discovery unchanged`, () => {
       const result = run(backend);
       assert.equal(result.status, 0, result.stderr);
@@ -198,9 +198,9 @@ int main(int argc, char** argv) {
   }
 
   /** @type {Array<[string, string]>} */
-  const vendorCases = [["amd", "A AMD:OpenCL"], ["AMD", "A AMD:OpenCL"],
-    ["nvidia", "N NVIDIA:CUDA"], ["NVIDIA", "N NVIDIA:CUDA"]];
-  for (const [backend, expected] of vendorCases) {
+  const vendorCases = [[ "amd", "A AMD:OpenCL" ], [ "AMD", "A AMD:OpenCL" ],
+    [ "nvidia", "N NVIDIA:CUDA" ], [ "NVIDIA", "N NVIDIA:CUDA" ]];
+  for (const [ backend, expected ] of vendorCases) {
     test(`${backend} discovers only its vendor and numbers devices in the worker's namespace`, () => {
       const result = run(backend);
       assert.equal(result.status, 0, result.stderr);
@@ -209,7 +209,7 @@ int main(int argc, char** argv) {
   }
 
   test("vendor metadata failures cannot admit an unverified AMD or NVIDIA device", () => {
-    for (const backend of ["amd", "nvidia"]) {
+    for (const backend of [ "amd", "nvidia" ]) {
       const result = run(backend, "fault");
       assert.equal(result.status, 3, result.stderr);
       assert.equal(result.stdout, "");
@@ -224,7 +224,7 @@ int main(int argc, char** argv) {
   });
 
   test("mixed control discovery and vendor-only workers agree on device names", () => {
-    for (const [backend, mode] of /** @type {Array<[string, string]>} */ ([["amd", "amd-worker"], ["nvidia", "nvidia-worker"]])) {
+    for (const [ backend, mode ] of /** @type {Array<[string, string]>} */ ([[ "amd", "amd-worker" ], [ "nvidia", "nvidia-worker" ]])) {
       const names = (/** @type {string} */ output) => output.trim().split("\n").filter(row => row.startsWith("gpu")).map(row => row.split(":")[0]);
       const control = run(backend), worker = run(backend, mode);
       assert.equal(control.status, 0, control.stderr); assert.equal(worker.status, 0, worker.stderr);
@@ -233,7 +233,7 @@ int main(int argc, char** argv) {
   });
 
   test("a missing requested vendor does not silently select another GPU", () => {
-    for (const backend of ["amd", "nvidia"]) {
+    for (const backend of [ "amd", "nvidia" ]) {
       const result = run(backend, "igpu-only");
       assert.equal(result.status, 0, result.stderr);
       assert.equal(result.stdout, cpu);
@@ -258,9 +258,9 @@ int main(int argc, char** argv) {
 
   test("excluded and absent indices fail without fallback or remapping", () => {
     /** @type {Array<[string, string]>} */
-    const cases = [["intel", "0"], ["intel", "3"], ["intel_igpu", "1"],
-      ["intel_igpu", "0"], ["intel", "9"], ["intel_igpu", "9"]];
-    for (const [backend, index] of cases) {
+    const cases = [[ "intel", "0" ], [ "intel", "3" ], [ "intel_igpu", "1" ],
+      [ "intel_igpu", "0" ], [ "intel", "9" ], [ "intel_igpu", "9" ]];
+    for (const [ backend, index ] of cases) {
       const result = run(backend, "mixed", index);
       assert.equal(result.status, 2, `${backend}:${index} ${result.stderr}`);
       assert.equal(result.stdout, "");
@@ -270,8 +270,8 @@ int main(int argc, char** argv) {
 
   test("missing Intel memory class never admits the opposite class", () => {
     /** @type {Array<[string, string]>} */
-    const cases = [["intel", "igpu-only"], ["intel_igpu", "dgpu-only"]];
-    for (const [backend, mode] of cases) {
+    const cases = [[ "intel", "igpu-only" ], [ "intel_igpu", "dgpu-only" ]];
+    for (const [ backend, mode ] of cases) {
       const result = run(backend, mode);
       assert.equal(result.status, 0, result.stderr);
       assert.equal(result.stdout, cpu);
@@ -289,7 +289,7 @@ int main(int argc, char** argv) {
   });
 
   test("Intel metadata query failure cannot classify a GPU as discrete", () => {
-    for (const backend of ["intel", "intel_igpu"]) {
+    for (const backend of [ "intel", "intel_igpu" ]) {
       const result = run(backend, "fault");
       assert.equal(result.status, 3, result.stderr);
       assert.equal(result.stdout, "");

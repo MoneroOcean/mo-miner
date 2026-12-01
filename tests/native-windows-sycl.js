@@ -1,9 +1,9 @@
 "use strict";
 const fs = require("node:fs"), path = require("node:path"), test = require("node:test"), assert = require("node:assert/strict");
-const {spawnSync} = require("node:child_process");
-const {windowsStaticSdkPlan} = require("../scripts/build-native-windows-sdk");
-const {tempDir} = require("./common/temp-dir");
-const {extractCppBlock} = require("./common/cpp-source");
+const { spawnSync } = require("node:child_process");
+const { windowsStaticSdkPlan } = require("../scripts/build-native-windows-sdk");
+const { tempDir } = require("./common/temp-dir");
+const { extractCppBlock } = require("./common/cpp-source");
 const directory = path.join(__dirname, "native/dpcpp-static");
 const cmake = fs.readFileSync(path.join(directory, "CMakeLists.txt"), "utf8");
 const commonPatch = fs.readFileSync(path.join(__dirname, "../runtime/dpcpp-static-adapters.patch"), "utf8");
@@ -27,22 +27,24 @@ const pinnedFiles = [
 
 test.describe("Windows static SYCL compiler tool selection", () => {
   function descriptor() {
-    return {version: 1, tools: {clangCl: "/tools/host", lldLink: "/tools/lld-link", llvmReadobj: "/tools/llvm-readobj",
-      llvmNm: "/tools/llvm-nm", shermaot: "/tools/shermes", clangResourceInclude: "/tools/include"},
-    hermes: {source: "/hermes/source", build: "/hermes/build", shermaot: "/tools/shermes"},
-    windowsSdk: {overlay: "/os/vfs.json", sourceRoot: "/os/sdk", includeRoots: ["/os/include"], libraryRoots: ["/os/lib"],
-      msvcLibraries: ["/os/lib/libcmt.lib"], ucrtLibraries: ["/os/lib/libucrt.lib"], importLibraries: ["/os/lib/kernel32.lib"],
-      allowedImports: ["kernel32.dll"]},
-    libraries: {sourceInclude: "/io/include", ssl: "/io/ssl.lib", crypto: "/io/crypto.lib", libuv: "/io/uv.lib", zlib: "/io/z.lib"}};
+    return { version: 1,
+      tools: { clangCl: "/tools/host", lldLink: "/tools/lld-link", llvmReadobj: "/tools/llvm-readobj",
+        llvmNm: "/tools/llvm-nm", shermaot: "/tools/shermes", clangResourceInclude: "/tools/include" },
+      hermes: { source: "/hermes/source", build: "/hermes/build", shermaot: "/tools/shermes" },
+      windowsSdk: { overlay: "/os/vfs.json", sourceRoot: "/os/sdk", includeRoots: [ "/os/include" ], libraryRoots: [ "/os/lib" ],
+        msvcLibraries: [ "/os/lib/libcmt.lib" ], ucrtLibraries: [ "/os/lib/libucrt.lib" ], importLibraries: [ "/os/lib/kernel32.lib" ],
+        allowedImports: [ "kernel32.dll" ]},
+      libraries: { sourceInclude: "/io/include", ssl: "/io/ssl.lib", crypto: "/io/crypto.lib", libuv: "/io/uv.lib", zlib: "/io/z.lib" }};
   }
-  test("Intel direct-LLD builds do not require the unused manifest tool", {skip: process.platform !== "linux"}, () => {
-    const plan = windowsStaticSdkPlan({}, descriptor(), "/dpcpp", "/cuda", "/output", 2, undefined, true);
-    assert.equal(Object.hasOwn(plan.compilerTools, "CMAKE_MT"), false);
-    assert.doesNotMatch(plan.toolchain, /llvm-mt|CMAKE_MT/);
-    assert.equal(plan.compilerTools.CMAKE_LINKER, "/tools/lld-link");
-    assert.match(plan.ruleOverrideText, /<CMAKE_LINKER> \/NOLOGO/);
-  });
-  test("the default Clang plan retains its platform manifest tool", {skip: process.platform !== "linux"}, () => {
+  test("Intel direct-LLD builds do not require the unused manifest tool", { skip: process.platform !== "linux" },
+    () => {
+      const plan = windowsStaticSdkPlan({}, descriptor(), "/dpcpp", "/cuda", "/output", 2, undefined, true);
+      assert.equal(Object.hasOwn(plan.compilerTools, "CMAKE_MT"), false);
+      assert.doesNotMatch(plan.toolchain, /llvm-mt|CMAKE_MT/);
+      assert.equal(plan.compilerTools.CMAKE_LINKER, "/tools/lld-link");
+      assert.match(plan.ruleOverrideText, /<CMAKE_LINKER> \/NOLOGO/);
+    });
+  test("the default Clang plan retains its platform manifest tool", { skip: process.platform !== "linux" }, () => {
     const plan = windowsStaticSdkPlan({}, descriptor(), "/dpcpp", "/cuda", "/output", 2);
     assert.equal(plan.compilerTools.CMAKE_MT, "/tools/llvm-mt");
     assert.match(plan.toolchain, /set\(CMAKE_MT /);
@@ -66,7 +68,7 @@ function applyPinnedSource(t) {
   for (const name of pinnedFiles) {
     const source = path.join(pinnedSource, name), destination = path.join(root, name);
     assert.ok(fs.existsSync(source), `Missing pinned source file: ${source}`);
-    fs.mkdirSync(path.dirname(destination), {recursive: true});
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
     fs.copyFileSync(source, destination);
   }
   const registryPath = path.join(root, registryName), loaderPath = path.join(root, loaderName);
@@ -75,20 +77,20 @@ function applyPinnedSource(t) {
   assert.doesNotMatch(originalRegistry, /MOM_NATIVE_STATIC_ADAPTERS|isAdapterEnabled/);
   assert.doesNotMatch(originalLoader, /MOM_NATIVE_STATIC_ADAPTERS|mom_ur_level_zero_v2_factory/);
 
-  for (const input of [commonPatch, patch]) {
-    const check = spawnSync("git", ["apply", "--check"], {cwd: root, input, encoding: "utf8", timeout: 30000});
+  for (const input of [ commonPatch, patch ]) {
+    const check = spawnSync("git", [ "apply", "--check" ], { cwd: root, input, encoding: "utf8", timeout: 30000 });
     assert.equal(check.status, 0, check.stderr);
-    const apply = spawnSync("git", ["apply"], {cwd: root, input, encoding: "utf8", timeout: 30000});
+    const apply = spawnSync("git", [ "apply" ], { cwd: root, input, encoding: "utf8", timeout: 30000 });
     assert.equal(apply.status, 0, apply.stderr);
     if (input === commonPatch) {
       assert.match(fs.readFileSync(loaderPath, "utf8"), /UR_STATIC_ADAPTER_LEVEL_ZERO_V2/);
       assert.match(fs.readFileSync(loaderPath, "utf8"), /mom_ur_level_zero_v2_factory/);
     }
   }
-  return {root, registryPath, loaderPath};
+  return { root, registryPath, loaderPath };
 }
 
-test.describe("Static Windows SYCL linkage boundaries", {skip: process.platform !== "linux"}, () => {
+test.describe("Static Windows SYCL linkage boundaries", { skip: process.platform !== "linux" }, () => {
   test("standard CRT lowering is scoped to the Windows SYCL host target", () => {
     assert.match(cmake, /target_compile_options\(sycl_object PRIVATE -fno-builtin\)/);
     const options = cmake.indexOf("target_compile_options(sycl_object PRIVATE -fno-builtin)");
@@ -99,16 +101,16 @@ test.describe("Static Windows SYCL linkage boundaries", {skip: process.platform 
   });
   test("the original static policy recognizes both Level Zero versions and preserves other adapters", t => {
     const root = tempDir(t, "mom-win-static-sycl-"), block = patchBlock("unified-runtime/cmake/helpers.cmake");
-    for (const after of [false, true]) {
+    for (const after of [ false, true ]) {
       const lines = block.split("\n").filter(line => line.startsWith(" ") || (line.startsWith(after ? "+" : "-") && !line.startsWith(after ? "+++" : "---"))).map(line => line.slice(1));
       const file = path.join(root, after ? "after.cmake" : "before.cmake");
-      const assertions = ["set(UR_STATIC_ADAPTER_L0 ON)", "set(UR_STATIC_ADAPTER_CUDA ON)",
-        ...["LEVEL_ZERO", "LEVEL_ZERO_V2", "CUDA"].flatMap(name => [
+      const assertions = [ "set(UR_STATIC_ADAPTER_L0 ON)", "set(UR_STATIC_ADAPTER_CUDA ON)",
+        ...[ "LEVEL_ZERO", "LEVEL_ZERO_V2", "CUDA" ].flatMap(name => [
           `ur_adapter_is_static(${name} actual)`, `if(NOT actual STREQUAL "${!after && name === "LEVEL_ZERO_V2" ? "FALSE" : "TRUE"}")`,
-          `message(FATAL_ERROR "Incorrect static policy for ${name}")`, "endif()"]),
-        "set(UR_STATIC_ADAPTER_L0 OFF)", "ur_adapter_is_static(LEVEL_ZERO_V2 actual)", "if(actual)", 'message(FATAL_ERROR "Dynamic V2 became static")', "endif()"];
-      fs.writeFileSync(file, [...lines, ...assertions].join("\n"));
-      const result = spawnSync("cmake", ["-P", file], {encoding: "utf8", timeout: 5000});
+          `message(FATAL_ERROR "Incorrect static policy for ${name}")`, "endif()" ]),
+        "set(UR_STATIC_ADAPTER_L0 OFF)", "ur_adapter_is_static(LEVEL_ZERO_V2 actual)", "if(actual)", 'message(FATAL_ERROR "Dynamic V2 became static")', "endif()" ];
+      fs.writeFileSync(file, [ ...lines, ...assertions ].join("\n"));
+      const result = spawnSync("cmake", [ "-P", file ], { encoding: "utf8", timeout: 5000 });
       assert.equal(result.status, 0, result.stderr);
     }
   });
@@ -144,11 +146,11 @@ int main() {
   return 0;
 }
 `);
-    for (const native of [false, true]) {
+    for (const native of [ false, true ]) {
       const executable = path.join(root, native ? "native" : "shared");
-      const built = spawnSync("c++", ["-std=c++14", "-Wall", "-Wextra", "-Werror", ...(native ? ["-DMOM_EMBEDDED_LEVEL_ZERO=1"] : []), file, "-o", executable], {encoding: "utf8", timeout: 30000});
+      const built = spawnSync("c++", [ "-std=c++14", "-Wall", "-Wextra", "-Werror", ...(native ? [ "-DMOM_EMBEDDED_LEVEL_ZERO=1" ] : []), file, "-o", executable ], { encoding: "utf8", timeout: 30000 });
       assert.equal(built.status, 0, built.stderr);
-      const run = spawnSync(executable, [], {encoding: "utf8", timeout: 5000});
+      const run = spawnSync(executable, [], { encoding: "utf8", timeout: 5000 });
       assert.equal(run.status, 0, native ? "Native mode must not load optional application libraries" : "Shared behavior must remain unchanged");
     }
   });
@@ -175,9 +177,9 @@ struct Observer { ~Observer() { if (initialized && (live || destroyed != 2 || ze
 namespace ze_lib { ${body} }
 int main() { initialized = live == 2 && ze_lib::context && loader::context; return initialized ? 0 : 1; }
 `);
-    const build = spawnSync("c++", ["-std=c++14", "-Wall", "-Wextra", "-Werror", file, "-o", executable], {encoding: "utf8", timeout: 30000});
+    const build = spawnSync("c++", [ "-std=c++14", "-Wall", "-Wextra", "-Werror", file, "-o", executable ], { encoding: "utf8", timeout: 30000 });
     assert.equal(build.status, 0, build.stderr);
-    const run = spawnSync(executable, [], {encoding: "utf8", timeout: 5000});
+    const run = spawnSync(executable, [], { encoding: "utf8", timeout: 5000 });
     assert.equal(run.status, 0, "Both contexts must exist before main and be released after the application");
   });
 
@@ -189,13 +191,13 @@ int main() { initialized = live == 2 && ze_lib::context && loader::context; retu
     const end = lines.findIndex((line, index) => index > start && line === "+}");
     assert.ok(before && start >= 0 && end > start);
     const after = lines.slice(start, end + 1).map(line => line.slice(1)).join("\n");
-    for (const [name, body, staticMode, expected] of [["before-static", before, true, 1], ["after-static", after, true, 0], ["after-dynamic", after, false, 0]]) {
+    for (const [ name, body, staticMode, expected ] of [[ "before-static", before, true, 1 ], [ "after-static", after, true, 0 ], [ "after-dynamic", after, false, 0 ]]) {
       fs.writeFileSync(file, `${staticMode ? "#define SYCL_UR_STATIC_LOADER\n" : ""}static int calls=0,token;\n` +
         `void* getPreloadedURLib(){++calls;return &token;}\n${body}\n` +
         `int main(){auto* result=getURLoaderLibrary();return ${staticMode ? "result!=nullptr || calls!=0" : "result!=&token || calls!=1"};}\n`);
-      const compile = spawnSync("c++", ["-std=c++17", "-Wall", "-Wextra", "-Werror", file, "-o", executable], {encoding: "utf8", timeout: 30000});
+      const compile = spawnSync("c++", [ "-std=c++17", "-Wall", "-Wextra", "-Werror", file, "-o", executable ], { encoding: "utf8", timeout: 30000 });
       assert.equal(compile.status, 0, compile.stderr);
-      const run = spawnSync(executable, [], {encoding: "utf8", timeout: 5000});
+      const run = spawnSync(executable, [], { encoding: "utf8", timeout: 5000 });
       assert.equal(run.status, expected, String(name));
     }
   });
@@ -203,9 +205,9 @@ int main() { initialized = live == 2 && ze_lib::context && loader::context; retu
   test("the maintained common patch then Windows patch apply to the original pinned source", t => {
     const applied = applyPinnedSource(t);
     if (!applied) { return; }
-    const {root, registryPath, loaderPath} = applied;
+    const { root, registryPath, loaderPath } = applied;
     const loaderBlock = patchBlock("unified-runtime/source/loader/ur_loader.cpp");
-    for (const macro of ["LEVEL_ZERO", "LEVEL_ZERO_V2", "OPENCL", "CUDA"]) {
+    for (const macro of [ "LEVEL_ZERO", "LEVEL_ZERO_V2", "OPENCL", "CUDA" ]) {
       assert.match(loaderBlock, new RegExp(`UR_STATIC_ADAPTER_${macro}`));
     }
     const registryBlock = patchBlock("unified-runtime/source/loader/ur_adapter_registry.hpp");
@@ -220,8 +222,8 @@ int main() { initialized = live == 2 && ze_lib::context && loader::context; retu
     assert.match(appliedLoader, /LibLoader::loadAdapterLibrary/);
     assert.match(appliedLoader, /mom_ur_level_zero_v2_factory/);
     assert.match(fs.readFileSync(registryPath, "utf8"), /MOM_NATIVE_STATIC_ADAPTERS/);
-    const reverseCheck = spawnSync("git", ["apply", "--reverse", "--check"],
-      {cwd: root, input: patch, encoding: "utf8", timeout: 30000});
+    const reverseCheck = spawnSync("git", [ "apply", "--reverse", "--check" ],
+      { cwd: root, input: patch, encoding: "utf8", timeout: 30000 });
     assert.equal(reverseCheck.status, 0, reverseCheck.stderr);
   });
 
@@ -355,39 +357,39 @@ int main(int argc, char **argv) {
   return 0;
 }
 `;
-    const staticMacros = ["UR_STATIC_ADAPTER_LEVEL_ZERO", "UR_STATIC_ADAPTER_LEVEL_ZERO_V2",
-      "UR_STATIC_ADAPTER_OPENCL", "UR_STATIC_ADAPTER_CUDA"];
+    const staticMacros = [ "UR_STATIC_ADAPTER_LEVEL_ZERO", "UR_STATIC_ADAPTER_LEVEL_ZERO_V2",
+      "UR_STATIC_ADAPTER_OPENCL", "UR_STATIC_ADAPTER_CUDA" ];
     /** Compile the actual patched body; mocks supply dependencies, not loader decisions.
      * @param {string} bodyText @param {string[]} defines @param {string} scenario */
     const run = (bodyText, defines, scenario) => {
       const tag = (defines.join("_") || "dynamic") + "-" + scenario + "-" + (bodyText === body ? "applied" : "broken");
       const file = path.join(root, "loader-" + tag + ".cpp"), executable = path.join(root, "loader-" + tag);
       fs.writeFileSync(file, prefix + bodyText + suffix);
-      const warningFlags = bodyText === body ? [] : ["-Wno-unused-but-set-variable"];
-      const compile = spawnSync("c++", ["-std=c++17", "-Wall", "-Wextra", "-Werror", ...warningFlags, "-D_WIN32",
-        ...defines.map(value => "-D" + value), file, "-o", executable], {encoding: "utf8", timeout: 30000});
+      const warningFlags = bodyText === body ? [] : [ "-Wno-unused-but-set-variable" ];
+      const compile = spawnSync("c++", [ "-std=c++17", "-Wall", "-Wextra", "-Werror", ...warningFlags, "-D_WIN32",
+        ...defines.map(value => "-D" + value), file, "-o", executable ], { encoding: "utf8", timeout: 30000 });
       assert.equal(compile.status, 0, compile.stderr);
-      const result = spawnSync(executable, [scenario], {encoding: "utf8", timeout: 5000});
+      const result = spawnSync(executable, [ scenario ], { encoding: "utf8", timeout: 5000 });
       assert.equal(result.status, 0, result.stderr);
       return result.stdout.trim().split(/\s+/).map(Number);
     };
-    const native = ["MOM_NATIVE_STATIC_ADAPTERS", ...staticMacros];
-    assert.deepEqual(run(body, native, "all"), [0, 0, 4, 2]);
-    assert.deepEqual(run(body, native, "only-v2"), [0, 0, 1, 2]);
-    assert.deepEqual(run(body, native, "only-cuda"), [0, 0, 1, 2]);
-    assert.deepEqual(run(body, native, "search"), [0, 0, 4, 2]);
-    assert.deepEqual(run(body, native, "force"), [44, 0, 0, 2]);
-    assert.deepEqual(run(body, native, "empty"), [44, 0, 0, 2]);
-    assert.deepEqual(run(body, native, "fail-v2"), [77, 0, 2, 2]);
-    assert.deepEqual(run(body, native, "fail-cuda"), [77, 0, 4, 2]);
-    assert.deepEqual(run(body, staticMacros, "all"), [0, 0, 4, 2]);
-    assert.deepEqual(run(body, [], "dynamic"), [0, 1, 0, 2]);
+    const native = [ "MOM_NATIVE_STATIC_ADAPTERS", ...staticMacros ];
+    assert.deepEqual(run(body, native, "all"), [ 0, 0, 4, 2 ]);
+    assert.deepEqual(run(body, native, "only-v2"), [ 0, 0, 1, 2 ]);
+    assert.deepEqual(run(body, native, "only-cuda"), [ 0, 0, 1, 2 ]);
+    assert.deepEqual(run(body, native, "search"), [ 0, 0, 4, 2 ]);
+    assert.deepEqual(run(body, native, "force"), [ 44, 0, 0, 2 ]);
+    assert.deepEqual(run(body, native, "empty"), [ 44, 0, 0, 2 ]);
+    assert.deepEqual(run(body, native, "fail-v2"), [ 77, 0, 2, 2 ]);
+    assert.deepEqual(run(body, native, "fail-cuda"), [ 77, 0, 4, 2 ]);
+    assert.deepEqual(run(body, staticMacros, "all"), [ 0, 0, 4, 2 ]);
+    assert.deepEqual(run(body, [], "dynamic"), [ 0, 1, 0, 2 ]);
 
     const nativeClosure = /\n#if defined\(MOM_NATIVE_STATIC_ADAPTERS\)\n {2}\/\/ Native owns the linked factories[\s\S]*?\n#endif\n/;
     assert.match(body, nativeClosure);
     const brokenBody = body.replace(nativeClosure, "\n");
     assert.notEqual(brokenBody, body);
-    assert.notDeepEqual(run(brokenBody, native, "empty"), [44, 0, 0, 2],
+    assert.notDeepEqual(run(brokenBody, native, "empty"), [ 44, 0, 0, 2 ],
       "removing the Native closure guard must fail the empty-closure check");
   });
 
@@ -405,16 +407,16 @@ int main(int argc, char **argv) {
       "get_target_property(options sycl_object COMPILE_OPTIONS)\nget_target_property(crt sycl_object MSVC_RUNTIME_LIBRARY)\n" +
       // eslint-disable-next-line no-template-curly-in-string -- Expanded by CMake, not JavaScript.
       "file(WRITE \"${CMAKE_BINARY_DIR}/policy.txt\" \"${options}\\n${crt}\\n\")\n");
-    for (const windows of [false, true]) {
+    for (const windows of [ false, true ]) {
       const output = path.join(root, windows ? "windows" : "linux");
-      const result = spawnSync("cmake", ["-S", source, "-B", output, "-DWIN32=" + (windows ? "ON" : "OFF")], {encoding: "utf8", timeout: 30000});
+      const result = spawnSync("cmake", [ "-S", source, "-B", output, "-DWIN32=" + (windows ? "ON" : "OFF") ], { encoding: "utf8", timeout: 30000 });
       assert.equal(result.status, 0, result.stderr);
       const policy = fs.readFileSync(path.join(output, "policy.txt"), "utf8");
       assert.match(policy, /-O2/);
       if (windows) {
         assert.doesNotMatch(policy, /\/MD/); assert.match(policy, /MultiThreaded/); assert.match(policy, /\/FI.*static-windows\.h/);
         assert.match(policy, /-fno-builtin/);
-      } else {assert.match(policy, /\/MD/); assert.doesNotMatch(policy, /MultiThreaded|\/FI|-fno-builtin/);}
+      } else { assert.match(policy, /\/MD/); assert.doesNotMatch(policy, /MultiThreaded|\/FI|-fno-builtin/); }
     }
   });
 
@@ -423,21 +425,21 @@ int main(int argc, char **argv) {
     fs.writeFileSync(file, "#include <type_traits>\n#include " + JSON.stringify(path.join(directory, "static-windows.h")) + "\n" +
       "__SYCL_EXPORT int exported();\n__SYCL_EXPORT_DEPRECATED(\"old\") int oldExport();\n__SYCL_DLL_LOCAL int local();\n" +
       "static_assert(std::is_same_v<decltype(exported), int()>);\n");
-    const result = spawnSync("c++", ["-std=c++17", "-Wall", "-Wextra", "-Werror", "-fsyntax-only", file], {encoding: "utf8", timeout: 30000});
+    const result = spawnSync("c++", [ "-std=c++17", "-Wall", "-Wextra", "-Werror", "-fsyntax-only", file ], { encoding: "utf8", timeout: 30000 });
     assert.equal(result.status, 0, result.stderr);
   });
 });
 
-test.describe("Embedded Windows loader artifact ownership", {skip: process.platform !== "linux"}, () => {
+test.describe("Embedded Windows loader artifact ownership", { skip: process.platform !== "linux" }, () => {
   test("the original DLL guard fails before and passes after the embedded ownership fix", t => {
     const root = tempDir(t, "mom-win-static-sycl-"), file = path.join(root, "entry.cpp");
     const guard = levelZeroWindowsPatch.match(/^\+(#if !defined\(L0_STATIC_LOADER_BUILD\)[^\n]+)$/m)?.[1]; assert.ok(guard);
-    for (const [name, condition, native, passes] of [["before", "#ifndef L0_STATIC_LOADER_BUILD", true, false], ["native", guard, true, true], ["shared", guard, false, true]]) {
+    for (const [ name, condition, native, passes ] of [[ "before", "#ifndef L0_STATIC_LOADER_BUILD", true, false ], [ "native", guard, true, true ], [ "shared", guard, false, true ]]) {
       fs.writeFileSync(file, "#ifdef MOM_EMBEDDED_LEVEL_ZERO\nextern \"C\" int DllMain() {return 1;}\n#endif\n" + condition +
         "\nextern \"C\" int DllMain() {return 2;}\n#endif\nint main() {\n#ifdef MOM_EMBEDDED_LEVEL_ZERO\nreturn DllMain() != 1;\n#else\nreturn DllMain() != 2;\n#endif\n}\n");
-      const executable = path.join(root, String(name)), build = spawnSync("c++", ["-std=c++14", "-Wall", "-Wextra", "-Werror", ...(native ? ["-DMOM_EMBEDDED_LEVEL_ZERO=1"] : []), file, "-o", executable], {encoding: "utf8", timeout: 30000});
-      if (!passes) {assert.notEqual(build.status, 0); assert.match(build.stderr, /redefinition/); continue;}
-      assert.equal(build.status, 0, build.stderr); const run = spawnSync(executable, [], {encoding: "utf8", timeout: 5000}); assert.equal(run.status, 0, run.stderr);
+      const executable = path.join(root, String(name)), build = spawnSync("c++", [ "-std=c++14", "-Wall", "-Wextra", "-Werror", ...(native ? [ "-DMOM_EMBEDDED_LEVEL_ZERO=1" ] : []), file, "-o", executable ], { encoding: "utf8", timeout: 30000 });
+      if (!passes) { assert.notEqual(build.status, 0); assert.match(build.stderr, /redefinition/); continue; }
+      assert.equal(build.status, 0, build.stderr); const run = spawnSync(executable, [], { encoding: "utf8", timeout: 5000 }); assert.equal(run.status, 0, run.stderr);
     }
   });
   test("the actual native CMake policy excludes DLL resources without changing shared behavior", t => {
@@ -446,8 +448,8 @@ test.describe("Embedded Windows loader artifact ownership", {skip: process.platf
     const body = section.split("\n").filter(line => line.startsWith("+") && !line.startsWith("+++")).map(line => line.slice(1)).join("\n"); assert.match(body, /target_sources/);
     fs.writeFileSync(file, "function(target_sources)\nset(resource_seen TRUE PARENT_SCOPE)\nendfunction()\nset(TARGET_LOADER_NAME ze_loader)\n" + body +
       "\nif(MOM_EMBEDDED_LEVEL_ZERO AND resource_seen)\nmessage(FATAL_ERROR \"Native archive kept a DLL resource\")\nendif()\nif(NOT MOM_EMBEDDED_LEVEL_ZERO AND NOT resource_seen)\nmessage(FATAL_ERROR \"Non-native resource behavior changed\")\nendif()\n");
-    for (const native of ["ON", "OFF"]) {
-      const run = spawnSync("cmake", ["-DMOM_EMBEDDED_LEVEL_ZERO=" + native, "-P", file], {encoding: "utf8", timeout: 5000}); assert.equal(run.status, 0, run.stderr);
+    for (const native of [ "ON", "OFF" ]) {
+      const run = spawnSync("cmake", [ "-DMOM_EMBEDDED_LEVEL_ZERO=" + native, "-P", file ], { encoding: "utf8", timeout: 5000 }); assert.equal(run.status, 0, run.stderr);
     }
   });
 });

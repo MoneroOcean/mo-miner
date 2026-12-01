@@ -1,30 +1,30 @@
 "use strict";
 const test = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs"), path = require("node:path");
-const {windowsSourceJitInputs, windowsStaticSdkPlan, buildWindowsStaticSdk} = require("../scripts/build-native-windows-sdk");
-const {sdkComponents, verifyPreparedSdkSources} = require("../scripts/prepare-native-sdk-sources");
+const { windowsSourceJitInputs, windowsStaticSdkPlan, buildWindowsStaticSdk } = require("../scripts/build-native-windows-sdk");
+const { sdkComponents, verifyPreparedSdkSources } = require("../scripts/prepare-native-sdk-sources");
 const components = sdkComponents("windows");
-const {windowsToolEnvironment} = require("../scripts/build-native-windows-controller");
-const {dpcppEntries} = require("../scripts/native-compiler-isolation"), {fileHash} = require("../scripts/build-source-inputs");
-const {spawnSync} = require("node:child_process");
-const {windowsIntelRuleOverride} = require("../scripts/prepare-native-jit-toolchain");
-const {tempDir} = require("./common/temp-dir");
+const { windowsToolEnvironment } = require("../scripts/build-native-windows-controller");
+const { dpcppEntries } = require("../scripts/native-compiler-isolation"), { fileHash } = require("../scripts/build-source-inputs");
+const { spawnSync } = require("node:child_process");
+const { windowsIntelRuleOverride } = require("../scripts/prepare-native-jit-toolchain");
+const { tempDir } = require("./common/temp-dir");
 
 function fixture() {
   const root = "/sdk fixture/space", file = (/** @type {string} */ name) => path.join(root, name);
-  const config = {version: 1, tools: {clangCl: file("bin/clang-cl"), lldLink: file("bin/lld-link"), shermaot: file("bin/shermes"), llvmNm: file("bin/llvm-nm"), llvmReadobj: file("bin/llvm-readobj"), clangResourceInclude: file("resource/include")},
-    hermes: {source: file("hermes"), build: file("hermes-build"), shermaot: file("bin/shermes")}, windowsSdk: {overlay: file("overlay.json"), sourceRoot: file("os"), includeRoots: [file("include")], libraryRoots: [file("lib")],
-      msvcLibraries: [file("lib/libcmt.lib")], ucrtLibraries: [file("lib/libucrt.lib")], importLibraries: [file("lib/Kernel32.Lib")], allowedImports: ["kernel32.dll"]},
-    libraries: {sourceInclude: file("openssl/include"), ssl: file("ssl.lib"), crypto: file("crypto.lib"), libuv: file("uv.lib"), zlib: file("z.lib")}};
-  const roots = Object.fromEntries(Object.keys(components).map(name => [name, file("source/" + name)]));
-  return {config, roots};
+  const config = { version: 1, tools: { clangCl: file("bin/clang-cl"), lldLink: file("bin/lld-link"), shermaot: file("bin/shermes"), llvmNm: file("bin/llvm-nm"), llvmReadobj: file("bin/llvm-readobj"), clangResourceInclude: file("resource/include") },
+    hermes: { source: file("hermes"), build: file("hermes-build"), shermaot: file("bin/shermes") }, windowsSdk: { overlay: file("overlay.json"), sourceRoot: file("os"), includeRoots: [ file("include") ], libraryRoots: [ file("lib") ],
+      msvcLibraries: [ file("lib/libcmt.lib") ], ucrtLibraries: [ file("lib/libucrt.lib") ], importLibraries: [ file("lib/Kernel32.Lib") ], allowedImports: [ "kernel32.dll" ]},
+    libraries: { sourceInclude: file("openssl/include"), ssl: file("ssl.lib"), crypto: file("crypto.lib"), libuv: file("uv.lib"), zlib: file("z.lib") }};
+  const roots = Object.fromEntries(Object.keys(components).map(name => [ name, file("source/" + name) ]));
+  return { config, roots };
 }
 
-test.describe("Native Windows static SDK build recipe", {skip: process.platform !== "linux" && "Linux cross-build recipe"}, () => {
+test.describe("Native Windows static SDK build recipe", { skip: process.platform !== "linux" && "Linux cross-build recipe" }, () => {
   test("the plan builds all original runtime and adapter targets, not a tiny replacement", () => {
     const f = fixture(), plan = windowsStaticSdkPlan(f.roots, f.config, "/dpcpp", "/cuda", "/new output", 2);
-    for (const name of ["mom-static-dpcpp-libs", "ur_adapter_cuda", "ur_adapter_level_zero", "ur_adapter_level_zero_v2", "ur_adapter_opencl", "umf", "hwloc"]) {assert.ok(plan.targets.includes(name));}
+    for (const name of [ "mom-static-dpcpp-libs", "ur_adapter_cuda", "ur_adapter_level_zero", "ur_adapter_level_zero_v2", "ur_adapter_opencl", "umf", "hwloc" ]) { assert.ok(plan.targets.includes(name)); }
     assert.ok(plan.artifacts.includes("lib/level_zero_utils.lib")); assert.ok(plan.artifacts.includes("opencl-icd-loader/OpenCL.lib"));
-    assert.deepEqual(plan.compile.slice(-3), ["--", "-k", "0"]);
+    assert.deepEqual(plan.compile.slice(-3), [ "--", "-k", "0" ]);
   });
   test("cross compilation uses the explicit tools and static CRT without host-ABI defaults", () => {
     const f = fixture(), plan = windowsStaticSdkPlan(f.roots, f.config, "/dpcpp", "/cuda", "/new output", 2);
@@ -36,7 +36,7 @@ test.describe("Native Windows static SDK build recipe", {skip: process.platform 
     const f = fixture(); f.config.tools.clangCl = "/intel/bin/icx-cl";
     const plan = windowsStaticSdkPlan(f.roots, f.config, "/dpcpp", "/cuda", "/new output", 2);
     assert.equal(plan.compilerTools.CMAKE_CXX_COMPILER, "/intel/bin/icx-cl");
-    for (const [key, name] of Object.entries({CMAKE_RC_COMPILER: "llvm-rc", CMAKE_MT: "llvm-mt", CMAKE_AR: "llvm-lib", CMAKE_RANLIB: "llvm-ranlib"})) {
+    for (const [ key, name ] of Object.entries({ CMAKE_RC_COMPILER: "llvm-rc", CMAKE_MT: "llvm-mt", CMAKE_AR: "llvm-lib", CMAKE_RANLIB: "llvm-ranlib" })) {
       assert.equal(Reflect.get(plan.compilerTools, key), path.join(path.dirname(f.config.tools.llvmReadobj), name));
     }
     assert.doesNotMatch(plan.toolchain, /\/intel\/bin\/llvm-/);
@@ -45,16 +45,16 @@ test.describe("Native Windows static SDK build recipe", {skip: process.platform 
     const f = fixture(), plan = windowsStaticSdkPlan(f.roots, f.config, "/dpcpp", "/cuda", "/new output", 2);
     assert.equal(plan.ruleOverride, "/new output/intel-link-rules.cmake");
     assert.equal(plan.ruleOverrideText, windowsIntelRuleOverride(plan.definitions.CMAKE_EXE_LINKER_FLAGS,
-      [...f.config.windowsSdk.msvcLibraries, ...f.config.windowsSdk.ucrtLibraries, ...f.config.windowsSdk.importLibraries]));
+      [ ...f.config.windowsSdk.msvcLibraries, ...f.config.windowsSdk.ucrtLibraries, ...f.config.windowsSdk.importLibraries ]));
     assert.ok(plan.toolchain.includes("CMAKE_USER_MAKE_RULES_OVERRIDE_C "));
     assert.ok(plan.toolchain.includes("CMAKE_USER_MAKE_RULES_OVERRIDE_CXX "));
   });
   test("shared rules activate only for a real Intel compiler identity", t => {
-    const probe = spawnSync("cmake", ["--version"], {encoding: "utf8"});
-    if (probe.status !== 0) {return t.skip("CMake unavailable for compiler-free rules fixture");}
+    const probe = spawnSync("cmake", [ "--version" ], { encoding: "utf8" });
+    if (probe.status !== 0) { return t.skip("CMake unavailable for compiler-free rules fixture"); }
     const root = tempDir(t, "mom-windows-rules-");
     const rules = path.join(root, "rules.cmake"), script = path.join(root, "test.cmake");
-    fs.writeFileSync(rules, windowsIntelRuleOverride("/machine:x64", ["/sdk/libcmt.lib"]));
+    fs.writeFileSync(rules, windowsIntelRuleOverride("/machine:x64", [ "/sdk/libcmt.lib" ]));
     // Only exercise the conditional rule text; this is not a compiler-ID or SDK ABI probe.
     fs.writeFileSync(script, [
       'set(CMAKE_C_COMPILER_ID "Clang")', 'set(CMAKE_CXX_COMPILER_ID "Clang")',
@@ -67,7 +67,7 @@ test.describe("Native Windows static SDK build recipe", {skip: process.platform 
       'string(FIND "${CMAKE_CXX_LINK_EXECUTABLE}" "/sdk/libcmt.lib" selected_crt)', // eslint-disable-line no-template-curly-in-string -- Literal CMake expansion.
       "if(selected_crt LESS 0)", 'message(FATAL_ERROR "ABI probe lost the selected CRT")', "endif()",
     ].join("\n"));
-    const result = spawnSync("cmake", ["-P", script], {encoding: "utf8"});
+    const result = spawnSync("cmake", [ "-P", script ], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stdout + result.stderr);
   });
   test("paths with spaces stay literal CMake and compiler tokens", () => {
@@ -77,14 +77,14 @@ test.describe("Native Windows static SDK build recipe", {skip: process.platform 
   });
   test("CMake interpolation, list separators and control characters cannot alter selected roots", () => {
     const f = fixture();
-    for (const root of ["relative", "/bad;extra", "/bad" + String.fromCharCode(36) + "{OTHER}", "/bad\nroot", '/bad"root', "/bad\\root"]) {
+    for (const root of [ "relative", "/bad;extra", "/bad" + String.fromCharCode(36) + "{OTHER}", "/bad\nroot", '/bad"root', "/bad\\root" ]) {
       assert.throws(() => windowsStaticSdkPlan(f.roots, f.config, root, "/cuda", "/new", 2), /literal absolute/);
     }
   });
   test("parallelism remains explicit and bounded", () => {
     const f = fixture();
-    for (const jobs of [0, 17, 1.5, NaN, Infinity]) {assert.throws(() => windowsStaticSdkPlan(f.roots, f.config, "/dpcpp", "/cuda", "/new", jobs), /jobs/);}
-    for (const jobs of [1, 2, 16]) {assert.ok(windowsStaticSdkPlan(f.roots, f.config, "/dpcpp", "/cuda", "/new", jobs).compile.includes(String(jobs)));}
+    for (const jobs of [ 0, 17, 1.5, NaN, Infinity ]) { assert.throws(() => windowsStaticSdkPlan(f.roots, f.config, "/dpcpp", "/cuda", "/new", jobs), /jobs/); }
+    for (const jobs of [ 1, 2, 16 ]) { assert.ok(windowsStaticSdkPlan(f.roots, f.config, "/dpcpp", "/cuda", "/new", jobs).compile.includes(String(jobs))); }
   });
   test("the existing OS-only descriptor policy rejects application-DLL allowances", () => {
     const f = fixture(); f.config.windowsSdk.allowedImports.push("node.dll");
@@ -92,21 +92,21 @@ test.describe("Native Windows static SDK build recipe", {skip: process.platform 
   });
   test("all prepared source roots remain explicit in the actual configure command", () => {
     const f = fixture(), plan = windowsStaticSdkPlan(f.roots, f.config, "/dpcpp", "/cuda", "/new", 2);
-    for (const root of Object.values(f.roots)) {assert.ok(plan.configure.some(arg => arg.endsWith("=" + root)));}
+    for (const root of Object.values(f.roots)) { assert.ok(plan.configure.some(arg => arg.endsWith("=" + root))); }
     assert.ok(plan.configure.includes("-DMOM_DPCPP_CUDA_SDK=/cuda"));
     assert.ok(plan.configure.includes("-DMOM_DPCPP_SDK=/dpcpp"));
   });
   test("shared environment admission strips ABI overrides without changing the parent", () => {
-    const before = {PATH: "/bin", INCLUDE: "bad", LIB: "bad", CL: "/MD", CXXFLAGS: "bad"}, env = windowsToolEnvironment(before);
-    assert.deepEqual(env, {PATH: "/bin"}); assert.equal(before.CL, "/MD");
+    const before = { PATH: "/bin", INCLUDE: "bad", LIB: "bad", CL: "/MD", CXXFLAGS: "bad" }, env = windowsToolEnvironment(before);
+    assert.deepEqual(env, { PATH: "/bin" }); assert.equal(before.CL, "/MD");
   });
   test("a build cannot mutate outputs without explicit build-only admission", () => {
     assert.throws(() => buildWindowsStaticSdk("/missing", "/missing", "/missing", "/missing", "/missing", {}), /MOM_AOT_BUILD_ONLY/);
   });
   test("an incomplete receipt cannot select an empty source-verification recipe", t => {
     const root = tempDir(t, "mom-sdk-receipt-");
-    const file = path.join(root, "sources.json"), prepared = Object.fromEntries(Object.keys(components).map(name => [name, {}]));
-    for (const value of [{}, {version: 1, status: "FAIL", prepared, compiled: false}, {version: 1, status: "PASS", prepared, compiled: false, recipe: {files: {}, graph: {}}}]) {
+    const file = path.join(root, "sources.json"), prepared = Object.fromEntries(Object.keys(components).map(name => [ name, {}]));
+    for (const value of [{}, { version: 1, status: "FAIL", prepared, compiled: false }, { version: 1, status: "PASS", prepared, compiled: false, recipe: { files: {}, graph: {}}}]) {
       fs.writeFileSync(file, JSON.stringify(value)); assert.throws(() => verifyPreparedSdkSources(file, "windows"), /source cohort|source inputs are stale/);
     }
   });
@@ -117,24 +117,24 @@ test.describe("Native Windows static SDK build recipe", {skip: process.platform 
 function jitFixture(t) {
   const root = tempDir(t, "mom-windows-static-jit-");
   const repo = path.resolve(__dirname, ".."), file = path.join(root, "result.json"), map = path.join(root, "map.txt"); fs.writeFileSync(map, "map");
-  const sourceHashes = Object.fromEntries(["scripts/native-coff-archive.js", "scripts/native-compiler-isolation.js", "scripts/build-source-inputs.js"].map(name => {
-    const selected = path.join(repo, name); return [selected, fileHash(selected)];
+  const sourceHashes = Object.fromEntries([ "scripts/native-coff-archive.js", "scripts/native-compiler-isolation.js", "scripts/build-source-inputs.js" ].map(name => {
+    const selected = path.join(repo, name); return [ selected, fileHash(selected) ];
   }));
-  const toolHashes = Object.fromEntries(["nm", "objcopy", "ar"].map(name => {const selected = path.join(root, name); fs.writeFileSync(selected, "tool"); return [selected, fileHash(selected)];}));
+  const toolHashes = Object.fromEntries([ "nm", "objcopy", "ar" ].map(name => { const selected = path.join(root, name); fs.writeFileSync(selected, "tool"); return [ selected, fileHash(selected) ]; }));
   fs.mkdirSync(path.join(root, "original")); fs.mkdirSync(path.join(root, "private"));
-  const transformed = Array.from({length: 50}, (_, index) => {
+  const transformed = Array.from({ length: 50 }, (_, index) => {
     const name = index ? "leaf" + index + ".lib" : "sycl-jit.lib", input = path.join(root, "original", name), output = path.join(root, "private", name);
     fs.writeFileSync(input, "!<arch>\n"); fs.writeFileSync(output, "!<arch>\n");
-    return {input, output, inputSha256: fileHash(input), sha256: fileHash(output)};
+    return { input, output, inputSha256: fileHash(input), sha256: fileHash(output) };
   });
-  const checks = Object.fromEntries(["memberOrderPreserved", "nonDirectivePayloadsPreserved", "mappedDirectivesPreserved", "symbolOrderPreserved", "auxiliaryRecordsPreserved", "relocationsPreserved"].map(name => [name, true]));
-  const receipt = {version: 1, prefix: "mom_dpcpp23_", entryPoints: [...dpcppEntries], buildOnly: true, executed: false, publicationQualified: false,
-    transformed, map, mapSha256: fileHash(map), toolHashes, sourceHashes, checks};
+  const checks = Object.fromEntries([ "memberOrderPreserved", "nonDirectivePayloadsPreserved", "mappedDirectivesPreserved", "symbolOrderPreserved", "auxiliaryRecordsPreserved", "relocationsPreserved" ].map(name => [ name, true ]));
+  const receipt = { version: 1, prefix: "mom_dpcpp23_", entryPoints: [ ...dpcppEntries ], buildOnly: true, executed: false, publicationQualified: false,
+    transformed, map, mapSha256: fileHash(map), toolHashes, sourceHashes, checks };
   const save = () => fs.writeFileSync(file, JSON.stringify(receipt)); save();
-  return {root, file, receipt, save};
+  return { root, file, receipt, save };
 }
 
-test.describe("Windows original static source-JIT admission", {skip: process.platform !== "linux" && "Linux cross-build admission"}, () => {
+test.describe("Windows original static source-JIT admission", { skip: process.platform !== "linux" && "Linux cross-build admission" }, () => {
   test("an omitted compiler stays explicitly disabled, never selected from an installed SDK", () => {
     assert.equal(windowsSourceJitInputs(undefined), null);
     const f = fixture(); assert.equal(Reflect.get(windowsStaticSdkPlan(f.roots, f.config, "/dpcpp", "/cuda", "/new", 2).definitions, "MOM_DPCPP_JIT_ARCHIVE"), undefined);
@@ -150,7 +150,7 @@ test.describe("Windows original static source-JIT admission", {skip: process.pla
   });
   test("relative, shared, interpolated and wrong-OS compiler inputs are rejected", () => {
     const f = fixture();
-    for (const file of ["relative.lib", "/bad.dll", "/bad.o", "/bad;extra.lib", "/bad\nfile.lib"]) {
+    for (const file of [ "relative.lib", "/bad.dll", "/bad.o", "/bad;extra.lib", "/bad\nfile.lib" ]) {
       assert.throws(() => windowsStaticSdkPlan(f.roots, f.config, "/dpcpp", "/cuda", "/new", 2, file), /explicit isolated COFF archive/);
     }
   });
@@ -180,7 +180,7 @@ test.describe("Windows original static source-JIT admission", {skip: process.pla
     const f = jitFixture(t); f.receipt.transformed.reverse(); f.save(); assert.throws(() => windowsSourceJitInputs(f.file), /must start/);
   });
   test("duplicate compiler archive identities are rejected", t => {
-    const f = jitFixture(t), first = f.receipt.transformed[0]; assert.ok(first); f.receipt.transformed[1] = {...first}; f.save();
+    const f = jitFixture(t), first = f.receipt.transformed[0]; assert.ok(first); f.receipt.transformed[1] = { ...first }; f.save();
     assert.throws(() => windowsSourceJitInputs(f.file), /archive selection/);
   });
   test("changed linker maps and tool hashes cannot certify isolation", t => {
@@ -190,7 +190,7 @@ test.describe("Windows original static source-JIT admission", {skip: process.pla
     const root = tempDir(t, "mom-opencl-binding-stage-");
     const sourceRoot = path.join(root, "source"), source = path.join(sourceRoot, "tests/reference/native-opencl-binding.cpp");
     const headers = path.join(root, "headers"), build = path.join(root, "build"), input = "int answer() { return 42; }\n";
-    fs.mkdirSync(path.dirname(source), {recursive: true}); fs.mkdirSync(headers); fs.writeFileSync(source, input);
+    fs.mkdirSync(path.dirname(source), { recursive: true }); fs.mkdirSync(headers); fs.writeFileSync(source, input);
     const cmakeSource = fs.readFileSync(path.join(__dirname, "native/dpcpp-static/CMakeLists.txt"), "utf8");
     const blockStart = cmakeSource.indexOf("if(MOM_DPCPP_OPENCL_SOURCE)", cmakeSource.indexOf("add_custom_target(mom-static-dpcpp-libs"));
     const blockEnd = cmakeSource.indexOf("\n  endif()", blockStart);
@@ -213,7 +213,7 @@ test.describe("Windows original static source-JIT admission", {skip: process.pla
       'if(NOT binding_links STREQUAL "ur_adapter_opencl;OpenCL")',
       '  message(FATAL_ERROR "binding target no longer links the real adapter and OpenCL")', "endif()", "",
     ].join("\n"));
-    const result = spawnSync("cmake", ["-S", root, "-B", build, "-G", "Ninja"], {encoding: "utf8", timeout: 30000});
+    const result = spawnSync("cmake", [ "-S", root, "-B", build, "-G", "Ninja" ], { encoding: "utf8", timeout: 30000 });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     const staged = path.join(build, "native-opencl-binding.cpp"), buildNinja = fs.readFileSync(path.join(build, "build.ninja"), "utf8");
     assert.equal(fs.readFileSync(staged, "utf8"), input);
@@ -227,12 +227,12 @@ test.describe("Windows original static source-JIT admission", {skip: process.pla
     assert.ok(block.length > 100); const archive = f.receipt.transformed[0]?.output; assert.ok(archive);
     const source = path.join(f.root, "CMakeLists.txt");
     const dollar = String.fromCharCode(36);
-    fs.writeFileSync(source, ["cmake_minimum_required(VERSION 3.20)", "project(jit_import NONE)", block,
-      "if(SYCL_ENABLE_EXTENSION_JIT)", "get_target_property(kind sycl-jit TYPE)", "message(STATUS \"JIT-ENABLED=" + dollar + "{SYCL_ENABLE_EXTENSION_JIT} KIND=" + dollar + "{kind}\")", "endif()", ""].join("\n"));
-    const run = (/** @type {string} */ name, /** @type {string[]} */ flags) => spawnSync("cmake", ["-S", f.root, "-B", path.join(f.root, name), "-G", "Ninja", ...flags], {encoding: "utf8", timeout: 30000});
-    const enabled = run("archive", ["-DWIN32=TRUE", "-DMOM_DPCPP_JIT_ARCHIVE=" + archive]); assert.equal(enabled.status, 0, enabled.stderr); assert.match(enabled.stdout, /JIT-ENABLED=ON KIND=STATIC_LIBRARY/);
-    const object = run("object", ["-DWIN32=FALSE", "-DMOM_DPCPP_JIT_OBJECT=" + archive]); assert.equal(object.status, 0, object.stderr); assert.match(object.stdout, /KIND=OBJECT_LIBRARY/);
-    const both = run("both", ["-DWIN32=TRUE", "-DMOM_DPCPP_JIT_ARCHIVE=" + archive, "-DMOM_DPCPP_JIT_OBJECT=" + archive]); assert.notEqual(both.status, 0); assert.match(both.stderr, /not both/);
-    const wrong = run("wrong-os", ["-DWIN32=FALSE", "-DMOM_DPCPP_JIT_ARCHIVE=" + archive]); assert.notEqual(wrong.status, 0); assert.match(wrong.stderr, /explicit isolated compiler archive/);
+    fs.writeFileSync(source, [ "cmake_minimum_required(VERSION 3.20)", "project(jit_import NONE)", block,
+      "if(SYCL_ENABLE_EXTENSION_JIT)", "get_target_property(kind sycl-jit TYPE)", "message(STATUS \"JIT-ENABLED=" + dollar + "{SYCL_ENABLE_EXTENSION_JIT} KIND=" + dollar + "{kind}\")", "endif()", "" ].join("\n"));
+    const run = (/** @type {string} */ name, /** @type {string[]} */ flags) => spawnSync("cmake", [ "-S", f.root, "-B", path.join(f.root, name), "-G", "Ninja", ...flags ], { encoding: "utf8", timeout: 30000 });
+    const enabled = run("archive", [ "-DWIN32=TRUE", "-DMOM_DPCPP_JIT_ARCHIVE=" + archive ]); assert.equal(enabled.status, 0, enabled.stderr); assert.match(enabled.stdout, /JIT-ENABLED=ON KIND=STATIC_LIBRARY/);
+    const object = run("object", [ "-DWIN32=FALSE", "-DMOM_DPCPP_JIT_OBJECT=" + archive ]); assert.equal(object.status, 0, object.stderr); assert.match(object.stdout, /KIND=OBJECT_LIBRARY/);
+    const both = run("both", [ "-DWIN32=TRUE", "-DMOM_DPCPP_JIT_ARCHIVE=" + archive, "-DMOM_DPCPP_JIT_OBJECT=" + archive ]); assert.notEqual(both.status, 0); assert.match(both.stderr, /not both/);
+    const wrong = run("wrong-os", [ "-DWIN32=FALSE", "-DMOM_DPCPP_JIT_ARCHIVE=" + archive ]); assert.notEqual(wrong.status, 0); assert.match(wrong.stderr, /explicit isolated compiler archive/);
   });
 });

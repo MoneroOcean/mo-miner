@@ -2,20 +2,20 @@
 
 // Export the verified Windows LLVM/COMGR/AdaptiveCpp/HIPRTC archives as one relocatable link fragment.
 // Producer receipts stay untouched; the component is transport, not runtime qualification.
-const fs = require("node:fs"), path = require("node:path"), {spawnSync} = require("node:child_process");
-const {isDeepStrictEqual} = require("node:util");
-const {hasExactBuildFields, buildPathsOverlap, fileHash, readBuildJson, readBuildJsonSnapshot, readBuildText, sourceInputs, verifySourceInputs} = require("./build-source-inputs");
-const {isStaticArchive} = require("./native-audit");
-const {auditCoffArchiveInputs} = require("./native-coff-archive");
-const {verifyWindowsLlvmAdmission, archiveSha256} = require("./build-native-windows-llvm-sdk");
-const {revision: comgrRevision, recipeFiles: comgrRecipeFiles, hostSources, verifyWindowsDeviceResources,
-  windowsComgrSdkPlan, auditComgrCompileCommands, auditComgrArchiveMembers, comgrArchive} = require("./build-native-windows-comgr-sdk");
-const {admitSyclSource} = require("./native-sycl-inputs");
-const {windowsAcppStaticHostPlan, artifacts: acppArtifacts, targets: acppTargets, auditAcppCompileCommands,
-  forbiddenOutputs: acppForbiddenOutputs, recipeFiles: acppRecipeFiles, verifyWindowsRocmResources, buildInputKeys} = require("./build-native-windows-acpp-sdk");
-const {clrRevision: hiprtcSourceRevision, sourceFiles: hiprtcSourceFiles, recipeFiles: hiprtcRecipeFiles,
-  verifyIntelCompilerIdentity, verifyLlvmToolIdentity, auditHiprtcSymbolClosure} = require("./build-native-windows-hiprtc-sdk");
-const {jitBuildOutputs} = require("./native-jit-stages");
+const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
+const { isDeepStrictEqual } = require("node:util");
+const { hasExactBuildFields, buildPathsOverlap, fileHash, readBuildJson, readBuildJsonSnapshot, readBuildText, sourceInputs, verifySourceInputs } = require("./build-source-inputs");
+const { isStaticArchive } = require("./native-audit");
+const { auditCoffArchiveInputs } = require("./native-coff-archive");
+const { verifyWindowsLlvmAdmission, archiveSha256 } = require("./build-native-windows-llvm-sdk");
+const { revision: comgrRevision, recipeFiles: comgrRecipeFiles, hostSources, verifyWindowsDeviceResources,
+  windowsComgrSdkPlan, auditComgrCompileCommands, auditComgrArchiveMembers, comgrArchive } = require("./build-native-windows-comgr-sdk");
+const { admitSyclSource } = require("./native-sycl-inputs");
+const { windowsAcppStaticHostPlan, artifacts: acppArtifacts, targets: acppTargets, auditAcppCompileCommands,
+  forbiddenOutputs: acppForbiddenOutputs, recipeFiles: acppRecipeFiles, verifyWindowsRocmResources, buildInputKeys } = require("./build-native-windows-acpp-sdk");
+const { clrRevision: hiprtcSourceRevision, sourceFiles: hiprtcSourceFiles, recipeFiles: hiprtcRecipeFiles,
+  verifyIntelCompilerIdentity, verifyLlvmToolIdentity, auditHiprtcSymbolClosure } = require("./build-native-windows-hiprtc-sdk");
+const { jitBuildOutputs } = require("./native-jit-stages");
 
 const repo = path.resolve(__dirname, "..");
 const targetTriple = "x86_64-pc-windows-msvc";
@@ -23,14 +23,15 @@ const llvmArchiveName = "llvm-project-21.1.8.src.tar.xz";
 const llvmArchiveCount = 164, comgrArchiveCount = 1, acppArchiveCount = 9;
 const acppRevision = "da2463e45aa90aa36306c45abcfc05b87de51bc6";
 const hiprtcArchiveName = "hiprtc-host-intel.lib";
-const hiprtcArchiveMembers = Object.freeze([...hiprtcSourceFiles.map(file => path.basename(file, ".cpp") + ".obj"), "hipRTC_header.obj"]);
-const componentPins = Object.freeze({version: 3, targetTriple, linkOrder: ["acpp", "hiprtc", "comgr", "llvm"],
-  llvm: {sourceArchiveSha256: archiveSha256, archives: llvmArchiveCount},
-  comgr: {sourceRevision: comgrRevision, archives: comgrArchiveCount, objects: hostSources.length},
-  acpp: {sourceRevision: acppRevision, archives: acppArchiveCount},
-  hiprtc: {sourceRevision: hiprtcSourceRevision, comgrRevision, archiveName: hiprtcArchiveName, archives: 1, objects: hiprtcArchiveMembers.length}});
-const groups = Object.freeze(["acpp", "hiprtc", "comgr", "llvm"]);
-const runtimeInputPaths = Object.freeze({cudartStatic: "runtime/cudart_static.lib", amdhip64: "runtime/amdhip64.lib"});
+const hiprtcArchiveMembers = Object.freeze([ ...hiprtcSourceFiles.map(file => path.basename(file, ".cpp") + ".obj"), "hipRTC_header.obj" ]);
+const componentPins = Object.freeze({ version: 3, targetTriple, linkOrder: [ "acpp", "hiprtc", "comgr", "llvm" ],
+  llvm: { sourceArchiveSha256: archiveSha256, archives: llvmArchiveCount },
+  comgr: { sourceRevision: comgrRevision, archives: comgrArchiveCount, objects: hostSources.length },
+  acpp: { sourceRevision: acppRevision, archives: acppArchiveCount },
+  hiprtc: { sourceRevision: hiprtcSourceRevision, comgrRevision, archiveName: hiprtcArchiveName, archives: 1, objects: hiprtcArchiveMembers.length }});
+const groups = Object.freeze([ "acpp", "hiprtc", "comgr", "llvm" ]);
+const runtimeInputPaths = Object.freeze({ cudartStatic: "runtime/cudart_static.lib",
+  amdhip64: "runtime/amdhip64.lib" });
 const archiveBytesLimit = 256 * 1024 * 1024, componentBytesLimit = 1024 * 1024 * 1024;
 const archiveName = /^[A-Za-z0-9_.+-]{1,160}\.lib$/;
 const hashPattern = /^[a-f0-9]{64}$/;
@@ -44,7 +45,7 @@ function absolute(value) {
 
 /** @param {string} file @param {string} label */
 function canonicalFile(file, label) {
-  const stat = fs.lstatSync(file, {throwIfNoEntry: false});
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (!absolute(file) || !stat?.isFile() || fs.realpathSync(file) !== file) {
     throw new Error("Windows host component " + label + " must be a canonical regular file: " + file);
   }
@@ -60,17 +61,17 @@ function contained(root, file) {
 /** @param {unknown} value @param {string} label */
 function verifyHashMap(value, label) {
   if (!value || typeof value !== "object" || Array.isArray(value) || !Object.keys(value).length || Object.keys(value).length > 65536 ||
-      Object.entries(value).some(([file, hash]) => !absolute(file) || typeof hash !== "string" || !hashPattern.test(hash))) {
+      Object.entries(value).some(([ file, hash ]) => !absolute(file) || typeof hash !== "string" || !hashPattern.test(hash))) {
     throw new Error("Invalid Windows host component " + label + " hash map");
   }
-  for (const [file, hash] of Object.entries(value)) {
-    if (fileHash(file) !== hash) {throw new Error("Windows host component " + label + " changed: " + file);}
+  for (const [ file, hash ] of Object.entries(value)) {
+    if (fileHash(file) !== hash) { throw new Error("Windows host component " + label + " changed: " + file); }
   }
 }
 
 /** @param {string} output @param {string[]} inputs */
 function requireDisjointOutput(output, inputs) {
-  if (!absolute(output) || fs.lstatSync(output, {throwIfNoEntry: false}) ||
+  if (!absolute(output) || fs.lstatSync(output, { throwIfNoEntry: false }) ||
       path.join(fs.realpathSync(path.dirname(output)), path.basename(output)) !== output) {
     throw new Error("Windows host component output must be new and canonical");
   }
@@ -88,7 +89,7 @@ function archiveRecord(file, sha256, bytes, label) {
       fs.statSync(file).size !== bytes || !isStaticArchive(file) || fileHash(file) !== sha256) {
     throw new Error("Windows host component archive differs from its producer receipt: " + file);
   }
-  return {file, sha256, bytes};
+  return { file, sha256, bytes };
 }
 
 /** Resolve the immutable source/build pair from a verified Windows LLVM receipt.
@@ -96,13 +97,13 @@ function archiveRecord(file, sha256, bytes, label) {
  * @param {ReturnType<typeof verifyWindowsLlvmAdmission>} llvm */
 function windowsHostComponentLlvmLayout(llvm) {
   const plan = llvm.receipt.plan;
-  return {source: plan.source, build: path.join(plan.output, "build")};
+  return { source: plan.source, build: path.join(plan.output, "build") };
 }
 
 /** @param {string} resultFile @param {ReturnType<typeof verifyWindowsLlvmAdmission>} llvm */
 function verifyComgrResult(resultFile, llvm) {
   canonicalFile(resultFile, "COMGR result receipt");
-  const {value: receipt, sha256: receiptSha256} = readBuildJsonSnapshot(resultFile), saved = receipt.plan,
+  const { value: receipt, sha256: receiptSha256 } = readBuildJsonSnapshot(resultFile), saved = receipt.plan,
     planProof = saved ? readBuildJson(path.join(saved.output, "plan.json")) : undefined;
   if (!saved || receipt.version !== 1 || receipt.role !== "windows-comgr-static-host" || receipt.stage !== "complete" ||
       receipt.buildOnly !== true || receipt.compiled !== true || receipt.executed !== false || receipt.publicationQualified !== false ||
@@ -113,7 +114,7 @@ function verifyComgrResult(resultFile, llvm) {
       !isDeepStrictEqual(planProof.sourceState, receipt.sourceState)) {
     throw new Error("Windows COMGR result is incomplete or does not match its frozen output plan");
   }
-  const descriptor = readBuildJson(saved.descriptorFile), plan = windowsComgrSdkPlan({...saved, descriptor}, windowsHostComponentLlvmLayout(llvm));
+  const descriptor = readBuildJson(saved.descriptorFile), plan = windowsComgrSdkPlan({ ...saved, descriptor }, windowsHostComponentLlvmLayout(llvm));
   const device = verifyWindowsDeviceResources(saved.deviceReceipt, saved.deviceInstall);
   const windowsLlvm = receipt.windowsLlvm;
   if (device.sha256 !== receipt.device?.sha256 || receipt.device?.receipt !== device.receiptFile ||
@@ -125,15 +126,15 @@ function verifyComgrResult(resultFile, llvm) {
       windowsLlvm.objectProof !== llvm.objectsFile || windowsLlvm.objectProofSha256 !== fileHash(llvm.objectsFile)) {
     throw new Error("Windows COMGR result is not bound to the selected LLVM admission");
   }
-  verifySourceInputs(receipt.recipe, sourceInputs(repo, [], [...comgrRecipeFiles]), "Windows COMGR recipe");
-  if (!isDeepStrictEqual(receipt.sourceState, sourceInputs(plan.sourceRoot, ["amd/comgr"], []))) {
+  verifySourceInputs(receipt.recipe, sourceInputs(repo, [], [ ...comgrRecipeFiles ]), "Windows COMGR recipe");
+  if (!isDeepStrictEqual(receipt.sourceState, sourceInputs(plan.sourceRoot, [ "amd/comgr" ], []))) {
     throw new Error("Windows COMGR source files changed after their receipt");
   }
-  for (const map of [receipt.nativeFiles, receipt.fingerprints, receipt.configuredFiles, receipt.exports]) {verifyHashMap(map, "COMGR input");}
+  for (const map of [ receipt.nativeFiles, receipt.fingerprints, receipt.configuredFiles, receipt.exports ]) { verifyHashMap(map, "COMGR input"); }
   const buildOutputs = jitBuildOutputs(plan.build), configuredOutputs = receipt.configuredOutputs;
   if (receipt.archive !== plan.archive || fileHash(receipt.archive) !== planProof.archiveSha256 ||
       !configuredOutputs || typeof configuredOutputs !== "object" || Array.isArray(configuredOutputs) || !Object.keys(configuredOutputs).length ||
-      Object.entries(configuredOutputs).some(([name, value]) => typeof value !== "string" || buildOutputs[name] !== value) ||
+      Object.entries(configuredOutputs).some(([ name, value ]) => typeof value !== "string" || buildOutputs[name] !== value) ||
       !isDeepStrictEqual(receipt.buildOutputs, buildOutputs) || Object.keys(buildOutputs).some(name => /\.(?:exe|dll)$/i.test(name))) {
     throw new Error("Windows COMGR archive, source tar or build outputs changed");
   }
@@ -156,7 +157,7 @@ function verifyComgrResult(resultFile, llvm) {
   auditComgrArchiveMembers(receipt.archiveMembers.join("\n"), compileCommands.objects, plan.build);
   const expectedObjects = compileCommands.objects.map(row => {
     const relative = path.relative(plan.build, row.output).split(path.sep).join("/");
-    if (!contained(plan.build, row.output)) {throw new Error("Windows COMGR object escaped its build tree");}
+    if (!contained(plan.build, row.output)) { throw new Error("Windows COMGR object escaped its build tree"); }
     return relative;
   });
   const audited = auditCoffArchiveInputs(target.archive, plan.build, expectedObjects);
@@ -164,19 +165,19 @@ function verifyComgrResult(resultFile, llvm) {
       audited.objects.some((row, index) => row.sha256 !== compileCommands.objects[index]?.sha256 || row.bytes !== compileCommands.objects[index]?.bytes)) {
     throw new Error("Windows COMGR archive members differ from their compiled object receipt");
   }
-  if (fileHash(resultFile) !== receiptSha256) {throw new Error("Windows COMGR result receipt changed during admission");}
-  return {receipt, receiptFile: resultFile, receiptSha256, archive: archiveRecord(target.archive, receipt.archiveSha256, receipt.archiveBytes, "COMGR")};
+  if (fileHash(resultFile) !== receiptSha256) { throw new Error("Windows COMGR result receipt changed during admission"); }
+  return { receipt, receiptFile: resultFile, receiptSha256, archive: archiveRecord(target.archive, receipt.archiveSha256, receipt.archiveBytes, "COMGR") };
 }
 
 /** Read-only git callback used by the shared AdaptiveCpp source admission. @param {string} command @param {string[]} args */
 function readOnlyGit(command, args) {
-  if (command !== "git") {throw new Error("Unexpected AdaptiveCpp provenance tool");}
-  const result = spawnSync("/usr/bin/git", args, {encoding: "utf8", timeout: 30000, maxBuffer: 8 << 20,
-    env: {PATH: "/usr/bin:/bin", LC_ALL: "C", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1",
+  if (command !== "git") { throw new Error("Unexpected AdaptiveCpp provenance tool"); }
+  const result = spawnSync("/usr/bin/git", args, { encoding: "utf8", timeout: 30000, maxBuffer: 8 << 20,
+    env: { PATH: "/usr/bin:/bin", LC_ALL: "C", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1",
       GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1",
-      GIT_TERMINAL_PROMPT: "0"}});
+      GIT_TERMINAL_PROMPT: "0" }});
   if (result.error || result.signal || result.status !== 0 || typeof result.stdout !== "string") {
-    throw new Error("AdaptiveCpp source provenance check failed", {cause: result.error});
+    throw new Error("AdaptiveCpp source provenance check failed", { cause: result.error });
   }
   return result.stdout;
 }
@@ -184,7 +185,8 @@ function readOnlyGit(command, args) {
 /** @param {string} resultFile @param {ReturnType<typeof verifyWindowsLlvmAdmission>} llvm */
 function verifyAcppResult(resultFile, llvm) {
   canonicalFile(resultFile, "AdaptiveCpp result receipt");
-  const {value: receipt, sha256: receiptSha256} = readBuildJsonSnapshot(resultFile), output = path.dirname(resultFile),
+  const { value: receipt, sha256: receiptSha256 } = readBuildJsonSnapshot(resultFile),
+    output = path.dirname(resultFile),
     saved = readBuildJson(path.join(output, "plan.json"));
   const artifacts = /** @type {Array<{path: string, sha256: string, bytes: number, members: number,
     objects: Array<{path: string, sha256: string, bytes: number}>}>} */ (receipt.artifacts);
@@ -208,7 +210,7 @@ function verifyAcppResult(resultFile, llvm) {
     throw new Error("Windows AdaptiveCpp result is incomplete or does not match its frozen build plan");
   }
   const llvmPlan = llvm.receipt.plan, descriptor = readBuildJson(saved.input.descriptorFile),
-    plan = windowsAcppStaticHostPlan({...saved.input, descriptor, tools: llvmPlan.tools}, windowsHostComponentLlvmLayout(llvm));
+    plan = windowsAcppStaticHostPlan({ ...saved.input, descriptor, tools: llvmPlan.tools }, windowsHostComponentLlvmLayout(llvm));
   if (!isDeepStrictEqual(saved.input.descriptor, descriptor) || !isDeepStrictEqual(saved.configure, plan.configure) ||
       !isDeepStrictEqual(saved.compile, plan.compile) || !isDeepStrictEqual(saved.artifacts, plan.artifacts) ||
       !isDeepStrictEqual(saved.forbiddenOutputs, plan.forbiddenOutputs)) {
@@ -217,15 +219,15 @@ function verifyAcppResult(resultFile, llvm) {
   const targetReceipt = path.join(llvm.receipt.plan.output, "result.json"), targetAdmission = path.join(llvm.receipt.plan.output, "admitted.json"),
     targetObjects = path.join(llvm.receipt.plan.output, "admitted-objects.json");
   if (receipt.targetReceiptSha256 !== fileHash(targetReceipt) || receipt.targetAdmissionSha256 !== fileHash(targetAdmission) ||
-      receipt.targetObjectProofSha256 !== fileHash(targetObjects)) {throw new Error("Windows AdaptiveCpp target LLVM evidence changed");}
-  verifySourceInputs(receipt.recipe, sourceInputs(repo, [], [...acppRecipeFiles]), "Windows AdaptiveCpp recipe");
+      receipt.targetObjectProofSha256 !== fileHash(targetObjects)) { throw new Error("Windows AdaptiveCpp target LLVM evidence changed"); }
+  verifySourceInputs(receipt.recipe, sourceInputs(repo, [], [ ...acppRecipeFiles ]), "Windows AdaptiveCpp recipe");
   const source = saved.input.source;
   if (!absolute(source) || !saved.fingerprints || !isDeepStrictEqual(saved.fingerprints, Object.fromEntries(Object.entries(receipt.fingerprints)
-    .filter(([file]) => Object.hasOwn(saved.fingerprints || {}, file))))) {
+    .filter(([ file ]) => Object.hasOwn(saved.fingerprints || {}, file))))) {
     throw new Error("Windows AdaptiveCpp source or input provenance is incomplete");
   }
   const admitted = admitSyclSource(source, output, true, readOnlyGit);
-  if (admitted.revision !== receipt.revision) {throw new Error("Windows AdaptiveCpp source revision changed");}
+  if (admitted.revision !== receipt.revision) { throw new Error("Windows AdaptiveCpp source revision changed"); }
   const compilerPaths = Object.keys(receipt.compilerEvidence?.inputs || {});
   const compilerVersion = receipt.compilerEvidence?.versions?.[compilerPaths[0] || ""];
   if (!receipt.hostCompilers || compilerPaths.length !== 1 || receipt.hostCompilers.cc !== compilerPaths[0] ||
@@ -233,14 +235,14 @@ function verifyAcppResult(resultFile, llvm) {
       !/^Intel\(R\)/.test(compilerVersion) || !/\bTarget: x86_64-pc-windows-msvc\b/.test(compilerVersion)) {
     throw new Error("Windows AdaptiveCpp compiler identity is incomplete or not Windows-targeted");
   }
-  for (const map of [receipt.fingerprints, receipt.configuredFiles, receipt.rocmDeviceLibraries]) {verifyHashMap(map, "AdaptiveCpp input");}
-  const runtimeInputs = Object.fromEntries(Object.entries(runtimeInputPaths).map(([name, relative]) => {
+  for (const map of [ receipt.fingerprints, receipt.configuredFiles, receipt.rocmDeviceLibraries ]) { verifyHashMap(map, "AdaptiveCpp input"); }
+  const runtimeInputs = Object.fromEntries(Object.entries(runtimeInputPaths).map(([ name, relative ]) => {
     const file = saved.input[name], expectedName = path.basename(relative), sha256 = receipt.fingerprints?.[file];
     if (!absolute(file) || path.basename(file) !== expectedName || !hashPattern.test(String(sha256)) ||
         saved.fingerprints?.[file] !== sha256) {
       throw new Error("Windows AdaptiveCpp producer does not bind its selected runtime input: " + name);
     }
-    return [name, archiveRecord(file, sha256, fs.statSync(file).size, "AdaptiveCpp runtime input")];
+    return [ name, archiveRecord(file, sha256, fs.statSync(file).size, "AdaptiveCpp runtime input") ];
   }));
   const rocm = verifyWindowsRocmResources(saved.input.rocmReceipt, saved.input.rocmDeviceLibs);
   if (rocm.sha256 !== receipt.rocmResourceReceiptSha256 || rocm.revision !== receipt.rocmResourceRevision ||
@@ -248,14 +250,16 @@ function verifyAcppResult(resultFile, llvm) {
     throw new Error("Windows AdaptiveCpp ROCm device-library receipt changed");
   }
   for (const file of saved.forbiddenOutputs || []) {
-    if (fs.existsSync(file)) {throw new Error("Windows AdaptiveCpp output contains a forbidden tool or DLL: " + file);}
+    if (fs.existsSync(file)) {
+      throw new Error("Windows AdaptiveCpp output contains a forbidden tool or DLL: " + file);
+    }
   }
   const compileFile = path.join(build, "compile_commands.json"),
-    {receipt: commands} = auditAcppCompileCommands(compileFile, source, build, receipt.hostCompilers?.cxx);
+    { receipt: commands } = auditAcppCompileCommands(compileFile, source, build, receipt.hostCompilers?.cxx);
   if (!isDeepStrictEqual(receipt.compileCommands, commands)) {
     throw new Error("Windows AdaptiveCpp compile database changed after its receipt");
   }
-  for (const [index, item] of artifacts.entries()) {
+  for (const [ index, item ] of artifacts.entries()) {
     const expected = acppArtifacts[index];
     if (!expected || path.relative(build, item.path).split(path.sep).join("/") !== expected ||
         !Array.isArray(item.objects) || item.objects.length !== item.members || item.members < 1) {
@@ -267,9 +271,9 @@ function verifyAcppResult(resultFile, llvm) {
       throw new Error("Windows AdaptiveCpp archive members differ from their object receipt: " + item.path);
     }
   }
-  if (fileHash(resultFile) !== receiptSha256) {throw new Error("Windows AdaptiveCpp result receipt changed during admission");}
-  return {receipt, receiptFile: resultFile, receiptSha256, output,
-    archives: artifacts.map(item => archiveRecord(item.path, item.sha256, item.bytes, "AdaptiveCpp")), runtimeInputs};
+  if (fileHash(resultFile) !== receiptSha256) { throw new Error("Windows AdaptiveCpp result receipt changed during admission"); }
+  return { receipt, receiptFile: resultFile, receiptSha256, output,
+    archives: artifacts.map(item => archiveRecord(item.path, item.sha256, item.bytes, "AdaptiveCpp")), runtimeInputs };
 }
 
 /** Admit the producer's exact static HIPRTC closure before transporting its archive.
@@ -277,7 +281,7 @@ function verifyAcppResult(resultFile, llvm) {
  * @param {ReturnType<typeof verifyAcppResult>} acpp */
 function verifyHiprtcResult(resultFile, comgr, acpp) {
   canonicalFile(resultFile, "HIPRTC result receipt");
-  const {value: receipt, sha256: receiptSha256} = readBuildJsonSnapshot(resultFile), output = path.dirname(resultFile), rows = receipt.sources;
+  const { value: receipt, sha256: receiptSha256 } = readBuildJsonSnapshot(resultFile), output = path.dirname(resultFile), rows = receipt.sources;
   if (receipt.version !== 1 || receipt.role !== "windows-hiprtc-static-host" || receipt.targetTriple !== targetTriple ||
       receipt.sourceRevision !== hiprtcSourceRevision || receipt.comgrRevision !== comgrRevision || receipt.buildOnly !== true ||
       receipt.compiled !== true || receipt.executed !== false || receipt.publicationQualified !== false || !Array.isArray(rows) ||
@@ -285,12 +289,12 @@ function verifyHiprtcResult(resultFile, comgr, acpp) {
       !isDeepStrictEqual(receipt.archiveMembers, hiprtcArchiveMembers)) {
     throw new Error("Windows HIPRTC result is incomplete or has the wrong static source closure");
   }
-  verifySourceInputs(receipt.recipe, sourceInputs(repo, [], [...hiprtcRecipeFiles]), "Windows HIPRTC recipe");
+  verifySourceInputs(receipt.recipe, sourceInputs(repo, [], [ ...hiprtcRecipeFiles ]), "Windows HIPRTC recipe");
   const firstSource = rows[0]?.source, firstRelative = hiprtcSourceFiles[0];
-  if (!absolute(firstSource) || !firstRelative) {throw new Error("Windows HIPRTC source root is invalid");}
+  if (!absolute(firstSource) || !firstRelative) { throw new Error("Windows HIPRTC source root is invalid"); }
   const sourceRoot = path.resolve(firstSource, ...firstRelative.split("/").map(() => ".."));
-  if (fs.realpathSync(sourceRoot) !== sourceRoot) {throw new Error("Windows HIPRTC source root is not canonical");}
-  verifySourceInputs(receipt.sourceState, sourceInputs(sourceRoot, ["hipamd", "rocclr"], []), "Windows HIPRTC");
+  if (fs.realpathSync(sourceRoot) !== sourceRoot) { throw new Error("Windows HIPRTC source root is not canonical"); }
+  verifySourceInputs(receipt.sourceState, sourceInputs(sourceRoot, [ "hipamd", "rocclr" ], []), "Windows HIPRTC");
   verifyHashMap(receipt.inputs, "HIPRTC input"); verifyHashMap(receipt.dependencies, "HIPRTC dependency");
   const descriptor = receipt.descriptor, builtins = receipt.builtins, producerComgr = receipt.comgr;
   if (!descriptor || descriptor.path !== comgr.receipt.plan.descriptorFile || descriptor.sha256 !== fileHash(descriptor.path) ||
@@ -324,13 +328,13 @@ function verifyHiprtcResult(resultFile, comgr, acpp) {
       throw new Error("Windows HIPRTC source/object receipt differs from its pinned translation units");
     }
     canonicalFile(row.source, "HIPRTC source file");
-    expectedObjects.push({path: path.basename(object), sha256: row.sha256, bytes: row.bytes});
+    expectedObjects.push({ path: path.basename(object), sha256: row.sha256, bytes: row.bytes });
   }
   if (builtins.object !== path.join(output, "hipRTC_header.obj") || !hashPattern.test(builtins.sha256 || "")) {
     throw new Error("Windows HIPRTC generated builtins object is not in the archive output");
   }
   const builtinsBytes = fs.statSync(builtins.object).size;
-  expectedObjects.push({path: "hipRTC_header.obj", sha256: builtins.sha256, bytes: builtinsBytes});
+  expectedObjects.push({ path: "hipRTC_header.obj", sha256: builtins.sha256, bytes: builtinsBytes });
   const audited = auditCoffArchiveInputs(receipt.archive, output, expectedObjects.map(row => row.path));
   if (audited.archiveSha256 !== receipt.archiveSha256 || receipt.archiveBytes !== fs.statSync(receipt.archive).size ||
       !isDeepStrictEqual(audited.objects, expectedObjects) ||
@@ -338,9 +342,9 @@ function verifyHiprtcResult(resultFile, comgr, acpp) {
         readBuildText(path.join(output, "symbols-defined.log"))), receipt.symbols)) {
     throw new Error("Windows HIPRTC archive members or audited symbol closure changed");
   }
-  if (fileHash(resultFile) !== receiptSha256) {throw new Error("Windows HIPRTC producer receipt changed during admission");}
-  return {receipt, receiptFile: resultFile, receiptSha256,
-    archive: archiveRecord(receipt.archive, receipt.archiveSha256, receipt.archiveBytes, "HIPRTC")};
+  if (fileHash(resultFile) !== receiptSha256) { throw new Error("Windows HIPRTC producer receipt changed during admission"); }
+  return { receipt, receiptFile: resultFile, receiptSha256,
+    archive: archiveRecord(receipt.archive, receipt.archiveSha256, receipt.archiveBytes, "HIPRTC") };
 }
 
 /** @param {{sha256: string, bytes: number}} producer @param {string} source @param {string} group @param {number} index
@@ -351,8 +355,8 @@ function copyArchive(producer, source, group, index, output, files) {
   fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL);
   canonicalFile(destination, "staged archive");
   if (fs.statSync(destination).size !== expected.bytes || fileHash(destination) !== expected.sha256 ||
-      fileHash(source) !== expected.sha256) {throw new Error("Windows host component archive changed while staging: " + source);}
-  files[relative] = {sha256: expected.sha256, bytes: expected.bytes};
+      fileHash(source) !== expected.sha256) { throw new Error("Windows host component archive changed while staging: " + source); }
+  files[relative] = { sha256: expected.sha256, bytes: expected.bytes };
   return relative;
 }
 
@@ -371,8 +375,8 @@ function copyRuntimeInput(producer, relative, output, files) {
       fileHash(producer.file) !== producer.sha256 || !isStaticArchive(destination)) {
     throw new Error("Windows host runtime input changed while staging: " + path.basename(destination));
   }
-  const proof = {path: relative, sha256: producer.sha256, bytes: producer.bytes};
-  files[relative] = {sha256: proof.sha256, bytes: proof.bytes};
+  const proof = { path: relative, sha256: producer.sha256, bytes: producer.bytes };
+  files[relative] = { sha256: proof.sha256, bytes: proof.bytes };
   return proof;
 }
 
@@ -382,13 +386,13 @@ function copyRuntimeInput(producer, relative, output, files) {
  * @param {NodeJS.ProcessEnv} [environment] */
 function verifyWindowsHostComponentProducers(input, environment = process.env) {
   if (process.platform !== "linux" || process.arch !== "x64" || environment["MOM_AOT_BUILD_ONLY"] !== "1" || !input ||
-      !hasExactBuildFields(input, ["acppResult", "comgrResult", "hiprtcResult", "llvmOutput"]) ||
+      !hasExactBuildFields(input, [ "acppResult", "comgrResult", "hiprtcResult", "llvmOutput" ]) ||
       !Object.values(input).every(absolute)) {
     throw new Error("Windows host component export requires Linux x64, MOM_AOT_BUILD_ONLY=1 and explicit roots");
   }
   const llvmOutput = input.llvmOutput, llvm = verifyWindowsLlvmAdmission(llvmOutput, environment);
   if (llvm.admission.archives.length !== llvmArchiveCount || path.basename(llvm.receipt.plan.archive) !== llvmArchiveName ||
-      fileHash(llvm.receipt.plan.archive) !== archiveSha256) {throw new Error("Windows LLVM admission does not match the reviewed 21.1.8 target closure");}
+      fileHash(llvm.receipt.plan.archive) !== archiveSha256) { throw new Error("Windows LLVM admission does not match the reviewed 21.1.8 target closure"); }
   const comgr = verifyComgrResult(input.comgrResult, llvm), acpp = verifyAcppResult(input.acppResult, llvm),
     hiprtc = verifyHiprtcResult(input.hiprtcResult, comgr, acpp);
   if (llvm.admission.archives.length !== llvmArchiveCount || acpp.archives.length !== acppArchiveCount || !hiprtc.archive) {
@@ -398,30 +402,31 @@ function verifyWindowsHostComponentProducers(input, environment = process.env) {
   const sources = /** @type {{acpp: Array<{file: string, sha256: string, bytes: number}>,
     hiprtc: Array<{file: string, sha256: string, bytes: number}>, comgr: Array<{file: string, sha256: string, bytes: number}>,
     llvm: Array<{file: string, sha256: string, bytes: number}>}} */
-    ({acpp: acpp.archives, hiprtc: [hiprtc.archive], comgr: [comgr.archive], llvm: llvmArchives});
+    ({ acpp: acpp.archives, hiprtc: [ hiprtc.archive ], comgr: [ comgr.archive ], llvm: llvmArchives });
   if (sources.acpp.length !== acppArchiveCount || sources.hiprtc.length !== 1 ||
       sources.comgr.length !== comgrArchiveCount || sources.llvm.length !== llvmArchiveCount) {
     throw new Error("Windows host component has an incomplete archive group");
   }
   const provenance = windowsHostProducerProvenance(llvm, comgr, acpp, hiprtc),
-    files = Object.fromEntries([llvm.receiptFile, llvm.admissionFile, llvm.objectsFile, comgr.receiptFile, acpp.receiptFile, hiprtc.receiptFile,
-      ...Object.values(sources).flat().map(row => row.file), ...Object.values(acpp.runtimeInputs).map(row => row.file)]
-      .map(file => [file, fileHash(file)]));
-  return {llvm, comgr, acpp, hiprtc, sources, provenance, files};
+    files = Object.fromEntries([ llvm.receiptFile, llvm.admissionFile, llvm.objectsFile, comgr.receiptFile, acpp.receiptFile, hiprtc.receiptFile,
+      ...Object.values(sources).flat().map(row => row.file), ...Object.values(acpp.runtimeInputs).map(row => row.file) ]
+      .map(file => [ file, fileHash(file) ]));
+  return { llvm, comgr, acpp, hiprtc, sources, provenance, files };
 }
 
 /** Keep the producer identity shared by fresh exports and warm component matching.
  * @param {ReturnType<typeof verifyWindowsLlvmAdmission>} llvm @param {ReturnType<typeof verifyComgrResult>} comgr
  * @param {ReturnType<typeof verifyAcppResult>} acpp @param {ReturnType<typeof verifyHiprtcResult>} hiprtc */
 function windowsHostProducerProvenance(llvm, comgr, acpp, hiprtc) {
-  return {llvm: {generationId: llvm.admission.generationId, receiptSha256: fileHash(llvm.receiptFile),
-    admissionSha256: fileHash(llvm.admissionFile), objectProofSha256: fileHash(llvm.objectsFile)},
-  comgr: {receiptSha256: comgr.receiptSha256, archiveSha256: comgr.archive.sha256, llvmGenerationId: llvm.admission.generationId},
-  acpp: {receiptSha256: acpp.receiptSha256, sourceRevision: acppRevision, llvmGenerationId: llvm.admission.generationId,
-    rocmResourceReceiptSha256: acpp.receipt.rocmResourceReceiptSha256},
-  hiprtc: {receiptSha256: hiprtc.receiptSha256, archiveSha256: hiprtc.archive.sha256, sourceRevision: hiprtcSourceRevision,
+  return { llvm: { generationId: llvm.admission.generationId, receiptSha256: fileHash(llvm.receiptFile),
+    admissionSha256: fileHash(llvm.admissionFile), objectProofSha256: fileHash(llvm.objectsFile) },
+  comgr: { receiptSha256: comgr.receiptSha256, archiveSha256: comgr.archive.sha256, llvmGenerationId: llvm.admission.generationId },
+  acpp: { receiptSha256: acpp.receiptSha256, sourceRevision: acppRevision,
+    llvmGenerationId: llvm.admission.generationId,
+    rocmResourceReceiptSha256: acpp.receipt.rocmResourceReceiptSha256 },
+  hiprtc: { receiptSha256: hiprtc.receiptSha256, archiveSha256: hiprtc.archive.sha256, sourceRevision: hiprtcSourceRevision,
     comgrRevision, comgrReceiptSha256: hiprtc.receipt.comgr.receiptSha256, comgrArchiveSha256: comgr.archive.sha256,
-    resourceReceiptSha256: hiprtc.receipt.builtins.receiptSha256, archiveMembers: hiprtcArchiveMembers}};
+    resourceReceiptSha256: hiprtc.receipt.builtins.receiptSha256, archiveMembers: hiprtcArchiveMembers }};
 }
 
 /** Join a warm transport component to freshly admitted original producers, without restamping it.
@@ -437,9 +442,9 @@ function matchWindowsHostComponent(root, original) {
     if (!isDeepStrictEqual(manifest.link[group], expected) || rows.some((row, index) => {
       const relative = expected[index];
       return !relative || selected.files[path.join(root, relative)] !== row.sha256 || manifest.files[relative]?.bytes !== row.bytes;
-    })) {throw new Error("Windows host component archive order or payload differs from its original producer: " + group);}
+    })) { throw new Error("Windows host component archive order or payload differs from its original producer: " + group); }
   }
-  for (const [name, relative] of Object.entries(runtimeInputPaths)) {
+  for (const [ name, relative ] of Object.entries(runtimeInputPaths)) {
     const row = original.acpp.runtimeInputs[name], installed = path.join(root, relative);
     if (!row || selected.runtimeInputs[name] !== installed || selected.files[installed] !== row.sha256 ||
         manifest.files[relative]?.bytes !== row.bytes) {
@@ -454,29 +459,30 @@ function matchWindowsHostComponent(root, original) {
  * @param {{llvmOutput: string, comgrResult: string, acppResult: string, hiprtcResult: string, output: string}} input
  * @param {NodeJS.ProcessEnv} [environment] */
 function exportWindowsHostComponent(input, environment = process.env) {
-  if (!input || !hasExactBuildFields(input, ["acppResult", "comgrResult", "hiprtcResult", "llvmOutput", "output"]) || !absolute(input.output)) {
+  if (!input || !hasExactBuildFields(input, [ "acppResult", "comgrResult", "hiprtcResult", "llvmOutput", "output" ]) || !absolute(input.output)) {
     throw new Error("Windows host component export requires Linux x64, MOM_AOT_BUILD_ONLY=1 and explicit roots");
   }
-  const {output, ...producerInput} = input, original = verifyWindowsHostComponentProducers(producerInput, environment),
-    {llvm, comgr, acpp, hiprtc, sources, provenance} = original;
-  requireDisjointOutput(output, [input.llvmOutput, path.dirname(input.comgrResult), acpp.output, path.dirname(input.hiprtcResult),
-    ...Object.values(acpp.runtimeInputs).map(row => row.file)]);
-  fs.mkdirSync(input.output, {mode: 0o700}); fs.mkdirSync(path.join(input.output, "lib")); fs.mkdirSync(path.join(input.output, "runtime"));
-  for (const group of groups) {fs.mkdirSync(path.join(input.output, "lib", group));}
+  const { output, ...producerInput } = input,
+    original = verifyWindowsHostComponentProducers(producerInput, environment),
+    { llvm, comgr, acpp, hiprtc, sources, provenance } = original;
+  requireDisjointOutput(output, [ input.llvmOutput, path.dirname(input.comgrResult), acpp.output, path.dirname(input.hiprtcResult),
+    ...Object.values(acpp.runtimeInputs).map(row => row.file) ]);
+  fs.mkdirSync(input.output, { mode: 0o700 }); fs.mkdirSync(path.join(input.output, "lib")); fs.mkdirSync(path.join(input.output, "runtime"));
+  for (const group of groups) { fs.mkdirSync(path.join(input.output, "lib", group)); }
   const files = /** @type {Record<string, {sha256: string, bytes: number}>} */ ({}),
     link = /** @type {Record<string, string[]>} */ ({});
   for (const group of groups) {
     const rows = group === "acpp" ? sources.acpp : group === "hiprtc" ? sources.hiprtc : group === "comgr" ? sources.comgr : sources.llvm;
     link[group] = rows.map((row, index) => copyArchive(row, row.file, group, index, input.output, files));
   }
-  const runtimeInputs = Object.fromEntries(Object.entries(runtimeInputPaths).map(([name, relative]) => {
+  const runtimeInputs = Object.fromEntries(Object.entries(runtimeInputPaths).map(([ name, relative ]) => {
     const producer = acpp.runtimeInputs[name];
-    if (!producer) {throw new Error("Windows AdaptiveCpp producer runtime input is missing: " + name);}
-    return [name, copyRuntimeInput(producer, relative, input.output, files)];
+    if (!producer) { throw new Error("Windows AdaptiveCpp producer runtime input is missing: " + name); }
+    return [ name, copyRuntimeInput(producer, relative, input.output, files) ];
   }));
-  const manifest = {version: 3, kind: "windows-native-host-sdk", pins: componentPins, link, runtimeInputs, files, provenance,
-    buildOnly: true, publicationQualified: false};
-  fs.writeFileSync(path.join(input.output, "component.json"), JSON.stringify(manifest, null, 2) + "\n", {flag: "wx", mode: 0o600});
+  const manifest = { version: 3, kind: "windows-native-host-sdk", pins: componentPins, link, runtimeInputs, files, provenance,
+    buildOnly: true, publicationQualified: false };
+  fs.writeFileSync(path.join(input.output, "component.json"), JSON.stringify(manifest, null, 2) + "\n", { flag: "wx", mode: 0o600 });
   if (fileHash(comgr.receiptFile) !== comgr.receiptSha256 || fileHash(acpp.receiptFile) !== acpp.receiptSha256 ||
       fileHash(hiprtc.receiptFile) !== hiprtc.receiptSha256 ||
       Object.values(acpp.runtimeInputs).some(row => fileHash(row.file) !== row.sha256) ||
@@ -499,16 +505,16 @@ function validRelative(value, label) {
 /** Rehash the exact bounded relative host archive closure on any build host.
  * @param {string} root */
 function windowsHostComponentInputs(root) {
-  if (!absolute(root) || fs.realpathSync(root) !== root) {throw new Error("Select a canonical Windows host component root");}
+  if (!absolute(root) || fs.realpathSync(root) !== root) { throw new Error("Select a canonical Windows host component root"); }
   const manifestFile = path.join(root, "component.json"); canonicalFile(manifestFile, "component receipt");
-  const {value: manifest, sha256: manifestSha256} = readBuildJsonSnapshot(manifestFile);
+  const { value: manifest, sha256: manifestSha256 } = readBuildJsonSnapshot(manifestFile);
   if (manifest.version !== 3 || manifest.kind !== "windows-native-host-sdk" || !isDeepStrictEqual(manifest.pins, componentPins) ||
       manifest.buildOnly !== true || manifest.publicationQualified !== false || !manifest.link || !manifest.files ||
       typeof manifest.files !== "object" || Array.isArray(manifest.files) || !manifest.provenance ||
-      !isDeepStrictEqual(Object.keys(manifest).sort(), ["buildOnly", "files", "kind", "link", "pins", "provenance", "publicationQualified", "runtimeInputs", "version"].sort()) ||
+      !isDeepStrictEqual(Object.keys(manifest).sort(), [ "buildOnly", "files", "kind", "link", "pins", "provenance", "publicationQualified", "runtimeInputs", "version" ].sort()) ||
       !manifest.runtimeInputs || typeof manifest.runtimeInputs !== "object" || Array.isArray(manifest.runtimeInputs) ||
       !isDeepStrictEqual(Object.keys(manifest.runtimeInputs).sort(), Object.keys(runtimeInputPaths).sort()) ||
-      !isDeepStrictEqual(Object.keys(manifest.link).sort(), [...groups].sort())) {
+      !isDeepStrictEqual(Object.keys(manifest.link).sort(), [ ...groups ].sort())) {
     throw new Error("Invalid Windows host component receipt");
   }
   const provenance = manifest.provenance, llvm = provenance.llvm, comgr = provenance.comgr, acpp = provenance.acpp, hiprtc = provenance.hiprtc;
@@ -520,13 +526,13 @@ function windowsHostComponentInputs(root) {
       !hashPattern.test(hiprtc.archiveSha256) || hiprtc.sourceRevision !== hiprtcSourceRevision || hiprtc.comgrRevision !== comgrRevision ||
       hiprtc.comgrReceiptSha256 !== comgr.receiptSha256 || hiprtc.comgrArchiveSha256 !== comgr.archiveSha256 ||
       hiprtc.resourceReceiptSha256 !== acpp.rocmResourceReceiptSha256 || !isDeepStrictEqual(hiprtc.archiveMembers, hiprtcArchiveMembers) ||
-      !isDeepStrictEqual(Object.keys(provenance).sort(), ["acpp", "comgr", "hiprtc", "llvm"]) ||
-      !isDeepStrictEqual(Object.keys(llvm).sort(), ["admissionSha256", "generationId", "objectProofSha256", "receiptSha256"]) ||
-      !isDeepStrictEqual(Object.keys(comgr).sort(), ["archiveSha256", "llvmGenerationId", "receiptSha256"]) ||
-      !isDeepStrictEqual(Object.keys(acpp).sort(), ["llvmGenerationId", "receiptSha256", "rocmResourceReceiptSha256", "sourceRevision"]) ||
-      !isDeepStrictEqual(Object.keys(hiprtc).sort(), ["archiveMembers", "archiveSha256", "comgrArchiveSha256", "comgrReceiptSha256",
-        "comgrRevision", "receiptSha256", "resourceReceiptSha256", "sourceRevision"]) ||
-      !isDeepStrictEqual(Object.keys(manifest.link).sort(), [...groups].sort())) {
+      !isDeepStrictEqual(Object.keys(provenance).sort(), [ "acpp", "comgr", "hiprtc", "llvm" ]) ||
+      !isDeepStrictEqual(Object.keys(llvm).sort(), [ "admissionSha256", "generationId", "objectProofSha256", "receiptSha256" ]) ||
+      !isDeepStrictEqual(Object.keys(comgr).sort(), [ "archiveSha256", "llvmGenerationId", "receiptSha256" ]) ||
+      !isDeepStrictEqual(Object.keys(acpp).sort(), [ "llvmGenerationId", "receiptSha256", "rocmResourceReceiptSha256", "sourceRevision" ]) ||
+      !isDeepStrictEqual(Object.keys(hiprtc).sort(), [ "archiveMembers", "archiveSha256", "comgrArchiveSha256", "comgrReceiptSha256",
+        "comgrRevision", "receiptSha256", "resourceReceiptSha256", "sourceRevision" ]) ||
+      !isDeepStrictEqual(Object.keys(manifest.link).sort(), [ ...groups ].sort())) {
     throw new Error("Windows host component producer provenance is incomplete");
   }
   const expectedFiles = /** @type {Record<string, {sha256: string, bytes: number}>} */ ({}),
@@ -535,7 +541,7 @@ function windowsHostComponentInputs(root) {
   for (const group of groups) {
     const rows = manifest.link[group];
     const expectedCount = group === "llvm" ? llvmArchiveCount : group === "comgr" ? comgrArchiveCount : group === "hiprtc" ? 1 : acppArchiveCount;
-    if (!Array.isArray(rows) || rows.length !== expectedCount) {throw new Error("Incomplete Windows host component " + group + " archive group");}
+    if (!Array.isArray(rows) || rows.length !== expectedCount) { throw new Error("Incomplete Windows host component " + group + " archive group"); }
     for (const name of rows) {
       const relative = validRelative(name, "archive path");
       if (!relative.startsWith("lib/" + group + "/") || !archiveName.test(path.basename(relative)) || Object.hasOwn(expectedFiles, relative)) {
@@ -545,32 +551,32 @@ function windowsHostComponentInputs(root) {
         throw new Error("Windows HIPRTC component archive differs from its producer provenance");
       }
       const proof = manifest.files[relative];
-      if (!proof || !hasExactBuildFields(proof, ["bytes", "sha256"]) || !hashPattern.test(proof.sha256) ||
+      if (!proof || !hasExactBuildFields(proof, [ "bytes", "sha256" ]) || !hashPattern.test(proof.sha256) ||
           !Number.isSafeInteger(proof.bytes) || proof.bytes < 8 || proof.bytes > archiveBytesLimit ||
-          (totalBytes += proof.bytes) > componentBytesLimit) {throw new Error("Invalid or oversized Windows host component archive proof");}
+          (totalBytes += proof.bytes) > componentBytesLimit) { throw new Error("Invalid or oversized Windows host component archive proof"); }
       if (group === "hiprtc" && proof.sha256 !== hiprtc.archiveSha256) {
         throw new Error("Windows HIPRTC component archive differs from its producer provenance");
       }
       expectedFiles[relative] = proof; libraries.push(path.join(root, relative));
     }
   }
-  for (const [name, relative] of Object.entries(runtimeInputPaths)) {
+  for (const [ name, relative ] of Object.entries(runtimeInputPaths)) {
     const proof = manifest.runtimeInputs[name], fileProof = manifest.files[relative];
-    if (!proof || !isDeepStrictEqual(Object.keys(proof).sort(), ["bytes", "path", "sha256"]) || proof.path !== relative ||
+    if (!proof || !isDeepStrictEqual(Object.keys(proof).sort(), [ "bytes", "path", "sha256" ]) || proof.path !== relative ||
         !hashPattern.test(proof.sha256) || !Number.isSafeInteger(proof.bytes) || proof.bytes < 8 || proof.bytes > archiveBytesLimit ||
         (totalBytes += proof.bytes) > componentBytesLimit || Object.hasOwn(expectedFiles, relative) ||
-        !fileProof || !isDeepStrictEqual(fileProof, {sha256: proof.sha256, bytes: proof.bytes})) {
+        !fileProof || !isDeepStrictEqual(fileProof, { sha256: proof.sha256, bytes: proof.bytes })) {
       throw new Error("Invalid Windows host component runtime input proof: " + name);
     }
-    expectedFiles[relative] = {sha256: proof.sha256, bytes: proof.bytes};
+    expectedFiles[relative] = { sha256: proof.sha256, bytes: proof.bytes };
     runtimeInputs[name] = path.join(root, ...relative.split("/"));
-    if (name === "cudartStatic") {libraries.push(runtimeInputs[name] || "");}
+    if (name === "cudartStatic") { libraries.push(runtimeInputs[name] || ""); }
   }
   if (!isDeepStrictEqual(Object.keys(manifest.files).sort(), Object.keys(expectedFiles).sort())) {
     throw new Error("Windows host component file membership differs from its archive groups");
   }
-  const files = /** @type {Record<string, string>} */ ({[manifestFile]: manifestSha256});
-  for (const [relative, proof] of Object.entries(expectedFiles)) {
+  const files = /** @type {Record<string, string>} */ ({ [manifestFile]: manifestSha256 });
+  for (const [ relative, proof ] of Object.entries(expectedFiles)) {
     const file = path.join(root, relative);
     canonicalFile(file, "archive");
     if (!contained(root, file) || fs.statSync(file).size !== proof.bytes || !isStaticArchive(file) || fileHash(file) !== proof.sha256) {
@@ -578,9 +584,9 @@ function windowsHostComponentInputs(root) {
     }
     files[file] = proof.sha256;
   }
-  const expectedDirectories = ["lib", ...groups.map(group => "lib/" + group), "runtime"];
-  if (!isDeepStrictEqual(fs.readdirSync(root).sort(), ["component.json", "lib", "runtime"]) ||
-      !isDeepStrictEqual(fs.readdirSync(path.join(root, "lib")).sort(), [...groups].sort())) {
+  const expectedDirectories = [ "lib", ...groups.map(group => "lib/" + group), "runtime" ];
+  if (!isDeepStrictEqual(fs.readdirSync(root).sort(), [ "component.json", "lib", "runtime" ]) ||
+      !isDeepStrictEqual(fs.readdirSync(path.join(root, "lib")).sort(), [ ...groups ].sort())) {
     throw new Error("Unrecorded Windows host component entry");
   }
   if (!isDeepStrictEqual(fs.readdirSync(path.join(root, "runtime")).sort(), Object.values(runtimeInputPaths).map(relative => path.basename(relative)).sort())) {
@@ -589,26 +595,26 @@ function windowsHostComponentInputs(root) {
   for (const group of groups) {
     const relativeNames = /** @type {string[]} */ (manifest.link[group]);
     const directory = path.join(root, "lib", group), names = relativeNames.map(name => path.basename(name)).sort();
-    if (!isDeepStrictEqual(fs.readdirSync(directory).sort(), names)) {throw new Error("Unrecorded Windows host component archive");}
+    if (!isDeepStrictEqual(fs.readdirSync(directory).sort(), names)) { throw new Error("Unrecorded Windows host component archive"); }
   }
   for (const relative of expectedDirectories) {
     const directory = path.join(root, relative), stat = fs.lstatSync(directory);
-    if (!stat.isDirectory() || fs.realpathSync(directory) !== directory) {throw new Error("Windows host component directory is not canonical");}
+    if (!stat.isDirectory() || fs.realpathSync(directory) !== directory) { throw new Error("Windows host component directory is not canonical"); }
   }
-  if (fileHash(manifestFile) !== manifestSha256) {throw new Error("Windows host component receipt changed during admission");}
-  return {link: {libraries}, runtimeInputs, files, provenance};
+  if (fileHash(manifestFile) !== manifestSha256) { throw new Error("Windows host component receipt changed during admission"); }
+  return { link: { libraries }, runtimeInputs, files, provenance };
 }
 
-module.exports = {exportWindowsHostComponent, verifyWindowsHostComponentProducers, matchWindowsHostComponent,
-  windowsHostComponentInputs, windowsHostComponentLlvmLayout, copyRuntimeInput};
+module.exports = { exportWindowsHostComponent, verifyWindowsHostComponentProducers, matchWindowsHostComponent,
+  windowsHostComponentInputs, windowsHostComponentLlvmLayout, copyRuntimeInput };
 
 if (require.main === module) {
   try {
-    const [llvmOutput, comgrResult, acppResult, hiprtcResult, output, ...extra] = process.argv.slice(2);
+    const [ llvmOutput, comgrResult, acppResult, hiprtcResult, output, ...extra ] = process.argv.slice(2);
     if (!llvmOutput || !comgrResult || !acppResult || !hiprtcResult || !output || extra.length) {
       throw new Error("Usage: native-windows-host-component.js /llvm-output /comgr/result.json /acpp/result.json /hiprtc/result.json /new/component");
     }
-    const component = exportWindowsHostComponent({llvmOutput, comgrResult, acppResult, hiprtcResult, output});
+    const component = exportWindowsHostComponent({ llvmOutput, comgrResult, acppResult, hiprtcResult, output });
     console.log("[native-sdk] Exported " + component.link.libraries.length + " Windows host archives; not runtime-qualified.");
-  } catch (error) {console.error(error instanceof Error ? error.message : "Windows host component export failed"); process.exitCode = 1;}
+  } catch (error) { console.error(error instanceof Error ? error.message : "Windows host component export failed"); process.exitCode = 1; }
 }

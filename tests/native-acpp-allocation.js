@@ -1,13 +1,13 @@
 "use strict";
 const fs = require("node:fs"), path = require("node:path");
-const {spawnSync} = require("node:child_process"), {describe, test} = require("node:test");
+const { spawnSync } = require("node:child_process"), { describe, test } = require("node:test");
 const assert = require("node:assert/strict");
-const {tempDir} = require("./common/temp-dir");
+const { tempDir } = require("./common/temp-dir");
 
 describe("Windows HIP device allocation placement", () => {
-  test("actual allocator retries unpublished allocations and preserves errors and ownership", {timeout: process.platform === "win32" ? 240000 : 30000}, t => {
+  test("actual allocator retries unpublished allocations and preserves errors and ownership", { timeout: process.platform === "win32" ? 240000 : 30000 }, t => {
     const compiler = process.env["CXX"] || "c++";
-    const probe = spawnSync(compiler, ["--version"], {encoding: "utf8", timeout: process.platform === "win32" ? 30000 : 5000});
+    const probe = spawnSync(compiler, [ "--version" ], { encoding: "utf8", timeout: process.platform === "win32" ? 30000 : 5000 });
     if (/** @type {NodeJS.ErrnoException | undefined} */ (probe.error)?.code === "ENOENT") {
       t.skip("a host C++17 compiler is required"); return;
     }
@@ -119,16 +119,16 @@ int main() {
 `;
     /** @type {[string, string, string[], number][]} */
     const variants = [
-      ["before", "-", ["-D_WIN32", "-DBASELINE"], 17],
-      ["windows", "+", ["-D_WIN32"], 0], ["linux", "+", [], 0],
+      [ "before", "-", [ "-D_WIN32", "-DBASELINE" ], 17 ],
+      [ "windows", "+", [ "-D_WIN32" ], 0 ], [ "linux", "+", [], 0 ],
     ];
-    for (const [name, side, flags, expected] of variants) {
+    for (const [ name, side, flags, expected ] of variants) {
       const source = path.join(root, `${name}.cpp`), exe = path.join(root, name);
-      fs.writeFileSync(source, scaffold + body(side) + cases, {flag: "wx"});
-      const built = spawnSync(compiler, ["-std=c++17", "-O0", "-g0", ...flags, source, "-o", exe],
-        {encoding: "utf8", timeout: process.platform === "win32" ? 60000 : 15000, maxBuffer: 1 << 20});
+      fs.writeFileSync(source, scaffold + body(side) + cases, { flag: "wx" });
+      const built = spawnSync(compiler, [ "-std=c++17", "-O0", "-g0", ...flags, source, "-o", exe ],
+        { encoding: "utf8", timeout: process.platform === "win32" ? 60000 : 15000, maxBuffer: 1 << 20 });
       assert.equal(built.status, 0, built.error?.message || built.stderr);
-      const result = spawnSync(exe, [], {encoding: "utf8", timeout: 3000, maxBuffer: 1 << 20});
+      const result = spawnSync(exe, [], { encoding: "utf8", timeout: 3000, maxBuffer: 1 << 20 });
       assert.equal(result.status, expected, result.stderr || result.stdout || result.error?.message);
       assert.match(result.stdout, expected ? /baseline leaves shared allocation unchanged/ : /sticky errors passed/);
     }

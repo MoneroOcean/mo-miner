@@ -1,13 +1,13 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const {createHash} = require("node:crypto");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const {spawn, spawnSync} = require("node:child_process");
-const {deploy, deployLinux, windowsDeployOptions} = require("../scripts/test-deploy");
+const { spawn, spawnSync } = require("node:child_process");
+const { deploy, deployLinux, windowsDeployOptions } = require("../scripts/test-deploy");
 
 /** @param {NodeJS.ProcessEnv} [env]
  * @param {{ids?: string[], statuses?: number[], missing?: boolean, inventory?: string}} [fixture]
@@ -17,15 +17,15 @@ function windows(env = {}, fixture = {}) {
   const calls = [];
   /** @type {string[]} */
   const messages = [];
-  const statuses = [...(fixture.statuses || [])];
+  const statuses = [ ...(fixture.statuses || []) ];
   const status = deploy("win32", "x64", env, (command, args, options) => {
-    calls.push({command, args, env: {...options.env}});
+    calls.push({ command, args, env: { ...options.env }});
     if (args.includes("-Command")) {
-      return {status: 0, stdout: fixture.inventory ?? JSON.stringify(fixture.ids || ["8086", "10DE", "1002"])};
+      return { status: 0, stdout: fixture.inventory ?? JSON.stringify(fixture.ids || [ "8086", "10DE", "1002" ]) };
     }
-    return {status: statuses.shift() ?? 0};
+    return { status: statuses.shift() ?? 0 };
   }, () => !fixture.missing, line => messages.push(line));
-  return {calls, messages, status};
+  return { calls, messages, status };
 }
 
 test.describe("Native deployment dispatcher", () => {
@@ -36,17 +36,17 @@ test.describe("Native deployment dispatcher", () => {
     const start = source.indexOf("run_lane() {");
     const end = source.indexOf("\nquiet_phase() {", start);
     assert.ok(start > 0 && end > start);
-    for (const [line, outcome, counts] of [
-      ["MOM_TEST_SUMMARY 2 2 0 0\n", "PASS", "2 2 0 0"],
-      ["MOM_TEST_SUMMARY 2 2 0 0\r\n", "PASS", "2 2 0 0"],
-      ["MOM_TEST_SUMMARY 02 02 00 00\r\r\n", "PASS", "2 2 0 0"],
-      ["MOM_TEST_SUMMARY 08 08 00 00\r\n", "PASS", "8 8 0 0"],
-      ["MOM_TEST_SUMMARY 1 0 0 1\r\r\n", "SKIP", "1 0 0 1"],
-      ["MOM_TEST_SUMMARY 1 0 1 0\r\n", "FAIL", "1 0 1 0"],
-      ...["0 0 0 0", "00 00 00 00", "1 0 0 0", "1 1 1 0", "1 1 0 1", "0 1 0 0"]
-        .map(value => [`MOM_TEST_SUMMARY ${value}\n`, "FAIL", "0 0 0 0"]),
-      ...["-1", "1+1", "name", "99999999999999999999", "0 extra", "0\rX"]
-        .map(value => [`MOM_TEST_SUMMARY 1 1 0 ${value}\n`, "FAIL", "0 0 0 0"]),
+    for (const [ line, outcome, counts ] of [
+      [ "MOM_TEST_SUMMARY 2 2 0 0\n", "PASS", "2 2 0 0" ],
+      [ "MOM_TEST_SUMMARY 2 2 0 0\r\n", "PASS", "2 2 0 0" ],
+      [ "MOM_TEST_SUMMARY 02 02 00 00\r\r\n", "PASS", "2 2 0 0" ],
+      [ "MOM_TEST_SUMMARY 08 08 00 00\r\n", "PASS", "8 8 0 0" ],
+      [ "MOM_TEST_SUMMARY 1 0 0 1\r\r\n", "SKIP", "1 0 0 1" ],
+      [ "MOM_TEST_SUMMARY 1 0 1 0\r\n", "FAIL", "1 0 1 0" ],
+      ...[ "0 0 0 0", "00 00 00 00", "1 0 0 0", "1 1 1 0", "1 1 0 1", "0 1 0 0" ]
+        .map(value => [ `MOM_TEST_SUMMARY ${value}\n`, "FAIL", "0 0 0 0" ]),
+      ...[ "-1", "1+1", "name", "99999999999999999999", "0 extra", "0\rX" ]
+        .map(value => [ `MOM_TEST_SUMMARY 1 1 0 ${value}\n`, "FAIL", "0 0 0 0" ]),
     ]) {
       const code = `set -euo pipefail; TEST_COUNTS=(0 0 0 0); INTERRUPTED_STATUS=0
         run_active() { printf '%s' "$SUMMARY_FIXTURE" > "$2"; }
@@ -54,15 +54,15 @@ test.describe("Native deployment dispatcher", () => {
         ${source.slice(start, end)}
         run_lane windows-amd fixture
         printf 'COUNTS %s\\n' "\${TEST_COUNTS[*]}"`;
-      const result = spawnSync("bash", ["-c", code], {
-        encoding: "utf8", timeout: 10000, env: {...process.env, SUMMARY_FIXTURE: line},
+      const result = spawnSync("bash", [ "-c", code ], {
+        encoding: "utf8", timeout: 10000, env: { ...process.env, SUMMARY_FIXTURE: line },
       });
       assert.equal(result.error, undefined);
       assert.equal(result.status, 0);
       assert.match(result.stdout, new RegExp(`RESULT ${outcome} `));
       assert.ok(result.stdout.includes(`COUNTS ${counts}\n`));
       assert.doesNotMatch(result.stderr, /arithmetic|syntax error/);
-      if (counts === "0 0 0 0") {assert.match(result.stdout, /invalid test summary/);}
+      if (counts === "0 0 0 0") { assert.match(result.stdout, /invalid test summary/); }
     }
   });
 
@@ -73,11 +73,11 @@ test.describe("Native deployment dispatcher", () => {
     const start = source.indexOf("stream_lane() {");
     const end = source.indexOf("\nrun_lane() {", start);
     assert.ok(start > 0 && end > start);
-    const lines = ["[perf] zelhash: starting benchmark (deadline 300000 ms)",
+    const lines = [ "[perf] zelhash: starting benchmark (deadline 300000 ms)",
       "Release command deadline reached after 300000 ms; waiting for natural completion.",
       "Release benchmark still waiting for cooperative cleanup.",
       "ERROR: Compute core error: PRIVATE_FIXTURE_DETAIL", "[deploy] Debug logs: fixture/debug",
-      "PRIVATE_FIXTURE_NOISE"];
+      "PRIVATE_FIXTURE_NOISE" ];
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-deploy-stream-fixture-"));
     const log = path.join(root, "raw.log");
     try {
@@ -85,7 +85,7 @@ test.describe("Native deployment dispatcher", () => {
         DEPLOY_SKIP_VECTORS=0
         emit() { printf '%s\\n' ${lines.map(line => JSON.stringify(line)).join(" ")}; return 17; }
         set +e; stream_lane "$1" emit; exit $?`;
-      const result = spawnSync("bash", ["-c", code, "fixture", log], {encoding: "utf8", timeout: 10000});
+      const result = spawnSync("bash", [ "-c", code, "fixture", log ], { encoding: "utf8", timeout: 10000 });
       assert.equal(result.error, undefined);
       assert.equal(result.status, 17);
       for (const line of lines.slice(0, -1).filter(line => !line.includes("Compute core error:"))) {
@@ -94,8 +94,8 @@ test.describe("Native deployment dispatcher", () => {
       assert.match(result.stdout, /\[perf\] Compute core error reported; see private debug logs/);
       assert.equal(result.stdout.includes("PRIVATE_FIXTURE_DETAIL"), false);
       assert.equal(result.stdout.includes("PRIVATE_FIXTURE_NOISE"), false);
-      for (const line of lines) {assert.ok(fs.readFileSync(log, "utf8").includes(line));}
-    } finally {fs.rmSync(root, {recursive: true, force: true});}
+      for (const line of lines) { assert.ok(fs.readFileSync(log, "utf8").includes(line)); }
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
   test("Windows lane cancellation waits for its runner without force escalation", {
@@ -105,7 +105,7 @@ test.describe("Native deployment dispatcher", () => {
     const start = source.indexOf("interrupt() {");
     const end = source.indexOf("\nprepare_windows_auth() {", start);
     assert.ok(start > 0 && end > start);
-    for (const [signal, status] of [["INT", 130], ["TERM", 143]]) {
+    for (const [ signal, status ] of [[ "INT", 130 ], [ "TERM", 143 ]]) {
       const code = `exec 3>&2; INTERRUPTED_STATUS=0; ACTIVE_LANE_PGID=4242; ACTIVE_LANE_WINDOWS=1
         polls=0
         kill() {
@@ -117,7 +117,7 @@ test.describe("Native deployment dispatcher", () => {
         ${source.slice(start, end)}
         interrupt ${signal} ${status}; interrupt ${signal} ${status}
         printf 'CALLER_STATUS %s\\n' "$INTERRUPTED_STATUS"`;
-      const result = spawnSync("bash", ["-c", code], {encoding: "utf8", timeout: 10000});
+      const result = spawnSync("bash", [ "-c", code ], { encoding: "utf8", timeout: 10000 });
       assert.equal(result.error, undefined);
       assert.equal(result.status, 0);
       assert.equal((result.stdout.match(/RELAY TERM -4242/g) || []).length, 1);
@@ -130,7 +130,7 @@ test.describe("Native deployment dispatcher", () => {
   test("sudo PTY Windows lane relays TERM promptly and retains delayed cleanup", {
     skip: process.platform !== "linux" || process.env["MOM_TEST_SUDO_PTY"] !== "1", timeout: 45000,
   }, async () => {
-    assert.equal(spawnSync("sudo", ["-v"], {stdio: "inherit"}).status, 0);
+    assert.equal(spawnSync("sudo", [ "-v" ], { stdio: "inherit" }).status, 0);
     const source = fs.readFileSync(require.resolve("../scripts/test-deploy.sh"), "utf8");
     const start = source.indexOf("stream_lane() {");
     const end = source.indexOf("\nrun_lane() {", start);
@@ -140,7 +140,7 @@ test.describe("Native deployment dispatcher", () => {
     assert.ok(rootStart > 0 && rootEnd > rootStart);
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-sudo-stream-fixture-"));
     try {
-      for (const label of ["protected"]) {
+      for (const label of [ "protected" ]) {
         const log = path.join(root, `${label}.log`);
         const worker = `cleanup() { trap '' INT TERM HUP PIPE;
           for i in 1 2 3 4 5; do printf '[perf] fixture: cleanup-%s\\n' "$i"; sleep 0.05; done
@@ -158,7 +158,7 @@ test.describe("Native deployment dispatcher", () => {
           set +m; printf 'FIXTURE_LANE %s\\n' "$lane"; wait "$lane"; status=$?
           while kill -0 -- "-$lane" 2>/dev/null; do sleep 0.05; done
           exit "$status"`;
-        const child = spawn("bash", ["-c", code, "fixture", log], {stdio: ["inherit", "pipe", "pipe"]});
+        const child = spawn("bash", [ "-c", code, "fixture", log ], { stdio: [ "inherit", "pipe", "pipe" ]});
         let output = "";
         let signaled = false;
         let signalTime = 0;
@@ -183,21 +183,22 @@ test.describe("Native deployment dispatcher", () => {
         assert.equal(raw.includes("[perf] fixture: EXPORTED"), true);
         if (label === "protected") {
           assert.ok(raw.includes("[perf] fixture: TERM_RECEIVED"));
-          for (let index = 1; index <= 5; index++) {assert.ok(raw.includes(`cleanup-${index}`));}
+          for (let index = 1; index <= 5; index++) { assert.ok(raw.includes(`cleanup-${index}`)); }
         }
       }
-    } finally {fs.rmSync(root, {recursive: true, force: true});}
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
-  test("Linux wrapper waits for delayed child teardown after SIGINT and SIGTERM", {skip: process.platform !== "linux", timeout: 10000}, async () => {
+  test("Linux wrapper waits for delayed child teardown after SIGINT and SIGTERM", { skip: process.platform !== "linux", timeout: 10000 }, async () => {
     const modulePath = require.resolve("../scripts/test-deploy");
-    for (const [signal, status] of /** @type {[NodeJS.Signals, number][]} */ ([["SIGINT", 130], ["SIGTERM", 143]])) {
+    for (const [ signal,
+      status ] of /** @type {[NodeJS.Signals, number][]} */ ([[ "SIGINT", 130 ], [ "SIGTERM", 143 ]])) {
       const worker = `process.on(${JSON.stringify(signal)}, () => setTimeout(() => { console.log("CLEANUP_DONE"); process.exit(${status}); }, 150)); console.log("READY"); setInterval(() => {}, 1000);`;
       const code = `const {spawn}=require("node:child_process");
       require(${JSON.stringify(modulePath)}).deployLinux(process.env, () =>
         spawn(process.execPath, ["-e", ${JSON.stringify(worker)}], {stdio:"inherit"}))
         .then(status => {process.exitCode=status;});`;
-      const child = spawn(process.execPath, ["-e", code], {stdio: ["ignore", "pipe", "pipe"]});
+      const child = spawn(process.execPath, [ "-e", code ], { stdio: [ "ignore", "pipe", "pipe" ]});
       let output = "";
       let signaled = false;
       const result = await new Promise((resolve, reject) => {
@@ -217,25 +218,25 @@ test.describe("Native deployment dispatcher", () => {
   });
 
   test("Linux delegates unchanged shell entrypoint without changing environment", async () => {
-    const env = {MOM_DEPLOY_TARGET: "linux-amd"};
+    const env = { MOM_DEPLOY_TARGET: "linux-amd" };
     let count = 0;
     assert.equal(await deployLinux(env, (command, args, options) => {
       count++;
       assert.equal(command, "bash");
       assert.match(args[0] || "", /scripts[/\\]test-deploy\.sh$/);
       assert.equal(options.env, env);
-      return spawn(process.execPath, ["-e", "process.exitCode = 23"], {stdio: "inherit"});
+      return spawn(process.execPath, [ "-e", "process.exitCode = 23" ], { stdio: "inherit" });
     }), 23);
     assert.equal(count, 1);
   });
 
   test("Windows builds once and runs existing gates sequentially without shell, VM or Docker", () => {
-    const result = windows({MOM_RELEASE_VERSION: "v9.2.1"});
+    const result = windows({ MOM_RELEASE_VERSION: "v9.2.1" });
     assert.equal(result.status, 0);
     assert.equal(result.calls.length, 6);
     assert.match(result.calls[0]?.args[0] || "", /scripts[/\\]build-release\.js$/);
     assert.deepEqual(result.calls.slice(2, 5).map(call => call.args.at(-1)),
-      ["intel-windows", "nvidia-windows", "amd-windows"]);
+      [ "intel-windows", "nvidia-windows", "amd-windows" ]);
     assert.equal(result.calls[5]?.args.at(-1), "gpu-multi");
     for (const call of result.calls.slice(2)) {
       assert.equal(call.command, "powershell.exe");
@@ -246,17 +247,17 @@ test.describe("Native deployment dispatcher", () => {
     }
     assert.equal(result.calls.some(call => /bash|docker|run\.sh/.test(call.command)), false);
     assert.equal(result.calls[5]?.env["MOM_GPU_TEST_VENDORS"], "intel,nvidia,amd");
-    for (const call of result.calls.slice(2, 5)) {assert.ok(call.args.includes("-SkipAbsentGpu"));}
+    for (const call of result.calls.slice(2, 5)) { assert.ok(call.args.includes("-SkipAbsentGpu")); }
   });
 
   test("targets retain vendor selection and reject Linux/unknown targets before spawning", () => {
-    for (const vendor of ["intel", "nvidia", "amd"]) {
-      const result = windows({MOM_DEPLOY_TARGET: `windows-${vendor}`});
+    for (const vendor of [ "intel", "nvidia", "amd" ]) {
+      const result = windows({ MOM_DEPLOY_TARGET: `windows-${vendor}` });
       assert.equal(result.calls.length, 3);
       assert.equal(result.calls[2]?.args.at(-1), `${vendor}-windows`);
     }
-    for (const target of ["linux", "linux-nvidia", "nvidia", "multi-windows", "unknown"]) {
-      assert.throws(() => windows({MOM_DEPLOY_TARGET: target}), /MOM_DEPLOY_TARGET/);
+    for (const target of [ "linux", "linux-nvidia", "nvidia", "multi-windows", "unknown" ]) {
+      assert.throws(() => windows({ MOM_DEPLOY_TARGET: target }), /MOM_DEPLOY_TARGET/);
     }
     assert.throws(() => deploy("darwin", "x64", {}), /supports Linux and Windows/);
     assert.throws(() => deploy("win32", "arm64", {}), /supports Linux and Windows/);
@@ -299,7 +300,7 @@ test.describe("Native deployment dispatcher", () => {
     const release = path.join(root, "fixture-release");
     const scripts = path.join(root, "scripts");
     try {
-      for (const directory of [temp, release, scripts]) {fs.mkdirSync(directory, {recursive: true});}
+      for (const directory of [ temp, release, scripts ]) { fs.mkdirSync(directory, { recursive: true }); }
       fs.writeFileSync(path.join(root, "mom-v9.2.1-win.zip"), "fixture archive; expansion substituted");
       fs.writeFileSync(path.join(release, "install.bat"),
         "@echo off\r\necho FIXTURE_INSTALL\r\necho FIXTURE_INSTALL_STDERR 1>&2\r\nexit /b %MOM_FIXTURE_INSTALL_EXIT%\r\n");
@@ -327,12 +328,12 @@ test.describe("Native deployment dispatcher", () => {
       const run = (installExit, vectorExit, gateExit, inherited, debug = false) => {
         const before = fs.existsSync(debugRoot) ? fs.readdirSync(debugRoot) : [];
         /** @type {NodeJS.ProcessEnv} */
-        const env = {...process.env, TEMP: temp, MOM_FIXTURE_INSTALL_EXIT: String(installExit),
-          MOM_FIXTURE_VECTOR_EXIT: String(vectorExit), MOM_FIXTURE_GATE_EXIT: String(gateExit)};
+        const env = { ...process.env, TEMP: temp, MOM_FIXTURE_INSTALL_EXIT: String(installExit),
+          MOM_FIXTURE_VECTOR_EXIT: String(vectorExit), MOM_FIXTURE_GATE_EXIT: String(gateExit) };
         delete env["MOM_DEPLOY_SKIP_VECTORS"];
         delete env["MOM_DEPLOY_ALGO"];
-        if (debug) {env["MOM_DEPLOY_DEBUG"] = "1";} else {delete env["MOM_DEPLOY_DEBUG"];}
-        if (inherited === undefined) {delete env["MOM_RELEASE_PERF_EVIDENCE_DIR"];} else {
+        if (debug) { env["MOM_DEPLOY_DEBUG"] = "1"; } else { delete env["MOM_DEPLOY_DEBUG"]; }
+        if (inherited === undefined) { delete env["MOM_RELEASE_PERF_EVIDENCE_DIR"]; } else {
           env["MOM_RELEASE_PERF_EVIDENCE_DIR"] = inherited;
         }
         const code = `$original=[Environment]::GetEnvironmentVariable('MOM_RELEASE_PERF_EVIDENCE_DIR');
@@ -341,8 +342,8 @@ test.describe("Native deployment dispatcher", () => {
           if ([Environment]::GetEnvironmentVariable('MOM_RELEASE_PERF_EVIDENCE_DIR') -cne $original) { exit 99 }
           Write-Output 'FIXTURE_ENV_RESTORED'; if ($failed) { exit 1 } else { exit 0 }`;
         // Allow cold hosted-runner PowerShell startup, but keep every fixture invocation bounded.
-        const result = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", code],
-          {cwd: root, env, encoding: "utf8", timeout: 30000});
+        const result = spawnSync("powershell.exe", [ "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", code ],
+          { cwd: root, env, encoding: "utf8", timeout: 30000 });
         assert.equal(result.error, undefined,
           `PowerShell fixture install=${installExit} vector=${vectorExit} gate=${gateExit} debug=${debug}: ` +
           `${result.error?.message || ""}\n${result.stdout || ""}\n${result.stderr || ""}`);
@@ -359,7 +360,7 @@ test.describe("Native deployment dispatcher", () => {
           .filter(name => !before.includes(name));
         assert.equal(added.length, debug ? 1 : 0);
         assert.deepEqual(fs.readdirSync(temp), []);
-        if (!debug) {assert.doesNotMatch(result.stdout, /\[perf\] .*starting benchmark|\[deploy\] Debug logs:/);}
+        if (!debug) { assert.doesNotMatch(result.stdout, /\[perf\] .*starting benchmark|\[deploy\] Debug logs:/); }
         if (debug) {
           assert.match(added[0] || "", /^amd-windows-[a-f0-9]{32}$/);
           const evidence = path.join(debugRoot, added[0] || "");
@@ -381,7 +382,7 @@ test.describe("Native deployment dispatcher", () => {
             assert.match(gateText, /FIXTURE_GATE_STDERR/);
             assert.match(gateText, /(?:^|\r?\n)FIXTURE_GATE_STDERR(?:\r?\n|$)/);
             assert.doesNotMatch(gateText, /NativeCommandError|(?:^|\r?\n)At .*\.ps1/);
-            if (inherited !== undefined) {assert.equal(fs.existsSync(path.join(evidence, "performance")), false);}
+            if (inherited !== undefined) { assert.equal(fs.existsSync(path.join(evidence, "performance")), false); }
           }
         }
         if (!installExit && !vectorExit && (debug || inherited !== undefined)) {
@@ -406,43 +407,43 @@ test.describe("Native deployment dispatcher", () => {
       run(0, 29, 0, undefined, true);
       run(0, 0, 37, undefined, true);
       run(0, 0, 0, "caller-debug-evidence", true);
-    } finally {fs.rmSync(root, {recursive: true, force: true});}
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
   test("absent devices are skips, not passes; mixed lane requires two present vendors", () => {
-    const result = windows({}, {ids: ["10DE"]});
+    const result = windows({}, { ids: [ "10DE" ]});
     assert.equal(result.calls.length, 3);
-    assert.deepEqual(result.messages.slice(0, 3), ["SKIP intel-windows: no PCI GPU detected",
-      "PASS nvidia-windows", "SKIP amd-windows: no PCI GPU detected"]);
+    assert.deepEqual(result.messages.slice(0, 3), [ "SKIP intel-windows: no PCI GPU detected",
+      "PASS nvidia-windows", "SKIP amd-windows: no PCI GPU detected" ]);
     assert.match(result.messages[3] || "", /^SKIP multi-windows:/);
-    const absent = windows({}, {ids: []});
+    const absent = windows({}, { ids: []});
     assert.equal(absent.messages.filter(line => line.startsWith("PASS")).length, 0);
     assert.equal(absent.messages.filter(line => line.startsWith("SKIP")).length, 4);
   });
 
   test("lane failure propagates while independent vendors and mixed gate still run", () => {
-    const result = windows({}, {statuses: [0, 27, 0, 13, 0]});
+    const result = windows({}, { statuses: [ 0, 27, 0, 13, 0 ]});
     assert.equal(result.status, 27);
     assert.equal(result.calls.length, 6);
-    assert.deepEqual(result.messages, ["FAIL intel-windows", "PASS nvidia-windows",
-      "FAIL amd-windows", "PASS multi-windows"]);
+    assert.deepEqual(result.messages, [ "FAIL intel-windows", "PASS nvidia-windows",
+      "FAIL amd-windows", "PASS multi-windows" ]);
   });
 
   test("native iGPU-only vendors skip and cannot qualify the mixed discrete gate", () => {
-    const single = windows({}, {ids: ["8086", "10DE"], statuses: [0, 3, 0]});
+    const single = windows({}, { ids: [ "8086", "10DE" ], statuses: [ 0, 3, 0 ]});
     assert.equal(single.status, 0);
     assert.equal(single.calls.length, 4);
     assert.match(single.messages[0] || "", /^SKIP intel-windows: no usable discrete GPU discovered$/);
     assert.match(single.messages.at(-1) || "", /^SKIP multi-windows:/);
-    const mixed = windows({}, {statuses: [0, 3, 0, 0, 0]});
+    const mixed = windows({}, { statuses: [ 0, 3, 0, 0, 0 ]});
     assert.equal(mixed.calls.at(-1)?.env["MOM_GPU_BACKEND"], "nvidia");
     assert.equal(mixed.calls.at(-1)?.env["MOM_GPU_TEST_VENDORS"], "nvidia,amd");
     // Other producers do not share the vendor helper's reserved skip status.
-    assert.equal(windows({}, {statuses: [3]}).status, 3);
-    assert.equal(windows({}, {statuses: [0, 0, 0, 0, 3]}).status, 3);
+    assert.equal(windows({}, { statuses: [ 3 ]}).status, 3);
+    assert.equal(windows({}, { statuses: [ 0, 0, 0, 0, 3 ]}).status, 3);
   });
 
-  test("opt-in packaged admission validates real PowerShell output without loading addons", {skip: process.platform !== "win32"}, () => {
+  test("opt-in packaged admission validates real PowerShell output without loading addons", { skip: process.platform !== "win32" }, () => {
     const source = fs.readFileSync(require.resolve("../scripts/test-windows-release-gpu.ps1"), "utf8");
     const start = source.indexOf("  if ($SkipAbsentGpu) {");
     const end = source.indexOf("  if ($env:MOM_DEPLOY_SKIP_VECTORS", start);
@@ -457,59 +458,59 @@ test.describe("Native deployment dispatcher", () => {
         $Platform='intel-windows'; function fake-miner { ${emit}; $global:LASTEXITCODE=${nativeStatus} };
         ${block.replace(invoke, "& fake-miner algorithms 2>&1")}
         Write-Host 'ADMITTED'; exit 0`;
-      const result = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", code],
-        {encoding: "utf8", timeout: 10000});
+      const result = spawnSync("powershell.exe", [ "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", code ],
+        { encoding: "utf8", timeout: 10000 });
       assert.equal(result.error, undefined);
       assert.equal(result.status, expected);
-      if (expected === 3) {assert.match(result.stdout, /no usable discrete GPU discovered/);}
+      if (expected === 3) { assert.match(result.stdout, /no usable discrete GPU discovered/); }
     };
-    for (const cpu of ["cpu", "cpu*8", "cpu^4", "cpu0*1", "cpu1*1:auto[sycl-opencl]"]) {
-      check([`MOM_ALGORITHMS ${JSON.stringify({test: cpu})}`], 0, 3);
+    for (const cpu of [ "cpu", "cpu*8", "cpu^4", "cpu0*1", "cpu1*1:auto[sycl-opencl]" ]) {
+      check([ `MOM_ALGORITHMS ${JSON.stringify({ test: cpu })}` ], 0, 3);
     }
-    check(["gpu1: Intel fixture", "MOM_ALGORITHMS {\"test\":\"gpu1*1:auto[sycl]\"}"], 0, 0);
-    for (const json of ["null", "[]", "[{\"test\":\"cpu0*1\"}]", "{}", "123", "\"text\"", "{\"test\":null}",
-      "{\"test\":1}", "{\"test\":{}}", "{\"test\":\"\"}", "{\"test\":\"gpu1*0\"}", "invalid"]) {
-      check([`MOM_ALGORITHMS ${json}`], 0, 1);
+    check([ "gpu1: Intel fixture", "MOM_ALGORITHMS {\"test\":\"gpu1*1:auto[sycl]\"}" ], 0, 0);
+    for (const json of [ "null", "[]", "[{\"test\":\"cpu0*1\"}]", "{}", "123", "\"text\"", "{\"test\":null}",
+      "{\"test\":1}", "{\"test\":{}}", "{\"test\":\"\"}", "{\"test\":\"gpu1*0\"}", "invalid" ]) {
+      check([ `MOM_ALGORITHMS ${json}` ], 0, 1);
     }
     check([], 0, 1);
-    check(["MOM_ALGORITHMS {\"test\":\"cpu0*1\"}"], 3, 1);
-    check(["MOM_ALGORITHMS {\"test\":\"gpu1*1\"}"], 0, 1);
-    check(["gpu1: Intel fixture", "MOM_ALGORITHMS {\"test\":\"cpu*8\"}"], 0, 1);
-    check(["MOM_ALGORITHMS {\"test\":\"cpu0*1\"}", "MOM_ALGORITHMS {\"test\":\"cpu0*1\"}"], 0, 1);
+    check([ "MOM_ALGORITHMS {\"test\":\"cpu0*1\"}" ], 3, 1);
+    check([ "MOM_ALGORITHMS {\"test\":\"gpu1*1\"}" ], 0, 1);
+    check([ "gpu1: Intel fixture", "MOM_ALGORITHMS {\"test\":\"cpu*8\"}" ], 0, 1);
+    check([ "MOM_ALGORITHMS {\"test\":\"cpu0*1\"}", "MOM_ALGORITHMS {\"test\":\"cpu0*1\"}" ], 0, 1);
     check([], 3, 0, false);
   });
 
   test("build failure prevents inventory and dependent lanes", () => {
-    const result = windows({}, {statuses: [31]});
+    const result = windows({}, { statuses: [ 31 ]});
     assert.equal(result.status, 31);
     assert.equal(result.calls.length, 1);
     assert.match(result.messages[0] || "", /GPU lanes not run/);
   });
 
   test("archive reuse bypasses building only when archive exists", () => {
-    const reused = windows({MOM_DEPLOY_REUSE_ARCHIVE: "1"});
+    const reused = windows({ MOM_DEPLOY_REUSE_ARCHIVE: "1" });
     assert.equal(reused.calls.length, 5);
     assert.ok(reused.calls[0]?.args.includes("-Command"));
     let checks = 0;
     let builds = 0;
-    assert.equal(deploy("win32", "x64", {MOM_DEPLOY_REUSE_ARCHIVE: "1"}, (_command, args) => {
-      if (args.includes("-Command")) {return {status: 0, stdout: "[]"};}
+    assert.equal(deploy("win32", "x64", { MOM_DEPLOY_REUSE_ARCHIVE: "1" }, (_command, args) => {
+      if (args.includes("-Command")) { return { status: 0, stdout: "[]" }; }
       builds++;
-      return {status: 0};
+      return { status: 0 };
     }, () => ++checks > 1, () => { /* Suppress fixture reports. */ }), 0);
     assert.equal(builds, 1);
-    assert.throws(() => windows({}, {missing: true}), /archive missing/);
+    assert.throws(() => windows({}, { missing: true }), /archive missing/);
   });
 
   test("flags are validated; rebuild, algorithm and skip flags reach existing producers", () => {
-    for (const name of ["MOM_DEPLOY_SKIP_VECTORS", "MOM_DEPLOY_REUSE_ARCHIVE", "MOM_FORCE_REBUILD"]) {
-      assert.throws(() => windowsDeployOptions({[name]: "yes"}), /must be 0 or 1/);
+    for (const name of [ "MOM_DEPLOY_SKIP_VECTORS", "MOM_DEPLOY_REUSE_ARCHIVE", "MOM_FORCE_REBUILD" ]) {
+      assert.throws(() => windowsDeployOptions({ [name]: "yes" }), /must be 0 or 1/);
     }
-    assert.throws(() => windowsDeployOptions({MOM_DEPLOY_REUSE_ARCHIVE: "1", MOM_FORCE_REBUILD: "1"}), /cannot be combined/);
-    for (const version of ["../bad", "vbad", "1;exit", "1\n"]) {
-      assert.throws(() => windowsDeployOptions({MOM_RELEASE_VERSION: version}), /Invalid release version/);
+    assert.throws(() => windowsDeployOptions({ MOM_DEPLOY_REUSE_ARCHIVE: "1", MOM_FORCE_REBUILD: "1" }), /cannot be combined/);
+    for (const version of [ "../bad", "vbad", "1;exit", "1\n" ]) {
+      assert.throws(() => windowsDeployOptions({ MOM_RELEASE_VERSION: version }), /Invalid release version/);
     }
-    const result = windows({MOM_FORCE_REBUILD: "1", MOM_DEPLOY_ALGO: "cn/gpu", MOM_DEPLOY_SKIP_VECTORS: "1"});
+    const result = windows({ MOM_FORCE_REBUILD: "1", MOM_DEPLOY_ALGO: "cn/gpu", MOM_DEPLOY_SKIP_VECTORS: "1" });
     assert.equal(result.calls.length, 5);
     assert.equal(result.calls[0]?.env["MOM_FORCE_REBUILD"], "1");
     for (const call of result.calls.slice(2)) {
@@ -517,15 +518,15 @@ test.describe("Native deployment dispatcher", () => {
       assert.equal(call.env["MOM_DEPLOY_SKIP_VECTORS"], "1");
     }
     assert.match(result.messages.at(-1) || "", /^SKIP multi-windows: vector gates disabled$/);
-    assert.match(windows({MOM_DEPLOY_ALGO: "cn/gpu"}).messages.at(-1) || "", /single-algorithm/);
+    assert.match(windows({ MOM_DEPLOY_ALGO: "cn/gpu" }).messages.at(-1) || "", /single-algorithm/);
   });
 
   test("worker environment bindings cannot leak into separate gate processes", () => {
-    const result = windows({MOM_GPU_BACKEND: "amd", MOM_NATIVE_PATH: "old.node", MOM_RUNTIME_DIR: "old",
+    const result = windows({ MOM_GPU_BACKEND: "amd", MOM_NATIVE_PATH: "old.node", MOM_RUNTIME_DIR: "old",
       MOM_GPU_TEST_ALGO: "old", MOM_GPU_TEST_VENDORS: "amd", MOM_REQUIRE_MULTI_GPU_TESTS: "1",
       MOM_RELEASE_ARCHIVE_VALIDATION_ONLY: "1",
       ONEAPI_DEVICE_SELECTOR: "old", ZE_AFFINITY_MASK: "old", ACPP_VISIBILITY_MASK: "old",
-      UR_ADAPTERS_FORCE_LOAD: "old", OCL_ICD_FILENAMES: "old"});
+      UR_ADAPTERS_FORCE_LOAD: "old", OCL_ICD_FILENAMES: "old" });
     for (const call of result.calls.slice(2, 5)) {
       assert.equal(call.env["MOM_GPU_BACKEND"], undefined);
       assert.equal(call.env["MOM_NATIVE_PATH"], undefined);
@@ -537,10 +538,10 @@ test.describe("Native deployment dispatcher", () => {
   });
 
   test("inventory handles Windows BOM and rejects malformed inventory", () => {
-    assert.equal(windows({}, {inventory: "\uFEFF[\"10DE\"]"}).calls.length, 3);
-    for (const inventory of ["\"10DE\"", "[\"9999\"]", "{}"]) {
-      assert.throws(() => windows({}, {inventory}), /Invalid Windows GPU inventory/);
+    assert.equal(windows({}, { inventory: "\uFEFF[\"10DE\"]" }).calls.length, 3);
+    for (const inventory of [ "\"10DE\"", "[\"9999\"]", "{}" ]) {
+      assert.throws(() => windows({}, { inventory }), /Invalid Windows GPU inventory/);
     }
-    assert.throws(() => windows({}, {inventory: "invalid"}), SyntaxError);
+    assert.throws(() => windows({}, { inventory: "invalid" }), SyntaxError);
   });
 });

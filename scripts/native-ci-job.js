@@ -4,41 +4,41 @@
 // of the GitHub run identity, so "Re-run failed jobs" and restored caches see the same absolute paths
 // and artifact names as the first attempt. Hosted runners start empty; a root left by an earlier job
 // on the same machine is rejected when the next job starts.
-const fs = require("node:fs"), path = require("node:path"), {spawnSync} = require("node:child_process"), {createHash} = require("node:crypto");
-const {fileHash} = require("./build-source-inputs");
-const {packState, admitStateMembers} = require("./native-ci-tar");
+const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process"), { createHash } = require("node:crypto");
+const { fileHash } = require("./build-source-inputs");
+const { packState, admitStateMembers } = require("./native-ci-tar");
 
 /** The work-root suffix the workflow exports (`ci`); test fixtures pass a unique value to stay isolated.
  * @param {NodeJS.ProcessEnv} [environment] */
 function ciSuffix(environment = process.env) {
   const suffix = environment["MOM_NATIVE_CI_SUFFIX"] || "";
-  if (!validCiSuffix(suffix)) {throw new Error("Native CI needs a plain MOM_NATIVE_CI_SUFFIX");}
+  if (!validCiSuffix(suffix)) { throw new Error("Native CI needs a plain MOM_NATIVE_CI_SUFFIX"); }
   return suffix;
 }
 
 /** @param {unknown} value @returns {value is string} */
-function validCiSuffix(value) {return typeof value === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/.test(value);}
+function validCiSuffix(value) { return typeof value === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/.test(value); }
 
-const applicationBuildFiles = Object.freeze(["application-config.json", "entrypoint.json", "handoff.json", "result.json"]);
+const applicationBuildFiles = Object.freeze([ "application-config.json", "entrypoint.json", "handoff.json", "result.json" ]);
 
 /** Seal the three pinned producer receipts and handoff under their exact archive member names, staged in
  * /tmp/<evidenceName>. @param {{evidenceName:string,archive:string,handoff:object,
  * evidence:Array<[string,{file:string,sha256:string}]>,remainingMs:()=>number}} input */
-function writeApplicationBuildEvidence({evidenceName, archive, evidence, handoff, remainingMs}) {
+function writeApplicationBuildEvidence({ evidenceName, archive, evidence, handoff, remainingMs }) {
   const evidenceRoot = path.join("/tmp", evidenceName);
-  fs.mkdirSync(evidenceRoot, {mode: 0o700});
-  for (const [source, {file, sha256}] of evidence) {
+  fs.mkdirSync(evidenceRoot, { mode: 0o700 });
+  for (const [ source, { file, sha256 }] of evidence) {
     const destination = path.join(evidenceRoot, file);
     fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL);
-    if (fileHash(source) !== sha256 || fileHash(destination) !== sha256) {throw new Error("Application evidence copy changed: " + file);}
+    if (fileHash(source) !== sha256 || fileHash(destination) !== sha256) { throw new Error("Application evidence copy changed: " + file); }
   }
   const file = path.join(evidenceRoot, "handoff.json");
-  fs.writeFileSync(file, JSON.stringify(handoff, null, 2) + "\n", {flag: "wx", mode: 0o444});
+  fs.writeFileSync(file, JSON.stringify(handoff, null, 2) + "\n", { flag: "wx", mode: 0o444 });
   const digest = fileHash(file);
-  packState(archive, "/tmp", [evidenceName], remainingMs());
+  packState(archive, "/tmp", [ evidenceName ], remainingMs());
   // Seal against the same member set and expansion bound that the packer and package job admit.
   admitStateMembers(archive, evidenceName, applicationBuildFiles, 128 << 20, remainingMs());
-  if (fileHash(file) !== digest || evidence.some(([source, pin]) => fileHash(source) !== pin.sha256)) {
+  if (fileHash(file) !== digest || evidence.some(([ source, pin ]) => fileHash(source) !== pin.sha256)) {
     throw new Error("Application evidence changed during sealing");
   }
   return digest;
@@ -46,7 +46,7 @@ function writeApplicationBuildEvidence({evidenceName, archive, evidence, handoff
 
 /** Shared build handoff name for the producers, packer and package job.
  * @param {string} platform @param {string} suffix */
-function applicationBuildName(platform, suffix) {return `native-${platform}-application-build-${suffix}`;}
+function applicationBuildName(platform, suffix) { return `native-${platform}-application-build-${suffix}`; }
 
 /** Derive release artifact names from the same run and target for packing and packaging.
  * @param {NodeJS.ProcessEnv} env
@@ -54,10 +54,11 @@ function applicationBuildName(platform, suffix) {return `native-${platform}-appl
  *   binary: string, applicationBuild: string, packedBuild: string} | null} */
 function releaseArtifactNames(env) {
   const suffix = env["MOM_NATIVE_CI_SUFFIX"], target = env["NATIVE_PLATFORM"];
-  if (!validCiSuffix(suffix) || (target !== "linux" && target !== "win32")) {return null;}
+  if (!validCiSuffix(suffix) || (target !== "linux" && target !== "win32")) { return null; }
   const platform = target === "win32" ? "windows" : "linux";
-  return {suffix, target, platform, binary: target === "win32" ? "mom.exe" : "mom",
-    applicationBuild: applicationBuildName(platform, suffix), packedBuild: `native-${platform}-packed-build-${suffix}`};
+  return { suffix, target, platform, binary: target === "win32" ? "mom.exe" : "mom",
+    applicationBuild: applicationBuildName(platform, suffix),
+    packedBuild: `native-${platform}-packed-build-${suffix}` };
 }
 
 /** @param {NodeJS.ProcessEnv} env @param {string} name */
@@ -69,7 +70,7 @@ function sha256Pin(env, name) {
 /** @param {NodeJS.ProcessEnv} env @param {string} name */
 function runnerPath(env, name) {
   const value = env[name];
-  if (value === undefined || !path.isAbsolute(value)) {throw new Error(name + " must be an absolute runner path");}
+  if (value === undefined || !path.isAbsolute(value)) { throw new Error(name + " must be an absolute runner path"); }
   return value;
 }
 
@@ -84,15 +85,15 @@ function admitReleaseFile(file, pin, maximum, label = file) {
     throw new Error(rejection);
   }
   const sha256 = fileHash(file);
-  if (pin !== null && sha256 !== pin) {throw new Error(rejection);}
-  return {bytes: stat.size, mode: stat.mode, sha256};
+  if (pin !== null && sha256 !== pin) { throw new Error(rejection); }
+  return { bytes: stat.size, mode: stat.mode, sha256 };
 }
 
 /** CI producers and their same-run consumers share the workflow's validated build parallelism.
  * @param {NodeJS.ProcessEnv} [environment] */
 function ciBuildJobs(environment = process.env) {
   const jobs = environment["MOM_BUILD_JOBS"] || "";
-  if (!["2", "4"].includes(jobs)) {throw new Error("Native CI needs MOM_BUILD_JOBS set to 2 or 4");}
+  if (![ "2", "4" ].includes(jobs)) { throw new Error("Native CI needs MOM_BUILD_JOBS set to 2 or 4"); }
   return jobs;
 }
 
@@ -106,11 +107,11 @@ function ciScopedEntries(roots, suffix) {
 /** Remove a work root even when a producer made directories read-only. @param {string} target */
 function removeTree(target) {
   try {
-    fs.rmSync(target, {recursive: true, force: true});
+    fs.rmSync(target, { recursive: true, force: true });
   } catch {
-    const chmod = spawnSync("/usr/bin/chmod", ["-R", "u+rwX", target], {stdio: "inherit"});
-    if (chmod.error || chmod.status !== 0) {throw new Error("Cannot reset native CI work root: " + target, {cause: chmod.error});}
-    fs.rmSync(target, {recursive: true, force: true});
+    const chmod = spawnSync("/usr/bin/chmod", [ "-R", "u+rwX", target ], { stdio: "inherit" });
+    if (chmod.error || chmod.status !== 0) { throw new Error("Cannot reset native CI work root: " + target, { cause: chmod.error }); }
+    fs.rmSync(target, { recursive: true, force: true });
   }
 }
 
@@ -118,15 +119,15 @@ const repo = path.resolve(__dirname, "..");
 
 /** @param {string} file @param {string[]} args @param {NodeJS.ProcessEnv} env @param {number} timeout */
 function runNode(file, args, env, timeout = 50 * 60 * 1000) {
-  const result = spawnSync(process.execPath, [path.join(repo, file), ...args],
-    {cwd: repo, env, stdio: "inherit", timeout});
+  const result = spawnSync(process.execPath, [ path.join(repo, file), ...args ],
+    { cwd: repo, env, stdio: "inherit", timeout });
   if (result.error || result.signal || result.status !== 0) {
-    throw new Error("Native CI command failed: " + file + (result.signal ? " (" + result.signal + ")" : ""), {cause: result.error});
+    throw new Error("Native CI command failed: " + file + (result.signal ? " (" + result.signal + ")" : ""), { cause: result.error });
   }
 }
 
 /** @param {string} value */
-function jsonHash(value) {return createHash("sha256").update(value).digest("hex");}
+function jsonHash(value) { return createHash("sha256").update(value).digest("hex"); }
 
 /** Append step outputs for every native CI job and scripts/ci step in one write. GITHUB_OUTPUT is
  * line-based `key=value`, so a value with a line break could forge another output; reject it
@@ -134,13 +135,13 @@ function jsonHash(value) {return createHash("sha256").update(value).digest("hex"
  * relative or redirected path is a misconfigured caller, never a file to create.
  * @param {NodeJS.ProcessEnv} environment @param {Record<string, string>} values */
 function appendWorkflowOutputs(environment, values) {
-  const output = environment["GITHUB_OUTPUT"], stat = output && path.isAbsolute(output) ? fs.lstatSync(output, {throwIfNoEntry: false}) : undefined,
+  const output = environment["GITHUB_OUTPUT"], stat = output && path.isAbsolute(output) ? fs.lstatSync(output, { throwIfNoEntry: false }) : undefined,
     lines = Object.entries(values);
-  if (!output || !stat?.isFile() || stat.isSymbolicLink() || !lines.length || lines.some(([key, value]) =>
+  if (!output || !stat?.isFile() || stat.isSymbolicLink() || !lines.length || lines.some(([ key, value ]) =>
     !/^[a-z][a-z0-9_]*$/.test(key) || /[\r\n]/.test(value))) {
     throw new Error("Native CI workflow outputs require an existing regular GITHUB_OUTPUT file and one or more plain keys with single-line values");
   }
-  fs.appendFileSync(output, lines.map(([key, value]) => key + "=" + value).join("\n") + "\n", {encoding: "utf8"});
+  fs.appendFileSync(output, lines.map(([ key, value ]) => key + "=" + value).join("\n") + "\n", { encoding: "utf8" });
 }
 
 /** Run one native CI CLI command, synchronous or asynchronous, with the workflow's stable error prefix. A numeric
@@ -152,15 +153,15 @@ function runNativeCiCli(action) {
   };
 
   try {
-    Promise.resolve(action()).then(status => {if (typeof status === "number") {process.exitCode = status;}}, fail);
-  } catch (error) {fail(error);}
+    Promise.resolve(action()).then(status => { if (typeof status === "number") { process.exitCode = status; } }, fail);
+  } catch (error) { fail(error); }
 }
 
 /** Resolve tool paths to canonical executable files because the OpenSSL producer rejects aliases.
  * @param {string} file */
 function canonicalExecutable(file) {
   const selected = fs.realpathSync(file), stat = fs.statSync(selected);
-  if (!stat.isFile()) {throw new Error("Missing native CI executable: " + file);}
+  if (!stat.isFile()) { throw new Error("Missing native CI executable: " + file); }
   fs.accessSync(selected, fs.constants.X_OK);
   return selected;
 }
@@ -176,33 +177,33 @@ function ioOpenSslChildTimeout(deadlineEpoch, maximumMs, nowMs = Date.now(), res
     throw new Error("Native I/O/OpenSSL CI needs a valid bounded job-start deadline");
   }
   const remainingMs = Number(deadlineEpoch) * 1000 - nowMs;
-  if (remainingMs > 60 * 60 * 1000) {throw new Error("Native I/O/OpenSSL deadline exceeds the 60-minute job bound");}
+  if (remainingMs > 60 * 60 * 1000) { throw new Error("Native I/O/OpenSSL deadline exceeds the 60-minute job bound"); }
   const timeout = Math.min(maximumMs, remainingMs - reserveMs);
-  if (!Number.isSafeInteger(timeout) || timeout < 1000) {throw new Error("Native I/O/OpenSSL deadline expired before the next child stage");}
+  if (!Number.isSafeInteger(timeout) || timeout < 1000) { throw new Error("Native I/O/OpenSSL deadline expired before the next child stage"); }
   return timeout;
 }
 
 /** Run an SDK producer in its own process group so a bounded timeout also contains compiler children.
  * @param {string} script @param {string[]} args @param {NodeJS.ProcessEnv} environment @param {number} timeoutMs */
 function runNodeProcessGroup(script, args, environment, timeoutMs) {
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 45 * 60 * 1000) {throw new Error("SDK producer child timeout is invalid");}
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 45 * 60 * 1000) { throw new Error("SDK producer child timeout is invalid"); }
   const timeoutPath = "/usr/bin/timeout", timeoutReal = fs.realpathSync(timeoutPath), timeoutStat = fs.statSync(timeoutReal);
-  if (!timeoutStat.isFile()) {throw new Error("GNU timeout is unavailable for bounded SDK production");}
+  if (!timeoutStat.isFile()) { throw new Error("GNU timeout is unavailable for bounded SDK production"); }
   const timeoutSha256 = fileHash(timeoutReal);
-  const version = spawnSync(timeoutReal, ["--version"], {encoding: "utf8", timeout: 30000, maxBuffer: 64 * 1024});
+  const version = spawnSync(timeoutReal, [ "--version" ], { encoding: "utf8", timeout: 30000, maxBuffer: 64 * 1024 });
   if (version.error || version.status !== 0 || !((version.stdout || "") + (version.stderr || "")).includes("GNU coreutils")) {
     throw new Error("Bounded SDK production requires GNU coreutils timeout");
   }
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000)), command = spawnSync(timeoutReal,
-    ["--signal=TERM", "--kill-after=5s", seconds + "s", process.execPath, path.join(repo, script), ...args],
-    {cwd: repo, env: environment, stdio: "inherit", timeout: timeoutMs + 10000});
+    [ "--signal=TERM", "--kill-after=5s", seconds + "s", process.execPath, path.join(repo, script), ...args ],
+    { cwd: repo, env: environment, stdio: "inherit", timeout: timeoutMs + 10000 });
   if (command.error || command.signal || command.status !== 0) {
-    throw new Error("Bounded SDK producer failed: " + script + (command.status === 124 ? " (deadline)" : ""), {cause: command.error});
+    throw new Error("Bounded SDK producer failed: " + script + (command.status === 124 ? " (deadline)" : ""), { cause: command.error });
   }
-  if (timeoutSha256 !== fileHash(timeoutPath)) {throw new Error("GNU timeout changed during SDK production");}
-  return {timeoutPath: timeoutReal, timeoutSha256};
+  if (timeoutSha256 !== fileHash(timeoutPath)) { throw new Error("GNU timeout changed during SDK production"); }
+  return { timeoutPath: timeoutReal, timeoutSha256 };
 }
 
-module.exports = {ciSuffix, validCiSuffix, ciBuildJobs, ciScopedEntries, removeTree, runNode, runNodeProcessGroup, jsonHash,
+module.exports = { ciSuffix, validCiSuffix, ciBuildJobs, ciScopedEntries, removeTree, runNode, runNodeProcessGroup, jsonHash,
   appendWorkflowOutputs, runNativeCiCli, canonicalExecutable, ioOpenSslChildTimeout,
-  applicationBuildFiles, applicationBuildName, writeApplicationBuildEvidence, releaseArtifactNames, sha256Pin, runnerPath, admitReleaseFile};
+  applicationBuildFiles, applicationBuildName, writeApplicationBuildEvidence, releaseArtifactNames, sha256Pin, runnerPath, admitReleaseFile };

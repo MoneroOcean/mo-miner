@@ -1,17 +1,17 @@
 "use strict";
 
 const fs = require("node:fs"), path = require("node:path"), os = require("node:os"), test = require("node:test"), assert = require("node:assert/strict");
-const {randomUUID, createHash} = require("node:crypto");
-const {buildNativeArtifact} = require("../scripts/build-release");
-const {packageNativeRelease} = require("../scripts/package-native-release");
-const {fileHash, readBuildJson} = require("../scripts/build-source-inputs");
-const {tempDir} = require("./common/temp-dir");
+const { randomUUID, createHash } = require("node:crypto");
+const { buildNativeArtifact } = require("../scripts/build-release");
+const { packageNativeRelease } = require("../scripts/package-native-release");
+const { fileHash, readBuildJson } = require("../scripts/build-source-inputs");
+const { tempDir } = require("./common/temp-dir");
 const repo = path.resolve(__dirname, "..");
 const enabled = process.env["MOM_TEST_NATIVE_REPRO"] === "1";
-const keys = /** @type {[string, string, string, string, string]} */ (["MOM_TEST_NATIVE_REPRO_CONFIG", "MOM_TEST_NATIVE_REPRO_UPX", "MOM_TEST_NATIVE_REPRO_UPX_SHA256",
-  "MOM_TEST_NATIVE_REPRO_CMAKE", "MOM_TEST_NATIVE_REPRO_ROOT"]);
-const lateNoticeKeys = /** @type {[string, string, string, string]} */ (["MOM_TEST_NATIVE_REPRO_NOTICES", "MOM_TEST_NATIVE_REPRO_NOTICES_SHA256",
-  "MOM_TEST_NATIVE_REPRO_NOTICE_REVIEW", "MOM_TEST_NATIVE_REPRO_NOTICE_REVIEW_SHA256"]);
+const keys = /** @type {[string, string, string, string, string]} */ ([ "MOM_TEST_NATIVE_REPRO_CONFIG", "MOM_TEST_NATIVE_REPRO_UPX", "MOM_TEST_NATIVE_REPRO_UPX_SHA256",
+  "MOM_TEST_NATIVE_REPRO_CMAKE", "MOM_TEST_NATIVE_REPRO_ROOT" ]);
+const lateNoticeKeys = /** @type {[string, string, string, string]} */ ([ "MOM_TEST_NATIVE_REPRO_NOTICES", "MOM_TEST_NATIVE_REPRO_NOTICES_SHA256",
+  "MOM_TEST_NATIVE_REPRO_NOTICE_REVIEW", "MOM_TEST_NATIVE_REPRO_NOTICE_REVIEW_SHA256" ]);
 const markerName = ".native-repro-test-owner.json", summaryName = "repro-summary.json";
 
 /** @typedef {{notices: string, noticesSha256: string, review: string, reviewSha256: string}} LateNoticeSettings */
@@ -31,8 +31,8 @@ const markerName = ".native-repro-test-owner.json", summaryName = "repro-summary
 /** Pure admission helper; opt-out never stats a tool, SDK or output.
  * @param {NodeJS.ProcessEnv} env @returns {Settings | null} */
 function settingsFromEnvironment(env) {
-  if (env["MOM_TEST_NATIVE_REPRO"] !== "1") {return null;}
-  for (const key of keys) {if (!env[key]) {throw new Error("Missing " + key);}}
+  if (env["MOM_TEST_NATIVE_REPRO"] !== "1") { return null; }
+  for (const key of keys) { if (!env[key]) { throw new Error("Missing " + key); } }
   const config = env[keys[0]] || "", upx = env[keys[1]] || "", upxSha256 = env[keys[2]] || "",
     cmake = env[keys[3]] || "", root = env[keys[4]] || "";
   const noticeValues = lateNoticeKeys.map(key => env[key]);
@@ -43,22 +43,22 @@ function settingsFromEnvironment(env) {
     }
     const notices = env[lateNoticeKeys[0]] || "", noticesSha256 = env[lateNoticeKeys[1]] || "",
       review = env[lateNoticeKeys[2]] || "", reviewSha256 = env[lateNoticeKeys[3]] || "";
-    for (const [key, value] of /** @type {[string, string][]} */ ([[lateNoticeKeys[1], noticesSha256], [lateNoticeKeys[3], reviewSha256]])) {
-      if (!/^[a-f0-9]{64}$/.test(value)) {throw new Error(key + " must be a lowercase SHA-256");}
+    for (const [ key, value ] of /** @type {[string, string][]} */ ([[ lateNoticeKeys[1], noticesSha256 ], [ lateNoticeKeys[3], reviewSha256 ]])) {
+      if (!/^[a-f0-9]{64}$/.test(value)) { throw new Error(key + " must be a lowercase SHA-256"); }
     }
-    lateNotice = {notices, noticesSha256, review, reviewSha256};
+    lateNotice = { notices, noticesSha256, review, reviewSha256 };
   }
   const cacheMode = env["MOM_TEST_NATIVE_REPRO_CACHE_MODE"] || "disabled";
-  if (cacheMode !== "disabled" && cacheMode !== "warm") {throw new Error("MOM_TEST_NATIVE_REPRO_CACHE_MODE must be disabled or warm");}
-  const paths = /** @type {[string, string][]} */ ([[keys[0], config], [keys[1], upx], [keys[3], cmake], [keys[4], root],
-    ...(lateNotice ? [[lateNoticeKeys[0], lateNotice.notices], [lateNoticeKeys[2], lateNotice.review]] : [])]);
-  for (const [key, value] of paths) {
-    if (!path.isAbsolute(value) || value.length > 4096 || /[\0\r\n]/.test(value)) {throw new Error(key + " must be an absolute path");}
+  if (cacheMode !== "disabled" && cacheMode !== "warm") { throw new Error("MOM_TEST_NATIVE_REPRO_CACHE_MODE must be disabled or warm"); }
+  const paths = /** @type {[string, string][]} */ ([[ keys[0], config ], [ keys[1], upx ], [ keys[3], cmake ], [ keys[4], root ],
+    ...(lateNotice ? [[ lateNoticeKeys[0], lateNotice.notices ], [ lateNoticeKeys[2], lateNotice.review ]] : []) ]);
+  for (const [ key, value ] of paths) {
+    if (!path.isAbsolute(value) || value.length > 4096 || /[\0\r\n]/.test(value)) { throw new Error(key + " must be an absolute path"); }
   }
-  if (!/^[a-f0-9]{64}$/.test(upxSha256)) {throw new Error(keys[2] + " must be a lowercase SHA-256");}
+  if (!/^[a-f0-9]{64}$/.test(upxSha256)) { throw new Error(keys[2] + " must be a lowercase SHA-256"); }
   const keep = env["MOM_TEST_NATIVE_REPRO_KEEP"];
-  if (keep !== undefined && keep !== "0" && keep !== "1") {throw new Error("MOM_TEST_NATIVE_REPRO_KEEP must be 0 or 1");}
-  return {config, upx, upxSha256, cmake, root: path.resolve(root), keep: keep === "1", ...(lateNotice ? {lateNotice} : {}), cacheMode};
+  if (keep !== undefined && keep !== "0" && keep !== "1") { throw new Error("MOM_TEST_NATIVE_REPRO_KEEP must be 0 or 1"); }
+  return { config, upx, upxSha256, cmake, root: path.resolve(root), keep: keep === "1", ...(lateNotice ? { lateNotice } : {}), cacheMode };
 }
 
 /** @param {string} root @param {string} candidate */
@@ -70,7 +70,7 @@ function inside(root, candidate) {
 /** Warm qualification may use only a caller-provided empty overlay; never clear a developer cache.
  * @param {string} directory */
 function requireEmptyCacheOverlay(directory) {
-  const stat = fs.lstatSync(directory, {throwIfNoEntry: false});
+  const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
   assert.ok(stat?.isDirectory() && !stat.isSymbolicLink(), "Warm-cache mode requires a real cache overlay directory");
   const real = fs.realpathSync(directory), expected = process.platform === "win32" ? directory.toLowerCase() : directory;
   assert.equal(process.platform === "win32" ? real.toLowerCase() : real, expected, "Warm-cache overlay must be canonical, not a symlink path");
@@ -79,27 +79,30 @@ function requireEmptyCacheOverlay(directory) {
 
 /** @param {string} root @returns {[string, string]} */
 function outputDirectories(root) {
-  return [path.join(root, "pass-a", "release"), path.join(root, "pass-b", "deep", "release")];
+  return [ path.join(root, "pass-a", "release"), path.join(root, "pass-b", "deep", "release") ];
 }
 
 /** Canonicalize JSON-like evidence without changing array order.
  * @param {unknown} value @returns {unknown} */
 function canonical(value) {
-  if (Array.isArray(value)) {return value.map(canonical);}
-  if (!value || typeof value !== "object") {return value;}
-  return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, child]) => [key, canonical(child)]));
+  if (Array.isArray(value)) { return value.map(canonical); }
+  if (!value || typeof value !== "object") { return value; }
+  return Object.fromEntries(Object.entries(value).sort(([ a ], [ b ]) => a.localeCompare(b)).map(([ key, child ]) => [ key, canonical(child) ]));
 }
 
 /** @param {unknown} value */
-function stableJson(value) {return JSON.stringify(canonical(value));}
+function stableJson(value) { return JSON.stringify(canonical(value)); }
 
 /** @param {unknown} value @returns {Record<string, string>} */
 function sortedHashMap(value) {
   assert.ok(value && typeof value === "object" && !Array.isArray(value));
   const record = /** @type {Record<string, unknown>} */ (value);
-  const rows = Object.entries(record).sort(([a], [b]) => a.localeCompare(b));
-  for (const [name, hash] of rows) {assert.equal(typeof name, "string"); assert.match(String(hash), /^[a-f0-9]{64}$/);}
-  return Object.fromEntries(rows.map(([name, hash]) => [name, /** @type {string} */ (hash)]));
+  const rows = Object.entries(record).sort(([ a ], [ b ]) => a.localeCompare(b));
+  for (const [ name, hash ] of rows) {
+    assert.equal(typeof name, "string");
+    assert.match(String(hash), /^[a-f0-9]{64}$/);
+  }
+  return Object.fromEntries(rows.map(([ name, hash ]) => [ name, /** @type {string} */ (hash) ]));
 }
 
 /** Exclude only each invocation's own public producer receipt; all admitted components remain exact. */
@@ -110,7 +113,7 @@ function stableComponentHashes(entryValue, producerPath) {
   const receiptHash = map[producerPath];
   assert.match(receiptHash || "", /^[a-f0-9]{64}$/);
   delete map[producerPath];
-  return {map, producerReceiptSha256: /** @type {string} */ (receiptHash)};
+  return { map, producerReceiptSha256: /** @type {string} */ (receiptHash) };
 }
 
 /** Stable hashes of public receipt inputs, excluding only declared pass-local object outputs.
@@ -127,11 +130,11 @@ function stableInputEvidence(producerValue, rawRoot) {
   const rows = Array.isArray(cache["objects"]) ? cache["objects"] : Array.isArray(cache["batches"]) ?
     cache["batches"].flatMap(batch => batch && typeof batch === "object" && Array.isArray(batch.objects) ? batch.objects : []) : [];
   const objects = new Map(rows.filter(row => row && typeof row === "object" && typeof row.object === "string" &&
-    path.isAbsolute(row.object) && inside(rawRoot, row.object) && /\.(?:obj|o)$/.test(row.object)).map(row => [row.object, row.objectSha256]));
+    path.isAbsolute(row.object) && inside(rawRoot, row.object) && /\.(?:obj|o)$/.test(row.object)).map(row => [ row.object, row.objectSha256 ]));
   /** @param {unknown} value */
   function stableExternal(value) {
     const map = sortedHashMap(value), selected = /** @type {Record<string, string>} */ ({});
-    for (const [file, hash] of Object.entries(map)) {
+    for (const [ file, hash ] of Object.entries(map)) {
       assert.ok(path.isAbsolute(file), "Public build-input receipt paths must be absolute");
       if (objects.has(file)) {
         assert.equal(hash, objects.get(file), "Generated object differs from its declared build input");
@@ -158,31 +161,31 @@ function stableInputEvidence(producerValue, rawRoot) {
   };
   assert.ok(evidence.windowsInputs || evidence.linuxApplicationFiles, "Producer receipt is missing admitted application inputs");
   const serialized = stableJson(evidence);
-  return {sha256: createHash("sha256").update(serialized).digest("hex"), bytes: Buffer.byteLength(serialized), fields: Object.keys(evidence)};
+  return { sha256: createHash("sha256").update(serialized).digest("hex"), bytes: Buffer.byteLength(serialized), fields: Object.keys(evidence) };
 }
 
 /** @param {string} file @param {string} label */
 function regularInput(file, label) {
   const stat = fs.lstatSync(file);
   assert.ok(stat.isFile() && !stat.isSymbolicLink(), label + " must be a regular non-symlink file");
-  return {path: file, realpath: fs.realpathSync(file), bytes: stat.size, sha256: fileHash(file)};
+  return { path: file, realpath: fs.realpathSync(file), bytes: stat.size, sha256: fileHash(file) };
 }
 
 /** @param {ReturnType<typeof regularInput>} pin @param {string} label */
-function verifyInputPin(pin, label) {assert.deepEqual(regularInput(pin.path, label), pin, label + " changed during A/B build");}
+function verifyInputPin(pin, label) { assert.deepEqual(regularInput(pin.path, label), pin, label + " changed during A/B build"); }
 
 /** @param {string} file @param {string} expected @param {string} label */
 function artifactRecord(file, expected, label) {
   const input = regularInput(file, label);
   assert.equal(input.sha256, expected, label + " hash differs from its public receipt");
-  return {bytes: input.bytes, sha256: input.sha256};
+  return { bytes: input.bytes, sha256: input.sha256 };
 }
 
 /** Check the same reviewed body and dependency snapshot as maintained packaging.
  * @param {LateNoticePins} pins */
 function verifyLateNoticeReview(pins) {
   const review = require("../scripts/check-native-notices").checkNativeNoticeReview(pins.review.path, pins.notices.path);
-  assert.deepEqual(review.notice, {sha256: pins.notices.sha256, bytes: pins.notices.bytes},
+  assert.deepEqual(review.notice, { sha256: pins.notices.sha256, bytes: pins.notices.bytes },
     "Pinned review manifest must admit the exact selected notice body");
 }
 
@@ -215,23 +218,23 @@ function removeOwnedRoot(root, token) {
   assert.equal(fs.readFileSync(marker, "utf8"), token);
   const realRoot = fs.realpathSync(root);
   assert.equal(process.platform === "win32" ? realRoot.toLowerCase() : realRoot, process.platform === "win32" ? root.toLowerCase() : root);
-  fs.rmSync(root, {recursive: true});
+  fs.rmSync(root, { recursive: true });
 }
 
 /** @param {string} text */
-function bounded(text) {return text.length > 2048 ? text.slice(0, 2048) + "…" : text;}
+function bounded(text) { return text.length > 2048 ? text.slice(0, 2048) + "…" : text; }
 
 test.describe("Native build reproducibility opt-in admission", () => {
   test("default invocation opts out without resolving any SDK, tool, or output path", () => {
     assert.equal(settingsFromEnvironment({}), null);
-    assert.equal(settingsFromEnvironment({MOM_TEST_NATIVE_REPRO: "0", MOM_TEST_NATIVE_REPRO_CONFIG: "/must/not/be-read"}), null);
-    assert.equal(settingsFromEnvironment({MOM_TEST_NATIVE_REPRO: "0", MOM_TEST_NATIVE_REPRO_NOTICES: "relative.txt"}), null);
+    assert.equal(settingsFromEnvironment({ MOM_TEST_NATIVE_REPRO: "0", MOM_TEST_NATIVE_REPRO_CONFIG: "/must/not/be-read" }), null);
+    assert.equal(settingsFromEnvironment({ MOM_TEST_NATIVE_REPRO: "0", MOM_TEST_NATIVE_REPRO_NOTICES: "relative.txt" }), null);
   });
   test("opt-in requires every explicit immutable input and a new output root", () => {
-    assert.throws(() => settingsFromEnvironment({MOM_TEST_NATIVE_REPRO: "1"}), /MOM_TEST_NATIVE_REPRO_CONFIG/);
+    assert.throws(() => settingsFromEnvironment({ MOM_TEST_NATIVE_REPRO: "1" }), /MOM_TEST_NATIVE_REPRO_CONFIG/);
     const env = validEnvironment();
     assert.equal(settingsFromEnvironment(env)?.root, path.resolve(env["MOM_TEST_NATIVE_REPRO_ROOT"] || ""));
-    for (const key of keys) {const missing = {...env}; delete missing[key]; assert.throws(() => settingsFromEnvironment(missing), new RegExp(key));}
+    for (const key of keys) { const missing = { ...env }; delete missing[key]; assert.throws(() => settingsFromEnvironment(missing), new RegExp(key)); }
   });
   test("cache mode defaults to disabled and rejects unsupported values", () => {
     const env = validEnvironment();
@@ -243,7 +246,7 @@ test.describe("Native build reproducibility opt-in admission", () => {
   });
   test("warm-cache admission refuses nonempty, missing, and symlink overlays without cleanup", t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "native-repro-cache-overlay-"));
-    t.after(() => fs.rmSync(root, {recursive: true}));
+    t.after(() => fs.rmSync(root, { recursive: true }));
     const cache = path.join(root, "cache"); fs.mkdirSync(cache);
     assert.doesNotThrow(() => requireEmptyCacheOverlay(cache));
     const sentinel = path.join(cache, "existing"); fs.writeFileSync(sentinel, "preserve");
@@ -272,16 +275,16 @@ test.describe("Native build reproducibility opt-in admission", () => {
       review: late[lateNoticeKeys[2]], reviewSha256: late[lateNoticeKeys[3]],
     });
     for (const key of lateNoticeKeys) {
-      const missing = {...late}; delete missing[key];
+      const missing = { ...late }; delete missing[key];
       assert.throws(() => settingsFromEnvironment(missing), /Late-notice A\/B requires/);
     }
   });
   test("late notice and review paths and both pins are validated without reading the files", () => {
-    for (const key of [lateNoticeKeys[0], lateNoticeKeys[2]]) {
+    for (const key of [ lateNoticeKeys[0], lateNoticeKeys[2] ]) {
       const env = validLateNoticeEnvironment(); env[key] = "relative-input";
       assert.throws(() => settingsFromEnvironment(env), /absolute path/);
     }
-    for (const key of [lateNoticeKeys[1], lateNoticeKeys[3]]) {
+    for (const key of [ lateNoticeKeys[1], lateNoticeKeys[3] ]) {
       const env = validLateNoticeEnvironment(); env[key] = "bad";
       assert.throws(() => settingsFromEnvironment(env), /lowercase SHA-256/);
     }
@@ -290,35 +293,35 @@ test.describe("Native build reproducibility opt-in admission", () => {
   // it emits Windows artifacts. Other hosts and Node versions still test the schema/hash guards above.
   const reviewedBuildNode = require("../runtime/native-notice-review.json").dependencies.buildNode.version;
   const skip = process.platform !== "linux" || process.version !== reviewedBuildNode;
-  test("late notice body and review manifest hashes are checked against maintained review", {skip}, t => {
+  test("late notice body and review manifest hashes are checked against maintained review", { skip }, t => {
     const root = tempDir(t, "native-repro-notice-review-");
     const env = validReviewedLateNoticeEnvironment(), late = settingsFromEnvironment(env)?.lateNotice; assert.ok(late);
     const pins = pinLateNoticeInputs(late);
     assert.equal(pins.notices.sha256, late.noticesSha256);
     assert.equal(pins.review.sha256, late.reviewSha256);
-    assert.throws(() => pinLateNoticeInputs({...late, noticesSha256: "0".repeat(64)}), /explicit SHA-256/);
-    assert.throws(() => pinLateNoticeInputs({...late, reviewSha256: "0".repeat(64)}), /explicit SHA-256/);
+    assert.throws(() => pinLateNoticeInputs({ ...late, noticesSha256: "0".repeat(64) }), /explicit SHA-256/);
+    assert.throws(() => pinLateNoticeInputs({ ...late, reviewSha256: "0".repeat(64) }), /explicit SHA-256/);
 
     const altered = path.join(root, "native-notice-review.json"), review = JSON.parse(fs.readFileSync(late.review, "utf8"));
     review.notice.sha256 = "0".repeat(64); fs.writeFileSync(altered, JSON.stringify(review));
-    assert.throws(() => pinLateNoticeInputs({...late, review: altered, reviewSha256: fileHash(altered)}), /tracked third-party notices differ/i);
+    assert.throws(() => pinLateNoticeInputs({ ...late, review: altered, reviewSha256: fileHash(altered) }), /tracked third-party notices differ/i);
   });
   test("control characters and overlong paths fail before accessing any input", () => {
-    for (const key of [keys[0], keys[1], keys[3], keys[4]]) {
-      for (const suffix of ["\0", "\r", "\n", "x".repeat(4097)]) {
+    for (const key of [ keys[0], keys[1], keys[3], keys[4] ]) {
+      for (const suffix of [ "\0", "\r", "\n", "x".repeat(4097) ]) {
         const env = validEnvironment(); env[key] += suffix;
         assert.throws(() => settingsFromEnvironment(env), /absolute path/);
       }
     }
-    for (const key of [lateNoticeKeys[0], lateNoticeKeys[2]]) {
-      for (const suffix of ["\0", "\r", "\n", "x".repeat(4097)]) {
+    for (const key of [ lateNoticeKeys[0], lateNoticeKeys[2] ]) {
+      for (const suffix of [ "\0", "\r", "\n", "x".repeat(4097) ]) {
         const env = validLateNoticeEnvironment(); env[key] += suffix;
         assert.throws(() => settingsFromEnvironment(env), /absolute path/);
       }
     }
   });
   test("pass roots are fresh, distinct, and intentionally different-depth", () => {
-    const root = path.join(os.tmpdir(), "native-repro-root"), [a, b] = outputDirectories(root);
+    const root = path.join(os.tmpdir(), "native-repro-root"), [ a, b ] = outputDirectories(root);
     assert.notEqual(a, b); assert.equal(path.relative(root, a), path.join("pass-a", "release"));
     assert.equal(path.relative(root, b), path.join("pass-b", "deep", "release"));
     assert.ok(inside(root, a) && inside(root, b));
@@ -326,30 +329,31 @@ test.describe("Native build reproducibility opt-in admission", () => {
   });
   test("only the exact pass producer receipt is excluded from component equality", () => {
     const maps = [
-      stableComponentHashes({componentHashes: {"/a/raw/result.json": "a".repeat(64), "/sdk/lib.a": "b".repeat(64)}}, "/a/raw/result.json"),
-      stableComponentHashes({componentHashes: {"/b/raw/result.json": "c".repeat(64), "/sdk/lib.a": "b".repeat(64)}}, "/b/raw/result.json"),
+      stableComponentHashes({ componentHashes: { "/a/raw/result.json": "a".repeat(64), "/sdk/lib.a": "b".repeat(64) }}, "/a/raw/result.json"),
+      stableComponentHashes({ componentHashes: { "/b/raw/result.json": "c".repeat(64), "/sdk/lib.a": "b".repeat(64) }}, "/b/raw/result.json"),
     ];
     assert.deepEqual(maps[0]?.map, maps[1]?.map);
     assert.notEqual(maps[0]?.producerReceiptSha256, maps[1]?.producerReceiptSha256);
-    assert.throws(() => stableComponentHashes({componentHashes: {"/sdk/lib.a": "b".repeat(64)}}, "/missing/result.json"));
+    assert.throws(() => stableComponentHashes({ componentHashes: { "/sdk/lib.a": "b".repeat(64) }}, "/missing/result.json"));
   });
   test("admitted component drift remains visible", () => {
-    const a = stableComponentHashes({componentHashes: {"/a/result.json": "a".repeat(64), "/sdk/lib.a": "b".repeat(64)}}, "/a/result.json");
-    const b = stableComponentHashes({componentHashes: {"/b/result.json": "c".repeat(64), "/sdk/lib.a": "d".repeat(64)}}, "/b/result.json");
+    const a = stableComponentHashes({ componentHashes: { "/a/result.json": "a".repeat(64), "/sdk/lib.a": "b".repeat(64) }}, "/a/result.json");
+    const b = stableComponentHashes({ componentHashes: { "/b/result.json": "c".repeat(64), "/sdk/lib.a": "d".repeat(64) }}, "/b/result.json");
     assert.notDeepEqual(a.map, b.map);
   });
   test("only pass-local generated object paths are omitted from stable input evidence", () => {
     const base = path.join(os.tmpdir(), "native-repro-evidence"), hash = "a".repeat(64), make = (/** @type {string} */ output, /** @type {string} */ toolHash) => stableInputEvidence({
-      application: {files: {"/sdk/lib.a": hash}, graphs: ["fixed graph"]},
-      objectCache: {objects: [{object: path.join(output, "controller.obj"), objectSha256: hash}]},
-      inputHashes: {[path.join(output, "controller.obj")]: hash, "/tool/compiler": toolHash},
+      application: { files: { "/sdk/lib.a": hash }, graphs: [ "fixed graph" ]},
+      objectCache: { objects: [{ object: path.join(output, "controller.obj"), objectSha256: hash }]},
+      inputHashes: { [path.join(output, "controller.obj")]: hash, "/tool/compiler": toolHash },
     }, output);
     assert.equal(make(path.join(base, "a"), hash).sha256, make(path.join(base, "b"), hash).sha256);
     assert.notEqual(make(path.join(base, "a"), hash).sha256, make(path.join(base, "b"), "b".repeat(64)).sha256);
   });
   test("Windows controller source drift is not hidden by unchanged native inputs", () => {
     const raw = path.join(os.tmpdir(), "native-repro-source"), hash = "a".repeat(64), producer = {
-        application: {files: {"/sdk/lib.a": hash}}, sourceHashes: {before: {"mom.js": hash}, after: {"mom.js": hash}},
+        application: { files: { "/sdk/lib.a": hash }},
+        sourceHashes: { before: { "mom.js": hash }, after: { "mom.js": hash }},
       }, before = stableInputEvidence(producer, raw);
     producer.sourceHashes.before["mom.js"] = "b".repeat(64);
     producer.sourceHashes.after["mom.js"] = "b".repeat(64);
@@ -357,37 +361,37 @@ test.describe("Native build reproducibility opt-in admission", () => {
   });
   test("transitive dependency drift remains visible beyond application source files", () => {
     const raw = path.join(os.tmpdir(), "native-repro-dependencies"), hash = "a".repeat(64), producer = {
-        application: {files: {"/source/controller.js": hash}}, dependencyHashes: {"/sdk/hip/device.h": hash},
+        application: { files: { "/source/controller.js": hash }}, dependencyHashes: { "/sdk/hip/device.h": hash },
       }, before = stableInputEvidence(producer, raw);
     producer.dependencyHashes["/sdk/hip/device.h"] = "b".repeat(64);
     assert.notEqual(stableInputEvidence(producer, raw).sha256, before.sha256);
   });
   test("canonical evidence ignores object key order but preserves array order", () => {
-    assert.equal(stableJson({z: 1, a: {y: 2, x: 3}}), stableJson({a: {x: 3, y: 2}, z: 1}));
-    assert.notEqual(stableJson({rows: [1, 2]}), stableJson({rows: [2, 1]}));
+    assert.equal(stableJson({ z: 1, a: { y: 2, x: 3 }}), stableJson({ a: { x: 3, y: 2 }, z: 1 }));
+    assert.notEqual(stableJson({ rows: [ 1, 2 ]}), stableJson({ rows: [ 2, 1 ]}));
   });
   test("pass-local non-object inputs remain hash-bound despite fresh output paths", () => {
     const base = path.join(os.tmpdir(), "native-repro-local-input"), hash = "a".repeat(64);
     const make = (/** @type {string} */ root, /** @type {string} */ inputHash) => stableInputEvidence({
-      application: {files: {"/sdk/lib.a": hash}}, inputHashes: {[path.join(root, "policy.json")]: inputHash},
+      application: { files: { "/sdk/lib.a": hash }}, inputHashes: { [path.join(root, "policy.json")]: inputHash },
     }, root);
     assert.equal(make(path.join(base, "a"), hash).sha256, make(path.join(base, "b"), hash).sha256);
     assert.notEqual(make(path.join(base, "a"), hash).sha256, make(path.join(base, "b"), "b".repeat(64)).sha256);
   });
   test("an undeclared object extension cannot hide a changed input", () => {
     const root = path.join(os.tmpdir(), "native-repro-undeclared"), hash = "a".repeat(64), make = (/** @type {string} */ inputHash) => stableInputEvidence({
-      application: {files: {"/sdk/lib.a": hash}}, inputHashes: {[path.join(root, "not-generated.obj")]: inputHash},
+      application: { files: { "/sdk/lib.a": hash }}, inputHashes: { [path.join(root, "not-generated.obj")]: inputHash },
     }, root);
     assert.notEqual(make(hash).sha256, make("b".repeat(64)).sha256);
   });
   test("declared generated objects must match their public input hashes", () => {
     const root = path.join(os.tmpdir(), "native-repro-object-binding"), file = path.join(root, "controller.obj"), hash = "a".repeat(64);
-    assert.throws(() => stableInputEvidence({application: {files: {"/sdk/lib.a": hash}},
-      objectCache: {batches: [{objects: [{object: file, objectSha256: "b".repeat(64)}]}]}, inputHashes: {[file]: hash}}, root), /Generated object differs/);
+    assert.throws(() => stableInputEvidence({ application: { files: { "/sdk/lib.a": hash }},
+      objectCache: { batches: [{ objects: [{ object: file, objectSha256: "b".repeat(64) }]}]}, inputHashes: { [file]: hash }}, root), /Generated object differs/);
   });
   test("artifact comparisons rehash actual output rather than trusting earlier receipts", t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "native-repro-artifact-")), file = path.join(root, "mom");
-    t.after(() => fs.rmSync(root, {recursive: true}));
+    t.after(() => fs.rmSync(root, { recursive: true }));
     fs.writeFileSync(file, "original"); const hash = fileHash(file);
     assert.equal(artifactRecord(file, hash, "Artifact").bytes, 8);
     fs.writeFileSync(file, "modified");
@@ -410,16 +414,16 @@ test.describe("Native build reproducibility full A/B", () => {
     assert.equal(process.platform === "win32" ? canonicalParent.toLowerCase() : canonicalParent, process.platform === "win32" ? parent.toLowerCase() : parent,
       "The caller-selected existing output parent must be canonical");
     assert.equal(inside(repo, root), false, "Output cannot enter the maintained repository");
-    assert.equal(fs.lstatSync(root, {throwIfNoEntry: false}), undefined, "Select a new output root; existing data is never overwritten");
+    assert.equal(fs.lstatSync(root, { throwIfNoEntry: false }), undefined, "Select a new output root; existing data is never overwritten");
     const configPin = regularInput(settings.config, "Native SDK descriptor"), upxPin = regularInput(settings.upx, "Pinned UPX"),
       cmakePin = regularInput(settings.cmake, "Pinned CMake"), packageRecipePin = regularInput(require.resolve("../scripts/package-native-release"), "Archive recipe");
     assert.equal(upxPin.sha256, settings.upxSha256, "Selected UPX differs from its explicit SHA-256");
     const lateNoticePins = settings.lateNotice ? pinLateNoticeInputs(settings.lateNotice) : undefined;
-    if (process.platform !== "win32") {fs.accessSync(settings.upx, fs.constants.X_OK); fs.accessSync(settings.cmake, fs.constants.X_OK);}
+    if (process.platform !== "win32") { fs.accessSync(settings.upx, fs.constants.X_OK); fs.accessSync(settings.cmake, fs.constants.X_OK); }
     const descriptor = readBuildJson(settings.config);
     assert.ok(descriptor && typeof descriptor === "object" && !Array.isArray(descriptor) && descriptor.version === 1,
       "Configuration must be an explicit version-1 native descriptor");
-    const {nativeSdkConfig} = require("../scripts/build-native-release");
+    const { nativeSdkConfig } = require("../scripts/build-native-release");
     if (Object.hasOwn(descriptor, "windowsSdk")) {
       assert.ok(descriptor.application && !descriptor.nativeSources, "Pair testing requires a pre-admitted Windows application descriptor");
       require("../scripts/build-native-windows-controller").validateWindowsControllerConfig(descriptor);
@@ -436,23 +440,24 @@ test.describe("Native build reproducibility full A/B", () => {
     const token = randomUUID(), rawOutputs = outputDirectories(root),
       /** @type {PassResult[]} */ passes = [], summaryPath = path.join(root, summaryName);
     let owned = false, success = false;
-    const summary = /** @type {ReproSummary} */ ({version: 1, scope: "Two fresh public builds from one admitted fixed-SDK descriptor, public in-memory UPX and archive APIs; no miner execution or runtime/performance/publication claim. A full cold SDK-chain reproducibility claim is not made.",
+    const summary = /** @type {ReproSummary} */ ({ version: 1, scope: "Two fresh public builds from one admitted fixed-SDK descriptor, public in-memory UPX and archive APIs; no miner execution or runtime/performance/publication claim. A full cold SDK-chain reproducibility claim is not made.",
       buildOnly: true, publicationQualified: false, freshRuntimeRequired: true, cacheDisabled: settings.cacheMode === "disabled", cacheMode: settings.cacheMode,
-      inputs: {config: configPin, upx: upxPin, cmake: cmakePin, packageRecipe: packageRecipePin,
-        ...(lateNoticePins ? {lateNotice: lateNoticePins} : {})}, passes, comparisons: {}, pairByteIdentical: false});
+      inputs: { config: configPin, upx: upxPin, cmake: cmakePin, packageRecipe: packageRecipePin,
+        ...(lateNoticePins ? { lateNotice: lateNoticePins } : {}) }, passes, comparisons: {},
+      pairByteIdentical: false });
     try {
-      fs.mkdirSync(root, {mode: 0o700}); owned = true;
-      fs.writeFileSync(path.join(root, markerName), token, {flag: "wx", mode: 0o600});
-      const environment = /** @type {NodeJS.ProcessEnv} */ ({...process.env,
-        MOM_NATIVE_CACHE: settings.cacheMode === "warm" ? "1" : "0", TZ: "UTC", LC_ALL: "C"});
-      if (settings.cacheMode === "warm") {delete environment["MOM_FORCE_REBUILD"];}
+      fs.mkdirSync(root, { mode: 0o700 }); owned = true;
+      fs.writeFileSync(path.join(root, markerName), token, { flag: "wx", mode: 0o600 });
+      const environment = /** @type {NodeJS.ProcessEnv} */ ({ ...process.env,
+        MOM_NATIVE_CACHE: settings.cacheMode === "warm" ? "1" : "0", TZ: "UTC", LC_ALL: "C" });
+      if (settings.cacheMode === "warm") { delete environment["MOM_FORCE_REBUILD"]; }
       const version = require("../package.json").version;
-      for (const [index, output] of rawOutputs.entries()) {
-        fs.mkdirSync(path.dirname(output), {recursive: true});
+      for (const [ index, output ] of rawOutputs.entries()) {
+        fs.mkdirSync(path.dirname(output), { recursive: true });
         assert.equal(fs.existsSync(output), false); assert.equal(fs.existsSync(output + ".unpacked"), false);
         const packageOutput = /** @type {string | undefined} */ (settings.lateNotice ? output + ".late-notice" : undefined);
-        if (packageOutput) {assert.equal(fs.existsSync(packageOutput), false, "Late-notice package output must be fresh for each pass");}
-        const built = buildNativeArtifact(settings.config, output, {upx: settings.upx, upxSha256: settings.upxSha256}, environment);
+        if (packageOutput) { assert.equal(fs.existsSync(packageOutput), false, "Late-notice package output must be fresh for each pass"); }
+        const built = buildNativeArtifact(settings.config, output, { upx: settings.upx, upxSha256: settings.upxSha256 }, environment);
         assert.equal(built.buildOnly, true); assert.equal(built.publicationQualified, false);
         assert.ok("source" in built && built.source && built.artifact);
         const unpacked = output + ".unpacked", entryPath = path.join(output, "entrypoint.json"), producerPath = path.join(unpacked, "result.json");
@@ -495,20 +500,20 @@ test.describe("Native build reproducibility full A/B", () => {
           verifyLateNoticeInputs(lateNoticePins);
         }
         const packaged = /** @type {ReturnType<typeof packageNativeRelease>} */ (settings.lateNotice && packageOutput ?
-          packageNativeRelease(entryPath, settings.cmake, version, undefined, {output: packageOutput, notices: settings.lateNotice.notices}) :
+          packageNativeRelease(entryPath, settings.cmake, version, undefined, { output: packageOutput, notices: settings.lateNotice.notices }) :
           packageNativeRelease(entryPath, settings.cmake, version));
         assert.equal(packaged.buildOnly, true); assert.equal(packaged.publicationQualified, false); assert.equal(packaged.exactOriginalBytes, true);
         const actualPackageOutput = packageOutput || output, packageReceipt = readBuildJson(path.join(actualPackageOutput, "native-package.json"));
         assert.equal(packageReceipt.tool.path, cmakePin.path); assert.equal(packageReceipt.tool.sha256, cmakePin.sha256);
         if (lateNoticePins && settings.lateNotice && packageOutput) {
           assert.equal(packageReceipt.version, 2);
-          assert.deepEqual(packageReceipt.notices, {path: path.join(packageOutput, "THIRD-PARTY-NOTICES.txt"),
-            sha256: lateNoticePins.notices.sha256, bytes: lateNoticePins.notices.bytes});
+          assert.deepEqual(packageReceipt.notices, { path: path.join(packageOutput, "THIRD-PARTY-NOTICES.txt"),
+            sha256: lateNoticePins.notices.sha256, bytes: lateNoticePins.notices.bytes });
           if (!entry.noticeAssembly) {
             assert.equal(packageReceipt.noticeAssembly, undefined, "Late notice review metadata must not be fabricated into an assembler receipt");
             assert.equal(packaged.noticeAssembly, undefined);
           }
-        } else {assert.equal(packageReceipt.version, 1);}
+        } else { assert.equal(packageReceipt.version, 1); }
         const archive = artifactRecord(packaged.archive.path, packaged.archive.sha256, "Release archive");
         assert.equal(packageReceipt.archive.sha256, archive.sha256);
         const stableComponents = stableComponentHashes(entry, producerPath);
@@ -516,15 +521,15 @@ test.describe("Native build reproducibility full A/B", () => {
         const inputEvidence = stableInputEvidence(producer, unpacked);
         verifyInputPin(configPin, "Native SDK descriptor"); verifyInputPin(upxPin, "Pinned UPX"); verifyInputPin(cmakePin, "Pinned CMake");
         verifyInputPin(packageRecipePin, "Archive recipe");
-        if (lateNoticePins && settings.lateNotice) {verifyLateNoticeInputs(lateNoticePins);}
+        if (lateNoticePins && settings.lateNotice) { verifyLateNoticeInputs(lateNoticePins); }
         const packCommand = built.commands?.find(command => command.args?.includes("--best"));
         assert.ok(packCommand && packCommand.command === settings.upx);
         const packingFlags = packCommand.args.filter(arg => !path.isAbsolute(arg) || !inside(root, arg));
-        passes.push({label: index === 0 ? "pass-a" : "pass-b", output, unpacked, ...(packageOutput ? {packageOutput} : {}),
-          raw: {bytes: raw.bytes, sha256: raw.sha256}, packed: {bytes: packed.bytes, sha256: packed.sha256},
-          archive: {bytes: archive.bytes, sha256: archive.sha256}, configHash: entry.configHash,
-          recipe: entry.recipe, stableComponents, inputEvidence, objectCache: {cacheHits: cache.cacheHits, cacheMisses: cache.cacheMisses, rows: cacheRows.length},
-          packing: {toolSha256: upxPin.sha256, flags: packingFlags, recipe: built.recipe}});
+        passes.push({ label: index === 0 ? "pass-a" : "pass-b", output, unpacked, ...(packageOutput ? { packageOutput } : {}),
+          raw: { bytes: raw.bytes, sha256: raw.sha256 }, packed: { bytes: packed.bytes, sha256: packed.sha256 },
+          archive: { bytes: archive.bytes, sha256: archive.sha256 }, configHash: entry.configHash,
+          recipe: entry.recipe, stableComponents, inputEvidence, objectCache: { cacheHits: cache.cacheHits, cacheMisses: cache.cacheMisses, rows: cacheRows.length },
+          packing: { toolSha256: upxPin.sha256, flags: packingFlags, recipe: built.recipe }});
       }
       const a = passes[0], b = passes[1]; assert.ok(a && b);
       // Recheck both outputs after all tools have finished, including the first pass.
@@ -534,10 +539,10 @@ test.describe("Native build reproducibility full A/B", () => {
         artifactRecord(path.join(pass.output, name), pass.packed.sha256, "Final packed executable");
         artifactRecord(path.join(pass.packageOutput || pass.output, `mom-v${version}-${windows ? "win.zip" : "lin.tgz"}`), pass.archive.sha256, "Final release archive");
       }
-      const comparisons = /** @type {Record<string, Comparison>} */ (Object.fromEntries(["raw", "packed", "archive"].map(name => {
+      const comparisons = /** @type {Record<string, Comparison>} */ (Object.fromEntries([ "raw", "packed", "archive" ].map(name => {
         const left = a[/** @type {"raw" | "packed" | "archive"} */ (name)], right = b[/** @type {"raw" | "packed" | "archive"} */ (name)];
-        return [name, {sha256A: left.sha256, sha256B: right.sha256, bytesA: left.bytes, bytesB: right.bytes,
-          identical: left.sha256 === right.sha256 && left.bytes === right.bytes}];
+        return [ name, { sha256A: left.sha256, sha256B: right.sha256, bytesA: left.bytes, bytesB: right.bytes,
+          identical: left.sha256 === right.sha256 && left.bytes === right.bytes }];
       })));
       summary.comparisons = comparisons;
       const stable = a.configHash === b.configHash && stableJson(a.recipe) === stableJson(b.recipe) &&
@@ -546,16 +551,16 @@ test.describe("Native build reproducibility full A/B", () => {
       summary.pairByteIdentical = stable && Object.values(comparisons).every(value => value.identical);
       summary.stableSourceConfigToolInputs = stable;
       assert.equal(summary.pairByteIdentical, true, "A/B raw executable, packed executable, archive, or selected source/tool inputs differ; both passes were retained");
-      fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2) + "\n", {flag: "wx", mode: 0o600});
+      fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2) + "\n", { flag: "wx", mode: 0o600 });
       success = true;
-      console.log(JSON.stringify({pairByteIdentical: summary.pairByteIdentical, comparisons: summary.comparisons, stableSourceConfigToolInputs: stable,
-        evidence: settings.keep ? summaryPath : "printed only; set MOM_TEST_NATIVE_REPRO_KEEP=1 to retain successful outputs"}));
+      console.log(JSON.stringify({ pairByteIdentical: summary.pairByteIdentical, comparisons: summary.comparisons, stableSourceConfigToolInputs: stable,
+        evidence: settings.keep ? summaryPath : "printed only; set MOM_TEST_NATIVE_REPRO_KEEP=1 to retain successful outputs" }));
     } catch (error) {
       summary.failure = bounded(error instanceof Error ? error.stack || error.message : String(error));
-      if (owned && !fs.existsSync(summaryPath)) {fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2) + "\n", {flag: "wx", mode: 0o600});}
+      if (owned && !fs.existsSync(summaryPath)) { fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2) + "\n", { flag: "wx", mode: 0o600 }); }
       throw error;
     } finally {
-      if (success && owned && !settings.keep) {removeOwnedRoot(root, token);}
+      if (success && owned && !settings.keep) { removeOwnedRoot(root, token); }
     }
   });
 });
@@ -563,9 +568,10 @@ test.describe("Native build reproducibility full A/B", () => {
 /** @returns {NodeJS.ProcessEnv} */
 function validEnvironment() {
   const base = path.join(os.tmpdir(), "native-repro-fixture");
-  return {MOM_TEST_NATIVE_REPRO: "1", MOM_TEST_NATIVE_REPRO_CONFIG: path.join(base, "config.json"),
+  return { MOM_TEST_NATIVE_REPRO: "1", MOM_TEST_NATIVE_REPRO_CONFIG: path.join(base, "config.json"),
     MOM_TEST_NATIVE_REPRO_UPX: path.join(base, "upx"), MOM_TEST_NATIVE_REPRO_UPX_SHA256: "0".repeat(64),
-    MOM_TEST_NATIVE_REPRO_CMAKE: path.join(base, "cmake"), MOM_TEST_NATIVE_REPRO_ROOT: path.join(base, "fresh-output")};
+    MOM_TEST_NATIVE_REPRO_CMAKE: path.join(base, "cmake"),
+    MOM_TEST_NATIVE_REPRO_ROOT: path.join(base, "fresh-output") };
 }
 
 /** @returns {NodeJS.ProcessEnv} */

@@ -15,9 +15,9 @@ const MAX_PENDING_STDERR = 64 * 1024;
 /** @param {string} line */
 function hideWorkerStderrLine(line) {
   const plainLine = line.split(ANSI_SGR_PREFIX).map(function(part, index) {
-    if (index === 0) {return part;}
+    if (index === 0) { return part; }
     const end = part.indexOf("m");
-    if (end >= 0 && /^[0-9;]*$/.test(part.slice(0, end))) {return part.slice(end + 1);}
+    if (end >= 0 && /^[0-9;]*$/.test(part.slice(0, end))) { return part.slice(end + 1); }
     return ANSI_SGR_PREFIX + part;
   }).join("");
   return rocrSignalPoolWarning.test(plainLine) || acppBufferAdvisory.test(plainLine) ||
@@ -43,18 +43,18 @@ function filterWorkerStderr(pending, chunk, flush = false) {
   while ((eol = input.indexOf("\n")) !== -1) {
     const line = input.slice(0, eol);
     input = input.slice(eol + 1);
-    if (!hideWorkerStderrLine(line)) {visible += line + "\n";}
+    if (!hideWorkerStderrLine(line)) { visible += line + "\n"; }
   }
   if (flush) {
-    if (input && !hideWorkerStderrLine(input)) {visible += input;}
+    if (input && !hideWorkerStderrLine(input)) { visible += input; }
     input = "";
   } else if (input.length > MAX_PENDING_STDERR) {
     visible += input.slice(0, input.length - MAX_PENDING_STDERR);
     input = input.slice(-MAX_PENDING_STDERR);
   }
-  return {pending: input, visible};
+  return { pending: input, visible };
 }
 
 module.exports.filterWorkerStderr = filterWorkerStderr;
 /** @param {string} line */
-module.exports.filterWorkerStdoutLine = function(line) {return windowsHipLibraryPath.test(line) ? "" : line;};
+module.exports.filterWorkerStdoutLine = function(line) { return windowsHipLibraryPath.test(line) ? "" : line; };

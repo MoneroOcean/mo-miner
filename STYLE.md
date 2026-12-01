@@ -16,7 +16,8 @@ unchanged except for a narrowly required integration fix.
 - Reuse the shared helpers instead of re-declaring them: `helper/validate.js` for input checks and
   `tests/common/cpp-source.js` for reading SYCL sources in tests.
 - JavaScript uses strict CommonJS, `node:` for built-ins, double quotes, semicolons, `const`/`let`,
-  and no padding spaces inside object or destructuring braces.
+  and one space inside single-line braces and brackets (`{ return x; }`, `{ a: 1 }`, `[ 1, 2 ]`, `const { a } = b`),
+  but none between adjacent ones (`[[ "a", [ 1 ]]]`, `[{ a: 1 }]`, `{ a: { b: 1 }}`).
 - Keep external values unknown or optional only at genuine input or lookup boundaries; normalize or
   validate once, then keep downstream state and contracts definite. Do not add fake defaults or
   scattered fallback operators just to reduce literal `undefined` occurrences.
@@ -49,7 +50,7 @@ Use the line width before adding lines, without trading away blank lines, commen
   class-template declarations that deduce their type from the initializer (CuTe `Tensor`, `std::array`):
   every declarator of one statement must then deduce the same type.
 - A single-statement guard, loop, or `case` body stays on its line when it fits: C++
-  `if (!ok) return false;`, JavaScript `if (!ok) {return false;}` (ESLint requires the braces).
+  `if (!ok) return false;`, JavaScript `if (!ok) { return false; }` (ESLint requires the braces).
 - One-statement functions, accessors, and lambdas may sit on one line.
 - Reflow comment paragraphs to the line limit instead of an early column, keeping all of their content.
 - Keep blank lines between functions and between logical sections; never delete one to save a line.
@@ -65,6 +66,8 @@ Use the line width before adding lines, without trading away blank lines, commen
   most one blank line in a row. Run `clang-format -i` on the files you change;
   `.clang-format-ignore` lists the generated tables it must not touch.
 - JavaScript indentation and spacing follow ESLint (`npm run lint`; `npx eslint --fix` applies them): two-space
-  indentation, `1tbs` braces with single-line blocks allowed, no padding inside object braces, double quotes.
+  indentation, `1tbs` braces with single-line blocks allowed, one space inside single-line braces and brackets
+  except between adjacent ones, double quotes. C++ one-line blocks, functions and lambdas get the same inner
+  spaces from clang-format (`{ return x; }`); C++ braced initializers keep the call-like `T{1, 2}` form.
 
 Run `npm run lint` after JavaScript changes and the relevant host/build tests after native changes.

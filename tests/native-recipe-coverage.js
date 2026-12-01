@@ -6,8 +6,8 @@ const fs = require("node:fs"), path = require("node:path"), assert = require("no
 // hashes or verifies inputs that are pinned separately and cannot shape the produced bytes.
 const scripts = path.join(__dirname, "..", "scripts");
 // Shared hashing, path, process and CI-job helpers check or run inputs; they never choose them.
-const sharedHelpers = new Set(["build-source-inputs", "native-ci-job", "native-paths", "native-process"]);
-const {staticSyclRecipeFiles} = require("../scripts/native-sycl-inputs");
+const sharedHelpers = new Set([ "build-source-inputs", "native-ci-job", "native-paths", "native-process" ]);
+const { staticSyclRecipeFiles } = require("../scripts/native-sycl-inputs");
 /** @type {Record<string, Record<string, string>>} */
 const producers = {
   "build-native-llvm-sdk": {},
@@ -58,9 +58,9 @@ const producers = {
 
 test.describe("SDK producer recipes", () => {
   test("list or explicitly exclude every direct local require", () => {
-    for (const [producer, exclusions] of Object.entries(producers)) {
+    for (const [ producer, exclusions ] of Object.entries(producers)) {
       const source = fs.readFileSync(path.join(scripts, producer + ".js"), "utf8");
-      const required = new Set([...source.matchAll(/require\("\.\/([a-z0-9-]+)"\)/g)].map(match => match[1] || ""));
+      const required = new Set([ ...source.matchAll(/require\("\.\/([a-z0-9-]+)"\)/g) ].map(match => match[1] || ""));
       for (const module of required) {
         const listed = producer === "build-native-sycl-sdk" ? staticSyclRecipeFiles.includes(`scripts/${module}.js`) : source.includes(`"scripts/${module}.js"`);
         assert.ok(listed || sharedHelpers.has(module) || Object.hasOwn(exclusions, module),
@@ -76,19 +76,19 @@ test.describe("SDK producer recipes", () => {
     // The Windows CI controller and handoff admissions compare producer receipts against these
     // exported lists. Private copies went stale when the producers gained the sysroot module and
     // rejected every Windows controller build, so consumers must import the list instead.
-    const {hermesRecipeFiles, hermesSdkPlan} = require("../scripts/build-native-hermes");
-    const {ioRecipeFiles} = require("../scripts/build-native-io"), {opensslBuildRecipe} = require("../scripts/build-native-openssl");
-    const tools = {git: "/t/git", cmake: "/t/cmake", cc: "/t/cc", cxx: "/t/cxx", ninja: "/t/ninja"};
+    const { hermesRecipeFiles, hermesSdkPlan } = require("../scripts/build-native-hermes");
+    const { ioRecipeFiles } = require("../scripts/build-native-io"), { opensslBuildRecipe } = require("../scripts/build-native-openssl");
+    const tools = { git: "/t/git", cmake: "/t/cmake", cc: "/t/cc", cxx: "/t/cxx", ninja: "/t/ninja" };
     /** @type {Array<[string, string[]]>} */
-    const lists = [["build-native-io", [...ioRecipeFiles]], ["build-native-openssl", Object.keys(opensslBuildRecipe().graph)],
-      ...(/** @type {NodeJS.Platform[]} */ (["linux", "win32"])).map(platform => /** @type {[string, string[]]} */ (["build-native-hermes", hermesRecipeFiles(platform)]))];
-    for (const [producer, files] of lists) {
+    const lists = [[ "build-native-io", [ ...ioRecipeFiles ]], [ "build-native-openssl", Object.keys(opensslBuildRecipe().graph) ],
+      ...(/** @type {NodeJS.Platform[]} */ ([ "linux", "win32" ])).map(platform => /** @type {[string, string[]]} */ ([ "build-native-hermes", hermesRecipeFiles(platform) ])) ];
+    for (const [ producer, files ] of lists) {
       const source = fs.readFileSync(path.join(scripts, producer + ".js"), "utf8");
-      for (const module of [producer, ...[...source.matchAll(/require\("\.\/([a-z0-9-]+)"\)/g)].map(match => match[1])]) {
+      for (const module of [ producer, ...[ ...source.matchAll(/require\("\.\/([a-z0-9-]+)"\)/g) ].map(match => match[1]) ]) {
         assert.ok(files.includes(`scripts/${module}.js`), `${producer} recipe lacks scripts/${module}.js`);
       }
     }
-    for (const platform of /** @type {NodeJS.Platform[]} */ (["linux", "win32"])) {
+    for (const platform of /** @type {NodeJS.Platform[]} */ ([ "linux", "win32" ])) {
       assert.deepEqual(hermesRecipeFiles(platform).filter(file => file.endsWith(".patch")),
         hermesSdkPlan("/source/hermes", "/sdk/new-hermes", tools, 2, platform).patches);
     }

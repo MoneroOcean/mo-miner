@@ -2,12 +2,12 @@
 
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs"), path = require("node:path");
-const {spawnSync} = require("node:child_process");
-const {extractCppBlock} = require("./common/cpp-source");
-const {tempDir} = require("./common/temp-dir");
+const { spawnSync } = require("node:child_process");
+const { extractCppBlock } = require("./common/cpp-source");
+const { tempDir } = require("./common/temp-dir");
 const root = path.resolve(__dirname, "..");
 
-test.describe("Native CUDA image runtime", {concurrency: false}, () => {
+test.describe("Native CUDA image runtime", { concurrency: false }, () => {
   test("native CUDA image selector and module-load retry policy run in a CPU harness", (t) => {
     const scratch = tempDir(t, "mom-cuda-image-runtime-");
     fs.writeFileSync(path.join(scratch, "cuda.h"), String.raw`
@@ -290,29 +290,29 @@ int main() {
 }
 `);
 
-    const candidates = process.env["CXX"] ? [process.env["CXX"]] :
-      process.platform === "win32" ? ["clang-cl", "cl", "g++", "clang++"] : ["c++", "clang++", "g++"];
+    const candidates = process.env["CXX"] ? [ process.env["CXX"] ] :
+      process.platform === "win32" ? [ "clang-cl", "cl", "g++", "clang++" ] : [ "c++", "clang++", "g++" ];
     let compiler = "", msvc = false;
     for (const candidate of candidates) {
       const name = path.basename(candidate).toLowerCase();
       const isMsvc = name === "cl" || name === "cl.exe" || name === "clang-cl" || name === "clang-cl.exe";
-      const probe = spawnSync(candidate, [isMsvc && (name === "cl" || name === "cl.exe") ? "/?" : "--version"],
-        {encoding: "utf8", timeout: 10000});
-      if (!probe.error) {compiler = candidate; msvc = isMsvc; break;}
+      const probe = spawnSync(candidate, [ isMsvc && (name === "cl" || name === "cl.exe") ? "/?" : "--version" ],
+        { encoding: "utf8", timeout: 10000 });
+      if (!probe.error) { compiler = candidate; msvc = isMsvc; break; }
     }
-    if (!compiler) {t.skip("no host C++ compiler is available for the CPU harness"); return;}
+    if (!compiler) { t.skip("no host C++ compiler is available for the CPU harness"); return; }
     const binary = path.join(scratch, "runtime-test");
-    const sources = [path.join(scratch, "runtime.cpp"), path.join(root, "sycl/cuda-images.cpp")];
-    const args = msvc ? ["/nologo", "/std:c++17", "/EHsc", "/W4", "/DMOM_EMBEDDED_CUDA_IMAGES",
+    const sources = [ path.join(scratch, "runtime.cpp"), path.join(root, "sycl/cuda-images.cpp") ];
+    const args = msvc ? [ "/nologo", "/std:c++17", "/EHsc", "/W4", "/DMOM_EMBEDDED_CUDA_IMAGES",
       "/DMOM_SYCL_HAS_CUDA", `/I${scratch}`, `/I${path.join(root, "sycl")}`,
-      ...sources, `/Fe:${binary}.exe`] : ["-std=c++17", "-Wall", "-Wextra", "-Werror",
+      ...sources, `/Fe:${binary}.exe` ] : [ "-std=c++17", "-Wall", "-Wextra", "-Werror",
       "-DMOM_EMBEDDED_CUDA_IMAGES", "-DMOM_SYCL_HAS_CUDA", `-I${scratch}`,
       `-I${path.join(root, "sycl")}`, ...sources, "-o", binary,
-      ...(process.platform === "win32" ? [] : ["-ldl"] )];
-    const compile = spawnSync(compiler, args, {encoding: "utf8", timeout: process.platform === "win32" ? 60000 : 30000});
+      ...(process.platform === "win32" ? [] : [ "-ldl" ] ) ];
+    const compile = spawnSync(compiler, args, { encoding: "utf8", timeout: process.platform === "win32" ? 60000 : 30000 });
     assert.equal(compile.status, 0, compile.error?.message || compile.stderr || compile.stdout);
     const run = spawnSync(process.platform === "win32" && msvc ? binary + ".exe" : binary, [],
-      {encoding: "utf8", timeout: 10000});
+      { encoding: "utf8", timeout: 10000 });
     assert.equal(run.status, 0, run.stderr || run.stdout);
   });
 
@@ -343,7 +343,7 @@ int main() {
     const sm80 = cnEnsure.indexOf("if (major < 8)");
     assert.ok(sm80 >= 0 && sm80 < cnEnsure.indexOf("#if defined(MOM_EMBEDDED_CUDA_IMAGES)"));
     // Optional image rejection must clean up and leave the complete SYCL path usable.
-    for (const source of [cn, pearlEnsure]) {
+    for (const source of [ cn, pearlEnsure ]) {
       assert.match(source, /catch \(const std::string& error\) \{\s*release\(\);/);
       assert.match(source, /catch \(const std::exception& error\) \{\s*release\(\);/);
       assert.match(source, /return enabled;/);

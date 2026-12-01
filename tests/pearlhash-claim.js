@@ -6,7 +6,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-test.describe("PearlHash claim verification", {concurrency: false}, () => {
+test.describe("PearlHash claim verification", { concurrency: false }, () => {
   test("PearlHash DG2 paired packing preserves operands and transcripts", () => {
     const matrix = fs.readFileSync(path.join(__dirname, "../sycl/pearlhash/matrix.inc"), "utf8");
     const kernel = fs.readFileSync(path.join(__dirname, "../sycl/pearlhash/dpasw-search.inc"), "utf8");
@@ -19,7 +19,7 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
     // Execute the actual scalar offsets from trusted project source, not copied layout formulas.
     /** @param {string[]} names @param {string} body @returns {(...values: number[]) => number} */
     const offset = (names, body) => vm.runInNewContext(`(${names.join(",")}) => ${body}`,
-      {Math}, {timeout: 1000, contextCodeGeneration: {strings: false, wasm: false}});
+      { Math }, { timeout: 1000, contextCodeGeneration: { strings: false, wasm: false }});
     /** @param {string} body */
     const scalar = (body) => body.replaceAll("static_cast<size_t>(k)", "k")
       .replaceAll("static_cast<size_t>(k / 32)", "(k / 32)")
@@ -29,17 +29,17 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
       .replaceAll("static_cast<int>(", "(")
       .replaceAll("static_cast<size_t>(", "(")
       .replaceAll("static_cast<unsigned>(", "(");
-    const packA = offset(["i", "c", "k"], scalar(extract(matrix, /ap\[([^\]]*\(c & 31\))\] = v;/u)));
+    const packA = offset([ "i", "c", "k" ], scalar(extract(matrix, /ap\[([^\]]*\(c & 31\))\] = v;/u)));
     // Independent hardware-layout oracle: each 32x8 VNNI bank contains four-row words.
-    const packB = offset(["r", "j", "k"], "Math.floor(j / 8) * k * 8 + Math.floor(r / 4) * 32 + (j % 8) * 4 + r % 4");
-    const wordColumn = offset(["word", "k"], scalar(extract(matrix, /const size_t j = (\(word \/[^;]+);/u))
+    const packB = offset([ "r", "j", "k" ], "Math.floor(j / 8) * k * 8 + Math.floor(r / 4) * 32 + (j % 8) * 4 + r % 4");
+    const wordColumn = offset([ "word", "k" ], scalar(extract(matrix, /const size_t j = (\(word \/[^;]+);/u))
       .replace("word / (k * 2)", "Math.floor(word / (k * 2))"));
-    const wordRow = offset(["word", "k"], scalar(extract(matrix, /const size_t r0 = (\(\(word \/[^;]+);/u))
+    const wordRow = offset([ "word", "k" ], scalar(extract(matrix, /const size_t r0 = (\(\(word \/[^;]+);/u))
       .replace("word / 8", "Math.floor(word / 8)"));
     assert.match(matrix, /packed\.store\(word,\s*sycl::multi_ptr<int8_t,/);
-    for (const k of [64, 2048, 4096, 4160, 65536]) {
-      for (const j of [0, 7, 8, 15, 1023, 131071]) {
-        for (const r of [0, 4, k - 4]) {
+    for (const k of [ 64, 2048, 4096, 4160, 65536 ]) {
+      for (const j of [ 0, 7, 8, 15, 1023, 131071 ]) {
+        for (const r of [ 0, 4, k - 4 ]) {
           for (let part = 0; part < 4; part++) {
             const byte = packB(r + part, j, k), word = Math.floor(byte / 4);
             assert.equal(wordColumn(word, k), j);
@@ -55,29 +55,29 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
     assert.match(kernel, /a0\[r\] = esimd_ns::block_load<int8_t, AN>\(aBand0\[r\] \+ innerOffset\);/u);
     assert.match(kernel, /a1\[r\] = esimd_ns::block_load<int8_t, AN>\(aBand1\[r\] \+ innerOffset\);/u);
     assert.equal(scalar(extract(kernel, /aBand1\[r\] = Ap \+ ([^;]+);/u)), "(band + 1) * k * 8 + aHalfOffset");
-    const loadA = offset(["band0", "k", "p", "aHalfOffset"], `(${aBase}) + (${innerOffset})`);
-    const loadB = offset(["colBase", "c", "half", "k", "p"], `(${bBase}) + (${innerOffset})`);
+    const loadA = offset([ "band0", "k", "p", "aHalfOffset" ], `(${aBase}) + (${innerOffset})`);
+    const loadB = offset([ "colBase", "c", "half", "k", "p" ], `(${bBase}) + (${innerOffset})`);
     // Large packed-band offsets must stay wide even though the inner K offset fits in 32 bits.
-    for (const k of [2048, 4096, 4160, 65536]) {
-      for (const band of [0, 1, 65535]) {
-        for (const p of [0, k - 32]) {
-          for (const half of [0, 1]) {
+    for (const k of [ 2048, 4096, 4160, 65536 ]) {
+      for (const band of [ 0, 1, 65535 ]) {
+        for (const p of [ 0, k - 32 ]) {
+          for (const half of [ 0, 1 ]) {
             assert.equal(loadA(band, k, p, half * 128), (band * (k / 32) + p / 32) * 256 + half * 128);
             assert.equal(loadB(band, 1, half, k, p), ((2 * (band + 1) + half) * k + p) * 8);
           }
         }
       }
     }
-    const sourceColBase = offset(["Cg", "EC"], scalar(extract(kernel,
+    const sourceColBase = offset([ "Cg", "EC" ], scalar(extract(kernel,
       /const int rowBase = [^,]+, colBase = ([^;]+);/u)).replaceAll("Columns", "EC"));
-    const sourceRowBase = offset(["Rg", "HT", "ER"], scalar(extract(kernel,
+    const sourceRowBase = offset([ "Rg", "HT", "ER" ], scalar(extract(kernel,
       /const int rowBase = ([^,]+), colBase = /u)));
-    const halfOffset = offset(["localId"], extract(kernel,
+    const halfOffset = offset([ "localId" ], extract(kernel,
       /const size_t aHalfOffset = ([^;]*);/u).replace("id.get_local_id(0)", "localId"));
     assert.equal(halfOffset(0), 0);
     assert.equal(halfOffset(1), 128);
-    const preferredLocal = offset(["ER"], extract(kernel, /constexpr size_t preferredLocal = ([^;]*);/u));
-    const selectLocal = offset(["nWI", "preferredLocal"], extract(kernel, /const size_t localSize = ([^;]*);/u));
+    const preferredLocal = offset([ "ER" ], extract(kernel, /constexpr size_t preferredLocal = ([^;]*);/u));
+    const selectLocal = offset([ "nWI", "preferredLocal" ], extract(kernel, /const size_t localSize = ([^;]*);/u));
     /** @param {number} nWI @param {number} [rows] */
     const localSize = (nWI, rows = 2) => selectLocal(nWI, preferredLocal(rows));
     const blockRows = Number(extract(kernel, /pearlhash_dpasw_block_rows = (\d+);/u));
@@ -96,13 +96,13 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
     const blocked=${extract(kernel, /const bool blocked = ([^;]*);/u)};
     const blocksW=${extract(kernel, /const int blocksW = ([^;]*);/u)};
     ${mapping} return [Rg,Cg];
-  }`, {}, {timeout: 1000, contextCodeGeneration: {strings: false, wasm: false}});
+  }`, {}, { timeout: 1000, contextCodeGeneration: { strings: false, wasm: false }});
     // A DPASW pair shares one 8x32 A fragment but owns adjacent EC-sized column tiles.  Keep
     // this shape/partner proof independent of the currently selected EC=1 production instance so
     // the EC=2 specialization cannot silently cross a row or lose the opposite A half.
     /** @param {number} n @param {number} columns */
     const pairable = (n, columns) => n % (32 * columns) === 0;
-    for (const columns of [1, 2]) {
+    for (const columns of [ 1, 2 ]) {
       const tilesH = 64, tilesW = 64;
       const n = tilesW * 16 * columns;
       assert(pairable(n, columns));
@@ -111,8 +111,8 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
       const local = localSize(count);
       assert.equal(local, 32);
       for (let item = 0; item < count; item += 2) {
-        const [row, column] = map(item, tilesH, tilesW);
-        const [partnerRow, partnerColumn] = map(item + 1, tilesH, tilesW);
+        const [ row, column ] = map(item, tilesH, tilesW);
+        const [ partnerRow, partnerColumn ] = map(item + 1, tilesH, tilesW);
         assert.equal(partnerRow, row);
         assert.equal(partnerColumn, column + 1);
         assert.equal(halfOffset(item % local), 0);
@@ -136,28 +136,28 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
         const leftSet = new Set(leftOffsets), rightSet = new Set(rightOffsets);
         assert.equal(leftSet.size, 2 * columns);
         assert.equal(rightSet.size, 2 * columns);
-        for (const offset of leftOffsets) {assert(!rightSet.has(offset));}
-        const allOffsets = [...leftOffsets, ...rightOffsets].sort((a, b) => a - b);
-        for (let i = 0; i < allOffsets.length; i++) {assert.equal(allOffsets[i], (2 * colBase + i) * stride);}
+        for (const offset of leftOffsets) { assert(!rightSet.has(offset)); }
+        const allOffsets = [ ...leftOffsets, ...rightOffsets ].sort((a, b) => a - b);
+        for (let i = 0; i < allOffsets.length; i++) { assert.equal(allOffsets[i], (2 * colBase + i) * stride); }
       }
     }
     // Width 16 fills one local group across two rows; width 18 uses two-item groups. Both must
     // keep every A-half pair within one row instead of pairing the row tail with the next row.
-    for (const [height = 0, width = 0, expectedLocal, rows = 2] of [
-      [1, 2], [2, 6], [2, 16, 32], [2, 18, 2], [64, 64], [64, 128], [128, 64],
-      [32, 128, 16, 4], [64, 256, 16, 4], [2, 16, 16, 4], [2, 8, 16, 4],
+    for (const [ height = 0, width = 0, expectedLocal, rows = 2 ] of [
+      [ 1, 2 ], [ 2, 6 ], [ 2, 16, 32 ], [ 2, 18, 2 ], [ 64, 64 ], [ 64, 128 ], [ 128, 64 ],
+      [ 32, 128, 16, 4 ], [ 64, 256, 16, 4 ], [ 2, 16, 16, 4 ], [ 2, 8, 16, 4 ],
     ]) {
       const count = height * width;
       const local = localSize(count, rows);
-      if (expectedLocal !== undefined) {assert.equal(local, expectedLocal);}
+      if (expectedLocal !== undefined) { assert.equal(local, expectedLocal); }
       const seen = new Set();
       for (let item = 0; item < count; item++) {
-        const [row, column] = map(item, height, width, rows);
+        const [ row, column ] = map(item, height, width, rows);
         assert(row >= 0 && row < height && column >= 0 && column < width);
         assert(!seen.has(row * width + column));
         seen.add(row * width + column);
         if (item % 2 === 0) {
-          const [nextRow, nextColumn] = map(item + 1, height, width, rows);
+          const [ nextRow, nextColumn ] = map(item + 1, height, width, rows);
           assert.equal(nextRow, row);
           assert.equal(nextColumn, column + 1);
           assert.equal(item % local & 1, 0);
@@ -168,10 +168,10 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
     }
     let wrongHalf = 0;
     let wrongPartner = 0;
-    for (const [rows = 0, columns = 0] of [[2, 1], [2, 2], [4, 1]]) {
+    for (const [ rows = 0, columns = 0 ] of [[ 2, 1 ], [ 2, 2 ], [ 4, 1 ]]) {
       const rowCount = 32 * rows;
       const columnCount = 64 * columns;
-      for (const [inner = 0, proofRank = 0] of [[2048, 128], [4096, 256]]) {
+      for (const [ inner = 0, proofRank = 0 ] of [[ 2048, 128 ], [ 4096, 256 ]]) {
         const a = new Int8Array(rowCount * inner);
         const b = new Int8Array(inner * columnCount);
         const packedA = new Int8Array(a.length);
@@ -191,7 +191,7 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
           }
         }
         for (let item = 0; item < 2 * 4; item++) {
-          const [rowGroup, columnGroup] = map(item, 2, 4, rows);
+          const [ rowGroup, columnGroup ] = map(item, 2, 4, rows);
           for (let tile = 0; tile < rows; tile++) {
             const colBase = sourceColBase(columnGroup, columns);
             for (let c = 0; c < columns; c++) {
@@ -257,23 +257,24 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
     const selectedBody = dispatch.match(/const bool use_dpasw = ([\s\S]*?);/u)?.[1];
     assert(pairedBody && selectedBody);
     const paired = vm.runInNewContext(`(esimd_allowed,dpas_width,dg2,rank) => ${pairedBody.replace("8u", "8")}`,
-      {}, {timeout: 1000, contextCodeGeneration: {strings: false, wasm: false}});
+      {}, { timeout: 1000, contextCodeGeneration: { strings: false, wasm: false }});
     const selected = selectedBody.replaceAll("sycl::backend::", "sycl.backend.").replaceAll("8u", "8");
     for (const fixture of [
-      {name: "Level Zero P128", backend: 1, portable: false, width: 8, rank: 128, expected: true},
-      {name: "Level Zero P256", backend: 1, portable: false, width: 8, rank: 256, expected: true},
-      {name: "unqualified OpenCL retains ordinary", backend: 2, portable: false, width: 8, rank: 128, expected: false},
-      {name: "B580 width16", backend: 1, portable: false, width: 16, rank: 128, expected: false},
-      {name: "non-DG2 width8", backend: 1, portable: false, width: 8, rank: 128, dg2: false, expected: false},
-      {name: "portable path", backend: 1, portable: true, width: 8, rank: 128, expected: false},
-      {name: "ordinary rank512", backend: 1, portable: false, width: 8, rank: 512, expected: false},
+      { name: "Level Zero P128", backend: 1, portable: false, width: 8, rank: 128, expected: true },
+      { name: "Level Zero P256", backend: 1, portable: false, width: 8, rank: 256, expected: true },
+      { name: "unqualified OpenCL retains ordinary", backend: 2, portable: false, width: 8, rank: 128,
+        expected: false },
+      { name: "B580 width16", backend: 1, portable: false, width: 16, rank: 128, expected: false },
+      { name: "non-DG2 width8", backend: 1, portable: false, width: 8, rank: 128, dg2: false, expected: false },
+      { name: "portable path", backend: 1, portable: true, width: 8, rank: 128, expected: false },
+      { name: "ordinary rank512", backend: 1, portable: false, width: 8, rank: 512, expected: false },
     ]) {
       const actual = vm.runInNewContext(selected, {
         use_portable: fixture.portable, esimd_width: fixture.width, rank: fixture.rank,
-        q: {get_backend: () => fixture.backend}, device: true,
-        sycl: {backend: {ext_oneapi_level_zero: 1}},
+        q: { get_backend: () => fixture.backend }, device: true,
+        sycl: { backend: { ext_oneapi_level_zero: 1 }},
         dpasw_esimd_device: () => fixture.dg2 !== false, pearlhash_dpasw_route: paired,
-      }, {timeout: 1000, contextCodeGeneration: {strings: false, wasm: false}});
+      }, { timeout: 1000, contextCodeGeneration: { strings: false, wasm: false }});
       assert.equal(actual, fixture.expected, fixture.name);
     }
   });
@@ -284,16 +285,16 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
     const guard = kernel.match(/^#if (defined\(PEARLHASH_ESIMD\)[^\n]*)$/mu)?.[1];
     assert(guard);
     for (const fixture of [
-      {name: "oneAPI main TU", esimd: true, standalone: false, expected: true},
-      {name: "combined standalone TU", esimd: true, standalone: true, expected: false},
-      {name: "combined main TU", esimd: false, standalone: false, expected: false},
-      {name: "portable TU", esimd: false, standalone: false, expected: false},
+      { name: "oneAPI main TU", esimd: true, standalone: false, expected: true },
+      { name: "combined standalone TU", esimd: true, standalone: true, expected: false },
+      { name: "combined main TU", esimd: false, standalone: false, expected: false },
+      { name: "portable TU", esimd: false, standalone: false, expected: false },
     ]) {
     /** @type {string} */
       const selected = guard.replaceAll("defined(PEARLHASH_ESIMD)", String(fixture.esimd))
         .replaceAll("defined(MOM_PEARLHASH_ESIMD_TU)", String(fixture.standalone));
       assert.equal(vm.runInNewContext(selected, {}, {
-        timeout: 1000, contextCodeGeneration: {strings: false, wasm: false},
+        timeout: 1000, contextCodeGeneration: { strings: false, wasm: false },
       }), fixture.expected, fixture.name);
     }
     assert.doesNotMatch(kernel, /#if defined\(MOM_PEARLHASH_HAS_ESIMD\)/u);
@@ -313,8 +314,8 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
     );
     assert.doesNotMatch(body, /search_esimd_impl/u);
     const select = vm.runInNewContext(`k => { ${body} }`, {},
-      {timeout: 1000, contextCodeGeneration: {strings: false, wasm: false}});
-    for (const [k, expected] of [[2048, 2048], [4096, 4096], [128, 0], [4160, 0], [8192, 0]]) {
+      { timeout: 1000, contextCodeGeneration: { strings: false, wasm: false }});
+    for (const [ k, expected ] of [[ 2048, 2048 ], [ 4096, 4096 ], [ 128, 0 ], [ 4160, 0 ], [ 8192, 0 ]]) {
       assert.equal(select(k), expected, `ESIMD specialization for K=${k}`);
     }
   });
@@ -326,12 +327,12 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
   const n = Number(process.env["MOM_PEARLHASH_CLAIM_N"] || 128);
   const k = Number(process.env["MOM_PEARLHASH_CLAIM_K"] || 2048);
   const rank = Number(process.env["MOM_PEARLHASH_CLAIM_RANK"] || 128);
-  if (![m, n, k, rank].every((value) => Number.isSafeInteger(value) && value > 0)) {
+  if (![ m, n, k, rank ].every((value) => Number.isSafeInteger(value) && value > 0)) {
     throw new Error("Invalid PearlHash claim-test profile");
   }
 
-  test("PearlHash claim matches the independent verifier", {skip, timeout: 120000}, async () => {
-    if (!verifierPath || !device) {throw new Error("PearlHash claim test configuration is incomplete");}
+  test("PearlHash claim matches the independent verifier", { skip, timeout: 120000 }, async () => {
+    if (!verifierPath || !device) { throw new Error("PearlHash claim test configuration is incomplete"); }
     const platformBuild = process.platform === "win32" ? "win" : "lin";
     const addonPath = process.env["MOM_NATIVE_PATH"] ||
     path.join(__dirname, "..", "build", platformBuild, "Release", "mom.node");
@@ -351,7 +352,7 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
       let stopped = false;
       /** @param {Error} error */
       const fail = (error) => {
-        if (stopped) {return;}
+        if (stopped) { return; }
         stopped = true;
         clearTimeout(deadline);
         worker.sendToCpp("close");
@@ -400,7 +401,7 @@ test.describe("PearlHash claim verification", {concurrency: false}, () => {
     /** @param {string} name @returns {string} */
     const claimField = (name) => {
       const value = claim?.[name];
-      if (typeof value !== "string") {throw new Error(`PearlHash claim omitted ${name}`);}
+      if (typeof value !== "string") { throw new Error(`PearlHash claim omitted ${name}`); }
       return value;
     };
     const proof = claimField("plain_proof");

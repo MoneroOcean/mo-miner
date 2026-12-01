@@ -3,10 +3,10 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const {spawnSync} = require("node:child_process");
+const { spawnSync } = require("node:child_process");
 const test = require("node:test");
-const {tempDir} = require("./common/temp-dir");
-const {extractCppBlock} = require("./common/cpp-source");
+const { tempDir } = require("./common/temp-dir");
+const { extractCppBlock } = require("./common/cpp-source");
 
 const sourceFile = path.join(__dirname, "..", "xmrig", "hw", "msr", "Msr_linux.cpp");
 const source = fs.readFileSync(sourceFile, "utf8");
@@ -15,7 +15,7 @@ const source = fs.readFileSync(sourceFile, "utf8");
 /** @param {string} declaration */
 const sourceMember = declaration => extractCppBlock(source, "    " + declaration);
 
-test.describe("Native Linux MSR helper boundary", {skip: process.platform !== "linux"}, () => {
+test.describe("Native Linux MSR helper boundary", { skip: process.platform !== "linux" }, () => {
   test("uses prepared MSR access without shelling out; Engineering keeps its mocked fallback", async t => {
     const root = tempDir(t, "mom-native-msr-");
 
@@ -72,9 +72,10 @@ test.describe("Native Linux MSR helper boundary", {skip: process.platform !== "l
     const compiler = process.env["CXX"] || "c++";
     /** @param {string} output @param {boolean} nativeRuntime */
     const compile = (output, nativeRuntime) => {
-      const result = spawnSync(compiler, ["-std=c++20", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-Werror", ...(nativeRuntime ? ["-DMOM_NATIVE_RUNTIME"] : []), fixture, "-o", output],
-        {encoding: "utf8", timeout: 15000, maxBuffer: 1 << 20});
-      assert.equal(result.status, 0, [result.error?.message, result.stdout, result.stderr].filter(Boolean).join("\n"));
+      const result = spawnSync(compiler, [ "-std=c++20", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-Werror", ...(nativeRuntime ? [ "-DMOM_NATIVE_RUNTIME" ] : []), fixture, "-o", output ],
+        { encoding: "utf8", timeout: 15000, maxBuffer: 1 << 20 });
+      assert.equal(result.status, 0,
+        [ result.error?.message, result.stdout, result.stderr ].filter(Boolean).join("\n"));
       assert.equal(result.signal, null);
     };
     const native = path.join(root, "native-msr-policy"), engineering = path.join(root, "engineering-msr-policy");
@@ -82,25 +83,26 @@ test.describe("Native Linux MSR helper boundary", {skip: process.platform !== "l
 
     /** @param {string} binary @param {string} state @param {boolean} device @param {boolean} available @param {number} systemCalls */
     const run = (binary, state, device, available, systemCalls) => {
-      const result = spawnSync(binary, [state, available ? "1" : "0", String(systemCalls), device ? "1" : "0"],
-        {encoding: "utf8", timeout: 5000, maxBuffer: 1 << 20});
-      assert.equal(result.status, 0, [result.error?.message, result.stdout, result.stderr].filter(Boolean).join("\n"));
+      const result = spawnSync(binary, [ state, available ? "1" : "0", String(systemCalls), device ? "1" : "0" ],
+        { encoding: "utf8", timeout: 5000, maxBuffer: 1 << 20 });
+      assert.equal(result.status, 0,
+        [ result.error?.message, result.stdout, result.stderr ].filter(Boolean).join("\n"));
       assert.equal(result.signal, null);
     };
 
     /** @type {Array<[string, string, string, boolean, boolean, number]>} */
     const scenarios = [
-      ["accepts canonical on", native, "on\n", false, true, 0],
-      ["accepts canonical default", native, "default\n", false, true, 0],
-      ["rejects off even when the device opens", native, "off\n", true, false, 0],
-      ["rejects unknown state even when the device opens", native, "unexpected\n", true, false, 0],
-      ["rejects an empty state even when the device opens", native, "\n", true, false, 0],
-      ["rejects a trailing token even when the device opens", native, "on garbage\n", true, false, 0],
-      ["probes the device only if the parameter cannot be opened", native, "--unreadable", true, true, 0],
-      ["fails closed if the unreadable parameter has no device", native, "--unreadable", false, false, 0],
-      ["retains the mocked Engineering fallback", engineering, "--unreadable", false, true, 1],
+      [ "accepts canonical on", native, "on\n", false, true, 0 ],
+      [ "accepts canonical default", native, "default\n", false, true, 0 ],
+      [ "rejects off even when the device opens", native, "off\n", true, false, 0 ],
+      [ "rejects unknown state even when the device opens", native, "unexpected\n", true, false, 0 ],
+      [ "rejects an empty state even when the device opens", native, "\n", true, false, 0 ],
+      [ "rejects a trailing token even when the device opens", native, "on garbage\n", true, false, 0 ],
+      [ "probes the device only if the parameter cannot be opened", native, "--unreadable", true, true, 0 ],
+      [ "fails closed if the unreadable parameter has no device", native, "--unreadable", false, false, 0 ],
+      [ "retains the mocked Engineering fallback", engineering, "--unreadable", false, true, 1 ],
     ];
-    for (const [name, binary, state, device, available, systemCalls] of scenarios) {
+    for (const [ name, binary, state, device, available, systemCalls ] of scenarios) {
       await t.test(name, () => run(binary, state, device, available, systemCalls));
     }
   });

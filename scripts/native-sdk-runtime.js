@@ -7,23 +7,23 @@ const fs = require("node:fs"), path = require("node:path");
  * escaping links, permission failures or link cycles. Callers still probe every required tool.
  * @param {string[]} roots @param {string} label @returns {string[]} */
 function nativeRuntimeLibraries(roots, label) {
-  if (!roots.length) {throw new Error(label + " native LLVM runtime roots are empty");}
+  if (!roots.length) { throw new Error(label + " native LLVM runtime roots are empty"); }
   const files = [];
   for (const directory of roots) {
-    const stat = fs.lstatSync(directory, {throwIfNoEntry: false});
+    const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
     if (!stat?.isDirectory() || fs.realpathSync(directory) !== directory) {
       throw new Error(label + " native LLVM runtime root is not a canonical directory: " + directory);
     }
-    const entries = fs.readdirSync(directory, {withFileTypes: true}).filter(entry => /\.so(?:\.\d+)*$/.test(entry.name));
+    const entries = fs.readdirSync(directory, { withFileTypes: true }).filter(entry => /\.so(?:\.\d+)*$/.test(entry.name));
     // A canonical SDK lib directory may be empty when its tools use only OS loader libraries.
-    if (entries.length > 4096) {throw new Error(label + " native LLVM runtime root exceeds the shared-library bound: " + directory);}
+    if (entries.length > 4096) { throw new Error(label + " native LLVM runtime root exceeds the shared-library bound: " + directory); }
     const root = fs.realpathSync(directory) + path.sep, before = files.length;
     for (const entry of entries) {
       const file = path.join(directory, entry.name);
       let target;
-      try {target = fs.realpathSync(file);} catch (error) {
+      try { target = fs.realpathSync(file); } catch (error) {
         if (entry.isSymbolicLink() && error instanceof Error && /** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT" &&
-            fs.lstatSync(file, {throwIfNoEntry: false})?.isSymbolicLink()) {continue;}
+            fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) { continue; }
         throw error;
       }
       if ((!entry.isFile() && !entry.isSymbolicLink()) || !target.startsWith(root) || !fs.statSync(file).isFile()) {
@@ -31,9 +31,9 @@ function nativeRuntimeLibraries(roots, label) {
       }
       files.push(file);
     }
-    if (entries.length && files.length === before) {throw new Error(label + " native LLVM runtime root has no available shared libraries: " + directory);}
+    if (entries.length && files.length === before) { throw new Error(label + " native LLVM runtime root has no available shared libraries: " + directory); }
   }
   return files;
 }
 
-module.exports = {nativeRuntimeLibraries};
+module.exports = { nativeRuntimeLibraries };

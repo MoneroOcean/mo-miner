@@ -1,6 +1,6 @@
 "use strict";
 
-const {Socket} = require("./net");
+const { Socket } = require("./net");
 const bytes = require("./bytes");
 
 /** @typedef {{host: string, port: number, servername?: string, rejectUnauthorized?: boolean,
@@ -19,9 +19,9 @@ class TLSSocket extends Socket {
     this.established = false;
     try {
       const ca = options.ca === undefined ? null :
-        (Array.isArray(options.ca) ? options.ca : [options.ca]).map((value) => {
-          if (typeof value === "string") {return value;}
-          if (!ArrayBuffer.isView(value)) {throw new TypeError("TLS CA must be PEM text or a Buffer");}
+        (Array.isArray(options.ca) ? options.ca : [ options.ca ]).map((value) => {
+          if (typeof value === "string") { return value; }
+          if (!ArrayBuffer.isView(value)) { throw new TypeError("TLS CA must be PEM text or a Buffer"); }
           return bytes(value).toString();
         }).join("\n");
       globalThis.__momTLSConfigure(this.id, options.servername || options.host,
@@ -33,15 +33,15 @@ class TLSSocket extends Socket {
   }
 
   /** @override */
-  ready() {return this.established;}
+  ready() { return this.established; }
 
   /** @returns {{fingerprint256?: string}} */
-  getPeerCertificate() {return {...this.peerCertificate};}
+  getPeerCertificate() { return { ...this.peerCertificate }; }
 
   /** @override @param {string} event @param {unknown} value */
   receive(event, value) {
-    if (this.ignoresEvent(event)) {return;}
-    if (event === "data" && !this.established) {throw new Error("TLS data arrived before authentication completed");}
+    if (this.ignoresEvent(event)) { return; }
+    if (event === "data" && !this.established) { throw new Error("TLS data arrived before authentication completed"); }
     if (event === "connect") {
       this.connecting = false;
       this.emit("connect");
@@ -49,14 +49,14 @@ class TLSSocket extends Socket {
       const result = /** @type {{authorized: boolean, authorizationError: string, fingerprint256?: string}} */ (value);
       this.authorized = result.authorized;
       this.authorizationError = result.authorizationError;
-      this.peerCertificate = typeof result.fingerprint256 === "string" ? {fingerprint256: result.fingerprint256} : {};
+      this.peerCertificate = typeof result.fingerprint256 === "string" ? { fingerprint256: result.fingerprint256 } : {};
       this.established = true;
       this.flushPending();
       this.emit("secureConnect");
     } else {
       if (event === "error" && value && typeof value === "object") {
         const authorization = Reflect.get(value, "authorizationError");
-        if (typeof authorization === "string" && authorization) {this.authorizationError = authorization;}
+        if (typeof authorization === "string" && authorization) { this.authorizationError = authorization; }
       }
       super.receive(event, value);
     }
@@ -66,8 +66,8 @@ class TLSSocket extends Socket {
 /** @param {TlsOptions} options @param {() => void} [callback] */
 function connect(options, callback) {
   const socket = new TLSSocket(options);
-  if (callback) {socket.once("secureConnect", callback);}
+  if (callback) { socket.once("secureConnect", callback); }
   return socket;
 }
 
-module.exports = {TLSSocket, connect};
+module.exports = { TLSSocket, connect };

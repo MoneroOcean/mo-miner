@@ -2,26 +2,27 @@
 
 // A deliberately small same-run transport for the Linux-built tools needed by the
 // Windows LLVM host and GPU-factory builds. This is not a second Linux SDK admission path.
-const fs = require("node:fs"), path = require("node:path"), {isDeepStrictEqual} = require("node:util");
-const {hasExactBuildFields, fileHash, sourceInputs, verifySourceInputs, readBuildJson} = require("./build-source-inputs");
-const {archiveName, archiveSha256} = require("./native-llvm-sdk");
-const {verifyLinuxLlvmAdmission} = require("./build-native-llvm-sdk");
-const {availableDiskBytes, canonicalDirectory} = require("./native-ci-tar");
+const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
+const { hasExactBuildFields, fileHash, sourceInputs, verifySourceInputs, readBuildJson } = require("./build-source-inputs");
+const { archiveName, archiveSha256 } = require("./native-llvm-sdk");
+const { verifyLinuxLlvmAdmission } = require("./build-native-llvm-sdk");
+const { availableDiskBytes, canonicalDirectory } = require("./native-ci-tar");
 
 const repo = path.resolve(__dirname, ".."), format = "mom-linux-llvm-tools-handoff-v1",
   acppFrontendFormat = "mom-linux-llvm-acpp-frontend-handoff-v1";
-const receiptNames = ["result.json", "configured.json", "install.json", "build-complete.json"];
+const receiptNames = [ "result.json", "configured.json", "install.json", "build-complete.json" ];
 /** @typedef {{path:string,type:"file"|"symlink",target?:string,sourcePath?:string,bytes?:number,sha256?:string}} SelectionRow */
 /** @type {SelectionRow[]} */
 const toolRows = [
-  {path: "bin/lld", type: "file"}, {path: "bin/llvm-nm", type: "file"}, {path: "bin/llvm-ar", type: "file"},
-  {path: "bin/llvm-readobj", type: "file"}, {path: "bin/llvm-objcopy", type: "file"},
-  {path: "bin/llvm-rc", type: "file"}, {path: "bin/llvm-ml", type: "file"}, {path: "bin/llvm-tblgen", type: "file"},
-  {path: "bin/clang-tblgen", type: "file"}, {path: "bin/lld-link", type: "symlink", target: "lld"},
-  {path: "bin/llvm-lib", type: "symlink", target: "llvm-ar"}, {path: "bin/llvm-ranlib", type: "symlink", target: "llvm-ar"}
+  { path: "bin/lld", type: "file" }, { path: "bin/llvm-nm", type: "file" }, { path: "bin/llvm-ar", type: "file" },
+  { path: "bin/llvm-readobj", type: "file" }, { path: "bin/llvm-objcopy", type: "file" },
+  { path: "bin/llvm-rc", type: "file" }, { path: "bin/llvm-ml", type: "file" },
+  { path: "bin/llvm-tblgen", type: "file" },
+  { path: "bin/clang-tblgen", type: "file" }, { path: "bin/lld-link", type: "symlink", target: "lld" },
+  { path: "bin/llvm-lib", type: "symlink", target: "llvm-ar" }, { path: "bin/llvm-ranlib", type: "symlink", target: "llvm-ar" }
 ];
-const recipeFiles = ["scripts/native-linux-llvm-tools.js", "scripts/build-native-llvm-sdk.js", "scripts/native-llvm-sdk.js",
-  "scripts/native-audit.js", "scripts/build-source-inputs.js", "scripts/native-ci-tar.js"];
+const recipeFiles = [ "scripts/native-linux-llvm-tools.js", "scripts/build-native-llvm-sdk.js", "scripts/native-llvm-sdk.js",
+  "scripts/native-audit.js", "scripts/build-source-inputs.js", "scripts/native-ci-tar.js" ];
 const maxReceiptBytes = 8 << 20, maxArchiveBytes = 2 * 1024 ** 3, maxEntries = 32,
   maxHandoffBytes = 1 << 30, outputReserveBytes = 4 * 1024 ** 3,
   maxFrontendFiles = 4096, maxFrontendBytes = 256 << 20, maxFrontendManifestBytes = 8 << 20;
@@ -29,33 +30,33 @@ const maxReceiptBytes = 8 << 20, maxArchiveBytes = 2 * 1024 ** 3, maxEntries = 3
 /** Production callers use the locked archive; this explicit override is only for tiny fixtures.
  * @param {{testOnlySourceArchiveName:string,testOnlySourceArchiveSha256:string}|undefined} testPolicy */
 function sourceArchivePolicy(testPolicy) {
-  if (testPolicy === undefined) {return {name: archiveName, sha256: archiveSha256};}
-  if (!testPolicy || !hasExactBuildFields(testPolicy, ["testOnlySourceArchiveName", "testOnlySourceArchiveSha256"]) ||
+  if (testPolicy === undefined) { return { name: archiveName, sha256: archiveSha256 }; }
+  if (!testPolicy || !hasExactBuildFields(testPolicy, [ "testOnlySourceArchiveName", "testOnlySourceArchiveSha256" ]) ||
       typeof testPolicy.testOnlySourceArchiveName !== "string" || !/^[A-Za-z0-9_.-]{1,128}$/.test(testPolicy.testOnlySourceArchiveName) ||
       testPolicy.testOnlySourceArchiveName === "." || testPolicy.testOnlySourceArchiveName === ".." ||
       !/^[a-f0-9]{64}$/.test(testPolicy.testOnlySourceArchiveSha256 || "")) {
     throw new Error("Linux LLVM test-only source archive policy is malformed");
   }
-  return {name: testPolicy.testOnlySourceArchiveName, sha256: testPolicy.testOnlySourceArchiveSha256};
+  return { name: testPolicy.testOnlySourceArchiveName, sha256: testPolicy.testOnlySourceArchiveSha256 };
 }
 
 /** @param {string} file @param {number} maximum @param {string} label */
 function stableRegular(file, maximum, label) {
-  const before = fs.lstatSync(file, {bigint: true});
+  const before = fs.lstatSync(file, { bigint: true });
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || before.size < 1n || before.size > BigInt(maximum) ||
-      path.resolve(fs.realpathSync(file)) !== path.resolve(file)) {throw new Error(label + " must be a bounded canonical singly-linked file");}
-  const sha256 = fileHash(file), after = fs.lstatSync(file, {bigint: true});
+      path.resolve(fs.realpathSync(file)) !== path.resolve(file)) { throw new Error(label + " must be a bounded canonical singly-linked file"); }
+  const sha256 = fileHash(file), after = fs.lstatSync(file, { bigint: true });
   if (before.dev !== after.dev || before.ino !== after.ino || before.nlink !== after.nlink || before.size !== after.size ||
       before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || before.mode !== after.mode) {
     throw new Error(label + " changed while it was hashed");
   }
-  return {bytes: Number(after.size), sha256, mode: Number(after.mode & 0o777n), identity: {dev: before.dev, ino: before.ino,
-    size: before.size, mtimeNs: before.mtimeNs, ctimeNs: before.ctimeNs, mode: before.mode}};
+  return { bytes: Number(after.size), sha256, mode: Number(after.mode & 0o777n), identity: { dev: before.dev, ino: before.ino,
+    size: before.size, mtimeNs: before.mtimeNs, ctimeNs: before.ctimeNs, mode: before.mode }};
 }
 
 /** @param {string} file @param {ReturnType<typeof stableRegular>['identity']} identity @param {string} label */
 function sameInput(file, identity, label) {
-  const stat = fs.lstatSync(file, {bigint: true});
+  const stat = fs.lstatSync(file, { bigint: true });
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n || stat.dev !== identity.dev || stat.ino !== identity.ino ||
       stat.size !== identity.size || stat.mtimeNs !== identity.mtimeNs || stat.ctimeNs !== identity.ctimeNs || stat.mode !== identity.mode) {
     throw new Error(label + " changed during handoff production");
@@ -64,19 +65,19 @@ function sameInput(file, identity, label) {
 
 /** @param {string} file @param {string} expectedTarget @param {string} root @param {string} label */
 function stableAlias(file, expectedTarget, root, label) {
-  const before = fs.lstatSync(file, {bigint: true}), targetText = fs.readlinkSync(file), target = path.resolve(path.dirname(file), targetText),
+  const before = fs.lstatSync(file, { bigint: true }), targetText = fs.readlinkSync(file), target = path.resolve(path.dirname(file), targetText),
     relative = path.relative(root, target);
   if (!before.isSymbolicLink() || before.nlink !== 1n || targetText !== expectedTarget || path.isAbsolute(targetText) ||
       path.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + path.sep) || fs.realpathSync(file) !== fs.realpathSync(target)) {
     throw new Error(label + " is not the exact safe relative alias");
   }
-  return {target: targetText, identity: {dev: before.dev, ino: before.ino, size: before.size, mtimeNs: before.mtimeNs,
-    ctimeNs: before.ctimeNs, mode: before.mode}};
+  return { target: targetText, identity: { dev: before.dev, ino: before.ino, size: before.size, mtimeNs: before.mtimeNs,
+    ctimeNs: before.ctimeNs, mode: before.mode }};
 }
 
 /** @param {string} file @param {ReturnType<typeof stableAlias>['identity']} identity @param {string} target @param {string} label */
 function sameAlias(file, identity, target, label) {
-  const stat = fs.lstatSync(file, {bigint: true});
+  const stat = fs.lstatSync(file, { bigint: true });
   if (!stat.isSymbolicLink() || stat.dev !== identity.dev || stat.ino !== identity.ino || stat.size !== identity.size ||
       stat.mtimeNs !== identity.mtimeNs || stat.ctimeNs !== identity.ctimeNs || stat.mode !== identity.mode || fs.readlinkSync(file) !== target) {
     throw new Error(label + " changed during handoff production");
@@ -86,7 +87,7 @@ function sameAlias(file, identity, target, label) {
 /** @param {string} file @param {string} destination @param {string} expectedSha256 @param {number} maximum @param {string} label */
 function copyPinned(file, destination, expectedSha256, maximum, label) {
   const before = stableRegular(file, maximum, label);
-  if (before.sha256 !== expectedSha256) {throw new Error(label + " does not match the admitted receipt");}
+  if (before.sha256 !== expectedSha256) { throw new Error(label + " does not match the admitted receipt"); }
   fs.copyFileSync(file, destination, fs.constants.COPYFILE_EXCL);
   fs.chmodSync(destination, before.mode & 0o755);
   const copied = stableRegular(destination, maximum, label + " copy");
@@ -94,7 +95,7 @@ function copyPinned(file, destination, expectedSha256, maximum, label) {
   if (copied.sha256 !== before.sha256 || copied.bytes !== before.bytes || copied.mode !== (before.mode & 0o755)) {
     throw new Error(label + " copy differs from its source");
   }
-  return {bytes: copied.bytes, sha256: copied.sha256, mode: copied.mode};
+  return { bytes: copied.bytes, sha256: copied.sha256, mode: copied.mode };
 }
 
 /** @param {string} root @param {number} maximum */
@@ -104,14 +105,14 @@ function listExactFiles(root, maximum = maxEntries, maxDepth = 2) {
   let entries = 0;
   /** @param {string} directory @param {number} depth */
   const walk = (directory, depth) => {
-    if (depth > maxDepth) {throw new Error("Linux LLVM tool handoff is too deeply nested");}
+    if (depth > maxDepth) { throw new Error("Linux LLVM tool handoff is too deeply nested"); }
     for (const name of fs.readdirSync(directory).sort()) {
       if (!name || name === "." || name === ".." || /[\\/\r\n\0]/.test(name) || ++entries > maximum) {
         throw new Error("Linux LLVM tool handoff inventory exceeds its member bound");
       }
       const absolute = path.join(directory, name), relative = path.relative(root, absolute).split(path.sep).join("/"), stat = fs.lstatSync(absolute);
-      if (stat.isDirectory() && !stat.isSymbolicLink()) {walk(absolute, depth + 1); continue;}
-      if (!stat.isFile() && !stat.isSymbolicLink()) {throw new Error("Linux LLVM tool handoff contains a special file");}
+      if (stat.isDirectory() && !stat.isSymbolicLink()) { walk(absolute, depth + 1); continue; }
+      if (!stat.isFile() && !stat.isSymbolicLink()) { throw new Error("Linux LLVM tool handoff contains a special file"); }
       found.push(relative);
     }
   };
@@ -129,11 +130,11 @@ function safeMemberPath(relative) {
 /** Select only the LLVM 21 clang drivers and the installed Clang resource include tree.
  * @param {Record<string, any>} snapshot @returns {SelectionRow[]} */
 function acppFrontendRows(snapshot) {
-  if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) {throw new Error("LLVM admission omitted its frontend snapshot");}
+  if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) { throw new Error("LLVM admission omitted its frontend snapshot"); }
   /** @type {SelectionRow[]} */ const fixed = [
-    {path: "bin/clang", type: "symlink", target: "clang-21"},
-    {path: "bin/clang++", type: "symlink", target: "clang"},
-    {path: "bin/clang-21", type: "file"}
+    { path: "bin/clang", type: "symlink", target: "clang-21" },
+    { path: "bin/clang++", type: "symlink", target: "clang" },
+    { path: "bin/clang-21", type: "file" }
   ];
   for (const spec of fixed) {
     const row = snapshot[spec.path];
@@ -143,7 +144,7 @@ function acppFrontendRows(snapshot) {
     }
   }
   const prefix = "lib/clang/21/include/", selected = Object.keys(snapshot).filter(name => name.startsWith(prefix));
-  if (!selected.length || selected.length > maxFrontendFiles) {throw new Error("LLVM 21 Clang resource headers are missing or exceed the member bound");}
+  if (!selected.length || selected.length > maxFrontendFiles) { throw new Error("LLVM 21 Clang resource headers are missing or exceed the member bound"); }
   let bytes = 0;
   const resources = /** @type {SelectionRow[]} */ (selected.sort().map(name => {
     const row = snapshot[name];
@@ -152,10 +153,10 @@ function acppFrontendRows(snapshot) {
       throw new Error("LLVM 21 Clang resource tree contains an unsupported or invalid member: " + name);
     }
     bytes += row.bytes;
-    if (!Number.isSafeInteger(bytes) || bytes > maxFrontendBytes) {throw new Error("LLVM 21 Clang resource headers exceed the byte bound");}
-    return {path: name, sourcePath: name, type: "file", bytes: row.bytes, sha256: row.sha256};
+    if (!Number.isSafeInteger(bytes) || bytes > maxFrontendBytes) { throw new Error("LLVM 21 Clang resource headers exceed the byte bound"); }
+    return { path: name, sourcePath: name, type: "file", bytes: row.bytes, sha256: row.sha256 };
   }));
-  return [...fixed, ...resources];
+  return [ ...fixed, ...resources ];
 }
 
 /** @param {string} root @param {string} label */
@@ -167,7 +168,7 @@ function readReceipt(root, label) {
 function verifyReceiptLinks(root, pins, expectedArchiveSha256) {
   const result = readReceipt(root, "receipts/result.json"), configured = readReceipt(root, "receipts/configured.json"),
     install = readReceipt(root, "receipts/install.json"), complete = readReceipt(root, "receipts/build-complete.json");
-  const expectedAudit = {files: result.sdk?.files, bytes: result.sdk?.bytes, archives: result.archives, snapshot: result.sdk?.snapshot};
+  const expectedAudit = { files: result.sdk?.files, bytes: result.sdk?.bytes, archives: result.archives, snapshot: result.sdk?.snapshot };
   if (result.version !== 1 || result.role !== "linux-llvm21-source-sdk" || result.stage !== "audited" ||
       result.buildOnly !== true || result.compiled !== true || result.executed !== false || result.publicationQualified !== false ||
       result.sdk?.path !== path.join(result.plan?.output || "", "sdk") || result.archiveSha256 !== expectedArchiveSha256 ||
@@ -183,14 +184,14 @@ function verifyReceiptLinks(root, pins, expectedArchiveSha256) {
       !Array.isArray(complete.phases) || !complete.phases.length || !isDeepStrictEqual(install.audit, expectedAudit)) {
     throw new Error("Linux LLVM handoff receipts have inconsistent original admission cross-references");
   }
-  return {result, configured, install, complete};
+  return { result, configured, install, complete };
 }
 
 /** @param {any} result */
-function completePath(result) {return path.join(result.plan.output, "build-complete.json");}
+function completePath(result) { return path.join(result.plan.output, "build-complete.json"); }
 
 /** @param {any} result */
-function installPath(result) {return path.join(result.plan.output, "install.json");}
+function installPath(result) { return path.join(result.plan.output, "install.json"); }
 
 /** @param {unknown} handoff @param {string} expectedSha256 @param {{name:string,sha256:string}} archivePolicy @param {"tools"|"acpp-frontend"} role */
 function validateHandoff(handoff, expectedSha256, archivePolicy, role) {
@@ -198,8 +199,8 @@ function validateHandoff(handoff, expectedSha256, archivePolicy, role) {
     throw new Error("Linux LLVM tool handoff is malformed or lacks its external hash pin");
   }
   const row = /** @type {any} */ (handoff);
-  const expectedKeys = role === "tools" ? ["archiveSha256", "buildOnly", "compiled", "files", "format", "publicationQualified", "receipts", "recipe", "runId", "sourceArchive", "version"] :
-      ["archiveSha256", "buildOnly", "compiled", "files", "format", "frontend", "publicationQualified", "receipts", "recipe", "runId", "sourceArchive", "version"],
+  const expectedKeys = role === "tools" ? [ "archiveSha256", "buildOnly", "compiled", "files", "format", "publicationQualified", "receipts", "recipe", "runId", "sourceArchive", "version" ] :
+      [ "archiveSha256", "buildOnly", "compiled", "files", "format", "frontend", "publicationQualified", "receipts", "recipe", "runId", "sourceArchive", "version" ],
     expectedFormat = role === "tools" ? format : acppFrontendFormat;
   if (!hasExactBuildFields(row, expectedKeys) || row.version !== 1 || row.format !== expectedFormat ||
       typeof row.runId !== "string" || !/^[0-9a-f-]{36}$/.test(row.runId) || row.buildOnly !== true || row.compiled !== true ||
@@ -215,7 +216,7 @@ function validateHandoff(handoff, expectedSha256, archivePolicy, role) {
     throw new Error("Linux LLVM tool handoff is invalid or differs from its external hash pin");
   }
   if (role === "acpp-frontend" && (!row.frontend || typeof row.frontend !== "object" || Array.isArray(row.frontend) ||
-      !hasExactBuildFields(row.frontend, ["clang", "clangxx", "resourceInclude", "version"]) || row.frontend.clang !== "bin/clang" ||
+      !hasExactBuildFields(row.frontend, [ "clang", "clangxx", "resourceInclude", "version" ]) || row.frontend.clang !== "bin/clang" ||
       row.frontend.clangxx !== "bin/clang++" || row.frontend.resourceInclude !== "lib/clang/21/include" || row.frontend.version !== "21.1.8")) {
     throw new Error("Linux LLVM ACPP frontend handoff has an unexpected fixed frontend role");
   }
@@ -226,7 +227,7 @@ function validateHandoff(handoff, expectedSha256, archivePolicy, role) {
     }
     listed.add(item.path);
     if (role === "acpp-frontend" && item.path.startsWith("lib/clang/21/include/")) {
-      if (!safeMemberPath(item.path) || item.type !== "file") {throw new Error("Linux LLVM frontend resource member is unsafe or unsupported");}
+      if (!safeMemberPath(item.path) || item.type !== "file") { throw new Error("Linux LLVM frontend resource member is unsafe or unsupported"); }
     }
   }
   return row;
@@ -257,34 +258,36 @@ function linuxLlvmHandoffInputs(bundleRoot, expectation, testPolicy, role) {
   const handoffPath = path.join(root, "handoff.json"), handoffFile = stableRegular(handoffPath,
     role === "tools" ? 1 << 20 : maxFrontendManifestBytes, "Linux LLVM tool handoff receipt");
   const handoff = readBuildJson(handoffPath), validated = validateHandoff(handoff, expectation.handoffSha256, archivePolicy, role);
-  if (handoffFile.sha256 !== expectation.handoffSha256) {throw new Error("Linux LLVM tool handoff differs from its external hash pin");}
+  if (handoffFile.sha256 !== expectation.handoffSha256) { throw new Error("Linux LLVM tool handoff differs from its external hash pin"); }
   verifySourceInputs(validated.recipe, sourceInputs(repo, [], recipeFiles), "Linux LLVM tool handoff recipe");
   /** @type {Map<string, {path:string,type:string,target?:string}>} */
   const expectedFiles = new Map();
   /** @type {SelectionRow[]} */ const selectedRows = role === "tools" ? toolRows : [
-    {path: "bin/clang", type: "symlink", target: "clang-21"},
-    {path: "bin/clang++", type: "symlink", target: "clang"},
-    {path: "bin/clang-21", type: "file"},
-    ...validated.files.filter((/** @type {any} */ item) => item.path.startsWith("lib/clang/21/include/")).map((/** @type {any} */ item) => ({path: item.path, type: "file"}))
+    { path: "bin/clang", type: "symlink", target: "clang-21" },
+    { path: "bin/clang++", type: "symlink", target: "clang" },
+    { path: "bin/clang-21", type: "file" },
+    ...validated.files.filter((/** @type {any} */ item) => item.path.startsWith("lib/clang/21/include/")).map((/** @type {any} */ item) => ({ path: item.path, type: "file" }))
   ];
-  for (const row of selectedRows) {expectedFiles.set(row.path, row);}
-  expectedFiles.set(archivePolicy.name, {path: archivePolicy.name, type: "file"});
-  for (const name of receiptNames) {expectedFiles.set("receipts/" + name, {path: "receipts/" + name, type: "file"});}
+  for (const row of selectedRows) { expectedFiles.set(row.path, row); }
+  expectedFiles.set(archivePolicy.name, { path: archivePolicy.name, type: "file" });
+  for (const name of receiptNames) {
+    expectedFiles.set("receipts/" + name, { path: "receipts/" + name, type: "file" });
+  }
   const pins = /** @type {Record<string, any>} */ (Object.fromEntries(validated.files.map((/** @type {any} */ item) => {
     if (!item || typeof item !== "object" || typeof item.path !== "string" || !expectedFiles.has(item.path) ||
-        !["file", "symlink"].includes(item.type) ||
-        item.type === "file" && (!hasExactBuildFields(item, ["bytes", "mode", "path", "sha256", "type"]) ||
+        ![ "file", "symlink" ].includes(item.type) ||
+        item.type === "file" && (!hasExactBuildFields(item, [ "bytes", "mode", "path", "sha256", "type" ]) ||
           !Number.isSafeInteger(item.bytes) || item.bytes < 1 || !Number.isSafeInteger(item.mode) || item.mode < 0 || item.mode > 0o777 ||
           !/^[a-f0-9]{64}$/.test(item.sha256 || "")) ||
-        item.type === "symlink" && (!hasExactBuildFields(item, ["path", "target", "type"]) || typeof item.target !== "string")) {
+        item.type === "symlink" && (!hasExactBuildFields(item, [ "path", "target", "type" ]) || typeof item.target !== "string")) {
       throw new Error("Linux LLVM handoff lists an unexpected payload path");
     }
-    return [item.path, item];
+    return [ item.path, item ];
   })));
   const memberLimit = role === "tools" ? maxEntries : maxFrontendFiles + 3 + receiptNames.length + 3,
     maxDepth = role === "tools" ? 2 : 10;
   if (Object.keys(pins).length !== expectedFiles.size || listExactFiles(root, memberLimit, maxDepth).sort().join("\0") !==
-      [...expectedFiles.keys(), "handoff.json"].sort().join("\0")) {
+      [ ...expectedFiles.keys(), "handoff.json" ].sort().join("\0")) {
     throw new Error("Linux LLVM handoff has missing or extra payload members");
   }
   for (const spec of expectedFiles.values()) {
@@ -303,7 +306,7 @@ function linuxLlvmHandoffInputs(bundleRoot, expectation, testPolicy, role) {
       throw new Error("Linux LLVM handoff file differs from its external manifest: " + spec.path);
     }
   }
-  const receipts = Object.fromEntries(receiptNames.map(name => [name, pins["receipts/" + name]]));
+  const receipts = Object.fromEntries(receiptNames.map(name => [ name, pins["receipts/" + name] ]));
   for (const name of receiptNames) {
     if (validated.receipts[name]?.path !== "receipts/" + name || validated.receipts[name]?.sha256 !== receipts[name].sha256) {
       throw new Error("Linux LLVM original receipt pin is malformed: " + name);
@@ -331,17 +334,17 @@ function linuxLlvmHandoffInputs(bundleRoot, expectation, testPolicy, role) {
     }
   }
   const sourceArchive = path.join(root, archivePolicy.name), archive = stableRegular(sourceArchive, maxArchiveBytes, "Locked LLVM source archive");
-  if (archive.sha256 !== archivePolicy.sha256 || archive.bytes !== validated.sourceArchive.bytes) {throw new Error("Linux LLVM locked source archive bytes differ");}
+  if (archive.sha256 !== archivePolicy.sha256 || archive.bytes !== validated.sourceArchive.bytes) { throw new Error("Linux LLVM locked source archive bytes differ"); }
   const recipe = sourceInputs(repo, [], recipeFiles);
   verifySourceInputs(validated.recipe, recipe, "Linux LLVM tool handoff recipe");
   if (stableRegular(handoffPath, role === "tools" ? 1 << 20 : maxFrontendManifestBytes, "Linux LLVM tool handoff receipt").sha256 !== expectation.handoffSha256 ||
-      listExactFiles(root, memberLimit, maxDepth).join("\0") !== [...expectedFiles.keys(), "handoff.json"].sort().join("\0")) {
+      listExactFiles(root, memberLimit, maxDepth).join("\0") !== [ ...expectedFiles.keys(), "handoff.json" ].sort().join("\0")) {
     throw new Error("Linux LLVM tool handoff changed during admission");
   }
-  const files = Object.fromEntries(validated.files.map((/** @type {any} */ item) => [item.path, item]));
-  return role === "tools" ? {toolRoot: path.join(root, "bin"), lldLink: path.join(root, "bin/lld-link"), llvmNm: path.join(root, "bin/llvm-nm"),
-    sourceArchive, files} : {clang: path.join(root, "bin/clang"), clangxx: path.join(root, "bin/clang++"),
-    resourceInclude: path.join(root, "lib/clang/21/include"), sourceArchive, files};
+  const files = Object.fromEntries(validated.files.map((/** @type {any} */ item) => [ item.path, item ]));
+  return role === "tools" ? { toolRoot: path.join(root, "bin"), lldLink: path.join(root, "bin/lld-link"), llvmNm: path.join(root, "bin/llvm-nm"),
+    sourceArchive, files } : { clang: path.join(root, "bin/clang"), clangxx: path.join(root, "bin/clang++"),
+    resourceInclude: path.join(root, "lib/clang/21/include"), sourceArchive, files };
 }
 
 /** Export only the locked tool closure after full public Linux SDK admission.
@@ -369,7 +372,7 @@ function exportLinuxLlvmRole(admittedSdkRoot, outputRoot, reader, testPolicy, ro
   const admitted = reader(sdk), result = /** @type {any} */ (admitted);
   if (!result || result.role !== "linux-llvm21-source-sdk" || result.stage !== "audited" || result.buildOnly !== true ||
       result.compiled !== true || result.executed !== false || result.publicationQualified !== false || result.sdk?.path !== path.join(sdk, "sdk") ||
-      result.archiveSha256 !== archivePolicy.sha256) {throw new Error("Linux LLVM tool export requires the full public SDK admission receipt");}
+      result.archiveSha256 !== archivePolicy.sha256) { throw new Error("Linux LLVM tool export requires the full public SDK admission receipt"); }
   const outputParent = path.dirname(outputRoot);
   canonicalDirectory(outputParent, "Linux LLVM tool handoff parent");
   if (!path.isAbsolute(outputRoot) || path.resolve(outputRoot) !== outputRoot || fs.existsSync(outputRoot)) {
@@ -378,13 +381,13 @@ function exportLinuxLlvmRole(admittedSdkRoot, outputRoot, reader, testPolicy, ro
   const outputRelative = path.relative(sdk, outputRoot), sourceRelative = path.relative(outputRoot, sdk),
     outputWithinSource = outputRelative === "" || !path.isAbsolute(outputRelative) && outputRelative !== ".." && !outputRelative.startsWith(".." + path.sep),
     sourceWithinOutput = sourceRelative === "" || !path.isAbsolute(sourceRelative) && sourceRelative !== ".." && !sourceRelative.startsWith(".." + path.sep);
-  if (outputWithinSource || sourceWithinOutput) {throw new Error("Linux LLVM tool handoff output must be separate from its admitted source SDK");}
+  if (outputWithinSource || sourceWithinOutput) { throw new Error("Linux LLVM tool handoff output must be separate from its admitted source SDK"); }
   const sdkRoot = path.join(sdk, "sdk"), sourceRoot = sdk;
   if (result.plan?.output !== sourceRoot || result.plan?.prefix !== sdkRoot || fs.realpathSync(sdkRoot) !== sdkRoot) {
     throw new Error("Linux LLVM admission root does not match its recorded SDK paths");
   }
   const recipe = sourceInputs(repo, [], recipeFiles), snapshot = result.sdk.snapshot?.files;
-  if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) {throw new Error("Linux LLVM admission omitted its SDK inventory");}
+  if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) { throw new Error("Linux LLVM admission omitted its SDK inventory"); }
   /** @type {SelectionRow[]} */ const selectedRows = role === "tools" ? toolRows : acppFrontendRows(snapshot);
   if (role === "acpp-frontend") {
     const includeRoot = path.join(sdkRoot, "lib/clang/21/include"), stat = fs.lstatSync(includeRoot);
@@ -411,82 +414,82 @@ function exportLinuxLlvmRole(admittedSdkRoot, outputRoot, reader, testPolicy, ro
       if (pin.bytes !== row.bytes || pin.sha256 !== row.sha256 || spec.path === "bin/clang-21" && (pin.mode & 0o111) === 0) {
         throw new Error("Admitted LLVM tool bytes or executable mode differ from the public SDK snapshot");
       }
-      sources.set(spec.path, {file: input, row: pin});
+      sources.set(spec.path, { file: input, row: pin });
     } else {
-      if (!spec.target) {throw new Error("Selected Linux LLVM alias lacks a locked target");}
+      if (!spec.target) { throw new Error("Selected Linux LLVM alias lacks a locked target"); }
       const alias = path.join(sdkRoot, spec.path);
       const target = path.join(sdkRoot, "bin", spec.target);
       if (!fs.lstatSync(alias).isSymbolicLink() || fs.readlinkSync(alias) !== spec.target || fs.realpathSync(alias) !== fs.realpathSync(target)) {
         throw new Error("Admitted LLVM tool alias changed");
       }
-      sources.set(spec.path, {file: alias, ...stableAlias(alias, spec.target, sdkRoot, "Admitted LLVM tool alias " + spec.path)});
+      sources.set(spec.path, { file: alias, ...stableAlias(alias, spec.target, sdkRoot, "Admitted LLVM tool alias " + spec.path) });
     }
   }
   const archivePath = path.join(sourceRoot, archivePolicy.name), archivePin = stableRegular(archivePath, maxArchiveBytes, "Admitted LLVM source archive");
-  if (archivePin.sha256 !== archivePolicy.sha256) {throw new Error("Admitted LLVM source archive differs from its locked digest");}
+  if (archivePin.sha256 !== archivePolicy.sha256) { throw new Error("Admitted LLVM source archive differs from its locked digest"); }
   const inputReceipts = /** @type {Record<string, ReturnType<typeof stableRegular> & {file:string}>} */ (Object.fromEntries(receiptNames.map(name => {
     const file = path.join(sourceRoot, name), maximum = maxReceiptBytes;
-    return [name, {file, ...stableRegular(file, maximum, "Admitted LLVM receipt " + name)}];
+    return [ name, { file, ...stableRegular(file, maximum, "Admitted LLVM receipt " + name) }];
   })));
-  const before = Object.fromEntries(Object.entries(inputReceipts).map(([name, value]) => [name, value.sha256]));
-  const totalBytes = [...sources.values()].reduce((sum, source) => sum + (source.row?.bytes || Buffer.byteLength(source.target || "")), archivePin.bytes) +
+  const before = Object.fromEntries(Object.entries(inputReceipts).map(([ name, value ]) => [ name, value.sha256 ]));
+  const totalBytes = [ ...sources.values() ].reduce((sum, source) => sum + (source.row?.bytes || Buffer.byteLength(source.target || "")), archivePin.bytes) +
     Object.values(inputReceipts).reduce((sum, receipt) => sum + receipt.bytes, 0);
   const requiredBytes = 2 * totalBytes + outputReserveBytes;
   if (!Number.isSafeInteger(totalBytes) || totalBytes < 1 || totalBytes > maxHandoffBytes || !Number.isSafeInteger(requiredBytes) ||
       availableDiskBytes(outputParent) < requiredBytes) {
     throw new Error("Linux LLVM tool handoff payload exceeds its bound or lacks output/pack space reserve");
   }
-  fs.mkdirSync(outputRoot, {mode: 0o700});
-  for (const spec of selectedRows) {fs.mkdirSync(path.dirname(path.join(outputRoot, spec.path)), {recursive: true, mode: 0o700});}
-  fs.mkdirSync(path.join(outputRoot, "receipts"), {mode: 0o700});
+  fs.mkdirSync(outputRoot, { mode: 0o700 });
+  for (const spec of selectedRows) { fs.mkdirSync(path.dirname(path.join(outputRoot, spec.path)), { recursive: true, mode: 0o700 }); }
+  fs.mkdirSync(path.join(outputRoot, "receipts"), { mode: 0o700 });
   /** @type {Array<{path:string,type:"file",bytes:number,sha256:string,mode:number}|{path:string,type:"symlink",target:string}>} */
   const files = [];
   for (const spec of selectedRows) {
     const source = sources.get(spec.path), destination = path.join(outputRoot, spec.path);
-    if (!source) {throw new Error("Selected Linux LLVM tool disappeared from the admitted snapshot");}
+    if (!source) { throw new Error("Selected Linux LLVM tool disappeared from the admitted snapshot"); }
     if (spec.type === "file") {
-      if (!source.row) {throw new Error("Selected Linux LLVM executable has no regular-file pin");}
+      if (!source.row) { throw new Error("Selected Linux LLVM executable has no regular-file pin"); }
       const maximum = (spec.sourcePath || spec.path).startsWith("lib/clang/21/include/") ? 16 << 20 : 512 << 20,
         copied = copyPinned(source.file, destination, source.row.sha256, maximum, "LLVM tool " + spec.path);
-      if (copied.bytes !== source.row.bytes) {throw new Error("LLVM tool changed size while exporting");}
-      files.push({path: spec.path, type: "file", ...copied});
+      if (copied.bytes !== source.row.bytes) { throw new Error("LLVM tool changed size while exporting"); }
+      files.push({ path: spec.path, type: "file", ...copied });
     } else {
-      if (!source.target) {throw new Error("Selected Linux LLVM alias has no pinned target");}
+      if (!source.target) { throw new Error("Selected Linux LLVM alias has no pinned target"); }
       fs.symlinkSync(source.target, destination);
-      if (fs.readlinkSync(destination) !== source.target) {throw new Error("LLVM tool alias changed during export");}
-      files.push({path: spec.path, type: "symlink", target: source.target});
+      if (fs.readlinkSync(destination) !== source.target) { throw new Error("LLVM tool alias changed during export"); }
+      files.push({ path: spec.path, type: "symlink", target: source.target });
     }
   }
   const archiveCopy = path.join(outputRoot, archivePolicy.name), archive = copyPinned(archivePath, archiveCopy, archivePolicy.sha256, maxArchiveBytes, "Locked LLVM source archive");
-  files.push({path: archivePolicy.name, type: "file", ...archive});
+  files.push({ path: archivePolicy.name, type: "file", ...archive });
   for (const name of receiptNames) {
     const input = inputReceipts[name];
-    if (!input) {throw new Error("Admitted LLVM handoff receipt disappeared");}
+    if (!input) { throw new Error("Admitted LLVM handoff receipt disappeared"); }
     const receiptCopy = path.join(outputRoot, "receipts", name), copied = copyPinned(input.file, receiptCopy,
       input.sha256, maxReceiptBytes, "Original LLVM receipt " + name);
-    files.push({path: "receipts/" + name, type: "file", ...copied});
+    files.push({ path: "receipts/" + name, type: "file", ...copied });
   }
-  for (const [name, source] of sources) {
-    if (source.row) {sameInput(source.file, source.row.identity, "LLVM tool " + name);} else {
-      if (!source.identity || !source.target) {throw new Error("Selected Linux LLVM alias lacks a stable input pin");}
+  for (const [ name, source ] of sources) {
+    if (source.row) { sameInput(source.file, source.row.identity, "LLVM tool " + name); } else {
+      if (!source.identity || !source.target) { throw new Error("Selected Linux LLVM alias lacks a stable input pin"); }
       sameAlias(source.file, source.identity, source.target, "LLVM tool alias " + name);
     }
   }
   sameInput(archivePath, archivePin.identity, "Admitted LLVM source archive");
-  for (const [name, input] of Object.entries(inputReceipts)) {sameInput(input.file, input.identity, "Admitted LLVM receipt " + name);}
+  for (const [ name, input ] of Object.entries(inputReceipts)) { sameInput(input.file, input.identity, "Admitted LLVM receipt " + name); }
   verifySourceInputs(recipe, sourceInputs(repo, [], recipeFiles), "Linux LLVM tool handoff recipe");
-  const handoff = {version: 1, format: role === "tools" ? format : acppFrontendFormat, runId: result.runId, buildOnly: true, compiled: true,
+  const handoff = { version: 1, format: role === "tools" ? format : acppFrontendFormat, runId: result.runId, buildOnly: true, compiled: true,
     publicationQualified: false, archiveSha256: archivePolicy.sha256,
-    sourceArchive: {path: archivePolicy.name, bytes: archive.bytes, sha256: archive.sha256},
-    receipts: Object.fromEntries(receiptNames.map(name => [name, {path: "receipts/" + name, sha256: before[name]}])),
+    sourceArchive: { path: archivePolicy.name, bytes: archive.bytes, sha256: archive.sha256 },
+    receipts: Object.fromEntries(receiptNames.map(name => [ name, { path: "receipts/" + name, sha256: before[name] }])),
     files: files.sort((a, b) => a.path.localeCompare(b.path)), recipe,
-    ...(role === "acpp-frontend" ? {frontend: {clang: "bin/clang", clangxx: "bin/clang++", resourceInclude: "lib/clang/21/include", version: "21.1.8"}} : {})};
+    ...(role === "acpp-frontend" ? { frontend: { clang: "bin/clang", clangxx: "bin/clang++", resourceInclude: "lib/clang/21/include", version: "21.1.8" }} : {}) };
   const handoffPath = path.join(outputRoot, "handoff.json");
   const serialized = JSON.stringify(handoff, null, 2) + "\n";
-  if (Buffer.byteLength(serialized) > (role === "tools" ? 1 << 20 : maxFrontendManifestBytes)) {throw new Error("Linux LLVM handoff manifest exceeds its bound");}
-  fs.writeFileSync(handoffPath, serialized, {flag: "wx", mode: 0o444});
+  if (Buffer.byteLength(serialized) > (role === "tools" ? 1 << 20 : maxFrontendManifestBytes)) { throw new Error("Linux LLVM handoff manifest exceeds its bound"); }
+  fs.writeFileSync(handoffPath, serialized, { flag: "wx", mode: 0o444 });
   const handoffSha256 = fileHash(handoffPath);
-  return {handoffPath, handoffSha256, fileCount: files.length};
+  return { handoffPath, handoffSha256, fileCount: files.length };
 }
 
-module.exports = {exportLinuxLlvmTools, linuxLlvmToolHandoffInputs, exportLinuxLlvmAcppFrontend, linuxLlvmAcppFrontendInputs, acppFrontendRows};
+module.exports = { exportLinuxLlvmTools, linuxLlvmToolHandoffInputs, exportLinuxLlvmAcppFrontend, linuxLlvmAcppFrontendInputs, acppFrontendRows };

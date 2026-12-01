@@ -2,7 +2,7 @@
 
 const s = require("./support");
 const crypto = require("node:crypto");
-const {test, helper, pool, loadMinerWithStubs, withMockPool, unexpectedPoolJob, sendLines} = s;
+const { test, helper, pool, loadMinerWithStubs, withMockPool, unexpectedPoolJob, sendLines } = s;
 /** @type {typeof import("node:assert/strict")} */
 const assert = s.assert;
 /** @type {(job: PoolJob) => MiningJob} */
@@ -20,18 +20,18 @@ const VECTOR_BITS = "a1b2c3d4";
 const VECTOR_EXTRA_NONCE1 = "10203040";
 const VECTOR_EXTRA_NONCE2 = "00000000";
 
-const VERTHASH_POOL = {pool: {login: "vtc-address.worker", protocol: "verthash"}, opt: {job: {algo: "verthash"}}};
-const STANDARD_NOTIFY = ["job", "01".repeat(32), "00", "00", [], "20000000", "1d00ffff", "65000000", true];
+const VERTHASH_POOL = { pool: { login: "vtc-address.worker", protocol: "verthash" }, opt: { job: { algo: "verthash" }}};
+const STANDARD_NOTIFY = [ "job", "01".repeat(32), "00", "00", [], "20000000", "1d00ffff", "65000000", true ];
 
 /** Subscribe, authorize, difficulty 2, then one mining.notify with `params`. */
 /** @param {import("node:events").EventEmitter} socket @param {unknown[]} params
  * @param {string} [extranonce1] @param {number} [extranonce2Size] */
 function sendSession(socket, params, extranonce1 = "01020304", extranonce2Size = 4) {
   sendLines(socket,
-    {id: 1, result: [["mining.notify", "1"], extranonce1, extranonce2Size], error: null},
-    {id: 2, result: true, error: null},
-    {id: null, method: "mining.set_difficulty", params: [2]},
-    {id: null, method: "mining.notify", params});
+    { id: 1, result: [[ "mining.notify", "1" ], extranonce1, extranonce2Size ], error: null },
+    { id: 2, result: true, error: null },
+    { id: null, method: "mining.set_difficulty", params: [ 2 ]},
+    { id: null, method: "mining.notify", params });
 }
 
 /** @param {Buffer} data @returns {Buffer} */
@@ -44,11 +44,11 @@ function referenceVectorHeader() {
   let merkle = doubleSha256(Buffer.from(
     VECTOR_COINBASE1 + VECTOR_EXTRA_NONCE1 + VECTOR_EXTRA_NONCE2 + VECTOR_COINBASE2, "hex"
   ));
-  merkle = doubleSha256(Buffer.concat([merkle, Buffer.from(VECTOR_BRANCH, "hex")]));
+  merkle = doubleSha256(Buffer.concat([ merkle, Buffer.from(VECTOR_BRANCH, "hex") ]));
   /** @param {string} value */
   const reverseWord = (value) => Buffer.from(value, "hex").reverse();
   const words = VECTOR_PREVIOUS_HASH.match(/.{8}/g);
-  if (!words) {throw new Error("Invalid Verthash previous-hash vector");}
+  if (!words) { throw new Error("Invalid Verthash previous-hash vector"); }
   const previousHash = Buffer.concat(words.map(reverseWord));
   return Buffer.concat([
     reverseWord(VECTOR_VERSION),
@@ -63,7 +63,7 @@ function referenceVectorHeader() {
 test("Verthash pools build the standard 80-byte Bitcoin header", async () => {
   /** @type {VerthashJob | undefined} */
   let job;
-  await withMockPool(VERTHASH_POOL, async ({socket, writes}) => {
+  await withMockPool(VERTHASH_POOL, async ({ socket, writes }) => {
     pool.connect_pool_throttle(0, /** @param {PoolJob} next */ (next) => {
       job = next;
       return completeMiningJob(next);
@@ -85,9 +85,9 @@ test("Verthash serializes non-palindromic fields in the upstream word order", as
   /** @type {VerthashJob | undefined} */
   let job;
   await withMockPool({
-    pool: {login: "vtc-address.vector", protocol: "verthash"},
-    opt: {job: {algo: "verthash"}},
-  }, async ({socket}) => {
+    pool: { login: "vtc-address.vector", protocol: "verthash" },
+    opt: { job: { algo: "verthash" }},
+  }, async ({ socket }) => {
     pool.connect_pool_throttle(0, /** @param {PoolJob} next */ (next) => {
       job = next;
       return completeMiningJob(next);
@@ -95,7 +95,7 @@ test("Verthash serializes non-palindromic fields in the upstream word order", as
     socket.emit("connect");
     sendSession(socket, [
       "vector-job", VECTOR_PREVIOUS_HASH, VECTOR_COINBASE1, VECTOR_COINBASE2,
-      [VECTOR_BRANCH], VECTOR_VERSION, VECTOR_BITS, VECTOR_NTIME, true,
+      [ VECTOR_BRANCH ], VECTOR_VERSION, VECTOR_BITS, VECTOR_NTIME, true,
     ], VECTOR_EXTRA_NONCE1);
   });
   assert.ok(job);
@@ -114,7 +114,7 @@ test("Verthash serializes non-palindromic fields in the upstream word order", as
 test("Verthash preserves a zero-length extranonce2", async () => {
   /** @type {VerthashJob | undefined} */
   let job;
-  await withMockPool(VERTHASH_POOL, async ({socket}) => {
+  await withMockPool(VERTHASH_POOL, async ({ socket }) => {
     pool.connect_pool_throttle(0, /** @param {PoolJob} next */ (next) => {
       job = next;
       return completeMiningJob(next);
@@ -134,7 +134,7 @@ test("Verthash targets apply the upstream difficulty multiplier", async () => {
     const miner = await loadMinerWithStubs();
     const nativeJob = miner.getSetJob()({
       algo: "verthash", blob_hex: "00".repeat(80), difficulty,
-      ...(explicitTarget === undefined ? {} : {target: explicitTarget}),
+      ...(explicitTarget === undefined ? {} : { target: explicitTarget }),
       job_id: "target-job",
     });
     return nativeJob.target;
@@ -161,14 +161,14 @@ test("Verthash merkle branches hash identically with or without a 0x prefix", as
   async function buildBlob(branchValue) {
     /** @type {VerthashJob | undefined} */
     let job;
-    await withMockPool(VERTHASH_POOL, async ({socket}) => {
+    await withMockPool(VERTHASH_POOL, async ({ socket }) => {
       pool.connect_pool_throttle(0, /** @param {PoolJob} next */ (next) => {
         job = next;
         return completeMiningJob(next);
       });
       socket.emit("connect");
       sendSession(socket, [
-        "job", "01".repeat(32), "00", "00", [branchValue], "20000000", "1d00ffff", "65000000", true,
+        "job", "01".repeat(32), "00", "00", [ branchValue ], "20000000", "1d00ffff", "65000000", true,
       ]);
     });
     assert.ok(job);
@@ -179,13 +179,13 @@ test("Verthash merkle branches hash identically with or without a 0x prefix", as
 });
 
 test("Verthash pools reject malformed or oversized merkle branches", async () => {
-  for (const branches of ["00".repeat(32), ["00"], Array(65).fill("00".repeat(32))]) {
+  for (const branches of [ "00".repeat(32), [ "00" ], Array(65).fill("00".repeat(32)) ]) {
     await withMockPool({
-      pool: {protocol: "verthash", logged_in: true},
-      opt: {job: {algo: "verthash"}},
-    }, async ({socket, switched}) => {
+      pool: { protocol: "verthash", logged_in: true },
+      opt: { job: { algo: "verthash" }},
+    }, async ({ socket, switched }) => {
       pool.connect_pool_throttle(0, unexpectedPoolJob);
-      sendLines(socket, {id: null, method: "mining.notify", params: [
+      sendLines(socket, { id: null, method: "mining.notify", params: [
         "job", "01".repeat(32), "00", "00", branches, "20000000", "1d00ffff", "65000000", true,
       ]});
       assert.equal(socket.destroyed, true);
@@ -195,13 +195,13 @@ test("Verthash pools reject malformed or oversized merkle branches", async () =>
 });
 
 test("Verthash pools reject non-string coinbase fields", async () => {
-  for (const [coinbase1, coinbase2] of [[null, "00"], ["00", null], [1, ""]]) {
+  for (const [ coinbase1, coinbase2 ] of [[ null, "00" ], [ "00", null ], [ 1, "" ]]) {
     await withMockPool({
-      pool: {protocol: "verthash", logged_in: true},
-      opt: {job: {algo: "verthash"}},
-    }, async ({socket, switched}) => {
+      pool: { protocol: "verthash", logged_in: true },
+      opt: { job: { algo: "verthash" }},
+    }, async ({ socket, switched }) => {
       pool.connect_pool_throttle(0, unexpectedPoolJob);
-      sendLines(socket, {id: null, method: "mining.notify", params: [
+      sendLines(socket, { id: null, method: "mining.notify", params: [
         "job", "01".repeat(32), coinbase1, coinbase2, [],
         "20000000", "1d00ffff", "65000000", true,
       ]});
@@ -219,13 +219,14 @@ test("Verthash submit uses stored metadata for its current job", async () => {
     job_id: "old", job_token: "token", submit_mode: "verthash",
     extranonce2: "00000000", ntime: "65000000",
   };
-  miner.messageHandler({thread_id: 0, type: "result", value: {
+  miner.messageHandler({ thread_id: 0, type: "result", value: {
     pool_id: "0", worker_id: "worker", job_id: "old", job_token: "token",
     nonce: "12345678", hash: "00".repeat(32),
   }});
   const write = miner.poolWrites[0];
   assert.ok(write);
-  assert.deepEqual(JSON.parse(JSON.stringify(write.json.params)), ["user", "old", "00000000", "65000000", "12345678"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(write.json.params)),
+    [ "user", "old", "00000000", "65000000", "12345678" ]);
   assert.ok(Array.isArray(write.json.params));
   assert.equal(write.json.params[3], poolConfig.last_job.ntime);
   assert.equal(write.json.params[4], "12345678");

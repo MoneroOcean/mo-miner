@@ -1,7 +1,7 @@
 "use strict";
 
 const test = require("node:test"), assert = require("node:assert/strict");
-const fs = require("node:fs"), path = require("node:path"), os = require("node:os"), {spawnSync} = require("node:child_process");
+const fs = require("node:fs"), path = require("node:path"), os = require("node:os"), { spawnSync } = require("node:child_process");
 const patch = fs.readFileSync(path.join(__dirname, "../runtime/dpcpp-static-adapters.patch"), "utf8");
 /** Recover changed original source including context, never removed lines or patch headers.
  * @param {string} name */
@@ -12,7 +12,7 @@ function source(name) {
     .map(line => line.slice(1)).join("\n");
 }
 
-test.describe("Native static adapter selection without hardware", {skip: process.platform === "win32"}, () => {
+test.describe("Native static adapter selection without hardware", { skip: process.platform === "win32" }, () => {
   let root = "", executable = "";
   test.before(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-static-adapters-")); executable = path.join(root, "selection");
@@ -59,29 +59,29 @@ int main(int argc,char** argv){
   return actual==expected?0:87;
 }\n`;
     fs.writeFileSync(path.join(root, "selection.cpp"), code);
-    const built = spawnSync(process.env["CXX"] || "c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
-      path.join(root, "selection.cpp"), "-o", executable], {encoding: "utf8", timeout: 30000});
+    const built = spawnSync(process.env["CXX"] || "c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+      path.join(root, "selection.cpp"), "-o", executable ], { encoding: "utf8", timeout: 30000 });
     assert.equal(built.status, 0, built.stderr);
   });
-  test.after(() => {if (root) {fs.rmSync(root, {recursive: true, force: true});}});
+  test.after(() => { if (root) { fs.rmSync(root, { recursive: true, force: true }); } });
   /** @param {number} mask @param {boolean} force @param {boolean} fail @param {number} expected */
   function check(mask, force, fail, expected) {
-    const run = spawnSync(executable, [String(mask), force ? "1" : "0", fail ? "1" : "0", String(expected)], {encoding: "utf8", timeout: 5000});
+    const run = spawnSync(executable, [ String(mask), force ? "1" : "0", fail ? "1" : "0", String(expected) ], { encoding: "utf8", timeout: 5000 });
     assert.equal(run.status, 0, run.stderr);
   }
   for (let mask = 0; mask < 8; ++mask) {
-    test(`preparsed mask ${mask} registers exactly its selected factories`, () => {check(mask, false, false, 0);});
+    test(`preparsed mask ${mask} registers exactly its selected factories`, () => { check(mask, false, false, 0); });
   }
-  for (const mask of [0, 1, 7]) {
-    test(`forced adapter loading suppresses static mask ${mask}`, () => {check(mask, true, false, 0);});
+  for (const mask of [ 0, 1, 7 ]) {
+    test(`forced adapter loading suppresses static mask ${mask}`, () => { check(mask, true, false, 0); });
   }
-  test("both original Level Zero versions may register while other backends stay excluded", () => {check(9, false, false, 0);});
-  test("the unfiltered registry retains all linked adapter versions", () => {check(15, false, false, 0);});
-  test("an excluded failing CUDA factory is never invoked", () => {check(1, false, true, 0);});
-  test("a selected factory failure is propagated", () => {check(2, false, true, 89);});
+  test("both original Level Zero versions may register while other backends stay excluded", () => { check(9, false, false, 0); });
+  test("the unfiltered registry retains all linked adapter versions", () => { check(15, false, false, 0); });
+  test("an excluded failing CUDA factory is never invoked", () => { check(1, false, true, 0); });
+  test("a selected factory failure is propagated", () => { check(2, false, true, 89); });
   test("the same original manifest filtering serves every static profile", () => {
     const helper = fs.readFileSync(path.join(__dirname, "../scripts/native-dpcpp-pins.js"), "utf8");
-    assert.match(helper, /adapter \|\| cudaSdk \|\| opencl \? \["dpcpp-static-adapters\.patch"\]/);
+    assert.match(helper, /adapter \|\| cudaSdk \|\| opencl \?\s*\[\s*"dpcpp-static-adapters\.patch"\s*\]/);
     assert.doesNotMatch(patch, /getenv\(|getenv_tobool\(|getenv_to_map\(/);
   });
 });

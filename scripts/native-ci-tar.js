@@ -2,8 +2,8 @@
 
 // Pinned GNU tar state transport for native CI: bounded pack, list and extract of same-run work roots, disk
 // preflight, and the relative-path and canonical-directory admission shared by the handoff readers.
-const fs = require("node:fs"), path = require("node:path"), {spawnSync} = require("node:child_process");
-const {fileHash} = require("./build-source-inputs");
+const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
+const { fileHash } = require("./build-source-inputs");
 
 const tar = "/usr/bin/tar", temp = "/tmp";
 
@@ -23,15 +23,15 @@ function canonicalDirectory(value, label) {
     throw new Error(label + " must be an absolute canonical directory");
   }
   const stat = fs.lstatSync(value);
-  if (!stat.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(value) !== value) {throw new Error(label + " is redirected or not a directory");}
+  if (!stat.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(value) !== value) { throw new Error(label + " is redirected or not a directory"); }
   return value;
 }
 
 /** @param {string} command @param {string[]} args @param {number} timeout @param {number} [maxBuffer] */
 function runTar(command, args, timeout = 30 * 60 * 1000, maxBuffer = 128 << 20) {
-  const result = spawnSync(tar, args, {encoding: "utf8", timeout, maxBuffer});
+  const result = spawnSync(tar, args, { encoding: "utf8", timeout, maxBuffer });
   if (result.error || result.signal || result.status !== 0) {
-    throw new Error("Native CI tar " + command + " failed" + (result.stderr ? ": " + result.stderr.slice(0, 2048) : ""), {cause: result.error});
+    throw new Error("Native CI tar " + command + " failed" + (result.stderr ? ": " + result.stderr.slice(0, 2048) : ""), { cause: result.error });
   }
   return result.stdout || "";
 }
@@ -47,7 +47,7 @@ function archivePaths(base, paths) {
     throw new Error("Native CI tar permits more than eight inputs only as an explicit regular-file selection");
   }
   const roots = new Set(paths.map(name => name.split("/")[0] || ""));
-  if (roots.size > 8) {throw new Error("Native CI tar input exceeds the eight-root limit");}
+  if (roots.size > 8) { throw new Error("Native CI tar input exceeds the eight-root limit"); }
   for (const name of paths) {
     const item = path.resolve(resolved, ...name.split("/")), relative = path.relative(resolved, item), stat = fs.lstatSync(item);
     if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + path.sep) || stat.isSymbolicLink() ||
@@ -60,8 +60,8 @@ function archivePaths(base, paths) {
 
 /** @param {string} archive @param {string} base @param {string[]} paths @param {number} [timeoutMs] @returns {{bytes: number}} */
 function packState(archive, base, paths, timeoutMs = 30 * 60 * 1000) {
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30 * 60 * 1000) {throw new Error("Native CI tar timeout is outside the bounded range");}
-  if (!path.isAbsolute(archive) || /[\r\n\0]/.test(archive)) {throw new Error("Native CI tar output must be an absolute path");}
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30 * 60 * 1000) { throw new Error("Native CI tar timeout is outside the bounded range"); }
+  if (!path.isAbsolute(archive) || /[\r\n\0]/.test(archive)) { throw new Error("Native CI tar output must be an absolute path"); }
   const root = archivePaths(base, paths), parent = fs.realpathSync(path.dirname(archive)), target = path.join(parent, path.basename(archive));
   // A sibling under the base is safe; only selected inputs could recursively include the output.
   if (target !== path.resolve(archive) || paths.some(name => {
@@ -71,10 +71,10 @@ function packState(archive, base, paths, timeoutMs = 30 * 60 * 1000) {
   }
   const fd = fs.openSync(target, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
   try {
-    const result = spawnSync(tar, ["--create", "--file=-", "--format=posix", "--numeric-owner", "--directory", root, "--", ...paths],
-      {stdio: ["ignore", fd, "inherit"], timeout: timeoutMs});
+    const result = spawnSync(tar, [ "--create", "--file=-", "--format=posix", "--numeric-owner", "--directory", root, "--", ...paths ],
+      { stdio: [ "ignore", fd, "inherit" ], timeout: timeoutMs });
     if (result.error || result.signal || result.status !== 0) {
-      throw new Error("Native CI tar create failed", {cause: result.error});
+      throw new Error("Native CI tar create failed", { cause: result.error });
     }
   } catch (error) {
     fs.closeSync(fd);
@@ -83,8 +83,8 @@ function packState(archive, base, paths, timeoutMs = 30 * 60 * 1000) {
   }
   fs.closeSync(fd);
   const stat = fs.lstatSync(target);
-  if (!stat.isFile() || stat.isSymbolicLink()) {throw new Error("Native CI tar output is not a regular file");}
-  return {bytes: stat.size};
+  if (!stat.isFile() || stat.isSymbolicLink()) { throw new Error("Native CI tar output is not a regular file"); }
+  return { bytes: stat.size };
 }
 
 /** @param {string} archive @param {string[]} expectedRoots @param {number} [timeoutMs] @returns {string[]} */
@@ -92,20 +92,20 @@ function listState(archive, expectedRoots, timeoutMs = 5 * 60 * 1000) {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 30 * 60 * 1000) {
     throw new Error("Native CI tar listing timeout is outside the bounded range");
   }
-  const listing = runTar("list", ["--list", "--file", archive, "--quoting-style=literal"], timeoutMs);
+  const listing = runTar("list", [ "--list", "--file", archive, "--quoting-style=literal" ], timeoutMs);
   if (listing.length > 128 << 20 || listing.includes("\0") || /(^|\n)\.[/\n]/.test(listing)) {
     throw new Error("Native CI tar member list is invalid or excessive");
   }
   const names = listing.split("\n").filter(Boolean), roots = new Set();
-  if (!names.length || names.length > 500000) {throw new Error("Native CI tar member count is invalid");}
+  if (!names.length || names.length > 500000) { throw new Error("Native CI tar member count is invalid"); }
   for (const member of names) {
     const name = member.endsWith("/") ? member.slice(0, -1) : member;
-    if (!safeRelative(name)) {throw new Error("Unsafe native CI tar member path");}
+    if (!safeRelative(name)) { throw new Error("Unsafe native CI tar member path"); }
     roots.add(name.split("/")[0] || "");
   }
-  const expected = [...new Set(expectedRoots)].sort();
+  const expected = [ ...new Set(expectedRoots) ].sort();
   if (!expected.length || expected.some(name => !safeRelative(name) || name.includes("/")) ||
-      [...roots].sort().join("\0") !== expected.join("\0")) {throw new Error("Native CI tar has unexpected state roots");}
+      [ ...roots ].sort().join("\0") !== expected.join("\0")) { throw new Error("Native CI tar has unexpected state roots"); }
   return names;
 }
 
@@ -126,20 +126,20 @@ function extractState(archive, base, expectedRoots, restoreRoots = expectedRoots
   }
   listState(archive, expectedRoots, Math.min(5 * 60 * 1000, timeoutMs));
   for (const name of restoreRoots) {
-    if (fs.existsSync(path.join(root, name))) {throw new Error("Native CI state restore refuses an existing path: " + name);}
+    if (fs.existsSync(path.join(root, name))) { throw new Error("Native CI state restore refuses an existing path: " + name); }
   }
   const staging = fs.mkdtempSync(path.join(root, ".native-ci-restore-"));
   try {
     const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) {throw new Error("Native CI tar extraction deadline expired during listing");}
-    runTar("extract", ["--extract", "--file", archive, "--directory", staging, "--no-same-owner", "--same-permissions", "--", ...restoreRoots], remainingMs);
+    if (remainingMs <= 0) { throw new Error("Native CI tar extraction deadline expired during listing"); }
+    runTar("extract", [ "--extract", "--file", archive, "--directory", staging, "--no-same-owner", "--same-permissions", "--", ...restoreRoots ], remainingMs);
     for (const name of restoreRoots) {
       const item = path.join(staging, name), itemStat = fs.lstatSync(item);
-      if (!itemStat.isDirectory() || itemStat.isSymbolicLink()) {throw new Error("Native CI tar root is not a real directory: " + name);}
+      if (!itemStat.isDirectory() || itemStat.isSymbolicLink()) { throw new Error("Native CI tar root is not a real directory: " + name); }
     }
-    for (const name of restoreRoots) {fs.renameSync(path.join(staging, name), path.join(root, name));}
+    for (const name of restoreRoots) { fs.renameSync(path.join(staging, name), path.join(root, name)); }
   } finally {
-    fs.rmSync(staging, {recursive: true, force: true});
+    fs.rmSync(staging, { recursive: true, force: true });
   }
 }
 
@@ -155,14 +155,14 @@ function tarExpandedBytes(archive, expectedMembers, timeoutMs = 15 * 60 * 1000) 
   if (!Number.isSafeInteger(count) || count < 1 || count > 500000) {
     throw new Error("Native CI tar size-listing member count is outside the bounded range");
   }
-  const listing = runTar("list", ["--list", "--verbose", "--numeric-owner", "--full-time", "--quoting-style=literal", "--file", archive],
+  const listing = runTar("list", [ "--list", "--verbose", "--numeric-owner", "--full-time", "--quoting-style=literal", "--file", archive ],
       timeoutMs, names ? 8 << 20 : 128 << 20),
     lines = listing.split("\n").filter(Boolean);
-  if (lines.length !== count) {throw new Error("Native SDK tar size listing differs from its admitted member list");}
+  if (lines.length !== count) { throw new Error("Native SDK tar size listing differs from its admitted member list"); }
   let total = 0n;
-  for (const [index, line] of lines.entries()) {
+  for (const [ index, line ] of lines.entries()) {
     const match = /^\S+\s+\S+\s+(\d+)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:\s+(.*))?$/.exec(line);
-    if (!match) {throw new Error("Native SDK tar size listing is malformed");}
+    if (!match) { throw new Error("Native SDK tar size listing is malformed"); }
     if (names) {
       const name = names[index] || "", directory = name.endsWith("/");
       if (!name || line[0] !== (directory ? "d" : "-") ||
@@ -172,7 +172,9 @@ function tarExpandedBytes(archive, expectedMembers, timeoutMs = 15 * 60 * 1000) 
     }
     total += BigInt(match[1] || "0");
   }
-  if (total > BigInt(Number.MAX_SAFE_INTEGER)) {throw new Error("Native SDK tar expanded size exceeds the safe limit");}
+  if (total > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new Error("Native SDK tar expanded size exceeds the safe limit");
+  }
   return Number(total);
 }
 
@@ -180,10 +182,10 @@ function tarExpandedBytes(archive, expectedMembers, timeoutMs = 15 * 60 * 1000) 
  * @param {string} archive @param {string} root @param {readonly string[]} files @param {number} maximumBytes
  * @param {number} [timeoutMs] */
 function admitStateMembers(archive, root, files, maximumBytes, timeoutMs = 60000) {
-  const members = listState(archive, [root], timeoutMs),
+  const members = listState(archive, [ root ], timeoutMs),
     actual = members.map(name => name.replace(/\/$/, "")).sort(),
-    expected = [root, ...files.map(name => root + "/" + name)].sort();
-  if (actual.join("\0") !== expected.join("\0")) {throw new Error(archive + " has missing or unexpected members");}
+    expected = [ root, ...files.map(name => root + "/" + name) ].sort();
+  if (actual.join("\0") !== expected.join("\0")) { throw new Error(archive + " has missing or unexpected members"); }
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || tarExpandedBytes(archive, members, timeoutMs) > maximumBytes) {
     throw new Error(archive + " exceeds its bounded expansion limit");
   }
@@ -218,7 +220,7 @@ function restorePinnedState(archive, sha256, roots, base, maximumBytes, stepMs) 
  * The app stage rechecks the free-space reserve after these roots have been restored.
  * @param {number} expandedBytes @param {number} tempAvailableBytes @param {number} runnerTempAvailableBytes */
 function linuxNativeSdkDiskPreflight(expandedBytes, tempAvailableBytes, runnerTempAvailableBytes) {
-  if (![expandedBytes, tempAvailableBytes, runnerTempAvailableBytes].every(value => Number.isSafeInteger(value) && value >= 0)) {
+  if (![ expandedBytes, tempAvailableBytes, runnerTempAvailableBytes ].every(value => Number.isSafeInteger(value) && value >= 0)) {
     throw new Error("Native SDK disk preflight needs safe nonnegative byte counts");
   }
   const requiredTempBytes = expandedBytes + linuxNativeBuildReserveBytes;
@@ -226,18 +228,18 @@ function linuxNativeSdkDiskPreflight(expandedBytes, tempAvailableBytes, runnerTe
       runnerTempAvailableBytes < linuxNativeBuildReserveBytes) {
     throw new Error("Insufficient disk for expanded native SDK inputs plus the bounded application-build reserve");
   }
-  return {expandedInputBytes: expandedBytes, buildReserveBytes: linuxNativeBuildReserveBytes,
-    requiredTempBytes, availableTempBytes: tempAvailableBytes, availableRunnerTempBytes: runnerTempAvailableBytes};
+  return { expandedInputBytes: expandedBytes, buildReserveBytes: linuxNativeBuildReserveBytes,
+    requiredTempBytes, availableTempBytes: tempAvailableBytes, availableRunnerTempBytes: runnerTempAvailableBytes };
 }
 
 /** Read filesystem availability without rounding away the build reserve. @param {string} directory */
 function availableDiskBytes(directory) {
-  const stat = fs.statfsSync(directory, {bigint: true});
-  if (stat.bsize <= 0n) {throw new Error("Cannot determine native SDK filesystem block size");}
+  const stat = fs.statfsSync(directory, { bigint: true });
+  if (stat.bsize <= 0n) { throw new Error("Cannot determine native SDK filesystem block size"); }
   const bytes = stat.bavail * stat.bsize;
-  if (bytes > BigInt(Number.MAX_SAFE_INTEGER)) {return Number.MAX_SAFE_INTEGER;}
+  if (bytes > BigInt(Number.MAX_SAFE_INTEGER)) { return Number.MAX_SAFE_INTEGER; }
   return Number(bytes);
 }
 
-module.exports = {admitPinnedArchive, admitStateMembers, availableDiskBytes, canonicalDirectory, extractState, linuxNativeBuildReserveBytes, linuxNativeSdkDiskPreflight, listState,
-  packState, restorePinnedState, runTar, safeRelative, tar, tarExpandedBytes, temp};
+module.exports = { admitPinnedArchive, admitStateMembers, availableDiskBytes, canonicalDirectory, extractState, linuxNativeBuildReserveBytes, linuxNativeSdkDiskPreflight, listState,
+  packState, restorePinnedState, runTar, safeRelative, tar, tarExpandedBytes, temp };

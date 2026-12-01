@@ -1,12 +1,12 @@
 "use strict";
 
-const {test} = require("node:test");
+const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const {fork, spawnSync} = require("node:child_process");
+const { fork, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const {runInNewContext} = require("node:vm");
+const { runInNewContext } = require("node:vm");
 const helper = require("../helper");
 
 test.describe("Development test runner routing", () => {
@@ -16,31 +16,31 @@ test.describe("Development test runner routing", () => {
   /** @param {{platform?: string, env?: NodeJS.ProcessEnv, container?: boolean,
    * release?: boolean, devContainer?: boolean, selected?: "file" | "directory" | "missing", vanishes?: boolean,
    * policy?: typeof import("../compiler-policy")}} [options] */
-  function runner({platform = "linux", env = {}, container = false,
+  function runner({ platform = "linux", env = {}, container = false,
     release = false, devContainer = true, selected = "file", vanishes = false,
-    policy = require("../compiler-policy")} = {}) {
-    const exported = {exports: {}};
+    policy = require("../compiler-policy") } = {}) {
+    const exported = { exports: {}};
     runInNewContext(runnerSource, {
       module: exported, __dirname: path.join(__dirname, "common"),
-      process: {platform, env, execPath: "fixture-node"}, setTimeout, clearTimeout,
+      process: { platform, env, execPath: "fixture-node" }, setTimeout, clearTimeout,
       /** @param {string} name */
       require(name) {
         if (name === "node:fs") {
-          return {statSync: () => ({isFile: () => {
+          return { statSync: () => ({ isFile: () => {
             const regular = selected === "file";
-            if (vanishes) {selected = "missing";}
+            if (vanishes) { selected = "missing"; }
             return regular;
-          }}),
+          } }),
           existsSync: (/** @type {string} */ file) => file === env["MOM_TEST_EXECUTABLE"] ? selected !== "missing" :
             file === "/.dockerenv" ? container :
               file === path.join(repo, "scripts", "dev-container.sh") ? devContainer :
-                ["mom", "mom.exe", "mom.cmd"].some(leaf => file === path.join(repo, leaf)) && release};
+                [ "mom", "mom.exe", "mom.cmd" ].some(leaf => file === path.join(repo, leaf)) && release };
         }
-        if (name === "./miner-execution") {return () => ({});}
-        if (name === "../../compiler-policy") {return policy;}
-        if (name === "../../scripts/windows-command") {return require("../scripts/windows-command");}
-        if (name === "../../helper/hash") {return require("../helper/hash");}
-        if (name === "../../helper/validate") {return require("../helper/validate");}
+        if (name === "./miner-execution") { return () => ({}); }
+        if (name === "../../compiler-policy") { return policy; }
+        if (name === "../../scripts/windows-command") { return require("../scripts/windows-command"); }
+        if (name === "../../helper/hash") { return require("../helper/hash"); }
+        if (name === "../../helper/validate") { return require("../helper/validate"); }
         return require(name);
       },
     });
@@ -48,23 +48,23 @@ test.describe("Development test runner routing", () => {
   }
 
   test("only explicit host opt-in changes native source correctness and performance routing", () => {
-    for (const script of ["run-hash.js", "run-perf.js"]) {
-      for (const marker of [undefined, "", "0", "true", "1"]) {
-        const command = runner({env: {MOM_DEV_HOST: marker}});
+    for (const script of [ "run-hash.js", "run-perf.js" ]) {
+      for (const marker of [ undefined, "", "0", "true", "1" ]) {
+        const command = runner({ env: { MOM_DEV_HOST: marker }});
         /** @type {Array<{command: string, args: string[], env?: TestEnvironment | undefined}>} */
         const calls = [];
         runInNewContext(fs.readFileSync(path.join(__dirname, script), "utf8"), {
-          process: {argv: ["fixture-node", script], env: {MOM_DEV_HOST: marker},
-            platform: "linux", execPath: "fixture-node"},
+          process: { argv: [ "fixture-node", script ], env: { MOM_DEV_HOST: marker },
+            platform: "linux", execPath: "fixture-node" },
           /** @param {string} name */
           require(name) {
             if (name === "./common/miner-command") {
-              return {...command, spawnAndExit: (/** @type {string} */ executable,
+              return { ...command, spawnAndExit: (/** @type {string} */ executable,
                 /** @type {string[]} */ args, /** @type {{env?: TestEnvironment}} */ options) =>
-                calls.push({command: executable, args: Array.from(args), env: options.env})};
+                calls.push({ command: executable, args: Array.from(args), env: options.env }) };
             }
-            if (name === "node:fs") {return {existsSync: () => true};}
-            if (name === "./vectors") {return {perfTests: []};}
+            if (name === "node:fs") { return { existsSync: () => true }; }
+            if (name === "./vectors") { return { perfTests: []}; }
             return require(name);
           },
         });
@@ -77,17 +77,17 @@ test.describe("Development test runner routing", () => {
   });
 
   test("Windows, container, release and legacy Docker defaults remain unchanged", () => {
-    for (const options of [{platform: "win32"}, {container: true}, {release: true}, {env: {MOM_R_SH: "1"}}]) {
-      assert.equal(runner(options).resolveNodeRunner(["fixture-test.js"]).command, "fixture-node");
+    for (const options of [{ platform: "win32" }, { container: true }, { release: true }, { env: { MOM_R_SH: "1" }}]) {
+      assert.equal(runner(options).resolveNodeRunner([ "fixture-test.js" ]).command, "fixture-node");
     }
-    assert.equal(runner({devContainer: false}).resolveNodeRunner(["fixture-test.js"]).command, "./docker-mom.sh");
-    assert.equal(runner({devContainer: false, env: {MOM_DEV_HOST: "1"}})
-      .resolveNodeRunner(["fixture-test.js"]).command, "fixture-node");
+    assert.equal(runner({ devContainer: false }).resolveNodeRunner([ "fixture-test.js" ]).command, "./docker-mom.sh");
+    assert.equal(runner({ devContainer: false, env: { MOM_DEV_HOST: "1" }})
+      .resolveNodeRunner([ "fixture-test.js" ]).command, "fixture-node");
   });
   test("an explicit native candidate reuses ordinary vector arguments without Node or a shell", () => {
     const executable = path.join(repo, "candidate dir", "mom;literal");
-    const command = runner({env: {MOM_TEST_EXECUTABLE: executable}, release: true});
-    const args = ["mom.js", "test", "cn/r", "--job", '{"height":1806260}'];
+    const command = runner({ env: { MOM_TEST_EXECUTABLE: executable }, release: true });
+    const args = [ "mom.js", "test", "cn/r", "--job", '{"height":1806260}' ];
     const resolved = command.resolveMinerCommand(args);
     assert.equal(resolved.command, executable); assert.deepEqual(Array.from(resolved.args), args.slice(1));
     assert.equal(resolved.windowsVerbatimArguments, undefined); assert.equal(args[0], "mom.js");
@@ -95,52 +95,52 @@ test.describe("Development test runner routing", () => {
   test("standalone GPU discovery does not require a development compiler addon", () => {
     const candidate = path.join(repo, "candidate");
     const command = runner({
-      env: {MOM_TEST_EXECUTABLE: candidate, MOM_GPU_BACKEND: "nvidia"}, release: true,
+      env: { MOM_TEST_EXECUTABLE: candidate, MOM_GPU_BACKEND: "nvidia" }, release: true,
       policy: {
         ...require("../compiler-policy"),
-        workerEnv() {throw new Error("standalone candidate must not resolve a compiler addon");},
-        vendorDeviceEnv: () => ({MOM_GPU_INDEX: "0"}),
+        workerEnv() { throw new Error("standalone candidate must not resolve a compiler addon"); },
+        vendorDeviceEnv: () => ({ MOM_GPU_INDEX: "0" }),
       },
     });
-    const [encodedEnv] = JSON.parse(command.gpuDeviceDiscoveryKey("nvidia", {algo: "pearlhash"}));
+    const [ encodedEnv ] = JSON.parse(command.gpuDeviceDiscoveryKey("nvidia", { algo: "pearlhash" }));
     const discoveryEnv = Object.fromEntries(JSON.parse(encodedEnv));
     assert.equal(discoveryEnv["MOM_GPU_BACKEND"], "nvidia");
     assert.equal(discoveryEnv["MOM_GPU_INDEX"], "0");
     assert.equal(discoveryEnv["MOM_NATIVE_PATH"], undefined);
   });
   test("candidate tests keep the Node harness direct without rebuilding development workers", () => {
-    const env = {MOM_TEST_EXECUTABLE: path.join(repo, "candidate")};
-    assert.equal(runner({env}).resolveNodeRunner(["tests/cpu.js"]).command, "fixture-node");
-    assert.equal(runner({env}).resolveMinerCommand(["fixture.js"]).command, "fixture-node");
+    const env = { MOM_TEST_EXECUTABLE: path.join(repo, "candidate") };
+    assert.equal(runner({ env }).resolveNodeRunner([ "tests/cpu.js" ]).command, "fixture-node");
+    assert.equal(runner({ env }).resolveMinerCommand([ "fixture.js" ]).command, "fixture-node");
   });
   test("a candidate disappearing after admission cannot silently switch back to Node", () => {
     const selected = path.join(repo, "candidate");
-    const command = runner({env: {MOM_TEST_EXECUTABLE: selected}, vanishes: true});
-    assert.equal(command.resolveMinerCommand(["mom.js", "test"]).command, selected);
+    const command = runner({ env: { MOM_TEST_EXECUTABLE: selected }, vanishes: true });
+    assert.equal(command.resolveMinerCommand([ "mom.js", "test" ]).command, selected);
   });
-  for (const selected of ["missing", "directory"]) {
+  for (const selected of [ "missing", "directory" ]) {
     test(`an explicit ${selected} candidate cannot fall back to an existing release`, () => {
-      assert.throws(() => runner({env: {MOM_TEST_EXECUTABLE: path.join(repo, "candidate")},
-        selected: /** @type {"missing" | "directory"} */ (selected), release: true}), /MOM_TEST_EXECUTABLE.*absolute regular/);
+      assert.throws(() => runner({ env: { MOM_TEST_EXECUTABLE: path.join(repo, "candidate") },
+        selected: /** @type {"missing" | "directory"} */ (selected), release: true }), /MOM_TEST_EXECUTABLE.*absolute regular/);
     });
   }
   test("relative candidate paths fail before any fallback or command lookup", () => {
-    for (const executable of ["mom", "./mom", "--candidate", "../mom"]) {
-      assert.throws(() => runner({env: {MOM_TEST_EXECUTABLE: executable}, release: true}), /MOM_TEST_EXECUTABLE/);
+    for (const executable of [ "mom", "./mom", "--candidate", "../mom" ]) {
+      assert.throws(() => runner({ env: { MOM_TEST_EXECUTABLE: executable }, release: true }), /MOM_TEST_EXECUTABLE/);
     }
   });
   test("empty and absent candidate overrides preserve normal source and release routing", () => {
-    for (const selected of [undefined, ""]) {
-      const env = {MOM_TEST_EXECUTABLE: selected};
-      assert.equal(runner({env}).resolveMinerCommand(["mom.js", "help"]).command, "fixture-node");
-      assert.equal(runner({env, release: true}).resolveMinerCommand(["mom.js", "help"]).command,
+    for (const selected of [ undefined, "" ]) {
+      const env = { MOM_TEST_EXECUTABLE: selected };
+      assert.equal(runner({ env }).resolveMinerCommand([ "mom.js", "help" ]).command, "fixture-node");
+      assert.equal(runner({ env, release: true }).resolveMinerCommand([ "mom.js", "help" ]).command,
         path.join(repo, "mom"));
     }
   });
 });
 
-test.describe("Helper worker lifecycle", {concurrency: false}, () => {
-  const quietHelper = {...helper, log3: () => undefined};
+test.describe("Helper worker lifecycle", { concurrency: false }, () => {
+  const quietHelper = { ...helper, log3: () => undefined };
   const helperSource = fs.readFileSync(path.join(__dirname, "../helper.js"), "utf8");
 
   /** Run the exact environment helpers in an isolated JavaScript context with requested platform globals.
@@ -151,39 +151,39 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
     const start = helperSource.indexOf("function childEnv(extra) {");
     const end = helperSource.indexOf("/** @param {(string | undefined)[]} paths", start);
     assert.ok(start >= 0 && end > start, "childEnv and its Windows path helpers must remain extractable");
-    const exported = {exports: {}};
+    const exported = { exports: {}};
     const context = {
       module: exported,
       path: platform === "win32" ? path.win32 : path.posix,
-      process: {platform, env: processEnv, execPath: platform === "win32" ? "C:\\app\\mom.exe" : "/app/mom",
-        cwd: () => cwd},
+      process: { platform, env: processEnv, execPath: platform === "win32" ? "C:\\app\\mom.exe" : "/app/mom",
+        cwd: () => cwd },
       __dirname: platform === "win32" ? "C:\\repo" : "/repo",
       developmentBuildPlatform: platform === "win32" ? "win" : "lin",
-      ...(nativeCore === undefined ? {} : {__momNativeCore: nativeCore}),
+      ...(nativeCore === undefined ? {} : { __momNativeCore: nativeCore }),
     };
     runInNewContext(helperSource.slice(start, end) + "\nmodule.exports = {childEnv};", context);
     return /** @type {{childEnv: (extra: NodeJS.ProcessEnv) => NodeJS.ProcessEnv}} */ (exported.exports).childEnv(extra);
   }
 
   test("native Windows subprocess workers preserve PATH while Engineering keeps its search paths", () => {
-    const nativeProcessEnv = {Path: "C:\\system", MOM_NATIVE_PATH: "C:\\app\\mom.node"};
-    const nativeExtra = {thread_id: "0"};
+    const nativeProcessEnv = { Path: "C:\\system", MOM_NATIVE_PATH: "C:\\app\\mom.node" };
+    const nativeExtra = { thread_id: "0" };
     const nativeResult = Object.fromEntries(Object.entries(extractedChildEnv("win32", nativeProcessEnv, nativeExtra, {}, "C:\\work")));
-    assert.deepEqual(nativeResult, {...nativeProcessEnv, ...nativeExtra});
-    assert.deepEqual(nativeProcessEnv, {Path: "C:\\system", MOM_NATIVE_PATH: "C:\\app\\mom.node"},
+    assert.deepEqual(nativeResult, { ...nativeProcessEnv, ...nativeExtra });
+    assert.deepEqual(nativeProcessEnv, { Path: "C:\\system", MOM_NATIVE_PATH: "C:\\app\\mom.node" },
       "native worker setup must not mutate the supplied PATH");
 
-    const engineeringProcessEnv = {Path: "C:\\base", MOM_NATIVE_PATH: "C:\\native\\mom.node"};
+    const engineeringProcessEnv = { Path: "C:\\base", MOM_NATIVE_PATH: "C:\\native\\mom.node" };
     const engineeringResult = Object.fromEntries(Object.entries(extractedChildEnv("win32", engineeringProcessEnv,
       nativeExtra, undefined, "C:\\repo")));
-    assert.equal(engineeringResult["Path"], ["C:\\native", "C:\\app", "C:\\app\\mom", "C:\\repo",
-      "C:\\repo\\mom", "C:\\repo\\build\\win\\Release", "C:\\base"].join(";"));
+    assert.equal(engineeringResult["Path"], [ "C:\\native", "C:\\app", "C:\\app\\mom", "C:\\repo",
+      "C:\\repo\\mom", "C:\\repo\\build\\win\\Release", "C:\\base" ].join(";"));
     assert.equal(engineeringResult["PATH"], undefined);
 
-    const linuxProcessEnv = {PATH: "/usr/bin", MOM_NATIVE_PATH: "/app/mom.node"};
+    const linuxProcessEnv = { PATH: "/usr/bin", MOM_NATIVE_PATH: "/app/mom.node" };
     const linuxResult = Object.fromEntries(Object.entries(extractedChildEnv("linux", linuxProcessEnv,
       nativeExtra, undefined, "/work")));
-    assert.deepEqual(linuxResult, {...linuxProcessEnv, ...nativeExtra});
+    assert.deepEqual(linuxResult, { ...linuxProcessEnv, ...nativeExtra });
   });
 
   const fixture = path.join(__dirname, "fixtures", "helper-malformed-worker.js");
@@ -195,52 +195,52 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
   /** @param {string | undefined} nativePath @param {() => void} callback */
   function withNativePath(nativePath, callback) {
     const previous = process.env["MOM_NATIVE_PATH"];
-    if (nativePath === undefined) {delete process.env["MOM_NATIVE_PATH"];} else {
+    if (nativePath === undefined) { delete process.env["MOM_NATIVE_PATH"]; } else {
       process.env["MOM_NATIVE_PATH"] = nativePath;
     }
     try {
       callback();
     } finally {
-      if (previous === undefined) {delete process.env["MOM_NATIVE_PATH"];} else {
+      if (previous === undefined) { delete process.env["MOM_NATIVE_PATH"]; } else {
         process.env["MOM_NATIVE_PATH"] = previous;
       }
     }
   }
 
-  test.describe("Compute addon selection and discovery", {concurrency: false}, () => {
+  test.describe("Compute addon selection and discovery", { concurrency: false }, () => {
     test("native runtime core bypasses addon discovery without changing controller message handling", () => {
       const saved = globalThis.__momNativeCore;
       const originalExists = fs.existsSync;
       const originalLog = helper.log3;
       /** @type {Array<[string, Record<string, string>]>} */
       const messages = [];
-      globalThis.__momNativeCore = {AsyncWorker: class {
-        sendToCpp(/** @type {string} */ name, /** @type {Record<string, string>} */ values) {messages.push([name, values]);}
-      }};
-      fs.existsSync = () => {throw new Error("Unexpected native addon lookup");};
+      globalThis.__momNativeCore = { AsyncWorker: class {
+        sendToCpp(/** @type {string} */ name, /** @type {Record<string, string>} */ values) { messages.push([ name, values ]); }
+      } };
+      fs.existsSync = () => { throw new Error("Unexpected native addon lookup"); };
       helper.log3 = () => undefined;
       try {
         const core = helper.create_core.call(quietHelper);
-        core.emit_to("job", {height: 42, absent: null});
-        assert.deepEqual(messages, [["job", {height: "42", absent: ""}]]);
-      } finally {globalThis.__momNativeCore = saved; fs.existsSync = originalExists; helper.log3 = originalLog;}
+        core.emit_to("job", { height: 42, absent: null });
+        assert.deepEqual(messages, [[ "job", { height: "42", absent: "" }]]);
+      } finally { globalThis.__momNativeCore = saved; fs.existsSync = originalExists; helper.log3 = originalLog; }
     });
 
     test("malformed built-in core fails without silently loading an addon", () => {
       const saved = globalThis.__momNativeCore;
       try {
-        for (const value of [null, false, 0, {AsyncWorker: 7}]) {
+        for (const value of [ null, false, 0, { AsyncWorker: 7 }]) {
           globalThis.__momNativeCore = /** @type {NativeCoreModule} */ (/** @type {unknown} */ (value));
           assert.throws(() => helper.create_core.call(quietHelper), /Invalid native compute-core module/);
         }
-      } finally {globalThis.__momNativeCore = saved;}
+      } finally { globalThis.__momNativeCore = saved; }
     });
 
     test("missing explicit compute addon never searches for another worker", () => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-helper-addon-"));
       const selected = path.join(root, "missing.node");
       const originalExists = fs.existsSync;
-      fs.existsSync = () => {throw new Error("Unexpected fallback addon lookup");};
+      fs.existsSync = () => { throw new Error("Unexpected fallback addon lookup"); };
       try {
         withNativePath(selected, () => {
           assert.throws(() => helper.create_core.call(quietHelper), (error) =>
@@ -249,7 +249,7 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
         });
       } finally {
         fs.existsSync = originalExists;
-        fs.rmSync(root, {recursive: true, force: true});
+        fs.rmSync(root, { recursive: true, force: true });
       }
     });
 
@@ -259,7 +259,7 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
       fs.writeFileSync(selected, "exports.constructions = 0; exports.AsyncWorker = class { " +
     "constructor() { exports.constructions++; } sendToCpp() {} };\n");
       const originalExists = fs.existsSync;
-      fs.existsSync = () => {throw new Error("Unexpected fallback addon lookup");};
+      fs.existsSync = () => { throw new Error("Unexpected fallback addon lookup"); };
       try {
         withNativePath(selected, () => {
           const core = helper.create_core.call(quietHelper);
@@ -270,7 +270,7 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
       } finally {
         fs.existsSync = originalExists;
         delete require.cache[selected];
-        fs.rmSync(root, {recursive: true, force: true});
+        fs.rmSync(root, { recursive: true, force: true });
       }
     });
 
@@ -282,8 +282,8 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
         // Stop before require(): this fixture must not load a real native addon from the host.
         throw new Error("Default addon discovery reached");
       };
-      t.after(() => {fs.existsSync = originalExists;});
-      for (const selected of [undefined, ""]) {
+      t.after(() => { fs.existsSync = originalExists; });
+      for (const selected of [ undefined, "" ]) {
         withNativePath(selected, () => {
           assert.throws(() => helper.create_core.call(quietHelper), /Default addon discovery reached/);
         });
@@ -293,8 +293,8 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
 
   /** @param {string} input @param {TestEnvironment} [env] */
   function runStdinFixture(input, env = {}) {
-    return spawnSync(process.execPath, [stdinFixture], {
-      cwd: path.join(__dirname, ".."), input, env: {...process.env, ...env},
+    return spawnSync(process.execPath, [ stdinFixture ], {
+      cwd: path.join(__dirname, ".."), input, env: { ...process.env, ...env },
       encoding: "utf8", timeout: 5000,
     });
   }
@@ -305,33 +305,33 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
     return new Promise((resolve) => {
       const child = fork(shutdownFixture, [], {
         cwd: path.join(__dirname, ".."),
-        env: {...process.env, MOM_CLUSTER_WORKER: "1", thread_id: "0",
-          ...(mode ? {MOM_HELPER_SHUTDOWN_MODE: mode} : {})},
-        stdio: ["ignore", "pipe", "pipe", "ipc"],
+        env: { ...process.env, MOM_CLUSTER_WORKER: "1", thread_id: "0",
+          ...(mode ? { MOM_HELPER_SHUTDOWN_MODE: mode } : {}) },
+        stdio: [ "ignore", "pipe", "pipe", "ipc" ],
         timeout: 5000,
         killSignal: "SIGKILL",
       });
       let stdout = "";
       let stderr = "";
-      child.stdout?.setEncoding("utf8").on("data", (chunk) => {stdout += chunk;});
-      child.stderr?.setEncoding("utf8").on("data", (chunk) => {stderr += chunk;});
+      child.stdout?.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+      child.stderr?.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
       /** @type {Error | undefined} */
       let error;
-      child.on("error", (value) => {error = value;});
-      child.on("close", (status, signal) => resolve({status, signal, stdout, stderr, error}));
-      child.send({type: "close"});
+      child.on("error", (value) => { error = value; });
+      child.on("close", (status, signal) => resolve({ status, signal, stdout, stderr, error }));
+      child.send({ type: "close" });
     });
   }
 
-  test.describe("Worker dispatch, replacement, and shutdown", {concurrency: false}, () => {
+  test.describe("Worker dispatch, replacement, and shutdown", { concurrency: false }, () => {
     test("subprocess worker failures stay bounded and cleanup remains forceable", () => {
-      for (const mode of ["malformed", "oversized", "oversized-terminated", "oversized-utf8", "oversized-utf8-proof",
-        "bounded-proof", "read-error", "unwritable", "unexpected-exit"]) {
+      for (const mode of [ "malformed", "oversized", "oversized-terminated", "oversized-utf8", "oversized-utf8-proof",
+        "bounded-proof", "read-error", "unwritable", "unexpected-exit" ]) {
         /** @type {TestEnvironment} */
-        const env = {...process.env, MOM_WORKER_FAILURE_MODE: mode};
+        const env = { ...process.env, MOM_WORKER_FAILURE_MODE: mode };
         delete env["MOM_CLUSTER_WORKER"];
         delete env["MOM_USE_SUBPROCESS_WORKERS"];
-        const result = spawnSync(process.execPath, [fixture], {
+        const result = spawnSync(process.execPath, [ fixture ], {
           cwd: path.join(__dirname, ".."),
           env,
           encoding: "utf8",
@@ -343,8 +343,8 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
       }
     });
 
-    for (const transport of ["cluster", "subprocess"]) {
-      for (const outcome of ["clean", "nonzero", "signal"]) {
+    for (const transport of [ "cluster", "subprocess" ]) {
+      for (const outcome of [ "clean", "nonzero", "signal" ]) {
         test(`expected close ${transport} ${outcome} exit handling`, () => {
           /** @type {TestEnvironment} */
           const env = {
@@ -362,14 +362,14 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
           const markerDir = outcome === "clean" ?
             fs.mkdtempSync(path.join(os.tmpdir(), "mom-helper-before-exit-")) : null;
           const markerPath = markerDir ? path.join(markerDir, "before-exit") : null;
-          if (markerPath) {env["MOM_HELPER_BEFORE_EXIT_MARKER"] = markerPath;}
-          const result = spawnSync(process.execPath, [fixture], {
+          if (markerPath) { env["MOM_HELPER_BEFORE_EXIT_MARKER"] = markerPath; }
+          const result = spawnSync(process.execPath, [ fixture ], {
             cwd: path.join(__dirname, ".."), env, encoding: "utf8", timeout: 5000,
           });
           let beforeExitMarker = "";
           if (markerPath && markerDir) {
-            if (fs.existsSync(markerPath)) {beforeExitMarker = fs.readFileSync(markerPath, "utf8");}
-            fs.rmSync(markerDir, {recursive: true, force: true});
+            if (fs.existsSync(markerPath)) { beforeExitMarker = fs.readFileSync(markerPath, "utf8"); }
+            fs.rmSync(markerDir, { recursive: true, force: true });
           }
           assert.equal(result.error, undefined, result.error && result.error.message);
           assert.equal(result.status, outcome === "clean" ? 0 : 1, result.stderr);
@@ -419,12 +419,12 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
 
       /** @type {Array<[string, string, RegExp]>} */
       const malformedInputs = [
-        ["malformed", "{bad\n", /input was malformed/],
-        ["trailing", '{"type":"close"', /input was malformed/],
-        ["oversized", "x".repeat(1024 * 1024 + 1), /message line limit/],
-        ["oversized UTF-8", JSON.stringify({type: "close", note: "é".repeat(540000)}) + "\n", /message line limit/],
+        [ "malformed", "{bad\n", /input was malformed/ ],
+        [ "trailing", '{"type":"close"', /input was malformed/ ],
+        [ "oversized", "x".repeat(1024 * 1024 + 1), /message line limit/ ],
+        [ "oversized UTF-8", JSON.stringify({ type: "close", note: "é".repeat(540000) }) + "\n", /message line limit/ ],
       ];
-      for (const [name, input, expected] of malformedInputs) {
+      for (const [ name, input, expected ] of malformedInputs) {
         const result = runStdinFixture(input);
         assert.equal(result.error, undefined, `${name}: ${result.error && result.error.message}`);
         assert.equal(result.status, 1, `${name}: ${result.stderr}`);
@@ -436,9 +436,9 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
     test("worker dispatch stamps the final bench job topology", () => {
       const job = {
         type: "bench",
-        job: {algo: "cn/gpu", blob_hex: "00", dev: "gpu1*[intensity=640],gpu1*[intensity=640],gpu1*[intensity=640]"},
+        job: { algo: "cn/gpu", blob_hex: "00", dev: "gpu1*[intensity=640],gpu1*[intensity=640],gpu1*[intensity=640]" },
       };
-      const result = runStdinFixture(JSON.stringify(job) + "\n{\"type\":\"close\"}\n", {MOM_TEST_THREAD_ID: "2"});
+      const result = runStdinFixture(JSON.stringify(job) + "\n{\"type\":\"close\"}\n", { MOM_TEST_THREAD_ID: "2" });
       assert.equal(result.error, undefined, result.error && result.error.message);
       assert.equal(result.status, 0, result.stderr);
       const marker = result.stdout.split("\n").find((line) => line.startsWith("HELPER_STDIN_BENCH "));
@@ -451,7 +451,7 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
     });
 
     test("replacement workers ignore every stale message", () => {
-      const result = spawnSync(process.execPath, [generationFixture], {
+      const result = spawnSync(process.execPath, [ generationFixture ], {
         cwd: path.join(__dirname, ".."),
         encoding: "utf8",
         timeout: 5000,
@@ -464,9 +464,9 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
 
     test("replacement workers force-kill stale subprocesses before cleanup", () => {
       /** @type {TestEnvironment} */
-      const env = {...process.env, MOM_USE_SUBPROCESS_WORKERS: "1"};
+      const env = { ...process.env, MOM_USE_SUBPROCESS_WORKERS: "1" };
       delete env["MOM_CLUSTER_WORKER"];
-      const result = spawnSync(process.execPath, [replacementFixture], {
+      const result = spawnSync(process.execPath, [ replacementFixture ], {
         cwd: path.join(__dirname, ".."),
         env,
         encoding: "utf8",
@@ -488,46 +488,46 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
       }
     });
 
-    for (const {name, input, mode, expected} of [
+    for (const { name, input, mode, expected } of [
       {
         name: "issues one native close and waits for cooperative completion",
         input: '{"type":"close"}\n{"type":"close"}\n',
-        expected: {code: 0, closeCalls: 1, closeEvents: 1, emittedTypes: ["close"], emergencyExits: 0},
+        expected: { code: 0, closeCalls: 1, closeEvents: 1, emittedTypes: [ "close" ], emergencyExits: 0 },
       },
       {
         name: "ignores valid commands after IPC close",
         input: '{"type":"close"}\n{"type":"pause"}\n',
-        expected: {code: 0, closeCalls: 1, closeEvents: 1, emittedTypes: ["close"], emergencyExits: 0},
+        expected: { code: 0, closeCalls: 1, closeEvents: 1, emittedTypes: [ "close" ], emergencyExits: 0 },
       },
       {
         name: "owns clean EOF after an IPC close",
         input: '{"type":"close"}\n',
-        expected: {code: 0, closeCalls: 1, closeEvents: 1, emittedTypes: ["close"], emergencyExits: 0},
+        expected: { code: 0, closeCalls: 1, closeEvents: 1, emittedTypes: [ "close" ], emergencyExits: 0 },
       },
       {
         name: "closes on clean stdin EOF",
         input: "",
-        expected: {code: 0, closeCalls: 1, closeEvents: 1, emittedTypes: ["close"], emergencyExits: 0},
+        expected: { code: 0, closeCalls: 1, closeEvents: 1, emittedTypes: [ "close" ], emergencyExits: 0 },
       },
       {
         name: "does not force exit on its first signal after IPC close",
         input: '{"type":"close"}\n',
         mode: "ipc-signal",
-        expected: {code: 0, closeCalls: 1, closeEvents: 1, emittedTypes: ["close"], emergencyExits: 0},
+        expected: { code: 0, closeCalls: 1, closeEvents: 1, emittedTypes: [ "close" ], emergencyExits: 0 },
       },
       {
         name: "force exits on its second actual signal",
         input: "",
         mode: "second-signal",
-        expected: {code: 0, closeCalls: 1, closeEvents: 0, emittedTypes: ["close"], emergencyExits: 1},
+        expected: { code: 0, closeCalls: 1, closeEvents: 0, emittedTypes: [ "close" ], emergencyExits: 1 },
       },
     ]) {
       test(`worker shutdown ${name}`, () => {
         /** @type {TestEnvironment} */
-        const env = {...process.env};
+        const env = { ...process.env };
         delete env["MOM_HELPER_SHUTDOWN_MODE"];
-        if (mode) {env["MOM_HELPER_SHUTDOWN_MODE"] = mode;}
-        const result = spawnSync(process.execPath, [shutdownFixture], {
+        if (mode) { env["MOM_HELPER_SHUTDOWN_MODE"] = mode; }
+        const result = spawnSync(process.execPath, [ shutdownFixture ], {
           cwd: path.join(__dirname, ".."), input, env, encoding: "utf8", timeout: 5000,
         });
         assert.equal(result.error, undefined, result.error && result.error.message);
@@ -546,7 +546,7 @@ test.describe("Helper worker lifecycle", {concurrency: false}, () => {
       const line = result.stdout.split("\n").find((entry) => entry.startsWith("HELPER_SHUTDOWN_RESULT "));
       assert.ok(line, result.stdout);
       assert.deepEqual(JSON.parse(line.slice("HELPER_SHUTDOWN_RESULT ".length)), {
-        code: 0, closeCalls: 1, closeEvents: 1, emittedTypes: ["close"], emergencyExits: 0,
+        code: 0, closeCalls: 1, closeEvents: 1, emittedTypes: [ "close" ], emergencyExits: 0,
       });
     });
   });

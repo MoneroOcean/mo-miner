@@ -1,29 +1,29 @@
 "use strict";
 
 // Derive GPU configs from separately admitted same-run source, SDK and tool inputs.
-const fs = require("node:fs"), path = require("node:path"), {createHash} = require("node:crypto"), childProcess = require("node:child_process"),
-  {spawnSync} = childProcess,
-  {isDeepStrictEqual} = require("node:util");
-const {hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot, verifySourceInputs} = require("./build-source-inputs");
-const {currentStaticSyclRecipe} = require("./native-release-sdk-inputs");
+const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto"), childProcess = require("node:child_process"),
+  { spawnSync } = childProcess,
+  { isDeepStrictEqual } = require("node:util");
+const { hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot, verifySourceInputs } = require("./build-source-inputs");
+const { currentStaticSyclRecipe } = require("./native-release-sdk-inputs");
 const windowsHostSdkReader = require("./native-windows-host-sdk-inputs"), linuxLlvmToolReader = require("./native-linux-llvm-tools");
-const {windowsHostSdkInputs} = windowsHostSdkReader;
-const {linuxLlvmToolHandoffInputs} = linuxLlvmToolReader;
-const {vfsFiles} = require("./build-native-windows-controller");
-const {resolveOneapiCompiler, validateWindowsGpuConfig} = require("./build-native-windows-gpu");
-const {releaseBuildEnvironment, nativeSdkEnvironment} = require("./build-environment");
-const {pins: dpcppPins, sdkIdentity: dpcppSdkIdentity} = require("./native-dpcpp-pins");
-const {syclRevision} = require("./native-sycl-inputs");
+const { windowsHostSdkInputs } = windowsHostSdkReader;
+const { linuxLlvmToolHandoffInputs } = linuxLlvmToolReader;
+const { vfsFiles } = require("./build-native-windows-controller");
+const { resolveOneapiCompiler, validateWindowsGpuConfig } = require("./build-native-windows-gpu");
+const { releaseBuildEnvironment, nativeSdkEnvironment } = require("./build-environment");
+const { pins: dpcppPins, sdkIdentity: dpcppSdkIdentity } = require("./native-dpcpp-pins");
+const { syclRevision } = require("./native-sycl-inputs");
 const hipHeaderReader = require("./native-rocm-hip-headers");
-const {validCiSuffix} = require("./native-ci-job");
-const {canonicalDirectory} = require("./native-ci-tar");
+const { validCiSuffix } = require("./native-ci-job");
+const { canonicalDirectory } = require("./native-ci-tar");
 
 const dpcppSdkHeaders = Object.freeze([
   "CL/cl.h", "CL/cl_ext.h", "CL/cl_platform.h", "CL/cl_version.h",
   "sycl/device_aspect_macros.hpp", "sycl/feature_test.hpp", "sycl/version.hpp",
   "unified-runtime/ur_api.h", "unified-runtime/ur_api_funcs.def",
 ]);
-const urHeaders = Object.freeze(["ur_api.h", "ur_api_funcs.def"]);
+const urHeaders = Object.freeze([ "ur_api.h", "ur_api_funcs.def" ]);
 const windowsSdkVirtualIncludeRoots = Object.freeze([
   "/mom-sdk/msvc/include", "/mom-sdk/sdk/include/ucrt", "/mom-sdk/sdk/include/shared",
   "/mom-sdk/sdk/include/um", "/mom-sdk/sdk/include/winrt",
@@ -40,24 +40,24 @@ function absolutePath(value) {
 
 /** @param {string} file @param {string} label @param {number} maximum */
 function stableRegular(file, label, maximum) {
-  const before = fs.lstatSync(file, {bigint: true});
+  const before = fs.lstatSync(file, { bigint: true });
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || before.size < 1n || before.size > BigInt(maximum) ||
-      fs.realpathSync(file) !== file) {throw new Error(label + " must be a bounded canonical regular file");}
-  const sha256 = fileHash(file), after = fs.lstatSync(file, {bigint: true});
+      fs.realpathSync(file) !== file) { throw new Error(label + " must be a bounded canonical regular file"); }
+  const sha256 = fileHash(file), after = fs.lstatSync(file, { bigint: true });
   if (before.dev !== after.dev || before.ino !== after.ino || before.nlink !== after.nlink || before.size !== after.size ||
       before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || before.mode !== after.mode) {
     throw new Error(label + " changed while being hashed");
   }
-  return {bytes: Number(after.size), sha256};
+  return { bytes: Number(after.size), sha256 };
 }
 
 /** Read the externally pinned bytes before parsing, retaining stable canonical-file checks.
  * @param {string} file @param {string} label @param {number} maximum @param {string} expectedSha256 */
 function readPinnedRegularJson(file, label, maximum, expectedSha256) {
   const pin = stableRegular(file, label, maximum), message = label + " differs from its external pin";
-  if (pin.sha256 !== expectedSha256) {throw new Error(message);}
-  const {value} = readBuildJsonSnapshot(file, maximum, {sha256: expectedSha256, message});
-  return {value, pin};
+  if (pin.sha256 !== expectedSha256) { throw new Error(message); }
+  const { value } = readBuildJsonSnapshot(file, maximum, { sha256: expectedSha256, message });
+  return { value, pin };
 }
 
 /** @param {string} root @param {string} file @param {string} label */
@@ -79,7 +79,7 @@ const maxWindowsAcppSdkArchiveBytes = 16 * 1024 ** 3, maxWindowsAcppSdkExpandedB
  * unchanged same-run ACPP build handoff. The tar SHA is a trusted workflow handoff pin, not publisher authentication.
  * @param {{archive:string,bundleSha256:string,root:string,sourceRoot:string}} input @param {string} suffix */
 function windowsNativeAcppInputs(input, suffix) {
-  if (process.platform !== "linux" || process.arch !== "x64" || !hasExactBuildFields(input, ["archive", "bundleSha256", "root", "sourceRoot"]) ||
+  if (process.platform !== "linux" || process.arch !== "x64" || !hasExactBuildFields(input, [ "archive", "bundleSha256", "root", "sourceRoot" ]) ||
       !validCiSuffix(suffix) || !/^[a-f0-9]{64}$/.test(input.bundleSha256 || "")) {
     throw new Error("Windows ACPP inputs require the exact same-run Linux handoff and archive pin");
   }
@@ -95,18 +95,20 @@ function windowsNativeAcppInputs(input, suffix) {
   canonicalDirectory(sourceRoot, "Prepared ACPP source root");
 
   const archivePin = stableRegular(archive, "ACPP SDK bundle", maxWindowsAcppSdkArchiveBytes);
-  if (archivePin.sha256 !== input.bundleSha256) {throw new Error("ACPP SDK tar differs from its external same-run pin");}
+  if (archivePin.sha256 !== input.bundleSha256) { throw new Error("ACPP SDK tar differs from its external same-run pin"); }
   const ci = require("./native-ci-tar"), inspectionDeadline = Date.now() + maxWindowsAcppTarInspectionMs,
     remainingInspectionMs = () => {
       const remaining = inspectionDeadline - Date.now();
-      if (remaining < 1000) {throw new Error("ACPP tar inspection exceeded its shared five-minute budget");}
+      if (remaining < 1000) { throw new Error("ACPP tar inspection exceeded its shared five-minute budget"); }
       return remaining;
-    }, members = ci.listState(archive, [sdkName], remainingInspectionMs());
+    }, members = ci.listState(archive, [ sdkName ], remainingInspectionMs());
   if (members.length > 200000 || new Set(members.map(name => name.endsWith("/") ? name.slice(0, -1) : name)).size !== members.length) {
     throw new Error("ACPP SDK tar has duplicate or excessive members");
   }
   const expandedBytes = ci.tarExpandedBytes(archive, members.length, remainingInspectionMs());
-  if (expandedBytes > maxWindowsAcppSdkExpandedBytes) {throw new Error("ACPP SDK tar exceeds its expanded-size bound");}
+  if (expandedBytes > maxWindowsAcppSdkExpandedBytes) {
+    throw new Error("ACPP SDK tar exceeds its expanded-size bound");
+  }
 
   const resultFile = path.join(sdkRoot, "result.json"), planFile = path.join(sdkRoot, "plan.json"),
     resultPin = stableRegular(resultFile, "Original ACPP producer result", 16 << 20),
@@ -121,7 +123,7 @@ function windowsNativeAcppInputs(input, suffix) {
       inputs.libraries.some((/** @type {unknown} */ file) => !absolutePath(file)) || !Array.isArray(inputs.links) || !inputs.links.length || inputs.links.length > 4096 ||
       inputs.links.some((/** @type {unknown} */ flag) => typeof flag !== "string" || flag.length > 4096 || flag.includes("\0")) ||
       !plan || typeof plan !== "object" || plan.version !== "21.1.8" ||
-      !isDeepStrictEqual(plan.admitted, {source: sourceRoot, revision: syclRevision}) || !Array.isArray(plan.commands) || plan.commands.length !== 2 ||
+      !isDeepStrictEqual(plan.admitted, { source: sourceRoot, revision: syclRevision }) || !Array.isArray(plan.commands) || plan.commands.length !== 2 ||
       plan.commands.some((/** @type {unknown} */ command) => !Array.isArray(command) || !command.length || command.length > 1024 ||
         command.some((/** @type {unknown} */ token) => typeof token !== "string" || token.length > 4096 || token.includes("\0"))) ||
       !isDeepStrictEqual(plan.hostCompilers, result.hostCompilers) || !isDeepStrictEqual(plan.hostCompilerInputs, result.hostCompilerInputs) ||
@@ -145,7 +147,7 @@ function windowsNativeAcppInputs(input, suffix) {
   const generatedInclude = path.join(build, "include"), generatedRelative = "build/include",
     configMember = sdkName + "/" + generatedRelative + "/hipSYCL/common/config.hpp",
     configFile = path.join(generatedInclude, "hipSYCL/common/config.hpp");
-  if (!members.includes(configMember)) {throw new Error("Pinned ACPP tar omits the generated hipSYCL config header");}
+  if (!members.includes(configMember)) { throw new Error("Pinned ACPP tar omits the generated hipSYCL config header"); }
   canonicalDirectory(generatedInclude, "Restored ACPP generated include root");
   const configPin = stableRegular(containedFile(sdkRoot, configFile, "Restored ACPP generated config header"),
     "Restored ACPP generated config header", 16 << 20);
@@ -174,7 +176,7 @@ function windowsNativeAcppInputs(input, suffix) {
         acpp.files?.[sourceHeaderRelative] !== headerPin.sha256) {
       throw new Error("Prepared ACPP source receipt does not bind the required HCF registration header");
     }
-    return {receipt: sourceReceipt, header: headerPin};
+    return { receipt: sourceReceipt, header: headerPin };
   };
   const sourceBefore = admitSource(sourceReceiptFile), tarResultPin = tarMemberPin(archive, sdkName + "/result.json", 16 << 20, remainingInspectionMs()),
     tarPlanPin = tarMemberPin(archive, sdkName + "/plan.json", 16 << 20, remainingInspectionMs()),
@@ -194,12 +196,12 @@ function windowsNativeAcppInputs(input, suffix) {
       planPin.sha256 !== stableRegular(planFile, "Original ACPP producer plan", 16 << 20).sha256) {
     throw new Error("ACPP source, bundle, receipt, plugin or generated headers changed during admission");
   }
-  return {source: sourceRoot, generatedInclude, plugin,
-    hashes: {bundleSha256: archivePin.sha256, bundleBytes: archivePin.bytes, resultSha256: resultPin.sha256, planSha256: planPin.sha256,
+  return { source: sourceRoot, generatedInclude, plugin,
+    hashes: { bundleSha256: archivePin.sha256, bundleBytes: archivePin.bytes, resultSha256: resultPin.sha256, planSha256: planPin.sha256,
       sourceReceiptSha256: sourceReceiptPin.sha256, sourceHeaderSha256: sourceBefore.header.sha256,
       pluginSha256: pluginPin.sha256, generatedConfigSha256: configPin.sha256,
-      generatedIncludeSha256: createHash("sha256").update(JSON.stringify(generatedFiles)).digest("hex")},
-    generatedFiles};
+      generatedIncludeSha256: createHash("sha256").update(JSON.stringify(generatedFiles)).digest("hex") },
+    generatedFiles };
 }
 
 /** Hash one exact selected file from the pinned GNU tar member without extracting anything else.
@@ -208,12 +210,12 @@ function tarMemberPin(archive, member, maximum, timeoutMs) {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > maxWindowsAcppTarInspectionMs) {
     throw new Error("ACPP tar member read is outside its shared inspection budget");
   }
-  const result = spawnSync("/usr/bin/tar", ["--extract", "--to-stdout", "--file", archive, "--", member],
-    {timeout: timeoutMs, maxBuffer: maximum});
+  const result = spawnSync("/usr/bin/tar", [ "--extract", "--to-stdout", "--file", archive, "--", member ],
+    { timeout: timeoutMs, maxBuffer: maximum });
   if (result.error || result.signal || result.status !== 0 || !Buffer.isBuffer(result.stdout) || result.stdout.length > maximum) {
-    throw new Error("Cannot read selected ACPP member from the pinned tar: " + path.posix.basename(member), {cause: result.error});
+    throw new Error("Cannot read selected ACPP member from the pinned tar: " + path.posix.basename(member), { cause: result.error });
   }
-  return {bytes: result.stdout.length, sha256: createHash("sha256").update(result.stdout).digest("hex")};
+  return { bytes: result.stdout.length, sha256: createHash("sha256").update(result.stdout).digest("hex") };
 }
 
 /** @param {string} root @returns {Array<{path:string,bytes:number,sha256:string}>} */
@@ -221,19 +223,21 @@ function generatedIncludeInventory(root) {
   const files = /** @type {Array<{path:string,bytes:number,sha256:string}>} */ ([]); let bytes = 0, directories = 0;
   /** @param {string} directory @param {string} relative @param {number} depth */
   function visit(directory, relative, depth) {
-    if (depth > maxWindowsAcppGeneratedDepth) {throw new Error("Generated ACPP include tree exceeds its depth bound");}
-    for (const entry of fs.readdirSync(directory, {withFileTypes: true}).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+    if (depth > maxWindowsAcppGeneratedDepth) {
+      throw new Error("Generated ACPP include tree exceeds its depth bound");
+    }
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
       const file = path.join(directory, entry.name), rel = relative ? relative + "/" + entry.name : entry.name,
         stat = fs.lstatSync(file);
-      if (stat.isSymbolicLink()) {throw new Error("Generated ACPP include tree contains a symlink");}
+      if (stat.isSymbolicLink()) { throw new Error("Generated ACPP include tree contains a symlink"); }
       if (stat.isDirectory()) {
-        if (++directories > maxWindowsAcppGeneratedDirectories) {throw new Error("Generated ACPP include tree exceeds its directory bound");}
+        if (++directories > maxWindowsAcppGeneratedDirectories) { throw new Error("Generated ACPP include tree exceeds its directory bound"); }
         visit(file, rel, depth + 1); continue;
       }
-      if (!stat.isFile() || files.length >= maxWindowsAcppGeneratedFiles) {throw new Error("Generated ACPP include tree is not bounded regular files");}
+      if (!stat.isFile() || files.length >= maxWindowsAcppGeneratedFiles) { throw new Error("Generated ACPP include tree is not bounded regular files"); }
       const pin = stableRegular(file, "Generated ACPP header", 16 << 20); bytes += pin.bytes;
-      if (!Number.isSafeInteger(bytes) || bytes > maxWindowsAcppGeneratedBytes) {throw new Error("Generated ACPP include tree exceeds its byte bound");}
-      files.push({path: rel, ...pin});
+      if (!Number.isSafeInteger(bytes) || bytes > maxWindowsAcppGeneratedBytes) { throw new Error("Generated ACPP include tree exceeds its byte bound"); }
+      files.push({ path: rel, ...pin });
     }
   }
   visit(root, "", 0);
@@ -244,9 +248,9 @@ function generatedIncludeInventory(root) {
  * @param {WindowsGpuIncludePlanInput} input
  */
 function windowsNativeGpuIncludePlan(input) {
-  const keys = ["resourceInclude", "syclInclude", "dpcppInclude", "dpcppSyclInclude", "urInclude", "windowsSdkIncludeRoots"];
-  if (!hasExactBuildFields(input, keys)) {throw new Error("Windows GPU include roots do not match the pinned physical and SDK VFS layout");}
-  const physicalRoots = [input.resourceInclude, input.syclInclude, input.dpcppInclude, input.dpcppSyclInclude, input.urInclude];
+  const keys = [ "resourceInclude", "syclInclude", "dpcppInclude", "dpcppSyclInclude", "urInclude", "windowsSdkIncludeRoots" ];
+  if (!hasExactBuildFields(input, keys)) { throw new Error("Windows GPU include roots do not match the pinned physical and SDK VFS layout"); }
+  const physicalRoots = [ input.resourceInclude, input.syclInclude, input.dpcppInclude, input.dpcppSyclInclude, input.urInclude ];
   if (physicalRoots.some(value => {
     return typeof value !== "string" || !path.isAbsolute(value) || path.resolve(value) !== value || /[\r\n\0]/.test(value);
   }) || !Array.isArray(input.windowsSdkIncludeRoots) || input.windowsSdkIncludeRoots.length !== windowsSdkVirtualIncludeRoots.length ||
@@ -256,9 +260,9 @@ function windowsNativeGpuIncludePlan(input) {
   if (input.dpcppSyclInclude !== path.join(input.dpcppInclude, "sycl")) {
     throw new Error("Windows GPU DPC++ SYCL include root is not beneath the admitted SDK include root");
   }
-  const includeRoots = [input.resourceInclude, input.syclInclude, input.dpcppInclude, input.dpcppSyclInclude,
-    input.urInclude, ...input.windowsSdkIncludeRoots];
-  if (new Set(includeRoots).size !== includeRoots.length) {throw new Error("Windows GPU config has duplicate include roots");}
+  const includeRoots = [ input.resourceInclude, input.syclInclude, input.dpcppInclude, input.dpcppSyclInclude,
+    input.urInclude, ...input.windowsSdkIncludeRoots ];
+  if (new Set(includeRoots).size !== includeRoots.length) { throw new Error("Windows GPU config has duplicate include roots"); }
   return {
     includeRoots,
     dpcppHeaders: dpcppSdkHeaders.map(relative => path.join(input.dpcppInclude, ...relative.split("/"))),
@@ -268,55 +272,57 @@ function windowsNativeGpuIncludePlan(input) {
 
 /** Preserve the original public helper name for callers/tests that explicitly select oneAPI.
  * @param {WindowsOneapiIncludePlanInput} input */
-function windowsNativeOneapiIncludePlan(input) {return windowsNativeGpuIncludePlan(input);}
+function windowsNativeOneapiIncludePlan(input) { return windowsNativeGpuIncludePlan(input); }
 
 /** Resolve only the pinned DPC++ SDK's two frontend drivers and resource headers.
  * @param {string} root @param {DpcppCompilerRecord} record @param {NodeJS.ProcessEnv} environment
  * @param {(command:string,args:string[],options:import("node:child_process").SpawnSyncOptionsWithStringEncoding)=>import("node:child_process").SpawnSyncReturns<string>} [spawn] */
 function resolveDpcppCompiler(root, record, environment, spawn = spawnSync) {
   canonicalDirectory(root, "DPC++ SDK compiler root");
-  if (!record || typeof record !== "object") {throw new Error("DPC++ frontend does not match the admitted SDK record");}
+  if (!record || typeof record !== "object") {
+    throw new Error("DPC++ frontend does not match the admitted SDK record");
+  }
   const rows = /** @type {Array<[string, DpcppCompilerRecord["marker"]]>} */ ([
-    [".mom-toolchain-sha256", record.marker], ["bin/clang", record.clang], ["bin/clang++", record.clangxx]]);
+    [ ".mom-toolchain-sha256", record.marker ], [ "bin/clang", record.clang ], [ "bin/clang++", record.clangxx ]]);
   if (record.root !== root || record.archiveSha256 !== dpcppPins.sdk || typeof record.clangVersion !== "string" || !record.clangVersion ||
-      rows.some(([relative, row]) => !hasExactBuildFields(row, ["path", "sha256"]) || row.path !== path.join(root, relative) ||
-        !/^[a-f0-9]{64}$/.test(row.sha256 || ""))) {throw new Error("DPC++ frontend does not match the admitted SDK record");}
+      rows.some(([ relative, row ]) => !hasExactBuildFields(row, [ "path", "sha256" ]) || row.path !== path.join(root, relative) ||
+        !/^[a-f0-9]{64}$/.test(row.sha256 || ""))) { throw new Error("DPC++ frontend does not match the admitted SDK record"); }
   const inputs = /** @type {Record<string,string>} */ ({});
-  for (const [relative, row] of rows) {
-    const file = /** @type {string} */ (row.path), before = fs.statSync(file, {bigint: true}), real = fs.realpathSync(file), rel = path.relative(root, real);
+  for (const [ relative, row ] of rows) {
+    const file = /** @type {string} */ (row.path), before = fs.statSync(file, { bigint: true }), real = fs.realpathSync(file), rel = path.relative(root, real);
     if (!before.isFile() || path.isAbsolute(rel) || rel === ".." || rel.startsWith(".." + path.sep) ||
         (relative.startsWith("bin/") && (before.mode & 0o111n) === 0n)) {
       throw new Error("DPC++ frontend input is missing, non-executable, or outside its SDK: " + relative);
     }
-    const sha256 = fileHash(file), after = fs.statSync(file, {bigint: true});
+    const sha256 = fileHash(file), after = fs.statSync(file, { bigint: true });
     if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mtimeNs !== after.mtimeNs ||
-        before.ctimeNs !== after.ctimeNs || sha256 !== row.sha256) {throw new Error("DPC++ frontend input changed or differs from its receipt: " + relative);}
-    if (relative === ".mom-toolchain-sha256") {dpcppSdkIdentity(record.clangVersion, fs.readFileSync(file, "utf8"));}
+        before.ctimeNs !== after.ctimeNs || sha256 !== row.sha256) { throw new Error("DPC++ frontend input changed or differs from its receipt: " + relative); }
+    if (relative === ".mom-toolchain-sha256") { dpcppSdkIdentity(record.clangVersion, fs.readFileSync(file, "utf8")); }
     inputs[file] = sha256;
   }
   /** @param {string} command @param {string[]} args @param {string} label */
   const query = (command, args, label) => {
-    const result = spawn(command, args, {encoding: "utf8", timeout: 10000, maxBuffer: 1 << 20, env: environment});
+    const result = spawn(command, args, { encoding: "utf8", timeout: 10000, maxBuffer: 1 << 20, env: environment });
     if (result.error || result.signal || result.status !== 0 || typeof result.stdout !== "string" || result.stdout.length > (1 << 20)) {
-      throw new Error("DPC++ " + label + " query failed", {cause: result.error});
+      throw new Error("DPC++ " + label + " query failed", { cause: result.error });
     }
     return result.stdout.trim();
   };
   const clang = path.join(root, "bin/clang"), clangxx = path.join(root, "bin/clang++");
-  for (const [file, label] of /** @type {Array<[string,string]>} */ ([[clangxx, "clang++"], [clang, "clang"]])) {
-    const version = query(file, ["--version"], label + " version");
+  for (const [ file, label ] of /** @type {Array<[string,string]>} */ ([[ clangxx, "clang++" ], [ clang, "clang" ]])) {
+    const version = query(file, [ "--version" ], label + " version");
     dpcppSdkIdentity(version, fs.readFileSync(path.join(root, ".mom-toolchain-sha256"), "utf8"));
-    if (version !== record.clangVersion) {throw new Error("DPC++ " + label + " version differs from the admitted SDK record");}
+    if (version !== record.clangVersion) { throw new Error("DPC++ " + label + " version differs from the admitted SDK record"); }
   }
-  const resourceDirs = /** @type {string[]} */ ([clangxx, clang].map((file, index) => canonicalSdkDirectory(root,
-    query(file, ["--print-resource-dir"], index === 0 ? "clang++ resource directory" : "clang resource directory"))));
+  const resourceDirs = /** @type {string[]} */ ([ clangxx, clang ].map((file, index) => canonicalSdkDirectory(root,
+    query(file, [ "--print-resource-dir" ], index === 0 ? "clang++ resource directory" : "clang resource directory"))));
   const resourceDir = resourceDirs[0] || "";
-  if (!resourceDir || resourceDir !== resourceDirs[1]) {throw new Error("DPC++ clang and clang++ resource directories differ");}
+  if (!resourceDir || resourceDir !== resourceDirs[1]) { throw new Error("DPC++ clang and clang++ resource directories differ"); }
   const resourceInclude = canonicalSdkDirectory(root, path.join(resourceDir, "include"));
-  for (const [, row] of rows) {
-    if (fileHash(row.path) !== row.sha256) {throw new Error("DPC++ frontend input changed during compiler queries: " + row.path);}
+  for (const [ , row ] of rows) {
+    if (fileHash(row.path) !== row.sha256) { throw new Error("DPC++ frontend input changed during compiler queries: " + row.path); }
   }
-  return {root, tools: {clang: clangxx, clangC: clang}, resourceDir, resourceInclude, inputs};
+  return { root, tools: { clang: clangxx, clangC: clang }, resourceDir, resourceInclude, inputs };
 }
 
 /** @param {string} root @param {string} directory */
@@ -342,8 +348,8 @@ function validateWindowsSdkVfsRoots(host) {
     throw new Error("Windows host-SDK virtual include roots differ from the pinned VFS layout");
   }
   const rootKeys = host.sdk.includeRoots.map((/** @type {string} */ root) => insensitive ? root.toLowerCase() : root),
-    counts = new Map(rootKeys.map((/** @type {string} */ root) => [root, 0]));
-  for (const [virtualFile, physicalFile] of virtualFiles) {
+    counts = new Map(rootKeys.map((/** @type {string} */ root) => [ root, 0 ]));
+  for (const [ virtualFile, physicalFile ] of virtualFiles) {
     const virtualKey = insensitive ? virtualFile.toLowerCase() : virtualFile;
     const matches = rootKeys.filter((/** @type {string} */ root) => virtualKey.startsWith(root + "/"));
     if (matches.length !== 1 || !path.isAbsolute(physicalFile) || path.resolve(physicalFile) !== physicalFile) {
@@ -356,7 +362,7 @@ function validateWindowsSdkVfsRoots(host) {
     }
     counts.set(matches[0], (counts.get(matches[0]) || 0) + 1);
   }
-  if ([...counts.values()].some(count => count < 1)) {throw new Error("Windows host-SDK VFS has an empty declared include root");}
+  if ([ ...counts.values() ].some(count => count < 1)) { throw new Error("Windows host-SDK VFS has an empty declared include root"); }
   return host.sdk.includeRoots;
 }
 
@@ -369,10 +375,10 @@ function validateWindowsSdkVfsRoots(host) {
  * cudaImages?:{archive:string,bundleSha256:string,root:string}}} input
  */
 function windowsNativeGpuConfig(profile, input) {
-  const baseInputKeys = ["windowsSdkRoot", "windowsSdkPins", "windowsSourcesFile", "dpcppState", "dpcppManifestSha256",
-      "toolsRoot", "toolsExpectation", "compilerRoot", "suffix"], inputKeys = profile === "dpcpp" ? [...baseInputKeys, "cudaImages"] : baseInputKeys;
+  const baseInputKeys = [ "windowsSdkRoot", "windowsSdkPins", "windowsSourcesFile", "dpcppState", "dpcppManifestSha256",
+      "toolsRoot", "toolsExpectation", "compilerRoot", "suffix" ], inputKeys = profile === "dpcpp" ? [ ...baseInputKeys, "cudaImages" ] : baseInputKeys;
   if (!hasExactBuildFields(input, inputKeys) || typeof input.dpcppManifestSha256 !== "string" ||
-      !/^[a-f0-9]{64}$/.test(input.dpcppManifestSha256) || !hasExactBuildFields(input.toolsExpectation, ["handoffSha256"]) || !validCiSuffix(input.suffix) ||
+      !/^[a-f0-9]{64}$/.test(input.dpcppManifestSha256) || !hasExactBuildFields(input.toolsExpectation, [ "handoffSha256" ]) || !validCiSuffix(input.suffix) ||
       typeof input.toolsExpectation.handoffSha256 !== "string" || !/^[a-f0-9]{64}$/.test(input.toolsExpectation.handoffSha256) ||
       typeof input.windowsSdkRoot !== "string" || !path.isAbsolute(input.windowsSdkRoot) ||
       typeof input.windowsSourcesFile !== "string" || !path.isAbsolute(input.windowsSourcesFile) ||
@@ -380,8 +386,8 @@ function windowsNativeGpuConfig(profile, input) {
       typeof input.compilerRoot !== "string" || !path.isAbsolute(input.compilerRoot)) {
     throw new Error("Windows GPU config requires exact same-run inputs and external pins");
   }
-  if (!["oneapi", "dpcpp", "dpcpp-opencl"].includes(profile)) {throw new Error("Unsupported Windows GPU config profile");}
-  if (process.platform !== "linux" || process.arch !== "x64") {throw new Error("Windows GPU config is composed on Linux x64 only");}
+  if (![ "oneapi", "dpcpp", "dpcpp-opencl" ].includes(profile)) { throw new Error("Unsupported Windows GPU config profile"); }
+  if (process.platform !== "linux" || process.arch !== "x64") { throw new Error("Windows GPU config is composed on Linux x64 only"); }
 
   const suffix = input.suffix, expectedDpcppName = "mom-native-dpcpp-cuda-inputs-" + suffix, state = input.dpcppState;
   if (!state || typeof state !== "object" || typeof state.root !== "string" || typeof state.name !== "string" ||
@@ -398,7 +404,7 @@ function windowsNativeGpuConfig(profile, input) {
   canonicalDirectory(state.dpcppRoot, "DPC++ SDK root");
   canonicalDirectory(state.linux.source, "Linux SDK source root");
   const expectedSourcesFile = path.join(state.linux.prepared, "windows", "sources.json");
-  if (input.windowsSourcesFile !== expectedSourcesFile) {throw new Error("Windows SYCL source receipt must be the same-run prepared Windows view");}
+  if (input.windowsSourcesFile !== expectedSourcesFile) { throw new Error("Windows SYCL source receipt must be the same-run prepared Windows view"); }
   const sourceReceiptPin = stableRegular(input.windowsSourcesFile, "Windows SYCL source receipt", 8 << 20);
   const sources = require("./prepare-native-sdk-sources").verifyPreparedSdkSources(input.windowsSourcesFile, "windows");
   if (fileHash(input.windowsSourcesFile) !== sourceReceiptPin.sha256 || sources.target !== "windows" ||
@@ -407,15 +413,15 @@ function windowsNativeGpuConfig(profile, input) {
   }
   const sourceRoot = canonicalDirectory(sources.prepared.dpcpp.root, "Prepared Windows DPC++ source root");
 
-  const {value: dpcppManifest, pin: manifestPin} = readPinnedRegularJson(
+  const { value: dpcppManifest, pin: manifestPin } = readPinnedRegularJson(
     state.manifest, "DPC++/CUDA input manifest", 8 << 20, input.dpcppManifestSha256);
   // This is the maintained same-run audit; do not turn the copied SDK into a second receipt.
-  const {auditDpcppCudaInputs} = require("./native-dpcpp-cuda-inputs");
+  const { auditDpcppCudaInputs } = require("./native-dpcpp-cuda-inputs");
   auditDpcppCudaInputs(state, dpcppManifest, input.dpcppManifestSha256);
-  if (fileHash(state.manifest) !== input.dpcppManifestSha256) {throw new Error("DPC++/CUDA manifest changed during admission");}
+  if (fileHash(state.manifest) !== input.dpcppManifestSha256) { throw new Error("DPC++/CUDA manifest changed during admission"); }
 
   const tools = linuxLlvmToolHandoffInputs(input.toolsRoot, input.toolsExpectation),
-    toolFiles = ["bin/llvm-nm", "bin/llvm-readobj", "bin/llvm-objcopy"];
+    toolFiles = [ "bin/llvm-nm", "bin/llvm-readobj", "bin/llvm-objcopy" ];
   for (const name of toolFiles) {
     const row = tools.files[name];
     if (!row || row.type !== "file" || !/^[a-f0-9]{64}$/.test(row.sha256 || "")) {
@@ -432,23 +438,24 @@ function windowsNativeGpuConfig(profile, input) {
   const host = windowsHostSdkInputs(input.windowsSdkRoot, input.windowsSdkPins);
   /** @type {ReturnType<typeof windowsNativeGpuCudaImages> | null} */ let cudaImages = null;
   if (profile === "dpcpp") {
-    if (!input.cudaImages) {throw new Error("DPC++ requires its same-run CUDA image handoff");}
+    if (!input.cudaImages) { throw new Error("DPC++ requires its same-run CUDA image handoff"); }
     cudaImages = windowsNativeGpuCudaImages(input.cudaImages, suffix);
   }
-  const built = composeWindowsDpcppGpuConfig(profile, {compilerRoot: input.compilerRoot, sourceRoot,
-    dpcppRoot: state.dpcppRoot, cudaRoot: state.cudaRoot, dpcppManifest, host, tools, cudaImages});
+  const built = composeWindowsDpcppGpuConfig(profile, { compilerRoot: input.compilerRoot, sourceRoot,
+    dpcppRoot: state.dpcppRoot, cudaRoot: state.cudaRoot, dpcppManifest, host, tools, cudaImages });
   const admittedInputHashes = {
-    windowsSdk: {...host.pins},
-    windowsSources: {receipt: sourceReceiptPin.sha256, dpcppPreparedInventorySha256:
-      createHash("sha256").update(JSON.stringify(sources.prepared.dpcpp.files)).digest("hex")},
-    dpcppCuda: {manifestSha256: manifestPin.sha256, sourceTarSha256: dpcppManifest.source.tarSha256,
-      sdkArchiveSha256: dpcppManifest.dpcpp.archiveSha256, selectedHeaders: built.selectedHeaders},
-    linuxLlvmTools: {handoffSha256: input.toolsExpectation.handoffSha256,
-      files: Object.fromEntries(toolFiles.map(name => [path.join(tools.toolRoot, path.basename(name)), tools.files[name].sha256]))},
-    ...(cudaImages ? {cudaImages: cudaImages.hashes} : {}),
+    windowsSdk: { ...host.pins },
+    windowsSources: { receipt: sourceReceiptPin.sha256, dpcppPreparedInventorySha256:
+      createHash("sha256").update(JSON.stringify(sources.prepared.dpcpp.files)).digest("hex") },
+    dpcppCuda: { manifestSha256: manifestPin.sha256, sourceTarSha256: dpcppManifest.source.tarSha256,
+      sdkArchiveSha256: dpcppManifest.dpcpp.archiveSha256, selectedHeaders: built.selectedHeaders },
+    linuxLlvmTools: { handoffSha256: input.toolsExpectation.handoffSha256,
+      files: Object.fromEntries(toolFiles.map(name => [ path.join(tools.toolRoot, path.basename(name)), tools.files[name].sha256 ])) },
+    ...(cudaImages ? { cudaImages: cudaImages.hashes } : {}),
     compiler: built.compiler,
   };
-  return {config: built.config, configBytes: built.configBytes, configSha256: built.configSha256, admittedInputHashes};
+  return { config: built.config, configBytes: built.configBytes, configSha256: built.configSha256,
+    admittedInputHashes };
 }
 
 /** Shared local/CI construction AFTER the caller admits source, SDK and tool receipts.
@@ -459,10 +466,10 @@ function windowsNativeGpuConfig(profile, input) {
  * host:ReturnType<typeof windowsHostSdkInputs>,tools:{llvmNm:string,toolRoot:string},
  * cudaImages:Pick<ReturnType<typeof windowsNativeGpuCudaImages>,"include">|null}} input */
 function composeWindowsDpcppGpuConfig(profile, input) {
-  if (!["oneapi", "dpcpp", "dpcpp-opencl"].includes(profile) || process.platform !== "linux" || process.arch !== "x64") {
+  if (![ "oneapi", "dpcpp", "dpcpp-opencl" ].includes(profile) || process.platform !== "linux" || process.arch !== "x64") {
     throw new Error("Windows DPC++ GPU descriptors require a maintained profile on Linux x64");
   }
-  const {host, tools, dpcppManifest, cudaImages} = input,
+  const { host, tools, dpcppManifest, cudaImages } = input,
     sourceRoot = canonicalDirectory(input.sourceRoot, "Prepared Windows DPC++ source root"),
     dpcppRoot = canonicalDirectory(input.dpcppRoot, "Pinned DPC++ SDK root"),
     compiler = canonicalDirectory(input.compilerRoot, profile === "oneapi" ? "Intel oneAPI compiler root" : "DPC++ compiler root"),
@@ -478,10 +485,10 @@ function composeWindowsDpcppGpuConfig(profile, input) {
     throw new Error("Only the DPC++ profile requires admitted CUDA images and SDK inputs");
   }
   const compilerTools = profile === "oneapi" ?
-    {clang: path.join(compiler, "bin/icpx"), clangC: path.join(compiler, "bin/icx"), llvmNm: tools.llvmNm,
-      llvmReadobj: path.join(tools.toolRoot, "llvm-readobj"), llvmObjcopy: path.join(tools.toolRoot, "llvm-objcopy")} :
-    {clang: path.join(compiler, "bin/clang++"), clangC: path.join(compiler, "bin/clang"), llvmNm: tools.llvmNm,
-      llvmReadobj: path.join(tools.toolRoot, "llvm-readobj"), llvmObjcopy: path.join(tools.toolRoot, "llvm-objcopy")};
+    { clang: path.join(compiler, "bin/icpx"), clangC: path.join(compiler, "bin/icx"), llvmNm: tools.llvmNm,
+      llvmReadobj: path.join(tools.toolRoot, "llvm-readobj"), llvmObjcopy: path.join(tools.toolRoot, "llvm-objcopy") } :
+    { clang: path.join(compiler, "bin/clang++"), clangC: path.join(compiler, "bin/clang"), llvmNm: tools.llvmNm,
+      llvmReadobj: path.join(tools.toolRoot, "llvm-readobj"), llvmObjcopy: path.join(tools.toolRoot, "llvm-objcopy") };
   const cleanCompilerEnvironment = () => {
     const environment = releaseBuildEnvironment(process.env);
     for (const key of Object.keys(environment)) {
@@ -489,7 +496,7 @@ function composeWindowsDpcppGpuConfig(profile, input) {
         delete environment[key];
       }
     }
-    environment["PATH"] = [path.join(compiler, "bin"), "/usr/bin", "/bin"].join(path.delimiter);
+    environment["PATH"] = [ path.join(compiler, "bin"), "/usr/bin", "/bin" ].join(path.delimiter);
     environment["LC_ALL"] = "C"; environment["LANG"] = "C";
     return environment;
   };
@@ -497,30 +504,30 @@ function composeWindowsDpcppGpuConfig(profile, input) {
   /** @type {Record<string,string>} */ let resolvedCompilerInputs;
   if (profile === "oneapi") {
     const expected = canonicalDirectory(path.join(compiler, "lib/clang/23/include"), "Expected Intel 2026.2 resource headers"),
-      draft = {version: /** @type {1} */ (1), profile, tools: compilerTools, includeRoots: [expected], overlay: host.sdk.overlay, compilerRoot: compiler},
+      draft = { version: /** @type {1} */ (1), profile, tools: compilerTools, includeRoots: [ expected ], overlay: host.sdk.overlay, compilerRoot: compiler },
       resolved = resolveOneapiCompiler(draft, cleanCompilerEnvironment());
-    if (resolved.resourceInclude !== expected) {throw new Error("Intel compiler resource headers differ from the pinned 2026.2 layout");}
+    if (resolved.resourceInclude !== expected) { throw new Error("Intel compiler resource headers differ from the pinned 2026.2 layout"); }
     expectedResourceInclude = resolved.resourceInclude; resolvedCompilerInputs = resolved.inputs;
   } else {
     const resolved = resolveDpcppCompiler(compiler, dpcppManifest.dpcpp, cleanCompilerEnvironment());
     expectedResourceInclude = resolved.resourceInclude; resolvedCompilerInputs = resolved.inputs;
   }
-  const includePlan = windowsNativeGpuIncludePlan({resourceInclude: expectedResourceInclude,
-    syclInclude, dpcppInclude, dpcppSyclInclude, urInclude, windowsSdkIncludeRoots: hostIncludeRoots});
+  const includePlan = windowsNativeGpuIncludePlan({ resourceInclude: expectedResourceInclude,
+    syclInclude, dpcppInclude, dpcppSyclInclude, urInclude, windowsSdkIncludeRoots: hostIncludeRoots });
   const includeRoots = includePlan.includeRoots;
-  const draft = {version: /** @type {1} */ (1), profile, tools: compilerTools, includeRoots,
-    overlay: host.sdk.overlay, ...(profile === "oneapi" ? {compilerRoot: compiler} : {}),
-    ...(cudaImages ? {cuda: {sdk: input.cudaRoot, images: cudaImages.include}} : {})};
+  const draft = { version: /** @type {1} */ (1), profile, tools: compilerTools, includeRoots,
+    overlay: host.sdk.overlay, ...(profile === "oneapi" ? { compilerRoot: compiler } : {}),
+    ...(cudaImages ? { cuda: { sdk: input.cudaRoot, images: cudaImages.include }} : {}) };
   const headerHashes = /** @type {Record<string, string>} */ ({});
   for (let index = 0; index < dpcppSdkHeaders.length; index++) {
     const relative = dpcppSdkHeaders[index], selected = includePlan.dpcppHeaders[index];
-    if (!relative || !selected) {throw new Error("DPC++ SDK selected header plan is incomplete");}
+    if (!relative || !selected) { throw new Error("DPC++ SDK selected header plan is incomplete"); }
     const file = containedFile(dpcppRoot, selected, "DPC++ SDK header " + relative);
     headerHashes[file] = stableRegular(file, "DPC++ SDK header " + relative, 16 << 20).sha256;
   }
   for (let index = 0; index < urHeaders.length; index++) {
     const relative = urHeaders[index], selected = includePlan.urHeaders[index];
-    if (!relative || !selected) {throw new Error("Prepared Unified Runtime selected header plan is incomplete");}
+    if (!relative || !selected) { throw new Error("Prepared Unified Runtime selected header plan is incomplete"); }
     const file = containedFile(sourceRoot, selected, "Prepared Unified Runtime header " + relative);
     headerHashes[file] = stableRegular(file, "Prepared Unified Runtime header " + relative, 16 << 20).sha256;
     // The SDK include root wins the compiler's search order; its UR ABI must match our prepared source.
@@ -531,8 +538,8 @@ function composeWindowsDpcppGpuConfig(profile, input) {
   }
   const config = validateWindowsGpuConfig(draft), configBytes = Buffer.from(JSON.stringify(config, null, 2) + "\n", "utf8"),
     configSha256 = createHash("sha256").update(configBytes).digest("hex");
-  return {config, configBytes, configSha256, selectedHeaders: headerHashes,
-    compiler: {root: compiler, resourceInclude: expectedResourceInclude, files: resolvedCompilerInputs}};
+  return { config, configBytes, configSha256, selectedHeaders: headerHashes,
+    compiler: { root: compiler, resourceInclude: expectedResourceInclude, files: resolvedCompilerInputs }};
 }
 
 /** Compose an ACPP device profile from independently admitted same-run inputs.
@@ -540,15 +547,17 @@ function composeWindowsDpcppGpuConfig(profile, input) {
  * @param {"acpp-cuda"|"acpp-hip"} profile
  * @param {any} input */
 function windowsNativeAcppGpuConfig(profile, input) {
-  if (!["acpp-cuda", "acpp-hip"].includes(profile)) {throw new Error("Unsupported Windows ACPP GPU config profile");}
-  if (process.platform !== "linux" || process.arch !== "x64") {throw new Error("Windows ACPP config is composed on Linux x64 only");}
-  const commonKeys = ["windowsSdkRoot", "windowsSdkPins", "toolsRoot", "toolsExpectation", "frontendRoot", "frontendExpectation", "acpp", "suffix"],
-    cudaKeys = ["dpcppState", "dpcppManifestSha256", "cudaImages"],
-    inputKeys = profile === "acpp-cuda" ? [...commonKeys, ...cudaKeys] : [...commonKeys, "hipHeaders"];
+  if (![ "acpp-cuda", "acpp-hip" ].includes(profile)) {
+    throw new Error("Unsupported Windows ACPP GPU config profile");
+  }
+  if (process.platform !== "linux" || process.arch !== "x64") { throw new Error("Windows ACPP config is composed on Linux x64 only"); }
+  const commonKeys = [ "windowsSdkRoot", "windowsSdkPins", "toolsRoot", "toolsExpectation", "frontendRoot", "frontendExpectation", "acpp", "suffix" ],
+    cudaKeys = [ "dpcppState", "dpcppManifestSha256", "cudaImages" ],
+    inputKeys = profile === "acpp-cuda" ? [ ...commonKeys, ...cudaKeys ] : [ ...commonKeys, "hipHeaders" ];
   if (!hasExactBuildFields(input, inputKeys) || !absolutePath(input.windowsSdkRoot) || !absolutePath(input.toolsRoot) ||
-      !absolutePath(input.frontendRoot) || !hasExactBuildFields(input.toolsExpectation, ["handoffSha256"]) ||
-      profile === "acpp-hip" && !hasExactBuildFields(input.hipHeaders, ["root", "handoffSha256"]) ||
-      !hasExactBuildFields(input.frontendExpectation, ["handoffSha256"]) || !validCiSuffix(input.suffix) ||
+      !absolutePath(input.frontendRoot) || !hasExactBuildFields(input.toolsExpectation, [ "handoffSha256" ]) ||
+      profile === "acpp-hip" && !hasExactBuildFields(input.hipHeaders, [ "root", "handoffSha256" ]) ||
+      !hasExactBuildFields(input.frontendExpectation, [ "handoffSha256" ]) || !validCiSuffix(input.suffix) ||
       !/^[a-f0-9]{64}$/.test(input.toolsExpectation.handoffSha256 || "") ||
       !/^[a-f0-9]{64}$/.test(input.frontendExpectation.handoffSha256 || "")) {
     throw new Error("Windows ACPP config requires exact same-run SDK, tool and frontend inputs");
@@ -562,7 +571,7 @@ function windowsNativeAcppGpuConfig(profile, input) {
     tools = linuxLlvmToolReader.linuxLlvmToolHandoffInputs(input.toolsRoot, input.toolsExpectation),
     frontend = linuxLlvmToolReader.linuxLlvmAcppFrontendInputs(input.frontendRoot, input.frontendExpectation),
     acpp = windowsNativeAcppInputs(input.acpp, suffix), resolvedFrontend = resolveAcppFrontend(input.frontendRoot, frontend),
-    toolNames = ["bin/llvm-nm", "bin/llvm-readobj", "bin/llvm-objcopy"];
+    toolNames = [ "bin/llvm-nm", "bin/llvm-readobj", "bin/llvm-objcopy" ];
   if (tools.llvmNm !== path.join(tools.toolRoot, "llvm-nm") ||
       toolNames.some(name => !tools.files[name] || tools.files[name].type !== "file" || !/^[a-f0-9]{64}$/.test(tools.files[name].sha256 || ""))) {
     throw new Error("Linux LLVM handoff is missing a selected Windows GPU tool");
@@ -570,33 +579,34 @@ function windowsNativeAcppGpuConfig(profile, input) {
   // Native HIP interop consumes upstream HIP declarations as well as SYCL headers. CUDA
   // must not inherit this separate platform's include tree or dependency chain.
   const hipHeaders = profile === "acpp-hip" ? hipHeaderReader.rocmHipHeaderInputs(input.hipHeaders?.root,
-    {handoffSha256: input.hipHeaders?.handoffSha256}) : null;
+    { handoffSha256: input.hipHeaders?.handoffSha256 }) : null;
   /** @type {ReturnType<typeof windowsNativeGpuCudaImages>|null} */ let cudaImages = null, dpcpp = null;
   if (profile === "acpp-cuda") {
     dpcpp = admitAcppCudaInputs(input.dpcppState, input.dpcppManifestSha256, suffix);
     cudaImages = windowsNativeGpuCudaImages(input.cudaImages, suffix);
   }
-  const built = composeWindowsAcppGpuConfig(profile, {host, tools, acpp, frontend: resolvedFrontend,
-    ...(hipHeaders ? {hipInclude: hipHeaders.include} : {}),
-    cuda: dpcpp && cudaImages ? {sdk: dpcpp.state.cudaRoot, images: cudaImages.include} : null});
-  const acppFiles = Object.fromEntries(acpp.generatedFiles.map(file => [path.join(acpp.generatedInclude, ...file.path.split("/")), file.sha256]));
+  const built = composeWindowsAcppGpuConfig(profile, { host, tools, acpp, frontend: resolvedFrontend,
+    ...(hipHeaders ? { hipInclude: hipHeaders.include } : {}),
+    cuda: dpcpp && cudaImages ? { sdk: dpcpp.state.cudaRoot, images: cudaImages.include } : null });
+  const acppFiles = Object.fromEntries(acpp.generatedFiles.map(file => [ path.join(acpp.generatedInclude, ...file.path.split("/")), file.sha256 ]));
   const admittedInputHashes = {
-    windowsSdk: {...host.pins},
-    acpp: {...acpp.hashes, generatedFiles: acppFiles},
-    ...(hipHeaders ? {hipHeaders: {handoffSha256: hipHeaders.handoffSha256,
-      manifestSha256: hipHeaders.manifestSha256, files: hipHeaders.files}} : {}),
-    linuxLlvmTools: {handoffSha256: input.toolsExpectation.handoffSha256,
-      files: Object.fromEntries(toolNames.map(name => [path.join(tools.toolRoot, path.basename(name)), tools.files[name].sha256]))},
-    linuxLlvmAcppFrontend: {handoffSha256: input.frontendExpectation.handoffSha256,
+    windowsSdk: { ...host.pins },
+    acpp: { ...acpp.hashes, generatedFiles: acppFiles },
+    ...(hipHeaders ? { hipHeaders: { handoffSha256: hipHeaders.handoffSha256,
+      manifestSha256: hipHeaders.manifestSha256, files: hipHeaders.files }} : {}),
+    linuxLlvmTools: { handoffSha256: input.toolsExpectation.handoffSha256,
+      files: Object.fromEntries(toolNames.map(name => [ path.join(tools.toolRoot, path.basename(name)), tools.files[name].sha256 ])) },
+    linuxLlvmAcppFrontend: { handoffSha256: input.frontendExpectation.handoffSha256,
       version: resolvedFrontend.version, resourceInclude: resolvedFrontend.resourceInclude,
-      files: Object.fromEntries(Object.entries(frontend.files).filter(([, row]) => row.type === "file")
-        .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0).map(([name, row]) => [path.join(input.frontendRoot, name), row.sha256]))},
-    compiler: {version: resolvedFrontend.version, resourceDir: resolvedFrontend.resourceDir,
-      queries: resolvedFrontend.queryHashes},
-    ...(dpcpp && cudaImages ? {dpcppCuda: {manifestSha256: dpcpp.manifestPin.sha256,
-      sourceTarSha256: dpcpp.manifest.source.tarSha256, sdkArchiveSha256: dpcpp.manifest.dpcpp.archiveSha256}, cudaImages: cudaImages.hashes} : {}),
+      files: Object.fromEntries(Object.entries(frontend.files).filter(([ , row ]) => row.type === "file")
+        .sort(([ left ], [ right ]) => left < right ? -1 : left > right ? 1 : 0).map(([ name, row ]) => [ path.join(input.frontendRoot, name), row.sha256 ])) },
+    compiler: { version: resolvedFrontend.version, resourceDir: resolvedFrontend.resourceDir,
+      queries: resolvedFrontend.queryHashes },
+    ...(dpcpp && cudaImages ? { dpcppCuda: { manifestSha256: dpcpp.manifestPin.sha256,
+      sourceTarSha256: dpcpp.manifest.source.tarSha256, sdkArchiveSha256: dpcpp.manifest.dpcpp.archiveSha256 }, cudaImages: cudaImages.hashes } : {}),
   };
-  return {config: built.config, configBytes: built.configBytes, configSha256: built.configSha256, admittedInputHashes};
+  return { config: built.config, configBytes: built.configBytes, configSha256: built.configSha256,
+    admittedInputHashes };
 }
 
 /** Shared descriptor construction from admitted local/CI ACPP, compiler and SDK inputs.
@@ -607,29 +617,30 @@ function windowsNativeAcppGpuConfig(profile, input) {
  * acpp:{source:string,generatedInclude:string,plugin:string},frontend:{clang:string,clangxx:string,resourceInclude:string},
  * hipInclude?:string,cuda:{sdk:string,images:string}|null}} input */
 function composeWindowsAcppGpuConfig(profile, input) {
-  if (!["acpp-cuda", "acpp-hip"].includes(profile) || process.platform !== "linux" || process.arch !== "x64") {
+  if (![ "acpp-cuda", "acpp-hip" ].includes(profile) || process.platform !== "linux" || process.arch !== "x64") {
     throw new Error("Windows ACPP GPU descriptors require a maintained profile on Linux x64");
   }
-  const {host, tools, acpp, frontend, hipInclude, cuda} = input;
+  const { host, tools, acpp, frontend, hipInclude, cuda } = input;
   if (profile === "acpp-cuda" ? !cuda || Boolean(hipInclude) : Boolean(cuda) || !hipInclude) {
     throw new Error("Windows ACPP descriptor requires only its selected CUDA or HIP inputs");
   }
-  const includeRoots = [frontend.resourceInclude, ...(hipInclude ? [hipInclude] : []),
-    path.join(acpp.source, "include"), acpp.generatedInclude, ...validateWindowsSdkVfsRoots(host)];
-  for (const [directory, label] of /** @type {Array<[string,string]>} */ ([[frontend.resourceInclude, "LLVM 21 resource headers"],
-    [path.join(acpp.source, "include"), "Prepared ACPP source headers"], [acpp.generatedInclude, "Generated ACPP headers"],
-    ...(hipInclude ? [[hipInclude, "Pinned HIP headers"]] : [])])) {
+  const includeRoots = [ frontend.resourceInclude, ...(hipInclude ? [ hipInclude ] : []),
+    path.join(acpp.source, "include"), acpp.generatedInclude, ...validateWindowsSdkVfsRoots(host) ];
+  for (const [ directory, label ] of /** @type {Array<[string,string]>} */ ([[ frontend.resourceInclude, "LLVM 21 resource headers" ],
+    [ path.join(acpp.source, "include"), "Prepared ACPP source headers" ], [ acpp.generatedInclude, "Generated ACPP headers" ],
+    ...(hipInclude ? [[ hipInclude, "Pinned HIP headers" ]] : []) ])) {
     canonicalDirectory(directory, label);
   }
-  if (new Set(includeRoots).size !== includeRoots.length) {throw new Error("Windows ACPP config has duplicate include roots");}
-  const config = validateWindowsGpuConfig({version: 1, profile,
-      tools: {clang: frontend.clangxx, clangC: frontend.clang, llvmNm: tools.llvmNm,
-        llvmReadobj: path.join(tools.toolRoot, "llvm-readobj"), llvmObjcopy: path.join(tools.toolRoot, "llvm-objcopy")},
+  if (new Set(includeRoots).size !== includeRoots.length) { throw new Error("Windows ACPP config has duplicate include roots"); }
+  const config = validateWindowsGpuConfig({ version: 1, profile,
+      tools: { clang: frontend.clangxx, clangC: frontend.clang, llvmNm: tools.llvmNm,
+        llvmReadobj: path.join(tools.toolRoot, "llvm-readobj"),
+        llvmObjcopy: path.join(tools.toolRoot, "llvm-objcopy") },
       includeRoots, overlay: host.sdk.overlay,
-      acpp: {source: acpp.source, generatedInclude: acpp.generatedInclude, plugin: acpp.plugin}, ...(cuda ? {cuda} : {})}),
+      acpp: { source: acpp.source, generatedInclude: acpp.generatedInclude, plugin: acpp.plugin }, ...(cuda ? { cuda } : {}) }),
     configBytes = Buffer.from(JSON.stringify(config, null, 2) + "\n", "utf8"),
     configSha256 = createHash("sha256").update(configBytes).digest("hex");
-  return {config, configBytes, configSha256};
+  return { config, configBytes, configSha256 };
 }
 
 /** Verify the pinned DPC++/CUDA input handoff; ACPP never uses that DPC++ compiler.
@@ -645,13 +656,13 @@ function admitAcppCudaInputs(state, expectedManifestSha256, suffix) {
   }
   canonicalDirectory(state.root, "DPC++/CUDA input root"); canonicalDirectory(state.dpcppRoot, "DPC++ SDK root");
   canonicalDirectory(state.cudaRoot, "CUDA SDK root"); canonicalDirectory(state.linux.source, "Linux SDK source root");
-  const {value: manifest, pin: manifestPin} = readPinnedRegularJson(
+  const { value: manifest, pin: manifestPin } = readPinnedRegularJson(
       state.manifest, "DPC++/CUDA input manifest", 8 << 20, expectedManifestSha256),
-    {auditDpcppCudaInputs} = require("./native-dpcpp-cuda-inputs");
+    { auditDpcppCudaInputs } = require("./native-dpcpp-cuda-inputs");
   // Preserve acquisition provenance across unrelated CI edits, retaining all payload checks.
   auditDpcppCudaInputs(state, manifest, expectedManifestSha256);
-  if (fileHash(state.manifest) !== manifestPin.sha256) {throw new Error("DPC++/CUDA manifest changed during admission");}
-  return {state, manifest, manifestPin};
+  if (fileHash(state.manifest) !== manifestPin.sha256) { throw new Error("DPC++/CUDA manifest changed during admission"); }
+  return { state, manifest, manifestPin };
 }
 
 /** Query the admitted LLVM 21 frontend without allowing ambient include/toolchain variables.
@@ -666,7 +677,7 @@ function resolveAcppFrontend(root, frontend, spawn = childProcess.spawnSync) {
       fs.lstatSync(clangxx).isSymbolicLink() !== true || fs.readlinkSync(clangxx) !== "clang") {
     throw new Error("LLVM 21 ACPP frontend handoff paths or relative aliases differ");
   }
-  const selected = [clangxx, clang];
+  const selected = [ clangxx, clang ];
   for (const file of selected) {
     const stat = fs.statSync(file), real = fs.realpathSync(file), relative = path.relative(root, real);
     if (!stat.isFile() || !(stat.mode & 0o111) || path.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + path.sep)) {
@@ -680,27 +691,27 @@ function resolveAcppFrontend(root, frontend, spawn = childProcess.spawnSync) {
       delete environment[key];
     }
   }
-  environment["PATH"] = [path.join(root, "bin"), "/usr/bin", "/bin"].join(path.delimiter);
+  environment["PATH"] = [ path.join(root, "bin"), "/usr/bin", "/bin" ].join(path.delimiter);
   environment["LC_ALL"] = "C"; environment["LANG"] = "C";
   /** @param {string} executable @param {string[]} args @param {string} label */
   const query = (executable, args, label) => {
-    const result = spawn(executable, args, {encoding: "utf8", timeout: 10000, maxBuffer: 1 << 20, env: environment});
+    const result = spawn(executable, args, { encoding: "utf8", timeout: 10000, maxBuffer: 1 << 20, env: environment });
     if (result.error || result.signal || result.status !== 0 || typeof result.stdout !== "string" || result.stdout.length > (1 << 20)) {
-      throw new Error("LLVM 21 ACPP " + label + " query failed", {cause: result.error});
+      throw new Error("LLVM 21 ACPP " + label + " query failed", { cause: result.error });
     }
     return result.stdout.trim();
   };
-  const versions = selected.map((file, index) => query(file, ["--version"], index ? "clang" : "clang++"));
+  const versions = selected.map((file, index) => query(file, [ "--version" ], index ? "clang" : "clang++"));
   if (versions.some(version => !/^clang version 21\.1\.8(?:\s|$)/m.test(version)) || versions[0] !== versions[1]) {
     throw new Error("ACPP frontend must be the same pinned LLVM 21.1.8 Clang for C and C++");
   }
-  const resourceDirs = selected.map((file, index) => query(file, ["--print-resource-dir"], index ? "clang resource" : "clang++ resource"));
-  if (resourceDirs.some(directory => directory !== resourceDir)) {throw new Error("ACPP Clang resource directory differs from its exact LLVM 21 handoff");}
+  const resourceDirs = selected.map((file, index) => query(file, [ "--print-resource-dir" ], index ? "clang resource" : "clang++ resource"));
+  if (resourceDirs.some(directory => directory !== resourceDir)) { throw new Error("ACPP Clang resource directory differs from its exact LLVM 21 handoff"); }
   const queryHashes = Object.fromEntries(selected.flatMap((file, index) => [
-    [file + " --version", createHash("sha256").update(versions[index] || "").digest("hex")],
-    [file + " --print-resource-dir", createHash("sha256").update(resourceDirs[index] || "").digest("hex")],
+    [ file + " --version", createHash("sha256").update(versions[index] || "").digest("hex") ],
+    [ file + " --print-resource-dir", createHash("sha256").update(resourceDirs[index] || "").digest("hex") ],
   ]));
-  for (const [name, row] of Object.entries(frontend.files)) {
+  for (const [ name, row ] of Object.entries(frontend.files)) {
     const file = path.join(root, ...name.split("/"));
     if (row.type === "file" && stableRegular(file, "LLVM frontend input " + name, row.bytes).sha256 !== row.sha256) {
       throw new Error("LLVM frontend input changed during compiler queries: " + name);
@@ -709,7 +720,7 @@ function resolveAcppFrontend(root, frontend, spawn = childProcess.spawnSync) {
       throw new Error("LLVM frontend alias changed during compiler queries: " + name);
     }
   }
-  return {clang, clangxx, resourceDir, resourceInclude, version: "21.1.8", queryHashes};
+  return { clang, clangxx, resourceDir, resourceInclude, version: "21.1.8", queryHashes };
 }
 
 /** Admit the externally pinned same-run image tar and its restored, source-checked handoff.
@@ -720,7 +731,7 @@ function windowsNativeGpuCudaImages(input, suffix) {
   const runnerTemp = process.env["RUNNER_TEMP"] || "",
     incoming = path.join(runnerTemp, "incoming"), archiveName = "native-linux-cuda-images-" + suffix + ".tar",
     handoffName = "mom-native-cuda-images-handoff-" + suffix;
-  if (!hasExactBuildFields(input, ["archive", "bundleSha256", "root"]) || !validCiSuffix(suffix) ||
+  if (!hasExactBuildFields(input, [ "archive", "bundleSha256", "root" ]) || !validCiSuffix(suffix) ||
       !/^[a-f0-9]{64}$/.test(input.bundleSha256 || "") ||
       !path.isAbsolute(runnerTemp) || fs.realpathSync(runnerTemp) !== runnerTemp ||
       fs.realpathSync(incoming) !== incoming || input.archive !== path.join(incoming, archiveName) ||
@@ -729,19 +740,19 @@ function windowsNativeGpuCudaImages(input, suffix) {
   }
   canonicalDirectory(input.root, "CUDA image handoff root");
   const archive = stableRegular(input.archive, "CUDA image archive", 640 * 1024 * 1024);
-  if (archive.sha256 !== input.bundleSha256) {throw new Error("CUDA image archive differs from its external same-run pin");}
+  if (archive.sha256 !== input.bundleSha256) { throw new Error("CUDA image archive differs from its external same-run pin"); }
 
   const inspectionDeadline = Date.now() + maxWindowsAcppTarInspectionMs,
     remainingInspectionMs = () => {
       const remaining = inspectionDeadline - Date.now();
-      if (remaining < 1000) {throw new Error("CUDA image tar inspection exceeded its shared five-minute budget");}
+      if (remaining < 1000) { throw new Error("CUDA image tar inspection exceeded its shared five-minute budget"); }
       return remaining;
-    }, ci = require("./native-ci-tar"), members = ci.listState(input.archive, [handoffName], remainingInspectionMs());
+    }, ci = require("./native-ci-tar"), members = ci.listState(input.archive, [ handoffName ], remainingInspectionMs());
   if (members.length > 200000 || new Set(members.map(name => name.endsWith("/") ? name.slice(0, -1) : name)).size !== members.length) {
     throw new Error("CUDA image archive has duplicate or excessive members");
   }
-  const selectedMembers = /** @type {[string,string,string]} */ ([handoffName + "/cuda-images.inc", handoffName + "/cuda-images.inc.json",
-    handoffName + "/result.json"]);
+  const selectedMembers = /** @type {[string,string,string]} */ ([ handoffName + "/cuda-images.inc", handoffName + "/cuda-images.inc.json",
+    handoffName + "/result.json" ]);
   if (selectedMembers.some(name => !members.includes(name)) || ci.tarExpandedBytes(input.archive, members.length, remainingInspectionMs()) > 1024 ** 3) {
     throw new Error("CUDA image archive omits a selected result or exceeds its expanded-size bound");
   }
@@ -751,9 +762,9 @@ function windowsNativeGpuCudaImages(input, suffix) {
     sidecarPin = stableRegular(sidecar, "CUDA image sidecar", 8 << 20), resultPin = stableRegular(resultFile, "CUDA image result", 1 << 20),
     admitted = require("./native-cuda-images").cudaImageInputs(include, path.resolve(__dirname, "..")),
     result = readBuildJson(resultFile), expectedOrigin = path.join("/tmp", "mom-native-cuda-images-" + suffix, "bundle", "cuda-images.inc"),
-    versions = Array.isArray(result.compilerVersions) ? [...result.compilerVersions].sort() : [],
+    versions = Array.isArray(result.compilerVersions) ? [ ...result.compilerVersions ].sort() : [],
     manifestImages = admitted.manifest["images"], manifestBytes = admitted.manifest["resourceBytes"];
-  if (!hasExactBuildFields(result, ["format", "include", "sidecar", "compilerVersions", "plannedImages", "embeddedBytes", "sourceSha256"]) ||
+  if (!hasExactBuildFields(result, [ "format", "include", "sidecar", "compilerVersions", "plannedImages", "embeddedBytes", "sourceSha256" ]) ||
       result.format !== "mom-cuda-image-build-v1" || result.include !== expectedOrigin || result.sidecar !== expectedOrigin + ".json" ||
       versions.join(",") !== "12.6,13.3" || !Array.isArray(manifestImages) || result.plannedImages !== manifestImages.length ||
       typeof manifestBytes !== "number" || result.embeddedBytes !== manifestBytes ||
@@ -767,7 +778,7 @@ function windowsNativeGpuCudaImages(input, suffix) {
     tarMemberPin(input.archive, selectedMembers[1], 8 << 20, remainingInspectionMs()),
     tarMemberPin(input.archive, selectedMembers[2], 1 << 20, remainingInspectionMs()),
   ];
-  if (!isDeepStrictEqual(tarPins, [includePin, sidecarPin, resultPin])) {
+  if (!isDeepStrictEqual(tarPins, [ includePin, sidecarPin, resultPin ])) {
     throw new Error("Restored CUDA image files differ from the original externally pinned tar members");
   }
   if (archive.sha256 !== stableRegular(input.archive, "CUDA image archive", 640 * 1024 * 1024).sha256 ||
@@ -776,10 +787,10 @@ function windowsNativeGpuCudaImages(input, suffix) {
       resultPin.sha256 !== stableRegular(resultFile, "CUDA image result", 1 << 20).sha256) {
     throw new Error("CUDA image tar or restored files changed during admission");
   }
-  return {include, hashes: {bundleSha256: archive.sha256, includeSha256: includePin.sha256,
-    sidecarSha256: sidecarPin.sha256, resultSha256: resultPin.sha256}};
+  return { include, hashes: { bundleSha256: archive.sha256, includeSha256: includePin.sha256,
+    sidecarSha256: sidecarPin.sha256, resultSha256: resultPin.sha256 }};
 }
 
-module.exports = {windowsNativeGpuConfig, composeWindowsDpcppGpuConfig, composeWindowsAcppGpuConfig, windowsNativeAcppInputs, windowsNativeAcppGpuConfig, windowsNativeGpuIncludePlan,
+module.exports = { windowsNativeGpuConfig, composeWindowsDpcppGpuConfig, composeWindowsAcppGpuConfig, windowsNativeAcppInputs, windowsNativeAcppGpuConfig, windowsNativeGpuIncludePlan,
   generatedIncludeInventory,
-  windowsNativeOneapiIncludePlan, resolveDpcppCompiler, resolveAcppFrontend, windowsNativeGpuCudaImages};
+  windowsNativeOneapiIncludePlan, resolveDpcppCompiler, resolveAcppFrontend, windowsNativeGpuCudaImages };

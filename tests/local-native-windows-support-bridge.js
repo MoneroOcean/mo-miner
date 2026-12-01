@@ -1,6 +1,6 @@
 "use strict";
 
-const {describe, test} = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs"), path = require("node:path");
+const { describe, test } = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs"), path = require("node:path");
 const bridge = fs.readFileSync(path.resolve(__dirname, "../scripts/build-local-native-windows-support.ps1"), "utf8");
 
 describe("Native Windows support PowerShell bridge", () => {

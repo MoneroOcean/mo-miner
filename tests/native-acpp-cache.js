@@ -2,10 +2,10 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const {spawnSync} = require("node:child_process");
-const {describe, test} = require("node:test");
+const { spawnSync } = require("node:child_process");
+const { describe, test } = require("node:test");
 const assert = require("node:assert/strict");
-const {tempDir} = require("./common/temp-dir");
+const { tempDir } = require("./common/temp-dir");
 
 const repo = path.resolve(__dirname, "..");
 const patchFile = path.join(repo, "runtime/adaptivecpp-static.patch");
@@ -26,7 +26,7 @@ function patchHunk(section, marker) {
   let end = start + 1;
   while (end < lines.length) {
     const line = lines[end];
-    if (!line || line.startsWith("@@ ") || line.startsWith("diff --git ")) {break;}
+    if (!line || line.startsWith("@@ ") || line.startsWith("diff --git ")) { break; }
     end++;
   }
   return lines.slice(start + 1, end);
@@ -41,17 +41,17 @@ function changedSide(lines, marker) {
 /** @returns {string | null} */
 function compiler() {
   const command = process.env["CXX"] || "c++";
-  const probe = spawnSync(command, ["--version"], {encoding: "utf8", timeout: process.platform === "win32" ? 30000 : 5000, maxBuffer: 1 << 20});
+  const probe = spawnSync(command, [ "--version" ], { encoding: "utf8", timeout: process.platform === "win32" ? 30000 : 5000, maxBuffer: 1 << 20 });
   const error = /** @type {NodeJS.ErrnoException | undefined} */ (probe.error);
-  if (error?.code === "ENOENT") {return null;}
+  if (error?.code === "ENOENT") { return null; }
   assert.equal(probe.status, 0, probe.stderr || probe.error?.message || "C++ compiler probe failed");
   return command;
 }
 
 describe("AdaptiveCpp atomic cache writes", () => {
-  test("a failed optional write returns without throwing and cleans its temporary file", {timeout: process.platform === "win32" ? 90000 : 30000}, t => {
+  test("a failed optional write returns without throwing and cleans its temporary file", { timeout: process.platform === "win32" ? 90000 : 30000 }, t => {
     const command = compiler();
-    if (!command) {t.skip("a host C++17 compiler is required"); return;}
+    if (!command) { t.skip("a host C++17 compiler is required"); return; }
 
     const patch = fs.readFileSync(patchFile, "utf8");
     const filesystem = patchSection(patch, "src/common/filesystem.cpp");
@@ -144,11 +144,11 @@ int main(int argc, char **argv) {
 
     const root = tempDir(t, "mom-acpp-cache-");
     const source = path.join(root, "cache-write.cpp"), executable = path.join(root, "cache-write");
-    fs.writeFileSync(source, harness, {flag: "wx"});
-    const built = spawnSync(command, ["-std=c++17", "-O0", "-g0", source, "-o", executable],
-      {encoding: "utf8", timeout: process.platform === "win32" ? 60000 : 20000, maxBuffer: 1 << 20});
+    fs.writeFileSync(source, harness, { flag: "wx" });
+    const built = spawnSync(command, [ "-std=c++17", "-O0", "-g0", source, "-o", executable ],
+      { encoding: "utf8", timeout: process.platform === "win32" ? 60000 : 20000, maxBuffer: 1 << 20 });
     assert.equal(built.status, 0, built.error?.message || built.stderr || "C++ harness compilation failed");
-    const result = spawnSync(executable, [root], {encoding: "utf8", timeout: 5000, maxBuffer: 1 << 20});
+    const result = spawnSync(executable, [ root ], { encoding: "utf8", timeout: 5000, maxBuffer: 1 << 20 });
     assert.equal(result.status, 0, result.stderr || result.stdout || result.error?.message || "C++ harness failed");
     assert.match(result.stdout, /before: threw=1 returned=0 leftovers=1/);
     assert.match(result.stdout, /after: threw=0 returned=1 result=0 leftovers=0/);

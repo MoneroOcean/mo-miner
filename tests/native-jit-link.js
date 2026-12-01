@@ -2,20 +2,20 @@
 
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
-const {spawnSync} = require("node:child_process");
-const {lldInputs} = require("../scripts/native-jit-link");
-const {rocmInputs} = require("../scripts/native-sycl-inputs");
-const {tempDir} = require("./common/temp-dir");
+const { spawnSync } = require("node:child_process");
+const { lldInputs } = require("../scripts/native-jit-link");
+const { rocmInputs } = require("../scripts/native-sycl-inputs");
+const { tempDir } = require("./common/temp-dir");
 
-test.describe("Native AMD linker target registration", {skip: process.platform === "win32"}, () => {
+test.describe("Native AMD linker target registration", { skip: process.platform === "win32" }, () => {
   // Compile the actual patched function in both modes; fake registrations never load a driver.
   const patch = fs.readFileSync(path.join(__dirname, "../runtime/lld-native-targets.patch"), "utf8");
   const functionText = patch.split("\n").filter((line) => /^[ +]/.test(line) && !line.startsWith("+++"))
     .map((line) => line.slice(1)).join("\n").match(/static void initLLVM\(\) \{[\s\S]*?\n\}/)?.[0];
-  const amd = ["TargetInfo", "Target", "TargetMC", "AsmPrinter", "AsmParser"].map((name) => "LLVMInitializeAMDGPU" + name);
-  const all = ["Targets", "TargetMCs", "AsmPrinters", "AsmParsers"].map((name) => "InitializeAll" + name);
-  for (const specialized of [false, true]) {
-    for (const calls of [1, 2, 3, 4]) {
+  const amd = [ "TargetInfo", "Target", "TargetMC", "AsmPrinter", "AsmParser" ].map((name) => "LLVMInitializeAMDGPU" + name);
+  const all = [ "Targets", "TargetMCs", "AsmPrinters", "AsmParsers" ].map((name) => "InitializeAll" + name);
+  for (const specialized of [ false, true ]) {
+    for (const calls of [ 1, 2, 3, 4 ]) {
       test(`${specialized ? "native AMD" : "unchanged general"} mode registers only its own targets on ${calls} calls`, (t) => {
         assert.ok(functionText, "Missing patched original initializer");
         const directory = tempDir(t, "mom-lld-targets-");
@@ -28,10 +28,10 @@ test.describe("Native AMD linker target registration", {skip: process.platform =
           names.map((_, i) => `if(counts[${i}]!=${calls})return 86;`).join("") + "return 0;}\n";
         const source = path.join(directory, "registry.cpp"), executable = path.join(directory, "registry");
         fs.writeFileSync(source, code);
-        const build = spawnSync(process.env["CXX"] || "c++", ["-std=c++17", "-O2", "-DNDEBUG", "-Wall", "-Wextra", "-Werror",
-          ...(specialized ? ["-DMOM_NATIVE_LLD_AMDGPU_ONLY"] : []), source, "-o", executable], {encoding: "utf8", timeout: 30000});
+        const build = spawnSync(process.env["CXX"] || "c++", [ "-std=c++17", "-O2", "-DNDEBUG", "-Wall", "-Wextra", "-Werror",
+          ...(specialized ? [ "-DMOM_NATIVE_LLD_AMDGPU_ONLY" ] : []), source, "-o", executable ], { encoding: "utf8", timeout: 30000 });
         assert.equal(build.status, 0, build.error?.message || build.stderr);
-        const run = spawnSync(executable, [], {encoding: "utf8", timeout: 5000});
+        const run = spawnSync(executable, [], { encoding: "utf8", timeout: 5000 });
         assert.equal(run.status, 0, run.error?.message || run.stderr);
       });
     }
@@ -42,15 +42,17 @@ test.describe("Native in-process ELF linker SDK admission", () => {
   /** @param {import('node:test').TestContext} t */
   function sdk(t) {
     const root = tempDir(t, "mom-lld-inputs-");
-    for (const name of ["include/lld/Common", "lib/cmake/lld"]) {fs.mkdirSync(path.join(root, name), {recursive: true});}
+    for (const name of [ "include/lld/Common", "lib/cmake/lld" ]) { fs.mkdirSync(path.join(root, name), { recursive: true }); }
     fs.writeFileSync(path.join(root, "include/lld/Common/Driver.h"), "fixture\n");
     fs.writeFileSync(path.join(root, "lib/cmake/lld/LLDConfigVersion.cmake"), 'set(PACKAGE_VERSION "21.1.8")\n');
-    for (const name of ["ELF", "Common"]) {fs.writeFileSync(path.join(root, "lib", `liblld${name}.a`), "!<arch>\n");}
+    for (const name of [ "ELF", "Common" ]) {
+      fs.writeFileSync(path.join(root, "lib", `liblld${name}.a`), "!<arch>\n");
+    }
     return root;
   }
-  test("the original primitive has no additional SDK requirement", () => {assert.deepEqual(lldInputs(undefined, "21.1.8"), []);});
+  test("the original primitive has no additional SDK requirement", () => { assert.deepEqual(lldInputs(undefined, "21.1.8"), []); });
   test("matching self-contained archives are explicit link inputs", (t) => {
-    const root = sdk(t); assert.deepEqual(lldInputs(root, "21.1.8"), ["ELF", "Common"].map((name) => path.join(root, "lib", `liblld${name}.a`)));
+    const root = sdk(t); assert.deepEqual(lldInputs(root, "21.1.8"), [ "ELF", "Common" ].map((name) => path.join(root, "lib", `liblld${name}.a`)));
   });
   test("linker SDK admission never loads entire archives to inspect eight-byte signatures", (t) => {
     const root = sdk(t);
@@ -58,40 +60,40 @@ test.describe("Native in-process ELF linker SDK admission", () => {
       assert.equal(file, path.join(root, "lib/cmake/lld/LLDConfigVersion.cmake"));
       return 'set(PACKAGE_VERSION "21.1.8")\n';
     });
-    try {assert.equal(lldInputs(root, "21.1.8").length, 2);} finally {t.mock.restoreAll();}
+    try { assert.equal(lldInputs(root, "21.1.8").length, 2); } finally { t.mock.restoreAll(); }
   });
-  test("relative SDK roots cannot depend on the caller's working directory", () => {assert.throws(() => lldInputs("relative", "21.1.8"), /absolute/);});
-  for (const file of ["include/lld/Common/Driver.h", "lib/liblldELF.a", "lib/liblldCommon.a", "lib/cmake/lld/LLDConfigVersion.cmake"]) {
+  test("relative SDK roots cannot depend on the caller's working directory", () => { assert.throws(() => lldInputs("relative", "21.1.8"), /absolute/); });
+  for (const file of [ "include/lld/Common/Driver.h", "lib/liblldELF.a", "lib/liblldCommon.a", "lib/cmake/lld/LLDConfigVersion.cmake" ]) {
     test(`missing ${file} fails closed`, (t) => {
       const root = sdk(t); fs.unlinkSync(path.join(root, file)); assert.throws(() => lldInputs(root, "21.1.8"), /matching LLVM/);
     });
   }
-  for (const version of ["20.1.8", "21.0.8", "21.1.7"]) {
-    test(`mixed LLVM version ${version} is rejected`, (t) => {assert.throws(() => lldInputs(sdk(t), version), /matching LLVM/);});
+  for (const version of [ "20.1.8", "21.0.8", "21.1.7" ]) {
+    test(`mixed LLVM version ${version} is rejected`, (t) => { assert.throws(() => lldInputs(sdk(t), version), /matching LLVM/); });
   }
   /** @type {Array<[string, string]>} */
-  const invalidArchives = [["thin", "!<thin>\n"], ["ELF shared object", "\x7fELF"], ["empty", ""]];
-  for (const [name, signature] of invalidArchives) {
+  const invalidArchives = [[ "thin", "!<thin>\n" ], [ "ELF shared object", "\x7fELF" ], [ "empty", "" ]];
+  for (const [ name, signature ] of invalidArchives) {
     test(`non-self-contained ${name} archive is rejected`, (t) => {
       const root = sdk(t); fs.writeFileSync(path.join(root, "lib/liblldELF.a"), signature);
       assert.throws(() => lldInputs(root, "21.1.8"), /static ELF\/Common/);
     });
   }
   test("importing SDK validation cannot start a compiler or implicitly run a GPU", () => {
-    const result = spawnSync(process.execPath, ["-e", 'require("./scripts/native-jit-link")'],
-      {cwd: path.join(__dirname, ".."), encoding: "utf8", timeout: 5000,
-        env: {...process.env, LLVM_CONFIG: "/unavailable", MOM_AOT_LLD_ROOT: "/unavailable"}});
+    const result = spawnSync(process.execPath, [ "-e", 'require("./scripts/native-jit-link")' ],
+      { cwd: path.join(__dirname, ".."), encoding: "utf8", timeout: 5000,
+        env: { ...process.env, LLVM_CONFIG: "/unavailable", MOM_AOT_LLD_ROOT: "/unavailable" }});
     assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout, ""); assert.equal(result.stderr, "");
   });
   test("importing the AMD qualification helper never starts its build or workload", () => {
-    const result = spawnSync(process.execPath, ["-e", 'require("./tests/tools/probe-native-amdgpu")'],
-      {cwd: path.join(__dirname, ".."), encoding: "utf8", timeout: 5000,
-        env: {...process.env, LLVM_CONFIG: "/unavailable", PATH: "/unavailable"}});
+    const result = spawnSync(process.execPath, [ "-e", 'require("./tests/tools/probe-native-amdgpu")' ],
+      { cwd: path.join(__dirname, ".."), encoding: "utf8", timeout: 5000,
+        env: { ...process.env, LLVM_CONFIG: "/unavailable", PATH: "/unavailable" }});
     assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout, ""); assert.equal(result.stderr, "");
   });
   test("AMD qualification requires explicit source and build inputs before invoking tools", () => {
-    const result = spawnSync(process.execPath, [path.join(__dirname, "./tools/probe-native-amdgpu.js")],
-      {encoding: "utf8", timeout: 5000, env: {...process.env, LLVM_CONFIG: "/unavailable", PATH: "/unavailable"}});
+    const result = spawnSync(process.execPath, [ path.join(__dirname, "./tools/probe-native-amdgpu.js") ],
+      { encoding: "utf8", timeout: 5000, env: { ...process.env, LLVM_CONFIG: "/unavailable", PATH: "/unavailable" }});
     assert.equal(result.status, 1); assert.equal(result.stdout, ""); assert.match(result.stderr, /Usage \(Linux\)/);
     assert.doesNotMatch(result.stderr, /ENOENT|spawn/);
   });
@@ -121,8 +123,8 @@ get_target_property(local_links LLVMSupport LINK_LIBRARIES)
 get_target_property(interface_links LLVMSupport INTERFACE_LINK_LIBRARIES)
 file(WRITE "\${CMAKE_BINARY_DIR}/link-properties.txt" "\${local_links}\\n\${interface_links}\\n")
 `);
-    const cmakeBin = process.env["CMAKE"] || "cmake", configured = spawnSync(cmakeBin, ["-G", "Ninja", "-S", fixture, "-B", path.join(fixture, "build")],
-      {encoding: "utf8", timeout: 30000});
+    const cmakeBin = process.env["CMAKE"] || "cmake", configured = spawnSync(cmakeBin, [ "-G", "Ninja", "-S", fixture, "-B", path.join(fixture, "build") ],
+      { encoding: "utf8", timeout: 30000 });
     assert.equal(configured.status, 0, configured.error?.message || configured.stdout + configured.stderr);
     const properties = fs.readFileSync(path.join(fixture, "build/link-properties.txt"), "utf8");
     assert.doesNotMatch(properties, /-Qoption,link,>-delayload:(?:shell32|ole32)\.dll/);
@@ -144,71 +146,71 @@ file(WRITE "\${CMAKE_BINARY_DIR}/link-properties.txt" "\${local_links}\\n\${inte
   });
 });
 
-test.describe("Native application-library load boundary", {skip: process.platform === "win32"}, () => {
-  const files = {directory: "", executable: ""};
+test.describe("Native application-library load boundary", { skip: process.platform === "win32" }, () => {
+  const files = { directory: "", executable: "" };
   test.before(() => {
     files.directory = fs.mkdtempSync(path.join(os.tmpdir(), "mom-driver-library-"));
     files.executable = path.join(files.directory, "boundary");
-    const result = spawnSync(process.env["CXX"] || "c++", ["-std=c++17", "-O2", "-DNDEBUG", "-Wall", "-Wextra", "-Werror",
-      path.join(__dirname, "native/driver-library.cpp"), path.join(__dirname, "../runtime/driver-library.cpp"), "-o", files.executable],
-    {encoding: "utf8", timeout: 30000});
+    const result = spawnSync(process.env["CXX"] || "c++", [ "-std=c++17", "-O2", "-DNDEBUG", "-Wall", "-Wextra", "-Werror",
+      path.join(__dirname, "native/driver-library.cpp"), path.join(__dirname, "../runtime/driver-library.cpp"), "-o", files.executable ],
+    { encoding: "utf8", timeout: 30000 });
     assert.equal(result.status, 0, result.stderr);
   });
-  test.after(() => {if (files.directory) {fs.rmSync(files.directory, {recursive: true, force: true});}});
+  test.after(() => { if (files.directory) { fs.rmSync(files.directory, { recursive: true, force: true }); } });
   test("loader-spy failures stay observable under NDEBUG", () => {
-    for (const args of [["libcuda.so.1", "denied"], ["libOpenCL.so.1", "allowed"]]) {
-      const result = spawnSync(files.executable, args, {encoding: "utf8", timeout: 5000});
+    for (const args of [[ "libcuda.so.1", "denied" ], [ "libOpenCL.so.1", "allowed" ]]) {
+      const result = spawnSync(files.executable, args, { encoding: "utf8", timeout: 5000 });
       assert.equal(result.status, 86, result.stderr);
     }
   });
   test("rejected libraries provide consumable thread-local loader diagnostics without loading code", () => {
     const executable = path.join(files.directory, "error-contract");
-    const built = spawnSync(process.env["CXX"] || "c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+    const built = spawnSync(process.env["CXX"] || "c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
       path.join(__dirname, "native/driver-library-error.cpp"), path.join(__dirname, "../runtime/driver-library.cpp"),
-      "-Wl,--wrap=dlopen", "-Wl,--wrap=dlerror", "-Wl,--wrap=dlsym,--wrap=dlvsym", "-ldl", "-pthread", "-o", executable], {encoding: "utf8", timeout: 30000});
+      "-Wl,--wrap=dlopen", "-Wl,--wrap=dlerror", "-Wl,--wrap=dlsym,--wrap=dlvsym", "-ldl", "-pthread", "-o", executable ], { encoding: "utf8", timeout: 30000 });
     assert.equal(built.status, 0, built.stderr);
-    const run = spawnSync(executable, [], {encoding: "utf8", timeout: 5000});
+    const run = spawnSync(executable, [], { encoding: "utf8", timeout: 5000 });
     assert.equal(run.status, 0, run.stderr);
   });
-  const allowed = ["<self>", "libcuda.so.1", "libnvidia-ptxjitcompiler.so.1", "libnvidia-ml.so.1"];
-  const denied = ["", "libhsa-amd-aqlprofile64.so", "libhiprtc.so.7", "libamd_comgr.so.3", "libamdhip64.so.7", "libLLVM.so.21",
+  const allowed = [ "<self>", "libcuda.so.1", "libnvidia-ptxjitcompiler.so.1", "libnvidia-ml.so.1" ];
+  const denied = [ "", "libhsa-amd-aqlprofile64.so", "libhiprtc.so.7", "libamd_comgr.so.3", "libamdhip64.so.7", "libLLVM.so.21",
     "mom.node", "/tmp/libcuda.so.1", "../libcuda.so.1", "libcuda.so", "libcuda.so.1.extra", "libCUDA.so.1",
-    "/tmp/libnvidia-ml.so.1", "libnvidia-ml.so"];
-  for (const name of [...allowed, ...denied]) {
+    "/tmp/libnvidia-ml.so.1", "libnvidia-ml.so" ];
+  for (const name of [ ...allowed, ...denied ]) {
     test(`${JSON.stringify(name)} is ${allowed.includes(name) ? "forwarded unchanged" : "rejected before loader access"}`, () => {
-      const result = spawnSync(files.executable, [name, allowed.includes(name) ? "allowed" : "denied"], {encoding: "utf8", timeout: 5000});
+      const result = spawnSync(files.executable, [ name, allowed.includes(name) ? "allowed" : "denied" ], { encoding: "utf8", timeout: 5000 });
       assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout, "");
     });
   }
   test.describe("Level Zero system GPU driver identities", () => {
-    const intel = ["libze_intel_gpu.so.1", "libze_intel_gpu_legacy1.so.1"];
-    for (const name of [...intel, "libze_loader.so.1", "libze_intel_npu.so.1", "libze_intel_vpu.so.1",
+    const intel = [ "libze_intel_gpu.so.1", "libze_intel_gpu_legacy1.so.1" ];
+    for (const name of [ ...intel, "libze_loader.so.1", "libze_intel_npu.so.1", "libze_intel_vpu.so.1",
       "libze_intel_gpu.so", "libze_intel_gpu.so.1.extra", "libZE_intel_gpu.so.1", "/tmp/libze_intel_gpu.so.1",
-      "../libze_intel_gpu.so.1", "/usr/lib/libze_intel_gpu.so.1", "libur_adapter_level_zero.so.0"]) {
+      "../libze_intel_gpu.so.1", "/usr/lib/libze_intel_gpu.so.1", "libur_adapter_level_zero.so.0" ]) {
       test(`${name} is ${intel.includes(name) ? "forwarded unchanged" : "rejected"}`, () => {
-        const result = spawnSync(files.executable, [name, intel.includes(name) ? "allowed" : "denied"], {encoding: "utf8", timeout: 5000});
+        const result = spawnSync(files.executable, [ name, intel.includes(name) ? "allowed" : "denied" ], { encoding: "utf8", timeout: 5000 });
         assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout, "");
       });
     }
   });
   test.describe("OpenCL system GPU ICD identities", () => {
-    const drivers = ["libigdrcl.so", "libigdrcl_legacy1.so", "libnvidia-opencl.so.1",
-      "libamdocl64.so", "libamdocl64.so.2", "libRusticlOpenCL.so.1"];
+    const drivers = [ "libigdrcl.so", "libigdrcl_legacy1.so", "libnvidia-opencl.so.1",
+      "libamdocl64.so", "libamdocl64.so.2", "libRusticlOpenCL.so.1" ];
     for (const name of drivers) {
       test(`${name} supports SONAME and OS-library ICD registry paths`, () => {
-        for (const prefix of ["", "/usr/lib/x86_64-linux-gnu/intel-opencl/", "/usr/lib64/", "/lib/", "/lib64/"]) {
-          const result = spawnSync(files.executable, [prefix + name, "allowed"], {encoding: "utf8", timeout: 5000});
+        for (const prefix of [ "", "/usr/lib/x86_64-linux-gnu/intel-opencl/", "/usr/lib64/", "/lib/", "/lib64/" ]) {
+          const result = spawnSync(files.executable, [ prefix + name, "allowed" ], { encoding: "utf8", timeout: 5000 });
           assert.equal(result.status, 0, result.stderr);
         }
       });
     }
-    for (const name of ["/tmp/libigdrcl.so", "../libigdrcl.so", "/opt/sdk/libigdrcl.so",
+    for (const name of [ "/tmp/libigdrcl.so", "../libigdrcl.so", "/opt/sdk/libigdrcl.so",
       "/usr/lib/../tmp/libigdrcl.so", "/usr/lib/./libigdrcl.so", "/usr/lib//libigdrcl.so",
       "/usr/lib/a\n/libigdrcl.so", "/usr/lib/a\\b/libigdrcl.so",
       "libigdrcl.so.extra", "libIGDRCL.so", "libOpenCL.so.1", "libintelocl.so",
-      "libur_adapter_opencl.so.0", "/usr/lib/libLLVM.so.21"]) {
+      "libur_adapter_opencl.so.0", "/usr/lib/libLLVM.so.21" ]) {
       test(`${name} cannot turn the ICD exception into an application/plugin loader`, () => {
-        const result = spawnSync(files.executable, [name, "denied"], {encoding: "utf8", timeout: 5000});
+        const result = spawnSync(files.executable, [ name, "denied" ], { encoding: "utf8", timeout: 5000 });
         assert.equal(result.status, 0, result.stderr);
       });
     }
@@ -216,25 +218,26 @@ test.describe("Native application-library load boundary", {skip: process.platfor
       const cpuPath = "/opt/intel/oneapi/redist/lib/libintelocl.so";
       /** @param {string} name @param {boolean} expected @param {string} [optIn] */
       const invoke = (name, expected, optIn) => {
-        const env = {...process.env};
+        const env = { ...process.env };
         delete env["MOM_REQUIRE_PORTABLE_CPU_TESTS"];
-        if (optIn !== undefined) {env["MOM_REQUIRE_PORTABLE_CPU_TESTS"] = optIn;}
-        const result = spawnSync(files.executable, [name, expected ? "allowed" : "denied"],
-          {encoding: "utf8", timeout: 5000, env});
+        if (optIn !== undefined) { env["MOM_REQUIRE_PORTABLE_CPU_TESTS"] = optIn; }
+        const result = spawnSync(files.executable, [ name, expected ? "allowed" : "denied" ],
+          { encoding: "utf8", timeout: 5000, env });
         assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout, "");
       };
       invoke(cpuPath, false);
       invoke(cpuPath, true, "1");
-      for (const value of ["", "0", "true", "01", "1 "]) {invoke(cpuPath, false, value);}
-      for (const name of ["libintelocl.so", "/opt/intel/oneapi/redist/lib/libintelocl.so.2026.22.10.0",
-        "/opt/intel/oneapi/compiler/latest/lib/libintelocl.so", "/opt/intel/oneapi/redist/lib/../lib/libintelocl.so"]) {
+      for (const value of [ "", "0", "true", "01", "1 " ]) { invoke(cpuPath, false, value); }
+      for (const name of [ "libintelocl.so", "/opt/intel/oneapi/redist/lib/libintelocl.so.2026.22.10.0",
+        "/opt/intel/oneapi/compiler/latest/lib/libintelocl.so",
+        "/opt/intel/oneapi/redist/lib/../lib/libintelocl.so" ]) {
         invoke(name, false, "1");
       }
     });
   });
 });
 
-test.describe("Windows OpenCL loader portable-CPU opt-in (mock Win32 loader)", {skip: process.platform === "win32"}, () => {
+test.describe("Windows OpenCL loader portable-CPU opt-in (mock Win32 loader)", { skip: process.platform === "win32" }, () => {
   test("only the standalone Intel CPU ICD install path is added by the exact opt-in", (t) => {
     const directory = tempDir(t, "mom-windows-opencl-policy-");
     const windowsHeader = path.join(directory, "windows.h"), source = path.join(directory, "policy.cpp"), executable = path.join(directory, "policy");
@@ -292,40 +295,41 @@ int main(int argc, char** argv) {
   return 0;
 }
 `);
-    const built = spawnSync(process.env["CXX"] || "c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
-      "-I", directory, "-I", path.join(__dirname, ".."), source, "-o", executable], {encoding: "utf8", timeout: 30000});
+    const built = spawnSync(process.env["CXX"] || "c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+      "-I", directory, "-I", path.join(__dirname, ".."), source, "-o", executable ],
+    { encoding: "utf8", timeout: 30000 });
     assert.equal(built.status, 0, built.error?.message || built.stderr);
     /** @param {string} name @param {boolean} expected @param {string} [optIn] */
     const invoke = (name, expected, optIn) => {
-      const env = {...process.env};
+      const env = { ...process.env };
       delete env["MOM_REQUIRE_PORTABLE_CPU_TESTS"];
-      if (optIn !== undefined) {env["MOM_REQUIRE_PORTABLE_CPU_TESTS"] = optIn;}
-      const result = spawnSync(executable, [name, expected ? "allowed" : "denied"], {encoding: "utf8", timeout: 5000, env});
+      if (optIn !== undefined) { env["MOM_REQUIRE_PORTABLE_CPU_TESTS"] = optIn; }
+      const result = spawnSync(executable, [ name, expected ? "allowed" : "denied" ], { encoding: "utf8", timeout: 5000, env });
       assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout, "");
     };
     const cpu = "C:\\Program Files (x86)\\Common Files\\Intel\\Shared Libraries\\bin\\intelocl64.dll";
     invoke(cpu, false); invoke(cpu, true, "1");
-    for (const value of ["", "0", "true", "01", "1 "]) {invoke(cpu, false, value);}
-    for (const name of ["C:\\Temp\\intelocl64.dll", "C:\\Program Files (x86)\\Common Files\\Intel\\Shared Libraries evil\\bin\\intelocl64.dll",
-      "C:\\Program Files (x86)\\Common Files\\Intel\\Shared Libraries\\bin\\..\\intelocl64.dll"]) {invoke(name, false, "1");}
+    for (const value of [ "", "0", "true", "01", "1 " ]) { invoke(cpu, false, value); }
+    for (const name of [ "C:\\Temp\\intelocl64.dll", "C:\\Program Files (x86)\\Common Files\\Intel\\Shared Libraries evil\\bin\\intelocl64.dll",
+      "C:\\Program Files (x86)\\Common Files\\Intel\\Shared Libraries\\bin\\..\\intelocl64.dll" ]) { invoke(name, false, "1"); }
     invoke("intelocl64.dll", true); invoke("intelocl64.dll", true, "1");
     invoke("nvcuda.dll", true); invoke("C:\\Windows\\System32\\nvcuda.dll", true);
   });
 });
 
 test.describe("Native static ROCm SDK admission", () => {
-  const names = ["amdhip64", "hiprtc", "amd_comgr", "hsakmt-staticdrm", "elf", "drm_amdgpu", "drm", "numa"];
+  const names = [ "amdhip64", "hiprtc", "amd_comgr", "hsakmt-staticdrm", "elf", "drm_amdgpu", "drm", "numa" ];
   /** @param {import('node:test').TestContext} t */
   function sdk(t) {
     const root = tempDir(t, "mom-rocm-inputs-");
-    for (const name of ["include/hip", "lib/cmake/hsa-runtime64"]) {fs.mkdirSync(path.join(root, name), {recursive: true});}
-    for (const name of ["hip_runtime_api.h", "hiprtc.h"]) {fs.writeFileSync(path.join(root, "include/hip", name), "fixture\n");}
-    for (const name of [...names, "hsa-runtime64"]) {fs.writeFileSync(path.join(root, "lib", `lib${name}.a`), "!<arch>\n");}
+    for (const name of [ "include/hip", "lib/cmake/hsa-runtime64" ]) { fs.mkdirSync(path.join(root, name), { recursive: true }); }
+    for (const name of [ "hip_runtime_api.h", "hiprtc.h" ]) { fs.writeFileSync(path.join(root, "include/hip", name), "fixture\n"); }
+    for (const name of [ ...names, "hsa-runtime64" ]) { fs.writeFileSync(path.join(root, "lib", `lib${name}.a`), "!<arch>\n"); }
     fs.writeFileSync(path.join(root, "lib/cmake/hsa-runtime64/hsacore.so.link"), "hsa_signal_load_acquire = hsa_signal_load_scacquire;\n");
     return root;
   }
   test("AMD requires an explicit absolute SDK prefix", () => {
-    for (const root of [undefined, "", "relative"]) {assert.throws(() => rocmInputs(root), /absolute/);}
+    for (const root of [ undefined, "", "relative" ]) { assert.throws(() => rocmInputs(root), /absolute/); }
   });
   test("all application dependencies are explicit self-contained archives", (t) => {
     const root = sdk(t), inputs = rocmInputs(root);
@@ -334,30 +338,30 @@ test.describe("Native static ROCm SDK admission", () => {
   });
   test("HSA is retained exactly once with its original alias script", (t) => {
     const root = sdk(t), inputs = rocmInputs(root), hsa = path.join(root, "lib/libhsa-runtime64.a");
-    assert.equal([...inputs.libraries, ...inputs.links].filter((file) => file === hsa).length, 1);
-    assert.deepEqual(inputs.links, ["-Wl,--whole-archive", hsa, "-Wl,--no-whole-archive",
-      "-Wl," + path.join(root, "lib/cmake/hsa-runtime64/hsacore.so.link"), "-Wl,--export-dynamic-symbol=amdgpu_device_get_fd"]);
+    assert.equal([ ...inputs.libraries, ...inputs.links ].filter((file) => file === hsa).length, 1);
+    assert.deepEqual(inputs.links, [ "-Wl,--whole-archive", hsa, "-Wl,--no-whole-archive",
+      "-Wl," + path.join(root, "lib/cmake/hsa-runtime64/hsacore.so.link"), "-Wl,--export-dynamic-symbol=amdgpu_device_get_fd" ]);
   });
-  for (const file of ["include/hip/hip_runtime_api.h", "include/hip/hiprtc.h", "lib/libhiprtc.a", "lib/libhsa-runtime64.a", "lib/libamd_comgr.a"]) {
+  for (const file of [ "include/hip/hip_runtime_api.h", "include/hip/hiprtc.h", "lib/libhiprtc.a", "lib/libhsa-runtime64.a", "lib/libamd_comgr.a" ]) {
     test(`missing ${file} fails closed`, (t) => {
       const root = sdk(t); fs.unlinkSync(path.join(root, file)); assert.throws(() => rocmInputs(root), /static ROCm/);
     });
   }
-  for (const signature of ["!<thin>\n", "\x7fELF", "", "!<arch>"]) {
+  for (const signature of [ "!<thin>\n", "\x7fELF", "", "!<arch>" ]) {
     test(`non-archive signature ${JSON.stringify(signature)} cannot import an external component`, (t) => {
       const root = sdk(t); fs.writeFileSync(path.join(root, "lib/libhiprtc.a"), signature);
       assert.throws(() => rocmInputs(root), /static ROCm/);
     });
   }
-  for (const script of ["", 'INPUT("/tmp/untrusted.so")\n', "hsa_a = hsa_b;\nINCLUDE extra.ld\n"]) {
+  for (const script of [ "", 'INPUT("/tmp/untrusted.so")\n', "hsa_a = hsa_b;\nINCLUDE extra.ld\n" ]) {
     test(`HSA alias script rejects unexpected input ${JSON.stringify(script)}`, (t) => {
       const root = sdk(t); fs.writeFileSync(path.join(root, "lib/cmake/hsa-runtime64/hsacore.so.link"), script);
       assert.throws(() => rocmInputs(root), /HSA alias/);
     });
   }
   test("the HIP runtime lane refuses implicit execution before any device access", () => {
-    const result = spawnSync(process.execPath, [path.join(__dirname, "../scripts/native-sycl-inputs.js")],
-      {encoding: "utf8", timeout: 5000, env: {...process.env, MOM_AOT_SYCL_BACKEND: "hip", MOM_AOT_BUILD_ONLY: "0", PATH: "/unavailable"}});
+    const result = spawnSync(process.execPath, [ path.join(__dirname, "../scripts/native-sycl-inputs.js") ],
+      { encoding: "utf8", timeout: 5000, env: { ...process.env, MOM_AOT_SYCL_BACKEND: "hip", MOM_AOT_BUILD_ONLY: "0", PATH: "/unavailable" }});
     assert.equal(result.status, 1); assert.equal(result.stdout, ""); assert.match(result.stderr, /verify fresh ownership/);
     assert.doesNotMatch(result.stderr, /ENOENT|spawn/);
   });
@@ -368,49 +372,49 @@ test.describe("Native static ROCm SDK admission", () => {
     const start = header.indexOf("class HiprtcApi {"), end = header.lastIndexOf("} // namespace mom");
     assert.ok(start > 0 && end > start);
     fs.writeFileSync(path.join(root, "hiprtc-contract.inc"), `#include "${path.resolve(__dirname, "../sycl/rtc-program.h")}"\nnamespace mom {\n` + header.slice(start, end) + "}\n");
-    for (const mode of ["static", "engineering"]) {
+    for (const mode of [ "static", "engineering" ]) {
       const executable = path.join(root, mode);
-      const compiled = spawnSync(process.env["CXX"] || "c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
-        ...(mode === "static" ? ["-DMOM_STATIC_HIPRTC"] : []), "-I", root, path.join(__dirname, "native/hiprtc-static.cpp"), "-o", executable],
-      {encoding: "utf8", timeout: 30000});
+      const compiled = spawnSync(process.env["CXX"] || "c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+        ...(mode === "static" ? [ "-DMOM_STATIC_HIPRTC" ] : []), "-I", root, path.join(__dirname, "native/hiprtc-static.cpp"), "-o", executable ],
+      { encoding: "utf8", timeout: 30000 });
       assert.equal(compiled.status, 0, compiled.stderr);
-      const result = spawnSync(executable, [], {encoding: "utf8", timeout: 5000});
+      const result = spawnSync(executable, [], { encoding: "utf8", timeout: 5000 });
       assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout, "");
     }
   });
   test("importing or invoking the HIPRTC fixture without inputs cannot build or execute a workload", () => {
-    for (const args of [["-e", 'require("./tests/tools/probe-native-hiprtc")'], [path.join(__dirname, "./tools/probe-native-hiprtc.js")]]) {
-      const result = spawnSync(process.execPath, args, {cwd: path.join(__dirname, ".."), encoding: "utf8", timeout: 5000,
-        env: {...process.env, PATH: "/unavailable"}});
+    for (const args of [[ "-e", 'require("./tests/tools/probe-native-hiprtc")' ], [ path.join(__dirname, "./tools/probe-native-hiprtc.js") ]]) {
+      const result = spawnSync(process.execPath, args, { cwd: path.join(__dirname, ".."), encoding: "utf8", timeout: 5000,
+        env: { ...process.env, PATH: "/unavailable" }});
       assert.equal(result.status, args[0] === "-e" ? 0 : 1);
       assert.equal(result.stdout, ""); assert.doesNotMatch(result.stderr, /ENOENT|spawn/);
-      if (args[0] !== "-e") {assert.match(result.stderr, /Usage \(Linux\)/);}
+      if (args[0] !== "-e") { assert.match(result.stderr, /Usage \(Linux\)/); }
     }
   });
 });
 
-test.describe("Native process-wide compiler gate", {skip: process.platform === "win32"}, () => {
-  const files = {directory: "", executable: ""};
+test.describe("Native process-wide compiler gate", { skip: process.platform === "win32" }, () => {
+  const files = { directory: "", executable: "" };
   test.before(() => {
     files.directory = fs.mkdtempSync(path.join(os.tmpdir(), "mom-compiler-gate-"));
     files.executable = path.join(files.directory, "gate");
-    const result = spawnSync(process.env["CXX"] || "c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread",
-      path.join(__dirname, "native/compiler-gate.cpp"), path.join(__dirname, "../runtime/compiler-gate.cpp"), "-o", files.executable],
-    {encoding: "utf8", timeout: 30000});
+    const result = spawnSync(process.env["CXX"] || "c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread",
+      path.join(__dirname, "native/compiler-gate.cpp"), path.join(__dirname, "../runtime/compiler-gate.cpp"), "-o", files.executable ],
+    { encoding: "utf8", timeout: 30000 });
     assert.equal(result.status, 0, result.stderr);
   });
-  test.after(() => {if (files.directory) {fs.rmSync(files.directory, {recursive: true, force: true});}});
-  for (const mode of ["nest", "throw", "threads"]) {
-    for (const count of [1, 2, 8]) {
+  test.after(() => { if (files.directory) { fs.rmSync(files.directory, { recursive: true, force: true }); } });
+  for (const mode of [ "nest", "throw", "threads" ]) {
+    for (const count of [ 1, 2, 8 ]) {
       test(`${mode} (${count}) preserves recursion, exclusion and release`, () => {
-        const result = spawnSync(files.executable, [mode, String(count)], {encoding: "utf8", timeout: 5000});
+        const result = spawnSync(files.executable, [ mode, String(count) ], { encoding: "utf8", timeout: 5000 });
         assert.equal(result.status, 0, result.stderr); assert.equal(result.signal, null);
       });
     }
   }
   test("all four public SYCL transformation entries acquire and unwind the same native-only gate", () => {
     const patch = fs.readFileSync(path.join(__dirname, "../runtime/adaptivecpp-jit.patch"), "utf8");
-    for (const entry of ["partialTransformation", "fullTransformation", "prepareIR", "translatePreparedIR"]) {
+    for (const entry of [ "partialTransformation", "fullTransformation", "prepareIR", "translatePreparedIR" ]) {
       assert.match(patch, new RegExp(`bool LLVMToBackendTranslator::${entry}[^\\n]*\\{\\n` +
         String.raw`\+#ifdef ACPP_STATIC_RUNTIME\n\+  mom_native_compiler_lock\(\);\n\+  auto compilerGuard = llvm::make_scope_exit\(mom_native_compiler_unlock\);\n\+  resetStaticCompilerOptions\(\);`));
     }
@@ -428,24 +432,24 @@ test.describe("Native process-wide compiler gate", {skip: process.platform === "
     assert.equal((patch.match(/make_scope_exit\(mom_native_compiler_unlock\)/g) || []).length, 2);
   });
   test("every static GPU/compiler proof links the same gate implementation", () => {
-    for (const file of ["../scripts/native-gpu-build.js", "../scripts/native-sycl-inputs.js", "tools/probe-native-amdgpu.js",
-      "tools/probe-native-ptx.js", "tools/probe-native-hiprtc.js"]) {
+    for (const file of [ "../scripts/native-gpu-build.js", "../scripts/native-sycl-inputs.js", "tools/probe-native-amdgpu.js",
+      "tools/probe-native-ptx.js", "tools/probe-native-hiprtc.js" ]) {
       assert.match(fs.readFileSync(path.join(__dirname, file), "utf8"), /runtime\/compiler-gate\.cpp/);
     }
   });
 });
 
-test.describe("Native ROCm self-symbol preservation", {skip: process.platform !== "linux"}, () => {
+test.describe("Native ROCm self-symbol preservation", { skip: process.platform !== "linux" }, () => {
   test("one narrow self export survives GC without admitting an application shared library", (t) => {
     const directory = tempDir(t, "mom-drm-self-");
     const link = "-Wl,--export-dynamic-symbol=amdgpu_device_get_fd";
-    for (const exported of [false, true]) {
+    for (const exported of [ false, true ]) {
       const executable = path.join(directory, exported ? "after" : "before");
-      const result = spawnSync(process.env["CXX"] || "c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-ffunction-sections",
-        path.join(__dirname, "native/drm-self-export.cpp"), "-Wl,--gc-sections", ...(exported ? [link] : []), "-ldl", "-o", executable],
-      {encoding: "utf8", timeout: 30000});
+      const result = spawnSync(process.env["CXX"] || "c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-ffunction-sections",
+        path.join(__dirname, "native/drm-self-export.cpp"), "-Wl,--gc-sections", ...(exported ? [ link ] : []), "-ldl", "-o", executable ],
+      { encoding: "utf8", timeout: 30000 });
       assert.equal(result.status, 0, result.stderr);
-      const ran = spawnSync(executable, ["probe"], {encoding: "utf8", timeout: 5000});
+      const ran = spawnSync(executable, [ "probe" ], { encoding: "utf8", timeout: 5000 });
       assert.equal(ran.status, exported ? 0 : 3, ran.stderr);
     }
   });

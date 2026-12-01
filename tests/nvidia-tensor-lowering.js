@@ -3,16 +3,16 @@
 // and their PearlHash and Octopus callers, using the actual sources rather than copied asm.
 const assert = require("node:assert/strict");
 const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
-const {spawnSync} = require("node:child_process"), test = require("node:test");
-const {extractCppBlock} = require("./common/cpp-source");
+const { spawnSync } = require("node:child_process"), test = require("node:test");
+const { extractCppBlock } = require("./common/cpp-source");
 const clang = "clang++-21", llc = "llc-21";
 const ptxas = process.env["MOM_PEARL_PTXAS"] || "/usr/local/cuda-12.6/bin/ptxas";
-const available = [clang, llc].every(command => spawnSync(command, ["--version"], {timeout: 5000}).status === 0);
-const assemblerAvailable = spawnSync(ptxas, ["--version"], {timeout: 5000}).status === 0;
+const available = [ clang, llc ].every(command => spawnSync(command, [ "--version" ], { timeout: 5000 }).status === 0);
+const assemblerAvailable = spawnSync(ptxas, [ "--version" ], { timeout: 5000 }).status === 0;
 const source = (/** @type {string} */ file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8");
 /** @param {string} command @param {string[]} argv */
 function run(command, argv) {
-  const result = spawnSync(command, argv, {encoding: "utf8", timeout: 30000, maxBuffer: 4 * 1024 * 1024});
+  const result = spawnSync(command, argv, { encoding: "utf8", timeout: 30000, maxBuffer: 4 * 1024 * 1024 });
   assert.ifError(result.error); assert.equal(result.signal, null); assert.equal(result.status, 0, result.stderr);
 }
 
@@ -20,8 +20,8 @@ function run(command, argv) {
 function scratchDirectory(name) {
   const retained = process.env["MOM_PEARL_LOWERING_OUTPUT"];
   const output = retained ? path.resolve(retained + "-" + name) : fs.mkdtempSync(path.join(os.tmpdir(), "nvidia-tensor-" + name + "-"));
-  if (retained) {fs.mkdirSync(output, {mode: 0o700});}
-  return {output, cleanup: () => {if (!retained) {fs.rmSync(output, {recursive: true, force: true});}}};
+  if (retained) { fs.mkdirSync(output, { mode: 0o700 }); }
+  return { output, cleanup: () => { if (!retained) { fs.rmSync(output, { recursive: true, force: true }); } } };
 }
 
 const header = () => source("sycl/nvidia-matrix.h");
@@ -49,7 +49,7 @@ test.describe("NVIDIA Tensor Core deferred JIT lowering", () => {
     const matrix = header(), tensor = source("sycl/pearlhash/tensor-search.inc");
     const dispatch = source("sycl/pearlhash/dispatch.inc"), octopus = source("sycl/octopus/matrix-search.inc");
     const target = extractCppBlock(matrix, "inline int ptx_target_sm(const int min_ptx)");
-    for (const query of ["compiler_backend", "target_vendor_id", "target_arch"]) {
+    for (const query of [ "compiler_backend", "target_vendor_id", "target_arch" ]) {
       assert.ok(target.includes(`jit::knows<query::${query}>() &&`));
     }
     assert.ok(target.includes("== jit::compiler_backend::ptx"));
@@ -61,7 +61,7 @@ test.describe("NVIDIA Tensor Core deferred JIT lowering", () => {
     assert.ok(extractCppBlock(matrix, "inline bool wmma_s8_target()").includes("has_int8_mma(ptx_target_sm(63))"));
     const f16Load = extractCppBlock(matrix, "[[gnu::always_inline]] inline void wmma_load_f16(uint32_t fragment[8], const uint32_t* const tile)");
     assert.ok(f16Load.includes("if (wmma_f16_target())") && f16Load.includes("reflect<PtxVersion>() >= 63"));
-    for (const variant of ["a.sync.aligned.m16n16k16.row", "a.sync.m16n16k16.row", "b.sync.aligned.m16n16k16.col", "b.sync.m16n16k16.col"]) {
+    for (const variant of [ "a.sync.aligned.m16n16k16.row", "a.sync.m16n16k16.row", "b.sync.aligned.m16n16k16.col", "b.sync.m16n16k16.col" ]) {
       assert.ok(f16Load.includes(`wmma.load.${variant}.shared.f16`), variant);
     }
     const s8Load = extractCppBlock(matrix, "[[gnu::always_inline]] inline void wmma_load_s8(uint32_t fragment[2], const uint32_t* const tile)");
@@ -78,8 +78,8 @@ test.describe("NVIDIA Tensor Core deferred JIT lowering", () => {
       .includes("if (wmma_f16_target())"));
     // PearlHash: one uniform route per JIT target, int8 first, an exact DP4A otherwise.
     const supports = extractCppBlock(tensor, "static bool pearlhash_tensor_search_supports(const Buffers& b, const int m, const int n,");
-    for (const term of ["b.proof_rows == kSquareAxis", "b.proof_cols == kSquareAxis", "rank <= 1024",
-      "rank % kPearlTensorDepth == 0", "k % rank == 0", "m % kPearlTensorBlock == 0", "n % kPearlTensorBlock == 0"]) {
+    for (const term of [ "b.proof_rows == kSquareAxis", "b.proof_cols == kSquareAxis", "rank <= 1024",
+      "rank % kPearlTensorDepth == 0", "k % rank == 0", "m % kPearlTensorBlock == 0", "n % kPearlTensorBlock == 0" ]) {
       assert.ok(supports.includes(term), term);
     }
     assert.match(dispatch, /cuda_matrix &&\s+pearlhash_tensor_search_supports\(b, m, n, k, rank\)\) \{\s+search_tensor\(/);
@@ -105,9 +105,10 @@ test.describe("NVIDIA Tensor Core deferred JIT lowering", () => {
     skip: available ? false : "LLVM21 clang/llc unavailable",
   }, () => {
     const matrix = header();
-    const blocks = ["struct PtxVersion", "inline int ptx_target_sm(const int min_ptx)", "inline bool wmma_f16_target()",
-      "inline bool wmma_s8_target()"].map(anchor => extractCppBlock(matrix, anchor));
-    const {output, cleanup} = scratchDirectory("reflection");
+    const blocks = [ "struct PtxVersion", "inline int ptx_target_sm(const int min_ptx)",
+      "inline bool wmma_f16_target()",
+      "inline bool wmma_s8_target()" ].map(anchor => extractCppBlock(matrix, anchor));
+    const { output, cleanup } = scratchDirectory("reflection");
     try {
       const cpp = path.join(output, "actual-predicate.cpp"), exe = path.join(output, "actual-predicate");
       fs.writeFileSync(cpp, reflectionMocks + `namespace mom::nvidia {
@@ -129,23 +130,23 @@ int main() {
   backend = 1; vendor = 0; assert(!wmma_f16_target() && !wmma_s8_target());
 }
 `);
-      run(clang, ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", cpp, "-o", exe]);
+      run(clang, [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", cpp, "-o", exe ]);
       run(exe, []);
-    } finally {cleanup();}
+    } finally { cleanup(); }
   });
   test("Actual block swizzle covers every block once and cache admission rejects malformed overrides", {
     skip: available ? false : "LLVM21 clang/llc unavailable",
   }, () => {
     const tensor = source("sycl/pearlhash/tensor-search.inc"), internal = source("sycl/lib-internal.h");
     const lines = (/** @type {RegExp} */ pattern) => (pattern.exec(tensor) ?? assert.fail(String(pattern)))[0];
-    const swizzle = [/const uint32_t g = static_cast<uint32_t>\(it\.get_group\(0\)\), area = super \* super;/,
-      /const uint32_t block_row = [^;]+;/, /const uint32_t block_col = [^;]+;/].map(lines).join("\n");
-    const admission = [/uint32_t super = static_cast<uint32_t>\(pearlhash_cuda_legacy_cache_block\(\) \/ 4\);/,
+    const swizzle = [ /const uint32_t g = static_cast<uint32_t>\(it\.get_group\(0\)\), area = super \* super;/,
+      /const uint32_t block_row = [^;]+;/, /const uint32_t block_col = [^;]+;/ ].map(lines).join("\n");
+    const admission = [ /uint32_t super = static_cast<uint32_t>\(pearlhash_cuda_legacy_cache_block\(\) \/ 4\);/,
       /if \(super < 2 \|\| blocks_h % super != 0 \|\| blocks_w % super != 0\)\s+super = 1;/,
-      /const uint32_t supers_w = blocks_w \/ super;/].map(lines).join("\n");
+      /const uint32_t supers_w = blocks_w \/ super;/ ].map(lines).join("\n");
     const cache = extractCppBlock(tensor, "static int pearlhash_cuda_legacy_cache_block()");
     const parser = extractCppBlock(internal, "inline bool mom_parse_env_ulong(const char* const name, unsigned long& out)");
-    const {output, cleanup} = scratchDirectory("contract");
+    const { output, cleanup } = scratchDirectory("contract");
     try {
       const cpp = path.join(output, "actual-contract.cpp"), exe = path.join(output, "actual-contract");
       fs.writeFileSync(cpp, `#include <cassert>
@@ -194,9 +195,9 @@ int main() {
   }
 }
 `);
-      run(clang, ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", cpp, "-o", exe]);
+      run(clang, [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", cpp, "-o", exe ]);
       run(exe, []);
-    } finally {cleanup();}
+    } finally { cleanup(); }
   });
   test("Actual fragment, grid and conversion helpers lower through SSCP at their PTX floors", {
     skip: available ? false : "LLVM21 clang/llc unavailable",
@@ -208,7 +209,7 @@ int main() {
     const grid = extractCppBlock(matrix, "[[gnu::always_inline]] inline void wmma_grid(const bool s8, uint32_t (&d)[R][C][8],");
     const convert = extractCppBlock(matrix, "[[gnu::always_inline]] inline void s8x4_to_f16x2(const uint32_t word, uint32_t& low,");
     assert.ok(grid.startsWith("template <int R, int C>"));
-    const {output, cleanup} = scratchDirectory("lowering");
+    const { output, cleanup } = scratchDirectory("lowering");
     try {
       /** @param {string} name @param {boolean} s8 @param {number} version @param {string} sm */
       const lower = (name, s8, version, sm) => {
@@ -239,21 +240,21 @@ extern "C" void probe(uint32_t *d, const uint32_t *a0, const uint32_t *a1, const
   mom::nvidia::s8x4_to_f16x2(word, halves[0], halves[1]);
 }
 `);
-        run(clang, ["-std=c++17", "-O3", "-S", "-emit-llvm", cpp, "-o", ir]);
+        run(clang, [ "-std=c++17", "-O3", "-S", "-emit-llvm", cpp, "-o", ir ]);
         fs.appendFileSync(ir, '\n!nvvm.annotations = !{!900}\n!900 = !{ptr @probe, !"kernel", i32 1}\n');
-        run(llc, ["--mtriple=nvptx64-nvidia-cuda", "--march=nvptx64", "--frame-pointer=none",
-          "--mattr=+ptx" + version, "--mcpu=" + sm, "-O3", "-o", ptx, ir]);
+        run(llc, [ "--mtriple=nvptx64-nvidia-cuda", "--march=nvptx64", "--frame-pointer=none",
+          "--mattr=+ptx" + version, "--mcpu=" + sm, "-O3", "-o", ptx, ir ]);
         const emitted = fs.readFileSync(ptx, "utf8");
         assert.ok(emitted.includes(".target " + sm) && emitted.includes(".version " + (version / 10).toFixed(1)));
         assert.ok(!emitted.includes(".local"), "fragments must stay in registers");
         if (assemblerAvailable) {
-          const result = spawnSync(ptxas, ["-arch=" + sm, ptx, "-o", path.join(output, name + ".cubin")],
-            {encoding: "utf8", timeout: 30000, maxBuffer: 4 * 1024 * 1024});
+          const result = spawnSync(ptxas, [ "-arch=" + sm, ptx, "-o", path.join(output, name + ".cubin") ],
+            { encoding: "utf8", timeout: 30000, maxBuffer: 4 * 1024 * 1024 });
           assert.ifError(result.error); assert.equal(result.signal, null); assert.equal(result.status, 0, result.stderr);
         }
         return emitted;
       };
-      for (const version of [60, 63, 64]) {
+      for (const version of [ 60, 63, 64 ]) {
         const aligned = version >= 63 ? ".aligned" : "";
         const emitted = lower("f16-" + version, false, version, "sm_70");
         assert.equal(emitted.split(`wmma.load.a.sync${aligned}.m16n16k16.row.shared.f16`).length - 1, 2);
@@ -269,8 +270,8 @@ extern "C" void probe(uint32_t *d, const uint32_t *a0, const uint32_t *a1, const
       assert.equal(emitted.split("wmma.load.b.sync.aligned.m16n16k16.col.shared.s8").length - 1, 2);
       assert.equal(emitted.split("wmma.mma.sync.aligned.m16n16k16.row.col.s32.s8.s8.s32").length - 1, 4);
       assert.ok(!emitted.includes(".f16 "));
-      if (!assemblerAvailable) {console.log("CUDA12.6 ptxas unavailable: LLVM-only result, not assembler qualification");}
-    } finally {cleanup();}
+      if (!assemblerAvailable) { console.log("CUDA12.6 ptxas unavailable: LLVM-only result, not assembler qualification"); }
+    } finally { cleanup(); }
   });
   test("The int8 to FP16 byte-permute conversion is exact for every byte", () => {
     // Model prmt.b32 (default mode) and sub.rn.f16x2 on the actual selector and bias constants.
@@ -294,7 +295,7 @@ extern "C" void probe(uint32_t *d, const uint32_t *a0, const uint32_t *a1, const
     // Distinct bytes check the element order too: word byte i must land in half i of (low, high).
     const signed = (/** @type {number} */ value) => ((value + 128) & 255) - 128;
     for (let x = -128; x < 128; ++x) {
-      const elements = [x, signed(x + 1), signed(x + 85), signed(x + 170)];
+      const elements = [ x, signed(x + 1), signed(x + 85), signed(x + 170) ];
       const word = (elements.reduce((packed, value, index) => packed | ((value & 255) << (8 * index)), 0) ^ 0x80808080) >>> 0;
       // Element i is half i % 2 of the low word (i < 2) or the high word.
       elements.forEach((element, index) => {

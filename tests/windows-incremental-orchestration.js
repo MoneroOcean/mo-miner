@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const {spawnSync} = require("node:child_process");
+const { spawnSync } = require("node:child_process");
 const test = require("node:test");
 
 const repo = path.resolve(__dirname, "..");
@@ -15,14 +15,14 @@ const oneapi = fs.readFileSync(path.join(scripts, "build-windows.ps1"), "utf8");
 // Run a PowerShell driver and return its stdout; the test fails unless the driver exits 0.
 /** @param {string} driver @param {string} [cwd] */
 function runPowerShellDriver(driver, cwd) {
-  const args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver];
-  const result = spawnSync("powershell.exe", args, {encoding: "utf8", windowsHide: true, timeout: 30000, cwd});
+  const args = [ "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver ];
+  const result = spawnSync("powershell.exe", args, { encoding: "utf8", windowsHide: true, timeout: 30000, cwd });
   assert.equal(result.error, undefined, result.stdout + result.stderr);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   return result.stdout;
 }
 
-test.describe("Windows incremental build orchestration", {concurrency: false}, () => {
+test.describe("Windows incremental build orchestration", { concurrency: false }, () => {
 
   test("scoped Windows producers keep the default full build and isolate CPU/portable outputs", () => {
     assert.match(source, /\[ValidateSet\('all','cpu','portable'\)\]\[string\]\$Scope = 'all'/);
@@ -108,7 +108,7 @@ Write-Output 'PACKAGE_RETENTION_FIXTURE_OK'
       .replaceAll("__PUBLICATION__", () => quote(packageSource.slice(start, end)))
       .replaceAll("__SELECTION__", () => quote(packageSource.slice(start, selectionEnd)))
       .replace("__CLEANUP__", () => cleanup[0]);
-    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
     fs.writeFileSync(driver, driverSource);
     assert.match(runPowerShellDriver(driver), /PACKAGE_RETENTION_FIXTURE_OK/);
   });
@@ -118,7 +118,7 @@ Write-Output 'PACKAGE_RETENTION_FIXTURE_OK'
     const oneapiInitialize = oneapi.indexOf("Initialize-MomBuildEnvironment $repoRoot");
     assert(combinedInitialize > 0 && combinedInitialize < source.indexOf("$supportedCompilers ="));
     assert(oneapiInitialize > 0 && oneapiInitialize < oneapi.indexOf("Invoke-MominerNative { node -v }"));
-    for (const name of ["build-sycl-cuda-win.ps1", "build-sycl-adaptivecpp-win.ps1"]) {
+    for (const name of [ "build-sycl-cuda-win.ps1", "build-sycl-adaptivecpp-win.ps1" ]) {
       const worker = fs.readFileSync(path.join(scripts, name), "utf8");
       const initialize = worker.indexOf("Initialize-MomBuildEnvironment $RepoRoot");
       assert(initialize > 0 && initialize < worker.indexOf("scripts\\import-vcvars.ps1"));
@@ -140,7 +140,7 @@ Write-Output 'PACKAGE_RETENTION_FIXTURE_OK'
     assert(start >= 0 && end > start);
     /** @param {string} value */
     const quote = value => `'${value.replace(/'/g, "''")}'`;
-    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
     const driver = path.join(fixture, "driver.ps1");
     fs.writeFileSync(driver, [
       "$ErrorActionPreference = 'Stop'",
@@ -185,8 +185,8 @@ Write-Output 'PACKAGE_RETENTION_FIXTURE_OK'
     assert.match(source, /Move-Item -LiteralPath \$savedWindowsBuild \$platformRoot/);
     assert.match(source, /try \{\s+\$savedWindowsBuild = Join-Path \$platformsHold 'win'/);
     assert.match(source, /\$Compiler -eq 'all' -and \$Backend -eq 'all'/);
-    for (const variant of ["sycl-dpcpp-portable", "sycl-dpcpp-cuda", "sycl-dpcpp-spir64",
-      "sycl-acpp-cuda", "sycl-acpp-hip"]) {
+    for (const variant of [ "sycl-dpcpp-portable", "sycl-dpcpp-cuda", "sycl-dpcpp-spir64",
+      "sycl-acpp-cuda", "sycl-acpp-hip" ]) {
       assert(source.includes(`-OutDir 'build\\.incremental\\${variant}'`));
       assert(source.includes(`-SyclDll 'build\\.incremental\\${variant}\\sycl.dll'`));
     }
@@ -202,8 +202,8 @@ Write-Output 'PACKAGE_RETENTION_FIXTURE_OK'
     assert(oneapi.indexOf("$toolchainRoots =") < oneapi.indexOf("$context = Initialize-MomIncrementalBuild"));
     assert.match(oneapi, /configure --msvs_version=2022 @configureHeaderArgs/);
     assert.match(oneapi, /\$incrementalCachePath \+ '\\'/);
-    for (const field of ["Node = $nodeIdentity", "Inventory = $sourceInventory", "Binding = Get-MomBuildHash",
-      "Script = Get-MomBuildHash", "$env:npm_config_nodedir", "$env:GYP_DEFINES"]) {
+    for (const field of [ "Node = $nodeIdentity", "Inventory = $sourceInventory", "Binding = Get-MomBuildHash",
+      "Script = Get-MomBuildHash", "$env:npm_config_nodedir", "$env:GYP_DEFINES" ]) {
       assert(oneapi.includes(field));
     }
   });
@@ -289,7 +289,7 @@ Write-Output 'PACKAGE_RETENTION_FIXTURE_OK'
       ].join("\n"));
       runPowerShellDriver(driver);
     } finally {
-      fs.rmSync(fixture, {recursive: true, force: true});
+      fs.rmSync(fixture, { recursive: true, force: true });
     }
   });
 
@@ -299,7 +299,7 @@ Write-Output 'PACKAGE_RETENTION_FIXTURE_OK'
     const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mom-incremental-tracker-")));
     /** @param {string} value */
     const quote = value => `'${value.replace(/'/g, "''")}'`;
-    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
     const driver = path.join(fixture, "driver.ps1");
     fs.writeFileSync(driver, [
       "$ErrorActionPreference = 'Stop'",
@@ -399,7 +399,7 @@ Assert-Fixture ((Get-Content (Join-Path $outside 'marker')) -eq 'outside') 'fore
 Write-Output 'MSBUILD_RETENTION_FIXTURE_OK'
 `.replaceAll("__HELPER__", () => quote(path.join(repo, "scripts/windows-msbuild-cache.ps1")))
       .replaceAll("__DIRECTORY__", () => quote(fixture));
-    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
     fs.writeFileSync(driver, driverSource);
     assert.match(runPowerShellDriver(driver), /MSBUILD_RETENTION_FIXTURE_OK/);
   });
@@ -460,22 +460,22 @@ Write-Output 'STAGING_BOUNDARY_FIXTURE_OK'
 `.replaceAll("__HELPER__", () => quote(path.join(repo, "scripts/windows-msbuild-cache.ps1")))
       .replaceAll("__DIRECTORY__", () => quote(fixture)).replace("__ADMISSION__", () => quote(admission))
       .replace("__PUBLICATION__", () => quote(publication));
-    t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
+    t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
     fs.writeFileSync(driver, driverSource);
     assert.match(runPowerShellDriver(driver), /STAGING_BOUNDARY_FIXTURE_OK/);
   });
 
-  for (const failure of ["none", "compile", "after-root-staging", "after-win-restore"]) {
+  for (const failure of [ "none", "compile", "after-root-staging", "after-win-restore" ]) {
     test(`Windows orchestration restores objects and the other platform after ${failure}`, {
       skip: process.platform !== "win32",
     }, (t) => {
       const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mom-incremental-orchestration-")));
       const dir = path.join(fixture, "scripts");
-      fs.mkdirSync(dir, {recursive: true});
-      fs.mkdirSync(path.join(fixture, "build/win/Release"), {recursive: true});
+      fs.mkdirSync(dir, { recursive: true });
+      fs.mkdirSync(path.join(fixture, "build/win/Release"), { recursive: true });
       fs.mkdirSync(path.join(fixture, "build/win/obj"));
-      fs.mkdirSync(path.join(fixture, "build/win/.incremental/oneapi"), {recursive: true});
-      fs.mkdirSync(path.join(fixture, "build/win/compilers/preserved"), {recursive: true});
+      fs.mkdirSync(path.join(fixture, "build/win/.incremental/oneapi"), { recursive: true });
+      fs.mkdirSync(path.join(fixture, "build/win/compilers/preserved"), { recursive: true });
       fs.mkdirSync(path.join(fixture, "build/lin"));
       fs.writeFileSync(path.join(fixture, "build/win/obj/input.obj"), "object");
       fs.writeFileSync(path.join(fixture, "build/win/obj/input.tlog"), "tracker-log");
@@ -498,7 +498,7 @@ Write-Output 'STAGING_BOUNDARY_FIXTURE_OK'
       fs.writeFileSync(path.join(fixture, "scripts/windows-install-helpers.ps1"),
         "function Get-MominerOneApiBinDirs { Join-Path $repo 'fixture-oneapi-bin' }\n" +
         "function Test-MomDpcppToolchain([string]$Root) { return $true }\n");
-      for (const name of ["windows-msbuild-cache.ps1", "windows-incremental-build.ps1", "build-environment.js"]) {
+      for (const name of [ "windows-msbuild-cache.ps1", "windows-incremental-build.ps1", "build-environment.js" ]) {
         fs.copyFileSync(path.join(repo, "scripts", name), path.join(fixture, "scripts", name));
       }
       const failureAnchor = failure === "after-root-staging" ? "$savedWindowsBuild = Join-Path $platformsHold 'win'"
@@ -516,7 +516,7 @@ Write-Output 'STAGING_BOUNDARY_FIXTURE_OK'
         "if (Test-Path 'build\\win') { throw 'Nested source-relative build tree' }",
         "Set-Content build\\Release\\mom.node 'current-host'",
         "Set-Content build\\Release\\sycl.dll 'current-oneapi'",
-        ...(failure === "compile" ? ["throw 'Fixture compilation failure'"] : []),
+        ...(failure === "compile" ? [ "throw 'Fixture compilation failure'" ] : []),
       ].join("\n"));
       fs.writeFileSync(path.join(dir, "build-sycl-cuda-win.ps1"), [
         "param([string]$ToolchainDir, [string]$CudaPath, [switch]$PortableOpencl, [string]$OutDir)",
@@ -525,10 +525,10 @@ Write-Output 'STAGING_BOUNDARY_FIXTURE_OK'
         "New-Item -ItemType Directory -Force $OutDir | Out-Null",
         "Set-Content (Join-Path $OutDir 'sycl.dll') 'current-portable'",
       ].join("\n"));
-      t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
-      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-        "-File", path.join(dir, "build-windows-multicompiler.ps1"), "-Backend", "intel", "-Compiler", "oneapi"],
-      {encoding: "utf8", timeout: 30000, windowsHide: true});
+      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const result = spawnSync("powershell.exe", [ "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", path.join(dir, "build-windows-multicompiler.ps1"), "-Backend", "intel", "-Compiler", "oneapi" ],
+      { encoding: "utf8", timeout: 30000, windowsHide: true });
       assert.equal(result.error, undefined);
       assert.equal(result.status === 0, failure === "none", result.stdout + result.stderr);
       if (failureAnchor) { assert.match(result.stdout + result.stderr, /Fixture staging failure/); }
@@ -542,16 +542,16 @@ Write-Output 'STAGING_BOUNDARY_FIXTURE_OK'
       assert(!fs.existsSync(path.join(fixture, "build-windows-completed")));
       if (failure === "none") {
         assert.equal(fs.readFileSync(path.join(fixture, "build/win/compilers/oneapi/sycl.dll"), "utf8").trim(), "current-oneapi");
-        const cpu = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-          "-File", path.join(dir, "build-windows-multicompiler.ps1"), "-Scope", "cpu"],
-        {encoding: "utf8", timeout: 30000, windowsHide: true});
+        const cpu = spawnSync("powershell.exe", [ "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+          "-File", path.join(dir, "build-windows-multicompiler.ps1"), "-Scope", "cpu" ],
+        { encoding: "utf8", timeout: 30000, windowsHide: true });
         assert.equal(cpu.error, undefined);
         assert.equal(cpu.status, 0, cpu.stdout + cpu.stderr);
         assert.equal(fs.readFileSync(path.join(fixture, "build/win/Release/mom.node"), "utf8").trim(), "current-host");
         assert.equal(fs.readFileSync(path.join(fixture, "build/win/compilers/oneapi/sycl.dll"), "utf8").trim(), "current-oneapi");
-        const portable = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-          "-File", path.join(dir, "build-windows-multicompiler.ps1"), "-Scope", "portable"],
-        {encoding: "utf8", timeout: 30000, windowsHide: true, env: {...process.env, MOM_FIXTURE_SCOPE: "portable"}});
+        const portable = spawnSync("powershell.exe", [ "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+          "-File", path.join(dir, "build-windows-multicompiler.ps1"), "-Scope", "portable" ],
+        { encoding: "utf8", timeout: 30000, windowsHide: true, env: { ...process.env, MOM_FIXTURE_SCOPE: "portable" }});
         assert.equal(portable.error, undefined);
         assert.equal(portable.status, 0, portable.stdout + portable.stderr);
         assert.equal(fs.readFileSync(path.join(fixture, "build/win/compilers/oneapi/sycl.dll"), "utf8").trim(), "current-oneapi");

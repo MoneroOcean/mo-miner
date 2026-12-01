@@ -3,16 +3,16 @@
 // Windows static host-component CI job: pin validation, same-run input restore and admission,
 // COMGR/HIPRTC/ACPP builds, component export, and the archive-only final seal.
 
-const fs = require("node:fs"), path = require("node:path"), {spawnSync} = require("node:child_process"),
-  {createHash} = require("node:crypto"), {isDeepStrictEqual} = require("node:util");
+const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process"),
+  { createHash } = require("node:crypto"), { isDeepStrictEqual } = require("node:util");
 const ciJob = require("../native-ci-job"),
   ciRocm = require("../native-ci-linux-rocm"),
   ciSources = require("../native-ci-linux-sources"),
   ciTar = require("../native-ci-tar"),
   ciWindowsLlvm = require("../native-ci-windows-llvm"),
-  dpcppInputs = require("../native-dpcpp-cuda-inputs"), {fileHash, readBuildJson, readBuildJsonSnapshot} = require("../build-source-inputs");
-const {ciSuffix, validCiSuffix} = require("../native-ci-job");
-const {ciDeadline, boundedStepMs, runBoundedNode} = require("./job");
+  dpcppInputs = require("../native-dpcpp-cuda-inputs"), { fileHash, readBuildJson, readBuildJsonSnapshot } = require("../build-source-inputs");
+const { ciSuffix, validCiSuffix } = require("../native-ci-job");
+const { ciDeadline, boundedStepMs, runBoundedNode } = require("./job");
 
 const repo = path.resolve(__dirname, "../.."), digest = /^[a-f0-9]{64}$/, epochPattern = /^\d{10}$/,
   intelBin = "/opt/intel/oneapi/compiler/2026.2/bin", sourceGit = "/usr/bin/git",
@@ -44,9 +44,9 @@ const inputPins = {
 /** Validate all 15 external SHA-256 pins before any artifact is touched. @param {NodeJS.ProcessEnv} env @returns {Pins} */
 function externalPins(env) {
   const pins = /** @type {Pins} */ ({});
-  for (const [label, name] of /** @type {Array<[PinLabel, string]>} */ (Object.entries(inputPins))) {
+  for (const [ label, name ] of /** @type {Array<[PinLabel, string]>} */ (Object.entries(inputPins))) {
     const value = env[name] || "";
-    if (!digest.test(value)) {throw new Error("Missing or malformed " + label + " pin");}
+    if (!digest.test(value)) { throw new Error("Missing or malformed " + label + " pin"); }
     pins[label] = value;
   }
   return pins;
@@ -71,7 +71,7 @@ function artifactNames(suffix) {
 /** Flat download location of one same-run artifact. @param {NodeJS.ProcessEnv} env @param {string} name */
 function incoming(env, name) {
   const runnerTemp = env["RUNNER_TEMP"] || "";
-  if (!path.isAbsolute(runnerTemp)) {throw new Error("Windows host-component job needs an absolute RUNNER_TEMP");}
+  if (!path.isAbsolute(runnerTemp)) { throw new Error("Windows host-component job needs an absolute RUNNER_TEMP"); }
   return path.join(runnerTemp, "incoming", name);
 }
 
@@ -87,7 +87,7 @@ function jobDeadlines(env, runDeadlineEpoch, nowSeconds) {
   if (runEpoch <= nowSeconds || runEpoch - nowSeconds > maxRunSeconds) {
     throw new Error("Original Windows LLVM run deadline is expired or exceeds eight hours");
   }
-  return {runEpoch, jobEpoch: Math.min(jobLimit, runEpoch)};
+  return { runEpoch, jobEpoch: Math.min(jobLimit, runEpoch) };
 }
 
 /** Derived per-job environment consumed by the host-SDK, LLVM-state and descriptor helpers.
@@ -107,23 +107,23 @@ function validatePins(env, nowSeconds = Math.floor(Date.now() / 1000)) {
   const suffix = ciSuffix(env), output = env["GITHUB_OUTPUT"] || "";
   externalPins(env);
   const remaining = ciDeadline(env, nowSeconds * 1000) - nowSeconds;
-  if (remaining > maxRunSeconds) {throw new Error("MOM_CI_DEADLINE_EPOCH exceeds eight hours");}
-  if (remaining < minJobSeconds) {throw new Error("Insufficient budget remains for a bounded host-component job");}
-  if (!path.isAbsolute(output)) {throw new Error("Windows host-component pins need an absolute GITHUB_OUTPUT");}
+  if (remaining > maxRunSeconds) { throw new Error("MOM_CI_DEADLINE_EPOCH exceeds eight hours"); }
+  if (remaining < minJobSeconds) { throw new Error("Insufficient budget remains for a bounded host-component job"); }
+  if (!path.isAbsolute(output)) { throw new Error("Windows host-component pins need an absolute GITHUB_OUTPUT"); }
   const names = artifactNames(suffix);
-  fs.appendFileSync(output, Object.entries(names).map(([key, value]) => key + "=" + value + "\n").join(""));
+  fs.appendFileSync(output, Object.entries(names).map(([ key, value ]) => key + "=" + value + "\n").join(""));
   return names;
 }
 
 /** Hash-admit one single-link canonical regular file and reject it if it changes while hashed.
  * @param {string} file @param {string} expectedSha256 */
 function pinnedFile(file, expectedSha256) {
-  const before = fs.lstatSync(file, {bigint: true});
+  const before = fs.lstatSync(file, { bigint: true });
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || before.size < 1n || fs.realpathSync(file) !== file ||
       fileHash(file) !== expectedSha256) {
     throw new Error("Same-run input differs from its external SHA-256 pin: " + path.basename(file));
   }
-  const after = fs.lstatSync(file, {bigint: true});
+  const after = fs.lstatSync(file, { bigint: true });
   if (before.dev !== after.dev || before.ino !== after.ino || before.nlink !== after.nlink || before.size !== after.size ||
       before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || fileHash(file) !== expectedSha256) {
     throw new Error("Same-run input changed while being admitted: " + path.basename(file));
@@ -139,7 +139,7 @@ function pinnedManifest(file, expectedSha256, maxBytes = 1 << 20) {
   }
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
-    const before = fs.fstatSync(fd, {bigint: true});
+    const before = fs.fstatSync(fd, { bigint: true });
     if (!before.isFile() || before.nlink !== 1n || before.size < 1n || before.size > BigInt(maxBytes) || fs.realpathSync(file) !== file) {
       throw new Error("Windows LLVM state manifest is not a bounded canonical regular file");
     }
@@ -147,10 +147,10 @@ function pinnedManifest(file, expectedSha256, maxBytes = 1 << 20) {
     let offset = 0;
     while (offset < bytes.length) {
       const count = fs.readSync(fd, bytes, offset, bytes.length - offset, null);
-      if (!count) {break;}
+      if (!count) { break; }
       offset += count;
     }
-    const after = fs.fstatSync(fd, {bigint: true}), current = fs.lstatSync(file, {bigint: true}),
+    const after = fs.fstatSync(fd, { bigint: true }), current = fs.lstatSync(file, { bigint: true }),
       sha256 = createHash("sha256").update(bytes).digest("hex");
     if (offset !== bytes.length || before.dev !== after.dev || before.ino !== after.ino || before.nlink !== after.nlink ||
         before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs ||
@@ -158,8 +158,8 @@ function pinnedManifest(file, expectedSha256, maxBytes = 1 << 20) {
         current.nlink !== 1n || fs.realpathSync(file) !== file || sha256 !== expectedSha256) {
       throw new Error("Windows LLVM state manifest changed or differs from its external SHA-256 pin");
     }
-    return {bytes, sha256};
-  } finally {fs.closeSync(fd);}
+    return { bytes, sha256 };
+  } finally { fs.closeSync(fd); }
 }
 
 /** Admit the job identity, pins, Windows LLVM state manifest and the derived deadlines/environment.
@@ -172,8 +172,8 @@ function admitHostJob(env, nowMs = Date.now()) {
     manifest = /** @type {unknown} */ (JSON.parse(manifestPin.bytes.toString("utf8"))),
     runDeadline = manifest && typeof manifest === "object" ? /** @type {Record<string, unknown>} */ (manifest)["runDeadlineEpoch"] : undefined,
     deadlines = jobDeadlines(env, runDeadline, nowSeconds);
-  return {suffix, pins, names, runnerTemp, manifest, manifestSha256: manifestPin.sha256, deadlines,
-    environment: jobEnvironment(runnerTemp, suffix, deadlines)};
+  return { suffix, pins, names, runnerTemp, manifest, manifestSha256: manifestPin.sha256, deadlines,
+    environment: jobEnvironment(runnerTemp, suffix, deadlines) };
 }
 
 /** Cap one phase by its own limit and by the job deadline minus a reserve for final reporting.
@@ -196,7 +196,7 @@ function restore(context, file, expectedSha256, roots, base, maxExpandedBytes, t
   pinnedFile(file, expectedSha256);
   const members = ciTar.listState(file, roots, boundedTimeout(context.deadlineMs, 5 * minute)),
     expandedBytes = ciTar.tarExpandedBytes(file, members.length, boundedTimeout(context.deadlineMs, 15 * minute));
-  if (expandedBytes > maxExpandedBytes) {throw new Error("Same-run input archive exceeds its expanded-size bound: " + path.basename(file));}
+  if (expandedBytes > maxExpandedBytes) { throw new Error("Same-run input archive exceeds its expanded-size bound: " + path.basename(file)); }
   if (roots.includes(context.sdkName)) {
     ciTar.linuxNativeSdkDiskPreflight(expandedBytes, ciTar.availableDiskBytes(base), ciTar.availableDiskBytes(context.runnerTemp));
   }
@@ -204,14 +204,14 @@ function restore(context, file, expectedSha256, roots, base, maxExpandedBytes, t
   if (createBase) {
     const expectedBase = path.join(context.runnerTemp, `linux-llvm-tools-extracted-${context.suffix}`);
     if (base !== expectedBase || roots.length !== 1 || roots[0] !== `native-linux-llvm-tools-${context.suffix}` ||
-        fs.lstatSync(base, {throwIfNoEntry: false})) {
+        fs.lstatSync(base, { throwIfNoEntry: false })) {
       throw new Error("Linux LLVM tool restore requires its fresh exact same-run extraction root");
     }
-    fs.mkdirSync(base, {mode: 0o700});
+    fs.mkdirSync(base, { mode: 0o700 });
   }
   ciTar.extractState(file, base, roots, roots, boundedTimeout(context.deadlineMs, timeoutCapMs, 90_000));
   pinnedFile(file, expectedSha256);
-  return {members, expandedBytes};
+  return { members, expandedBytes };
 }
 
 /** Restore all non-LLVM-state same-run inputs to their original absolute roots.
@@ -220,17 +220,17 @@ function restore(context, file, expectedSha256, roots, base, maxExpandedBytes, t
 function restoreSameRunInputs(context, env, pins, names, sourceName) {
   const suffix = context.suffix, toolName = "native-linux-llvm-tools-" + suffix,
     toolsRoot = path.join(context.runnerTemp, `linux-llvm-tools-extracted-${suffix}`), gib = 1024 ** 3;
-  restore(context, incoming(env, names.hermes_archive), pins.HERMES_BUNDLE, ["native-windows-controller-hermes-" + suffix],
+  restore(context, incoming(env, names.hermes_archive), pins.HERMES_BUNDLE, [ "native-windows-controller-hermes-" + suffix ],
     context.runnerTemp, 8 * gib);
-  restore(context, incoming(env, names.linux_tools_archive), pins.LINUX_TOOLS_BUNDLE, [toolName], toolsRoot, gib, 25 * minute, true);
-  restore(context, incoming(env, names.linux_sdk_archive), pins.LINUX_SDK_BUNDLE, [sourceName, context.sdkName], "/tmp", 64 * gib, 30 * minute);
+  restore(context, incoming(env, names.linux_tools_archive), pins.LINUX_TOOLS_BUNDLE, [ toolName ], toolsRoot, gib, 25 * minute, true);
+  restore(context, incoming(env, names.linux_sdk_archive), pins.LINUX_SDK_BUNDLE, [ sourceName, context.sdkName ], "/tmp", 64 * gib, 30 * minute);
   restore(context, incoming(env, names.linux_sources_archive), pins.LINUX_SOURCES_BUNDLE,
-    ["mom-native-linux-source-prerequisites-" + suffix], "/tmp", 8 * gib);
-  restore(context, incoming(env, names.dpcpp_cuda_archive), pins.DPCPP_CUDA_BUNDLE, ["mom-native-dpcpp-cuda-inputs-" + suffix], "/tmp", 32 * gib);
-  restore(context, incoming(env, names.rocm_sources_archive), pins.ROCM_SOURCES_BUNDLE, ["mom-native-rocm-prerequisites-" + suffix], "/tmp", 16 * gib);
-  restore(context, incoming(env, names.acpp_sources_archive), pins.ACPP_SOURCES_BUNDLE, ["mom-native-acpp-prerequisites-" + suffix], "/tmp", 8 * gib);
-  restore(context, incoming(env, names.hip_headers_archive), pins.HIP_HEADERS_BUNDLE, ["native-rocm-hip-headers-" + suffix], "/tmp", 128 * 1024 ** 2);
-  return {toolsBundle: path.join(toolsRoot, toolName), hermesRoot: path.join(context.runnerTemp, "native-windows-controller-hermes-" + suffix)};
+    [ "mom-native-linux-source-prerequisites-" + suffix ], "/tmp", 8 * gib);
+  restore(context, incoming(env, names.dpcpp_cuda_archive), pins.DPCPP_CUDA_BUNDLE, [ "mom-native-dpcpp-cuda-inputs-" + suffix ], "/tmp", 32 * gib);
+  restore(context, incoming(env, names.rocm_sources_archive), pins.ROCM_SOURCES_BUNDLE, [ "mom-native-rocm-prerequisites-" + suffix ], "/tmp", 16 * gib);
+  restore(context, incoming(env, names.acpp_sources_archive), pins.ACPP_SOURCES_BUNDLE, [ "mom-native-acpp-prerequisites-" + suffix ], "/tmp", 8 * gib);
+  restore(context, incoming(env, names.hip_headers_archive), pins.HIP_HEADERS_BUNDLE, [ "native-rocm-hip-headers-" + suffix ], "/tmp", 128 * 1024 ** 2);
+  return { toolsBundle: path.join(toolsRoot, toolName), hermesRoot: path.join(context.runnerTemp, "native-windows-controller-hermes-" + suffix) };
 }
 
 /** Admit every restored same-run input through its public verifier.
@@ -241,11 +241,11 @@ function verifySameRunInputs(paths, pins, suffix, restored) {
     linuxSources = ciSources.linuxSourceStatePaths(paths), dpcpp = ciSources.dpcppCudaInputsStatePaths(paths),
     rocm = ciSources.rocmSourceStatePaths(paths), acpp = ciSources.acppStatePaths(paths),
     toolInputs = require("../native-linux-llvm-tools").linuxLlvmToolHandoffInputs(restored.toolsBundle,
-      {handoffSha256: pins.LINUX_TOOLS_HANDOFF}),
+      { handoffSha256: pins.LINUX_TOOLS_HANDOFF }),
     hermes = require("../native-windows-controller-handoff").windowsControllerHandoffInputs(restored.hermesRoot,
-      {kind: "hermes", handoffSha256: pins.HERMES_HANDOFF}),
+      { kind: "hermes", handoffSha256: pins.HERMES_HANDOFF }),
     hipHeaders = require("../native-rocm-hip-headers").rocmHipHeaderInputs(path.join("/tmp", "native-rocm-hip-headers-" + suffix),
-      {handoffSha256: pins.HIP_HEADERS_HANDOFF});
+      { handoffSha256: pins.HIP_HEADERS_HANDOFF });
   if (!linuxSdk.sdk || !linuxSdk.sdk.path || hermes.kind !== "hermes" || !hermes.intelRuntime ||
       toolInputs.toolRoot !== path.join(restored.toolsBundle, "bin")) {
     throw new Error("Restored same-run SDK, Hermes runtime or thin Linux LLVM tool handoff is incomplete");
@@ -258,7 +258,7 @@ function verifySameRunInputs(paths, pins, suffix, restored) {
   dpcppInputs.auditDpcppCudaInputs(dpcpp, dpcppManifest, pins.DPCPP_CUDA_MANIFEST);
   ciSources.verifyRocmSources(paths, rocm, sourceGit);
   ciSources.verifyAcppSource(paths, acpp, sourceGit);
-  return {linuxSdkPath: linuxSdk.sdk.path, dpcpp, rocm, acpp, toolInputs, hipHeaders};
+  return { linuxSdkPath: linuxSdk.sdk.path, dpcpp, rocm, acpp, toolInputs, hipHeaders };
 }
 
 /** Reacquire the Windows host SDK and write this job's fresh descriptor recomposition input.
@@ -267,25 +267,25 @@ function verifySameRunInputs(paths, pins, suffix, restored) {
 function writeDescriptorInput(runnerTemp, suffix, hermesRoot, hermesHandoffSha256, toolInputs) {
   const hostSdkMetadata = ciWindowsLlvm.buildWindowsHostSdkSourcesCi(),
     windowsSdkRoot = ciWindowsLlvm.windowsHostSdkPaths(runnerTemp, suffix).sdkOutput,
-    windowsSdkPins = {resultSha256: fileHash(path.join(windowsSdkRoot, "result.json")), descriptorSha256: fileHash(path.join(windowsSdkRoot, "sdk.json")),
-      filesSha256: fileHash(path.join(windowsSdkRoot, "files.json")), overlaySha256: fileHash(path.join(windowsSdkRoot, "vfs-overlay.json"))};
+    windowsSdkPins = { resultSha256: fileHash(path.join(windowsSdkRoot, "result.json")), descriptorSha256: fileHash(path.join(windowsSdkRoot, "sdk.json")),
+      filesSha256: fileHash(path.join(windowsSdkRoot, "files.json")), overlaySha256: fileHash(path.join(windowsSdkRoot, "vfs-overlay.json")) };
   if (!hostSdkMetadata || !Object.values(windowsSdkPins).every(value => digest.test(value))) {
     throw new Error("Locally reacquired Windows host SDK is missing its hash-pinned composition receipts");
   }
-  const tools = {clangCl: {path: intelBin + "/icx-cl", sha256: fileHash(intelBin + "/icx-cl")},
-      lldLink: {path: toolInputs.lldLink, sha256: fileHash(toolInputs.lldLink), linkTarget: "lld"},
-      llvmNm: {path: toolInputs.llvmNm, sha256: fileHash(toolInputs.llvmNm)},
-      clangResourceInclude: "/opt/intel/oneapi/compiler/2026.2/lib/clang/23/include"},
-    input = {windowsSdkRoot, windowsSdkPins, hermesRoot,
+  const tools = { clangCl: { path: intelBin + "/icx-cl", sha256: fileHash(intelBin + "/icx-cl") },
+      lldLink: { path: toolInputs.lldLink, sha256: fileHash(toolInputs.lldLink), linkTarget: "lld" },
+      llvmNm: { path: toolInputs.llvmNm, sha256: fileHash(toolInputs.llvmNm) },
+      clangResourceInclude: "/opt/intel/oneapi/compiler/2026.2/lib/clang/23/include" },
+    input = { windowsSdkRoot, windowsSdkPins, hermesRoot,
       hermesExpectation: /** @type {{kind: "hermes", handoffSha256: string}} */ (
-        {kind: "hermes", handoffSha256: hermesHandoffSha256}), tools},
+        { kind: "hermes", handoffSha256: hermesHandoffSha256 }), tools },
     file = path.join(runnerTemp, "windows-llvm21-descriptor-input-" + suffix + ".json"),
     bytes = Buffer.from(JSON.stringify(input) + "\n");
   if (fs.existsSync(file) || bytes.length > 8 * 1024 * 1024) {
     throw new Error("Windows LLVM descriptor recomposition input is not fresh and bounded");
   }
-  fs.writeFileSync(file, bytes, {flag: "wx", mode: 0o600});
-  return {input, file, bytes};
+  fs.writeFileSync(file, bytes, { flag: "wx", mode: 0o600 });
+  return { input, file, bytes };
 }
 
 /** Restore the audited Windows LLVM state, then prove its admission receipt and descriptor
@@ -319,14 +319,15 @@ function restoreWindowsLlvm(job, archive, descriptor) {
  * @param {number} deadlineMs @param {string[]} args @param {number} [capMs] */
 function runSourceGit(deadlineMs, args, capMs = 2 * minute) {
   const timeoutMs = boundedTimeout(deadlineMs, capMs), seconds = Math.floor(timeoutMs / 1000),
-    sourceEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
-  Object.assign(sourceEnv, {GIT_ALLOW_PROTOCOL: "file", GIT_ATTR_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+    sourceEnv = Object.fromEntries(Object.entries(process.env).filter(([ key ]) => !key.startsWith("GIT_")));
+  Object.assign(sourceEnv, { GIT_ALLOW_PROTOCOL: "file", GIT_ATTR_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_OPTIONAL_LOCKS: "0",
-    GIT_TERMINAL_PROMPT: "0"});
-  const result = spawnSync("/usr/bin/timeout", ["--signal=TERM", "--kill-after=5s", seconds + "s", sourceGit, ...args],
-    {cwd: repo, env: sourceEnv, encoding: "utf8", maxBuffer: 4 << 20, timeout: timeoutMs + 7_000});
+    GIT_TERMINAL_PROMPT: "0" });
+  const result = spawnSync("/usr/bin/timeout",
+    [ "--signal=TERM", "--kill-after=5s", seconds + "s", sourceGit, ...args ],
+    { cwd: repo, env: sourceEnv, encoding: "utf8", maxBuffer: 4 << 20, timeout: timeoutMs + 7_000 });
   if (result.error || result.signal || result.status !== 0) {
-    throw new Error("Bounded pinned HIPRTC source preparation failed", {cause: result.error});
+    throw new Error("Bounded pinned HIPRTC source preparation failed", { cause: result.error });
   }
   return result.stdout || "";
 }
@@ -334,12 +335,12 @@ function runSourceGit(deadlineMs, args, capMs = 2 * minute) {
 /** The source transport is bare; HIPRTC admission requires files in a clean ordinary checkout of the pinned revision.
  * @param {number} deadlineMs @param {string} bareSource @param {string} checkout @param {string} revision */
 function checkoutPinnedSource(deadlineMs, bareSource, checkout, revision) {
-  if (runSourceGit(deadlineMs, ["-C", bareSource, "rev-parse", "--verify", revision + "^{commit}"]).trim() !== revision) {
+  if (runSourceGit(deadlineMs, [ "-C", bareSource, "rev-parse", "--verify", revision + "^{commit}" ]).trim() !== revision) {
     throw new Error("The selected ROCm CLR bare source does not contain the pinned HIPRTC revision");
   }
-  runSourceGit(deadlineMs, ["clone", "--shared", "--no-checkout", "--", bareSource, checkout]);
-  runSourceGit(deadlineMs, ["-C", checkout, "checkout", "--detach", revision]);
-  if (runSourceGit(deadlineMs, ["-C", checkout, "rev-parse", "HEAD"]).trim() !== revision) {
+  runSourceGit(deadlineMs, [ "clone", "--shared", "--no-checkout", "--", bareSource, checkout ]);
+  runSourceGit(deadlineMs, [ "-C", checkout, "checkout", "--detach", revision ]);
+  if (runSourceGit(deadlineMs, [ "-C", checkout, "rev-parse", "HEAD" ]).trim() !== revision) {
     throw new Error("Windows HIPRTC checkout differs from its pinned ROCm CLR source revision");
   }
 }
@@ -350,15 +351,15 @@ function checkoutPinnedSource(deadlineMs, bareSource, checkout, revision) {
 function buildComgr(deadlineMs, runnerTemp, suffix, input) {
   const resourcesRoot = path.join(runnerTemp, "native-windows-rocm-resources-" + suffix),
     configFile = path.join(runnerTemp, "native-windows-rocm-resources-config-" + suffix + ".json"),
-    config = ciRocm.rocmResourcesConfig({source: input.rocmSource, llvmSdk: input.linuxSdkPath, hipIncludeRoot: input.hipInclude},
-      {cmake: "/usr/bin/cmake", cc: intelBin + "/icx", cxx: intelBin + "/icpx"}, "win32");
-  fs.writeFileSync(configFile, JSON.stringify(config, null, 2) + "\n", {flag: "wx", mode: 0o600});
-  runBounded(deadlineMs, "scripts/build-native-rocm-resources.js", [configFile, resourcesRoot], 12 * minute);
+    config = ciRocm.rocmResourcesConfig({ source: input.rocmSource, llvmSdk: input.linuxSdkPath, hipIncludeRoot: input.hipInclude },
+      { cmake: "/usr/bin/cmake", cc: intelBin + "/icx", cxx: intelBin + "/icpx" }, "win32");
+  fs.writeFileSync(configFile, JSON.stringify(config, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  runBounded(deadlineMs, "scripts/build-native-rocm-resources.js", [ configFile, resourcesRoot ], 12 * minute);
   const resourceResult = path.join(resourcesRoot, "result.json"), comgrRoot = path.join(runnerTemp, "native-windows-comgr-" + suffix);
-  runBounded(deadlineMs, "scripts/build-native-windows-comgr-sdk.js", ["configure", input.rocmSource + "/roots/rocmLlvm", input.descriptor,
-    input.llvmOutput, input.linuxSdkPath, intelBin + "/icx", resourceResult, comgrRoot, ciJob.ciBuildJobs()], 12 * minute);
-  runBounded(deadlineMs, "scripts/build-native-windows-comgr-sdk.js", ["build", comgrRoot], 12 * minute);
-  return {resourcesRoot, resourceResult, comgrResult: path.join(comgrRoot, "result.json")};
+  runBounded(deadlineMs, "scripts/build-native-windows-comgr-sdk.js", [ "configure", input.rocmSource + "/roots/rocmLlvm", input.descriptor,
+    input.llvmOutput, input.linuxSdkPath, intelBin + "/icx", resourceResult, comgrRoot, ciJob.ciBuildJobs() ], 12 * minute);
+  runBounded(deadlineMs, "scripts/build-native-windows-comgr-sdk.js", [ "build", comgrRoot ], 12 * minute);
+  return { resourcesRoot, resourceResult, comgrResult: path.join(comgrRoot, "result.json") };
 }
 
 /** Build the static Windows HIPRTC archive from a fresh checkout of the pinned CLR revision.
@@ -370,15 +371,15 @@ function buildHiprtc(deadlineMs, runnerTemp, suffix, input, comgr) {
     checkout = path.join(runnerTemp, "native-windows-hiprtc-source-" + suffix),
     output = path.join(runnerTemp, "native-windows-hiprtc-" + suffix),
     configFile = path.join(runnerTemp, "native-windows-hiprtc-config-" + suffix + ".json");
-  if ([checkout, output, configFile].some(file => fs.existsSync(file))) {
+  if ([ checkout, output, configFile ].some(file => fs.existsSync(file))) {
     throw new Error("Windows HIPRTC source and output paths must be fresh for this run");
   }
   checkoutPinnedSource(deadlineMs, path.join(input.rocmSource, "roots/clr"), checkout, builder.clrRevision);
-  const config = {source: checkout, descriptorFile: input.descriptor, hipInclude: input.hipInclude,
+  const config = { source: checkout, descriptorFile: input.descriptor, hipInclude: input.hipInclude,
     comgrResult: comgr.comgrResult, deviceReceipt: comgr.resourceResult,
-    deviceInstall: path.join(comgr.resourcesRoot, "install"), llvmAr: input.llvmAr, output};
-  fs.writeFileSync(configFile, JSON.stringify(config, null, 2) + "\n", {flag: "wx", mode: 0o600});
-  runBounded(deadlineMs, "scripts/build-native-windows-hiprtc-sdk.js", [configFile], 5 * minute);
+    deviceInstall: path.join(comgr.resourcesRoot, "install"), llvmAr: input.llvmAr, output };
+  fs.writeFileSync(configFile, JSON.stringify(config, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  runBounded(deadlineMs, "scripts/build-native-windows-hiprtc-sdk.js", [ configFile ], 5 * minute);
   const result = path.join(output, "result.json"), receipt = readBuildJson(result);
   if (receipt.role !== "windows-hiprtc-static-host" || receipt.sourceRevision !== builder.clrRevision ||
       receipt.buildOnly !== true || receipt.compiled !== true || receipt.executed !== false ||
@@ -394,13 +395,14 @@ function prepareCudart(deadlineMs, runnerTemp, suffix) {
   const cudart = require("../prepare-native-cudart-windows"), catalog = cudart.windowsCudartCatalog(),
     archive = path.join(runnerTemp, catalog.archive.fileName), root = path.join(runnerTemp, "native-windows-cudart-" + suffix),
     timeoutMs = boundedTimeout(deadlineMs, 5 * minute),
-    curl = spawnSync("/usr/bin/curl", ["--fail", "--show-error", "--location", "--proto", "=https",
+    curl = spawnSync("/usr/bin/curl", [ "--fail", "--show-error", "--location", "--proto", "=https",
       "--proto-redir", "=https", "--max-redirs", "5", "--retry", "3", "--connect-timeout", "15", "--max-time",
       String(Math.max(1, Math.floor(timeoutMs / 1000))), "--max-filesize", String(catalog.archive.bytes), "--output", archive,
-      catalog.archive.url], {cwd: runnerTemp, env: process.env, stdio: "inherit", timeout: timeoutMs + 5_000});
+      catalog.archive.url ], { cwd: runnerTemp, env: process.env, stdio: "inherit", timeout: timeoutMs + 5_000 });
   if (curl.error || curl.signal || curl.status !== 0 || fs.statSync(archive).size !== catalog.archive.bytes ||
       fileHash(archive) !== catalog.archive.sha256) {
-    throw new Error("Pinned Windows CUDA Runtime archive download failed size/SHA-256 admission", {cause: curl.error});
+    throw new Error("Pinned Windows CUDA Runtime archive download failed size/SHA-256 admission",
+      { cause: curl.error });
   }
   cudart.prepareWindowsCudart(archive, root);
   return cudart.windowsCudartInputs(root);
@@ -412,38 +414,38 @@ function buildHostComponent() {
   const job = admitHostJob(process.env);
   Object.assign(process.env, job.environment);
   const paths = ciSources.ciPaths(), suffix = job.suffix, runnerTemp = paths.runnerTemp,
-    context = {suffix, runnerTemp, sdkName: paths.sdkName, deadlineMs: job.deadlines.jobEpoch * 1000},
+    context = { suffix, runnerTemp, sdkName: paths.sdkName, deadlineMs: job.deadlines.jobEpoch * 1000 },
     deadlineMs = context.deadlineMs,
     restored = restoreSameRunInputs(context, process.env, job.pins, job.names, paths.sourceName),
     inputs = verifySameRunInputs(paths, job.pins, suffix, restored),
     descriptor = writeDescriptorInput(runnerTemp, suffix, restored.hermesRoot, job.pins.HERMES_HANDOFF, inputs.toolInputs),
     windowsState = restoreWindowsLlvm(job, incoming(process.env, job.names.windows_state_archive), descriptor),
-    comgr = buildComgr(deadlineMs, runnerTemp, suffix, {rocmSource: inputs.rocm.source, linuxSdkPath: inputs.linuxSdkPath,
-      hipInclude: inputs.hipHeaders.include, descriptor: windowsState.descriptor, llvmOutput: windowsState.output}),
-    hiprtcResult = buildHiprtc(deadlineMs, runnerTemp, suffix, {rocmSource: inputs.rocm.source, descriptor: windowsState.descriptor,
-      hipInclude: inputs.hipHeaders.include, llvmAr: path.join(inputs.toolInputs.toolRoot, "llvm-ar")}, comgr),
+    comgr = buildComgr(deadlineMs, runnerTemp, suffix, { rocmSource: inputs.rocm.source, linuxSdkPath: inputs.linuxSdkPath,
+      hipInclude: inputs.hipHeaders.include, descriptor: windowsState.descriptor, llvmOutput: windowsState.output }),
+    hiprtcResult = buildHiprtc(deadlineMs, runnerTemp, suffix, { rocmSource: inputs.rocm.source, descriptor: windowsState.descriptor,
+      hipInclude: inputs.hipHeaders.include, llvmAr: path.join(inputs.toolInputs.toolRoot, "llvm-ar") }, comgr),
     cudartInputs = prepareCudart(deadlineMs, runnerTemp, suffix),
     amdRoot = path.join(runnerTemp, "native-windows-amdhip-" + suffix);
-  runBounded(deadlineMs, "scripts/prepare-native-amdhip-windows.js", [inputs.rocm.source, restored.toolsBundle,
-    job.pins.LINUX_TOOLS_HANDOFF, amdRoot], 16 * minute);
+  runBounded(deadlineMs, "scripts/prepare-native-amdhip-windows.js", [ inputs.rocm.source, restored.toolsBundle,
+    job.pins.LINUX_TOOLS_HANDOFF, amdRoot ], 16 * minute);
   const amdhip = require("../prepare-native-amdhip-windows").windowsAmdhipInputs(amdRoot),
     acppRoot = path.join(runnerTemp, "native-windows-acpp-" + suffix), dpcpp = inputs.dpcpp;
-  runBounded(deadlineMs, "scripts/build-native-windows-acpp-sdk.js", [inputs.acpp.preparedCheckout, windowsState.descriptor,
+  runBounded(deadlineMs, "scripts/build-native-windows-acpp-sdk.js", [ inputs.acpp.preparedCheckout, windowsState.descriptor,
     windowsState.output, path.join(inputs.linuxSdkPath, "bin"), dpcpp.cudaRoot, cudartInputs.cudartStatic,
     path.join(dpcpp.cudaRoot, "nvvm/libdevice"), inputs.hipHeaders.root, amdhip.amdhip64,
-    path.join(comgr.resourcesRoot, "install/amdgcn/bitcode"), comgr.resourceResult, acppRoot], 24 * minute);
-  require("../native-windows-host-component").exportWindowsHostComponent({llvmOutput: windowsState.output,
+    path.join(comgr.resourcesRoot, "install/amdgcn/bitcode"), comgr.resourceResult, acppRoot ], 24 * minute);
+  require("../native-windows-host-component").exportWindowsHostComponent({ llvmOutput: windowsState.output,
     comgrResult: comgr.comgrResult, acppResult: path.join(acppRoot, "result.json"), hiprtcResult,
-    output: componentRoot(suffix)});
+    output: componentRoot(suffix) });
 }
 
 /** Reserved final component root of this CI job. @param {string} suffix */
-function componentRoot(suffix) {return path.join("/tmp", "native-windows-host-component-" + suffix);}
+function componentRoot(suffix) { return path.join("/tmp", "native-windows-host-component-" + suffix); }
 
 /** Every archive member the exact component closure must contain, directories included.
  * @param {string} root @param {Record<string, string>} files */
 function expectedMembers(root, files) {
-  const name = path.basename(root), expected = new Set([name]);
+  const name = path.basename(root), expected = new Set([ name ]);
   for (const file of Object.keys(files)) {
     const relative = path.relative(root, file).split(path.sep).join("/");
     expected.add(name + "/" + relative);
@@ -453,14 +455,14 @@ function expectedMembers(root, files) {
       parent = path.posix.dirname(parent);
     }
   }
-  return [...expected].sort();
+  return [ ...expected ].sort();
 }
 
 /** Re-admit, pack and recheck the exact build-only component as the single archive-only artifact,
  * then write bundle_sha256, manifest_sha256 and artifact_name to GITHUB_OUTPUT.
  * @param {{suffix: string, runnerTemp: string, jobDeadlineEpoch: number, outputFile: string}} input @param {number} [nowMs] */
 function sealHostComponent(input, nowMs = Date.now()) {
-  const {windowsHostComponentInputs} = require("../native-windows-host-component"),
+  const { windowsHostComponentInputs } = require("../native-windows-host-component"),
     root = componentRoot(input.suffix), name = path.basename(root), runnerTemp = fs.realpathSync(input.runnerTemp),
     archive = path.join(runnerTemp, name + ".tar"), receipt = path.join(root, "component.json"),
     deadlineMs = Math.min(nowMs + 5 * minute, input.jobDeadlineEpoch * 1000 - 30_000);
@@ -469,12 +471,12 @@ function sealHostComponent(input, nowMs = Date.now()) {
     throw new Error("Windows host-component seal paths or inherited job deadline are invalid");
   }
   const operationTimeout = () => boundedTimeout(deadlineMs, Number.MAX_SAFE_INTEGER, 0);
-  const before = windowsHostComponentInputs(root), {value: metadata, sha256: manifestSha256} = readBuildJsonSnapshot(receipt);
+  const before = windowsHostComponentInputs(root), { value: metadata, sha256: manifestSha256 } = readBuildJsonSnapshot(receipt);
   if (fs.existsSync(archive) || before.files[receipt] !== manifestSha256 || metadata.buildOnly !== true || metadata.publicationQualified !== false) {
     throw new Error("Windows host component differs from its fresh build-only manifest before sealing");
   }
-  const packed = ciTar.packState(archive, path.dirname(root), [name], operationTimeout()),
-    listed = ciTar.listState(archive, [name], operationTimeout()),
+  const packed = ciTar.packState(archive, path.dirname(root), [ name ], operationTimeout()),
+    listed = ciTar.listState(archive, [ name ], operationTimeout()),
     actual = listed.map(member => member.endsWith("/") ? member.slice(0, -1) : member).sort(),
     after = windowsHostComponentInputs(root), expandedBytes = ciTar.tarExpandedBytes(archive, listed.length, operationTimeout()),
     bundleSha256 = fileHash(archive);
@@ -485,24 +487,24 @@ function sealHostComponent(input, nowMs = Date.now()) {
   }
   operationTimeout();
   fs.appendFileSync(input.outputFile, `bundle_sha256=${bundleSha256}\nmanifest_sha256=${manifestSha256}\nartifact_name=${name}.tar\n`);
-  return {archive, bundleSha256, manifestSha256, artifactName: name + ".tar"};
+  return { archive, bundleSha256, manifestSha256, artifactName: name + ".tar" };
 }
 
 /** Seal command: derive the job deadline from the admitted job state, then seal. @param {NodeJS.ProcessEnv} env */
 function sealFromEnvironment(env) {
   const job = admitHostJob(env);
-  return sealHostComponent({suffix: job.suffix, runnerTemp: job.runnerTemp, jobDeadlineEpoch: job.deadlines.jobEpoch,
-    outputFile: env["GITHUB_OUTPUT"] || ""});
+  return sealHostComponent({ suffix: job.suffix, runnerTemp: job.runnerTemp, jobDeadlineEpoch: job.deadlines.jobEpoch,
+    outputFile: env["GITHUB_OUTPUT"] || "" });
 }
 
-module.exports = {inputPins, artifactNames, jobDeadlines, jobEnvironment, validatePins, pinnedFile, pinnedManifest,
-  admitHostJob, restore, checkoutPinnedSource, buildHostComponent, sealHostComponent};
+module.exports = { inputPins, artifactNames, jobDeadlines, jobEnvironment, validatePins, pinnedFile, pinnedManifest,
+  admitHostJob, restore, checkoutPinnedSource, buildHostComponent, sealHostComponent };
 
 if (require.main === module) {
   ciJob.runNativeCiCli(() => {
-    const commands = {pins: () => validatePins(process.env), build: buildHostComponent, seal: () => sealFromEnvironment(process.env)},
+    const commands = { pins: () => validatePins(process.env), build: buildHostComponent, seal: () => sealFromEnvironment(process.env) },
       command = process.argv[2] || "";
-    if (process.argv.length !== 3 || !Object.hasOwn(commands, command)) {throw new Error("Usage: windows-host.js pins | build | seal");}
+    if (process.argv.length !== 3 || !Object.hasOwn(commands, command)) { throw new Error("Usage: windows-host.js pins | build | seal"); }
     commands[/** @type {keyof typeof commands} */ (command)]();
   });
 }

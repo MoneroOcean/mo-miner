@@ -1,16 +1,16 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const {spawnSync} = require("node:child_process");
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const {extractCppBlock} = require("./common/cpp-source");
+const { extractCppBlock } = require("./common/cpp-source");
 
 /** @typedef {{kawpow: string, kawpowState: string, etchash: string, etchashState: string, autolykos: string, program: string, internal: string}} SourceVariant */
 
-test.describe("Portable DAG modes", {concurrency: false}, () => {
+test.describe("Portable DAG modes", { concurrency: false }, () => {
   const repoRoot = path.join(__dirname, "..");
   const nativeFixture = path.join(__dirname, "native", "portable-dag-test.cpp");
 
@@ -18,7 +18,7 @@ test.describe("Portable DAG modes", {concurrency: false}, () => {
  * @param {string} message
  * @returns {never}
  */
-  function fail(message) {throw new Error(`portable DAG fixture: ${message}`);}
+  function fail(message) { throw new Error(`portable DAG fixture: ${message}`); }
 
   /**
  * @param {string} source
@@ -28,7 +28,7 @@ test.describe("Portable DAG modes", {concurrency: false}, () => {
  */
   function extractLine(source, pattern, label) {
     const match = source.match(pattern);
-    if (!match) {fail(`missing production line ${label}`);}
+    if (!match) { fail(`missing production line ${label}`); }
     return match[0].replace(/\r$/, "");
   }
 
@@ -38,14 +38,14 @@ test.describe("Portable DAG modes", {concurrency: false}, () => {
  */
   function extractPredicate(source) {
     const start = source.indexOf("if (epoch == new_epoch");
-    if (start < 0) {fail("missing DAG cache reuse predicate");}
+    if (start < 0) { fail("missing DAG cache reuse predicate"); }
     const open = source.indexOf("(", start);
     let depth = 0;
     for (let index = open; index < source.length; index++) {
-      if (source[index] === "(") {depth++;}
+      if (source[index] === "(") { depth++; }
       if (source[index] === ")") {
         depth--;
-        if (depth === 0) {return source.slice(open + 1, index).replace(/\s+/g, " ").trim();}
+        if (depth === 0) { return source.slice(open + 1, index).replace(/\s+/g, " ").trim(); }
       }
     }
     fail("unterminated DAG cache reuse predicate");
@@ -68,7 +68,7 @@ test.describe("Portable DAG modes", {concurrency: false}, () => {
     const compactCorrectnessTest = extractCppBlock(internal, "inline bool mom_compact_correctness_test");
     const fastModStart = internal.indexOf("struct FastModData");
     const fastModEnd = internal.indexOf("#if defined(_WIN32)", fastModStart);
-    if (fastModStart < 0 || fastModEnd < 0) {fail("missing production fast modulus block");}
+    if (fastModStart < 0 || fastModEnd < 0) { fail("missing production fast modulus block"); }
     const fastMod = internal.slice(fastModStart, fastModEnd);
 
     return [
@@ -143,12 +143,12 @@ test.describe("Portable DAG modes", {concurrency: false}, () => {
     const compile = spawnSync(compiler, [
       "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", nativeFixture,
       "-I", includeDir, "-o", executable,
-    ], {cwd: repoRoot, encoding: "utf8", timeout: 10000});
-    if (compile.error) {throw compile.error;}
-    if (compile.status !== 0) {fail(`${label} compile failed\n${compile.stdout}\n${compile.stderr}`);}
-    const result = spawnSync(executable, [], {cwd: repoRoot, encoding: "utf8", timeout: 5000});
-    if (result.error) {throw result.error;}
-    if (result.status !== 0) {fail(`${label} runtime failed\n${result.stdout}\n${result.stderr}`);}
+    ], { cwd: repoRoot, encoding: "utf8", timeout: 10000 });
+    if (compile.error) { throw compile.error; }
+    if (compile.status !== 0) { fail(`${label} compile failed\n${compile.stdout}\n${compile.stderr}`); }
+    const result = spawnSync(executable, [], { cwd: repoRoot, encoding: "utf8", timeout: 5000 });
+    if (result.error) { throw result.error; }
+    if (result.status !== 0) { fail(`${label} runtime failed\n${result.stdout}\n${result.stderr}`); }
     assert.equal(result.stdout.trim(), "portable DAG fixture PASS", `${label} output`);
   }
 
@@ -157,7 +157,7 @@ test.describe("Portable DAG modes", {concurrency: false}, () => {
   }, (t) => {
     const compiler = process.env["CXX"] || "c++";
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-portable-dag-"));
-    t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     runVariant(readSources(false), compiler, root, "lf");
     runVariant(readSources(true), compiler, root, "crlf");
   });

@@ -54,7 +54,7 @@ const vectors = [
     gpu: true,
     syclCpu: true,
     portableOnly: true,
-    env: {MOM_C30_TEST_EDGE: "1"},
+    env: { MOM_C30_TEST_EDGE: "1" },
     job: {
       algo: "c30", dev: "gpu1", proofsize: 42, noncebytes: 8, nonceoffset: 32,
       blob_hex: "8bbb8897a7967634e15bae662ee23e16e8c85669f3ca0a9e6584f8f4aa41f220d42008d90000001e",
@@ -333,12 +333,12 @@ const vectors = [
 
 // MISC GPU test APIs return one hash even when intensity exercises multiple lanes. Reuse each
 // existing vector's blob and expected hash to guard that single-result contract at intensity 2.
-const miscIntensity2Algos = new Set(["hoohash", "walahash", "xelishashv3", "nexapow"]);
-for (const vector of vectors.filter(({job}) => miscIntensity2Algos.has(job.algo))) {
-  const regression = {...vector};
+const miscIntensity2Algos = new Set([ "hoohash", "walahash", "xelishashv3", "nexapow" ]);
+for (const vector of vectors.filter(({ job }) => miscIntensity2Algos.has(job.algo))) {
+  const regression = { ...vector };
   delete regression.syclCpu;
   regression.name = vector.name.replace("intensity=1", "intensity=2");
-  regression.job = {...vector.job, dev: vector.job.dev.replace("intensity=1", "intensity=2")};
+  regression.job = { ...vector.job, dev: vector.job.dev.replace("intensity=1", "intensity=2") };
   vectors.push(regression);
 }
 

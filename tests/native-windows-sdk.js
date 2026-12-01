@@ -5,29 +5,29 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const {windowsHostSdkCatalog} = require("../scripts/fetch-native-sdk-sources");
+const { windowsHostSdkCatalog } = require("../scripts/fetch-native-sdk-sources");
 const windowsIntelRuntimeCatalog = require("../runtime/windows-intel-runtime.json");
-const {safeRelative, parseIdt, buildMsiFilePaths, parse7zListing, mapSelectedMember, normalizeMsiSource,
+const { safeRelative, parseIdt, buildMsiFilePaths, parse7zListing, mapSelectedMember, normalizeMsiSource,
   validateMsiMedia, walkTree, addSelectedFile, headerOverlayEntries, prepareWindowsHostSdk,
-  defaultWindowsNativeLibraryPolicy} = require("../scripts/prepare-native-windows-sdk");
+  defaultWindowsNativeLibraryPolicy } = require("../scripts/prepare-native-windows-sdk");
 
 const lock = windowsHostSdkCatalog();
 
 /** @param {string} name @param {string[]} columns @param {string[][]} rows */
 function table(name, columns, rows) {
-  return [columns.join("\t"), columns.map(() => "s255").join("\t"), `${name}\t${columns[0]}`, ...rows.map(row => row.join("\t")), ""].join("\n");
+  return [ columns.join("\t"), columns.map(() => "s255").join("\t"), `${name}\t${columns[0]}`, ...rows.map(row => row.join("\t")), "" ].join("\n");
 }
 
 test.describe("Windows host SDK composition", () => {
   test("default MT policy preserves qualified link order and isolates caller mutations", () => {
     const expected = {
-      msvcLibraries: ["libcmt.lib", "libcpmt.lib", "oldnames.lib", "delayimp.lib", "libircmt.lib", "libmmt.lib", "svml_dispmt.lib",
-        "libdecimal.lib", "libirc.lib"],
-      ucrtLibraries: ["libvcruntime.lib", "libucrt.lib"],
-      importLibraries: ["AdvAPI32.Lib", "Crypt32.Lib", "DbgHelp.Lib", "DnsAPI.Lib", "Gdi32.Lib", "iphlpapi.lib",
+      msvcLibraries: [ "libcmt.lib", "libcpmt.lib", "oldnames.lib", "delayimp.lib", "libircmt.lib", "libmmt.lib", "svml_dispmt.lib",
+        "libdecimal.lib", "libirc.lib" ],
+      ucrtLibraries: [ "libvcruntime.lib", "libucrt.lib" ],
+      importLibraries: [ "AdvAPI32.Lib", "Crypt32.Lib", "DbgHelp.Lib", "DnsAPI.Lib", "Gdi32.Lib", "iphlpapi.lib",
         "kernel32.Lib", "ncrypt.lib", "ntdll.lib", "Ole32.Lib", "powrprof.lib", "psapi.lib", "RpcRT4.Lib", "Secur32.Lib",
         "SetupAPI.Lib", "shell32.lib", "ShLwApi.Lib", "User32.Lib", "UserEnv.Lib", "Uuid.Lib", "Version.Lib", "winhttp.lib",
-        "WinMM.Lib", "WS2_32.Lib", "WSock32.Lib", "OleAut32.Lib", "cfgmgr32.lib", "runtimeobject.lib"]
+        "WinMM.Lib", "WS2_32.Lib", "WSock32.Lib", "OleAut32.Lib", "cfgmgr32.lib", "runtimeobject.lib" ]
     };
     const first = defaultWindowsNativeLibraryPolicy();
     assert.deepEqual(first, expected);
@@ -39,21 +39,21 @@ test.describe("Windows host SDK composition", () => {
 
   test("safe Windows SDK paths reject traversal, ADS, device names, and ambiguous components", () => {
     assert.equal(safeRelative("Program Files/Windows Kits/10/Include/sdk.h"), "Program Files/Windows Kits/10/Include/sdk.h");
-    for (const value of ["", "/rooted", "../escape", "a/../../escape", "C:/sdk.h", "a:stream", "CON", "dir/NUL.txt", "trailing.", "space ", "a//b", "bad\nname"]) {
+    for (const value of [ "", "/rooted", "../escape", "a/../../escape", "C:/sdk.h", "a:stream", "CON", "dir/NUL.txt", "trailing.", "space ", "a//b", "bad\nname" ]) {
       assert.throws(() => safeRelative(value));
     }
   });
 
   test("standard MSI Directory/Component/File tables preserve the x64 payload of an x86-labelled package", () => {
-    const dirs = table("Directory", ["Directory", "Directory_Parent", "DefaultDir"], [
-      ["TARGETDIR", "", "SourceDir"], ["ProgramFilesFolder", "TARGETDIR", "."],
-      ["WindowsKitsParent", "ProgramFilesFolder", "WIN~1|Windows Kits"], ["Win10", "WindowsKitsParent", "10:unused-source"],
-      ["Lib", "Win10", "Lib"], ["Version", "Lib", "10.0.26100.0"], ["Um", "Version", "um"], ["X64", "Um", "x64"]
+    const dirs = table("Directory", [ "Directory", "Directory_Parent", "DefaultDir" ], [
+      [ "TARGETDIR", "", "SourceDir" ], [ "ProgramFilesFolder", "TARGETDIR", "." ],
+      [ "WindowsKitsParent", "ProgramFilesFolder", "WIN~1|Windows Kits" ], [ "Win10", "WindowsKitsParent", "10:unused-source" ],
+      [ "Lib", "Win10", "Lib" ], [ "Version", "Lib", "10.0.26100.0" ], [ "Um", "Version", "um" ], [ "X64", "Um", "x64" ]
     ]);
-    const components = table("Component", ["Component", "ComponentId", "Directory_", "Attributes", "Condition", "KeyPath"],
-      [["C1", "{00000000-0000-0000-0000-000000000001}", "X64", "0", "", "F1"]]);
-    const files = table("File", ["File", "Component_", "FileName", "FileSize", "Version", "Language", "Attributes", "Sequence"],
-      [["F1", "C1", "AdvAPI32.Lib", "42", "", "", "0", "1"]]);
+    const components = table("Component", [ "Component", "ComponentId", "Directory_", "Attributes", "Condition", "KeyPath" ],
+      [[ "C1", "{00000000-0000-0000-0000-000000000001}", "X64", "0", "", "F1" ]]);
+    const files = table("File", [ "File", "Component_", "FileName", "FileSize", "Version", "Language", "Attributes", "Sequence" ],
+      [[ "F1", "C1", "AdvAPI32.Lib", "42", "", "", "0", "1" ]]);
     const projection = buildMsiFilePaths(dirs, components, files);
     assert.equal(projection.expandedBytes, 42);
     assert.equal(projection.rows[0]?.relative, "SourceDir/Windows Kits/10/Lib/10.0.26100.0/um/x64/AdvAPI32.Lib");
@@ -68,16 +68,16 @@ test.describe("Windows host SDK composition", () => {
 
   test("MSI table parser rejects malformed rows, duplicate paths, and directory cycles", () => {
     assert.throws(() => parseIdt("File\tName\n", "File"));
-    const dirs = table("Directory", ["Directory", "Directory_Parent", "DefaultDir"], [
-      ["TARGETDIR", "", "SourceDir"], ["A", "B", "a"], ["B", "A", "b"]
+    const dirs = table("Directory", [ "Directory", "Directory_Parent", "DefaultDir" ], [
+      [ "TARGETDIR", "", "SourceDir" ], [ "A", "B", "a" ], [ "B", "A", "b" ]
     ]);
-    const components = table("Component", ["Component", "Directory_"], [["C1", "TARGETDIR"]]);
-    const files = table("File", ["File", "Component_", "FileName", "FileSize", "Sequence"], [["F1", "C1", "x", "1", "1"]]);
+    const components = table("Component", [ "Component", "Directory_" ], [[ "C1", "TARGETDIR" ]]);
+    const files = table("File", [ "File", "Component_", "FileName", "FileSize", "Sequence" ], [[ "F1", "C1", "x", "1", "1" ]]);
     assert.throws(() => buildMsiFilePaths(dirs, components, files), /cyclic/);
-    const duplicateFiles = table("File", ["File", "Component_", "FileName", "FileSize", "Sequence"], [
-      ["F1", "C1", "same.h", "1", "1"], ["F2", "C1", "SAME.H", "1", "2"]
+    const duplicateFiles = table("File", [ "File", "Component_", "FileName", "FileSize", "Sequence" ], [
+      [ "F1", "C1", "same.h", "1", "1" ], [ "F2", "C1", "SAME.H", "1", "2" ]
     ]);
-    const goodDirs = table("Directory", ["Directory", "Directory_Parent", "DefaultDir"], [["TARGETDIR", "", "SourceDir"]]);
+    const goodDirs = table("Directory", [ "Directory", "Directory_Parent", "DefaultDir" ], [[ "TARGETDIR", "", "SourceDir" ]]);
     assert.throws(() => buildMsiFilePaths(goodDirs, components, duplicateFiles), /Duplicate/);
   });
 
@@ -88,10 +88,10 @@ test.describe("Windows host SDK composition", () => {
     const mediaRows = relations.map((relation, index) => {
       const cabinet = lock.cabinets[relation.cabinet];
       assert.ok(cabinet);
-      return [relation.diskId, String(index + 1), "", cabinet.vendorFileName, "", ""];
+      return [ relation.diskId, String(index + 1), "", cabinet.vendorFileName, "", "" ];
     });
-    const media = table("Media", ["DiskId", "LastSequence", "DiskPrompt", "Cabinet", "VolumeLabel", "Source"], mediaRows);
-    const files = [{file: "F1", relative: "SourceDir/Windows Kits/a.h", bytes: 1, sequence: 1}];
+    const media = table("Media", [ "DiskId", "LastSequence", "DiskPrompt", "Cabinet", "VolumeLabel", "Source" ], mediaRows);
+    const files = [{ file: "F1", relative: "SourceDir/Windows Kits/a.h", bytes: 1, sequence: 1 }];
     assert.equal(validateMsiMedia(media, msiKey, lock, files).length, relations.length);
     const firstRelation = relations[0];
     assert.ok(firstRelation);
@@ -125,9 +125,9 @@ test.describe("Windows host SDK composition", () => {
     assert.ok(oldnames && comsuppw);
     assert.equal(delayimpRows.length, 1);
     const delayimp = delayimpRows[0]; assert.ok(delayimp);
-    assert.deepEqual(delayimp, {package: "vc-crt-x64-store",
+    assert.deepEqual(delayimp, { package: "vc-crt-x64-store",
       sourcePrefix: "Contents/VC/Tools/MSVC/14.44.35207/lib/x64/delayimp.lib",
-      destinationPrefix: "msvc/lib/delayimp.lib", kind: "file"});
+      destinationPrefix: "msvc/lib/delayimp.lib", kind: "file" });
     assert.equal(mapSelectedMember(oldnames, oldnames.sourcePrefix), "msvc/lib/oldnames.lib");
     assert.equal(mapSelectedMember(comsuppw, comsuppw.sourcePrefix), "msvc/lib/comsuppw.lib");
     assert.equal(mapSelectedMember(comsuppw, "Contents/VC/Tools/MSVC/14.44.35207/lib/x64/other.lib"), null);
@@ -142,23 +142,23 @@ test.describe("Windows host SDK composition", () => {
       const input = path.join(root, "input.lib"); fs.writeFileSync(input, "one");
       /** @type {Map<string,{path:string,sha256:string,bytes:number,origins:object[]}>} */ const claims = new Map();
       /** @type {Map<string,string>} */ const directories = new Map();
-      addSelectedFile(input, out, "lib/one.lib", claims, directories, {package: "a"});
-      addSelectedFile(input, out, "lib/one.lib", claims, directories, {package: "b"});
+      addSelectedFile(input, out, "lib/one.lib", claims, directories, { package: "a" });
+      addSelectedFile(input, out, "lib/one.lib", claims, directories, { package: "b" });
       assert.equal(claims.size, 1);
-      assert.equal([...claims.values()][0]?.origins.length, 2);
-      assert.throws(() => addSelectedFile(input, out, "LIB/another.lib", claims, directories, {package: "c"}), /case|collision/i);
+      assert.equal([ ...claims.values() ][0]?.origins.length, 2);
+      assert.throws(() => addSelectedFile(input, out, "LIB/another.lib", claims, directories, { package: "c" }), /case|collision/i);
       const other = path.join(root, "other.lib"); fs.writeFileSync(other, "two");
       const sameMtime = new Date("2020-01-02T03:04:05.000Z");
       fs.utimesSync(input, sameMtime, sameMtime); fs.utimesSync(other, sameMtime, sameMtime);
       assert.equal(fs.statSync(input).size, fs.statSync(other).size);
       assert.equal(fs.statSync(input).mtimeMs, fs.statSync(other).mtimeMs);
-      assert.throws(() => addSelectedFile(other, out, "lib/one.lib", claims, directories, {package: "d"}), /Conflicting/);
-      assert.throws(() => addSelectedFile(input, out, "lib", claims, directories, {package: "e"}), /collides/);
+      assert.throws(() => addSelectedFile(other, out, "lib/one.lib", claims, directories, { package: "d" }), /Conflicting/);
+      assert.throws(() => addSelectedFile(input, out, "lib", claims, directories, { package: "e" }), /collides/);
       /** @type {Map<string,{path:string,sha256:string,bytes:number,origins:object[]}>} */ const fileClaims = new Map();
       /** @type {Map<string,string>} */ const fileDirectories = new Map();
-      addSelectedFile(input, out, "prefix", fileClaims, fileDirectories, {package: "a"});
-      assert.throws(() => addSelectedFile(input, out, "prefix/child.lib", fileClaims, fileDirectories, {package: "b"}), /collision/i);
-    } finally {fs.rmSync(root, {recursive: true, force: true});}
+      addSelectedFile(input, out, "prefix", fileClaims, fileDirectories, { package: "a" });
+      assert.throws(() => addSelectedFile(input, out, "prefix/child.lib", fileClaims, fileDirectories, { package: "b" }), /collision/i);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
   test("selected header output is stable across source modes and mtimes", () => {
@@ -169,36 +169,36 @@ test.describe("Windows host SDK composition", () => {
       fs.chmodSync(sourceA, 0o444); fs.chmodSync(sourceB, 0o644);
       fs.utimesSync(sourceA, new Date("2020-01-02T03:04:05.000Z"), new Date("2020-01-02T03:04:05.000Z"));
       fs.utimesSync(sourceB, new Date("2024-05-06T07:08:09.000Z"), new Date("2024-05-06T07:08:09.000Z"));
-      const before = [sourceA, sourceB].map(file => {
+      const before = [ sourceA, sourceB ].map(file => {
         const stat = fs.statSync(file);
-        return {bytes: fs.readFileSync(file), mode: stat.mode & 0o777, mtimeMs: stat.mtimeMs};
+        return { bytes: fs.readFileSync(file), mode: stat.mode & 0o777, mtimeMs: stat.mtimeMs };
       });
       assert.notEqual(before[0]?.mtimeMs, before[1]?.mtimeMs);
       assert.notEqual(before[0]?.mode, before[1]?.mode);
 
-      const outputs = ["out-a", "out-b"].map(name => path.join(root, name));
-      for (const output of outputs) {fs.mkdirSync(output);}
-      for (const [index, source] of [sourceA, sourceB].entries()) {
+      const outputs = [ "out-a", "out-b" ].map(name => path.join(root, name));
+      for (const output of outputs) { fs.mkdirSync(output); }
+      for (const [ index, source ] of [ sourceA, sourceB ].entries()) {
         const output = outputs[index]; assert.ok(output);
         const claims = /** @type {Map<string,{path:string,sha256:string,bytes:number,origins:object[]}>} */ (new Map());
         const directories = /** @type {Map<string,string>} */ (new Map());
-        addSelectedFile(source, output, "sdk/include/example.h", claims, directories, {package: `fixture-${index}`});
+        addSelectedFile(source, output, "sdk/include/example.h", claims, directories, { package: `fixture-${index}` });
       }
       const targets = outputs.map(output => path.join(output, "sdk", "include", "example.h"));
       const outputBytes = targets.map(file => fs.readFileSync(file));
-      assert.deepEqual(outputBytes, [before[0]?.bytes, before[1]?.bytes]);
+      assert.deepEqual(outputBytes, [ before[0]?.bytes, before[1]?.bytes ]);
       for (const file of targets) {
         const stat = fs.statSync(file);
         // Windows exposes writability rather than POSIX owner/group mode bits.
-        if (process.platform === "win32") {assert.notEqual(stat.mode & 0o200, 0);} else {assert.equal(stat.mode & 0o777, 0o644);}
+        if (process.platform === "win32") { assert.notEqual(stat.mode & 0o200, 0); } else { assert.equal(stat.mode & 0o777, 0o644); }
         assert.equal(stat.mtimeMs, 0);
       }
-      const after = [sourceA, sourceB].map(file => {
+      const after = [ sourceA, sourceB ].map(file => {
         const stat = fs.statSync(file);
-        return {bytes: fs.readFileSync(file), mode: stat.mode & 0o777, mtimeMs: stat.mtimeMs};
+        return { bytes: fs.readFileSync(file), mode: stat.mode & 0o777, mtimeMs: stat.mtimeMs };
       });
       assert.deepEqual(after, before);
-    } finally {fs.rmSync(root, {recursive: true, force: true});}
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
   test("extracted tree refuses links and special files", () => {
@@ -207,9 +207,9 @@ test.describe("Windows host SDK composition", () => {
       const nested = path.join(root, "include"); fs.mkdirSync(nested);
       fs.writeFileSync(path.join(nested, "ok.h"), "ok");
       assert.equal(walkTree(root).files.length, 1);
-      try {fs.symlinkSync("ok.h", path.join(root, "link.h"));} catch (error) {if (process.platform !== "win32") {throw error;} return;}
+      try { fs.symlinkSync("ok.h", path.join(root, "link.h")); } catch (error) { if (process.platform !== "win32") { throw error; } return; }
       assert.throws(() => walkTree(root), /link|special/i);
-    } finally {fs.rmSync(root, {recursive: true, force: true});}
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
   test("preparation fails closed before touching paths without build-only Linux authorization", () => {
@@ -223,13 +223,13 @@ test.describe("Windows host SDK composition", () => {
       const input = path.join(root, "input.h"); fs.writeFileSync(input, "header");
       /** @type {Map<string,{path:string,sha256:string,bytes:number,origins:object[]}>} */ const claims = new Map();
       /** @type {Map<string,string>} */ const directories = new Map();
-      addSelectedFile(input, out, "msvc/include/Existing.h", claims, directories, {package: "first"});
-      addSelectedFile(input, out, "msvc/include/EXISTING.H", claims, directories, {package: "duplicate"});
-      addSelectedFile(input, out, "msvc/lib/support.lib", claims, directories, {package: "library"});
-      const overlay = headerOverlayEntries([...claims.values()], out);
+      addSelectedFile(input, out, "msvc/include/Existing.h", claims, directories, { package: "first" });
+      addSelectedFile(input, out, "msvc/include/EXISTING.H", claims, directories, { package: "duplicate" });
+      addSelectedFile(input, out, "msvc/lib/support.lib", claims, directories, { package: "library" });
+      const overlay = headerOverlayEntries([ ...claims.values() ], out);
       assert.equal(overlay.length, 1);
       assert.equal(overlay[0]?.name, "/mom-sdk/msvc/include/Existing.h");
       assert.equal(fs.readFileSync(overlay[0]["external-contents"], "utf8"), "header");
-    } finally {fs.rmSync(root, {recursive: true, force: true});}
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 });
