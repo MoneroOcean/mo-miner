@@ -6,8 +6,8 @@ const os = require("node:os");
 const {PassThrough} = require("node:stream");
 const s = require("./support");
 const {
-  describe, test, pool, opts, noOp, fs, path, helper, unexpectedPoolJob, loadMinerWithStubs, mockPoolConfig, withMockPool,
-  completeOneBenchmark,
+  describe, test, pool, opts, noOp, fs, path, helper, unexpectedPoolJob, loadMinerWithStubs, mockPoolConfig,
+  withMockPool, completeOneBenchmark,
 } = s;
 /** @type {typeof import("node:assert/strict")} */
 const assert = s.assert;
@@ -32,6 +32,15 @@ function requireJobMessage(message) {
   assert.ok(message);
   assert.ok(message.job);
   return message.job;
+}
+
+/** Returns the `bench` jobs of the auto-selected run (loaded with `autoOptions`) and of a direct `bench` run.
+ * @param {string} algo @param {Parameters<typeof loadMinerWithStubs>[0]} [autoOptions]
+ * @returns {Promise<MiningTestJob[]>} */
+async function loadBenchJobs(algo, autoOptions = {}) {
+  const auto = await loadMinerWithStubs({...autoOptions, waitForMessageType: "bench"});
+  const direct = await loadMinerWithStubs({argv: ["node", "mom.js", "bench", algo], waitForMessageType: "bench"});
+  return [auto, direct].map((miner) => requireJobMessage(miner.sentMessages.find((msg) => msg.type === "bench")));
 }
 
 /** @param {StubMiner} miner @param {number | null | undefined} poolId */
@@ -1452,18 +1461,7 @@ describe("Algorithm benchmarks and job metadata", () => {
   });
 
   test("KawPow benchmark jobs include fixed nonce metadata", async () => {
-    const autoBenchmark = await loadMinerWithStubs({
-      algoParams: {kawpow: "gpu1*[intensity=1]"},
-      waitForMessageType: "bench",
-    });
-    const directBenchmark = await loadMinerWithStubs({
-      argv: ["node", "mom.js", "bench", "kawpow"],
-      waitForMessageType: "bench",
-    });
-
-    for (const miner of [autoBenchmark, directBenchmark]) {
-      const benchMessage = miner.sentMessages.find((msg) => msg.type === "bench");
-      const benchJob = requireJobMessage(benchMessage);
+    for (const benchJob of await loadBenchJobs("kawpow", {algoParams: {kawpow: "gpu1*[intensity=1]"}})) {
       assert.equal(benchJob.algo, "kawpow");
       assert.equal(benchJob.noncebytes, 8);
       assert.equal(benchJob.nonceoffset, 32);
@@ -1485,19 +1483,11 @@ describe("Algorithm benchmarks and job metadata", () => {
   });
 
   test("BeamHash III benchmark jobs include fixed M4-shaped nonce metadata", async () => {
-    const autoBenchmark = await loadMinerWithStubs({
+    const benchJobs = await loadBenchJobs("beamhash3", {
       argv: ["node", "mom.js", "mine", "pool.example:1", "user", "--bench_algo_params", "2"],
       algoParams: {beamhash3: "gpu1"},
-      waitForMessageType: "bench",
     });
-    const directBenchmark = await loadMinerWithStubs({
-      argv: ["node", "mom.js", "bench", "beamhash3"],
-      waitForMessageType: "bench",
-    });
-
-    for (const miner of [autoBenchmark, directBenchmark]) {
-      const benchMessage = miner.sentMessages.find((msg) => msg.type === "bench");
-      const benchJob = requireJobMessage(benchMessage);
+    for (const benchJob of benchJobs) {
       assert.equal(benchJob.algo, "beamhash3");
       assert.equal(benchJob.noncebytes, 8);
       assert.equal(benchJob.nonceoffset, 32);
@@ -1752,18 +1742,7 @@ describe("Benchmark harness lifecycle and fault handling", () => {
   });
 
   test("Etchash benchmark uses current ETC height instead of default seed", async () => {
-    const autoBenchmark = await loadMinerWithStubs({
-      algoParams: {etchash: "gpu1*[intensity=1]"},
-      waitForMessageType: "bench",
-    });
-    const directBenchmark = await loadMinerWithStubs({
-      argv: ["node", "mom.js", "bench", "etchash"],
-      waitForMessageType: "bench",
-    });
-
-    for (const miner of [autoBenchmark, directBenchmark]) {
-      const benchMessage = miner.sentMessages.find((msg) => msg.type === "bench");
-      const benchJob = requireJobMessage(benchMessage);
+    for (const benchJob of await loadBenchJobs("etchash", {algoParams: {etchash: "gpu1*[intensity=1]"}})) {
       assert.equal(benchJob.algo, "etchash");
       assert.equal(benchJob.height, 24689903);
       assert.equal(benchJob.seed_hex, "");

@@ -2,7 +2,7 @@
 
 const s = require("./support");
 const crypto = require("node:crypto");
-const {test, helper, pool, loadMinerWithStubs, withMockPool, unexpectedPoolJob} = s;
+const {test, helper, pool, loadMinerWithStubs, withMockPool, unexpectedPoolJob, sendLines} = s;
 /** @type {typeof import("node:assert/strict")} */
 const assert = s.assert;
 /** @type {(job: PoolJob) => MiningJob} */
@@ -19,6 +19,20 @@ const VECTOR_NTIME = "11223344";
 const VECTOR_BITS = "a1b2c3d4";
 const VECTOR_EXTRA_NONCE1 = "10203040";
 const VECTOR_EXTRA_NONCE2 = "00000000";
+
+const VERTHASH_POOL = {pool: {login: "vtc-address.worker", protocol: "verthash"}, opt: {job: {algo: "verthash"}}};
+const STANDARD_NOTIFY = ["job", "01".repeat(32), "00", "00", [], "20000000", "1d00ffff", "65000000", true];
+
+/** Subscribe, authorize, difficulty 2, then one mining.notify with `params`. */
+/** @param {import("node:events").EventEmitter} socket @param {unknown[]} params
+ * @param {string} [extranonce1] @param {number} [extranonce2Size] */
+function sendSession(socket, params, extranonce1 = "01020304", extranonce2Size = 4) {
+  sendLines(socket,
+    {id: 1, result: [["mining.notify", "1"], extranonce1, extranonce2Size], error: null},
+    {id: 2, result: true, error: null},
+    {id: null, method: "mining.set_difficulty", params: [2]},
+    {id: null, method: "mining.notify", params});
+}
 
 /** @param {Buffer} data @returns {Buffer} */
 function doubleSha256(data) {
@@ -49,10 +63,7 @@ function referenceVectorHeader() {
 test("Verthash pools build the standard 80-byte Bitcoin header", async () => {
   /** @type {VerthashJob | undefined} */
   let job;
-  await withMockPool({
-    pool: {login: "vtc-address.worker", protocol: "verthash"},
-    opt: {job: {algo: "verthash"}},
-  }, async ({socket, writes}) => {
+  await withMockPool(VERTHASH_POOL, async ({socket, writes}) => {
     pool.connect_pool_throttle(0, /** @param {PoolJob} next */ (next) => {
       job = next;
       return completeMiningJob(next);
@@ -60,14 +71,7 @@ test("Verthash pools build the standard 80-byte Bitcoin header", async () => {
     socket.emit("connect");
     assert.ok(writes[0]);
     assert.equal(writes[0].method, "mining.subscribe");
-    socket.emit("data", Buffer.from(
-      JSON.stringify({id: 1, result: [["mining.notify", "1"], "01020304", 4], error: null}) + "\n" +
-      JSON.stringify({id: 2, result: true, error: null}) + "\n" +
-      JSON.stringify({id: null, method: "mining.set_difficulty", params: [2]}) + "\n" +
-      JSON.stringify({id: null, method: "mining.notify", params: [
-        "job", "01".repeat(32), "00", "00", [], "20000000", "1d00ffff", "65000000", true,
-      ]}) + "\n"
-    ));
+    sendSession(socket, STANDARD_NOTIFY);
   });
   assert.ok(job);
   assert.equal(job.blob?.length, 160);
@@ -89,15 +93,10 @@ test("Verthash serializes non-palindromic fields in the upstream word order", as
       return completeMiningJob(next);
     });
     socket.emit("connect");
-    socket.emit("data", Buffer.from(
-      JSON.stringify({id: 1, result: [["mining.notify", "1"], VECTOR_EXTRA_NONCE1, 4], error: null}) + "\n" +
-      JSON.stringify({id: 2, result: true, error: null}) + "\n" +
-      JSON.stringify({id: null, method: "mining.set_difficulty", params: [2]}) + "\n" +
-      JSON.stringify({id: null, method: "mining.notify", params: [
-        "vector-job", VECTOR_PREVIOUS_HASH, VECTOR_COINBASE1, VECTOR_COINBASE2,
-        [VECTOR_BRANCH], VECTOR_VERSION, VECTOR_BITS, VECTOR_NTIME, true,
-      ]}) + "\n"
-    ));
+    sendSession(socket, [
+      "vector-job", VECTOR_PREVIOUS_HASH, VECTOR_COINBASE1, VECTOR_COINBASE2,
+      [VECTOR_BRANCH], VECTOR_VERSION, VECTOR_BITS, VECTOR_NTIME, true,
+    ], VECTOR_EXTRA_NONCE1);
   });
   assert.ok(job);
   const actual = Buffer.from(job.blob || "", "hex");
@@ -115,23 +114,13 @@ test("Verthash serializes non-palindromic fields in the upstream word order", as
 test("Verthash preserves a zero-length extranonce2", async () => {
   /** @type {VerthashJob | undefined} */
   let job;
-  await withMockPool({
-    pool: {login: "vtc-address.worker", protocol: "verthash"},
-    opt: {job: {algo: "verthash"}},
-  }, async ({socket}) => {
+  await withMockPool(VERTHASH_POOL, async ({socket}) => {
     pool.connect_pool_throttle(0, /** @param {PoolJob} next */ (next) => {
       job = next;
       return completeMiningJob(next);
     });
     socket.emit("connect");
-    socket.emit("data", Buffer.from(
-      JSON.stringify({id: 1, result: [["mining.notify", "1"], "", 0], error: null}) + "\n" +
-      JSON.stringify({id: 2, result: true, error: null}) + "\n" +
-      JSON.stringify({id: null, method: "mining.set_difficulty", params: [2]}) + "\n" +
-      JSON.stringify({id: null, method: "mining.notify", params: [
-        "job", "01".repeat(32), "00", "00", [], "20000000", "1d00ffff", "65000000", true,
-      ]}) + "\n"
-    ));
+    sendSession(socket, STANDARD_NOTIFY, "", 0);
   });
   assert.ok(job);
   assert.equal(job.extranonce2, "");
@@ -172,24 +161,15 @@ test("Verthash merkle branches hash identically with or without a 0x prefix", as
   async function buildBlob(branchValue) {
     /** @type {VerthashJob | undefined} */
     let job;
-    await withMockPool({
-      pool: {login: "vtc-address.worker", protocol: "verthash"},
-      opt: {job: {algo: "verthash"}},
-    }, async ({socket}) => {
+    await withMockPool(VERTHASH_POOL, async ({socket}) => {
       pool.connect_pool_throttle(0, /** @param {PoolJob} next */ (next) => {
         job = next;
         return completeMiningJob(next);
       });
       socket.emit("connect");
-      socket.emit("data", Buffer.from(
-        JSON.stringify({id: 1, result: [["mining.notify", "1"], "01020304", 4], error: null}) + "\n" +
-        JSON.stringify({id: 2, result: true, error: null}) + "\n" +
-        JSON.stringify({id: null, method: "mining.set_difficulty", params: [2]}) + "\n" +
-        JSON.stringify({id: null, method: "mining.notify", params: [
-          "job", "01".repeat(32), "00", "00", [branchValue],
-          "20000000", "1d00ffff", "65000000", true,
-        ]}) + "\n"
-      ));
+      sendSession(socket, [
+        "job", "01".repeat(32), "00", "00", [branchValue], "20000000", "1d00ffff", "65000000", true,
+      ]);
     });
     assert.ok(job);
     return job.blob || "";
@@ -205,12 +185,9 @@ test("Verthash pools reject malformed or oversized merkle branches", async () =>
       opt: {job: {algo: "verthash"}},
     }, async ({socket, switched}) => {
       pool.connect_pool_throttle(0, unexpectedPoolJob);
-      socket.emit("data", Buffer.from(JSON.stringify({
-        id: null, method: "mining.notify", params: [
-          "job", "01".repeat(32), "00", "00", branches,
-          "20000000", "1d00ffff", "65000000", true,
-        ],
-      }) + "\n"));
+      sendLines(socket, {id: null, method: "mining.notify", params: [
+        "job", "01".repeat(32), "00", "00", branches, "20000000", "1d00ffff", "65000000", true,
+      ]});
       assert.equal(socket.destroyed, true);
       assert.equal(switched(), true);
     });
@@ -224,12 +201,10 @@ test("Verthash pools reject non-string coinbase fields", async () => {
       opt: {job: {algo: "verthash"}},
     }, async ({socket, switched}) => {
       pool.connect_pool_throttle(0, unexpectedPoolJob);
-      socket.emit("data", Buffer.from(JSON.stringify({
-        id: null, method: "mining.notify", params: [
-          "job", "01".repeat(32), coinbase1, coinbase2, [],
-          "20000000", "1d00ffff", "65000000", true,
-        ],
-      }) + "\n"));
+      sendLines(socket, {id: null, method: "mining.notify", params: [
+        "job", "01".repeat(32), coinbase1, coinbase2, [],
+        "20000000", "1d00ffff", "65000000", true,
+      ]});
       assert.equal(socket.destroyed, true);
       assert.equal(switched(), true);
     });

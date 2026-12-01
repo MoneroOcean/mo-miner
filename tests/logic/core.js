@@ -140,7 +140,11 @@ describe("TLS certificate pin configuration", () => {
   function rejectsConfig(config, error) {
     const previous = opts.print_help;
     opts.print_help = (message) => {throw new Error(message);};
-    try {assert.throws(() => opts.apply_config(opts.create_default_opts(), config), error);} finally {opts.print_help = previous;}
+    try {
+      assert.throws(() => opts.apply_config(opts.create_default_opts(), config), error);
+    } finally {
+      opts.print_help = previous;
+    }
   }
   test("pool TLS accepts self-signed certificates by default without a pin", () => {
     const pool = opts.pool_create("pool.example", 443, true, "wallet", "x");
@@ -166,7 +170,9 @@ describe("TLS certificate pin configuration", () => {
     rejectsConfig({pools: [{url: "pool.example", port: 80, login: "wallet", tls_fingerprint: pin}]}, /requires is_tls/);
   });
   test("invalid config pins fail before a connection can be created", () => {
-    rejectsConfig({pools: [{url: "pool.example", port: 443, is_tls: true, login: "wallet", tls_fingerprint: "xyz"}]}, /SHA-256/);
+    rejectsConfig({pools: [{
+      url: "pool.example", port: 443, is_tls: true, login: "wallet", tls_fingerprint: "xyz",
+    }]}, /SHA-256/);
   });
   test("saved configs preserve per-pool pins and explicit CA verification", () => {
     const opt = opts.create_default_opts();
@@ -390,6 +396,17 @@ describe("Automatic mining device selection and primary handshake", () => {
   });
 });
 
+// A `mine` run whose stdin is the opt-in benchmark control pipe.
+/** @param {Parameters<typeof loadMinerWithStubs>[0]} options */
+function loadControlMine(options) {
+  return loadMinerWithStubs({
+    argv: ["node", "mom.js", "mine", "pool.example:1", "user", "--bench_algo_params", "0"],
+    env: {MOM_BENCHMARK_CONTROL_STDIN: "1", MOM_SKIP_MSR: "1"},
+    algoParams: {},
+    ...options,
+  });
+}
+
 describe("CLI lifecycle and runtime boundaries", () => {
   test("--help identifies MoM and retains its application copyright", () => {
     const result = spawnSync(process.execPath, ["mom.js", "--help"], {
@@ -417,11 +434,7 @@ describe("CLI lifecycle and runtime boundaries", () => {
 
   test("mine mode closes through the opt-in control pipe", async () => {
     const stdin = new PassThrough();
-    const miner = await loadMinerWithStubs({
-      argv: ["node", "mom.js", "mine", "pool.example:1", "user", "--bench_algo_params", "0"],
-      env: {MOM_BENCHMARK_CONTROL_STDIN: "1", MOM_SKIP_MSR: "1"},
-      stdin, algoParams: {},
-    });
+    const miner = await loadControlMine({stdin});
     assert.equal(stdin.listenerCount("data"), 1);
     assert.deepEqual(miner.poolConnects, [0]);
 
@@ -446,11 +459,7 @@ describe("CLI lifecycle and runtime boundaries", () => {
   ]) {
     test(`mine control pipe ${name}`, async () => {
       const stdin = new PassThrough();
-      const miner = await loadMinerWithStubs({
-        argv: ["node", "mom.js", "mine", "pool.example:1", "user", "--bench_algo_params", "0"],
-        env: {MOM_BENCHMARK_CONTROL_STDIN: "1", MOM_SKIP_MSR: "1"},
-        stdin, algoParams: {},
-      });
+      const miner = await loadControlMine({stdin});
       stdin.write(input);
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(stdin.destroyed, closes);
@@ -465,13 +474,9 @@ describe("CLI lifecycle and runtime boundaries", () => {
     let clusterClosed = false;
     /** @type {EventEmitter & {isDead: () => boolean}} */
     const cluster = Object.assign(new EventEmitter(), {isDead: () => clusterClosed});
-    const miner = await loadMinerWithStubs({
-      argv: ["node", "mom.js", "mine", "pool.example:1", "user", "--bench_algo_params", "0"],
-      env: {MOM_BENCHMARK_CONTROL_STDIN: "1", MOM_SKIP_MSR: "1"},
-      stdin, algoParams: {}, closeWorkerTargets: [
-        {type: "subprocess", worker: subprocess}, {type: "cluster", worker: cluster},
-      ],
-    });
+    const miner = await loadControlMine({stdin, closeWorkerTargets: [
+      {type: "subprocess", worker: subprocess}, {type: "cluster", worker: cluster},
+    ]});
     subprocess.once("close", (code) => {
       if (code !== 0) {miner.process.exitCode = 1;}
     });
@@ -504,12 +509,7 @@ describe("CLI lifecycle and runtime boundaries", () => {
     let acknowledge = () => { throw new Error("share drain was not initialized"); };
     /** @type {Promise<void>} */
     const pending = new Promise((resolve) => { acknowledge = resolve; });
-    const miner = await loadMinerWithStubs({
-      argv: ["node", "mom.js", "mine", "pool.example:1", "user", "--bench_algo_params", "0"],
-      env: {MOM_BENCHMARK_CONTROL_STDIN: "1", MOM_SKIP_MSR: "1"},
-      stdin, algoParams: {},
-      waitForPendingShares: () => { ++drains; return pending; },
-    });
+    const miner = await loadControlMine({stdin, waitForPendingShares: () => { ++drains; return pending; }});
     stdin.end("close\n");
     await flushLifecycleCallbacks(2);
     assert.equal(drains, 0);
@@ -528,13 +528,9 @@ describe("CLI lifecycle and runtime boundaries", () => {
     const subprocess = Object.assign(new EventEmitter(), {exitCode: 0, signalCode: null, killed: false});
     /** @type {EventEmitter & {isDead: () => boolean}} */
     const cluster = Object.assign(new EventEmitter(), {isDead: () => true});
-    const miner = await loadMinerWithStubs({
-      argv: ["node", "mom.js", "mine", "pool.example:1", "user", "--bench_algo_params", "0"],
-      env: {MOM_BENCHMARK_CONTROL_STDIN: "1", MOM_SKIP_MSR: "1"},
-      stdin, algoParams: {}, closeWorkerTargets: [
-        {type: "subprocess", worker: subprocess}, {type: "cluster", worker: cluster},
-      ],
-    });
+    const miner = await loadControlMine({stdin, closeWorkerTargets: [
+      {type: "subprocess", worker: subprocess}, {type: "cluster", worker: cluster},
+    ]});
     miner.coreEvents.emit("close");
 
     stdin.end("close\n");
@@ -546,11 +542,7 @@ describe("CLI lifecycle and runtime boundaries", () => {
 
   test("controlled mine preserves runtime error status until natural close", async () => {
     const stdin = new PassThrough();
-    const miner = await loadMinerWithStubs({
-      argv: ["node", "mom.js", "mine", "pool.example:1", "user", "--bench_algo_params", "0"],
-      env: {MOM_BENCHMARK_CONTROL_STDIN: "1", MOM_SKIP_MSR: "1"},
-      stdin, deferCoreResponses: true,
-    });
+    const miner = await loadControlMine({stdin, deferCoreResponses: true});
     miner.messageHandler({type: "error", thread_id: 0, value: {message: "runtime error", fatal: true}});
     assert.equal(miner.process.exitCode, 1);
     assert.deepEqual(miner.workerCloseDeadlines, [null]);
@@ -934,6 +926,18 @@ function runConfigSource(source) {
   return {directory, result};
 }
 
+// The invalid rows every bounded numeric option shares; each option appends its own above-maximum row.
+/** @param {number} fraction @returns {Array<[string | number, RegExp]>} */
+function boundedNumberCases(fraction) {
+  return [
+    [-1, /param must be non-negative/],
+    [fraction, /param must be a safe integer/],
+    [Number.MAX_SAFE_INTEGER + 1, /param must be a safe integer/],
+    ["NaN", /param must be a number/],
+    ["Infinity", /param must be a number/],
+  ];
+}
+
 describe("Configuration and numeric input validation", () => {
   test("config files reject unknown and prototype-mutating fields", () => {
     const valid = {pools: [{url: "pool.example", port: 443, login: "wallet"}], pool_ids: {primary: 0, donate: null}};
@@ -1187,30 +1191,9 @@ describe("Bounded options, devices, and pool endpoints", () => {
 
   test("bounded numeric options reject invalid CLI and saved-config values", () => {
     const invalid = /** @type {Record<string, Array<[string | number, RegExp]>>} */ ({
-      log_level: [
-        [-1, /param must be non-negative/],
-        [1.5, /param must be a safe integer/],
-        [Number.MAX_SAFE_INTEGER + 1, /param must be a safe integer/],
-        ["NaN", /param must be a number/],
-        ["Infinity", /param must be a number/],
-        [4, /param must be at most 3/],
-      ],
-      bench_algo_params: [
-        [-1, /param must be non-negative/],
-        [1.5, /param must be a safe integer/],
-        [Number.MAX_SAFE_INTEGER + 1, /param must be a safe integer/],
-        ["NaN", /param must be a number/],
-        ["Infinity", /param must be a number/],
-        [3, /param must be at most 2/],
-      ],
-      gpu_tune: [
-        [-1, /param must be non-negative/],
-        [0.5, /param must be a safe integer/],
-        [Number.MAX_SAFE_INTEGER + 1, /param must be a safe integer/],
-        ["NaN", /param must be a number/],
-        ["Infinity", /param must be a number/],
-        [2, /param must be at most 1/],
-      ],
+      log_level: [...boundedNumberCases(1.5), [4, /param must be at most 3/]],
+      bench_algo_params: [...boundedNumberCases(1.5), [3, /param must be at most 2/]],
+      gpu_tune: [...boundedNumberCases(0.5), [2, /param must be at most 1/]],
     });
     const configBase = {
       pools: [{url: "pool.example", port: 443, login: "wallet"}],

@@ -174,6 +174,14 @@ function runReleaseCli(args) {
 }
 
 function nativeTraceRoot() {return fs.realpathSync(process.env["RUNNER_TEMP"] || os.tmpdir());}
+/** Trace directory named by a rejected native run's message, or undefined. @param {string} message */
+function preservedTraceDirectory(message) {return message.match(/syscall traces preserved at (.+)$/)?.[1];}
+/** Removes a preserved trace directory, which must sit under the native trace root. @param {string} directory */
+function removePreservedTrace(directory) {
+  assert.equal(path.dirname(directory), nativeTraceRoot());
+  assert.match(path.basename(directory), /^mom-native-trace-/);
+  fs.rmSync(directory, {recursive: true});
+}
 
 /** A strace fixture that writes only synthetic records; the structural candidate is never run.
  * @param {ReturnType<typeof fixture>} f @param {(isCli: boolean) => string} [extraTrace] @param {boolean} [oversized] */
@@ -1056,56 +1064,42 @@ test.describe("Native release portable SYCL/OpenCL CPU qualification", () => {
       ["DSO load", '101 openat(AT_FDCWD, "/opt/plugin.so", O_RDONLY) = 4\n'],
       ["DSO extraction", '101 creat("/tmp/extracted.so", 0600) = 4\n'],
     ]);
+    /** @type {string[]} */ const preserved = [];
+    t.after(() => preserved.forEach(removePreservedTrace));
     for (const [label, line] of attacks) {
-      let preserved;
-      try {
-        assert.throws(() => checkNativeExecutable(f.executable, fileHash(f.executable), "trace", {
-          spawn: nativeTraceRunner(f, isCli => isCli ? line : ""),
-        }), error => {
-          if (!(error instanceof Error)) {return false;}
-          assert.match(error.message, /unexpected worker launch|external runtime\/compiler/i, label);
-          const match = error.message.match(/syscall traces preserved at (.+)$/);
-          const logDirectory = match?.[1];
-          if (!logDirectory) {return false;}
-          preserved = logDirectory;
-          assert.deepEqual(fs.readdirSync(preserved), ["cli.strace"]);
-          assert.match(fs.readFileSync(path.join(preserved, "cli.strace"), "utf8"), label === "external exec" ? /\/usr\/bin\/llc/ : /\.so/);
-          return true;
-        });
-      } finally {
-        if (preserved) {
-          assert.equal(path.dirname(preserved), nativeTraceRoot());
-          assert.match(path.basename(preserved), /^mom-native-trace-/);
-          fs.rmSync(preserved, {recursive: true});
-        }
-      }
+      assert.throws(() => checkNativeExecutable(f.executable, fileHash(f.executable), "trace", {
+        spawn: nativeTraceRunner(f, isCli => isCli ? line : ""),
+      }), error => {
+        if (!(error instanceof Error)) {return false;}
+        assert.match(error.message, /unexpected worker launch|external runtime\/compiler/i, label);
+        const logDirectory = preservedTraceDirectory(error.message);
+        if (!logDirectory) {return false;}
+        preserved.push(logDirectory);
+        assert.deepEqual(fs.readdirSync(logDirectory), ["cli.strace"]);
+        assert.match(fs.readFileSync(path.join(logDirectory, "cli.strace"), "utf8"),
+          label === "external exec" ? /\/usr\/bin\/llc/ : /\.so/);
+        return true;
+      });
     }
     assert.equal(f.calls.length, 3, "each attack is rejected in the first trace before CPU execution");
   });
 
   test("Linux runtime trace rejects and preserves an oversized fresh log", {skip: process.platform !== "linux" || process.arch !== "x64"}, t => {
-    const f = fixture(t); let preserved;
-    try {
-      assert.throws(() => checkNativeExecutable(f.executable, fileHash(f.executable), "trace", {
-        spawn: nativeTraceRunner(f, () => "", true),
-      }), error => {
-        if (!(error instanceof Error)) {return false;}
-        assert.match(error.message, /post-run read limit|bounded regular file/i);
-        const match = error.message.match(/syscall traces preserved at (.+)$/);
-        const logDirectory = match?.[1];
-        if (!logDirectory) {return false;}
-        preserved = logDirectory;
-        assert.deepEqual(fs.readdirSync(preserved), ["cli.strace"]);
-        assert.equal(fs.statSync(path.join(preserved, "cli.strace")).size, (32 << 20) + 1);
-        return true;
-      });
-    } finally {
-      if (preserved) {
-        assert.equal(path.dirname(preserved), nativeTraceRoot());
-        assert.match(path.basename(preserved), /^mom-native-trace-/);
-        fs.rmSync(preserved, {recursive: true});
-      }
-    }
+    const f = fixture(t);
+    /** @type {string[]} */ const preserved = [];
+    t.after(() => preserved.forEach(removePreservedTrace));
+    assert.throws(() => checkNativeExecutable(f.executable, fileHash(f.executable), "trace", {
+      spawn: nativeTraceRunner(f, () => "", true),
+    }), error => {
+      if (!(error instanceof Error)) {return false;}
+      assert.match(error.message, /post-run read limit|bounded regular file/i);
+      const logDirectory = preservedTraceDirectory(error.message);
+      if (!logDirectory) {return false;}
+      preserved.push(logDirectory);
+      assert.deepEqual(fs.readdirSync(logDirectory), ["cli.strace"]);
+      assert.equal(fs.statSync(path.join(logDirectory, "cli.strace")).size, (32 << 20) + 1);
+      return true;
+    });
     assert.equal(f.calls.length, 1, "an oversized CLI trace stops before the CPU vector");
   });
 });

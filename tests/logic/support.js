@@ -103,6 +103,12 @@ const noOp = () => undefined;
 /** @param {PoolJob} _job @returns {never} */
 function unexpectedPoolJob(_job) {throw new Error("unexpected pool job");}
 
+// Deliver JSON messages from the pool as newline-terminated lines in one socket chunk.
+/** @param {import("node:events").EventEmitter} socket @param {...unknown} messages */
+function sendLines(socket, ...messages) {
+  socket.emit("data", Buffer.from(messages.map((message) => JSON.stringify(message) + "\n").join("")));
+}
+
 /** @param {PoolJob} job @returns {MiningJob} */
 function completeMiningJob(job) {
   if (typeof job.algo !== "string") {throw new Error("pool job is missing mining fields");}
@@ -415,5 +421,5 @@ module.exports = {
   describe, test, assert, spawnSync, events, fs, path, tls,
   opts, helper, pool, compilerPolicy, formatHashrate, parseFormattedHashrate,
   specReporter, repoRoot, noOp, loadMinerWithStubs, mockPoolConfig,
-  mockPoolOptions, clearPoolTimers, withMockPool, completeOneBenchmark, unexpectedPoolJob, completeMiningJob
+  mockPoolOptions, clearPoolTimers, withMockPool, completeOneBenchmark, unexpectedPoolJob, completeMiningJob, sendLines
 };

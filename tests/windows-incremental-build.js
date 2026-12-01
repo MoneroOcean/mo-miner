@@ -10,6 +10,16 @@ const test = require("node:test");
 const repo = path.resolve(__dirname, "..");
 const helper = path.join(repo, "scripts/windows-incremental-build.ps1");
 
+// Run a PowerShell driver and return its stdout; the test fails unless the driver exits 0.
+/** @param {string} driver @param {string} [cwd] */
+function runPowerShellDriver(driver, cwd) {
+  const args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver];
+  const result = spawnSync("powershell.exe", args, {encoding: "utf8", windowsHide: true, timeout: 30000, cwd});
+  assert.equal(result.error, undefined, result.stdout + result.stderr);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  return result.stdout;
+}
+
 test.describe("Windows incremental builds", {concurrency: false}, () => {
   test("PowerShell 5 build setup replaces inherited module paths before npm handling", () => {
     const source = fs.readFileSync(helper, "utf8");
@@ -145,11 +155,7 @@ Write-Output 'TRACKER_COVERAGE_FIXTURE_OK'
 `.replaceAll("__HELPER__", () => quote(helper)).replaceAll("__ROOT__", () => quote(fixture)).replace("__BLOCK__", () => block);
     t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
     fs.writeFileSync(driver, script);
-    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
-      {encoding: "utf8", windowsHide: true, timeout: 30000});
-    assert.equal(result.error, undefined, result.stdout + result.stderr);
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(result.stdout, /TRACKER_COVERAGE_FIXTURE_OK/);
+    assert.match(runPowerShellDriver(driver), /TRACKER_COVERAGE_FIXTURE_OK/);
   });
 
   for (const shadow of ["0", "$null"]) {
@@ -192,11 +198,7 @@ Write-Output 'LINK_STATUS_FIXTURE_OK'
           .replace("__STATUS__", () => status === null ? "$null" : String(status));
         t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
         fs.writeFileSync(driver, script);
-        const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
-          {encoding: "utf8", windowsHide: true, timeout: 30000});
-        assert.equal(result.error, undefined, result.stdout + result.stderr);
-        assert.equal(result.status, 0, result.stdout + result.stderr);
-        assert.match(result.stdout, /LINK_STATUS_FIXTURE_OK/);
+        assert.match(runPowerShellDriver(driver), /LINK_STATUS_FIXTURE_OK/);
       });
     }
   }
@@ -371,11 +373,7 @@ Write-Output 'PUBLICATION_FIXTURE_OK'
       .replace("__RESET__", () => quote(reset));
     t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
     fs.writeFileSync(driver, source);
-    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
-      {encoding: "utf8", windowsHide: true, timeout: 30000});
-    assert.equal(result.error, undefined);
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(result.stdout, /PUBLICATION_FIXTURE_OK/);
+    assert.match(runPowerShellDriver(driver), /PUBLICATION_FIXTURE_OK/);
   });
 
   test("Windows retention prunes only obsolete current-variant outputs and abandoned receipts", {skip: process.platform !== "win32"}, (t) => {
@@ -429,11 +427,7 @@ Write-Output 'RETENTION_FIXTURE_OK'
 `.replaceAll("__HELPER__", () => quote(helper)).replaceAll("__DIRECTORY__", () => quote(fixture));
     t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
     fs.writeFileSync(driver, source);
-    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
-      {encoding: "utf8", windowsHide: true, timeout: 30000});
-    assert.equal(result.error, undefined);
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(result.stdout, /RETENTION_FIXTURE_OK/);
+    assert.match(runPowerShellDriver(driver), /RETENTION_FIXTURE_OK/);
   });
 
   test("PowerShell incremental receipts reject changed inputs, corruption and interrupted builds", {skip: process.platform !== "win32"}, (t) => {
@@ -697,10 +691,6 @@ Write-Output 'INCREMENTAL_FIXTURE_OK'
 `.replaceAll("__HELPER__", () => quote(helper)).replaceAll("__DIRECTORY__", () => quote(fixture));
     t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
     fs.writeFileSync(driver, source);
-    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
-      {encoding: "utf8", windowsHide: true, cwd: os.tmpdir(), timeout: 30000});
-    assert.equal(result.error, undefined);
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(result.stdout, /INCREMENTAL_FIXTURE_OK/);
+    assert.match(runPowerShellDriver(driver, os.tmpdir()), /INCREMENTAL_FIXTURE_OK/);
   });
 });

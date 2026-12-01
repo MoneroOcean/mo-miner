@@ -12,6 +12,16 @@ const scripts = path.join(repo, "scripts");
 const source = fs.readFileSync(path.join(scripts, "build-windows-multicompiler.ps1"), "utf8");
 const oneapi = fs.readFileSync(path.join(scripts, "build-windows.ps1"), "utf8");
 
+// Run a PowerShell driver and return its stdout; the test fails unless the driver exits 0.
+/** @param {string} driver @param {string} [cwd] */
+function runPowerShellDriver(driver, cwd) {
+  const args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver];
+  const result = spawnSync("powershell.exe", args, {encoding: "utf8", windowsHide: true, timeout: 30000, cwd});
+  assert.equal(result.error, undefined, result.stdout + result.stderr);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  return result.stdout;
+}
+
 test.describe("Windows incremental build orchestration", {concurrency: false}, () => {
 
   test("scoped Windows producers keep the default full build and isolate CPU/portable outputs", () => {
@@ -100,11 +110,7 @@ Write-Output 'PACKAGE_RETENTION_FIXTURE_OK'
       .replace("__CLEANUP__", () => cleanup[0]);
     t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
     fs.writeFileSync(driver, driverSource);
-    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
-      {encoding: "utf8", windowsHide: true, timeout: 30000});
-    assert.equal(result.error, undefined);
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(result.stdout, /PACKAGE_RETENTION_FIXTURE_OK/);
+    assert.match(runPowerShellDriver(driver), /PACKAGE_RETENTION_FIXTURE_OK/);
   });
 
   test("every Windows build entrypoint normalizes before compiler environment setup", () => {
@@ -168,10 +174,7 @@ Write-Output 'PACKAGE_RETENTION_FIXTURE_OK'
       "  if ($env:PATH -and $env:PATH -ne '') { throw 'Empty caller PATH rejected' }",
       "}",
     ].join("\n"));
-    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
-      {encoding: "utf8", timeout: 30000, windowsHide: true});
-    assert.equal(result.error, undefined);
-    assert.equal(result.status, 0, result.stdout + result.stderr);
+    runPowerShellDriver(driver);
   });
 
   test("Windows caches preserve stable node-gyp paths and isolate worker DLL publication", () => {
@@ -284,10 +287,7 @@ Write-Output 'PACKAGE_RETENTION_FIXTURE_OK'
         block,
         "if ($configureCalls -ne ($beforeLibraryEdit + 1)) { throw 'Changed Node import library did not invalidate configuration' }",
       ].join("\n"));
-      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
-        {encoding: "utf8", timeout: 30000, windowsHide: true});
-      assert.equal(result.error, undefined);
-      assert.equal(result.status, 0, result.stdout + result.stderr);
+      runPowerShellDriver(driver);
     } finally {
       fs.rmSync(fixture, {recursive: true, force: true});
     }
@@ -351,10 +351,7 @@ Write-Output 'PACKAGE_RETENTION_FIXTURE_OK'
       "try { Repair-MomTrackedOutputs @{Outputs=@(@{Path=$redirected;Hash='invalid';Inputs=@()})} $build } catch { $rejected=$true }",
       "if (-not $rejected -or (Get-Content $outsideObject) -ne 'keep') { throw 'Junction output escaped build ownership' }",
     ].join("\n"));
-    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
-      {encoding: "utf8", timeout: 30000, windowsHide: true});
-    assert.equal(result.error, undefined);
-    assert.equal(result.status, 0, result.stdout + result.stderr);
+    runPowerShellDriver(driver);
   });
 
   test("oneAPI graph refresh clears only local generated Release and refuses nested junctions", {
@@ -404,11 +401,7 @@ Write-Output 'MSBUILD_RETENTION_FIXTURE_OK'
       .replaceAll("__DIRECTORY__", () => quote(fixture));
     t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
     fs.writeFileSync(driver, driverSource);
-    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
-      {encoding: "utf8", windowsHide: true, timeout: 30000});
-    assert.equal(result.error, undefined);
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(result.stdout, /MSBUILD_RETENTION_FIXTURE_OK/);
+    assert.match(runPowerShellDriver(driver), /MSBUILD_RETENTION_FIXTURE_OK/);
   });
 
   test("Windows staging rejects root and restored destination junctions before mutation", {
@@ -469,11 +462,7 @@ Write-Output 'STAGING_BOUNDARY_FIXTURE_OK'
       .replace("__PUBLICATION__", () => quote(publication));
     t.after(() => fs.rmSync(fixture, {recursive: true, force: true}));
     fs.writeFileSync(driver, driverSource);
-    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver],
-      {encoding: "utf8", windowsHide: true, timeout: 30000});
-    assert.equal(result.error, undefined);
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(result.stdout, /STAGING_BOUNDARY_FIXTURE_OK/);
+    assert.match(runPowerShellDriver(driver), /STAGING_BOUNDARY_FIXTURE_OK/);
   });
 
   for (const failure of ["none", "compile", "after-root-staging", "after-win-restore"]) {
