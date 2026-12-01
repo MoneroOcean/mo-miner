@@ -10,6 +10,22 @@ const completeMiningJob = s.completeMiningJob;
 
 /** @typedef {PoolJob} XelisJob */
 
+/** Mock-pool options for a XELIS pool that logs in as `xel:wallet`. */
+const xelisPoolOptions = () => ({
+  pool: {protocol: "xelis", login: "xel:wallet"}, opt: {job: {algo: "xelishashv3"}},
+});
+
+/**
+ * @param {Awaited<ReturnType<typeof loadMinerWithStubs>>} miner
+ * @param {string} jobId
+ */
+function reportShare(miner, jobId) {
+  miner.messageHandler({thread_id: 0, type: "result", value: {
+    pool_id: "0", worker_id: "worker", job_id: jobId, job_token: "token",
+    nonce: "0011223344556677", hash: "00".repeat(32),
+  }});
+}
+
 test("XELIS v3 jobs infer the versioned subscribe and authorize protocol", async () => {
   /** @type {XelisJob | undefined} */
   let jobMessage;
@@ -62,10 +78,7 @@ test("XELIS pool version and opaque job IDs preserve their wire values", async (
   for (const jobId of ["0", "work:7", 0]) {
     /** @type {PoolJob | null} */
     let received = null;
-    await withMockPool({
-      pool: {protocol: "xelis", login: "xel:wallet"},
-      opt: {job: {algo: "xelishashv3"}},
-    }, async ({socket, poolConfig}) => {
+    await withMockPool(xelisPoolOptions(), async ({socket, poolConfig}) => {
       pool.connect_pool_throttle(0, (job) => {
         received = job;
         return completeMiningJob(job);
@@ -88,10 +101,7 @@ test("XELIS pool version and opaque job IDs preserve their wire values", async (
 test("XELIS rejects empty and oversized opaque job IDs", async () => {
   for (const jobId of ["", "x".repeat(257)]) {
     let received = false;
-    await withMockPool({
-      pool: {protocol: "xelis", login: "xel:wallet"},
-      opt: {job: {algo: "xelishashv3"}},
-    }, async ({socket, poolConfig}) => {
+    await withMockPool(xelisPoolOptions(), async ({socket, poolConfig}) => {
       pool.connect_pool_throttle(0, (job) => {
         received = true;
         return completeMiningJob(job);
@@ -145,10 +155,7 @@ test("XELIS rejects a mixed stale key pair after a malformed update", async () =
   const oldExtraNonce = "44".repeat(32);
   const oldPublicKey = "55".repeat(32);
   const newExtraNonce = "66".repeat(32);
-  await withMockPool({
-    pool: {protocol: "xelis", login: "xel:wallet"},
-    opt: {job: {algo: "xelishashv3"}},
-  }, async ({socket, poolConfig}) => {
+  await withMockPool(xelisPoolOptions(), async ({socket, poolConfig}) => {
     pool.connect_pool_throttle(0, () => {
       received = true;
       throw new Error("unexpected XELIS job");
@@ -172,10 +179,7 @@ test("XELIS rejects invalid pool difficulty before building a job", async () => 
   const extraNonce = "22".repeat(32);
   const publicKey = "33".repeat(32);
   for (const difficulty of [0, -1, "1.5", "not-a-number", "1".repeat(79)]) {
-    await withMockPool({
-      pool: {protocol: "xelis", login: "xel:wallet"},
-      opt: {job: {algo: "xelishashv3"}},
-    }, async ({socket}) => {
+    await withMockPool(xelisPoolOptions(), async ({socket}) => {
       pool.connect_pool_throttle(0, unexpectedPoolJob);
       socket.emit("connect");
       socket.emit("data", Buffer.from([
@@ -195,10 +199,7 @@ test("XELIS keeps full 256-bit pool difficulty exact", async () => {
   const difficulty = (1n << 200n).toString();
   const extraNonce = "22".repeat(32);
   const publicKey = "33".repeat(32);
-  await withMockPool({
-    pool: {protocol: "xelis", login: "xel:wallet"},
-    opt: {job: {algo: "xelishashv3"}},
-  }, async ({socket, poolConfig}) => {
+  await withMockPool(xelisPoolOptions(), async ({socket, poolConfig}) => {
     pool.connect_pool_throttle(0, /** @param {PoolJob} job */ (job) => {
       jobMessage = job;
       return completeMiningJob(job);
@@ -221,10 +222,7 @@ test("XELIS keeps full 256-bit pool difficulty exact", async () => {
 test("XELIS rejects timestamps that JavaScript cannot represent exactly", async () => {
   const extraNonce = "22".repeat(32);
   const publicKey = "33".repeat(32);
-  await withMockPool({
-    pool: {protocol: "xelis", login: "xel:wallet"},
-    opt: {job: {algo: "xelishashv3"}},
-  }, async ({socket}) => {
+  await withMockPool(xelisPoolOptions(), async ({socket}) => {
     pool.connect_pool_throttle(0, unexpectedPoolJob);
     socket.emit("connect");
     socket.emit("data", Buffer.from([
@@ -263,14 +261,7 @@ test("XELIS configured worker overrides the login suffix in authorize and submit
     login: "xel:wallet.embedded", worker: "configured",
     last_job: {job_id: "job", job_token: "token", submit_mode: "xelis"},
   });
-  miner.messageHandler({
-    thread_id: 0,
-    type: "result",
-    value: {
-      pool_id: "0", worker_id: "worker", job_id: "job", job_token: "token",
-      nonce: "0011223344556677", hash: "00".repeat(32),
-    },
-  });
+  reportShare(miner, "job");
   assert.deepEqual(miner.poolWrites[0]?.json.params, ["configured", "job", "0011223344556677"]);
   await withMockPool({
     pool: {login: "xel:wallet.embedded", worker: "configured"},
@@ -290,14 +281,7 @@ test("XELIS submit uses the worker suffix without a 0x nonce prefix", async () =
   miner.global.opt.pools[0].login = "xel:wallet.worker";
   miner.global.opt.pools[0].last_job = {job_id: "job", job_token: "token", submit_mode: "xelis"};
 
-  miner.messageHandler({
-    thread_id: 0,
-    type: "result",
-    value: {
-      pool_id: "0", worker_id: "worker", job_id: "job", job_token: "token",
-      nonce: "0011223344556677", hash: "00".repeat(32),
-    },
-  });
+  reportShare(miner, "job");
 
   const write = miner.poolWrites[0];
   assert.ok(write);
@@ -312,14 +296,7 @@ test("XELIS submit preserves a numeric pool job ID", async () => {
   miner.global.opt.pools[0].login = "xel:wallet.worker";
   miner.global.opt.pools[0].last_job = {job_id: 0, job_token: "token", submit_mode: "xelis"};
 
-  miner.messageHandler({
-    thread_id: 0,
-    type: "result",
-    value: {
-      pool_id: "0", worker_id: "worker", job_id: "0", job_token: "token",
-      nonce: "0011223344556677", hash: "00".repeat(32),
-    },
-  });
+  reportShare(miner, "0");
 
   assert.deepEqual(miner.poolWrites[0]?.json.params, ["worker", 0, "0011223344556677"]);
 });

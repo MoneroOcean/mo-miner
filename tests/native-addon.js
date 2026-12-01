@@ -27,6 +27,46 @@ test.describe("Native addon contracts", {concurrency: false}, () => {
     });
   }
 
+  /**
+   * Sends each [name, values] step to a fresh worker, closes it at its first error and resolves with that message.
+   * @param {...[string, unknown?]} steps
+   */
+  async function firstNativeError(...steps) {
+    let message = "";
+    await new Promise((resolve, reject) => {
+      const worker = new core.AsyncWorker(
+        (/** @type {string} */ name, /** @type {NativeValues} */ values) => {
+          if (name !== "error") {return;}
+          if (typeof values.message !== "string") {throw new Error("Native error omitted its message");}
+          message = values.message;
+          worker.sendToCpp("close");
+        },
+        resolve,
+        reject
+      );
+      for (const [name, values] of steps) {worker.sendToCpp(name, values);}
+    });
+    return message;
+  }
+
+  /**
+   * Checks one last_nonce event against the job that produced it and returns its nonce; `previous` is the nonce
+   * already reported for this job, if any.
+   * @param {NativeValues} values
+   * @param {Record<string, unknown>} job
+   * @param {unknown} expectedNonce
+   * @param {string | undefined} previous
+   */
+  function checkLastNonce(values, job, expectedNonce, previous) {
+    if (typeof values.nonce !== "string") {throw new Error("Native last_nonce omitted its nonce");}
+    assert.equal(values.nonce, expectedNonce);
+    for (const key of ["pool_id", "job_id", "job_token"]) {
+      if (values[key] !== undefined) {assert.equal(values[key], job[key]);}
+    }
+    if (previous !== undefined) {throw new Error("Native emitted duplicate last_nonce");}
+    return values.nonce;
+  }
+
   test.describe("Asynchronous callback exceptions", () => {
     for (const kind of ["progress", "complete"]) {
       for (const [name, expression] of [["Error", 'new Error("EXPECTED_CALLBACK_FAILURE")'],
@@ -88,44 +128,18 @@ test.describe("Native addon contracts", {concurrency: false}, () => {
   });
 
   test("native worker rejects odd-length target hex", {timeout: 5000}, async () => {
-    let message = "";
-    await new Promise((resolve, reject) => {
-      const worker = new core.AsyncWorker(
-        (/** @type {string} */ name, /** @type {NativeValues} */ values) => {
-          if (name !== "error") {return;}
-          if (typeof values.message !== "string") {throw new Error("Native error omitted its message");}
-          message = values.message;
-          worker.sendToCpp("close");
-        },
-        resolve,
-        reject
-      );
-      worker.sendToCpp("job", {
-        job_id: "odd-target",
-        job_token: "token",
-        pool_id: "pool",
-        target: "abc",
-        worker_id: "worker",
-      });
-    });
+    const message = await firstNativeError(["job", {
+      job_id: "odd-target",
+      job_token: "token",
+      pool_id: "pool",
+      target: "abc",
+      worker_id: "worker",
+    }]);
     assert.match(message, /Bad target hex/);
   });
 
   test("native worker rejects unknown commands", {timeout: 5000}, async () => {
-    let message = "";
-    await new Promise((resolve, reject) => {
-      const worker = new core.AsyncWorker(
-        (/** @type {string} */ name, /** @type {NativeValues} */ values) => {
-          if (name !== "error") {return;}
-          if (typeof values.message !== "string") {throw new Error("Native error omitted its message");}
-          message = values.message;
-          worker.sendToCpp("close");
-        },
-        resolve,
-        reject
-      );
-      worker.sendToCpp("future_command");
-    });
+    const message = await firstNativeError(["future_command"]);
     assert.equal(message, "Message processing exception: Unknown native command: future_command");
   });
 
@@ -255,22 +269,7 @@ test.describe("Native addon contracts", {concurrency: false}, () => {
       values: {...job, algo: "pearlhash", target: "ffffffff", pearlhash_base_target: "zz"}},
   ]) {
     test(`native worker rejects ${name}`, {timeout: 5000}, async () => {
-      let message = "";
-      await new Promise((resolve, reject) => {
-        const worker = new core.AsyncWorker(
-          (/** @type {string} */ event, /** @type {NativeValues} */ reported) => {
-            if (event !== "error") {return;}
-            if (typeof reported.message !== "string") {throw new Error("Native error omitted its message");}
-            message = reported.message;
-            worker.sendToCpp("close");
-          },
-          resolve,
-          reject
-        );
-        worker.sendToCpp("pause");
-        worker.sendToCpp(command, values);
-      });
-      assert.match(message, error);
+      assert.match(await firstNativeError(["pause"], [command, values]), error);
     });
   }
 
@@ -787,13 +786,7 @@ test.describe("Native addon contracts", {concurrency: false}, () => {
                 errors.push(values.message);
                 if (values.message === "Nonce overflow") {close();}
               } else if (closed && name === "last_nonce") {
-                if (typeof values.nonce !== "string") {throw new Error("Native last_nonce omitted its nonce");}
-                assert.equal(values.nonce, expectedLastNonce);
-                if (values["pool_id"] !== undefined) {assert.equal(values["pool_id"], job.pool_id);}
-                if (values.job_id !== undefined) {assert.equal(values.job_id, job.job_id);}
-                if (values["job_token"] !== undefined) {assert.equal(values["job_token"], job.job_token);}
-                if (lastNonce !== undefined) {throw new Error("Native emitted duplicate last_nonce");}
-                lastNonce = values.nonce;
+                lastNonce = checkLastNonce(values, job, expectedLastNonce, lastNonce);
               } else {
                 throw new Error("Unexpected native event: " + name);
               }
@@ -864,13 +857,7 @@ test.describe("Native addon contracts", {concurrency: false}, () => {
               errors.push(values.message);
               if (values.message === "Nonce overflow") {close();}
             } else if (closed && name === "last_nonce") {
-              if (typeof values.nonce !== "string") {throw new Error("Native last_nonce omitted its nonce");}
-              assert.equal(values.nonce, expectedLastNonce);
-              if (values["pool_id"] !== undefined) {assert.equal(values["pool_id"], job.pool_id);}
-              if (values.job_id !== undefined) {assert.equal(values.job_id, job.job_id);}
-              if (values["job_token"] !== undefined) {assert.equal(values["job_token"], job.job_token);}
-              if (lastNonce !== undefined) {throw new Error("Native emitted duplicate last_nonce");}
-              lastNonce = values.nonce;
+              lastNonce = checkLastNonce(values, job, expectedLastNonce, lastNonce);
             } else {
               throw new Error("Unexpected native event: " + name);
             }

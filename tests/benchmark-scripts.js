@@ -13,6 +13,11 @@ const comparison = require("./tools/compare-gpu-benchmarks");
 const performance = require("../scripts/readme-performance");
 const {windowsCmdArgs} = require("../scripts/windows-command");
 
+/** @param {string} name @param {string | undefined} previous */
+function restoreEnv(name, previous) {
+  if (previous === undefined) {delete process.env[name];} else {process.env[name] = previous;}
+}
+
 test.describe("Correctness test dispatcher", {concurrency: false}, () => {
   const source = fs.readFileSync(path.join(__dirname, "run-hash.js"), "utf8");
   // Every top-level test file is canonical logic coverage unless listed here, so adding a source
@@ -99,41 +104,38 @@ test.describe("Correctness test dispatcher", {concurrency: false}, () => {
     assert.equal(metadata.scripts.test, "npm run check && node tests/run-hash.js");
   });
 
-  test("npm test checks first, forwards the selector, and stops when checks fail", () => {
+  test("npm test checks first, forwards the selector, and stops when checks fail", (t) => {
     const metadata = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-npm-test-dispatch-"));
-    try {
-      fs.mkdirSync(path.join(temp, "tests"));
-      fs.writeFileSync(path.join(temp, "package.json"), JSON.stringify({scripts: {
-        check: "node check.cjs", test: metadata.scripts.test,
-      }}));
-      fs.writeFileSync(path.join(temp, "check.cjs"),
-        'console.log("FIXTURE_CHECK");process.exitCode=process.env.FIXTURE_CHECK_FAIL==="1"?7:0;\n');
-      fs.writeFileSync(path.join(temp, "tests", "run-hash.js"),
-        'console.log("FIXTURE_HASH="+JSON.stringify(process.argv.slice(2)));\n');
-      const npmCli = process.env["npm_execpath"];
-      const cmd = !npmCli && process.platform === "win32";
-      const command = npmCli ? process.execPath : cmd ? "cmd.exe" : "npm";
-      const args = cmd ? windowsCmdArgs(["npm.cmd", "test", "--", "gpu-integrated"])
-        : [...(npmCli ? [npmCli] : []), "test", "--", "gpu-integrated"];
-      for (const fail of [false, true]) {
-        const result = spawnSync(command, args, {
-          cwd: temp, encoding: "utf8", timeout: 20000,
-          windowsVerbatimArguments: cmd,
-          env: {...process.env, FIXTURE_CHECK_FAIL: fail ? "1" : "0",
-            npm_config_update_notifier: "false", npm_config_audit: "false", npm_config_fund: "false"},
-        });
-        assert.equal(result.error, undefined);
-        const markers = result.stdout.split(/\r?\n/).filter(line => line.startsWith("FIXTURE_"));
-        assert.deepEqual(markers, fail ? ["FIXTURE_CHECK"] : ["FIXTURE_CHECK", 'FIXTURE_HASH=["gpu-integrated"]']);
-        if (fail) {
-          assert.notEqual(result.status, 0, result.stderr);
-        } else {
-          assert.equal(result.status, 0, result.stderr);
-        }
+    t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+    fs.mkdirSync(path.join(temp, "tests"));
+    fs.writeFileSync(path.join(temp, "package.json"), JSON.stringify({scripts: {
+      check: "node check.cjs", test: metadata.scripts.test,
+    }}));
+    fs.writeFileSync(path.join(temp, "check.cjs"),
+      'console.log("FIXTURE_CHECK");process.exitCode=process.env.FIXTURE_CHECK_FAIL==="1"?7:0;\n');
+    fs.writeFileSync(path.join(temp, "tests", "run-hash.js"),
+      'console.log("FIXTURE_HASH="+JSON.stringify(process.argv.slice(2)));\n');
+    const npmCli = process.env["npm_execpath"];
+    const cmd = !npmCli && process.platform === "win32";
+    const command = npmCli ? process.execPath : cmd ? "cmd.exe" : "npm";
+    const args = cmd ? windowsCmdArgs(["npm.cmd", "test", "--", "gpu-integrated"])
+      : [...(npmCli ? [npmCli] : []), "test", "--", "gpu-integrated"];
+    for (const fail of [false, true]) {
+      const result = spawnSync(command, args, {
+        cwd: temp, encoding: "utf8", timeout: 20000,
+        windowsVerbatimArguments: cmd,
+        env: {...process.env, FIXTURE_CHECK_FAIL: fail ? "1" : "0",
+          npm_config_update_notifier: "false", npm_config_audit: "false", npm_config_fund: "false"},
+      });
+      assert.equal(result.error, undefined);
+      const markers = result.stdout.split(/\r?\n/).filter(line => line.startsWith("FIXTURE_"));
+      assert.deepEqual(markers, fail ? ["FIXTURE_CHECK"] : ["FIXTURE_CHECK", 'FIXTURE_HASH=["gpu-integrated"]']);
+      if (fail) {
+        assert.notEqual(result.status, 0, result.stderr);
+      } else {
+        assert.equal(result.status, 0, result.stderr);
       }
-    } finally {
-      fs.rmSync(temp, {recursive: true, force: true});
     }
   });
 
@@ -752,26 +754,10 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       return result;
     } finally {
       console.log = previousLog;
-      if (previous === undefined) {
-        delete process.env["MOM_RELEASE_FIXTURE_MODE"];
-      } else {
-        process.env["MOM_RELEASE_FIXTURE_MODE"] = previous;
-      }
-      if (previousAlgo === undefined) {
-        delete process.env["MOM_RELEASE_FIXTURE_ALGO"];
-      } else {
-        process.env["MOM_RELEASE_FIXTURE_ALGO"] = previousAlgo;
-      }
-      if (previousEvidence === undefined) {
-        delete process.env["MOM_RELEASE_PERF_EVIDENCE_DIR"];
-      } else {
-        process.env["MOM_RELEASE_PERF_EVIDENCE_DIR"] = previousEvidence;
-      }
-      if (previousDebug === undefined) {
-        delete process.env["MOM_DEPLOY_DEBUG"];
-      } else {
-        process.env["MOM_DEPLOY_DEBUG"] = previousDebug;
-      }
+      restoreEnv("MOM_RELEASE_FIXTURE_MODE", previous);
+      restoreEnv("MOM_RELEASE_FIXTURE_ALGO", previousAlgo);
+      restoreEnv("MOM_RELEASE_PERF_EVIDENCE_DIR", previousEvidence);
+      restoreEnv("MOM_DEPLOY_DEBUG", previousDebug);
       fs.rmSync(temp, {recursive: true, force: true});
     }
   }
@@ -841,11 +827,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         await assert.rejects(run(), /algorithms failed:.*(?:ETIMEDOUT|timed out|SIGTERM)/i);
       } finally {
         process.chdir(previousDirectory);
-        if (previousGraceful === undefined) {
-          delete process.env["MOM_BENCHMARK_GRACEFUL_ONLY"];
-        } else {
-          process.env["MOM_BENCHMARK_GRACEFUL_ONLY"] = previousGraceful;
-        }
+        restoreEnv("MOM_BENCHMARK_GRACEFUL_ONLY", previousGraceful);
         fs.rmSync(temp, {recursive: true, force: true});
       }
     });
@@ -974,11 +956,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         assert.match(metadata.verdict.failure, /^Timed out after 2000 ms:/);
       } finally {
         console.error = previousError;
-        if (previousGraceful === undefined) {
-          delete process.env["MOM_BENCHMARK_GRACEFUL_ONLY"];
-        } else {
-          process.env["MOM_BENCHMARK_GRACEFUL_ONLY"] = previousGraceful;
-        }
+        restoreEnv("MOM_BENCHMARK_GRACEFUL_ONLY", previousGraceful);
         fs.rmSync(temp, {recursive: true, force: true});
       }
       assert.deepEqual(notices, ["Release command deadline reached after 2000 ms; stopping the command."]);
@@ -1005,11 +983,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         assert.deepEqual(summary, {tests: 1, passed: 1, skipped: 0});
       } finally {
         console.error = previousError;
-        if (previous === undefined) {
-          delete process.env["MOM_BENCHMARK_GRACEFUL_ONLY"];
-        } else {
-          process.env["MOM_BENCHMARK_GRACEFUL_ONLY"] = previous;
-        }
+        restoreEnv("MOM_BENCHMARK_GRACEFUL_ONLY", previous);
       }
       assert.deepEqual(notices, ["Release benchmark still waiting for cooperative cleanup."]);
     });
@@ -1073,9 +1047,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
           assert.match(notices.join("\n"), /requesting cooperative close/);
         } finally {
           console.error = previousError;
-          if (previousGraceful === undefined) {delete process.env["MOM_BENCHMARK_GRACEFUL_ONLY"];} else {
-            process.env["MOM_BENCHMARK_GRACEFUL_ONLY"] = previousGraceful;
-          }
+          restoreEnv("MOM_BENCHMARK_GRACEFUL_ONLY", previousGraceful);
           fs.rmSync(temp, {recursive: true, force: true});
         }
       });
@@ -1114,11 +1086,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         assert.equal(metadata.verdict.passed, false);
       } finally {
         console.error = previousError;
-        if (previous === undefined) {
-          delete process.env["MOM_BENCHMARK_GRACEFUL_ONLY"];
-        } else {
-          process.env["MOM_BENCHMARK_GRACEFUL_ONLY"] = previous;
-        }
+        restoreEnv("MOM_BENCHMARK_GRACEFUL_ONLY", previous);
         fs.rmSync(temp, {recursive: true, force: true});
       }
       assert.deepEqual(notices, [
@@ -1157,11 +1125,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         assert.equal(metadata.verdict.passed, false);
       } finally {
         console.error = previousError;
-        if (previous === undefined) {
-          delete process.env["MOM_BENCHMARK_GRACEFUL_ONLY"];
-        } else {
-          process.env["MOM_BENCHMARK_GRACEFUL_ONLY"] = previous;
-        }
+        restoreEnv("MOM_BENCHMARK_GRACEFUL_ONLY", previous);
         fs.rmSync(temp, {recursive: true, force: true});
       }
       assert.deepEqual(notices, [
@@ -1205,11 +1169,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         assert.match(metadata.verdict.failure, /^Timed out after 2000 ms:/);
       } finally {
         console.error = previousError;
-        if (previous === undefined) {
-          delete process.env["MOM_BENCHMARK_GRACEFUL_ONLY"];
-        } else {
-          process.env["MOM_BENCHMARK_GRACEFUL_ONLY"] = previous;
-        }
+        restoreEnv("MOM_BENCHMARK_GRACEFUL_ONLY", previous);
         fs.rmSync(temp, {recursive: true, force: true});
       }
       assert.deepEqual(notices, [
@@ -1276,7 +1236,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
 
     test("Linux oneAPI installer admits only the complete 2026.2 compiler set", {
       skip: process.platform === "win32",
-    }, () => {
+    }, (t) => {
       const scripts = path.join(__dirname, "..", "scripts");
       const linux = fs.readFileSync(path.join(scripts, "install-dev.sh"), "utf8");
       const ready = linux.match(/^oneapi_compilers_ready\(\) \{\n[\s\S]*?^\}/m)?.[0] ?? "";
@@ -1286,31 +1246,28 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       assert.match(linux, /oneapi\) oneapi_compilers_ready/);
 
       const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-oneapi-ready-test-"));
-      try {
-        const compilerDir = path.join(temp, "bin");
-        fs.mkdirSync(compilerDir);
-        for (const name of ["icx", "icpx"]) {
-          const compiler = path.join(compilerDir, name);
-          fs.writeFileSync(compiler, "#!/bin/sh\nprintf '%s\\n' \"$MOM_TEST_COMPILER_VERSION\"\n");
-          fs.chmodSync(compiler, 0o755);
-        }
-        /** @param {string} version @returns {number | null} */
-        const status = version => {
-          const result = spawnSync("bash", ["-c", `${ready}\noneapi_compilers_ready "$1"`, "test", compilerDir], {
-            encoding: "utf8", env: {...process.env, MOM_TEST_COMPILER_VERSION: version},
-          });
-          assert.equal(result.error, undefined, result.error?.message);
-          return result.status;
-        };
-        const accepted = "Intel(R) oneAPI DPC++/C++ Compiler 2026.2.0 (2026.2.0.20261001)";
-        assert.equal(status(accepted), 0);
-        assert.notEqual(status("Intel(R) oneAPI DPC++/C++ Compiler 2026.0.0"), 0);
-        assert.notEqual(status("Intel(R) oneAPI DPC++/C++ Compiler 2026.20.0"), 0);
-        fs.rmSync(path.join(compilerDir, "icpx"));
-        assert.notEqual(status(accepted), 0, "icx alone must not mark oneAPI ready");
-      } finally {
-        fs.rmSync(temp, {recursive: true, force: true});
+      t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+      const compilerDir = path.join(temp, "bin");
+      fs.mkdirSync(compilerDir);
+      for (const name of ["icx", "icpx"]) {
+        const compiler = path.join(compilerDir, name);
+        fs.writeFileSync(compiler, "#!/bin/sh\nprintf '%s\\n' \"$MOM_TEST_COMPILER_VERSION\"\n");
+        fs.chmodSync(compiler, 0o755);
       }
+      /** @param {string} version @returns {number | null} */
+      const status = version => {
+        const result = spawnSync("bash", ["-c", `${ready}\noneapi_compilers_ready "$1"`, "test", compilerDir], {
+          encoding: "utf8", env: {...process.env, MOM_TEST_COMPILER_VERSION: version},
+        });
+        assert.equal(result.error, undefined, result.error?.message);
+        return result.status;
+      };
+      const accepted = "Intel(R) oneAPI DPC++/C++ Compiler 2026.2.0 (2026.2.0.20261001)";
+      assert.equal(status(accepted), 0);
+      assert.notEqual(status("Intel(R) oneAPI DPC++/C++ Compiler 2026.0.0"), 0);
+      assert.notEqual(status("Intel(R) oneAPI DPC++/C++ Compiler 2026.20.0"), 0);
+      fs.rmSync(path.join(compilerDir, "icpx"));
+      assert.notEqual(status(accepted), 0, "icx alone must not mark oneAPI ready");
 
     });
 
@@ -2015,7 +1972,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       }
     });
 
-    test("release extractors reject unsafe workspaces and archive paths", {skip: process.platform === "win32"}, () => {
+    test("release extractors reject unsafe workspaces and archive paths", {skip: process.platform === "win32"}, (t) => {
       const root = path.join(__dirname, "..");
       const archiveRoot = `mom-v${require(path.join(root, "package.json")).version}`;
       const linux = path.join(root, "scripts", "test-release-linux.sh");
@@ -2026,129 +1983,126 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
       assert.match(invalidWorkspace.stderr, /dedicated mom-release-/);
 
       const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-archive-test-"));
-      try {
-        const invalidSuiteWorkspace = path.join(temp, "mom-release-invalid-suite");
-        const invalidSuite = spawnSync("bash", [linux, "/missing/archive", "not-a-suite"], {
-          encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: invalidSuiteWorkspace},
-        });
-        assert.equal(invalidSuite.status, 2, invalidSuite.stderr);
-        assert.match(invalidSuite.stderr, /Unknown release test suite: not-a-suite/);
-        assert.equal(fs.existsSync(invalidSuiteWorkspace), false);
+      t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+      const invalidSuiteWorkspace = path.join(temp, "mom-release-invalid-suite");
+      const invalidSuite = spawnSync("bash", [linux, "/missing/archive", "not-a-suite"], {
+        encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: invalidSuiteWorkspace},
+      });
+      assert.equal(invalidSuite.status, 2, invalidSuite.stderr);
+      assert.match(invalidSuite.stderr, /Unknown release test suite: not-a-suite/);
+      assert.equal(fs.existsSync(invalidSuiteWorkspace), false);
 
-        fs.writeFileSync(path.join(temp, "payload"), "unsafe");
-        const archive = path.join(temp, "unsafe.tgz");
-        const created = spawnSync("tar", ["-czf", archive, "--transform", "s,^payload$,../escape,",
-          "-C", temp, "payload"], {encoding: "utf8"});
-        assert.equal(created.status, 0, created.stderr);
-        const safeArchive = path.join(temp, "safe.tgz");
-        const safeRoot = path.join(temp, archiveRoot);
-        fs.mkdirSync(safeRoot);
-        fs.writeFileSync(path.join(safeRoot, "payload"), "safe");
-        const safeCreated = spawnSync("tar", ["-czf", safeArchive, "-C", temp, archiveRoot], {encoding: "utf8"});
-        assert.equal(safeCreated.status, 0, safeCreated.stderr);
-        const unrelatedWorkspace = path.join(temp, "mom-release-unrelated");
-        const sentinel = path.join(unrelatedWorkspace, "sentinel");
-        fs.mkdirSync(unrelatedWorkspace);
-        fs.writeFileSync(sentinel, "keep");
-        const ownership = spawnSync("bash", [linux, safeArchive], {
-          encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: unrelatedWorkspace},
-        });
-        assert.equal(ownership.status, 2, ownership.stderr);
-        assert.match(ownership.stderr, /marker|owned/i);
-        assert.equal(fs.readFileSync(sentinel, "utf8"), "keep");
-        const wrongMarkerWorkspace = path.join(temp, "mom-release-wrong-marker");
-        const wrongMarkerSentinel = path.join(wrongMarkerWorkspace, "sentinel");
-        fs.mkdirSync(wrongMarkerWorkspace);
-        fs.writeFileSync(path.join(wrongMarkerWorkspace, ".mom-release-test-workspace"), "wrong marker");
-        fs.writeFileSync(wrongMarkerSentinel, "keep");
-        const wrongMarker = spawnSync("bash", [linux, safeArchive], {
-          encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: wrongMarkerWorkspace},
-        });
-        assert.equal(wrongMarker.status, 2, wrongMarker.stderr);
-        assert.match(wrongMarker.stderr, /\.mom-release-test-workspace marker/);
-        assert.equal(fs.readFileSync(wrongMarkerSentinel, "utf8"), "keep");
+      fs.writeFileSync(path.join(temp, "payload"), "unsafe");
+      const archive = path.join(temp, "unsafe.tgz");
+      const created = spawnSync("tar", ["-czf", archive, "--transform", "s,^payload$,../escape,",
+        "-C", temp, "payload"], {encoding: "utf8"});
+      assert.equal(created.status, 0, created.stderr);
+      const safeArchive = path.join(temp, "safe.tgz");
+      const safeRoot = path.join(temp, archiveRoot);
+      fs.mkdirSync(safeRoot);
+      fs.writeFileSync(path.join(safeRoot, "payload"), "safe");
+      const safeCreated = spawnSync("tar", ["-czf", safeArchive, "-C", temp, archiveRoot], {encoding: "utf8"});
+      assert.equal(safeCreated.status, 0, safeCreated.stderr);
+      const unrelatedWorkspace = path.join(temp, "mom-release-unrelated");
+      const sentinel = path.join(unrelatedWorkspace, "sentinel");
+      fs.mkdirSync(unrelatedWorkspace);
+      fs.writeFileSync(sentinel, "keep");
+      const ownership = spawnSync("bash", [linux, safeArchive], {
+        encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: unrelatedWorkspace},
+      });
+      assert.equal(ownership.status, 2, ownership.stderr);
+      assert.match(ownership.stderr, /marker|owned/i);
+      assert.equal(fs.readFileSync(sentinel, "utf8"), "keep");
+      const wrongMarkerWorkspace = path.join(temp, "mom-release-wrong-marker");
+      const wrongMarkerSentinel = path.join(wrongMarkerWorkspace, "sentinel");
+      fs.mkdirSync(wrongMarkerWorkspace);
+      fs.writeFileSync(path.join(wrongMarkerWorkspace, ".mom-release-test-workspace"), "wrong marker");
+      fs.writeFileSync(wrongMarkerSentinel, "keep");
+      const wrongMarker = spawnSync("bash", [linux, safeArchive], {
+        encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: wrongMarkerWorkspace},
+      });
+      assert.equal(wrongMarker.status, 2, wrongMarker.stderr);
+      assert.match(wrongMarker.stderr, /\.mom-release-test-workspace marker/);
+      assert.equal(fs.readFileSync(wrongMarkerSentinel, "utf8"), "keep");
 
-        const markedWorkspace = path.join(temp, "mom-release-marked");
-        const workspaceLink = path.join(temp, "mom-release-link");
-        fs.mkdirSync(markedWorkspace);
-        fs.writeFileSync(path.join(markedWorkspace, ".mom-release-test-workspace"), "mom release test workspace\n");
-        const markedSentinel = path.join(markedWorkspace, "sentinel");
-        fs.writeFileSync(markedSentinel, "keep");
-        fs.symlinkSync(markedWorkspace, workspaceLink, "dir");
-        const linked = spawnSync("bash", [linux, safeArchive], {
-          encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: workspaceLink + "/"},
-        });
-        assert.equal(linked.status, 2, linked.stderr);
-        assert.match(linked.stderr, /must be an owned directory/);
-        assert.equal(fs.readFileSync(markedSentinel, "utf8"), "keep");
-        const invalidName = spawnSync("bash", [linux, safeArchive], {
-          encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: markedWorkspace + "\n"},
-        });
-        assert.equal(invalidName.status, 2, invalidName.stderr);
-        assert.match(invalidName.stderr, /dedicated mom-release-/);
-        assert.equal(fs.readFileSync(markedSentinel, "utf8"), "keep");
+      const markedWorkspace = path.join(temp, "mom-release-marked");
+      const workspaceLink = path.join(temp, "mom-release-link");
+      fs.mkdirSync(markedWorkspace);
+      fs.writeFileSync(path.join(markedWorkspace, ".mom-release-test-workspace"), "mom release test workspace\n");
+      const markedSentinel = path.join(markedWorkspace, "sentinel");
+      fs.writeFileSync(markedSentinel, "keep");
+      fs.symlinkSync(markedWorkspace, workspaceLink, "dir");
+      const linked = spawnSync("bash", [linux, safeArchive], {
+        encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: workspaceLink + "/"},
+      });
+      assert.equal(linked.status, 2, linked.stderr);
+      assert.match(linked.stderr, /must be an owned directory/);
+      assert.equal(fs.readFileSync(markedSentinel, "utf8"), "keep");
+      const invalidName = spawnSync("bash", [linux, safeArchive], {
+        encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: markedWorkspace + "\n"},
+      });
+      assert.equal(invalidName.status, 2, invalidName.stderr);
+      assert.match(invalidName.stderr, /dedicated mom-release-/);
+      assert.equal(fs.readFileSync(markedSentinel, "utf8"), "keep");
 
-        const result = spawnSync("bash", [linux, archive], {
-          encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: path.join(temp, "mom-release-work")},
-        });
-        assert.notEqual(result.status, 0);
-        assert.match(result.stderr, /noncanonical member/);
-        assert.equal(fs.existsSync(path.join(temp, "escape")), false);
+      const result = spawnSync("bash", [linux, archive], {
+        encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: path.join(temp, "mom-release-work")},
+      });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /noncanonical member/);
+      assert.equal(fs.existsSync(path.join(temp, "escape")), false);
 
-        const outside = path.join(temp, "outside-dir");
-        const outsideSentinel = path.join(outside, "sentinel");
-        fs.mkdirSync(outside);
-        fs.writeFileSync(outsideSentinel, "keep");
-        const symlinkRoot = path.join(temp, archiveRoot);
-        fs.mkdirSync(symlinkRoot, {recursive: true});
-        fs.symlinkSync("../outside-dir", path.join(symlinkRoot, "escape"));
-        const symlinkPayload = path.join(temp, "symlink-payload");
-        fs.writeFileSync(symlinkPayload, "overwrite");
-        const symlinkArchive = path.join(temp, "unsafe-symlink.tgz");
-        const symlinkCreated = spawnSync("tar", [
-          "-czf", symlinkArchive, "-C", temp, archiveRoot, "symlink-payload",
-          "--transform", `s,^symlink-payload$,${archiveRoot}/escape/sentinel,`,
-        ], {encoding: "utf8"});
-        assert.equal(symlinkCreated.status, 0, symlinkCreated.stderr);
-        const symlinkResult = spawnSync("bash", [linux, symlinkArchive], {
-          encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: path.join(temp, "mom-release-symlink-work")},
-        });
-        assert.notEqual(symlinkResult.status, 0);
-        assert.match(symlinkResult.stderr, /unsafe member|symbolic link/i);
-        assert.equal(fs.readFileSync(outsideSentinel, "utf8"), "keep");
+      const outside = path.join(temp, "outside-dir");
+      const outsideSentinel = path.join(outside, "sentinel");
+      fs.mkdirSync(outside);
+      fs.writeFileSync(outsideSentinel, "keep");
+      const symlinkRoot = path.join(temp, archiveRoot);
+      fs.mkdirSync(symlinkRoot, {recursive: true});
+      fs.symlinkSync("../outside-dir", path.join(symlinkRoot, "escape"));
+      const symlinkPayload = path.join(temp, "symlink-payload");
+      fs.writeFileSync(symlinkPayload, "overwrite");
+      const symlinkArchive = path.join(temp, "unsafe-symlink.tgz");
+      const symlinkCreated = spawnSync("tar", [
+        "-czf", symlinkArchive, "-C", temp, archiveRoot, "symlink-payload",
+        "--transform", `s,^symlink-payload$,${archiveRoot}/escape/sentinel,`,
+      ], {encoding: "utf8"});
+      assert.equal(symlinkCreated.status, 0, symlinkCreated.stderr);
+      const symlinkResult = spawnSync("bash", [linux, symlinkArchive], {
+        encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: path.join(temp, "mom-release-symlink-work")},
+      });
+      assert.notEqual(symlinkResult.status, 0);
+      assert.match(symlinkResult.stderr, /unsafe member|symbolic link/i);
+      assert.equal(fs.readFileSync(outsideSentinel, "utf8"), "keep");
 
-        fs.rmSync(symlinkRoot, {recursive: true, force: true});
-        const packageRoot = path.join(temp, archiveRoot);
-        const secondRoot = path.join(temp, "second");
-        fs.mkdirSync(packageRoot);
-        fs.mkdirSync(secondRoot);
-        fs.writeFileSync(path.join(packageRoot, "payload"), "one");
-        fs.writeFileSync(path.join(secondRoot, "payload"), "two");
+      fs.rmSync(symlinkRoot, {recursive: true, force: true});
+      const packageRoot = path.join(temp, archiveRoot);
+      const secondRoot = path.join(temp, "second");
+      fs.mkdirSync(packageRoot);
+      fs.mkdirSync(secondRoot);
+      fs.writeFileSync(path.join(packageRoot, "payload"), "one");
+      fs.writeFileSync(path.join(secondRoot, "payload"), "two");
 
-        const duplicateArchive = path.join(temp, "duplicate.tgz");
-        const duplicateCreated = spawnSync("tar", [
-          "-czf", duplicateArchive, "-C", temp, archiveRoot, archiveRoot,
-        ], {encoding: "utf8"});
-        assert.equal(duplicateCreated.status, 0, duplicateCreated.stderr);
-        const duplicateResult = spawnSync("bash", [linux, duplicateArchive], {
-          encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: path.join(temp, "mom-release-duplicate-work")},
-        });
-        assert.notEqual(duplicateResult.status, 0);
-        assert.match(duplicateResult.stderr, /duplicate member/i);
+      const duplicateArchive = path.join(temp, "duplicate.tgz");
+      const duplicateCreated = spawnSync("tar", [
+        "-czf", duplicateArchive, "-C", temp, archiveRoot, archiveRoot,
+      ], {encoding: "utf8"});
+      assert.equal(duplicateCreated.status, 0, duplicateCreated.stderr);
+      const duplicateResult = spawnSync("bash", [linux, duplicateArchive], {
+        encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: path.join(temp, "mom-release-duplicate-work")},
+      });
+      assert.notEqual(duplicateResult.status, 0);
+      assert.match(duplicateResult.stderr, /duplicate member/i);
 
-        const multipleRootsArchive = path.join(temp, "multiple-roots.tgz");
-        const multipleRootsCreated = spawnSync("tar", [
-          "-czf", multipleRootsArchive, "-C", temp, archiveRoot, "second",
-        ], {encoding: "utf8"});
-        assert.equal(multipleRootsCreated.status, 0, multipleRootsCreated.stderr);
-        const multipleRootsResult = spawnSync("bash", [linux, multipleRootsArchive], {
-          encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: path.join(temp, "mom-release-roots-work")},
-        });
-        assert.notEqual(multipleRootsResult.status, 0);
-        assert.match(multipleRootsResult.stderr, /expected package root/i);
-      } finally {
-        fs.rmSync(temp, {recursive: true, force: true});
-      }
+      const multipleRootsArchive = path.join(temp, "multiple-roots.tgz");
+      const multipleRootsCreated = spawnSync("tar", [
+        "-czf", multipleRootsArchive, "-C", temp, archiveRoot, "second",
+      ], {encoding: "utf8"});
+      assert.equal(multipleRootsCreated.status, 0, multipleRootsCreated.stderr);
+      const multipleRootsResult = spawnSync("bash", [linux, multipleRootsArchive], {
+        encoding: "utf8", env: {...process.env, MOM_RELEASE_TEST_DIR: path.join(temp, "mom-release-roots-work")},
+      });
+      assert.notEqual(multipleRootsResult.status, 0);
+      assert.match(multipleRootsResult.stderr, /expected package root/i);
 
       const windows = fs.readFileSync(path.join(root, "scripts", "test-release-windows.ps1"), "utf8");
       assert.match(windows, /\$workLeaf -notmatch '\^mom-release-/);
@@ -2500,11 +2454,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
         assert.deepEqual(summary, {tests: 1, passed: 1, skipped: 0});
         assert.deepEqual(mkdirCalls, []);
       } finally {
-        if (previousEvidence === undefined) {
-          delete process.env["MOM_RELEASE_PERF_EVIDENCE_DIR"];
-        } else {
-          process.env["MOM_RELEASE_PERF_EVIDENCE_DIR"] = previousEvidence;
-        }
+        restoreEnv("MOM_RELEASE_PERF_EVIDENCE_DIR", previousEvidence);
       }
     });
 
@@ -2546,9 +2496,7 @@ test.describe("Benchmark and installer scripts", {concurrency: false}, () => {
           assert.equal(closed, 2);
           assert.equal(descriptors.size, 0);
         } finally {
-          if (previousGraceful === undefined) {delete process.env["MOM_BENCHMARK_GRACEFUL_ONLY"];} else {
-            process.env["MOM_BENCHMARK_GRACEFUL_ONLY"] = previousGraceful;
-          }
+          restoreEnv("MOM_BENCHMARK_GRACEFUL_ONLY", previousGraceful);
           fs.rmSync(temp, {recursive: true, force: true});
         }
       });
@@ -2696,20 +2644,17 @@ if (process.argv[2] === "algos") {
 
     });
 
-    test("release benchmark never promotes an incomplete sample window", async () => {
+    test("release benchmark never promotes an incomplete sample window", async (t) => {
       const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-incomplete-test-"));
-      try {
-        const evidence = path.join(temp, "evidence");
-        await assert.rejects(runReleaseFixture("insufficient-samples", "fake", "intel-linux",
-          30000, evidence), /benchmark exited with code 0/);
-        const metadata = JSON.parse(fs.readFileSync(path.join(evidence, "fake.metadata.json"), "utf8"));
-        assert.equal(metadata.sampleCount, 1);
-        assert.equal(metadata.requiredSamples, 4);
-        assert.equal(metadata.verdict.performanceOk, false);
-        assert.equal(metadata.verdict.passed, false);
-      } finally {
-        fs.rmSync(temp, {recursive: true, force: true});
-      }
+      t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+      const evidence = path.join(temp, "evidence");
+      await assert.rejects(runReleaseFixture("insufficient-samples", "fake", "intel-linux",
+        30000, evidence), /benchmark exited with code 0/);
+      const metadata = JSON.parse(fs.readFileSync(path.join(evidence, "fake.metadata.json"), "utf8"));
+      assert.equal(metadata.sampleCount, 1);
+      assert.equal(metadata.requiredSamples, 4);
+      assert.equal(metadata.verdict.performanceOk, false);
+      assert.equal(metadata.verdict.passed, false);
     });
 
     test("release benchmark stops on split, oversized, late, UR, and HIP fatal GPU diagnostics", async () => {
@@ -2905,19 +2850,16 @@ setTimeout(() => process.exit(0), 2000).unref();
       }
     });
 
-    test("release benchmark collects compute faults and continues later algorithms", async () => {
+    test("release benchmark collects compute faults and continues later algorithms", async (t) => {
       const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-fault-matrix-test-"));
-      try {
-        const evidence = path.join(temp, "evidence");
-        await assert.rejects(runReleaseFixture("compute-error-matrix", "fake", "intel-linux",
-          30000, evidence, "good"), /Compute core error was reported/);
-        const failed = JSON.parse(fs.readFileSync(path.join(evidence, "fake.metadata.json"), "utf8"));
-        const passed = JSON.parse(fs.readFileSync(path.join(evidence, "good.metadata.json"), "utf8"));
-        assert.equal(failed.verdict.passed, false);
-        assert.equal(passed.verdict.passed, true);
-      } finally {
-        fs.rmSync(temp, {recursive: true, force: true});
-      }
+      t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+      const evidence = path.join(temp, "evidence");
+      await assert.rejects(runReleaseFixture("compute-error-matrix", "fake", "intel-linux",
+        30000, evidence, "good"), /Compute core error was reported/);
+      const failed = JSON.parse(fs.readFileSync(path.join(evidence, "fake.metadata.json"), "utf8"));
+      const passed = JSON.parse(fs.readFileSync(path.join(evidence, "good.metadata.json"), "utf8"));
+      assert.equal(failed.verdict.passed, false);
+      assert.equal(passed.verdict.passed, true);
     });
 
     test("release benchmark evidence does not overwrite existing files", async () => {
@@ -2943,36 +2885,33 @@ setTimeout(() => process.exit(0), 2000).unref();
 
     test("release benchmark evidence rejects symlink roots and final files", {
       skip: process.platform === "win32",
-    }, async () => {
+    }, async (t) => {
       const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-evidence-symlink-test-"));
-      try {
-        const rootTarget = path.join(temp, "root-target");
-        const rootLink = path.join(temp, "root-link");
-        fs.mkdirSync(rootTarget);
-        fs.symlinkSync(rootTarget, rootLink, "dir");
-        await assert.rejects(
-          runReleaseFixture("clean", "fake", "intel-linux", 30000, rootLink),
-          /Evidence root must not be a symlink/);
+      t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+      const rootTarget = path.join(temp, "root-target");
+      const rootLink = path.join(temp, "root-link");
+      fs.mkdirSync(rootTarget);
+      fs.symlinkSync(rootTarget, rootLink, "dir");
+      await assert.rejects(
+        runReleaseFixture("clean", "fake", "intel-linux", 30000, rootLink),
+        /Evidence root must not be a symlink/);
 
-        const evidenceRoot = path.join(temp, "evidence");
-        const fileTarget = path.join(temp, "file-target");
-        const fileLink = path.join(evidenceRoot, "fake.metadata.json");
-        fs.mkdirSync(evidenceRoot);
-        fs.writeFileSync(fileTarget, "existing evidence\n");
-        fs.symlinkSync(fileTarget, fileLink);
-        await assert.rejects(
-          runReleaseFixture("clean", "fake", "intel-linux", 30000, evidenceRoot),
-          /Evidence file must not be a symlink/);
+      const evidenceRoot = path.join(temp, "evidence");
+      const fileTarget = path.join(temp, "file-target");
+      const fileLink = path.join(evidenceRoot, "fake.metadata.json");
+      fs.mkdirSync(evidenceRoot);
+      fs.writeFileSync(fileTarget, "existing evidence\n");
+      fs.symlinkSync(fileTarget, fileLink);
+      await assert.rejects(
+        runReleaseFixture("clean", "fake", "intel-linux", 30000, evidenceRoot),
+        /Evidence file must not be a symlink/);
 
-        const liveRoot = path.join(temp, "live-evidence");
-        fs.mkdirSync(liveRoot);
-        fs.symlinkSync(fileTarget, path.join(liveRoot, "fake.stdout.log"));
-        await assert.rejects(runReleaseFixture("clean", "fake", "intel-linux", 30000, liveRoot),
-          error => error instanceof Error && /** @type {NodeJS.ErrnoException} */ (error).code === "EEXIST");
-        assert.equal(fs.readFileSync(fileTarget, "utf8"), "existing evidence\n");
-      } finally {
-        fs.rmSync(temp, {recursive: true, force: true});
-      }
+      const liveRoot = path.join(temp, "live-evidence");
+      fs.mkdirSync(liveRoot);
+      fs.symlinkSync(fileTarget, path.join(liveRoot, "fake.stdout.log"));
+      await assert.rejects(runReleaseFixture("clean", "fake", "intel-linux", 30000, liveRoot),
+        error => error instanceof Error && /** @type {NodeJS.ErrnoException} */ (error).code === "EEXIST");
+      assert.equal(fs.readFileSync(fileTarget, "utf8"), "existing evidence\n");
     });
 
     test("release benchmark evidence uses an exclusive temporary and atomic publication", () => {

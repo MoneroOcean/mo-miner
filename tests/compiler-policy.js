@@ -36,6 +36,28 @@ function writeEnvFlagParser(fixture) {
     fs.readFileSync(path.join(__dirname, "../sycl/lib-internal.h"), "utf8"), "inline std::optional<bool> mom_env_flag("));
 }
 
+/** @param {string} source @param {string} start @param {string} end */
+function extractBetween(source, start, end) {
+  const first = source.indexOf(start);
+  const last = source.indexOf(end, first);
+  assert.ok(first >= 0 && last > first, start);
+  return source.slice(first, last);
+}
+
+// Runs a command, asserts a clean exit, and returns the result for the caller's own checks.
+/**
+ * @param {string} command @param {string[]} args
+ * @param {import("node:child_process").SpawnSyncOptionsWithStringEncoding} options
+ * @returns {import("node:child_process").SpawnSyncReturns<string>}
+ */
+function spawnOk(command, args, options) {
+  const result = spawnSync(command, args, options);
+  assert.equal(result.error, undefined);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 0, result.stderr);
+  return result;
+}
+
 /**
  * @template T
  * @param {import("node:test").TestContext} parent
@@ -2308,10 +2330,7 @@ int main() {
             {encoding: "utf8", timeout: 60000});
             assert.equal(compiled.error, undefined);
             assert.equal(compiled.status, 0, compiled.stderr);
-            const result = spawnSync(executable, [], {encoding: "utf8", timeout: 10000});
-            assert.equal(result.error, undefined);
-            assert.equal(result.signal, null);
-            assert.equal(result.status, 0, result.stderr);
+            const result = spawnOk(executable, [], {encoding: "utf8", timeout: 10000});
             assert.equal(result.stdout, "Octopus polynomial: 512 lanes / 16384 points and ordered FNV passed\n");
           });
         }
@@ -3346,15 +3365,9 @@ int main() {
               ...(available ? [] : ["-DMOM_FIXTURE_NO_BARRIER=1"]),
               ...(portable ? ["-DMOM_FIXTURE_PORTABLE_OPENCL=1"] : []),
             ];
-            const compiled = spawnSync("c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+            spawnOk("c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
               "-pedantic", ...flags, source, "-o", executable], {encoding: "utf8"});
-            assert.equal(compiled.error, undefined);
-            assert.equal(compiled.signal, null);
-            assert.equal(compiled.status, 0, compiled.stderr);
-            const result = spawnSync(executable, [], {encoding: "utf8"});
-            assert.equal(result.error, undefined);
-            assert.equal(result.signal, null);
-            assert.equal(result.status, 0, result.stderr);
+            const result = spawnOk(executable, [], {encoding: "utf8"});
             assert.equal(result.stdout, "PASS PearlHash actual-source pacing/polling: 17 pacing + " +
             (portable ? 43 : 31) + " helper cases; " +
             "barrier=" + (available ? "available" : "absent") +
@@ -3427,16 +3440,10 @@ int main() {
           for (const [variant, entry] of variants) {
             fs.writeFileSync(path.join(fixture, "entry.inc"), entry);
             const executable = path.join(fixture, "readback-" + route.id + "-" + variant);
-            const compiled = spawnSync("c++", ["-std=c++17", "-O0", "-g", "-fno-pie", "-no-pie", "-fsanitize=address",
+            spawnOk("c++", ["-std=c++17", "-O0", "-g", "-fno-pie", "-no-pie", "-fsanitize=address",
               "-fsanitize-address-use-after-scope", "-DROUTE=" + route.id, path.join(fixture, "readback.cpp"), "-o", executable], {encoding: "utf8"});
-            assert.equal(compiled.error, undefined);
-            assert.equal(compiled.signal, null);
-            assert.equal(compiled.status, 0, compiled.stderr);
             const env = {...process.env, ASAN_OPTIONS: "abort_on_error=0:exitcode=70:detect_leaks=0"};
-            const healthy = spawnSync(executable, ["0", "0", "0"], {encoding: "utf8", env});
-            assert.equal(healthy.error, undefined);
-            assert.equal(healthy.signal, null);
-            assert.equal(healthy.status, 0, healthy.stderr);
+            const healthy = spawnOk(executable, ["0", "0", "0"], {encoding: "utf8", env});
             const counts = /^PASS original=0 copies=(\d+) waits=(\d+) drains=(\d+) pending=0\n$/.exec(healthy.stdout);
             assert.ok(counts, route.name + " must record the healthy wait trace");
             const trace = {copies: Number(counts[1]), waits: Number(counts[2]), drains: Number(counts[3])};
@@ -3789,11 +3796,8 @@ int main() {
         fs.writeFileSync(before, fs.readFileSync(source, "utf8").replaceAll("(void)q.khr_empty();", ""));
         for (const mode of ["ordinary", "windows-hip", "without-submission"]) {
           const flags = mode === "ordinary" ? [] : ["-D_WIN32", "-DMOM_SYCL_ADAPTIVECPP", "-DMOM_SYCL_HAS_HIP", "-DMOM_CN_REQUIRE_SUBMISSION"];
-          const compiled = spawnSync("c++", ["-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror",
+          spawnOk("c++", ["-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror",
             "-pedantic", ...flags, "-I", cn, mode === "without-submission" ? before : source, "-o", executable], {encoding: "utf8"});
-          assert.equal(compiled.error, undefined);
-          assert.equal(compiled.signal, null);
-          assert.equal(compiled.status, 0, compiled.stderr);
           const result = spawnSync(executable, [], {encoding: "utf8"});
           assert.equal(result.error, undefined);
           assert.equal(result.signal, null);
@@ -4495,11 +4499,8 @@ int main(int argc, char** argv) {
         fs.writeFileSync(path.join(fixture, "octopus.inc"), octopus.slice(classStart));
         fs.writeFileSync(path.join(fixture, "gemm-context.inc"), extractCppBlock(octopus, "struct NativeGemmContext {") + ";\n");
         fs.writeFileSync(path.join(fixture, "wmma-init.inc"), wmma.slice(wmmaStart, wmmaEnd));
-        const compiled = spawnSync("c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+        spawnOk("c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
           "-pedantic", "-DMOM_SYCL_HAS_HIP=1", source, "-o", executable], {encoding: "utf8"});
-        assert.equal(compiled.error, undefined);
-        assert.equal(compiled.signal, null);
-        assert.equal(compiled.status, 0, compiled.stderr);
         /** @type {[number, string][]} */
         const hipErrors = [[1, "InvalidValue"], [3, "NotInitialized"], [4, "Deinitialized"],
           [201, "InvalidContext"], [400, "InvalidHandle"], [709, "ContextIsDestroyed"], [999, "Unknown"]];
@@ -4555,10 +4556,7 @@ int main(int argc, char** argv) {
           },
           async (caseTest, {target, stage, kind, name}) => {
             await caseTest.test(name, () => {
-              const result = spawnSync(executable, [String(target), String(stage), String(kind)], {encoding: "utf8"});
-              assert.equal(result.error, undefined);
-              assert.equal(result.signal, null);
-              assert.equal(result.status, 0, result.stderr);
+              const result = spawnOk(executable, [String(target), String(stage), String(kind)], {encoding: "utf8"});
               assert.equal(result.stdout, "PASS actual-source HIP interop/Octopus fault boundary\n");
             });
           });
@@ -6559,12 +6557,9 @@ int main(int argc, char** argv) {
         fs.writeFileSync(path.join(fixture, "pair-header.inc"), pairHeader);
         fs.writeFileSync(path.join(fixture, "fixed-b-seed.inc"), host.slice(fixedSeedStart, fixedSeedEnd));
         fs.writeFileSync(path.join(fixture, "pair-catch.inc"), pairCatch);
-        const compiled = spawnSync("c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+        spawnOk("c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
           "-pedantic", "-DMOM_SYCL_HAS_CUDA=1", "-DMOM_SYCL_HAS_HIP=1", source, "-o", executable],
         {encoding: "utf8"});
-        assert.equal(compiled.error, undefined);
-        assert.equal(compiled.signal, null);
-        assert.equal(compiled.status, 0, compiled.stderr);
         await t.test("CUDA pair decline after key admission cannot fall back", () => {
           const result = spawnSync(executable, ["pair", "0", "0", "0"], {encoding: "utf8"});
           assert.equal(result.error, undefined);
@@ -6586,12 +6581,9 @@ int main(int argc, char** argv) {
           try {
             fs.writeFileSync(path.join(fixture, "pair-header.inc"),
               pairHeader.replace(headerInvalidation, "      /* mutated: stale header state */\n"));
-            const mutant = spawnSync("c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+            spawnOk("c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
               "-pedantic", "-DMOM_SYCL_HAS_CUDA=1", "-DMOM_SYCL_HAS_HIP=1", source, "-o", mutantExecutable],
             {encoding: "utf8"});
-            assert.equal(mutant.error, undefined);
-            assert.equal(mutant.signal, null);
-            assert.equal(mutant.status, 0, mutant.stderr);
             const result = spawnSync(mutantExecutable, ["pair-lifecycle", "0", "0", "0"],
               {encoding: "utf8", timeout: 5000});
             assert.equal(result.error, undefined);
@@ -6707,10 +6699,7 @@ int main(int argc, char** argv) {
           "-o", executable], {encoding: "utf8"});
         assert.equal(compiled.error, undefined);
         assert.equal(compiled.status, 0, compiled.stderr);
-        const result = spawnSync(executable, [], {encoding: "utf8", timeout: 2000});
-        assert.equal(result.error, undefined);
-        assert.equal(result.signal, null);
-        assert.equal(result.status, 0, result.stderr);
+        spawnOk(executable, [], {encoding: "utf8", timeout: 2000});
       } finally {
         fs.rmSync(fixture, {recursive: true, force: true});
       }
@@ -6727,10 +6716,7 @@ int main(int argc, char** argv) {
           path.join(__dirname, "native/autolykos2-index-words.cpp"), "-o", executable], {encoding: "utf8"});
         assert.equal(compiled.error, undefined);
         assert.equal(compiled.status, 0, compiled.stderr);
-        const result = spawnSync(executable, [], {encoding: "utf8", timeout: 10000});
-        assert.equal(result.error, undefined);
-        assert.equal(result.signal, null);
-        assert.equal(result.status, 0, result.stderr);
+        spawnOk(executable, [], {encoding: "utf8", timeout: 10000});
       } finally {
         fs.rmSync(fixture, {recursive: true, force: true});
       }
@@ -6759,16 +6745,10 @@ int main(int argc, char** argv) {
           extractCppBlock(session, "  void set_cuda_partition("));
         for (const adaptiveCuda of [false, true]) {
           const executable = path.join(fixture, adaptiveCuda ? "acpp-cuda" : "other-backend");
-          const compiled = spawnSync("c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+          spawnOk("c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
             "-pedantic", ...(adaptiveCuda ? ["-DMOM_SYCL_ADAPTIVECPP_CUDA=1"] : []), "-I" + fixture,
             path.join(__dirname, "native/zhash-schedule-selection.cpp"), "-o", executable], {encoding: "utf8"});
-          assert.equal(compiled.error, undefined);
-          assert.equal(compiled.signal, null);
-          assert.equal(compiled.status, 0, compiled.stderr);
-          const result = spawnSync(executable, [], {encoding: "utf8", timeout: 2000});
-          assert.equal(result.error, undefined);
-          assert.equal(result.signal, null);
-          assert.equal(result.status, 0, result.stderr);
+          const result = spawnOk(executable, [], {encoding: "utf8", timeout: 2000});
           assert.equal(result.stdout, "PASS actual-source ZHash scheduling selection\n");
         }
       } finally {
@@ -6796,10 +6776,7 @@ int main(int argc, char** argv) {
             source, "-o", executable], {encoding: "utf8"});
           assert.equal(compiled.error, undefined);
           assert.equal(compiled.status, 0, compiled.stderr);
-          const result = spawnSync(executable, [], {encoding: "utf8", timeout: 2000});
-          assert.equal(result.error, undefined);
-          assert.equal(result.signal, null);
-          assert.equal(result.status, 0, result.stderr);
+          const result = spawnOk(executable, [], {encoding: "utf8", timeout: 2000});
           assert.equal(result.stdout, "PASS actual-source Equihash 192,7 arena selection\n");
         }
       } finally {
@@ -6815,13 +6792,6 @@ int main(int argc, char** argv) {
       const ethashDag = fs.readFileSync(path.join(root, "sycl/ethash-dag.inc"), "utf8");
       const execution = fs.readFileSync(path.join(root, "native/core/execution.inc"), "utf8");
       const library = fs.readFileSync(path.join(root, "sycl/lib-internal.h"), "utf8");
-      /** @param {string} source @param {string} start @param {string} end */
-      const extract = (source, start, end) => {
-        const first = source.indexOf(start);
-        const last = source.indexOf(end, first);
-        assert.ok(first >= 0 && last > first, start);
-        return source.slice(first, last);
-      };
       const catchStart = execution.indexOf("      } catch (...) {", execution.indexOf("switch (m_dev)"));
       const catchEnd = execution.indexOf("      if (loop_stats)", catchStart);
       const callerStart = octopus.indexOf("int octopus(unsigned,");
@@ -6848,12 +6818,9 @@ int main(int argc, char** argv) {
         fs.writeFileSync(path.join(fixture, "describe-exception.inc"), extractCppBlock(
           fs.readFileSync(path.join(root, "native/core.h"), "utf8"), "inline std::string describe_current_exception("));
         fs.writeFileSync(path.join(fixture, "cleanup.inc"),
-          extract(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
-        const compiled = spawnSync("c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+          extractBetween(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
+        spawnOk("c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
           "-pedantic", "-DMOM_SYCL_PORTABLE_OPENCL=1", source, "-o", executable], {encoding: "utf8"});
-        assert.equal(compiled.error, undefined);
-        assert.equal(compiled.signal, null);
-        assert.equal(compiled.status, 0, compiled.stderr);
         const modes = ["full DAG/cache/release", "unsupported memory", "null allocation",
           "allocation std::exception", "allocation std::string", "allocation unknown",
           "first build", "second build", "first completion", "second completion",
@@ -6867,11 +6834,8 @@ int main(int argc, char** argv) {
               for (const kind of kinds) {
                 const error = mode >= 6 ? ": " + ["std::exception", "std::string", "unknown"][kind] : "";
                 await caseTest.test((scalar ? "scalar: " : "batched: ") + name + error, () => {
-                  const result = spawnSync(executable, [String(mode), String(kind), String(scalar)],
+                  const result = spawnOk(executable, [String(mode), String(kind), String(scalar)],
                     {encoding: "utf8", timeout: 2000});
-                  assert.equal(result.error, undefined);
-                  assert.equal(result.signal, null);
-                  assert.equal(result.status, 0, result.stderr);
                   assert.equal(result.stdout, "PASS actual-source Octopus DAG fault boundary\n");
                 });
               }
@@ -6891,37 +6855,27 @@ int main(int argc, char** argv) {
       const device = fs.readFileSync(path.join(root, "etchash/device.inc"), "utf8");
       const hits = fs.readFileSync(path.join(root, "pow-hits.h"), "utf8");
       const library = fs.readFileSync(path.join(root, "lib-internal.h"), "utf8");
-      /** @param {string} source @param {string} start @param {string} end */
-      const extract = (source, start, end) => {
-        const first = source.indexOf(start);
-        const last = source.indexOf(end, first);
-        assert.ok(first >= 0 && last > first, start);
-        return source.slice(first, last);
-      };
       const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-etchash-probe-fault-"));
       const source = path.join(fixture, "etchash-probe-fault.cpp");
       const executable = path.join(fixture, "etchash_probe_fault");
       try {
         fs.copyFileSync(path.join(__dirname, "native/etchash-probe-fault.cpp"), source);
         fs.writeFileSync(path.join(fixture, "probe.inc"),
-          extract(state, "  bool use_inline_pair()", "  explicit State("));
+          extractBetween(state, "  bool use_inline_pair()", "  explicit State("));
         fs.writeFileSync(path.join(fixture, "result.inc"),
-          extract(hits, "template <typename Word = uint8_t>", "// Claim the next hit slot") +
+          extractBetween(hits, "template <typename Word = uint8_t>", "// Claim the next hit slot") +
           hits.slice(hits.indexOf("// Copy completed hits")) +
           extractCppBlock(device, "struct EtchashResult : PowHits<> {") + ";");
         fs.writeFileSync(path.join(fixture, "cleanup.inc"),
-          extract(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
+          extractBetween(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
         fs.writeFileSync(path.join(fixture, "selection.inc"),
-          extract(entry, "    sycl_wait_and_throw(state.use_inline_pair()", "\n  } else {"));
+          extractBetween(entry, "    sycl_wait_and_throw(state.use_inline_pair()", "\n  } else {"));
         fs.writeFileSync(path.join(fixture, "commit.inc"),
-          extract(entry, "  const int hits = mom_take_pow_hits", "\n}"));
-        const compiled = spawnSync("c++", ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror",
+          extractBetween(entry, "  const int hits = mom_take_pow_hits", "\n}"));
+        spawnOk("c++", ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror",
           "-pedantic", "-fsanitize=address", "-fsanitize-address-use-after-scope",
           "-fno-omit-frame-pointer", ...(process.platform === "linux" ? ["-fno-pie", "-no-pie"] : []),
           source, "-o", executable], {encoding: "utf8"});
-        assert.equal(compiled.error, undefined);
-        assert.equal(compiled.signal, null);
-        assert.equal(compiled.status, 0, compiled.stderr);
         const cases = ["numeric match", "output mismatch", "mix mismatch", "count mismatch"].map(
           (name, scenario) => ({name, scenario, stage: 0, kind: 0}));
         cases.push({name: "forced noinline", scenario: 13, stage: 0, kind: 0},
@@ -6957,11 +6911,8 @@ int main(int argc, char** argv) {
           },
           async (caseTest, {name, scenario, stage, kind}) => {
             await caseTest.test(name, () => {
-              const result = spawnSync(executable, [String(scenario), String(stage), String(kind)],
+              const result = spawnOk(executable, [String(scenario), String(stage), String(kind)],
                 {encoding: "utf8", timeout: 2000});
-              assert.equal(result.error, undefined);
-              assert.equal(result.signal, null);
-              assert.equal(result.status, 0, result.stderr);
               assert.equal(result.stdout, "PASS actual-source Etchash probe fault boundary\n");
             });
           });
@@ -6997,10 +6948,7 @@ int main(int argc, char** argv) {
               "-o", executable], {encoding: "utf8", timeout: 60000});
             assert.equal(compiled.error, undefined);
             assert.equal(compiled.status, 0, compiled.stderr);
-            const result = spawnSync(executable, [], {encoding: "utf8", timeout: 5000});
-            assert.equal(result.error, undefined);
-            assert.equal(result.signal, null);
-            assert.equal(result.status, 0, result.stderr);
+            const result = spawnOk(executable, [], {encoding: "utf8", timeout: 5000});
             assert.equal(result.stdout,
               "Nexa field fallback: 52 arithmetic cases; 960 reflected admission cases passed\n");
           });
@@ -7045,13 +6993,10 @@ int main(int argc, char** argv) {
         fs.writeFileSync(path.join(fixture, "caller-support.inc"), support);
         fs.writeFileSync(path.join(fixture, "cleanup.inc"),
           section(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
-        const compiled = spawnSync("c++", ["-std=c++17", "-O0", "-Wall", "-Wextra", "-Werror",
+        spawnOk("c++", ["-std=c++17", "-O0", "-Wall", "-Wextra", "-Werror",
           "-pedantic", "-fsanitize=address", "-fsanitize-address-use-after-scope",
           "-fno-omit-frame-pointer", ...(process.platform === "linux" ? ["-fno-pie", "-no-pie"] : []),
           "-I", path.join(root, ".."), source, "-o", executable], {encoding: "utf8"});
-        assert.equal(compiled.error, undefined);
-        assert.equal(compiled.signal, null);
-        assert.equal(compiled.status, 0, compiled.stderr);
         const result = spawnSync(executable, [], {encoding: "utf8"});
         assert.equal(result.error, undefined);
         assert.equal(result.signal, null);
@@ -7072,13 +7017,6 @@ int main(int argc, char** argv) {
       const c30 = fs.readFileSync(path.join(root, "sycl/c30/c30.cpp"), "utf8");
       const execution = fs.readFileSync(path.join(root, "native/core/execution.inc"), "utf8");
       const library = fs.readFileSync(path.join(root, "sycl/lib-internal.h"), "utf8");
-      /** @param {string} source @param {string} start @param {string} end */
-      const extract = (source, start, end) => {
-        const first = source.indexOf(start);
-        const last = source.indexOf(end, first);
-        assert.ok(first >= 0 && last > first, start);
-        return source.slice(first, last);
-      };
       const catchStart = execution.indexOf("      } catch (...) {", execution.indexOf("switch (m_dev)"));
       const catchEnd = execution.indexOf("      if (loop_stats)", catchStart);
       assert.ok(catchStart > 0 && catchEnd > catchStart);
@@ -7092,29 +7030,27 @@ int main(int argc, char** argv) {
         writeEnvFlagParser(fixture);
         fs.copyFileSync(path.join(root, "sycl/c30/types.h"), path.join(fixture, "c30-types.inc"));
         fs.copyFileSync(path.join(root, "native/job-boundary.h"), path.join(fixture, "job-boundary.inc"));
-        fs.writeFileSync(path.join(fixture, "solver.inc"), extract(c30, "struct Solver {", "\n} // namespace mom_c30"));
+        fs.writeFileSync(path.join(fixture, "solver.inc"),
+          extractBetween(c30, "struct Solver {", "\n} // namespace mom_c30"));
         fs.writeFileSync(path.join(fixture, "entry.inc"), c30.slice(entryStart));
         fs.writeFileSync(path.join(fixture, "cleanup.inc"),
-          extract(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev(") +
+          extractBetween(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev(") +
           extractCppBlock(library, "inline sycl::async_handler mom_sycl_async_rethrow(") + "\n");
         fs.writeFileSync(path.join(fixture, "active-guard.inc"),
-          extract(execution, "    if (!m_has_fn) {", "\n    { // A compute function is active"));
+          extractBetween(execution, "    if (!m_has_fn) {", "\n    { // A compute function is active"));
         fs.writeFileSync(path.join(fixture, "dispatch.inc"),
-          extract(execution, "        case DEV::C30_GPU:", "        case DEV::PROGPOW_GPU:"));
+          extractBetween(execution, "        case DEV::C30_GPU:", "        case DEV::PROGPOW_GPU:"));
         fs.writeFileSync(path.join(fixture, "compute-catch.inc"), execution.slice(catchStart, catchEnd));
         fs.writeFileSync(path.join(fixture, "describe-exception.inc"), extractCppBlock(
           fs.readFileSync(path.join(root, "native/core.h"), "utf8"), "inline std::string describe_current_exception("));
         fs.writeFileSync(path.join(fixture, "accounting.inc"),
-          extract(execution, "      uint64_t completed = m_batch;", "      if (is_hit_list_gpu_dev(m_dev)) {"));
+          extractBetween(execution, "      uint64_t completed = m_batch;", "      if (is_hit_list_gpu_dev(m_dev)) {"));
         fs.writeFileSync(path.join(fixture, "nonce-commit.inc"),
-          extract(execution, "      if (m_dev == DEV::C30_GPU) {", "      if (m_nonce_bytes == 4) {"));
-        const compiled = spawnSync("c++", ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror",
+          extractBetween(execution, "      if (m_dev == DEV::C30_GPU) {", "      if (m_nonce_bytes == 4) {"));
+        spawnOk("c++", ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror",
           "-pedantic", "-fsanitize=address", "-fsanitize-address-use-after-scope",
           "-fno-omit-frame-pointer", ...(process.platform === "linux" ? ["-fno-pie", "-no-pie"] : []),
           source, "-o", executable], {encoding: "utf8"});
-        assert.equal(compiled.error, undefined);
-        assert.equal(compiled.signal, null);
-        assert.equal(compiled.status, 0, compiled.stderr);
         const stages = ["seed", "trim", "count readback", "compact", "compact readback",
           "edge readback", "recovery", "nonce readback"];
         for (const layout of [0, 1]) {
@@ -7130,11 +7066,8 @@ int main(int argc, char** argv) {
               ({stage}) => (owner ? "Core " : "Entry ") + (layout ? "packed: " : "wide: ") + (stage <= 4 ? "seed, trim, count, and compact" : "readbacks and recovery"),
               async (caseTest, {kind, stage, name}) => {
                 await caseTest.test((owner ? "Core" : "entry") + (layout ? " packed: " : " wide: ") + name, () => {
-                  const result = spawnSync(executable,
+                  const result = spawnOk(executable,
                     [String(kind), String(stage), String(layout), String(owner)], {encoding: "utf8"});
-                  assert.equal(result.error, undefined);
-                  assert.equal(result.signal, null);
-                  assert.equal(result.status, 0, result.stderr);
                   assert.equal(result.stdout, "PASS actual-source C30 asynchronous completion boundary\n");
                 });
               });
@@ -7145,12 +7078,9 @@ int main(int argc, char** argv) {
                 for (const cleanupError of [0, 1]) {
                   await copyTest.test((layout ? "packed" : "wide") + " deferred copy " + copy + ": " + error +
                 (cleanupError ? " with secondary cleanup fault" : ""), () => {
-                    const result = spawnSync(executable,
+                    const result = spawnOk(executable,
                       ["copies", String(copy), String(kind), String(cleanupError), String(layout)],
                       {encoding: "utf8"});
-                    assert.equal(result.error, undefined);
-                    assert.equal(result.signal, null);
-                    assert.equal(result.status, 0, result.stderr);
                     assert.equal(result.stdout, "PASS actual-source C30 asynchronous completion boundary\n");
                   });
                 }
@@ -7162,12 +7092,9 @@ int main(int argc, char** argv) {
               for (const [kind, error] of ["std::exception", "std::string", "unknown"].entries()) {
                 for (const cleanupError of [0, 1]) {
                   await copyTest.test("copy " + copy + ": " + error + (cleanupError ? " with cleanup fault" : ""), () => {
-                    const result = spawnSync(executable,
+                    const result = spawnOk(executable,
                       ["copies", String(copy), String(kind), String(cleanupError), String(layout), "after-enqueue"],
                       {encoding: "utf8", timeout: 5000});
-                    assert.equal(result.error, undefined);
-                    assert.equal(result.signal, null);
-                    assert.equal(result.status, 0, result.stderr);
                     assert.equal(result.stdout, "PASS actual-source C30 asynchronous completion boundary\n");
                   });
                 }
@@ -7203,15 +7130,9 @@ int main() {
       reset.c29_proofs || reset.c29_drained || reset.c29_other) return 2;
   return 0;
 }\n`);
-        const compiled = spawnSync("c++", ["-std=c++17", "-O0", "-Wall", "-Wextra", "-Werror",
+        spawnOk("c++", ["-std=c++17", "-O0", "-Wall", "-Wextra", "-Werror",
           "-pedantic", source, "-o", executable], {encoding: "utf8", timeout: 30000});
-        assert.equal(compiled.error, undefined);
-        assert.equal(compiled.signal, null);
-        assert.equal(compiled.status, 0, compiled.stderr);
-        const result = spawnSync(executable, [], {encoding: "utf8", timeout: 5000});
-        assert.equal(result.error, undefined);
-        assert.equal(result.signal, null);
-        assert.equal(result.status, 0, result.stderr);
+        spawnOk(executable, [], {encoding: "utf8", timeout: 5000});
       } finally {fs.rmSync(fixture, {recursive: true, force: true});}
     });
 
@@ -7279,11 +7200,8 @@ int main() {
   return 0;
 }
 `);
-        const compiled = spawnSync("c++", ["-std=c++17", "-O0", "-Wall", "-Wextra", "-Werror",
+        spawnOk("c++", ["-std=c++17", "-O0", "-Wall", "-Wextra", "-Werror",
           "-pedantic", source, "-o", executable], {encoding: "utf8", timeout: 30000});
-        assert.equal(compiled.error, undefined);
-        assert.equal(compiled.signal, null);
-        assert.equal(compiled.status, 0, compiled.stderr);
 
         const disabled = "mode=disabled enabled=0 events=0 queries=0\n";
         const host = "mode=host enabled=1 events=0 queries=0\n";
@@ -7325,13 +7243,6 @@ int main() {
       const state = fs.readFileSync(path.join(root, "sycl/c29/state.inc"), "utf8");
       const trim = fs.readFileSync(path.join(root, "sycl/c29/trim.inc"), "utf8");
       const execution = fs.readFileSync(path.join(root, "native/core/execution.inc"), "utf8");
-      /** @param {string} source @param {string} start @param {string} end */
-      const extract = (source, start, end) => {
-        const first = source.indexOf(start);
-        const last = source.indexOf(end, first);
-        assert.ok(first >= 0 && last > first, start);
-        return source.slice(first, last);
-      };
       const completeSearch = search.slice(search.indexOf("struct C29SearchCompletionGuard {"));
       assert.ok(completeSearch.startsWith("struct C29SearchCompletionGuard {"));
       assert.equal(completeSearch.split("std::async(").length, 2);
@@ -7348,7 +7259,7 @@ int main() {
           completeSearch.replace("std::async(", "TestAsync(") + "\n#include \"entry.inc\"\n");
         fs.writeFileSync(path.join(fixture, "entry.inc"), extractCppBlock(entry, "int c29("));
         fs.writeFileSync(path.join(fixture, "result-state.inc"),
-          extract(state, "struct C29QueuedSolution {", "#if defined(_WIN32) && defined(MOM_SYCL_HAS_HIP)"));
+          extractBetween(state, "struct C29QueuedSolution {", "#if defined(_WIN32) && defined(MOM_SYCL_HAS_HIP)"));
         fs.writeFileSync(path.join(fixture, "activate.inc"), state.slice(state.indexOf("static void c29_activate_job(")));
         fs.copyFileSync(path.join(root, "sycl/c29/cycle.h"), path.join(fixture, "cycle.inc"));
         fs.copyFileSync(path.join(root, "native/job-boundary.h"), path.join(fixture, "job-boundary.inc"));
@@ -7358,25 +7269,22 @@ int main() {
         "const sycl::event tail_event{};\nuint32_t trimmed_edge_count = 0;\n" +
         "sycl::buffer<uint32_t, 1> buffer_trimmed_edge_count{sycl::range<1>{1}};\n" +
         "sycl::buffer<sycl::uint2, 1> buffer_trimmed_edges_u2{sycl::range<1>{64}};\n" +
-        extract(trim, "profile.mark(\"before tail wait\");", "profile.finish(trimmed_edge_count);")
+        extractBetween(trim, "profile.mark(\"before tail wait\");", "profile.finish(trimmed_edge_count);")
           .replace("std::vector<sycl::uint2> trimmed_edges", "GraphEdges trimmed_edges") +
         "profile.finish(trimmed_edge_count);\n");
         fs.writeFileSync(path.join(fixture, "active-guard.inc"),
-          extract(execution, "    if (!m_has_fn) {", "\n    { // A compute function is active"));
+          extractBetween(execution, "    if (!m_has_fn) {", "\n    { // A compute function is active"));
         // Keep this fault-only fixture independent of the separately compiled telemetry hook.
-        const dispatch = extract(execution, "        case DEV::C29_GPU:", "        case DEV::C30_GPU:")
+        const dispatch = extractBetween(execution, "        case DEV::C29_GPU:", "        case DEV::C30_GPU:")
           .replace(/\n\s*if \(loop_stats\) \{\s*ls\.record_c29\(m_input_len, dev_sols\);\s*\}/, "");
         fs.writeFileSync(path.join(fixture, "dispatch.inc"), dispatch);
         fs.writeFileSync(path.join(fixture, "compute-catch.inc"), execution.slice(catchStart, catchEnd));
         fs.writeFileSync(path.join(fixture, "describe-exception.inc"), extractCppBlock(
           fs.readFileSync(path.join(root, "native/core.h"), "utf8"), "inline std::string describe_current_exception("));
         fs.writeFileSync(path.join(fixture, "accounting.inc"),
-          extract(execution, "      uint64_t completed = m_batch;", "      if (is_hit_list_gpu_dev(m_dev)) {"));
-        const compiled = spawnSync("c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+          extractBetween(execution, "      uint64_t completed = m_batch;", "      if (is_hit_list_gpu_dev(m_dev)) {"));
+        spawnOk("c++", ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
           "-pedantic", source, "-o", executable], {encoding: "utf8"});
-        assert.equal(compiled.error, undefined);
-        assert.equal(compiled.signal, null);
-        assert.equal(compiled.status, 0, compiled.stderr);
         const modes = ["valid graph", "device lookup", "seed submission", "trim submission",
           "tail completion", "count readback", "edge readback", "legacy thread-start failure"];
         for (const proof of [32, 42]) {
@@ -7384,11 +7292,8 @@ int main() {
             for (const owner of [0, 1]) {
               for (const [mode, name] of modes.entries()) {
                 await proofTest.test((owner ? "Core" : "entry") + " proof" + proof + ": " + name, () => {
-                  const result = spawnSync(executable, [String(mode), String(proof), String(owner)],
+                  const result = spawnOk(executable, [String(mode), String(proof), String(owner)],
                     {encoding: "utf8"});
-                  assert.equal(result.error, undefined);
-                  assert.equal(result.signal, null);
-                  assert.equal(result.status, 0, result.stderr);
                   assert.match(result.stdout, /PASS actual-source C29 submitted fault boundary\n$/);
                 });
               }
@@ -7548,10 +7453,7 @@ int main() {
                 "-DMOM_CACHE_WALA_TILED=" + (route.tiled ? 1 : 0)];
               if (route.tiled) {args.push("-DWALAHASH_ESIMD=1");}
               args.push(source, "-o", executable);
-              const compiled = spawnSync("c++", args, {encoding: "utf8"});
-              assert.equal(compiled.error, undefined);
-              assert.equal(compiled.signal, null);
-              assert.equal(compiled.status, 0, compiled.stderr);
+              spawnOk("c++", args, {encoding: "utf8"});
               const result = spawnSync(executable, [], {encoding: "utf8", timeout: 5000});
               assert.equal(result.error, undefined);
               assert.equal(result.signal, null);
@@ -7677,16 +7579,9 @@ int main() {
     }, async (t) => {
       const root = path.join(__dirname, "../sycl");
       const library = fs.readFileSync(path.join(root, "lib-internal.h"), "utf8");
-      /** @param {string} source @param {string} start @param {string} end */
-      const extract = (source, start, end) => {
-        const first = source.indexOf(start);
-        const last = source.indexOf(end, first);
-        assert.ok(first >= 0 && last > first, start);
-        return source.slice(first, last);
-      };
       // The entry uploads go through mom_usm_upload(), so compile the production helper as well.
-      const cleanup = extract(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev(") +
-        extract(library, "inline void mom_usm_upload(", "// Monotonic milliseconds");
+      const cleanup = extractBetween(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev(") +
+        extractBetween(library, "inline void mom_usm_upload(", "// Monotonic milliseconds");
       const routes = [
         {name: "cn/gpu", file: "cn-gpu/cn-gpu.cpp", end: "  // Initial Keccak", uploads: 1},
         {name: "Etchash", file: "etchash/etchash.cpp", end: "  sycl::queue& q = state.queue;", uploads: 2},
@@ -7707,7 +7602,7 @@ int main() {
             const entry = fs.readFileSync(path.join(root, route.file), "utf8");
             const scope = route.scope ? entry.slice(entry.indexOf(route.scope)) : entry;
             if (route.scope) {assert.ok(entry.includes(route.scope), route.scope);}
-            let upload = extract(scope, "  MomSyclHostTransferGuard ", route.end);
+            let upload = extractBetween(scope, "  MomSyclHostTransferGuard ", route.end);
             if (route.fixedDag) {upload = upload.replace(/Karlsen \? "[^"]+" : /, "");}
             fs.writeFileSync(path.join(fixture, "upload.after.inc"), upload);
             // The negative removes only the fix from the otherwise identical real upload scope.
@@ -7715,15 +7610,12 @@ int main() {
               upload.replace(/^\s*MomSyclHostTransferGuard[^;]*;\n/, ""));
             for (const guarded of [0, 1]) {
               const executable = path.join(fixture, "host_transfer_fault_" + guarded);
-              const compiled = spawnSync("c++", ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror",
+              spawnOk("c++", ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror",
                 "-pedantic", "-fsanitize=address", "-fsanitize-address-use-after-scope",
                 "-fno-omit-frame-pointer", ...(process.platform === "linux" ? ["-fno-pie", "-no-pie"] : []),
                 "-DMOM_HOST_TRANSFER_WITH_GUARD=" + guarded,
                 "-DMOM_HOST_TRANSFER_UPLOADS=" + route.uploads, source, "-o", executable],
               {encoding: "utf8"});
-              assert.equal(compiled.error, undefined);
-              assert.equal(compiled.signal, null);
-              assert.equal(compiled.status, 0, compiled.stderr);
               const cases = [];
               if (route.focused || route.fixedDag) {
                 for (const [kind, error] of ["std::exception", "std::string", "unknown"].entries()) {
@@ -7782,40 +7674,30 @@ int main() {
     }, async (t) => {
       const root = path.join(__dirname, "../sycl");
       const library = fs.readFileSync(path.join(root, "lib-internal.h"), "utf8");
-      /** @param {string} source @param {string} start @param {string} end */
-      const extract = (source, start, end) => {
-        const first = source.indexOf(start);
-        const last = source.indexOf(end, first);
-        assert.ok(first >= 0 && last > first, start);
-        return source.slice(first, last);
-      };
       const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-matrix-readiness-fault-"));
       const source = path.join(fixture, "host-transfer-fault.cpp");
       try {
         fs.copyFileSync(path.join(__dirname, "native/host-transfer-fault.cpp"), source);
         writeEnvFlagParser(fixture);
         fs.writeFileSync(path.join(fixture, "cleanup.inc"),
-          extract(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
+          extractBetween(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
         for (const [hoo, name] of ["walahash", "hoohash"].entries()) {
           await t.test(name, async (matrixTest) => {
             const host = readSyclSource(path.join(root, name, name + ".cpp"));
             const matrix = hoo
-              ? extract(host, "  std::unique_ptr<FloatPair[]> normal;", "  state.queue.memcpy(state.input")
-              : extract(host, "  MomSyclHostTransferGuard ", "\n") + "\n" +
-              extract(host, "  if (!state.matrix_ready || std::memcmp(state.matrix_seed, input, 32)) {",
+              ? extractBetween(host, "  std::unique_ptr<FloatPair[]> normal;", "  state.queue.memcpy(state.input")
+              : extractBetween(host, "  MomSyclHostTransferGuard ", "\n") + "\n" +
+              extractBetween(host, "  if (!state.matrix_ready || std::memcmp(state.matrix_seed, input, 32)) {",
                 "  state.queue.memset(state.result");
             for (const fixed of [0, 1]) {
               fs.writeFileSync(path.join(fixture, "matrix.inc"), fixed ? matrix :
                 matrix.replace("    state.matrix_ready = false;\n", ""));
               const executable = path.join(fixture, "matrix_fault_" + fixed);
-              const compiled = spawnSync("c++", ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror",
+              spawnOk("c++", ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror",
                 "-pedantic", "-fsanitize=address", "-fsanitize-address-use-after-scope",
                 "-fno-omit-frame-pointer", ...(process.platform === "linux" ? ["-fno-pie", "-no-pie"] : []),
                 "-DMOM_MATRIX_FIXTURE=1", "-DMOM_MATRIX_HOO=" + hoo, source, "-o", executable],
               {encoding: "utf8"});
-              assert.equal(compiled.error, undefined);
-              assert.equal(compiled.signal, null);
-              assert.equal(compiled.status, 0, compiled.stderr);
               const cases = [{stage: 0, kind: 0, secondary: 0, name: "success, old-header change and cache hit"}];
               for (const [stage, operation] of ["preparation", "copy submission", "copy completion"].entries()) {
                 for (const [kind, error] of ["std::exception", "std::string", "unknown"].entries()) {
@@ -7857,16 +7739,9 @@ int main() {
       const root = path.join(__dirname, "../sycl");
       const library = fs.readFileSync(path.join(root, "lib-internal.h"), "utf8");
       const session = fs.readFileSync(path.join(root, "zhash/session.h"), "utf8");
-      /** @param {string} source @param {string} start @param {string} end */
-      const extract = (source, start, end) => {
-        const first = source.indexOf(start);
-        const last = source.indexOf(end, first);
-        assert.ok(first >= 0 && last > first, start);
-        return source.slice(first, last);
-      };
-      const fastReadback = extract(session, "      FastReadback fallback_fast_readback{};",
+      const fastReadback = extractBetween(session, "      FastReadback fallback_fast_readback{};",
         "      if (options_.collect_stage_times)\n        for (");
-      const tailReadback = extract(session, "        std::vector<std::uint32_t> leaves(",
+      const tailReadback = extractBetween(session, "        std::vector<std::uint32_t> leaves(",
         "        recover_roots(report, leaves.data(), valid.data());");
       const routes = [
         {name: "fast", tail: false, guard: "fast_readback_guard", copies: 2, failCopy: 2, body: fastReadback},
@@ -7878,28 +7753,25 @@ int main() {
         fs.copyFileSync(path.join(__dirname, "native/host-transfer-fault.cpp"), source);
         writeEnvFlagParser(fixture);
         fs.writeFileSync(path.join(fixture, "cleanup.inc"),
-          extract(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
+          extractBetween(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
         fs.writeFileSync(path.join(fixture, "nested-fast-readback.inc"),
           extractCppBlock(session, "  struct FastReadback {") + ";\n");
         fs.writeFileSync(path.join(fixture, "converted-catch.inc"),
-          extract(session, "    } catch (const sycl::exception& error) {", "\nprivate:"));
+          extractBetween(session, "    } catch (const sycl::exception& error) {", "\nprivate:"));
         fs.writeFileSync(path.join(fixture, "error-report.inc"),
-          extract(session, "  RunReport& device_error_report(", "  void recover_roots("));
+          extractBetween(session, "  RunReport& device_error_report(", "  void recover_roots("));
         for (const route of routes) {
           await t.test(route.name, async (readbackTest) => {
             for (const fixed of [0, 1]) {
               fs.writeFileSync(path.join(fixture, "nested.inc"), fixed ? route.body :
                 route.body.replace(new RegExp(`^\\s*MomSyclHostTransferGuard ${route.guard}[^\\n]+\\n`, "m"), ""));
               const executable = path.join(fixture, "nested_fault_" + fixed);
-              const compiled = spawnSync("c++", ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror",
+              spawnOk("c++", ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror",
                 "-pedantic", "-fsanitize=address", "-fsanitize-address-use-after-scope",
                 "-fno-omit-frame-pointer", ...(process.platform === "linux" ? ["-fno-pie", "-no-pie"] : []),
                 "-DMOM_NESTED_FIXTURE=1", "-DMOM_NESTED_FAIL_COPY=" + route.failCopy,
                 "-DMOM_NESTED_COPIES=" + route.copies, "-DMOM_NESTED_TAIL=" + Number(route.tail),
                 source, "-o", executable], {encoding: "utf8"});
-              assert.equal(compiled.error, undefined);
-              assert.equal(compiled.signal, null);
-              assert.equal(compiled.status, 0, compiled.stderr);
               const cases = [{stage: 0, kind: 0, secondary: 0, name: "success wait trace"}];
               for (const [kind, error] of ["std::exception conversion", "std::string", "unknown"].entries()) {
                 for (const secondary of [0, 1]) {
@@ -7944,17 +7816,11 @@ int main() {
         library = fs.readFileSync(path.join(root, "lib-internal.h"), "utf8"),
         fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-zhash-host-usm-")),
         source = path.join(fixture, "host-transfer-fault.cpp");
-      /** @param {string} text @param {string} start @param {string} end */
-      const extract = (text, start, end) => {
-        const first = text.indexOf(start), last = text.indexOf(end, first);
-        assert.ok(first >= 0 && last > first, start);
-        return text.slice(first, last);
-      };
       try {
         fs.copyFileSync(path.join(__dirname, "native/host-transfer-fault.cpp"), source);
         writeEnvFlagParser(fixture);
         fs.writeFileSync(path.join(fixture, "cleanup.inc"),
-          extract(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
+          extractBetween(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
         fs.writeFileSync(path.join(fixture, "zhash-fast-readback.inc"),
           extractCppBlock(session, "  struct FastReadback {") + ";\n");
         fs.writeFileSync(path.join(fixture, "usm.inc"), extractCppBlock(library, "class UsmPtr {") + ";\n");
@@ -7977,27 +7843,25 @@ int main() {
         assert.notEqual(input, session.slice(inputStart, inputEnd + "      std::array<sycl::event, 6> stages;".length),
           "seed stack fallback with nonzero bytes before the actual production clear");
         const fallbackReadback = "      FastReadback fallback_fast_readback{};",
-          readbackSource = extract(session, fallbackReadback, "      if (options_.collect_stage_times)\n        for ("),
+          readbackSource = extractBetween(session, fallbackReadback,
+            "      if (options_.collect_stage_times)\n        for ("),
           readback = readbackSource.replace(fallbackReadback,
             `${fallbackReadback}\n      std::memset(&fallback_fast_readback, 0xa5, sizeof(fallback_fast_readback));`);
         assert.notEqual(readback, readbackSource, "poison stack readback before the actual full-packet copy");
         fs.writeFileSync(path.join(fixture, "zhash-input.inc"), input);
         fs.writeFileSync(path.join(fixture, "zhash-readback.inc"), readback);
         fs.writeFileSync(path.join(fixture, "zhash-catch.inc"),
-          extract(session, "    } catch (const sycl::exception& error) {", "\nprivate:"));
+          extractBetween(session, "    } catch (const sycl::exception& error) {", "\nprivate:"));
         fs.writeFileSync(path.join(fixture, "zhash-error-report.inc"),
           extractCppBlock(session, "  RunReport& device_error_report("));
 
         /** @param {string} name */
         const compile = (name) => {
           const executable = path.join(fixture, name);
-          const compiled = spawnSync("c++", ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-pedantic",
+          spawnOk("c++", ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-pedantic",
             "-fsanitize=address", "-fsanitize-address-use-after-scope", "-fno-omit-frame-pointer",
             ...(process.platform === "linux" ? ["-fno-pie", "-no-pie"] : []),
             "-DMOM_ZHASH_USM_FIXTURE=1", source, "-o", executable], {encoding: "utf8", timeout: 30000});
-          assert.equal(compiled.error, undefined);
-          assert.equal(compiled.signal, null);
-          assert.equal(compiled.status, 0, compiled.stderr);
           return executable;
         };
         /** @param {string} executable @param {string} mode */
@@ -8044,21 +7908,14 @@ int main() {
       const library = fs.readFileSync(path.join(root, "lib-internal.h"), "utf8");
       const octopus = readSyclSource(path.join(root, "octopus/octopus.cpp"));
       const nexa = fs.readFileSync(path.join(root, "nexapow/sycl-pipeline.inc"), "utf8");
-      /** @param {string} source @param {string} start @param {string} end */
-      const extract = (source, start, end) => {
-        const first = source.indexOf(start);
-        const last = source.indexOf(end, first);
-        assert.ok(first >= 0 && last > first, start);
-        return source.slice(first, last);
-      };
       const catchStart = octopus.lastIndexOf("  } catch (...) {");
       const catchEnd = octopus.lastIndexOf("\n}");
       assert.ok(catchStart > 0 && catchEnd > catchStart);
       const routes = [
-        {name: "Nexa staged", octopus: 0, entry: extract(nexa,
+        {name: "Nexa staged", octopus: 0, entry: extractBetween(nexa,
           "    MomSyclHostTransferGuard host_transfers(queue, \"nexapow staged host transfers\");",
           "    U256* private_keys = private_keys_;")},
-        {name: "Octopus", octopus: 1, entry: extract(octopus,
+        {name: "Octopus", octopus: 1, entry: extractBetween(octopus,
           "  const bool header_changed = state.ensure_points(input);", "    const FastModData cache_mod =")},
       ];
       const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-entry-transfer-fault-"));
@@ -8067,13 +7924,15 @@ int main() {
         fs.copyFileSync(path.join(__dirname, "native/host-transfer-fault.cpp"), source);
         writeEnvFlagParser(fixture);
         fs.writeFileSync(path.join(fixture, "cleanup.inc"),
-          extract(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
+          extractBetween(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
         fs.writeFileSync(path.join(fixture, "search-result.inc"),
-          extract(nexa, "struct SearchResult {", "struct HeaderContext {"));
+          extractBetween(nexa, "struct SearchResult {", "struct HeaderContext {"));
         fs.writeFileSync(path.join(fixture, "points-cache-hit.inc"),
-          extract(octopus, "    if (points_ready && std::memcmp(points_header.data()", "    const uint64_t v0 ="));
+          extractBetween(octopus, "    if (points_ready && std::memcmp(points_header.data()",
+            "    const uint64_t v0 ="));
         fs.writeFileSync(path.join(fixture, "points-cache-commit.inc"),
-          extract(octopus, "    std::memcpy(points_header.data(), next_header, HASH_LEN);", "    points_version ="));
+          extractBetween(octopus, "    std::memcpy(points_header.data(), next_header, HASH_LEN);",
+            "    points_version ="));
         for (const route of routes) {
           await t.test(route.name, async (entryTest) => {
             const variants = [{name: "baseline lifetime", guard: 0, ready: 1},
@@ -8086,14 +7945,11 @@ int main() {
               fs.writeFileSync(path.join(fixture, "entry-catch.inc"), variant.ready ? caught :
                 caught.replace("    state.points_ready = state.target_ready = false;\n", ""));
               const executable = path.join(fixture, "entry_fault_" + route.octopus + "_" + variant.name);
-              const compiled = spawnSync("c++", ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror",
+              spawnOk("c++", ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror",
                 "-pedantic", "-fsanitize=address", "-fsanitize-address-use-after-scope",
                 "-fno-omit-frame-pointer", ...(process.platform === "linux" ? ["-fno-pie", "-no-pie"] : []),
                 "-DMOM_ENTRY_FIXTURE=1", "-DMOM_ENTRY_OCTOPUS=" + route.octopus,
                 "-DMOM_SYCL_PORTABLE_OPENCL=1", source, "-o", executable], {encoding: "utf8"});
-              assert.equal(compiled.error, undefined);
-              assert.equal(compiled.signal, null);
-              assert.equal(compiled.status, 0, compiled.stderr);
               await entryTest.test(variant.name, {concurrency: false}, async (variantTest) => {
                 const cases = [{stage: 0, kind: 0, secondary: 0, shared: 0, name: "device success wait trace"}];
                 if (route.octopus) {

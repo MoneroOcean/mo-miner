@@ -30,6 +30,41 @@ function withFakeTimeouts(t, callback) {
 /** @param {PoolJob} job @returns {MiningJob} */
 function keepMiningJob(job) {return completeMiningJob(job);}
 
+/** @param {PoolJob[]} jobs @returns {(job: PoolJob) => MiningJob} */
+function recordJobs(jobs) {
+  return (job) => {
+    jobs.push(job);
+    return keepMiningJob(job);
+  };
+}
+
+/** @returns {PoolMockSocket} */
+function newMockSocket() {
+  const socket = /** @type {PoolMockSocket} */ (new events.EventEmitter());
+  socket.write = () => undefined;
+  socket.destroy = () => undefined;
+  return socket;
+}
+
+/** @param {() => unknown} run @returns {Promise<string[]>} the pool error logs written while `run` ran */
+async function captureErrorLogs(run) {
+  const previousLogError = helper.log_err;
+  /** @type {string[]} */
+  const logs = [];
+  helper.log_err = (message) => logs.push(message);
+  try {
+    await run();
+  } finally {
+    helper.log_err = previousLogError;
+  }
+  return logs;
+}
+
+/** Options for a pool that is both active and primary, with rx/0 on the CPU. */
+const donationPoolOpts = () => ({
+  pool_ids: {active: 1, primary: 1, donate: 0}, job: {algo: null}, algo_params: {"rx/0": {dev: "cpu", perf: 1}},
+});
+
 describe("Wire logging and credential redaction", () => {
   test("pool debug logs redact credentials without changing wire messages", () => {
     const previousOpt = testGlobal.opt;
@@ -259,11 +294,7 @@ describe("Failover and donation eligibility", () => {
     await withMockPool({
       pool: {donation_until: Infinity, algo_params: {"rx/0": {dev: "cpu", perf: 1}}},
       pool_time: {close_wait: 0.001},
-      opt: {
-        pool_ids: {active: 1, primary: 1, donate: 0},
-        job: {algo: null},
-        algo_params: {"rx/0": {dev: "cpu", perf: 1}},
-      },
+      opt: donationPoolOpts(),
     }, async ({socket}) => {
       pool.connect_pool_throttle(0, unexpectedPoolJob);
       socket.emit("connect");
@@ -431,11 +462,7 @@ describe("Socket chunks and donation connection windows", () => {
   test("an expired donation window does not open a pool connection", async () => {
     await withMockPool({
       pool: {donation_until: 0, algo_params: {"rx/0": {dev: "cpu", perf: 1}}},
-      opt: {
-        pool_ids: {active: 1, primary: 1, donate: 0},
-        job: {algo: null},
-        algo_params: {"rx/0": {dev: "cpu", perf: 1}},
-      },
+      opt: donationPoolOpts(),
     }, async ({socket, poolConfig}) => {
       pool.connect_pool_throttle(0, unexpectedPoolJob);
       assert.equal(poolConfig.socket, null);
@@ -458,10 +485,7 @@ describe("Socket chunks and donation connection windows", () => {
         testGlobal.opt.pools.push(mockPoolConfig({last_job: primaryJob}));
         /** @type {PoolJob[]} */
         const jobs = [];
-        pool.connect_pool_throttle(0, (job) => {
-          jobs.push(job);
-          return keepMiningJob(job);
-        });
+        pool.connect_pool_throttle(0, recordJobs(jobs));
         socket.emit("connect");
         poolConfig.donation_until = 0;
         poolConfig.logged_in = true;
@@ -481,11 +505,7 @@ describe("Socket chunks and donation connection windows", () => {
     const now = Date.now();
     await withMockPool({
       pool: {donation_until: now + 1000, last_connect_time: now, algo_params: {"rx/0": {dev: "cpu", perf: 1}}},
-      opt: {
-        pool_ids: {active: 1, primary: 1, donate: 0},
-        job: {algo: null},
-        algo_params: {"rx/0": {dev: "cpu", perf: 1}},
-      },
+      opt: donationPoolOpts(),
     }, async ({socket, poolConfig}) => withFakeTimeouts(t, () => {
       pool.connect_pool_throttle(0, unexpectedPoolJob);
       poolConfig.donation_until = 0;
@@ -510,20 +530,14 @@ describe("Socket chunks and donation connection windows", () => {
 
 describe("Malformed input and transport errors", () => {
   test("malformed pool input is not copied into logs", async () => {
-    const previousLogError = helper.log_err;
-    /** @type {string[]} */
-    const logs = [];
-    helper.log_err = (message) => logs.push(message);
-    try {
+    const logs = await captureErrorLogs(async () => {
       await withMockPool({}, async ({socket, switched}) => {
         pool.connect_pool_throttle(0, unexpectedPoolJob);
         socket.emit("data", Buffer.from("\u001b[31msecret\n"));
         assert.equal(socket.destroyed, true);
         assert.equal(switched(), true);
       });
-    } finally {
-      helper.log_err = previousLogError;
-    }
+    });
     assert.equal(logs.length, 1);
     assert.ok(logs[0]);
     assert.match(logs[0], /Can't parse 11-byte message from the pool/);
@@ -532,35 +546,23 @@ describe("Malformed input and transport errors", () => {
   });
 
   test("a login response whose job is not an object is a malformed login job", async () => {
-    const previousLogError = helper.log_err;
-    /** @type {string[]} */
-    const logs = [];
-    helper.log_err = (message) => logs.push(message);
-    try {
+    const logs = await captureErrorLogs(async () => {
       await withMockPool({}, async ({socket}) => {
         pool.connect_pool_throttle(0, unexpectedPoolJob);
         socket.emit("data", Buffer.from(JSON.stringify({id: 1, error: null, result: {id: "worker", job: "x"}}) + "\n"));
         assert.equal(socket.destroyed, true);
       });
-    } finally {
-      helper.log_err = previousLogError;
-    }
+    });
     assert.match(logs.join("\n"), /Malformed login job: expected a job object/);
   });
 
   test("socket errors log only a safe transport code", async () => {
-    const previousLogError = helper.log_err;
-    /** @type {string[]} */
-    const logs = [];
-    helper.log_err = (message) => logs.push(message);
-    try {
+    const logs = await captureErrorLogs(async () => {
       await withMockPool({}, async ({socket}) => {
         pool.connect_pool_throttle(0, unexpectedPoolJob);
         socket.emit("error", Object.assign(new Error("remote private detail"), {code: "ECONNRESET"}));
       });
-    } finally {
-      helper.log_err = previousLogError;
-    }
+    });
     assert.match(logs.join("\n"), /Socket error from the pool \(ECONNRESET\)/);
     assert.doesNotMatch(logs.join("\n"), /remote private detail/);
   });
@@ -678,10 +680,7 @@ describe("Subscription authorization and early jobs", () => {
         pool: {protocol: scenario.protocol},
         opt: {job: {algo: scenario.algo}},
       }, async ({socket, writes, poolConfig}) => {
-        pool.connect_pool_throttle(0, /** @param {PoolJob} job */ (job) => {
-          jobs.push(job);
-          return keepMiningJob(job);
-        });
+        pool.connect_pool_throttle(0, recordJobs(jobs));
         socket.emit("connect");
         assert.ok(writes[0]);
         assert.equal(writes[0].method, "mining.subscribe");
@@ -1050,59 +1049,44 @@ describe("Protocol inference and difficulty targets", () => {
     });
   });
 
-  test("Conflux invalid notify targets are rejected before dispatch", async () => {
-    for (const target of [
-      "0", "01", "not-decimal", (1n << 256n).toString(),
-      "a".repeat(64), "0x0", "0x" + "00".repeat(32),
-    ]) {
-      let dispatched = false;
-      await withMockPool({
-        pool: {is_keepalive: true, login: "cfx:wallet.rig"},
-        opt: {job: {algo: "octopus"}},
-      }, async ({socket, switched}) => {
-        pool.connect_pool_throttle(0, /** @param {PoolJob} _job */ (_job) => {
-          dispatched = true;
-          return keepMiningJob(_job);
-        });
-        socket.emit("connect");
-        socket.emit("data", Buffer.from(
-          JSON.stringify({jsonrpc: "2.0", id: 1, error: null, result: true}) + "\n" +
-        JSON.stringify({
-          jsonrpc: "2.0", method: "mining.notify",
-          params: ["invalid-job", "123", "0x" + "44".repeat(32), target],
-        }) + "\n"
-        ));
-
-        assert.equal(dispatched, false, target);
-        assert.equal(socket.destroyed, true, target);
-        assert.equal(switched(), true, target);
-      });
-    }
-  });
-
-  test("Conflux overlong prefixed hex notify targets are rejected before dispatch", async () => {
+  /** Sends a Conflux notify with `target` after login and expects the pool to be dropped before dispatch.
+   * @param {string} jobId @param {string} headerByte @param {string} target */
+  async function expectConfluxNotifyRejected(jobId, headerByte, target) {
     let dispatched = false;
     await withMockPool({
       pool: {is_keepalive: true, login: "cfx:wallet.rig"},
       opt: {job: {algo: "octopus"}},
     }, async ({socket, switched}) => {
-      pool.connect_pool_throttle(0, /** @param {PoolJob} _job */ (_job) => {
+      pool.connect_pool_throttle(0, /** @param {PoolJob} job */ (job) => {
         dispatched = true;
-        return keepMiningJob(_job);
+        return keepMiningJob(job);
       });
       socket.emit("connect");
       socket.emit("data", Buffer.from(
         JSON.stringify({jsonrpc: "2.0", id: 1, error: null, result: true}) + "\n" +
       JSON.stringify({
         jsonrpc: "2.0", method: "mining.notify",
-        params: ["overlong-hex-job", "123", "0x" + "66".repeat(32), "0x" + "ab".repeat(33)],
+        params: [jobId, "123", "0x" + headerByte.repeat(32), target],
       }) + "\n"
       ));
 
-      assert.equal(dispatched, false);
-      assert.equal(socket.destroyed, true);
-      assert.equal(switched(), true);
+      assert.equal(dispatched, false, target);
+      assert.equal(socket.destroyed, true, target);
+      assert.equal(switched(), true, target);
     });
+  }
+
+  test("Conflux invalid notify targets are rejected before dispatch", async () => {
+    for (const target of [
+      "0", "01", "not-decimal", (1n << 256n).toString(),
+      "a".repeat(64), "0x0", "0x" + "00".repeat(32),
+    ]) {
+      await expectConfluxNotifyRejected("invalid-job", "44", target);
+    }
+  });
+
+  test("Conflux overlong prefixed hex notify targets are rejected before dispatch", async () => {
+    await expectConfluxNotifyRejected("overlong-hex-job", "66", "0x" + "ab".repeat(33));
   });
 
   test("MO login-inferred Etchash ignores stale keepalive response", async () => {
@@ -1288,11 +1272,7 @@ describe("Keepalive and fixed protocol selection", () => {
 
 describe("Connection deadlines and TLS policy", () => {
   test("an unanswered pool request fails over after the response deadline", async (t) => {
-    const previousLogError = helper.log_err;
-    /** @type {string[]} */
-    const errors = [];
-    helper.log_err = (message) => errors.push(message);
-    try {
+    const errors = await captureErrorLogs(async () => {
       await withMockPool({pool_time: {first_job_wait: 3600}}, async ({socket, switched}) =>
         withFakeTimeouts(t, () => {
           pool.connect_pool_throttle(0, unexpectedPoolJob);
@@ -1302,19 +1282,13 @@ describe("Connection deadlines and TLS policy", () => {
           t.mock.timers.tick(1);
           assert.equal(switched(), true);
         }));
-    } finally {
-      helper.log_err = previousLogError;
-    }
+    });
     assert.match(errors.join("\n"), /No response from the pool for 60 s/);
   });
 
   test("a pool that stops sending data fails over after the idle deadline", async (t) => {
     const minute = 60 * 1000;
-    const previousLogError = helper.log_err;
-    /** @type {string[]} */
-    const errors = [];
-    helper.log_err = (message) => errors.push(message);
-    try {
+    const errors = await captureErrorLogs(async () => {
       await withMockPool({pool_time: {first_job_wait: 3600}}, async ({socket, switched}) =>
         withFakeTimeouts(t, () => {
           pool.connect_pool_throttle(0, unexpectedPoolJob);
@@ -1328,19 +1302,13 @@ describe("Connection deadlines and TLS policy", () => {
           t.mock.timers.tick(1);
           assert.equal(switched(), true);
         }));
-    } finally {
-      helper.log_err = previousLogError;
-    }
+    });
     assert.match(errors.join("\n"), /No data from the pool for 20 minutes/);
   });
 
   test("a synchronous socket creation failure becomes a pool failover", async () => {
     const net = require("node:net");
-    const previousLogError = helper.log_err;
-    /** @type {string[]} */
-    const errors = [];
-    helper.log_err = (message) => errors.push(message);
-    try {
+    const errors = await captureErrorLogs(async () => {
       await withMockPool({}, async ({poolConfig, switched}) => {
         net.connect = () => {throw new Error("Native TCP connect failed");};
         assert.doesNotThrow(() => pool.connect_pool_throttle(0, unexpectedPoolJob));
@@ -1349,9 +1317,7 @@ describe("Connection deadlines and TLS policy", () => {
         await new Promise((resolve) => setImmediate(resolve));
         assert.equal(switched(), true);
       });
-    } finally {
-      helper.log_err = previousLogError;
-    }
+    });
     assert.match(errors.join("\n"), /Can't connect to the pool: "Native TCP connect failed"/);
   });
 
@@ -1416,11 +1382,7 @@ describe("Connection deadlines and TLS policy", () => {
     /** @param {import("node:tls").ConnectionOptions} options */
     function connect(options) {
       optionsSeen.push(options);
-      /** @type {PoolMockSocket} */
-      const socket = /** @type {PoolMockSocket} */ (new events.EventEmitter());
-      socket.write = () => undefined;
-      socket.destroy = () => undefined;
-      return socket;
+      return newMockSocket();
     }
     net.connect = /** @type {typeof net.connect} */ (/** @type {unknown} */ (connect));
     tls.connect = /** @type {typeof tls.connect} */ (/** @type {unknown} */ (connect));
@@ -1456,11 +1418,7 @@ describe("Connection deadlines and TLS policy", () => {
       function(options) {
         const tlsOptions = typeof options === "object" && options !== null ? options : {};
         optionsSeen.push({rejectUnauthorized: tlsOptions.rejectUnauthorized});
-        /** @type {PoolMockSocket} */
-        const socket = /** @type {PoolMockSocket} */ (new events.EventEmitter());
-        socket.write = () => undefined;
-        socket.destroy = () => undefined;
-        return socket;
+        return newMockSocket();
       }
     ));
     testGlobal.opt = mockPoolOptions({
@@ -1532,11 +1490,7 @@ describe("Extranonce and malformed job validation", () => {
   });
 
   test("malformed Conflux jobs log a redacted parser reason", async () => {
-    const previousLogError = helper.log_err;
-    /** @type {string[]} */
-    const logs = [];
-    helper.log_err = (message) => logs.push(message);
-    try {
+    const logs = await captureErrorLogs(async () => {
       await withMockPool({
         pool: {login: "cfx:secret-wallet.worker", pass: "secret-pass"},
         opt: {job: {algo: "octopus"}},
@@ -1553,9 +1507,7 @@ describe("Extranonce and malformed job validation", () => {
         assert.equal(socket.destroyed, true);
         assert.equal(switched(), true);
       });
-    } finally {
-      helper.log_err = previousLogError;
-    }
+    });
     assert.equal(logs.length, 1);
     assert.ok(logs[0]);
     assert.match(logs[0], /Can't process message from the pool: "Conflux target must be positive"/);
@@ -1596,11 +1548,7 @@ describe("Extranonce and malformed job validation", () => {
 
 describe("Login authorization and reconnect state", () => {
   test("errored login response with job does not start mining", async () => {
-    const previousLogError = helper.log_err;
-    /** @type {string[]} */
-    const logs = [];
-    helper.log_err = (message) => logs.push(message);
-    try {
+    const logs = await captureErrorLogs(async () => {
       await withMockPool({pool: {login: "wallet.worker", pass: "top-secret"}},
         async ({socket, poolConfig}) => {
           pool.connect_pool_throttle(0, unexpectedPoolJob);
@@ -1614,9 +1562,7 @@ describe("Login authorization and reconnect state", () => {
           assert.equal(poolConfig.last_job, null);
         }
       );
-    } finally {
-      helper.log_err = previousLogError;
-    }
+    });
     assert.equal(logs.length, 1);
     assert.ok(logs[0]);
     assert.doesNotMatch(logs[0], /wallet|top-secret/);
@@ -1709,10 +1655,7 @@ describe("Login metadata and PearlHash targets", () => {
   /** @type {PoolJob[]} */
     const jobs = [];
     await withMockPool({}, async ({socket, poolConfig}) => {
-      pool.connect_pool_throttle(0, /** @param {PoolJob} job */ (job) => {
-        jobs.push(job);
-        return keepMiningJob(job);
-      });
+      pool.connect_pool_throttle(0, recordJobs(jobs));
       socket.emit("data", Buffer.from(JSON.stringify({
         id: 1,
         jsonrpc: "2.0",
@@ -1753,10 +1696,7 @@ describe("Login metadata and PearlHash targets", () => {
   /** @type {PoolJob[]} */
     const jobs = [];
     await withMockPool({}, async ({socket}) => {
-      pool.connect_pool_throttle(0, /** @param {PoolJob} job */ (job) => {
-        jobs.push(job);
-        return keepMiningJob(job);
-      });
+      pool.connect_pool_throttle(0, recordJobs(jobs));
       socket.emit("data", Buffer.from(JSON.stringify({
         id: 1,
         jsonrpc: "2.0",
@@ -1833,10 +1773,7 @@ describe("Login metadata and PearlHash targets", () => {
     const header = "12".repeat(76);
     const baseTarget = "0f".repeat(32);
     await withMockPool({pool: {use_subscribe: false, pearlhash_target_format: "jackpot"}}, async ({socket}) => {
-      pool.connect_pool_throttle(0, /** @param {PoolJob} job */ (job) => {
-        jobs.push(job);
-        return keepMiningJob(job);
-      });
+      pool.connect_pool_throttle(0, recordJobs(jobs));
       socket.emit("data", Buffer.from(JSON.stringify({
         id: 1,
         jsonrpc: "2.0",
@@ -1872,10 +1809,7 @@ describe("Login metadata and PearlHash targets", () => {
     const header = "12".repeat(76);
     const target = "0f".repeat(32);
     await withMockPool({pool: {protocol: "login"}}, async ({socket}) => {
-      pool.connect_pool_throttle(0, /** @param {PoolJob} job */ (job) => {
-        jobs.push(job);
-        return keepMiningJob(job);
-      });
+      pool.connect_pool_throttle(0, recordJobs(jobs));
       socket.emit("data", Buffer.from([
         {
           id: 1,
@@ -2119,10 +2053,6 @@ describe("Share response accounting and error routing", () => {
   });
 
   test("Conflux share result arrays require an explicit true", async () => {
-    const previousLogError = helper.log_err;
-    /** @type {string[]} */
-    const logs = [];
-    helper.log_err = (message) => logs.push(message);
     const responses = [
       {result: true, good: 1, bad: 0},
       {result: false, good: 0, bad: 1},
@@ -2136,7 +2066,7 @@ describe("Share response accounting and error routing", () => {
         pool: {login: "cfx-test-user.worker", pass: "cfx-test-password"}, good: 0, bad: 1,
       },
     ];
-    try {
+    const logs = await captureErrorLogs(async () => {
       for (const response of responses) {
         await withMockPool({pool: {protocol: "conflux", ...response.pool}}, async ({socket, poolConfig}) => {
           pool.connect_pool_throttle(0, unexpectedPoolJob);
@@ -2148,9 +2078,7 @@ describe("Share response accounting and error routing", () => {
           assert.equal(poolConfig.bad_shares, response.bad);
         });
       }
-    } finally {
-      helper.log_err = previousLogError;
-    }
+    });
     assert.ok(logs.some((message) => message.includes("array rejection reason")));
     const rpcErrors = logs.filter((message) => message.includes("rpc rejection reason"));
     assert.equal(rpcErrors.length, 1);
@@ -2182,11 +2110,7 @@ describe("Share response accounting and error routing", () => {
   });
 
   test("Iron Fish nested errors accept string IDs and route unknown handshake errors", async () => {
-    const previousLogError = helper.log_err;
-    /** @type {string[]} */
-    const logs = [];
-    helper.log_err = (message) => logs.push(message);
-    try {
+    const logs = await captureErrorLogs(async () => {
       await withMockPool({pool: {protocol: "ironfish", login: "ironfish-wallet", pass: "secret"}},
         async ({socket, poolConfig}) => {
           pool.connect_pool_throttle(0, unexpectedPoolJob);
@@ -2233,9 +2157,7 @@ describe("Share response accounting and error routing", () => {
           assert.equal(poolConfig.bad_shares, 3);
         }
       );
-    } finally {
-      helper.log_err = previousLogError;
-    }
+    });
     assert.ok(logs.some((message) => message.includes("Login to the pool failed")));
     assert.ok(logs.some((message) => message.includes("Iron Fish submit failed")));
     assert.ok(logs.some((message) => message.includes("Iron Fish string submit failed")));
@@ -2248,11 +2170,7 @@ describe("Share response accounting and error routing", () => {
   });
 
   test("Stratum object and array errors are shown with credentials redacted", async () => {
-    const previousLogError = helper.log_err;
-    /** @type {string[]} */
-    const logs = [];
-    helper.log_err = (message) => logs.push(message);
-    try {
+    const logs = await captureErrorLogs(async () => {
       await withMockPool({pool: {
         protocol: "pearlhash", login: "pearl-wallet", pass: "pearl-secret",
       }}, async ({socket, poolConfig}) => {
@@ -2267,9 +2185,7 @@ describe("Share response accounting and error routing", () => {
         assert.equal(poolConfig.good_shares, 0);
         assert.equal(poolConfig.bad_shares, 2);
       });
-    } finally {
-      helper.log_err = previousLogError;
-    }
+    });
     assert.ok(logs.some((message) => message.includes("rejected")));
     assert.ok(logs.some((message) => message.includes("<redacted>")));
     assert.ok(logs.every((message) => !message.includes("pearl-wallet")));

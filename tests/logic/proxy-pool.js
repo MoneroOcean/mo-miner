@@ -12,6 +12,17 @@ const TARGET = "33".repeat(32);
 /** @param {import("node:events").EventEmitter} socket @param {UnknownRecord} message */
 function emitPoolMessage(socket, message) {socket.emit("data", Buffer.from(JSON.stringify(message) + "\n"));}
 
+/** @param {PoolJob[]} jobs @returns {(job: PoolJob) => MiningJob} */
+function recordJobs(jobs) {
+  return (job) => {
+    jobs.push(job);
+    return completeMiningJob(job);
+  };
+}
+
+/** @param {import("node:events").EventEmitter} socket @param {UnknownRecord} result */
+const emitLoginResult = (socket, result) => emitPoolMessage(socket, {id: 1, jsonrpc: "2.0", error: null, result});
+
 /** @param {string[]} algos @returns {Record<string, {dev: string, perf: number, backend: string, tuning: {}}>} */
 function positiveAlgoParams(algos) {
   /** @type {Record<string, {dev: string, perf: number, backend: string, tuning: {}}> } */
@@ -68,10 +79,7 @@ describe("Capability negotiation and PearlHash seeds", () => {
         pool: {use_subscribe: false, login: "wallet", pass: "x"},
         opt: {job: {algo: "rx/0"}, algo_params: scenario.algoParams},
       }, async ({socket, writes, poolConfig}) => {
-        pool.connect_pool_throttle(0, /** @param {PoolJob} job */ (job) => {
-          jobs.push(job);
-          return completeMiningJob(job);
-        });
+        pool.connect_pool_throttle(0, recordJobs(jobs));
         socket.emit("connect");
         assert.equal(writes.length, 1, scenario.name);
         const login = writes[0];
@@ -229,10 +237,7 @@ describe("Capability negotiation and PearlHash seeds", () => {
       pool: {use_subscribe: false, login: "wallet", pass: "x"},
       opt: {job: {algo: "pearlhash"}, algo_params: positiveAlgoParams(["pearlhash"])},
     }, async ({socket}) => {
-      pool.connect_pool_throttle(0, (job) => {
-        jobs.push(job);
-        return completeMiningJob(job);
-      });
+      pool.connect_pool_throttle(0, recordJobs(jobs));
       socket.emit("connect");
       emitPoolMessage(socket, {
         id: 1, jsonrpc: "2.0", error: null,
@@ -310,15 +315,9 @@ describe("Capability negotiation and PearlHash seeds", () => {
       pool: {use_subscribe: false, login: "wallet", pass: "x"},
       opt: {job: {algo: "rx/0"}},
     }, async ({socket, poolConfig}) => {
-      pool.connect_pool_throttle(0, (job) => {
-        jobs.push(job);
-        return completeMiningJob(job);
-      });
+      pool.connect_pool_throttle(0, recordJobs(jobs));
       socket.emit("connect");
-      emitPoolMessage(socket, {
-        id: 1, jsonrpc: "2.0", error: null,
-        result: {id: "worker-7", algo: "rx/0", job: {job_id: "bad-login"}},
-      });
+      emitLoginResult(socket, {id: "worker-7", algo: "rx/0", job: {job_id: "bad-login"}});
       assert.equal(jobs.length, 0);
       assert.equal(socket.destroyed, true);
       assert.equal(poolConfig.last_job, null);
@@ -335,16 +334,10 @@ describe("Native family switching and controls", () => {
       pool: {use_subscribe: false, login: "wallet", pass: "x"},
       opt: {job: {algo: "rx/0"}, algo_params: algoParams},
     }, async ({socket, writes, poolConfig}) => {
-      pool.connect_pool_throttle(0, (job) => {
-        jobs.push(job);
-        return completeMiningJob(job);
-      });
+      pool.connect_pool_throttle(0, recordJobs(jobs));
       socket.emit("connect");
       assert.equal(writes.length, 1);
-      emitPoolMessage(socket, {
-        id: 1, jsonrpc: "2.0", error: null,
-        result: {id: "worker", algo: "rx/0", extensions: ["mo-native", "submit-result"]},
-      });
+      emitLoginResult(socket, {id: "worker", algo: "rx/0", extensions: ["mo-native", "submit-result"]});
 
       emitPoolMessage(socket, {
         method: "job",
@@ -391,15 +384,9 @@ describe("Native family switching and controls", () => {
       pool: {use_subscribe: false, login: "wallet", pass: "x"},
       opt: {job: {algo: "rx/0"}, algo_params: positiveAlgoParams(["kawpow", "etchash"])},
     }, async ({socket, poolConfig}) => {
-      pool.connect_pool_throttle(0, (job) => {
-        jobs.push(job);
-        return completeMiningJob(job);
-      });
+      pool.connect_pool_throttle(0, recordJobs(jobs));
       socket.emit("connect");
-      emitPoolMessage(socket, {
-        id: 1, jsonrpc: "2.0", error: null,
-        result: {id: "worker", extensions: ["mo-native", "submit-result"]},
-      });
+      emitLoginResult(socket, {id: "worker", extensions: ["mo-native", "submit-result"]});
 
       emitPoolMessage(socket, {
         method: "mining.notify", algo: "kawpow1",
@@ -452,15 +439,9 @@ describe("Native family switching and controls", () => {
         pool: {use_subscribe: false, login: "wallet", pass: "x"},
         opt: {job: {algo: "rx/0"}, algo_params: positiveAlgoParams(["kawpow"])},
       }, async ({socket}) => {
-        pool.connect_pool_throttle(0, (job) => {
-          jobs.push(job);
-          return completeMiningJob(job);
-        });
+        pool.connect_pool_throttle(0, recordJobs(jobs));
         socket.emit("connect");
-        emitPoolMessage(socket, {
-          id: 1, jsonrpc: "2.0", error: null,
-          result: {id: "worker", extensions: ["mo-native", "submit-result"]},
-        });
+        emitLoginResult(socket, {id: "worker", extensions: ["mo-native", "submit-result"]});
         emitPoolMessage(socket, {
           method: "mining.set_extranonce", params: [scenario.initial, 8 - scenario.initial.length / 2],
         });
@@ -526,10 +507,7 @@ describe("Generic nonce prefix adaptation", () => {
         assert.ok(login);
         const loginParams = /** @type {UnknownRecord} */ (login.params);
         assert.deepEqual(loginParams["algo"], ["cn/0"]);
-        emitPoolMessage(socket, {
-          id: 1, jsonrpc: "2.0", error: null,
-          result: {id: "worker", extensions: ["mo-native"]},
-        });
+        emitLoginResult(socket, {id: "worker", extensions: ["mo-native"]});
         emitPoolMessage(socket, {method: "mining.set_extranonce", params: [scenario.prefix, scenario.remaining]});
         emitPoolMessage(socket, {
           method: "job",
@@ -656,9 +634,8 @@ describe("Reconnect, algorithm aliases, and invalid markers", () => {
     }, async ({socket, poolConfig, switched}) => {
       pool.connect_pool_throttle(0, (job) => completeMiningJob(job));
       socket.emit("connect");
-      emitPoolMessage(socket, {
-        id: 1, jsonrpc: "2.0", error: null,
-        result: {id: "worker", algo: "kawpow", extensions: ["mo-native", "submit-result", "keepalive", "nicehash"]},
+      emitLoginResult(socket, {
+        id: "worker", algo: "kawpow", extensions: ["mo-native", "submit-result", "keepalive", "nicehash"],
       });
       emitPoolMessage(socket, {method: "mining.set_extranonce", params: ["aabb", 2]});
       emitPoolMessage(socket, {
@@ -708,15 +685,9 @@ describe("Reconnect, algorithm aliases, and invalid markers", () => {
         pool: {use_subscribe: false, login: "wallet", pass: "x"},
         opt: {job: {algo: "rx/0"}, algo_params: params},
       }, async ({socket}) => {
-        pool.connect_pool_throttle(0, (job) => {
-          jobs.push(job);
-          return completeMiningJob(job);
-        });
+        pool.connect_pool_throttle(0, recordJobs(jobs));
         socket.emit("connect");
-        emitPoolMessage(socket, {
-          id: 1, jsonrpc: "2.0", error: null,
-          result: {id: "worker", extensions: ["mo-native", "submit-result"]},
-        });
+        emitLoginResult(socket, {id: "worker", extensions: ["mo-native", "submit-result"]});
         emitPoolMessage(socket, {
           method: "job",
           params: {algo: advertised, job_id: advertised, blob_hex: "00".repeat(43), difficulty: 1},
@@ -736,15 +707,9 @@ describe("Reconnect, algorithm aliases, and invalid markers", () => {
       pool: {use_subscribe: false, login: "wallet", pass: "x"},
       opt: {job: {algo: "xelishashv3"}, algo_params: positiveAlgoParams(["xelishashv3"])},
     }, async ({socket}) => {
-      pool.connect_pool_throttle(0, (job) => {
-        jobs.push(job);
-        return completeMiningJob(job);
-      });
+      pool.connect_pool_throttle(0, recordJobs(jobs));
       socket.emit("connect");
-      emitPoolMessage(socket, {
-        id: 1, jsonrpc: "2.0", error: null,
-        result: {id: "worker", extensions: ["mo-native", "submit-result"]},
-      });
+      emitLoginResult(socket, {id: "worker", extensions: ["mo-native", "submit-result"]});
       emitPoolMessage(socket, {
         method: "job",
         params: {algo: "xel/3", job_id: "xelis-job", blob_hex: "00".repeat(112), difficulty: 1},
@@ -762,15 +727,9 @@ describe("Reconnect, algorithm aliases, and invalid markers", () => {
         pool: {use_subscribe: false, login: "wallet", pass: "x"},
         opt: {job: {algo: "rx/0"}, algo_params: positiveAlgoParams(["rx/0"])},
       }, async ({socket, poolConfig}) => {
-        pool.connect_pool_throttle(0, (job) => {
-          jobs.push(job);
-          return completeMiningJob(job);
-        });
+        pool.connect_pool_throttle(0, recordJobs(jobs));
         socket.emit("connect");
-        emitPoolMessage(socket, {
-          id: 1, jsonrpc: "2.0", error: null,
-          result: {id: "worker", extensions: ["mo-native", "submit-result"]},
-        });
+        emitLoginResult(socket, {id: "worker", extensions: ["mo-native", "submit-result"]});
         emitPoolMessage(socket, {
           method: "job",
           params: {algo: advertised, job_id: advertised, blob_hex: "00".repeat(43), difficulty: 1},
@@ -810,15 +769,9 @@ describe("Reconnect, algorithm aliases, and invalid markers", () => {
       pool: {use_subscribe: false, login: "wallet", pass: "x"},
       opt: {job: {algo: "rx/0"}, algo_params: positiveAlgoParams(["rx/0", "kawpow"])},
     }, async ({socket, poolConfig}) => {
-      pool.connect_pool_throttle(0, (job) => {
-        jobs.push(job);
-        return completeMiningJob(job);
-      });
+      pool.connect_pool_throttle(0, recordJobs(jobs));
       socket.emit("connect");
-      emitPoolMessage(socket, {
-        id: 1, jsonrpc: "2.0", error: null,
-        result: {id: "worker", algo: "rx/0", extensions: ["mo-native"]},
-      });
+      emitLoginResult(socket, {id: "worker", algo: "rx/0", extensions: ["mo-native"]});
       emitPoolMessage(socket, {
         method: "job",
         params: {algo: "rx/0", job_id: "initial", blob_hex: "00".repeat(43), difficulty: 1},
@@ -865,10 +818,7 @@ describe("MoneroOcean split logins and Pearl jobs", () => {
       pool: {use_subscribe: false, login: "wallet", pass: "x"},
       opt: {job: {algo: null}, algo_params: positiveAlgoParams(algos)},
     }, async ({socket, poolConfig}) => {
-      pool.connect_pool_throttle(0, (job) => {
-        jobs.push(job);
-        return completeMiningJob(job);
-      });
+      pool.connect_pool_throttle(0, recordJobs(jobs));
       socket.emit("connect");
       callback({socket, poolConfig, jobs});
     });
@@ -900,9 +850,8 @@ describe("MoneroOcean split logins and Pearl jobs", () => {
 
   test("a native Etchash split login switches to a tagged Pearl job and back", async () => {
     await withAutoPool(({socket, poolConfig, jobs}) => {
-      emitPoolMessage(socket, {
-        id: 1, jsonrpc: "2.0", error: null,
-        result: {id: "worker", algo: "etchash", extra_nonce: "abcd", extensions: ["mo-native", "submit-result"]},
+      emitLoginResult(socket, {
+        id: "worker", algo: "etchash", extra_nonce: "abcd", extensions: ["mo-native", "submit-result"],
       });
       assert.equal(poolConfig.last_job, null);
       emitPoolMessage(socket, {method: "mining.set_difficulty", algo: "etchash", id: null, params: [2]});
