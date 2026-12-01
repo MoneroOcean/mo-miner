@@ -1,9 +1,8 @@
 // CPU-only scalar reference for the bounded Verthash test fixture.
 //
-// This intentionally does not include the SYCL implementation: it derives the expected result
-// from the same header/seed/search operation order with a compact deterministic dataset. The
-// production implementation must still exercise its SeedKernel and SearchKernel against this
-// result.
+// This intentionally does not include the SYCL implementation: it derives the expected result from the same
+// header/seed/search operation order with a compact deterministic dataset. The production implementation must still
+// exercise its SeedKernel and SearchKernel against this result.
 
 #include <array>
 #include <cstddef>

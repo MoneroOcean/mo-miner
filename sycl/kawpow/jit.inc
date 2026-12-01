@@ -1,10 +1,9 @@
-// DPC++ CUDA-backend kawpow JIT: build the per-period search kernel from SYCL *source* at runtime
-// with the ProgPoW program baked in as a `const` struct, so the random-math interpreter folds to
-// straight-line constant ops (spec-constants do NOT fold on this backend; baking matches the Intel
-// spec-const speedup). The device code is the SAME sycl/kawpow/device.inc the AOT build uses; read at
-// runtime and appended after a self-contained prelude (constants/structs/FastModData) plus the baked
-// program/dag-mod and a free-function-kernel wrapper. Built whenever the binary can target CUDA
-// (MOM_SYCL_HAS_CUDA: the dpcpp-cuda and dpcpp-combined modes); the source-JIT path is taken at
+// DPC++ CUDA-backend kawpow JIT: build the per-period search kernel from SYCL *source* at runtime with the ProgPoW
+// program baked in as a `const` struct, so the random-math interpreter folds to straight-line constant ops
+// (spec-constants do NOT fold on this backend; baking matches the Intel spec-const speedup). The device code is the
+// SAME sycl/kawpow/device.inc the AOT build uses; read at runtime and appended after a self-contained prelude
+// (constants/structs/FastModData) plus the baked program/dag-mod and a free-function-kernel wrapper. Built whenever the
+// binary can target CUDA (MOM_SYCL_HAS_CUDA: the dpcpp-cuda and dpcpp-combined modes); the source-JIT path is taken at
 // runtime only on a CUDA device.
 #if defined(MOM_SYCL_HAS_CUDA)
 #if defined(MOM_EMBEDDED_SYCL_JIT)

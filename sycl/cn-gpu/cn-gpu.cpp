@@ -1,9 +1,8 @@
 // Copyright GNU GPLv3 (c) 2023-2026 MoneroOcean <support@moneroocean.stream>
 
-// SYCL cn/gpu implementation based on the public CryptoNight-GPU specification.
-// OpenCL mining code by wolf9466, fireice_uk and psychocrypt
-// Windows HIP keeps input/output in device USM. Shared USM stalled before the first reported rate
-// on the RX 9060 XT; cold device-I/O runs need additional warm-up windows but then reach full speed.
+// SYCL cn/gpu implementation based on the public CryptoNight-GPU specification. OpenCL mining code by wolf9466,
+// fireice_uk and psychocrypt Windows HIP keeps input/output in device USM. Shared USM stalled before the first reported
+// rate on the RX 9060 XT; cold device-I/O runs need additional warm-up windows but then reach full speed.
 #include <sycl/sycl.hpp>
 #include <algorithm>
 #include <chrono>
@@ -150,14 +149,12 @@ void cn_gpu(const uint8_t* const inputs, const unsigned input_size, uint8_t* con
       submit_expansion.template operator()<false>();
   }
 
-  // Keep the long floating-point recurrence in the common SYCL pipeline on every backend.
-  // The Intel OpenCL CPU runtime accepts the requested 16-wide subgroup but does not provide the
-  // local-memory ordering this recurrence needs from subgroup-only barriers. Keep the measured
-  // narrow barrier path on GPUs; the archive/generic-OpenCL CPU validation path uses the original
-  // workgroup barrier. This is a uniform host-captured branch and does not alter GPU arithmetic.
-  // A 16-wide requirement makes the width-8 Intel compiler spill this recurrence. Let it use its
-  // native width and synchronize the whole workgroup; width-16 Intel and other proven paths keep
-  // the narrower subgroup barrier.
+  // Keep the long floating-point recurrence in the common SYCL pipeline on every backend. The Intel OpenCL CPU runtime
+  // accepts the requested 16-wide subgroup but does not provide the local-memory ordering this recurrence needs from
+  // subgroup-only barriers. Keep the measured narrow barrier path on GPUs; the archive/generic-OpenCL CPU validation
+  // path uses the original workgroup barrier. This is a uniform host-captured branch and does not alter GPU arithmetic.
+  // A 16-wide requirement makes the width-8 Intel compiler spill this recurrence. Let it use its native width and
+  // synchronize the whole workgroup; width-16 Intel and other proven paths keep the narrower subgroup barrier.
   const bool use_narrow_recurrence_barriers =
       !mom_sycl_adaptivecpp && !mom_sycl_portable_opencl && state.device.is_gpu() && !use_native_width8;
   const unsigned recurrence_workgroup = cn_gpu_recurrence_group_size(use_native_width8);
@@ -165,12 +162,11 @@ void cn_gpu(const uint8_t* const inputs, const unsigned input_size, uint8_t* con
   q.submit([&](sycl::handler& h) {
     CnGpuActiveViews cn_views(state, h);
     // The recurrence uses 16 threads/hash. Native-width-8 Intel uses one hash per workgroup;
-    // wider devices pack two independent hashes so a 32-lane warp/wave is full. Every local-memory
-    // dependency stays inside its 16-lane slice. The measured DPC++ paths use subgroup
-    // barriers instead of paying four workgroup barriers in each of 49,152 rounds (+2.9% NVIDIA,
-    // +5.1% AMD and +3.2% Intel in counterbalanced tests). AdaptiveCpp deliberately retains the
-    // workgroup barriers: its generic/SSCP lowering was neutral on Windows AMD and 0.6-0.9% slower
-    // on NVIDIA, so keeping the proven fallback avoids a compiler-specific regression.
+    // wider devices pack two independent hashes so a 32-lane warp/wave is full. Every local-memory dependency stays
+    // inside its 16-lane slice. The measured DPC++ paths use subgroup barriers instead of paying four workgroup
+    // barriers in each of 49,152 rounds (+2.9% NVIDIA, +5.1% AMD and +3.2% Intel in counterbalanced tests). AdaptiveCpp
+    // deliberately retains the workgroup barriers: its generic/SSCP lowering was neutral on Windows AMD and 0.6-0.9%
+    // slower on NVIDIA, so keeping the proven fallback avoids a compiler-specific regression.
     const auto vi0 = sycl::local_accessor<sycl::int4, 1>(sycl::range(recurrence_workgroup), h);
     const auto vi1 = sycl::local_accessor<sycl::int4, 1>(sycl::range(recurrence_workgroup), h);
     const auto vf0 = sycl::local_accessor<sycl::float4, 1>(sycl::range(recurrence_workgroup), h);

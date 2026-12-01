@@ -59,8 +59,7 @@ namespace mom_zhash {
 class ZHashGenerationTestKernel;
 using FastSession = Session<FastZHashArenaLayout>;
 
-// Discovery admits exactly the local memory the fast session and its safe-layout retry
-// require; 0 skips the device.
+// Discovery admits exactly the local memory the fast session and its safe-layout retry require; 0 skips the device.
 unsigned zhash_intensity(const sycl::device& device) {
   return sycl_local_memory_fits(
              device, std::max(FastZHashArenaLayout::local_memory_bytes, DefaultZHashArenaLayout::local_memory_bytes))

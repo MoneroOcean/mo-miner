@@ -147,10 +147,9 @@ template <typename Visit> inline bool for_each_gpu_hit(int hits, unsigned capaci
   return true;
 }
 
-// For a batch of `count` nonces starting at `first` with `lane_stride` between lanes, set `last`
-// to its final nonce and `next` to the following batch start (`first + batch_stride`). Returns
-// false when this batch or the next one leaves the counter range; `last` is then still valid if
-// only the next batch overflowed.
+// For a batch of `count` nonces starting at `first` with `lane_stride` between lanes, set `last` to its final nonce and
+// `next` to the following batch start (`first + batch_stride`). Returns false when this batch or the next one leaves
+// the counter range; `last` is then still valid if only the next batch overflowed.
 template <typename UInt>
 inline bool next_nonce_batch(UInt first, std::uint64_t count, std::uint64_t lane_stride, std::uint64_t batch_stride,
                              UInt protected_mask, UInt& last, UInt& next) {

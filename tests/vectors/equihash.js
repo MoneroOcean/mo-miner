@@ -2,8 +2,7 @@
 
 module.exports = [
   {
-    // CPU-compatible bounded guard for C29 edge generation; full GPU vectors retain end-to-end
-    // solver coverage.
+    // CPU-compatible bounded guard for C29 edge generation; full GPU vectors retain end-to-end solver coverage.
     name: "c29 portable edge generation",
     gpu: true,
     syclCpu: true,
@@ -48,11 +47,10 @@ module.exports = [
     // Equihash 125,4 (ZelHash / Flux): the GPU Wagner solver run end-to-end on Flux mainnet block
     // 400000. With MOM_ZELHASH_SOLVE the native is_test path runs the full solve (M2 rounds + M3
     // recovery) and dumps the whole SMALL_BLOB_SOL_LEN(=5120 B) out-of-band buffer as hex:
-    // [count:u8][count * 52-byte compressed solution][zero pad]. The solver finds the 2 distinct
-    // proofs for this header (sorted), the first being the known block-400000 solution 0898985c...199b.
-    // Heavy: a full solve needs up to ~4.3 GiB of Wagner arenas (progressive per-level slot shrink),
-    // so this needs a discrete GPU with at least 8 GiB and is gated behind MOM_ZELHASH_SOLVE -- the default GPU
-    // suite without it skips straight past.
+    // [count:u8][count * 52-byte compressed solution][zero pad]. The solver finds the 2 distinct proofs for this header
+    // (sorted), the first being the known block-400000 solution 0898985c...199b. Heavy: a full solve needs up to ~4.3
+    // GiB of Wagner arenas (progressive per-level slot shrink), so this needs a discrete GPU with at least 8 GiB and is
+    // gated behind MOM_ZELHASH_SOLVE -- the default GPU suite without it skips straight past.
     name: "zelhash gpu1 (block 400000 solve)",
     gpu: true,
     timeoutMs: 15 * 60 * 1000,
@@ -192,14 +190,13 @@ module.exports = [
     expected: "ok",
   },
   {
-    // Equihash 125,4 (ZelHash / Flux) GEN sub-step ONLY -- a LIGHT, CPU-runnable regression guard for
-    // the BLAKE2b "ZelProof" gen kernel. The default is_test path (no MOM_ZELHASH_SOLVE) runs ONLY the
-    // gen kernel and dumps the first EQUIHASH_TEST_ROWS(=256) expanded 20-byte collision rows (5120 B =
-    // SMALL_BLOB_SOL_LEN) as hex. The FULL Wagner solve is far too heavy for the CPU SYCL device (~7 GiB
-    // arenas) and stays in the gpu1-only solve vector above; this gen-only vector is cheap enough to run
-    // on the SYCL CPU device. Header = Flux block-400000 (matches the solve vector). Expected derived
-    // from reference indexHashRow(makeBaseState(buildHeader400000()), i) for i in 0..255, and cross-checked
-    // bit-exact against the GPU + SYCL-CPU gen dump.
+    // Equihash 125,4 (ZelHash / Flux) GEN sub-step ONLY -- a LIGHT, CPU-runnable regression guard for the BLAKE2b
+    // "ZelProof" gen kernel. The default is_test path (no MOM_ZELHASH_SOLVE) runs ONLY the gen kernel and dumps the
+    // first EQUIHASH_TEST_ROWS(=256) expanded 20-byte collision rows (5120 B = SMALL_BLOB_SOL_LEN) as hex. The FULL
+    // Wagner solve is far too heavy for the CPU SYCL device (~7 GiB arenas) and stays in the gpu1-only solve vector
+    // above; this gen-only vector is cheap enough to run on the SYCL CPU device. Header = Flux block-400000 (matches
+    // the solve vector). Expected derived from reference indexHashRow(makeBaseState(buildHeader400000()), i) for i in
+    // 0..255, and cross-checked bit-exact against the GPU + SYCL-CPU gen dump.
     name: "zelhash gpu1 gen",
     gpu: true,
     syclCpu: true,

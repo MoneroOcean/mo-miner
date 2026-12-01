@@ -7,10 +7,9 @@
 #include <string>
 #include <vector>
 
-// Model backend handle reuse, not proof of a GPU stall: destroying the
-// final node owner returns its handle to a LIFO pool, even while that handle is pending.
-// The in-order queue completes all previous submissions only at an existing production wait.
-// This is not the complete ACPP DAG: other runtime owners may extend node lifetime.
+// Model backend handle reuse, not proof of a GPU stall: destroying the final node owner returns its handle to a LIFO
+// pool, even while that handle is pending. The in-order queue completes all previous submissions only at an existing
+// production wait. This is not the complete ACPP DAG: other runtime owners may extend node lifetime.
 struct Pool {
   std::vector<bool> pending;
   std::vector<unsigned> available;
@@ -56,9 +55,8 @@ struct event {
 struct queue {
   std::shared_ptr<event::Owner> previous_submission;
   event submit(const char* stage) {
-    // Pinned ACPP queue.hpp execute_submission(): create/record the new node
-    // before replacing previous_submission. This owner exists only for in-order
-    // emulation; a dedicated bound executor disables that emulation in init().
+    // Pinned ACPP queue.hpp execute_submission(): create/record the new node before replacing previous_submission. This
+    // owner exists only for in-order emulation; a dedicated bound executor disables that emulation in init().
     event next(stage);
     if (emulate_in_order) previous_submission = next.owner;
     return next;

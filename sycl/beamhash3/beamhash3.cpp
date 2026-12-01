@@ -151,8 +151,7 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
     return 1;
   }
 
-  // ---- Full Wagner solve. ----
-  // Per-solve reports are test/profiling diagnostics, not ordinary mining output.
+  // ---- Full Wagner solve. ---- Per-solve reports are test/profiling diagnostics, not ordinary mining output.
   static const bool prof = mom_env_flag("MOM_BEAMHASH3_PROF").value_or(false);
   const bool log = is_test || prof;
   const unsigned wg = beamhash3_workgroup(state.device);

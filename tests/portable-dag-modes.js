@@ -112,10 +112,7 @@ test.describe("Portable DAG modes", {concurrency: false}, () => {
  * @returns {SourceVariant}
  */
   function readSources(crlf) {
-  /**
-   * @param {string} relative
-   * @returns {string}
-   */
+  /** @param {string} relative @returns {string} */
     const read = (relative) => {
       const source = fs.readFileSync(path.join(repoRoot, relative), "utf8");
       return crlf ? source.replace(/\n/g, "\r\n") : source;

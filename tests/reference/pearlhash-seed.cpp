@@ -1,6 +1,5 @@
-// CPU-only PearlHash certificate V3 seed-derivation reference.
-// Expected values are pinned by pearl-research-labs/pearl seed.rs at commit
-// b713614301c42bfc3ea7c35e92917b7f4b161d8b.
+// CPU-only PearlHash certificate V3 seed-derivation reference. Expected values are pinned by pearl-research-labs/pearl
+// seed.rs at commit b713614301c42bfc3ea7c35e92917b7f4b161d8b.
 
 #include <array>
 #include <cstddef>

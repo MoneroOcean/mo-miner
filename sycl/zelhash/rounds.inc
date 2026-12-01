@@ -108,11 +108,10 @@ static sycl::event submit_round(sycl::queue& q, const uint32_t* d_in, uint32_t* 
     const size_t global = (size_t)NBUCKETS * wg;
     return q.submit([&](sycl::handler& h) {
     // One reusable SLM arena implements the fast block-local sequence used by mature Equihash solvers:
-    // build exact-bin chains, overwrite the now-dead heads with a compact pair list, retain a bounded
-    // number of pair IDs in each lane's registers, then overwrite the pair list with staged record
-    // fields. Keeping links behind the maximum pair list makes these lifetimes non-overlapping; the
-    // selected Intel and AdaptiveCpp/CUDA paths use at most 29 KiB, CUDA/HIP about 53 KiB.
-    // This avoids a random global load for every collision partner.
+    // build exact-bin chains, overwrite the now-dead heads with a compact pair list, retain a bounded number of pair
+    // IDs in each lane's registers, then overwrite the pair list with staged record fields. Keeping links behind the
+    // maximum pair list makes these lifetimes non-overlapping; the selected Intel and AdaptiveCpp/CUDA paths use at
+    // most 29 KiB, CUDA/HIP about 53 KiB. This avoids a random global load for every collision partner.
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
       // Increase pair headroom with the larger buckets, not just their slot capacity.
       constexpr unsigned PAIRS_PER_LANE = 5u;

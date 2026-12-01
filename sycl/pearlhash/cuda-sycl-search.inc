@@ -1,29 +1,26 @@
 #if defined(MOM_SYCL_HAS_CUDA)
-// ---- NVIDIA tensor-core int8 mma.sync search (DPC++ CUDA backend) ----
-// Built with intel/llvm DPC++ for nvptx64 (-fsycl-targets=nvptx64-nvidia-cuda --cuda-gpu-arch=sm_89),
-// where joint_matrix maps to the L4's int8 Tensor Cores (wmma.mma.sync IMMA). NVIDIA constraints
-// differ from Intel XMX: fixed WMMA shape m16n16k16 (one 16x16 hash tile == one accumulator), only
-// row_major/col_major layouts (NO ext_intel_packed VNNI; compute_ab writes B' column-major), and
-// a 32-lane warp per matrix op. One sub-group (warp) owns one 16x16 hash tile; the cumulative tile is
-// XOR-folded into the transcript every `rank` columns via joint_matrix_apply (per-lane, in-register)
+// ---- NVIDIA tensor-core int8 mma.sync search (DPC++ CUDA backend) ---- Built with intel/llvm DPC++ for nvptx64
+// (-fsycl-targets=nvptx64-nvidia-cuda --cuda-gpu-arch=sm_89), where joint_matrix maps to the L4's int8 Tensor Cores
+// (wmma.mma.sync IMMA). NVIDIA constraints differ from Intel XMX: fixed WMMA shape m16n16k16 (one 16x16 hash tile ==
+// one accumulator), only row_major/col_major layouts (NO ext_intel_packed VNNI; compute_ab writes B' column-major), and
+// a 32-lane warp per matrix op. One sub-group (warp) owns one 16x16 hash tile; the cumulative tile is XOR-folded into
+// the transcript every `rank` columns via joint_matrix_apply (per-lane, in-register)
 // + a sub-group XOR reduce -- no SLM readback (the bottleneck that capped Intel joint_matrix). The
-// XOR of all 256 cells is order-independent, so the NVIDIA fragment distribution needs no remap; the
-// jackpot is bit-identical to the reference given identical A'/B'.
-// Per-warp register tile: each warp computes an ER x EC grid of 16x16 hash tiles, reusing each A'
-// row-fragment across EC columns and each B' col-fragment across ER rows (raises MAC/byte so the
-// mma issue rate, not the loads, bounds throughput -- the naive 1-tile/warp kernel was load-bound at
-// ~6 TH/s). The block swizzle groups warps into BLK x BLK super-blocks so each block's A'/B' slice stays
-// L2-resident (the m=n=131072 shape is 512MB/operand -> DRAM-bound without it). Tunable at build.
-// 4x4 register tile gives the best MAC/byte reuse without accumulator spill. The block floor is
-// generic rather than L4-specific; runtime cache sizing may select a larger value below.
+// XOR of all 256 cells is order-independent, so the NVIDIA fragment distribution needs no remap; the jackpot is
+// bit-identical to the reference given identical A'/B'. Per-warp register tile: each warp computes an ER x EC grid of
+// 16x16 hash tiles, reusing each A' row-fragment across EC columns and each B' col-fragment across ER rows (raises
+// MAC/byte so the mma issue rate, not the loads, bounds throughput -- the naive 1-tile/warp kernel was load-bound at ~6
+// TH/s). The block swizzle groups warps into BLK x BLK super-blocks so each block's A'/B' slice stays L2-resident (the
+// m=n=131072 shape is 512MB/operand -> DRAM-bound without it). Tunable at build. 4x4 register tile gives the best
+// MAC/byte reuse without accumulator spill. The block floor is generic rather than L4-specific; runtime cache sizing
+// may select a larger value below.
 constexpr int pearlhash_cuda_er = 4, pearlhash_cuda_ec = 4, pearlhash_cuda_block_floor = 16;
-// One warp computes an ER x EC grid of 16x16 hash tiles using the int8 Tensor-Core MMA
-// mma.sync.aligned.m16n8k32 (a 16x16 tile = two n=8 halves). The accumulator stays in registers and
-// the inner-hash reads those registers DIRECTLY -- unlike joint_matrix_apply, a plain register read
-// does not spill the accumulators / pessimize the GEMM (that capped the joint_matrix path at ~20).
-// This is the NVIDIA analog of the Intel ESIMD dpas path. A' is row-major, B' is COLUMN-major (so
-// each thread's 4 contiguous int8 of a fragment is one aligned 32-bit load). The super-block
-// swizzle keeps the A'/B' slice L2-resident at the 131072 shape.
+// One warp computes an ER x EC grid of 16x16 hash tiles using the int8 Tensor-Core MMA mma.sync.aligned.m16n8k32 (a
+// 16x16 tile = two n=8 halves). The accumulator stays in registers and the inner-hash reads those registers DIRECTLY --
+// unlike joint_matrix_apply, a plain register read does not spill the accumulators / pessimize the GEMM (that capped
+// the joint_matrix path at ~20). This is the NVIDIA analog of the Intel ESIMD dpas path. A' is row-major, B' is
+// COLUMN-major (so each thread's 4 contiguous int8 of a fragment is one aligned 32-bit load). The super-block swizzle
+// keeps the A'/B' slice L2-resident at the 131072 shape.
 //
 // mma.m16n8k32.s8 register fragment layout (PTX ISA): lane -> gid=lane/4, tid=lane%4.
 //   A(16x32,row): a[0]=A[gid][tid*4..],   a[1]=A[gid+8][tid*4..],   a[2]=A[gid][16+tid*4..],   a[3]=A[gid+8][16+tid*4..]
@@ -134,12 +131,11 @@ static void search_cuda_direct(sycl::queue& q, const Buffers& bb, uint32_t seed,
   constexpr int SG = 32, ER = pearlhash_cuda_er, EC = pearlhash_cuda_ec;
   auto B = bb;
   const int tilesH = m / (16 * ER), tilesW = n / (16 * EC);
-  // BLK super-block size: pick the largest power-of-two whose A'/B' operand slice fits the usable L2
-  // budget. On <=32 MiB caches reserve half for the concurrent accumulator/transcript traffic; using
-  // all 32 MiB regresses RTX 5060 Ti by ~3%. Larger caches can retain the full slice (L4's 48 MiB L2
-  // still selects 64, +15% vs the old fixed 16). Small-L2 cards stay at the typed block floor.
-  // Slice ~= BLK*16*k*(ER+EC) int8 bytes. MOM_PEARLHASH_CU_BLK overrides. BLK must evenly divide both
-  // tile dimensions or the super-block swizzle disables (falls back to row-major).
+  // BLK super-block size: pick the largest power-of-two whose A'/B' operand slice fits the usable L2 budget. On <=32
+  // MiB caches reserve half for the concurrent accumulator/transcript traffic; using all 32 MiB regresses RTX 5060 Ti
+  // by ~3%. Larger caches can retain the full slice (L4's 48 MiB L2 still selects 64, +15% vs the old fixed 16).
+  // Small-L2 cards stay at the typed block floor. Slice ~= BLK*16*k*(ER+EC) int8 bytes. MOM_PEARLHASH_CU_BLK overrides.
+  // BLK must evenly divide both tile dimensions or the super-block swizzle disables (falls back to row-major).
   int BLK = pearlhash_cuda_block_floor;
   if (std::getenv("MOM_PEARLHASH_CU_BLK")) {
     unsigned long configured = 0;
@@ -249,12 +245,11 @@ static void search_cuda_direct(sycl::queue& q, const Buffers& bb, uint32_t seed,
     });
   });
 }
-// Blackwell path: SMEM-staged + cp.async double-buffered mma.sync pipeline.
-// Eight warps cover a 128x256 output tile and stage 128 K values at a time in 96 KiB of swizzled
-// local memory. Double-buffered cp.async overlaps the next global-memory slice with the current
-// mma.sync work, while ldmatrix feeds each warp's 64x64 accumulator tile. The 16 transcript words
-// are split across lane pairs (eight registers per lane), avoiding a second local-memory surface.
-// This deliberately trades occupancy for operand reuse and is faster only on Blackwell.
+// Blackwell path: SMEM-staged + cp.async double-buffered mma.sync pipeline. Eight warps cover a 128x256 output tile and
+// stage 128 K values at a time in 96 KiB of swizzled local memory. Double-buffered cp.async overlaps the next
+// global-memory slice with the current mma.sync work, while ldmatrix feeds each warp's 64x64 accumulator tile. The 16
+// transcript words are split across lane pairs (eight registers per lane), avoiding a second local-memory surface. This
+// deliberately trades occupancy for operand reuse and is faster only on Blackwell.
 constexpr int pearlhash_cuda_warp_rows = 2, pearlhash_cuda_warp_columns = 4, pearlhash_cuda_tile_rows = 4;
 constexpr int pearlhash_cuda_tile_columns = 4;
 // K staged per SMEM chunk; multiple of 16 for cp.async and 32 for the matrix K dimension.

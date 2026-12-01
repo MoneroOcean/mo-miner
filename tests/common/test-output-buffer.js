@@ -1,8 +1,7 @@
 "use strict";
 
-// Loaded via `node --require` so its side effects (patching console + an exit
-// hook) install before any test runs. Buffers console output and, when the
-// process exits non-zero with NODE_TEST_FLUSH_BUFFERED_OUTPUT=1, replays it so
+// Loaded via `node --require` so its side effects (patching console + an exit hook) install before any test runs.
+// Buffers console output and, when the process exits non-zero with NODE_TEST_FLUSH_BUFFERED_OUTPUT=1, replays it so
 // debug logs from failing tests are visible without spamming passing runs.
 
 const {format} = require("node:util");

@@ -91,11 +91,7 @@ function parseInteger(value, label, minimum, maximum) {
 }
 
 // Parse one integer tuning value and apply its field-specific allowed values.
-/**
- * @param {keyof GpuTuning} field
- * @param {unknown} value
- * @param {string} label
- */
+/** @param {keyof GpuTuning} field @param {unknown} value @param {string} label */
 function validateInteger(field, value, label) {
   const number = parseInteger(value, label, zeroAllowedFields.has(field) ? 0 : 1, 0xffffffff);
   if (field === "seed_workgroup" && ![64, 128, 256].includes(number)) {
@@ -187,11 +183,7 @@ function validateTuning(algo, tuning, context = "tuning") {
 }
 
 // Parse the `name=value;...` list of a `*[...]` device suffix into validated tuning.
-/**
- * @param {string} algo
- * @param {string | undefined} text
- * @param {string} context
- */
+/** @param {string} algo @param {string | undefined} text @param {string} context */
 function parseExpandedTuning(algo, text, context) {
   if (text === undefined) {return {};}
   if (!text) {throw new Error(`${context} tuning list must not be empty`);}
@@ -213,11 +205,7 @@ function parseExpandedTuning(algo, text, context) {
 
 // Parse one `<dev>[*MAIN|*[name=value;...]][^P]` entry. MAIN sets the algorithm's primary tuning
 // field (intensity for CPUs), so an entry without an algorithm only gets the shared checks.
-/**
- * @param {unknown} entry
- * @param {string} [algo]
- * @returns {DeviceEntry}
- */
+/** @param {unknown} entry @param {string} [algo] @returns {DeviceEntry} */
 function parseDeviceEntry(entry, algo = "") {
   if (typeof entry !== "string") {throw new Error("device entry must be a string");}
   const text = entry.trim();
@@ -247,11 +235,7 @@ function parseDeviceEntry(entry, algo = "") {
   return {device, tuning, processes};
 }
 
-/**
- * @param {unknown} dev
- * @param {string} [algo]
- * @returns {DeviceEntry[]}
- */
+/** @param {unknown} dev @param {string} [algo] @returns {DeviceEntry[]} */
 function parseDeviceList(dev, algo = "") {
   if (typeof dev !== "string" || !dev.trim()) {throw new Error("device list must be a string");}
   return dev.split(",").map((entry) => parseDeviceEntry(entry, algo));
@@ -306,11 +290,7 @@ function nativeJobIntensity(entry, algo = "") {
 
 // Apply one worker's device entry to its copy of the job. For PearlHash the worker's own matrix
 // shape is validated as a whole and the base target is rescaled to that shape.
-/**
- * @param {MiningJob} job
- * @param {DeviceEntry} entry
- * @param {string} [algo]
- */
+/** @param {MiningJob} job @param {DeviceEntry} entry @param {string} [algo] */
 function applyNativeJobTuning(job, entry, algo = "") {
   const inheritedPearlM = algo === "pearlhash" ? job.intensity : undefined;
   const pearlM = entry.tuning.m ?? inheritedPearlM;
@@ -318,9 +298,8 @@ function applyNativeJobTuning(job, entry, algo = "") {
   job.intensity = algo === "pearlhash" && pearlM !== undefined ? pearlM : nativeJobIntensity(entry, algo);
   if (algo !== "pearlhash") {return job;}
   const tuning = entry.tuning;
-  // Pearl workers are independent processes, so each may use its own matrix
-  // shape. When only m is specified, retain the established square-matrix
-  // behavior by using it as n as well.
+  // Pearl workers are independent processes, so each may use its own matrix shape. When only m is specified, retain the
+  // established square-matrix behavior by using it as n as well.
   if (tuning.m !== undefined && tuning.n === undefined) {job.pearlhash_n = tuning.m;}
   if (tuning.n !== undefined) {job.pearlhash_n = tuning.n;}
   if (tuning.k !== undefined) {job.pearlhash_k = tuning.k;}

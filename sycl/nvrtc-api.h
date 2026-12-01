@@ -77,9 +77,8 @@ class NvrtcApi {
                                  "libnvrtc.so.12"};
     for (const char* const name : names) {
       if ((library_ = dlopen(name, RTLD_NOW | RTLD_LOCAL))) {
-        // NVRTC opens its builtins by SONAME, not relative to this absolute
-        // compiler path. Keep the matching dependency loaded without changing
-        // the application's SDK, global linker configuration, or environment.
+        // NVRTC opens its builtins by SONAME, not relative to this absolute compiler path. Keep the matching dependency
+        // loaded without changing the application's SDK, global linker configuration, or environment.
         if (name[0] == '/' && !(builtins_library_ = dlopen("/opt/mom/nvrtc-13.3.33/lib/libnvrtc-builtins.so.13.3",
                                                            RTLD_NOW | RTLD_LOCAL))) {
           error = "the managed NVRTC builtins library is not installed";

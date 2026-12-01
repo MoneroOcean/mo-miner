@@ -21,9 +21,8 @@ struct CompactProfile {
     return row >= 0 && m >= 178 && row <= m - 178 && row % 192 < 16 && row % 2 == 0;
   }
 
-  // Expand a winning compact origin into its proof's 24 A rows (adjacent pairs 16 apart) and 8 B
-  // columns (pairs 8 apart, 64 between pairs). Returns false, with both lists empty, for an origin
-  // the compact kernel can never report.
+  // Expand a winning compact origin into its proof's 24 A rows (adjacent pairs 16 apart) and 8 B columns (pairs 8
+  // apart, 64 between pairs). Returns false, with both lists empty, for an origin the compact kernel can never report.
   static bool lists(int row, int col, int m, int n, std::vector<int>& a, std::vector<int>& b) {
     a.clear();
     b.clear();
@@ -43,9 +42,8 @@ struct CompactProfile {
   }
 };
 
-// Only A's first32 raw bytes change per seed; B is fixed. Keep their existing
-// non-root trees for both first-leaf updates and winner serialization. A new
-// key/shape must capture fresh trees after the complete producer has finished.
+// Only A's first32 raw bytes change per seed; B is fixed. Keep their existing non-root trees for both first-leaf
+// updates and winner serialization. A new key/shape must capture fresh trees after the complete producer has finished.
 // Callers serialize under the state mutex, never retain mutable tree pointers.
 class CompactRootPath {
   std::array<uint8_t, 32> key_{};

@@ -1,12 +1,11 @@
-// Copyright GNU GPLv3 (c) 2026 MoneroOcean <support@moneroocean.stream>
-// HooHash v1.1.0 GPU search, ported from HoosatNetwork/HTND.
+// Copyright GNU GPLv3 (c) 2026 MoneroOcean <support@moneroocean.stream> HooHash v1.1.0 GPU search, ported from
+// HoosatNetwork/HTND.
 //
-// Consensus uses FP64 transcendental functions whose last bits are not portable across GPU stacks.
-// The periodic GPU path is therefore only a search filter: every candidate is recomputed on the host
-// in the reference operation order before its target test and submission. A rejected filter candidate
-// resumes the remaining batch instead of discarding later nonces.
-// Portable OpenCL and AdaptiveCpp avoid 64-bit sycl::mul_hi because affected compiler stacks do
-// not lower it reliably. Vendor-native DPC++ keeps the intrinsic.
+// Consensus uses FP64 transcendental functions whose last bits are not portable across GPU stacks. The periodic GPU
+// path is therefore only a search filter: every candidate is recomputed on the host in the reference operation order
+// before its target test and submission. A rejected filter candidate resumes the remaining batch instead of discarding
+// later nonces. Portable OpenCL and AdaptiveCpp avoid 64-bit sycl::mul_hi because affected compiler stacks do not lower
+// it reliably. Vendor-native DPC++ keeps the intrinsic.
 
 #include <sycl/sycl.hpp>
 

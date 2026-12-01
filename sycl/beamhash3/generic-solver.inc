@@ -3,22 +3,21 @@
 // a full level-0 write (~2 GiB) plus the round-1 read of it; scatter is DRAM-write bound so the extra
 // siphash compute is free. Recovery still maps leaf index == level-0 slot directly. ----
 
-// ---- Round r mix-scatter: read mixed[L] (L=r-1), applyMix(remLen), bucket by hi BUCKBITS of the low-24
-// collision field, write a bucketed slot carrying the packed source linear index. ----
+// ---- Round r mix-scatter: read mixed[L] (L=r-1), applyMix(remLen), bucket by hi BUCKBITS of the low-24 collision
+// field, write a bucketed slot carrying the packed source linear index. ----
 //
-// SCATTER COALESCING (the dominant ~66%-of-solve cost). Naively, one lane writes its whole OUT_ST-u32
-// (64..84 byte) record to a near-random global bucket slot; a warp's 32 lanes then hit 32 independent
-// bucket regions, so each of the OUT_ST store instructions fans out to ~32 distinct cache lines -- a
-// ~OUT_ST-x write-transaction amplification, and the kernel is DRAM-write-BW bound (WG sweep is flat ->
-// not occupancy/atomic bound). An SLM-radix bucket grouping does NOT help: with 16384 buckets a WG of
-// 256 survivors spreads ~1-per-bucket (run length ~1), so there is no same-bucket adjacency to batch.
-// Instead we TRANSPOSE the wide-record COPY: each lane stages its computed record into SLM and reserves
-// its global slot (atomic, unchanged), then the warp cooperatively copies one record at a time with
-// consecutive lanes writing consecutive u32 of that record. Each ~84-byte record is then ONE coalesced
-// transaction (~1 line) instead of ~OUT_ST scattered ones -> ~OUT_ST-x fewer write transactions. The
-// bucket arena layout, bucket_ns semantics, NSLOTS and the collide kernel are all untouched; only the
-// intra-bucket slot ASSIGNMENT order can change, which collide (rest-bin linked lists over ALL slots,
-// order-independent) tolerates. Drops past NSLOTS / past in_count are honored via a sentinel.
+// SCATTER COALESCING (the dominant ~66%-of-solve cost). Naively, one lane writes its whole OUT_ST-u32 (64..84 byte)
+// record to a near-random global bucket slot; a warp's 32 lanes then hit 32 independent bucket regions, so each of the
+// OUT_ST store instructions fans out to ~32 distinct cache lines -- a ~OUT_ST-x write-transaction amplification, and
+// the kernel is DRAM-write-BW bound (WG sweep is flat -> not occupancy/atomic bound). An SLM-radix bucket grouping does
+// NOT help: with 16384 buckets a WG of 256 survivors spreads ~1-per-bucket (run length ~1), so there is no same-bucket
+// adjacency to batch. Instead we TRANSPOSE the wide-record COPY: each lane stages its computed record into SLM and
+// reserves its global slot (atomic, unchanged), then the warp cooperatively copies one record at a time with
+// consecutive lanes writing consecutive u32 of that record. Each ~84-byte record is then ONE coalesced transaction (~1
+// line) instead of ~OUT_ST scattered ones -> ~OUT_ST-x fewer write transactions. The bucket arena layout, bucket_ns
+// semantics, NSLOTS and the collide kernel are all untouched; only the intra-bucket slot ASSIGNMENT order can change,
+// which collide (rest-bin linked lists over ALL slots, order-independent) tolerates. Drops past NSLOTS / past in_count
+// are honored via a sentinel.
 template <unsigned R, bool DEVICE_COUNT = false> class BeamMixScatterKernel;
 template <unsigned R, bool DEVICE_COUNT = false>
 // Mix and rebucket linear work rows while retaining their source reference for tree recovery.
@@ -121,11 +120,10 @@ static sycl::event submit_mix_scatter(sycl::queue& q, const uint32_t* d_mixed, u
   });
 }
 
-// ---- Round r collide/advance: one WG per bucket. Read bucketed[L], collide low RESTBITS in SLM,
-// XOR-merge (mergeLen), build the next index prefix, and log the parents. For rounds 1..4, applyMix for
-// the following round immediately and scatter the result into the alternate bucket arena. Only round 5
-// writes a compact linear level-5 record. This removes four wide linear writes, four wide linear reads,
-// and four standalone scatter launches from the steady solve.
+// ---- Round r collide/advance: one WG per bucket. Read bucketed[L], collide low RESTBITS in SLM, XOR-merge (mergeLen),
+// build the next index prefix, and log the parents. For rounds 1..4, applyMix for the following round immediately and
+// scatter the result into the alternate bucket arena. Only round 5 writes a compact linear level-5 record. This removes
+// four wide linear writes, four wide linear reads, and four standalone scatter launches from the steady solve.
 template <unsigned R, bool FUSED, bool PREDECESSOR_ONLY> class BeamCollideKernel;
 template <unsigned R, bool FUSED, bool PREDECESSOR_ONLY>
 // Join matching bucket rows and retain parent sources for the generic Wagner pipeline.
@@ -179,12 +177,11 @@ static sycl::event submit_collide(sycl::queue& q, const uint32_t* d_bucket, cons
         const uint32_t* a = nullptr; // a's wide record is read lazily, only when a partner matches.
         uint64_t aw[WORK_WORDS];
 
-        // Level Zero benefits from following only this slot's predecessor chain: atomic insertion
-        // order defines which endpoint emits each unordered pair, so the numeric t>=s test and the
-        // remainder of the chain are unnecessary. On HIP this was neutral/slightly slower (DPC++
-        // 14.68 vs 14.70--14.71 H/s). The analogous predecessor walk is also ~5% slower on NVIDIA
-        // warps in Equihash, so CUDA conservatively retains its already-fast common-head kernel.
-        // Keep both as compile-time variants selected once from the host device.
+        // Level Zero benefits from following only this slot's predecessor chain: atomic insertion order defines which
+        // endpoint emits each unordered pair, so the numeric t>=s test and the remainder of the chain are unnecessary.
+        // On HIP this was neutral/slightly slower (DPC++ 14.68 vs 14.70--14.71 H/s). The analogous predecessor walk is
+        // also ~5% slower on NVIDIA warps in Equihash, so CUDA conservatively retains its already-fast common-head
+        // kernel. Keep both as compile-time variants selected once from the host device.
         uint32_t link = PREDECESSOR_ONLY ? bin_next[s] : bin_head[rb];
         for (; link != 0; link = bin_next[link - 1u]) {
           const uint32_t t = link - 1u;

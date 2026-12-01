@@ -502,12 +502,7 @@ function activatePoolForJob(pool_id, activePool) {
 
 // Accept a decoded pool job: validate its target, switch the active pool on a primary or donation
 // pool's first job, and dispatch it to the workers when the pool is active (otherwise keep it).
-/**
- * @param {number} pool_id
- * @param {PoolJob} job
- * @param {SetJobCallback} setJob
- * @returns {void}
- */
+/** @param {number} pool_id @param {PoolJob} job @param {SetJobCallback} setJob @returns {void} */
 function handlePoolJob(pool_id, job, setJob) {
   const pool = poolAt(pool_id);
   const algo = normalizeAlgoName(job.algo || pool.job_algo || global.opt.job.algo);
@@ -659,13 +654,7 @@ function handleAuthorizeResponse(pool_id, isError, _isOk, errorText, json, setJo
   return loginFailed(pool_id, errorText || ": Authorization rejected");
 }
 
-/**
- * @param {number} pool_id
- * @param {boolean} isError
- * @param {boolean} isOk
- * @param {string} errorText
- * @returns {void}
- */
+/** @param {number} pool_id @param {boolean} isError @param {boolean} isOk @param {string} errorText @returns {void} */
 function handleShareResponse(pool_id, isError, isOk, errorText) {
   const pool = poolAt(pool_id);
   // Cortex consumes individual IDs during dispatch. Other acknowledged submits share this count.
@@ -680,13 +669,7 @@ function handleShareResponse(pool_id, isError, isOk, errorText) {
   }
 }
 
-/**
- * @param {number} pool_id
- * @param {boolean} isError
- * @param {boolean} _isOk
- * @param {string} errorText
- * @returns {void}
- */
+/** @param {number} pool_id @param {boolean} isError @param {boolean} _isOk @param {string} errorText @returns {void} */
 function handleCortexWorkResponse(pool_id, isError, _isOk, errorText) {
   poolAt(pool_id).pending_cortex_work = false;
   return poolLogErr(pool_id, "Cortex getWork failed" + (isError && errorText ? errorText : ": Invalid work response"));
@@ -799,12 +782,7 @@ function handleIronfishSubmitted(pool_id, json) {
 }
 
 // Handle Iron Fish handshake/submit pushes and errors; returns true when the message was consumed.
-/**
- * @param {number} pool_id
- * @param {PoolMessage} json
- * @param {SetJobCallback} setJob
- * @returns {boolean}
- */
+/** @param {number} pool_id @param {PoolMessage} json @param {SetJobCallback} setJob @returns {boolean} */
 function handleIronfishMessage(pool_id, json, setJob) {
   if (poolProtocol(poolAt(pool_id)) !== "ironfish") {return false;}
   if (json.error !== undefined && json.error !== null) {
@@ -888,9 +866,8 @@ function deferNativeControl(pool, json, kind) {
   pool.pending_controls.push(json);
 }
 
-// Switch a mo-native pool to its new job's family (the marked algorithm, else the current one)
-// and apply the controls deferred for that family or left unmarked. Returns the job tagged with
-// its algorithm.
+// Switch a mo-native pool to its new job's family (the marked algorithm, else the current one) and apply the controls
+// deferred for that family or left unmarked. Returns the job tagged with its algorithm.
 /** @param {number} pool_id @param {PoolMessage} json @param {string} markedAlgo @returns {PoolMessage} */
 function startNativeJob(pool_id, json, markedAlgo) {
   const pool = poolAt(pool_id);
@@ -906,16 +883,10 @@ function startNativeJob(pool_id, json, markedAlgo) {
   return {...json, algo};
 }
 
-// Dispatch one parsed pool message: normalize response ids, queue or apply controls (mo-native
-// pools defer controls until the job for their algorithm arrives), hold jobs that arrive before
-// authorization, then decode jobs or route responses. Throws on malformed protocol data; the
-// connection layer turns that into a pool error.
-/**
- * @param {number} pool_id
- * @param {PoolMessage} json
- * @param {SetJobCallback} setJob
- * @returns {void}
- */
+// Dispatch one parsed pool message: normalize response ids, queue or apply controls (mo-native pools defer controls
+// until the job for their algorithm arrives), hold jobs that arrive before authorization, then decode jobs or route
+// responses. Throws on malformed protocol data; the connection layer turns that into a pool error.
+/** @param {number} pool_id @param {PoolMessage} json @param {SetJobCallback} setJob @returns {void} */
 function routePoolMessage(pool_id, json, setJob) {
   const responseEnvelope = typeof json.method !== "string" && Object.hasOwn(json, "id") &&
     (Object.hasOwn(json, "result") || Object.hasOwn(json, "error"));

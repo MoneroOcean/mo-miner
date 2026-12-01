@@ -153,8 +153,7 @@ public:
                    static_cast<double>(mom_now_ms() - start) / 1000.0);
   }
 
-  // Refresh epoch resources before search; test mode skips the DAG unless
-  // MOM_OCTOPUS_TEST_FULL_DAG asks for it.
+  // Refresh epoch resources before search; test mode skips the DAG unless MOM_OCTOPUS_TEST_FULL_DAG asks for it.
   void ensure_epoch(const uint32_t next_epoch, const bool log, const bool test) {
     if (epoch != next_epoch) {
       // Invalidate the old epoch before an in-place rebuild can fail; it must not remain reusable.

@@ -24,8 +24,7 @@ SOFTWARE.
 
 #pragma once
 
-// Source commit: bd39cfbc0802ecd6eb21b7ee3b582a89617d20f0
-// Source path: src/cuda/include/secp256k1_32_hybrid_final.cuh
+// Source commit: bd39cfbc0802ecd6eb21b7ee3b582a89617d20f0 Source path: src/cuda/include/secp256k1_32_hybrid_final.cuh
 // Mechanical adaptation notes:
 // - Retains only the 32-bit multiply, square, and reduction logic.
 // - Removes device qualifiers and typed wrappers; no unused compatibility APIs

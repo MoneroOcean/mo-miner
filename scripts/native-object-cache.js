@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 "use strict";
 
-// Native release objects are rebuilt into a fresh evidence directory on every run. This
-// cache only avoids recompiling individual C/C++ translation units; links and all admission
-// checks remain owned by the producer.
+// Native release objects are rebuilt into a fresh evidence directory on every run. This cache only avoids recompiling
+// individual C/C++ translation units; links and all admission checks remain owned by the producer.
 const fs = require("node:fs"), path = require("node:path");
 const crypto = require("node:crypto");
 const {spawnSync} = require("node:child_process");

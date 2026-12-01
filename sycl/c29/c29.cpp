@@ -226,8 +226,7 @@ namespace {
 // 0, 1, 62 and 63 of the first SipHash block, without trimming or cycle search.
 int c29_portable_test(const uint8_t* const input, const unsigned input_size, uint8_t* const output,
                       const std::string& dev_str) {
-  // CPU-compatible bounded guard; full C29 vectors retain end-to-end solver coverage on discrete
-  // GPUs.
+  // CPU-compatible bounded guard; full C29 vectors retain end-to-end solver coverage on discrete GPUs.
   sycl::queue queue(get_dev(dev_str), sycl::property::queue::in_order{});
   const sycl::device device = queue.get_device();
   union {

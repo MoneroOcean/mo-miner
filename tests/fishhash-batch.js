@@ -15,11 +15,10 @@ const {hashTests} = require("./vectors");
 const vendor = process.env["MOM_GPU_BACKEND"] || "";
 const root = path.join(__dirname, "..");
 
-// Opt-in full-DAG test: run through development container with one vendor selected. One-nonce
-// vectors cannot
-// detect lanes overwriting the leader's nonce with the original header during a mining batch.
-// Autolykos2 runs the same check: a mined batch goes through the precomputed table and the split
-// index/search kernels, which its one-nonce vector (table-free test path) never executes.
+// Opt-in full-DAG test: run through development container with one vendor selected. One-nonce vectors cannot detect
+// lanes overwriting the leader's nonce with the original header during a mining batch. Autolykos2 runs the same check:
+// a mined batch goes through the precomputed table and the split index/search kernels, which its one-nonce vector
+// (table-free test path) never executes.
 /** @param {Core} core @param {HashVectorDefinition} definition */
 async function checkBatch(core, definition) {
   const {algo, blob_hex, nonceoffset} = definition.job;

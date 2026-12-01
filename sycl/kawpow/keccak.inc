@@ -44,9 +44,8 @@ MO_KAW_AINLINE void keccak_f800_dev(uint32_t st[25]) {
   for (unsigned round = 0; round < 22; ++round) keccak_f800_round_dev(st, round);
 }
 
-// REGS is the active per-lane register count (KawPoW 32, meowpow 16); defaults to KAWPOW_REGS so the
-// existing variants compile unchanged. `mix` is sized at the 32-reg max by the caller; only the first
-// REGS entries are seeded/used.
+// REGS is the active per-lane register count (KawPoW 32, meowpow 16); defaults to KAWPOW_REGS so the existing variants
+// compile unchanged. `mix` is sized at the 32-reg max by the caller; only the first REGS entries are seeded/used.
 template <unsigned REGS = KAWPOW_REGS>
 MO_KAW_AINLINE void fill_mix_dev(const uint32_t seed0, const uint32_t seed1, const uint32_t lane, uint32_t* mix) {
   uint32_t fnv_hash = FNV_OFFSET_BASIS;

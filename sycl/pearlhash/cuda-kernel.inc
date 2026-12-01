@@ -1,10 +1,8 @@
-// NVIDIA's public SYCL matrix interface does not expose the staged CUTE mainloop needed by
-// PearlHash. At M131072/N524288/K8192/rank128 on RTX 5060 Ti, the retained Linux measurements are
-// 56.39 TH/s for SYCL-native and 80.24 TH/s for this mainloop at 150 W (2026-09-26).
-// Compile it with NVRTC for the newest target supported by both the installed compiler and selected
-// GPU, then cache the resulting PTX or cubin only on that miner. Releases never contain a
-// precompiled device image. The normal SYCL kernel remains the portable and user-selectable
-// fallback.
+// NVIDIA's public SYCL matrix interface does not expose the staged CUTE mainloop needed by PearlHash. At
+// M131072/N524288/K8192/rank128 on RTX 5060 Ti, the retained Linux measurements are 56.39 TH/s for SYCL-native and
+// 80.24 TH/s for this mainloop at 150 W (2026-09-26). Compile it with NVRTC for the newest target supported by both the
+// installed compiler and selected GPU, then cache the resulting PTX or cubin only on that miner. Releases never contain
+// a precompiled device image. The normal SYCL kernel remains the portable and user-selectable fallback.
 R"===CUDA(
 #include <cute/tensor.hpp>
 #include <cute/algorithm/copy.hpp>
@@ -37,9 +35,8 @@ using TiledMma = decltype(make_tiled_mma(
   Tile<_64, _64, _32>{}));
 #endif
 
-// Producer-packed K32 tiles. The layouts describe the same 64x32 packet
-// ownership checked by matrix.inc; they are layout tokens only, not shared
-// memory addresses. Rank-256 remains on the staged path below.
+// Producer-packed K32 tiles. The layouts describe the same 64x32 packet ownership checked by matrix.inc; they are
+// layout tokens only, not shared memory addresses. Rank-256 remains on the staged path below.
 using PackedALayout = Layout<
   Shape<Shape<_8, Shape<_2, _4>>, Shape<_4, Shape<_4, _2>>>,
   Stride<Stride<_64, Stride<_4, _512>>,
@@ -103,10 +100,9 @@ void pearlhash_cuda_hash(const uint32_t* transcript, const unsigned char* key,
   }
   const bool wins = transcript_wins(state, message, key, target);
 #if PEARLHASH_RANK == 128
-  // The GEMM producer stores 16 records in warp-major order: four row-pair
-  // classes by four column-pair classes inside each 64x64 warp tile.  Invert
-  // that dense index before hashing; treating it as ordinary row-major 16x16
-  // tiles would give the wrong physical proof origin for every nonzero class.
+  // The GEMM producer stores 16 records in warp-major order: four row-pair classes by four column-pair classes inside
+  // each 64x64 warp tile.  Invert that dense index before hashing; treating it as ordinary row-major 16x16 tiles would
+  // give the wrong physical proof origin for every nonzero class.
   const uint32_t warp_tiles_n = uint32_t(n) / 64u, warp_tile = tile / 16u;
   const uint32_t slot = tile % 16u;
   const uint32_t row = uint32_t(row_offset) + (warp_tile / warp_tiles_n) * 64u +
@@ -336,9 +332,8 @@ void pearlhash_cuda_gemm(const int8_t* __restrict__ ap, const int8_t* __restrict
   Tensor thread_output = thread_mma.partition_C(output_tile);
   Tensor accumulator = thread_mma.make_fragment_C(thread_output);
   clear(accumulator);
-  // Pair256's distributed queue stores even checkpoints in the emitter lane
-  // and odd checkpoints in its lane^4 partner.  The final store interleaves
-  // the two eight-word queues into the canonical 16-word transcript.
+  // Pair256's distributed queue stores even checkpoints in the emitter lane and odd checkpoints in its lane^4 partner. 
+  // The final store interleaves the two eight-word queues into the canonical 16-word transcript.
   uint32_t transcript[8] = {};
   int rank_chunk = 0;
 
@@ -419,10 +414,9 @@ void pearlhash_cuda_gemm(const int8_t* __restrict__ ap, const int8_t* __restrict
         // partition_C gives this lane eight rows by sixteen columns (128 values).
         // XOR all sixteen local 8-value groups, then pair adjacent row classes.
       }
-      // Every lane participates in the shuffle.  Lanes lane^4 have the same
-      // column class and the adjacent row class, so their XOR is exactly the
-      // 16-row by 16-column strided checkpoint.  This is one cross-lane
-      // operation per checkpoint and does not alter the MMA or packed loads.
+      // Every lane participates in the shuffle.  Lanes lane^4 have the same column class and the adjacent row class, so
+      // their XOR is exactly the 16-row by 16-column strided checkpoint.  This is one cross-lane operation per
+      // checkpoint and does not alter the MMA or packed loads.
       const uint32_t lane_part = lane_part_even ^ lane_part_odd;
       const uint32_t paired_part =
           lane_part ^ __shfl_xor_sync(0xffffffffu, lane_part, 4);
@@ -436,10 +430,9 @@ void pearlhash_cuda_gemm(const int8_t* __restrict__ ap, const int8_t* __restrict
     }
   }
 
-  // Pair256 emits 16 records per 64x64 warp tile.  The row class is the pair
-  // lane>>3 (two adjacent classes); the column class remains lane&3.  This is
-  // a diagnostic dense layout only; the host serializer must use the matching
-  // 16x16 pattern before this can be a proof-producing worker path.
+  // Pair256 emits 16 records per 64x64 warp tile.  The row class is the pair lane>>3 (two adjacent classes); the column
+  // class remains lane&3.  This is a diagnostic dense layout only; the host serializer must use the matching 16x16
+  // pattern before this can be a proof-producing worker path.
   const uint64_t dense_proof_index =
       ((uint64_t(block_m) * 2u + uint64_t(warp_m)) * uint64_t(n / 64) +
        uint64_t(block_n) * 4u + uint64_t(warp_n)) * 16u +

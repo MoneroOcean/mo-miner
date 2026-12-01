@@ -3,11 +3,10 @@
 // after a prelude that defines the constants/structs/FastModData). Keep it self-contained:
 // it may rely only on constants/structs/FastModData/fast_mod_dev being already defined.
 
-// Force-inline the program-application chain ONLY on the runtime-JIT path, where a baked
-// `const KawpowProgram` must const-propagate through it (the interpreter switches then fold to
-// single ops). On the AOT build (Intel icx / NVIDIA AOT) plain `inline` is used so the compiler
-// chooses inlining itself — forcing always_inline there spills registers and cost ~16% on Intel.
-// MO_KAW_JIT_FOLD is defined only by the JIT prelude (sycl/kawpow/jit.inc).
+// Force-inline the program-application chain ONLY on the runtime-JIT path, where a baked `const KawpowProgram` must
+// const-propagate through it (the interpreter switches then fold to single ops). On the AOT build (Intel icx / NVIDIA
+// AOT) plain `inline` is used so the compiler chooses inlining itself — forcing always_inline there spills registers
+// and cost ~16% on Intel. MO_KAW_JIT_FOLD is defined only by the JIT prelude (sycl/kawpow/jit.inc).
 #if defined(MO_KAW_JIT_FOLD) && defined(__clang__)
 #define MO_KAW_AINLINE inline __attribute__((always_inline))
 #else
@@ -139,17 +138,15 @@ MO_KAW_AINLINE uint32_t bswap32_dev(const uint32_t value) {
          ((value & 0xFF000000U) >> 24);
 }
 
-// Cross-lane exchange policies for the search loop. The GPU instantiation maps
-// the 16 ProgPoW lanes onto one 16-wide subgroup and exchanges values with
-// shuffles (no barriers); the SLM instantiation keeps the original local-memory
+// Cross-lane exchange policies for the search loop. The GPU instantiation maps the 16 ProgPoW lanes onto one 16-wide
+// subgroup and exchanges values with shuffles (no barriers); the SLM instantiation keeps the original local-memory
 // exchange and runs on any device (CPU SYCL device in particular).
 
 struct KawpowSgExchange {
   sycl::sub_group sg;
-  // Base sub-group lane of this work-item's 16-lane ProgPoW group. On NVIDIA the
-  // native sub-group is a 32-wide warp holding two ProgPoW groups, so shuffles
-  // must stay within the group (base 0 or 16). On a 16-wide Intel sub-group this
-  // is always 0, reproducing the original lane indices.
+  // Base sub-group lane of this work-item's 16-lane ProgPoW group. On NVIDIA the native sub-group is a 32-wide warp
+  // holding two ProgPoW groups, so shuffles must stay within the group (base 0 or 16). On a 16-wide Intel sub-group
+  // this is always 0, reproducing the original lane indices.
   uint32_t base;
   inline uint32_t lane(const uint32_t l) const { return base + l; }
 
@@ -166,9 +163,8 @@ struct KawpowSgExchange {
 
   // Fold team lane hashes and retain only this work-item's nonce digest.
   inline void digest(MO_KAW_COLD uint32_t* const digest_out, const uint32_t lane_hash, const bool keep) const {
-    // Each lane j folds fnv1a(fnv1a(basis, lane_hash[j]), lane_hash[j + 8]); lanes
-    // 0..7 hold the eight results, which are then distributed to every lane.
-    // shift_group_left by 8 stays within each 16-lane group on a 32-wide warp
+    // Each lane j folds fnv1a(fnv1a(basis, lane_hash[j]), lane_hash[j + 8]); lanes 0..7 hold the eight results, which
+    // are then distributed to every lane. shift_group_left by 8 stays within each 16-lane group on a 32-wide warp
     // (groups are 16-aligned), so only the distribution select needs rebasing.
     const uint32_t other = mom_shift_group_left(sg, lane_hash, 8);
     uint32_t fold = FNV_OFFSET_BASIS;

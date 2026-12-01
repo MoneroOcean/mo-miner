@@ -1,8 +1,7 @@
-// ---- One-shot BLAKE3 (keyed + unkeyed) for host and SYCL device code ----
-// Used by the PearlHash kernel for matrix-commitment roots, commitment hashes, the noise PRNG and the
-// PoW jackpot. Ported from the BLAKE3 reference impl; validated against the python verifier.
-// Device-friendly: no std::, no heap, no recursion; cv_stack is a fixed array.
-// Shares the BLAKE3 compression schedule and little-endian word encoding with the single-chunk miners.
+// ---- One-shot BLAKE3 (keyed + unkeyed) for host and SYCL device code ---- Used by the PearlHash kernel for
+// matrix-commitment roots, commitment hashes, the noise PRNG and the PoW jackpot. Ported from the BLAKE3 reference
+// impl; validated against the python verifier. Device-friendly: no std::, no heap, no recursion; cv_stack is a fixed
+// array. Shares the BLAKE3 compression schedule and little-endian word encoding with the single-chunk miners.
 namespace pearlhash_b3 {
 
 constexpr uint32_t B3_CHUNK_START = 1u << 0, B3_CHUNK_END = 1u << 1, B3_PARENT = 1u << 2, B3_ROOT = 1u << 3;

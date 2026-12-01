@@ -151,12 +151,11 @@ static sycl::event submit_karlsenhashv2_search(sycl::queue& q, const uint8_t* d_
   });
 }
 
-// ---- Cooperative full-DAG search ---------------------------------------------------------------
-// A scalar work-item owns all 16 u64 mix elements in the portable path above. On a random 4.6-GiB
-// DAG that creates a long 48-load dependency window and a large register footprint. The production
-// path instead maps one hash to a logical 16-lane team: each lane owns one u64 mix element and the
-// three 128-byte DAG records are loaded as three coalesced 16-lane transactions. CUDA and RDNA run
-// two teams per native 32-lane warp/wave; Intel requests a native 16-lane subgroup. Only the three
-// data-dependent record indices cross lanes, through native shuffle/select operations.
+// ---- Cooperative full-DAG search --------------------------------------------------------------- A scalar work-item
+// owns all 16 u64 mix elements in the portable path above. On a random 4.6-GiB DAG that creates a long 48-load
+// dependency window and a large register footprint. The production path instead maps one hash to a logical 16-lane
+// team: each lane owns one u64 mix element and the three 128-byte DAG records are loaded as three coalesced 16-lane
+// transactions. CUDA and RDNA run two teams per native 32-lane warp/wave; Intel requests a native 16-lane subgroup.
+// Only the three data-dependent record indices cross lanes, through native shuffle/select operations.
 constexpr unsigned FISH_TEAM = 16;
 constexpr unsigned FISH_STAGE_BYTES = 96; // a team's 64-byte seed, then its 32-byte collapsed mix

@@ -2,10 +2,9 @@
 
 #pragma once
 
-// Where Windows keeps this process's GPU allocations. WDDM can place a device allocation in shared
-// GPU memory (system RAM) instead of dedicated VRAM, for example when the commit limit (RAM plus
-// page file) is nearly reached; kernels then reach it through the host at a small fraction of
-// their speed, without any error.
+// Where Windows keeps this process's GPU allocations. WDDM can place a device allocation in shared GPU memory (system
+// RAM) instead of dedicated VRAM, for example when the commit limit (RAM plus page file) is nearly reached; kernels
+// then reach it through the host at a small fraction of their speed, without any error.
 #if defined(_WIN32)
 
 #include <cstdint>

@@ -1,9 +1,8 @@
 #pragma once
 
-// Portable, backend-neutral Equihash primitives shared by the ZHash and Equihash(192,7)
-// adapters. Keeping hashing, packed row layout, bucket/scatter contracts, and proof validation
-// here prevents the two algorithms from drifting apart while leaving backend-specific occupancy
-// decisions to their existing solvers.
+// Portable, backend-neutral Equihash primitives shared by the ZHash and Equihash(192,7) adapters. Keeping hashing,
+// packed row layout, bucket/scatter contracts, and proof validation here prevents the two algorithms from drifting
+// apart while leaving backend-specific occupancy decisions to their existing solvers.
 
 #include <cstddef>
 #include <cstdint>
@@ -74,10 +73,9 @@ struct alignas(packed_record_alignment((FieldCount * Spec::collision_bits + 2 * 
   std::uint32_t words[word_count];
 };
 
-// A round number identifies the number of collisions already performed.  Round one records have
-// five active fields for ZHash; round five records have one active field, whose zero value marks a
-// complete Equihash root.  Parent references always point into the immediately preceding round's
-// bucket arena (round zero is the level-zero arena).
+// A round number identifies the number of collisions already performed.  Round one records have five active fields for
+// ZHash; round five records have one active field, whose zero value marks a complete Equihash root.  Parent references
+// always point into the immediately preceding round's bucket arena (round zero is the level-zero arena).
 template <typename Spec, unsigned Round> using CollisionRoundRecord = PackedCollisionRecord<Spec, Spec::rounds - Round>;
 
 // Select collision-record alignment without changing its bit layout or parent-reference width.

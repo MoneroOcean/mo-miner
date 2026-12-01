@@ -1,9 +1,8 @@
 "use strict";
 
-// Build the pinned libdrm/libdrm_amdgpu static archives that the ROCm host runtime links. Distro
-// archives are compiled against the build host's glibc, and focal's libdrm-dev ships no static
-// archive and predates amdgpu_device_get_fd, so the original upstream release is built against
-// the glibc 2.31 sysroot instead.
+// Build the pinned libdrm/libdrm_amdgpu static archives that the ROCm host runtime links. Distro archives are compiled
+// against the build host's glibc, and focal's libdrm-dev ships no static archive and predates amdgpu_device_get_fd, so
+// the original upstream release is built against the glibc 2.31 sysroot instead.
 const fs = require("node:fs"), path = require("node:path");
 const {isDeepStrictEqual} = require("node:util");
 const {hasExactBuildFields, fileHash, sourceInputs, verifySourceInputs, readBuildJsonSnapshot, nativeBuildJobs} = require("./build-source-inputs");

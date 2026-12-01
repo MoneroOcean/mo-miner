@@ -58,9 +58,8 @@ static void add_gpu_cn_algo_dev(std::string& result_dev, std::string& backend_hi
     const unsigned score = pow_device_score(pow_device_profile(dev));
     unsigned batch_multiplier = score >= 5 ? 8 : (score >= 3 ? 6 : 4);
     if (mom_is_cuda(dev)) {
-      // NVIDIA (sm_89): the FP recurrence needs far more in-flight hashes than the
-      // Intel heuristic to fill the SMs. An L4 intensity sweep plateaus near
-      // compute_units*64 (~3.7k hashes); below that throughput scales with batch.
+      // NVIDIA (sm_89): the FP recurrence needs far more in-flight hashes than the Intel heuristic to fill the SMs. An
+      // L4 intensity sweep plateaus near compute_units*64 (~3.7k hashes); below that throughput scales with batch.
       // MOM_CN_GPU_INTENSITY still overrides this.
       batch_multiplier = 64;
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
@@ -92,9 +91,8 @@ static void add_gpu_cn_algo_dev(std::string& result_dev, std::string& backend_hi
     const unsigned max_alloc_batch =
         (dev.get_info<sycl::info::device::max_mem_alloc_size>() / cn_gpu_scratchpad_bytes) & 0xFFFFFFF8;
     const unsigned max_batch = dev.get_info<sycl::info::device::global_mem_size>() / cn_gpu_scratchpad_bytes;
-    // HIP's long recurrence scales through independent queues/processes, not a single deeper
-    // queue. Keep the platform's geometry-scaled worker count inside the total heuristic; an
-    // allocation-only split collapses it to one worker.
+    // HIP's long recurrence scales through independent queues/processes, not a single deeper queue. Keep the platform's
+    // geometry-scaled worker count inside the total heuristic; an allocation-only split collapses it to one worker.
     const unsigned transport_batch =
         mom_is_hip(dev) ? std::max(8u, max_compute_units * hip_cn_worker_per_cu) : max_alloc_batch;
     const unsigned max_thread_batch = std::min(std::min(max_alloc_batch, transport_batch), max_batch);
@@ -184,13 +182,12 @@ sycl::device get_dev(const std::string& dev_str) {
   return device->second;
 }
 
-// Arc A770 (Alchemist, Linux): C30, ZHash and C29 run faster with the 256-entry register file
-// (1.42 -> 1.64 g/s, 63.9 -> 66.4 Sol/s and a median of 4.87 -> 5.17 g/s in alternating runs). A
-// worker process serves one algorithm and none of these algorithms' images carries build options
-// of its own, so the process-wide program option acts as a per-kernel property would. Etchash
-// showed no gain beyond that card's run-to-run spread; Octopus, FishHash and NexaPoW lose 5-15%
-// with it; BMG-G21 loses on ZHash and C29 and gains about 1% on C30. None of those is routed
-// here. An explicit SYCL_PROGRAM_COMPILE_OPTIONS wins.
+// Arc A770 (Alchemist, Linux): C30, ZHash and C29 run faster with the 256-entry register file (1.42 -> 1.64 g/s, 63.9
+// -> 66.4 Sol/s and a median of 4.87 -> 5.17 g/s in alternating runs). A worker process serves one algorithm and none
+// of these algorithms' images carries build options of its own, so the process-wide program option acts as a per-kernel
+// property would. Etchash showed no gain beyond that card's run-to-run spread; Octopus, FishHash and NexaPoW lose 5-15%
+// with it; BMG-G21 loses on ZHash and C29 and gains about 1% on C30. None of those is routed here. An explicit
+// SYCL_PROGRAM_COMPILE_OPTIONS wins.
 static const char* alchemist_large_grf_options(const sycl::device& device) {
   return mom_is_linux_alchemist(device) && !std::getenv("SYCL_PROGRAM_COMPILE_OPTIONS") ? "-ze-opt-large-register-file"
                                                                                         : nullptr;

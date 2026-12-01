@@ -26,17 +26,15 @@ function hideWorkerStderrLine(line) {
          llvmPtx88FallbackAdvisory.test(plainLine);
 }
 
-// Ubuntu ships ROCr with its debug-only SharedSignalPool accounting enabled. hsa_shut_down() prints
-// this line while tearing down short-lived HIP workers, immediately before freeing the complete
-// pool; it is not a persistent host/GPU leak. AdaptiveCpp's buffer text currently comes from C29's
-// buffer/accessor implementation; a measured USM conversion is performance work, not an actionable
-// runtime failure. The exact kernel-cache summary likewise only says that this process used a
-// not-yet-cached kernel; the AppDB still persists that object for later processes. Keep arbitrary
-// stderr byte-for-byte while suppressing only these exact, understood diagnostics (including their
-// optional ANSI coloring), even when a stream chunk splits one across writes. AdaptiveCpp develop
-// requests PTX 8.8 for sm_120, while its Windows LLVM 20.1.8 runtime supports through PTX 8.7.
-// LLVM's exact advisory is harmless here: the emitted JIT object is still `.version 8.7` with
-// `.target sm_120` (the PTX version that introduced sm_120). Keep every other target-feature line.
+// Ubuntu ships ROCr with its debug-only SharedSignalPool accounting enabled. hsa_shut_down() prints this line while
+// tearing down short-lived HIP workers, immediately before freeing the complete pool; it is not a persistent host/GPU
+// leak. AdaptiveCpp's buffer text currently comes from C29's buffer/accessor implementation; a measured USM conversion
+// is performance work, not an actionable runtime failure. The exact kernel-cache summary likewise only says that this
+// process used a not-yet-cached kernel; the AppDB still persists that object for later processes. Keep arbitrary stderr
+// byte-for-byte while suppressing only these exact, understood diagnostics (including their optional ANSI coloring),
+// even when a stream chunk splits one across writes. AdaptiveCpp develop requests PTX 8.8 for sm_120, while its Windows
+// LLVM 20.1.8 runtime supports through PTX 8.7. LLVM's exact advisory is harmless here: the emitted JIT object is still
+// `.version 8.7` with `.target sm_120` (the PTX version that introduced sm_120). Keep every other target-feature line.
 /** @param {string} pending @param {string | Buffer} chunk @param {boolean} [flush] */
 function filterWorkerStderr(pending, chunk, flush = false) {
   let input = pending + chunk.toString();

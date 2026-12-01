@@ -139,18 +139,16 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
 #endif
   const bool wait_stages = !async_chain;
 
-  // The queue is in-order and no round needs a host-sized handoff. In normal operation enqueue the
-  // reset, generation, four collision rounds, and bounded recovery as one chain. The completed
-  // recovery is the single synchronization point before its tiny shared counter is read.
-  // Profiling deliberately waits per stage.
+  // The queue is in-order and no round needs a host-sized handoff. In normal operation enqueue the reset, generation,
+  // four collision rounds, and bounded recovery as one chain. The completed recovery is the single synchronization
+  // point before its tiny shared counter is read. Profiling deliberately waits per stage.
   *state.ref_count = 0;
   *state.cand_count = 0;
   auto reset = q.memset(state.nslots, 0, (size_t)NSTORED_LEVELS * NBUCKETS * sizeof(uint32_t));
   if (wait_stages) sycl_wait_and_throw(reset, state.device);
 
-  // The block-local pair list is distributed at a compile-time fixed count per lane. The work-group
-  // size tracks the selected bucket geometry and amortizes each super-bucket across roughly eight
-  // rows per lane.
+  // The block-local pair list is distributed at a compile-time fixed count per lane. The work-group size tracks the
+  // selected bucket geometry and amortizes each super-bucket across roughly eight rows per lane.
   constexpr unsigned wg = ROUND_WG;
 
   // Level 0: gen-fill 2^26 entries into round-0 buckets (field-0 bucketing).

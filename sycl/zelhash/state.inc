@@ -1,6 +1,5 @@
-// Bound the aligned bucket capacity by total memory and single-allocation limits. Return 0 below
-// MIN_SLOTS so discovery skips the device without throwing; MOM_ZELHASH_SLOTS applies only to the
-// workload process (zelhash_configured_slots).
+// Bound the aligned bucket capacity by total memory and single-allocation limits. Return 0 below MIN_SLOTS so discovery
+// skips the device without throwing; MOM_ZELHASH_SLOTS applies only to the workload process (zelhash_configured_slots).
 unsigned zelhash_slot_capacity(const sycl::device& device) {
   const bool gpu_compact = mom_is_cuda(device) || mom_is_hip(device);
   // Preserve the statistically selected fast capacity when it fits. On smaller or conservatively

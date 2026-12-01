@@ -132,9 +132,8 @@ __device__ __forceinline__ void swizzle_with_tails(
   block_m = row_start + int(local / uint64_t(width));
   block_n = col_start + int(local % uint64_t(width));
 }
-// Produce each native register fragment once per CTA. Whole-warp predicates
-// preserve the public LDSM collective; consumers load the exact saved words,
-// not a canonical byte tile requiring a second transpose.
+// Produce each native register fragment once per CTA. Whole-warp predicates preserve the public LDSM collective;
+// consumers load the exact saved words, not a canonical byte tile requiring a second transpose.
 template <bool Initial>
 __device__ __forceinline__ void produce_fragment_stage(
     ReconstructSharedStorage& storage, int slot, int warp, int lane,
@@ -293,9 +292,8 @@ __device__ __forceinline__ void finish_pair_and_load_next_a(
   }
 }
 
-// Each source word is four rank bytes in one128-byte row. All source
-// addresses are naturally aligned; shared destinations retain the old byte
-// transpose. Per-byte modulo256 bias equals signedint8+32 for every input.
+// Each source word is four rank bytes in one128-byte row. All source addresses are naturally aligned; shared
+// destinations retain the old byte transpose. Per-byte modulo256 bias equals signedint8+32 for every input.
 template<int Rows,int Pitch>
 __device__ __forceinline__ void upload_noise_words(uint8_t* output,const int8_t* input,
                                                  uint64_t global_base,int thread) {
@@ -318,11 +316,10 @@ __device__ __forceinline__ void upload_noise_words(uint8_t* output,const int8_t*
   }
 }
 
-// Fused compact solver for one 192x256 CTA: reconstruct noised A/B fragments from the rank-128
-// noise rows and the prepared selectors, run the K loop on int8 tensor cores while folding each
-// 24x8 opening's checkpoints into its 16-word transcript, then hash every transcript against the
-// target. Invalid shapes or arguments return without writing; FixedK lets the production K65536
-// loop compile with a constant trip count.
+// Fused compact solver for one 192x256 CTA: reconstruct noised A/B fragments from the rank-128 noise rows and the
+// prepared selectors, run the K loop on int8 tensor cores while folding each 24x8 opening's checkpoints into its
+// 16-word transcript, then hash every transcript against the target. Invalid shapes or arguments return without
+// writing; FixedK lets the production K65536 loop compile with a constant trip count.
 template<int FixedK>
 __device__ __forceinline__ void compact_gemm_impl(
                   ReconstructSharedStorage& storage,const int8_t* __restrict__ eal,
@@ -613,9 +610,8 @@ __device__ __forceinline__ uint32_t swap_checkpoint(
   return words[thread];
 }
 
-// One checkpoint per CTA: warp0 partitions selectors, then four warps refine
-// their K32 blocks. Preserve checkpoint0: the seed-bearing A prefix is injected
-// at its canonical K positions. Only later constant-raw checkpoints may reorder.
+// One checkpoint per CTA: warp0 partitions selectors, then four warps refine their K32 blocks. Preserve checkpoint0:
+// the seed-bearing A prefix is injected at its canonical K positions. Only later constant-raw checkpoints may reorder.
 extern "C" __global__ __launch_bounds__(128)
 void selector_prepare(const uint32_t* input,uint32_t* output,unsigned k) {
   if(blockDim.x!=128||k<128||(k%128)||blockIdx.y||blockIdx.z)return;

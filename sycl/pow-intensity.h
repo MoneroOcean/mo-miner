@@ -90,15 +90,13 @@ inline pearlhash_profile_t pearlhash_intel_capability_profile(const PowDevicePro
   return ordinary;
 }
 
-// Amortize dispatch over the largest measured complete-SM-wave batch, bounded
-// by signed indexing and disjoint raw streams. Keep the smaller batch when
-// memory requires it; unknown capacity or missing native features fail closed.
+// Amortize dispatch over the largest measured complete-SM-wave batch, bounded by signed indexing and disjoint raw
+// streams. Keep the smaller batch when memory requires it; unknown capacity or missing native features fail closed.
 inline pearlhash_profile_t pearlhash_nvidia_compact_profile_for(const PowDeviceProfile& device,
                                                                 const bool native_compact) {
   if (!native_compact || !device.compute_units) return {};
-  // The measured 36-SM class benefits from sixteen full waves on the wider
-  // grid. Other SM counts retain their existing batch until measured; exact
-  // memory admission also keeps smaller-allocation devices on that path.
+  // The measured 36-SM class benefits from sixteen full waves on the wider grid. Other SM counts retain their existing
+  // batch until measured; exact memory admission also keeps smaller-allocation devices on that path.
   if (device.compute_units == 36) {
     constexpr uint64_t fast_n = 32768;
     const uint64_t fast_quantum =

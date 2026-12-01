@@ -235,10 +235,9 @@ inline void np_comba_square(const U256& a, uint32_t product[16]) {
   }
 }
 
-// secp256k1's pseudo-Mersenne prime makes the field reduction substantially smaller than a
-// generic 512/256 division: 2^256 == 2^32 + 977 (mod p).  Two fixed folds cover the carry that
-// the first fold can create above bit 256; the final fixed subtraction count is sufficient for a
-// product of two canonical field elements.
+// secp256k1's pseudo-Mersenne prime makes the field reduction substantially smaller than a generic 512/256 division:
+// 2^256 == 2^32 + 977 (mod p).  Two fixed folds cover the carry that the first fold can create above bit 256; the final
+// fixed subtraction count is sufficient for a product of two canonical field elements.
 inline U256 np_field_reduce(const uint32_t product[16]) {
   uint64_t limbs[10]{};
   for (unsigned i = 0; i < 8; ++i) {

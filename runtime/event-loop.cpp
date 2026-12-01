@@ -293,9 +293,8 @@ void resumeWorkers(SHConsoleContext& owner) {
   }
 }
 
-// Deliver up to 64 queued compute-worker events to their JS callbacks per loop turn, stopping
-// early when the worker closes, the loop failed or stdout is backpressured; freed queue space
-// wakes the blocked producer.
+// Deliver up to 64 queued compute-worker events to their JS callbacks per loop turn, stopping early when the worker
+// closes, the loop failed or stdout is backpressured; freed queue space wakes the blocked producer.
 void drainWorker(Resource& resource) {
   guarded(resource.owner, [&] {
     auto& rt = resource.owner.runtime;

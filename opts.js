@@ -63,10 +63,9 @@ const poolTemplate = {
   _bad_shares:        [ 0, "number of invalid shares" ],
 };
 
-// Defaults that follow from the pool host; a field set explicitly in a pool option wins. JSON login
-// permits the multi-algo MoM proxy (subscribe needs a preset algorithm), and NiceHash assigns the
-// nonce's high byte, so its hosts need nicehash mode. Both the positional pool and --add.pool
-// (including config-file pools) use these.
+// Defaults that follow from the pool host; a field set explicitly in a pool option wins. JSON login permits the
+// multi-algo MoM proxy (subscribe needs a preset algorithm), and NiceHash assigns the nonce's high byte, so its hosts
+// need nicehash mode. Both the positional pool and --add.pool (including config-file pools) use these.
 /** @param {unknown} url */
 function hostPoolDefaults(url) {
   return {
@@ -95,9 +94,8 @@ module.exports.pool_create = function(url, port, is_tls, login, pass) {
   return pool;
 };
 
-// The MO donation endpoint: the multi-algo MoM proxy, which the host defaults put on the XMR
-// `login` dialect. mom.js re-applies it before mining, so this is also what a config's donation
-// pool is reset to.
+// The MO donation endpoint: the multi-algo MoM proxy, which the host defaults put on the XMR `login` dialect. mom.js
+// re-applies it before mining, so this is also what a config's donation pool is reset to.
 /** @returns {PoolConfig} */
 module.exports.donation_pool_create = function() {
   return module.exports.pool_create(momMultiAlgoProxyHost, 20001, true, "user", "mom");

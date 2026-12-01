@@ -19,9 +19,8 @@ const isWindowsProcess = process.platform === "win32";
 const developmentBuildPlatform = isWindowsProcess ? "win" : "lin";
 const isExplicitWorker = process.env["MOM_CLUSTER_WORKER"] === "1";
 const isWorkerProcess = isExplicitWorker || (!isWindowsProcess && !cluster.isPrimary);
-// The controller picks a backend left unset (workers inherit it) before anything reads it, starting
-// with the AMD worker choice below. An explicitly empty value still selects no backend: native
-// parity harnesses rely on that.
+// The controller picks a backend left unset (workers inherit it) before anything reads it, starting with the AMD worker
+// choice below. An explicitly empty value still selects no backend: native parity harnesses rely on that.
 if (!isWorkerProcess && process.env["MOM_GPU_BACKEND"] === undefined) {
   const detected = require("./helper/gpu-detect").detectGpuBackend();
   if (detected) {process.env["MOM_GPU_BACKEND"] = detected;}
@@ -627,12 +626,7 @@ function workerError(messageHandler, threadId, message) {
   messageHandler({type: "error", value: {message, fatal: true}, thread_id: threadId});
 }
 
-/**
- * @param {number} threadId
- * @param {number | null} code
- * @param {string | null} signal
- * @param {string[]} [detail]
- */
+/** @param {number} threadId @param {number | null} code @param {string | null} signal @param {string[]} [detail] */
 function workerExitMessage(threadId, code, signal, detail = []) {
   return "Worker " + threadId + " exited unexpectedly" + (signal ? " with signal " + signal : " with code " + code) +
     (detail.length ? ". " + detail.join(" | ") : "");

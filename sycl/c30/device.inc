@@ -1,5 +1,4 @@
-// Device-side c30 primitives and exact-bucket kernels.
-// Included only by c30.cpp.
+// Device-side c30 primitives and exact-bucket kernels. Included only by c30.cpp.
 
 namespace {
 
@@ -138,10 +137,9 @@ inline void c30_recover_matches(const sycl::local_accessor<std::uint32_t, 1>& ta
   }
 }
 
-// Cortex derives all 64 edges in a block from one stateful SipHash-4/8 chain.  Keep this
-// sequential dependency in one work-item, but publish the complete block to the other 63 lanes.
-// The old per-nonce kernel called this chain once for every nonce, repeating the same 64-state
-// walk roughly 64 times.
+// Cortex derives all 64 edges in a block from one stateful SipHash-4/8 chain.  Keep this sequential dependency in one
+// work-item, but publish the complete block to the other 63 lanes. The old per-nonce kernel called this chain once for
+// every nonce, repeating the same 64-state walk roughly 64 times.
 template <typename Word>
 inline void c30_sip_block(const mom_c30::host::SipKey key, const std::uint32_t first, Word* values) {
   using State = std::conditional_t<std::is_same_v<Word, std::uint64_t>, DeviceSipHash, mom::SplitSipHash>;

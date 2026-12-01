@@ -1,11 +1,8 @@
-// Copyright GNU GPLv3 (c) 2026 MoneroOcean
-// CPU-only regression for the pair rank-128 dense GEMM/hash coordinate ABI.
+// Copyright GNU GPLv3 (c) 2026 MoneroOcean CPU-only regression for the pair rank-128 dense GEMM/hash coordinate ABI.
 //
-// The runner generates pair_dense_mapping_generated.h from the current kernel
-// source. It contains the actual producer store, hash-side inverse, and
-// checkpoint recurrence, rather than hand-written copies. The fixture independently checks the
-// producer/index bijection across both axes, every slot, and the terminal B
-// warp tile.
+// The runner generates pair_dense_mapping_generated.h from the current kernel source. It contains the actual producer
+// store, hash-side inverse, and checkpoint recurrence, rather than hand-written copies. The fixture independently
+// checks the producer/index bijection across both axes, every slot, and the terminal B warp tile.
 
 #include "pair_dense_mapping_generated.h"
 

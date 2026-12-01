@@ -68,10 +68,7 @@ class SpacedSpecReporter extends Transform {
     this.reporter.once("drain", callback);
   }
 
-  /**
-   * @override
-   * @param {(error?: Error | null) => void} callback
-   */
+  /** @override @param {(error?: Error | null) => void} callback */
   _flush(callback) {
     this.reporter.end();
     this.reporter.once("end", () => {

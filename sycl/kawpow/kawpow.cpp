@@ -1,7 +1,6 @@
 // Copyright GNU GPLv3 (c) 2023-2026 MoneroOcean <support@moneroocean.stream>
 
-// SYCL KawPow implementation based on XMRig's KawPow reference and OpenCL
-// runner structure.
+// SYCL KawPow implementation based on XMRig's KawPow reference and OpenCL runner structure.
 
 #include <sycl/sycl.hpp>
 

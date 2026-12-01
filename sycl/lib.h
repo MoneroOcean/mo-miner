@@ -40,10 +40,9 @@ enum class DEV {
 // Append eligible GPU devices and backend hints to the controller's CPU device lists.
 MOM_SYCL_API void algo_params(const std::map<std::string, DEV>& gpu_algos, std::map<std::string, std::string>& result);
 
-// Tell the library whether a worker's first job is a test or benchmark rather than mining. A kernel
-// that detects a silently degraded device state (see sycl/windows-gpu-memory.h) then fails instead
-// of warning, so that no measurement reports the degraded rate as valid. Call on the loop thread
-// before the worker's compute thread starts.
+// Tell the library whether a worker's first job is a test or benchmark rather than mining. A kernel that detects a
+// silently degraded device state (see sycl/windows-gpu-memory.h) then fails instead of warning, so that no measurement
+// reports the degraded rate as valid. Call on the loop thread before the worker's compute thread starts.
 MOM_SYCL_API void sycl_set_strict_device_checks(bool strict);
 
 // GPU entry points reuse serialized per-device state. Internal event chains may overlap independent
@@ -169,11 +168,10 @@ MOM_SYCL_API int beamhash3(unsigned job_id, uint32_t height, const uint8_t* inpu
                            uint8_t* solution_out, uint64_t* pnonce, const uint8_t* target, unsigned intensity,
                            bool is_test, bool is_benchmark, const std::string& dev_str);
 
-// pearlhash: input is the 76-byte incomplete header; pseed is the search seed (in/out, set to the
-// winning seed on a hit); intensity carries M and the explicit shape fields may select rectangular
-// M/N/K/rank profiles. Returns the number of distinct winning tiles captured (test mode: 1), each a
-// separate share whose pool-ready base64 PlainProof is available from pearlhash_claim(index).
-// Only the current certificate V3 salted noise-seed chain is supported.
+// pearlhash: input is the 76-byte incomplete header; pseed is the search seed (in/out, set to the winning seed on a
+// hit); intensity carries M and the explicit shape fields may select rectangular M/N/K/rank profiles. Returns the
+// number of distinct winning tiles captured (test mode: 1), each a separate share whose pool-ready base64 PlainProof is
+// available from pearlhash_claim(index). Only the current certificate V3 salted noise-seed chain is supported.
 MOM_SYCL_API int pearlhash(unsigned job_id, uint32_t height, const uint8_t* input, unsigned input_size, uint8_t* output,
                            uint64_t* pseed, const uint8_t* target, unsigned intensity, bool is_test, bool is_benchmark,
                            const std::string& dev_str, const std::string& backend, unsigned n, unsigned k,

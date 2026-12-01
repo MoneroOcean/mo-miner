@@ -80,14 +80,13 @@ static sycl::event submit_gen_test(sycl::queue& q, const uint64_t* d_base_h, con
   }
 }
 
-// ===========================================================================================
-// Solver kernels: gen-fill (round-0 bucketing) + collision rounds + candidate collection.
+// =========================================================================================== Solver kernels: gen-fill
+// (round-0 bucketing) + collision rounds + candidate collection.
 // ===========================================================================================
 //
-// A level-L slot lives at level[L] + ((bucket * slot_capacity + slot) * level_u32(L, gpu_compact)).
-// At L>=1, w0 carries active_low plus the parent bucket. Parent slots are reconstructed from that
-// bucket after the final filter. Level 0 has no parent metadata; its dense record carries the leaf index.
-// nslots[L*NBUCKETS + bucket] counts occupancy.
+// A level-L slot lives at level[L] + ((bucket * slot_capacity + slot) * level_u32(L, gpu_compact)). At L>=1, w0 carries
+// active_low plus the parent bucket. Parent slots are reconstructed from that bucket after the final filter. Level 0
+// has no parent metadata; its dense record carries the leaf index. nslots[L*NBUCKETS + bucket] counts occupancy.
 
 using dev_atomic_u32 = sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
                                         sycl::access::address_space::global_space>;
@@ -212,9 +211,8 @@ static sycl::event submit_gen_fill_impl(sycl::queue& q, const uint64_t* d_base_h
 #if defined(__NVPTX__)
       zelhash_scan16_words(sg, mine, acc);
 #elif defined(MOM_SYCL_PORTABLE_OPENCL)
-      // Unlike the tuned GPU images, a portable OpenCL device is not required to expose
-      // 16-lane sub-groups. WG is exactly 16 here, making the work-group scan both portable
-      // and equivalent to ZelHash's required 16-hash prefix.
+      // Unlike the tuned GPU images, a portable OpenCL device is not required to expose 16-lane sub-groups. WG is
+      // exactly 16 here, making the work-group scan both portable and equivalent to ZelHash's required 16-hash prefix.
       for (unsigned i = 0; i < 16; ++i)
         acc[i] = sycl::inclusive_scan_over_group(it.get_group(), mine[i], sycl::plus<uint32_t>());
 #else
@@ -294,9 +292,8 @@ static sycl::event submit_gen_fill(sycl::queue& q, const uint64_t* d_base_h, con
   return submit_gen_fill_impl<GPU_COMPACT>(q, d_base_h, d_base_pending, d_level0, d_l0_index, d_nslots, slot_capacity);
 }
 
-// ---- Collision round R: read level R, collide field R across (bucket, RESTBITS) pairs, XOR the
-// carried fields -> write level R+1. One work-group per bucket; SLM rest-bin table indexes by the low
-// RESTBITS of field R. For each colliding pair we XOR fields R+1..4, write a survivor at level R+1,
-// map its new active field through field_bucket(), and retain its parent bucket for recovery.
-// The final round does not materialize level 4: only pairs whose last field XORs to zero can be
-// solutions, so it records their two level-3 nodes directly for the rare recovery pass.
+// ---- Collision round R: read level R, collide field R across (bucket, RESTBITS) pairs, XOR the carried fields ->
+// write level R+1. One work-group per bucket; SLM rest-bin table indexes by the low RESTBITS of field R. For each
+// colliding pair we XOR fields R+1..4, write a survivor at level R+1, map its new active field through field_bucket(),
+// and retain its parent bucket for recovery. The final round does not materialize level 4: only pairs whose last field
+// XORs to zero can be solutions, so it records their two level-3 nodes directly for the rare recovery pass.

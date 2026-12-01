@@ -22,8 +22,7 @@ ethash_h256_t ethash_get_seedhash(const uint64_t epoch) {
   return seed;
 }
 
-// The whole production device file: epoch constants, height helpers, is_zero_hash and the
-// bounded pool-seed search.
+// The whole production device file: epoch constants, height helpers, is_zero_hash and the bounded pool-seed search.
 #include "../../sycl/etchash/device.inc"
 
 struct EpochResolver {

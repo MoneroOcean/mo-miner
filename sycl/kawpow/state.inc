@@ -105,12 +105,11 @@ public:
 
   // Choose the backend search default, then apply its validated override.
   static unsigned kawpow_workgroup(const sycl::device& dev) {
-    // Windows CUDA, Intel, and HIP use 256 as before. On Linux CUDA, compact GPUs benefit from
-    // local 256 (36-CU RTX 5060 Ti: +5--6%), while wider GPUs have enough resident blocks at local
-    // 128 (60-CU L4 winner). Use the portable compute-unit count rather than a product-name list so
-    // future devices choose a reasonable side of the same occupancy tradeoff. NVIDIA below SM 8.0
-    // (this AdaptiveCpp worker on Linux) prefers 128 at every width: a Tesla V100S limited by CUDA
-    // MPS to 80/40/20 SMs ran 42.44/32.23/18.48 MH/s at 128 against 39.32/25.94/14.08 at 256.
+    // Windows CUDA, Intel, and HIP use 256 as before. On Linux CUDA, compact GPUs benefit from local 256 (36-CU RTX
+    // 5060 Ti: +5--6%), while wider GPUs have enough resident blocks at local 128 (60-CU L4 winner). Use the portable
+    // compute-unit count rather than a product-name list so future devices choose a reasonable side of the same
+    // occupancy tradeoff. NVIDIA below SM 8.0 (this AdaptiveCpp worker on Linux) prefers 128 at every width: a Tesla
+    // V100S limited by CUDA MPS to 80/40/20 SMs ran 42.44/32.23/18.48 MH/s at 128 against 39.32/25.94/14.08 at 256.
 #if defined(_WIN32)
     const unsigned gpu_default = 256;
 #elif defined(MOM_SYCL_ADAPTIVECPP_CUDA)
@@ -257,11 +256,10 @@ public:
       }
       if (cuda_use_jit.load() != 0) { // 1 (committed JIT) or -1 (undecided -> try JIT)
         try {
-          // Compile the search kernel from SYCL source with the period program baked in as
-          // a const struct (folds the random-math interpreter). Device body is sycl/kawpow/device.inc.
-          // The per-algo keccak seal (mode + magic) is also baked in (kawpow_emit_seal) so firopow /
-          // evrprogpow compute the correct seal on CUDA; emitted after kawpow_device_src() (defines
-          // SealMode) and before the WRAPPER (reads JIT_SEAL/JIT_MAGIC).
+          // Compile the search kernel from SYCL source with the period program baked in as a const struct (folds the
+          // random-math interpreter). Device body is sycl/kawpow/device.inc. The per-algo keccak seal (mode + magic) is
+          // also baked in (kawpow_emit_seal) so firopow / evrprogpow compute the correct seal on CUDA; emitted after
+          // kawpow_device_src() (defines SealMode) and before the WRAPPER (reads JIT_SEAL/JIT_MAGIC).
           namespace syclex = sycl::ext::oneapi::experimental;
           const std::string kernel_name = kawpow_jit_kernel_name(new_period, dag_mod, build_seal, build_magic,
                                                                  build_regs, build_cnt_cache, build_cnt_math);

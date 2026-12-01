@@ -33,13 +33,12 @@ static bool pow_has_dataset_memory(const sycl::device& dev, const uint64_t datas
          profile.global_mem >= std::max(min_global_mem, dataset_bytes + reserve);
 }
 
-// Resolve launch size and explicit batch overrides before applying the shared capacity heuristic.
-// `allowed` must be the set the search kernel accepts for `workgroup_env`, or an override only one
-// side admits would scale the batch by a workgroup the kernel never launches. The kernels' extra
-// local-memory budgets need not be repeated here: at the largest override, 512, KawPow reserves
-// 18,560 bytes and FishHash at most 6,144, both below the 32 KiB local_mem_size SYCL
-// 2020 guarantees for non-custom devices, so only the device work-group limits, which both sides
-// check, can reject a listed size. FishHash's scalar fallback has a fixed launch size, like Etchash.
+// Resolve launch size and explicit batch overrides before applying the shared capacity heuristic. `allowed` must be the
+// set the search kernel accepts for `workgroup_env`, or an override only one side admits would scale the batch by a
+// workgroup the kernel never launches. The kernels' extra local-memory budgets need not be repeated here: at the
+// largest override, 512, KawPow reserves 18,560 bytes and FishHash at most 6,144, both below the 32 KiB local_mem_size
+// SYCL 2020 guarantees for non-custom devices, so only the device work-group limits, which both sides check, can reject
+// a listed size. FishHash's scalar fallback has a fixed launch size, like Etchash.
 static unsigned pow_intensity(const sycl::device& dev, const char* const workgroup_env,
                               const std::initializer_list<unsigned> allowed, const char* const intensity_env,
                               const PowIntensityHeuristic& heuristic, const unsigned max_work_items_per_gib = 0) {
@@ -75,10 +74,9 @@ static unsigned firopow_intensity(const sycl::device& dev) {
 #endif
 }
 
-// Four Mi work-items/GiB places high-EU devices on the measured broad Etchash plateau; current
-// Xe2, NVIDIA, and AMD heuristics are already shallower and therefore remain unchanged.
-// The Etchash and Octopus search kernels use fixed launch sizes, so MOM_ETCHASH_WORKGROUP only
-// changes this batch's alignment unit and scale.
+// Four Mi work-items/GiB places high-EU devices on the measured broad Etchash plateau; current Xe2, NVIDIA, and AMD
+// heuristics are already shallower and therefore remain unchanged. The Etchash and Octopus search kernels use fixed
+// launch sizes, so MOM_ETCHASH_WORKGROUP only changes this batch's alignment unit and scale.
 static unsigned etchash_intensity(const sycl::device& dev) {
   return pow_intensity(dev, "MOM_ETCHASH_WORKGROUP", {32, 64, 128, 256, 512}, "MOM_ETCHASH_INTENSITY",
                        {{64, 32768, 36}, {64, 65536, 36}, {64, 131072, 40}}, 4);

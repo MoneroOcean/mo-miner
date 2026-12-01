@@ -1,8 +1,7 @@
 "use strict";
 
-// Build-only SYCL JIT resource base producer. Use upstream CMake install metadata for
-// source headers, the stamped SDK only for its pinned device-library files, and keep
-// admission in prepare-native-sycl-jit-resources.js.
+// Build-only SYCL JIT resource base producer. Use upstream CMake install metadata for source headers, the stamped SDK
+// only for its pinned device-library files, and keep admission in prepare-native-sycl-jit-resources.js.
 const fs = require("node:fs"), path = require("node:path"), {spawnSync} = require("node:child_process");
 const {hasExactBuildFields, containsBuildPath, fileHash, readBuildText, buildFileInputs, sourceInputs, verifySourceInputs} = require("./build-source-inputs");
 const {verifyPreparedSdkSources} = require("./prepare-native-sdk-sources");

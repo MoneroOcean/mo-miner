@@ -1,9 +1,8 @@
 
-// Cuckaroo Cycle algorithm constants and fixed kernel sizing. Buffer A holds every edge after
-// seeding and buffer B the 63% that survive the first trim round. Paired stores (see seed.inc)
-// leave holes: up to 3.3% more slots than edges after seeding, which A's 5.5% spare covers, and
-// 5.6% more after a paired first round, for which B needs DUCK_SIZE_B_PAIRED rather than
-// DUCK_SIZE_B units per bucket.
+// Cuckaroo Cycle algorithm constants and fixed kernel sizing. Buffer A holds every edge after seeding and buffer B the
+// 63% that survive the first trim round. Paired stores (see seed.inc) leave holes: up to 3.3% more slots than edges
+// after seeding, which A's 5.5% spare covers, and 5.6% more after a paired first round, for which B needs
+// DUCK_SIZE_B_PAIRED rather than DUCK_SIZE_B units per bucket.
 const constexpr uint64_t DUCK_SIZE_A = 131, DUCK_SIZE_B = 83, DUCK_SIZE_B_PAIRED = 88, MAX_INITIAL_INDEX_SIZE = 65536;
 
 const constexpr uint64_t BUFFER_SIZE_A1 = DUCK_SIZE_A * 1024 * (4096 - 128) * 2,
@@ -150,9 +149,8 @@ struct C29Profile {
   }
 };
 
-// Buffer B units per bucket. Only a CUDA device pairs the first trim round (see seed.inc), and only
-// one with memory beyond the documented 8 GiB minimum is given the 160 MiB that the pairs' holes
-// take.
+// Buffer B units per bucket. Only a CUDA device pairs the first trim round (see seed.inc), and only one with memory
+// beyond the documented 8 GiB minimum is given the 160 MiB that the pairs' holes take.
 static uint64_t c29_duck_size_b(const sycl::device& device) {
   return mom_is_cuda(device) && device.get_info<sycl::info::device::global_mem_size>() >= (9ull << 30)
              ? DUCK_SIZE_B_PAIRED
@@ -195,12 +193,11 @@ struct C29ResultState {
 };
 
 #if defined(_WIN32) && defined(MOM_SYCL_HAS_HIP)
-// Windows can put part of the graph buffers into shared GPU memory (system RAM) when the commit
-// limit, RAM plus page file, is nearly reached. Nothing fails: on an RX 9060 XT one 2.7 GiB buffer
-// there turned 7.4 g/s into 0.10 g/s, with 2,669 MiB of this process in the shared segment against
-// 13 MiB in a normal run. Checked after the first graph, when every buffer has been used, and now
-// and then afterwards because Windows may demote a buffer later. A test or benchmark fails; mining
-// warns once.
+// Windows can put part of the graph buffers into shared GPU memory (system RAM) when the commit limit, RAM plus page
+// file, is nearly reached. Nothing fails: on an RX 9060 XT one 2.7 GiB buffer there turned 7.4 g/s into 0.10 g/s, with
+// 2,669 MiB of this process in the shared segment against 13 MiB in a normal run. Checked after the first graph, when
+// every buffer has been used, and now and then afterwards because Windows may demote a buffer later. A test or
+// benchmark fails; mining warns once.
 inline void c29_check_gpu_memory_placement() {
   static std::atomic<uint32_t> graphs{0};
   static std::atomic<bool> warned{false};

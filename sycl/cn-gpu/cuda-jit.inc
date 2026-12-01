@@ -87,9 +87,8 @@ struct CnGpuCudaExpand {
       const std::string source(
 #include "cuda-expand-kernel.inc"
       );
-      // Native code avoids a newer compiler's PTX ISA requiring a newer driver.
-      // Unknown future devices/old compilers retain the existing compute80 PTX
-      // route; GPUs below SM80 still use the complete SYCL implementation.
+      // Native code avoids a newer compiler's PTX ISA requiring a newer driver. Unknown future devices/old compilers
+      // retain the existing compute80 PTX route; GPUs below SM80 still use the complete SYCL implementation.
       const bool emit_cubin = rtc.cubin_available() && mom::nvrtc_target_arch(rtc, device_arch, 128) == device_arch;
       const std::string target = emit_cubin ? "sm_" + std::to_string(device_arch) : "compute_80";
       const std::string architecture = "--gpu-architecture=" + target;

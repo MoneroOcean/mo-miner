@@ -1,5 +1,4 @@
-// BeamHash III Wagner solver kernels and per-device state. Included into beamhash3.cpp inside
-// namespace mom_beamhash3.
+// BeamHash III Wagner solver kernels and per-device state. Included into beamhash3.cpp inside namespace mom_beamhash3.
 //
 // Pipeline (5 rounds, k=5):
 //   gen/r1   : regenerate each of the 2^25 leaves, applyMix(448), scatter into bucketed[0].
@@ -55,17 +54,15 @@ using dev_atomic_u32 = sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, s
 using slm_atomic_u32 = sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::work_group,
                                         sycl::access::address_space::local_space>;
 
-// A "mixed" linear slot stores: LEVEL_WORDS[L] u64 workBits then LEVEL_NIDX[L] u32 indices. We store
-// the u64 work words as 2 u32 each (lo, hi). Bucket slots use the post-mix compact shapes above; level
-// 4 carries one explicit source word because its 16 dead work bits plus seven index-padding bits are
-// three bits short of the 26-bit recovery source ID.
+// A "mixed" linear slot stores: LEVEL_WORDS[L] u64 workBits then LEVEL_NIDX[L] u32 indices. We store the u64 work words
+// as 2 u32 each (lo, hi). Bucket slots use the post-mix compact shapes above; level 4 carries one explicit source word
+// because its 16 dead work bits plus seven index-padding bits are three bits short of the 26-bit recovery source ID.
 constexpr unsigned mixed_stride_u32(unsigned L) { return 2 * LEVEL_WORDS[L] + LEVEL_NIDX[L]; }
 
-// Most bucket records do not need a trailing source word. A level-0 source is already its sole leaf
-// prefix; at levels 1..3 the <=26-bit linear source ID fits in dead work bits followed (only where
-// needed) by the unused high seven bits of stored 25-bit prefix indices. Level 4 is the compact-record
-// exception described above. merge_workbits() masks work padding and prefix copies mask to 25 bits,
-// so source metadata cannot affect PoW.
+// Most bucket records do not need a trailing source word. A level-0 source is already its sole leaf prefix; at levels
+// 1..3 the <=26-bit linear source ID fits in dead work bits followed (only where needed) by the unused high seven bits
+// of stored 25-bit prefix indices. Level 4 is the compact-record exception described above. merge_workbits() masks work
+// padding and prefix copies mask to 25 bits, so source metadata cannot affect PoW.
 constexpr unsigned bucket_source_u32(unsigned L) { return L == 4 ? 1u : 0u; }
 constexpr unsigned bucket_stride_u32(unsigned L) { return 2 * BUCKET_WORDS[L] + BUCKET_NIDX[L] + bucket_source_u32(L); }
 constexpr unsigned SOURCE_BITS = 26;

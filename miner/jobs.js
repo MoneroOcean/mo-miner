@@ -76,9 +76,8 @@ module.exports = ({
     return tuning;
   }
 
-  // Complete a configured device list with discovery's heuristic tuning. A bare GPU entry expands to
-  // every discovered worker profile of that GPU; explicit fields always win over named tuning, which
-  // wins over the heuristic.
+  // Complete a configured device list with discovery's heuristic tuning. A bare GPU entry expands to every discovered
+  // worker profile of that GPU; explicit fields always win over named tuning, which wins over the heuristic.
   /**
    * @param {string} algo
    * @param {string} configuredDev
@@ -245,13 +244,7 @@ module.exports = ({
   }
 
   // The algorithm-independent part of a mining job built from a pool job.
-  /**
-   * @param {PoolJob} poolJob
-   * @param {string} algo
-   * @param {string} dev
-   * @param {number} pool_id
-   * @returns {MiningJob}
-   */
+  /** @param {PoolJob} poolJob @param {string} algo @param {string} dev @param {number} pool_id @returns {MiningJob} */
   function baseJob(poolJob, algo, dev, pool_id) {
     const pool = opt.pools[pool_id];
     if (!pool) {throw new Error(`Unknown pool ${pool_id}`);}
@@ -619,9 +612,8 @@ module.exports = ({
     const tuningEnv = gpuTuning.tuningEnvironment(algo, {...configuredTuning(algo), ...entryTuning});
     if (algo !== "c29" && algo !== "equihash192_7" && algo !== "zhash") {return Object.assign(env, tuningEnv);}
 
-    // C29's short kernels and the Equihash solvers' ordered stages otherwise take the one-core
-    // immediate-list path on Intel. Legacy Level Zero lists cut that CPU load without reducing
-    // measured GPU work.
+    // C29's short kernels and the Equihash solvers' ordered stages otherwise take the one-core immediate-list path on
+    // Intel. Legacy Level Zero lists cut that CPU load without reducing measured GPU work.
     return Object.assign(env, {
       SYCL_UR_USE_LEVEL_ZERO_V2: "0",
       SYCL_PI_LEVEL_ZERO_USE_IMMEDIATE_COMMANDLISTS: "0",

@@ -57,31 +57,27 @@ const bool cuda_gpu = mom_is_cuda(device), hip_gpu = mom_is_hip(device);
 const uint32_t trim_threads = intel_gpu ? 256u : hip_gpu ? 512u : COMPUTE_THREADS;
 const uint32_t round_no1_threads = COMPUTE_THREADS;
 
-// Paired stores. A scattered global store costs the same whether it carries 4, 8 or 16 bytes, and
-// on NVIDIA and AMD these stores, not hashing or the bucket counters, dominate seeding (44 of 63 ms
-// on an RTX 5060 Ti). So a work group pairs edges bound for the same bucket and writes each pair
-// with one 16-byte store. An edge waits for its partner in the bucket's parking slot in local
-// memory:
+// Paired stores. A scattered global store costs the same whether it carries 4, 8 or 16 bytes, and on NVIDIA and AMD
+// these stores, not hashing or the bucket counters, dominate seeding (44 of 63 ms on an RTX 5060 Ti). So a work group
+// pairs edges bound for the same bucket and writes each pair with one 16-byte store. An edge waits for its partner in
+// the bucket's parking slot in local memory:
 //   tag word:  0 = empty, ~0 = held by a thread, otherwise v + 1 of the parked edge;
 //   data word: u of the parked edge, read or written only by the thread holding the tag.
-// A thread that finds the slot held never waits (a lane spinning on another lane's progress can
-// stall its whole warp or wave); it writes its edge alone, padded with a zero edge. Edges still
-// parked when the work group ends are flushed the same way. A zero edge is a hole that every reader
-// skips, as the all-zero edge is never stored. Intel gains nothing from this: its seed is not bound
-// by these stores, and its 16384 buckets would need 128 KiB of slots.
-// The holes must fit in buffer A's spare. A work group leaves up to one unpaired edge per bucket,
-// so it has to bring at least 32 edges per bucket: the selectable settings that do add 1.1% to 3.3%
-// of slots, those with 16 edges per bucket up to 5.1%.
+// A thread that finds the slot held never waits (a lane spinning on another lane's progress can stall its whole warp or
+// wave); it writes its edge alone, padded with a zero edge. Edges still parked when the work group ends are flushed the
+// same way. A zero edge is a hole that every reader skips, as the all-zero edge is never stored. Intel gains nothing
+// from this: its seed is not bound by these stores, and its 16384 buckets would need 128 KiB of slots. The holes must
+// fit in buffer A's spare. A work group leaves up to one unpaired edge per bucket, so it has to bring at least 32 edges
+// per bucket: the selectable settings that do add 1.1% to 3.3% of slots, those with 16 edges per bucket up to 5.1%.
 const uint32_t parking_words = 2u * initial_bucket_count;
 const bool seed_parking = (cuda_gpu || hip_gpu) &&
                           seed_local_size * seed_blocks_per_item * EDGE_BLOCK_SIZE >= 32u * initial_bucket_count &&
                           device.get_info<sycl::info::device::local_mem_size>() >= parking_words * sizeof(uint32_t);
-// Walk each SipHash block twice instead of keeping its 64 hashes in thread-private memory. On Intel
-// reading them back costs more than the second walk (seed 49 -> 44 ms on an Arc B580); on AMD the
-// second walk costs 11 ms. Like the rest of the Intel tuning this follows the build flag; a CUDA
-// image in a combined build takes the same walk at no measured cost. NVIDIA below SM 8.0
-// (AdaptiveCpp CUDA) puts the one-pass array in a 512-byte local stack per work-item, so it walks
-// twice too (Tesla V100S 7.97 -> 8.21 g/s).
+// Walk each SipHash block twice instead of keeping its 64 hashes in thread-private memory. On Intel reading them back
+// costs more than the second walk (seed 49 -> 44 ms on an Arc B580); on AMD the second walk costs 11 ms. Like the rest
+// of the Intel tuning this follows the build flag; a CUDA image in a combined build takes the same walk at no measured
+// cost. NVIDIA below SM 8.0 (AdaptiveCpp CUDA) puts the one-pass array in a 512-byte local stack per work-item, so it
+// walks twice too (Tesla V100S 7.97 -> 8.21 g/s).
 #if defined(MOM_C29_INTEL) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
 constexpr bool seed_two_pass = true;
 #else
@@ -106,8 +102,7 @@ const sycl::event seed_event = compute_queue.submit([&](sycl::handler& handler) 
                        [=](sycl::nd_item<1> item) MOM_REQD_SG_16 MOM_SYCL_KERNEL_ARGS_RESTRICT {
     const uint32_t global_id = item.get_global_id(0);
     const uint32_t local_id = item.get_local_id(0);
-    // Store two edges of bucket `bucket_id` (the second may be the zero edge) with one 16-byte
-    // store.
+    // Store two edges of bucket `bucket_id` (the second may be the zero edge) with one 16-byte store.
     const auto store_pair = [&](const uint32_t bucket_id, const uint32_t u0, const uint32_t v0, const uint32_t u1,
                                 const uint32_t v1) {
       const uint32_t bucket_index = c29_global_atomic(acc_index_2, bucket_id).fetch_add(2);
@@ -184,8 +179,7 @@ const sycl::event seed_event = compute_queue.submit([&](sycl::handler& handler) 
       }
     }
     if (seed_parking) {
-      // Edges left without a partner in this work group; the barrier makes every slot
-      // quiescent.
+      // Edges left without a partner in this work group; the barrier makes every slot quiescent.
       item.barrier(sycl::access::fence_space::local_space);
       for (uint32_t bucket_id = local_id; bucket_id < initial_bucket_count; bucket_id += seed_local_size) {
         const uint32_t tag = parking[2 * bucket_id];

@@ -40,9 +40,8 @@ struct Uint2 {
 constexpr size_t DATA_BYTES = data_file::expected_bytes;
 static_assert(sizeof(Uint2) == 8 && DATA_BYTES % sizeof(Uint2) == 0);
 constexpr uint32_t MDIV = 80216063;
-// The bounded fixture is deliberately separate from the official dataset. It is selected only for
-// an explicit CPU or integrated-GPU correctness test; production and benchmark calls keep MDIV and
-// the verified 1.20-GiB file below.
+// The bounded fixture is deliberately separate from the official dataset. It is selected only for an explicit CPU or
+// integrated-GPU correctness test; production and benchmark calls keep MDIV and the verified 1.20-GiB file below.
 constexpr uint32_t TEST_MDIV = 4093;
 constexpr size_t TEST_DATA_BYTES = (static_cast<size_t>(TEST_MDIV) * 2 + 2) * sizeof(Uint2);
 constexpr size_t TEST_DATA_ELEMENTS = TEST_DATA_BYTES / sizeof(Uint2);

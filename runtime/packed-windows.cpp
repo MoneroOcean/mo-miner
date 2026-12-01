@@ -26,9 +26,8 @@ static unsigned sectionPages(const IMAGE_SECTION_HEADER& section) {
   return (bytes + 4095) & ~4095u;
 }
 
-// Validate the page map against the loaded PE headers, then apply each recorded range's original
-// protection and tighten any section tail beyond the original image. Any inconsistency fails
-// before or without widening protections.
+// Validate the page map against the loaded PE headers, then apply each recorded range's original protection and tighten
+// any section tail beyond the original image. Any inconsistency fails before or without widening protections.
 static bool restorePages() {
   if (momPageMap[0] != 0x504d4f4d || momPageMap[1] != 0x34393050 || momPageMap[2] != 1) return false;
   const unsigned count = momPageMap[3];

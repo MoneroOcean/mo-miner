@@ -40,12 +40,11 @@ static sycl::event search_esimd_dpasw_impl(sycl::queue& q, const Buffers& bb, ui
   constexpr int BH = pearlhash_dpasw_block_rows, BW = ER == 4 ? 128 : pearlhash_dpasw_block_columns;
   constexpr int AN = 128;
   constexpr int Tiles = ER * EC;
-  // An ESIMD kernel receives its captures in each thread's payload, and on the A770 the compiler's
-  // register placement for the K loop follows that payload: its size, the offsets of the fields
-  // read, and where the kernel first reads them. This is the v0.9.4 payload (the five pointers at
-  // their old Buffers offsets, first read after the tile coordinates), which compiles to the
-  // v0.9.4 K loop. Packing the pointers costs 0.5-1.1% there and a larger payload 3-5%, so check
-  // the A770 kernel code before changing this struct or moving its first use.
+  // An ESIMD kernel receives its captures in each thread's payload, and on the A770 the compiler's register placement
+  // for the K loop follows that payload: its size, the offsets of the fields read, and where the kernel first reads
+  // them. This is the v0.9.4 payload (the five pointers at their old Buffers offsets, first read after the tile
+  // coordinates), which compiles to the v0.9.4 K loop. Packing the pointers costs 0.5-1.1% there and a larger payload
+  // 3-5%, so check the A770 kernel code before changing this struct or moving its first use.
   struct KernelArgs {
     uint64_t reserved0[4];
     const int8_t *Ap, *Bp;

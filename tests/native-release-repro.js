@@ -286,9 +286,8 @@ test.describe("Native build reproducibility opt-in admission", () => {
       assert.throws(() => settingsFromEnvironment(env), /lowercase SHA-256/);
     }
   });
-  // The reviewed Node builtin-source pin belongs to the Linux AOT/packing producer (the CI-pinned
-  // Node), including when it emits Windows artifacts. Other hosts and Node versions still test
-  // the schema/hash guards above.
+  // The reviewed Node builtin-source pin belongs to the Linux AOT/packing producer (the CI-pinned Node), including when
+  // it emits Windows artifacts. Other hosts and Node versions still test the schema/hash guards above.
   const reviewedBuildNode = require("../runtime/native-notice-review.json").dependencies.buildNode.version;
   const skip = process.platform !== "linux" || process.version !== reviewedBuildNode;
   test("late notice body and review manifest hashes are checked against maintained review", {skip}, t => {

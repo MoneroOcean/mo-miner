@@ -45,13 +45,12 @@ constexpr unsigned bucket_capacity(unsigned buckets, unsigned deviations, unsign
 }
 
 // ---- Wagner solver memory plan. Intel oneAPI gains from 16384 super-buckets and 1024-lane groups:
-// its ~29-KiB scratch arena amortizes each bucket with fewer register-held pairs per lane. CUDA/HIP
-// instead lose materially with that geometry and retain about 8192 buckets, 1024 lanes, and a ~53-KiB
-// arena. AdaptiveCpp CUDA cannot opt a kernel into >48 KiB dynamic shared memory. Its intermediate
-// 16384-bucket geometry keeps six-sigma slot headroom and five pairs per lane in a ~29-KiB scratch
-// arena, instead of doubling the bucket launches to fit a ~16-KiB arena.
-// Four materialized levels hold the gen output and round-0..2 survivors. Round 3 filters its final
-// field in-place and emits only zero pairs, so the otherwise 0.27--0.53-GiB level-4 stream is absent.
+// its ~29-KiB scratch arena amortizes each bucket with fewer register-held pairs per lane. CUDA/HIP instead lose
+// materially with that geometry and retain about 8192 buckets, 1024 lanes, and a ~53-KiB arena. AdaptiveCpp CUDA cannot
+// opt a kernel into >48 KiB dynamic shared memory. Its intermediate 16384-bucket geometry keeps six-sigma slot headroom
+// and five pairs per lane in a ~29-KiB scratch arena, instead of doubling the bucket launches to fit a ~16-KiB arena.
+// Four materialized levels hold the gen output and round-0..2 survivors. Round 3 filters its final field in-place and
+// emits only zero pairs, so the otherwise 0.27--0.53-GiB level-4 stream is absent.
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
 constexpr unsigned RESTBITS = 11;
 constexpr unsigned BUCKBITS = COLLISION_BIT_LENGTH - RESTBITS; // 14
@@ -125,18 +124,17 @@ template <unsigned R, bool GPU_COMPACT> inline uint32_t collision_rest(const uin
   return R == 0u ? field_rest(g[0]) : stored_rest(g[0]);
 }
 
-// Progressive records carry one fewer 25-bit collision field after each round. The common level 0
-// densely packs five fields plus its 26-bit leaf index into five words. CUDA stores the five fields in
-// one aligned vector and keeps the recovery-only index in a separate stream. At L>=1 the active field's
-// high bits are the physical bucket and need not be stored; w0 combines active_low with the previous
-// (parent) bucket, followed by the remaining full-width fields. Parent pair IDs are reconstructed only
+// Progressive records carry one fewer 25-bit collision field after each round. The common level 0 densely packs five
+// fields plus its 26-bit leaf index into five words. CUDA stores the five fields in one aligned vector and keeps the
+// recovery-only index in a separate stream. At L>=1 the active field's high bits are the physical bucket and need not
+// be stored; w0 combines active_low with the previous (parent) bucket, followed by the remaining full-width fields.
+// Parent pair IDs are reconstructed only
 // for the handful of final zero nodes, avoiding both the old multi-GiB tree stream and 26 tree bits in
-// every survivor.
-// Intel and HIP use the natural {5,4,3,2,1} shape. Intel's heavy level-1 scatter must be emitted as
-// one explicit 16-byte vector store: four scalar stores at the same stride are pathological on Xe.
-// CUDA keeps aligned 16-byte records through level 2 and the natural 8-byte level 3 used by the
-// final collision round. Physical 16-slot tiling below retains aligned transactions without the
-// cache-alias penalty previously seen with dense late records in bucket-major order.
+// every survivor. Intel and HIP use the natural {5,4,3,2,1} shape. Intel's heavy level-1 scatter must be emitted as one
+// explicit 16-byte vector store: four scalar stores at the same stride are pathological on Xe. CUDA keeps aligned
+// 16-byte records through level 2 and the natural 8-byte level 3 used by the final collision round. Physical 16-slot
+// tiling below retains aligned transactions without the cache-alias penalty previously seen with dense late records in
+// bucket-major order.
 constexpr unsigned level_fields(unsigned L) { return NLEVELS - L; } // 5,4,3,2,1
 #if !defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_HAS_HIP) && !defined(MOM_SYCL_ADAPTIVECPP)
 constexpr unsigned LEVEL_U32_TBL[NLEVELS] = {5, 4, 3, 2, 1};

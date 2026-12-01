@@ -344,11 +344,10 @@ inline bool make_bucket_root_unordered(const InputRecord& a, const InputRecord& 
   return true;
 }
 
-// Level zero is written directly into the selected bucket arena. Counts are reservation counts,
-// not just stored counts: a slot at or beyond the bounded capacity is never written, and the
-// separate overflow counter records every dropped row for a safe retry/scheduler decision. Session
-// arenas are separate allocations and its counter pointers are disjoint slices, which permits the
-// kernel argument restrict promise below.
+// Level zero is written directly into the selected bucket arena. Counts are reservation counts, not just stored counts:
+// a slot at or beyond the bounded capacity is never written, and the separate overflow counter records every dropped
+// row for a safe retry/scheduler decision. Session arenas are separate allocations and its counter pointers are
+// disjoint slices, which permits the kernel argument restrict promise below.
 template <typename Spec, typename Layout> class GenerateBucketedKernel;
 template <typename Spec, typename Layout>
 inline sycl::event submit_generation_bucketed(sycl::queue& queue, const std::uint64_t* device_midstate,

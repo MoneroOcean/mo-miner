@@ -226,10 +226,9 @@ const vectors = [
     expected: "ok",
   },
   {
-    // KarlsenHashV2 (FishHashPlus): same 4.6 GB FishHash DAG, folded index derivation + plain-BLAKE3
-    // wrapping. 80-byte Kaspa blob, 8-byte LE nonce at offset 72. From
-    // the authoritative rusty-karlsen test_khashv2 vector (prePow=0x2a*32, ts=5435345234, nonce=432432432).
-    // dev gpu1*[intensity=1]: lazy DAG recompute, one nonce.
+    // KarlsenHashV2 (FishHashPlus): same 4.6 GB FishHash DAG, folded index derivation + plain-BLAKE3 wrapping. 80-byte
+    // Kaspa blob, 8-byte LE nonce at offset 72. From the authoritative rusty-karlsen test_khashv2 vector
+    // (prePow=0x2a*32, ts=5435345234, nonce=432432432). dev gpu1*[intensity=1]: lazy DAG recompute, one nonce.
     name: "karlsenhashv2 gpu1*[intensity=1]",
     gpu: true,
     syclCpu: true,
@@ -312,8 +311,7 @@ const vectors = [
   {
     // Authoritative XELIS xelis-hash V3 Rust reference vector: src/v3.rs::test_verify_output
     // (https://github.com/xelis-project/xelis-hash/blob/master/src/v3.rs). The 112 input bytes are
-    // copied verbatim; bytes 40..47 are 19865a6b746eec35 (big-endian serialization of nonce
-    // 0x19865a6b746eec35).
+    // copied verbatim; bytes 40..47 are 19865a6b746eec35 (big-endian serialization of nonce 0x19865a6b746eec35).
     name: "xelishashv3 gpu1*[intensity=1]",
     gpu: true,
     syclCpu: true,

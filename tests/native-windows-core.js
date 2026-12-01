@@ -154,9 +154,8 @@ function objectGraph(makefile) {
 
 /** @param {string} makefile @returns {string} */
 function semanticMakefile(makefile) {
-  // GYP orders generic suffix rules by the union of all generated targets. Adding the opt-in
-  // static target can therefore reorder those recipes without changing mom's sources, flags,
-  // dependencies, or link rule.
+  // GYP orders generic suffix rules by the union of all generated targets. Adding the opt-in static target can
+  // therefore reorder those recipes without changing mom's sources, flags, dependencies, or link rule.
   return makefile.replace(/\n\$\(obj\)\.\$\(TOOLSET\)\/\$\(TARGET\)\/%.o: [^\n]+\n\t@\$\(call do_cmd,[^\n]+\n/g, "\n");
 }
 

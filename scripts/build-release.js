@@ -11,11 +11,7 @@ const {hasExactBuildFields, containsBuildPath, fileHash, readBuildJsonSnapshot, 
 const repo = path.resolve(__dirname, "..");
 const version = require("../package.json").version;
 
-/**
- * @param {NodeJS.Platform} platform
- * @param {boolean} [packageOnly]
- * @param {string} [releaseVersion]
- */
+/** @param {NodeJS.Platform} platform @param {boolean} [packageOnly] @param {string} [releaseVersion] */
 function engineeringArchiveCommands(platform, packageOnly = false, releaseVersion = version) {
   const scripts = path.join(repo, "scripts");
   if (platform === "linux") {

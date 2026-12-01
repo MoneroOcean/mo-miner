@@ -35,9 +35,8 @@ inline unsigned dpas_width(const sycl::device& device) {
   throw std::string("Cannot determine Intel DPAS execution width");
 }
 
-// Preserve the shared 8x16 accumulator and 32x16 VNNI input layout. Xe-HPG has
-// eight DPAS columns, whereas Xe-HPC/Xe2 has sixteen; a wider simd argument does
-// not make the hardware execute a wider instruction.
+// Preserve the shared 8x16 accumulator and 32x16 VNNI input layout. Xe-HPG has eight DPAS columns, whereas Xe-HPC/Xe2
+// has sixteen; a wider simd argument does not make the hardware execute a wider instruction.
 template <unsigned Width>
 SYCL_ESIMD_FUNCTION inline esimd::simd<int32_t, 128>
 dpas_8x16x32(esimd::simd<int32_t, 128> accumulator, esimd::simd<int8_t, 512> b, esimd::simd<int8_t, 256> a) {

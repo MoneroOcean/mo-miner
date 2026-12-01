@@ -36,12 +36,11 @@ constexpr uint32_t MEOWCOIN_MEOWPOW[15] = {
     0x0000004F, 0x00000057, 0x00000050, 0x0000004F, 0x00000057  // O W P O W
 };
 
-// FiroPow uses the chfast/ethash (EIP-1057) dataset sizing, NOT the classic Ethereum sizing baked
-// into data_sizes.h (which KawPoW/Ravencoin uses). The light CACHE sizing is identical between the
-// two (so cache_sizes[epoch] + ethash_get_seedhash + ethash_compute_cache_nodes are reused), but the
-// full DATASET is larger: init 1.5 GiB (vs 1 GiB), growth 8 MiB/epoch, num_items = largest prime
-// <= init/128 + epoch*growth/128, then *128 bytes. The DAG-gen kernel and search are otherwise
-// identical -- only the node count (and thus the search modulus) changes.
+// FiroPow uses the chfast/ethash (EIP-1057) dataset sizing, NOT the classic Ethereum sizing baked into data_sizes.h
+// (which KawPoW/Ravencoin uses). The light CACHE sizing is identical between the two (so cache_sizes[epoch] +
+// ethash_get_seedhash + ethash_compute_cache_nodes are reused), but the full DATASET is larger: init 1.5 GiB (vs 1
+// GiB), growth 8 MiB/epoch, num_items = largest prime <= init/128 + epoch*growth/128, then *128 bytes. The DAG-gen
+// kernel and search are otherwise identical -- only the node count (and thus the search modulus) changes.
 constexpr int FIRO_FULL_DATASET_INIT_ITEMS = ((1 << 30) + (1 << 29)) / 128; // 12582912 (1.5 GiB)
 constexpr int FIRO_FULL_DATASET_GROWTH_ITEMS = (1 << 23) / 128;             // 65536 per epoch
 // EvrProgPow uses the SAME chfast/EIP-1057 prime sizing but a 3 GiB init (confirmed against the

@@ -1,5 +1,4 @@
-// Copyright GNU GPLv3 (c) 2026 MoneroOcean
-// Host-only regression for cached PearlHash Merkle leaves.
+// Copyright GNU GPLv3 (c) 2026 MoneroOcean Host-only regression for cached PearlHash Merkle leaves.
 #include <algorithm>
 #include <array>
 #include <cstdint>

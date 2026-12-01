@@ -1,15 +1,14 @@
 // Copyright GNU GPLv3 (c) 2023-2026 MoneroOcean <support@moneroocean.stream>
 //
-// PearlHash (PRL) NoisyGEMM proof-of-useful-work GPU search kernel (SYCL / Level-Zero).
-// Per seed: counter-RNG A/B -> keyed-BLAKE3 commitment roots -> sparse low-rank noise -> noised
-// int8 A'*B' XMX GEMM tiles -> per-16x16-tile XOR/rotl13 transcript -> keyed-BLAKE3 jackpot vs
-// target. Current certificate V3 binds each raw Merkle root to its matrix dimension before the
-// shared salted-noise chain and requires rank >= 128; older certificates are intentionally rejected.
-// On a win the host builds the pool PlainProof (with raw Merkle openings) directly.
+// PearlHash (PRL) NoisyGEMM proof-of-useful-work GPU search kernel (SYCL / Level-Zero). Per seed: counter-RNG A/B ->
+// keyed-BLAKE3 commitment roots -> sparse low-rank noise -> noised int8 A'*B' XMX GEMM tiles -> per-16x16-tile
+// XOR/rotl13 transcript -> keyed-BLAKE3 jackpot vs target. Current certificate V3 binds each raw Merkle root to its
+// matrix dimension before the shared salted-noise chain and requires rank >= 128; older certificates are intentionally
+// rejected. On a win the host builds the pool PlainProof (with raw Merkle openings) directly.
 //
-// A/B are never materialized (they are regenerated from the counter-RNG inside each consumer),
-// the commitment Merkle tree is reduced in parallel, and the search uses a PEARLHASH_HR x
-// PEARLHASH_NTILE register tile with software-pipelined B loads.
+// A/B are never materialized (they are regenerated from the counter-RNG inside each consumer), the commitment Merkle
+// tree is reduced in parallel, and the search uses a PEARLHASH_HR x PEARLHASH_NTILE register tile with
+// software-pipelined B loads.
 
 #include <sycl/sycl.hpp>
 #include "../lib-internal.h"
@@ -227,9 +226,8 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
   if (!native_int8_route && cuda_jit) cuda_native_int8_route = st.cuda.ensure(q, b, m, n, k, rank);
 #endif
   native_int8_route = native_int8_route || cuda_native_int8_route;
-  // The pair kernel is the rank-128 native CUDA candidate. A JIT decline leaves
-  // this false before roots/noise/key derivation, so the existing contiguous
-  // path remains the complete fallback with its original protocol bytes.
+  // The pair kernel is the rank-128 native CUDA candidate. A JIT decline leaves this false before roots/noise/key
+  // derivation, so the existing contiguous path remains the complete fallback with its original protocol bytes.
   const bool compact_mode = cuda_native_int8_route && st.cuda.compact;
   // A declined compiler must leave the portable key, target and proof geometry
   // intact. Never carry the compact pattern across an unavailable JIT route.
@@ -510,9 +508,8 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
   }
   // Each captured tile is a separate share; winners beyond the kept slots are dropped.
   const int winners = std::min(b.result->found, kPearlhashWinners);
-  // Compact trees are mutable state. Serialize under the existing state
-  // mutex; only immutable bytes may survive unlock or be reused on retries.
-  // Other routes keep their original lazy leaf snapshot.
+  // Compact trees are mutable state. Serialize under the existing state mutex; only immutable bytes may survive unlock
+  // or be reused on retries. Other routes keep their original lazy leaf snapshot.
   g_pf.seed = b.result->seed;
   g_pf.b_seed = pair_dist8 ? (reuse_fixed_b ? prior_fixed_b_seed : attempt_seed) : attempt_seed;
   for (int i = 0; i < winners; ++i) {

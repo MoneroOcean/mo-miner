@@ -59,13 +59,12 @@ struct State {
 #endif
   std::mutex mutex;
 
-  // Background prebuild of the next height's table was tried three ways and measured
-  // slower than the synchronous rebuild it replaces on Xe2/GuC (B580, 2026-06): a second
-  // queue is timesliced against mining whether paced, flat-out or priority_low (mining
-  // drops to 50%/15%/starved-builder respectively), and fusing builder workgroups into the
-  // mix kernel halves its occupancy through shared register allocation (~2x the slices'
-  // GPU cost). The prehash's GPU-seconds cannot co-execute with mining on this hardware,
-  // so the cheapest place to pay them is one concentrated rebuild per height.
+  // Background prebuild of the next height's table was tried three ways and measured slower than the synchronous
+  // rebuild it replaces on Xe2/GuC (B580, 2026-06): a second queue is timesliced against mining whether paced, flat-out
+  // or priority_low (mining drops to 50%/15%/starved-builder respectively), and fusing builder workgroups into the mix
+  // kernel halves its occupancy through shared register allocation (~2x the slices' GPU cost). The prehash's
+  // GPU-seconds cannot co-execute with mining on this hardware, so the cheapest place to pay them is one concentrated
+  // rebuild per height.
 
   // Bind launch policy to one device; portable builds use buffers instead of shared USM.
   explicit State(const std::string& dev_str)
@@ -183,9 +182,8 @@ struct State {
     }
   }
 
-  // Recompute a sample of the freshly built table with the reference digest and throw on
-  // any difference: the fast build kernel folds the constant pad, and a silently wrong
-  // table would invalidate every share until the next block.
+  // Recompute a sample of the freshly built table with the reference digest and throw on any difference: the fast build
+  // kernel folds the constant pad, and a silently wrong table would invalidate every share until the next block.
   void verify_table(const uint32_t height, const uint32_t n_len) {
     const unsigned mode = autolykos_table_verify_mode();
     if (!mode) return;

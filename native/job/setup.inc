@@ -32,9 +32,8 @@ static randomx_flags get_rx_vm_flags(const std::string& algo, const bool is_rx_j
   return static_cast<randomx_flags>(rx_flags);
 }
 
-// Embed this worker's first single-blob batch start, base + m_thread_id * m_batch, and return the
-// next batch start. Throws when the first batch leaves the counter range or the pool-owned
-// (NiceHash) prefix bits while mining.
+// Embed this worker's first single-blob batch start, base + m_thread_id * m_batch, and return the next batch start.
+// Throws when the first batch leaves the counter range or the pool-owned (NiceHash) prefix bits while mining.
 template <typename UInt> UInt Core::first_blob_batch(const UInt base, const bool big_endian) {
   const UInt mask = static_cast<UInt>(m_nicehash_mask);
   UInt first = static_cast<UInt>(base + static_cast<UInt>(m_thread_id) * m_batch), last = 0;
@@ -45,10 +44,9 @@ template <typename UInt> UInt Core::first_blob_batch(const UInt base, const bool
   return next_nonce_after_batch(first, m_batch, 1, m_nonce_step, mask);
 }
 
-// Lay out this worker's first generic multi-lane batch: lane i stores the big-endian nonce
-// first + i * m_nonce_step, where first = base + m_thread_id * nonce_unit keeps the NiceHash
-// prefix bits of the job blob `input`. Returns the next batch start; throws when the first batch
-// already leaves the worker's range while mining.
+// Lay out this worker's first generic multi-lane batch: lane i stores the big-endian nonce first + i * m_nonce_step,
+// where first = base + m_thread_id * nonce_unit keeps the NiceHash prefix bits of the job blob `input`. Returns the
+// next batch start; throws when the first batch already leaves the worker's range while mining.
 template <typename UInt> UInt Core::first_lane_batch(const UInt base, uint8_t* const input, const unsigned nonce_unit) {
   const UInt mask = static_cast<UInt>(m_nicehash_mask);
   UInt first = static_cast<UInt>(base + static_cast<UInt>(m_thread_id * nonce_unit));
@@ -63,13 +61,12 @@ template <typename UInt> UInt Core::first_lane_batch(const UInt base, uint8_t* c
   return next_nonce_after_batch(first, m_batch, m_nonce_step, static_cast<uint64_t>(m_batch) * m_nonce_step, mask);
 }
 
-// Validate a job/bench/test message and switch the worker to it. Key and layout validation runs
-// before any state changes, so such a rejection keeps the previous job running. A same-input
-// retarget only refreshes submit metadata and keeps the search position. Otherwise the previous
-// function is stopped first (clear_fn, new m_job_ref), buffers are rebuilt only where the device,
-// batch or memory shape changed, fn_extra_setup installs the job's target and ids, and the first
-// nonces are prepared; failures after the stop leave the loop idle and replace_job() reports the
-// old job's progress.
+// Validate a job/bench/test message and switch the worker to it. Key and layout validation runs before any state
+// changes, so such a rejection keeps the previous job running. A same-input retarget only refreshes submit metadata and
+// keeps the search position. Otherwise the previous function is stopped first (clear_fn, new m_job_ref), buffers are
+// rebuilt only where the device, batch or memory shape changed, fn_extra_setup installs the job's target and ids, and
+// the first nonces are prepared; failures after the stop leave the loop idle and replace_job() reports the old job's
+// progress.
 void Core::set_job(const JobMode mode, const MessageValues& v, std::function<void(void)> fn_extra_setup) {
   if (!v.contains("dev")) throw std::string("Missing dev job key");
   if (!v.contains("algo")) throw std::string("Missing algo job key");

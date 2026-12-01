@@ -172,10 +172,9 @@ function artifactAddon(key, platform) {
   return artifact[platform === "win32" ? "win32" : "linux"];
 }
 
-// The algorithms output is user-facing and annotates each GPU job with the selected backend. Callers that
-// feed a reported job back to mom must remove that annotation first; otherwise mom would append it
-// again and eventually hand an invalid device string such as gpu1*[intensity=8]:auto[sycl]:auto[sycl] to a
-// worker.
+// The algorithms output is user-facing and annotates each GPU job with the selected backend. Callers that feed a
+// reported job back to mom must remove that annotation first; otherwise mom would append it again and eventually hand
+// an invalid device string such as gpu1*[intensity=8]:auto[sycl]:auto[sycl] to a worker.
 /** @param {unknown} value */
 function parseReportedAlgoParam(value) {
   if (typeof value !== "string") {throw new Error("Reported algorithm parameters must be a string");}
@@ -443,11 +442,10 @@ function workerEnv(algo, env = process.env, platform = process.platform, request
   const explicitBackend = validateBackend(requestedBackend);
   const backend = explicitBackend === "auto" ? selected.backend : explicitBackend;
   const genericBackend = genericBackends.has(backend);
-  // Intel's tuned fat image contains ESIMD/DPAS code that XeLP cannot even link when an unrelated
-  // generic kernel is requested. An explicit different generic transport therefore uses the
-  // standards-only artifact. Keep auto on the measured policy compiler, including cn/gpu's oneAPI
-  // OpenCL path. NexaPoW's explicit NVIDIA SYCL path uses the generic AdaptiveCpp image because the
-  // DPC++ image intentionally contains its NVPTX-tuned field representation.
+  // Intel's tuned fat image contains ESIMD/DPAS code that XeLP cannot even link when an unrelated generic kernel is
+  // requested. An explicit different generic transport therefore uses the standards-only artifact. Keep auto on the
+  // measured policy compiler, including cn/gpu's oneAPI OpenCL path. NexaPoW's explicit NVIDIA SYCL path uses the
+  // generic AdaptiveCpp image because the DPC++ image intentionally contains its NVPTX-tuned field representation.
   const genericFallback = explicitBackend !== "auto" && genericBackend &&
     backend !== selected.backend && (gpu === "intel" || gpu === "opencl");
   const nvidiaNexaPortable = algo === "nexapow" && gpu === "nvidia" &&
@@ -534,11 +532,10 @@ function runtimeSearchPathEnv(libDir, key, gpu, platform, env) {
         .filter(Boolean).join(path.delimiter),
     };
   }
-  // Windows loads compiler runtimes and AdaptiveCpp backend-plugin dependencies through PATH.
-  // Keep the selected worker ahead of the shared package root so same-named oneAPI/DPC++/ACPP
-  // DLLs cannot cross-load when policy switches compiler for the next algorithm.
-  // Use the inherited key as enumerated, like helper.js normalizeWindowsPathKey: Windows environments
-  // answer hasOwn("Path") for an inherited "PATH" too, and a second spelling would sit beside it.
+  // Windows loads compiler runtimes and AdaptiveCpp backend-plugin dependencies through PATH. Keep the selected worker
+  // ahead of the shared package root so same-named oneAPI/DPC++/ACPP DLLs cannot cross-load when policy switches
+  // compiler for the next algorithm. Use the inherited key as enumerated, like helper.js normalizeWindowsPathKey:
+  // Windows environments answer hasOwn("Path") for an inherited "PATH" too, and a second spelling would sit beside it.
   const pathKey = Object.keys(env).find((name) => name.toLowerCase() === "path") || "PATH";
   return {
     [pathKey]: [libDir, path.join(libDir, "hipSYCL"), sharedRuntime, env[pathKey]].filter(Boolean).join(path.delimiter),

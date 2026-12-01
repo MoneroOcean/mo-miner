@@ -188,9 +188,8 @@ static void update_str2dev(const bool verbose = false) try {
           if (verbose) { std::cout << "Found unsupported " << platform_name << " GPU platform device" << std::endl; }
           continue;
         }
-        // The process selects one execution API before loading this addon. Keep the public device
-        // identity API-neutral; if a caller exposes duplicate APIs anyway, prefer Level Zero over
-        // OpenCL for the canonical entry.
+        // The process selects one execution API before loading this addon. Keep the public device identity API-neutral;
+        // if a caller exposes duplicate APIs anyway, prefer Level Zero over OpenCL for the canonical entry.
         const auto [entry, added] = str2dev.try_emplace(identity->second, device);
         if (!added && sycl_is_level_zero_gpu(device)) entry->second = device;
       }

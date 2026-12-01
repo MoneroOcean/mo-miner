@@ -47,14 +47,13 @@ static bool proof_lists(const ProofAxis& rows, const ProofAxis& cols, int row, i
   return true;
 }
 
-// ---- PlainProof construction on the host (the pool submission for a winning tile) ----
-// On a winning tile the server builds the pool submission itself: it regenerates the A / Bt byte
-// streams from the counter-RNG, builds the keyed-BLAKE3 Merkle trees, opens the selected rows
-// (A) and columns (Bt), bincode-serializes and base64-encodes. Mirrors pearl-blake3 merkle.rs and is
-// byte-identical to the pool's raw-root proof format. Certificate V3 changes only the noise-seed
-// commitment chain, not these serialized roots. Runs once per found
-// share. CHUNK=1024; leaves use non-root chunk_cv, while the root combines the retained top
-// layer with ROOT set. Odd carries preserve the canonical left-power-of-two tree.
+// ---- PlainProof construction on the host (the pool submission for a winning tile) ---- On a winning tile the server
+// builds the pool submission itself: it regenerates the A / Bt byte streams from the counter-RNG, builds the
+// keyed-BLAKE3 Merkle trees, opens the selected rows (A) and columns (Bt), bincode-serializes and base64-encodes.
+// Mirrors pearl-blake3 merkle.rs and is byte-identical to the pool's raw-root proof format. Certificate V3 changes only
+// the noise-seed commitment chain, not these serialized roots. Runs once per found share. CHUNK=1024; leaves use
+// non-root chunk_cv, while the root combines the retained top layer with ROOT set. Odd carries preserve the canonical
+// left-power-of-two tree.
 using CV = std::array<uint8_t, 32>;
 // Regenerate leaf `leaf` (1024 bytes, zero-padded) of A ('A') or Bt ('B') from the seed RNG.
 static size_t gen_leaf(char which, uint32_t seed, size_t leaf, int m, int n, int k, uint8_t out[1024],

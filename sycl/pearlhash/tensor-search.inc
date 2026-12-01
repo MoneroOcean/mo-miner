@@ -1,9 +1,8 @@
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
 // ---- NVIDIA below SM 8.0 (AdaptiveCpp CUDA worker) ----
 
-// These GPUs have 2.75-6 MiB of L2: visiting 16x16-tile blocks keeps both matrix panels resident.
-// Diagnostic: MOM_PEARLHASH_CU_BLK sets the block size in tiles; 0 or a malformed value
-// disables it.
+// These GPUs have 2.75-6 MiB of L2: visiting 16x16-tile blocks keeps both matrix panels resident. Diagnostic:
+// MOM_PEARLHASH_CU_BLK sets the block size in tiles; 0 or a malformed value disables it.
 static int pearlhash_cuda_legacy_cache_block() {
   unsigned long configured = 0;
   if (mom_parse_env_ulong("MOM_PEARLHASH_CU_BLK", configured) &&
@@ -20,13 +19,12 @@ struct alignas(16) PearlWords4 {
   uint32_t w[4];
 };
 
-// SM 7.x Tensor Core search. One 128-item group computes a 64x64 block of sixteen 16x16 proof tiles
-// and each warp owns a 2x2 grid of them. Every 64-deep stage copies the block's A' rows and B'
-// columns once into shared 16x16 depth tiles, so the four warps share each panel; one tile per warp
-// re-read both panels from L2 per tile and stayed near a tenth of Volta's Tensor Core rate.
-// Turing and newer multiply the int8 limbs. Volta multiplies exact FP16 copies and accumulates each
-// rank chunk in FP32 (at most rank * 2^14 <= 2^24 in magnitude) before adding it to the 32-bit
-// cells. An unknown JIT target computes the same chunks with exact DP4A from the int8 tiles.
+// SM 7.x Tensor Core search. One 128-item group computes a 64x64 block of sixteen 16x16 proof tiles and each warp owns
+// a 2x2 grid of them. Every 64-deep stage copies the block's A' rows and B' columns once into shared 16x16 depth tiles,
+// so the four warps share each panel; one tile per warp re-read both panels from L2 per tile and stayed near a tenth of
+// Volta's Tensor Core rate. Turing and newer multiply the int8 limbs. Volta multiplies exact FP16 copies and
+// accumulates each rank chunk in FP32 (at most rank * 2^14 <= 2^24 in magnitude) before adding it to the 32-bit cells.
+// An unknown JIT target computes the same chunks with exact DP4A from the int8 tiles.
 constexpr int kPearlTensorBlock = 64, kPearlTensorDepth = 64;
 
 static bool pearlhash_tensor_search_supports(const Buffers& b, const int m, const int n, const int k, const int rank) {

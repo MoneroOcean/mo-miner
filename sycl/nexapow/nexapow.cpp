@@ -1,13 +1,11 @@
-// Copyright GNU GPLv3 (c) 2026 MoneroOcean <support@moneroocean.stream>
-// NexaPow/Echelon portable SYCL search.
+// Copyright GNU GPLv3 (c) 2026 MoneroOcean <support@moneroocean.stream> NexaPow/Echelon portable SYCL search.
 //
 // Work blob ABI:
 //   40 bytes: [0..31] header hash, [32..39] miner nonce
 //   44 bytes: [0..31] header hash, [32..35] fixed extranonce, [36..43] miner nonce
 //   48 bytes: [0..31] header hash, [32..39] fixed extranonce, [40..47] miner nonce
-// All fields are in display/big-endian order.
-// `target` and the returned hash are also display/big-endian. `pnonce` carries the 64-bit miner
-// nonce; the fixed Echelon prefix, when present, remains separate in the work blob.
+// All fields are in display/big-endian order. `target` and the returned hash are also display/big-endian. `pnonce`
+// carries the 64-bit miner nonce; the fixed Echelon prefix, when present, remains separate in the work blob.
 //
 // Performance/portability notes:
 // - The capacity-selected 7-GiB table raised B580 from 19.65 to 21.27 MH/s on Linux and from 18.60

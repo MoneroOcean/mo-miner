@@ -21,8 +21,7 @@ namespace mom_zelhash {
 // clang-format on
 
 #if defined(MOM_EQ_ALIGNED_GPU_RECORDS)
-// Record arithmetic uses the exact source body; this scalar boundary does not prove vector
-// lowering.
+// Record arithmetic uses the exact source body; this scalar boundary does not prove vector lowering.
 inline void store_aligned_u32x4(uint32_t* out, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
   out[0] = a;
   out[1] = b;

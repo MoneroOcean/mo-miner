@@ -18,19 +18,16 @@ static size_t checked_chunk_count(const size_t bytes, const char* const name) {
   return chunks;
 }
 
-// --- IGC multi-accumulator codegen workaround -------------------------------
-// Holding several joint_matrix accumulator fragments live in a C-array and
-// iterating over that array with a plain `for` / `#pragma unroll` miscompiles on
-// the Intel oneAPI 2026.0 stack for Battlemage/Xe2 (Arc B580): the program JITs
-// cleanly but aborts at runtime with UR_RESULT_ERROR_DEVICE_LOST. The defect is
+// --- IGC multi-accumulator codegen workaround ------------------------------- Holding several joint_matrix accumulator
+// fragments live in a C-array and iterating over that array with a plain `for` / `#pragma unroll` miscompiles on the
+// Intel oneAPI 2026.0 stack for Battlemage/Xe2 (Arc B580): the program JITs cleanly but aborts at runtime with
+// UR_RESULT_ERROR_DEVICE_LOST. The defect is
 //   https://github.com/intel/llvm/issues/21409
-// ("the pragma unroll is not doing what is expected" over an array of matrix
-// fragments). It is gated by the host icpx -O2 SPIR-V shape (not the IGC JIT
-// level), is non-monotonic in fragment count (NTILE 2/3 crash, 1/4/6/8 ran), and
-// still reproduces on nightly-2026-06-12. The fix from #21409 is to replace the
-// loop with a C++17 fold-expression manual unroll, which generates correct code at every
-// NTILE; MU<N>(f) below is exactly that and is used for every loop that touches
-// the accumulator-fragment array. Do NOT turn these back into a `for` loop.
+// ("the pragma unroll is not doing what is expected" over an array of matrix fragments). It is gated by the host icpx
+// -O2 SPIR-V shape (not the IGC JIT level), is non-monotonic in fragment count (NTILE 2/3 crash, 1/4/6/8 ran), and
+// still reproduces on nightly-2026-06-12. The fix from #21409 is to replace the loop with a C++17 fold-expression
+// manual unroll, which generates correct code at every NTILE; MU<N>(f) below is exactly that and is used for every loop
+// that touches the accumulator-fragment array. Do NOT turn these back into a `for` loop.
 template <class T, T... I, class F> static inline void mu_impl(std::integer_sequence<T, I...>, F&& f) {
   (f(std::integral_constant<T, I>{}), ...);
 }
@@ -83,9 +80,8 @@ static inline void dev_randHash(int index, const uint8_t* seed32, const uint8_t*
   b3(mb, 64, key32, out);
 }
 
-// Winning tiles kept per attempt. Each distinct tile is a separate pool share, so a search keeps
-// counting after the first win; `found` may exceed the slots, and later winners are dropped.
-// The JIT kernels mirror this layout exactly.
+// Winning tiles kept per attempt. Each distinct tile is a separate pool share, so a search keeps counting after the
+// first win; `found` may exceed the slots, and later winners are dropped. The JIT kernels mirror this layout exactly.
 constexpr int kPearlhashWinners = 4;
 struct Winner {
   uint32_t row, col;
@@ -435,9 +431,8 @@ static void prepare_noise_cpu(const Buffers& B, int m, int n, int k, int rank) {
 }
 #endif
 
-// Inverse of the CUTE SM80 K32 fragment map used by the unified rank-128 CUDA
-// payload. Every logical 64x32 tile remains 2048 bytes and every destination
-// expression is size_t so the full B operand may end exactly at 2^32 bytes.
+// Inverse of the CUTE SM80 K32 fragment map used by the unified rank-128 CUDA payload. Every logical 64x32 tile remains
+// 2048 bytes and every destination expression is size_t so the full B operand may end exactly at 2^32 bytes.
 template <bool IsA> static inline size_t nvidia_vector128_offset(size_t row, size_t depth, int k) {
   const size_t lane = 4U * (row & 7U) + ((depth >> 2U) & 3U);
   const size_t word = IsA ? ((row & 63U) >> 4U) * 4U + ((depth >> 4U) & 1U) * 2U + ((row >> 3U) & 1U)

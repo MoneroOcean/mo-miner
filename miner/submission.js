@@ -94,11 +94,10 @@ function equihashSubmitParams(pool, job, value) {
   return [pool.login, job.job_id, hexWithoutPrefix(job.ntime), equihashNonce2(job, value.nonce), solution];
 }
 
-// Wallet and worker for the PearlHash and XELIS mining.authorize (XELIS submits repeat the worker,
-// and pools may bind them to the authorized name). Both coins use bech32 addresses ("prl1...",
-// "xel:..."), which contain no dot, so the first dot ends the wallet and a dotted worker name stays
-// whole. A configured worker wins over the login's suffix; "mom" is the last resort. A leading dot
-// is not a separator: it would leave an empty wallet.
+// Wallet and worker for the PearlHash and XELIS mining.authorize (XELIS submits repeat the worker, and pools may bind
+// them to the authorized name). Both coins use bech32 addresses ("prl1...", "xel:..."), which contain no dot, so the
+// first dot ends the wallet and a dotted worker name stays whole. A configured worker wins over the login's suffix;
+// "mom" is the last resort. A leading dot is not a separator: it would leave an empty wallet.
 /** @param {Pick<PoolConfig, "login" | "worker">} pool @returns {{wallet: string, worker: string}} */
 function loginWorker(pool) {
   const separator = pool.login.indexOf(".");

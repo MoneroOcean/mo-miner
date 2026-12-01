@@ -2,9 +2,8 @@
 
 module.exports = [
   {
-    // Keep the bounded CPU fixture for standards-only SYCL coverage. Windows CUDA can spend
-    // minutes in this synthetic initialization path; the following recorded mainnet share is the
-    // representative GPU correctness test.
+    // Keep the bounded CPU fixture for standards-only SYCL coverage. Windows CUDA can spend minutes in this synthetic
+    // initialization path; the following recorded mainnet share is the representative GPU correctness test.
     name: "kawpow gpu1*[intensity=1] height 0",
     gpu: true,
     syclCpu: true,

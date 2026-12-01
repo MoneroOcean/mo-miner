@@ -1,10 +1,9 @@
 "use strict";
 
-// Cross-build the maintained JavaScript controller and its original C++ host for Windows.
-// This is deliberately a build-only lane: it never executes the PE or publishes an archive.
-// An explicit application descriptor adds source-bound Core/all GPU graphs to the same host
-// recipe. Every tool, SDK root, library and import-library path comes from
-// the caller's descriptor; the audit cache is not a default and is never discovered here.
+// Cross-build the maintained JavaScript controller and its original C++ host for Windows. This is deliberately a
+// build-only lane: it never executes the PE or publishes an archive. An explicit application descriptor adds
+// source-bound Core/all GPU graphs to the same host recipe. Every tool, SDK root, library and import-library path comes
+// from the caller's descriptor; the audit cache is not a default and is never discovered here.
 const fs = require("node:fs");
 const path = require("node:path");
 const tls = require("node:tls");

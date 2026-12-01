@@ -288,13 +288,12 @@ module.exports = ({
     return {...common, blob: header + extraNonce + "00".repeat(8), nbits, ntime, nonceoffset: 40};
   }
 
-  // Build a ZIP-301 Equihash job from mining.notify. The 8 notify fields go straight
-  // into the 140-byte Zcash header at the fixed offsets (prev/merkle/reserved already in header byte
-  // order -- concat directly, NO reversal); the 32-byte nonce at offset 108 starts as nonce1 (the
-  // subscribe extranonce prefix) followed by a zero nonce2 region the solver fills. The solver's 8-byte
-  // search counter is written at nonceoffset = 108 + nonce1_len so it lands inside nonce2, never
-  // clobbering the pool's fixed nonce1 prefix. Notify params: [job_id, version(LE 8hex),
-  // prevhash(64), merkleroot(64), reserved(64), time(8), bits(8), clean].
+  // Build a ZIP-301 Equihash job from mining.notify. The 8 notify fields go straight into the 140-byte Zcash header at
+  // the fixed offsets (prev/merkle/reserved already in header byte order -- concat directly, NO reversal); the 32-byte
+  // nonce at offset 108 starts as nonce1 (the subscribe extranonce prefix) followed by a zero nonce2 region the solver
+  // fills. The solver's 8-byte search counter is written at nonceoffset = 108 + nonce1_len so it lands inside nonce2,
+  // never clobbering the pool's fixed nonce1 prefix. Notify params: [job_id, version(LE 8hex), prevhash(64),
+  // merkleroot(64), reserved(64), time(8), bits(8), clean].
   /** @param {PoolConfig} pool @param {ArrayPoolMessage} json @returns {PoolJob | null} */
   function equihashNotifyJob(pool, json) {
     const p = json.params;
@@ -475,10 +474,7 @@ module.exports = ({
     return !("error" in json && json.error !== null) && isObject(json.result) && Object.hasOwn(json.result, "job");
   }
 
-  /**
-   * @param {PoolMessage} json
-   * @returns {json is PoolMessage & {result: UnknownRecord & {job: UnknownRecord}}}
-   */
+  /** @param {PoolMessage} json @returns {json is PoolMessage & {result: UnknownRecord & {job: UnknownRecord}}} */
   function isLoginJob(json) {return isObject(json.result) && isObject(json.result["job"]);}
 
   /** @param {UnknownRecord & {job: UnknownRecord}} result @returns {PoolJob | null} */
@@ -495,12 +491,7 @@ module.exports = ({
 
   // Build a PearlHash job from object params. The target is either a base target scaled later by the
   // final matrix shape or, for opted-in subscribe pools, the final jackpot threshold.
-  /**
-   * @param {PoolConfig} pool
-   * @param {UnknownRecord} params
-   * @param {unknown} messageAlgo
-   * @returns {PoolJob | null}
-   */
+  /** @param {PoolConfig} pool @param {UnknownRecord} params @param {unknown} messageAlgo @returns {PoolJob | null} */
   function pearlHashJob(pool, params, messageAlgo) {
     const jobId = poolJobId(params["job_id"]);
     const header = validHexBytes(params["header"], 76);
@@ -564,9 +555,8 @@ module.exports = ({
     return job;
   }
 
-  // Inactive pools store parsed jobs that setJob validates only on reactivation. A rejected job is
-  // dropped and that pool skipped, since failover runs from socket and timer callbacks that must
-  // not throw.
+  // Inactive pools store parsed jobs that setJob validates only on reactivation. A rejected job is dropped and that
+  // pool skipped, since failover runs from socket and timer callbacks that must not throw.
   /** @param {number} pool_id @param {(job: PoolJob) => MiningJob} setJob @param {string} label */
   function activateAlivePool(pool_id, setJob, label) {
     const job = poolAt(pool_id).last_job;
@@ -604,8 +594,7 @@ module.exports = ({
     return null;
   }
 
-  // switch active pool to the next available pool (except donate pool)
-  // preferring pool with already alive socket if any
+  // switch active pool to the next available pool (except donate pool) preferring pool with already alive socket if any
   /** @param {number} pool_id @param {(job: PoolJob) => MiningJob} setJob */
   function switchPool(pool_id, setJob) {
     softClosePool(pool_id);
@@ -828,8 +817,7 @@ module.exports = ({
     });
   }
 
-  // Ergo mining.notify [job_id, height, header_hash, , , , target, ntime?] with the subscribe
-  // extranonce.
+  // Ergo mining.notify [job_id, height, header_hash, , , , target, ntime?] with the subscribe extranonce.
   /** @param {PoolConfig} pool @param {ArrayPoolMessage} json @returns {PoolJob | null} */
   function ergNotifyJob(pool, json) {
     const jobId = poolJobId(json.params[0]);

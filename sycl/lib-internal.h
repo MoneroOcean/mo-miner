@@ -46,21 +46,19 @@ inline constexpr uint64_t KiB = 1024ULL;
 inline constexpr uint64_t MiB = 1024ULL * KiB;
 inline constexpr uint64_t GiB = 1024ULL * MiB;
 
-// This is an unchecked promise that every accessor and USM kernel argument addresses
-// non-overlapping storage for the kernel lifetime. Apply it only after tracing the complete
-// allocation and call-site provenance.
+// This is an unchecked promise that every accessor and USM kernel argument addresses non-overlapping storage for the
+// kernel lifetime. Apply it only after tracing the complete allocation and call-site provenance.
 #if __has_cpp_attribute(intel::kernel_args_restrict)
 #define MOM_SYCL_KERNEL_ARGS_RESTRICT [[intel::kernel_args_restrict]]
 #else
 #define MOM_SYCL_KERNEL_ARGS_RESTRICT
 #endif
 
-// Device storage used by the standards-only OpenCL profile. Native compiler artifacts retain USM
-// pointers and their measured hot paths; the portable artifact specializes the same kernel source
-// with buffer accessors because OpenCL implementations are not required to expose Intel's USM
-// extension. Algorithms opt in one allocation at a time by asking for a device_view() inside the
-// existing queue submission. This keeps allocation policy at compile time and adds no native hot-
-// kernel branch.
+// Device storage used by the standards-only OpenCL profile. Native compiler artifacts retain USM pointers and their
+// measured hot paths; the portable artifact specializes the same kernel source with buffer accessors because OpenCL
+// implementations are not required to expose Intel's USM extension. Algorithms opt in one allocation at a time by
+// asking for a device_view() inside the existing queue submission. This keeps allocation policy at compile time and
+// adds no native hot- kernel branch.
 template <typename T> class MomBufferAllocation {
   std::unique_ptr<sycl::buffer<T, 1>> buffer_;
   size_t count_ = 0;
@@ -117,18 +115,16 @@ public:
   }
 };
 
-// DPC++ and AdaptiveCpp share these helpers. Keep device-compilation guards (such as
-// __NVPTX__), host build capabilities (MOM_SYCL_HAS_CUDA / MOM_SYCL_HAS_HIP), and
-// runtime device checks (mom_is_cuda / mom_is_hip) distinct: a multi-backend build's
-// capabilities do not identify the device selected for a particular job.
+// DPC++ and AdaptiveCpp share these helpers. Keep device-compilation guards (such as __NVPTX__), host build
+// capabilities (MOM_SYCL_HAS_CUDA / MOM_SYCL_HAS_HIP), and runtime device checks (mom_is_cuda / mom_is_hip) distinct: a
+// multi-backend build's capabilities do not identify the device selected for a particular job.
 
-// The cooperative ProgPoW / Ethash / cn-gpu kernels run on 16-wide sub-groups on Intel
-// GPUs, requested via reqd_sub_group_size(16). NVIDIA warps are fixed at 32 lanes (no
-// 16-wide sub-group), so the nvptx device pass drops the attribute and lets the native
-// 32-wide warp stand; those kernels address each cooperative team relative to its base
-// lane within the sub-group, correct at both 16 and 32 lanes. Gating on the per-pass
-// __NVPTX__ (not a build macro) lets the combined build emit sg16 in its spir64 image and
-// no requirement in its nvptx image, so each device loads the image that fits it.
+// The cooperative ProgPoW / Ethash / cn-gpu kernels run on 16-wide sub-groups on Intel GPUs, requested via
+// reqd_sub_group_size(16). NVIDIA warps are fixed at 32 lanes (no 16-wide sub-group), so the nvptx device pass drops
+// the attribute and lets the native 32-wide warp stand; those kernels address each cooperative team relative to its
+// base lane within the sub-group, correct at both 16 and 32 lanes. Gating on the per-pass __NVPTX__ (not a build macro)
+// lets the combined build emit sg16 in its spir64 image and no requirement in its nvptx image, so each device loads the
+// image that fits it.
 #if defined(__NVPTX__) || defined(MOM_SYCL_ADAPTIVECPP) || defined(MOM_SYCL_PORTABLE_OPENCL)
 #define MOM_REQD_SG(width)
 #else
@@ -175,11 +171,10 @@ template <typename VecT, typename T> inline void mom_vec_store(const VecT& v, co
   else v.store(offset, p);
 }
 
-// Publish an algorithm's DPC++ program build options. DPC++ reads SYCL_PROGRAM_COMPILE_OPTIONS once,
-// at the process's first program build, and an empty value would override every image's own
-// options (large GRF, ESIMD), so an empty request leaves the variable alone. Call only from
-// sycl_set_compile_options() on the worker's loop thread before its compute thread exists: setenv
-// may reallocate the environment under concurrent readers.
+// Publish an algorithm's DPC++ program build options. DPC++ reads SYCL_PROGRAM_COMPILE_OPTIONS once, at the process's
+// first program build, and an empty value would override every image's own options (large GRF, ESIMD), so an empty
+// request leaves the variable alone. Call only from sycl_set_compile_options() on the worker's loop thread before its
+// compute thread exists: setenv may reallocate the environment under concurrent readers.
 inline void mom_set_compile_options_env(const char* const value) {
   if (!value || !*value) return;
   const char* const current = std::getenv("SYCL_PROGRAM_COMPILE_OPTIONS");
@@ -217,9 +212,8 @@ inline bool mom_parse_env_u32(const char* name, uint32_t& out) {
   return true;
 }
 
-// The single parser for on/off MOM_* switches; the controller writes "1" or "0". Unset or empty
-// yields nullopt so the caller keeps its own default; "0", "false" and "off" turn the switch off
-// and any other value turns it on.
+// The single parser for on/off MOM_* switches; the controller writes "1" or "0". Unset or empty yields nullopt so the
+// caller keeps its own default; "0", "false" and "off" turn the switch off and any other value turns it on.
 inline std::optional<bool> mom_env_flag(const char* const name) {
   const char* const value = std::getenv(name);
   if (!value || !*value) return std::nullopt;
@@ -488,9 +482,8 @@ inline unsigned sycl_env_workgroup(const sycl::device& device, const char* const
   return fallback;
 }
 
-// Branch-free modulo by a runtime divisor via multiply-shift (Granlund-Montgomery).
-// Shared by the kawpow/etchash/autolykos2 kernels. Layout must stay byte-compatible
-// with the FastModData mirror in kawpow/jit.inc.
+// Branch-free modulo by a runtime divisor via multiply-shift (Granlund-Montgomery). Shared by the
+// kawpow/etchash/autolykos2 kernels. Layout must stay byte-compatible with the FastModData mirror in kawpow/jit.inc.
 struct FastModData {
   uint32_t reciprocal, increment, shift, divisor;
 };
@@ -554,23 +547,21 @@ void mom_sycl_poll_pause();
 // Retire one event and propagate asynchronous faults, using low-CPU polling only where safe.
 inline void sycl_wait_and_throw(sycl::event event, const sycl::device& device) {
   try {
-    // The OpenCL specification permits implementations to publish coarse event status updates.
-    // Rusticl can leave a completed command reported as submitted until a blocking wait flushes the
-    // queue, so status polling would wait forever with an idle GPU. Restrict the standardized wait
-    // to actual OpenCL devices: this portable artifact can also run on Level Zero, whose native wait
-    // busy-spins a host core and should use the low-CPU polling path below.
-    // Several GPU backends busy-spin a host core inside native event waits. Polling the event status
-    // with a short sleep keeps GPU mining from pinning one CPU thread while preserving exact completion.
-    // CPU devices keep the native wait because their "kernel" work is host work and should not be hidden.
+    // The OpenCL specification permits implementations to publish coarse event status updates. Rusticl can leave a
+    // completed command reported as submitted until a blocking wait flushes the queue, so status polling would wait
+    // forever with an idle GPU. Restrict the standardized wait to actual OpenCL devices: this portable artifact can
+    // also run on Level Zero, whose native wait busy-spins a host core and should use the low-CPU polling path below.
+    // Several GPU backends busy-spin a host core inside native event waits. Polling the event status with a short sleep
+    // keeps GPU mining from pinning one CPU thread while preserving exact completion. CPU devices keep the native wait
+    // because their "kernel" work is host work and should not be hidden.
     const bool poll_wait = (!mom_sycl_portable_opencl || !mom_is_opencl(device)) && device.is_gpu();
     if (poll_wait) {
       while (event.get_info<sycl::info::event::command_execution_status>() !=
              sycl::info::event_command_status::complete) {
 #if defined(_WIN32)
-        // std::this_thread::sleep_for(100us) can round up to Windows' default 15.6-ms timer quantum.
-        // That fixed delay dominated short GPU dispatches even though the device event had completed.
-        // A high-resolution waitable timer retains the low-CPU polling design without a busy-spin or
-        // process-wide timeBeginPeriod() side effect.
+        // std::this_thread::sleep_for(100us) can round up to Windows' default 15.6-ms timer quantum. That fixed delay
+        // dominated short GPU dispatches even though the device event had completed. A high-resolution waitable timer
+        // retains the low-CPU polling design without a busy-spin or process-wide timeBeginPeriod() side effect.
         mom_sycl_poll_pause();
 #else
         std::this_thread::sleep_for(std::chrono::microseconds(100));
@@ -639,8 +630,7 @@ inline sycl::async_handler mom_sycl_async_rethrow(const char* const algorithm) {
   };
 }
 
-// In-order queue properties. Event timestamps cost submission time, so only diagnostic profilers
-// enable them.
+// In-order queue properties. Event timestamps cost submission time, so only diagnostic profilers enable them.
 inline sycl::property_list mom_in_order_properties(const bool profile) {
   if (profile) return sycl::property_list{sycl::property::queue::in_order{}, sycl::property::queue::enable_profiling{}};
   return sycl::property_list{sycl::property::queue::in_order{}};

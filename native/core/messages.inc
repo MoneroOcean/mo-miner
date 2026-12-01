@@ -93,10 +93,9 @@ bool Core::send_gpu_hits(const int hits, const uint64_t* const nonces) {
   return valid;
 }
 
-// Send each proof an Equihash solver left in m_gpu_aux as [count:u8][count * solution_size bytes].
-// ZIP-301 pools take each proof with its CompactSize length prefix (1 byte below 253, else 0xfd
-// plus a little-endian uint16); Beam takes the bare solution. A count beyond the buffer is an
-// invalid solver result and is reported instead.
+// Send each proof an Equihash solver left in m_gpu_aux as [count:u8][count * solution_size bytes]. ZIP-301 pools take
+// each proof with its CompactSize length prefix (1 byte below 253, else 0xfd plus a little-endian uint16); Beam takes
+// the bare solution. A count beyond the buffer is an invalid solver result and is reported instead.
 void Core::send_equihash_results(const uint64_t nonce, const unsigned solution_size, const bool compact_size_prefix) {
   const uint8_t* const solutions = static_cast<const uint8_t*>(m_gpu_aux);
   const unsigned count = solutions[0];

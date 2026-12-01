@@ -1,10 +1,8 @@
-// Copyright GNU GPLv3 (c) 2026 MoneroOcean
-// CPU-only regression for the actual rank-128 CUDA transcript store body.
+// Copyright GNU GPLv3 (c) 2026 MoneroOcean CPU-only regression for the actual rank-128 CUDA transcript store body.
 //
-// The test driver supplies store.inc by extracting the production CUDA source
-// at test time.  It deliberately accepts either the existing shuffle/pair
-// producer or the direct one-word-per-lane producer: both must realize the
-// same canonical 16-word record layout.
+// The test driver supplies store.inc by extracting the production CUDA source at test time.  It deliberately accepts
+// either the existing shuffle/pair producer or the direct one-word-per-lane producer: both must realize the same
+// canonical 16-word record layout.
 
 #include <algorithm>
 #include <array>

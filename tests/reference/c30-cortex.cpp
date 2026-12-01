@@ -1,7 +1,5 @@
-// CPU-only Cortex c30 oracle.
-// Vector: official block 0xee4093 (hash
-// 8a533ecead09281b20c05caa2d575994cfe3ba0f518167601ecbd170af98dea1).
-// Consensus sources:
+// CPU-only Cortex c30 oracle. Vector: official block 0xee4093 (hash
+// 8a533ecead09281b20c05caa2d575994cfe3ba0f518167601ecbd170af98dea1). Consensus sources:
 // https://github.com/CortexFoundation/CortexTheseus/blob/master/consensus/cuckoo/consensus.go
 // https://github.com/CortexFoundation/solution/blob/master/src/cuckoo.cc
 

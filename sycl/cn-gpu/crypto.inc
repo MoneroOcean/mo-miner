@@ -189,10 +189,9 @@ template <bool IntelNative64> void keccak64(uint64_t* const s) {
   }
 }
 #endif
-// 32-bit-pair Keccak-f[1600] for Xe2 (Intel Arc B580), which has no native
-// 64-bit integer ALU. Each 64-bit lane is held as two uint32 (lo/hi). Bit-exact
-// with the uint64 body above. rho/pi rotation amounts are compile-time constants
-// (the loop is fully unrolled), so each rotl64 reduces to shift+or on uint32.
+// 32-bit-pair Keccak-f[1600] for Xe2 (Intel Arc B580), which has no native 64-bit integer ALU. Each 64-bit lane is held
+// as two uint32 (lo/hi). Bit-exact with the uint64 body above. rho/pi rotation amounts are compile-time constants (the
+// loop is fully unrolled), so each rotl64 reduces to shift+or on uint32.
 
 // rotl64(value held as lo/hi) by a compile-time amount R, 1 <= R <= 63.
 template <unsigned R> static inline void rotl64_32(uint32_t& lo, uint32_t& hi) {
@@ -246,8 +245,7 @@ void keccak32(uint64_t* const s) {
   }
   for (unsigned round = 0; round < 24; ++round) {
     uint32_t bclo[5], bchi[5];
-    // Theta step. The inner rotate is rotl64 by 1 (R<32 path, R=1).
-    // bc[k] = column[k] ^ rotl64(column[k+2 mod 5], 1)
+    // Theta step. The inner rotate is rotl64 by 1 (R<32 path, R=1). bc[k] = column[k] ^ rotl64(column[k+2 mod 5], 1)
     {
       uint32_t col0lo = lo[0] ^ lo[5] ^ lo[10] ^ lo[15] ^ lo[20], col0hi = hi[0] ^ hi[5] ^ hi[10] ^ hi[15] ^ hi[20];
       uint32_t col1lo = lo[1] ^ lo[6] ^ lo[11] ^ lo[16] ^ lo[21], col1hi = hi[1] ^ hi[6] ^ hi[11] ^ hi[16] ^ hi[21];

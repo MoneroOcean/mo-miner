@@ -112,11 +112,10 @@ async function runCase(t, testCase) {
 /** @param {TestContext} t @param {string} backend @param {MatrixLane} lane */
 async function runBackend(t, backend, lane) {
   await t.test(backend, {timeout: BACKEND_TIMEOUT_MS, concurrency: true}, async (backendTest) => {
-    // A case owns one physical discrete device and runs all of that algorithm's vectors in order.
-    // Different devices are independent and intentionally run together. Register vector tests
-    // directly under the backend so the device identity is visible without another suite level.
-    // Each case owns one physical discrete GPU. Run two cases at a time to use parallel hardware
-    // without putting all three host cards under load together.
+    // A case owns one physical discrete device and runs all of that algorithm's vectors in order. Different devices are
+    // independent and intentionally run together. Register vector tests directly under the backend so the device
+    // identity is visible without another suite level. Each case owns one physical discrete GPU. Run two cases at a
+    // time to use parallel hardware without putting all three host cards under load together.
     for (let i = 0; i < lane.discrete.length; i += 2) {
       const results = await Promise.allSettled(lane.discrete.slice(i, i + 2)
         .map((testCase) => runCase(backendTest, testCase)));
@@ -234,8 +233,7 @@ async function addDiscreteCases(plan, algo, vendors, discover) {
         continue;
       }
       if (backend === "native") {
-        // Native source-JIT is an optimization. Its portable and tuned SYCL fallback paths remain
-        // mandatory.
+        // Native source-JIT is an optimization. Its portable and tuned SYCL fallback paths remain mandatory.
         for (const fallbackBackend of ["sycl", "sycl-native"]) {
           addCase(plan, backendGroup(fallbackBackend), "discrete",
             deviceCase(`${name} (${fallbackBackend} fallback)`, definitions,
@@ -363,9 +361,8 @@ async function openclImageGuard() {
 
 /** @param {{discreteOnly?: boolean, integratedOnly?: boolean, portableCpuOnly?: boolean}} [options] */
 function defineGpuTestMatrix({discreteOnly = false, integratedOnly = false, portableCpuOnly = false} = {}) {
-  // The portable CPU lane does not discover hardware vendors. Ignore a caller's GPU selection
-  // (for example development container's explicit MOM_GPU_BACKEND=opencl) instead of treating a
-  // backend as a vendor.
+  // The portable CPU lane does not discover hardware vendors. Ignore a caller's GPU selection (for example development
+  // container's explicit MOM_GPU_BACKEND=opencl) instead of treating a backend as a vendor.
   const vendors = portableCpuOnly || integratedOnly ? [] : requestedVendors();
   const discoverDiscrete = discreteDiscovery();
   const discoverShared = sharedDiscovery();

@@ -130,10 +130,9 @@ struct PearlHashCudaSearch {
   // Admit the compact route only on sm120 with its block resources; throws otherwise.
   static void require_compact(PearlHashCudaDriverApi& driver, PearlHashNvrtcApi& rtc, CUdevice device,
                               int capability_major, int capability_minor, int& compiler_major, int& compiler_minor) {
-    // The .b8 LDSM source is qualified for the sm120a feature target, not a
-    // particular card name/SM count. Keep other architectures on their old
-    // profile. A JIT decline happens before the caller derives any compact
-    // key/pattern, so the shared path can retain its ordinary configuration.
+    // The .b8 LDSM source is qualified for the sm120a feature target, not a particular card name/SM count. Keep other
+    // architectures on their old profile. A JIT decline happens before the caller derives any compact key/pattern, so
+    // the shared path can retain its ordinary configuration.
     if (capability_major != 12 || capability_minor != 0 || !rtc.version ||
         rtc.version(&compiler_major, &compiler_minor) != NVRTC_SUCCESS || compiler_major < 13 || compiler_minor < 0 ||
         (compiler_major == 13 && compiler_minor < 3))
@@ -143,9 +142,8 @@ struct PearlHashCudaSearch {
 
 #endif
 
-  // Discovery checks the same dependencies as dispatch, without a context,
-  // matrix allocations, module loading, or kernel execution. Dispatch rechecks
-  // them because an optional runtime may disappear after device enumeration.
+  // Discovery checks the same dependencies as dispatch, without a context, matrix allocations, module loading, or
+  // kernel execution. Dispatch rechecks them because an optional runtime may disappear after device enumeration.
   static bool compact_available(const sycl::device& dev) {
     if (!is_cuda(dev)) return false;
     auto& driver = PearlHashCudaDriverApi::instance();

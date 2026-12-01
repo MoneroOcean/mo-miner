@@ -1,14 +1,12 @@
 #ifdef PEARLHASH_ESIMD
-// ---- experimental ESIMD register-resident DPAS search (alternative to search()) ----
-// One ESIMD work-item owns an ER x EC grid of 16x16 hash tiles in its own GRF
-// (ESIMD sub-group size is 1 -- no lane cooperation). The DPAS accumulators stay in registers and
-// the per-rank inner-hash XORs them in-GRF, avoiding the joint_matrix_store->SLM->barrier readback
-// that caps search() at ~10 TH/s. xmx::dpas(C,B,A): SystolicDepth=8, RepeatCount=8, int8*int8->i32,
-// K=32/call; A=8x32 (simd int8 256), B=32x16 VNNI (simd int8 512, == compute_ab's Bp layout),
-// C=8x16 (simd int32 128). B' loads straight from Bp; A' is 8 strided row loads from row-major Ap.
-// The ordinary route keeps a 2x2 tile. The experimental wide rank-128 route pairs a 2x4 tile
-// and pipelined operands with 256 GRFs; larger tiles cannot be judged at the ordinary 128-GRF
-// allocation. Source vector sizes alone do not establish actual allocation or absence of spills.
+// ---- experimental ESIMD register-resident DPAS search (alternative to search()) ---- One ESIMD work-item owns an ER x
+// EC grid of 16x16 hash tiles in its own GRF (ESIMD sub-group size is 1 -- no lane cooperation). The DPAS accumulators
+// stay in registers and the per-rank inner-hash XORs them in-GRF, avoiding the joint_matrix_store->SLM->barrier
+// readback that caps search() at ~10 TH/s. xmx::dpas(C,B,A): SystolicDepth=8, RepeatCount=8, int8*int8->i32, K=32/call;
+// A=8x32 (simd int8 256), B=32x16 VNNI (simd int8 512, == compute_ab's Bp layout), C=8x16 (simd int32 128). B' loads
+// straight from Bp; A' is 8 strided row loads from row-major Ap. The ordinary route keeps a 2x2 tile. The experimental
+// wide rank-128 route pairs a 2x4 tile and pipelined operands with 256 GRFs; larger tiles cannot be judged at the
+// ordinary 128-GRF allocation. Source vector sizes alone do not establish actual allocation or absence of spills.
 constexpr int pearlhash_esimd_columns = 2, pearlhash_esimd_rows = 2;
 // Cache-blocked work-item traversal (tile swizzle): instead of row-major wi->(Rg,Cg) -- which
 // re-streams ALL of B' for every row-band and goes DRAM-bound once A'/B' exceed L2 (the m=n=131072
@@ -134,13 +132,11 @@ static void search_esimd_impl(sycl::queue& q, const Buffers& bb, uint32_t seed, 
       // One lane per tile from the rank fold through jackpot hashing, avoiding a final transpose.
       simd<uint32_t, ER * EC> tr[16];
       MU<16>([&](auto i) { tr[i] = 0; });
-      // The generic path prefetches A' without retaining another operand bank in GRF.
-      // The wide fixed-rank variant instead pipelines two complete operand banks below.
-      // A' is the latency-critical
-      // operand (2*ER scattered 256B fragments); a distance-32 A-only prefetch materially improved
-      // search throughput, while prefetching the contiguous reused B' measured no gain. ESIMD
-      // prefetch is documented for DG2/PVC but works on B580/Xe2; max 256B/call, with an explicit
-      // cache hint.
+      // The generic path prefetches A' without retaining another operand bank in GRF. The wide fixed-rank variant
+      // instead pipelines two complete operand banks below. A' is the latency-critical operand (2*ER scattered 256B
+      // fragments); a distance-32 A-only prefetch materially improved search throughput, while prefetching the
+      // contiguous reused B' measured no gain. ESIMD prefetch is documented for DG2/PVC but works on B580/Xe2; max
+      // 256B/call, with an explicit cache hint.
       constexpr auto PFH =
           esimd_ns::properties{esimd_ns::cache_hint_L1<esimd_ns::cache_hint::cached>,
                                esimd_ns::cache_hint_L2<esimd_ns::cache_hint::cached>, esimd_ns::alignment<256>};

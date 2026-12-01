@@ -1,17 +1,16 @@
-// Copyright GNU GPLv3 (c) 2026 MoneroOcean <support@moneroocean.stream>
-// WagLayla WalaHash: BLAKE3 -> SHA3-256 -> HeavyHash matrix -> BLAKE3.
+// Copyright GNU GPLv3 (c) 2026 MoneroOcean <support@moneroocean.stream> WagLayla WalaHash: BLAKE3 -> SHA3-256 ->
+// HeavyHash matrix -> BLAKE3.
 //
-// Production paths use Intel ESIMD/XMX, NVIDIA NVPTX DP4A with fixed-hash fusion at workgroup 128,
-// and gfx12 AMD WMMA with split32 fixed hashes at workgroup 256. Replicated A/B measurements on an
+// Production paths use Intel ESIMD/XMX, NVIDIA NVPTX DP4A with fixed-hash fusion at workgroup 128, and gfx12 AMD WMMA
+// with split32 fixed hashes at workgroup 256. Replicated A/B measurements on an
 // RTX 5060 Ti are 888.61 MH/s for fixed-fused DP4A versus 625.08 generic fused and 221--229 staged;
-// an RX 9060 XT reaches 679.50 MH/s on Linux and 667.68 MH/s on Windows with packed-output split32
-// WMMA, versus 448.37 generic and 497.35 partial64.
+// an RX 9060 XT reaches 679.50 MH/s on Linux and 667.68 MH/s on Windows with packed-output split32 WMMA, versus 448.37
+// generic and 497.35 partial64.
 // The fixed-size BLAKE3 specialization captures the nonce-invariant first-block chaining value;
-// split32 Keccak's lane-complement form reduces dependency-heavy chi operations on gfx12. Xe2
-// instead reaches 628.30 MH/s with standard chi and sycl::rotate, versus 539.92 for lane-complement
-// chi and 547.17 when the standard form uses the shared rotate wrapper.
-// Explicit NVPTX DP4A and gfx12 WMMA match their compiler/hardware matrix instructions. Devices
-// without a retained native path use the exact portable SYCL implementation.
+// split32 Keccak's lane-complement form reduces dependency-heavy chi operations on gfx12. Xe2 instead reaches 628.30
+// MH/s with standard chi and sycl::rotate, versus 539.92 for lane-complement chi and 547.17 when the standard form uses
+// the shared rotate wrapper. Explicit NVPTX DP4A and gfx12 WMMA match their compiler/hardware matrix instructions.
+// Devices without a retained native path use the exact portable SYCL implementation.
 
 #include <sycl/sycl.hpp>
 

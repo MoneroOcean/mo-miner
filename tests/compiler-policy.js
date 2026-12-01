@@ -5898,10 +5898,9 @@ int main(int argc, char** argv) {
         assert.equal(result.status, 0, result.stdout + result.stderr);
         assert.match(result.stdout, /CUDA_STORE_NEGATIVE duplicate_write=REJECTED/u);
 
-        // Mutate only the actual dense row coordinate. A valid source body must reject this
-        // permutation through the independent canonical map or bounded sink, regardless of
-        // whether the implementation obtains the paired word with a shuffle or writes it
-        // directly from each lane.
+        // Mutate only the actual dense row coordinate. A valid source body must reject this permutation through the
+        // independent canonical map or bounded sink, regardless of whether the implementation obtains the paired word
+        // with a shuffle or writes it directly from each lane.
         assert.equal(store.split("lane >> 3").length, 2, "dense row coordinate must have one source anchor");
         const wrongLane = store.replace("lane >> 3", "lane >> 2");
         const wrongExecutable = path.join(fixture, "store-wrong-lane");
@@ -6090,9 +6089,8 @@ int main(int argc, char** argv) {
             .replace(/\bunsigned\s+(?=[a-z])/gu, "let ")
             .replace(/\bunsigned\(/gu, "Number(");
         };
-        // These execute the actual scalar helpers, not the warp intrinsics.
-        // Every source group contains eight ranks, so removing an absent rank
-        // is deliberately outside this contract.
+        // These execute the actual scalar helpers, not the warp intrinsics. Every source group contains eight ranks, so
+        // removing an absent rank is deliberately outside this contract.
         const context = {max: Math.max, Number};
         const refresh = runInNewContext(`((g) => {${body("__device__ __forceinline__ void refresh(")}})`, context);
         const swap = runInNewContext(`((g,outgoing,incoming) => {${body("__device__ __forceinline__ unsigned swap_max(")}})`, context);

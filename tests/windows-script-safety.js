@@ -1530,9 +1530,8 @@ try {
       }
     }
 
-    // Negative control for the former publish sequence: its unconditional removal would
-    // erase an unowned sentinel before Move-Item was attempted. The real block above must
-    // reject the same fixture and preserve that sentinel.
+    // Negative control for the former publish sequence: its unconditional removal would erase an unowned sentinel
+    // before Move-Item was attempted. The real block above must reject the same fixture and preserve that sentinel.
     const unsafeFixture = makeAcppHipPublishFixture(makeFixture());
     try {
       fs.mkdirSync(unsafeFixture.destination);

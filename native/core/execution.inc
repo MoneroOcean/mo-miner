@@ -141,8 +141,7 @@ void Core::Execute() try {
     argon2_select_impl();
     debug_async_worker("argon2 impl ", argon2_get_impl_name());
 
-    // binding.gyp builds the SSE4.1/AVX2 BLAKE2b objects only for non-Windows x64, so Windows keeps the
-    // portable hooks.
+    // binding.gyp builds the SSE4.1/AVX2 BLAKE2b objects only for non-Windows x64, so Windows keeps the portable hooks.
 #if !defined(_WIN32)
     const xmrig::ICpuInfo* const cpu = xmrig::Cpu::info();
     if (cpu->arch() == xmrig::ICpuInfo::ARCH_ZEN) xmrig::RxFix::setupMainLoopExceptionFrame();
@@ -228,11 +227,10 @@ void Core::Execute() try {
 
     { // A compute function is active here (early-continue above), so compute a batch.
       init_runtime();
-      // Only one device runs per dispatch, so a single solution-count + nonce/seed pair is shared
-      // across all the GPU cases. dev_nonce doubles as the kernel's in/out found-nonce slot (and as
-      // pearlhash's search seed); dev_sols is the per-call solution count (or C29's -1 EOL / 0 pending).
-      // Single-blob PoW entries instead take their start nonce in hit_nonces[0] and return one
-      // nonce per hit there, with dev_sols as the hit count (sycl/lib.h).
+      // Only one device runs per dispatch, so a single solution-count + nonce/seed pair is shared across all the GPU
+      // cases. dev_nonce doubles as the kernel's in/out found-nonce slot (and as pearlhash's search seed); dev_sols is
+      // the per-call solution count (or C29's -1 EOL / 0 pending). Single-blob PoW entries instead take their start
+      // nonce in hit_nonces[0] and return one nonce per hit there, with dev_sols as the hit count (sycl/lib.h).
       int dev_sols = 0;
       uint64_t dev_nonce = 0, hit_nonces[GPU_MAX_HITS]{};
       const bool is_test = m_job_mode == JobMode::test, is_benchmark = m_job_mode == JobMode::bench;
@@ -364,10 +362,9 @@ void Core::Execute() try {
         continue;
       }
 
-      // C29 counts new graphs, not proof recovery. PearlHash counts rank-128-equivalent GEMM MACs.
-      // Equihash 192,7 counts input headers like miniZ; the other Equihash solvers return their
-      // distinct proofs (Sol/s) and count the target-passing ones in the m_gpu_aux payload. All
-      // remaining GPU paths count the requested batch.
+      // C29 counts new graphs, not proof recovery. PearlHash counts rank-128-equivalent GEMM MACs. Equihash 192,7
+      // counts input headers like miniZ; the other Equihash solvers return their distinct proofs (Sol/s) and count the
+      // target-passing ones in the m_gpu_aux payload. All remaining GPU paths count the requested batch.
       uint64_t completed = m_batch;
       if (m_dev == DEV::C29_GPU) {
         completed = mom::job_boundary::c29_completed_graphs(dev_sols);

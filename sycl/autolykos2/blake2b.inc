@@ -60,11 +60,10 @@ struct AutolykosPortableResult {
   uint8_t output[HASH_LEN];
 };
 
-// Fast unsigned remainder by a runtime divisor. The K_LEN=32 dataset reads do `idx % n_len` per nonce
-// and n_len is a per-height runtime value. Keeping this divide-free helps both NVIDIA's nvptx image
-// and Intel Level Zero on Arc. M = floor(2^64 / n_len) + 1 is precomputed once on the host (modM),
-// then x % n_len == hi64( (M*x mod 2^64) * n_len ). Bit-exact for x, n_len in [1, 2^32).
-// Build the reciprocal for 32-bit remainder; zero denotes an unused modulus.
+// Fast unsigned remainder by a runtime divisor. The K_LEN=32 dataset reads do `idx % n_len` per nonce and n_len is a
+// per-height runtime value. Keeping this divide-free helps both NVIDIA's nvptx image and Intel Level Zero on Arc. M =
+// floor(2^64 / n_len) + 1 is precomputed once on the host (modM), then x % n_len == hi64( (M*x mod 2^64) * n_len ).
+// Bit-exact for x, n_len in [1, 2^32). Build the reciprocal for 32-bit remainder; zero denotes an unused modulus.
 inline uint64_t modM(const uint32_t d) { return d ? (0xFFFFFFFFFFFFFFFFULL / d) + 1ULL : 0ULL; }
 
 AUTOLYKOS_DEVICE_INLINE uint32_t mod_u32(const uint32_t x, const uint32_t d, const uint64_t M) {
@@ -78,10 +77,9 @@ inline uint64_t divM64(const uint32_t d) {
   return (0xFFFFFFFFFFFFFFFFULL % d) == static_cast<uint64_t>(d - 1U) ? q + 1ULL : q;
 }
 
-// Exact Barrett reduction for h3 = uint64 % n_len. For x < 2^64 and d < 2^32,
-// q = high64(x * floor(2^64/d)) is at most one low, so one subtraction after
-// x - q*d produces the exact remainder.
-// Reduce a 64-bit input with one correction; the floor reciprocal cannot overestimate.
+// Exact Barrett reduction for h3 = uint64 % n_len. For x < 2^64 and d < 2^32, q = high64(x * floor(2^64/d)) is at most
+// one low, so one subtraction after x - q*d produces the exact remainder. Reduce a 64-bit input with one correction;
+// the floor reciprocal cannot overestimate.
 AUTOLYKOS_DEVICE_INLINE uint32_t mod_u64(const uint64_t x, const uint32_t d, const uint64_t M) {
   if (d <= 1) return 0;
   const uint64_t q = mom_mul_hi_u64(x, M);

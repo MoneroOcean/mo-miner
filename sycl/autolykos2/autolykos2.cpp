@@ -235,8 +235,7 @@ int autolykos2(const unsigned, const uint32_t height, const uint8_t* const input
 #pragma unroll
           for (unsigned k = 0; k < K_LEN; ++k) {
             const unsigned word_index = k >> 2;
-            // Keep this decode inline: the shared helper costs the B580 3.6%
-            // (38.29 vs 39.73 MH/s) on this path.
+            // Keep this decode inline: the shared helper costs the B580 3.6% (38.29 vs 39.73 MH/s) on this path.
             uint32_t idx;
             switch (k & 3U) {
             case 0: idx = words[word_index]; break;

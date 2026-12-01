@@ -70,23 +70,21 @@ inline void fish_item_half(const uint64_t* __restrict cache, uint32_t index, uin
   keccak512<8>(mix, mix);
 }
 
-// item -> 16 u64 (128 bytes)
-// Join two independently derived halves into a 128-byte dataset item.
+// item -> 16 u64 (128 bytes) Join two independently derived halves into a 128-byte dataset item.
 inline void fish_dataset_item(const uint64_t* __restrict cache, uint32_t index, uint64_t out[16]) {
   fish_item_half(cache, index * 2, out);         // out[0..7]
   fish_item_half(cache, index * 2 + 1, out + 8); // out[8..15]
 }
 
-// ---- Read-only-cache (LDG) DAG load + software prefetch (NVIDIA only) ----
-// The FULL DAG-gather is random-access-LATENCY bound: 3 independent 128B item reads per access at
-// data-dependent indices, and the 32 accesses are serial. d_dag is const __restrict, which on the
-// CUDA backend *should* let the load go through the read-only data cache (ld.global.nc / LDG), but
-// the SYCL->NVPTX lowering does not reliably emit .nc for this u64 gather. Force it: ld.global.nc
-// keeps the line in the read-only/L1 texture cache (the DAG is read-only for the entire search),
-// which on the LSU side widens the per-SM in-flight-miss window without contending for the regular
-// global-load cache other warps use. The same 64 bits at the same address are returned -> identical
-// value, identical hash. Off the nvptx device pass this is the plain dereference (unchanged
-// Intel/CPU codegen, and unchanged for the lazy FULL=false path which never calls it).
+// ---- Read-only-cache (LDG) DAG load + software prefetch (NVIDIA only) ---- The FULL DAG-gather is
+// random-access-LATENCY bound: 3 independent 128B item reads per access at data-dependent indices, and the 32 accesses
+// are serial. d_dag is const __restrict, which on the CUDA backend *should* let the load go through the read-only data
+// cache (ld.global.nc / LDG), but the SYCL->NVPTX lowering does not reliably emit .nc for this u64 gather. Force it:
+// ld.global.nc keeps the line in the read-only/L1 texture cache (the DAG is read-only for the entire search), which on
+// the LSU side widens the per-SM in-flight-miss window without contending for the regular global-load cache other warps
+// use. The same 64 bits at the same address are returned -> identical value, identical hash. Off the nvptx device pass
+// this is the plain dereference (unchanged Intel/CPU codegen, and unchanged for the lazy FULL=false path which never
+// calls it).
 inline uint64_t fish_dag_ld(const uint64_t* __restrict p) {
 #if defined(__NVPTX__) && (!defined(MOM_SYCL_ADAPTIVECPP) || defined(__CUDA_ARCH__))
   uint64_t v;

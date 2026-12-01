@@ -1,16 +1,15 @@
 // HIP device tables of 4 GiB and more, as one address range over smaller allocations.
 //
-// On Windows a single allocation that large serves random reads about 12% slower than the same bytes
-// in allocations below 4 GiB (RX 9060 XT: 1.07 against 1.25 G 64-byte reads/s; 3.99 GiB is still
-// fast, 4.01 GiB is not). Every DAG-class algorithm crosses that size, so mom_usm_alloc() reserves
-// one range and backs it with allocations of at most 2 GiB: kernels keep a single pointer. Linux
-// shows no such step and keeps single allocations; MOM_HIP_SPLIT_TABLES=0/1 overrides either
-// default for comparisons.
+// On Windows a single allocation that large serves random reads about 12% slower than the same bytes in allocations
+// below 4 GiB (RX 9060 XT: 1.07 against 1.25 G 64-byte reads/s; 3.99 GiB is still fast, 4.01 GiB is not). Every
+// DAG-class algorithm crosses that size, so mom_usm_alloc() reserves one range and backs it with allocations of at most
+// 2 GiB: kernels keep a single pointer. Linux shows no such step and keeps single allocations; MOM_HIP_SPLIT_TABLES=0/1
+// overrides either default for comparisons.
 //
-// Two Windows rules shape the mapping. Access rights are set per mapping, because one call over the
-// whole range is rejected. And every mapping has the same size, because the call is intermittently
-// rejected for a final mapping smaller than the others; the range is rounded up by less than
-// 2 MiB per mapping instead. Any failure leaves the request on the ordinary single allocation.
+// Two Windows rules shape the mapping. Access rights are set per mapping, because one call over the whole range is
+// rejected. And every mapping has the same size, because the call is intermittently rejected for a final mapping
+// smaller than the others; the range is rounded up by less than 2 MiB per mapping instead. Any failure leaves the
+// request on the ordinary single allocation.
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
 #include <mutex>
 #include <unordered_map>
@@ -39,8 +38,7 @@ void hip_split_release(void* const base, const HipSplitTable& table, const size_
 
 } // namespace
 
-// Null means the request stays on the ordinary allocation path (not wanted here, not HIP, or the
-// range API failed).
+// Null means the request stays on the ordinary allocation path (not wanted here, not HIP, or the range API failed).
 void* mom_hip_alloc_split(sycl::queue& queue, const size_t bytes) {
 #if defined(_WIN32)
   constexpr bool split_by_default = true;

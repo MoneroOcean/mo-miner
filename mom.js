@@ -347,9 +347,8 @@ if (!h.cluster_process()) {
     if (process.platform === "win32") {process.on("SIGBREAK", onExitSignal);} else {process.on("SIGHUP", onExitSignal);}
   }
 
-  // Controlled tests may close mine or bench through this pipe. Windows emulates SIGTERM by
-  // terminating only the parent, so an explicit close lets compute workers and N-API/SYCL cleanup
-  // hooks run before the process exits.
+  // Controlled tests may close mine or bench through this pipe. Windows emulates SIGTERM by terminating only the
+  // parent, so an explicit close lets compute workers and N-API/SYCL cleanup hooks run before the process exits.
   function installControlPipe() {
     if (!controlStdin) {return;}
     const maxControlLine = 64;
@@ -420,11 +419,7 @@ if (!h.cluster_process()) {
   }
 
   // Wait for one named core response or error; whichever arrives first removes both listeners.
-  /**
-   * @param {string} name
-   * @param {(value: unknown) => unknown} onResult
-   * @param {(error: unknown) => unknown} onError
-   */
+  /** @param {string} name @param {(value: unknown) => unknown} onResult @param {(error: unknown) => unknown} onError */
   function onceCoreResponse(name, onResult, onError) {
     const emitter = createComputeCore().from;
     function cleanup() {

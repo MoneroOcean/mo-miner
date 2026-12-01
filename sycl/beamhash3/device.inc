@@ -39,10 +39,9 @@ inline mom::SplitWord64 beam_leaf_word(mom::SplitSipHash state, uint32_t index, 
 }
 #endif
 
-// ===========================================================================================
-// StepElem on the device: a row carries WORK_WORDS u64 work bits (w[0]=LSB) + an index tree.
-// The index tree at level L holds 2^L indices (lowest-index-first within each merge). For applyMix we
-// only ever need the FIRST padNum (<=9) indices of the tree.
+// =========================================================================================== StepElem on the device: a
+// row carries WORK_WORDS u64 work bits (w[0]=LSB) + an index tree. The index tree at level L holds 2^L indices
+// (lowest-index-first within each merge). For applyMix we only ever need the FIRST padNum (<=9) indices of the tree.
 // ===========================================================================================
 
 // makeLeaf: workBits word i = siphash24(prePow, (index<<3)+i). indexTree=[index].

@@ -124,12 +124,7 @@ module.exports = ({
     json.__kaspa_timestamp = parseUint64Decimal(exact["params"][2]).toString();
   }
 
-  /**
-   * @param {string} _key
-   * @param {unknown} value
-   * @param {{source?: string}=} context
-   * @returns {unknown}
-   */
+  /** @param {string} _key @param {unknown} value @param {{source?: string}=} context @returns {unknown} */
   function preserveJsonNumber(_key, value, context = {}) {
     return typeof value === "number" && typeof context.source === "string" ? context.source : value;
   }

@@ -1,22 +1,20 @@
-// Portable int8 GEMM search -- the matrix-hardware-free path that EVERY OpenCL device takes: AMD GPUs
-// (no ESIMD, no usable joint_matrix), the SYCL CPU device (cpu1), and Intel OpenCL. Each
-// work-group computes one 16x16 hash tile; its work-items split the tile's 256 cells into ER x EC
-// micro-tiles (one work-item per micro-tile, ER*EC wrapping uint32 accumulators in registers). A'/B' are
-// laid out by compute_ab(portable=true) -- A' row-major, B' column-major -- so each output cell reads a
-// contiguous int8 run over k that the compiler packs (4 int8 at a time, loaded as one int32) into the
-// 4-wide integer dot product: dp4a on Intel/AMD GPUs, plain scalar int MACs on the CPU -- bit-identical
-// either way, since int8*int8->int32 is exact everywhere. Ordinary DP4A has no SLM staging or per-rank
-// barrier: A'/B' reuse is left to the L2 cache, and each work-item folds its own cells into a private
-// 16-word partial transcript during the k-loop, so the ONLY work-group synchronisation is a single
-// XOR-reduction tree at the end (a plain barrier tree -- not a sub-group op, so no reqd_sub_group_size
-// is needed and the kernel runs on AMD and the CPU where the sub-group size is not 16). The result
-// (found/seed/row/col) and transcript are bit-identical to search_esimd / search_cuda for the same A'/B'
-// (cross-checked via MOM_PEARLHASH_CHK), so this path finds the same tiles. Each complete rank-boundary
-// part folds into one of the 16 transcript words; the verifier likewise excludes K % rank trailing cells.
-// The optional Volta FP16 specialization stages canonical K16 slices for WMMA before this same fold.
-// Compiled in every build that carries attempt() -- including the Windows/dpcpp Intel build where it
-// shares the TU with search_esimd -- and EXCLUDED only from the separate spir64-only ESIMD TU
-// (esimd.cpp, which sets MOM_PEARLHASH_ESIMD_TU and re-includes this file just for search_esimd).
+// Portable int8 GEMM search -- the matrix-hardware-free path that EVERY OpenCL device takes: AMD GPUs (no ESIMD, no
+// usable joint_matrix), the SYCL CPU device (cpu1), and Intel OpenCL. Each work-group computes one 16x16 hash tile; its
+// work-items split the tile's 256 cells into ER x EC micro-tiles (one work-item per micro-tile, ER*EC wrapping uint32
+// accumulators in registers). A'/B' are laid out by compute_ab(portable=true) -- A' row-major, B' column-major -- so
+// each output cell reads a contiguous int8 run over k that the compiler packs (4 int8 at a time, loaded as one int32)
+// into the 4-wide integer dot product: dp4a on Intel/AMD GPUs, plain scalar int MACs on the CPU -- bit-identical either
+// way, since int8*int8->int32 is exact everywhere. Ordinary DP4A has no SLM staging or per-rank barrier: A'/B' reuse is
+// left to the L2 cache, and each work-item folds its own cells into a private 16-word partial transcript during the
+// k-loop, so the ONLY work-group synchronisation is a single XOR-reduction tree at the end (a plain barrier tree -- not
+// a sub-group op, so no reqd_sub_group_size is needed and the kernel runs on AMD and the CPU where the sub-group size
+// is not 16). The result (found/seed/row/col) and transcript are bit-identical to search_esimd / search_cuda for the
+// same A'/B' (cross-checked via MOM_PEARLHASH_CHK), so this path finds the same tiles. Each complete rank-boundary part
+// folds into one of the 16 transcript words; the verifier likewise excludes K % rank trailing cells. The optional Volta
+// FP16 specialization stages canonical K16 slices for WMMA before this same fold. Compiled in every build that carries
+// attempt() -- including the Windows/dpcpp Intel build where it shares the TU with search_esimd -- and EXCLUDED only
+// from the separate spir64-only ESIMD TU (esimd.cpp, which sets MOM_PEARLHASH_ESIMD_TU and re-includes this file just
+// for search_esimd).
 #if !defined(MOM_PEARLHASH_ESIMD_TU)
 // Portable OpenCL can hit driver watchdogs long before the ND-range size limit. Bound MACs
 // as K grows; other backends retain their existing launcher limit. Shapes validate K upstream.
@@ -28,14 +26,13 @@ static size_t pearlhash_portable_launch_groups(int k, bool opencl) {
   return static_cast<size_t>(std::max<uint64_t>(1, std::min<uint64_t>(max_groups, groups)));
 }
 
-// Intel's Windows CPU OpenCL JIT corrupts its host heap after the work-group search below (the
-// failure is an access violation/STATUS_HEAP_CORRUPTION after the kernel has otherwise completed).
-// The failure is sensitive to the DPC++ build: even standards-only single-task/range variants can
-// corrupt the Windows CPU runtime while passing with another build of the same compiler. CPU
-// allocations are shared USM, so finish the compact compatibility search on the host after the
-// SYCL root/noise stages. CPU mining is not a performance target; deterministic correctness across
-// OpenCL implementations is more useful than another fragile JIT shape. GPU devices never call
-// this function and retain the measured parallel implementation unchanged.
+// Intel's Windows CPU OpenCL JIT corrupts its host heap after the work-group search below (the failure is an access
+// violation/STATUS_HEAP_CORRUPTION after the kernel has otherwise completed). The failure is sensitive to the DPC++
+// build: even standards-only single-task/range variants can corrupt the Windows CPU runtime while passing with another
+// build of the same compiler. CPU allocations are shared USM, so finish the compact compatibility search on the host
+// after the SYCL root/noise stages. CPU mining is not a performance target; deterministic correctness across OpenCL
+// implementations is more useful than another fragile JIT shape. GPU devices never call this function and retain the
+// measured parallel implementation unchanged.
 static void search_cpu(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, int n, int k, int rank, bool dbg) {
   q.wait_and_throw();
   const ProofAxis& row_axis = bb.proof_rows;

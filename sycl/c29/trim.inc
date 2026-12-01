@@ -44,8 +44,7 @@ const sycl::event round1_event = compute_queue.submit([&](sycl::handler& handler
     if (round1_parking) {
       for (uint32_t word = local_id; word < round1_parking_words; word += initial_trim_threads) parking[word] = 0;
     }
-    // Store two swapped edges of destination bucket `bucket_id` (the second may be the zero
-    // edge).
+    // Store two swapped edges of destination bucket `bucket_id` (the second may be the zero edge).
     const auto store_pair = [&](const uint32_t bucket_id, const uint32_t v0, const uint32_t u0, const uint32_t v1,
                                 const uint32_t u1) {
       const uint32_t bucket_index = c29_global_atomic(acc_i1, bucket_id).fetch_add(2);
@@ -174,12 +173,11 @@ const sycl::event round_no1_event = compute_queue.submit([&](sycl::handler& hand
 profile.add_event("round_no1", round_no1_event);
 profile.mark("round_no1 submitted");
 
-// FluffyRoundNON: Subsequent trimming rounds.
-// A nonzero fold_multiplier counts degrees in a table an eighth of the size, indexed by a
-// multiplicative hash of the node. Clearing the table is the fixed cost of a round, and all but the
-// first rounds are nearly empty. Nodes that share a slot keep each other's edges for that round, so
-// folding only trims less, never wrongly; the multiplier must be odd and differ from round to
-// round, or two colliding leaves would keep each other alive for ever and trimming would stall.
+// FluffyRoundNON: Subsequent trimming rounds. A nonzero fold_multiplier counts degrees in a table an eighth of the
+// size, indexed by a multiplicative hash of the node. Clearing the table is the fixed cost of a round, and all but the
+// first rounds are nearly empty. Nodes that share a slot keep each other's edges for that round, so folding only trims
+// less, never wrongly; the multiplier must be odd and differ from round to round, or two colliding leaves would keep
+// each other alive for ever and trimming would stall.
 auto trim_round = [&](sycl::queue& queue, sycl::buffer<sycl::uint2, 1>& source_buffer,
                       sycl::buffer<sycl::uint2, 1>& dest_buffer, sycl::buffer<uint32_t, 1>& source_indexes,
                       sycl::buffer<uint32_t, 1>& dest_indexes, const uint32_t threads, const uint32_t fold_multiplier) {

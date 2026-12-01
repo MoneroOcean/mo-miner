@@ -34,9 +34,8 @@ public:
   }
 };
 
-// Program build options for sycl_set_compile_options(): the native-field CUDA kernels need
-// --maxrregcount=128 unless MOM_NEXAPOW_COMPILE_OPTIONS or an existing
-// SYCL_PROGRAM_COMPILE_OPTIONS says otherwise; other devices take none.
+// Program build options for sycl_set_compile_options(): the native-field CUDA kernels need --maxrregcount=128 unless
+// MOM_NEXAPOW_COMPILE_OPTIONS or an existing SYCL_PROGRAM_COMPILE_OPTIONS says otherwise; other devices take none.
 const char* nexapow_compile_options(const sycl::device& device) {
 #ifdef MOM_NEXAPOW_SYCL_NATIVE_FIELD
   if (mom_is_cuda(device)) {

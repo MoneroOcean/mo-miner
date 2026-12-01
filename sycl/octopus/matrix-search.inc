@@ -98,9 +98,8 @@ constexpr uint64_t NativeFold5Bound = native_max_after_fold(NativeFold4Bound);
 static_assert(NativeFold3Bound < (uint64_t{1} << 32));
 static_assert(NativeFold5Bound < static_cast<uint64_t>(MOD) * 2);
 
-// MOD = 2^20 - (2^14 - 1). Five shift/subtract folds normalize every legal
-// 1024-term dot product without vector division; switching to 32-bit after the
-// third fold also halves Intel's GEMM-to-finish scratch traffic.
+// MOD = 2^20 - (2^14 - 1). Five shift/subtract folds normalize every legal 1024-term dot product without vector
+// division; switching to 32-bit after the third fold also halves Intel's GEMM-to-finish scratch traffic.
 inline octopus_esimd::simd<int32_t, 128> native_reduce(const octopus_esimd::simd<int64_t, 128> total) {
   octopus_esimd::simd<uint64_t, 128> value = octopus_esimd::convert<uint64_t>(total);
 #pragma unroll
@@ -287,8 +286,7 @@ template <unsigned Width> struct NativeIntelGemm {
   const int8_t* b;
   NativeProduct* products;
 #if defined(MOM_OCTOPUS_INTEL_LARGE_GRF)
-  // 32-byte-register Intel width-8 tiles use two row fragments; 64-byte-register tiles retain
-  // four.
+  // 32-byte-register Intel width-8 tiles use two row fragments; 64-byte-register tiles retain four.
   static constexpr unsigned Fragments = Width == 8 ? 2 : 4;
 #else
   static constexpr unsigned Fragments = 2;
@@ -374,13 +372,12 @@ static sycl::event native_gemm_intel(sycl::queue& queue, const int8_t* a, const 
 #endif
 
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-// NVIDIA GPUs below SM 8.0 run the AdaptiveCpp CUDA worker. Turing multiplies the int8 limbs
-// directly. On Volta every signed int8 limb is an exact FP16 value, each limb product is at most
-// 2^14 in magnitude and every partial 1024-term sum at most 2^24, so FP16 WMMA with FP32
-// accumulation reproduces the int8 GEMM exactly.
-// WMMA GEMM: each 128-item group computes one 64x64 product block as four warps of 32x32 (2x2
-// tiles). Every stage copies 64 K columns of int8 limbs into 16x16 shared tiles (converted to
-// FP16 on Volta): A tiles row-major, B tiles column-major, both with leading dimension 16.
+// NVIDIA GPUs below SM 8.0 run the AdaptiveCpp CUDA worker. Turing multiplies the int8 limbs directly. On Volta every
+// signed int8 limb is an exact FP16 value, each limb product is at most 2^14 in magnitude and every partial 1024-term
+// sum at most 2^24, so FP16 WMMA with FP32 accumulation reproduces the int8 GEMM exactly. WMMA GEMM: each 128-item
+// group computes one 64x64 product block as four warps of 32x32 (2x2 tiles). Every stage copies 64 K columns of int8
+// limbs into 16x16 shared tiles (converted to FP16 on Volta): A tiles row-major, B tiles column-major, both with
+// leading dimension 16.
 static sycl::event native_gemm_wmma(sycl::queue& queue, const int8_t* const a, const int8_t* const b,
                                     NativeProduct* const products) {
   constexpr unsigned tile = 16, stage_k = 64, k_tiles = stage_k / tile;

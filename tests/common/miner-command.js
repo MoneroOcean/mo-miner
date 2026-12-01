@@ -201,9 +201,8 @@ function isMissingGpuOutput(result) {
   // A run that reported a clean pass clearly found its device; do not let
   // diagnostic stderr (e.g. a SYCL runtime buffer/info notice) misclassify it.
   if (result.stdout.includes("PASSED")) {return false;}
-  // Preserve actionable compiler/JIT/crash diagnostics. Some of them mention a SYCL device in
-  // their surrounding worker error, which the availability pattern below must not turn into a
-  // misleading "device unavailable" skip.
+  // Preserve actionable compiler/JIT/crash diagnostics. Some of them mention a SYCL device in their surrounding worker
+  // error, which the availability pattern below must not turn into a misleading "device unavailable" skip.
   if (/\[AdaptiveCpp Error\]|Code object construction failed|Worker \d+ exited unexpectedly|LLVM ERROR|fatal error/i
     .test(output)) {return false;}
   if (result.code === 0 && result.stdout.trim() === "" && result.stderr.trim() === "") {return true;}
