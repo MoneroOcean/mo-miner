@@ -4,7 +4,7 @@ These rules apply to MoM-owned JavaScript, C++, SYCL, shell, and PowerShell. Kee
 unchanged except for a narrowly required integration fix.
 
 - Match the surrounding language, use two-space indentation and no tabs, and put opening braces on
-  the same line. Do not combine sequential statements; a short guard clause may stay on one line.
+  the same line. Keep every line within 120 columns, and never exceed that to save a line.
 - Prefer short functions, early returns, and direct ownership of state. Do not hide simple control
   flow behind wrappers or introduce an abstraction without more than one concrete use.
 - Name MoM-owned files and directories in kebab-case (`pool-transport.js`, `native-ci.js`); the
@@ -23,7 +23,7 @@ unchanged except for a narrowly required integration fix.
 - C++ uses fixed-width integer types at binary boundaries, RAII for owned resources, and explicit
   validation before data enters a kernel or worker.
 - Comments explain protocol rules, performance constraints, hardware/runtime limits, or surprising
-  choices. Do not narrate obvious code, retain stale experiments, or compress logic to save lines.
+  choices. Do not narrate obvious code or retain stale experiments.
 - Each nontrivial function needs a concise purpose comment and any important preconditions,
   ownership, synchronization, or numerical caveats not evident from its signature.
 - Keep each SYCL algorithm's public entrypoints in its named `.cpp`. Use private `.inc` fragments
@@ -34,5 +34,35 @@ unchanged except for a narrowly required integration fix.
   that fails without it; avoid tests that pin source spelling or formatting.
 - Group tests by topic, aiming for 10–20 cases per leaf suite; split large fault matrices by
   algorithm, variant, or operation. Capture and assert expected fixture output.
+
+## Line economy
+
+Use the line width before adding lines, without trading away blank lines, comments, or clarity.
+
+- Fill lines up to 120 columns instead of wrapping early: join wrapped argument lists, conditions,
+  initializers, and string concatenations that fit on one line.
+- Declare and initialize together. Merge consecutive declarations of one type into one statement
+  (C++ `uint32_t lo = 0, hi = 0;`, JavaScript one `const` for consecutive bindings). Keep pointer and
+  reference declarators, and unrelated variables, in separate statements, and never merge `auto` or
+  class-template declarations that deduce their type from the initializer (CuTe `Tensor`, `std::array`):
+  every declarator of one statement must then deduce the same type.
+- A single-statement guard, loop, or `case` body stays on its line when it fits: C++
+  `if (!ok) return false;`, JavaScript `if (!ok) {return false;}` (ESLint requires the braces).
+- One-statement functions, accessors, and lambdas may sit on one line.
+- Reflow comment paragraphs to the line limit instead of an early column, keeping all of their content.
+- Keep blank lines between functions and between logical sections; never delete one to save a line.
+- Do not compress control flow into dense expressions (nested ternaries, comma operators, side-effecting
+  `&&` chains) to save lines; separate statements are clearer.
+- Generated tables, vendored code (`xmrig/**`), and test data keep their own layout.
+
+## Formatting
+
+- C++, SYCL, and C follow `.clang-format`: two-space indentation, four-space continuations aligned after the open
+  bracket, lambda bodies indented from their enclosing statement (not from the lambda), attached braces,
+  left-bound `*` and `&`, short guards, loops, case bodies, functions, lambdas, and namespaces on one line, and at
+  most one blank line in a row. Run `clang-format -i` on the files you change;
+  `.clang-format-ignore` lists the generated tables it must not touch.
+- JavaScript indentation and spacing follow ESLint (`npm run lint`; `npx eslint --fix` applies them): two-space
+  indentation, `1tbs` braces with single-line blocks allowed, no padding inside object braces, double quotes.
 
 Run `npm run lint` after JavaScript changes and the relevant host/build tests after native changes.
