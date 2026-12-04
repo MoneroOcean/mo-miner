@@ -13,7 +13,7 @@ int loads = 0, lookups = 0, calls = 0, frees = 0;
 // Both current Adrenalin drivers ship 6; the RDNA3/RDNA4 one also 7.
 unsigned installed = 1u << 7 | 1u << 6;
 int legacy_major = 5;                   // what amdhip64.dll reports as its runtime major
-bool exported = true, plausible = true; // all exports resolve; the device query answers plausibly
+bool exported = true, versioned = true; // all exports resolve; the runtime reports its version
 const char* missing = nullptr;          // one export an incomplete newer driver lacks
 std::string order;                      // HIP majors in load order, comma-terminated
 constexpr char every_major[] = "7,6,5,8,9,10,11,12,13,14,15,";
@@ -31,10 +31,10 @@ hipError_t device_count(int* result) {
   *result = 1;
   return hipSuccess;
 }
-hipError_t version(int* result) { return *result = 80012345, hipSuccess; }
+hipError_t version(int* result) { return versioned ? (*result = 80012345, hipSuccess) : hipErrorNoDevice; }
 hipError_t legacy_version(int* result) { return *result = legacy_major * 10000000 + 731921, hipSuccess; }
 hipError_t properties(hipDeviceProp_t* result, int) {
-  std::strcpy(result->gcnArchName, plausible ? "gfx1200" : "");
+  std::strcpy(result->gcnArchName, "gfx1200");
   result->warpSize = 32;
   result->totalGlobalMem = size_t{1} << 30;
   return hipSuccess;
@@ -103,7 +103,7 @@ FARPROC GetProcAddress(HMODULE module, const char* name) {
   if (!module) std::abort();
   ++lookups;
   if (!exported || (missing && !std::strcmp(name, missing))) return nullptr;
-  // The newer major (amdhip64_8.dll) and HIP 5 report one plausible device so their self-checks can pass.
+  // The newer major (amdhip64_8.dll) and HIP 5 report one device.
   const bool legacy = module == reinterpret_cast<HMODULE>(5);
   if ((legacy || module == reinterpret_cast<HMODULE>(8)) && !std::strcmp(name, countName))
     return reinterpret_cast<FARPROC>(&device_count);
@@ -168,7 +168,7 @@ int main(int argc, char** argv) {
   case 10:
     installed = 1u << 6;
     return Count::call<countName>(&value) != static_cast<hipError_t>(17) || value != 42 || calls != 1 ||
-           order != "7,6,";
+           order != "7,6," || std::strcmp(mom::runtime::windowsHipDriverName, "amdhip64_6.dll");
   case 11:
     installed = 1u << 6;
     Count::call<countName>(&value);
@@ -176,15 +176,16 @@ int main(int argc, char** argv) {
   case 12: // Only a newer major that serves every import and passes the self-check: used, and named once.
     installed = 1u << 8;
     return Count::call<countName>(&value) != hipSuccess || value != 1 ||
-           std::strcmp(Error::call<errorName>(0), "real driver error") || order != "7,6,5,8," || frees;
+           std::strcmp(Error::call<errorName>(0), "real driver error") || order != "7,6,5,8," || frees ||
+           std::strcmp(mom::runtime::windowsHipDriverName, "amdhip64_8.dll");
   case 13: // A newer major missing an import is rejected and unloaded; nothing pretends to work.
     installed = 1u << 8;
     missing = errorName;
     return Count::call<countName>(&value) != hipErrorNoDevice || value != -1 || calls || order != every_major ||
            frees != 1 || std::strcmp(Error::call<errorName>(0), mom::runtime::windowsHipDriverMissing);
-  case 14: // A newer major whose device query is implausible (an ABI break) is rejected; it ran, so it stays loaded.
+  case 14: // A newer major that reports no runtime version is rejected; it ran, so it stays loaded.
     installed = 1u << 8;
-    plausible = false;
+    versioned = false;
     return Count::call<countName>(&value) != hipErrorNoDevice || calls || order != every_major || frees;
   case 15: // HIP 7 wins over any newer major.
     installed = 1u << 7 | 1u << 8;
@@ -201,7 +202,7 @@ int main(int argc, char** argv) {
            device.maxGridSize[2] != 65535 || device.pageableMemoryAccessUsesHostPageTables != 7 || device.uuid[0] ||
            device.hipReserved[0] || Properties::call<propertiesName>(&device, 1) != hipErrorInvalidValue ||
            Properties::call<propertiesName>(nullptr, 0) != hipErrorInvalidValue || !version ||
-           std::strcmp(version, "4");
+           std::strcmp(version, "4") || std::strcmp(mom::runtime::windowsHipDriverName, "amdhip64.dll");
   }
   case 17: { // HIP 5 pointer attributes come back in HIP 6 numbering; HIP 7's pass through unchanged.
     hipPointerAttribute_t attributes{};
@@ -235,6 +236,10 @@ int main(int argc, char** argv) {
     setenv("MOM_HIP_CODE_OBJECT_VERSION", "5", 1);
     Count::call<countName>(&value);
     return !mom::runtime::windowsHipLegacy || std::strcmp(std::getenv("MOM_HIP_CODE_OBJECT_VERSION"), "4");
+  case 22: // A driver the controller's isolated probe refused is never loaded in this process.
+    setenv("MOM_HIP_DRIVER_REFUSED", "amdhip64_6.dll crashed", 1);
+    return Count::call<countName>(&value) != hipErrorNoDevice || loads || !order.empty() ||
+           mom::runtime::windowsHipDriverName;
   default: return 2;
   }
 #endif

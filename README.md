@@ -200,7 +200,16 @@ Radeon VII) ships only HIP 5.7 as `amdhip64.dll`; MoM adapts its two differing c
 code object V4 for it, says so once at startup, and has not run it on such a card yet. A newer
 `amdhip64_N.dll` is used only when none of these exists and it passes a startup check; MoM then
 names it as untested. Without any of these drivers MoM reports the missing HIP driver instead of
-listing the GPU.
+listing the GPU. A driver other than `amdhip64_7.dll` is first enumerated in a separate process,
+so one that crashes or hangs is refused instead of stopping MoM.
+
+On an AMD GPU whose driver and architecture combination has not been validated on hardware (a
+fallback or untested HIP driver, a GCN or otherwise unlisted architecture), MoM checks each
+algorithm against a known answer in a separate process before mining it there, and says so. A wrong
+result, crash or timeout leaves that GPU out of that algorithm with a message naming the driver,
+HIP version, architecture and algorithm. Passes are remembered in `mom-self-check.json` in the
+user's cache directory (`%LOCALAPPDATA%`, `~/.cache`) until the driver, HIP version or
+architecture changes.
 
 # GPU selection
 

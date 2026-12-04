@@ -97,10 +97,12 @@ inline hipMemoryType windowsHip5MemoryType(const int legacy) {
   return legacy >= 0 && legacy < static_cast<int>(std::size(types)) ? types[legacy] : hipMemoryTypeUnregistered;
 }
 
-// HIP 5 and an untested newer major must export every import (HIP 5: its own device query instead of
-// hipGetDevicePropertiesR0600), report their versions (HIP 5: major 5) and answer one device query and a memory round
-// trip plausibly before MoM uses them; then they are named once. A driver rejected before any call is unloaded; once a
-// call has run, its runtime may own threads, so a driver failing the self-check stays loaded but unused.
+// HIP 5 and an untested newer major are only an ABI gate here: every import must be exported (HIP 5: its own device
+// query instead of hipGetDevicePropertiesR0600) and the runtime must report its version (HIP 5: major 5). Whether the
+// driver works is checked outside this process: the controller first enumerates through it in a child process, and
+// each algorithm's known-answer vector runs in a child before that algorithm is mined on the device
+// (miner/self-check.js). A driver rejected before any call is unloaded; once a call has run, its runtime may own
+// threads, so it stays loaded but unused.
 inline bool windowsHipAdmit(const HMODULE library, const char* const name, const bool legacy) {
   bool called = false;
   const char* const kind = legacy ? "HIP 5" : "untested HIP";
@@ -113,53 +115,15 @@ inline bool windowsHipAdmit(const HMODULE library, const char* const name, const
     if (!(legacy && !std::strcmp(mom_hip_import_names[index], "hipGetDevicePropertiesR0600")) &&
         !GetProcAddress(library, mom_hip_import_names[index]))
       return reject("missing export ", mom_hip_import_names[index]);
-  const auto bind = [library](auto& function, const char* const export_name) {
-    function = reinterpret_cast<std::remove_reference_t<decltype(function)>>(GetProcAddress(library, export_name));
-    return function != nullptr;
-  };
-  decltype(&::hipRuntimeGetVersion) runtime_version = nullptr;
-  decltype(&::hipDriverGetVersion) driver_version = nullptr;
-  decltype(&::hipGetDeviceCount) device_count = nullptr;
-  decltype(&::hipGetDeviceProperties) device_properties = nullptr;
-  hipError_t (*legacy_properties)(hipDeviceProp_tR0000*, int) = nullptr;
-  decltype(&::hipSetDevice) set_device = nullptr;
-  decltype(&::hipMalloc) allocate = nullptr;
-  decltype(&::hipMemcpy) copy = nullptr;
-  decltype(&::hipFree) release = nullptr;
-  if (!bind(runtime_version, "hipRuntimeGetVersion") || !bind(driver_version, "hipDriverGetVersion") ||
-      !bind(device_count, "hipGetDeviceCount") ||
-      !(legacy ? bind(legacy_properties, "hipGetDeviceProperties")
-               : bind(device_properties, "hipGetDevicePropertiesR0600")) ||
-      !bind(set_device, "hipSetDevice") || !bind(allocate, "hipMalloc") || !bind(copy, "hipMemcpy") ||
-      !bind(release, "hipFree"))
-    return reject("missing self-check export", "");
-  int runtime = 0, driver = 0, devices = 0;
+  if (legacy && !GetProcAddress(library, "hipGetDeviceProperties"))
+    return reject("missing export ", "hipGetDeviceProperties");
+  const auto runtime_version =
+      reinterpret_cast<decltype(&::hipRuntimeGetVersion)>(GetProcAddress(library, "hipRuntimeGetVersion"));
+  if (!runtime_version) return reject("missing export ", "hipRuntimeGetVersion");
+  int runtime = 0;
   called = true;
-  if (runtime_version(&runtime) != hipSuccess || driver_version(&driver) != hipSuccess || runtime <= 0)
-    return reject("no runtime/driver version", "");
+  if (runtime_version(&runtime) != hipSuccess || runtime <= 0) return reject("no runtime version", "");
   if (legacy && runtime / 10000000 != 5) return reject("not a HIP 5 runtime", "");
-  hipDeviceProp_t properties{};
-  hipError_t queried = hipErrorNoDevice;
-  if (device_count(&devices) == hipSuccess && devices >= 1) {
-    if (legacy) {
-      hipDeviceProp_tR0000 legacy_device{};
-      if ((queried = legacy_properties(&legacy_device, 0)) == hipSuccess)
-        windowsHip5Properties(legacy_device, properties);
-    } else {
-      queried = device_properties(&properties, 0);
-    }
-  }
-  if (queried != hipSuccess || std::strncmp(properties.gcnArchName, "gfx", 3) ||
-      (properties.warpSize != 32 && properties.warpSize != 64) || !properties.totalGlobalMem)
-    return reject("implausible device query", "");
-  unsigned sent[256], received[256] = {};
-  for (unsigned index = 0; index < 256; ++index) sent[index] = index * 2654435761u + 1u;
-  void* buffer = nullptr;
-  const bool copied = set_device(0) == hipSuccess && allocate(&buffer, sizeof sent) == hipSuccess && buffer &&
-                      copy(buffer, sent, sizeof sent, hipMemcpyHostToDevice) == hipSuccess &&
-                      copy(received, buffer, sizeof received, hipMemcpyDeviceToHost) == hipSuccess;
-  if (buffer) (void)release(buffer);
-  if (!copied || std::memcmp(sent, received, sizeof sent)) return reject("device memory round trip failed", "");
   if (legacy) {
     windowsHipLegacy = true;
     _putenv_s("MOM_HIP_CODE_OBJECT_VERSION", "4"); // HIP 5 loads nothing newer (see above)
@@ -170,6 +134,14 @@ inline bool windowsHipAdmit(const HMODULE library, const char* const name, const
                  runtime / 100000 % 100);
   }
   return true;
+}
+
+// The controller probes a fallback driver in a child process first (miner/self-check.js) and sets
+// MOM_HIP_DRIVER_REFUSED when that probe crashed or hung, so this process never touches the driver. It is read from the
+// process environment block, which the controller's process.env writes reach (the C runtime's copy does not).
+inline bool windowsHipRefused() {
+  char refused[2];
+  return GetEnvironmentVariableA("MOM_HIP_DRIVER_REFUSED", refused, sizeof refused) != 0;
 }
 
 template <class Signature> struct WindowsHipCall;

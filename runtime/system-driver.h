@@ -30,7 +30,11 @@ inline constexpr char windowsHipDriverMissing[] =
 // Gate for HIP 5 (legacy) and untested newer majors, defined with the HIP bridge (windows-hip-driver.h), its only
 // user. Admitting HIP 5 sets windowsHipLegacy, which routes the imports HIP 6 changed through adapters.
 inline bool windowsHipAdmit(HMODULE library, const char* name, bool legacy);
+// True when the controller's isolated probe refused the fallback driver (defined with the HIP bridge).
+inline bool windowsHipRefused();
 inline bool windowsHipLegacy = false;
+// The HIP driver DLL in use, for the known-answer self-check's reasons (sycl/hiprtc-api.h).
+inline const char* windowsHipDriverName = nullptr;
 #endif
 
 // Keep modules alive through all queue/allocator/compiler shutdown. Failed lookups remain failed
@@ -46,13 +50,16 @@ template <SystemDriver Driver> auto systemDriverLibrary() {
       // signatures, structure layouts and enum values equal HIP 7.1's for every call MoM imports), then HIP 5.7 (the
       // Polaris/Vega driver), whose differences the bridge adapts. A newer major is likely an ABI break, so
       // amdhip64_8..15.dll are a last resort; HIP 5 and those must pass windowsHipAdmit.
+      if (windowsHipRefused()) return HMODULE{};
       for (const char* const name : {"amdhip64_7.dll", "amdhip64_6.dll"})
-        if (const HMODULE hip = load(name)) return hip;
-      if (const HMODULE hip = load("amdhip64.dll"); hip && windowsHipAdmit(hip, "amdhip64.dll", true)) return hip;
+        if (const HMODULE hip = load(name)) return windowsHipDriverName = name, hip;
+      if (const HMODULE hip = load("amdhip64.dll"); hip && windowsHipAdmit(hip, "amdhip64.dll", true))
+        return windowsHipDriverName = "amdhip64.dll", hip;
       for (int major = 8; major <= 15; ++major) {
-        char name[sizeof "amdhip64_15.dll"];
+        static char name[sizeof "amdhip64_15.dll"];
         std::snprintf(name, sizeof name, "amdhip64_%d.dll", major);
-        if (const HMODULE hip = load(name); hip && windowsHipAdmit(hip, name, false)) return hip;
+        if (const HMODULE hip = load(name); hip && windowsHipAdmit(hip, name, false))
+          return windowsHipDriverName = name, hip;
       }
       // Without a driver HIP device discovery just finds no GPU; say once which driver is missing.
       std::fprintf(stderr, "%s\n", windowsHipDriverMissing);

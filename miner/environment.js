@@ -102,12 +102,14 @@ module.exports = ({
 
   function useMsrTuning() { return process.platform !== "win32" && process.env["MOM_SKIP_MSR"] !== "1"; }
 
-  // Validate the core's algo_params map: algorithm (or @backend:<algo>) keys to non-empty strings.
+  // Validate the core's algo_params map: algorithm (or @backend:<algo>) keys to non-empty strings, plus
+  // @self-check:gpuN reasons (miner/self-check.js).
   /** @param {Record<string, string>} params @returns {Array<[string, string]>} */
   function validatedAlgoParamEntries(params) {
     if (!isObject(params)) { throw new Error("Algorithm parameters must be an object"); }
     const entries = Object.entries(params);
     for (const [ key, value ] of entries) {
+      if (/^@self-check:gpu\d+$/.test(key) && typeof value === "string" && value.length <= 256) { continue; }
       const algo = key.startsWith("@backend:") ? key.slice("@backend:".length) : key;
       if (!/^[a-z0-9][a-z0-9_./-]*$/i.test(algo) || isReservedKey(algo) ||
           (key.startsWith("@") && !key.startsWith("@backend:"))) {

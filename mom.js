@@ -119,12 +119,30 @@ if (!h.cluster_process()) {
     getAlgoParamsBenchCallback: () => algoParamsBenchCallback, restartWorkers, setTimeout,
   });
 
+  // Known-answer checks of GPUs on runtime/architecture combinations not validated on hardware run as
+  // `mom test` children of this same command line (miner/self-check.js). The standalone executable's argv[1] is
+  // a synthetic copy of its own path (runtime/process.js) that its spawn passes on to non-worker children, so it
+  // launches itself without that slot.
+  const selfCheck = require("./miner/self-check")({
+    childProcess: require("node:child_process"), fs, path: require("node:path"), env: process.env,
+    platform: process.platform,
+    command: globalThis.__momNativeCore !== undefined ? [ process.execPath ] : [ process.execPath, process.argv[1] || "" ],
+    parseDeviceList: gpuTuning.parseDeviceList, formatDeviceList: gpuTuning.formatDeviceList,
+    kill: (child) => h.killProcessTree(/** @type {import("node:child_process").ChildProcessWithoutNullStreams} */ (child)), log: (text) => h.log(text), logErr: (text) => h.log_err(text),
+  });
   const jobApi = require("./miner/jobs")({
     h, opt: global.opt, process, compilerPolicy, gpuTuning,
     messageHandler, isExiting: () => exiting,
     getComputeCore: () => computeCore,
     getLastJob: () => lastJob,
     setLastJob: (job) => { lastJob = job; },
+    selfCheck,
+    // A finished self-check re-applies the active pool's current job if it is for that algorithm.
+    reapplyJob: (/** @type {string} */ algo) => {
+      const pool = global.opt.pools[global.opt.pool_ids.active];
+      if (exiting || !pool?.last_job || normalizeAlgoName(pool.last_job.algo || global.opt.job.algo) !== algo) { return; }
+      try { jobApi.setJob(pool.last_job); } catch (error) { h.log_err("Can't resume the job after the self-check: " + errorMessage(error)); }
+    },
   });
   const {
     setAlgoMsr, requestedJobBackend, jobBackend, resolvedDeviceList,
@@ -558,35 +576,40 @@ if (!h.cluster_process()) {
     }, startBenchJob);
   }
 
-  switch (directive) {
-    case "mine":
-      installExitHandlers();
-      installControlPipe();
-      requestAlgoParams("Can't detect algo params", function(params) {
-        addAlgoParams(params);
-        return readMsrThen(startAfterAlgoParams, startAfterAlgoParams);
-      });
-      break;
+  // The control core and the workers both load the GPU drivers, so every directive starts after the isolated
+  // first-contact probe of a fallback Windows HIP driver (miner/self-check.js; immediate when none is needed).
+  selfCheck.probeHipDriver(() => {
+    switch (directive) {
+      case "mine":
+        installExitHandlers();
+        installControlPipe();
+        requestAlgoParams("Can't detect algo params", function(params) {
+          selfCheck.setReasons(params);
+          addAlgoParams(params);
+          return readMsrThen(startAfterAlgoParams, startAfterAlgoParams);
+        });
+        break;
 
-    case "test":
-      startWithDirectJobTuning(startTestJob);
-      break;
+      case "test":
+        startWithDirectJobTuning(startTestJob);
+        break;
 
-    case "bench":
-      installExitHandlers();
-      installControlPipe();
-      startWithDirectJobTuning(startDirectBenchmark);
-      break;
+      case "bench":
+        installExitHandlers();
+        installControlPipe();
+        startWithDirectJobTuning(startDirectBenchmark);
+        break;
 
-    case "algos":
-      requestAlgoParams("Can't detect algorithms", function(params) {
-        fs.writeSync(1, "MOM_ALGORITHMS " + JSON.stringify(publicAlgoParams(params)) + "\n");
-        return exit(0);
-      });
-      break;
-    default:
-      break;
-  }
+      case "algos":
+        requestAlgoParams("Can't detect algorithms", function(params) {
+          fs.writeSync(1, "MOM_ALGORITHMS " + JSON.stringify(publicAlgoParams(params)) + "\n");
+          return exit(0);
+        });
+        break;
+      default:
+        break;
+    }
+  });
 
   module.exports.__test = {
     expectedTestThreads, matchesTestResult, messageHandler, publicAlgoParams, startDonationWindow,

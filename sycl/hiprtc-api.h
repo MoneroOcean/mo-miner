@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "../runtime/system-driver.h"
 #include "amd-features.h"
 #include "jit-cache.h"
 #include "rtc-program.h"
@@ -49,10 +50,11 @@ inline void hip_queue_device(sycl::queue& queue, hipDevice_t& device) {
 inline constexpr int hip_int8_kernel_probe = -2;
 
 // Native int8 kernel for a HIP architecture: 0 gfx12 WMMA, 1 or 2 packed dot products (amd::int8_dot4_kind), 3 gfx11
-// WMMA, -1 none, or hip_int8_kernel_probe. MOM_AMD_INT8_DOT4=1 selects the dot4 kernels on WMMA GPUs too (validation
-// and comparison).
+// WMMA, -1 none, or hip_int8_kernel_probe. Test-only: MOM_AMD_INT8_DOT4=1 selects the dot4 kernels on WMMA GPUs too, and
+// =0 forces the portable routes, so RDNA4 validates the routes earlier GPUs take.
 inline int hip_int8_kernel(const char* const architecture) {
   const char* const force_dot4 = std::getenv("MOM_AMD_INT8_DOT4");
+  if (force_dot4 && !std::strcmp(force_dot4, "0")) return -1;
   const bool wmma = !(force_dot4 && !std::strcmp(force_dot4, "1"));
   if (wmma && mom::amd::has_gfx12_int8_wmma(architecture)) return 0;
   if (wmma && mom::amd::has_gfx11_int8_wmma(architecture)) return 3;
@@ -98,6 +100,33 @@ inline bool hip_queue_architecture(sycl::queue& queue, std::string& architecture
   }
   architecture = properties.gcnArchName;
   return true;
+}
+
+// Why a HIP device needs the known-answer self-check before mining (miner/self-check.js), or "" when its runtime and
+// architecture combination was validated on hardware: a Windows fallback or untested HIP driver, an architecture
+// missing from MoM's table (admitted by compile probes), or a GCN architecture.
+inline std::string hip_self_check_reason(sycl::queue& queue) {
+  std::string architecture;
+  if (!hip_queue_architecture(queue, architecture, nullptr)) return {};
+  const std::string base(mom::amd::base_architecture(architecture));
+  std::string why;
+#if defined(_WIN32)
+  // The release's loader names the DLL it chose (runtime/system-driver.h). Engineering builds import the HIP 7 SDK's
+  // amdhip64_7.dll directly and set no name, so they never run a fallback driver.
+  const char* const driver = mom::runtime::windowsHipDriverName ? mom::runtime::windowsHipDriverName : "amdhip64_7.dll";
+  if (std::strcmp(driver, "amdhip64_7.dll")) why = "fallback HIP driver";
+#else
+  const char* const driver = "bundled ROCm";
+#endif
+  if (mom::amd::int8_dot4_kind(base) == -1 && !mom::amd::has_gfx12_int8_wmma(base))
+    why += why.empty() ? "architecture not in MoM's table" : ", architecture not in MoM's table";
+  else if (base.size() == 6 && (base[3] == '7' || base[3] == '8' || base[3] == '9'))
+    why += why.empty() ? "GCN architecture" : ", GCN architecture";
+  if (why.empty()) return {};
+  int version = 0;
+  if (hipDriverGetVersion(&version) != hipSuccess) version = 0;
+  return base + " on " + driver + " (HIP " + std::to_string(version / 10000000) + "." +
+         std::to_string(version / 100000 % 100) + "): " + why;
 }
 
 inline bool hip_gfx12_int8_wmma_supported(sycl::queue& queue, std::string* const reason = nullptr) {

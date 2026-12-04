@@ -21,12 +21,14 @@ const MAX_MINING_BLOB_HEX_CHARS = 64 * 1024 * 2;
  *   getComputeCore(): ComputeCore | null,
  *   getLastJob(): MiningJob | null,
  *   setLastJob(job: MiningJob): void,
+ *   selfCheck?: ReturnType<typeof import("./self-check")> | null,
+ *   reapplyJob?: (algo: string) => void,
  * }} dependencies
  */
 module.exports = ({
   h, opt, process, compilerPolicy, gpuTuning,
   messageHandler, isExiting,
-  getComputeCore, getLastJob, setLastJob,
+  getComputeCore, getLastJob, setLastJob, selfCheck = null, reapplyJob = () => undefined,
 }) => {
 
   // Pool job IDs may be reused, so live results also carry our own per-job identity.
@@ -660,9 +662,12 @@ module.exports = ({
     const algo = normalizeAlgoName(poolJob.algo || opt.job.algo);
     if (!algo) { throw new Error("Pool job has no algorithm"); }
     poolJob.job_token = (++liveJobToken).toString();
-    const dev = ownValue(opt.algo_params, algo)?.dev || opt.job.dev;
+    const configuredDev = ownValue(opt.algo_params, algo)?.dev || opt.job.dev;
+    // Devices still in (or refused by) the known-answer self-check sit this algorithm out; a finished check
+    // re-applies the current job (miner/self-check.js).
+    const dev = selfCheck ? selfCheck.admittedDevices(algo, configuredDev, reapplyJob) : configuredDev;
     const pool_id = opt.pool_ids.active;
-    const job = baseJob(poolJob, algo, dev, pool_id);
+    const job = baseJob(poolJob, algo, dev || configuredDev, pool_id);
     if (algo === "c29") {
       addC29JobFields(job, poolJob);
     } else if (algo === "beamhash3") {
@@ -677,6 +682,12 @@ module.exports = ({
     poolJob.noncebytes = nonceByteCount(nativeJob);
     // Pool notifications can arrive while the already-closed workers are draining.
     if (isExiting()) { return nativeJob; }
+    if (!dev) {
+      // Every device of this algorithm is still being checked or was refused: stop mining until a check passes.
+      ensureWorkersForJob(algo, "");
+      setLastJob({ ...nativeJob, dev: "" });
+      return nativeJob;
+    }
     ensureWorkersForJob(algo, dev);
     setAlgoMsr(algo);
     setLastJob(nativeJob);

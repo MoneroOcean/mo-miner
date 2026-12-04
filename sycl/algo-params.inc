@@ -310,4 +310,14 @@ void algo_params(const std::map<std::string, DEV>& gpu_algos, std::map<std::stri
     }
     if (!result_dev.empty()) add_result_dev(result[algo], result_dev);
   }
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+  // Devices whose runtime/architecture combination needs the controller's known-answer self-check before mining.
+  if (!gpu_algos.empty())
+    for_each_default_gpu([&](const std::string& dev_str, const sycl::device& dev) {
+      if (!mom_is_hip(dev)) return;
+      sycl::queue queue(dev);
+      if (std::string reason = mom::hip_self_check_reason(queue); !reason.empty())
+        result["@self-check:" + dev_str] = std::move(reason);
+    });
+#endif
 }

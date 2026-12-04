@@ -159,6 +159,17 @@ test.describe("Worker preparation and proof envelope safety", { concurrency: fal
     }
   }
 
+  // A job whose every device is still in (or refused by) the GPU self-check mines nowhere until a check passes.
+  test("an empty device list retires the active workers and starts none", t => {
+    const f = fixture(t);
+    f.h.get_dev_threads = require("../helper").get_dev_threads;
+    f.h.recreate_threads("", message => f.events.push(message));
+    assert.equal(f.workers.length, 2);
+    assert.deepEqual(f.h.messageWorkers({ type: "pause" }), []);
+    f.wire(result("AA=="));
+    assert.deepEqual(f.events, []);
+  });
+
   test("max-K source-sized result survives fragmented subprocess framing", t => {
     const f = fixture(t);
     const bytes = 433 + 1040 * (65536 / 32) + 32 * 124;

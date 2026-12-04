@@ -499,9 +499,11 @@ module.exports.get_thread_dev = function(threadId, devs) {
   return null;
 };
 
-// return number of ^threads in dev specification
+// return number of ^threads in dev specification; the empty list has none (a live job keeps it while every device
+// of its algorithm is in or was refused by the GPU self-check, so its callers must not throw on it)
 /** @param {string} dev */
 module.exports.get_dev_threads = function(dev) {
+  if (dev === "") { return 0; }
   let threadCount = 0;
   for (const devPart of dev.split(",")) { threadCount += parseThreadDev(devPart).threads; }
   return threadCount;
@@ -606,6 +608,7 @@ function killProcessTree(worker, signal = "SIGKILL") {
   killer.on("error", function() { worker.kill(signal); });
   return true;
 }
+module.exports.killProcessTree = killProcessTree;
 
 /** @param {WorkerTarget} target */
 function forceCloseWorker(target) {
@@ -831,7 +834,8 @@ function createClusterThread(i, env, messageHandler) {
  * @param {NodeJS.ProcessEnv | ((dev: string, index: number) => NodeJS.ProcessEnv)} [extraEnv]
  */
 module.exports.recreate_threads = function(dev, messageHandler, extraEnv = {}) {
-  // Reject invalid replacement configuration before retiring the active worker generation.
+  // Reject invalid replacement configuration before retiring the active worker generation. An empty list (every
+  // device of the algorithm is in or was refused by the GPU self-check) retires the workers and starts none.
   /** @type {NodeJS.ProcessEnv[]} */
   const environments = [];
   const threadCount = this.get_dev_threads(dev);
