@@ -4339,6 +4339,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
         fs.writeFileSync(path.join(fixture, "octopus-kernel.inc"), extractCppBlock(
           fs.readFileSync(path.join(root, "octopus/device.inc"), "utf8"), "static int octopus_hip_kernel("));
         fs.writeFileSync(path.join(fixture, "compile.inc"), "namespace mom {\n" +
+        extractCppBlock(header, "inline std::string hip_code_object_option(") +
         extractCppBlock(header, "inline std::vector<char> compileHipKernel(") + "}\n");
         // PearlHash's test-only launch-shape overrides parse their values with the production helper.
         fs.writeFileSync(path.join(fixture, "env-parse.inc"), extractCppBlock(
@@ -4387,9 +4388,11 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
               : "cached probe outcome compiles only the accepted variant" ]);
             faults.push([ 20, "gfx11 WMMA architecture builds the gfx11 kernel" ]);
             if (name === "PearlHash") { faults.push([ 18, "oversized compiler output cannot load a module" ]); }
+            const env = { ...process.env };
+            delete env["MOM_HIP_CODE_OBJECT_VERSION"];
             for (const [ id, description ] of faults) {
               await algorithmTest.test(name + ": " + description, () => {
-                const result = spawnSync(executable, [ String(algorithm + 1), String(id) ], { encoding: "utf8" });
+                const result = spawnSync(executable, [ String(algorithm + 1), String(id) ], { encoding: "utf8", env });
                 assert.equal(result.status, 0, result.error?.message || result.stderr);
                 assert.equal(result.signal, null);
                 assert.equal(result.stdout, "PASS actual-source RTC lifetime\n");
@@ -4402,6 +4405,13 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
                 }
               });
             }
+            // The Windows HIP 5 adapter's code object version reaches every compile as its last option.
+            await algorithmTest.test(name + ": MOM_HIP_CODE_OBJECT_VERSION=4 compiles code object V4", () => {
+              const result = spawnSync(executable, [ String(algorithm + 1), "0" ],
+                { encoding: "utf8", env: { ...env, MOM_HIP_CODE_OBJECT_VERSION: "4" }});
+              assert.equal(result.status, 0, result.error?.message || result.stderr);
+              assert.equal(result.stdout, "PASS actual-source RTC lifetime\n");
+            });
 
           });
         }

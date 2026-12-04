@@ -23,12 +23,14 @@ enum class SystemDriver {
 };
 
 #ifdef _WIN32
-// Printed when no HIP system driver loads: name the driver branch each supported Radeon generation needs.
+// Printed when no HIP system driver loads: name the driver branch each Radeon generation needs.
 inline constexpr char windowsHipDriverMissing[] =
-    "AMD HIP system driver is unavailable: MoM needs amdhip64_7.dll (HIP 7, AMD driver for RDNA3/RDNA4) or "
-    "amdhip64_6.dll (HIP 6.4, current AMD driver for RDNA1/RDNA2)";
-// Gate for an untested newer HIP major, defined with the HIP bridge (windows-hip-driver.h), its only user.
-inline bool windowsHipAdmitUntested(HMODULE library, const char* name);
+    "AMD HIP system driver is unavailable: MoM needs amdhip64_7.dll (HIP 7, AMD driver for RDNA3/RDNA4), "
+    "amdhip64_6.dll (HIP 6.4, current AMD driver for RDNA1/RDNA2) or amdhip64.dll (HIP 5.7, Polaris/Vega driver)";
+// Gate for HIP 5 (legacy) and untested newer majors, defined with the HIP bridge (windows-hip-driver.h), its only
+// user. Admitting HIP 5 sets windowsHipLegacy, which routes the imports HIP 6 changed through adapters.
+inline bool windowsHipAdmit(HMODULE library, const char* name, bool legacy);
+inline bool windowsHipLegacy = false;
 #endif
 
 // Keep modules alive through all queue/allocator/compiler shutdown. Failed lookups remain failed
@@ -41,14 +43,16 @@ template <SystemDriver Driver> auto systemDriverLibrary() {
     else if constexpr (Driver == SystemDriver::nvml) return load("nvml.dll");
     else {
       // HIP 7 (RDNA3/RDNA4 driver) first, then HIP 6.4 (the RDNA1/RDNA2 driver ships only that; its exports,
-      // signatures, structure layouts and enum values equal HIP 7.1's for every call MoM imports). A newer major is
-      // likely an ABI break, so amdhip64_8..15.dll are a last resort that must pass windowsHipAdmitUntested.
+      // signatures, structure layouts and enum values equal HIP 7.1's for every call MoM imports), then HIP 5.7 (the
+      // Polaris/Vega driver), whose differences the bridge adapts. A newer major is likely an ABI break, so
+      // amdhip64_8..15.dll are a last resort; HIP 5 and those must pass windowsHipAdmit.
       for (const char* const name : {"amdhip64_7.dll", "amdhip64_6.dll"})
         if (const HMODULE hip = load(name)) return hip;
+      if (const HMODULE hip = load("amdhip64.dll"); hip && windowsHipAdmit(hip, "amdhip64.dll", true)) return hip;
       for (int major = 8; major <= 15; ++major) {
         char name[sizeof "amdhip64_15.dll"];
         std::snprintf(name, sizeof name, "amdhip64_%d.dll", major);
-        if (const HMODULE hip = load(name); hip && windowsHipAdmitUntested(hip, name)) return hip;
+        if (const HMODULE hip = load(name); hip && windowsHipAdmit(hip, name, false)) return hip;
       }
       // Without a driver HIP device discovery just finds no GPU; say once which driver is missing.
       std::fprintf(stderr, "%s\n", windowsHipDriverMissing);

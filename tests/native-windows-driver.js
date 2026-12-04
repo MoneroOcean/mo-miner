@@ -14,7 +14,7 @@ test.describe("Native Windows HIP system-driver boundary", () => {
     const built = spawnSync("c++", [ ...args, "-o", fixture.executable ], { encoding: "utf8", timeout: 30000 });
     assert.equal(built.status, 0, built.stderr);
     fixture.missing = /windowsHipDriverMissing\[\] =\s*"([^"]*)"\s*"([^"]*)"\s*;/.exec(fs.readFileSync(path.join(repo, "runtime/system-driver.h"), "utf8"))?.slice(1).join("") || "";
-    assert.match(fixture.missing, /amdhip64_7\.dll.*RDNA3\/RDNA4.*amdhip64_6\.dll.*RDNA1\/RDNA2/);
+    assert.match(fixture.missing, /amdhip64_7\.dll.*RDNA3\/RDNA4.*amdhip64_6\.dll.*RDNA1\/RDNA2.*amdhip64\.dll.*Polaris\/Vega/);
   });
   test.after(() => { if (fixture.root) { fs.rmSync(fixture.root, { recursive: true, force: true }); } });
   for (const [ mode, name ] of [
@@ -26,6 +26,9 @@ test.describe("Native Windows HIP system-driver boundary", () => {
     "the RDNA1/RDNA2 driver's HIP 6.4 serves calls when HIP 7 is absent", "HIP 6.4 serves every export from one module",
     "an untested newer major exporting every import is used and named", "a newer major missing an import is unloaded",
     "a newer major failing the device self-check is unloaded", "HIP 7 wins over a newer major",
+    "the Polaris/Vega driver's HIP 5 is admitted and its device query adapted", "HIP 5 memory types are renumbered",
+    "HIP 7 bypasses the HIP 5 adapters", "an amdhip64.dll that is not HIP 5 is rejected", "HIP 5 missing an import is unloaded",
+    "HIP 5 always gets code object V4",
   ].entries()) {
     test(name, { skip: process.platform !== "linux" }, () => {
       const result = spawnSync(fixture.executable, [ String(mode) ], { encoding: "utf8", timeout: 5000 });
@@ -33,9 +36,12 @@ test.describe("Native Windows HIP system-driver boundary", () => {
       // Exactly one diagnostic names both driver branches when no HIP DLL loads; a tested driver stays silent, an
       // untested newer major is named once, and a rejected one says why before the missing-driver line.
       const rejected = (/** @type {string} */ reason) => "MoM: ignoring untested HIP driver amdhip64_8.dll: " + reason + "\n" + fixture.missing + "\n";
+      const legacy = (/** @type {string} */ reason) => "MoM: ignoring HIP 5 driver amdhip64.dll: " + reason + "\n" + fixture.missing + "\n";
+      const adapted = "MoM: using HIP 5 driver amdhip64.dll (v5.7) through MoM's HIP 5 adapter\n";
       const expected = /** @type {Record<number, string>} */ ({ 1: fixture.missing + "\n", 2: fixture.missing + "\n",
         8: fixture.missing + "\n", 12: "MoM: using untested HIP driver amdhip64_8.dll (v8.0); report problems\n",
-        13: rejected("missing export hipGetErrorString"), 14: rejected("implausible device query") })[mode] ?? "";
+        13: rejected("missing export hipGetErrorString"), 14: rejected("implausible device query"), 16: adapted, 17: adapted,
+        19: legacy("not a HIP 5 runtime"), 20: legacy("missing export hipGetErrorString"), 21: adapted })[mode] ?? "";
       assert.equal(result.stderr, expected);
     });
   }

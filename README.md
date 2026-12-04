@@ -195,9 +195,11 @@ PowerShell or Command Prompt:
 
 On AMD Radeon GPUs, MoM uses the HIP runtime that the Adrenalin driver installs: `amdhip64_7.dll`
 (HIP 7, the driver for RX 7000 and RX 9000) or, where only that is present, `amdhip64_6.dll`
-(HIP 6.4, the current driver for RX 5000 and RX 6000). A newer `amdhip64_N.dll` is used only when
-neither exists and it passes a startup check; MoM then names it as untested. AMD support starts
-with RDNA1 (RX 5000); without one of these drivers MoM reports the missing HIP driver instead of
+(HIP 6.4, the current driver for RX 5000 and RX 6000). The Polaris/Vega driver (RX 400/500, Vega,
+Radeon VII) ships only HIP 5.7 as `amdhip64.dll`; MoM adapts its two differing calls and builds
+code object V4 for it, says so once at startup, and has not run it on such a card yet. A newer
+`amdhip64_N.dll` is used only when none of these exists and it passes a startup check; MoM then
+names it as untested. Without any of these drivers MoM reports the missing HIP driver instead of
 listing the GPU.
 
 # GPU selection

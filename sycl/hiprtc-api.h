@@ -204,6 +204,15 @@ public:
 
 using HiprtcProgram = RtcProgram<HiprtcApi, hiprtcProgram>;
 
+// MOM_HIP_CODE_OBJECT_VERSION=4|5|6 sets the code object version of every HIP kernel MoM compiles for drivers older
+// than the compilers' default (V6). Internal: only the Windows HIP 5 adapter sets it, to 4 (runtime/windows-hip-
+// driver.h), and tests use it to build V4 on newer drivers. Unset (HIP 6/7), the option is empty.
+inline std::string hip_code_object_option() {
+  const char* const version = std::getenv("MOM_HIP_CODE_OBJECT_VERSION");
+  if (!version || version[0] < '4' || version[0] > '6' || version[1]) return {};
+  return std::string("-mcode-object-version=") + version[0];
+}
+
 // Compile a native int8 kernel source and destroy its HIPRTC program before the caller loads the module. A probe
 // compile that may be refused (report_failure false) stays quiet.
 inline std::vector<char> compileHipKernel(HiprtcApi& api, const char* source, const char* programName,
@@ -212,9 +221,10 @@ inline std::vector<char> compileHipKernel(HiprtcApi& api, const char* source, co
                                           const std::vector<std::string>& extra_options = std::vector<std::string>()) {
   std::string arch = architecture;
   if (const size_t colon = arch.find(':'); colon != std::string::npos) arch.resize(colon);
-  const std::string arch_option = "--offload-arch=" + arch;
+  const std::string arch_option = "--offload-arch=" + arch, object_option = hip_code_object_option();
   std::vector<const char*> options{"-O3", "--std=c++17", arch_option.c_str()};
   for (const auto& option : extra_options) options.push_back(option.c_str());
+  if (!object_option.empty()) options.push_back(object_option.c_str());
 
   HiprtcProgram program(api);
   if (api.create_program(program.address(), source, programName, 0, nullptr, nullptr) != HIPRTC_SUCCESS) return {};

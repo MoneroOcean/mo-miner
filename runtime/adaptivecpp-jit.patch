@@ -444,7 +444,7 @@ index 50cee58..3759aae 100644
  
  void LLVMToBackendTranslator::specializeKernelArgument(const std::string &KernelName, int ParamIndex,
 diff --git a/src/compiler/llvm-to-backend/amdgpu/LLVMToAmdgpu.cpp b/src/compiler/llvm-to-backend/amdgpu/LLVMToAmdgpu.cpp
-index 6376dcc..a23d3d4 100644
+index 6376dcc..5d52926 100644
 --- a/src/compiler/llvm-to-backend/amdgpu/LLVMToAmdgpu.cpp
 +++ b/src/compiler/llvm-to-backend/amdgpu/LLVMToAmdgpu.cpp
 @@ -41,6 +41,18 @@
@@ -522,7 +522,17 @@ index 6376dcc..a23d3d4 100644
    HIPSYCL_DEBUG_INFO << "LLVMToAmdgpu: Invoking hipRTC...\n";
  
    std::string ModuleString;
-@@ -511,6 +536,132 @@ bool LLVMToAmdgpuTranslator::hiprtcJitLink(const std::string &Bitcode, std::stri
+@@ -375,6 +400,9 @@ bool LLVMToAmdgpuTranslator::applyBuildOption(const std::string &Option, const s
+   if(Option == "amdgpu-target-device") {
+     TargetDevice = Value;
+     return true;
++  } else if(Option == "amdgpu-code-object-version") {
++    CodeObjectModelVersion = std::stoi(Value);
++    return true;
+   }
+ 
+   return false;
+@@ -511,6 +539,135 @@ bool LLVMToAmdgpuTranslator::hiprtcJitLink(const std::string &Bitcode, std::stri
  }
  
  bool LLVMToAmdgpuTranslator::clangJitLink(llvm::Module& FlavoredModule, std::string& Out) {
@@ -580,6 +590,9 @@ index 6376dcc..a23d3d4 100644
 +  if (!machine) {registerError("LLVMToAmdgpu: cannot create target machine"); return false;}
 +  FlavoredModule.setTargetTriple(triple);
 +  FlavoredModule.setDataLayout(machine->createDataLayout());
++  // An explicit code object version (with its matching ABI library above) replaces the compiler's default.
++  if (CodeObjectModelVersion > 0)
++    FlavoredModule.setModuleFlag(llvm::Module::Error, "amdhsa_code_object_version", CodeObjectModelVersion);
 +  for (auto &function : FlavoredModule) {
 +    if (!function.hasFnAttribute("target-cpu")) function.addFnAttr("target-cpu", *cpu);
 +    const auto previous = function.getFnAttribute("target-features").getValueAsString();
@@ -655,7 +668,7 @@ index 6376dcc..a23d3d4 100644
    
    auto addBitcodeFile = [&](const std::string &BCFileName) -> bool {
      auto ReadResult = llvm::MemoryBuffer::getFile(BCFileName, false);
-@@ -612,6 +763,7 @@ bool LLVMToAmdgpuTranslator::clangJitLink(llvm::Module& FlavoredModule, std::str
+@@ -612,6 +769,7 @@ bool LLVMToAmdgpuTranslator::clangJitLink(llvm::Module& FlavoredModule, std::str
    Out = ReadResult->get()->getBuffer();
  
    return true;
@@ -663,7 +676,7 @@ index 6376dcc..a23d3d4 100644
  }
  
  bool LLVMToAmdgpuTranslator::isKernelAfterFlavoring(llvm::Function& F) {
-@@ -670,7 +822,11 @@ int LLVMToAmdgpuTranslator::getWavefrontSize() const {
+@@ -670,7 +828,11 @@ int LLVMToAmdgpuTranslator::getWavefrontSize() const {
  
  std::unique_ptr<LLVMToBackendTranslator>
  createLLVMToAmdgpuTranslator(const std::vector<std::string> &KernelNames) {
@@ -922,18 +935,34 @@ index dc2717d..19acbc5 100644
                                     _arg_mapper.get_mapped_args());
    on_kernel_launch_complete(kernel_name, obj);
 diff --git a/src/runtime/hip/hip_queue.cpp b/src/runtime/hip/hip_queue.cpp
-index dd00a3c..053afce 100644
+index dd00a3c..96898b8 100644
 --- a/src/runtime/hip/hip_queue.cpp
 +++ b/src/runtime/hip/hip_queue.cpp
-@@ -23,6 +23,7 @@
+@@ -23,6 +23,8 @@
  #include "hipSYCL/runtime/util.hpp"
  #include "hipSYCL/runtime/queue_completion_event.hpp"
  #include "hipSYCL/runtime/kernel_cache.hpp"
 +#include "hipSYCL/common/string_utils.hpp"
++#include <cstdlib>
  
  #ifdef HIPSYCL_WITH_SSCP_COMPILER
  
-@@ -703,8 +704,14 @@ result hip_queue::submit_sscp_kernel_from_code_object(
+@@ -619,6 +621,14 @@ result hip_queue::submit_sscp_kernel_from_code_object(
+ 
+   _config.set_build_option(kernel_build_option::amdgpu_target_device,
+                           target_arch_name);
++  // MoM's Windows HIP 5 adapter selects code object V4 after loading that driver (runtime/windows-hip-driver.h).
++  // The variable is internal (and a test override); unset, kernels keep the compiler's default version.
++  static const unsigned code_object_version = [] {
++    const char *version = std::getenv("MOM_HIP_CODE_OBJECT_VERSION");
++    return version && version[0] >= '4' && version[0] <= '6' && !version[1] ? (version[0] - '0') * 100u : 0u;
++  }();
++  if (code_object_version)
++    _config.set_build_option(kernel_build_option::amdgpu_code_object_version, code_object_version);
+   _config.set_build_option(kernel_build_option::desired_subgroup_size,
+                           ctx->get_wavefront_size());
+ 
+@@ -703,8 +713,14 @@ result hip_queue::submit_sscp_kernel_from_code_object(
        static_cast<const hip_executable_object *>(obj)->get_module();
    assert(module);
  
@@ -1135,3 +1164,32 @@ index f3202ce..276df1d 100644
        HCFGenTimer.stopAndPrint();
  
        if(SSCPEmitHcf) {
+diff --git a/include/hipSYCL/runtime/kernel_configuration.hpp b/include/hipSYCL/runtime/kernel_configuration.hpp
+index 958cf17..0fc884d 100644
+--- a/include/hipSYCL/runtime/kernel_configuration.hpp
++++ b/include/hipSYCL/runtime/kernel_configuration.hpp
+@@ -58,7 +58,9 @@ enum class kernel_build_option : int {
+ 
+   host_vector_math_library,
+ 
+-  metal_max_args_for_flat_mode
++  metal_max_args_for_flat_mode,
++
++  amdgpu_code_object_version
+ };
+ 
+ enum class kernel_build_flag : int {
+diff --git a/src/runtime/kernel_configuration.cpp b/src/runtime/kernel_configuration.cpp
+index ff01d69..f752953 100644
+--- a/src/runtime/kernel_configuration.cpp
++++ b/src/runtime/kernel_configuration.cpp
+@@ -28,7 +28,8 @@ public:
+       {"amdgpu-target-device", kernel_build_option::amdgpu_target_device},
+       {"spirv-dynamic-local-mem-allocation-size", kernel_build_option::spirv_dynamic_local_mem_allocation_size},
+       {"host-vector-math-library", kernel_build_option::host_vector_math_library},
+-      {"metal-max-args-for-flat-mode", kernel_build_option::metal_max_args_for_flat_mode}
++      {"metal-max-args-for-flat-mode", kernel_build_option::metal_max_args_for_flat_mode},
++      {"amdgpu-code-object-version", kernel_build_option::amdgpu_code_object_version}
+     };
+ 
+     _flags = {

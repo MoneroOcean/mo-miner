@@ -49,6 +49,7 @@ static int fault = 0;
 static int handles[8];
 static bool program_live = false;
 static bool compile_options_match = true;
+static bool object_option_match = true; // MOM_HIP_CODE_OBJECT_VERSION reaches every compile as its last option
 static bool module_code_match = false;
 static bool dot8_requested = false; // the current program asks for v_dot4_i32_iu8 (an unlisted target's first probe)
 static char stored_probe = 0;       // probe outcome written to the kernel cache
@@ -84,7 +85,13 @@ static hiprtcResult compile_program(hiprtcProgram program, int count, const char
                            : fault == 22                ? "--offload-arch=gfx1301"
                            : fault == 20                ? "--offload-arch=gfx1100"
                                                         : "--offload-arch=gfx1201";
-  compile_options_match = count == 3 && options && std::strcmp(options[0], "-O3") == 0 &&
+  const char* const object = std::getenv("MOM_HIP_CODE_OBJECT_VERSION");
+  bool object_named = false;
+  for (int index = 0; options && index < count; ++index)
+    object_named = object_named || !std::strncmp(options[index], "-mcode-object-version", 21);
+  object_option_match =
+      object ? count > 0 && !std::strcmp(options[count - 1], "-mcode-object-version=4") : !object_named;
+  compile_options_match = count == (object ? 4 : 3) && options && std::strcmp(options[0], "-O3") == 0 &&
                           std::strcmp(options[1], "--std=c++17") == 0 && std::strcmp(options[2], arch) == 0;
   return !program || refused || fault == 4 || fault == 5 || fault == 6 || fault == 9 ? 1 : HIPRTC_SUCCESS;
 }
@@ -306,6 +313,7 @@ int main(int argc, char** argv) {
     check(counts.null_destroys == 0, "null program passed to destroy");
     const unsigned failure_calls[] = {counts.compile, counts.log_size, counts.log, counts.code_size, counts.code};
     check(algorithm == 3 || !counts.compile || compile_options_match, "HIPRTC compile options changed");
+    check(object_option_match, "code object version option missing or unexpected");
     if (fault >= 4 && fault <= 8) check(failure_calls[fault - 4] == 1, "fault injection stage was not reached");
     if (fault == 17 || fault == 18) check(counts.code_size == 1 && counts.code == 0, "invalid program image was read");
     check(counts.load_with_program == 0, "module loaded before compiler program destruction");

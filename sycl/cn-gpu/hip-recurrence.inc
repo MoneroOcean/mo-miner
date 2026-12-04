@@ -28,6 +28,8 @@ struct CnGpuHipRecurrence {
     const std::vector<std::string> options{"-ffp-contract=off", "-mllvm", "--disable-post-ra"};
     std::string key = source + '\0' + architecture + '\0' + std::to_string(HIP_VERSION);
     for (const auto& option : options) key += '\0' + option;
+    // compileHipKernel appends this option itself; unset (HIP 6/7) it leaves the key as it was.
+    if (const std::string object = mom::hip_code_object_option(); !object.empty()) key += '\0' + object;
     char name[64];
     std::snprintf(name, sizeof(name), "cn-gpu-recurrence-%016llx.co",
                   static_cast<unsigned long long>(mom::jit_cache::hash(key)));

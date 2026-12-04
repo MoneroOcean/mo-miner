@@ -146,6 +146,7 @@ struct PearlHashHipSearch {
           // v_dot4_i32_i8 GPUs with 32-lane waves take the scalar-operand kernel, whose wave mapping needs that size.
           const bool scalar_a = variant == 1 && queue_properties.warpSize == 32;
           const std::string scalar_a_option = "-DPEARLHASH_SCALAR_A=" + std::to_string(scalar_a);
+          const std::string object_option = mom::hip_code_object_option();
           const char* options[] = {"-O3",
                                    "--std=c++17",
                                    variant_option.c_str(),
@@ -159,9 +160,12 @@ struct PearlHashHipSearch {
                                    rows_option.c_str(),
                                    columns_option.c_str(),
                                    lb_option.c_str(),
-                                   buffer_option.c_str()};
-          // Only gfx11 WMMA takes the last option; other kernels compile without it and keep their cached modules.
-          const size_t option_count = std::size(options) - (variant == 3 ? 0 : 1);
+                                   buffer_option.c_str(),
+                                   object_option.c_str()};
+          // Only gfx11 WMMA takes the buffer option; other kernels compile without it and keep their cached modules.
+          // The code object version option comes last and only when set, so default cache keys stay unchanged.
+          size_t option_count = std::size(options) - (variant == 3 ? 1 : 2);
+          if (!object_option.empty()) options[option_count++] = object_option.c_str();
           std::ostringstream key_stream;
           key_stream << source << '\0' << arch;
           for (size_t i = 0; i < option_count; ++i) key_stream << '\0' << options[i];
