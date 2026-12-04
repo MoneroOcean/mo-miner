@@ -194,5 +194,15 @@ module.exports = function createSelfCheck(deps) {
     });
   }
 
-  return { setReasons, admittedDevices, probeHipDriver, KEY_PREFIX };
+  // True when the self-check refused every device of this algorithm's list, so none may mine it.
+  /** @param {string} algo @param {string} dev */
+  function refusedEverywhere(algo, dev) {
+    const entries = parseDeviceList(dev, algo);
+    return entries.length > 0 && entries.every(({ device }) => {
+      const reason = reasons.get(device);
+      return reason !== undefined && states.get(reason + "\0" + algo + "\0" + device) === "failed";
+    });
+  }
+
+  return { setReasons, admittedDevices, refusedEverywhere, probeHipDriver, KEY_PREFIX };
 };

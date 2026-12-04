@@ -119,6 +119,8 @@ if (!h.cluster_process()) {
     getAlgoParamsBenchCallback: () => algoParamsBenchCallback, restartWorkers, setTimeout,
   });
 
+  /** @type {Set<string>} */
+  const withdrawnAlgos = new Set();
   // Known-answer checks of GPUs on runtime/architecture combinations not validated on hardware run as
   // `mom test` children of this same command line (miner/self-check.js). The standalone executable's argv[1] is
   // a synthetic copy of its own path (runtime/process.js) that its spawn passes on to non-worker children, so it
@@ -137,8 +139,18 @@ if (!h.cluster_process()) {
     getLastJob: () => lastJob,
     setLastJob: (job) => { lastJob = job; },
     selfCheck,
-    // A finished self-check re-applies the active pool's current job if it is for that algorithm.
+    // A finished self-check re-applies the active pool's current job if it is for that algorithm. When it
+    // refused every device of the algorithm, the algorithm is withdrawn from the pool's list by a new login.
     reapplyJob: (/** @type {string} */ algo) => {
+      const dev = ownValue(global.opt.algo_params, algo)?.dev || global.opt.job.dev;
+      if (selfCheck.refusedEverywhere(algo, dev) && !withdrawnAlgos.has(algo)) {
+        withdrawnAlgos.add(algo);
+        p.set_advertised_algo((name) => !withdrawnAlgos.has(name));
+        h.log_err(`MoM: no device may mine ${algo} after the self-check; withdrawing it from the pool's algorithm list`);
+        const active = global.opt.pool_ids.active;
+        if (!exiting && active !== null && active !== global.opt.pool_ids.donate) { p.relogin_pool(active, jobApi.setJob); }
+        return;
+      }
       const pool = global.opt.pools[global.opt.pool_ids.active];
       if (exiting || !pool?.last_job || normalizeAlgoName(pool.last_job.algo || global.opt.job.algo) !== algo) { return; }
       try { jobApi.setJob(pool.last_job); } catch (error) { h.log_err("Can't resume the job after the self-check: " + errorMessage(error)); }

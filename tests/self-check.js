@@ -132,6 +132,10 @@ test("a wrong result, crash or timeout refuses the device for that algorithm wit
     assert.match(errors[0] || "", /gpu2 \(gfx1030 on amdhip64_6\.dll \(HIP 6\.4\): fallback HIP driver\) failed the walahash self-check .*not mining walahash on it/);
     assert.equal(selfCheck.admittedDevices("walahash", params.walahash, ignore), "gpu1*[intensity=1048576]");
     assert.equal(spawned.length, 1);
+    // gpu1 still mines walahash; with gpu2 alone, no device may, so the miner withdraws it from the pool.
+    assert.equal(selfCheck.refusedEverywhere("walahash", params.walahash), false);
+    assert.equal(selfCheck.refusedEverywhere("walahash", "gpu2*[intensity=1048576]"), true);
+    assert.equal(selfCheck.refusedEverywhere("pearlhash", "gpu2"), false);
   }
 });
 

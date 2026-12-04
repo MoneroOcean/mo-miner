@@ -29,6 +29,7 @@ const { isObject, isPositiveNumber, parseUint64Decimal } = require("../helper/va
  *   usesMiningSubscribe: (pool: PoolConfig) => boolean,
  *   poolWrite: (pool_id: number, json: UnknownRecord) => unknown,
  *   switchPool: (pool_id: number, set_job: (job: PoolJob) => MiningJob) => unknown,
+ *   advertisedAlgo?: (algo: string) => boolean,
  * }} dependencies
  */
 module.exports = ({
@@ -38,7 +39,7 @@ module.exports = ({
   poolErrorText,
   pool_log_json,
   pool_message, pool_str, usesMiningSubscribe,
-  poolWrite, switchPool,
+  poolWrite, switchPool, advertisedAlgo = () => true,
 }) => {
 
   // Correctness tests must fail loudly, never retry, if they would reach a real mining pool.
@@ -72,8 +73,9 @@ module.exports = ({
       const perf = params?.perf;
       const measured = isPositiveNumber(perf);
       // A fixed unbenchmarked job still advertises its capability so a proxy cannot assign a
-      // default algorithm; omitting its unknown rate is safer than inventing one.
-      if (!measured && algo !== fixedAlgo) { continue; }
+      // default algorithm; omitting its unknown rate is safer than inventing one. An algorithm no
+      // device may mine (refused by the GPU self-check) is withdrawn.
+      if (algo !== fixedAlgo && (!measured || !advertisedAlgo(algo))) { continue; }
       // The pool's historical KawPow identifier is kawpow1, and cycle-algorithm performance is
       // reported in solutions rather than raw edges.
       const poolAlgo = algo === "kawpow" ? "kawpow1" : algo;

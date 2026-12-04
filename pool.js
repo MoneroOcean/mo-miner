@@ -937,6 +937,11 @@ function routePoolMessage(pool_id, json, setJob) {
   poolLogJson(pool_id, 1, "Unknown message from the pool: ", json);
 }
 
+/** @type {(algo: string) => boolean} */
+let advertisedAlgo = () => true;
+// The miner withdraws algorithms no device may mine (refused by the GPU self-check) from later logins.
+/** @param {(algo: string) => boolean} filter */
+module.exports.set_advertised_algo = function(filter) { advertisedAlgo = filter; };
 const { connectPoolThrottle } = require("./pool/connection")({
   h, o, net, tls, systemNetConnect, systemTlsConnect, max_pool_data_buffer: MAX_POOL_DATA_BUFFER,
   clear_pool_connection: clearPoolConnection, isCurrentPoolSocket, pearlhashUsesSubscribe,
@@ -947,5 +952,17 @@ const { connectPoolThrottle } = require("./pool/connection")({
   // Late-bound: tests replace module.exports.pool_write and switch_pool after this module loads.
   poolWrite: (...args) => module.exports.pool_write(...args),
   switchPool: (...args) => module.exports.switch_pool(...args),
+  advertisedAlgo: (algo) => advertisedAlgo(algo),
 });
 module.exports.connect_pool_throttle = connectPoolThrottle;
+
+
+// Log in again so the pool sees the current algorithm list: its login is the only message that carries
+// algo and algo-perf. The old connection is dropped without failing over.
+/** @param {number} pool_id @param {(job: PoolJob) => MiningJob} setJob */
+module.exports.relogin_pool = function(pool_id, setJob) {
+  const socket = poolAt(pool_id).socket;
+  if (socket) { clearPoolConnection(pool_id, socket); }
+  poolLog(pool_id, "Logging in again with the updated algorithm list");
+  connectPoolThrottle(pool_id, setJob);
+};

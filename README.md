@@ -207,9 +207,9 @@ On an AMD GPU whose driver and architecture combination has not been validated o
 fallback or untested HIP driver, a GCN or otherwise unlisted architecture), MoM checks each
 algorithm against a known answer in a separate process before mining it there, and says so. A wrong
 result, crash or timeout leaves that GPU out of that algorithm with a message naming the driver,
-HIP version, architecture and algorithm. Passes are remembered in `mom-self-check.json` in the
-user's cache directory (`%LOCALAPPDATA%`, `~/.cache`) until the driver, HIP version or
-architecture changes.
+HIP version, architecture and algorithm; when no device may mine the algorithm any more, MoM logs in
+to the pool again without it. Passes are remembered in `mom-self-check.json` in the user's cache
+directory (`%LOCALAPPDATA%`, `~/.cache`) until the driver, HIP version or architecture changes.
 
 # GPU selection
 

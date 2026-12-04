@@ -595,6 +595,31 @@ describe("Subscription authorization and early jobs", () => {
     }
   });
 
+  test("an algorithm the GPU self-check withdrew leaves the login, and relogin_pool sends the new list", async () => {
+    const algo_params = { "rx/0": { dev: "cpu", perf: 1 }, walahash: { dev: "gpu1", perf: 5 }};
+    /** @type {Set<string>} */
+    const withdrawn = new Set();
+    pool.set_advertised_algo((algo) => !withdrawn.has(algo));
+    try {
+      await withMockPool({ pool: { protocol: "xmr", use_subscribe: false, algo_params, last_connect_time: 0 },
+        pool_time: { connect_throttle: 0 }}, async ({ socket, writes, switched }) => {
+        pool.connect_pool_throttle(0, unexpectedPoolJob);
+        socket.emit("connect");
+        const login = (/** @type {number} */ index) => /** @type {Record<string, unknown>} */ (writes[index]?.params);
+        assert.deepEqual(login(0)["algo"], [ "rx/0", "walahash" ]);
+        withdrawn.add("walahash");
+        pool.relogin_pool(0, unexpectedPoolJob);
+        socket.emit("connect");
+        assert.equal(writes[1]?.method, "login");
+        assert.deepEqual(login(1)["algo"], [ "rx/0" ]);
+        assert.deepEqual(login(1)["algo-perf"], { "rx/0": 1 });
+        assert.equal(switched(), false);
+      });
+    } finally {
+      pool.set_advertised_algo(() => true);
+    }
+  });
+
   test("fixed KawPow pools use Raven stratum subscribe and authorize", async () => {
   /** @type {PoolJob | undefined} */
     let jobMessage;
