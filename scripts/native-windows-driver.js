@@ -17,7 +17,10 @@ function windowsDriverBindings(names, kind) {
         `  return mom::runtime::Windows${family}Call<decltype(&::${name})>::template call<${key}>(args...);`,
         "}",
         `extern "C" { decltype(&::${name}) __imp_${name} = &${thunk}<decltype(&::${name})>::call; }` ];
-    }), "" ].join("\n");
+    }), ...(kind === "hip" ? [
+      // The loader admits an untested newer HIP major only when it exports every one of these imports.
+      `extern "C" const char* const mom_hip_import_names[] = { ${names.map((_, index) => prefix + "_name_" + index).join(", ")} };`,
+      `extern "C" const unsigned mom_hip_import_count = ${names.length};` ] : []), "" ].join("\n");
 }
 
 /** Metadata becomes source/linker text, so admit only unique bounded public driver names.

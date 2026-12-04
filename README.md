@@ -193,6 +193,13 @@ PowerShell or Command Prompt:
 .\mom.exe algos
 ```
 
+On AMD Radeon GPUs, MoM uses the HIP runtime that the Adrenalin driver installs: `amdhip64_7.dll`
+(HIP 7, the driver for RX 7000 and RX 9000) or, where only that is present, `amdhip64_6.dll`
+(HIP 6.4, the current driver for RX 5000 and RX 6000). A newer `amdhip64_N.dll` is used only when
+neither exists and it passes a startup check; MoM then names it as untested. AMD support starts
+with RDNA1 (RX 5000); without one of these drivers MoM reports the missing HIP driver instead of
+listing the GPU.
+
 # GPU selection
 
 MoM picks the GPU runtime itself when all GPUs come from one vendor, except that an Intel

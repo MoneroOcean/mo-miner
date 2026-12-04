@@ -1,30 +1,42 @@
 "use strict";
 const fs = require("node:fs"), os = require("node:os"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const test = require("node:test"), assert = require("node:assert/strict");
-const { windowsHipBindings, windowsHipAliases,
+const { windowsDriverBindings, windowsHipBindings, windowsHipAliases,
   windowsTypedDriverAliases } = require("../scripts/native-windows-driver");
 const repo = path.resolve(__dirname, ".."), source = path.join(__dirname, "logic/windows-hip-driver.cpp");
 
 test.describe("Native Windows HIP system-driver boundary", () => {
-  const fixture = { root: "", executable: "" };
+  const fixture = { root: "", executable: "", missing: "" };
   const args = [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-cast-function-type", "-D_WIN32", "-I", path.join(__dirname, "logic/windows-driver"), "-I", repo, source ];
   test.before(() => {
     if (process.platform !== "linux") { return; }
     fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-windows-hip-driver-")); fixture.executable = path.join(fixture.root, "fixture");
     const built = spawnSync("c++", [ ...args, "-o", fixture.executable ], { encoding: "utf8", timeout: 30000 });
     assert.equal(built.status, 0, built.stderr);
+    fixture.missing = /windowsHipDriverMissing\[\] =\s*"([^"]*)"\s*"([^"]*)"\s*;/.exec(fs.readFileSync(path.join(repo, "runtime/system-driver.h"), "utf8"))?.slice(1).join("") || "";
+    assert.match(fixture.missing, /amdhip64_7\.dll.*RDNA3\/RDNA4.*amdhip64_6\.dll.*RDNA1\/RDNA2/);
   });
   test.after(() => { if (fixture.root) { fs.rmSync(fixture.root, { recursive: true, force: true }); } });
   for (const [ mode, name ] of [
     "static initialization performs no driver lookup", "absent driver reports no device without changing outputs",
     "absent driver returns a stable diagnostic string", "absent export never fabricates success",
     "real status and output pass through unchanged", "real diagnostic strings pass through unchanged",
-    "one System32 module serves all HIP exports", "resolved exports are cached", "failed module lookup stays cached",
-    "CUDA and NVML still resolve their separate fixed System32 libraries",
+    "one System32 module serves all HIP exports and HIP 7 wins over HIP 6.4", "resolved exports are cached",
+    "failed module lookup stays cached", "CUDA and NVML still resolve their separate fixed System32 libraries",
+    "the RDNA1/RDNA2 driver's HIP 6.4 serves calls when HIP 7 is absent", "HIP 6.4 serves every export from one module",
+    "an untested newer major exporting every import is used and named", "a newer major missing an import is unloaded",
+    "a newer major failing the device self-check is unloaded", "HIP 7 wins over a newer major",
   ].entries()) {
     test(name, { skip: process.platform !== "linux" }, () => {
       const result = spawnSync(fixture.executable, [ String(mode) ], { encoding: "utf8", timeout: 5000 });
       assert.equal(result.status, 0, result.stderr || name);
+      // Exactly one diagnostic names both driver branches when no HIP DLL loads; a tested driver stays silent, an
+      // untested newer major is named once, and a rejected one says why before the missing-driver line.
+      const rejected = (/** @type {string} */ reason) => "MoM: ignoring untested HIP driver amdhip64_8.dll: " + reason + "\n" + fixture.missing + "\n";
+      const expected = /** @type {Record<number, string>} */ ({ 1: fixture.missing + "\n", 2: fixture.missing + "\n",
+        8: fixture.missing + "\n", 12: "MoM: using untested HIP driver amdhip64_8.dll (v8.0); report problems\n",
+        13: rejected("missing export hipGetErrorString"), 14: rejected("implausible device query") })[mode] ?? "";
+      assert.equal(result.stderr, expected);
     });
   }
   test("new result types require an explicit reviewed missing-driver policy", { skip: process.platform !== "linux" }, () => {
@@ -41,6 +53,8 @@ test.describe("Native Windows HIP system-driver boundary", () => {
     assert.deepEqual(result.names, [ "hipGetDeviceCount", "hipGetErrorString" ]);
     assert.match(result.source, /decltype\(&::hipGetDeviceCount\) __imp_hipGetDeviceCount/);
     assert.match(result.source, /WindowsHipCall<decltype\(&::hipGetErrorString\)>/);
+    assert.match(result.source, /mom_hip_import_names\[\] = \{ mom_hip_name_0, mom_hip_name_1 \};\nextern "C" const unsigned mom_hip_import_count = 2;/);
+    assert.doesNotMatch(windowsDriverBindings([ "cuInit" ], "cuda"), /import_names|import_count/);
     assert.ok(result.source.indexOf("#define __HIP_DISABLE_CPP_FUNCTIONS__") < result.source.indexOf("#include"));
     assert.doesNotMatch(result.source, /LoadLibrary|GetProcAddress|\.dll|hipError_t/);
   });
