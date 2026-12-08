@@ -56,6 +56,12 @@ test.describe("Native process environment", { concurrency: false }, () => {
     assert.deepEqual(Reflect.ownKeys(env), [ ...values.keys() ]);
     values.clear(); assert.deepEqual(Reflect.ownKeys(env), []);
   });
+  test("a name the OS environment holds twice (UPX's marker in a self-started child) enumerates once", () => {
+    values.set("   ", "/opt/mom/mom");
+    globalThis.__momEnvKeys = () => [ "   ", "EXISTING", "   " ];
+    assert.deepEqual(Reflect.ownKeys(env), [ "   ", "EXISTING" ]);
+    assert.deepEqual({ ...env }, { "   ": "/opt/mom/mom", EXISTING: "initial" });
+  });
   test("Object.assign applies each worker environment change to the native bridge", () => {
     Object.assign(env, { GPU: "amd", THREAD: 2 }); assert.equal(values.get("GPU"), "amd");
     assert.equal(values.get("THREAD"), "2");

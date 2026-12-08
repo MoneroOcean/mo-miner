@@ -21,7 +21,10 @@ function environment() {
     has(target, name) {
       return typeof name === "string" && globalThis.__momGetEnv(name) !== undefined || Reflect.has(target, name);
     },
-    ownKeys() { return globalThis.__momEnvKeys(); },
+    // An OS environment may hold a name twice, and a proxy may not list a key twice. The packed Linux executable gets
+    // such a pair whenever it starts itself: UPX's loader stub sets "   " (three spaces) to the executable path in
+    // every process it starts, beside the copy inherited from the parent. Reads see the first entry, as getenv does.
+    ownKeys() { return [ ...new Set(globalThis.__momEnvKeys()) ]; },
     getOwnPropertyDescriptor(_target, name) {
       const value = typeof name === "string" ? globalThis.__momGetEnv(name) : undefined;
       return value === undefined ? undefined : { value, writable: true, enumerable: true, configurable: true };
