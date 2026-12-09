@@ -39,14 +39,19 @@ using hipEvent_t = void*;
 using hipError_t = int;
 constexpr int HIPRTC_SUCCESS = 0;
 constexpr int hipSuccess = 0;
+#define HIP_VERSION 70100000
 struct hipDeviceProp_t {
   char gcnArchName[64] = "gfx1201:feature";
+  int warpSize = 32;
+  int multiProcessorCount = 16;
 };
 static int fault = 0;
 static int handles[8];
 static bool program_live = false;
 static bool compile_options_match = true;
 static bool module_code_match = false;
+static bool dot8_requested = false; // the current program asks for v_dot4_i32_iu8 (an unlisted target's first probe)
+static char stored_probe = 0;       // probe outcome written to the kernel cache
 struct Counts {
   unsigned creates = 0, destroys = 0, null_destroys = 0;
   unsigned compile = 0, log_size = 0, log = 0;
@@ -57,7 +62,7 @@ struct Counts {
 static hiprtcResult create_program(hiprtcProgram* output, const char* source, const char* name, int, const char* const*,
                                    const char* const*) {
   ++counts.creates;
-  (void)source;
+  dot8_requested = source && std::strstr(source, "#define OCTOPUS_DOT4 2");
   (void)name;
   if (fault == 2) return 1;
   if (fault == 12) {
@@ -70,10 +75,17 @@ static hiprtcResult create_program(hiprtcProgram* output, const char* source, co
 }
 static hiprtcResult compile_program(hiprtcProgram program, int count, const char* const* options) {
   ++counts.compile;
-  compile_options_match =
-      count == 3 && options && std::strcmp(options[0], "-O3") == 0 && std::strcmp(options[1], "--std=c++17") == 0 &&
-      std::strcmp(options[2], fault == 19 ? "--offload-arch=gfx1030" : "--offload-arch=gfx1201") == 0;
-  return !program || fault == 4 || fault == 5 || fault == 6 || fault == 9 ? 1 : HIPRTC_SUCCESS;
+  for (int index = 0; options && index < count; ++index)
+    if (!std::strcmp(options[index], "-DPEARLHASH_DOT4=2")) dot8_requested = true;
+  // Unlisted targets: gfx1300 has dot1 instructions only, gfx1301 neither, so HIPRTC refuses those variants.
+  const bool refused = ((fault == 21 || fault == 23) && dot8_requested) || fault == 22;
+  const char* const arch = fault == 19                  ? "--offload-arch=gfx1030"
+                           : fault == 21 || fault == 23 ? "--offload-arch=gfx1300"
+                           : fault == 22                ? "--offload-arch=gfx1301"
+                                                        : "--offload-arch=gfx1201";
+  compile_options_match = count == 3 && options && std::strcmp(options[0], "-O3") == 0 &&
+                          std::strcmp(options[1], "--std=c++17") == 0 && std::strcmp(options[2], arch) == 0;
+  return !program || refused || fault == 4 || fault == 5 || fault == 6 || fault == 9 ? 1 : HIPRTC_SUCCESS;
 }
 static hiprtcResult get_log_size(hiprtcProgram program, std::size_t* size) {
   ++counts.log_size;
@@ -120,6 +132,8 @@ static hipError_t hipGetDeviceProperties(hipDeviceProp_t* properties, hipDevice_
   // gfx1010 has neither WMMA nor packed int8 dot products; gfx1030 has dot4 but no WMMA.
   if (fault == 11) std::strcpy(properties->gcnArchName, "gfx1010");
   if (fault == 19) std::strcpy(properties->gcnArchName, "gfx1030");
+  if (fault == 21 || fault == 23) std::strcpy(properties->gcnArchName, "gfx1300");
+  if (fault == 22) std::strcpy(properties->gcnArchName, "gfx1301");
   return hipSuccess;
 }
 static const char* hipGetErrorString(hipError_t) { return "fake HIP error"; }
@@ -178,12 +192,19 @@ public:
 namespace jit_cache {
 std::uint64_t hash(const std::string&) { return 1; }
 std::filesystem::path file(const std::string&) { return {}; }
+// Case 23 already cached gfx1300's probe outcome (dot1).
+std::vector<char> read(const std::filesystem::path&) {
+  return fault == 23 ? std::vector<char>{'1'} : std::vector<char>{};
+}
 template <typename Loader> bool load(const std::filesystem::path&, Loader) { return false; }
-void write(const std::filesystem::path&, const std::vector<char>&) {}
+void write(const std::filesystem::path&, const std::vector<char>& bytes) {
+  if (bytes.size() == 1) stored_probe = bytes[0];
+}
 } // namespace jit_cache
 } // namespace mom
 
 #include "capability.inc"
+#include "octopus-kernel.inc"
 #include "owner.inc"
 #include "compile.inc"
 #include "octopus.inc"
@@ -210,7 +231,7 @@ int main(int argc, char** argv) {
     const int algorithm = std::atoi(argv[1]);
     fault = std::atoi(argv[2]);
     check(algorithm >= 1 && algorithm <= 3, "invalid algorithm");
-    check(fault >= 0 && fault <= 19, "invalid case");
+    check(fault >= 0 && fault <= 23, "invalid case");
     if (fault == 15) {
       sycl::queue queue;
       std::string reason;
@@ -269,12 +290,15 @@ int main(int argc, char** argv) {
         result = value.ensure(queue, Buffers{}, 256, 256, 2048, 128);
       }
     } catch (const std::bad_alloc&) { allocation = true; }
-    // Only PearlHash has a packed dot product kernel; a dot4-only GPU keeps the others' portable routes.
-    const bool unsupported = fault == 11 || (fault == 19 && algorithm != 3);
-    const bool succeeds = fault == 0 || (fault == 19 && !unsupported);
+    // WalaHash has no packed dot product kernel; a dot4-only or unlisted GPU keeps its portable route. Unlisted
+    // targets probe dot8 then dot1 (21: dot1 accepted, 22: both refused) unless the cache holds the outcome (23).
+    const bool unsupported = fault == 11 || ((fault == 19 || fault >= 21) && algorithm == 2);
+    const bool succeeds = fault == 0 || ((fault == 19 || fault == 21 || fault == 23) && !unsupported);
     const bool has_program = fault != 1 && fault != 2 && !unsupported && fault != 12;
-    check(counts.creates == (fault == 1 || unsupported ? 0u : 1u), "create count changed");
-    check(counts.destroys == (has_program ? 1u : 0u), "temporary program not destroyed once");
+    const unsigned programs = fault == 1 || unsupported ? 0u : fault == 21 || fault == 22 ? 2u : 1u;
+    check(counts.creates == programs, "create count changed");
+    check(stored_probe == (succeeds && fault >= 21 ? '1' : 0), "probe outcome cached wrongly");
+    check(counts.destroys == (has_program ? programs : 0u), "temporary program not destroyed once");
     check(!program_live, "temporary program leaked");
     check(counts.null_destroys == 0, "null program passed to destroy");
     const unsigned failure_calls[] = {counts.compile, counts.log_size, counts.log, counts.code_size, counts.code};

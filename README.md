@@ -106,10 +106,10 @@ the GPUs on adjacent rows; the last column names the comparison source.
 |                         | A770    | Unsupported         | -                   | No FP64                        |
 |                         | 5060 Ti | 4.06 MH/s (234%)    | 3.86 MH/s (219%*)   | hoo_gpu (Linux)                |
 |                         | 9060 XT | 2.90 MH/s (195%)    | 2.81 MH/s (188%*)   | hoo_gpu_amd (Linux)            |
-| `octopus` / CFX         | B580    | 31.27 MH/s (61%*)   | 31.24 MH/s (61%*)   | best peer*                     |
-|                         | A770    | 16.60 MH/s (32%*)   | -                   | best peer*                     |
-|                         | 5060 Ti | 45.62 MH/s (88%)    | 45.44 MH/s (89%)    | lolMiner                       |
-|                         | 9060 XT | 32.56 MH/s (85%)    | 32.88 MH/s (101%)   | lolMiner                       |
+| `octopus` / CFX         | B580    | 42.88 MH/s (84%*)   | 43.73 MH/s (85%*)   | best peer*                     |
+|                         | A770    | 19.92 MH/s (39%*)   | -                   | best peer*                     |
+|                         | 5060 Ti | 50.51 MH/s (97%)    | 49.79 MH/s (98%)    | lolMiner                       |
+|                         | 9060 XT | 36.32 MH/s (94%)    | 36.30 MH/s (112%)   | lolMiner                       |
 | `xelishashv3` / XEL     | B580    | 2.94 KH/s (42%*)    | 3.00 KH/s (43%*)    | best peer*                     |
 |                         | A770    | 5.31 KH/s (89%)     | -                   | SRBMiner                       |
 |                         | 5060 Ti | 6.69 KH/s (96%)     | 6.68 KH/s (96%)     | Rigel                          |

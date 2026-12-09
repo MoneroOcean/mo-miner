@@ -6,6 +6,7 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -169,14 +170,21 @@ template <typename T> void free(T*, queue&) {}
 constexpr unsigned NativeSlots = 2, NativeProducts = 6, NativeM = 64, NativeN = 1024;
 constexpr unsigned NativeK = 1024, NativeGroups = 2, NativeSubgroup = 32;
 using NativeProduct = int32_t;
-struct FastModData {};
+struct FastModData {
+  uint32_t divisor = 0;
+};
+static std::optional<bool> mom_env_flag(const char*) { return std::nullopt; }
 struct Result {};
 
 struct OctopusAmdWmma {
   hipDevice_t device = -1;
   void* kernel = nullptr;
-  unsigned rows = 0;
+  unsigned rows = 0, units = 1;
   bool checked = false;
+  static constexpr unsigned WalkRows = 16;
+  unsigned walk_words() const { return 2 * WalkRows * 1024; }
+  // The persistent walk kernel needs the runtime compiler; this fixture exercises the three-kernel fallback.
+  bool ensure_walk(uint32_t) { return false; }
 #include "wmma-init.inc"
   inject(Stage::compiler_exception);
   if (failure_stage == Stage::unavailable) return false;
@@ -190,22 +198,27 @@ struct OctopusAmdWmma {
 ;
 
 #include "gemm-context.inc"
+static sycl::event octopus_amd_walk(sycl::queue&, OctopusAmdWmma&, const uint8_t*, const uint32_t*, const int8_t*,
+                                    int32_t*, uint64_t, uint32_t, const uint8_t*, void*, bool, bool&) {
+  throw std::logic_error("persistent walk launched without a compiled kernel");
+}
 static void sycl_wait_and_throw(const sycl::event event, sycl::device) { event.wait_and_throw(); }
 static sycl::event native_make_b(sycl::queue&, const uint32_t*, int8_t*) {
   ++counts.prepare;
   inject(Stage::prepare);
   return {Stage::prepare_wait};
 }
-static void native_make_a(sycl::queue&, const uint8_t*, uint64_t, int8_t*) {
+static unsigned native_groups(const sycl::device&) { return NativeGroups; }
+static void native_make_a(sycl::queue&, const uint8_t*, uint64_t, int8_t*, unsigned) {
   ++counts.make_a;
   inject(Stage::make_a);
 }
-static void native_gemm(sycl::queue&, NativeGemmContext&, const int8_t*, const int8_t*, NativeProduct*) {
+static void native_gemm(sycl::queue&, NativeGemmContext&, const int8_t*, const int8_t*, NativeProduct*, unsigned) {
   ++counts.gemm;
   inject(Stage::gemm);
 }
 static sycl::event native_finish(sycl::queue&, const uint8_t*, const uint32_t*, FastModData, const NativeProduct*,
-                                 uint64_t, unsigned, const uint8_t*, Result*, bool) {
+                                 uint64_t, unsigned, const uint8_t*, Result*, bool, unsigned) {
   ++counts.finish;
   inject(Stage::finish);
   return {Stage::completion};
@@ -235,12 +248,12 @@ static void retry_after_fault(sycl::queue& queue, bool fail_cleanup) {
   }
   require(caught && same_exception, "slot cleanup replaced the original search failure");
   require(counts.drains == 3, "native search returned with undrained slot queues");
-  require(counts.allocations == 5, "fixture did not fail after pipeline allocation");
+  require(counts.allocations == 6, "fixture did not fail after pipeline allocation");
   cleanup_fault = false;
   failure_stage = Stage::success;
   require(search.search(queue, header, nullptr, {}, points, 42, 5, 130, nullptr, &result, false),
           "native search could not retry after retirement");
-  require(counts.allocations == 10, "retry reused the faulted pipeline allocations");
+  require(counts.allocations == 12, "retry reused the faulted pipeline allocations");
 }
 
 int main(int argc, char** argv) {
@@ -314,7 +327,7 @@ int main(int argc, char** argv) {
       }
     } else if (success) {
       require(counts.interop == 1 && counts.api == 1, "cached ensure repeated HIP interop");
-      require(counts.allocations == 5, "cached pipeline buffers were reallocated");
+      require(counts.allocations == 6, "cached pipeline buffers were reallocated");
       require(counts.prepare == (failure_stage == Stage::changed_points ? 2 : 1),
               "point-version preparation cache changed");
       require(counts.make_a == 6 && counts.gemm == 6 && counts.finish == 6 && counts.completion == 4,

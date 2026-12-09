@@ -54,13 +54,14 @@ template <int Width> inline void native_keccak_esimd(octopus_esimd::simd<uint64_
 template <unsigned HashesPerThread> class OctopusSyclNativeFusedIntel;
 
 // Keccak and the DAG mix share an ESIMD work-item, avoiding intermediate USM buffers.
-// Two independent hashes reduce per-work-item state on width-8 devices; width-16 retains four.
+// Two independent hashes reduce per-work-item state on width-8 devices and width-16 retains four; Linux Alchemist
+// (A770) runs one per work-item, which lowers register pressure there.
 template <unsigned HashesPerThread>
 static sycl::event native_finish_esimd(sycl::queue& queue, const uint8_t* const header, const uint32_t* const dag,
                                        const FastModData page_mod, const NativeProduct* const products,
                                        const uint64_t start, const uint32_t count, const uint8_t* const target,
                                        Result* const result, const bool is_test) {
-  static_assert(HashesPerThread == 2 || HashesPerThread == 4);
+  static_assert(HashesPerThread == 1 || HashesPerThread == 2 || HashesPerThread == 4);
   static_assert(NativeSubgroup % HashesPerThread == 0);
   const size_t hashes = static_cast<size_t>(NativeGroups) * NativeSubgroup;
   return queue.submit([&](sycl::handler& handler) {

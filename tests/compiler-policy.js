@@ -4586,9 +4586,15 @@ int main(int argc, char** argv) {
         t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
         fs.copyFileSync(path.join(__dirname, "native/hiprtc-program.cpp"), source);
         fs.writeFileSync(path.join(fixture, "owner.inc"), `#include "${path.join(root, "rtc-program.h")}"\nnamespace mom { using HiprtcProgram = RtcProgram<HiprtcApi, hiprtcProgram>; }\n`);
-        fs.writeFileSync(path.join(fixture, "capability.inc"), "namespace mom {\n" +
-        [ "inline int hip_int8_kernel(", "inline bool hip_queue_architecture(", "inline bool hip_gfx12_int8_wmma_supported(",
+        const probeConstant = header.split("\n").find(line => line.startsWith("inline constexpr int hip_int8_kernel_probe ="));
+        assert.ok(probeConstant);
+        fs.writeFileSync(path.join(fixture, "capability.inc"), "namespace mom {\n" + probeConstant + "\n" +
+        [ "inline int hip_int8_kernel(", "inline std::filesystem::path hip_int8_probe_file(",
+          "inline std::vector<int> hip_int8_kernel_candidates(", "inline void hip_int8_probe_store(",
+          "inline bool hip_queue_architecture(", "inline bool hip_gfx12_int8_wmma_supported(",
           "inline bool hip_int8_kernel_supported(" ].map(declaration => extractCppBlock(header, declaration)).join("") + "}\n");
+        fs.writeFileSync(path.join(fixture, "octopus-kernel.inc"), extractCppBlock(
+          fs.readFileSync(path.join(root, "octopus/device.inc"), "utf8"), "static int octopus_hip_kernel("));
         fs.writeFileSync(path.join(fixture, "compile.inc"), "namespace mom {\n" +
         extractCppBlock(header, "inline std::vector<char> compileHipKernel(") + "}\n");
         // PearlHash's test-only launch-shape overrides parse their values with the production helper.
@@ -4628,7 +4634,14 @@ int main(int argc, char** argv) {
           await t.test(name, { concurrency: false }, async (algorithmTest) => {
             const faults = [ ...cases.entries() ];
             faults.push([ 17, "empty compiler output cannot load a module" ]);
-            if (name === "PearlHash") { faults.push([ 19, "packed int8 dot architecture builds the dot4 kernel" ]); }
+            faults.push([ 19, name === "WalaHash" ? "packed int8 dot architecture keeps the portable route"
+              : "packed int8 dot architecture builds the dot4 kernel" ]);
+            faults.push([ 21, name === "WalaHash" ? "unlisted architecture keeps the portable route"
+              : "unlisted architecture probes dot8, then builds the accepted dot1 kernel and caches the outcome" ]);
+            faults.push([ 22, name === "WalaHash" ? "unlisted architecture without dot products keeps the portable route"
+              : "unlisted architecture refusing both variants keeps the portable route" ]);
+            faults.push([ 23, name === "WalaHash" ? "cached probe outcome does not affect WalaHash"
+              : "cached probe outcome compiles only the accepted variant" ]);
             if (name === "PearlHash") { faults.push([ 18, "oversized compiler output cannot load a module" ]); }
             for (const [ id, description ] of faults) {
               await algorithmTest.test(name + ": " + description, () => {

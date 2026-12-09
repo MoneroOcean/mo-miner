@@ -1,5 +1,13 @@
 // Octopus consensus math and lane-level hashing; included inside mom_octopus.
 static std::atomic<uint64_t> next_points_version{1};
+#if defined(MOM_OCTOPUS_HAS_SYCL_NATIVE) && defined(MOM_SYCL_HAS_HIP)
+// Native GEMM kernel for this HIP device (mom::hip_int8_kernel), or -1. The finish kernel needs wave32 sub-groups, so
+// wave64-only GCN GPUs keep the portable route even where they have packed dot products.
+static int octopus_hip_kernel(const hipDeviceProp_t& properties) {
+  const int kind = mom::hip_int8_kernel(properties.gcnArchName);
+  return kind != 0 && kind != -1 && properties.warpSize != 32 ? -1 : kind;
+}
+#endif
 #ifdef MOM_OCTOPUS_HAS_SYCL_NATIVE
 // Admit only supported Intel/CUDA/HIP matrix hardware; all other devices retain the portable route.
 static bool native_matrix_supported(sycl::queue& queue) {
@@ -15,8 +23,7 @@ static bool native_matrix_supported(sycl::queue& queue) {
   hipDeviceProp_t properties{};
   if (!mom_is_hip(queue.get_device())) return false;
   mom::hip_queue_device(queue, device);
-  return hipGetDeviceProperties(&properties, device) == hipSuccess &&
-         mom::amd::has_gfx12_int8_wmma(properties.gcnArchName);
+  return hipGetDeviceProperties(&properties, device) == hipSuccess && octopus_hip_kernel(properties) != -1;
 #else
   (void)queue;
   return false;

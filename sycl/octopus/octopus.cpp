@@ -14,10 +14,12 @@
 // - NVIDIA fuses six field products before its four-lane DAG finish. Aligned 128-bit evict-first
 //   loads fit its one-pass random DAG access pattern without retaining those pages in L1. The
 //   remaining gap is not a proven hardware limit.
-// - gfx12 AMD likewise fuses the six WMMA products into one normalized matrix. This reduces the two
-//   pipeline slots' product storage from 192 MiB to 32 MiB and removes five intermediate writes and
-//   rereads per value; on the RX 9060 XT it raised 29.08 MH/s to 31.22 MH/s versus 38.72 MH/s from
-//   the local same-card reference. The remaining random-DAG gap is not a proven hardware limit.
+// - AMD runs one persistent kernel (amd-walk.hip.inc) on gfx12, on gfx11 with the 1,536-entry register file (Navi
+//   31/32, Strix Halo) and on wave32 GPUs with packed int8 dot products: the waves that walk the DAG for one batch run
+//   the next batch's polynomial products in the walk's page-load latency. Separate make_a, GEMM and finish kernels
+//   overlapped poorly; RX 9060 XT 32.84 -> 36.31 MH/s, the walk alone 38.43 (98% of the same-board page-read rate);
+//   RX 7900 XT 61.73 -> 63.26. The three-kernel pipeline (six products fused into one normalized matrix, WMMA or
+//   packed int8 dot GEMM) remains the fallback and the route of the other gfx11 parts.
 // - B580 uses XMX for field products, then fuses Keccak and the random DAG mix in ESIMD. Four
 //   independent hashes expose dependent page reads without intermediate seed/mix buffers, and
 //   the field-specific modulus fold halves matrix-result traffic. Batches of 65536 groups amortize
