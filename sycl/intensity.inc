@@ -116,9 +116,10 @@ static unsigned autolykos2_intensity(const sycl::device& dev) {
     // NVIDIA: larger batches amortize per-iteration host/sync overhead; throughput
     // climbs to a ~70 MH/s plateau on an L4 around these intensities.
 #if defined(_WIN32)
-    // WDDM adds a fixed cost per submitted batch, so Windows takes twice the depth: RTX 5060 Ti 4,718,592 -> 9,437,184
-    // items read 114.92-115.05 -> 115.60-115.70 MH/s in three brackets (150 W).
-    heuristic = {{64, 32768, 12}, {64, 65536, 16}, {64, 65536, 10}};
+    // WDDM adds a fixed cost per submitted batch, so Windows takes four times the depth. RTX 5060 Ti (150 W):
+    // 4,718,592 -> 9,437,184 items read 114.92-115.05 -> 115.60-115.70 MH/s in three brackets, 9,437,184 ->
+    // 18,874,368 read 115.50-115.57 -> 115.97-116.05 in two.
+    heuristic = {{64, 65536, 12}, {64, 131072, 16}, {64, 131072, 10}};
 #else
     heuristic = {{64, 16384, 12}, {64, 32768, 16}, {64, 32768, 10}};
 #endif

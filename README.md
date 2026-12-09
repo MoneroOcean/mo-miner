@@ -96,7 +96,7 @@ An asterisk after a percentage, as in `(112%*)`, means that percentage uses one 
 |                         | 9060 XT | 82.56 Sol/s (98%)   | 81.24 Sol/s (99%)   | lolMiner                       |
 | `autolykos2` / ERG / MO | B580    | 53.63 MH/s (132%)   | 53.51 MH/s (141%)   | BZMiner                        |
 |                         | A770    | 26.93 MH/s (99%*)   | -                   | SRBMiner*                      |
-|                         | 5060 Ti | 116.34 MH/s (97%)   | 115.65 MH/s (97%)   | BZMiner                        |
+|                         | 5060 Ti | 116.34 MH/s (97%)   | 116.00 MH/s (97%)   | BZMiner                        |
 |                         | 9060 XT | 36.96 MH/s (99%)    | 37.30 MH/s (97%)    | lolMiner / BZMiner             |
 | `cn/gpu` / RYO / MO     | B580    | 2.94 KH/s (107%)    | 2.92 KH/s (107%)    | SRBMiner                       |
 |                         | A770    | 2.41 KH/s (106%*)   | -                   | SRBMiner*                      |
