@@ -268,7 +268,11 @@ unsigned beamhash3_workgroup(const sycl::device& device) {
   if (!sycl_local_memory_fits(device, fixed_local) || !sycl_workgroup_fits(device, 128, 0, per_item_local)) return 0;
 
   if (compact) {
-    const unsigned preferred = (mom_is_hip(device) || sycl_is_level_zero_gpu(device)) ? 512 : 256;
+    unsigned preferred = (mom_is_hip(device) || sycl_is_level_zero_gpu(device)) ? 512 : 256;
+#if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    // On V100, 128 lanes gave 24.84 Sol/s against 24.18 at 256 and 24.50 at 512 in matched runs.
+    if (mom::nvidia::compute_capability(device) == 70) preferred = 128;
+#endif
     // gpu-tuning.js compact_workgroup (or workgroup).
     return beam_env_workgroup(device, "MOM_BEAMHASH3_COMPACT_WG",
                               sycl_default_workgroup(device, {128, 256, 512}, preferred, 0, per_item_local), 512,

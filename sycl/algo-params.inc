@@ -18,11 +18,10 @@ static unsigned cn_gpu_env_intensity(const unsigned default_batch, const unsigne
 
 // Admit CN-capable devices and partition scratch batches, retaining backend-specific pacing hints.
 static void add_gpu_cn_algo_dev(std::string& result_dev, std::string& backend_hint) {
-#if defined(_WIN32)
-  constexpr unsigned hip_cn_total_per_cu = 96, hip_cn_worker_per_cu = 96;
-#else
-  constexpr unsigned hip_cn_total_per_cu = 120, hip_cn_worker_per_cu = 40;
-#endif
+  constexpr unsigned hip_cn_workers = 3, hip_cn_worker_per_cu = 40;
+  // gfx12 takes larger workers: RX 9060 XT Linux 3 x 768 against 3 x 640 hashes (16 reported CUs) +0.8 % in two
+  // brackets; other HIP targets keep the measured forty per CU.
+  constexpr unsigned hip_gfx12_cn_worker_per_cu = 48;
   bool saw_intel_level_zero = false, needs_intel_opencl = false, all_intel_native_width8 = true;
   const auto eligible_device = [](const sycl::device& dev) {
     if constexpr (!mom_sycl_portable_opencl) {
@@ -56,23 +55,26 @@ static void add_gpu_cn_algo_dev(std::string& result_dev, std::string& backend_hi
     if (!max_compute_units) return;
     const bool prefer_intel_level_zero = prefers_level_zero(dev, max_compute_units);
     const unsigned score = pow_device_score(pow_device_profile(dev));
+    const unsigned hip_worker_per_cu =
+        mom_is_hip(dev) && amd_gfx12_int8_wmma_supported(dev) ? hip_gfx12_cn_worker_per_cu : hip_cn_worker_per_cu;
     unsigned batch_multiplier = score >= 5 ? 8 : (score >= 3 ? 6 : 4);
     if (mom_is_cuda(dev)) {
-      // NVIDIA (sm_89): the FP recurrence needs far more in-flight hashes than the Intel heuristic to fill the SMs. An
-      // L4 intensity sweep plateaus near compute_units*64 (~3.7k hashes); below that throughput scales with batch.
-      // MOM_CN_GPU_INTENSITY still overrides this.
-      batch_multiplier = 64;
+      // NVIDIA: the FP recurrence needs far more in-flight hashes than the Intel heuristic to fill the SMs. An L4
+      // (sm_89) sweep plateaued near compute_units*64; the RTX 5060 Ti (sm_120, 36 SMs) still gains to 128:
+      // 2304 / 3456 / 4608 hashes measured 3.55 / 3.60 / 3.63 KH/s. MOM_CN_GPU_INTENSITY still overrides this.
+      batch_multiplier = 128;
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
       // The pre-sm80 SSCP path peaks at 40 hashes/SM (V100S: 2.89 vs 2.27 KH/s at 64).
       batch_multiplier = 40;
 #endif
     }
     if (mom_is_hip(dev)) {
-      // HIP reaches its broad knee through independent queues. Linux peaks near three workers
-      // of forty hashes per reported CU. Overlapping AdaptiveCpp/HIP workers can stall on
-      // Windows, while one worker of ninety-six retains throughput. Scale both dimensions from
-      // execution geometry so the rule extends to unlisted devices rather than a product ID.
-      batch_multiplier = hip_cn_total_per_cu;
+      // HIP reaches its broad knee through independent queues: three workers of forty hashes per reported CU on
+      // both operating systems (RX 9060 XT Windows 3.24 KH/s against 2.73 for one worker of ninety-six). On Windows
+      // both shapes occasionally stop reporting (one of nine one-worker and one of six three-worker benchmark runs),
+      // so the single worker did not avoid that. Scale both dimensions from execution geometry so the rule extends
+      // to unlisted devices rather than a product ID.
+      batch_multiplier = hip_cn_workers * hip_worker_per_cu;
     }
     if (prefer_intel_level_zero) {
       const uint64_t global_mem = dev.get_info<sycl::info::device::global_mem_size>();
@@ -94,9 +96,11 @@ static void add_gpu_cn_algo_dev(std::string& result_dev, std::string& backend_hi
     // HIP's long recurrence scales through independent queues/processes, not a single deeper queue. Keep the platform's
     // geometry-scaled worker count inside the total heuristic; an allocation-only split collapses it to one worker.
     const unsigned transport_batch =
-        mom_is_hip(dev) ? std::max(8u, max_compute_units * hip_cn_worker_per_cu) : max_alloc_batch;
+        mom_is_hip(dev) ? std::max(8u, max_compute_units * hip_worker_per_cu) : max_alloc_batch;
     const unsigned max_thread_batch = std::min(std::min(max_alloc_batch, transport_batch), max_batch);
-    const unsigned default_batch = std::min(max_compute_units * batch_multiplier, max_batch);
+    // A default batch leaves a quarter of device memory free (an 8 GB card with many SMs would otherwise claim all of
+    // it); an explicit MOM_CN_GPU_INTENSITY may still use up to max_batch.
+    const unsigned default_batch = std::min(max_compute_units * batch_multiplier, max_batch / 4 * 3);
     const unsigned best_batch = cn_gpu_env_intensity(default_batch, max_batch);
     if (!max_thread_batch) return;
     unsigned used_batch = 0;
@@ -235,8 +239,7 @@ void algo_params(const std::map<std::string, DEV>& gpu_algos, std::map<std::stri
       // a 6 GB card reports (an RTX 2060 reports 5935 MiB; under WSL2 it paged at 3.5 MH/s). The other members' DAGs
       // stay within the 5-GiB estimate.
       add_gpu_dataset_algo_dev(result_dev, algo == "kawpow" ? 5888 * MiB : 5 * GiB, 6 * GiB,
-                               algo == "firopow" ? firopow_intensity : kawpow_intensity, "intensity", GpuUsm::shared,
-                               64, 20 * KiB, true);
+                               kawpow_intensity, "intensity", GpuUsm::shared, 64, 20 * KiB, true);
     else if (dev == DEV::ETHASH_FAMILY_GPU) {
       // Octopus's DAG is 4 GiB + 16 MiB per 2^19-block epoch: 8.5 GiB at epoch 290 (the bench height 152521905,
       // December 2026). A card that cannot hold it runs the light-cache route, of which an RTX 2060 6 GB could not

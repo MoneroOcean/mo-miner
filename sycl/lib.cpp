@@ -2,6 +2,7 @@
 
 #include "lib-internal.h"
 #include "cn-gpu/launch.h"
+#include "nvidia-features.h"
 #include "../native/cpu-scheduling.h"
 #include <algorithm>
 #include <cctype>

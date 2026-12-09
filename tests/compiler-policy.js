@@ -1917,6 +1917,64 @@ int main() {
       assert.equal(result.stdout, "PASS capacity fallback\n");
     });
 
+    test("XelisHashV3 tunes the full RTX 2060 SUPER and preserves CUDA partitions and overrides", {
+      skip: process.platform !== "linux",
+    }, t => {
+      const syclRoot = path.join(__dirname, "..", "sycl");
+      const intensity = readSyclSource(path.join(syclRoot, "intensity.inc"));
+      const internal = readSyclSource(path.join(syclRoot, "lib-internal.h"));
+      const fixture = tempDir(t, "mom-xelis-intensity-");
+      const source = path.join(fixture, "selector.cpp"), executable = path.join(fixture, "selector");
+      fs.writeFileSync(source, `#include "sycl/pow-intensity.h"
+#include <cassert>
+#include <cstdlib>
+#include <string_view>
+#include <type_traits>
+#define MOM_SYCL_ADAPTIVECPP_CUDA
+namespace sycl {
+namespace info::device { struct max_compute_units {}; struct name {}; struct global_mem_size {}; struct max_mem_alloc_size {}; }
+struct device {
+  unsigned units = 34;
+  int sm = 75;
+  std::string_view name = "NVIDIA GeForce RTX 2060 SUPER";
+  uint64_t capacity = 5888;
+  template<class Info> auto get_info() const {
+    if constexpr (std::is_same_v<Info, info::device::max_compute_units>) return units;
+    else if constexpr (std::is_same_v<Info, info::device::name>) return name;
+    else if constexpr (std::is_same_v<Info, info::device::global_mem_size>) return 8ULL << 30;
+    else return capacity * 531 * 1024;
+  }
+};
+}
+namespace mom::nvidia { int compute_capability(const sycl::device& device) { return device.sm; } }
+static bool mom_has_usm_device(const sycl::device&) { return true; }
+static bool mom_is_linux_alchemist(const sycl::device&) { return false; }
+${extractCppBlock(internal, "inline bool mom_parse_env_ulong(")}
+${extractCppBlock(intensity, "static unsigned parse_pow_intensity_override(")}
+${extractCppBlock(intensity, "static uint64_t xelishashv3_scratch_capacity(")}
+${extractCppBlock(intensity, "static unsigned xelishashv3_intensity(")}
+int main() {
+  constexpr char override_name[] = "MOM_XELISHASHV3_INTENSITY";
+  unsetenv(override_name);
+  assert(xelishashv3_intensity({1}) == 256);
+  assert(xelishashv3_intensity({2}) == 768);
+  assert(xelishashv3_intensity({34}) == 4352);
+  assert(xelishashv3_intensity({34, 75, "NVIDIA GeForce GTX 1660 SUPER"}) == 5888);
+  assert(xelishashv3_intensity({34, 0}) == 5888);
+  assert(setenv(override_name, "5888", 1) == 0);
+  assert(xelishashv3_intensity({1}) == 5888);
+  assert(xelishashv3_intensity({2}) == 5888);
+  assert(xelishashv3_intensity({34}) == 5888);
+  assert(xelishashv3_intensity({34, 75, "NVIDIA GeForce RTX 2060 SUPER", 4000}) == 4000);
+}
+`);
+      const compiled = spawnSync(process.env["CXX"] || "c++", [ "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror",
+        "-I", path.join(__dirname, ".."), source, "-o", executable ], { encoding: "utf8", timeout: 30000 });
+      assert.equal(compiled.status, 0, compiled.error?.message || compiled.stderr);
+      const result = spawnSync(executable, [], { encoding: "utf8", timeout: FIXTURE_RUN_TIMEOUT });
+      assert.equal(result.status, 0, result.error?.message || result.stderr);
+    });
+
     test("integrated coverage fails unavailable devices and algorithms only when required", async (t) => {
       const previous = process.env["MOM_REQUIRE_INTEGRATED_GPU_TESTS"];
       process.env["MOM_REQUIRE_INTEGRATED_GPU_TESTS"] = "1";

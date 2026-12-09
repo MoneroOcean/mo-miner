@@ -6,6 +6,7 @@
 #endif
 
 #include "pow-intensity.h"
+#include "nvidia-features.h"
 
 // Return an aligned explicit batch, or zero when no usable override was supplied.
 static unsigned parse_pow_intensity_override(const unsigned local, const char* const env_name) {
@@ -62,27 +63,10 @@ static unsigned pow_intensity(const sycl::device& dev, const char* const workgro
   return pow_intensity(profile, heuristic, local, max_work_items_per_gib);
 }
 
-// Bound the shared ProgPoW path; non-CUDA Firo, Evr and Meow use this heuristic too.
+// Bound the shared ProgPoW path: KawPoW, FiroPoW, EvrProgPoW and MeowPoW all use this depth.
 static unsigned kawpow_intensity(const sycl::device& dev) {
   return pow_intensity(dev, "MOM_KAWPOW_WORKGROUP", {64, 128, 256, 512}, "MOM_KAWPOW_INTENSITY",
                        progpow_intensity_heuristic);
-}
-
-// Retain ProgPoW defaults except where Firo's measured CUDA source-JIT dispatch needs less depth.
-static unsigned firopow_intensity(const sycl::device& dev) {
-#if defined(_WIN32)
-  // WDDM retained 21.13 MH/s at the generic depth; reducing it to 4,194,304 settled at
-  // 21.01--21.09 MH/s, so keep the cross-ProgPoW Windows heuristic.
-  return kawpow_intensity(dev);
-#else
-  if (!mom_is_cuda(dev)) return kawpow_intensity(dev);
-  // Firo's one-period source-JIT kernel needs less queued work than the other ProgPoW variants.
-  // A Linux RTX 5060 Ti sweep at 150 W retained workgroup 256 and 4,194,304 items at about
-  // 21.1--21.2 MH/s; exact old/current-source runs agreed within 0.4%. Keep the shared kernel and
-  // scale the portable device heuristic instead of introducing an NVIDIA algorithm fork.
-  return pow_intensity(dev, "MOM_KAWPOW_WORKGROUP", {64, 128, 256, 512}, "MOM_KAWPOW_INTENSITY",
-                       {{256, 16384, 48}, {256, 21846, 48}, {256, 21846, 36}});
-#endif
 }
 
 // Four Mi work-items/GiB places high-EU devices on the measured broad Etchash plateau; current Xe2, NVIDIA, and AMD
@@ -115,7 +99,13 @@ static unsigned autolykos2_intensity(const sycl::device& dev) {
   if (mom_is_cuda(dev)) {
     // NVIDIA: larger batches amortize per-iteration host/sync overhead; throughput
     // climbs to a ~70 MH/s plateau on an L4 around these intensities.
+#if defined(_WIN32)
+    // WDDM adds a fixed cost per submitted batch, so Windows takes twice the depth: RTX 5060 Ti 4,718,592 -> 9,437,184
+    // items read 114.92-115.05 -> 115.60-115.70 MH/s in three brackets (150 W).
+    heuristic = {{64, 32768, 12}, {64, 65536, 16}, {64, 65536, 10}};
+#else
     heuristic = {{64, 16384, 12}, {64, 32768, 16}, {64, 32768, 10}};
+#endif
   } else if (mom_is_hip(dev)) {
 #if defined(_WIN32)
     // Windows AdaptiveCpp/HIP has materially higher per-batch submission overhead. On RX 9060 XT,
@@ -261,7 +251,15 @@ static unsigned xelishashv3_intensity(const sycl::device& dev) {
   const unsigned override = parse_pow_intensity_override(1, "MOM_XELISHASHV3_INTENSITY");
   if (override) return static_cast<unsigned>(std::min<uint64_t>(override, memory_limit));
   if (mom_is_linux_alchemist(dev)) return static_cast<unsigned>(std::min<uint64_t>(memory_limit, 7680));
-  const uint64_t compute_limit = static_cast<uint64_t>(dev.get_info<sycl::info::device::max_compute_units>()) * 384ULL;
+  const uint64_t compute_units = dev.get_info<sycl::info::device::max_compute_units>();
+  uint64_t nonces_per_unit = 384;
+#if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  // RTX 2060 SUPER (SM75, 34 SM): 4,352 (128/SM) held 3.61 KH/s vs 3.47 at 5,888 in a repeated A-B-B-A sweep.
+  if (compute_units == 34 && mom::nvidia::compute_capability(dev) == 75 &&
+      dev.get_info<sycl::info::device::name>().ends_with("GeForce RTX 2060 SUPER"))
+    nonces_per_unit = 128;
+#endif
+  const uint64_t compute_limit = compute_units * nonces_per_unit;
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   // NVIDIA below SM 8.0 slows down past about 14K scratchpads (7.3 GiB) however many SMs it has.
   // Tesla V100S, 80 SMs: 10240 7.72, 14336 7.58, 20480 7.09 and its memory limit 24832 6.79
@@ -288,6 +286,10 @@ static unsigned nexapow_intensity(const sycl::device& dev) {
   if (sycl_is_level_zero_gpu(dev) && memory >= 10 * GiB) return 1u << 21;
   if (memory >= 15 * GiB) return 1u << 23;
   if (memory >= 10 * GiB) return 1u << 22;
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  // GTX 1060 6 GiB: 2^18 reaches 3.45 MH/s versus 0.277 MH/s at 640.
+  if (memory >= 5 * GiB) return 1u << 18;
+#endif
   return std::max(256u, dev.get_info<sycl::info::device::max_compute_units>() * 64u);
 }
 
