@@ -3329,6 +3329,8 @@ struct EventState {
   bool gpu_error = false, opencl_error = false;
   unsigned gpu_queries = 0, opencl_queries = 0;
   unsigned* host_destination = nullptr;
+  unsigned plain_waits = 0, recorded_errors = 0, fail_on_query = 0;
+  long advance_us = 0;
 };
 static EventState event_state;
 static int error_kind;
@@ -3362,6 +3364,11 @@ struct Event {
     if (event_state.status_error)
       fail_polling("status-query");
     event_state.progressed = true;
+    // A failed AdaptiveCpp command records an error on every status query and never completes.
+    if (event_state.fail_on_query && event_state.queries >= event_state.fail_on_query) {
+      ++event_state.recorded_errors;
+      return sycl::info::event_command_status::running;
+    }
     if (event_state.pending) {
       --event_state.pending;
       return sycl::info::event_command_status::submitted;
@@ -3369,6 +3376,7 @@ struct Event {
     event_state.complete = true;
     return sycl::info::event_command_status::complete;
   }
+  void wait() { ++event_state.plain_waits; }
   void wait_and_throw() {
     ++event_state.waits;
     event_state.completed_before_wait = event_state.complete;
@@ -3379,7 +3387,36 @@ struct Event {
       throw std::runtime_error("final-wait");
   }
 };
-namespace sycl { using event = Event; using device = Device; }
+namespace sycl {
+using event = Event; using device = Device;
+#if defined(MOM_SYCL_ADAPTIVECPP)
+enum class errc { runtime };
+inline errc make_error_code(errc code) { return code; }
+struct exception : std::runtime_error {
+  exception(errc, const std::string& message) : std::runtime_error(message) {}
+};
+#endif
+}
+#if defined(MOM_SYCL_ADAPTIVECPP)
+namespace hipsycl::rt {
+struct result { std::string what() const { return "CUDA:719"; } };
+struct async_error_list {
+  unsigned stale = 0;
+  std::size_t num_errors() const { return stale + event_state.recorded_errors; }
+  template <class F> void pop_each_error(F handler) {
+    for (std::size_t i = 0; i < num_errors(); ++i) handler(result{});
+    stale = 0;
+    event_state.recorded_errors = 0;
+  }
+};
+struct application {
+  static async_error_list& errors() {
+    static async_error_list list;
+    return list;
+  }
+};
+}
+#endif
 static constexpr bool mom_sycl_portable_opencl =
 #if defined(MOM_FIXTURE_PORTABLE_OPENCL)
   true;
@@ -3425,6 +3462,7 @@ unsigned calls; long duration;
 std::vector<long> durations;
 void sleep_for(chrono::microseconds value) {
   ++calls;
+  chrono::elapsed += event_state.advance_us;
   duration = value.count();
   durations.push_back(duration);
   if (event_state.sleep_error)
@@ -3513,8 +3551,40 @@ static void check_helper(bool gpu, unsigned pending, const std::string& failure 
   assert(event_state.waits == 1 && event_state.complete && host_destination == 1);
   assert(!polling || polling_error || event_state.completed_before_wait);
 }
+#if defined(MOM_SYCL_ADAPTIVECPP)
+// A command whose status queries record errors raises a device error once it has been incomplete for a second, after
+// a plain wait and without the handler-calling wait; stale errors and a slow command alone do not.
+static void check_acpp(bool failing, unsigned stale) {
+  event_state = {};
+  event_state.pending = 40;
+  event_state.advance_us = 100000;
+  if (failing) event_state.fail_on_query = 3;
+  hipsycl::rt::application::errors().stale = stale;
+  fixture::chrono::elapsed = 0;
+  fixture::this_thread::calls = 0;
+  fixture::this_thread::durations.clear();
+  std::string caught;
+  try {
+    sycl_wait_and_throw(Event{}, Device{true, 0x10de});
+  } catch (const sycl::exception& error) {
+    caught = error.what();
+  }
+  assert((caught == "AdaptiveCpp device error: CUDA:719") == failing);
+  assert(event_state.plain_waits == static_cast<unsigned>(failing));
+  assert(event_state.waits == static_cast<unsigned>(!failing));
+  assert(!failing || (fixture::this_thread::calls >= 10 && fixture::this_thread::calls <= 11));
+  assert(!failing || hipsycl::rt::application::errors().num_errors() == 0);
+  hipsycl::rt::application::errors().stale = 0;
+}
+#endif
 int main() {
   using B = PearlHashSearchBackend;
+#if defined(MOM_SYCL_ADAPTIVECPP)
+  check_acpp(true, 0);
+  check_acpp(true, 2);
+  check_acpp(false, 2);
+  check_acpp(false, 0);
+#endif
   const struct { B backend; bool gpu; unsigned vendor; double ema; long elapsed, sleep; } cases[] = {
     {B::sycl, true, 0x8086, 10000, 0, 0},
     {B::sycl, true, 0x8086, 2001, 0, 0},
@@ -3566,20 +3636,21 @@ int main() {
 }
 `);
       t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
-      for (const available of [ true, false ]) {
-        for (const portable of [ false, true ]) {
-          const flags = [
-            ...(available ? [] : [ "-DMOM_FIXTURE_NO_BARRIER=1" ]),
-            ...(portable ? [ "-DMOM_FIXTURE_PORTABLE_OPENCL=1" ] : []),
-          ];
-          spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
-            "-pedantic", ...flags, source, "-o", executable ], { encoding: "utf8" });
-          const result = spawnOk(executable, [], { encoding: "utf8" });
-          assert.equal(result.stdout, "PASS PearlHash actual-source pacing/polling: 17 pacing + " +
-          (portable ? 43 : 31) + " helper cases; " +
-          "barrier=" + (available ? "available" : "absent") +
-          "; portable_opencl=" + Number(portable) + "\n");
-        }
+      // The AdaptiveCpp build adds its recorded-error bound to the same polling helper.
+      for (const [ available, portable, adaptivecpp ] of [[ true, false, false ], [ true, true, false ],
+        [ false, false, false ], [ false, true, false ], [ true, false, true ]]) {
+        const flags = [
+          ...(available ? [] : [ "-DMOM_FIXTURE_NO_BARRIER=1" ]),
+          ...(portable ? [ "-DMOM_FIXTURE_PORTABLE_OPENCL=1" ] : []),
+          ...(adaptivecpp ? [ "-DMOM_SYCL_ADAPTIVECPP=1" ] : []),
+        ];
+        spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+          "-pedantic", ...flags, source, "-o", executable ], { encoding: "utf8" });
+        const result = spawnOk(executable, [], { encoding: "utf8" });
+        assert.equal(result.stdout, "PASS PearlHash actual-source pacing/polling: 17 pacing + " +
+        (portable ? 43 : 31) + " helper cases; " +
+        "barrier=" + (available ? "available" : "absent") +
+        "; portable_opencl=" + Number(portable) + "\n");
       }
     });
 

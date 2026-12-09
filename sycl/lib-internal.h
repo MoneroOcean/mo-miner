@@ -546,6 +546,13 @@ void mom_sycl_poll_pause();
 
 // Retire one event and propagate asynchronous faults, using low-CPU polling only where safe.
 inline void sycl_wait_and_throw(sycl::event event, const sycl::device& device) {
+#if defined(MOM_SYCL_ADAPTIVECPP)
+  // AdaptiveCpp records a failed backend operation (CUDA 719 after a faulting kernel, for example) in its runtime error
+  // list and keeps reporting the command as running, so status polling alone would wait forever. A command still
+  // incomplete after a second while new errors were recorded is a device failure: raise it so the miner restarts the
+  // worker. Raised here rather than through the event's handler, whose AdaptiveCpp default terminates the process.
+  bool device_failed = false;
+#endif
   try {
     // The OpenCL specification permits implementations to publish coarse event status updates. Rusticl can leave a
     // completed command reported as submitted until a blocking wait flushes the queue, so status polling would wait
@@ -556,8 +563,19 @@ inline void sycl_wait_and_throw(sycl::event event, const sycl::device& device) {
     // because their "kernel" work is host work and should not be hidden.
     const bool poll_wait = (!mom_sycl_portable_opencl || !mom_is_opencl(device)) && device.is_gpu();
     if (poll_wait) {
+#if defined(MOM_SYCL_ADAPTIVECPP)
+      auto& errors = hipsycl::rt::application::errors();
+      const std::size_t errors_before = errors.num_errors();
+      const auto stalled_after = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+#endif
       while (event.get_info<sycl::info::event::command_execution_status>() !=
              sycl::info::event_command_status::complete) {
+#if defined(MOM_SYCL_ADAPTIVECPP)
+        if (std::chrono::steady_clock::now() >= stalled_after && errors.num_errors() > errors_before) {
+          device_failed = true;
+          break;
+        }
+#endif
 #if defined(_WIN32)
         // std::this_thread::sleep_for(100us) can round up to Windows' default 15.6-ms timer quantum. That fixed delay
         // dominated short GPU dispatches even though the device event had completed. A high-resolution waitable timer
@@ -575,6 +593,15 @@ inline void sycl_wait_and_throw(sycl::event event, const sycl::device& device) {
     } catch (...) {}
     throw;
   }
+#if defined(MOM_SYCL_ADAPTIVECPP)
+  if (device_failed) {
+    // A failed command's wait returns at once; any other is retired before caller-owned buffers can die.
+    event.wait();
+    std::string message;
+    hipsycl::rt::application::errors().pop_each_error([&](const auto& error) { message = error.what(); });
+    throw sycl::exception(sycl::make_error_code(sycl::errc::runtime), "AdaptiveCpp device error: " + message);
+  }
+#endif
   event.wait_and_throw();
 }
 
