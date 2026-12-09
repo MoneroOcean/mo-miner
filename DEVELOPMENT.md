@@ -221,6 +221,13 @@ above MoM and MoM's own bound stage runs at that probe's rate:
   register-only `dpasw` reaches 123 T MAC/s at 2000 MHz below the cap, but no search runs without
   operand loads.
 
+[MORE-GPUS.md](MORE-GPUS.md) uses the same rule for cards without a measured peer:
+
+- `evrprogpow` and `firopow`, RX 9070 XT: a ProgPoW hash reads 64 random 256-byte DAG items. On
+  that card, random 256-byte reads over 2.15-6.00 GB tables ran 2.50-2.57 G items/s, which gives
+  40.1 MH/s for the 2.3 GB EvrProgPoW DAG and 39.5 MH/s for the 4.9 GB FiroPoW DAG. MoM ran
+  38.74 and 38.99 MH/s in that probe's session, within 0.5% of the table's rates.
+
 Reference versions: PearlHash uses BZMiner 100.52 on B580 and RTX 5060 Ti and 100.83 on RX 9060 XT,
 both miners at rank 128 with their own tuned matrix dimensions, and the rates count the same
 consensus matrix work. The RX 9060 XT `cn/gpu` reference is BZMiner 100.84.

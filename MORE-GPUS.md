@@ -2,7 +2,9 @@
 
 MoM against the best other miner on GPUs beyond the [README table](README.md#supported-algorithms), one row per
 algorithm and card. The percentage compares MoM with the reference in the last column; a bracketed number marks an
-approximate reference. `-` means not measured, or not possible for the reason in the last column.
+approximate reference. A `memory limit` reference is no miner but the card's measured hardware ceiling for the
+algorithm ([method](DEVELOPMENT.md#performance-measurements)). `-` means not measured, or not possible for the reason
+in the last column.
 
 | Algo / coin / pool      | GPU        | MoM                 | Reference / evidence              |
 | ----------------------- | ---------- | ------------------- | --------------------------------- |
@@ -36,7 +38,7 @@ approximate reference. `-` means not measured, or not possible for the reason in
 | `evrprogpow` / EVR      | W6800      | 27.02 MH/s (101%)   | WildRig                           |
 |                         | 7800 XT    | 32.64 MH/s (90%)    | WildRig, Hashrate.no [1]          |
 |                         | 7900 XT    | 42.58 MH/s (92%)    | WildRig, Hashrate.no [1]          |
-|                         | 9070 XT    | 38.95 MH/s          | No peer measured                  |
+|                         | 9070 XT    | 38.95 MH/s (97%)    | memory limit                      |
 |                         | 1080 Ti    | 19.88 MH/s          | WildRig crashed on this card      |
 |                         | V100       | 35.01 MH/s          | WildRig crashed on this card      |
 |                         | 2060 SUPER | 17.34 MH/s          | WildRig crashed on this card      |
@@ -45,7 +47,7 @@ approximate reference. `-` means not measured, or not possible for the reason in
 | `firopow` / FIRO        | W6800      | 26.88 MH/s (100%)   | WildRig                           |
 |                         | 7800 XT    | 32.46 MH/s          | No peer measured                  |
 |                         | 7900 XT    | 42.46 MH/s (94%)    | minerstat [1]                     |
-|                         | 9070 XT    | 38.86 MH/s          | No peer measured                  |
+|                         | 9070 XT    | 38.86 MH/s (98%)    | memory limit                      |
 |                         | 1080 Ti    | 19.45 MH/s          | WildRig crashed on this card      |
 |                         | V100       | 34.82 MH/s          | WildRig crashed on this card      |
 |                         | 2060 SUPER | 17.34 MH/s          | WildRig crashed on this card      |
