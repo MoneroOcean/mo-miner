@@ -3,6 +3,7 @@
 #pragma once
 
 #include "amd-features.h"
+#include "jit-cache.h"
 #include "rtc-program.h"
 
 #include <hip/hip_runtime_api.h>
@@ -16,6 +17,8 @@
 #endif
 
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -42,10 +45,48 @@ inline void hip_queue_device(sycl::queue& queue, hipDevice_t& device) {
   hip_queue_identity(queue, device, stream);
 }
 
-// Query the actual HIP architecture after the caller has established that the queue is HIP. Queue-interop errors
-// intentionally propagate to mining callers; optional discovery callers may catch them and retain the ordinary profile.
-// Keep this query shared with the worker route so the native/default capability boundary cannot drift.
-inline bool hip_gfx12_int8_wmma_supported(sycl::queue& queue, std::string* const reason = nullptr) {
+// hip_int8_kernel's result for an unlisted architecture: its caller compiles the packed-dot variants to find one.
+inline constexpr int hip_int8_kernel_probe = -2;
+
+// Native int8 kernel for a HIP architecture: 0 gfx12 WMMA, 1 or 2 packed dot products (amd::int8_dot4_kind), 3 gfx11
+// WMMA, -1 none, or hip_int8_kernel_probe. MOM_AMD_INT8_DOT4=1 selects the dot4 kernels on WMMA GPUs too (validation
+// and comparison).
+inline int hip_int8_kernel(const char* const architecture) {
+  const char* const force_dot4 = std::getenv("MOM_AMD_INT8_DOT4");
+  const bool wmma = !(force_dot4 && !std::strcmp(force_dot4, "1"));
+  if (wmma && mom::amd::has_gfx12_int8_wmma(architecture)) return 0;
+  if (wmma && mom::amd::has_gfx11_int8_wmma(architecture)) return 3;
+  const int dot4 = mom::amd::int8_dot4_kind(architecture);
+  return dot4 > 0 ? dot4 : dot4 == 0 ? -1 : hip_int8_kernel_probe;
+}
+
+// Cache file of an unlisted architecture's probe outcome (the packed-dot kind HIPRTC accepted), keyed by the HIP
+// version the compiler belongs to so a newer HIPRTC probes again. Refusals are not recorded: a failed compile proves
+// nothing durable, and an unlisted target without any dot instructions only costs two failed compiles per start.
+inline std::filesystem::path hip_int8_probe_file(std::string architecture) {
+  architecture = std::string(mom::amd::base_architecture(architecture));
+  return jit_cache::file("hip-int8-probe-" + architecture + "-" + std::to_string(HIP_VERSION) + ".txt");
+}
+
+// Kernel kinds a caller tries in order: the selected one, or for an unlisted architecture the cached probe outcome,
+// else dot8 then dot1 (newest instruction first). WMMA is never probed: compiling says nothing about its speed.
+inline std::vector<int> hip_int8_kernel_candidates(const int kind, const char* const architecture) {
+  if (kind != hip_int8_kernel_probe) return {kind};
+  const std::vector<char> cached = jit_cache::read(hip_int8_probe_file(architecture));
+  if (cached.size() == 1 && (cached[0] == '1' || cached[0] == '2')) return {cached[0] - '0'};
+  return {2, 1};
+}
+
+// Record the packed-dot kind HIPRTC accepted for an unlisted architecture.
+inline void hip_int8_probe_store(const char* const architecture, const int kind) {
+  jit_cache::write(hip_int8_probe_file(architecture), {static_cast<char>('0' + kind)});
+}
+
+// Query the actual HIP architecture after the caller has established that the queue is HIP; false, with the reason,
+// when the device properties are unavailable. Queue-interop errors intentionally propagate to mining callers; optional
+// discovery callers may catch them and retain the ordinary profile. Keep this query shared with the worker route so
+// the native/default capability boundary cannot drift.
+inline bool hip_queue_architecture(sycl::queue& queue, std::string& architecture, std::string* const reason) {
   hipDevice_t device = -1;
   hipStream_t stream = nullptr;
   hipDeviceProp_t properties{};
@@ -55,10 +96,27 @@ inline bool hip_gfx12_int8_wmma_supported(sycl::queue& queue, std::string* const
     if (reason) *reason = std::string("hipGetDeviceProperties: ") + hipGetErrorString(properties_status);
     return false;
   }
-  if (mom::amd::has_gfx12_int8_wmma(properties.gcnArchName)) return true;
+  architecture = properties.gcnArchName;
+  return true;
+}
+
+inline bool hip_gfx12_int8_wmma_supported(sycl::queue& queue, std::string* const reason = nullptr) {
+  std::string architecture;
+  if (!hip_queue_architecture(queue, architecture, reason)) return false;
+  if (mom::amd::has_gfx12_int8_wmma(architecture.c_str())) return true;
   if (reason)
-    *reason = std::string("gfx12 WMMA is unavailable on ") +
-              (properties.gcnArchName[0] ? properties.gcnArchName : "an unknown architecture");
+    *reason = "gfx12 WMMA is unavailable on " + (architecture.empty() ? "an unknown architecture" : architecture);
+  return false;
+}
+
+// Whether the queue's device runs a native int8 kernel (hip_int8_kernel): WMMA or packed dot products.
+inline bool hip_int8_kernel_supported(sycl::queue& queue, std::string* const reason = nullptr) {
+  std::string architecture;
+  if (!hip_queue_architecture(queue, architecture, reason)) return false;
+  if (hip_int8_kernel(architecture.c_str()) != -1) return true;
+  if (reason)
+    *reason = "neither gfx12 WMMA nor packed int8 dot products are available on " +
+              (architecture.empty() ? "an unknown architecture" : architecture);
   return false;
 }
 
@@ -146,22 +204,26 @@ public:
 
 using HiprtcProgram = RtcProgram<HiprtcApi, hiprtcProgram>;
 
-// Compile a gfx12 WMMA source and destroy its HIPRTC program before the caller loads the module.
-inline std::vector<char> compileGfx12Wmma(HiprtcApi& api, const char* source, const char* programName,
-                                          const char* architecture, const char* algorithm) {
+// Compile a native int8 kernel source and destroy its HIPRTC program before the caller loads the module. A probe
+// compile that may be refused (report_failure false) stays quiet.
+inline std::vector<char> compileHipKernel(HiprtcApi& api, const char* source, const char* programName,
+                                          const char* architecture, const char* algorithm,
+                                          const bool report_failure = true,
+                                          const std::vector<std::string>& extra_options = std::vector<std::string>()) {
   std::string arch = architecture;
   if (const size_t colon = arch.find(':'); colon != std::string::npos) arch.resize(colon);
   const std::string arch_option = "--offload-arch=" + arch;
-  const char* const options[] = {"-O3", "--std=c++17", arch_option.c_str()};
+  std::vector<const char*> options{"-O3", "--std=c++17", arch_option.c_str()};
+  for (const auto& option : extra_options) options.push_back(option.c_str());
 
   HiprtcProgram program(api);
   if (api.create_program(program.address(), source, programName, 0, nullptr, nullptr) != HIPRTC_SUCCESS) return {};
-  if (api.compile_program(program.get(), 3, options) != HIPRTC_SUCCESS) {
+  if (api.compile_program(program.get(), static_cast<int>(options.size()), options.data()) != HIPRTC_SUCCESS) {
     size_t size = 0;
     api.get_log_size(program.get(), &size);
     std::string log(size, '\0');
     if (size) api.get_log(program.get(), log.data());
-    std::fprintf(stderr, "%s gfx12 WMMA compile failed: %s\n", algorithm, log.c_str());
+    if (report_failure) std::fprintf(stderr, "%s HIP kernel compile failed: %s\n", algorithm, log.c_str());
     return {};
   }
   size_t size = 0;

@@ -100,7 +100,7 @@ extern "C" __global__ void octopus_wmma(const signed char* A, const signed char*
     }
   }
 })";
-    const auto code = mom::compileGfx12Wmma(rtc, source.c_str(), "octopus-wmma.hip", properties.gcnArchName, "Octopus");
+    const auto code = mom::compileHipKernel(rtc, source.c_str(), "octopus-wmma.hip", properties.gcnArchName, "Octopus");
     return !code.empty() && hipModuleLoadData(&module, code.data()) == hipSuccess &&
            hipModuleGetFunction(&kernel, module, "octopus_wmma") == hipSuccess;
   }

@@ -4453,9 +4453,10 @@ int main(int argc, char** argv) {
         fs.copyFileSync(path.join(__dirname, "native/hiprtc-program.cpp"), source);
         fs.writeFileSync(path.join(fixture, "owner.inc"), `#include "${path.join(root, "rtc-program.h")}"\nnamespace mom { using HiprtcProgram = RtcProgram<HiprtcApi, hiprtcProgram>; }\n`);
         fs.writeFileSync(path.join(fixture, "capability.inc"), "namespace mom {\n" +
-        extractCppBlock(header, "inline bool hip_gfx12_int8_wmma_supported(") + "}\n");
+        [ "inline int hip_int8_kernel(", "inline bool hip_queue_architecture(", "inline bool hip_gfx12_int8_wmma_supported(",
+          "inline bool hip_int8_kernel_supported(" ].map(declaration => extractCppBlock(header, declaration)).join("") + "}\n");
         fs.writeFileSync(path.join(fixture, "compile.inc"), "namespace mom {\n" +
-        extractCppBlock(header, "inline std::vector<char> compileGfx12Wmma(") + "}\n");
+        extractCppBlock(header, "inline std::vector<char> compileHipKernel(") + "}\n");
         for (const algorithm of [ "octopus", "walahash" ]) {
           const caller = fs.readFileSync(path.join(root, algorithm, "amd-wmma.inc"), "utf8");
           const start = caller.indexOf("struct ");
@@ -4500,8 +4501,8 @@ int main(int argc, char** argv) {
                 if (algorithm < 2) {
                   const prefix = algorithm === 0 ? "Octopus" : "WalaHash";
                   const expected = id === 4
-                    ? `${prefix} gfx12 WMMA compile failed: fake compiler diagnostic\n`
-                    : id === 5 || id === 6 || id === 12 ? `${prefix} gfx12 WMMA compile failed: \n` : "";
+                    ? `${prefix} HIP kernel compile failed: fake compiler diagnostic\n`
+                    : id === 5 || id === 6 || id === 12 ? `${prefix} HIP kernel compile failed: \n` : "";
                   assert.equal(result.stderr, expected);
                 }
               });

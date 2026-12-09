@@ -116,7 +116,8 @@ static const char* error_string(hiprtcResult) { return "fake compiler error"; }
 static hipError_t hipSetDevice(hipDevice_t) { return hipSuccess; }
 static hipError_t hipGetDeviceProperties(hipDeviceProp_t* properties, hipDevice_t) {
   if (fault == 15) return 1;
-  if (fault == 11) std::strcpy(properties->gcnArchName, "gfx1100");
+  // gfx1010 has neither WMMA nor packed int8 dot products.
+  if (fault == 11) std::strcpy(properties->gcnArchName, "gfx1010");
   return hipSuccess;
 }
 static const char* hipGetErrorString(hipError_t) { return "fake HIP error"; }
@@ -144,10 +145,8 @@ struct queue {
 };
 } // namespace sycl
 static bool mom_is_hip(const sycl::device&) { return true; }
+#include "../amd-features.h"
 namespace mom {
-namespace amd {
-bool has_gfx12_int8_wmma(const char* arch) { return std::strncmp(arch, "gfx12", 5) == 0; }
-} // namespace amd
 void hip_queue_identity(sycl::queue&, hipDevice_t& device, hipStream_t& stream) {
   if (fault == 16) throw std::runtime_error("fake HIP interop");
   device = 0;
@@ -267,8 +266,10 @@ int main(int argc, char** argv) {
         result = value.ensure(queue, Buffers{}, 256, 256, 2048, 128);
       }
     } catch (const std::bad_alloc&) { allocation = true; }
-    const bool has_program = fault != 1 && fault != 2 && fault != 11 && fault != 12;
-    check(counts.creates == (fault == 1 || fault == 11 ? 0u : 1u), "create count changed");
+    const bool unsupported = fault == 11;
+    const bool succeeds = fault == 0;
+    const bool has_program = fault != 1 && fault != 2 && !unsupported && fault != 12;
+    check(counts.creates == (fault == 1 || unsupported ? 0u : 1u), "create count changed");
     check(counts.destroys == (has_program ? 1u : 0u), "temporary program not destroyed once");
     check(!program_live, "temporary program leaked");
     check(counts.null_destroys == 0, "null program passed to destroy");
@@ -277,9 +278,9 @@ int main(int argc, char** argv) {
     if (fault >= 4 && fault <= 8) check(failure_calls[fault - 4] == 1, "fault injection stage was not reached");
     if (fault == 17 || fault == 18) check(counts.code_size == 1 && counts.code == 0, "invalid program image was read");
     check(counts.load_with_program == 0, "module loaded before compiler program destruction");
-    check(counts.module_load == (fault == 0 ? 1u : 0u), "module load count changed");
-    check(fault != 0 || module_code_match, "module load did not receive compiled code");
-    check(result == (fault == 0), "fallback/success result changed");
+    check(counts.module_load == (succeeds ? 1u : 0u), "module load count changed");
+    check(!succeeds || module_code_match, "module load did not receive compiled code");
+    check(result == succeeds, "fallback/success result changed");
     check(allocation == ((fault == 9 || fault == 10) && algorithm != 3), "allocation exception boundary changed");
     check(allocation_faults == (fault == 9 || fault == 10 ? 1u : 0u), "allocation injection did not execute");
     std::puts("PASS actual-source RTC lifetime");

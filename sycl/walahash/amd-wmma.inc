@@ -84,7 +84,7 @@ extern "C" __global__ void walahash_wmma(
     }
   }
 })";
-    const auto code = mom::compileGfx12Wmma(rtc, source, "walahash-wmma.hip", properties.gcnArchName, "WalaHash");
+    const auto code = mom::compileHipKernel(rtc, source, "walahash-wmma.hip", properties.gcnArchName, "WalaHash");
     return !code.empty() && hipModuleLoadData(&module, code.data()) == hipSuccess &&
            hipModuleGetFunction(&kernel, module, "walahash_wmma") == hipSuccess;
   }

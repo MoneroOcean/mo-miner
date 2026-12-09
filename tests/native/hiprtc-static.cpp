@@ -86,7 +86,7 @@ int main() {
     program.reset();
     program.reset();
   }
-  assert(mom::compileGfx12Wmma(api, "source", "test.hip", "gfx1201:feature", "Static test").empty());
+  assert(mom::compileHipKernel(api, "source", "test.hip", "gfx1201:feature", "Static test").empty());
   assert(compile_options_match && creates == 2 && destroys == 2 && library_queries == 0);
 #else
   assert(!api.available() && api.error == "HIPRTC library is not installed");
