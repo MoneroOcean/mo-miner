@@ -16,6 +16,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <type_traits>
 
 #include "../lib-internal.h"
 #include "../pow-target.h"
@@ -40,6 +41,7 @@ struct FloatPair {
   float hi, lo;
 };
 class SearchKernel;
+class SearchPlanesKernel;
 class TestKernel;
 
 // Canonical host recomputation must not inherit a caller's nondefault rounding mode.
@@ -93,7 +95,7 @@ inline void trig_reduce(double x, uint64_t& octant, double& reduced) {
   reduced *= 0.785398163397448309615660845819875721;
 }
 
-static constexpr unsigned PERIODIC_LUT_SIZE = 98304;
+static constexpr unsigned PERIODIC_LUT_SIZE = 24576;
 static constexpr unsigned MAX_FILTER_RETRIES = 8;
 // Map the filter's argument onto one LUT period, retaining precision for large angles.
 inline double periodic_position(double x) {
@@ -109,24 +111,28 @@ inline double periodic_position(double x) {
     const double turns = sycl::rint(x * TWO_OVER_PI);
     reduced = sycl::fma(-turns, 1.57079632679489661923, x);
     reduced = sycl::fma(-turns, sycl::bit_cast<double>(0x3c91a62633145c07ULL), reduced);
-    reduced = sycl::fma(-turns, sycl::bit_cast<double>(0x3ae8a2e03707344aULL), reduced);
     reduced += static_cast<double>(static_cast<int64_t>(turns) & 3) * 1.57079632679489661923;
   }
   if (reduced < 0) reduced += 6.28318530717958647693;
   else if (reduced >= 6.28318530717958647693) reduced -= 6.28318530717958647693;
-  return reduced * 15645.56752570568075;
+  return reduced * (PERIODIC_LUT_SIZE / 6.28318530717958647693);
 }
 
-// Interpolate the filter LUT; the duplicated endpoint permits the final interval's read.
-inline double periodic_lookup(const double* table, double x) {
+// Store the function value and its first two Taylor coefficients at the nearest grid point.
+struct PeriodicEntry {
+  double value, slope, quadratic;
+};
+
+inline double periodic_lookup(const PeriodicEntry* table, double x) {
   const double position = periodic_position(x);
-  unsigned index = static_cast<unsigned>(position);
-  if (index >= PERIODIC_LUT_SIZE) index = PERIODIC_LUT_SIZE - 1;
-  return sycl::fma(position - index, table[index + 1] - table[index], table[index]);
+  const unsigned index = sycl::min(static_cast<unsigned>(position + .5), PERIODIC_LUT_SIZE);
+  const double offset = position - index;
+  const auto term = table[index];
+  return sycl::fma(offset, sycl::fma(offset, term.quadratic, term.slope), term.value);
 }
 
 // Approximate the consensus nonlinear branch for candidate filtering, not submission.
-inline double complex_value(double x, const double* exp_lut, const double* sin2_lut) {
+inline double complex_value(double x, const PeriodicEntry* exp_lut, const PeriodicEntry* sin2_lut) {
   const double a = x * .000001 / 8 - sycl::floor(x * .000001 / 8), b = x * .000001 / 4 - sycl::floor(x * .000001 / 4);
   const double y = b < .25 ? x + (1 + b) : b < .5 ? x - (1 + b) : b < .75 ? x * (1 + b) : x / (1 + b);
   if (a < .33) return periodic_lookup(exp_lut, y);
@@ -135,7 +141,7 @@ inline double complex_value(double x, const double* exp_lut, const double* sin2_
 }
 
 // Retry nonfinite nonlinear values with scaled input and retain the reference retry factor.
-inline double finite_complex(double x, const double* exp_lut, const double* sin2_lut) {
+inline double finite_complex(double x, const PeriodicEntry* exp_lut, const PeriodicEntry* sin2_lut) {
   double result = complex_value(x, exp_lut, sin2_lut);
   unsigned rounds = 1;
   while (sycl::isnan(result) || sycl::isinf(result)) {
@@ -174,7 +180,8 @@ public:
   sycl::device device;
   sycl::queue queue;
   unsigned workgroup;
-  UsmPtr<double> matrix, exp_lut, sin2_lut;
+  UsmPtr<double> matrix;
+  UsmPtr<PeriodicEntry> exp_lut, sin2_lut;
   double canonical_matrix[4096]{};
   UsmPtr<FloatPair> normal;
   UsmPtr<uint8_t> input, target;
@@ -193,22 +200,24 @@ public:
     const char* const failure = "Can't allocate hoohash buffers";
     matrix = mom_usm_alloc<double>(queue, 4096, false, failure);
     normal = mom_usm_alloc<FloatPair>(queue, 4096 * 16, false, failure);
-    exp_lut = mom_usm_alloc<double>(queue, PERIODIC_LUT_SIZE + 1, false, failure);
-    sin2_lut = mom_usm_alloc<double>(queue, PERIODIC_LUT_SIZE + 1, false, failure);
+    exp_lut = mom_usm_alloc<PeriodicEntry>(queue, PERIODIC_LUT_SIZE + 1, false, failure);
+    sin2_lut = mom_usm_alloc<PeriodicEntry>(queue, PERIODIC_LUT_SIZE + 1, false, failure);
     input = mom_usm_alloc<uint8_t>(queue, 72, false, failure);
     target = mom_usm_alloc<uint8_t>(queue, 32, false, failure);
     result = mom_usm_alloc<Result>(queue, 1, false, failure);
-    auto exp_host = std::make_unique<double[]>(PERIODIC_LUT_SIZE + 1);
-    auto sin2_host = std::make_unique<double[]>(PERIODIC_LUT_SIZE + 1);
+    auto exp_host = std::make_unique<PeriodicEntry[]>(PERIODIC_LUT_SIZE + 1);
+    auto sin2_host = std::make_unique<PeriodicEntry[]>(PERIODIC_LUT_SIZE + 1);
+    constexpr double step = 6.28318530717958647693 / PERIODIC_LUT_SIZE;
     for (unsigned i = 0; i <= PERIODIC_LUT_SIZE; ++i) {
-      const double angle = 6.28318530717958647693 * i / PERIODIC_LUT_SIZE;
-      const double sine = std::sin(angle);
-      exp_host[i] = std::exp(sine + std::cos(angle));
-      sin2_host[i] = sine * sine;
+      const double angle = step * i, sine = std::sin(angle), cosine = std::cos(angle);
+      const double sum = sine + cosine, difference = cosine - sine, value = std::exp(sum);
+      exp_host[i] = {value, step * value * difference, .5 * step * step * value * (difference * difference - sum)};
+      sin2_host[i] = {sine * sine, 2 * step * sine * cosine, step * step * (cosine * cosine - sine * sine)};
     }
     MomSyclHostTransferGuard host_transfers(queue, "hoohash LUT uploads");
-    queue.memcpy(exp_lut, exp_host.get(), sizeof(double) * (PERIODIC_LUT_SIZE + 1));
-    sycl_wait_and_throw(queue.memcpy(sin2_lut, sin2_host.get(), sizeof(double) * (PERIODIC_LUT_SIZE + 1)), device);
+    queue.memcpy(exp_lut, exp_host.get(), sizeof(PeriodicEntry) * (PERIODIC_LUT_SIZE + 1));
+    sycl_wait_and_throw(queue.memcpy(sin2_lut, sin2_host.get(), sizeof(PeriodicEntry) * (PERIODIC_LUT_SIZE + 1)),
+                        device);
   }
 
   // Drain accepted work before the members release device storage; teardown cannot throw.
@@ -233,11 +242,29 @@ inline uint32_t prepare_first(const uint8_t* input, uint64_t nonce, uint8_t firs
   return hash_mod;
 }
 
-// Approximate matrix mixing for GPU filtering; canonical host math decides valid shares.
-inline __attribute__((always_inline)) void filter_hash(const uint8_t first[32], uint32_t hash_mod, uint64_t nonce,
-                                                       const double* matrix, const double* exp_lut,
-                                                       const double* sin2_lut, const FloatPair* normal,
-                                                       uint8_t out[32]) {
+struct NoPlanes {};
+
+// Approximate matrix mixing for GPU filtering; canonical host math decides valid shares. With Planes the 64 nibbles
+// of `first` come from eight words per lane in workgroup memory (word * local_size + lane; each lane writes and reads
+// only its own slots, so no barrier). The per-nibble runtime index into `first` is cheap where the JIT keeps the array
+// in LDS (Linux HIP) or registers (CUDA), but the Windows HIP JIT builds a compare-and-select chain for it.
+template <class Planes = NoPlanes>
+inline __attribute__((always_inline)) void
+filter_hash(const uint8_t first[32], uint32_t hash_mod, uint64_t nonce, const double* matrix,
+            const PeriodicEntry* exp_lut, const PeriodicEntry* sin2_lut, const FloatPair* normal, uint8_t out[32],
+            Planes planes = {}, unsigned lane = 0, unsigned local_size = 0) {
+  constexpr bool use_planes = !std::is_same_v<Planes, NoPlanes>;
+  if constexpr (use_planes) {
+    for (unsigned i = 0; i < 8; ++i)
+      planes[i * local_size + lane] = static_cast<uint32_t>(first[4 * i]) << 24 |
+                                      static_cast<uint32_t>(first[4 * i + 1]) << 16 |
+                                      static_cast<uint32_t>(first[4 * i + 2]) << 8 | first[4 * i + 3];
+  }
+  const auto nibble_at = [&](unsigned col) -> uint8_t {
+    if constexpr (use_planes)
+      return static_cast<uint8_t>((planes[(col >> 3) * local_size + lane] >> (28 - 4 * (col & 7))) & 15);
+    else return (col & 1u) ? first[col / 2] & 15 : first[col / 2] >> 4;
+  };
   uint8_t mixed[32];
   uint64_t even = 0;
   bool complex_branch = true;
@@ -246,21 +273,30 @@ inline __attribute__((always_inline)) void filter_hash(const uint8_t first[32], 
   for (unsigned row = 0; row < 64; ++row) {
     float product_hi = 0, product_lo = 0;
     if (zero_first_nibble) complex_branch = true;
-    for (unsigned j = 0; j < 64; ++j) {
-      const uint8_t value = (j & 1) ? first[j / 2] & 15 : first[j / 2] >> 4;
-      if (value) {
-        const unsigned k = row * 64 + j;
-        if (complex_branch) {
-          const double term =
-              finite_complex(matrix[k] * hash_mod * value + static_cast<double>(nonce & 255), exp_lut, sin2_lut) *
-              value * 1234;
-          const float hi = static_cast<float>(term), lo = static_cast<float>(term - static_cast<double>(hi));
-          pair_add(product_hi, product_lo, hi, lo);
-        } else {
-          const FloatPair term = normal[k * 16 + value];
+    unsigned j = 0;
+    while (j < 64) {
+      // Let each lane finish its cheap terms before the warp enters the expensive nonlinear path.
+      while (j < 64 && !complex_branch) {
+        const unsigned col = j++;
+        const uint8_t nibble = nibble_at(col);
+        if (nibble) {
+          const FloatPair term = normal[(row * 64 + col) * 16 + nibble];
           pair_add(product_hi, product_lo, term.hi, term.lo);
+          complex_branch = pair_complex_branch(product_hi, product_lo);
         }
+      }
+      while (j < 64) {
+        const unsigned col = j++;
+        const uint8_t nibble = nibble_at(col);
+        if (!nibble) continue;
+        const double term =
+            finite_complex(matrix[row * 64 + col] * hash_mod * nibble + static_cast<double>(nonce & 255), exp_lut,
+                           sin2_lut) *
+            nibble * 1234;
+        const float hi = static_cast<float>(term);
+        pair_add(product_hi, product_lo, hi, static_cast<float>(term - static_cast<double>(hi)));
         complex_branch = pair_complex_branch(product_hi, product_lo);
+        break;
       }
     }
     const uint64_t value = static_cast<uint64_t>(static_cast<double>(product_hi) + product_lo);
@@ -273,36 +309,54 @@ inline __attribute__((always_inline)) void filter_hash(const uint8_t first[32], 
 // Retain the earliest filter candidate so host rejection can resume the remaining range.
 static sycl::event search(State& s, uint64_t first_nonce, unsigned count) {
   const double* matrix = s.matrix;
-  const double* exp_lut = s.exp_lut;
-  const double* sin2_lut = s.sin2_lut;
+  const PeriodicEntry* exp_lut = s.exp_lut;
+  const PeriodicEntry* sin2_lut = s.sin2_lut;
   const FloatPair* normal = s.normal;
   const uint8_t* input = s.input;
   const uint8_t* target = s.target;
   Result* result = s.result;
   const size_t global = mom_round_up_size(count, s.workgroup);
+  const unsigned local_size = static_cast<unsigned>(s.workgroup);
+  const auto body = [=](sycl::nd_item<1> item, auto planes) {
+    const size_t id = item.get_global_linear_id();
+    if (id >= count) return;
+    const uint64_t nonce = first_nonce + id;
+    uint8_t first[32], out[32];
+    const uint32_t hash_mod = prepare_first(input, nonce, first);
+    filter_hash(first, hash_mod, nonce, matrix, exp_lut, sin2_lut, normal, out, planes,
+                static_cast<unsigned>(item.get_local_linear_id()), local_size);
+    if (mom_meets_target_le(out, target)) {
+      using Atomic = sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
+                                      sycl::access::address_space::global_space>;
+      Atomic(result->offset).fetch_min(static_cast<uint32_t>(id));
+    }
+  };
+  // Workgroup-memory nibbles: RX 9060 XT on Windows 1.87 -> 2.80 MH/s and Arc B580 3.81 -> 3.95 MH/s, but on Linux
+  // they cost the RX 9060 XT 15% and the RTX 5060 Ti 0.5%. Only that kernel declares workgroup memory, because a
+  // declared local accessor also changes the JIT's own placement of the private arrays.
+  bool planes = mom_is_bmg_g21(s.device);
+#if defined(_WIN32)
+  planes = planes || mom_is_hip(s.device);
+#endif
   return s.queue.submit([&](sycl::handler& h) {
-    h.parallel_for<SearchKernel>(sycl::nd_range<1>(global, s.workgroup),
-                                 [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-      const size_t id = item.get_global_linear_id();
-      if (id >= count) return;
-      const uint64_t nonce = first_nonce + id;
-      uint8_t first[32], out[32];
-      const uint32_t hash_mod = prepare_first(input, nonce, first);
-      filter_hash(first, hash_mod, nonce, matrix, exp_lut, sin2_lut, normal, out);
-      if (mom_meets_target_le(out, target)) {
-        using Atomic = sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
-                                        sycl::access::address_space::global_space>;
-        Atomic(result->offset).fetch_min(static_cast<uint32_t>(id));
-      }
-    });
+    if (planes) {
+      sycl::local_accessor<uint32_t, 1> words(sycl::range<1>(8 * local_size), h);
+      h.parallel_for<SearchPlanesKernel>(sycl::nd_range<1>(global, s.workgroup),
+                                         [=](sycl::nd_item<1> item)
+                                             MOM_SYCL_KERNEL_ARGS_RESTRICT { body(item, words); });
+    } else {
+      h.parallel_for<SearchKernel>(sycl::nd_range<1>(global, s.workgroup),
+                                   [=](sycl::nd_item<1> item)
+                                       MOM_SYCL_KERNEL_ARGS_RESTRICT { body(item, NoPlanes{}); });
+    }
   });
 }
 
 // Exercise the GPU filter at one nonce; the public test returns the canonical host digest.
 static sycl::event test_hash(State& s, uint64_t nonce) {
   const double* matrix = s.matrix;
-  const double* exp_lut = s.exp_lut;
-  const double* sin2_lut = s.sin2_lut;
+  const PeriodicEntry* exp_lut = s.exp_lut;
+  const PeriodicEntry* sin2_lut = s.sin2_lut;
   const FloatPair* normal = s.normal;
   const uint8_t* input = s.input;
   Result* result = s.result;

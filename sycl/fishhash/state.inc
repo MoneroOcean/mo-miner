@@ -113,6 +113,34 @@ public:
       dag.reset(); // release a partial buffer from a previously-failed attempt before re-allocating
       dag = mom_usm_alloc<uint64_t>(queue, (size_t)FULL_DATASET_NUM_ITEMS * 16, shared_io,
                                     "Can't allocate fishhash DAG (4.6 GiB)");
+#if defined(__linux__) && defined(PEARLHASH_ESIMD)
+      // Linux Alchemist: two allocations of one size read at different random rates, fixed for the allocation's
+      // lifetime, and the search follows its allocation. Hold the first DAG allocation, try two more while it is
+      // held, keep the fastest by a FishHash-shaped probe. Skipped when two DAGs and a 2 GiB margin do not fit.
+      // MOM_FISHHASH_PLACEMENT=0 keeps the first allocation.
+      constexpr uint64_t dag_bytes = uint64_t{FULL_DATASET_NUM_ITEMS} * 128;
+      if (mom_is_linux_alchemist(device) && mom_env_flag("MOM_FISHHASH_PLACEMENT").value_or(true) &&
+          device.get_info<sycl::info::device::global_mem_size>() >= 2 * dag_bytes + (uint64_t{2} << 30)) {
+        double best = ::mom_fishhash_probe::fish_dag_round_rate(queue, dag, FULL_DATASET_NUM_ITEMS);
+        if (log) std::fprintf(stderr, "FishHash DAG placement: %.4f", best);
+        for (int attempt = 0; attempt < 2; ++attempt) {
+          UsmPtr<uint64_t> other;
+          try {
+            other = mom_usm_alloc<uint64_t>(queue, (size_t)FULL_DATASET_NUM_ITEMS * 16, shared_io,
+                                            "Can't allocate fishhash DAG (4.6 GiB)");
+          } catch (...) {
+            break;
+          }
+          const double rate = ::mom_fishhash_probe::fish_dag_round_rate(queue, other, FULL_DATASET_NUM_ITEMS);
+          if (log) std::fprintf(stderr, " %.4f", rate);
+          if (rate > best) {
+            best = rate;
+            dag = std::move(other);
+          }
+        }
+        if (log) std::fprintf(stderr, " G rounds/s, kept %.4f\n", best);
+      }
+#endif
       const uint32_t CHUNK = 1u << 21; // 2M items/launch to avoid the GPU watchdog
       for (uint32_t s = 0; s < (uint32_t)FULL_DATASET_NUM_ITEMS; s += CHUNK) {
         const uint32_t c = std::min(CHUNK, (uint32_t)FULL_DATASET_NUM_ITEMS - s);

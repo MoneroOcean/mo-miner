@@ -205,7 +205,34 @@ public:
     seed_epoch = UINT32_MAX;
     constexpr const char* failure = "Can't allocate etchash DAG buffers";
     mom_resize_usm(queue, light_cache, light_cache_words, new_light_cache_words, shared_dag, failure);
+    const bool fresh_dag = !dag || dag_words != new_dag_words;
     mom_resize_usm(queue, dag, dag_words, new_dag_words, shared_dag, failure);
+#if defined(__linux__) && defined(PEARLHASH_ESIMD)
+    // Linux Alchemist: two allocations of one size read at different random rates (a 4.21 GiB DAG 1.60-1.89 G
+    // 128-byte pages/s between fresh allocations, fixed for the allocation's lifetime) and the search runs at its own
+    // allocation's rate. Hold the first allocation, try two more while it is held, keep the fastest. Skipped when two
+    // DAGs and a 2 GiB margin do not fit. MOM_ETCHASH_PLACEMENT=0 keeps the first allocation.
+    if (fresh_dag && mom_is_linux_alchemist(device) && mom_env_flag("MOM_ETCHASH_PLACEMENT").value_or(true) &&
+        device.get_info<sycl::info::device::global_mem_size>() >= new_dag_words * 8 + (uint64_t{2} << 30)) {
+      double best = etchash_dag_read_rate(queue, dag, new_dag_words);
+      if (should_log) std::fprintf(stderr, "Etchash DAG placement: %.3f", best);
+      for (int attempt = 0; attempt < 2; ++attempt) {
+        UsmPtr<uint32_t> other;
+        try {
+          other = mom_usm_alloc<uint32_t>(queue, static_cast<size_t>(new_dag_words), shared_dag, failure);
+        } catch (...) {
+          break;
+        }
+        const double rate = etchash_dag_read_rate(queue, other, new_dag_words);
+        if (should_log) std::fprintf(stderr, " %.3f", rate);
+        if (rate > best) {
+          best = rate;
+          dag = std::move(other);
+        }
+      }
+      if (should_log) std::fprintf(stderr, " G pages/s, kept %.3f\n", best);
+    }
+#endif
 
     upload_ethash_light_cache(queue, device, light_cache, host_cache, shared_dag, "etchash cache upload");
     const uint32_t light_nodes = static_cast<uint32_t>(new_light_cache_words / ETHASH_NODE_WORDS);

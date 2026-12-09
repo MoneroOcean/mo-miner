@@ -224,15 +224,11 @@ static unsigned hoohash_intensity(const sycl::device& dev) {
   if (!dev.has(sycl::aspect::fp64) || !mom_has_usm_device(dev)) return 0;
   const unsigned override = parse_pow_intensity_override(1, "MOM_HOOHASH_INTENSITY");
   if (override) return override;
-#if defined(_WIN32)
-  // A longer WDDM/CUDA batch amortizes dispatch cost: 114688 measured 1.4164 MH/s versus
-  // 1.3392 MH/s at 65536. Raising it to 262144 added only 0.45% while more than doubling
-  // job-switch latency, so keep the smaller point on the throughput plateau.
-  if (mom_is_cuda(dev)) return 114688;
-  // RX 9060 XT reaches 1.75 MH/s here. Doubling the batch adds 1.1% and doubles dispatch time.
-  if (amd_gfx12_int8_wmma_supported(dev)) return 262144;
-#endif
-  return 65536;
+  // Each batch pays about 5 ms of fixed cost, which the current kernel no longer hides: on Linux 262144 nonces
+  // measured RTX 5060 Ti 3.68 -> 4.06 MH/s, RX 9060 XT 2.51 -> 2.89 and Arc B580 3.23 -> 3.79 against 65536, in
+  // 65-91 ms batches, and the RTX 5060 Ti on Windows 3.71 -> 3.86 against the former 114688. Larger batches add at
+  // most 5% (B580 524288: 3.92) at twice the job-switch latency.
+  return 262144;
 }
 
 // Fit independent 531-KiB scratchpads within max_alloc and at most forty percent of device memory.

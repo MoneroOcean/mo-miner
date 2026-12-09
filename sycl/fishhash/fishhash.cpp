@@ -49,6 +49,64 @@ constexpr bool fishhash_large_grf = false;
 
 #include "device.inc"
 #include "search.inc"
+
+#if defined(__linux__) && defined(PEARLHASH_ESIMD)
+} // namespace mom_fishhash
+#include <sycl/ext/intel/esimd.hpp>
+namespace mom_fishhash_probe {
+class FishDagRoundRate;
+// FishHash-shaped random rounds per second (G/s) over a DAG-sized allocation: one EU thread per hash, three 128-byte
+// items per round, the algorithm's 64-bit multiply-add fold. The placement probes buffers before the DAG is written,
+// and an unwritten buffer reads zero, which would freeze a fold-driven walk on the same three items; so each item index
+// also hashes the chain, round and item number, and the walk covers the allocation whatever it holds.
+static double fish_dag_round_rate(sycl::queue& q, const uint64_t* const dag64, const uint64_t items) {
+  namespace esimd = sycl::ext::intel::esimd;
+  const uint32_t* const table = reinterpret_cast<const uint32_t*>(dag64);
+  const uint32_t rows = static_cast<uint32_t>(items);
+  constexpr size_t chains = size_t{1} << 21;
+  constexpr int Rounds = 32;
+  uint32_t* const sink = sycl::malloc_device<uint32_t>(1, q);
+  if (!sink) return 0;
+  const auto fish = [&] {
+    return q.parallel_for<FishDagRoundRate>(sycl::range<1>(chains), [=](sycl::id<1> id) SYCL_ESIMD_KERNEL {
+      const uint32_t chain = static_cast<uint32_t>(id[0]) * 2654435761u + 1u;
+      esimd::simd<uint32_t, 32> m(chain, 0x9e3779b9u);
+      for (int r = 0; r < Rounds; ++r) {
+        esimd::simd<uint32_t, 32> f[3];
+#pragma unroll
+        for (int k = 0; k < 3; ++k) {
+          uint32_t word = static_cast<uint32_t>(m[k * 4]) ^ (chain + static_cast<uint32_t>(r * 3 + k) * 0x9e3779b9u);
+          word ^= word >> 16;
+          word *= 0x7feb352du;
+          word ^= word >> 15;
+          word *= 0x846ca68bu;
+          word ^= word >> 16;
+          const uint32_t page = static_cast<uint32_t>((static_cast<uint64_t>(word) * rows) >> 32);
+          f[k] = esimd::block_load<uint32_t, 32>(table + static_cast<size_t>(page) * 32, esimd::properties{esimd::alignment<4>});
+        }
+        esimd::simd<uint32_t, 32> pair = (m * 0x01000193u) ^ f[1];
+        const esimd::simd<uint64_t, 16> first = f[0].template bit_cast_view<uint64_t>();
+        const esimd::simd<uint64_t, 16> pair64 = pair.template bit_cast_view<uint64_t>();
+        esimd::simd<uint32_t, 32> rest = m ^ f[2];
+        const esimd::simd<uint64_t, 16> rest64 = rest.template bit_cast_view<uint64_t>();
+        esimd::simd<uint64_t, 16> next = first * pair64 + rest64;
+        m = next.template bit_cast_view<uint32_t>();
+      }
+      const uint32_t all = static_cast<uint32_t>(m[0]) ^ static_cast<uint32_t>(m[31]);
+      if (all == 0x12345678u) *sink = all;
+    });
+  };
+  fish().wait();
+  const auto begin = std::chrono::steady_clock::now();
+  fish();
+  fish().wait();
+  const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count() / 2;
+  sycl::free(sink, q);
+  return static_cast<double>(chains) * Rounds / seconds / 1e9;
+}
+} // namespace mom_fishhash_probe
+namespace mom_fishhash {
+#endif
 #if !defined(MOM_SYCL_PORTABLE_OPENCL)
 #include "cooperative-search.inc"
 #endif

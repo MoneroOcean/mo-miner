@@ -66,12 +66,12 @@ the GPUs on adjacent rows; the last column names the comparison source.
 |                         | A770    | 17.79 MH/s (99%)    | -                   | WildRig                        |
 |                         | 5060 Ti | 25.09 MH/s (99%)    | 25.04 MH/s (94%)    | SRBMiner                       |
 |                         | 9060 XT | 19.56 MH/s (100%)   | 19.48 MH/s (97%)    | SRBMiner                       |
-| `fishhash` / IRON       | B580    | 14.09 MH/s (109%)   | 14.09 MH/s (110%)   | SRBMiner                       |
-|                         | A770    | 15.79 MH/s (99%*)   | -                   | SRBMiner*                      |
+| `fishhash` / IRON       | B580    | 18.48 MH/s (143%)   | 18.48 MH/s (144%)   | SRBMiner                       |
+|                         | A770    | 15.90 MH/s (100%*)  | -                   | SRBMiner*                      |
 |                         | 5060 Ti | 34.73 MH/s (98%)    | 34.56 MH/s (100%)   | miniZ                          |
 |                         | 9060 XT | 13.07 MH/s (100%)   | 13.07 MH/s (113%)   | lolMiner                       |
-| `karlsenhashv2` / KLS   | B580    | 14.04 MH/s (112%)   | 14.05 MH/s (113%)   | SRBMiner                       |
-|                         | A770    | 15.29 MH/s (101%)   | -                   | SRBMiner                       |
+| `karlsenhashv2` / KLS   | B580    | 18.18 MH/s (145%)   | 18.17 MH/s (146%)   | SRBMiner                       |
+|                         | A770    | 15.84 MH/s (105%)   | -                   | SRBMiner                       |
 |                         | 5060 Ti | 34.74 MH/s (98%)    | 34.59 MH/s (100%)   | miniZ                          |
 |                         | 9060 XT | 13.09 MH/s (100%)   | 13.06 MH/s (113%)   | SRBMiner                       |
 | `beamhash3` / BEAM      | B580    | 23.02 Sol/s (56%*)  | 23.78 Sol/s (58%*)  | best peer*                     |
@@ -102,10 +102,10 @@ the GPUs on adjacent rows; the last column names the comparison source.
 |                         | A770    | 88.56 TH/s (104%*)  | 89.00 TH/s (105%*)  | best peer*                     |
 |                         | 5060 Ti | 94.93 TH/s (106%)   | 94.95 TH/s (104%)   | BZMiner                        |
 |                         | 9060 XT | 72.41 TH/s (101%)   | 72.45 TH/s (102%)   | BZMiner                        |
-| `hoohash` / HTN         | B580    | 3.08 MH/s (177%*)   | 2.99 MH/s (180%*)   | best peer*                     |
+| `hoohash` / HTN         | B580    | 3.97 MH/s (228%*)   | 3.93 MH/s (237%*)   | best peer*                     |
 |                         | A770    | Unsupported         | -                   | No FP64                        |
-|                         | 5060 Ti | 1.39 MH/s (80%)     | 1.46 MH/s (83%*)    | hoo_gpu (Linux)                |
-|                         | 9060 XT | 1.71 MH/s (115%)    | 1.76 MH/s (118%*)   | hoo_gpu_amd (Linux)            |
+|                         | 5060 Ti | 4.06 MH/s (234%)    | 3.86 MH/s (219%*)   | hoo_gpu (Linux)                |
+|                         | 9060 XT | 2.90 MH/s (195%)    | 2.81 MH/s (188%*)   | hoo_gpu_amd (Linux)            |
 | `octopus` / CFX         | B580    | 31.27 MH/s (61%*)   | 31.24 MH/s (61%*)   | best peer*                     |
 |                         | A770    | 16.60 MH/s (32%*)   | -                   | best peer*                     |
 |                         | 5060 Ti | 45.62 MH/s (88%)    | 45.44 MH/s (89%)    | lolMiner                       |
@@ -122,8 +122,8 @@ the GPUs on adjacent rows; the last column names the comparison source.
 |                         | A770    | 762.52 MH/s (118%*) | -                   | SRBMiner*                      |
 |                         | 5060 Ti | 885.13 MH/s (86%)   | 892.07 MH/s (87%)   | SRBMiner                       |
 |                         | 9060 XT | 679.50 MH/s (87%)   | 667.68 MH/s (85%)   | SRBMiner                       |
-| `etchash` / ETC / MO    | B580    | 21.13 MH/s (100%)   | 21.13 MH/s (100%)   | lolMiner                       |
-|                         | A770    | 24.12 MH/s (90%*)   | -                   | Nanominer*                     |
+| `etchash` / ETC / MO    | B580    | 27.56 MH/s (130%)   | 27.55 MH/s (130%)   | lolMiner                       |
+|                         | A770    | 27.37 MH/s (102%*)  | -                   | Nanominer*                     |
 |                         | 5060 Ti | 51.99 MH/s (100%)   | 51.73 MH/s (100%)   | Rigel                          |
 |                         | 9060 XT | 19.60 MH/s (100%)   | 19.46 MH/s (100%)   | SRBMiner                       |
 | `nexapow` / NEXA        | B580    | 28.06 MH/s (37%*)   | 27.01 MH/s (35%*)   | best peer*                     |
