@@ -3532,7 +3532,8 @@ int main() {
       const monolithicOwners = monolithicScope.split("\n").filter(line => /Result found|MomSyclHostTransferGuard host_transfers/.test(line)).join("\n") + "\n";
       const statusScope = cut(equi, "    std::array<std::uint64_t, 10> input{};", "    const std::uint32_t overflow =");
       const statusOwners = statusScope.split("\n").filter(line => /std::array<std::uint64_t, 10> input|std::uint32_t status\[2\]|MomSyclHostTransferGuard input_transfer/.test(line)).join("\n") + "\n";
-      const statusCopy = cut(equi, "    sycl_wait_and_throw(queue_.memcpy(status,", "    const std::uint32_t overflow =");
+      // The HIP branch waits natively; the host fixture compiles the polled branch.
+      const statusCopy = cut(equi, "#ifdef MOM_SYCL_HAS_HIP\n    queue_.memcpy(status,", "    const std::uint32_t overflow =");
       const routes = [
         { id: 1, name: "Nexa found", owner: "    SearchResult found{};\n", guard: "    MomSyclHostTransferGuard host_transfers(queue, \"nexapow staged host transfers\");\n",
           entry: nexaOwners + cut(nexa, "    sycl_wait_and_throw(queue.memcpy(&found,", "    if (!found.count)") },
@@ -4985,7 +4986,7 @@ int main(int argc, char** argv) {
       assert.equal(policy.selection("autolykos2", "nvidia", "linux").key, "acpp-cuda");
       assert.equal(policy.selection("c30", "nvidia", "linux").key, "acpp-cuda");
       assert.equal(policy.selection("beamhash3", "nvidia", "linux").key, "dpcpp");
-      assert.equal(policy.selection("equihash192_7", "nvidia", "linux").key, "acpp-cuda");
+      assert.equal(policy.selection("equihash192_7", "nvidia", "linux").key, "dpcpp");
       assert.equal(policy.selection("fishhash", "nvidia", "linux").key, "acpp-cuda");
       assert.equal(policy.selection("karlsenhashv2", "nvidia", "linux").key, "acpp-cuda");
       assert.equal(policy.selection("zelhash", "nvidia", "linux").key, "dpcpp");

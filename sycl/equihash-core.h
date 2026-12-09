@@ -87,10 +87,23 @@ constexpr bool compact_zhash_records = true;
 constexpr bool compact_zhash_records = false;
 #endif
 
+// Words between adjacent per-bucket reservation counters: bucket b counts at counts[b * bucket_count_stride].
+// Intel builds space them four words apart. Packed, sixteen counters share each 64-byte line and the B580 serializes
+// their fetch_adds: spacing raised B580 ZHash from 66.7 to 70.3 Sol/s and Equihash 192,7 from 16.06 to 18.61 I/s
+// (sixteen words did no better). Other builds keep the packed counters, where spacing measured no gain.
+#if (defined(__INTEL_LLVM_COMPILER) || defined(MOM_SYCL_INTEL_LAYOUT)) && !defined(MOM_SYCL_HAS_CUDA)
+constexpr unsigned bucket_count_stride = 4;
+#else
+constexpr unsigned bucket_count_stride = 1;
+#endif
+
 // The Intel profile is explicit: upstream DPC++ does not necessarily define the branded
 // compiler macro. Host and device must select the same layout, never a per-device-pass ABI.
 constexpr unsigned packed_bucket_collision_alignment(const unsigned n, const unsigned field_count) {
-#if defined(MOM_SYCL_HAS_HIP) || defined(__INTEL_LLVM_COMPILER) || defined(MOM_SYCL_INTEL_LAYOUT)
+  // Six-field 192,7 records (round 2) take 24 bytes on HIP, Intel and CUDA (RTX 5060 Ti fixed-header solve
+  // 34.9 -> 34.2 ms against 32 bytes with tiled arenas); the portable profile keeps 32.
+#if defined(MOM_SYCL_HAS_HIP) || defined(__INTEL_LLVM_COMPILER) || defined(MOM_SYCL_INTEL_LAYOUT) || \
+    defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   constexpr unsigned wide_fields = 7;
 #else
   constexpr unsigned wide_fields = 6;
@@ -365,108 +378,70 @@ template <unsigned Index> inline std::uint64_t b2_tail_word(const std::uint64_t 
   return 0;
 }
 
+// BLAKE2b rotate by N (not 32) in the generation and verification tail. AdaptiveCpp's AMDGPU backend lowers a 64-bit
+// rotate to 64-bit shifts and an OR (about three instructions per rotate); two 32-bit funnel shifts of the halves
+// become two V_ALIGNBIT_B32: RX 9060 XT generation ZHash 5.4 -> 4.5 ms, Equihash 192,7 7.9 -> 6.8 ms. (V_ALIGNBIT_B32
+// through inline asm was slower, 6.2 ms, as the scheduler gets no latency for it.) Other builds keep rotr64.
+template <unsigned N> inline std::uint64_t tail_rotr64(const std::uint64_t x) {
+  static_assert(N % 32 != 0 && N < 64);
+#if defined(MOM_SYCL_HAS_HIP)
+  constexpr unsigned shift = N % 32;
+  const std::uint32_t low = static_cast<std::uint32_t>(x), high = static_cast<std::uint32_t>(x >> 32);
+  const std::uint32_t a = N < 32 ? high : low, b = N < 32 ? low : high; // rotate by 32 + s: swap, then by s
+  return (static_cast<std::uint64_t>((a >> shift) | (b << (32 - shift))) << 32) | ((b >> shift) | (a << (32 - shift)));
+#else
+  return mom_blake2b::rotr64(x, N);
+#endif
+}
+
+// mom_blake2b::g with tail_rotr64.
+inline void tail_g(std::uint64_t& a, std::uint64_t& b, std::uint64_t& c, std::uint64_t& d, const std::uint64_t x,
+                   const std::uint64_t y) {
+  a += b + x;
+  d = mom_blake2b::rotr64(d ^ a, 32);
+  c += d;
+  b = tail_rotr64<24>(b ^ c);
+  a += b + y;
+  d = tail_rotr64<16>(d ^ a);
+  c += d;
+  b = tail_rotr64<63>(b ^ c);
+}
+
 template <unsigned Round>
 // Specialize one BLAKE2b round for a two-word final block; all other message words are zero.
 inline void b2_tail_round(std::uint64_t v[16], const std::uint64_t first, const std::uint64_t second) {
-  mom_blake2b::g(v[0], v[4], v[8], v[12], b2_tail_word<mom_blake2b::SIGMA[Round][0]>(first, second),
-                 b2_tail_word<mom_blake2b::SIGMA[Round][1]>(first, second));
-  mom_blake2b::g(v[1], v[5], v[9], v[13], b2_tail_word<mom_blake2b::SIGMA[Round][2]>(first, second),
-                 b2_tail_word<mom_blake2b::SIGMA[Round][3]>(first, second));
-  mom_blake2b::g(v[2], v[6], v[10], v[14], b2_tail_word<mom_blake2b::SIGMA[Round][4]>(first, second),
-                 b2_tail_word<mom_blake2b::SIGMA[Round][5]>(first, second));
-  mom_blake2b::g(v[3], v[7], v[11], v[15], b2_tail_word<mom_blake2b::SIGMA[Round][6]>(first, second),
-                 b2_tail_word<mom_blake2b::SIGMA[Round][7]>(first, second));
-  mom_blake2b::g(v[0], v[5], v[10], v[15], b2_tail_word<mom_blake2b::SIGMA[Round][8]>(first, second),
-                 b2_tail_word<mom_blake2b::SIGMA[Round][9]>(first, second));
-  mom_blake2b::g(v[1], v[6], v[11], v[12], b2_tail_word<mom_blake2b::SIGMA[Round][10]>(first, second),
-                 b2_tail_word<mom_blake2b::SIGMA[Round][11]>(first, second));
-  mom_blake2b::g(v[2], v[7], v[8], v[13], b2_tail_word<mom_blake2b::SIGMA[Round][12]>(first, second),
-                 b2_tail_word<mom_blake2b::SIGMA[Round][13]>(first, second));
-  mom_blake2b::g(v[3], v[4], v[9], v[14], b2_tail_word<mom_blake2b::SIGMA[Round][14]>(first, second),
-                 b2_tail_word<mom_blake2b::SIGMA[Round][15]>(first, second));
+  tail_g(v[0], v[4], v[8], v[12], b2_tail_word<mom_blake2b::SIGMA[Round][0]>(first, second),
+         b2_tail_word<mom_blake2b::SIGMA[Round][1]>(first, second));
+  tail_g(v[1], v[5], v[9], v[13], b2_tail_word<mom_blake2b::SIGMA[Round][2]>(first, second),
+         b2_tail_word<mom_blake2b::SIGMA[Round][3]>(first, second));
+  tail_g(v[2], v[6], v[10], v[14], b2_tail_word<mom_blake2b::SIGMA[Round][4]>(first, second),
+         b2_tail_word<mom_blake2b::SIGMA[Round][5]>(first, second));
+  tail_g(v[3], v[7], v[11], v[15], b2_tail_word<mom_blake2b::SIGMA[Round][6]>(first, second),
+         b2_tail_word<mom_blake2b::SIGMA[Round][7]>(first, second));
+  tail_g(v[0], v[5], v[10], v[15], b2_tail_word<mom_blake2b::SIGMA[Round][8]>(first, second),
+         b2_tail_word<mom_blake2b::SIGMA[Round][9]>(first, second));
+  tail_g(v[1], v[6], v[11], v[12], b2_tail_word<mom_blake2b::SIGMA[Round][10]>(first, second),
+         b2_tail_word<mom_blake2b::SIGMA[Round][11]>(first, second));
+  tail_g(v[2], v[7], v[8], v[13], b2_tail_word<mom_blake2b::SIGMA[Round][12]>(first, second),
+         b2_tail_word<mom_blake2b::SIGMA[Round][13]>(first, second));
+  tail_g(v[3], v[4], v[9], v[14], b2_tail_word<mom_blake2b::SIGMA[Round][14]>(first, second),
+         b2_tail_word<mom_blake2b::SIGMA[Round][15]>(first, second));
 }
 
-// IGC expands the hot BLAKE2b uint64_t add/rotate chain into long Xe2 instruction sequences.
-// Explicit halves expose the same bit-exact work as native 32-bit ALU operations while the
-// backend-neutral scalar implementation below remains the fallback for every other compiler. The
-// pair primitive itself is compiler-neutral so host tests can compare the two implementations.
-using Blake2bPair = mom_blake2b::Word;
-
-inline Blake2bPair b2_pair(const std::uint64_t value) {
-  return {static_cast<std::uint32_t>(value), static_cast<std::uint32_t>(value >> 32)};
-}
-
-inline std::uint64_t b2_join(const Blake2bPair value) {
-  return static_cast<std::uint64_t>(value.lo) | (static_cast<std::uint64_t>(value.hi) << 32);
-}
-
-template <unsigned Index> inline Blake2bPair b2_tail_pair_word(const Blake2bPair first, const Blake2bPair second) {
-  if constexpr (Index == 0) return first;
-  if constexpr (Index == 1) return second;
-  return {0u, 0u};
-}
-
-template <unsigned Round>
-// Apply the same specialized final-block round using split words for the paired ALU path.
-inline void b2_tail_pair_round(Blake2bPair v[16], const Blake2bPair first, const Blake2bPair second) {
-  mom_blake2b::mix(v[0], v[4], v[8], v[12], b2_tail_pair_word<mom_blake2b::SIGMA[Round][0]>(first, second),
-                   b2_tail_pair_word<mom_blake2b::SIGMA[Round][1]>(first, second));
-  mom_blake2b::mix(v[1], v[5], v[9], v[13], b2_tail_pair_word<mom_blake2b::SIGMA[Round][2]>(first, second),
-                   b2_tail_pair_word<mom_blake2b::SIGMA[Round][3]>(first, second));
-  mom_blake2b::mix(v[2], v[6], v[10], v[14], b2_tail_pair_word<mom_blake2b::SIGMA[Round][4]>(first, second),
-                   b2_tail_pair_word<mom_blake2b::SIGMA[Round][5]>(first, second));
-  mom_blake2b::mix(v[3], v[7], v[11], v[15], b2_tail_pair_word<mom_blake2b::SIGMA[Round][6]>(first, second),
-                   b2_tail_pair_word<mom_blake2b::SIGMA[Round][7]>(first, second));
-  mom_blake2b::mix(v[0], v[5], v[10], v[15], b2_tail_pair_word<mom_blake2b::SIGMA[Round][8]>(first, second),
-                   b2_tail_pair_word<mom_blake2b::SIGMA[Round][9]>(first, second));
-  mom_blake2b::mix(v[1], v[6], v[11], v[12], b2_tail_pair_word<mom_blake2b::SIGMA[Round][10]>(first, second),
-                   b2_tail_pair_word<mom_blake2b::SIGMA[Round][11]>(first, second));
-  mom_blake2b::mix(v[2], v[7], v[8], v[13], b2_tail_pair_word<mom_blake2b::SIGMA[Round][12]>(first, second),
-                   b2_tail_pair_word<mom_blake2b::SIGMA[Round][13]>(first, second));
-  mom_blake2b::mix(v[3], v[4], v[9], v[14], b2_tail_pair_word<mom_blake2b::SIGMA[Round][14]>(first, second),
-                   b2_tail_pair_word<mom_blake2b::SIGMA[Round][15]>(first, second));
-}
-
-// Finalize the 140-byte header plus hash index using bit-exact paired BLAKE2b arithmetic.
-inline void hash_words_from_tail_pair(const std::uint64_t midstate[8], const std::uint64_t first,
-                                      const std::uint32_t second_low, const std::uint32_t index,
-                                      std::uint64_t digest[8]) {
-  const Blake2bPair message_first = b2_pair(first), message_second{second_low, index};
-  Blake2bPair state[16];
-  for (unsigned i = 0; i < 8; ++i) {
-    state[i] = b2_pair(midstate[i]);
-    state[i + 8] = b2_pair(mom_blake2b::IV[i]);
-  }
-  state[12].lo ^= 144u;
-  state[14].lo = ~state[14].lo;
-  state[14].hi = ~state[14].hi;
-  b2_tail_pair_round<0>(state, message_first, message_second);
-  b2_tail_pair_round<1>(state, message_first, message_second);
-  b2_tail_pair_round<2>(state, message_first, message_second);
-  b2_tail_pair_round<3>(state, message_first, message_second);
-  b2_tail_pair_round<4>(state, message_first, message_second);
-  b2_tail_pair_round<5>(state, message_first, message_second);
-  b2_tail_pair_round<6>(state, message_first, message_second);
-  b2_tail_pair_round<7>(state, message_first, message_second);
-  b2_tail_pair_round<8>(state, message_first, message_second);
-  b2_tail_pair_round<9>(state, message_first, message_second);
-  b2_tail_pair_round<10>(state, message_first, message_second);
-  b2_tail_pair_round<11>(state, message_first, message_second);
-  for (unsigned i = 0; i < 8; ++i) {
-    const Blake2bPair initial = b2_pair(midstate[i]);
-    digest[i] = b2_join({initial.lo ^ state[i].lo ^ state[i + 8].lo, initial.hi ^ state[i].hi ^ state[i + 8].hi});
-  }
-}
+#if defined(MOM_SYCL_HAS_CUDA)
+// DPC++'s NVPTX inliner left this out of line, so the generator passed the digest through local memory: RTX 5060 Ti
+// Equihash 192,7 generation 5.35 -> 5.01 ms.
+#define MOM_EQUIHASH_TAIL_INLINE [[gnu::always_inline]] inline
+#else
+#define MOM_EQUIHASH_TAIL_INLINE inline
+#endif
 
 template <typename Spec>
-// Finalize the header tail and index. The SPIR-V paired path depends on the device target,
-// not Intel's compiler-brand macro; upstream DPC++ must retain the same optimization.
-inline void hash_words_from_tail(const std::uint64_t midstate[8], const std::uint64_t first,
-                                 const std::uint32_t second_low, const std::uint32_t index, std::uint64_t digest[8]) {
-#if defined(__SYCL_DEVICE_ONLY__) && !defined(__NVPTX__) && \
-    (defined(__INTEL_LLVM_COMPILER) || (defined(__SPIR__) && !defined(MOM_SYCL_PORTABLE_OPENCL)))
-  hash_words_from_tail_pair(midstate, first, second_low, index, digest);
-#else
+// Finalize the header tail and index in 64-bit words on every device: current IGC compiles this faster than explicit
+// 32-bit halves did (B580 ZHash +5.0 %, Equihash 192,7 +3.0 %; A770 +2.3 % / +1.7 %).
+MOM_EQUIHASH_TAIL_INLINE void hash_words_from_tail(const std::uint64_t midstate[8], const std::uint64_t first,
+                                                   const std::uint32_t second_low, const std::uint32_t index,
+                                                   std::uint64_t digest[8]) {
   const std::uint64_t second = second_low | (static_cast<std::uint64_t>(index) << 32);
   std::uint64_t v[16];
   for (unsigned i = 0; i < 8; ++i) {
@@ -488,7 +463,6 @@ inline void hash_words_from_tail(const std::uint64_t midstate[8], const std::uin
   b2_tail_round<10>(v, first, second);
   b2_tail_round<11>(v, first, second);
   for (unsigned i = 0; i < 8; ++i) { digest[i] = midstate[i] ^ v[i] ^ v[i + 8]; }
-#endif
 }
 
 template <typename Spec>

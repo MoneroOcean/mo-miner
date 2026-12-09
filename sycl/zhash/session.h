@@ -142,10 +142,9 @@ public:
           mom_equihash::submit_sum_bucket_counts<LaterLayout>(queue_, bucket_counts_[round + 1], flat_counts_ + round);
       }
 
-      mom_equihash::submit_recover_root_leaves<Spec, InitialLayout::local_bits, Round1Record, Round2Record>(
+      mom_equihash::submit_recover_root_leaves<Spec, InitialLayout, LaterLayout, Round1Record, Round2Record>(
           queue_, level0_heads_, level0_tails_, round1_heads_, round1_tails_, round2_, round3_.get(), round4_.get(),
-          candidate_roots_, zero_root_count_, recovered_leaves_, recovered_valid_, 0, fast_candidate_roots,
-          static_cast<std::uint32_t>(InitialLayout::slot_count), static_cast<std::uint32_t>(LaterLayout::slot_count));
+          candidate_roots_, zero_root_count_, recovered_leaves_, recovered_valid_, 0, fast_candidate_roots);
       const sycl::event verified = mom_equihash::submit_verify_recovered_leaves<Spec>(
           queue_, device_header_, device_midstate_, zero_root_count_, recovered_leaves_, verified_fields_,
           recovered_valid_, 0, fast_candidate_roots);
@@ -183,11 +182,10 @@ public:
       if (report.zero_root_count <= fast_candidate_roots) {
         recover_roots(report, fast_readback->leaves.data(), fast_readback->valid.data());
       } else {
-        mom_equihash::submit_recover_root_leaves<Spec, InitialLayout::local_bits, Round1Record, Round2Record>(
+        mom_equihash::submit_recover_root_leaves<Spec, InitialLayout, LaterLayout, Round1Record, Round2Record>(
             queue_, level0_heads_, level0_tails_, round1_heads_, round1_tails_, round2_, round3_.get(), round4_.get(),
             candidate_roots_, zero_root_count_, recovered_leaves_, recovered_valid_, fast_candidate_roots,
-            report.zero_root_count - fast_candidate_roots, static_cast<std::uint32_t>(InitialLayout::slot_count),
-            static_cast<std::uint32_t>(LaterLayout::slot_count));
+            report.zero_root_count - fast_candidate_roots);
         const sycl::event tail_verified = mom_equihash::submit_verify_recovered_leaves<Spec>(
             queue_, device_header_, device_midstate_, zero_root_count_, recovered_leaves_, verified_fields_,
             recovered_valid_, fast_candidate_roots, report.zero_root_count - fast_candidate_roots);
@@ -264,7 +262,9 @@ private:
 
   static constexpr std::size_t midstate_offset = (Spec::header_length + 7u) & ~std::size_t{7};
   static constexpr std::size_t input_storage_bytes = midstate_offset + 8u * sizeof(std::uint64_t);
-  static constexpr std::size_t bucket_count_size = 2u * InitialLayout::bucket_count + 3u * LaterLayout::bucket_count;
+  // Words of the five bucket-counter arrays (each counter mom_equihash::bucket_count_stride words apart).
+  static constexpr std::size_t bucket_count_size =
+      (2u * InitialLayout::bucket_count + 3u * LaterLayout::bucket_count) * mom_equihash::bucket_count_stride;
   static_assert(Layout::recovered_valid_bytes % sizeof(std::uint32_t) == 0);
   static_assert(Layout::recovered_leaf_bytes % sizeof(std::uint32_t) == 0);
   static constexpr std::size_t counts_storage_words =
@@ -329,10 +329,10 @@ private:
     counts_storage_ = allocate_objects<std::uint32_t>(counts_storage_words);
     bucket_counts_storage_ = counts_storage_;
     bucket_counts_[0] = bucket_counts_storage_;
-    bucket_counts_[1] = bucket_counts_[0] + InitialLayout::bucket_count;
-    bucket_counts_[2] = bucket_counts_[1] + InitialLayout::bucket_count;
+    bucket_counts_[1] = bucket_counts_[0] + InitialLayout::bucket_count * mom_equihash::bucket_count_stride;
+    bucket_counts_[2] = bucket_counts_[1] + InitialLayout::bucket_count * mom_equihash::bucket_count_stride;
     for (unsigned round = 3; round < 5; ++round)
-      bucket_counts_[round] = bucket_counts_[round - 1] + LaterLayout::bucket_count;
+      bucket_counts_[round] = bucket_counts_[round - 1] + LaterLayout::bucket_count * mom_equihash::bucket_count_stride;
     flat_counts_ = allocate_objects<std::uint32_t>(5);
     result_counts_storage_ = counts_storage_ + bucket_count_size;
     overflow_counts_ = result_counts_storage_;

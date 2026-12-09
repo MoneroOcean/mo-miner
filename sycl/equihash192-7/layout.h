@@ -18,6 +18,14 @@ template <unsigned BucketBits, unsigned SlotsPerBucket> struct BucketLayout {
   static constexpr unsigned collision_work_group = 64;
   static constexpr unsigned bucket_slot_capacity = SlotsPerBucket;
   static constexpr std::size_t slot_count = static_cast<std::size_t>(bucket_count) * bucket_slot_capacity;
+  // CUDA arenas interleave the buckets in 256-slot tiles (mom_equihash::slot_position): RTX 5060 Ti
+  // fixed-header solve 38.0 -> 36.5 ms (32/64/128/512 slots: 37.1/37.1/36.6/36.5 ms). Other backends keep
+  // bucket-major arenas.
+#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  static constexpr unsigned tile_slots = SlotsPerBucket % 256 == 0 ? 256 : 0;
+#else
+  static constexpr unsigned tile_slots = 0;
+#endif
   // A collision work-group stages one bucket's bin heads and slot links in local memory.
   static constexpr std::size_t local_memory_bytes =
       static_cast<std::size_t>(local_bins) * sizeof(std::uint32_t) +
@@ -80,7 +88,8 @@ struct StagedArenaLayout {
 #else
   static constexpr std::size_t round1_record_bytes = 32;
 #endif
-#if defined(MOM_SYCL_HAS_HIP) || defined(__INTEL_LLVM_COMPILER) || defined(MOM_SYCL_INTEL_LAYOUT)
+#if defined(MOM_SYCL_HAS_HIP) || defined(__INTEL_LLVM_COMPILER) || defined(MOM_SYCL_INTEL_LAYOUT) || \
+    defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   static constexpr std::size_t round2_record_bytes = 24;
 #else
   static constexpr std::size_t round2_record_bytes = 32;
@@ -167,21 +176,25 @@ inline sycl::event submit_recover_leaves(
     current[0] = mom_equihash::load_collision_left<Spec, 1>(root);
     current[1] = mom_equihash::load_collision_right<Spec, 1>(root);
     unsigned count = 2;
-    bool ok = mom_equihash::expand_recovery_round(round6, current, next, count, slots) &&
-              mom_equihash::expand_recovery_round(round5, current, next, count, slots) &&
-              mom_equihash::expand_recovery_round(round4, current, next, count, slots);
+    // A parent reference points into the arena of the round that wrote it, addressed by that round's layout.
+    bool ok = mom_equihash::expand_recovery_round<typename Arena::Round6Layout>(round6, current, next, count) &&
+              mom_equihash::expand_recovery_round<typename Arena::Round5Layout>(round5, current, next, count) &&
+              mom_equihash::expand_recovery_round<typename Arena::Round4Layout>(round4, current, next, count);
 #ifdef MOM_SYCL_HAS_HIP
-    ok = ok && mom_equihash::expand_recovery_round(round3, current, next, count, slots);
+    ok = ok && mom_equihash::expand_recovery_round<typename Arena::Round3Layout>(round3, current, next, count);
 #else
-    ok = ok && mom_equihash::expand_split_recovery_round<typename Arena::Round3Record>(round3_heads, round3_tails,
-                                                                                       current, next, count, slots);
+    ok = ok && mom_equihash::expand_split_recovery_round<typename Arena::Round3Layout, typename Arena::Round3Record>(
+                   round3_heads, round3_tails, current, next, count);
 #endif
-    ok = ok && mom_equihash::expand_recovery_round(round2, current, next, count, slots) &&
-         mom_equihash::expand_recovery_round(round1, current, next, count, slots);
+    ok = ok && mom_equihash::expand_recovery_round<typename Arena::Round2Layout>(round2, current, next, count) &&
+         mom_equihash::expand_recovery_round<typename Arena::Round1Layout>(round1, current, next, count);
     const unsigned base = candidate * Spec::proof_indices;
     for (unsigned i = 0; i < count; ++i) {
       ok = ok && current[i] < slots;
-      if (ok) { leaves[base + i] = mom_equihash::load_bucket_level0_leaf(level0[current[i]]); }
+      if (ok) {
+        leaves[base + i] = mom_equihash::load_bucket_level0_leaf(
+            level0[mom_equihash::reference_position<typename Arena::Level0Layout>(current[i])]);
+      }
     }
     if (ok) mom_equihash::pow::canonicalize_leaves<Spec::k>(leaves + base);
     valid[candidate] = ok;

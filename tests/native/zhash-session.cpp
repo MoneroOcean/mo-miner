@@ -13,11 +13,13 @@ using Tiny = mom_zhash::ZHashArenaLayout<512>;
 
 int test_footprint() {
 #ifdef MOM_ZHASH_INTEL_LATE_BUCKETS
+  // Intel builds without CUDA (compact records) also space their bucket counters four words apart.
+  static_assert(mom_equihash::bucket_count_stride == (mom_equihash::compact_zhash_records ? 4 : 1));
 #ifdef __linux__
   static_assert(mom_zhash::FastZHashArenaLayout::slot_count == 36634624);
   static_assert(mom_zhash::FastZHashArenaLayout::LaterLayout::slot_count == 46071808);
   static_assert(mom_zhash::FastZHashArenaLayout::device_bytes ==
-                (mom_equihash::compact_zhash_records ? 3315867900ull : 3684442364ull));
+                (mom_equihash::compact_zhash_records ? 3316359420ull : 3684442364ull));
   static_assert(mom_zhash::FastZHashArenaLayout::local_memory_bytes == 19440);
 #else
   static_assert(mom_zhash::FastZHashArenaLayout::slot_count == 36700160);
@@ -28,7 +30,7 @@ int test_footprint() {
   static_assert(mom_zhash::DefaultZHashArenaLayout::slot_count == 38273024);
   static_assert(mom_zhash::DefaultZHashArenaLayout::LaterLayout::slot_count == 46137344);
   static_assert(mom_zhash::DefaultZHashArenaLayout::device_bytes ==
-                (mom_equihash::compact_zhash_records ? 3384025340ull : 3753124092ull));
+                (mom_equihash::compact_zhash_records ? 3384516860ull : 3753124092ull));
   static_assert(mom_zhash::DefaultZHashArenaLayout::local_memory_bytes == 19456);
 #elif defined(MOM_SYCL_HAS_HIP)
   static_assert(mom_zhash::FastZHashArenaLayout::slot_count == 35717120);

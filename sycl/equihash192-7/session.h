@@ -285,7 +285,13 @@ private:
     // A D2H submission behind live kernels can itself busy-spin. Complete recovery first so the
     // low-CPU result-copy wait starts after submission has become nonblocking.
     sycl_wait_and_throw(stages.back(), queue_.get_device());
+    // The queue is idle now. HIP waits for the small result copies natively: polling each of them cost a ~0.25-ms
+    // wakeup per solve (RX 9060 XT +0.5 %). Other backends keep the low-CPU poll.
+#ifdef MOM_SYCL_HAS_HIP
+    queue_.memcpy(status, overflow_, sizeof(status)).wait_and_throw();
+#else
     sycl_wait_and_throw(queue_.memcpy(status, overflow_, sizeof(status)), queue_.get_device());
+#endif
     const std::uint32_t overflow = status[0], root_count = status[1];
     if (overflow != 0) {
       std::string detail;
@@ -312,8 +318,12 @@ private:
     MomSyclHostTransferGuard result_transfer(queue_, "equihash192_7 readback");
     if (root_count != 0) {
       queue_.memcpy(valid.data(), valid_, valid.size());
+#ifdef MOM_SYCL_HAS_HIP
+      queue_.memcpy(leaves.data(), leaves_, leaves.size() * sizeof(leaves[0])).wait_and_throw();
+#else
       sycl_wait_and_throw(queue_.memcpy(leaves.data(), leaves_, leaves.size() * sizeof(leaves[0])),
                           queue_.get_device());
+#endif
     }
     std::vector<Solution> solutions;
     for (std::uint32_t candidate = 0; candidate < root_count; ++candidate) {
@@ -370,8 +380,10 @@ private:
       std::max({cache_local_bytes<Arena>(), cache_local_bytes<RetryArena>(), cache_local_bytes<HybridArena>()});
 #endif
 
+  // Words per round's counter array: the widest layout's buckets, each mom_equihash::bucket_count_stride words apart.
   static constexpr std::size_t count_stride =
-      std::max({Layout::bucket_count, RetryArena::Layout::bucket_count, HybridArena::Layout::bucket_count});
+      std::max({Layout::bucket_count, RetryArena::Layout::bucket_count, HybridArena::Layout::bucket_count}) *
+      mom_equihash::bucket_count_stride;
   // UsmPtr members free on queue_, so they follow it; the plain pointers alias counts_storage_.
   // run_layout reinterprets the record arenas per active layout through .get().
   sycl::queue queue_;

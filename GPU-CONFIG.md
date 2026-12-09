@@ -66,7 +66,6 @@
 | walahash      | Linux   | NVIDIA | —         | sycl-native |
 | xelishashv3   | Linux   | NVIDIA | —         | sycl-native |
 | zelhash       | Linux   | NVIDIA | —         | sycl-native |
-| equihash192_7 | Linux   | NVIDIA | acpp-cuda | —           |
 | zhash         | Linux   | NVIDIA | acpp-cuda | —           |
 | pearlhash     | Linux   | NVIDIA | —         | native      |
 | beamhash3     | Linux   | NVIDIA | —         | sycl-native |

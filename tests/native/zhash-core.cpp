@@ -353,23 +353,6 @@ int test_complete_synthetic_tree() {
   return 0;
 }
 
-template <typename Spec> int test_blake2b_pair() {
-  std::uint8_t header[Spec::header_length];
-  for (unsigned i = 0; i < Spec::header_length; ++i) header[i] = static_cast<std::uint8_t>(11u + 37u * i);
-  std::uint64_t midstate[8];
-  mom_equihash::hash_header_midstate<Spec>(header, midstate);
-  const std::uint64_t first = mom_equihash::load64_le(header + 128);
-  const std::uint32_t second = mom_equihash::load32_le(header + 136);
-  const std::uint32_t indices[] = {0u, 1u, Spec::hash_count / 2u, Spec::hash_count - 1u};
-  for (unsigned i = 0; i < sizeof(indices) / sizeof(indices[0]); ++i) {
-    std::uint64_t scalar[8], pair[8];
-    mom_equihash::hash_words_from_tail<Spec>(midstate, first, second, indices[i], scalar);
-    mom_equihash::hash_words_from_tail_pair(midstate, first, second, indices[i], pair);
-    if (std::memcmp(scalar, pair, sizeof(scalar)) != 0) return static_cast<int>(i + 1u);
-  }
-  return 0;
-}
-
 } // namespace
 
 int main() {
@@ -382,8 +365,6 @@ int main() {
   if (const int result = test_round3_packing()) return 100 + result;
   if (const int result = test_scatter_overflow_and_two_rounds()) return 20 + result;
   if (const int result = test_complete_synthetic_tree()) return 40 + result;
-  if (const int result = test_blake2b_pair<mom_equihash::ZHash144_5>()) return 60 + result;
-  if (const int result = test_blake2b_pair<mom_equihash::Equihash192_7>()) return 70 + result;
   std::uint8_t header[Spec::header_length], solution[Spec::solution_length];
   from_hex("0400000008e9694cc2120ec1b5733cc12687b609058eec4f7046a521ad1d1e3049b400003e7420ed6f40659"
            "de0305ef9b7ec037f4380ed9848bc1c015691c90aa16ff39300000000000000000000000000000000000000"

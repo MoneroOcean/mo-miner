@@ -82,10 +82,10 @@ the GPUs on adjacent rows; the last column names the comparison source.
 |                         | A770    | 44.40 Sol/s (118%*) | -                   | lolMiner*                      |
 |                         | 5060 Ti | 80.58 Sol/s (104%)  | 78.65 Sol/s (104%)  | lolMiner                       |
 |                         | 9060 XT | 51.64 Sol/s (111%)  | 43.29 Sol/s (94%)   | lolMiner                       |
-| `equihash192_7` / ZCL   | B580    | 15.64 I/s (51%*)    | 15.93 I/s (52%*)    | best peer*                     |
-|                         | A770    | 17.78 I/s (57%*)    | -                   | best peer*                     |
-|                         | 5060 Ti | 26.04 I/s (84%)     | 24.70 I/s (80%)     | miniZ                          |
-|                         | 9060 XT | 19.76 I/s (98%)     | 19.31 I/s (96%)     | lolMiner                       |
+| `equihash192_7` / ZCL   | B580    | 18.73 I/s (62%*)    | 18.27 I/s (60%*)    | best peer*                     |
+|                         | A770    | 18.42 I/s (59%*)    | -                   | best peer*                     |
+|                         | 5060 Ti | 29.91 I/s (97%)     | 29.59 I/s (96%)     | miniZ                          |
+|                         | 9060 XT | 21.23 I/s (105%)    | 20.62 I/s (103%)    | lolMiner                       |
 | `zhash` / BTG           | B580    | 64.59 Sol/s (60%*)  | 61.70 Sol/s (58%*)  | best peer*                     |
 |                         | A770    | 66.41 Sol/s (100%*) | -                   | lolMiner*                      |
 |                         | 5060 Ti | 86.44 Sol/s (80%)   | 86.32 Sol/s (80%)   | miniZ                          |

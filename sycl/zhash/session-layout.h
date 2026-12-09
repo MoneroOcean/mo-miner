@@ -18,6 +18,8 @@ template <unsigned BucketBits, unsigned SlotsPerBucket> struct ZHashBucketLayout
   static constexpr unsigned collision_work_group = ZHashSpec::collision_work_group;
   static constexpr unsigned bucket_slot_capacity = SlotsPerBucket;
   static constexpr std::size_t slot_count = static_cast<std::size_t>(bucket_count) * bucket_slot_capacity;
+  // Bucket-major arena; a non-zero tile size interleaves the buckets (mom_equihash::slot_position).
+  static constexpr unsigned tile_slots = 0;
   static constexpr unsigned bucket_for(const std::uint32_t field) { return field >> local_bits; }
   static constexpr unsigned local_bin(const std::uint32_t field) { return field & (local_bins - 1u); }
   static constexpr std::size_t local_memory_bytes =
@@ -71,7 +73,8 @@ struct ZHashArenaLayout : ZHashBucketLayout<InitialBucketBits, SlotsPerBucket> {
   static constexpr std::size_t provenance_bytes =
       level0_bytes + round1_bytes + round2_bytes + round3_bytes + round4_bytes;
   static constexpr std::size_t bucket_counts_bytes =
-      (2u * InitialLayout::bucket_count + 3u * LaterLayout::bucket_count) * sizeof(std::uint32_t);
+      (2u * InitialLayout::bucket_count + 3u * LaterLayout::bucket_count) * mom_equihash::bucket_count_stride *
+      sizeof(std::uint32_t);
   static constexpr std::size_t counter_bytes =
       ((ZHashSpec::header_length + 7u) & ~std::size_t{7}) + 8u * sizeof(std::uint64_t) +
       11u * sizeof(std::uint32_t); // five output/overflow counts and zero-root count
