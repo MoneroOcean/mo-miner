@@ -189,9 +189,10 @@ public:
     return run(header, false);
   }
 
-  // HIP devices queue solves (run_queued) when the fast session can hold two result packets in host USM.
+  // HIP devices and Linux Alchemist queue solves (run_queued) when the fast session can hold two result packets in
+  // host USM (Arc A770 with the 8-byte last-round records: 71.45 -> 71.81 Sol/s).
   bool queued_solves() {
-    if (profile || !mom_is_hip(queue.get_device())) return false;
+    if (profile || !(mom_is_hip(queue.get_device()) || mom_is_linux_alchemist(queue.get_device()))) return false;
     if (!fast_session) create_fast_session();
     return fast_session->queue_ready();
   }

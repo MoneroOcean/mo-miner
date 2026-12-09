@@ -19,7 +19,7 @@ int test_footprint() {
   static_assert(mom_zhash::FastZHashArenaLayout::slot_count == 36634624);
   static_assert(mom_zhash::FastZHashArenaLayout::LaterLayout::slot_count == 46071808);
   static_assert(mom_zhash::FastZHashArenaLayout::device_bytes ==
-                (mom_equihash::compact_zhash_records ? 3316359420ull : 3684442364ull));
+                (mom_equihash::compact_zhash_records ? 3132137724ull : 3684442364ull));
   static_assert(mom_zhash::FastZHashArenaLayout::local_memory_bytes == 19440);
 #else
   static_assert(mom_zhash::FastZHashArenaLayout::slot_count == 36700160);
@@ -30,13 +30,15 @@ int test_footprint() {
   static_assert(mom_zhash::DefaultZHashArenaLayout::slot_count == 38273024);
   static_assert(mom_zhash::DefaultZHashArenaLayout::LaterLayout::slot_count == 46137344);
   static_assert(mom_zhash::DefaultZHashArenaLayout::device_bytes ==
-                (mom_equihash::compact_zhash_records ? 3384516860ull : 3753124092ull));
+                (mom_equihash::compact_zhash_records ? 3200033020ull : 3753124092ull));
   static_assert(mom_zhash::DefaultZHashArenaLayout::local_memory_bytes == 19456);
   static_assert(mom_zhash::TiledZHashArenaLayout::InitialLayout::tile_slots == 128 &&
                 mom_zhash::TiledZHashArenaLayout::LaterLayout::tile_slots == 128);
   static_assert(mom_zhash::TiledZHashArenaLayout::slot_count == 36700160 &&
                 mom_zhash::TiledZHashArenaLayout::LaterLayout::slot_count == 46137344);
   static_assert(mom_zhash::TiledZHashArenaLayout::local_memory_bytes == 19456);
+  // Only the untiled (Alchemist) layouts keep left-parent last-round records on Intel.
+  static_assert(!mom_zhash::TiledZHashArenaLayout::resolves_right_parents);
 #elif defined(MOM_SYCL_HAS_HIP)
   static_assert(mom_zhash::FastZHashArenaLayout::slot_count == 35717120);
   static_assert(mom_zhash::FastZHashArenaLayout::device_bytes == 2722095356ull);
@@ -60,10 +62,11 @@ int test_footprint() {
   static_assert(Tiny::round2_bytes == Tiny::LaterLayout::slot_count * 16);
   constexpr unsigned late_record_bytes = mom_equihash::compact_zhash_records ? 12 : 16;
   static_assert(Tiny::round3_bytes == Tiny::LaterLayout::slot_count * late_record_bytes);
-  // HIP's last-round records keep only their left parent (8 bytes); the root recovery resolves the right one.
+  // HIP's and Intel's untiled last-round records keep only their left parent (8 bytes); the root recovery resolves
+  // the right one.
   static_assert(Tiny::round4_bytes ==
                 (Tiny::resolves_right_parents ? Tiny::LaterLayout::slot_count * 8 : Tiny::round3_bytes));
-#ifdef MOM_SYCL_HAS_HIP
+#if defined(MOM_SYCL_HAS_HIP) || (defined(MOM_ZHASH_INTEL_LATE_BUCKETS) && !defined(MOM_SYCL_HAS_CUDA))
   static_assert(Tiny::resolves_right_parents && Tiny::resolved_parent_bytes == Tiny::max_candidate_roots * 8);
 #else
   static_assert(!Tiny::resolves_right_parents && Tiny::resolved_parent_bytes == 0);

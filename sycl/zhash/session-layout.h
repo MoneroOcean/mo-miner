@@ -62,19 +62,25 @@ struct ZHashArenaLayout : ZHashBucketLayout<InitialBucketBits, SlotsPerBucket,
   using Round3Record =
       mom_equihash::PackedBucketCollisionRecord<ZHashSpec, 3, LaterLayout::local_bits, LaterLayout::bucket_bits,
                                                 LaterLayout::bucket_slot_capacity>;
+  // HIP and Intel's untiled (Alchemist) layouts keep only the left parent of the last round's records (8 instead of
+  // 12 bytes; see LeftParentRecord): Arc A770 round 4 4.41 -> 3.78 ms and the root scan 1.61 -> 1.19 ms per solve.
+  // Battlemage's tiled layout was not measured with it and keeps the full record.
 #if defined(MOM_SYCL_HAS_HIP)
-  // HIP keeps only the left parent of the last round's records (8 instead of 12 bytes; see LeftParentRecord).
-  using Round4Record = mom_equihash::LeftParentRecord<ZHashSpec, LaterLayout::local_bits, LaterLayout::bucket_bits,
-                                                      LaterLayout::bucket_slot_capacity>;
   static constexpr bool resolves_right_parents = true;
+#elif defined(MOM_ZHASH_INTEL_LATE_BUCKETS) && !defined(MOM_SYCL_HAS_CUDA)
+  static constexpr bool resolves_right_parents = TileSlots == ~0u;
 #else
-  using Round4Record = std::conditional_t<
-      mom_equihash::compact_zhash_records,
-      mom_equihash::PackedBucketCollisionRecord<ZHashSpec, 2, LaterLayout::local_bits, LaterLayout::bucket_bits,
-                                                LaterLayout::bucket_slot_capacity>,
-      mom_equihash::CollisionRoundRecord<ZHashSpec, 4>>;
   static constexpr bool resolves_right_parents = false;
 #endif
+  using Round4Record = std::conditional_t<
+      resolves_right_parents,
+      mom_equihash::LeftParentRecord<ZHashSpec, LaterLayout::local_bits, LaterLayout::bucket_bits,
+                                     LaterLayout::bucket_slot_capacity>,
+      std::conditional_t<mom_equihash::compact_zhash_records,
+                         mom_equihash::PackedBucketCollisionRecord<ZHashSpec, 2, LaterLayout::local_bits,
+                                                                   LaterLayout::bucket_bits,
+                                                                   LaterLayout::bucket_slot_capacity>,
+                         mom_equihash::CollisionRoundRecord<ZHashSpec, 4>>>;
   using RootRecord = mom_equihash::EquihashRootRecord<ZHashSpec>;
 
   static constexpr std::size_t level0_bytes = InitialLayout::slot_count * sizeof(Level0Record);
