@@ -188,7 +188,7 @@ Other `MOM_*` variables are internal build, CI or test settings; do not set them
 | pearlhash     | Linux   | NVIDIA | —         | native      |
 | beamhash3     | Linux   | NVIDIA | —         | sycl-native |
 | verthash      | Linux   | NVIDIA | —         | sycl-native |
-| cn/gpu        | Windows | NVIDIA | —         | native      |
+| cn/gpu        | Windows | NVIDIA | —         | sycl-native |
 | kawpow        | Windows | NVIDIA | —         | sycl-native |
 | firopow       | Windows | NVIDIA | —         | sycl-native |
 | evrprogpow    | Windows | NVIDIA | —         | sycl-native |

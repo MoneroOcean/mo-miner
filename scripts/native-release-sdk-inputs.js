@@ -604,10 +604,10 @@ function nativeNvrtcInputs(receipt, options = {}) {
   }
   exactRecord(r.source, [ "file", "sha256" ], "NVRTC source proof");
   exactRecord(r.lld, [ "bytes", "constructorScript", "byteExactOracle" ], "NVRTC LLD proof");
-  const nvrtcScope = "Maintained CN/GPU source compiled statically, byte-exact shared compiler oracle; CPU only, no GPU/runtime/performance qualification";
+  const nvrtcScope = "Maintained NVRTC probe source compiled statically, byte-exact shared compiler oracle; CPU only, no GPU/runtime/performance qualification";
   if (!Number.isSafeInteger(r.bytes) || r.bytes < 1 || !Array.isArray(r.needed) || r.needed.length > 64 ||
       r.needed.some(name => typeof name !== "string" || !/^[A-Za-z0-9_.+-]{1,256}$/.test(name)) || new Set(r.needed).size !== r.needed.length ||
-      !Array.isArray(r.archives) || r.archives.length !== 3 || r.source.file !== "sycl/cn-gpu/cuda-expand-kernel.inc" || !digest.test(r.source.sha256) ||
+      !Array.isArray(r.archives) || r.archives.length !== 3 || r.source.file !== "tests/reference/nvrtc-probe-kernel.inc" || !digest.test(r.source.sha256) ||
       !Number.isSafeInteger(r.lld.bytes) || r.lld.bytes < 1 || r.lld.byteExactOracle !== true || !digest.test(r.lld.constructorScript) ||
       r.scope !== nvrtcScope) { throw new Error("Invalid static NVRTC probe receipt"); }
   const source = path.join(repo, r.source.file), constructorScript = path.join(repo, "runtime/static-constructors.ld");

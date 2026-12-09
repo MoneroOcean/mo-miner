@@ -16,7 +16,7 @@ const queries = [
 ];
 /** @type {Record<string, string[]>} */
 const exportsByProfile = {
-  "cn-expand": [ "cn_gpu_expand_cuda" ], "pearl-rank128": [ "pearlhash_cuda_gemm", "pearlhash_cuda_hash" ],
+  "pearl-rank128": [ "pearlhash_cuda_gemm", "pearlhash_cuda_hash" ],
   "pearl-rank256": [ "pearlhash_cuda_gemm", "pearlhash_cuda_hash" ], "pearl-compact": [ "compact_gemm", "selector_prepare" ],
 };
 
@@ -57,20 +57,16 @@ function options(target, profile, includeRoots) {
   if (profile === "pearl-rank256") { values.push("-DPEARLHASH_RANK=256"); }
   values.push(`--gpu-architecture=${target}`);
   for (const root of includeRoots) { values.push(`--include-path=${root}`); }
-  values.push("--device-as-default-execution-space");
-  if (profile !== "cn-expand") { values.push("--use_fast_math"); }
+  values.push("--device-as-default-execution-space", "--use_fast_math");
   if (profile === "pearl-compact") { values.push("-DDIRECT_RANK_STRIDE=1"); }
   return values;
 }
 
 /** @param {string} profile */
 function source(profile) {
-  return profile === "cn-expand" ? "sycl/cn-gpu/cuda-expand-kernel.inc" :
-    profile === "pearl-compact" ? "sycl/pearlhash/cuda-compact-kernel.inc" : "sycl/pearlhash/cuda-kernel.inc";
+  return profile === "pearl-compact" ? "sycl/pearlhash/cuda-compact-kernel.inc" : "sycl/pearlhash/cuda-kernel.inc";
 }
 
-/** @param {string} profile */
-function program(profile) { return profile === "cn-expand" ? "cn-gpu-expand.cu" : "pearlhash-cute.cu"; }
 
 /** Construct the bounded ELF64/EM_CUDA sections and global function symbols used by admission fixtures.
  * @param {string[]} names @param {boolean} [nobits] @returns {Buffer} */
@@ -120,11 +116,11 @@ function ptx(target, names, version) {
 /** @param {ReturnType<typeof planCudaImages>} plan @param {string[]} headerRoots */
 function artifactsFor(plan, headerRoots) {
   return plan.map((job) => {
-    const names = exportsByProfile[job.profile] || [], roots = job.profile === "cn-expand" ? [] : headerRoots;
+    const names = exportsByProfile[job.profile] || [], roots = headerRoots;
     const ptxVersion = /** @type {"8.5" | "9.3" | null} */ (job.format === "ptx" ? job.compiler.major === 12 ? "8.5" : "9.3" : null);
     const data = job.format === "ptx" ? ptx(job.target, names, ptxVersion || "8.5") : cubin(names);
     return { job, data, metadata: { status: "ok", nvrtc: { major: job.compiler.major, minor: job.compiler.minor },
-      supportedArchs: job.compiler.supportedArchs, profile: job.profile, source: source(job.profile), program: program(job.profile),
+      supportedArchs: job.compiler.supportedArchs, profile: job.profile, source: source(job.profile), program: "pearlhash-cute.cu",
       target: job.target, format: job.format, ptxVersion, includeRoots: roots, options: options(job.target, job.profile, roots),
       exports: names, outputBytes: data.length }};
   });
@@ -135,18 +131,18 @@ test.describe("Fixed-source CUDA image planner", () => {
     const plan = planCudaImages(queries);
     for (const target of [ "sm_80", "sm_86", "sm_87", "sm_89", "sm_90" ]) {
       const exact = plan.filter((job) => job.format === "cubin" && job.target === target && job.profile !== "pearl-compact");
-      assert.equal(exact.length, 3); assert.ok(exact.every((job) => job.compiler.major === 12 && job.compiler.minor === 6));
+      assert.equal(exact.length, 2); assert.ok(exact.every((job) => job.compiler.major === 12 && job.compiler.minor === 6));
     }
     for (const target of [ "sm_100", "sm_103", "sm_110", "sm_120", "sm_121" ]) {
       const exact = plan.filter((job) => job.format === "cubin" && job.target === target && job.profile !== "pearl-compact");
-      assert.equal(exact.length, 3); assert.ok(exact.every((job) => job.compiler.major === 13 && job.compiler.minor === 3));
+      assert.equal(exact.length, 2); assert.ok(exact.every((job) => job.compiler.major === 13 && job.compiler.minor === 3));
     }
     for (const arch of [ 80, 86, 87, 89, 90, 100, 103, 110, 120, 121 ]) {
       const primary = plan.filter((job) => job.format === "ptx" && job.target === `compute_${arch}` && job.role === "primary");
-      assert.equal(primary.length, 3);
+      assert.equal(primary.length, 2);
     }
     const compatibility = plan.filter((job) => job.format === "ptx" && job.role === "compatibility-candidate");
-    assert.equal(compatibility.length, 3); assert.ok(compatibility.every((job) => job.target === "compute_80" && job.compiler.major === 12));
+    assert.equal(compatibility.length, 2); assert.ok(compatibility.every((job) => job.target === "compute_80" && job.compiler.major === 12));
     const compact = plan.find((job) => job.profile === "pearl-compact");
     assert.equal(compact?.target, "sm_120a"); assert.equal(compact?.compiler.minor, 3);
     assert.ok(!plan.some((job) => job.target === "sm_75" || job.target === "compute_75"));
@@ -155,8 +151,8 @@ test.describe("Fixed-source CUDA image planner", () => {
   test("diagnostic planning uses only queried architectures and release admission rejects modern-only compilers", (t) => {
     const modern = [{ major: 13, minor: 3, supportedArchs: [ 80, 120, 121 ]}];
     const plan = planCudaImages(modern);
-    assert.equal(plan.filter((job) => job.format === "cubin").length, 10);
-    assert.equal(plan.filter((job) => job.format === "ptx" && job.role === "primary").length, 9);
+    assert.equal(plan.filter((job) => job.format === "cubin").length, 7);
+    assert.equal(plan.filter((job) => job.format === "ptx" && job.role === "primary").length, 6);
     assert.ok(plan.some((job) => job.target === "sm_121" && job.compiler.major === 13));
     assert.ok(!plan.some((job) => job.target === "sm_122" || job.target === "compute_122"));
     assert.equal(plan.find((job) => job.profile === "pearl-compact")?.target, "sm_120a");
@@ -201,12 +197,12 @@ test.describe("Generated CUDA image registry and admission", () => {
     assert.equal(legacyPtx?.ptxVersion, "8.5"); assert.equal(legacyPtx?.compatibility, true); assert.equal(legacyPtx?.embedded, true);
     assert.equal(currentPtx?.ptxVersion, "9.3"); assert.equal(currentPtx?.compiler.major, 13);
     for (const arch of [ 80, 86, 87, 89, 90, 100, 103, 110, 120, 121 ]) {
-      assert.ok(result.manifest.images.some((image) => image.profile === "cn-expand" && image.target === `compute_${arch}` && image.role === "primary"));
+      assert.ok(result.manifest.images.some((image) => image.profile === "pearl-rank128" && image.target === `compute_${arch}` && image.role === "primary"));
     }
     assert.ok(result.manifest.images.some((image) => image.profile === "pearl-compact" && image.target === "sm_120a" && image.compiler.major === 13));
     assert.ok(result.manifest.compilers.every((compiler) => Object.keys(compiler.inputs).length >= 8));
-    assert.ok(result.manifest.images.every((image) => image.profile === "cn-expand" ||
-      (Array.isArray(image.options) && image.options.includes(`--include-path=${headers.roots[0]}`))));
+    assert.ok(result.manifest.images.every((image) =>
+      Array.isArray(image.options) && image.options.includes(`--include-path=${headers.roots[0]}`)));
     assert.equal(result.manifest.sourceSha256, require("node:crypto").createHash("sha256").update(result.source).digest("hex"));
   });
 
@@ -216,7 +212,7 @@ test.describe("Generated CUDA image registry and admission", () => {
     const root = tempDir(t, "mom-cuda-images-"), headers = headerPack(root), compilers = compilerQueries(root, headers);
     const plan = planCudaImages(compilers), artifacts = artifactsFor(plan, headers.roots);
     const payload = Buffer.from([ ...Array.from({ length: 256 }, (_, byte) => byte), 0x41, 0, 0x42, 0 ]);
-    const artifact = artifacts.find(({ job }) => job.profile === "cn-expand" && job.target === "sm_80" && job.format === "cubin");
+    const artifact = artifacts.find(({ job }) => job.profile === "pearl-rank128" && job.target === "sm_80" && job.format === "cubin");
     assert.ok(artifact);
     const prefixBytes = artifact.data.length;
     artifact.data = Buffer.concat([ artifact.data, payload ]);
@@ -225,7 +221,7 @@ test.describe("Generated CUDA image registry and admission", () => {
     // Numeric byte initializers exceed the bounded compiler's memory on the real image set.
     assert.match(bundle.source, /alignas\(16\) static constexpr char resource_\d+\[\] =\n {4}"/);
     assert.doesNotMatch(bundle.source, /static (?:const|constexpr) unsigned char/);
-    const record = bundle.manifest.images.find((image) => image.profile === "cn-expand" && image.target === "sm_80" && image.format === "cubin");
+    const record = bundle.manifest.images.find((image) => image.profile === "pearl-rank128" && image.target === "sm_80" && image.format === "cubin");
     assert.ok(record && record.resource);
     const registry = [
       '#include "cuda-images.h"', bundle.source,
@@ -364,7 +360,7 @@ test.describe("Generated CUDA image registry and admission", () => {
     const headers = headerPack(root), compilers = compilerQueries(root, headers);
     const bundle = generateCudaImageBundle({ repo, compilers, artifacts: artifactsFor(planCudaImages(compilers), headers.roots),
       headerPacks: { "12.6": headers.file, "13.3": headers.file }});
-    for (const file of [ "sycl/cn-gpu/cuda-expand-kernel.inc", "sycl/pearlhash/cuda-common.inc" ]) {
+    for (const file of [ "sycl/pearlhash/cuda-kernel.inc", "sycl/pearlhash/cuda-common.inc" ]) {
       const stale = path.join(root, path.basename(file));
       write(stale, bundle.source);
       assert.equal(bundle.manifest.sources[file], fileHash(path.join(repo, file)));
@@ -391,7 +387,7 @@ test.describe("CUDA registry compile cache contract", () => {
 
   test("worker source uses only public NVRTC APIs, filesystem roots, and maintained kernel literals", () => {
     const worker = fs.readFileSync(path.join(repo, "scripts/native-cuda-images.cpp"), "utf8");
-    for (const include of [ "../sycl/cn-gpu/cuda-expand-kernel.inc", "../sycl/pearlhash/cuda-kernel.inc", "../sycl/pearlhash/cuda-compact-kernel.inc" ]) {
+    for (const include of [ "../sycl/pearlhash/cuda-kernel.inc", "../sycl/pearlhash/cuda-compact-kernel.inc" ]) {
       assert.ok(worker.includes(include));
     }
     for (const api of [ "nvrtcVersion", "nvrtcGetNumSupportedArchs", "nvrtcGetSupportedArchs", "nvrtcCreateProgram",

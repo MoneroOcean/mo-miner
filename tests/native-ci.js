@@ -2127,7 +2127,7 @@ test.describe("Native prerequisite provenance and transport", () => {
             return { name, bytes: data.length, sha256: proofHash(data) };
           });
           const proof = { sdk: sdkRoot, vendor: { receiptSha256: admitted.receiptSha256 }, files: rows,
-            source: { file: "sycl/cn-gpu/cuda-expand-kernel.inc", sha256: createHash("sha256").update(fs.readFileSync(path.join(root, "sycl/cn-gpu/cuda-expand-kernel.inc"))).digest("hex") }};
+            source: { file: "tests/reference/nvrtc-probe-kernel.inc", sha256: createHash("sha256").update(fs.readFileSync(path.join(root, "tests/reference/nvrtc-probe-kernel.inc"))).digest("hex") }};
           fs.writeFileSync(path.join(proofDirectory, "result.json"), JSON.stringify(proof));
           for (const name of [ "build.log", "oracle-build.log", "compile.log", "oracle.log", "llvm-tools.log", "lld-build.log",
             "lld.log", "arguments.log", "dependencies.log", "syscalls.log", "isolated-paths.log" ]) {

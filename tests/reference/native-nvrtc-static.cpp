@@ -1,4 +1,4 @@
-// Compile the maintained optional CN/GPU source through the actual shared/static compiler API.
+// Compile the maintained NVRTC probe source through the actual shared/static compiler API.
 // CPU-only code generation: no explicit driver calls or kernel launches. NVRTC may optionally
 // probe the system driver internally; the proof also runs without a driver or GPU exposed.
 #include "../../sycl/nvrtc-api.h"
@@ -9,12 +9,12 @@
 #include <vector>
 
 static const char source[] =
-#include "../../sycl/cn-gpu/cuda-expand-kernel.inc"
+#include "nvrtc-probe-kernel.inc"
     ;
 
 // Disable the optional stack-limit adjustment for this CPU-only compiler probe.
 static std::vector<char> compile(mom::NvrtcApi& api, const char* code, const std::string& arch, bool cubin) {
-  return mom::compile_nvrtc(api, code, "cn-gpu-expand.cu", "cn/gpu",
+  return mom::compile_nvrtc(api, code, "nvrtc-probe.cu", "NVRTC probe",
                             {"--std=c++17", "--gpu-architecture=" + arch, "--device-as-default-execution-space",
                              "--modify-stack-limit=false"},
                             cubin, 64 * 1024 * 1024);

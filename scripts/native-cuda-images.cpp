@@ -20,9 +20,6 @@ constexpr size_t kMaxImageBytes = 64U * 1024U * 1024U;
 constexpr size_t kMaxLogBytes = 1U * 1024U * 1024U;
 constexpr size_t kMaxIncludeRoots = 16;
 
-const char cnSource[] =
-#include "../sycl/cn-gpu/cuda-expand-kernel.inc"
-;
 const char pearlSource[] =
 #include "../sycl/pearlhash/cuda-kernel.inc"
 ;
@@ -46,7 +43,6 @@ struct Profile {
   const char* source;
   int rank;
   bool compact;
-  bool pearl;
   std::vector<const char*> exports;
 };
 struct Target { int architecture; bool cubin; bool feature; };
@@ -104,21 +100,17 @@ std::string compilerJson(const CompilerInfo& info) {
 }
 
 Profile profileFor(std::string_view name) {
-  if (name == "cn-expand") {
-    return {"cn-expand", "sycl/cn-gpu/cuda-expand-kernel.inc", "cn-gpu-expand.cu", cnSource,
-      0, false, false, {"cn_gpu_expand_cuda"}};
-  }
   if (name == "pearl-rank128") {
     return {"pearl-rank128", "sycl/pearlhash/cuda-kernel.inc", "pearlhash-cute.cu", pearlSource,
-      128, false, true, {"pearlhash_cuda_gemm", "pearlhash_cuda_hash"}};
+      128, false, {"pearlhash_cuda_gemm", "pearlhash_cuda_hash"}};
   }
   if (name == "pearl-rank256") {
     return {"pearl-rank256", "sycl/pearlhash/cuda-kernel.inc", "pearlhash-cute.cu", pearlSource,
-      256, false, true, {"pearlhash_cuda_gemm", "pearlhash_cuda_hash"}};
+      256, false, {"pearlhash_cuda_gemm", "pearlhash_cuda_hash"}};
   }
   if (name == "pearl-compact") {
     return {"pearl-compact", "sycl/pearlhash/cuda-compact-kernel.inc", "pearlhash-cute.cu", compactSource,
-      128, true, true, {"compact_gemm", "selector_prepare"}};
+      128, true, {"compact_gemm", "selector_prepare"}};
   }
   throw std::runtime_error("unknown image profile");
 }
@@ -233,16 +225,14 @@ void writeImage(const fs::path& output, const std::vector<char>& image) {
 
 void compile(const Profile& profile, const Target& target, std::string_view format,
              const fs::path& output, const CompilerInfo& info, const std::vector<std::string>& roots) {
-  if (profile.pearl && roots.empty()) { throw std::runtime_error("Pearl profiles require explicit NVRTC --include roots"); }
-  if (!profile.pearl && !roots.empty()) { throw std::runtime_error("include roots are only valid for Pearl profiles"); }
+  if (roots.empty()) { throw std::runtime_error("Pearl profiles require explicit NVRTC --include roots"); }
 
-  std::vector<std::string> optionStorage{"--std=c++17"};
-  if (profile.rank) { optionStorage.emplace_back("-DPEARLHASH_RANK=" + std::to_string(profile.rank)); }
+  std::vector<std::string> optionStorage{"--std=c++17", "-DPEARLHASH_RANK=" + std::to_string(profile.rank)};
   optionStorage.emplace_back("--gpu-architecture=" + std::string(target.cubin ? "sm_" : "compute_") +
       std::to_string(target.architecture) + (target.feature ? "a" : ""));
   for (const auto& root : roots) { optionStorage.emplace_back("--include-path=" + root); }
   optionStorage.emplace_back("--device-as-default-execution-space");
-  if (profile.pearl) { optionStorage.emplace_back("--use_fast_math"); }
+  optionStorage.emplace_back("--use_fast_math");
   if (profile.compact) { optionStorage.emplace_back("-DDIRECT_RANK_STRIDE=1"); }
   std::vector<const char*> options;
   for (const auto& value : optionStorage) { options.push_back(value.c_str()); }

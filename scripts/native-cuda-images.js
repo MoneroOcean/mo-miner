@@ -9,7 +9,6 @@ const { cudaHeaderInputs, collectHeaders, packHeaders } = require("./native-jit-
 
 const maxImageBytes = 64 << 20, maxIncBytes = 512 << 20, maxImages = 2048, maxInputFiles = 4096;
 const profiles = [
-  { name: "cn-expand", source: "sycl/cn-gpu/cuda-expand-kernel.inc", program: "cn-gpu-expand.cu", exports: [ "cn_gpu_expand_cuda" ]},
   { name: "pearl-rank128", source: "sycl/pearlhash/cuda-kernel.inc", program: "pearlhash-cute.cu", rank: 128,
     exports: [ "pearlhash_cuda_gemm", "pearlhash_cuda_hash" ]},
   { name: "pearl-rank256", source: "sycl/pearlhash/cuda-kernel.inc", program: "pearlhash-cute.cu", rank: 256,
@@ -18,15 +17,15 @@ const profiles = [
     compact: true, exports: [ "compact_gemm", "selector_prepare" ]},
 ];
 const profileOrder = new Map(profiles.map(({ name }, index) => [ name, index ]));
-const genericProfiles = profiles.slice(0, 3);
+const genericProfiles = profiles.slice(0, 2);
 const cudaImageSourceFiles = Object.freeze([ "scripts/build-source-inputs.js", "scripts/native-cuda-images.cpp",
   "scripts/native-cuda-images.js", "scripts/native-jit-headers.js", "scripts/native-resources.js",
-  "sycl/cn-gpu/cuda-expand-kernel.inc", "sycl/pearlhash/cuda-kernel.inc", "sycl/pearlhash/cuda-compact-kernel.inc",
+  "sycl/pearlhash/cuda-kernel.inc", "sycl/pearlhash/cuda-compact-kernel.inc",
   "sycl/pearlhash/cuda-common.inc" ]);
 
 /** @typedef {{major: number, minor: number, supportedArchs: number[]}} NvrtcInfo */
 /** @typedef {{profile: string, target: string, format: "cubin" | "ptx", role: "exact" | "primary" | "compatibility-candidate", compiler: NvrtcInfo}} ImageJob */
-/** @typedef {{name: string, source: string, program: string, exports: string[], rank?: number, compact?: boolean}} Profile */
+/** @typedef {{name: string, source: string, program: string, exports: string[], rank: number, compact?: boolean}} Profile */
 /** @typedef {{path: string, manifest: Record<string, unknown>, files: Record<string, string>}} HeaderPack */
 
 /** @param {unknown} value @returns {value is Record<string, unknown>} */
@@ -94,12 +93,9 @@ function compileOptions(profile, target, format, includeRoots = []) {
   if (includeRoots.length > 16 || includeRoots.some((root) => typeof root !== "string" || !isAbsoluteProducerPath(root))) {
     throw new Error("NVRTC include roots must be bounded absolute directories");
   }
-  const options = [ "--std=c++17" ];
-  if (profile.rank) { options.push(`-DPEARLHASH_RANK=${profile.rank}`); }
-  options.push(`--gpu-architecture=${target}`);
+  const options = [ "--std=c++17", `-DPEARLHASH_RANK=${profile.rank}`, `--gpu-architecture=${target}` ];
   for (const root of includeRoots) { options.push(`--include-path=${root}`); }
-  options.push("--device-as-default-execution-space");
-  if (profile.rank) { options.push("--use_fast_math"); }
+  options.push("--device-as-default-execution-space", "--use_fast_math");
   if (profile.compact) { options.push("-DDIRECT_RANK_STRIDE=1"); }
   if ((format === "cubin") !== target.startsWith("sm_")) { throw new Error("NVRTC format does not match target"); }
   return options;
@@ -123,10 +119,10 @@ function imageBytes(image) {
 /** @param {string | Buffer} value */
 function digest(value) { return crypto.createHash("sha256").update(value).digest("hex"); }
 
-/** @param {unknown} roots @param {Profile} profile @returns {string[]} */
-function checkedRoots(roots, profile) {
+/** @param {unknown} roots @returns {string[]} */
+function checkedRoots(roots) {
   if (!Array.isArray(roots) || roots.length > 16 || roots.some((root) => typeof root !== "string" || !isAbsoluteProducerPath(root)) ||
-      (!profile.rank && roots.length !== 0) || (Boolean(profile.rank) && roots.length === 0)) {
+      roots.length === 0) {
     throw new Error("CUDA image include roots do not match the maintained profile");
   }
   return /** @type {string[]} */ (roots);
@@ -352,7 +348,7 @@ function generateCudaImageBundle({ repo, compilers, artifacts, headerPacks }) {
     }
     const files = producerInputMap(admission.files, `NVRTC ${version} header pack`);
     verifyInputFiles(files, `NVRTC ${version} header pack`);
-    const roots = checkedRoots(admission.manifest["roots"], profileFor("pearl-rank128"));
+    const roots = checkedRoots(admission.manifest["roots"]);
     const live = liveHeaderSnapshot(roots);
     if (live.sha256 !== admission.manifest["sha256"] || live.count !== admission.manifest["count"] || live.bytes !== admission.manifest["bytes"]) {
       throw new Error(`NVRTC ${version} include roots no longer match the admitted header pack`);
@@ -370,8 +366,8 @@ function generateCudaImageBundle({ repo, compilers, artifacts, headerPacks }) {
     const key = jobKey(artifact.job), job = planned.get(key);
     if (!job || seen.has(key)) { throw new Error("Unexpected or duplicate CUDA image output"); }
     const data = imageBytes(artifact.data), header = admittedHeaders[versionKey(job.compiler)];
-    if (job.profile.startsWith("pearl-") && !header) { throw new Error("Missing admitted header roots for Pearl compiler output"); }
-    const includeRoots = job.profile.startsWith("pearl-") ? checkedRoots(header?.manifest["roots"], profileFor(job.profile)) : [];
+    if (!header) { throw new Error("Missing admitted header roots for Pearl compiler output"); }
+    const includeRoots = checkedRoots(header.manifest["roots"]);
     verifyArtifact(job, artifact.metadata, data, includeRoots);
     seen.add(key); checked.push({ job, metadata: /** @type {Record<string, unknown>} */ (artifact.metadata), data });
   }
@@ -562,8 +558,8 @@ function validateManifest(value, repo) {
         (isCompact && target !== "sm_120a") || (roleName === "exact") !== !isPtx || !compiler.supportedArchs.includes(arch)) {
       throw new Error("CUDA image target or compiler query is inconsistent");
     }
-    const includeRoots = checkedRoots(image["includeRoots"], profile);
-    if (profile.rank && JSON.stringify(includeRoots) !== JSON.stringify(headerPacks.get(versionKey(compiler))?.manifest["roots"])) {
+    const includeRoots = checkedRoots(image["includeRoots"]);
+    if (JSON.stringify(includeRoots) !== JSON.stringify(headerPacks.get(versionKey(compiler))?.manifest["roots"])) {
       throw new Error("CUDA image include roots do not match their compiler header pack");
     }
     const ptxVersion = image["ptxVersion"];
@@ -573,7 +569,7 @@ function validateManifest(value, repo) {
         (major === 12 && minor === 6 && isPtx && ptxVersion !== "8.5")) {
       throw new Error("CUDA image sidecar options or actual PTX ISA are inconsistent");
     }
-    if (profile.rank) { usedPearlVersions.add(versionKey(compiler)); }
+    usedPearlVersions.add(versionKey(compiler));
     const compatibility = image["compatibility"], embedded = image["embedded"];
     const resource = image["resource"], resourceRole = compatibility ? "compatibility" : roleName === "primary" ? "primary" : "exact";
     if (embedded) {

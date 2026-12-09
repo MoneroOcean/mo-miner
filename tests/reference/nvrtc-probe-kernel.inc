@@ -1,12 +1,6 @@
-// DPC++ and AdaptiveCpp both leave cn/gpu below 80% of the Windows NVIDIA reference; profiling
-// isolates the loss to scratchpad expansion: several materially different SYCL forms (32/64-bit
-// Keccak, register-only state, coalesced stores, and explicit work-group bounds) all converge near
-// 2.1-2.9 KH/s on Windows while the same DPC++ PTX reaches 3.4 KH/s on Linux. NVIDIA's runtime
-// compiler can instead optimize this one integer kernel for the installed GPU and bypass that
-// Windows SYCL code-generation ceiling. Releases ship only this architecture-neutral CUDA source;
-// NVRTC compiles and caches forward-compatible PTX locally, the installed driver lowers it for the
-// actual GPU. Unavailable or unsupported compilation/loading retains the complete SYCL pipeline;
-// submitted-work faults propagate rather than retry on a potentially invalid queue.
+// Self-contained CUDA source for the CPU-only static NVRTC proof (scripts/probe-static-nvrtc.js):
+// a Keccak-f[1600] scratchpad expansion with 64-bit rotates, unrolled tables and launch bounds, so
+// static and shared compilers are compared on real integer code. No miner route launches it.
 R"===CUDA(
 typedef unsigned int uint32_t;
 typedef unsigned long long uint64_t;
@@ -20,7 +14,7 @@ __device__ __forceinline__ uint64_t bitselect64(
   return (a & ~c) | (b & c);
 }
 
-__device__ __forceinline__ void cn_keccak(uint64_t* const s) {
+__device__ __forceinline__ void probe_keccak(uint64_t* const s) {
   const uint32_t rotc[24] = {
     1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14,
     27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44
@@ -86,7 +80,7 @@ __device__ __forceinline__ void cn_keccak(uint64_t* const s) {
 }
 
 extern "C" __global__ __launch_bounds__(32, 1)
-void cn_gpu_expand_cuda(
+void nvrtc_probe_expand(
     const uint64_t* const states, uint64_t* const scratchpads, const uint32_t batch) {
   const uint64_t thread = uint64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   const uint64_t total = uint64_t(batch) * 4096ULL;
@@ -106,7 +100,7 @@ void cn_gpu_expand_cuda(
 
   #pragma unroll
   for (unsigned part = 0; part < 3; ++part) {
-    cn_keccak(hash);
+    probe_keccak(hash);
     const unsigned words = part == 0 ? 20U : 22U;
     #pragma unroll
     for (unsigned i = 0; i < words; ++i) {

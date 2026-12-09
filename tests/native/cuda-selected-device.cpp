@@ -19,16 +19,12 @@ template <backend Kind> int get_native(const device& selected) {
 
 int main() {
   for (int ordinal : {5, 11}) {
-    assert(CnSelection::native_device(sycl::device{ordinal}) == ordinal);
     assert(PearlSelection::native_device(sycl::device{ordinal}) == ordinal);
   }
   unsigned failures = 0;
   try {
-    CnSelection::native_device(sycl::device{7, true});
-  } catch (const std::runtime_error&) { ++failures; }
-  try {
     PearlSelection::native_device(sycl::device{7, true});
   } catch (const std::runtime_error&) { ++failures; }
-  assert(failures == 2);
+  assert(failures == 1);
   std::puts("Selected native CUDA ordinals and interop errors preserved; GPU calls=0");
 }

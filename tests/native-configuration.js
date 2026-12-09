@@ -785,28 +785,23 @@ test.describe("Static DPC++ complete-artifact receipts", { skip: process.platfor
 });
 
 test.describe("Unused CUDA cleanup isolation", { skip: process.platform !== "linux" }, () => {
-  /** @type {Array<[string, string]>} */
-  const profiles = [[ "CN/GPU", "sycl/cn-gpu/cuda-jit.inc" ], [ "Pearl", "sycl/pearlhash/cuda-search.inc" ]];
-  for (const [ name, file ] of profiles) {
-    test.describe(name, () => {
-      let root = "";
-      test.before(() => {
-        root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-cuda-cleanup-"));
-        fs.writeFileSync(path.join(root, "release.inc"), extractCppBlock(read(file), "  void release() noexcept"));
-        const result = spawnSync(process.env["CXX"] || "c++", [ "-std=c++17", "-O2", `-DMOM_TEST_PEARL=${Number(name === "Pearl")}`,
-          "-I", root, path.join(__dirname, "native/cuda-unused-cleanup.cpp"), "-o", path.join(root, "cleanup") ], { encoding: "utf8", timeout: 30000 });
-        assert.equal(result.status, 0, result.error?.message || result.stderr);
-      });
-      test.after(() => { if (root) { fs.rmSync(root, { recursive: true, force: true }); } });
-      /** @param {number} mode */
-      function execute(mode) {
-        const run = spawnSync(path.join(root, "cleanup"), [ String(mode) ], { encoding: "utf8", timeout: 5000 });
-        assert.equal(run.status, 0, run.error?.message || run.stderr);
-      }
-      for (const [ mode, label ] of [ "unused", "module only", "completion event only", "context only", "retained primary only", "start event only", "all resources" ].entries()) {
-        test(`${label}: no foreign-driver probe and idempotent release`, () => { execute(mode); });
-      }
-    });
+  let root = "";
+  test.before(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-cuda-cleanup-"));
+    fs.writeFileSync(path.join(root, "release.inc"),
+      extractCppBlock(read("sycl/pearlhash/cuda-search.inc"), "  void release() noexcept"));
+    const result = spawnSync(process.env["CXX"] || "c++", [ "-std=c++17", "-O2", "-I", root,
+      path.join(__dirname, "native/cuda-unused-cleanup.cpp"), "-o", path.join(root, "cleanup") ], { encoding: "utf8", timeout: 30000 });
+    assert.equal(result.status, 0, result.error?.message || result.stderr);
+  });
+  test.after(() => { if (root) { fs.rmSync(root, { recursive: true, force: true }); } });
+  /** @param {number} mode */
+  function execute(mode) {
+    const run = spawnSync(path.join(root, "cleanup"), [ String(mode) ], { encoding: "utf8", timeout: 5000 });
+    assert.equal(run.status, 0, run.error?.message || run.stderr);
+  }
+  for (const [ mode, label ] of [ "unused", "module only", "completion event only", "context only", "retained primary only", "start event only", "all resources" ].entries()) {
+    test(`${label}: no foreign-driver probe and idempotent release`, () => { execute(mode); });
   }
 });
 
@@ -902,7 +897,7 @@ test.describe("Native GPU Core build boundary", () => {
     assert.match(build, /staticSyclInputs\(source, build, output, backend\)/);
     assert.doesNotMatch(build, /spawnSync\([^\n]*(?:docker|nvidia-smi)|-lgomp|-lcudart\b/);
   });
-  test("CN/GPU source JIT retains matching static compiler components, not a shared loader", () => {
+  test("CUDA source JIT retains matching static compiler components, not a shared loader", () => {
     const build = read("scripts/native-gpu-build.js");
     assert.match(build, /\[\s*"nvrtc_static", "nvrtc-builtins_static", "nvptxcompiler_static"\s*\]/);
     assert.match(build, /inputs\.libraries\.push\(file\)/);
@@ -957,14 +952,10 @@ test.describe("Native GPU Core build boundary", () => {
   }, () => {
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "mom-native-ordinal-"));
     try {
-      const methods = [[ "CnSelection", "sycl/cn-gpu/cuda-jit.inc" ], [ "PearlSelection", "sycl/pearlhash/cuda-search.inc" ]]
-        .map(([ name, file ]) => {
-          if (!file) { throw new Error("Missing native source"); }
-          const method = read(file).match(/static CUdevice native_device\(const sycl::device& device\) \{[\s\S]*?#endif\s*\}/)?.[0];
-          assert.ok(method, "production method not found");
-          return `struct ${name} {${method}};`;
-        }).join("\n");
-      fs.writeFileSync(path.join(temporary, "selection.inc"), methods);
+      const method = read("sycl/pearlhash/cuda-search.inc")
+        .match(/static CUdevice native_device\(const sycl::device& device\) \{[\s\S]*?#endif\s*\}/)?.[0];
+      assert.ok(method, "production method not found");
+      fs.writeFileSync(path.join(temporary, "selection.inc"), `struct PearlSelection {${method}};`);
       const executable = path.join(temporary, "selection");
       for (const flags of [[], [ "-DMOM_SYCL_ADAPTIVECPP" ]]) {
         const build = spawnSync("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", ...flags,

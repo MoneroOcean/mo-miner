@@ -4188,13 +4188,6 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
         fs.copyFileSync(path.join(__dirname, "native/nvrtc-program.cpp"), source);
         fs.writeFileSync(path.join(fixture, "api.inc"), `#include "${path.join(root, "rtc-program.h")}"\nnamespace mom {\n` +
         cudaHeader.slice(helpers, cudaNamespaceEnd) + nvrtcHeader.slice(nvrtcHeader.indexOf("using NvrtcProgram =")));
-        const cn = fs.readFileSync(path.join(root, "cn-gpu/cuda-jit.inc"), "utf8");
-        const cnEnd = cn.indexOf("  void launch(");
-        const cnDestructor = cn.indexOf("  ~CnGpuCudaExpand()");
-        const cnClassEnd = cn.indexOf("\n};", cnDestructor);
-        assert.ok(cnEnd > 0 && cnDestructor > cnEnd && cnClassEnd > cnDestructor);
-        fs.writeFileSync(path.join(fixture, "cn.inc"), cn.slice(0, cnEnd) +
-      cn.slice(cnDestructor, cnClassEnd) + "\n};\n#endif\n");
         const pearl = fs.readFileSync(path.join(root, "pearlhash/cuda-search.inc"), "utf8");
         const pearlEnd = pearl.indexOf("  void launch(");
         const pearlDestructor = pearl.indexOf("  ~PearlHashCudaSearch()");
@@ -4203,8 +4196,8 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
         fs.writeFileSync(path.join(fixture, "pearl.inc"), pearl.slice(0, pearlEnd) +
       pearl.slice(pearlDestructor, pearlClassEnd) + "\n};\n");
         const compiled = spawnSync("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
-          "-pedantic", "-DMOM_SYCL_HAS_CUDA=1", "-I", path.join(root, "cn-gpu"),
-          "-I", path.join(root, "pearlhash"), source, "-o", executable ], { encoding: "utf8" });
+          "-pedantic", "-DMOM_SYCL_HAS_CUDA=1", "-I", path.join(root, "pearlhash"), source, "-o", executable ],
+        { encoding: "utf8" });
         assert.equal(compiled.status, 0, compiled.error?.message || compiled.stderr);
         const cases = [
           { id: 0, name: "success releases before module loading" },
@@ -4224,8 +4217,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
           { id: 16, name: "non-CUDA device creates no program" },
           { id: 27, name: "older-major CUDA driver compiles and loads nothing" },
         ];
-        for (const [ variant, name ] of [ "CN native CUBIN", "Pearl CUBIN", "Pearl forward PTX",
-          "CN forward PTX", "CN PTX-only API" ].entries()) {
+        for (const [ variant, name ] of [ "Pearl CUBIN", "Pearl forward PTX" ].entries()) {
           await t.test(name, { concurrency: false }, async (variantTest) => {
             for (const { id, name: description } of cases) {
               await variantTest.test(name + ": " + description, () => {
@@ -4246,7 +4238,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
           [ 25, "empty compiler output" ],
           [ 26, "oversized compiler output" ],
         ]) {
-          await t.test(`CN native CUBIN: ${description}`, () => {
+          await t.test(`Pearl CUBIN: ${description}`, () => {
             const result = spawnSync(executable, [ "1", String(id) ], { encoding: "utf8" });
             assert.equal(result.status, 0, result.error?.message || result.stderr);
             assert.equal(result.signal, null);
@@ -4259,8 +4251,8 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
           [ 19, "misaligned A allocation falls back before NVRTC" ],
           [ 20, "misaligned B allocation falls back before NVRTC" ],
         ]) {
-          for (const variant of [ 2, 3 ]) {
-            await t.test(`${variant === 2 ? "Pearl CUBIN" : "Pearl forward PTX"}: ${description}`, () => {
+          for (const variant of [ 1, 2 ]) {
+            await t.test(`${variant === 1 ? "Pearl CUBIN" : "Pearl forward PTX"}: ${description}`, () => {
               const result = spawnSync(executable, [ String(variant), String(id) ], { encoding: "utf8" });
               assert.equal(result.status, 0, result.error?.message || result.stderr);
               assert.equal(result.signal, null);
@@ -4322,342 +4314,6 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
             assert.equal(result.stdout, "PASS actual-source NexaPoW monolithic submission order\n");
           } else {
             assert.match(result.stderr, /NexaPoW command order changed/);
-          }
-        }
-      });
-
-      test("CN/gpu CUDA expansion falls back only before native submission", {
-        skip: process.platform === "win32" ? "requires a host C++ compiler" : false,
-      }, async (t) => {
-        const directory = path.join(__dirname, "../sycl/cn-gpu");
-        const cudaHeader = fs.readFileSync(path.join(directory, "../cuda-api.h"), "utf8");
-        const nvrtcHeader = fs.readFileSync(path.join(directory, "../nvrtc-api.h"), "utf8");
-
-        const entry = fs.readFileSync(path.join(directory, "cn-gpu.cpp"), "utf8");
-        const start = entry.indexOf("  bool native_expansion = false;");
-        const end = entry.indexOf("  if (!native_expansion) {", start);
-        assert.ok(start >= 0 && end > start);
-        const dispatch = entry.slice(start, end);
-        const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-cn-cuda-"));
-        const source = path.join(fixture, "cuda.cpp");
-        const executable = path.join(fixture, "cuda");
-        fs.writeFileSync(source, `
-#include <algorithm>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <filesystem>
-#include <iomanip>
-#include <sstream>
-#include <stdexcept>
-#include <string>
-#include <thread>
-#include <vector>
-using CUresult = int;
-using CUdevice = int;
-using CUmodule = void*;
-using CUfunction = void*;
-using CUevent = void*;
-using CUcontext = void*;
-using nvrtcProgram = void*;
-using nvrtcResult = int;
-constexpr int CUDA_SUCCESS = 0;
-constexpr int CUDA_ERROR_NOT_READY = 600;
-constexpr int NVRTC_SUCCESS = 0;
-constexpr int CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR = 1;
-constexpr int CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR = 2;
-constexpr int CU_EVENT_DEFAULT = 0;
-static int fault;
-static bool driver_available = true;
-struct Counts {
-  unsigned retain = 0;
-  unsigned unload = 0;
-  unsigned release = 0;
-  unsigned destroy = 0;
-  unsigned launch = 0;
-  unsigned record = 0;
-  unsigned query = 0;
-  unsigned synchronize = 0;
-  unsigned create_program = 0;
-  unsigned destroy_program = 0;
-  unsigned initial_wait = 0;
-  unsigned generic = 0;
-} counts;
-static int handles[4];
-namespace sycl {
-enum class backend { ext_oneapi_cuda };
-struct device { bool cuda = true; };
-struct queue { device get_device() const { return {}; } };
-template<backend> CUdevice get_native(const device&) { return 0; }
-}
-static bool mom_is_cuda(const sycl::device& device) { return device.cuda; }
-#include "${path.resolve(directory, "../rtc-program.h")}"
-namespace mom {
-struct CudaDriverApi {
-  std::string error = "driver-unavailable";
-  static CudaDriverApi& instance() {
-    static CudaDriverApi api;
-    return api;
-  }
-  bool basic_available() const { return driver_available; }
-  int (*init)(unsigned) = +[](unsigned) { return 0; };
-  int (*driver_version)(int*) = +[](int* out) {
-    *out = 13030;
-    return 0;
-  };
-  int (*device_attribute)(int*, int, int) = +[](int* out, int attribute, int) {
-    *out = attribute == CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR ? 9 : 0;
-    return 0;
-  };
-  int (*retain_primary)(void**, int) = +[](void** out, int) {
-    ++counts.retain;
-    *out = &handles[0];
-    return 0;
-  };
-  int (*set_current)(void*) = +[](void*) { return 0; };
-  int (*synchronize)() = +[]() {
-    ++counts.synchronize;
-    return 999; // Secondary cleanup errors must not replace the original native failure.
-  };
-  int (*module_load)(void**, const void*) = +[](void** out, const void*) {
-    *out = &handles[1];
-    return 0;
-  };
-  int (*module_function)(void**, void*, const char*) = +[](void** out, void*, const char*) {
-    if (fault == 5) return 999;
-    *out = &handles[2];
-    return 0;
-  };
-  int (*event_create)(void**, unsigned) = +[](void** out, unsigned) {
-    *out = &handles[3];
-    return 0;
-  };
-  int (*event_destroy)(void*) = +[](void*) {
-    ++counts.destroy;
-    return 0;
-  };
-  int (*module_unload)(void*) = +[](void*) {
-    ++counts.unload;
-    return 0;
-  };
-  int (*release_primary)(int) = +[](int) {
-    ++counts.release;
-    return 0;
-  };
-  int (*launch)(void*, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned,
-                unsigned, void*, void**, void**) =
-      +[](void*, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned,
-          unsigned, void*, void**, void**) {
-        ++counts.launch;
-        return fault == 2 ? 999 : 0;
-      };
-  int (*event_record)(void*, void*) = +[](void*, void*) {
-    ++counts.record;
-    return fault == 4 ? 999 : 0;
-  };
-  int (*event_query)(void*) = +[](void*) {
-    ++counts.query;
-    if (fault == 3) return 999;
-    return counts.query == 1 ? CUDA_ERROR_NOT_READY : CUDA_SUCCESS;
-  };
-};
-struct NvrtcApi {
-  std::string error = "rtc-unavailable";
-  static NvrtcApi& instance() {
-    static NvrtcApi api;
-    return api;
-  }
-  bool ptx_available() const { return true; }
-  bool cubin_available() const { return false; }
-  int (*version)(int*, int*) = +[](int* major, int* minor) {
-    *major = 13;
-    *minor = 3;
-    return 0;
-  };
-  int (*get_num_supported_archs)(int*) = nullptr;
-  int (*get_supported_archs)(int*) = nullptr;
-  int (*get_cubin_size)(void*, size_t*) = nullptr;
-  int (*get_cubin)(void*, char*) = nullptr;
-  int (*get_log_size)(void*, size_t*) = nullptr;
-  int (*get_log)(void*, char*) = nullptr;
-  const char* (*error_string)(int) = +[](int) { return "compiler error"; };
-  int (*create_program)(void**, const char*, const char*, int, const char* const*, const char* const*) =
-      +[](void** out, const char*, const char*, int, const char* const*, const char* const*) {
-        ++counts.create_program;
-        *out = &handles[2];
-        return 0;
-      };
-  int (*compile_program)(void*, int, const char* const*) =
-      +[](void*, int, const char* const*) { return 0; };
-  int (*get_ptx_size)(void*, size_t*) = +[](void*, size_t* out) {
-    *out = 1;
-    return 0;
-  };
-  int (*get_ptx)(void*, char*) = +[](void*, char* out) {
-    *out = 0;
-    return 0;
-  };
-  int (*destroy_program)(void**) = +[](void** program) {
-    ++counts.destroy_program;
-    *program = nullptr;
-    return 0;
-  };
-};
-void cuda_check(const CudaDriverApi&, int status, const char* message) {
-  if (status != CUDA_SUCCESS) throw std::string(message);
-}
-${extractCppBlock(cudaHeader, "inline void cuda_check_submitted(")}
-using NvrtcProgram = RtcProgram<NvrtcApi, nvrtcProgram>;
-${extractCppBlock(nvrtcHeader, "inline int nvrtc_target_arch(")}
-${extractCppBlock(cudaHeader, "inline bool cuda_driver_loads(")}
-${extractCppBlock(cudaHeader, "inline void require_nvrtc_driver(")}
-${extractCppBlock(nvrtcHeader, "inline std::vector<char> compile_nvrtc(")}
-namespace jit_cache {
-uint64_t hash(const std::string&) { return 1; }
-std::filesystem::path file(const std::string&) { return {}; }
-template <typename Loader> bool load(const std::filesystem::path&, Loader) { return false; }
-void write(const std::filesystem::path&, const std::vector<char>&) {}
-}
-}
-#include "cuda-jit.inc"
-struct State {
-  sycl::device device;
-  CnGpuCudaExpand cuda_expand;
-  bool native_notice = false;
-  uint64_t storage[8]{};
-  uint64_t* spads = storage;
-  uint64_t* lpads = storage;
-};
-static constexpr bool mom_sycl_portable_opencl = false;
-static void sycl_wait_and_throw(int, const sycl::device&) {
-  ++counts.initial_wait;
-  if (fault == 1) throw std::runtime_error("initial-event");
-}
-static bool dispatch(State& state) {
-  sycl::queue q;
-  const std::string backend = "auto";
-  const int initial_keccak = 0;
-  const unsigned batch_eff = 4;
-${dispatch}
-  if (!native_expansion) ++counts.generic;
-  return native_expansion;
-}
-static void check(bool valid, const char* message) {
-  if (!valid) throw std::runtime_error(message);
-}
-int main(int argc, char** argv) {
-  try {
-    if (argc != 2) throw std::runtime_error("case argument");
-    const int id = std::atoi(argv[1]);
-#if defined(MOM_SYCL_HAS_CUDA)
-    if (id == 9)
-      mom::CudaDriverApi::instance().synchronize = nullptr;
-    if (id == 6) {
-      fault = 5;
-      {
-        CnGpuCudaExpand expand;
-        sycl::queue queue;
-        check(!expand.ensure(queue, nullptr), "nullable startup error did not return false");
-        check(expand.checked && !expand.enabled && !expand.context && !expand.module &&
-              !expand.kernel && !expand.done && !expand.retained_primary,
-              "partial startup resources survived");
-        check(counts.retain == 1 && counts.release == 1 && counts.unload == 1 &&
-              counts.destroy == 0 && counts.create_program == counts.destroy_program,
-              "partial startup cleanup changed");
-      }
-      check(counts.release == 1 && counts.unload == 1, "startup cleanup ran twice");
-    } else {
-      driver_available = id != 1;
-      fault = id == 3 ? 1 : id == 4 ? 2 : id == 5 ? 3 : id == 7 ? 4 : 0;
-      const bool expected_fault = id == 3 || id == 4 || id == 5 || id == 7;
-      {
-        State state;
-        bool native = false;
-        std::string caught;
-        try {
-          native = dispatch(state);
-        } catch (const std::string& error) {
-          caught = error;
-        } catch (const std::exception& error) {
-          caught = error.what();
-        }
-        std::printf("OBS case=%d native=%d generic=%u caught=%s retain=%u release=%u unload=%u destroy=%u launch=%u record=%u query=%u\\n",
-                    id, native, counts.generic, caught.c_str(), counts.retain, counts.release,
-                    counts.unload, counts.destroy, counts.launch, counts.record, counts.query);
-        if (expected_fault) {
-          check(!caught.empty(), "post-submit fault was swallowed");
-          check(counts.generic == 0, "post-submit fault retried generic expansion");
-          check(state.cuda_expand.enabled && counts.release == 0 && counts.unload == 0 &&
-                counts.destroy == 0, "post-submit resources released before owner cleanup");
-          const std::string expected = id == 3 ? "initial-event" :
-              id == 4 ? "cuLaunchKernel(cn/gpu)" :
-              id == 5 ? "cuEventQuery(cn/gpu)" : "cuEventRecord(cn/gpu)";
-          check(caught == expected, "fault identity changed");
-          check(counts.synchronize == (id == 3 ? 0u : 1u),
-                "native failure did not retire work before returning to SYCL");
-        } else if (id == 1 || id == 9) {
-          check(!native && counts.generic == 1 && caught.empty() && counts.launch == 0 &&
-                state.native_notice, "startup unavailability did not fall back");
-          check(counts.create_program == 0, "unsafe native backend compiled before fallback");
-        } else {
-          check(id == 2 && native && counts.generic == 0 && caught.empty() &&
-                counts.launch == 1 && counts.record == 1 && counts.query == 2 &&
-                counts.synchronize == 0,
-                "native success changed");
-        }
-      }
-      check(counts.release == (id == 1 || id == 9 ? 0u : 1u) &&
-            counts.unload == counts.release && counts.destroy == counts.release,
-            "owner cleanup did not release resources once");
-      check(counts.create_program == counts.destroy_program, "NVRTC program leaked");
-    }
-#else
-    check(id == 8, "unsupported-worker case argument");
-    {
-      State state;
-      check(!dispatch(state) && counts.generic == 1 && counts.initial_wait == 0,
-            "unsupported worker did not fall back");
-      sycl::queue queue;
-      check(!state.cuda_expand.ensure(queue, nullptr), "stub nullable reason changed");
-    }
-#endif
-    std::printf("PASS case=%d\\n", id);
-    return 0;
-  } catch (const std::exception& error) {
-    std::fprintf(stderr, "FAIL %s\\n", error.what());
-    return 1;
-  }
-}
-`);
-        const cases = [
-          "startup unavailability retains generic expansion",
-          "native success retains deferred owner cleanup",
-          "initial SYCL event fault propagates without generic retry",
-          "native launch fault propagates without generic retry",
-          "native event-query fault propagates without generic retry",
-          "nullable startup reason cleans partial resources once",
-          "post-launch event-record fault propagates without generic retry",
-          "unsupported worker retains nullable-reason fallback",
-          "missing native retirement API falls back before submission",
-        ];
-        t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
-        for (const enabled of [ true, false ]) {
-          const target = executable + (enabled ? "-enabled" : "-stub");
-          const flags = enabled ? [ "-DMOM_SYCL_HAS_CUDA=1" ] : [];
-          const compiled = spawnSync("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
-            "-pedantic", ...flags, "-I", directory, source, "-o", target ], { encoding: "utf8" });
-          assert.equal(compiled.status, 0, compiled.error?.message || compiled.stderr);
-          const indexes = enabled ? [ 0, 1, 2, 3, 4, 5, 6, 8 ] : [ 7 ];
-          for (const index of indexes) {
-            const name = cases[index];
-            assert.ok(name);
-            await t.test(name, () => {
-              const result = spawnSync(target, [ String(index + 1) ], { encoding: "utf8" });
-              assert.equal(result.status, 0, result.error?.message || result.stderr);
-              assert.equal(result.signal, null);
-              assert.ok(result.stdout.endsWith("PASS case=" + (index + 1) + "\n"));
-            });
           }
         }
       });
@@ -5179,7 +4835,7 @@ int main(int argc, char** argv) {
       assert.equal(policy.selection("c30", "nvidia", "win32").key, "acpp-cuda");
       assert.equal(policy.selection("beamhash3", "nvidia", "win32").key, "dpcpp");
       assert.equal(policy.selection("cn/gpu", "nvidia", "win32").key, "dpcpp");
-      assert.equal(policy.selection("cn/gpu", "nvidia", "win32").backend, "native");
+      assert.equal(policy.selection("cn/gpu", "nvidia", "win32").backend, "sycl-native");
       assert.equal(policy.selection("fishhash", "nvidia", "win32").key, "acpp-cuda");
       assert.equal(policy.selection("karlsenhashv2", "nvidia", "win32").key, "dpcpp");
       assert.equal(policy.selection("etchash", "nvidia", "win32").key, "dpcpp");

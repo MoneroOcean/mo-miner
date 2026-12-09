@@ -5,22 +5,11 @@
 // rate on the RX 9060 XT; cold device-I/O runs need additional warm-up windows but then reach full speed.
 #include <sycl/sycl.hpp>
 #include <algorithm>
-#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <memory>
 #include <mutex>
-#include <thread>
 #include <vector>
-#if defined(MOM_SYCL_HAS_CUDA) && !defined(__SYCL_DEVICE_ONLY__)
-#include "../cuda-api.h"
-#endif
-#if defined(MOM_SYCL_HAS_CUDA) && !defined(__SYCL_DEVICE_ONLY__) && !defined(MOM_EMBEDDED_CUDA_IMAGES)
-#include <filesystem>
-#include <iomanip>
-#include <sstream>
-#include "../jit-cache.h"
-#endif
 
 #include "../lib-internal.h"
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
@@ -33,8 +22,6 @@
 #include "crypto.inc"
 
 #include "recurrence.inc"
-
-#include "cuda-jit.inc"
 
 #include "hip-recurrence.inc"
 
@@ -50,7 +37,7 @@ const char* cn_gpu_compile_options(const sycl::device& device) {
 // cn_gpu owns the full submit chain so the hot path is visible in one function.
 // Validate and pad the batch, then sequence expansion, recurrence, and finalization.
 void cn_gpu(const uint8_t* const inputs, const unsigned input_size, uint8_t* const output, const unsigned batch,
-            const std::string& dev_str, const std::string& backend) {
+            const std::string& dev_str) {
   const unsigned batch_eff = cn_gpu_padded_batch(batch);
   if (!inputs || !output || !input_size || !batch_eff || input_size >= HASH_DATA_AREA)
     throw std::string("cn/gpu requires a padded input below 136 bytes and a valid batch");
@@ -74,7 +61,7 @@ void cn_gpu(const uint8_t* const inputs, const unsigned input_size, uint8_t* con
   }
 
   // Initial Keccak pads each input into its 200-byte state.
-  [[maybe_unused]] const sycl::event initial_keccak = q.submit([&](sycl::handler& h) {
+  q.submit([&](sycl::handler& h) {
     CnGpuActiveViews cn_views(state, h);
     h.parallel_for(sycl::nd_range(sycl::range(mom_round_up_size(batch, WORKGROUP_SIZE)), sycl::range(WORKGROUP_SIZE)),
                    [=](sycl::nd_item<1> nd) {
@@ -99,60 +86,39 @@ void cn_gpu(const uint8_t* const inputs, const unsigned input_size, uint8_t* con
     });
   });
 
-  // Expand Keccak state into each 2 MiB scratchpad (one thread per 512-byte stripe). Windows
-  // NVIDIA uses the source-JIT override only when the policy/user selected native; every other
-  // device and an unavailable/failed NVRTC path executes this complete SYCL implementation.
-  bool native_expansion = false;
-  if constexpr (!mom_sycl_portable_opencl) {
-    const bool native_requested = backend == "auto" || backend == "native";
-    if (native_requested && mom_is_cuda(state.device)) {
-      std::string reason;
-      if (state.cuda_expand.ensure(q, &reason)) {
-        // Submitted-work faults must abort this dispatch, not retry on a faulted queue.
-        sycl_wait_and_throw(initial_keccak, state.device);
-        state.cuda_expand.launch(state.spads, state.lpads, batch_eff);
-        state.cuda_expand.wait();
-        native_expansion = true;
-      } else if (!state.native_notice) {
-        state.native_notice = true;
-        std::fprintf(stderr, "cn/gpu native expansion unavailable, using SYCL: %s\n", reason.c_str());
-      }
-    }
-  }
-  if (!native_expansion) {
-    const auto submit_expansion = [&]<bool IntelNative64>() {
-      q.submit([&](sycl::handler& h) {
-        CnGpuActiveViews cn_views(state, h);
-        const unsigned stripes = CN_MEMORY8 / 64; // 512-byte stripes per scratchpad
-        // Expand the odd-batch padding hash too: its recurrence needs initialized scratch memory.
-        const size_t total_threads = static_cast<size_t>(batch_eff) * stripes;
-        unsigned expand_wg = WORKGROUP_SIZE;
-#if defined(_WIN32)
-        // Eight-thread blocks improve Windows CUDA by 7.9%; other paths retain sixteen.
-        if (mom_is_cuda(state.device)) expand_wg = 8;
-#endif
-        const unsigned wg_size = std::min(expand_wg, stripes);
-        h.parallel_for(sycl::nd_range(sycl::range(mom_round_up_size(total_threads, wg_size)), sycl::range(wg_size)),
-                       [=](sycl::nd_item<1> nd) {
-          const auto [d_inputs, d_spads, d_lpads, d_outputs, d_spads4, d_lpads4, d_lpads16] = cn_views.pointers();
-          const auto t = nd.get_global_id(0);
-          if (t >= total_threads) return;
+  // Expand Keccak state into each 2 MiB scratchpad (one thread per 512-byte stripe).
+  const auto submit_expansion = [&]<bool IntelNative64>() {
+    q.submit([&](sycl::handler& h) {
+      CnGpuActiveViews cn_views(state, h);
+      const unsigned stripes = CN_MEMORY8 / 64; // 512-byte stripes per scratchpad
+      // Expand the odd-batch padding hash too: its recurrence needs initialized scratch memory.
+      const size_t total_threads = static_cast<size_t>(batch_eff) * stripes;
+      // CUDA runs one full warp per group: sixteen threads leave half of each warp idle. RTX 5060 Ti at 150 W, KH/s
+      // for 8 / 16 / 32 threads: Linux 3.38 / 3.63 / 3.73 (64 ties 32), Windows 3.38 / 3.62 / 3.72. Other devices keep
+      // sixteen.
+      unsigned expand_wg = WORKGROUP_SIZE;
+      if (mom_is_cuda(state.device)) expand_wg = 32;
+      const unsigned wg_size = std::min(expand_wg, stripes);
+      h.parallel_for(sycl::nd_range(sycl::range(mom_round_up_size(total_threads, wg_size)), sycl::range(wg_size)),
+                     [=](sycl::nd_item<1> nd) {
+        const auto [d_inputs, d_spads, d_lpads, d_outputs, d_spads4, d_lpads4, d_lpads16] = cn_views.pointers();
+        const auto t = nd.get_global_id(0);
+        if (t >= total_threads) return;
 
-          const unsigned stripe = t % stripes;
-          const size_t hash_idx = t / stripes;
-          const uint64_t* const spad = &d_spads[hash_idx * 25];
-          uint64_t* const lpad = &d_lpads[hash_idx * CN_MEMORY8];
-          generate512<IntelNative64>(stripe, spad, &lpad[stripe * 64]);
-        });
+        const unsigned stripe = t % stripes;
+        const size_t hash_idx = t / stripes;
+        const uint64_t* const spad = &d_spads[hash_idx * 25];
+        uint64_t* const lpad = &d_lpads[hash_idx * CN_MEMORY8];
+        generate512<IntelNative64>(stripe, spad, &lpad[stripe * 64]);
       });
-    };
-    // Width-8 Intel spills the pair32 expansion. Keep the existing Xe2/CUDA/HIP choice elsewhere.
+    });
+  };
+  // Width-8 Intel spills the pair32 expansion. Keep the existing Xe2/CUDA/HIP choice elsewhere.
 #if !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL)
-    if (use_native_width8) submit_expansion.template operator()<true>();
-    else
+  if (use_native_width8) submit_expansion.template operator()<true>();
+  else
 #endif
-      submit_expansion.template operator()<false>();
-  }
+    submit_expansion.template operator()<false>();
 
   // Keep the long floating-point recurrence in the common SYCL pipeline on every backend. The Intel OpenCL CPU runtime
   // accepts the requested 16-wide subgroup but does not provide the local-memory ordering this recurrence needs from

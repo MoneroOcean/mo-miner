@@ -84,18 +84,16 @@ function validCudaImageBundle(t, mutate = false) {
     return { ...query, inputs };
   });
   const exportsByProfile = /** @type {Record<string, string[]>} */ ({
-    "cn-expand": [ "cn_gpu_expand_cuda" ], "pearl-rank128": [ "pearlhash_cuda_gemm", "pearlhash_cuda_hash" ],
+    "pearl-rank128": [ "pearlhash_cuda_gemm", "pearlhash_cuda_hash" ],
     "pearl-rank256": [ "pearlhash_cuda_gemm", "pearlhash_cuda_hash" ], "pearl-compact": [ "compact_gemm", "selector_prepare" ],
   });
-  const profileSource = (/** @type {string} */ profile) => profile === "cn-expand" ? "sycl/cn-gpu/cuda-expand-kernel.inc" :
+  const profileSource = (/** @type {string} */ profile) =>
     profile === "pearl-compact" ? "sycl/pearlhash/cuda-compact-kernel.inc" : "sycl/pearlhash/cuda-kernel.inc";
-  const program = (/** @type {string} */ profile) => profile === "cn-expand" ? "cn-gpu-expand.cu" : "pearlhash-cute.cu";
   const options = (/** @type {ReturnType<typeof planCudaImages>[number]} */ job, /** @type {string[]} */ includeRoots) => {
-    const values = [ "--std=c++17" ], rank = job.profile === "pearl-rank128" || job.profile === "pearl-compact" ? 128 :
-      job.profile === "pearl-rank256" ? 256 : undefined;
-    if (rank) { values.push(`-DPEARLHASH_RANK=${rank}`); }
-    values.push(`--gpu-architecture=${job.target}`); for (const include of includeRoots) { values.push(`--include-path=${include}`); }
-    values.push("--device-as-default-execution-space"); if (rank) { values.push("--use_fast_math"); }
+    const rank = job.profile === "pearl-rank256" ? 256 : 128;
+    const values = [ "--std=c++17", `-DPEARLHASH_RANK=${rank}`, `--gpu-architecture=${job.target}` ];
+    for (const include of includeRoots) { values.push(`--include-path=${include}`); }
+    values.push("--device-as-default-execution-space", "--use_fast_math");
     if (job.profile === "pearl-compact") { values.push("-DDIRECT_RANK_STRIDE=1"); }
     return values;
   };
@@ -121,7 +119,7 @@ function validCudaImageBundle(t, mutate = false) {
   const plan = planCudaImages(compilers), artifacts = plan.map((/** @type {ReturnType<typeof planCudaImages>[number]} */ job) => {
     const exports = exportsByProfile[job.profile];
     if (!exports) { throw new Error("Unexpected CUDA profile in fixture plan"); }
-    const includeRoots = job.profile.startsWith("pearl-") ? headerPack.roots : [],
+    const includeRoots = headerPack.roots,
       ptxVersion = job.format === "ptx" ? job.compiler.major === 12 ? "8.5" : "9.3" : null;
     let data;
     if (job.format === "cubin") { data = cubin(exports); } else {
@@ -129,7 +127,7 @@ function validCudaImageBundle(t, mutate = false) {
       data = Buffer.from([ `// NVRTC fixture\n.version ${ptxVersion}\n.target ${target}\n.address_size 64`, ...names ].join("\n") + "\n\0", "ascii");
     }
     return { job, data, metadata: { status: "ok", nvrtc: { major: job.compiler.major, minor: job.compiler.minor },
-      supportedArchs: job.compiler.supportedArchs, profile: job.profile, source: profileSource(job.profile), program: program(job.profile),
+      supportedArchs: job.compiler.supportedArchs, profile: job.profile, source: profileSource(job.profile), program: "pearlhash-cute.cu",
       target: job.target, format: job.format, ptxVersion, includeRoots, options: options(job, includeRoots), exports, outputBytes: data.length }};
   });
   if (mutate) {

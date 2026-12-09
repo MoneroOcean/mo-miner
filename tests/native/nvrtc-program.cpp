@@ -212,13 +212,13 @@ public:
     return NVRTC_SUCCESS;
   };
   bool ptx_available() const { return fault != 1; }
-  bool cubin_available() const { return fault != 1 && variant != 5; }
+  bool cubin_available() const { return fault != 1; }
   int (*get_num_supported_archs)(int*) = +[](int* count) {
-    *count = fault == 22 ? 0 : fault == 23 ? 129 : 1;
+    *count = fault == 22 ? 0 : fault == 23 ? 257 : 1;
     return fault == 21 ? 1 : 0;
   };
   int (*get_supported_archs)(int*) = +[](int* archs) {
-    *archs = variant == 3 || variant == 4 ? 80 : 120;
+    *archs = variant == 2 ? 80 : 120;
     return fault == 24 ? 1 : 0;
   };
   static NvrtcApi& instance() {
@@ -229,9 +229,8 @@ public:
 namespace jit_cache {
 std::uint64_t hash(std::string_view key) {
   // A version following a NUL in a C string can disappear when streamed into the cache key.
-  if ((variant == 1 || variant == 4 || variant == 5) &&
-      key.find(std::string(1, '\0') + "cn-gpu-expand-cuda-v2") == key.npos)
-    throw std::runtime_error("missing CN/gpu cache version");
+  if (key.find(std::string(1, '\0') + "pearlhash-cuda-cache-v2") == key.npos)
+    throw std::runtime_error("missing PearlHash cache version");
   return 1;
 }
 std::filesystem::path file(const std::string& name) { return name; }
@@ -243,7 +242,6 @@ void write(const std::filesystem::path&, const std::vector<char>&) {}
 } // namespace jit_cache
 } // namespace mom
 #include "api.inc"
-#include "cn.inc"
 using PearlHashCudaDriverApi = mom::CudaDriverApi;
 using PearlHashNvrtcApi = mom::NvrtcApi;
 using mom::cuda_check;
@@ -284,9 +282,8 @@ int main(int argc, char** argv) {
     variant = std::atoi(argv[1]);
     fault = std::atoi(argv[2]);
     check_candidate_shape();
-    check(variant >= 1 && variant <= 5, "invalid variant");
+    check(variant == 1 || variant == 2, "invalid variant");
     check(fault >= 0 && fault <= 27, "invalid case");
-    const bool cn_variant = variant == 1 || variant == 4 || variant == 5;
     static_assert(!std::is_copy_constructible_v<mom::NvrtcProgram>);
     static_assert(!std::is_copy_assignable_v<mom::NvrtcProgram>);
     if (fault == 13) {
@@ -315,10 +312,7 @@ int main(int argc, char** argv) {
     bool result = false;
     std::string reason;
     sycl::queue queue;
-    if (cn_variant) {
-      CnGpuCudaExpand value;
-      result = value.ensure(queue, &reason);
-    } else {
+    {
       PearlHashCudaSearch value;
       Buffers buffers;
       if (fault == 17) buffers.Ap = nullptr;
@@ -334,7 +328,7 @@ int main(int argc, char** argv) {
               "release did not clear candidate state");
       }
     }
-    const bool invalid_packed_buffers = !cn_variant && fault >= 17 && fault <= 20;
+    const bool invalid_packed_buffers = fault >= 17 && fault <= 20;
     const bool creates = fault != 1 && fault != 11 && fault != 15 && fault != 16 && !(fault >= 21 && fault <= 24) &&
                          fault != 27 && !invalid_packed_buffers;
     const bool owns = creates && fault != 2 && fault != 12;
@@ -350,24 +344,33 @@ int main(int argc, char** argv) {
     const unsigned failure_calls[] = {counts.compile, counts.log_size, counts.log, counts.code_size, counts.code};
     if (fault >= 4 && fault <= 8) check(failure_calls[fault - 4] == 1, "fault injection stage was not reached");
     if (counts.code_size)
-      check((variant == 1 || variant == 2 ? counts.cubin_size : counts.ptx_size) == counts.code_size,
+      check((variant == 1 ? counts.cubin_size : counts.ptx_size) == counts.code_size,
             "PTX/CUBIN size selection changed");
     if (counts.code)
-      check((variant == 1 || variant == 2 ? counts.cubin : counts.ptx) == counts.code,
+      check((variant == 1 ? counts.cubin : counts.ptx) == counts.code,
             "PTX/CUBIN retrieval selection changed");
-    if (cn_variant && counts.compile)
+    if (counts.compile)
       check(compiled_architecture == (variant == 1 ? "--gpu-architecture=sm_120" : "--gpu-architecture=compute_80"),
-            "CN native/forward compiler target changed");
+            "native/forward compiler target changed");
     if (fault == 25 || fault == 26)
       check(counts.code_size == 1 && counts.code == 0, "invalid output size reached retrieval");
     // The log size counts the terminating NUL (here a whole 4096-byte buffer): the message ends at the
-    // log text, and a log that could not be read adds nothing.
-    if (cn_variant && fault == 4) {
+    // log text, and a log that could not be read adds nothing. PearlHash only prints its fallback
+    // reason, so read the shared compiler's message directly.
+    if (fault == 4 || fault == 6) {
+      try {
+        (void)mom::compile_nvrtc(mom::NvrtcApi::instance(), "source", "probe.cu", "probe", {}, variant == 1, 4096);
+      } catch (const std::runtime_error& error) {
+        reason = error.what();
+      }
+      check(!reason.empty() && !program_live, "direct compiler probe leaked its program");
+    }
+    if (fault == 4) {
       const std::string log = "\nfake compiler diagnostic";
       check(reason.size() > log.size() && reason.compare(reason.size() - log.size(), log.size(), log) == 0,
             "compile log not trimmed at its terminator");
     }
-    if (cn_variant && fault == 6)
+    if (fault == 6)
       check(reason.find('\0') == reason.npos && reason.find('\n') == reason.npos,
             "unreadable compile log reached the message");
     std::puts("PASS actual-source NVRTC lifetime");

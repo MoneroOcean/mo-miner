@@ -10,7 +10,7 @@ const { tempDir } = require("./common/temp-dir");
 
 const repo = path.resolve(__dirname, "..");
 const exportsByProfile = {
-  "cn-expand": [ "cn_gpu_expand_cuda" ], "pearl-rank128": [ "pearlhash_cuda_gemm", "pearlhash_cuda_hash" ],
+  "pearl-rank128": [ "pearlhash_cuda_gemm", "pearlhash_cuda_hash" ],
   "pearl-rank256": [ "pearlhash_cuda_gemm", "pearlhash_cuda_hash" ], "pearl-compact": [ "compact_gemm", "selector_prepare" ],
 };
 
@@ -97,13 +97,13 @@ function fakeToolchain(root, compiler, mode = {}) {
     'const options=["--std=c++17"];if(profile==="pearl-rank128"||profile==="pearl-compact")options.push("-DPEARLHASH_RANK=128");',
     'if(profile==="pearl-rank256")options.push("-DPEARLHASH_RANK=256");options.push("--gpu-architecture="+target);',
     'for(const root of includeRoots)options.push("--include-path="+root);options.push("--device-as-default-execution-space");',
-    'if(profile!=="cn-expand")options.push("--use_fast_math");if(profile==="pearl-compact")options.push("-DDIRECT_RANK_STRIDE=1");',
+    'options.push("--use_fast_math");if(profile==="pearl-compact")options.push("-DDIRECT_RANK_STRIDE=1");',
     'let image;if(target===oversizeTarget){const fd=fs.openSync(output,"wx");fs.ftruncateSync(fd,67108865);fs.closeSync(fd);image=null;}',
     'else if(format==="ptx"){const text=["// fixture",".version "+ptxVersion,".target sm_"+arch,".address_size 64",...names.map(name=>".visible .entry "+name+"() { ret; }")].join("\\n")+"\\n\\0";image=Buffer.from(text,"ascii");fs.writeFileSync(output,image,{flag:"wx"});}',
     'else{image=cubin(names);fs.writeFileSync(output,image,{flag:"wx"});}',
     'const size=fs.statSync(output).size,metadata={status:"ok",nvrtc:{major:compiler.major,minor:compiler.minor},supportedArchs:compiler.supportedArchs,',
-    'profile,source:profile==="cn-expand"?"sycl/cn-gpu/cuda-expand-kernel.inc":profile==="pearl-compact"?"sycl/pearlhash/cuda-compact-kernel.inc":"sycl/pearlhash/cuda-kernel.inc",',
-    'program:profile==="cn-expand"?"cn-gpu-expand.cu":"pearlhash-cute.cu",target,format,ptxVersion,includeRoots,options,exports:names,outputBytes:size};',
+    'profile,source:profile==="pearl-compact"?"sycl/pearlhash/cuda-compact-kernel.inc":"sycl/pearlhash/cuda-kernel.inc",',
+    'program:"pearlhash-cute.cu",target,format,ptxVersion,includeRoots,options,exports:names,outputBytes:size};',
     'process.stdout.write(JSON.stringify(metadata)+"\\n");',
     "}",
   ].join("\n");
@@ -173,7 +173,7 @@ test.describe("Build-only native CUDA image bundle", () => {
    * compilers: Array<{inputs: Record<string, string>}>}} */ (/** @type {unknown} */ (admitted.manifest));
     assert.equal(result.include, path.join(config.output, "cuda-images.inc"));
     assert.equal(result.sidecar, path.join(config.output, "cuda-images.inc.json"));
-    assert.equal(manifest.images.length, 34);
+    assert.equal(manifest.images.length, 23);
     assert.ok(manifest.images.some((image) => image.profile === "pearl-rank128" && image.target === "compute_80" &&
     image.compiler.major === 12 && image.ptxVersion === "8.5" && image.compatibility));
     assert.ok(manifest.images.some((image) => image.profile === "pearl-rank128" && image.target === "sm_100" && image.compiler.major === 13));

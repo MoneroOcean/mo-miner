@@ -3,12 +3,11 @@ struct CnGpuState {
   sycl::device device;
   sycl::queue queue;
   bool shared_scratch; // CPU or backends without device allocation need shared scratch/IO.
-  bool shared_io, native_notice = false;
+  bool shared_io;
   UsmPtr<uint8_t> inputs, outputs;
   UsmPtr<uint64_t> spads, lpads;
   MomBufferAllocation<uint8_t> buffered_inputs, buffered_outputs;
   MomBufferAllocation<uint64_t> buffered_spads, buffered_lpads;
-  CnGpuCudaExpand cuda_expand;
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
   CnGpuHipRecurrence hip_recurrence;
 #endif

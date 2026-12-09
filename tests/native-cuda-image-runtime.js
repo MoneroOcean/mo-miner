@@ -180,13 +180,12 @@ static void test_selection() {
   assert(!unknown.primary.data && !unknown.compatibility.data);
 
   const CudaImageRow native_profiles[] = {
-    {"cn-expand", 80, false, false, "fallback-80"},
     {"pearl-rank128", 80, false, false, "rank-primary-80"},
     {"pearl-rank256", 80, false, false, "rank-primary-80"},
   };
   // These images accelerate SM80+ only; older/unknown devices must retain their SYCL route.
   for (const int sm : {0, 50, 52, 60, 61, 70, 75, 79, 1000}) {
-    for (const char* profile : {"cn-expand", "pearl-rank128", "pearl-rank256"}) {
+    for (const char* profile : {"pearl-rank128", "pearl-rank256"}) {
       const auto legacy = mom::cuda_images::select(profile, sm, native_profiles,
           sizeof(native_profiles) / sizeof(native_profiles[0]), lookup);
       assert(!legacy.primary.data && !legacy.compatibility.data);
@@ -194,11 +193,11 @@ static void test_selection() {
   }
   // A GPU newer than every embedded image (no device list) gets the newest PTX at or below its SM for the driver JIT.
   for (const int sm : {121, 130, 200, 999}) {
-    const auto future = mom::cuda_images::select("cn-expand", sm, native_profiles,
+    const auto future = mom::cuda_images::select("pearl-rank128", sm, native_profiles,
         sizeof(native_profiles) / sizeof(native_profiles[0]), lookup);
     assert(future.primary.data && future.primary.kind == Kind::ptx && future.primary.arch == 80);
   }
-  const auto unknown_sm = mom::cuda_images::select("cn-expand", 0, native_profiles,
+  const auto unknown_sm = mom::cuda_images::select("pearl-rank128", 0, native_profiles,
       sizeof(native_profiles) / sizeof(native_profiles[0]), lookup);
   assert(!unknown_sm.primary.data && !unknown_sm.compatibility.data);
 }
@@ -383,19 +382,15 @@ int main() {
   test("native CUDA image paths do not include NVRTC API, header-pack, or cache code", () => {
     /** @param {string} file */
     const read = file => fs.readFileSync(path.join(root, file), "utf8");
-    const api = read("sycl/cuda-api.h"), cn = read("sycl/cn-gpu/cuda-jit.inc");
-    const cnCpp = read("sycl/cn-gpu/cn-gpu.cpp"), pearlAlias = read("sycl/pearlhash/cuda-jit.inc");
+    const api = read("sycl/cuda-api.h"), pearlAlias = read("sycl/pearlhash/cuda-jit.inc");
     const pearl = read("sycl/pearlhash/cuda-search.inc"), pearlCpp = read("sycl/pearlhash/pearlhash.cpp");
     assert.match(api, /#if defined\(MOM_EMBEDDED_CUDA_IMAGES\)[\s\S]*?#include "cuda-images\.h"[\s\S]*?#else[\s\S]*?#include "nvrtc-api\.h"/);
-    assert.match(cn, /#if !defined\(MOM_EMBEDDED_CUDA_IMAGES\)[\s\S]*?using CnGpuNvrtcApi = mom::NvrtcApi/);
     assert.match(pearlAlias, /#if !defined\(MOM_EMBEDDED_CUDA_IMAGES\)[\s\S]*?using PearlHashNvrtcApi = mom::NvrtcApi/);
     assert.match(pearl, /#if !defined\(MOM_EMBEDDED_CUDA_IMAGES\)[\s\S]*?compiler_headers\(\)/);
-    assert.match(cnCpp, /!defined\(MOM_EMBEDDED_CUDA_IMAGES\)[\s\S]*?#include "\.\.\/jit-cache\.h"/);
     assert.match(pearlCpp, /!defined\(MOM_EMBEDDED_CUDA_IMAGES\)[\s\S]*?#include "\.\.\/jit-cache\.h"/);
   });
 
   test("embedded accelerators retain the SM80 gate and optional SYCL fallback", () => {
-    const cn = fs.readFileSync(path.join(root, "sycl/cn-gpu/cuda-jit.inc"), "utf8");
     const pearl = fs.readFileSync(path.join(root, "sycl/pearlhash/cuda-search.inc"), "utf8");
     const supports = extractCppBlock(pearl,
       "  static bool supports(sycl::queue& q, std::string* const reason = nullptr)");
@@ -403,14 +398,9 @@ int main() {
     const pearlEnsure = extractCppBlock(pearl,
       "  bool ensure(sycl::queue& q, const Buffers& b, int m, int n, int k, int rank)");
     assert.ok(pearlEnsure.indexOf("if (!supports(q)") < pearlEnsure.indexOf("select_embedded("));
-    const cnEnsure = extractCppBlock(cn, "  bool ensure(sycl::queue& queue,");
-    const sm80 = cnEnsure.indexOf("if (major < 8)");
-    assert.ok(sm80 >= 0 && sm80 < cnEnsure.indexOf("#if defined(MOM_EMBEDDED_CUDA_IMAGES)"));
     // Optional image rejection must clean up and leave the complete SYCL path usable.
-    for (const source of [ cn, pearlEnsure ]) {
-      assert.match(source, /catch \(const std::string& error\) \{\s*release\(\);/);
-      assert.match(source, /catch \(const std::exception& error\) \{\s*release\(\);/);
-      assert.match(source, /return enabled;/);
-    }
+    assert.match(pearlEnsure, /catch \(const std::string& error\) \{\s*release\(\);/);
+    assert.match(pearlEnsure, /catch \(const std::exception& error\) \{\s*release\(\);/);
+    assert.match(pearlEnsure, /return enabled;/);
   });
 });

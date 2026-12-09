@@ -156,10 +156,10 @@ function main() {
   }
   fs.writeFileSync(path.join(output, "result.json"), JSON.stringify({ sdk, bytes: fs.statSync(executable).size, needed,
     archives: archives.map((file) => ({ file, sha256: fileHash(file) })), files,
-    source: { file: "sycl/cn-gpu/cuda-expand-kernel.inc", sha256: hash(path.join(repo, "sycl/cn-gpu/cuda-expand-kernel.inc")) },
+    source: { file: "tests/reference/nvrtc-probe-kernel.inc", sha256: hash(path.join(repo, "tests/reference/nvrtc-probe-kernel.inc")) },
     lld: { bytes: fs.statSync(lld).size, constructorScript: hash(path.join(repo, "runtime/static-constructors.ld")), byteExactOracle: true },
     ...(vendor ? { vendor } : {}),
-    scope: "Maintained CN/GPU source compiled statically, byte-exact shared compiler oracle; CPU only, no GPU/runtime/performance qualification" }, null, 2) + "\n");
+    scope: "Maintained NVRTC probe source compiled statically, byte-exact shared compiler oracle; CPU only, no GPU/runtime/performance qualification" }, null, 2) + "\n");
   console.log("Static NVRTC matches shared compiler; no application runtime/compiler dependency. GPU execution remains unqualified.");
 }
 

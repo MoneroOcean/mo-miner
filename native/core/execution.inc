@@ -239,7 +239,7 @@ void Core::Execute() try {
       try {
         switch (m_dev) {
         case DEV::CPU: m_fn.cpu(m_input, m_input_len, m_output, m_ctx, m_height); break;
-        case DEV::CN_GPU: m_fn.gpu_cn(m_input, m_input_len, m_output, m_batch, m_dev_str, m_backend); break;
+        case DEV::CN_GPU: m_fn.gpu_cn(m_input, m_input_len, m_output, m_batch, m_dev_str); break;
         case DEV::C29_GPU:
           // Test vectors solve the supplied blob directly; their reported nonce is irrelevant and
           // may not use the mining layout. Keep it deterministic without reading outside the blob.

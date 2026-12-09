@@ -50,7 +50,7 @@ MOM_SYCL_API void sycl_set_strict_device_checks(bool strict);
 // C29 alone can leave host cycle searches pending: they own retired graph data, are drained by
 // input_size == 0 polls, and join at cleanup; they must never retain caller input/output pointers.
 MOM_SYCL_API void cn_gpu(const uint8_t* inputs, unsigned input_size, uint8_t* output, unsigned batch,
-                         const std::string& dev_str, const std::string& backend);
+                         const std::string& dev_str);
 
 MOM_SYCL_API int c29(unsigned job_id, unsigned c29_proof_size, const uint8_t* inputs, unsigned input_size,
                      uint8_t* output, uint32_t* output_edges, uint64_t* pnonce, const std::string& dev_str);

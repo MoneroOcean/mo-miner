@@ -225,12 +225,12 @@ function nvrtcFixture(parent) {
     return { name, bytes: fs.statSync(file).size, sha256: fileHash(file) };
   });
   const executable = copyX64(path.join(output, "nvrtc-native")), lld = copyX64(path.join(output, "nvrtc-lld"));
-  const sourceFile = "sycl/cn-gpu/cuda-expand-kernel.inc", constructorScript = "runtime/static-constructors.ld";
+  const sourceFile = "tests/reference/nvrtc-probe-kernel.inc", constructorScript = "runtime/static-constructors.ld";
   const receipt = path.join(output, "result.json"), record = /** @type {MutableReceipt} */ ({ sdk, bytes: fs.statSync(executable).size, needed: [ "libm.so.6", "libc.so.6" ],
     archives: archives.map(file => ({ file, sha256: fileHash(file) })), files: rows,
     source: { file: sourceFile, sha256: fileHash(path.join(repo, sourceFile)) },
     lld: { bytes: fs.statSync(lld).size, constructorScript: fileHash(path.join(repo, constructorScript)), byteExactOracle: true },
-    scope: "Maintained CN/GPU source compiled statically, byte-exact shared compiler oracle; CPU only, no GPU/runtime/performance qualification" });
+    scope: "Maintained NVRTC probe source compiled statically, byte-exact shared compiler oracle; CPU only, no GPU/runtime/performance qualification" });
   json(receipt, record);
   return { receipt, record, output, sdk, archives };
 }
