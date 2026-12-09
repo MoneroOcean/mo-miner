@@ -56,11 +56,11 @@ An asterisk after a percentage, as in `(112%*)`, means that percentage uses one 
 |                         | 9060 XT | 1.69 g/s (106%*)    | 1.51 g/s (95%*)     | Hashrate.no/cross-GPU*         |
 | `kawpow` / RVN / MO     | B580    | 27.21 MH/s (143%)   | 27.07 MH/s (142%)   | SRBMiner                       |
 |                         | A770    | 13.96 MH/s (148%*)  | -                   | WildRig*                       |
-|                         | 5060 Ti | 26.04 MH/s (100%)   | 26.00 MH/s (98%)    | Rigel                          |
+|                         | 5060 Ti | 26.04 MH/s (100%)   | 26.00 MH/s (100%)   | Rigel                          |
 |                         | 9060 XT | 19.45 MH/s (99%)    | 19.37 MH/s (97%)    | SRBMiner                       |
 | `evrprogpow` / EVR      | B580    | 27.12 MH/s (142%)   | 27.00 MH/s (141%)   | SRBMiner                       |
 |                         | A770    | 21.67 MH/s (122%)   | -                   | WildRig                        |
-|                         | 5060 Ti | 26.08 MH/s (100%)   | 26.04 MH/s (100%)   | SRBMiner                       |
+|                         | 5060 Ti | 26.08 MH/s (100%)   | 26.04 MH/s (100%*)  | SRBMiner (Linux)               |
 |                         | 9060 XT | 19.49 MH/s (99%)    | 19.40 MH/s (98%)    | SRBMiner                       |
 | `firopow` / FIRO        | B580    | 27.06 MH/s (145%)   | 27.02 MH/s (144%)   | SRBMiner                       |
 |                         | A770    | 15.33 MH/s (165%)   | -                   | WildRig                        |
