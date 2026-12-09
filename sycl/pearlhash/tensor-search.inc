@@ -85,7 +85,7 @@ static void search_tensor_shape(sycl::queue& q, const Buffers& bb, const uint32_
       const size_t col_base = static_cast<size_t>(block_col) * Block;
       const int warp_row = warp / warp_cols * TR, warp_col = warp % warp_cols * TC; // in tiles
       uint32_t* const base = shared.get_multi_ptr<sycl::access::decorated::no>().get();
-      const bool vector_shared = TR == 2 && TC == 2 && !DotOnly && !CompactInt8 && mom::nvidia::ptx_target_sm(60) == 61;
+      const bool vector_shared = !DotOnly && !CompactInt8 && mom::nvidia::ptx_target_sm(60) == 61;
       // Round up by whole words so the vector copies retain the shared allocation as their base.
       uint32_t* const a_tiles = vector_shared
           ? base + ((-reinterpret_cast<uintptr_t>(base) / sizeof(uint32_t)) & 7u)
@@ -150,19 +150,36 @@ static void search_tensor_shape(sycl::queue& q, const Buffers& bb, const uint32_
             const uint32_t* const(&a_ref)[TR] = a_tile;
             const uint32_t* const(&b_ref)[TC] = b_tile;
             mom::nvidia::wmma_grid<TR, TC>(s8, partial, a_ref, b_ref);
+          } else if (vector_shared) {
+            // Pascal reuses four A rows across two eight-column bands. Each lane loads its A rows once per tile row
+            // and its two B columns once per tile, then keeps all 32 products of a tile in registers.
+#pragma unroll
+            for (int i = 0; i < TR; ++i) {
+              PearlWords4 a4[4];
+#pragma unroll
+              for (int r = 0; r < 4; ++r) a4[r] = pearl_shared_load4(a_tile[i] + (4 * (lane / 8) + r) * 4);
+#pragma unroll
+              for (int j = 0; j < TC; ++j) {
+                PearlWords4 b4[2];
+#pragma unroll
+                for (int c = 0; c < 2; ++c) b4[c] = pearl_shared_load4(b_tile[j] + (lane % 8 + 8 * c) * 4);
+#pragma unroll
+                for (int e = 0; e < 8; ++e)
+#pragma unroll
+                  for (int w = 0; w < 4; ++w)
+                    partial[i][j][e] = mom::nvidia::dot4_s8<true>(a4[e % 4].w[w], b4[e / 4].w[w], partial[i][j][e]);
+              }
+            }
           } else {
-            // Pascal reuses four A rows across two eight-column bands. The GTX 1660 path keeps its column per lane.
+            // The GTX 1660 path keeps its column per lane.
             for (int i = 0; i < TR; ++i)
               for (int j = 0; j < TC; ++j)
                 for (int e = 0; e < 8; ++e) {
                   const int row = DotOnly ? 8 * (lane / 16) + e : 4 * (lane / 8) + e % 4;
                   const int col = DotOnly ? lane % 16 : lane % 8 + 8 * (e / 4);
-                  const PearlWords4 a4 = vector_shared ? pearl_shared_load4(a_tile[i] + row * 4) : PearlWords4{};
-                  const PearlWords4 b4 = vector_shared ? pearl_shared_load4(b_tile[j] + col * 4) : PearlWords4{};
                   for (int w = 0; w < 4; ++w)
-                    partial[i][j][e] = mom::nvidia::dot4_s8<true>(vector_shared ? a4.w[w] : a_tile[i][row * 4 + w],
-                                                                  vector_shared ? b4.w[w] : b_tile[j][col * 4 + w],
-                                                                  partial[i][j][e]);
+                    partial[i][j][e] =
+                        mom::nvidia::dot4_s8<true>(a_tile[i][row * 4 + w], b_tile[j][col * 4 + w], partial[i][j][e]);
                 }
           }
         }
@@ -262,8 +279,15 @@ static void search_tensor(sycl::queue& q, const Buffers& bb, const uint32_t seed
   // 64-square 2x4 group lost 13.4%. 128-square groups of sixteen 2x2-tile warps lost 2.4% on the 2060 SUPER and of
   // four 4x4-tile warps ran 22 times slower.
   constexpr int wide = 2 * kPearlTensorBlock;
-  if (mom::nvidia::compute_capability(q.get_device()) == 75 && m % wide == 0 && n % wide == 0)
+  const int sm = mom::nvidia::compute_capability(q.get_device());
+  if (sm == 75 && m % wide == 0 && n % wide == 0)
     return search_tensor_shape<4, 2, false, true, wide>(q, bb, seed, m, n, k, rank, dbg);
+  // Pascal DP4A (SM 6.1): four warps of 4x4 tiles cover a 128-square group, so each shared slice feeds four
+  // tiles per warp instead of two. GTX 1080 Ti against the 64-square 2x2 group: 12.82 vs 11.06 TH/s at 131072
+  // square K4096 and 11.52 vs 10.08 at 16384 square K8192 (rank 128); 128-square 4x2 and 2x4 groups gave
+  // 10.70 and 10.40 at K8192.
+  if (sm == 61 && m % wide == 0 && n % wide == 0)
+    return search_tensor_shape<4, 4, false, false, wide>(q, bb, seed, m, n, k, rank, dbg);
 #endif
   search_tensor_shape<2, 2>(q, bb, seed, m, n, k, rank, dbg);
 }

@@ -87,7 +87,9 @@ test.describe("NVIDIA Tensor Core deferred JIT lowering", () => {
     const selector = extractCppBlock(tensor, "static void search_tensor(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m,");
     assert.match(selector, /if \(dot_only\)\s+return search_tensor_shape<2, 2, true>\(/);
     // Turing selects its 128-square group by architecture, not by board name.
-    assert.match(selector, /constexpr int wide = 2 \* kPearlTensorBlock;\s+if \(mom::nvidia::compute_capability\(q\.get_device\(\)\) == 75 && m % wide == 0 && n % wide == 0\)\s+return search_tensor_shape<4, 2, false, true, wide>\(q, bb, seed, m, n, k, rank, dbg\);/);
+    assert.match(selector, /constexpr int wide = 2 \* kPearlTensorBlock;\s+const int sm = mom::nvidia::compute_capability\(q\.get_device\(\)\);\s+if \(sm == 75 && m % wide == 0 && n % wide == 0\)\s+return search_tensor_shape<4, 2, false, true, wide>\(q, bb, seed, m, n, k, rank, dbg\);/);
+    // Pascal DP4A selects its register-blocked 128-square group by architecture as well.
+    assert.match(selector, /if \(sm == 61 && m % wide == 0 && n % wide == 0\)\s+return search_tensor_shape<4, 4, false, false, wide>\(q, bb, seed, m, n, k, rank, dbg\);/);
     assert.ok(!selector.includes("get_info<sycl::info::device::name>"));
     assert.ok(selector.includes("search_tensor_shape<2, 2>(q, bb, seed, m, n, k, rank, dbg);"));
     assert.ok(kernel.includes("const bool s8 = !DotOnly && mom::nvidia::wmma_s8_target();"));
