@@ -77,12 +77,15 @@ template <typename Kernel> struct C30Simd16 {
 #endif
 
 // Every device but Battlemage (above) launches the kernel as written, and so does Battlemage when `battlemage_simd16`
-// is false.
-template <typename Kernel>
+// is false. Linux Alchemist takes SIMD16 for the recovery alone (AlchemistSimd16): Arc A770 nonce recovery 80 -> 66 ms
+// per graph, while its dense trim rounds measure 296 ms at the compiler's width and 299 ms at SIMD16.
+template <bool AlchemistSimd16 = false, typename Kernel>
 void c30_parallel_for(const sycl::queue& queue, sycl::handler& handler, const sycl::nd_range<1>& range,
                       const Kernel& kernel, const bool battlemage_simd16 = true) {
 #if defined(MOM_C30_INTEL_LARGE_GRF)
-  if (mom_env_flag("MOM_C30_SIMD16").value_or(battlemage_simd16 && mom_is_bmg_g21(queue.get_device())))
+  const sycl::device device = queue.get_device();
+  if (mom_env_flag("MOM_C30_SIMD16")
+          .value_or((battlemage_simd16 && mom_is_bmg_g21(device)) || (AlchemistSimd16 && mom_is_linux_alchemist(device))))
     return handler.parallel_for(range, C30Simd16<Kernel>{kernel});
 #else
   (void)queue;
@@ -487,7 +490,7 @@ sycl::event c30_recover_impl(sycl::queue& queue, const mom_c30::host::SipKey key
   constexpr std::size_t block_count = 1ull << (mom_c30::kEdgeBits - 6u);
   return queue.submit([&](sycl::handler& handler) {
     sycl::local_accessor<std::uint32_t, 1> table{sycl::range<1>{C30_RECOVER_TABLE_SIZE}, handler};
-    c30_parallel_for(queue, handler, sycl::nd_range<1>{sycl::range<1>{block_count}, sycl::range<1>{local_size}},
+    c30_parallel_for<true>(queue, handler, sycl::nd_range<1>{sycl::range<1>{block_count}, sycl::range<1>{local_size}},
                      [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
       const std::uint32_t lane = item.get_local_id(0);
       for (std::uint32_t slot = lane; slot < C30_RECOVER_TABLE_SIZE; slot += local_size) table[slot] = 0;

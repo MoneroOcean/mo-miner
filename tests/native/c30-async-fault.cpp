@@ -141,8 +141,10 @@ static bool verify(SipKey, const std::array<std::uint32_t, kProofSize>& edges) {
 }
 }
 namespace mom_c30 {
-constexpr unsigned kDefaultTrimRounds = 384, kBattlemageTrimRounds = 256, kDefaultSparseTrimStart = 64;
+constexpr unsigned kDefaultTrimRounds = 384, kBattlemageTrimRounds = 256, kAlchemistTrimRounds = 256,
+                   kDefaultSparseTrimStart = 64;
 static bool mom_is_bmg_g21(const sycl::device&) { return false; }
+static bool mom_is_linux_alchemist(const sycl::device&) { return false; }
 constexpr unsigned kSeedBucketStride = 1, kTrimBucketStride = 1, kLowMemoryTrimBucketStride = 1;
 constexpr unsigned kMaxHostEdges = 64;
 template <typename T> struct EdgeBuffer {
