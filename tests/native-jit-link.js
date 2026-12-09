@@ -172,21 +172,37 @@ test.describe("Native application-library load boundary", { skip: process.platfo
     const run = spawnSync(executable, [], { encoding: "utf8", timeout: 5000 });
     assert.equal(run.status, 0, run.stderr);
   });
-  const allowed = [ "<self>", "libcuda.so.1", "libnvidia-ptxjitcompiler.so.1", "libnvidia-ml.so.1" ];
+  // Driver identities are name families: the unversioned name and any digits-only version groups qualify.
+  const allowed = [ "<self>", "libcuda.so.1", "libcuda.so", "libcuda.so.2", "libcuda.so.1.1", "libnvidia-ptxjitcompiler.so.1",
+    "libnvidia-ptxjitcompiler.so.2", "libnvidia-ml.so.1", "libnvidia-ml.so", "libnvidia-ml.so.2" ];
   const denied = [ "", "libhsa-amd-aqlprofile64.so", "libhiprtc.so.7", "libamd_comgr.so.3", "libamdhip64.so.7", "libLLVM.so.21",
-    "mom.node", "/tmp/libcuda.so.1", "../libcuda.so.1", "libcuda.so", "libcuda.so.1.extra", "libCUDA.so.1",
-    "/tmp/libnvidia-ml.so.1", "libnvidia-ml.so" ];
+    "mom.node", "/tmp/libcuda.so.1", "../libcuda.so.1", "/usr/lib/x86_64-linux-gnu/libcuda.so.1", "libcuda.so.1.extra",
+    "libCUDA.so.1", "libcuda.so.1x", "libcudaX.so.1", "libcuda.so.", "libcuda.so..1", "libcuda.so.1234567890",
+    "libcuda.so.-1", "libcuda.so.1/x", "libcuda.so.1\n", "/tmp/libnvidia-ml.so.1", "libnvidia-ml.so.1a" ];
   for (const name of [ ...allowed, ...denied ]) {
     test(`${JSON.stringify(name)} is ${allowed.includes(name) ? "forwarded unchanged" : "rejected before loader access"}`, () => {
       const result = spawnSync(files.executable, [ name, allowed.includes(name) ? "allowed" : "denied" ], { encoding: "utf8", timeout: 5000 });
       assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout, "");
     });
   }
+  test("WSL's DXG thunk is refused on native Linux even when ROCr is asked for DXG", (t) => {
+    if (fs.existsSync("/dev/dxg")) { t.skip("this host is a WSL guest"); return; }
+    for (const name of [ "librocdxg.so", "librocdxg.so.1", "librocdxg.so.2", "/opt/rocm-host/lib/librocdxg.so",
+      "/opt/rocm-7.2.0/lib/librocdxg.so.1", "/usr/lib/x86_64-linux-gnu/librocdxg.so.1.2.2" ]) {
+      for (const dxg of [ undefined, "1" ]) {
+        const result = spawnSync(files.executable, [ name, "denied" ],
+          { encoding: "utf8", timeout: 5000, env: { ...process.env, HSA_ENABLE_DXG_DETECTION: dxg }});
+        assert.equal(result.status, 0, `${name} HSA_ENABLE_DXG_DETECTION=${dxg}: ${result.stderr}`);
+      }
+    }
+  });
   test.describe("Level Zero system GPU driver identities", () => {
-    const intel = [ "libze_intel_gpu.so.1", "libze_intel_gpu_legacy1.so.1" ];
+    const intel = [ "libze_intel_gpu.so.1", "libze_intel_gpu_legacy1.so.1", "libze_intel_gpu.so", "libze_intel_gpu.so.2",
+      "libze_intel_gpu_legacy2.so.1" ];
     for (const name of [ ...intel, "libze_loader.so.1", "libze_intel_npu.so.1", "libze_intel_vpu.so.1",
-      "libze_intel_gpu.so", "libze_intel_gpu.so.1.extra", "libZE_intel_gpu.so.1", "/tmp/libze_intel_gpu.so.1",
-      "../libze_intel_gpu.so.1", "/usr/lib/libze_intel_gpu.so.1", "libur_adapter_level_zero.so.0" ]) {
+      "libze_intel_gpu.so.1.extra", "libZE_intel_gpu.so.1", "/tmp/libze_intel_gpu.so.1", "libze_intel_gpu_legacy.so.1",
+      "libze_intel_gpu_legacyX.so.1", "../libze_intel_gpu.so.1", "/usr/lib/libze_intel_gpu.so.1",
+      "libur_adapter_level_zero.so.0" ]) {
       test(`${name} is ${intel.includes(name) ? "forwarded unchanged" : "rejected"}`, () => {
         const result = spawnSync(files.executable, [ name, intel.includes(name) ? "allowed" : "denied" ], { encoding: "utf8", timeout: 5000 });
         assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout, "");
@@ -195,7 +211,8 @@ test.describe("Native application-library load boundary", { skip: process.platfo
   });
   test.describe("OpenCL system GPU ICD identities", () => {
     const drivers = [ "libigdrcl.so", "libigdrcl_legacy1.so", "libnvidia-opencl.so.1",
-      "libamdocl64.so", "libamdocl64.so.2", "libRusticlOpenCL.so.1" ];
+      "libamdocl64.so", "libamdocl64.so.2", "libRusticlOpenCL.so.1", "libamdocl64.so.3", "libigdrcl.so.2",
+      "libigdrcl_legacy2.so", "libnvidia-opencl.so.2", "libRusticlOpenCL.so.2" ];
     for (const name of drivers) {
       test(`${name} supports SONAME and OS-library ICD registry paths`, () => {
         for (const prefix of [ "", "/usr/lib/x86_64-linux-gnu/intel-opencl/", "/usr/lib64/", "/lib/", "/lib64/" ]) {
@@ -207,7 +224,8 @@ test.describe("Native application-library load boundary", { skip: process.platfo
     for (const name of [ "/tmp/libigdrcl.so", "../libigdrcl.so", "/opt/sdk/libigdrcl.so",
       "/usr/lib/../tmp/libigdrcl.so", "/usr/lib/./libigdrcl.so", "/usr/lib//libigdrcl.so",
       "/usr/lib/a\n/libigdrcl.so", "/usr/lib/a\\b/libigdrcl.so",
-      "libigdrcl.so.extra", "libIGDRCL.so", "libOpenCL.so.1", "libintelocl.so",
+      "libigdrcl.so.extra", "libIGDRCL.so", "libOpenCL.so.1", "libintelocl.so", "libamdocl64.so.3x", "libigdrcl_legacyX.so",
+      "/usr/lib/x86_64-linux-gnu/libamdocl64.so.3x",
       "libur_adapter_opencl.so.0", "/usr/lib/libLLVM.so.21" ]) {
       test(`${name} cannot turn the ICD exception into an application/plugin loader`, () => {
         const result = spawnSync(files.executable, [ name, "denied" ], { encoding: "utf8", timeout: 5000 });
@@ -436,6 +454,58 @@ test.describe("Native process-wide compiler gate", { skip: process.platform === 
       "tools/probe-native-ptx.js", "tools/probe-native-hiprtc.js" ]) {
       assert.match(fs.readFileSync(path.join(__dirname, file), "utf8"), /runtime\/compiler-gate\.cpp/);
     }
+  });
+});
+
+test.describe("Driver name families of the loader boundary", { skip: process.platform === "win32" }, () => {
+  const files = { directory: "", executable: "" };
+  test.before(() => {
+    files.directory = fs.mkdtempSync(path.join(os.tmpdir(), "mom-driver-family-"));
+    files.executable = path.join(files.directory, "family");
+    const result = spawnSync(process.env["CXX"] || "c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+      path.join(__dirname, "native/driver-family.cpp"), "-o", files.executable ], { encoding: "utf8", timeout: 60000 });
+    assert.equal(result.status, 0, result.stderr);
+  });
+  test.after(() => { if (files.directory) { fs.rmSync(files.directory, { recursive: true, force: true }); } });
+  /** @param {string[]} args */
+  const run = (...args) => {
+    const result = spawnSync(files.executable, args, { encoding: "utf8", timeout: 5000 });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim().split("\n");
+  };
+  test("each family admits its unversioned and digit-versioned names, and nothing else", () => {
+    /** @type {Array<[string, string]>} */
+    const cases = [
+      [ "libcuda.so.1", "libcuda" ], [ "libcuda.so", "libcuda" ], [ "libcuda.so.2", "libcuda" ], [ "libcuda.so.1.1", "libcuda" ],
+      [ "libnvidia-ml.so.1", "libnvidia-ml" ], [ "libnvidia-ptxjitcompiler.so.1", "libnvidia-ptxjitcompiler" ],
+      [ "libze_intel_gpu.so.1", "libze_intel_gpu" ], [ "libze_intel_gpu_legacy1.so.1", "libze_intel_gpu_legacy" ],
+      [ "libigdrcl.so", "libigdrcl" ], [ "libigdrcl_legacy1.so", "libigdrcl_legacy" ], [ "libamdocl64.so.3", "libamdocl64" ],
+      [ "libnvidia-opencl.so.1", "libnvidia-opencl" ], [ "libRusticlOpenCL.so.1", "libRusticlOpenCL" ],
+      [ "librocdxg.so", "librocdxg" ], [ "librocdxg.so.1.2.2", "librocdxg" ], [ "librocdxg.so.2", "librocdxg" ],
+      [ "libcuda.so.1x", "-" ], [ "libcudaX.so.1", "-" ], [ "libcuda.so.", "-" ], [ "libcuda.so..1", "-" ],
+      [ "libcuda.so.1234567890", "-" ], [ "libcuda.so.123456789", "libcuda" ], [ "libcuda.so.1.", "-" ],
+      [ "libze_intel_gpu_legacy.so.1", "-" ], [ "libigdrcl_legacy1234567890.so", "-" ], [ "librocdxg.so.1.2.2-dev", "-" ],
+      [ "librocdxg", "-" ], [ "libze_loader.so.1", "-" ], [ "libamdhip64.so.7", "-" ], [ "xlibcuda.so.1", "-" ],
+    ];
+    assert.deepEqual(run("match", ...cases.map(([ name ]) => name)), cases.map(([ , family ]) => family));
+    // The JavaScript matcher (helper/gpu-detect.js) gives the same answer for every case.
+    const { driverFamily } = require("../helper/gpu-detect");
+    for (const [ name, family ] of cases) { assert.equal(driverFamily(name)?.prefix ?? "-", family, name); }
+  });
+  test("versions order numerically, and a directory yields the requested name, else its newest family member", (t) => {
+    assert.deepEqual(run("compare", "librocdxg.so.1.2.2", "librocdxg.so.1"), [ "1" ]);
+    assert.deepEqual(run("compare", "librocdxg.so.10", "librocdxg.so.9"), [ "1" ]);
+    assert.deepEqual(run("compare", "/opt/rocm-7.9.1/lib", "/opt/rocm-7.10.0/lib"), [ "-1" ]);
+    assert.deepEqual(run("compare", "libcuda.so.1", "libcuda.so.1"), [ "0" ]);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-driver-dir-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    for (const name of [ "librocdxg.so.1", "librocdxg.so.1.2.2", "librocdxg.so.10x", "librocdxg.so.9", "libcuda.so.1.1" ]) {
+      fs.writeFileSync(path.join(root, name), "");
+    }
+    assert.deepEqual(run("pick", root, "librocdxg.so"), [ path.join(root, "librocdxg.so.9") ]);
+    assert.deepEqual(run("pick", root, "librocdxg.so.1"), [ path.join(root, "librocdxg.so.1") ]);
+    assert.deepEqual(run("pick", root, "libcuda.so.1"), [ path.join(root, "libcuda.so.1.1") ]);
+    assert.deepEqual(run("pick", root, "libnvidia-ml.so.1"), [ "-" ]);
   });
 });
 

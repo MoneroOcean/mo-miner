@@ -235,6 +235,12 @@ static void update_str2dev(const bool verbose = false) try {
       return number != 0 && number != selected_gpu;
     });
   }
+  // A selected vendor without a usable GPU would otherwise look like a CPU-only host. That includes a GPU newer than
+  // the bundled runtime (ROCr skips an ISA it does not know), so name what to check instead of staying silent.
+  if (verbose && (backend == "amd" || backend == "nvidia" || backend == "intel" || backend == "intel_igpu") &&
+      std::none_of(str2dev.begin(), str2dev.end(), [](const auto& pair) { return pair.second.is_gpu(); }))
+    std::cout << "No " << backend << " GPU found: check its driver, or update MoM if the GPU is newer than this release"
+              << std::endl;
   if (verbose)
     for (const auto& pair : str2dev) {
       std::cout << pair.first << ": " << pair.second.get_info<sycl::info::device::name>() << " via "

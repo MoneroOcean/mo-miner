@@ -3,6 +3,7 @@
 const path = require("node:path");
 const fs = require("node:fs");
 const { StringDecoder } = require("node:string_decoder");
+const { driverFamily, isDriverRoot } = require("../helper/gpu-detect");
 
 /** Admit a regular ar signature (not thin) without loading its potentially huge payload.
  * Members, Windows import libraries and provenance remain separate build/link audits.
@@ -15,24 +16,30 @@ function isStaticArchive(file) {
   } finally { fs.closeSync(fd); }
 }
 const systemLibrary = /^(lib(c|m|dl|pthread|rt)\.so\.[0-9]+|ld-linux[^/]*\.so\.[0-9]+)$/;
-// Explicit observed driver SONAMEs only: enabling CUDA never admits cudart/NVRTC/LLVM SOs.
-const cudaDriverLibrary = /^(libcuda\.so\.1|libnvidia-ptxjitcompiler\.so\.1|libnvidia-ml\.so\.1)$/;
-const levelZeroDriverLibrary = /^libze_intel_gpu(?:_legacy1)?\.so\.1$/;
-const openclDriverLibrary = /^(libigdrcl(?:_legacy1)?\.so|libnvidia-opencl\.so\.1|libamdocl64\.so(?:\.2)?|libRusticlOpenCL\.so\.1)$/;
+// System GPU driver identities are the loader boundary's name families (runtime/driver-library.cpp, mirrored in
+// helper/gpu-detect.js): an unversioned name or digit-only version groups, so enabling CUDA admits libcuda.so.N but
+// never cudart, NVRTC or LLVM. WSL2's DXG thunk never loads on these native lanes.
+/** @param {string} name @returns {"cuda" | "levelZero" | "opencl" | ""} */
+const driverClass = (name) => {
+  const family = driverFamily(name);
+  if (!family || family.kind === "wsl") { return ""; }
+  return family.kind === "icd" ? "opencl" : family.prefix.startsWith("libze_") ? "levelZero" : "cuda";
+};
 
 /** Known system GPU entrypoints, not loaders, application SDKs or arbitrary compiler libraries.
  * @param {string} name */
-const isGpuDriver = (name) => cudaDriverLibrary.test(name) || levelZeroDriverLibrary.test(name) || openclDriverLibrary.test(name);
+const isGpuDriver = (name) => driverClass(name) !== "";
 
 /** @typedef {{cudaDriver?: boolean, levelZeroDriver?: boolean, openclDriver?: boolean}} DriverOptions */
 /** @param {string} name @param {DriverOptions} options */
-const allowedLibrary = (name, options) => systemLibrary.test(name) || (options.cudaDriver === true && cudaDriverLibrary.test(name)) ||
-  (options.levelZeroDriver === true && levelZeroDriverLibrary.test(name)) || (options.openclDriver === true && openclDriverLibrary.test(name));
+const allowedLibrary = (name, options) => systemLibrary.test(name) || (options.cudaDriver === true && driverClass(name) === "cuda") ||
+  (options.levelZeroDriver === true && driverClass(name) === "levelZero") || (options.openclDriver === true && driverClass(name) === "opencl");
 
-/** Match the native ICD guard's normalized OS library paths, not arbitrary ICD environment paths.
+/** Match the native ICD guard's normalized OS library paths, not arbitrary ICD environment paths; the loader boundary's
+ * own driver roots (for example /opt/rocm/lib) also qualify when it searches for a driver the system loader missed.
  * Driver-transitive application/compiler dependencies still require separate provenance evidence.
  * @param {string} file */
-const systemOpenclPath = (file) => /^(?:\/usr)?\/lib(?:64)?\//.test(file) &&
+const systemOpenclPath = (file) => (/^(?:\/usr)?\/lib(?:64)?\//.test(file) || isDriverRoot(path.posix.dirname(file))) &&
   !Array.from(file).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127 || char === "\\") &&
   file.split("/").slice(1).every((part) => part !== "" && part !== "." && part !== "..");
 
@@ -165,7 +172,7 @@ function auditNativeTrace(trace, executable, processes = 1, options = {}) {
   if (!Number.isSafeInteger(processes) || processes < 1 || launches.length !== processes ||
       /\bexecveat\(/.test(trace) || (trace.match(/\bexecve\(/g) || []).length !== processes || launches.some((file) => file !== executable) ||
       opened.some((file) => file.includes("\\")) || libraries.some((file) => !allowedLibrary(path.basename(file), options) ||
-        (openclDriverLibrary.test(path.basename(file)) && !systemOpenclPath(file)))) {
+        (driverClass(path.basename(file)) === "opencl" && !systemOpenclPath(file)))) {
     throw new Error("Native syscall trace attempted an external runtime/compiler or unexpected worker launch");
   }
 }

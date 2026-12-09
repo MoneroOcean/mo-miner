@@ -2664,6 +2664,10 @@ int main() {
         [ "NVIDIA and AMD", [ nvidia, [ "0000:0a:00.0", "0x1002", "0x7590" ]], "" ],
         [ "an unknown GPU", [[ "0000:05:00.0", "0x9999", "0x0001" ]], "opencl" ],
         [ "an Intel audio device", [[ "0000:00:1f.3", "0x8086", "0x7ad0", "0x040300" ]], "" ],
+        // WSL2 GPU-PV placeholders (Salad RX 7800 XT host with its CPU's iGPU): Microsoft functions, not GPUs.
+        [ "WSL2 GPU-PV placeholders", [[ "3896:00:00.0", "0x1414", "0x008e", "0x030200" ],
+          [ "7792:00:00.0", "0x1414", "0x008e", "0x030200" ]], "" ],
+        [ "NVIDIA with Hyper-V video", [ nvidia, [ "0000:00:08.0", "0x1414", "0x5353" ]], "nvidia" ],
       ];
       t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
       for (const [ name, devices, expected ] of cases) {
@@ -2678,6 +2682,94 @@ int main() {
         assert.equal(detectGpuBackend(displayAdapters(root)), expected, name);
       }
       assert.deepEqual(displayAdapters(path.join(fixture, "missing")), []);
+    });
+
+    test("standalone backend detection falls back to a WSL GPU only without a vendor PCI GPU", () => {
+      const { detectGpuBackend, requestWslRocdxg, wslGpuBackend } = require("../helper/gpu-detect");
+      const linux = process.platform === "linux";
+      // A fake filesystem holding exactly these files (directories are implied).
+      const host = (/** @type {string[]} */ ...files) => ({
+        exists: (/** @type {string} */ file) => files.some((entry) => entry === file || entry.startsWith(file + "/")),
+        list: (/** @type {string} */ directory) => [ ...new Set(files.filter((entry) => entry.startsWith(directory + "/"))
+          .map((entry) => entry.slice(directory.length + 1).split("/")[0] ?? "")) ],
+      });
+      const dxg = "/dev/dxg", dxgOn = { HSA_ENABLE_DXG_DETECTION: "1" };
+      /** @type {Array<[string, string[], NodeJS.ProcessEnv, string]>} */
+      const layouts = [
+        // Salad's AMD containers: the host's ROCm mapped as /opt/rocm-host, the DXG request set by the image.
+        [ "Salad AMD", [ dxg, "/opt/rocm-host/lib/librocdxg.so", "/opt/rocm-host/lib/librocdxg.so.1",
+          "/opt/rocm-host/lib/librocdxg.so.1.2.2" ], dxgOn, "amd" ],
+        [ "Salad AMD without the request", [ dxg, "/opt/rocm-host/lib/librocdxg.so" ], {}, "amd" ],
+        [ "WSL distro, versioned ROCm only", [ dxg, "/opt/rocm-7.2.0/lib/librocdxg.so.1" ], {}, "amd" ],
+        [ "Debian packaging", [ dxg, "/usr/lib/x86_64-linux-gnu/librocdxg.so.1.2.2",
+          "/usr/lib/x86_64-linux-gnu/librocdxg.so.1" ], {}, "amd" ],
+        [ "a future SONAME only", [ dxg, "/opt/rocm/lib/librocdxg.so.2" ], {}, "amd" ],
+        [ "NVIDIA, WSL distro", [ dxg, "/usr/lib/wsl/lib/libcuda.so.1" ], {}, "nvidia" ],
+        // Salad's NVIDIA containers have no /usr/lib/wsl/lib: the container runtime copies libcuda.
+        [ "NVIDIA, system directory", [ dxg, "/usr/lib/x86_64-linux-gnu/libcuda.so.1",
+          "/usr/lib/wsl/drivers/nv_dispsi.inf_amd64_c04e95b1b45b2592/nvcuda.dll" ], {}, "nvidia" ],
+        [ "NVIDIA, driver store only", [ dxg, "/usr/lib/wsl/drivers/nv_dispsi.inf_amd64_c04e95b1b45b2592/libcuda.so.1.1" ],
+          {}, "nvidia" ],
+        [ "NVIDIA, container runtime lib64", [ dxg, "/usr/local/nvidia/lib64/libcuda.so.1" ], {}, "nvidia" ],
+        [ "a DXG request without AMD's thunk", [ dxg, "/usr/lib/x86_64-linux-gnu/libcuda.so.1" ], dxgOn, "nvidia" ],
+        [ "both stacks", [ dxg, "/opt/rocm-host/lib/librocdxg.so", "/usr/lib/x86_64-linux-gnu/libcuda.so.1" ], {}, "" ],
+        [ "both stacks, DXG requested", [ dxg, "/opt/rocm-host/lib/librocdxg.so", "/usr/lib/x86_64-linux-gnu/libcuda.so.1" ],
+          dxgOn, "amd" ],
+        [ "no stack, DXG requested", [ dxg ], dxgOn, "amd" ],
+        [ "no stack", [ dxg ], {}, "" ],
+        [ "DXG explicitly off", [ dxg ], { HSA_ENABLE_DXG_DETECTION: "0" }, "" ],
+        // Not identities: other names, non-version /opt/rocm-* directories, files below a root's own directory.
+        [ "look-alikes", [ dxg, "/opt/rocm-evil/lib/librocdxg.so", "/usr/lib/wsl/lib/librocdxg.so.1x",
+          "/opt/rocm-7.2.0/lib/plugins/librocdxg.so", "/usr/lib/libcuda.so.1.extra", "/opt/libcuda.so.1" ], {}, "" ],
+        // Native Linux has no /dev/dxg: nothing changes, whatever libraries or requests are present.
+        [ "native Linux", [ "/opt/rocm/lib/librocdxg.so", "/usr/lib/x86_64-linux-gnu/libcuda.so.1" ], dxgOn, "" ],
+      ];
+      for (const [ name, files, env, expected ] of layouts) {
+        assert.equal(wslGpuBackend(env, host(...files)), linux ? expected : "", name);
+      }
+      // AMD on a WSL2 host with the thunk asks the bundled ROCr for DXG; anything else leaves the environment alone.
+      /** @param {NodeJS.ProcessEnv} env @param {string[]} files */
+      const requested = (env, ...files) => { const copy = { ...env }; requestWslRocdxg(copy, host(...files)); return copy; };
+      assert.deepEqual(requested({ MOM_GPU_BACKEND: "amd" }, dxg, "/opt/rocm-7.2.0/lib/librocdxg.so.1"),
+        { MOM_GPU_BACKEND: "amd", ...(linux ? dxgOn : {}) });
+      for (const [ env, files ] of /** @type {Array<[NodeJS.ProcessEnv, string[]]>} */ ([
+        [{ MOM_GPU_BACKEND: "amd", HSA_ENABLE_DXG_DETECTION: "0" }, [ dxg, "/opt/rocm-host/lib/librocdxg.so" ]],
+        [{ MOM_GPU_BACKEND: "nvidia" }, [ dxg, "/opt/rocm-host/lib/librocdxg.so" ]],
+        [{}, [ dxg, "/opt/rocm-host/lib/librocdxg.so" ]],
+        [{ MOM_GPU_BACKEND: "amd" }, [ dxg ]],
+        [{ MOM_GPU_BACKEND: "amd" }, [ "/opt/rocm-host/lib/librocdxg.so" ]],
+      ])) {
+        assert.deepEqual(requested(env, ...files), env);
+      }
+      // A PCI GPU always wins; the WSL result only fills an empty adapter list. WSL2 shows each host GPU as a
+      // Microsoft 1414:008e placeholder, whatever its vendor or generation, so no device list is involved.
+      assert.equal(detectGpuBackend([], "amd"), "amd");
+      const placeholders = [{ vendor: 0x1414, device: 0x008e, bus: 0 }, { vendor: 0x1414, device: 0x008e, bus: 0 }];
+      assert.equal(detectGpuBackend(placeholders, "amd"), "amd");
+      assert.equal(detectGpuBackend(placeholders, "nvidia"), "nvidia");
+      assert.equal(detectGpuBackend([{ vendor: 0x1414, device: 0xffff, bus: 0 }], "nvidia"), "nvidia");
+      assert.equal(detectGpuBackend([{ vendor: 0x1af4, device: 0x1050, bus: 0 }], "amd"), "amd");
+      assert.equal(detectGpuBackend([{ vendor: 0x10de, device: 0x2d04, bus: 1 }], "amd"), "nvidia");
+      assert.equal(detectGpuBackend([{ vendor: 0x8086, device: 0x4c8a, bus: 0 }], "amd"), "");
+    });
+
+    test("the JavaScript driver families and roots are the native loader boundary's", () => {
+      const { driverFamilies, driverRoots } = require("../helper/gpu-detect");
+      const loader = fs.readFileSync(path.join(__dirname, "../runtime/driver-library.cpp"), "utf8");
+      const table = loader.slice(loader.indexOf("static const DriverFamily driverFamilies[] = {"));
+      const families = [ ...table.slice(0, table.indexOf("};")).matchAll(/\{"([^"]+)", (true|false), DriverKind::(\w+)\}/g) ]
+        .map((match) => ({ prefix: match[1], numbered: match[2] === "true", kind: match[3] }));
+      assert.deepEqual(families, driverFamilies);
+      const roots = loader.slice(loader.indexOf("static const char* const driverRoots[] = {"));
+      assert.deepEqual([ ...roots.slice(0, roots.indexOf("};")).matchAll(/"([^"]+)"/g) ].map((match) => match[1]), driverRoots);
+      // The pattern-only root check (for traces) expands the wildcards exactly as the loader's directory scan does.
+      const { isDriverRoot } = require("../helper/gpu-detect");
+      for (const directory of [ "/opt/rocm/lib", "/opt/rocm-7.2.0/lib", "/opt/rocm-7/lib", "/usr/local/nvidia/lib64",
+        "/usr/lib/wsl/drivers/nv_dispsi.inf_amd64_c04e95b1b45b2592", "/usr/lib" ]) { assert.equal(isDriverRoot(directory), true, directory); }
+      for (const directory of [ "/opt/rocm-evil/lib", "/opt/rocm-7.2.0/lib/x", "/opt/rocm-/lib", "/usr/lib/wsl/drivers/..",
+        "/usr/lib/wsl/drivers/.hidden", "/usr/lib/wsl/drivers/a/b", "/usr/lib/wsl/drivers", "/tmp", "/usr/lib/" ]) {
+        assert.equal(isDriverRoot(directory), false, directory);
+      }
     });
 
     test("GPU backend and compiler policy boundaries reject prefixes and coercive objects", (t) => {
@@ -4854,6 +4946,16 @@ int main(int argc, char** argv) {
       assert.equal(policy.selection("karlsenhashv2", "nvidia", "linux", 120).key, "acpp-cuda");
       assert.equal(policy.selection("fishhash", "nvidia", "win32", 120).key, "acpp-cuda");
       assert.equal(policy.selection("karlsenhashv2", "amd", "win32").key, "acpp-hip");
+    });
+
+    test("an NVIDIA GPU newer than every known SM keeps the modern default worker", () => {
+      for (const sm of [ 121, 130, 200 ]) {
+        for (const platform of /** @type {NodeJS.Platform[]} */ ([ "linux", "win32" ])) {
+          assert.equal(policy.selection("etchash", "nvidia", platform, sm).key, "dpcpp", `SM${sm} ${platform}`);
+          assert.equal(policy.selection("octopus", "nvidia", platform, sm).backend, "sycl-native", `SM${sm} ${platform}`);
+        }
+        assert.equal(policy.selection("pearlhash", "nvidia", "linux", sm).backend, "native", `SM${sm}`);
+      }
     });
 
     test("NVIDIA capability override selects compatibility paths", () => {

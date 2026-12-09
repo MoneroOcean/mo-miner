@@ -183,6 +183,13 @@ function controllerEntry(repo, application = false) {
     ` else {require(${JSON.stringify(path.join(repo, "tests/reference/native-controller.js"))});}\n`;
 }
 
+// WSL2's DXG thunk (the librocdxg family runtime/driver-library.cpp admits there) finds ROCr's HSA entries with
+// dlsym(RTLD_DEFAULT); a missing one makes it dlopen libhsa-runtime64.so.1 RTLD_GLOBAL, a second, host ROCr. Export
+// the statically linked ROCr's whole public HSA API (hsa_*, including hsa_amd_* and hsa_ext_*), so a newer thunk
+// finds what it needs too. Every defined hsa_* symbol of that archive is declared in its public headers (226 in ROCm
+// 7.1.1), and no other linked archive defines one.
+const wslRocdxgExports = "-Wl,--export-dynamic-symbol=hsa_*";
+
 /** Derive the complete factory set from maintained dispatch declarations, not a parallel list.
  * A real application must link every supported graph and must not inherit a probe's main wrapper.
  * @param {string} source @param {{defaultCompiler?: unknown, flags: string[], links: string[]}} inputs */
@@ -200,7 +207,8 @@ function nativeApplicationGpu(source, inputs) {
   return { factories, definitions: [ "-DMOM_NATIVE_GPU_DEFAULT=" + JSON.stringify(inputs.defaultCompiler),
     ...factories.map((name) => "-DMOM_NATIVE_GPU_" + name.replace("mom_native_gpu_", "").toUpperCase()) ],
   // Driver-only loading is application policy, never an optional SDK manifest setting.
-  linkFlags: [ "-Wl,--wrap=dlopen", "-Wl,--wrap=dlerror", "-Wl,--wrap=dlsym,--wrap=dlvsym", ...factories.map(name => "-Wl,--undefined=" + name) ]};
+  linkFlags: [ "-Wl,--wrap=dlopen", "-Wl,--wrap=dlerror", "-Wl,--wrap=dlsym,--wrap=dlvsym",
+    wslRocdxgExports, ...factories.map(name => "-Wl,--undefined=" + name) ]};
 }
 
 /** Static SYCL runtimes must initialize before regular-priority image registrations. Keep

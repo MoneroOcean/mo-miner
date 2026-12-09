@@ -141,6 +141,11 @@ int main(int argc, char** argv) {
     std::cerr << "unvalidated device admitted\n";
     return 4;
   }
+  if (mode == "verbose" || mode == "verbose-cpu-only") {
+    if (mode == "verbose-cpu-only") sycl::platform::fixtures = {{"OpenCL", {cpu}}};
+    update_str2dev(true);
+    return 0;
+  }
   try {
     update_str2dev();
     for (const auto& [key, device] : str2dev)
@@ -207,6 +212,26 @@ int main(int argc, char** argv) {
       assert.equal(result.stdout, cpu + `gpu1:${expected}\n`);
     });
   }
+
+  test("a selected vendor with no usable GPU says what to check", () => {
+    const message = (/** @type {string} */ backend) =>
+      `No ${backend} GPU found: check its driver, or update MoM if the GPU is newer than this release\n`;
+    for (const backend of [ "amd", "NVIDIA", "intel", "intel_igpu" ]) {
+      const result = run(backend, "verbose-cpu-only");
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, message(backend.toLowerCase()) + "cpu1: CPU via OpenCL\n");
+    }
+    for (const backend of [ "", "opencl" ]) {
+      const result = run(backend, "verbose-cpu-only");
+      assert.equal(result.stdout, "cpu1: CPU via OpenCL\n", backend);
+    }
+    for (const backend of [ "amd", "nvidia" ]) {
+      const result = run(backend, "verbose");
+      assert.equal(result.status, 0, result.stderr);
+      assert.doesNotMatch(result.stdout, /No .* GPU found/);
+      assert.match(result.stdout, /^gpu1: /m);
+    }
+  });
 
   test("vendor metadata failures cannot admit an unverified AMD or NVIDIA device", () => {
     for (const backend of [ "amd", "nvidia" ]) {

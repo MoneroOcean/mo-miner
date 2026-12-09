@@ -191,6 +191,12 @@ static void test_selection() {
       assert(!legacy.primary.data && !legacy.compatibility.data);
     }
   }
+  // A GPU newer than every embedded image (no device list) gets the newest PTX at or below its SM for the driver JIT.
+  for (const int sm : {121, 130, 200, 999}) {
+    const auto future = mom::cuda_images::select("cn-expand", sm, native_profiles,
+        sizeof(native_profiles) / sizeof(native_profiles[0]), lookup);
+    assert(future.primary.data && future.primary.kind == Kind::ptx && future.primary.arch == 80);
+  }
   const auto unknown_sm = mom::cuda_images::select("cn-expand", 0, native_profiles,
       sizeof(native_profiles) / sizeof(native_profiles[0]), lookup);
   assert(!unknown_sm.primary.data && !unknown_sm.compatibility.data);

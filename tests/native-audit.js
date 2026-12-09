@@ -352,6 +352,23 @@ test.describe("Native OpenCL GPU ICD audit boundaries", () => {
   test("OpenCL admission cannot waive the independent Level Zero driver selection", () => {
     assert.throws(() => nativeDependencies("(NEEDED) [libze_intel_gpu.so.1]", { openclDriver: true }), /dependency/);
   });
+  test("driver identities are the loader boundary's name families, versioned or not", () => {
+    for (const [ name, options ] of /** @type {Array<[string, import("../scripts/native-audit").DriverOptions]>} */ ([
+      [ "libcuda.so", { cudaDriver: true }], [ "libcuda.so.2", { cudaDriver: true }], [ "libnvidia-ml.so", { cudaDriver: true }],
+      [ "libze_intel_gpu.so.2", { levelZeroDriver: true }], [ "libze_intel_gpu_legacy2.so.1", { levelZeroDriver: true }],
+      [ "libamdocl64.so.3", { openclDriver: true }], [ "libigdrcl_legacy2.so", { openclDriver: true }],
+    ])) {
+      assert.deepEqual(nativeDependencies(`(NEEDED) [${name}]`, options), [ name ]);
+    }
+    for (const name of [ "libcuda.so.1x", "libcudaX.so.1", "libcuda.so..1", "librocdxg.so.1" ]) {
+      assert.throws(() => nativeDependencies(`(NEEDED) [${name}]`, { cudaDriver: true, levelZeroDriver: true, openclDriver: true }),
+        /dependency/);
+    }
+    // The boundary's own driver roots qualify for an ICD path it found after the system loader missed it.
+    auditNativeTrace(start + open("/opt/rocm/lib/libamdocl64.so"), "/mom", 1, { openclDriver: true });
+    assert.throws(() => auditNativeTrace(start + open("/opt/rocm-evil/lib/libamdocl64.so"), "/mom", 1, { openclDriver: true }),
+      /external runtime/);
+  });
 });
 
 test.describe("Native memory-only JIT include audit", () => {

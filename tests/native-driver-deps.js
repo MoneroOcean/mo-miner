@@ -17,7 +17,8 @@ test.describe("Native system-driver ELF metadata, not application exemptions", (
     assert.equal(isGpuDriver("libstdc++.so.6"), false);
   });
   test("only known GPU entrypoint identities can root a driver report", () => {
-    for (const name of [ "libcuda.so.1", "libze_intel_gpu.so.1", "libigdrcl.so", "libnvidia-opencl.so.1", "libamdocl64.so.2" ]) { assert.equal(isGpuDriver(name), true); }
+    for (const name of [ "libcuda.so.1", "libze_intel_gpu.so.1", "libigdrcl.so", "libnvidia-opencl.so.1", "libamdocl64.so.2",
+      "libcuda.so.2", "libamdocl64.so.3" ]) { assert.equal(isGpuDriver(name), true); }
     for (const name of [ "libOpenCL.so.1", "libLLVM.so.21", "libigc.so.2", "libintelocl.so", "mom.node" ]) { assert.equal(isGpuDriver(name), false); }
   });
   test("missing and truncated readelf output is never interpreted as an empty closure", () => {
