@@ -60,6 +60,11 @@ struct CnGpuCudaExpand {
       if (!rtc.ptx_available()) throw rtc.error;
 #endif
       cuda_check(driver, driver.init(0), "cuInit(cn/gpu)");
+      int driver_version = 0;
+      cuda_check(driver, driver.driver_version(&driver_version), "cuDriverGetVersion(cn/gpu)");
+#if !defined(MOM_EMBEDDED_CUDA_IMAGES)
+      mom::require_nvrtc_driver(rtc, driver_version, "cn/gpu");
+#endif
       device = native_device(queue.get_device());
       int major = 0, minor = 0;
       cuda_check(driver, driver.device_attribute(&major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, device),
@@ -81,7 +86,8 @@ struct CnGpuCudaExpand {
       cuda_check(driver,
                  mom::cuda_load_image_candidates(
                      candidates, &module,
-                     [&](CUmodule* loaded, const void* image) { return driver.module_load(loaded, image); }),
+                     [&](CUmodule* loaded, const void* image) { return driver.module_load(loaded, image); },
+                     driver_version, "cn/gpu"),
                  "cuModuleLoadData(cn/gpu)");
 #else
       const std::string source(

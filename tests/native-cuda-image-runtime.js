@@ -40,6 +40,7 @@ enum {
 };
 extern "C" {
 CUresult cuInit(unsigned);
+CUresult cuDriverGetVersion(int*);
 CUresult cuDeviceGetAttribute(int*, CUdevice_attribute, CUdevice);
 CUresult cuDevicePrimaryCtxRetain(CUcontext*, CUdevice);
 CUresult cuDevicePrimaryCtxRelease(CUdevice);
@@ -202,6 +203,8 @@ static void test_selection() {
   assert(!unknown_sm.primary.data && !unknown_sm.compatibility.data);
 }
 
+static constexpr int kDriver = 13030;
+
 static void test_loader_retries() {
   const Candidates candidates{
     Blob{"primary", 7, Kind::cubin, 90}, Blob{"compatibility", 12, Kind::ptx, 86}};
@@ -222,7 +225,7 @@ static void test_loader_retries() {
           assert(*output == nullptr);
           *output = fakeModule(3);
           return static_cast<CUresult>(CUDA_SUCCESS);
-        });
+        }, kDriver, "test");
     assert(status == CUDA_SUCCESS && calls == 2 && module == fakeModule(3));
   }
 
@@ -236,7 +239,7 @@ static void test_loader_retries() {
           ++calls;
           *output = fakeModule(8);
           return error;
-        });
+        }, kDriver, "test");
     assert(status == error && calls == 1 && module == nullptr);
   }
 
@@ -248,7 +251,7 @@ static void test_loader_retries() {
         assert(image == candidates.primary.data);
         *output = fakeModule(4);
         return CUDA_SUCCESS;
-      });
+      }, kDriver, "test");
   assert(success == CUDA_SUCCESS && calls == 1 && module == fakeModule(4));
 
   const Candidates second_only{Blob{}, Blob{"only", 4, Kind::ptx, 80}};
@@ -258,14 +261,68 @@ static void test_loader_retries() {
         ++calls;
         assert(image == second_only.compatibility.data);
         return CUDA_SUCCESS;
-      });
+      }, kDriver, "test");
   assert(fallback == CUDA_SUCCESS && calls == 1);
   module = fakeModule(7);
   assert(mom::cuda_load_image_candidates(Candidates{}, &module,
-      [&](CUmodule*, const void*) { assert(false); return CUDA_SUCCESS; }) == CUDA_ERROR_INVALID_IMAGE);
+      [&](CUmodule*, const void*) { assert(false); return CUDA_SUCCESS; }, kDriver, "test") ==
+      CUDA_ERROR_INVALID_IMAGE);
   assert(module == nullptr);
   assert(mom::cuda_load_image_candidates(candidates, nullptr,
-      [&](CUmodule*, const void*) { assert(false); return CUDA_SUCCESS; }) == CUDA_ERROR_INVALID_VALUE);
+      [&](CUmodule*, const void*) { assert(false); return CUDA_SUCCESS; }, kDriver, "test") ==
+      CUDA_ERROR_INVALID_VALUE);
+}
+
+// CUDA 12 CUBINs (ELF OS/ABI 0x33, ABI version 7) load on any driver; CUDA 13 ones (0x41, version 8) need a CUDA 13
+// driver and are skipped below it for the next candidate. Short or foreign input keeps loading as before.
+static std::string elf_ident(unsigned char osabi, unsigned char version) {
+  std::string image("\x7f" "ELF\x02\x01\x01", 7);
+  image += static_cast<char>(osabi);
+  image += static_cast<char>(version);
+  image.resize(64, '\0');
+  return image;
+}
+
+static void test_driver_floor() {
+  const std::string cuda12 = elf_ident(0x33, 7), cuda13 = elf_ident(0x41, 8), ptx = ".version 9.2\n.target sm_86\n";
+  assert(mom::cuda_image_major(cuda12.data(), cuda12.size()) == 0);
+  assert(mom::cuda_image_major(cuda13.data(), cuda13.size()) == 13);
+  assert(mom::cuda_image_major(elf_ident(0x33, 8).data(), 64) == 13);
+  assert(mom::cuda_image_major(elf_ident(0x41, 7).data(), 64) == 13);
+  assert(mom::cuda_image_major(ptx.data(), ptx.size()) == 0);
+  // Truncated identifications are never read past their size.
+  for (size_t size = 0; size < 16; ++size) assert(mom::cuda_image_major(cuda13.data(), size) == 0);
+  assert(mom::cuda_image_major(nullptr, 64) == 0);
+  assert(mom::cuda_driver_loads(12040, 0) && mom::cuda_driver_loads(12090, 12) && !mom::cuda_driver_loads(12090, 13));
+  assert(mom::cuda_driver_loads(13000, 13) && mom::cuda_driver_loads(13020, 13) && !mom::cuda_driver_loads(0, 13));
+
+  const Candidates candidates{Blob{cuda13.data(), cuda13.size(), Kind::cubin, 120},
+                              Blob{ptx.data(), ptx.size(), Kind::ptx, 80}};
+  for (const int driver : {12040, 12080, 12090}) {
+    int calls = 0;
+    CUmodule module = nullptr;
+    const CUresult status = mom::cuda_load_image_candidates(
+        candidates, &module, [&](CUmodule* output, const void* image) {
+          ++calls;
+          assert(image == candidates.compatibility.data);
+          *output = fakeModule(5);
+          return CUDA_SUCCESS;
+        }, driver, "test");
+    assert(status == CUDA_SUCCESS && calls == 1 && module == fakeModule(5));
+  }
+  int calls = 0;
+  CUmodule module = nullptr;
+  assert(mom::cuda_load_image_candidates(candidates, &module, [&](CUmodule* output, const void* image) {
+    ++calls;
+    assert(image == candidates.primary.data);
+    *output = fakeModule(6);
+    return CUDA_SUCCESS;
+  }, 13000, "test") == CUDA_SUCCESS && calls == 1);
+  // A skipped CUBIN without a PTX candidate leaves nothing to load, and the caller keeps its SYCL route.
+  const Candidates compact{Blob{cuda13.data(), cuda13.size(), Kind::cubin, 120}, Blob{}};
+  assert(mom::cuda_load_image_candidates(compact, &module,
+      [&](CUmodule*, const void*) { assert(false); return CUDA_SUCCESS; }, 12080, "test") == CUDA_ERROR_INVALID_IMAGE);
+  assert(module == nullptr);
 }
 
 static void test_embedded_registry() {
@@ -292,6 +349,7 @@ static void test_embedded_registry() {
 int main() {
   test_selection();
   test_loader_retries();
+  test_driver_floor();
   test_embedded_registry();
 }
 `);

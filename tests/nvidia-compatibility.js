@@ -19,8 +19,8 @@ const { windowsCmdArgs } = require("../scripts/windows-command");
 /** @typedef {{policy: CompilerPolicy, calls: QueryCall[]}} PolicyContext */
 
 test.describe("NVIDIA compatibility", { concurrency: false }, () => {
-  const driverSymbols = [ "cuDevicePrimaryCtxRetain", "cuDevicePrimaryCtxRelease", "cuCtxSetCurrent",
-    "cuCtxSynchronize", "cuModuleLoadData", "cuModuleUnload", "cuModuleGetFunction",
+  const driverSymbols = [ "cuDriverGetVersion", "cuDevicePrimaryCtxRetain", "cuDevicePrimaryCtxRelease",
+    "cuCtxSetCurrent", "cuCtxSynchronize", "cuModuleLoadData", "cuModuleUnload", "cuModuleGetFunction",
     "cuFuncSetAttribute", "cuLaunchKernel", "cuEventCreate", "cuEventDestroy", "cuEventRecord",
     "cuEventQuery", "cuEventElapsedTime", "cuGetErrorString" ];
   const rtcSymbols = [ "nvrtcCreateProgram", "nvrtcCompileProgram", "nvrtcGetProgramLogSize",

@@ -148,6 +148,11 @@ public:
   bool basic_available() const { return true; }
   bool extended_available() const { return true; }
   int (*init)(unsigned) = +[](unsigned) { return 0; };
+  // Case 27 is a CUDA 12.4 driver below the 13.3 compiler's major release.
+  int (*driver_version)(int*) = +[](int* version) {
+    *version = fault == 27 ? 12040 : 13030;
+    return 0;
+  };
   int (*device_attribute)(int*, int, int) = +[](int* output, int attribute, int) {
     *output = attribute == CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR ? (fault == 11 ? 7 : 12) : 0;
     return 0;
@@ -280,7 +285,7 @@ int main(int argc, char** argv) {
     fault = std::atoi(argv[2]);
     check_candidate_shape();
     check(variant >= 1 && variant <= 5, "invalid variant");
-    check(fault >= 0 && fault <= 26, "invalid case");
+    check(fault >= 0 && fault <= 27, "invalid case");
     const bool cn_variant = variant == 1 || variant == 4 || variant == 5;
     static_assert(!std::is_copy_constructible_v<mom::NvrtcProgram>);
     static_assert(!std::is_copy_assignable_v<mom::NvrtcProgram>);
@@ -331,13 +336,14 @@ int main(int argc, char** argv) {
     }
     const bool invalid_packed_buffers = !cn_variant && fault >= 17 && fault <= 20;
     const bool creates = fault != 1 && fault != 11 && fault != 15 && fault != 16 && !(fault >= 21 && fault <= 24) &&
-                         !invalid_packed_buffers;
+                         fault != 27 && !invalid_packed_buffers;
     const bool owns = creates && fault != 2 && fault != 12;
     check(counts.creates == (creates ? 1u : 0u), "create count changed");
     check(counts.destroys == (owns ? 1u : 0u), "temporary program not destroyed once");
     check(!program_live, "temporary program leaked");
     check(counts.null_destroys == 0, "null program passed to destroy");
     check(counts.late_load == 0, "module loaded before program destruction");
+    check(fault != 27 || counts.module_load == 0, "older-major driver loaded an image");
     check(counts.release_with_program == 0, "driver resources released before program");
     check(result == (fault == 0 || fault == 15), "fallback/success result changed");
     check(allocation_faults == (fault == 9 || fault == 10 ? 1u : 0u), "allocation injection did not execute");

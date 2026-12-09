@@ -155,13 +155,19 @@ struct PearlHashCudaSearch {
     cuda_check(driver, driver.device_attribute(&minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, device),
                "PearlHash discovery minor");
     if (major != 12 || minor != 0) return false;
+    int driver_version = 0;
+    cuda_check(driver, driver.driver_version(&driver_version), "PearlHash discovery driver version");
 #if defined(MOM_EMBEDDED_CUDA_IMAGES)
+    // The compact image has no PTX fallback, so a driver that cannot load it keeps the ordinary profile.
     const auto image = mom::cuda_images::select_embedded("pearl-compact", 120);
-    if (!image.primary.data) return false;
+    if (!image.primary.data ||
+        !mom::cuda_driver_loads(driver_version, mom::cuda_image_major(image.primary.data, image.primary.size)))
+      return false;
     require_compact(driver, device, major, minor);
 #else
     auto& rtc = PearlHashNvrtcApi::instance();
     if (!rtc.cubin_available()) return false;
+    mom::require_nvrtc_driver(rtc, driver_version, "PearlHash");
     int compiler_major = 0, compiler_minor = 0;
     require_compact(driver, rtc, device, major, minor, compiler_major, compiler_minor);
     if (mom::nvrtc_target_arch(rtc, 120, 256) != 120) return false;
@@ -220,9 +226,12 @@ struct PearlHashCudaSearch {
     checked = true;
     try {
       PearlHashCudaDriverApi& driver = PearlHashCudaDriverApi::instance();
+      int driver_version = 0;
+      cuda_check(driver, driver.driver_version(&driver_version), "cuDriverGetVersion(PearlHash)");
 #if !defined(MOM_EMBEDDED_CUDA_IMAGES)
       PearlHashNvrtcApi& rtc = PearlHashNvrtcApi::instance();
       if (!rtc.cubin_available()) throw rtc.error;
+      mom::require_nvrtc_driver(rtc, driver_version, "PearlHash");
 #endif
 
       device = native_device(q.get_device());
@@ -249,7 +258,8 @@ struct PearlHashCudaSearch {
       cuda_check(driver,
                  mom::cuda_load_image_candidates(
                      candidates, &module,
-                     [&](CUmodule* loaded, const void* image) { return driver.module_load(loaded, image); }),
+                     [&](CUmodule* loaded, const void* image) { return driver.module_load(loaded, image); },
+                     driver_version, "PearlHash"),
                  "cuModuleLoadData(PearlHash)");
 #else
 

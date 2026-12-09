@@ -4071,7 +4071,11 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
         const header = fs.readFileSync(path.join(__dirname, "../sycl/nvrtc-api.h"), "utf8");
         const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-nvrtc-shared-"));
         t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
-        fs.writeFileSync(path.join(fixture, "loader.inc"), extractCppBlock(header, "class NvrtcApi {") + ";\n");
+        // The driver rule lives with the CUDA driver contract; only its NVRTC check is compiled here.
+        const driverHeader = fs.readFileSync(path.join(__dirname, "../sycl/cuda-api.h"), "utf8");
+        fs.writeFileSync(path.join(fixture, "loader.inc"), extractCppBlock(header, "class NvrtcApi {") + ";\n" +
+          extractCppBlock(driverHeader, "inline bool cuda_driver_loads(") +
+          extractCppBlock(driverHeader, "inline void require_nvrtc_driver("));
         const source = path.join(__dirname, "native/nvrtc-loader.cpp");
         const executable = path.join(fixture, "loader");
         const build = spawnSync("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
@@ -4147,6 +4151,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
           { id: 12, name: "null program is not destroyed" },
           { id: 15, name: "cache hit loads without creating a program" },
           { id: 16, name: "non-CUDA device creates no program" },
+          { id: 27, name: "older-major CUDA driver compiles and loads nothing" },
         ];
         for (const [ variant, name ] of [ "CN native CUBIN", "Pearl CUBIN", "Pearl forward PTX",
           "CN forward PTX", "CN PTX-only API" ].entries()) {
@@ -4326,6 +4331,10 @@ struct CudaDriverApi {
   }
   bool basic_available() const { return driver_available; }
   int (*init)(unsigned) = +[](unsigned) { return 0; };
+  int (*driver_version)(int*) = +[](int* out) {
+    *out = 13030;
+    return 0;
+  };
   int (*device_attribute)(int*, int, int) = +[](int* out, int attribute, int) {
     *out = attribute == CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR ? 9 : 0;
     return 0;
@@ -4390,6 +4399,11 @@ struct NvrtcApi {
   }
   bool ptx_available() const { return true; }
   bool cubin_available() const { return false; }
+  int (*version)(int*, int*) = +[](int* major, int* minor) {
+    *major = 13;
+    *minor = 3;
+    return 0;
+  };
   int (*get_num_supported_archs)(int*) = nullptr;
   int (*get_supported_archs)(int*) = nullptr;
   int (*get_cubin_size)(void*, size_t*) = nullptr;
@@ -4425,6 +4439,8 @@ void cuda_check(const CudaDriverApi&, int status, const char* message) {
 ${extractCppBlock(cudaHeader, "inline void cuda_check_submitted(")}
 using NvrtcProgram = RtcProgram<NvrtcApi, nvrtcProgram>;
 ${extractCppBlock(nvrtcHeader, "inline int nvrtc_target_arch(")}
+${extractCppBlock(cudaHeader, "inline bool cuda_driver_loads(")}
+${extractCppBlock(cudaHeader, "inline void require_nvrtc_driver(")}
 ${extractCppBlock(nvrtcHeader, "inline std::vector<char> compile_nvrtc(")}
 namespace jit_cache {
 uint64_t hash(const std::string&) { return 1; }
