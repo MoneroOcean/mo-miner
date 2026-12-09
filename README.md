@@ -138,6 +138,9 @@ Rates are steady-state measurements on these GPUs, one GPU at a time, with the R
 RX 9060 XT at 150 W and 145 W power limits. Your rates will vary with drivers, clocks, power limits
 and pool workload. [DEVELOPMENT.md](DEVELOPMENT.md#performance-measurements) describes the method.
 
+[MORE-GPUS.md](MORE-GPUS.md) has the same comparison on more GPUs: Radeon Pro W6800, RX 7800 XT, RX 7900 XT,
+RX 9070 XT, GTX 1080 Ti, Tesla V100, RTX 2060 SUPER, RTX 3060 and RTX 4060 Ti.
+
 ## GPU memory requirements
 
 These are practical card-memory classes for the default settings. A card of the named size
