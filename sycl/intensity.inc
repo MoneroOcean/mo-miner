@@ -279,6 +279,8 @@ static unsigned nexapow_intensity(const sycl::device& dev) {
   // The portable Level Zero path is compute-bound in its two fixed-base curve kernels. On the
   // 12-GiB B580, 2^21 is fully occupied and slightly faster than 2^22 through 2^24 while also
   // reducing transient allocations. Keep the larger batches for the separately measured backends.
+  // Linux Alchemist (Arc A770, 16 GiB) keeps gaining to 2^22: 28.12 MH/s at 2^21, 28.45 at 2^22 and 2^23.
+  if (mom_is_linux_alchemist(dev) && memory >= 10 * GiB) return 1u << 22;
   if (sycl_is_level_zero_gpu(dev) && memory >= 10 * GiB) return 1u << 21;
   if (memory >= 15 * GiB) return 1u << 23;
   if (memory >= 10 * GiB) return 1u << 22;

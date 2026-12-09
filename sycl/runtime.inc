@@ -43,10 +43,7 @@ namespace mom_kawpow { void kawpow_cleanup_states() noexcept; }
 namespace mom_hoohash { void hoohash_cleanup_states() noexcept; }
 namespace mom_walahash { void walahash_cleanup_states() noexcept; }
 namespace mom_xelishashv3 { void xelishashv3_cleanup_states() noexcept; }
-namespace mom_nexapow {
-void nexapow_cleanup_states() noexcept;
-const char* nexapow_compile_options(const sycl::device&);
-} // namespace mom_nexapow
+namespace mom_nexapow { void nexapow_cleanup_states() noexcept; }
 namespace mom_octopus { void octopus_cleanup_states() noexcept; }
 namespace mom_verthash { void verthash_cleanup_states() noexcept; }
 namespace mom_zhash {

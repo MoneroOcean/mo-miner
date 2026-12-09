@@ -17,9 +17,22 @@
 //   devices; profiles that select the 10x26 field representation retain it. Table construction and
 //   each search complete through the shared low-CPU GPU event wait before host-copy submission. The
 //   tested ESIMD SIMD8/SIMD16 gather variants were exact but slower, so they are not built.
-// - On Windows RX 9060 XT with AdaptiveCpp HIP, the small table measured 26.79 MH/s versus 25.60
-//   MH/s for the large table; Windows HIP therefore prefers small, while Linux and other capable
-//   devices retain capacity-selected layout.
+// - On Windows HIP a single allocation of 4 GiB or more serves random reads about 12% slower, so the 7 GiB large
+//   table is backed by smaller allocations there (hip-split-table.inc): RX 9060 XT 27.70-27.74 MH/s against 26.30
+//   MH/s for the same table in one allocation and 26.21-26.35 MH/s for the small table.
+// - The Schnorr nonce point only contributes its x coordinate: the last table addition of its multiplication skips
+//   y, its store keeps X and ZZ as they are, the finish kernel stages a nonce when either signature (nonce k or
+//   n - k) meets the target, and a residue pass redoes the multiplication with y for the staged nonces only.
+//   RTX 5060 Ti 78.1 -> 79.9 MH/s; Arc B580 +1.2% once the skip is a flag inside the one addition body (a separate
+//   last addition gained nothing there).
+// - The batch inversion of the two points' Z factors runs as serial chains without work-group barriers on Level
+//   Zero (Arc B580: product pass, back pass and finish 0.9 + 1.4 + 5.5 ms per 2^21 nonces against 1.3 + 9.6 for the
+//   work-group trees). Building the tree inside the nonce kernel lost on both cards (B580 nonce stage 24.4 -> 27.2
+//   ms, RTX 28.4 -> 37.7 ms); two tree levels per barrier lost on the B580 (29.7 -> 28.3 MH/s).
+// - The CUDA PTX field adds every 32x32 product to a fixed pair of limbs, so a row of products is one chain of wide
+//   multiply-adds (field-8x32-hybrid-ptx.inc): RTX 5060 Ti 78.1 -> 82.5 MH/s. The curve kernels follow the field,
+//   not the table: additions per second per MHz are the same from a 4 MiB and from the 7 GiB table, but the random
+//   reads cost power at the 150 W cap (SM clock about 2450 instead of 2690 MHz).
 // - This is a compiler/code-generation and algorithm-structure gap, not proof that Intel/NVIDIA parity
 //   is impossible. Native paths must remain capability-gated with the portable fallback intact.
 
@@ -133,6 +146,29 @@ static int verify_candidates(const uint8_t* input, unsigned extra_bytes, uint64_
   return hits;
 }
 
+// MOM_NEXAPOW_CROSSCHECK validation: compare the staged search's verified hits with the consensus scan of the same
+// nonces on the host. Both sides keep their first kCapacity hits in their own order, so full lists are not compared.
+// The host test build has no device search to call it, but its fault tests compile that caller.
+[[maybe_unused]] static void cross_check(const uint8_t* input, unsigned extra_bytes, uint64_t first, unsigned count,
+                        const uint8_t* target, const uint64_t* nonces, int hits) {
+  uint8_t host_output[Result::kCapacity * 32];
+  uint64_t host_nonces[Result::kCapacity];
+  const int host_hits = scan_host(input, extra_bytes, first, count, target, false, host_output, host_nonces);
+  const int capacity = static_cast<int>(Result::kCapacity);
+  bool agree = hits == host_hits || hits == capacity || host_hits == capacity;
+  if (hits != capacity && host_hits != capacity)
+    for (int i = 0; i < hits && agree; ++i) {
+      bool known = false;
+      for (int j = 0; j < host_hits; ++j) known |= nonces[i] == host_nonces[j];
+      agree = known;
+    }
+  if (!agree)
+    throw std::string("NexaPoW cross-check failed: the staged search found ") + std::to_string(hits) +
+        " hits, the host scan " + std::to_string(host_hits);
+  std::fprintf(stderr, "NexaPoW cross-check: %d staged and %d host hits agree over %u nonces from %llu\n", hits,
+               host_hits, count, static_cast<unsigned long long>(first));
+}
+
 #ifndef MOM_NEXAPOW_HOST_TEST
 #include "sycl-pipeline.inc"
 
@@ -208,17 +244,33 @@ int nexapow(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint8
     uint64_t candidates[Result::kCapacity];
     uint8_t test_target[32];
     if (is_test) std::memset(test_target, 0xff, sizeof(test_target));
-    const uint8_t* portable_target = is_test ? test_target : target;
+    // Validation knob (never set while mining: it reports no hits): MOM_NEXAPOW_CROSSCHECK=<bits> searches against
+    // a target of that many leading zero bits and checks the verified hits against the host's scan of the batch.
+    // Tests and benchmarks only use targets that every hash or none meets, which do not exercise the device's curve
+    // arithmetic; pick a small intensity, the host scans about 7,000 nonces per second.
+    const char* const crosscheck = is_test ? nullptr : std::getenv("MOM_NEXAPOW_CROSSCHECK");
+    if (crosscheck) {
+      const int bits = std::atoi(crosscheck);
+      std::memset(test_target, 0xff, sizeof(test_target));
+      for (int bit = 0; bit < bits && bit < 64; ++bit)
+        test_target[bit / 8] = static_cast<uint8_t>(test_target[bit / 8] & ~(0x80u >> (bit % 8)));
+    }
+    const uint8_t* portable_target = is_test || crosscheck ? test_target : target;
     // Once search can submit work, a failure must abort rather than reuse its queue for fallback.
     const uint32_t candidate_count =
         state.portable.search(state.queue, input, input + 32, first, portable_target, count, extra_bytes, candidates);
     if (!candidate_count) {
       if (recorded_test) throw std::string("NexaPoW staged SYCL recorded vector found no candidate");
       if (is_test) throw std::string("NexaPoW staged SYCL test found no candidate");
+      if (crosscheck) cross_check(input, extra_bytes, first, count, portable_target, pnonce, 0);
       return 0;
     }
     const int hits = verify_candidates(input, extra_bytes, first, count, portable_target, candidates, candidate_count,
                                        output, pnonce);
+    if (crosscheck) {
+      cross_check(input, extra_bytes, first, count, portable_target, pnonce, hits);
+      return 0;
+    }
     if (is_test && !hits) throw std::string("NexaPoW staged SYCL candidate verification failed");
     if (recorded_test && (pnonce[0] != kRecordedMinerNonce || !np_equal(output, kRecordedHash, 32)))
       throw std::string("NexaPoW staged SYCL recorded vector mismatch");
@@ -246,11 +298,12 @@ int nexapow(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint8
   const uint8_t* extranonce = state.extranonce;
   const uint8_t* device_target = state.target;
   Result* result = state.result;
+  const auto generator = state.generator.get();
   const sycl::event search_event = state.queue.submit([&](sycl::handler& handler) {
     handler.parallel_for<SearchKernel>(sycl::range<1>(count), [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
       const uint64_t miner_nonce = first + id[0];
       uint8_t hash[32];
-      if (!np_hash_one(header, extranonce, miner_nonce, hash, extra_bytes)) return;
+      if (!np_hash_one(header, extranonce, miner_nonce, hash, extra_bytes, generator)) return;
       if (mom_meets_target_be(hash, device_target)) {
         using Atomic = sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
                                         sycl::access::address_space::global_space>;

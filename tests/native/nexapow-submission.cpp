@@ -144,7 +144,7 @@ class SearchKernel;
 #define MOM_SYCL_KERNEL_ARGS_RESTRICT
 #endif
 
-static bool np_hash_one(const uint8_t*, const uint8_t*, const uint64_t, uint8_t hash[32], const unsigned) {
+static bool np_hash_one(const uint8_t*, const uint8_t*, const uint64_t, uint8_t hash[32], const unsigned, const void*) {
   for (unsigned i = 0; i < 32; ++i) hash[i] = static_cast<uint8_t>(0x5a + i);
   return true;
 }
@@ -155,6 +155,9 @@ struct State {
   uint8_t header[32]{}, extranonce[8]{}, target[32]{};
   Result result_storage{};
   Result* result = &result_storage;
+  struct {
+    const void* get() const { return nullptr; }
+  } generator;
 
   void init_portable() {}
 };

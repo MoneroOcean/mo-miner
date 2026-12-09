@@ -272,6 +272,8 @@ static std::optional<bool> mom_env_flag(const char* name) {
   return std::nullopt;
 }
 #include "cleanup.inc"
+// The table choice reads the device family; this fixture models a device that prefers the large table.
+static bool mom_is_linux_alchemist(const sycl::device&) { return false; }
 
 class TestShaKernel;
 namespace mom_sha256 {
@@ -297,7 +299,7 @@ uint32_t search(sycl::queue&, const uint8_t[32], const uint8_t[8], uint64_t firs
 }
 ;
 
-static bool np_hash_one(const uint8_t*, const uint8_t*, uint64_t, uint8_t*, unsigned);
+static bool np_hash_one(const uint8_t*, const uint8_t*, uint64_t, uint8_t*, unsigned, const void* = nullptr);
 #include "pow-target.h"
 #include "caller-support.inc"
 struct State {
@@ -310,6 +312,9 @@ struct State {
   Result result_storage{};
   uint8_t *header = header_storage, *extranonce = extra_storage, *target = target_storage;
   Result* result = &result_storage;
+  struct {
+    const void* get() const { return nullptr; }
+  } generator;
   void init_portable() { ++counts.monolithic; }
   ~State() { portable.release(queue); }
 };
@@ -323,7 +328,7 @@ static void test_recorded_vector(State&, const uint8_t*, uint8_t*, uint64_t*) {
 static constexpr uint8_t kRecordedHeader[32]{}, kRecordedExtranonce[8]{};
 static constexpr uint8_t kRecordedMinerNonceBytes[8]{}, kRecordedHash[32]{};
 static constexpr uint64_t kRecordedMinerNonce = 0;
-static bool np_hash_one(const uint8_t*, const uint8_t*, uint64_t nonce, uint8_t* output, unsigned) {
+static bool np_hash_one(const uint8_t*, const uint8_t*, uint64_t nonce, uint8_t* output, unsigned, const void*) {
   scanned_nonces.push_back(nonce);
   std::memset(output, later_winner && !hash_calls ? 0x22 : 0x11, 32);
   ++hash_calls;

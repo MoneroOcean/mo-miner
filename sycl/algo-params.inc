@@ -227,7 +227,6 @@ void sycl_set_compile_options(const std::string& algo, const std::string& dev_st
     case SyclCompileOptions::progpow: options = progpow_compile_options(get_dev(dev_str)); break;
     case SyclCompileOptions::autolykos2: options = std::getenv("MOM_AUTOLYKOS2_COMPILE_OPTIONS"); break;
     case SyclCompileOptions::cnGpu: options = cn_gpu_compile_options(get_dev(dev_str)); break;
-    case SyclCompileOptions::nexapow: options = mom_nexapow::nexapow_compile_options(get_dev(dev_str)); break;
     case SyclCompileOptions::alchemistLargeGrf: options = alchemist_large_grf_options(get_dev(dev_str)); break;
     case SyclCompileOptions::none: return;
     }

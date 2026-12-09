@@ -342,14 +342,15 @@ inline unsigned np_window_value(const U256& scalar, const unsigned low, const un
 }
 
 // Fixed-base eight-bit multiplication using pre-shifted affine points.  The reference
-// double-and-add above remains available as the differential oracle for tests.
-inline Point np_generator_mul(const U256& scalar) {
+// double-and-add above remains available as the differential oracle for tests. Kernels pass a device-memory copy of
+// the 510-KiB table: as a constant-address-space array it exceeds NVIDIA's 64-KiB constant bank, and ptxas rejects
+// the monolithic search kernel that cards below the staged table's 5 GiB use.
+using GeneratorWindow = U256[255][2];
+inline Point np_generator_mul(const U256& scalar, const GeneratorWindow* table = kGeneratorWindow8) {
   Point result = np_infinity();
   for (unsigned window = 0; window != 32; ++window) {
     const unsigned digit = np_window_value(scalar, window * 8u, 8u);
-    if (digit)
-      result =
-          np_add_affine(result, kGeneratorWindow8[window][digit - 1u][0], kGeneratorWindow8[window][digit - 1u][1]);
+    if (digit) result = np_add_affine(result, table[window][digit - 1u][0], table[window][digit - 1u][1]);
   }
   return result;
 }
@@ -552,13 +553,14 @@ inline bool np_challenge(const U256& r, const Point& public_key, const uint8_t m
 }
 
 // Create the deterministic Schnorr signature, rejecting invalid nonce or point outcomes.
-inline bool np_sign(const uint8_t h1[32], const U256& private_key, uint8_t signature[64]) {
+inline bool np_sign(const uint8_t h1[32], const U256& private_key, uint8_t signature[64],
+                    const GeneratorWindow* table = kGeneratorWindow8) {
   if (!np_valid_scalar(private_key)) return false;
-  const Point public_key = np_affine(np_generator_mul(private_key));
+  const Point public_key = np_affine(np_generator_mul(private_key, table));
   for (unsigned counter = 0; counter != 256; ++counter) {
     U256 k = np_rfc6979(np_from_be(h1), private_key, counter);
     if (!np_valid_scalar(k)) continue;
-    const Point nonce_point = np_affine(np_generator_mul(k));
+    const Point nonce_point = np_affine(np_generator_mul(k, table));
     if (!np_quadratic_residue(nonce_point.y)) k = np_sub_mod(np_zero(), k, kGroupOrder);
     U256 challenge{};
     if (!np_challenge(nonce_point.x, public_key, h1, challenge)) return false;
@@ -582,7 +584,8 @@ inline void np_nonce_bytes(const uint8_t header[32], const uint8_t extranonce[8]
 
 // Run the complete consensus hash/sign/hash chain for one work nonce.
 inline bool np_hash_one(const uint8_t header[32], const uint8_t extranonce[8], const uint64_t miner_nonce,
-                        uint8_t final_hash[32], const unsigned extra_bytes = 8u) {
+                        uint8_t final_hash[32], const unsigned extra_bytes = 8u,
+                        const GeneratorWindow* generator = kGeneratorWindow8) {
   if (extra_bytes != 0u && extra_bytes != 4u && extra_bytes != 8u) return false;
   uint8_t serialized[49], mining_hash[32], h1[32], signature[64], internal_final[32];
   np_nonce_bytes(header, extranonce, miner_nonce, serialized, extra_bytes);
@@ -590,7 +593,7 @@ inline bool np_hash_one(const uint8_t header[32], const uint8_t extranonce[8], c
   else if (extra_bytes == 4u) mom_sha256::hashDoubleFixed<45>(serialized, mining_hash);
   else mom_sha256::hashDoubleFixed<49>(serialized, mining_hash);
   mom_sha256::hashFixed<32>(mining_hash, h1);
-  if (!np_sign(h1, np_from_be(mining_hash), signature)) return false;
+  if (!np_sign(h1, np_from_be(mining_hash), signature, generator)) return false;
   mom_sha256::hashFixed<64>(signature, internal_final);
   for (unsigned i = 0; i < 32; ++i) final_hash[i] = internal_final[31u - i];
   return true;

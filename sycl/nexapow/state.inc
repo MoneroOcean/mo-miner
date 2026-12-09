@@ -6,6 +6,7 @@ public:
   sycl::device device;
   sycl::queue queue;
   UsmPtr<uint8_t> header, extranonce, target;
+  UsmPtr<GeneratorWindow> generator;
   UsmPtr<Result> result;
   NexaPowSyclSearch portable;
   bool staged_logged = false, staged_failure_logged = false;
@@ -24,6 +25,8 @@ public:
     header = mom_usm_alloc<uint8_t>(queue, 32, false, failure);
     extranonce = mom_usm_alloc<uint8_t>(queue, 8, false, failure);
     target = mom_usm_alloc<uint8_t>(queue, 32, false, failure);
+    generator = mom_usm_alloc<GeneratorWindow>(queue, 32, false, failure);
+    sycl_wait_and_throw(queue.memcpy(generator, kGeneratorWindow8, sizeof(kGeneratorWindow8)), device);
     result = mom_usm_alloc<Result>(queue, 1, false, failure);
   }
 
@@ -33,17 +36,3 @@ public:
     portable.release(queue);
   }
 };
-
-// Program build options for sycl_set_compile_options(): the native-field CUDA kernels need --maxrregcount=128 unless
-// MOM_NEXAPOW_COMPILE_OPTIONS or an existing SYCL_PROGRAM_COMPILE_OPTIONS says otherwise; other devices take none.
-const char* nexapow_compile_options(const sycl::device& device) {
-#ifdef MOM_NEXAPOW_SYCL_NATIVE_FIELD
-  if (mom_is_cuda(device)) {
-    if (const char* const options = std::getenv("MOM_NEXAPOW_COMPILE_OPTIONS")) return options;
-    return std::getenv("SYCL_PROGRAM_COMPILE_OPTIONS") ? nullptr : "--maxrregcount=128";
-  }
-#else
-  (void)device;
-#endif
-  return nullptr;
-}

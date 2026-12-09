@@ -185,7 +185,7 @@ MOM_SYCL_API uint64_t pearlhash_attempt_hashes(unsigned intensity, unsigned n, u
 // on the loop thread before the worker's compute thread starts: it may write the environment.
 MOM_SYCL_API void sycl_set_compile_options(const std::string& algo, const std::string& dev_str);
 
-enum class SyclCompileOptions { none, etchash, progpow, autolykos2, cnGpu, nexapow, alchemistLargeGrf };
+enum class SyclCompileOptions { none, etchash, progpow, autolykos2, cnGpu, alchemistLargeGrf };
 
 // Keep the route available to Core before the call can delay-load the optional Windows SYCL DLL.
 inline constexpr SyclCompileOptions sycl_compile_options_for(std::string_view algo) {
@@ -194,7 +194,6 @@ inline constexpr SyclCompileOptions sycl_compile_options_for(std::string_view al
     return SyclCompileOptions::progpow;
   if (algo == "autolykos2") return SyclCompileOptions::autolykos2;
   if (algo == "cn/gpu") return SyclCompileOptions::cnGpu;
-  if (algo == "nexapow") return SyclCompileOptions::nexapow;
   if (algo == "c29" || algo == "c30" || algo == "zhash" || algo == "xelishashv3")
     return SyclCompileOptions::alchemistLargeGrf;
   return SyclCompileOptions::none;

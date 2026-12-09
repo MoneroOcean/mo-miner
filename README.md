@@ -126,10 +126,10 @@ the GPUs on adjacent rows; the last column names the comparison source.
 |                         | A770    | 27.37 MH/s (102%*)  | -                   | Nanominer*                     |
 |                         | 5060 Ti | 51.99 MH/s (100%)   | 51.73 MH/s (100%)   | Rigel                          |
 |                         | 9060 XT | 19.60 MH/s (100%)   | 19.46 MH/s (100%)   | SRBMiner                       |
-| `nexapow` / NEXA        | B580    | 28.06 MH/s (37%*)   | 27.01 MH/s (35%*)   | best peer*                     |
-|                         | A770    | 28.07 MH/s (96%*)   | -                   | WildRig*                       |
-|                         | 5060 Ti | 77.24 MH/s (81%)    | 77.97 MH/s (82%)    | lolMiner                       |
-|                         | 9060 XT | 28.21 MH/s (87%)    | 26.79 MH/s (86%)    | WildRig                        |
+| `nexapow` / NEXA        | B580    | 30.22 MH/s (40%*)   | 29.16 MH/s (38%*)   | best peer*                     |
+|                         | A770    | 32.32 MH/s (111%*)  | -                   | WildRig*                       |
+|                         | 5060 Ti | 86.14 MH/s (91%)    | 83.94 MH/s (88%)    | lolMiner                       |
+|                         | 9060 XT | 31.96 MH/s (99%)    | 31.43 MH/s (101%)   | WildRig                        |
 
 Rates are steady-state measurements from the listed local GPUs on Ubuntu 26.04 LTS and Windows 11
 24H2, one GPU per process. The RTX 5060 Ti and RX 9060 XT used 150 W and 145 W limits; the B580 was

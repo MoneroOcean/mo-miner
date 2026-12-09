@@ -13,6 +13,15 @@
 #define MOM_SHA256_COMPRESS_INLINE inline
 #endif
 
+// AdaptiveCpp compiles host and device code in one single-source pass that never defines __SYCL_DEVICE_ONLY__, so
+// without this its HIP JIT keeps the 64 rounds rolled with the 16 schedule words in scratch memory. Unrolled, NexaPoW's
+// hash and finish stages on the RX 9060 XT take 62 -> 40 ms and 42 -> 35 ms per batch.
+#if defined(__SYCL_DEVICE_ONLY__) || (defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP))
+#define MOM_SHA256_UNROLL _Pragma("unroll")
+#else
+#define MOM_SHA256_UNROLL
+#endif
+
 namespace mom_sha256 {
 
 // Namespace-scope constants keep device round data in read-only constant storage.
@@ -45,9 +54,7 @@ MOM_SHA256_COMPRESS_INLINE void rounds(const std::uint32_t state[8], std::uint32
   static_assert(First <= Last && Last <= 64 && Words >= (Last < 16 ? Last : 16));
   std::uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
   std::uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
-#if defined(__SYCL_DEVICE_ONLY__)
-#pragma unroll
-#endif
+  MOM_SHA256_UNROLL
   for (unsigned i = First; i < Last; ++i) {
     const unsigned j = i & 15u;
     if (i >= 16) {
@@ -77,9 +84,7 @@ MOM_SHA256_COMPRESS_INLINE void rounds(const std::uint32_t state[8], std::uint32
 // Compress big-endian words with a rolling schedule to keep per-work-item storage small.
 MOM_SHA256_COMPRESS_INLINE void compress(std::uint32_t state[8], const std::uint32_t block[16]) {
   std::uint32_t w[16];
-#if defined(__SYCL_DEVICE_ONLY__)
-#pragma unroll
-#endif
+  MOM_SHA256_UNROLL
   for (unsigned i = 0; i < 16; ++i) w[i] = block[i];
   std::uint32_t result[8];
   rounds<0, 64>(state, w, result);

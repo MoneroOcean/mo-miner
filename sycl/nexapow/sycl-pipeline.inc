@@ -66,8 +66,15 @@ struct PointPlanes {
 };
 struct SearchResult {
   static constexpr uint32_t kCapacity = 15;
+  // A nonce is staged when either of its two signatures meets the target and only one of them is valid, so twice
+  // the reported capacity is staged.
+  static constexpr uint32_t kStaged = 2u * kCapacity;
+  // The signature with the RFC 6979 nonce met the target, the one with the negated nonce did, and (set by the
+  // residue pass) the nonce point's y is a quadratic residue, which makes the first signature the valid one.
+  static constexpr uint8_t kPositive = 1, kNegative = 2, kResidue = 4;
   uint32_t count, pad;
-  uint64_t nonce[kCapacity];
+  uint64_t nonce[kStaged];
+  uint8_t signs[kStaged + 2];
 };
 struct HeaderContext {
   uint32_t words[10], state[8], word10_prefix, extra_bytes;
@@ -75,7 +82,7 @@ struct HeaderContext {
 
 static_assert(sizeof(AffineTablePoint) == 64);
 static_assert(alignof(AffineTablePoint) == 16);
-static_assert(sizeof(SearchResult) == 8 + 8 * SearchResult::kCapacity);
+static_assert(sizeof(SearchResult) == 8 + 9 * SearchResult::kStaged + 2);
 
 MOM_NEXAPOW_FIELD_INLINE Field field_zero() { return {}; }
 MOM_NEXAPOW_FIELD_INLINE Field field_one() {
@@ -130,6 +137,10 @@ MOM_NEXAPOW_FIELD_INLINE void field_normalize(Field&) {}
 MOM_NEXAPOW_FIELD_INLINE U256 field_to_u256(const Field& value) {
   U256 result{};
   for (uint32_t i = 0; i != 8u; ++i) result.w[i] = value.n[i];
+#ifdef MOM_NEXAPOW_USE_NATIVE_FIELD
+  // The PTX field's values are below 2^256, not always below p.
+  field32::canonical(result.w);
+#endif
   return result;
 }
 
@@ -237,6 +248,7 @@ MOM_NEXAPOW_FIELD_INLINE U256 field_to_u256(Field value) {
   if (field_uses_8x32()) {
     U256 result{};
     for (uint32_t i = 0; i != 8u; ++i) result.w[i] = value.n[i];
+    field32::canonical(result.w);
     return result;
   }
 #endif
@@ -314,8 +326,11 @@ MOM_NEXAPOW_FIELD_INLINE Field field_sub(const Field& a, const Field& b) {
 MOM_NEXAPOW_FIELD_INLINE Field field_inverse(const Field& value) {
 #if defined(MOM_NEXAPOW_USE_NATIVE_FIELD) || defined(MOM_NEXAPOW_ACPP_PTX_FIELD)
   if (field_uses_8x32()) {
+    uint32_t words[8];
+    for (uint32_t i = 0; i != 8u; ++i) words[i] = value.n[i];
+    field32::canonical(words);
     uint64_t limbs[4];
-    pack_limbs64(value.n, limbs);
+    pack_limbs64(words, limbs);
     mom_nexa_field64_ptx::inverse(limbs);
     Field result{};
     unpack_limbs64(limbs, result.n);
@@ -342,8 +357,11 @@ MOM_NEXAPOW_FIELD_INLINE Field field_mul_sub_mul(const Field& a, const Field& b,
 MOM_NEXAPOW_FIELD_INLINE bool field_quadratic_residue(const Field& value) {
 #if defined(MOM_NEXAPOW_USE_NATIVE_FIELD) || defined(MOM_NEXAPOW_ACPP_PTX_FIELD)
   if (field_uses_8x32()) {
+    uint32_t words[8];
+    for (uint32_t i = 0; i != 8u; ++i) words[i] = value.n[i];
+    field32::canonical(words);
     uint64_t limbs[4];
-    pack_limbs64(value.n, limbs);
+    pack_limbs64(words, limbs);
     return mom_nexa_field64_ptx::is_quadratic_residue(limbs);
   }
 #endif
@@ -406,7 +424,7 @@ MOM_NEXAPOW_ALWAYS_INLINE void group_fold_complement(uint32_t* output, const uin
 MOM_NEXAPOW_ALWAYS_INLINE U256 group_mul(const U256& a, const U256& b) {
   uint32_t product[16], work[13], high[5];
 #if defined(MOM_NEXAPOW_USE_NATIVE_FIELD) || defined(MOM_NEXAPOW_ACPP_PTX_FIELD)
-  if (field_uses_8x32()) field32::detail::mul_256_comba32(a.w, b.w, product);
+  if (field_uses_8x32()) field32::detail::mul_256(a.w, b.w, product);
   else
 #endif
     np_comba_mul(a, b, product);
@@ -422,6 +440,31 @@ MOM_NEXAPOW_ALWAYS_INLINE U256 group_mul(const U256& a, const U256& b) {
   if (!np_sub_raw(result, kGroupOrder, reduced)) result = reduced;
   return result;
 }
+
+// The point planes hold one Field (40 bytes on every device of a DPC++ worker) per nonce. On NVPTX only the PTX field's
+// eight limbs are stored, at a 32-byte stride inside the same allocation: a fifth less traffic for the curve kernels'
+// stores and the products and finish kernels' loads. Other devices index the planes as before.
+#ifdef MOM_NEXAPOW_USE_NATIVE_FIELD
+MOM_NEXAPOW_ALWAYS_INLINE Field plane_get(const Field* plane, const uint32_t index) {
+  const sycl::uint4* words = reinterpret_cast<const sycl::uint4*>(plane) + 2u * index;
+  const sycl::uint4 low = words[0], high = words[1];
+  Field value{};
+  value.n[0] = low.x(); value.n[1] = low.y(); value.n[2] = low.z(); value.n[3] = low.w();
+  value.n[4] = high.x(); value.n[5] = high.y(); value.n[6] = high.z(); value.n[7] = high.w();
+  return value;
+}
+
+MOM_NEXAPOW_ALWAYS_INLINE void plane_set(Field* plane, const uint32_t index, const Field& value) {
+  sycl::uint4* words = reinterpret_cast<sycl::uint4*>(plane) + 2u * index;
+  words[0] = sycl::uint4(value.n[0], value.n[1], value.n[2], value.n[3]);
+  words[1] = sycl::uint4(value.n[4], value.n[5], value.n[6], value.n[7]);
+}
+#define MOM_NEXAPOW_PLANE_GET(plane, index) plane_get(plane, index)
+#define MOM_NEXAPOW_PLANE_SET(plane, index, value) plane_set(plane, index, value)
+#else
+#define MOM_NEXAPOW_PLANE_GET(plane, index) (plane)[index]
+#define MOM_NEXAPOW_PLANE_SET(plane, index, value) ((plane)[index] = (value))
+#endif
 
 // Precompute SHA blocks for the selected fixed-extranonce serialization width.
 template <unsigned ExtraBytes>
@@ -584,11 +627,12 @@ MOM_NEXAPOW_ALWAYS_INLINE __attribute__((flatten)) bool signature_meets_target(c
   return true;
 }
 
-// Complete the Schnorr signature from the staged point and hash its serialized result.
+// Complete both Schnorr signatures the nonce point allows (nonce k when its y is a quadratic residue, n - k
+// otherwise), hash them and stage the nonce when either meets the target. Which one is valid needs the point's y,
+// which only the residue pass computes, for the staged candidates.
 MOM_NEXAPOW_ALWAYS_INLINE void finish_signature(const uint32_t ordinal, const uint64_t first_nonce,
                                                 const U256& public_x, const uint32_t public_y_lsb, const U256& nonce_x,
-                                                const Field& nonce_y, const Field& nonce_z, const U256& h1,
-                                                const U256& private_key, const U256& nonce_key,
+                                                const U256& h1, const U256& private_key, const U256& nonce_key,
                                                 const uint8_t target[32], SearchResult* result) {
   U256 challenge{};
   if (!fast_challenge(nonce_x, public_x, public_y_lsb, h1, challenge)) return;
@@ -598,12 +642,29 @@ MOM_NEXAPOW_ALWAYS_INLINE void finish_signature(const uint32_t ordinal, const ui
   const bool positive_candidate = signature_meets_target(nonce_x, positive, target);
   const bool negative_candidate = signature_meets_target(nonce_x, negative, target);
   if (!positive_candidate && !negative_candidate) return;
-  const bool residue = field_quadratic_residue(field_mul(nonce_y, nonce_z));
-  if (residue ? !positive_candidate : !negative_candidate) return;
   using Atomic = sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
                                   sycl::access::address_space::global_space>;
   const uint32_t index = Atomic(result->count).fetch_add(1u);
-  if (index < SearchResult::kCapacity) result->nonce[index] = first_nonce + ordinal;
+  if (index < SearchResult::kStaged) {
+    result->nonce[index] = first_nonce + ordinal;
+    result->signs[index] = static_cast<uint8_t>((positive_candidate ? SearchResult::kPositive : 0u) |
+                                                (negative_candidate ? SearchResult::kNegative : 0u));
+  }
+}
+
+// Split the inverted product of a nonce's two Z factors, normalize both x coordinates and the public key's y, and
+// finish the nonce's signatures.
+MOM_NEXAPOW_ALWAYS_INLINE void finish_nonce(const uint32_t ordinal, const Field& product_inverse,
+                                            const PointPlanes& public_points, const PointPlanes& nonce_points,
+                                            const U256* h1, const U256* private_keys, const U256* nonce_keys,
+                                            const uint64_t first_nonce, const uint8_t* target, SearchResult* result) {
+  const Field public_inverse = field_mul(MOM_NEXAPOW_PLANE_GET(nonce_points.z, ordinal), product_inverse);
+  const Field nonce_inverse = field_mul(MOM_NEXAPOW_PLANE_GET(public_points.z, ordinal), product_inverse);
+  const U256 public_x = field_to_u256(field_mul(MOM_NEXAPOW_PLANE_GET(public_points.x, ordinal), public_inverse));
+  const U256 public_y = field_to_u256(field_mul(MOM_NEXAPOW_PLANE_GET(public_points.y, ordinal), public_inverse));
+  const U256 nonce_x = field_to_u256(field_mul(MOM_NEXAPOW_PLANE_GET(nonce_points.x, ordinal), nonce_inverse));
+  finish_signature(ordinal, first_nonce, public_x, public_y.w[0] & 1u, nonce_x, h1[ordinal], private_keys[ordinal],
+                   nonce_keys[ordinal], target, result);
 }
 
 constexpr uint32_t table_bits(const TableLayout layout, const uint32_t row) {
@@ -663,8 +724,11 @@ MOM_NEXAPOW_ALWAYS_INLINE CurvePoint add_affine_pair(const U256& x1, const U256&
   return {x, y, hh, hhh, false};
 }
 
-// Add a finite table point to a Jacobian accumulator, retaining the infinity fast path.
-MOM_NEXAPOW_ALWAYS_INLINE CurvePoint add_affine(const CurvePoint& point, const U256& x, const U256& y) {
+// Add a finite table point to a Jacobian accumulator, retaining the infinity fast path. Without `with_y` (the same
+// for every work-item) the sum's y and zzz are not computed and keep stale values: five multiplications and two
+// squarings instead of eight and two, for a sum of which only x is read.
+MOM_NEXAPOW_ALWAYS_INLINE CurvePoint add_affine(const CurvePoint& point, const U256& x, const U256& y,
+                                                const bool with_y = true) {
   const Field affine_x = field_from_u256(x), affine_y = field_from_u256(y);
   if (__builtin_expect(point.infinity, 0)) return {affine_x, affine_y, field_one(), field_one(), false};
   const Field h = field_sub(field_mul(affine_x, point.zz), point.x);
@@ -673,9 +737,13 @@ MOM_NEXAPOW_ALWAYS_INLINE CurvePoint add_affine(const CurvePoint& point, const U
   const Field xhh = field_mul(point.x, hh);
   Field output_x = field_sub(field_sub(field_sub(field_square(r), hhh), xhh), xhh);
   field_normalize_weak(output_x);
-  Field output_y = field_mul_sub_mul(r, field_sub(xhh, output_x), point.y, hhh);
-  field_normalize_weak(output_y);
-  return {output_x, output_y, field_mul(point.zz, hh), field_mul(point.zzz, hhh), false};
+  Field output_y = point.y, output_zzz = point.zzz;
+  if (with_y) {
+    output_y = field_mul_sub_mul(r, field_sub(xhh, output_x), point.y, hhh);
+    field_normalize_weak(output_y);
+    output_zzz = field_mul(point.zzz, hhh);
+  }
+  return {output_x, output_y, field_mul(point.zz, hh), output_zzz, false};
 }
 
 // Normalize a finite Jacobian point with one field inverse.
@@ -692,9 +760,10 @@ inline uint32_t window_value(const U256& scalar, const uint32_t low, const uint3
   return static_cast<uint32_t>(value) & ((1u << width) - 1u);
 }
 
-// Accumulate fixed-base generator windows using the capacity-selected table layout.
+// Accumulate fixed-base generator windows using the capacity-selected table layout. With `x_only` the last addition
+// skips y: the Schnorr nonce point only contributes its x coordinate.
 MOM_NEXAPOW_ALWAYS_INLINE CurvePoint multiply(const U256& scalar, const AffineTablePoint* table,
-                                              const TableLayout layout) {
+                                              const TableLayout layout, const bool x_only = false) {
   const uint32_t wide_entries = table_entries(layout.wide_bits);
   const uint32_t first_digit = window_value(scalar, table_start(layout, 0u), table_bits(layout, 0u));
   const uint32_t second_digit = window_value(scalar, table_start(layout, 1u), table_bits(layout, 1u));
@@ -721,7 +790,7 @@ MOM_NEXAPOW_ALWAYS_INLINE CurvePoint multiply(const U256& scalar, const AffineTa
     const uint32_t digit = window_value(scalar, table_start(layout, row), table_bits(layout, row));
     if (__builtin_expect(digit != 0u, 1)) {
       const AffineTablePoint point = load_table_point(table, table_offset(layout, row) + digit - 1u);
-      result = add_affine(result, point.x, point.y);
+      result = add_affine(result, point.x, point.y, !x_only || row + 1u != layout.total_rows);
     }
   }
   return result;
@@ -730,18 +799,40 @@ MOM_NEXAPOW_ALWAYS_INLINE CurvePoint multiply(const U256& scalar, const AffineTa
 // Store a staged curve point and expose its Z factor for batch inversion.
 MOM_NEXAPOW_ALWAYS_INLINE Field store_curve(const CurvePoint& point, const uint32_t index, const PointPlanes& output) {
   if (point.infinity) {
+#ifdef MOM_NEXAPOW_USE_NATIVE_FIELD
+    plane_set(output.x, index, field_zero());
+    plane_set(output.y, index, field_zero());
+    plane_set(output.z, index, field_zero());
+#else
     output.x[index] = output.y[index] = output.z[index] = field_zero();
+#endif
     return field_zero();
   }
   const Field z = field_mul(point.zz, point.zzz);
-  output.x[index] = field_mul(point.x, point.zzz);
-  output.y[index] = field_mul(point.y, point.zz);
-  output.z[index] = z;
+  MOM_NEXAPOW_PLANE_SET(output.x, index, field_mul(point.x, point.zzz));
+  MOM_NEXAPOW_PLANE_SET(output.y, index, field_mul(point.y, point.zz));
+  MOM_NEXAPOW_PLANE_SET(output.z, index, z);
   return z;
 }
 
+// Store a staged point of which only x is needed, as it is; its Z factor for batch inversion is ZZ itself.
+MOM_NEXAPOW_ALWAYS_INLINE Field store_curve_x(const CurvePoint& point, const uint32_t index,
+                                              const PointPlanes& output) {
+  const Field zz = point.infinity ? field_zero() : point.zz;
+  MOM_NEXAPOW_PLANE_SET(output.x, index, point.infinity ? field_zero() : point.x);
+  MOM_NEXAPOW_PLANE_SET(output.z, index, zz);
+  return zz;
+}
+
+// The NVPTX backend keeps tree_down out of line, and the finish kernel then stores its live state on the stack
+// around the call and reloads it (20 64-bit stores, 17 loads per work-item); the tree walks are inlined there.
+#ifdef MOM_NEXAPOW_USE_NATIVE_FIELD
+#define MOM_NEXAPOW_TREE_INLINE MOM_NEXAPOW_ALWAYS_INLINE
+#else
+#define MOM_NEXAPOW_TREE_INLINE inline
+#endif
 // Build the local product tree for batch inversion; all work-items participate in its barriers.
-inline void tree_up(const sycl::nd_item<1>& item, const sycl::local_accessor<Field, 1>& tree) {
+MOM_NEXAPOW_TREE_INLINE void tree_up(const sycl::nd_item<1>& item, const sycl::local_accessor<Field, 1>& tree) {
   const uint32_t lane = item.get_local_linear_id();
   for (uint32_t nodes = kWorkGroup / 2u; nodes; nodes >>= 1u) {
     if (lane < nodes) {
@@ -758,7 +849,7 @@ inline void tree_up(const sycl::nd_item<1>& item, const sycl::local_accessor<Fie
 }
 
 // Publish the root inversion before descending the local product tree.
-inline void tree_root_barrier(const sycl::nd_item<1>& item) {
+MOM_NEXAPOW_TREE_INLINE void tree_root_barrier(const sycl::nd_item<1>& item) {
 #ifdef MOM_NEXAPOW_USE_NATIVE_FIELD
   sycl::group_barrier(item.get_sub_group());
 #else
@@ -767,7 +858,7 @@ inline void tree_root_barrier(const sycl::nd_item<1>& item) {
 }
 
 // Distribute the root inverse to each leaf using sibling products and workgroup barriers.
-inline void tree_down(const sycl::nd_item<1>& item, const sycl::local_accessor<Field, 1>& tree) {
+MOM_NEXAPOW_TREE_INLINE void tree_down(const sycl::nd_item<1>& item, const sycl::local_accessor<Field, 1>& tree) {
   const uint32_t lane = item.get_local_linear_id();
   for (uint32_t nodes = 1u; nodes != kWorkGroup; nodes <<= 1u) {
     if (lane < nodes) {
@@ -784,6 +875,47 @@ inline void tree_down(const sycl::nd_item<1>& item, const sycl::local_accessor<F
 #endif
   }
 }
+#undef MOM_NEXAPOW_TREE_INLINE
+
+// The curve kernels are functors so that NVPTX can carry .minnctapersm: the driver JIT that turns the DPC++ PTX into
+// SASS takes no program build options (a --maxrregcount there changes nothing), and on its own it gives these kernels
+// 120 registers, 16 warps per SM, where the random table loads were the top stall. Ten 64-wide public-key groups and
+// five 128-wide nonce groups per SM (20 warps) fit 96 and 94 registers without spilling; 24 warps spill and lose.
+#ifdef MOM_NEXAPOW_USE_NATIVE_FIELD
+#define MOM_NEXAPOW_PUBLIC_OCCUPANCY [[intel::min_work_groups_per_cu(10)]]
+#define MOM_NEXAPOW_NONCE_OCCUPANCY [[intel::min_work_groups_per_cu(5)]]
+#else
+#define MOM_NEXAPOW_PUBLIC_OCCUPANCY
+#define MOM_NEXAPOW_NONCE_OCCUPANCY
+#endif
+struct PublicCurveFunctor {
+  uint32_t count;
+  const U256* private_keys;
+  const AffineTablePoint* table;
+  TableLayout layout;
+  PointPlanes public_points;
+  [[sycl::reqd_work_group_size(kPublicCurveWorkGroup)]] MOM_NEXAPOW_PUBLIC_OCCUPANCY MOM_SYCL_KERNEL_ARGS_RESTRICT void
+  operator()(sycl::nd_item<1> item) const {
+    const uint32_t ordinal = item.get_global_linear_id();
+    if (ordinal < count) store_curve(multiply(private_keys[ordinal], table, layout), ordinal, public_points);
+  }
+};
+struct NonceCurveFunctor {
+  uint32_t count;
+  const U256* nonce_keys;
+  const uint32_t* valid;
+  const AffineTablePoint* table;
+  TableLayout layout;
+  PointPlanes nonce_points;
+  [[sycl::reqd_work_group_size(kNonceCurveWorkGroup)]] MOM_NEXAPOW_NONCE_OCCUPANCY MOM_SYCL_KERNEL_ARGS_RESTRICT void
+  operator()(sycl::nd_item<1> item) const {
+    const uint32_t ordinal = item.get_global_linear_id();
+    if (ordinal < count && valid[ordinal])
+      store_curve_x(multiply(nonce_keys[ordinal], table, layout, true), ordinal, nonce_points);
+  }
+};
+#undef MOM_NEXAPOW_PUBLIC_OCCUPANCY
+#undef MOM_NEXAPOW_NONCE_OCCUPANCY
 #undef MOM_NEXAPOW_USE_NATIVE_FIELD
 #undef MOM_NEXAPOW_ACPP_PTX_FIELD
 #undef MOM_NEXAPOW_FIELD_INLINE
@@ -794,11 +926,13 @@ class TableCheckKernel;
 class HashKernel;
 class InitialHashKernel;
 class Rfc6979Kernel;
-class PublicCurveKernel;
-class NonceCurveKernel;
 class ProductsKernel;
+class ChainProductsKernel;
 class BlockInverseKernel;
+class ChainInverseKernel;
 class FinishKernel;
+class FinishChainKernel;
+class ResidueKernel;
 
 } // namespace sycl_pipeline
 
@@ -813,7 +947,7 @@ class NexaPowSyclSearch {
   U256 *private_keys_ = nullptr, *nonce_keys_ = nullptr, *h1_ = nullptr;
   uint32_t* valid_ = nullptr;
   Planes public_{}, nonce_{};
-  Field *products_ = nullptr, *inverses_ = nullptr;
+  Field *products_ = nullptr, *inverses_ = nullptr, *chain_ = nullptr;
   uint8_t* target_ = nullptr;
   SearchResult* result_ = nullptr;
   uint32_t capacity_ = 0;
@@ -827,6 +961,11 @@ class NexaPowSyclSearch {
     // A throwing free may already have retired it; never retry the same pointer.
     T* allocation = pointer;
     pointer = nullptr;
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+    if (mom_hip_free_split(allocation)) return;
+#elif !defined(MOM_SYCL_ADAPTIVECPP)
+    if (mom_intel_free_uncompressed(allocation)) return;
+#endif
     try {
       sycl::free(allocation, queue);
     } catch (...) {
@@ -838,10 +977,10 @@ class NexaPowSyclSearch {
   void release_buffers(sycl::queue& queue) noexcept {
     release_one(result_, queue);
     release_one(target_, queue);
+    release_one(chain_, queue);
     release_one(inverses_, queue);
     release_one(products_, queue);
     release_one(nonce_.z, queue);
-    release_one(nonce_.y, queue);
     release_one(nonce_.x, queue);
     release_one(public_.z, queue);
     release_one(public_.y, queue);
@@ -854,7 +993,7 @@ class NexaPowSyclSearch {
   }
 
   // Grow the staged nonce scratch as one allocation group and unwind incomplete setup.
-  void allocate_buffers(sycl::queue& queue, const uint32_t count) {
+  void allocate_buffers(sycl::queue& queue, const uint32_t count, const bool chains) {
     if (count <= capacity_ && result_) return;
     release_buffers(queue);
     const size_t blocks = (static_cast<size_t>(count) + sycl_pipeline::kWorkGroup - 1u) / sycl_pipeline::kWorkGroup;
@@ -867,14 +1006,15 @@ class NexaPowSyclSearch {
       public_.y = sycl::malloc_device<Field>(count, queue);
       public_.z = sycl::malloc_device<Field>(count, queue);
       nonce_.x = sycl::malloc_device<Field>(count, queue);
-      nonce_.y = sycl::malloc_device<Field>(count, queue);
       nonce_.z = sycl::malloc_device<Field>(count, queue);
       products_ = sycl::malloc_device<Field>(blocks, queue);
       inverses_ = sycl::malloc_device<Field>(blocks, queue);
+      // Whole chains: `blocks` chains of kWorkGroup nonces cover the padded batch.
+      if (chains) chain_ = sycl::malloc_device<Field>(blocks * sycl_pipeline::kWorkGroup, queue);
       target_ = sycl::malloc_device<uint8_t>(32, queue);
       result_ = sycl::malloc_device<SearchResult>(1, queue);
       if (!private_keys_ || !nonce_keys_ || !h1_ || !valid_ || !public_.x || !public_.y || !public_.z || !nonce_.x ||
-          !nonce_.y || !nonce_.z || !products_ || !inverses_ || !target_ || !result_)
+          !nonce_.z || !products_ || !inverses_ || (chains && !chain_) || !target_ || !result_)
         throw std::string("NexaPoW staged SYCL buffer allocation failed");
     } catch (...) {
       release_buffers(queue);
@@ -891,7 +1031,15 @@ class NexaPowSyclSearch {
       compact = sycl::malloc_device<Affine>(sycl_pipeline::kCompactPoints, queue);
       shifted = sycl::malloc_device<Affine>(7u * sycl_pipeline::kCompactPoints, queue);
       if (!compact || !shifted) throw std::string("NexaPoW staged SYCL seed-table allocation failed");
-      table_ = sycl::malloc_device<Affine>(sycl_pipeline::table_points(layout), queue);
+      const size_t points = sycl_pipeline::table_points(layout);
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+      // Null keeps the ordinary single allocation (Linux, a table below 4 GiB, or a failed range mapping).
+      if (points >= MOM_HIP_SPLIT_MIN_BYTES / sizeof(Affine))
+        table_ = static_cast<Affine*>(mom_hip_alloc_split(queue, points * sizeof(Affine)));
+#elif !defined(MOM_SYCL_ADAPTIVECPP)
+      table_ = static_cast<Affine*>(mom_intel_alloc_uncompressed(queue, points * sizeof(Affine)));
+#endif
+      if (!table_) table_ = sycl::malloc_device<Affine>(points, queue);
       if (!table_) throw std::string("NexaPoW staged SYCL table allocation failed");
     } catch (...) {
       // Allocation-only absence is recoverable: no table commands have been submitted yet.
@@ -1001,13 +1149,13 @@ public:
       return false;
     }
 
-#if defined(_WIN32) && defined(MOM_SYCL_HAS_HIP)
-    // Windows HIP retains the measured faster small layout; see the file header.
-    const sycl_pipeline::TableLayout preferred = sycl_pipeline::kSmallTable;
-#else
+    // Linux Alchemist reaches only a few GiB of a table without a page walk, so the 7 GiB large table's gathers run at
+    // the page-walk rate (0.79 G random 64-byte reads/s at 7 GiB against 4.05 at 2.2 GiB on the Arc A770) and the 2 GiB
+    // small table is faster despite its extra row: A770 28.53 -> 32.32 MH/s. MOM_NEXAPOW_LARGE_TABLE=1 or 0 forces
+    // the choice where memory allows.
+    const bool large = mom_env_flag("MOM_NEXAPOW_LARGE_TABLE").value_or(!mom_is_linux_alchemist(device));
     const sycl_pipeline::TableLayout preferred =
-        memory >= (uint64_t{10} << 30) ? sycl_pipeline::kLargeTable : sycl_pipeline::kSmallTable;
-#endif
+        memory >= (uint64_t{10} << 30) && large ? sycl_pipeline::kLargeTable : sycl_pipeline::kSmallTable;
     const auto try_setup = [&](const sycl_pipeline::TableLayout layout, std::string& failure) {
       layout_ = layout;
       if (setup_tables(queue, layout, failure)) {
@@ -1061,7 +1209,9 @@ public:
                    std::chrono::duration<double, std::milli>(now - last).count());
       last = now;
     };
-    allocate_buffers(queue, count);
+    // Level Zero GPUs walk the batch inversion as serial chains, other devices as work-group trees (see below).
+    const bool chain_inverse = sycl_is_level_zero_gpu(device);
+    allocate_buffers(queue, count, chain_inverse);
     SearchResult found{};
     MomSyclHostTransferGuard host_transfers(queue, "nexapow staged host transfers");
     queue.memcpy(target_, target, 32);
@@ -1122,42 +1272,57 @@ public:
     const uint8_t* device_target = target_;
     SearchResult* result = result_;
     queue.submit([&](sycl::handler& handler) {
-      handler.parallel_for<PublicCurveKernel>(sycl::nd_range<1>(global, kPublicCurveWorkGroup),
-                                              [=](sycl::nd_item<1> item)
-                                                  [[sycl::reqd_work_group_size(kPublicCurveWorkGroup)]]
-                                                  MOM_SYCL_KERNEL_ARGS_RESTRICT {
-        const uint32_t ordinal = item.get_global_linear_id();
-        if (ordinal < count) store_curve(multiply(private_keys[ordinal], table, layout), ordinal, public_points);
-      });
+      handler.parallel_for(sycl::nd_range<1>(global, kPublicCurveWorkGroup),
+                           PublicCurveFunctor{count, private_keys, table, layout, public_points});
     });
     mark("public");
     queue.submit([&](sycl::handler& handler) {
-      handler.parallel_for<NonceCurveKernel>(sycl::nd_range<1>(global, kNonceCurveWorkGroup),
-                                             [=](sycl::nd_item<1> item)
-                                                 [[sycl::reqd_work_group_size(kNonceCurveWorkGroup)]]
-                                                 MOM_SYCL_KERNEL_ARGS_RESTRICT {
-        const uint32_t ordinal = item.get_global_linear_id();
-        if (ordinal < count && valid[ordinal])
-          store_curve(multiply(nonce_keys[ordinal], table, layout), ordinal, nonce_points);
-      });
+      handler.parallel_for(sycl::nd_range<1>(global, kNonceCurveWorkGroup),
+                           NonceCurveFunctor{count, nonce_keys, valid, table, layout, nonce_points});
     });
     mark("nonce");
-    queue.submit([&](sycl::handler& handler) {
-      sycl::local_accessor<Field, 1> tree(sycl::range<1>(2u * kWorkGroup), handler);
-      handler.parallel_for<ProductsKernel>(
-          sycl::nd_range<1>(global, kWorkGroup),
-          [=](sycl::nd_item<1> item) [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
-        const uint32_t ordinal = item.get_global_linear_id(), lane = item.get_local_linear_id();
-        Field value = field_one();
-        if (ordinal < count && valid[ordinal]) value = field_mul(public_points.z[ordinal], nonce_points.z[ordinal]);
-        tree[kWorkGroup + lane] = value;
-        item.barrier(sycl::access::fence_space::local_space);
-        tree_up(item, tree);
-        if (!lane) products[item.get_group_linear_id()] = tree[1];
-      });
-    });
-    mark("products");
+    // The batch inversion's element of a nonce is the product of both points' Z factors. Work-group trees multiply
+    // them in a local accessor between barriers, here and again in the finish kernel. On Level Zero those barriers
+    // cost more than the multiplications, so there chain c multiplies the elements of nonces c, c + blocks,
+    // c + 2 * blocks, ... in one work-item and keeps the prefix products; after the block inversion a second pass
+    // walks each chain back into the nonces' inverses and the finish kernel needs no tree. Arc B580, ms per 2^21
+    // nonces: trees 1.3 here + 9.6 finish; chains 0.9 here + 1.4 back + 5.5 finish.
     const uint32_t blocks = static_cast<uint32_t>(global / kWorkGroup);
+    Field* chain_values = chain_;
+    if (chain_inverse)
+      queue.submit([&](sycl::handler& handler) {
+        handler.parallel_for<ChainProductsKernel>(sycl::range<1>(blocks),
+                                                  [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+          const uint32_t chain = static_cast<uint32_t>(id[0]);
+          Field product = field_one();
+          for (uint32_t step = 0; step != kWorkGroup; ++step) {
+            const uint32_t ordinal = step * blocks + chain;
+            if (ordinal < count && valid[ordinal])
+              product = field_mul(product, field_mul(MOM_NEXAPOW_PLANE_GET(public_points.z, ordinal),
+                                                     MOM_NEXAPOW_PLANE_GET(nonce_points.z, ordinal)));
+            chain_values[ordinal] = product;
+          }
+          products[chain] = product;
+        });
+      });
+    else
+      queue.submit([&](sycl::handler& handler) {
+        sycl::local_accessor<Field, 1> tree(sycl::range<1>(2u * kWorkGroup), handler);
+        handler.parallel_for<ProductsKernel>(
+            sycl::nd_range<1>(global, kWorkGroup),
+            [=](sycl::nd_item<1> item) [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
+          const uint32_t ordinal = item.get_global_linear_id(), lane = item.get_local_linear_id();
+          Field value = field_one();
+          if (ordinal < count && valid[ordinal])
+            value = field_mul(MOM_NEXAPOW_PLANE_GET(public_points.z, ordinal),
+                              MOM_NEXAPOW_PLANE_GET(nonce_points.z, ordinal));
+          tree[kWorkGroup + lane] = value;
+          item.barrier(sycl::access::fence_space::local_space);
+          tree_up(item, tree);
+          if (!lane) products[item.get_group_linear_id()] = tree[1];
+        });
+      });
+    mark("products");
     const size_t inverse_global = (static_cast<size_t>(blocks) + kWorkGroup - 1u) / kWorkGroup * kWorkGroup;
     queue.submit([&](sycl::handler& handler) {
       sycl::local_accessor<Field, 1> tree(sycl::range<1>(2u * kWorkGroup), handler);
@@ -1174,41 +1339,87 @@ public:
       });
     });
     mark("inverse");
-    const sycl::event finish = queue.submit([&](sycl::handler& handler) {
-      sycl::local_accessor<Field, 1> tree(sycl::range<1>(2u * kWorkGroup), handler);
-      handler.parallel_for<FinishKernel>(sycl::nd_range<1>(global, kWorkGroup),
-                                         [=](sycl::nd_item<1> item)
-                                             [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
-        const uint32_t ordinal = item.get_global_linear_id(), lane = item.get_local_linear_id();
-        Field value = field_one();
-        const bool active = ordinal < count && valid[ordinal];
-        if (active) value = field_mul(public_points.z[ordinal], nonce_points.z[ordinal]);
-        tree[kWorkGroup + lane] = value;
-        item.barrier(sycl::access::fence_space::local_space);
-        tree_up(item, tree);
-        if (!lane) tree[1] = inverses[item.get_group_linear_id()];
-        tree_root_barrier(item);
-        tree_down(item, tree);
-        if (!active) return;
-        const Field product_inverse = tree[kWorkGroup + lane];
-        const Field public_inverse = field_mul(nonce_points.z[ordinal], product_inverse);
-        const Field nonce_inverse = field_mul(public_points.z[ordinal], product_inverse);
-        const U256 public_x = field_to_u256(field_mul(public_points.x[ordinal], public_inverse));
-        const U256 public_y = field_to_u256(field_mul(public_points.y[ordinal], public_inverse));
-        const U256 nonce_x = field_to_u256(field_mul(nonce_points.x[ordinal], nonce_inverse));
-        finish_signature(ordinal, first_nonce, public_x, public_y.w[0] & 1u, nonce_x, nonce_points.y[ordinal],
-                         nonce_points.z[ordinal], h1[ordinal], private_keys[ordinal], nonce_keys[ordinal],
-                         device_target, result);
+    sycl::event finish;
+    if (chain_inverse) {
+      queue.submit([&](sycl::handler& handler) {
+        handler.parallel_for<ChainInverseKernel>(sycl::range<1>(blocks),
+                                                 [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+          const uint32_t chain = static_cast<uint32_t>(id[0]);
+          // The inverse of the prefix product through the current nonce, starting from the whole chain's.
+          Field inverse = inverses[chain];
+          for (uint32_t step = kWorkGroup; step-- != 0u;) {
+            const uint32_t ordinal = step * blocks + chain;
+            const Field before = step ? chain_values[ordinal - blocks] : field_one();
+            // Times the prefix before this nonce it is the inverse of the nonce's own element.
+            chain_values[ordinal] = field_mul(inverse, before);
+            if (ordinal < count && valid[ordinal])
+              inverse = field_mul(inverse, field_mul(MOM_NEXAPOW_PLANE_GET(public_points.z, ordinal),
+                                                     MOM_NEXAPOW_PLANE_GET(nonce_points.z, ordinal)));
+          }
+        });
       });
-    });
+      mark("chains");
+      finish = queue.submit([&](sycl::handler& handler) {
+        handler.parallel_for<FinishChainKernel>(sycl::range<1>(count),
+                                                [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+          const uint32_t ordinal = static_cast<uint32_t>(id[0]);
+          if (valid[ordinal])
+            finish_nonce(ordinal, chain_values[ordinal], public_points, nonce_points, h1, private_keys, nonce_keys,
+                         first_nonce, device_target, result);
+        });
+      });
+    } else
+      finish = queue.submit([&](sycl::handler& handler) {
+        sycl::local_accessor<Field, 1> tree(sycl::range<1>(2u * kWorkGroup), handler);
+        handler.parallel_for<FinishKernel>(sycl::nd_range<1>(global, kWorkGroup),
+                                           [=](sycl::nd_item<1> item) [[sycl::reqd_work_group_size(kWorkGroup)]]
+                                           MOM_SYCL_KERNEL_ARGS_RESTRICT {
+          const uint32_t ordinal = item.get_global_linear_id(), lane = item.get_local_linear_id();
+          Field value = field_one();
+          const bool active = ordinal < count && valid[ordinal];
+          if (active)
+            value = field_mul(MOM_NEXAPOW_PLANE_GET(public_points.z, ordinal),
+                              MOM_NEXAPOW_PLANE_GET(nonce_points.z, ordinal));
+          tree[kWorkGroup + lane] = value;
+          item.barrier(sycl::access::fence_space::local_space);
+          tree_up(item, tree);
+          if (!lane) tree[1] = inverses[item.get_group_linear_id()];
+          tree_root_barrier(item);
+          tree_down(item, tree);
+          if (active)
+            finish_nonce(ordinal, tree[kWorkGroup + lane], public_points, nonce_points, h1, private_keys, nonce_keys,
+                         first_nonce, device_target, result);
+        });
+      });
     // Do not submit the host copy behind the search: some runtimes busy-spin during that
     // submission. Complete the final kernel with the shared low-CPU wait first.
     sycl_wait_and_throw(finish, queue.get_device());
     mark("finish");
     sycl_wait_and_throw(queue.memcpy(&found, result_, sizeof(found)), queue.get_device());
     if (!found.count) return 0;
-    const uint32_t candidates = std::min(found.count, SearchResult::kCapacity);
-    for (uint32_t index = 0; index < candidates; ++index) found_nonces[index] = found.nonce[index];
+    const uint32_t staged = std::min(found.count, SearchResult::kStaged);
+    // Residue pass: redo the nonce multiplication of the few staged nonces with its y coordinate, which decides
+    // whether the signature with the nonce or the one with its negation is the valid one.
+    sycl_wait_and_throw(queue.submit([&](sycl::handler& handler) {
+      handler.parallel_for<ResidueKernel>(sycl::range<1>(staged), [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+        // A nonce outside the batch can only come from a faulty device and has no scalar to redo.
+        const uint64_t ordinal = result->nonce[id[0]] - first_nonce;
+        if (ordinal >= count) return;
+        const CurvePoint point = multiply(nonce_keys[ordinal], table, layout);
+        if (field_quadratic_residue(field_mul(point.y, point.zzz))) result->signs[id[0]] |= SearchResult::kResidue;
+      });
+    }), queue.get_device());
+    sycl_wait_and_throw(queue.memcpy(&found, result_, sizeof(found)), queue.get_device());
+    uint32_t candidates = 0;
+    for (uint32_t index = 0; index < staged && candidates < SearchResult::kCapacity; ++index) {
+      const uint8_t signs = found.signs[index];
+      // A nonce outside the batch passes through: the caller's verification reports and drops it.
+      if (found.nonce[index] - first_nonce >= count ||
+          (signs & (signs & SearchResult::kResidue ? SearchResult::kPositive : SearchResult::kNegative)))
+        found_nonces[candidates++] = found.nonce[index];
+    }
     return candidates;
   }
 };
+#undef MOM_NEXAPOW_PLANE_SET
+#undef MOM_NEXAPOW_PLANE_GET
