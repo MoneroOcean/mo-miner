@@ -15,6 +15,7 @@ in the last column.
 |                         | 1080 Ti    | 3.79 g/s            | No peer measured                  |
 |                         | V100       | 7.10 g/s            | No peer measured                  |
 |                         | 2060 SUPER | -                   | -                                 |
+|                         | 2080 Ti    | 9.07 g/s (116%)     | lolMiner                          |
 |                         | 3060       | 4.23 g/s            | No peer measured                  |
 |                         | 4060 Ti    | -                   | -                                 |
 | `c30` / CTXC            | W6800      | 1.50 g/s (45%)      | lolMiner                          |
@@ -24,6 +25,7 @@ in the last column.
 |                         | 1080 Ti    | -                   | Needs 12 GB                       |
 |                         | V100       | 2.41 g/s            | No peer measured                  |
 |                         | 2060 SUPER | -                   | Needs 12 GB                       |
+|                         | 2080 Ti    | 1.50 g/s            | No peer measured                  |
 |                         | 3060       | 0.73 g/s            | No peer measured                  |
 |                         | 4060 Ti    | -                   | Needs 12 GB                       |
 | `kawpow` / RVN / MO     | W6800      | 26.85 MH/s (101%)   | WildRig                           |
@@ -33,6 +35,7 @@ in the last column.
 |                         | 1080 Ti    | 19.87 MH/s          | WildRig crashed on this card      |
 |                         | V100       | 35.69 MH/s          | WildRig crashed on this card      |
 |                         | 2060 SUPER | 17.44 MH/s          | WildRig crashed on this card      |
+|                         | 2080 Ti    | 27.68 MH/s          | No peer measured                  |
 |                         | 3060       | 19.53 MH/s          | WildRig crashed on this card      |
 |                         | 4060 Ti    | 15.91 MH/s          | WildRig crashed on this card      |
 | `evrprogpow` / EVR      | W6800      | 27.02 MH/s (101%)   | WildRig                           |
@@ -42,6 +45,7 @@ in the last column.
 |                         | 1080 Ti    | 19.88 MH/s          | WildRig crashed on this card      |
 |                         | V100       | 35.01 MH/s          | WildRig crashed on this card      |
 |                         | 2060 SUPER | 17.34 MH/s          | WildRig crashed on this card      |
+|                         | 2080 Ti    | 27.61 MH/s          | No peer measured                  |
 |                         | 3060       | 16.51 MH/s          | WildRig crashed on this card      |
 |                         | 4060 Ti    | 15.94 MH/s          | WildRig crashed on this card      |
 | `firopow` / FIRO        | W6800      | 26.88 MH/s (100%)   | WildRig                           |
@@ -51,6 +55,7 @@ in the last column.
 |                         | 1080 Ti    | 19.45 MH/s          | WildRig crashed on this card      |
 |                         | V100       | 34.82 MH/s          | WildRig crashed on this card      |
 |                         | 2060 SUPER | 17.34 MH/s          | WildRig crashed on this card      |
+|                         | 2080 Ti    | 27.73 MH/s          | No peer measured                  |
 |                         | 3060       | 19.54 MH/s          | WildRig crashed on this card      |
 |                         | 4060 Ti    | 16.14 MH/s          | WildRig crashed on this card      |
 | `meowpow` / MEWC        | W6800      | 27.16 MH/s (100%)   | WildRig                           |
@@ -60,6 +65,7 @@ in the last column.
 |                         | 1080 Ti    | 22.23 MH/s          | WildRig crashed on this card      |
 |                         | V100       | 46.93 MH/s          | WildRig crashed on this card      |
 |                         | 2060 SUPER | 23.12 MH/s          | WildRig crashed on this card      |
+|                         | 2080 Ti    | 35.32 MH/s          | No peer measured                  |
 |                         | 3060       | 20.36 MH/s          | WildRig crashed on this card      |
 |                         | 4060 Ti    | 16.76 MH/s          | WildRig crashed on this card      |
 | `fishhash` / IRON       | W6800      | 33.45 MH/s (100%)   | lolMiner                          |
@@ -69,6 +75,7 @@ in the last column.
 |                         | 1080 Ti    | 21.51 MH/s          | No peer measured                  |
 |                         | V100       | 60.77 MH/s          | No peer measured                  |
 |                         | 2060 SUPER | 24.10 MH/s          | No peer measured                  |
+|                         | 2080 Ti    | 33.74 MH/s (100%)   | lolMiner                          |
 |                         | 3060       | 26.16 MH/s          | No peer measured                  |
 |                         | 4060 Ti    | 22.38 MH/s          | No peer measured                  |
 | `karlsenhashv2` / KLS   | W6800      | 33.45 MH/s (100%)   | lolMiner                          |
@@ -78,6 +85,7 @@ in the last column.
 |                         | 1080 Ti    | 21.62 MH/s          | No peer measured                  |
 |                         | V100       | 62.02 MH/s          | No peer measured                  |
 |                         | 2060 SUPER | 24.21 MH/s          | No peer measured                  |
+|                         | 2080 Ti    | 33.76 MH/s (100%)   | lolMiner                          |
 |                         | 3060       | 27.00 MH/s          | No peer measured                  |
 |                         | 4060 Ti    | 22.39 MH/s          | No peer measured                  |
 | `beamhash3` / BEAM      | W6800      | 28.49 Sol/s (90%)   | lolMiner                          |
@@ -87,6 +95,7 @@ in the last column.
 |                         | 1080 Ti    | 12.87 Sol/s         | lolMiner fails on this card       |
 |                         | V100       | 24.96 Sol/s (54%)   | lolMiner                          |
 |                         | 2060 SUPER | 16.52 Sol/s (81%)   | lolMiner [2,5]                    |
+|                         | 2080 Ti    | 23.12 Sol/s (75%)   | lolMiner                          |
 |                         | 3060       | 16.37 Sol/s (70%)   | lolMiner                          |
 |                         | 4060 Ti    | 20.68 Sol/s (83%)   | lolMiner [2,5]                    |
 | `zelhash` / CS          | W6800      | 55.99 Sol/s (100%)  | lolMiner                          |
@@ -96,6 +105,7 @@ in the last column.
 |                         | 1080 Ti    | 11.52 Sol/s         | lolMiner fails on this card       |
 |                         | V100       | 35.76 Sol/s         | lolMiner fails on this card       |
 |                         | 2060 SUPER | 18.72 Sol/s (42%)   | lolMiner [2,5]                    |
+|                         | 2080 Ti    | 28.61 Sol/s (33%)   | lolMiner                          |
 |                         | 3060       | 35.26 Sol/s (88%)   | lolMiner [2,5]                    |
 |                         | 4060 Ti    | 48.91 Sol/s (87%)   | lolMiner [2,5]                    |
 | `equihash192_7` / ZCL   | W6800      | 21.79 I/s           | No peer measured                  |
@@ -105,6 +115,7 @@ in the last column.
 |                         | 1080 Ti    | 8.83 I/s            | No peer measured                  |
 |                         | V100       | 19.76 I/s           | No peer measured                  |
 |                         | 2060 SUPER | -                   | -                                 |
+|                         | 2080 Ti    | 22.37 I/s           | No peer measured                  |
 |                         | 3060       | 10.59 I/s           | No peer measured                  |
 |                         | 4060 Ti    | -                   | -                                 |
 | `zhash` / BTG           | W6800      | 74.49 Sol/s (101%)  | minerstat RX 6800 [1]             |
@@ -114,6 +125,7 @@ in the last column.
 |                         | 1080 Ti    | 43.46 Sol/s         | No peer measured                  |
 |                         | V100       | 61.73 Sol/s         | No peer measured                  |
 |                         | 2060 SUPER | 39.47 Sol/s         | No peer measured                  |
+|                         | 2080 Ti    | 77.02 Sol/s (88%)   | lolMiner                          |
 |                         | 3060       | 33.47 Sol/s         | No peer measured                  |
 |                         | 4060 Ti    | 53.55 Sol/s         | No peer measured                  |
 | `autolykos2` / ERG / MO | W6800      | 92.34 MH/s (106%)   | BZMiner [3]                       |
@@ -123,6 +135,7 @@ in the last column.
 |                         | 1080 Ti    | 61.02 MH/s (103%)   | BZMiner [2,3,6]                   |
 |                         | V100       | 180.92 MH/s         | WildRig gives no rate [5]         |
 |                         | 2060 SUPER | 75.55 MH/s (118%)   | BZMiner [2,3,5,6]                 |
+|                         | 2080 Ti    | 100.05 MH/s         | No peer measured                  |
 |                         | 3060       | 104.19 MH/s (98%)   | BZMiner [2,3,6]                   |
 |                         | 4060 Ti    | 77.57 MH/s (100%)   | BZMiner [3,6]                     |
 | `cn/gpu` / RYO / MO     | W6800      | 3.38 KH/s (101%)    | BZMiner                           |
@@ -132,6 +145,7 @@ in the last column.
 |                         | 1080 Ti    | 1.88 KH/s           | No peer measured                  |
 |                         | V100       | 3.15 KH/s           | No peer measured                  |
 |                         | 2060 SUPER | 1.58 KH/s           | No peer measured                  |
+|                         | 2080 Ti    | 3.31 KH/s           | No peer measured                  |
 |                         | 3060       | 1.65 KH/s           | No peer measured                  |
 |                         | 4060 Ti    | 2.48 KH/s           | No peer measured                  |
 | `pearlhash` / PRL       | W6800      | 26.56 TH/s (125%)   | BZMiner                           |
@@ -141,6 +155,7 @@ in the last column.
 |                         | 1080 Ti    | 11.09 TH/s (121%)   | BZMiner [2,5,6,7]                 |
 |                         | V100       | 23.02 TH/s          | No peer measured [5,7]            |
 |                         | 2060 SUPER | 13.40 TH/s (30%)    | BZMiner [2,5,6,7]                 |
+|                         | 2080 Ti    | 41.13 TH/s (41%)    | BZMiner [7]                       |
 |                         | 3060       | 40.59 TH/s (74%)    | BZMiner [2,5,6,7]                 |
 |                         | 4060 Ti    | 66.60 TH/s (105%)   | BZMiner [2,5,6,7]                 |
 | `hoohash` / HTN         | W6800      | 2.80 MH/s           | No peer measured                  |
@@ -150,6 +165,7 @@ in the last column.
 |                         | 1080 Ti    | 2.82 MH/s           | No peer measured                  |
 |                         | V100       | 7.73 MH/s           | No peer measured                  |
 |                         | 2060 SUPER | 2.94 MH/s           | No peer measured                  |
+|                         | 2080 Ti    | 6.11 MH/s           | No peer measured                  |
 |                         | 3060       | 2.55 MH/s           | No peer measured                  |
 |                         | 4060 Ti    | 4.51 MH/s           | No peer measured                  |
 | `octopus` / CFX         | W6800      | 35.05 MH/s (62%)    | lolMiner, Hashrate.no RX 6800 [1] |
@@ -159,6 +175,7 @@ in the last column.
 |                         | 1080 Ti    | 9.79 MH/s           | WildRig fails on this card        |
 |                         | V100       | 15.31 MH/s          | WildRig fails on this card [5]    |
 |                         | 2060 SUPER | -                   | DAG over 8 GB                     |
+|                         | 2080 Ti    | 43.32 MH/s (126%)   | lolMiner                          |
 |                         | 3060       | 24.46 MH/s          | WildRig fails on this card [5]    |
 |                         | 4060 Ti    | -                   | DAG over 8 GB                     |
 | `xelishashv3` / XEL     | W6800      | 5.35 KH/s (101%)    | BZMiner                           |
@@ -168,6 +185,7 @@ in the last column.
 |                         | 1080 Ti    | 3.33 KH/s (85%)     | BZMiner [6]                       |
 |                         | V100       | 8.03 KH/s (86%)     | BZMiner [6]                       |
 |                         | 2060 SUPER | 3.61 KH/s (79%)     | BZMiner [2,5,6]                   |
+|                         | 2080 Ti    | 5.52 KH/s           | No peer measured                  |
 |                         | 3060       | 4.81 KH/s (70%)     | BZMiner [6]                       |
 |                         | 4060 Ti    | 4.17 KH/s (87%)     | BZMiner [2,6]                     |
 | `verthash` / VTC        | W6800      | 756.21 KH/s (82%)   | Hashrate.no RX 6800 [1]           |
@@ -177,6 +195,7 @@ in the last column.
 |                         | 1080 Ti    | 399.57 KH/s         | No peer measured                  |
 |                         | V100       | 1.02 MH/s           | No peer measured                  |
 |                         | 2060 SUPER | 472.09 KH/s         | No peer measured                  |
+|                         | 2080 Ti    | 608.63 KH/s         | No peer measured                  |
 |                         | 3060       | 585.72 KH/s         | No peer measured                  |
 |                         | 4060 Ti    | 566.99 KH/s         | No peer measured                  |
 | `walahash` / WALA       | W6800      | 609.59 MH/s         | No peer measured                  |
@@ -186,6 +205,7 @@ in the last column.
 |                         | 1080 Ti    | 328.37 MH/s         | No peer measured                  |
 |                         | V100       | 859.69 MH/s         | No peer measured                  |
 |                         | 2060 SUPER | 501.66 MH/s         | No peer measured                  |
+|                         | 2080 Ti    | 1.11 GH/s           | No peer measured                  |
 |                         | 3060       | 417.57 MH/s         | No peer measured                  |
 |                         | 4060 Ti    | 692.26 MH/s         | No peer measured                  |
 | `etchash` / ETC / MO    | W6800      | 50.20 MH/s (99%)    | lolMiner                          |
@@ -195,6 +215,7 @@ in the last column.
 |                         | 1080 Ti    | 25.20 MH/s (77%)    | BZMiner [2,6]                     |
 |                         | V100       | 90.62 MH/s          | No peer measured                  |
 |                         | 2060 SUPER | 35.13 MH/s (96%)    | BZMiner [2,6]                     |
+|                         | 2080 Ti    | 48.71 MH/s (96%)    | lolMiner                          |
 |                         | 3060       | 40.11 MH/s (97%)    | BZMiner [2,6]                     |
 |                         | 4060 Ti    | 33.51 MH/s (101%)   | BZMiner [2,5,6]                   |
 | `nexapow` / NEXA        | W6800      | 45.06 MH/s (65%)    | lolMiner [4]                      |
@@ -204,6 +225,7 @@ in the last column.
 |                         | 1080 Ti    | 11.96 MH/s          | No tested peer runs on this card  |
 |                         | V100       | 44.30 MH/s          | lolMiner fails on this card       |
 |                         | 2060 SUPER | 24.63 MH/s (66%)    | BZMiner [2,5,6]                   |
+|                         | 2080 Ti    | 50.61 MH/s (43%)    | lolMiner                          |
 |                         | 3060       | 36.78 MH/s (70%)    | BZMiner [2,5,6]                   |
 |                         | 4060 Ti    | 43.09 MH/s (82%)    | BZMiner [2,5,6]                   |
 
@@ -230,5 +252,6 @@ Test environments, one GPU per process:
 | 1080 Ti    | GeForce GTX 1080 Ti, Pascal SM 6.1, 11 GB   | Linux                      | NVIDIA 580.178.04                     | AdaptiveCpp CUDA        | card default            | oldnvidia a139f87c or earlier; [5] 421d7265       |
 | V100       | Tesla V100-SXM2, Volta SM 7.0, 16 GB        | Linux                      | NVIDIA 550.142                        | AdaptiveCpp CUDA        | 300 W                   | master fafe1fe7; [5] up to b4190c52               |
 | 2060 SUPER | GeForce RTX 2060 SUPER, Turing SM 7.5, 8 GB | Linux                      | NVIDIA 580.178, 595                   | AdaptiveCpp CUDA        | card default            | oldnvidia a139f87c or earlier; [5] up to ef08427f |
+| 2080 Ti    | GeForce RTX 2080 Ti, Turing SM 7.5, 11 GB   | Linux                      | NVIDIA 580.126.18                     | AdaptiveCpp CUDA        | 300 W                   | master 2f487c3d                                   |
 | 3060       | GeForce RTX 3060, Ampere SM 8.6, 12 GB      | Linux                      | NVIDIA 580.178, 595                   | AdaptiveCpp CUDA        | card default; [5] 120 W | oldnvidia a139f87c or earlier; [5] 8737f90b       |
 | 4060 Ti    | GeForce RTX 4060 Ti, Ada SM 8.9, 8 GB       | Linux                      | NVIDIA 580.173 to 610.43              | AdaptiveCpp CUDA, DPC++ | card default; [5] 100 W | oldnvidia a139f87c or earlier; [5] up to 21df2fa7 |
