@@ -154,9 +154,11 @@ struct DeviceMemory {
   std::array<EdgeBuffer<C30PackedEdge>, 2> packed_edges{};
   std::array<std::array<std::uint32_t, C30_BUCKET_COUNT>, 2> count_storage{};
   std::array<std::uint32_t, kProofSize> u{}, v{}, recovered_storage{};
+  std::array<std::uint32_t, C30_BUCKET_COUNT> tail_storage{};
   std::uint32_t cursor_storage = 0, overflow_storage = 0;
   std::array<std::uint32_t*, 2> bucket_counts{count_storage[0].data(), count_storage[1].data()};
   std::uint32_t* cursors = &cursor_storage;
+  std::uint32_t* seed_tails = tail_storage.data();
   std::uint32_t* overflow = &overflow_storage;
   std::uint32_t* target_u = u.data();
   std::uint32_t* target_v = v.data();
@@ -177,9 +179,9 @@ static sycl::event c30_seed(sycl::queue& q, mom_c30::host::SipKey, std::uint32_t
   counts[0] = kProofSize;
   return {&q};
 }
-template <typename T>
+template <typename T, bool TailRange = false>
 static sycl::event c30_trim(sycl::queue& q, T*, std::uint32_t*, unsigned, std::uint32_t* out_counts, unsigned, T*,
-                            std::uint32_t*) {
+                            std::uint32_t*, const std::uint32_t* = nullptr) {
   ++kernels;
   out_counts[0] = kProofSize;
   return {&q};

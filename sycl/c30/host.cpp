@@ -7,7 +7,7 @@
 
 #include <algorithm>
 #include <array>
-#include <unordered_map>
+#include <vector>
 
 namespace mom_c30::host {
 namespace {
@@ -20,32 +20,20 @@ std::uint64_t rotate_left(const std::uint64_t value, const unsigned bits) {
   return (value << bits) | (value >> (64 - bits));
 }
 
-using Graph = std::unordered_map<std::uint32_t, std::uint32_t>;
+constexpr std::uint32_t kNoParent = ~0u;
 
-// Follow alternating U/V parent links with a bounded walk; the numeric endpoint spaces overlap.
-std::vector<std::uint32_t> create_path(const Graph& graph_u, const Graph& graph_v, const bool starts_in_u,
-                                       const std::uint32_t start) {
-  std::vector<std::uint32_t> path{start};
-  path.reserve(64);
-  bool in_u = starts_in_u;
-  const Graph* graph = in_u ? &graph_u : &graph_v;
-  auto link = graph->find(start);
-  while (link != graph->end() && path.size() < 8192) {
-    path.push_back(link->second);
-    in_u = !in_u;
-    graph = in_u ? &graph_u : &graph_v;
-    link = graph->find(path.back());
-  }
-  return path;
+// Follow the forest's parent links from `start` (dense vertex ids) with a bounded walk.
+void create_path(const std::vector<std::uint32_t>& parent, const std::uint32_t start, std::vector<std::uint32_t>& path) {
+  path.clear();
+  path.push_back(start);
+  while (path.size() < 8192 && parent[path.back()] != kNoParent) path.push_back(parent[path.back()]);
 }
 
-// Reverse a nonempty forest path while retaining the alternating graph-side ownership.
-void reverse_path(Graph& graph_u, Graph& graph_v, const std::vector<std::uint32_t>& path, const bool starts_in_u) {
-  Graph* graphs[2] = {&graph_u, &graph_v};
+// Reverse a nonempty forest path so its first vertex becomes the root.
+void reverse_path(std::vector<std::uint32_t>& parent, const std::vector<std::uint32_t>& path) {
   for (std::size_t i = path.size() - 1; i > 0; --i) {
-    const unsigned remove = starts_in_u ? ((i - 1) & 1u) : !((i - 1) & 1u);
-    graphs[remove]->erase(path[i - 1]);
-    (*graphs[1u - remove])[path[i]] = path[i - 1];
+    parent[path[i - 1]] = kNoParent;
+    parent[path[i]] = path[i - 1];
   }
 }
 
@@ -121,48 +109,69 @@ std::array<std::uint8_t, 32> solution_hash(const std::array<std::uint32_t, kProo
   return digest;
 }
 
-// Maintain a bipartite forest and return the first 42-edge cycle within the bounded host handoff.
+// Maintain a bipartite forest and return the first 42-edge cycle within the bounded host handoff. The forest runs on
+// dense per-side vertex ids (one hashing pass) instead of hash-map lookups on every path step: the host search used to
+// keep the GPU idle for 10-20 ms per graph.
 std::optional<std::array<Endpoints, kProofSize>> find_cycle(const std::vector<Endpoints>& edges) {
   if (edges.size() > (1u << 22)) return std::nullopt;
-  Graph graph_u, graph_v;
-  graph_u.reserve(edges.size());
-  graph_v.reserve(edges.size());
+  // Open addressing over side<<32|raw keys, stored +1 so that zero marks an empty slot; at most half full.
+  std::size_t slots = 64;
+  unsigned shift = 58; // 64 - log2(slots)
+  while (slots < 4 * edges.size()) {
+    slots <<= 1;
+    --shift;
+  }
+  std::vector<std::uint64_t> keys(slots);
+  std::vector<std::uint32_t> ids(slots), raw;
+  raw.reserve(2 * edges.size());
+  const auto intern = [&](const std::uint64_t side, const std::uint32_t value) {
+    const std::uint64_t key = (side << 32 | value) + 1;
+    std::size_t slot = static_cast<std::size_t>((key * 0x9e3779b97f4a7c15ull) >> shift);
+    while (keys[slot] && keys[slot] != key) slot = (slot + 1) & (slots - 1);
+    if (!keys[slot]) {
+      keys[slot] = key;
+      ids[slot] = static_cast<std::uint32_t>(raw.size());
+      raw.push_back(value);
+    }
+    return ids[slot];
+  };
+  std::vector<std::array<std::uint32_t, 2>> dense(edges.size());
+  for (std::size_t i = 0; i < edges.size(); ++i) dense[i] = {intern(0, edges[i].u), intern(1, edges[i].v)};
 
-  for (const Endpoints edge : edges) {
-    const auto u_link = graph_u.find(edge.u);
-    if (u_link != graph_u.end() && u_link->second == edge.v) continue;
-    const auto v_link = graph_v.find(edge.v);
-    if (v_link != graph_v.end() && v_link->second == edge.u) continue;
-    const auto path_u = create_path(graph_u, graph_v, true, edge.u);
-    const auto path_v = create_path(graph_u, graph_v, false, edge.v);
+  std::vector<std::uint32_t> parent(raw.size(), kNoParent), path_u, path_v;
+  path_u.reserve(64);
+  path_v.reserve(64);
+  for (std::size_t e = 0; e < edges.size(); ++e) {
+    const std::uint32_t u = dense[e][0], v = dense[e][1];
+    if (parent[u] == v || parent[v] == u) continue;
+    create_path(parent, u, path_u);
+    create_path(parent, v, path_v);
+    // Paths into one tree meet at their first common vertex, which sits at opposite parities of the two paths.
     std::size_t join_u = path_u.size(), join_v = path_v.size();
-    for (std::size_t i = 0; i < path_u.size() && join_u == path_u.size(); ++i) {
-      // The endpoint number spaces overlap, but u and v remain distinct graph partitions. Since
-      // these paths start on opposite sides, a real intersection has opposite index parity.
+    for (std::size_t i = 0; i < path_u.size() && join_u == path_u.size(); ++i)
       for (std::size_t j = 1u - (i & 1u); j < path_v.size(); j += 2u)
         if (path_v[j] == path_u[i]) {
           join_u = i;
           join_v = j;
           break;
         }
-    }
     if (join_u != path_u.size()) {
       if (1 + join_u + join_v != kProofSize) continue;
       std::array<Endpoints, kProofSize> cycle{};
       std::size_t output = 0;
-      cycle[output++] = edge;
+      cycle[output++] = edges[e];
       for (std::size_t i = 0; i < join_u; ++i)
-        cycle[output++] = i & 1u ? Endpoints{path_u[i + 1], path_u[i]} : Endpoints{path_u[i], path_u[i + 1]};
+        cycle[output++] = i & 1u ? Endpoints{raw[path_u[i + 1]], raw[path_u[i]]} : Endpoints{raw[path_u[i]], raw[path_u[i + 1]]};
       for (std::size_t i = 0; i < join_v; ++i)
-        cycle[output++] = i & 1u ? Endpoints{path_v[i], path_v[i + 1]} : Endpoints{path_v[i + 1], path_v[i]};
+        cycle[output++] = i & 1u ? Endpoints{raw[path_v[i]], raw[path_v[i + 1]]} : Endpoints{raw[path_v[i + 1]], raw[path_v[i]]};
       return cycle;
     }
     if (path_u.size() > path_v.size()) {
-      reverse_path(graph_u, graph_v, path_v, false);
-      graph_v[edge.v] = edge.u;
+      reverse_path(parent, path_v);
+      parent[v] = u;
     } else {
-      reverse_path(graph_u, graph_v, path_u, true);
-      graph_u[edge.u] = edge.v;
+      reverse_path(parent, path_u);
+      parent[u] = v;
     }
   }
   return std::nullopt;

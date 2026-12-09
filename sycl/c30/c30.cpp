@@ -23,6 +23,13 @@
 
 #include "../lib-internal.h"
 
+#if !defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_HAS_HIP) && !defined(__NVPTX__) && !defined(__AMDGCN__) && \
+    !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL) &&                                     \
+    __has_include(<sycl/ext/intel/experimental/grf_size_properties.hpp>)
+#include <sycl/ext/intel/experimental/grf_size_properties.hpp>
+#define MOM_C30_INTEL_LARGE_GRF 1
+#endif
+
 #include <sycl/sycl.hpp>
 
 #include <algorithm>
@@ -88,7 +95,7 @@ struct DeviceMemory {
   std::array<UsmPtr<C30PackedEdge>, 2> packed_edges;
   std::array<std::uint64_t, 2> packed_capacity{0, 0};
   std::array<UsmPtr<std::uint32_t>, 2> bucket_counts;
-  UsmPtr<std::uint32_t> cursors, overflow, target_u, target_v, recovered;
+  UsmPtr<std::uint32_t> cursors, seed_tails, overflow, target_u, target_v, recovered;
   bool low_memory = false;
 
   // Select a device-safe edge layout; members own their allocations, so a failed construction frees
@@ -116,6 +123,7 @@ struct DeviceMemory {
     };
     for (auto& count_array : bucket_counts) count_array = words(C30_BUCKET_COUNT);
     cursors = words(C30_BUCKET_COUNT);
+    seed_tails = words(C30_BUCKET_COUNT);
     overflow = words(1);
     target_u = words(kProofSize);
     target_v = words(kProofSize);
@@ -188,13 +196,37 @@ struct Solver {
           requested <= trim_rounds ? static_cast<unsigned>(requested) : std::numeric_limits<unsigned>::max();
     }
     std::vector<std::uint32_t> counts(C30_BUCKET_COUNT);
+    // Each trim round zeroes its input counts for the next round (see c30_trim); only the first output needs a fill.
     queue.fill(memory.bucket_counts[0], 0u, C30_BUCKET_COUNT);
+    queue.fill(memory.bucket_counts[1], 0u, C30_BUCKET_COUNT);
     queue.fill(memory.overflow, 0u, 1);
     const bool pair32 = device.get_info<sycl::info::device::vendor>().find("Intel") != std::string::npos;
-    const sycl::event seed = memory.low_memory ? c30_seed(queue, key, memory.bucket_counts[0], kSeedBucketStride,
-                                                          memory.packed_edges[0].get(), memory.overflow)
-                                               : c30_seed(queue, key, memory.bucket_counts[0], kSeedBucketStride,
-                                                          memory.edges[0].get(), memory.overflow);
+#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    // NVIDIA pairs seed edges in local memory (c30_seed_paired, built only where CUDA is a target). Diagnostic:
+    // MOM_C30_SEED_PAIRED=0 restores the unpaired seed.
+    static const bool paired_enabled = mom_env_flag("MOM_C30_SEED_PAIRED").value_or(true);
+    const bool paired_seed = paired_enabled && !memory.low_memory && mom_is_cuda(device);
+    if (paired_seed) queue.fill(memory.seed_tails, 0u, C30_BUCKET_COUNT);
+#else
+    constexpr bool paired_seed = false;
+#endif
+    const auto seed_into = [&](auto* edges) {
+#if defined(MOM_C30_INTEL_LARGE_GRF)
+      // Linux Battlemage keeps a block's hashes in registers (see c30_seed_registers); MOM_C30_SEED_REGISTERS
+      // overrides.
+      if (mom_env_flag("MOM_C30_SEED_REGISTERS").value_or(c30_linux_bmg(device)))
+        return c30_seed_registers(queue, key, memory.bucket_counts[0], kSeedBucketStride, edges, memory.overflow);
+#endif
+      return c30_seed(queue, key, memory.bucket_counts[0], kSeedBucketStride, edges, memory.overflow);
+    };
+    const sycl::event seed = [&] {
+#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+      if (paired_seed)
+        return c30_seed_paired(queue, key, memory.bucket_counts[0], memory.seed_tails, kSeedBucketStride,
+                               memory.edges[0].get(), memory.overflow);
+#endif
+      return memory.low_memory ? seed_into(memory.packed_edges[0].get()) : seed_into(memory.edges[0].get());
+    }();
     sycl_wait_and_throw(seed, device);
     report("initial seed");
 
@@ -202,13 +234,18 @@ struct Solver {
     sycl::event trim_event;
     constexpr std::array<std::uint32_t, 2> fixed_strides = {kSeedBucketStride, kTrimBucketStride};
     for (unsigned round = 0; round < trim_rounds; ++round) {
-      queue.fill(memory.bucket_counts[output_index], 0u, C30_BUCKET_COUNT);
       const bool sparse = round >= sparse_trim_start;
       const auto trim = [&](auto* input_edges, const std::uint32_t input_stride, auto* output_edges,
                             const std::uint32_t output_stride) {
         if (sparse)
           return c30_trim_sparse(queue, input_edges, memory.bucket_counts[input_index], input_stride,
                                  memory.bucket_counts[output_index], output_stride, output_edges, memory.overflow);
+        if constexpr (std::is_same_v<std::remove_pointer_t<decltype(input_edges)>, sycl::uint2>) {
+          if (paired_seed && round == 0)
+            return c30_trim<sycl::uint2, true>(queue, input_edges, memory.bucket_counts[input_index], input_stride,
+                                               memory.bucket_counts[output_index], output_stride, output_edges,
+                                               memory.overflow, memory.seed_tails);
+        }
         return c30_trim(queue, input_edges, memory.bucket_counts[input_index], input_stride,
                         memory.bucket_counts[output_index], output_stride, output_edges, memory.overflow);
       };

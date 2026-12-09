@@ -46,10 +46,10 @@ the GPUs on adjacent rows; the last column names the comparison source.
 |                         | A770    | 5.12 g/s (69%*)     | -                   | best peer*                     |
 |                         | 5060 Ti | 9.15 g/s (119%)     | 9.07 g/s (146%)     | BZMiner                        |
 |                         | 9060 XT | 7.52 g/s (107%)     | 7.39 g/s (112%)     | BZMiner                        |
-| `c30` / CTXC            | B580    | 1.54 g/s (135%*)    | 1.49 g/s (135%*)    | MoM 12-GiB-limited peer*       |
-|                         | A770    | 1.63 g/s (143%*)    | -                   | MoM 12-GiB-limited peer*       |
-|                         | 5060 Ti | 2.89 g/s (89%*)     | 2.83 g/s (87%*)     | Hashrate.no/cross-GPU*         |
-|                         | 9060 XT | 1.59 g/s (100%*)    | 1.42 g/s (89%*)     | Hashrate.no/cross-GPU*         |
+| `c30` / CTXC            | B580    | 1.68 g/s (148%*)    | 1.56 g/s (142%*)    | MoM 12-GiB-limited peer*       |
+|                         | A770    | 1.66 g/s (146%*)    | -                   | MoM 12-GiB-limited peer*       |
+|                         | 5060 Ti | 3.08 g/s (95%*)     | 3.02 g/s (93%*)     | Hashrate.no/cross-GPU*         |
+|                         | 9060 XT | 1.69 g/s (106%*)    | 1.51 g/s (95%*)     | Hashrate.no/cross-GPU*         |
 | `kawpow` / RVN / MO     | B580    | 27.21 MH/s (143%)   | 27.07 MH/s (142%)   | SRBMiner                       |
 |                         | A770    | 13.96 MH/s (148%*)  | -                   | WildRig*                       |
 |                         | 5060 Ti | 26.04 MH/s (100%)   | 26.00 MH/s (98%)    | Rigel                          |
