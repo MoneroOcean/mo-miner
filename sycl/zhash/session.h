@@ -41,6 +41,7 @@ struct RunReport {
   std::uint32_t root_count = 0, zero_root_count = 0, rejected_root_count = 0;
   std::string error;
   std::vector<Solution> solutions;
+  bool needs_rerun = false; // take_solve: solve the header again with run(), its arenas are already reused
 };
 
 // A synchronous, one-header controller for one SYCL device.  It intentionally owns no miner ABI:
@@ -124,30 +125,7 @@ public:
       queue_.memcpy(input_storage_, input, input_storage_bytes);
 
       std::array<sycl::event, 6> stages;
-      stages[0] = mom_equihash::submit_generation_bucketed<Spec, InitialLayout>(
-          queue_, device_midstate_, mom_equihash::load64_le(header + 128), mom_equihash::load32_le(header + 136),
-          level0_heads_, level0_tails_, bucket_counts_[0], overflow_counts_);
-      stages[1] = submit_split_round<Level0Record, Round1Record, InitialLayout, 8>(
-          level0_heads_, level0_tails_, mom_equihash::SplitRecordOutput{round1_heads_, round1_tails_});
-      stages[2] =
-          submit_split_round<Round1Record, Round2Record, LaterLayout, 4>(round1_heads_, round1_tails_, round2_.get());
-      stages[3] = submit_later_round(round2_.get(), round3_.get());
-      stages[4] = submit_later_round(round3_.get(), round4_.get());
-
-      stages[5] = mom_equihash::submit_zero_root_round_bucketed<Spec, LaterLayout>(
-          queue_, round4_.get(), bucket_counts_[4], candidate_roots_, zero_root_count_, Layout::max_candidate_roots);
-      if (options_.collect_round_counts) {
-        mom_equihash::submit_sum_bucket_counts<InitialLayout>(queue_, bucket_counts_[1], flat_counts_);
-        for (unsigned round = 1; round < 4; ++round)
-          mom_equihash::submit_sum_bucket_counts<LaterLayout>(queue_, bucket_counts_[round + 1], flat_counts_ + round);
-      }
-
-      mom_equihash::submit_recover_root_leaves<Spec, InitialLayout, LaterLayout, Round1Record, Round2Record>(
-          queue_, level0_heads_, level0_tails_, round1_heads_, round1_tails_, round2_, round3_.get(), round4_.get(),
-          candidate_roots_, zero_root_count_, recovered_leaves_, recovered_valid_, 0, fast_candidate_roots);
-      const sycl::event verified = mom_equihash::submit_verify_recovered_leaves<Spec>(
-          queue_, device_header_, device_midstate_, zero_root_count_, recovered_leaves_, verified_fields_,
-          recovered_valid_, 0, fast_candidate_roots);
+      const sycl::event verified = submit_solve(header, stages);
       FastReadback fallback_fast_readback{};
       FastReadback* const fast_readback = fast_readback_ != nullptr ? fast_readback_ : &fallback_fast_readback;
       MomSyclHostTransferGuard fast_readback_guard(queue_, "zhash fast readback");
@@ -164,28 +142,11 @@ public:
       if (options_.collect_stage_times)
         for (unsigned i = 0; i < stages.size(); ++i) report.stage_ms[i] = mom_event_ms(stages[i]);
 
-      if (!lifecycle_.generated(report.overflow_counts[0]))
-        return capacity_report(report, "level-zero bucket arena overflow");
-      for (unsigned round = 0; round < 4; ++round) {
-        if (!lifecycle_.flat_output(report.flat_counts[round]))
-          return capacity_report(report, "flat collision output exceeded arena capacity");
-        if (!lifecycle_.scattered(report.overflow_counts[round + 1]))
-          return capacity_report(report, "collision bucket arena overflow");
-      }
-      report.root_count = report.zero_root_count;
-      report.flat_counts[4] = report.root_count;
-      if (!lifecycle_.flat_output(report.root_count) || !lifecycle_.roots(report.root_count, report.zero_root_count))
-        return capacity_report(report, "root output exceeded arena capacity");
-      if (report.zero_root_count > Layout::max_candidate_roots)
-        return capacity_report(report, "zero-root candidate capacity exceeded");
-
+      if (!admit(report)) return report;
       if (report.zero_root_count <= fast_candidate_roots) {
         recover_roots(report, fast_readback->leaves.data(), fast_readback->valid.data());
       } else {
-        mom_equihash::submit_recover_root_leaves<Spec, InitialLayout, LaterLayout, Round1Record, Round2Record>(
-            queue_, level0_heads_, level0_tails_, round1_heads_, round1_tails_, round2_, round3_.get(), round4_.get(),
-            candidate_roots_, zero_root_count_, recovered_leaves_, recovered_valid_, fast_candidate_roots,
-            report.zero_root_count - fast_candidate_roots);
+        recover(fast_candidate_roots, report.zero_root_count - fast_candidate_roots);
         const sycl::event tail_verified = mom_equihash::submit_verify_recovered_leaves<Spec>(
             queue_, device_header_, device_midstate_, zero_root_count_, recovered_leaves_, verified_fields_,
             recovered_valid_, fast_candidate_roots, report.zero_root_count - fast_candidate_roots);
@@ -225,6 +186,81 @@ private:
   static_assert(sizeof(FastReadback) == 6u * sizeof(std::uint32_t) + Layout::recovered_valid_bytes +
                                             fast_candidate_roots * Spec::proof_indices * sizeof(std::uint32_t));
 
+  struct QueuedSolve {
+    UsmPtr<FastReadback> readback;
+    UsmPtr<std::uint8_t> input;
+    std::uint8_t header[Spec::header_length]{};
+    sycl::event done; // the result packet copy, the slot's last command
+    bool busy = false;
+  };
+
+  // Queue the kernels of one solve after its input upload, through verification of the fast candidate window.
+  sycl::event submit_solve(const std::uint8_t (&header)[Spec::header_length], std::array<sycl::event, 6>& stages) {
+    stages[0] = mom_equihash::submit_generation_bucketed<Spec, InitialLayout>(
+        queue_, device_midstate_, mom_equihash::load64_le(header + 128), mom_equihash::load32_le(header + 136),
+        level0_heads_, level0_tails_, bucket_counts_[0], overflow_counts_);
+    stages[1] = submit_split_round<Level0Record, Round1Record, InitialLayout, 8>(
+        level0_heads_, level0_tails_, mom_equihash::SplitRecordOutput{round1_heads_, round1_tails_});
+    stages[2] =
+        submit_split_round<Round1Record, Round2Record, LaterLayout, 4>(round1_heads_, round1_tails_, round2_.get());
+    stages[3] = submit_later_round(round2_.get(), round3_.get());
+    stages[4] = submit_later_round(round3_.get(), round4_.get());
+
+    stages[5] = mom_equihash::submit_zero_root_round_bucketed<Spec, LaterLayout>(
+        queue_, round4_.get(), bucket_counts_[4], candidate_roots_, zero_root_count_, Layout::max_candidate_roots);
+    if (options_.collect_round_counts) {
+      mom_equihash::submit_sum_bucket_counts<InitialLayout>(queue_, bucket_counts_[1], flat_counts_);
+      for (unsigned round = 1; round < 4; ++round)
+        mom_equihash::submit_sum_bucket_counts<LaterLayout>(queue_, bucket_counts_[round + 1], flat_counts_ + round);
+    }
+
+    recover(0, fast_candidate_roots);
+    return mom_equihash::submit_verify_recovered_leaves<Spec>(queue_, device_header_, device_midstate_,
+                                                              zero_root_count_, recovered_leaves_, verified_fields_,
+                                                              recovered_valid_, 0, fast_candidate_roots);
+  }
+
+  // Recover the leaves of candidates [begin, begin + size), first resolving the right parents that 8-byte round-4
+  // records do not store.
+  void recover(const std::uint32_t begin, const std::uint32_t size) {
+    if constexpr (Layout::resolves_right_parents)
+      mom_equihash::submit_resolve_right_parents<Spec, LaterLayout>(
+          queue_, round3_.get(), bucket_counts_[3], round4_.get(), candidate_roots_.get(), zero_root_count_,
+          resolved_parents_.get(), begin, size);
+    mom_equihash::submit_recover_root_leaves<Spec, InitialLayout, LaterLayout, Round1Record, Round2Record>(
+        queue_, level0_heads_, level0_tails_, round1_heads_, round1_tails_, round2_, round3_.get(), round4_.get(),
+        candidate_roots_, zero_root_count_, recovered_leaves_, recovered_valid_, begin, size, resolved_parents_.get());
+  }
+
+  // Admit a result packet's counts to the lifecycle; false after a capacity report.
+  bool admit(RunReport& report) {
+    if (!lifecycle_.generated(report.overflow_counts[0])) {
+      capacity_report(report, "level-zero bucket arena overflow");
+      return false;
+    }
+    for (unsigned round = 0; round < 4; ++round) {
+      if (!lifecycle_.flat_output(report.flat_counts[round])) {
+        capacity_report(report, "flat collision output exceeded arena capacity");
+        return false;
+      }
+      if (!lifecycle_.scattered(report.overflow_counts[round + 1])) {
+        capacity_report(report, "collision bucket arena overflow");
+        return false;
+      }
+    }
+    report.root_count = report.zero_root_count;
+    report.flat_counts[4] = report.root_count;
+    if (!lifecycle_.flat_output(report.root_count) || !lifecycle_.roots(report.root_count, report.zero_root_count)) {
+      capacity_report(report, "root output exceeded arena capacity");
+      return false;
+    }
+    if (report.zero_root_count > Layout::max_candidate_roots) {
+      capacity_report(report, "zero-root candidate capacity exceeded");
+      return false;
+    }
+    return true;
+  }
+
   // UsmPtr members free on queue_, so they follow it; the plain pointers alias owned storage.
   // Kernel helpers that deduce a record type from its pointer take .get().
   sycl::queue queue_;
@@ -237,6 +273,7 @@ private:
 #ifdef MOM_SYCL_ADAPTIVECPP_CUDA
   bool cuda_partition_ = false;
 #endif
+  QueuedSolve slots_[2]; // queue_solve / take_solve
 
   std::uint8_t* device_header_ = nullptr;
   std::uint64_t* device_midstate_ = nullptr;
@@ -256,6 +293,7 @@ private:
   std::uint32_t* recovered_leaves_ = nullptr;
   std::uint8_t* recovered_valid_ = nullptr;
   UsmPtr<std::uint32_t> verified_fields_;
+  UsmPtr<std::uint32_t> resolved_parents_; // Layout::resolves_right_parents only
   UsmPtr<std::uint32_t> counts_storage_;
   std::uint32_t* bucket_counts_storage_ = nullptr;
   std::uint32_t* result_counts_storage_ = nullptr;
@@ -342,6 +380,8 @@ private:
     recovered_leaves_ = reinterpret_cast<std::uint32_t*>(recovered_valid_ + Layout::recovered_valid_bytes);
     verified_fields_ =
         allocate_objects<std::uint32_t>(Layout::max_candidate_roots * Spec::proof_indices * Spec::rounds);
+    if constexpr (Layout::resolves_right_parents)
+      resolved_parents_ = allocate_objects<std::uint32_t>(Layout::resolved_parent_bytes / sizeof(std::uint32_t));
   }
 
   // Reset attempt counters in queue order; retained arena records are bounded by the new counts.
@@ -442,6 +482,93 @@ private:
         }
       if (!duplicate) { report.solutions.push_back(solution); }
     }
+  }
+
+public:
+  // Two queued solves for mining on HIP (State::run_queued): while the host waits for one header's result packet and
+  // recovers its proofs, the next header's solve already runs, so the card does not idle between solves. Each slot
+  // owns its upload staging and result packet in host USM; the arenas pass from one solve to the next in queue order.
+  // Profiling and round-count diagnostics keep the synchronous run().
+  bool queue_ready() {
+    if (options_.collect_round_counts || options_.collect_stage_times) return false;
+    if (slots_[1].readback) return true;
+    if (!queue_.get_device().has(sycl::aspect::usm_host_allocations)) return false;
+    for (QueuedSolve& slot : slots_) {
+      slot.readback = UsmPtr<FastReadback>(sycl::malloc_host<FastReadback>(1, queue_), queue_);
+      slot.input = UsmPtr<std::uint8_t>(sycl::malloc_host<std::uint8_t>(input_storage_bytes, queue_), queue_);
+      if (!slot.readback || !slot.input) {
+        for (QueuedSolve& reset : slots_) reset = QueuedSolve{};
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // Slot holding `header`'s queued solve, or -1.
+  int queued_slot(const std::uint8_t (&header)[Spec::header_length]) const {
+    for (int slot = 0; slot < 2; ++slot)
+      if (slots_[slot].busy && std::memcmp(slots_[slot].header, header, Spec::header_length) == 0) return slot;
+    return -1;
+  }
+  bool slot_busy(const int slot) const { return slots_[slot].busy; }
+
+  // Queue `header`'s solve in an idle slot (its previous solve taken or dropped), ending with the result packet copy.
+  void queue_solve(const int slot, const std::uint8_t (&header)[Spec::header_length]) {
+    QueuedSolve& queued = slots_[slot];
+    std::memcpy(queued.header, header, Spec::header_length);
+    clear_device_state();
+    std::uint64_t midstate[8];
+    mom_equihash::hash_header_midstate<Spec>(header, midstate);
+    std::memset(queued.input.get(), 0, input_storage_bytes);
+    std::memcpy(queued.input.get(), header, Spec::header_length);
+    std::memcpy(queued.input.get() + midstate_offset, midstate, sizeof(midstate));
+    queue_.memcpy(input_storage_, queued.input.get(), input_storage_bytes);
+    std::array<sycl::event, 6> stages;
+    submit_solve(header, stages);
+    queued.done = queue_.memcpy(queued.readback.get(), result_counts_storage_, sizeof(FastReadback));
+    queued.busy = true;
+  }
+
+  // Wait for a slot's solve and recover its proofs. Overflow and the rare candidate tail beyond the fast window need
+  // the solve's arenas, which the next queued solve may already overwrite: those report needs_rerun, and the caller
+  // drops the other slot and solves the header again with run().
+  RunReport take_solve(const int slot) {
+    QueuedSolve& queued = slots_[slot];
+    queued.busy = false;
+    RunReport report;
+    report.device_bytes = Layout::device_bytes;
+    if (!lifecycle_.begin()) {
+      report.status = SessionStatus::device_error;
+      report.error = "ZHash session is already running";
+      return report;
+    }
+    last_error_.clear();
+    try {
+      sycl_wait_and_throw(queued.done, queue_.get_device());
+      const FastReadback& readback = *queued.readback;
+      std::copy_n(readback.counts.begin(), 5, report.overflow_counts.begin());
+      report.zero_root_count = readback.counts[5];
+      if (report.zero_root_count > fast_candidate_roots ||
+          std::any_of(report.overflow_counts.begin(), report.overflow_counts.end(), [](auto n) { return n != 0; })) {
+        lifecycle_.reset();
+        report.needs_rerun = true;
+        return report;
+      }
+      if (!admit(report)) return report;
+      recover_roots(report, readback.leaves.data(), readback.valid.data());
+      lifecycle_.finish(!report.solutions.empty());
+      report.status = lifecycle_.status();
+      return report;
+    } catch (const sycl::exception& error) {
+      return device_error_report(report, error.what());
+    } catch (const std::exception& error) { return device_error_report(report, error.what()); }
+  }
+
+  // Wait for a queued solve and discard it (a mispredicted header, or before a synchronous run).
+  void drop_solve(const int slot) {
+    if (!slots_[slot].busy) return;
+    slots_[slot].busy = false;
+    sycl_wait_and_throw(slots_[slot].done, queue_.get_device());
   }
 };
 

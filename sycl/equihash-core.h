@@ -80,8 +80,7 @@ template <typename Spec, unsigned Round> using CollisionRoundRecord = PackedColl
 
 // Select collision-record alignment without changing its bit layout or parent-reference width.
 // The compact ZHash arenas retain bucket-relative parents in three 32-bit words.
-#if defined(MOM_SYCL_HAS_HIP) || \
-    (defined(__linux__) && defined(MOM_ZHASH_INTEL_LATE_BUCKETS) && !defined(MOM_SYCL_HAS_CUDA))
+#if defined(MOM_SYCL_HAS_HIP) || (defined(MOM_ZHASH_INTEL_LATE_BUCKETS) && !defined(MOM_SYCL_HAS_CUDA))
 constexpr bool compact_zhash_records = true;
 #else
 constexpr bool compact_zhash_records = false;
@@ -244,6 +243,57 @@ template <typename Spec, unsigned FieldCount>
 inline std::uint32_t load_collision_right(const PackedCollisionRecord<Spec, FieldCount>& record) {
   return packed_load(record.words, PackedCollisionRecord<Spec, FieldCount>::word_count,
                      FieldCount * Spec::collision_bits + Spec::parent_ref_bits, Spec::parent_ref_bits);
+}
+
+// The last collision round's output on HIP keeps its local key, trailing field, parent bucket and LEFT parent slot in
+// eight bytes instead of twelve. Its only reader is the zero-root scan (2^25 records per solve); the right parent of
+// the few root records is found again after the scan (submit_resolve_right_parents) by redoing the collision of the
+// left parent with each record of its bucket.
+template <typename Spec, unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots>
+struct alignas(8) LeftParentRecord {
+  static constexpr unsigned field_count = 2;
+  static constexpr unsigned local_bits = LocalBits;
+  static constexpr unsigned parent_bucket_bits = ParentBucketBits, parent_slot_bits = bits_for_capacity(ParentSlots);
+  static constexpr unsigned parent_bit = LocalBits + Spec::collision_bits;
+  static constexpr unsigned bit_count = parent_bit + ParentBucketBits + parent_slot_bits;
+  static constexpr unsigned word_count = 2;
+  static constexpr bool compact_trailing_field = false, left_parent_only = true;
+  static_assert(bit_count <= 64);
+  std::uint32_t words[word_count];
+};
+
+template <typename Spec, unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots>
+inline void store_bucket_collision(LeftParentRecord<Spec, LocalBits, ParentBucketBits, ParentSlots>& record,
+                                   const std::uint32_t fields[2], const std::uint32_t parent_bucket,
+                                   const std::uint32_t left_slot, const std::uint32_t) {
+  using Record = LeftParentRecord<Spec, LocalBits, ParentBucketBits, ParentSlots>;
+  record.words[0] = record.words[1] = 0;
+  packed_store(record.words, 2, 0, LocalBits, fields[0]);
+  packed_store(record.words, 2, LocalBits, Spec::collision_bits, fields[1]);
+  packed_store(record.words, 2, Record::parent_bit, ParentBucketBits, parent_bucket);
+  packed_store(record.words, 2, Record::parent_bit + ParentBucketBits, Record::parent_slot_bits, left_slot);
+}
+
+template <typename Spec, unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots>
+inline std::uint32_t
+load_bucket_collision_field(const LeftParentRecord<Spec, LocalBits, ParentBucketBits, ParentSlots>& record,
+                            const std::uint32_t bucket, const unsigned field) {
+  if (field == 0) return (bucket << LocalBits) | packed_load(record.words, 2, 0, LocalBits);
+  return packed_load(record.words, 2, LocalBits, Spec::collision_bits);
+}
+
+// Parent bucket and left slot of a LeftParentRecord.
+template <typename Spec, unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots>
+inline std::uint32_t
+load_left_parent_bucket(const LeftParentRecord<Spec, LocalBits, ParentBucketBits, ParentSlots>& record) {
+  return packed_load(record.words, 2, LeftParentRecord<Spec, LocalBits, ParentBucketBits, ParentSlots>::parent_bit,
+                     ParentBucketBits);
+}
+template <typename Spec, unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots>
+inline std::uint32_t
+load_left_parent_slot(const LeftParentRecord<Spec, LocalBits, ParentBucketBits, ParentSlots>& record) {
+  using Record = LeftParentRecord<Spec, LocalBits, ParentBucketBits, ParentSlots>;
+  return packed_load(record.words, 2, Record::parent_bit + ParentBucketBits, Record::parent_slot_bits);
 }
 
 template <typename Spec, unsigned FieldCount, unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots>

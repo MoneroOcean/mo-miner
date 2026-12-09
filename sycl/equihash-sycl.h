@@ -156,6 +156,19 @@ inline std::uint32_t load_bucket_parent(
   return load_bucket_collision_parent(record, right);
 }
 
+template <typename Spec, unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots>
+inline std::uint32_t load_bucket_field(const LeftParentRecord<Spec, LocalBits, ParentBucketBits, ParentSlots>& record,
+                                       const std::uint32_t bucket, const unsigned field) {
+  return load_bucket_collision_field(record, bucket, field);
+}
+
+template <typename Spec, unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots>
+inline void store_bucket_output(LeftParentRecord<Spec, LocalBits, ParentBucketBits, ParentSlots>& record,
+                                const std::uint32_t fields[2], const std::uint32_t bucket,
+                                const std::uint32_t left_slot, const std::uint32_t right_slot, const std::uint32_t) {
+  store_bucket_collision(record, fields, bucket, left_slot, right_slot);
+}
+
 template <typename Spec, unsigned FieldCount, unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots>
 // Detect shared immediate parents from bucket-relative provenance before generating another collision.
 inline bool bucket_parents_overlap(
@@ -368,9 +381,16 @@ inline bool make_bucket_root_unordered(const InputRecord& a, const InputRecord& 
                                        const std::uint32_t input_slots, EquihashRootRecord<Spec>& root) {
   const std::uint32_t field = load_bucket_field(a, bucket, 1) ^ load_bucket_field(b, bucket, 1);
   if (field != 0) return false;
-  const std::uint32_t a_left = load_bucket_parent(a, false), a_right = load_bucket_parent(a, true);
-  const std::uint32_t b_left = load_bucket_parent(b, false), b_right = load_bucket_parent(b, true);
-  if (a_left == b_left || a_left == b_right || a_right == b_left || a_right == b_right) return false;
+  if constexpr (requires { InputRecord::left_parent_only; }) {
+    // Only the left parents are stored; a shared right parent is rejected by the proof's distinct-leaf check.
+    if (load_left_parent_bucket(a) == load_left_parent_bucket(b) &&
+        load_left_parent_slot(a) == load_left_parent_slot(b))
+      return false;
+  } else {
+    const std::uint32_t a_left = load_bucket_parent(a, false), a_right = load_bucket_parent(a, true);
+    const std::uint32_t b_left = load_bucket_parent(b, false), b_right = load_bucket_parent(b, true);
+    if (a_left == b_left || a_left == b_right || a_right == b_left || a_right == b_right) return false;
+  }
   const std::uint32_t base = bucket * input_slots;
   if (a_slot < b_slot) {
     store_collision<Spec, 1>(root, &field, base + a_slot, base + b_slot);
@@ -711,14 +731,29 @@ inline sycl::event submit_split_collision_round_bucketed_partitioned(
       const auto count = std::min(device_input_counts[bucket * bucket_count_stride], InputLayout::bucket_slot_capacity);
       const auto at = [=](const std::uint32_t slot) { return slot_position<InputLayout>(bucket, slot); };
       scratch.clear(item);
-      for (unsigned i = lane; i < count; i += width) {
-        const unsigned bin = split_record_bin<Spec, InputRecord>(device_input_heads[at(i)], device_input_tails + at(i));
-        const unsigned slot = scratch.select(i, bin, partition);
-        if constexpr (CacheHead) {
-          if (slot < Scratch::selected_capacity) {
+      if constexpr (CacheHead) {
+        // Every lane loads all of its heads before the first selection instead of one load round trip per record:
+        // RX 9060 XT ZHash rounds 1-2 6.8 / 4.2 -> 6.5 / 3.9 ms. (The same batching slowed the whole-record rounds.)
+        constexpr unsigned per_lane = (InputLayout::bucket_slot_capacity + work_group - 1u) / work_group;
+        SplitRecordHead heads[per_lane];
+#pragma unroll
+        for (unsigned j = 0; j < per_lane; ++j)
+          if (lane + j * work_group < count) heads[j] = device_input_heads[at(lane + j * work_group)];
+#pragma unroll
+        for (unsigned j = 0; j < per_lane; ++j) {
+          const unsigned i = lane + j * work_group;
+          if (i >= count) continue;
+          const unsigned slot =
+              scratch.select(i, split_record_bin<Spec, InputRecord>(heads[j], device_input_tails + at(i)), partition);
+          if (slot < Scratch::selected_capacity)
             for (unsigned word = 0; word < 4; ++word)
-              cached_heads[word * Scratch::selected_capacity + slot] = device_input_heads[at(i)].words[word];
-          }
+              cached_heads[word * Scratch::selected_capacity + slot] = heads[j].words[word];
+        }
+      } else {
+        for (unsigned i = lane; i < count; i += width) {
+          const unsigned bin =
+              split_record_bin<Spec, InputRecord>(device_input_heads[at(i)], device_input_tails + at(i));
+          scratch.select(i, bin, partition);
         }
       }
       const unsigned selected_size = scratch.link(item, device_overflow_count);
@@ -986,6 +1021,57 @@ inline bool expand_split_recovery_round(const SplitRecordHead* heads, const std:
   return true;
 }
 
+template <typename Spec, typename Layout, typename Round3, typename Round4> class ResolveRightParentsKernel;
+// For root records whose round-4 halves keep only their left parent (LeftParentRecord), find each right parent: the
+// round-3 record of the same bucket, in the left parent's bin and at a higher slot, whose collision with the left
+// parent reproduces the stored record in the stored bucket. One work-group per candidate half; resolved[2 * c + h]
+// gets the absolute round-3 reference or ~0u.
+template <typename Spec, typename Layout, typename Round3, typename Round4>
+inline sycl::event
+submit_resolve_right_parents(sycl::queue& queue, const Round3* round3, const std::uint32_t* round3_counts,
+                             const Round4* round4, const EquihashRootRecord<Spec>* roots,
+                             const std::uint32_t* candidate_count, std::uint32_t* resolved,
+                             const std::uint32_t candidate_begin, const std::uint32_t candidate_size) {
+  constexpr unsigned work_group = 256;
+  return queue.parallel_for<ResolveRightParentsKernel<Spec, Layout, Round3, Round4>>(
+      sycl::nd_range<1>(sycl::range<1>(static_cast<std::size_t>(candidate_size) * 2 * work_group),
+                        sycl::range<1>(work_group)),
+      [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+    const unsigned group = static_cast<unsigned>(item.get_group(0)), lane = static_cast<unsigned>(item.get_local_id(0));
+    const unsigned candidate = candidate_begin + group / 2, half = group % 2;
+    if (candidate >= candidate_count[0]) return;
+    std::uint32_t* const out = resolved + 2 * candidate + half;
+    const std::uint32_t reference =
+        half ? load_collision_right<Spec, 1>(roots[candidate]) : load_collision_left<Spec, 1>(roots[candidate]);
+    if (reference >= Layout::slot_count) {
+      if (lane == 0) *out = ~0u;
+      return;
+    }
+    const Round4 record = round4[reference_position<Layout>(reference)];
+    const std::uint32_t bucket = reference / Layout::bucket_slot_capacity;
+    const std::uint32_t parent_bucket = load_left_parent_bucket(record), left = load_left_parent_slot(record);
+    const std::uint32_t count =
+        std::min(round3_counts[parent_bucket * bucket_count_stride], Layout::bucket_slot_capacity);
+    if (lane == 0) *out = ~0u;
+    sycl::group_barrier(item.get_group());
+    if (left >= count) return;
+    const Round3 a = round3[slot_position<Layout>(parent_bucket, left)];
+    const std::uint32_t bin = load_bucket_field(a, parent_bucket, 0);
+    for (std::uint32_t slot = left + 1 + lane; slot < count; slot += work_group) {
+      const Round3 b = round3[slot_position<Layout>(parent_bucket, slot)];
+      if (load_bucket_field(b, parent_bucket, 0) != bin) continue;
+      Round4 collision{};
+      std::uint32_t next_field = 0;
+      if (!make_bucket_collision_unordered<Spec>(a, b, parent_bucket, left, slot, Layout::bucket_slot_capacity,
+                                                 collision, next_field) ||
+          Layout::bucket_for(next_field) != bucket || collision.words[0] != record.words[0] ||
+          collision.words[1] != record.words[1])
+        continue;
+      *out = parent_bucket * Layout::bucket_slot_capacity + slot;
+    }
+  });
+}
+
 template <typename Spec, typename InitialLayout, typename LaterLayout, typename Round1, typename Round2,
           typename Round3, typename Round4>
 // Expand bounded parent trees and canonicalize recovered leaf subtrees before independent verification.
@@ -994,7 +1080,8 @@ submit_recover_root_leaves(sycl::queue& queue, const SplitRecordHead* level0_hea
                            const SplitRecordHead* round1_heads, const std::uint32_t* round1_tails, const Round2* round2,
                            const Round3* round3, const Round4* round4, const EquihashRootRecord<Spec>* roots,
                            const std::uint32_t* candidate_count, std::uint32_t* leaves, std::uint8_t* valid,
-                           const std::uint32_t candidate_begin, const std::uint32_t candidate_size) {
+                           const std::uint32_t candidate_begin, const std::uint32_t candidate_size,
+                           const std::uint32_t* resolved = nullptr) {
   return queue.parallel_for<RecoverRootLeavesKernel<Spec, Round2, Round3, Round4>>(
       sycl::range<1>(candidate_size), [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
     const unsigned candidate = candidate_begin + static_cast<unsigned>(id[0]);
@@ -1008,7 +1095,20 @@ submit_recover_root_leaves(sycl::queue& queue, const SplitRecordHead* level0_hea
     current[0] = load_collision_left<Spec, 1>(root);
     current[1] = load_collision_right<Spec, 1>(root);
     unsigned count = 2;
-    ok = ok && expand_recovery_round<LaterLayout>(round4, current, next, count);
+    if constexpr (requires { Round4::left_parent_only; }) {
+      for (unsigned i = 0; ok && i < 2; ++i) {
+        ok = current[i] < LaterLayout::slot_count && resolved[2 * candidate + i] < LaterLayout::slot_count;
+        if (!ok) break;
+        const Round4& record = round4[reference_position<LaterLayout>(current[i])];
+        next[2 * i] =
+            load_left_parent_bucket(record) * LaterLayout::bucket_slot_capacity + load_left_parent_slot(record);
+        next[2 * i + 1] = resolved[2 * candidate + i];
+      }
+      count = 4;
+      for (unsigned i = 0; i < count; ++i) current[i] = next[i];
+    } else {
+      ok = ok && expand_recovery_round<LaterLayout>(round4, current, next, count);
+    }
     ok = ok && expand_recovery_round<LaterLayout>(round3, current, next, count);
     ok = ok && expand_recovery_round<LaterLayout>(round2, current, next, count);
     ok = ok && expand_split_recovery_round<InitialLayout, Round1>(round1_heads, round1_tails, current, next, count);

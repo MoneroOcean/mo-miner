@@ -10,7 +10,19 @@ namespace mom_zhash {
 
 using ZHashSpec = mom_equihash::ZHash144_5;
 
-template <unsigned BucketBits, unsigned SlotsPerBucket> struct ZHashBucketLayout {
+// Default arena tiling (mom_equihash::slot_position): CUDA arenas interleave the buckets in 256-slot tiles: RTX 5060 Ti
+// fixed-header solve 22.65 -> 19.73 ms (tiles of 16/64/128/512 slots: 20.78/20.04/20.02/19.79 ms). Other backends keep
+// bucket-major arenas unless a layout names its tile size.
+constexpr unsigned default_zhash_tile_slots([[maybe_unused]] const unsigned slots_per_bucket) {
+#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  return slots_per_bucket % 256 == 0 ? 256 : 0;
+#else
+  return 0;
+#endif
+}
+
+template <unsigned BucketBits, unsigned SlotsPerBucket, unsigned TileSlots = default_zhash_tile_slots(SlotsPerBucket)>
+struct ZHashBucketLayout {
   static_assert(BucketBits < ZHashSpec::collision_bits && SlotsPerBucket != 0,
                 "ZHash bucket geometry must be non-zero");
   static constexpr unsigned bucket_bits = BucketBits, bucket_count = 1u << bucket_bits;
@@ -18,8 +30,8 @@ template <unsigned BucketBits, unsigned SlotsPerBucket> struct ZHashBucketLayout
   static constexpr unsigned collision_work_group = ZHashSpec::collision_work_group;
   static constexpr unsigned bucket_slot_capacity = SlotsPerBucket;
   static constexpr std::size_t slot_count = static_cast<std::size_t>(bucket_count) * bucket_slot_capacity;
-  // Bucket-major arena; a non-zero tile size interleaves the buckets (mom_equihash::slot_position).
-  static constexpr unsigned tile_slots = 0;
+  static_assert(TileSlots == 0 || SlotsPerBucket % TileSlots == 0, "tiles must divide the bucket capacity");
+  static constexpr unsigned tile_slots = TileSlots;
   static constexpr unsigned bucket_for(const std::uint32_t field) { return field >> local_bits; }
   static constexpr unsigned local_bin(const std::uint32_t field) { return field & (local_bins - 1u); }
   static constexpr std::size_t local_memory_bytes =
@@ -29,11 +41,15 @@ template <unsigned BucketBits, unsigned SlotsPerBucket> struct ZHashBucketLayout
 
 // Initial and later rounds can tune their bucket geometry independently. This lets a backend
 // reduce collision work without truncating the arena or changing the portable layout.
+// TileSlots selects a tile size for both bucket layouts; the default keeps each layout's default_zhash_tile_slots.
 template <unsigned SlotsPerBucket, unsigned LaterSlotsPerBucket = SlotsPerBucket, unsigned LaterBucketBits = 12,
-          unsigned InitialBucketBits = 12>
-struct ZHashArenaLayout : ZHashBucketLayout<InitialBucketBits, SlotsPerBucket> {
-  using InitialLayout = ZHashBucketLayout<InitialBucketBits, SlotsPerBucket>;
-  using LaterLayout = ZHashBucketLayout<LaterBucketBits, LaterSlotsPerBucket>;
+          unsigned InitialBucketBits = 12, unsigned TileSlots = ~0u>
+struct ZHashArenaLayout : ZHashBucketLayout<InitialBucketBits, SlotsPerBucket,
+                                            TileSlots == ~0u ? default_zhash_tile_slots(SlotsPerBucket) : TileSlots> {
+  using InitialLayout = ZHashBucketLayout<InitialBucketBits, SlotsPerBucket,
+                                          TileSlots == ~0u ? default_zhash_tile_slots(SlotsPerBucket) : TileSlots>;
+  using LaterLayout = ZHashBucketLayout<LaterBucketBits, LaterSlotsPerBucket,
+                                        TileSlots == ~0u ? default_zhash_tile_slots(LaterSlotsPerBucket) : TileSlots>;
   static constexpr unsigned max_candidate_roots = 8192;
 
   using Level0Record = mom_equihash::PackedBucketLevel0Record<ZHashSpec, InitialLayout::local_bits>;
@@ -46,11 +62,19 @@ struct ZHashArenaLayout : ZHashBucketLayout<InitialBucketBits, SlotsPerBucket> {
   using Round3Record =
       mom_equihash::PackedBucketCollisionRecord<ZHashSpec, 3, LaterLayout::local_bits, LaterLayout::bucket_bits,
                                                 LaterLayout::bucket_slot_capacity>;
+#if defined(MOM_SYCL_HAS_HIP)
+  // HIP keeps only the left parent of the last round's records (8 instead of 12 bytes; see LeftParentRecord).
+  using Round4Record = mom_equihash::LeftParentRecord<ZHashSpec, LaterLayout::local_bits, LaterLayout::bucket_bits,
+                                                      LaterLayout::bucket_slot_capacity>;
+  static constexpr bool resolves_right_parents = true;
+#else
   using Round4Record = std::conditional_t<
       mom_equihash::compact_zhash_records,
       mom_equihash::PackedBucketCollisionRecord<ZHashSpec, 2, LaterLayout::local_bits, LaterLayout::bucket_bits,
                                                 LaterLayout::bucket_slot_capacity>,
       mom_equihash::CollisionRoundRecord<ZHashSpec, 4>>;
+  static constexpr bool resolves_right_parents = false;
+#endif
   using RootRecord = mom_equihash::EquihashRootRecord<ZHashSpec>;
 
   static constexpr std::size_t level0_bytes = InitialLayout::slot_count * sizeof(Level0Record);
@@ -62,6 +86,8 @@ struct ZHashArenaLayout : ZHashBucketLayout<InitialBucketBits, SlotsPerBucket> {
   static constexpr std::size_t recovered_leaf_bytes =
       max_candidate_roots * ZHashSpec::proof_indices * sizeof(std::uint32_t);
   static constexpr std::size_t recovered_valid_bytes = max_candidate_roots;
+  static constexpr std::size_t resolved_parent_bytes =
+      resolves_right_parents ? max_candidate_roots * 2 * sizeof(std::uint32_t) : 0;
   static constexpr std::size_t verified_field_bytes =
       max_candidate_roots * ZHashSpec::proof_indices * ZHashSpec::rounds * sizeof(std::uint32_t);
   static constexpr std::size_t local_memory_bytes = InitialLayout::local_memory_bytes > LaterLayout::local_memory_bytes
@@ -82,7 +108,7 @@ struct ZHashArenaLayout : ZHashBucketLayout<InitialBucketBits, SlotsPerBucket> {
   // This is the exact sum of requested device allocations, excluding allocator/runtime metadata.
   static constexpr std::size_t device_bytes = provenance_bytes + bucket_counts_bytes + candidate_root_bytes +
                                               recovered_leaf_bytes + recovered_valid_bytes + verified_field_bytes +
-                                              counter_bytes;
+                                              resolved_parent_bytes + counter_bytes;
 
   static constexpr std::size_t logical_row_count = ZHashSpec::row_count;
 
@@ -95,7 +121,7 @@ struct ZHashArenaLayout : ZHashBucketLayout<InitialBucketBits, SlotsPerBucket> {
   static_assert(sizeof(Level0Record) == 20 && sizeof(Round1Record) <= 20 && sizeof(Round2Record) == 16,
                 "ZHash packed record ABI changed; update the footprint contract");
   static_assert(sizeof(Round3Record) == (mom_equihash::compact_zhash_records ? 12 : 16) &&
-                    sizeof(Round4Record) == sizeof(Round3Record),
+                    sizeof(Round4Record) == (resolves_right_parents ? 8 : sizeof(Round3Record)),
                 "ZHash packed record ABI changed; update the footprint contract");
 };
 
@@ -103,13 +129,18 @@ struct ZHashArenaLayout : ZHashBucketLayout<InitialBucketBits, SlotsPerBucket> {
 // overflow with the larger default layout, which also raises level-zero capacity while keeping the
 // peak allocation below the documented 4 GiB device minimum.
 #ifdef MOM_ZHASH_INTEL_LATE_BUCKETS
-#ifdef __linux__
-// The shorter strides stagger adjacent bucket heads on Alchemist.
+#if defined(__linux__) || !defined(MOM_SYCL_HAS_CUDA)
+// The shorter strides stagger adjacent bucket heads on Alchemist (and go with the compact records on Windows).
 using FastZHashArenaLayout = ZHashArenaLayout<4472, 5624, 13, 13>;
 #else
 using FastZHashArenaLayout = ZHashArenaLayout<4480, 5632, 13, 13>;
 #endif
 using DefaultZHashArenaLayout = ZHashArenaLayout<4672, 5632, 13, 13>;
+// Battlemage tiles its arenas in 128-slot chunks of every bucket, so a round's appends share one moving region of
+// each arena: together with the spaced bucket counters this raised B580 ZHash from 70.3 to 80.5 Sol/s (tiles alone
+// 70.9 against 66.7). Alchemist's rounds read tiled arenas slower (probe: -20..-60 % on the round skeletons) and
+// keep the contiguous form above.
+using TiledZHashArenaLayout = ZHashArenaLayout<4480, 5632, 13, 13, 128>;
 #elif defined(MOM_SYCL_HAS_HIP)
 // Offset adjacent bucket heads within a page instead of repeating a strongly aligned stride.
 using FastZHashArenaLayout = ZHashArenaLayout<8720>;

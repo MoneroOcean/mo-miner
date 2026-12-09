@@ -15,7 +15,7 @@ int test_footprint() {
 #ifdef MOM_ZHASH_INTEL_LATE_BUCKETS
   // Intel builds without CUDA (compact records) also space their bucket counters four words apart.
   static_assert(mom_equihash::bucket_count_stride == (mom_equihash::compact_zhash_records ? 4 : 1));
-#ifdef __linux__
+#if defined(__linux__) || !defined(MOM_SYCL_HAS_CUDA)
   static_assert(mom_zhash::FastZHashArenaLayout::slot_count == 36634624);
   static_assert(mom_zhash::FastZHashArenaLayout::LaterLayout::slot_count == 46071808);
   static_assert(mom_zhash::FastZHashArenaLayout::device_bytes ==
@@ -32,12 +32,17 @@ int test_footprint() {
   static_assert(mom_zhash::DefaultZHashArenaLayout::device_bytes ==
                 (mom_equihash::compact_zhash_records ? 3384516860ull : 3753124092ull));
   static_assert(mom_zhash::DefaultZHashArenaLayout::local_memory_bytes == 19456);
+  static_assert(mom_zhash::TiledZHashArenaLayout::InitialLayout::tile_slots == 128 &&
+                mom_zhash::TiledZHashArenaLayout::LaterLayout::tile_slots == 128);
+  static_assert(mom_zhash::TiledZHashArenaLayout::slot_count == 36700160 &&
+                mom_zhash::TiledZHashArenaLayout::LaterLayout::slot_count == 46137344);
+  static_assert(mom_zhash::TiledZHashArenaLayout::local_memory_bytes == 19456);
 #elif defined(MOM_SYCL_HAS_HIP)
   static_assert(mom_zhash::FastZHashArenaLayout::slot_count == 35717120);
-  static_assert(mom_zhash::FastZHashArenaLayout::device_bytes == 2864898300ull);
+  static_assert(mom_zhash::FastZHashArenaLayout::device_bytes == 2722095356ull);
   static_assert(mom_zhash::FastZHashArenaLayout::local_memory_bytes == 33824);
   static_assert(mom_zhash::DefaultZHashArenaLayout::slot_count == 37748736);
-  static_assert(mom_zhash::DefaultZHashArenaLayout::device_bytes == 3027427580ull);
+  static_assert(mom_zhash::DefaultZHashArenaLayout::device_bytes == 2876498172ull);
   static_assert(mom_zhash::DefaultZHashArenaLayout::local_memory_bytes == 34816);
 #else
   static_assert(mom_zhash::FastZHashArenaLayout::slot_count == 35651584);
@@ -55,10 +60,17 @@ int test_footprint() {
   static_assert(Tiny::round2_bytes == Tiny::LaterLayout::slot_count * 16);
   constexpr unsigned late_record_bytes = mom_equihash::compact_zhash_records ? 12 : 16;
   static_assert(Tiny::round3_bytes == Tiny::LaterLayout::slot_count * late_record_bytes);
-  static_assert(Tiny::round4_bytes == Tiny::round3_bytes);
+  // HIP's last-round records keep only their left parent (8 bytes); the root recovery resolves the right one.
+  static_assert(Tiny::round4_bytes ==
+                (Tiny::resolves_right_parents ? Tiny::LaterLayout::slot_count * 8 : Tiny::round3_bytes));
+#ifdef MOM_SYCL_HAS_HIP
+  static_assert(Tiny::resolves_right_parents && Tiny::resolved_parent_bytes == Tiny::max_candidate_roots * 8);
+#else
+  static_assert(!Tiny::resolves_right_parents && Tiny::resolved_parent_bytes == 0);
+#endif
   constexpr std::size_t expected = Tiny::provenance_bytes + Tiny::bucket_counts_bytes + Tiny::candidate_root_bytes +
                                    Tiny::recovered_leaf_bytes + Tiny::recovered_valid_bytes +
-                                   Tiny::verified_field_bytes + Tiny::counter_bytes;
+                                   Tiny::verified_field_bytes + Tiny::resolved_parent_bytes + Tiny::counter_bytes;
   static_assert(Tiny::device_bytes == expected);
   if (!Tiny::is_valid() || Tiny::device_bytes != expected) return 1;
   return 0;

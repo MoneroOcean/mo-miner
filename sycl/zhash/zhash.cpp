@@ -38,6 +38,10 @@
 //   retry are unchanged. The timing supports an address-layout bottleneck, not a hardware ceiling.
 // - The final compute event completes through the shared low-CPU wait before result-copy submission;
 //   some runtimes otherwise busy-spin while enqueuing that copy behind live kernels.
+// - HIP mining keeps the next header's solve queued behind the current one (State::run_queued), so the
+//   card does not idle while the host takes a result and submits the next header (RX 9060 XT 0.49 -> 0.21 ms
+//   idle per solve). Its last round stores 8-byte records with the left parent only; the right parent of the
+//   few root records is found again after the zero-root scan (Layout::resolves_right_parents).
 
 #include <algorithm>
 #include <array>
@@ -99,6 +103,11 @@ public:
   std::mutex mutex;
   const bool profile;
   unsigned profile_reports = 0;
+#ifdef MOM_ZHASH_INTEL_LATE_BUCKETS
+  // Battlemage solves in the tiled arena; other Intel devices keep FastZHashArenaLayout.
+  const bool tiled = mom_is_bmg_g21(queue.get_device());
+  std::unique_ptr<Session<TiledZHashArenaLayout>> tiled_session;
+#endif
 
   static SessionOptions options() {
     SessionOptions value;
@@ -110,11 +119,17 @@ public:
   explicit State(const std::string& device_name)
       : queue(get_dev(device_name), sycl::property_list{sycl::property::queue::in_order{}}), session_options(options()),
         profile(session_options.collect_stage_times) {
+#ifdef MOM_ZHASH_INTEL_LATE_BUCKETS
+    if (tiled) return; // run_tiled creates the tiled session
+#endif
     create_fast_session();
   }
 
   // Retry an overflowing compact solve with the safe layout; only one large arena remains resident.
   RunReport run(const std::uint8_t (&header)[ZHashSpec::header_length], const bool force_safe_retry) {
+#ifdef MOM_ZHASH_INTEL_LATE_BUCKETS
+    if (tiled) return run_tiled(header, force_safe_retry);
+#endif
     if (!fast_session) create_fast_session();
     RunReport report;
 #ifdef MOM_SYCL_ADAPTIVECPP_CUDA
@@ -147,7 +162,81 @@ public:
     return report;
   }
 
+  // Mining and benchmark calls on HIP keep the next header's solve queued behind this one (Session::queue_ready): a
+  // call takes the solve the previous call queued for its header and, before waiting for it, queues the predicted
+  // next header (its 8-byte little-endian nonce counter advanced by the caller's last step). A new job, an extranonce
+  // or a nonce jump queues the real header behind the mispredicted solve, which still runs (one lost solve per miss).
+  // A queued solve that overflowed or has more candidates than the fast window is solved again synchronously.
+  RunReport run_queued(const std::uint8_t (&header)[ZHashSpec::header_length], const std::uint64_t nonce) {
+    if (!fast_session) create_fast_session();
+    FastSession& session = *fast_session;
+    int current = session.queued_slot(header);
+    if (current < 0) {
+      if (session.slot_busy(0) && session.slot_busy(1)) {
+        session.drop_solve(0);
+        session.drop_solve(1);
+      }
+      current = session.slot_busy(0) ? 1 : 0;
+      session.queue_solve(current, header);
+    }
+    const int next = current ^ 1;
+    session.drop_solve(next); // a stale prediction ahead of this header in the queue
+    std::uint8_t predicted[ZHashSpec::header_length];
+    if (predict_next(header, nonce, predicted)) session.queue_solve(next, predicted);
+    RunReport report = session.take_solve(current);
+    if (!report.needs_rerun) return report;
+    session.drop_solve(next); // both slots idle: run() owns the arenas again
+    return run(header, false);
+  }
+
+  // HIP devices queue solves (run_queued) when the fast session can hold two result packets in host USM.
+  bool queued_solves() {
+    if (profile || !mom_is_hip(queue.get_device())) return false;
+    if (!fast_session) create_fast_session();
+    return fast_session->queue_ready();
+  }
+
+  // Drop queued solves before a synchronous run() (a test or profile follows mining).
+  void drain_queued() {
+    if (!fast_session) return;
+    fast_session->drop_solve(0);
+    fast_session->drop_solve(1);
+  }
+
 private:
+  std::uint8_t previous_header_[ZHashSpec::header_length]{};
+  std::uint64_t previous_nonce_ = 0;
+  bool have_previous_ = false;
+
+  // The next header of a nonce loop: the caller's 8-byte counter lies inside the 32-byte nonce (bytes 108-139,
+  // native/job/setup.inc) and advances by the difference to the previous call's counter (1 at first).
+  bool predict_next(const std::uint8_t (&header)[ZHashSpec::header_length], const std::uint64_t nonce,
+                    std::uint8_t (&predicted)[ZHashSpec::header_length]) {
+    constexpr unsigned first = 108, last = ZHashSpec::header_length - 8;
+    int at = -1;
+    std::uint64_t step = 1;
+    for (unsigned offset = first; offset <= last; ++offset) {
+      if (mom_equihash::load64_le(header + offset) != nonce) continue;
+      if (at < 0) at = static_cast<int>(offset);
+      // Prefer the offset at which only the counter changed since the previous call.
+      if (have_previous_ && mom_equihash::load64_le(previous_header_ + offset) == previous_nonce_ &&
+          std::memcmp(previous_header_, header, offset) == 0 &&
+          std::memcmp(previous_header_ + offset + 8, header + offset + 8, ZHashSpec::header_length - offset - 8) == 0) {
+        at = static_cast<int>(offset);
+        if (nonce != previous_nonce_) step = nonce - previous_nonce_;
+        break;
+      }
+    }
+    std::memcpy(previous_header_, header, sizeof(previous_header_));
+    previous_nonce_ = nonce;
+    have_previous_ = true;
+    if (at < 0) return false;
+    std::memcpy(predicted, header, sizeof(predicted));
+    const std::uint64_t next = nonce + step;
+    for (unsigned byte = 0; byte < 8; ++byte) predicted[at + byte] = static_cast<std::uint8_t>(next >> (8 * byte));
+    return true;
+  }
+
   // Session deduplicates canonical proofs, but parallel schedules need not return them in order.
   static bool same_solutions(const RunReport& left, const RunReport& right) {
     return left.status == right.status && left.solutions.size() == right.solutions.size() &&
@@ -202,6 +291,31 @@ private:
   }
 #endif
 
+#ifdef MOM_ZHASH_INTEL_LATE_BUCKETS
+  // run() for Battlemage: the tiled arena under the same overflow and retry-comparison contract; only one large arena
+  // is resident at a time, and the tiled session returns on the next run after a safe retry.
+  RunReport run_tiled(const std::uint8_t (&header)[ZHashSpec::header_length], const bool force_safe_retry) {
+    if (!tiled_session) tiled_session = std::make_unique<Session<TiledZHashArenaLayout>>(queue, session_options);
+    RunReport report = tiled_session->run(header);
+    if (report.status == SessionStatus::device_error) return report;
+    if (report.status != SessionStatus::capacity_overflow && !force_safe_retry) return report;
+    RunReport tiled_report;
+    const bool compare_retries = force_safe_retry && report.status != SessionStatus::capacity_overflow;
+    if (compare_retries) tiled_report = report;
+    tiled_session.reset();
+    {
+      Session<> safe_session(queue, session_options);
+      report = safe_session.run(header);
+    }
+    if (compare_retries && report.status != SessionStatus::device_error &&
+        report.status != SessionStatus::capacity_overflow && !same_solutions(tiled_report, report)) {
+      report.status = SessionStatus::device_error;
+      report.error = "ZHash tiled and safe layouts disagree";
+    }
+    return report;
+  }
+#endif
+
   // Restore the measured fast schedule after the temporary, always-conservative safe retry.
   void create_fast_session() {
     fast_session = std::make_unique<FastSession>(queue, session_options);
@@ -218,7 +332,7 @@ void zhash_cleanup_states() noexcept { clearPersistentDeviceStates<State>("zhash
 
 // Adapt canonical solver results to the count-prefixed miner ABI, filtering targets only in mining mode.
 int zhash(unsigned, std::uint32_t, const std::uint8_t* input, const unsigned input_size, std::uint8_t* solution_out,
-          std::uint64_t*, const std::uint8_t* target, const unsigned intensity, const bool is_test,
+          std::uint64_t* nonce, const std::uint8_t* target, const unsigned intensity, const bool is_test,
           const bool is_benchmark, const std::string& device_name) {
   mom_equihash::pow::require_entry("zhash", input, input_size, mom_zhash::ZHashSpec::header_length, solution_out,
                                    target, intensity, is_test, is_benchmark);
@@ -231,8 +345,13 @@ int zhash(unsigned, std::uint32_t, const std::uint8_t* input, const unsigned inp
   std::memcpy(header, input, sizeof(header));
   std::chrono::steady_clock::time_point run_start;
   if (state.profile) run_start = std::chrono::steady_clock::now();
+  // MOM_ZHASH_QUEUE=0 is a diagnostic opt-out of the queued HIP solves (State::run_queued).
+  static const bool queue_enabled = mom_env_flag("MOM_ZHASH_QUEUE").value_or(true);
   // MOM_ZHASH_RETRY_TEST forces the safe-layout retry in tests to compare both schedules.
-  auto report = state.run(header, is_test && mom_env_flag("MOM_ZHASH_RETRY_TEST").value_or(false));
+  const bool queued = queue_enabled && !is_test && nonce && state.queued_solves();
+  if (!queued) state.drain_queued();
+  auto report = queued ? state.run_queued(header, *nonce)
+                       : state.run(header, is_test && mom_env_flag("MOM_ZHASH_RETRY_TEST").value_or(false));
   if (state.profile && state.profile_reports++ < 8) {
     const auto run_end = std::chrono::steady_clock::now();
     const double wall_ms = std::chrono::duration<double, std::milli>(run_end - run_start).count();
