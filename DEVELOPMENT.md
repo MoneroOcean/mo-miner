@@ -202,6 +202,14 @@ executables or source-built workers. Intel Arc rates use Intel's current compute
 the B580, 26.22 with the A770); Ubuntu 26.04's packaged 26.05 runtime is slower on `c29` and
 `autolykos2`.
 
+Cells and brackets use the warm steady state. A run on a cold card first shows a transient: under a
+power cap, the clock falls while the card warms, and the rate falls with it. So a warm-up arm is discarded,
+or a run's first windows until temperature and clock stop moving, and the windows after that are measured.
+Example: NexaPoW on the RTX 5060 Ti under Windows. One arm's eight 10-s windows at 150 W ran from 63 C,
+2602 MHz and 86.87 MH/s down to 75 C, 2527 MHz and 85.67 MH/s. Every later arm stayed at 75-77 C and
+2501-2538 MHz, and the warm defaults read 85.45 and 85.47. The Windows cell is that steady 85.46, not the
+86.53 that a run's opening windows gave.
+
 A770 rows are Linux-only, except a community-reported Windows PearlHash result
 ([discussion #8](https://github.com/MoneroOcean/mo-miner/discussions/8)) that is not a controlled
 same-system measurement; its percentage uses the A770 Linux XMX limit.
