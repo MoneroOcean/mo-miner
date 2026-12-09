@@ -249,6 +249,58 @@ describe("Worker failures and benchmark recovery", () => {
     assert.equal(miner.process.exitCode, 1);
   });
 
+  test("a worker silent on a live job restarts once; a slow but reporting worker never does", async (t) => {
+    let now = 1_000_000;
+    t.mock.method(Date, "now", () => now);
+    const fired = new Set();
+    /** @param {StubMiner} miner @param {number} ms */
+    const advance = (miner, ms) => {
+      for (let elapsed = 0; elapsed < ms; elapsed += 20_000) {
+        now += 20_000;
+        const timer = miner.timers.find((candidate) => candidate.delay === 20_000 && !fired.has(candidate) &&
+          !candidate.cleared);
+        assert.ok(timer, "no pending worker watchdog");
+        fired.add(timer);
+        timer.callback();
+      }
+    };
+    // A worker reporting once a minute (its first hashrate a minute after the job starts) gets the five-minute cap.
+    const silent = await loadMinerWithStubs();
+    startLiveJob(silent);
+    advance(silent, 60_000);
+    silent.messageHandler({ type: "hashrate", thread_id: 0, value: { hashrate: "100" }});
+    advance(silent, 5 * 60_000);
+    assert.equal(silent.timers.some(({ delay }) => delay === 5000), false);
+    advance(silent, 40_000);
+    assert.match(silent.loggedErrors.at(-1) || "",
+      /^Compute worker 0 sent nothing for 3[0-9]{2} s; restarting compute workers in 5 s \(attempt 1 of 3\)$/);
+    assert.equal(silent.timers.filter(({ delay }) => delay === 5000).length, 1);
+    advance(silent, 60_000);
+    assert.equal(silent.timers.filter(({ delay }) => delay === 5000).length, 1);
+
+    // A worker reporting every 2 s is restarted within about a minute of going silent.
+    const quick = await loadMinerWithStubs();
+    startLiveJob(quick);
+    for (let report = 0; report < 30; ++report) {
+      now += 2_000;
+      quick.messageHandler({ type: "last_nonce", thread_id: 0, value: { pool_id: "0", job_id: "live",
+        job_token: "x", nonce: "00" }});
+    }
+    advance(quick, 60_000);
+    assert.equal(quick.timers.some(({ delay }) => delay === 5000), false);
+    advance(quick, 20_000);
+    assert.match(quick.loggedErrors.at(-1) || "", /^Compute worker 0 sent nothing for 80 s; restarting/);
+
+    const slow = await loadMinerWithStubs();
+    startLiveJob(slow);
+    for (let minute = 0; minute < 30; ++minute) {
+      advance(slow, 60_000);
+      slow.messageHandler({ type: "hashrate", thread_id: 0, value: { hashrate: "1" }});
+    }
+    assert.equal(slow.timers.some(({ delay }) => delay === 5000), false);
+    assert.equal(slow.process.exitCode, null);
+  });
+
   test("a successful hash resets the device failure count", async () => {
     const miner = await loadMinerWithStubs();
     startLiveJob(miner);

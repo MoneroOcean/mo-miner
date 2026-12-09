@@ -73,6 +73,18 @@ module.exports = ({
   const deviceFailures = new Map();
   // Set from a scheduled restart until the new workers start: errors from the failed generation are the same failure.
   let restartPending = false;
+  // A device can also hang without raising an error (a backend that keeps reporting a failed command as running), and
+  // then its worker sends nothing at all. A healthy worker reports a hashrate every minute and its progress on every
+  // job switch, so silence on a live job well past its own report interval is a device failure too: 20 intervals, at
+  // least a minute and at most five, or ten minutes before its first report to cover first-job JIT and DAG builds.
+  const WORKER_STALL_MIN_MS = 60 * 1000;
+  const WORKER_STALL_MAX_MS = 5 * 60 * 1000;
+  const WORKER_STALL_INTERVALS = 20;
+  const WORKER_FIRST_REPORT_MS = 10 * 60 * 1000;
+  const WORKER_WATCHDOG_MS = 20 * 1000;
+  // Thread ID -> when its silence started and its last report interval (0 before its first report this generation).
+  /** @type {Map<number, {since: number, interval: number}>} */
+  const workerReports = new Map();
 
   function nextCortexSubmitId() {
     if (cortexSubmitId === Number.MAX_SAFE_INTEGER) { throw new Error("Cortex submit request id space exhausted"); }
@@ -469,11 +481,50 @@ module.exports = ({
     return undefined;
   }
 
+  // Restart the workers of a live job whose thread went silent (see WORKER_STALL_MS); outside a live job, or while a
+  // restart is pending, the silence clocks start over.
+  function checkWorkerStalls() {
+    const job = getLastJob();
+    if (restartPending || !job || typeof job.dev !== "string" || !isJobToken(job.job_token) ||
+        test.result_hash_hex || getAlgoParamsBenchCallback()) {
+      workerReports.clear();
+    } else {
+      const now = Date.now();
+      for (let thread = 0; thread < h.get_dev_threads(job.dev); ++thread) {
+        const report = workerReports.get(thread) || { since: now, interval: 0 };
+        workerReports.set(thread, report);
+        const silent = now - report.since;
+        const limit = report.interval > 0 ?
+          Math.min(WORKER_STALL_MAX_MS, Math.max(WORKER_STALL_MIN_MS, WORKER_STALL_INTERVALS * report.interval)) :
+          WORKER_FIRST_REPORT_MS;
+        if (silent > limit) {
+          // The replacement workers start their own clocks.
+          workerReports.clear();
+          recoverDeviceFailure(thread, `Compute worker ${thread} sent nothing for ${Math.round(silent / 1000)} s`);
+          break;
+        }
+      }
+    }
+    scheduleWorkerWatchdog();
+  }
+  function scheduleWorkerWatchdog() {
+    const timer = setTimeout(checkWorkerStalls, WORKER_WATCHDOG_MS);
+    // The watchdog never keeps a finished miner process alive.
+    if (timer && typeof timer === "object" && "unref" in timer && typeof timer.unref === "function") { timer.unref(); }
+  }
+  scheduleWorkerWatchdog();
+
   // handles messages sent to the master thread from worker threads
   /** @param {unknown} msg */
   function messageHandler(msg) {
     if (!h.is_worker_event(msg)) { return invalidWorkerMessage(); }
     const type = msg.type;
+    if ((type === "hashrate" || type === "last_nonce" || type === "result") && isSafeIntegerAtLeast(msg.thread_id, 0)) {
+      // The interval since the previous report (or since the watchdog started this thread's clock) scales its limit; a
+      // first report without either takes the one-minute floor.
+      const now = Date.now(), previous = workerReports.get(msg.thread_id);
+      workerReports.set(msg.thread_id, { since: now, interval: Math.max(1, previous ? now - previous.since : 0) });
+    }
     const handler = ownValue(masterMessageHandlers, type);
     if (handler) { return handler(msg); }
     return h.log_err("Unknown compute core message type");
