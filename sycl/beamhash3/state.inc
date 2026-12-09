@@ -81,6 +81,51 @@ public:
   static constexpr uint32_t CAND_CAP = 8192;
   bool arenas_built = false;
   std::mutex mutex;
+  // CUDA mining and benchmarks keep two compact solves queued: while the host recovers one header's proofs, the solve
+  // of the predicted next header already runs, so the card never waits for the host between solves. Each slot owns its
+  // SipHash key and candidate counter in device memory and its candidates in pinned host memory: the host touches no
+  // shared allocation while kernels run (Windows has no concurrent managed access). The rows reuse the two arenas,
+  // which the in-order queue hands from one solve to the next.
+  struct PipeSlot {
+    UsmPtr<uint64_t> key;        // device: the SipHash key (4 words)
+    UsmPtr<uint32_t> count;      // device: the final kernel's candidate counter
+    UsmPtr<uint32_t> count_host; // pinned: the counter, copied back behind the final kernel
+    UsmPtr<BeamCandidate> cand;  // pinned: CAND_CAP candidates, written by the final kernel
+    uint64_t key_host[4]{};      // copy source of `key`; rewritten only while the slot is idle
+    uint8_t input[BLOB_BYTES]{}; // the header this slot solves
+    sycl::event done;            // the counter copy, i.e. the end of this slot's solve
+    bool busy = false;           // submitted and not yet waited for
+  };
+  PipeSlot pipe[2];
+  uint8_t pipe_prev_input[BLOB_BYTES]{};
+  bool pipe_have_prev = false;
+
+  // Allocate the pipeline slots once; a failure releases them and leaves the synchronous solve in use.
+  bool ensure_pipe() {
+    if (pipe[1].cand) return true;
+    try {
+      for (auto& slot : pipe) {
+        slot.key = mom_usm_alloc<uint64_t>(queue, 4, false, "Can't allocate beamhash3 pipeline key");
+        slot.count = mom_usm_alloc<uint32_t>(queue, 1, false, "Can't allocate beamhash3 pipeline counter");
+        slot.count_host = UsmPtr<uint32_t>(sycl::malloc_host<uint32_t>(1, queue), queue);
+        slot.cand = UsmPtr<BeamCandidate>(sycl::malloc_host<BeamCandidate>(CAND_CAP, queue), queue);
+        if (!slot.count_host || !slot.cand) throw std::string("Can't allocate beamhash3 pipeline candidates");
+      }
+      return true;
+    } catch (...) {
+      for (auto& slot : pipe) slot = PipeSlot{};
+      return false;
+    }
+  }
+
+  // Retire queued solves (a test or profiling call follows mining, or a stale prediction holds a slot).
+  void drain_pipe() {
+    for (auto& slot : pipe) {
+      if (!slot.busy) continue;
+      slot.busy = false;
+      sycl_wait_and_throw(slot.done, device);
+    }
+  }
 
   // Create the per-device ordered pipeline and require host-visible I/O plus GPU device allocations.
   explicit State(const std::string& dev_str)
@@ -124,8 +169,8 @@ public:
           constexpr const char* failure = "Can't allocate beamhash3 compact arenas";
           compact[parity] = alloc<BeamCompactRow>(COMPACT_MAX_ROWS, failure);
           total += COMPACT_MAX_ROWS * sizeof(BeamCompactRow);
-          compact_ns[parity] = alloc<uint32_t>(COMPACT_MAX_NBUCKETS, failure);
-          total += (size_t)COMPACT_MAX_NBUCKETS * sizeof(uint32_t);
+          compact_ns[parity] = alloc<uint32_t>((size_t)COMPACT_MAX_NBUCKETS * COMPACT_COUNT_STRIDE, failure);
+          total += (size_t)COMPACT_MAX_NBUCKETS * COMPACT_COUNT_STRIDE * sizeof(uint32_t);
         }
       } else if (cuda_layout) {
         const size_t n = (size_t)MIXED_CAP * MAX_MIXED_STRIDE;

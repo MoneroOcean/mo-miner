@@ -2325,7 +2325,7 @@ int main() {
       skip: process.platform === "win32" && "requires a host C++ compiler",
     }, t => {
       const source = fs.readFileSync(path.join(__dirname, "../sycl/beamhash3/beamhash3.cpp"), "utf8"),
-        guard = "    if (compact_profile && sycl_is_level_zero_gpu(state.device))",
+        guard = "      if (compact_profile && sycl_is_level_zero_gpu(state.device))",
         block = extractCppBlock(source, guard), fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-beam-kernel-limit-")),
         file = path.join(fixture, "query.cpp"), executable = path.join(fixture, "query");
       t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));

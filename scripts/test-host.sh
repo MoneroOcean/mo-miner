@@ -84,9 +84,12 @@ set_profile_flags() {
 }
 sycl_profiles=(native acpp portable cuda hip acpp-cuda)
 
-# Compile the production flush loops without importing SYCL or duplicating ownership.
-extract_cpp beam_compact_flush.inc sycl/beamhash3/compact-solver.inc \
-  '      for (unsigned r = subgroup; r < lsz; r += subgroups) {'
+# Compile the production flush loops without importing SYCL or duplicating ownership. The compact seed's
+# 16-byte quad flush (CUDA, HIP) and its word-wise flush are the two branches of one if/else.
+extract_cpp beam_compact_vector_flush.inc sycl/beamhash3/compact-solver.inc \
+  '      if (vector_flush && (sg_size & 3u) == 0) {'
+extract_cpp beam_compact_word_flush.inc sycl/beamhash3/compact-solver.inc \
+  '        for (unsigned r = subgroup; r < lsz; r += subgroups) {'
 extract_cpp beam_generic_flush.inc sycl/beamhash3/generic-solver.inc \
   '        for (unsigned r = warp_id; r < lsz; r += wg_warps) {'
 build_run beamhash3-scatter -UNDEBUG -I "$out" "$root/tests/native/beamhash3-scatter.cpp"

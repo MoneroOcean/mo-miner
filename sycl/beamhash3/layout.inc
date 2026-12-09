@@ -222,6 +222,15 @@ constexpr unsigned compact_nslots(unsigned level) { return level < 3 ? COMPACT_E
 constexpr size_t COMPACT_MAX_ROWS =
     std::max((size_t)compact_nbuckets(0) * compact_nslots(0), (size_t)compact_nbuckets(3) * compact_nslots(3));
 constexpr unsigned COMPACT_MAX_NBUCKETS = std::max(compact_nbuckets(0), compact_nbuckets(3)), COMPACT_LOCAL_CAP = 2560;
+// Words between adjacent compact bucket counters: bucket b counts at ns[b * COMPACT_COUNT_STRIDE]. Intel builds
+// space them four words apart. Packed, sixteen counters share each 64-byte line and the B580 serializes their
+// appends: spacing raised the B580 Linux eight-window mean from 24.76 to 25.40 Sol/s (sixteen words did no better).
+// Other builds keep the packed counters.
+#if (defined(__INTEL_LLVM_COMPILER) || defined(MOM_SYCL_INTEL_LAYOUT)) && !defined(MOM_SYCL_HAS_CUDA)
+constexpr unsigned COMPACT_COUNT_STRIDE = 4;
+#else
+constexpr unsigned COMPACT_COUNT_STRIDE = 1;
+#endif
 constexpr size_t COMPACT_COLLISION_LOCAL_BYTES =
     static_cast<size_t>(COMPACT_NRESTBINS + 2 * COMPACT_LOCAL_CAP + 1) * sizeof(uint32_t);
 // Paired logical subgroups retain each original 24-bit collision key in one workgroup.

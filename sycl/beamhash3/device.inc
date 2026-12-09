@@ -52,6 +52,11 @@ inline void make_leaf(const uint64_t prePow[4], uint32_t index, uint64_t w[WORK_
   for (unsigned i = 0; i < WORK_WORDS; ++i) w[i] = static_cast<uint64_t>(beam_leaf_word(key, index, i));
 #else
   const uint64_t base = ((uint64_t)index << 3);
+#if defined(__NVPTX__)
+  // Unrolled, the seven words drop the loop's register moves and the work array's local memory: RTX 5060 Ti seed
+  // 7.17 -> 6.68 ms (the seed is ALU-bound; SHF and LOP3 issue at half rate on SM 12.0).
+#pragma unroll
+#endif
   for (unsigned i = 0; i < WORK_WORDS; ++i)
     w[i] = DeviceSipHash{prePow[0], prePow[1], prePow[2], prePow[3]}.hash<2, 4>(base + i);
 #endif

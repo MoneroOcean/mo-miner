@@ -20,16 +20,38 @@ struct Item {
 struct alignas(16) BeamCompactRow {
   uint32_t value[16];
 };
+// The SYCL names the 16-byte quad flush touches: a vector of four words and a local-memory stage.
+namespace sycl {
+struct alignas(16) uint4 {
+  uint32_t value[4];
+};
+namespace access {
+enum class decorated { no };
+}
+} // namespace sycl
+struct Stage {
+  uint32_t* words;
+  struct Pointer {
+    uint32_t* words;
+    uint32_t* get() const { return words; }
+  };
+  template <sycl::access::decorated> Pointer get_multi_ptr() const { return {words}; }
+  uint32_t& operator[](size_t index) const { return words[index]; }
+};
 constexpr uint32_t SENTINEL = 0xffffffffu, SLOT_BITS = 12, NSLOTS = 2368;
 constexpr unsigned ROW_U32 = sizeof(BeamCompactRow) / sizeof(uint32_t);
 
 // The subgroup coordinates mirror each kernel's setup; the flush loops are production code.
-static void compact_flush(Item it, unsigned lsz, uint32_t* stage, uint32_t* destination, BeamCompactRow* d_out) {
+template <bool vector_flush>
+static void compact_flush(Item it, unsigned lsz, Stage stage, uint32_t* destination, BeamCompactRow* d_out) {
   auto sg = it.get_sub_group();
   const unsigned sg_size = sg.get_local_range()[0], lane = sg.get_local_id()[0];
   const unsigned subgroups = sg.get_group_range()[0], subgroup = sg.get_group_id()[0];
   uint32_t* output = reinterpret_cast<uint32_t*>(d_out);
-#include "beam_compact_flush.inc"
+#include "beam_compact_vector_flush.inc"
+  else {
+#include "beam_compact_word_flush.inc"
+  }
 }
 static void generic_flush(Item it, unsigned lsz, unsigned OUT_ST, uint32_t* stage, uint32_t* dst, uint32_t* d_bucket) {
   auto sg = it.get_sub_group();
@@ -74,8 +96,10 @@ static std::vector<Group> topology(unsigned wg, unsigned width, unsigned arrange
   return mapping;
 }
 
-static void check(bool compact, const std::vector<Group>& mapping, unsigned words, bool drops,
+// flush: 0 generic, 1 compact word-wise, 2 compact 16-byte quads.
+static void check(unsigned flush, const std::vector<Group>& mapping, unsigned words, bool drops,
                   unsigned contiguous_width) {
+  const bool compact = flush != 0;
   const unsigned wg = mapping.size();
   std::vector<uint32_t> stage(wg * words), dst(wg);
   for (unsigned row = 0; row < wg; ++row) {
@@ -89,7 +113,8 @@ static void check(bool compact, const std::vector<Group>& mapping, unsigned word
     std::fill(generic_out.begin(), generic_out.end(), 0);
     for (auto& row : compact_out)
       for (auto& value : row.value) value = 0;
-    if (compact) compact_flush({mapping[lid]}, wg, stage.data(), dst.data(), compact_out.data());
+    if (flush == 1) compact_flush<false>({mapping[lid]}, wg, {stage.data()}, dst.data(), compact_out.data());
+    else if (flush == 2) compact_flush<true>({mapping[lid]}, wg, {stage.data()}, dst.data(), compact_out.data());
     else generic_flush({mapping[lid]}, wg, words, stage.data(), dst.data(), generic_out.data());
     const uint32_t* values = compact ? reinterpret_cast<const uint32_t*>(compact_out.data()) : generic_out.data();
     // Isolated per-item output records every writer after the production WG barrier.
@@ -107,7 +132,10 @@ static void check(bool compact, const std::vector<Group>& mapping, unsigned word
       assert(counts[cell] == (dropped ? 0u : 1u));
       if (!dropped && contiguous_width) {
         const unsigned groups = wg / contiguous_width;
-        assert(writer[cell] == (row % groups) * contiguous_width + word % contiguous_width);
+        // Word-wise: lane = word; quads: lane = 4 x (the row's step within its subgroup) + the word's quarter.
+        const unsigned lane = flush == 2 ? 4 * (row / groups % (contiguous_width / 4)) + word / 4
+                                         : word % contiguous_width;
+        assert(writer[cell] == (row % groups) * contiguous_width + lane);
       }
     }
   }
@@ -122,9 +150,9 @@ int main() {
         for (bool drops : {false, true}) {
           for (unsigned words : {4u, 15u, 16u, 18u}) {
             const auto mapping = topology(wg, width, arrangement);
-            for (bool compact : {false, true}) {
-              if (compact && words != ROW_U32) continue;
-              check(compact, mapping, words, drops, ordinary);
+            for (unsigned flush : {0u, 1u, 2u}) {
+              if (flush && words != ROW_U32) continue;
+              check(flush, mapping, words, drops, ordinary);
               ++cases;
               if (ordinary) ++contiguous_full;
             }
