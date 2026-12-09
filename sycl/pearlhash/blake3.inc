@@ -14,10 +14,11 @@ inline void cv_to_bytes(const uint32_t cv[8], uint8_t out[32]) {
 
 // Pearl jackpots hash exactly one keyed 64-byte block, already stored as little-endian words.
 // This is the root compression itself, not a chaining value or a second hash of that value.
-inline void b3_keyed_64_words(const uint32_t words[16], const uint8_t key32[32], uint8_t out[32]) {
+inline void b3_keyed_64_words(const uint32_t words[16], const uint8_t key32[32], uint8_t out[32],
+                              bool unroll_rounds = false) {
   uint32_t key[8], compressed[16];
   for (int i = 0; i < 8; ++i) key[i] = load32_le_dev(key32 + i * 4);
-  b3_compress_words(key, words, 0, 64, B3_KEYED | B3_CHUNK_START | B3_CHUNK_END | B3_ROOT, compressed);
+  b3_compress_words(key, words, 0, 64, B3_KEYED | B3_CHUNK_START | B3_CHUNK_END | B3_ROOT, compressed, unroll_rounds);
   cv_to_bytes(compressed, out);
 }
 

@@ -70,6 +70,13 @@ inline bool pearlhash_required_memory_fits(const PowDeviceProfile& device, const
          counts.total_bytes <= device.global_mem - pearlhash_runtime_reserve_bytes;
 }
 
+// Shared DP4A on Pascal retains throughput at 8192² on small GPUs. At 24,000 SM-MHz a
+// 16384² seed takes about 0.6 s based on 1080 Ti, P102 and 1050 Ti measurements.
+inline constexpr pearlhash_profile_t pearlhash_sm61_profile(unsigned sm_count, unsigned clock_mhz) {
+  const unsigned side = uint64_t(sm_count) * clock_mhz >= 24000 ? 16384 : 8192;
+  return {side, side, 8192, 128};
+}
+
 // Select measured Intel PearlHash shapes by SIMD width and available memory.
 inline pearlhash_profile_t pearlhash_intel_capability_profile(const PowDeviceProfile& device, const unsigned simd_width,
                                                               const bool level_zero_gpu, const bool discrete_gpu,
@@ -79,7 +86,11 @@ inline pearlhash_profile_t pearlhash_intel_capability_profile(const PowDevicePro
   if (simd_width == 16) {
     const pearlhash_profile_t previous = {131072, 131072, 4096, 128};
     if (execution_units == 160) {
-      const pearlhash_profile_t larger = {262144, 131072, 4096, 128};
+      // Battlemage keeps B between the attempts of one header (pearlhash.cpp), so an attempt prepares A alone. The
+      // tall shape does the same work per attempt with a quarter of that A: 5 of the former 38 ms of preparation
+      // remain (Arc B580 Linux 90.7 -> 92.4 TH/s). Its B is 2 GiB, prepared once per header.
+      const pearlhash_profile_t tall = {65536, 524288, 4096, 128}, larger = {262144, 131072, 4096, 128};
+      if (pearlhash_required_memory_fits(device, tall)) return tall;
       if (pearlhash_required_memory_fits(device, larger)) return larger;
     }
     return previous;

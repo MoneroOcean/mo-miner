@@ -24,6 +24,21 @@
 #ifndef PEARLHASH_K
 #define PEARLHASH_K 2048
 #endif
+// Units launched per 13x4-tile group: 1 for gfx12 WMMA, 2 for the split kernels; PEARLHASH_SCALAR selects the
+// scalar-operand dot4 launch shape instead (one 13-wave block per quarter pair and pair of column groups).
+#ifndef PEARLHASH_UNITS
+#define PEARLHASH_UNITS 1
+#endif
+#ifndef PEARLHASH_SCALAR
+#define PEARLHASH_SCALAR 0
+#endif
+// The host passes its band height to the kernel; this oracle uses the shipped defaults (cache_rows_for below).
+#ifndef PEARLHASH_CACHE_ROWS
+#define PEARLHASH_CACHE_ROWS (131072 / PEARLHASH_K < 16 ? 16 : 131072 / PEARLHASH_K > 64 ? 64 : 131072 / PEARLHASH_K)
+#endif
+#ifndef PEARLHASH_CACHE_COLUMNS
+#define PEARLHASH_CACHE_COLUMNS 8
+#endif
 #include "matrix-offset.inc"
 #include "hip-wave-groups.inc"
 
@@ -99,7 +114,8 @@ static int hipEventRecord(int event, int stream) {
 static int hipModuleLaunchKernel(int function, unsigned blocks, unsigned y, unsigned z, unsigned threads, unsigned ty,
                                  unsigned tz, unsigned shared, int stream, void** args, void*) {
   require(active_buffers != nullptr, "launch had no owning buffer graph");
-  require(y == 1 && z == 1 && threads == 256 && ty == 1 && tz == 1 && !shared && stream == 7,
+  constexpr unsigned block_threads = PEARLHASH_SCALAR ? PEARLHASH_ER * 32 : 256;
+  require(y == 1 && z == 1 && threads == block_threads && ty == 1 && tz == 1 && !shared && stream == 7,
           "fused launch geometry or owning stream changed");
   require(function == 11, "legacy matrix/hash entry point was launched");
   if (++pending == fail_launch) return 1;
@@ -115,8 +131,12 @@ static int hipModuleLaunchKernel(int function, unsigned blocks, unsigned y, unsi
   require(*static_cast<uint32_t*>(args[5]) == 19 && (debug == 0 || debug == 1),
           "fused ABI changed seed or debug representation");
   require(row_offset >= 0 && rows > 0 && row_offset + rows <= 100000000, "invalid fused row slice");
-  const uint64_t waves = uint64_t((rows + PEARLHASH_ER * 16 - 1) / (PEARLHASH_ER * 16)) * uint64_t((n + 63) / 64);
-  require(blocks == (waves + 3) / 4, "fused wave block coverage changed");
+  const uint64_t row_groups = uint64_t((rows + PEARLHASH_ER * 16 - 1) / (PEARLHASH_ER * 16));
+  const uint64_t waves = row_groups * uint64_t((n + 63) / 64);
+  // Scalar-operand dot4: one block per quarter pair of a row group and pair of column groups.
+  const uint64_t expected = PEARLHASH_SCALAR ? row_groups * uint64_t((n + 127) / 128) * 2
+                                             : (waves * PEARLHASH_UNITS + 3) / 4;
+  require(blocks == expected, "fused wave block coverage changed");
   // Lane openings are canonical only from whole row groups (kAmdLaneRows: origin % 208 < 16).
   require(row_offset % (PEARLHASH_ER * 16) == 0, "fused row offsets split a lane-proof group");
   const uintptr_t expected_a = active_buffers->Ap.base + size_t(row_offset) * PEARLHASH_K;
@@ -126,10 +146,12 @@ static int hipModuleLaunchKernel(int function, unsigned blocks, unsigned y, unsi
 }
 
 struct Search {
-  unsigned wmma_threads = 256;
+  unsigned wmma_threads = PEARLHASH_SCALAR ? PEARLHASH_ER * 32 : 256, units_per_block = PEARLHASH_SCALAR ? 1 : 4;
+  unsigned units_per_group = PEARLHASH_SCALAR ? 2 : PEARLHASH_UNITS, group_columns = PEARLHASH_SCALAR ? 2 : 1;
   int tile_er = PEARLHASH_ER, tile_ec = 4, native_stream = 7;
   int kernel = 11, started = 3, done = 4;
   int compiled_k = 0, compiled_rank = 0;
+  int cache_rows = cache_rows_for(PEARLHASH_K);
   bool enabled = true, checked = true;
   int module = 9;
   unsigned stats_printed = 0;

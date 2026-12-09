@@ -122,12 +122,18 @@ struct State {
   static constexpr bool cuda_tensor = false;
 #endif
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  // SM 7.x Tensor Cores: FP16 WMMA on Volta, int8 WMMA on Turing. Diagnostic:
-  // MOM_PEARLHASH_CUDA_MATRIX=0 keeps them on the DP4A search that Pascal uses.
-  const bool cuda_matrix = mom::nvidia::has_f16_mma_8x8x4(mom::nvidia::compute_capability(queue.get_device())) &&
+  const int cuda_sm = mom::nvidia::compute_capability(queue.get_device());
+  const bool cuda_matrix = mom::nvidia::pearlhash_shared_panels(cuda_sm) &&
                            mom_env_flag("MOM_PEARLHASH_CUDA_MATRIX").value_or(true);
 #else
   static constexpr bool cuda_matrix = false;
+#endif
+#if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  // On GTX 1660 SUPER and Ti, shared DP4A is about three times faster than WMMA.
+  const bool cuda_dot_only = cuda_sm == 75 &&
+      mom::nvidia::is_gtx_1660_ti_or_super(queue.get_device().get_info<sycl::info::device::name>());
+#else
+  static constexpr bool cuda_dot_only = false;
 #endif
   PearlHashHipSearch hip;
   PearlHashCudaSearch cuda;

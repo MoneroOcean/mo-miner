@@ -6,6 +6,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iomanip>
+#include <limits>
 #include <new>
 #include <sstream>
 #include <stdexcept>
@@ -69,9 +70,9 @@ static hiprtcResult create_program(hiprtcProgram* output, const char* source, co
 }
 static hiprtcResult compile_program(hiprtcProgram program, int count, const char* const* options) {
   ++counts.compile;
-  compile_options_match = count == 3 && options && std::strcmp(options[0], "-O3") == 0 &&
-                          std::strcmp(options[1], "--std=c++17") == 0 &&
-                          std::strcmp(options[2], "--offload-arch=gfx1201") == 0;
+  compile_options_match =
+      count == 3 && options && std::strcmp(options[0], "-O3") == 0 && std::strcmp(options[1], "--std=c++17") == 0 &&
+      std::strcmp(options[2], fault == 19 ? "--offload-arch=gfx1030" : "--offload-arch=gfx1201") == 0;
   return !program || fault == 4 || fault == 5 || fault == 6 || fault == 9 ? 1 : HIPRTC_SUCCESS;
 }
 static hiprtcResult get_log_size(hiprtcProgram program, std::size_t* size) {
@@ -116,8 +117,9 @@ static const char* error_string(hiprtcResult) { return "fake compiler error"; }
 static hipError_t hipSetDevice(hipDevice_t) { return hipSuccess; }
 static hipError_t hipGetDeviceProperties(hipDeviceProp_t* properties, hipDevice_t) {
   if (fault == 15) return 1;
-  // gfx1010 has neither WMMA nor packed int8 dot products.
+  // gfx1010 has neither WMMA nor packed int8 dot products; gfx1030 has dot4 but no WMMA.
   if (fault == 11) std::strcpy(properties->gcnArchName, "gfx1010");
+  if (fault == 19) std::strcpy(properties->gcnArchName, "gfx1030");
   return hipSuccess;
 }
 static const char* hipGetErrorString(hipError_t) { return "fake HIP error"; }
@@ -195,6 +197,7 @@ struct Buffers {
 #include "proof-axis.h"
 using mom_pearlhash::kAmdLaneCols;
 using mom_pearlhash::kAmdLaneRows;
+#include "env-parse.inc"
 #include "pearl.inc"
 
 static void check(bool valid, const char* message) {
@@ -207,7 +210,7 @@ int main(int argc, char** argv) {
     const int algorithm = std::atoi(argv[1]);
     fault = std::atoi(argv[2]);
     check(algorithm >= 1 && algorithm <= 3, "invalid algorithm");
-    check(fault >= 0 && fault <= 18, "invalid case");
+    check(fault >= 0 && fault <= 19, "invalid case");
     if (fault == 15) {
       sycl::queue queue;
       std::string reason;
@@ -266,8 +269,9 @@ int main(int argc, char** argv) {
         result = value.ensure(queue, Buffers{}, 256, 256, 2048, 128);
       }
     } catch (const std::bad_alloc&) { allocation = true; }
-    const bool unsupported = fault == 11;
-    const bool succeeds = fault == 0;
+    // Only PearlHash has a packed dot product kernel; a dot4-only GPU keeps the others' portable routes.
+    const bool unsupported = fault == 11 || (fault == 19 && algorithm != 3);
+    const bool succeeds = fault == 0 || (fault == 19 && !unsupported);
     const bool has_program = fault != 1 && fault != 2 && !unsupported && fault != 12;
     check(counts.creates == (fault == 1 || unsupported ? 0u : 1u), "create count changed");
     check(counts.destroys == (has_program ? 1u : 0u), "temporary program not destroyed once");

@@ -145,9 +145,26 @@ static pearlhash_profile_t pearlhash_profile(const sycl::device& dev) {
   pearlhash_profile_t profile = {131072, 131072, 2048, 128};
   const bool nvidia = vendor.find("nvidia") != std::string::npos;
   if (nvidia) {
-    profile = dev.get_info<sycl::info::device::global_mem_size>() >= 8 * GiB
-                  ? pearlhash_profile_t{131072, 524288, 8192, 128}
-                  : pearlhash_profile_t{65536, 65536, 4096, 256};
+    const uint64_t memory = dev.get_info<sycl::info::device::global_mem_size>();
+    const bool wide = memory >= 8 * GiB;
+    profile = wide ? pearlhash_profile_t{131072, 524288, 8192, 128} : pearlhash_profile_t{65536, 65536, 4096, 256};
+#if defined(__linux__) && (defined(MOM_SYCL_ADAPTIVECPP_CUDA) || defined(MOM_SYCL_HAS_CUDA))
+    const int sm = mom::nvidia::compute_capability(dev);
+    // On 8 GiB Turing and Ada cards this shape halves GEMM work at the same normalized work per seed.
+    if ((sm == 75 || sm == 89) && !wide && pow_card_class_admits(memory, 8 * GiB)) profile = {32768, 32768, 8192, 128};
+#endif
+#if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    if (sm == 61) {
+      profile = pearlhash_sm61_profile(0, 0);
+      try {
+        profile = pearlhash_sm61_profile(dev.get_info<sycl::info::device::max_compute_units>(),
+                                         dev.get_info<sycl::info::device::max_clock_frequency>());
+      } catch (...) {} // Incomplete metadata retains the shorter seed.
+    }
+    if (sm == 75 && mom::nvidia::is_gtx_1660_ti_or_super(dev.get_info<sycl::info::device::name>()))
+      profile = {16384, 16384, 8192, 128};
+    if (sm == 60) profile = {8192, 8192, 4096, 128};
+#endif
   } else if (vendor.find("intel") != std::string::npos) {
     // Keep width and backend probing optional: failed or unsupported queries retain the ordinary
     // profile instead of making discovery reject an otherwise usable Intel/portable device.
@@ -155,9 +172,12 @@ static pearlhash_profile_t pearlhash_profile(const sycl::device& dev) {
       const bool level_zero_discrete = sycl_is_level_zero_gpu(dev) && !is_integrated_gpu(dev);
       if (level_zero_discrete) {
         unsigned execution_units = 0;
+        // Large DG2 searches are qualified on Linux only (WDDM dispatches stay conservative there); Battlemage runs its
+        // larger shape on Windows too (B580: 87.0 -> 88.4 TH/s, search 1.5 s per dispatch).
 #if defined(__linux__)
-        // Keep WDDM dispatches conservative; large DG2 searches are qualified on Linux.
         execution_units = dev.get_info<sycl::info::device::max_compute_units>();
+#else
+        if (mom_intel_eu_simd_width(dev) == 16) execution_units = dev.get_info<sycl::info::device::max_compute_units>();
 #endif
         const auto capacity = pow_device_profile(dev);
         const auto candidate =

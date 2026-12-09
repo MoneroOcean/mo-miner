@@ -98,8 +98,8 @@ the GPUs on adjacent rows; the last column names the comparison source.
 |                         | A770    | 2.41 KH/s (106%*)   | -                   | SRBMiner*                      |
 |                         | 5060 Ti | 3.54 KH/s (92%)     | 3.68 KH/s (95%)     | XMR-Stak                       |
 |                         | 9060 XT | 3.21 KH/s (110%)    | 2.74 KH/s (93%)     | BZMiner                        |
-| `pearlhash` / PRL       | B580    | 88.67 TH/s (104%)   | 86.87 TH/s (102%)   | BZMiner                        |
-|                         | A770    | 88.56 TH/s (104%*)  | 89.00 TH/s (105%*)  | best peer*                     |
+| `pearlhash` / PRL       | B580    | 92.49 TH/s (109%)   | 92.24 TH/s (108%)   | BZMiner                        |
+|                         | A770    | 93.79 TH/s (110%*)  | 89.00 TH/s (105%*)  | best peer*                     |
 |                         | 5060 Ti | 94.93 TH/s (106%)   | 94.95 TH/s (104%)   | BZMiner                        |
 |                         | 9060 XT | 72.41 TH/s (101%)   | 72.45 TH/s (102%)   | BZMiner                        |
 | `hoohash` / HTN         | B580    | 3.97 MH/s (228%*)   | 3.93 MH/s (237%*)   | best peer*                     |
@@ -339,7 +339,8 @@ starred `*[...]` form.
 Fields may be supplied inline or in the optional `algo_params.<algo>.tuning` object; inline values
 take precedence. `search_mode` accepts
 `auto`, `scalar`, or `cooperative`; `layout` accepts `auto`, `compact`, or `full`. Pearl's `tile`
-accepts `auto`, `1x1`, `2x2`, `2x4`, `4x2`, `4x4`, or `8x2`; the setting applies to AMD GPUs.
+accepts `auto`, `1x1`, `2x2`, `2x4`, `4x2`, `4x4`, or `8x2`; the setting applies to the portable
+kernel on AMD GPUs without a native one (no gfx12 WMMA and no packed int8 dot products, such as Navi 10).
 Other secondary fields affect only implementations that expose the corresponding launch control.
 
 For an optional empirical pass, add `--gpu_tune 1` to the first `mine` command together with

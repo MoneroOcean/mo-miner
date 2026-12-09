@@ -45,6 +45,13 @@ void test_pearlhash_capacity() {
   const pearlhash_profile_t wide = {131072, 524288, 8192, 128};
   const pearlhash_profile_t compact = {65536, 65536, 4096, 256};
   const pearlhash_profile_t ordinary = {131072, 131072, 2048, 128};
+  const pearlhash_profile_t small_pascal = {8192, 8192, 8192, 128};
+  const pearlhash_profile_t large_pascal = {16384, 16384, 8192, 128};
+  expect_pearl_profile("Pascal incomplete device clock", pearlhash_sm61_profile(28, 0), small_pascal);
+  expect_pearl_profile("GTX 1050 Ti", pearlhash_sm61_profile(6, 1480), small_pascal);
+  expect_pearl_profile("GTX 1060", pearlhash_sm61_profile(10, 1708), small_pascal);
+  expect_pearl_profile("P102", pearlhash_sm61_profile(25, 1683), large_pascal);
+  expect_pearl_profile("GTX 1080 Ti", pearlhash_sm61_profile(28, 1582), large_pascal);
   constexpr uint64_t reserve = 512 * kMiB;
   PearlHashAllocationCounts wide_counts{}, compact_counts{}, ordinary_counts{};
   expect_true("Pearl wide legal", pearlhash_allocation_counts(wide, wide_counts));
@@ -158,7 +165,7 @@ void test_pearlhash_amd_native_profile() {
 void test_pearlhash_intel_capability_profile() {
   const pearlhash_profile_t ordinary = {131072, 131072, 2048, 128};
   const pearlhash_profile_t wide = {131072, 131072, 4096, 128};
-  const pearlhash_profile_t b580 = {262144, 131072, 4096, 128};
+  const pearlhash_profile_t b580 = {65536, 524288, 4096, 128}, b580_small_allocations = {262144, 131072, 4096, 128};
   const uint64_t eight_gib = 8 * kGiB;
   const PowDeviceProfile roomy = {0, eight_gib, UINT64_MAX};
 
@@ -197,15 +204,22 @@ void test_pearlhash_intel_capability_profile() {
   expect_pearl_profile("Pearl Intel wide profile does not inherit narrow scaling",
                        pearlhash_intel_capability_profile(roomy, 16, true, true, 512), wide);
 
-  PearlHashAllocationCounts b580_counts{}, wide_counts{};
+  PearlHashAllocationCounts b580_counts{}, small_counts{}, wide_counts{};
   expect_true("Pearl B580 profile allocation counts", pearlhash_allocation_counts(b580, b580_counts));
+  expect_true("Pearl B580 smaller-allocation profile counts",
+              pearlhash_allocation_counts(b580_small_allocations, small_counts));
   expect_true("Pearl previous Intel width16 allocation counts", pearlhash_allocation_counts(wide, wide_counts));
   expect_pearl_profile("Pearl Linux B580 exact allocation fit",
                        pearlhash_intel_capability_profile({160, eight_gib, b580_counts.max_alloc}, 16, true, true, 160),
                        b580);
+  // The tall shape's B is one 2-GiB allocation: a device that cannot make it keeps the 262144-row shape.
+  expect_pearl_profile(
+      "Pearl Linux B580 tall-shape max-allocation fallback",
+      pearlhash_intel_capability_profile({160, eight_gib, b580_counts.max_alloc - 1}, 16, true, true, 160),
+      b580_small_allocations);
   expect_pearl_profile(
       "Pearl Linux B580 max-allocation fallback",
-      pearlhash_intel_capability_profile({160, eight_gib, b580_counts.max_alloc - 1}, 16, true, true, 160), wide);
+      pearlhash_intel_capability_profile({160, eight_gib, small_counts.max_alloc - 1}, 16, true, true, 160), wide);
   const PowDeviceProfile previous_fails = {160, eight_gib, wide_counts.max_alloc - 1};
   const auto fallback = pearlhash_intel_capability_profile(previous_fails, 16, true, true, 160);
   expect_pearl_profile("Pearl Linux B580 previous profile allocation fallback", fallback, wide);

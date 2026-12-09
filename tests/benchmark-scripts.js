@@ -27,7 +27,7 @@ test.describe("Correctness test dispatcher", { concurrency: false }, () => {
     "run-hash.js", "run-perf.js", "perf.js", "vectors.js", "ipc-followon.js",
     // Hardware-bound suites: CPU/GPU vectors, the real N-API addon and the host CPU references.
     "all.js", "cpu.js", "gpu.js", "discrete-gpu.js", "integrated-gpu.js", "multi-gpu.js", "fishhash-batch.js",
-    "portable-gpu-cpu.js", "native-addon.js", "host.js", "hoohash-host.js", "pearlhash-claim.js",
+    "pearlhash-fixed-b.js", "portable-gpu-cpu.js", "native-addon.js", "host.js", "hoohash-host.js", "pearlhash-claim.js",
     // Windows PowerShell checks that the source-gates workflow runs directly.
     "windows-script-safety.js",
   ]);
@@ -192,6 +192,7 @@ test.describe("Correctness test dispatcher", { concurrency: false }, () => {
     "gpu-multi": [ "tests/multi-gpu.js" ],
     "gpu-portable-cpu": [ "tests/portable-gpu-cpu.js" ],
     "gpu-fishhash-batch": [ "tests/fishhash-batch.js" ],
+    "gpu-pearlhash-fixed-b": [ "tests/pearlhash-fixed-b.js" ],
   })) {
     test(`${suite} retains hardware dispatch and preloads the pool guard`, () => {
       const result = dispatch(suite);

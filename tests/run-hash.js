@@ -71,6 +71,7 @@ const suites = {
   "gpu-fishhash-batch": [ "tests/fishhash-batch.js" ],
   "gpu-integrated": [ "tests/integrated-gpu.js" ],
   "gpu-multi": [ "tests/multi-gpu.js" ],
+  "gpu-pearlhash-fixed-b": [ "tests/pearlhash-fixed-b.js" ],
   "gpu-portable-cpu": [ "tests/portable-gpu-cpu.js" ],
 };
 

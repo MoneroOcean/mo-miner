@@ -1975,6 +1975,77 @@ int main() {
       assert.equal(result.status, 0, result.error?.message || result.stderr);
     });
 
+    test("PearlHash calibrated NVIDIA profiles require a matching architecture and card class", {
+      skip: process.platform === "win32",
+    }, (t) => {
+      const intensity = fs.readFileSync(path.join(__dirname, "../sycl/intensity.inc"), "utf8");
+      const selector = extractBetween(
+        intensity,
+        "    if (sm == 75 && mom::nvidia::is_gtx_1660_ti_or_super(dev.get_info<sycl::info::device::name>()))",
+        "    if (sm == 60",
+      );
+      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-pearl-nvidia-selector-"));
+      const source = path.join(fixture, "selector.cpp");
+      const executable = path.join(fixture, "selector");
+      fs.writeFileSync(source, [
+        '#include "sycl/nvidia-features.h"',
+        "#include <cstdint>",
+        "#include <cstdio>",
+        "#include <string>",
+        "namespace sycl { namespace info { namespace device { struct name {}; } }",
+        "struct device {",
+        "  std::string name;",
+        "  template<class T> std::string get_info() const { return name; }",
+        "}; }",
+        "struct pearlhash_profile_t { unsigned m, n, k, rank; };",
+        "using Profile = pearlhash_profile_t;",
+        "constexpr uint64_t MiB = 1ULL << 20, GiB = 1ULL << 30;",
+        extractBetween(intensity, "static constexpr uint64_t card_class_reserved =", "static bool pow_memory_admits("),
+        "static void select_profile(int sm, const sycl::device& dev, uint64_t memory, Profile& profile) {",
+        extractBetween(intensity, "    const bool wide = memory", "\n#if"),
+        extractBetween(intensity, "    if ((sm == 75 || sm == 89)", "\n#endif"),
+        selector,
+        "}",
+        "static bool same(const Profile& a, const Profile& b) {",
+        "  return a.m == b.m && a.n == b.n && a.k == b.k && a.rank == b.rank;",
+        "}",
+        "int main() {",
+        "  const Profile ordinary{65536, 65536, 4096, 256};",
+        "  const Profile gtx1660_super{16384, 16384, 8192, 128};",
+        "  const struct { int sm; const char* name; Profile expected; uint64_t memory = 6 * GiB; } cases[] = {",
+        '    {75, "NVIDIA GeForce GTX 1660 SUPER", gtx1660_super},',
+        '    {75, "GeForce GTX 1660 SUPER", gtx1660_super},',
+        '    {74, "NVIDIA GeForce GTX 1660 SUPER", ordinary},',
+        '    {76, "NVIDIA GeForce GTX 1660 SUPER", ordinary},',
+        '    {75, "NVIDIA GeForce GTX 1660 Ti", gtx1660_super},',
+        '    {75, "GeForce GTX 1660 Ti", gtx1660_super},',
+        '    {75, "NVIDIA GeForce GTX 1660", ordinary},',
+        '    {75, "NVIDIA GeForce RTX 2060 SUPER", ordinary},',
+        '    {75, "NVIDIA GeForce RTX 2060 SUPER", {32768, 32768, 8192, 128}, 8163426304ULL},',
+        '    {75, "NVIDIA GeForce RTX 2060", ordinary},',
+        '    {89, "RTX 4060 Ti", {32768, 32768, 8192, 128}, 8187609088ULL},',
+        '    {89, "RTX 4060 Ti", {131072, 524288, 8192, 128}, 16 * GiB},',
+        '    {89, "smaller Ada", ordinary, 6 * GiB},',
+        '    {86, "Ampere", ordinary, 8187609088ULL},',
+        '    {120, "Blackwell", ordinary, 8187609088ULL},',
+        "  };",
+        "  for (const auto& test : cases) {",
+        "    Profile actual{};",
+        "    select_profile(test.sm, sycl::device{test.name}, test.memory, actual);",
+        '    if (!same(actual, test.expected)) { std::fprintf(stderr, "profile mismatch for SM%d %s\\n", test.sm, test.name); return 1; }',
+        "  }",
+        "}",
+        "",
+      ].join("\n"));
+      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const root = path.join(__dirname, "..");
+      const compiled = spawnSync(process.env["CXX"] || "c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra",
+        "-Werror", "-pedantic", "-I", root, source, "-o", executable ], { encoding: "utf8" });
+      assert.equal(compiled.status, 0, compiled.error?.message || compiled.stderr);
+      const result = spawnSync(executable, [], { encoding: "utf8" });
+      assert.equal(result.status, 0, result.error?.message || result.stderr);
+    });
+
     test("integrated coverage fails unavailable devices and algorithms only when required", async (t) => {
       const previous = process.env["MOM_REQUIRE_INTEGRATED_GPU_TESTS"];
       process.env["MOM_REQUIRE_INTEGRATED_GPU_TESTS"] = "1";
@@ -4520,6 +4591,9 @@ int main(int argc, char** argv) {
           "inline bool hip_int8_kernel_supported(" ].map(declaration => extractCppBlock(header, declaration)).join("") + "}\n");
         fs.writeFileSync(path.join(fixture, "compile.inc"), "namespace mom {\n" +
         extractCppBlock(header, "inline std::vector<char> compileHipKernel(") + "}\n");
+        // PearlHash's test-only launch-shape overrides parse their values with the production helper.
+        fs.writeFileSync(path.join(fixture, "env-parse.inc"), extractCppBlock(
+          fs.readFileSync(path.join(root, "lib-internal.h"), "utf8"), "inline bool mom_parse_env_ulong("));
         for (const algorithm of [ "octopus", "walahash" ]) {
           const caller = fs.readFileSync(path.join(root, algorithm, "amd-wmma.inc"), "utf8");
           const start = caller.indexOf("struct ");
@@ -4554,6 +4628,7 @@ int main(int argc, char** argv) {
           await t.test(name, { concurrency: false }, async (algorithmTest) => {
             const faults = [ ...cases.entries() ];
             faults.push([ 17, "empty compiler output cannot load a module" ]);
+            if (name === "PearlHash") { faults.push([ 19, "packed int8 dot architecture builds the dot4 kernel" ]); }
             if (name === "PearlHash") { faults.push([ 18, "oversized compiler output cannot load a module" ]); }
             for (const [ id, description ] of faults) {
               await algorithmTest.test(name + ": " + description, () => {
@@ -6483,6 +6558,68 @@ int main(int argc, char** argv) {
       }
     });
 
+    test("PearlHash HIP scalar-operand kernel matches its canonical openings and keeps scalar loads wave-uniform", {
+      skip: process.platform === "win32" ? "requires a host C++ compiler" : false,
+    }, (t) => {
+      const root = path.join(__dirname, "../sycl/pearlhash");
+      const source = fs.readFileSync(path.join(root, "hip-kernel.inc"), "utf8");
+      const matrix = fs.readFileSync(path.join(root, "matrix.inc"), "utf8");
+      // Run the whole wave32 packed-dot kernel on the host: the shared helpers up to the first kernel, then the second
+      // kernel itself. The mutations prove the oracle sees each part of the work split.
+      const preludeStart = source.indexOf("#ifndef PEARLHASH_ER");
+      const preludeEnd = source.indexOf("#if defined(__gfx1100__)");
+      const kernelStart = source.indexOf("#if PEARLHASH_LB_WAVES > 0", source.indexOf("typedef int b_words"));
+      const kernelEnd = source.indexOf("\n#endif\n#endif", kernelStart);
+      assert.ok(preludeStart >= 0 && preludeEnd > preludeStart && kernelStart >= 0 && kernelEnd > kernelStart);
+      const kernel = source.slice(kernelStart, kernelEnd) + "\n";
+      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-pearl-hip-scalar-"));
+      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      fs.copyFileSync(path.join(root, "proof-axis.h"), path.join(fixture, "proof-axis.h"));
+      fs.writeFileSync(path.join(fixture, "kernel-prelude.inc"), source.slice(preludeStart, preludeEnd));
+      fs.writeFileSync(path.join(fixture, "matrix-offset.inc"),
+        extractCppBlock(matrix, "static inline size_t amd_wmma_offset("));
+      /** @type {Record<string, [string, string]>} */
+      const mutations = {
+        valid: [ "", "" ],
+        rotation: [ "13 * ((PEARLHASH_K", "11 * ((PEARLHASH_K" ],
+        slot: [ "(checkpoint & 15)", "(checkpoint & 7)" ],
+        quarter: [ "quarter * 256 +", "quarter * 128 +" ],
+        piece: [ "&b_stage[b_word + j * 128 + g * 32]", "&b_stage[b_word + j * 128 + g * 16]" ],
+        coordinate: [ "proof_quarter * 4u", "proof_quarter * 8u" ],
+        line: [ "quarter_pair * 64u", "quarter_pair * 32u" ],
+        tail: [ "tile_row + PEARLHASH_ER > m / 16", "tile_row > m / 16" ],
+        lone: [ "(slot && !paired)", "(slot > 1u)" ],
+        uniform: [ "(int)(threadIdx.x / 32)", "(int)(threadIdx.x / 16)" ],
+      };
+      // K/rank 16 (one visit per slot), 24 (slots 0-7 fold twice), 32 and 64 (rolled folds) for the kernel as it is;
+      // each mutation at K/rank 24, and the rotation count also at 16, where no slot is rolled and it cannot matter.
+      /** @type {Array<[number, number]>} */
+      const shapes = [[ 512, 32 ], [ 768, 32 ], [ 1024, 32 ], [ 2048, 32 ]];
+      for (const [ variant, [ from, to ]] of Object.entries(mutations)) {
+        assert.ok(kernel.includes(from), `${variant}: ${from}`);
+        fs.writeFileSync(path.join(fixture, "kernel-scalar.inc"), kernel.replace(from, to));
+        const tried = variant === "valid" ? shapes : shapes.slice(variant === "rotation" ? 0 : 1, 2);
+        for (const [ k, rank ] of tried) {
+          const executable = path.join(fixture, `hip-scalar-${variant}-${k}`);
+          const compiled = spawnSync("c++", [ "-std=c++17", "-O2", "-pthread", "-Wall", "-Wextra", "-Werror",
+            "-Wno-unknown-pragmas", "-fno-strict-aliasing", `-DPEARLHASH_K=${k}`, `-DPEARLHASH_RANK=${rank}`,
+            "-I" + fixture, path.join(__dirname, "native/pearlhash-hip-scalar.cpp"), "-o", executable ],
+          { encoding: "utf8" });
+          assert.equal(compiled.status, 0, `${variant}/${k}/${rank}: ${compiled.stderr}`);
+          const result = spawnSync(executable, [], { encoding: "utf8" });
+          if (variant === "valid" || variant === "rotation" && k / rank === 16) {
+            assert.equal(result.status, 0, `${variant}/${k}/${rank}: ${result.stdout}${result.stderr}`);
+            assert.match(result.stdout, new RegExp("CPU scalar-operand kernel oracle passed: " +
+              `K=${k} rank=${rank} checkpoints=${k / rank} openings=384`, "u"));
+          } else {
+            assert.equal(result.status, 1, `${variant}/${k}/${rank} must fail: ${result.stdout}`);
+            assert.match(result.stderr,
+              /checksum differs|winner count differs|differs between lanes|not a winning canonical opening/u);
+          }
+        }
+      }
+    });
+
     test("PearlHash HIP reuses bounded row slices without changing global proof coordinates", {
       skip: process.platform === "win32" ? "requires a host C++ compiler" : false,
     }, (t) => {
@@ -6505,10 +6642,14 @@ int main(int argc, char** argv) {
       fs.writeFileSync(path.join(fixture, "transcript-allocation.inc"), state.slice(allocationStart, allocationEnd));
       const executable = path.join(fixture, "slices");
       const er = 13; // kAmdLaneRows: thirteen 16-row tiles per wave
-      for (const k of [ 1024, 2048, 3072, 4096, 5632, 8192, 16384 ]) {
+      // One launch unit per 13x4-tile group (gfx12 WMMA), two (the split kernels), and the scalar-operand dot4 shape
+      // (one 13-wave block per quarter pair and pair of column groups).
+      const launches = [ 1024, 2048, 3072, 4096, 5632, 8192, 16384 ]
+        .flatMap(k => /** @type {Array<[number, number, number]>} */ ([[ k, 1, 0 ], [ k, 2, 0 ], [ k, 2, 1 ]]));
+      for (const [ k, units, scalar ] of launches) {
         const compile = spawnSync("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
           "-Wno-unused-parameter", "-Wno-range-loop-construct", "-pedantic", "-I" + fixture,
-          `-DPEARLHASH_ER=${er}`, "-DPEARLHASH_K=" + k,
+          `-DPEARLHASH_ER=${er}`, "-DPEARLHASH_K=" + k, "-DPEARLHASH_UNITS=" + units, "-DPEARLHASH_SCALAR=" + scalar,
           path.join(__dirname, "native/pearlhash-hip-slices.cpp"), "-o", executable ],
         { encoding: "utf8" });
         assert.equal(compile.status, 0, `ER${er}/K${k}: ${compile.stderr}`);
@@ -6603,7 +6744,7 @@ int main(int argc, char** argv) {
       const pairModeEnd = host.indexOf("  bool reuse_fixed_b = false;", pairModeStart);
       const pairReuseDeclEnd = host.indexOf("\n", pairModeEnd) + 1;
       const pairHeaderStart = host.indexOf("    if (!st.have_header ||", pairModeEnd);
-      const pairReuseStart = host.indexOf("    reuse_fixed_b = pair_dist8", pairHeaderStart);
+      const pairReuseStart = host.indexOf("    reuse_fixed_b = fixed_b_route", pairHeaderStart);
       const pairReuseEnd = host.indexOf(";\n", pairReuseStart) + 2;
       const fixedSeedStart = host.indexOf(
         "    // The producer needs the selected B seed before it submits roots/noise/packing.",
@@ -6680,6 +6821,24 @@ int main(int argc, char** argv) {
         assert.equal(result.status, 0, result.stdout + result.stderr);
         assert.equal(result.signal, null);
         assert.equal(result.stdout, "PASS actual-source Pearl pair fixed-B lifecycle\n");
+      });
+      await t.test("Battlemage ESIMD fixed-B miss, hit, invalidation, test attempt, and fault stay source-consistent", () => {
+        const env = { ...process.env };
+        delete env["MOM_PEARLHASH_FIXED_B"];
+        const result = spawnSync(executable, [ "esimd-lifecycle", "1", "0", "0" ],
+          { encoding: "utf8", timeout: 5000, env });
+        assert.equal(result.error, undefined);
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.equal(result.signal, null);
+        assert.equal(result.stdout, "PASS actual-source Pearl ESIMD fixed-B lifecycle\n");
+      });
+      await t.test("Battlemage ESIMD comparison knob keeps the B seed and prepares B again", () => {
+        const result = spawnSync(executable, [ "esimd-lifecycle", "0", "0", "0" ],
+          { encoding: "utf8", timeout: 5000, env: { ...process.env, MOM_PEARLHASH_FIXED_B: "0" }});
+        assert.equal(result.error, undefined);
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.equal(result.signal, null);
+        assert.equal(result.stdout, "PASS actual-source Pearl ESIMD fixed-B seed kept, B prepared again\n");
       });
       await t.test("CUDA pair header-invalidation mutation is rejected", (t) => {
         const headerInvalidation = "      st.have_header = false;\n";

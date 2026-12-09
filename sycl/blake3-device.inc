@@ -52,7 +52,11 @@ static inline void b3_round(uint32_t st[16], const uint32_t* m, unsigned r) {
 // Compress one padded block into the 16 BLAKE3 output words. The first eight form
 // the chaining value. The chunk counter is zero for a single chunk.
 static inline void b3_compress_words(const uint32_t cv[8], const uint32_t m[16], uint64_t counter, uint32_t block_len,
-                                     uint32_t flags, uint32_t st[16]) {
+                                     uint32_t flags, uint32_t st[16]
+#ifdef __cplusplus
+                                     , bool unroll_rounds = false
+#endif
+                                     ) {
   MOM_BLAKE3_UNROLL
   for (unsigned i = 0; i < 8; ++i) st[i] = cv[i];
   MOM_BLAKE3_UNROLL
@@ -61,8 +65,18 @@ static inline void b3_compress_words(const uint32_t cv[8], const uint32_t m[16],
   st[13] = (uint32_t)(counter >> 32);
   st[14] = block_len;
   st[15] = flags;
-  MOM_BLAKE3_UNROLL
-  for (unsigned r = 0; r < 7; ++r) b3_round(st, m, r);
+#ifdef __cplusplus
+  if (unroll_rounds) {
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) && defined(__clang__)
+#pragma unroll
+#endif
+    for (unsigned r = 0; r < 7; ++r) b3_round(st, m, r);
+  } else
+#endif
+  {
+    MOM_BLAKE3_UNROLL
+    for (unsigned r = 0; r < 7; ++r) b3_round(st, m, r);
+  }
   MOM_BLAKE3_UNROLL
   for (unsigned i = 0; i < 8; ++i) {
     st[i] ^= st[i + 8];

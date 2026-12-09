@@ -7,6 +7,22 @@
 
 int main() {
   using namespace mom::nvidia;
+  static_assert(is_gtx_1660_ti_or_super("NVIDIA GeForce GTX 1660 SUPER"));
+  static_assert(is_gtx_1660_ti_or_super("GeForce GTX 1660 SUPER"));
+  static_assert(!is_gtx_1660_ti_or_super("NVIDIA GeForce RTX 2060 SUPER"));
+  static_assert(!is_gtx_1660_ti_or_super("NVIDIA GeForce RTX 2060"));
+  static_assert(is_gtx_1660_ti_or_super("NVIDIA GeForce GTX 1660 Ti"));
+  static_assert(is_gtx_1660_ti_or_super("GeForce GTX 1660 Ti"));
+  static_assert(!is_gtx_1660_ti_or_super("NVIDIA GeForce GTX 1660"));
+
+  static_assert(!pearlhash_shared_panels(50) && !pearlhash_shared_panels(60) && !pearlhash_shared_panels(62));
+#if defined(__linux__)
+  static_assert(pearlhash_shared_panels(61));
+#else
+  static_assert(!pearlhash_shared_panels(61));
+#endif
+  static_assert(pearlhash_shared_panels(70) && pearlhash_shared_panels(75) && pearlhash_shared_panels(80));
+
   constexpr int devices[] = {0, 30, 35, 50, 52, 60, 61, 62, 69, 70, 72, 74, 75, 79, 80, 86, 89, 90, 100, 120};
   for (const int sm : devices) {
     assert(has_dp4a(sm) == (sm >= 61));

@@ -46,6 +46,7 @@
 #define MOM_PEARLHASH_INTEL_LARGE_GRF 1
 #endif
 #endif
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -146,6 +147,42 @@ static bool pearlhash_positive_inputs(const sycl::device& device, const bool nat
 }
 } // namespace
 
+namespace {
+// MOM_PEARLHASH_CHK diagnostics. A benchmark job carries no target, so nothing wins and the checksum lines cannot show
+// winners: MOM_PEARLHASH_CHK_TARGET (64 hexadecimal digits, big-endian) lends such a job a search target. A job that
+// has a target keeps it.
+static bool pearlhash_checksum_target(uint8_t target_le[32]) {
+  static const std::optional<std::array<uint8_t, 32>> lent = []() -> std::optional<std::array<uint8_t, 32>> {
+    const char* const text = std::getenv("MOM_PEARLHASH_CHK_TARGET");
+    if (!text || std::strlen(text) != 64 || !mom_env_flag("MOM_PEARLHASH_CHK").value_or(false)) return std::nullopt;
+    std::array<uint8_t, 32> bytes{};
+    for (int i = 0; i < 64; ++i) {
+      const char c = text[i];
+      const int digit = c >= '0' && c <= '9'   ? c - '0'
+                        : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                        : c >= 'A' && c <= 'F' ? c - 'A' + 10
+                                               : -1;
+      if (digit < 0) return std::nullopt;
+      bytes[static_cast<size_t>(31 - i / 2)] |= static_cast<uint8_t>(digit << (i % 2 ? 0 : 4));
+    }
+    return bytes;
+  }();
+  if (!lent) return false;
+  for (int i = 0; i < 32; ++i)
+    if (target_le[i]) return false;
+  std::memcpy(target_le, lent->data(), 32);
+  return true;
+}
+
+// Build every kept winner's claim at once, so that pearlhash_claim() prints its proof digest even in a benchmark,
+// whose claims the core never asks for.
+static void pearlhash_checksum_claims(const int winners) {
+  uint8_t jackpot[32];
+  uint32_t adjustment_factor = 0;
+  for (int i = 0; i < winners; ++i) (void)pearlhash_claim(static_cast<unsigned>(i), jackpot, &adjustment_factor);
+}
+} // namespace
+
 // Release device owners in runtime-safe order, retaining only the documented Windows CPU ICD exception.
 void pearlhash_cleanup_states() noexcept {
 #if defined(_WIN32)
@@ -211,7 +248,7 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
   if (native_requested && !hip_jit && !cuda_jit && !st.native_notice) {
     st.native_notice = true;
     std::fprintf(stderr, "PearlHash native backend unavailable, using SYCL: %s\n",
-                 (PearlHashCudaSearch::is_cuda(st.queue.get_device()) ? cuda_reason : hip_reason).c_str());
+                 (mom_is_cuda(st.queue.get_device()) ? cuda_reason : hip_reason).c_str());
   }
   st.ensure(m, n, k, rank, hip_jit, cuda_jit);
   sycl::queue& q = st.queue;
@@ -241,6 +278,13 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
                  : hip_jit    ? kAmdLaneCols
                               : kSquareAxis;
   if (st.have_header && st.header_pair_dist8 != pair_dist8) st.have_header = false;
+  // Routes that keep B's seed for every attempt of one header: the native CUDA pair, and Battlemage's ESIMD search
+  // outside tests (the test oracle rewrites B' in the portable layout). Arc B580: B is a third of the 1.5 GiB that
+  // an attempt prepares. MOM_PEARLHASH_FIXED_B=0 keeps the seed but prepares B again for every attempt, which gives
+  // the same shares at the previous cost (comparison knob).
+  const bool esimd_fixed_b = !is_test && pearlhash_esimd_fixed_b(q.get_device(), backend);
+  const bool fixed_b_route = pair_dist8 || esimd_fixed_b;
+  static const bool retain_esimd_b = mom_env_flag("MOM_PEARLHASH_FIXED_B").value_or(true);
   bool reuse_fixed_b = false;
 #if defined(MOM_SYCL_HAS_CUDA)
   const bool tuned_sycl = backend == "auto" || backend == "sycl-native" || backend == "native";
@@ -270,13 +314,14 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
       st.header_pair_dist8 = pair_dist8;
       q.memcpy(b.key, st.key, 32);
     }
-    reuse_fixed_b = pair_dist8 && prior_fixed_b_valid && st.have_header && st.header_pair_dist8 &&
+    reuse_fixed_b = fixed_b_route && prior_fixed_b_valid && st.have_header && st.header_pair_dist8 == pair_dist8 &&
                     std::memcmp(st.header, input, 76) == 0;
     (void)job_ref;
     if (is_test) std::memset(tgtLE, 0xff, 32); // test: all tiles are admissible; scheduling selects the winner
     else if (!pearlhash_search_target_le(target, base_target, b.proof_rows.count(), b.proof_cols.count(), k, rank,
                                          tgtLE))
       throw std::string("Invalid PearlHash search target for the selected proof pattern");
+    if (!is_test) (void)pearlhash_checksum_target(tgtLE);
     q.memcpy(b.target, tgtLE, 32);
     b.result->found = 0;
     b.result->chk = 0; // whole-search checksum (filled only when MOM_PEARLHASH_CHK is set; see tile_mix)
@@ -298,7 +343,8 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
     }
     search_backend = attempt(q, b, attempt_seed, m, n, k, rank, backend, &st.hip, &st.cuda,
                              hip_jit ? &st.prep_queue : nullptr, is_test, st.cuda_tensor, st.cuda_matrix, pair_dist8,
-                             reuse_fixed_b, compact_mode && reuse_fixed_b ? &compact_roots_ready : nullptr);
+                             reuse_fixed_b && (pair_dist8 || retain_esimd_b),
+                             compact_mode && reuse_fixed_b ? &compact_roots_ready : nullptr, st.cuda_dot_only);
     // Start after submission: a first call can include synchronous device-image/JIT setup, and feeding
     // that one-off cost into the wait EMA makes later completed GPU attempts sleep needlessly.
     attempt_start = std::chrono::steady_clock::now();
@@ -335,7 +381,7 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
     throw;
   }
   const auto commit_fixed_b = [&] {
-    if (pair_dist8) {
+    if (fixed_b_route) {
       st.fixed_b_seed = reuse_fixed_b ? prior_fixed_b_seed : attempt_seed;
       st.fixed_b_valid = true;
     }
@@ -450,8 +496,38 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
     st.wait_ema_us = st.wait_ema_us == 0.0 ? us : st.wait_ema_us * 0.8 + us * 0.2;
   }
   // Cross-validation: the same A'/B' must give an identical chk on every search path.
-  if (mom_env_flag("MOM_PEARLHASH_CHK").value_or(false))
-    std::fprintf(stderr, "PEARLHASH_CHK dev=%s seed=%u chk=%08x\n", dev_str.c_str(), (uint32_t)*pseed, b.result->chk);
+  if (mom_env_flag("MOM_PEARLHASH_CHK").value_or(false)) {
+    // cA keys every jackpot and cB seeds B's noise, so with the checksum of all transcripts they pin the attempt's
+    // whole result: a run that keeps B must print what a run that prepares it again prints (MOM_PEARLHASH_FIXED_B).
+    uint8_t commitments[64]{};
+    char hex[129]{};
+    try {
+      q.memcpy(commitments, b.cA, 32);
+      q.memcpy(commitments + 32, b.cB, 32);
+      q.wait_and_throw();
+    } catch (...) {
+      sycl_cleanup_noexcept("pearlhash checksum commitment readback", [&] { q.wait_and_throw(); });
+      throw;
+    }
+    for (int i = 0; i < 64; ++i) std::snprintf(hex + 2 * i, 3, "%02x", commitments[i]);
+    std::fprintf(stderr, "PEARLHASH_CHK dev=%s seed=%u b_seed=%u b_kept=%d chk=%08x found=%d cA=%.64s cB=%s\n",
+                 dev_str.c_str(), attempt_seed, b.fixed_b_seed, b.fixed_b_reuse ? 1 : 0, b.result->chk, b.result->found,
+                 hex, hex + 64);
+    // The kept winners, in tile order: which of more than kPearlhashWinners winners are kept depends on the schedule.
+    const int kept = std::min(b.result->found, kPearlhashWinners);
+    std::array<int, kPearlhashWinners> order{};
+    for (int i = 0; i < kept; ++i) order[static_cast<size_t>(i)] = i;
+    std::sort(order.begin(), order.begin() + kept, [&](const int left, const int right) {
+      const Winner &l = b.result->winners[left], &r = b.result->winners[right];
+      return l.row != r.row ? l.row < r.row : l.col < r.col;
+    });
+    for (int i = 0; i < kept; ++i) {
+      const Winner& winner = b.result->winners[order[static_cast<size_t>(i)]];
+      for (int byte = 0; byte < 32; ++byte) std::snprintf(hex + 2 * byte, 3, "%02x", winner.jackpot[byte]);
+      std::fprintf(stderr, "PEARLHASH_CHK_WINNER seed=%u row=%u col=%u jackpot=%.64s\n", attempt_seed, winner.row,
+                   winner.col, hex);
+    }
+  }
   if (compact_mode && !reuse_fixed_b) {
     // Capture complete GPU levels directly into their final host vectors. Only the bounded odd
     // suffix is rebuilt from the captured top level after the readback completes.
@@ -511,7 +587,7 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
   // Compact trees are mutable state. Serialize under the existing state mutex; only immutable bytes may survive unlock
   // or be reused on retries. Other routes keep their original lazy leaf snapshot.
   g_pf.seed = b.result->seed;
-  g_pf.b_seed = pair_dist8 ? (reuse_fixed_b ? prior_fixed_b_seed : attempt_seed) : attempt_seed;
+  g_pf.b_seed = reuse_fixed_b ? prior_fixed_b_seed : attempt_seed;
   for (int i = 0; i < winners; ++i) {
     PearlHashClaim& claim = g_pf.claims[i];
     claim.row = static_cast<int>(b.result->winners[i].row);
@@ -557,6 +633,7 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
   commit_fixed_b();
   *pseed = b.result->seed;
   g_pf.count = winners;
+  if (mom_env_flag("MOM_PEARLHASH_CHK").value_or(false)) pearlhash_checksum_claims(winners);
   return winners;
 }
 
@@ -581,6 +658,14 @@ const char* pearlhash_claim(const unsigned index, uint8_t jackpot[32], uint32_t*
     if (mom_env_flag("MOM_PEARLHASH_STATS").value_or(false))
       std::fprintf(stderr, "PEARLHASH_SYCL_STATS proof=%.3fms\n",
                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - proof_start).count());
+    if (mom_env_flag("MOM_PEARLHASH_CHK").value_or(false)) {
+      // A digest of the whole PlainProof (FNV-1a), whose B openings come from the B seed and the kept leaves.
+      uint64_t digest = 0xcbf29ce484222325ull;
+      for (const char byte : claim.proof) digest = (digest ^ static_cast<uint8_t>(byte)) * 0x100000001b3ull;
+      std::fprintf(stderr, "PEARLHASH_CHK_CLAIM seed=%u b_seed=%u row=%d col=%d proof_bytes=%zu proof_fnv=%016llx\n",
+                   g_pf.seed, g_pf.b_seed, claim.row, claim.col, claim.proof.size(),
+                   static_cast<unsigned long long>(digest));
+    }
   }
   std::memcpy(jackpot, claim.jackpot, 32);
   *adjustment_factor = claim.adjustment_factor;

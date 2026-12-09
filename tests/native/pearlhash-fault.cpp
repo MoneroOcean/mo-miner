@@ -145,6 +145,9 @@ struct queue {
 } // namespace sycl
 static bool mom_is_hip(const sycl::device& device) { return device.selected == sycl::backend::hip; }
 static bool mom_is_cuda(const sycl::device& device) { return device.selected == sycl::backend::ext_oneapi_cuda; }
+// The one Battlemage capability dispatch.inc asks for; only the ESIMD fixed-B lifecycle turns it on.
+static bool battlemage_device = false;
+static bool mom_is_bmg_g21(const sycl::device&) { return battlemage_device; }
 
 // Model the shared helper's GPU query/completion boundary; its polling/unwind policy has its own
 // actual-source tests. This fixture keeps device.is_gpu() false outside this dispatch boundary.
@@ -295,12 +298,15 @@ struct State {
   PearlHashCudaSearch cuda;
   sycl::queue prep_queue;
   double wait_ema_us = 0.0;
-  bool cuda_tensor = false, cuda_matrix = false;
+  bool cuda_tensor = false, cuda_matrix = false, cuda_dot_only = false;
   uint8_t key[32]{}, header[76]{};
   bool have_header = false, header_pair_dist8 = false, fixed_b_valid = false;
   uint32_t fixed_b_seed = 0;
 };
 
+// MOM_PEARLHASH_CHK diagnostics of pearlhash(): no lent benchmark target and no eager claims here.
+static bool pearlhash_checksum_target(uint8_t*) { return false; }
+static void pearlhash_checksum_claims(int) {}
 static void derive_key(const uint8_t*, int, int, uint8_t* key, const ProofAxis&, const ProofAxis&) {
   ++counts.derived_keys;
   std::memset(key, 7, 32);
@@ -318,7 +324,7 @@ template <typename Fn> static void sycl_cleanup_noexcept(const char*, Fn&& fn) n
 static int run_copies(sycl::queue& q, State& st, Buffers& b, uint64_t* pseed, bool is_test) {
 #include "invalidate.inc"
 #include "state-invalidation.inc"
-  constexpr bool pair_dist8 = false;
+  constexpr bool pair_dist8 = false, fixed_b_route = false, retain_esimd_b = true;
   constexpr int m = 2048, n = 2048, k = 2048, rank = 128;
   constexpr bool hip_jit = false;
   constexpr unsigned job_ref = 1, cert_version = 3;
@@ -408,10 +414,10 @@ static int check_copies(bool readback) {
 
 static int run(bool dispatch, bool hip, sycl::queue& q, Buffers& b, uint64_t* pseed) {
 #include "invalidate.inc"
-  constexpr bool pair_dist8 = false;
+  constexpr bool fixed_b_route = false;
   State st{{}, {}, {q.get_device(), {}}};
 #include "state-invalidation.inc"
-  bool reuse_fixed_b = pair_dist8 && prior_fixed_b_valid;
+  bool reuse_fixed_b = fixed_b_route && prior_fixed_b_valid;
   q.selected.queue_id = 1;
   st.prep_queue.selected.queue_id = 2;
   const uint32_t attempt_seed = static_cast<uint32_t>(*pseed);
@@ -427,7 +433,7 @@ static int run(bool dispatch, bool hip, sycl::queue& q, Buffers& b, uint64_t* ps
 }
 
 struct PairObservation {
-  bool reuse;
+  bool reuse; // B's producers are skipped
   uint32_t producer_b_seed, committed_b_seed;
   bool cache_valid;
   uint32_t attempt_seed;
@@ -436,7 +442,7 @@ struct PairObservation {
 // This is deliberately assembled from the production state/header/seed/dispatch/commit blocks
 // by compiler-policy.js. It is a state-transition fixture, not an independent fixed-B model.
 static PairObservation run_pair_attempt(sycl::queue& q, State& st, Buffers& b, uint64_t* pseed, bool pair_dist8,
-                                        const uint8_t* input) {
+                                        const uint8_t* input, const bool is_test = false) {
 #include "invalidate.inc"
 #include "state-invalidation.inc"
   constexpr int m = 2048, n = 2048, k = 8192, rank = 128;
@@ -450,7 +456,7 @@ static PairObservation run_pair_attempt(sycl::queue& q, State& st, Buffers& b, u
   PearlHashSearchBackend search_backend;
   try {
     search_backend = attempt(q, b, attempt_seed, m, n, k, rank, backend, &st.hip, &st.cuda, nullptr, false, true, false,
-                             pair_dist8, reuse_fixed_b);
+                             pair_dist8, reuse_fixed_b && (pair_dist8 || retain_esimd_b));
 #include "wait.inc"
   }
 #include "pair-catch.inc"
@@ -518,6 +524,81 @@ static int check_pair_lifecycle() {
   failure_stage = Stage::success;
   expected_attempt_seed = original_seed;
   std::puts("PASS actual-source Pearl pair fixed-B lifecycle");
+  return 0;
+}
+
+// The Battlemage ESIMD route keeps B's seed the same way, through the same production blocks. With `retained` its
+// producers are skipped on a hit; with MOM_PEARLHASH_FIXED_B=0 in the environment (the comparison knob) the seed is
+// kept but B is prepared again. The JIT searches decline here, as they do on an Intel device.
+static int check_esimd_lifecycle(const bool retained) {
+  sycl::queue q{{sycl::backend::ext_oneapi_cuda, true}, {}};
+  State st{{}, {}, {q.get_device(), {}}};
+  Result result;
+  result.found = 0;
+  std::array<uint8_t, 32> key{}, target{};
+  Buffers b{&result, key.data(), target.data()};
+  uint8_t first_header[76] = {1}, changed_header[76] = {2};
+  failure_stage = Stage::unavailable;
+  string_error = false;
+  cleanup_error = false;
+  thrown_address = nullptr;
+  battlemage_device = true;
+
+  uint64_t first_seed = original_seed;
+  const PairObservation first = run_pair_attempt(q, st, b, &first_seed, false, first_header);
+  require(!first.reuse && first.producer_b_seed == original_seed && first.committed_b_seed == original_seed &&
+              first.cache_valid,
+          "first ESIMD attempt did not prepare and commit its own B");
+  uint64_t second_seed = original_seed + 1;
+  const PairObservation second = run_pair_attempt(q, st, b, &second_seed, false, first_header);
+  require(second.reuse == retained && second.producer_b_seed == original_seed && second.cache_valid &&
+              second.committed_b_seed == original_seed && second.attempt_seed == original_seed + 1,
+          "same-header ESIMD attempt did not keep the committed B seed");
+  require(counts.launch == 0 && counts.fallback == 2, "ESIMD lifecycle left the shared SYCL search");
+
+  // A new header changes the keyed roots and noise of B: it must be a miss with the new seed.
+  uint64_t changed_seed = original_seed + 2;
+  const PairObservation changed = run_pair_attempt(q, st, b, &changed_seed, false, changed_header);
+  require(!changed.reuse && changed.producer_b_seed == changed_seed && changed.cache_valid,
+          "header change reused fixed B from the previous header");
+
+  // A test attempt keeps nothing (its oracle rewrites B' in the portable layout), so the next attempt is a miss.
+  uint64_t test_seed = original_seed + 3;
+  const PairObservation tested = run_pair_attempt(q, st, b, &test_seed, false, changed_header, true);
+  require(!tested.reuse && tested.producer_b_seed == test_seed && !tested.cache_valid,
+          "ESIMD test attempt kept or committed a fixed B");
+  uint64_t after_test_seed = original_seed + 4;
+  const PairObservation after_test = run_pair_attempt(q, st, b, &after_test_seed, false, changed_header);
+  require(!after_test.reuse && after_test.producer_b_seed == after_test_seed && after_test.cache_valid,
+          "attempt after an ESIMD test reused B that the test oracle overwrote");
+
+  // Another Intel device keeps the single-seed contract, and coming back to Battlemage rebuilds B.
+  battlemage_device = false;
+  uint64_t ordinary_seed = original_seed + 5;
+  const PairObservation ordinary = run_pair_attempt(q, st, b, &ordinary_seed, false, changed_header);
+  require(!ordinary.reuse && ordinary.producer_b_seed == ordinary_seed && !ordinary.cache_valid,
+          "ordinary route kept ESIMD fixed-B state");
+  battlemage_device = true;
+  uint64_t returned_seed = original_seed + 6;
+  const PairObservation returned = run_pair_attempt(q, st, b, &returned_seed, false, changed_header);
+  require(!returned.reuse && returned.producer_b_seed == returned_seed && returned.cache_valid,
+          "ESIMD route after an ordinary attempt did not rebuild B");
+
+  // A producer fault comes before the commit and must leave no fixed B behind.
+  failure_stage = Stage::preparation;
+  uint64_t failed_seed = original_seed + 7;
+  bool caught = false;
+  try {
+    (void)run_pair_attempt(q, st, b, &failed_seed, false, changed_header);
+  } catch (const std::exception&) { caught = true; } catch (const std::string&) {
+    caught = true;
+  }
+  require(caught && !st.fixed_b_valid && q.pending.empty(), "ESIMD producer fault published or retained fixed B");
+  failure_stage = Stage::success;
+  battlemage_device = false;
+  expected_attempt_seed = original_seed;
+  std::puts(retained ? "PASS actual-source Pearl ESIMD fixed-B lifecycle"
+                     : "PASS actual-source Pearl ESIMD fixed-B seed kept, B prepared again");
   return 0;
 }
 
@@ -600,6 +681,14 @@ int main(int argc, char** argv) {
   if (std::string(argv[1]) == "pair-lifecycle") {
     try {
       return check_pair_lifecycle();
+    } catch (const std::exception& error) {
+      std::fprintf(stderr, "%s\n", error.what());
+      return 1;
+    }
+  }
+  if (std::string(argv[1]) == "esimd-lifecycle") {
+    try {
+      return check_esimd_lifecycle(std::atoi(argv[2]) != 0);
     } catch (const std::exception& error) {
       std::fprintf(stderr, "%s\n", error.what());
       return 1;

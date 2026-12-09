@@ -84,14 +84,17 @@ test.describe("NVIDIA Tensor Core deferred JIT lowering", () => {
     }
     assert.match(dispatch, /cuda_matrix &&\s+pearlhash_tensor_search_supports\(b, m, n, k, rank\)\) \{\s+search_tensor\(/);
     const kernel = extractCppBlock(tensor, "static void search_tensor_shape(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m,");
-    assert.ok(extractCppBlock(tensor, "static void search_tensor(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m,")
-      .includes("search_tensor_shape<2, 2>(q, bb, seed, m, n, k, rank, dbg);"));
-    assert.ok(kernel.includes("const bool s8 = mom::nvidia::wmma_s8_target();"));
-    assert.ok(kernel.includes("const bool f16 = !s8 && mom::nvidia::wmma_f16_target();"));
+    const selector = extractCppBlock(tensor, "static void search_tensor(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m,");
+    assert.match(selector, /if \(dot_only\)\s+return search_tensor_shape<2, 2, true>\(/);
+    assert.match(selector, /compute_capability\(device\) == 75 &&\s+device\.get_info<sycl::info::device::name>\(\)\.ends_with\("GeForce RTX 2060 SUPER"\)\)\s+return search_tensor_shape<2, 4, false, true>\(/);
+    assert.ok(selector.includes("search_tensor_shape<2, 2>(q, bb, seed, m, n, k, rank, dbg);"));
+    assert.ok(kernel.includes("const bool s8 = !DotOnly && mom::nvidia::wmma_s8_target();"));
+    assert.ok(kernel.includes("const bool f16 = !DotOnly && !s8 && !CompactInt8 && mom::nvidia::wmma_f16_target();"));
     assert.ok(kernel.includes("mom::nvidia::wmma_grid<TR, TC>(s8, partial, a_ref, b_ref);"));
     assert.ok(kernel.includes("mom::nvidia::dot4_s8<true>("));
     assert.equal(kernel.split("sycl::group_barrier(it.get_group());").length - 1, 2);
-    assert.ok(kernel.includes("sycl::local_accessor<uint32_t, 1> shared(sycl::range<1>(2 * panel_words + 8), h);"));
+    assert.ok(kernel.includes("constexpr int shared_words = CompactInt8 ? panel_words : 2 * panel_words;"));
+    assert.ok(kernel.includes("sycl::local_accessor<uint32_t, 1> shared(sycl::range<1>(shared_words + 8), h);"));
     assert.ok(kernel.includes("(reinterpret_cast<uintptr_t>(base) + 31) & ~static_cast<uintptr_t>(31)"));
     assert.ok(!tensor.includes("__builtin_trap") && !matrix.includes("__builtin_trap"));
     // Octopus: work-group barriers around every staged stage, the same uniform selection.
@@ -271,6 +274,40 @@ extern "C" void probe(uint32_t *d, const uint32_t *a0, const uint32_t *a1, const
       assert.equal(emitted.split("wmma.mma.sync.aligned.m16n16k16.row.col.s32.s8.s8.s32").length - 1, 4);
       assert.ok(!emitted.includes(".f16 "));
       if (!assemblerAvailable) { console.log("CUDA12.6 ptxas unavailable: LLVM-only result, not assembler qualification"); }
+    } finally { cleanup(); }
+  });
+  test("The actual SM61 signed-dot path lowers to DP4A without Tensor Core instructions", {
+    skip: available ? false : "LLVM21 clang/llc unavailable",
+  }, () => {
+    const feature = source("sycl/nvidia-features.h"), dot = source("sycl/nvidia-dot.h");
+    const dp4a = extractCppBlock(feature, "constexpr bool has_dp4a(");
+    const helper = [ "inline uint32_t dot4(", "template <bool Native> inline uint32_t dot4_s8(" ]
+      .map(anchor => extractCppBlock(dot, anchor)).join("\n");
+    const { output, cleanup } = scratchDirectory("pascal-dot");
+    try {
+      const cpp = path.join(output, "pascal-dot.cpp"), ir = path.join(output, "pascal-dot.ll");
+      const ptx = path.join(output, "pascal-dot.ptx");
+      fs.writeFileSync(cpp, reflectionMocks + `#include <cstdint>
+#define MOM_SYCL_ADAPTIVECPP_CUDA
+namespace mom::nvidia {
+${dp4a}
+${helper}
+}
+extern "C" void probe(uint32_t* out, uint32_t a, uint32_t b, uint32_t accumulator) {
+  arch = 61;
+  *out = mom::nvidia::dot4_s8<true>(a, b, accumulator);
+}
+`);
+      run(clang, [ "-std=c++17", "-O3", "-S", "-emit-llvm", cpp, "-o", ir ]);
+      fs.appendFileSync(ir, '\n!nvvm.annotations = !{!900}\n!900 = !{ptr @probe, !"kernel", i32 1}\n');
+      run(llc, [ "--mtriple=nvptx64-nvidia-cuda", "--march=nvptx64", "--frame-pointer=none",
+        "--mattr=+ptx75", "--mcpu=sm_61", "-O3", "-o", ptx, ir ]);
+      const emitted = fs.readFileSync(ptx, "utf8");
+      assert.ok(emitted.includes(".target sm_61"));
+      assert.equal(emitted.split("dp4a.s32.s32").length - 1, 1, "SM61 must select the production signed DP4A helper");
+      assert.ok(!/\b(?:wmma|mma)\./.test(emitted), "SM61 output must not contain Tensor Core instructions");
+      assert.ok(!emitted.includes("mul.lo.s32"), "the known SM61 target must not fall back to scalar byte products");
+      if (assemblerAvailable) { run(ptxas, [ "-arch=sm_61", ptx, "-o", path.join(output, "pascal-dot.cubin") ]); }
     } finally { cleanup(); }
   });
   test("The int8 to FP16 byte-permute conversion is exact for every byte", () => {

@@ -1,15 +1,24 @@
 enum class PearlHashSearchBackend { sycl, hip_jit, cuda_jit };
 
+// Battlemage's ESIMD search reads B' in the tiles its producer wrote, so B', B's commitment and B's noise serve every
+// attempt of one header, and only A is prepared again per attempt. pearlhash() keeps B's seed exactly as it does for
+// the native CUDA pair route. A device that takes another search after all only prepares B' again: compute_ab skips
+// B' for the tile layout alone.
+static bool pearlhash_esimd_fixed_b(const sycl::device& device, const std::string& backend) {
+  return (backend == "auto" || backend == "sycl-native" || backend == "native") && mom_is_bmg_g21(device);
+}
+
 // Prepare this seed's commitments/matrices, select a compatible search, and report the backend used.
 static PearlHashSearchBackend attempt(sycl::queue& q, Buffers& b, uint32_t seed, int m, int n, int k, int rank,
                                       const std::string& backend, PearlHashHipSearch* hip, PearlHashCudaSearch* cuda,
                                       sycl::queue* hip_prep_queue, bool validate_native = false,
                                       bool cuda_tensor = false, bool cuda_matrix = false, bool pair_dist8 = false,
-                                      bool fixed_b_reuse = false, const sycl::event* roots_override = nullptr) {
+                                      bool fixed_b_reuse = false, const sycl::event* roots_override = nullptr,
+                                      [[maybe_unused]] bool cuda_dot_only = false) {
   const sycl::device device = q.get_device();
-  // Only the already-admitted native CUDA pair route may skip B preparation.  Every other
-  // backend keeps the original single-seed producer contract, including all AMD/Intel paths.
-  b.fixed_b_reuse = pair_dist8 && fixed_b_reuse;
+  // Only the already-admitted native CUDA pair route and the Battlemage ESIMD route may skip B preparation. Every
+  // other backend keeps the original single-seed producer contract, including AMD and the other Intel paths.
+  b.fixed_b_reuse = fixed_b_reuse && (pair_dist8 || pearlhash_esimd_fixed_b(device, backend));
   // A second producer queue belongs only to HIP; CUDA/portable preparation stays on q.
   if (!hip || (hip_prep_queue && !mom_is_hip(device))) hip_prep_queue = nullptr;
   // Diagnostic: MOM_PEARLHASH_STATS times the first few searches' stages.
@@ -158,8 +167,8 @@ static PearlHashSearchBackend attempt(sycl::queue& q, Buffers& b, uint32_t seed,
   mark("ab");
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   if (is_cuda && tuned_sycl && cuda_matrix && pearlhash_tensor_search_supports(b, m, n, k, rank)) {
-    search_tensor(q, b, seed, m, n, k, rank, dbg);
-    mark("search_tensor");
+    search_tensor(q, b, seed, m, n, k, rank, dbg, cuda_dot_only);
+    mark(cuda_dot_only ? "search_dp4a" : "search_tensor");
     return PearlHashSearchBackend::sycl;
   }
 #endif

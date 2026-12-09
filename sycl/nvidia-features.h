@@ -3,6 +3,7 @@
 #pragma once
 
 #include <limits>
+#include <string_view>
 
 namespace mom::nvidia {
 
@@ -11,6 +12,11 @@ constexpr int compute_capability(const int major, const int minor) {
   return major > 0 && minor >= 0 && minor <= 9 && major <= (std::numeric_limits<int>::max() - minor) / 10
              ? major * 10 + minor
              : 0;
+}
+
+constexpr bool is_gtx_1660_ti_or_super(const std::string_view name) {
+  return name == "NVIDIA GeForce GTX 1660 SUPER" || name == "GeForce GTX 1660 SUPER" ||
+         name == "NVIDIA GeForce GTX 1660 Ti" || name == "GeForce GTX 1660 Ti";
 }
 
 constexpr bool has_dp4a(const int sm) { return sm >= 61; }
@@ -22,6 +28,14 @@ constexpr bool has_int8_mma(const int sm) { return sm >= 75; }
 
 // Pearl/Octopus need both m16n8k32 int8 MMA and cp.async, not merely any Tensor Core.
 constexpr bool has_int8_async_matrix(const int sm) { return sm >= 80; }
+
+// Pearl's shared panels also feed packed integer dots on the qualified Linux Pascal path.
+constexpr bool pearlhash_shared_panels(const int sm) {
+#if defined(__linux__)
+  if (sm == 61) return true;
+#endif
+  return has_f16_mma_8x8x4(sm);
+}
 
 } // namespace mom::nvidia
 
