@@ -131,7 +131,7 @@ An asterisk after a percentage, as in `(112%*)`, means that percentage uses one 
 |                         | 9060 XT | 19.60 MH/s (100%)   | 19.46 MH/s (100%)   | SRBMiner                       |
 | `nexapow` / NEXA        | B580    | 30.22 MH/s (40%*)   | 29.16 MH/s (38%*)   | best peer*                     |
 |                         | A770    | 32.32 MH/s (111%*)  | -                   | WildRig*                       |
-|                         | 5060 Ti | 86.14 MH/s (91%)    | 83.94 MH/s (88%)    | lolMiner                       |
+|                         | 5060 Ti | 86.14 MH/s (91%)    | 86.53 MH/s (91%)    | lolMiner                       |
 |                         | 9060 XT | 31.96 MH/s (99%)    | 31.43 MH/s (101%)   | WildRig                        |
 
 Rates are steady-state measurements on these GPUs, one GPU at a time, with the RTX 5060 Ti and
