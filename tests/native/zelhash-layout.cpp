@@ -50,18 +50,21 @@ static uint32_t random_word() {
 
 template <bool GPU_COMPACT>
 static uint32_t recover_leaf(const std::vector<uint32_t>& records, const std::vector<uint32_t>& index, uint32_t bucket,
-                             uint32_t slot, unsigned slot_capacity, bool valid_input = true) {
+                             uint32_t slot, unsigned slot_capacity, bool valid_input = true,
+                             uint32_t* low_index = nullptr) {
   constexpr unsigned PROOF = 1u << K;
   const unsigned lid = 0;
   const uint32_t valid[] = {valid_input};
   const uint32_t node_bucket[] = {bucket}, node_slot[] = {slot};
   uint32_t next_slot[] = {0xabcdef12u};
+  [[maybe_unused]] uint32_t next_bucket[] = {0xabcdef12u};
   struct Levels {
     const uint32_t* level[1];
     const uint32_t* l0_index;
   };
   const Levels lv = {{records.data()}, index.data()};
 #include "zelhash_recovery_leaf.inc"
+  if (low_index) *low_index = next_bucket[0];
   return next_slot[0];
 }
 
@@ -99,9 +102,12 @@ static void test_layout() {
     }
 #if defined(MOM_EQ_ALIGNED_GPU_RECORDS)
     uint32_t compact[4];
-    dense_l0_store_compact(compact, fields);
+    dense_l0_store_compact(compact, fields, leaf);
     require(collision_rest<0, true>(compact) == field_rest(fields[0]), "compact rest");
     for (unsigned k = 0; k < 4; ++k) require(loadFollower<true>(compact, 0, k) == fields[k + 1], "compact followers");
+#if defined(MOM_SYCL_HAS_CUDA)
+    require(compact_l0_index_low(compact) == (leaf & 0xffffu), "compact low leaf-index bits");
+#endif
 #endif
   }
   for (uint32_t leaf : {0u, 7u, 8u, 0x3ffffffu}) {
@@ -120,6 +126,31 @@ static void test_layout() {
     }
   require(cuda_record_pos(NBUCKETS - 1, MAX_SLOTS - 1) + 1 == static_cast<size_t>(NBUCKETS) * MAX_SLOTS,
           "last CUDA slot extent");
+  // Packed level 2 of the direct rounds: both followers, the exact bin and two parent-bucket bits in eight bytes.
+  for (unsigned sample = 0; sample < 10000; ++sample) {
+    const uint32_t rest = random_word() % NRESTBINS, parent = random_word() % NBUCKETS;
+    const uint32_t f3 = random_word() & 0x1ffffffu, f4 = random_word() & 0x1ffffffu;
+    const uint32_t w0 = packed_level2_w0(rest, f3), w1 = packed_level2_w1(rest, f4, parent);
+    require(high_bits_rest(w0, w1) == rest && (w0 & 0x1ffffffu) == f3 && (w1 & 0x1ffffffu) == f4, "packed level 2");
+    require((w1 >> 30) == (parent & 3u), "packed level-2 parent bits");
+  }
+  require(PARENT_SNAP_ROWS * PARENT_SNAP >= NBUCKETS && (PARENT_SNAP_ROWS - 1u) * PARENT_SNAP < NBUCKETS,
+          "one counter row per PARENT_SNAP groups");
+  // Neighbouring slots of a bucket and one slot of neighbouring buckets (what a time window holds) spread over the
+  // tag space: 1024 keys leave at least 1000 distinct 16-bit tags (about 1016 for uniform tags).
+  require(PARENT_TAG_BITS == 16u && PARENT_TAG_WORDS * 32u == 1u << PARENT_TAG_BITS, "one bitmap bit per tag");
+  for (uint32_t bucket : {0u, 4321u, NBUCKETS - 2u}) {
+    std::vector<bool> tags(1u << PARENT_TAG_BITS);
+    unsigned distinct = 0;
+    for (uint32_t step = 0; step < 512; ++step)
+      for (const uint32_t key_bucket : {bucket, (bucket + step + 1u) % NBUCKETS}) {
+        const uint32_t tag = parent_tag(key_bucket, key_bucket == bucket ? 3000u + step : 3000u);
+        require(tag < tags.size(), "parent tag range");
+        distinct += !tags[tag];
+        tags[tag] = true;
+      }
+    require(distinct >= 1000, "parent tags spread over a time window");
+  }
 #endif
   const unsigned capacity = 16;
   const unsigned bucket = 2, slot = 7;
@@ -133,7 +164,21 @@ static void test_layout() {
   require(recover_leaf<false>(records, indices, bucket, slot, capacity, false) == 0xabcdef12u,
           "invalid node does not touch leaf");
 #if defined(MOM_EQ_ALIGNED_GPU_RECORDS)
-#if defined(MOM_EQ_FORWARD_MAP)
+#if defined(MOM_EQ_FORWARD_MAP) && defined(MOM_SYCL_HAS_CUDA)
+  {
+    // The leaf's tiled compact record yields its low 16 index bits; the 1024-entry map search is device code.
+    const size_t compact_position = cuda_record_pos(bucket, slot);
+    std::vector<uint32_t> compact_records((compact_position + 1) * level_u32(0, true));
+    const uint32_t leaf_fields[5] = {1u, 2u, 3u, 4u, 5u};
+    dense_l0_store_compact(compact_records.data() + compact_position * level_u32(0, true), leaf_fields, 0x2b5a3c7u);
+    uint32_t low = 0;
+    require(recover_leaf<true>(compact_records, {}, bucket, slot, capacity, true, &low) == 0xffffffffu &&
+                low == (0x2b5a3c7u & 0xffffu),
+            "CUDA recovery takes the record's low leaf-index bits");
+    require(recover_leaf<true>({}, {}, NBUCKETS - 1u, MAX_SLOTS - 1u, MAX_SLOTS, false) == 0xabcdef12u,
+            "invalid compact node does not touch the leaf");
+  }
+#elif defined(MOM_EQ_FORWARD_MAP)
   require(recover_leaf<true>(records, indices, bucket, slot, capacity) == (bucket << 14 | slot),
           "CUDA recovery produces forward inversion target");
   for (const auto& [edge_bucket, edge_slot] : {std::pair{0u, 0u}, std::pair{NBUCKETS - 1u, MAX_SLOTS - 1u}}) {

@@ -1,23 +1,29 @@
-template <bool GPU_COMPACT>
+template <bool GPU_COMPACT, bool CUDA_DIRECT = false>
 // Return the events so their native handles stay owned until recovery completes the whole chain.
 // Optional per-stage waits remain diagnostic/backend policy only.
 static std::array<sycl::event, 4> run_collision_rounds(State& state, unsigned wg, bool wait_stages, bool prof,
                                                        uint64_t t_round[4]) {
   sycl::queue& q = state.queue;
-  auto r0 = submit_round<0, GPU_COMPACT>(q, state.level[0], state.level[1], state.nslots + 0u * NBUCKETS,
-                                         state.nslots + 1u * NBUCKETS, wg, state.slot_capacity);
+  auto r0 = submit_round<0, GPU_COMPACT, CUDA_DIRECT>(q, state.level[0], state.level[1], state.nslots + 0u * NBUCKETS,
+                                                      state.nslots + 1u * NBUCKETS, wg, state.slot_capacity);
   if (wait_stages) sycl_wait_and_throw(r0, state.device);
   if (prof) t_round[0] = mom_now_ms();
-  auto r1 = submit_round<1, GPU_COMPACT>(q, state.level[1], state.level[2], state.nslots + 1u * NBUCKETS,
-                                         state.nslots + 2u * NBUCKETS, wg, state.slot_capacity);
+  ParentTags parent_tags; // only the direct CUDA round 1 writes them
+#if defined(MOM_SYCL_HAS_CUDA)
+  parent_tags = {state.parent_tags, state.parent_snap};
+#endif
+  auto r1 = submit_round<1, GPU_COMPACT, CUDA_DIRECT>(q, state.level[1], state.level[2], state.nslots + 1u * NBUCKETS,
+                                                      state.nslots + 2u * NBUCKETS, wg, state.slot_capacity, nullptr,
+                                                      nullptr, 0, parent_tags);
   if (wait_stages) sycl_wait_and_throw(r1, state.device);
   if (prof) t_round[1] = mom_now_ms();
-  auto r2 = submit_round<2, GPU_COMPACT>(q, state.level[2], state.level[3], state.nslots + 2u * NBUCKETS,
-                                         state.nslots + 3u * NBUCKETS, wg, state.slot_capacity);
+  auto r2 = submit_round<2, GPU_COMPACT, CUDA_DIRECT>(q, state.level[2], state.level[3], state.nslots + 2u * NBUCKETS,
+                                                      state.nslots + 3u * NBUCKETS, wg, state.slot_capacity);
   if (wait_stages) sycl_wait_and_throw(r2, state.device);
   if (prof) t_round[2] = mom_now_ms();
-  auto r3 = submit_round<3, GPU_COMPACT>(q, state.level[3], nullptr, state.nslots + 3u * NBUCKETS, nullptr, wg,
-                                         state.slot_capacity, state.ref, state.ref_count, State::CAND_CAP);
+  auto r3 =
+      submit_round<3, GPU_COMPACT, CUDA_DIRECT>(q, state.level[3], nullptr, state.nslots + 3u * NBUCKETS, nullptr, wg,
+                                                state.slot_capacity, state.ref, state.ref_count, State::CAND_CAP);
   if (wait_stages) sycl_wait_and_throw(r3, state.device);
   if (prof) t_round[3] = mom_now_ms();
   return {r0, r1, r2, r3};

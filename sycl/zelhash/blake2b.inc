@@ -58,6 +58,57 @@ template <uint8_t I> inline B2bPair b2b_message_pair(const B2bPair m0, const B2b
   return B2bPair{0u, 0u};
 }
 
+#if defined(__NVPTX__)
+// One G per asm block, like mom_blake2b::mix, but without the add/carry pair of a message word that is known to be
+// zero: only m0 and m1 are non-zero in this final block, so 28 of a round's 32 message additions disappear. ptxas
+// keeps a zero register's add as a carry chain (IADD RZ + a three-input IADD3.X); dropping it in the source cut the
+// RTX 5060 Ti gen-fill from 5.82 to 5.43 ms (splitting the G into smaller asm statements instead had lost).
+#define ZEL_G_HEAD "{ .reg .u32 t0, t1;\n add.cc.u32 %0, %0, %2; addc.u32 %1, %1, %3;\n"
+#define ZEL_G_X    "add.cc.u32 %0, %0, %8; addc.u32 %1, %1, %9;\n"
+#define ZEL_G_MID                                                             \
+  "xor.b32 t0, %6, %0; xor.b32 t1, %7, %1; mov.b32 %6, t1; mov.b32 %7, t0;\n" \
+  "add.cc.u32 %4, %4, %6; addc.u32 %5, %5, %7;\n"                             \
+  "xor.b32 t0, %2, %4; xor.b32 t1, %3, %5;\n"                                 \
+  "shf.r.wrap.b32 %2, t0, t1, 24; shf.r.wrap.b32 %3, t1, t0, 24;\n"           \
+  "add.cc.u32 %0, %0, %2; addc.u32 %1, %1, %3;\n"
+#define ZEL_G_Y "add.cc.u32 %0, %0, %10; addc.u32 %1, %1, %11;\n"
+#define ZEL_G_TAIL                                                  \
+  "xor.b32 t0, %6, %0; xor.b32 t1, %7, %1;\n"                       \
+  "shf.r.wrap.b32 %6, t0, t1, 16; shf.r.wrap.b32 %7, t1, t0, 16;\n" \
+  "add.cc.u32 %4, %4, %6; addc.u32 %5, %5, %7;\n"                   \
+  "xor.b32 t0, %2, %4; xor.b32 t1, %3, %5;\n"                       \
+  "shf.l.wrap.b32 %2, t1, t0, 1; shf.l.wrap.b32 %3, t0, t1, 1;\n"   \
+  "}\n"
+#define ZEL_G_OUT : "+&r"(al), "+&r"(ah), "+&r"(bl), "+&r"(bh), "+&r"(cl), "+&r"(ch), "+&r"(dl), "+&r"(dh)
+#define ZEL_G_IN  : "r"(x.lo), "r"(x.hi), "r"(y.lo), "r"(y.hi)
+template <bool HasX, bool HasY>
+[[gnu::always_inline]] inline void zel_mix(B2bPair& a, B2bPair& b, B2bPair& c, B2bPair& d, const B2bPair x,
+                                           const B2bPair y) {
+  uint32_t al = a.lo, ah = a.hi, bl = b.lo, bh = b.hi, cl = c.lo, ch = c.hi, dl = d.lo, dh = d.hi;
+  if constexpr (HasX && HasY) asm volatile(ZEL_G_HEAD ZEL_G_X ZEL_G_MID ZEL_G_Y ZEL_G_TAIL ZEL_G_OUT ZEL_G_IN);
+  else if constexpr (HasX) asm volatile(ZEL_G_HEAD ZEL_G_X ZEL_G_MID ZEL_G_TAIL ZEL_G_OUT ZEL_G_IN);
+  else if constexpr (HasY) asm volatile(ZEL_G_HEAD ZEL_G_MID ZEL_G_Y ZEL_G_TAIL ZEL_G_OUT ZEL_G_IN);
+  else asm volatile(ZEL_G_HEAD ZEL_G_MID ZEL_G_TAIL ZEL_G_OUT ZEL_G_IN);
+  a = {al, ah};
+  b = {bl, bh};
+  c = {cl, ch};
+  d = {dl, dh};
+}
+#undef ZEL_G_HEAD
+#undef ZEL_G_X
+#undef ZEL_G_MID
+#undef ZEL_G_Y
+#undef ZEL_G_TAIL
+#undef ZEL_G_OUT
+#undef ZEL_G_IN
+// G on the four state words A..D with round R's message words I and I + 1.
+template <unsigned R, unsigned A, unsigned B, unsigned C, unsigned D, unsigned I>
+[[gnu::always_inline]] inline void zel_g(B2bPair (&v)[16], const B2bPair m0, const B2bPair m1) {
+  constexpr uint8_t X = mom_blake2b::SIGMA[R][I], Y = mom_blake2b::SIGMA[R][I + 1];
+  zel_mix<(X < 2), (Y < 2)>(v[A], v[B], v[C], v[D], b2b_message_pair<X>(m0, m1), b2b_message_pair<Y>(m0, m1));
+}
+#endif
+
 // Make both the round and every sigma/message index a template constant. This removes the tiny
 // indexed loop from the 2^24-invocation generator while keeping b2b_g_pair and all arithmetic common
 // across backends. It cuts Arc B580 gen-fill from roughly 20 to 12--13 ms.
@@ -65,6 +116,16 @@ template <unsigned R>
 // Unroll the final two-word BLAKE2b block using paired arithmetic for the device hashing path.
 inline void b2b_rounds_pair(B2bPair (&v)[16], const B2bPair m0, const B2bPair m1) {
   static_assert(R < 12);
+#if defined(__NVPTX__)
+  zel_g<R, 0, 4, 8, 12, 0>(v, m0, m1);
+  zel_g<R, 1, 5, 9, 13, 2>(v, m0, m1);
+  zel_g<R, 2, 6, 10, 14, 4>(v, m0, m1);
+  zel_g<R, 3, 7, 11, 15, 6>(v, m0, m1);
+  zel_g<R, 0, 5, 10, 15, 8>(v, m0, m1);
+  zel_g<R, 1, 6, 11, 12, 10>(v, m0, m1);
+  zel_g<R, 2, 7, 8, 13, 12>(v, m0, m1);
+  zel_g<R, 3, 4, 9, 14, 14>(v, m0, m1);
+#else
   mom_blake2b::mix(v[0], v[4], v[8], v[12], b2b_message_pair<mom_blake2b::SIGMA[R][0]>(m0, m1),
                    b2b_message_pair<mom_blake2b::SIGMA[R][1]>(m0, m1));
   mom_blake2b::mix(v[1], v[5], v[9], v[13], b2b_message_pair<mom_blake2b::SIGMA[R][2]>(m0, m1),
@@ -81,6 +142,7 @@ inline void b2b_rounds_pair(B2bPair (&v)[16], const B2bPair m0, const B2bPair m1
                    b2b_message_pair<mom_blake2b::SIGMA[R][13]>(m0, m1));
   mom_blake2b::mix(v[3], v[4], v[9], v[14], b2b_message_pair<mom_blake2b::SIGMA[R][14]>(m0, m1),
                    b2b_message_pair<mom_blake2b::SIGMA[R][15]>(m0, m1));
+#endif
   if constexpr (R + 1 < 12) b2b_rounds_pair<R + 1>(v, m0, m1);
 }
 

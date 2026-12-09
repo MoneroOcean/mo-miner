@@ -2128,7 +2128,11 @@ int main() {
         search = search.slice(0, match.index) + "    return s.queue.submit();" + search.slice(end + 2);
       }
       const proof = fs.readFileSync(path.join(root, "zelhash/proof.inc"), "utf8");
-      const rounds = extractCppBlock(proof, "static std::array<sycl::event, 4> run_collision_rounds(");
+      // The rounds hand round 1 its parent tags: take the production type with them.
+      const parentTags = extractCppBlock(fs.readFileSync(path.join(root, "zelhash/rounds.inc"), "utf8"),
+        "struct ParentTags {");
+      const rounds = parentTags + ";\n" +
+        extractCppBlock(proof, "static std::array<sycl::event, 4> run_collision_rounds(");
       const entry = fs.readFileSync(path.join(root, "zelhash/zelhash.cpp"), "utf8");
       const begin = entry.indexOf("#if defined(MOM_SYCL_HAS_CUDA)", entry.indexOf("uint64_t t_round[4]"));
       const end = entry.indexOf("  const uint64_t t_rounds_end", begin);

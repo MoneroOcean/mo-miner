@@ -40,6 +40,7 @@
 #include "../blake2b.h"
 #include "../equihash-pow.h"
 #include "../lib-internal.h"
+#include "../nvidia-features.h"
 #include "../../native/consts.h"
 
 namespace mom_zelhash {
@@ -169,9 +170,10 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
   uint64_t t_round[4] = {0, 0, 0, 0};
 #if defined(MOM_SYCL_HAS_CUDA)
   // The combined Intel+CUDA build must retain both layouts and select by the actual queue backend.
-  [[maybe_unused]] const auto round_events = state.gpu_compact
-                                                 ? run_collision_rounds<true>(state, wg, wait_stages, prof, t_round)
-                                                 : run_collision_rounds<false>(state, wg, wait_stages, prof, t_round);
+  [[maybe_unused]] const auto round_events =
+      state.cuda_direct   ? run_collision_rounds<true, true>(state, wg, wait_stages, prof, t_round)
+      : state.gpu_compact ? run_collision_rounds<true>(state, wg, wait_stages, prof, t_round)
+                          : run_collision_rounds<false>(state, wg, wait_stages, prof, t_round);
 #elif defined(MOM_SYCL_HAS_HIP) || defined(MOM_SYCL_ADAPTIVECPP)
   [[maybe_unused]] const auto round_events = run_collision_rounds<true>(state, wg, wait_stages, prof, t_round);
 #else
@@ -186,8 +188,15 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
   EqLevels lv;
   for (unsigned L = 0; L < NSTORED_LEVELS; ++L) lv.level[L] = state.level[L];
   lv.l0_index = state.l0_index;
+#if defined(MOM_SYCL_HAS_CUDA)
+  lv.parent_tags = state.parent_tags;
+  lv.parent_snap = state.parent_snap;
+#endif
   auto submit_recovery = [&](uint32_t count, const uint32_t* device_count) {
 #if defined(MOM_SYCL_HAS_CUDA)
+    if (state.cuda_direct)
+      return submit_recover<true, true>(q, lv, state.nslots, state.ref, count, state.cand, state.cand_count,
+                                        State::CAND_CAP, wg, state.slot_capacity, device_count);
     if (state.gpu_compact)
       return submit_recover<true>(q, lv, state.nslots, state.ref, count, state.cand, state.cand_count, State::CAND_CAP,
                                   wg, state.slot_capacity, device_count);
@@ -210,7 +219,8 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
     const uint32_t ref_n = std::min<uint32_t>(*state.ref_count, State::CAND_CAP);
     if (ref_n != 0) sycl_wait_and_throw(submit_recovery(ref_n, nullptr), state.device);
   }
-#if defined(MOM_EQ_FORWARD_MAP)
+#if defined(MOM_EQ_FORWARD_MAP) && !defined(MOM_SYCL_HAS_CUDA)
+  // DPC++ CUDA records carry the low leaf-index bits and recovery resolves the leaves itself.
   if (state.gpu_compact) {
     const uint32_t recovered = std::min<uint32_t>(*state.cand_count, State::CAND_CAP);
     if (recovered != 0) {

@@ -43,6 +43,8 @@ struct property_list {
 struct device {
   uint64_t memory = 16ull << 30, max_allocation = 4ull << 30;
   bool compact = false;
+  int sm = 0;
+  size_t shared_memory = 0;
   bool is_cpu() const { return false; }
   template <class Info> uint64_t get_info() const {
     if constexpr (std::is_same_v<Info, info::device::global_mem_size>) return memory;
@@ -82,6 +84,12 @@ template <class T> void free(T* pointer, queue&) {
 static sycl::device configured;
 static sycl::device get_dev(const std::string&) { return configured; }
 static bool mom_is_cuda(const sycl::device& d) { return d.compact; }
+#if defined(MOM_SYCL_HAS_CUDA)
+namespace mom::nvidia {
+static int compute_capability(const sycl::device& d) { return d.sm; }
+} // namespace mom::nvidia
+static bool sycl_local_memory_fits(const sycl::device& d, size_t bytes) { return bytes <= d.shared_memory; }
+#endif
 static bool mom_is_hip(const sycl::device&) { return false; }
 static bool mom_has_usm_device(const sycl::device&) { return true; }
 static bool mom_has_usm_shared(const sycl::device&) { return true; }
@@ -189,9 +197,20 @@ static void test_capacity() {
 }
 
 static void test_lifetime() {
-  for (bool compact : {false, true}) {
+#if defined(MOM_SYCL_HAS_CUDA)
+  constexpr unsigned layouts = 3; // plain, compact, compact with the direct SM 12.0 rounds
+#else
+  constexpr unsigned layouts = 2;
+#endif
+  for (unsigned layout = 0; layout < layouts; ++layout) {
     configured = {};
-    configured.compact = compact;
+    configured.compact = layout != 0;
+#if defined(MOM_SYCL_HAS_CUDA)
+    if (layout == 2) {
+      configured.sm = 120;
+      configured.shared_memory = CUDA_DIRECT_MAX_BYTES;
+    }
+#endif
     unsigned arena_attempts = 0;
     {
       reset_failure();
@@ -202,6 +221,22 @@ static void test_lifetime() {
       state.ensure_arenas(false);
       arena_attempts = allocations;
       require(state.arenas_built, "arenas marked complete after retirement");
+#if defined(MOM_SYCL_HAS_CUDA)
+      // The direct layout packs level 2 into eight bytes per slot and adds round 1's parent tags and counter rows.
+      require(state.cuda_direct == (layout == 2), "direct layout under test");
+      const size_t slots = static_cast<size_t>(NBUCKETS) * state.slot_capacity;
+      uint32_t* const level2 = state.level[2];
+      require(live.at(level2) == slots * (state.cuda_direct ? 2u : level_u32(2, state.gpu_compact)) * sizeof(uint32_t),
+              "level-2 arena bytes");
+      if (state.cuda_direct) {
+        uint32_t* const tags = state.parent_tags;
+        uint16_t* const snap = state.parent_snap;
+        require(live.at(tags) == static_cast<size_t>(NBUCKETS) * PARENT_TAG_WORDS * sizeof(uint32_t),
+                "one tag bitmap per group");
+        require(live.at(snap) == static_cast<size_t>(PARENT_SNAP_ROWS) * NBUCKETS * sizeof(uint16_t),
+                "one counter row per PARENT_SNAP groups");
+      } else require(!state.parent_tags && !state.parent_snap, "parent tags only in the direct layout");
+#endif
       const unsigned old_allocations = allocations;
       state.ensure_arenas(false);
       require(allocations == old_allocations, "successful state reused");
@@ -236,6 +271,9 @@ static void test_lifetime() {
         for (const auto& pointer : state.level) require(!pointer, "level pointer reset");
         require(!state.l0_index && !state.nslots && !state.ref && !state.ref_count && !state.cand && !state.cand_count,
                 "arena pointers reset");
+#if defined(MOM_SYCL_HAS_CUDA)
+        require(!state.parent_tags && !state.parent_snap, "parent-tag pointers reset");
+#endif
         reset_failure();
         state.ensure_arenas(false);
         require(state.arenas_built, "arena retry succeeds");
@@ -270,6 +308,16 @@ static void test_lifetime() {
 int main() {
   test_entry();
   test_capacity();
+#if defined(MOM_SYCL_HAS_CUDA)
+  configured.compact = true;
+  configured.sm = 120;
+  configured.shared_memory = CUDA_DIRECT_MAX_BYTES - 1;
+  require(!State("fixture").cuda_direct, "direct round shared-memory floor");
+  ++configured.shared_memory;
+  require(State("fixture").cuda_direct, "direct rounds fit the tuned architecture");
+  configured.sm = 89;
+  require(!State("fixture").cuda_direct, "retain tiled rounds on other architectures");
+#endif
   test_lifetime();
   std::printf("ZelHash source-bound CPU entry/capacity/lifetime passed: %u assertions\n", assertions);
 }

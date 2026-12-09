@@ -1,4 +1,4 @@
-#if defined(MOM_EQ_FORWARD_MAP)
+#if defined(MOM_EQ_FORWARD_MAP) && !defined(MOM_SYCL_HAS_CUDA)
 inline uint32_t l0_invert_hash(uint32_t x) { return x >> 14; }
 
 class ZelHashL0InvertSetupKernel;

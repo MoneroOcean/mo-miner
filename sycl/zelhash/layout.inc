@@ -3,7 +3,8 @@
 #if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
 #define MOM_EQ_ALIGNED_GPU_RECORDS 1
 #endif
-// Coalesced leaf->position stores defer the reverse lookup to one cold recovery scan.
+// Coalesced leaf->position stores defer the reverse lookup to recovery: DPC++ CUDA records keep the low 16 index
+// bits, so each recovered leaf searches 1024 map entries; AdaptiveCpp CUDA scans the whole map once.
 #if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
 #define MOM_EQ_FORWARD_MAP 1
 #endif
@@ -95,6 +96,14 @@ constexpr bool ROUND_DIRECT_CHAINS = true;
 #else
 constexpr bool ROUND_DIRECT_CHAINS = false;
 #endif
+// HIP keeps each lane's bucket records in registers from the chain pass, so the follower staging passes of the
+// pair-list round no longer reread the whole bucket once per field: RX 9060 XT rounds 16 / 12 / 8 -> 13 / 10 / 7 ms,
+// 44.0 -> 51.2 Sol/s. Other backends keep the rereading form (unmeasured; AdaptiveCpp CUDA's 16384-bucket geometry).
+#if defined(MOM_SYCL_HAS_HIP)
+constexpr bool ROUND_REGISTER_ROWS = true;
+#else
+constexpr bool ROUND_REGISTER_ROWS = false;
+#endif
 constexpr unsigned NLEVELS = K + 1;    // five progressive field counts
 constexpr unsigned NSTORED_LEVELS = K; // final zero pairs replace level 4
 // Slot strides stay 16-aligned. Automatic capacity and MOM_ZELHASH_SLOTS may not fall below the
@@ -105,6 +114,34 @@ static_assert(MAX_SLOTS < (1u << 16));
 #if defined(MOM_EQ_FORWARD_MAP)
 // The recovery key reserves 14 low bits for a slot; its upper bits identify the bucket.
 static_assert(MAX_SLOTS < (1u << 14) && NBUCKETS < (1u << 18));
+#endif
+#if defined(MOM_SYCL_HAS_CUDA)
+// Round two holds two follower planes, one chain link per slot, and the exact-bin heads.
+constexpr size_t CUDA_DIRECT_MAX_BYTES = (NRESTBINS + 2u * MAX_SLOTS) * sizeof(uint32_t) + MAX_SLOTS * sizeof(uint16_t);
+// The direct rounds keep level 2 in eight bytes: {f3 | rest_low7 << 25, f4 | rest_high5 << 25 | parent_low2 << 30}.
+// Round 2 needs nothing else; the 14-bit parent bucket, which only recovery reads, no longer fits. Round 1 instead
+// leaves, per group, a bitmap of a PARENT_TAG_BITS-bit tag of every record it stores (built in shared memory and
+// written once), and every PARENT_SNAP-th group first copies the level-2 counters. Recovery brackets a record's
+// slot between two counter rows, which bounds the groups that could have written it, and joins those whose bitmap
+// has the record's tag and whose index has its two parent bits (see submit_recover).
+constexpr unsigned PARENT_TAG_BITS = 16u, PARENT_TAG_WORDS = 1u << (PARENT_TAG_BITS - 5u), PARENT_SNAP = 16u;
+constexpr unsigned PARENT_SNAP_ROWS = (NBUCKETS + PARENT_SNAP - 1u) / PARENT_SNAP;
+// Groups start in index order with one per SM in flight, so a record stored between two rows comes from a group
+// between PARENT_BACK before the first row's group and PARENT_FORWARD after the second row's (RTX 5060 Ti, 3700
+// records: from 91 before the first to 2 before the second). Recovery finds any other parent among all groups.
+constexpr unsigned PARENT_BACK = 96u, PARENT_FORWARD = 16u;
+static_assert(MAX_SLOTS <= (1u << 13) && NBUCKETS < (1u << 14));
+// Slots written in one time window share their high bits across buckets, so the tag mixes the whole key.
+inline uint32_t parent_tag(uint32_t bucket, uint32_t slot) {
+  return (((bucket << 13) | slot) * 0x9e3779b1u) >> (32u - PARENT_TAG_BITS);
+}
+// Exact bin of a record whose first two words carry it above their 25-bit fields (compact level 0, packed level 2).
+inline uint32_t high_bits_rest(uint32_t w0, uint32_t w1) { return (w0 >> 25) | (((w1 >> 25) & 0x1fu) << 7); }
+// The two words of a packed level-2 record.
+inline uint32_t packed_level2_w0(uint32_t rest, uint32_t f3) { return f3 | ((rest & 0x7fu) << 25); }
+inline uint32_t packed_level2_w1(uint32_t rest, uint32_t f4, uint32_t parent_bucket) {
+  return f4 | ((rest >> 7) << 25) | ((parent_bucket & 3u) << 30);
+}
 #endif
 inline uint32_t stored_rest(uint32_t word) { return word & ((1u << RESTBITS) - 1u); }
 #if defined(MOM_SYCL_HAS_CUDA)
@@ -119,7 +156,7 @@ inline uint32_t field_from_parts(uint32_t bucket, uint32_t rest) { return (bucke
 // Exact-bin key (the bits below the bucket) of a round-R record's next collision field.
 template <unsigned R, bool GPU_COMPACT> inline uint32_t collision_rest(const uint32_t* g) {
 #if defined(MOM_SYCL_HAS_CUDA)
-  if constexpr (GPU_COMPACT && R == 0u) return (g[0] >> 25) | ((g[1] >> 25) << 7);
+  if constexpr (GPU_COMPACT && R == 0u) return (g[0] >> 25) | (((g[1] >> 25) & 0x1fu) << 7);
 #endif
   return R == 0u ? field_rest(g[0]) : stored_rest(g[0]);
 }
@@ -163,6 +200,12 @@ constexpr unsigned level_u32(unsigned L, bool gpu_compact = false) {
 // common collision and recovery algorithms only need this physical-address translation.
 inline size_t cuda_record_pos(uint32_t bucket, uint32_t slot) {
   return (((size_t)(slot >> 4u) * NBUCKETS + bucket) << 4u) + (slot & 15u);
+}
+#endif
+#if defined(MOM_SYCL_HAS_CUDA)
+// Low 16 bits of a CUDA compact level-0 record's leaf index (see dense_l0_store_compact).
+inline uint32_t compact_l0_index_low(const uint32_t* g) {
+  return (g[1] >> 30) << 14 | ((g[3] >> 25) & 0x7fu) << 7 | ((g[2] >> 25) & 0x7fu);
 }
 #endif
 // Common dense level-0 leaf: five 25-bit fields + one 26-bit Equihash index = 151 bits in five words.
@@ -214,14 +257,17 @@ inline void store_aligned_u32x4(uint32_t* p, uint32_t x, uint32_t y, uint32_t z,
 }
 
 // Store a CUDA compact level-0 record: f1..f4 directly, with f0's exact-bin bits in spare high bits.
-inline void dense_l0_store_compact(uint32_t* o, const uint32_t* f) {
+inline void dense_l0_store_compact(uint32_t* o, const uint32_t* f, [[maybe_unused]] uint32_t eh_index = 0) {
   // CUDA keeps the 125 hash bits in one aligned vector and writes the leaf mapping to a separate
   // stream. Generation scatters and round-0 reads are 16 rather than 20 bytes per row.
 #if defined(MOM_SYCL_HAS_CUDA)
   // The physical bucket already carries most of f0. Keep only its exact-bin quotient in spare high
   // bits and store f1..f4 directly, so collision rounds avoid unpacking cross-word 25-bit fields.
+  // The low 16 leaf-index bits fill the remaining spare bits (f2 word bits 30-31, f3/f4 words bits 25-31):
+  // recovery then finds a leaf among 1024 forward-map entries instead of scanning all 2^26.
   const uint32_t rest = field_rest(f[0]);
-  store_aligned_u32x4(o, f[1] | ((rest & 0x7fu) << 25), f[2] | ((rest >> 7) << 25), f[3], f[4]);
+  store_aligned_u32x4(o, f[1] | ((rest & 0x7fu) << 25), f[2] | ((rest >> 7) << 25) | ((eh_index >> 14) << 30),
+                      f[3] | ((eh_index & 0x7fu) << 25), f[4] | (((eh_index >> 7) & 0x7fu) << 25));
 #else
   store_aligned_u32x4(o, f[0] | ((f[1] & 0x7fu) << 25), (f[1] >> 7) | ((f[2] & 0x3fffu) << 18),
                       (f[2] >> 14) | ((f[3] & 0x1fffffu) << 11), (f[3] >> 21) | ((f[4] & 0x01ffffffu) << 4));

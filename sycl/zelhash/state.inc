@@ -53,6 +53,9 @@ public:
   sycl::queue queue;
   bool shared_io, gpu_compact;
   unsigned slot_capacity;
+#if defined(MOM_SYCL_HAS_CUDA)
+  bool cuda_direct;
+#endif
   // Generation-test I/O
   UsmPtr<uint64_t> base_h;      // 8 words
   UsmPtr<uint8_t> base_pending; // 12 bytes
@@ -66,6 +69,12 @@ public:
   UsmPtr<uint32_t> ref_count;             // shared: zero-node reference counter
   UsmPtr<EqCandidate> cand;               // final candidate list (recovered leaf indices)
   UsmPtr<uint32_t> cand_count;            // shared: atomic candidate counter
+#if defined(MOM_SYCL_HAS_CUDA)
+  // Direct CUDA rounds (layout.inc): round 1's per-group tag bitmaps of the packed level 2 and the level-2 counter
+  // rows; recovery finds a level-2 record's parent bucket through them.
+  UsmPtr<uint32_t> parent_tags;
+  UsmPtr<uint16_t> parent_snap;
+#endif
 #if defined(MOM_EQ_FORWARD_MAP)
   UsmPtr<uint32_t> invert_target; // cold leaf-position inversion scratch
   UsmPtr<uint32_t> invert_next;
@@ -81,6 +90,10 @@ public:
       : device(get_dev(dev_str)), queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
         shared_io(mom_io_usm_shared(device)), gpu_compact(mom_is_cuda(device) || mom_is_hip(device)),
         slot_capacity(zelhash_configured_slots(device)) {
+#if defined(MOM_SYCL_HAS_CUDA)
+    cuda_direct =
+        mom::nvidia::compute_capability(device) == 120 && sycl_local_memory_fits(device, CUDA_DIRECT_MAX_BYTES);
+#endif
     mom_require_io_usm(device, "zelhash SYCL device does not support required allocations");
   }
 
@@ -103,6 +116,10 @@ public:
     ref_count.reset();
     cand.reset();
     cand_count.reset();
+#if defined(MOM_SYCL_HAS_CUDA)
+    parent_tags.reset();
+    parent_snap.reset();
+#endif
 #if defined(MOM_EQ_FORWARD_MAP)
     invert_target.reset();
     invert_next.reset();
@@ -135,7 +152,12 @@ public:
       const size_t slots_per_level = (size_t)NBUCKETS * slot_capacity;
       size_t total = 0;
       for (unsigned L = 0; L < NSTORED_LEVELS; ++L) {
+#if defined(MOM_SYCL_HAS_CUDA)
+        // The direct rounds and their recovery address level 2 as packed eight-byte records (layout.inc).
+        const size_t lvl_u32 = slots_per_level * (cuda_direct && L == 2u ? 2u : level_u32(L, gpu_compact));
+#else
         const size_t lvl_u32 = slots_per_level * level_u32(L, gpu_compact);
+#endif
         level[L] = alloc<uint32_t>(lvl_u32, "Can't allocate zelhash level arena");
         total += lvl_u32 * 4;
       }
@@ -150,6 +172,15 @@ public:
       ref_count = mom_usm_alloc<uint32_t>(queue, 1, true, counters);
       cand = alloc<EqCandidate>(CAND_CAP, counters);
       cand_count = mom_usm_alloc<uint32_t>(queue, 1, true, counters); // host reads the count
+#if defined(MOM_SYCL_HAS_CUDA)
+      if (cuda_direct) {
+        constexpr size_t tag_words = (size_t)NBUCKETS * PARENT_TAG_WORDS;
+        constexpr size_t snap_entries = (size_t)PARENT_SNAP_ROWS * NBUCKETS;
+        parent_tags = alloc<uint32_t>(tag_words, counters);
+        parent_snap = alloc<uint16_t>(snap_entries, counters);
+        total += tag_words * sizeof(uint32_t) + snap_entries * sizeof(uint16_t);
+      }
+#endif
 #if defined(MOM_EQ_FORWARD_MAP)
       if (gpu_compact) {
         constexpr size_t targets = (size_t)CAND_CAP * (1u << K);

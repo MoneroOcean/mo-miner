@@ -250,7 +250,7 @@ static sycl::event submit_gen_fill_impl(sycl::queue& q, const uint64_t* d_base_h
         uint32_t* rec = d_level0 + pos * level_u32(0, GPU_COMPACT);
 #if defined(MOM_EQ_ALIGNED_GPU_RECORDS)
         if constexpr (GPU_COMPACT) {
-          dense_l0_store_compact(rec, f);
+          dense_l0_store_compact(rec, f, e);
 #if !defined(MOM_EQ_FORWARD_MAP)
           d_l0_index[pos] = e;
 #endif

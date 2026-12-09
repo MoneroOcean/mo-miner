@@ -180,7 +180,7 @@ node -e '
 extract_cpp "$zelhash/zelhash_compact_store.inc" sycl/zelhash/layout.inc \
   'inline void dense_l0_store_compact('
 extract_cpp "$zelhash/zelhash_recovery_leaf.inc" sycl/zelhash/recovery.inc \
-  '      if (lid < PROOF && valid[0]) {'
+  '        if (lid < PROOF && valid[0]) {'
 extract_cpp "$zelhash/zelhash_state.inc" sycl/zelhash/state.inc 'unsigned zelhash_slot_capacity(' \
   'static unsigned zelhash_configured_slots(' 'class State {'
 printf ';\n' >> "$out/$zelhash/zelhash_state.inc"

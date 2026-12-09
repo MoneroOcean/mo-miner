@@ -8,12 +8,36 @@ template <unsigned R, bool GPU_COMPACT> class ZelHashRoundKernel;
 template <unsigned R, bool GPU_COMPACT> class ZelHashSplitRoundKernel;
 class ZelHashCudaTiledRound0Kernel;
 template <unsigned R> class ZelHashCudaTiledLaterRoundKernel;
-template <unsigned R, bool GPU_COMPACT = false>
+template <unsigned R> class ZelHashCudaDirectRoundKernel;
+#if defined(MOM_SYCL_HAS_CUDA)
+// A lane's rank among the lanes of its warp for which `joins` holds, and the warp's count of them. NVPTX takes one
+// ballot; the generic sub-group scan (a shuffle network there) serves the other targets, which only compile the
+// direct kernels.
+inline uint32_t warp_rank(const sycl::sub_group& sg, const bool joins, uint32_t& count) {
+#if defined(__NVPTX__)
+  uint32_t members;
+  asm volatile("{ .reg .pred p;\n setp.ne.u32 p, %1, 0;\n vote.sync.ballot.b32 %0, p, 0xffffffff;\n }"
+               : "=r"(members)
+               : "r"((uint32_t)joins));
+  count = sycl::popcount(members);
+  return sycl::popcount(members & ((1u << (sg.get_local_linear_id() & 31u)) - 1u));
+#else
+  count = sycl::reduce_over_group(sg, (uint32_t)joins, sycl::plus<uint32_t>());
+  return sycl::exclusive_scan_over_group(sg, (uint32_t)joins, sycl::plus<uint32_t>());
+#endif
+}
+#endif
+// What the direct CUDA round 1 leaves for recovery about the parents of its packed level-2 records (layout.inc).
+struct ParentTags {
+  uint32_t* bitmaps = nullptr; // PARENT_TAG_WORDS words per group
+  uint16_t* snap = nullptr;    // the level-2 counters at every PARENT_SNAP-th group
+};
+template <unsigned R, bool GPU_COMPACT = false, bool CUDA_DIRECT = false>
 // Join one round's collision buckets, selecting compact backend fragments without changing round order.
 static sycl::event submit_round(sycl::queue& q, const uint32_t* d_in, uint32_t* d_out, const uint32_t* d_in_nslots,
                                 uint32_t* d_out_nslots, unsigned wg, unsigned slot_capacity,
-                                EqCandidateRef* d_ref = nullptr, uint32_t* d_ref_count = nullptr,
-                                uint32_t cand_cap = 0) {
+                                EqCandidateRef* d_ref = nullptr, uint32_t* d_ref_count = nullptr, uint32_t cand_cap = 0,
+                                [[maybe_unused]] ParentTags parent_tags = {}) {
   // Progressive per-level widths (compile-time): round R reads level R (IN_FIELDS field words at stride
   // IN_U32) and writes level R+1 (OUT_FIELDS = IN_FIELDS-1 field words at stride OUT_U32). Fewer words
   // written per survivor == less scattered global write traffic (the bandwidth bottleneck).
@@ -104,7 +128,9 @@ static sycl::event submit_round(sycl::queue& q, const uint32_t* d_in, uint32_t* 
       });
     });
   }
-  if constexpr (!ROUND_DIRECT_CHAINS) {
+  if constexpr (!ROUND_DIRECT_CHAINS && !CUDA_DIRECT) {
+    // Register rows index slot lid + j * ROUND_WG, so they need exactly ROUND_WG lanes per bucket.
+    if (ROUND_REGISTER_ROWS && wg != ROUND_WG) throw std::string("zelhash register rows need ROUND_WG lanes");
     const size_t global = (size_t)NBUCKETS * wg;
     return q.submit([&](sycl::handler& h) {
     // One reusable SLM arena implements the fast block-local sequence used by mature Equihash solvers:
@@ -132,6 +158,10 @@ static sycl::event submit_round(sycl::queue& q, const uint32_t* d_in, uint32_t* 
 #endif
       sycl::local_accessor<uint32_t, 1> scratch(sycl::range<1>(SCRATCH_U32), h);
       constexpr unsigned FOLLOWERS = IN_FIELDS - 1u;
+      // Register rows: slot s = lid + j * ROUND_WG of the bucket (slot_capacity <= MAX_SLOTS) lives in rows[j]; level
+      // zero packs its four followers into words 0..3, later levels keep them after the active word.
+      constexpr unsigned ROW_SLOTS = ROUND_REGISTER_ROWS ? (MAX_SLOTS + ROUND_WG - 1u) / ROUND_WG : 1u;
+      constexpr unsigned ROW_WORDS = R == 0u ? 4u : IN_FIELDS;
       h.parallel_for<ZelHashRoundKernel<R, GPU_COMPACT>>(sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(wg)),
                                                          [=](sycl::nd_item<1> it) MOM_SYCL_KERNEL_ARGS_RESTRICT {
         const uint32_t bucket = (uint32_t)it.get_group(0);
@@ -152,11 +182,25 @@ static sycl::event submit_round(sycl::queue& q, const uint32_t* d_in, uint32_t* 
 
         // Build the rest-bin linked lists. At levels >=1, w[0] also carries the parent bucket above
         // RESTBITS; masking it still selects the active field's exact low-bit bin.
-        for (unsigned s = lid; s < cnt; s += lsz) {
-          const uint32_t* g = in_base + (size_t)s * IN_U32;
-          const uint32_t rb = collision_rest<R, GPU_COMPACT>(g);
-          const uint32_t previous = slm_atomic_u32(scratch32[rb]).exchange(s + 1u);
-          bin_next[s] = (uint16_t)previous;
+        [[maybe_unused]] uint32_t rows[ROW_SLOTS][ROW_WORDS];
+        if constexpr (ROUND_REGISTER_ROWS) {
+#pragma unroll
+          for (unsigned j = 0; j < ROW_SLOTS; ++j) {
+            const unsigned s = lid + j * ROUND_WG;
+            if (s >= cnt) continue;
+            const uint32_t* g = in_base + (size_t)s * IN_U32;
+#pragma unroll
+            for (unsigned w = 0; w < ROW_WORDS; ++w) rows[j][w] = g[w];
+            const uint32_t rb = collision_rest<R, GPU_COMPACT>(rows[j]);
+            bin_next[s] = (uint16_t)slm_atomic_u32(scratch32[rb]).exchange(s + 1u);
+          }
+        } else {
+          for (unsigned s = lid; s < cnt; s += lsz) {
+            const uint32_t* g = in_base + (size_t)s * IN_U32;
+            const uint32_t rb = collision_rest<R, GPU_COMPACT>(g);
+            const uint32_t previous = slm_atomic_u32(scratch32[rb]).exchange(s + 1u);
+            bin_next[s] = (uint16_t)previous;
+          }
         }
         sycl::group_barrier(it.get_group());
 
@@ -186,10 +230,21 @@ static sycl::event submit_round(sycl::queue& q, const uint32_t* d_in, uint32_t* 
         // in one pass. This is fewer barriers than splitting 64-bit slices into slot halves on portable 64-KiB
         // implementations, while pair IDs remain in registers and random global partner loads disappear.
         uint32_t xf[PAIRS_PER_LANE][FOLLOWERS];
+#if defined(MOM_SYCL_HAS_HIP)
+#pragma unroll // register rows need a constant follower index
+#endif
         for (unsigned k = 0; k < FOLLOWERS; ++k) {
-          for (unsigned s = lid; s < cnt; s += lsz) {
-            const uint32_t* g = in_base + (size_t)s * IN_U32;
-            scratch32[s] = loadFollower<GPU_COMPACT>(g, R, k);
+          if constexpr (ROUND_REGISTER_ROWS) {
+#pragma unroll
+            for (unsigned j = 0; j < ROW_SLOTS; ++j) {
+              const unsigned s = lid + j * ROUND_WG;
+              if (s < cnt) scratch32[s] = loadFollower<GPU_COMPACT>(rows[j], R, k);
+            }
+          } else {
+            for (unsigned s = lid; s < cnt; s += lsz) {
+              const uint32_t* g = in_base + (size_t)s * IN_U32;
+              scratch32[s] = loadFollower<GPU_COMPACT>(g, R, k);
+            }
           }
           sycl::group_barrier(it.get_group());
           for (unsigned j = 0; j < PAIRS_PER_LANE; ++j) {

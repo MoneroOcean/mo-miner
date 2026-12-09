@@ -93,12 +93,14 @@ struct State {
   uint32_t* nslots = storage;
   uint32_t* ref = storage;
   uint32_t* ref_count = storage;
+  uint32_t* parent_tags = storage; // direct CUDA layout only
+  uint16_t* parent_snap = nullptr;
   unsigned slot_capacity = 1;
-  bool gpu_compact = true;
+  bool gpu_compact = true, cuda_direct = false;
   static constexpr unsigned CAND_CAP = 1;
 };
 static uint64_t mom_now_ms() { return 0; }
-template <unsigned Round, bool Compact, class... Arguments>
+template <unsigned Round, bool Compact, bool CudaDirect = false, class... Arguments>
 static sycl::event submit_round(sycl::queue& queue, Arguments...) {
   static const char* names[] = {"r0", "r1", "r2", "r3"};
   return queue.submit(names[Round]);
