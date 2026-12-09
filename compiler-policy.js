@@ -43,6 +43,19 @@ const legacyNvidiaPortableAlgos = new Set([ "cn/gpu", "pearlhash", "octopus", "n
 const genericBackends = new Set([ "sycl", "sycl-opencl", "sycl-l0" ]);
 const adaptiveCppBackends = new Set([ "auto", "sycl", "sycl-native", "native" ]);
 const dpcppCompilerKeys = new Set([ "oneapi", "dpcpp", "dpcpp-opencl" ]);
+// The Intel compute runtime compresses device memory by default. For tables read at random that compression, not the
+// memory, sets the rate: an Arc B580 reads random 32-128-byte rows about 31% faster without it. Workers of these
+// algorithms therefore start the runtime with compression off. B580 Linux, same build, compression on -> off:
+// FishHash +31.2%, Etchash +30.5%, MeowPoW +30.1%, KawPoW +29.7%, KarlsenHashV2 +29.5%, FiroPoW +29.0%,
+// EvrProgPoW +28.7%, Verthash +26.9%, XelisHashV3 +37%, Autolykos2 +32%, Octopus +22%, NexaPow +4.1%, BeamHash III
+// +3.1%. The others keep it: ZelHash -10.9%, ZHash -6.3%, C29 -4.8%, Equihash 192,7 -3.9%, C30 -3.7%, WalaHash -3.4%;
+// HooHash and CN/GPU are unchanged. A value the user sets is kept. The Windows driver reads no debug keys, so there
+// these workers ask Level Zero for uncompressed Battlemage allocations instead (MOM_INTEL_UNCOMPRESSED, see
+// sycl/intel-uncompressed.inc): B580 Windows Etchash +30.4%, Autolykos2 +32.0%, XelisHashV3 +38.9%.
+const intelUncompressedAlgos = new Set([
+  "fishhash", "etchash", "meowpow", "kawpow", "karlsenhashv2", "firopow", "evrprogpow", "verthash",
+  "xelishashv3", "autolykos2", "octopus", "nexapow", "beamhash3",
+]);
 /** @type {Record<string, {name: string, mask: string}>} */
 const adaptiveCppTargets = { "acpp-cuda": { name: "CUDA", mask: "cuda" }, "acpp-hip": { name: "HIP", mask: "hip" }};
 /** @type {Record<string, string>} */
@@ -456,7 +469,7 @@ function workerEnv(algo, env = process.env, platform = process.platform, request
   }
   // Native workers use the same policy, but never search for an addon or set application-DLL paths.
   if (globalThis.__momNativeCore !== undefined) {
-    return { MOM_SYCL_COMPILER: selected.key, ...kernelWorkerEnv(algo, gpu, selected.key, backend, env) };
+    return { MOM_SYCL_COMPILER: selected.key, ...kernelWorkerEnv(algo, gpu, selected.key, backend, env, platform) };
   }
   const platformBuild = platform === "win32" ? "win" : "lin";
   const roots = [ path.join(__dirname, "libs"), path.join(__dirname, "build", platformBuild, "Release") ];
@@ -482,7 +495,7 @@ function workerEnv(algo, env = process.env, platform = process.platform, request
     MOM_NATIVE_PATH: addon,
     MOM_RUNTIME_DIR: libDir,
     MOM_SYCL_COMPILER: selected.key,
-    ...kernelWorkerEnv(algo, gpu, selected.key, backend, env),
+    ...kernelWorkerEnv(algo, gpu, selected.key, backend, env, platform),
   };
   const localBuild = path.join(__dirname, "build", platformBuild);
   if (fs.existsSync(localBuild)) { result["MOM_JIT_CACHE_DIR"] = path.join(localBuild, ".jit-cache"); }
@@ -546,7 +559,7 @@ function runtimeSearchPathEnv(libDir, key, gpu, platform, env) {
 /** Kernel/device selection is shared by static workers and Engineering addons; it must not
  * depend on finding an application library on disk.
  * @param {string} algo @param {string} gpu @param {string} key @param {string} backend @param {NodeJS.ProcessEnv} env */
-function kernelWorkerEnv(algo, gpu, key, backend, env) {
+function kernelWorkerEnv(algo, gpu, key, backend, env, platform = process.platform) {
   /** @type {NodeJS.ProcessEnv} */
   const result = vendorDeviceEnv(env);
   const syclNativeVariable = syclNativeVariables[algo];
@@ -572,6 +585,12 @@ function kernelWorkerEnv(algo, gpu, key, backend, env) {
   if (gpu === "intel" && dpcppCompilerKeys.has(key)) {
     // Full-ReBAR allocations still fail safely if they exceed physical VRAM.
     result["UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS"] = env["UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS"] || "1";
+    if (intelUncompressedAlgos.has(algo) && platform === "win32") {
+      result["MOM_INTEL_UNCOMPRESSED"] = env["MOM_INTEL_UNCOMPRESSED"] || "1";
+    } else if (intelUncompressedAlgos.has(algo) && env["RenderCompressedBuffersEnabled"] === undefined) {
+      result["NEOReadDebugKeys"] = "1";
+      result["RenderCompressedBuffersEnabled"] = "0";
+    }
   }
   if (key === "dpcpp-opencl") {
     const intelGpu = gpu === "intel" || gpu === "intel_igpu";

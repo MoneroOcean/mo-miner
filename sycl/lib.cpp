@@ -16,5 +16,6 @@
 #include "runtime.inc"
 #include "intensity.inc"
 #include "hip-split-table.inc"
+#include "intel-uncompressed.inc"
 using mom::cpu::add_result_dev;
 #include "algo-params.inc"

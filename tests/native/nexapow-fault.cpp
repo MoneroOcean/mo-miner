@@ -283,6 +283,9 @@ template <unsigned Length> static void hashDoubleFixed(const uint8_t input[Lengt
 } // namespace mom_sha256
 #include "probe.inc"
 
+// The fixtures never request uncompressed Intel allocations (sycl/intel-uncompressed.inc).
+inline void* mom_intel_alloc_uncompressed(sycl::queue&, std::size_t) { return nullptr; }
+inline bool mom_intel_free_uncompressed(void*) noexcept { return false; }
 #include "search-prefix.inc"
 uint32_t search(sycl::queue&, const uint8_t[32], const uint8_t[8], uint64_t first, const uint8_t[32], uint32_t count,
                 unsigned, uint64_t found[]) {

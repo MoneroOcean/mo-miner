@@ -95,6 +95,9 @@ static void sycl_wait_and_throw(sycl::event, const sycl::device&) {
   if (fail_memset) throw std::runtime_error("event failure");
 }
 #include "ulong_parser.inc"
+// The fixture never requests uncompressed Intel allocations (sycl/intel-uncompressed.inc).
+inline void* mom_intel_alloc_uncompressed(sycl::queue&, std::size_t) { return nullptr; }
+inline bool mom_intel_free_uncompressed(void*) noexcept { return false; }
 #include "usm_ptr.inc"
 namespace mom_zelhash {
 #include "zelhash_layout_math.inc"

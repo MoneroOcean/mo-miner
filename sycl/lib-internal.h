@@ -650,6 +650,11 @@ constexpr size_t MOM_HIP_SPLIT_MIN_BYTES = (size_t{4} << 30) - (size_t{64} << 20
 void* mom_hip_alloc_split(sycl::queue& queue, size_t bytes);
 bool mom_hip_free_split(void* pointer) noexcept;
 #endif
+#if !defined(MOM_SYCL_ADAPTIVECPP)
+// Intel device USM without device-memory compression when the worker asks for it (intel-uncompressed.inc).
+void* mom_intel_alloc_uncompressed(sycl::queue& queue, size_t bytes);
+bool mom_intel_free_uncompressed(void* pointer) noexcept;
+#endif
 
 // Own one USM allocation and free it on the queue that made it. The owner must keep that queue
 // alive for longer (declare UsmPtr members after the queue) and retire kernels using the storage
@@ -680,6 +685,8 @@ public:
     T* const pointer = std::exchange(pointer_, nullptr);
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
     if (mom_hip_free_split(pointer)) return;
+#elif !defined(MOM_SYCL_ADAPTIVECPP)
+    if (mom_intel_free_uncompressed(pointer)) return;
 #endif
     sycl_cleanup_noexcept("USM free", [&] { sycl::free(pointer, *queue_); });
   }
@@ -697,6 +704,9 @@ UsmPtr<T> mom_usm_alloc(sycl::queue& queue, const size_t count, const bool share
   if (!shared && count >= MOM_HIP_SPLIT_MIN_BYTES / sizeof(T) &&
       count <= std::numeric_limits<size_t>::max() / sizeof(T))
     pointer = static_cast<T*>(mom_hip_alloc_split(queue, count * sizeof(T)));
+#elif !defined(MOM_SYCL_ADAPTIVECPP)
+  if (!shared && count <= std::numeric_limits<size_t>::max() / sizeof(T))
+    pointer = static_cast<T*>(mom_intel_alloc_uncompressed(queue, count * sizeof(T)));
 #endif
   if (!pointer) pointer = shared ? sycl::malloc_shared<T>(count, queue) : sycl::malloc_device<T>(count, queue);
   if (!pointer) throw std::string(failure);

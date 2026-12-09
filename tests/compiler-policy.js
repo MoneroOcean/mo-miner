@@ -5464,6 +5464,26 @@ int main(int argc, char** argv) {
       assert.equal(policy.workerEnv("etchash", {
         MOM_GPU_BACKEND: "intel", MOM_NATIVE_DIR: root, UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS: "0"
       }, "linux").UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS, "0");
+      // Random-table algorithms start the Intel runtime without device-memory compression; others and user values keep theirs.
+      const intelXelis = policy.workerEnv("xelishashv3", { MOM_GPU_BACKEND: "intel", MOM_NATIVE_DIR: root }, "linux");
+      assert.equal(intelXelis["NEOReadDebugKeys"], "1");
+      assert.equal(intelXelis["RenderCompressedBuffersEnabled"], "0");
+      const intelZhash = policy.workerEnv("zhash", { MOM_GPU_BACKEND: "intel", MOM_NATIVE_DIR: root }, "linux");
+      assert.equal(intelZhash["RenderCompressedBuffersEnabled"], undefined);
+      assert.equal(policy.workerEnv("xelishashv3", {
+        MOM_GPU_BACKEND: "intel", MOM_NATIVE_DIR: root, RenderCompressedBuffersEnabled: "1"
+      }, "linux")["RenderCompressedBuffersEnabled"], undefined);
+      const windowsXelis = policy.workerEnv("xelishashv3", { MOM_GPU_BACKEND: "intel", MOM_NATIVE_DIR: root,
+        Path: "C:\\Windows" }, "win32");
+      assert.equal(windowsXelis["RenderCompressedBuffersEnabled"], undefined);
+      assert.equal(windowsXelis["MOM_INTEL_UNCOMPRESSED"], "1");
+      assert.equal(policy.workerEnv("xelishashv3", { MOM_GPU_BACKEND: "intel", MOM_NATIVE_DIR: root, Path: "C:\\Windows",
+        MOM_INTEL_UNCOMPRESSED: "0" }, "win32")["MOM_INTEL_UNCOMPRESSED"], "0");
+      assert.equal(policy.workerEnv("zhash", { MOM_GPU_BACKEND: "intel", MOM_NATIVE_DIR: root, Path: "C:\\Windows" },
+        "win32")["MOM_INTEL_UNCOMPRESSED"], undefined);
+      assert.equal(intelXelis["MOM_INTEL_UNCOMPRESSED"], undefined);
+      const amdEtchash = policy.workerEnv("etchash", { MOM_GPU_BACKEND: "amd", MOM_NATIVE_DIR: root }, "linux");
+      assert.equal(amdEtchash["RenderCompressedBuffersEnabled"], undefined);
       const windowsIntel = policy.workerEnv("etchash", {
         MOM_GPU_BACKEND: "intel", MOM_NATIVE_DIR: root, Path: "C:\\Windows\\System32"
       }, "win32");

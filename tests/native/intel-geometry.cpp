@@ -9,6 +9,7 @@
 #include <new>
 #include <optional>
 #include <initializer_list>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -150,6 +151,9 @@ static bool mom_has_usm_device(const sycl::device&) { return true; }
 // Production c30 DeviceMemory: layout selection, fit checks and partial-allocation cleanup, on the
 // production USM owner and allocator.
 #include "env_flag.inc"
+// The fixture never requests uncompressed Intel allocations (sycl/intel-uncompressed.inc).
+inline void* mom_intel_alloc_uncompressed(sycl::queue&, std::size_t) { return nullptr; }
+inline bool mom_intel_free_uncompressed(void*) noexcept { return false; }
 #include "usm_owner.inc"
 #include "usm_alloc.inc"
 #include "c30_device_memory.inc"

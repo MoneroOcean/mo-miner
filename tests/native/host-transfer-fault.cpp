@@ -126,6 +126,9 @@ inline void free(void* pointer, queue&) noexcept {
 #include "mom_env_flag.inc" // the production on/off switch parser (sycl/lib-internal.h)
 #include "cleanup.inc"
 #if defined(MOM_ZHASH_USM_FIXTURE)
+// The fixtures never request uncompressed Intel allocations (sycl/intel-uncompressed.inc).
+inline void* mom_intel_alloc_uncompressed(sycl::queue&, std::size_t) { return nullptr; }
+inline bool mom_intel_free_uncompressed(void*) noexcept { return false; }
 #include "usm.inc"
 #endif
 

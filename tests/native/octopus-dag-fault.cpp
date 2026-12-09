@@ -76,6 +76,9 @@ static void free(void* pointer, const queue&) {
 }
 
 #include "cleanup.inc"
+// The fixtures never request uncompressed Intel allocations (sycl/intel-uncompressed.inc).
+inline void* mom_intel_alloc_uncompressed(sycl::queue&, std::size_t) { return nullptr; }
+inline bool mom_intel_free_uncompressed(void*) noexcept { return false; }
 #include "usm.inc"
 
 // Production mom_usm_alloc reports a null allocation by throwing its failure text.

@@ -55,6 +55,9 @@ template <typename Fn> void sycl_cleanup_noexcept(const char*, Fn&& fn) noexcept
     fn();
   } catch (...) { ++ledger.suppressed; }
 }
+// The fixtures never request uncompressed Intel allocations (sycl/intel-uncompressed.inc).
+inline void* mom_intel_alloc_uncompressed(sycl::queue&, std::size_t) { return nullptr; }
+inline bool mom_intel_free_uncompressed(void*) noexcept { return false; }
 #include "usm.inc"
 struct Result {};
 constexpr std::size_t WORDS = 2;
