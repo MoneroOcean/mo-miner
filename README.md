@@ -88,11 +88,11 @@ An asterisk after a percentage, as in `(112%*)`, means that percentage uses one 
 | `equihash192_7` / ZCL   | B580    | 18.73 I/s (62%*)    | 18.27 I/s (60%*)    | best peer*                     |
 |                         | A770    | 18.42 I/s (59%*)    | -                   | best peer*                     |
 |                         | 5060 Ti | 29.91 I/s (97%)     | 29.59 I/s (96%)     | miniZ                          |
-|                         | 9060 XT | 21.23 I/s (105%)    | 20.62 I/s (103%)    | lolMiner                       |
+|                         | 9060 XT | 21.23 I/s (105%)    | 21.03 I/s (105%)    | lolMiner                       |
 | `zhash` / BTG           | B580    | 80.74 Sol/s (75%*)  | 80.35 Sol/s (76%*)  | best peer*                     |
 |                         | A770    | 68.75 Sol/s (104%*) | -                   | lolMiner*                      |
 |                         | 5060 Ti | 100.52 Sol/s (93%)  | 94.74 Sol/s (88%)   | miniZ                          |
-|                         | 9060 XT | 82.56 Sol/s (98%)   | 77.42 Sol/s (94%)   | lolMiner                       |
+|                         | 9060 XT | 82.56 Sol/s (98%)   | 81.24 Sol/s (99%)   | lolMiner                       |
 | `autolykos2` / ERG / MO | B580    | 53.63 MH/s (132%)   | 53.51 MH/s (141%)   | BZMiner                        |
 |                         | A770    | 26.93 MH/s (99%*)   | -                   | SRBMiner*                      |
 |                         | 5060 Ti | 116.34 MH/s (97%)   | 115.65 MH/s (97%)   | BZMiner                        |
