@@ -1,7 +1,7 @@
 // WalaHash consensus math and packed hash primitives; included inside mom_walahash.
 #include "../blake3-device.inc"
 
-template <bool, bool, bool> class SearchKernel;
+template <bool, bool, bool, bool> class SearchKernel;
 #ifdef WALAHASH_ESIMD
 class PrehashKernel;
 class FinalKernel;
@@ -185,8 +185,8 @@ inline void sha3_256(uint8_t out[32], const uint8_t in[32]) {
   for (unsigned i = 0; i < 32; ++i) out[i] = static_cast<uint8_t>(st[i / 8] >> (8 * (i % 8)));
 }
 
-#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-// Apply SHA3-256 to eight packed words for the CUDA fixed-hash path.
+#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA) || defined(MOM_SYCL_HAS_HIP)
+// Apply SHA3-256 to eight packed words for the CUDA fixed-hash path (HIP selects the split form).
 inline void sha3_words64(uint32_t io[8]) {
   uint64_t st[25]{};
   for (unsigned i = 0; i < 4; ++i)
@@ -517,4 +517,8 @@ inline void sha3_words(uint32_t io[8]) {
 #endif
 }
 
+#endif
+
+#ifdef MOM_SYCL_HAS_HIP
+#include "amd-hash.inc"
 #endif

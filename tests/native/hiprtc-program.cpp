@@ -82,6 +82,7 @@ static hiprtcResult compile_program(hiprtcProgram program, int count, const char
   const char* const arch = fault == 19                  ? "--offload-arch=gfx1030"
                            : fault == 21 || fault == 23 ? "--offload-arch=gfx1300"
                            : fault == 22                ? "--offload-arch=gfx1301"
+                           : fault == 20                ? "--offload-arch=gfx1100"
                                                         : "--offload-arch=gfx1201";
   compile_options_match = count == 3 && options && std::strcmp(options[0], "-O3") == 0 &&
                           std::strcmp(options[1], "--std=c++17") == 0 && std::strcmp(options[2], arch) == 0;
@@ -134,6 +135,8 @@ static hipError_t hipGetDeviceProperties(hipDeviceProp_t* properties, hipDevice_
   if (fault == 19) std::strcpy(properties->gcnArchName, "gfx1030");
   if (fault == 21 || fault == 23) std::strcpy(properties->gcnArchName, "gfx1300");
   if (fault == 22) std::strcpy(properties->gcnArchName, "gfx1301");
+  // gfx1100 has gfx11 WMMA: every algorithm builds its gfx11 kernel.
+  if (fault == 20) std::strcpy(properties->gcnArchName, "gfx1100");
   return hipSuccess;
 }
 static const char* hipGetErrorString(hipError_t) { return "fake HIP error"; }
@@ -293,7 +296,7 @@ int main(int argc, char** argv) {
     // WalaHash has no packed dot product kernel; a dot4-only or unlisted GPU keeps its portable route. Unlisted
     // targets probe dot8 then dot1 (21: dot1 accepted, 22: both refused) unless the cache holds the outcome (23).
     const bool unsupported = fault == 11 || ((fault == 19 || fault >= 21) && algorithm == 2);
-    const bool succeeds = fault == 0 || ((fault == 19 || fault == 21 || fault == 23) && !unsupported);
+    const bool succeeds = fault == 0 || fault == 20 || ((fault == 19 || fault == 21 || fault == 23) && !unsupported);
     const bool has_program = fault != 1 && fault != 2 && !unsupported && fault != 12;
     const unsigned programs = fault == 1 || unsupported ? 0u : fault == 21 || fault == 22 ? 2u : 1u;
     check(counts.creates == programs, "create count changed");

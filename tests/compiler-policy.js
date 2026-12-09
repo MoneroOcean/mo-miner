@@ -4642,6 +4642,7 @@ int main(int argc, char** argv) {
               : "unlisted architecture refusing both variants keeps the portable route" ]);
             faults.push([ 23, name === "WalaHash" ? "cached probe outcome does not affect WalaHash"
               : "cached probe outcome compiles only the accepted variant" ]);
+            faults.push([ 20, "gfx11 WMMA architecture builds the gfx11 kernel" ]);
             if (name === "PearlHash") { faults.push([ 18, "oversized compiler output cannot load a module" ]); }
             for (const [ id, description ] of faults) {
               await algorithmTest.test(name + ": " + description, () => {

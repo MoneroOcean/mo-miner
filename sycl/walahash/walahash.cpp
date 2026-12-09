@@ -1,11 +1,14 @@
 // Copyright GNU GPLv3 (c) 2026 MoneroOcean <support@moneroocean.stream> WagLayla WalaHash: BLAKE3 -> SHA3-256 ->
 // HeavyHash matrix -> BLAKE3.
 //
-// Production paths use Intel ESIMD/XMX, NVIDIA NVPTX DP4A with fixed-hash fusion at workgroup 128, and gfx12 AMD WMMA
-// with split32 fixed hashes at workgroup 256. Replicated A/B measurements on an
-// RTX 5060 Ti are 888.61 MH/s for fixed-fused DP4A versus 625.08 generic fused and 221--229 staged;
-// an RX 9060 XT reaches 679.50 MH/s on Linux and 667.68 MH/s on Windows with packed-output split32 WMMA, versus 448.37
-// generic and 497.35 partial64.
+// Production paths use Intel ESIMD/XMX, NVIDIA NVPTX DP4A with fixed-hash fusion at workgroup 128, on gfx12 AMD one
+// runtime-compiled HIP kernel for the whole hash with the matrix mix on WMMA (hip-hash.inc), on gfx11 a split32
+// fixed-hash prehash, the HIP WMMA mix (amd-wmma.inc) and a finalize at workgroup 256, and on other HIP GPUs the fused
+// kernel with split32 fixed hashes at workgroup 128. Replicated A/B measurements on an RTX 5060 Ti are 888.61 MH/s for
+// fixed-fused DP4A versus 625.08 generic fused and 221--229 staged; an RX 9060 XT reaches 769.41 MH/s on Linux and
+// 744.02 MH/s on Windows with the single HIP kernel, against about 670 / 658 with the staged prehash, WMMA mix and
+// finalize (the mix was DRAM-bound on two 32-byte per-nonce buffers) and 497.35 partial64, and run as gfx1100 (no
+// WMMA) 435.6 MH/s fixed-fused versus 340.6 for the byte-wise generic kernel.
 // The fixed-size BLAKE3 specialization captures the nonce-invariant first-block chaining value;
 // split32 Keccak's lane-complement form reduces dependency-heavy chi operations on gfx12. Xe2 instead reaches 628.30
 // MH/s with standard chi and sycl::rotate, versus 539.92 for lane-complement chi and 547.17 when the standard form uses
@@ -91,10 +94,13 @@ int walahash(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint
   if (cuda_require && !cuda_fast) throw std::string("WalaHash CUDA fixed-hash path required but unavailable");
 #endif
 #ifdef MOM_SYCL_HAS_HIP
-  const bool amd_fast = native && sycl_workgroup_fits(state.device, 256) && state.amd_wmma.ensure(state.queue);
+  // gfx12 hashes each nonce in one HIP kernel; gfx11 (or gfx12 if that kernel is unavailable) keeps the staged WMMA mix.
+  const bool amd_hash = native && state.amd_hash.ensure(state.queue);
+  const bool amd_fast =
+      !amd_hash && native && sycl_workgroup_fits(state.device, 256) && state.amd_wmma.ensure(state.queue);
   // Validation knob: fail instead of silently using the generic kernel.
-  if (mom_env_flag("MOM_WALAHASH_AMD_WMMA_REQUIRE").value_or(false) && !amd_fast)
-    throw std::string("WalaHash gfx12 WMMA required but unavailable");
+  if (mom_env_flag("MOM_WALAHASH_AMD_WMMA_REQUIRE").value_or(false) && !amd_hash && !amd_fast)
+    throw std::string("WalaHash AMD WMMA required but unavailable");
   if (amd_fast) state.ensure(intensity);
 #endif
   if (!state.matrix_ready || std::memcmp(state.matrix_seed, input, 32)) {
@@ -134,16 +140,34 @@ int walahash(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint
 #endif
 #if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   if (!dispatched && cuda_fast) {
-#if defined(__linux__) && defined(MOM_SYCL_HAS_CUDA)
-    // SM 12.0 executes the split 32-bit Keccak lanes faster on this fixed header.
-    if (state.cuda_sm == 120) search_event = search<true, true, true>(state, *pnonce, intensity, is_test, 128);
-    else
+#if defined(MOM_SYCL_HAS_CUDA)
+    // Tensor-core product on SM 8.0+ (see search); diagnostic MOM_WALAHASH_MMA=0 keeps the DP4A product.
+    static const bool mma = mom_env_flag("MOM_WALAHASH_MMA").value_or(true);
+    if (mma && state.cuda_sm >= 80) {
+#if defined(__linux__)
+      if (state.cuda_sm == 120) search_event = search<true, true, true, true>(state, *pnonce, intensity, is_test, 128);
+      else
 #endif
-      search_event = search<true, true>(state, *pnonce, intensity, is_test, 128);
+        search_event = search<true, true, false, true>(state, *pnonce, intensity, is_test, 128);
+    } else
+#endif
+#if defined(__linux__) && defined(MOM_SYCL_HAS_CUDA)
+      // SM 12.0 executes the split 32-bit Keccak lanes faster on this fixed header.
+      if (state.cuda_sm == 120) search_event = search<true, true, true>(state, *pnonce, intensity, is_test, 128);
+      else
+#endif
+        search_event = search<true, true>(state, *pnonce, intensity, is_test, 128);
     dispatched = true;
   }
 #endif
 #ifdef MOM_SYCL_HAS_HIP
+  if (!dispatched && amd_hash) {
+    // The kernel hashes complete 32-nonce waves; hits past the requested count are dropped below.
+    search_event = walahash_amd_search(state.queue, state.amd_hash, reinterpret_cast<int8_t*>(state.matrix.get()),
+                                       state.prehash_cv, input, state.target, state.result, *pnonce,
+                                       mom_round_up_size(intensity, 32), is_test);
+    dispatched = true;
+  }
   if (!dispatched && amd_fast) {
     // WMMA consumes complete 64-sample tiles. Finalize only the real item count, but prehash and
     // mix this batch's padded tiles; capacity can exceed it after a larger earlier batch.
@@ -156,7 +180,15 @@ int walahash(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint
   }
 #endif
   if (!dispatched && native) {
-    search_event = search<true, false>(state, *pnonce, intensity, is_test, fused_work_group);
+#ifdef MOM_SYCL_HAS_HIP
+    // Without gfx12 WMMA, HIP keeps the fixed-size BLAKE3 and split32 Keccak forms in the fused kernel, at workgroup
+    // 128 like CUDA (RX 9060 XT run as gfx1100: 431.3 at 256, 435.6 at 128; the 64-bit Keccak form 368).
+    if (mom_is_hip(state.device))
+      search_event = search<true, true, true>(state, *pnonce, intensity, is_test,
+                                              sycl_workgroup_fits(state.device, 128) ? 128 : fused_work_group);
+    else
+#endif
+      search_event = search<true, false>(state, *pnonce, intensity, is_test, fused_work_group);
     dispatched = true;
   }
   if (!dispatched) search_event = search<false, false>(state, *pnonce, intensity, is_test, fused_work_group);
@@ -166,5 +198,16 @@ int walahash(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint
   PowHits<> hits;
   MomSyclHostTransferGuard result_transfer(state.queue, "walahash result readback");
   sycl_wait_and_throw(state.queue.memcpy(&hits, state.result, sizeof(hits)), state.device);
+#ifdef MOM_SYCL_HAS_HIP
+  if (amd_hash) {
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < std::min<uint32_t>(hits.count, GPU_MAX_HITS); ++i)
+      if (hits.nonce[i] - *pnonce < intensity) {
+        hits.nonce[kept] = hits.nonce[i];
+        std::memcpy(hits.hash[kept++], hits.hash[i], sizeof(hits.hash[i]));
+      }
+    hits.count = kept;
+  }
+#endif
   return mom_take_pow_hits(hits, output, pnonce);
 }

@@ -6,7 +6,7 @@ struct WalaHashAmdWmma {
   hipDevice_t device = -1;
   bool checked = false;
 
-  // Compile/cache the optional gfx12 WMMA mix kernel in the owning SYCL context.
+  // Compile/cache the optional gfx11 or gfx12 WMMA mix kernel in the owning SYCL context.
   bool ensure(sycl::queue& queue) {
     if (!mom_is_hip(queue.get_device())) return false;
     if (checked) return kernel != nullptr;
@@ -15,17 +15,24 @@ struct WalaHashAmdWmma {
     if (hipSetDevice(device) != hipSuccess) return false;
     hipDeviceProp_t properties{};
     mom::HiprtcApi& rtc = mom::HiprtcApi::instance();
-    if (hipGetDeviceProperties(&properties, device) != hipSuccess ||
-        !mom::amd::has_gfx12_int8_wmma(properties.gcnArchName) || !rtc.available())
-      return false;
-    const char source[] = R"(
+    if (hipGetDeviceProperties(&properties, device) != hipSuccess || !rtc.available()) return false;
+    const bool gfx11 = mom::amd::has_gfx11_int8_wmma(properties.gcnArchName);
+    if (!gfx11 && !mom::amd::has_gfx12_int8_wmma(properties.gcnArchName)) return false;
+    const std::string source = std::string("#define WALAHASH_GFX11 ") + (gfx11 ? "1" : "0") + R"(
 typedef int v2i __attribute__((ext_vector_type(2)));
+typedef int v4i __attribute__((ext_vector_type(4)));
 typedef int v8i __attribute__((ext_vector_type(8)));
 __device__ __forceinline__ unsigned expand_nibbles(unsigned x) {
   return ((x >> 4) & 15) | ((x & 15) << 8) | ((x & 0xf000) << 4) |
          ((x & 0x0f00) << 16);
 }
-extern "C" __global__ void walahash_wmma(
+// The host launches 256 threads; gfx11 lanes need the register budget that allows (Navi 33 otherwise spills).
+#if WALAHASH_GFX11
+#define WALAHASH_BOUNDS __launch_bounds__(256)
+#else
+#define WALAHASH_BOUNDS
+#endif
+extern "C" __global__ WALAHASH_BOUNDS void walahash_wmma(
     const signed char* A, const unsigned char* hashes, unsigned char* mixed, unsigned N) {
   constexpr unsigned K = 64, ER = 4, EC = 4;
   const unsigned lane = threadIdx.x & 31;
@@ -42,6 +49,28 @@ extern "C" __global__ void walahash_wmma(
   unsigned* mw = (unsigned*)mixed;
   v8i acc[ER][EC] = {};
   for (unsigned k = 0; k < K; k += 16) {
+#if WALAHASH_GFX11
+    // gfx11 WMMA takes a row's 16 K bytes in each half-wave and returns row 2e + half. Lane rc feeds matrix row
+    // 8 * (rc % 2) + rc / 2, so the products arrive in the gfx12 order (row 8 * half + e) the packing below expects.
+    v4i a[ER], b[EC];
+    #pragma unroll
+    for (unsigned i = 0; i < ER; ++i) {
+      const unsigned long long w = ((unsigned long long)(i * 16 + 8 * (rc & 1) + (rc >> 1)) * K + k) / 4;
+      a[i] = {aw[w], aw[w + 1], aw[w + 2], aw[w + 3]};
+    }
+    #pragma unroll
+    for (unsigned j = 0; j < EC; ++j) {
+      const unsigned long long x = (unsigned long long)(col + j * 16 + rc) * 8 + k / 8;
+      b[j] = {(int)expand_nibbles(hw[x]), (int)expand_nibbles(hw[x] >> 16), (int)expand_nibbles(hw[x + 1]),
+              (int)expand_nibbles(hw[x + 1] >> 16)};
+    }
+    #pragma unroll
+    for (unsigned i = 0; i < ER; ++i) {
+      #pragma unroll
+      for (unsigned j = 0; j < EC; ++j)
+        acc[i][j] = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a[i], true, b[j], acc[i][j], false);
+    }
+#else
     v2i a[ER], b[EC];
     #pragma unroll
     for (unsigned i = 0; i < ER; ++i) {
@@ -62,6 +91,7 @@ extern "C" __global__ void walahash_wmma(
             true, a[i], true, b[j], acc[i][j], false);
       }
     }
+#endif
   }
   #pragma unroll
   for (unsigned i = 0; i < ER; ++i) {
@@ -84,7 +114,8 @@ extern "C" __global__ void walahash_wmma(
     }
   }
 })";
-    const auto code = mom::compileHipKernel(rtc, source, "walahash-wmma.hip", properties.gcnArchName, "WalaHash");
+    const auto code =
+        mom::compileHipKernel(rtc, source.c_str(), "walahash-wmma.hip", properties.gcnArchName, "WalaHash");
     return !code.empty() && hipModuleLoadData(&module, code.data()) == hipSuccess &&
            hipModuleGetFunction(&kernel, module, "walahash_wmma") == hipSuccess;
   }
@@ -114,7 +145,7 @@ static sycl::event walahash_amd_mix(sycl::queue& queue, WalaHashAmdWmma& wmma, c
   return queue.AdaptiveCpp_enqueue_custom_operation(
       [&wmma, matrix, hashes, mixed, count](sycl::interop_handle& handle) {
     if (!wmma.launch(matrix, hashes, mixed, count, handle.get_native_queue<sycl::backend::hip>()))
-      throw std::string("WalaHash gfx12 WMMA launch failed");
+      throw std::string("WalaHash WMMA launch failed");
   });
 }
 

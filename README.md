@@ -120,8 +120,8 @@ the GPUs on adjacent rows; the last column names the comparison source.
 |                         | 9060 XT | 293.48 KH/s (101%)  | 292.17 KH/s (100%)  | TBMiner                        |
 | `walahash` / WALA       | B580    | 634.61 MH/s (175%)  | 577.89 MH/s (142%)  | SRBMiner                       |
 |                         | A770    | 762.52 MH/s (118%*) | -                   | SRBMiner*                      |
-|                         | 5060 Ti | 885.13 MH/s (86%)   | 892.07 MH/s (87%)   | SRBMiner                       |
-|                         | 9060 XT | 679.50 MH/s (87%)   | 667.68 MH/s (85%)   | SRBMiner                       |
+|                         | 5060 Ti | 987.48 MH/s (96%)   | 979.35 MH/s (96%)   | SRBMiner                       |
+|                         | 9060 XT | 769.41 MH/s (99%)   | 744.02 MH/s (95%)   | SRBMiner                       |
 | `etchash` / ETC / MO    | B580    | 27.56 MH/s (130%)   | 27.55 MH/s (130%)   | lolMiner                       |
 |                         | A770    | 27.37 MH/s (102%*)  | -                   | Nanominer*                     |
 |                         | 5060 Ti | 51.99 MH/s (100%)   | 51.73 MH/s (100%)   | Rigel                          |

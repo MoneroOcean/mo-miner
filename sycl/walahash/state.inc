@@ -12,6 +12,7 @@ public:
 #endif
   std::mutex mutex;
 #ifdef MOM_SYCL_HAS_HIP
+  WalaHashAmdHash amd_hash;
   WalaHashAmdWmma amd_wmma;
 #endif
 #if defined(WALAHASH_ESIMD) || defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA) || \
