@@ -255,7 +255,8 @@ void algo_params(const std::map<std::string, DEV>& gpu_algos, std::map<std::stri
       // a 6 GB card reports (an RTX 2060 reports 5935 MiB; under WSL2 it paged at 3.5 MH/s). The other members' DAGs
       // stay within the 5-GiB estimate.
       add_gpu_dataset_algo_dev(result_dev, algo == "kawpow" ? 5888 * MiB : 5 * GiB, 6 * GiB,
-                               kawpow_intensity, "intensity", GpuUsm::shared, 64, 20 * KiB, true);
+                               algo == "firopow" ? firopow_intensity : kawpow_intensity, "intensity", GpuUsm::shared,
+                               64, 20 * KiB, true);
     else if (dev == DEV::ETHASH_FAMILY_GPU) {
       // Octopus's DAG is 4 GiB + 16 MiB per 2^19-block epoch: 8.5 GiB at epoch 290 (the bench height 152521905,
       // December 2026). A card that cannot hold it runs the light-cache route, of which an RTX 2060 6 GB could not

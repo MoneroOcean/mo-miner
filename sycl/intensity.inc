@@ -63,10 +63,26 @@ static unsigned pow_intensity(const sycl::device& dev, const char* const workgro
   return pow_intensity(profile, heuristic, local, max_work_items_per_gib);
 }
 
-// Bound the shared ProgPoW path: KawPoW, FiroPoW, EvrProgPoW and MeowPoW all use this depth.
-static unsigned kawpow_intensity(const sycl::device& dev) {
-  return pow_intensity(dev, "MOM_KAWPOW_WORKGROUP", {64, 128, 256, 512}, "MOM_KAWPOW_INTENSITY",
-                       progpow_intensity_heuristic);
+// Bound the shared ProgPoW path: KawPoW, FiroPoW, EvrProgPoW and MeowPoW all use this depth, scaled by `depth`.
+static unsigned progpow_intensity(const sycl::device& dev, const unsigned depth) {
+  PowIntensityHeuristic heuristic = progpow_intensity_heuristic;
+  heuristic.compact.base_work_items *= depth;
+  heuristic.balanced.base_work_items *= depth;
+  heuristic.wide.base_work_items *= depth;
+  return pow_intensity(dev, "MOM_KAWPOW_WORKGROUP", {64, 128, 256, 512}, "MOM_KAWPOW_INTENSITY", heuristic);
+}
+static unsigned kawpow_intensity(const sycl::device& dev) { return progpow_intensity(dev, 1); }
+
+// A batch in flight is not cut short by a new job, so a new block wastes half a batch on average, and a deeper batch
+// pays only where its bench gain exceeds that. WDDM adds a fixed cost per submitted batch: on the RTX 5060 Ti (150 W)
+// 6,291,456 -> 12,582,912 items (0.24 -> 0.48 s per batch) gain 0.13-0.17 % on Windows, against 0.08 % more stale
+// work at FiroPoW's 150-s blocks and 0.20 % at the 60-s blocks of the other three, which keep the shared depth.
+static unsigned firopow_intensity(const sycl::device& dev) {
+#if defined(_WIN32)
+  return progpow_intensity(dev, mom_is_cuda(dev) ? 2 : 1);
+#else
+  return progpow_intensity(dev, 1);
+#endif
 }
 
 // Four Mi work-items/GiB places high-EU devices on the measured broad Etchash plateau; current Xe2, NVIDIA, and AMD

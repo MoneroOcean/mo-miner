@@ -64,7 +64,7 @@ An asterisk after a percentage, as in `(112%*)`, means that percentage uses one 
 |                         | 9060 XT | 19.49 MH/s (99%)    | 19.40 MH/s (98%)    | SRBMiner                       |
 | `firopow` / FIRO        | B580    | 27.06 MH/s (145%)   | 27.02 MH/s (144%)   | SRBMiner                       |
 |                         | A770    | 15.33 MH/s (165%)   | -                   | WildRig                        |
-|                         | 5060 Ti | 26.03 MH/s (100%)   | 26.01 MH/s (98%)    | SRBMiner                       |
+|                         | 5060 Ti | 26.03 MH/s (100%)   | 26.04 MH/s (100%*)  | SRBMiner (Linux)               |
 |                         | 9060 XT | 19.46 MH/s (99%)    | 19.67 MH/s (98%)    | SRBMiner                       |
 | `meowpow` / MEWC        | B580    | 27.45 MH/s (146%)   | 27.42 MH/s (146%)   | SRBMiner                       |
 |                         | A770    | 17.79 MH/s (99%)    | -                   | WildRig                        |
