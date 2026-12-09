@@ -32,6 +32,14 @@ struct ParentTags {
   uint32_t* bitmaps = nullptr; // PARENT_TAG_WORDS words per group
   uint16_t* snap = nullptr;    // the level-2 counters at every PARENT_SNAP-th group
 };
+// Word i of a register-held row. A loop that is not unrolled would otherwise index the row dynamically and move it to
+// local memory.
+template <unsigned W> inline uint32_t row_word(const uint32_t (&row)[W], const unsigned i) {
+  uint32_t word = row[0];
+#pragma unroll
+  for (unsigned w = 1; w < W; ++w) word = i == w ? row[w] : word;
+  return word;
+}
 template <unsigned R, bool GPU_COMPACT = false, bool CUDA_DIRECT = false>
 // Join one round's collision buckets, selecting compact backend fragments without changing round order.
 static sycl::event submit_round(sycl::queue& q, const uint32_t* d_in, uint32_t* d_out, const uint32_t* d_in_nslots,
@@ -189,8 +197,18 @@ static sycl::event submit_round(sycl::queue& q, const uint32_t* d_in, uint32_t* 
             const unsigned s = lid + j * ROUND_WG;
             if (s >= cnt) continue;
             const uint32_t* g = in_base + (size_t)s * IN_U32;
+#if defined(MOM_EQ_ALIGNED_GPU_RECORDS)
+            // CUDA records are aligned 16-byte vectors: one load per row instead of one per word.
+            if constexpr (IN_U32 == 4u) {
+              const NativeU32x4 v = *reinterpret_cast<const NativeU32x4*>(g);
 #pragma unroll
-            for (unsigned w = 0; w < ROW_WORDS; ++w) rows[j][w] = g[w];
+              for (unsigned w = 0; w < ROW_WORDS; ++w) rows[j][w] = v[w];
+            } else
+#endif
+            {
+#pragma unroll
+              for (unsigned w = 0; w < ROW_WORDS; ++w) rows[j][w] = g[w];
+            }
             const uint32_t rb = collision_rest<R, GPU_COMPACT>(rows[j]);
             bin_next[s] = (uint16_t)slm_atomic_u32(scratch32[rb]).exchange(s + 1u);
           }
@@ -238,7 +256,13 @@ static sycl::event submit_round(sycl::queue& q, const uint32_t* d_in, uint32_t* 
 #pragma unroll
             for (unsigned j = 0; j < ROW_SLOTS; ++j) {
               const unsigned s = lid + j * ROUND_WG;
+#if defined(MOM_SYCL_HAS_HIP)
               if (s < cnt) scratch32[s] = loadFollower<GPU_COMPACT>(rows[j], R, k);
+#else
+              // This follower loop stays rolled: level-0 followers unpack fixed words, later ones select theirs.
+              if (s < cnt)
+                scratch32[s] = R == 0u ? loadFollower<GPU_COMPACT>(rows[j], R, k) : row_word(rows[j], k + 1u);
+#endif
             }
           } else {
             for (unsigned s = lid; s < cnt; s += lsz) {

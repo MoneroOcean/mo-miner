@@ -110,10 +110,10 @@ inline uint32_t zelhash_scan16(const sycl::sub_group& sg, uint32_t x) {
   asm volatile("shfl.sync.up.b32 %0, %1, 8, 0x1000, 0xffffffff;" : "=r"(prior) : "r"(x));
   if (lane >= 8u) x += prior;
   return x;
-#elif defined(MOM_SYCL_HAS_HIP)
-  // AMD wavefronts are wider than each independent 16-hash ZelHash prefix. Use four native
-  // subgroup permutes with an explicit 16-lane boundary so a 256-thread work-group can keep whole
-  // wavefronts occupied instead of launching one half-wave work-group per hash block.
+#elif defined(MOM_SYCL_HAS_HIP) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  // AMD wavefronts and NVIDIA warps are wider than each independent 16-hash ZelHash prefix. Use four
+  // subgroup selects with an explicit 16-lane boundary so a 256-thread work-group can keep whole
+  // wavefronts or warps occupied instead of launching one half-filled work-group per hash block.
   const unsigned lane = (unsigned)sg.get_local_linear_id();
   const unsigned team_lane = lane & 15u;
   for (unsigned delta = 1u; delta <= 8u; delta <<= 1u) {
@@ -174,10 +174,10 @@ static sycl::event submit_gen_fill_impl(sycl::queue& q, const uint64_t* d_base_h
   constexpr uint32_t NUM_HASHES = (uint32_t)(NUM_ENTRIES / INDICES_PER_HASH); // 2^24
 #if defined(MOM_SYCL_HAS_HIP)
   constexpr unsigned WG = 256u;
-#elif defined(MOM_SYCL_HAS_CUDA)
+#elif defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   // The CUDA-selected template uses full blocks for occupancy; Intel launches the false template
-  // with its measured 16-wide work-group. AdaptiveCpp/CUDA retains 16 because its SSCP path cannot
-  // carry the inline PTX specialization above.
+  // with its measured 16-wide work-group. AdaptiveCpp CUDA's 16-lane groups half-filled each warp and an SM
+  // held at most 32 of them: GTX 1080 Ti generation 52 -> 34 ms per solve with 256 lanes.
   constexpr unsigned WG = GPU_COMPACT ? 256u : 16u;
 #else
   constexpr unsigned WG = 16u;

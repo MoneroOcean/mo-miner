@@ -96,10 +96,10 @@ constexpr bool ROUND_DIRECT_CHAINS = true;
 #else
 constexpr bool ROUND_DIRECT_CHAINS = false;
 #endif
-// HIP keeps each lane's bucket records in registers from the chain pass, so the follower staging passes of the
-// pair-list round no longer reread the whole bucket once per field: RX 9060 XT rounds 16 / 12 / 8 -> 13 / 10 / 7 ms,
-// 44.0 -> 51.2 Sol/s. Other backends keep the rereading form (unmeasured; AdaptiveCpp CUDA's 16384-bucket geometry).
-#if defined(MOM_SYCL_HAS_HIP)
+// HIP and AdaptiveCpp CUDA keep each lane's bucket records in registers from the chain pass, so the follower staging
+// passes of the pair-list round no longer reread the whole bucket once per field: RX 9060 XT rounds 16 / 12 / 8 ->
+// 13 / 10 / 7 ms, 44.0 -> 51.2 Sol/s; GTX 1080 Ti rounds 106 -> 70 ms. DPC++ keeps the rereading form.
+#if defined(MOM_SYCL_HAS_HIP) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
 constexpr bool ROUND_REGISTER_ROWS = true;
 #else
 constexpr bool ROUND_REGISTER_ROWS = false;
