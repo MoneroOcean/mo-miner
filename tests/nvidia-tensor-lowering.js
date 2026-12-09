@@ -86,7 +86,9 @@ test.describe("NVIDIA Tensor Core deferred JIT lowering", () => {
     const kernel = extractCppBlock(tensor, "static void search_tensor_shape(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m,");
     const selector = extractCppBlock(tensor, "static void search_tensor(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m,");
     assert.match(selector, /if \(dot_only\)\s+return search_tensor_shape<2, 2, true>\(/);
-    assert.match(selector, /compute_capability\(device\) == 75 &&\s+device\.get_info<sycl::info::device::name>\(\)\.ends_with\("GeForce RTX 2060 SUPER"\)\) \{\s+constexpr int wide = 2 \* kPearlTensorBlock;\s+if \(m % wide == 0 && n % wide == 0\)\s+return search_tensor_shape<4, 2, false, true, wide>\(q, bb, seed, m, n, k, rank, dbg\);\s+return search_tensor_shape<2, 4, false, true>\(/);
+    // Turing selects its 128-square group by architecture, not by board name.
+    assert.match(selector, /constexpr int wide = 2 \* kPearlTensorBlock;\s+if \(mom::nvidia::compute_capability\(q\.get_device\(\)\) == 75 && m % wide == 0 && n % wide == 0\)\s+return search_tensor_shape<4, 2, false, true, wide>\(q, bb, seed, m, n, k, rank, dbg\);/);
+    assert.ok(!selector.includes("get_info<sycl::info::device::name>"));
     assert.ok(selector.includes("search_tensor_shape<2, 2>(q, bb, seed, m, n, k, rank, dbg);"));
     assert.ok(kernel.includes("const bool s8 = !DotOnly && mom::nvidia::wmma_s8_target();"));
     assert.ok(kernel.includes("const bool f16 = !DotOnly && !s8 && !CompactInt8 && mom::nvidia::wmma_f16_target();"));

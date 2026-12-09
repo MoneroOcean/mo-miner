@@ -256,18 +256,14 @@ static void search_tensor(sycl::queue& q, const Buffers& bb, const uint32_t seed
   if (dot_only)
     return search_tensor_shape<2, 2, true>(q, bb, seed, m, n, k, rank, dbg);
 #if defined(__linux__)
-  // The 2x4 integer tile ran at 13.40 vs 12.83 TH/s on the RTX 2060 SUPER at 131072 square, K8192/rank128.
-  // A 128-square group of eight 4x2-tile warps halves the panel stores per multiply: 16.18 vs 13.40 TH/s at
-  // 131072 square and 15.52 vs 12.95 at 32768 square (before the butterfly rank fold). Against the 64-square 2x4
-  // group, 128-square groups of sixteen 2x2-tile warps lost 2.4% and of four 4x4-tile warps ran 22 times slower.
-  const sycl::device device = q.get_device();
-  if (mom::nvidia::compute_capability(device) == 75 &&
-      device.get_info<sycl::info::device::name>().ends_with("GeForce RTX 2060 SUPER")) {
-    constexpr int wide = 2 * kPearlTensorBlock;
-    if (m % wide == 0 && n % wide == 0)
-      return search_tensor_shape<4, 2, false, true, wide>(q, bb, seed, m, n, k, rank, dbg);
-    return search_tensor_shape<2, 4, false, true>(q, bb, seed, m, n, k, rank, dbg);
-  }
+  // Turing int8 WMMA (SM 7.5): a 128-square group of eight 4x2-tile warps halves the panel stores per multiply.
+  // RTX 2060 SUPER, K8192/rank128 before the butterfly rank fold: 16.18 TH/s at 131072 square against 13.40 for a
+  // 64-square 2x4 group and 12.83 for 2x2. RTX 2080 Ti at 32768 square: 38.17 vs 25.60 TH/s against 2x2, where a
+  // 64-square 2x4 group lost 13.4%. 128-square groups of sixteen 2x2-tile warps lost 2.4% on the 2060 SUPER and of
+  // four 4x4-tile warps ran 22 times slower.
+  constexpr int wide = 2 * kPearlTensorBlock;
+  if (mom::nvidia::compute_capability(q.get_device()) == 75 && m % wide == 0 && n % wide == 0)
+    return search_tensor_shape<4, 2, false, true, wide>(q, bb, seed, m, n, k, rank, dbg);
 #endif
   search_tensor_shape<2, 2>(q, bb, seed, m, n, k, rank, dbg);
 }
