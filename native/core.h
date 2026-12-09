@@ -146,7 +146,7 @@ class Core : public AsyncWorker {
 
   static std::string bin2hex(const uint8_t* data, size_t size);
   void send_msg(const std::string& key, MessageValues values);
-  void send_error(const std::string& str);
+  void send_error(const std::string& str, bool device_failed = false);
   void send_result(uint64_t nonce, const uint8_t* hash, MessageValues fields = {});
   void send_cycle_result(uint64_t nonce);
   void send_last_nonce(uint64_t nonce, unsigned noncebytes, const std::string& pool_id, const std::string& job_id,

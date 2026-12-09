@@ -31,6 +31,7 @@ static bool recovery_ready;
 static unsigned recovery_reads;
 static unsigned graph_copies;
 static std::string last_error;
+static bool last_device_failed;
 static void require(bool ok, const char* message) {
   if (!ok) throw std::logic_error(message);
 }
@@ -280,9 +281,10 @@ static int call(unsigned job, unsigned proof, const uint8_t* input, unsigned n, 
   return c29(job, proof, input, n, output, edges, nonce, dev);
 }
 #include "describe-exception.inc"
-static void send_error(const std::string& value) {
+static void send_error(const std::string& value, bool device_failed) {
   ++errors;
   last_error = value;
+  last_device_failed = device_failed;
 }
 static void clear_fn() {
   ++clears;
@@ -295,7 +297,7 @@ static uint8_t* nonce_address() { return input; }
 static std::atomic<uint64_t> m_hash_count{0};
 static void compute_owner(uint8_t* output, uint32_t* edges) {
   const DEV m_dev = DEV::C29_GPU;
-  const bool is_test = false;
+  const bool is_test = false, is_gpu = true;
   const unsigned m_nonce_bytes = 4, dispatch_job_ref = 9, m_cuckaroo_proof_size = proof_size;
   const auto m_input = input;
   const unsigned m_input_len = sizeof(input), m_batch = 1;
@@ -350,8 +352,8 @@ static void compute_owner(uint8_t* output, uint32_t* edges) {
       require(m_hash_count == static_cast<uint64_t>(fault ? faulted_call - 1 : 2),
               "a faulted call committed hash accounting");
       if (fault)
-        require(last_error == "Compute function exception: C29 submitted graph fault",
-                "compute error lost the original SYCL detail");
+        require(last_error == "Compute function exception: C29 submitted graph fault" && last_device_failed,
+                "compute error lost the original SYCL detail or its device failure");
     } else {
       bool caught = false;
       for (int graph = 1; graph <= 2 && !caught; ++graph) {

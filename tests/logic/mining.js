@@ -130,6 +130,137 @@ describe("Worker failures and benchmark recovery", () => {
     assert.equal(miner.loggedErrors.length, errorCount);
   });
 
+  // Dispatch a pool job as the active pool's current job, as pool.js does.
+  /** @param {StubMiner} miner @param {PoolJob} [poolJob] */
+  function startLiveJob(miner, poolJob = { algo: "cn/0", blob_hex: "00".repeat(43), difficulty: 1, job_id: "live" }) {
+    requirePool(miner, miner.global.opt.pool_ids.active).last_job = poolJob;
+    return miner.getSetJob()(poolJob);
+  }
+  /** @param {StubMiner} miner @param {LiveNativeJob} job @param {number} thread_id @param {string} nonce */
+  function reportProgress(miner, job, thread_id, nonce) {
+    miner.messageHandler({ type: "last_nonce", thread_id, value: {
+      pool_id: String(job.pool_id), job_id: String(job.job_id), job_token: job.job_token, nonce,
+    }});
+  }
+  /** @param {StubMiner} miner @param {number} delay */
+  async function fireRestart(miner, delay) {
+    const timer = miner.timers.find((candidate) => candidate.delay === delay && !candidate.cleared);
+    assert.ok(timer, `no pending ${delay} ms restart`);
+    timer.callback();
+    for (let i = 0; i < 5; ++i) { await new Promise((resolve) => setImmediate(resolve)); }
+  }
+  const deviceFailure = { type: "error", thread_id: 0, value: {
+    message: "Compute function exception: level_zero backend failed with error: 39", device_failed: true,
+  }};
+
+  test("a device failure restarts the workers and resends the live job", async () => {
+    const miner = await loadMinerWithStubs();
+    // Without a live job (a benchmark or test owns the workers) a device failure is only logged.
+    miner.messageHandler(deviceFailure);
+    assert.equal(miner.timers.some(({ delay }) => delay === 5000), false);
+    const job = startLiveJob(miner);
+    const recreated = miner.recreatedThreadCount();
+    const closes = miner.workerCloseDeadlines.length;
+
+    miner.messageHandler(deviceFailure);
+    assert.match(miner.loggedErrors.at(-1) || "",
+      /^Compute core error: ".*error: 39"; restarting compute workers in 5 s \(attempt 1 of 3\)$/);
+    // Errors from the failed generation before its replacement neither count nor schedule another restart.
+    miner.messageHandler(deviceFailure);
+    assert.equal(miner.timers.filter(({ delay }) => delay === 5000).length, 1);
+    assert.equal(miner.recreatedThreadCount(), recreated);
+
+    await fireRestart(miner, 5000);
+    assert.deepEqual(miner.workerCloseDeadlines.slice(closes), [ 3000 ]);
+    assert.equal(miner.recreatedThreadCount(), recreated + 1);
+    const resent = miner.sentMessages.at(-1);
+    assert.equal(resent?.type, "job");
+    assert.equal(requireJobMessage(resent)["job_id"], job.job_id);
+    assert.notEqual(requireJobMessage(resent)["job_token"], job.job_token);
+    assert.equal(miner.process.exitCode, null);
+    assert.deepEqual(miner.exitCodes, []);
+  });
+
+  test("a restarted job resumes past every nonce its workers reported", async () => {
+    const miner = await loadMinerWithStubs();
+    const job = startLiveJob(miner, {
+      algo: "cn/0", blob_hex: "00".repeat(43), difficulty: 1, job_id: "live", nonce: "00000010",
+    });
+    // Each worker reports its next unsearched nonce: on the device failure, then again when it is closed.
+    reportProgress(miner, job, 0, "00000047");
+    miner.messageHandler(deviceFailure);
+    reportProgress(miner, job, 1, "00000052");
+    reportProgress(miner, job, 0, "00000047");
+    await fireRestart(miner, 5000);
+
+    const resent = requireJobMessage(miner.sentMessages.at(-1));
+    assert.equal(resent.nonce, "00000052");
+    assert.ok(BigInt("0x" + resent.nonce) > BigInt("0x" + job.nonce));
+  });
+
+  test("a restarted PearlHash job never restarts at its first seed", async () => {
+    /** @param {string[]} extensions */
+    const pearlMiner = async (extensions) => {
+      const miner = await loadMinerWithStubs();
+      miner.global.opt.job.algo = "pearlhash";
+      miner.global.opt.job.dev = "cpu";
+      miner.global.opt.algo_params["pearlhash"] = { dev: "cpu", perf: 1, backend: "auto", tuning: {}};
+      requirePool(miner, miner.global.opt.pool_ids.active)["extensions"] = extensions;
+      return miner;
+    };
+    const work = { algo: "pearlhash", blob_hex: "00".repeat(76), difficulty: 1, job_id: "pearl", nonce_stride: 256,
+      nonce_slot: 7 };
+
+    // With negotiated seed splitting the restart resumes at the reported seed, inside the same partition.
+    const split = await pearlMiner([ "mo-native", "pearl-seed-split" ]);
+    const splitJob = startLiveJob(split, { ...work });
+    const progress = Number.parseInt(String(splitJob.nonce), 16) + 3 * 256;
+    reportProgress(split, splitJob, 0, progress.toString(16).padStart(16, "0"));
+    split.messageHandler(deviceFailure);
+    await fireRestart(split, 5000);
+    assert.equal(Number.parseInt(String(requireJobMessage(split.sentMessages.at(-1)).nonce), 16), progress);
+
+    // Without it, seeds are random and unpartitioned: the restart takes a fresh random seed, not the job's first one.
+    const direct = await pearlMiner([]);
+    const directJob = startLiveJob(direct, { ...work });
+    reportProgress(direct, directJob, 0, (Number.parseInt(String(directJob.nonce), 16) + 2).toString(16));
+    direct.messageHandler(deviceFailure);
+    await fireRestart(direct, 5000);
+    const restarted = requireJobMessage(direct.sentMessages.at(-1));
+    assert.match(String(restarted.nonce), /^[0-9a-f]{8}$/);
+    assert.notEqual(restarted.nonce, directJob.nonce);
+  });
+
+  test("repeated device failures back off and then exit non-zero", async () => {
+    const miner = await loadMinerWithStubs();
+    startLiveJob(miner);
+    for (const [ index, delay ] of [ 5000, 30000, 120000 ].entries()) {
+      miner.messageHandler(deviceFailure);
+      assert.match(miner.loggedErrors.at(-1) || "",
+        new RegExp(`restarting compute workers in ${delay / 1000} s \\(attempt ${index + 1} of 3\\)$`));
+      // A zero rate is not a successful hash.
+      miner.messageHandler({ type: "hashrate", thread_id: 0, value: { hashrate: "0" }});
+      await fireRestart(miner, delay);
+      assert.equal(miner.process.exitCode, null);
+    }
+    miner.messageHandler(deviceFailure);
+    assert.match(miner.loggedErrors.at(-1) || "",
+      /workers failed 4 times without a hash, exiting for a service restart$/);
+    assert.equal(miner.process.exitCode, 1);
+  });
+
+  test("a successful hash resets the device failure count", async () => {
+    const miner = await loadMinerWithStubs();
+    startLiveJob(miner);
+    for (let round = 0; round < 5; ++round) {
+      miner.messageHandler(deviceFailure);
+      assert.match(miner.loggedErrors.at(-1) || "", /restarting compute workers in 5 s \(attempt 1 of 3\)$/);
+      await fireRestart(miner, 5000);
+      miner.messageHandler({ type: "hashrate", thread_id: 0, value: { hashrate: "100" }});
+    }
+    assert.equal(miner.process.exitCode, null);
+  });
+
   test("fatal first-run benchmark records zero and starts the next algorithm", async () => {
     const miner = await loadMinerWithStubs({
       algoParams: { etchash: "gpu1", kawpow: "gpu1" },

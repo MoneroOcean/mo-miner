@@ -6,7 +6,7 @@ const gpuTuning = require("../gpu-tuning");
 const {
   MAX_PEARL_PROOF_BYTES, MAX_PEARL_PROOF_BASE64, MAX_WORKER_ID_CHARS, isJobId, isJobToken, isNonceHex,
 } = require("../helper/worker-protocol");
-const { decimalInteger, isObject, isSafeIntegerAtLeast, ownValue } = require("../helper/validate");
+const { decimalInteger, errorMessage, isObject, isSafeIntegerAtLeast, ownValue } = require("../helper/validate");
 const MAX_HEADER_HASH_HEX_CHARS = 256 * 2;
 // CompactSize plus the largest supported Equihash proof: (192,7) at 403 bytes.
 const MAX_SOLUTION_HEX_CHARS = 403 * 2;
@@ -43,9 +43,13 @@ function matchesTestResult(algo, actual, expected) {
  *   exit(code: number, force?: boolean): false,
  *   getLastJob(): MiningJob | null,
  *   getAlgoParamsBenchCallback(): ((hashrate: number) => unknown) | null,
+ *   restartWorkers(): Promise<void>,
+ *   setTimeout(callback: () => void, delay: number): unknown,
  * }} dependencies
  */
-module.exports = ({ fs, h, p, opt, submission, test, exit, getLastJob, getAlgoParamsBenchCallback }) => {
+module.exports = ({
+  fs, h, p, opt, submission, test, exit, getLastJob, getAlgoParamsBenchCallback, restartWorkers, setTimeout,
+}) => {
 
   /** @type {Record<number, number>} */
   let threadHashrates = Object.create(null);
@@ -54,6 +58,21 @@ module.exports = ({ fs, h, p, opt, submission, test, exit, getLastJob, getAlgoPa
   const MAX_PENDING_CORTEX_SUBMITS = 4096;
   // Starts at the ctxc_submitLogin id 72, so Cortex shares use 73 and up.
   let cortexSubmitId = 72;
+
+  // A device failure usually means the driver reset the GPU: the worker's device context is lost and every later job
+  // in that process fails at once, so the workers are replaced. A fresh process normally recovers at the first try;
+  // the backoff gives a resetting driver time to settle. When fresh workers keep failing on one thread (four times
+  // within 15 minutes with no positive hashrate in between, about three minutes when each fails at once), the device
+  // or driver needs more than a worker restart: exit non-zero so the service manager restarts the miner.
+  const DEVICE_RESTART_DELAYS_MS = [ 5 * 1000, 30 * 1000, 2 * 60 * 1000 ];
+  const DEVICE_FAILURE_LIMIT = DEVICE_RESTART_DELAYS_MS.length + 1;
+  const DEVICE_FAILURE_WINDOW_MS = 15 * 60 * 1000;
+  // Thread ID -> times of its consecutive device failures. Per thread, so one healthy GPU's hashrate does not hide
+  // another GPU that keeps failing.
+  /** @type {Map<number, number[]>} */
+  const deviceFailures = new Map();
+  // Set from a scheduled restart until the new workers start: errors from the failed generation are the same failure.
+  let restartPending = false;
 
   function nextCortexSubmitId() {
     if (cortexSubmitId === Number.MAX_SAFE_INTEGER) { throw new Error("Cortex submit request id space exhausted"); }
@@ -290,7 +309,8 @@ module.exports = ({ fs, h, p, opt, submission, test, exit, getLastJob, getAlgoPa
     return raw.length >= 64 && /^[0-9a-f]+$/i.test(raw) ? raw.slice(0, 64) : "";
   }
 
-  // store max last nonce for background pool job to resume it from there
+  // Store a pool job's furthest reported nonce. Re-dispatching that job (after a pool switch or a worker restart) resumes
+  // there: each worker reports its next unsearched nonce, and its workers interleave below their reports.
   /** @param {WorkerEvent} msg */
   function handleLastNonce(msg) {
     const pool_id = msg.value["pool_id"];
@@ -301,7 +321,6 @@ module.exports = ({ fs, h, p, opt, submission, test, exit, getLastJob, getAlgoPa
     const job_id = msg.value["job_id"];
     const job_token = msg.value["job_token"];
     if (!pool || !isNonceHex(nonce) || !isJobId(job_id) || !isJobToken(job_token)) { return invalidWorkerMessage(); }
-    if (Number(pool_id) === opt.pool_ids.active) { return; }
     const job = matchingPoolJob(pool, { job_id, job_token });
     if (!job) { return; }
     if (job.noncebytes !== undefined &&
@@ -380,6 +399,7 @@ module.exports = ({ fs, h, p, opt, submission, test, exit, getLastJob, getAlgoPa
       hashrateJobIdentity = jobIdentity;
     }
     threadHashrates[msg.thread_id] = rate;
+    if (rate > 0) { deviceFailures.delete(msg.thread_id); }
     if (Object.keys(threadHashrates).length < h.get_dev_threads(lastJob.dev)) { return; }
 
     const hashrate = collectedHashrate();
@@ -400,13 +420,45 @@ module.exports = ({ fs, h, p, opt, submission, test, exit, getLastJob, getAlgoPa
     return isSafeIntegerAtLeast(thread_id, 0) && thread_id < h.get_dev_threads(dev);
   }
 
-  // A worker error fails a test run, ends a running benchmark with rate 0, and exits on a fatal
-  // worker loss; other errors are only logged.
+  // Log a device failure of a live job with its recovery: restart the workers after a backoff, or exit once they keep
+  // failing (see DEVICE_RESTART_DELAYS_MS).
+  /** @param {number} threadId @param {string} error */
+  function recoverDeviceFailure(threadId, error) {
+    if (restartPending) { return h.log_err(error); }
+    const now = Date.now();
+    const failures = (deviceFailures.get(threadId) || []).filter((time) => now - time < DEVICE_FAILURE_WINDOW_MS);
+    failures.push(now);
+    deviceFailures.set(threadId, failures);
+    if (failures.length >= DEVICE_FAILURE_LIMIT) {
+      h.log_err(`${error}; workers failed ${failures.length} times without a hash, exiting for a service restart`);
+      return exit(1);
+    }
+    const delay = DEVICE_RESTART_DELAYS_MS[failures.length - 1] ?? 0;
+    h.log_err(`${error}; restarting compute workers in ${delay / 1000} s ` +
+      `(attempt ${failures.length} of ${DEVICE_FAILURE_LIMIT - 1})`);
+    restartPending = true;
+    setTimeout(() => {
+      restartWorkers().catch((/** @type {unknown} */ restartError) => {
+        h.log_err("Compute worker restart failed: " + errorMessage(restartError));
+        return exit(1);
+      }).finally(() => { restartPending = false; });
+    }, delay);
+    return undefined;
+  }
+
+  // A worker error fails a test run, ends a running benchmark with rate 0, exits on a fatal worker
+  // loss, and restarts the workers of a live job after a device failure; other errors are only logged.
   /** @param {WorkerEvent} msg */
   function handleWorkerError(msg) {
     if (msg.value["message"] === "Ignore duplicate job") { return; }
     const message = typeof msg.value["message"] === "string" ? msg.value["message"] : "Unknown error";
-    h.log_err("Compute core error: " + JSON.stringify(message.slice(0, 1024)));
+    const error = "Compute core error: " + JSON.stringify(message.slice(0, 1024));
+    // Only workers of a live job (it has a job token) restart; tests and benchmarks fail as before.
+    if (msg.value["device_failed"] === true && !test.result_hash_hex && !getAlgoParamsBenchCallback() &&
+        isJobToken(getLastJob()?.job_token)) {
+      return recoverDeviceFailure(msg.thread_id, error);
+    }
+    h.log_err(error);
     if (test.result_hash_hex) { return exit(1); }
     const callback = getAlgoParamsBenchCallback();
     if (callback) { return callback(0); }

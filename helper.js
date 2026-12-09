@@ -329,7 +329,11 @@ function forwardCoreMessages(computeCore) {
   for (const name of [ "test", "last_nonce", "result", "hashrate", "algo_params" ]) {
     computeCore.from.on(name, function(v) { sendWorkerMessage(name, v); });
   }
-  computeCore.from.on("error", function(error) { sendWorkerMessage("error", { message: errorMessage(error) }); });
+  computeCore.from.on("error", function(error) {
+    // The core marks device dispatch failures (native send_error); the controller replaces this worker for them.
+    const deviceFailed = isObject(error) && error["device_failed"] === "1";
+    sendWorkerMessage("error", { message: errorMessage(error), ...(deviceFailed ? { device_failed: true } : {}) });
+  });
 }
 
 // The first signal asks the core to close cleanly; a second one exits immediately.

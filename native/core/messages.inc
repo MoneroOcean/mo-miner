@@ -43,7 +43,15 @@ void Core::send_msg(const std::string& key, MessageValues values) {
   debug_async_worker("Core::send_msg done ", key);
 }
 
-void Core::send_error(const std::string& str) { send_msg("error", {{"message", str}}); }
+// device_failed marks an exception from a device dispatch. Its context may be lost for good (a driver GPU reset leaves
+// every later submission failing at once), so the controller replaces this worker process rather than resubmitting.
+// The job's progress goes first, as on close: the replacement resumes past it even if this process dies while closing.
+void Core::send_error(const std::string& str, const bool device_failed) {
+  if (device_failed && last_nonce()) send_last_nonce(last_nonce(), m_nonce_bytes, m_pool_id, m_job_id, m_job_token);
+  MessageValues values{{"message", str}};
+  if (device_failed) values["device_failed"] = "1";
+  send_msg("error", std::move(values));
+}
 
 // Format a nonce as fixed-width little-endian-display hex: 8 digits for 4-byte nonces, else 16.
 static std::string nonce_to_hex(const uint64_t nonce, const unsigned noncebytes) {

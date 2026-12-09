@@ -26,6 +26,7 @@ static bool graph_handoff_ok;
 static bool cleanup_error;
 static bool m_has_fn = true;
 static std::string last_error;
+static bool last_device_failed;
 static std::exception_ptr original_error;
 static void require(bool ok, const char* detail) {
   if (!ok) throw std::logic_error(detail);
@@ -227,9 +228,10 @@ static int call(unsigned job, unsigned proof, const std::uint8_t* input, unsigne
   return c30(job, proof, input, n, output, edges, nonce, dev);
 }
 #include "describe-exception.inc"
-static void send_error(const std::string& message) {
+static void send_error(const std::string& message, bool device_failed) {
   ++errors;
   last_error = message;
+  last_device_failed = device_failed;
 }
 static void clear_fn() {
   ++clears;
@@ -243,6 +245,7 @@ static std::atomic<std::uint64_t> m_hash_count{0};
 static std::uint64_t m_nonce64 = 71;
 static void compute_owner(std::uint8_t* output, std::uint32_t* edges) {
   const DEV m_dev = DEV::C30_GPU;
+  const bool is_gpu = true;
   const unsigned dispatch_job_ref = 9, m_cuckaroo_proof_size = 42, m_batch = 1;
   std::uint8_t input[32]{};
   const auto m_input = input;
@@ -298,8 +301,9 @@ static void compute_owner(std::uint8_t* output, std::uint32_t* edges) {
               "fault committed Core hashes/results/nonce");
       if (kind)
         require(last_error == (kind == 3 ? "Compute function exception: C30 non-SYCL completion fault"
-                                         : "Compute function exception: C30 submitted completion fault"),
-                "Core error detail changed");
+                                         : "Compute function exception: C30 submitted completion fault") &&
+                    last_device_failed,
+                "Core error detail or device failure changed");
     } else {
       bool caught = false;
       int result = -9;

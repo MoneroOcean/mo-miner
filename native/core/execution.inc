@@ -305,7 +305,9 @@ void Core::Execute() try {
           break;
         }
       } catch (...) {
-        send_error(describe_current_exception("Compute function exception"));
+        // The device's persistent state stays untouched: tearing it down against a lost context can fault or hang,
+        // and a new queue would join the same dead context. Only a fresh worker process recovers the device.
+        send_error(describe_current_exception("Compute function exception"), is_gpu);
         clear_fn();
         continue;
       }

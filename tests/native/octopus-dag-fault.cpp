@@ -23,6 +23,7 @@ static const void* exception_address;
 static uint32_t candidate_storage, cache_storage;
 static bool scalar;
 static std::string last_error;
+static bool last_device_failed;
 static bool pending_build;
 
 static void require(bool condition, const char* message) {
@@ -180,9 +181,10 @@ static int call(uint8_t* output, uint64_t* nonce) {
   return octopus(0, 0, input, sizeof(input), output, nullptr, nonce, target, nullptr, 8, false, true, "fixture");
 }
 #include "describe-exception.inc"
-static void send_error(const std::string& error) {
+static void send_error(const std::string& error, bool device_failed) {
   ++counts.errors;
   last_error = error;
+  last_device_failed = device_failed;
 }
 static bool has_fn = true;
 static void clear_fn() {
@@ -190,6 +192,7 @@ static void clear_fn() {
   has_fn = false;
 }
 static void compute_owner(uint8_t* output, uint64_t* nonce) {
+  const bool is_gpu = true;
   for (int tick = 0; tick != 2; ++tick) {
     if (!has_fn) continue;
     try {
@@ -253,8 +256,9 @@ static void compute_owner(uint8_t* output, uint64_t* nonce) {
                   counts.light == 0 && counts.full == 0 && counts.frees == failed_allocations &&
                   counts.free_before_drain == 0 && !pending_build,
               "real compute catch did not report/clear the failed dispatch");
-      require(last_error == (error_kind == 2 ? "Compute function exception" : "Compute function exception: DAG fault"),
-              "real compute error detail changed");
+      require(last_error == (error_kind == 2 ? "Compute function exception" : "Compute function exception: DAG fault") &&
+                  last_device_failed,
+              "real compute error detail or device failure changed");
     } else {
       const bool full = mode == 0;
       require(returned == 1 && nonce == 99 && output[0] == 17 && state.full_dag == full,

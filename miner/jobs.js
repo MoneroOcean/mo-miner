@@ -186,12 +186,16 @@ module.exports = ({
     if (typeof value === "number") {
       return Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff ? value : null;
     }
-    if (typeof value !== "string" || !/^[0-9a-f]{1,8}$/i.test(value)) { return null; }
-    return Number.parseInt(value, 16);
+    // Workers report seeds as 16 hex digits; the seed itself is 32-bit.
+    if (typeof value !== "string" || !/^[0-9a-f]{1,16}$/i.test(value)) { return null; }
+    const seed = BigInt("0x" + value);
+    return seed <= 0xffffffffn ? Number(seed) : null;
   }
 
-  // Resume a PearlHash seed for the same job input and seed partition: the pool's carried nonce when
-  // seed splitting was negotiated, else the controller's last seed for this pool and header.
+  // Resume a PearlHash seed for the same job input and seed partition: the pool job's nonce (carried by the pool, or the
+  // workers' recorded progress) when seed splitting was negotiated, else the controller's last seed for this pool and
+  // header. That last seed is the start of a search, so a pool job whose workers already reported progress (they stopped)
+  // never reuses it: without negotiated splitting it gets a fresh random seed.
   /** @param {PoolJob} poolJob @param {number} pool_id @param {number} slot @param {number} stride
    * @param {boolean} accepted @returns {string | undefined} */
   function reusablePearlSeed(poolJob, pool_id, slot, stride, accepted) {
@@ -200,7 +204,7 @@ module.exports = ({
       if (carried !== null && carried % stride === slot) { return carried.toString(16).padStart(8, "0"); }
     }
     const last = getLastJob();
-    if (!last || last.algo !== "pearlhash" || last.pool_id !== pool_id ||
+    if (poolJob.nonce !== undefined || !last || last.algo !== "pearlhash" || last.pool_id !== pool_id ||
         (last.nonce_stride !== undefined) !== accepted) { return undefined; }
     const input = poolJob.blob || poolJob.blob_hex || "";
     if (!input || last.blob_hex !== input) { return undefined; }
@@ -628,6 +632,21 @@ module.exports = ({
     h.recreate_threads(dev, messageHandler, (entry) => workerRuntimeEnv(algo, entry));
   }
 
+  // Start fresh workers after failedJob's workers were closed and re-dispatch the active pool job, which resumes past the
+  // progress its workers reported. A later job for another algorithm or device list already started its own workers,
+  // and a benchmark job is not re-dispatched.
+  /** @param {MiningJob} failedJob */
+  function restartLiveJob(failedJob) {
+    const job = getLastJob();
+    const poolJob = opt.pools[opt.pool_ids.active]?.last_job;
+    if (isExiting() || !job || !poolJob || poolJob.job_token !== job.job_token || job.algo !== failedJob.algo ||
+        job.dev !== failedJob.dev) {
+      return;
+    }
+    recreateWorkers(job.algo, job.dev);
+    setJob(poolJob);
+  }
+
   /** @param {string} algo @param {string} dev */
   function ensureWorkersForJob(algo, dev) {
     const lastJob = getLastJob();
@@ -740,7 +759,7 @@ module.exports = ({
 
   return {
     setAlgoMsr, requestedJobBackend, jobBackend, resolvedDeviceList,
-    configuredTuning, recreateWorkers, workerRuntimeEnv, setJob,
+    configuredTuning, recreateWorkers, restartLiveJob, workerRuntimeEnv, setJob,
     prepareTestJob, prepareBenchmarkJob, defaultBenchAlgos, moneroOceanAlgos,
   };
 };

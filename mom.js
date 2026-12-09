@@ -39,6 +39,8 @@ if (!h.cluster_process()) {
   let exiting = false;
 
   const WORKER_CLOSE_GRACE_MS = 3000;
+  // Bounds the wait for replaced workers that a driver fault left unkillable (stuck in a device call).
+  const WORKER_RESTART_WAIT_MS = 10 * 1000;
   const PROCESS_EXIT_GRACE_MS = 5000;
 
   // Exit through the native core's exit hook once buffered stdout and stderr have been written.
@@ -114,7 +116,7 @@ if (!h.cluster_process()) {
 
   const { expectedTestThreads, matchesTestResult, messageHandler, resetHashrates } = require("./miner/messages")({
     fs, h, p, opt: global.opt, submission, test, exit, getLastJob: () => lastJob,
-    getAlgoParamsBenchCallback: () => algoParamsBenchCallback,
+    getAlgoParamsBenchCallback: () => algoParamsBenchCallback, restartWorkers, setTimeout,
   });
 
   const jobApi = require("./miner/jobs")({
@@ -126,9 +128,21 @@ if (!h.cluster_process()) {
   });
   const {
     setAlgoMsr, requestedJobBackend, jobBackend, resolvedDeviceList,
-    configuredTuning, recreateWorkers, setJob,
+    configuredTuning, recreateWorkers, restartLiveJob, setJob,
     prepareTestJob, prepareBenchmarkJob, defaultBenchAlgos, moneroOceanAlgos,
   } = jobApi;
+
+  // Replace the workers after a device failure: only a fresh process gets a fresh device context. The old workers may
+  // still hold the lost context's allocations, so wait (bounded) for them to exit before the new ones allocate.
+  /** @returns {Promise<void>} */
+  function restartWorkers() {
+    const failedJob = lastJob;
+    if (exiting || !failedJob) { return Promise.resolve(); }
+    const closed = Promise.all(h.closeWorkers(WORKER_CLOSE_GRACE_MS).map(waitForWorkerClose));
+    /** @type {Promise<void>} */
+    const deadline = new Promise((resolve) => { setTimeout(resolve, WORKER_RESTART_WAIT_MS).unref(); });
+    return Promise.race([ closed, deadline ]).then(() => restartLiveJob(failedJob));
+  }
 
   // Benchmark one algorithm on its configured (or the given) devices and call cb once with the mean
   // of `samples` measured rates, or 0 on failure or timeout. Only one benchmark runs at a time: the

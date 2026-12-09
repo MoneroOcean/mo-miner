@@ -450,6 +450,20 @@ test.describe("Helper worker lifecycle", { concurrency: false }, () => {
       assert.equal(finalJob.thread_num, 3);
     });
 
+    test("workers forward only the core's device failure marker", () => {
+      const job = { type: "bench", job: { algo: "cn/gpu", blob_hex: "00", dev: "gpu1*[intensity=640]" }};
+      const result = runStdinFixture(JSON.stringify(job) + "\n{\"type\":\"close\"}\n", { MOM_TEST_CORE_ERRORS: "1" });
+      assert.equal(result.error, undefined, result.error && result.error.message);
+      assert.equal(result.status, 0, result.stderr);
+      const errors = result.stdout.split("\n").filter((line) => line.startsWith("MOM_WORKER_MESSAGE "))
+        .map((line) => JSON.parse(line.slice("MOM_WORKER_MESSAGE ".length)))
+        .filter((message) => message.type === "error");
+      assert.deepEqual(errors.map((message) => message.value), [
+        { message: "lost device", device_failed: true },
+        { message: "plain error" },
+      ]);
+    });
+
     test("replacement workers ignore every stale message", () => {
       const result = spawnSync(process.execPath, [ generationFixture ], {
         cwd: path.join(__dirname, ".."),

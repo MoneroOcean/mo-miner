@@ -12,6 +12,10 @@ helper.create_core = () => ({
   from,
   emit_to(type, data) {
     if (type === "bench") { process.stdout.write("HELPER_STDIN_BENCH " + JSON.stringify(data) + "\n"); }
+    if (type === "bench" && process.env["MOM_TEST_CORE_ERRORS"] === "1") {
+      from.emit("error", { message: "lost device", device_failed: "1" });
+      from.emit("error", { message: "plain error", device_failed: "yes" });
+    }
     if (type === "close") { setImmediate(() => from.emit("close")); }
   },
 });
