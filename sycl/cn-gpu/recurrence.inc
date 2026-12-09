@@ -315,22 +315,45 @@ inline void aes_fill_tables(const AesTable& aes0, const AesTable& aes1, const Ae
   }
 }
 
-// Apply one table-based AES round with the reference lane-byte layout.
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+#include <hipSYCL/sycl/jit.hpp>
+
+// True when AdaptiveCpp's JIT compiles the kernel for AMDGPU.
+[[gnu::always_inline]] inline bool cn_aes_amdgpu_target() {
+  __acpp_if_target_sscp(namespace jit = sycl::AdaptiveCpp_jit; namespace query = jit::reflection_query;
+                        return jit::knows<query::compiler_backend>() &&
+                               jit::reflect<query::compiler_backend>() == jit::compiler_backend::amdgpu;)
+  return false;
+}
+#endif
+
+// T-table index from byte B (1-3) of a state word. On AMDGPU, LLVM folds the x4 entry scaling into the byte mask
+// ((w >> 6) & 0x3fc) and then needs a separate add of AdaptiveCpp's dynamic local-memory base, which is only known
+// (as 0) after linking: twelve adds of zero per round, 240 of the implode loop's 1,059 VALU. An opaque bit-field
+// extract lets the scaling and the base share one v_lshl_add_u32, as byte 0 already does.
+template <unsigned B> [[gnu::always_inline]] inline uint32_t aes_byte(const uint32_t word) {
+  static_assert(B >= 1 && B <= 3);
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+  __acpp_if_target_sscp(if (cn_aes_amdgpu_target()) {
+    uint32_t index;
+    if constexpr (B == 1) asm("v_bfe_u32 %0, %1, 8, 8" : "=v"(index) : "v"(word));
+    else if constexpr (B == 2) asm("v_bfe_u32 %0, %1, 16, 8" : "=v"(index) : "v"(word));
+    else asm("v_lshrrev_b32 %0, 24, %1" : "=v"(index) : "v"(word));
+    return index;
+  })
+#endif
+  return (word >> (8 * B)) & 0xffU;
+}
+
+// Apply one table-based AES round with the reference lane-byte layout (byte k of each little-endian state word).
 inline void aes_round(sycl::uint4* const px, const sycl::uint4 key, const AesTable& aes0, const AesTable& aes1,
                       const AesTable& aes2, const AesTable& aes3) {
-  union {
-    uint8_t b[4];
-    uint32_t u;
-  } u0, u1, u2, u3;
-  u0.u = px->x();
-  u1.u = px->y();
-  u2.u = px->z();
-  u3.u = px->w();
+  const uint32_t a = px->x(), b = px->y(), c = px->z(), d = px->w();
 
-  px->x() = key[0] ^ aes0[u0.b[0]] ^ aes1[u1.b[1]] ^ aes2[u2.b[2]] ^ aes3[u3.b[3]];
-  px->y() = key[1] ^ aes0[u1.b[0]] ^ aes1[u2.b[1]] ^ aes2[u3.b[2]] ^ aes3[u0.b[3]];
-  px->z() = key[2] ^ aes0[u2.b[0]] ^ aes1[u3.b[1]] ^ aes2[u0.b[2]] ^ aes3[u1.b[3]];
-  px->w() = key[3] ^ aes0[u3.b[0]] ^ aes1[u0.b[1]] ^ aes2[u1.b[2]] ^ aes3[u2.b[3]];
+  px->x() = key[0] ^ aes0[a & 0xffU] ^ aes1[aes_byte<1>(b)] ^ aes2[aes_byte<2>(c)] ^ aes3[aes_byte<3>(d)];
+  px->y() = key[1] ^ aes0[b & 0xffU] ^ aes1[aes_byte<1>(c)] ^ aes2[aes_byte<2>(d)] ^ aes3[aes_byte<3>(a)];
+  px->z() = key[2] ^ aes0[c & 0xffU] ^ aes1[aes_byte<1>(d)] ^ aes2[aes_byte<2>(a)] ^ aes3[aes_byte<3>(b)];
+  px->w() = key[3] ^ aes0[d & 0xffU] ^ aes1[aes_byte<1>(a)] ^ aes2[aes_byte<2>(b)] ^ aes3[aes_byte<3>(c)];
 }
 
 union AesKey {

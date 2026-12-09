@@ -96,8 +96,8 @@ the GPUs on adjacent rows; the last column names the comparison source.
 |                         | 9060 XT | 36.96 MH/s (99%)    | 37.30 MH/s (97%)    | lolMiner / BZMiner             |
 | `cn/gpu` / RYO / MO     | B580    | 2.94 KH/s (107%)    | 2.92 KH/s (107%)    | SRBMiner                       |
 |                         | A770    | 2.41 KH/s (106%*)   | -                   | SRBMiner*                      |
-|                         | 5060 Ti | 3.54 KH/s (92%)     | 3.68 KH/s (95%)     | XMR-Stak                       |
-|                         | 9060 XT | 3.21 KH/s (110%)    | 2.74 KH/s (93%)     | BZMiner                        |
+|                         | 5060 Ti | 3.66 KH/s (95%)     | 3.73 KH/s (96%)     | XMR-Stak                       |
+|                         | 9060 XT | 3.40 KH/s (117%)    | 3.43 KH/s (116%)    | BZMiner                        |
 | `pearlhash` / PRL       | B580    | 92.49 TH/s (109%)   | 92.24 TH/s (108%)   | BZMiner                        |
 |                         | A770    | 93.79 TH/s (110%*)  | 89.00 TH/s (105%*)  | best peer*                     |
 |                         | 5060 Ti | 94.93 TH/s (106%)   | 94.95 TH/s (104%)   | BZMiner                        |

@@ -9,6 +9,9 @@ struct CnGpuState {
   MomBufferAllocation<uint8_t> buffered_inputs, buffered_outputs;
   MomBufferAllocation<uint64_t> buffered_spads, buffered_lpads;
   CnGpuCudaExpand cuda_expand;
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+  CnGpuHipRecurrence hip_recurrence;
+#endif
   size_t input_cap = 0;
   unsigned batch_cap = 0;
   std::mutex mutex;

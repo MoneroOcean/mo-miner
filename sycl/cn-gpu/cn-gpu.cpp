@@ -23,6 +23,9 @@
 #endif
 
 #include "../lib-internal.h"
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+#include "../hiprtc-api.h"
+#endif
 #include "../../native/consts.h"
 #include "launch.h"
 #include "reductions.h"
@@ -32,6 +35,8 @@
 #include "recurrence.inc"
 
 #include "cuda-jit.inc"
+
+#include "hip-recurrence.inc"
 
 #include "state.inc"
 
@@ -159,6 +164,17 @@ void cn_gpu(const uint8_t* const inputs, const unsigned input_size, uint8_t* con
       !mom_sycl_adaptivecpp && !mom_sycl_portable_opencl && state.device.is_gpu() && !use_native_width8;
   const unsigned recurrence_workgroup = cn_gpu_recurrence_group_size(use_native_width8);
   const unsigned hashes_per_group = recurrence_workgroup / WORKGROUP_SIZE;
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+  // gfx12 runs the same recurrence as a HIP kernel on the queue's in-order stream (hip-recurrence.inc).
+  if (state.hip_recurrence.ensure(q)) {
+    uint32_t* const spads4 = reinterpret_cast<uint32_t*>(state.spads.get());
+    int32_t* const lpads4 = reinterpret_cast<int32_t*>(state.lpads.get());
+    q.AdaptiveCpp_enqueue_custom_operation([=, &state](sycl::interop_handle& handle) {
+      if (!state.hip_recurrence.launch(spads4, lpads4, batch_eff, handle.get_native_queue<sycl::backend::hip>()))
+        throw std::string("cn/gpu gfx12 recurrence launch failed");
+    });
+  } else
+#endif
   q.submit([&](sycl::handler& h) {
     CnGpuActiveViews cn_views(state, h);
     // The recurrence uses 16 threads/hash. Native-width-8 Intel uses one hash per workgroup;
