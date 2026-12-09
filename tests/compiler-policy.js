@@ -7260,7 +7260,6 @@ int event::queries = 0;
 constexpr unsigned COMPUTE_THREADS = 1;
 static uint64_t mom_now_us() { return 0; }
 static uint32_t c29_profile_limit() { return UINT32_MAX; }
-static uint32_t c29_trim_rounds(const sycl::device&) { return 1; }
 static uint32_t c29_seed_local_size() { return 64; }
 static uint32_t c29_seed_blocks_per_item() { return 4; }
 ${modeEnum};
@@ -7272,7 +7271,7 @@ int main() {
   const C29ProfileMode mode = c29_profile_mode();
   setenv("MOM_C29_PROFILE", mode == C29ProfileMode::device ? "0" : "1", 1);
   if (c29_profile_mode() != mode) return 3;
-  C29Profile profile(1, 2, 32, sycl::device{});
+  C29Profile profile(1, 2, 32, sycl::device{}, 1);
   profile.mark("probe");
   profile.add_event("seed", sycl::event{});
   profile.print_events();
@@ -7325,9 +7324,11 @@ int main() {
       const state = fs.readFileSync(path.join(root, "sycl/c29/state.inc"), "utf8");
       const trim = fs.readFileSync(path.join(root, "sycl/c29/trim.inc"), "utf8");
       const execution = fs.readFileSync(path.join(root, "native/core/execution.inc"), "utf8");
-      const completeSearch = search.slice(search.indexOf("struct C29SearchCompletionGuard {"));
-      assert.ok(completeSearch.startsWith("struct C29SearchCompletionGuard {"));
+      const completeSearch = search.slice(search.indexOf("static C29PendingGraph submit_c29_graph("));
+      assert.ok(completeSearch.startsWith("static C29PendingGraph submit_c29_graph("));
       assert.equal(completeSearch.split("std::async(").length, 2);
+      const fixtureSearch = (/** @type {string} */ text) => text.replace("std::async(", "TestAsync(")
+        .replace("std::vector<sycl::uint2> trimmed_edges", "GraphEdges trimmed_edges") + "\n#include \"entry.inc\"\n";
       const catchStart = execution.indexOf("      } catch (...) {", execution.indexOf("switch (m_dev)"));
       const catchEnd = execution.indexOf("      if (loop_stats)", catchStart);
       assert.ok(catchStart > 0 && catchEnd > catchStart);
@@ -7337,22 +7338,25 @@ int main() {
       t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
       fs.copyFileSync(path.join(__dirname, "native/c29-submitted-fault.cpp"), source);
       writeEnvFlagParser(fixture);
-      fs.writeFileSync(path.join(fixture, "search.inc"),
-        completeSearch.replace("std::async(", "TestAsync(") + "\n#include \"entry.inc\"\n");
+      fs.writeFileSync(path.join(fixture, "search.inc"), fixtureSearch(completeSearch));
       fs.writeFileSync(path.join(fixture, "entry.inc"), extractCppBlock(entry, "int c29("));
       fs.writeFileSync(path.join(fixture, "result-state.inc"),
         extractBetween(state, "struct C29QueuedSolution {", "#if defined(_WIN32) && defined(MOM_SYCL_HAS_HIP)"));
+      fs.writeFileSync(path.join(fixture, "pipeline-state.inc"),
+        extractBetween(state, "struct C29SearchCompletionGuard {", "struct C29State {"));
       fs.writeFileSync(path.join(fixture, "activate.inc"), state.slice(state.indexOf("static void c29_activate_job(")));
       fs.copyFileSync(path.join(root, "sycl/c29/cycle.h"), path.join(fixture, "cycle.inc"));
       fs.copyFileSync(path.join(root, "native/job-boundary.h"), path.join(fixture, "job-boundary.inc"));
-      fs.writeFileSync(path.join(fixture, "seed.inc"), "(void)c29_buffers;\n++seeds;\nif (mode == 2) inject();\n");
+      // The stubs keep the real buffer bindings and the real tail from the trim kernels on: the host-slot publish
+      // kernel runs in the fixture's in-order device model, after a tail that leaves graph `trims` in the buffers.
+      const seed = fs.readFileSync(path.join(root, "sycl/c29/seed.inc"), "utf8");
+      const bindings = seed.split("\n").filter((line) => line.includes("= c29_buffers.buffer_trimmed_edge"));
+      assert.equal(bindings.length, 2);
+      fs.writeFileSync(path.join(fixture, "seed.inc"), bindings.join("\n") + "\n++seeds;\nif (mode == 2) inject();\n");
+      const tail = trim.slice(trim.indexOf("profile.add_event(\"tail\", tail_event);"));
+      assert.ok(tail.startsWith("profile.add_event(") && tail.includes("sycl::event graph_done = tail_event;"));
       fs.writeFileSync(path.join(fixture, "trim.inc"),
-        "++trims;\nif (mode == 3) inject();\nconst sycl::event tail_event{};\nuint32_t trimmed_edge_count = 0;\n" +
-      "sycl::buffer<uint32_t, 1> buffer_trimmed_edge_count{sycl::range<1>{1}};\n" +
-      "sycl::buffer<sycl::uint2, 1> buffer_trimmed_edges_u2{sycl::range<1>{64}};\n" +
-      extractBetween(trim, "profile.mark(\"before tail wait\");", "profile.finish(trimmed_edge_count);")
-        .replace("std::vector<sycl::uint2> trimmed_edges", "GraphEdges trimmed_edges") +
-      "profile.finish(trimmed_edge_count);\n");
+        "++trims;\nif (mode == 3) inject();\nconst sycl::event tail_event = queue_fixture_tail(c29_buffers);\n" + tail);
       fs.writeFileSync(path.join(fixture, "active-guard.inc"),
         extractBetween(execution, "    if (!m_has_fn) {", "\n    { // A compute function is active"));
       // Keep this fault-only fixture independent of the separately compiled telemetry hook.
@@ -7368,18 +7372,25 @@ int main() {
         "-pedantic", source, "-o", executable ], { encoding: "utf8" });
       const modes = [ "valid graph", "device lookup", "seed submission", "trim submission",
         "tail completion", "count readback", "edge readback", "legacy thread-start failure" ];
+      // Host slots read graphs from host memory (no queued readback to fault); run-ahead lets the device finish the
+      // next graph before the host reads the previous one. Devices without host USM read each graph from its buffers.
+      const routes = [[ "host slots", 0, 0 ], [ "host slots, device ahead", 0, 1 ], [ "buffers", 1, 0 ],
+        [ "host slots by copies", 2, 0 ], [ "host slots by copies, device ahead", 2, 1 ]];
       for (const proof of [ 32, 42 ]) {
         await t.test("Proof size " + proof, { concurrency: false }, async (proofTest) => {
           for (const owner of [ 0, 1 ]) {
-            for (const [ mode, name ] of modes.entries()) {
-              await proofTest.test((owner ? "Core" : "entry") + " proof" + proof + ": " + name, () => {
-                const result = spawnOk(executable, [ String(mode), String(proof), String(owner) ],
-                  { encoding: "utf8" });
-                assert.match(result.stdout, /PASS actual-source C29 submitted fault boundary\n$/);
-              });
+            for (const [ routeName, route, ahead ] of routes) {
+              for (const [ mode, name ] of modes.entries()) {
+                if (route !== 1 && (mode === 5 || mode === 6)) { continue; }
+                await proofTest.test((owner ? "Core" : "entry") + " proof" + proof + ", " + routeName + ": " + name,
+                  () => {
+                    const result = spawnOk(executable, [ mode, proof, owner, route, ahead ].map(String),
+                      { encoding: "utf8" });
+                    assert.match(result.stdout, /PASS actual-source C29 submitted fault boundary\n$/);
+                  });
+              }
             }
           }
-
         });
       }
       await t.test("Proof recovery completion", { concurrency: false }, async (recoveryTest) => {
@@ -7387,7 +7398,7 @@ int main() {
           for (const [ mode, name ] of [[ 8, " waits before readback" ], [ 9, " fault preserves output" ],
             [ 10, " uses the cached device" ]]) {
             await recoveryTest.test("proof" + proof + name, () => {
-              const result = spawnSync(executable, [ String(mode), String(proof), "0" ], { encoding: "utf8" });
+              const result = spawnSync(executable, [ String(mode), String(proof), "0", "0", "0" ], { encoding: "utf8" });
               assert.equal(result.status, 0, result.stderr);
               assert.match(result.stdout, /PASS actual-source C29 submitted fault boundary\n$/);
             });
@@ -7399,7 +7410,7 @@ int main() {
           extractCppBlock(entry, "int c29(").replace(wait, "(void)recovery_event;"));
         const negative = spawnSync("c++", [ "-std=c++17", "-O2", source, "-o", executable ], { encoding: "utf8" });
         assert.equal(negative.status, 0, negative.stderr);
-        const result = spawnSync(executable, [ "8", "32", "0" ], { encoding: "utf8" });
+        const result = spawnSync(executable, [ "8", "32", "0", "0", "0" ], { encoding: "utf8" });
         assert.equal(result.status, 1);
         assert.match(result.stderr, /recovery readback bypassed the low-CPU completion boundary/);
         fs.writeFileSync(path.join(fixture, "entry.inc"),
@@ -7407,19 +7418,53 @@ int main() {
             "sycl_wait_and_throw(recovery_event, compute_queue.get_device());"));
         const queryControl = spawnSync("c++", [ "-std=c++17", "-O2", source, "-o", executable ], { encoding: "utf8" });
         assert.equal(queryControl.status, 0, queryControl.stderr);
-        const queried = spawnSync(executable, [ "10", "32", "0" ], { encoding: "utf8" });
+        const queried = spawnSync(executable, [ "10", "32", "0", "0", "0" ], { encoding: "utf8" });
         assert.equal(queried.status, 1);
         assert.match(queried.stderr, /recovery fault was swallowed/);
         fs.writeFileSync(path.join(fixture, "entry.inc"), extractCppBlock(entry, "int c29("));
         const move = "trimmed_edges = std::move(trimmed_edges),";
         assert.ok(completeSearch.includes(move));
-        fs.writeFileSync(path.join(fixture, "search.inc"),
-          completeSearch.replace("std::async(", "TestAsync(").replace(move, "") + "\n#include \"entry.inc\"\n");
+        fs.writeFileSync(path.join(fixture, "search.inc"), fixtureSearch(completeSearch.replace(move, "")));
         const copyControl = spawnSync("c++", [ "-std=c++17", "-O2", source, "-o", executable ], { encoding: "utf8" });
         assert.equal(copyControl.status, 0, copyControl.stderr);
-        const copied = spawnSync(executable, [ "0", "32", "0" ], { encoding: "utf8" });
+        const copied = spawnSync(executable, [ "0", "32", "0", "0", "0" ], { encoding: "utf8" });
         assert.equal(copied.status, 1);
         assert.match(copied.stderr, /cycle thread copied the retired graph/);
+        fs.writeFileSync(path.join(fixture, "search.inc"), fixtureSearch(completeSearch));
+      });
+
+      await t.test("Pipelined graph controls", { concurrency: false }, async (controlTest) => {
+        // Each control breaks one rule of the queued-graph handoff; the fixture must catch it on that route.
+        const body = extractCppBlock(entry, "int c29(");
+        const slot = "      const unsigned slot = state.next_slot;";
+        const toggle = "      state.next_slot ^= 1u;\n";
+        const gate = "const bool pipeline = pipeline_requested && state.outputs[0].count;";
+        const tail = fs.readFileSync(path.join(fixture, "trim.inc"), "utf8");
+        const publish = "graph_done = compute_queue.submit(";
+        for (const anchor of [ slot, toggle, gate ]) { assert.ok(body.includes(anchor), anchor); }
+        assert.ok(tail.includes(publish));
+        /** @type {[string, string, string, number[], RegExp][]} */
+        const controls = [
+          [ "read before the next graph is queued", "entry.inc", body.replace(slot, "      finish_pending();\n" + slot),
+            [ 0, 32, 0, 0, 0 ], /a graph was read before the next graph was queued/ ],
+          [ "one host slot", "entry.inc", body.replace(toggle, ""), [ 0, 32, 0, 0, 1 ],
+            /a graph was searched with another graph's edges/ ],
+          [ "queued graphs without host slots", "entry.inc",
+            body.replace(gate, "const bool pipeline = pipeline_requested;"),
+            [ 0, 32, 0, 1, 0 ], /the first graph was not left queued \(host slots\) or read \(buffers\)/ ],
+          [ "host slot read after the tail only", "trim.inc", tail.replace(publish, "(void)compute_queue.submit("),
+            [ 0, 32, 0, 0, 0 ], /valid cycle\/legacy thread-start result changed/ ]];
+        for (const [ name, file, broken, args, message ] of controls) {
+          await controlTest.test(name, () => {
+            fs.writeFileSync(path.join(fixture, file), broken);
+            const compiled = spawnSync("c++", [ "-std=c++17", "-O2", source, "-o", executable ], { encoding: "utf8" });
+            fs.writeFileSync(path.join(fixture, file), file === "trim.inc" ? tail : body);
+            assert.equal(compiled.status, 0, compiled.stderr);
+            const result = spawnSync(executable, args.map(String), { encoding: "utf8" });
+            assert.equal(result.status, 1, result.stdout + result.stderr);
+            assert.match(result.stderr, message);
+          });
+        }
       });
     });
 
@@ -7588,11 +7633,12 @@ int main() {
       t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
       const source = path.join(fixture, "lifetime.cpp"), executable = path.join(fixture, "probe");
       fs.copyFileSync(path.join(__dirname, "native/c29-search-lifetime.cpp"), source);
+      fs.copyFileSync(path.join(root, "cycle.h"), path.join(fixture, "cycle.inc"));
       fs.writeFileSync(path.join(fixture, "result-state.inc"),
         extractCppBlock(state, "struct C29QueuedSolution {") + ";\n" +
         extractCppBlock(state, "struct C29ResultState {") + ";\n");
       fs.writeFileSync(path.join(fixture, "guard.inc"),
-        extractCppBlock(search, "struct C29SearchCompletionGuard {") + ";\n");
+        extractCppBlock(state, "struct C29SearchCompletionGuard {") + ";\n");
       const local = search.match(/^\s*C29SearchCompletionGuard active_completion_guard[^\n]+/m);
       assert.ok(local);
       fs.writeFileSync(path.join(fixture, "local-guard.inc"), local[0] + "\n");

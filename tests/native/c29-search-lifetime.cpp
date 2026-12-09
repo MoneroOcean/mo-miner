@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -29,6 +30,7 @@ namespace sycl {
 struct uint2 {};
 } // namespace sycl
 
+#include "cycle.inc"
 #include "result-state.inc"
 #include "guard.inc"
 
@@ -47,6 +49,7 @@ struct C29State {
   std::shared_ptr<C29ResultState> result_state = std::make_shared<C29ResultState>();
   std::vector<std::future<void>> search_futures;
   FixtureQueue queue;
+  std::optional<FixtureQueue> publish_queue = FixtureQueue{};
 
   ~C29State() {
     {

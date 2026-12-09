@@ -47,7 +47,7 @@ const sycl::event round1_event = compute_queue.submit([&](sycl::handler& handler
     // Store two swapped edges of destination bucket `bucket_id` (the second may be the zero edge).
     const auto store_pair = [&](const uint32_t bucket_id, const uint32_t v0, const uint32_t u0, const uint32_t v1,
                                 const uint32_t u1) {
-      const uint32_t bucket_index = c29_global_atomic(acc_i1, bucket_id).fetch_add(2);
+      const uint32_t bucket_index = c29_global_atomic(acc_i1, bucket_id * bucket_count_stride).fetch_add(2);
       if (bucket_index + 1 < trim_bucket_edges)
         *reinterpret_cast<sycl::uint4*>(&acc_b[bucket_id * trim_bucket_edges + bucket_index]) =
             sycl::uint4(v0, u0, v1, u1);
@@ -55,7 +55,7 @@ const sycl::event round1_event = compute_queue.submit([&](sycl::handler& handler
 
     item.barrier(sycl::access::fence_space::local_space);
 
-    const uint32_t edges_in_bucket = sycl::min(acc_i2[work_group_id], initial_bucket_edges);
+    const uint32_t edges_in_bucket = sycl::min(acc_i2[work_group_id * bucket_count_stride], initial_bucket_edges);
     const uint32_t processing_loops = (edges_in_bucket + initial_trim_threads - 1) / initial_trim_threads;
 
     // First pass: count edge occurrences to identify degree-2+ edges
@@ -81,21 +81,22 @@ const sycl::event round1_event = compute_queue.submit([&](sycl::handler& handler
                               initial_counter_words / 2)) {
           const uint32_t bucket_id = current_edge.y() & trim_bucket_mask;
           if (round1_parking) {
-            const uint32_t tag = local_atomic_ref(parking[2 * bucket_id]).exchange(0xffffffffu);
+            auto slot = local_atomic_ref(parking[2 * bucket_id]);
+            const uint32_t tag = slot.exchange(0xffffffffu, sycl::memory_order::acquire);
             if (tag == 0) { // empty: park this edge (tag = u + 1, data = v)
               parking[2 * bucket_id + 1] = current_edge.y();
-              local_atomic_ref(parking[2 * bucket_id]).store(current_edge.x() + 1);
+              slot.exchange(current_edge.x() + 1, sycl::memory_order::release);
             } else if (tag == 0xffffffffu) { // held by another thread: do not wait
               store_pair(bucket_id, current_edge.y(), current_edge.x(), 0, 0);
             } else {
               const uint32_t parked_v = parking[2 * bucket_id + 1];
-              local_atomic_ref(parking[2 * bucket_id]).store(0);
+              slot.exchange(0, sycl::memory_order::release);
               store_pair(bucket_id, current_edge.y(), current_edge.x(), parked_v, tag - 1);
             }
             continue;
           }
           const uint32_t bucket_index =
-              sycl::min(c29_global_atomic(acc_i1, bucket_id).fetch_add(1), trim_bucket_edges - 1);
+              sycl::min(c29_global_atomic(acc_i1, bucket_id * bucket_count_stride).fetch_add(1), trim_bucket_edges - 1);
           acc_b[bucket_id * trim_bucket_edges + bucket_index] =
               sycl::uint2(current_edge.y(), current_edge.x()); // Swap edge direction
         }
@@ -110,7 +111,7 @@ const sycl::event round1_event = compute_queue.submit([&](sycl::handler& handler
       }
     }
 
-    if (local_id == 0) acc_i2[work_group_id] = 0;
+    if (local_id == 0) acc_i2[work_group_id * bucket_count_stride] = 0;
   });
 });
 
@@ -134,7 +135,7 @@ const sycl::event round_no1_event = compute_queue.submit([&](sycl::handler& hand
 
     item.barrier(sycl::access::fence_space::local_space);
 
-    const uint32_t edges_in_bucket = sycl::min(acc_i1[work_group_id], trim_bucket_edges);
+    const uint32_t edges_in_bucket = sycl::min(acc_i1[work_group_id * bucket_count_stride], trim_bucket_edges);
     const uint32_t processing_loops = (edges_in_bucket + round_no1_threads - 1) / round_no1_threads;
 
     // First pass: count edge occurrences
@@ -160,13 +161,13 @@ const sycl::event round_no1_event = compute_queue.submit([&](sycl::handler& hand
                               trim_counter_words / 2)) {
           const uint32_t bucket_id = current_edge.y() & trim_bucket_mask;
           const uint32_t bucket_index =
-              sycl::min(c29_global_atomic(acc_i2, bucket_id).fetch_add(1), trim_bucket_edges - 1);
+              sycl::min(c29_global_atomic(acc_i2, bucket_id * bucket_count_stride).fetch_add(1), trim_bucket_edges - 1);
           acc_a1[bucket_id * trim_bucket_edges + bucket_index] = sycl::uint2(current_edge.y(), current_edge.x());
         }
       }
     }
 
-    if (local_id == 0) acc_i1[work_group_id] = 0;
+    if (local_id == 0) acc_i1[work_group_id * bucket_count_stride] = 0;
   });
 });
 
@@ -204,7 +205,7 @@ auto trim_round = [&](sycl::queue& queue, sycl::buffer<sycl::uint2, 1>& source_b
 
       item.barrier(sycl::access::fence_space::local_space);
 
-      const uint32_t edges_in_bucket = sycl::min(acc_source_indexes[work_group_id], trim_bucket_edges);
+      const uint32_t edges_in_bucket = sycl::min(acc_source_indexes[work_group_id * bucket_count_stride], trim_bucket_edges);
       const uint32_t processing_loops = (edges_in_bucket + threads - 1) / threads;
 
       // First pass: count edge occurrences
@@ -228,13 +229,13 @@ auto trim_round = [&](sycl::queue& queue, sycl::buffer<sycl::uint2, 1>& source_b
               read_2bit_counter(counter_slot(current_edge.x()), edge_counters, counter_words / 2)) {
             const uint32_t bucket_id = current_edge.y() & trim_bucket_mask;
             const uint32_t bucket_index =
-                sycl::min(c29_global_atomic(acc_dest_indexes, bucket_id).fetch_add(1), trim_bucket_edges - 1);
+                sycl::min(c29_global_atomic(acc_dest_indexes, bucket_id * bucket_count_stride).fetch_add(1), trim_bucket_edges - 1);
             acc_dest[bucket_id * trim_bucket_edges + bucket_index] = sycl::uint2(current_edge.y(), current_edge.x());
           }
         }
       }
 
-      if (local_id == 0) acc_source_indexes[work_group_id] = 0;
+      if (local_id == 0) acc_source_indexes[work_group_id * bucket_count_stride] = 0;
     });
   });
 };
@@ -244,17 +245,19 @@ profile.add_event("trim_a_to_b_initial",
                   trim_round(compute_queue, buffer_a1_u2, buffer_b_u2, buffer_i2, buffer_i1, trim_threads, 0));
 profile.mark("initial trim submitted");
 
-const uint32_t trim_rounds = c29_trim_rounds(device);
 // MOM_C29_INTEL may also be defined in a combined CUDA build: gate this tuning on the device.
 const bool intel_late_trim = device.is_gpu() && device.get_info<sycl::info::device::vendor_id>() == 0x8086;
+// Battlemage, at its power cap, takes 64 lanes from the fifth pair on: idle lanes still cost energy there (Arc B580
+// Linux 6.27 -> 6.30 g/s). Other Intel GPUs keep 128 (not measured).
+const uint32_t intel_late_threads = mom_is_bmg_g21(device) ? 64u : 128u;
 for (uint32_t round_index = 0; round_index < trim_rounds; round_index++) {
   // Later buckets are sparse: fewer lanes reduce idle work without changing bucket coverage. On an
   // RTX 5060 Ti a nearly empty round costs 0.13 ms with 1024 lanes per bucket and 0.05 ms with 256,
   // and about 150 of the 161 rounds are nearly empty. From the tenth pair on the rounds also count
-  // degrees in folded tables, which lets AMD drop to 128 lanes as well.
+  // degrees in folded tables, which lets AMD drop to 128 lanes as well. Intel uses 128 or fewer (above).
   const bool folded = round_index >= 9u;
   const uint32_t round_threads = round_index < 4u    ? trim_threads
-                                 : intel_late_trim   ? 128u
+                                 : intel_late_trim   ? intel_late_threads
                                  : cuda_gpu          ? 256u
                                  : folded && hip_gpu ? 128u
                                                      : trim_threads;
@@ -269,8 +272,8 @@ for (uint32_t round_index = 0; round_index < trim_rounds; round_index++) {
 profile.mark("trim loop submitted");
 
 // FluffyTailO: Collect final edges into contiguous output buffer
-uint32_t trimmed_edge_count = 0;
 zero_buffer("clear_trimmed_count", buffer_trimmed_edge_count);
+const uint32_t tail_capacity = c29_max_trimmed_edges(device);
 
 const sycl::event tail_event = compute_queue.submit([&](sycl::handler& handler) {
   sycl::accessor acc_b{buffer_b_u2, handler, sycl::read_only};
@@ -283,7 +286,7 @@ const sycl::event tail_event = compute_queue.submit([&](sycl::handler& handler) 
       [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
     const uint32_t local_id = item.get_local_id(0);
     const uint32_t work_group_id = item.get_group(0);
-    const uint32_t edges_to_copy = sycl::min(acc_i1[work_group_id], trim_bucket_edges);
+    const uint32_t edges_to_copy = sycl::min(acc_i1[work_group_id * bucket_count_stride], trim_bucket_edges);
 
     // Thread 0 reserves space in output buffer
     if (local_id == 0) output_index[0] = c29_global_atomic(acc_trimmed_edge_count, 0).fetch_add(edges_to_copy);
@@ -293,33 +296,44 @@ const sycl::event tail_event = compute_queue.submit([&](sycl::handler& handler) 
     // Copy edges to contiguous output buffer
     for (uint32_t edge_index = local_id; edge_index < edges_to_copy; edge_index += COMPUTE_THREADS) {
       const uint32_t index = output_index[0] + edge_index;
-      if (index < MAX_TRIMMED_EDGE_COUNT) acc_edges[index] = acc_b[work_group_id * trim_bucket_edges + edge_index];
+      if (index < tail_capacity) acc_edges[index] = acc_b[work_group_id * trim_bucket_edges + edge_index];
     }
 
-    if (local_id == 0) acc_i1[work_group_id] = 0;
+    if (local_id == 0) acc_i1[work_group_id * bucket_count_stride] = 0;
   });
 });
 
 profile.add_event("tail", tail_event);
 
-// Wait for the producer before submitting each raw-host-pointer copy, then wait for that copy before
-// its destination can leave scope. An asynchronous variant had no measured benefit and repeatedly
-// faulted Intel's dedicated copy engine during process teardown.
-profile.mark("before tail wait");
-sycl_wait_and_throw(tail_event, device);
-profile.mark("tail ready");
-
-c29_read_buffer(compute_queue, buffer_trimmed_edge_count, &trimmed_edge_count, 1);
-trimmed_edge_count = sycl::min(trimmed_edge_count, MAX_TRIMMED_EDGE_COUNT);
-#if defined(_WIN32) && defined(MOM_SYCL_HAS_HIP)
-c29_check_gpu_memory_placement();
-#endif
-
-profile.mark("trimmed count ready");
-profile.print_events();
-
-std::vector<sycl::uint2> trimmed_edges(trimmed_edge_count);
-c29_read_buffer(compute_queue, buffer_trimmed_edges_u2, trimmed_edges.data(), trimmed_edge_count);
-
-profile.mark("read trimmed edges");
-profile.finish(trimmed_edge_count);
+// With host slots, publish the count and edges to this graph's slot. Nothing waits here: the host reads the slot after
+// `graph_done` (finish_c29_graph), when the next graph is already queued behind this one. A kernel on the compute queue
+// writes the slot: asynchronous copies to raw host pointers faulted Intel's dedicated copy engine during process
+// teardown. Battlemage instead copies into its host-USM slots on a second queue, which a copy engine runs while the next
+// graph seeds, and the state drains that queue before it frees them: the kernel would hold the compute queue for the
+// PCIe transfer (1.8 ms of a 146 ms graph at 12 trim pairs). The copy takes the whole capacity, as only the device
+// knows the count.
+sycl::event graph_done = tail_event;
+if (uint32_t* const host_count = host_output.count.get(); host_count && publish_queue) {
+  sycl::uint2* const host_edges = host_output.edges.get();
+  publish_queue->submit([&](sycl::handler& handler) {
+    sycl::accessor acc_count{buffer_trimmed_edge_count, handler, sycl::read_only};
+    handler.copy(acc_count, host_count);
+  });
+  graph_done = publish_queue->submit([&](sycl::handler& handler) {
+    sycl::accessor acc_edges{buffer_trimmed_edges_u2, handler, sycl::read_only};
+    handler.copy(acc_edges, host_edges);
+  });
+} else if (host_count) {
+  sycl::uint2* const host_edges = host_output.edges.get();
+  const uint32_t publish_capacity = c29_max_trimmed_edges(device);
+  graph_done = compute_queue.submit([&](sycl::handler& handler) {
+    sycl::accessor acc_count{buffer_trimmed_edge_count, handler, sycl::read_only};
+    sycl::accessor acc_edges{buffer_trimmed_edges_u2, handler, sycl::read_only};
+    handler.parallel_for(sycl::range<1>(publish_capacity), [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+      const uint32_t index = static_cast<uint32_t>(id[0]), count = sycl::min(acc_count[0], publish_capacity);
+      if (index == 0) *host_count = count;
+      if (index < count) host_edges[index] = acc_edges[index];
+    });
+  });
+}
+profile.mark("graph submitted");

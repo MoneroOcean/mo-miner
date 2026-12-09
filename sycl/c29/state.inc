@@ -9,6 +9,7 @@ const constexpr uint64_t BUFFER_SIZE_A1 = DUCK_SIZE_A * 1024 * (4096 - 128) * 2,
                          BUFFER_SIZE_A2 = DUCK_SIZE_A * 1024 * 256 * 2;
 
 const constexpr uint32_t COMPUTE_THREADS = 1024, PORTABLE_TRIMMING_ROUNDS = 80, INTEL_TRIMMING_ROUNDS = 42,
+                         BATTLEMAGE_TRIMMING_ROUNDS = 12, BATTLEMAGE_BUSY_HOST_TRIMMING_ROUNDS = 20,
                          EDGE_BLOCK_SIZE = 64, EDGE_BITS = mom_c29::kEdgeBits;
 #ifdef MOM_C29_INTEL
 const constexpr uint32_t MAX_TRIMMED_EDGE_COUNT = 512 * COMPUTE_THREADS, DEFAULT_SEED_BLOCKS = 4,
@@ -73,15 +74,25 @@ uint32_t c29_seed_blocks_per_item() {
   return v;
 }
 
-// Trim-pair count for the device: Intel uses the shallower 42-pair depth (see c29.cpp notes).
-static uint32_t c29_trim_rounds(const sycl::device& device) {
+// Trim-pair count for the device: Intel uses the shallower 42-pair depth. Battlemage trims 12 pairs while the host keeps
+// up with the cycle searches, 20 while one earlier search is behind and 42 while two or more are (see c29.cpp notes).
+static uint32_t c29_trim_rounds(const sycl::device& device, const size_t searches_behind) {
 #ifdef MOM_C29_INTEL
   // The combined DPC++ artifact also contains a CUDA image; keep its established trim depth.
-  return mom_is_cuda(device) ? PORTABLE_TRIMMING_ROUNDS : INTEL_TRIMMING_ROUNDS;
+  if (mom_is_cuda(device)) return PORTABLE_TRIMMING_ROUNDS;
+  if (!mom_is_bmg_g21(device) || searches_behind > 1) return INTEL_TRIMMING_ROUNDS;
+  return searches_behind ? BATTLEMAGE_BUSY_HOST_TRIMMING_ROUNDS : BATTLEMAGE_TRIMMING_ROUNDS;
 #else
   (void)device;
+  (void)searches_behind;
   return PORTABLE_TRIMMING_ROUNDS;
 #endif
+}
+
+// Capacity of the host handoff in edges. After its 12 pairs Battlemage hands over about 2.5 M edges (20 MiB), which the
+// host leaf-peel (cycle.h) reduces to the 2-core; 4 M fit.
+static uint32_t c29_max_trimmed_edges(const sycl::device& device) {
+  return mom_is_bmg_g21(device) ? 4096 * COMPUTE_THREADS : MAX_TRIMMED_EDGE_COUNT;
 }
 
 struct C29ProfileEvent {
@@ -94,7 +105,8 @@ struct C29Profile {
   uint64_t start_us, last_us;
   std::vector<C29ProfileEvent> events;
   // Sample a bounded number of graphs across callers; profiling never changes graph parameters.
-  C29Profile(const unsigned job_ref, const uint64_t nonce, const unsigned proof_size, const sycl::device& device)
+  C29Profile(const unsigned job_ref, const uint64_t nonce, const unsigned proof_size, const sycl::device& device,
+             const uint32_t trim_rounds)
       : enabled(false), start_us(mom_now_us()), last_us(start_us) {
     static std::atomic<uint32_t> profiled_graphs{0};
     enabled = c29_profile_mode() != C29ProfileMode::disabled &&
@@ -105,7 +117,7 @@ struct C29Profile {
                 "trim_rounds=%u compute_threads=%u seed_local=%u seed_blocks=%u\n",
                 job_ref, static_cast<unsigned long long>(nonce), proof_size,
                 device.get_info<sycl::info::device::name>().c_str(),
-                device.get_platform().get_info<sycl::info::platform::name>().c_str(), c29_trim_rounds(device),
+                device.get_platform().get_info<sycl::info::platform::name>().c_str(), trim_rounds,
                 COMPUTE_THREADS, c29_seed_local_size(), c29_seed_blocks_per_item());
   }
 
@@ -159,7 +171,8 @@ static uint64_t c29_duck_size_b(const sycl::device& device) {
 
 struct C29Buffers {
   explicit C29Buffers(const sycl::device& device)
-      : buffer_b{sycl::range<1>{c29_duck_size_b(device) * 1024 * 4096 * 2}} {}
+      : buffer_b{sycl::range<1>{c29_duck_size_b(device) * 1024 * 4096 * 2}},
+        buffer_trimmed_edges_u2{sycl::range<1>{c29_max_trimmed_edges(device)}} {}
 
   sycl::buffer<uint32_t, 1> buffer_a1{sycl::range<1>{BUFFER_SIZE_A1}};
   sycl::buffer<uint32_t, 1> buffer_a2{sycl::range<1>{BUFFER_SIZE_A2}};
@@ -167,7 +180,7 @@ struct C29Buffers {
   sycl::buffer<uint32_t, 1> buffer_i1{sycl::range<1>{MAX_INITIAL_INDEX_SIZE}};
   sycl::buffer<uint32_t, 1> buffer_i2{sycl::range<1>{MAX_INITIAL_INDEX_SIZE}};
   sycl::buffer<uint32_t, 1> buffer_trimmed_edge_count{sycl::range<1>{1}};
-  sycl::buffer<sycl::uint2, 1> buffer_trimmed_edges_u2{sycl::range<1>{MAX_TRIMMED_EDGE_COUNT}};
+  sycl::buffer<sycl::uint2, 1> buffer_trimmed_edges_u2;
 };
 
 using C29GlobalAtomicRef = sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
@@ -190,6 +203,8 @@ struct C29ResultState {
   std::vector<C29QueuedSolution> solutions;
   std::map<unsigned, uint32_t> running_searches;
   unsigned active_job_ref = 0;
+  // Working memory of the host leaf-peel, kept by finished searches for the next ones: one per search that ran at once.
+  std::vector<std::unique_ptr<mom_c29::PeelScratch>> peel_scratch;
 };
 
 #if defined(_WIN32) && defined(MOM_SYCL_HAS_HIP)
@@ -215,12 +230,66 @@ inline void c29_check_gpu_memory_placement() {
 }
 #endif
 
+struct C29SearchCompletionGuard {
+  std::shared_ptr<C29ResultState> result_state;
+  unsigned job_ref;
+
+  // Count a graph as a running search from its submission; transferred ownership decrements it on every exit.
+  C29SearchCompletionGuard(std::shared_ptr<C29ResultState> state, const unsigned ref)
+      : result_state(std::move(state)), job_ref(ref) {
+    std::lock_guard<std::mutex> lock(result_state->mutex);
+    ++result_state->running_searches[job_ref];
+  }
+
+  C29SearchCompletionGuard(const C29SearchCompletionGuard&) = delete;
+  C29SearchCompletionGuard& operator=(const C29SearchCompletionGuard&) = delete;
+  C29SearchCompletionGuard(C29SearchCompletionGuard&& other) noexcept
+      : result_state(std::move(other.result_state)), job_ref(other.job_ref) {}
+
+  // Release this job's running count without disturbing searches belonging to other jobs.
+  ~C29SearchCompletionGuard() noexcept {
+    if (!result_state) return;
+
+    std::lock_guard<std::mutex> lock(result_state->mutex);
+    const auto it = result_state->running_searches.find(job_ref);
+    if (it == result_state->running_searches.end()) return;
+    if (it->second > 1) --it->second;
+    else result_state->running_searches.erase(it);
+  }
+};
+
+// A host slot for one graph's trimmed edges. C29State alternates two of them, so the host reads one graph's edges
+// while the next graph trims toward the other slot. A device without host USM (some generic OpenCL drivers) gets
+// empty slots and reads each graph through c29_read_buffer() before it queues the next one.
+struct C29HostOutput {
+  UsmPtr<uint32_t> count;
+  UsmPtr<sycl::uint2> edges;
+};
+
+// A graph whose kernels are queued: `done` completes when its trimmed edges are in host slot `slot`, or, without host
+// slots, in C29Buffers.
+struct C29PendingGraph {
+  sycl::event done;
+  unsigned slot;
+  uint64_t seed[4];
+  unsigned job_ref;
+  uint64_t nonce;
+  C29Profile profile;
+  C29SearchCompletionGuard completion_guard;
+};
+
 struct C29State {
   sycl::device device;
   sycl::queue queue;
   C29Buffers buffers;
+  C29HostOutput outputs[2];
   std::shared_ptr<C29ResultState> result_state;
   std::vector<std::future<void>> search_futures;
+  // The previous graph, still trimming on the device while the host submits the next one (see c29()).
+  std::optional<C29PendingGraph> pending;
+  // Battlemage copies each graph's handoff to its host slot on this second queue (see trim.inc); empty elsewhere.
+  std::optional<sycl::queue> publish_queue;
+  unsigned next_slot = 0;
   // Serialize graph submission and buffer readback; an in-order queue does not serialize host callers.
   std::mutex mutex;
 
@@ -230,12 +299,23 @@ struct C29State {
                                         mom_in_order_properties(c29_profile_mode() == C29ProfileMode::device)),
         buffers(device) {
     result_state = std::make_shared<C29ResultState>();
+    if (!device.has(sycl::aspect::usm_host_allocations)) return;
+    for (C29HostOutput& output : outputs) {
+      output.count = UsmPtr<uint32_t>(sycl::malloc_host<uint32_t>(1, queue), queue);
+      output.edges = UsmPtr<sycl::uint2>(sycl::malloc_host<sycl::uint2>(c29_max_trimmed_edges(device), queue), queue);
+      if (!output.count || !output.edges) throw std::string("c29 host output allocation failed");
+    }
+    if (mom_is_bmg_g21(device))
+      publish_queue.emplace(queue.get_context(), device, mom_sycl_async_rethrow("c29"), sycl::property::queue::in_order{});
   }
 
   // Drain graph submissions before buffer destruction and join owned host searches before the
   // SYCL runtime can unload underneath their result-state owner.
   ~C29State() {
-    sycl_cleanup_noexcept("c29", [&] { queue.wait_and_throw(); });
+    sycl_cleanup_noexcept("c29", [&] {
+      queue.wait_and_throw();
+      if (publish_queue) publish_queue->wait_and_throw();
+    });
     search_futures.clear();
   }
 };

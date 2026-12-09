@@ -3,7 +3,9 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
 #include <limits>
+#include <memory>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -41,6 +43,163 @@ inline void reverse_path(std::vector<uint32_t>& parent, const std::vector<uint32
     parent[path[static_cast<size_t>(i)]] = kNoParent;
     parent[path[static_cast<size_t>(i + 1)]] = path[static_cast<size_t>(i)];
   }
+}
+
+// Remove every edge that has an endpoint of degree one, repeatedly, until none is left: what remains is the 2-core,
+// which holds every cycle. The GPU trimmer does the same one leaf layer per round; here it takes time linear in the
+// edge count whatever the depth of the trees, so the cycle search below it sees a few hundred edges.
+//
+// Each side's vertices live in an open-addressing table whose 12-byte entry carries the vertex's degree, the XOR of
+// its incident edge indices and the XOR of the slots of those edges' other ends: a vertex of degree one names its only
+// edge and that edge's other end without adjacency lists. The trimmer hands its edges over grouped by the low 12 or 14
+// bits of the first id, so the first side's slot follows those bits and one group's vertices stay within a few
+// kilobytes of the table; any other order is as correct, only slower. Everything else is a random access into tables
+// that outgrow the cache: the degree count requests each second-side line a fixed number of edges ahead, and the peel
+// runs several leaf chains in turn, so the line of a chain's next vertex arrives while the other chains move. Degrees
+// saturate at 255 and a saturated vertex is never peeled (keeping an edge is always safe). Inputs of 2^24 edges or
+// more are returned unpeeled.
+#if defined(__GNUC__) || defined(__clang__)
+#define MOM_C29_PREFETCH(address) __builtin_prefetch((address), 1)
+#else
+#define MOM_C29_PREFETCH(address) static_cast<void>(address)
+#endif
+// Working memory of peel_to_core(), reused by later calls: fresh pages for a few million edges cost a quarter more
+// than the peel itself.
+struct PeelScratch {
+  struct Vertex {
+    // state: degree << 24 | XOR of incident edge indices (0 = free slot, or a vertex whose every edge is gone);
+    // others: XOR of the slots of its edges' other ends.
+    uint32_t id, state, others;
+  };
+  std::unique_ptr<Vertex[]> table;
+  std::unique_ptr<uint64_t[]> dead;
+  size_t table_capacity = 0, dead_capacity = 0;
+};
+
+template <typename Edge> std::vector<Edge> peel_to_core(const std::vector<Edge>& edges, PeelScratch& scratch) {
+  using Vertex = PeelScratch::Vertex;
+  const size_t edge_count = edges.size();
+  if (edge_count < 2 || edge_count >= (size_t{1} << 24)) return edges;
+  constexpr uint32_t xor_mask = 0x00ffffffu, one = 1u << 24, saturated = 0xff000000u;
+  constexpr size_t ahead = 24;
+  constexpr uint32_t chains = 24;
+  const uint32_t slots = static_cast<uint32_t>(edge_count + edge_count / 2 + 16);
+  const size_t table_size = 2 * static_cast<size_t>(slots), dead_words = (edge_count + 63) / 64;
+  if (scratch.table_capacity < table_size) {
+    scratch.table.reset(new Vertex[table_size]);
+    scratch.table_capacity = table_size;
+  }
+  if (scratch.dead_capacity < dead_words) {
+    scratch.dead.reset(new uint64_t[dead_words]);
+    scratch.dead_capacity = dead_words;
+  }
+  Vertex* const table[2] = {scratch.table.get(), scratch.table.get() + slots};
+  uint64_t* const dead = scratch.dead.get();
+  std::memset(static_cast<void*>(table[0]), 0, table_size * sizeof(Vertex));
+  std::memset(dead, 0, dead_words * sizeof(uint64_t));
+  const auto home = [slots](const uint32_t side, const uint32_t id) {
+    uint32_t key;
+    if (side == 0) {
+      // Low 12 bits, then bits 12-13, then a hash of the rest: both bucket widths map a group to adjacent slots.
+      key = (id >> 14) * 0x9e3779b1u;
+      key = (id & 0xfffu) << 20 | ((id >> 12) & 3u) << 18 | key >> 14;
+    } else {
+      key = id;
+      key ^= key >> 16;
+      key *= 0x7feb352du;
+      key ^= key >> 15;
+      key *= 0x846ca68bu;
+      key ^= key >> 16;
+    }
+    return static_cast<uint32_t>((static_cast<uint64_t>(key) * slots) >> 32);
+  };
+  const auto claim = [&](const uint32_t side, uint32_t slot, const uint32_t id) {
+    while (table[side][slot].state != 0 && table[side][slot].id != id)
+      if (++slot == slots) slot = 0;
+    return slot;
+  };
+  // Count degrees.
+  uint32_t homes[ahead];
+  for (size_t index = 0; index < ahead && index < edge_count; ++index) {
+    homes[index] = home(1, edges[index].y());
+    MOM_C29_PREFETCH(&table[1][homes[index]]);
+  }
+  for (size_t index = 0; index < edge_count; ++index) {
+    const uint32_t home_b = homes[index % ahead];
+    if (index + ahead < edge_count) {
+      homes[index % ahead] = home(1, edges[index + ahead].y());
+      MOM_C29_PREFETCH(&table[1][homes[index % ahead]]);
+    }
+    const uint32_t id_a = edges[index].x(), id_b = edges[index].y();
+    const uint32_t slot_a = claim(0, home(0, id_a), id_a), slot_b = claim(1, home_b, id_b);
+    Vertex& a = table[0][slot_a];
+    Vertex& b = table[1][slot_b];
+    a.id = id_a;
+    b.id = id_b;
+    if (a.state < saturated) a.state = (a.state + one) ^ static_cast<uint32_t>(index);
+    if (b.state < saturated) b.state = (b.state + one) ^ static_cast<uint32_t>(index);
+    a.others ^= slot_b;
+    b.others ^= slot_a;
+  }
+  // Peel. Removing a leaf's edge takes one from the edge's other end; when that makes it a leaf, the chain goes on
+  // there. A scan of the tables starts the chains; every later leaf is made by a chain, which takes it at once. A step
+  // may find its vertex already empty: both ends of its edge were leaves and the scan took the other one too.
+  struct Step {
+    uint32_t side, slot, edge, from; // take `edge` (other end at slot `from`) from vertex `slot` of `side`
+  };
+  Step ring[chains];
+  uint32_t scan_side = 0, scan_slot = 0;
+  const auto take_leaf = [&](Vertex& leaf, const uint32_t side, const uint32_t slot, Step& step) {
+    const uint32_t edge = leaf.state & xor_mask;
+    leaf.state = 0;
+    dead[edge >> 6] |= uint64_t{1} << (edge & 63u);
+    step = {side ^ 1u, leaf.others, edge, slot};
+    MOM_C29_PREFETCH(&table[step.side][step.slot]);
+  };
+  // Start a chain at the scan's next leaf; false once both tables are scanned.
+  const auto start = [&](Step& step) {
+    for (; scan_side < 2; ++scan_side, scan_slot = 0) {
+      for (; scan_slot < slots; ++scan_slot) {
+        Vertex& leaf = table[scan_side][scan_slot];
+        if ((leaf.state & saturated) != one) continue;
+        take_leaf(leaf, scan_side, scan_slot++, step);
+        return true;
+      }
+    }
+    return false;
+  };
+  uint32_t running = 0;
+  while (running < chains && start(ring[running])) ++running;
+  for (uint32_t turn = 0; running != 0; turn = turn + 1 < running ? turn + 1 : 0) {
+    Step& step = ring[turn];
+    Vertex& vertex = table[step.side][step.slot];
+    if (vertex.state >= one && vertex.state < saturated) {
+      vertex.state = (vertex.state - one) ^ step.edge;
+      vertex.others ^= step.from;
+      if ((vertex.state & saturated) == one) {
+        take_leaf(vertex, step.side, step.slot, step);
+        continue;
+      }
+    }
+    if (!start(step)) { // no leaf left to start from: this chain ends
+      step = ring[--running];
+      if (turn >= running) turn = static_cast<uint32_t>(-1);
+    }
+  }
+  std::vector<Edge> core;
+  for (size_t word = 0; word < dead_words; ++word) {
+    const uint64_t alive = ~dead[word];
+    if (alive == 0) continue;
+    for (size_t index = word * 64; index < edge_count && index < word * 64 + 64; ++index)
+      if ((alive >> (index & 63u)) & 1u) core.push_back(edges[index]);
+  }
+  return core;
+}
+#undef MOM_C29_PREFETCH
+
+template <typename Edge> std::vector<Edge> peel_to_core(const std::vector<Edge>& edges) {
+  PeelScratch scratch;
+  return peel_to_core(edges, scratch);
 }
 
 // Find cycles with a dense parent forest while retaining baseline insertion and output order.

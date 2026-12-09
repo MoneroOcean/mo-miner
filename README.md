@@ -42,7 +42,7 @@ the GPUs on adjacent rows; the last column names the comparison source.
 
 | Algo / coin / pool      | GPU     | Linux               | Windows             | Reference / evidence           |
 | ----------------------- | ------- | ------------------- | ------------------- | ------------------------------ |
-| `c29` / TARI / MO       | B580    | 6.37 g/s (240%)     | 6.33 g/s (248%)     | BZMiner                        |
+| `c29` / TARI / MO       | B580    | 6.89 g/s (260%)     | 6.76 g/s (265%)     | BZMiner                        |
 |                         | A770    | 5.12 g/s (69%*)     | -                   | best peer*                     |
 |                         | 5060 Ti | 9.15 g/s (119%)     | 9.07 g/s (146%)     | BZMiner                        |
 |                         | 9060 XT | 7.52 g/s (107%)     | 7.39 g/s (112%)     | BZMiner                        |

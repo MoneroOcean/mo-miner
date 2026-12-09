@@ -53,6 +53,15 @@ const uint32_t trim_bucket_mask = trim_bucket_count - 1;
 // Two edges fewer keeps the byte stride at 16 times an odd number.
 const uint32_t trim_bucket_edges = (duck_edges_b >> (trim_bucket_bits - 12)) - 2u;
 const uint32_t trim_counter_words = 1u << (EDGE_BITS - trim_bucket_bits - 4);
+// Words between adjacent bucket counters: bucket b counts at buffer_i1 / buffer_i2[b * bucket_count_stride]. Battlemage
+// spaces them four words apart. Packed, sixteen counters share each 64-byte line and the B580 serializes their
+// fetch_adds: spacing raised its C29 rate from 6.71 to 6.81 g/s at 12 trim pairs (sixteen words did no better). Its
+// 16384 buckets then fill the MAX_INITIAL_INDEX_SIZE words of the index buffers exactly.
+#ifdef MOM_C29_INTEL
+const uint32_t bucket_count_stride = mom_is_bmg_g21(device) ? 4u : 1u;
+#else
+constexpr uint32_t bucket_count_stride = 1;
+#endif
 const bool cuda_gpu = mom_is_cuda(device), hip_gpu = mom_is_hip(device);
 const uint32_t trim_threads = intel_gpu ? 256u : hip_gpu ? 512u : COMPUTE_THREADS;
 const uint32_t round_no1_threads = COMPUTE_THREADS;
@@ -63,6 +72,7 @@ const uint32_t round_no1_threads = COMPUTE_THREADS;
 // the bucket's parking slot in local memory:
 //   tag word:  0 = empty, ~0 = held by a thread, otherwise v + 1 of the parked edge;
 //   data word: u of the parked edge, read or written only by the thread holding the tag.
+// Publish and clear the tag with exchanges. On SM 6.x a shared store can lose a race with an atomic exchange.
 // A thread that finds the slot held never waits (a lane spinning on another lane's progress can stall its whole warp or
 // wave); it writes its edge alone, padded with a zero edge. Edges still parked when the work group ends are flushed the
 // same way. A zero edge is a hole that every reader skips, as the all-zero edge is never stored. Intel gains nothing
@@ -82,6 +92,11 @@ const bool seed_parking = (cuda_gpu || hip_gpu) &&
 constexpr bool seed_two_pass = true;
 #else
 constexpr bool seed_two_pass = false;
+#endif
+#if defined(MOM_C29_INTEL)
+// Battlemage runs C29 at its power cap, where hashing energy is the rate: its first walk keeps the block's first 16
+// hashes in registers and the second resumes after them (Arc B580 Linux 6.27 -> 6.32 g/s). Alchemist is not measured.
+const bool seed_keep16 = mom_is_bmg_g21(device);
 #endif
 // The first trim round is store-bound in the same way on NVIDIA only; on AMD pairing costs what it
 // saves. Its holes need the larger buffer B (see C29Buffers).
@@ -105,7 +120,7 @@ const sycl::event seed_event = compute_queue.submit([&](sycl::handler& handler) 
     // Store two edges of bucket `bucket_id` (the second may be the zero edge) with one 16-byte store.
     const auto store_pair = [&](const uint32_t bucket_id, const uint32_t u0, const uint32_t v0, const uint32_t u1,
                                 const uint32_t v1) {
-      const uint32_t bucket_index = c29_global_atomic(acc_index_2, bucket_id).fetch_add(2);
+      const uint32_t bucket_index = c29_global_atomic(acc_index_2, bucket_id * bucket_count_stride).fetch_add(2);
       if (bucket_index + 1 < initial_bucket_edges) {
         const uint32_t a2_bucket = bucket_id - initial_a1_buckets;
         sycl::uint2* const slot = bucket_id < initial_a1_buckets
@@ -127,20 +142,21 @@ const sycl::event seed_event = compute_queue.submit([&](sycl::handler& handler) 
       const uint32_t low_mask = (1u << (initial_bucket_bits - 6)) - 1;
       const uint32_t bucket_id = ((edge_u & low_mask) << 6) | ((edge_u >> (initial_bucket_bits - 6)) & 63u);
       if (seed_parking) {
-        const uint32_t tag = local_atomic_ref(parking[2 * bucket_id]).exchange(0xffffffffu);
+        auto slot = local_atomic_ref(parking[2 * bucket_id]);
+        const uint32_t tag = slot.exchange(0xffffffffu, sycl::memory_order::acquire);
         if (tag == 0) { // empty: park this edge
           parking[2 * bucket_id + 1] = edge_u;
-          local_atomic_ref(parking[2 * bucket_id]).store(edge_v + 1);
+          slot.exchange(edge_v + 1, sycl::memory_order::release);
         } else if (tag == 0xffffffffu) { // held by another thread: do not wait
           store_pair(bucket_id, edge_u, edge_v, 0, 0);
         } else { // take the parked edge and write the pair
           const uint32_t parked_u = parking[2 * bucket_id + 1];
-          local_atomic_ref(parking[2 * bucket_id]).store(0);
+          slot.exchange(0, sycl::memory_order::release);
           store_pair(bucket_id, edge_u, edge_v, parked_u, tag - 1);
         }
         return;
       }
-      const uint32_t bucket_index = c29_global_atomic(acc_index_2, bucket_id).fetch_add(1);
+      const uint32_t bucket_index = c29_global_atomic(acc_index_2, bucket_id * bucket_count_stride).fetch_add(1);
       if (bucket_index < initial_bucket_edges) {
         if (bucket_id < initial_a1_buckets)
           acc_buffer_a1[bucket_id * initial_bucket_edges + bucket_index] = sycl::uint2(edge_u, edge_v);
@@ -158,6 +174,23 @@ const sycl::event seed_event = compute_queue.submit([&](sycl::handler& handler) 
         // (first for that last hash) keeps the 64 hashes out of thread-private memory.
         auto state = key;
         uint64_t hash_last = 0;
+#if defined(MOM_C29_INTEL)
+        if (seed_keep16) {
+          uint64_t first[16];
+#pragma unroll
+          for (uint32_t step = 0; step < 16u; step++) first[step] = state.hash<2, 4>(base_nonce + step);
+          const auto resume = state;
+          for (uint32_t step = 16u; step < EDGE_BLOCK_SIZE; step++) hash_last = state.hash<2, 4>(base_nonce + step);
+#pragma unroll
+          for (uint32_t step = 0; step < 16u; step++) place_edge(first[step] ^ hash_last);
+          state = resume;
+          for (uint32_t step = 16u; step < EDGE_BLOCK_SIZE; step++) {
+            const uint64_t hash = state.hash<2, 4>(base_nonce + step);
+            place_edge(step == EDGE_BLOCK_MASK ? hash_last : hash ^ hash_last);
+          }
+          continue;
+        }
+#endif
         for (uint32_t step = 0; step < EDGE_BLOCK_SIZE; step++) hash_last = state.hash<2, 4>(base_nonce + step);
         state = key;
         for (uint32_t step = 0; step < EDGE_BLOCK_SIZE; step++) {

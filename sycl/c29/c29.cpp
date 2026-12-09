@@ -5,9 +5,15 @@
 //
 // Performance/portability notes:
 // - Intel seed/trim profiles are dominated by bucket scatter atomics and repeated graph trimming.
-// - Intel uses 42 trim pairs and at most a 4 MiB handoff to the dense host cycle finder.
-//   Shallower trimming can overflow that capacity and lose proofs; 42 pairs is not a fundamental
-//   minimum. Portable builds retain 80 pairs and a 1 MiB handoff.
+// - Intel uses 42 trim pairs and at most a 4 MiB handoff to the host cycle finder; portable builds retain 80 pairs
+//   and a 1 MiB handoff. The host first leaf-peels the handoff to its 2-core in linear time (cycle.h), which the
+//   trimmer's rounds, one leaf layer each, cannot do for deep trees. An Arc B580 runs at its power cap, so it stops
+//   after 12 pairs (2.5 M edges, 32 MiB capacity): 1.1% faster than 20 pairs with the search running, and the peel
+//   of those edges takes 115-130 ms of one host thread per graph on a loaded i7-11700K (graph period 147 ms; 60-67 ms
+//   at 20 pairs, 13 ms at 42). Each graph's search runs on its own thread while the next graphs trim. When the host
+//   does not keep up (a CPU miner on the same cores, a slow CPU), Battlemage trims 42 pairs until it has caught up:
+//   with RandomX on the same cores about half the graphs go that way, and the host does about as much per graph as
+//   at 20 pairs.
 // - BZMiner 100.45 provides a controlled B580 reference: 2.62 g/s on Linux and 2.55 g/s on
 //   Windows (final five warmed samples, offline benchmark). Its Intel path explicitly rejects
 //   A770, whose comparison still uses the 7.40 g/s NVIDIA peer, not a proven hardware ceiling.
@@ -76,6 +82,16 @@ int c29(const unsigned job_ref, const unsigned c29_proof_size, const uint8_t* co
     std::lock_guard<std::mutex> state_lock(state.mutex);
     sycl::queue& compute_queue = state.queue;
     const std::shared_ptr<C29ResultState> result_state = state.result_state;
+    // Hand the queued graph to its cycle search: before a job change (so it still searches under its own job), and on
+    // a poll without input (the loop drains when it has no more graphs to give).
+    const auto finish_pending = [&] {
+      if (!state.pending) return;
+      std::optional<C29PendingGraph> graph(std::move(state.pending));
+      state.pending.reset();
+      finish_c29_graph(*graph, state.outputs[graph->slot], compute_queue, state.buffers, state.device, c29_proof_size,
+                       result_state, state.search_futures);
+    };
+    if (!input_size || (state.pending && state.pending->job_ref != job_ref)) finish_pending();
     c29_activate_job(result_state, job_ref);
 
     // Pop only this job's solution; another device/job may still own the other queue entries.
@@ -118,11 +134,66 @@ int c29(const unsigned job_ref, const unsigned c29_proof_size, const uint8_t* co
         handler.fill(acc_nonces, NUM_EDGES);
       });
 
-      // FluffyRecovery kernel - find nonces that generate solution edges
+      // FluffyRecovery kernel - find nonces that generate solution edges. Battlemage, which runs C29 at its power cap,
+      // walks each block once and keeps only its hashes' low halves, the u ids, in 64 registers. A 2^18-bit filter of
+      // the proof edges' low u bits in local memory flags the blocks that may hold a proof edge (about one in a
+      // hundred by chance), and only those are walked again for the exact compare. Arc B580: 50.4 -> 29.3 ms per
+      // recovery, +0.5% at 12 trim pairs.
+      using RecoveryLocalAtomic = sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::work_group,
+                                                   sycl::access::address_space::local_space>;
       const sycl::event recovery_event = compute_queue.submit([&](sycl::handler& handler) {
         sycl::accessor acc_edges{buffer_edges, handler, sycl::read_only};
         sycl::accessor acc_nonces{buffer_nonces, handler, sycl::read_write};
         sycl::local_accessor<uint32_t, 1> local_nonces{sycl::range<1>{c29_proof_size}, handler};
+#ifdef MOM_C29_INTEL
+        if (mom_is_bmg_g21(state.device)) {
+          constexpr uint32_t filter_bits = 18, filter_mask = (1u << filter_bits) - 1u, filter_words = 1u << (filter_bits - 5);
+          sycl::local_accessor<uint32_t, 1> filter{sycl::range<1>{filter_words}, handler};
+          handler.parallel_for(sycl::nd_range<1>(sycl::range<1>(2048 * 256), sycl::range<1>(256)),
+                               [=](sycl::nd_item<1> item) MOM_REQD_SG_16 MOM_SYCL_KERNEL_ARGS_RESTRICT {
+            const uint32_t gid = item.get_global_id(0);
+            const uint32_t lid = item.get_local_id(0);
+            if (lid < c29_proof_size) local_nonces[lid] = NUM_EDGES;
+            for (uint32_t word = lid; word < filter_words; word += 256u) filter[word] = 0;
+            item.barrier(sycl::access::fence_space::local_space);
+            if (lid < c29_proof_size) {
+              const uint32_t bit = static_cast<uint32_t>(acc_edges[lid]) & filter_mask;
+              RecoveryLocalAtomic(filter[bit >> 5]).fetch_or(1u << (bit & 31u));
+            }
+            item.barrier(sycl::access::fence_space::local_space);
+            for (uint32_t block = 0; block < 1024; block += EDGE_BLOCK_SIZE) {
+              const uint64_t base_nonce = gid * 1024 + block;
+              DeviceSipHash walk{k0, k1, k2, k3};
+              uint32_t low[EDGE_BLOCK_SIZE];
+              uint64_t last = 0;
+#pragma unroll
+              for (uint32_t s = 0; s < EDGE_BLOCK_SIZE; s++) {
+                last = walk.hash<2, 4>(base_nonce + s);
+                low[s] = static_cast<uint32_t>(last);
+              }
+              uint64_t hits = 0;
+#pragma unroll
+              for (uint32_t s = 0; s < EDGE_BLOCK_SIZE; s++) {
+                const uint32_t bit = (s == EDGE_BLOCK_MASK ? low[s] : low[s] ^ low[EDGE_BLOCK_MASK]) & filter_mask;
+                hits |= static_cast<uint64_t>((filter[bit >> 5] >> (bit & 31u)) & 1u) << s;
+              }
+              if (!hits) continue;
+              DeviceSipHash again{k0, k1, k2, k3};
+              for (uint32_t s = 0; s < EDGE_BLOCK_SIZE; s++) {
+                const uint64_t hash = again.hash<2, 4>(base_nonce + s);
+                if (!((hits >> s) & 1u)) continue;
+                const uint64_t lookup = s == EDGE_BLOCK_MASK ? last : hash ^ last;
+                const uint64_t edge_a = (lookup & EDGE_MASK) | ((lookup >> 32) & EDGE_MASK) << 32;
+                for (uint32_t idx = 0; idx < c29_proof_size; idx++)
+                  if (acc_edges[idx] == edge_a) RecoveryLocalAtomic(local_nonces[idx]).fetch_min(base_nonce + s);
+              }
+            }
+            item.barrier(sycl::access::fence_space::local_space);
+            if (lid < c29_proof_size) c29_global_atomic(acc_nonces, lid).fetch_min(local_nonces[lid]);
+          });
+          return;
+        }
+#endif
         handler.parallel_for(sycl::nd_range<1>(sycl::range<1>(2048 * 256), sycl::range<1>(256)),
                              [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
           const uint32_t gid = item.get_global_id(0);
@@ -148,10 +219,7 @@ int c29(const unsigned job_ref, const unsigned c29_proof_size, const uint8_t* co
 
               // U and V share a numeric range but are distinct graph sides.
               for (uint32_t idx = 0; idx < c29_proof_size; idx++) {
-                if (acc_edges[idx] == edge_a)
-                  sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::work_group,
-                                   sycl::access::address_space::local_space>(local_nonces[idx])
-                      .fetch_min(base_nonce + s);
+                if (acc_edges[idx] == edge_a) RecoveryLocalAtomic(local_nonces[idx]).fetch_min(base_nonce + s);
               }
             }
           }
@@ -205,8 +273,31 @@ int c29(const unsigned job_ref, const unsigned c29_proof_size, const uint8_t* co
         uint64_t k[4];
       };
       rx_blake2b(blake_output, 32, input, input_size);
-      start_new_c29_solution_search(k[0], k[1], k[2], k[3], job_ref, *pnonce, c29_proof_size, compute_queue,
-                                    state.buffers, result_state, state.search_futures);
+      // Queue this graph behind the previous one before reading the previous one's edges, so the device never waits
+      // for the host between graphs (Arc B580: about 6 ms per 156 ms graph). That needs host slots (see trim.inc).
+      // MOM_C29_PIPELINE=0 reads each graph before the next one is queued, for comparisons.
+      static const bool pipeline_requested = mom_env_flag("MOM_C29_PIPELINE").value_or(true);
+      const bool pipeline = pipeline_requested && state.outputs[0].count;
+      const unsigned slot = state.next_slot;
+      // The last graph's search has just started. Searches started before it that are still running mean the host
+      // takes longer than the device per graph (a slow CPU, or a CPU miner on the same cores): Battlemage then trims
+      // 20 pairs, or 42 with two behind, so the searches neither pile up nor grow, and returns to 12 once they caught
+      // up. This backlog is the spare-core test: it adjusts to whatever else runs on the host, and an idle-time gate
+      // would miss SMT contention (a CPU miner on every core leaves the siblings idle, yet a peel there slows both).
+      // With RandomX on the same two cores (2 or 4 threads) about half the graphs went deeper and C29 stayed above
+      // master's 20 pairs; at December 2026 pool prices the GPU gain of 12 pairs outweighs what the CPU miner loses.
+      const size_t running = std::count_if(state.search_futures.begin(), state.search_futures.end(), [](auto& search) {
+        return search.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+      });
+      const size_t searches_behind = running > 1 ? running - 1 : 0;
+      C29PendingGraph graph = submit_c29_graph(k[0], k[1], k[2], k[3], job_ref, *pnonce, c29_proof_size, compute_queue,
+                                               state.buffers, state.outputs[slot], slot,
+                                               state.publish_queue ? &*state.publish_queue : nullptr,
+                                               c29_trim_rounds(state.device, searches_behind), result_state);
+      state.next_slot ^= 1u;
+      finish_pending();
+      state.pending.emplace(std::move(graph));
+      if (!pipeline) finish_pending();
 
       return 0; // no immediate results
     } else {    // poll: -1 once every worker has drained, otherwise 0 (still searching)
