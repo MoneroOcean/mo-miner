@@ -5418,6 +5418,18 @@ int main(int argc, char** argv) {
       fs.rmSync(root, { recursive: true, force: true });
     });
 
+    test("the default worker receives the Octopus backend when the selected addon is missing", (t) => {
+      t.mock.method(fs, "existsSync", () => false);
+      const env = { MOM_GPU_BACKEND: "nvidia", MOM_NVIDIA_COMPUTE_CAPABILITY: "8.6" };
+      const fallback = policy.workerEnv("octopus", env, "linux");
+      assert.equal(fallback.MOM_OCTOPUS_SYCL_NATIVE, "1");
+      assert.equal(fallback.MOM_SYCL_COMPILER, undefined);
+      assert.equal(fallback.ONEAPI_DEVICE_SELECTOR, undefined);
+      assert.equal(policy.workerEnv("octopus", env, "linux", "sycl").MOM_OCTOPUS_SYCL_NATIVE, "0");
+      assert.throws(() => policy.workerEnv("octopus", { ...env, MOM_COMPILER_POLICY_STRICT: "1" }, "linux"),
+        /Missing dpcpp\/mom.node/);
+    });
+
     test("compiler workers select the backend matching their artifact", () => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-policy-"));
       for (const key of [ "oneapi", "dpcpp", "dpcpp-opencl", "acpp-hip" ]) {

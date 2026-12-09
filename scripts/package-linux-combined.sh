@@ -252,13 +252,19 @@ case "${MOM_GPU_BACKEND:-}" in
     ;;
   nvidia)
     capabilities=
+    uuid=
     if [ -z "${MOM_NVIDIA_COMPUTE_CAPABILITY:-}" ]; then
-      # The sentinel preserves trailing blank rows; a failed query must discard even valid stdout.
-      capabilities=$(timeout 2 nvidia-smi --query-gpu=compute_cap --format=csv,noheader,nounits 2>/dev/null && printf '.') || capabilities=
+      mask=${CUDA_VISIBLE_DEVICES:-}
+      if [ "${#mask}" -eq 40 ] && printf '%s\n' "$mask" | grep -Eq '^GPU-[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$'; then
+        uuid=$mask
+      fi
+      # A full UUID is a physical identity. Numeric masks use CUDA's independent enumeration order.
+      # The sentinel preserves trailing blank rows; a failed query discards even valid stdout.
+      capabilities=$(timeout 2 nvidia-smi ${uuid:+"--id=$uuid"} --query-gpu=compute_cap --format=csv,noheader,nounits 2>/dev/null && printf '.') || capabilities=
       capabilities=${capabilities%.}
     fi
     # Bootstrap runs before the JS policy can load a worker. Match its SM formats and unknown rules.
-    sm=$(printf '%s' "$capabilities" | awk '
+    sm=$(printf '%s' "$capabilities" | awk -v uuid="$uuid" '
       function parse(value, parts, major, result) {
         gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
         if (value !~ /^[1-9][0-9]*(\.[0-9])?$/) return 0
@@ -277,12 +283,16 @@ case "${MOM_GPU_BACKEND:-}" in
         else if (!minimum || value < minimum) minimum = value
       }
       END {
-        if (capability == "") printf "%.0f\n", unknown ? 0 : minimum + 0
+        if (capability == "") printf "%.0f\n", unknown || (uuid != "" && NR != 1) ? 0 : minimum + 0
       }
     ')
     if [ -n "${MOM_NVIDIA_COMPUTE_CAPABILITY:-}" ] && [ "$sm" -eq 0 ]; then
       echo "Invalid MOM_NVIDIA_COMPUTE_CAPABILITY" >&2
       exit 2
+    fi
+    if [ -n "$uuid" ] && [ "$sm" -gt 0 ]; then
+      # The standalone controller also needs this device's SM to select algorithm backends.
+      export MOM_NVIDIA_COMPUTE_CAPABILITY=$sm
     fi
     if [ "$sm" -lt 80 ]; then
       key=acpp-cuda; ACPP_VISIBILITY_MASK=cuda; export ACPP_VISIBILITY_MASK

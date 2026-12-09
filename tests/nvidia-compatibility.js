@@ -15,6 +15,7 @@ const { windowsCmdArgs } = require("../scripts/windows-command");
 /** @typedef {typeof import("../compiler-policy")} CompilerPolicy */
 /** @typedef {{command: string, args: string[], options: object}} QueryCall */
 /** @typedef {{status: number | null, stdout?: string, stderr?: string, error?: unknown}} SpawnFixture */
+/** @typedef {SpawnFixture | ((call: QueryCall) => SpawnFixture)} SpawnFixtureProvider */
 /** @typedef {{policy: CompilerPolicy, calls: QueryCall[]}} PolicyContext */
 
 test.describe("NVIDIA compatibility", { concurrency: false }, () => {
@@ -171,7 +172,7 @@ void* mock_dlsym(void*,const char*);
   /**
  * Load compiler-policy with its imported nvidia-smi boundary mocked. The module cache and
  * child_process binding are restored before returning the fresh module context.
- * @param {SpawnFixture} fixture
+ * @param {SpawnFixtureProvider} fixture
  * @returns {PolicyContext}
  */
   function loadPolicy(fixture) {
@@ -180,8 +181,10 @@ void* mock_dlsym(void*,const char*);
     const calls = [];
     delete require.cache[policyPath];
     childProcess.spawnSync = /** @type {typeof childProcess.spawnSync} */ ((command, args, options) => {
-      calls.push({ command, args: args ? [ ...args ] : [], options: options || {}});
-      return /** @type {ReturnType<typeof childProcess.spawnSync>} */ (fixture);
+      const call = { command, args: args ? [ ...args ] : [], options: options || {}};
+      calls.push(call);
+      const result = typeof fixture === "function" ? fixture(call) : fixture;
+      return /** @type {ReturnType<typeof childProcess.spawnSync>} */ (result);
     });
     try {
     /** @type {CompilerPolicy} */
@@ -387,6 +390,31 @@ void* mock_dlsym(void*,const char*);
         assert.equal(calls.length, 1);
         assert.equal(policy.nvidiaComputeCapability({ MOM_GPU_INDEX: "0",
           CUDA_VISIBLE_DEVICES: "1", MOM_NVIDIA_COMPUTE_CAPABILITY: "120" }), 120);
+        assert.equal(calls.length, 1);
+      }
+    });
+
+    test("full CUDA UUIDs identify and cache individual physical devices on a mixed rig", () => {
+      const first = "GPU-8932f937-d72c-4106-c12f-20bd9faed9f6";
+      const second = "GPU-12345678-9abc-def0-1234-567890abcdef";
+      const { policy, calls } = loadPolicy(({ args }) => ({
+        status: 0, stdout: args.includes(`--id=${first}`) ? "7.5" : args.includes(`--id=${second}`) ? "8.0" : "5.0\n7.5\n8.0",
+      }));
+      for (const mask of [ "1", "GPU-1234", first.toLowerCase(), first + "\n", `${first},${second}` ]) {
+        assert.equal(policy.nvidiaComputeCapability({ CUDA_VISIBLE_DEVICES: mask }), 50);
+      }
+      assert.equal(policy.nvidiaComputeCapability({ CUDA_VISIBLE_DEVICES: first }), 75);
+      assert.equal(policy.nvidiaComputeCapability({ CUDA_VISIBLE_DEVICES: second }), 80);
+      assert.equal(policy.nvidiaComputeCapability({ CUDA_VISIBLE_DEVICES: first }), 75);
+      assert.equal(calls.length, 3);
+    });
+
+    test("failed and ambiguous single-device queries stay unknown", () => {
+      const mask = { CUDA_VISIBLE_DEVICES: "GPU-8932f937-d72c-4106-c12f-20bd9faed9f6" };
+      for (const fixture of [{ status: 1, stdout: "7.0" }, { status: 0, stdout: "7.0\n8.0" }, { status: 0, stdout: "N/A" }]) {
+        const { policy, calls } = loadPolicy(fixture);
+        assert.equal(policy.nvidiaComputeCapability(mask), null);
+        assert.equal(policy.nvidiaComputeCapability(mask), null);
         assert.equal(calls.length, 1);
       }
     });
@@ -668,7 +696,7 @@ void* mock_dlsym(void*,const char*);
     });
   });
 
-  /** @typedef {{nativePath: string, selector: string, cudaVisible: string, hipVisible: string, gpuIndex: string, cudaOrder: string, acppMask: string, gpuBackend: string}} LauncherFields */
+  /** @typedef {{nativePath: string, selector: string, cudaVisible: string, hipVisible: string, gpuIndex: string, cudaOrder: string, acppMask: string, gpuBackend: string, nvidiaCapability: string}} LauncherFields */
   /** @typedef {{status: number | null, stdout: string, stderr: string, error: Error | undefined}} LauncherRun */
   /** @typedef {{root: string, bin: string, launcher: string}} LinuxLauncherFixture */
   /** @typedef {{line: string, expression: string}} WindowsBootstrap */
@@ -718,10 +746,15 @@ printf 'MOM_GPU_INDEX=%s\\n' "\${MOM_GPU_INDEX-}"
 printf 'CUDA_DEVICE_ORDER=%s\\n' "\${CUDA_DEVICE_ORDER-}"
 printf 'ACPP_VISIBILITY_MASK=%s\\n' "\${ACPP_VISIBILITY_MASK-}"
 printf 'MOM_GPU_BACKEND=%s\\n' "\${MOM_GPU_BACKEND-}"
+printf 'MOM_NVIDIA_COMPUTE_CAPABILITY=%s\\n' "\${MOM_NVIDIA_COMPUTE_CAPABILITY-}"
 `;
     const fakeNvidiaSmi = `#!/usr/bin/env sh
 if [ -n "\${FAKE_SMI_DELAY:-}" ]; then sleep "$FAKE_SMI_DELAY"; fi
-if [ "\${FAKE_SMI_OUTPUT+x}" = x ]; then printf '%s' "$FAKE_SMI_OUTPUT"; fi
+if [ -n "\${FAKE_SMI_UUID:-}" ] && [ "\${1:-}" = "--id=$FAKE_SMI_UUID" ]; then
+  printf '%s' "$FAKE_SMI_UUID_OUTPUT"
+elif [ "\${FAKE_SMI_OUTPUT+x}" = x ]; then
+  printf '%s' "$FAKE_SMI_OUTPUT"
+fi
 exit "\${FAKE_SMI_STATUS:-0}"
 `;
     const momBin = path.join(packageRoot, "mom-bin");
@@ -743,7 +776,7 @@ exit "\${FAKE_SMI_STATUS:-0}"
       "MOM_GPU_BACKEND", "MOM_GPU_INDEX", "MOM_NVIDIA_COMPUTE_CAPABILITY", "MOM_NATIVE_PATH",
       "MOM_NATIVE_PATH_LAUNCHER_DEFAULT", "MOM_RELEASE_RUNTIME_KEY", "ONEAPI_DEVICE_SELECTOR",
       "CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "ACPP_VISIBILITY_MASK", "FAKE_SMI_OUTPUT", "FAKE_SMI_STATUS",
-      "FAKE_SMI_DELAY",
+      "FAKE_SMI_DELAY", "FAKE_SMI_UUID", "FAKE_SMI_UUID_OUTPUT",
     ]) {
       delete env[key];
     }
@@ -776,7 +809,7 @@ exit "\${FAKE_SMI_STATUS:-0}"
     }
     assert.deepEqual([ ...fields.keys() ], [
       "MOM_NATIVE_PATH", "ONEAPI_DEVICE_SELECTOR", "CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES",
-      "MOM_GPU_INDEX", "CUDA_DEVICE_ORDER", "ACPP_VISIBILITY_MASK", "MOM_GPU_BACKEND",
+      "MOM_GPU_INDEX", "CUDA_DEVICE_ORDER", "ACPP_VISIBILITY_MASK", "MOM_GPU_BACKEND", "MOM_NVIDIA_COMPUTE_CAPABILITY",
     ]);
     return {
       nativePath: fields.get("MOM_NATIVE_PATH") || "",
@@ -787,6 +820,7 @@ exit "\${FAKE_SMI_STATUS:-0}"
       cudaOrder: fields.get("CUDA_DEVICE_ORDER") || "",
       acppMask: fields.get("ACPP_VISIBILITY_MASK") || "",
       gpuBackend: fields.get("MOM_GPU_BACKEND") || "",
+      nvidiaCapability: fields.get("MOM_NVIDIA_COMPUTE_CAPABILITY") || "",
     };
   }
 
@@ -944,6 +978,22 @@ exit "\${FAKE_SMI_STATUS:-0}"
       const explicitFields = launcherFields(explicitAddon);
       assert.equal(explicitFields.nativePath, "/explicit/mom.node");
       assert.equal(explicitFields.selector, "cuda:*");
+    });
+
+    test("Linux launcher forwards a UUID-selected SM and leaves numeric masks conservative", {
+      skip: process.platform === "win32" ? "Linux shell launcher requires POSIX /bin/sh" : false,
+    }, (t) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-nvidia-uuid-launcher-"));
+      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      const fixture = createLinuxLauncherFixture(root);
+      const uuid = "GPU-8932f937-d72c-4106-c12f-20bd9faed9f6";
+      const mixed = { FAKE_SMI_OUTPUT: "5.0\n7.5\n", FAKE_SMI_UUID: uuid, FAKE_SMI_UUID_OUTPUT: "7.5\n" };
+      const selected = launcherFields(runLinuxLauncher(fixture, { ...mixed, CUDA_VISIBLE_DEVICES: uuid }));
+      const numeric = launcherFields(runLinuxLauncher(fixture, { ...mixed, CUDA_VISIBLE_DEVICES: "1" }));
+      assertLauncherAddon(selected, "acpp-cuda", "selected physical SM75");
+      assert.equal(selected.nvidiaCapability, "75");
+      assertLauncherAddon(numeric, "acpp-cuda", "numeric mask retains system-wide minimum");
+      assert.equal(numeric.nvidiaCapability, "");
     });
 
     test("Linux emitted launcher preserves inherited vendor masks and isolates indices once", {

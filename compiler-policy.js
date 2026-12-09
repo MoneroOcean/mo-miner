@@ -37,8 +37,9 @@ const { isSafeIntegerAtLeast } = require("./helper/validate");
 const policyFile = path.join(__dirname, "GPU-CONFIG.md");
 /** @type {CompilerConfig | undefined} */
 let cached;
-/** @type {(number | null)[] | undefined} */
-let cachedNvidiaSms;
+/** @type {Map<string, number | null>} */
+const cachedNvidiaCapabilities = new Map();
+const nvidiaGpuUuidPattern = /^GPU-[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}$/;
 const legacyNvidiaPortableAlgos = new Set([ "cn/gpu", "pearlhash", "octopus", "nexapow" ]);
 const genericBackends = new Set([ "sycl", "sycl-opencl", "sycl-l0" ]);
 const adaptiveCppBackends = new Set([ "auto", "sycl", "sycl-native", "native" ]);
@@ -256,8 +257,8 @@ function parseNvidiaSm(value) {
   return Number.isSafeInteger(sm) && sm > 0 ? sm : null;
 }
 
-// The lowest compute capability among NVIDIA GPUs (an override env var, the native core's driver
-// query, or nvidia-smi), cached per process; null when unknown.
+// NVIDIA capability comes from an override, a native physical-device minimum, a UUID-specific
+// nvidia-smi query, or the system-wide nvidia-smi minimum; null when the result is unknown.
 /** @param {NodeJS.ProcessEnv} [env] @returns {number | null} */
 function nvidiaComputeCapability(env = process.env) {
   gpuIndex(env);
@@ -266,27 +267,33 @@ function nvidiaComputeCapability(env = process.env) {
     if (sm === null) { throw new Error("Invalid MOM_NVIDIA_COMPUTE_CAPABILITY"); }
     return sm;
   }
-  if (cachedNvidiaSms === undefined) {
-    if (globalThis.__momNativeCore) {
-      // Standalone builds query the system driver, never an external utility. Missing native
-      // metadata stays unknown rather than falling through to an unavailable process API.
-      const values = globalThis.__momNativeCore.nvidiaComputeCapabilities?.();
-      cachedNvidiaSms = Array.isArray(values) ? values.map(parseNvidiaSm) : [];
-    } else {
-      const result = spawnSync("nvidia-smi",
-        [ "--query-gpu=compute_cap", "--format=csv,noheader,nounits" ],
-        { encoding: "utf8", timeout: 2000, windowsHide: true });
-      if (!result.error && result.status === 0 && typeof result.stdout === "string") {
-        const output = result.stdout.replace(/\r?\n$/, "");
-        cachedNvidiaSms = output === "" ? [] : output.split(/\r?\n/).map(parseNvidiaSm);
-      } else {
-        cachedNvidiaSms = [];
-      }
+  const nativeCore = globalThis.__momNativeCore;
+  const mask = env["CUDA_VISIBLE_DEVICES"];
+  const uuid = !nativeCore && typeof mask === "string" && mask.length === 40 && nvidiaGpuUuidPattern.test(mask) ? mask : "";
+  const key = nativeCore ? "native" : uuid;
+  const cachedSm = cachedNvidiaCapabilities.get(key);
+  if (cachedSm !== undefined) { return cachedSm; }
+
+  /** @type {unknown[]} */
+  let rows = [];
+  if (nativeCore) {
+    // Standalone metadata enumerates physical devices. The Linux launcher supplies a UUID-specific override.
+    const values = nativeCore.nvidiaComputeCapabilities?.();
+    if (Array.isArray(values)) { rows = values; }
+  } else {
+    const args = [ "--query-gpu=compute_cap", "--format=csv,noheader,nounits" ];
+    if (uuid) { args.unshift(`--id=${uuid}`); }
+    const result = spawnSync("nvidia-smi", args, { encoding: "utf8", timeout: 2000, windowsHide: true });
+    if (!result.error && result.status === 0 && typeof result.stdout === "string") {
+      rows = result.stdout.replace(/\r?\n$/, "").split(/\r?\n/);
     }
   }
-  // NVML/nvidia-smi rows are physical devices, not CUDA-visible ordinals. Their conservative minimum
-  // remains safe under inherited visibility masks and CUDA's independent enumeration order.
-  return cachedNvidiaSms.length && cachedNvidiaSms.every((sm) => sm !== null) ? Math.min(...cachedNvidiaSms) : null;
+  // A physical UUID identifies one card. Other masks can reorder devices, so use the lowest known-safe SM.
+  const sms = rows.map(parseNvidiaSm);
+  const capability = sms.length && (!uuid || sms.length === 1) && sms.every((sm) => sm !== null)
+    ? Math.min(...sms) : null;
+  cachedNvidiaCapabilities.set(key, capability);
+  return capability;
 }
 
 const validBackends = new Set([ "auto", "sycl", "sycl-opencl", "sycl-l0", "sycl-native", "native" ]);
@@ -487,7 +494,7 @@ function workerEnv(algo, env = process.env, platform = process.platform, request
       const capability = sm === null ? "unknown NVIDIA compute capability" : `NVIDIA compute capability SM${sm}`;
       throw new Error(`${missing}: ${capability} cannot use the SM80-only default worker`);
     }
-    return deviceEnv;
+    return kernelWorkerEnv(algo, gpu, null, backend, env, platform);
   }
   const libDir = path.dirname(addon);
   /** @type {NodeJS.ProcessEnv} */
@@ -558,12 +565,14 @@ function runtimeSearchPathEnv(libDir, key, gpu, platform, env) {
 
 /** Kernel/device selection is shared by static workers and Engineering addons; it must not
  * depend on finding an application library on disk.
- * @param {string} algo @param {string} gpu @param {string} key @param {string} backend @param {NodeJS.ProcessEnv} env */
+ * @param {string} algo @param {string} gpu @param {string | null} key @param {string} backend @param {NodeJS.ProcessEnv} env */
 function kernelWorkerEnv(algo, gpu, key, backend, env, platform = process.platform) {
   /** @type {NodeJS.ProcessEnv} */
   const result = vendorDeviceEnv(env);
   const syclNativeVariable = syclNativeVariables[algo];
   if (syclNativeVariable) { result[syclNativeVariable] = backend === "sycl-native" ? "1" : "0"; }
+  // A launcher fallback still uses the requested kernel, but its compiler is unknown.
+  if (key === null) { return result; }
   const index = gpuIndex({ ...env, ...result });
   // Select only the matching backend; an ACPP CUDA image must not be sent through llvm-spirv.
   const acppTarget = adaptiveCppTargets[key];

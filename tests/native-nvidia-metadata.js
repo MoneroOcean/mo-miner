@@ -38,7 +38,8 @@ test.describe("Native NVIDIA policy without an external utility", () => {
     assert.equal(result.status, 0, result.error?.message || result.stderr);
   }
   test("mixed physical capabilities retain the conservative minimum despite visibility/index masks", () => {
-    run("global.__momNativeCore={nvidiaComputeCapabilities:()=>[120,70]};assert.equal(policy.nvidiaComputeCapability({CUDA_VISIBLE_DEVICES:'0',MOM_GPU_INDEX:'1'}),70);");
+    run("global.__momNativeCore={nvidiaComputeCapabilities:()=>[120,70]};assert.equal(policy.nvidiaComputeCapability({CUDA_VISIBLE_DEVICES:'0',MOM_GPU_INDEX:'1'}),70);" +
+      "assert.equal(policy.nvidiaComputeCapability({CUDA_VISIBLE_DEVICES:'GPU-8932f937-d72c-4106-c12f-20bd9faed9f6'}),70);");
   });
   test("native capability queries are cached once per process", () => {
     run("let calls=0;global.__momNativeCore={nvidiaComputeCapabilities:()=>{calls++;return [120]}};assert.equal(policy.nvidiaComputeCapability({}),120);assert.equal(policy.nvidiaComputeCapability({}),120);assert.equal(calls,1);");
