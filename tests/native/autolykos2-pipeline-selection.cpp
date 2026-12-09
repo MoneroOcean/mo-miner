@@ -1,14 +1,68 @@
-// Compile against the actual selector extracted from state.inc, without loading a GPU runtime.
+// Exercise the actual admission and selection code without loading a GPU runtime.
 #include <cassert>
 #include <cmath>
-#include <cstdio>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <initializer_list>
 #include <limits>
+#include <optional>
 
 #include "autolykos2-pipeline-selector.inc"
+#include "mom_env_flag.inc"
+
+namespace sycl {
+struct device {
+  int sm;
+  bool bmg_g21 = false;
+};
+} // namespace sycl
+
+namespace mom::nvidia {
+inline int compute_capability(const sycl::device& dev) { return dev.sm; }
+} // namespace mom::nvidia
+
+inline bool mom_is_bmg_g21(const sycl::device& dev) { return dev.bmg_g21; }
+
+#include "autolykos2-fused-policy.inc"
+
+static void check_fused_search() {
+  constexpr char env[] = "MOM_AUTOLYKOS2_FUSED";
+  assert(unsetenv(env) == 0);
+  assert(!fused_search_device({0}));
+  assert(!fused_search_device({60}));
+  assert(!fused_search_device({72}));
+#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  assert(fused_search_device({80}));
+  assert(!fused_search_device({0, true}));
+#if defined(__linux__)
+  assert(fused_search_device({61}));
+  assert(fused_search_device({75}));
+#else
+  assert(!fused_search_device({61}));
+  assert(!fused_search_device({75}));
+#endif
+#else
+  assert(!fused_search_device({80}));
+  assert(fused_search_device({0, true}));
+#endif
+#if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  assert(fused_search_device({70}));
+#else
+  assert(!fused_search_device({70}));
+#endif
+  assert(setenv(env, "off", 1) == 0);
+  assert(!fused_search_device({70}));
+  assert(!fused_search_device({80}));
+  assert(!fused_search_device({0, true}));
+  assert(setenv(env, "1", 1) == 0);
+  assert(!fused_search_device({72}));
+  assert(unsetenv(env) == 0);
+}
 
 int main() {
+  check_fused_search();
   using Selector = AutolykosPipelineSelection;
   assert(Selector::eligible(true, true, false, false, false));
   assert(!Selector::eligible(false, true, false, false, false));
@@ -56,15 +110,15 @@ int main() {
     state.observe(invalid);
     assert(state.phase == 3 && state.split_us == 100 && state.mono_us == 0);
   }
-  state = {};
-  for (unsigned i = 0; i < 5; ++i) {
-    select(state);
-    state.observe(i == 2 ? std::numeric_limits<double>::max() : 1);
+  // A JIT stall on either measured split dispatch must leave the warm dispatch usable.
+  for (const unsigned cold : {2u, 5u}) {
+    state = {};
+    for (unsigned i = 0; i < 6; ++i) {
+      select(state);
+      state.observe(i == cold ? std::numeric_limits<double>::max() : order[i] ? 80 : 100);
+    }
+    assert(state.phase == 6 && select(state));
+    assert(state.split_us == 80 && state.mono_us == 100);
   }
-  assert(state.phase == 5);
-  state.observe(std::numeric_limits<double>::max());
-  assert(state.phase == 5); // Finite individual samples may still overflow the accumulated total.
-  state.observe(1);
-  assert(state.phase == 6);
   return 0;
 }

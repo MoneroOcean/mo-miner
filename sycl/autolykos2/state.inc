@@ -29,14 +29,14 @@ struct AutolykosPipelineSelection {
   void observe(const double elapsed_us) {
     if (phase >= 6 || !std::isfinite(elapsed_us) || elapsed_us <= 0) return;
     if (phase >= 2) {
-      double& total = phase == 2 || phase == 5 ? split_us : mono_us;
-      if (!std::isfinite(total + elapsed_us)) return;
-      total += elapsed_us;
+      // A first-use JIT compilation can fall inside either timed pair. Use its faster completed dispatch.
+      double& best = phase == 2 || phase == 5 ? split_us : mono_us;
+      if (best == 0 || elapsed_us < best) best = elapsed_us;
     }
     if (++phase == 6) {
       monolithic = mono_us <= split_us / 1.05;
       std::fprintf(stderr, "Autolykos2: selected %s pipeline (split %.2f, monolithic %.2f MH/s)\n",
-                   monolithic ? "monolithic" : "split", 2.0 * intensity / split_us, 2.0 * intensity / mono_us);
+                   monolithic ? "monolithic" : "split", intensity / split_us, intensity / mono_us);
     }
   }
 };
@@ -53,6 +53,7 @@ struct State {
   uint32_t table_height = UINT32_MAX, table_n = 0, table_cap_n = 0;
   uint32_t bhashes_cap = 0;
   bool subgroup_coop_verified = false;
+  const bool fused_search = fused_search_device(device);
   unsigned workgroup, prehash_workgroup;
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   AutolykosPipelineSelection pipeline_selection;
@@ -125,6 +126,22 @@ struct State {
   // footprint and turns every random table row into one contiguous 32-byte subgroup transaction.
   // gpu-tuning.js search_mode writes MOM_AUTOLYKOS2_SUBGROUP_COOP; it defaults on.
   static bool autolykos_subgroup_coop() { return mom_env_flag("MOM_AUTOLYKOS2_SUBGROUP_COOP").value_or(true); }
+  // AdaptiveCpp CUDA samples the table-backed fused and monolithic pipelines.
+  static bool fused_search_device(const sycl::device& dev) {
+#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    const int sm = mom::nvidia::compute_capability(dev);
+    bool supported = sm >= 80;
+#if defined(__linux__)
+    supported = supported || sm == 61 || sm == 75;
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    supported = supported || sm == 70;
+#endif
+#endif
+    return supported && mom_env_flag("MOM_AUTOLYKOS2_FUSED").value_or(true);
+#else
+    return mom_is_bmg_g21(dev) && mom_env_flag("MOM_AUTOLYKOS2_FUSED").value_or(true);
+#endif
+  }
 
   // Diagnostic opt-in: cross-check one scalar/cooperative search per state.
   static bool autolykos_subgroup_coop_verify() {

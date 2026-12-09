@@ -6785,7 +6785,7 @@ error });
         });
     });
 
-    test("Autolykos CUDA pipeline selection preserves batches, overrides, and noise margins", {
+    test("Autolykos fused search admission and CUDA pipeline selection preserve overrides and fallback", {
       skip: process.platform === "win32" ? "requires a POSIX host C++ compiler" : false,
     }, (t) => {
       const state = readSyclSource(path.join(__dirname, "../sycl/autolykos2/state.inc"));
@@ -6793,13 +6793,22 @@ error });
       t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
       fs.writeFileSync(path.join(fixture, "autolykos2-pipeline-selector.inc"),
         extractCppBlock(state, "struct AutolykosPipelineSelection {") + ";\n");
-      const executable = path.join(fixture, "selector");
-      const compiled = spawnSync("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
-        "-pedantic", "-I" + fixture, path.join(__dirname, "native/autolykos2-pipeline-selection.cpp"),
-        "-o", executable ], { encoding: "utf8" });
-      assert.equal(compiled.error, undefined);
-      assert.equal(compiled.status, 0, compiled.stderr);
-      spawnOk(executable, [], { encoding: "utf8", timeout: FIXTURE_RUN_TIMEOUT });
+      fs.writeFileSync(path.join(fixture, "autolykos2-fused-policy.inc"),
+        extractCppBlock(state, "  static bool fused_search_device(") + "\n");
+      writeEnvFlagParser(fixture);
+      for (const [ name, flags ] of Object.entries({
+        "linux-acpp-cuda": [ "-D__linux__", "-DMOM_SYCL_ADAPTIVECPP_CUDA" ],
+        "linux-dpcpp-cuda": [ "-D__linux__", "-DMOM_SYCL_HAS_CUDA" ],
+        "other-acpp-cuda": [ "-U__linux__", "-DMOM_SYCL_ADAPTIVECPP_CUDA" ],
+        "other-dpcpp-cuda": [ "-U__linux__", "-DMOM_SYCL_HAS_CUDA" ],
+        "non-cuda": [],
+      })) {
+        const executable = path.join(fixture, name);
+        spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic", ...flags,
+          "-I" + fixture, path.join(__dirname, "native/autolykos2-pipeline-selection.cpp"), "-o", executable ],
+        { encoding: "utf8" });
+        spawnOk(executable, [], { encoding: "utf8", timeout: FIXTURE_RUN_TIMEOUT });
+      }
     });
 
     test("Autolykos register-only index hash equals the byte-wise reference", {

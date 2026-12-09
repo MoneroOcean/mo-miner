@@ -90,9 +90,9 @@ the GPUs on adjacent rows; the last column names the comparison source.
 |                         | A770    | 66.41 Sol/s (100%*) | -                   | lolMiner*                      |
 |                         | 5060 Ti | 86.44 Sol/s (80%)   | 86.32 Sol/s (80%)   | miniZ                          |
 |                         | 9060 XT | 72.81 Sol/s (87%)   | 71.16 Sol/s (86%)   | lolMiner                       |
-| `autolykos2` / ERG / MO | B580    | 39.90 MH/s (98%)    | 40.67 MH/s (107%)   | BZMiner                        |
+| `autolykos2` / ERG / MO | B580    | 53.63 MH/s (132%)   | 53.51 MH/s (141%)   | BZMiner                        |
 |                         | A770    | 26.93 MH/s (99%*)   | -                   | SRBMiner*                      |
-|                         | 5060 Ti | 107.26 MH/s (89%)   | 106.95 MH/s (89%)   | BZMiner                        |
+|                         | 5060 Ti | 116.34 MH/s (97%)   | 115.65 MH/s (97%)   | BZMiner                        |
 |                         | 9060 XT | 36.96 MH/s (99%)    | 37.30 MH/s (97%)    | lolMiner / BZMiner             |
 | `cn/gpu` / RYO / MO     | B580    | 2.94 KH/s (107%)    | 2.92 KH/s (107%)    | SRBMiner                       |
 |                         | A770    | 2.41 KH/s (106%*)   | -                   | SRBMiner*                      |
