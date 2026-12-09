@@ -992,9 +992,11 @@ public:
       return enabled_;
     }
     const uint64_t memory = device.get_info<sycl::info::device::global_mem_size>();
-    if (memory < (uint64_t{5} << 30)) {
+    // The 5-GiB card class, with the 256-MiB slack of automatic admission (card_class_reserved, sycl/intensity.inc),
+    // so every card offered NexaPoW automatically takes this route.
+    if (memory + (uint64_t{256} << 20) < (uint64_t{5} << 30)) {
       checked_ = true;
-      error_ = "the staged SYCL table requires at least 5 GiB of device memory";
+      error_ = "the staged SYCL table requires a 5 GiB card";
       if (reason) *reason = error_;
       return false;
     }

@@ -169,8 +169,7 @@ int octopus(unsigned, uint32_t height, const uint8_t* input, unsigned input_size
     const auto validation_failure =
         mom_octopus::test_path_failure(is_test && mom_env_flag("MOM_OCTOPUS_TEST_FULL_DAG").value_or(false),
                                        state.full_dag, prove_native, native_supported, searched);
-    if (validation_failure == mom_octopus::TestPathFailure::full_dag)
-      throw std::string("Octopus full-DAG validation could not run");
+    if (validation_failure == mom_octopus::TestPathFailure::full_dag) throw state.full_dag_refusal();
     if (validation_failure == mom_octopus::TestPathFailure::native)
       throw std::string("Octopus SYCL-native full-DAG validation could not run");
     if (!searched && state.full_dag) {

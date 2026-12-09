@@ -1837,6 +1837,53 @@ test.describe("Compiler policy and GPU contracts", { concurrency: false }, () =>
       await assert.rejects(run(fixture, true), /timed out in phase test/);
     });
 
+    test("card-class memory floors admit a card whose driver keeps part of its nominal memory", {
+      skip: process.platform === "win32",
+    }, (t) => {
+      const intensity = fs.readFileSync(path.join(__dirname, "../sycl/intensity.inc"), "utf8");
+      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-card-class-"));
+      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const source = path.join(fixture, "card_class.cpp"), executable = path.join(fixture, "card_class");
+      // Reported sizes: CUDA on an 8 GB RTX 3060 Ti (Salad WSL2), deviceQuery's 8 GB RTX 2070, 6 GB RTX 2060 and
+      // 4 GB GTX 1650 rows, and a card a whole class below. Datasets and floors are the discovery calls' values.
+      fs.writeFileSync(source, `#include <cstdint>
+#include <cstdio>
+constexpr uint64_t MiB = 1ULL << 20, GiB = 1ULL << 30;
+struct PowDeviceProfile { unsigned compute_units; uint64_t global_mem, max_alloc; };
+${extractCppBlock(intensity, "static constexpr uint64_t card_class_reserved =").split("\n")[0]}
+${extractCppBlock(intensity, "static bool pow_card_class_admits(")}
+${extractCppBlock(intensity, "static bool pow_memory_admits(")}
+static bool admits(uint64_t bytes, uint64_t dataset, uint64_t floor) { return pow_memory_admits({1, bytes, bytes}, false, dataset, floor); }
+int main() {
+  int failed = 0;
+  failed += !admits(8589279232ULL, 1856 * MiB, 8 * GiB);    // zelhash, 8 GB RTX 3060 Ti
+  failed += !admits(8163426304ULL, 3000 * MiB, 8 * GiB);    // actual RTX 2060 SUPER CUDA capacity
+  failed += !admits(8187609088ULL, 3000 * MiB, 8 * GiB);    // CUDA reports 7808.3 MiB on an 8 GB RTX 4060 Ti
+  failed += admits(8187609088ULL, 8960 * MiB, 6 * GiB);     // Octopus still needs its actual DAG and reserve
+  failed += !admits(8370061312ULL, 3000 * MiB, 8 * GiB);    // beamhash3, 8 GB RTX 2070
+  failed += !admits(6223495168ULL, 5 * GiB, 6 * GiB);       // meowpow, 6 GB RTX 2060
+  failed += admits(6223495168ULL, 5888 * MiB, 6 * GiB);     // kawpow's 5.6-GiB DAG does not fit it
+  failed += admits(8589279232ULL, 8960 * MiB, 6 * GiB);     // nor octopus's 8.5-GiB DAG an 8 GB card
+  failed += !admits(12629049344ULL, 8960 * MiB, 6 * GiB);   // a 12 GB RTX 3060 holds it
+  failed += !admits(4100980736ULL, 906 * MiB, 4 * GiB);     // zhash, 4 GB GTX 1650
+  failed += pow_card_class_admits(4100980736ULL, 5 * GiB);   // nexapow's staged route: not a 4 GB card
+  failed += !pow_card_class_admits(6223495168ULL, 5 * GiB);  // a 6 GB RTX 2060
+  failed += admits(4100980736ULL, 4300 * MiB, 5 * GiB);     // etchash's DAG does not fit a 4 GB card
+  failed += admits(7 * GiB + 512 * MiB, 1856 * MiB, 8 * GiB); // a class below
+  failed += admits(6 * GiB, 5 * GiB + 512 * MiB + 1, 5 * GiB); // the dataset keeps its full headroom
+  failed += pow_memory_admits({1, 16 * GiB, 4 * GiB}, false, 5 * GiB, 6 * GiB);  // conservative max_alloc
+  failed += !pow_memory_admits({1, 16 * GiB, 4 * GiB}, true, 5 * GiB, 6 * GiB);  // trusted physical memory
+  std::printf("%d\\n", failed);
+  return failed;
+}
+`);
+      const built = spawnSync(process.env["CXX"] || "c++", [ "-std=c++17", "-Wall", "-Wextra", "-Werror", source, "-o", executable ],
+        { encoding: "utf8", timeout: 30000 });
+      assert.equal(built.status, 0, built.stderr);
+      const ran = spawnSync(executable, [], { encoding: "utf8", timeout: 5000 });
+      assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    });
+
     test("PearlHash AMD discovery keeps the ordinary profile when capacity metadata throws", {
       skip: process.platform === "win32",
     }, (t) => {

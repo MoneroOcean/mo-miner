@@ -414,7 +414,12 @@ private:
     const auto device = queue_.get_device();
     const std::uint64_t required =
         Arena::arena_bytes + 7ull * count_stride * sizeof(std::uint32_t) + 512ull * 1024ull * 1024ull;
-    if (!mom_has_usm_device(device) || device.get_info<sycl::info::device::global_mem_size>() < required ||
+    // An explicit device too small for the arena (automatic tuning never offers one): name the shortfall.
+    const uint64_t mib = 1ull << 20, memory = device.get_info<sycl::info::device::global_mem_size>();
+    if (memory < required)
+      throw std::runtime_error("Equihash(192,7) needs " + std::to_string((required + mib - 1) / mib) +
+                               " MiB of device memory; this GPU has " + std::to_string(memory / mib) + " MiB");
+    if (!mom_has_usm_device(device) ||
         device.get_info<sycl::info::device::max_work_group_size>() < Root::collision_work_group ||
         device.get_info<sycl::info::device::local_mem_size>() < Layout::local_memory_bytes)
       throw std::runtime_error("Equihash(192,7) direct arena is unsupported on this device");

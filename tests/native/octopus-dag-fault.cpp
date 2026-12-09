@@ -138,6 +138,7 @@ public:
   std::array<uint8_t, HASH_LEN> target_copy{};
   std::mutex mutex;
 
+  std::string full_dag_refusal() const { return "Octopus full-DAG validation could not run"; }
   bool wants_full_dag() const {
     ++counts.queries;
     if (mode == 10) inject();

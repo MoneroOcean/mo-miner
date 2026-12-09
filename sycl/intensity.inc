@@ -21,16 +21,27 @@ static PowDeviceProfile pow_device_profile(const sycl::device& dev) {
           dev.get_info<sycl::info::device::global_mem_size>(), dev.get_info<sycl::info::device::max_mem_alloc_size>()};
 }
 
+// CUDA reports 7785.25 MiB on an 8 GB RTX 2060 SUPER and 7808.3 MiB on a 4060 Ti. Allow for the
+// driver reservation in nominal card classes. Dataset allocations must still fit with full runtime headroom.
+static constexpr uint64_t card_class_reserved = 448ULL * MiB;
+static bool pow_card_class_admits(const uint64_t global_mem, const uint64_t min_global_mem) {
+  return global_mem >= min_global_mem || min_global_mem - global_mem <= card_class_reserved;
+}
+static bool pow_memory_admits(const PowDeviceProfile& profile, const bool trust_physical, const uint64_t dataset_bytes,
+                              const uint64_t min_global_mem) {
+  const uint64_t reserve = 512ULL * MiB; // headroom for runtime/scratch allocations
+  return (trust_physical || profile.max_alloc >= dataset_bytes) && profile.global_mem >= dataset_bytes + reserve &&
+         pow_card_class_admits(profile.global_mem, min_global_mem);
+}
+
 // Admit dataset memory plus runtime headroom, accounting for backends with conservative max_alloc.
 static bool pow_has_dataset_memory(const sycl::device& dev, const uint64_t dataset_bytes,
                                    const uint64_t min_global_mem) {
-  const PowDeviceProfile profile = pow_device_profile(dev);
-  const uint64_t reserve = 512ULL * MiB; // headroom for runtime/scratch allocations
   // DPC++'s HIP adapter reports a 4 GiB max allocation on this Windows/Linux ROCm stack even though
   // hipMalloc and SYCL USM successfully allocate the 4.3--5 GiB datasets on a 16 GiB card. Trust the
   // physical-memory check for HIP; explicit etchash/KawPow vector and benchmark runs exercise it.
-  return (mom_is_hip(dev) || sycl_is_level_zero_gpu(dev) || profile.max_alloc >= dataset_bytes) &&
-         profile.global_mem >= std::max(min_global_mem, dataset_bytes + reserve);
+  return pow_memory_admits(pow_device_profile(dev), mom_is_hip(dev) || sycl_is_level_zero_gpu(dev), dataset_bytes,
+                           min_global_mem);
 }
 
 // Resolve launch size and explicit batch overrides before applying the shared capacity heuristic. `allowed` must be the
@@ -265,10 +276,12 @@ static unsigned xelishashv3_intensity(const sycl::device& dev) {
 
 // Keep the measured Level Zero occupancy knee; size other defaults by available device memory.
 static unsigned nexapow_intensity(const sycl::device& dev) {
-  if (!mom_has_usm_device(dev)) return 0;
+  const uint64_t memory = dev.get_info<sycl::info::device::global_mem_size>();
+  // Below the 5-GiB class the staged route's gate (sycl/nexapow/sycl-pipeline.inc) leaves only the monolithic
+  // fallback, about 200 KH/s on an RTX 3050 Ti Laptop 4 GB: not offered automatically; an explicit device runs it.
+  if (!mom_has_usm_device(dev) || !pow_card_class_admits(memory, 5 * GiB)) return 0;
   const unsigned override = parse_pow_intensity_override(1, "MOM_NEXAPOW_INTENSITY");
   if (override) return override;
-  const uint64_t memory = dev.get_info<sycl::info::device::global_mem_size>();
   // The portable Level Zero path is compute-bound in its two fixed-base curve kernels. On the
   // 12-GiB B580, 2^21 is fully occupied and slightly faster than 2^22 through 2^24 while also
   // reducing transient allocations. Keep the larger batches for the separately measured backends.

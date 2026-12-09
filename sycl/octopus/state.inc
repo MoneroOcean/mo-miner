@@ -106,6 +106,16 @@ public:
     return max_alloc >= bytes && memory >= bytes + cache_size(epoch) + reserve;
   }
 
+  // Why a test that requires the full DAG cannot run here: name the memory shortfall when that is the reason
+  // (automatic tuning never offers such a device; an explicit one reaches this).
+  std::string full_dag_refusal() const {
+    const uint64_t mib = 1ULL << 20, need = dataset_size(epoch) + cache_size(epoch) + (512ULL << 20);
+    const uint64_t memory = device.get_info<sycl::info::device::global_mem_size>();
+    if (device.is_cpu() || memory >= need) return "Octopus full-DAG validation could not run";
+    return "Octopus's epoch-" + std::to_string(epoch) + " DAG needs " + std::to_string((need + mib - 1) / mib) +
+           " MiB of device memory; this GPU has " + std::to_string(memory / mib) + " MiB";
+  }
+
   // The epoch transition has already released the old cache and invalidated its key.
   void build_cache(const uint32_t next_epoch) {
     const uint64_t bytes = cache_size(next_epoch);

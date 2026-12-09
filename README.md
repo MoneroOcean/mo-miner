@@ -161,20 +161,22 @@ The RX 9060 XT `cn/gpu` reference is BZMiner 100.84 (2.93 KH/s Linux, 2.94 KH/s 
 
 ## GPU memory requirements
 
-These are practical card-memory classes for the current automatic/default settings. Leave some
-headroom for the OS and display use; DAG- and table-based networks can grow over time.
+These are practical card-memory classes for the current automatic/default settings. A card of the
+named size qualifies although its driver reports up to 256 MiB less. Leave some headroom for the OS
+and display use; DAG- and table-based networks can grow over time.
 
 - **1 GiB minimum:** `hoohash`, `cn/gpu`, `xelishashv3`
-- **1 GiB minimum; 5 GiB recommended:** `nexapow`
 - **2 GiB minimum:** `verthash`
 - **2 GiB minimum; 8 GiB recommended:** `pearlhash`
 - **2 GiB minimum; 8 GiB recommended:** `walahash`
 - **3 GiB minimum; 8 GiB recommended:** `autolykos2`
 - **4 GiB minimum:** `zhash`
 - **5 GiB minimum:** `etchash`
-- **6 GiB minimum:** `kawpow`, `firopow`, `evrprogpow`, `meowpow`, `octopus`, `fishhash`,
-  `karlsenhashv2`
+- **5 GiB minimum (an explicit device from 1 GiB runs a far slower fallback):** `nexapow`
+- **6 GiB minimum:** `firopow`, `evrprogpow`, `meowpow`, `fishhash`, `karlsenhashv2`
+- **6.25 GiB minimum (its DAG is 5.6 GiB and grows), so an 8 GB card:** `kawpow`
 - **8 GiB minimum:** `c29`, `zelhash`, `equihash192_7`, `beamhash3`
+- **9.25 GiB minimum (its DAG is 8.5 GiB and grows about 2 GiB a year), so a 10 GB card:** `octopus`
 - **12 GiB minimum; 16 GiB recommended:** `c30`
 
 `hoohash` is unavailable on Intel Arc A770 and Intel UHD 750 because these devices
