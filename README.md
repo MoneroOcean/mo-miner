@@ -77,7 +77,7 @@ An asterisk after a percentage, as in `(112%*)`, means that percentage uses one 
 |                         | A770    | 15.84 MH/s (105%)   | -                   | SRBMiner                       |
 |                         | 5060 Ti | 34.74 MH/s (98%)    | 34.59 MH/s (100%)   | miniZ                          |
 |                         | 9060 XT | 13.09 MH/s (100%)   | 13.06 MH/s (113%)   | SRBMiner                       |
-| `beamhash3` / BEAM      | B580    | 25.98 Sol/s (63%*)  | 26.65 Sol/s (65%*)  | best peer*                     |
+| `beamhash3` / BEAM      | B580    | 25.98 Sol/s (63%*)  | 26.84 Sol/s (65%*)  | best peer*                     |
 |                         | A770    | 31.61 Sol/s (137%*) | -                   | lolMiner*                      |
 |                         | 5060 Ti | 36.74 Sol/s (88%)   | 35.87 Sol/s (86%)   | miniZ                          |
 |                         | 9060 XT | 23.31 Sol/s (119%)  | 21.81 Sol/s (110%)  | lolMiner                       |

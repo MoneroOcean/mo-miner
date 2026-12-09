@@ -227,7 +227,14 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
     const auto battlemage_wg = [&](const unsigned preferred, const unsigned fallback, const size_t local) {
       return battlemage && sycl_workgroup_fits(state.device, preferred, local) ? preferred : fallback;
     };
-    const unsigned compact_middle_wg = battlemage_wg(640, compact_round_wg, COMPACT_COLLISION_LOCAL_BYTES);
+    // Under Windows rounds 2-3 run faster at 768 lanes (Arc B580 Windows, twelve-window means 26.41 -> 26.83 Sol/s).
+#if defined(_WIN32)
+    constexpr unsigned battlemage_middle_wg = 768;
+#else
+    constexpr unsigned battlemage_middle_wg = 640;
+#endif
+    const unsigned compact_middle_wg =
+        battlemage_wg(battlemage_middle_wg, compact_round_wg, COMPACT_COLLISION_LOCAL_BYTES);
     const unsigned compact_final_wg = battlemage_wg(512, compact_round_wg, COMPACT_COLLISION_LOCAL_BYTES);
     const unsigned compact_pair_round_wg =
         compact_pair_partitions && sycl_workgroup_fits(state.device, 1024, COMPACT_PAIRED_COLLISION_LOCAL_BYTES)
