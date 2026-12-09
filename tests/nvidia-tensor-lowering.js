@@ -86,7 +86,7 @@ test.describe("NVIDIA Tensor Core deferred JIT lowering", () => {
     const kernel = extractCppBlock(tensor, "static void search_tensor_shape(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m,");
     const selector = extractCppBlock(tensor, "static void search_tensor(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m,");
     assert.match(selector, /if \(dot_only\)\s+return search_tensor_shape<2, 2, true>\(/);
-    assert.match(selector, /compute_capability\(device\) == 75 &&\s+device\.get_info<sycl::info::device::name>\(\)\.ends_with\("GeForce RTX 2060 SUPER"\)\)\s+return search_tensor_shape<2, 4, false, true>\(/);
+    assert.match(selector, /compute_capability\(device\) == 75 &&\s+device\.get_info<sycl::info::device::name>\(\)\.ends_with\("GeForce RTX 2060 SUPER"\)\) \{\s+constexpr int wide = 2 \* kPearlTensorBlock;\s+if \(m % wide == 0 && n % wide == 0\)\s+return search_tensor_shape<4, 2, false, true, wide>\(q, bb, seed, m, n, k, rank, dbg\);\s+return search_tensor_shape<2, 4, false, true>\(/);
     assert.ok(selector.includes("search_tensor_shape<2, 2>(q, bb, seed, m, n, k, rank, dbg);"));
     assert.ok(kernel.includes("const bool s8 = !DotOnly && mom::nvidia::wmma_s8_target();"));
     assert.ok(kernel.includes("const bool f16 = !DotOnly && !s8 && !CompactInt8 && mom::nvidia::wmma_f16_target();"));
@@ -144,7 +144,7 @@ int main() {
     const lines = (/** @type {RegExp} */ pattern) => (pattern.exec(tensor) ?? assert.fail(String(pattern)))[0];
     const swizzle = [ /const uint32_t g = static_cast<uint32_t>\(it\.get_group\(0\)\), area = super \* super;/,
       /const uint32_t block_row = [^;]+;/, /const uint32_t block_col = [^;]+;/ ].map(lines).join("\n");
-    const admission = [ /uint32_t super = static_cast<uint32_t>\(pearlhash_cuda_legacy_cache_block\(\) \/ 4\);/,
+    const admission = [ /uint32_t super = static_cast<uint32_t>\(pearlhash_cuda_legacy_cache_block\(\) \/ side\);/,
       /if \(super < 2 \|\| blocks_h % super != 0 \|\| blocks_w % super != 0\)\s+super = 1;/,
       /const uint32_t supers_w = blocks_w \/ super;/ ].map(lines).join("\n");
     const cache = extractCppBlock(tensor, "static int pearlhash_cuda_legacy_cache_block()");
@@ -169,7 +169,7 @@ static void set(const char* value) {
 #endif
 }
 struct Item { uint32_t group; uint32_t get_group(int) const { return group; } };
-static void cover(uint32_t blocks_h, uint32_t blocks_w) {
+static void cover(uint32_t blocks_h, uint32_t blocks_w, const int side) {
 ${admission}
   std::vector<int> seen(static_cast<size_t>(blocks_h) * blocks_w);
   for (uint32_t group = 0; group < blocks_h * blocks_w; ++group) {
@@ -194,7 +194,8 @@ int main() {
   set("64"); assert(pearlhash_cuda_legacy_cache_block() == 64);
   for (const char* value : {"16", "8", "4", "0", "12", "64"}) {
     set(value);
-    for (uint32_t h : {1u, 4u, 8u, 12u, 32u}) for (uint32_t w : {1u, 4u, 6u, 16u, 32u}) cover(h, w);
+    for (int side : {4, 8})
+      for (uint32_t h : {1u, 4u, 8u, 12u, 32u}) for (uint32_t w : {1u, 4u, 6u, 16u, 32u}) cover(h, w, side);
   }
 }
 `);

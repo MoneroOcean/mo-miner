@@ -32,7 +32,7 @@ static inline void pearl_shared_store4(uint32_t* destination, const PearlWords4&
   __builtin_memcpy_inline(__builtin_assume_aligned(destination, alignof(Vector)), &words, sizeof(words));
 }
 
-// Shared-panel search. Each group computes a 64x64 block of sixteen 16x16 proof tiles. Every
+// Shared-panel search. Each group computes a Block x Block area of 16x16 proof tiles (64 by default). Every
 // 64-deep stage copies the block's A' rows and B' columns once into shared 16x16 depth tiles,
 // so the warps share each panel; one tile per warp re-read both panels from L2 per tile and stayed near a tenth of
 // Volta's Tensor Core rate. Turing and newer multiply the int8 limbs. Volta multiplies exact FP16 copies and
@@ -45,28 +45,29 @@ static bool pearlhash_tensor_search_supports(const Buffers& b, const int m, cons
          n % kPearlTensorBlock == 0 && rank > 0 && rank <= 1024 && rank % kPearlTensorDepth == 0 && k % rank == 0;
 }
 
-// Each warp owns TR x TC of the block's 4x4 tiles, so a group has 16 / (TR * TC) warps. On the
-// V100S's production job, 2x2 (4 warps) ran 19.54 TH/s, 1x2 (8 warps) 16.17 and 1x1 (16 warps)
-// 12.62: the shared fragment loads per multiply outweigh the extra resident warps.
-template <int TR, int TC, bool DotOnly = false, bool CompactInt8 = false>
+// With side = Block / 16, each warp owns TR x TC of the block's side x side tiles, so a group has
+// side * side / (TR * TC) warps. On the V100S's production job, 2x2 (4 warps) ran 19.54 TH/s, 1x2 (8 warps)
+// 16.17 and 1x1 (16 warps) 12.62: the shared fragment loads per multiply outweigh the extra resident warps.
+template <int TR, int TC, bool DotOnly = false, bool CompactInt8 = false, int Block = kPearlTensorBlock>
 static void search_tensor_shape(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m, const int n,
                                 const int k, const int rank, const bool dbg) {
-  constexpr int tiles = TR * TC, warp_cols = 4 / TC, group_size = 16 / tiles * 32;
+  constexpr int side = Block / 16;
+  constexpr int tiles = TR * TC, warp_cols = side / TC, group_size = side * side / tiles * 32;
   // Tile t's transcript word w lives in lane t * lanes + w % lanes, register w / lanes.
   constexpr int lanes = 32 / tiles < 16 ? 32 / tiles : 16, regs = 16 / lanes;
-  constexpr int copies = (4 * kPearlTensorBlock + group_size - 1) / group_size;
-  static_assert(4 % TR == 0 && 4 % TC == 0 && tiles * lanes <= 32, "warp tiles must split 4x4");
+  constexpr int copies = (4 * Block + group_size - 1) / group_size;
+  static_assert(side % TR == 0 && side % TC == 0 && tiles * lanes <= 32 && group_size <= 1024,
+                "warp tiles must split the block within one work-group");
   const Buffers B = bb;
-  const uint32_t blocks_h = static_cast<uint32_t>(m / kPearlTensorBlock),
-                 blocks_w = static_cast<uint32_t>(n / kPearlTensorBlock);
+  const uint32_t blocks_h = static_cast<uint32_t>(m / Block), blocks_w = static_cast<uint32_t>(n / Block);
   const int stages = k / kPearlTensorDepth, stages_per_rank = rank / kPearlTensorDepth;
   const size_t slices_per_row = static_cast<size_t>(k) / 16;
-  // The tile-block size counts 16-cell tiles; a group block spans four of them per side.
-  uint32_t super = static_cast<uint32_t>(pearlhash_cuda_legacy_cache_block() / 4);
+  // The tile-block size counts 16-cell tiles; a group block spans `side` of them per side.
+  uint32_t super = static_cast<uint32_t>(pearlhash_cuda_legacy_cache_block() / side);
   if (super < 2 || blocks_h % super != 0 || blocks_w % super != 0) super = 1;
   const uint32_t supers_w = blocks_w / super;
-  // One FP16 operand panel: 4x4 depth tiles of 128 words; int8 tiles use half of it.
-  constexpr int panel_words = kPearlTensorBlock * kPearlTensorDepth / 2;
+  // One FP16 operand panel: side x 4 depth tiles of 128 words; int8 tiles use half of it.
+  constexpr int panel_words = Block * kPearlTensorDepth / 2;
   constexpr int shared_words = CompactInt8 ? panel_words : 2 * panel_words;
   q.submit([&](sycl::handler& h) {
     // ACPP's dynamic shared base is only 4-byte aligned; eight spare words allow 32-byte tiles.
@@ -79,8 +80,8 @@ static void search_tensor_shape(sycl::queue& q, const Buffers& bb, const uint32_
       const uint32_t g = static_cast<uint32_t>(it.get_group(0)), area = super * super;
       const uint32_t block_row = g / area / supers_w * super + g % area / super;
       const uint32_t block_col = g / area % supers_w * super + g % area % super;
-      const size_t row_base = static_cast<size_t>(block_row) * kPearlTensorBlock;
-      const size_t col_base = static_cast<size_t>(block_col) * kPearlTensorBlock;
+      const size_t row_base = static_cast<size_t>(block_row) * Block;
+      const size_t col_base = static_cast<size_t>(block_col) * Block;
       const int warp_row = warp / warp_cols * TR, warp_col = warp % warp_cols * TC; // in tiles
       uint32_t* const base = shared.get_multi_ptr<sycl::access::decorated::no>().get();
       const bool vector_shared = TR == 2 && TC == 2 && !DotOnly && !CompactInt8 && mom::nvidia::ptx_target_sm(60) == 61;
@@ -92,7 +93,7 @@ static void search_tensor_shape(sycl::queue& q, const Buffers& bb, const uint32_
       const bool s8 = !DotOnly && mom::nvidia::wmma_s8_target();
       const bool f16 = !DotOnly && !s8 && !CompactInt8 && mom::nvidia::wmma_f16_target();
       const int tile_words = f16 ? 128 : 64, line_words = tile_words / 16;
-      uint32_t* const b_tiles = a_tiles + 16 * tile_words;
+      uint32_t* const b_tiles = a_tiles + side * 4 * tile_words;
       auto rows_a = sycl::address_space_cast<sycl::access::address_space::global_space, sycl::access::decorated::no>(
           reinterpret_cast<const PearlWords4*>(B.Ap));
       auto rows_b = sycl::address_space_cast<sycl::access::address_space::global_space, sycl::access::decorated::no>(
@@ -107,7 +108,7 @@ static void search_tensor_shape(sycl::queue& q, const Buffers& bb, const uint32_
       const auto fetch = [&](const int stage) {
         for (int c = 0; c < copies; ++c) {
           const int copy = local + c * group_size, line = copy / 4, slice = copy % 4;
-          if (copy >= 4 * kPearlTensorBlock) break;
+          if (copy >= 4 * Block) break;
           const size_t at = static_cast<size_t>(stage) * 4 + static_cast<size_t>(slice);
           next_a[c] = rows_a[(row_base + line) * slices_per_row + at];
           next_b[c] = rows_b[(col_base + line) * slices_per_row + at];
@@ -117,7 +118,7 @@ static void search_tensor_shape(sycl::queue& q, const Buffers& bb, const uint32_
       for (int stage = 0; stage < stages; ++stage) {
         for (int c = 0; c < copies; ++c) {
           const int copy = local + c * group_size, line = copy / 4, slice = copy % 4;
-          if (copy >= 4 * kPearlTensorBlock) break;
+          if (copy >= 4 * Block) break;
           const int offset = (line / 16 * 4 + slice) * tile_words + line % 16 * line_words;
           if (vector_shared) {
             pearl_shared_store4(a_tiles + offset, next_a[c]);
@@ -243,10 +244,17 @@ static void search_tensor(sycl::queue& q, const Buffers& bb, const uint32_t seed
     return search_tensor_shape<2, 2, true>(q, bb, seed, m, n, k, rank, dbg);
 #if defined(__linux__)
   // The 2x4 integer tile ran at 13.40 vs 12.83 TH/s on the RTX 2060 SUPER at 131072 square, K8192/rank128.
+  // A 128-square group of eight 4x2-tile warps halves the panel stores per multiply: 16.18 vs 13.40 TH/s at
+  // 131072 square and 15.52 vs 12.95 at 32768 square. Against the 64-square 2x4 group, 128-square groups of
+  // sixteen 2x2-tile warps lost 2.4% and of four 4x4-tile warps ran 22 times slower.
   const sycl::device device = q.get_device();
   if (mom::nvidia::compute_capability(device) == 75 &&
-      device.get_info<sycl::info::device::name>().ends_with("GeForce RTX 2060 SUPER"))
+      device.get_info<sycl::info::device::name>().ends_with("GeForce RTX 2060 SUPER")) {
+    constexpr int wide = 2 * kPearlTensorBlock;
+    if (m % wide == 0 && n % wide == 0)
+      return search_tensor_shape<4, 2, false, true, wide>(q, bb, seed, m, n, k, rank, dbg);
     return search_tensor_shape<2, 4, false, true>(q, bb, seed, m, n, k, rank, dbg);
+  }
 #endif
   search_tensor_shape<2, 2>(q, bb, seed, m, n, k, rank, dbg);
 }
