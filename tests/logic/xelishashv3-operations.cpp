@@ -96,7 +96,15 @@ template <bool Fp64> bool check(uint32_t op, const Input& in, const double* lut,
   const uint64_t expected = reference(op, in);
   const uint64_t actual =
       mom_xelishashv3::operation<false, Fp64>(op, in.a, in.b, in.c, in.r, in.result, in.i, in.j, Fp64 ? lut : nullptr);
-  if (expected == actual) return true;
+  // The NVPTX form with one shared division for both division groups must agree on every input.
+  const uint64_t merged = mom_xelishashv3::operation_merged(op, in.a, in.b, in.c, in.r, in.result, in.i, in.j);
+  if (expected == actual && expected == merged) return true;
+  if (expected != merged)
+    std::cerr << "operation_merged " << op << " mismatch at case " << case_number << ": a=0x" << std::hex << in.a
+              << " b=0x" << in.b << " c=0x" << in.c << " result=0x" << in.result << std::dec << " r=" << in.r
+              << " i=" << in.i << " j=" << in.j << " expected=0x" << std::hex << expected << " merged=0x" << merged
+              << std::dec << '\n';
+  if (expected == actual) return false;
   std::cerr << "operation fp64=" << Fp64 << ' ' << op << " mismatch at case " << case_number << ": a=0x" << std::hex
             << in.a << " b=0x" << in.b << " c=0x" << in.c << " result=0x" << in.result << " r=" << std::dec << in.r
             << " i=" << in.i << " j=" << in.j << " expected=0x" << std::hex << expected << " actual=0x" << actual
@@ -127,6 +135,13 @@ template <bool Fast> bool check_divmod128_fallback(uint64_t hi, uint64_t lo, uin
   uint64_t actual_q, actual_r;
   if constexpr (Fast) {
     mom_xelishashv3::divmod128_fast<false, false>(hi, lo, divisor, actual_q, actual_r);
+    uint64_t preinv_q, preinv_r;
+    mom_xelishashv3::divmod128_preinv(hi, lo, divisor, preinv_q, preinv_r);
+    if (preinv_q != expected_q || preinv_r != expected_r) {
+      std::cerr << "divmod128_preinv mismatch at case " << case_number << ": hi=0x" << std::hex << hi << " lo=0x" << lo
+                << " d=0x" << divisor << std::dec << '\n';
+      return false;
+    }
   } else {
     mom_xelishashv3::divmod128_newton<false, false>(hi, lo, divisor, nullptr, actual_q, actual_r);
   }

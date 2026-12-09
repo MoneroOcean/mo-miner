@@ -1,11 +1,16 @@
 // Consensus arithmetic shared with the host-only operation fixture.
+// The NVPTX pipelines leave BLAKE3's rounds rolled (message schedule from a table, state on the thread stack); the
+// final scratchpad hash runs 8,500 compressions per nonce through them.
+#if (defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)) && defined(__clang__)
+#define MOM_BLAKE3_UNROLL _Pragma("unroll")
+#endif
 #include "../blake3-device.inc"
 
 constexpr size_t WORDS = 531 * 128, HALF = WORDS / 2, BYTES = WORDS * 8;
 constexpr unsigned ScratchChunks = BYTES / 1024, ScratchLanes = 64;
 template <bool, unsigned> class Stage1Kernel;
 template <bool> class ParallelStage4Kernel;
-template <bool, bool> class Stage3Kernel;
+template <bool, bool, bool> class Stage3Kernel;
 #ifdef MOM_XELISHASHV3_ESIMD
 template <bool, bool> class Stage3EsimdKernel;
 namespace esimd = sycl::ext::intel::esimd;
@@ -314,6 +319,57 @@ inline void divmod128_by128(uint64_t hi, uint64_t lo, uint64_t divisor_hi, uint6
   remainder = lo - q * divisor_lo;
 }
 
+// Reciprocal of a normalized divisor (bit 63 set): floor((2^128 - 1) / d) - 2^64 (Moller-Granlund, "Improved
+// division by invariant integers", Algorithm 2). The 11-bit seed comes from an exact single-precision quotient.
+inline uint64_t reciprocal_word(uint64_t d) {
+  const uint64_t d0 = d & 1, d9 = d >> 55, d40 = (d >> 24) + 1, d63 = (d >> 1) + d0;
+  // floor((2^19 - 3 * 2^8) / d9) for d9 in [256, 511]: the quotient is never within 1/511 of an integer from below
+  // unless exact, so a rounded single-precision quotient floors correctly; the two checks make that independent of
+  // the division's rounding mode.
+  uint64_t v0 = static_cast<uint64_t>(523520.0f / static_cast<float>(d9));
+  v0 -= v0 * d9 > 523520;
+  v0 += (v0 + 1) * d9 <= 523520;
+  const uint64_t v1 = (v0 << 11) - ((v0 * v0 * d40) >> 40) - 1;
+  const uint64_t v2 = (v1 << 13) + ((v1 * ((1ULL << 60) - v1 * d40)) >> 47);
+  const uint64_t e = ((v2 >> 1) & (0 - d0)) - v2 * d63;
+  const uint64_t v3 = (mul_hi64(v2, e) >> 1) + (v2 << 31);
+  const uint64_t lo = v3 * d, sum = lo + d;
+  const uint64_t hi = mul_hi64(v3, d) + (sum < lo);
+  return v3 - hi - d;
+}
+
+// Divide u1:u0 (u1 < d) by a normalized d with its reciprocal (Moller-Granlund Algorithm 4): exact quotient and
+// remainder with at most two corrections, no division instruction or subroutine.
+inline uint64_t div_2by1(uint64_t u1, uint64_t u0, uint64_t d, uint64_t v, uint64_t& remainder) {
+  uint64_t q0 = v * u1, q1 = mul_hi64(v, u1);
+  const uint64_t sum = q0 + u0;
+  q1 += u1 + 1 + (sum < q0);
+  q0 = sum;
+  uint64_t r = u0 - q1 * d;
+  if (r > q0) {
+    --q1;
+    r += d;
+  }
+  if (r >= d) {
+    ++q1;
+    r -= d;
+  }
+  remainder = r;
+  return q1;
+}
+
+// Same contract as divmod128_fast (low quotient limb of hi:lo / d and the remainder, d = 0 read as 1) with one
+// shared reciprocal instead of three 64-bit division subroutine calls.
+inline void divmod128_preinv(uint64_t hi, uint64_t lo, uint64_t d, uint64_t& quotient, uint64_t& remainder) {
+  d += d == 0;
+  const uint32_t shift = sycl::clz(d);
+  const uint64_t dn = d << shift, v = reciprocal_word(dn);
+  uint64_t r;
+  div_2by1(shift ? hi >> (64 - shift) : 0, hi << shift, dn, v, r);
+  quotient = div_2by1(r | (shift ? lo >> (64 - shift) : 0), lo << shift, dn, v, r);
+  remainder = r >> shift;
+}
+
 // Reduce a two-limb product using a precomputed Barrett reciprocal and exact final subtraction.
 template <bool Esimd = false>
 inline uint64_t barrett_reduce(uint64_t lo, uint64_t hi, uint64_t mod, uint64_t mu_lo, uint64_t mu_hi) {
@@ -407,10 +463,100 @@ template <bool Esimd = false> inline void aes_round(uint64_t& lo, uint64_t& hi) 
   }
 }
 
+// The selector is random per lane, so a 32-lane warp almost always holds both the full-width division selectors (11,
+// 13) and the isqrt/division group (0, 1, 2, 10, 12) and runs both paths back to back on the stage-3 dependency
+// chain. This form prepares either group's operands and runs one reciprocal division for both, with the same results
+// as operation() for every input.
+inline uint64_t operation_merged(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint32_t r, uint64_t result,
+                                 uint32_t i, uint32_t j) {
+  if (op >= 3 && (op <= 9 || op >= 14)) {
+    const uint64_t m3 = -static_cast<uint64_t>(op == 3), m4 = -static_cast<uint64_t>(op == 4),
+                   m5 = -static_cast<uint64_t>(op == 5), m6 = -static_cast<uint64_t>(op == 6),
+                   m7 = -static_cast<uint64_t>(op == 7), m8 = -static_cast<uint64_t>(op == 8),
+                   m9 = -static_cast<uint64_t>(op == 9), m14 = -static_cast<uint64_t>(op == 14),
+                   m15 = -static_cast<uint64_t>(op == 15), ab = a * b, ac = a * c, bc = b * c,
+                   cx = (ac & (m3 | m8)) | (ab & m4) | (c & m5) | (a & m6) | (bc & m7),
+                   cy = (bc & m3) | (b & m5) | (c & m6) | (a & m7) | (b & m8), cz = (ac & m4) | (a & m5) | (b & m6),
+                   mhi = m14 | m15, hp = (a & m14) | (c & m15), hq = (c & m14) | (b & m15),
+                   hn = (bc & m14) | ((ab + c * rotr64(result, r)) & m15);
+    return (cx + cy - cz) | (ab * c & m9) | ((mul_hi64(hp, hq) + hn) & mhi);
+  }
+  const bool wide = op == 11 || op == 13;
+  // Wide selectors: numerator nh:nl, divisor dh:dl (128-bit), reduced to one 128/64 step on the normalized top limb
+  // (Knuth 3/2 as in divmod128_by128). Others: the operands of operation()'s second group.
+  uint64_t hi, lo, divisor, nl = 0, dl = 0, v0 = 0, u0 = 0, early = 0, sq0 = 0, sq1 = 0;
+  bool done = false, narrow = false;
+  if (wide) {
+    const uint64_t t0 = rotl64(result, r);
+    uint64_t nh, dh;
+    if (op == 11) {
+      nh = b, nl = c, dh = t0, dl = a | 2;
+      done = b < t0 || (b == t0 && c < dl);
+      early = c;
+    } else {
+      nh = t0, nl = b, dh = a, dl = c | 8;
+      done = !(t0 > a || (t0 == a && b > dl));
+      early = a ^ b;
+    }
+    narrow = !dh;
+    if (narrow) {
+      hi = nh, lo = nl, divisor = dl;
+    } else {
+      const uint32_t shift = sycl::clz(dh);
+      divisor = dh, v0 = dl, hi = 0, lo = nh, u0 = nl;
+      if (shift) {
+        divisor = dh << shift | dl >> (64 - shift);
+        v0 = dl << shift;
+        hi = nh >> (64 - shift);
+        lo = nh << shift | nl >> (64 - shift);
+        u0 = nl << shift;
+      }
+    }
+  } else {
+    const uint64_t mur = murmur(c ^ result ^ i ^ j) | 1, m0 = -static_cast<uint64_t>(op == 0),
+                   m1 = -static_cast<uint64_t>(op == 1), m2 = -static_cast<uint64_t>(op == 2),
+                   m10 = -static_cast<uint64_t>(op == 10), m12 = -static_cast<uint64_t>(op == 12), pa = m0 | m10 | m12,
+                   pb = m1, pc = m2;
+    sq0 = isqrt64(((b + j) & pa) | ((b | 2) & pb) | ((a + i) & pc));
+    sq1 = isqrt64(((a + j) & pb) | ((c + j) & pc) | (4 & ~(pb | pc)));
+    const uint64_t h = ((a + i) & m0) | (a & m10) | (c & m12) | ~pa, l = (sq0 & m0) | (b & m10) | (a & m12),
+                   dv = (mur & m0) | ((c | 1) & m10) | ((b | 4) & m12) | ~pa, num = ((c + i) & m1) | ~pb,
+                   den0 = (sq0 & m1) | ~pb, den = den0 + (den0 == 0);
+    hi = h & pa;
+    lo = (l & pa) | (num & pb) | (1 & ~(pa | pb));
+    divisor = (dv & pa) | (den & pb) | (1 & ~(pa | pb));
+  }
+  uint64_t quotient, remainder;
+  divmod128_preinv(hi, lo, divisor, quotient, remainder);
+  if (wide) {
+    if (done) return early;
+    if (narrow) return op == 11 ? remainder : quotient;
+    uint64_t q = quotient, rem = remainder;
+    for (unsigned correction = 0; correction < 2; ++correction) {
+      const uint64_t product_lo = q * v0, product_hi = mul_hi64(q, v0);
+      if (product_hi < rem || (product_hi == rem && product_lo <= u0)) break;
+      --q;
+      const uint64_t previous = rem;
+      rem += divisor;
+      if (rem < previous) break;
+    }
+    return op == 11 ? nl - q * dl : q;
+  }
+  const uint64_t m0 = -static_cast<uint64_t>(op == 0), m1 = -static_cast<uint64_t>(op == 1),
+                 m10 = -static_cast<uint64_t>(op == 10), m12 = -static_cast<uint64_t>(op == 12), pa = m0 | m10 | m12,
+                 pb = m1, pc = -static_cast<uint64_t>(op == 2);
+  const uint64_t ra = (remainder & (m0 | m10)) | (quotient & m12), rb = rotl64(remainder, i + j) * sq1 & m1,
+                 rc = (sq0 * sq1) ^ (b + i + j);
+  return (ra & pa) | (rb & pb) | (rc & pc);
+}
+
 // Evaluate the selected consensus arithmetic/AES operation with identical backend overflow semantics.
 template <bool Esimd = false, bool Fp64 = true>
 inline uint64_t operation(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint32_t r, uint64_t result, uint32_t i,
                           uint32_t j, const double* lut) {
+#if defined(__SYCL_DEVICE_ONLY__) && defined(__NVPTX__)
+  if constexpr (!Esimd) return operation_merged(op, a, b, c, r, result, i, j);
+#endif
   // These are the 16 consensus operation selectors. The masked groups keep the common arithmetic
   // cases branch-light while the two full-width division selectors stay on their exact slow path.
   if (op == 11 || op == 13) {

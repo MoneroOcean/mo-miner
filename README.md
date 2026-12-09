@@ -110,9 +110,9 @@ the GPUs on adjacent rows; the last column names the comparison source.
 |                         | A770    | 16.60 MH/s (32%*)   | -                   | best peer*                     |
 |                         | 5060 Ti | 45.62 MH/s (88%)    | 45.44 MH/s (89%)    | lolMiner                       |
 |                         | 9060 XT | 32.56 MH/s (85%)    | 32.88 MH/s (101%)   | lolMiner                       |
-| `xelishashv3` / XEL     | B580    | 2.15 KH/s (31%*)    | 2.16 KH/s (31%*)    | best peer*                     |
-|                         | A770    | 4.94 KH/s (83%)     | -                   | SRBMiner                       |
-|                         | 5060 Ti | 6.11 KH/s (88%)     | 5.90 KH/s (85%)     | Rigel                          |
+| `xelishashv3` / XEL     | B580    | 2.94 KH/s (42%*)    | 3.00 KH/s (43%*)    | best peer*                     |
+|                         | A770    | 5.31 KH/s (89%)     | -                   | SRBMiner                       |
+|                         | 5060 Ti | 6.69 KH/s (96%)     | 6.68 KH/s (96%)     | Rigel                          |
 |                         | 9060 XT | 2.62 KH/s (99%)     | 2.61 KH/s (110%)    | SRBMiner / BZMiner             |
 | `verthash` / VTC        | B580    | 410.48 KH/s (131%)  | 409.92 KH/s (129%)  | SRBMiner                       |
 |                         | A770    | 959.49 KH/s (98%)   | -                   | SRBMiner                       |

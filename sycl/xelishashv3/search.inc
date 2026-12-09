@@ -50,9 +50,9 @@ static void search(State& s, uint64_t first, unsigned count, bool test, bool use
   const auto stage1_end = s.profile ? Clock::now() : Clock::time_point{};
   const auto stage3_start = s.profile ? Clock::now() : Clock::time_point{};
   // Specialize at dispatch, so the no-FP64 device kernel contains no double arithmetic.
-  const auto submit_stage3 = [&]<bool Fp64>() {
+  const auto submit_stage3 = [&]<bool Fp64, bool Runs>() {
 #ifdef MOM_XELISHASHV3_ESIMD
-    if constexpr (Native) {
+    if constexpr (Native && !Runs) {
       if (use_esimd) {
         return run_stage("stage 3", false, [&] {
           return s.queue.submit([&](sycl::handler& h) {
@@ -67,15 +67,21 @@ static void search(State& s, uint64_t first, unsigned count, bool test, bool use
 #endif
     return run_stage("stage 3", false, [&] {
       return s.queue.submit([&](sycl::handler& h) {
-        h.parallel_for<Stage3Kernel<Native, Fp64>>(sycl::range<1>(count),
-                                                   [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          stage3<Native, false, Fp64>(scratch + id[0] * WORDS, lut);
+        h.parallel_for<Stage3Kernel<Native, Fp64, Runs>>(sycl::range<1>(count),
+                                                         [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+          stage3<Native, false, Fp64, Runs>(scratch + id[0] * WORDS, lut);
         });
       });
     });
   };
-  [[maybe_unused]] const auto stage3_event =
-      lut ? submit_stage3.template operator()<true>() : submit_stage3.template operator()<false>();
+  const auto dispatch_stage3 = [&] {
+    if (lut) return submit_stage3.template operator()<true, false>();
+#ifdef MOM_SYCL_HAS_CUDA
+    if (s.stage3_runs) return submit_stage3.template operator()<false, true>();
+#endif
+    return submit_stage3.template operator()<false, false>();
+  };
+  [[maybe_unused]] const auto stage3_event = dispatch_stage3();
   const auto stage3_end = s.profile ? Clock::now() : Clock::time_point{};
   const auto stage4_start = s.profile ? Clock::now() : Clock::time_point{};
   run_stage("stage 4", true, [&] {

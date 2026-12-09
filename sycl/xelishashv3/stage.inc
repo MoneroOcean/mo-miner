@@ -12,6 +12,21 @@ template <bool Native> inline uint64_t scratch_load(const uint64_t* p) {
   return *p;
 }
 
+// Load two neighbouring scratch words in one ordered 16-byte access (p 16-byte aligned). Volatile keeps it after the
+// preceding dependent stores, which the stage-3 window below relies on.
+template <bool Native> inline void scratch_load2(const uint64_t* p, uint64_t& x, uint64_t& y) {
+#if defined(__NVPTX__) && (!defined(MOM_SYCL_ADAPTIVECPP) || defined(__CUDA_ARCH__))
+  if constexpr (Native) {
+    asm volatile("ld.global.cg.v2.u64 {%0,%1}, [%2];" : "=l"(x), "=l"(y) : "l"(p));
+    return;
+  }
+#else
+  (void)Native;
+#endif
+  x = p[0];
+  y = p[1];
+}
+
 // Store dependent scratch words with the cache policy paired with scratch_load.
 template <bool Native> inline void scratch_store(uint64_t* p, uint64_t value) {
 #if defined(__NVPTX__) && (!defined(MOM_SYCL_ADAPTIVECPP) || defined(__CUDA_ARCH__))
@@ -67,12 +82,12 @@ template <bool Esimd> inline void stage3_order_writes() {
 #endif
 }
 
-// Generate one ChaCha stream block from the stage key, nonce, counter, and round count.
-inline void chacha_block(uint32_t out[16], const uint8_t key[32], const uint8_t nonce[12], uint32_t counter) {
+// Generate one ChaCha stream block from the stage key and nonce words, counter, and round count.
+inline void chacha_block_words(uint32_t out[16], const uint32_t key[8], const uint32_t nonce[3], uint32_t counter) {
   uint32_t x[16] = {0x61707865, 0x3320646e, 0x79622d32, 0x6b206574};
-  for (unsigned i = 0; i < 8; ++i) x[4 + i] = load32_le_dev(key + 4 * i);
+  for (unsigned i = 0; i < 8; ++i) x[4 + i] = key[i];
   x[12] = counter;
-  for (unsigned i = 0; i < 3; ++i) x[13 + i] = load32_le_dev(nonce + 4 * i);
+  for (unsigned i = 0; i < 3; ++i) x[13 + i] = nonce[i];
   uint32_t v[16];
   for (unsigned i = 0; i < 16; ++i) v[i] = x[i];
 #define QR(a, b, c, d)                 \
@@ -98,6 +113,14 @@ inline void chacha_block(uint32_t out[16], const uint8_t key[32], const uint8_t 
   for (unsigned i = 0; i < 16; ++i) out[i] = v[i] + x[i];
 }
 
+// Generate one ChaCha stream block from the little-endian key and nonce bytes.
+inline void chacha_block(uint32_t out[16], const uint8_t key[32], const uint8_t nonce[12], uint32_t counter) {
+  uint32_t key_words[8], nonce_words[3];
+  for (unsigned i = 0; i < 8; ++i) key_words[i] = load32_le_dev(key + 4 * i);
+  for (unsigned i = 0; i < 3; ++i) nonce_words[i] = load32_le_dev(nonce + 4 * i);
+  chacha_block_words(out, key_words, nonce_words, counter);
+}
+
 // Stage 1 derives one nonce's scratchpad with BLAKE3-keyed ChaCha blocks.
 template <unsigned Lanes>
 inline void stage1(const uint8_t source[112], uint64_t* scratch, uint64_t nonce, unsigned lane) {
@@ -114,8 +137,23 @@ inline void stage1(const uint8_t source[112], uint64_t* scratch, uint64_t nonce,
     for (unsigned i = 0; i < 32; ++i) buffer[32 + i] = chunk * 32 + i < 112 ? input[chunk * 32 + i] : 0;
     blake3_dev(key, 32, buffer, 64);
     uint32_t* const chunk_words = dst + chunk * blocks * 16;
+#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    // Decode the key and nonce once per chunk, and write each block with four 16-byte stores (blocks are 64-byte
+    // aligned): byte-wise key reads and scalar stores cost NVIDIA more than the ChaCha rounds' share of stage 1.
+    uint32_t key_words[8], nonce_words[3];
+    for (unsigned i = 0; i < 8; ++i) key_words[i] = load32_le_dev(key + 4 * i);
+    for (unsigned i = 0; i < 3; ++i) nonce_words[i] = load32_le_dev(chain_nonce + 4 * i);
+    for (unsigned block = lane; block < blocks - 1; block += Lanes) {
+      uint32_t words[16];
+      chacha_block_words(words, key_words, nonce_words, block);
+      auto* const out = reinterpret_cast<sycl::uint4*>(chunk_words + block * 16);
+      for (unsigned q = 0; q < 4; ++q)
+        out[q] = sycl::uint4(words[4 * q], words[4 * q + 1], words[4 * q + 2], words[4 * q + 3]);
+    }
+#else
     for (unsigned block = lane; block < blocks - 1; block += Lanes)
       chacha_block(chunk_words + block * 16, key, chain_nonce, block);
+#endif
     // All lanes need the final block to seed the next chunk. Only its owning lane writes it.
     if (chunk + 1 < 4 || lane == (blocks - 1) % Lanes) {
       uint32_t last[16];
@@ -128,7 +166,8 @@ inline void stage1(const uint8_t source[112], uint64_t* scratch, uint64_t nonce,
 }
 
 // Run the data-dependent mixing loop in one work-item per nonce; scratch accesses remain sequential.
-template <bool Native, bool Esimd = false, bool Fp64 = true> inline void stage3(uint64_t* scratch, const double* lut) {
+template <bool Native, bool Esimd = false, bool Fp64 = true, bool Runs = false>
+inline void stage3(uint64_t* scratch, const double* lut) {
   // Stage 3 is the consensus-critical dependent walk. NVPTX overlaps one iteration's reads/writes;
   // ESIMD and portable SYCL share the straight-line ordering because that pipeline did not help B580.
   uint64_t* a_mem = scratch;
@@ -149,11 +188,27 @@ template <bool Native, bool Esimd = false, bool Fp64 = true> inline void stage3(
              write_b = HALF + 1, pending_t = 0;
     uint32_t pending_ij = 0;
     bool pending = false;
+    // The sequential word c = scratch[r] is read as whole 128-byte runs (16 words, r advances by one per iteration
+    // and the scratchpad is 128-byte aligned): the run costs the DRAM about what one 8-byte read did, which a
+    // same-board probe puts at 2.3 % of the stage at 2,304 scratchpads (463 -> 474 M iterations/s). Every store into
+    // the run after it was read also updates the copy; the pending store of the previous iteration is forwarded below.
+    // DPC++ NVPTX only, selected per device (Runs); the AdaptiveCpp CUDA worker keeps the per-iteration read.
+#if defined(__NVPTX__) && !defined(MOM_SYCL_ADAPTIVECPP)
+    constexpr bool runs = Runs;
+#else
+    constexpr bool runs = false;
+#endif
+    uint64_t run[16];
+    uint32_t run_base = 0;
     for (uint32_t j = 0; j < HALF; ++j) {
       const uint64_t a = pending && write_a == read_a ? pending_t : next_a,
                      baddr = map_index<Esimd>(a ^ ~rotr64(result, r));
+      if (runs && !(r & 15)) {
+        run_base = r;
+        for (unsigned q = 0; q < 16; q += 2) scratch_load2<Native>(scratch + r + q, run[q], run[q + 1]);
+      }
       uint64_t b = scratch_load<Native>(b_mem + baddr), old_a = 0, old_b = 0, pending_b = 0,
-               c = scratch_load<Native>(scratch + r);
+               c = runs ? run[r & 15] : scratch_load<Native>(scratch + r);
       if (pending) {
         old_a = scratch_load<Native>(a_mem + write_a);
         old_b = scratch_load<Native>(b_mem + write_b);
@@ -167,6 +222,8 @@ template <bool Native, bool Esimd = false, bool Fp64 = true> inline void stage3(
         if (write_b == baddr) b = pending_b;
         scratch_store<Native>(b_mem + write_b, pending_b);
         scratch_store<Native>(a_mem + write_a, pending_t);
+        if (runs && write_b + HALF - run_base < 16) run[write_b + HALF - run_base] = pending_b;
+        if (runs && write_a - run_base < 16) run[write_a - run_base] = pending_t;
       }
       const uint64_t v = operation<Esimd, Fp64>(op, a, b, c, r, result, i, j, lut);
       const uint64_t seed = v ^ result;
@@ -235,28 +292,54 @@ inline void b3_parent(const uint32_t left[8], const uint32_t right[8], uint32_t 
 
 inline void b3_scratch_chunk(const uint32_t* words, unsigned chunk, uint32_t cv[8]) {
   for (unsigned i = 0; i < 8; ++i) cv[i] = B3_IV[i];
-  for (unsigned block = 0; block < 16; ++block)
-    b3_scratch_cv(cv, words + chunk * 256 + block * 16, chunk, (block == 0 ? 1u : 0u) | (block == 15 ? 2u : 0u));
+  for (unsigned block = 0; block < 16; ++block) {
+    const uint32_t* const m = words + chunk * 256 + block * 16;
+    const uint32_t flags = (block == 0 ? 1u : 0u) | (block == 15 ? 2u : 0u);
+#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    // Neighbouring lanes hash chunks 1 KiB apart, so every word load touched a separate line per lane; read each
+    // 64-byte block with four 16-byte loads instead (blocks are 64-byte aligned within the scratchpad).
+    uint32_t block_words[16];
+    for (unsigned q = 0; q < 4; ++q) {
+      const sycl::uint4 v = reinterpret_cast<const sycl::uint4*>(m)[q];
+      block_words[4 * q] = v.x();
+      block_words[4 * q + 1] = v.y();
+      block_words[4 * q + 2] = v.z();
+      block_words[4 * q + 3] = v.w();
+    }
+    b3_scratch_cv(cv, block_words, chunk, flags);
+#else
+    b3_scratch_cv(cv, m, chunk, flags);
+#endif
+  }
 }
 
 #ifdef MOM_XELISHASHV3_PARALLEL_SCRATCH
-// Each group reduces one scratchpad. Lane zero emits the root after the last merge.
+// Each group reduces one scratchpad. Lane zero emits the root after the last merge. Node words are stored word-major
+// (word i of node c at nodes[i * ScratchChunks + c]), so the lanes of one merge level read and write neighbouring
+// banks; node-major storage put up to sixteen lanes on one bank.
 inline bool stage4_parallel(sycl::nd_item<1> it, const uint64_t* scratch, uint32_t* nodes, uint8_t hash[32]) {
   const unsigned lane = it.get_local_linear_id();
   const auto* words = reinterpret_cast<const uint32_t*>(scratch);
   for (unsigned chunk = lane; chunk < ScratchChunks; chunk += ScratchLanes) {
     uint32_t cv[8];
     b3_scratch_chunk(words, chunk, cv);
-    for (unsigned i = 0; i < 8; ++i) nodes[chunk * 8 + i] = cv[i];
+    for (unsigned i = 0; i < 8; ++i) nodes[i * ScratchChunks + chunk] = cv[i];
   }
   // An unpaired subtree stays in place until its sibling is ready at a larger stride.
   for (unsigned stride = 1; stride < ScratchChunks; stride *= 2) {
     sycl::group_barrier(it.get_group());
-    for (unsigned left = 2 * stride * lane; left + stride < ScratchChunks; left += 2 * stride * ScratchLanes)
-      b3_parent(nodes + 8 * left, nodes + 8 * (left + stride), nodes + 8 * left, 2 * stride >= ScratchChunks);
+    for (unsigned left = 2 * stride * lane; left + stride < ScratchChunks; left += 2 * stride * ScratchLanes) {
+      uint32_t l[8], r[8];
+      for (unsigned i = 0; i < 8; ++i) {
+        l[i] = nodes[i * ScratchChunks + left];
+        r[i] = nodes[i * ScratchChunks + left + stride];
+      }
+      b3_parent(l, r, l, 2 * stride >= ScratchChunks);
+      for (unsigned i = 0; i < 8; ++i) nodes[i * ScratchChunks + left] = l[i];
+    }
   }
   if (lane != 0) return false;
-  for (unsigned i = 0; i < 8; ++i) store32_le_dev(hash + 4 * i, nodes[i]);
+  for (unsigned i = 0; i < 8; ++i) store32_le_dev(hash + 4 * i, nodes[i * ScratchChunks]);
   return true;
 }
 #endif

@@ -247,6 +247,16 @@ static unsigned xelishashv3_intensity(const sycl::device& dev) {
   const unsigned override = parse_pow_intensity_override(1, "MOM_XELISHASHV3_INTENSITY");
   if (override) return static_cast<unsigned>(std::min<uint64_t>(override, memory_limit));
   if (mom_is_linux_alchemist(dev)) return static_cast<unsigned>(std::min<uint64_t>(memory_limit, 7680));
+#if defined(MOM_SYCL_HAS_CUDA)
+  // SM 12.0 with the shared stage-3 division: 64 scratchpads per SM keep the random read-modify-write traffic at the
+  // DRAM's best rate for this access mix (probe: 474 M iterations/s at 2,304 against 467 at 12,032) while the
+  // per-iteration chain still hides the latency. RTX 5060 Ti (36 SMs), KH/s: 12032 6.51, 3008 6.56, 2560 6.55,
+  // 2304 6.62, 2016 6.61, 1792 6.58, 1504 6.50.
+  if (mom::nvidia::compute_capability(dev) == 120) {
+    const uint64_t units = dev.get_info<sycl::info::device::max_compute_units>();
+    return static_cast<unsigned>(std::min<uint64_t>(memory_limit, units * 64));
+  }
+#endif
   const uint64_t compute_units = dev.get_info<sycl::info::device::max_compute_units>();
   uint64_t nonces_per_unit = 384;
 #if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)

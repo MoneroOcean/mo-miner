@@ -77,6 +77,7 @@ struct State {
   const uint8_t* target = nullptr;
   PowHits<>* result = nullptr;
   const double* lut = nullptr;
+  bool stage3_runs = false; // the direct CUDA SM 12.0 stage 3 only
   bool profile = false;
   unsigned profile_reports = 8; // Do not emit ordinary profiling chatter from the fixture.
 };

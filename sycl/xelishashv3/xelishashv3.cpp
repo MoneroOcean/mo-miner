@@ -46,8 +46,8 @@ inline uint64_t mom_rotate(uint64_t x, uint64_t n) {
 #define MOM_XELISHASHV3_ESIMD
 #include <sycl/ext/intel/esimd.hpp>
 #endif
-#if defined(MOM_XELISHASHV3_ESIMD) || \
-    (defined(__linux__) && (defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)))
+#if defined(MOM_XELISHASHV3_ESIMD) || defined(MOM_SYCL_HAS_CUDA) || \
+    (defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA))
 #define MOM_XELISHASHV3_PARALLEL_SCRATCH
 #endif
 
@@ -111,7 +111,7 @@ int xelishashv3(unsigned, uint32_t, const uint8_t* input, unsigned input_size, u
 #if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   const int sm = mom::nvidia::compute_capability(s.device);
   parallel_device = sm >= 70 && sm < 75;
-#elif defined(__linux__) && defined(MOM_SYCL_HAS_CUDA)
+#elif defined(MOM_SYCL_HAS_CUDA)
   parallel_device = parallel_device || mom::nvidia::compute_capability(s.device) == 120;
 #endif
   const bool parallel_scratch =
