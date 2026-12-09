@@ -82,6 +82,8 @@ public:
   // unfolded (~3x slower). -1 = undecided, 1 = JIT, 0 = spec-const. MOM_KAWPOW_JIT=0/1 forces a path.
   // Atomic because the prefetch thread reads/writes it while the launch path reads it.
   std::atomic<int> cuda_use_jit{-1};
+  // DAG pages the CUDA source-JIT search keeps L2-resident (kawpow_l2_keep_pages); fixed per device.
+  uint32_t l2_keep_pages = 0;
 
   // Bind allocations and launch policy to one device shared by all variants.
   explicit State(const std::string& dev_str)
@@ -89,6 +91,10 @@ public:
         shared_io(mom_io_usm_shared(device)), shared_dag(shared_io), workgroup(kawpow_workgroup(device)),
         default_subgroup_exchange(kawpow_default_subgroup_exchange(device)) {
     if (!mom_has_usm_shared(device)) { throw std::string("kawpow SYCL device does not support required allocations"); }
+#if defined(MOM_SYCL_HAS_CUDA)
+    if (mom_is_cuda(device))
+      l2_keep_pages = kawpow_l2_keep_pages(device, mom::nvidia::compute_capability(device) == 120);
+#endif
 
     if (device.is_gpu() && sycl_is_level_zero_gpu(device) && !default_subgroup_exchange) {
       std::fprintf(stderr, "kawpow: Intel driver build %u uses stable local-memory exchange\n",
@@ -261,10 +267,10 @@ public:
           // also baked in (kawpow_emit_seal) so firopow / evrprogpow compute the correct seal on CUDA; emitted after
           // kawpow_device_src() (defines SealMode) and before the WRAPPER (reads JIT_SEAL/JIT_MAGIC).
           namespace syclex = sycl::ext::oneapi::experimental;
-          const std::string kernel_name = kawpow_jit_kernel_name(new_period, dag_mod, build_seal, build_magic,
-                                                                 build_regs, build_cnt_cache, build_cnt_math);
+          const std::string kernel_name = kawpow_jit_kernel_name(
+              new_period, dag_mod, build_seal, build_magic, build_regs, build_cnt_cache, build_cnt_math, l2_keep_pages);
           const std::string src =
-              std::string(KAWPOW_JIT_PRELUDE) + kawpow_device_src() +
+              kawpow_emit_l2_keep(l2_keep_pages) + KAWPOW_JIT_PRELUDE + kawpow_device_src() +
               kawpow_emit_baked(make_program(new_period, build_regs, build_cnt_cache, build_cnt_math), dag_mod) +
               kawpow_emit_seal(build_seal, build_magic) +
               kawpow_emit_shape(build_regs, build_cnt_cache, build_cnt_math) + kawpow_named_jit_wrapper(kernel_name);

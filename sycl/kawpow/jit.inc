@@ -11,11 +11,18 @@
 #include "kawpow-jit-resources.inc"
 #else
 #ifdef _WIN32
-// Minimal Win32 declarations instead of <windows.h>: the latter's _Interlocked* intrinsics clash with
-// MSVC's <atomic> under clang -fsycl ("ambiguous"). These locate the loaded module (GetModuleHandleEx +
-// GetModuleFileName) so the packaged kawpow_device.inc can ship beside it.
+// These locate the loaded module (GetModuleHandleEx + GetModuleFileName) so the packaged kawpow_device.inc can ship
+// beside it. A translation unit that already has <windows.h> (CUDA builds reach it through nvidia-features.h ->
+// cuda-api.h -> runtime/system-driver.h) must use the SDK's declarations, which take an HMODULE; redeclaring them
+// with void* conflicts. Otherwise declare just these two instead of including <windows.h>, whose _Interlocked*
+// intrinsics clash with MSVC's <atomic> under clang -fsycl ("ambiguous").
+#if defined(_WINDOWS_)
+using KawpowModuleHandle = HMODULE;
+#else
 extern "C" __declspec(dllimport) int __stdcall GetModuleHandleExA(unsigned long, const char*, void**);
 extern "C" __declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void*, char*, unsigned long);
+using KawpowModuleHandle = void*;
+#endif
 #else
 #include <dlfcn.h> // dladdr: locate the loaded module so packaged device source can ship beside it
 #endif
@@ -155,7 +162,7 @@ static std::string kawpow_read_file(const std::string& path) {
 // GetModuleHandleEx/GetModuleFileName on Windows (dlfcn is Linux-only).
 static std::string kawpow_module_dir() {
 #ifdef _WIN32
-  void* mod = nullptr;
+  KawpowModuleHandle mod = nullptr;
   // 0x4 = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, 0x2 = ..._UNCHANGED_REFCOUNT; MAX_PATH = 260.
   if (GetModuleHandleExA(0x4u | 0x2u, reinterpret_cast<const char*>(&kawpow_read_file), &mod)) {
     char buf[260] = {};
@@ -297,7 +304,7 @@ static std::string kawpow_emit_shape(const uint32_t regs, const uint32_t cnt_cac
 // bundle key (including the DAG modulus) and retain the period in readable form.
 static std::string kawpow_jit_kernel_name(const uint64_t period, const FastModData& dag_mod, const SealMode seal,
                                           const uint32_t magic[15], const uint32_t regs, const uint32_t cnt_cache,
-                                          const uint32_t cnt_math) {
+                                          const uint32_t cnt_math, const uint32_t l2_keep_pages = 0) {
   uint64_t hash = 1469598103934665603ull;
   const auto add = [&](const uint32_t word) {
     hash ^= word;
@@ -314,9 +321,27 @@ static std::string kawpow_jit_kernel_name(const uint64_t period, const FastModDa
   add(regs);
   add(cnt_cache);
   add(cnt_math);
+  add(l2_keep_pages);
   std::ostringstream name;
   name << "kawpow_search_jit_p" << period << "_h" << std::hex << hash;
   return name.str();
+}
+
+// DAG pages the search loads with default caching (device.inc): 3/4 of the device's L2 where the caller keeps pages by
+// default (SM 12.0, the only architecture measured; the caller decides because this file is also compiled by the
+// SDK-independent source emitter, which has no CUDA device query); elsewhere every page streams as before.
+// MOM_KAWPOW_L2_KEEP_MIB overrides it on any CUDA device (0 streams every page).
+static uint32_t kawpow_l2_keep_pages(const sycl::device& device, const bool keep_by_default) {
+  uint32_t mib = 0;
+  uint64_t bytes = 0;
+  if (mom_parse_env_u32("MOM_KAWPOW_L2_KEEP_MIB", mib)) bytes = static_cast<uint64_t>(mib) << 20;
+  else if (keep_by_default) bytes = device.get_info<sycl::info::device::global_mem_cache_size>() / 4 * 3;
+  return static_cast<uint32_t>(std::min<uint64_t>(bytes / 256, UINT32_MAX / KAWPOW_LANES));
+}
+
+// Prefix the JIT source with the device's kept-page count (device.inc defaults it to 0).
+static std::string kawpow_emit_l2_keep(const uint32_t pages) {
+  return "#define KAWPOW_L2_KEEP_PAGES " + std::to_string(pages) + "U\n";
 }
 
 // Replace the wrapper's single export placeholder with the bundle-specific kernel symbol.

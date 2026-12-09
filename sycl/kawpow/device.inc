@@ -17,6 +17,10 @@
 // The CUDA source-JIT keeps them in thread-local memory (volatile) so they do not occupy registers
 // across that loop: the kernel's register count sets how many threads an SM keeps resident.
 #if defined(MO_KAW_JIT_FOLD)
+// DAG pages kept L2-resident by the CUDA source-JIT search (see the DAG load); the host prepends the device's value.
+#ifndef KAWPOW_L2_KEEP_PAGES
+#define KAWPOW_L2_KEEP_PAGES 0U
+#endif
 #define MO_KAW_COLD volatile
 // Fully unroll the fixed-count seal, mix-fill and digest loops there as well: their tables fold to
 // constants and their arrays stay in registers instead of the thread stack.
@@ -241,11 +245,23 @@ MO_KAW_AINLINE void kawpow_search_dev(const Exchange& ex, const uint32_t lane_id
       uint32_t offset = fast_mod_dev(selected_offset, dag_mod);
       offset = offset * KAWPOW_LANES + ((lane_id ^ loop) & (KAWPOW_LANES - 1));
 #if defined(MO_KAW_JIT_FOLD)
-      // One 128-bit load of the 16-byte-aligned entry; the struct copy lowers to two 64-bit loads.
-      typedef uint32_t DagWords __attribute__((ext_vector_type(4)));
-      DagWords dag_words;
-      __builtin_memcpy(&dag_words, dag + offset, sizeof(dag_words));
-      const DagLoad data_dag{{dag_words[0], dag_words[1], dag_words[2], dag_words[3]}};
+      // One 128-bit streaming load of the 16-byte-aligned entry. A DAG page is read once, and without the `.cs`
+      // operator (evict-first in L1 and L2) it displaces lines that are still needed: RTX 5060 Ti KawPoW
+      // 25.16 -> 25.95 MH/s; `.cg` (skip L1) changed nothing. The legacy spelling is deliberate: the source-JIT
+      // module's PTX version rejects `L1::evict_first`. Pages below KAWPOW_L2_KEEP_PAGES (baked in by the host; 3/4
+      // of the L2 on SM 12.0) load with default caching instead. On the RTX 5060 Ti that leaves the DAG reads per
+      // hash unchanged but cuts the DRAM write-back of the thread-local seed/digest lines from 72.5 to 1.2 bytes
+      // per hash (Nsight Compute): KawPoW 25.95 -> 26.01 MH/s with 24 of its 32 MiB (16 or 28 MiB: 26.01).
+      DagLoad data_dag;
+      if (offset < KAWPOW_L2_KEEP_PAGES * KAWPOW_LANES) {
+        asm("ld.global.v4.u32 {%0,%1,%2,%3}, [%4];\n"
+            : "=r"(data_dag.s[0]), "=r"(data_dag.s[1]), "=r"(data_dag.s[2]), "=r"(data_dag.s[3])
+            : "l"(dag + offset));
+      } else {
+        asm("ld.global.cs.v4.u32 {%0,%1,%2,%3}, [%4];\n"
+            : "=r"(data_dag.s[0]), "=r"(data_dag.s[1]), "=r"(data_dag.s[2]), "=r"(data_dag.s[3])
+            : "l"(dag + offset));
+      }
 #else
       const DagLoad data_dag = dag[offset];
 #endif

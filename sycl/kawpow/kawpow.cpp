@@ -27,6 +27,7 @@
 #endif
 
 #include "../lib-internal.h"
+#include "../nvidia-features.h"
 #include "../../native/consts.h"
 #include "../../native/job-boundary.h"
 #include "../../xmrig/3rdparty/libethash/ethash.h"
@@ -199,8 +200,8 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
     if (mom_is_cuda(state.device) && state.cuda_use_jit.load() == 1) {
       // Launch the source-JIT'd kernel: program/dag-mod are baked into the bundle, so the only kernel
       // args are the per-call buffers/scalars; work-group local memory comes from work_group_static.
-      const std::string jit_kernel_name =
-          kawpow_jit_kernel_name(period, dag_mod, state.seal, state.magic, state.regs, state.cnt_cache, state.cnt_math);
+      const std::string jit_kernel_name = kawpow_jit_kernel_name(period, dag_mod, state.seal, state.magic, state.regs,
+                                                                 state.cnt_cache, state.cnt_math, state.l2_keep_pages);
       sycl::kernel jit_kernel = state.period_bundle->ext_oneapi_get_kernel(jit_kernel_name);
       search_event = q.submit([&](sycl::handler& h) {
         h.set_args(d_input, d_dag_load, d_result, search_intensity, start_nonce, target, static_cast<int>(is_test));

@@ -50,21 +50,21 @@ the GPUs on adjacent rows; the last column names the comparison source.
 |                         | A770    | 1.63 g/s (143%*)    | -                   | MoM 12-GiB-limited peer*       |
 |                         | 5060 Ti | 2.89 g/s (89%*)     | 2.83 g/s (87%*)     | Hashrate.no/cross-GPU*         |
 |                         | 9060 XT | 1.59 g/s (100%*)    | 1.42 g/s (89%*)     | Hashrate.no/cross-GPU*         |
-| `kawpow` / RVN / MO     | B580    | 20.97 MH/s (110%)   | 20.93 MH/s (110%)   | SRBMiner                       |
+| `kawpow` / RVN / MO     | B580    | 27.21 MH/s (143%)   | 27.07 MH/s (142%)   | SRBMiner                       |
 |                         | A770    | 13.96 MH/s (148%*)  | -                   | WildRig*                       |
-|                         | 5060 Ti | 25.16 MH/s (97%)    | 25.13 MH/s (95%)    | Rigel                          |
+|                         | 5060 Ti | 26.04 MH/s (100%)   | 26.00 MH/s (98%)    | Rigel                          |
 |                         | 9060 XT | 19.45 MH/s (99%)    | 19.37 MH/s (97%)    | SRBMiner                       |
-| `evrprogpow` / EVR      | B580    | 21.03 MH/s (110%)   | 21.02 MH/s (110%)   | SRBMiner                       |
+| `evrprogpow` / EVR      | B580    | 27.12 MH/s (142%)   | 27.00 MH/s (141%)   | SRBMiner                       |
 |                         | A770    | 21.67 MH/s (122%)   | -                   | WildRig                        |
-|                         | 5060 Ti | 25.21 MH/s (96%)    | 25.18 MH/s (97%)    | SRBMiner                       |
+|                         | 5060 Ti | 26.08 MH/s (100%)   | 26.04 MH/s (100%)   | SRBMiner                       |
 |                         | 9060 XT | 19.49 MH/s (99%)    | 19.40 MH/s (98%)    | SRBMiner                       |
-| `firopow` / FIRO        | B580    | 20.96 MH/s (112%)   | 20.97 MH/s (112%)   | SRBMiner                       |
+| `firopow` / FIRO        | B580    | 27.06 MH/s (145%)   | 27.02 MH/s (144%)   | SRBMiner                       |
 |                         | A770    | 15.33 MH/s (165%)   | -                   | WildRig                        |
-|                         | 5060 Ti | 25.17 MH/s (95%)    | 25.49 MH/s (96%)    | SRBMiner                       |
+|                         | 5060 Ti | 26.03 MH/s (100%)   | 26.01 MH/s (98%)    | SRBMiner                       |
 |                         | 9060 XT | 19.46 MH/s (99%)    | 19.67 MH/s (98%)    | SRBMiner                       |
-| `meowpow` / MEWC        | B580    | 21.09 MH/s (112%)   | 21.09 MH/s (112%)   | SRBMiner                       |
+| `meowpow` / MEWC        | B580    | 27.45 MH/s (146%)   | 27.42 MH/s (146%)   | SRBMiner                       |
 |                         | A770    | 17.79 MH/s (99%)    | -                   | WildRig                        |
-|                         | 5060 Ti | 25.09 MH/s (99%)    | 25.04 MH/s (94%)    | SRBMiner                       |
+|                         | 5060 Ti | 26.08 MH/s (100%)   | 26.04 MH/s (98%)    | SRBMiner                       |
 |                         | 9060 XT | 19.56 MH/s (100%)   | 19.48 MH/s (97%)    | SRBMiner                       |
 | `fishhash` / IRON       | B580    | 18.48 MH/s (143%)   | 18.48 MH/s (144%)   | SRBMiner                       |
 |                         | A770    | 15.90 MH/s (100%*)  | -                   | SRBMiner*                      |

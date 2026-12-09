@@ -197,6 +197,23 @@ static const char* alchemist_large_grf_options(const sycl::device& device) {
                                                                                         : nullptr;
 }
 
+// RTX 50 (SM 12.0): the ProgPoW source-JIT search kernel takes 56 registers, so an SM holds four 256-thread groups
+// (32 of 48 warps) although its shared memory fits five 16 KiB DAG caches. A 48-register cap admits the fifth group
+// (40 warps) without spills, so more DAG pages are in flight: RTX 5060 Ti KawPoW 26.01 -> 26.04 MH/s, MeowPoW 26.05
+// -> 26.08. Tighter caps (40 registers with 512-thread groups for 48 warps) spill and lose, and an explicit
+// --maxrregcount=255 is no neutral setting (KawPoW 21.6 MH/s). MOM_KAWPOW_COMPILE_OPTIONS replaces the default (empty:
+// no option at all) and an explicit SYCL_PROGRAM_COMPILE_OPTIONS wins.
+static const char* progpow_compile_options(const sycl::device& device) {
+  if (const char* const options = std::getenv("MOM_KAWPOW_COMPILE_OPTIONS")) return options;
+#if defined(MOM_SYCL_HAS_CUDA)
+  if (mom::nvidia::compute_capability(device) == 120 && !std::getenv("SYCL_PROGRAM_COMPILE_OPTIONS"))
+    return "--maxrregcount=48";
+#else
+  (void)device;
+#endif
+  return nullptr;
+}
+
 // Publish the program build options of the algorithm a worker is about to run. DPC++ reads them
 // once, at the process's first program build, so the worker's first job decides. The native core
 // calls this on the loop thread before the compute thread starts; compute threads never write the
@@ -207,7 +224,7 @@ void sycl_set_compile_options(const std::string& algo, const std::string& dev_st
     // Keep default JIT flags unset for these overrides. Process-wide -O3 can break ESIMD images.
     switch (sycl_compile_options_for(algo)) {
     case SyclCompileOptions::etchash: options = std::getenv("MOM_ETCHASH_COMPILE_OPTIONS"); break;
-    case SyclCompileOptions::progpow: options = std::getenv("MOM_KAWPOW_COMPILE_OPTIONS"); break;
+    case SyclCompileOptions::progpow: options = progpow_compile_options(get_dev(dev_str)); break;
     case SyclCompileOptions::autolykos2: options = std::getenv("MOM_AUTOLYKOS2_COMPILE_OPTIONS"); break;
     case SyclCompileOptions::cnGpu: options = cn_gpu_compile_options(get_dev(dev_str)); break;
     case SyclCompileOptions::nexapow: options = mom_nexapow::nexapow_compile_options(get_dev(dev_str)); break;
