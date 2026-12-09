@@ -73,6 +73,15 @@ constexpr std::uint64_t kLowMemoryRequiredDeviceBytes =
 constexpr std::uint64_t kLowMemoryReserve = 128ull * 1024ull * 1024ull;
 constexpr std::uint32_t kMaxHostEdges = 1u << 22;
 constexpr unsigned kDefaultTrimRounds = 384, kDefaultSparseTrimStart = 64;
+// Battlemage on Windows stops after 256 trim rounds: its sparse rounds cost more there than on Linux (26 against 21 ms
+// per graph for the 320 of them), so 128 fewer gain 0.45 % (Arc B580 Windows 1.557 -> 1.564 g/s). On Linux the cut
+// measured +0.2 % and -0.2 % in two sessions, within resolution, so Linux keeps 384. The 63,720 survivors at 256 rounds
+// against 29,050 at 384 cost the host cycle search well under a millisecond.
+#if defined(_WIN32)
+constexpr unsigned kBattlemageTrimRounds = 256;
+#else
+constexpr unsigned kBattlemageTrimRounds = kDefaultTrimRounds;
+#endif
 
 static_assert(sizeof(std::size_t) >= 8, "c30 requires a 64-bit host");
 static_assert(kEdgeCount == (1ull << 30), "Cortex c30 must use edge_bits=30");
@@ -184,7 +193,7 @@ struct Solver {
     report("allocation");
     const host::SipKey key = host::graph_key(job.header, job.nonce);
     // Tuning overrides: the trim round count (64..512) and the first round of sparse trimming.
-    unsigned trim_rounds = kDefaultTrimRounds;
+    unsigned trim_rounds = mom_is_bmg_g21(device) ? kBattlemageTrimRounds : kDefaultTrimRounds;
     unsigned long requested = 0;
     if (mom_parse_env_ulong("MOM_C30_TRIM_ROUNDS", requested)) {
       if (requested >= 64 && requested <= 512) trim_rounds = static_cast<unsigned>(requested);

@@ -49,7 +49,7 @@ An asterisk after a percentage, as in `(112%*)`, means that percentage uses one 
 |                         | A770    | 5.12 g/s (69%*)     | -                   | best peer*                     |
 |                         | 5060 Ti | 9.15 g/s (119%)     | 9.07 g/s (146%)     | BZMiner                        |
 |                         | 9060 XT | 7.52 g/s (107%)     | 7.39 g/s (112%)     | BZMiner                        |
-| `c30` / CTXC            | B580    | 1.68 g/s (148%*)    | 1.56 g/s (142%*)    | MoM 12-GiB-limited peer*       |
+| `c30` / CTXC            | B580    | 1.68 g/s (148%*)    | 1.57 g/s (142%*)    | MoM 12-GiB-limited peer*       |
 |                         | A770    | 1.66 g/s (146%*)    | -                   | MoM 12-GiB-limited peer*       |
 |                         | 5060 Ti | 3.08 g/s (95%*)     | 3.02 g/s (93%*)     | Hashrate.no/cross-GPU*         |
 |                         | 9060 XT | 1.69 g/s (106%*)    | 1.51 g/s (95%*)     | Hashrate.no/cross-GPU*         |
