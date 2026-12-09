@@ -54,10 +54,11 @@ static void search_tensor_shape(sycl::queue& q, const Buffers& bb, const uint32_
   constexpr int side = Block / 16;
   constexpr int tiles = TR * TC, warp_cols = side / TC, group_size = side * side / tiles * 32;
   // Tile t's transcript word w lives in lane t * lanes + w % lanes, register w / lanes.
-  constexpr int lanes = 32 / tiles < 16 ? 32 / tiles : 16, regs = 16 / lanes;
+  constexpr int lanes = 32 / tiles, regs = 16 / lanes;
   constexpr int copies = (4 * Block + group_size - 1) / group_size;
-  static_assert(side % TR == 0 && side % TC == 0 && tiles * lanes <= 32 && group_size <= 1024,
-                "warp tiles must split the block within one work-group");
+  // The rank fold's exchanges map each tile to one group of lanes, so the tiles must split the warp exactly.
+  static_assert(side % TR == 0 && side % TC == 0 && tiles >= 2 && tiles * lanes == 32 && group_size <= 1024,
+                "warp tiles must split the block within one work-group and the warp into lane groups");
   const Buffers B = bb;
   const uint32_t blocks_h = static_cast<uint32_t>(m / Block), blocks_w = static_cast<uint32_t>(n / Block);
   const int stages = k / kPearlTensorDepth, stages_per_rank = rank / kPearlTensorDepth;
@@ -171,37 +172,49 @@ static void search_tensor_shape(sycl::queue& q, const Buffers& bb, const uint32_
         // Fold the cumulative tiles into transcript slot chunk % 16. The transcript XORs every
         // cell, so each path may assign its fragment cells to lanes in its own order.
         const int slot = chunk % 16;
-        const auto fold_tile = [&](const int t) {
-          uint32_t folded = 0;
+        uint32_t folded[tiles];
+#pragma unroll
+        for (int t = 0; t < tiles; ++t) {
+          folded[t] = 0;
           auto& scores = partial[t / TC][t % TC];
           if constexpr (CompactInt8) {
             // The job bounds K at 65536, so even a full signed-byte dot fits in s32.
 #pragma unroll
-            for (const uint32_t bits : scores) folded ^= bits;
+            for (const uint32_t bits : scores) folded[t] ^= bits;
           } else {
             for (int e = 0; e < 8; ++e) {
               uint32_t& bits = scores[e];
               if (!s8 && !f16) {
                 // Integer DP4A updates are already in the transcript's cumulative 32-bit domain.
-                folded ^= bits;
+                folded[t] ^= bits;
               } else {
                 cells[t][e] += f16 ? static_cast<uint32_t>(static_cast<int32_t>(sycl::bit_cast<float>(bits))) : bits;
                 bits = 0;
-                folded ^= cells[t][e];
+                folded[t] ^= cells[t][e];
               }
             }
           }
-          folded = sycl::reduce_over_group(sg, folded, sycl::bit_xor<uint32_t>{});
-          if (lane == t * lanes + slot % lanes)
-            for (int r = 0; r < regs; ++r)
-              if (r == slot / lanes) transcript[r] = rotl(transcript[r], 13) ^ folded;
-        };
-        if constexpr (CompactInt8) {
-#pragma unroll
-          for (int t = 0; t < tiles; ++t) fold_tile(t);
-        } else {
-          for (int t = 0; t < tiles; ++t) fold_tile(t);
         }
+        // Reduce all tiles together: each round halves the values a lane keeps, so tile t's XOR ends in lanes
+        // t * lanes .. t * lanes + lanes - 1, which own its transcript words. Eight tiles take 9 exchanges instead
+        // of 40. RTX 2060 SUPER, 128-square group, K8192: 15.82 -> 19.61 TH/s at 32768 square and 16.22 -> 20.06 at
+        // 131072 square; V100 131072 square K4096 22.75 -> 23.17.
+        int bit = 16;
+#pragma unroll
+        for (int count = tiles; count > 1; count /= 2, bit /= 2) {
+          const bool upper = (lane & bit) != 0;
+#pragma unroll
+          for (int i = 0; i < count / 2; ++i) {
+            const uint32_t keep = upper ? folded[count / 2 + i] : folded[i];
+            const uint32_t send = upper ? folded[i] : folded[count / 2 + i];
+            folded[i] = keep ^ sycl::permute_group_by_xor(sg, send, bit);
+          }
+        }
+#pragma unroll
+        for (; bit > 0; bit /= 2) folded[0] ^= sycl::permute_group_by_xor(sg, folded[0], bit);
+        if (lane % lanes == slot % lanes)
+          for (int r = 0; r < regs; ++r)
+            if (r == slot / lanes) transcript[r] = rotl(transcript[r], 13) ^ folded[0];
         ++chunk;
       }
       // Each tile's leading lane gathers its 16 transcript words.
@@ -245,8 +258,8 @@ static void search_tensor(sycl::queue& q, const Buffers& bb, const uint32_t seed
 #if defined(__linux__)
   // The 2x4 integer tile ran at 13.40 vs 12.83 TH/s on the RTX 2060 SUPER at 131072 square, K8192/rank128.
   // A 128-square group of eight 4x2-tile warps halves the panel stores per multiply: 16.18 vs 13.40 TH/s at
-  // 131072 square and 15.52 vs 12.95 at 32768 square. Against the 64-square 2x4 group, 128-square groups of
-  // sixteen 2x2-tile warps lost 2.4% and of four 4x4-tile warps ran 22 times slower.
+  // 131072 square and 15.52 vs 12.95 at 32768 square (before the butterfly rank fold). Against the 64-square 2x4
+  // group, 128-square groups of sixteen 2x2-tile warps lost 2.4% and of four 4x4-tile warps ran 22 times slower.
   const sycl::device device = q.get_device();
   if (mom::nvidia::compute_capability(device) == 75 &&
       device.get_info<sycl::info::device::name>().ends_with("GeForce RTX 2060 SUPER")) {
