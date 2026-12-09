@@ -13,10 +13,11 @@
 #define MOM_SHA256_COMPRESS_INLINE inline
 #endif
 
-// AdaptiveCpp compiles host and device code in one single-source pass that never defines __SYCL_DEVICE_ONLY__, so
-// without this its HIP JIT keeps the 64 rounds rolled with the 16 schedule words in scratch memory. Unrolled, NexaPoW's
-// hash and finish stages on the RX 9060 XT take 62 -> 40 ms and 42 -> 35 ms per batch.
-#if defined(__SYCL_DEVICE_ONLY__) || (defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP))
+// AdaptiveCpp compiles host and device code in one single-source clang pass that never defines __SYCL_DEVICE_ONLY__,
+// so without this its HIP and CUDA JITs keep the 64 rounds rolled with the 16 schedule words in scratch memory
+// (host-only GCC builds of the same sources keep the plain loop). Unrolled,
+// NexaPoW's hash and finish stages on the RX 9060 XT take 62 -> 40 ms and 42 -> 35 ms per batch.
+#if defined(__SYCL_DEVICE_ONLY__) || (defined(MOM_SYCL_ADAPTIVECPP) && defined(__clang__))
 #define MOM_SHA256_UNROLL _Pragma("unroll")
 #else
 #define MOM_SHA256_UNROLL
