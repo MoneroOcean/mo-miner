@@ -329,7 +329,14 @@ static unsigned nexapow_intensity(const sycl::device& dev) {
   // Linux Alchemist (Arc A770, 16 GiB) keeps gaining to 2^22: 28.12 MH/s at 2^21, 28.45 at 2^22 and 2^23.
   if (mom_is_linux_alchemist(dev) && memory >= 10 * GiB) return 1u << 22;
   if (sycl_is_level_zero_gpu(dev) && memory >= 10 * GiB) return 1u << 21;
+  // A batch in flight is not cut short by a new job, so a deeper batch pays only where its gain exceeds the extra stale
+  // work, (new - old batch time) / 2 / block time. Windows CUDA, RTX 5060 Ti 16 GB at 150 W: 8,388,608 -> 16,777,216
+  // items (98 -> 196 ms) read 85.37 -> 85.68 MH/s warm (+0.37 %) against 0.04 % at NEXA's 120-s blocks.
+#if defined(_WIN32)
+  if (memory >= 15 * GiB) return mom_is_cuda(dev) ? 1u << 24 : 1u << 23;
+#else
   if (memory >= 15 * GiB) return 1u << 23;
+#endif
   if (memory >= 10 * GiB) return 1u << 22;
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   // GTX 1060 6 GiB: 2^18 reaches 3.45 MH/s versus 0.277 MH/s at 640.
