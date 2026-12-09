@@ -110,11 +110,11 @@ An asterisk after a percentage, as in `(112%*)`, means that percentage uses one 
 |                         | A770    | Unsupported         | -                   | No FP64                        |
 |                         | 5060 Ti | 4.06 MH/s (234%)    | 3.86 MH/s (219%*)   | hoo_gpu (Linux)                |
 |                         | 9060 XT | 2.90 MH/s (195%)    | 2.81 MH/s (188%*)   | hoo_gpu_amd (Linux)            |
-| `octopus` / CFX         | B580    | 42.88 MH/s (84%*)   | 43.73 MH/s (85%*)   | best peer*                     |
+| `octopus` / CFX         | B580    | 42.88 MH/s (78%)    | 43.73 MH/s (79%*)   | memory limit (Linux)           |
 |                         | A770    | 19.92 MH/s (89%)    | -                   | memory limit                   |
 |                         | 5060 Ti | 50.51 MH/s (97%)    | 49.79 MH/s (98%)    | lolMiner                       |
 |                         | 9060 XT | 36.32 MH/s (94%)    | 36.30 MH/s (112%)   | lolMiner                       |
-| `xelishashv3` / XEL     | B580    | 2.94 KH/s (42%*)    | 3.00 KH/s (43%*)    | best peer*                     |
+| `xelishashv3` / XEL     | B580    | 2.94 KH/s (95%)     | 3.00 KH/s (97%*)    | memory limit (Linux)           |
 |                         | A770    | 5.31 KH/s (89%)     | -                   | SRBMiner                       |
 |                         | 5060 Ti | 6.69 KH/s (96%)     | 6.68 KH/s (96%)     | Rigel                          |
 |                         | 9060 XT | 2.62 KH/s (99%)     | 2.61 KH/s (110%)    | SRBMiner / BZMiner             |

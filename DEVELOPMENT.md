@@ -220,6 +220,18 @@ above MoM and MoM's own bound stage runs at that probe's rate:
   cap. Operands that stream from memory cost more energy, so the shipped loop cannot pass it;
   register-only `dpasw` reaches 123 T MAC/s at 2000 MHz below the cap, but no search runs without
   operand loads.
+- `octopus`, B580, Linux: the same 32 pages per hash. With device-memory compression off, as MoM
+  sets it on Linux for this algorithm, whole-page block loads over an 8.53 GiB table read
+  1.756-1.766 G pages/s with one to eight chains per EU thread (1.338 with compression on), so the
+  limit is 55.2 MH/s. MoM's final kernel reads 1.728 G pages/s, within 2.2% of that rate; make_a and the GEMM
+  take the other 21% of the time.
+- `xelishashv3`, B580, Linux: a hash is 67,968 steps of the stage-3 walk, each with five dependent
+  random 8-byte loads, one sequential load and two stores in its 531 KiB scratchpad. MoM's walk with
+  the per-step operation replaced by one addition, every load and store kept and compression off,
+  takes 2972 ms per 9,216 hashes, so the limit is 3.10 KH/s. The shipped walk takes 3029 ms (98% of
+  that rate), and stages 1 and 4 take the other 3.5% of the time. The random loads alone at the
+  card's 1.77 G reads/s would allow 5.2 KH/s; the stores and the step-to-step address dependence
+  hold the walk below that.
 
 [MORE-GPUS.md](MORE-GPUS.md) uses the same rule for cards without a measured peer:
 
