@@ -47,8 +47,10 @@ using Result = PowHits<>;
 inline uint32_t fnv_dev(const uint32_t x, const uint32_t y) { return x * FNV_PRIME ^ y; }
 inline uint64_t fnv64(const uint64_t x, const uint64_t y) { return x * static_cast<uint64_t>(FNV_PRIME) ^ y; }
 
-// Windows DPC++ needs the NVPTX Keccak loops unrolled to keep their state in registers.
-#if defined(__SYCL_DEVICE_ONLY__) && defined(__NVPTX__)
+// Windows DPC++ needs the NVPTX Keccak loops unrolled to keep their state in registers, and so does the Linux
+// AdaptiveCpp CUDA worker: V100 (epoch 309) 15.31 -> 46.74 MH/s, GTX 1080 Ti (309) 11.72 -> 13.01 and
+// RTX 2060 SUPER (192) 11.12 -> 22.91.
+#if (defined(__SYCL_DEVICE_ONLY__) && defined(__NVPTX__)) || (defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA))
 #define MOM_KECCAK_UNROLL _Pragma("unroll")
 #endif
 #include "../ethash-keccak.inc"

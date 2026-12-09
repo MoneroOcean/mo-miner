@@ -1,4 +1,4 @@
-// The caller supplies rotateKeccakLane for its host or device compiler. Octopus unrolls on NVPTX.
+// The caller supplies rotateKeccakLane for its host or device compiler. Octopus unrolls on NVIDIA.
 #ifndef MOM_KECCAK_UNROLL
 #define MOM_KECCAK_UNROLL
 #endif
