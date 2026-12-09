@@ -289,6 +289,11 @@ static void search_tensor(sycl::queue& q, const Buffers& bb, const uint32_t seed
   // 10.70 and 10.40 at K8192.
   if (sm == 61 && m % wide == 0 && n % wide == 0)
     return search_tensor_shape<4, 4, false, false, wide>(q, bb, seed, m, n, k, rank, dbg);
+  // Volta FP16 WMMA (SM 7.0): a 128-square group of eight 2x4-tile warps. Tesla V100 SXM2 at 300 W: 27.37 vs 23.64
+  // TH/s for the 64-square 2x2 group at 131072 by 524288 K8192, 26.95 vs 23.17 at 131072 square K4096; a 128-square
+  // 2x2 group gained nothing.
+  if (sm == 70 && m % wide == 0 && n % wide == 0)
+    return search_tensor_shape<2, 4, false, false, wide>(q, bb, seed, m, n, k, rank, dbg);
 #endif
   search_tensor_shape<2, 2>(q, bb, seed, m, n, k, rank, dbg);
 }
