@@ -90,7 +90,7 @@ An asterisk after a percentage, as in `(112%*)`, means that percentage uses one 
 |                         | 5060 Ti | 29.91 I/s (97%)     | 29.59 I/s (96%)     | miniZ                          |
 |                         | 9060 XT | 21.23 I/s (105%)    | 21.03 I/s (105%)    | lolMiner                       |
 | `zhash` / BTG           | B580    | 80.74 Sol/s (75%*)  | 80.35 Sol/s (76%*)  | best peer*                     |
-|                         | A770    | 68.75 Sol/s (104%*) | -                   | lolMiner*                      |
+|                         | A770    | 71.84 Sol/s (108%*) | -                   | lolMiner*                      |
 |                         | 5060 Ti | 100.52 Sol/s (93%)  | 94.74 Sol/s (88%)   | miniZ                          |
 |                         | 9060 XT | 82.56 Sol/s (98%)   | 81.24 Sol/s (99%)   | lolMiner                       |
 | `autolykos2` / ERG / MO | B580    | 53.63 MH/s (132%)   | 53.51 MH/s (141%)   | BZMiner                        |
