@@ -349,21 +349,25 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
         cur = state.pipe[0].busy ? 1 : 0;
         submit_slot(state.pipe[cur], input, prePow);
       }
-      // Predict the next header: the same job with the nonce advanced by the caller's last step (1 at first). A stale
-      // prediction in the other slot finishes before this header's solve in the in-order queue, so waiting for it
-      // costs no card time.
+      // Predict the next header: the same job with the nonce advanced by the caller's last step (1 at first). The miner
+      // stores Beam's nonce big-endian (mom::job_boundary::nonce_big_endian), so the step is taken in that byte order;
+      // read little-endian, the step is 2^56 and every carry out of the low byte mispredicts. A stale prediction in
+      // the other slot finishes before this header's solve in the in-order queue, so waiting for it costs no card time.
       State::PipeSlot& next = state.pipe[cur ^ 1];
       if (next.busy) {
         next.busy = false;
         sycl_wait_and_throw(next.done, state.device);
       }
       constexpr unsigned NONCE_AT = PREWORK_BYTES, EXTRA_AT = PREWORK_BYTES + NONCE_BYTES;
-      uint64_t nonce = 0, step = 1;
-      std::memcpy(&nonce, input + NONCE_AT, sizeof(nonce));
+      const auto load_nonce = [](const uint8_t* header) {
+        uint64_t value = 0;
+        for (unsigned i = 0; i < NONCE_BYTES; ++i) value = value << 8 | header[NONCE_AT + i];
+        return value;
+      };
+      uint64_t nonce = load_nonce(input), step = 1;
       if (state.pipe_have_prev && std::memcmp(state.pipe_prev_input, input, PREWORK_BYTES) == 0 &&
           std::memcmp(state.pipe_prev_input + EXTRA_AT, input + EXTRA_AT, EXTRANONCE_BYTES) == 0) {
-        uint64_t prev_nonce = 0;
-        std::memcpy(&prev_nonce, state.pipe_prev_input + NONCE_AT, sizeof(prev_nonce));
+        const uint64_t prev_nonce = load_nonce(state.pipe_prev_input);
         if (nonce != prev_nonce) step = nonce - prev_nonce;
       }
       std::memcpy(state.pipe_prev_input, input, BLOB_BYTES);
@@ -371,7 +375,8 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
       uint8_t predicted[BLOB_BYTES];
       std::memcpy(predicted, input, BLOB_BYTES);
       nonce += step;
-      std::memcpy(predicted + NONCE_AT, &nonce, sizeof(nonce));
+      for (unsigned i = 0; i < NONCE_BYTES; ++i)
+        predicted[NONCE_AT + i] = (uint8_t)(nonce >> (8 * (NONCE_BYTES - 1 - i)));
       uint64_t predicted_key[4];
       individual_work(predicted, predicted_key);
       submit_slot(next, predicted, predicted_key);
