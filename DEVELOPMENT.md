@@ -204,7 +204,22 @@ the B580, 26.22 with the A770); Ubuntu 26.04's packaged 26.05 runtime is slower 
 
 A770 rows are Linux-only, except a community-reported Windows PearlHash result
 ([discussion #8](https://github.com/MoneroOcean/mo-miner/discussions/8)) that is not a controlled
-same-system measurement; its percentage uses the B580 Linux reference.
+same-system measurement; its percentage uses the A770 Linux XMX limit.
+
+A `memory limit` or `XMX limit` reference replaces a cross-GPU estimate only where a same-card,
+same-OS probe at the README power cap, turned into a rate by an exact per-hash cost, sits at or
+above MoM and MoM's own bound stage runs at that probe's rate:
+
+- `octopus`, A770, Linux: every hash reads 32 random 256-byte DAG pages. Whole-page block loads on a
+  separate 8.53 GiB table read 0.716-0.720 G pages/s on three nights, with device-memory compression
+  on or off, so the limit is 22.4-22.5 MH/s. MoM's final kernel runs at 100.4% of that page rate;
+  the matrix stages before it take the other 11% of the time.
+- `pearlhash`, A770, Linux: a hash is one int8 multiply-accumulate of the consensus matrix product.
+  The search's own XMX loop (eight 128-byte A loads, two 256-byte B loads and 16 `dpasw` per K step)
+  with operands held in a cached 1 MiB window runs 100.0-101.0 T MAC/s at 1700 MHz and the 190 W
+  cap. Operands that stream from memory cost more energy, so the shipped loop cannot pass it;
+  register-only `dpasw` reaches 123 T MAC/s at 2000 MHz below the cap, but no search runs without
+  operand loads.
 
 Reference versions: PearlHash uses BZMiner 100.52 on B580 and RTX 5060 Ti and 100.83 on RX 9060 XT,
 both miners at rank 128 with their own tuned matrix dimensions, and the rates count the same

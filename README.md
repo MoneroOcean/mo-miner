@@ -29,8 +29,9 @@ GPU cells use `A770` and `B580` for Intel Arc A770 and B580, `5060 Ti` for NVIDI
 `9060 XT` for AMD RX 9060 XT. `/ MO` marks algorithms served by MoneroOcean.
 
 Percentages compare MoM with the named reference. A plain miner name is a controlled same-GPU,
-same-OS comparison. A `(Linux)` or `(Windows)` suffix identifies the reference OS. An asterisk marks
-an approximate comparison, and the reference column says which kind:
+same-OS comparison. `memory limit` and `XMX limit` are not miners but this GPU's measured hardware
+ceiling for the algorithm. A `(Linux)` or `(Windows)` suffix identifies the reference OS. An asterisk
+marks an approximate comparison, and the reference column says which kind:
 
 - `best peer*`: the fastest credible result found on a different but comparable GPU model, because
   no peer was measured on this model. It is context, not a same-hardware target.
@@ -102,7 +103,7 @@ An asterisk after a percentage, as in `(112%*)`, means that percentage uses one 
 |                         | 5060 Ti | 3.66 KH/s (95%)     | 3.73 KH/s (96%)     | XMR-Stak                       |
 |                         | 9060 XT | 3.40 KH/s (117%)    | 3.43 KH/s (116%)    | BZMiner                        |
 | `pearlhash` / PRL       | B580    | 92.49 TH/s (109%)   | 92.24 TH/s (108%)   | BZMiner                        |
-|                         | A770    | 93.79 TH/s (110%*)  | 89.00 TH/s (105%*)  | best peer*                     |
+|                         | A770    | 93.79 TH/s (93%)    | 89.00 TH/s (89%*)   | XMX limit (Linux)              |
 |                         | 5060 Ti | 94.93 TH/s (106%)   | 94.95 TH/s (104%)   | BZMiner                        |
 |                         | 9060 XT | 72.41 TH/s (101%)   | 72.45 TH/s (102%)   | BZMiner                        |
 | `hoohash` / HTN         | B580    | 3.97 MH/s (228%*)   | 3.93 MH/s (237%*)   | best peer*                     |
@@ -110,7 +111,7 @@ An asterisk after a percentage, as in `(112%*)`, means that percentage uses one 
 |                         | 5060 Ti | 4.06 MH/s (234%)    | 3.86 MH/s (219%*)   | hoo_gpu (Linux)                |
 |                         | 9060 XT | 2.90 MH/s (195%)    | 2.81 MH/s (188%*)   | hoo_gpu_amd (Linux)            |
 | `octopus` / CFX         | B580    | 42.88 MH/s (84%*)   | 43.73 MH/s (85%*)   | best peer*                     |
-|                         | A770    | 19.92 MH/s (39%*)   | -                   | best peer*                     |
+|                         | A770    | 19.92 MH/s (89%)    | -                   | memory limit                   |
 |                         | 5060 Ti | 50.51 MH/s (97%)    | 49.79 MH/s (98%)    | lolMiner                       |
 |                         | 9060 XT | 36.32 MH/s (94%)    | 36.30 MH/s (112%)   | lolMiner                       |
 | `xelishashv3` / XEL     | B580    | 2.94 KH/s (42%*)    | 3.00 KH/s (43%*)    | best peer*                     |
