@@ -15,6 +15,8 @@ command-line configuration.
 
 </div>
 
+To start, see [Install and launch](#install-and-launch) and then [Mining](#mining).
+
 ## Supported algorithms
 
 - CPU: the algorithms reported by `mom algos`, using the bundled XMRig engine.
@@ -23,22 +25,23 @@ command-line configuration.
 NVIDIA compatibility targets Maxwell (GeForce GTX 750 Ti) and newer, subject to the memory
 requirements below.
 
+GPU cells use `A770` and `B580` for Intel Arc A770 and B580, `5060 Ti` for NVIDIA RTX 5060 Ti, and
+`9060 XT` for AMD RX 9060 XT. `/ MO` marks algorithms served by MoneroOcean.
+
 Percentages compare MoM with the named reference. A plain miner name is a controlled same-GPU,
 same-OS comparison. A `(Linux)` or `(Windows)` suffix identifies the reference OS. An asterisk marks
-a cell whose comparison is approximate: a limited measured average, another GPU or OS, a published
-result, a scaled estimate, or the best result found when no controlled same-GPU reference was available.
-`best peer*` is the fastest credible result found on a comparable GPU when no controlled same-model
-reference exists; it is context, not a same-hardware target.
+an approximate comparison, and the reference column says which kind:
+
+- `best peer*`: the fastest credible result found on a different but comparable GPU model, because
+  no peer was measured on this model. It is context, not a same-hardware target.
+- A miner name with an asterisk, such as `SRBMiner*` (A770 rows): that miner on the same A770, but
+  from a short or thermally throttled run or a different pool workload.
+- `Hashrate.no/cross-GPU*`: a published result scaled from another GPU model.
+- `MoM 12-GiB-limited peer*` (`c30` on the 12 GB cards): an estimate, because no peer was measured
+  running `c30` within 12 GiB.
+
+An asterisk after a percentage, as in `(112%*)`, means that percentage uses one of these references.
 `-` means not measured; `Unsupported` means the device cannot run the algorithm.
-
-Every listed algorithm is implemented by MoM; `/ MO` marks algorithms served by MoneroOcean.
-Preferred Cuckaroo names are `c29` and `c30`; accepted aliases are `cuckaroo`/`cuckaroo29`/`c29xtm` and
-`cuckaroo30`/`c30ctx`, respectively. `kawpow1`/`kawpow4` select `kawpow`, and `xel/2`, `xel/3` and
-`xel/v3` select `xelishashv3`.
-
-GPU cells use `A770` and `B580` for Intel Arc A770 and B580, `5060 Ti` for NVIDIA RTX 5060 Ti,
-and `9060 XT` for AMD RX 9060 XT. Measurements ran one selected GPU at a time. Each algorithm groups
-the GPUs on adjacent rows; the last column names the comparison source.
 
 | Algo / coin / pool      | GPU     | Linux               | Windows             | Reference / evidence           |
 | ----------------------- | ------- | ------------------- | ------------------- | ------------------------------ |
@@ -131,39 +134,15 @@ the GPUs on adjacent rows; the last column names the comparison source.
 |                         | 5060 Ti | 86.14 MH/s (91%)    | 83.94 MH/s (88%)    | lolMiner                       |
 |                         | 9060 XT | 31.96 MH/s (99%)    | 31.43 MH/s (101%)   | WildRig                        |
 
-Rates are steady-state measurements from the listed local GPUs on Ubuntu 26.04 LTS and Windows 11
-24H2, one GPU per process. The RTX 5060 Ti and RX 9060 XT used 150 W and 145 W limits; the B580 was
-not power-limited. Actual speed varies with drivers, clocks, power limits, and pool workload.
-
-Linux rates, and the Windows rates of the algorithms that changed in 0.9.7, are measured with
-release executables; the other Windows rates come from source-built workers. The Intel Arc rates
-use Intel's current compute runtime (26.31 with the B580, 26.22 with the A770); with Ubuntu 26.04's
-packaged 26.05 runtime the B580 runs `c29` at 5.35 instead of 6.39 g/s and `autolykos2` at 38.3
-instead of 39.8 MH/s.
-
-A770 measurements are Linux-only, with an observed 190 W cap, except the community-reported Windows
-PearlHash result below. Starred miner names use measured averages where available; thermal
-throttling, short benchmarks or different pool workloads make
-these approximate comparisons. When a matched A770 reference is unavailable, `best peer*` uses a
-measured reference from another GPU.
-
-The A770 Windows PearlHash rate is reported by [@friskens in discussion #8](https://github.com/MoneroOcean/mo-miner/discussions/8),
-who also reports a 91.1 TH/s 15-minute average with undervolting. These are community results, not
-controlled same-system measurements; the percentage uses the B580 Linux reference.
-
-PearlHash references use BZMiner 100.52 on B580 (85.00 TH/s Linux, 85.04 Windows) and RTX
-5060 Ti (89.52 TH/s Linux, 90.84 Windows). On RX 9060 XT, BZMiner 100.83 reaches 71.49 TH/s
-on Linux and 70.70 TH/s on Windows. Both miners use rank 128 and their own tuned matrix
-dimensions. Rates count the same consensus matrix work. A770 uses the B580 Linux reference.
-
-The RX 9060 XT `cn/gpu` reference is BZMiner 100.84 (2.93 KH/s Linux, 2.94 KH/s Windows). On RTX
-5060 Ti (3.81 KH/s) and B580 (2.51 KH/s) it stays below the listed references.
+Rates are steady-state measurements on these GPUs, one GPU at a time, with the RTX 5060 Ti and
+RX 9060 XT at 150 W and 145 W power limits. Your rates will vary with drivers, clocks, power limits
+and pool workload. [DEVELOPMENT.md](DEVELOPMENT.md#performance-measurements) describes the method.
 
 ## GPU memory requirements
 
-These are practical card-memory classes for the current automatic/default settings. A card of the
-named size qualifies although its driver reports up to 256 MiB less. Leave some headroom for the OS
-and display use; DAG- and table-based networks can grow over time.
+These are practical card-memory classes for the default settings. A card of the named size
+qualifies although its driver reports up to 256 MiB less. Leave some headroom for the OS and
+display; DAG- and table-based networks can grow over time.
 
 - **1 GiB minimum:** `hoohash`, `cn/gpu`, `xelishashv3`
 - **2 GiB minimum:** `verthash`
@@ -179,248 +158,127 @@ and display use; DAG- and table-based networks can grow over time.
 - **9.25 GiB minimum (its DAG is 8.5 GiB and grows about 2 GiB a year), so a 10 GB card:** `octopus`
 - **12 GiB minimum; 16 GiB recommended:** `c30`
 
-`hoohash` is unavailable on Intel Arc A770 and Intel UHD 750 because these devices
-lack double-precision (FP64) support. On UHD 750, `c29`, `zelhash`, `equihash192_7`,
-and `zhash` are also unavailable: their solvers require 1,024 threads per GPU group,
-while this integrated GPU supports 512.
+`hoohash` needs double precision (FP64), which Intel Arc A770 and Intel UHD 750 lack. UHD 750 also
+cannot run `c29`, `zelhash`, `equihash192_7` or `zhash`: their solvers need 1,024 threads per GPU
+group, and it has 512.
 
-On Windows, GPU buffers also count against the commit limit (RAM plus page file). When that
-limit is nearly reached, Windows places buffers in shared memory instead of video memory and
-the rate collapses without an error. `c29` on Radeon detects this: a test or benchmark stops
-with an error, and mining prints a warning. Enlarge the page file or free memory in that case.
-
-Use `./mom algos` to list supported algorithms and their automatic CPU/GPU settings.
-
-Optional controls are listed under [GPU tuning](#gpu-tuning).
+On Windows, GPU buffers also count against the commit limit (RAM plus page file). Near that limit
+the rate collapses without an error (`c29` on Radeon warns about it); enlarge the page file or free
+memory.
 
 # Install and launch
 
-The standalone native archive format contains the `mom` executable on Linux or `mom.exe` on Windows,
-plus `THIRD-PARTY-NOTICES.txt`. Extract the archive and run the executable directly. It does not
-bundle Node.js, `.node` addons, an application `libs/` runtime tree, or host build tools. Ordinary
-operating-system libraries and the GPU vendor's display driver remain host prerequisites. A
-build or package alone is not a published release.
+Download the archive for your system from
+[Releases](https://github.com/MoneroOcean/mo-miner/releases) and extract it. It holds one
+executable, `mom` on Linux or `mom.exe` on Windows, and `THIRD-PARTY-NOTICES.txt`. Apart from the
+GPU display driver, nothing else needs to be installed.
 
-Standalone builds target Linux and Windows x86-64. The Linux executable is built against glibc 2.31
-and needs only the system C library, so it runs on Ubuntu 20.04, Debian 11, RHEL 9 and newer; GPUs
-additionally need a vendor driver that supports the distribution. The Windows executable supports
-Windows 10 and 11 (x64) and uses only standard system DLLs; current GPU drivers and the CUDA, Level
-Zero and ROCm runtimes also require Windows 10 or newer.
+The Linux executable runs on x86-64 Ubuntu 20.04, Debian 11, RHEL 9 and newer. The Windows
+executable runs on 64-bit Windows 10 and 11. The first start of some GPU algorithms is slow while
+their GPU code compiles.
 
 ## Linux
 
-From the extracted archive directory:
+Install the current display driver for your GPU. Then, in the extracted directory, list the
+detected devices and the algorithms they support:
 
 ```sh
 ./mom algos
 ```
 
-For GPU mining, install the current display driver for the selected device first. On NVIDIA in
-Docker, pass `--gpus all` and install the NVIDIA Container Toolkit on the host. For Intel Arc,
-[Intel recommends](https://www.intel.com/content/www/us/en/support/articles/000090831/graphics.html)
+On NVIDIA in Docker, pass `--gpus all` and install the NVIDIA Container Toolkit on the host. For
+Intel Arc, [Intel recommends](https://www.intel.com/content/www/us/en/support/articles/000090831/graphics.html)
 enabling **Above 4G Decoding** and **Resizable BAR** in UEFI.
 
 ## Windows
 
-Install the current display driver for each GPU, then run the executable from the extracted archive
-directory in PowerShell or Command Prompt:
+Install the current display driver for each GPU. Then, in the extracted directory, run this from
+PowerShell or Command Prompt:
 
 ```powershell
 .\mom.exe algos
 ```
 
-The standalone package does not need Node.js/npm or a compiler installation. The current vendor
-display driver supplies the GPU interface; generic OpenCL additionally requires a driver that
-accepts SPIR-V programs.
-
-## Engineering Mode and Engineering archive
-
-Engineering Mode runs the original JavaScript from a source checkout. After the setup in
-[DEVELOPMENT.md](DEVELOPMENT.md), use `npm run dev -- algos` or
-`npm run dev -- mine config.json`. JavaScript-only edits require no native rebuild or relink.
-
-The separate Engineering archive (a legacy Node.js package) runs the JavaScript controller and includes its Node runtime,
-backend `.node` workers, and isolated application runtime files. Its launcher is `./mom` on Linux
-and `mom.cmd` on Windows; this is different from the standalone `mom`/`mom.exe` package above.
-These bundled installers and their NVIDIA source-JIT prerequisites apply to Engineering archives,
-not to the standalone executable:
-
-```sh
-sudo ./install.sh
-```
-
-```bat
-install.bat
-```
-
-For Engineering Mode, development prerequisites and builds, see [DEVELOPMENT.md](DEVELOPMENT.md).
-
-Some GPU algorithms have a slow first launch while the GPU runtime compiles device code. The
-runtime/driver controls its compiled-code cache. Packed executables also decompress in memory on
-each process launch; this is separate from kernel compilation and does not extract application libraries.
-
 # GPU selection
 
-MoM auto-detects the backend on a single-vendor system, except that an Intel integrated GPU alone
-is not auto-selected (set `intel_igpu`). On a mixed-vendor system, select which GPU runtime MoM
-should use for that process:
+MoM picks the GPU runtime itself when all GPUs come from one vendor, except that an Intel
+integrated GPU alone is not picked (set `intel_igpu`). When the GPUs come from different vendors,
+including an integrated GPU from another vendor than the graphics card, set `MOM_GPU_BACKEND`:
 
 ```
-MOM_GPU_BACKEND=intel ./mom algos         # Linux standalone
-set "MOM_GPU_BACKEND=intel" && .\mom.exe algos  # Windows Command Prompt standalone
+MOM_GPU_BACKEND=intel ./mom algos                 # Linux
+set "MOM_GPU_BACKEND=intel" && .\mom.exe algos    # Windows Command Prompt
+$env:MOM_GPU_BACKEND = "intel"; .\mom.exe algos   # Windows PowerShell
 ```
 
-Valid values are `intel` (Intel discrete GPUs only), `intel_igpu` (Intel integrated GPUs only),
-`nvidia`, `amd`, and `opencl` (generic OpenCL GPUs). Use `MOM_GPU_BACKEND=intel_igpu` to select
-Intel integrated GPUs; `intel` never falls back to them. Set `MOM_OPENCL_DEVICE_TYPE=cpu`
-with `opencl` for the portable CPU path. Run separate MoM processes to use different groups
-concurrently. To select one GPU, add the zero-based `MOM_GPU_INDEX` (0-1023):
+Valid values are `intel` (Intel discrete GPUs), `intel_igpu` (Intel integrated GPUs), `nvidia`,
+`amd`, and `opencl` (other OpenCL GPUs). One MoM process uses one of them; run one process per
+vendor to mine on all of them at once.
 
-```
-MOM_GPU_BACKEND=intel MOM_GPU_INDEX=0 ./mom algos
-set "MOM_GPU_BACKEND=intel" && set "MOM_GPU_INDEX=0" && .\mom.exe algos
-```
-
-`all` is accepted only by `npm run dev` (see [DEVELOPMENT.md](DEVELOPMENT.md)), not at runtime.
-
-First run `algos` without the index to see each numbered GPU and its full hardware name.
-For Intel and OpenCL, displayed `gpuN` uses index `N-1`. Intel device numbers stay unchanged when
-switching between `intel` and `intel_igpu`, so the list can have gaps. NVIDIA and AMD indices use
-their vendor runtime's logical ordering, which need not match displayed `gpuN` names or
-`nvidia-smi` rows.
-CUDA/HIP renumber an isolated device to `gpu1`; use the selected run's reported name in explicit
-`--job.dev` settings. With an inherited CUDA/HIP visibility mask, use a single-device mask and
-`MOM_GPU_INDEX=0`, or omit the index and select a reported `--job.dev`. Indexed inherited lists
-are rejected rather than widening visibility. The portable OpenCL CPU path lists `cpuN` devices.
-
-# Per-algorithm GPU backend
-
-Each `algo_params.<algo>.backend` value selects an implementation; `auto` uses
-[GPU-CONFIG.md](GPU-CONFIG.md):
-
-| Value         | Meaning                                                          |
-| ------------- | ---------------------------------------------------------------- |
-| `auto`        | Use the configured choice for the selected GPU (default).        |
-| `sycl`        | Use the portable GPU path.                                       |
-| `sycl-opencl` | Use the OpenCL driver path.                                      |
-| `sycl-l0`     | Use the Intel Level Zero path.                                   |
-| `sycl-native` | Use the vendor-tuned GPU path.                                   |
-| `native`      | Use the vendor-native path when available; otherwise use `sycl`. |
-
-Status output shows the resolved backend, for example `auto[sycl-native]`; an explicit selection is
-printed directly.
-
-## GPU tuning
-
-Defaults normally need no manual tuning. The short `gpuN*VALUE` form sets an algorithm's primary
-control; its expanded form is
-`gpuN*[name=value;name=value]`. For example, `gpu1*4194304` and
-`gpu1*[intensity=4194304]` are equivalent for KawPow, while
-`gpu1*[workgroup=128]` overrides only its workgroup and leaves intensity at its configured or
-automatic value. A bare `gpuN` adds no inline tuning overrides; brackets are accepted only in the
-starred `*[...]` form.
-
-| Algorithms                                   | `*VALUE` means   | Other fields / limits                                          |
-| -------------------------------------------- | ---------------- | -------------------------------------------------------------- |
-| `cn/gpu`, `octopus`, `walahash`              | `intensity`      | —                                                              |
-| `c30`                                        | `intensity`      | fixed at `1`                                                   |
-| `xelishashv3`, `nexapow`, `verthash`         | `intensity`      | —                                                              |
-| `c29`                                        | `seed_workgroup` | `seed_blocks`                                                  |
-| `kawpow`, `firopow`, `evrprogpow`, `meowpow` | `intensity`      | `workgroup`, `dag_workgroup`, `dag_chunk`                      |
-| `etchash`                                    | `intensity`      | `dag_workgroup`, `dag_chunk`                                   |
-| `autolykos2`                                 | `intensity`      | `workgroup`, `prehash_workgroup`, `table_chunk`, `search_mode` |
-| `fishhash`, `karlsenhashv2`                  | `intensity`      | `workgroup`, `search_mode`                                     |
-| `hoohash`                                    | `intensity`      | `workgroup`                                                    |
-| `pearlhash`                                  | `m`              | `n`, `k`, `rank`, `cache_block`, `tile`                        |
-| `equihash192_7`, `zhash`                     | `intensity`      | fixed at `1`                                                   |
-| `zelhash`                                    | `slots`          | —                                                              |
-| `beamhash3`                                  | `workgroup`      | `compact_workgroup`, `scatter_workgroup`, `layout`             |
-
-Fields may be supplied inline or in the optional `algo_params.<algo>.tuning` object; inline values
-take precedence. `search_mode` accepts
-`auto`, `scalar`, or `cooperative`; `layout` accepts `auto`, `compact`, or `full`. Pearl's `tile`
-accepts `auto`, `1x1`, `2x2`, `2x4`, `4x2`, `4x4`, or `8x2`; the setting applies to the portable
-kernel on AMD GPUs without a native one (no gfx12 WMMA and no packed int8 dot products, such as Navi 10).
-Other secondary fields affect only implementations that expose the corresponding launch control.
-
-For an optional empirical pass, add `--gpu_tune 1` to the first `mine` command together with
-`--save_config config.json`. It can take hours, especially for algorithms with large datasets.
-
-The object form is useful for a saved configuration, while the inline form can override one worker:
-
-```
-{
-  "algo_params": {"kawpow": {"dev": "gpu1", "backend": "auto", "tuning": {"workgroup": 256}}}
-}
-```
-
-Repeated entries run independent workers on one GPU:
-
-```
-gpu1*[intensity=2097152],gpu1*[intensity=4194304]
-gpu1*[workgroup=256]^2
-```
+`algos` lists the GPUs as `gpu1`, `gpu2` and so on; `--job.dev` picks the ones to mine on (see
+[Mining](#mining)). [GPU-CONFIG.md](GPU-CONFIG.md#gpu-selection-details) covers device numbering
+and `MOM_GPU_INDEX`.
 
 # Mining
 
-Donation mining defaults to a 60-second window every 100 minutes through
-`mom.moneroocean.stream`. It reuses the current algorithm when supported, including fixed
-PearlHash, or uses measured compatible MoneroOcean algorithms on the same selected devices.
-Donation mining is disabled when no compatible algorithm is available. A configuration that sets
-`pools` without `pool_ids.donate` keeps this donation pool, appended after your pools. Set
-`pool_ids.donate` to `null` to disable donation; a pool index there names the slot that MoM
-rewrites to this donation endpoint, so it never sends donation work to one of your own pools.
-
-A pool that stops answering is dropped and MoM fails over to the next pool: a request unanswered
-for 60 seconds, or no traffic at all for 20 minutes, counts as a dead connection.
-
-On its first run, this Linux example benchmarks MoneroOcean algorithms supported by MoM plus `rx/2`
-and `pearlhash`, then starts mining. Use `--bench_algo_params 2` to benchmark every locally supported
-algorithm instead. The example selects Intel; see [GPU selection](#gpu-selection) for other GPUs.
-
-Use `--job.dev gpu1` to switch algorithms on that GPU only, including benchmarks and donations.
-Choose a device reported by `mom algos`; `cpu` selects the CPU and `gpu1,gpu2` selects two GPUs.
-No per-algorithm configuration is needed.
-
-The example uses MoneroOcean's donation address. Replace it with your own wallet address to receive
-payouts.
+This example mines on `gpu1` through MoneroOcean. It uses MoneroOcean's donation address: replace
+it with your own wallet address to receive payouts. On a system with GPUs from different vendors,
+also set `MOM_GPU_BACKEND` as shown in [GPU selection](#gpu-selection).
 
 ```
-MOM_GPU_BACKEND=intel ./mom mine \
+./mom mine \
   mom.moneroocean.stream:20001tls \
   89TxfrUmqJJcb1V124WsUzA78Xa3UYHt7Bg8RGMhXVeZYPN8cE5CZEk58Y1m23ZMLHN7wYeJ9da5n5MXharEjrm41hSnWHL \
   --job.dev gpu1 --save_config config.json
 ```
 
+On its first run, MoM benchmarks the MoneroOcean algorithms it supports, plus `rx/2` and
+`pearlhash`, then starts mining. `--bench_algo_params 2` benchmarks every locally supported
+algorithm instead. `--job.dev` limits mining, benchmarks and donation to the listed devices, as
+reported by `mom algos`: `cpu`, `gpu1`, or several such as `gpu1,gpu2`. No per-algorithm
+configuration is needed.
+
+The saved config keeps the selected devices and the benchmark results, so the next start skips the
+benchmarks. Environment variables such as `MOM_GPU_BACKEND` are not saved; set them again.
+
+```
+./mom mine ./config.json
+```
+
 Run `./mom --help` for every option (`--job.*`, `--pool_time.*`, `--add.pool`, `--new.algo_param.<name>`,
-`--log_level`). Next time you can reuse saved config.json file to avoid running benchmarks again before mining:
+`--log_level`). MoM moves to the next pool when a request goes unanswered for 60 seconds or the
+pool sends nothing for 20 minutes.
 
-```
-MOM_GPU_BACKEND=intel ./mom mine ./config.json
-```
+## Donation
 
-TLS accepts self-signed pool certificates by default. To authenticate the primary pool, add
-`--tls-fingerprint SHA256`, using its certificate fingerprint obtained through a trusted channel
-(64 hex digits, with optional colons). A wrong pin blocks login. Saved/backup pools use the
-`tls_fingerprint` field; `tls_verify: true` additionally requires normal CA and hostname verification.
-Without a pin or CA verification, TLS encrypts the connection but does not authenticate the pool.
+By default MoM donates by mining 60 seconds every 100 minutes through `mom.moneroocean.stream`. It
+reuses the current algorithm when possible, including a fixed `pearlhash`, otherwise a benchmarked
+MoneroOcean algorithm on the same devices; with neither, it skips the donation. Set
+`pool_ids.donate` to `null` in the config to disable it. A config that sets `pools` without
+`pool_ids.donate` keeps the donation pool after your pools. MoM always points the
+`pool_ids.donate` slot at this endpoint, so donation work never goes to one of your own pools.
 
-The saved config retains the selected mining devices and benchmark results. Keep the same backend
-and any device-selection environment controls when reusing it; environment controls are not saved.
+## TLS
+
+A `tls` endpoint encrypts the connection but accepts self-signed certificates, so it does not
+authenticate the pool. To authenticate the primary pool, add `--tls-fingerprint SHA256` with its
+certificate fingerprint (64 hex digits, colons optional) obtained through a trusted channel; a
+wrong pin blocks login. Saved and backup pools use the `tls_fingerprint` field; `tls_verify: true`
+additionally requires normal CA and hostname verification.
 
 ## Mining on other pools
 
-Use this template for other pools, choosing the algorithm with `--job.algo`.
+Use this template for other pools, choosing the algorithm with `--job.algo`. Options follow the
+two positional arguments.
 
 ```
 ./mom mine <endpoint> <address.worker> --job.algo <algo> --bench_algo_params 0
 ```
 
-Options follow the two positional arguments. Add `--job.dev gpuN` only when a specific device must
-be pinned; normal single-GPU discovery does not require it.
-
-For Pearl pools using `mining.subscribe` that send final jackpot targets, set
-`pearlhash_target_format` to `"jackpot"` in the pool configuration; the default is `"base"`.
+`--job.algo` also accepts these aliases: `cuckaroo`, `cuckaroo29` and `c29xtm` for `c29`;
+`cuckaroo30` and `c30ctx` for `c30`; `kawpow1` and `kawpow4` for `kawpow`; `xel/2`, `xel/3` and
+`xel/v3` for `xelishashv3`. For Pearl pools using `mining.subscribe` that send final jackpot
+targets, set `pearlhash_target_format` to `"jackpot"` in the pool configuration (default `"base"`).
 
 | Coin | Algo          | Endpoint                            | Address                                                                  | Owner / purpose                                                |
 | ---- | ------------- | ----------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------- |
@@ -447,12 +305,14 @@ These are public example recipients; verified ownership or purpose is shown wher
 own wallet address to receive payouts. Pool minimum payouts still apply.
 For CFX on Kryptex, append `.worker` to the address when passing it to `mom mine`.
 
-On first Verthash use, MoM generates and verifies the 1.20-GiB `verthash.dat` file in the current
-directory. A message is printed before this one-time operation, which usually takes a few minutes.
-Use a trusted writable directory and keep the file for later runs; `MOM_VERTHASH_DATA` remains
-available as an optional path override.
+On first use, `verthash` creates and verifies the 1.20-GiB `verthash.dat` file in the current
+directory, which usually takes a few minutes. Run it from a trusted writable directory and keep the
+file for later runs; `MOM_VERTHASH_DATA` sets another path.
 
-You can benchmark an algorithm directly:
+## Benchmarks
+
+You can benchmark an algorithm directly. The `*[...]` suffix sets tuning values; see
+[GPU tuning](GPU-CONFIG.md#gpu-tuning).
 
 ```
 ./mom bench cn/gpu --job.dev "gpu1*[intensity=1280]"
@@ -463,29 +323,19 @@ You can benchmark an algorithm directly:
 
 ## CPU performance setup
 
-RandomX performs best with MSR tuning and large pages. Run MoM as root or configure the required
-permissions and [huge pages](https://xmrig.com/docs/miner/hugepages). These settings affect CPU
-mining only. On Linux, prepare the MSR interface with `sudo modprobe msr allow_writes=on` when
-needed; the standalone executable uses an available interface but does not load kernel modules.
+RandomX (CPU) runs fastest with MSR tuning and huge pages. Run MoM as root or configure the required
+permissions and [huge pages](https://xmrig.com/docs/miner/hugepages). On Linux, load the MSR
+interface with `sudo modprobe msr allow_writes=on` when needed; MoM uses it but does not load kernel
+modules itself.
 
-# Environment variables
+# More documentation
 
-User-settable variables read by the shipped miner:
-
-| Variable                     | Effect                                                         |
-| ---------------------------- | -------------------------------------------------------------- |
-| `MOM_GPU_BACKEND`            | GPU runtime: `intel`, `intel_igpu`, `nvidia`, `amd`, `opencl`. |
-| `MOM_GPU_INDEX`              | Zero-based GPU within the selected backend (0-1023).           |
-| `MOM_OPENCL_DEVICE_TYPE`     | `gpu` or `cpu`; `cpu` selects the portable OpenCL CPU path.    |
-| `MOM_VERTHASH_DATA`          | Path of `verthash.dat` instead of the current directory.       |
-| `MOM_JIT_CACHE_DIR`          | Directory for the compiled GPU-kernel cache.                   |
-| `MOM_SKIP_MSR`               | `1` disables CPU MSR tuning (Linux).                           |
-| `MOM_USE_SUBPROCESS_WORKERS` | `1` runs workers as child processes (always on for AMD).       |
-| `MOM_DEBUG_STARTUP`          | Any value prints worker startup trace lines to stderr.         |
-| `MOM_COMMAND`                | Command name shown in `--help` output.                         |
-| `MOM_PEARLHASH_LOGIN`        | Forces the pearlpool.cloud login dialect for CLI mining.       |
-
-Other `MOM_*` variables are internal build, CI or test settings; do not set them for mining.
+- [MORE-GPUS.md](MORE-GPUS.md): performance on more GPUs.
+- [GPU-CONFIG.md](GPU-CONFIG.md): GPU numbering, per-algorithm backends, tuning values and
+  environment variables.
+- [DEVELOPMENT.md](DEVELOPMENT.md): building from source, Engineering Mode and how the rates above
+  are measured.
+- `./mom --help`: every command-line option.
 
 # License
 

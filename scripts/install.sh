@@ -44,7 +44,7 @@ if [ "${ID:-}" != "ubuntu" ]; then
   echo "  Intel : intel-opencl-icd + the Level-Zero GPU driver + the Level-Zero/OpenCL loaders" >&2
   echo "  AMD   : the ROCm HIP and HSA runtimes" >&2
   echo "  NVIDIA: the proprietary driver (>= 560), plus the CUDA/C++ source-JIT tools" >&2
-  echo "          used by full-speed ProgPoW and PearlHash (see README.md)." >&2
+  echo "          used by full-speed ProgPoW and PearlHash (see DEVELOPMENT.md)." >&2
   exit 1
 fi
 

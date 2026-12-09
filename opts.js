@@ -116,7 +116,7 @@ module.exports.opt_help = {
     seed_hex: [ "3132333435363738393031323334353637383930313233343536373839303132",
       "hexadecimal string of seed hash blob (used for rx algos)" ],
     height:   [ 0, "Block height used by some algos" ],
-    backend:  [ "auto", "GPU implementation (see README backend table)" ],
+    backend:  [ "auto", "GPU implementation (see GPU-CONFIG.md backend table)" ],
     pearlhash_cert_version: [ undefined, "PearlHash certificate version (3)" ],
   },
   pool_time: {
@@ -150,7 +150,7 @@ module.exports.opt_help = {
     _template: {
       dev:      [ "cpu", dev_help ],
       perf:     [ null, "local algo hashrate (pool protocol normalization is automatic)" ],
-      backend:  [ "auto", "GPU implementation (see README backend table)" ],
+      backend:  [ "auto", "GPU implementation (see GPU-CONFIG.md backend table)" ],
       tuning:   [{}, "partial algorithm-specific GPU tuning object; omitted fields use auto heuristics" ],
     },
     _map: {}

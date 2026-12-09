@@ -1,11 +1,11 @@
 # Development and native builds
 
 This guide covers developer workflows for the `mo-miner` repository: Engineering Mode, tests, and
-the standalone release build. Terms follow [README.md](README.md): *Engineering Mode* runs the
-JavaScript controller from a checkout, the *Engineering archive* is the legacy Node.js package, and
-the *standalone release* is the user-facing native `mom` package. GPU routing details live in
-[GPU-CONFIG.md](GPU-CONFIG.md); the Windows development VM workflow is in
-[scripts/windows-multicompiler.md](scripts/windows-multicompiler.md).
+the standalone release build. Terms: *Engineering Mode* runs the JavaScript controller from a
+checkout, the *Engineering archive* is the legacy Node.js package, and the *standalone release* is
+the user-facing native `mom` package described in [README.md](README.md). GPU routing details and
+the optional GPU controls live in [GPU-CONFIG.md](GPU-CONFIG.md); the Windows development VM
+workflow is in [scripts/windows-multicompiler.md](scripts/windows-multicompiler.md).
 
 ## Requirements and setup
 
@@ -121,6 +121,16 @@ Windows Core has a separate validated MSBuild cache at build/cache/native-window
 application and GPU object batches use the shared object cache. Incomplete or stale incremental
 state takes the conservative rebuild path. Do not delete or modify cache state during a build.
 
+### Engineering archive
+
+The Engineering archive runs the JavaScript controller and includes its Node runtime, backend
+`.node` workers and isolated application runtime files. `npm run test:deploy` builds and tests it
+(see [Building a standalone release](#building-a-standalone-release) for the build-only command).
+Its launcher is `./mom` on Linux and `mom.cmd` on Windows, unlike the standalone `mom`/`mom.exe`.
+Its bundled installers, `sudo ./install.sh` on Linux and `install.bat` on Windows, install its host
+prerequisites: the GPU runtime packages on Linux and, on NVIDIA, the CUDA/C++ source-JIT tools used
+by full-speed ProgPoW and PearlHash. The standalone executable needs none of them.
+
 ## Tests and runtime checks
 
 `npm test` runs `npm run check` and then `tests/run-hash.js`; pass a suite after `--`. Start with
@@ -182,6 +192,23 @@ counts are not memory limits.
 The standalone release does not load the MSR kernel module: it uses an already-enabled interface
 (`allow_writes=on` or `default`) or an openable MSR device, otherwise MSR tuning is skipped.
 Engineering Mode keeps its existing fallback; `MOM_SKIP_MSR=1` disables MSR use in CI.
+
+## Performance measurements
+
+The README table reports steady-state rates measured on Ubuntu 26.04 LTS and Windows 11 24H2 with
+one GPU per process. Power limits: RTX 5060 Ti 150 W, RX 9060 XT 145 W, B580 not limited, A770 at
+its observed 190 W cap. Linux rates come from release executables; Windows rates come from release
+executables or source-built workers. Intel Arc rates use Intel's current compute runtime (26.31 with
+the B580, 26.22 with the A770); Ubuntu 26.04's packaged 26.05 runtime is slower on `c29` and
+`autolykos2`.
+
+A770 rows are Linux-only, except a community-reported Windows PearlHash result
+([discussion #8](https://github.com/MoneroOcean/mo-miner/discussions/8)) that is not a controlled
+same-system measurement; its percentage uses the B580 Linux reference.
+
+Reference versions: PearlHash uses BZMiner 100.52 on B580 and RTX 5060 Ti and 100.83 on RX 9060 XT,
+both miners at rank 128 with their own tuned matrix dimensions, and the rates count the same
+consensus matrix work. The RX 9060 XT `cn/gpu` reference is BZMiner 100.84.
 
 ## Native SDK inputs and builds
 

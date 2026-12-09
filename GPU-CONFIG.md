@@ -1,5 +1,123 @@
 # GPU configuration
 
+Optional GPU controls for users who want more than the defaults, followed by the backend routing
+tables that MoM reads at startup. [README.md](README.md) covers installation, GPU selection and
+mining.
+
+## GPU selection details
+
+`MOM_GPU_BACKEND` selects the GPU runtime of one MoM process (see
+[GPU selection](README.md#gpu-selection)). `intel` never falls back to Intel integrated GPUs; use
+`intel_igpu` for them. Generic `opencl` needs a driver that accepts SPIR-V programs; set
+`MOM_OPENCL_DEVICE_TYPE=cpu` with `opencl` for the portable CPU path, which lists `cpuN` devices.
+`all` is accepted only by `npm run dev` (see [DEVELOPMENT.md](DEVELOPMENT.md)), not at runtime.
+
+To select one GPU, add the zero-based `MOM_GPU_INDEX` (0-1023):
+
+```
+MOM_GPU_BACKEND=intel MOM_GPU_INDEX=0 ./mom algos
+set "MOM_GPU_BACKEND=intel" && set "MOM_GPU_INDEX=0" && .\mom.exe algos
+```
+
+First run `algos` without the index to see each numbered GPU and its full hardware name.
+For Intel and OpenCL, displayed `gpuN` uses index `N-1`. Intel device numbers stay unchanged when
+switching between `intel` and `intel_igpu`, so the list can have gaps. NVIDIA and AMD indices use
+their vendor runtime's logical ordering, which need not match displayed `gpuN` names or
+`nvidia-smi` rows.
+CUDA/HIP renumber an isolated device to `gpu1`; use the selected run's reported name in explicit
+`--job.dev` settings. With an inherited CUDA/HIP visibility mask, use a single-device mask and
+`MOM_GPU_INDEX=0`, or omit the index and select a reported `--job.dev`. Indexed inherited lists
+are rejected rather than widening visibility.
+
+## Per-algorithm GPU backend
+
+Each `algo_params.<algo>.backend` value selects an implementation; `auto` uses the
+[Defaults](#defaults) and [Overrides](#overrides) tables below:
+
+| Value         | Meaning                                                          |
+| ------------- | ---------------------------------------------------------------- |
+| `auto`        | Use the configured choice for the selected GPU (default).        |
+| `sycl`        | Use the portable GPU path.                                       |
+| `sycl-opencl` | Use the OpenCL driver path.                                      |
+| `sycl-l0`     | Use the Intel Level Zero path.                                   |
+| `sycl-native` | Use the vendor-tuned GPU path.                                   |
+| `native`      | Use the vendor-native path when available; otherwise use `sycl`. |
+
+Status output shows the resolved backend, for example `auto[sycl-native]`; an explicit selection is
+printed directly.
+
+## GPU tuning
+
+Defaults normally need no manual tuning. The short `gpuN*VALUE` form sets an algorithm's primary
+control; its expanded form is
+`gpuN*[name=value;name=value]`. For example, `gpu1*4194304` and
+`gpu1*[intensity=4194304]` are equivalent for KawPow, while
+`gpu1*[workgroup=128]` overrides only its workgroup and leaves intensity at its configured or
+automatic value. A bare `gpuN` adds no inline tuning overrides; brackets are accepted only in the
+starred `*[...]` form.
+
+| Algorithms                                   | `*VALUE` means   | Other fields / limits                                          |
+| -------------------------------------------- | ---------------- | -------------------------------------------------------------- |
+| `cn/gpu`, `octopus`, `walahash`              | `intensity`      | —                                                              |
+| `c30`                                        | `intensity`      | fixed at `1`                                                   |
+| `xelishashv3`, `nexapow`, `verthash`         | `intensity`      | —                                                              |
+| `c29`                                        | `seed_workgroup` | `seed_blocks`                                                  |
+| `kawpow`, `firopow`, `evrprogpow`, `meowpow` | `intensity`      | `workgroup`, `dag_workgroup`, `dag_chunk`                      |
+| `etchash`                                    | `intensity`      | `dag_workgroup`, `dag_chunk`                                   |
+| `autolykos2`                                 | `intensity`      | `workgroup`, `prehash_workgroup`, `table_chunk`, `search_mode` |
+| `fishhash`, `karlsenhashv2`                  | `intensity`      | `workgroup`, `search_mode`                                     |
+| `hoohash`                                    | `intensity`      | `workgroup`                                                    |
+| `pearlhash`                                  | `m`              | `n`, `k`, `rank`, `cache_block`, `tile`                        |
+| `equihash192_7`, `zhash`                     | `intensity`      | fixed at `1`                                                   |
+| `zelhash`                                    | `slots`          | —                                                              |
+| `beamhash3`                                  | `workgroup`      | `compact_workgroup`, `scatter_workgroup`, `layout`             |
+
+Fields may be supplied inline or in the optional `algo_params.<algo>.tuning` object; inline values
+take precedence. `search_mode` accepts
+`auto`, `scalar`, or `cooperative`; `layout` accepts `auto`, `compact`, or `full`. Pearl's `tile`
+accepts `auto`, `1x1`, `2x2`, `2x4`, `4x2`, `4x4`, or `8x2`; the setting applies to the portable
+kernel on AMD GPUs without a native one (no gfx12 WMMA and no packed int8 dot products, such as Navi 10).
+On AMD, PearlHash, Octopus and WalaHash use gfx12 WMMA on RDNA4, gfx11 WMMA on RDNA3, packed int8 dot products on RDNA2
+and other GPUs with them (WalaHash: its fixed-hash search), and portable kernels on Navi 10, Polaris and Vega 10.
+Other secondary fields affect only implementations that expose the corresponding launch control.
+
+For an optional empirical pass, add `--gpu_tune 1` to the first `mine` command together with
+`--save_config config.json`. It can take hours, especially for algorithms with large datasets.
+
+The object form is useful for a saved configuration, while the inline form can override one worker:
+
+```
+{
+  "algo_params": {"kawpow": {"dev": "gpu1", "backend": "auto", "tuning": {"workgroup": 256}}}
+}
+```
+
+Repeated entries run independent workers on one GPU:
+
+```
+gpu1*[intensity=2097152],gpu1*[intensity=4194304]
+gpu1*[workgroup=256]^2
+```
+
+## Environment variables
+
+User-settable variables read by the shipped miner:
+
+| Variable                     | Effect                                                         |
+| ---------------------------- | -------------------------------------------------------------- |
+| `MOM_GPU_BACKEND`            | GPU runtime: `intel`, `intel_igpu`, `nvidia`, `amd`, `opencl`. |
+| `MOM_GPU_INDEX`              | Zero-based GPU within the selected backend (0-1023).           |
+| `MOM_OPENCL_DEVICE_TYPE`     | `gpu` or `cpu`; `cpu` selects the portable OpenCL CPU path.    |
+| `MOM_VERTHASH_DATA`          | Path of `verthash.dat` instead of the current directory.       |
+| `MOM_JIT_CACHE_DIR`          | Directory for the compiled GPU-kernel cache.                   |
+| `MOM_SKIP_MSR`               | `1` disables CPU MSR tuning (Linux).                           |
+| `MOM_USE_SUBPROCESS_WORKERS` | `1` runs workers as child processes (always on for AMD).       |
+| `MOM_DEBUG_STARTUP`          | Any value prints worker startup trace lines to stderr.         |
+| `MOM_COMMAND`                | Command name shown in `--help` output.                         |
+| `MOM_PEARLHASH_LOGIN`        | Forces the pearlpool.cloud login dialect for CLI mining.       |
+
+Other `MOM_*` variables are internal build, CI or test settings; do not set them for mining.
+
 ## Compiler artifacts
 
 | Key          | Linux worker addon    | Windows worker addon  |
@@ -115,4 +233,4 @@ Pearl profiles are fallbacks; native discovery supplies device-specific tuning.
 
 Intel selects discrete GPUs (`MOM_GPU_BACKEND=intel`); Intel_iGPU selects integrated GPUs
 (`MOM_GPU_BACKEND=intel_igpu`). Table names are case-insensitive forms of the `MOM_GPU_BACKEND`
-values documented in the README.
+values described under [GPU selection details](#gpu-selection-details).
