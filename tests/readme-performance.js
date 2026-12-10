@@ -42,28 +42,21 @@ test.describe("README performance contracts", { concurrency: false }, () => {
     return markdown.slice(start, markdown.indexOf("\n\n", start));
   }
 
+  // A reference is a same-GPU peer's name or a measured hardware limit, optionally for one OS only;
+  // `pending` cells show the rate without a percentage until one is measured.
+  const limitReference = /^(?:memory|compute|tensor) limit(?: \((?:Linux|Windows)\))?$/;
+
   /** @param {string[]} cells */
   function assertRateEvidence(cells) {
     const evidence = cells[4] || "";
-    const borrowed = evidence.includes("B580");
-    if (borrowed) {
-      assert.equal(cells[1], "A770", "borrowed B580 references belong to A770");
-      assert.equal(cells[3], "-", "borrowed B580 references are Linux-only");
-      assert.match(evidence, /\(B580\)\*$/);
-      assert.match(cells[2] || "", /^[0-9]+(?:\.[0-9]+)?\s+(g\/s|I\/s|Sol\/s|[KMGTP]?H\/s)(?: \(\d+%\*\))?$/);
-    }
-    for (const [ index, cell ] of cells.slice(2, 4).entries()) {
+    assert.doesNotMatch(evidence, /[*[\],]|estimate|best peer|Hashrate|No peer/i, `plain reference expected: ${evidence}`);
+    if (evidence.includes("limit")) { assert.match(evidence, limitReference); }
+    for (const cell of cells.slice(2, 4)) {
       if (!parseRate(cell)) { continue; }
-      if (index === 0 && cells[1] === "A770" && !cell.includes("(")) {
-        assert.equal(cells[3], "-", "A770 fallback references are Linux-only");
-        assert.match(evidence, /\*$/);
-        continue;
-      }
-      if (cell.endsWith("(TBD)")) {
-        assert.match(evidence, /\(rechecking\)$/);
+      if (evidence === "pending") {
+        assert.match(cell, /^[0-9]+(?:\.[0-9]+)?\s+(g\/s|I\/s|Sol\/s|[KMGTP]?H\/s)$/);
       } else {
-        assert.match(cell, /\(\d+%\*?\)$/);
-        if (cells[1] === "A770" && evidence.includes("*")) { assert.match(cell, /\(\d+%\*\)$/); }
+        assert.match(cell, /\(\d+%\)$/);
       }
     }
   }
@@ -121,42 +114,21 @@ test.describe("README performance contracts", { concurrency: false }, () => {
     for (const line of table.split("\n").slice(2)) { assertRateEvidence(splitCells(line)); }
   });
 
-  test("borrowed B580 references retain cross-GPU markers", () => {
-    assertRateEvidence([ "", "A770", "32.23 TH/s (86%*)", "-", "BZMiner (B580)*" ]);
-    assertRateEvidence([ "", "A770", "2.41 KH/s", "-", "SRBMiner (B580)*" ]);
+  test("README references are a peer, a measured limit or pending", () => {
+    assertRateEvidence([ "", "B580", "42.88 MH/s (78%)", "43.73 MH/s (79%)", "memory limit (Linux)" ]);
+    assertRateEvidence([ "", "A770", "93.79 TH/s (93%)", "89.00 TH/s (89%)", "tensor limit (Linux)" ]);
+    assertRateEvidence([ "", "5060 Ti", "26.08 MH/s (100%)", "26.04 MH/s (100%)", "SRBMiner (Linux)" ]);
+    assertRateEvidence([ "", "B580", "1.68 g/s", "1.57 g/s", "pending" ]);
     for (const cells of [
-      [ "", "A770", "32.23 TH/s (86%)", "-", "BZMiner (B580)*" ],
-      [ "", "A770", "32.23 TH/s (86%*)", "-", "BZMiner (B580)" ],
-      [ "", "A770", "32.23 TH/s (86%*)", "-", "BZMiner (B580*)" ],
-      [ "", "B580", "32.23 TH/s (86%*)", "-", "BZMiner (B580)*" ],
-      [ "", "A770", "32.23 TH/s (86%*)", "31.00 TH/s (83%*)", "BZMiner (B580)*" ],
+      [ "", "A770", "13.96 MH/s (148%*)", "-", "WildRig*" ],
+      [ "", "A770", "5.12 g/s (69%)", "-", "best peer" ],
+      [ "", "B580", "1.68 g/s (148%)", "-", "pending" ],
+      [ "", "B580", "1.68 g/s", "-", "SRBMiner" ],
+      [ "", "B580", "1.68 g/s (95%)", "-", "lolMiner [2]" ],
+      [ "", "B580", "1.68 g/s (95%)", "-", "lolMiner, Hashrate.no" ],
+      [ "", "B580", "1.68 g/s (95%)", "-", "XMX limit" ],
     ]) {
       assert.throws(() => assertRateEvidence(cells));
-    }
-  });
-
-  test("approximate A770 measured references mark their percentages", () => {
-    for (const evidence of [ "WildRig*", "SRBMiner*", "lolMiner*" ]) {
-      assertRateEvidence([ "", "A770", "13.96 MH/s (148%*)", "-", evidence ]);
-      assert.throws(() => assertRateEvidence([ "", "A770", "13.96 MH/s (148%)", "-", evidence ]));
-    }
-  });
-
-  test("plain README rates require a marked A770 fallback reference", () => {
-    assertRateEvidence([ "", "A770", "1.41 g/s", "-", "MoM 12-GiB-limited peer*" ]);
-    for (const gpu of [ "B580", "5060 Ti", "9060 XT" ]) {
-      assert.throws(() => assertRateEvidence([ "", gpu, "16.39 MH/s", "-", "miner (B580)*" ]));
-      assert.throws(() => assertRateEvidence([ "", gpu, "16.39 MH/s", "-", "miner" ]));
-    }
-    /** @type {[string, string, string][]} */
-    const invalid = [
-      [ "16.39 MH/s", "17.00 MH/s", "miner (B580)*" ],
-      [ "16.39 MH/s (50%)", "-", "miner (B580)*" ],
-      [ "16.39 nonsense", "-", "miner (B580)*" ],
-      [ "16.39 MH/s", "-", "miner (B580)* extra" ],
-    ];
-    for (const [ linux, windows, evidence ] of invalid) {
-      assert.throws(() => assertRateEvidence([ "", "A770", linux, windows, evidence ]));
     }
   });
 
@@ -187,25 +159,14 @@ test.describe("README performance contracts", { concurrency: false }, () => {
     assert.deepEqual(parseReadmePerformance(markdown), parseReadmePerformance(withoutA770));
   });
 
-  test("cross-OS same-GPU references mark only the other-OS cell", () => {
+  test("cross-OS same-GPU references keep plain percentages in both cells", () => {
     const markdown = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8");
     const rows = performanceTable(markdown).split("\n").slice(2)
       .map(/** @param {string} line */ (line) => splitCells(line));
-    const qualified = rows.filter((cells) => {
-      const evidence = cells[4];
-      return evidence !== undefined && /\((Linux|Windows)\)$/.test(evidence);
-    });
-    assert.ok(qualified.length, "README must retain controlled cross-OS references");
-    for (const cells of qualified) {
-      const evidence = cells[4];
-      const linux = cells[2];
-      const windows = cells[3];
-      if (evidence === undefined || linux === undefined || windows === undefined) {
-        throw new Error("README cross-OS row is missing a required cell");
+    for (const cells of rows.filter((row) => /\((Linux|Windows)\)$/.test(row[4] || ""))) {
+      for (const cell of cells.slice(2, 4)) {
+        if (parseRate(cell || "")) { assert.match(cell || "", /\(\d+%\)$/); }
       }
-      const referenceOs = evidence.endsWith("(Linux)") ? "linux" : "windows";
-      assert.match(linux, referenceOs === "linux" ? /\(\d+%\)$/ : /\(\d+%\*\)$/);
-      assert.match(windows, referenceOs === "windows" ? /\(\d+%\)$/ : /\(\d+%\*\)$/);
     }
   });
 

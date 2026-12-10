@@ -210,24 +210,111 @@ Example: NexaPoW on the RTX 5060 Ti under Windows. One arm's eight 10-s windows 
 2501-2538 MHz, and the warm defaults read 85.45 and 85.47. The Windows cell is that steady 85.46, not the
 86.53 that a run's opening windows gave.
 
-A770 rows are Linux-only, except a community-reported Windows PearlHash result
-([discussion #8](https://github.com/MoneroOcean/mo-miner/discussions/8)) that is not a controlled
-same-system measurement; its percentage uses the A770 Linux XMX limit.
+A770 rows are Linux-only, except the Windows PearlHash cell below.
 
-A `memory limit` or `XMX limit` reference replaces a cross-GPU estimate only where a same-card,
-same-OS probe at the README power cap, turned into a rate by an exact per-hash cost, sits at or
-above MoM and MoM's own bound stage runs at that probe's rate:
+### References
 
+Each percentage in the README and [MORE-GPUS.md](MORE-GPUS.md) tables compares MoM with the one
+reference named in the row's last column:
+
+- A peer miner: the fastest other miner measured on the same GPU model, from its own benchmark
+  display (offline benchmark, or mining against a loopback stub pool at MoM's benchmark heights).
+- A hardware limit, only where no peer runs on that GPU: `memory limit` or `tensor limit` (below).
+- `pending`: neither has been measured; [Pending references](#pending-references) names the
+  measurement each one needs.
+
+The tables leave qualifiers out; these references differ from a same-card, same-OS peer run:
+
+- A770: the peers for `kawpow`, `nexapow` (WildRig), `fishhash`, `autolykos2`, `cn/gpu`, `walahash`
+  (SRBMiner), `beamhash3`, `zelhash`, `zhash` (lolMiner) and `etchash` (Nanominer) ran on the same
+  A770, but in short or thermally throttled runs or on a different pool workload, so these
+  percentages are approximate.
+- A `(Linux)` suffix compares a Windows cell with the Linux rate of the peer or limit on the same
+  card: RTX 5060 Ti `evrprogpow` and `firopow` (SRBMiner), RTX 5060 Ti and RX 9060 XT `hoohash`
+  (the hoo_gpu miners), B580 `octopus` and A770 `pearlhash`. The A770 Windows PearlHash rate is a
+  community-reported result ([discussion #8](https://github.com/MoneroOcean/mo-miner/discussions/8)),
+  not a controlled same-system measurement.
+- Every rented RX 7800 XT, 7900 XT and 9070 XT node is another card of the model, so a MoM cell and
+  its peer come from one node; the cells of one GPU span several nodes, all running the same
+  release build of master e1ed3275. Two peers ran on another node of the model: RX 7900 XT
+  `verthash` (TeamRedMiner; MoM's run gave no rate on its node) and RX 9070 XT `etchash` (BZMiner, on an
+  older DAG; lolMiner rejected the node). The RX 7800 XT `meowpow` cell uses the memory limit
+  because SRBMiner's readings on its node swung between 3 and 36 MH/s.
+- The W6800 `autolykos2` peer mined a different table than MoM's benchmark height, and the W6800
+  `nexapow` peer's display reads high or low against counted shares.
+- RTX 2080 Ti `pearlhash`: the peer's rate is credited from independently verified shares at its own
+  matrix shape, and MoM's row comes from build e1c42ef2 at its automatic shape, so the two may count
+  different matrix work.
+
+Reference versions: PearlHash uses BZMiner 100.52 on B580 and RTX 5060 Ti and 100.83 on RX 9060 XT,
+both miners at rank 128 with their own tuned matrix dimensions, and the rates count the same
+consensus matrix work. The RX 9060 XT `cn/gpu` reference is BZMiner 100.84.
+
+### Hardware limits
+
+A limit is the GPU's measured rate for the algorithm's own memory-access or compute pattern times
+an exact per-hash cost from the algorithm definition and MoM's kernels. It is used only where it was
+measured on the same card and setup as the MoM cell (same node, OS and power limit) and MoM does not
+exceed it by more than the probe's run-to-run spread (1.5%). A limit that MoM exceeds is a wrong
+model and is not used; neither is a spec-sheet peak.
+
+**Memory limit, DAG and table algorithms.** Each hash reads a fixed number of random items from a
+table far larger than the caches, so the card's random-item rate over a table of that size caps it:
+
+| Algorithm                   | Random reads per hash            | Item                   | Table at MoM's benchmark height                |
+| --------------------------- | -------------------------------- | ---------------------- | ---------------------------------------------- |
+| `etchash`                   | 64                               | 128 B                  | 4.21 GiB (epoch 411)                           |
+| `kawpow`                    | 64                               | 256 B                  | 5.59 GiB (epoch 587)                           |
+| `firopow`                   | 64                               | 256 B                  | 5.10 GiB (epoch 461)                           |
+| `evrprogpow`                | 64                               | 256 B                  | 4.17 GiB (epoch 150)                           |
+| `meowpow`                   | 64                               | 256 B                  | 4.44 GiB (epoch 110, after the 4x size change) |
+| `octopus`                   | 32                               | 256 B                  | 8.53 GiB (epoch 290)                           |
+| `fishhash`, `karlsenhashv2` | 96 (32 rounds of 3)              | 128 B                  | 4.50 GiB                                       |
+| `autolykos2`                | 32 rows (MoM fetches 33)         | 32 B                   | 6.45 GiB (height 1806198)                      |
+| `verthash`                  | 4096, each dependent on the last | 32 B at 16-B alignment | 1.20 GiB                                       |
+
+The sources are the algorithm definitions as implemented in `sycl/kawpow/program.inc`,
+`sycl/fishhash/device.inc`, `sycl/autolykos2/` and `sycl/verthash/verthash.cpp`; table sizes follow
+MoM's benchmark heights in `miner/jobs.js`. The rate comes from a random-read probe on that card at
+the table's size, the best of its dependent and independent modes, interpolated between the probed
+sizes:
+
+- Rented NVIDIA cards: `calib` (sequential reads, dependent random 128-byte and 256-byte reads over
+  0.25 GiB up to the free memory, and IMAD, FFMA and DP4A peaks, 4 s each with clocks and power),
+  run on the card, by its UUID, of the MoM rows.
+- Rented RDNA3 and RDNA4 cards: `memcal` (sequential reads and random 32-, 64-, 128- and 256-byte
+  items over 2.15-9.16 GB tables), run on each node before MoM's cells there.
+- Local cards and the W6800: page-read and access-shape probes at the rows' power caps (below).
+
+Memory limits from these probes, in MH/s, for the GPUs that have them. MoM's DAG cells on these
+cards sit at 14% (V100 Octopus) to 101% of them; FishHash and KarlsenHashV2 reach 100-101% on
+several NVIDIA cards, where three independent lookups per round slightly outrun the probe's
+dependent chains.
+
+| GPU        | Probe                               | `etchash` | ProgPoW family | `octopus` | `fishhash`, `karlsenhashv2` |
+| ---------- | ----------------------------------- | --------- | -------------- | --------- | --------------------------- |
+| 7800 XT    | memcal on the MoM nodes             | 67.6      | 37.4           | 74.8      | 45.1                        |
+| 7900 XT    | memcal on the MoM nodes             | 84.4      | 48.0           | 95.9      | 56.2                        |
+| 9070 XT    | memcal on the MoM node              | 39.6      | 39.3-39.5      | 78.4      | 26.4                        |
+| 2080 Ti    | calib, order 2557136                | 50.3      | 35.6           | 71.1      | 33.5                        |
+| 1080 Ti    | calib, order 2558256 (260 W)        | 32.5      | 25.1-25.3      | 49.8      | 21.6                        |
+| 1080 Ti    | calib, order 2557394 (250 W)        | 32.2      | 22.5           | 44.9      | 21.3                        |
+| V100       | calib, order 2557644                | 93.2      | 54.1           | 107.2     | 62.1                        |
+| 2060 SUPER | calib, order 2557967                | 35.9      | 25.7           | -         | 23.9                        |
+| 3060       | calib, order 2557557                | 40.3      | 20.5           | 41.0      | 26.9                        |
+| 4060 Ti    | calib, order 2558889                | 33.5      | 16.7-16.8      | -         | 22.3                        |
+
+The cells that use a memory limit, and the probes behind the local and W6800 ones:
+
+- `kawpow`, `evrprogpow`, `firopow`, `meowpow`, RTX 2080 Ti: 35.6 MH/s from 2.28 G random 256-byte
+  reads/s; MoM reaches 78% on the first three, whose ProgPoW math is twice MeowPoW's, and 99% on
+  `meowpow`. RX 7800 XT `meowpow`: 37.4 MH/s on its node (100%).
+- `octopus`, RX 7800 XT, 7900 XT and 9070 XT: 74.8, 95.9 and 78.4 MH/s on the nodes of MoM's cells
+  (75%, 68% and 88%); the matrix stages before the page walk take the rest.
 - `octopus`, A770, Linux: every hash reads 32 random 256-byte DAG pages. Whole-page block loads on a
   separate 8.53 GiB table read 0.716-0.720 G pages/s on three nights, with device-memory compression
   on or off, so the limit is 22.4-22.5 MH/s. MoM's final kernel runs at 100.4% of that page rate;
   the matrix stages before it take the other 11% of the time.
-- `pearlhash`, A770, Linux: a hash is one int8 multiply-accumulate of the consensus matrix product.
-  The search's own XMX loop (eight 128-byte A loads, two 256-byte B loads and 16 `dpasw` per K step)
-  with operands held in a cached 1 MiB window runs 100.0-101.0 T MAC/s at 1700 MHz and the 190 W
-  cap. Operands that stream from memory cost more energy, so the shipped loop cannot pass it;
-  register-only `dpasw` reaches 123 T MAC/s at 2000 MHz below the cap, but no search runs without
-  operand loads.
 - `octopus`, B580, Linux: the same 32 pages per hash. With device-memory compression off, as MoM
   sets it on Linux for this algorithm, whole-page block loads over an 8.53 GiB table read
   1.756-1.766 G pages/s with one to eight chains per EU thread (1.338 with compression on), so the
@@ -235,6 +322,10 @@ above MoM and MoM's own bound stage runs at that probe's rate:
   and the GEMM take the other 21% of the time. The Windows cell keeps this Linux limit: there the
   probe's own table reads only 1.337-1.346 G pages/s at the driver default, but MoM's final kernel
   reads the DAG at the same 1.728 G pages/s as on Linux, so that probe is no ceiling for it.
+- `verthash`, W6800: a probe issuing Verthash's own access shape (32-byte items at 16-byte offsets
+  of a 1.2 GiB buffer, teams of four lanes) reads 3.109-3.128 G items/s whether it keeps 1 to 16
+  items or 1 to 4 dependent chains in flight per team, so the limit is 759-764 KH/s; MoM's
+  756.21 KH/s is 99% of it.
 - `xelishashv3`, B580, Linux and Windows: a hash is 67,968 steps of the stage-3 walk, each with
   five dependent random 8-byte loads, one sequential load and two stores in its 531 KiB scratchpad.
   MoM's walk with the per-step operation replaced by one addition, every load and store kept and
@@ -244,16 +335,43 @@ above MoM and MoM's own bound stage runs at that probe's rate:
   address dependence hold the walk below that. On Windows, at the driver default, the same skeleton
   takes 2872-2873 ms per 8,960 hashes (3.12 KH/s) and the shipped walk 2877-2878 ms.
 
-[MORE-GPUS.md](MORE-GPUS.md) uses the same rule for cards without a measured peer:
+**Tensor limit.** `pearlhash`, A770, Linux: a hash is one int8 multiply-accumulate of the consensus
+matrix product. The search's own XMX loop (eight 128-byte A loads, two 256-byte B loads and 16
+`dpasw` per K step) with operands held in a cached 1 MiB window runs 100.0-101.0 T MAC/s at
+1700 MHz and the 190 W cap. Operands that stream from memory cost more energy, so the shipped loop
+cannot pass it; register-only `dpasw` reaches 123 T MAC/s at 2000 MHz below the cap, but no search
+runs without operand loads.
 
-- `evrprogpow` and `firopow`, RX 9070 XT: a ProgPoW hash reads 64 random 256-byte DAG items. On
-  that card, random 256-byte reads over 2.15-6.00 GB tables ran 2.50-2.57 G items/s, which gives
-  40.1 MH/s for the 2.3 GB EvrProgPoW DAG and 39.5 MH/s for the 4.9 GB FiroPoW DAG. MoM ran
-  38.74 and 38.99 MH/s in that probe's session, within 0.5% of the table's rates.
+### Pending references
 
-Reference versions: PearlHash uses BZMiner 100.52 on B580 and RTX 5060 Ti and 100.83 on RX 9060 XT,
-both miners at rank 128 with their own tuned matrix dimensions, and the rates count the same
-consensus matrix work. The RX 9060 XT `cn/gpu` reference is BZMiner 100.84.
+Each `pending` cell, with the measurement that would give it a reference. Peers come first; a
+limit is only for GPUs no peer runs on.
+
+- A770 `c29`: BZMiner's c29 benchmark, which runs on the B580, on the A770 (Linux).
+- B580 `nexapow`: WildRig's NexaPoW benchmark, which runs on the A770, on the B580 (Linux and
+  Windows).
+- B580 and A770 `c30`, B580 `beamhash3`, `equihash192_7` and `zhash`, A770 `equihash192_7`: no
+  tested peer runs on Intel Arc, and the B580's stage skeletons are no ceiling (MoM's collision
+  rounds already outrun them). A limit needs a probe of each solver's minimal per-solve traffic
+  (bytes generated, re-read and re-written per round) at the card's measured scatter-append and
+  streaming rates; until then these stay pending.
+- RTX 5060 Ti and RX 9060 XT `c30`: lolMiner 1.98a rejects both cards (Linux, and Windows on the
+  9060 XT). Needs another c30 peer or version that runs on them.
+- B580 `hoohash`: no tested peer runs on Intel Arc. Needs a compute limit from a probe of HooHash's
+  FP64 operation mix on the card; the W6800 harness of MoM's filter did not reproduce MoM's rate, so
+  it is no ceiling yet.
+- RX 7800 XT, 7900 XT, 9070 XT `hoohash`: hoo_gpu_amd needs the ROCm 6 HIP runtime, which the WSL2
+  nodes lack. Needs a native Linux node of the model, or the FP64 probe above.
+- W6800 `equihash192_7`, `zhash`, `walahash`, `hoohash`: lolMiner's Equihash 192,7 and 144,5
+  benchmarks, SRBMiner against the WalaHash stub pool, and hoo_gpu_amd, on the W6800.
+- W6800 `octopus`: the `memcal` random 256-byte read at 9.16 GB on the W6800 (no peer ran there).
+- RTX 2080 Ti `c30`, `equihash192_7`, `autolykos2`, `cn/gpu`, `hoohash`, `xelishashv3`, `verthash`,
+  `walahash`: the peers that ran on other NVIDIA cards (lolMiner for `c30` and Equihash 192,7,
+  BZMiner for Autolykos2 and XelisHashV3, XMR-Stak for cn/gpu, hoo_gpu, TeamRedMiner or SRBMiner for
+  Verthash, SRBMiner against the stub pool for WalaHash), in one session on the card. For
+  `autolykos2` and `verthash` a `calib` random 32-byte read (Autolykos2) and Verthash access-shape
+  (as on the W6800) test would give a memory limit if no peer runs; `calib` measures only 128- and
+  256-byte reads, which the RTX 3060's Autolykos2 rate already exceeds.
 
 ## Native SDK inputs and builds
 
