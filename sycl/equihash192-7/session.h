@@ -189,7 +189,7 @@ private:
     using ActiveRound3 = LaunchLayout<Round3WorkGroup, typename ActiveArena::Round3Layout>;
     using ActiveRound4 = LaunchLayout<Round4WorkGroup, typename ActiveArena::Round4Layout>;
     using ActiveRound5 = LaunchLayout<Round5WorkGroup, typename ActiveArena::Round5Layout>;
-    constexpr unsigned active_root_work_group = std::is_same_v<ActiveArena, HybridArena> ? 512 : RootWorkGroup;
+    constexpr unsigned active_root_work_group = is_hybrid_arena<ActiveArena> ? 512 : RootWorkGroup;
     using ActiveRound6 = LaunchLayout<active_root_work_group, typename ActiveArena::Round6Layout>;
     auto* level0 = reinterpret_cast<typename ActiveArena::Level0Record*>(level0_.get());
     auto* round1 = reinterpret_cast<typename ActiveArena::Round1Record*>(round1_.get());
@@ -207,7 +207,7 @@ private:
     clear();
     stages[0] = mom_equihash::submit_generation_bucketed_full<Spec, ActiveRound0>(queue_, input_, input_ + 8, level0,
                                                                                   counts_[0], overflow_);
-    constexpr unsigned round0_partitions = std::is_same_v<ActiveArena, HybridArena> ? 2 : Round0Partitions;
+    constexpr unsigned round0_partitions = is_hybrid_arena<ActiveArena> ? 2 : Round0Partitions;
     stages[1] = mom_equihash::submit_bucket_round_bucketed_full<Spec, ActiveRound0, ActiveRound1,
                                                                 typename ActiveArena::Round1Record, round0_partitions>(
         queue_, level0, counts_[0], round1, counts_[1], overflow_);
@@ -252,7 +252,7 @@ private:
     }
     const mom_equihash::SplitRecordOutput round3{round3_heads_, round3_tails_};
     if (level_zero_) {
-      constexpr unsigned partitions = std::is_same_v<ActiveArena, HybridArena> ? 2 : 4;
+      constexpr unsigned partitions = is_hybrid_arena<ActiveArena> ? 2 : 4;
       stages[3] =
           mom_equihash::submit_collision_round_bucketed_partitioned<Spec, 6, ActiveRound2, ActiveRound3,
                                                                     typename ActiveArena::Round2Record,
@@ -289,13 +289,23 @@ private:
 #endif
     stages[7] = mom_equihash::submit_zero_root_round_bucketed<Spec, ActiveRound6>(queue_, round6, counts_[6], roots_,
                                                                                   root_count_, root_capacity);
+    // The left-parent last round (QueuedArena) resolves its candidates' right parents first, for the first
+    // queued_roots candidates only: the queued packet carries no more, and a solve with more re-runs synchronously.
+    std::uint32_t candidates = root_capacity;
+    if constexpr (resolves_right_parents<ActiveArena>) {
+      candidates = queued_roots;
+      mom_equihash::submit_resolve_right_parents<Spec, typename ActiveArena::Round6Layout,
+                                                 typename ActiveArena::Round5Record, typename ActiveArena::Round6Record,
+                                                 typename ActiveArena::Round5Layout>(
+          queue_, round5, counts_[5], round6, roots_.get(), root_count_, resolved_.get(), 0, candidates);
+    }
     stages[8] = submit_recover_leaves<ActiveArena>(
 #ifdef MOM_SYCL_HAS_HIP
         queue_, level0, round1, round2, round3, round4, round5, round6,
 #else
         queue_, level0, round1, round2, round3_heads_, round3_tails_, round4, round5, round6,
 #endif
-        roots_, root_count_, root_capacity, leaves_, valid_);
+        roots_, root_count_, candidates, leaves_, valid_, resolved_.get());
   }
 
   // Read back the synchronous solve's status and candidate proofs (its queue is idle), then verify them.
@@ -309,7 +319,7 @@ private:
     using ActiveRound3 = LaunchLayout<Round3WorkGroup, typename ActiveArena::Round3Layout>;
     using ActiveRound4 = LaunchLayout<Round4WorkGroup, typename ActiveArena::Round4Layout>;
     using ActiveRound5 = LaunchLayout<Round5WorkGroup, typename ActiveArena::Round5Layout>;
-    constexpr unsigned active_root_work_group = std::is_same_v<ActiveArena, HybridArena> ? 512 : RootWorkGroup;
+    constexpr unsigned active_root_work_group = is_hybrid_arena<ActiveArena> ? 512 : RootWorkGroup;
     using ActiveRound6 = LaunchLayout<active_root_work_group, typename ActiveArena::Round6Layout>;
     // The queue is idle now. HIP waits for the small result copies natively: polling each of them cost a ~0.25-ms
     // wakeup per solve (RX 9060 XT +0.5 %). Other backends keep the low-CPU poll.
@@ -408,7 +418,8 @@ public:
   // Queued solves on Linux Alchemist (mom_equihash::QueuedSolves): each slot owns its input staging and one host-USM
   // result packet (status pair, then the first queued_roots candidates' valid flags and leaves), copied behind its
   // solve, so the card starts the next header while the host verifies this one. They run the default Level Zero
-  // layout (HybridArena); overflow or more candidates than the packet holds re-runs the header with run(), whose
+  // layout with 8-byte last-round records (QueuedArena: Arc A770 19.22 against 18.95 I/s with HybridArena's 12-byte
+  // ones); overflow or more candidates than the packet holds re-runs the header with run(), whose
   // Hybrid -> Retry -> full arena fallback is unchanged. Profiling and the explicit layout knobs stay synchronous.
   static constexpr std::uint32_t queued_roots = 256;
   struct QueuedReport {
@@ -424,6 +435,7 @@ public:
       return false;
     if (slots_[1].packet) return true;
     if (!queue_.get_device().has(sycl::aspect::usm_host_allocations)) return false;
+    if constexpr (resolves_right_parents<QueuedArena>) resolved_ = allocate<std::uint32_t>(2 * queued_roots);
     for (QueuedSolve& slot : slots_) {
       slot.packet = UsmPtr<Packet>(sycl::malloc_host<Packet>(1, queue_), queue_);
       slot.input = UsmPtr<std::uint64_t>(sycl::malloc_host<std::uint64_t>(10, queue_), queue_);
@@ -446,7 +458,7 @@ public:
     QueuedSolve& queued = slots_[slot];
     std::memcpy(queued.header, header, Spec::header_length);
     std::array<sycl::event, 9> stages;
-    submit_solve<HybridArena, false>(header, queued.input.get(), stages);
+    submit_solve<QueuedArena, false>(header, queued.input.get(), stages);
     Packet* packet = queued.packet.get();
     queue_.memcpy(packet->status, overflow_, sizeof(packet->status));
     queue_.memcpy(packet->valid, valid_, sizeof(packet->valid));
@@ -538,6 +550,7 @@ private:
   std::uint32_t* root_count_ = nullptr;
   UsmPtr<std::uint32_t> leaves_;
   UsmPtr<std::uint8_t> valid_;
+  UsmPtr<std::uint32_t> resolved_; // right parents of QueuedArena's candidates, allocated by queue_ready
   QueuedSolve slots_[2]; // queue_ready allocates their host packets
 
   template <typename T> UsmPtr<T> allocate(const std::size_t count) {

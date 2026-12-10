@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 #include "../equihash-sycl.h"
 
@@ -125,6 +126,24 @@ using HybridArena =
                       BucketLayout<12, ProductionSlotsPerBucket>, BucketLayout<12, ProductionSlotsPerBucket>,
                       BucketLayout<14, ProductionSlotsPerBucket / 4>>;
 
+// The queued solves on Linux Alchemist (session.h) keep only the left parent of the last round's records: 8 bytes
+// instead of 12 (mom_equihash::LeftParentRecord, as ZHash's round 4). The root scan is their only reader; the right
+// parents of the few root candidates are found again before recovery (mom_equihash::submit_resolve_right_parents).
+template <typename Arena> struct LeftParentArena : Arena {
+  using Round6Record =
+      mom_equihash::LeftParentRecord<Spec, Arena::Round6Layout::local_bits, Arena::Round5Layout::bucket_bits,
+                                     Arena::Round5Layout::bucket_slot_capacity>;
+  static_assert(sizeof(Round6Record) == 8);
+};
+#ifdef MOM_SYCL_HAS_HIP
+using QueuedArena = HybridArena; // queued solves run on Linux Alchemist only
+#else
+using QueuedArena = LeftParentArena<HybridArena>;
+#endif
+template <typename Arena> inline constexpr bool is_hybrid_arena = std::is_base_of_v<HybridArena, Arena>;
+template <typename Arena>
+inline constexpr bool resolves_right_parents = requires { Arena::Round6Record::left_parent_only; };
+
 template <typename Storage, typename Active>
 inline constexpr bool arena_storage_compatible =
     sizeof(typename Storage::Level0Record) >= sizeof(typename Active::Level0Record) &&
@@ -145,6 +164,8 @@ inline constexpr bool arena_storage_compatible =
 static_assert(ProductionArena::Layout::slot_count == RetryArena::Layout::slot_count);
 static_assert(arena_storage_compatible<ProductionArena, RetryArena>);
 static_assert(arena_storage_compatible<ProductionArena, HybridArena>);
+// QueuedArena's 8-byte last-round records are 8-aligned, the stored ones 4-aligned; the USM base is aligned far beyond.
+static_assert(sizeof(ProductionArena::Round6Record) >= sizeof(QueuedArena::Round6Record));
 
 template <unsigned WorkGroup, typename Layout> struct LaunchLayout : Layout {
   static constexpr unsigned collision_work_group = WorkGroup;
@@ -165,7 +186,7 @@ inline sycl::event submit_recover_leaves(
     const typename Arena::Round4Record* const round4, const typename Arena::Round5Record* const round5,
     const typename Arena::Round6Record* const round6, const typename Arena::RootRecord* const roots,
     const std::uint32_t* const candidate_count, const std::uint32_t candidate_capacity, std::uint32_t* const leaves,
-    std::uint8_t* const valid) {
+    std::uint8_t* const valid, const std::uint32_t* const resolved = nullptr) {
   constexpr std::uint32_t slots = static_cast<std::uint32_t>(Arena::Layout::slot_count);
   return queue.parallel_for<RecoverLeavesKernel<Arena>>(sycl::range<1>(candidate_capacity),
                                                         [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
@@ -177,8 +198,25 @@ inline sycl::event submit_recover_leaves(
     current[1] = mom_equihash::load_collision_right<Spec, 1>(root);
     unsigned count = 2;
     // A parent reference points into the arena of the round that wrote it, addressed by that round's layout.
-    bool ok = mom_equihash::expand_recovery_round<typename Arena::Round6Layout>(round6, current, next, count) &&
-              mom_equihash::expand_recovery_round<typename Arena::Round5Layout>(round5, current, next, count) &&
+    bool ok = true;
+    if constexpr (resolves_right_parents<Arena>) {
+      // The stored left parent and the resolved right one (resolved[2 * candidate + half], ~0u when not found).
+      for (unsigned i = 0; ok && i < 2; ++i) {
+        ok = current[i] < slots && resolved[2 * candidate + i] < slots;
+        if (!ok) break;
+        const auto& record = round6[mom_equihash::reference_position<typename Arena::Round6Layout>(current[i])];
+        next[2 * i] = mom_equihash::load_left_parent_bucket(record) * Arena::Round5Layout::bucket_slot_capacity +
+                      mom_equihash::load_left_parent_slot(record);
+        next[2 * i + 1] = resolved[2 * candidate + i];
+      }
+      if (ok) {
+        count = 4;
+        for (unsigned i = 0; i < count; ++i) current[i] = next[i];
+      }
+    } else {
+      ok = mom_equihash::expand_recovery_round<typename Arena::Round6Layout>(round6, current, next, count);
+    }
+    ok = ok && mom_equihash::expand_recovery_round<typename Arena::Round5Layout>(round5, current, next, count) &&
               mom_equihash::expand_recovery_round<typename Arena::Round4Layout>(round4, current, next, count);
 #ifdef MOM_SYCL_HAS_HIP
     ok = ok && mom_equihash::expand_recovery_round<typename Arena::Round3Layout>(round3, current, next, count);
