@@ -279,8 +279,10 @@ unsigned beamhash3_workgroup(const sycl::device& device) {
   if (compact) {
     unsigned preferred = (mom_is_hip(device) || sycl_is_level_zero_gpu(device)) ? 512 : 256;
 #if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-    // On V100, 128 lanes gave 24.84 Sol/s against 24.18 at 256 and 24.50 at 512 in matched runs.
-    if (mom::nvidia::compute_capability(device) == 70) preferred = 128;
+    // On V100, 128 lanes gave 24.84 Sol/s against 24.18 at 256 and 24.50 at 512 in matched runs. Pascal SM 6.1 gains
+    // too (GTX 1070 10.40 -> 10.61, GTX 1080 Ti +3.3%); the RTX 2080 Ti (SM 7.5) lost 4.2% at 128.
+    const int sm = mom::nvidia::compute_capability(device);
+    if (sm == 70 || sm == 61) preferred = 128;
 #endif
     // gpu-tuning.js compact_workgroup (or workgroup).
     return beam_env_workgroup(device, "MOM_BEAMHASH3_COMPACT_WG",
