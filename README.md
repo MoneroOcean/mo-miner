@@ -37,7 +37,7 @@ means the reference was measured on that OS only. `pending` means neither has be
 | Algo / coin / pool      | GPU     | Linux               | Windows             | Reference / evidence           |
 | ----------------------- | ------- | ------------------- | ------------------- | ------------------------------ |
 | `c29` / TARI / MO       | B580    | 6.89 g/s (260%)     | 6.76 g/s (265%)     | BZMiner                        |
-|                         | A770    | 5.12 g/s            | -                   | pending                        |
+|                         | A770    | 5.12 g/s (76%)      | -                   | memory limit                   |
 |                         | 5060 Ti | 9.15 g/s (119%)     | 9.07 g/s (146%)     | BZMiner                        |
 |                         | 9060 XT | 7.52 g/s (107%)     | 7.39 g/s (112%)     | BZMiner                        |
 | `c30` / CTXC            | B580    | 1.68 g/s (54%)      | 1.57 g/s (50%)      | memory limit (Linux)           |

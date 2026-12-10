@@ -395,6 +395,10 @@ or peer) over the floor:
   run `c29` yet, MoM's 5.29 g/s (release build, in the probe's session) gives 0.52. Its seed waits on
   SipHash and the slot reservations more than on traffic, and its 80 late rounds cost launches but
   almost no traffic.
+- A770 `c29` itself: no peer runs it (BZMiner 100.45 rejected the A770, and 100.93 sees it but finds
+  no working c29 implementation for it). MoM's own fraction there would make the limit MoM's rate by
+  construction, so the cell borrows the best `c29` fraction of the other three cards, the RTX 5060
+  Ti's 0.657: 10.19 g/s x 0.657 = 6.70 g/s, and MoM's 5.12 g/s is 76%.
 - Equihash family: the RTX 5060 Ti and RX 9060 XT, where miniZ and lolMiner run. `zhash`: miniZ
   108.1 Sol/s on the RTX 5060 Ti is 0.75 of its floor, lolMiner 84.2 Sol/s on the RX 9060 XT 0.88.
   `equihash192_7`: miniZ 30.8 I/s is 0.81, MoM's 21.23 I/s on the RX 9060 XT 0.94. The two cards
@@ -437,10 +441,6 @@ runs without operand loads.
 Each `pending` cell, with the measurement that would give it a reference. Peers come first; a
 limit is only for GPUs no peer runs on.
 
-- A770 `c29`: BZMiner 100.93's c29 bench, which runs on the B580 (2.65-2.68 g/s), on the A770
-  (Linux); BZMiner 100.45 rejected the A770, and 100.93's first A770 run found no OpenCL loader in
-  its container; a rerun with the loader is queued. If it rejects the card, the cell takes a `c29`
-  memory limit from the floor above (10.2 g/s).
 - B580 `beamhash3`: the same traffic floor gives 25.5 Sol/s, but MoM's level-0 scatter (2^25 rows of
   60 bytes in 11 ms, 3.05 G rows/s) outruns every append shape the probe measured on the B580 (best
   2.38 G rows/s, 64-byte rows in 64-slot tiles), and MoM reaches 102-105% of the floor alone: no
