@@ -740,6 +740,36 @@ UsmPtr<T> mom_usm_alloc(sycl::queue& queue, const size_t count, const bool share
   return UsmPtr<T>(pointer, queue);
 }
 
+// Allocation placement (Linux Alchemist: the Etchash and FishHash DAGs): two device allocations of one
+// size can run one kernel at rates that differ by several percent, each fixed for the allocation's lifetime. With
+// `fits` (the caller's device gate and room for two buffers) and `env_flag` not set to 0, keep `buffer`, try `extra`
+// more allocations one at a time while the best so far is held, and keep whichever `rate` scores highest; at most two
+// such buffers exist at once and an extra allocation that fails ends the search. With `log`, one stderr line lists
+// every candidate's rate and the kept one: "<label>: r0 r1 ... <unit>, kept rk" at `precision` decimals.
+template <typename T, typename Rate>
+void mom_place_allocation(sycl::queue& queue, UsmPtr<T>& buffer, const size_t count, const bool shared,
+                          const char* failure, const bool fits, const char* env_flag, const int extra, Rate&& rate,
+                          const bool log, const char* label, const int precision, const char* unit) {
+  if (!fits || !mom_env_flag(env_flag).value_or(true)) return;
+  double best = rate(buffer.get());
+  if (log) std::fprintf(stderr, "%s: %.*f", label, precision, best);
+  for (int attempt = 0; attempt < extra; ++attempt) {
+    UsmPtr<T> other;
+    try {
+      other = mom_usm_alloc<T>(queue, count, shared, failure);
+    } catch (...) {
+      break;
+    }
+    const double candidate = rate(other.get());
+    if (log) std::fprintf(stderr, " %.*f", precision, candidate);
+    if (candidate > best) {
+      best = candidate;
+      buffer = std::move(other);
+    }
+  }
+  if (log) std::fprintf(stderr, " %s, kept %.*f\n", unit, precision, best);
+}
+
 // The caller retires the previous uses first. Release the old allocation before replacing it
 // to avoid doubling peak device memory. A failed replacement leaves the count at zero.
 template <typename T>
