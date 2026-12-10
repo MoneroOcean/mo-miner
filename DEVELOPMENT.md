@@ -391,19 +391,21 @@ The fraction comes from the same model on a card where a peer runs, as the best 
 or peer) over the floor:
 
 - Trimming: `c29` on the same card. MoM is ahead of BZMiner on all three, so the fraction is MoM's:
-  0.60 on the B580, 0.66 on the RTX 5060 Ti, 0.62 on the RX 9060 XT. Its seed waits on SipHash and
-  the slot reservations more than on traffic, and its 80 late rounds cost launches but almost no
-  traffic.
+  0.60 on the B580, 0.66 on the RTX 5060 Ti, 0.62 on the RX 9060 XT. On the A770, where no peer has
+  run `c29` yet, MoM's 5.29 g/s (release build, in the probe's session) gives 0.52. Its seed waits on
+  SipHash and the slot reservations more than on traffic, and its 80 late rounds cost launches but
+  almost no traffic.
 - Equihash family: the RTX 5060 Ti and RX 9060 XT, where miniZ and lolMiner run. `zhash`: miniZ
   108.1 Sol/s on the RTX 5060 Ti is 0.75 of its floor, lolMiner 84.2 Sol/s on the RX 9060 XT 0.88.
   `equihash192_7`: miniZ 30.8 I/s is 0.81, MoM's 21.23 I/s on the RX 9060 XT 0.94. The two cards
-  disagree, and the B580 limits use the higher fractions, 0.88 and 0.94.
+  disagree, and the B580 and A770 limits use the higher fractions, 0.88 and 0.94.
 
 | GPU, Linux | Read, write   | `c30` floor, limit | `c29` floor     | `zhash` floor, limit  | `equihash192_7` floor, limit |
 | ---------- | ------------- | ------------------ | --------------- | --------------------- | ---------------------------- |
 | B580       | 452, 361 GB/s | 5.19, 3.13 g/s     | 11.4 g/s (0.60) | 115.5, 101.6 Sol/s    | 34.5, 32.5 I/s               |
 | 5060 Ti    | 426, 423 GB/s | 6.33, 4.16 g/s     | 13.9 g/s (0.66) | 143.3 Sol/s (0.75)    | 38.3 I/s (0.81)              |
 | 9060 XT    | 318, 303 GB/s | 4.72, 2.95 g/s     | 12.1 g/s (0.62) | 95.8 Sol/s (0.88)     | 22.5 I/s (0.94)              |
+| A770       | 418, 463 GB/s | 4.91, 2.55 g/s     | 10.2 g/s (0.52) | -                     | 28.7, 27.0 I/s               |
 
 B580 `c30` on Linux: seed 57 ms of appends, round 1 53 ms of DRAM, 193 ms per graph in all against
 MoM's 595 ms. B580 `zhash` passes take 2.8-3.9 ms each (17.3 ms per solve) and `equihash192_7`
@@ -436,9 +438,9 @@ Each `pending` cell, with the measurement that would give it a reference. Peers 
 limit is only for GPUs no peer runs on.
 
 - A770 `c29`: BZMiner 100.93's c29 bench, which runs on the B580 (2.65-2.68 g/s), on the A770
-  (Linux); BZMiner 100.45 rejected the A770.
-- A770 `c30` and `equihash192_7`: no tested peer runs on Intel Arc. The `trafcap` probe on the A770
-  for the bucketed-solver memory limit above.
+  (Linux); BZMiner 100.45 rejected the A770, and 100.93's first A770 run found no OpenCL loader in
+  its container; a rerun with the loader is queued. If it rejects the card, the cell takes a `c29`
+  memory limit from the floor above (10.2 g/s).
 - B580 `beamhash3`: the same traffic floor gives 25.5 Sol/s, but MoM's level-0 scatter (2^25 rows of
   60 bytes in 11 ms, 3.05 G rows/s) outruns every append shape the probe measured on the B580 (best
   2.38 G rows/s, 64-byte rows in 64-slot tiles), and MoM reaches 102-105% of the floor alone: no

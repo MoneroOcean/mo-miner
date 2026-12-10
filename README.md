@@ -41,7 +41,7 @@ means the reference was measured on that OS only. `pending` means neither has be
 |                         | 5060 Ti | 9.15 g/s (119%)     | 9.07 g/s (146%)     | BZMiner                        |
 |                         | 9060 XT | 7.52 g/s (107%)     | 7.39 g/s (112%)     | BZMiner                        |
 | `c30` / CTXC            | B580    | 1.68 g/s (54%)      | 1.57 g/s (50%)      | memory limit (Linux)           |
-|                         | A770    | 1.66 g/s            | -                   | pending                        |
+|                         | A770    | 1.66 g/s (65%)      | -                   | memory limit                   |
 |                         | 5060 Ti | 3.08 g/s (74%)      | 3.02 g/s (73%)      | memory limit (Linux)           |
 |                         | 9060 XT | 1.69 g/s (57%)      | 1.51 g/s (51%)      | memory limit (Linux)           |
 | `kawpow` / RVN / MO     | B580    | 27.21 MH/s (143%)   | 27.07 MH/s (142%)   | SRBMiner                       |
@@ -77,7 +77,7 @@ means the reference was measured on that OS only. `pending` means neither has be
 |                         | 5060 Ti | 80.58 Sol/s (104%)  | 78.65 Sol/s (104%)  | lolMiner                       |
 |                         | 9060 XT | 51.64 Sol/s (111%)  | 43.29 Sol/s (94%)   | lolMiner                       |
 | `equihash192_7` / ZCL   | B580    | 18.73 I/s (58%)     | 18.27 I/s (56%)     | memory limit (Linux)           |
-|                         | A770    | 18.42 I/s           | -                   | pending                        |
+|                         | A770    | 18.42 I/s (68%)     | -                   | memory limit                   |
 |                         | 5060 Ti | 29.91 I/s (97%)     | 29.59 I/s (96%)     | miniZ                          |
 |                         | 9060 XT | 21.23 I/s (105%)    | 21.03 I/s (105%)    | lolMiner                       |
 | `zhash` / BTG           | B580    | 80.74 Sol/s (79%)   | 80.35 Sol/s (79%)   | memory limit (Linux)           |
