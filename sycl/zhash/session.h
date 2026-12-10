@@ -14,6 +14,9 @@
 
 #include "../equihash-sycl.h"
 #include "../lib-internal.h"
+#ifdef MOM_SYCL_ADAPTIVECPP_CUDA
+#include "../nvidia-features.h"
+#endif
 #include "session-layout.h"
 
 namespace mom_zhash {
@@ -69,6 +72,9 @@ public:
 #ifdef MOM_SYCL_HAS_HIP
     cache_partition_inputs_ =
         queue_.get_device().get_info<sycl::info::device::local_mem_size>() >= required_cache_local_bytes;
+#endif
+#ifdef MOM_SYCL_ADAPTIVECPP_CUDA
+    cuda_partition_plan_ = cuda_partition_plan(mom::nvidia::compute_capability(queue_.get_device()));
 #endif
     allocate();
   }
@@ -206,8 +212,7 @@ private:
     stages[3] = submit_later_round(round2_.get(), round3_.get());
     stages[4] = submit_later_round(round3_.get(), round4_.get());
 
-    stages[5] = mom_equihash::submit_zero_root_round_bucketed<Spec, LaterLayout>(
-        queue_, round4_.get(), bucket_counts_[4], candidate_roots_, zero_root_count_, Layout::max_candidate_roots);
+    stages[5] = submit_zero_root_round();
     if (options_.collect_round_counts) {
       mom_equihash::submit_sum_bucket_counts<InitialLayout>(queue_, bucket_counts_[1], flat_counts_);
       for (unsigned round = 1; round < 4; ++round)
@@ -272,6 +277,22 @@ private:
   UsmPtr<std::uint8_t> host_input_;
 #ifdef MOM_SYCL_ADAPTIVECPP_CUDA
   bool cuda_partition_ = false;
+  // The partitioned schedule's variant per SM; both measured variants also split the zero-root round into 4 bin
+  // ranges. warp_nc: sub-group reservations and read-only partner loads (GTX 1080 Ti first-solve I/s: partitioned
+  // 23.15, with the 4-range zero-root 25.08, warp_nc 26.63). cached: 8 bin ranges in every round keep their selected
+  // records in local memory, with sub-group reservations (V100 ZHash 73.15 -> 80.13 Sol/s). plain: master's rounds.
+  enum class CudaPartitionPlan { plain, warp_nc, cached };
+  static constexpr CudaPartitionPlan cuda_partition_plan(const int sm) {
+    if (sm == 61) return CudaPartitionPlan::warp_nc;
+    if (sm == 70) return CudaPartitionPlan::cached;
+    return CudaPartitionPlan::plain;
+  }
+  CudaPartitionPlan cuda_partition_plan_ = CudaPartitionPlan::plain;
+  // Every CUDA work-group may use 48 KiB of local memory.
+  static_assert(std::max({mom_equihash::cached_collision_local_bytes<InitialLayout, 8, 4>,
+                          mom_equihash::cached_collision_local_bytes<LaterLayout, 8, Round2Record::word_count>,
+                          mom_equihash::cached_collision_local_bytes<LaterLayout, 8, Round3Record::word_count>}) <=
+                48u * 1024u);
 #endif
   QueuedSolve slots_[2]; // queue_solve / take_solve
 
@@ -404,7 +425,15 @@ private:
           Spec, InitialLayout, OutputLayout, InputRecord, OutputRecord, Partitions, true>(
           queue_, heads, tails, input_counts, output, output_counts, overflow);
 #else
-    // CUDA measures both schedules. HIP's cached variant can exceed CUDA's 48 KiB budget.
+    // CUDA measures both schedules. HIP's cached variant can exceed CUDA's 48 KiB budget; CUDA's caches 8 partitions.
+    if (cuda_partition_ && cuda_partition_plan_ == CudaPartitionPlan::cached)
+      return mom_equihash::submit_split_collision_round_bucketed_partitioned<Spec, InitialLayout, OutputLayout,
+                                                                             InputRecord, OutputRecord, 8, true, true>(
+          queue_, heads, tails, input_counts, output, output_counts, overflow);
+    if (cuda_partition_ && cuda_partition_plan_ == CudaPartitionPlan::warp_nc)
+      return mom_equihash::submit_split_collision_round_bucketed_partitioned<
+          Spec, InitialLayout, OutputLayout, InputRecord, OutputRecord, Partitions, false, true, true>(
+          queue_, heads, tails, input_counts, output, output_counts, overflow);
     if (cuda_partition_)
 #endif
     return mom_equihash::submit_split_collision_round_bucketed_partitioned<Spec, InitialLayout, OutputLayout,
@@ -432,6 +461,14 @@ private:
                                                                        InputRecord, OutputRecord, 4, true>(
           queue_, input, input_counts, output, output_counts, overflow);
 #else
+    if (cuda_partition_ && cuda_partition_plan_ == CudaPartitionPlan::cached)
+      return mom_equihash::submit_collision_round_bucketed_partitioned<Spec, fields, LaterLayout, LaterLayout,
+                                                                       InputRecord, OutputRecord, 8, true, true>(
+          queue_, input, input_counts, output, output_counts, overflow);
+    if (cuda_partition_ && cuda_partition_plan_ == CudaPartitionPlan::warp_nc)
+      return mom_equihash::submit_collision_round_bucketed_partitioned<Spec, fields, LaterLayout, LaterLayout,
+                                                                       InputRecord, OutputRecord, 4, false, true, true>(
+          queue_, input, input_counts, output, output_counts, overflow);
     if (cuda_partition_)
 #endif
     return mom_equihash::submit_collision_round_bucketed_partitioned<Spec, fields, LaterLayout, LaterLayout,
@@ -443,6 +480,22 @@ private:
                                                          OutputRecord>(queue_, input, input_counts, output,
                                                                        output_counts, overflow);
 #endif
+  }
+
+  sycl::event submit_zero_root_round() {
+#ifdef MOM_SYCL_ADAPTIVECPP_CUDA
+    // A skewed bin range counts as a round-4 overflow, so the caller retries the header with the safe layout.
+    if (cuda_partition_ && cuda_partition_plan_ == CudaPartitionPlan::cached)
+      return mom_equihash::submit_zero_root_round_bucketed_partitioned<Spec, LaterLayout, Round4Record, 4>(
+          queue_, round4_.get(), bucket_counts_[4], candidate_roots_, zero_root_count_, Layout::max_candidate_roots,
+          overflow_counts_ + 4);
+    if (cuda_partition_ && cuda_partition_plan_ == CudaPartitionPlan::warp_nc)
+      return mom_equihash::submit_zero_root_round_bucketed_partitioned<Spec, LaterLayout, Round4Record, 4, true>(
+          queue_, round4_.get(), bucket_counts_[4], candidate_roots_, zero_root_count_, Layout::max_candidate_roots,
+          overflow_counts_ + 4);
+#endif
+    return mom_equihash::submit_zero_root_round_bucketed<Spec, LaterLayout>(
+        queue_, round4_.get(), bucket_counts_[4], candidate_roots_, zero_root_count_, Layout::max_candidate_roots);
   }
 
   // Publish truncation as an incomplete attempt instead of returning potentially missing solutions.

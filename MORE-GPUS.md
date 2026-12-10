@@ -123,8 +123,8 @@ in the last column.
 |                         | 7800 XT    | 95.20 Sol/s (86%)   | lolMiner                          |
 |                         | 7900 XT    | 141.20 Sol/s (88%)  | lolMiner                          |
 |                         | 9070 XT    | 157.94 Sol/s (90%)  | lolMiner                          |
-|                         | 1080 Ti    | 46.11 Sol/s (61%)   | lolMiner                          |
-|                         | V100       | 71.18 Sol/s (84%)   | lolMiner                          |
+|                         | 1080 Ti    | 52.78 Sol/s (69%)   | lolMiner                          |
+|                         | V100       | 80.13 Sol/s (94%)   | lolMiner                          |
 |                         | 2060 SUPER | 44.60 Sol/s (105%)  | lolMiner                          |
 |                         | 2080 Ti    | 77.02 Sol/s (88%)   | lolMiner                          |
 |                         | 3060       | 37.89 Sol/s (97%)   | lolMiner                          |

@@ -9,6 +9,9 @@
 
 #include "equihash-core.h"
 #include "equihash-pow.h"
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) && defined(__acpp_if_target_sscp)
+#include "nvidia-matrix.h"
+#endif
 
 namespace mom_equihash {
 
@@ -507,6 +510,24 @@ inline sycl::event submit_generation_bucketed_full(sycl::queue& queue, const std
   });
 }
 
+// A partitioned round's 16-byte partner record through one read-only, non-coherent load (the NonCoherent kernels below,
+// AdaptiveCpp CUDA only): SM 6.1 caches ordinary global loads in L2 only, so the pair loops' random partner loads never
+// hit L1 otherwise. The round's input arena is not written during the kernel. Other targets and sizes load plainly.
+template <typename Record> inline Record load_input_record(const Record* const record) {
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) && defined(__acpp_if_target_sscp)
+  if constexpr (sizeof(Record) == 16 && sizeof(record->words) == 16) {
+    __acpp_if_target_sscp(if (mom::nvidia::ptx_target_sm(60) != 0) {
+      Record value;
+      asm("ld.global.nc.v4.u32 %{%0, %1, %2, %3%}, [%4];"
+          : "=r"(value.words[0]), "=r"(value.words[1]), "=r"(value.words[2]), "=r"(value.words[3])
+          : "l"(record));
+      return value;
+    })
+  }
+#endif
+  return *record;
+}
+
 template <typename InputLayout, unsigned Partitions>
 inline constexpr unsigned partitioned_collision_selected_capacity =
     (InputLayout::bucket_slot_capacity + Partitions - 1) / Partitions + 512;
@@ -537,6 +558,25 @@ template <typename InputLayout, unsigned Partitions> struct PartitionedCollision
     if (bin / partition_bins != partition) return selected_capacity;
     const unsigned slot = local_atomic_u32(count).fetch_add(1u);
     if (slot >= selected_capacity) return selected_capacity;
+    selected[slot] = static_cast<std::uint16_t>(index);
+    next[slot] = static_cast<std::uint16_t>(bin % partition_bins);
+    return slot;
+  }
+
+  // select() with one local reservation per sub-group instead of one same-address atomic per selected record. Every
+  // lane of the work-group makes the same number of calls (a loop with a uniform trip count): `live` is false for
+  // lanes past the end of the bucket.
+  unsigned select_warp(sycl::nd_item<1> item, const bool live, unsigned index, unsigned bin, unsigned partition) const {
+    const sycl::sub_group sg = item.get_sub_group();
+    const std::uint32_t in = live && bin / partition_bins == partition ? 1u : 0u;
+    const std::uint32_t rank = sycl::exclusive_scan_over_group(sg, in, sycl::plus<std::uint32_t>());
+    const unsigned last = static_cast<unsigned>(sg.get_local_linear_range()) - 1u;
+    const std::uint32_t total = sycl::select_from_group(sg, rank + in, last);
+    std::uint32_t base = 0;
+    if (sg.get_local_linear_id() == 0 && total != 0) base = local_atomic_u32(count).fetch_add(total);
+    base = sycl::select_from_group(sg, base, 0u);
+    const unsigned slot = base + rank;
+    if (!in || slot >= selected_capacity) return selected_capacity;
     selected[slot] = static_cast<std::uint16_t>(index);
     next[slot] = static_cast<std::uint16_t>(bin % partition_bins);
     return slot;
@@ -701,14 +741,17 @@ inline sycl::event submit_split_collision_round_bucketed(sycl::queue& queue, con
 }
 
 template <typename Spec, typename InputLayout, typename OutputLayout, typename InputRecord, typename OutputRecord,
-          unsigned Partitions, bool CacheHead, typename Output>
+          unsigned Partitions, bool CacheHead, bool WarpSelect, bool NonCoherent, typename Output>
 class SplitCollisionBucketPartitionedKernel;
 
 // Preserve the same partition and overflow contract while converting split round-one records to
 // the aligned representation used by the remaining rounds.
 template <typename Spec, typename InputLayout, typename OutputLayout, typename InputRecord, typename OutputRecord,
-          unsigned Partitions, bool CacheHead = false, typename Output>
+          unsigned Partitions, bool CacheHead = false, bool WarpSelect = false, bool NonCoherent = false,
+          typename Output>
 // Partition split input collisions into disjoint bins; optional caching retains the same overflow contract.
+// WarpSelect selects through PartitionedCollisionScratch::select_warp, caching each selected head as it goes;
+// NonCoherent loads uncached partner heads through load_input_record.
 inline sycl::event submit_split_collision_round_bucketed_partitioned(
     sycl::queue& queue, const SplitRecordHead* device_input_heads, const std::uint32_t* device_input_tails,
     const std::uint32_t* device_input_counts, Output device_output, std::uint32_t* device_output_counts,
@@ -721,10 +764,11 @@ inline sycl::event submit_split_collision_round_bucketed_partitioned(
   return queue.submit([&](sycl::handler& handler) {
     Scratch scratch(handler);
     const auto cached_heads = collision_cache<CacheHead>(handler, Scratch::selected_capacity * 4);
-    handler.parallel_for<SplitCollisionBucketPartitionedKernel<Spec, InputLayout, OutputLayout, InputRecord,
-                                                               OutputRecord, Partitions, CacheHead, Output>>(
-        sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(work_group)),
-        [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+    handler
+        .parallel_for<SplitCollisionBucketPartitionedKernel<Spec, InputLayout, OutputLayout, InputRecord, OutputRecord,
+                                                            Partitions, CacheHead, WarpSelect, NonCoherent, Output>>(
+            sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(work_group)),
+            [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
       const unsigned group = static_cast<unsigned>(item.get_group(0));
       const unsigned bucket = group / Partitions;
       const unsigned partition = group % Partitions;
@@ -733,7 +777,24 @@ inline sycl::event submit_split_collision_round_bucketed_partitioned(
       const auto count = std::min(device_input_counts[bucket * bucket_count_stride], InputLayout::bucket_slot_capacity);
       const auto at = [=](const std::uint32_t slot) { return slot_position<InputLayout>(bucket, slot); };
       scratch.clear(item);
-      if constexpr (CacheHead) {
+      if constexpr (WarpSelect) {
+        for (unsigned base = 0; base < count; base += width) {
+          const unsigned i = base + lane;
+          const bool live = i < count;
+          SplitRecordHead head{};
+          unsigned bin = 0;
+          if (live) {
+            head = device_input_heads[at(i)];
+            bin = split_record_bin<Spec, InputRecord>(head, device_input_tails + at(i));
+          }
+          const unsigned slot = scratch.select_warp(item, live, i, bin, partition);
+          if constexpr (CacheHead) {
+            if (slot < Scratch::selected_capacity)
+              for (unsigned word = 0; word < 4; ++word)
+                cached_heads[word * Scratch::selected_capacity + slot] = head.words[word];
+          }
+        }
+      } else if constexpr (CacheHead) {
         // Every lane loads all of its heads before the first selection instead of one load round trip per record:
         // RX 9060 XT ZHash rounds 1-2 6.8 / 4.2 -> 6.5 / 3.9 ms. (The same batching slowed the whole-record rounds.)
         constexpr unsigned per_lane = (InputLayout::bucket_slot_capacity + work_group - 1u) / work_group;
@@ -765,6 +826,8 @@ inline sycl::event submit_split_collision_round_bucketed_partitioned(
         if constexpr (CacheHead) {
           for (unsigned word = 0; word < 4; ++word)
             a_head.words[word] = cached_heads[word * Scratch::selected_capacity + ai];
+        } else if constexpr (NonCoherent) {
+          a_head = load_input_record(device_input_heads + at(a));
         } else {
           a_head = device_input_heads[at(a)];
         }
@@ -777,6 +840,8 @@ inline sycl::event submit_split_collision_round_bucketed_partitioned(
           if constexpr (CacheHead) {
             for (unsigned word = 0; word < 4; ++word)
               b_head.words[word] = cached_heads[word * Scratch::selected_capacity + bi];
+          } else if constexpr (NonCoherent) {
+            b_head = load_input_record(device_input_heads + at(b));
           } else {
             b_head = device_input_heads[at(b)];
           }
@@ -846,14 +911,17 @@ inline sycl::event submit_collision_round_bucketed(sycl::queue& queue, const Inp
 }
 
 template <typename Spec, unsigned FieldCount, typename InputLayout, typename OutputLayout, typename InputRecord,
-          typename OutputRecord, unsigned Partitions, bool CacheInput, typename Output>
+          typename OutputRecord, unsigned Partitions, bool CacheInput, bool WarpSelect, bool NonCoherent,
+          typename Output>
 class CollisionBucketPartitionedKernel;
 
 // Split one bucket across disjoint local-bin ranges. Equal fields always select the same range, so
 // no collision pair crosses workgroups. Report an unusually skewed range as overflow instead of
-// silently dropping records; the owning solver can then retry with its alternative bucket layout.
+// silently dropping records; the owning solver can then retry with its alternative bucket layout. WarpSelect selects
+// through PartitionedCollisionScratch::select_warp; NonCoherent loads uncached partners through load_input_record.
 template <typename Spec, unsigned FieldCount, typename InputLayout, typename OutputLayout, typename InputRecord,
-          typename OutputRecord, unsigned Partitions, bool CacheInput = false, typename Output>
+          typename OutputRecord, unsigned Partitions, bool CacheInput = false, bool WarpSelect = false,
+          bool NonCoherent = false, typename Output>
 inline sycl::event
 submit_collision_round_bucketed_partitioned(sycl::queue& queue, const InputRecord* device_input,
                                             const std::uint32_t* device_input_counts, Output device_output,
@@ -868,8 +936,9 @@ submit_collision_round_bucketed_partitioned(sycl::queue& queue, const InputRecor
     Scratch scratch(handler);
     const auto cached_input =
         collision_cache<CacheInput>(handler, Scratch::selected_capacity * InputRecord::word_count);
-    handler.parallel_for<CollisionBucketPartitionedKernel<Spec, FieldCount, InputLayout, OutputLayout, InputRecord,
-                                                          OutputRecord, Partitions, CacheInput, Output>>(
+    handler.parallel_for<
+        CollisionBucketPartitionedKernel<Spec, FieldCount, InputLayout, OutputLayout, InputRecord, OutputRecord,
+                                         Partitions, CacheInput, WarpSelect, NonCoherent, Output>>(
         sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(work_group)),
         [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
       const unsigned group = static_cast<unsigned>(item.get_group(0));
@@ -880,13 +949,32 @@ submit_collision_round_bucketed_partitioned(sycl::queue& queue, const InputRecor
       const auto count = std::min(device_input_counts[bucket * bucket_count_stride], InputLayout::bucket_slot_capacity);
       const auto at = [=](const std::uint32_t slot) { return slot_position<InputLayout>(bucket, slot); };
       scratch.clear(item);
-      for (unsigned i = lane; i < count; i += width) {
-        const unsigned bin = InputLayout::local_bin(load_bucket_field(device_input[at(i)], bucket, 0));
-        const unsigned slot = scratch.select(i, bin, partition);
-        if (slot < Scratch::selected_capacity) {
+      if constexpr (WarpSelect) {
+        for (unsigned base = 0; base < count; base += width) {
+          const unsigned i = base + lane;
+          const bool live = i < count;
+          InputRecord record{};
+          unsigned bin = 0;
+          if (live) {
+            record = device_input[at(i)];
+            bin = InputLayout::local_bin(load_bucket_field(record, bucket, 0));
+          }
+          const unsigned slot = scratch.select_warp(item, live, i, bin, partition);
           if constexpr (CacheInput) {
-            for (unsigned word = 0; word < InputRecord::word_count; ++word)
-              cached_input[word * Scratch::selected_capacity + slot] = device_input[at(i)].words[word];
+            if (slot < Scratch::selected_capacity)
+              for (unsigned word = 0; word < InputRecord::word_count; ++word)
+                cached_input[word * Scratch::selected_capacity + slot] = record.words[word];
+          }
+        }
+      } else {
+        for (unsigned i = lane; i < count; i += width) {
+          const unsigned bin = InputLayout::local_bin(load_bucket_field(device_input[at(i)], bucket, 0));
+          const unsigned slot = scratch.select(i, bin, partition);
+          if (slot < Scratch::selected_capacity) {
+            if constexpr (CacheInput) {
+              for (unsigned word = 0; word < InputRecord::word_count; ++word)
+                cached_input[word * Scratch::selected_capacity + slot] = device_input[at(i)].words[word];
+            }
           }
         }
       }
@@ -897,6 +985,8 @@ submit_collision_round_bucketed_partitioned(sycl::queue& queue, const InputRecor
         if constexpr (CacheInput) {
           for (unsigned word = 0; word < InputRecord::word_count; ++word)
             a_record.words[word] = cached_input[word * Scratch::selected_capacity + ai];
+        } else if constexpr (NonCoherent) {
+          a_record = load_input_record(device_input + at(a));
         } else {
           a_record = device_input[at(a)];
         }
@@ -909,6 +999,8 @@ submit_collision_round_bucketed_partitioned(sycl::queue& queue, const InputRecor
           if constexpr (CacheInput) {
             for (unsigned word = 0; word < InputRecord::word_count; ++word)
               b_record.words[word] = cached_input[word * Scratch::selected_capacity + bi];
+          } else if constexpr (NonCoherent) {
+            b_record = load_input_record(device_input + at(b));
           } else {
             b_record = device_input[at(b)];
           }
@@ -919,6 +1011,58 @@ submit_collision_round_bucketed_partitioned(sycl::queue& queue, const InputRecor
             continue;
           append_bucket_record<OutputLayout>(device_output, device_output_counts, device_overflow_count, next_field,
                                              collision);
+        }
+      }
+    });
+  });
+}
+
+template <typename Spec, typename Layout, typename InputRecord, unsigned Partitions, bool NonCoherent>
+class ZeroRootBucketPartitionedKernel;
+// The zero-root round over disjoint local-bin ranges, selecting like submit_collision_round_bucketed_partitioned with
+// WarpSelect (and NonCoherent): a skewed range is reported through `device_overflow_count` instead of dropping pairs.
+template <typename Spec, typename Layout, typename InputRecord, unsigned Partitions, bool NonCoherent = false>
+inline sycl::event
+submit_zero_root_round_bucketed_partitioned(sycl::queue& queue, const InputRecord* device_input,
+                                            const std::uint32_t* device_input_counts,
+                                            EquihashRootRecord<Spec>* device_roots, std::uint32_t* device_root_count,
+                                            const std::uint32_t root_capacity, std::uint32_t* device_overflow_count) {
+  static_assert(Partitions > 1 && Layout::local_bins % Partitions == 0);
+  using Scratch = PartitionedCollisionScratch<Layout, Partitions>;
+  const std::size_t global = static_cast<std::size_t>(Layout::bucket_count) * Partitions * Layout::collision_work_group;
+  return queue.submit([&](sycl::handler& handler) {
+    Scratch scratch(handler);
+    handler.parallel_for<ZeroRootBucketPartitionedKernel<Spec, Layout, InputRecord, Partitions, NonCoherent>>(
+        sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(Layout::collision_work_group)),
+        [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+      const unsigned group = static_cast<unsigned>(item.get_group(0));
+      const unsigned bucket = group / Partitions;
+      const unsigned partition = group % Partitions;
+      const unsigned lane = static_cast<unsigned>(item.get_local_id(0));
+      const unsigned width = static_cast<unsigned>(item.get_local_range(0));
+      const auto count = std::min(device_input_counts[bucket * bucket_count_stride], Layout::bucket_slot_capacity);
+      const auto at = [=](const std::uint32_t slot) { return slot_position<Layout>(bucket, slot); };
+      scratch.clear(item);
+      for (unsigned base = 0; base < count; base += width) {
+        const unsigned i = base + lane;
+        const bool live = i < count;
+        const unsigned bin = live ? Layout::local_bin(load_bucket_field(device_input[at(i)], bucket, 0)) : 0u;
+        scratch.select_warp(item, live, i, bin, partition);
+      }
+      const unsigned selected_size = scratch.link(item, device_overflow_count);
+      for (unsigned ai = lane; ai < selected_size; ai += width) {
+        const unsigned a = scratch.selected[ai];
+        const InputRecord a_record = NonCoherent ? load_input_record(device_input + at(a)) : device_input[at(a)];
+        for (unsigned link = scratch.next[ai]; link != 0;) {
+          const unsigned bi = link - 1u;
+          link = scratch.next[bi];
+          const unsigned b = scratch.selected[bi];
+          const InputRecord b_record = NonCoherent ? load_input_record(device_input + at(b)) : device_input[at(b)];
+          EquihashRootRecord<Spec> root{};
+          if (!make_bucket_root_unordered<Spec>(a_record, b_record, bucket, a, b, Layout::bucket_slot_capacity, root))
+            continue;
+          const std::uint32_t output = global_atomic_u32(device_root_count[0]).fetch_add(1u);
+          if (output < root_capacity) device_roots[output] = root;
         }
       }
     });

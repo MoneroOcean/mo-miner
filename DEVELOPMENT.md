@@ -256,7 +256,11 @@ The tables leave qualifiers out; these references differ from a same-card, same-
   e4109013 and RTX 2060 SUPER PearlHash e1c42ef2. The 1080 Ti, V100 and 2060 SUPER ZelHash cells
   come from later A/B runs of an experiment worker with the tiled rounds of ba84c15c and the
   tail-hash generation below SM 8.0. The measured generation kernels are instruction-identical
-  to the production versions.
+  to the production versions. The GTX 1080 Ti and V100 ZHash cells use later same-card A/B runs
+  of the SM 6.1 and SM 7.0 partitioned schedules. The GTX 1080 Ti cell reports the first candidate
+  run (52.78 Sol/s). The repeat reached 52.33 Sol/s, and the closing control stalled and reached
+  its deadline. The V100 gained 9.5% throughput at 1530 MHz as median board power rose from
+  225–226 W to 268–270 W, reducing solutions per joule by about 8%.
 - lolMiner ran in the same session as MoM on the 4060 Ti, on the V100's own board in another
   session, and on another card of the model for the 1080 Ti, 2060 SUPER and 3060. The BZMiner cells
   of these cards (Autolykos2, PearlHash, XelisHashV3, Etchash, and NexaPoW where named) come from
