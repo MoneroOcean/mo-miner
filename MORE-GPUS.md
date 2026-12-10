@@ -13,8 +13,8 @@ in the last column.
 |                         | 7900 XT    | 14.94 g/s (123%)    | lolMiner, Hashrate.no [1]         |
 |                         | 9070 XT    | 14.28 g/s (100%)    | lolMiner, Hashrate.no [1]         |
 |                         | 1080 Ti    | 3.79 g/s            | No peer measured                  |
-|                         | V100       | 7.10 g/s            | No peer measured                  |
-|                         | 2060 SUPER | -                   | -                                 |
+|                         | V100       | 7.10 g/s (83%)      | lolMiner [2]                      |
+|                         | 2060 SUPER | 4.65 g/s (107%)     | lolMiner [5]                      |
 |                         | 2080 Ti    | 9.07 g/s (116%)     | lolMiner                          |
 |                         | 3060       | 4.23 g/s            | No peer measured                  |
 |                         | 4060 Ti    | -                   | -                                 |
@@ -73,8 +73,8 @@ in the last column.
 |                         | 7900 XT    | 54.94 MH/s (100%)   | lolMiner, Hashrate.no [1]         |
 |                         | 9070 XT    | 26.25 MH/s (97%)    | lolMiner, Hashrate.no [1]         |
 |                         | 1080 Ti    | 21.51 MH/s          | No peer measured                  |
-|                         | V100       | 60.77 MH/s          | No peer measured                  |
-|                         | 2060 SUPER | 24.10 MH/s          | No peer measured                  |
+|                         | V100       | 60.77 MH/s (97%)    | lolMiner [2]                      |
+|                         | 2060 SUPER | 24.10 MH/s (146%)   | lolMiner [2]                      |
 |                         | 2080 Ti    | 33.74 MH/s (100%)   | lolMiner                          |
 |                         | 3060       | 26.16 MH/s          | No peer measured                  |
 |                         | 4060 Ti    | 22.38 MH/s          | No peer measured                  |
@@ -83,8 +83,8 @@ in the last column.
 |                         | 7900 XT    | 54.58 MH/s (99%)    | lolMiner, Hashrate.no [1]         |
 |                         | 9070 XT    | 25.47 MH/s (94%)    | lolMiner, Hashrate.no [1]         |
 |                         | 1080 Ti    | 21.62 MH/s          | No peer measured                  |
-|                         | V100       | 62.02 MH/s          | No peer measured                  |
-|                         | 2060 SUPER | 24.21 MH/s          | No peer measured                  |
+|                         | V100       | 62.02 MH/s (99%)    | lolMiner [2]                      |
+|                         | 2060 SUPER | 24.21 MH/s (143%)   | lolMiner [2]                      |
 |                         | 2080 Ti    | 33.76 MH/s (100%)   | lolMiner                          |
 |                         | 3060       | 27.00 MH/s          | No peer measured                  |
 |                         | 4060 Ti    | 22.39 MH/s          | No peer measured                  |
@@ -94,7 +94,7 @@ in the last column.
 |                         | 9070 XT    | 52.08 Sol/s (128%)  | lolMiner                          |
 |                         | 1080 Ti    | 12.87 Sol/s         | lolMiner fails on this card       |
 |                         | V100       | 24.96 Sol/s (54%)   | lolMiner                          |
-|                         | 2060 SUPER | 16.52 Sol/s (81%)   | lolMiner [2,5]                    |
+|                         | 2060 SUPER | 16.52 Sol/s (79%)   | lolMiner [2]                      |
 |                         | 2080 Ti    | 23.12 Sol/s (75%)   | lolMiner                          |
 |                         | 3060       | 16.37 Sol/s (70%)   | lolMiner                          |
 |                         | 4060 Ti    | 20.68 Sol/s (83%)   | lolMiner [2,5]                    |
@@ -104,7 +104,7 @@ in the last column.
 |                         | 9070 XT    | 107.91 Sol/s (108%) | lolMiner                          |
 |                         | 1080 Ti    | 11.52 Sol/s         | lolMiner fails on this card       |
 |                         | V100       | 35.76 Sol/s         | lolMiner fails on this card       |
-|                         | 2060 SUPER | 18.72 Sol/s (42%)   | lolMiner [2,5]                    |
+|                         | 2060 SUPER | 18.72 Sol/s (37%)   | lolMiner [2]                      |
 |                         | 2080 Ti    | 28.61 Sol/s (33%)   | lolMiner                          |
 |                         | 3060       | 35.26 Sol/s (88%)   | lolMiner [2,5]                    |
 |                         | 4060 Ti    | 48.91 Sol/s (87%)   | lolMiner [2,5]                    |
@@ -123,8 +123,8 @@ in the last column.
 |                         | 7900 XT    | 155.80 Sol/s (124%) | minerstat [1]                     |
 |                         | 9070 XT    | 157.94 Sol/s (90%)  | lolMiner                          |
 |                         | 1080 Ti    | 43.46 Sol/s         | No peer measured                  |
-|                         | V100       | 61.73 Sol/s         | No peer measured                  |
-|                         | 2060 SUPER | 39.47 Sol/s         | No peer measured                  |
+|                         | V100       | 61.73 Sol/s (72%)   | lolMiner [2]                      |
+|                         | 2060 SUPER | 39.47 Sol/s (93%)   | lolMiner [2]                      |
 |                         | 2080 Ti    | 77.02 Sol/s (88%)   | lolMiner                          |
 |                         | 3060       | 33.47 Sol/s         | No peer measured                  |
 |                         | 4060 Ti    | 53.55 Sol/s         | No peer measured                  |
@@ -133,7 +133,7 @@ in the last column.
 |                         | 7900 XT    | 151.01 MH/s (111%)  | BZMiner [2]                       |
 |                         | 9070 XT    | 71.75 MH/s (90%)    | BZMiner [2]                       |
 |                         | 1080 Ti    | 61.02 MH/s (103%)   | BZMiner [2,3,6]                   |
-|                         | V100       | 180.92 MH/s         | WildRig gives no rate [5]         |
+|                         | V100       | 180.92 MH/s (158%)  | lolMiner [2]                      |
 |                         | 2060 SUPER | 75.55 MH/s (118%)   | BZMiner [2,3,5,6]                 |
 |                         | 2080 Ti    | 100.05 MH/s         | No peer measured                  |
 |                         | 3060       | 104.19 MH/s (98%)   | BZMiner [2,3,6]                   |
@@ -213,7 +213,7 @@ in the last column.
 |                         | 7900 XT    | 81.27 MH/s (104%)   | TeamRedMiner [2,4]                |
 |                         | 9070 XT    | 38.23 MH/s (97%)    | BZMiner [2,3]                     |
 |                         | 1080 Ti    | 25.20 MH/s (77%)    | BZMiner [2,6]                     |
-|                         | V100       | 90.62 MH/s          | No peer measured                  |
+|                         | V100       | 90.62 MH/s (97%)    | lolMiner [2]                      |
 |                         | 2060 SUPER | 35.13 MH/s (96%)    | BZMiner [2,6]                     |
 |                         | 2080 Ti    | 48.71 MH/s (96%)    | lolMiner                          |
 |                         | 3060       | 40.11 MH/s (97%)    | BZMiner [2,6]                     |
@@ -224,7 +224,7 @@ in the last column.
 |                         | 9070 XT    | 60.19 MH/s (64%)    | lolMiner [2]                      |
 |                         | 1080 Ti    | 11.96 MH/s          | No tested peer runs on this card  |
 |                         | V100       | 44.30 MH/s          | lolMiner fails on this card       |
-|                         | 2060 SUPER | 24.63 MH/s (66%)    | BZMiner [2,5,6]                   |
+|                         | 2060 SUPER | 24.63 MH/s (45%)    | lolMiner [2]                      |
 |                         | 2080 Ti    | 50.61 MH/s (43%)    | lolMiner                          |
 |                         | 3060       | 36.78 MH/s (70%)    | BZMiner [2,5,6]                   |
 |                         | 4060 Ti    | 43.09 MH/s (82%)    | BZMiner [2,5,6]                   |
