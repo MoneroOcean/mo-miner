@@ -259,7 +259,18 @@ The tables leave qualifiers out; these references differ from a same-card, same-
   session, and on another card of the model for the 1080 Ti, 2060 SUPER and 3060. The BZMiner cells
   of these cards (Autolykos2, PearlHash, XelisHashV3, Etchash, and NexaPoW where named) come from
   earlier rentals of another card of the model, some in time-limited benchmarks; its Autolykos2 runs
-  mined a different table than MoM's benchmark height.
+  mined a different table than MoM's benchmark height. The next bullet lists the exceptions.
+- GTX 1080 Ti `cn/gpu`, `verthash`, `xelishashv3`, `octopus` and `etchash`, and RTX 2060 SUPER
+  `verthash` and `xelishashv3`: the peers mined live pools. On the 1080 Ti they ran on the card that
+  MoM's coverage ran on, and they ran its Octopus epoch 309 heat-soaked at 90 C. On the 2060 SUPER
+  they ran on another card of the model, whose random reads are about 28% slower than on MoM's card
+  (MoM's Etchash ran at 25.8 MH/s there and 35.5 MH/s on its own card). The lolMiner `fishhash` and
+  `karlsenhashv2` runs used that slower card too, so the 2060 SUPER memory-bound percentages are
+  approximate. A miner that MORE-GPUS.md does not name ran XelisHashV3 3-4% faster than BZMiner on
+  both cards and Octopus 6% faster than lolMiner on the 1080 Ti. Miners it does not name also ran
+  the 1080 Ti and 2060 SUPER ProgPoW benchmarks, so those cells keep the memory limit. On the
+  1080 Ti they reached KawPoW 23.6 MH/s, 7% above MoM. On the 2060 SUPER they ran below MoM, but on
+  the slower card.
 - PearlHash peers on these cards: the RTX 2060 SUPER BZMiner rate is credited from independently
   verified shares at MoM's matrix shape; the GTX 1080 Ti and RTX 4060 Ti BZMiner rates are its
   benchmark displays at its own shape.
@@ -474,11 +485,13 @@ limit is only for GPUs no peer runs on.
   192,7 benchmark failed there for want of the NVIDIA OpenCL ICD, which the next sessions install),
   XMR-Stak against MoneroOcean, hoo_gpu against the HTN pool, TBMiner against the VTC pool and
   SRBMiner against the WALA pool, in one session per card. For `verthash`, `calib` now also runs
-  Verthash's access shape (`verthash_read`), which gives a memory limit if no peer runs.
+  Verthash's access shape (`verthash_read`), which gives a memory limit if no peer runs. The
+  1080 Ti `cn/gpu` and `verthash` and 2060 SUPER `verthash` cells now have SRBMiner rates. On
+  these two cards XMR-Stak (2060 SUPER `cn/gpu`), miniZ (2060 SUPER `equihash192_7`) and hoo_gpu
+  (`hoohash`) gave rates, but MORE-GPUS.md names none of them. miniZ stalled on the 1080 Ti after
+  30 s, so that card needs a rerun.
 - V100 `zelhash` and `nexapow`: lolMiner fails on the V100 (kernel build error, memory allocation
   error). Needs another listed peer that runs them on Volta.
-- GTX 1080 Ti `octopus`: lolMiner failed to load its kernels (the same missing OpenCL ICD); rerun
-  with the ICD installed.
 - RTX 3060 `c29`: lolMiner's C29 benchmark on the 3060.
 - RTX 3060 `pearlhash`: BZMiner's displayed 54.85 TH/s exceeds the card's int8 tensor peak at its
   clock, so it counts different work; the `calib` int8 tensor probe (`tensor_s8`, operands held in

@@ -143,7 +143,7 @@ in the last column.
 |                         | 7800 XT    | 4.05 KH/s (103%)    | BZMiner                           |
 |                         | 7900 XT    | 6.70 KH/s (111%)    | BZMiner                           |
 |                         | 9070 XT    | 5.69 KH/s (110%)    | BZMiner                           |
-|                         | 1080 Ti    | 2.12 KH/s           | pending                           |
+|                         | 1080 Ti    | 2.12 KH/s (96%)     | SRBMiner                          |
 |                         | V100       | 3.94 KH/s           | pending                           |
 |                         | 2060 SUPER | 1.72 KH/s           | pending                           |
 |                         | 2080 Ti    | 3.31 KH/s           | pending                           |
@@ -173,7 +173,7 @@ in the last column.
 |                         | 7800 XT    | 55.91 MH/s (75%)    | memory limit                      |
 |                         | 7900 XT    | 65.16 MH/s (68%)    | memory limit                      |
 |                         | 9070 XT    | 68.73 MH/s (88%)    | memory limit                      |
-|                         | 1080 Ti    | 12.86 MH/s          | pending                           |
+|                         | 1080 Ti    | 12.86 MH/s (54%)    | lolMiner                          |
 |                         | V100       | 27.02 MH/s (33%)    | lolMiner                          |
 |                         | 2060 SUPER | -                   | DAG over 8 GB                     |
 |                         | 2080 Ti    | 43.32 MH/s (126%)   | lolMiner                          |
@@ -183,9 +183,9 @@ in the last column.
 |                         | 7800 XT    | 5.66 KH/s (101%)    | BZMiner                           |
 |                         | 7900 XT    | 9.22 KH/s (107%)    | BZMiner                           |
 |                         | 9070 XT    | 4.68 KH/s (104%)    | BZMiner                           |
-|                         | 1080 Ti    | 3.64 KH/s (93%)     | BZMiner                           |
+|                         | 1080 Ti    | 3.64 KH/s (87%)     | BZMiner                           |
 |                         | V100       | 8.68 KH/s (93%)     | BZMiner                           |
-|                         | 2060 SUPER | 4.07 KH/s (89%)     | BZMiner                           |
+|                         | 2060 SUPER | 4.07 KH/s (87%)     | BZMiner                           |
 |                         | 2080 Ti    | 5.52 KH/s           | pending                           |
 |                         | 3060       | 5.62 KH/s (82%)     | BZMiner                           |
 |                         | 4060 Ti    | 4.25 KH/s (89%)     | BZMiner                           |
@@ -193,9 +193,9 @@ in the last column.
 |                         | 7800 XT    | 853.57 KH/s (95%)   | TeamRedMiner                      |
 |                         | 7900 XT    | 1.20 MH/s (92%)     | TeamRedMiner                      |
 |                         | 9070 XT    | 578.47 KH/s (98%)   | SRBMiner                          |
-|                         | 1080 Ti    | 418.45 KH/s         | pending                           |
+|                         | 1080 Ti    | 418.45 KH/s (82%)   | SRBMiner                          |
 |                         | V100       | 1.03 MH/s           | pending                           |
-|                         | 2060 SUPER | 486.78 KH/s         | pending                           |
+|                         | 2060 SUPER | 486.78 KH/s (84%)   | SRBMiner                          |
 |                         | 2080 Ti    | 608.63 KH/s         | pending                           |
 |                         | 3060       | 773.50 KH/s         | pending                           |
 |                         | 4060 Ti    | 543.27 KH/s         | pending                           |
