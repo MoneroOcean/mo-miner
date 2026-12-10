@@ -144,10 +144,13 @@ constexpr std::uint64_t kMaxEdgeArrayBytes = 100, kRequiredDeviceBytes = 200, kS
 constexpr std::uint64_t kLowMemoryRequiredDeviceBytes = 100, kLowMemoryReserve = 25;
 constexpr std::uint64_t kSeedCapacity = 4, kTrimCapacity = 4, kLowMemoryTrimCapacity = 2;
 constexpr unsigned C30_BUCKET_COUNT = 4, kProofSize = 42;
+// Linux Alchemist's tiled arenas are not selected on the fixture's devices.
+constexpr unsigned kAlchemistSeedTile = 0, kAlchemistTrimTile = 0;
 struct C30PackedEdge {
   std::uint32_t words[3];
 };
 static bool mom_has_usm_device(const sycl::device&) { return true; }
+static bool mom_is_linux_alchemist(const sycl::device&) { return false; }
 // Production c30 DeviceMemory: layout selection, fit checks and partial-allocation cleanup, on the
 // production USM owner and allocator.
 #include "env_flag.inc"

@@ -85,6 +85,15 @@ constexpr unsigned kBattlemageTrimRounds = kDefaultTrimRounds;
 // Alchemist on Linux stops after 256 too: its trims take 318 instead of 329 ms per graph and the host cycle search of
 // the larger survivor set (about 70 k edges instead of 37 k) about 6 ms more (Arc A770, with the SIMD16 recovery below).
 constexpr unsigned kAlchemistTrimRounds = 256;
+// Alchemist on Linux appends the seed and the dense trim rounds in tiles (c30_arena_index) of 2^kAlchemistSeedTile and
+// 2^kAlchemistTrimTile slots: bucket-major appends to all 8,192 buckets of a 4-7 GiB arena keep the card walking page
+// tables. Arc A770 per graph: seed 257 -> 174 ms, the 256 trim rounds 318 -> 294 ms. Smaller tiles slow the reads of
+// the next round (the seed alone tiled in 2^7-2^10 slots: trims 383-353 ms), larger ones the appends (seed 2^12 / 2^13
+// slots 178 / 189 ms, trims 2^12 315 ms).
+constexpr unsigned kAlchemistSeedTile = 10, kAlchemistTrimTile = 10;
+static_assert(kSeedBucketStride % (1u << kAlchemistSeedTile) == 0 &&
+                  kLowMemoryTrimBucketStride % (1u << kAlchemistTrimTile) == 0,
+              "tiles must divide the bucket strides");
 
 static_assert(sizeof(std::size_t) >= 8, "c30 requires a 64-bit host");
 static_assert(kEdgeCount == (1ull << 30), "Cortex c30 must use edge_bits=30");
@@ -109,6 +118,8 @@ struct DeviceMemory {
   std::array<UsmPtr<std::uint32_t>, 2> bucket_counts;
   UsmPtr<std::uint32_t> cursors, seed_tails, overflow, target_u, target_v, recovered;
   bool low_memory = false;
+  // Tile shifts of the seed arena and of the dense trim rounds' outputs (0: bucket-major).
+  std::uint32_t seed_tile = 0, trim_tile = 0;
 
   // Select a device-safe edge layout; members own their allocations, so a failed construction frees
   // whatever it already allocated.
@@ -123,6 +134,11 @@ struct DeviceMemory {
     if (low_memory && global_bytes < kLowMemoryRequiredDeviceBytes + kLowMemoryReserve)
       throw std::runtime_error("c30 needs 10.2-GiB low-memory graph storage plus reserve");
 
+    // MOM_C30_TILED=0 keeps Linux Alchemist's arenas bucket-major.
+    if (low_memory && mom_is_linux_alchemist(device) && mom_env_flag("MOM_C30_TILED").value_or(true)) {
+      seed_tile = kAlchemistSeedTile;
+      trim_tile = kAlchemistTrimTile;
+    }
     if (low_memory) {
       allocate_packed(0, kSeedCapacity);
       allocate_packed(1, kLowMemoryTrimCapacity);
@@ -224,14 +240,20 @@ struct Solver {
 #else
     constexpr bool paired_seed = false;
 #endif
+    // Tiles: the seed's when the dense round 0 reads it, the trims' for the outputs of all dense rounds but the last,
+    // which the sparse rounds read bucket-major.
+    std::uint32_t seed_tile = sparse_trim_start > 0 ? memory.seed_tile : 0u;
+    const std::uint32_t trim_tile = sparse_trim_start > 1 ? memory.trim_tile : 0u;
     const auto seed_into = [&](auto* edges) {
 #if defined(MOM_C30_INTEL_LARGE_GRF)
       // Linux Battlemage keeps a block's hashes in registers (see c30_seed_registers); MOM_C30_SEED_REGISTERS
       // overrides.
-      if (mom_env_flag("MOM_C30_SEED_REGISTERS").value_or(c30_linux_bmg(device)))
+      if (mom_env_flag("MOM_C30_SEED_REGISTERS").value_or(c30_linux_bmg(device))) {
+        seed_tile = 0;
         return c30_seed_registers(queue, key, memory.bucket_counts[0], kSeedBucketStride, edges, memory.overflow);
+      }
 #endif
-      return c30_seed(queue, key, memory.bucket_counts[0], kSeedBucketStride, edges, memory.overflow);
+      return c30_seed(queue, key, memory.bucket_counts[0], kSeedBucketStride, edges, memory.overflow, seed_tile);
     };
     const sycl::event seed = [&] {
 #if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
@@ -261,7 +283,8 @@ struct Solver {
                                                memory.overflow, memory.seed_tails);
         }
         return c30_trim(queue, input_edges, memory.bucket_counts[input_index], input_stride,
-                        memory.bucket_counts[output_index], output_stride, output_edges, memory.overflow);
+                        memory.bucket_counts[output_index], output_stride, output_edges, memory.overflow, nullptr,
+                        round ? trim_tile : seed_tile, round + 1 < sparse_trim_start ? trim_tile : 0u);
       };
       if (memory.low_memory) {
         const std::uint32_t input_stride = round ? kLowMemoryTrimBucketStride : kSeedBucketStride;

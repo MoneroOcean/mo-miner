@@ -190,10 +190,21 @@ inline void c30_sip_block(const mom_c30::host::SipKey key, const std::uint32_t f
   for (std::uint32_t i = 0; i < C30_EDGE_BLOCK_SIZE; ++i) values[i] = state.template hash<4, 8>(Word{first + i});
 }
 
+// Arena index of a bucket's slot: bucket-major, or with tile_shift > 0 in tiles of 2^tile_shift slots that interleave
+// the buckets (each bucket's next tile follows every bucket's current one), so concurrent appends to all buckets
+// stay within a few MiB of the arena.
+inline std::uint32_t c30_arena_index(const std::uint32_t bucket, const std::uint32_t slot, const std::uint32_t stride,
+                                     const std::uint32_t tile_shift) {
+  if (!tile_shift) return bucket * stride + slot;
+  return ((slot >> tile_shift) << (C30_BUCKET_BITS + tile_shift)) + (bucket << tile_shift) +
+         (slot & ((1u << tile_shift) - 1u));
+}
+
 // Generate edge blocks into bounded buckets and flag every output-capacity overflow.
 template <typename Edge>
 sycl::event c30_seed(sycl::queue& queue, const mom_c30::host::SipKey key, std::uint32_t* counts,
-                     const std::uint32_t output_stride, Edge* output_edges, std::uint32_t* overflow) {
+                     const std::uint32_t output_stride, Edge* output_edges, std::uint32_t* overflow,
+                     const std::uint32_t tile_shift = 0) {
   constexpr std::size_t local_size = C30_SEED_LOCAL_SIZE;
   constexpr std::size_t work_items = (1ull << mom_c30::kEdgeBits) / (C30_EDGE_BLOCK_SIZE * C30_SEED_BLOCKS_PER_ITEM);
   return queue.submit([&](sycl::handler& handler) {
@@ -214,8 +225,7 @@ sycl::event c30_seed(sycl::queue& queue, const mom_c30::host::SipKey key, std::u
             C30GlobalAtomic(*overflow).fetch_add(1u);
             continue;
           }
-          const std::uint32_t output = bucket * output_stride + slot;
-          c30_edge_write(output_edges, output, u, c30_v(hash));
+          c30_edge_write(output_edges, c30_arena_index(bucket, slot, output_stride, tile_shift), u, c30_v(hash));
         }
       }
     });
@@ -359,7 +369,8 @@ sycl::event c30_seed_registers(sycl::queue& queue, const mom_c30::host::SipKey k
 template <typename Edge, bool TailRange = false>
 sycl::event c30_trim(sycl::queue& queue, const Edge* input_edges, std::uint32_t* input_counts,
                      const std::uint32_t input_stride, std::uint32_t* output_counts, const std::uint32_t output_stride,
-                     Edge* output_edges, std::uint32_t* overflow, const std::uint32_t* input_tails = nullptr) {
+                     Edge* output_edges, std::uint32_t* overflow, const std::uint32_t* input_tails = nullptr,
+                     const std::uint32_t input_tile_shift = 0, const std::uint32_t output_tile_shift = 0) {
   const std::size_t local_size = MOM_C30_TRIM_LOCAL_SIZE;
   return queue.submit([&](sycl::handler& handler) {
     sycl::local_accessor<std::uint32_t, 1> counters{sycl::range<1>{C30_COUNTER_WORDS_2}, handler};
@@ -386,13 +397,17 @@ sycl::event c30_trim(sycl::queue& queue, const Edge* input_edges, std::uint32_t*
       const auto wrap = [=](const std::uint32_t i) {
         return TailRange && i >= front_end && i < tail_start ? tail_start + (i - front_end) : i;
       };
+      // A tiled input is addressed through the bucket's slot.
+      const auto at = [=](const std::uint32_t i) {
+        return input_tile_shift ? c30_arena_index(bucket, i - begin, input_stride, input_tile_shift) : i;
+      };
       for (std::uint32_t i = wrap(begin + lane); i < end; i = wrap(i + local_size))
-        c30_degree_add(counters, c30_edge_u(input_edges[i], bucket));
+        c30_degree_add(counters, c30_edge_u(input_edges[at(i)], bucket));
       sycl::group_barrier(item.get_group());
       // Every lane has read this bucket's count: zero it, as these counts are the next round's output counts.
       if (lane == 0) input_counts[bucket] = 0;
       for (std::uint32_t i = wrap(begin + lane); i < end; i = wrap(i + local_size)) {
-        const Edge edge = input_edges[i];
+        const Edge edge = input_edges[at(i)];
         const std::uint32_t u = c30_edge_u(edge, bucket);
         if (!c30_degree_two(counters, u)) continue;
         const std::uint32_t v = c30_edge_v(edge);
@@ -402,7 +417,7 @@ sycl::event c30_trim(sycl::queue& queue, const Edge* input_edges, std::uint32_t*
           C30GlobalAtomic(*overflow).fetch_add(1u);
           continue;
         }
-        c30_edge_write(output_edges, next_bucket * output_stride + slot, v, u);
+        c30_edge_write(output_edges, c30_arena_index(next_bucket, slot, output_stride, output_tile_shift), v, u);
       }
     });
   });

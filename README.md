@@ -40,7 +40,7 @@ means the reference was measured on that OS only. `-` means not measured, and `U
 |                         | 5060 Ti | 9.15 g/s (119%)     | 9.07 g/s (146%)     | BZMiner                        |
 |                         | 9060 XT | 7.52 g/s (107%)     | 7.39 g/s (112%)     | BZMiner                        |
 | `c30` / CTXC            | B580    | 1.68 g/s (54%)      | 1.57 g/s (50%)      | memory limit (Linux)           |
-|                         | A770    | 1.66 g/s (65%)      | -                   | memory limit                   |
+|                         | A770    | 2.07 g/s (81%)      | -                   | memory limit                   |
 |                         | 5060 Ti | 3.08 g/s (74%)      | 3.02 g/s (73%)      | memory limit (Linux)           |
 |                         | 9060 XT | 1.69 g/s (57%)      | 1.51 g/s (51%)      | memory limit (Linux)           |
 | `kawpow` / RVN / MO     | B580    | 27.21 MH/s (143%)   | 27.07 MH/s (142%)   | SRBMiner                       |

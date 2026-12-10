@@ -168,6 +168,7 @@ struct DeviceMemory {
   std::uint32_t* target_v = v.data();
   std::uint32_t* recovered = recovered_storage.data();
   bool low_memory = layout != 0;
+  std::uint32_t seed_tile = 0, trim_tile = 0;
   explicit DeviceMemory(sycl::queue&) {}
   void allocate_edges(unsigned, std::uint64_t) {}
 };
@@ -178,14 +179,14 @@ static std::uint32_t count_edges(const std::vector<std::uint32_t>& values) {
 }
 template <typename T>
 static sycl::event c30_seed(sycl::queue& q, mom_c30::host::SipKey, std::uint32_t* counts, unsigned, T*,
-                            std::uint32_t*) {
+                            std::uint32_t*, unsigned = 0) {
   ++kernels;
   counts[0] = kProofSize;
   return {&q};
 }
 template <typename T, bool TailRange = false>
 static sycl::event c30_trim(sycl::queue& q, T*, std::uint32_t*, unsigned, std::uint32_t* out_counts, unsigned, T*,
-                            std::uint32_t*, const std::uint32_t* = nullptr) {
+                            std::uint32_t*, const std::uint32_t* = nullptr, unsigned = 0, unsigned = 0) {
   ++kernels;
   out_counts[0] = kProofSize;
   return {&q};

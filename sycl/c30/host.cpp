@@ -20,23 +20,6 @@ std::uint64_t rotate_left(const std::uint64_t value, const unsigned bits) {
   return (value << bits) | (value >> (64 - bits));
 }
 
-constexpr std::uint32_t kNoParent = ~0u;
-
-// Follow the forest's parent links from `start` (dense vertex ids) with a bounded walk.
-void create_path(const std::vector<std::uint32_t>& parent, const std::uint32_t start, std::vector<std::uint32_t>& path) {
-  path.clear();
-  path.push_back(start);
-  while (path.size() < 8192 && parent[path.back()] != kNoParent) path.push_back(parent[path.back()]);
-}
-
-// Reverse a nonempty forest path so its first vertex becomes the root.
-void reverse_path(std::vector<std::uint32_t>& parent, const std::vector<std::uint32_t>& path) {
-  for (std::size_t i = path.size() - 1; i > 0; --i) {
-    parent[path[i - 1]] = kNoParent;
-    parent[path[i]] = path[i - 1];
-  }
-}
-
 } // namespace
 
 // Derive the graph key from the 32-byte header and little-endian nonce using BLAKE2b-256.
@@ -109,70 +92,97 @@ std::array<std::uint8_t, 32> solution_hash(const std::array<std::uint32_t, kProo
   return digest;
 }
 
-// Maintain a bipartite forest and return the first 42-edge cycle within the bounded host handoff. The forest runs on
-// dense per-side vertex ids (one hashing pass) instead of hash-map lookups on every path step: the host search used to
-// keep the GPU idle for 10-20 ms per graph.
+// Return the first 42-edge cycle within the bounded host handoff: the cycle that the earliest edge closes with the
+// forest of the edges before it, as the bipartite-forest walk with path reversal found it. A union-find over dense
+// per-side vertex ids builds that forest in one pass; then only the few edges that join a tree to itself are followed,
+// each by a search of the forest from one end for the other, bounded at the 41 edges a 42-cycle leaves. The trimmed
+// graphs are long paths (Arc A770, 256 trim rounds: about 70 k edges, 70 k vertices, a handful of cycles), where the
+// forest walk ran the paths again for every edge (the card idled 17-19 ms per graph).
 std::optional<std::array<Endpoints, kProofSize>> find_cycle(const std::vector<Endpoints>& edges) {
   if (edges.size() > (1u << 22)) return std::nullopt;
-  // Open addressing over side<<32|raw keys, stored +1 so that zero marks an empty slot; at most half full.
+  // Open addressing on one word per slot: (side<<31 | value) + 1 in the high half (zero marks an empty slot), the
+  // dense id in the low half; at most a quarter full.
   std::size_t slots = 64;
   unsigned shift = 58; // 64 - log2(slots)
   while (slots < 4 * edges.size()) {
     slots <<= 1;
     --shift;
   }
-  std::vector<std::uint64_t> keys(slots);
-  std::vector<std::uint32_t> ids(slots), raw;
+  std::vector<std::uint64_t> table(slots);
+  std::vector<std::uint32_t> raw;
   raw.reserve(2 * edges.size());
   const auto intern = [&](const std::uint64_t side, const std::uint32_t value) {
-    const std::uint64_t key = (side << 32 | value) + 1;
+    const std::uint64_t key = (side << 31 | value) + 1;
     std::size_t slot = static_cast<std::size_t>((key * 0x9e3779b97f4a7c15ull) >> shift);
-    while (keys[slot] && keys[slot] != key) slot = (slot + 1) & (slots - 1);
-    if (!keys[slot]) {
-      keys[slot] = key;
-      ids[slot] = static_cast<std::uint32_t>(raw.size());
+    while (table[slot] && table[slot] >> 32 != key) slot = (slot + 1) & (slots - 1);
+    if (!table[slot]) {
+      table[slot] = key << 32 | raw.size();
       raw.push_back(value);
     }
-    return ids[slot];
+    return static_cast<std::uint32_t>(table[slot]);
   };
   std::vector<std::array<std::uint32_t, 2>> dense(edges.size());
   for (std::size_t i = 0; i < edges.size(); ++i) dense[i] = {intern(0, edges[i].u), intern(1, edges[i].v)};
 
-  std::vector<std::uint32_t> parent(raw.size(), kNoParent), path_u, path_v;
-  path_u.reserve(64);
-  path_v.reserve(64);
+  const std::uint32_t vertices = static_cast<std::uint32_t>(raw.size());
+  std::vector<std::uint32_t> root(vertices);
+  for (std::uint32_t i = 0; i < vertices; ++i) root[i] = i;
+  const auto find = [&](std::uint32_t x) {
+    while (root[x] != x) x = root[x] = root[root[x]];
+    return x;
+  };
+  std::vector<std::uint8_t> in_forest(edges.size());
+  std::vector<std::uint32_t> start(vertices + 1), closing;
   for (std::size_t e = 0; e < edges.size(); ++e) {
+    const std::uint32_t a = find(dense[e][0]), b = find(dense[e][1]);
+    if (a == b) {
+      closing.push_back(static_cast<std::uint32_t>(e));
+      continue;
+    }
+    root[a] = b;
+    in_forest[e] = 1;
+    ++start[dense[e][0] + 1];
+    ++start[dense[e][1] + 1];
+  }
+  if (closing.empty()) return std::nullopt;
+  // The forest's adjacency lists.
+  for (std::uint32_t i = 0; i < vertices; ++i) start[i + 1] += start[i];
+  std::vector<std::uint32_t> fill(start.begin(), start.end() - 1), adjacent(start[vertices]);
+  for (std::size_t e = 0; e < edges.size(); ++e) {
+    if (!in_forest[e]) continue;
+    adjacent[fill[dense[e][0]]++] = dense[e][1];
+    adjacent[fill[dense[e][1]]++] = dense[e][0];
+  }
+  // A forest path is unique, so a breadth-first search from u finds v at exactly its distance.
+  constexpr std::uint32_t kNone = ~0u;
+  std::vector<std::uint32_t> from(vertices, kNone), frontier, following, touched;
+  for (const std::uint32_t e : closing) {
     const std::uint32_t u = dense[e][0], v = dense[e][1];
-    if (parent[u] == v || parent[v] == u) continue;
-    create_path(parent, u, path_u);
-    create_path(parent, v, path_v);
-    // Paths into one tree meet at their first common vertex, which sits at opposite parities of the two paths.
-    std::size_t join_u = path_u.size(), join_v = path_v.size();
-    for (std::size_t i = 0; i < path_u.size() && join_u == path_u.size(); ++i)
-      for (std::size_t j = 1u - (i & 1u); j < path_v.size(); j += 2u)
-        if (path_v[j] == path_u[i]) {
-          join_u = i;
-          join_v = j;
-          break;
+    for (const std::uint32_t x : touched) from[x] = kNone;
+    touched.assign(1, u);
+    from[u] = u;
+    frontier.assign(1, u);
+    unsigned distance = 0;
+    while (from[v] == kNone && !frontier.empty() && distance < kProofSize - 1) {
+      following.clear();
+      for (const std::uint32_t x : frontier)
+        for (std::uint32_t i = start[x]; i < start[x + 1]; ++i) {
+          const std::uint32_t y = adjacent[i];
+          if (from[y] != kNone) continue;
+          from[y] = x;
+          touched.push_back(y);
+          following.push_back(y);
         }
-    if (join_u != path_u.size()) {
-      if (1 + join_u + join_v != kProofSize) continue;
-      std::array<Endpoints, kProofSize> cycle{};
-      std::size_t output = 0;
-      cycle[output++] = edges[e];
-      for (std::size_t i = 0; i < join_u; ++i)
-        cycle[output++] = i & 1u ? Endpoints{raw[path_u[i + 1]], raw[path_u[i]]} : Endpoints{raw[path_u[i]], raw[path_u[i + 1]]};
-      for (std::size_t i = 0; i < join_v; ++i)
-        cycle[output++] = i & 1u ? Endpoints{raw[path_v[i]], raw[path_v[i + 1]]} : Endpoints{raw[path_v[i + 1]], raw[path_v[i]]};
-      return cycle;
+      frontier.swap(following);
+      ++distance;
     }
-    if (path_u.size() > path_v.size()) {
-      reverse_path(parent, path_v);
-      parent[v] = u;
-    } else {
-      reverse_path(parent, path_u);
-      parent[u] = v;
-    }
+    if (from[v] == kNone || distance != kProofSize - 1) continue;
+    // The closing edge, then the path back from v (v's side) to u, each edge as (u side, v side).
+    std::array<Endpoints, kProofSize> cycle{};
+    cycle[0] = edges[e];
+    for (std::uint32_t i = 1, x = v; i < kProofSize; x = from[x], ++i)
+      cycle[i] = i & 1u ? Endpoints{raw[from[x]], raw[x]} : Endpoints{raw[x], raw[from[x]]};
+    return cycle;
   }
   return std::nullopt;
 }
