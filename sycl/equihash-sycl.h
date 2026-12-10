@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 
 #include "equihash-core.h"
 #include "equihash-pow.h"
@@ -1169,5 +1171,71 @@ inline sycl::event submit_verify_recovered_leaves(sycl::queue& queue, const std:
     valid[candidate] = ok;
   });
 }
+
+// Queued solves for the Zcash-header solvers (ZHash on HIP and Linux Alchemist, Equihash 192,7 on Linux Alchemist):
+// each call takes the solve the previous call queued for its header and, before waiting for it, queues the predicted
+// next header (its 8-byte little-endian nonce counter advanced by the caller's last step), so the card does not idle
+// while the host waits for one result packet and verifies its proofs. A new job, an extranonce or a nonce jump queues
+// the real header behind the mispredicted solve, which still runs: one extra solve per job switch. A queued solve that
+// overflowed or found more candidates than its packet holds is solved again synchronously by `rerun`.
+// Session: queued_slot(header) -> slot or -1, slot_busy(slot), queue_solve(slot, header), take_solve(slot) -> a report
+// with `needs_rerun`, drop_solve(slot) (waits for and discards a queued solve).
+template <std::size_t HeaderLength> class QueuedSolves {
+public:
+  template <typename Session, typename Rerun>
+  auto run(Session& session, const std::uint8_t (&header)[HeaderLength], const std::uint64_t nonce, Rerun&& rerun) {
+    int current = session.queued_slot(header);
+    if (current < 0) {
+      if (session.slot_busy(0) && session.slot_busy(1)) {
+        session.drop_solve(0);
+        session.drop_solve(1);
+      }
+      current = session.slot_busy(0) ? 1 : 0;
+      session.queue_solve(current, header);
+    }
+    const int next = current ^ 1;
+    session.drop_solve(next); // a stale prediction ahead of this header in the queue
+    std::uint8_t predicted[HeaderLength];
+    if (predict_next(header, nonce, predicted)) session.queue_solve(next, predicted);
+    auto report = session.take_solve(current);
+    if (!report.needs_rerun) return report;
+    session.drop_solve(next); // both slots idle: the synchronous path owns the arenas again
+    return rerun(header);
+  }
+
+private:
+  std::uint8_t previous_header_[HeaderLength]{};
+  std::uint64_t previous_nonce_ = 0;
+  bool have_previous_ = false;
+
+  // The next header of a nonce loop: the caller's 8-byte counter lies inside the 32-byte nonce (bytes 108-139,
+  // native/job/setup.inc) and advances by the difference to the previous call's counter (1 at first).
+  bool predict_next(const std::uint8_t (&header)[HeaderLength], const std::uint64_t nonce,
+                    std::uint8_t (&predicted)[HeaderLength]) {
+    constexpr unsigned first = 108, last = HeaderLength - 8;
+    int at = -1;
+    std::uint64_t step = 1;
+    for (unsigned offset = first; offset <= last; ++offset) {
+      if (load64_le(header + offset) != nonce) continue;
+      if (at < 0) at = static_cast<int>(offset);
+      // Prefer the offset at which only the counter changed since the previous call.
+      if (have_previous_ && load64_le(previous_header_ + offset) == previous_nonce_ &&
+          std::memcmp(previous_header_, header, offset) == 0 &&
+          std::memcmp(previous_header_ + offset + 8, header + offset + 8, HeaderLength - offset - 8) == 0) {
+        at = static_cast<int>(offset);
+        if (nonce != previous_nonce_) step = nonce - previous_nonce_;
+        break;
+      }
+    }
+    std::memcpy(previous_header_, header, sizeof(previous_header_));
+    previous_nonce_ = nonce;
+    have_previous_ = true;
+    if (at < 0) return false;
+    std::memcpy(predicted, header, sizeof(predicted));
+    const std::uint64_t next = nonce + step;
+    for (unsigned byte = 0; byte < 8; ++byte) predicted[at + byte] = static_cast<std::uint8_t>(next >> (8 * byte));
+    return true;
+  }
+};
 
 } // namespace mom_equihash

@@ -160,10 +160,29 @@ private:
   template <typename ActiveArena, bool CacheInput>
   // Run all collision stages in compatible retained storage, then recover, verify, and deduplicate roots.
   std::vector<Solution> run_layout(const std::uint8_t (&header)[Spec::header_length]) {
+    constexpr unsigned forced_rank = std::is_same_v<ActiveArena, HybridArena>  ? 1u
+                                     : std::is_same_v<ActiveArena, RetryArena> ? 2u
+                                                                               : 3u;
+    if (forced_overflow() >= forced_rank) throw BucketArenaOverflow(" (test)");
     const auto started = std::chrono::steady_clock::now();
     const bool profile = mom_env_flag("MOM_EQUIHASH192_7_PROFILE").value_or(false) && profile_reports_ < 8;
     if (profile) { ++profile_reports_; }
     static_assert(ActiveArena::Layout::slot_count == Layout::slot_count);
+    std::array<std::uint64_t, 10> input{};
+    std::uint32_t status[2]{};
+    MomSyclHostTransferGuard input_transfer(queue_, "equihash192_7 input upload");
+    std::array<sycl::event, 9> stages;
+    submit_solve<ActiveArena, CacheInput>(header, input.data(), stages);
+    // A D2H submission behind live kernels can itself busy-spin. Complete recovery first so the
+    // low-CPU result-copy wait starts after submission has become nonblocking.
+    sycl_wait_and_throw(stages.back(), queue_.get_device());
+    return finish_layout<ActiveArena>(header, status, stages, started, profile);
+  }
+
+  // Upload `header`'s input (staged in `input`, host memory that outlives the copy) and queue every solver stage.
+  template <typename ActiveArena, bool CacheInput>
+  void submit_solve(const std::uint8_t (&header)[Spec::header_length], std::uint64_t* input,
+                    std::array<sycl::event, 9>& stages) {
     using ActiveRound0 = LaunchLayout<Round0WorkGroup, typename ActiveArena::Level0Layout>;
     using ActiveRound1 = LaunchLayout<Round1WorkGroup, typename ActiveArena::Round1Layout>;
     using ActiveRound2 = LaunchLayout<Round2WorkGroup, typename ActiveArena::Round2Layout>;
@@ -181,15 +200,11 @@ private:
     auto* round4 = reinterpret_cast<typename ActiveArena::Round4Record*>(round4_.get());
     auto* round5 = reinterpret_cast<typename ActiveArena::Round5Record*>(round5_.get());
     auto* round6 = reinterpret_cast<typename ActiveArena::Round6Record*>(round6_.get());
-    std::array<std::uint64_t, 10> input{};
-    mom_equihash::hash_header_midstate<Spec>(header, input.data());
+    mom_equihash::hash_header_midstate<Spec>(header, input);
     input[8] = mom_equihash::load64_le(header + 128);
     input[9] = mom_equihash::load32_le(header + 136);
-    std::uint32_t status[2]{};
-    MomSyclHostTransferGuard input_transfer(queue_, "equihash192_7 input upload");
-    queue_.memcpy(input_, input.data(), sizeof(input));
+    queue_.memcpy(input_, input, 10 * sizeof(std::uint64_t));
     clear();
-    std::array<sycl::event, 9> stages;
     stages[0] = mom_equihash::submit_generation_bucketed_full<Spec, ActiveRound0>(queue_, input_, input_ + 8, level0,
                                                                                   counts_[0], overflow_);
     constexpr unsigned round0_partitions = std::is_same_v<ActiveArena, HybridArena> ? 2 : Round0Partitions;
@@ -281,10 +296,21 @@ private:
         queue_, level0, round1, round2, round3_heads_, round3_tails_, round4, round5, round6,
 #endif
         roots_, root_count_, root_capacity, leaves_, valid_);
+  }
 
-    // A D2H submission behind live kernels can itself busy-spin. Complete recovery first so the
-    // low-CPU result-copy wait starts after submission has become nonblocking.
-    sycl_wait_and_throw(stages.back(), queue_.get_device());
+  // Read back the synchronous solve's status and candidate proofs (its queue is idle), then verify them.
+  template <typename ActiveArena>
+  std::vector<Solution> finish_layout(const std::uint8_t (&header)[Spec::header_length], std::uint32_t (&status)[2],
+                                      const std::array<sycl::event, 9>& stages,
+                                      const std::chrono::steady_clock::time_point started, const bool profile) {
+    using ActiveRound0 = LaunchLayout<Round0WorkGroup, typename ActiveArena::Level0Layout>;
+    using ActiveRound1 = LaunchLayout<Round1WorkGroup, typename ActiveArena::Round1Layout>;
+    using ActiveRound2 = LaunchLayout<Round2WorkGroup, typename ActiveArena::Round2Layout>;
+    using ActiveRound3 = LaunchLayout<Round3WorkGroup, typename ActiveArena::Round3Layout>;
+    using ActiveRound4 = LaunchLayout<Round4WorkGroup, typename ActiveArena::Round4Layout>;
+    using ActiveRound5 = LaunchLayout<Round5WorkGroup, typename ActiveArena::Round5Layout>;
+    constexpr unsigned active_root_work_group = std::is_same_v<ActiveArena, HybridArena> ? 512 : RootWorkGroup;
+    using ActiveRound6 = LaunchLayout<active_root_work_group, typename ActiveArena::Round6Layout>;
     // The queue is idle now. HIP waits for the small result copies natively: polling each of them cost a ~0.25-ms
     // wakeup per solve (RX 9060 XT +0.5 %). Other backends keep the low-CPU poll.
 #ifdef MOM_SYCL_HAS_HIP
@@ -325,19 +351,7 @@ private:
                           queue_.get_device());
 #endif
     }
-    std::vector<Solution> solutions;
-    for (std::uint32_t candidate = 0; candidate < root_count; ++candidate) {
-      if (!valid[candidate]) continue;
-      Solution solution;
-      std::copy_n(leaves.data() + candidate * Spec::proof_indices, Spec::proof_indices, solution.indices.begin());
-      mom_equihash::encode_indices<Spec>(solution.indices.data(), solution.encoded.data());
-      if (mom_equihash::verify_solution<Spec>(header, solution.encoded.data())) solutions.push_back(solution);
-    }
-    std::sort(solutions.begin(), solutions.end(),
-              [](const auto& left, const auto& right) { return left.encoded < right.encoded; });
-    solutions.erase(std::unique(solutions.begin(), solutions.end(),
-                                [](const auto& left, const auto& right) { return left.encoded == right.encoded; }),
-                    solutions.end());
+    std::vector<Solution> solutions = verified(header, root_count, leaves.data(), valid.data());
     const auto host_done = std::chrono::steady_clock::now();
     if (profile) {
       std::array<double, 9> stage_ms{};
@@ -360,6 +374,115 @@ private:
     }
     return solutions;
   }
+
+  // Test: MOM_EQUIHASH192_7_OVERFLOW_TEST=1 treats the Hybrid layout as overflowed, =2 the Retry layout too,
+  // so the vectors cover the Hybrid -> Retry -> full arena fallback (and, queued, the re-run behind it).
+  static unsigned forced_overflow() {
+    static const unsigned forced = [] {
+      const char* const value = std::getenv("MOM_EQUIHASH192_7_OVERFLOW_TEST");
+      return value ? static_cast<unsigned>(std::atoi(value)) : 0u;
+    }();
+    return forced;
+  }
+
+  // Encode, verify and deduplicate the candidates the recovery kernel marked valid.
+  static std::vector<Solution> verified(const std::uint8_t (&header)[Spec::header_length], const std::uint32_t roots,
+                                        const std::uint32_t* leaves, const std::uint8_t* valid) {
+    std::vector<Solution> solutions;
+    for (std::uint32_t candidate = 0; candidate < roots; ++candidate) {
+      if (!valid[candidate]) continue;
+      Solution solution;
+      std::copy_n(leaves + candidate * Spec::proof_indices, Spec::proof_indices, solution.indices.begin());
+      mom_equihash::encode_indices<Spec>(solution.indices.data(), solution.encoded.data());
+      if (mom_equihash::verify_solution<Spec>(header, solution.encoded.data())) solutions.push_back(solution);
+    }
+    std::sort(solutions.begin(), solutions.end(),
+              [](const auto& left, const auto& right) { return left.encoded < right.encoded; });
+    solutions.erase(std::unique(solutions.begin(), solutions.end(),
+                                [](const auto& left, const auto& right) { return left.encoded == right.encoded; }),
+                    solutions.end());
+    return solutions;
+  }
+
+public:
+  // Queued solves on Linux Alchemist (mom_equihash::QueuedSolves): each slot owns its input staging and one host-USM
+  // result packet (status pair, then the first queued_roots candidates' valid flags and leaves), copied behind its
+  // solve, so the card starts the next header while the host verifies this one. They run the default Level Zero
+  // layout (HybridArena); overflow or more candidates than the packet holds re-runs the header with run(), whose
+  // Hybrid -> Retry -> full arena fallback is unchanged. Profiling and the explicit layout knobs stay synchronous.
+  static constexpr std::uint32_t queued_roots = 256;
+  struct QueuedReport {
+    std::vector<Solution> solutions;
+    bool needs_rerun = false;
+  };
+
+  bool queue_ready() {
+    if (!level_zero_ || !mom_is_linux_alchemist(queue_.get_device()) ||
+        mom_env_flag("MOM_EQUIHASH192_7_PROFILE").value_or(false) ||
+        mom_env_flag("MOM_EQUIHASH192_7_HYBRID_ARENA").value_or(false) ||
+        mom_env_flag("MOM_EQUIHASH192_7_RETRY_ARENA").value_or(false))
+      return false;
+    if (slots_[1].packet) return true;
+    if (!queue_.get_device().has(sycl::aspect::usm_host_allocations)) return false;
+    for (QueuedSolve& slot : slots_) {
+      slot.packet = UsmPtr<Packet>(sycl::malloc_host<Packet>(1, queue_), queue_);
+      slot.input = UsmPtr<std::uint64_t>(sycl::malloc_host<std::uint64_t>(10, queue_), queue_);
+      if (!slot.packet || !slot.input) {
+        for (QueuedSolve& reset : slots_) reset = QueuedSolve{};
+        return false;
+      }
+    }
+    return true;
+  }
+
+  int queued_slot(const std::uint8_t (&header)[Spec::header_length]) const {
+    for (int slot = 0; slot < 2; ++slot)
+      if (slots_[slot].busy && std::memcmp(slots_[slot].header, header, Spec::header_length) == 0) return slot;
+    return -1;
+  }
+  bool slot_busy(const int slot) const { return slots_[slot].busy; }
+
+  void queue_solve(const int slot, const std::uint8_t (&header)[Spec::header_length]) {
+    QueuedSolve& queued = slots_[slot];
+    std::memcpy(queued.header, header, Spec::header_length);
+    std::array<sycl::event, 9> stages;
+    submit_solve<HybridArena, false>(header, queued.input.get(), stages);
+    Packet* packet = queued.packet.get();
+    queue_.memcpy(packet->status, overflow_, sizeof(packet->status));
+    queue_.memcpy(packet->valid, valid_, sizeof(packet->valid));
+    queued.done = queue_.memcpy(packet->leaves, leaves_, sizeof(packet->leaves));
+    queued.busy = true;
+  }
+
+  // Wait for a slot's packet (the next solve keeps the card busy meanwhile) and verify its proofs.
+  QueuedReport take_solve(const int slot) {
+    QueuedSolve& queued = slots_[slot];
+    queued.busy = false;
+    sycl_wait_and_throw(queued.done, queue_.get_device());
+    const Packet& packet = *queued.packet;
+    if (forced_overflow() >= 1 || packet.status[0] != 0 || packet.status[1] > queued_roots) return {{}, true};
+    return {verified(queued.header, packet.status[1], packet.leaves, packet.valid), false};
+  }
+
+  void drop_solve(const int slot) {
+    if (!slots_[slot].busy) return;
+    slots_[slot].busy = false;
+    sycl_wait_and_throw(slots_[slot].done, queue_.get_device());
+  }
+
+private:
+  struct Packet {
+    std::uint32_t status[2];
+    std::uint8_t valid[queued_roots];
+    std::uint32_t leaves[queued_roots * Spec::proof_indices];
+  };
+  struct QueuedSolve {
+    UsmPtr<Packet> packet;
+    UsmPtr<std::uint64_t> input;
+    std::uint8_t header[Spec::header_length]{};
+    sycl::event done; // the packet's last copy, the slot's last command
+    bool busy = false;
+  };
 
 #ifdef MOM_SYCL_HAS_HIP
   // Calculate the worst cached-input local-memory demand across this arena's collision stages.
@@ -415,6 +538,7 @@ private:
   std::uint32_t* root_count_ = nullptr;
   UsmPtr<std::uint32_t> leaves_;
   UsmPtr<std::uint8_t> valid_;
+  QueuedSolve slots_[2]; // queue_ready allocates their host packets
 
   template <typename T> UsmPtr<T> allocate(const std::size_t count) {
     return mom_usm_alloc<T>(queue_, count, false, "Equihash(192,7) session device allocation failed");

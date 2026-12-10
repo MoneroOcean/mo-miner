@@ -162,31 +162,10 @@ public:
     return report;
   }
 
-  // Mining and benchmark calls on HIP keep the next header's solve queued behind this one (Session::queue_ready): a
-  // call takes the solve the previous call queued for its header and, before waiting for it, queues the predicted
-  // next header (its 8-byte little-endian nonce counter advanced by the caller's last step). A new job, an extranonce
-  // or a nonce jump queues the real header behind the mispredicted solve, which still runs (one lost solve per miss).
-  // A queued solve that overflowed or has more candidates than the fast window is solved again synchronously.
+  // Mining and benchmark calls keep the next header's solve queued behind this one (mom_equihash::QueuedSolves).
   RunReport run_queued(const std::uint8_t (&header)[ZHashSpec::header_length], const std::uint64_t nonce) {
     if (!fast_session) create_fast_session();
-    FastSession& session = *fast_session;
-    int current = session.queued_slot(header);
-    if (current < 0) {
-      if (session.slot_busy(0) && session.slot_busy(1)) {
-        session.drop_solve(0);
-        session.drop_solve(1);
-      }
-      current = session.slot_busy(0) ? 1 : 0;
-      session.queue_solve(current, header);
-    }
-    const int next = current ^ 1;
-    session.drop_solve(next); // a stale prediction ahead of this header in the queue
-    std::uint8_t predicted[ZHashSpec::header_length];
-    if (predict_next(header, nonce, predicted)) session.queue_solve(next, predicted);
-    RunReport report = session.take_solve(current);
-    if (!report.needs_rerun) return report;
-    session.drop_solve(next); // both slots idle: run() owns the arenas again
-    return run(header, false);
+    return queued_.run(*fast_session, header, nonce, [&](const auto& again) { return run(again, false); });
   }
 
   // HIP devices and Linux Alchemist queue solves (run_queued) when the fast session can hold two result packets in
@@ -205,38 +184,7 @@ public:
   }
 
 private:
-  std::uint8_t previous_header_[ZHashSpec::header_length]{};
-  std::uint64_t previous_nonce_ = 0;
-  bool have_previous_ = false;
-
-  // The next header of a nonce loop: the caller's 8-byte counter lies inside the 32-byte nonce (bytes 108-139,
-  // native/job/setup.inc) and advances by the difference to the previous call's counter (1 at first).
-  bool predict_next(const std::uint8_t (&header)[ZHashSpec::header_length], const std::uint64_t nonce,
-                    std::uint8_t (&predicted)[ZHashSpec::header_length]) {
-    constexpr unsigned first = 108, last = ZHashSpec::header_length - 8;
-    int at = -1;
-    std::uint64_t step = 1;
-    for (unsigned offset = first; offset <= last; ++offset) {
-      if (mom_equihash::load64_le(header + offset) != nonce) continue;
-      if (at < 0) at = static_cast<int>(offset);
-      // Prefer the offset at which only the counter changed since the previous call.
-      if (have_previous_ && mom_equihash::load64_le(previous_header_ + offset) == previous_nonce_ &&
-          std::memcmp(previous_header_, header, offset) == 0 &&
-          std::memcmp(previous_header_ + offset + 8, header + offset + 8, ZHashSpec::header_length - offset - 8) == 0) {
-        at = static_cast<int>(offset);
-        if (nonce != previous_nonce_) step = nonce - previous_nonce_;
-        break;
-      }
-    }
-    std::memcpy(previous_header_, header, sizeof(previous_header_));
-    previous_nonce_ = nonce;
-    have_previous_ = true;
-    if (at < 0) return false;
-    std::memcpy(predicted, header, sizeof(predicted));
-    const std::uint64_t next = nonce + step;
-    for (unsigned byte = 0; byte < 8; ++byte) predicted[at + byte] = static_cast<std::uint8_t>(next >> (8 * byte));
-    return true;
-  }
+  mom_equihash::QueuedSolves<ZHashSpec::header_length> queued_;
 
   // Session deduplicates canonical proofs, but parallel schedules need not return them in order.
   static bool same_solutions(const RunReport& left, const RunReport& right) {

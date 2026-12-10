@@ -113,6 +113,7 @@ static int run_generation_test(const std::string& device_name, const std::uint8_
 struct State {
   std::mutex mutex;
   Solver solver;
+  mom_equihash::QueuedSolves<direct::Spec::header_length> queued;
   explicit State(const std::string& device_name) : solver(get_dev(device_name)) {}
 };
 
@@ -123,7 +124,7 @@ void equihash192_7_cleanup_states() noexcept { clearPersistentDeviceStates<State
 
 // Solve one header and emit bounded count-prefixed canonical proofs; mining alone filters the target.
 int equihash192_7(unsigned, std::uint32_t, const std::uint8_t* input, const unsigned input_size,
-                  std::uint8_t* solution_out, std::uint64_t*, const std::uint8_t* target, const unsigned intensity,
+                  std::uint8_t* solution_out, std::uint64_t* nonce, const std::uint8_t* target, const unsigned intensity,
                   const bool is_test, const bool is_benchmark, const std::string& device_name) {
   using Spec = mom_equihash192_7::direct::Spec;
   mom_equihash::pow::require_entry("equihash192_7", input, input_size, Spec::header_length, solution_out, target,
@@ -135,7 +136,23 @@ int equihash192_7(unsigned, std::uint32_t, const std::uint8_t* input, const unsi
   std::lock_guard<std::mutex> lock(state.mutex);
   std::uint8_t header[Spec::header_length];
   std::memcpy(header, input, sizeof(header));
-  auto solutions = state.solver.run(header);
+  // Mining and benchmark calls on Linux Alchemist queue the next header's solve (Session::queue_ready); a test, or
+  // the first call after mining, drains the queue and solves synchronously. MOM_EQUIHASH192_7_QUEUE=0 opts out.
+  static const bool queue_enabled = mom_env_flag("MOM_EQUIHASH192_7_QUEUE").value_or(true);
+  // MOM_EQUIHASH192_7_QUEUE_TEST runs a test's full solve through the queue too.
+  const bool queued = queue_enabled && (!is_test || mom_env_flag("MOM_EQUIHASH192_7_QUEUE_TEST").value_or(false)) &&
+                      state.solver.queue_ready();
+  if (!queued) {
+    state.solver.drop_solve(0);
+    state.solver.drop_solve(1);
+  }
+  auto solutions = queued ? state.queued
+                                .run(state.solver, header, nonce ? *nonce : 0,
+                                     [&](const auto& again) {
+                                       return mom_equihash192_7::Solver::QueuedReport{state.solver.run(again), false};
+                                     })
+                                .solutions
+                          : state.solver.run(header);
   return static_cast<int>(mom_equihash::pow::emit_solutions(solutions, Spec::solution_length, is_test, is_benchmark,
                                                             header, sizeof(header), target, solution_out));
 }
