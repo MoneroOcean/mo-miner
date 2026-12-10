@@ -57,7 +57,7 @@ means the reference was measured on that OS only. `-` means not measured, and `U
 |                         | 9060 XT | 19.46 MH/s (99%)    | 19.67 MH/s (98%)    | SRBMiner                       |
 | `meowpow` / MEWC        | B580    | 27.45 MH/s (146%)   | 27.42 MH/s (146%)   | SRBMiner                       |
 |                         | A770    | 17.79 MH/s (99%)    | -                   | WildRig                        |
-|                         | 5060 Ti | 26.08 MH/s (100%)   | 26.04 MH/s (98%)    | SRBMiner                       |
+|                         | 5060 Ti | 26.08 MH/s (100%)   | 26.04 MH/s (100%)   | SRBMiner (Linux)               |
 |                         | 9060 XT | 19.56 MH/s (100%)   | 19.48 MH/s (97%)    | SRBMiner                       |
 | `fishhash` / IRON       | B580    | 18.48 MH/s (143%)   | 18.48 MH/s (144%)   | SRBMiner                       |
 |                         | A770    | 15.90 MH/s (100%)   | -                   | SRBMiner                       |
@@ -121,7 +121,7 @@ means the reference was measured on that OS only. `-` means not measured, and `U
 |                         | 9060 XT | 19.60 MH/s (100%)   | 19.46 MH/s (100%)   | SRBMiner                       |
 | `nexapow` / NEXA        | B580    | 30.22 MH/s (413%)   | 29.16 MH/s (313%)   | WildRig                        |
 |                         | A770    | 32.32 MH/s (111%)   | -                   | WildRig                        |
-|                         | 5060 Ti | 86.14 MH/s (91%)    | 85.68 MH/s (90%)    | lolMiner                       |
+|                         | 5060 Ti | 86.14 MH/s (98%)    | 85.68 MH/s (98%)    | lolMiner (Linux)               |
 |                         | 9060 XT | 31.96 MH/s (99%)    | 31.43 MH/s (101%)   | WildRig                        |
 
 Rates are steady-state measurements on these GPUs, one GPU at a time, with the RTX 5060 Ti and

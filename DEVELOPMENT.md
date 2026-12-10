@@ -231,17 +231,20 @@ The tables leave qualifiers out; these references differ from a same-card, same-
   A770, but in short or thermally throttled runs or on a different pool workload, so these
   percentages are approximate.
 - A `(Linux)` suffix compares a Windows cell with the Linux rate of the peer or limit on the same
-  card: RTX 5060 Ti `evrprogpow` and `firopow` (SRBMiner), RTX 5060 Ti and RX 9060 XT `hoohash`
-  (the hoo_gpu miners), B580 `octopus`, B580, RTX 5060 Ti and RX 9060 XT `c30`, B580 `zhash`,
-  `equihash192_7`, `beamhash3` and `hoohash`, and A770 `pearlhash`. The A770 Windows PearlHash rate is a
-  community-reported result ([discussion #8](https://github.com/MoneroOcean/mo-miner/discussions/8)),
-  not a controlled same-system measurement.
+  card: RTX 5060 Ti `evrprogpow`, `firopow`, `meowpow` (SRBMiner) and `nexapow` (lolMiner), RTX 5060
+  Ti and RX 9060 XT `hoohash` (the hoo_gpu miners), B580 `octopus`, B580, RTX 5060 Ti and RX 9060 XT
+  `c30`, B580 `zhash`, `equihash192_7`, `beamhash3` and `hoohash`, and A770 `pearlhash`. The A770
+  Windows PearlHash rate is a community-reported result
+  ([discussion #8](https://github.com/MoneroOcean/mo-miner/discussions/8)), not a controlled
+  same-system measurement.
 - Every rented RX 7800 XT, 7900 XT and 9070 XT node is another card of the model, so a MoM cell and
   its peer come from one node; the cells of one GPU span several nodes, all running the same
   release build of master e1ed3275. Two peers ran on another node of the model: RX 7900 XT
   `verthash` (TeamRedMiner; MoM's run gave no rate on its node) and RX 9070 XT `etchash` (BZMiner, on an
   older DAG; lolMiner rejected the node). The RX 7800 XT `meowpow` cell uses the memory limit
   because SRBMiner's readings on its node swung between 3 and 36 MH/s.
+- RTX 5060 Ti `nexapow`: lolMiner's rate is credited from pool shares that an independent NexaPoW
+  reference recomputed (87.8 MH/s at 150 W); its offline benchmark display reads 8-15% higher.
 - The W6800 `autolykos2` peer mined a different table than MoM's benchmark height, and the W6800
   `nexapow` peer's display reads high or low against counted shares.
 - RTX 2080 Ti `pearlhash`: the peer's rate is credited from independently verified shares at its own
