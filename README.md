@@ -31,8 +31,7 @@ GPU cells use `A770` and `B580` for Intel Arc A770 and B580, `5060 Ti` for NVIDI
 Percentages compare MoM with the reference in the last column: the fastest other miner measured
 on the same GPU model, or, where no other miner runs, this GPU's measured hardware limit for the
 algorithm (`memory limit`, `compute limit` or `tensor limit`). A `(Linux)` or `(Windows)` suffix
-means the reference was measured on that OS only. `pending` means neither has been measured yet,
-`-` means not measured, and `Unsupported` means the device cannot run the algorithm.
+means the reference was measured on that OS only. `-` means not measured, and `Unsupported` means the device cannot run the algorithm.
 
 | Algo / coin / pool      | GPU     | Linux               | Windows             | Reference / evidence           |
 | ----------------------- | ------- | ------------------- | ------------------- | ------------------------------ |
