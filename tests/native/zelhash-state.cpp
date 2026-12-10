@@ -115,9 +115,6 @@ struct EqCandidateRef {
 struct EqCandidate {
   uint32_t leaves[1u << K];
 };
-#if defined(MOM_EQ_FORWARD_MAP)
-constexpr uint32_t L0_INVERT_HEADS = NBUCKETS;
-#endif
 #include "zelhash_state.inc"
 } // namespace mom_zelhash
 using namespace mom_zelhash;

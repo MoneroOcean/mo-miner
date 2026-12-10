@@ -53,10 +53,6 @@ namespace mom_zelhash {
 #include "rounds.inc"
 
 #include "recovery.inc"
-#if defined(MOM_EQ_FORWARD_MAP)
-constexpr uint32_t L0_INVERT_HEADS = NBUCKETS;
-#endif
-#include "l0-invert.inc"
 // ===========================================================================================
 #include "state.inc"
 
@@ -219,17 +215,6 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
     const uint32_t ref_n = std::min<uint32_t>(*state.ref_count, State::CAND_CAP);
     if (ref_n != 0) sycl_wait_and_throw(submit_recovery(ref_n, nullptr), state.device);
   }
-#if defined(MOM_EQ_FORWARD_MAP) && !defined(MOM_SYCL_HAS_CUDA)
-  // DPC++ CUDA records carry the low leaf-index bits and recovery resolves the leaves itself.
-  if (state.gpu_compact) {
-    const uint32_t recovered = std::min<uint32_t>(*state.cand_count, State::CAND_CAP);
-    if (recovered != 0) {
-      sycl_wait_and_throw(submit_l0_invert(q, state.l0_index, state.cand, recovered * (1u << K), state.invert_target,
-                                           state.invert_next, state.invert_head),
-                          state.device);
-    }
-  }
-#endif
   const uint64_t t_rounds = mom_now_ms();
   if (prof) {
     std::fprintf(stderr,

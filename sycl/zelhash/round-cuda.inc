@@ -1,8 +1,9 @@
-#if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_ZELHASH_CUDA_TILES)
 if constexpr (GPU_COMPACT) {
   using TiledKernel = std::conditional_t<R == 0u, ZelHashCudaTiledRound0Kernel, ZelHashCudaTiledLaterRoundKernel<R>>;
   using Kernel = std::conditional_t<CUDA_DIRECT, ZelHashCudaDirectRoundKernel<R>, TiledKernel>;
-  constexpr unsigned PAIRS_PER_LANE = 9u;
+  // Each lane keeps TILE_ROWS records of its bucket in registers and TILE_PAIRS_PER_LANE pairs (layout.inc).
+  constexpr unsigned TILE_ROWS = MAX_SLOTS / ROUND_WG, PAIRS_PER_LANE = TILE_PAIRS_PER_LANE;
   constexpr unsigned PAIR_CAP = PAIRS_PER_LANE * ROUND_WG;
   constexpr unsigned FOLLOWER_PLANES = R >= 2u ? K - R : 0u;
   constexpr unsigned HEAD_AND_FIELDS = NRESTBINS + FOLLOWER_PLANES * MAX_SLOTS;
@@ -102,9 +103,9 @@ if constexpr (GPU_COMPACT) {
           parent_tags.bitmaps[(size_t)bucket * PARENT_TAG_WORDS + w] = scratch32[TAGS + w];
         return;
       }
-      uint32_t w0[8], w1[8], w2[8], w3[8];
+      uint32_t w0[TILE_ROWS], w1[TILE_ROWS], w2[TILE_ROWS], w3[TILE_ROWS];
 #pragma unroll
-      for (unsigned t = 0; t < 8u; ++t) {
+      for (unsigned t = 0; t < TILE_ROWS; ++t) {
         const unsigned s = lid + t * ROUND_WG;
         NativeU32x4 v = {0u, 0u, 0u, 0u};
         if (s < cnt) {
@@ -135,7 +136,7 @@ if constexpr (GPU_COMPACT) {
       for (unsigned r = lid; r < NRESTBINS; r += ROUND_WG) scratch32[r] = 0;
       sycl::group_barrier(it.get_group());
 #pragma unroll
-      for (unsigned t = 0; t < 8u; ++t) {
+      for (unsigned t = 0; t < TILE_ROWS; ++t) {
         const unsigned s = lid + t * ROUND_WG;
         if (s < cnt) {
           const uint32_t rest = R == 0u ? (w0[t] >> 25) | ((w1[t] >> 25) << 7) : stored_rest(w0[t]);
@@ -150,7 +151,7 @@ if constexpr (GPU_COMPACT) {
         // Round 0 keeps its records in registers and fetches a pair's predecessor from global memory; the shorter
         // late records fit both followers in shared memory (round 1 returned above).
 #pragma unroll
-        for (unsigned t = 0; t < 8u; ++t) {
+        for (unsigned t = 0; t < TILE_ROWS; ++t) {
           const unsigned a = lid + t * ROUND_WG;
           if (a >= cnt) continue;
           for (uint32_t link = chain[a]; link; link = chain[link - 1u]) {
@@ -193,7 +194,7 @@ if constexpr (GPU_COMPACT) {
       // Reserve one contiguous segment per lane with a warp scan before writing any pairs.
       uint32_t local_pairs = 0;
 #pragma unroll
-      for (unsigned t = 0; t < 8u; ++t) {
+      for (unsigned t = 0; t < TILE_ROWS; ++t) {
         const unsigned s = lid + t * ROUND_WG;
         if (s >= cnt) continue;
         for (uint32_t link = chain[s]; link != 0u; link = chain[link - 1u]) ++local_pairs;
@@ -206,7 +207,9 @@ if constexpr (GPU_COMPACT) {
       if (lane == 0u) scratch32[warp] = warp_total;
       sycl::group_barrier(it.get_group());
       if (warp == 0u) {
-        const uint32_t v = scratch32[lane];
+        // A work-group of fewer than 32 warps scans zeros above its warp totals.
+        constexpr unsigned WARPS = ROUND_WG / 32u;
+        const uint32_t v = WARPS == 32u || lane < WARPS ? scratch32[lane] : 0u;
         const uint32_t p = sycl::exclusive_scan_over_group(sg, v, sycl::plus<uint32_t>());
         scratch32[lane] = p;
         if (lane == 31u) scratch32[32] = p + v;
@@ -217,7 +220,7 @@ if constexpr (GPU_COMPACT) {
       sycl::group_barrier(it.get_group());
       uint32_t local_pos = 0;
 #pragma unroll
-      for (unsigned t = 0; t < 8u; ++t) {
+      for (unsigned t = 0; t < TILE_ROWS; ++t) {
         const unsigned s = lid + t * ROUND_WG;
         if (s >= cnt) continue;
         for (uint32_t link = chain[s]; link != 0u; link = chain[link - 1u]) {
@@ -238,7 +241,7 @@ if constexpr (GPU_COMPACT) {
       sycl::group_barrier(it.get_group());
 
 #pragma unroll
-      for (unsigned t = 0; t < 8u; ++t) {
+      for (unsigned t = 0; t < TILE_ROWS; ++t) {
         const unsigned s = lid + t * ROUND_WG;
         if (s < cnt) {
           // The first-round records pack rest bits above each 25-bit field.
@@ -268,7 +271,7 @@ if constexpr (GPU_COMPACT) {
       if constexpr (R <= 1u) {
         sycl::group_barrier(it.get_group());
 #pragma unroll
-        for (unsigned t = 0; t < 8u; ++t) {
+        for (unsigned t = 0; t < TILE_ROWS; ++t) {
           const unsigned s = lid + t * ROUND_WG;
           if (s < cnt) {
             if constexpr (R == 0u) {

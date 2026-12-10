@@ -244,7 +244,7 @@ static sycl::event submit_gen_fill_impl(sycl::queue& q, const uint64_t* d_base_h
 #endif
         if (slot >= slot_capacity) continue; // drop on overflow
         size_t pos = (size_t)bucket * slot_capacity + slot;
-#if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_ZELHASH_CUDA_TILES)
         if constexpr (GPU_COMPACT) pos = cuda_record_pos(bucket, slot);
 #endif
         uint32_t* rec = d_level0 + pos * level_u32(0, GPU_COMPACT);

@@ -75,11 +75,6 @@ public:
   UsmPtr<uint32_t> parent_tags;
   UsmPtr<uint16_t> parent_snap;
 #endif
-#if defined(MOM_EQ_FORWARD_MAP)
-  UsmPtr<uint32_t> invert_target; // cold leaf-position inversion scratch
-  UsmPtr<uint32_t> invert_next;
-  UsmPtr<uint32_t> invert_head;
-#endif
   static constexpr uint32_t CAND_CAP = 4096;
   bool arenas_built = false;
   MomSyclRateWindow solutionRate;
@@ -119,11 +114,6 @@ public:
 #if defined(MOM_SYCL_HAS_CUDA)
     parent_tags.reset();
     parent_snap.reset();
-#endif
-#if defined(MOM_EQ_FORWARD_MAP)
-    invert_target.reset();
-    invert_next.reset();
-    invert_head.reset();
 #endif
     arenas_built = false;
   }
@@ -179,16 +169,6 @@ public:
         parent_tags = alloc<uint32_t>(tag_words, counters);
         parent_snap = alloc<uint16_t>(snap_entries, counters);
         total += tag_words * sizeof(uint32_t) + snap_entries * sizeof(uint16_t);
-      }
-#endif
-#if defined(MOM_EQ_FORWARD_MAP)
-      if (gpu_compact) {
-        constexpr size_t targets = (size_t)CAND_CAP * (1u << K);
-        constexpr const char* scratch = "Can't allocate zelhash recovery scratch";
-        invert_target = alloc<uint32_t>(targets, scratch);
-        invert_next = alloc<uint32_t>(targets, scratch);
-        invert_head = alloc<uint32_t>(L0_INVERT_HEADS, scratch);
-        total += (targets * 2u + L0_INVERT_HEADS) * sizeof(uint32_t);
       }
 #endif
       // Touch the counter array (lazily mapped USM device allocs surface OOM here, not mid-kernel).

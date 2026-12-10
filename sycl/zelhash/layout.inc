@@ -1,11 +1,12 @@
 
 // CUDA needs aligned stores on both compilers; HIP is faster with the denser scalar record stream.
+// Both CUDA compilers also share the CUDA record layout (exact bins as a quotient, 16-slot tiles, an 8-byte level 3,
+// the low leaf-index bits in level 0) with its tiled rounds (round-cuda.inc), and coalesced leaf->position stores that
+// defer the reverse lookup to recovery: the records keep the low 16 index bits, so each recovered leaf searches 1024
+// map entries.
 #if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
 #define MOM_EQ_ALIGNED_GPU_RECORDS 1
-#endif
-// Coalesced leaf->position stores defer the reverse lookup to recovery: DPC++ CUDA records keep the low 16 index
-// bits, so each recovered leaf searches 1024 map entries; AdaptiveCpp CUDA scans the whole map once.
-#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+#define MOM_ZELHASH_CUDA_TILES 1
 #define MOM_EQ_FORWARD_MAP 1
 #endif
 
@@ -47,18 +48,25 @@ constexpr unsigned bucket_capacity(unsigned buckets, unsigned deviations, unsign
 
 // ---- Wagner solver memory plan. Intel oneAPI gains from 16384 super-buckets and 1024-lane groups:
 // its ~29-KiB scratch arena amortizes each bucket with fewer register-held pairs per lane. CUDA/HIP instead lose
-// materially with that geometry and retain about 8192 buckets, 1024 lanes, and a ~53-KiB arena. AdaptiveCpp CUDA cannot
-// opt a kernel into >48 KiB dynamic shared memory. Its intermediate 16384-bucket geometry keeps six-sigma slot headroom
-// and five pairs per lane in a ~29-KiB scratch arena, instead of doubling the bucket launches to fit a ~16-KiB arena.
+// materially with that geometry and retain about 8192 buckets, 1024 lanes, and a ~53-KiB arena.
 // Four materialized levels hold the gen output and round-0..2 survivors. Round 3 filters its final field in-place and
 // emits only zero pairs, so the otherwise 0.27--0.53-GiB level-4 stream is absent.
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-constexpr unsigned RESTBITS = 11;
-constexpr unsigned BUCKBITS = COLLISION_BIT_LENGTH - RESTBITS; // 14
-constexpr unsigned NBUCKETS = 1u << BUCKBITS;                  // 16384
-constexpr unsigned NRESTBINS = 1u << RESTBITS;                 // 2048 exact bins per bucket
-constexpr unsigned MAX_SLOTS = bucket_capacity(NBUCKETS, 6u, 64u);
+// The DPC++ CUDA rounds within AdaptiveCpp CUDA's 48 KiB of dynamic shared memory per work-group (it cannot opt a
+// kernel into more, and SM 6.x allows no more). Those rounds keep TILE_ROWS records per lane in registers and stage two
+// 32-bit follower planes, 8 bytes per slot, so a bucket holds at most 6144 slots: 1024 lanes x 6 records x 7 pairs,
+// with DPC++'s six-sigma slot headroom and quotient bins over more, smaller buckets. Against the earlier 16384-bucket
+// geometry with untiled rounds: GTX 1080 Ti 19.84 -> 27.12 Sol/s. 512 lanes x 8 records in 32 KiB (two work-groups
+// per SM) gained nothing there (+0.3%): its tiled recovery was free but its rounds were not faster.
+constexpr unsigned RESTBITS = 12; // packed metadata width
+constexpr unsigned NBUCKETS = 11799;
+constexpr unsigned NRESTBINS = ((1u << COLLISION_BIT_LENGTH) + NBUCKETS - 1u) / NBUCKETS;
+constexpr unsigned MAX_SLOTS = bucket_capacity(NBUCKETS, 6u, 16u);
 constexpr unsigned ROUND_WG = 1024;
+constexpr unsigned TILE_PAIRS_PER_LANE = 7;
+// Pair codes, then the bins' heads, sit below the chain links (round-cuda.inc).
+static_assert(MAX_SLOTS % ROUND_WG == 0u && 2u * MAX_SLOTS * sizeof(uint32_t) <= 48u * 1024u &&
+              NRESTBINS <= (1u << RESTBITS) && NRESTBINS <= TILE_PAIRS_PER_LANE * ROUND_WG);
 #elif !defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_HAS_HIP) && !defined(MOM_SYCL_ADAPTIVECPP)
 constexpr unsigned RESTBITS = 11;
 constexpr unsigned BUCKBITS = COLLISION_BIT_LENGTH - RESTBITS; // 14
@@ -75,6 +83,7 @@ constexpr unsigned NBUCKETS = 8759;
 constexpr unsigned NRESTBINS = 3831; // ceil(2^25 / 8759)
 constexpr unsigned MAX_SLOTS = bucket_capacity(NBUCKETS, 6u, 16u);
 constexpr unsigned ROUND_WG = 1024;
+constexpr unsigned TILE_PAIRS_PER_LANE = 9;
 #else
 constexpr unsigned RESTBITS = 12;
 constexpr unsigned BUCKBITS = COLLISION_BIT_LENGTH - RESTBITS; // 13
@@ -96,10 +105,10 @@ constexpr bool ROUND_DIRECT_CHAINS = true;
 #else
 constexpr bool ROUND_DIRECT_CHAINS = false;
 #endif
-// HIP and AdaptiveCpp CUDA keep each lane's bucket records in registers from the chain pass, so the follower staging
-// passes of the pair-list round no longer reread the whole bucket once per field: RX 9060 XT rounds 16 / 12 / 8 ->
-// 13 / 10 / 7 ms, 44.0 -> 51.2 Sol/s; GTX 1080 Ti rounds 106 -> 70 ms. DPC++ keeps the rereading form.
-#if defined(MOM_SYCL_HAS_HIP) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+// HIP keeps each lane's bucket records in registers from the chain pass, so the follower staging passes of the
+// pair-list round no longer reread the whole bucket once per field: RX 9060 XT rounds 16 / 12 / 8 -> 13 / 10 / 7 ms,
+// 44.0 -> 51.2 Sol/s. DPC++ keeps the rereading form; both CUDA compilers run the tiled rounds (round-cuda.inc).
+#if defined(MOM_SYCL_HAS_HIP)
 constexpr bool ROUND_REGISTER_ROWS = true;
 #else
 constexpr bool ROUND_REGISTER_ROWS = false;
@@ -115,7 +124,7 @@ static_assert(MAX_SLOTS < (1u << 16));
 // The recovery key reserves 14 low bits for a slot; its upper bits identify the bucket.
 static_assert(MAX_SLOTS < (1u << 14) && NBUCKETS < (1u << 18));
 #endif
-#if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_ZELHASH_CUDA_TILES)
 // Round two holds two follower planes, one chain link per slot, and the exact-bin heads.
 constexpr size_t CUDA_DIRECT_MAX_BYTES = (NRESTBINS + 2u * MAX_SLOTS) * sizeof(uint32_t) + MAX_SLOTS * sizeof(uint16_t);
 // The direct rounds keep level 2 in eight bytes: {f3 | rest_low7 << 25, f4 | rest_high5 << 25 | parent_low2 << 30}.
@@ -130,7 +139,9 @@ constexpr unsigned PARENT_SNAP_ROWS = (NBUCKETS + PARENT_SNAP - 1u) / PARENT_SNA
 // between PARENT_BACK before the first row's group and PARENT_FORWARD after the second row's (RTX 5060 Ti, 3700
 // records: from 91 before the first to 2 before the second). Recovery finds any other parent among all groups.
 constexpr unsigned PARENT_BACK = 96u, PARENT_FORWARD = 16u;
+#if defined(MOM_SYCL_HAS_CUDA) // only the direct rounds pack these widths; the tiled experiment has more buckets
 static_assert(MAX_SLOTS <= (1u << 13) && NBUCKETS < (1u << 14));
+#endif
 // Slots written in one time window share their high bits across buckets, so the tag mixes the whole key.
 inline uint32_t parent_tag(uint32_t bucket, uint32_t slot) {
   return (((bucket << 13) | slot) * 0x9e3779b1u) >> (32u - PARENT_TAG_BITS);
@@ -144,7 +155,7 @@ inline uint32_t packed_level2_w1(uint32_t rest, uint32_t f4, uint32_t parent_buc
 }
 #endif
 inline uint32_t stored_rest(uint32_t word) { return word & ((1u << RESTBITS) - 1u); }
-#if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_ZELHASH_CUDA_TILES)
 inline uint32_t field_rest(uint32_t field) { return (field & 0x1ffffffu) / NBUCKETS; }
 inline uint32_t field_bucket(uint32_t field) { return (field & 0x1ffffffu) % NBUCKETS; }
 inline uint32_t field_from_parts(uint32_t bucket, uint32_t rest) { return rest * NBUCKETS + bucket; }
@@ -155,7 +166,7 @@ inline uint32_t field_from_parts(uint32_t bucket, uint32_t rest) { return (bucke
 #endif
 // Exact-bin key (the bits below the bucket) of a round-R record's next collision field.
 template <unsigned R, bool GPU_COMPACT> inline uint32_t collision_rest(const uint32_t* g) {
-#if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_ZELHASH_CUDA_TILES)
   if constexpr (GPU_COMPACT && R == 0u) return (g[0] >> 25) | (((g[1] >> 25) & 0x1fu) << 7);
 #endif
   return R == 0u ? field_rest(g[0]) : stored_rest(g[0]);
@@ -181,7 +192,7 @@ constexpr unsigned LEVEL_U32_TBL[NLEVELS] = {5, 5, 3, 2, 1};
 // The combined DPC++ binary carries both compile-time shapes and selects by the queue's actual backend.
 constexpr unsigned level_u32(unsigned L, bool gpu_compact = false) {
 #if defined(MOM_EQ_ALIGNED_GPU_RECORDS)
-#if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_ZELHASH_CUDA_TILES)
   constexpr unsigned CUDA_U32_TBL[NLEVELS] = {4, 4, 4, 2, 2};
 #else
   constexpr unsigned CUDA_U32_TBL[NLEVELS] = {4, 4, 4, 4, 2};
@@ -190,7 +201,7 @@ constexpr unsigned level_u32(unsigned L, bool gpu_compact = false) {
 #endif
   return gpu_compact && L == 1 ? 4u : LEVEL_U32_TBL[L];
 }
-#if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_ZELHASH_CUDA_TILES)
 // CUDA record levels use 16-slot tiles rather than storing one complete bucket at a time:
 //
 //   [slot / 16][bucket][slot % 16]
@@ -202,7 +213,7 @@ inline size_t cuda_record_pos(uint32_t bucket, uint32_t slot) {
   return (((size_t)(slot >> 4u) * NBUCKETS + bucket) << 4u) + (slot & 15u);
 }
 #endif
-#if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_ZELHASH_CUDA_TILES)
 // Low 16 bits of a CUDA compact level-0 record's leaf index (see dense_l0_store_compact).
 inline uint32_t compact_l0_index_low(const uint32_t* g) {
   return (g[1] >> 30) << 14 | ((g[3] >> 25) & 0x7fu) << 7 | ((g[2] >> 25) & 0x7fu);
@@ -222,7 +233,7 @@ inline void dense_l0_store(uint32_t* o, const uint32_t* f, uint32_t eh_index) {
 // Read field k after the active collision field. Only level zero packs fields across words.
 template <bool GPU_COMPACT> inline uint32_t loadFollower(const uint32_t* g, unsigned level, unsigned k) {
   if (level != 0) return g[k + 1u];
-#if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_ZELHASH_CUDA_TILES)
   if constexpr (GPU_COMPACT) return g[k] & 0x1ffffffu;
 #endif
   switch (k) {
@@ -260,7 +271,7 @@ inline void store_aligned_u32x4(uint32_t* p, uint32_t x, uint32_t y, uint32_t z,
 inline void dense_l0_store_compact(uint32_t* o, const uint32_t* f, [[maybe_unused]] uint32_t eh_index = 0) {
   // CUDA keeps the 125 hash bits in one aligned vector and writes the leaf mapping to a separate
   // stream. Generation scatters and round-0 reads are 16 rather than 20 bytes per row.
-#if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_ZELHASH_CUDA_TILES)
   // The physical bucket already carries most of f0. Keep only its exact-bin quotient in spare high
   // bits and store f1..f4 directly, so collision rounds avoid unpacking cross-word 25-bit fields.
   // The low 16 leaf-index bits fill the remaining spare bits (f2 word bits 30-31, f3/f4 words bits 25-31):

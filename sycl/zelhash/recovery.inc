@@ -195,7 +195,7 @@ static sycl::event submit_recover(sycl::queue& q, EqLevels lv, const uint32_t* d
               if (valid[0]) {
                 const uint32_t cb = node_bucket[ni], cs = node_slot[ni];
                 size_t child_pos = (size_t)cb * slot_capacity + cs;
-#if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_ZELHASH_CUDA_TILES)
                 if constexpr (GPU_COMPACT) child_pos = cuda_record_pos(cb, cs);
 #endif
                 const uint32_t* child = lv.level[level] + child_pos * level_u32(level, GPU_COMPACT);
@@ -215,12 +215,12 @@ static sycl::event submit_recover(sycl::queue& q, EqLevels lv, const uint32_t* d
             const unsigned parent_u32 = level_u32(parent_level, GPU_COMPACT);
             for (unsigned s = lid; s < cnt; s += lsz) {
               size_t record_pos = (size_t)pb * slot_capacity + s;
-#if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_ZELHASH_CUDA_TILES)
               if constexpr (GPU_COMPACT) record_pos = cuda_record_pos(pb, s);
 #endif
               const uint32_t* record = lv.level[parent_level] + record_pos * parent_u32;
               uint32_t rb;
-#if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_ZELHASH_CUDA_TILES)
               if constexpr (GPU_COMPACT)
                 rb = parent_level == 0u ? ((record[0] >> 25) | (((record[1] >> 25) & 0x1fu) << 7))
                                         : stored_rest(record[0]);
@@ -234,14 +234,14 @@ static sycl::event submit_recover(sycl::queue& q, EqLevels lv, const uint32_t* d
 
             for (unsigned s = lid; s < cnt; s += lsz) {
               size_t a_pos = (size_t)pb * slot_capacity + s;
-#if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_ZELHASH_CUDA_TILES)
               if constexpr (GPU_COMPACT) a_pos = cuda_record_pos(pb, s);
 #endif
               const uint32_t* a = lv.level[parent_level] + a_pos * parent_u32;
               for (uint32_t link = bin_next[s]; link != 0; link = bin_next[link - 1u]) {
                 const unsigned t = link - 1u;
                 size_t b_pos = (size_t)pb * slot_capacity + t;
-#if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_ZELHASH_CUDA_TILES)
                 if constexpr (GPU_COMPACT) b_pos = cuda_record_pos(pb, t);
 #endif
                 const uint32_t* b = lv.level[parent_level] + b_pos * parent_u32;
@@ -272,7 +272,7 @@ static sycl::event submit_recover(sycl::queue& q, EqLevels lv, const uint32_t* d
             node_slot[i] = next_slot[i];
           }
           sycl::group_barrier(it.get_group());
-#if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_ZELHASH_CUDA_TILES)
           // A tree that reaches one record twice repeats its leaves, so it cannot be a proof. Nearly every zero
           // pair is of this kind (tens per header against a handful of real candidates) and half of them already
           // share a level-2 record: drop one as soon as two of its nodes coincide, before its remaining joins and
@@ -293,7 +293,7 @@ static sycl::event submit_recover(sycl::queue& q, EqLevels lv, const uint32_t* d
           const size_t leaf_pos = (size_t)node_bucket[lid] * slot_capacity + node_slot[lid];
 #if defined(MOM_EQ_ALIGNED_GPU_RECORDS)
           if constexpr (GPU_COMPACT) {
-#if defined(MOM_EQ_FORWARD_MAP) && defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_EQ_FORWARD_MAP) && defined(MOM_ZELHASH_CUDA_TILES)
             // The record keeps the leaf index's low 16 bits; its forward-map entry is one of 1024.
             const uint32_t* leaf = lv.level[0] + cuda_record_pos(node_bucket[lid], node_slot[lid]) * level_u32(0, true);
             next_bucket[lid] = compact_l0_index_low(leaf);
@@ -313,7 +313,7 @@ static sycl::event submit_recover(sycl::queue& q, EqLevels lv, const uint32_t* d
           }
         }
         sycl::group_barrier(it.get_group());
-#if defined(MOM_EQ_FORWARD_MAP) && defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_EQ_FORWARD_MAP) && defined(MOM_ZELHASH_CUDA_TILES)
         if constexpr (GPU_COMPACT) {
           if (valid[0]) {
             // 16 leaves x 1024 candidate hashes; exactly one entry matches each leaf's position key.

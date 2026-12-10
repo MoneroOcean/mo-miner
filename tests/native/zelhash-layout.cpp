@@ -73,8 +73,8 @@ static void test_layout() {
   require(MAX_SLOTS < (1u << 14) && MAX_SLOTS % 16 == 0, "encoded slot width");
   require(NBUCKETS < (1u << 16), "encoded bucket width");
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  require(MAX_SLOTS == 4480 && NBUCKETS == 16384 && NRESTBINS == 2048 && RESTBITS == 11,
-          "ACPP CUDA six-deviation intermediate geometry");
+  require(MAX_SLOTS == 6144 && NBUCKETS == 11799 && NRESTBINS == 2844 && ROUND_WG == 1024,
+          "ACPP CUDA tiled rounds in 48-KiB 1024-lane work-groups");
 #elif defined(MOM_SYCL_HAS_CUDA)
   require(MAX_SLOTS == 8192 && NBUCKETS == 8759, "native CUDA geometry preserved");
 #elif defined(MOM_SYCL_HAS_HIP)
@@ -105,7 +105,7 @@ static void test_layout() {
     dense_l0_store_compact(compact, fields, leaf);
     require(collision_rest<0, true>(compact) == field_rest(fields[0]), "compact rest");
     for (unsigned k = 0; k < 4; ++k) require(loadFollower<true>(compact, 0, k) == fields[k + 1], "compact followers");
-#if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_ZELHASH_CUDA_TILES)
     require(compact_l0_index_low(compact) == (leaf & 0xffffu), "compact low leaf-index bits");
 #endif
 #endif
@@ -116,7 +116,7 @@ static void test_layout() {
     dense_l0_store(record, fields, leaf);
     require(dense_l0_load_index(record) == leaf, "boundary leaf roundtrip");
   }
-#if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_ZELHASH_CUDA_TILES)
   std::vector<bool> seen(static_cast<size_t>(64) * NBUCKETS);
   for (uint32_t slot = 0; slot < 64; ++slot)
     for (uint32_t bucket = 0; bucket < NBUCKETS; ++bucket) {
@@ -126,6 +126,8 @@ static void test_layout() {
     }
   require(cuda_record_pos(NBUCKETS - 1, MAX_SLOTS - 1) + 1 == static_cast<size_t>(NBUCKETS) * MAX_SLOTS,
           "last CUDA slot extent");
+#endif
+#if defined(MOM_SYCL_HAS_CUDA)
   // Packed level 2 of the direct rounds: both followers, the exact bin and two parent-bucket bits in eight bytes.
   for (unsigned sample = 0; sample < 10000; ++sample) {
     const uint32_t rest = random_word() % NRESTBINS, parent = random_word() % NBUCKETS;
@@ -164,7 +166,7 @@ static void test_layout() {
   require(recover_leaf<false>(records, indices, bucket, slot, capacity, false) == 0xabcdef12u,
           "invalid node does not touch leaf");
 #if defined(MOM_EQ_ALIGNED_GPU_RECORDS)
-#if defined(MOM_EQ_FORWARD_MAP) && defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_EQ_FORWARD_MAP) && defined(MOM_ZELHASH_CUDA_TILES)
   {
     // The leaf's tiled compact record yields its low 16 index bits; the 1024-entry map search is device code.
     const size_t compact_position = cuda_record_pos(bucket, slot);
