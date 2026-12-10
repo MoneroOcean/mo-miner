@@ -219,7 +219,8 @@ reference named in the row's last column:
 
 - A peer miner: the fastest other miner measured on the same GPU model, from its own benchmark
   display (offline benchmark, or mining against a loopback stub pool at MoM's benchmark heights).
-- A hardware limit, only where no peer runs on that GPU: `memory limit` or `tensor limit` (below).
+- A hardware limit, only where no peer runs on that GPU: `memory limit`, `compute limit` or
+  `tensor limit` (below).
 - `pending`: neither has been measured; [Pending references](#pending-references) names the
   measurement each one needs.
 
@@ -231,7 +232,8 @@ The tables leave qualifiers out; these references differ from a same-card, same-
   percentages are approximate.
 - A `(Linux)` suffix compares a Windows cell with the Linux rate of the peer or limit on the same
   card: RTX 5060 Ti `evrprogpow` and `firopow` (SRBMiner), RTX 5060 Ti and RX 9060 XT `hoohash`
-  (the hoo_gpu miners), B580 `octopus` and A770 `pearlhash`. The A770 Windows PearlHash rate is a
+  (the hoo_gpu miners), B580 `octopus`, B580, RTX 5060 Ti and RX 9060 XT `c30`, B580 `zhash`,
+  `equihash192_7` and `hoohash`, and A770 `pearlhash`. The A770 Windows PearlHash rate is a
   community-reported result ([discussion #8](https://github.com/MoneroOcean/mo-miner/discussions/8)),
   not a controlled same-system measurement.
 - Every rented RX 7800 XT, 7900 XT and 9070 XT node is another card of the model, so a MoM cell and
@@ -266,7 +268,13 @@ The tables leave qualifiers out; these references differ from a same-card, same-
 
 Reference versions: PearlHash uses BZMiner 100.52 on B580 and RTX 5060 Ti and 100.83 on RX 9060 XT,
 both miners at rank 128 with their own tuned matrix dimensions, and the rates count the same
-consensus matrix work. The RX 9060 XT `cn/gpu` reference is BZMiner 100.84.
+consensus matrix work. The RX 9060 XT `cn/gpu` reference is BZMiner 100.84. B580 `nexapow` is WildRig
+0.52.3's offline benchmark: 7.24-7.32 MH/s on Linux in four runs (Intel compute runtime 26.31 and
+26.05, automatic and raised intensity), at 2807 MHz and 186 W, and 9.31 MH/s on Windows in two runs
+(driver 32.0.101.8860). No `c30` peer runs on the RTX 5060 Ti
+or RX 9060 XT: lolMiner 1.95, 1.96a, 1.97 and 1.98a reject the RX 9060 XT for C30CTX on Linux
+(1.98a also on Windows); 1.98a rejects the RTX 5060 Ti, and lolMiner's notes add Cortex for RX 9000
+cards only, not RTX 5000.
 
 ### Hardware limits
 
@@ -353,6 +361,63 @@ The cells that use a memory limit, and the probes behind the local and W6800 one
   address dependence hold the walk below that. On Windows, at the driver default, the same skeleton
   takes 2872-2873 ms per 8,960 hashes (3.12 KH/s) and the shipped walk 2877-2878 ms.
 
+**Memory limit, bucketed solvers.** `c30` trimming and the Equihash solvers read no table: a solve
+generates records, appends them to buckets, and rewrites the survivors bucket by bucket. Their limit
+is a traffic floor scaled by the fraction of it that the best implementation reaches on a card:
+`floor x best achieved fraction`.
+
+The floor counts the bytes a standard solver must move per solve and times each pass at the card's
+measured rates. A probe (`trafcap`, random incompressible data at the solver's arena sizes and
+bucket counts) measures the stream read and write rates and the append rate: records per second
+when each record takes its slot with one device-scope counter reservation. The best append shape
+counts, over 4096, 8192 or 16384 buckets, counter spacing, bucket-major arenas with odd bucket
+strides, arenas interleaved in tiles of 64 to 256 slots (MoM's Battlemage and CUDA ZHash layout),
+and records padded by up to 8 bytes.
+
+- A pass takes the slower of its DRAM time (input at the read rate, output at the write rate; zero when
+  both fit the last-level cache) and its append time. Compute (SipHash, BLAKE2b, degree counting,
+  collision search) and launch overheads count as zero.
+- `c30` (Cuckaroo30, 2^30 edges of 8 bytes) and `c29` (2^29): the seed appends every edge, then round
+  r reads the survivors of round r-1 and appends its own. Survivor fractions come from a simulated
+  random graph of 2^28 edges: 0.632, 0.296, 0.040 after 8 rounds, 0.0009 after 64. A round reads its
+  input twice (degree count, then filter) while a bucket outgrows the 64 KiB of local memory a work
+  group can count in and the buckets in flight, one per compute unit, outgrow the last-level cache.
+  Two edges bound for one bucket may leave as one 16-byte record (MoM's NVIDIA seed).
+- Equihash: 2^25 records per level, of MoM's bit-packed sizes. `zhash`: 20, 20, 16, 12 and 8 bytes.
+  `equihash192_7`: 28, 24, 24, 20, 16, 16 and 12 bytes. The last pass reads the last level. `zhash`
+  counts 2.0 solutions per solve (MoM measures 2.02).
+
+The fraction comes from the same model on a card where a peer runs, as the best measured rate (MoM
+or peer) over the floor:
+
+- Trimming: `c29` on the same card. MoM is ahead of BZMiner on all three, so the fraction is MoM's:
+  0.60 on the B580, 0.66 on the RTX 5060 Ti, 0.62 on the RX 9060 XT. Its seed waits on SipHash and
+  the slot reservations more than on traffic, and its 80 late rounds cost launches but almost no
+  traffic.
+- Equihash family: the RTX 5060 Ti and RX 9060 XT, where miniZ and lolMiner run. `zhash`: miniZ
+  108.1 Sol/s on the RTX 5060 Ti is 0.75 of its floor, lolMiner 84.2 Sol/s on the RX 9060 XT 0.88.
+  `equihash192_7`: miniZ 30.8 I/s is 0.81, MoM's 21.23 I/s on the RX 9060 XT 0.94. The two cards
+  disagree, and the B580 limits use the higher fractions, 0.88 and 0.94.
+
+| GPU, Linux | Read, write   | `c30` floor, limit | `c29` floor     | `zhash` floor, limit  | `equihash192_7` floor, limit |
+| ---------- | ------------- | ------------------ | --------------- | --------------------- | ---------------------------- |
+| B580       | 452, 361 GB/s | 5.19, 3.13 g/s     | 11.4 g/s (0.60) | 115.5, 101.6 Sol/s    | 34.5, 32.5 I/s               |
+| 5060 Ti    | 426, 423 GB/s | 6.33, 4.16 g/s     | 13.9 g/s (0.66) | 143.3 Sol/s (0.75)    | 38.3 I/s (0.81)              |
+| 9060 XT    | 318, 303 GB/s | 4.72, 2.95 g/s     | 12.1 g/s (0.62) | 95.8 Sol/s (0.88)     | 22.5 I/s (0.94)              |
+
+B580 `c30` on Linux: seed 57 ms of appends, round 1 53 ms of DRAM, 193 ms per graph in all against
+MoM's 595 ms. B580 `zhash` passes take 2.8-3.9 ms each (17.3 ms per solve) and `equihash192_7`
+passes 3.1-5.6 ms (29.0 ms); the B580 appends at most 166-172 GB/s of 16- and 20-byte records in
+64-slot tiles, and 114-117 GB/s untiled.
+
+**Compute limit.** `hoohash`, B580, Linux: MoM's host math over 200,000 hashes counts 2 BLAKE3 calls,
+3715 linear terms and 125 nonlinear terms per hash (41 exp, 41 squared-sine and 43 reciprocal square
+root; 17 of the first 82 take the multiword 4/pi reduction). A probe runs MoM's filter term code with
+these counts per lane, each lane taking the nonlinear branch at its own random steps with that
+frequency, as real nonces do. It sustains 4.00 MH/s at 2820 MHz and 142 W, so MoM's 3.97 MH/s is 99%.
+With every lane in step the same operations run at 20.0 MH/s, but no implementation schedules nonces
+that way, so that rate is not the limit.
+
 **Tensor limit.** `pearlhash`, V100 SXM2 at 300 W: the register-direct Volta search with its operand
 loads removed (each warp converts and loads its fragments once and multiplies them for the whole
 rank) runs 38.1 TH/s at 246 W, so the shipped search, which must load and convert every fragment,
@@ -370,21 +435,16 @@ runs without operand loads.
 Each `pending` cell, with the measurement that would give it a reference. Peers come first; a
 limit is only for GPUs no peer runs on.
 
-- A770 `c29`: BZMiner's c29 benchmark, which runs on the B580, on the A770 (Linux).
-- B580 `nexapow`: WildRig's NexaPoW benchmark, which runs on the A770, on the B580 (Linux and
-  Windows).
-- B580 and A770 `c30`, B580 `beamhash3`, `equihash192_7` and `zhash`, A770 `equihash192_7`: no
-  tested peer runs on Intel Arc, and the B580's stage skeletons are no ceiling (MoM's collision
-  rounds already outrun them). A limit needs a probe of each solver's minimal per-solve traffic
-  (bytes generated, re-read and re-written per round) at the card's measured scatter-append and
-  streaming rates; until then these stay pending.
-- RTX 5060 Ti and RX 9060 XT `c30`: lolMiner 1.98a rejects both cards (Linux, and Windows on the
-  9060 XT). Needs another c30 peer or version that runs on them.
-- B580 `hoohash`: no tested peer runs on Intel Arc. Needs a compute limit from a probe of HooHash's
-  FP64 operation mix on the card; the W6800 harness of MoM's filter did not reproduce MoM's rate, so
-  it is no ceiling yet.
+- A770 `c29`: BZMiner 100.93's c29 bench, which runs on the B580 (2.65-2.68 g/s), on the A770
+  (Linux); BZMiner 100.45 rejected the A770.
+- A770 `c30` and `equihash192_7`: no tested peer runs on Intel Arc. The `trafcap` probe on the A770
+  for the bucketed-solver memory limit above.
+- B580 `beamhash3`: the same traffic floor gives 25.5 Sol/s, but MoM's level-0 scatter (2^25 rows of
+  60 bytes in 11 ms, 3.05 G rows/s) outruns every append shape the probe measured on the B580 (best
+  2.38 G rows/s, 64-byte rows in 64-slot tiles), and MoM reaches 102-105% of the floor alone: no
+  ceiling. Needs MoM's own row-store shape in the probe.
 - RX 7800 XT, 7900 XT, 9070 XT `hoohash`: hoo_gpu_amd needs the ROCm 6 HIP runtime, which the WSL2
-  nodes lack. Needs a native Linux node of the model, or the FP64 probe above.
+  nodes lack. Needs a native Linux node of the model, or the HooHash compute probe above.
 - W6800 `equihash192_7`, `zhash`, `walahash`, `hoohash`: lolMiner's Equihash 192,7 and 144,5
   benchmarks, SRBMiner against the WalaHash stub pool, and hoo_gpu_amd, on the W6800.
 - W6800 `octopus`: the `memcal` random 256-byte read at 9.16 GB on the W6800 (no peer ran there).
@@ -396,7 +456,7 @@ limit is only for GPUs no peer runs on.
   (as on the W6800) test would give a memory limit if no peer runs; `calib` measures only 128- and
   256-byte reads, which the RTX 3060's Autolykos2 rate already exceeds.
 - GTX 1080 Ti, V100 and RTX 3060 `c30`: no tested peer runs c30 on NVIDIA (lolMiner's c30 is
-  AMD-only); a limit needs the per-solve traffic probe described above for Intel Arc.
+  AMD-only); a limit needs the `trafcap` probe of the bucketed-solver memory limit above on the card.
 - All five rented NVIDIA cards (GTX 1080 Ti, V100, RTX 2060 SUPER, 3060, 4060 Ti) `equihash192_7`,
   `cn/gpu`, `hoohash`, `verthash` and `walahash`: miniZ against the ZCL pool (lolMiner's Equihash
   192,7 benchmark failed there for want of the NVIDIA OpenCL ICD, which the next sessions install),

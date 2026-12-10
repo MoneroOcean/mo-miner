@@ -30,9 +30,9 @@ GPU cells use `A770` and `B580` for Intel Arc A770 and B580, `5060 Ti` for NVIDI
 
 Percentages compare MoM with the reference in the last column: the fastest other miner measured
 on the same GPU model, or, where no other miner runs, this GPU's measured hardware limit for the
-algorithm (`memory limit` or `tensor limit`). A `(Linux)` or `(Windows)` suffix means the reference
-was measured on that OS only. `pending` means neither has been measured yet, `-` means not measured,
-and `Unsupported` means the device cannot run the algorithm.
+algorithm (`memory limit`, `compute limit` or `tensor limit`). A `(Linux)` or `(Windows)` suffix
+means the reference was measured on that OS only. `pending` means neither has been measured yet,
+`-` means not measured, and `Unsupported` means the device cannot run the algorithm.
 
 | Algo / coin / pool      | GPU     | Linux               | Windows             | Reference / evidence           |
 | ----------------------- | ------- | ------------------- | ------------------- | ------------------------------ |
@@ -40,10 +40,10 @@ and `Unsupported` means the device cannot run the algorithm.
 |                         | A770    | 5.12 g/s            | -                   | pending                        |
 |                         | 5060 Ti | 9.15 g/s (119%)     | 9.07 g/s (146%)     | BZMiner                        |
 |                         | 9060 XT | 7.52 g/s (107%)     | 7.39 g/s (112%)     | BZMiner                        |
-| `c30` / CTXC            | B580    | 1.68 g/s            | 1.57 g/s            | pending                        |
+| `c30` / CTXC            | B580    | 1.68 g/s (54%)      | 1.57 g/s (50%)      | memory limit (Linux)           |
 |                         | A770    | 1.66 g/s            | -                   | pending                        |
-|                         | 5060 Ti | 3.08 g/s            | 3.02 g/s            | pending                        |
-|                         | 9060 XT | 1.69 g/s            | 1.51 g/s            | pending                        |
+|                         | 5060 Ti | 3.08 g/s (74%)      | 3.02 g/s (73%)      | memory limit (Linux)           |
+|                         | 9060 XT | 1.69 g/s (57%)      | 1.51 g/s (51%)      | memory limit (Linux)           |
 | `kawpow` / RVN / MO     | B580    | 27.21 MH/s (143%)   | 27.07 MH/s (142%)   | SRBMiner                       |
 |                         | A770    | 13.96 MH/s (148%)   | -                   | WildRig                        |
 |                         | 5060 Ti | 26.04 MH/s (100%)   | 26.00 MH/s (100%)   | Rigel                          |
@@ -76,11 +76,11 @@ and `Unsupported` means the device cannot run the algorithm.
 |                         | A770    | 44.40 Sol/s (118%)  | -                   | lolMiner                       |
 |                         | 5060 Ti | 80.58 Sol/s (104%)  | 78.65 Sol/s (104%)  | lolMiner                       |
 |                         | 9060 XT | 51.64 Sol/s (111%)  | 43.29 Sol/s (94%)   | lolMiner                       |
-| `equihash192_7` / ZCL   | B580    | 18.73 I/s           | 18.27 I/s           | pending                        |
+| `equihash192_7` / ZCL   | B580    | 18.73 I/s (58%)     | 18.27 I/s (56%)     | memory limit (Linux)           |
 |                         | A770    | 18.42 I/s           | -                   | pending                        |
 |                         | 5060 Ti | 29.91 I/s (97%)     | 29.59 I/s (96%)     | miniZ                          |
 |                         | 9060 XT | 21.23 I/s (105%)    | 21.03 I/s (105%)    | lolMiner                       |
-| `zhash` / BTG           | B580    | 80.74 Sol/s         | 80.35 Sol/s         | pending                        |
+| `zhash` / BTG           | B580    | 80.74 Sol/s (79%)   | 80.35 Sol/s (79%)   | memory limit (Linux)           |
 |                         | A770    | 71.84 Sol/s (108%)  | -                   | lolMiner                       |
 |                         | 5060 Ti | 100.52 Sol/s (93%)  | 94.74 Sol/s (88%)   | miniZ                          |
 |                         | 9060 XT | 82.56 Sol/s (98%)   | 81.24 Sol/s (99%)   | lolMiner                       |
@@ -96,7 +96,7 @@ and `Unsupported` means the device cannot run the algorithm.
 |                         | A770    | 93.79 TH/s (93%)    | 89.00 TH/s (89%)    | tensor limit (Linux)           |
 |                         | 5060 Ti | 94.93 TH/s (106%)   | 94.95 TH/s (104%)   | BZMiner                        |
 |                         | 9060 XT | 72.41 TH/s (101%)   | 72.45 TH/s (102%)   | BZMiner                        |
-| `hoohash` / HTN         | B580    | 3.97 MH/s           | 3.93 MH/s           | pending                        |
+| `hoohash` / HTN         | B580    | 3.97 MH/s (99%)     | 3.93 MH/s (98%)     | compute limit (Linux)          |
 |                         | A770    | Unsupported         | -                   | No FP64                        |
 |                         | 5060 Ti | 4.06 MH/s (234%)    | 3.86 MH/s (219%)    | hoo_gpu (Linux)                |
 |                         | 9060 XT | 2.90 MH/s (195%)    | 2.81 MH/s (188%)    | hoo_gpu_amd (Linux)            |
@@ -120,7 +120,7 @@ and `Unsupported` means the device cannot run the algorithm.
 |                         | A770    | 27.37 MH/s (102%)   | -                   | Nanominer                      |
 |                         | 5060 Ti | 51.99 MH/s (100%)   | 51.73 MH/s (100%)   | Rigel                          |
 |                         | 9060 XT | 19.60 MH/s (100%)   | 19.46 MH/s (100%)   | SRBMiner                       |
-| `nexapow` / NEXA        | B580    | 30.22 MH/s          | 29.16 MH/s          | pending                        |
+| `nexapow` / NEXA        | B580    | 30.22 MH/s (413%)   | 29.16 MH/s (313%)   | WildRig                        |
 |                         | A770    | 32.32 MH/s (111%)   | -                   | WildRig                        |
 |                         | 5060 Ti | 86.14 MH/s (91%)    | 85.68 MH/s (90%)    | lolMiner                       |
 |                         | 9060 XT | 31.96 MH/s (99%)    | 31.43 MH/s (101%)   | WildRig                        |
