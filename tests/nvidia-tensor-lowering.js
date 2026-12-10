@@ -82,10 +82,33 @@ test.describe("NVIDIA Tensor Core deferred JIT lowering", () => {
       "rank % kPearlTensorDepth == 0", "k % rank == 0", "m % kPearlTensorBlock == 0", "n % kPearlTensorBlock == 0" ]) {
       assert.ok(supports.includes(term), term);
     }
-    assert.match(dispatch, /cuda_matrix &&\s+pearlhash_tensor_search_supports\(b, m, n, k, rank\)\) \{\s+search_tensor\(/);
+    // One decision, made before compute_ab, selects both the packed layout and the register-direct search.
+    assert.match(dispatch, /const bool tensor_search =\s+is_cuda && tuned_sycl && cuda_matrix && pearlhash_tensor_search_supports\(b, m, n, k, rank\);/);
+    assert.ok(dispatch.includes("const bool tensor_direct = tensor_search && pearlhash_tensor_direct_supports(device, m, n, cuda_dot_only);"));
+    assert.match(dispatch, /if \(tensor_direct\) compute_ab<false, true>\(q, b, seed, m, n, k, rank, \/\*portable=\*\/true\);\s+else/);
+    assert.equal(dispatch.split("compute_ab<false, true>(").length - 1, 2, "only the CUDA rank-128 JIT and the direct search pack");
+    assert.ok(dispatch.indexOf("const bool tensor_direct") < dispatch.indexOf("if (tensor_direct) compute_ab"));
+    assert.match(dispatch, /if \(tensor_search\) \{\s+search_tensor\(q, b, seed, m, n, k, rank, dbg, cuda_dot_only, tensor_direct\);/);
     const kernel = extractCppBlock(tensor, "static void search_tensor_shape(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m,");
     const selector = extractCppBlock(tensor, "static void search_tensor(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m,");
-    assert.match(selector, /if \(dot_only\)\s+return search_tensor_shape<2, 2, true>\(/);
+    assert.match(selector, /if \(direct\) return search_tensor_direct\(q, bb, seed, m, n, k, rank, dbg\);\s+if \(dot_only\)\s+return search_tensor_shape<2, 2, true>\(/);
+    // Turing's register-direct search: SM 7.5 by architecture, Linux, whole 128 x 256 groups, never the GTX 1660 DP4A.
+    const directSupports = extractCppBlock(tensor, "static bool pearlhash_tensor_direct_supports(const sycl::device& device, const int m,");
+    assert.ok(directSupports.includes("#if defined(__linux__)"));
+    assert.ok(directSupports.includes("return !dot_only && mom::nvidia::compute_capability(device) == 75 && m % 128 == 0 && n % 256 == 0;"));
+    assert.ok(!directSupports.includes("get_info<sycl::info::device::name>"));
+    const direct = extractCppBlock(tensor, "static void search_tensor_direct(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m,");
+    assert.ok(!direct.includes("local_accessor") && !direct.includes("group_barrier"), "operands stay in registers");
+    assert.ok(direct.includes("constexpr int group_rows = 128, group_cols = 256, group_size = 256, TC = 4;"));
+    assert.ok(direct.includes("uint32_t acc[4][4][8] = {};"));
+    assert.ok(direct.includes("const uint32_t fa[2] = {a[i].w[2 * half], a[i].w[2 * half + 1]};"));
+    assert.ok(direct.includes("const uint32_t fb[2] = {b[j].w[half], b[j].w[2 + half]};"));
+    assert.ok(direct.includes("mom::nvidia::wmma_mma_s8(acc[i][j], fa, fb);"));
+    assert.ok(direct.includes("packet[i] = words[base + static_cast<size_t>(p) * 128 + i * 32];"));
+    assert.ok(direct.includes("const int next = p + 2 < packets ? p + 2 : p + 1;"), "the last prefetch stays inside the slab");
+    // The fold exchange is a mask blend: a select between folded[] elements kept the array in local memory.
+    assert.ok(direct.includes("keep = low ^ ((low ^ high) & upper);") && !direct.includes("upper ? folded[count / 2 + i] : folded[i]"));
+    assert.ok(direct.includes("checksum.fetch_add(tile_mix(tile_row, tile_col, words));"));
     // Turing selects its 128-square group by architecture, not by board name.
     assert.match(selector, /constexpr int wide = 2 \* kPearlTensorBlock;\s+const int sm = mom::nvidia::compute_capability\(q\.get_device\(\)\);\s+if \(sm == 75 && m % wide == 0 && n % wide == 0\)\s+return search_tensor_shape<4, 2, false, true, wide>\(q, bb, seed, m, n, k, rank, dbg\);/);
     // Pascal DP4A selects its register-blocked 128-square group by architecture as well.
@@ -202,6 +225,65 @@ int main() {
     for (int side : {4, 8})
       for (uint32_t h : {1u, 4u, 8u, 12u, 32u}) for (uint32_t w : {1u, 4u, 6u, 16u, 32u}) cover(h, w, side);
   }
+}
+`);
+      run(clang, [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", cpp, "-o", exe ]);
+      run(exe, []);
+    } finally { cleanup(); }
+  });
+  test("Actual packed K32 offsets feed the register-direct WMMA fragments the exact Turing product", {
+    skip: available ? false : "LLVM21 clang/llc unavailable",
+  }, () => {
+    const offset = extractCppBlock(source("sycl/pearlhash/matrix.inc"),
+      "template <bool IsA> static inline size_t nvidia_vector128_offset(size_t row, size_t depth, int k)");
+    const { output, cleanup } = scratchDirectory("direct-fragments");
+    try {
+      const cpp = path.join(output, "direct-fragments.cpp"), exe = path.join(output, "direct-fragments");
+      // IMMA.8816 thread t holds A row t / 4 and B column t / 4 at depths 4 * (t % 4) .. + 3, and accumulates
+      // D[t / 4][2 * (t % 4) + e]. The m16n16k16 WMMA passes fragment registers 0/1 of A (rows 0-7, 8-15) and of B
+      // (columns 0-7, 8-15) to its four IMMA.8816. Replay search_tensor_direct's word choice over two packets of one
+      // 64-row A slab and one 64-column B slab against the plain product.
+      fs.writeFileSync(cpp, `#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <vector>
+${offset}
+int main() {
+  constexpr int k = 64, packets = k / 32;
+  std::vector<int8_t> a(64 * k), b(64 * k), pa(64 * k), pb(64 * k);
+  for (size_t i = 0; i < a.size(); ++i) { a[i] = int8_t(std::rand() % 255 - 127); b[i] = int8_t(std::rand() % 255 - 127); }
+  for (size_t row = 0; row < 64; ++row)
+    for (size_t depth = 0; depth < k; ++depth) {
+      pa[nvidia_vector128_offset<true>(row, depth, k)] = a[row * k + depth];
+      pb[nvidia_vector128_offset<false>(row, depth, k)] = b[row * k + depth];
+    }
+  // packet[g].w[w] of lane t: the kernel reads 16-byte word (slab * packets + p) * 128 + g * 32 + t.
+  const auto byte = [&](const std::vector<int8_t>& m, int p, int g, int t, int w, int x) {
+    return int(m[((size_t(p) * 128 + g * 32 + t) * 16) + w * 4 + x]);
+  };
+  long c[64][64] = {};
+  for (int p = 0; p < packets; ++p)
+    for (int half = 0; half < 2; ++half)
+      for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j)
+          for (int fa = 0; fa < 2; ++fa)
+            for (int fb = 0; fb < 2; ++fb)
+              for (int t = 0; t < 32; ++t)
+                for (int e = 0; e < 2; ++e) {
+                  const int row = t / 4, col = 2 * (t % 4) + e;
+                  long sum = 0;
+                  for (int q = 0; q < 4; ++q)
+                    for (int x = 0; x < 4; ++x)
+                      sum += byte(pa, p, i, 4 * row + q, 2 * half + fa, x) * byte(pb, p, j, 4 * col + q, fb ? 2 + half : half, x);
+                  c[16 * i + 8 * fa + row][16 * j + 8 * fb + col] += sum;
+                }
+  for (int r = 0; r < 64; ++r)
+    for (int col = 0; col < 64; ++col) {
+      long expected = 0;
+      for (int d = 0; d < k; ++d) expected += long(a[r * k + d]) * b[col * k + d];
+      assert(c[r][col] == expected);
+    }
 }
 `);
       run(clang, [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", cpp, "-o", exe ]);

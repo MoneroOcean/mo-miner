@@ -267,10 +267,157 @@ static void search_tensor_shape(sycl::queue& q, const Buffers& bb, const uint32_
   });
 }
 
+// Turing int8 WMMA (SM 7.5) on whole 128 x 256 groups: the register-direct search below. dispatch.inc lays A'/B' out
+// as producer-packed K32 packets exactly when this holds, and passes the same decision to search_tensor. The GTX 1660
+// SUPER and Ti keep their shared DP4A search. pearlhash_tensor_search_supports has already required rank % 64 == 0 and
+// K % rank == 0, so the packets come in pairs and every rank chunk ends on a pair.
+static bool pearlhash_tensor_direct_supports(const sycl::device& device, const int m, const int n, const bool dot_only) {
+#if defined(__linux__)
+  return !dot_only && mom::nvidia::compute_capability(device) == 75 && m % 128 == 0 && n % 256 == 0;
+#else
+  (void)device, (void)m, (void)n, (void)dot_only;
+  return false;
+#endif
+}
+
+// Register-direct SM 7.5 search: no shared memory and no barriers. The shared-panel kernel above copies, multiplies
+// and folds in turn with one group per SM, so the Tensor Cores idled about two thirds of the time. Here eight warps in
+// 2 x 4 cover a 128 x 256 group, each owning a contiguous 64 x 64 block of 4 x 4 tiles (128 accumulators per lane), and
+// multiply the producer-packed K32 packets of nvidia_vector128_offset straight from registers. A lane's packet is four
+// 16-byte words, word 4g + w in packet[g].w[w]. For K16 half h, tile row r takes A words {4r + 2h, 4r + 2h + 1} (rows
+// 0-7, 8-15) and tile column c takes B words {4c + h, 4c + 2 + h} (columns 0-7, 8-15): the m8n8k16 fragments of the
+// WMMA's four IMMA.8816. The next packet loads into a second register buffer while the current one multiplies.
+// sm_75 needs 218 registers (no spills): one 256-thread group per SM, which already keeps the Tensor Cores fed.
+// RTX 2060 SUPER, K8192/rank128: 39.30 vs 19.60 TH/s at 32768 square and 42.91 vs 20.67 at 131072 square.
+// Tiles stay contiguous 16 x 16 squares folded as in the shared-panel kernel, so transcripts, checksums, winner
+// origins and proofs are unchanged; proofs regenerate their openings on the host and never read A'/B'.
+static void search_tensor_direct(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m, const int n,
+                                 const int k, const int rank, const bool dbg) {
+  constexpr int group_rows = 128, group_cols = 256, group_size = 256, TC = 4;
+  constexpr int tiles = 16, lanes = 32 / tiles, regs = 16 / lanes;
+  if (m % group_rows != 0 || n % group_cols != 0 || rank % 64 != 0 || k % rank != 0)
+    throw std::string("PearlHash register-direct search does not match the packed geometry");
+  const Buffers B = bb;
+  const uint32_t blocks_h = static_cast<uint32_t>(m / group_rows), blocks_w = static_cast<uint32_t>(n / group_cols);
+  const int packets = k / 32, packets_per_rank = rank / 32;
+  q.submit([&](sycl::handler& h) {
+    h.parallel_for(sycl::nd_range<1>(static_cast<size_t>(blocks_h) * blocks_w * group_size, group_size),
+                   [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(32)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
+      const auto sg = it.get_sub_group();
+      const int local = static_cast<int>(it.get_local_linear_id());
+      const int lane = local % 32, warp = local / 32, warp_row = warp / 4, warp_col = warp % 4;
+      // Rows run fastest within a column block, so concurrently resident groups share B packets in L2.
+      const uint32_t g = static_cast<uint32_t>(it.get_group(0));
+      const uint32_t block_row = g % blocks_h, block_col = g / blocks_h;
+      // A 64-row (A) or 64-column (B) slab holds `packets` packets of 128 16-byte words each.
+      const size_t a_base = ((static_cast<size_t>(block_row) * 2 + warp_row) * packets) * 128 + lane;
+      const size_t b_base = ((static_cast<size_t>(block_col) * 4 + warp_col) * packets) * 128 + lane;
+      auto words_a = sycl::address_space_cast<sycl::access::address_space::global_space, sycl::access::decorated::no>(
+          reinterpret_cast<const PearlWords4*>(B.Ap));
+      auto words_b = sycl::address_space_cast<sycl::access::address_space::global_space, sycl::access::decorated::no>(
+          reinterpret_cast<const PearlWords4*>(B.Bp));
+      uint32_t acc[4][4][8] = {}; // cumulative s32 cells of the warp's 16 tiles
+      uint32_t transcript[regs] = {};
+      int chunk = 0;
+      // Out-of-line helpers would pass the register arrays through local memory.
+      const auto load = [&](PearlWords4 (&packet)[4], const auto words, const size_t base, const int p)
+                            __attribute__((always_inline)) {
+#pragma unroll
+        for (int i = 0; i < 4; ++i) packet[i] = words[base + static_cast<size_t>(p) * 128 + i * 32];
+      };
+      const auto multiply = [&](const PearlWords4 (&a)[4], const PearlWords4 (&b)[4]) __attribute__((always_inline)) {
+#pragma unroll
+        for (int half = 0; half < 2; ++half)
+#pragma unroll
+          for (int i = 0; i < 4; ++i) {
+            const uint32_t fa[2] = {a[i].w[2 * half], a[i].w[2 * half + 1]};
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+              const uint32_t fb[2] = {b[j].w[half], b[j].w[2 + half]};
+              mom::nvidia::wmma_mma_s8(acc[i][j], fa, fb);
+            }
+          }
+      };
+      PearlWords4 a0[4], b0[4], a1[4], b1[4];
+      load(a0, words_a, a_base, 0);
+      load(b0, words_b, b_base, 0);
+      for (int p = 0; p < packets; p += 2) {
+        load(a1, words_a, a_base, p + 1);
+        load(b1, words_b, b_base, p + 1);
+        multiply(a0, b0);
+        // The last pair reloads its own second packet instead of reading past the slab.
+        const int next = p + 2 < packets ? p + 2 : p + 1;
+        load(a0, words_a, a_base, next);
+        load(b0, words_b, b_base, next);
+        multiply(a1, b1);
+        if ((p + 2) % packets_per_rank != 0) continue;
+        // Fold the cumulative tiles into transcript slot chunk % 16 with the shared-panel kernel's exchanges.
+        const int slot = chunk % 16;
+        uint32_t folded[tiles];
+#pragma unroll
+        for (int t = 0; t < tiles; ++t) {
+          folded[t] = 0;
+#pragma unroll
+          for (const uint32_t bits : acc[t / TC][t % TC]) folded[t] ^= bits;
+        }
+        // Keep and send by mask blend: `upper ? folded[x] : folded[y]` may become one load through a selected
+        // address, which put folded[] in local memory in an earlier build.
+        int bit = 16;
+#pragma unroll
+        for (int count = tiles; count > 1; count /= 2, bit /= 2) {
+          const uint32_t upper = (lane & bit) != 0 ? ~0u : 0u;
+#pragma unroll
+          for (int i = 0; i < count / 2; ++i) {
+            const uint32_t low = folded[i], high = folded[count / 2 + i], keep = low ^ ((low ^ high) & upper);
+            folded[i] = keep ^ sycl::permute_group_by_xor(sg, keep ^ low ^ high, bit);
+          }
+        }
+#pragma unroll
+        for (; bit > 0; bit /= 2) folded[0] ^= sycl::permute_group_by_xor(sg, folded[0], bit);
+        if (lane % lanes == slot % lanes)
+#pragma unroll
+          for (int r = 0; r < regs; ++r)
+            if (r == slot / lanes) transcript[r] = rotl(transcript[r], 13) ^ folded[0];
+        ++chunk;
+      }
+      // Each tile's leading lane gathers its 16 transcript words.
+      const int leader = lane / lanes * lanes;
+      uint32_t words[16];
+      for (int r = 0; r < regs; ++r)
+        for (int i = 0; i < lanes; ++i) words[r * lanes + i] = sycl::select_from_group(sg, transcript[r], leader + i);
+      if (lane % lanes != 0) return;
+      const int t = lane / lanes;
+      const uint32_t tile_row = block_row * group_rows + (warp_row * 4 + t / TC) * 16;
+      const uint32_t tile_col = block_col * group_cols + (warp_col * 4 + t % TC) * 16;
+      if (dbg) {
+        sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
+                         sycl::access::address_space::global_space>
+            checksum(B.result->chk);
+        checksum.fetch_add(tile_mix(tile_row, tile_col, words));
+      }
+      uint8_t jackpot[32];
+      if (tile_wins(words, B.cA, B.target, jackpot)) {
+        sycl::atomic_ref<int, sycl::memory_order::relaxed, sycl::memory_scope::device,
+                         sycl::access::address_space::global_space>
+            found(B.result->found);
+        if (const int winner_slot = found.fetch_add(1); winner_slot < kPearlhashWinners) {
+          Winner& winner = B.result->winners[winner_slot];
+          B.result->seed = seed;
+          winner.row = tile_row;
+          winner.col = tile_col;
+          for (int i = 0; i < 32; ++i) winner.jackpot[i] = jackpot[i];
+        }
+      }
+    });
+  });
+}
+
+// `direct` is dispatch.inc's pearlhash_tensor_direct_supports decision, made before it laid out A'/B'.
 static void search_tensor(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m, const int n, const int k,
-                          const int rank, const bool dbg, const bool dot_only) {
+                          const int rank, const bool dbg, const bool dot_only, const bool direct) {
   if (!pearlhash_tensor_search_supports(bb, m, n, k, rank))
     throw std::string("PearlHash tensor search does not match the proof geometry");
+  if (direct) return search_tensor_direct(q, bb, seed, m, n, k, rank, dbg);
   if (dot_only)
     return search_tensor_shape<2, 2, true>(q, bb, seed, m, n, k, rank, dbg);
 #if defined(__linux__)
@@ -278,7 +425,7 @@ static void search_tensor(sycl::queue& q, const Buffers& bb, const uint32_t seed
   // RTX 2060 SUPER, K8192/rank128 before the butterfly rank fold: 16.18 TH/s at 131072 square against 13.40 for a
   // 64-square 2x4 group and 12.83 for 2x2. RTX 2080 Ti at 32768 square: 38.17 vs 25.60 TH/s against 2x2, where a
   // 64-square 2x4 group lost 13.4%. 128-square groups of sixteen 2x2-tile warps lost 2.4% on the 2060 SUPER and of
-  // four 4x4-tile warps ran 22 times slower.
+  // four 4x4-tile warps ran 22 times slower. Groups of 128 x 256 take the register-direct search above.
   constexpr int wide = 2 * kPearlTensorBlock;
   const int sm = mom::nvidia::compute_capability(q.get_device());
   if (sm == 75 && m % wide == 0 && n % wide == 0)

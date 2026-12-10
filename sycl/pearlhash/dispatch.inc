@@ -150,6 +150,13 @@ static PearlHashSearchBackend attempt(sycl::queue& q, Buffers& b, uint32_t seed,
   const bool use_dpasw = pearlhash_dpasw_route(!use_portable && q.get_backend() == sycl::backend::ext_oneapi_level_zero,
                                                esimd_width, esimd_width == 8u && dpasw_esimd_device(device), rank);
 #endif
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  // Decide the legacy NVIDIA tensor search before compute_ab: its SM 7.5 register-direct form reads producer-packed
+  // K32 packets, every other form the portable row/column layout.
+  const bool tensor_search =
+      is_cuda && tuned_sycl && cuda_matrix && pearlhash_tensor_search_supports(b, m, n, k, rank);
+  const bool tensor_direct = tensor_search && pearlhash_tensor_direct_supports(device, m, n, cuda_dot_only);
+#endif
   if (device.is_cpu()) {
     q.wait_and_throw();
     compute_ab_cpu(b, seed, m, n, k, rank);
@@ -158,6 +165,10 @@ static PearlHashSearchBackend attempt(sycl::queue& q, Buffers& b, uint32_t seed,
     // avoid DPC++'s signed 1D range limit without changing the selected CUDA search.
     const bool tiled_cuda_b =
         cuda_sycl && checked_elements(n, k, "N*K") > static_cast<size_t>(std::numeric_limits<int>::max());
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    if (tensor_direct) compute_ab<false, true>(q, b, seed, m, n, k, rank, /*portable=*/true);
+    else
+#endif
 #if defined(PEARLHASH_ESIMD)
     if (use_dpasw) compute_ab<true>(q, b, seed, m, n, k, rank, /*portable=*/false);
     else
@@ -166,8 +177,8 @@ static PearlHashSearchBackend attempt(sycl::queue& q, Buffers& b, uint32_t seed,
   }
   mark("ab");
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  if (is_cuda && tuned_sycl && cuda_matrix && pearlhash_tensor_search_supports(b, m, n, k, rank)) {
-    search_tensor(q, b, seed, m, n, k, rank, dbg, cuda_dot_only);
+  if (tensor_search) {
+    search_tensor(q, b, seed, m, n, k, rank, dbg, cuda_dot_only, tensor_direct);
     mark(cuda_dot_only ? "search_dp4a" : "search_tensor");
     return PearlHashSearchBackend::sycl;
   }
