@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "../../sycl/blake2b.h"
+#include "../../sycl/equihash-core.h"
 
 constexpr unsigned EQUIHASH_ROW_LEN = 20;
 namespace mom_zelhash {
@@ -212,6 +213,13 @@ static void test_hash() {
       stock_hash_words(base.h, base.pending, hash_index, native);
       stock_hash_words_pair(paired, m0, m1, hash_index, pairs);
       require(std::equal(native, native + 16, pairs), "pair hash equals u64 reference");
+      // AdaptiveCpp CUDA's tail-hash gen-fill (generation.inc TAIL_HASH) with the same arguments.
+      uint64_t digest[8];
+      mom_equihash::hash_words_from_tail<void>(base.h, (uint64_t)m0.lo | ((uint64_t)m0.hi << 32), m1.lo, hash_index,
+                                               digest);
+      for (unsigned word = 0; word < 8; ++word)
+        require(native[2 * word] == (uint32_t)digest[word] && native[2 * word + 1] == (uint32_t)(digest[word] >> 32),
+                "Equihash tail hash equals u64 reference");
     }
     for (unsigned block = 0; block < 4; ++block) {
       uint32_t accumulated[16] = {};

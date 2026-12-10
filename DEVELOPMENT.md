@@ -250,11 +250,13 @@ The tables leave qualifiers out; these references differ from a same-card, same-
 - RTX 2080 Ti `pearlhash`: the peer's rate is credited from independently verified shares at its own
   matrix shape, and MoM's row comes from build e1c42ef2 at its automatic shape, so the two may count
   different matrix work.
-- GTX 1080 Ti, V100, RTX 2060 SUPER, RTX 3060 and RTX 4060 Ti rows: each card's MoM cells come from
+- GTX 1080 Ti, V100, RTX 2060 SUPER, RTX 3060 and RTX 4060 Ti rows: most of each card's MoM cells come from
   one coverage run on one rented card (1080 Ti, V100 and 2060 SUPER on master f585c7b3's AdaptiveCpp
-  CUDA worker, the 3060 and 4060 Ti mostly on master 649cd45e's DPC++ worker). Their ZelHash cells
-  use the tiled rounds of ba84c15c (on the 1080 Ti and V100 measured with an experiment worker of
-  the same layout), V100 PearlHash uses e4109013 and RTX 2060 SUPER PearlHash e1c42ef2.
+  CUDA worker, the 3060 and 4060 Ti mostly on master 649cd45e's DPC++ worker). V100 PearlHash uses
+  e4109013 and RTX 2060 SUPER PearlHash e1c42ef2. The 1080 Ti, V100 and 2060 SUPER ZelHash cells
+  come from later A/B runs of an experiment worker with the tiled rounds of ba84c15c and the
+  tail-hash generation below SM 8.0. The measured generation kernels are instruction-identical
+  to the production versions.
 - lolMiner ran in the same session as MoM on the 4060 Ti, on the V100's own board in another
   session, and on another card of the model for the 1080 Ti, 2060 SUPER and 3060. The BZMiner cells
   of these cards (Autolykos2, PearlHash, XelisHashV3, Etchash, and NexaPoW where named) come from

@@ -38,6 +38,7 @@
 #include <vector>
 
 #include "../blake2b.h"
+#include "../equihash-core.h"
 #include "../equihash-pow.h"
 #include "../lib-internal.h"
 #include "../nvidia-features.h"

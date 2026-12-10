@@ -162,12 +162,14 @@ inline void zelhash_scan16_words(const sycl::sub_group& sg, const uint32_t mine[
 // 16 lanes per 16-aligned hash-index block (the validated generation scan), then each lane emits its 4
 // sub-element entries. field_bucket() maps field-0 to the physical bucket; the recovery index is
 // packed into each common record or written to CUDA's separate cold stream.
-template <bool GPU_COMPACT> class ZelHashGenFillKernelT;
+template <bool GPU_COMPACT, bool TAIL_HASH = false> class ZelHashGenFillKernelT;
 #if defined(MOM_ZELHASH_INTEL_LARGE_GRF)
 template <bool GPU_COMPACT> class ZelHashGenFillLargeGrfKernelT;
 #endif
-template <bool GPU_COMPACT, bool LARGE_GRF = false>
-// Generate the full twisted leaf space and scatter only bounded bucket reservations.
+template <bool GPU_COMPACT, bool LARGE_GRF = false, bool TAIL_HASH = false>
+// Generate the full twisted leaf space and scatter only bounded bucket reservations. TAIL_HASH (AdaptiveCpp CUDA,
+// zelhash_tail_hash_gen_fill) hashes with the Equihash family's 64-bit tail function and slices the fields with
+// shifts: the indexed BLAKE2b loop and the byte-row expansion keep a 112-byte local-memory frame on SM 6.1-7.5.
 static sycl::event submit_gen_fill_impl(sycl::queue& q, const uint64_t* d_base_h, const uint8_t* d_base_pending,
                                         uint32_t* d_level0, uint32_t* d_l0_index, uint32_t* d_nslots,
                                         unsigned slot_capacity) {
@@ -206,7 +208,19 @@ static sycl::event submit_gen_fill_impl(sycl::queue& q, const uint64_t* d_base_h
       // m1.hi = g is set inside stock_hash_words_pair.
 
       uint32_t mine[16];
-      stock_hash_words_pair(base_hp, m0, m1, hash_idx, mine);
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+      if constexpr (TAIL_HASH) {
+        // ZelHash's 144-byte message ends in the same 16-byte tail form as Equihash's (Spec is unused there).
+        uint64_t digest[8];
+        mom_equihash::hash_words_from_tail<void>(base_capture.h, (uint64_t)m0.lo | ((uint64_t)m0.hi << 32), m1.lo,
+                                                 hash_idx, digest);
+        for (unsigned w = 0; w < 8; ++w) {
+          mine[2 * w] = (uint32_t)digest[w];
+          mine[2 * w + 1] = (uint32_t)(digest[w] >> 32);
+        }
+      } else
+#endif
+        stock_hash_words_pair(base_hp, m0, m1, hash_idx, mine);
       uint32_t acc[16];
 #if defined(__NVPTX__)
       zelhash_scan16_words(sg, mine, acc);
@@ -222,6 +236,26 @@ static sycl::event submit_gen_fill_impl(sycl::queue& q, const uint64_t* d_base_h
 
 #if defined(MOM_EQ_FORWARD_MAP)
       uint32_t l0_forward[INDICES_PER_HASH] = {0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu};
+#endif
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+      if constexpr (TAIL_HASH) {
+        // The same scatter as the loop below, unrolled so acc and l0_forward stay in registers (AdaptiveCpp keeps
+        // the loop of this larger kernel and moves both arrays to local memory otherwise).
+#pragma unroll
+        for (unsigned s = 0; s < INDICES_PER_HASH; ++s) {
+          uint32_t f[NLEVELS];
+          words_to_fields_25(acc + s * (SUB_ELEMENT_BYTES / 4), f);
+          const uint32_t bucket = field_bucket(f[0]);
+          const uint32_t slot = dev_atomic_u32(d_nslots[bucket]).fetch_add(1u);
+          l0_forward[s] = slot < slot_capacity ? (bucket << 14) | slot : 0xffffffffu;
+          if (slot < slot_capacity)
+            dense_l0_store_compact(d_level0 + cuda_record_pos(bucket, slot) * level_u32(0, true), f,
+                                   hash_idx * INDICES_PER_HASH + s);
+        }
+        store_aligned_u32x4(d_l0_index + (size_t)hash_idx * INDICES_PER_HASH, l0_forward[0], l0_forward[1],
+                            l0_forward[2], l0_forward[3]);
+        return;
+      }
 #endif
       for (unsigned s = 0; s < INDICES_PER_HASH; ++s) {
         const uint32_t e = hash_idx * INDICES_PER_HASH + s;
@@ -273,16 +307,30 @@ static sycl::event submit_gen_fill_impl(sycl::queue& q, const uint64_t* d_base_h
           sycl::ext::oneapi::experimental::properties{sycl::ext::intel::experimental::grf_size<256>}, kernel);
     else
 #endif
-      h.parallel_for<ZelHashGenFillKernelT<GPU_COMPACT>>(sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(WG)),
-                                                         kernel);
+      h.parallel_for<ZelHashGenFillKernelT<GPU_COMPACT, TAIL_HASH>>(
+          sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(WG)), kernel);
   });
 }
+
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+// The tail-hash gen-fill on the AdaptiveCpp CUDA worker's NVIDIA range below SM 8.0 (an unknown SM 0 included, as in
+// worker selection; both specializations are exact everywhere): V100 ZelHash 43.17 -> 47.80 Sol/s.
+static bool zelhash_tail_hash_gen_fill(const sycl::device& device) {
+  return mom::nvidia::compute_capability(device) < 80;
+}
+#endif
 
 template <bool GPU_COMPACT = false>
 // Select the generation specialization matching the backend record layout.
 static sycl::event submit_gen_fill(sycl::queue& q, const uint64_t* d_base_h, const uint8_t* d_base_pending,
                                    uint32_t* d_level0, uint32_t* d_l0_index, uint32_t* d_nslots,
                                    unsigned slot_capacity) {
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  if constexpr (GPU_COMPACT)
+    if (zelhash_tail_hash_gen_fill(q.get_device()))
+      return submit_gen_fill_impl<true, false, true>(q, d_base_h, d_base_pending, d_level0, d_l0_index, d_nslots,
+                                                     slot_capacity);
+#endif
 #if defined(MOM_ZELHASH_INTEL_LARGE_GRF)
   // Large GRF avoided measured generator spills on width8; keep other devices on the default.
   if (sycl_is_level_zero_gpu(q.get_device()) && mom_intel_eu_simd_width(q.get_device()) == 8)
