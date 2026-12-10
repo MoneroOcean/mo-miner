@@ -315,7 +315,11 @@ test.describe("Pearl producer and compiler-feature routing", { skip: process.pla
     const packet = matrix.search(/template <bool IsA>\s*static inline size_t nvidia_vector128_offset/);
     assert.ok(start > 0 && packet > 0);
     fs.writeFileSync(path.join(root, "producer.inc"), matrix.slice(start, matrix.indexOf("\n  });", start)) + "\n");
-    fs.writeFileSync(path.join(root, "packet.inc"), matrix.slice(packet, matrix.indexOf("\n}", packet) + 2) + "\n");
+    // The producer body also names the Volta slab layout.
+    const volta = matrix.indexOf("static inline size_t volta_k16_offset("), bias = matrix.indexOf("constexpr int kVoltaK16Bias");
+    assert.ok(volta > 0 && bias > volta);
+    fs.writeFileSync(path.join(root, "packet.inc"), matrix.slice(packet, matrix.indexOf("\n}", packet) + 2) + "\n" +
+      matrix.slice(volta, matrix.indexOf(";", bias) + 1) + "\n");
     const state = fs.readFileSync(path.join(__dirname, "../sycl/pearlhash/state.inc"), "utf8");
     const field = state.indexOf("  const bool cuda_tensor"), begin = state.lastIndexOf("#if", field);
     fs.writeFileSync(path.join(root, "tensor.inc"), state.slice(begin, state.indexOf("#endif", field) + 6) + "\n");

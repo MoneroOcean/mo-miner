@@ -84,18 +84,22 @@ test.describe("NVIDIA Tensor Core deferred JIT lowering", () => {
     }
     // One decision, made before compute_ab, selects both the packed layout and the register-direct search.
     assert.match(dispatch, /const bool tensor_search =\s+is_cuda && tuned_sycl && cuda_matrix && pearlhash_tensor_search_supports\(b, m, n, k, rank\);/);
-    assert.ok(dispatch.includes("const bool tensor_direct = tensor_search && pearlhash_tensor_direct_supports(device, m, n, cuda_dot_only);"));
-    assert.match(dispatch, /if \(tensor_direct\) compute_ab<false, true>\(q, b, seed, m, n, k, rank, \/\*portable=\*\/true\);\s+else/);
-    assert.equal(dispatch.split("compute_ab<false, true>(").length - 1, 2, "only the CUDA rank-128 JIT and the direct search pack");
-    assert.ok(dispatch.indexOf("const bool tensor_direct") < dispatch.indexOf("if (tensor_direct) compute_ab"));
+    assert.match(dispatch, /const PearlTensorDirect tensor_direct =\s+tensor_search \? pearlhash_tensor_direct\(device, m, n, rank, cuda_dot_only\) : PearlTensorDirect::none;/);
+    assert.match(dispatch, /if \(tensor_direct == PearlTensorDirect::turing\) compute_ab<false, true>\(q, b, seed, m, n, k, rank, \/\*portable=\*\/true\);\s+else if \(tensor_direct == PearlTensorDirect::volta\)\s+compute_ab<false, false, true>\(q, b, seed, m, n, k, rank, \/\*portable=\*\/true\);\s+else/);
+    assert.equal(dispatch.split("compute_ab<false, true>(").length - 1, 2, "only the CUDA rank-128 JIT and the Turing direct search pack");
+    assert.equal(dispatch.split("compute_ab<false, false, true>(").length - 1, 1, "only the Volta direct search lays out K16 slabs");
+    assert.ok(dispatch.indexOf("const PearlTensorDirect tensor_direct") < dispatch.indexOf("if (tensor_direct == PearlTensorDirect::turing) compute_ab"));
     assert.match(dispatch, /if \(tensor_search\) \{\s+search_tensor\(q, b, seed, m, n, k, rank, dbg, cuda_dot_only, tensor_direct\);/);
     const kernel = extractCppBlock(tensor, "static void search_tensor_shape(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m,");
     const selector = extractCppBlock(tensor, "static void search_tensor(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m,");
-    assert.match(selector, /if \(direct\) return search_tensor_direct\(q, bb, seed, m, n, k, rank, dbg\);\s+if \(dot_only\)\s+return search_tensor_shape<2, 2, true>\(/);
-    // Turing's register-direct search: SM 7.5 by architecture, Linux, whole 128 x 256 groups, never the GTX 1660 DP4A.
-    const directSupports = extractCppBlock(tensor, "static bool pearlhash_tensor_direct_supports(const sycl::device& device, const int m,");
+    assert.match(selector, /if \(direct == PearlTensorDirect::turing\) return search_tensor_direct\(q, bb, seed, m, n, k, rank, dbg\);\s+if \(direct == PearlTensorDirect::volta\) return search_tensor_volta\(q, bb, seed, m, n, k, rank, dbg\);\s+if \(dot_only\)\s+return search_tensor_shape<2, 2, true>\(/);
+    // The register-direct searches by architecture, Linux only, never the GTX 1660 DP4A: SM 7.5 on whole 128 x 256
+    // groups, SM 7.0 on whole 128-square groups up to rank 256 (exact FP32 rank chunks).
+    const directSupports = extractCppBlock(tensor, "static PearlTensorDirect pearlhash_tensor_direct(const sycl::device& device, const int m,");
     assert.ok(directSupports.includes("#if defined(__linux__)"));
-    assert.ok(directSupports.includes("return !dot_only && mom::nvidia::compute_capability(device) == 75 && m % 128 == 0 && n % 256 == 0;"));
+    assert.ok(directSupports.includes("if (dot_only) return PearlTensorDirect::none;"));
+    assert.ok(directSupports.includes("if (sm == 75 && m % 128 == 0 && n % 256 == 0) return PearlTensorDirect::turing;"));
+    assert.ok(directSupports.includes("if (sm == 70 && m % 128 == 0 && n % 128 == 0 && rank <= 256) return PearlTensorDirect::volta;"));
     assert.ok(!directSupports.includes("get_info<sycl::info::device::name>"));
     const direct = extractCppBlock(tensor, "static void search_tensor_direct(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m,");
     assert.ok(!direct.includes("local_accessor") && !direct.includes("group_barrier"), "operands stay in registers");
@@ -396,6 +400,111 @@ extern "C" void probe(uint32_t* out, uint32_t a, uint32_t b, uint32_t accumulato
       assert.ok(!/\b(?:wmma|mma)\./.test(emitted), "SM61 output must not contain Tensor Core instructions");
       assert.ok(!emitted.includes("mul.lo.s32"), "the known SM61 target must not fall back to scalar byte products");
       if (assemblerAvailable) { run(ptxas, [ "-arch=sm_61", ptx, "-o", path.join(output, "pascal-dot.cubin") ]); }
+    } finally { cleanup(); }
+  });
+  test("Actual Volta K16 slabs feed the register-direct FP16 WMMA fragments the exact product", {
+    skip: available ? false : "LLVM21 clang/llc unavailable",
+  }, () => {
+    const matrix = source("sycl/pearlhash/matrix.inc"), tensor = source("sycl/pearlhash/tensor-search.inc");
+    const offset = extractCppBlock(matrix, "static inline size_t volta_k16_offset(size_t row, size_t depth, int k)");
+    const kernel = extractCppBlock(tensor, "static void search_tensor_volta(sycl::queue& q, const Buffers& bb, const uint32_t seed,");
+    const lines = (/** @type {RegExp} */ pattern) => (pattern.exec(kernel) ?? assert.fail(String(pattern)))[0];
+    const bias = (/constexpr int kVoltaK16Bias = [^;]+;/.exec(matrix) ?? assert.fail("bias"))[0];
+    const start = lines(/constexpr uint32_t start = [^;]+;/);
+    // The lane's fragment addressing, exactly as the kernel computes it.
+    const fragment = [ /const int warp_row = [^;]+;/, /const int octet = [^;]+;/, /const size_t a_row = [^;]+;/,
+      /const size_t b_col = [^;]+;/, /const size_t a_word = [^;]+;/, /const size_t b_word = [^;]+;/ ].map(lines).join("\n");
+    // One word per fragment: step s, tile i at 16 i words.
+    assert.ok(kernel.includes("raw_a[i] = words_a[a_word + static_cast<size_t>(s) * 64 + i * 16];"));
+    assert.ok(kernel.includes("raw_b[j] = words_b[b_word + static_cast<size_t>(s) * 64 + j * 16];"));
+    assert.ok(kernel.includes("mom::nvidia::s8x4_to_f16x2(word.w[w] ^ 0x80808080u, fragment[2 * w], fragment[2 * w + 1]);"));
+    assert.ok(kernel.includes("mom::nvidia::wmma_mma_f16(acc[i][j], fa[i], fb[j]);"));
+    assert.ok(kernel.includes("cell[e] += bits - start;") && kernel.includes("bits = start;"));
+    assert.ok(!kernel.includes("local_accessor") && !kernel.includes("group_barrier"), "operands stay in registers");
+    const { output, cleanup } = scratchDirectory("volta-fragments");
+    try {
+      const cpp = path.join(output, "volta-fragments.cpp"), exe = path.join(output, "volta-fragments");
+      // sm_70 m16n16k16 FP16 WMMA (read off ptxas 12.6 SASS of wmma.load): lane l with octet o = l / 4 % 4 and
+      // q = l / 16 * 4 + l % 4 holds A row (o & 1) * 8 + q and B column (o >> 1) * 8 + q, depths 0-15 two per
+      // register. Rebuild each 16 x 16 tile from the fragments the kernel loads, require duplicated rows and columns
+      // to agree, and compare the product with the plain one for two 128-square groups.
+      fs.writeFileSync(cpp, `#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+${bias}
+${start}
+${offset}
+template <int TR, int TC> static void check() {
+  constexpr int Block = 128, side = Block / 16, warp_cols = side / TC;
+  constexpr int m = 256, n = 128, k = 64, steps = k / 16;
+  std::vector<int8_t> a(size_t(m) * k), b(size_t(n) * k), pa(a.size()), pb(b.size());
+  for (auto& v : a) v = int8_t(std::rand() % 255 - 127);
+  for (auto& v : b) v = int8_t(std::rand() % 255 - 127);
+  for (size_t row = 0; row < m; ++row)
+    for (size_t depth = 0; depth < k; ++depth) pa[volta_k16_offset(row, depth, k)] = int8_t(a[row * k + depth] ^ kVoltaK16Bias);
+  for (size_t col = 0; col < n; ++col)
+    for (size_t depth = 0; depth < k; ++depth) pb[volta_k16_offset(col, depth, k)] = int8_t(b[col * k + depth] ^ kVoltaK16Bias);
+  // The converted element: s8x4_to_f16x2 of the word XOR 0x80808080, i.e. the signed byte (exactness tested below).
+  const auto element = [](const std::vector<int8_t>& packed, size_t word, int depth) {
+    return int(int8_t(uint8_t(packed[word * 16 + depth]) ^ 0x80));
+  };
+  for (uint32_t block_row = 0; block_row < m / Block; ++block_row)
+    for (int warp = 0; warp < side * side / (TR * TC); ++warp)
+      for (int i = 0; i < TR; ++i)
+        for (int j = 0; j < TC; ++j) {
+          const uint32_t block_col = 0;
+          const size_t row_base = size_t(block_row) * Block, col_base = size_t(block_col) * Block;
+          int tile_a[16][16], tile_b[16][16];
+          bool seen_a[16] = {}, seen_b[16] = {};
+          long d[16][16] = {};
+          for (int s = 0; s < steps; ++s) {
+            std::memset(seen_a, 0, sizeof(seen_a));
+            std::memset(seen_b, 0, sizeof(seen_b));
+            for (int lane = 0; lane < 32; ++lane) {
+${fragment}
+              const int ra = (octet & 1) * 8 + quad, cb = (octet >> 1) * 8 + quad;
+              for (int x = 0; x < 16; ++x) {
+                const int va = element(pa, a_word + size_t(s) * 64 + i * 16, x);
+                const int vb = element(pb, b_word + size_t(s) * 64 + j * 16, x);
+                if (seen_a[ra]) assert(tile_a[ra][x] == va);
+                if (seen_b[cb]) assert(tile_b[cb][x] == vb);
+                tile_a[ra][x] = va, tile_b[cb][x] = vb;
+              }
+              seen_a[ra] = seen_b[cb] = true;
+              (void)warp_col;
+            }
+            for (int r = 0; r < 16; ++r) assert(seen_a[r] && seen_b[r]);
+            for (int r = 0; r < 16; ++r)
+              for (int c = 0; c < 16; ++c)
+                for (int x = 0; x < 16; ++x) d[r][c] += long(tile_a[r][x]) * tile_b[c][x];
+          }
+          const int warp_row = warp / warp_cols * TR, warp_col = warp % warp_cols * TC;
+          for (int r = 0; r < 16; ++r)
+            for (int c = 0; c < 16; ++c) {
+              const size_t row = row_base + size_t(warp_row + i) * 16 + r, col = col_base + size_t(warp_col + j) * 16 + c;
+              long expected = 0;
+              for (int x = 0; x < k; ++x) expected += long(a[row * k + x]) * b[col * k + x];
+              assert(d[r][c] == expected);
+            }
+        }
+}
+int main() {
+  check<4, 2>();
+  // A rank-256 chunk stays below 2^22, so FP32 from 1.5 * 2^23 holds it exactly and the bit difference is the sum.
+  assert(256L * 127 * 127 < (1L << 22));
+  for (long p = -(1L << 22) + 1; p < (1L << 22); p += 997) {
+    const float sum = 12582912.0f + float(p);
+    uint32_t bits;
+    std::memcpy(&bits, &sum, sizeof(bits));
+    assert(int32_t(bits - start) == p);
+  }
+}
+`);
+      run(clang, [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", cpp, "-o", exe ]);
+      run(exe, []);
     } finally { cleanup(); }
   });
   test("The int8 to FP16 byte-permute conversion is exact for every byte", () => {

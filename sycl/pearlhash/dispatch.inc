@@ -151,11 +151,12 @@ static PearlHashSearchBackend attempt(sycl::queue& q, Buffers& b, uint32_t seed,
                                                esimd_width, esimd_width == 8u && dpasw_esimd_device(device), rank);
 #endif
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  // Decide the legacy NVIDIA tensor search before compute_ab: its SM 7.5 register-direct form reads producer-packed
-  // K32 packets, every other form the portable row/column layout.
+  // Decide the legacy NVIDIA tensor search before compute_ab: its register-direct forms read producer-packed K32
+  // packets (SM 7.5) or biased K16 slabs (SM 7.0), every other form the portable row/column layout.
   const bool tensor_search =
       is_cuda && tuned_sycl && cuda_matrix && pearlhash_tensor_search_supports(b, m, n, k, rank);
-  const bool tensor_direct = tensor_search && pearlhash_tensor_direct_supports(device, m, n, cuda_dot_only);
+  const PearlTensorDirect tensor_direct =
+      tensor_search ? pearlhash_tensor_direct(device, m, n, rank, cuda_dot_only) : PearlTensorDirect::none;
 #endif
   if (device.is_cpu()) {
     q.wait_and_throw();
@@ -166,7 +167,9 @@ static PearlHashSearchBackend attempt(sycl::queue& q, Buffers& b, uint32_t seed,
     const bool tiled_cuda_b =
         cuda_sycl && checked_elements(n, k, "N*K") > static_cast<size_t>(std::numeric_limits<int>::max());
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-    if (tensor_direct) compute_ab<false, true>(q, b, seed, m, n, k, rank, /*portable=*/true);
+    if (tensor_direct == PearlTensorDirect::turing) compute_ab<false, true>(q, b, seed, m, n, k, rank, /*portable=*/true);
+    else if (tensor_direct == PearlTensorDirect::volta)
+      compute_ab<false, false, true>(q, b, seed, m, n, k, rank, /*portable=*/true);
     else
 #endif
 #if defined(PEARLHASH_ESIMD)

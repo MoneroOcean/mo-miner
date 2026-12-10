@@ -6,7 +6,7 @@
 #include <cstring>
 #include "packet.inc"
 static int8_t gv(uint32_t seed, uint32_t index, bool) { return static_cast<int8_t>((seed + index) % 64); }
-template <bool PackedCuda>
+template <bool PackedCuda, bool PackedVolta = false>
 static void produce(size_t index, int k, int rank, int8_t* ap, const int8_t* eal, const int32_t* earp1,
                     const int32_t* earp2, bool portable) {
   const std::array<size_t, 1> id{index};

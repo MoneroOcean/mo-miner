@@ -267,17 +267,25 @@ static void search_tensor_shape(sycl::queue& q, const Buffers& bb, const uint32_
   });
 }
 
-// Turing int8 WMMA (SM 7.5) on whole 128 x 256 groups: the register-direct search below. dispatch.inc lays A'/B' out
-// as producer-packed K32 packets exactly when this holds, and passes the same decision to search_tensor. The GTX 1660
-// SUPER and Ti keep their shared DP4A search. pearlhash_tensor_search_supports has already required rank % 64 == 0 and
-// K % rank == 0, so the packets come in pairs and every rank chunk ends on a pair.
-static bool pearlhash_tensor_direct_supports(const sycl::device& device, const int m, const int n, const bool dot_only) {
+// The register-direct searches below, chosen by dispatch.inc before it lays out A'/B' and passed on to search_tensor:
+// - turing: SM 7.5 int8 WMMA on whole 128 x 256 groups, A'/B' in producer-packed K32 packets. The GTX 1660 SUPER and
+//   Ti keep their shared DP4A search.
+// - volta: SM 7.0 FP16 WMMA on whole 128-square groups, A'/B' in volta_k16_offset's biased slabs. Rank chunks must stay
+//   within 2^22 in magnitude (rank <= 256) for its exact FP32 accumulation.
+// pearlhash_tensor_search_supports has already required rank % 64 == 0 and K % rank == 0, so Turing's packets come in
+// pairs and every rank chunk ends on a pair, and Volta's K16 steps divide every rank chunk.
+enum class PearlTensorDirect { none, turing, volta };
+static PearlTensorDirect pearlhash_tensor_direct(const sycl::device& device, const int m, const int n, const int rank,
+                                                 const bool dot_only) {
 #if defined(__linux__)
-  return !dot_only && mom::nvidia::compute_capability(device) == 75 && m % 128 == 0 && n % 256 == 0;
+  if (dot_only) return PearlTensorDirect::none;
+  const int sm = mom::nvidia::compute_capability(device);
+  if (sm == 75 && m % 128 == 0 && n % 256 == 0) return PearlTensorDirect::turing;
+  if (sm == 70 && m % 128 == 0 && n % 128 == 0 && rank <= 256) return PearlTensorDirect::volta;
 #else
-  (void)device, (void)m, (void)n, (void)dot_only;
-  return false;
+  (void)device, (void)m, (void)n, (void)rank, (void)dot_only;
 #endif
+  return PearlTensorDirect::none;
 }
 
 // Register-direct SM 7.5 search: no shared memory and no barriers. The shared-panel kernel above copies, multiplies
@@ -412,12 +420,170 @@ static void search_tensor_direct(sycl::queue& q, const Buffers& bb, const uint32
   });
 }
 
-// `direct` is dispatch.inc's pearlhash_tensor_direct_supports decision, made before it laid out A'/B'.
+// Register-direct SM 7.0 search: no shared memory and no barriers. The shared-panel kernel converts each stage into FP16
+// panels, waits on two barriers and reloads every fragment from shared memory. Here eight warps of 4 x 2 tiles cover a
+// 128-square group and every lane loads its fragments straight from volta_k16_offset's slabs, one 16-byte word per
+// tile and operand, the next K16 step's words loading while the current ones multiply. The sm_70 m16n16k16 FP16
+// fragment (read off the SASS of wmma.load) gives lane l, with octet o = l / 4 % 4 and q = l / 16 * 4 + l % 4, A row
+// (o & 1) * 8 + q and B column (o >> 1) * 8 + q, each with all 16 depths in order, two per register, so one biased
+// int8 word converts into a fragment's eight registers. The XOR fold makes the accumulator layout irrelevant as long as
+// every cell stays in its 16 x 16 tile, so transcripts, checksums, winner origins and proofs are unchanged.
+// Exactness: each rank chunk accumulates in FP32 from 1.5 * 2^23, so with |chunk| <= 2^22 every partial sum is an
+// integer in [2^23, 2^24] (one unit per ulp) and its bits minus the start's bits are the exact chunk sum. That replaces
+// the shared-panel kernel's quarter-rate F2I with one integer add per cell.
+// sm_70 needs 228 registers (no spills): one 256-thread group per SM, as the shared-panel kernel. Tesla V100 SXM2 at
+// 300 W, K4096/rank128 at 131072 square: 29.18 vs 26.77 TH/s; K8192 at 131072 by 524288: 30.48 vs 27.46. It holds the
+// power limit at 1462 MHz (1530 for the shared-panel kernel), +14% per clock.
+static void search_tensor_volta(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m, const int n,
+                                const int k, const int rank, const bool dbg) {
+  constexpr int Block = 128, side = Block / 16, TR = 4, TC = 2;
+  constexpr int tiles = TR * TC, warp_cols = side / TC, group_size = side * side / tiles * 32;
+  constexpr int lanes = 32 / tiles, regs = 16 / lanes;
+  constexpr uint32_t start = 0x4B400000u; // 1.5f * 2^23
+  // A warp's tile rows (columns) stay inside one 64-row slab, so tile i's word is the first tile's plus 16 i.
+  static_assert(64 % (16 * TR) == 0 && 64 % (16 * TC) == 0 && side % TR == 0 && side % TC == 0);
+  if (m % Block != 0 || n % Block != 0 || rank % 64 != 0 || rank > 256 || k % rank != 0)
+    throw std::string("PearlHash Volta register-direct search does not match the slab geometry");
+  const int steps = k / 16, chunks = k / rank, steps_per_chunk = rank / 16;
+  const Buffers B = bb;
+  const uint32_t blocks_h = static_cast<uint32_t>(m / Block), blocks_w = static_cast<uint32_t>(n / Block);
+  uint32_t super = static_cast<uint32_t>(pearlhash_cuda_legacy_cache_block() / side);
+  if (super < 2 || blocks_h % super != 0 || blocks_w % super != 0) super = 1;
+  const uint32_t supers_w = blocks_w / super;
+  q.submit([&](sycl::handler& h) {
+    h.parallel_for(sycl::nd_range<1>(static_cast<size_t>(blocks_h) * blocks_w * group_size, group_size),
+                   [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(32)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
+      const auto sg = it.get_sub_group();
+      const int local = static_cast<int>(it.get_local_linear_id());
+      const int lane = local % 32, warp = local / 32;
+      const uint32_t g = static_cast<uint32_t>(it.get_group(0)), area = super * super;
+      const uint32_t block_row = g / area / supers_w * super + g % area / super;
+      const uint32_t block_col = g / area % supers_w * super + g % area % super;
+      const size_t row_base = static_cast<size_t>(block_row) * Block;
+      const size_t col_base = static_cast<size_t>(block_col) * Block;
+      const int warp_row = warp / warp_cols * TR, warp_col = warp % warp_cols * TC; // in tiles
+      const int octet = lane / 4 % 4, quad = lane / 16 * 4 + lane % 4;
+      const size_t a_row = row_base + static_cast<size_t>(warp_row) * 16 + (octet & 1) * 8 + quad;
+      const size_t b_col = col_base + static_cast<size_t>(warp_col) * 16 + (octet >> 1) * 8 + quad;
+      // 16-byte word of (row, K16 step s): (row / 64 * steps + s) * 64 + row % 64.
+      const size_t a_word = a_row / 64 * static_cast<size_t>(steps) * 64 + a_row % 64;
+      const size_t b_word = b_col / 64 * static_cast<size_t>(steps) * 64 + b_col % 64;
+      auto words_a = sycl::address_space_cast<sycl::access::address_space::global_space, sycl::access::decorated::no>(
+          reinterpret_cast<const PearlWords4*>(B.Ap));
+      auto words_b = sycl::address_space_cast<sycl::access::address_space::global_space, sycl::access::decorated::no>(
+          reinterpret_cast<const PearlWords4*>(B.Bp));
+      uint32_t acc[TR][TC][8]; // FP32 bits of this rank chunk, offset by `start`
+#pragma unroll
+      for (int i = 0; i < TR; ++i)
+#pragma unroll
+        for (int j = 0; j < TC; ++j)
+#pragma unroll
+          for (int e = 0; e < 8; ++e) acc[i][j][e] = start;
+      uint32_t cells[tiles][8] = {}; // cumulative 32-bit cells of the warp's tiles
+      uint32_t transcript[regs] = {};
+      PearlWords4 raw_a[TR], raw_b[TC];
+      // Out-of-line helpers would pass the register arrays through local memory.
+      const auto load = [&](const int s) __attribute__((always_inline)) {
+#pragma unroll
+        for (int i = 0; i < TR; ++i) raw_a[i] = words_a[a_word + static_cast<size_t>(s) * 64 + i * 16];
+#pragma unroll
+        for (int j = 0; j < TC; ++j) raw_b[j] = words_b[b_word + static_cast<size_t>(s) * 64 + j * 16];
+      };
+      // The biased bytes cancel s8x4_to_f16x2's own bias XOR, which the compiler folds away.
+      const auto convert = [&](uint32_t (&fragment)[8], const PearlWords4& word) __attribute__((always_inline)) {
+#pragma unroll
+        for (int w = 0; w < 4; ++w)
+          mom::nvidia::s8x4_to_f16x2(word.w[w] ^ 0x80808080u, fragment[2 * w], fragment[2 * w + 1]);
+      };
+      load(0);
+      // Nested loops keep the rank-chunk test (a runtime modulo) out of the step loop.
+      for (int chunk = 0, s = 0; chunk < chunks; ++chunk) {
+        for (int step = 0; step < steps_per_chunk; ++step, ++s) {
+          uint32_t fa[TR][8], fb[TC][8];
+#pragma unroll
+          for (int j = 0; j < TC; ++j) convert(fb[j], raw_b[j]);
+#pragma unroll
+          for (int i = 0; i < TR; ++i) convert(fa[i], raw_a[i]);
+          // The last step reloads its own words instead of reading past the slab.
+          load(s + 1 < steps ? s + 1 : s);
+#pragma unroll
+          for (int i = 0; i < TR; ++i)
+#pragma unroll
+            for (int j = 0; j < TC; ++j) mom::nvidia::wmma_mma_f16(acc[i][j], fa[i], fb[j]);
+        }
+        // Fold the cumulative tiles into transcript slot chunk % 16, as the shared-panel kernel does.
+        const int slot = chunk % 16;
+        uint32_t folded[tiles];
+#pragma unroll
+        for (int t = 0; t < tiles; ++t) {
+          uint32_t (&cell)[8] = cells[t];
+#pragma unroll
+          for (int e = 0; e < 8; ++e) {
+            uint32_t& bits = acc[t / TC][t % TC][e];
+            cell[e] += bits - start;
+            bits = start;
+          }
+          // A balanced XOR tree lets ptxas use three-input LOP3s.
+          folded[t] = (cell[0] ^ cell[1] ^ cell[2]) ^ (cell[3] ^ cell[4] ^ cell[5]) ^ (cell[6] ^ cell[7]);
+        }
+        // The shared-panel kernel's butterfly as a mask blend: a select between folded[] elements may become a load
+        // through a selected address, which kept the array in local memory in the Turing direct kernel.
+        int bit = 16;
+#pragma unroll
+        for (int count = tiles; count > 1; count /= 2, bit /= 2) {
+          const uint32_t upper = (lane & bit) != 0 ? ~0u : 0u;
+#pragma unroll
+          for (int i = 0; i < count / 2; ++i) {
+            const uint32_t low = folded[i], high = folded[count / 2 + i], keep = low ^ ((low ^ high) & upper);
+            folded[i] = keep ^ sycl::permute_group_by_xor(sg, keep ^ low ^ high, bit);
+          }
+        }
+#pragma unroll
+        for (; bit > 0; bit /= 2) folded[0] ^= sycl::permute_group_by_xor(sg, folded[0], bit);
+        if (lane % lanes == slot % lanes)
+#pragma unroll
+          for (int r = 0; r < regs; ++r)
+            if (r == slot / lanes) transcript[r] = rotl(transcript[r], 13) ^ folded[0];
+      }
+      // Each tile's leading lane gathers its 16 transcript words.
+      const int leader = lane / lanes * lanes;
+      uint32_t words[16];
+      for (int r = 0; r < regs; ++r)
+        for (int i = 0; i < lanes; ++i) words[r * lanes + i] = sycl::select_from_group(sg, transcript[r], leader + i);
+      if (lane % lanes != 0) return;
+      const int t = lane / lanes;
+      const uint32_t tile_row = static_cast<uint32_t>(row_base) + (warp_row + t / TC) * 16;
+      const uint32_t tile_col = static_cast<uint32_t>(col_base) + (warp_col + t % TC) * 16;
+      if (dbg) {
+        sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
+                         sycl::access::address_space::global_space>
+            checksum(B.result->chk);
+        checksum.fetch_add(tile_mix(tile_row, tile_col, words));
+      }
+      uint8_t jackpot[32];
+      if (tile_wins(words, B.cA, B.target, jackpot)) {
+        sycl::atomic_ref<int, sycl::memory_order::relaxed, sycl::memory_scope::device,
+                         sycl::access::address_space::global_space>
+            found(B.result->found);
+        if (const int winner_slot = found.fetch_add(1); winner_slot < kPearlhashWinners) {
+          Winner& winner = B.result->winners[winner_slot];
+          B.result->seed = seed;
+          winner.row = tile_row;
+          winner.col = tile_col;
+          for (int i = 0; i < 32; ++i) winner.jackpot[i] = jackpot[i];
+        }
+      }
+    });
+  });
+}
+
+// `direct` is dispatch.inc's pearlhash_tensor_direct decision, made before it laid out A'/B'.
 static void search_tensor(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m, const int n, const int k,
-                          const int rank, const bool dbg, const bool dot_only, const bool direct) {
+                          const int rank, const bool dbg, const bool dot_only, const PearlTensorDirect direct) {
   if (!pearlhash_tensor_search_supports(bb, m, n, k, rank))
     throw std::string("PearlHash tensor search does not match the proof geometry");
-  if (direct) return search_tensor_direct(q, bb, seed, m, n, k, rank, dbg);
+  if (direct == PearlTensorDirect::turing) return search_tensor_direct(q, bb, seed, m, n, k, rank, dbg);
+  if (direct == PearlTensorDirect::volta) return search_tensor_volta(q, bb, seed, m, n, k, rank, dbg);
   if (dot_only)
     return search_tensor_shape<2, 2, true>(q, bb, seed, m, n, k, rank, dbg);
 #if defined(__linux__)
@@ -436,7 +602,7 @@ static void search_tensor(sycl::queue& q, const Buffers& bb, const uint32_t seed
   // 10.70 and 10.40 at K8192.
   if (sm == 61 && m % wide == 0 && n % wide == 0)
     return search_tensor_shape<4, 4, false, false, wide>(q, bb, seed, m, n, k, rank, dbg);
-  // Volta FP16 WMMA (SM 7.0): a 128-square group of eight 2x4-tile warps. Tesla V100 SXM2 at 300 W: 27.37 vs 23.64
+  // Volta FP16 WMMA (SM 7.0) beyond the register-direct search's rank limit: a 128-square group of eight 2x4-tile warps. Tesla V100 SXM2 at 300 W: 27.37 vs 23.64
   // TH/s for the 64-square 2x2 group at 131072 by 524288 K8192, 26.95 vs 23.17 at 131072 square K4096; a 128-square
   // 2x2 group gained nothing.
   if (sm == 70 && m % wide == 0 && n % wide == 0)

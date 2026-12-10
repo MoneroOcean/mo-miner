@@ -504,10 +504,21 @@ template <bool IsA> static inline size_t nvidia_vector128_offset(size_t row, siz
          (word % 4U) * 4U + (depth & 3U);
 }
 
+// The layout of the register-direct SM 7.0 search (tensor-search.inc). Every 64-row slab of A' (64-column slab
+// of B') stores K16 blocks of 64 rows x 16 depth bytes, so a lane's FP16 WMMA fragment (one row, 16 depths) is one
+// 16-byte word and a warp's fragment load reads 256 contiguous bytes. The search converts each byte to an exact FP16
+// value with two byte permutes and a packed subtract per pair, which needs the byte biased (stored as x ^ 0x80).
+// Requires rows % 64 == 0 and K % 16 == 0; every offset is size_t so B may end exactly at 2^32 bytes.
+static inline size_t volta_k16_offset(size_t row, size_t depth, int k) {
+  return ((row / 64U) * static_cast<size_t>(k / 16) + depth / 16U) * 1024U + (row % 64U) * 16U + depth % 16U;
+}
+constexpr int kVoltaK16Bias = 0x80;
+
 // B' is generated row-major so adjacent j values read adjacent EBR bytes. A direct column-major
 // store writes k bytes apart and reduced gfx12 throughput to ~1.5 GB/s. Transpose in a padded
 // 32x32 local tile (1056 bytes), then let the consumer select its final packed or linear offset.
-template <typename Offset>
+// Flip XORs every stored byte (the Volta slabs' bias); 0 leaves the other layouts' kernels unchanged.
+template <int Flip = 0, typename Offset>
 static void transpose_noised_b(sycl::handler& h, const Buffers& b, uint32_t seed, uint32_t tot, int n, int k,
                                Offset offset) {
   sycl::local_accessor<int8_t, 2> tile(sycl::range<2>(32, 33), h);
@@ -536,7 +547,8 @@ static void transpose_noised_b(sycl::handler& h, const Buffers& b, uint32_t seed
     for (int d = 0; d < 32; d += 8) {
       const size_t j = j0 + static_cast<size_t>(lr + d);
       const size_t r = r0 + static_cast<size_t>(lj);
-      if (j < static_cast<size_t>(n) && r < static_cast<size_t>(k)) bp[offset(j, r, k)] = tile[lj][lr + d];
+      if (j < static_cast<size_t>(n) && r < static_cast<size_t>(k))
+        bp[offset(j, r, k)] = static_cast<int8_t>(tile[lj][lr + d] ^ Flip);
     }
   });
 }
@@ -545,7 +557,7 @@ static void transpose_noised_b(sycl::handler& h, const Buffers& b, uint32_t seed
 // from EBR and the EBLq pairs) in the layout the selected search consumes: row-major for the
 // portable dp4a search, the DPAS/DPASW packing on Intel, or the 128-bit packets of the CUDA
 // source-JIT route. Values wrap to int8 exactly as the verifier computes them.
-template <bool Dpasw = false, bool PackedCuda = false>
+template <bool Dpasw = false, bool PackedCuda = false, bool PackedVolta = false>
 [[maybe_unused]] static sycl::event compute_ab(sycl::queue& q, const Buffers& B, uint32_t seed, int m, int n, int k,
                                                int rank, bool portable, bool force_b_pack = false) {
   const size_t a_elements = checked_elements(m, k, "M*K");
@@ -566,11 +578,11 @@ template <bool Dpasw = false, bool PackedCuda = false>
   // runs it (CUDA keeps its own layouts below). B580 A/B generation 46.9 -> 17.2 ms per attempt with both writes.
   const bool esimd_tiles = !Dpasw && !PackedCuda && !portable && sycl_is_level_zero_gpu(q.get_device()) &&
                            !mom_env_flag("MOM_PEARLHASH_SCALAR_A").value_or(false);
-  if (Dpasw || esimd_tiles) {
+  if (Dpasw || esimd_tiles || PackedVolta) {
     // The DPASW (Arc A770) route writes A' as 16 consecutive bytes of one tile row per item, one 16-byte store,
     // instead of one item and one byte store per element (A770 ab stage 40 -> 14 ms per attempt). K is a multiple
-    // of 32, so a 16-byte run never leaves its row or its 32-byte tile row.
-    if (!portable && !mom_env_flag("MOM_PEARLHASH_SCALAR_A").value_or(false)) {
+    // of 32, so a 16-byte run never leaves its row or its 32-byte tile row (or a Volta K16 block).
+    if ((PackedVolta || !portable) && !mom_env_flag("MOM_PEARLHASH_SCALAR_A").value_or(false)) {
       a_done = true;
       a_event = q.parallel_for(sycl::range<1>(a_elements / 16), [eal, ap, earp1, earp2, seed, k, rank, positive_inputs](
                                                                      sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
@@ -580,10 +592,15 @@ template <bool Dpasw = false, bool PackedCuda = false>
         MU<16>([&](auto part) {
           const size_t c = c0 + part;
           const int acc = static_cast<int>(row[earp1[c]]) - static_cast<int>(row[earp2[c]]);
-          packed[part] = static_cast<int8_t>(gv(seed, static_cast<uint32_t>(first + part), positive_inputs) + acc);
+          // The Volta bias adds 128 before the int8 wrap, which flips the stored byte's top bit.
+          packed[part] = static_cast<int8_t>(gv(seed, static_cast<uint32_t>(first + part), positive_inputs) + acc +
+                                             (PackedVolta ? kVoltaK16Bias : 0));
         });
-        packed.store(0, sycl::multi_ptr<int8_t, sycl::access::address_space::global_space>(
-                            ap + ((i >> 3) * static_cast<size_t>(k / 32) + (c0 >> 5)) * 256 + (i & 7) * 32 + (c0 & 31)));
+        // The tile-major address keeps its original form, so the DPASW and ESIMD producers are unchanged.
+        int8_t* const to = PackedVolta ? ap + volta_k16_offset(i, c0, k)
+                                       : ap + ((i >> 3) * static_cast<size_t>(k / 32) + (c0 >> 5)) * 256 +
+                                             (i & 7) * 32 + (c0 & 31);
+        packed.store(0, sycl::multi_ptr<int8_t, sycl::access::address_space::global_space>(to));
       });
     }
   }
@@ -599,6 +616,10 @@ template <bool Dpasw = false, bool PackedCuda = false>
     // Layout is a consumer contract, not a preprocessor property of the producer's compiler.
     if constexpr (PackedCuda) {
       ap[nvidia_vector128_offset<true>(i, c, k)] = v;
+      return;
+    }
+    if constexpr (PackedVolta) {
+      ap[volta_k16_offset(i, c, k)] = static_cast<int8_t>(v ^ kVoltaK16Bias);
       return;
     }
 #if defined(__NVPTX__) && (!defined(MOM_SYCL_ADAPTIVECPP) || defined(__CUDA_ARCH__))
@@ -673,7 +694,8 @@ template <bool Dpasw = false, bool PackedCuda = false>
   }
   if (portable) {
     return q.submit([&](sycl::handler& h) {
-      transpose_noised_b(h, B, b_seed, tot, n, k, [](size_t j, size_t r, int depth) {
+      transpose_noised_b<PackedVolta ? kVoltaK16Bias : 0>(h, B, b_seed, tot, n, k, [](size_t j, size_t r, int depth) {
+        if constexpr (PackedVolta) return volta_k16_offset(j, r, depth);
         return PackedCuda ? nvidia_vector128_offset<false>(j, r, depth) : j * static_cast<size_t>(depth) + r;
       });
     });
