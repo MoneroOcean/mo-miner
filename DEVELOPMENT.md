@@ -357,6 +357,11 @@ The cells that use a memory limit, and the probes behind the local and W6800 one
   `meowpow`. RX 7800 XT `meowpow`: 37.4 MH/s on its node (100%).
 - `octopus`, RX 7800 XT, 7900 XT and 9070 XT: 74.8, 95.9 and 78.4 MH/s on the nodes of MoM's cells
   (75%, 68% and 88%); the matrix stages before the page walk take the rest.
+- `octopus`, W6800: the walk's own page loads over a separate 9.16 GB table read up to 1.711 G
+  pages/s (438 GB/s; 1.70-1.71 G with 2 to 16 dependent chains per team), so the limit is
+  53.5 MH/s and MoM's 35.05 MH/s is 66%. The card's power limit is fixed at 213 W: the page loads
+  alone draw 172 W of it, and MoM's Octopus already runs at the limit, where the packed-dot matrix
+  stages before the walk take the rest of the energy.
 - `octopus`, A770, Linux: every hash reads 32 random 256-byte DAG pages. Whole-page block loads on a
   separate 8.53 GiB table read 0.716-0.720 G pages/s on three nights, with device-memory compression
   on or off, so the limit is 22.4-22.5 MH/s. MoM's final kernel runs at 100.4% of that page rate;
@@ -476,7 +481,6 @@ limit is only for GPUs no peer runs on.
   nodes lack. Needs a native Linux node of the model, or the HooHash compute probe above.
 - W6800 `equihash192_7`, `zhash`, `walahash`, `hoohash`: lolMiner's Equihash 192,7 and 144,5
   benchmarks, SRBMiner against the WalaHash stub pool, and hoo_gpu_amd, on the W6800.
-- W6800 `octopus`: the `memcal` random 256-byte read at 9.16 GB on the W6800 (no peer ran there).
 - RTX 2080 Ti `c30`, `equihash192_7`, `autolykos2`, `cn/gpu`, `hoohash`, `xelishashv3`, `verthash`,
   `walahash`: the peers that ran on other NVIDIA cards (lolMiner for `c30` and Equihash 192,7,
   BZMiner for Autolykos2 and XelisHashV3, XMR-Stak for cn/gpu, hoo_gpu, TeamRedMiner or SRBMiner for

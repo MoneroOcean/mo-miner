@@ -169,7 +169,7 @@ in the last column.
 |                         | 2080 Ti    | 6.11 MH/s           | pending                           |
 |                         | 3060       | 2.20 MH/s           | pending                           |
 |                         | 4060 Ti    | 3.76 MH/s           | pending                           |
-| `octopus` / CFX         | W6800      | 35.05 MH/s          | pending                           |
+| `octopus` / CFX         | W6800      | 35.05 MH/s (66%)    | memory limit                      |
 |                         | 7800 XT    | 55.91 MH/s (75%)    | memory limit                      |
 |                         | 7900 XT    | 65.16 MH/s (68%)    | memory limit                      |
 |                         | 9070 XT    | 68.73 MH/s (88%)    | memory limit                      |
