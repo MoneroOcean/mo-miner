@@ -245,6 +245,24 @@ The tables leave qualifiers out; these references differ from a same-card, same-
 - RTX 2080 Ti `pearlhash`: the peer's rate is credited from independently verified shares at its own
   matrix shape, and MoM's row comes from build e1c42ef2 at its automatic shape, so the two may count
   different matrix work.
+- GTX 1080 Ti, V100, RTX 2060 SUPER, RTX 3060 and RTX 4060 Ti rows: each card's MoM cells come from
+  one coverage run on one rented card (1080 Ti, V100 and 2060 SUPER on master f585c7b3's AdaptiveCpp
+  CUDA worker, the 3060 and 4060 Ti mostly on master 649cd45e's DPC++ worker). Their ZelHash cells
+  use the tiled rounds of ba84c15c (on the 1080 Ti and V100 measured with an experiment worker of
+  the same layout), V100 PearlHash uses e4109013 and RTX 2060 SUPER PearlHash e1c42ef2.
+- lolMiner ran in the same session as MoM on the 4060 Ti, on the V100's own board in another
+  session, and on another card of the model for the 1080 Ti, 2060 SUPER and 3060. The BZMiner cells
+  of these cards (Autolykos2, PearlHash, XelisHashV3, Etchash, and NexaPoW where named) come from
+  earlier rentals of another card of the model, some in time-limited benchmarks; its Autolykos2 runs
+  mined a different table than MoM's benchmark height.
+- PearlHash peers on these cards: the RTX 2060 SUPER BZMiner rate is credited from independently
+  verified shares at MoM's matrix shape; the GTX 1080 Ti and RTX 4060 Ti BZMiner rates are its
+  benchmark displays at its own shape.
+- V100 `octopus`: lolMiner's rate is its built-in epoch-440 benchmark (an 11.1 GB DAG); MoM's cell
+  ran its epoch-190 benchmark job.
+- RTX 4060 Ti `firopow`: MoM's coverage job ran at height 1, whose table is about 1.5 GiB, so its
+  memory limit is the probe's rate at that size (17.66 MH/s), not at the 5.10 GiB benchmark-height
+  table.
 
 Reference versions: PearlHash uses BZMiner 100.52 on B580 and RTX 5060 Ti and 100.83 on RX 9060 XT,
 both miners at rank 128 with their own tuned matrix dimensions, and the rates count the same
@@ -335,6 +353,11 @@ The cells that use a memory limit, and the probes behind the local and W6800 one
   address dependence hold the walk below that. On Windows, at the driver default, the same skeleton
   takes 2872-2873 ms per 8,960 hashes (3.12 KH/s) and the shipped walk 2877-2878 ms.
 
+**Tensor limit.** `pearlhash`, V100 SXM2 at 300 W: the register-direct Volta search with its operand
+loads removed (each warp converts and loads its fragments once and multiplies them for the whole
+rank) runs 38.1 TH/s at 246 W, so the shipped search, which must load and convert every fragment,
+cannot pass it.
+
 **Tensor limit.** `pearlhash`, A770, Linux: a hash is one int8 multiply-accumulate of the consensus
 matrix product. The search's own XMX loop (eight 128-byte A loads, two 256-byte B loads and 16
 `dpasw` per K step) with operands held in a cached 1 MiB window runs 100.0-101.0 T MAC/s at
@@ -372,6 +395,22 @@ limit is only for GPUs no peer runs on.
   `autolykos2` and `verthash` a `calib` random 32-byte read (Autolykos2) and Verthash access-shape
   (as on the W6800) test would give a memory limit if no peer runs; `calib` measures only 128- and
   256-byte reads, which the RTX 3060's Autolykos2 rate already exceeds.
+- GTX 1080 Ti, V100 and RTX 3060 `c30`: no tested peer runs c30 on NVIDIA (lolMiner's c30 is
+  AMD-only); a limit needs the per-solve traffic probe described above for Intel Arc.
+- All five rented NVIDIA cards (GTX 1080 Ti, V100, RTX 2060 SUPER, 3060, 4060 Ti) `equihash192_7`,
+  `cn/gpu`, `hoohash`, `verthash` and `walahash`: miniZ against the ZCL pool (lolMiner's Equihash
+  192,7 benchmark failed there for want of the NVIDIA OpenCL ICD, which the next sessions install),
+  XMR-Stak against MoneroOcean, hoo_gpu against the HTN pool, TBMiner against the VTC pool and
+  SRBMiner against the WALA pool, in one session per card. For `verthash`, `calib` now also runs
+  Verthash's access shape (`verthash_read`), which gives a memory limit if no peer runs.
+- V100 `zelhash` and `nexapow`: lolMiner fails on the V100 (kernel build error, memory allocation
+  error). Needs another listed peer that runs them on Volta.
+- GTX 1080 Ti `octopus`: lolMiner failed to load its kernels (the same missing OpenCL ICD); rerun
+  with the ICD installed.
+- RTX 3060 `c29`: lolMiner's C29 benchmark on the 3060.
+- RTX 3060 `pearlhash`: BZMiner's displayed 54.85 TH/s exceeds the card's int8 tensor peak at its
+  clock, so it counts different work; the `calib` int8 tensor probe (`tensor_s8`, operands held in
+  registers) on the next visit gives a tensor limit.
 
 ## Native SDK inputs and builds
 
