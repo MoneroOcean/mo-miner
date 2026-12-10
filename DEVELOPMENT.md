@@ -233,7 +233,7 @@ The tables leave qualifiers out; these references differ from a same-card, same-
 - A `(Linux)` suffix compares a Windows cell with the Linux rate of the peer or limit on the same
   card: RTX 5060 Ti `evrprogpow` and `firopow` (SRBMiner), RTX 5060 Ti and RX 9060 XT `hoohash`
   (the hoo_gpu miners), B580 `octopus`, B580, RTX 5060 Ti and RX 9060 XT `c30`, B580 `zhash`,
-  `equihash192_7` and `hoohash`, and A770 `pearlhash`. The A770 Windows PearlHash rate is a
+  `equihash192_7`, `beamhash3` and `hoohash`, and A770 `pearlhash`. The A770 Windows PearlHash rate is a
   community-reported result ([discussion #8](https://github.com/MoneroOcean/mo-miner/discussions/8)),
   not a controlled same-system measurement.
 - Every rented RX 7800 XT, 7900 XT and 9070 XT node is another card of the model, so a MoM cell and
@@ -372,7 +372,8 @@ bucket counts) measures the stream read and write rates and the append rate: rec
 when each record takes its slot with one device-scope counter reservation. The best append shape
 counts, over 4096, 8192 or 16384 buckets, counter spacing, bucket-major arenas with odd bucket
 strides, arenas interleaved in tiles of 64 to 256 slots (MoM's Battlemage and CUDA ZHash layout),
-and records padded by up to 8 bytes.
+records padded by up to 8 bytes, and records copied from local memory by a whole sub-group in one
+burst (MoM's BeamHash III row store).
 
 - A pass takes the slower of its DRAM time (input at the read rate, output at the write rate; zero when
   both fit the last-level cache) and its append time. Compute (SipHash, BLAKE2b, degree counting,
@@ -386,6 +387,11 @@ and records padded by up to 8 bytes.
 - Equihash: 2^25 records per level, of MoM's bit-packed sizes. `zhash`: 20, 20, 16, 12 and 8 bytes.
   `equihash192_7`: 28, 24, 24, 20, 16, 16 and 12 bytes. The last pass reads the last level. `zhash`
   counts 2.0 solutions per solve (MoM measures 2.02).
+- `beamhash3`: generation scatters 60-byte level-0 rows, the next levels hold 60, 64, 64 and 12 bytes
+  (the live work bits plus the 25-bit index prefixes the next mix needs, bit-packed), and each round
+  logs 8 bytes per parent pair. MoM's own rows are wider (64, 72, 72 and 16 bytes, with 32-bit index
+  words), and miniZ on the RTX 5060 Ti reached 102% of a floor built from them, so the floor packs
+  the indices. It counts 2.0 solutions per solve (MoM measures 2.07).
 
 The fraction comes from the same model on a card where a peer runs, as the best measured rate (MoM
 or peer) over the floor:
@@ -402,7 +408,9 @@ or peer) over the floor:
 - Equihash family: the RTX 5060 Ti and RX 9060 XT, where miniZ and lolMiner run. `zhash`: miniZ
   108.1 Sol/s on the RTX 5060 Ti is 0.75 of its floor, lolMiner 84.2 Sol/s on the RX 9060 XT 0.88.
   `equihash192_7`: miniZ 30.8 I/s is 0.81, MoM's 21.23 I/s on the RX 9060 XT 0.94. The two cards
-  disagree, and the B580 and A770 limits use the higher fractions, 0.88 and 0.94.
+  disagree, and the B580 and A770 limits use the higher fractions, 0.88 and 0.94. `beamhash3`: miniZ
+  41.8 Sol/s on the RTX 5060 Ti is 0.94 of its floor, MoM's 23.31 Sol/s on the RX 9060 XT 0.73
+  (lolMiner's 19.6 there 0.61), and the B580 limit uses 0.94.
 
 | GPU, Linux | Read, write   | `c30` floor, limit | `c29` floor     | `zhash` floor, limit  | `equihash192_7` floor, limit |
 | ---------- | ------------- | ------------------ | --------------- | --------------------- | ---------------------------- |
@@ -414,7 +422,10 @@ or peer) over the floor:
 B580 `c30` on Linux: seed 57 ms of appends, round 1 53 ms of DRAM, 193 ms per graph in all against
 MoM's 595 ms. B580 `zhash` passes take 2.8-3.9 ms each (17.3 ms per solve) and `equihash192_7`
 passes 3.1-5.6 ms (29.0 ms); the B580 appends at most 166-172 GB/s of 16- and 20-byte records in
-64-slot tiles, and 114-117 GB/s untiled.
+64-slot tiles, and 114-117 GB/s untiled. B580 `beamhash3`: floor 41.3 Sol/s, limit 38.8 Sol/s; its
+passes take 1.6-11.4 ms (48.4 ms per solve), most of them DRAM time, and 64-byte rows copied by a
+sub-group append at 4.95 G rows/s (317 GB/s) in 64-slot tiles, above MoM's level-0 scatter of 60-byte
+rows (about 3.05 G rows/s).
 
 **Compute limit.** `hoohash`, B580, Linux: MoM's host math over 200,000 hashes counts 2 BLAKE3 calls,
 3715 linear terms and 125 nonlinear terms per hash (41 exp, 41 squared-sine and 43 reciprocal square
@@ -441,10 +452,6 @@ runs without operand loads.
 Each `pending` cell, with the measurement that would give it a reference. Peers come first; a
 limit is only for GPUs no peer runs on.
 
-- B580 `beamhash3`: the same traffic floor gives 25.5 Sol/s, but MoM's level-0 scatter (2^25 rows of
-  60 bytes in 11 ms, 3.05 G rows/s) outruns every append shape the probe measured on the B580 (best
-  2.38 G rows/s, 64-byte rows in 64-slot tiles), and MoM reaches 102-105% of the floor alone: no
-  ceiling. Needs MoM's own row-store shape in the probe.
 - RX 7800 XT, 7900 XT, 9070 XT `hoohash`: hoo_gpu_amd needs the ROCm 6 HIP runtime, which the WSL2
   nodes lack. Needs a native Linux node of the model, or the HooHash compute probe above.
 - W6800 `equihash192_7`, `zhash`, `walahash`, `hoohash`: lolMiner's Equihash 192,7 and 144,5
