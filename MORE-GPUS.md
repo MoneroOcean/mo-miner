@@ -102,9 +102,9 @@ in the last column.
 |                         | 7800 XT    | 72.09 Sol/s (113%)  | lolMiner                          |
 |                         | 7900 XT    | 116.18 Sol/s (145%) | lolMiner, Hashrate.no [1]         |
 |                         | 9070 XT    | 107.91 Sol/s (108%) | lolMiner                          |
-|                         | 1080 Ti    | 11.52 Sol/s         | lolMiner fails on this card       |
-|                         | V100       | 35.76 Sol/s         | lolMiner fails on this card       |
-|                         | 2060 SUPER | 25.51 Sol/s (50%)   | lolMiner [2]                      |
+|                         | 1080 Ti    | 27.12 Sol/s (59%)   | lolMiner [2,5]                    |
+|                         | V100       | 43.26 Sol/s         | lolMiner fails on this card [5]   |
+|                         | 2060 SUPER | 34.17 Sol/s (67%)   | lolMiner [2,5]                    |
 |                         | 2080 Ti    | 28.61 Sol/s (33%)   | lolMiner                          |
 |                         | 3060       | 35.26 Sol/s (88%)   | lolMiner [2,5]                    |
 |                         | 4060 Ti    | 48.91 Sol/s (87%)   | lolMiner [2,5]                    |
@@ -153,7 +153,7 @@ in the last column.
 |                         | 7900 XT    | 40.17 TH/s (88%)    | BZMiner [2]                       |
 |                         | 9070 XT    | 126.76 TH/s (87%)   | BZMiner [2]                       |
 |                         | 1080 Ti    | 11.09 TH/s (121%)   | BZMiner [2,5,6,7]                 |
-|                         | V100       | 23.02 TH/s          | No peer measured [5,7]            |
+|                         | V100       | 30.34 TH/s          | No peer measured [5]              |
 |                         | 2060 SUPER | 42.09 TH/s (92%)    | BZMiner [2,5,7]                   |
 |                         | 2080 Ti    | 87.18 TH/s (87%)    | BZMiner [5,7]                     |
 |                         | 3060       | 40.59 TH/s (74%)    | BZMiner [2,5,6,7]                 |
@@ -249,9 +249,9 @@ Test environments, one GPU per process:
 | 7800 XT    | Radeon RX 7800 XT, RDNA3 gfx1101, 16 GB     | Windows, WSL2 Ubuntu 24.04 | AMD driver, ROCm 7.2, librocdxg 1.2.2 | AdaptiveCpp HIP         | card default            | master e1ed3275                                   |
 | 7900 XT    | Radeon RX 7900 XT, RDNA3 gfx1100, 20 GB     | Windows, WSL2 Ubuntu 24.04 | AMD driver, ROCm 7.2, librocdxg 1.2.2 | AdaptiveCpp HIP         | card default            | master e1ed3275                                   |
 | 9070 XT    | Radeon RX 9070 XT, RDNA4 gfx1201, 16 GB     | Windows, WSL2 Ubuntu 24.04 | AMD driver, ROCm 7.2, librocdxg 1.2.2 | AdaptiveCpp HIP         | card default            | master e1ed3275                                   |
-| 1080 Ti    | GeForce GTX 1080 Ti, Pascal SM 6.1, 11 GB   | Linux                      | NVIDIA 580.178.04                     | AdaptiveCpp CUDA        | card default            | oldnvidia a139f87c or earlier; [5] 421d7265       |
-| V100       | Tesla V100-SXM2, Volta SM 7.0, 16 GB        | Linux                      | NVIDIA 550.142                        | AdaptiveCpp CUDA        | 300 W                   | master fafe1fe7; [5] up to b4190c52               |
-| 2060 SUPER | GeForce RTX 2060 SUPER, Turing SM 7.5, 8 GB | Linux                      | NVIDIA 620.85                         | AdaptiveCpp CUDA        | card default            | master f585c7b3; [5] e1c42ef2                     |
+| 1080 Ti    | GeForce GTX 1080 Ti, Pascal SM 6.1, 11 GB   | Linux                      | NVIDIA 580.126 to 580.178             | AdaptiveCpp CUDA        | card default            | oldnvidia a139f87c or earlier; [5] up to ba84c15c |
+| V100       | Tesla V100-SXM2, Volta SM 7.0, 16 GB        | Linux                      | NVIDIA 550.142, 580.196               | AdaptiveCpp CUDA        | 300 W                   | master fafe1fe7; [5] up to e4109013               |
+| 2060 SUPER | GeForce RTX 2060 SUPER, Turing SM 7.5, 8 GB | Linux                      | NVIDIA 620.85                         | AdaptiveCpp CUDA        | card default            | master f585c7b3; [5] up to ba84c15c               |
 | 2080 Ti    | GeForce RTX 2080 Ti, Turing SM 7.5, 11 GB   | Linux                      | NVIDIA 580.126.18                     | AdaptiveCpp CUDA        | 300 W                   | master 2f487c3d; [5] e1c42ef2                     |
 | 3060       | GeForce RTX 3060, Ampere SM 8.6, 12 GB      | Linux                      | NVIDIA 580.178, 595                   | AdaptiveCpp CUDA        | card default; [5] 120 W | oldnvidia a139f87c or earlier; [5] 8737f90b       |
 | 4060 Ti    | GeForce RTX 4060 Ti, Ada SM 8.9, 8 GB       | Linux                      | NVIDIA 580.173 to 610.43              | AdaptiveCpp CUDA, DPC++ | card default; [5] 100 W | oldnvidia a139f87c or earlier; [5] up to 21df2fa7 |
