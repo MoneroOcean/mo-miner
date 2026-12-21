@@ -196,7 +196,8 @@ static sycl::event submit_recover(sycl::queue& q, EqLevels lv, const uint32_t* d
                   if (parents[PARENT_FOUND] != 0xffffffffu) break;
                 }
                 if (parents[PARENT_FOUND] != 0xffffffffu) break;
-                if (lid == 0) parents[PARENT_COUNT] = 0;
+                // An empty list skips the join barriers. Other warps may still be reading its zero count.
+                if (lid == 0 && parent_n != 0u) parents[PARENT_COUNT] = 0;
                 sycl::group_barrier(it.get_group());
               }
               if (lid == 0) {
@@ -287,6 +288,7 @@ static sycl::event submit_recover(sycl::queue& q, EqLevels lv, const uint32_t* d
             }
             sycl::group_barrier(it.get_group());
           }
+          if (!valid[0]) break; // Rejected trees can leave the next level only partly initialized.
           node_count *= 2u;
           for (unsigned i = lid; i < node_count; i += lsz) {
             node_bucket[i] = next_bucket[i];

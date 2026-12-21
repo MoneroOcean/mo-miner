@@ -129,7 +129,7 @@ if constexpr (GPU_COMPACT) {
           if constexpr (PACKED_L2 && R == 2u) {
             // Packed level 2 (layout.inc): unpack to the exact bin and the two followers.
             using NativeU32x2 = uint32_t __attribute__((ext_vector_type(2)));
-            const NativeU32x2 pair = *reinterpret_cast<const NativeU32x2*>(d_in + cuda_record_pos(bucket, s) * 2u);
+            const NativeU32x2 pair = *reinterpret_cast<const NativeU32x2*>(p);
             v[0] = high_bits_rest(pair[0], pair[1]);
             v[1] = pair[0] & 0x1ffffffu;
             v[2] = pair[1] & 0x1ffffffu;

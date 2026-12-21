@@ -54,7 +54,7 @@ static sycl::event submit_round(sycl::queue& q, const uint32_t* d_in, uint32_t* 
   // IN_U32) and writes level R+1 (OUT_FIELDS = IN_FIELDS-1 field words at stride OUT_U32). Fewer words
   // written per survivor == less scattered global write traffic (the bandwidth bottleneck).
   constexpr unsigned IN_FIELDS = level_fields(R); // 5,4,3,2 for R=0..3
-  constexpr unsigned IN_U32 = level_u32(R, GPU_COMPACT);
+  constexpr unsigned IN_U32 = PACKED_L2 && R == 2u ? 2u : level_u32(R, GPU_COMPACT);
   constexpr unsigned OUT_FIELDS = level_fields(R + 1); // 4,3,2,1
   constexpr unsigned OUT_U32 = level_u32(R + 1, GPU_COMPACT);
 #include "round-cuda.inc"
