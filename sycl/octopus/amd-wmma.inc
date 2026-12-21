@@ -285,12 +285,7 @@ extern "C" __global__ OCTOPUS_BOUNDS void octopus_wmma(const signed char* A, con
 
 // Launch the HIP-compiled WMMA polynomial kernel with the caller's stream ordering.
 static sycl::event octopus_amd_gemm(sycl::queue& queue, OctopusAmdWmma& wmma, const int8_t* a, const int8_t* b,
-                                    int32_t* c, bool& logged) {
-  // Diagnostic: confirm once that the WMMA route is active.
-  if (!logged && mom_env_flag("MOM_OCTOPUS_AMD_WMMA_LOG").value_or(false)) {
-    std::fprintf(stderr, "Octopus HIP matrix kernel active\n");
-    logged = true;
-  }
+                                    int32_t* c) {
   return queue.AdaptiveCpp_enqueue_custom_operation([&wmma, a, b, c](sycl::interop_handle& handle) {
     if (!wmma.launch(a, b, c, handle.get_native_queue<sycl::backend::hip>()))
       throw std::string("Octopus HIP matrix kernel launch failed");
@@ -300,17 +295,7 @@ static sycl::event octopus_amd_gemm(sycl::queue& queue, OctopusAmdWmma& wmma, co
 // Launch the persistent walk + GEMM kernel over the whole nonce range in the caller's stream order.
 static sycl::event octopus_amd_walk(sycl::queue& queue, OctopusAmdWmma& wmma, const uint8_t* header,
                                     const uint32_t* dag, const int8_t* b, int32_t* c, uint64_t start, uint32_t count,
-                                    const uint8_t* target, void* hits, bool is_test, bool& logged) {
-  // Diagnostic: confirm once that the persistent route is active.
-  if (!logged && mom_env_flag("MOM_OCTOPUS_AMD_WMMA_LOG").value_or(false)) {
-    std::fprintf(stderr, "Octopus persistent walk active (%s): %u workgroups\n",
-                 wmma.walk_wmma    ? "WMMA"
-                 : wmma.walk_gfx11 ? "gfx11 WMMA"
-                 : wmma.walk_split ? "dot4 split"
-                                   : "dot4",
-                 wmma.units);
-    logged = true;
-  }
+                                    const uint8_t* target, void* hits, bool is_test) {
   return queue.AdaptiveCpp_enqueue_custom_operation(
       [&wmma, header, dag, b, c, start, count, target, hits, is_test](sycl::interop_handle& handle) {
     if (!wmma.launch_walk(header, dag, b, c, start, count, target, hits, is_test ? 1u : 0u,

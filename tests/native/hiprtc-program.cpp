@@ -231,7 +231,6 @@ struct Buffers {
 #include "proof-axis.h"
 using mom_pearlhash::kAmdLaneCols;
 using mom_pearlhash::kAmdLaneRows;
-#include "env-parse.inc"
 #include "pearl.inc"
 
 static void check(bool valid, const char* message) {

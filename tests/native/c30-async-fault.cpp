@@ -1,7 +1,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 #include "mom_env_flag.inc" // the production on/off switch parser (sycl/lib-internal.h)
@@ -110,7 +110,6 @@ static sycl::device get_dev(const std::string& dev) {
 }
 static void sycl_wait_and_throw(sycl::event event, sycl::device) { event.wait_and_throw(); }
 #include "cleanup.inc"
-static bool mom_parse_env_ulong(const char*, unsigned long&) { return false; }
 struct C30PackedEdge {};
 constexpr unsigned C30_BUCKET_COUNT = 2;
 #include "c30-types.inc"
@@ -146,7 +145,6 @@ constexpr unsigned kDefaultTrimRounds = 384, kBattlemageTrimRounds = 256, kAlche
                    kDefaultSparseTrimStart = 64;
 static bool mom_is_bmg_g21(const sycl::device&) { return false; }
 static bool mom_is_linux_alchemist(const sycl::device&) { return false; }
-constexpr unsigned kMaxTile = 10;
 constexpr unsigned kMaxHostEdges = 64;
 template <typename T> struct EdgeBuffer {
   std::array<T, kProofSize> storage{};
@@ -399,7 +397,6 @@ static void compute_owner(std::uint8_t* output, std::uint32_t* edges) {
       owner = std::atoi(argv[4]);
     }
     unsetenv("MOM_C30_TEST_EDGE");
-    unsetenv("MOM_C30_PROFILE");
     try {
       if (copy_case) run_copy_fault();
       else run();

@@ -72,10 +72,9 @@ static unsigned phased_runs(const sycl::device& device) {
   return mom::nvidia::hoohash_tuning(sm).runs;
 }
 
-// How the linear runs issue their steps (PhasedRunForm), by architecture; MOM_HOOHASH_RUN_FORM (0-2) overrides it.
+// How the linear runs issue their steps (PhasedRunForm), by architecture.
 static unsigned phased_run_form(const sycl::device& device) {
   uint32_t form = PHASED_RUN_LOOP;
-  if (mom_parse_env_u32("MOM_HOOHASH_RUN_FORM", form)) return form <= PHASED_RUN_PRELOADED ? form : PHASED_RUN_LOOP;
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
   try {
     sycl::queue queue{device};
@@ -190,7 +189,6 @@ static sycl::event search_form(State& s, uint64_t first_nonce, unsigned count, u
 
 static sycl::event search(State& s, uint64_t first_nonce, unsigned count, uint8_t* digests = nullptr) {
   if (s.run_form == PHASED_RUN_PRELOADED) return search_form<PHASED_RUN_PRELOADED>(s, first_nonce, count, digests);
-  if (s.run_form == PHASED_RUN_UNROLLED) return search_form<PHASED_RUN_UNROLLED>(s, first_nonce, count, digests);
   return search_form<PHASED_RUN_LOOP>(s, first_nonce, count, digests);
 }
 

@@ -35,7 +35,6 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -139,7 +138,7 @@ constexpr unsigned kCudaTile = 6;
 // tiled as well it measures the same), trims 0.387 -> 0.238 s (bucket-major with the odd pitch and the spacing
 // 0.250 s; tiles of 2^7 slots 0.240 s, 2^6 and 2^9 0.247 s, 2^10 0.256 s, 2^5 0.267 s).
 constexpr unsigned kBattlemageTrimTile = 8, kBattlemageCountStride = 4;
-constexpr unsigned kMaxTile = 10; // also the largest MOM_C30_TILE_SHIFT
+constexpr unsigned kMaxTile = 10;
 static_assert(kAlchemistSeedTile <= kMaxTile && kAlchemistTrimTile <= kMaxTile && kHipTile <= kMaxTile &&
                   kCudaTile <= kMaxTile && kBattlemageTrimTile <= kMaxTile &&
                   kSeedBucketStride % (1u << kMaxTile) == 0 && kTrimBucketStride % (1u << kMaxTile) == 0 &&
@@ -397,37 +396,14 @@ struct Solver {
 
   // Trim one graph, find a host cycle, then recover and verify exact sorted nonces before hashing.
   std::optional<Solution> solve(const Job& job) {
-    using Clock = std::chrono::steady_clock;
-    // Diagnostic: report per-stage solve timings.
-    const bool profile = mom_env_flag("MOM_C30_PROFILE").value_or(false);
-    // Diagnostic: MOM_C30_PROFILE_COUNTS=1 with MOM_C30_PROFILE waits for every trim round and reports its survivors,
-    // so seed or trim changes can be checked round by round against the same graphs.
-    const bool profile_counts = profile && mom_env_flag("MOM_C30_PROFILE_COUNTS").value_or(false);
-    auto stage = Clock::now();
-    const auto report = [&](const char* label) {
-      if (profile)
-        std::fprintf(stderr, "c30 profile %-18s %.3f s\n", label,
-                     std::chrono::duration<double>(Clock::now() - stage).count());
-      stage = Clock::now();
-    };
-    report("allocation");
     const host::SipKey key = host::graph_key(job.header, job.nonce);
-    // Tuning overrides: the trim round count (64..512) and the first round of sparse trimming.
-    unsigned trim_rounds = mom_is_bmg_g21(device)           ? kBattlemageTrimRounds
-                           : mom_is_linux_alchemist(device) ? kAlchemistTrimRounds
-                                                            : kDefaultTrimRounds;
-    unsigned long requested = 0;
-    if (mom_parse_env_ulong("MOM_C30_TRIM_ROUNDS", requested)) {
-      if (requested >= 64 && requested <= 512) trim_rounds = static_cast<unsigned>(requested);
-    }
-    unsigned sparse_trim_start = kDefaultSparseTrimStart;
-    if (mom_parse_env_ulong("MOM_C30_SPARSE_TRIM_START", requested) &&
-        requested <= std::numeric_limits<unsigned>::max()) {
-      sparse_trim_start =
-          requested <= trim_rounds ? static_cast<unsigned>(requested) : std::numeric_limits<unsigned>::max();
-    }
-    // The grouped layout's rounds 0 and 1 stay dense: only tiles give round 0's two launches one output layout.
-    if (memory.grouped_seed) sparse_trim_start = std::max(sparse_trim_start, 2u);
+    const unsigned trim_rounds = mom_is_bmg_g21(device)           ? kBattlemageTrimRounds
+                                 : mom_is_linux_alchemist(device) ? kAlchemistTrimRounds
+                                                                  : kDefaultTrimRounds;
+    // The first two dense rounds finish every seed layout conversion before sparse trimming or compaction.
+    static_assert(kDefaultSparseTrimStart >= 2 && kDefaultTrimRounds >= 2 && kBattlemageTrimRounds >= 2 &&
+                  kAlchemistTrimRounds >= 2);
+    const unsigned dense_rounds = std::min(kDefaultSparseTrimStart, trim_rounds);
     // Spaced counters (DeviceMemory::count_stride) leave the words between them zero, so sums take every word.
     const std::size_t count_words = std::size_t{C30_BUCKET_COUNT} * memory.count_stride;
     std::vector<std::uint32_t> counts(count_words);
@@ -436,17 +412,8 @@ struct Solver {
     queue.fill(memory.bucket_counts[1], 0u, count_words);
     queue.fill(memory.overflow, 0u, 1);
     const bool pair32 = device.get_info<sycl::info::device::vendor>().find("Intel") != std::string::npos;
-    // Tiles: the seed's when the dense round 0 reads it, the trims' for the outputs of all dense rounds but the last,
-    // which the sparse rounds and the compaction read bucket-major. Tuning override: MOM_C30_TILE_SHIFT sets the size
-    // (2^1..2^kMaxTile slots) of the tiles a device has.
-    const std::uint32_t tile_override =
-        mom_parse_env_ulong("MOM_C30_TILE_SHIFT", requested) && requested >= 1 && requested <= kMaxTile
-            ? static_cast<std::uint32_t>(requested)
-            : 0u;
-    const auto tile = [&](const std::uint32_t shift) { return shift && tile_override ? tile_override : shift; };
-    const unsigned dense_rounds = std::min(sparse_trim_start, trim_rounds);
-    const std::uint32_t seed_tile = dense_rounds == 0 ? 0u : tile(memory.seed_tile);
-    const std::uint32_t trim_tile = dense_rounds <= 1 ? 0u : tile(memory.trim_tile);
+    // The last dense round writes bucket-major records for sparse trimming and compaction.
+    const std::uint32_t seed_tile = memory.seed_tile, trim_tile = memory.trim_tile;
     const auto seed_into = [&](auto* edges) {
 #if defined(MOM_C30_INTEL_LARGE_GRF)
       // Linux Battlemage and Alchemist keep a block's hashes in registers (see c30_seed_registers);
@@ -479,18 +446,20 @@ struct Solver {
     };
     const sycl::event seed = seed_arena();
     sycl_wait_and_throw(seed, device);
-    report("initial seed");
 
     unsigned input_index = 0, output_index = 1;
     sycl::event trim_event;
     for (unsigned round = 0; round < trim_rounds; ++round) {
-      const bool sparse = round >= sparse_trim_start;
       const auto trim = [&](auto* input_edges, const std::uint32_t input_stride, auto* output_edges,
                             const std::uint32_t output_stride) {
-        if (sparse)
-          return c30_trim_sparse(queue, input_edges, memory.bucket_counts[input_index], input_stride,
-                                 memory.bucket_counts[output_index], output_stride, output_edges, memory.overflow,
-                                 memory.count_stride);
+        // Only these two record types survive the first two rounds.
+        using Edge = std::remove_pointer_t<decltype(output_edges)>;
+        if constexpr (std::is_same_v<Edge, sycl::uint2> || std::is_same_v<Edge, C30PackedEdge>) {
+          if (round >= dense_rounds)
+            return c30_trim_sparse(queue, input_edges, memory.bucket_counts[input_index], input_stride,
+                                   memory.bucket_counts[output_index], output_stride, output_edges, memory.overflow,
+                                   memory.count_stride);
+        }
         return c30_trim(queue, input_edges, memory.bucket_counts[input_index], input_stride,
                         memory.bucket_counts[output_index], output_stride, output_edges, memory.overflow,
                         round ? trim_tile : seed_tile, round + 1 < dense_rounds ? trim_tile : 0u, memory.count_stride);
@@ -541,14 +510,6 @@ struct Solver {
       else
         trim_event = trim(memory.packed_edges[input_index].get(), input_stride, memory.packed_edges[output_index].get(),
                           output_stride);
-      if (profile_counts) {
-        MomSyclHostTransferGuard host_transfers(queue, "c30 round counts");
-        sycl_wait_and_throw(
-            queue.memcpy(counts.data(), memory.bucket_counts[output_index], count_words * sizeof(std::uint32_t)),
-            device);
-        std::fprintf(stderr, "c30 profile round %-12u %.4f s %u\n", round,
-                     std::chrono::duration<double>(Clock::now() - stage).count(), count_edges(counts));
-      }
       std::swap(input_index, output_index);
     }
     // Finish the trim chain before submitting D2H copies; otherwise some runtimes busy-spin while
@@ -573,10 +534,8 @@ struct Solver {
                            memory.cursors, memory.count_stride);
       };
 #if defined(MOM_C30_SPLIT_EDGES)
-      if (memory.split_edges && trim_rounds >= 2)
+      if (memory.split_edges)
         compact_event = compact(memory.packed_arena<sycl::uint2>(input_index), memory.wide_strides[input_index]);
-      else if (memory.split_edges)
-        compact_event = compact(memory.packed_arena<C30SplitEdge>(input_index), memory.trim_strides[input_index]);
       else
 #endif
         compact_event = compact(memory.packed_edges[input_index].get(), memory.trim_strides[input_index]);
@@ -593,9 +552,6 @@ struct Solver {
     }
     if (compacted != survivor_count) throw std::runtime_error("c30 compact count mismatch");
     input_index = memory.low_memory ? 0 : output_index;
-    report("trim rounds");
-    if (profile) std::fprintf(stderr, "c30 profile rounds             %u\n", trim_rounds);
-    if (profile) std::fprintf(stderr, "c30 profile survivors          %u\n", survivor_count);
 
     if (survivor_count > kMaxHostEdges)
       throw std::runtime_error("c30 trimmed graph is too large for the host cycle search");
@@ -609,7 +565,6 @@ struct Solver {
     std::vector<host::Endpoints> trimmed(survivor_count);
     for (std::size_t i = 0; i < trimmed.size(); ++i) trimmed[i] = {trimmed_edges[i].x(), trimmed_edges[i].y()};
     const auto cycle = host::find_cycle(trimmed);
-    report("copy/cycle search");
     if (!cycle) return std::nullopt;
 
     std::array<std::uint32_t, kProofSize> target_u{}, target_v{};
@@ -633,7 +588,6 @@ struct Solver {
       MomSyclHostTransferGuard host_transfers(queue, "c30 nonce readback");
       sycl_wait_and_throw(queue.memcpy(solution.edges.data(), memory.recovered, sizeof(solution.edges)), device);
     }
-    report("nonce recovery");
     if (std::find(solution.edges.begin(), solution.edges.end(), std::numeric_limits<std::uint32_t>::max()) !=
         solution.edges.end())
       throw std::runtime_error("c30 nonce recovery failed");

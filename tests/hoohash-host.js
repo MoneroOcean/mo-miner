@@ -106,7 +106,7 @@ test.describe("HooHash host verification", { concurrency: false }, () => {
       { encoding: "utf8", timeout: 120000 });
     assert.equal(run.error, undefined);
     assert.equal(run.status, 0, run.stdout + run.stderr);
-    assert.match(run.stdout, /^0 of 49152 filter digests differ from canonical math$/m);
+    assert.match(run.stdout, /^0 of 32768 filter digests differ from canonical math$/m);
     // The fixture can see a difference: on this nonce a row of linear terms sums exactly to the integer 23900, the
     // reference's FP64 chain rounds just below it, and the filter is known to take the other side.
     const integerRow = "2cb9d9d2cc35304a68ca72d1d1b63dd44c49eed65233c6ea39925d55937787f7e9ed27f5f5b38c66" +
@@ -114,6 +114,6 @@ test.describe("HooHash host verification", { concurrency: false }, () => {
     const differing = spawnSync(executable, [ integerRow, "1" ], { encoding: "utf8", timeout: 20000 });
     assert.equal(differing.error, undefined);
     assert.equal(differing.status, 1, differing.stdout + differing.stderr);
-    assert.match(differing.stdout, /^6 of 6 filter digests differ from canonical math$/m);
+    assert.match(differing.stdout, /^4 of 4 filter digests differ from canonical math$/m);
   });
 });

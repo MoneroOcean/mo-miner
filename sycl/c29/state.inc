@@ -43,17 +43,6 @@ static C29ProfileMode c29_profile_mode() {
   return v;
 }
 
-// Bound diagnostic graph sampling; explicit zero means unlimited profiling.
-static uint32_t c29_profile_limit() {
-  static const uint32_t v = []() {
-    unsigned long parsed = 0;
-    if (!mom_parse_env_ulong("MOM_C29_PROFILE_LIMIT", parsed) || parsed > std::numeric_limits<uint32_t>::max())
-      return 1u;
-    return parsed == 0 ? UINT32_MAX : static_cast<uint32_t>(parsed);
-  }();
-  return v;
-}
-
 // Restrict the seed workgroup override to the kernel's supported launch sizes.
 uint32_t c29_seed_local_size() {
   static const uint32_t v = []() {
@@ -75,16 +64,8 @@ uint32_t c29_seed_blocks_per_item() {
 }
 
 #ifdef MOM_C29_INTEL
-// Tile shift of the seed arenas (see seed.inc): Linux Alchemist's default, or the diagnostic MOM_C29_SEED_TILE (0:
-// bucket-major; larger tiles than 2^10 slots would leave a bucket fewer slots than it fills).
-static uint32_t c29_seed_tile_shift(const sycl::device& device) {
-  static const uint32_t requested = []() {
-    uint32_t r = UINT32_MAX;
-    mom_parse_env_u32("MOM_C29_SEED_TILE", r);
-    return r;
-  }();
-  return requested <= 10u ? requested : mom_is_linux_alchemist(device) ? 9u : 0u;
-}
+// Linux Alchemist interleaves 512-slot seed tiles. Other devices use bucket-major order.
+static uint32_t c29_seed_tile_shift(const sycl::device& device) { return mom_is_linux_alchemist(device) ? 9u : 0u; }
 
 // Arena slot of a seed bucket's `index`-th edge where the arena's `buckets` buckets interleave in tiles of
 // 2^tile_shift slots: each bucket's next tile follows every bucket's current one.
@@ -135,13 +116,13 @@ struct C29Profile {
   bool enabled;
   uint64_t start_us, last_us;
   std::vector<C29ProfileEvent> events;
-  // Sample a bounded number of graphs across callers; profiling never changes graph parameters.
+  // Sample the first graph across callers without changing graph parameters.
   C29Profile(const unsigned job_ref, const uint64_t nonce, const unsigned proof_size, const sycl::device& device,
              const uint32_t trim_rounds)
       : enabled(false), start_us(mom_now_us()), last_us(start_us) {
     static std::atomic<uint32_t> profiled_graphs{0};
-    enabled = c29_profile_mode() != C29ProfileMode::disabled &&
-              profiled_graphs.fetch_add(1, std::memory_order_relaxed) < c29_profile_limit();
+    enabled =
+        c29_profile_mode() != C29ProfileMode::disabled && profiled_graphs.fetch_add(1, std::memory_order_relaxed) == 0;
     if (!enabled) return;
 
     std::printf("[c29-profile] graph start job=%u nonce=%llu proof=%u device=\"%s\" platform=\"%s\" "

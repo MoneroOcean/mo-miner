@@ -593,7 +593,7 @@ template <bool Dpasw = false, bool PackedCuda = false, bool PackedVolta = false,
 #if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   if constexpr (PackedCuda) {
     if (keep_b && positive_inputs && m == 65536 && n == m && k == 8192 && rank == 128 &&
-        mom::nvidia::compute_capability(q.get_device()) == 75 && !mom_env_flag("MOM_PEARLHASH_SCALAR_A").value_or(false)) {
+        mom::nvidia::compute_capability(q.get_device()) == 75) {
       // Invert nvidia_vector128_offset<true> so a warp writes 32 consecutive packets.
       // Each packet combines rows r and r+8 at depths c and c+16 in a 64x32 tile.
       return q.parallel_for(sycl::range<1>(a_elements / 16), [eal, ap, earp1, earp2, seed](sycl::id<1> id)
@@ -616,17 +616,15 @@ template <bool Dpasw = false, bool PackedCuda = false, bool PackedVolta = false,
   }
 #endif
   sycl::event a_event;
-  bool a_done = false;
   // The ESIMD route (Battlemage) shares the tile-major A' layout of the DPASW route; only an Intel Level Zero device
   // runs it (CUDA keeps its own layouts below). B580 A/B generation 46.9 -> 17.2 ms per attempt with both writes.
-  const bool esimd_tiles = !Dpasw && !PackedCuda && !portable && sycl_is_level_zero_gpu(q.get_device()) &&
-                           !mom_env_flag("MOM_PEARLHASH_SCALAR_A").value_or(false);
-  if (Dpasw || esimd_tiles || PackedVolta) {
-    // The DPASW (Arc A770) route writes A' as 16 consecutive bytes of one tile row per item, one 16-byte store,
-    // instead of one item and one byte store per element (A770 ab stage 40 -> 14 ms per attempt). K is a multiple
-    // of 32, so a 16-byte run never leaves its row or its 32-byte tile row (or a Volta K16 block).
-    if ((PackedVolta || !portable) && !mom_env_flag("MOM_PEARLHASH_SCALAR_A").value_or(false)) {
-      a_done = true;
+  constexpr bool vector_only = Dpasw || PackedVolta;
+  constexpr bool scalar_only = PackedCuda || PascalB;
+  const bool esimd_tiles = !vector_only && !scalar_only && !portable && sycl_is_level_zero_gpu(q.get_device());
+  // Only the generic layout chooses at runtime. A vector store stays within one tile row since K is
+  // a multiple of 32, including for Volta's packed K16 blocks.
+  if constexpr (!scalar_only) {
+    if (vector_only || esimd_tiles) {
       a_event = q.parallel_for(sycl::range<1>(a_elements / 16), [eal, ap, earp1, earp2, seed, k, rank, positive_inputs](
                                                                     sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
         const size_t first = id[0] * 16, i = first / static_cast<size_t>(k), c0 = first % static_cast<size_t>(k);
@@ -659,45 +657,40 @@ template <bool Dpasw = false, bool PackedCuda = false, bool PackedVolta = false,
       });
     }
   }
-  if (!a_done)
-    a_event = q.parallel_for(sycl::range<1>(a_elements),
-                             [eal, ap, earp1, earp2, seed, k, rank, portable, positive_inputs](sycl::id<1> id)
-                                 MOM_SYCL_KERNEL_ARGS_RESTRICT {
-      const size_t idx = id[0], i = idx / static_cast<size_t>(k), c = idx % static_cast<size_t>(k);
-      const int acc = static_cast<int>(eal[i * static_cast<size_t>(rank) + earp1[c]]) -
-                      static_cast<int>(eal[i * static_cast<size_t>(rank) + earp2[c]]);
-      const int8_t v = static_cast<int8_t>(gv(seed, static_cast<uint32_t>(idx), positive_inputs) + acc);
-      // The source-JIT consumer requires the same packet on direct NVPTX and generic SSCP.
-      // Layout is a consumer contract, not a preprocessor property of the producer's compiler.
-      if constexpr (PackedCuda) {
-        ap[nvidia_vector128_offset<true>(i, c, k)] = v;
-        return;
-      }
-      if constexpr (VoltaHalf) {
-        reinterpret_cast<uint16_t*>(ap)[volta_k8_offset(i, c, k)] = volta_half_bits(v);
-        return;
-      }
-      if constexpr (PackedVolta) {
-        ap[volta_k16_offset(i, c, k)] = static_cast<int8_t>(v ^ kVoltaK16Bias);
-        return;
-      }
+  if constexpr (!vector_only) {
+    if (!esimd_tiles) {
+      a_event = q.parallel_for(sycl::range<1>(a_elements),
+                               [eal, ap, earp1, earp2, seed, k, rank, portable, positive_inputs](sycl::id<1> id)
+                                   MOM_SYCL_KERNEL_ARGS_RESTRICT {
+        const size_t idx = id[0], i = idx / static_cast<size_t>(k), c = idx % static_cast<size_t>(k);
+        const int acc = static_cast<int>(eal[i * static_cast<size_t>(rank) + earp1[c]]) -
+                        static_cast<int>(eal[i * static_cast<size_t>(rank) + earp2[c]]);
+        const int8_t v = static_cast<int8_t>(gv(seed, static_cast<uint32_t>(idx), positive_inputs) + acc);
+        // The source-JIT consumer requires the same packet on direct NVPTX and generic SSCP.
+        // Layout is a consumer contract, not a preprocessor property of the producer's compiler.
+        if constexpr (PackedCuda) {
+          ap[nvidia_vector128_offset<true>(i, c, k)] = v;
+          return;
+        }
 #if defined(__NVPTX__) && (!defined(MOM_SYCL_ADAPTIVECPP) || defined(__CUDA_ARCH__))
-      (void)portable;
-      ap[idx] = v;
-#else
-      // The spir64 image carries BOTH searches; the host sets `portable` to match the one it will launch:
-      //  - portable (the dp4a int8 GEMM search(), used by every OpenCL device -- AMD, the CPU device, and
-      //    Intel-OpenCL): ROW-MAJOR A'[i*k+c], so each output row reads a contiguous int8 run over k that
-      //    packs into the 4-wide dp4a operand.
-      //  - else (ESIMD search_esimd): TILE-MAJOR -- each 8x32 dpas-A fragment is one contiguous 256-byte
-      //    block_load (the fast Intel path on Level-Zero).
-      if (portable) {
+        (void)portable;
         ap[idx] = v;
-      } else {
-        ap[((i >> 3) * static_cast<size_t>(k / 32) + (c >> 5)) * 256 + (i & 7) * 32 + (c & 31)] = v;
-      }
+#else
+        // The spir64 image carries BOTH searches; the host sets `portable` to match the one it will launch:
+        //  - portable (the dp4a int8 GEMM search(), used by every OpenCL device -- AMD, the CPU device, and
+        //    Intel-OpenCL): ROW-MAJOR A'[i*k+c], so each output row reads a contiguous int8 run over k that
+        //    packs into the 4-wide dp4a operand.
+        //  - else (ESIMD search_esimd): TILE-MAJOR -- each 8x32 dpas-A fragment is one contiguous 256-byte
+        //    block_load (the fast Intel path on Level-Zero).
+        if (portable) {
+          ap[idx] = v;
+        } else {
+          ap[((i >> 3) * static_cast<size_t>(k / 32) + (c >> 5)) * 256 + (i & 7) * 32 + (c & 31)] = v;
+        }
 #endif
-    });
+      });
+    }
+  }
   // The CUDA caller requests reuse only for a matching layout. ESIMD also needs its tiled producer enabled.
   if (keep_b || (B.fixed_b_reuse && esimd_tiles)) return a_event;
   // B' layout matches the search variant that will run (explicit capture, same reason as above):

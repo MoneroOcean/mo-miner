@@ -11,18 +11,10 @@ struct PearlHashHipSearch {
   // One wave's 13x4 WMMA tiles hold exactly the lane openings the host keys and proves.
   static constexpr int tile_er = static_cast<int>(kAmdLaneRows.length[1]);
   static constexpr int tile_ec = static_cast<int>(kAmdLaneCols.length[0]);
-  int k_unroll = 1, compiled_k = 0, compiled_rank = 0;
+  int compiled_k = 0, compiled_rank = 0;
   // A band height in row groups; launch() slices by it and the kernel walks it (PEARLHASH_CACHE_ROWS).
   int cache_rows = 64;
 
-  // Internal test knobs (not for mining) that let one session on a rented card sweep the launch shape without a
-  // rebuild: MOM_PEARLHASH_LB_WAVES, MOM_PEARLHASH_K_UNROLL_OVERRIDE, MOM_PEARLHASH_CACHE_ROWS,
-  // MOM_PEARLHASH_CACHE_COLUMNS, MOM_PEARLHASH_GFX11_BUFFER (0-2) and MOM_PEARLHASH_GFX11_PREFETCH (0-3).
-  // Explicit buffer or prefetch tests keep the ordinary layout. Only automatic selection uses packed K16.
-  static int test_override(const char* const name, const unsigned long low, const unsigned long high) {
-    unsigned long value = 0;
-    return mom_parse_env_ulong(name, value) && value >= low && value <= high ? static_cast<int>(value) : -1;
-  }
   // Launch shape: blocks of wmma_threads, units_per_block launch units each, units_per_group units per row group and
   // group_columns column groups. gfx12 WMMA: one 64-lane unit per 13x4-tile group, four to a block. Split kernels: two
   // units per group (half the accumulators each). Scalar-operand dot4: one block of thirteen 32-lane waves per quarter
@@ -130,35 +122,18 @@ struct PearlHashHipSearch {
           const std::string ec_option = "-DPEARLHASH_EC=" + std::to_string(tile_ec);
           const std::string k_option = "-DPEARLHASH_K=" + std::to_string(k);
           const std::string rank_option = "-DPEARLHASH_RANK=" + std::to_string(rank);
-          const int unroll_override = test_override("MOM_PEARLHASH_K_UNROLL_OVERRIDE", 1, 8);
-          const int lb_waves = test_override("MOM_PEARLHASH_LB_WAVES", 0, 16);
-          const int rows_override = test_override("MOM_PEARLHASH_CACHE_ROWS", 1, 1024);
-          const int columns_override = test_override("MOM_PEARLHASH_CACHE_COLUMNS", 1, 256);
-          if (unroll_override > 0) k_unroll = unroll_override;
-          cache_rows = rows_override > 0 ? rows_override : std::max(16, std::min(64, 131072 / k));
-          const std::string unroll_option = "-DPEARLHASH_K_UNROLL=" + std::to_string(k_unroll);
+          cache_rows = std::max(16, std::min(64, 131072 / k));
           const std::string rows_option = "-DPEARLHASH_CACHE_ROWS=" + std::to_string(cache_rows);
-          const std::string columns_option =
-              "-DPEARLHASH_CACHE_COLUMNS=" + std::to_string(columns_override > 0 ? columns_override : 8);
-          const std::string lb_option = "-DPEARLHASH_LB_WAVES=" + std::to_string(lb_waves > 0 ? lb_waves : 0);
           // gfx11 WMMA: buffer-resource operand loads, and one unit per 13x4 group where the 1,536-entry VGPR file holds
           // its 250 VGPRs at 3 waves per SIMD (RX 7900 XT: +18 % over the split kernel, +11.5 % for buffer loads alone);
           // smaller gfx11 register files keep the split kernel with plain loads.
-          const int buffer_override = variant == 3 ? test_override("MOM_PEARLHASH_GFX11_BUFFER", 0, 2) : -1;
-          const int prefetch_override = variant == 3 ? test_override("MOM_PEARLHASH_GFX11_PREFETCH", 0, 3) : -1;
-          const bool use_k16 = prefetch_override < 0 &&
-                               mom::amd::pearlhash_packed_k16(arch, queue_properties.multiProcessorCount, k, rank);
-          const int gfx11_buffer = variant != 3                                ? 0
-                                   : buffer_override >= 0                      ? buffer_override
-                                   : use_k16                                   ? 3
-                                   : mom::amd::has_gfx11_large_vgpr_file(arch) ? 2
-                                                                               : 0;
+          const bool use_k16 = mom::amd::pearlhash_packed_k16(arch, queue_properties.multiProcessorCount, k, rank);
+          const int gfx11_buffer = variant != 3 ? 0 : use_k16 ? 3 : mom::amd::has_gfx11_large_vgpr_file(arch) ? 2 : 0;
           const std::string buffer_option = "-DPEARLHASH_GFX11_BUFFER=" + std::to_string(gfx11_buffer);
           // The unit-per-group gfx11 kernel loads A tiles ahead of their WMMAs where that is measured to pay.
-          const int gfx11_prefetch = gfx11_buffer == 3        ? 3
-                                     : gfx11_buffer != 2       ? 0
-                                     : prefetch_override >= 0 ? prefetch_override
-                                                              : mom::amd::pearlhash_gfx11_prefetch(arch);
+          const int gfx11_prefetch = gfx11_buffer == 3   ? 3
+                                     : gfx11_buffer != 2 ? 0
+                                                         : mom::amd::pearlhash_gfx11_prefetch(arch);
           const std::string prefetch_option = "-DPEARLHASH_GFX11_PREFETCH=" + std::to_string(gfx11_prefetch);
           // The dot4 body works per lane in 64-thread units, so it keeps the architecture's native wave size.
           const std::string variant_option =
@@ -175,10 +150,8 @@ struct PearlHashHipSearch {
                                    ec_option.c_str(),
                                    k_option.c_str(),
                                    rank_option.c_str(),
-                                   unroll_option.c_str(),
+                                   "-DPEARLHASH_K_UNROLL=1",
                                    rows_option.c_str(),
-                                   columns_option.c_str(),
-                                   lb_option.c_str(),
                                    buffer_option.c_str(),
                                    prefetch_option.c_str()};
           // Only gfx11 WMMA takes the buffer option and only a prefetching kernel the last one; other kernels keep
@@ -215,7 +188,7 @@ struct PearlHashHipSearch {
           compiled_rank = rank;
           wmma_threads = scalar_a ? tile_er * 32 : 256;
           units_per_block = scalar_a ? 1 : 4;
-          units_per_group = variant && gfx11_buffer < 2 ? 2 : 1;
+          units_per_group = variant && !gfx11_buffer ? 2 : 1;
           packed_k16 = gfx11_buffer == 3;
           group_columns = scalar_a ? 2 : 1;
           enabled = true;

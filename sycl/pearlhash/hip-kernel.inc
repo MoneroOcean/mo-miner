@@ -156,18 +156,10 @@ DEV void record_tile(uint32_t proof_row, uint32_t proof_col, const uint32_t tr_h
   }
 }
 
-// Launch shape. The host passes the A band height it slices launches by (PEARLHASH_CACHE_ROWS row groups) and may
-// pass test-only overrides of the band width and the occupancy hint; the defaults are the shipped shape.
+// The host slices launches by the same A band height in row groups.
 #ifndef PEARLHASH_CACHE_ROWS
 #define PEARLHASH_CACHE_ROWS (131072 / PEARLHASH_K < 16 ? 16 : 131072 / PEARLHASH_K > 64 ? 64 : 131072 / PEARLHASH_K)
 #endif
-#ifndef PEARLHASH_CACHE_COLUMNS
-#define PEARLHASH_CACHE_COLUMNS 8
-#endif
-#ifndef PEARLHASH_LB_WAVES
-#define PEARLHASH_LB_WAVES 0
-#endif
-
 // Map a wave index to its (ER*16)x(EC*16) output block. Grids that are multiples of the cache
 // block walk rows inside column bands for L2 reuse; others fall back to row-major order.
 DEV void wave_groups(uint32_t wave, int m, int n, int* row_group, int* col_group) {
@@ -175,7 +167,7 @@ DEV void wave_groups(uint32_t wave, int m, int n, int* row_group, int* col_group
   const int blocks_n = n / (16 * PEARLHASH_EC) + (n % (16 * PEARLHASH_EC) != 0);
   // By default a 24-MiB A band (192*K bytes per row group), with bounded B reuse/launch sizes.
   constexpr int cache_rows = PEARLHASH_CACHE_ROWS;
-  constexpr int cache_columns = PEARLHASH_CACHE_COLUMNS;
+  constexpr int cache_columns = 8;
   if (blocks_m % cache_rows == 0 && blocks_n % cache_columns == 0) {
     const int block_area = cache_rows * cache_columns;
     const uint32_t block = wave / (uint32_t)block_area;
@@ -218,10 +210,8 @@ DEV v4i pearlhash_gfx11_operand(const int8_t* group, uint32_t row, int phase) {
   return v4i{words[0], words[32], words[64], words[96]};
 }
 // PEARLHASH_GFX11_BUFFER (host-selected): 0 loads through per-tile 64-bit addresses and splits each 13x4 group over two
-// units; 1 loads through buffer resources (one per-lane 32-bit offset for every tile and K step, the tile and K offset
-// in an SGPR: 183 -> 142 VGPRs, 4 -> 5 waves per SIMD); 2 does that with one unit per group (half the A loads, 250
-// VGPRs at 3 waves, which needs the 1,536-entry VGPR file). Descriptor flags as on gfx12 (ROCm composable-kernel's
-// gfx11/gfx12 value); out-of-range offsets read zero. Mode 3 packs a whole K16 row for one vector load.
+// units. Mode 2 uses buffer resources and one unit per group on parts with a 1,536-entry VGPR file. Mode 3 packs
+// a whole K16 row for one vector load. Descriptor flags match gfx12 and out-of-range offsets read zero.
 #ifndef PEARLHASH_GFX11_BUFFER
 #define PEARLHASH_GFX11_BUFFER 0
 #endif
@@ -288,12 +278,7 @@ DEV __amdgpu_buffer_rsrc_t pearlhash_input_resource(const int8_t* base, int tile
 // rank checkpoint into the lane's own 52x4 proof transcript, then hash it in-kernel and publish
 // the winners. Every lane owns one proof, so no cross-lane reduction is needed; split kernels
 // (two units per block) only XOR their halves once through LDS.
-// A non-zero minimum-waves-per-EU hint makes the register allocator fit more resident waves (test-only override).
-#if PEARLHASH_LB_WAVES > 0
-extern "C" __global__ __launch_bounds__(256, PEARLHASH_LB_WAVES)
-#else
 extern "C" __global__ __launch_bounds__(256)
-#endif
 void pearlhash_wmma_hash_fused(const int8_t* A, const int8_t* B,
                                const uint8_t* key, const uint8_t* target,
                                PearlHashResult* result, uint32_t seed, int m, int n,
@@ -303,7 +288,7 @@ void pearlhash_wmma_hash_fused(const int8_t* A, const int8_t* B,
                 "PearlHash dimensions must be positive");
   static_assert(PEARLHASH_ER == 13 && PEARLHASH_EC == 4,
                 "the host opens 52x4 lane proofs over 13x4 tiles (kAmdLaneRows/kAmdLaneCols)");
-#define PEARLHASH_SPLIT (PEARLHASH_DOT4 || (PEARLHASH_GFX11 && PEARLHASH_GFX11_BUFFER < 2))
+#define PEARLHASH_SPLIT (PEARLHASH_DOT4 || (PEARLHASH_GFX11 && !PEARLHASH_GFX11_BUFFER))
 #if PEARLHASH_SPLIT
   // Two 64-lane units per 13x4 group: unit half h multiplies column tiles 2h and 2h+1, so a lane holds 104 accumulators
   // of its opening. The rolling transcript fold is linear over XOR, so the halves' transcripts XOR into the opening's.
@@ -422,7 +407,7 @@ void pearlhash_wmma_hash_fused(const int8_t* A, const int8_t* B,
 #endif
       }
       __builtin_amdgcn_sched_barrier(0);
-#if PEARLHASH_GFX11_BUFFER >= 2 && PEARLHASH_GFX11_PREFETCH
+#if PEARLHASH_GFX11_BUFFER && PEARLHASH_GFX11_PREFETCH
       // A tiles rotate through prefetch + 1 operands: tile i + prefetch loads while tile i multiplies, and slot
       // t % (prefetch + 1) holds tile t.
       constexpr int prefetch = PEARLHASH_GFX11_PREFETCH;
@@ -578,11 +563,7 @@ void pearlhash_wmma_hash_fused(const int8_t* A, const int8_t* B,
 typedef int a_line __attribute__((ext_vector_type(16), aligned(4)));
 typedef int b_run __attribute__((ext_vector_type(4), aligned(4)));   // 16 copied bytes: two columns of a tile piece
 typedef int b_words __attribute__((ext_vector_type(2), aligned(4))); // one column's two K words of a tile piece
-#if PEARLHASH_LB_WAVES > 0
-extern "C" __global__ __launch_bounds__(PEARLHASH_ER * 32, PEARLHASH_LB_WAVES)
-#else
 extern "C" __global__ __launch_bounds__(PEARLHASH_ER * 32)
-#endif
 void pearlhash_wmma_hash_fused(const int8_t* __restrict__ A, const int8_t* __restrict__ B,
                                const uint8_t* key, const uint8_t* target,
                                PearlHashResult* result, uint32_t seed, int m, int n,

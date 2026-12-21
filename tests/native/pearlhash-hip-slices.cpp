@@ -36,9 +36,6 @@
 #ifndef PEARLHASH_CACHE_ROWS
 #define PEARLHASH_CACHE_ROWS (131072 / PEARLHASH_K < 16 ? 16 : 131072 / PEARLHASH_K > 64 ? 64 : 131072 / PEARLHASH_K)
 #endif
-#ifndef PEARLHASH_CACHE_COLUMNS
-#define PEARLHASH_CACHE_COLUMNS 8
-#endif
 #include "matrix-offset.inc"
 #include "hip-wave-groups.inc"
 

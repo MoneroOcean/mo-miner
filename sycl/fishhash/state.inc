@@ -27,7 +27,6 @@ public:
   bool cache_built = false, dag_built = false;
   // A cached choice is unset (-1), scalar (0), or cooperative (1).
   int fishhashCooperative = -1, karlsenhashv2Cooperative = -1;
-  MomSyclRateWindow fishhashRate, karlsenhashv2Rate;
   std::mutex mutex;
   // Bind the fixed dataset and job buffers to a device with required USM support.
   explicit State(const std::string& dev_str)

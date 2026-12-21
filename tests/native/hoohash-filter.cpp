@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 
 namespace sycl {
@@ -64,10 +65,9 @@ int main(int argc, char** argv) {
     const uint32_t hash_mod = prepare_first(blob, nonce, first);
     // The digest must depend neither on the runs per round nor on how a run's steps are issued.
     for (uint32_t runs = 1; runs <= 2; ++runs)
-      for (unsigned form = PHASED_RUN_LOOP; form <= PHASED_RUN_PRELOADED; ++form) {
-        const auto filter = form == PHASED_RUN_LOOP       ? filter_phased<PHASED_RUN_LOOP>
-                            : form == PHASED_RUN_UNROLLED ? filter_phased<PHASED_RUN_UNROLLED>
-                                                          : filter_phased<PHASED_RUN_PRELOADED>;
+      for (unsigned form : {PHASED_RUN_LOOP, PHASED_RUN_PRELOADED}) {
+        const auto filter =
+            form == PHASED_RUN_LOOP ? filter_phased<PHASED_RUN_LOOP> : filter_phased<PHASED_RUN_PRELOADED>;
         filter(first, hash_mod, nonce, matrix.get(), scaled.get(), exp_table.get(), sin2_table.get(), runs, out);
         if (!std::memcmp(canonical, out, 32)) continue;
         ++differing;
@@ -76,6 +76,6 @@ int main(int argc, char** argv) {
       }
   }
   std::printf("%llu of %llu filter digests differ from canonical math\n", differing,
-              6 * static_cast<unsigned long long>(count));
+              4 * static_cast<unsigned long long>(count));
   return differing ? 1 : 0;
 }

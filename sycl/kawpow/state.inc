@@ -299,16 +299,11 @@ public:
               kawpow_emit_shape(build_regs, build_cnt_cache, build_cnt_math) + kawpow_named_jit_wrapper(kernel_name);
           auto kb_src =
               syclex::create_kernel_bundle_from_source(queue.get_context(), syclex::source_language::sycl, src);
-          // Diagnostic: MOM_KAWPOW_JIT_OPTS passes extra kernel_compiler build options.
-          const char* const jit_opts = std::getenv("MOM_KAWPOW_JIT_OPTS");
           // Build for THIS device explicitly: without the device list the kernel_compiler targets a
           // generic nvptx default (sm_75 -> CUDA_ERROR_NO_BINARY on newer GPUs / needs sm_75 libdevice).
           // Passing the device makes it compile for the device's actual arch (e.g. sm_89 on an L4).
           const std::vector<sycl::device> jit_devs{device};
-          auto exe =
-              (jit_opts && *jit_opts)
-                  ? syclex::build(kb_src, jit_devs, syclex::properties{syclex::build_options{std::string(jit_opts)}})
-                  : syclex::build(kb_src, jit_devs);
+          auto exe = syclex::build(kb_src, jit_devs);
           cuda_use_jit.store(1);
           return std::make_unique<sycl::kernel_bundle<sycl::bundle_state::executable>>(std::move(exe));
         } catch (const std::exception& e) {

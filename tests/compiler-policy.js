@@ -4520,9 +4520,6 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
           fs.readFileSync(path.join(root, "octopus/device.inc"), "utf8"), "static int octopus_hip_kernel("));
         fs.writeFileSync(path.join(fixture, "compile.inc"), "namespace mom {\n" +
         extractCppBlock(header, "inline std::vector<char> compileHipKernel(") + "}\n");
-        // PearlHash's test-only launch-shape overrides parse their values with the production helper.
-        fs.writeFileSync(path.join(fixture, "env-parse.inc"), extractCppBlock(
-          fs.readFileSync(path.join(root, "lib-internal.h"), "utf8"), "inline bool mom_parse_env_ulong("));
         for (const algorithm of [ "octopus", "walahash" ]) {
           const caller = fs.readFileSync(path.join(root, algorithm, "amd-wmma.inc"), "utf8");
           const start = caller.indexOf("struct ");
@@ -6540,7 +6537,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       // kernel itself. The mutations prove the oracle sees each part of the work split.
       const preludeStart = source.indexOf("#ifndef PEARLHASH_ER");
       const preludeEnd = source.indexOf("#if defined(__gfx1100__)");
-      const kernelStart = source.indexOf("#if PEARLHASH_LB_WAVES > 0", source.indexOf("typedef int b_words"));
+      const kernelStart = source.indexOf('extern "C" __global__ __launch_bounds__(PEARLHASH_ER * 32)');
       const kernelEnd = source.indexOf("\n#endif\n#endif", kernelStart);
       assert.ok(preludeStart >= 0 && preludeEnd > preludeStart && kernelStart >= 0 && kernelEnd > kernelStart);
       const kernel = source.slice(kernelStart, kernelEnd) + "\n";
@@ -7466,7 +7463,6 @@ int event::queries = 0;
 }
 constexpr unsigned COMPUTE_THREADS = 1;
 static uint64_t mom_now_us() { return 0; }
-static uint32_t c29_profile_limit() { return UINT32_MAX; }
 static uint32_t c29_seed_local_size() { return 64; }
 static uint32_t c29_seed_blocks_per_item() { return 4; }
 ${modeEnum};

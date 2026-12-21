@@ -200,7 +200,7 @@ struct OctopusAmdWmma {
 
 #include "gemm-context.inc"
 static sycl::event octopus_amd_walk(sycl::queue&, OctopusAmdWmma& wmma, const uint8_t*, const uint32_t*, const int8_t*,
-                                    int32_t*, uint64_t, uint32_t, const uint8_t*, void*, bool, bool&) {
+                                    int32_t*, uint64_t, uint32_t, const uint8_t*, void*, bool) {
   ++counts.walk;
   require(b_toom == wmma.walk_toom, "persistent walk received the wrong B encoding");
   return {};

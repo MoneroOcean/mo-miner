@@ -258,14 +258,6 @@ static int searchFixedDag(const uint8_t* input, unsigned input_size, uint8_t* ou
     sycl_wait_and_throw(search(cooperative, intensity, is_test), state.device);
   }
 
-  // Diagnostic: log the mining hashrate per device.
-  static const bool perf_log = mom_env_flag(Karlsen ? "MOM_KARLSEN_PERF" : "MOM_FISHHASH_PERF").value_or(false);
-  if (perf_log && !is_test) {
-    auto& window = Karlsen ? state.karlsenhashv2Rate : state.fishhashRate;
-    window.record(intensity, [&](double hashesPerSecond, double) {
-      std::fprintf(stderr, "[%s] %.2f MH/s (%s)\n", algorithm, hashesPerSecond / 1e6, dev_str.c_str());
-    });
-  }
   return mom_take_pow_hits(*result, output, pnonce);
 }
 

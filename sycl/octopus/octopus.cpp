@@ -127,9 +127,7 @@ int octopus(unsigned, uint32_t height, const uint8_t* input, unsigned input_size
     std::memset(state.result, 0, sizeof(*state.result));
     const FastModData cache_mod = make_fast_mod_data(state.cache_nodes);
     const FastModData page_mod = make_fast_mod_data(dataset_size(state.epoch) / 256);
-    // MOM_OCTOPUS_SCALAR keeps the original one-nonce/full-DAG kernel available
-    // as a correctness oracle while the default path uses the cooperative kernel;
-    // MOM_OCTOPUS_BATCHED selects the batched kernel instead.
+    // MOM_OCTOPUS_SCALAR keeps the original one-nonce kernel available as a correctness oracle.
     const bool scalar = mom_env_flag("MOM_OCTOPUS_SCALAR").value_or(false);
 #if !defined(MOM_SYCL_PORTABLE_OPENCL)
     const auto subgroup_sizes = state.device.get_info<sycl::info::device::sub_group_sizes>();
@@ -173,7 +171,7 @@ int octopus(unsigned, uint32_t height, const uint8_t* input, unsigned input_size
                                                 start_nonce, intensity, state.target, state.result, is_test),
                             state.device);
 #if !defined(MOM_SYCL_PORTABLE_OPENCL)
-      } else if (!mom_env_flag("MOM_OCTOPUS_BATCHED").value_or(false) && subgroup_32) {
+      } else if (subgroup_32) {
         sycl_wait_and_throw(search_cooperative(state.queue, state.header, state.dag, page_mod, state.points,
                                                start_nonce, intensity, state.target, state.result, is_test),
                             state.device);

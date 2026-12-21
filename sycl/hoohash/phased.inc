@@ -130,10 +130,8 @@ inline uint64_t phased_term(PhasedArgument argument, uint32_t nibble, const Phas
   return static_cast<uint64_t>(term * 0x1p40f) << 14;
 }
 
-// How a run's linear steps are issued. LOOP stops at the first step that needs the nonlinear term. UNROLLED predicates
-// sixteen steps on the same condition, so the run's coefficient loads issue together; PRELOADED also loads all sixteen
-// before the first step, holding them in registers. The three give the same product.
-enum PhasedRunForm : unsigned { PHASED_RUN_LOOP = 0, PHASED_RUN_UNROLLED = 1, PHASED_RUN_PRELOADED = 2 };
+// Keep the architecture selector's values. PRELOADED reads all sixteen coefficients before the first step.
+enum PhasedRunForm : unsigned { PHASED_RUN_LOOP = 0, PHASED_RUN_PRELOADED = 2 };
 // The run's sixteen steps have a constant count, so the hint always fully unrolls them; the host test builds with GCC.
 #if defined(__clang__)
 #define MOM_PHASED_UNROLL _Pragma("unroll")
@@ -197,16 +195,14 @@ inline __attribute__((always_inline)) void filter_phased(const uint8_t first[32]
         // element 4111, inside the spare entries; a finished lane reads the first sixteen.
         const uint64_t* const coefficients = scaled + (steps ? cursor : 0);
         uint64_t preloaded[PHASED_WINDOW];
-        if constexpr (RunForm == PHASED_RUN_PRELOADED) {
-          MOM_PHASED_UNROLL
-          for (unsigned j = 0; j < PHASED_WINDOW; ++j) preloaded[j] = coefficients[j];
-        }
+        MOM_PHASED_UNROLL
+        for (unsigned j = 0; j < PHASED_WINDOW; ++j) preloaded[j] = coefficients[j];
         bool live = true;
         MOM_PHASED_UNROLL
         for (unsigned j = 0; j < PHASED_WINDOW; ++j) {
           live = live && j < steps && !(complex_branch && nibble);
           if (live) {
-            product += (RunForm == PHASED_RUN_PRELOADED ? preloaded[j] : coefficients[j]) * nibble;
+            product += preloaded[j] * nibble;
             advance();
           }
         }

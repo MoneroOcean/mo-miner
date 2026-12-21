@@ -150,7 +150,7 @@ constexpr bool prefers_zhash_parent_bin_records(std::string_view architecture) {
 // HooHash's linear runs (PhasedRunForm in sycl/hoohash/phased.inc): Navi 21 loads a run's sixteen coefficients before
 // its first step instead of waiting out one load per step. W6800 release, ABBA then BAAB: 19.52 -> 21.90 MH/s
 // (+12.2 %, 62 -> 84 VGPRs, occupancy 16 -> 10); the unrolled run with its loads in the steps (form 1) 21.24 MH/s.
-// Other targets keep the loop (unmeasured); MOM_HOOHASH_RUN_FORM selects a form for measuring them.
+// Other targets keep the loop.
 constexpr unsigned hoohash_run_form(std::string_view architecture) {
   return base_architecture(architecture) == "gfx1030" ? 2u : 0u;
 }

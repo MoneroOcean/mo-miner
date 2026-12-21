@@ -414,7 +414,6 @@ struct NativeGemmContext {
 #endif
 #if defined(MOM_SYCL_HAS_HIP)
   OctopusAmdWmma wmma;
-  bool logged = false;
 
   // Initialize the selected native GEMM resources; unsupported hardware leaves the portable path available.
   bool ensure(sycl::queue& queue) { return wmma.ensure(queue, NativeM); }
@@ -1032,7 +1031,7 @@ static sycl::event native_gemm(sycl::queue& queue, NativeGemmContext& context, c
                                const int8_t* const b, NativeProduct* const products,
                                [[maybe_unused]] const unsigned groups = NativeGroups) {
 #if defined(MOM_SYCL_HAS_HIP)
-  return octopus_amd_gemm(queue, context.wmma, a, b, products, context.logged);
+  return octopus_amd_gemm(queue, context.wmma, a, b, products);
 #elif defined(OCTOPUS_ESIMD)
   context.dpas_width = mom::intel_matrix::dpas_width(queue.get_device());
   if (octopus_b_halves(queue.get_device())) {
@@ -1509,11 +1508,6 @@ inline unsigned native_groups([[maybe_unused]] const sycl::device& device, [[may
   return NativeGroups;
 #else
   if (!mom_is_cuda(device)) return NativeGroups;
-  // Diagnostic: MOM_OCTOPUS_NATIVE_GROUPS pins the launch size (a multiple of the 64-row GEMM block up to the buffer).
-  unsigned long pinned = 0;
-  if (mom_parse_env_ulong("MOM_OCTOPUS_NATIVE_GROUPS", pinned) && pinned >= NativeBlock && pinned <= NativeGroups &&
-      pinned % NativeBlock == 0)
-    return static_cast<unsigned>(pinned);
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   // The SM 6.1 DP4A route runs one slot, so its GEMM grid sizes the launch instead: each 64 groups are NativeN / 64
   // blocks, NativeDp4aResidentPerSm of them resident per SM. Launch the most 64-group rows one wave holds, at least
@@ -1551,11 +1545,6 @@ class OctopusSyclNativeSearch {
   std::pair<uint64_t, unsigned> b_version_{~uint64_t(0), 0u}; // points, layout: bit 0 Toom-3 planes, bit 1 split columns
   bool ready_ = false;
   unsigned groups_ = NativeGroups, slot_count_ = NativeSlots;
-#if defined(OCTOPUS_ESIMD)
-  // Diagnostic: report per-stage native search timings.
-  const bool profile_ = mom_env_flag("MOM_OCTOPUS_PROFILE").value_or(false);
-  unsigned profile_reports_ = 0;
-#endif
 
   // Initialize the selected native GEMM resources; unsupported hardware leaves the portable path available.
   bool ensure(sycl::queue& base) {
@@ -1572,14 +1561,6 @@ class OctopusSyclNativeSearch {
 #endif
     try {
       for (Slot& slot : slots_) {
-#if defined(OCTOPUS_ESIMD)
-        if (profile_) {
-          slot.queue = std::make_unique<sycl::queue>(
-              base.get_context(), base.get_device(),
-              sycl::property_list{sycl::property::queue::in_order{}, sycl::property::queue::enable_profiling{}});
-          continue;
-        }
-#endif
         slot.queue = std::make_unique<sycl::queue>(base.get_context(), base.get_device(),
                                                    sycl::property_list{sycl::property::queue::in_order{}});
       }
@@ -1668,9 +1649,9 @@ public:
     const bool persistent = walk && gemm_.wmma.ensure_walk(page_mod.divisor);
     prepare_b(base, points, points_version, persistent && gemm_.wmma.walk_toom, persistent && gemm_.wmma.walk_split);
     if (persistent) {
-      sycl_wait_and_throw(octopus_amd_walk(base, gemm_.wmma, header, dag, b_, walk_c_, start, search_count, target,
-                                           result, is_test, gemm_.logged),
-                          base.get_device());
+      sycl_wait_and_throw(
+          octopus_amd_walk(base, gemm_.wmma, header, dag, b_, walk_c_, start, search_count, target, result, is_test),
+          base.get_device());
       return true;
     }
 #else
@@ -1693,8 +1674,6 @@ public:
     // Every Intel ESIMD device takes the ESIMD make_a (A770 22.2 -> 1.86 ms per 4M nonces; B580 Linux +0.8 %);
     // MOM_OCTOPUS_ESIMD_MAKE_A=0 restores the per-lane kernel.
     static const bool esimd_make_a = mom_env_flag("MOM_OCTOPUS_ESIMD_MAKE_A").value_or(true);
-    const bool collect_profile = profile_ && profile_reports_ < 8;
-    std::vector<std::array<sycl::event, 3>> profile_events;
 #elif defined(MOM_SYCL_ADAPTIVECPP_CUDA)
     const auto finish = gemm_.coalesced_walk ? native_finish<FinishWalk::Pair> : native_finish<FinishWalk::Default>;
 #elif defined(MOM_SYCL_HAS_CUDA)
@@ -1710,15 +1689,15 @@ public:
       const unsigned capacity = groups_ * NativeSubgroup - static_cast<unsigned>(batch_start & 31ULL);
       const unsigned chunk = std::min(search_count - offset, capacity);
 #if defined(OCTOPUS_ESIMD)
-      const sycl::event make_a = esimd_make_a ? native_make_a_esimd(*slot.queue, header, batch_start, slot.a)
-                                              : native_make_a(*slot.queue, header, batch_start, slot.a);
-      const sycl::event gemm = native_gemm(*slot.queue, gemm_, slot.a, b_, slot.products);
+      // Keep both events alive until the in-order slot has accepted its finish kernel.
+      [[maybe_unused]] const auto make_a = esimd_make_a ? native_make_a_esimd(*slot.queue, header, batch_start, slot.a)
+                                                        : native_make_a(*slot.queue, header, batch_start, slot.a);
+      [[maybe_unused]] const auto gemm = native_gemm(*slot.queue, gemm_, slot.a, b_, slot.products);
       const auto finish = alchemist               ? native_finish_esimd<1>
                           : gemm_.dpas_width == 8 ? native_finish_esimd<2>
                                                   : native_finish_esimd<4>;
       completed[slot_index] =
           finish(*slot.queue, header, dag, page_mod, slot.products, batch_start, chunk, target, result, is_test);
-      if (collect_profile) profile_events.push_back({make_a, gemm, completed[slot_index]});
 #else
       native_make_a(*slot.queue, header, batch_start, slot.a, groups_);
       native_gemm(*slot.queue, gemm_, slot.a, b_, slot.products, groups_);
@@ -1730,25 +1709,6 @@ public:
     }
     const unsigned active_slots = std::min<unsigned>(chunk_index, slot_count_);
     for (unsigned slot = 0; slot < active_slots; ++slot) sycl_wait_and_throw(completed[slot], base.get_device());
-#if defined(OCTOPUS_ESIMD)
-    if (collect_profile) {
-      ++profile_reports_;
-      try {
-        std::array<double, 3> elapsed{};
-        for (const auto& batch : profile_events) {
-          for (unsigned stage = 0; stage < elapsed.size(); ++stage) {
-            const uint64_t begin = batch[stage].get_profiling_info<sycl::info::event_profiling::command_start>();
-            const uint64_t end = batch[stage].get_profiling_info<sycl::info::event_profiling::command_end>();
-            elapsed[stage] += static_cast<double>(end - begin) / 1.0e6;
-          }
-        }
-        std::fprintf(stderr,
-                     "Octopus ESIMD fused profile make_a_ms=%.3f gemm_ms=%.3f "
-                     "finish_ms=%.3f batches=%zu\n",
-                     elapsed[0], elapsed[1], elapsed[2], profile_events.size());
-      } catch (...) { std::fprintf(stderr, "Octopus ESIMD profile unavailable\n"); }
-    }
-#endif
     return true;
   } catch (...) {
     // Slot queues are not tracked by base. Retire every producer before another job can reuse
