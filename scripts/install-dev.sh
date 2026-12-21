@@ -15,7 +15,7 @@ DPCPP_RELEASE=${MOM_DPCPP_RELEASE-nightly-2026-07-11}
 DPCPP_ASSET=${MOM_DPCPP_ASSET-sycl_linux.tar.gz}
 DPCPP_SHA256=${MOM_DPCPP_SHA256-7b2e774121370132f930db508196c5c4abdc6c7763867c9da26f54e5145b881c}
 ADAPTIVECPP_COMMIT=${MOM_ADAPTIVECPP_COMMIT-da2463e45aa90aa36306c45abcfc05b87de51bc6}
-CUDA_VERSION=${MOM_CUDA_VERSION-12-6}
+CUDA_VERSION=${MOM_CUDA_VERSION-12-9}
 ROCM_VERSION=${MOM_ROCM_VERSION-7.1.1}
 LLVM_VERSION=${MOM_LLVM_VERSION-21}
 # Pin direct toolchain payloads and repository trust roots; package managers verify the payloads
@@ -285,7 +285,7 @@ install_cuda() {
   local cuda_dir="/usr/local/cuda-${CUDA_VERSION/-/.}"
   if ! cuda_payload_ready "$cuda_dir"; then
     # NVIDIA does not always publish a repository for a brand-new Ubuntu release immediately. The
-    # CUDA 12.6 Ubuntu-24.04 SDK is glibc-compatible on 26.04 and contains no display driver packages.
+    # CUDA 12.9 Ubuntu-24.04 SDK is glibc-compatible on 26.04 and contains no display driver packages.
     local repo_os=ubuntu2404 keyring="$WORKSPACE/cuda-keyring.deb"
     curl -fsSL --retry 5 \
       "https://developer.download.nvidia.com/compute/cuda/repos/${repo_os}/x86_64/cuda-keyring_1.1-1_all.deb" \

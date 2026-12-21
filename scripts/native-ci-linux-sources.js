@@ -170,7 +170,7 @@ function linuxSourceStatePaths(paths, environment = process.env) {
     incomingTar: path.join(paths.runnerTemp, "incoming", path.basename(sourceTar)) };
 }
 
-/** Same-run DPC++23/CUDA 12.6 input handoff. The source tar is independently re-admitted;
+/** Same-run DPC++23/CUDA 12.9 input handoff. The source tar is independently re-admitted;
  * only the pinned compiler SDK and the small CUDA configure/header/device-resource closure are retained.
  * @param {Pick<ReturnType<typeof ciPaths>, "suffix" | "runnerTemp">} paths @param {NodeJS.ProcessEnv} [environment] */
 function dpcppCudaInputsStatePaths(paths, environment = process.env) {
@@ -571,7 +571,7 @@ function provisionOneApi(paths, workspace = "/var/tmp/mom-dev-native-llvm21-" + 
 function provisionDpcppCudaInputs(paths, workspace, budgetMs = 40 * 60 * 1000) {
   const installer = path.join(repo, "scripts/install-dev.sh");
   if (!Number.isInteger(budgetMs) || budgetMs < 1 || budgetMs > 45 * 60 * 1000 ||
-      [ "/opt/dpcpp", "/usr/local/cuda-12.6", "/usr/local/cuda" ].some(file => fs.lstatSync(file, { throwIfNoEntry: false }))) {
+      [ "/opt/dpcpp", "/usr/local/cuda-12.9", "/usr/local/cuda" ].some(file => fs.lstatSync(file, { throwIfNoEntry: false }))) {
     throw new Error("DPC++/CUDA provisioning needs fresh install roots and a bounded budget");
   }
   const deadline = Date.now() + budgetMs;
@@ -625,7 +625,7 @@ function buildDpcppCudaInputs(paths) {
   const workspace = "/var/tmp/mom-dev-native-dpcpp-cuda-" + paths.suffix;
   if (fs.lstatSync(workspace, { throwIfNoEntry: false })) { throw new Error("DPC++/CUDA installer workspace already exists"); }
   provisionDpcppCudaInputs(paths, workspace);
-  stageDpcppCudaInputs(state, { dpcpp: "/opt/dpcpp", cuda: "/usr/local/cuda-12.6" },
+  stageDpcppCudaInputs(state, { dpcpp: "/opt/dpcpp", cuda: "/usr/local/cuda-12.9" },
     { kind: "source-tar", sha256: sourceTarSha256 }, paths.env);
   packState(state.sdkTar, temp, [ state.name ]); listState(state.sdkTar, [ state.name ]);
   const outputs = { bundle_sha256: fileHash(state.sdkTar), manifest_sha256: fileHash(state.manifest) };

@@ -1,7 +1,7 @@
 "use strict";
 
 const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto"), test = require("node:test"), assert = require("node:assert/strict");
-const { dpcppGpuFlags, dpcppUniquePrefixFlags, dpcppSourceFlags, dpcppDeviceLinkFlags, syclSources, portableOpenclTranslatorFlags, combinedGpuTargets } = require("../scripts/native-gpu-build");
+const { dpcppGpuFlags, dpcppCudaPtxFlags, dpcppUniquePrefixFlags, dpcppSourceFlags, dpcppDeviceLinkFlags, syclSources, portableOpenclTranslatorFlags, combinedGpuTargets } = require("../scripts/native-gpu-build");
 const { spawnSync } = require("node:child_process");
 const { runInNewContext } = require("node:vm");
 const { buildInputs, oneapiCompilerPath, admitOneapiCompiler, verifyOneapiCompiler, sourceCompiler, deviceLinkArgs, cudaDeviceLinkSetup,
@@ -617,6 +617,31 @@ test.describe("Native DPC++ device-image link policy", () => {
     assert.ok(args.includes("-fPIC")); // The generated wrapper must link into a hardened PIE too.
     assert.ok(args.includes("-fsycl-device-code-split=per_kernel")); assert.ok(args.includes("-ffp-contract=off"));
     assert.ok(args.includes("-O3")); assert.doesNotMatch(args.join(" "), /embed-ir|(?:^| )-D/);
+  });
+  test("every DPC++ CUDA compile and device link keeps the embedded PTX ISA flag", () => {
+    assert.deepEqual([ ...dpcppCudaPtxFlags ], [ "--cuda-feature=+ptx85" ]);
+    const objects = [ path.resolve("/build/1.o") ], output = path.resolve("/build/device.o");
+    const cudaLink = deviceLinkArgs(gyp, path.resolve("/cuda"), objects, output), spirLink = deviceLinkArgs(gyp, undefined, objects, output, "oneapi");
+    for (const flag of dpcppCudaPtxFlags) { assert.ok(cudaLink.includes(flag), flag); assert.ok(!spirLink.includes(flag), flag); }
+    const read = (/** @type {string} */ file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8"),
+      count = (/** @type {string} */ text, /** @type {RegExp} */ pattern) => text.match(pattern)?.length || 0;
+    // Linux release compile and device link: every --cuda-path carries the flags.
+    const linux = read("scripts/build-native-gpu.js");
+    assert.equal(count(linux, /`--cuda-path=\$\{cuda\}`, \.\.\.dpcppCudaPtxFlags/g), 2);
+    assert.equal(count(linux, /`--cuda-path=\$\{cuda\}`/g), 2);
+    // Linux dev wrapper: the same flags on its compile and link for nvidia targets.
+    const combined = read("scripts/cxx-combined.sh");
+    assert.ok(combined.includes(`*,nvidia_gpu_*) cuda_ptx_args=(${dpcppCudaPtxFlags.join(" ")}) ;;`));
+    assert.equal(count(combined, /"\$\{cuda_ptx_args\[@\]\}"/g), 2);
+    // Windows dev build: reads the flags from native-gpu-build.js and passes them to the nvptx compile and the link.
+    const windows = read("scripts/build-sycl-cuda-win.ps1");
+    assert.equal(count(windows, /-fsycl-targets=\$targets"\) \+ \$cudaPtxArgs \+/g), 2);
+    assert.equal(count(windows, /-fsycl-targets=\$targets"/g), 2);
+    const reader = windows.match(/\$cudaPtxArgs = @\(& node -e '([^']+)'/)?.[1];
+    assert.ok(reader);
+    const result = spawnSync(process.execPath, [ "-e", reader, path.join(__dirname, "../scripts/native-gpu-build.js") ], { encoding: "utf8", timeout: 10000 });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.stdout.split("\n").filter(Boolean), [ ...dpcppCudaPtxFlags ]);
   });
   test("device objects cannot be duplicated or reinterpreted as relative compiler options", () => {
     const object = path.resolve("/build/1.o");

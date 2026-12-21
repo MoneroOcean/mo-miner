@@ -3,7 +3,7 @@ const test = require("node:test"), assert = require("node:assert/strict"), fs = 
   vm = require("node:vm");
 const { pins, archiveNames, hsakmtInstallArchiveName, xxdPin, validateConfig, rocmHostPlan, hostEnvironment, withPrivateBuildDirectories,
   parsePackageOrigin, compileDepfiles, readCompileDatabase, useStableHipPchStdin, patchExportedHipPchScript,
-  useExplicitRocrDeviceLibPath, patchExportedRocrDeviceLibPath, buildRocmHostRuntime } =
+  useExplicitRocrDeviceLibPath, patchExportedRocrDeviceLibPath, useCoalescedRocrAsyncEvents, patchExportedRocrAsyncEvents, buildRocmHostRuntime } =
   require("../scripts/build-native-rocm-host-runtime");
 const { prepareRocmHostAdmission } = require("../scripts/native-ci-linux-rocm");
 const { tempDir } = require("./common/temp-dir");
@@ -168,6 +168,26 @@ test.describe("Native original ROCm host-runtime recipe",
       fs.mkdirSync(path.dirname(cmake), { recursive: true }); fs.writeFileSync(cmake, "unrecognized upstream source\n");
       assert.throws(() => patchExportedRocrDeviceLibPath(root), /Pinned exported ROCr image-kernel CMake source changed/);
       assert.equal(fs.readFileSync(cmake, "utf8"), "unrecognized upstream source\n");
+    });
+    test("ROCr async event loop coalesces adjacent events before assigning KFD ages", t => {
+      const source = [
+        "      if (hsa_events.size() <= unique_evts) {",
+        "        hsa_events.resize(unique_evts + 10);",
+        "      }",
+        "    HsaEvent** end = std::unique(&hsa_events[0], &hsa_events[0] + unique_evts);",
+        "    unique_evts = uint32_t(end - &hsa_events[0]);",
+        "    HSAKMT_CALL(hsaKmtWaitOnMultipleEvents_Ext(&hsa_events[0], unique_evts, false, wait_ms, &event_age[0]));",
+        "",
+      ].join("\n");
+      const patched = useCoalescedRocrAsyncEvents(source);
+      assert.ok(patched.includes("if (unique_evts && hsa_events[unique_evts - 1] == hsa_event) return true;"));
+      assert.ok(!patched.includes("std::unique(&hsa_events[0]"));
+      assert.throws(() => useCoalescedRocrAsyncEvents(source.replace("std::unique", "std::remove")), /Unexpected ROCr wait list construction/);
+      const root = tempDir(t, "mom-rocm-host-async-patch-");
+      const runtime = path.join(root, "runtime/hsa-runtime/core/runtime/runtime.cpp");
+      fs.mkdirSync(path.dirname(runtime), { recursive: true }); fs.writeFileSync(runtime, "unrecognized upstream source\n");
+      assert.throws(() => patchExportedRocrAsyncEvents(root), /Pinned exported ROCr async event loop changed/);
+      assert.equal(fs.readFileSync(runtime, "utf8"), "unrecognized upstream source\n");
     });
     test("COMGR 3.0 fallback searches the selected build prefix before coinstalled ROCm", () => {
       const p = rocmHostPlan(config(), "/output", 2, sdkRoots);

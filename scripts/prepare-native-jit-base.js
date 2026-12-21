@@ -21,7 +21,7 @@ const REQUIRED = Object.freeze({
   spirv64: { virtual: "lib/clang/23/lib/nvptx64-nvidia-cuda/libspirv.l64.signed_char.bc",
     source: "lib/clang/23/lib/nvptx64-nvidia-cuda/libspirv.l64.signed_char.bc", sha256: "132ba9b7a41fe158528400e636f9be6ba66779c35712a2296679fd096c43ba83" },
   libdevice: { virtual: "cuda/nvvm/libdevice/libdevice.10.bc", source: "nvvm/libdevice/libdevice.10.bc",
-    sha256: "8c593e48547f85458b6bfbed93a2e6b05484644ccc6b429bb0d8424e06a68b6c" },
+    sha256: "9e84b504f25d26ec775ef91f7122e68dac77fa1f776f1044128f5028356265d8" },
 });
 const RECIPE_FILES = [ "scripts/prepare-native-jit-base.js", "scripts/prepare-native-sdk-sources.js", "scripts/native-dpcpp-pins.js",
   "scripts/build-source-inputs.js", "scripts/build-environment.js", "scripts/build-native-release.js", "scripts/native-jit-headers.js", "scripts/native-jit-sdk.js",

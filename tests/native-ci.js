@@ -843,7 +843,7 @@ setInterval(() => {}, 1000);
       cudaInputs = { cuda: { root: state.cudaInputs.cudaRoot, headers: { files: cudaHeaders }, staticRuntime: {
         cudart: { path: path.join(state.cudaInputs.cudaRoot, "lib64/libcudart_static.a"), sha256: hash },
         culibos: { path: path.join(state.cudaInputs.cudaRoot, "lib64/libculibos.a"), sha256: "b".repeat(64) }}}},
-      sdk = { libraries: [], backend: "cuda-hip", cudaVersion: 12060, source: state.acpp.preparedCheckout, build: path.join(state.sdkRoot, "build"), cxx: deviceCxx,
+      sdk = { libraries: [], backend: "cuda-hip", cudaVersion: 12090, source: state.acpp.preparedCheckout, build: path.join(state.sdkRoot, "build"), cxx: deviceCxx,
         comgr: { receipt: state.comgrReceipt, roots: { llvm: state.llvmSdk, lld: state.llvmSdk, device: state.deviceRoot }},
         openmp: { archive: state.openmpLibrary }, files: { [cudaInputs.cuda.staticRuntime.cudart.path]: hash,
           [cudaInputs.cuda.staticRuntime.culibos.path]: "b".repeat(64) }},
@@ -1068,13 +1068,13 @@ test.describe("Native prerequisite provenance and transport", () => {
     fs.mkdirSync(path.join(state.cudaRoot, "lib64"), { recursive: true });
     fs.writeFileSync(path.join(state.cudaRoot, "lib64/libcudart.so"), "synthetic link input\n");
     const nvcc = path.join(state.cudaRoot, "bin/nvcc"), nvccScript = "#!/bin/sh\n" +
-      "if [ \"$1\" = \"--version\" ]; then\n  printf '%s\\n' 'Cuda compilation tools, release 12.6, V12.6.85'\n" +
+      "if [ \"$1\" = \"--version\" ]; then\n  printf '%s\\n' 'Cuda compilation tools, release 12.9, V12.9.86'\n" +
       "elif [ \"$1\" = \"-v\" ] && [ \"$2\" = \"__cmake_determine_cuda\" ]; then\n  printf '#$ TOP=%s\\n' '" + state.cudaRoot + "'\n" +
       "else exit 2; fi\n";
     fs.writeFileSync(nvcc, nvccScript, { mode: 0o755 }); fs.chmodSync(nvcc, 0o755);
     const evidence = probeCudaToolkit(state, { env: { PATH: "/usr/bin:/bin", HOME: runnerTemp, LC_ALL: "C" }});
     assert.ok(typeof evidence.result.toolkitVersion === "string");
-    assert.match(evidence.result.toolkitVersion, /^12\.6\./);
+    assert.match(evidence.result.toolkitVersion, /^12\.9\./);
     assert.equal(evidence.result.cudart, path.join(state.cudaRoot, "lib64/libcudart.so"));
     assert.equal(evidence.result.importedCudart, evidence.result.cudart);
     assert.ok(typeof evidence.result.includeDirectories === "string");
@@ -1084,7 +1084,7 @@ test.describe("Native prerequisite provenance and transport", () => {
 
   test("NVCC toolkit metadata accepts only its expected sentinel failure at the selected root", () => {
     const root = path.resolve(os.tmpdir(), "mom-native-ci-cuda-toolkit"), version = { status: 0, signal: null,
-        stdout: "Cuda compilation tools, release 12.6, V12.6.85\n", stderr: "" },
+        stdout: "Cuda compilation tools, release 12.9, V12.9.86\n", stderr: "" },
       probe = { status: 1, signal: null, stdout: "", stderr: "#$ TOP=" + path.join(root, "bin", "..") +
         "\nnvcc fatal   : Don't know what to do with '__cmake_determine_cuda'\n" };
     assert.equal(cudaToolkitProbeRoot(version, probe, root), root);
@@ -1132,7 +1132,7 @@ test.describe("Native prerequisite provenance and transport", () => {
     assert.equal(fs.readFileSync(file, "utf8"), "source tar fixture\n", "rejections leave inputs unchanged");
   });
 
-  test("synthetic DPC++23/CUDA 12.6 handoff manifest is run-scoped and hash-bound", { skip: process.platform !== "linux" }, t => {
+  test("synthetic DPC++23/CUDA 12.9 handoff manifest is run-scoped and hash-bound", { skip: process.platform !== "linux" }, t => {
     const runnerTemp = tempDir(t, "mom-native-ci-dpcpp-inputs-");
     const suffix = process.pid + "-fixture", paths = { suffix, runnerTemp: fs.realpathSync(runnerTemp) },
       environment = { MOM_NATIVE_LINUX_SOURCES_DIR: "/tmp/mom-native-linux-source-prerequisites-" + suffix,
@@ -1161,19 +1161,19 @@ test.describe("Native prerequisite provenance and transport", () => {
     put(state.cudaRoot, "bin/nvcc", "nvcc\n", 0o755); put(state.cudaRoot, "bin/ptxas", "ptxas\n", 0o755);
     put(state.cudaRoot, "bin/fatbinary", "fatbinary\n", 0o755);
     put(state.cudaRoot, "bin/nvcc.profile", "TOP = $(_HERE_)/..\n");
-    put(state.cudaRoot, "include/cuda.h", "#define CUDA_VERSION 12060\n");
+    put(state.cudaRoot, "include/cuda.h", "#define CUDA_VERSION 12090\n");
     put(state.cudaRoot, "include/nvml.h", "/* NVML interface */\n");
     put(state.cudaRoot, "include/cuda_runtime.h", "/* CUDA runtime headers */\n");
     put(state.cudaRoot, "include/cuda/std/cstdint", "/* CCCL */\n");
     put(state.cudaRoot, "nvvm/libdevice/libdevice.10.bc", "device bitcode\n");
     put(state.cudaRoot, "lib64/libcudart.so", "minimal CMake link input\n");
     put(state.cudaRoot, "lib64/libcudart_static.a", "!<arch>\n"); put(state.cudaRoot, "lib64/libculibos.a", "!<arch>\n");
-    const packageVersions = { "cuda-cudart-12-6": "12.6.85-1", "cuda-cudart-dev-12-6": "12.6.85-1", "cuda-nvml-dev-12-6": "12.6.77-1" },
+    const packageVersions = { "cuda-cudart-12-9": "12.9.79-1", "cuda-cudart-dev-12-9": "12.9.79-1", "cuda-nvml-dev-12-9": "12.9.79-1" },
       cudaCopyrights = Object.entries(packageVersions).map(([ name, version ]) => {
         const file = put(state.root, "licenses/" + name + "/copyright", name + " package copyright\n");
         return { package: name, version, sourcePath: "/usr/share/doc/" + name + "/copyright", path: file, sha256: fileHash(file) };
-      }), copyright = path.join(state.root, "licenses/cuda-cudart-12-6/copyright");
-    const nvccVersion = "Cuda compilation tools, release 12.6, V12.6.85\n", probe = "#$ TOP=" + state.cudaRoot + "\n#$ INCLUDES= -I" + path.join(state.cudaRoot, "include") + "\n";
+      }), copyright = path.join(state.root, "licenses/cuda-cudart-12-9/copyright");
+    const nvccVersion = "Cuda compilation tools, release 12.9, V12.9.86\n", probe = "#$ TOP=" + state.cudaRoot + "\n#$ INCLUDES= -I" + path.join(state.cudaRoot, "include") + "\n";
     fs.writeFileSync(state.cudaVersionEvidence, nvccVersion); fs.writeFileSync(state.cudaProbeEvidence, probe);
     const cmakeLists = cudaToolkitProbeCMakeLists(), cmake = "/usr/bin/cmake", cmakeSha256 = "a".repeat(64),
       command = [ cmake, "-S", state.cudaCmakeSource, "-B", state.cudaCmakeBuild, "-DCUDAToolkit_ROOT=" + state.cudaRoot ];
@@ -1181,7 +1181,7 @@ test.describe("Native prerequisite provenance and transport", () => {
     // This fixture tests manifest admission only; the producer performs a real configure-only smoke.
     const cmakeEvidence = { version: 1, command, status: 0, tool: { path: cmake, sha256: cmakeSha256 },
       script: { path: state.cudaCmakeLists, sha256: createHash("sha256").update(cmakeLists).digest("hex") },
-      result: { toolkitVersion: "12.6.85", cudart: path.join(state.cudaRoot, "lib64/libcudart.so"),
+      result: { toolkitVersion: "12.9.86", cudart: path.join(state.cudaRoot, "lib64/libcudart.so"),
         importedCudart: path.join(state.cudaRoot, "lib64/libcudart.so"), includeDirectories: path.join(state.cudaRoot, "include") },
       stdout: "-- DPCPP_CUDA_TOOLKIT_PROBE=PASS\n", stderr: "" };
     fs.writeFileSync(state.cudaCmakeEvidence, JSON.stringify(cmakeEvidence, null, 2) + "\n");
@@ -1266,7 +1266,7 @@ test.describe("Native prerequisite provenance and transport", () => {
     writeManifest(record);
     assert.equal(record.compiled, false); assert.equal(record.executed, false); assert.equal(record.publicationQualified, false);
     assert.match(record.scope, /static CUDA archives are carried for the source-built ACPP runtime, which is built separately/);
-    assert.deepEqual(Object.keys(record.cuda.packages).sort(), [ "cuda-cudart-12-6", "cuda-cudart-dev-12-6", "cuda-nvml-dev-12-6" ]);
+    assert.deepEqual(Object.keys(record.cuda.packages).sort(), [ "cuda-cudart-12-9", "cuda-cudart-dev-12-9", "cuda-nvml-dev-12-9" ]);
     assert.deepEqual(record.cuda.licenses, cudaCopyrights, "every selected package's exact copyright bytes, owner and version are hash-bound");
     assert.equal(Object.hasOwn(record.cuda, "nvmlRuntime"), false, "the driver runtime is not copied into the input closure");
     assert.deepEqual(Object.keys(record.cuda.staticRuntime).sort(), [ "cudart", "culibos" ]);
@@ -1292,7 +1292,7 @@ test.describe("Native prerequisite provenance and transport", () => {
     put(state.dpcppRoot, ".mom-toolchain-sha256", dpcppPins.sdk + "\n");
     put(state.cudaRoot, "include/cuda.h", "changed header\n");
     assert.throws(() => auditDpcppCudaInputs(state, record), /headers are incomplete or changed/);
-    put(state.cudaRoot, "include/cuda.h", "#define CUDA_VERSION 12060\n");
+    put(state.cudaRoot, "include/cuda.h", "#define CUDA_VERSION 12090\n");
     assert.throws(() => auditDpcppCudaInputs(state, { ...record, extra: true }), /malformed or stale/);
     put(state.cudaRoot, "lib64/libculibos.a", "changed archive\n");
     assert.throws(() => auditDpcppCudaInputs(state, record), /Selected DPC\+\+\/CUDA input changed/);
@@ -1353,7 +1353,7 @@ test.describe("Native prerequisite provenance and transport", () => {
       fs.writeFileSync(row.path, "changed package terms\n");
       assert.throws(() => auditDpcppCudaInputs(state, record), /package copyright path, identity or body is missing or changed/);
       fs.writeFileSync(row.path, original);
-      const altered = cudaCopyrights.map(item => item === row ? { ...item, version: "12.6.0-1" } : item);
+      const altered = cudaCopyrights.map(item => item === row ? { ...item, version: "12.9.0-1" } : item);
       assert.throws(() => auditDpcppCudaInputs(state, { ...record, cuda: { ...record.cuda, licenses: altered }}), /package copyright path, identity or body is missing or changed/);
     }
 
@@ -2332,10 +2332,10 @@ test.describe("Native prerequisite provenance and transport", () => {
     const put = (file, data = "fixture\n") => {
       fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, data); return hash(data);
     };
-    const cutlassInclude = path.join(workspace, "cutlass/include"), cudaInclude = path.join(workspace, "cuda-12.6/include"),
+    const cutlassInclude = path.join(workspace, "cutlass/include"), cudaInclude = path.join(workspace, "cuda-12.9/include"),
       compiler = path.join(workspace, "icpx"), compilerIdentity = path.join(workspace, "icpx-version.txt"),
       cutlassMarker = path.join(workspace, "cutlass/.mom-version"), cutlassLicense = path.join(workspace, "cutlass/LICENSE.txt"),
-      cudaCopyrightLicenses = [ "cuda-cudart-12-6", "cuda-cudart-dev-12-6", "cuda-nvml-dev-12-6" ].map(name => path.join(workspace, "dpcpp/licenses", name, "copyright")),
+      cudaCopyrightLicenses = [ "cuda-cudart-12-9", "cuda-cudart-dev-12-9", "cuda-nvml-dev-12-9" ].map(name => path.join(workspace, "dpcpp/licenses", name, "copyright")),
       cudaCopyrightManifest = path.join(workspace, "dpcpp/cuda-inputs.json"), installer = path.join(root, "scripts/install-cutlass.sh");
     fs.mkdirSync(cutlassInclude, { recursive: true }); fs.mkdirSync(cudaInclude, { recursive: true });
     put(compiler); put(compilerIdentity, "Intel C++ Compiler 2026.2\n"); put(cutlassMarker, "455d9ba37d57cb214d67b5d1a6070441244b378bcacb2e916c3b86f2a9b02e1c\n");
@@ -2402,7 +2402,7 @@ test.describe("Native prerequisite provenance and transport", () => {
     assert.ok(modern.worker.inputs[cudaCopyrightManifest]);
     assert.ok(modern.worker.inputs[fs.realpathSync(installer)]);
     assert.throws(() => cudaImageWorkerRecipe(admittedFor("linux-12.6"), { ...common, cohort: "linux", headerPack }), /exact admitted Linux NVRTC cohort/);
-    assert.throws(() => cudaImageWorkerRecipe(admittedFor("linux"), { ...common, cohort: "linux", headerPack: wrongHeaderPack }), /same-run CUDA 12\.6/);
+    assert.throws(() => cudaImageWorkerRecipe(admittedFor("linux"), { ...common, cohort: "linux", headerPack: wrongHeaderPack }), /same-run CUDA 12\.9/);
     const withoutLicense = admittedFor("linux"), missing = path.join(withoutLicense.receipt.output, "licenses/nvptxcompiler/LICENSE");
     delete withoutLicense.files[missing];
     assert.throws(() => cudaImageWorkerRecipe(withoutLicense, { ...common, cohort: "linux", headerPack }), /every admitted NVRTC license hash/);
@@ -2411,7 +2411,7 @@ test.describe("Native prerequisite provenance and transport", () => {
     // audit; the generic transport fixture cannot catch mismatched record projections.
     put(cutlassLicense, fs.readFileSync(path.join(root, "tests/fixtures/cutlass-LICENSE.txt")));
     const baselineSdk = admittedFor("linux-12.6"), modernSdk = admittedFor("linux"),
-      packageVersions = { "cuda-cudart-12-6": "12.6.85-1", "cuda-cudart-dev-12-6": "12.6.85-1", "cuda-nvml-dev-12-6": "12.6.77-1" },
+      packageVersions = { "cuda-cudart-12-9": "12.9.79-1", "cuda-cudart-dev-12-9": "12.9.79-1", "cuda-nvml-dev-12-9": "12.9.79-1" },
       licenses = Object.entries(packageVersions).map(([ name, version ]) => {
         const file = path.join(workspace, "dpcpp/licenses", name, "copyright");
         return { package: name, version, path: file, sha256: fileHash(file), sourcePath: "/usr/share/doc/" + name + "/copyright" };
@@ -2429,7 +2429,7 @@ test.describe("Native prerequisite provenance and transport", () => {
     delete modernCompiler.inputs[nvml.path];
     assert.throws(() => auditCudaNoticeSources(state, dpcpp, { compilers }), /omits notice source/);
     modernCompiler.inputs = originalInputs;
-    const retainedNvml = path.join(noticeRoot, "cuda-nvml-dev-12.6-copyright.txt");
+    const retainedNvml = path.join(noticeRoot, "cuda-nvml-dev-12.9-copyright.txt");
     fs.writeFileSync(retainedNvml, "modified NVML terms\n");
     assert.throws(() => auditCudaNoticeSources(state, dpcpp, { compilers }), /exact body verification/);
   });

@@ -5,7 +5,7 @@
 // a different compiler-generated specialization prefix. This builder does not execute GPUs.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { hasExactBuildFields, fileHash, nativeSourceInputs, verifySourceInputs, buildFileInputs, readBuildJsonSnapshot, buildDependencies } = require("./build-source-inputs");
-const { syclSources, gpuProfile, dpcppGpuFlags, dpcppUniquePrefixFlags, dpcppSourceFlags, portableOpenclTranslatorFlags,
+const { syclSources, gpuProfile, dpcppGpuFlags, dpcppCudaPtxFlags, dpcppUniquePrefixFlags, dpcppSourceFlags, portableOpenclTranslatorFlags,
   nativeIncludeRoots, writeAdaptiveCppUmbrella, adaptiveCppSourceFlags, pearlhashSource } = require("./native-gpu-build");
 const { admitSyclSource } = require("./native-sycl-inputs");
 const { windowsDeviceLinkArgs, transformWindowsWrapper, extractSpecializationIds, verifyWindowsHostRetention } = require("./native-windows-wrapper");
@@ -225,7 +225,7 @@ function windowsGpuDeviceFlags(config, host, gyp, wrapper) {
   // compilerRoot admits icpx; its host-only selector leaves the device builtin policy unchanged.
   return [ ...host, ...dpcppGpuFlags(gyp, config.profile), "-DMOM_EMBEDDED_SYCL_JIT",
     ...(config.profile === "dpcpp-opencl" ? portableOpenclTranslatorFlags(wrapper) : []),
-    ...(config.cuda ? [ "--cuda-path=" + config.cuda.sdk, ...(config.cuda.images ? [ "-DMOM_EMBEDDED_CUDA_IMAGES" ] :
+    ...(config.cuda ? [ "--cuda-path=" + config.cuda.sdk, ...dpcppCudaPtxFlags, ...(config.cuda.images ? [ "-DMOM_EMBEDDED_CUDA_IMAGES" ] :
       [ "-isystem", config.cuda.nvrtcInclude || "", "-DMOM_STATIC_NVRTC", "-DMOM_EMBEDDED_NVRTC_HEADERS" ]) ] : [ "-fsycl-targets=spir64" ]),
     ...(config.profile === "oneapi" && config.compilerRoot ? [ "-Xarch_host", "-fno-builtin" ] : []) ];
 }

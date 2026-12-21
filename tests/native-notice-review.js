@@ -86,11 +86,11 @@ test.describe("native notice review", () => {
     assert.equal(pins.bundledModules["buffer"].version, "6.0.3");
     assert.equal(pins.bundledModules["buffer"].integrity.startsWith("sha512-"), true);
     assert.deepEqual(Object.keys(pins.runtime).sort(), [ "linuxCudart", "windowsAmdhip", "windowsCudart", "windowsHostSdk", "windowsIntelRuntime" ]);
-    assert.equal(pins.runtime.linuxCudart.manifest.sha256, "9c598598457a6463eb92889080c16b2b9dc04150e501b8bfc1536d403ba70aaf");
-    assert.equal(pins.runtime.linuxCudart.archive.sha256, "f74689258a60fd9c5bdfa7679458527a55e22442691ba678dcfaeffbf4391ef9");
-    assert.equal(pins.runtime.linuxCudart.libraries.cudartStatic.sha256, "5a90415e481a710fa00676f9fe1bbae703f33450c4fd3f35146a3f2980567b06");
-    assert.equal(pins.runtime.linuxCudart.libraries.culibos.sha256, "5349773e44c22fd17aefd46f9f595e07eb033bd04017423f41298bf5f935900a");
-    assert.equal(pins.runtime.linuxCudart.license.sha256, "e2c71babfd18a8e69542dd7e9ca018f9caa438094001a58e6bc4d8c999bf0d07");
+    assert.equal(pins.runtime.linuxCudart.manifest.sha256, "236b051e6c7915a31ed9da369ea74ddb5b0fbf77eb1dffc10640e7ce6ed10257");
+    assert.equal(pins.runtime.linuxCudart.archive.sha256, "1f6ad42d4f530b24bfa35894ccf6b7209d2354f59101fd62ec4a6192a184ce99");
+    assert.equal(pins.runtime.linuxCudart.libraries.cudartStatic.sha256, "c5d91439cd095c7c158763ca0ee4968ede70608a1536634f6b2abbf1826f5356");
+    assert.equal(pins.runtime.linuxCudart.libraries.culibos.sha256, "5d40c715335829f8c3564255169433efad83802ce456d67821308cbc92bd2122");
+    assert.equal(pins.runtime.linuxCudart.license.sha256, "213f2f1cc4bfecd53eb1579edc89d6e3a024ddd2f77413b69b40e2bf3c114d84");
   });
 
   test("LLVM Clang and LLD attributions match their pinned license members", () => {
@@ -184,7 +184,7 @@ test.describe("native notice review", () => {
     const body = fs.readFileSync(f.noticePath);
     f.manifest.notice = { bytes: body.length, sha256: createHash("sha256").update(body).digest("hex") };
     save(f);
-    assert.throws(() => checkNativeNoticeReview(f.manifestPath, f.noticePath), /pinned license member: cuda_cudart-linux-x86_64-12\.6\.77-archive\/LICENSE/);
+    assert.throws(() => checkNativeNoticeReview(f.manifestPath, f.noticePath), /pinned license member: cuda_cudart-linux-x86_64-12\.9\.79-archive\/LICENSE/);
   });
 
   /** @param {import("node:test").TestContext} t */

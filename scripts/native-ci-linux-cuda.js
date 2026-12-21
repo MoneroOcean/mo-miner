@@ -23,7 +23,7 @@ const cutlassVersion = "v4.6.1", cutlassArchiveSha256 = "455d9ba37d57cb214d67b5d
 // Record terms from the runtime, static-development and NVML-header payloads.
 // cuda-minimal-build is only a dependency metapackage and ships no copyright file.
 /** @param {string} name */
-const cudaCopyrightName = name => name.replace(/-12-6$/, "-12.6-copyright.txt");
+const cudaCopyrightName = name => name.replace(/-12-9$/, "-12.9-copyright.txt");
 
 /** NVRTC verification keeps both vendor archives and assembled libraries local to one job.
  * Only compact receipts and the Linux CPU proof outputs cross the artifact boundary.
@@ -69,7 +69,7 @@ function cudaImagesStatePaths(paths, environment = process.env) {
     incomingDpcppTar: path.join(paths.runnerTemp, "incoming", path.basename(dpcpp.sdkTar)) };
 }
 
-/** Bind a worker to the exact NVRTC cohort, same-run CUDA 12.6 header root, licenses and compiler.
+/** Bind a worker to the exact NVRTC cohort, same-run CUDA 12.9 header root, licenses and compiler.
  * The public image builder then compiles actual kernels with that NVRTC/header pairing.
  * @param {ReturnType<typeof nvrtcSdkInputs>} admitted @param {{cohort: "linux" | "linux-12.6", headerPack: string,
  * cudaInclude: string, cutlassInclude: string, cutlassMarker: string, cutlassLicense: string,
@@ -97,7 +97,7 @@ function cudaImageWorkerRecipe(admitted, input) {
   if (fs.existsSync(path.join(nestedCccl, "cuda/std/cstdint"))) { expectedRoots.add(fs.realpathSync(nestedCccl)); }
   if (!Array.isArray(headerRoots) || headerRoots.length !== expectedRoots.size ||
       headerRoots.some(root => typeof root !== "string" || !expectedRoots.has(root)) || headerRoots.includes(fs.realpathSync(sdkInclude))) {
-    throw new Error("CUDA image header pack must bind only the same-run CUDA 12.6 and pinned CUTLASS roots, not NVRTC-only headers");
+    throw new Error("CUDA image header pack must bind only the same-run CUDA 12.9 and pinned CUTLASS roots, not NVRTC-only headers");
   }
   const extraInputs = [ input.compiler, input.compilerIdentity, input.cutlassMarker, input.cutlassLicense,
     ...input.cudaCopyrightLicenses, input.cudaCopyrightManifest, input.installer ];
@@ -160,7 +160,7 @@ function cudaNoticeSourcePlan(state, dpcpp, baseline, modern) {
       member: `cutlass-${cutlassVersion.slice(1)}/LICENSE.txt`, installer: { path: installer, sha256: fileHash(installer) },
       archiveMarker: { path: state.cutlassMarker, sha256: fileHash(state.cutlassMarker) }},
     sources: [
-      ...dpcpp.cuda.licenses.map(row => source(row.package.replace(/-12-6$/, ""), row.version, row.path,
+      ...dpcpp.cuda.licenses.map(row => source(row.package.replace(/-12-9$/, ""), row.version, row.path,
         cudaCopyrightName(row.package), row.sha256, { path: state.dpcpp.manifest, sha256: fileHash(state.dpcpp.manifest) })),
       source("nvrtc", baseline.receipt.vendorVersion, baselineLicense, "nvrtc-12.6-LICENSE.txt", baseline.files[baselineLicense],
         { path: baseline.receiptFile, sha256: baseline.receiptSha256 }),
@@ -251,7 +251,7 @@ function auditCudaNoticeSources(state, dpcpp, imageManifest, expected) {
   }
   const specs = [
     ...dpcpp.cuda.licenses.map((/** @type {{package:string,version:string,path:string,sha256:string}} */ row) => ({
-      component: row.package.replace(/-12-6$/, ""), version: row.version, sourcePath: row.path,
+      component: row.package.replace(/-12-9$/, ""), version: row.version, sourcePath: row.path,
       file: cudaCopyrightName(row.package), sha256: row.sha256, sourceReceipt: { path: state.dpcpp.manifest,
         sha256: inputHash(compiler126.inputs, state.dpcpp.manifest) }, compilers: [ compiler126, compiler133 ]})),
     { component: "nvrtc", version: nvrtc126.version, sourcePath: path.join(state.sdk126, "licenses/nvrtc/LICENSE"),
@@ -344,7 +344,7 @@ function buildLinuxCudaImageTree(state, compiler, env, manifestSha256) {
     runNode("scripts/native-jit-headers.js", [ pack, state.cutlassInclude, path.join(state.dpcpp.cudaRoot, "include") ], env, 10 * 60 * 1000);
     const admitted = cudaHeaderInputs(pack);
     if (!admitted.manifest["roots"].includes(fs.realpathSync(path.join(state.dpcpp.cudaRoot, "include")))) {
-      throw new Error("CUDA image header pack lost the admitted CUDA 12.6 toolkit root");
+      throw new Error("CUDA image header pack lost the admitted CUDA 12.9 toolkit root");
     }
   }
   const common = { cudaInclude: path.join(state.dpcpp.cudaRoot, "include"), cutlassInclude: state.cutlassInclude,
@@ -393,7 +393,7 @@ function buildLinuxCudaImages(paths) {
     state.tar ]
     .some(file => fs.existsSync(file))) { throw new Error("CUDA image producer requires fresh same-run outputs"); }
   const incoming = fs.lstatSync(state.incomingDpcppTar, { throwIfNoEntry: false });
-  if (!incoming?.isFile() || incoming.isSymbolicLink()) { throw new Error("CUDA image producer needs the same-run DPC++/CUDA 12.6 tar"); }
+  if (!incoming?.isFile() || incoming.isSymbolicLink()) { throw new Error("CUDA image producer needs the same-run DPC++/CUDA 12.9 tar"); }
   dpcppSourceArchivePin(state.incomingDpcppTar, externalDpcppPins.bundleSha256);
   extractState(state.incomingDpcppTar, temp, [ state.dpcpp.name ]);
   auditDpcppCudaInputs(state.dpcpp, readBuildJson(state.dpcpp.manifest), externalDpcppPins.manifestSha256);

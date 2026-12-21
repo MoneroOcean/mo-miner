@@ -226,12 +226,12 @@ function localLinuxJitResourceState(paths) {
 
 /** Installed vendor SDKs are prerequisites, never silently provisioned by the local bootstrap.
  * @param {{dpcpp:string,cuda:string}} [roots] */
-function localDpcppCudaRoots(roots = { dpcpp: "/opt/dpcpp", cuda: "/usr/local/cuda-12.6" }) {
+function localDpcppCudaRoots(roots = { dpcpp: "/opt/dpcpp", cuda: "/usr/local/cuda-12.9" }) {
   if (!roots || !path.isAbsolute(roots.dpcpp) || !path.isAbsolute(roots.cuda)) { throw new Error("DPC++/CUDA roots must be absolute installed paths"); }
   for (const [ name, root ] of Object.entries(roots)) {
     const stat = fs.lstatSync(root, { throwIfNoEntry: false });
     if (!stat?.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(root) !== root) {
-      throw new Error(`Pinned ${name === "dpcpp" ? "DPC++" : "CUDA 12.6"} inputs are missing; install them explicitly with scripts/install-dev.sh --component dpcpp,cuda --jobs 4 --keep-workspace.`);
+      throw new Error(`Pinned ${name === "dpcpp" ? "DPC++" : "CUDA 12.9"} inputs are missing; install them explicitly with scripts/install-dev.sh --component dpcpp,cuda --jobs 4 --keep-workspace.`);
     }
   }
   return roots;
@@ -789,7 +789,9 @@ function cgroupMemoryPaths(cgroup, mounts) {
 /** @param {string} memory @param {string} swap @param {number} maximum the selected scope cap in bytes */
 function verifyMemoryLimits(memory, swap, maximum) {
   if (!/^\d+$/.test(memory) || BigInt(memory) < 1n || BigInt(memory) > BigInt(maximum) || swap !== "0") {
-    throw new Error(`The active systemd scope did not enforce memory.max <= ${maximum / gib} GiB and memory.swap.max = 0`);
+    // Name the values read: the abort is intermittent, and the stage boundary alone does not say which limit moved.
+    throw new Error(`The active systemd scope did not enforce memory.max <= ${maximum / gib} GiB and memory.swap.max = 0` +
+      ` (read ${JSON.stringify(memory.slice(0, 32))} and ${JSON.stringify(swap.slice(0, 32))})`);
   }
 }
 
@@ -938,7 +940,7 @@ function main(argv, verifyScope = verifyCurrentMemoryScope) {
       "       node scripts/build-local-native-sdk.js gnu-headers [--workspace /absolute/path]\n" +
       "       node scripts/build-local-native-sdk.js jit-resources [--workspace /absolute/path]\n" +
       "Builds the explicit Linux source/LLVM slice, then the separate support slice (Hermes, I/O/OpenSSL, zstd, OpenMP).\n" +
-      "compiler-inputs stages the installed DPC++/CUDA 12.6 roots after source-LLVM and source preparation.\n" +
+      "compiler-inputs stages the installed DPC++/CUDA 12.9 roots after source-LLVM and source preparation.\n" +
       "gnu-headers stages installed Linux GNU target headers and package notices without installing packages.\n" +
       "jit-resources builds or re-admits the CPU-only source-JIT resource pack from those inputs.\n" +
       "No command builds all release SDKs or packages a release; follow-up slices require an admitted source-LLVM workspace.\n" +

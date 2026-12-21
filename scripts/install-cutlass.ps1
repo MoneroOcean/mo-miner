@@ -1,8 +1,8 @@
 $MomCutlassVersion = "v4.6.1"
 $MomCutlassSha256 = "455d9ba37d57cb214d67b5d1a6070441244b378bcacb2e916c3b86f2a9b02e1c"
 $MomCutlassUrl = "https://github.com/NVIDIA/cutlass/archive/refs/tags/$MomCutlassVersion.tar.gz"
-$MomCcclVersion = "12.6.37"
-$MomCcclSha256 = "4fe0460b101887a62fd8ceb1e518926439148c23ec95ef41b694c583031392e9"
+$MomCcclVersion = "12.9.27"
+$MomCcclSha256 = "17aaa7c6b8f94a417d8f3261780b7e34b9cbdfab7513bce86768623b06aa28b5"
 $MomCcclUrl = "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cccl/windows-x86_64/cuda_cccl-windows-x86_64-$MomCcclVersion-archive.zip"
 
 function Assert-MomNoReparseAncestor {

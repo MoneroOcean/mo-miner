@@ -161,7 +161,7 @@ describe("Local static ACPP SDK slice", { skip: process.platform !== "linux" || 
         [ file, file === "/openmp/libomp.a" ? fileHash(openmpArchive) : fileHash(file) ])),
       fingerprints = Object.fromEntries([ ...Object.keys(cudaHeaders).map(name => [ path.join(cudaRoot, "include", name), cudaHeaders[name] ]),
         ...Object.values(cudaStatic).map(row => [ row.path, row.sha256 ]), [ hsaRuntime, fileHash(hsaRuntime) ]]),
-      record = { version: 1, backend: "cuda-hip", cudaVersion: 12060, revision: "da2463e45aa90aa36306c45abcfc05b87de51bc6",
+      record = { version: 1, backend: "cuda-hip", cudaVersion: 12090, revision: "da2463e45aa90aa36306c45abcfc05b87de51bc6",
         inputs: { source: selected.paths.preparedCheckout, build: path.join(selected.paths.sdk, "build"), revision: "da2463e45aa90aa36306c45abcfc05b87de51bc6",
           cxx: path.join(llvmSdk, "bin/clang++"), flags: [], links: [ "-Wl,--whole-archive", hsaRuntime, "-Wl,--no-whole-archive" ],
           libraries: [ ...hipLibraries, comgr.archive, ...staticLibraries, "/openmp/libomp.a" ], comgr },
@@ -170,7 +170,7 @@ describe("Local static ACPP SDK slice", { skip: process.platform !== "linux" || 
         sysroot: { baseline: linuxGlibcBaseline, receiptSha256: linuxSysrootReceiptSha256 }},
       sdk = /** @type {any} */ ({
         receipt: selected.paths.sdkReceipt, receiptSha256: "a".repeat(64), backend: "cuda-hip", revision: record.revision,
-        cudaVersion: 12060, source: selected.paths.preparedCheckout, build: path.join(selected.paths.sdk, "build"),
+        cudaVersion: 12090, source: selected.paths.preparedCheckout, build: path.join(selected.paths.sdk, "build"),
         cxx: path.join(llvmSdk, "bin/clang++"), libraries: [ ...hipLibraries, comgr.archive, ...staticLibraries, openmpArchive ],
         links: [ "-Wl,--whole-archive", hsaRuntime, "-Wl,--no-whole-archive" ], resolvedLinks: {},
         files: { ...recordLibraries, [openmpArchive]: fileHash(openmpArchive), ...fingerprints }, pathBindings: {}, comgr, openmp });

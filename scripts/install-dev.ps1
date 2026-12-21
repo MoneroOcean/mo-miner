@@ -5,7 +5,7 @@ param(
   [string]$AcppCudaDir = 'C:\Tools\acpp-cuda',
   [string]$AcppHipDir = 'C:\Tools\acpp-amd',
   [string]$HipDir = 'C:\Program Files\AMD\ROCm\7.1',
-  [string]$CudaDir = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.6',
+  [string]$CudaDir = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9',
   [string]$DpcppSha256 = '8e5e9de06ed46c5e28aac4c574811a68f0a85dbb1cb65508187b0b8cf2e573cb',
   [string]$Workspace = 'C:\mom-dev-bootstrap',
   [switch]$ValidateOnly,
@@ -84,7 +84,7 @@ $sevenZipSha256 = 'ec6af1ea0367d16dde6639a89a080a524cebc4d4bedfe00ed0cac4b865a91
 $adaptiveCppCommit = 'da2463e45aa90aa36306c45abcfc05b87de51bc6'
 $hipSdkUrl = 'https://download.amd.com/developer/eula/rocm-hub/AMD-Software-PRO-Edition-26.Q1-Win11-For-HIP.exe'
 $hipSdkSha256 = 'f9e1fd7ae6004ce448ef39dcac2c3b45fed741f2d83210259bfda61b86f78f84'
-$cudaUrl = 'https://developer.download.nvidia.com/compute/cuda/12.6.0/network_installers/cuda_12.6.0_windows_network.exe'
+$cudaUrl = 'https://developer.download.nvidia.com/compute/cuda/12.9.1/network_installers/cuda_12.9.1_windows_network.exe'
 $cudaNvrtcUrl = 'https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvrtc/windows-x86_64/cuda_nvrtc-windows-x86_64-13.1.115-archive.zip'
 $cudaNvrtcSha256 = '4ddd5a1e34fd62bb41e78c0725edfbf5609f4ecedd7fe118eddf2148b097fc91'
 $oneApiUrl = 'https://registrationcenter-download.intel.com/akdlm/IRC_NAS/728c4418-1b40-47a9-ad51-31530fb27c94/intel-oneapi-toolkit-2026.2.0.661.exe'
@@ -542,7 +542,7 @@ function Install-Cuda {
     Download $cudaUrl $installer
     Assert-Authenticode $installer
     $process = Start-Process $installer -ArgumentList @(
-      '-s','nvcc_12.6','cudart_12.6','nvrtc_12.6','nvrtc_dev_12.6','nvml_dev_12.6'
+      '-s','nvcc_12.9','cudart_12.9','nvrtc_12.9','nvrtc_dev_12.9','nvml_dev_12.9'
     ) -Wait -PassThru
     if ($process.ExitCode -notin @(0,3010)) { throw "CUDA toolkit install failed: $($process.ExitCode)" }
   }

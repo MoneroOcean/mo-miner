@@ -20,14 +20,14 @@ function sha256(bytes) { return createHash("sha256").update(bytes).digest("hex")
 function findUnzip() { return "/usr/bin/unzip"; }
 
 describe("Pinned Windows CUDA Runtime inputs", { skip: process.platform !== "linux" }, () => {
-  test("catalog pins exactly the CUDA 12.6 runtime archive, library, and license", () => {
+  test("catalog pins exactly the CUDA 12.9 runtime archive, library, and license", () => {
     const catalog = windowsCudartCatalog();
-    assert.equal(catalog.archive.url, "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-12.6.37-archive.zip");
-    assert.equal(catalog.archive.sha256, "c66badb16921c4acb7abc38f211d530c2f290bd52c2cbdb5fb12095dc6eab0a9");
-    assert.equal(catalog.cudartStatic.bytes, 2753442);
-    assert.equal(catalog.cudartStatic.sha256, "7cbf0142b20001882ba94a6766d365f6d734f807ab0c8a07a0102a7020054e4e");
-    assert.equal(catalog.license.bytes, 63021);
-    assert.equal(catalog.license.sha256, "e2c71babfd18a8e69542dd7e9ca018f9caa438094001a58e6bc4d8c999bf0d07");
+    assert.equal(catalog.archive.url, "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-12.9.79-archive.zip");
+    assert.equal(catalog.archive.sha256, "179e9c43b0735ffe67207b3da556eb5a0c50f3047961882b7657d3b822d34ef8");
+    assert.equal(catalog.cudartStatic.bytes, 2904506);
+    assert.equal(catalog.cudartStatic.sha256, "dd650c41593ba90e9c6ea346b935ec62200b1f34c228aa7ea41f81c8c56f2b20");
+    assert.equal(catalog.license.bytes, 63522);
+    assert.equal(catalog.license.sha256, "213f2f1cc4bfecd53eb1579edc89d6e3a024ddd2f77413b69b40e2bf3c114d84");
     assert.ok(Object.isFrozen(catalog) && Object.isFrozen(catalog.archive) && Object.isFrozen(catalog.license));
   });
 

@@ -13,12 +13,12 @@ const { requireLinuxSysroot, linuxSysrootRecord } = require("./native-linux-sysr
 const { isStaticArchive } = require("./native-audit");
 const { verifyComgrSdkSelection } = require("./native-comgr-inputs");
 
-// NVIDIA cuda-cudart-dev12.6.77-1, verified against its official repository SHA256 package
-// c9920d6ff4368b657e91ef405b5283c3e85f7507d2420e4220282685efb959e2. Header macros alone
+// NVIDIA cuda-cudart-dev-12-9 12.9.79-1, verified against its official repository SHA256 package
+// e3ca8561b6bec2a92928ebafd68ed9278bf66d5521a2584d6370792386b247c0. Header macros alone
 // cannot distinguish a12.x header tree accidentally paired with13.x runtime archives.
 const cudaPins = Object.freeze({
-  "libcudart_static.a": "5a90415e481a710fa00676f9fe1bbae703f33450c4fd3f35146a3f2980567b06",
-  "libculibos.a": "5349773e44c22fd17aefd46f9f595e07eb033bd04017423f41298bf5f935900a",
+  "libcudart_static.a": "c5d91439cd095c7c158763ca0ee4968ede70608a1536634f6b2abbf1826f5356",
+  "libculibos.a": "5d40c715335829f8c3564255169433efad83802ce456d67821308cbc92bd2122",
 });
 
 /** CMake's -D values are list/interpolation syntax; compiler paths must stay literal argv.
@@ -108,7 +108,7 @@ function hostCompilerEvidence(compilers, query) {
  * @param {string[]} libraries */
 function admitCudaLibraries(libraries) {
   if (libraries.length !== 2 || new Set(libraries.map(file => path.basename(file))).size !== 2 || libraries.some(file =>
-    fileHash(file) !== Reflect.get(cudaPins, path.basename(file)))) { throw new Error("CUDA runtime libraries do not match the reviewed 12.6.77 pair"); }
+    fileHash(file) !== Reflect.get(cudaPins, path.basename(file)))) { throw new Error("CUDA runtime libraries do not match the reviewed 12.9.79 pair"); }
 }
 
 /** One literal CMake recipe; no shell expansion, host-SDK fallback or backend auto-detection.
@@ -265,7 +265,7 @@ function buildStaticSyclSdk(source, llvm, cuda, output, environment = process.en
   fs.writeFileSync(path.join(output, "result.json"), JSON.stringify({ version: 1, backend: plan.backend, ...(cudaInputs ? { cudaVersion: cudaInputs.version } : {}),
     revision: admitted.revision, inputs, hostCompilers: plan.hostCompilers, hostCompilerInputs, compilerVersions, fingerprints, libraries, recipe,
     sysroot: linuxSysrootRecord(sysroot), buildOnly: true, publicationQualified: false,
-    scope: "Reviewed static CUDA12.6 and/or HIP AdaptiveCpp runtime/plugin/SSCP SDK source recipe. No installation, GPU execution, performance or full SDK provenance qualification." }, null, 2) + "\n", { flag: "wx" });
+    scope: "Reviewed static CUDA12.9 and/or HIP AdaptiveCpp runtime/plugin/SSCP SDK source recipe. No installation, GPU execution, performance or full SDK provenance qualification." }, null, 2) + "\n", { flag: "wx" });
   console.log("[native-sdk] Built " + plan.build + "; NOT executed or publication-qualified.");
 }
 
@@ -273,7 +273,7 @@ if (require.main === module) {
   try {
     const [ source, llvm, cuda, output, cc, cxx, ...extra ] = process.argv.slice(2);
     if (!source || !llvm || !cuda || !output || extra.length || Boolean(cc) !== Boolean(cxx)) {
-      throw new Error("Usage: build-native-sycl-sdk.js /AdaptiveCpp /LLVM21 /CUDA12.6 /new-output [/host-cc /host-cxx]");
+      throw new Error("Usage: build-native-sycl-sdk.js /AdaptiveCpp /LLVM21 /CUDA12.9 /new-output [/host-cc /host-cxx]");
     }
     buildStaticSyclSdk(source, llvm, cuda, output, process.env, cc && cxx ? { cc, cxx } : undefined);
   } catch (error) { console.error(error instanceof Error ? error.message : "Static SDK build failed"); process.exitCode = 1; }

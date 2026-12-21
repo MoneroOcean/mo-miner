@@ -163,6 +163,7 @@ test("checks cgroup-v2 limits and maps the current process into its mounted scop
   assert.throws(() => verifyMemoryLimits("max", "0", 4 * gib), /memory.max <= 4 GiB/);
   assert.throws(() => verifyMemoryLimits(String(4 * gib + 1), "0", 4 * gib), /memory.max <= 4 GiB/);
   assert.throws(() => verifyMemoryLimits("2147483648", "1", 4 * gib), /memory.max <= 4 GiB/);
+  assert.throws(() => verifyMemoryLimits("max", "0", 4 * gib), /\(read "max" and "0"\)/);
   assert.doesNotThrow(() => verifyMemoryLimits(String(46 * gib), "0", 46 * gib));
 });
 

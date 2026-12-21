@@ -13,7 +13,7 @@ const { canonicalExecutable, jsonHash } = require("./native-ci-job");
 const { safeRelative } = require("./native-ci-tar");
 
 const repo = path.resolve(__dirname, "..");
-const cudaPackageNames = [ "cuda-cudart-12-6", "cuda-cudart-dev-12-6", "cuda-nvml-dev-12-6" ];
+const cudaPackageNames = [ "cuda-cudart-12-9", "cuda-cudart-dev-12-9", "cuda-nvml-dev-12-9" ];
 
 /** @typedef {import("./native-ci-linux-sources").LinuxPreparedSources & {sourceName:string,sourceTar?:string}} DpcppPreparedLinuxSourceState */
 /** @typedef {{workspaceRoot?:string,name:string,root:string,dpcppRoot:string,cudaRoot:string,manifest:string,cudaVersionEvidence:string,cudaProbeEvidence:string,
@@ -146,7 +146,7 @@ function probeCudaToolkit(state, paths) {
       throw new Error("Pruned CUDA inputs failed the actual CMake FindCUDAToolkit smoke", { cause: result.error });
     }
     const fields = fs.readFileSync(resultFile, "utf8").replace(/\r/g, "").trimEnd().split("\n");
-    if (fields.length !== 4 || !/^12\.6\./.test(fields[0] || "") || fields[1] !== path.join(state.cudaRoot, "lib64/libcudart.so") ||
+    if (fields.length !== 4 || !/^12\.9\./.test(fields[0] || "") || fields[1] !== path.join(state.cudaRoot, "lib64/libcudart.so") ||
         fields[2] !== fields[1] || !(fields[3] || "").split(";").includes(path.join(state.cudaRoot, "include")) ||
         !output.includes("DPCPP_CUDA_TOOLKIT_PROBE=PASS")) { throw new Error("CMake CUDA toolkit probe selected incomplete or ambient inputs"); }
     const evidence = { version: 1, command, status: 0, tool: { path: cmake, sha256: fileHash(cmake) },
@@ -216,29 +216,29 @@ function dpcppCudaInputsManifest(state, sourceOrigin, packageVersions, cudaProbe
     sourceOrigin?.kind === "prepared-receipts" ? { origin: "workspace-prepared-receipts",
       workspaceRoot: sourceOrigin.workspaceRoot, fetchReceipt: sourceOrigin.fetchReceipt,
       linuxPreparation: sourceOrigin.linuxPreparation, compilerPreparation: sourceOrigin.compilerPreparation } : null;
-  if (!release || dpcppSha !== dpcppPins.sdk || !cudaKey || cudaSeries !== "12-6" ||
+  if (!release || dpcppSha !== dpcppPins.sdk || !cudaKey || cudaSeries !== "12-9" ||
       !source || !/^[0-9a-f]{64}$/.test(source.tarSha256 || "") && source.origin !== "workspace-prepared-receipts") {
     throw new Error("Pinned DPC++/CUDA installer provenance is incomplete or drifted");
   }
   const marker = path.join(state.dpcppRoot, ".mom-toolchain-sha256");
   dpcppSdkIdentity(cudaProbe.dpcppVersion, fs.readFileSync(marker, "utf8"));
   const nvccVersion = cudaProbe.version;
-  if (!/\brelease 12\.6,/.test(nvccVersion) || cudaProbe.top !== state.cudaRoot ||
+  if (!/\brelease 12\.9,/.test(nvccVersion) || cudaProbe.top !== state.cudaRoot ||
       !hasExactBuildFields(packageVersions, cudaPackageNames) ||
-      Object.values(packageVersions).some(value => typeof value !== "string" || !/^(?:[0-9]+:)?12\.6\.[A-Za-z0-9.+~:-]{1,120}$/.test(value)) ||
+      Object.values(packageVersions).some(value => typeof value !== "string" || !/^(?:[0-9]+:)?12\.9\.[A-Za-z0-9.+~:-]{1,120}$/.test(value)) ||
       cmakeEvidence.status !== 0 || !hasExactBuildFields(cmakeEvidence.result, [ "toolkitVersion", "cudart", "importedCudart", "includeDirectories" ]) ||
       typeof cmakeEvidence.result.toolkitVersion !== "string" ||
-      cmakeEvidence.result.toolkitVersion !== "12.6" && !cmakeEvidence.result.toolkitVersion.startsWith("12.6.") ||
+      cmakeEvidence.result.toolkitVersion !== "12.9" && !cmakeEvidence.result.toolkitVersion.startsWith("12.9.") ||
       cmakeEvidence.result.cudart !== path.join(state.cudaRoot, "lib64/libcudart.so") ||
       cmakeEvidence.result.importedCudart !== cmakeEvidence.result.cudart ||
       typeof cmakeEvidence.result.includeDirectories !== "string" ||
       !cmakeEvidence.result.includeDirectories.split(";").includes(path.join(state.cudaRoot, "include"))) {
-    throw new Error("CUDA compiler query does not identify the run-scoped CUDA 12.6 root");
+    throw new Error("CUDA compiler query does not identify the run-scoped CUDA 12.9 root");
   }
   const headers = sdkSourceFiles(path.join(state.cudaRoot, "include")), packages = { ...packageVersions };
   auditCudaPackageCopyrights(state, packages, cudaCopyrights);
-  return { version: 1, target: "linux-dpcpp23-cuda12.6-inputs", buildOnly: true, compiled: false, executed: false, publicationQualified: false,
-    scope: "Pinned DPC++ compiler plus CUDA 12.6 headers, nvcc configure probe and ptxas/fatbinary inputs, CUDART and libdevice; exact static CUDA archives are carried for the source-built ACPP runtime, which is built separately.",
+  return { version: 1, target: "linux-dpcpp23-cuda12.9-inputs", buildOnly: true, compiled: false, executed: false, publicationQualified: false,
+    scope: "Pinned DPC++ compiler plus CUDA 12.9 headers, nvcc configure probe and ptxas/fatbinary inputs, CUDART and libdevice; exact static CUDA archives are carried for the source-built ACPP runtime, which is built separately.",
     source,
     producer: { installer: { path: installer, sha256: fileHash(installer), dpcppRelease: release, dpcppArchiveSha256: dpcppSha,
       cudaSeries: cudaSeries.replace("-", "."), cudaKeyringSha256: cudaKey }, helperSha256: fileHash(__filename),
@@ -246,7 +246,7 @@ function dpcppCudaInputsManifest(state, sourceOrigin, packageVersions, cudaProbe
     dpcpp: { root: state.dpcppRoot, archiveSha256: dpcppPins.sdk, marker: inputFileRecord(state.dpcppRoot, ".mom-toolchain-sha256"),
       clang: inputFileRecord(state.dpcppRoot, "bin/clang", true), clangxx: inputFileRecord(state.dpcppRoot, "bin/clang++", true),
       sycl: inputFileRecord(state.dpcppRoot, "lib/libsycl.so.9"), jit: inputFileRecord(state.dpcppRoot, "lib/libsycl-jit.so"), clangVersion: cudaProbe.dpcppVersion.trim() },
-    cuda: { root: state.cudaRoot, series: "12.6", packages, nvcc: inputFileRecord(state.cudaRoot, "bin/nvcc", true),
+    cuda: { root: state.cudaRoot, series: "12.9", packages, nvcc: inputFileRecord(state.cudaRoot, "bin/nvcc", true),
       profile: inputFileRecord(state.cudaRoot, "bin/nvcc.profile"),
       ptxas: inputFileRecord(state.cudaRoot, "bin/ptxas", true), fatbinary: inputFileRecord(state.cudaRoot, "bin/fatbinary", true),
       nvccVersion, cmakeRoot: cudaProbe.top,
@@ -304,9 +304,9 @@ function auditDpcppCudaInputs(state, record, expectedManifestSha256) {
     release = installerText.match(/^DPCPP_RELEASE=\$\{MOM_DPCPP_RELEASE-([^}]+)\}$/m)?.[1],
     keyring = installerText.match(/^CUDA_KEYRING_SHA256=([0-9a-f]{64})$/m)?.[1];
   if (!hasExactBuildFields(record, [ "version", "target", "buildOnly", "compiled", "executed", "publicationQualified", "scope", "source", "producer", "dpcpp", "cuda" ]) ||
-      record.version !== 1 || record.target !== "linux-dpcpp23-cuda12.6-inputs" || record.buildOnly !== true || record.compiled !== false ||
+      record.version !== 1 || record.target !== "linux-dpcpp23-cuda12.9-inputs" || record.buildOnly !== true || record.compiled !== false ||
       record.executed !== false || record.publicationQualified !== false ||
-      record.scope !== "Pinned DPC++ compiler plus CUDA 12.6 headers, nvcc configure probe and ptxas/fatbinary inputs, CUDART and libdevice; exact static CUDA archives are carried for the source-built ACPP runtime, which is built separately." ||
+      record.scope !== "Pinned DPC++ compiler plus CUDA 12.9 headers, nvcc configure probe and ptxas/fatbinary inputs, CUDART and libdevice; exact static CUDA archives are carried for the source-built ACPP runtime, which is built separately." ||
       !validDpcppCudaSourceOrigin(state, record.source) ||
       !hasExactBuildFields(record.producer, [ "installer", "helperSha256", "consumerSha256" ]) ||
       !/^[a-f0-9]{64}$/.test(record.producer.helperSha256 || "") ||
@@ -316,14 +316,14 @@ function auditDpcppCudaInputs(state, record, expectedManifestSha256) {
       record.producer.installer.path !== installer || !/^[a-f0-9]{64}$/.test(record.producer.installer.sha256 || "") ||
       !externallyPinned && record.producer.installer.sha256 !== fileHash(installer) ||
       record.producer.installer.dpcppRelease !== release || record.producer.installer.dpcppArchiveSha256 !== dpcppPins.sdk ||
-      record.producer.installer.cudaSeries !== "12.6" || record.producer.installer.cudaKeyringSha256 !== keyring ||
+      record.producer.installer.cudaSeries !== "12.9" || record.producer.installer.cudaKeyringSha256 !== keyring ||
       !hasExactBuildFields(record.dpcpp, [ "root", "archiveSha256", "marker", "clang", "clangxx", "sycl", "jit", "clangVersion" ]) ||
       record.dpcpp.root !== state.dpcppRoot || record.dpcpp.archiveSha256 !== dpcppPins.sdk ||
       !hasExactBuildFields(record.cuda, [ "root", "series", "packages", "nvcc", "profile", "ptxas", "fatbinary", "nvccVersion", "cmakeRoot", "versionEvidence", "cmakeProbeEvidence",
         "cmakeLists", "cmakeEvidence", "headers", "licenses", "libdevice", "cudart", "staticRuntime", "excluded" ]) ||
-      record.cuda.root !== state.cudaRoot || record.cuda.series !== "12.6" || record.cuda.cmakeRoot !== state.cudaRoot ||
+      record.cuda.root !== state.cudaRoot || record.cuda.series !== "12.9" || record.cuda.cmakeRoot !== state.cudaRoot ||
       !hasExactBuildFields(record.cuda.staticRuntime, [ "cudart", "culibos" ]) ||
-      !/\brelease 12\.6,/.test(record.cuda.nvccVersion || "") ||
+      !/\brelease 12\.9,/.test(record.cuda.nvccVersion || "") ||
       !hasExactBuildFields(record.cuda.versionEvidence, [ "path", "sha256" ]) || record.cuda.versionEvidence.path !== state.cudaVersionEvidence ||
       record.cuda.versionEvidence.sha256 !== fileHash(state.cudaVersionEvidence) || fs.readFileSync(state.cudaVersionEvidence, "utf8") !== record.cuda.nvccVersion ||
       !hasExactBuildFields(record.cuda.cmakeProbeEvidence, [ "path", "sha256" ]) || record.cuda.cmakeProbeEvidence.path !== state.cudaProbeEvidence ||
@@ -333,7 +333,7 @@ function auditDpcppCudaInputs(state, record, expectedManifestSha256) {
       !hasExactBuildFields(record.cuda.cmakeEvidence, [ "path", "sha256" ]) || record.cuda.cmakeEvidence.path !== state.cudaCmakeEvidence ||
       record.cuda.cmakeEvidence.sha256 !== fileHash(state.cudaCmakeEvidence) ||
       !hasExactBuildFields(record.cuda.packages, cudaPackageNames) ||
-      Object.values(record.cuda.packages).some(value => typeof value !== "string" || !/^(?:[0-9]+:)?12\.6\.[A-Za-z0-9.+~:-]{1,120}$/.test(value)) ||
+      Object.values(record.cuda.packages).some(value => typeof value !== "string" || !/^(?:[0-9]+:)?12\.9\.[A-Za-z0-9.+~:-]{1,120}$/.test(value)) ||
       !Array.isArray(record.cuda.excluded) || record.cuda.excluded.some((/** @type {{path?:unknown,target?:unknown}} */ item) => !hasExactBuildFields(item, [ "path", "target" ]) ||
         item.path !== "include/nvrtc.h" || item.target !== "/opt/mom/nvrtc-13.3.33/include/nvrtc.h")) {
     throw new Error("DPC++/CUDA input handoff provenance is malformed or stale");
@@ -356,7 +356,7 @@ function auditDpcppCudaInputs(state, record, expectedManifestSha256) {
       !hasExactBuildFields(cmakeEvidence.script, [ "path", "sha256" ]) || cmakeEvidence.script.path !== state.cudaCmakeLists ||
       cmakeEvidence.script.sha256 !== fileHash(state.cudaCmakeLists) ||
       !hasExactBuildFields(cmakeEvidence.result, [ "toolkitVersion", "cudart", "importedCudart", "includeDirectories" ]) ||
-      !/^12\.6\./.test(cmakeEvidence.result.toolkitVersion) || cmakeEvidence.result.cudart !== path.join(state.cudaRoot, "lib64/libcudart.so") ||
+      !/^12\.9\./.test(cmakeEvidence.result.toolkitVersion) || cmakeEvidence.result.cudart !== path.join(state.cudaRoot, "lib64/libcudart.so") ||
       cmakeEvidence.result.importedCudart !== cmakeEvidence.result.cudart ||
       typeof cmakeEvidence.result.includeDirectories !== "string" ||
       !cmakeEvidence.result.includeDirectories.split(";").includes(path.join(state.cudaRoot, "include")) ||

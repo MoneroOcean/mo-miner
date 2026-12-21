@@ -83,7 +83,7 @@ test.describe("Native NVIDIA metadata header admission", () => {
   test("directories are not compiler-header inputs", () => { assert.throws(() => nvmlMetadataInput(root), /bounded regular/); });
   test("a modified/unreviewed header fails the content pin", () => {
     const file = path.join(root, "nvml.h"); fs.writeFileSync(file, "unreviewed\n");
-    assert.throws(() => nvmlMetadataInput(file), /reviewed 12\.6\.77/);
+    assert.throws(() => nvmlMetadataInput(file), /reviewed 12\.9\.79/);
   });
   test("oversized SDK inputs are rejected before reading a large buffer", () => {
     const file = path.join(root, "large.h"), fd = fs.openSync(file, "w");

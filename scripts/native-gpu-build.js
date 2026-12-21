@@ -143,6 +143,11 @@ function combinedGpuTargets(source) {
   return targets.filter(target => target !== "spir64_gen").join(",");
 }
 
+// The DPC++ worker embeds sm_80 PTX that SM 9.0 and newer GPUs JIT. Clang derives its PTX ISA from the CUDA toolkit
+// (12.9 emits ISA 8.8, which needs an R575 driver); keep ISA 8.5 (R555) while the toolkit's ptxas builds the cubin.
+// The device link chooses the emitted ISA, so compile and device-link commands both pass it.
+const dpcppCudaPtxFlags = Object.freeze([ "--cuda-feature=+ptx85" ]);
+
 /** Preserve the selected maintained compiler recipe: Intel fast paths, the combined worker's
  * SPIR-V plus single forward-compatible NVIDIA image, or portable OpenCL.
  * This reads trusted source configuration, never evaluates gyp/Python or shell expressions.
@@ -358,6 +363,6 @@ function main() {
   console.log(`GPU graph isolated, NOT executed: ${output}`);
 }
 
-module.exports = { syclSources, gpuProfile, dpcppGpuFlags, dpcppUniquePrefixFlags, dpcppSourceFlags, dpcppDeviceLinkFlags, portableOpenclTranslatorFlags, writeAdaptiveCppUmbrella,
+module.exports = { syclSources, gpuProfile, dpcppGpuFlags, dpcppCudaPtxFlags, dpcppUniquePrefixFlags, dpcppSourceFlags, dpcppDeviceLinkFlags, portableOpenclTranslatorFlags, writeAdaptiveCppUmbrella,
   cudaBuildHeaders, cudaKernelSources, pearlhashSource, combinedGpuTargets, nativeIncludeRoots, adaptiveCppCompileCommands, adaptiveCppSourceFlags };
 if (require.main === module) { try { main(); } catch (error) { console.error(error); process.exitCode = 1; } }

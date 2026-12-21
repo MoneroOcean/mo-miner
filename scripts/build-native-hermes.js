@@ -16,7 +16,7 @@ const hermesPins = Object.freeze({ revision: "26fbb82fad39d9d06901adb1d6d630dacc
 // shared helper must update it, or resuming a legacy Hermes cache fails as an unrecognized baseline.
 const resumeBaseline = Object.freeze({ producer: "872a5c25eeacdd0d3438d7ca2cc4d9bda961f452f5f9269d3b3b42b22a16ae2a",
   sysroot: "8068216b1d43eba45d6b80da1fe94d65fd453a6723bb57f900aa4a531e8abcbb",
-  sysrootCurrent: "5d882ce2c8768324c9840274093d1b1d3f52eb0d18eaf71db5bf4e55fdec7e80",
+  sysrootCurrent: "39d0cf52e5c857d3f07fad6621a55a35550767da16d0258dd9a5a0c38db0d1f0",
   windowsSourceInputs: "cbe016232d5ca594d97f58657673723802173efbaf42f70e0c5de05aa57441f0",
   linuxSourceInputs: "74e04fdb0227950aba00b27af02065f02ab700a30bf8b807f0fd1b84dc139330",
   sourceInputsCurrent: "306d222b5b631b6ef37dc1f23b83737cf2ff92e9009fae14cba2d639a8bc2d4a",

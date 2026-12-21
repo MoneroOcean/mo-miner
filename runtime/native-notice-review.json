@@ -1,8 +1,8 @@
 {
   "version": 1,
   "notice": {
-    "bytes": 1216099,
-    "sha256": "f956d5020b270f4e77e36259747f259fbe9438ab6851436b5283970db72e1764"
+    "bytes": 1216600,
+    "sha256": "6e28be98f62c0b315a49262703c7d6571117eb01cac4a1e36be5ea92b85c8f7d"
   },
   "redistributionEvidence": {
     "windowsHostSdk": {
@@ -495,42 +495,42 @@
     "runtime": {
       "linuxCudart": {
         "archive": {
-          "bytes": 1126072,
-          "fileName": "cuda_cudart-linux-x86_64-12.6.77-archive.tar.xz",
+          "bytes": 1514676,
+          "fileName": "cuda_cudart-linux-x86_64-12.9.79-archive.tar.xz",
           "origin": "https://developer.download.nvidia.com",
-          "sha256": "f74689258a60fd9c5bdfa7679458527a55e22442691ba678dcfaeffbf4391ef9",
-          "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/linux-x86_64/cuda_cudart-linux-x86_64-12.6.77-archive.tar.xz"
+          "sha256": "1f6ad42d4f530b24bfa35894ccf6b7209d2354f59101fd62ec4a6192a184ce99",
+          "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/linux-x86_64/cuda_cudart-linux-x86_64-12.9.79-archive.tar.xz"
         },
         "libraries": {
           "cudartStatic": {
-            "bytes": 1436906,
-            "member": "cuda_cudart-linux-x86_64-12.6.77-archive/lib/libcudart_static.a",
-            "sha256": "5a90415e481a710fa00676f9fe1bbae703f33450c4fd3f35146a3f2980567b06"
+            "bytes": 1400460,
+            "member": "cuda_cudart-linux-x86_64-12.9.79-archive/lib/libcudart_static.a",
+            "sha256": "c5d91439cd095c7c158763ca0ee4968ede70608a1536634f6b2abbf1826f5356"
           },
           "culibos": {
-            "bytes": 30922,
-            "member": "cuda_cudart-linux-x86_64-12.6.77-archive/lib/libculibos.a",
-            "sha256": "5349773e44c22fd17aefd46f9f595e07eb033bd04017423f41298bf5f935900a"
+            "bytes": 30794,
+            "member": "cuda_cudart-linux-x86_64-12.9.79-archive/lib/libculibos.a",
+            "sha256": "5d40c715335829f8c3564255169433efad83802ce456d67821308cbc92bd2122"
           }
         },
         "license": {
-          "bytes": 63021,
+          "bytes": 63522,
           "manifestPath": "cuda_cudart/LICENSE.txt",
-          "member": "cuda_cudart-linux-x86_64-12.6.77-archive/LICENSE",
+          "member": "cuda_cudart-linux-x86_64-12.9.79-archive/LICENSE",
           "name": "CUDA Toolkit",
-          "noticeComponent": "CUDA 12.6 host license + Linux image package copyright",
-          "sha256": "e2c71babfd18a8e69542dd7e9ca018f9caa438094001a58e6bc4d8c999bf0d07"
+          "noticeComponent": "CUDA 12.9 host license + Linux image package copyright",
+          "sha256": "213f2f1cc4bfecd53eb1579edc89d6e3a024ddd2f77413b69b40e2bf3c114d84"
         },
         "manifest": {
           "entry": "cuda_cudart.linux-x86_64",
-          "releaseDate": "2024-11-20",
-          "sha256": "9c598598457a6463eb92889080c16b2b9dc04150e501b8bfc1536d403ba70aaf",
-          "url": "https://developer.download.nvidia.com/compute/cuda/redist/redistrib_12.6.3.json"
+          "releaseDate": "2026-05-14",
+          "sha256": "236b051e6c7915a31ed9da369ea74ddb5b0fbf77eb1dffc10640e7ce6ed10257",
+          "url": "https://developer.download.nvidia.com/compute/cuda/redist/redistrib_12.9.2.json"
         },
-        "releaseLabel": "12.6.3",
+        "releaseLabel": "12.9.2",
         "target": "linux-cudart",
         "vendor": "NVIDIA",
-        "vendorVersion": "12.6.77",
+        "vendorVersion": "12.9.79",
         "version": 1
       },
       "windowsAmdhip": {
@@ -568,31 +568,31 @@
       },
       "windowsCudart": {
         "archive": {
-          "bytes": 2512085,
-          "fileName": "cuda_cudart-windows-x86_64-12.6.37-archive.zip",
+          "bytes": 3521238,
+          "fileName": "cuda_cudart-windows-x86_64-12.9.79-archive.zip",
           "origin": "https://developer.download.nvidia.com",
-          "sha256": "c66badb16921c4acb7abc38f211d530c2f290bd52c2cbdb5fb12095dc6eab0a9",
-          "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-12.6.37-archive.zip"
+          "sha256": "179e9c43b0735ffe67207b3da556eb5a0c50f3047961882b7657d3b822d34ef8",
+          "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-12.9.79-archive.zip"
         },
         "cudartStatic": {
-          "bytes": 2753442,
-          "member": "cuda_cudart-windows-x86_64-12.6.37-archive/lib/x64/cudart_static.lib",
+          "bytes": 2904506,
+          "member": "cuda_cudart-windows-x86_64-12.9.79-archive/lib/x64/cudart_static.lib",
           "output": "runtime/cudart_static.lib",
-          "sha256": "7cbf0142b20001882ba94a6766d365f6d734f807ab0c8a07a0102a7020054e4e"
+          "sha256": "dd650c41593ba90e9c6ea346b935ec62200b1f34c228aa7ea41f81c8c56f2b20"
         },
         "license": {
-          "bytes": 63021,
+          "bytes": 63522,
           "manifestPath": "cuda_cudart/LICENSE.txt",
-          "member": "cuda_cudart-windows-x86_64-12.6.37-archive/LICENSE",
+          "member": "cuda_cudart-windows-x86_64-12.9.79-archive/LICENSE",
           "name": "CUDA Toolkit",
           "output": "licenses/cuda-cudart/LICENSE",
-          "sha256": "e2c71babfd18a8e69542dd7e9ca018f9caa438094001a58e6bc4d8c999bf0d07"
+          "sha256": "213f2f1cc4bfecd53eb1579edc89d6e3a024ddd2f77413b69b40e2bf3c114d84"
         },
-        "manifestUrl": "https://developer.download.nvidia.com/compute/cuda/redist/redistrib_12.6.0.json",
-        "releaseLabel": "12.6.0",
+        "manifestUrl": "https://developer.download.nvidia.com/compute/cuda/redist/redistrib_12.9.2.json",
+        "releaseLabel": "12.9.2",
         "target": "windows-cudart",
         "vendor": "NVIDIA",
-        "vendorVersion": "12.6.37",
+        "vendorVersion": "12.9.79",
         "version": 1
       },
       "windowsHostSdk": {

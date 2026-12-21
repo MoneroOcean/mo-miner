@@ -8,7 +8,7 @@ const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const { fileHash } = require("../scripts/build-source-inputs");
-const { syclSources, dpcppGpuFlags, dpcppSourceFlags } = require("../scripts/native-gpu-build");
+const { syclSources, dpcppGpuFlags, dpcppCudaPtxFlags, dpcppSourceFlags } = require("../scripts/native-gpu-build");
 const {
   validateWindowsGpuConfig, resolveOneapiCompiler, windowsGpuGit, windowsGpuBuildJobs, windowsGpuSources, windowsGpuHostFlags, windowsGpuDeviceFlags,
   windowsGpuSourceFlags, windowsGpuCompileCommands, windowsHostSections,
@@ -329,6 +329,13 @@ test.describe("Windows AdaptiveCpp native source policy", () => {
     assert.throws(() => validateWindowsGpuConfig({ ...descriptor(), acpp: descriptor("acpp-hip").acpp }), /not valid for this Windows GPU profile/);
     assert.throws(() => validateWindowsGpuConfig({ ...descriptor("acpp-hip"), cuda: descriptor("acpp-cuda").cuda }), /CUDA inputs are not valid/);
     assert.throws(() => validateWindowsGpuConfig(descriptor("acpp-cuda", false)), /needs explicit CUDA/);
+  });
+
+  test("only the DPC++ CUDA compile keeps the embedded PTX ISA flag", () => {
+    for (const profile of /** @type {Profile[]} */ ([ "dpcpp", "oneapi", "acpp-cuda" ])) {
+      const config = descriptor(profile), flags = windowsGpuDeviceFlags(config, windowsGpuHostFlags(config, "/output"), gyp, combinedWrapper);
+      for (const flag of dpcppCudaPtxFlags) { assert.equal(flags.includes(flag), profile === "dpcpp", profile + " " + flag); }
+    }
   });
 
   test("uses generic embedded IR with static Windows ABI and no DPC++ device link flags", () => {

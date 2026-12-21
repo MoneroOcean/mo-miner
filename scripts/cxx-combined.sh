@@ -28,6 +28,9 @@ ICPX="${MOM_ICPX:-icpx}"
 # orchestrator owns this default; requiring its exported value prevents compile/link target drift.
 : "${MOM_COMBINED_TARGETS:?MOM_COMBINED_TARGETS must be set by combined-build.sh}"
 TARGETS="$MOM_COMBINED_TARGETS"
+# Keep the embedded NVIDIA PTX at ISA 8.5 whatever the CUDA toolkit (scripts/native-gpu-build.js dpcppCudaPtxFlags).
+cuda_ptx_args=()
+case ",$TARGETS," in *,nvidia_gpu_*) cuda_ptx_args=(--cuda-feature=+ptx85) ;; esac
 intel_aot_args=()
 intel_aot_device="${MOM_INTEL_AOT_DEVICE:-}"
 if [ -n "$intel_aot_device" ]; then
@@ -103,7 +106,7 @@ if [ "$is_link" = 1 ]; then
     parallel_link=(-fsycl-max-parallel-link-jobs="$link_jobs")
   fi
   exec "$CLANGXX" -fsycl -fsycl-targets="$TARGETS" "${spirv_translator_args[@]}" \
-    "${intel_aot_args[@]}" "${parallel_link[@]}" \
+    "${intel_aot_args[@]}" "${cuda_ptx_args[@]}" "${parallel_link[@]}" \
     "${rpaths[@]}" "$@" "${intel_libs[@]}"
 fi
 
@@ -125,7 +128,7 @@ if [ "$is_compile" = 1 ] && [[ "$src" == sycl/*.cpp || "$src" == */sycl/*.cpp ]]
     source_args=(-DMOM_ZHASH_INTEL_LATE_BUCKETS)
   fi
   log "SYCL   -> clang   : $src"
-  mom_compile_sycl_dependencies "$TARGETS" "$script_dir/linux-build-state.js" "$CLANGXX" -fsycl-targets="$TARGETS" "${intel_aot_args[@]}" "${source_args[@]}" "$@"
+  mom_compile_sycl_dependencies "$TARGETS" "$script_dir/linux-build-state.js" "$CLANGXX" -fsycl-targets="$TARGETS" "${intel_aot_args[@]}" "${cuda_ptx_args[@]}" "${source_args[@]}" "$@"
   exit $?
 fi
 

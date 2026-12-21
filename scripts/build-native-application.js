@@ -121,7 +121,7 @@ function nvmlMetadataInput(file) {
   const stat = fs.statSync(file);
   if (!stat.isFile() || stat.size < 1 || stat.size > (2 << 20)) { throw new Error("NVML metadata header must be a bounded regular file"); }
   const data = fs.readFileSync(file), sha256 = createHash("sha256").update(data).digest("hex");
-  if (sha256 !== "2ec2431ac69cf205ecf6cd2bf24d0402997975505d574cee5aec6a85a4c520c9") { throw new Error("NVML metadata header does not match the reviewed 12.6.77 input"); }
+  if (sha256 !== "5a9ed049520b02354b74280f3a1e83b27292cf9f7958beb227461c0bc8676b99") { throw new Error("NVML metadata header does not match the reviewed 12.9.79 input"); }
   return { source: file, sha256, data };
 }
 

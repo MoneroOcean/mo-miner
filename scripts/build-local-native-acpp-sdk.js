@@ -12,17 +12,21 @@ const { nativeStaticRuntimeInputs } = require("./native-release-sdk-inputs");
 const { nativeOpenmpInputs } = require("./build-native-openmp-sdk");
 const { archiveName } = require("./native-llvm-sdk");
 const { verifyLinuxSysrootRecord } = require("./native-linux-sysroot");
-const { canonicalBuildDirectory, hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot } = require("./build-source-inputs");
+const { canonicalBuildDirectory, canonicalBuildFile, hasExactBuildFields, fileHash, readBuildJson,
+  readBuildJsonSnapshot, safeAbsolutePath, validateNamedTools, writeJsonExclusive } = require("./build-source-inputs");
 const { generatedIncludeInventory } = require("./native-windows-gpu-config");
 
 const repo = fs.realpathSync(path.resolve(__dirname, ".."));
+
+/** @param {unknown} value @returns {value is string} */
+const canonicalAbsolute = value => safeAbsolutePath(value) && path.resolve(value) === value;
 
 /** @param {string} name */ const producer = name => path.join(repo, "scripts", name);
 
 /** ACPP source and SDK paths are stable workspace outputs; interrupted outputs are never removed.
  * @param {string} workspace */
 function localAcppSdkPaths(workspace) {
-  if (typeof workspace !== "string" || !path.isAbsolute(workspace) || path.resolve(workspace) !== workspace) {
+  if (!canonicalAbsolute(workspace)) {
     throw new Error("Local ACPP SDK workspace must be a canonical absolute path");
   }
   const fetch = path.join(workspace, "acpp-fetch"), prepared = path.join(workspace, "acpp-sources"), sdk = path.join(workspace, "acpp-cuda-hip-sdk");
@@ -136,12 +140,12 @@ function assertLocalAcppSdkBindings(context, sdk, record, tools, cuda, inputs) {
       .map(name => path.join(rocmResult.rocmSdk, "lib", name)), hsaRuntime = path.join(rocmResult.rocmSdk, "lib/libhsa-runtime64.a");
   const expectedTopLevel = [ "backend", "buildOnly", "compilerVersions", "cudaVersion", "fingerprints", "hostCompilerInputs", "hostCompilers", "inputs", "libraries", "publicationQualified", "recipe", "revision", "scope", "sysroot", "version" ];
   if (!hasExactBuildFields(record, expectedTopLevel) || record.version !== 1 || record.backend !== "cuda-hip" ||
-      record.buildOnly !== true || record.publicationQualified !== false || record.cudaVersion !== 12060 ||
+      record.buildOnly !== true || record.publicationQualified !== false || record.cudaVersion !== 12090 ||
       record.revision !== "da2463e45aa90aa36306c45abcfc05b87de51bc6" || record.inputs?.source !== paths.preparedCheckout ||
       record.inputs.build !== path.join(paths.sdk, "build") || record.inputs.cxx !== path.join(selected.source.llvmSdk, "sdk/bin/clang++") ||
       record.hostCompilers?.cc !== tools.cc || record.hostCompilers?.cxx !== tools.cxx ||
       sdk.receipt !== paths.sdkReceipt || sdk.source !== paths.preparedCheckout || sdk.build !== path.join(paths.sdk, "build") ||
-      sdk.cxx !== path.join(selected.source.llvmSdk, "sdk/bin/clang++") || sdk.backend !== "cuda-hip" || sdk.cudaVersion !== 12060 ||
+      sdk.cxx !== path.join(selected.source.llvmSdk, "sdk/bin/clang++") || sdk.backend !== "cuda-hip" || sdk.cudaVersion !== 12090 ||
       !cudaStatic || !comgr || !openmp ||
       record.inputs.comgr?.receipt !== rocmResult.comgrReceipt || sdk.comgr?.receipt !== rocmResult.comgrReceipt ||
       !isDeepStrictEqual(record.inputs.comgr, comgr) || !isDeepStrictEqual(sdk.comgr, comgr) ||
@@ -184,9 +188,8 @@ function auditLocalAcppSdk(context, tools, dependencies = {}) {
  * @param {ReturnType<typeof localAcppSdkContext>} selected */
 function localAcppGpuArtifacts(selected) {
   const plugin = path.join(selected.paths.sdk, "build/src/compiler/libacpp-clang.so"),
-    generatedInclude = path.join(selected.paths.sdk, "build/include"), stat = fs.lstatSync(plugin);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size < 1 || stat.size > (128 << 20) ||
-      fs.realpathSync(plugin) !== plugin) { throw new Error("Local ACPP compiler plugin is not a bounded canonical regular file"); }
+    generatedInclude = path.join(selected.paths.sdk, "build/include"),
+    stat = canonicalBuildFile(plugin, "Local ACPP compiler plugin", 128 << 20);
   const generated = generatedIncludeInventory(generatedInclude);
   if (!generated.some(row => row.path === "hipSYCL/common/config.hpp")) { throw new Error("Local ACPP generated headers omit config.hpp"); }
   return { version: 1, receiptSha256: fileHash(selected.paths.sdkReceipt),
@@ -211,12 +214,9 @@ function localAcppSdkTools(value) {
   if (!hasExactBuildFields(value, [ "cc", "cmake", "cxx", "git", "ninja" ])) {
     throw new Error("Local ACPP SDK requires the exact pinned Git, CMake, Ninja and host compiler tools");
   }
-  const tools = /** @type {{git?:unknown,cmake?:unknown,ninja?:unknown,cc?:unknown,cxx?:unknown}} */ (value),
-    selected = { git: tools.git, cmake: tools.cmake, ninja: tools.ninja, cc: tools.cc, cxx: tools.cxx };
-  if (Object.values(selected).some(file => typeof file !== "string" || !path.isAbsolute(file) || path.resolve(file) !== file)) {
-    throw new Error("Local ACPP SDK tools must be canonical absolute paths");
-  }
-  return /** @type {{git:string,cmake:string,ninja:string,cc:string,cxx:string}} */ (selected);
+  return validateNamedTools(value, [ "cc", "cmake", "cxx", "git", "ninja" ],
+    "Local ACPP SDK tools must be canonical absolute paths",
+    canonicalAbsolute);
 }
 
 /** Fetch/prepare only the pinned ACPP source tree; never repair partial outputs.
@@ -263,7 +263,7 @@ function runLocalAcppSdkChild(context, tools, dependencies = {}) {
     const command = localAcppSdkBuildCommand(context, suppliedTools, env);
     run(process.execPath, [ path.join(repo, command.script), ...command.args ], { label: "Static combined CUDA/HIP ACPP SDK", env: command.env, cwd: repo });
     auditSdk(context, suppliedTools);
-    fs.writeFileSync(capture, JSON.stringify(localAcppGpuArtifacts(selected), null, 2) + "\n", { flag: "wx", mode: 0o600 });
+    writeJsonExclusive(capture, localAcppGpuArtifacts(selected), 0o600);
   }
   admitLocalAcppGpuArtifacts(context);
   return { workspace: selected.workspace, sources: selected.paths.preparedCheckout, sdk: selected.paths.sdk,
@@ -301,7 +301,7 @@ function main(argv, verifyScope = local.verifyCurrentMemoryScope, dependencies =
       "       node scripts/build-local-native-acpp-sdk.js --local-acpp-sdk /workspace /git /cmake /ninja /icx /icpx");
   }
   const [ workspace, git, cmake, ninja, cc, cxx ] = args;
-  if (![ workspace, git, cmake, ninja, cc, cxx ].every(value => path.isAbsolute(value || "") && path.resolve(value || "") === value)) {
+  if (![ workspace, git, cmake, ninja, cc, cxx ].every(canonicalAbsolute)) {
     throw new Error("Local ACPP SDK internal paths must be canonical and absolute");
   }
   const context = localAcppSdkContextFromWorkspace(workspace || "");

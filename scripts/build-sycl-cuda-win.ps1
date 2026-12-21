@@ -99,8 +99,15 @@ if ($PortableOpencl) {
 }
 $H = @("-std=c++20","-O3","-DNDEBUG","-D_CRT_SECURE_NO_WARNINGS","-DMOM_SYCL_BUILD","-DNOMINMAX","-DWIN32_LEAN_AND_MEAN",$inc)
 $targetList = @("spir64")
+$cudaPtxArgs = @()
 if ($withCuda) {
   $targetList += $CudaArch
+  # Keep the embedded PTX ISA in step with the Linux and release builds: read dpcppCudaPtxFlags from
+  # native-gpu-build.js. Only the nvptx compile and the link take them; the spir64-only ESIMD TU does not.
+  $global:LASTEXITCODE = $null
+  $cudaPtxArgs = @(& node -e 'for (const flag of require(process.argv[1]).dpcppCudaPtxFlags) console.log(flag)' `
+    (Join-Path $RepoRoot 'scripts\native-gpu-build.js'))
+  if ($global:LASTEXITCODE -ne 0 -or $cudaPtxArgs.Count -eq 0) { throw "Reading the DPC++ CUDA PTX flags failed ($global:LASTEXITCODE)." }
   $F += @("-DMOM_SYCL_HAS_CUDA",
           "-DMOM_OCTOPUS_HAS_SYCL_NATIVE",
           "-DMOM_NEXAPOW_SYCL_NATIVE_FIELD", "-I$env:CUDA_PATH\include")
@@ -194,7 +201,7 @@ $compileTasks = @()
 foreach ($entry in $main.GetEnumerator()) {
   $s = $entry.Key
   $o = Join-Path $obj "$s.obj"
-  $compileTasks += New-ClangTask $clang (@("-fsycl","-fsycl-targets=$targets") +
+  $compileTasks += New-ClangTask $clang (@("-fsycl","-fsycl-targets=$targets") + $cudaPtxArgs +
     $F + @("-c",$entry.Value,"-o",$o)) "$targets $s"
   $objs += $o
 }
@@ -224,7 +231,7 @@ Invoke-ClangTasks $compileTasks $buildJobs
 
 # Link the unified sycl.dll.
 Write-Host "  [link] $out"
-$linkArgs = @("-fsycl", "-fsycl-targets=$targets") + $portableSpirvArgs
+$linkArgs = @("-fsycl", "-fsycl-targets=$targets") + $cudaPtxArgs + $portableSpirvArgs
 if ($PortableOpencl) {
   $linkArgs += @("-fno-sycl-rdc", "-fsycl-device-code-split=per_kernel",
                  "-fno-sycl-instrument-device-code")

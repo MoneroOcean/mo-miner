@@ -284,7 +284,7 @@ function acppFixture(t) {
     fingerprints = { [inputs.cxx]: "3".repeat(64) }, hostCompilers = { cc: "/opt/intel/oneapi/compiler/2026.2/bin/icx", cxx: inputs.cxx },
     hostCompilerInputs = { [hostCompilers.cc]: "4".repeat(64), [hostCompilers.cxx]: "5".repeat(64) },
     compilerVersions = { [hostCompilers.cc]: "Intel 2026.2", [hostCompilers.cxx]: "Intel 2026.2" };
-  const result = { version: 1, backend: "cuda-hip", cudaVersion: 12060, revision: syclRevision, inputs, hostCompilers, hostCompilerInputs,
+  const result = { version: 1, backend: "cuda-hip", cudaVersion: 12090, revision: syclRevision, inputs, hostCompilers, hostCompilerInputs,
     compilerVersions, fingerprints, libraries: { [inputs.libraries[0] || ""]: "6".repeat(64) }, recipe, buildOnly: true, executed: false, publicationQualified: false };
   const plan = { version: "21.1.8", admitted: { source: sourceRoot, revision: syclRevision }, commands: [[ "cmake", "configure" ], [ "cmake", "build" ]],
     hostCompilers, hostCompilerInputs, compilerVersions, fingerprints, recipe };

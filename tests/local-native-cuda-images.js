@@ -136,7 +136,7 @@ test.describe("Local CUDA image production and warm admission", { skip: process.
   test("warm admission refuses a redirected output root before consuming its receipts", t => {
     const f = fixture(t), state = localCudaImagePaths(f.workspace), elsewhere = path.join(f.root, "elsewhere");
     fs.mkdirSync(elsewhere); fs.symlinkSync(elsewhere, state.root, "dir");
-    assert.throws(() => auditLocalCudaImages(state, f.compiler), /escaped its canonical workspace/);
+    assert.throws(() => auditLocalCudaImages(state, f.compiler), /Local CUDA image output is not a canonical directory/);
   });
   for (const kind of [ "producer", "handoff", "config" ]) {
     test("warm admission rejects an aliased " + kind + " receipt before reading inputs", t => {
@@ -146,7 +146,7 @@ test.describe("Local CUDA image production and warm admission", { skip: process.
       for (const root of [ state.root, state.headerRoot, state.output, state.handoffRoot, state.noticeRoot ]) { fs.mkdirSync(root, { recursive: true }); }
       for (const file of files.slice(0, index)) { fs.writeFileSync(file, "{}"); }
       fs.writeFileSync(elsewhere, "{}"); fs.symlinkSync(elsewhere, files[index] || "");
-      assert.throws(() => auditLocalCudaImages(state, f.compiler), /receipt must be a canonical regular file/);
+      assert.throws(() => auditLocalCudaImages(state, f.compiler), /Local CUDA image receipt is not a bounded canonical regular file/);
     });
   }
 });

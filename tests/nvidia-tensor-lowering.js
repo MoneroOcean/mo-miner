@@ -6,7 +6,7 @@ const fs = require("node:fs"), os = require("node:os"), path = require("node:pat
 const { spawnSync } = require("node:child_process"), test = require("node:test");
 const { extractCppBlock } = require("./common/cpp-source");
 const clang = "clang++-21", llc = "llc-21";
-const ptxas = process.env["MOM_PEARL_PTXAS"] || "/usr/local/cuda-12.6/bin/ptxas";
+const ptxas = process.env["MOM_PEARL_PTXAS"] || "/usr/local/cuda-12.9/bin/ptxas";
 const available = [ clang, llc ].every(command => spawnSync(command, [ "--version" ], { timeout: 5000 }).status === 0);
 const assemblerAvailable = spawnSync(ptxas, [ "--version" ], { timeout: 5000 }).status === 0;
 const source = (/** @type {string} */ file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8");
@@ -47,7 +47,8 @@ template<class Q> int reflect() { return Q::get(); }
 test.describe("NVIDIA Tensor Core deferred JIT lowering", () => {
   test("SM 7.x tensor sources keep bounded rank, shared staging, converged barriers and uniform selection", () => {
     const matrix = header(), tensor = source("sycl/pearlhash/tensor-search.inc");
-    const dispatch = source("sycl/pearlhash/dispatch.inc"), octopus = source("sycl/octopus/matrix-search.inc");
+    const dispatch = source("sycl/pearlhash/dispatch.inc"), pearl = source("sycl/pearlhash/pearlhash.cpp");
+    const octopus = source("sycl/octopus/matrix-search.inc");
     const target = extractCppBlock(matrix, "inline int ptx_target_sm(const int min_ptx)");
     for (const query of [ "compiler_backend", "target_vendor_id", "target_arch" ]) {
       assert.ok(target.includes(`jit::knows<query::${query}>() &&`));
@@ -83,16 +84,23 @@ test.describe("NVIDIA Tensor Core deferred JIT lowering", () => {
       assert.ok(supports.includes(term), term);
     }
     // One decision, made before compute_ab, selects both the packed layout and the register-direct search.
-    assert.match(dispatch, /const bool tensor_search =\s+is_cuda && tuned_sycl && cuda_matrix && pearlhash_tensor_search_supports\(b, m, n, k, rank\);/);
+    assert.match(pearl, /const bool tensor_search = st\.cuda_matrix && tuned_sycl && mom_is_cuda\(q\.get_device\(\)\) &&\s+\(turing_pair \|\| pearlhash_tensor_search_supports\(b, m, n, k, rank\)\);/);
     assert.match(dispatch, /const PearlTensorDirect tensor_direct =\s+tensor_search \? pearlhash_tensor_direct\(device, m, n, rank, cuda_dot_only\) : PearlTensorDirect::none;/);
-    assert.match(dispatch, /if \(tensor_direct == PearlTensorDirect::turing\) compute_ab<false, true>\(q, b, seed, m, n, k, rank, \/\*portable=\*\/true\);\s+else if \(tensor_direct == PearlTensorDirect::volta\)\s+compute_ab<false, false, true>\(q, b, seed, m, n, k, rank, \/\*portable=\*\/true\);\s+else/);
+    assert.match(dispatch, /if \(tensor_direct == PearlTensorDirect::turing\)\s+compute_ab<false, true>\(q, b, seed, m, n, k, rank, \/\*portable=\*\/true, \/\*keep_b=\*\/b\.fixed_b_reuse\);\s+else if \(tensor_direct == PearlTensorDirect::volta && b\.volta_half\)\s+compute_ab<false, false, true, true>\(q, b, seed, m, n, k, rank, \/\*portable=\*\/true\);\s+else if \(tensor_direct == PearlTensorDirect::volta\)\s+compute_ab<false, false, true>\(q, b, seed, m, n, k, rank, \/\*portable=\*\/true\);\s+else/);
     assert.equal(dispatch.split("compute_ab<false, true>(").length - 1, 2, "only the CUDA rank-128 JIT and the Turing direct search pack");
     assert.equal(dispatch.split("compute_ab<false, false, true>(").length - 1, 1, "only the Volta direct search lays out K16 slabs");
-    assert.ok(dispatch.indexOf("const PearlTensorDirect tensor_direct") < dispatch.indexOf("if (tensor_direct == PearlTensorDirect::turing) compute_ab"));
+    assert.ok(dispatch.indexOf("const PearlTensorDirect tensor_direct") < dispatch.indexOf("if (tensor_direct == PearlTensorDirect::turing)"));
     assert.match(dispatch, /if \(tensor_search\) \{\s+search_tensor\(q, b, seed, m, n, k, rank, dbg, cuda_dot_only, tensor_direct\);/);
     const kernel = extractCppBlock(tensor, "static void search_tensor_shape(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m,");
     const selector = extractCppBlock(tensor, "static void search_tensor(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m,");
-    assert.match(selector, /if \(direct == PearlTensorDirect::turing\) return search_tensor_direct\(q, bb, seed, m, n, k, rank, dbg\);\s+if \(direct == PearlTensorDirect::volta\) return search_tensor_volta\(q, bb, seed, m, n, k, rank, dbg\);\s+if \(dot_only\)\s+return search_tensor_shape<2, 2, true>\(/);
+    // Volta uses FP16 slabs when available. Byte slabs use subnormals only with the terms buffer and
+    // within the rank bound. Rank 256 keeps signed operands whose chunks stay within 2^22.
+    assert.match(selector, /if \(direct == PearlTensorDirect::turing\) return search_tensor_direct\(q, bb, seed, m, n, k, rank, dbg\);\s+if \(direct == PearlTensorDirect::volta\) \{\s+if \(bb\.volta_half\) return search_tensor_volta_half\(q, bb, seed, m, n, k, rank, dbg\);\s+(?:\/\/[^\n]*\s+)*if \(rank <= kVoltaSubnormalRank && bb\.transcript && bb\.transcript_rows == 0\) \{\s+volta_terms\(q, bb, m, n, k, rank\);\s+return search_tensor_volta<true>\(q, bb, seed, m, n, k, rank, dbg, bb\.transcript\);\s+\}\s+return search_tensor_volta<false>\(q, bb, seed, m, n, k, rank, dbg, nullptr\);\s+\}\s+if \(dot_only\)\s+return search_tensor_shape<2, 2, true>\(/);
+    assert.ok(tensor.includes("constexpr int kVoltaSubnormalRank = 128;"));
+    const half = extractCppBlock(tensor, "static void search_tensor_volta_half(");
+    assert.ok(half.includes("pearlhash_cuda_legacy_cache_block(64)"));
+    assert.ok(half.includes("replay_all || !mom::nvidia::mma_f16_k4_target() || (guard & (1u << 22)) != 0"));
+    assert.ok(half.includes("sycl::any_of_group(sg, inexact)"));
     // The register-direct searches by architecture, Linux only, never the GTX 1660 DP4A: SM 7.5 on whole 128 x 256
     // groups, SM 7.0 on whole 128-square groups up to rank 256 (exact FP32 rank chunks).
     const directSupports = extractCppBlock(tensor, "static PearlTensorDirect pearlhash_tensor_direct(const sycl::device& device, const int m,");
@@ -101,6 +109,13 @@ test.describe("NVIDIA Tensor Core deferred JIT lowering", () => {
     assert.ok(directSupports.includes("if (sm == 75 && m % 128 == 0 && n % 256 == 0) return PearlTensorDirect::turing;"));
     assert.ok(directSupports.includes("if (sm == 70 && m % 128 == 0 && n % 128 == 0 && rank <= 256) return PearlTensorDirect::volta;"));
     assert.ok(!directSupports.includes("get_info<sycl::info::device::name>"));
+    // The terms buffer exists only where the subnormal search can run, and only in this worker, in the optional
+    // source-JIT transcript buffer, which needs SM 8.0 and is never both.
+    const termsWords = extractCppBlock(tensor, "static size_t pearlhash_volta_terms_words(const sycl::device& device, const int m, const int n,");
+    assert.ok(termsWords.includes("rank <= 0 || rank > kVoltaSubnormalRank || k % rank != 0 ||"));
+    assert.ok(termsWords.includes("pearlhash_tensor_direct(device, m, n, rank, false) != PearlTensorDirect::volta"));
+    const allocation = extractCppBlock(source("sycl/pearlhash/state.inc"), "static Buffers alloc_buffers(sycl::queue& q, int m, int n, int k, int rank, bool hip_jit = false,");
+    assert.match(allocation, /#if defined\(MOM_SYCL_ADAPTIVECPP_CUDA\)\s+(?:\/\/[^\n]*\s+)*if \(const size_t words = pearlhash_volta_terms_words\(device, m, n, k, rank\);\s+words && !b\.transcript && !b\.volta_half &&\s+pearlhash_optional_allocation_fits\(capacity, counts, static_cast<uint64_t>\(words\) \* sizeof\(uint32_t\)\)\)\s+b\.transcript = alloc_optional<uint32_t>\(q, words\);\s+#endif\s+return b;/);
     const direct = extractCppBlock(tensor, "static void search_tensor_direct(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m,");
     assert.ok(!direct.includes("local_accessor") && !direct.includes("group_barrier"), "operands stay in registers");
     assert.ok(direct.includes("constexpr int group_rows = 128, group_cols = 256, group_size = 256, TC = 4;"));
@@ -116,7 +131,9 @@ test.describe("NVIDIA Tensor Core deferred JIT lowering", () => {
     // Turing selects its 128-square group by architecture, not by board name.
     assert.match(selector, /constexpr int wide = 2 \* kPearlTensorBlock;\s+const int sm = mom::nvidia::compute_capability\(q\.get_device\(\)\);\s+if \(sm == 75 && m % wide == 0 && n % wide == 0\)\s+return search_tensor_shape<4, 2, false, true, wide>\(q, bb, seed, m, n, k, rank, dbg\);/);
     // Pascal DP4A selects its register-blocked 128-square group by architecture as well.
-    assert.match(selector, /if \(sm == 61 && m % wide == 0 && n % wide == 0\)\s+return search_tensor_shape<4, 4, false, false, wide>\(q, bb, seed, m, n, k, rank, dbg\);/);
+    assert.ok(tensor.includes("if (sm == 61 && m % 128 == 0 && n % 128 == 0) return PearlTensorDirect::pascal_dp4a;"));
+    assert.ok(dispatch.includes("compute_ab<false, false, false, false, true>(q, b, seed, m, n, k, rank, /*portable=*/true, b.fixed_b_reuse);"));
+    assert.match(selector, /if \(direct == PearlTensorDirect::pascal_dp4a\)\s+return search_tensor_shape<4, 4, false, false, wide>\(q, bb, seed, m, n, k, rank, dbg\);/);
     assert.match(selector, /if \(sm == 70 && m % wide == 0 && n % wide == 0\)\s+return search_tensor_shape<2, 4, false, false, wide>\(q, bb, seed, m, n, k, rank, dbg\);/);
     assert.ok(!selector.includes("get_info<sycl::info::device::name>"));
     assert.ok(selector.includes("search_tensor_shape<2, 2>(q, bb, seed, m, n, k, rank, dbg);"));
@@ -124,8 +141,17 @@ test.describe("NVIDIA Tensor Core deferred JIT lowering", () => {
     assert.ok(kernel.includes("const bool f16 = !DotOnly && !s8 && !CompactInt8 && mom::nvidia::wmma_f16_target();"));
     assert.ok(kernel.includes("mom::nvidia::wmma_grid<TR, TC>(s8, partial, a_ref, b_ref);"));
     assert.ok(kernel.includes("mom::nvidia::dot4_s8<true>("));
-    assert.equal(kernel.split("sycl::group_barrier(it.get_group());").length - 1, 2);
-    assert.ok(kernel.includes("constexpr int shared_words = CompactInt8 ? panel_words : 2 * panel_words;"));
+    const barriers = (/** @type {string} */ code) => code.split("sycl::group_barrier(it.get_group());").length - 1;
+    const seed = extractCppBlock(kernel, "      if (paired_fold) {");
+    const stages = extractCppBlock(kernel, "      for (int stage = 0; stage < stages; ++stage) {");
+    assert.ok(seed.includes("pearl_shared_store4(a_tiles + local * 4, PearlWords4{});"));
+    assert.equal(barriers(seed), 2);
+    assert.equal(barriers(stages), 2);
+    assert.equal(barriers(kernel), barriers(seed) + barriers(stages));
+    assert.ok(kernel.includes("constexpr bool paired_fold = TR == 4 && TC == 4 && Block == 128;"));
+    assert.ok(kernel.includes("constexpr int shared_words = CompactInt8 ? panel_words : paired_fold ? 4 * pascal_panel : 2 * panel_words;"));
+    assert.ok(stages.includes("const int shift = paired_fold ? (stage & 1) * 2 * side * 4 * tile_words : 0;"));
+    assert.equal(stages.split("if (!paired_fold) sycl::group_barrier(it.get_group());").length - 1, 1);
     assert.ok(kernel.includes("sycl::local_accessor<uint32_t, 1> shared(sycl::range<1>(shared_words + 8), h);"));
     assert.ok(kernel.includes("(reinterpret_cast<uintptr_t>(base) + 31) & ~static_cast<uintptr_t>(31)"));
     assert.ok(!tensor.includes("__builtin_trap") && !matrix.includes("__builtin_trap"));
@@ -141,7 +167,7 @@ test.describe("NVIDIA Tensor Core deferred JIT lowering", () => {
   }, () => {
     const matrix = header();
     const blocks = [ "struct PtxVersion", "inline int ptx_target_sm(const int min_ptx)",
-      "inline bool wmma_f16_target()",
+      "inline bool wmma_f16_target()", "inline bool mma_f16_k4_target()",
       "inline bool wmma_s8_target()" ].map(anchor => extractCppBlock(matrix, anchor));
     const { output, cleanup } = scratchDirectory("reflection");
     try {
@@ -158,6 +184,7 @@ int main() {
     arch = sm; version = ptx;
     const bool s8 = wmma_s8_target(), f16 = !s8 && wmma_f16_target();
     assert(s8 == (sm >= 75 && ptx >= 63));
+    assert(mma_f16_k4_target() == (sm >= 70 && ptx >= 64));
     assert(f16 == (sm >= 70 && ptx >= 60 && !s8));
   }
   arch = 75; version = 63; known = false; assert(!wmma_f16_target() && !wmma_s8_target());
@@ -179,7 +206,7 @@ int main() {
     const admission = [ /uint32_t super = static_cast<uint32_t>\(pearlhash_cuda_legacy_cache_block\(\) \/ side\);/,
       /if \(super < 2 \|\| blocks_h % super != 0 \|\| blocks_w % super != 0\)\s+super = 1;/,
       /const uint32_t supers_w = blocks_w \/ super;/ ].map(lines).join("\n");
-    const cache = extractCppBlock(tensor, "static int pearlhash_cuda_legacy_cache_block()");
+    const cache = extractCppBlock(tensor, "static int pearlhash_cuda_legacy_cache_block(");
     const parser = extractCppBlock(internal, "inline bool mom_parse_env_ulong(const char* const name, unsigned long& out)");
     const { output, cleanup } = scratchDirectory("contract");
     try {
@@ -216,19 +243,65 @@ int main() {
   set(nullptr);
 #if defined(__linux__)
   assert(pearlhash_cuda_legacy_cache_block() == 16);
+  assert(pearlhash_cuda_legacy_cache_block(64) == 64);
 #else
   assert(pearlhash_cuda_legacy_cache_block() == 0);
 #endif
   for(const char* value : {"", "-1", "+1", " 64", "64x", "2147483648", "999999999999999999999999999"}) {
     set(value); assert(pearlhash_cuda_legacy_cache_block() == 0);
   }
-  set("0"); assert(pearlhash_cuda_legacy_cache_block() == 0);
+  set("0"); assert(pearlhash_cuda_legacy_cache_block() == 0 && pearlhash_cuda_legacy_cache_block(64) == 0);
+  set("16"); assert(pearlhash_cuda_legacy_cache_block(64) == 16);
   set("64"); assert(pearlhash_cuda_legacy_cache_block() == 64);
   for (const char* value : {"16", "8", "4", "0", "12", "64"}) {
     set(value);
     for (int side : {4, 8})
       for (uint32_t h : {1u, 4u, 8u, 12u, 32u}) for (uint32_t w : {1u, 4u, 6u, 16u, 32u}) cover(h, w, side);
   }
+}
+`);
+      run(clang, [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", cpp, "-o", exe ]);
+      run(exe, []);
+    } finally { cleanup(); }
+  });
+  test("Actual Turing strip raster covers every block once and its pair counter folds where the modulo did", {
+    skip: available ? false : "LLVM21 clang/llc unavailable",
+  }, () => {
+    const direct = extractCppBlock(source("sycl/pearlhash/tensor-search.inc"),
+      "static void search_tensor_direct(sycl::queue& q, const Buffers& bb, const uint32_t seed, const int m,");
+    const lines = (/** @type {RegExp} */ pattern) => (pattern.exec(direct) ?? assert.fail(String(pattern)))[0];
+    const width = lines(/const uint32_t strip_shift = [^;]+;/);
+    const raster = [ /const uint32_t within = [^;]+;/, /const uint32_t block_col = [^;]+;/ ].map(lines).join("\n");
+    const counter = [ /int pairs = 0;/, /const int pairs_per_rank = [^;]+;/ ].map(lines).join("\n");
+    assert.ok(direct.includes("if (++pairs != pairs_per_rank) continue;\n        pairs = 0;"));
+    const { output, cleanup } = scratchDirectory("turing-raster");
+    try {
+      const cpp = path.join(output, "turing-raster.cpp"), exe = path.join(output, "turing-raster");
+      fs.writeFileSync(cpp, `#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+static void cover(const uint32_t blocks_h, const uint32_t blocks_w) {
+${width}
+  std::vector<int> seen(static_cast<size_t>(blocks_h) * blocks_w);
+  for (uint32_t g = 0; g < blocks_h * blocks_w; ++g) {
+${raster}
+    assert(block_row < blocks_h && block_col < blocks_w);
+    ++seen[static_cast<size_t>(block_row) * blocks_w + block_col];
+  }
+  for (int count : seen) assert(count == 1);
+}
+static void fold_points(const int packets, const int packets_per_rank) {
+${counter}
+  for (int p = 0; p < packets; p += 2) {
+    const bool fold = ++pairs == pairs_per_rank;
+    if (fold) pairs = 0;
+    assert(fold == ((p + 2) % packets_per_rank == 0));
+  }
+}
+int main() {
+  for (uint32_t h : {1u, 3u, 8u, 64u, 512u}) for (uint32_t w : {1u, 2u, 3u, 4u, 6u, 8u, 12u, 256u}) cover(h, w);
+  for (int rank : {64, 128, 256, 512}) for (int chunks : {1, 2, 3, 64}) fold_points(rank * chunks / 32, rank / 32);
 }
 `);
       run(clang, [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", cpp, "-o", exe ]);
@@ -319,6 +392,7 @@ namespace AdaptiveCpp_jit { template <class Q> constexpr int reflect() { return 
 namespace mom::nvidia {
 struct PtxVersion {};
 constexpr bool wmma_f16_target() { return true; }
+constexpr bool mma_f16_k4_target() { return ${version >= 64}; }
 constexpr bool wmma_s8_target() { return ${s8}; }
 ${fragments}
 ${grid}
@@ -331,6 +405,7 @@ extern "C" void probe(uint32_t *d, const uint32_t *a0, const uint32_t *a1, const
   const uint32_t* const a[2] = {a0, a1};
   const uint32_t* const b[2] = {b0, b1};
   mom::nvidia::wmma_grid<2, 2>(${s8}, acc, a, b);
+  mom::nvidia::mma_m8n8k4_f16(acc[0][0], a0[0], a0[1], b0[0], b0[1]);
   for (int i = 0; i < 32; ++i) d[i] = acc[i / 16][i / 8 % 2][i % 8];
   mom::nvidia::s8x4_to_f16x2(word, halves[0], halves[1]);
 }
@@ -355,6 +430,7 @@ extern "C" void probe(uint32_t *d, const uint32_t *a0, const uint32_t *a1, const
         assert.equal(emitted.split(`wmma.load.a.sync${aligned}.m16n16k16.row.shared.f16`).length - 1, 2);
         assert.equal(emitted.split(`wmma.load.b.sync${aligned}.m16n16k16.col.shared.f16`).length - 1, 2);
         assert.equal(emitted.split(`wmma.mma.sync${aligned}.m16n16k16.row.col.f32.f32`).length - 1, 4);
+        assert.equal(emitted.includes("mma.sync.aligned.m8n8k4.row.col.f32.f16.f16.f32"), version >= 64);
         assert.ok(emitted.includes("cvta.to.shared.u64"));
         assert.match(emitted, /sub\.rn\.f16x2 %r\d+, l, bias;/);
         assert.match(emitted, /sub\.rn\.f16x2 %r\d+, h, bias;/);
@@ -365,7 +441,7 @@ extern "C" void probe(uint32_t *d, const uint32_t *a0, const uint32_t *a1, const
       assert.equal(emitted.split("wmma.load.b.sync.aligned.m16n16k16.col.shared.s8").length - 1, 2);
       assert.equal(emitted.split("wmma.mma.sync.aligned.m16n16k16.row.col.s32.s8.s8.s32").length - 1, 4);
       assert.ok(!emitted.includes(".f16 "));
-      if (!assemblerAvailable) { console.log("CUDA12.6 ptxas unavailable: LLVM-only result, not assembler qualification"); }
+      if (!assemblerAvailable) { console.log("CUDA12.9 ptxas unavailable: LLVM-only result, not assembler qualification"); }
     } finally { cleanup(); }
   });
   test("The actual SM61 signed-dot path lowers to DP4A without Tensor Core instructions", {
@@ -410,7 +486,9 @@ extern "C" void probe(uint32_t* out, uint32_t a, uint32_t b, uint32_t accumulato
     const kernel = extractCppBlock(tensor, "static void search_tensor_volta(sycl::queue& q, const Buffers& bb, const uint32_t seed,");
     const lines = (/** @type {RegExp} */ pattern) => (pattern.exec(kernel) ?? assert.fail(String(pattern)))[0];
     const bias = (/constexpr int kVoltaK16Bias = [^;]+;/.exec(matrix) ?? assert.fail("bias"))[0];
+    // The kernel's chunk start for either operand form, with the subnormal start constant it names.
     const start = lines(/constexpr uint32_t start = [^;]+;/);
+    const subnormalStart = (/constexpr uint32_t kVoltaSubnormalStart = [^;]+;/.exec(tensor) ?? assert.fail("subnormal start"))[0];
     // The lane's fragment addressing, exactly as the kernel computes it.
     const fragment = [ /const int warp_row = [^;]+;/, /const int octet = [^;]+;/, /const size_t a_row = [^;]+;/,
       /const size_t b_col = [^;]+;/, /const size_t a_word = [^;]+;/, /const size_t b_word = [^;]+;/ ].map(lines).join("\n");
@@ -435,7 +513,12 @@ extern "C" void probe(uint32_t* out, uint32_t a, uint32_t b, uint32_t accumulato
 #include <cstring>
 #include <vector>
 ${bias}
-${start}
+${subnormalStart}
+template <bool Subnormal> constexpr uint32_t chunk_start() {
+  ${start}
+  return start;
+}
+constexpr uint32_t start = chunk_start<false>();
 ${offset}
 template <int TR, int TC> static void check() {
   constexpr int Block = 128, side = Block / 16, warp_cols = side / TC;
@@ -507,6 +590,203 @@ int main() {
       run(exe, []);
     } finally { cleanup(); }
   });
+  test("Volta subnormal chunks, their terms and the SASS accumulator layout give the exact cells up to rank 128", {
+    skip: available ? false : "LLVM21 clang/llc unavailable",
+  }, () => {
+    const matrix = source("sycl/pearlhash/matrix.inc"), tensor = source("sycl/pearlhash/tensor-search.inc");
+    const offset = extractCppBlock(matrix, "static inline size_t volta_k16_offset(size_t row, size_t depth, int k)");
+    const kernel = extractCppBlock(tensor, "static void search_tensor_volta(sycl::queue& q, const Buffers& bb, const uint32_t seed,");
+    const pass = extractCppBlock(tensor, "static void volta_terms(sycl::queue& q, const Buffers& B, const int m, const int n,");
+    const words4 = extractCppBlock(tensor, "struct alignas(16) PearlWords4");
+    const load4 = extractCppBlock(tensor, "static inline PearlWords4 pearl_shared_load4(const uint32_t* source)");
+    const sizing = extractCppBlock(tensor, "static size_t pearlhash_volta_terms_words(const sycl::device& device, const int m, const int n, const int k,");
+    const find = (/** @type {string} */ text, /** @type {RegExp} */ pattern) => (pattern.exec(text) ?? assert.fail(String(pattern)))[0];
+    const termsWords = find(sizing, /return \([^;]+;/);
+    const constants = [ /constexpr int kVoltaSubnormalRank = [^;]+;/, /constexpr uint32_t kVoltaSubnormalStart = [^;]+;/ ]
+      .map(pattern => find(tensor, pattern)).join("\n");
+    // The kernel's own start, lane addressing, term indices and cell update, and the terms pass's body.
+    const start = find(kernel, /constexpr uint32_t start = [^;]+;/);
+    const lane = [ /const int warp_row = [^;]+;/, /const int octet = [^;]+;/, /a_term = [^;]+;/, /b_term = [^;]+;/ ]
+      .map(pattern => find(kernel, pattern)).join("\n");
+    const at = find(kernel, /const uint32_t\* const at = [^;]+;/);
+    const rowTerm = find(kernel, /row_term\[i\]\[r\] = [^;]+;/), colTerm = find(kernel, /col_term\[j\]\[c\] = [^;]+;/);
+    const add = find(kernel, /cells\[t\]\[e\] \+=[^;]+;/);
+    const setup = [ /const size_t rows = [^;]+;/, /const uint32_t offset = [^;]+;/ ].map(pattern => find(pass, pattern)).join("\n");
+    const opening = "MOM_SYCL_KERNEL_ARGS_RESTRICT {", body = pass.slice(pass.indexOf(opening) + opening.length, pass.lastIndexOf("});"));
+    assert.ok(body.includes("out[index] = (is_a ? offset : 0u) - 128u * total;"));
+    assert.ok(kernel.includes("mom::nvidia::u8x4_to_f16x2_subnormal(word.w[w], fragment[2 * w], fragment[2 * w + 1]);"));
+    // The emulation runs its own chunk loop, so the kernel's is pinned here: chunk 0 loads its terms and adds them,
+    // each later chunk restarts right before its first step and folds the previous one behind it, and the last chunk
+    // folds after the loop. Before chunk 0 the offset warps (w and w + 4 differ, and so do 2j and 2j + 1) multiply
+    // half a step of step 0's words, which the loop converts again, and restart: a product left in an accumulator
+    // would be added to chunk 0's cell.
+    const flat = kernel.replace(/\/\/[^\n]*/g, "").replace(/\s+/g, " ");
+    const loop = [ "reset(); }", "load_terms(0);", "for (int i = 0; i < steps_per_chunk; ++i) step(s++);", "add_chunk();",
+      "for (int chunk = 1; chunk < chunks; ++chunk) {", "load_terms(chunk);", "reset();", "step(s++);", "fold(chunk - 1);",
+      "for (int i = 1; i < steps_per_chunk; ++i) step(s++);", "add_chunk();", "}", "fold(chunks - 1);" ];
+    assert.ok(flat.includes(loop.join(" ")), "Volta subnormal chunk loop");
+    const offsetWarps = "if (((warp ^ warp >> 2) & 1) != 0) {";
+    const late = flat.slice(flat.indexOf(offsetWarps), flat.indexOf(loop.join(" ")));
+    assert.ok(late.startsWith(offsetWarps) && flat.split(offsetWarps).length === 2, "Volta offset warps");
+    const multiply = "for (int t = 0; t < tiles / 2; ++t) mom::nvidia::wmma_mma_f16(acc[t / TC][t % TC], fa[t / TC], fb[t % TC]);";
+    for (const line of [ "for (int j = 0; j < TC; ++j) convert(fb[j], raw_b[j]);", "for (int i = 0; i < TR; ++i) convert(fa[i], raw_a[i]);",
+      multiply ]) {
+      assert.ok(late.includes(line), line);
+    }
+    assert.ok(!/\b(?:load|step|fold|add_chunk|load_terms)\(|\bs\b|cells|transcript/.test(late), "the offset multiplies only: no load, step, add or fold");
+    // Nothing reads those products, so the multiplies exist only through the use behind them: every accumulator word
+    // decides the address of a prefetch, the last thing before the restart. Without it the compiler drops the
+    // multiplies and the warps start in step again.
+    const keep = [ multiply, "uint32_t mix = 0;", "#pragma unroll for (int i = 0; i < TR; ++i)", "#pragma unroll for (int j = 0; j < TC; ++j)",
+      "#pragma unroll for (int e = 0; e < 8; ++e) mix ^= acc[i][j][e];", "const auto kept = reinterpret_cast<uintptr_t>(",
+      "reinterpret_cast<const uint32_t*>(reinterpret_cast<const PearlWords4*>(B.Ap) + a_word) + (mix & 3));", "__acpp_if_target_sscp(",
+      "if (mom::nvidia::wmma_f16_target()) asm volatile(\"prefetch.global.L1 [%0];\\n\" : : \"l\"(kept));)" ];
+    assert.ok(late.trimEnd().endsWith(keep.join(" ")), "the offset's products decide a prefetch address");
+    // The subnormal search asks for the unrolled tile hash, and that flag reaches the round loop.
+    assert.ok(kernel.includes("if (tile_wins(words, B.cA, B.target, jackpot, /*unroll_rounds=*/Subnormal)) {") &&
+      kernel.split("tile_wins(").length === 2, "Volta unrolled tile hash");
+    assert.ok(matrix.includes("pearlhash_b3::b3_keyed_64_words(tr, key, jackpot, unroll_rounds);") &&
+      source("sycl/pearlhash/blake3.inc").includes("B3_KEYED | B3_CHUNK_START | B3_CHUNK_END | B3_ROOT, compressed, unroll_rounds);") &&
+      /if \(unroll_rounds\) \{\s*#if [^\n]+\s*#pragma unroll\s*#endif\s*for \(unsigned r = 0; r < 7; \+\+r\) b3_round\(st, m, r\);/
+        .test(source("sycl/blake3-device.inc")), "unroll_rounds reaches the seven rounds");
+    const isLate = (/** @type {number} */ warp) => ((warp ^ warp >> 2) & 1) !== 0;
+    for (let w = 0; w < 4; ++w) {
+      assert.notEqual(isLate(w), isLate(w + 4), `warps ${w} and ${w + 4}`);
+      assert.notEqual(isLate(2 * w), isLate(2 * w + 1), `warps ${2 * w} and ${2 * w + 1}`);
+    }
+    const { output, cleanup } = scratchDirectory("volta-subnormal");
+    try {
+      const cpp = path.join(output, "volta-subnormal.cpp"), exe = path.join(output, "volta-subnormal");
+      // Independent of the kernel's indexing: the sm_70 SASS of wmma.store.d.sync.row.m16n16k16.f32 (ptxas 12.6, FP32
+      // constants i + 1 in d_i) computes the lane's base element R5 * 16 + R2 as below and stores d0-d1 at +0 bytes,
+      // d4-d5 at +0x10, d2-d3 at +0x80 and d6-d7 at +0x90. Every product is at least 0, so a chunk's partial sums rise
+      // to its last; the check requires that one below 2^24 units of 2^-48 (every product is a whole number of them),
+      // the bits linear in it, and the cells equal to the exact signed sums after every chunk.
+      fs.writeFileSync(cpp, `#include <array>
+#include <cassert>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <random>
+#include <vector>
+${constants}
+template <bool Subnormal> constexpr uint32_t chunk_start() {
+  ${start}
+  return start;
+}
+${words4};
+${load4}
+${offset}
+// alloc_buffers sizes the terms buffer with pearlhash_volta_terms_words; the pass must write exactly that many words.
+static size_t terms_words(const int m, const int n, const int k, const int rank) {
+  ${termsWords}
+}
+static void terms_pass(std::vector<uint32_t>& buffer, const uint8_t* const ap, const uint8_t* const bp, const int m,
+                       const int n, const int k, const int rank) {
+  uint32_t* const out = buffer.data();
+  ${setup}
+  assert(words == buffer.size());
+  for (size_t next = 0; next < words; ++next) {
+    const std::array<size_t, 1> id{next};
+    ${body}
+  }
+}
+// \`swap\` exchanges d2-d3 with d4-d5, the misreading whose kernel failed on hardware: the negative control.
+static void cell_of(const int l, const int e, const bool swap, int& row, int& col) {
+  int r3 = (l >> 4) * 4, r2 = (l >> 2) & 3, r0 = l & 3;
+  r0 = (r3 & 4) | (r0 & ~4);
+  int r5 = r2 * 8;
+  r2 >>= 1, r3 = r0 & 2, r0 &= 5, r2 = r2 * 8 + r3, r5 = (r5 & 8) | (r0 & ~8);
+  static constexpr int bytes[2][8] = {{0x00, 0x04, 0x80, 0x84, 0x10, 0x14, 0x90, 0x94},
+                                      {0x00, 0x04, 0x10, 0x14, 0x80, 0x84, 0x90, 0x94}};
+  const int element = r5 * 16 + r2 + bytes[swap][e] / 4;
+  row = element / 16, col = element % 16;
+}
+// One 128-square group of stored bytes u = x ^ 0x80 (row-major A, column-major B): cells that differ from exact.
+static long check(const std::vector<uint8_t>& ua, const std::vector<uint8_t>& ub, const int rank, const int chunks,
+                  const bool swap) {
+  constexpr int Block = 128, side = Block / 16, TR = 4, TC = 2, tiles = TR * TC, warp_cols = side / TC;
+  constexpr uint32_t start = chunk_start<true>();
+  const int m = Block, n = Block, k = rank * chunks;
+  std::vector<PearlWords4> slab_a(size_t(m) * k / 16), slab_b(size_t(n) * k / 16);
+  uint8_t* const pa = reinterpret_cast<uint8_t*>(slab_a.data());
+  uint8_t* const pb = reinterpret_cast<uint8_t*>(slab_b.data());
+  for (size_t row = 0; row < size_t(m); ++row)
+    for (size_t depth = 0; depth < size_t(k); ++depth) {
+      pa[volta_k16_offset(row, depth, k)] = ua[row * k + depth];
+      pb[volta_k16_offset(row, depth, k)] = ub[row * k + depth];
+    }
+  const size_t term_rows = size_t(m) + size_t(n), row_base = 0, col_base = 0;
+  std::vector<uint32_t> buffer(terms_words(m, n, k, rank));
+  terms_pass(buffer, pa, pb, m, n, k, rank);
+  const uint32_t* const terms = buffer.data();
+  long wrong = 0;
+  for (int warp = 0; warp < side * side / tiles; ++warp)
+    for (int lane = 0; lane < 32; ++lane) {
+      size_t a_term, b_term;
+      ${lane}
+      (void)quad;
+      uint32_t cells[tiles][8] = {}, acc[TR][TC][8], row_term[TR][2], col_term[TC][4];
+      for (int chunk = 0; chunk < chunks; ++chunk) {
+        for (int i = 0; i < TR; ++i)
+          for (int j = 0; j < TC; ++j)
+            for (int e = 0; e < 8; ++e) {
+              int r, c;
+              cell_of(lane, e, swap, r, c);
+              const size_t row = size_t(warp_row + i) * 16 + r, col = size_t(warp_col + j) * 16 + c;
+              uint64_t p = 0;
+              for (int x = chunk * rank; x < (chunk + 1) * rank; ++x) p += uint64_t(ua[row * k + x]) * ub[col * k + x];
+              assert((uint64_t{1} << 23) + p < (uint64_t{1} << 24));
+              const float value = std::ldexp(float((uint64_t{1} << 23) + p), -48);
+              std::memcpy(&acc[i][j][e], &value, sizeof(value));
+              assert(acc[i][j][e] == start + p);
+            }
+        ${at}
+        for (int i = 0; i < TR; ++i)
+          for (int r = 0; r < 2; ++r) ${rowTerm}
+        for (int j = 0; j < TC; ++j)
+          for (int c = 0; c < 4; ++c) ${colTerm}
+        for (int t = 0; t < tiles; ++t)
+          for (int e = 0; e < 8; ++e) ${add}
+        for (int t = 0; t < tiles; ++t)
+          for (int e = 0; e < 8; ++e) {
+            int r, c;
+            cell_of(lane, e, swap, r, c);
+            const size_t row = size_t(warp_row + t / TC) * 16 + r, col = size_t(warp_col + t % TC) * 16 + c;
+            int64_t exact = 0;
+            for (int x = 0; x < (chunk + 1) * rank; ++x)
+              exact += int64_t(int8_t(ua[row * k + x] ^ 0x80)) * int8_t(ub[col * k + x] ^ 0x80);
+            wrong += cells[t][e] != uint32_t(exact);
+          }
+      }
+    }
+  return wrong;
+}
+int main() {
+  // The bound holds up to kVoltaSubnormalRank and fails at the next legal rank, which keeps the signed operands.
+  static_assert(chunk_start<true>() == 0x33000000u && chunk_start<false>() == 0x4B400000u);
+  static_assert(255L * 255 * kVoltaSubnormalRank < (1L << 23) && 255L * 255 * 2 * kVoltaSubnormalRank >= (1L << 23));
+  const int rank = kVoltaSubnormalRank, chunks = 3, size = 128 * rank * chunks;
+  std::mt19937 random(7);
+  std::vector<uint8_t> a(size), b(size);
+  for (auto& v : a) v = uint8_t(random());
+  for (auto& v : b) v = uint8_t(random());
+  assert(check(a, b, rank, chunks, false) == 0);
+  assert(check(a, b, rank, chunks, true) > 0);
+  // Extremes: x = 127 everywhere (u = 255, the largest chunk), x = -128 (u = 0), and their mixtures.
+  for (const int x : {0xFF, 0x00})
+    for (const int y : {0xFF, 0x00, 0x80}) {
+      std::vector<uint8_t> ca(size, uint8_t(x)), cb(size, uint8_t(y));
+      assert(check(ca, cb, rank, chunks, false) == 0);
+      assert(check(cb, ca, rank, chunks, false) == 0);
+    }
+}
+`);
+      run(clang, [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", cpp, "-o", exe ]);
+      run(exe, []);
+    } finally { cleanup(); }
+  });
   test("The int8 to FP16 byte-permute conversion is exact for every byte", () => {
     // Model prmt.b32 (default mode) and sub.rn.f16x2 on the actual selector and bias constants.
     const matrix = header(), convert = extractCppBlock(matrix, "[[gnu::always_inline]] inline void s8x4_to_f16x2(const uint32_t word, uint32_t& low,");
@@ -536,6 +816,58 @@ int main() {
         const selector = index < 2 ? lowSelector : highSelector, shift = 16 * (index % 2);
         const value = half((prmt(word, selector) >>> shift) & 0xffff) - half((bias >>> shift) & 0xffff);
         assert.equal(value, element);  // exact: FP16 represents every integer up to 2048
+      });
+    }
+  });
+
+  test("The unsigned byte to FP16 subnormal permute and its fallback are exact for every byte", {
+    skip: available ? false : "LLVM21 clang/llc unavailable",
+  }, () => {
+    // Model prmt.b32 against the zero register on the actual selectors, and run the actual portable fallback on the host.
+    const convert = extractCppBlock(header(), "[[gnu::always_inline]] inline void u8x4_to_f16x2_subnormal(const uint32_t word,");
+    const selector = (/** @type {RegExp} */ pattern) => Number((pattern.exec(convert) ?? assert.fail(String(pattern)))[1]);
+    const lowSelector = selector(/prmt\.b32 %0, %2, 0, (0x[0-9a-f]+);/), highSelector = selector(/prmt\.b32 %1, %2, 0, (0x[0-9a-f]+);/);
+    const prmt = (/** @type {number} */ a, /** @type {number} */ selector) => {
+      let result = 0;
+      for (let byte = 0; byte < 4; ++byte) {
+        const index = (selector >>> (4 * byte)) & 7;
+        result |= ((index < 4 ? (a >>> (8 * index)) & 255 : 0) << (8 * byte));
+      }
+      return result >>> 0;
+    };
+    // Distinct bytes check the element order too: word byte i must land in half i of (low, high).
+    const elementsOf = (/** @type {number} */ u) => [ u, (u + 1) & 255, (u + 85) & 255, (u + 170) & 255 ];
+    const { output, cleanup } = scratchDirectory("subnormal-permute");
+    let fallback;
+    try {
+      const cpp = path.join(output, "subnormal-permute.cpp"), exe = path.join(output, "subnormal-permute");
+      fs.writeFileSync(cpp, `#include <cstdint>
+#include <cstdio>
+#define __acpp_if_target_sscp(...)
+${convert}
+int main() {
+  for (uint32_t u = 0; u < 256; ++u) {
+    const uint32_t word = u | ((u + 1) & 255) << 8 | ((u + 85) & 255) << 16 | ((u + 170) & 255) << 24;
+    uint32_t low = 0, high = 0;
+    u8x4_to_f16x2_subnormal(word, low, high);
+    std::printf("%u %u\\n", low, high);
+  }
+}
+`);
+      run(clang, [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", cpp, "-o", exe ]);
+      const result = spawnSync(exe, [], { encoding: "utf8", timeout: 30000 });
+      assert.equal(result.status, 0, result.stderr);
+      fallback = result.stdout.trim().split("\n").map((line) => line.split(" ").map(Number));
+    } finally { cleanup(); }
+    assert.equal(fallback.length, 256);
+    for (let u = 0; u < 256; ++u) {
+      const elements = elementsOf(u);
+      const word = elements.reduce((packed, value, index) => packed | (value << (8 * index)), 0) >>> 0;
+      const low = prmt(word, lowSelector), high = prmt(word, highSelector);
+      assert.deepEqual(fallback[u], [ low, high ]);
+      // An FP16 subnormal has exponent field 0 and the value mantissa * 2^-24, so bits u are u * 2^-24.
+      elements.forEach((element, index) => {
+        assert.equal(((index < 2 ? low : high) >>> (16 * (index % 2))) & 0xffff, element);
       });
     }
   });

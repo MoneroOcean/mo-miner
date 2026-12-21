@@ -1,7 +1,8 @@
 "use strict";
 
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const local = require("./build-local-native-sdk"), { fileHash } = require("./build-source-inputs");
+const local = require("./build-local-native-sdk"),
+  { canonicalBuildDirectory, fileHash, isSha256, regularInputFile } = require("./build-source-inputs");
 const { nativeSdkEnvironment } = require("./build-environment");
 const repo = fs.realpathSync(path.resolve(__dirname, ".."));
 
@@ -10,16 +11,15 @@ const repo = fs.realpathSync(path.resolve(__dirname, ".."));
  * exclusive hard-link installation also refuses uncoordinated destination-file creation.
  * @param {{archive:{path:string,sha256:string},sidecar:string}} result @param {string} destination */
 function publishLocalDistribution(result, destination) {
-  if (!path.isAbsolute(destination) || fs.realpathSync(destination) !== destination) { throw new Error("Release destination must be canonical"); }
+  canonicalBuildDirectory(destination, "Release destination");
   for (const file of [ result.archive.path, result.sidecar ]) {
-    const stat = fs.lstatSync(file);
-    if (!stat.isFile() || stat.isSymbolicLink() || fs.realpathSync(file) !== file || stat.nlink !== 1) {
+    if (regularInputFile(file, "Release input").nlink !== 1) {
       throw new Error("Release input must be a canonical regular file: " + file);
     }
   }
   const name = path.basename(result.archive.path), sidecarName = name + ".sha256";
   if (!/^mom-v[0-9][0-9A-Za-z.-]*-(?:lin\.tgz|win\.zip)$/.test(name) ||
-      !/^[a-f0-9]{64}$/.test(result.archive.sha256) || fileHash(result.archive.path) !== result.archive.sha256 ||
+      !isSha256(result.archive.sha256) || fileHash(result.archive.path) !== result.archive.sha256 ||
       fs.readFileSync(result.sidecar, "utf8") !== `${result.archive.sha256}  ${name}\n`) {
     throw new Error("Local release publication requires the verified archive and exact checksum sidecar");
   }

@@ -4,7 +4,7 @@
 // Engineering keeps its addon build; this producer must not discover or execute any device.
 const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto"), { spawnSync } = require("node:child_process");
 const { fileHash, nativeSourceInputs, verifySourceInputs, buildFileInputs, completeBuildInputs } = require("./build-source-inputs");
-const { syclSources, dpcppGpuFlags, dpcppUniquePrefixFlags, dpcppSourceFlags, dpcppDeviceLinkFlags,
+const { syclSources, dpcppGpuFlags, dpcppCudaPtxFlags, dpcppUniquePrefixFlags, dpcppSourceFlags, dpcppDeviceLinkFlags,
   portableOpenclTranslatorFlags, nativeIncludeRoots, pearlhashSource } = require("./native-gpu-build");
 const { validateDirectory } = require("./check-portable-opencl");
 const { sdkIdentity } = require("./native-dpcpp-pins");
@@ -194,7 +194,7 @@ function deviceLinkArgs(gyp, cuda, objects, output, profile = "dpcpp", wrapper =
   const portable = profile === "dpcpp-opencl" ? portableOpenclTranslatorFlags(wrapper) : [];
   return [ "-fsycl", "-fPIC", ...codegen, ...dpcppDeviceLinkFlags(gyp), ...portable,
     ...(profile === "dpcpp-opencl" ? [ "-fsycl-dump-device-code=" + path.join(path.dirname(output), "device-images") ] : []),
-    ...(cuda ? [ `--cuda-path=${cuda}` ] : [ "-fsycl-targets=spir64" ]), "-fsycl-link", "-nolibsycl",
+    ...(cuda ? [ `--cuda-path=${cuda}`, ...dpcppCudaPtxFlags ] : [ "-fsycl-targets=spir64" ]), "-fsycl-link", "-nolibsycl",
     "-fsycl-max-parallel-link-jobs=2", ...objects, "-o", output ];
 }
 
@@ -316,7 +316,7 @@ function main() {
   const fragments = [ "device", "keccak" ].map((name) => ({ name: `kawpow-${name}.inc`,
     data: fs.readFileSync(path.join(repo, `sycl/kawpow/${name}.inc`)) }));
   fs.writeFileSync(path.join(output, "kawpow-jit-resources.inc"), nativeResources(fragments), { flag: "wx" });
-  const flags = [ ...engineeringFlags, ...translator, ...(cuda ? [ `--cuda-path=${cuda}`,
+  const flags = [ ...engineeringFlags, ...translator, ...(cuda ? [ `--cuda-path=${cuda}`, ...dpcppCudaPtxFlags,
     ...(images ? [ "-DMOM_EMBEDDED_CUDA_IMAGES" ] : nvrtc ? [ "-DMOM_STATIC_NVRTC", "-DMOM_EMBEDDED_NVRTC_HEADERS", "-isystem", path.join(nvrtc, "include") ] : []) ] : [ "-fsycl-targets=spir64" ]), "-DMOM_EMBEDDED_SYCL_JIT",
   "-fPIC", "-ffunction-sections", "-fdata-sections", "-fno-strict-aliasing", "-I", output, "-I", path.join(repo, "xmrig") ];
   const hash = fileHash;

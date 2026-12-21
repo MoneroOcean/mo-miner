@@ -78,7 +78,7 @@ function assertAcppCudaHipSdk(state, record, sdk, tools, cudaInputs) {
       [ "cuda.h", "cuda_runtime_api.h" ].some(name => !/^[0-9a-f]{64}$/.test(cudaHeaders[name] || "")) ||
       cudaLibraries.cudart?.path !== cudart || cudaLibraries.culibos?.path !== culibos ||
       !/^[0-9a-f]{64}$/.test(cudaLibraries.cudart.sha256 || "") || !/^[0-9a-f]{64}$/.test(cudaLibraries.culibos.sha256 || "") ||
-      sdk.backend !== "cuda-hip" || sdk.cudaVersion !== 12060 || sdk.source !== state.acpp.preparedCheckout ||
+      sdk.backend !== "cuda-hip" || sdk.cudaVersion !== 12090 || sdk.source !== state.acpp.preparedCheckout ||
       sdk.build !== path.join(state.sdkRoot, "build") || sdk.cxx !== path.join(state.llvmSdk, "bin/clang++") ||
       record.hostCompilers?.cc !== tools.cc || record.hostCompilers?.cxx !== tools.cxx ||
       record.inputs?.comgr?.receipt !== state.comgrReceipt || sdk.comgr?.roots?.llvm !== state.llvmSdk ||

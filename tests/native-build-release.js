@@ -328,7 +328,7 @@ test.describe("Receipt-derived Linux SDK assembly", { skip: process.platform !==
         notices: [{ component: "OpenSSL LICENSE", path: opensslLicense, sha256: fileHash(opensslLicense) }]};
     c.sdk.cxx = put("cxx", "compiler"); c.controller.cc = put("cc", "compiler"); c.controller.nvml = put("nvml.h", "header");
     const runtime = { receipt: acppReceipt, receiptSha256: fileHash(acppReceipt), source: c.gpu["acpp-cuda"].args[0] || "", backend: "cuda-hip",
-      revision: "da2463e45aa90aa36306c45abcfc05b87de51bc6", cudaVersion: 12060, build: c.controller.build, cxx: c.sdk.cxx,
+      revision: "da2463e45aa90aa36306c45abcfc05b87de51bc6", cudaVersion: 12090, build: c.controller.build, cxx: c.sdk.cxx,
       libraries: [ runtimeLib, openmpArchive, original, hip, staged ], links: [ "-lLLVMFixture", "-Wl,--whole-archive", hip, "-Wl,--no-whole-archive", "-lz", "-lzstd", "-ldl" ],
       resolvedLinks: { "-lLLVMFixture": llvm }, files: hash([ runtimeLib, openmpArchive, original, hip, staged, llvm ]),
       pathBindings: /** @type {Record<string, string>} */ ({ "/openmp/libomp.a": openmpArchive }), openmp,

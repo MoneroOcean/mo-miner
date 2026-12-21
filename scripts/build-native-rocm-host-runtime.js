@@ -1,6 +1,6 @@
 "use strict";
 
-// Build the original pinned ROCr and CLR/HIP static runtime with an explicitly selected host
+// Build the pinned ROCr and CLR/HIP static runtime with an explicitly selected host
 // compiler. ROCr also builds its embedded OpenCL image kernels; this producer never initializes a GPU.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { hasExactBuildFields, buildPathsOverlap, fileHash, sourceInputs, verifySourceInputs, buildFileInputs, completeBuildInputs, readBuildJson, readBuildText, nativeBuildJobs } = require("./build-source-inputs");
@@ -107,6 +107,34 @@ function patchExportedRocrDeviceLibPath(sourceRoot) {
   fs.writeFileSync(file, patched);
   return { path: "source/rocr/" + rocrBlitCmake, sourceSha256: rocrBlitCmakeSha256, patchedSha256: fileHash(file),
     option: "--rocm-device-lib-path", cacheVariable: "MOM_ROCM_DEVICE_LIBS_PATH" };
+}
+
+/** @param {string} source */
+function useCoalescedRocrAsyncEvents(source) {
+  const slot = "      if (hsa_events.size() <= unique_evts) {";
+  const compact = `    HsaEvent** end = std::unique(&hsa_events[0], &hsa_events[0] + unique_evts);
+    unique_evts = uint32_t(end - &hsa_events[0]);
+`;
+  if (source.split(slot).length !== 2 || source.split(compact).length !== 2) {
+    throw new Error("Unexpected ROCr wait list construction");
+  }
+  return source.replace(slot, `      // Keep the event and its KFD age in the same slot on every retry.
+      if (unique_evts && hsa_events[unique_evts - 1] == hsa_event) return true;
+` + slot).replace(compact, "");
+}
+
+/** Coalesce adjacent shared AQL events before indexing the KFD age array.
+ * Patching the private export keeps the pinned input tree untouched. @param {string} sourceRoot */
+function patchExportedRocrAsyncEvents(sourceRoot) {
+  const target = "runtime/hsa-runtime/core/runtime/runtime.cpp", file = path.join(sourceRoot, target);
+  const sourceSha256 = "1fb1c41e0cb42853573bc9a2345c2ee7b020a011cdde83974591c39c84658fbc";
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.isSymbolicLink() || fileHash(file) !== sourceSha256) {
+    throw new Error("Pinned exported ROCr async event loop changed; refusing source patch");
+  }
+  const source = fs.readFileSync(file, "utf8"), patched = useCoalescedRocrAsyncEvents(source);
+  fs.writeFileSync(file, patched);
+  return { path: "source/rocr/" + target, sourceSha256, patchedSha256: fileHash(file) };
 }
 
 /** @param {unknown} input */
@@ -650,9 +678,10 @@ function buildRocmHostRuntimeWithTemporaryDirectories(c, destination, environmen
   }
   if (!hipPchSourcePatch) { throw new Error("Pinned CLR export did not apply the HIP PCH path mapping"); }
   if (!rocrDeviceLibPatch) { throw new Error("Pinned ROCr export did not bind image kernels to admitted device libraries"); }
+  const rocrAsyncEventsPatch = patchExportedRocrAsyncEvents(plan.source.rocr);
   const before = { pins, sourceRoots: c.sources, sourceTrees: Object.fromEntries(Object.entries(pins).map(([ name, revision ]) => [ name, revision ])),
     comgrReceipt: c.comgrReceipt, comgr: { archive: comgr.archive, llvmVersion, roots: comgr.roots }, rocrDeviceLibPath: plan.deviceLibPath,
-    rocrDeviceLibPatch, comgrHeaderOverlay, glHeaderInclude: plan.glHeaderInclude, ...producers,
+    rocrDeviceLibPatch, rocrAsyncEventsPatch, comgrHeaderOverlay, glHeaderInclude: plan.glHeaderInclude, ...producers,
     hipPchTools,
     rocmTools: { clang: { alias: rocmClangAlias, target: fs.readlinkSync(rocmClangAlias), path: rocmClang, sha256: fileHash(rocmClang) },
       objcopy: { path: rocmObjcopy, sha256: fileHash(rocmObjcopy) }}, hostCompilers: plan.hostCompilers,
@@ -799,14 +828,14 @@ function buildRocmHostRuntimeWithTemporaryDirectories(c, destination, environmen
   }
   const result = { version: 1, pins, sources: sourceState, sourceArchives, hostCompilers: plan.hostCompilers,
     hostCompilerInputs: compiler.inputs, compilerVersions: compiler.versions, toolVersions, toolOrigins: { xxd: xxdOrigin }, osOrigins,
-    python, hipPchTools, hipPchSourcePatch, rocrDeviceLibPath: plan.deviceLibPath, rocrDeviceLibPatch, comgrHeaderOverlay,
+    python, hipPchTools, hipPchSourcePatch, rocrDeviceLibPath: plan.deviceLibPath, rocrDeviceLibPatch, rocrAsyncEventsPatch, comgrHeaderOverlay,
     comgr: { receipt: c.comgrReceipt, archive: comgr.archive, llvmVersion, roots: comgr.roots },
     sdkInputs, dependencies, configured, archivesBefore: archiveBuildBefore, archivesAfter: produced,
     installerOnlyArchives: { hsakmt: hsakmtInstallArchiveBefore }, stagedDependencies, consumerAdmission,
     prefix: plan.sdk, recipe, ...producers, glHeaderInclude: plan.glHeaderInclude, buildOnly: true, executed: false, publicationQualified: false,
-    scope: "Original pinned ROCr and CLR/HIP static host runtime archives built with Intel oneAPI 2026.2. No GPU execution, runtime or release qualification." };
+    scope: "Pinned ROCr (KFD event age fix) and CLR/HIP static host runtime archives built with Intel oneAPI 2026.2. No GPU execution, runtime or release qualification." };
   fs.writeFileSync(path.join(destination, "result.json"), JSON.stringify(result, null, 2) + "\n", { flag: "wx" });
-  console.log("[rocm-host] Built original ROCr and CLR/HIP static archives; NOT executed or publication-qualified.");
+  console.log("[rocm-host] Built ROCr (KFD event age fix) and CLR/HIP static archives; NOT executed or publication-qualified.");
   return result;
 }
 
@@ -821,4 +850,4 @@ if (require.main === module) {
 
 module.exports = { pins, archiveNames, recipeFiles, hsakmtInstallArchiveName, xxdPin, packageOwners, validateConfig, rocmHostPlan, hostEnvironment, withPrivateBuildDirectories, parsePackageOrigin, compileDepfiles, readCompileDatabase,
   useStableHipPchStdin, patchExportedHipPchScript, useExplicitRocrDeviceLibPath, patchExportedRocrDeviceLibPath,
-  buildRocmHostRuntime };
+  useCoalescedRocrAsyncEvents, patchExportedRocrAsyncEvents, buildRocmHostRuntime };

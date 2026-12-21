@@ -38,9 +38,9 @@ const gccInstallSuffix = "usr/lib/gcc/x86_64-linux-gnu/14", dpkgDeb = "/usr/bin/
 // Runtime-only payload, programs and package metadata; copyright texts stay for notice assembly.
 const prunedPaths = Object.freeze([ "bin", "sbin", "etc", "var", "usr/bin", "usr/sbin", "usr/libexec",
   "usr/lib/x86_64-linux-gnu/gconv", "usr/lib/x86_64-linux-gnu/audit" ]);
-// Vendor installations producers name explicitly (Intel compilers, the DPC++ SDK, CUDA 12.6). CMake may find
+// Vendor installations producers name explicitly (Intel compilers, the DPC++ SDK, CUDA 12.9). CMake may find
 // headers, libraries and packages only below the sysroot, these roots, the SDK work root and the checkout.
-const vendorFindRoots = Object.freeze([ "/opt/intel/oneapi", "/opt/dpcpp", "/usr/local/cuda-12.6" ]);
+const vendorFindRoots = Object.freeze([ "/opt/intel/oneapi", "/opt/dpcpp", "/usr/local/cuda-12.9" ]);
 const repo = fs.realpathSync(path.resolve(__dirname, ".."));
 
 /** The location-independent receipt; its SHA-256 identifies the sysroot in SDK receipts and cache keys.

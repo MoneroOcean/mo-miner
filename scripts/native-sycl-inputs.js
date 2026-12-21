@@ -78,7 +78,7 @@ function admitSyclSource(sourceArg, output, gpu, execute = run) {
   return { source, revision: syclRevision };
 }
 
-/** CUDA runtime headers and libraries are one ABI. Keep the legacy-capable12.6 runtime
+/** CUDA runtime headers and libraries are one ABI. Keep the legacy-capable 12.9 runtime
  * separate from newer isolated NVRTC; preprocessing verifies the actual selected headers,
  * not a directory name or nvcc banner. This never loads a driver or queries a device.
  * @param {string} cache @param {string} cxx
@@ -95,9 +95,9 @@ function cudaRuntimeInputs(cache, cxx, execute) {
   const macros = execute(cxx, [ "-E", "-dM", "-x", "c++", "-I", include, "-include", "cuda.h", "-include", "cuda_runtime_api.h", "/dev/null" ], "cuda-runtime-headers.log");
   for (const name of [ "CUDA_VERSION", "CUDART_VERSION" ]) {
     const definitions = [ ...macros.matchAll(new RegExp(`^#define ${name} ([0-9]+)$`, "gm")) ];
-    if (definitions.length !== 1 || definitions[0]?.[1] !== "12060") { throw new Error("Native CUDA runtime requires matching CUDA12.6 headers and static libraries; keep modern NVRTC isolated"); }
+    if (definitions.length !== 1 || definitions[0]?.[1] !== "12090") { throw new Error("Native CUDA runtime requires matching CUDA12.9 headers and static libraries; keep modern NVRTC isolated"); }
   }
-  return { include, libraries, version: 12060 };
+  return { include, libraries, version: 12090 };
 }
 
 /** A GPU consumer requires its selected backend. The other vendor backend may be present in

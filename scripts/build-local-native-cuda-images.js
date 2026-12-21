@@ -7,13 +7,14 @@ const { nvrtcSdkInputs } = require("./prepare-native-nvrtc-sdk");
 const { cudaImageInputs } = require("./native-cuda-images");
 const { verifyHeaderRoots } = require("./build-native-cuda-images");
 const { cudaHeaderInputs } = require("./native-jit-headers");
-const { fileHash, readBuildJson, buildFileInputs, sourceInputs, verifySourceInputs } = require("./build-source-inputs");
+const { canonicalBuildDirectory, canonicalBuildFile, fileHash, isRecord, readBuildJson, buildFileInputs,
+  safeAbsolutePath, sourceInputs, verifySourceInputs, writeJsonExclusive } = require("./build-source-inputs");
 const repo = fs.realpathSync(path.resolve(__dirname, ".."));
 
 /** Keep the two actual compiler cohorts distinct without introducing CI transport paths.
  * @param {string} workspace */
 function localCudaImagePaths(workspace) {
-  if (!path.isAbsolute(workspace) || path.resolve(workspace) !== workspace || /[\r\n\0]/.test(workspace)) {
+  if (!safeAbsolutePath(workspace) || path.resolve(workspace) !== workspace) {
     throw new Error("Local CUDA image workspace must be canonical and absolute");
   }
   const root = path.join(workspace, "cuda-images"), headerRoot = path.join(root, "headers"),
@@ -45,7 +46,7 @@ function verifyLocalCudaCompilerInputs(rows, compiler) {
   }
   /** @type {Record<string,string>} */ const inputs = {};
   for (const row of rows) {
-    if (!row.inputs || typeof row.inputs !== "object" || Array.isArray(row.inputs) ||
+    if (!isRecord(row.inputs) ||
         !Object.keys(row.inputs).length || Object.keys(row.inputs).length > 4096 ||
         !Object.hasOwn(row.inputs, compiler) || row.inputs[compiler] !== fileHash(compiler)) {
       throw new Error("CUDA image compiler inputs omit the selected host compiler");
@@ -82,16 +83,10 @@ function verifyLocalCudaHeaderRoots(state) {
  * @param {ReturnType<typeof localCudaImagePaths>} state @param {string} compiler */
 function auditLocalCudaImages(state, compiler) {
   for (const root of [ state.root, state.headerRoot, state.output, state.handoffRoot, state.noticeRoot ]) {
-    const stat = fs.lstatSync(root);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(root) !== root) {
-      throw new Error("Local CUDA image output escaped its canonical workspace: " + root);
-    }
+    canonicalBuildDirectory(root, "Local CUDA image output");
   }
   for (const file of [ state.result, path.join(state.handoffRoot, "result.json"), state.config ]) {
-    const stat = fs.lstatSync(file);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || fs.realpathSync(file) !== file) {
-      throw new Error("Local CUDA image receipt must be a canonical regular file: " + file);
-    }
+    canonicalBuildFile(file, "Local CUDA image receipt");
   }
   verifyLocalCudaHeaderRoots(state);
   const dpcpp = auditDpcppCudaInputs(state.dpcpp, readBuildJson(state.dpcpp.manifest)),
@@ -122,25 +117,21 @@ function auditLocalCudaImages(state, compiler) {
  * @param {{verifyScope?:()=>unknown,build?:typeof ci.buildLinuxCudaImageTree,audit?:typeof auditLocalCudaImages}} [dependencies] */
 function runLocalCudaImageChild(workspace, compiler, dependencies = {}) {
   (dependencies.verifyScope || local.verifyCurrentMemoryScope)();
-  const stat = fs.lstatSync(workspace);
-  if (!stat.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(workspace) !== workspace) { throw new Error("CUDA image workspace must already be admitted"); }
+  canonicalBuildDirectory(workspace, "CUDA image workspace");
   local.admitWorkspace(workspace, repo);
   const expectedCompiler = fs.realpathSync("/opt/intel/oneapi/compiler/2026.2/bin/icpx");
   if (compiler !== expectedCompiler) { throw new Error("CUDA images require the pinned Intel 2026.2 host compiler"); }
   const state = localCudaImagePaths(workspace), receipt = fs.lstatSync(state.admission, { throwIfNoEntry: false }),
     audit = dependencies.audit || auditLocalCudaImages;
   if (receipt) {
-    if (!receipt.isFile() || receipt.isSymbolicLink() || receipt.nlink !== 1 || fs.realpathSync(state.admission) !== state.admission) {
-      throw new Error("CUDA image admission must be a canonical regular file");
-    }
+    canonicalBuildFile(state.admission, "CUDA image admission");
     const saved = readBuildJson(state.admission);
     verifySourceInputs(saved.recipe, localCudaImageRecipe(), "Local CUDA image recipe");
     if (!isDeepStrictEqual(saved, audit(state, compiler))) { throw new Error("Local CUDA image cache changed; preserve it for diagnosis"); }
     return;
   }
   (dependencies.build || ci.buildLinuxCudaImageTree)(state, compiler, { ...process.env, MOM_AOT_BUILD_ONLY: "1" });
-  fs.writeFileSync(state.admission, JSON.stringify(audit(state, compiler), null, 2) + "\n",
-    { flag: "wx", mode: 0o600 });
+  writeJsonExclusive(state.admission, audit(state, compiler), 0o600);
 }
 
 /** Invoke the shared image builder under the same enforced bound as the other SDK stages.

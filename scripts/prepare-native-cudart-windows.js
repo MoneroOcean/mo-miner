@@ -71,8 +71,8 @@ function windowsCudartCatalog() {
   verifyFileSnapshot(snapshot, "Windows CUDA Runtime catalog", 64 << 10);
   if (!isDeepStrictEqual(disk, catalog) || !hasExactBuildFields(catalog,
     [ "version", "target", "vendor", "releaseLabel", "vendorVersion", "manifestUrl", "license", "archive", "cudartStatic" ]) ||
-      catalog.version !== 1 || catalog.target !== "windows-cudart" || catalog.vendor !== "NVIDIA" || catalog.releaseLabel !== "12.6.0" ||
-      catalog.vendorVersion !== "12.6.37" || catalog.manifestUrl !== "https://developer.download.nvidia.com/compute/cuda/redist/redistrib_12.6.0.json" ||
+      catalog.version !== 1 || catalog.target !== "windows-cudart" || catalog.vendor !== "NVIDIA" || catalog.releaseLabel !== "12.9.2" ||
+      catalog.vendorVersion !== "12.9.79" || catalog.manifestUrl !== "https://developer.download.nvidia.com/compute/cuda/redist/redistrib_12.9.2.json" ||
       !hasExactBuildFields(catalog.archive, [ "fileName", "url", "origin", "bytes", "sha256" ]) || catalog.archive.fileName !== archiveRoot + ".zip" ||
       catalog.archive.url !== "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/windows-x86_64/" + catalog.archive.fileName ||
       catalog.archive.origin !== "https://developer.download.nvidia.com" || !Number.isSafeInteger(catalog.archive.bytes) ||
@@ -271,7 +271,7 @@ function windowsCudartInputs(output) {
 if (require.main === module) {
   try {
     const [ archive, output, ...extra ] = process.argv.slice(2);
-    if (!archive || !output || extra.length) { throw new Error("Usage: prepare-native-cudart-windows.js /pinned/cuda_cudart-12.6.37.zip /new/cudart-output"); }
+    if (!archive || !output || extra.length) { throw new Error("Usage: prepare-native-cudart-windows.js /pinned/cuda_cudart-12.9.79.zip /new/cudart-output"); }
     const receipt = prepareWindowsCudart(archive, output);
     console.log(`[native-sdk] Prepared only pinned CUDA Runtime ${catalog.vendorVersion} library and license at ${receipt.output}; no full SDK, compilation, or publication qualification.`);
   } catch (error) { console.error(error instanceof Error ? error.message : "Windows CUDA Runtime preparation failed"); process.exitCode = 1; }

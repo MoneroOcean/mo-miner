@@ -114,7 +114,7 @@ function windowsNativeAcppInputs(input, suffix) {
     resultPin = stableRegular(resultFile, "Original ACPP producer result", 16 << 20),
     planPin = stableRegular(planFile, "Original ACPP producer plan", 16 << 20),
     result = readBuildJson(resultFile), plan = readBuildJson(planFile), inputs = result.inputs;
-  if (result.version !== 1 || result.backend !== "cuda-hip" || result.revision !== syclRevision || result.cudaVersion !== 12060 ||
+  if (result.version !== 1 || result.backend !== "cuda-hip" || result.revision !== syclRevision || result.cudaVersion !== 12090 ||
       result.buildOnly !== true || result.publicationQualified !== false || result.executed === true ||
       !inputs || typeof inputs !== "object" || Array.isArray(inputs) || inputs.source !== sourceRoot || inputs.build !== build ||
       !absolutePath(inputs.cxx) || !Array.isArray(inputs.flags) || inputs.flags.length > 128 ||

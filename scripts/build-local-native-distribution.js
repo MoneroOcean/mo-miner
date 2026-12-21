@@ -3,7 +3,7 @@
 // Local release assembly uses the same candidate, dependency audit and archive producers as CI.
 // SDK preparation stays separate so a JavaScript edit never rebuilds vendor compilers.
 const fs = require("node:fs"), path = require("node:path");
-const { fileHash, readBuildJsonSnapshot } = require("./build-source-inputs");
+const { fileHash, hasControlChar, readBuildJsonSnapshot } = require("./build-source-inputs");
 const { checkNativeNoticeReview } = require("./check-native-notices");
 const { prepareNativePackingTool } = require("./prepare-native-packing-tool");
 const local = require("./build-local-native-sdk");
@@ -27,7 +27,7 @@ function buildLocalNativeDistribution(sdk, output, environment = process.env, de
       !path.isAbsolute(sdk.configFile) || fs.realpathSync(sdk.configFile) !== sdk.configFile ||
       !path.isAbsolute(output) || path.resolve(output) !== output ||
       !relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative) ||
-      fs.realpathSync(path.dirname(output)) !== path.dirname(output) || /[\r\n\0]/.test(output) ||
+      fs.realpathSync(path.dirname(output)) !== path.dirname(output) || hasControlChar(output) ||
       [ output, output + ".unpacked" ].some(file => fs.lstatSync(file, { throwIfNoEntry: false }))) {
     throw new Error("Local distribution requires an admitted SDK and fresh workspace-owned output");
   }

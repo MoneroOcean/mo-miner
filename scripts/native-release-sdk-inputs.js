@@ -351,7 +351,7 @@ function nativeStaticRuntimeInputs(receiptFile, options = {}) {
   const inputs = boundedRecord(r.inputs, "AdaptiveCpp inputs", 16), libs = inputs.libraries;
   if (r.version !== 1 || ![ "cuda", "hip", "cuda-hip" ].includes(r.backend) || r.revision !== syclRevision ||
       inputs.revision !== syclRevision || r.buildOnly !== true || r.publicationQualified !== false || r.executed === true ||
-      r.cudaVersion !== (r.backend.includes("cuda") ? 12060 : undefined) || typeof r.scope !== "string" || r.scope.length > 4096 ||
+      r.cudaVersion !== (r.backend.includes("cuda") ? 12090 : undefined) || typeof r.scope !== "string" || r.scope.length > 4096 ||
       !Array.isArray(libs) || !libs.length || libs.length > 512 || libs.some(file => !absolutePath(file)) || new Set(libs).size !== libs.length ||
       !Array.isArray(inputs.flags) || inputs.flags.length > 128 || inputs.flags.some(flag => typeof flag !== "string" || flag.length > 4096 || flag.includes("\0")) ||
       !Array.isArray(inputs.links) || !inputs.links.length || inputs.links.length > 4096 || inputs.links.some(flag => typeof flag !== "string" || flag.length > 4096 || flag.includes("\0")) ||

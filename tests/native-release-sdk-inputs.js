@@ -57,7 +57,7 @@ function staticFixture(parent, cuda = false) {
   const build = directory(path.join(root, "build")), rocm = directory(path.join(parent, "rocm")), hip = archive(path.join(rocm, "lib/libamdhip64.a"));
   let cudaInputs;
   if (cuda) {
-    const sdk = directory(path.join(parent, "cuda-12.6")), libraryRoot = directory(path.join(sdk, "targets/x86_64-linux/lib")), alias = path.join(parent, "cuda");
+    const sdk = directory(path.join(parent, "cuda-12.9")), libraryRoot = directory(path.join(sdk, "targets/x86_64-linux/lib")), alias = path.join(parent, "cuda");
     const libraries = [ archive(path.join(libraryRoot, "libcudart_static.a")), archive(path.join(libraryRoot, "libculibos.a")) ];
     fs.symlinkSync(sdk, alias, "dir"); fs.symlinkSync(libraryRoot, path.join(sdk, "lib64"), "dir");
     cudaInputs = { libraries, cachePaths: libraries.map(file => path.join(alias, "lib64", path.basename(file))) };
@@ -83,7 +83,7 @@ function staticFixture(parent, cuda = false) {
     "CMAKE_DISABLE_FIND_PACKAGE_HIP:UNINITIALIZED=ON", `ROCM_PATH:PATH=${rocm}`,
     `ROCM_DEVICE_LIBS_PATH:PATH=${path.join(device, "amdgcn/bitcode")}`, `LLD_DIR:PATH=${path.join(lld, "lib/cmake/lld")}` ].join("\n") + "\n";
   const cacheFile = path.join(build, "CMakeCache.txt"); write(cacheFile, cache);
-  const record = /** @type {MutableReceipt} */ ({ version: 1, backend: cuda ? "cuda-hip" : "hip", ...(cuda ? { cudaVersion: 12060 } : {}),
+  const record = /** @type {MutableReceipt} */ ({ version: 1, backend: cuda ? "cuda-hip" : "hip", ...(cuda ? { cudaVersion: 12090 } : {}),
     revision: syclRevision, inputs, hostCompilers, hostCompilerInputs, compilerVersions,
     fingerprints, libraries: hashes(inputs.libraries), recipe: producerRecipe, sysroot, buildOnly: true, publicationQualified: false,
     scope: "Fixture of the current build-only AdaptiveCpp result schema." });

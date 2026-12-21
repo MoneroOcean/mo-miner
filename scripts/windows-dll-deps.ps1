@@ -188,8 +188,8 @@ function Get-MominerHipBinDir {
 
 function Get-MominerCudaBinDir {
   $root = if ($env:CUDA_PATH) { $env:CUDA_PATH }
-    elseif (Test-Path 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.6') {
-      'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.6'
+    elseif (Test-Path 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9') {
+      'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9'
     } else { $null }
   if (-not $root) { return @() }
   $bin = Join-Path $root 'bin'

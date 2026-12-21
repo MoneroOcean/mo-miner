@@ -16,7 +16,7 @@ function fixture(t) {
   const libraries = [ "cudart_static", "culibos" ].map(name => { const file = path.join(root, "lib64/lib" + name + ".a"); fs.writeFileSync(file, "!<arch>\n"); return file; });
   const cache = libraries.map((file, i) => `CUDA_${[ "cudart_static", "culibos" ][i]}_LIBRARY:FILEPATH=${file}`).join("\n");
   const calls = /** @type {string[][]} */ ([]);
-  const run = (/** @type {string} */ command, /** @type {string[]} */ args) => { calls.push([ command, ...args ]); return "#define CUDA_VERSION 12060\n#define CUDART_VERSION 12060\n"; };
+  const run = (/** @type {string} */ command, /** @type {string[]} */ args) => { calls.push([ command, ...args ]); return "#define CUDA_VERSION 12090\n#define CUDART_VERSION 12090\n"; };
   return { root, libraries, cache, calls, run };
 }
 
@@ -326,15 +326,15 @@ test.describe("Static SYCL pre-main setting isolation", { skip: process.platform
 });
 
 test.describe("Static CUDA SDK header/runtime ABI admission", () => {
-  test("matching12.6 headers resolve explicit regular static libraries", t => { const f = fixture(t), r = cudaRuntimeInputs(f.cache, "clang++", f.run); assert.equal(r.version, 12060); assert.deepEqual(r.libraries, f.libraries); });
+  test("matching12.9 headers resolve explicit regular static libraries", t => { const f = fixture(t), r = cudaRuntimeInputs(f.cache, "clang++", f.run); assert.equal(r.version, 12090); assert.deepEqual(r.libraries, f.libraries); });
   test("preprocessing checks selected headers without loading a GPU driver", t => {
     const f = fixture(t); cudaRuntimeInputs(f.cache, "clang++", f.run);
     assert.deepEqual(f.calls[0], [ "clang++", "-E", "-dM", "-x", "c++", "-I", path.join(f.root, "include"), "-include", "cuda.h", "-include", "cuda_runtime_api.h", "/dev/null" ]);
   });
-  for (const macros of [ "", "#define CUDA_VERSION 13020\n#define CUDART_VERSION 13020\n", "#define CUDA_VERSION 12060\n#define CUDART_VERSION 13020\n",
-    "#define CUDA_VERSION 13020\n#define CUDART_VERSION 12060\n", "#define CUDA_VERSION 12060\n#define CUDART_VERSION 12060\n#define CUDART_VERSION 12060\n" ]) {
+  for (const macros of [ "", "#define CUDA_VERSION 13020\n#define CUDART_VERSION 13020\n", "#define CUDA_VERSION 12090\n#define CUDART_VERSION 13020\n",
+    "#define CUDA_VERSION 13020\n#define CUDART_VERSION 12090\n", "#define CUDA_VERSION 12090\n#define CUDART_VERSION 12090\n#define CUDART_VERSION 12090\n" ]) {
     test("missing, mixed, newer or ambiguous header macros fail: " + JSON.stringify(macros), t => {
-      const f = fixture(t); assert.throws(() => cudaRuntimeInputs(f.cache, "clang++", () => macros), /matching CUDA12.6/);
+      const f = fixture(t); assert.throws(() => cudaRuntimeInputs(f.cache, "clang++", () => macros), /matching CUDA12.9/);
     });
   }
   test("missing archive metadata fails before the compiler", t => { const f = fixture(t); assert.throws(() => cudaRuntimeInputs("", "clang++", f.run), /static CUDA library/); assert.equal(f.calls.length, 0); });
@@ -343,8 +343,8 @@ test.describe("Static CUDA SDK header/runtime ABI admission", () => {
     const f = fixture(t), other = path.join(f.root, "other"); fs.mkdirSync(other); const file = path.join(other, "libculibos.a"); fs.writeFileSync(file, "!<arch>\n");
     assert.throws(() => cudaRuntimeInputs(f.cache.replace(f.libraries[1] || "", file), "clang++", f.run), /one SDK/);
   });
-  test("unreviewed archive bytes cannot pass the source-build pin despite valid macros", t => { const f = fixture(t); assert.throws(() => admitCudaLibraries(f.libraries), /reviewed 12.6.77/); });
-  test("a duplicate archive cannot substitute for the runtime/support pair", t => { const f = fixture(t); assert.throws(() => admitCudaLibraries([ f.libraries[0] || "", f.libraries[0] || "" ]), /reviewed 12.6.77/); });
+  test("unreviewed archive bytes cannot pass the source-build pin despite valid macros", t => { const f = fixture(t); assert.throws(() => admitCudaLibraries(f.libraries), /reviewed 12.9.79/); });
+  test("a duplicate archive cannot substitute for the runtime/support pair", t => { const f = fixture(t); assert.throws(() => admitCudaLibraries([ f.libraries[0] || "", f.libraries[0] || "" ]), /reviewed 12.9.79/); });
 });
 
 test.describe("Static SYCL SDK literal recipe and bounded lifecycle", { skip: process.platform !== "linux" || process.arch !== "x64" }, () => {
@@ -626,7 +626,7 @@ test.describe("Separate NVRTC compiler and CUDA host header ownership", () => {
     for (const dir of [ compiler, runtime, output ]) { fs.mkdirSync(dir); }
     fs.writeFileSync(path.join(compiler, "nvrtc.h"), "// newer compiler API\n");
     fs.writeFileSync(path.join(compiler, "cuda.h"), "#define CUDA_VERSION 13020\n");
-    fs.writeFileSync(path.join(runtime, "cuda.h"), "#define CUDA_VERSION 12060\n");
+    fs.writeFileSync(path.join(runtime, "cuda.h"), "#define CUDA_VERSION 12090\n");
     const pack = path.join(f.root, "device-headers.inc"), requiredHeaders = [ "cuda_runtime.h", "cute/tensor.hpp", "cuda/std/cstdint" ];
     for (const name of requiredHeaders) { const file = path.join(runtime, name); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, "// fixture " + name + "\n"); }
     const { source, ...metadata } = require("../scripts/native-jit-headers").headerResources(requiredHeaders.map(name => ({ name, data: Buffer.from("modern " + name) })));
@@ -635,7 +635,7 @@ test.describe("Separate NVRTC compiler and CUDA host header ownership", () => {
     return { ...f, compiler, runtime, output, pack, build };
   }
   test("only nvrtc.h enters the dedicated host API include directory", t => { const f = headers(t), r = f.build(); assert.deepEqual(fs.readdirSync(r.include), [ "nvrtc.h" ]); });
-  test("the newer compiler cuda.h cannot shadow the older runtime header", t => { const f = headers(t), r = f.build(); assert.equal(fs.existsSync(path.join(r.include, "cuda.h")), false); assert.match(fs.readFileSync(path.join(f.runtime, "cuda.h"), "utf8"), /12060/); });
+  test("the newer compiler cuda.h cannot shadow the older runtime header", t => { const f = headers(t), r = f.build(); assert.equal(fs.existsSync(path.join(r.include, "cuda.h")), false); assert.match(fs.readFileSync(path.join(f.runtime, "cuda.h"), "utf8"), /12090/); });
   test("copied API bytes exactly match the selected compiler", t => { const f = headers(t), r = f.build(); assert.equal(fileHash(path.join(r.include, "nvrtc.h")), fileHash(path.join(f.compiler, "nvrtc.h"))); });
   test("device JIT keeps its independent modern header pack", t => { const f = headers(t); f.build(); assert.equal(fileHash(path.join(f.output, "nvrtc-headers.inc")), fileHash(f.pack)); });
   test("both original API and device-header inputs have content receipts", t => { const f = headers(t), r = f.build(); assert.equal(r.files[f.pack], fileHash(f.pack)); assert.equal(r.files[path.join(f.compiler, "nvrtc.h")], fileHash(path.join(f.compiler, "nvrtc.h"))); });
