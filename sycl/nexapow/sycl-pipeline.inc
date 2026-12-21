@@ -1317,8 +1317,9 @@ inline CurvePoint multiply_layout(const U256& scalar, const AffineTablePoint* ta
 }
 
 // A form of the multiplication that the curve kernels take, for the table check: 0 the full point, 1 the full point
-// of the deferred-y form, 2 the x-only nonce point (its x, y left zero), and (on DPC++ CUDA where enabled) 3 the
-// peeled deferred-y x-only nonce point.
+// of the deferred-y form (only on backends that compile deferred-y curve kernels; Intel never uses DeferY and Windows
+// Arc IGC miscompiles that unused instantiation), 2 (or 1 without deferred-y) the x-only nonce point (its x, y left
+// zero), and (on DPC++ CUDA where enabled) 3 the peeled deferred-y x-only nonce point.
 inline AffineTablePoint multiply_form(const U256& scalar, const AffineTablePoint* table, const TableLayout layout,
                                       const uint32_t form) {
   const auto run = [&](const auto deferred, const bool x_only) {
@@ -1326,7 +1327,10 @@ inline AffineTablePoint multiply_form(const U256& scalar, const AffineTablePoint
                       : multiply<false, decltype(deferred)::value>(scalar, table, layout, x_only);
   };
   if (form == 0u) return affine(run(std::false_type{}, false));
+#if (defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)) || defined(MOM_SYCL_ADAPTIVECPP_CUDA) || \
+    defined(MOM_SYCL_HAS_CUDA)
   if (form == 1u) return affine(run(std::true_type{}, false));
+#endif
 #if defined(MOM_NEXAPOW_SYCL_NATIVE_FIELD)
   const CurvePoint nonce = form != 3u ? run(std::false_type{}, true)
                          : layout.glv ? multiply_curve<kGlv6Rows, false, true, true>(scalar, table, layout, true)
@@ -1910,18 +1914,24 @@ class NexaPowSyclSearch {
   }
 
   // Compare the staged multiplication of the active layout with the host's fixed-base reference for edge scalars
-  // and `extra` pseudo-random ones, in each form the curve kernels take: the full point, the deferred-y point and
-  // the x of the x-only nonce point. MOM_NEXAPOW_GLV_CHECK=count extends it to a diagnostic of that many scalars.
+  // and `extra` pseudo-random ones, in each form the curve kernels compile: the full point, the deferred-y point
+  // (where compiled), and the x of the x-only nonce point. MOM_NEXAPOW_GLV_CHECK=count extends it to a diagnostic
+  // of that many scalars.
   bool check_multiplications(sycl::queue& queue, const sycl_pipeline::TableLayout layout, const uint32_t extra,
                              std::string& failure) {
     const std::vector<U256> scalars = glv_check_scalars(extra);
     const size_t count = scalars.size();
     U256* inputs = nullptr;
     Affine* outputs = nullptr;
+#if defined(MOM_NEXAPOW_DEFER_PUBLIC) || defined(MOM_NEXAPOW_DEFER_NONCE)
+    constexpr unsigned full_forms = 2u;
+#else
+    constexpr unsigned full_forms = 1u;
+#endif
 #if defined(MOM_NEXAPOW_SYCL_NATIVE_FIELD)
     const unsigned forms = layout.total_rows == sycl_pipeline::kGlvTable.total_rows ? 3u : 4u;
 #else
-    constexpr unsigned forms = 3u;
+    constexpr unsigned forms = full_forms + 1u;
 #endif
     std::vector<Affine> results(forms * count);
     try {
@@ -1950,7 +1960,7 @@ class NexaPowSyclSearch {
       const Point expected = np_affine(np_generator_mul(scalars[i]));
       for (unsigned form = 0; form != forms; ++form) {
         const Affine& got = results[forms * i + form];
-        if (np_cmp(got.x, expected.x) || (form < 2u && np_cmp(got.y, expected.y))) {
+        if (np_cmp(got.x, expected.x) || (form < full_forms && np_cmp(got.y, expected.y))) {
           failure = "NexaPoW staged SYCL multiplication check failed";
           if (mom_env_flag("MOM_NEXAPOW_STAGED_LOG").value_or(false))
             std::fprintf(stderr, "NexaPoW multiplication check: scalar %zu form %u differs\n", i, form);

@@ -436,12 +436,20 @@
       "conditions": [
         [ "OS=='win'", {
           "type": "shared_library",
-          # Release/Debug differ only in RuntimeLibrary (MD vs MDd); the toolset and
-          # linker flags below are shared via the target-level msvs_settings.
+          # Release uses MD and disables debug info (preventing node-gyp's inherited OldStyle /Z7 -> -g from bloating
+          # oneAPI icx-cl device SPIR-V in sycl.dll); Debug keeps MDd and default debug info.
           "configurations": {
             "Release": {
               "msbuild_toolset": "Intel(R) oneAPI DPC++ Compiler 2026",
-              "msvs_settings": { "VCCLCompilerTool": { "RuntimeLibrary": 2 } }
+              "msvs_settings": {
+                "VCCLCompilerTool": {
+                  "RuntimeLibrary": 2,
+                  "DebugInformationFormat": 0
+                },
+                "VCLinkerTool": {
+                  "GenerateDebugInformation": "false"
+                }
+              }
             },
             "Debug": {
               "msbuild_toolset": "Intel(R) oneAPI DPC++ Compiler 2026",
