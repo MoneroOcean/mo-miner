@@ -47,6 +47,9 @@ class CudaDriverApi {
     if (basic) {
       (void)(load_symbol(synchronize, "cuCtxSynchronize") && load_symbol(function_attribute, "cuFuncSetAttribute") &&
              load_symbol(event_elapsed, "cuEventElapsedTime"));
+      // The _v2 entry points: the unversioned cuMemGetInfo reports 32-bit sizes.
+      (void)(load_symbol(memory_info, "cuMemGetInfo_v2") && load_symbol(push_current, "cuCtxPushCurrent_v2") &&
+             load_symbol(pop_current, "cuCtxPopCurrent_v2"));
     }
   }
 
@@ -72,6 +75,9 @@ public:
   decltype(&cuEventQuery) event_query = nullptr;
   decltype(&cuEventElapsedTime) event_elapsed = nullptr;
   decltype(&cuGetErrorString) error_string = nullptr;
+  decltype(&cuMemGetInfo) memory_info = nullptr;
+  decltype(&cuCtxPushCurrent) push_current = nullptr;
+  decltype(&cuCtxPopCurrent) pop_current = nullptr;
   std::string error;
 
   bool basic_available() const {
@@ -81,6 +87,8 @@ public:
   }
 
   bool extended_available() const { return basic_available() && synchronize && function_attribute && event_elapsed; }
+
+  bool memory_info_available() const { return basic_available() && memory_info && push_current && pop_current; }
 
   static CudaDriverApi& instance() {
     // The process owns the compiler/driver libraries. Do not unload them underneath live SYCL state.

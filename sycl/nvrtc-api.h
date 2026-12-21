@@ -34,14 +34,14 @@ class NvrtcApi {
   void* builtins_library_ = nullptr;
 #endif
 
-  template <typename T> bool load_symbol(T& output, const char* const name) {
+  template <typename T> bool load_symbol(T& output, const char* const name, const bool required = true) {
 #if defined(_WIN32)
     output = reinterpret_cast<T>(GetProcAddress(library_, name));
 #else
     output = reinterpret_cast<T>(dlsym(library_, name));
 #endif
     if (output) return true;
-    error = std::string("missing NVRTC symbol ") + name;
+    if (required) error = std::string("missing NVRTC symbol ") + name;
     return false;
   }
 #endif
@@ -92,11 +92,7 @@ class NvrtcApi {
       error = "NVRTC is not installed";
       return;
     }
-#if defined(_WIN32)
-    version = reinterpret_cast<decltype(version)>(GetProcAddress(library_, "nvrtcVersion"));
-#else
-    version = reinterpret_cast<decltype(version)>(dlsym(library_, "nvrtcVersion"));
-#endif
+    (void)load_symbol(version, "nvrtcVersion", false);
     const bool ptx =
         load_symbol(create_program, "nvrtcCreateProgram") && load_symbol(compile_program, "nvrtcCompileProgram") &&
         load_symbol(get_log_size, "nvrtcGetProgramLogSize") && load_symbol(get_log, "nvrtcGetProgramLog") &&
@@ -170,23 +166,19 @@ inline std::vector<char> compile_nvrtc(NvrtcApi& api, const char* source, const 
                                        const std::vector<std::string>& options, bool cubin, size_t max_bytes,
                                        int header_count = 0, const char* const* headers = nullptr,
                                        const char* const* names = nullptr) {
-  NvrtcProgram program(api);
-  const auto check = [&](nvrtcResult status, const char* operation) {
-    if (status != NVRTC_SUCCESS)
-      throw std::runtime_error(rtc_error(api, status, program.get(), std::string(operation) + "(" + algorithm + ")"));
-  };
-  check(api.create_program(program.address(), source, filename, header_count, headers, names), "nvrtcCreateProgram");
   std::vector<const char*> argv;
+  argv.reserve(options.size());
   for (const auto& option : options) argv.push_back(option.c_str());
-  check(api.compile_program(program.get(), static_cast<int>(argv.size()), argv.data()), "nvrtcCompileProgram");
-  size_t bytes = 0;
-  check((cubin ? api.get_cubin_size : api.get_ptx_size)(program.get(), &bytes),
-        cubin ? "nvrtcGetCUBINSize" : "nvrtcGetPTXSize");
-  if (!bytes || bytes > max_bytes)
-    throw std::runtime_error(std::string(algorithm) + " NVRTC output size is outside its allowed range");
-  std::vector<char> image(bytes);
-  check((cubin ? api.get_cubin : api.get_ptx)(program.get(), image.data()), cubin ? "nvrtcGetCUBIN" : "nvrtcGetPTX");
-  return image;
+  return compile_rtc_binary<NvrtcApi, nvrtcProgram>(
+      api, NVRTC_SUCCESS, source, filename, header_count, headers, names, static_cast<int>(argv.size()), argv.data(),
+      cubin ? api.get_cubin_size : api.get_ptx_size, cubin ? api.get_cubin : api.get_ptx, max_bytes,
+      "nvrtcCreateProgram", "nvrtcCompileProgram", cubin ? "nvrtcGetCUBINSize" : "nvrtcGetPTXSize",
+      cubin ? "nvrtcGetCUBIN" : "nvrtcGetPTX", nullptr,
+      [&](const char* const operation, const nvrtcResult status, const nvrtcProgram program) {
+    if (!operation)
+      throw std::runtime_error(std::string(algorithm) + " NVRTC output size is outside its allowed range");
+    throw std::runtime_error(rtc_error(api, status, program, std::string(operation) + "(" + algorithm + ")"));
+  });
 }
 
 } // namespace mom

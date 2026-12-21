@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -120,6 +121,56 @@ inline bool hip_int8_kernel_supported(sycl::queue& queue, std::string* const rea
   return false;
 }
 
+// Own a loaded HIP module and resolved kernel entry point on its queue's device; unloads
+// partial module state if lookup fails so module handles cannot leak across failed probes.
+class HipModule {
+  hipModule_t module_ = nullptr;
+  hipFunction_t kernel_ = nullptr;
+  hipDevice_t device_ = -1;
+
+public:
+  HipModule() = default;
+  HipModule(const HipModule&) = delete;
+  HipModule& operator=(const HipModule&) = delete;
+
+  ~HipModule() { reset(); }
+
+  void reset() noexcept {
+    if (device_ >= 0) (void)hipSetDevice(device_);
+    if (module_) (void)hipModuleUnload(module_);
+    module_ = nullptr;
+    kernel_ = nullptr;
+  }
+
+  hipDevice_t device() const noexcept { return device_; }
+  hipFunction_t kernel() const noexcept { return kernel_; }
+  explicit operator bool() const noexcept { return kernel_ != nullptr; }
+
+  void set_device(const hipDevice_t device) noexcept { device_ = device; }
+
+  bool activate() const noexcept { return hipSetDevice(device_) == hipSuccess; }
+
+  // Load a compiled code object into `device_` and resolve `kernel_name`; unload on lookup failure.
+  bool load(const void* const image, const char* const kernel_name) noexcept {
+    reset();
+    if (!image || !activate()) return false;
+    if (hipModuleLoadData(&module_, image) != hipSuccess) {
+      module_ = nullptr;
+      return false;
+    }
+    if (hipModuleGetFunction(&kernel_, module_, kernel_name) != hipSuccess) {
+      reset();
+      return false;
+    }
+    return true;
+  }
+
+  bool launch(const unsigned blocks, const unsigned threads, hipStream_t stream, void** args) const noexcept {
+    return activate() &&
+           hipModuleLaunchKernel(kernel_, blocks, 1, 1, threads, 1, 1, 0, stream, args, nullptr) == hipSuccess;
+  }
+};
+
 // HIPRTC is optional in Engineering Mode; one compiler contract preserves each algorithm's
 // portable fallback. Native builds bind the same entry points statically in every host TU.
 class HiprtcApi {
@@ -216,21 +267,13 @@ inline std::vector<char> compileHipKernel(HiprtcApi& api, const char* source, co
   std::vector<const char*> options{"-O3", "--std=c++17", arch_option.c_str()};
   for (const auto& option : extra_options) options.push_back(option.c_str());
 
-  HiprtcProgram program(api);
-  if (api.create_program(program.address(), source, programName, 0, nullptr, nullptr) != HIPRTC_SUCCESS) return {};
-  if (api.compile_program(program.get(), static_cast<int>(options.size()), options.data()) != HIPRTC_SUCCESS) {
-    size_t size = 0;
-    api.get_log_size(program.get(), &size);
-    std::string log(size, '\0');
-    if (size) api.get_log(program.get(), log.data());
-    if (report_failure) std::fprintf(stderr, "%s HIP kernel compile failed: %s\n", algorithm, log.c_str());
-    return {};
-  }
-  size_t size = 0;
-  if (api.get_code_size(program.get(), &size) != HIPRTC_SUCCESS || !size) return {};
-  std::vector<char> code(size);
-  if (api.get_code(program.get(), code.data()) != HIPRTC_SUCCESS) return {};
-  return code;
+  return compile_rtc_binary<HiprtcApi, hiprtcProgram>(
+      api, HIPRTC_SUCCESS, source, programName, 0, nullptr, nullptr, static_cast<int>(options.size()), options.data(),
+      api.get_code_size, api.get_code, std::numeric_limits<size_t>::max(), nullptr, "compile", nullptr, nullptr,
+      nullptr, [&](const char* const operation, const hiprtcResult, const hiprtcProgram program) {
+    if (operation && report_failure)
+      std::fprintf(stderr, "%s HIP kernel compile failed: %s\n", algorithm, rtc_program_log(api, program).c_str());
+  });
 }
 
 } // namespace mom

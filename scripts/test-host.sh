@@ -157,7 +157,8 @@ extract_cpp "$geometry/env_flag.inc" sycl/lib-internal.h 'inline std::optional<b
 extract_cpp "$geometry/usm_owner.inc" sycl/lib-internal.h \
   'inline void sycl_log_cleanup_exception(' 'inline void sycl_cleanup_noexcept(' 'class UsmPtr {'
 printf ';\n' >> "$out/$geometry/usm_owner.inc"
-extract_cpp "$geometry/usm_alloc.inc" sycl/lib-internal.h 'UsmPtr<T> mom_usm_alloc('
+extract_cpp "$geometry/usm_alloc.inc" sycl/lib-internal.h \
+  'UsmPtr<T> mom_usm_alloc(' 'inline void mom_clear_async_errors('
 extract_cpp "$geometry/c30_device_memory.inc" sycl/c30/c30.cpp 'struct DeviceMemory {'
 printf ';\n' >> "$out/$geometry/c30_device_memory.inc"
 extract_cpp "$geometry/kawpow_exchange_policy.inc" sycl/kawpow/state.inc \

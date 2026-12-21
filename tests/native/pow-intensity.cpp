@@ -51,7 +51,9 @@ void test_pearlhash_capacity() {
   expect_pearl_profile("GTX 1050 Ti", pearlhash_sm61_profile(6, 1480), small_pascal);
   expect_pearl_profile("GTX 1060", pearlhash_sm61_profile(10, 1708), small_pascal);
   expect_pearl_profile("P102", pearlhash_sm61_profile(25, 1683), large_pascal);
-  expect_pearl_profile("GTX 1080 Ti", pearlhash_sm61_profile(28, 1582), large_pascal);
+  expect_pearl_profile("GTX 1080 Ti", pearlhash_sm61_profile(28, 1582), {4096, 57344, 8192, 128});
+  expect_pearl_profile("Pascal below 24000 SM-MHz", pearlhash_sm61_profile(28, 857), small_pascal);
+  expect_pearl_profile("Other large Pascal", pearlhash_sm61_profile(30, 1582), large_pascal);
   constexpr uint64_t reserve = 512 * kMiB;
   PearlHashAllocationCounts wide_counts{}, compact_counts{}, ordinary_counts{};
   expect_true("Pearl wide legal", pearlhash_allocation_counts(wide, wide_counts));
@@ -299,6 +301,37 @@ void test_pearlhash_nvidia_compact_profile() {
     expect_equal("Pearl insufficient/unknown capacity", pearlhash_nvidia_compact_profile_for(d, true).m, 0);
 }
 
+// A KarlsenHashV2 batch must stay short against the pools' one template per second (each template drops the batch in
+// flight) and long against its fixed turnaround. Pin the batch time at the measured bench rates of the local GPUs.
+void test_karlsenhashv2_batch_time() {
+  const auto batch_ms = [](const unsigned items, const double mhs) { return items / (mhs * 1e3); };
+  const unsigned limit = karlsenhashv2_batch_limit(KarlsenHashV2Host::other);
+  const unsigned windows_cuda = karlsenhashv2_batch_limit(KarlsenHashV2Host::windows_cuda);
+  const unsigned windows_hip = karlsenhashv2_batch_limit(KarlsenHashV2Host::windows_hip);
+  expect_equal("KarlsenHashV2 limit", limit, 1u << 19);
+  expect_equal("KarlsenHashV2 Windows CUDA limit", windows_cuda, 1u << 20);
+  expect_equal("KarlsenHashV2 Windows HIP limit", windows_hip, 1u << 21);
+  expect_true("KarlsenHashV2 limits are multiples of every workgroup", (limit | windows_cuda | windows_hip) % 512 == 0);
+  // Bench rates at the bounded batch: RX 9060 XT 13.02, Arc A770 15.45, Arc B580 17.96 and RTX 5060 Ti 34.11 MH/s.
+  for (const double mhs : {13.02, 15.45, 17.96, 34.11}) {
+    expect_true("KarlsenHashV2 batch at least 15 ms", batch_ms(limit, mhs) >= 15);
+    expect_true("KarlsenHashV2 batch at most 45 ms", batch_ms(limit, mhs) <= 45);
+  }
+  // Windows CUDA's ~0.6 ms turnaround: 2^20 at the RTX 5060 Ti's 33.86 MH/s lasts about 31 ms.
+  expect_true("KarlsenHashV2 Windows CUDA batch at most 40 ms", batch_ms(windows_cuda, 33.86) <= 40);
+  // Windows HIP's cooperative launch costs about 11 ms: about 0.2 s balances it at ~11 MH/s and 0.9 templates/s.
+  expect_true("KarlsenHashV2 Windows HIP batch at most 0.2 s", batch_ms(windows_hip, 11.4) <= 200);
+}
+
+void test_walahash_level_zero_batch_time() {
+  // Level Zero bench rates at 2^24: Arc B580 630 MH/s, Arc A770 748 MH/s; 15-30 ms against ~1 template/s.
+  for (const double mhs : {630.0, 748.0}) {
+    const double ms = walahash_level_zero_batch / (mhs * 1e3);
+    expect_true("WalaHash Level Zero batch at least 15 ms", ms >= 15);
+    expect_true("WalaHash Level Zero batch at most 30 ms", ms <= 30);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -350,6 +383,9 @@ int main() {
 
   const PowDeviceProfile sub_gib_profile = {512, 512 * kMiB, 4 * kGiB};
   expect_equal("cap minimum one GiB", pow_intensity(sub_gib_profile, progpow_intensity_heuristic, 256), 4 * kMiB);
+
+  test_karlsenhashv2_batch_time();
+  test_walahash_level_zero_batch_time();
 
   const unsigned before_pearl = assertions;
   test_pearlhash_intel_capability_profile();

@@ -73,8 +73,10 @@ inline bool pearlhash_required_memory_fits(const PowDeviceProfile& device, const
 // Shared DP4A on Pascal retains throughput at 8192² on small GPUs. At 24,000 SM-MHz a
 // 16384² seed takes about 0.6 s based on 1080 Ti, P102 and 1050 Ti measurements.
 inline constexpr pearlhash_profile_t pearlhash_sm61_profile(unsigned sm_count, unsigned clock_mhz) {
-  const unsigned side = uint64_t(sm_count) * clock_mhz >= 24000 ? 16384 : 8192;
-  return {side, side, 8192, 128};
+  if (uint64_t(sm_count) * clock_mhz < 24000) return {8192, 8192, 8192, 128};
+  // The 28-SM GTX 1080 Ti retains B across attempts. Limit fresh A and use 512 complete waves per batch.
+  if (sm_count == 28) return {4096, 57344, 8192, 128};
+  return {16384, 16384, 8192, 128};
 }
 
 // Select measured Intel PearlHash shapes by SIMD width and available memory.
@@ -170,6 +172,25 @@ struct PowIntensityHeuristic {
   PowIntensityScale compact, balanced, wide;
   unsigned max_work_items_per_gib = 0;
 };
+
+// KarlsenHashV2 pools send a new block template about once a second, and hits are read only when a batch ends, so a
+// template drops the hits of the batch in flight: live mining keeps about exp(-templates/s x batch s) of the bench
+// rate. A batch's fixed turnaround c costs c / batch s instead, so the best batch lasts about sqrt(c / templates/s).
+// Measured c on Linux: 0.15 ms on RX 9060 XT, 0.32 ms on RTX 5060 Ti, 0.35 ms on Arc B580 and 0.9 ms on Arc A770.
+// At the 13-35 MH/s of these memory-bound kernels 2^19 items last 15-40 ms. Windows turnarounds are longer: CUDA
+// about 0.6 ms (RTX 5060 Ti bench -3.8 % at 2^19 and -1.9 % at 2^20, whose 30 ms batch keeps about 7 % more live rate
+// than the old 4M one), and HIP's cooperative launch about 11 ms (FishHash: 6.3 % at 1.86M items), which moves its
+// balance to about 0.2 s.
+enum class KarlsenHashV2Host { other, windows_cuda, windows_hip };
+inline constexpr unsigned karlsenhashv2_batch_limit(const KarlsenHashV2Host host) {
+  if (host == KarlsenHashV2Host::windows_hip) return 1u << 21;
+  return host == KarlsenHashV2Host::windows_cuda ? 1u << 20 : 1u << 19;
+}
+
+// WalaHash pools send a new block template about once a second too, so the same exp(-templates/s x batch s) applies.
+// Its Level Zero batch of 2^25 nonces lasted 44-53 ms on Arc A770 and B580 and lost about 5 % live; 2^24 costs them
+// 0.3-0.7 % bench and wins about 2 % live. HIP keeps 2^25 (RX 9060 XT: 1.0-1.6 % bench for the same live gain).
+inline constexpr unsigned walahash_level_zero_batch = 1u << 24;
 
 inline constexpr PowIntensityHeuristic progpow_intensity_heuristic = {
     {256, 16384, 48}, {256, 32768, 48}, {256, 32768, 36}, 4};

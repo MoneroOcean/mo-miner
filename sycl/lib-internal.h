@@ -261,6 +261,23 @@ inline bool mom_is_bmg_g21([[maybe_unused]] const sycl::device& device) {
   return false;
 }
 
+// Any Battlemage card on the oneAPI worker: the G21 die above or G31. For choices that follow from the cards' memory
+// system (cache-set aliasing, shared cache lines) and not from rates measured on the one die. Lunar Lake shares the
+// Xe2 cores but not the memory system and stays out.
+inline bool mom_is_bmg([[maybe_unused]] const sycl::device& device) {
+#if defined(PEARLHASH_ESIMD) && defined(SYCL_EXT_ONEAPI_DEVICE_ARCHITECTURE)
+  namespace exp = sycl::ext::oneapi::experimental;
+  try {
+    return mom_is_bmg_g21(device) ||
+           (sycl_is_level_zero_gpu(device) &&
+            device.get_info<exp::info::device::architecture>() == exp::architecture::intel_gpu_bmg_g31);
+  } catch (const sycl::exception&) {
+    // Older drivers can lack architecture information.
+  }
+#endif
+  return false;
+}
+
 // Linux Alchemist uses SIMD8 EUs and lacks native FP64.
 inline bool mom_is_linux_alchemist(const sycl::device& device) {
 #if defined(__linux__) && defined(PEARLHASH_ESIMD) && !defined(MOM_SYCL_ADAPTIVECPP)
@@ -757,9 +774,7 @@ void mom_place_allocation(sycl::queue& queue, UsmPtr<T>& buffer, const size_t co
     UsmPtr<T> other;
     try {
       other = mom_usm_alloc<T>(queue, count, shared, failure);
-    } catch (...) {
-      break;
-    }
+    } catch (...) { break; }
     const double candidate = rate(other.get());
     if (log) std::fprintf(stderr, " %.*f", precision, candidate);
     if (candidate > best) {
@@ -827,4 +842,171 @@ inline void mom_format_duration_ms(char* const out, const size_t out_size, const
   if (ms < 1000) std::snprintf(out, out_size, "%llums", static_cast<unsigned long long>(ms));
   else if (ms < 60000) std::snprintf(out, out_size, "%.2f s", static_cast<double>(ms) / 1000.0);
   else std::snprintf(out, out_size, "%.2f min", static_cast<double>(ms) / 60000.0);
+}
+
+// Drain recorded AdaptiveCpp asynchronous runtime errors after a caught recoverable failure so
+// subsequent SYCL operations on the runtime do not re-raise stale allocation errors.
+inline void mom_clear_async_errors() noexcept {
+#if defined(MOM_SYCL_ADAPTIVECPP) && (defined(__ACPP__) || defined(__HIPSYCL__) || defined(MOM_TEST_HIPSYCL))
+  hipsycl::rt::application::errors().pop_each_error([](const auto&) {});
+#endif
+}
+
+// Best-effort USM allocation for optional/fallback buffers: swallows null-return OOM strings and
+// SYCL exceptions, clears AdaptiveCpp async runtime errors, and returns an empty UsmPtr on failure.
+template <typename T> UsmPtr<T> mom_usm_try_alloc(sycl::queue& queue, const size_t count, const bool shared) noexcept {
+  try {
+    return mom_usm_alloc<T>(queue, count, shared, "");
+  } catch (const std::string&) {
+  } catch (const sycl::exception&) {}
+  mom_clear_async_errors();
+  return {};
+}
+
+// Sleep briefly between native completion polls without busy-spinning a host core.
+inline void mom_poll_pause([[maybe_unused]] const unsigned linux_us = 100) {
+#if defined(_WIN32)
+  mom_sycl_poll_pause();
+#else
+  std::this_thread::sleep_for(std::chrono::microseconds(linux_us));
+#endif
+}
+
+// Grow a buffer when capacity shrinks below `requested`, draining queued consumers first.
+template <typename T>
+void mom_grow_usm(sycl::queue& queue, UsmPtr<T>& buffer, unsigned& capacity, const unsigned requested,
+                  const size_t stride, const bool shared, const char* const failure) {
+  if (buffer && requested <= capacity) return;
+  queue.wait_and_throw();
+  buffer.reset();
+  capacity = 0;
+  buffer = mom_usm_alloc<T>(queue, static_cast<size_t>(requested) * stride, shared, failure);
+  capacity = requested;
+}
+
+// Two-slot speculative execution pair shared by queued solvers: owns two device/host slots, finds
+// a predicted header, drains busy slots in queue order, and rolls back partial slot allocation.
+template <typename Slot, size_t HeaderBytes> struct MomQueuedSlotPair {
+  Slot slots[2];
+
+  int find(const uint8_t* const header) const {
+    for (int slot = 0; slot < 2; ++slot)
+      if (slots[slot].busy && std::memcmp(slots[slot].header, header, HeaderBytes) == 0) return slot;
+    return -1;
+  }
+
+  bool busy(const int slot) const { return slots[slot].busy; }
+
+  void drop(const int slot, const sycl::device& device) {
+    if (!slots[slot].busy) return;
+    slots[slot].busy = false;
+    sycl_wait_and_throw(slots[slot].done, device);
+  }
+
+  void drain(const sycl::device& device) {
+    for (int slot = 0; slot < 2; ++slot) drop(slot, device);
+  }
+
+  template <typename Init> bool ensure(Init&& init) {
+    if (slots[1].ready()) return true;
+    try {
+      for (Slot& slot : slots)
+        if (!init(slot)) {
+          for (Slot& reset : slots) reset = Slot{};
+          return false;
+        }
+      return true;
+    } catch (...) {
+      for (Slot& reset : slots) reset = Slot{};
+      return false;
+    }
+  }
+};
+
+// Grow per-batch input/target/result USM storage after draining queued consumers; failed growth
+// resets capacity to zero. Returns true when buffers were reallocated.
+template <typename ResultT>
+bool mom_ensure_pow_io(sycl::queue& queue, const bool shared_io, UsmPtr<uint8_t>& input, uint32_t& input_cap,
+                       const uint32_t requested_cap, UsmPtr<uint8_t>* const target, UsmPtr<ResultT>& result,
+                       const char* const failure) {
+  if (input && requested_cap <= input_cap && (!target || *target) && result) return false;
+  queue.wait_and_throw();
+  input.reset();
+  if (target) target->reset();
+  result.reset();
+  input_cap = 0;
+  input = mom_usm_alloc<uint8_t>(queue, requested_cap, shared_io, failure);
+  if (target) *target = mom_usm_alloc<uint8_t>(queue, 32, shared_io, failure);
+  result = mom_usm_alloc<ResultT>(queue, 1, true, failure);
+  input_cap = requested_cap;
+  return true;
+}
+
+// Run the bounded 4-edge SipHash endpoint smoke test on `dev_str` and copy the resulting pairs.
+template <typename ComputeEdge>
+inline int mom_cuckaroo_edge_test(const std::string& dev_str, uint8_t* const output, const char* const alloc_failure,
+                                  ComputeEdge&& compute_edge) {
+  sycl::queue queue(get_dev(dev_str), sycl::property::queue::in_order{});
+  const sycl::device device = queue.get_device();
+  const UsmPtr<sycl::uint2> owner = mom_usm_alloc<sycl::uint2>(queue, 4, true, alloc_failure);
+  sycl::uint2* const endpoints = owner;
+  const sycl::event event = queue.submit([&](sycl::handler& handler) {
+    handler.parallel_for(sycl::range<1>{4}, [=](sycl::id<1> item) {
+      const uint32_t edge = item[0] == 3 ? 63u : item[0] == 2 ? 62u : static_cast<uint32_t>(item[0]);
+      endpoints[item] = compute_edge(edge);
+    });
+  });
+  sycl_wait_and_throw(event, device);
+  for (unsigned i = 0; i < 4; ++i) {
+    const uint32_t pair[2] = {endpoints[i].x(), endpoints[i].y()};
+    std::memcpy(output + i * sizeof(pair), pair, sizeof(pair));
+  }
+  return 1;
+}
+
+// Whether an epoch's DAG and light cache fit in `memory` bytes of device memory together.
+inline bool mom_ethash_epoch_fits(const uint64_t dag_bytes, const uint64_t cache_bytes, const uint64_t memory) {
+  return dag_bytes <= memory && cache_bytes <= memory - dag_bytes;
+}
+
+// Rebuild light cache and DAG storage for one validated epoch/size change using the caller's
+// Ethash primitives, returning elapsed build time in milliseconds.
+template <typename ComputeCacheFn, typename UploadCacheFn, typename GenerateDagFn, typename OnDagAllocated>
+uint64_t mom_rebuild_ethash_epoch_dag(sycl::queue& queue, const sycl::device& device, UsmPtr<uint32_t>& light_cache,
+                                      uint64_t& light_cache_words, UsmPtr<uint32_t>& dag, uint64_t& dag_words,
+                                      const uint64_t new_cache_bytes, const uint64_t new_dag_bytes,
+                                      const uint32_t seed_epoch, const bool shared_dag, const unsigned dag_workgroup,
+                                      const uint32_t chunk_nodes, const char* const cache_failure,
+                                      const char* const dag_failure, const char* const upload_scope,
+                                      ComputeCacheFn&& compute_cache, UploadCacheFn&& upload_cache,
+                                      GenerateDagFn&& generate_dag, OnDagAllocated&& on_dag_allocated) {
+  constexpr uint32_t kEthashNodeWords = 16;
+  const uint64_t start_ms = mom_now_ms();
+  const uint64_t new_light_cache_words = new_cache_bytes / sizeof(uint32_t);
+  const uint64_t new_dag_words = new_dag_bytes / sizeof(uint32_t);
+  const uint64_t new_dag_nodes = new_dag_bytes / (kEthashNodeWords * sizeof(uint32_t));
+  // An epoch larger than the device's memory can never be allocated, and AdaptiveCpp aborts the worker on the failed
+  // allocation's recorded CUDA error; refuse it first with both sizes (MeowPow epoch 291: a 10.09 GiB DAG on 8 GB).
+  if (!shared_dag) {
+    const uint64_t memory = device.get_info<sycl::info::device::global_mem_size>();
+    if (!mom_ethash_epoch_fits(new_dag_bytes, new_cache_bytes, memory)) {
+      char text[192];
+      std::snprintf(text, sizeof(text), "%s: DAG %.2f GiB and light cache %.1f MiB exceed the device's %.2f GiB",
+                    dag_failure, static_cast<double>(new_dag_bytes) / GiB, static_cast<double>(new_cache_bytes) / MiB,
+                    static_cast<double>(memory) / GiB);
+      throw std::string(text);
+    }
+  }
+  std::vector<uint32_t> host_cache;
+  compute_cache(host_cache, new_cache_bytes, seed_epoch, cache_failure);
+  queue.wait_and_throw();
+  mom_resize_usm(queue, light_cache, light_cache_words, new_light_cache_words, shared_dag, dag_failure);
+  const bool fresh_dag = !dag || dag_words != new_dag_words;
+  mom_resize_usm(queue, dag, dag_words, new_dag_words, shared_dag, dag_failure);
+  on_dag_allocated(fresh_dag, new_dag_words);
+  upload_cache(queue, device, light_cache, host_cache, shared_dag, upload_scope);
+  const uint32_t light_nodes = static_cast<uint32_t>(new_light_cache_words / kEthashNodeWords);
+  generate_dag(queue, device, light_cache, light_nodes, dag, static_cast<uint32_t>(new_dag_nodes), dag_workgroup,
+               chunk_nodes);
+  return mom_now_ms() - start_ms;
 }
