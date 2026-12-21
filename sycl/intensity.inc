@@ -346,7 +346,14 @@ static unsigned xelishashv3_intensity(const sycl::device& dev) {
 #endif
   if (per_sm) return static_cast<unsigned>(std::min<uint64_t>(memory_limit, compute_units * per_sm));
 #endif
-  const uint64_t compute_limit = compute_units * 384;
+#if defined(_WIN32)
+  // Windows WDDM TDR resets long HIP stage-3 launches: RX 9060 XT wedged HIP at 4,096 and 6,144 nonces (1.6-2.4 s
+  // per launch), while 2,048 and 3,072 held 2.61 KH/s cleanly at 0.78-1.18 s per launch with less live stale work.
+  const uint64_t nonces_per_unit = mom_is_hip(dev) ? 128u : 384u;
+#else
+  constexpr uint64_t nonces_per_unit = 384u;
+#endif
+  const uint64_t compute_limit = compute_units * nonces_per_unit;
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   // NVIDIA below SM 8.0 slows down past about 14K scratchpads (7.3 GiB) however many SMs it has.
   // Tesla V100S, 80 SMs: 10240 7.72, 14336 7.58, 20480 7.09 and its memory limit 24832 6.79
