@@ -4,13 +4,12 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { spawnSync } = require("node:child_process");
 const path = require("node:path");
-const os = require("node:os");
 const test = require("node:test");
 const { buildEngineeringArchive: buildRelease, buildNativeArtifact, engineeringArchiveCommands: releaseBuildCommands, releaseBuildEnvironment, noticeInput } = require("../scripts/build-release");
 const { normalizeBuildEnvironment } = require("../scripts/build-environment");
 const { assembleNativeNotices } = require("../scripts/prepare-native-notices");
 const { fileHash } = require("../scripts/build-source-inputs");
-const { tempDir } = require("./common/temp-dir");
+const { plainTempDir, tempDir } = require("./common/temp-dir");
 
 /** @param {import('node:test').TestContext} t */
 function nativeNoticeFixture(t) {
@@ -97,8 +96,7 @@ test.describe("Explicit Engineering archive build", { concurrency: false }, () =
   });
 
   test("actual npm release invocation repeats the child environment and stops before packaging on failure", (t) => {
-    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-npm-release-test-"));
-    t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+    const temp = plainTempDir(t, "mom-npm-release-test-");
     fs.mkdirSync(path.join(temp, "scripts"));
     const metadata = require("../package.json");
     fs.writeFileSync(path.join(temp, "package.json"), JSON.stringify({ version: metadata.version,
@@ -261,8 +259,7 @@ test.describe("Explicit Engineering archive build", { concurrency: false }, () =
   test("Linux release owns the shared lock across build and packaging, including package-only", {
     skip: process.platform !== "linux",
   }, (t) => {
-    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-lock space-"));
-    t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+    const temp = plainTempDir(t, "mom-release-lock space-");
     assert.equal(spawnSync("git", [ "init", "--quiet", temp ]).status, 0);
     const lockDir = path.join(temp, ".git", "mom-locks");
     const lock = path.join(lockDir, `mom-r-sh-${process.getuid?.()}.build.lock`);

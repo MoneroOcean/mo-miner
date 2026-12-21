@@ -178,6 +178,28 @@ test.describe("Pinned static LLVM OpenMP source SDK", { skip: process.platform !
     assert.throws(() => verifyOpenmpNoticeInput(excessiveRoot, before.license), /source license changed/);
   });
 
+  test("verifyCMakeCache parses valid caches and rejects drift, duplicates, empty, oversized, or symlink caches", t => {
+    const root = tempDir(t, "mom-cmake-cache-"), cache = path.join(root, "CMakeCache.txt");
+    assert.throws(() => verifyCMakeCache(cache, {}), { code: "ENOENT" });
+    fs.writeFileSync(cache, "");
+    assert.throws(() => verifyCMakeCache(cache, {}), /Invalid or excessive OpenMP CMake cache/);
+    fs.truncateSync(cache, (8 << 20) + 1);
+    assert.throws(() => verifyCMakeCache(cache, {}), /Invalid or excessive OpenMP CMake cache/);
+    fs.writeFileSync(cache, "# Comment\n// Details: with=equal\nCMAKE_BUILD_TYPE:STRING=Release\nFLAGS:STRING=-DFOO=bar=baz\n");
+    const expected = { FLAGS: "-DFOO=bar=baz" };
+    assert.deepEqual(verifyCMakeCache(cache, expected), expected);
+    assert.throws(() => verifyCMakeCache(cache, { CMAKE_BUILD_TYPE: "Debug" }), /static host recipe: CMAKE_BUILD_TYPE/);
+    assert.throws(() => verifyCMakeCache(cache, { MISSING_KEY: "1" }), /static host recipe: MISSING_KEY/);
+    fs.writeFileSync(cache, "BUILD_TESTING:BOOL=OFF\nBUILD_TESTING:STRING=ON\n");
+    assert.throws(() => verifyCMakeCache(cache, expected), /Duplicate/);
+    const directory = path.join(root, "cache-directory"); fs.mkdirSync(directory);
+    assert.throws(() => verifyCMakeCache(directory, expected), /Invalid or excessive/);
+    if (process.platform !== "win32") {
+      const alias = path.join(root, "cache-link"); fs.symlinkSync(cache, alias);
+      assert.throws(() => verifyCMakeCache(alias, expected), /Invalid or excessive/);
+    }
+  });
+
   test("CMake cache admission rejects shared, offload, tests, and compiler/configuration drift", t => {
     const root = tempDir(t, "mom-native-openmp-"), plan = openmpSdkPlan("/input/" + archiveName, path.join(root, "sdk"), tools, 2, "linux"),
       cache = path.join(root, "CMakeCache.txt");
@@ -193,14 +215,6 @@ test.describe("Pinned static LLVM OpenMP source SDK", { skip: process.platform !
       const changed = Object.entries(plan.cache).map(([ key, selected ]) => key + ":STRING=" + (key === name ? value : selected)).join("\n") + "\n";
       fs.writeFileSync(cache, changed);
       assert.throws(() => verifyCMakeCache(cache, plan.cache), new RegExp(name));
-    }
-    fs.writeFileSync(cache, "BUILD_TESTING:BOOL=OFF\nBUILD_TESTING:STRING=ON\n");
-    assert.throws(() => verifyCMakeCache(cache, plan.cache), /Duplicate/);
-    const directory = path.join(root, "cache-directory"); fs.mkdirSync(directory);
-    assert.throws(() => verifyCMakeCache(directory, plan.cache), /Invalid or excessive/);
-    if (process.platform !== "win32") {
-      const alias = path.join(root, "cache-link"); fs.symlinkSync(cache, alias);
-      assert.throws(() => verifyCMakeCache(alias, plan.cache), /Invalid or excessive/);
     }
   });
 

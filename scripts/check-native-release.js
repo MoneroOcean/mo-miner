@@ -337,18 +337,25 @@ function testEnvironment(executable, source, platform) {
  * @returns {string} */
 function createNativeTraceDirectory() {
   const tempRoot = fs.realpathSync(process.env["RUNNER_TEMP"] || os.tmpdir()), suffix = process.env["MOM_NATIVE_CI_SUFFIX"],
-    prefix = validCiSuffix(suffix) ? `mom-native-trace-${suffix}-` : "mom-native-trace-local-",
-    directory = fs.mkdtempSync(path.join(tempRoot, prefix));
+    prefix = validCiSuffix(suffix) ? `mom-native-trace-${suffix}-` : "mom-native-trace-local-";
+  return privateDirectory(tempRoot, prefix, "trace");
+}
+
+/** @param {string} tempRoot @param {string} prefix @param {"trace" | "appdb"} kind */
+function privateDirectory(tempRoot, prefix, kind) {
+  const directory = fs.mkdtempSync(path.join(tempRoot, prefix)), platform = kind === "trace" ? "linux" : process.platform;
   try {
     const info = fs.lstatSync(directory), currentUid = typeof process.getuid === "function" ? process.getuid() : undefined;
-    if (!info.isDirectory() || info.isSymbolicLink() || info.nlink !== 2 ||
-        !samePath(fs.realpathSync(directory), directory, "linux") || !samePath(path.dirname(directory), tempRoot, "linux") ||
-        (currentUid !== undefined && info.uid !== currentUid) || (info.mode & 0o077) !== 0 || fs.readdirSync(directory).length !== 0) {
-      throw new Error("Native syscall trace directory is not private and owner-controlled");
+    if (!info.isDirectory() || info.isSymbolicLink() || (kind === "trace" && info.nlink !== 2) ||
+        !samePath(fs.realpathSync(directory), directory, platform) || !samePath(path.dirname(directory), tempRoot, platform) ||
+        (currentUid !== undefined && info.uid !== currentUid) || (platform !== "win32" && (info.mode & 0o077) !== 0) ||
+        fs.readdirSync(directory).length !== 0) {
+      const label = kind === "trace" ? "Native syscall trace" : "AdaptiveCpp cache";
+      throw new Error(label + " directory is not private and owner-controlled");
     }
     return directory;
   } catch (error) {
-    try { fs.rmSync(directory, { recursive: true, force: true }); } catch { /* no candidate has been started */ }
+    try { fs.rmSync(directory, { recursive: true, force: true }); } catch { /* no child has been started */ }
     throw error;
   }
 }
@@ -388,10 +395,10 @@ function readNativeTrace(directory, file) {
   } finally { fs.closeSync(fd); }
 }
 
-/** @param {unknown} error @param {string} directory @returns {Error} */
-function preserveNativeTraceError(error, directory) {
-  const failure = error instanceof Error ? error : new Error("Native syscall qualification failed");
-  if (!failure.message.includes(directory)) { failure.message += "; syscall traces preserved at " + directory; }
+/** @param {unknown} error @param {string} directory @param {string} fallback @param {string} evidence */
+function preserveEvidence(error, directory, fallback, evidence) {
+  const failure = error instanceof Error ? error : new Error(fallback);
+  if (!failure.message.includes(directory)) { failure.message += "; " + evidence + " preserved at " + directory; }
   return failure;
 }
 
@@ -461,7 +468,7 @@ function runNativeTraceSuite(candidate, executable, assertUnchanged, options) {
       stdout: cli.stdout + cpu.stdout + "[native-release-check] syscall trace matched candidate-only launches: CLI=1, CPU " +
         job.algo + "=" + processCount + "; trace bytes=" + cli.bytes + "+" + cpu.bytes + "; trace logs: " + directory + "\n",
       stderr: cli.stderr + cpu.stderr };
-  } catch (error) { throw preserveNativeTraceError(error, directory); }
+  } catch (error) { throw preserveEvidence(error, directory, "Native syscall qualification failed", "syscall traces"); }
 }
 
 /** A discrete GPU qualification gets one private AdaptiveCpp database. The test child must not
@@ -470,28 +477,7 @@ function runNativeTraceSuite(candidate, executable, assertUnchanged, options) {
 function createGpuAppdbDirectory() {
   const tempRoot = fs.realpathSync(os.tmpdir());
   if (!fs.statSync(tempRoot).isDirectory()) { throw new Error("System temporary path is not a directory"); }
-  const directory = fs.mkdtempSync(path.join(tempRoot, "mom-native-acpp-appdb-"));
-  try {
-    const info = fs.lstatSync(directory), currentUid = typeof process.getuid === "function" ? process.getuid() : undefined;
-    const wrongOwner = currentUid !== undefined && info.uid !== currentUid,
-      exposedPermissions = process.platform !== "win32" && (info.mode & 0o077) !== 0;
-    if (!info.isDirectory() || info.isSymbolicLink() || !samePath(fs.realpathSync(directory), directory, process.platform) ||
-        !samePath(path.dirname(directory), tempRoot, process.platform) || fs.readdirSync(directory).length !== 0 ||
-        wrongOwner || exposedPermissions) {
-      throw new Error("AdaptiveCpp cache directory is not private and owner-controlled");
-    }
-    return directory;
-  } catch (error) {
-    try { fs.rmSync(directory, { recursive: true, force: true }); } catch { /* no child has been started */ }
-    throw error;
-  }
-}
-
-/** @param {unknown} error @param {string} directory @returns {Error} */
-function preserveGpuAppdbError(error, directory) {
-  const failure = error instanceof Error ? error : new Error("Native GPU qualification failed");
-  if (!failure.message.includes(directory)) { failure.message += "; ACPP AppDB cache preserved at " + directory; }
-  return failure;
+  return privateDirectory(tempRoot, "mom-native-acpp-appdb-", "appdb");
 }
 
 /** Status zero alone cannot qualify an empty invocation or missing hardware. Discrete GPU lanes
@@ -817,7 +803,7 @@ function runNativeSuite(candidate, suite, executable, assertUnchanged, options, 
     }
     return passed;
   } catch (error) {
-    if (appdbDirectory) { throw preserveGpuAppdbError(error, appdbDirectory); }
+    if (appdbDirectory) { throw preserveEvidence(error, appdbDirectory, "Native GPU qualification failed", "ACPP AppDB cache"); }
     throw error;
   }
 }

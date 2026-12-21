@@ -5,8 +5,7 @@ const fs = require("node:fs"), path = require("node:path"), { spawnSync } = requ
 const { isDeepStrictEqual } = require("node:util");
 const { inventoryRegularFileTree, hasExactBuildFields, hasBuildDirectoryEntries, fileHash, sourceInputs, verifySourceInputs,
   readBuildJsonSnapshot, isSha256, isRecord, sha256Text, writeJsonExclusive, safeAbsolutePath, regularInputFile,
-  validateNamedTools } = require("./build-source-inputs");
-const { runLoggedSdkStage } = require("./native-sdk-stage");
+  validateNamedTools, runLoggedSdkStage } = require("./build-source-inputs");
 const { nativeSdkEnvironment } = require("./build-environment");
 const { isStaticArchive } = require("./native-audit");
 const { requireLinuxSysroot, linuxSysrootRecord, verifyLinuxSysrootRecord } = require("./native-linux-sysroot");
@@ -15,7 +14,7 @@ const zstdPin = Object.freeze({ version: "1.5.7", sha256: "eb33e51f49a15e023950c
 const sourceBase = "zstd-" + zstdPin.version;
 const buildArchivePath = "build/static/libzstd.a", installArchivePath = "lib/libzstd.a";
 const sourceLeaves = [ "scripts/build-native-zstd.js", "scripts/build-source-inputs.js", "scripts/build-environment.js", "scripts/native-audit.js",
-  "scripts/native-linux-sysroot.js", "scripts/native-sdk-stage.js" ];
+  "scripts/native-linux-sysroot.js" ];
 const maxArchiveBytes = 16 << 20, maxExpandedBytes = 64 << 20, maxArchiveMembers = 2048,
   maxSourceBytes = 16 << 20, maxSourceFiles = 512, maxLibraryBytes = 16 << 20;
 

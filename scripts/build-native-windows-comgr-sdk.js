@@ -5,7 +5,7 @@
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
 const { validateWindowsLlvmSdkConfig, windowsToolEnvironment, vfsFiles } = require("./build-native-windows-controller");
-const { hasExactBuildFields, buildPathsOverlap, fileHash, buildFileInputs, sourceInputs, readBuildJson, readBuildText } = require("./build-source-inputs");
+const { cmakeCompilerIdentities, hasExactBuildFields, buildPathsOverlap, fileHash, buildFileInputs, sourceInputs, readBuildJson, readBuildText } = require("./build-source-inputs");
 const { windowsIntelRuleOverride } = require("./prepare-native-jit-toolchain");
 const { jitBuildOutputs } = require("./native-jit-stages");
 const { isStaticArchive } = require("./native-audit");
@@ -316,20 +316,16 @@ function nativeRuntimeInputs(plan) { return nativeRuntimeLibraries(plan.nativeRu
 /** Verify both CMake's compiler identity and the selected oneAPI 2026.2 version.
  * @param {string} build */
 function verifyIntelCompilerIdentity(build) {
-  const directory = path.join(build, "CMakeFiles"), candidates = fs.readdirSync(directory)
-    .filter(name => /^\d+\.\d+(?:\.\d+)?$/.test(name)).map(name => path.join(directory, name));
-  /** @param {string} language */
-  const read = language => {
-    const file = candidates.map(root => path.join(root, "CMake" + language + "Compiler.cmake")).find(name => fs.existsSync(name));
-    if (!file) { throw new Error("Windows COMGR CMake omitted its " + language + " compiler identity"); }
-    const text = readBuildText(file, 1 << 20), id = text.match(new RegExp(`set\\(CMAKE_${language}_COMPILER_ID "([^"]+)"\\)`))?.[1];
-    const version = text.match(new RegExp(`set\\(CMAKE_${language}_COMPILER_VERSION "([^"]+)"\\)`))?.[1];
-    if (id !== "IntelLLVM" || !/^2026\.2(?:\.|$)/.test(version || "")) {
-      throw new Error("Windows COMGR must use actual IntelLLVM 2026.2 for " + language);
-    }
-    return { file, id, version };
-  };
-  return { c: read("C"), cxx: read("CXX") };
+  return cmakeCompilerIdentities(build, 1 << 20,
+    (language, invalid) => invalid ? "Invalid or excessive build receipt: " + invalid : "Windows COMGR CMake omitted its " + language + " compiler identity",
+    (language, file, text) => {
+      const id = text.match(new RegExp(`set\\(CMAKE_${language}_COMPILER_ID "([^"]+)"\\)`))?.[1];
+      const version = text.match(new RegExp(`set\\(CMAKE_${language}_COMPILER_VERSION "([^"]+)"\\)`))?.[1];
+      if (id !== "IntelLLVM" || !/^2026\.2(?:\.|$)/.test(version || "")) {
+        throw new Error("Windows COMGR must use actual IntelLLVM 2026.2 for " + language);
+      }
+      return { file, id, version };
+    });
 }
 
 /** @param {string} build @param {string} compiler */

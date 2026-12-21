@@ -4,8 +4,7 @@
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { inventoryRegularFileTree, hasExactBuildFields, fileHash, sourceInputs, verifySourceInputs, readBuildJsonSnapshot,
   isSha256, hasControlChar, isRecord, sha256Text, writeJsonExclusive, safeAbsolutePath, regularInputFile,
-  validateNamedTools } = require("./build-source-inputs");
-const { runLoggedSdkStage } = require("./native-sdk-stage");
+  validateNamedTools, runLoggedSdkStage } = require("./build-source-inputs");
 const { nativeSdkEnvironment } = require("./build-environment");
 const { isStaticArchive } = require("./native-audit");
 const { requireLinuxSysroot, linuxSysrootRecord, verifyLinuxSysrootRecord } = require("./native-linux-sysroot");
@@ -15,7 +14,7 @@ const opensslPin = Object.freeze({ version: "3.5.9", sha256: "603f5602e2eef00d77
   sourceDateEpoch: 1790640000 });
 const configureOptions = Object.freeze([ "no-shared", "no-module", "no-dso", "no-engine", "no-tests", "no-comp", "no-zlib", "no-zstd", "no-brotli" ]);
 const sourceLeaves = [ "scripts/build-native-openssl.js", "scripts/build-source-inputs.js", "scripts/build-environment.js", "scripts/native-audit.js",
-  "scripts/native-linux-sysroot.js", "scripts/native-sdk-stage.js" ];
+  "scripts/native-linux-sysroot.js" ];
 const maxArchiveBytes = 128 << 20, maxInventoryBytes = 1 << 30, maxInventoryFiles = 100000;
 
 /** @param {string} platform */

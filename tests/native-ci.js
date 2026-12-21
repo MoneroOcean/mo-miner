@@ -1858,9 +1858,9 @@ test.describe("Native prerequisite provenance and transport", () => {
     assert.throws(() => assertHermesSdkFingerprints(originalPathFingerprints, tools, [ relative, "runtime/another.patch" ]), /Hermes SDK/);
   });
 
-  test("run-scoped I/O roots are canonical and remain separate from LLVM artifacts", { skip: process.platform !== "linux" }, t => {
-    const runnerTemp = tempDir(t, "mom-native-ci-paths-");
-    withEnv({ MOM_NATIVE_CI_SUFFIX: "ci-123456-2", RUNNER_TEMP: runnerTemp, MOM_AOT_BUILD_ONLY: "1",
+  /** @param {string} runnerTemp */
+  function ciEnvironment(runnerTemp) {
+    return { MOM_NATIVE_CI_SUFFIX: "ci-123456-2", RUNNER_TEMP: runnerTemp, MOM_AOT_BUILD_ONLY: "1",
       MOM_BUILD_JOBS: "4",
       MOM_NATIVE_SOURCE_DIR: "/tmp/mom-native-prerequisites-ci-123456-2", MOM_NATIVE_LINUX_SDK_DIR: "/tmp/mom-native-llvm21-sdk-ci-123456-2",
       MOM_NATIVE_IO_SOURCE_DIR: "/tmp/mom-native-io-prerequisites-ci-123456-2", MOM_NATIVE_IO_SDK_DIR: "/tmp/mom-native-io-openssl-sdk-ci-123456-2",
@@ -1870,7 +1870,12 @@ test.describe("Native prerequisite provenance and transport", () => {
       MOM_NATIVE_ROCM_COMGR_SDK_DIR: "/tmp/mom-native-rocm-comgr-sdk-ci-123456-2", MOM_NATIVE_ROCM_RESOURCES_DIR: "/tmp/mom-native-rocm-resources-ci-123456-2",
       MOM_NATIVE_ROCM_HIP_HEADERS_DIR: "/tmp/mom-native-rocm-hip-headers-ci-123456-2",
       MOM_NATIVE_ROCM_HOST_SDK_DIR: "/tmp/mom-native-rocm-host-sdk-ci-123456-2",
-      MOM_NATIVE_LINUX_SDK_DESCRIPTOR_DIR: "/tmp/mom-native-linux-sdk-descriptor-ci-123456-2" }, () => {
+      MOM_NATIVE_LINUX_SDK_DESCRIPTOR_DIR: "/tmp/mom-native-linux-sdk-descriptor-ci-123456-2" };
+  }
+
+  test("run-scoped I/O roots are canonical and remain separate from LLVM artifacts", { skip: process.platform !== "linux" }, t => {
+    const runnerTemp = tempDir(t, "mom-native-ci-paths-");
+    withEnv(ciEnvironment(runnerTemp), () => {
       const paths = ciPaths();
       assert.equal(paths.linuxSource, "/tmp/mom-native-linux-source-prerequisites-ci-123456-2");
       assert.equal(paths.ioSource, "/tmp/mom-native-io-prerequisites-ci-123456-2");
@@ -1892,17 +1897,7 @@ test.describe("Native prerequisite provenance and transport", () => {
 
   test("zstd source and SDK handoffs preserve the producer root and pinned original path", { skip: process.platform !== "linux" }, t => {
     const runnerTemp = tempDir(t, "mom-native-ci-zstd-paths-");
-    withEnv({ MOM_NATIVE_CI_SUFFIX: "ci-123456-2", RUNNER_TEMP: runnerTemp, MOM_AOT_BUILD_ONLY: "1",
-      MOM_BUILD_JOBS: "4",
-      MOM_NATIVE_SOURCE_DIR: "/tmp/mom-native-prerequisites-ci-123456-2", MOM_NATIVE_LINUX_SDK_DIR: "/tmp/mom-native-llvm21-sdk-ci-123456-2",
-      MOM_NATIVE_IO_SOURCE_DIR: "/tmp/mom-native-io-prerequisites-ci-123456-2", MOM_NATIVE_IO_SDK_DIR: "/tmp/mom-native-io-openssl-sdk-ci-123456-2",
-      MOM_NATIVE_LINUX_SOURCES_DIR: "/tmp/mom-native-linux-source-prerequisites-ci-123456-2",
-      MOM_NATIVE_LINUX_JIT_RESOURCES_DIR: "/tmp/mom-native-linux-jit-resources-ci-123456-2",
-      MOM_NATIVE_ZSTD_SOURCE_DIR: "/tmp/mom-native-zstd-prerequisites-ci-123456-2", MOM_NATIVE_ZSTD_SDK_DIR: "/tmp/mom-native-zstd-sdk-ci-123456-2",
-      MOM_NATIVE_ROCM_COMGR_SDK_DIR: "/tmp/mom-native-rocm-comgr-sdk-ci-123456-2", MOM_NATIVE_ROCM_RESOURCES_DIR: "/tmp/mom-native-rocm-resources-ci-123456-2",
-      MOM_NATIVE_ROCM_HIP_HEADERS_DIR: "/tmp/mom-native-rocm-hip-headers-ci-123456-2",
-      MOM_NATIVE_ROCM_HOST_SDK_DIR: "/tmp/mom-native-rocm-host-sdk-ci-123456-2",
-      MOM_NATIVE_LINUX_SDK_DESCRIPTOR_DIR: "/tmp/mom-native-linux-sdk-descriptor-ci-123456-2" }, () => {
+    withEnv(ciEnvironment(runnerTemp), () => {
       const paths = ciPaths(), state = zstdStatePaths(paths), catalog = zstdArchiveCatalog();
       assert.equal(state.source, "/tmp/mom-native-zstd-prerequisites-ci-123456-2");
       assert.equal(state.sdkRoot, "/tmp/mom-native-zstd-sdk-ci-123456-2");
@@ -1913,7 +1908,7 @@ test.describe("Native prerequisite provenance and transport", () => {
       assert.equal(catalog["zstd"]?.sha256, zstdPin.sha256);
       assert.equal(catalog["zstd"]?.fileName, "zstd-" + zstdPin.version + ".tar.gz");
       assert.deepEqual(Object.keys(zstdSourceRecipe().graph), [ "scripts/build-native-zstd.js", "scripts/build-source-inputs.js",
-        "scripts/build-environment.js", "scripts/native-audit.js", "scripts/native-linux-sysroot.js", "scripts/native-sdk-stage.js" ]);
+        "scripts/build-environment.js", "scripts/native-audit.js", "scripts/native-linux-sysroot.js" ]);
       const command = zstdBuildCommand(state, state.toolsFile);
       assert.deepEqual(command, { script: "scripts/build-native-zstd.js", args: [ state.archive, state.sdkRoot, state.toolsFile ]});
       assert.notEqual(command.args[1], path.join(state.sdkRoot, "lib/libzstd.a"), "the builder receives SDKROOT, not a raw archive path");

@@ -6,6 +6,7 @@ const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { plainTempDir } = require("./common/temp-dir");
 const { runInNewContext } = require("node:vm");
 const benchmark = require("../scripts/benchmark-gpu-algos");
 const release = require("../scripts/check-release-performance");
@@ -107,8 +108,7 @@ test.describe("Correctness test dispatcher", { concurrency: false }, () => {
 
   test("npm test checks first, forwards the selector, and stops when checks fail", (t) => {
     const metadata = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
-    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-npm-test-dispatch-"));
-    t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+    const temp = plainTempDir(t, "mom-npm-test-dispatch-");
     fs.mkdirSync(path.join(temp, "tests"));
     fs.writeFileSync(path.join(temp, "package.json"), JSON.stringify({ scripts: {
       check: "node check.cjs", test: metadata.scripts.test,
@@ -1242,8 +1242,7 @@ test.describe("Benchmark and installer scripts", { concurrency: false }, () => {
       assert.match(linux, /ln -sfn 2026\.2 \/opt\/intel\/oneapi\/compiler\/latest/);
       assert.match(linux, /oneapi\) oneapi_compilers_ready/);
 
-      const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-oneapi-ready-test-"));
-      t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+      const temp = plainTempDir(t, "mom-oneapi-ready-test-");
       const compilerDir = path.join(temp, "bin");
       fs.mkdirSync(compilerDir);
       for (const name of [ "icx", "icpx" ]) {
@@ -1956,8 +1955,7 @@ test.describe("Benchmark and installer scripts", { concurrency: false }, () => {
         assert.equal(invalidWorkspace.status, 2, invalidWorkspace.stderr);
         assert.match(invalidWorkspace.stderr, /dedicated mom-release-/);
 
-        const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-archive-test-"));
-        t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+        const temp = plainTempDir(t, "mom-release-archive-test-");
         const invalidSuiteWorkspace = path.join(temp, "mom-release-invalid-suite");
         const invalidSuite = spawnSync("bash", [ linux, "/missing/archive", "not-a-suite" ], {
           encoding: "utf8", env: { ...process.env, MOM_RELEASE_TEST_DIR: invalidSuiteWorkspace },
@@ -2607,8 +2605,7 @@ if (process.argv[2] === "algos") {
     });
 
     test("release benchmark never promotes an incomplete sample window", async (t) => {
-      const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-incomplete-test-"));
-      t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+      const temp = plainTempDir(t, "mom-release-incomplete-test-");
       const evidence = path.join(temp, "evidence");
       await assert.rejects(runReleaseFixture("insufficient-samples", "fake", "intel-linux",
         30000, evidence), /benchmark exited with code 0/);
@@ -2810,8 +2807,7 @@ setTimeout(() => process.exit(0), 2000).unref();
     });
 
     test("release benchmark collects compute faults and continues later algorithms", async (t) => {
-      const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-fault-matrix-test-"));
-      t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+      const temp = plainTempDir(t, "mom-release-fault-matrix-test-");
       const evidence = path.join(temp, "evidence");
       await assert.rejects(runReleaseFixture("compute-error-matrix", "fake", "intel-linux",
         30000, evidence, "good"), /Compute core error was reported/);
@@ -2842,8 +2838,7 @@ setTimeout(() => process.exit(0), 2000).unref();
     test("release benchmark evidence rejects symlink roots and final files", {
       skip: process.platform === "win32",
     }, async (t) => {
-      const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-evidence-symlink-test-"));
-      t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+      const temp = plainTempDir(t, "mom-release-evidence-symlink-test-");
       const rootTarget = path.join(temp, "root-target");
       const rootLink = path.join(temp, "root-link");
       fs.mkdirSync(rootTarget);

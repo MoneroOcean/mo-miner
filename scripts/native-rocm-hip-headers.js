@@ -2,7 +2,7 @@
 
 // A same-run transport for the selected original HIP headers; it is not a second ROCm build.
 const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto"), { isDeepStrictEqual } = require("node:util");
-const { hasExactBuildFields, fileHash, sourceInputs, verifySourceInputs, readBuildJson, readBuildText } = require("./build-source-inputs");
+const { hasExactBuildFields, fileHash, stableBuildHash, sourceInputs, verifySourceInputs, readBuildJson, readBuildText } = require("./build-source-inputs");
 const { gitSourceComponents } = require("./fetch-native-sdk-sources");
 const { sdkSourceFiles } = require("./prepare-native-sdk-sources");
 const { hiprtcHeaders } = require("./build-native-rocm-resources");
@@ -32,12 +32,8 @@ function stableRegular(file, maximum, label) {
   const before = fs.lstatSync(file, { bigint: true });
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || before.size < 1n || before.size > BigInt(maximum) ||
       fs.realpathSync(file) !== file) { throw new Error(label + " must be a bounded canonical singly-linked file"); }
-  const sha256 = fileHash(file), after = fs.lstatSync(file, { bigint: true });
-  if (before.dev !== after.dev || before.ino !== after.ino || before.nlink !== after.nlink || before.size !== after.size ||
-      before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || before.mode !== after.mode) {
-    throw new Error(label + " changed while it was hashed");
-  }
-  return { bytes: Number(after.size), sha256, identity: { dev: before.dev, ino: before.ino, size: before.size,
+  const sha256 = stableBuildHash(file, before, label + " changed while it was hashed");
+  return { bytes: Number(before.size), sha256, identity: { dev: before.dev, ino: before.ino, size: before.size,
     mtimeNs: before.mtimeNs, ctimeNs: before.ctimeNs, mode: before.mode }};
 }
 

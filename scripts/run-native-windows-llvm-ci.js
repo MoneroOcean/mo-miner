@@ -8,7 +8,7 @@ const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual 
 const ciJob = require("./native-ci-job"),
   ciTar = require("./native-ci-tar"),
   ciWindowsLlvm = require("./native-ci-windows-llvm"),
-  { fileHash, hasControlChar, isSha256, readBuildJsonSnapshot } = require("./build-source-inputs");
+  { fileHash, stableBuildHash, hasControlChar, isSha256, readBuildJsonSnapshot } = require("./build-source-inputs");
 const stateTransport = require("./native-windows-llvm-state");
 const { appendWorkflowEnv, ciSuffix } = require("./native-ci-job");
 const { boundedStepMs } = require("./ci/job");
@@ -143,12 +143,8 @@ function stableRegular(file, maximum, label, expectedSha256 = "", allowEmpty = f
       before.size < (allowEmpty ? 0n : 1n) || before.size > BigInt(maximum) || path.resolve(fs.realpathSync(file)) !== path.resolve(file)) {
     throw new Error(label + " must be a canonical singly-linked file within its bound");
   }
-  const sha256 = fileHash(file), after = fs.lstatSync(file, { bigint: true });
-  if (before.dev !== after.dev || before.ino !== after.ino || before.nlink !== after.nlink || before.size !== after.size ||
-      before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || expectedSha256 && sha256 !== expectedSha256) {
-    throw new Error(label + " changed or differs from its external SHA-256 pin");
-  }
-  return { bytes: Number(after.size), sha256 };
+  const sha256 = stableBuildHash(file, before, label + " changed or differs from its external SHA-256 pin", { checkMode: false, expected: expectedSha256 });
+  return { bytes: Number(before.size), sha256 };
 }
 
 /** @param {string} directory @param {string} label */

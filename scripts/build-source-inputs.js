@@ -458,35 +458,51 @@ function runLoggedSdkStage(command, cwd, env, output, stage, label, timeout) {
   }
 }
 
-/** Parse a bounded CMakeCache.txt and verify every required key matches its expected literal value.
- * @param {string} cacheFile @param {Record<string, string>} expected @param {string} label */
-function verifyCMakeCache(cacheFile, expected, label) {
-  const stat = fs.lstatSync(cacheFile, { throwIfNoEntry: false });
-  if (!stat?.isFile() || stat.isSymbolicLink() || stat.size < 1 || stat.size > (8 << 20)) {
-    throw new Error(`Invalid or excessive ${label} CMake cache: ${cacheFile}`);
+/** Read C and CXX in order, using the first matching version directory for each language.
+ * @template T
+ * @param {string} build @param {number} maximum @param {(language: string, invalidFile?: string) => string} failure
+ * @param {(language: string, file: string, text: string) => T} admit
+ * @param {(root: string, file: string, kind: "file" | "directory") => void} [verifyPath] */
+function cmakeCompilerIdentities(build, maximum, failure, admit, verifyPath) {
+  const directory = path.join(build, "CMakeFiles");
+  verifyPath?.(build, directory, "directory");
+  const versions = fs.readdirSync(directory).filter(name => /^\d+\.\d+(?:\.\d+)?$/.test(name));
+  /** @param {string} language */
+  function read(language) {
+    const file = versions.map(name => path.join(directory, name, "CMake" + language + "Compiler.cmake")).find(name => fs.existsSync(name));
+    if (!file) { throw new Error(failure(language)); }
+    verifyPath?.(build, file, "file");
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || fs.realpathSync(file) !== file || stat.size < 1 || stat.size > maximum) {
+      throw new Error(failure(language, file));
+    }
+    return admit(language, file, readBuildBytes(file, maximum, stat).toString("utf8"));
   }
-  const entries = new Map();
-  for (const line of readBuildBytes(cacheFile, 8 << 20, stat).toString("utf8").split(/\r?\n/)) {
-    const match = /^([^#/:\s][^:=]*):[^=]*=(.*)$/.exec(line);
-    if (!match?.[1]) { continue; }
-    if (entries.has(match[1])) { throw new Error(`Duplicate ${label} CMake cache entry: ${match[1]}`); }
-    entries.set(match[1], match[2] || "");
-  }
-  for (const [ key, value ] of Object.entries(expected)) {
-    if (entries.get(key) !== value) { throw new Error(`${label} CMake cache drift for ${key}`); }
-  }
-  return entries;
+  return { c: read("C"), cxx: read("CXX") };
 }
 
 /** Verify a managed output root has only its expected subdirectories and bounded regular files.
  * @param {string} root @param {readonly string[]} dirs @param {readonly string[]} files
- * @param {string} label @param {{allowMissing?: boolean, maxFileBytes?: number}} [options] */
-function checkManagedRoot(root, dirs, files, label, { allowMissing = false, maxFileBytes = 8 << 20 } = {}) {
+ * @param {string} label @param {{allowMissing?: boolean, maxFileBytes?: number, entriesLabel?: string,
+ *   entryLabel?: (name: string) => string}} [options] */
+function checkManagedRoot(root, dirs, files, label, { allowMissing = false, maxFileBytes = 8 << 20,
+  entriesLabel = label, entryLabel = name => label + " " + name } = {}) {
   if (!canonicalBuildDirectory(root, label, allowMissing)) { return false; }
-  verifyBuildDirectoryEntries(root, [ ...dirs, ...files ], label);
-  for (const name of dirs) { canonicalBuildDirectory(path.join(root, name), label + " " + name); }
-  for (const name of files) { canonicalBuildFile(path.join(root, name), label + " " + name, maxFileBytes); }
+  verifyBuildDirectoryEntries(root, [ ...dirs, ...files ], entriesLabel);
+  for (const name of dirs) { canonicalBuildDirectory(path.join(root, name), entryLabel(name)); }
+  for (const name of files) { canonicalBuildFile(path.join(root, name), entryLabel(name), maxFileBytes); }
   return true;
+}
+
+/** The caller admits the pathname, type, link count and size before hashing. Keep nanosecond precision.
+ * @param {string} file @param {import("node:fs").BigIntStats} before @param {string} message
+ * @param {{checkMode?: boolean, expected?: string}} [options] */
+function stableBuildHash(file, before, message, { checkMode = true, expected } = {}) {
+  const sha256 = fileHash(file), after = fs.lstatSync(file, { bigint: true });
+  if (before.dev !== after.dev || before.ino !== after.ino || before.nlink !== after.nlink || before.size !== after.size ||
+      before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || (checkMode && before.mode !== after.mode) ||
+      (expected && (!isSha256(expected) || sha256 !== expected))) { throw new Error(message); }
+  return sha256;
 }
 
 /** Capture identity metadata and SHA-256 of a bounded canonical regular file for TOCTOU verification.
@@ -532,10 +548,10 @@ function freezeDirectoryTree(root) {
   fs.chmodSync(root, 0o555);
 }
 
-module.exports = { compilerIncludePaths, containsBuildPath, buildPathsOverlap, isBuildIncludeDirectory, nativeBuildJobs, fileHash, inventoryRegularFileTree, sortedBuildEntries, walk, sourceInputs, nativeSourceInputs, verifySourceInputs, readBuildBytes, readBuildJson, readBuildText,
+module.exports = { compilerIncludePaths, containsBuildPath, buildPathsOverlap, isBuildIncludeDirectory, nativeBuildJobs, fileHash, stableBuildHash, inventoryRegularFileTree, sortedBuildEntries, walk, sourceInputs, nativeSourceInputs, verifySourceInputs, readBuildBytes, readBuildJson, readBuildText,
   hasExactBuildFields, requireBuildFields, canonicalBuildFile, readBuildJsonSnapshot, readCanonicalBuildJson, canonicalBuildDirectory, hasBuildDirectoryEntries,
   verifyBuildDirectoryEntries, verifyStableBuildBytes, verifyStableBuildJson,
   buildDependencies, buildFileInputs, completeBuildInputs,
   isSha256, isUuid, hasControlChar, isRecord, sha256Text, writeJsonExclusive, safeAbsolutePath, regularInputFile,
-  validateNamedTools, runLoggedSdkStage, verifyCMakeCache, checkManagedRoot, regularFileSnapshot, verifyFileSnapshot,
+  validateNamedTools, runLoggedSdkStage, cmakeCompilerIdentities, checkManagedRoot, regularFileSnapshot, verifyFileSnapshot,
   freezeDirectoryTree };

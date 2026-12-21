@@ -160,12 +160,13 @@ if [ -z "${MOM_GPU_BACKEND:-}" ]; then
     [ -r "$class_file" ] || continue
     case "$(cat "$class_file")" in 0x03*) ;; *) continue ;; esac
     # QEMU's Cirrus console is display-only, not a competing compute backend.
-    device_file="${vendor%/vendor}/device"
-    case "$(cat "$vendor"):$(cat "$device_file" 2>/dev/null)" in
-      0x1013:0x00b8) continue ;;
+    case "$(cat "$vendor")" in
+      0x8086) intel=1 ;;
+      0x10de) nvidia=1 ;;
+      0x1002) amd=1 ;;
+      0x1013) [ "$(cat "${vendor%/vendor}/device" 2>/dev/null)" = 0x00b8 ] || opencl=1 ;;
+      *) opencl=1 ;;
     esac
-    case "$(cat "$vendor")" in 0x8086) intel=1 ;; 0x10de) nvidia=1 ;; 0x1002) amd=1 ;; esac
-    case "$(cat "$vendor")" in 0x8086|0x10de|0x1002) ;; *) opencl=1 ;; esac
   done
   count=$((intel+nvidia+amd+opencl))
   if [ "$count" -eq 1 ]; then
@@ -208,26 +209,16 @@ check_index_mask() {
 # masks verbatim; lists can contain UUIDs or invalid tokens that truncate the visible device set.
 if [ -n "${MOM_GPU_INDEX:-}" ]; then
   case "${MOM_GPU_BACKEND:-}" in
-    nvidia)
-      if [ "${CUDA_VISIBLE_DEVICES+x}" = x ]; then
-        check_index_mask CUDA_VISIBLE_DEVICES "$CUDA_VISIBLE_DEVICES"
-      else
-        CUDA_VISIBLE_DEVICES=$MOM_GPU_INDEX
-        export CUDA_VISIBLE_DEVICES
-      fi
-      MOM_GPU_INDEX=0
-      export MOM_GPU_INDEX
-      ;;
-    amd)
-      if [ "${HIP_VISIBLE_DEVICES+x}" = x ]; then
+    nvidia|amd)
+      if [ "$MOM_GPU_BACKEND" = amd ] && [ "${HIP_VISIBLE_DEVICES+x}" = x ]; then
         check_index_mask HIP_VISIBLE_DEVICES "$HIP_VISIBLE_DEVICES"
       fi
       if [ "${CUDA_VISIBLE_DEVICES+x}" = x ]; then
         check_index_mask CUDA_VISIBLE_DEVICES "$CUDA_VISIBLE_DEVICES"
-      fi
-      if [ "${HIP_VISIBLE_DEVICES+x}" != x ] && [ "${CUDA_VISIBLE_DEVICES+x}" != x ]; then
-        HIP_VISIBLE_DEVICES=$MOM_GPU_INDEX
-        export HIP_VISIBLE_DEVICES
+      elif [ "$MOM_GPU_BACKEND" = nvidia ]; then
+        export CUDA_VISIBLE_DEVICES="$MOM_GPU_INDEX"
+      elif [ "${HIP_VISIBLE_DEVICES+x}" != x ]; then
+        export HIP_VISIBLE_DEVICES="$MOM_GPU_INDEX"
       fi
       MOM_GPU_INDEX=0
       export MOM_GPU_INDEX
@@ -317,17 +308,10 @@ case "${MOM_GPU_BACKEND:-}" in
     ;;
 esac
 if [ -n "$selector_backend" ] && [ -z "${ONEAPI_DEVICE_SELECTOR:-}" ]; then
-  if [ -n "${MOM_GPU_INDEX:-}" ]; then
-    if [ "${MOM_GPU_BACKEND:-}" = intel ] || [ "${MOM_GPU_BACKEND:-}" = intel_igpu ]; then
-      ONEAPI_DEVICE_SELECTOR="level_zero:gpu"
-    elif [ "${MOM_GPU_BACKEND:-}" = opencl ]; then
-      # Keep all matching ICD devices visible; the addon applies the index after stable sorting.
-      ONEAPI_DEVICE_SELECTOR="$selector_default"
-    else
-      ONEAPI_DEVICE_SELECTOR="$selector_backend:$MOM_GPU_INDEX"
-    fi
-  else
-    ONEAPI_DEVICE_SELECTOR="$selector_default"
+  # Keep Intel and OpenCL devices visible for stable sorting in the addon.
+  ONEAPI_DEVICE_SELECTOR=$selector_default
+  if [ "$selector_backend" = cuda ] && [ -n "${MOM_GPU_INDEX:-}" ]; then
+    ONEAPI_DEVICE_SELECTOR="cuda:$MOM_GPU_INDEX"
   fi
 fi
 # Release CI uses this narrow override to select the packaged standards-only DPC++ OpenCL worker for

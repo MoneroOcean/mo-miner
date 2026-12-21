@@ -122,79 +122,63 @@ function sameIdentity(stat, identity) {
     stat.mtimeNs === identity.mtimeNs && stat.ctimeNs === identity.ctimeNs && stat.mode === identity.mode;
 }
 
-/** @param {string} root @returns {{files:any[],directories:string[],bytes:number,identities:Map<string, any>}} */
-function inventorySdk(root) {
-  const files = /** @type {any[]} */ ([]), directories = /** @type {string[]} */ ([]), identities = new Map();
-  let entries = 0, bytes = 0;
-  /** @param {string} directory @param {string} relative @param {number} depth */
-  const visit = (directory, relative, depth) => {
-    if (depth > maxDepth) { throw new Error("Linux LLVM SDK handoff tree is too deeply nested"); }
-    const dirStat = fs.lstatSync(directory);
-    if (!dirStat.isDirectory() || dirStat.isSymbolicLink() || fs.realpathSync(directory) !== directory) {
-      throw new Error("Linux LLVM SDK handoff contains an aliased directory");
-    }
-    if (relative) { directories.push(relative); }
-    for (const name of fs.readdirSync(directory).sort()) {
-      if (!name || name === "." || name === ".." || name.includes("\\") || hasControl(name) || ++entries > maxFiles * 2) {
-        throw new Error("Linux LLVM SDK handoff inventory exceeds its entry bound");
-      }
-      const file = path.join(directory, name), member = relative ? relative + "/" + name : name;
-      if (!safeRelative(member)) { throw new Error("Linux LLVM SDK handoff contains an unsafe member path"); }
-      const stat = fs.lstatSync(file);
-      if (stat.isDirectory() && !stat.isSymbolicLink()) { visit(file, member, depth + 1); continue; }
-      if (stat.isSymbolicLink()) {
-        const link = stableSymlink(root, file, "LLVM SDK alias " + member);
-        files.push({ path: member, type: "symlink", target: link.target }); identities.set(member, link);
-        bytes += Buffer.byteLength(link.target);
-      } else if (stat.isFile()) {
-        const pin = stableRegular(file, maxMemberBytes, "LLVM SDK file " + member);
-        files.push({ path: member, type: "file", bytes: pin.bytes, sha256: pin.sha256, mode: pin.mode }); identities.set(member, pin);
-        bytes += pin.bytes;
-      } else { throw new Error("Linux LLVM SDK handoff contains a special file"); }
-      if (!Number.isSafeInteger(bytes) || bytes > maxSdkBytes || files.length > maxFiles) {
-        throw new Error("Linux LLVM SDK handoff exceeds its inventory or byte bound");
-      }
-    }
-  };
-  visit(root, "", 0);
-  files.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
-  directories.sort();
-  return { files, directories, bytes, identities };
-}
-
-/** @param {string} root @param {number} [maxFilesAllowed] */
-function bundleInventory(root, maxFilesAllowed = maxFiles + receiptNames.length + 1) {
-  const files = /** @type {Array<{path:string,type:"file"|"symlink"}>} */ ([]), directories = /** @type {string[]} */ ([]);
+/** Visit only canonical directories. Alias validation and file contents belong to each inventory.
+ * @template {{path: string}} T
+ * @param {string} root @param {"handoff" | "bundle"} kind @param {number} entryLimit
+ * @param {(file: string, member: string, type: "file" | "symlink", count: number) => T} record */
+function inventoryTree(root, kind, entryLimit, record) {
+  const files = /** @type {T[]} */ ([]), directories = /** @type {string[]} */ ([]), label = "Linux LLVM SDK " + kind;
   let entries = 0;
   /** @param {string} directory @param {string} relative @param {number} depth */
   const visit = (directory, relative, depth) => {
-    if (depth > maxDepth) { throw new Error("Linux LLVM SDK bundle is too deeply nested"); }
+    if (depth > maxDepth) { throw new Error(label + (kind === "handoff" ? " tree" : "") + " is too deeply nested"); }
     const stat = fs.lstatSync(directory);
     if (!stat.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(directory) !== directory) {
-      throw new Error("Linux LLVM SDK bundle contains an aliased directory");
+      throw new Error(label + " contains an aliased directory");
     }
     if (relative) { directories.push(relative); }
     for (const name of fs.readdirSync(directory).sort()) {
-      if (!name || name === "." || name === ".." || name.includes("\\") || hasControl(name) || ++entries > maxFilesAllowed * 2 + 64) {
-        throw new Error("Linux LLVM SDK bundle inventory exceeds its entry bound");
+      if (!name || name === "." || name === ".." || name.includes("\\") || hasControl(name) || ++entries > entryLimit) {
+        throw new Error(label + " inventory exceeds its entry bound");
       }
       const file = path.join(directory, name), member = relative ? relative + "/" + name : name;
-      if (!safeRelative(member)) { throw new Error("Linux LLVM SDK bundle contains an unsafe path"); }
+      if (!safeRelative(member)) { throw new Error(label + " contains an unsafe " + (kind === "handoff" ? "member path" : "path")); }
       const item = fs.lstatSync(file);
       if (item.isDirectory() && !item.isSymbolicLink()) { visit(file, member, depth + 1); continue; }
-      if (item.isSymbolicLink()) {
-        stableSymlink(root, file, "Bundle alias " + member);
-        files.push({ path: member, type: "symlink" });
-      } else if (item.isFile()) {
-        files.push({ path: member, type: "file" });
-      } else {
-        throw new Error("Linux LLVM SDK bundle contains a special file");
-      }
-      if (files.length > maxFilesAllowed) { throw new Error("Linux LLVM SDK bundle contains too many files"); }
+      if (!item.isSymbolicLink() && !item.isFile()) { throw new Error(label + " contains a special file"); }
+      files.push(record(file, member, item.isSymbolicLink() ? "symlink" : "file", files.length + 1));
     }
   };
   visit(root, "", 0);
   return { files: files.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0), directories: directories.sort() };
+}
+
+/** @param {string} root */
+function inventorySdk(root) {
+  const identities = new Map();
+  let bytes = 0;
+  const inventory = inventoryTree(root, "handoff", maxFiles * 2, (file, member, type, count) => {
+    const pin = type === "symlink" ? stableSymlink(root, file, "LLVM SDK alias " + member) :
+      stableRegular(file, maxMemberBytes, "LLVM SDK file " + member);
+    identities.set(member, pin);
+    bytes += "target" in pin ? Buffer.byteLength(pin.target) : pin.bytes;
+    if (!Number.isSafeInteger(bytes) || bytes > maxSdkBytes || count > maxFiles) {
+      throw new Error("Linux LLVM SDK handoff exceeds its inventory or byte bound");
+    }
+    return "target" in pin ? { path: member, type: /** @type {const} */ ("symlink"), target: pin.target } :
+      { path: member, type: /** @type {const} */ ("file"), bytes: pin.bytes, sha256: pin.sha256, mode: pin.mode };
+  });
+  return { ...inventory, bytes, identities };
+}
+
+/** @param {string} root */
+function bundleInventory(root) {
+  const limit = maxFiles + receiptNames.length + 1;
+  return inventoryTree(root, "bundle", limit * 2 + 64, (file, member, type, count) => {
+    if (type === "symlink") { stableSymlink(root, file, "Bundle alias " + member); }
+    if (count > limit) { throw new Error("Linux LLVM SDK bundle contains too many files"); }
+    return { path: member, type };
+  });
 }
 
 /** @param {unknown} value @returns {value is any} */
@@ -443,8 +427,8 @@ function linuxLlvmSdkHandoffInputs(bundleRoot, expectation) {
     throw new Error("Original LLVM result receipt differs from the handoff identity");
   }
   const sdkRoot = path.join(root, handoff.sdk.root), inventory = inventorySdk(sdkRoot);
-  verifySnapshot(snapshot, inventory.files.map(({ identity: _identity, ...row }) => row), inventory.bytes, handoff.sdk);
-  if (!isDeepStrictEqual(inventory.files.map(({ identity: _identity, ...row }) => row), handoffFiles) ||
+  verifySnapshot(snapshot, inventory.files, inventory.bytes, handoff.sdk);
+  if (!isDeepStrictEqual(inventory.files, handoffFiles) ||
       inventory.directories.join("\0") !== sdkDirectories.join("\0")) {
     throw new Error("LLVM SDK package files differ from the externally pinned manifest");
   }

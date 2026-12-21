@@ -229,43 +229,26 @@ foreach ($pattern in @('hiprtc-builtins*.dll', 'amd_comgr0*.dll')) {
 # DPC++ adapters are loaded dynamically, so dumpbin cannot discover them from sycl.dll. Copy the
 # release runtimes explicitly here; build-windows-multicompiler intentionally does not snapshot
 # compiler executables or debug DLLs into build/win/compilers/dpcpp.
-$savedDpcppAcpp = $env:MOM_ACPP_DIR
-$savedHipPath = $env:HIP_PATH
-$savedDpcppRocm = $env:ROCM_PATH
-$savedDpcppOneApi = $env:ONEAPI_ROOT
-$savedDpcppToolchain = $env:MOM_DPCPP_DIR
 # The DPC++ policy worker carries CUDA plus the vendor-neutral SPIR-V/OpenCL fallback. Keep its own
 # UR runtimes/adapters while resolving ordinary dependencies later through the closure. Intel's
 # OpenCL device compiler remains in the isolated oneAPI worker; duplicating it here would add
 # roughly 250 MiB without helping third-party system ICDs.
 $dpcppToolchain = if ($env:MOM_DPCPP_CUDA_DIR) { $env:MOM_DPCPP_CUDA_DIR }
-  elseif ($savedDpcppToolchain) { $savedDpcppToolchain }
+  elseif ($env:MOM_DPCPP_DIR) { $env:MOM_DPCPP_DIR }
   elseif (Test-Path 'C:\Tools\dpcpp\bin') { 'C:\Tools\dpcpp' }
   else { $null }
 if (-not $dpcppToolchain) { throw 'The open DPC++ runtime toolchain was not found.' }
 $dpcppLoader = Join-Path $dpcppToolchain 'bin\ur_loader.dll'
 Assert-WindowsPeArtifact $dpcppLoader 'restore the matching DPC++ Unified Runtime loader before packaging.'
-$env:MOM_DPCPP_DIR = $dpcppToolchain
-Remove-Item Env:MOM_ACPP_DIR, Env:HIP_PATH, Env:ROCM_PATH, Env:ONEAPI_ROOT -ErrorAction SilentlyContinue
 Copy-MominerOptionalRuntimeFiles -PackageDir (Join-Path $libsDir 'dpcpp') `
-  -SourceRoots @(Get-MominerDpcppBinDir)
+  -SourceRoots @([IO.Path]::GetDirectoryName($dpcppLoader))
 # Equal UR API versions do not imply matching DDI layouts. Never replace this toolchain's loader
 # or fill a missing adapter from oneAPI; its SYCL/proxy/loader/adapters must remain one cohort.
 Copy-Item $dpcppLoader (Join-Path $libsDir 'dpcpp\ur_loader.dll') -Force
-if ($savedDpcppAcpp) { $env:MOM_ACPP_DIR = $savedDpcppAcpp }
-if ($savedHipPath) { $env:HIP_PATH = $savedHipPath }
-if ($savedDpcppRocm) { $env:ROCM_PATH = $savedDpcppRocm }
-if ($savedDpcppOneApi) { $env:ONEAPI_ROOT = $savedDpcppOneApi }
-if ($savedDpcppToolchain) { $env:MOM_DPCPP_DIR = $savedDpcppToolchain }
-else { Remove-Item Env:MOM_DPCPP_DIR -ErrorAction SilentlyContinue }
 
-# oneAPI UR adapters are dlopen() dependencies and therefore absent from dumpbin's closure.
-# Copy them with DPC++/AdaptiveCpp roots temporarily hidden so same-named runtimes cannot leak
-# into the oneAPI directory. The other compiler snapshots already carry their toolchain DLLs.
-$savedDpcpp = $env:MOM_DPCPP_DIR
-$savedAcpp = $env:MOM_ACPP_DIR
-$savedHip = $env:HIP_PATH
-Remove-Item Env:MOM_DPCPP_DIR, Env:MOM_ACPP_DIR, Env:HIP_PATH -ErrorAction SilentlyContinue
+# oneAPI UR adapters are loaded dynamically. Never fall back to the general DLL search roots.
+$oneApiRoots = @(Get-MominerOneApiBinDirs)
+if (-not $oneApiRoots.Count) { throw 'The oneAPI runtime toolchain was not found.' }
 $oneApiCoreRuntimes = @(
   'sycl9.dll', 'ur_win_proxy_loader.dll', 'ur_loader.dll', 'OpenCL.dll',
   'ur_adapter_opencl.dll', 'ur_adapter_level_zero_v2.dll',
@@ -278,10 +261,7 @@ foreach ($runtime in ($oneApiCoreRuntimes + @('sycl-jit.dll'))) {
   if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force }
 }
 Copy-MominerOptionalRuntimeFiles -PackageDir (Join-Path $libsDir 'oneapi') `
-  -SourceRoots @(Get-MominerOneApiBinDirs)
-if ($savedDpcpp) { $env:MOM_DPCPP_DIR = $savedDpcpp }
-if ($savedAcpp) { $env:MOM_ACPP_DIR = $savedAcpp }
-if ($savedHip) { $env:HIP_PATH = $savedHip }
+  -SourceRoots $oneApiRoots
 
 # The portable worker uses the qualified oneAPI SYCL/UR cohort. Keep its loader and adapters together;
 # mixing a nightly adapter with oneAPI's loader can dispatch buffer writes to the wrong DDI slot.

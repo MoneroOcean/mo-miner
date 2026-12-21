@@ -5,13 +5,13 @@
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { createHash, randomUUID } = require("node:crypto"), { isDeepStrictEqual } = require("node:util");
 const { validateWindowsLlvmSdkConfig, windowsToolEnvironment, vfsFiles } = require("./build-native-windows-controller");
-const { hasExactBuildFields, buildPathsOverlap, containsBuildPath, fileHash, buildFileInputs,
+const { cmakeCompilerIdentities, hasExactBuildFields, buildPathsOverlap, containsBuildPath, fileHash, buildFileInputs,
   readBuildBytes, readBuildJson, readBuildJsonSnapshot, readBuildText, verifyStableBuildBytes } = require("./build-source-inputs");
 const { windowsIntelRuleOverride } = require("./prepare-native-jit-toolchain");
 const { jitBuildOutputs } = require("./native-jit-stages");
 const { isStaticArchive } = require("./native-audit");
 const { archiveName, archiveSha256, tarTool, sourceDirectories, amdgpulibCallsSource, llvmSourceSnapshot, verifyArchiveCatalog,
-  llvmAmdgpulibCallsCompileOptionsShim, verifyCmakeVersion, commandArguments, verifyLlvmHostCompileFlag } = require("./native-llvm-sdk");
+  llvmCmakeModel, llvmAmdgpulibCallsCompileOptionsShim, verifyCmakeVersion, commandArguments, verifyLlvmHostCompileFlag } = require("./native-llvm-sdk");
 
 const repo = path.resolve(__dirname, "..");
 const targetTriple = "x86_64-pc-windows-msvc";
@@ -243,37 +243,9 @@ function windowsLlvmSdkPlan(descriptor, archive, output, tools, jobs) {
  * @param {string} build @param {string} source */
 function llvmStaticArchiveTargets(build, source) {
   if (!literal(build) || !literal(source)) { throw new Error("Select explicit LLVM build/source roots"); }
-  const reply = path.join(build, ".cmake", "api", "v1", "reply");
-  verifyWindowsBuildPath(build, reply, "directory");
-  const indexes = fs.readdirSync(reply).filter(name => /^index-[A-Za-z0-9_.-]+\.json$/.test(name));
-  if (indexes.length !== 1) { throw new Error("Missing or ambiguous LLVM 21 CMake File API index"); }
-  const indexFile = indexes[0];
-  if (!indexFile) { throw new Error("Missing LLVM 21 CMake File API index"); }
-  const indexPath = path.join(reply, indexFile); verifyWindowsBuildPath(build, indexPath, "file");
-  const index = /** @type {{reply?: {"codemodel-v2"?: {jsonFile?: string}}}} */ (readBuildJson(indexPath));
-  const modelRef = index.reply?.["codemodel-v2"];
-  if (!modelRef || typeof modelRef.jsonFile !== "string" || path.basename(modelRef.jsonFile) !== modelRef.jsonFile) {
-    throw new Error("LLVM 21 CMake File API omitted its codemodel");
-  }
-  const modelFile = path.join(reply, modelRef.jsonFile); verifyWindowsBuildPath(build, modelFile, "file");
-  const model = /** @type {{paths?: {source?: string, build?: string}, configurations?: {targets?: {id?: string, jsonFile?: string}[]}[]}} */
-    (readBuildJson(modelFile));
-  const configurations = model.configurations, targetReferences = configurations?.[0]?.targets;
-  if (!model.paths || typeof model.paths.source !== "string" || !path.isAbsolute(model.paths.source) ||
-      typeof model.paths.build !== "string" || !path.isAbsolute(model.paths.build) ||
-      !Array.isArray(configurations) || configurations.length !== 1 || !Array.isArray(targetReferences)) {
-    throw new Error("LLVM 21 CMake File API has an unexpected configuration set");
-  }
-  const sourceRoot = fs.realpathSync(source), buildRoot = fs.realpathSync(build);
-  const modelSource = path.resolve(model.paths.source), modelBuild = path.resolve(model.paths.build);
-  if (!containsBuildPath(sourceRoot, modelSource) || !containsBuildPath(buildRoot, modelBuild)) { throw new Error("LLVM 21 CMake codemodel escaped its source/build roots"); }
+  const { sourceRoot, buildRoot, modelSource, modelBuild, targets: entries } = llvmCmakeModel(build, source, "windows", verifyWindowsBuildPath);
   /** @type {{name: string, project: string, sourceDirectory: string, artifact: string, id: string, sources: number}[]} */ const targets = [];
-  for (const reference of targetReferences) {
-    if (!reference || typeof reference.id !== "string" || typeof reference.jsonFile !== "string" ||
-        path.basename(reference.jsonFile) !== reference.jsonFile) { throw new Error("Invalid LLVM CMake target reference"); }
-    const targetFile = path.join(reply, reference.jsonFile); verifyWindowsBuildPath(build, targetFile, "file");
-    const target = /** @type {{name?: string, type?: string, paths?: {source?: string, build?: string}, artifacts?: {path?: string}[], sources?: unknown[]}} */
-      (readBuildJson(targetFile));
+  for (const { id, target } of entries) {
     const targetSource = typeof target?.paths?.source === "string" ? path.resolve(modelSource, target.paths.source) : "";
     const targetBuild = typeof target?.paths?.build === "string" ? path.resolve(modelBuild, target.paths.build) : "";
     const project = sourceProjects.find(name => containsBuildPath(path.join(sourceRoot, name), targetSource));
@@ -289,7 +261,7 @@ function llvmStaticArchiveTargets(build, source) {
     }
     const artifact = path.isAbsolute(target.artifacts[0].path) ? target.artifacts[0].path : path.resolve(modelBuild, target.artifacts[0].path);
     if (!containsBuildPath(buildRoot, artifact) || !artifact.endsWith(".lib")) { throw new Error("LLVM 21 target is not a static COFF archive: " + artifact); }
-    targets.push({ name: target.name, project, sourceDirectory: targetSource, artifact, id: reference.id,
+    targets.push({ name: target.name, project, sourceDirectory: targetSource, artifact, id,
       sources: Array.isArray(target.sources) ? target.sources.length : 0 });
   }
   targets.sort((a, b) => a.project.localeCompare(b.project) || a.artifact.localeCompare(b.artifact));
@@ -576,20 +548,14 @@ function auditWindowsLlvmArchives(ninja, build, source, compiler, masm, compileC
 
 /** @param {string} build @returns {{c: string, cxx: string}} */
 function verifyIntelCompilerIdentity(build) {
-  const directory = path.join(build, "CMakeFiles");
-  verifyWindowsBuildPath(build, directory, "directory");
-  const candidates = fs.readdirSync(directory).filter(name => /^\d+\.\d+(?:\.\d+)?$/.test(name)).map(name => path.join(directory, name));
-  /** @param {string} language @param {RegExp} pattern */
-  const read = (language, pattern) => {
-    const file = candidates.map(root => path.join(root, "CMake" + language + "Compiler.cmake")).find(name => fs.existsSync(name));
-    if (!file) { throw new Error("LLVM 21 CMake omitted its " + language + " compiler identity"); }
-    verifyWindowsBuildPath(build, file, "file");
-    const text = readBuildText(file, 2 << 20);
-    if (!pattern.test(text)) { throw new Error("LLVM 21 CMake compiler is not the selected IntelLLVM driver"); }
-    return file;
-  };
-  return { c: read("C", /set\(CMAKE_C_COMPILER_ID "IntelLLVM"\)/),
-    cxx: read("CXX", /set\(CMAKE_CXX_COMPILER_ID "IntelLLVM"\)/) };
+  return cmakeCompilerIdentities(build, 2 << 20,
+    (language, invalid) => invalid ? "Invalid or excessive build receipt: " + invalid : "LLVM 21 CMake omitted its " + language + " compiler identity",
+    (language, file, text) => {
+      if (!text.includes(`set(CMAKE_${language}_COMPILER_ID "IntelLLVM")`)) {
+        throw new Error("LLVM 21 CMake compiler is not the selected IntelLLVM driver");
+      }
+      return file;
+    }, verifyWindowsBuildPath);
 }
 
 /** @param {string} build @param {ReturnType<typeof windowsLlvmSdkPlan>} plan */

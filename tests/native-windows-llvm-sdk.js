@@ -221,6 +221,14 @@ test.describe("Original Windows LLVM 21 host SDK producer", { skip: process.plat
     assert.deepEqual(new Set(rows.map(row => row.project)), new Set([ "llvm", "clang", "lld" ]));
     assert.equal(rows.find(row => row.name === "clangSema")?.sourceDirectory, path.join(source, "clang", "lib", "Sema"));
     assert.equal(rows.some(row => row.name === "clang"), false);
+    const extra = path.join(reply, "index-extra.json"), model = path.join(reply, "codemodel.json");
+    writeJson(extra, {});
+    assert.throws(() => llvmStaticArchiveTargets(build, source), /ambiguous LLVM 21 CMake File API index/);
+    fs.unlinkSync(extra);
+    writeJson(model, { paths: { source: llvm, build }, configurations: [{ targets: {}}]});
+    assert.throws(() => llvmStaticArchiveTargets(build, source), /unexpected configuration set/);
+    writeJson(model, { paths: { source: llvm, build }, configurations: [{ targets: [{ id: "test", jsonFile: "../outside.json" }]}]});
+    assert.throws(() => llvmStaticArchiveTargets(build, source), /Invalid LLVM CMake target reference/);
   });
 
   test("keeps backend phases and the complete core-library aggregate as bounded named phases", t => {
@@ -243,6 +251,17 @@ test.describe("Original Windows LLVM 21 host SDK producer", { skip: process.plat
     assert.equal(Object.values(verifyIntelCompilerIdentity(build)).length, 2);
     fs.writeFileSync(path.join(cmakeFiles, "CMakeCXXCompiler.cmake"), 'set(CMAKE_CXX_COMPILER_ID "Clang")\n');
     assert.throws(() => verifyIntelCompilerIdentity(build), /selected IntelLLVM driver/);
+    const file = path.join(cmakeFiles, "CMakeCXXCompiler.cmake");
+    for (const size of [ 0, (2 << 20) + 1 ]) {
+      fs.truncateSync(file, size);
+      assert.throws(() => verifyIntelCompilerIdentity(build), /Invalid or excessive build receipt/);
+    }
+    fs.unlinkSync(file);
+    assert.throws(() => verifyIntelCompilerIdentity(build), /omitted its CXX compiler identity/);
+    if (process.platform !== "win32") {
+      fs.symlinkSync(path.join(cmakeFiles, "CMakeCCompiler.cmake"), file);
+      assert.throws(() => verifyIntelCompilerIdentity(build), /not a regular in-tree file/);
+    }
   });
 
   test("audits Intel C++ and llvm-ml x64 commands against real COFF object headers", t => {

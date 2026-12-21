@@ -1109,7 +1109,7 @@ if ($script:NodeCalls -ne 1) { throw 'portable suite did not reach its runner ex
     const cleanupEnd = source.indexOf("$hipPackageDir = ", cleanupStart);
     assert.ok(cleanupStart >= 0 && cleanupEnd > cleanupStart,
       "release packaging must strip both source runtime snapshots");
-    const start = source.indexOf("$savedDpcppAcpp = ");
+    const start = source.indexOf("$dpcppToolchain = if (");
     const end = source.indexOf("# Ship the KawPow source-JIT assets", start);
     assert.ok(assertions.startsWith("function Assert-BuildArtifact") && start >= 0 && end > start);
     if (!WINDOWS) {
@@ -1124,13 +1124,30 @@ $ErrorActionPreference = 'Stop'
 . $Helper
 $libsDir = Join-Path $Root 'libs'
 $env:ONEAPI_ROOT = Join-Path $Root 'oneapi'
-$env:MOM_DPCPP_DIR = Join-Path $Root 'nightly'
-Remove-Item Env:MOM_DPCPP_CUDA_DIR, Env:MOM_ACPP_DIR, Env:HIP_PATH, Env:ROCM_PATH, Env:CUDA_PATH -ErrorAction SilentlyContinue
-` + assertions + source.slice(cleanupStart, cleanupEnd) + source.slice(start, end));
+$env:MOM_DPCPP_CUDA_DIR = Join-Path $Root 'nightly'
+$env:MOM_DPCPP_DIR = $env:ONEAPI_ROOT
+$env:MOM_ACPP_DIR = Join-Path $env:ONEAPI_ROOT 'compiler/latest'
+$env:HIP_PATH = ''
+Remove-Item Env:ROCM_PATH, Env:CUDA_PATH -ErrorAction SilentlyContinue
+function Get-Roots {
+  foreach ($key in 'MOM_DPCPP_DIR','MOM_ACPP_DIR','HIP_PATH','ROCM_PATH','ONEAPI_ROOT','MOM_DPCPP_CUDA_DIR') {
+    "$key=$(Test-Path Env:$key):$([Environment]::GetEnvironmentVariable($key))"
+  }
+}
+if (Test-Path (Join-Path $Root 'fail-copy')) {
+  function Copy-Item { throw 'injected copy failure' }
+}
+$before = (Get-Roots) -join '|'
+try {
+` + assertions + source.slice(cleanupStart, cleanupEnd) + source.slice(start, end) + `
+} finally {
+  if (((Get-Roots) -join '|') -cne $before) { throw 'runtime copy changed the environment' }
+}
+`);
     const portable = [ "sycl9.dll", "ur_win_proxy_loader.dll", "ur_loader.dll", "OpenCL.dll",
       "ur_adapter_opencl.dll", "ur_adapter_level_zero_v2.dll", "umf.dll", "libhwloc-15.dll", "libmmd.dll" ];
     const nightly = [ ...portable, "sycl-jit.dll", "ur_adapter_cuda.dll" ];
-    const modes = [ "complete", "missing-nightly-loader", "missing-nightly-adapter", "missing-oneapi-adapter",
+    const modes = [ "complete", "failed-copy", "missing-nightly-loader", "missing-nightly-adapter", "missing-oneapi-adapter",
       "missing-oneapi-proxy", "missing-oneapi-umf", "missing-oneapi-hwloc",
       "missing-oneapi-jit", "non-pe-oneapi-loader" ];
     for (const mode of modes) {
@@ -1151,7 +1168,9 @@ Remove-Item Env:MOM_DPCPP_CUDA_DIR, Env:MOM_ACPP_DIR, Env:HIP_PATH, Env:ROCM_PAT
         fs.mkdirSync(path.join(root, "libs", worker, "compiler-only"));
         fs.writeFileSync(path.join(root, "libs", worker, "compiler-only", "nested.dll"), "stale");
       }
-      if (mode === "missing-nightly-loader") {
+      if (mode === "failed-copy") {
+        fs.writeFileSync(path.join(root, "fail-copy"), "");
+      } else if (mode === "missing-nightly-loader") {
         fs.rmSync(path.join(root, "nightly", "bin", "ur_loader.dll"));
       } else if (mode === "missing-nightly-adapter") {
         fs.rmSync(path.join(root, "nightly", "bin", "ur_adapter_opencl.dll"));
@@ -1173,6 +1192,7 @@ Remove-Item Env:MOM_DPCPP_CUDA_DIR, Env:MOM_ACPP_DIR, Env:HIP_PATH, Env:ROCM_PAT
       const output = result.stdout + result.stderr;
       if (mode !== "complete") {
         assert.notEqual(result.status, 0, `${mode}: missing runtime unexpectedly accepted\n${output}`);
+        if (mode === "failed-copy") { assert.match(output, /injected copy failure/); continue; }
         assert.match(output, mode === "missing-nightly-loader"
           ? /matching DPC\+\+ Unified Runtime loader/ : mode === "missing-nightly-adapter"
             ? /missing required Unified Runtime file/ : mode === "non-pe-oneapi-loader"
@@ -2469,6 +2489,38 @@ try {
     } finally {
       fs.rmSync(fixture, { recursive: true, force: true });
       fs.rmSync(target, { recursive: true, force: true });
+    }
+  });
+
+  test("Windows header staging cleans private work on hash, extraction and destination failures", { skip: !WINDOWS }, t => {
+    const fixture = makeFixture();
+    t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+    const driver = makeDriver(fixture, String.raw`
+param([string]$ScriptPath, [string]$Root, [string]$Mode)
+$ErrorActionPreference = 'Stop'
+. $ScriptPath
+$env:TEMP = $Root
+$dest = Join-Path $Root 'destination'
+function Invoke-WebRequest { param([switch]$UseBasicParsing, $Uri, $OutFile) Set-Content -LiteralPath $OutFile -Value 'fixture' }
+function Get-FileHash { param($Path, $Algorithm) @{ Hash = $(if ($Mode -eq 'hash') { 'bad' } else { $MomCcclSha256 }) } }
+function Expand-Archive {
+  param($Path, $DestinationPath)
+  if ($Mode -eq 'extract') { throw 'fixture extraction failed' }
+  $headers = Join-Path $DestinationPath "cuda_cccl-windows-x86_64-$MomCcclVersion-archive\include\cuda\std"
+  [IO.Directory]::CreateDirectory($headers) | Out-Null
+  Set-Content -LiteralPath (Join-Path $headers 'cstdint') -Value 'header'
+  New-Item -ItemType Junction -Path $dest -Target (Join-Path $Root 'external') | Out-Null
+}
+$expected = @{ hash = 'CCCL archive SHA256 mismatch'; extract = 'fixture extraction failed'; swap = 'reparse point' }
+try { Install-MomCccl $dest; exit 41 } catch { if (-not $_.Exception.Message.Contains($expected[$Mode])) { throw } }
+`);
+    const external = path.join(fixture, "external");
+    fs.mkdirSync(external);
+    for (const mode of [ "hash", "extract", "swap" ]) {
+      const result = runPowerShell(driver, [ "-ScriptPath", path.join(repo, "scripts/install-cutlass.ps1"), "-Root", fixture, "-Mode", mode ]);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.deepEqual(fs.readdirSync(external), []);
+      assert.deepEqual(fs.readdirSync(fixture).filter(name => name.startsWith("mom-cccl-")), []);
     }
   });
 

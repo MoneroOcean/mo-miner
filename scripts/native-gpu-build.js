@@ -20,6 +20,21 @@ const pearlhashV4Source = "sycl/pearlhash/v4-search.cpp";
 // These translation units consume CUDA kernel images or supply their NVRTC fallback.
 const cudaKernelSources = Object.freeze([ "sycl/cn-gpu/cn-gpu.cpp", pearlhashSource ]);
 
+const intelCompileHelpers = Object.freeze([ "clang", "clang-offload-bundler", "sycl-post-link", "llvm-spirv", "clang-offload-wrapper",
+  "clang-linker-wrapper", "llvm-link", "llvm-foreach", "llc" ]);
+
+/** @param {string} file @param {string} output @param {boolean} acpp @param {boolean} nvrtc @param {string} [apiHeader] */
+function gpuGeneratedInputs(file, output, acpp, nvrtc, apiHeader) {
+  const files = [];
+  if (acpp && file.startsWith("sycl/") && !file.endsWith(".c")) { files.push(path.join(output, "sycl/sycl.hpp")); }
+  if (!acpp && file === "sycl/kawpow/kawpow.cpp") { files.push(path.join(output, "kawpow-jit-resources.inc")); }
+  if (nvrtc && cudaKernelSources.includes(file)) {
+    if (apiHeader) { files.push(apiHeader); }
+    if (file === pearlhashSource) { files.push(path.join(output, "nvrtc-headers.inc")); }
+  }
+  return files;
+}
+
 /** Keep the original SDK umbrella (including its namespace alias) at its original path.
  * An explicit path avoids both relocated relative includes and Windows case-folding recursion.
  * @param {string} source @param {string} output */
@@ -68,12 +83,7 @@ function adaptiveCppCompileCommands(sourceFiles, compiler, repo, output, compile
     const object = path.join(output, `${index}.o`), depfile = path.join(output, `${index}.d`);
     const flags = file.endsWith(".c") ? [ ...systemFlags, "-x", "c", "-O3", "-ffp-contract=off", "-fPIC" ] :
       [ ...systemFlags, ...compileFlags, ...adaptiveCppSourceFlags(file, backend, images) ];
-    const generatedInputs = [];
-    if (file.startsWith("sycl/") && !file.endsWith(".c")) { generatedInputs.push(path.join(output, "sycl/sycl.hpp")); }
-    if (cuda && !images && cudaKernelSources.includes(file)) {
-      generatedInputs.push(path.join(output, "nvrtc-api/nvrtc.h"));
-      if (file === pearlhashSource) { generatedInputs.push(path.join(output, "nvrtc-headers.inc")); }
-    }
+    const generatedInputs = gpuGeneratedInputs(file, output, true, cuda && !images, path.join(output, "nvrtc-api/nvrtc.h"));
     return { command: compiler, args: [ ...flags, "-MD", "-MF", depfile, "-c", path.join(repo, file), "-o", object ],
       source: path.join(repo, file), object, depfile, generatedInputs, timeout: 180000 };
   });
@@ -383,6 +393,6 @@ function main() {
   console.log(`GPU graph isolated, NOT executed: ${output}`);
 }
 
-module.exports = { syclSources, gpuProfile, dpcppGpuFlags, dpcppCudaPtxFlags, dpcppUniquePrefixFlags, dpcppSourceFlags, dpcppDeviceLinkFlags, portableOpenclTranslatorFlags, writeAdaptiveCppUmbrella,
+module.exports = { intelCompileHelpers, gpuGeneratedInputs, syclSources, gpuProfile, dpcppGpuFlags, dpcppCudaPtxFlags, dpcppUniquePrefixFlags, dpcppSourceFlags, dpcppDeviceLinkFlags, portableOpenclTranslatorFlags, writeAdaptiveCppUmbrella,
   cudaBuildHeaders, cudaKernelSources, pearlhashSource, pearlhashV4Source, dpcppV4Sources, dpcppSm120aArgs, combinedGpuTargets, nativeIncludeRoots, adaptiveCppCompileCommands, adaptiveCppSourceFlags };
 if (require.main === module) { try { main(); } catch (error) { console.error(error); process.exitCode = 1; } }

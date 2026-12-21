@@ -13,7 +13,7 @@ const { isDeepStrictEqual } = require("node:util");
 const { absolutePath } = require("./build-native-release");
 const { controllerBundleOptions, controllerAotCommand, verifyBundle,
   nativeApplicationRoot } = require("./native-bundle");
-const { controllerEntry, nativeApplicationBuildInputs } = require("./build-native-application");
+const { controllerGeneratedInputs, controllerEntry, nativeApplicationBuildInputs } = require("./build-native-application");
 const nativeResources = require("./native-resources");
 const { nativeJitCacheHeader } = require("./native-jit-cache-tag");
 const { buildDependencies, buildFileInputs, compilerIncludePaths, containsBuildPath, isBuildIncludeDirectory, fileHash, readBuildJson, readBuildJsonSnapshot, readBuildText } = require("./build-source-inputs");
@@ -311,18 +311,6 @@ function resolveWindowsDependencyPaths(text, root, virtual) {
     if (!selected || !regularFile(selected)) { throw new Error("Unresolved Windows controller dependency: " + dependency); }
     return fs.realpathSync(selected);
   })) ];
-}
-
-/** Output-local headers are explicit inputs; the source itself is staged by the cache helper. */
-/** @param {string} name @param {string} output */
-function windowsGeneratedCompileInputs(name, output) {
-  const files = [];
-  if (name === "services") { files.push(path.join(output, "app-resources.inc")); }
-  if (name === "tls") { files.push(path.join(output, "tls-roots.inc")); }
-  if (name === "gpu-dispatch" || name === "gpu-forwards") { files.push(path.join(output, "gpu-table.h")); }
-  if (name === "cuda-images") { files.push(path.join(output, "cuda-images.inc")); }
-  if (name === "main") { files.push(path.join(output, "mom-jit-cache-tag.h")); }
-  return files.filter(file => fs.existsSync(file));
 }
 
 /** @param {Array<{args: string[]}>} commands @param {string} output */
@@ -709,7 +697,7 @@ function buildNativeWindowsController(configFile, output, environment = process.
       const source = index === 0 ? plan.generated.controllerC : name === "gpu-forwards" ? path.join(output, "gpu-forwards.cpp") :
         name === "cuda-images" ? path.join(repo, "sycl/cuda-images.cpp") : path.join(repo, "runtime", name + ".cpp");
       pendingObjects.push({ name, command: command.command, args, source, object, depfile,
-        log: path.join(output, name + ".compile.log"), generatedInputs: windowsGeneratedCompileInputs(name, output) });
+        log: path.join(output, name + ".compile.log"), generatedInputs: controllerGeneratedInputs(name, output) });
     } else {
       runTool(command.command, args, repo, path.join(output, name + ".compile.log"));
     }

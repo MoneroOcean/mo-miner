@@ -8,7 +8,7 @@ const local = require("./build-local-native-sdk"), gpu = require("./build-local-
   handoffs = require("./native-windows-controller-handoff"), hermesInputs = require("./native-release-sdk-inputs"),
   appConfig = require("./native-windows-application-config"), sdkProducer = require("./build-native-windows-sdk"),
   adapterProducer = require("./prepare-native-windows-adapters"), component = require("./native-windows-dpcpp-component");
-const { hasExactBuildFields, requireBuildFields, verifyBuildDirectoryEntries, canonicalBuildDirectory, canonicalBuildFile, verifyStableBuildJson, fileHash, readBuildJson } = require("./build-source-inputs");
+const { hasExactBuildFields, requireBuildFields, checkManagedRoot, verifyBuildDirectoryEntries, canonicalBuildDirectory, canonicalBuildFile, verifyStableBuildJson, fileHash, readBuildJson } = require("./build-source-inputs");
 const repo = fs.realpathSync(path.resolve(__dirname, "..")),
   localBuildIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/,
   allowedImports = [ "advapi32.dll", "cfgmgr32.dll", "dbghelp.dll", "kernel32.dll", "ntdll.dll", "ole32.dll", "oleaut32.dll",
@@ -28,11 +28,9 @@ function localWindowsDpcppSdkPaths(workspace) {
 }
 
 /** @param {ReturnType<typeof localWindowsDpcppSdkPaths>} paths @param {boolean} allowMissing */
-function checkManagedRoot(paths, allowMissing) {
-  if (!canonicalBuildDirectory(paths.root, "Local Windows DPC++ managed output", allowMissing)) { return false; }
-  verifyBuildDirectoryEntries(paths.root, [ "adapters", "component", "descriptor.json", "sdk" ], "Local Windows DPC++ managed output");
-  canonicalBuildFile(paths.descriptor, "Local Windows DPC++ descriptor");
-  for (const directory of [ paths.sdk, paths.adapters, paths.component ]) { canonicalBuildDirectory(directory, "Local Windows DPC++ " + path.basename(directory)); }
+function checkOutput(paths, allowMissing) {
+  if (!checkManagedRoot(paths.root, [ "sdk", "adapters", "component" ], [ "descriptor.json" ], "Local Windows DPC++ managed output",
+    { allowMissing, entryLabel: name => "Local Windows DPC++ " + path.basename(name, ".json") })) { return false; }
   verifyBuildDirectoryEntries(paths.component, [ "component.json", "lib", "objects" ], "Local Windows DPC++ component");
   for (const directory of [ path.join(paths.component, "lib"), path.join(paths.component, "objects") ]) {
     canonicalBuildDirectory(directory, "Local Windows DPC++ component " + path.basename(directory));
@@ -130,7 +128,7 @@ async function buildLocalNativeWindowsDpcppSdk(input, dependencies = {}) {
     return { sourceSha256: currentSourceSha256, gpu: admittedGpu, jit: checkedJit, controller: currentController, hermesAot, descriptor };
   };
 
-  const existing = checkManagedRoot(paths, true), before = await admitInputs(), descriptorSha256 = existing ?
+  const existing = checkOutput(paths, true), before = await admitInputs(), descriptorSha256 = existing ?
       verifyStableBuildJson(paths.descriptor, before.descriptor, "Local Windows DPC++ descriptor") : undefined,
     sdkReceipt = path.join(paths.sdk, "result.json"), adapterReceipt = path.join(paths.adapters, "result.json"),
     componentReader = dependencies.producerInputs || component.windowsDpcppProducerInputs,
@@ -160,13 +158,13 @@ async function buildLocalNativeWindowsDpcppSdk(input, dependencies = {}) {
       paths.component, buildEnv);
   }
 
-  checkManagedRoot(paths, false);
+  checkOutput(paths, false);
   canonicalBuildFile(sdkReceipt, "Original Windows DPC++ SDK receipt");
   canonicalBuildFile(adapterReceipt, "Original Windows adapter receipt");
   const checkedDescriptorSha256 = verifyStableBuildJson(paths.descriptor, before.descriptor, "Local Windows DPC++ descriptor"),
     sdkReceiptSha256 = fileHash(sdkReceipt), original = componentReader(adapterReceipt, before.gpu.cudaRoot, env),
     checkedComponent = match(paths.component, original), after = await admitInputs();
-  checkManagedRoot(paths, false);
+  checkOutput(paths, false);
   for (const [ file, hash ] of Object.entries(checkedComponent.files)) {
     if (fileHash(file) !== hash) { throw new Error("Local Windows DPC++ component changed during final input admission"); }
   }

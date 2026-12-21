@@ -8,7 +8,7 @@ const { hasExactBuildFields, buildPathsOverlap, containsBuildPath, fileHash, bui
   readBuildBytes, readBuildJson, verifyStableBuildBytes } = require("./build-source-inputs");
 const { isStaticArchive } = require("./native-audit");
 const { archiveName, archiveSha256, tarTool, sourceDirectories, amdgpulibCallsSource, llvmSourceSnapshot, verifyArchiveCatalog,
-  llvmAmdgpulibCallsCompileOptionsShim, verifyCmakeVersion, verifyLlvmHostCompileFlag } = require("./native-llvm-sdk");
+  llvmCmakeModel, llvmAmdgpulibCallsCompileOptionsShim, verifyCmakeVersion, verifyLlvmHostCompileFlag } = require("./native-llvm-sdk");
 const { applyLinuxSysrootEnvironment, requireLinuxSysroot, linuxSysrootRecord, verifyLinuxSysrootRecord, compilerIdentityText } = require("./native-linux-sysroot");
 
 const repo = path.resolve(__dirname, "..");
@@ -156,32 +156,9 @@ function ninjaPhonyTargets(build) {
 
 /** @param {string} build @param {string} source */
 function llvmStaticTargets(build, source) {
-  const reply = path.join(build, ".cmake", "api", "v1", "reply"); verifyBuildPath(build, reply, "directory");
-  const indexNames = fs.readdirSync(reply).filter(name => /^index-[A-Za-z0-9_.-]+\.json$/.test(name));
-  if (indexNames.length !== 1) { throw new Error("Missing or ambiguous LLVM 21 CMake File API index"); }
-  const indexName = indexNames[0]; if (!indexName) { throw new Error("Missing LLVM 21 CMake File API index"); }
-  const indexFile = path.join(reply, indexName); verifyBuildPath(build, indexFile, "file");
-  const index = /** @type {{reply?: {"codemodel-v2"?: {jsonFile?: string}}}} */ (readBuildJson(indexFile));
-  const modelName = index.reply?.["codemodel-v2"]?.jsonFile;
-  if (typeof modelName !== "string" || path.basename(modelName) !== modelName) { throw new Error("LLVM 21 File API omitted its codemodel"); }
-  const modelFile = path.join(reply, modelName); verifyBuildPath(build, modelFile, "file");
-  const model = /** @type {{paths?: {source?: string, build?: string}, configurations?: {targets?: {id?: string, jsonFile?: string}[]}[]}} */
-    (readBuildJson(modelFile));
-  const configuration = model.configurations?.[0], refs = configuration?.targets;
-  const modelSourcePath = model.paths?.source, modelBuildPath = model.paths?.build;
-  if (typeof modelSourcePath !== "string" || !path.isAbsolute(modelSourcePath) || typeof modelBuildPath !== "string" || !path.isAbsolute(modelBuildPath) ||
-      model.configurations?.length !== 1 || !Array.isArray(refs)) { throw new Error("LLVM 21 CMake File API has an unexpected model"); }
-  const sourceRoot = fs.realpathSync(source), buildRoot = fs.realpathSync(build), modelSource = path.resolve(modelSourcePath),
-    modelBuild = path.resolve(modelBuildPath);
-  if (!containsBuildPath(sourceRoot, modelSource) || !containsBuildPath(buildRoot, modelBuild)) { throw new Error("LLVM 21 CMake model escaped its source/build roots"); }
+  const { sourceRoot, buildRoot, modelSource, modelBuild, targets: entries } = llvmCmakeModel(build, source, "linux", verifyBuildPath);
   /** @type {LlvmTarget[]} */ const targets = [];
-  for (const reference of refs) {
-    if (typeof reference?.id !== "string" || typeof reference.jsonFile !== "string" || path.basename(reference.jsonFile) !== reference.jsonFile) {
-      throw new Error("Invalid LLVM 21 CMake target reference");
-    }
-    const targetFile = path.join(reply, reference.jsonFile); verifyBuildPath(build, targetFile, "file");
-    const target = /** @type {{name?: string, type?: string, paths?: {source?: string, build?: string}, artifacts?: {path?: string}[]}} */
-      (readBuildJson(targetFile));
+  for (const { target } of entries) {
     const targetSource = typeof target.paths?.source === "string" ? path.resolve(modelSource, target.paths.source) : "";
     const project = /** @type {"llvm" | "clang" | "lld" | undefined} */ (sourceDirectories.slice(0, 3).find(name =>
       containsBuildPath(path.join(sourceRoot, name), targetSource)));

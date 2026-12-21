@@ -413,6 +413,16 @@ async function fetchArchiveCohort(output, environment, allowNetwork, cohort) {
   }
 }
 
+/** @param {{maxBytes?: number, timeoutMs?: number}} options @param {number} bytes @param {number} timeout @param {string} label */
+function archiveLimits(options, bytes, timeout, label) {
+  const maxBytes = options.maxBytes ?? bytes, timeoutMs = options.timeoutMs ?? timeout;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > bytes ||
+      !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > timeout) {
+    throw new Error(label + " limits may only be narrowed from their production bounds");
+  }
+  return { maxBytes, timeoutMs };
+}
+
 /** Keep the small I/O archive cohort separate from Git-root fetching. Test seams may
  * narrow limits and supply fixture hashes but cannot alter archive names or origins.
  * @param {string} output @param {NodeJS.ProcessEnv} [environment] @param {boolean} [allowNetwork]
@@ -424,11 +434,7 @@ async function fetchIoArchives(output, environment = process.env, allowNetwork =
     pins[name]?.directory !== ioPins[name]?.directory || !isSha256(pins[name]?.sha256))) {
     throw new Error("I/O source fetch needs the exact pinned libuv/zlib archive cohort");
   }
-  const maxBytes = dependencies.maxBytes ?? maxIoArchiveBytes, timeoutMs = dependencies.timeoutMs ?? ioArchiveTimeoutMs;
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > maxIoArchiveBytes ||
-      !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > ioArchiveTimeoutMs) {
-    throw new Error("I/O source fetch limits may only be narrowed from their production bounds");
-  }
+  const { maxBytes, timeoutMs } = archiveLimits(dependencies, maxIoArchiveBytes, ioArchiveTimeoutMs, "I/O source fetch");
   const hashes = /** @type {ArchiveHashes} */ (Object.fromEntries(names.map(name => [ name, { sha256: pins[name].sha256 }])));
   const catalog = ioArchiveCatalog(hashes), specs = /** @type {ArchiveSpecs} */ (Object.fromEntries(names.map(name =>
     [ name, { ...catalog[name], origins: ioArchiveOrigins[name] }])));
@@ -444,11 +450,7 @@ async function fetchIoArchives(output, environment = process.env, allowNetwork =
 async function fetchBuildArchives(output, environment = process.env, allowNetwork = false, dependencies = {}) {
   const expected = buildArchiveCatalog(dependencies.hashes), names = /** @type {BuildArchiveName[]} */ (Object.keys(expected).sort());
   const hashes = Object.fromEntries(names.map(name => [ name, { sha256: expected[name].sha256 }]));
-  const maxBytes = dependencies.maxBytes ?? maxBuildArchiveBytes, timeoutMs = dependencies.timeoutMs ?? buildArchiveTimeoutMs;
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > maxBuildArchiveBytes ||
-      !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > buildArchiveTimeoutMs) {
-    throw new Error("Native SDK source fetch limits may only be narrowed from their production bounds");
-  }
+  const { maxBytes, timeoutMs } = archiveLimits(dependencies, maxBuildArchiveBytes, buildArchiveTimeoutMs, "Native SDK source fetch");
   const specs = /** @type {ArchiveSpecs} */ (Object.fromEntries(names.map(name => [ name,
     { fileName: expected[name].fileName, url: expected[name].url, origins: buildArchiveOrigins }])));
   return fetchArchiveCohort(output, environment, allowNetwork, { target: "build", sourceLabel: "Native SDK source", archiveLabel: "Native SDK source archive",
@@ -478,11 +480,7 @@ async function fetchWindowsOpenSslArchives(output, environment = process.env, al
  *   recipe?: typeof zstdSourceRecipe}} [dependencies] */
 async function fetchZstdArchive(output, environment = process.env, allowNetwork = false, dependencies = {}) {
   const catalog = zstdArchiveCatalog(dependencies.hashes), hashes = { zstd: { sha256: catalog["zstd"].sha256 }};
-  const maxBytes = dependencies.maxBytes ?? maxZstdArchiveBytes, timeoutMs = dependencies.timeoutMs ?? buildArchiveTimeoutMs;
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > maxZstdArchiveBytes ||
-      !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > buildArchiveTimeoutMs) {
-    throw new Error("zstd source fetch limits may only be narrowed from their production bounds");
-  }
+  const { maxBytes, timeoutMs } = archiveLimits(dependencies, maxZstdArchiveBytes, buildArchiveTimeoutMs, "zstd source fetch");
   const specs = { zstd: { ...catalog["zstd"], origins: buildArchiveOrigins }};
   return fetchArchiveCohort(output, environment, allowNetwork, { target: "zstd", sourceLabel: "zstd source", archiveLabel: "zstd source archive",
     specs, pins: hashes, maxBytes, timeoutMs, recipeFor: dependencies.recipe || zstdSourceRecipe,
@@ -521,11 +519,7 @@ async function fetchLibdrmArchive(output, environment = process.env, allowNetwor
 async function fetchNvrtcArchives(platform, output, environment = process.env, allowNetwork = false, dependencies = {}) {
   const cohort = dependencies.cohort === undefined ? platform : dependencies.cohort, catalog = nvrtcArchiveCatalog(platform, dependencies.hashes, cohort);
   const hashes = Object.fromEntries(Object.entries(catalog).map(([ name, item ]) => [ name, { sha256: item.sha256 }]));
-  const maxBytes = dependencies.maxBytes ?? maxNvrtcArchiveBytes, timeoutMs = dependencies.timeoutMs ?? buildArchiveTimeoutMs;
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > maxNvrtcArchiveBytes ||
-      !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > buildArchiveTimeoutMs) {
-    throw new Error("NVRTC vendor input limits may only be narrowed from their production bounds");
-  }
+  const { maxBytes, timeoutMs } = archiveLimits(dependencies, maxNvrtcArchiveBytes, buildArchiveTimeoutMs, "NVRTC vendor input");
   const specs = Object.fromEntries(Object.entries(catalog).map(([ name, item ]) => [ name, { ...item, origins: [ nvrtcArchiveOrigin ]}]));
   return fetchArchiveCohort(output, environment, allowNetwork, { target: "nvrtc-" + cohort, sourceLabel: "NVRTC vendor input",
     archiveLabel: "NVRTC vendor archive", specs, pins: hashes, maxBytes, timeoutMs, recipeFor: dependencies.recipe || nvrtcSourceRecipe,

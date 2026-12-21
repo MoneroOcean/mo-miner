@@ -4,7 +4,7 @@ const { createHash } = require("node:crypto"), { spawnSync } = require("node:chi
 const { buildPathsOverlap, fileHash, walk, sourceInputs, nativeSourceInputs, verifySourceInputs, readBuildJson, readBuildText,
   hasExactBuildFields, requireBuildFields, hasBuildDirectoryEntries, canonicalBuildFile, readCanonicalBuildJson, verifyStableBuildJson,
   buildDependencies, buildFileInputs, completeBuildInputs, isSha256, isUuid, hasControlChar, isRecord, sha256Text,
-  writeJsonExclusive, safeAbsolutePath, regularInputFile, validateNamedTools, runLoggedSdkStage, verifyCMakeCache,
+  writeJsonExclusive, safeAbsolutePath, regularInputFile, validateNamedTools, runLoggedSdkStage,
   checkManagedRoot, regularFileSnapshot, verifyFileSnapshot, freezeDirectoryTree } = require("../scripts/build-source-inputs");
 const { admitCpuCache } = require("../scripts/build-native-core");
 const { nativeApplicationInputs, nativeApplicationBuildInputs, nativeApplicationCudaImages, verifyCudaImageReceiptInputs } = require("../scripts/build-native-application");
@@ -655,30 +655,6 @@ test.describe("Shared native build validation and freezing primitives", { concur
     assert.deepEqual(validateNamedTools({ cc: script }, [ "cc" ], "Bad tools"), { cc: script });
     assert.throws(() => validateNamedTools({ cc: script, extra: script }, [ "cc" ], "Bad tools"), /Bad tools/);
     assert.throws(() => validateNamedTools({ cc: "rel" }, [ "cc" ], "Bad tools"), /Bad tools/);
-  });
-
-  test("verifyCMakeCache parses valid caches and rejects drift, duplicates, empty, oversized, or symlink caches", t => {
-    const root = fs.realpathSync(tempDir(t, "mom-cmake-cache-")), cache = path.join(root, "CMakeCache.txt");
-    fs.writeFileSync(cache, "# Comment\n// Details: with=equal\nCMAKE_BUILD_TYPE:STRING=Release\nFLAGS:STRING=-DFOO=bar=baz\n");
-    const parsed = verifyCMakeCache(cache, { CMAKE_BUILD_TYPE: "Release", FLAGS: "-DFOO=bar=baz" }, "Fixture");
-    assert.equal(parsed.get("FLAGS"), "-DFOO=bar=baz");
-    assert.throws(() => verifyCMakeCache(cache, { CMAKE_BUILD_TYPE: "Debug" }, "Fixture"), /Fixture CMake cache drift for CMAKE_BUILD_TYPE/);
-    assert.throws(() => verifyCMakeCache(cache, { MISSING_KEY: "1" }, "Fixture"), /Fixture CMake cache drift for MISSING_KEY/);
-
-    const dup = path.join(root, "dup-CMakeCache.txt");
-    fs.writeFileSync(dup, "KEY:STRING=1\nKEY:STRING=2\n");
-    assert.throws(() => verifyCMakeCache(dup, { KEY: "2" }, "Fixture"), /Duplicate Fixture CMake cache entry: KEY/);
-
-    const empty = path.join(root, "empty-CMakeCache.txt");
-    fs.writeFileSync(empty, "");
-    assert.throws(() => verifyCMakeCache(empty, {}, "Fixture"), /Invalid or excessive/);
-    assert.throws(() => verifyCMakeCache(root, {}, "Fixture"), /Invalid or excessive/);
-    assert.throws(() => verifyCMakeCache(path.join(root, "absent"), {}, "Fixture"), /Invalid or excessive/);
-    if (process.platform !== "win32") {
-      const alias = path.join(root, "alias-CMakeCache.txt");
-      fs.symlinkSync(cache, alias);
-      assert.throws(() => verifyCMakeCache(alias, { CMAKE_BUILD_TYPE: "Release" }, "Fixture"), /Invalid or excessive/);
-    }
   });
 
   test("checkManagedRoot validates expected subdirs and files and rejects extra or symlinked entries", t => {

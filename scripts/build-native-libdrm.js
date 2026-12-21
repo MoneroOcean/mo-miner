@@ -6,9 +6,8 @@
 const fs = require("node:fs"), path = require("node:path");
 const { isDeepStrictEqual } = require("node:util");
 const { fileHash, sourceInputs, verifySourceInputs, readBuildJsonSnapshot, nativeBuildJobs,
-  isRecord, writeJsonExclusive, safeAbsolutePath, validateNamedTools } = require("./build-source-inputs");
+  isRecord, writeJsonExclusive, safeAbsolutePath, validateNamedTools, runLoggedSdkStage } = require("./build-source-inputs");
 const { nativeSdkEnvironment } = require("./build-environment");
-const { runLoggedSdkStage } = require("./native-sdk-stage");
 const { isStaticArchive } = require("./native-audit");
 const { linuxSysrootRelease, requireLinuxSysroot, linuxSysrootRecord, verifyLinuxSysrootRecord } = require("./native-linux-sysroot");
 
@@ -16,7 +15,7 @@ const repo = path.resolve(__dirname, "..");
 const libdrmPin = Object.freeze({ version: "2.4.125", fileName: "libdrm-2.4.125.tar.xz", url: linuxSysrootRelease + "libdrm-2.4.125.tar.xz",
   sha256: "d4bae92797a50f81a93524762e0410a49cd84cfa0f997795bc0172ac8fb1d96a", bytes: 485592 });
 const recipeLeaves = [ "scripts/build-native-libdrm.js", "scripts/build-source-inputs.js", "scripts/build-environment.js",
-  "scripts/native-audit.js", "scripts/native-linux-sysroot.js", "scripts/native-sdk-stage.js" ];
+  "scripts/native-audit.js", "scripts/native-linux-sysroot.js" ];
 const toolNames = Object.freeze([ "cc", "meson", "ninja", "tar" ]);
 // The runtime ASIC table stays at the distribution path the AMD driver stack installs.
 const amdgpuIds = "/usr/share/libdrm/amdgpu.ids";

@@ -5,6 +5,7 @@ const childProcess = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { plainTempDir } = require("./common/temp-dir");
 const test = require("node:test");
 const helper = require("../helper");
 const opts = require("../opts");
@@ -870,8 +871,7 @@ exit "\${FAKE_SMI_STATUS:-0}"
     test("Linux Intel launchers preserve backend and sorted index while separating worker cohorts", {
       skip: process.platform === "win32" ? "Linux shell launcher requires POSIX /bin/sh" : false,
     }, (t) => {
-      const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-intel-launcher-"));
-      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      const root = plainTempDir(t, "mom-intel-launcher-");
       const fixture = createLinuxLauncherFixture(root);
       /** @type {Array<[string, string]>} */
       const cohorts = [[ "intel", "oneapi" ], [ "intel_igpu", "dpcpp-opencl" ],
@@ -898,8 +898,7 @@ exit "\${FAKE_SMI_STATUS:-0}"
     test("Linux release launcher follows compiler-policy capability parsing", {
       skip: process.platform === "win32" ? "Linux shell launcher requires POSIX /bin/sh" : false,
     }, (t) => {
-      const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-nvidia-launcher-"));
-      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      const root = plainTempDir(t, "mom-nvidia-launcher-");
       const fixture = createLinuxLauncherFixture(root);
       /** @type {Array<[string, string]>} */
       const legacyHints = [
@@ -983,8 +982,7 @@ exit "\${FAKE_SMI_STATUS:-0}"
     test("Linux launcher forwards a UUID-selected SM and leaves numeric masks conservative", {
       skip: process.platform === "win32" ? "Linux shell launcher requires POSIX /bin/sh" : false,
     }, (t) => {
-      const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-nvidia-uuid-launcher-"));
-      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      const root = plainTempDir(t, "mom-nvidia-uuid-launcher-");
       const fixture = createLinuxLauncherFixture(root);
       const uuid = "GPU-8932f937-d72c-4106-c12f-20bd9faed9f6";
       const mixed = { FAKE_SMI_OUTPUT: "5.0\n7.5\n", FAKE_SMI_UUID: uuid, FAKE_SMI_UUID_OUTPUT: "7.5\n" };
@@ -999,8 +997,7 @@ exit "\${FAKE_SMI_STATUS:-0}"
     test("Linux emitted launcher preserves inherited vendor masks and isolates indices once", {
       skip: process.platform === "win32" ? "Linux shell launcher requires POSIX /bin/sh" : false,
     }, (t) => {
-      const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-vendor-launcher-"));
-      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      const root = plainTempDir(t, "mom-vendor-launcher-");
       const fixture = createLinuxLauncherFixture(root);
       for (const gpu of [ "nvidia", "amd" ]) {
         const visible = gpu === "nvidia" ? "CUDA_VISIBLE_DEVICES" : "HIP_VISIBLE_DEVICES";

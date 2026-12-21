@@ -7,7 +7,7 @@ const ciJob = require("./native-ci-job"),
   ciSources = require("./native-ci-linux-sources"),
   ciTar = require("./native-ci-tar"),
   ciWindowsLlvm = require("./native-ci-windows-llvm"),
-  dpcppInputs = require("./native-dpcpp-cuda-inputs"), { containsBuildPath, fileHash, hasControlChar, hasExactBuildFields,
+  dpcppInputs = require("./native-dpcpp-cuda-inputs"), { containsBuildPath, fileHash, stableBuildHash, hasControlChar, hasExactBuildFields,
     isRecord, isSha256, readBuildJson, writeJsonExclusive } = require("./build-source-inputs");
 const { appendWorkflowEnv, appendWorkflowOutputs, ciSuffix } = require("./native-ci-job");
 const { boundedStepMs } = require("./ci/job");
@@ -41,12 +41,8 @@ function stableFile(file, expected, maximum, label) {
       before.size < 1n || before.size > BigInt(maximum) || fs.realpathSync(file) !== path.resolve(file)) {
     throw new Error(label + " must be a bounded canonical singly-linked regular file");
   }
-  const sha256 = fileHash(file), after = fs.lstatSync(file, { bigint: true });
-  if (expected && (!isSha256(expected) || sha256 !== expected) || before.dev !== after.dev || before.ino !== after.ino ||
-      before.nlink !== after.nlink || before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) {
-    throw new Error(label + " changed or differs from its external SHA-256 pin");
-  }
-  return { sha256, bytes: Number(after.size) };
+  const sha256 = stableBuildHash(file, before, label + " changed or differs from its external SHA-256 pin", { checkMode: false, expected });
+  return { sha256, bytes: Number(before.size) };
 }
 
 /** @param {string} directory @param {string} label */

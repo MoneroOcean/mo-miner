@@ -6,7 +6,7 @@ const fs = require("node:fs"), path = require("node:path"), { createHash } = req
 const { fileHash, nativeSourceInputs, verifySourceInputs, buildFileInputs, completeBuildInputs } = require("./build-source-inputs");
 const { syclSources, dpcppGpuFlags, dpcppCudaPtxFlags, dpcppUniquePrefixFlags, dpcppSourceFlags, dpcppDeviceLinkFlags,
   pearlhashV4Source, dpcppV4Sources, dpcppSm120aArgs,
-  portableOpenclTranslatorFlags, nativeIncludeRoots, pearlhashSource } = require("./native-gpu-build");
+  portableOpenclTranslatorFlags, nativeIncludeRoots, pearlhashSource, intelCompileHelpers, gpuGeneratedInputs } = require("./native-gpu-build");
 const { validateDirectory } = require("./check-portable-opencl");
 const { sdkIdentity } = require("./native-dpcpp-pins");
 const { linuxSysrootFlags, requireLinuxSysroot } = require("./native-linux-sysroot");
@@ -21,8 +21,6 @@ const oneapiMixedFrontendSources = Object.freeze([
   "sycl/walahash/walahash.cpp",
   "sycl/xelishashv3/xelishashv3.cpp", "sycl/zelhash/zelhash.cpp",
 ]);
-const oneapiCompileHelpers = Object.freeze([ "clang", "clang-offload-bundler", "sycl-post-link", "llvm-spirv", "clang-offload-wrapper",
-  "clang-linker-wrapper", "llvm-link", "llvm-foreach", "llc" ]);
 const oneapiCompilerEnv = "MOM_AOT_ONEAPI_CXX";
 
 /** This supported mixed frontend uses Intel's bundled SYCL headers for qualified TUs;
@@ -110,7 +108,7 @@ function oneapiCompilerInputs(admitted, spawn = spawnSync) {
     if (path.basename(selected) !== name) { throw new Error("Selected oneAPI helper has an unexpected name: " + name); }
     return admittedFile(selected, name, true);
   };
-  const files = oneapiCompileHelpers.map(queryHelper);
+  const files = intelCompileHelpers.map(queryHelper);
   const configs = [ ...admitted.version.matchAll(/^\s*Configuration file:\s*(.*?)\s*$/gm) ].map(match => match[1] ||
 "");
   if (configs.length > 1 || configs.some(file => !file)) { throw new Error("Selected oneAPI compiler has ambiguous configuration evidence"); }
@@ -143,9 +141,7 @@ function dpcppCompileCommands(plan) {
       "-MD", "-MF", depfile, "-c", path.join(plan.repo, file), "-o", object ];
     const args = file === pearlhashV4Source ? dpcppSm120aArgs(compileArgs) : compileArgs;
     const compiler = c ? path.join(plan.sdk, "bin/clang") : sourceCompiler(plan.compiler, file, plan.profile, plan.oneapiCompiler);
-    const generatedInputs = [];
-    if (file === "sycl/kawpow/kawpow.cpp") { generatedInputs.push(path.join(plan.output, "kawpow-jit-resources.inc")); }
-    if (plan.cuda && !plan.images && file === pearlhashSource) { generatedInputs.push(path.join(plan.output, "nvrtc-headers.inc")); }
+    const generatedInputs = gpuGeneratedInputs(file, plan.output, false, Boolean(plan.cuda && !plan.images));
     return { command: compiler, args, source: path.join(plan.repo, file), object, depfile, generatedInputs,
       timeout: 300000, sourceFlags };
   });

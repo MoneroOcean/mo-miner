@@ -3,7 +3,7 @@
 // Same-run Windows LLVM CI state transport. The archive preserves absolute paths and receipts;
 // callers must reconstitute the exact descriptor's external SDK/tool inputs before restore.
 const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto");
-const { hasExactBuildFields, fileHash } = require("./build-source-inputs");
+const { hasExactBuildFields, fileHash, stableBuildHash } = require("./build-source-inputs");
 const ciTar = require("./native-ci-tar"), ciWindowsLlvm = require("./native-ci-windows-llvm");
 const { buildPhases } = require("./build-native-windows-llvm-sdk");
 
@@ -22,12 +22,8 @@ function pinnedFile(file, label, maximum) {
       path.resolve(fs.realpathSync(file)) !== path.resolve(file)) {
     throw new Error(label + " must be a canonical singly-linked regular file within its size bound");
   }
-  const sha256 = fileHash(file), after = fs.lstatSync(file, { bigint: true });
-  if (before.dev !== after.dev || before.ino !== after.ino || before.nlink !== after.nlink ||
-      before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) {
-    throw new Error(label + " changed while it was hashed");
-  }
-  return { sha256, bytes: Number(after.size) };
+  const sha256 = stableBuildHash(file, before, label + " changed while it was hashed", { checkMode: false });
+  return { sha256, bytes: Number(before.size) };
 }
 
 /** Bound the exact state root before creating a potentially multi-gigabyte tar. @param {string} root @param {number} deadline */

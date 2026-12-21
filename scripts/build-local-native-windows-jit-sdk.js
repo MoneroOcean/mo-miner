@@ -10,7 +10,7 @@ const local = require("./build-local-native-sdk"), localJit = require("./build-l
   windowsIsolation = require("./isolate-native-windows-jit"),
   { dpcppEntries } = require("./native-compiler-isolation"), { jitBuildStages } = require("./native-jit-stages"),
   { vfsFiles } = require("./build-native-windows-controller");
-const { hasExactBuildFields, requireBuildFields, verifyBuildDirectoryEntries, canonicalBuildDirectory, canonicalBuildFile,
+const { hasExactBuildFields, requireBuildFields, checkManagedRoot, verifyBuildDirectoryEntries, canonicalBuildFile,
   verifyStableBuildJson, fileHash, readBuildJson, readCanonicalBuildJson, buildFileInputs, verifySourceInputs } = require("./build-source-inputs");
 
 const repo = fs.realpathSync(path.resolve(__dirname, "..")), hashPattern = /^[a-f0-9]{64}$/;
@@ -30,13 +30,10 @@ function localWindowsJitSdkPaths(workspace) {
 }
 
 /** @param {ReturnType<typeof localWindowsJitSdkPaths>} paths @param {boolean} allowMissing */
-function checkManagedRoot(paths, allowMissing) {
-  if (!canonicalBuildDirectory(paths.root, "Local Windows JIT managed output", allowMissing)) { return false; }
-  verifyBuildDirectoryEntries(paths.root, [ "config.json", "descriptor.json", "compiler-sdk", "isolation", "llvm-tools.json", "provenance.json", "toolchain" ],
-    "Local Windows JIT managed output");
-  for (const file of [ paths.config, paths.descriptor, paths.tools, paths.provenance ]) { canonicalBuildFile(file, "Local Windows JIT " + path.basename(file)); }
-  for (const directory of [ paths.toolchain, paths.output, paths.isolation ]) { canonicalBuildDirectory(directory, "Local Windows JIT " + path.basename(directory)); }
-  return true;
+function checkOutput(paths, allowMissing) {
+  return checkManagedRoot(paths.root, [ "toolchain", "compiler-sdk", "isolation" ],
+    [ "config.json", "descriptor.json", "llvm-tools.json", "provenance.json" ], "Local Windows JIT managed output",
+    { allowMissing, entryLabel: name => "Local Windows JIT " + name });
 }
 
 /** @param {ReturnType<typeof local.supportPaths>} support @param {ReturnType<typeof jitSdk.jitSdkConfig>} config */
@@ -305,7 +302,7 @@ async function buildLocalNativeWindowsJitSdk(input, dependencies = {}) {
     runIsolation = dependencies.runIsolation || ((prior, toolsFile, output, env) => local.runCommand(process.execPath,
       [ require.resolve("./isolate-native-windows-jit"), prior.sdkRoot, prior.resultSha256, toolsFile, output ],
       { label: "Local Windows JIT COFF archive isolation", env, cwd: repo }));
-  const existing = checkManagedRoot(paths, true);
+  const existing = checkOutput(paths, true);
   if (!existing) {
     fs.mkdirSync(paths.root, { mode: 0o700 });
     fs.writeFileSync(paths.tools, toolManifestBytes, { flag: "wx", mode: 0o444 });
@@ -365,7 +362,7 @@ async function buildLocalNativeWindowsJitSdk(input, dependencies = {}) {
   if (!existing) {
     fs.writeFileSync(paths.provenance, jsonBytes(provenance), { flag: "wx", mode: 0o444 });
   } else { verifyStableBuildJson(paths.provenance, provenance, "Local Windows JIT provenance"); }
-  checkManagedRoot(paths, false);
+  checkOutput(paths, false);
   return { workspace: before.workspace, root: paths.root, descriptor: paths.descriptor, descriptorSha256, config: paths.config,
     configSha256, toolchain: paths.toolchain, compilerSdk: paths.output, compilerResultSha256: checkedPrior.resultSha256,
     isolation: paths.isolation, isolationHandoffSha256: isolated.handoffSha256, provenance: paths.provenance,

@@ -4,7 +4,7 @@
 const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto"), childProcess = require("node:child_process"),
   { spawnSync } = childProcess,
   { isDeepStrictEqual } = require("node:util");
-const { hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot, verifySourceInputs } = require("./build-source-inputs");
+const { hasExactBuildFields, fileHash, stableBuildHash, readBuildJson, readBuildJsonSnapshot, verifySourceInputs } = require("./build-source-inputs");
 const { currentStaticSyclRecipe } = require("./native-release-sdk-inputs");
 const windowsHostSdkReader = require("./native-windows-host-sdk-inputs"), linuxLlvmToolReader = require("./native-linux-llvm-tools");
 const { windowsHostSdkInputs } = windowsHostSdkReader;
@@ -43,12 +43,8 @@ function stableRegular(file, label, maximum) {
   const before = fs.lstatSync(file, { bigint: true });
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || before.size < 1n || before.size > BigInt(maximum) ||
       fs.realpathSync(file) !== file) { throw new Error(label + " must be a bounded canonical regular file"); }
-  const sha256 = fileHash(file), after = fs.lstatSync(file, { bigint: true });
-  if (before.dev !== after.dev || before.ino !== after.ino || before.nlink !== after.nlink || before.size !== after.size ||
-      before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || before.mode !== after.mode) {
-    throw new Error(label + " changed while being hashed");
-  }
-  return { bytes: Number(after.size), sha256 };
+  const sha256 = stableBuildHash(file, before, label + " changed while being hashed");
+  return { bytes: Number(before.size), sha256 };
 }
 
 /** Read the externally pinned bytes before parsing, retaining stable canonical-file checks.

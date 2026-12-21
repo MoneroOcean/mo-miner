@@ -5,7 +5,7 @@ const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual 
 const local = require("./build-local-native-sdk"), nativeCi = require("./native-ci-windows-llvm"),
   linuxLlvm = require("./build-native-llvm-sdk"), windowsLlvm = require("./build-native-windows-llvm-sdk"),
   sourceArchives = require("./fetch-native-sdk-sources");
-const { hasExactBuildFields, requireBuildFields, verifyBuildDirectoryEntries, canonicalBuildDirectory, canonicalBuildFile, verifyStableBuildBytes, fileHash, readBuildJson } = require("./build-source-inputs"), { archiveName, archiveSha256 } = require("./native-llvm-sdk");
+const { hasExactBuildFields, requireBuildFields, checkManagedRoot, verifyBuildDirectoryEntries, canonicalBuildDirectory, canonicalBuildFile, verifyStableBuildBytes, fileHash, readBuildJson } = require("./build-source-inputs"), { archiveName, archiveSha256 } = require("./native-llvm-sdk");
 const repo = path.resolve(__dirname, ".."), localBuildIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
 /** @param {string} workspace */
@@ -69,12 +69,9 @@ function localWindowsLlvmDescriptorTools(tools, admission) {
 }
 
 /** @param {ReturnType<typeof localWindowsLlvmSdkPaths>} paths @param {boolean} allowMissing */
-function checkManagedRoot(paths, allowMissing) {
-  if (!canonicalBuildDirectory(paths.root, "Local Windows LLVM managed output", allowMissing)) { return false; }
-  verifyBuildDirectoryEntries(paths.root, [ "descriptor.json", "output", "provenance.json" ], "Local Windows LLVM managed output");
-  canonicalBuildFile(paths.descriptor, "Local Windows LLVM descriptor"); canonicalBuildFile(paths.provenance, "Local Windows LLVM provenance");
-  canonicalBuildDirectory(paths.output, "Local Windows LLVM SDK output");
-  return true;
+function checkOutput(paths, allowMissing) {
+  return checkManagedRoot(paths.root, [ "output" ], [ "descriptor.json", "provenance.json" ], "Local Windows LLVM managed output",
+    { allowMissing, entryLabel: name => "Local Windows LLVM " + (name === "output" ? "SDK output" : path.basename(name, ".json")) });
 }
 
 /** Reject extra or interrupted direct artifacts without traversing the large source/cache trees.
@@ -162,7 +159,7 @@ function buildLocalNativeWindowsLlvmSdk(input, dependencies = {}) {
     return { archiveReceipt, linux, descriptorTools, composed, descriptorBytes: jsonBytes(composed.descriptor), provenanceBytes: jsonBytes(composed.provenance) };
   };
 
-  const existing = checkManagedRoot(paths, true), before = admitInputs();
+  const existing = checkOutput(paths, true), before = admitInputs();
   if (existing) {
     const descriptorSha256 = verifyStableBuildBytes(paths.descriptor, before.descriptorBytes, "Local Windows LLVM descriptor"),
       provenanceSha256 = verifyStableBuildBytes(paths.provenance, before.provenanceBytes, "Local Windows LLVM provenance"),
@@ -199,7 +196,7 @@ function buildLocalNativeWindowsLlvmSdk(input, dependencies = {}) {
   canonicalBuildFile(outputReceiptFile, "Local Windows LLVM build receipt");
   verifyOutputInventory(paths.output, readBuildJson(outputReceiptFile));
   const after = admitInputs();
-  checkManagedRoot(paths, false);
+  checkOutput(paths, false);
   const descriptorSha256 = verifyStableBuildBytes(paths.descriptor, before.descriptorBytes, "Local Windows LLVM descriptor"),
     provenanceSha256 = verifyStableBuildBytes(paths.provenance, before.provenanceBytes, "Local Windows LLVM provenance");
   if (!isDeepStrictEqual(before.archiveReceipt, after.archiveReceipt) || !isDeepStrictEqual(before.linux, after.linux) ||

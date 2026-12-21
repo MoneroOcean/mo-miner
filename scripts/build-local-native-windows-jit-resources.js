@@ -7,7 +7,7 @@ const local = require("./build-local-native-sdk"), localJit = require("./build-l
   nativeCi = require("./native-ci-linux-jit"), dpcppInputs = require("./native-dpcpp-cuda-inputs"),
   gnuHeaders = require("./prepare-native-gnu-headers"), jitSdk = require("./native-jit-sdk"),
   windowsResources = require("./native-windows-jit-resources"), resourceBuilder = require("./prepare-native-sycl-jit-resources");
-const { verifyBuildDirectoryEntries, canonicalBuildDirectory, canonicalBuildFile, fileHash, readBuildJson, readBuildJsonSnapshot } = require("./build-source-inputs");
+const { checkManagedRoot, canonicalBuildDirectory, canonicalBuildFile, fileHash, readBuildJson, readBuildJsonSnapshot } = require("./build-source-inputs");
 
 const repo = fs.realpathSync(path.resolve(__dirname, "..")), linuxTarget = "x86_64-unknown-linux-gnu",
   windowsTarget = "x86_64-w64-windows-gnu", oneapiCompiler = "/opt/intel/oneapi/compiler/2026.2/bin";
@@ -72,15 +72,15 @@ function auditInputs(context, tools, env, auditDpcpp, auditLinux) {
 }
 
 /** @param {ReturnType<typeof localWindowsJitResourcePaths>} paths @param {boolean} allowMissing */
-function checkManagedRoot(paths, allowMissing) {
-  if (!canonicalBuildDirectory(paths.root, "Local Windows JIT managed output", allowMissing)) {
-    if (fs.realpathSync(path.dirname(paths.root)) !== path.dirname(paths.root)) { throw new Error("Local Windows JIT workspace parent is not canonical"); }
-    return false;
+function checkOutput(paths, allowMissing) {
+  const exists = checkManagedRoot(paths.root, [ "windows-gnu-headers", "emitter", "resources" ], [ "resource-profile.json" ],
+    "Local Windows JIT managed output", { allowMissing, maxFileBytes: 1 << 20, entriesLabel: "Local Windows JIT output",
+      entryLabel: name => name === "windows-gnu-headers" ? "Local Windows GNU headers" :
+        "Local Windows JIT " + (name === "resource-profile.json" ? "resource profile" : name) });
+  if (!exists && fs.realpathSync(path.dirname(paths.root)) !== path.dirname(paths.root)) {
+    throw new Error("Local Windows JIT workspace parent is not canonical");
   }
-  verifyBuildDirectoryEntries(paths.root, [ "emitter", "resources", "resource-profile.json", "windows-gnu-headers" ], "Local Windows JIT output");
-  canonicalBuildDirectory(paths.gnu, "Local Windows GNU headers"); canonicalBuildDirectory(paths.emitter, "Local Windows JIT emitter");
-  canonicalBuildDirectory(paths.resources, "Local Windows JIT resources"); canonicalBuildFile(paths.profile, "Local Windows JIT resource profile", 1 << 20);
-  return true;
+  return exists;
 }
 
 /** @param {string} root */
@@ -115,7 +115,7 @@ function buildLocalWindowsJitResources(localSdk, tools, dependencies = {}) {
     prepareResources = dependencies.prepareResources || resourceBuilder.prepare,
     verifyResources = dependencies.verifyResources || resourceBuilder.verifyJitResources;
   (dependencies.validateTools || validateTools)(tools);
-  const reused = checkManagedRoot(paths, true), before = auditInputs(context, tools, env, auditDpcpp, auditLinux);
+  const reused = checkOutput(paths, true), before = auditInputs(context, tools, env, auditDpcpp, auditLinux);
   /** @type {ReturnType<typeof gnuHeaders.auditGnuHeaders>} */ let initialGnu;
   /** @type {ReturnType<typeof windowsGnuReceiptPins>} */ let initialGnuPins;
   if (!reused) {
@@ -139,7 +139,7 @@ function buildLocalWindowsJitResources(localSdk, tools, dependencies = {}) {
     initialGnuPins = windowsGnuReceiptPins(paths.gnu);
   }
 
-  checkManagedRoot(paths, false);
+  checkOutput(paths, false);
   const gnuAdmission = auditGnu({ root: paths.gnu, target: windowsTarget }, windowsTarget),
     gnuAdmissionPins = windowsGnuReceiptPins(paths.gnu),
     emitterFile = path.join(paths.emitter, "result.json"); canonicalBuildFile(emitterFile, "Local Windows JIT emitter receipt", 16 << 20);

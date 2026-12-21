@@ -115,6 +115,12 @@ test.describe("relocatable installed Linux LLVM SDK handoff", { skip: process.pl
       /differs from its admitted receipt|missing or extra members/);
   });
 
+  test("rejects overdeep installed trees before export", t => {
+    const f = fixture(t);
+    fs.mkdirSync(path.join(f.sdkRoot, "deep/".repeat(33)), { recursive: true });
+    assert.throws(() => exportLinuxLlvmSdk(f.admitted, f.bundle, f.readAdmission), /handoff tree is too deeply nested/);
+  });
+
   test("rejects an escaping source symlink before export", t => {
     const f = fixture(t, { unsafeSymlink: true });
     assert.throws(() => exportLinuxLlvmSdk(f.admitted, f.bundle, f.readAdmission), /resolve to an existing path inside/);

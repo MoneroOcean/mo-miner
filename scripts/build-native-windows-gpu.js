@@ -7,7 +7,7 @@ const fs = require("node:fs"), path = require("node:path"), { spawnSync } = requ
 const { hasExactBuildFields, fileHash, nativeSourceInputs, verifySourceInputs, buildFileInputs, readBuildJsonSnapshot, buildDependencies } = require("./build-source-inputs");
 const { syclSources, gpuProfile, dpcppGpuFlags, dpcppCudaPtxFlags, dpcppUniquePrefixFlags, dpcppSourceFlags, portableOpenclTranslatorFlags,
   pearlhashV4Source, dpcppV4Sources, dpcppSm120aArgs,
-  nativeIncludeRoots, writeAdaptiveCppUmbrella, adaptiveCppSourceFlags, pearlhashSource } = require("./native-gpu-build");
+  nativeIncludeRoots, writeAdaptiveCppUmbrella, adaptiveCppSourceFlags, intelCompileHelpers, gpuGeneratedInputs } = require("./native-gpu-build");
 const { admitSyclSource } = require("./native-sycl-inputs");
 const { windowsDeviceLinkArgs, transformWindowsWrapper, extractSpecializationIds, verifyWindowsHostRetention } = require("./native-windows-wrapper");
 const { dependencyHashes, absolutePath, vfsFiles } = require("./build-native-windows-controller");
@@ -19,8 +19,6 @@ const { cudaHeaderInputs } = require("./native-jit-headers");
 const { compileNativeObjects, environmentValue } = require("./native-object-cache");
 const repo = path.resolve(__dirname, ".."), target = "--target=x86_64-pc-windows-msvc";
 const toolKeys = [ "clang", "clangC", "llvmNm", "llvmReadobj", "llvmObjcopy" ];
-const intelCompileHelpers = [ "clang", "clang-offload-bundler", "sycl-post-link", "llvm-spirv", "clang-offload-wrapper",
-  "clang-linker-wrapper", "llvm-link", "llvm-foreach", "llc" ];
 
 /** CI transport is not a compiler input. Remove it from the actual child environment too,
  * so moving a receipt/output directory cannot invalidate every unchanged GPU object.
@@ -259,10 +257,7 @@ function windowsGpuCompileCommands(plan) {
     // but use the public Intel codegen switch instead of requiring libirc helpers.
     const hostRuntime = !device && plan.config.profile === "oneapi" && plan.config.compilerRoot ? [ "-i_no-use-libirc" ] : [];
     const strict = file === "sycl/hoohash/host-math.c" ? [ "-O2", "-fno-fast-math", "-ffp-contract=off", "-fno-builtin" ] : [];
-    const generatedInputs = [];
-    if (plan.config.acpp && file.startsWith("sycl/") && !c) { generatedInputs.push(path.join(plan.output, "sycl/sycl.hpp")); }
-    if (!plan.config.acpp && file === "sycl/kawpow/kawpow.cpp") { generatedInputs.push(path.join(plan.output, "kawpow-jit-resources.inc")); }
-    if (plan.config.cuda && !plan.config.cuda.images && file === pearlhashSource) { generatedInputs.push(path.join(plan.output, "nvrtc-headers.inc")); }
+    const generatedInputs = gpuGeneratedInputs(file, plan.output, Boolean(plan.config.acpp), Boolean(plan.config.cuda && !plan.config.cuda.images));
     return { command: c ? plan.config.tools.clangC : plan.config.tools.clang,
       args: [ ...flags, ...hostRuntime, ...strict, "-MD", "-MV", "-MF", depfile, "-c", path.join(plan.repo, file), "-o", object ],
       source: path.join(plan.repo, file), object, depfile, generatedInputs,

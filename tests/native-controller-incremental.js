@@ -5,10 +5,22 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { compileNativeObjects } = require("../scripts/native-object-cache");
-const { linuxCompileEnvironment } = require("../scripts/build-native-application");
+const { controllerGeneratedInputs, linuxCompileEnvironment } = require("../scripts/build-native-application");
 const { tempDir } = require("./common/temp-dir");
 
 test.describe("Native controller object reuse", () => {
+  test("generated controller inputs include only available headers for each source stem", t => {
+    const root = tempDir(t, "mom-controller-headers-");
+    for (const [ stem, header ] of Object.entries({ services: "app-resources.inc", tls: "tls-roots.inc",
+      "gpu-dispatch": "gpu-table.h", "gpu-forwards": "gpu-table.h", "cuda-images": "cuda-images.inc", main: "mom-jit-cache-tag.h" })) {
+      const file = path.join(root, header);
+      assert.deepEqual(controllerGeneratedInputs(stem, root), []);
+      fs.writeFileSync(file, "");
+      assert.deepEqual(controllerGeneratedInputs(stem, root), [ file ]);
+      fs.unlinkSync(file);
+    }
+  });
+
   test("fresh application manifests do not invalidate Linux object hits across fresh outputs", t => {
     const repo = tempDir(t, "mom-native-controller-cache-env-");
     const names = [ "MOM_AOT_GPU_INPUTS", "MOM_AOT_CPU_CORE", "MOM_AOT_IO_SDK", "MOM_AOT_NVML_HEADER", "MOM_AOT_OPENSSL_ROOT", "MOM_AOT_BUILD_ONLY" ];

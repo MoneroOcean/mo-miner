@@ -741,12 +741,44 @@ test.describe("Native addon contracts", { concurrency: false }, () => {
     });
   }
 
+  /** @param {"test" | "job"} command @param {object} payload @param {number} timeoutMs @param {string} timeoutMessage
+   * @param {(name: string, values: NativeValues, close: () => void, closed: boolean, sendJob: (job: object) => void) => void} progress */
+  function runNonceWorker(command, payload, timeoutMs, timeoutMessage, progress) {
+    return new Promise((resolve, reject) => {
+      let closed = false;
+      const close = () => {
+        if (closed) { return; }
+        closed = true;
+        clearTimeout(timeout);
+        worker.sendToCpp("close");
+      };
+      const worker = new core.AsyncWorker(
+        (/** @type {string} */ name, /** @type {NativeValues} */ values) => {
+          try {
+            progress(name, values, close, closed, sendJob);
+          } catch (error) {
+            close();
+            reject(error instanceof Error ? error : new Error(String(error)));
+          }
+        },
+        () => resolve(undefined),
+        reject
+      );
+      const sendJob = (/** @type {object} */ job) => worker.sendToCpp("job", job);
+      const timeout = setTimeout(() => {
+        close();
+        reject(new Error(timeoutMessage));
+      }, timeoutMs);
+      worker.sendToCpp(command, payload);
+    });
+  }
+
   test("native NiceHash generic four-byte lanes preserve their trailing nonce slot", { timeout: 10000 }, async () => {
     for (const { thread_id, nonces } of [
       { thread_id: 0, nonces: [ "fffff8ab", "fffffaab", "fffffcab", "fffffeab" ]},
       { thread_id: 1, nonces: [ "fffff9ab", "fffffbab", "fffffdab", "ffffffab" ]},
     ]) {
-    /** @type {string[]} */
+      /** @type {string[]} */
       const results = [];
       /** @type {string[]} */
       const errors = [];
@@ -768,61 +800,38 @@ test.describe("Native addon contracts", { concurrency: false }, () => {
         thread_num: 2,
         worker_id: "worker",
       };
-      await new Promise((resolve, reject) => {
-        let closed = false;
-        let expectedHash = "";
-        let phase = "hash";
-        const expectedLastNonce = nonces.at(-1);
-        const close = () => {
-          if (closed) { return; }
-          closed = true;
-          clearTimeout(timeout);
-          worker.sendToCpp("close");
-        };
-        const worker = new core.AsyncWorker(
-          (/** @type {string} */ name, /** @type {NativeValues} */ values) => {
-            try {
-              if (phase === "hash" && name === "test") {
-                if (typeof values.result !== "string" || values.result.length === 0) {
-                  throw new Error("Native test result was empty");
-                }
-                expectedHash = values.result;
-                phase = "mining";
-                worker.sendToCpp("job", job);
-              } else if (phase === "mining" && name === "result") {
-                if (typeof values.nonce !== "string") { throw new Error("Native result omitted its nonce"); }
-                if (values.nonce === nonces[0] && values.hash !== expectedHash) {
-                  throw new Error("Native result hash did not match its nonce-bearing blob");
-                }
-                results.push(values.nonce);
-              } else if (phase === "mining" && name === "error") {
-                if (typeof values.message !== "string") { throw new Error("Native error omitted its message"); }
-                errors.push(values.message);
-                if (values.message === "Nonce overflow") { close(); }
-              } else if (closed && name === "last_nonce") {
-                lastNonce = checkLastNonce(values, job, expectedLastNonce, lastNonce);
-              } else {
-                throw new Error("Unexpected native event: " + name);
-              }
-            } catch (error) {
-              if (!closed) { close(); }
-              reject(error instanceof Error ? error : new Error(String(error)));
-            }
-          },
-          () => resolve(undefined),
-          reject
-        );
-        const timeout = setTimeout(() => {
-          if (!closed) { close(); }
-          reject(new Error(`Trailing-slot worker ${thread_id} timed out`));
-        }, 5000);
-        worker.sendToCpp("test", {
-          algo: "cn/0",
-          blob_hex: "00".repeat(39) + nonces[0],
-          dev: "cpu",
-          noncebytes: 4,
-          nonceoffset: 39,
-        });
+      let expectedHash = "";
+      let phase = "hash";
+      const expectedLastNonce = nonces.at(-1);
+      await runNonceWorker("test", {
+        algo: "cn/0",
+        blob_hex: "00".repeat(39) + nonces[0],
+        dev: "cpu",
+        noncebytes: 4,
+        nonceoffset: 39,
+      }, 5000, `Trailing-slot worker ${thread_id} timed out`, (name, values, close, closed, sendJob) => {
+        if (phase === "hash" && name === "test") {
+          if (typeof values.result !== "string" || values.result.length === 0) {
+            throw new Error("Native test result was empty");
+          }
+          expectedHash = values.result;
+          phase = "mining";
+          sendJob(job);
+        } else if (phase === "mining" && name === "result") {
+          if (typeof values.nonce !== "string") { throw new Error("Native result omitted its nonce"); }
+          if (values.nonce === nonces[0] && values.hash !== expectedHash) {
+            throw new Error("Native result hash did not match its nonce-bearing blob");
+          }
+          results.push(values.nonce);
+        } else if (phase === "mining" && name === "error") {
+          if (typeof values.message !== "string") { throw new Error("Native error omitted its message"); }
+          errors.push(values.message);
+          if (values.message === "Nonce overflow") { close(); }
+        } else if (closed && name === "last_nonce") {
+          lastNonce = checkLastNonce(values, job, expectedLastNonce, lastNonce);
+        } else {
+          throw new Error("Unexpected native event: " + name);
+        }
       });
       assert.deepEqual(results, nonces);
       assert.deepEqual(errors, [ "Nonce overflow" ]);
@@ -831,7 +840,7 @@ test.describe("Native addon contracts", { concurrency: false }, () => {
   });
 
   test("native NiceHash generic four-byte replacement ignores a stale supplied slot", { timeout: 5000 }, async () => {
-  /** @type {string[]} */
+    /** @type {string[]} */
     const results = [];
     /** @type {string[]} */
     const errors = [];
@@ -852,42 +861,19 @@ test.describe("Native addon contracts", { concurrency: false }, () => {
       worker_id: "worker",
     };
     const expectedLastNonce = "ffffffab";
-    await new Promise((resolve, reject) => {
-      let closed = false;
-      const close = () => {
-        if (closed) { return; }
-        closed = true;
-        clearTimeout(timeout);
-        worker.sendToCpp("close");
-      };
-      const worker = new core.AsyncWorker(
-        (/** @type {string} */ name, /** @type {NativeValues} */ values) => {
-          try {
-            if (name === "result") {
-              if (typeof values.nonce !== "string") { throw new Error("Native result omitted its nonce"); }
-              results.push(values.nonce);
-            } else if (name === "error") {
-              if (typeof values.message !== "string") { throw new Error("Native error omitted its message"); }
-              errors.push(values.message);
-              if (values.message === "Nonce overflow") { close(); }
-            } else if (closed && name === "last_nonce") {
-              lastNonce = checkLastNonce(values, job, expectedLastNonce, lastNonce);
-            } else {
-              throw new Error("Unexpected native event: " + name);
-            }
-          } catch (error) {
-            if (!closed) { close(); }
-            reject(error instanceof Error ? error : new Error(String(error)));
-          }
-        },
-        () => resolve(undefined),
-        reject
-      );
-      const timeout = setTimeout(() => {
-        if (!closed) { close(); }
-        reject(new Error("Stale-slot worker timed out"));
-      }, 2500);
-      worker.sendToCpp("job", job);
+    await runNonceWorker("job", job, 2500, "Stale-slot worker timed out", (name, values, close, closed) => {
+      if (name === "result") {
+        if (typeof values.nonce !== "string") { throw new Error("Native result omitted its nonce"); }
+        results.push(values.nonce);
+      } else if (name === "error") {
+        if (typeof values.message !== "string") { throw new Error("Native error omitted its message"); }
+        errors.push(values.message);
+        if (values.message === "Nonce overflow") { close(); }
+      } else if (closed && name === "last_nonce") {
+        lastNonce = checkLastNonce(values, job, expectedLastNonce, lastNonce);
+      } else {
+        throw new Error("Unexpected native event: " + name);
+      }
     });
     assert.deepEqual(results, [ "ffffffab" ]);
     assert.deepEqual(errors, [ "Nonce overflow" ]);
@@ -895,7 +881,7 @@ test.describe("Native addon contracts", { concurrency: false }, () => {
   });
 
   test("native RandomX trailing nonce slots finish two counters", { timeout: 30000 }, async () => {
-  /** @type {string[]} */
+    /** @type {string[]} */
     const results = [];
     /** @type {string[]} */
     const errors = [];
@@ -918,42 +904,19 @@ test.describe("Native addon contracts", { concurrency: false }, () => {
       thread_num: 2,
       worker_id: "worker",
     };
-    await new Promise((resolve, reject) => {
-      let closed = false;
-      const close = () => {
-        if (closed) { return; }
-        closed = true;
-        clearTimeout(timeout);
-        worker.sendToCpp("close");
-      };
-      const finished = () => results.length === 4 && errors.length === 1 && lastNonces.length === 2;
-      const worker = new core.AsyncWorker(
-        (/** @type {string} */ name, /** @type {NativeValues} */ values) => {
-          try {
-            if (name === "result" || name === "last_nonce") {
-              if (typeof values.nonce !== "string") { throw new Error(`Native ${name} omitted its nonce`); }
-              (name === "result" ? results : lastNonces).push(values.nonce);
-              if (finished()) { close(); }
-            } else if (name === "error") {
-              if (typeof values.message !== "string") { throw new Error("Native error omitted its message"); }
-              errors.push(values.message);
-              if (finished()) { close(); }
-            } else {
-              throw new Error("Unexpected native event: " + name);
-            }
-          } catch (error) {
-            if (!closed) { close(); }
-            reject(error instanceof Error ? error : new Error(String(error)));
-          }
-        },
-        () => resolve(undefined),
-        reject
-      );
-      const timeout = setTimeout(() => {
-        if (!closed) { close(); }
-        reject(new Error("RandomX trailing-slot worker timed out"));
-      }, 20000);
-      worker.sendToCpp("job", job);
+    const finished = () => results.length === 4 && errors.length === 1 && lastNonces.length === 2;
+    await runNonceWorker("job", job, 20000, "RandomX trailing-slot worker timed out", (name, values, close) => {
+      if (name === "result" || name === "last_nonce") {
+        if (typeof values.nonce !== "string") { throw new Error(`Native ${name} omitted its nonce`); }
+        (name === "result" ? results : lastNonces).push(values.nonce);
+        if (finished()) { close(); }
+      } else if (name === "error") {
+        if (typeof values.message !== "string") { throw new Error("Native error omitted its message"); }
+        errors.push(values.message);
+        if (finished()) { close(); }
+      } else {
+        throw new Error("Unexpected native event: " + name);
+      }
     });
     assert.deepEqual(results.sort(), [ "fffff8ab", "fffff9ab", "fffffcab", "fffffdab" ]);
     // Each exhausted lane records its final hashed nonce; the worker reports exhaustion once.

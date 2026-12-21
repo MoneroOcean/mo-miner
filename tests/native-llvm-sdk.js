@@ -149,6 +149,21 @@ test.describe("Public Linux LLVM 21 source SDK producer", { skip: process.platfo
     assert.throws(() => verifyAmdgpulibCallsCompileFlag(f.build, f.source), /exactly one/);
   });
 
+  test("rejects ambiguous File API indexes, malformed configurations and escaped targets", t => {
+    const f = fixture(t), reply = path.join(f.build, ".cmake/api/v1/reply"), extra = path.join(reply, "index-extra.json");
+    targetFixture(f);
+    writeJson(extra, {});
+    assert.throws(() => llvmStaticTargets(f.build, f.source), /ambiguous LLVM 21 CMake File API index/);
+    fs.unlinkSync(extra);
+    const file = path.join(reply, "codemodel.json"), paths = { source: f.source, build: f.build };
+    for (const configurations of [{ 0: { targets: []}, length: 1 }, [{ targets: {}}], [{}, {}]]) {
+      writeJson(file, { paths, configurations });
+      assert.throws(() => llvmStaticTargets(f.build, f.source), /unexpected model/);
+    }
+    writeJson(file, { paths, configurations: [{ targets: [{ id: "test", jsonFile: "../outside.json" }]}]});
+    assert.throws(() => llvmStaticTargets(f.build, f.source), /Invalid LLVM 21 CMake target reference/);
+  });
+
   test("rejects symlinked build artifacts", t => {
     const f = fixture(t), outside = path.join(f.root, "outside-file"); fs.writeFileSync(outside, "outside\n");
     targetFixture(f);

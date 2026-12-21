@@ -59,43 +59,61 @@ function Get-MomVersionMarker {
   return $item
 }
 
+function Install-MomHeaderArchive {
+  param(
+    [ValidateSet('CCCL', 'CUTLASS')][string]$Name,
+    [string]$Destination, [string]$Url, [string]$Sha256
+  )
+  $tempBase = if ($env:TEMP) { $env:TEMP } else { [IO.Path]::GetTempPath() }
+  $work = Join-Path $tempBase ("mom-{0}-{1}" -f $Name.ToLowerInvariant(), [Guid]::NewGuid().ToString('N'))
+  $archive = Join-Path $work $(if ($Name -eq 'CCCL') { 'cccl.zip' } else { 'cutlass.tar.gz' })
+  $extract = Join-Path $work "extract"
+  # A collision must fail before this invocation owns cleanup.
+  New-Item -ItemType Directory -Path $work -ErrorAction Stop | Out-Null
+  try {
+    [IO.Directory]::CreateDirectory($extract) | Out-Null
+    Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $archive
+    $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+    if ($actual -ne $Sha256) {
+      throw "$Name archive SHA256 mismatch: expected $Sha256, got $actual"
+    }
+    if ($Name -eq 'CCCL') {
+      Expand-Archive -Path $archive -DestinationPath $extract
+      $include = Join-Path $extract "cuda_cccl-windows-x86_64-$MomCcclVersion-archive\include"
+      $sentinel = 'cuda\std\cstdint'
+    } else {
+      $tree = "cutlass-$($MomCutlassVersion.TrimStart('v'))/include"
+      & "$env:SystemRoot\System32\tar.exe" -xf $archive -C $extract $tree
+      if ($LASTEXITCODE -ne 0) { throw "CUTLASS archive extraction failed: $LASTEXITCODE" }
+      $include = Join-Path $extract $tree
+      $sentinel = 'cute\tensor.hpp'
+    }
+    if (-not (Test-Path (Join-Path $include $sentinel))) {
+      throw "$Name archive does not contain include\$sentinel"
+    }
+    if (-not (Test-MomDirectoryDestination $Destination "$Name destination")) {
+      [IO.Directory]::CreateDirectory($Destination) | Out-Null
+    }
+    $includeDestination = Join-Path $Destination "include"
+    if (-not (Test-MomDirectoryDestination $includeDestination "$Name include destination")) {
+      [IO.Directory]::CreateDirectory($includeDestination) | Out-Null
+    }
+    Copy-Item -Path (Join-Path $include "*") -Destination $includeDestination -Recurse -Force
+    if ($Name -eq 'CUTLASS') {
+      Get-MomVersionMarker $Destination | Out-Null
+      Set-Content -LiteralPath (Join-Path $Destination ".mom-version") -Value $Sha256 -NoNewline
+    }
+  } finally {
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
+
 function Install-MomCccl {
   param([Parameter(Mandatory = $true)][string]$CudaRoot)
   Test-MomDirectoryDestination $CudaRoot 'CCCL destination' | Out-Null
   if (Test-MomCccl $CudaRoot) { return }
 
-  $tempBase = if ($env:TEMP) { $env:TEMP } else { [IO.Path]::GetTempPath() }
-  $work = Join-Path $tempBase ("mom-cccl-{0}" -f [Guid]::NewGuid().ToString('N'))
-  $archive = Join-Path $work "cccl.zip"
-  $extract = Join-Path $work "extract"
-  $workCreated = $false
-  try {
-    [IO.Directory]::CreateDirectory($work) | Out-Null
-    $workCreated = $true
-    [IO.Directory]::CreateDirectory($extract) | Out-Null
-    Invoke-WebRequest -UseBasicParsing -Uri $MomCcclUrl -OutFile $archive
-    $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
-    if ($actual -ne $MomCcclSha256) {
-      throw "CCCL archive SHA256 mismatch: expected $MomCcclSha256, got $actual"
-    }
-    Expand-Archive -Path $archive -DestinationPath $extract
-    $include = Join-Path $extract "cuda_cccl-windows-x86_64-$MomCcclVersion-archive\include"
-    if (-not (Test-Path (Join-Path $include "cuda\std\cstdint"))) {
-      throw "CCCL archive does not contain include\cuda\std\cstdint"
-    }
-    if (-not (Test-MomDirectoryDestination $CudaRoot 'CCCL destination')) {
-      [IO.Directory]::CreateDirectory($CudaRoot) | Out-Null
-    }
-    $includeDestination = Join-Path $CudaRoot "include"
-    if (-not (Test-MomDirectoryDestination $includeDestination 'CCCL include destination')) {
-      [IO.Directory]::CreateDirectory($includeDestination) | Out-Null
-    }
-    Copy-Item -Path (Join-Path $include "*") -Destination $includeDestination -Recurse -Force
-  } finally {
-    if ($workCreated) {
-      Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
-    }
-  }
+  Install-MomHeaderArchive CCCL $CudaRoot $MomCcclUrl $MomCcclSha256
   Write-Host "Installed NVIDIA CCCL $MomCcclVersion headers."
 }
 
@@ -116,42 +134,6 @@ function Install-MomCutlass {
     return
   }
 
-  $tempBase = if ($env:TEMP) { $env:TEMP } else { [IO.Path]::GetTempPath() }
-  $work = Join-Path $tempBase ("mom-cutlass-{0}" -f [Guid]::NewGuid().ToString('N'))
-  $archive = Join-Path $work "cutlass.tar.gz"
-  $extract = Join-Path $work "extract"
-  $workCreated = $false
-  try {
-    [IO.Directory]::CreateDirectory($work) | Out-Null
-    $workCreated = $true
-    [IO.Directory]::CreateDirectory($extract) | Out-Null
-    Invoke-WebRequest -UseBasicParsing -Uri $MomCutlassUrl -OutFile $archive
-    $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
-    if ($actual -ne $MomCutlassSha256) {
-      throw "CUTLASS archive SHA256 mismatch: expected $MomCutlassSha256, got $actual"
-    }
-    & "$env:SystemRoot\System32\tar.exe" -xf $archive -C $extract `
-      "cutlass-$($MomCutlassVersion.TrimStart('v'))/include"
-    if ($LASTEXITCODE -ne 0) { throw "CUTLASS archive extraction failed: $LASTEXITCODE" }
-    $include = Join-Path $extract "cutlass-$($MomCutlassVersion.TrimStart('v'))\include"
-    if (-not (Test-Path (Join-Path $include "cute\tensor.hpp"))) {
-      throw "CUTLASS archive does not contain include\cute\tensor.hpp"
-    }
-    if (-not (Test-MomDirectoryDestination $Destination 'CUTLASS destination')) {
-      [IO.Directory]::CreateDirectory($Destination) | Out-Null
-    }
-    $includeDestination = Join-Path $Destination "include"
-    if (-not (Test-MomDirectoryDestination $includeDestination 'CUTLASS include destination')) {
-      [IO.Directory]::CreateDirectory($includeDestination) | Out-Null
-    }
-    Copy-Item -Path (Join-Path $include "*") -Destination $includeDestination -Recurse -Force
-    Get-MomVersionMarker $Destination | Out-Null
-    Set-Content -LiteralPath (Join-Path $Destination ".mom-version") `
-      -Value $MomCutlassSha256 -NoNewline
-  } finally {
-    if ($workCreated) {
-      Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
-    }
-  }
+  Install-MomHeaderArchive CUTLASS $Destination $MomCutlassUrl $MomCutlassSha256
   Write-Host "Installed CUTLASS $MomCutlassVersion headers."
 }

@@ -6,7 +6,7 @@ const fs = require("node:fs"), path = require("node:path"), { spawnSync } = requ
 const { createHash } = require("node:crypto");
 const { validateWindowsLlvmSdkConfig, windowsToolEnvironment, vfsFiles } = require("./build-native-windows-controller");
 const { admitSyclSource } = require("./native-sycl-inputs");
-const { hasExactBuildFields, containsBuildPath, buildPathsOverlap, buildFileInputs, fileHash, readBuildBytes, readBuildJson, sourceInputs, verifySourceInputs, nativeBuildJobs } = require("./build-source-inputs");
+const { cmakeCompilerIdentities, hasExactBuildFields, containsBuildPath, buildPathsOverlap, buildFileInputs, fileHash, readBuildBytes, readBuildJson, sourceInputs, verifySourceInputs, nativeBuildJobs } = require("./build-source-inputs");
 const { absolutePath } = require("./build-native-release");
 const { isStaticArchive } = require("./native-audit");
 const { nativeRuntimeLibraries } = require("./native-sdk-runtime");
@@ -210,18 +210,12 @@ function verifyAcppCache(file, plan, source) {
 /** CMake must identify the actual selected Intel driver before its shared linker rules apply.
  * @param {string} build @returns {{c: string, cxx: string}} */
 function verifyIntelCompilerIdentity(build) {
-  const directory = path.join(build, "CMakeFiles"), candidates = fs.readdirSync(directory)
-    .filter(name => /^\d+\.\d+(?:\.\d+)?$/.test(name)).map(name => path.join(directory, name));
-  /** @param {string} language @param {RegExp} identity */
-  const read = (language, identity) => {
-    const file = candidates.map(root => path.join(root, "CMake" + language + "Compiler.cmake")).find(name => fs.existsSync(name));
-    if (!file || fs.statSync(file).size > (1 << 20) || !identity.test(fs.readFileSync(file, "utf8"))) {
-      throw new Error("Windows ACPP CMake did not identify the selected " + language + " driver as IntelLLVM");
-    }
+  /** @param {string} language */
+  const message = language => "Windows ACPP CMake did not identify the selected " + language + " driver as IntelLLVM";
+  return cmakeCompilerIdentities(build, 1 << 20, message, (language, file, text) => {
+    if (!text.includes(`set(CMAKE_${language}_COMPILER_ID "IntelLLVM")`)) { throw new Error(message(language)); }
     return file;
-  };
-  return { c: read("C", /set\(CMAKE_C_COMPILER_ID "IntelLLVM"\)/),
-    cxx: read("CXX", /set\(CMAKE_CXX_COMPILER_ID "IntelLLVM"\)/) };
+  });
 }
 
 /** Bind archive membership and the receipt hash to the same audited compile database.

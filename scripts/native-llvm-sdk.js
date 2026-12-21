@@ -2,7 +2,7 @@
 
 // Shared trust roots for the public Linux and Windows LLVM 21 source SDK producers.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const { createHash } = require("node:crypto"), { fileHash } = require("./build-source-inputs");
+const { createHash } = require("node:crypto"), { containsBuildPath, fileHash, readBuildJson } = require("./build-source-inputs");
 
 const archiveName = "llvm-project-21.1.8.src.tar.xz";
 const archiveSha256 = "4633a23617fa31a3ea51242586ea7fb1da7140e426bd62fc164261fe036aa142";
@@ -156,5 +156,48 @@ function verifyArchiveCatalog(archive) {
   return { members: entries.length, sha256: createHash("sha256").update(entries.join("\n") + "\n").digest("hex") };
 }
 
-module.exports = { archiveName, archiveSha256, tarTool, sourceDirectories, amdgpulibCallsSource, llvmSourceSnapshot, verifyArchiveCatalog,
+/** Each producer verifies the entire path before every bounded File API read.
+ * @param {string} build @param {string} source @param {"linux" | "windows"} platform
+ * @param {(root: string, file: string, kind: "file" | "directory") => void} verifyPath */
+function llvmCmakeModel(build, source, platform, verifyPath) {
+  const windows = platform === "windows", reply = path.join(build, ".cmake/api/v1/reply");
+  verifyPath(build, reply, "directory");
+  /** @param {string} name */
+  function read(name) {
+    const file = path.join(reply, name);
+    verifyPath(build, file, "file");
+    return readBuildJson(file);
+  }
+  /** @param {unknown} name @returns {name is string} */
+  const localName = name => typeof name === "string" && name !== "" && name !== "." && name !== ".." && !name.includes("\\") && path.basename(name) === name;
+  const indexes = fs.readdirSync(reply).filter(name => /^index-[A-Za-z0-9_.-]+\.json$/.test(name));
+  if (indexes.length !== 1) { throw new Error("Missing or ambiguous LLVM 21 CMake File API index"); }
+  if (!indexes[0]) { throw new Error("Missing LLVM 21 CMake File API index"); }
+  const modelName = read(indexes[0])?.reply?.["codemodel-v2"]?.jsonFile;
+  if (!localName(modelName)) { throw new Error(windows ? "LLVM 21 CMake File API omitted its codemodel" : "LLVM 21 File API omitted its codemodel"); }
+  const model = read(modelName), configurations = model?.configurations, refs = configurations?.[0]?.targets;
+  if (!Array.isArray(configurations) || configurations.length !== 1 || !Array.isArray(refs) ||
+      typeof model.paths?.source !== "string" || !path.isAbsolute(model.paths.source) ||
+      typeof model.paths.build !== "string" || !path.isAbsolute(model.paths.build)) {
+    throw new Error(windows ? "LLVM 21 CMake File API has an unexpected configuration set" : "LLVM 21 CMake File API has an unexpected model");
+  }
+  const sourceRoot = fs.realpathSync(source), buildRoot = fs.realpathSync(build),
+    modelSource = path.resolve(model.paths.source), modelBuild = path.resolve(model.paths.build);
+  if (!containsBuildPath(sourceRoot, modelSource) || !containsBuildPath(buildRoot, modelBuild)) {
+    throw new Error("LLVM 21 CMake " + (windows ? "codemodel" : "model") + " escaped its source/build roots");
+  }
+  function* targets() {
+    for (const ref of refs) {
+      if (typeof ref?.id !== "string" || !localName(ref.jsonFile)) {
+        throw new Error(windows ? "Invalid LLVM CMake target reference" : "Invalid LLVM 21 CMake target reference");
+      }
+      const target = /** @type {{name?: string, type?: string, paths?: {source?: string, build?: string}, artifacts?: {path?: string}[], sources?: unknown[]}} */
+        (read(ref.jsonFile));
+      yield { id: ref.id, target };
+    }
+  }
+  return { sourceRoot, buildRoot, modelSource, modelBuild, targets: targets() };
+}
+
+module.exports = { llvmCmakeModel, archiveName, archiveSha256, tarTool, sourceDirectories, amdgpulibCallsSource, llvmSourceSnapshot, verifyArchiveCatalog,
   llvmAmdgpulibCallsCompileOptionsShim, verifyCmakeVersion, commandArguments, verifyLlvmHostCompileFlag };

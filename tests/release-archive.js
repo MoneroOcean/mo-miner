@@ -6,6 +6,7 @@ const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { plainTempDir } = require("./common/temp-dir");
 const test = require("node:test");
 
 test.describe("Release archive contracts", { concurrency: false }, () => {
@@ -148,8 +149,7 @@ test.describe("Release archive contracts", { concurrency: false }, () => {
   }
 
   test("release archive validation enforces the versioned canonical root", { skip: process.platform === "win32" }, (t) => {
-    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-validation-"));
-    t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+    const fixture = plainTempDir(t, "mom-release-validation-");
     const packageDirectory = path.join(fixture, RELEASE_ROOT);
     fs.mkdirSync(packageDirectory);
     fs.writeFileSync(path.join(packageDirectory, "payload.txt"), "fixture payload\n");
@@ -216,8 +216,7 @@ test.describe("Release archive contracts", { concurrency: false }, () => {
   test("Linux release archive validation requires nonempty KawPow sidecars after extraction", {
     skip: process.platform === "win32",
   }, (t) => {
-    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-sidecars-"));
-    t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+    const fixture = plainTempDir(t, "mom-release-sidecars-");
     const packageDirectory = path.join(fixture, RELEASE_ROOT);
     fs.mkdirSync(path.join(packageDirectory, "libs", "dpcpp"), { recursive: true });
     fs.writeFileSync(path.join(packageDirectory, KAWPOW_DEVICE_MEMBER), "fixture kawpow device\n");
@@ -243,8 +242,7 @@ test.describe("Release archive contracts", { concurrency: false }, () => {
   test("Linux release archive validation rejects absolute and escaping hardlinks", {
     skip: process.platform === "win32",
   }, (t) => {
-    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-hardlink-"));
-    t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+    const fixture = plainTempDir(t, "mom-release-hardlink-");
     /** @type {Array<[string, string]>} */
     const cases = [[ "absolute", "/outside" ], [ "escaping", "../outside" ]];
     for (const [ label, target ] of cases) {
@@ -258,8 +256,7 @@ test.describe("Release archive contracts", { concurrency: false }, () => {
 
   test("Linux release archive validation uses its private archive copy", { skip: process.platform === "win32" },
     (t) => {
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-private-copy-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-release-private-copy-");
       const packageDirectory = path.join(fixture, RELEASE_ROOT);
       fs.mkdirSync(packageDirectory);
       fs.writeFileSync(path.join(packageDirectory, "payload.txt"), "fixture payload\n");
@@ -408,8 +405,7 @@ ConvertTo-Json -InputObject $results -Compress
       const source = fs.readFileSync(PACKAGE_SCRIPT, "utf8");
       const boundary = source.indexOf("\nroot=");
       assert.notEqual(boundary, -1, "version selection boundary is missing");
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-ref-version-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-release-ref-version-");
       fs.copyFileSync(path.join(repo, "package.json"), path.join(fixture, "package.json"));
       const script = source.slice(0, boundary) + '\nprintf "%s\\n" "$version"\n';
       const packageVersion = require(path.join(repo, "package.json")).version;
@@ -590,8 +586,7 @@ ConvertTo-Json -InputObject $results -Compress
       line.includes('"$libs_dir/oneapi/mom.node"') && line.includes('"$libs_dir/mom.node"'));
     assert.ok(packagingLine, "compatibility mom.node packaging command is missing");
 
-    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-archive-"));
-    t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+    const fixture = plainTempDir(t, "mom-release-archive-");
     const libs = path.join(fixture, "libs");
     const oneapi = path.join(libs, "oneapi");
     const sourceNode = path.join(oneapi, "mom.node");
@@ -642,8 +637,7 @@ ConvertTo-Json -InputObject $results -Compress
     for (const entry of autoDetectCases) {
       test(`Linux release launcher vendor autodetection: ${entry.name}`, { skip: process.platform === "win32" },
         (t) => {
-          const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-autodetect-"));
-          t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+          const fixture = plainTempDir(t, "mom-release-autodetect-");
           const sysfs = path.join(fixture, "pci");
           fs.mkdirSync(sysfs);
           for (const [ index, [ vendor, device ]] of entry.devices.entries()) {
@@ -677,8 +671,7 @@ ConvertTo-Json -InputObject $results -Compress
     test("Linux release launcher honors the documented OpenCL device type", {
       skip: process.platform === "win32",
     }, (t) => {
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-launcher-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-release-launcher-");
       const launcher = path.join(fixture, "mom");
       const executable = path.join(fixture, "mom-bin");
       fs.mkdirSync(path.join(fixture, "libs", "dpcpp-opencl"), { recursive: true });
@@ -716,8 +709,7 @@ ConvertTo-Json -InputObject $results -Compress
     test("Linux release launcher keeps an explicit addon with its runtime cohort", {
       skip: process.platform === "win32",
     }, (t) => {
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-runtime-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-release-runtime-");
       const launcher = path.join(fixture, "mom");
       const executable = path.join(fixture, "mom-bin");
       fs.mkdirSync(path.join(fixture, "libs", "dpcpp"), { recursive: true });
@@ -890,8 +882,7 @@ ConvertTo-Json -InputObject $results -Compress
   test("Linux combined archive preserves an existing output before publication", {
     skip: process.platform === "win32",
   }, (t) => {
-    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-release-packager-"));
-    t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+    const fixture = plainTempDir(t, "mom-release-packager-");
     const script = path.join(fixture, "scripts", "package-linux-combined.sh");
     const buildRoot = path.join(fixture, "build", "lin", "Release");
     const archive = path.join(fixture, "published.tgz");
@@ -1045,8 +1036,7 @@ ConvertTo-Json -InputObject $results -Compress
     const end = source.indexOf("\n}\n\ncopy_oneapi_opencl_runtime()", start);
     assert.notEqual(start, -1, "runtime normalization function is missing");
     assert.notEqual(end, -1, "runtime normalization function boundary is missing");
-    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom runtime-isolation-"));
-    t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+    const fixture = plainTempDir(t, "mom runtime-isolation-");
     const libs = path.join(fixture, "package", "libs");
     const runtime = path.join(libs, "dpcpp");
     const nested = path.join(runtime, "hipSYCL", "ext", "llvm", "bin");

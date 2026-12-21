@@ -18,11 +18,18 @@ function makeWritable(file) {
 }
 
 /** Create a private temporary directory removed when test `t` finishes.
- * @param {import("node:test").TestContext} t @param {string} prefix @returns {string} */
-function tempDir(t, prefix) {
+ * @param {import("node:test").TestContext} t @param {string} prefix @param {boolean} [restorePermissions] */
+function tempDir(t, prefix, restorePermissions = true) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => { makeWritable(root); fs.rmSync(root, { recursive: true, force: true }); });
+  t.after(() => {
+    if (restorePermissions) { makeWritable(root); }
+    fs.rmSync(root, { recursive: true, force: true });
+  });
   return root;
 }
 
-module.exports = { tempDir };
+/** Plain fixtures may contain external hard links. Unlink them without chmod.
+ * @param {import("node:test").TestContext} t @param {string} prefix */
+function plainTempDir(t, prefix) { return tempDir(t, prefix, false); }
+
+module.exports = { plainTempDir, tempDir };

@@ -44,17 +44,24 @@ function linuxObjectIncludeRoots(args, source, output) {
   return [ ...roots ];
 }
 
-/** Output-local generated headers are explicit cache inputs; the source itself is staged by the cache helper. */
-/** @param {string} source @param {string} output */
-function linuxGeneratedCompileInputs(source, output) {
-  const name = path.basename(source), files = [];
-  if (name === "services.cpp") { files.push(path.join(output, "app-resources.inc")); }
-  if (name === "tls.cpp") { files.push(path.join(output, "tls-roots.inc")); }
-  if (name === "gpu-dispatch.cpp" || name === "gpu-forwards.cpp") { files.push(path.join(output, "gpu-table.h")); }
-  if (name === "nvidia-metadata.cpp") { files.push(path.join(output, "nvml", "nvml.h")); }
-  if (name === "cuda-images.cpp") { files.push(path.join(output, "cuda-images.inc")); }
-  if (name === "main.cpp") { files.push(path.join(output, "mom-jit-cache-tag.h")); }
+/** Output-local headers are explicit inputs; the source itself is staged by the cache helper. */
+/** @param {string} name @param {string} output */
+function controllerGeneratedInputs(name, output) {
+  const files = [];
+  if (name === "services") { files.push(path.join(output, "app-resources.inc")); }
+  if (name === "tls") { files.push(path.join(output, "tls-roots.inc")); }
+  if (name === "gpu-dispatch" || name === "gpu-forwards") { files.push(path.join(output, "gpu-table.h")); }
+  if (name === "cuda-images") { files.push(path.join(output, "cuda-images.inc")); }
+  if (name === "main") { files.push(path.join(output, "mom-jit-cache-tag.h")); }
   return files.filter(file => fs.existsSync(file));
+}
+
+/** Only Linux stages the NVML header under the output root.
+ * @param {string} source @param {string} output */
+function linuxGeneratedCompileInputs(source, output) {
+  const name = path.basename(source);
+  if (name === "nvidia-metadata.cpp") { return [ path.join(output, "nvml", "nvml.h") ].filter(file => fs.existsSync(file)); }
+  return name.endsWith(".cpp") ? controllerGeneratedInputs(name.slice(0, -4), output) : [];
 }
 
 /** Like run(), make inherited AOT test controls inert; compile batches also drop the AOT build-input selectors. */
@@ -911,7 +918,7 @@ async function main() {
   console.log(`Native module/TCP/TLS${cpuCore ? "/CPU-core" : ""} parity passed; full controller, process workers, SYCL and Windows remain unqualified.`);
 }
 
-module.exports = { nvmlMetadataInput, controllerEntry, run, nativeApplicationGpu, nativeGpuLinkArgs, nativeApplicationLinkPlan, nativeApplicationInputs, nativeApplicationLinkCacheInputs, nativeApplicationBuildInputs, nativeComgrLinkInputs,
+module.exports = { controllerGeneratedInputs, nvmlMetadataInput, controllerEntry, run, nativeApplicationGpu, nativeGpuLinkArgs, nativeApplicationLinkPlan, nativeApplicationInputs, nativeApplicationLinkCacheInputs, nativeApplicationBuildInputs, nativeComgrLinkInputs,
   nativeApplicationCudaImages, verifyCudaImageReceiptInputs, flushLinuxObjectBatch,
   linuxCompileEnvironment };
 if (require.main === module) {
