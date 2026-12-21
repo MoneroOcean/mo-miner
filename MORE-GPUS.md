@@ -159,16 +159,13 @@ in the last column.
 |                         | 2080 Ti    | 87.18 TH/s (87%)    | BZMiner                           |
 |                         | 3060       | 40.59 TH/s          | pending                           |
 |                         | 4060 Ti    | 80.50 TH/s (127%)   | BZMiner                           |
-| `hoohash` / HTN         | W6800      | 2.80 MH/s           | pending                           |
-|                         | 7800 XT    | 2.43 MH/s           | pending                           |
-|                         | 7900 XT    | 4.10 MH/s           | pending                           |
-|                         | 9070 XT    | 3.28 MH/s           | pending                           |
-|                         | 1080 Ti    | 2.95 MH/s           | pending                           |
-|                         | V100       | 8.59 MH/s           | pending                           |
-|                         | 2060 SUPER | 3.16 MH/s           | pending                           |
-|                         | 2080 Ti    | 6.11 MH/s           | pending                           |
-|                         | 3060       | 2.20 MH/s           | pending                           |
-|                         | 4060 Ti    | 3.76 MH/s           | pending                           |
+| `hoohash` / HTN         | W6800      | 21.90 MH/s (23%)    | compute bound; cost over benefit  |
+|                         | 7800 XT    | 18.73 MH/s (855%)   | hoo_gpu                           |
+|                         | 1080 Ti    | 5.19 MH/s (140%)    | hoo_gpu                           |
+|                         | V100       | 29.48 MH/s (129%)   | hoo_gpu                           |
+|                         | 2060 SUPER | 12.99 MH/s (197%)   | hoo_gpu                           |
+|                         | 3060       | 13.08 MH/s (132%)   | hoo_gpu                           |
+|                         | 4060 Ti    | 23.62 MH/s          | cost over benefit                 |
 | `octopus` / CFX         | W6800      | 42.40 MH/s (80%)    | lolMiner; cost over benefit       |
 |                         | 7800 XT    | 64.99 MH/s (86%)    | memory bound                      |
 |                         | 1080 Ti    | 22.42 MH/s (74%)    | Rigel; cost over benefit          |

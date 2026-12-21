@@ -279,6 +279,14 @@ test.describe("Native addon contracts", { concurrency: false }, () => {
     });
   }
 
+  // No pause here: a first job on the native CPU backend must not reach SYCL through any first-job route (program
+  // options, C29 device checks), or the CPU-only Windows addon dies on the missing DLL instead of rejecting the job.
+  for (const algo of [ "hoohash", "etchash", "kawpow", "autolykos2", "cn/gpu", "c29" ]) {
+    test(`native worker rejects a first ${algo} job on the CPU backend without SYCL`, { timeout: 5000 }, async () => {
+      assert.match(await firstNativeError([ "test", { algo, blob_hex: "00".repeat(80), dev: "cpu" }]), /Unsupported algo/);
+    });
+  }
+
   test("native worker lifecycle neither hangs idle nor exits before completion", () => {
     const load = `const core = require(${JSON.stringify(addonPath)}); const noop = () => undefined;`;
     const idle = childProcess.spawnSync(

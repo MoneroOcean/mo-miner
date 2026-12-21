@@ -1,7 +1,7 @@
 // Host-only fixture for source-extracted nested SYCL readbacks.
 // The compiler-policy test writes entry.inc from production code and builds this file twice:
 // once with the local MomSyclHostTransferGuard and once without it.  MOM_NESTED_ROUTE=1 selects
-// HooHash's Result owner; MOM_NESTED_ROUTE=2 selects BeamHash3's diagnostic vector owner.
+// HooHash's Result or test digest owner; MOM_NESTED_ROUTE=2 selects BeamHash3's diagnostic vector owner.
 
 #include <cstddef>
 #include <cstdint>
@@ -89,14 +89,13 @@ inline void sycl_wait_and_throw(sycl::event event, const sycl::device&) { event.
 // guard is detected by ownership state, not by stack poisoning or sanitizer heuristics.
 struct Result {
   std::uint32_t offset = 0;
-  std::uint8_t hash[32]{};
 
   ~Result() {
     if (control.pending_destination == &offset) control.owner_alive = false;
   }
 };
 
-// The test replaces only BeamHash3's std::vector type with this tracked owner.
+// The test replaces only the std::vector type of HooHash's digests and BeamHash3's counts with this tracked owner.
 template <typename T> class TrackedVector {
   std::unique_ptr<T[]> storage_;
   std::size_t size_;
@@ -111,11 +110,14 @@ public:
   std::size_t size() const { return size_; }
 };
 
+constexpr unsigned CHECK_NONCES = 4, HASH_LEN = 32;
 struct HooState {
   sycl::queue queue;
   sycl::device device;
   std::uint32_t result_storage = 0;
   std::uint32_t* result = &result_storage;
+  std::uint8_t digest_storage[CHECK_NONCES * HASH_LEN]{};
+  std::uint8_t* digests = digest_storage;
 };
 
 constexpr unsigned NBUCKETS = 8;

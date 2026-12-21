@@ -594,11 +594,20 @@ function kernelWorkerEnv(algo, gpu, key, backend, env, platform = process.platfo
   if (gpu === "intel" && dpcppCompilerKeys.has(key)) {
     // Full-ReBAR allocations still fail safely if they exceed physical VRAM.
     result["UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS"] = env["UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS"] || "1";
-    if (intelUncompressedAlgos.has(algo) && platform === "win32") {
-      result["MOM_INTEL_UNCOMPRESSED"] = env["MOM_INTEL_UNCOMPRESSED"] || "1";
-    } else if (intelUncompressedAlgos.has(algo) && env["RenderCompressedBuffersEnabled"] === undefined) {
-      result["NEOReadDebugKeys"] = "1";
-      result["RenderCompressedBuffersEnabled"] = "0";
+    if (intelUncompressedAlgos.has(algo)) {
+      if (platform === "win32") {
+        result["MOM_INTEL_UNCOMPRESSED"] = env["MOM_INTEL_UNCOMPRESSED"] || "1";
+      } else if (env["RenderCompressedBuffersEnabled"] === undefined) {
+        result["NEOReadDebugKeys"] = "1";
+        result["RenderCompressedBuffersEnabled"] = "0";
+      }
+    }
+    // Arc A770 (Alchemist) has no FP64 units. HooHash's filter keeps FP64 only for each nonlinear term's argument, and
+    // the Linux compute runtime emulates it in integer code when NEO_FP64_EMULATION=1 (a release variable). Emulated
+    // operations matched host math on 2^20 arguments; the worker's device test still checks the filter at start. Only
+    // this worker gets the variable: with FP64 reported, Alchemist would lose the tuning that detects it by its lack.
+    if (algo === "hoohash" && platform !== "win32" && env["NEO_FP64_EMULATION"] === undefined) {
+      result["NEO_FP64_EMULATION"] = "1";
     }
   }
   if (key === "dpcpp-opencl") {

@@ -95,10 +95,10 @@ means the reference was measured on that OS only. `-` means not measured, and `U
 |                         | A770    | 93.79 TH/s (93%)    | 89.00 TH/s (89%)    | tensor limit (Linux)           |
 |                         | 5060 Ti | 94.93 TH/s (106%)   | 94.95 TH/s (104%)   | BZMiner                        |
 |                         | 9060 XT | 72.41 TH/s (101%)   | 72.45 TH/s (102%)   | BZMiner                        |
-| `hoohash` / HTN         | B580    | 3.97 MH/s (99%)     | 3.93 MH/s (98%)     | compute limit (Linux)          |
-|                         | A770    | Unsupported         | -                   | No FP64                        |
-|                         | 5060 Ti | 4.06 MH/s (234%)    | 3.86 MH/s (219%)    | hoo_gpu (Linux)                |
-|                         | 9060 XT | 2.90 MH/s (195%)    | 2.81 MH/s (188%)    | hoo_gpu_amd (Linux)            |
+| `hoohash` / HTN         | B580    | 11.13 MH/s (24%)    | 10.48 MH/s (23%)    | compute bound (Linux)          |
+|                         | A770    | 7.01 MH/s           | -                   | pending                        |
+|                         | 5060 Ti | 28.23 MH/s (1627%)  | 28.03 MH/s (1615%)  | hoo_gpu (Linux)                |
+|                         | 9060 XT | 13.09 MH/s (880%)   | 12.29 MH/s (826%)   | hoo_gpu_amd (Linux)            |
 | `octopus` / CFX         | B580    | 47.43 MH/s (86%)    | 44.62 MH/s (81%)    | memory bound (Linux)           |
 |                         | A770    | 20.35 MH/s (91%)    | -                   | memory bound                   |
 |                         | 5060 Ti | 50.27 MH/s (97%)    | 49.35 MH/s (96%)    | lolMiner; live batch           |

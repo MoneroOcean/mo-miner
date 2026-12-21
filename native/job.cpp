@@ -31,15 +31,17 @@ void Core::prepare(const Message& first) {
   const auto dev = first.values.find("dev");
   if (algo == first.values.end() || dev == first.values.end() || !gpu_algos.contains(algo->second)) return;
   // Any call below delay-loads the optional Windows SYCL DLL, which CPU-only addons lack: a failed
-  // delay load is not a C++ exception, so jobs that need neither setting must not reach it.
+  // delay load is not a C++ exception, so jobs that need neither setting must not reach it. Nor
+  // must a job without a SYCL device: "cpu" selects the native CPU backend, as in set_job().
+  const std::string dev_name = dev->second.substr(0, dev->second.find('*'));
+  if (dev_name == "cpu") return;
   const SyclCompileOptions options = sycl_compile_options_for(algo->second);
   const bool strict_checks = algo->second == "c29"; // the only kernel with a strict device check
   if (options == SyclCompileOptions::none && !strict_checks) return;
   try {
     // Tests and benchmarks fail on device states that only slow mining down (see sycl/lib.h).
     if (strict_checks) sycl_set_strict_device_checks(first.name != "job");
-    if (options != SyclCompileOptions::none)
-      sycl_set_compile_options(algo->second, dev->second.substr(0, dev->second.find('*')));
+    if (options != SyclCompileOptions::none) sycl_set_compile_options(algo->second, dev_name);
   } catch (...) {
     // The job itself reports an unusable device or missing GPU runtime.
   }

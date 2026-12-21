@@ -225,9 +225,7 @@ template <bool Portable> static void dispatch(State& state, const uint8_t* input
 }
 #endif
 #elif defined(MOM_MATRIX_FIXTURE)
-struct FloatPair {
-  float hi, lo;
-};
+static constexpr size_t PHASED_TABLE = 4096 + 16;
 struct MatrixState {
   sycl::queue queue;
   int device = 0;
@@ -235,7 +233,7 @@ struct MatrixState {
   uint8_t matrix_seed[32]{};
 #if MOM_MATRIX_HOO
   double canonical_matrix[4096]{}, matrix[4096]{};
-  FloatPair normal[4096 * 16]{};
+  uint64_t scaled[PHASED_TABLE]{};
 #else
   uint8_t matrix[4096]{};
 #endif

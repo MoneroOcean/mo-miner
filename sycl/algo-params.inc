@@ -214,6 +214,18 @@ static const char* progpow_compile_options(const sycl::device& device) {
   return nullptr;
 }
 
+// HooHash's register cap by architecture (nvidia-features.h). An explicit SYCL_PROGRAM_COMPILE_OPTIONS wins, and
+// the AdaptiveCpp worker passes the driver no options.
+static const char* hoohash_compile_options(const sycl::device& device) {
+#if defined(MOM_SYCL_HAS_CUDA)
+  if (!std::getenv("SYCL_PROGRAM_COMPILE_OPTIONS"))
+    return mom::nvidia::hoohash_tuning(mom::nvidia::compute_capability(device)).jit_options;
+#else
+  (void)device;
+#endif
+  return nullptr;
+}
+
 // Publish the program build options of the algorithm a worker is about to run. DPC++ reads them
 // once, at the process's first program build, so the worker's first job decides. The native core
 // calls this on the loop thread before the compute thread starts; compute threads never write the
@@ -228,6 +240,7 @@ void sycl_set_compile_options(const std::string& algo, const std::string& dev_st
     case SyclCompileOptions::autolykos2: options = std::getenv("MOM_AUTOLYKOS2_COMPILE_OPTIONS"); break;
     case SyclCompileOptions::cnGpu: options = cn_gpu_compile_options(get_dev(dev_str)); break;
     case SyclCompileOptions::alchemistLargeGrf: options = alchemist_large_grf_options(get_dev(dev_str)); break;
+    case SyclCompileOptions::hoohash: options = hoohash_compile_options(get_dev(dev_str)); break;
     case SyclCompileOptions::none: return;
     }
     mom_set_compile_options_env(options);

@@ -427,7 +427,7 @@ test.describe("Native DPC++ source build boundary", () => {
 test.describe("Native oneAPI mixed frontend admission", () => {
   const upstream = path.resolve("/build/dpcpp/bin/clang++"), vendor = path.resolve("/vendor/oneapi/bin/icpx");
   const mixedSources = [ "sycl/beamhash3/beamhash3.cpp", "sycl/c29/c29.cpp", "sycl/c30/c30.cpp", "sycl/etchash/etchash.cpp",
-    "sycl/fishhash/fishhash.cpp",
+    "sycl/fishhash/fishhash.cpp", "sycl/hoohash/hoohash.cpp",
     "sycl/kawpow/kawpow.cpp", "sycl/nexapow/nexapow.cpp", "sycl/nexapow/validation.cpp", "sycl/octopus/octopus.cpp", "sycl/pearlhash/pearlhash.cpp",
     "sycl/walahash/walahash.cpp",
     "sycl/xelishashv3/xelishashv3.cpp", "sycl/zelhash/zelhash.cpp" ];

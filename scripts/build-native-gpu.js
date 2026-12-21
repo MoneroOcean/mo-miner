@@ -15,7 +15,7 @@ const { compileNativeObjects } = require("./native-object-cache");
 
 const oneapiMixedFrontendSources = Object.freeze([
   "sycl/beamhash3/beamhash3.cpp", "sycl/c29/c29.cpp", "sycl/c30/c30.cpp", "sycl/etchash/etchash.cpp",
-  "sycl/fishhash/fishhash.cpp",
+  "sycl/fishhash/fishhash.cpp", "sycl/hoohash/hoohash.cpp",
   "sycl/kawpow/kawpow.cpp", "sycl/nexapow/nexapow.cpp", "sycl/nexapow/validation.cpp", "sycl/octopus/octopus.cpp", pearlhashSource,
   "sycl/walahash/walahash.cpp",
   "sycl/xelishashv3/xelishashv3.cpp", "sycl/zelhash/zelhash.cpp",
@@ -35,6 +35,8 @@ const oneapiCompilerEnv = "MOM_AOT_ONEAPI_CXX";
  * frontend, so the release fell back to scalar search there (7.97 against 15.79 MH/s); its
  * BMG-G21 kernels also run 4.7% faster with Intel's (13.45 -> 14.08 MH/s).
  * WalaHash runs 8.5% faster on BMG-G21 with Intel's frontend (585.6 -> 635.5 MH/s).
+ * HooHash's nonce digest (BLAKE3 of the 80-byte header) differs on all of 1024 DG2 nonces
+ * with the nightly frontend, and with or without FP64 emulation.
  * @param {NodeJS.ProcessEnv} env @param {string} profile */
 function oneapiCompilerPath(env, profile) {
   const value = env[oneapiCompilerEnv];

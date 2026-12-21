@@ -271,13 +271,11 @@ static unsigned fishhash_intensity(const sycl::device& dev) {
 
 // Bound HooHash dispatch latency while amortizing Windows submission overhead.
 static unsigned hoohash_intensity(const sycl::device& dev) {
-  if (!dev.has(sycl::aspect::fp64) || !mom_has_usm_device(dev)) return 0;
+  if (!(dev.has(sycl::aspect::fp64) || mom_is_linux_alchemist(dev)) || !mom_has_usm_device(dev)) return 0;
   const unsigned override = parse_pow_intensity_override(1, "MOM_HOOHASH_INTENSITY");
   if (override) return override;
-  // Each batch pays about 5 ms of fixed cost, which the current kernel no longer hides: on Linux 262144 nonces
-  // measured RTX 5060 Ti 3.68 -> 4.06 MH/s, RX 9060 XT 2.51 -> 2.89 and Arc B580 3.23 -> 3.79 against 65536, in
-  // 65-91 ms batches, and the RTX 5060 Ti on Windows 3.71 -> 3.86 against the former 114688. Larger batches add at
-  // most 5% (B580 524288: 3.92) at twice the job-switch latency.
+  // A job change loses the batch in flight. A launch's fixed cost measured below 1 ms on Linux, so two and four times
+  // the batch gain 2-3% on the bench and lose it to stale work unless jobs are more than about 1 s apart.
   return 262144;
 }
 
