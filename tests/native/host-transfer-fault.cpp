@@ -264,6 +264,7 @@ struct RunReport {
   std::array<std::uint32_t, 5> overflow_counts{};
   std::array<std::uint32_t, 5> flat_counts{};
   std::uint32_t zero_root_count = 0;
+  std::uint32_t parent_misses = 0;
 };
 static unsigned converted;
 struct Lifecycle {
@@ -275,6 +276,8 @@ struct ZHashSpec {
 };
 struct ZHashLayout {
   static constexpr std::size_t max_candidate_roots = 4;
+  static constexpr bool parent_bin_records = false;
+  static constexpr unsigned result_counts = 6;
 };
 namespace mom_equihash {
 template <typename Spec>
@@ -381,6 +384,7 @@ struct RunReport {
   SessionStatus status = SessionStatus::complete;
   std::string error;
   uint32_t zero_root_count = 3;
+  uint32_t parent_misses = 0;
   std::array<uint32_t, 5> overflow_counts{};
   std::array<uint32_t, 5> flat_counts{};
 };
@@ -399,6 +403,8 @@ struct NestedSession {
   };
   struct Layout {
     static constexpr unsigned max_candidate_roots = 512;
+    static constexpr bool parent_bin_records = false;
+    static constexpr unsigned result_counts = 6;
   };
   static constexpr unsigned fast_candidate_roots =
       Layout::max_candidate_roots < 256 ? Layout::max_candidate_roots : 256;
@@ -410,6 +416,8 @@ struct NestedSession {
   uint32_t device_counts[6]{}, device_leaves[6]{};
   uint8_t device_valid[3]{};
   uint32_t* flat_counts_ = device_counts;
+  uint32_t* parent_misses_ = nullptr;
+  bool admit_parents(RunReport&) const { return true; }
   alignas(uint32_t) std::array<uint8_t, sizeof(FastReadback)> device_packet_{};
   uint32_t* result_counts_storage_ = reinterpret_cast<uint32_t*>(device_packet_.data());
   uint32_t* recovered_leaves_ = device_leaves;

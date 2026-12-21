@@ -42,8 +42,9 @@ struct ZHashBucketLayout {
 // Initial and later rounds can tune their bucket geometry independently. This lets a backend
 // reduce collision work without truncating the arena or changing the portable layout.
 // TileSlots selects a tile size for both bucket layouts; the default keeps each layout's default_zhash_tile_slots.
+// ParentBins stores rounds one and two as parent-bin records (mom_equihash::ParentBinRecord, see Round1Record).
 template <unsigned SlotsPerBucket, unsigned LaterSlotsPerBucket = SlotsPerBucket, unsigned LaterBucketBits = 12,
-          unsigned InitialBucketBits = 12, unsigned TileSlots = ~0u>
+          unsigned InitialBucketBits = 12, unsigned TileSlots = ~0u, bool ParentBins = false>
 struct ZHashArenaLayout : ZHashBucketLayout<InitialBucketBits, SlotsPerBucket,
                                             TileSlots == ~0u ? default_zhash_tile_slots(SlotsPerBucket) : TileSlots> {
   using InitialLayout = ZHashBucketLayout<InitialBucketBits, SlotsPerBucket,
@@ -53,19 +54,38 @@ struct ZHashArenaLayout : ZHashBucketLayout<InitialBucketBits, SlotsPerBucket,
   static constexpr unsigned max_candidate_roots = 8192;
 
   using Level0Record = mom_equihash::PackedBucketLevel0Record<ZHashSpec, InitialLayout::local_bits>;
-  using Round1Record =
+  // Parent-bin records keep the parents' bucket and bin (or its low bits) instead of two slots: round one in one
+  // 16-byte head instead of a head and a tail, round two in 12 bytes instead of 16. Their last field keeps the bits of
+  // the level-zero head (20 on HIP, 21 on Intel), so precision is that of the slot records. Bits of the parent bin
+  // kept (Round1Record::tag_bits, Round2Record::tag_bits): HIP 12 and 4 (5 with 13-bit later rounds), Intel 11 and 3.
+  // The recovery finds the parent pairs again (Session::recover), and a header whose pairs it cannot all resolve
+  // uniquely is solved again on DefaultZHashArenaLayout's slot records.
+  static constexpr bool parent_bin_records = ParentBins;
+  static_assert(!ParentBins || (mom_equihash::compact_zhash_records && Level0Record::compact_selection_head),
+                "parent-bin records read the bin from the level-zero head");
+  static constexpr unsigned final_field_bits =
+      Level0Record::compact_selection_head ? 128 - (InitialLayout::local_bits + 4 * ZHashSpec::collision_bits)
+                                           : ZHashSpec::collision_bits;
+  using Round1Record = std::conditional_t<
+      ParentBins,
+      mom_equihash::ParentBinRecord<ZHashSpec, 5, InitialLayout::local_bits, final_field_bits,
+                                    InitialLayout::bucket_bits, InitialLayout::local_bits, 4>,
       mom_equihash::PackedBucketCollisionRecord<ZHashSpec, 5, InitialLayout::local_bits, InitialLayout::bucket_bits,
-                                                InitialLayout::bucket_slot_capacity>;
-  using Round2Record =
+                                                InitialLayout::bucket_slot_capacity>>;
+  using Round2Record = std::conditional_t<
+      ParentBins,
+      mom_equihash::ParentBinRecord<ZHashSpec, 4, LaterLayout::local_bits, final_field_bits,
+                                    InitialLayout::bucket_bits, InitialLayout::local_bits, 3>,
       mom_equihash::PackedBucketCollisionRecord<ZHashSpec, 4, LaterLayout::local_bits, InitialLayout::bucket_bits,
-                                                InitialLayout::bucket_slot_capacity>;
+                                                InitialLayout::bucket_slot_capacity>>;
   using Round3Record =
       mom_equihash::PackedBucketCollisionRecord<ZHashSpec, 3, LaterLayout::local_bits, LaterLayout::bucket_bits,
                                                 LaterLayout::bucket_slot_capacity>;
-  // HIP and Intel's untiled (Alchemist) layouts keep only the left parent of the last round's records (8 instead of
-  // 12 bytes; see LeftParentRecord): Arc A770 round 4 4.41 -> 3.78 ms and the root scan 1.61 -> 1.19 ms per solve.
-  // Battlemage's tiled layout was not measured with it and keeps the full record.
-#if defined(MOM_SYCL_HAS_HIP)
+  // HIP, AdaptiveCpp CUDA and Intel's untiled (Alchemist) layouts keep only the left parent of the last round's
+  // records (8 instead of 12 or 16 bytes; see LeftParentRecord): Arc A770 round 4 4.41 -> 3.78 ms and the root scan
+  // 1.61 -> 1.19 ms per solve; RTX 5060 Ti round 4 3.15 -> 3.05 ms and the root scan 1.40 -> 0.98 ms (19.73 -> 19.30 ms
+  // per solve, same proofs). Battlemage's tiled layout was not measured with it and keeps the full record.
+#if defined(MOM_SYCL_HAS_HIP) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   static constexpr bool resolves_right_parents = true;
 #elif defined(MOM_ZHASH_INTEL_LATE_BUCKETS) && !defined(MOM_SYCL_HAS_CUDA)
   static constexpr bool resolves_right_parents = TileSlots == ~0u;
@@ -75,7 +95,7 @@ struct ZHashArenaLayout : ZHashBucketLayout<InitialBucketBits, SlotsPerBucket,
   using Round4Record = std::conditional_t<
       resolves_right_parents,
       mom_equihash::LeftParentRecord<ZHashSpec, LaterLayout::local_bits, LaterLayout::bucket_bits,
-                                     LaterLayout::bucket_slot_capacity>,
+                                     LaterLayout::bucket_slot_capacity, 2>,
       std::conditional_t<mom_equihash::compact_zhash_records,
                          mom_equihash::PackedBucketCollisionRecord<ZHashSpec, 2, LaterLayout::local_bits,
                                                                    LaterLayout::bucket_bits,
@@ -94,6 +114,24 @@ struct ZHashArenaLayout : ZHashBucketLayout<InitialBucketBits, SlotsPerBucket,
   static constexpr std::size_t recovered_valid_bytes = max_candidate_roots;
   static constexpr std::size_t resolved_parent_bytes =
       resolves_right_parents ? max_candidate_roots * 2 * sizeof(std::uint32_t) : 0;
+  // AdaptiveCpp CUDA's flat schedule writes round-one heads only and rebuilds the tails of the records its candidates
+  // name (Session::head_only_round1); this holds those references.
+#ifdef MOM_SYCL_ADAPTIVECPP_CUDA
+  static constexpr bool head_only_round1 = true;
+#else
+  static constexpr bool head_only_round1 = false;
+#endif
+  static constexpr std::size_t round1_ref_bytes =
+      head_only_round1 ? max_candidate_roots * (ZHashSpec::proof_indices / 2) * sizeof(std::uint32_t) : 0;
+  static_assert(!(ParentBins && head_only_round1));
+  // Parent-bin recovery: each candidate's 8 round-two, 16 round-one and 32 level-zero references.
+  static constexpr std::size_t parent_ref_bytes =
+      ParentBins ? max_candidate_roots * (ZHashSpec::proof_indices / 4 + ZHashSpec::proof_indices / 2 +
+                                          ZHashSpec::proof_indices) * sizeof(std::uint32_t)
+                 : 0;
+  // The result packet's counts: five overflow counts, the zero-root count, and with parent-bin records the records
+  // whose parent pair the recovery did not resolve uniquely.
+  static constexpr unsigned result_counts = ParentBins ? 7 : 6;
   static constexpr std::size_t verified_field_bytes =
       max_candidate_roots * ZHashSpec::proof_indices * ZHashSpec::rounds * sizeof(std::uint32_t);
   static constexpr std::size_t local_memory_bytes = InitialLayout::local_memory_bytes > LaterLayout::local_memory_bytes
@@ -109,12 +147,13 @@ struct ZHashArenaLayout : ZHashBucketLayout<InitialBucketBits, SlotsPerBucket,
       sizeof(std::uint32_t);
   static constexpr std::size_t counter_bytes =
       ((ZHashSpec::header_length + 7u) & ~std::size_t{7}) + 8u * sizeof(std::uint64_t) +
-      11u * sizeof(std::uint32_t); // five output/overflow counts and zero-root count
+      (5u + result_counts) * sizeof(std::uint32_t); // five flat counts and the result packet's counts
 
   // This is the exact sum of requested device allocations, excluding allocator/runtime metadata.
   static constexpr std::size_t device_bytes = provenance_bytes + bucket_counts_bytes + candidate_root_bytes +
                                               recovered_leaf_bytes + recovered_valid_bytes + verified_field_bytes +
-                                              resolved_parent_bytes + counter_bytes;
+                                              resolved_parent_bytes + round1_ref_bytes + parent_ref_bytes +
+                                              counter_bytes;
 
   static constexpr std::size_t logical_row_count = ZHashSpec::row_count;
 
@@ -124,7 +163,8 @@ struct ZHashArenaLayout : ZHashBucketLayout<InitialBucketBits, SlotsPerBucket,
   }
   static constexpr bool holds_logical_rows() { return InitialLayout::slot_count >= logical_row_count; }
   static_assert(is_valid(), "ZHash layout has incompatible local bucket geometry");
-  static_assert(sizeof(Level0Record) == 20 && sizeof(Round1Record) <= 20 && sizeof(Round2Record) == 16,
+  static_assert(sizeof(Level0Record) == 20 && sizeof(Round1Record) == (ParentBins ? 16 : 20) &&
+                    sizeof(Round2Record) == (ParentBins ? 12 : 16),
                 "ZHash packed record ABI changed; update the footprint contract");
   static_assert(sizeof(Round3Record) == (mom_equihash::compact_zhash_records ? 12 : 16) &&
                     sizeof(Round4Record) == (resolves_right_parents ? 8 : sizeof(Round3Record)),
@@ -147,10 +187,23 @@ using DefaultZHashArenaLayout = ZHashArenaLayout<4672, 5632, 13, 13>;
 // 70.9 against 66.7). Alchemist's rounds read tiled arenas slower (probe: -20..-60 % on the round skeletons) and
 // keep the contiguous form above.
 using TiledZHashArenaLayout = ZHashArenaLayout<4480, 5632, 13, 13, 128>;
+#if !defined(MOM_SYCL_HAS_CUDA)
+#define MOM_ZHASH_HAS_PARENT_BINS 1
+// The same arenas with parent-bin records in rounds one and two (ZHashArenaLayout::parent_bin_records).
+using ParentBinZHashArenaLayout = ZHashArenaLayout<4472, 5624, 13, 13, ~0u, true>;
+using ParentBinTiledZHashArenaLayout = ZHashArenaLayout<4480, 5632, 13, 13, 128, true>;
+#endif
 #elif defined(MOM_SYCL_HAS_HIP)
 // Offset adjacent bucket heads within a page instead of repeating a strongly aligned stride.
 using FastZHashArenaLayout = ZHashArenaLayout<8720>;
 using DefaultZHashArenaLayout = ZHashArenaLayout<9216>;
+// mom::amd::prefers_zhash_13bit_later_rounds: rounds 2-4 on 13-bit buckets of 4472 slots (33 MB more arena), so the
+// cached later rounds scan in two partitions instead of four (Session::later_partitions).
+using WideLaterZHashArenaLayout = ZHashArenaLayout<8720, 4472, 13, 12>;
+#define MOM_ZHASH_HAS_PARENT_BINS 1
+// The same arenas with parent-bin records in rounds one and two (ZHashArenaLayout::parent_bin_records).
+using ParentBinZHashArenaLayout = ZHashArenaLayout<8720, 8720, 12, 12, ~0u, true>;
+using ParentBinWideLaterZHashArenaLayout = ZHashArenaLayout<8720, 4472, 13, 12, ~0u, true>;
 #else
 using FastZHashArenaLayout = ZHashArenaLayout<8704>;
 using DefaultZHashArenaLayout = ZHashArenaLayout<9216>;
@@ -221,6 +274,12 @@ public:
     zero_root_count_ = zero_root_count;
     stage_ = 6;
     return true;
+  }
+
+  // After root recovery: parent-bin records that did not resolve to one parent pair make the attempt incomplete.
+  bool parents_resolved(const std::uint32_t misses) {
+    if (!running() || stage_ != 6) return false;
+    return misses == 0 || fail_capacity(misses);
   }
 
   // Publish the proof outcome without overwriting a terminal overflow or device failure.

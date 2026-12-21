@@ -103,6 +103,9 @@ using ActiveRound4 = ActiveRound0;
 using ActiveRound5 = ActiveRound0;
 using ActiveRound6 = ActiveRound0;
 constexpr std::size_t count_stride = 4;
+struct ActiveArena {};
+template <typename> constexpr bool compact = false;
+constexpr std::uint32_t compact_raw_roots = 1, compact_packed_capacity = 1;
 
 static void owner_scope() {
   sycl::queue queue;
@@ -116,7 +119,7 @@ static void owner_scope() {
     Result result_storage{};
     Result* result = &result_storage;
   } state{queue, {}};
-  std::uint32_t device_status[2]{ROUTE == 3 ? 1u : 0u, 0};
+  std::uint32_t device_status[4]{ROUTE == 3 ? 1u : 0u, 0, 0, 0};
   std::uint32_t* overflow_ = device_status;
   std::uint32_t device_counts[count_stride]{1, 1, 1, 1};
   std::array<std::uint32_t*, 7> counts_{};

@@ -211,10 +211,51 @@ build_run zhash-core "$root/tests/native/zhash-core.cpp"
 build_run zhash-core-hip -DMOM_SYCL_HAS_HIP "$root/tests/native/zhash-core.cpp"
 build_run zhash-session "$root/tests/native/zhash-session.cpp"
 build_run zhash-session-hip -DMOM_SYCL_HAS_HIP "$root/tests/native/zhash-session.cpp"
+build_run zhash-session-acpp-cuda -DMOM_SYCL_ADAPTIVECPP -DMOM_SYCL_ADAPTIVECPP_CUDA \
+  "$root/tests/native/zhash-session.cpp"
 build_run zhash-core-intel -DMOM_SYCL_INTEL_LAYOUT -DMOM_ZHASH_INTEL_LATE_BUCKETS \
   "$root/tests/native/zhash-core.cpp"
 build_run zhash-session-intel -D__INTEL_LLVM_COMPILER -DMOM_ZHASH_INTEL_LATE_BUCKETS \
   "$root/tests/native/zhash-session.cpp"
+# ZHash's parent-bin records: bit budgets, pack/unpack and the recovery against slot records, on host work-groups with
+# the test-defined SYCL subset (an empty SYCL header).
+zhash_bins=zhash-parent-bins
+mkdir -p "$out/$zhash_bins/sycl"
+printf '%s\n' '// Test-only: host-sycl.h defines the SYCL subset.' > "$out/$zhash_bins/sycl/sycl.hpp"
+build_run "$zhash_bins-hip" -std=c++20 -pthread -Wno-unknown-pragmas -DMOM_SYCL_HAS_HIP -I "$out/$zhash_bins" \
+  "$root/tests/native/zhash-parent-bins.cpp"
+build_run "$zhash_bins-intel" -std=c++20 -pthread -Wno-unknown-pragmas -DMOM_SYCL_INTEL_LAYOUT \
+  -DMOM_ZHASH_INTEL_LATE_BUCKETS -I "$out/$zhash_bins" "$root/tests/native/zhash-parent-bins.cpp"
+# ZHash's AdaptiveCpp CUDA partition plans: Session's plan, dispatch and admission members run the production rounds
+# on host work-groups. The test defines the SYCL subset it uses, so its SYCL header stays empty.
+zhash_plans=zhash-partition
+mkdir -p "$out/$zhash_plans/sycl"
+printf '%s\n' '// Test-only: zhash-partition.cpp defines the SYCL subset it uses.' > "$out/$zhash_plans/sycl/sycl.hpp"
+extract_cpp "$zhash_plans/solution.inc" sycl/zhash/session.h 'struct Solution {'
+extract_cpp "$zhash_plans/run_report.inc" sycl/zhash/session.h 'struct RunReport {'
+extract_cpp "$zhash_plans/plan.inc" sycl/zhash/session.h '  enum class CudaPartitionPlan {'
+for declaration in solution run_report plan; do printf ';\n' >> "$out/$zhash_plans/$declaration.inc"; done
+extract_cpp "$zhash_plans/members.inc" sycl/zhash/session.h \
+  '  static constexpr CudaPartitionPlan cuda_partition_plan(' '  static constexpr std::size_t cached_local_bytes(' \
+  '  static constexpr unsigned cached_partitions(' '  sycl::event submit_split_round(' \
+  '  sycl::event submit_later_round(' '  sycl::event submit_zero_root_round(' '  bool admit(RunReport& report) {' \
+  '  bool admit_parents(RunReport& report) {' '  RunReport& capacity_report('
+set_profile_flags acpp-cuda
+build_run "$zhash_plans-acpp-cuda" -std=c++20 -pthread -Wno-unknown-pragmas "${profile_flags[@]}" \
+  -I "$out/$zhash_plans" "$root/tests/native/zhash-partition.cpp"
+# Equihash 192,7's CUDA bin ranges of the AdaptiveCpp CUDA build: Session's ranged rounds run on host work-groups
+# against the flat rounds, with the same test-defined SYCL subset.
+equihash_ranges=equihash192-7-ranges
+mkdir -p "$out/$equihash_ranges/sycl"
+cp "$out/$zhash_plans/sycl/sycl.hpp" "$out/$equihash_ranges/sycl/sycl.hpp"
+extract_cpp "$equihash_ranges/staged_arena.inc" sycl/equihash192-7/layout.h 'struct StagedArenaLayout {'
+extract_cpp "$equihash_ranges/launch_layout.inc" sycl/equihash192-7/layout.h 'struct LaunchLayout : Layout {'
+for declaration in staged_arena launch_layout; do printf ';\n' >> "$out/$equihash_ranges/$declaration.inc"; done
+extract_cpp "$equihash_ranges/members.inc" sycl/equihash192-7/session.h \
+  '  static constexpr bool cuda_ranges_sm(' '  static constexpr bool cuda_wide_ranges_sm(' \
+  '  static constexpr unsigned cuda_range_partitions('
+build_run "$equihash_ranges-acpp-cuda" -std=c++20 -pthread -Wno-unknown-pragmas "${profile_flags[@]}" \
+  -I "$out/$equihash_ranges" "$root/tests/native/equihash192-7-ranges.cpp"
 extract_cpp local_memory_fits.inc sycl/lib-internal.h 'inline bool sycl_local_memory_fits('
 extract_cpp equihash192-7-layout.inc sycl/equihash192-7/layout.h 'struct BucketLayout {'
 printf ';\n' >> "$out/equihash192-7-layout.inc"
@@ -235,6 +276,10 @@ build_run equihash192-7-core-intel -D__INTEL_LLVM_COMPILER \
   "$root/tests/native/equihash192-7-core.cpp"
 build_run equihash192-7-core-intel-unbranded -DMOM_SYCL_INTEL_LAYOUT \
   "$root/tests/native/equihash192-7-core.cpp"
+build_run equihash192-7-compact-hip -I "$root" -DMOM_SYCL_HAS_HIP \
+  "$root/tests/native/equihash192_7_compact.cpp"
+build_run equihash192-7-compact-intel -I "$root" -DMOM_SYCL_INTEL_LAYOUT \
+  "$root/tests/native/equihash192_7_compact.cpp"
 build_run zhash-session-intel-unbranded -DMOM_SYCL_INTEL_LAYOUT -DMOM_ZHASH_INTEL_LATE_BUCKETS \
   "$root/tests/native/zhash-session.cpp"
 build_run equihash192-7-core-spir -D__SYCL_DEVICE_ONLY__ -D__SPIR__ \

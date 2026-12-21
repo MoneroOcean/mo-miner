@@ -109,26 +109,20 @@ in the last column.
 |                         | 2080 Ti    | 28.61 Sol/s (33%)   | lolMiner                          |
 |                         | 3060       | 37.73 Sol/s (88%)   | lolMiner                          |
 |                         | 4060 Ti    | 54.18 Sol/s (91%)   | lolMiner                          |
-| `equihash192_7` / ZCL   | W6800      | 21.79 I/s           | pending                           |
-|                         | 7800 XT    | 27.01 I/s (85%)     | lolMiner                          |
-|                         | 7900 XT    | 40.83 I/s (82%)     | lolMiner                          |
-|                         | 9070 XT    | 39.76 I/s (83%)     | lolMiner                          |
-|                         | 1080 Ti    | 9.23 I/s            | pending                           |
-|                         | V100       | 18.68 I/s           | pending                           |
-|                         | 2060 SUPER | 13.42 I/s           | pending                           |
-|                         | 2080 Ti    | 22.37 I/s           | pending                           |
-|                         | 3060       | 11.87 I/s           | pending                           |
-|                         | 4060 Ti    | 20.11 I/s           | pending                           |
-| `zhash` / BTG           | W6800      | 74.49 Sol/s         | pending                           |
-|                         | 7800 XT    | 95.20 Sol/s (86%)   | lolMiner                          |
-|                         | 7900 XT    | 141.20 Sol/s (88%)  | lolMiner                          |
-|                         | 9070 XT    | 157.94 Sol/s (90%)  | lolMiner                          |
-|                         | 1080 Ti    | 46.11 Sol/s (61%)   | lolMiner                          |
-|                         | V100       | 71.18 Sol/s (84%)   | lolMiner                          |
-|                         | 2060 SUPER | 44.60 Sol/s (105%)  | lolMiner                          |
-|                         | 2080 Ti    | 77.02 Sol/s (88%)   | lolMiner                          |
-|                         | 3060       | 37.89 Sol/s (97%)   | lolMiner                          |
-|                         | 4060 Ti    | 60.62 Sol/s (96%)   | lolMiner                          |
+| `equihash192_7` / ZCL   | W6800      | 27.28 I/s (100%)    | lolMiner                          |
+|                         | 7800 XT    | 35.66 I/s (103%)    | lolMiner                          |
+|                         | 1080 Ti    | 14.99 I/s (58%)     | miniZ; cost over benefit          |
+|                         | V100       | 24.11 I/s (86%)     | miniZ; cost over benefit          |
+|                         | 2060 SUPER | 12.95 I/s (57%)     | miniZ; cost over benefit          |
+|                         | 3060       | 12.67 I/s (65%)     | miniZ; cost over benefit          |
+|                         | 4060 Ti    | 22.92 I/s (87%)     | miniZ; cost over benefit          |
+| `zhash` / BTG           | W6800      | 86.27 Sol/s (101%)  | lolMiner                          |
+|                         | 7800 XT    | 109.37 Sol/s (96%)  | lolMiner; cost over benefit       |
+|                         | 1080 Ti    | 51.99 Sol/s (57%)   | miniZ; cost over benefit          |
+|                         | V100       | 93.42 Sol/s (109%)  | lolMiner                          |
+|                         | 2060 SUPER | 49.91 Sol/s (117%)  | lolMiner                          |
+|                         | 3060       | 36.37 Sol/s (101%)  | lolMiner                          |
+|                         | 4060 Ti    | 70.49 Sol/s (109%)  | lolMiner                          |
 | `autolykos2` / ERG / MO | W6800      | 92.34 MH/s (106%)   | BZMiner                           |
 |                         | 7800 XT    | 101.87 MH/s (77%)   | BZMiner                           |
 |                         | 7900 XT    | 153.66 MH/s (91%)   | BZMiner                           |

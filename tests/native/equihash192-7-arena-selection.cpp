@@ -22,6 +22,7 @@ using std::chrono::duration;
 struct ProductionArena {};
 struct RetryArena {};
 struct HybridArena {};
+struct TiledHybridArena {};
 struct Spec {
   static constexpr unsigned header_length = 1;
 };
@@ -45,18 +46,23 @@ static void require(bool value, const char* message) {
 
 template <typename Arena = ProductionArena> struct Session {
   Queue queue_;
-  bool level_zero_ = false;
+  bool level_zero_ = false, tiled_ = false;
   int cuda_arena_ = -1;
   std::vector<int> calls;
-  double elapsed[3]{1, .9, 1};
+  double elapsed[4]{1, .9, 1, 1};
   int fault_call = -1, second_fault_call = -1, fault_kind = 0, proof_call = -1;
+  int overflows = 0; // the first calls overflow their bucket arena
   bool count_mismatch = false, empty_proofs = false;
   template <typename Layout, bool CacheInput>
   std::vector<Solution> run_layout(const std::uint8_t (&)[Spec::header_length]) {
     static_assert(!CacheInput, "fixture exercises the CUDA uncached path");
-    const int layout = std::is_same_v<Layout, RetryArena> ? 1 : std::is_same_v<Layout, HybridArena> ? 2 : 0;
+    const int layout = std::is_same_v<Layout, RetryArena>         ? 1
+                       : std::is_same_v<Layout, HybridArena>      ? 2
+                       : std::is_same_v<Layout, TiledHybridArena> ? 3
+                                                                  : 0;
     calls.push_back(layout);
     fixture_clock::seconds += elapsed[layout];
+    if (static_cast<int>(calls.size()) <= overflows) throw BucketArenaOverflow();
     if (static_cast<int>(calls.size()) == fault_call || static_cast<int>(calls.size()) == second_fault_call) {
       if (fault_kind == 0) throw BucketArenaOverflow();
       throw std::runtime_error(fault_kind == 1 ? "GPU runtime fault" : "root capacity fault");
@@ -201,6 +207,28 @@ static void run_checks() {
   priority.run_with_cache<false>(header);
   expect_calls(priority, {2});
   clear_environment();
+  // Level Zero steps down one layout per bucket overflow: Hybrid (Battlemage's tiled one, where compiled), Retry, full.
+  for (bool tiled : {false, true}) {
+    std::vector<int> chain{2, 1, 0};
+#ifdef MOM_EQUIHASH192_7_TILED_ARENA
+    if (tiled) chain[0] = 3;
+#endif
+    for (std::size_t overflows = 0; overflows <= chain.size(); ++overflows) {
+      Session<> level_zero;
+      level_zero.queue_.device.cuda = false;
+      level_zero.level_zero_ = true;
+      level_zero.tiled_ = tiled;
+      level_zero.overflows = static_cast<int>(overflows);
+      if (overflows == chain.size()) {
+        expect_error(level_zero, "bucket overflow");
+        require(level_zero.calls == chain, "exhausted Level Zero chain");
+      } else {
+        level_zero.run_with_cache<false>(header);
+        require(level_zero.calls == std::vector<int>(chain.begin(), chain.begin() + overflows + 1),
+                "Level Zero fallback order");
+      }
+    }
+  }
   Session<RetryArena> retry_session;
   retry_session.run_with_cache<false>(header);
   require(retry_session.calls == std::vector<int>{1}, "non-production session calibrated");

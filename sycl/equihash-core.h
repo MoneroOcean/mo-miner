@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 #include "blake2b.h"
 
@@ -245,55 +246,140 @@ inline std::uint32_t load_collision_right(const PackedCollisionRecord<Spec, Fiel
                      FieldCount * Spec::collision_bits + Spec::parent_ref_bits, Spec::parent_ref_bits);
 }
 
-// The last collision round's output on HIP keeps its local key, trailing field, parent bucket and LEFT parent slot in
-// eight bytes instead of twelve. Its only reader is the zero-root scan (2^25 records per solve); the right parent of
-// the few root records is found again after the scan (submit_resolve_right_parents) by redoing the collision of the
-// left parent with each record of its bucket.
-template <typename Spec, unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots>
-struct alignas(8) LeftParentRecord {
-  static constexpr unsigned field_count = 2;
+// A root candidate's two halves must not share a parent (each half's absolute left and right parent references).
+constexpr bool root_parents_distinct(const std::uint32_t a_left, const std::uint32_t a_right,
+                                     const std::uint32_t b_left, const std::uint32_t b_right) {
+  return a_left != b_left && a_left != b_right && a_right != b_left && a_right != b_right;
+}
+
+// A collision round's output that keeps its local key, remaining fields, parent bucket and LEFT parent slot only.
+// FieldCount 2 is the last round (eight bytes instead of twelve), read by the zero-root scan, 2^25 records per solve;
+// FieldCount 3 the round before it (twelve bytes instead of sixteen), read by the last round. The right parent of the
+// few records behind a root candidate is found again after the scan (submit_resolve_right_parents) by redoing the
+// collision of the left parent with each later record of its bucket and bin, one level at a time.
+template <typename Spec, unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots, unsigned FieldCount>
+struct alignas(FieldCount == 2 ? 8 : 4) LeftParentRecord {
+  static constexpr unsigned field_count = FieldCount;
   static constexpr unsigned local_bits = LocalBits;
   static constexpr unsigned parent_bucket_bits = ParentBucketBits, parent_slot_bits = bits_for_capacity(ParentSlots);
-  static constexpr unsigned parent_bit = LocalBits + Spec::collision_bits;
+  static constexpr unsigned parent_bit = LocalBits + (FieldCount - 1) * Spec::collision_bits;
   static constexpr unsigned bit_count = parent_bit + ParentBucketBits + parent_slot_bits;
-  static constexpr unsigned word_count = 2;
+  static constexpr unsigned word_count = (bit_count + 31) / 32;
   static constexpr bool compact_trailing_field = false, left_parent_only = true;
-  static_assert(bit_count <= 64);
   std::uint32_t words[word_count];
 };
 
-template <typename Spec, unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots>
-inline void store_bucket_collision(LeftParentRecord<Spec, LocalBits, ParentBucketBits, ParentSlots>& record,
-                                   const std::uint32_t fields[2], const std::uint32_t parent_bucket,
-                                   const std::uint32_t left_slot, const std::uint32_t) {
-  using Record = LeftParentRecord<Spec, LocalBits, ParentBucketBits, ParentSlots>;
-  record.words[0] = record.words[1] = 0;
-  packed_store(record.words, 2, 0, LocalBits, fields[0]);
-  packed_store(record.words, 2, LocalBits, Spec::collision_bits, fields[1]);
-  packed_store(record.words, 2, Record::parent_bit, ParentBucketBits, parent_bucket);
-  packed_store(record.words, 2, Record::parent_bit + ParentBucketBits, Record::parent_slot_bits, left_slot);
+// `Shape` is LeftParentRecord's remaining parameter list.
+template <typename Spec, unsigned... Shape>
+inline void store_bucket_collision(LeftParentRecord<Spec, Shape...>& record, const std::uint32_t* const fields,
+                                   const std::uint32_t parent_bucket, const std::uint32_t left_slot,
+                                   const std::uint32_t) {
+  using Record = LeftParentRecord<Spec, Shape...>;
+  for (unsigned i = 0; i < Record::word_count; ++i) record.words[i] = 0;
+  packed_store(record.words, Record::word_count, 0, Record::local_bits, fields[0]);
+  for (unsigned i = 1; i < Record::field_count; ++i)
+    packed_store(record.words, Record::word_count, Record::local_bits + (i - 1) * Spec::collision_bits,
+                 Spec::collision_bits, fields[i]);
+  packed_store(record.words, Record::word_count, Record::parent_bit, Record::parent_bucket_bits, parent_bucket);
+  packed_store(record.words, Record::word_count, Record::parent_bit + Record::parent_bucket_bits,
+               Record::parent_slot_bits, left_slot);
 }
 
-template <typename Spec, unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots>
-inline std::uint32_t
-load_bucket_collision_field(const LeftParentRecord<Spec, LocalBits, ParentBucketBits, ParentSlots>& record,
-                            const std::uint32_t bucket, const unsigned field) {
-  if (field == 0) return (bucket << LocalBits) | packed_load(record.words, 2, 0, LocalBits);
-  return packed_load(record.words, 2, LocalBits, Spec::collision_bits);
+template <typename Spec, unsigned... Shape>
+inline std::uint32_t load_bucket_collision_field(const LeftParentRecord<Spec, Shape...>& record,
+                                                 const std::uint32_t bucket, const unsigned field) {
+  using Record = LeftParentRecord<Spec, Shape...>;
+  if (field == 0)
+    return (bucket << Record::local_bits) | packed_load(record.words, Record::word_count, 0, Record::local_bits);
+  return packed_load(record.words, Record::word_count, Record::local_bits + (field - 1) * Spec::collision_bits,
+                     Spec::collision_bits);
 }
 
 // Parent bucket and left slot of a LeftParentRecord.
-template <typename Spec, unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots>
-inline std::uint32_t
-load_left_parent_bucket(const LeftParentRecord<Spec, LocalBits, ParentBucketBits, ParentSlots>& record) {
-  return packed_load(record.words, 2, LeftParentRecord<Spec, LocalBits, ParentBucketBits, ParentSlots>::parent_bit,
-                     ParentBucketBits);
+template <typename Spec, unsigned... Shape>
+inline std::uint32_t load_left_parent_bucket(const LeftParentRecord<Spec, Shape...>& record) {
+  using Record = LeftParentRecord<Spec, Shape...>;
+  return packed_load(record.words, Record::word_count, Record::parent_bit, Record::parent_bucket_bits);
 }
-template <typename Spec, unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots>
-inline std::uint32_t
-load_left_parent_slot(const LeftParentRecord<Spec, LocalBits, ParentBucketBits, ParentSlots>& record) {
-  using Record = LeftParentRecord<Spec, LocalBits, ParentBucketBits, ParentSlots>;
-  return packed_load(record.words, 2, Record::parent_bit + ParentBucketBits, Record::parent_slot_bits);
+template <typename Spec, unsigned... Shape>
+inline std::uint32_t load_left_parent_slot(const LeftParentRecord<Spec, Shape...>& record) {
+  using Record = LeftParentRecord<Spec, Shape...>;
+  return packed_load(record.words, Record::word_count, Record::parent_bit + Record::parent_bucket_bits,
+                     Record::parent_slot_bits);
+}
+
+// A collision record that keeps its parents' bucket and bin, or the bin's low tag_bits, instead of two parent slots.
+// From bit 0: the local key (LocalBits), the remaining fields with the last one FinalBits wide (the bits that the
+// level-zero head retains; no more precision than the slot records), the parent bucket, then the tag in whatever is
+// left of Words words, at most the whole parent bin (ParentLocalBits). The parents are a pair of the parent bucket
+// whose bins share the tag and whose collision reproduces the record; submit_resolve_parent_bins finds it again.
+// ZHash rounds one and two on HIP and Intel: 16- and 12-byte records instead of 20 and 16.
+template <typename Spec, unsigned FieldCount, unsigned LocalBits, unsigned FinalBits, unsigned ParentBucketBits,
+          unsigned ParentLocalBits, unsigned Words>
+struct alignas(Words % 4 == 0 ? 16 : Words % 2 == 0 ? 8 : 4) ParentBinRecord {
+  static_assert(FieldCount >= 2 && FinalBits <= Spec::collision_bits);
+  static constexpr unsigned field_count = FieldCount, local_bits = LocalBits, final_bits = FinalBits;
+  static constexpr unsigned parent_bucket_bits = ParentBucketBits, parent_local_bits = ParentLocalBits;
+  static constexpr unsigned parent_bit = LocalBits + (FieldCount - 2) * Spec::collision_bits + FinalBits;
+  static_assert(parent_bit + ParentBucketBits <= 32 * Words, "the record cannot hold its fields and parent bucket");
+  static constexpr unsigned spare_bits = 32 * Words - parent_bit - ParentBucketBits;
+  static constexpr unsigned tag_bits = spare_bits < ParentLocalBits ? spare_bits : ParentLocalBits;
+  static constexpr unsigned word_count = Words;
+  // Zero remainders are pruned as for the slot records, and no field is shortened beyond FinalBits.
+  static constexpr bool compact_trailing_field = false;
+  std::uint32_t words[Words];
+};
+
+template <typename Record> struct KeepsParentBin {
+  static constexpr bool value = false;
+};
+template <typename Spec, unsigned... Shape> struct KeepsParentBin<ParentBinRecord<Spec, Shape...>> {
+  static constexpr bool value = true;
+};
+template <typename Record> inline constexpr bool keeps_parent_bin = KeepsParentBin<Record>::value;
+
+// Pack a collision's fields with its parents' bucket and the low tag_bits of their shared bin.
+template <typename Spec, unsigned... Shape>
+inline void store_parent_bin_record(ParentBinRecord<Spec, Shape...>& record, const std::uint32_t* const fields,
+                                    const std::uint32_t parent_bucket, const std::uint32_t parent_bin) {
+  using Record = ParentBinRecord<Spec, Shape...>;
+  for (unsigned i = 0; i < Record::word_count; ++i) record.words[i] = 0;
+  packed_store(record.words, Record::word_count, 0, Record::local_bits, fields[0]);
+  for (unsigned i = 1; i + 1 < Record::field_count; ++i)
+    packed_store(record.words, Record::word_count, Record::local_bits + (i - 1) * Spec::collision_bits,
+                 Spec::collision_bits, fields[i]);
+  packed_store(record.words, Record::word_count, Record::parent_bit - Record::final_bits, Record::final_bits,
+               fields[Record::field_count - 1]);
+  packed_store(record.words, Record::word_count, Record::parent_bit, Record::parent_bucket_bits, parent_bucket);
+  if constexpr (Record::tag_bits != 0)
+    packed_store(record.words, Record::word_count, Record::parent_bit + Record::parent_bucket_bits, Record::tag_bits,
+                 parent_bin);
+}
+
+// Field `field`; field 0 is rebuilt from the record's bucket and its local key.
+template <typename Spec, unsigned... Shape>
+inline std::uint32_t load_bucket_collision_field(const ParentBinRecord<Spec, Shape...>& record,
+                                                 const std::uint32_t bucket, const unsigned field) {
+  using Record = ParentBinRecord<Spec, Shape...>;
+  if (field == 0) return (bucket << Record::local_bits) | packed_load(record.words, Record::word_count, 0, Record::local_bits);
+  if (field + 1 == Record::field_count)
+    return packed_load(record.words, Record::word_count, Record::parent_bit - Record::final_bits, Record::final_bits);
+  return packed_load(record.words, Record::word_count, Record::local_bits + (field - 1) * Spec::collision_bits,
+                     Spec::collision_bits);
+}
+
+template <typename Spec, unsigned... Shape>
+inline std::uint32_t load_parent_bin_bucket(const ParentBinRecord<Spec, Shape...>& record) {
+  using Record = ParentBinRecord<Spec, Shape...>;
+  return packed_load(record.words, Record::word_count, Record::parent_bit, Record::parent_bucket_bits);
+}
+
+template <typename Spec, unsigned... Shape>
+inline std::uint32_t load_parent_bin_tag(const ParentBinRecord<Spec, Shape...>& record) {
+  using Record = ParentBinRecord<Spec, Shape...>;
+  if constexpr (Record::tag_bits == 0) return 0;
+  else return packed_load(record.words, Record::word_count, Record::parent_bit + Record::parent_bucket_bits,
+                          Record::tag_bits);
 }
 
 template <typename Spec, unsigned FieldCount, unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots>
@@ -602,15 +688,21 @@ inline void decode_indices(const std::uint8_t solution[Spec::solution_length],
 }
 
 // Pack already validated leaf indices into fixed-width big-endian minimal-solution bits.
+template <unsigned ProofIndices, unsigned IndexBits, unsigned SolutionLength>
+inline void encode_indices(const std::uint32_t indices[ProofIndices], std::uint8_t solution[SolutionLength]) {
+  static_assert(ProofIndices * IndexBits == SolutionLength * 8);
+  for (unsigned i = 0; i < SolutionLength; ++i) { solution[i] = 0; }
+  for (unsigned i = 0; i < ProofIndices; ++i)
+    for (unsigned bit = 0; bit < IndexBits; ++bit) {
+      const unsigned p = i * IndexBits + bit;
+      solution[p / 8] |= static_cast<std::uint8_t>(((indices[i] >> (IndexBits - bit - 1)) & 1u) << (7 - p % 8));
+    }
+}
+
 template <typename Spec>
 inline void encode_indices(const std::uint32_t indices[Spec::proof_indices],
                            std::uint8_t solution[Spec::solution_length]) {
-  for (unsigned i = 0; i < Spec::solution_length; ++i) { solution[i] = 0; }
-  for (unsigned i = 0; i < Spec::proof_indices; ++i)
-    for (unsigned bit = 0; bit < Spec::index_bits; ++bit) {
-      const unsigned p = i * Spec::index_bits + bit;
-      solution[p / 8] |= static_cast<std::uint8_t>(((indices[i] >> (Spec::index_bits - bit - 1)) & 1u) << (7 - p % 8));
-    }
+  encode_indices<Spec::proof_indices, Spec::index_bits, Spec::solution_length>(indices, solution);
 }
 
 template <typename Spec>
@@ -646,5 +738,89 @@ inline bool verify_solution(const std::uint8_t header[Spec::header_length],
   Node<Spec> root{};
   return verify_subtree<Spec>(leaves, 0, Spec::k, root) && root.fields[0] == 0;
 }
+
+// Two-slot speculative solve scheduler shared by Equihash-family miners (ZHash, Equihash 192,7,
+// BeamHash III): consumes the prediction queued on the previous call when its header matches,
+// submits the predicted next header, and retires the current slot while the card stays busy.
+// FixedNonceOffset == 0 scans Zcash's 32-byte nonce window (bytes 108..HeaderLength-8 LE); a
+// positive FixedNonceOffset reads/writes an 8-byte counter at that fixed offset.
+template <std::size_t HeaderLength, std::size_t FixedNonceOffset = 0, bool BigEndian = false> class QueuedSolves {
+public:
+  static std::uint64_t read_u64(const std::uint8_t* const p) {
+    std::uint64_t value = 0;
+    if constexpr (BigEndian) {
+      for (unsigned i = 0; i < 8; ++i) value = (value << 8) | p[i];
+    } else {
+      for (unsigned i = 0; i < 8; ++i) value |= static_cast<std::uint64_t>(p[i]) << (8 * i);
+    }
+    return value;
+  }
+
+  static void write_u64(std::uint8_t* const p, const std::uint64_t value) {
+    for (unsigned i = 0; i < 8; ++i) p[i] = static_cast<std::uint8_t>(value >> (8 * (BigEndian ? 7u - i : i)));
+  }
+
+  template <typename Session, typename HeaderArg, typename Rerun>
+  auto run(Session& session, const HeaderArg& header, const std::uint64_t nonce, Rerun&& rerun) {
+    int current = session.queued_slot(header);
+    if (current < 0) {
+      if (session.slot_busy(0) && session.slot_busy(1)) {
+        session.drop_solve(0);
+        session.drop_solve(1);
+      }
+      current = session.slot_busy(0) ? 1 : 0;
+      session.queue_solve(current, header);
+    }
+    const int next = current ^ 1;
+    session.drop_solve(next); // a stale prediction ahead of this header in the queue
+    std::uint8_t predicted[HeaderLength];
+    if (predict_next(header, nonce, predicted)) session.queue_solve(next, predicted);
+    auto report = session.take_solve(current);
+    if (!report.needs_rerun) return report;
+    session.drop_solve(next); // both slots idle: the synchronous path owns the arenas again
+    return rerun(header);
+  }
+
+private:
+  std::uint8_t previous_header_[HeaderLength]{};
+  std::uint64_t previous_nonce_ = 0;
+  bool have_previous_ = false;
+
+  bool predict_next(const std::uint8_t* const header, const std::uint64_t nonce,
+                    std::uint8_t (&predicted)[HeaderLength]) {
+    int at = -1;
+    std::uint64_t step = 1;
+    if constexpr (FixedNonceOffset > 0) {
+      at = static_cast<int>(FixedNonceOffset);
+      if (have_previous_ && std::memcmp(previous_header_, header, FixedNonceOffset) == 0 &&
+          std::memcmp(previous_header_ + FixedNonceOffset + 8, header + FixedNonceOffset + 8,
+                      HeaderLength - FixedNonceOffset - 8) == 0 &&
+          nonce != previous_nonce_) {
+        step = nonce - previous_nonce_;
+      }
+    } else {
+      constexpr unsigned first = 108, last = HeaderLength - 8;
+      for (unsigned offset = first; offset <= last; ++offset) {
+        if (read_u64(header + offset) != nonce) continue;
+        if (at < 0) at = static_cast<int>(offset);
+        // Prefer the offset at which only the counter changed since the previous call.
+        if (have_previous_ && read_u64(previous_header_ + offset) == previous_nonce_ &&
+            std::memcmp(previous_header_, header, offset) == 0 &&
+            std::memcmp(previous_header_ + offset + 8, header + offset + 8, HeaderLength - offset - 8) == 0) {
+          at = static_cast<int>(offset);
+          if (nonce != previous_nonce_) step = nonce - previous_nonce_;
+          break;
+        }
+      }
+    }
+    std::memcpy(previous_header_, header, sizeof(previous_header_));
+    previous_nonce_ = nonce;
+    have_previous_ = true;
+    if (at < 0) return false;
+    std::memcpy(predicted, header, sizeof(predicted));
+    write_u64(predicted + at, nonce + step);
+    return true;
+  }
+};
 
 } // namespace mom_equihash

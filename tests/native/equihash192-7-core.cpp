@@ -46,6 +46,80 @@ bool test_bucket_collision_round_trip() {
   return true;
 }
 
+// Left-parent records (the queued solves' last two rounds on HIP and Linux Alchemist) keep every field, the parent
+// bucket and the left slot of the full record.
+template <unsigned FieldCount, unsigned LocalBits, unsigned ParentBucketBits, unsigned ParentSlots, unsigned Bytes>
+bool test_left_parent_round_trip() {
+  using Spec = mom_equihash::Equihash192_7;
+  using Record = mom_equihash::LeftParentRecord<Spec, LocalBits, ParentBucketBits, ParentSlots, FieldCount>;
+  static_assert(sizeof(Record) == Bytes && Record::left_parent_only);
+  for (unsigned high = 0; high < 2; ++high) {
+    const std::uint32_t output_bucket = high ? (1u << (24 - LocalBits)) - 1u : 0u;
+    const std::uint32_t parent_bucket = high ? (1u << ParentBucketBits) - 1u : 0u;
+    const std::uint32_t left_slot = high ? ParentSlots - 2u : 0u;
+    std::uint32_t fields[FieldCount] = {};
+    fields[0] = (output_bucket << LocalBits) | (high ? (1u << LocalBits) - 1u : 0u);
+    for (unsigned i = 1; i < FieldCount; ++i) fields[i] = ((0x13579bu * i) ^ (high ? 0xffffffu : 0u)) & 0xffffffu;
+    Record record{}, dirty;
+    for (std::uint32_t& word : dirty.words) word = ~0u;
+    mom_equihash::store_bucket_collision(record, fields, parent_bucket, left_slot, ParentSlots - 1u);
+    // The resolver compares whole words: they must depend on nothing but the fields and the left parent.
+    mom_equihash::store_bucket_collision(dirty, fields, parent_bucket, left_slot, high ? ParentSlots - 1u : 1u);
+    for (unsigned i = 0; i < Record::word_count; ++i)
+      if (dirty.words[i] != record.words[i]) return false;
+    for (unsigned i = 0; i < FieldCount; ++i)
+      if (mom_equihash::load_bucket_collision_field(record, output_bucket, i) != fields[i]) return false;
+    if (mom_equihash::load_left_parent_bucket(record) != parent_bucket ||
+        mom_equihash::load_left_parent_slot(record) != left_slot)
+      return false;
+  }
+  return true;
+}
+
+// Every pair of last-round records over five parents of one bucket, as root candidates: the left-parent records'
+// rule (the scan's left-parent check, then root_parents_distinct on the resolved right parents) must accept exactly
+// the candidates the full records accept, and must drop duplicate-provenance candidates that the scan lets through.
+bool test_left_parent_root_rule() {
+  using Spec = mom_equihash::Equihash192_7;
+  constexpr unsigned slots = 9232, bucket = 4095, parents = 5;
+  using Full = mom_equihash::PackedBucketCollisionRecord<Spec, 2, 10, 12, slots>;
+  using Left = mom_equihash::LeftParentRecord<Spec, 10, 12, slots, 2>;
+  struct Pair {
+    Full full;
+    Left left;
+    std::uint32_t right; // what submit_resolve_right_parents finds again
+  } pairs[parents * (parents - 1) / 2];
+  const std::uint32_t fields[2] = {0x2a5u, 0x654321u}, first = slots - parents;
+  unsigned count = 0;
+  for (unsigned a = 0; a < parents; ++a)
+    for (unsigned b = a + 1; b < parents; ++b) {
+      mom_equihash::store_bucket_collision(pairs[count].full, fields, bucket, first + a, first + b);
+      mom_equihash::store_bucket_collision(pairs[count].left, fields, bucket, first + a, first + b);
+      pairs[count++].right = bucket * slots + first + b;
+    }
+  unsigned accepted = 0, dropped_after_scan = 0;
+  for (unsigned i = 0; i < count; ++i)
+    for (unsigned j = i + 1; j < count; ++j) {
+      const Pair &a = pairs[i], &b = pairs[j];
+      const bool full = mom_equihash::root_parents_distinct(mom_equihash::load_bucket_collision_parent(a.full, false),
+                                                            mom_equihash::load_bucket_collision_parent(a.full, true),
+                                                            mom_equihash::load_bucket_collision_parent(b.full, false),
+                                                            mom_equihash::load_bucket_collision_parent(b.full, true));
+      const std::uint32_t a_left =
+          mom_equihash::load_left_parent_bucket(a.left) * slots + mom_equihash::load_left_parent_slot(a.left);
+      const std::uint32_t b_left =
+          mom_equihash::load_left_parent_bucket(b.left) * slots + mom_equihash::load_left_parent_slot(b.left);
+      const bool scan = a_left != b_left;
+      const bool resolved = scan && mom_equihash::root_parents_distinct(a_left, a.right, b_left, b.right);
+      if (resolved != full) return false;
+      accepted += full;
+      dropped_after_scan += scan && !resolved;
+    }
+  // Five parents: 10 records, 45 candidates. 15 are over four distinct parents, 10 share their left parent (the
+  // scan drops them) and 20 share another one.
+  return accepted == 15 && dropped_after_scan == 20;
+}
+
 } // namespace
 
 int main() {
@@ -67,6 +141,10 @@ int main() {
       !test_bucket_collision_round_trip<7, 10, 14, 2308>() || !test_bucket_collision_round_trip<6, 10, 14, 2308>() ||
       !test_bucket_collision_round_trip<2, 10, 12, 9232>())
     return 7;
+  if (!test_left_parent_round_trip<2, 10, 12, 9232, 8>() || !test_left_parent_round_trip<3, 12, 12, 9232, 12>() ||
+      !test_left_parent_round_trip<2, 12, 12, 9216, 8>() || !test_left_parent_round_trip<2, 12, 12, 9232, 8>())
+    return 8;
+  if (!test_left_parent_root_rule()) return 9;
   std::uint8_t header[Spec::header_length], solution[Spec::solution_length];
   from_hex("04000000ecf888bb9e8440dff1eca5ff69c277e85462f306ec785719a76e4dd20f0b0000c450f3fd2a66b46"
            "2f4133c48cc636655ac055de95072bd693514c9c7156dfa8de2004d086a6929b60cb4e4efbbfcf41d3fda50"

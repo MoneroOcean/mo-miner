@@ -46,12 +46,27 @@ int test_footprint() {
   static_assert(mom_zhash::DefaultZHashArenaLayout::slot_count == 37748736);
   static_assert(mom_zhash::DefaultZHashArenaLayout::device_bytes == 2876498172ull);
   static_assert(mom_zhash::DefaultZHashArenaLayout::local_memory_bytes == 34816);
+  // The 13-bit later rounds (Navi 31, 32 and 48) keep the fast initial arena and add 33 MB (2.6 % more later slots).
+  static_assert(mom_zhash::WideLaterZHashArenaLayout::slot_count == 35717120);
+  static_assert(mom_zhash::WideLaterZHashArenaLayout::LaterLayout::slot_count == 36634624);
+  static_assert(mom_zhash::WideLaterZHashArenaLayout::device_bytes == 2755174652ull);
+  static_assert(mom_zhash::WideLaterZHashArenaLayout::local_memory_bytes == 33824);
 #else
   static_assert(mom_zhash::FastZHashArenaLayout::slot_count == 35651584);
+  // AdaptiveCpp CUDA's 8-byte last-round records shrink both arenas by about 300 MB; its round-one references add
+  // 512 KiB.
+#ifdef MOM_SYCL_ADAPTIVECPP_CUDA
+  static_assert(mom_zhash::FastZHashArenaLayout::device_bytes == 2860245244ull);
+#else
   static_assert(mom_zhash::FastZHashArenaLayout::device_bytes == 3144868092ull);
+#endif
   static_assert(mom_zhash::FastZHashArenaLayout::local_memory_bytes == 33792);
   static_assert(mom_zhash::DefaultZHashArenaLayout::slot_count == 37748736);
+#ifdef MOM_SYCL_ADAPTIVECPP_CUDA
+  static_assert(mom_zhash::DefaultZHashArenaLayout::device_bytes == 3028017404ull);
+#else
   static_assert(mom_zhash::DefaultZHashArenaLayout::device_bytes == 3329417468ull);
+#endif
   static_assert(mom_zhash::DefaultZHashArenaLayout::local_memory_bytes == 34816);
 #endif
   static_assert(mom_zhash::DefaultZHashArenaLayout::device_bytes + 512ull * 1024 * 1024 <= 4ull * 1024 * 1024 * 1024);
@@ -62,18 +77,27 @@ int test_footprint() {
   static_assert(Tiny::round2_bytes == Tiny::LaterLayout::slot_count * 16);
   constexpr unsigned late_record_bytes = mom_equihash::compact_zhash_records ? 12 : 16;
   static_assert(Tiny::round3_bytes == Tiny::LaterLayout::slot_count * late_record_bytes);
-  // HIP's and Intel's untiled last-round records keep only their left parent (8 bytes); the root recovery resolves
-  // the right one.
+  // HIP's, AdaptiveCpp CUDA's and Intel's untiled last-round records keep only their left parent (8 bytes); the root
+  // recovery resolves the right one.
   static_assert(Tiny::round4_bytes ==
                 (Tiny::resolves_right_parents ? Tiny::LaterLayout::slot_count * 8 : Tiny::round3_bytes));
-#if defined(MOM_SYCL_HAS_HIP) || (defined(MOM_ZHASH_INTEL_LATE_BUCKETS) && !defined(MOM_SYCL_HAS_CUDA))
+#if defined(MOM_SYCL_HAS_HIP) || defined(MOM_SYCL_ADAPTIVECPP_CUDA) || \
+    (defined(MOM_ZHASH_INTEL_LATE_BUCKETS) && !defined(MOM_SYCL_HAS_CUDA))
   static_assert(Tiny::resolves_right_parents && Tiny::resolved_parent_bytes == Tiny::max_candidate_roots * 8);
 #else
   static_assert(!Tiny::resolves_right_parents && Tiny::resolved_parent_bytes == 0);
 #endif
+  // AdaptiveCpp CUDA keeps 16 round-one references per candidate for the tails it rebuilds.
+  static_assert(Tiny::round1_ref_bytes == (Tiny::head_only_round1 ? Tiny::max_candidate_roots * 16 * 4 : 0));
+#ifdef MOM_SYCL_ADAPTIVECPP_CUDA
+  static_assert(Tiny::head_only_round1);
+#else
+  static_assert(!Tiny::head_only_round1);
+#endif
   constexpr std::size_t expected = Tiny::provenance_bytes + Tiny::bucket_counts_bytes + Tiny::candidate_root_bytes +
                                    Tiny::recovered_leaf_bytes + Tiny::recovered_valid_bytes +
-                                   Tiny::verified_field_bytes + Tiny::resolved_parent_bytes + Tiny::counter_bytes;
+                                   Tiny::verified_field_bytes + Tiny::resolved_parent_bytes + Tiny::round1_ref_bytes +
+                                   Tiny::counter_bytes;
   static_assert(Tiny::device_bytes == expected);
   if (!Tiny::is_valid() || Tiny::device_bytes != expected) return 1;
   return 0;

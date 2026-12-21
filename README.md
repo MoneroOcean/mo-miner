@@ -75,14 +75,14 @@ means the reference was measured on that OS only. `-` means not measured, and `U
 |                         | A770    | 44.40 Sol/s (118%)  | -                   | lolMiner                       |
 |                         | 5060 Ti | 80.58 Sol/s (104%)  | 78.65 Sol/s (104%)  | lolMiner                       |
 |                         | 9060 XT | 51.64 Sol/s (111%)  | 43.29 Sol/s (94%)   | lolMiner                       |
-| `equihash192_7` / ZCL   | B580    | 18.73 I/s (58%)     | 18.27 I/s (56%)     | memory limit (Linux)           |
-|                         | A770    | 18.42 I/s (68%)     | -                   | memory limit                   |
-|                         | 5060 Ti | 29.91 I/s (97%)     | 29.59 I/s (96%)     | miniZ                          |
-|                         | 9060 XT | 21.23 I/s (105%)    | 21.03 I/s (105%)    | lolMiner                       |
-| `zhash` / BTG           | B580    | 80.74 Sol/s (79%)   | 80.35 Sol/s (79%)   | memory limit (Linux)           |
+| `equihash192_7` / ZCL   | B580    | 21.00 I/s (88%)     | 21.04 I/s (88%)     | memory bound (Linux)           |
+|                         | A770    | 19.51 I/s (93%)     | -                   | memory bound                   |
+|                         | 5060 Ti | 31.20 I/s (101%)    | 30.60 I/s (99%)     | miniZ                          |
+|                         | 9060 XT | 23.39 I/s (116%)    | 23.34 I/s (117%)    | lolMiner                       |
+| `zhash` / BTG           | B580    | 88.14 Sol/s (108%)  | 86.94 Sol/s (107%)  | prior model (Linux)            |
 |                         | A770    | 71.84 Sol/s (108%)  | -                   | lolMiner                       |
-|                         | 5060 Ti | 100.52 Sol/s (93%)  | 94.74 Sol/s (88%)   | miniZ                          |
-|                         | 9060 XT | 82.56 Sol/s (98%)   | 81.24 Sol/s (99%)   | lolMiner                       |
+|                         | 5060 Ti | 108.67 Sol/s (101%) | 106.31 Sol/s (98%)  | miniZ                          |
+|                         | 9060 XT | 91.00 Sol/s (110%)  | 87.29 Sol/s (106%)  | lolMiner                       |
 | `autolykos2` / ERG / MO | B580    | 53.63 MH/s (132%)   | 53.51 MH/s (141%)   | BZMiner                        |
 |                         | A770    | 26.93 MH/s (99%)    | -                   | SRBMiner                       |
 |                         | 5060 Ti | 116.34 MH/s (97%)   | 116.00 MH/s (97%)   | BZMiner                        |

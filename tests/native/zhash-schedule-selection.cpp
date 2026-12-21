@@ -86,6 +86,7 @@ struct FastSession {
   ~FastSession() { --control.active_fast; }
 #ifdef MOM_SYCL_ADAPTIVECPP_CUDA
 #include "set_cuda_partition.inc"
+  const char* cuda_partition_plan_name() const { return "plain"; } // only named in the selection log line
 #endif
   RunReport run(const std::uint8_t (&header)[ZHashSpec::header_length]) {
     require(header[0] == 0x3a, "calibration changed its header");
@@ -105,17 +106,26 @@ template <typename = void> struct Session {
   }
 };
 struct MiningState {
+  using Fast = FastSession;  // StateT's session parameter
   Control control;
   Queue queue;
   SessionOptions session_options;
   std::unique_ptr<FastSession> fast_session;
   bool profile;
+  bool compare_only = false;
   unsigned profile_reports = 0;
   int cuda_schedule_ = -1;
   MiningState(bool profiling = false, bool cuda = true) : queue{&control, cuda}, profile(profiling) {
     fixture_clock::reads = 0;
     fixture_clock::elapsed = {1, .9, 1, .9, .9, 1};
     create_fast_session();
+  }
+  void compare_retry(const RunReport& first, RunReport& safe, const char* mismatch) const {
+    if (safe.status == SessionStatus::device_error || safe.status == SessionStatus::capacity_overflow) return;
+    if (!same_solutions(first, safe)) {
+      safe.status = SessionStatus::device_error;
+      safe.error = mismatch;
+    }
   }
 #include "same_solutions.inc"
 #include "run.inc"

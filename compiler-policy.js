@@ -224,6 +224,9 @@ function selection(algo, gpu, platform = process.platform, nvidiaSm = null) {
   let key = override?.compiler ?? row.defaultCompiler;
   const legacyNvidia = row.gpu === "nvidia" && nvidiaSm !== null && nvidiaSm < 80;
   if (legacyNvidia) { key = "acpp-cuda"; }
+  // Equihash 192,7's bin-range rounds with non-coherent partner loads exist in the AdaptiveCpp CUDA build only; on
+  // SM 8.6 they beat the DPC++ build's rounds (sycl/equihash192-7/session.h cuda_ranges_sm).
+  if (row.gpu === "nvidia" && algo === "equihash192_7" && nvidiaSm === 86) { key = "acpp-cuda"; }
   const addon = artifactAddon(key, platform);
   let backend = override?.backend ?? row.defaultBackend;
   if (legacyNvidia && (legacyNvidiaPortableAlgos.has(algo) || (algo === "walahash" && nvidiaSm < 61))) {
