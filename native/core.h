@@ -112,12 +112,21 @@ class Core : public AsyncWorker {
   uint8_t *m_input, *m_output;
   uint8_t m_target_bin[HASH_LEN]{}, m_seed[HASH_LEN]{}, m_pearlhash_base_target_bin[HASH_LEN]{};
   std::atomic<unsigned> m_job_ref;
-  unsigned m_height, m_batch, m_mem_size, m_input_len, m_nonce_step, m_nonce_bytes, m_nonce_offset, m_thread_id,
-      m_thread_num, m_pearlhash_seed_stride, m_cuckaroo_proof_size, m_pearlhash_n, m_pearlhash_k, m_pearlhash_rank,
-      m_pearlhash_cert_version;
+  // Scalar layout and work parameters that must all match before a retarget can reuse computation.
+  struct JobShape {
+    unsigned height = 0, input_len = 0, nonce_bytes = 4, nonce_offset = 39, thread_id = 0, thread_num = 1,
+             cuckaroo_proof_size = 32, pearlhash_n = 131072, pearlhash_k = 4096, pearlhash_rank = 256,
+             pearlhash_cert_version = 3;
+    uint32_t pearlhash_seed_stride = 1, pearlhash_seed_start = 0;
+    uint64_t nicehash_mask = 0;
+
+    bool operator==(const JobShape&) const = default;
+  };
+  JobShape m_shape;
+  unsigned m_batch, m_mem_size, m_nonce_step;
   // The next batch start, or the final nonce of the prepared batch once exhausted.
-  uint32_t m_nonce32, m_pearlhash_seed_start;
-  uint64_t m_nonce64, m_nicehash_mask, m_nonce_prefix, m_target, m_timestamp;
+  uint32_t m_nonce32;
+  uint64_t m_nonce64, m_nonce_prefix, m_target, m_timestamp;
   std::atomic<uint64_t> m_hash_count;
   std::string m_algo_str, m_dev_str, m_seed_hex, m_input_hex, m_pool_id, m_worker_id, m_job_id, m_job_token,
       m_header_hash, m_backend;
@@ -133,14 +142,14 @@ class Core : public AsyncWorker {
     }
   }
   inline uint8_t* nonce_address(uint8_t* const input, const unsigned batch = 0) const {
-    return input + (batch * m_input_len) + m_nonce_offset;
+    return input + (batch * m_shape.input_len) + m_shape.nonce_offset;
   }
   inline uint8_t* nonce_address(const unsigned batch = 0) const { return nonce_address(m_input, batch); }
 
   // last nonce reached on the current device; pearlhash keeps its 64-bit search seed in m_nonce64
   inline uint64_t last_nonce() const {
     if (m_dev == DEV::RX_CPU) { return 0; }
-    return (m_nonce_bytes == 4 && m_dev != DEV::PEARLHASH_GPU) ? m_nonce32 : m_nonce64;
+    return (m_shape.nonce_bytes == 4 && m_dev != DEV::PEARLHASH_GPU) ? m_nonce32 : m_nonce64;
   }
 
   // Read the most-significant uint64_t of the 32-byte hash as a little-endian word.
@@ -167,7 +176,7 @@ class Core : public AsyncWorker {
   // Write the current single-blob start nonce and compute the following batch start.
   template <typename UInt> UInt prepare_blob_batch(UInt first, bool big_endian) {
     mom::job_boundary::store_nonce(nonce_address(), first, big_endian);
-    return next_nonce_after_batch(first, m_batch, 1, m_nonce_step, static_cast<UInt>(m_nicehash_mask));
+    return next_nonce_after_batch(first, m_batch, 1, m_nonce_step, static_cast<UInt>(m_shape.nicehash_mask));
   }
 
   // Write big-endian nonces first + i * m_nonce_step across all lanes and return the next start.
@@ -176,7 +185,7 @@ class Core : public AsyncWorker {
       mom::job_boundary::store_nonce(nonce_address(i), static_cast<UInt>(first + static_cast<UInt>(i) * m_nonce_step),
                                      true);
     return next_nonce_after_batch(first, m_batch, m_nonce_step, static_cast<uint64_t>(m_batch) * m_nonce_step,
-                                  static_cast<UInt>(m_nicehash_mask));
+                                  static_cast<UInt>(m_shape.nicehash_mask));
   }
 
   static std::string bin2hex(const uint8_t* data, size_t size);
@@ -219,11 +228,8 @@ public:
   explicit Core(std::unique_ptr<WorkerEvents> events)
       : AsyncWorker(std::move(events)), m_dev(DEV::CPU), m_lpads(nullptr), m_rx_cache_mem(nullptr),
         m_rx_dataset_mem(nullptr), m_gpu_aux(nullptr), m_ctx(nullptr), m_input(nullptr), m_output(nullptr),
-        m_job_ref(s_job_ref_source.fetch_add(1, std::memory_order_relaxed)), m_height(0), m_batch(0), m_mem_size(0),
-        m_input_len(0), m_nonce_step(1), m_nonce_bytes(4), m_nonce_offset(39), m_thread_id(0), m_thread_num(1),
-        m_pearlhash_seed_stride(1), m_cuckaroo_proof_size(32), m_pearlhash_n(131072), m_pearlhash_k(4096),
-        m_pearlhash_rank(256), m_pearlhash_cert_version(3), m_nonce32(0), m_pearlhash_seed_start(0), m_nonce64(0),
-        m_nicehash_mask(0), m_nonce_prefix(0), m_target(0), m_timestamp(0), m_hash_count(0), m_has_fn(false),
+        m_job_ref(s_job_ref_source.fetch_add(1, std::memory_order_relaxed)), m_batch(0), m_mem_size(0), m_nonce_step(1),
+        m_nonce32(0), m_nonce64(0), m_nonce_prefix(0), m_target(0), m_timestamp(0), m_hash_count(0), m_has_fn(false),
         m_is_rx_jit(true), m_nonce_exhausted(false), m_pearlhash_has_base_target(false), m_job_mode(JobMode::mine),
         m_rx_cache(nullptr), m_rx_dataset(nullptr) {}
 

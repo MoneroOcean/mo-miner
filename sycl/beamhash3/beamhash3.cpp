@@ -664,22 +664,17 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
   if (cand_count) {
     std::vector<BeamCandidate> cand_h(cand_count);
     if (cand_host) std::memcpy(cand_h.data(), cand_host, cand_count * sizeof(BeamCandidate));
-    else sycl_wait_and_throw(q.memcpy(cand_h.data(), state.cand, cand_count * sizeof(BeamCandidate)), state.device);
+    else {
+      MomSyclHostTransferGuard transfer(q, "beamhash3 candidate readback");
+      sycl_wait_and_throw(q.memcpy(cand_h.data(), state.cand, cand_count * sizeof(BeamCandidate)), state.device);
+    }
 
     const uint8_t* extranonce = input + PREWORK_BYTES + NONCE_BYTES; // 4 bytes
 
-    std::vector<std::array<uint8_t, 104>> seen;
-    for (uint32_t ci = 0; ci < cand_count; ++ci) {
-      const uint32_t* leaves = cand_h[ci].leaves;
-      // Defensive: the device already filtered repeated leaves.
-      if (!mom_equihash::pow::leaves_distinct(leaves, NUM_LEAVES)) continue;
-      std::array<uint8_t, 104> sol{};
-      compress_indices(leaves, sol.data());
-      std::memcpy(sol.data() + 100, extranonce, 4);
-      seen.push_back(sol);
-    }
-    std::sort(seen.begin(), seen.end());
-    seen.erase(std::unique(seen.begin(), seen.end()), seen.end());
+    const auto seen = mom_equihash::pow::collect_proofs<104>(cand_h, [&](const uint32_t* leaves, uint8_t* proof) {
+      compress_indices(leaves, proof);
+      std::memcpy(proof + 100, extranonce, 4);
+    });
     distinct_count = seen.size();
 
     // Mining submits only distinct proofs whose SHA-256 meets the packed Beam network difficulty.
@@ -689,28 +684,8 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
     const uint32_t packed = target ? (((uint32_t)target[28] << 24) | ((uint32_t)target[29] << 16) |
                                       ((uint32_t)target[30] << 8) | (uint32_t)target[31])
                                    : 0;
-    // MOM_BEAMHASH3_FORCE_SUBMIT: bypass the difficulty filter and emit the single best (lowest-hash)
-    // distinct solution. A debug aid to exercise the live JSON-RPC `solution` submit ABI end-to-end on
-    // a hard network difficulty (the pool will low-diff-reject it, which still proves the wire path).
-    static const bool force_submit = mom_env_flag("MOM_BEAMHASH3_FORCE_SUBMIT").value_or(false);
-    const uint8_t* forced = nullptr;
-    if (force_submit && !is_test && !is_benchmark && !seen.empty()) {
-      size_t best = 0;
-      uint8_t best_h[32];
-      mom_equihash::pow::sha256(seen[0].data(), 104, best_h);
-      for (size_t i = 1; i < seen.size(); ++i) {
-        uint8_t h[32];
-        mom_equihash::pow::sha256(seen[i].data(), 104, h);
-        if (std::memcmp(h, best_h, 32) < 0) {
-          std::memcpy(best_h, h, 32);
-          best = i;
-        }
-      }
-      forced = seen[best].data();
-    }
-    n_solutions = static_cast<int>(mom_equihash::pow::pack_solutions(
-        seen, 104, SMALL_BLOB_SOL_LEN, forced != nullptr, solution_out, [&](const auto& proof) -> const uint8_t* {
-      if (forced) return proof.data() == forced ? forced : nullptr;
+    n_solutions = static_cast<int>(mom_equihash::pow::pack_solutions(seen, 104, SMALL_BLOB_SOL_LEN, false, solution_out,
+                                                                     [&](const auto& proof) -> const uint8_t* {
       if (is_test || is_benchmark || packed == 0) return proof.data();
       uint8_t digest[32];
       mom_equihash::pow::sha256(proof.data(), proof.size(), digest);

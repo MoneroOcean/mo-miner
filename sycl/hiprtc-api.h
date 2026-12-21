@@ -101,6 +101,15 @@ inline bool hip_queue_architecture(sycl::queue& queue, std::string& architecture
   return true;
 }
 
+// Only for optional tuning. Keep even the device query inside the fallback boundary.
+template <typename IsHip, typename Predicate>
+inline bool hip_tuning_enabled(sycl::queue& queue, IsHip is_hip, Predicate matches) noexcept {
+  try {
+    std::string architecture;
+    return is_hip() && hip_queue_architecture(queue, architecture, nullptr) && matches(architecture);
+  } catch (...) { return false; }
+}
+
 inline bool hip_gfx12_int8_wmma_supported(sycl::queue& queue, std::string* const reason = nullptr) {
   std::string architecture;
   if (!hip_queue_architecture(queue, architecture, reason)) return false;
@@ -119,6 +128,26 @@ inline bool hip_int8_kernel_supported(sycl::queue& queue, std::string* const rea
     *reason = "neither gfx12 WMMA nor packed int8 dot products are available on " +
               (architecture.empty() ? "an unknown architecture" : architecture);
   return false;
+}
+
+// Unlike HipModule::load, keep the old handles intact if device activation fails.
+inline bool hip_load_module(const hipDevice_t device, hipModule_t& module, hipFunction_t& kernel,
+                            const void* const image, const char* const name) {
+  if (hipSetDevice(device) != hipSuccess) return false;
+  if (module) (void)hipModuleUnload(module);
+  module = nullptr;
+  kernel = nullptr;
+  if (!image || hipModuleLoadData(&module, image) != hipSuccess) {
+    module = nullptr;
+    return false;
+  }
+  if (hipModuleGetFunction(&kernel, module, name) != hipSuccess) {
+    (void)hipModuleUnload(module);
+    module = nullptr;
+    kernel = nullptr;
+    return false;
+  }
+  return true;
 }
 
 // Own a loaded HIP module and resolved kernel entry point on its queue's device; unloads

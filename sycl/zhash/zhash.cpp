@@ -76,26 +76,16 @@ unsigned zhash_intensity(const sycl::device& device) {
 
 // Return a bounded device-generated reference row without allocating the full solver arenas.
 static int run_generation_test(const std::string& device_name, const std::uint8_t* input, std::uint8_t* output) {
-  std::array<std::uint8_t, ZHashSpec::header_length> header;
-  std::array<std::uint8_t, EQUIHASH_ROW_LEN> row_bytes{};
-  std::memcpy(header.data(), input, header.size());
   sycl::queue queue{get_dev(device_name)};
-  {
-    sycl::buffer<std::uint8_t> bytes(row_bytes.data(), sycl::range<1>(row_bytes.size()));
-    queue.submit([&](sycl::handler& handler) {
-      sycl::accessor result(bytes, handler, sycl::write_only, sycl::no_init);
-      handler.single_task<ZHashGenerationTestKernel>([=] {
-        mom_equihash::Row<ZHashSpec> row{};
-        mom_equihash::row_from_index<ZHashSpec>(header.data(), 0, row);
-        for (unsigned field = 0; field < ZHashSpec::rounds; ++field)
-          for (unsigned byte = 0; byte < 3; ++byte)
-            result[field * 3 + byte] = static_cast<std::uint8_t>(row.fields[field] >> (8 * byte));
-        result[18] = result[19] = 0;
-      });
-    });
-  }
-  mom_equihash::pow::emit_test_rows(output, row_bytes.data(), row_bytes.size());
-  return 1;
+  return mom_equihash::generation_test<ZHashGenerationTestKernel, ZHashSpec::header_length, EQUIHASH_ROW_LEN>(
+      queue, input, output, [](const std::uint8_t* header, const auto& result) {
+    mom_equihash::Row<ZHashSpec> row{};
+    mom_equihash::row_from_index<ZHashSpec>(header, 0, row);
+    for (unsigned field = 0; field < ZHashSpec::rounds; ++field)
+      for (unsigned byte = 0; byte < 3; ++byte)
+        result[field * 3 + byte] = static_cast<std::uint8_t>(row.fields[field] >> (8 * byte));
+    result[18] = result[19] = 0;
+  });
 }
 
 #ifdef MOM_ZHASH_INTEL_LATE_BUCKETS
@@ -151,20 +141,7 @@ public:
                    report.overflow_counts[0], report.overflow_counts[1], report.overflow_counts[2],
                    report.overflow_counts[3], report.overflow_counts[4], report.parent_misses,
                    static_cast<unsigned long long>(report.device_bytes));
-    if (report.status == SessionStatus::device_error) return report;
-    if (report.status != SessionStatus::capacity_overflow && !force_safe_retry) return report;
-
-    RunReport fast_report;
-    const bool compare_retries = force_safe_retry && report.status != SessionStatus::capacity_overflow;
-    if (compare_retries) fast_report = report;
-    else if (compare_only) std::fprintf(stderr, "ZHash retry compare: first retried (%s)\n", report.error.c_str());
-    fast_session.reset();
-    {
-      Session<> safe_session(queue, session_options);
-      report = safe_session.run(header);
-    }
-    if (compare_retries) compare_retry(fast_report, report, "ZHash compact and safe layouts disagree");
-    if (report.status != SessionStatus::capacity_overflow && report.status != SessionStatus::device_error)
+    if (retry_safe(fast_session, header, report, force_safe_retry, "ZHash compact and safe layouts disagree"))
       create_fast_session();
     return report;
   }
@@ -288,21 +265,30 @@ private:
   RunReport run_tiled(const std::uint8_t (&header)[ZHashSpec::header_length], const bool force_safe_retry) {
     if (!tiled_session) tiled_session = std::make_unique<Session<TiledLayout>>(queue, session_options);
     RunReport report = tiled_session->run(header);
-    if (report.status == SessionStatus::device_error) return report;
-    if (report.status != SessionStatus::capacity_overflow && !force_safe_retry) return report;
-    RunReport tiled_report;
+    retry_safe(tiled_session, header, report, force_safe_retry, "ZHash tiled and safe layouts disagree");
+    return report;
+  }
+#endif
+
+  // True only after a successful retry. Release the original arena before allocating its replacement.
+  template <typename Active>
+  bool retry_safe(std::unique_ptr<Active>& session, const std::uint8_t (&header)[ZHashSpec::header_length],
+                  RunReport& report, const bool force_safe_retry, const char* mismatch) {
+    if (report.status == SessionStatus::device_error) return false;
+    if (report.status != SessionStatus::capacity_overflow && !force_safe_retry) return false;
+
+    RunReport first;
     const bool compare_retries = force_safe_retry && report.status != SessionStatus::capacity_overflow;
-    if (compare_retries) tiled_report = report;
+    if (compare_retries) first = report;
     else if (compare_only) std::fprintf(stderr, "ZHash retry compare: first retried (%s)\n", report.error.c_str());
-    tiled_session.reset();
+    session.reset();
     {
       Session<> safe_session(queue, session_options);
       report = safe_session.run(header);
     }
-    if (compare_retries) compare_retry(tiled_report, report, "ZHash tiled and safe layouts disagree");
-    return report;
+    if (compare_retries) compare_retry(first, report, mismatch);
+    return report.status != SessionStatus::capacity_overflow && report.status != SessionStatus::device_error;
   }
-#endif
 
   // Restore the measured fast schedule after the temporary, always-conservative safe retry.
   void create_fast_session() {

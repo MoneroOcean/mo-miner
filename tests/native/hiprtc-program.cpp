@@ -274,6 +274,12 @@ int main(int argc, char** argv) {
     fault = std::atoi(argv[2]);
     check(algorithm >= 1 && algorithm <= 3, "invalid algorithm");
     check(fault >= 0 && fault <= 23, "invalid case");
+    if (fault == 15 || fault == 16) {
+      sycl::queue queue;
+      const auto any = [](const auto&) { return true; };
+      check(!mom::hip_tuning_enabled(queue, [] { return true; }, any), "optional HIP probe accepted a fault");
+      check(!mom::hip_tuning_enabled(queue, []() -> bool { throw 1; }, any), "device error escaped tuning probe");
+    }
     if (fault == 15) {
       sycl::queue queue;
       std::string reason;

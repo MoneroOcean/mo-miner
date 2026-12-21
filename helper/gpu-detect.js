@@ -36,7 +36,7 @@ function displayAdapters(root = "/sys/bus/pci/devices") {
 // Display-only consoles never compete as a compute backend: QEMU Cirrus/std VGA/QXL/virtio-gpu and
 // VMware SVGA by device, ASPEED and Matrox server BMCs by vendor. Microsoft (0x1414) makes no GPU: its
 // functions are Hyper-V video and the WSL2/GPU-PV 3D-controller placeholder that stands in for each
-// host GPU, whatever that GPU's vendor (measured on Salad: two 1414:008e functions, RX 7800 XT + iGPU).
+// host GPU, whatever that GPU's vendor (measured on a WSL2 rental node: two 1414:008e functions, RX 7800 XT + iGPU).
 const consoleDevices = new Set([ 0x101300b8, 0x12341111, 0x1b360100, 0x1af41050, 0x15ad0405 ]);
 const consoleVendors = new Set([ 0x1a03, 0x102b, 0x1414 ]);
 
@@ -122,7 +122,7 @@ function hasDriver(prefix, fsys) {
 // WSL2 lists no vendor PCI GPU (only the Microsoft placeholders above): its GPU is the /dev/dxg
 // paravirtual device, and the vendor follows from the driver stack mapped in: AMD's DXG thunk
 // (librocdxg family) or NVIDIA's libcuda (a WSL distribution's /usr/lib/wsl/lib, the driver store, or
-// the system library directory where the NVIDIA container runtime copies it, as on Salad).
+// the system library directory where the NVIDIA container runtime copies it, as on a WSL2 rental node).
 // HSA_ENABLE_DXG_DETECTION=1 explicitly asks for the AMD path (ROCm before 7.13 needs it; newer installs
 // may leave it unset). Both stacks without that request is a mixed host and stays unselected. Native
 // Linux has no /dev/dxg, so this never applies there.

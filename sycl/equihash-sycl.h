@@ -3,6 +3,7 @@
 #include <sycl/sycl.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -15,6 +16,23 @@
 #endif
 
 namespace mom_equihash {
+
+// Bounded generation tests use the solver's named kernel without allocating its arenas.
+template <typename Kernel, std::size_t HeaderBytes, std::size_t ResultBytes, typename Write>
+inline int generation_test(sycl::queue& queue, const std::uint8_t* input, std::uint8_t* output, Write write) {
+  std::array<std::uint8_t, HeaderBytes> header;
+  std::array<std::uint8_t, ResultBytes> rows{};
+  std::memcpy(header.data(), input, header.size());
+  {
+    sycl::buffer<std::uint8_t> bytes(rows.data(), sycl::range<1>(rows.size()));
+    queue.submit([&](sycl::handler& handler) {
+      sycl::accessor result(bytes, handler, sycl::write_only, sycl::no_init);
+      handler.single_task<Kernel>([=] { write(header.data(), result); });
+    });
+  } // Buffer destruction copies the bytes back before the worker reads them.
+  pow::emit_test_rows(output, rows.data(), rows.size());
+  return 1;
+}
 
 using global_atomic_u32 = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
                                            sycl::access::address_space::global_space>;

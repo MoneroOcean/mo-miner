@@ -1553,13 +1553,8 @@ inline bool nexapow_defer_y_class([[maybe_unused]] sycl::queue& queue) {
   if (mom_is_cuda(device)) return mom::nvidia::prefers_nexapow_deferred_y(mom::nvidia::compute_capability(device));
 #endif
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
-  try {
-    std::string architecture;
-    return mom_is_hip(queue.get_device()) && mom::hip_queue_architecture(queue, architecture, nullptr) &&
-           mom::amd::prefers_nexapow_deferred_y(architecture);
-  } catch (...) {
-    // Optional performance information must not make an otherwise usable device fail.
-  }
+  return mom::hip_tuning_enabled(queue, [&] { return mom_is_hip(queue.get_device()); },
+                                 mom::amd::prefers_nexapow_deferred_y);
 #endif
   return false;
 }
@@ -1584,13 +1579,7 @@ inline bool nexapow_glv_class([[maybe_unused]] sycl::queue& queue) {
   if (mom_is_cuda(device)) return mom::nvidia::prefers_nexapow_glv(mom::nvidia::compute_capability(device));
 #endif
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
-  try {
-    std::string architecture;
-    return mom_is_hip(device) && mom::hip_queue_architecture(queue, architecture, nullptr) &&
-           mom::amd::prefers_nexapow_glv(architecture);
-  } catch (...) {
-    // Optional performance information must not make an otherwise usable device fail.
-  }
+  return mom::hip_tuning_enabled(queue, [&] { return mom_is_hip(device); }, mom::amd::prefers_nexapow_glv);
 #endif
   return false;
 }
@@ -1609,13 +1598,8 @@ inline bool nexapow_peeled_nonce_enabled([[maybe_unused]] const sycl::device& de
 // Whether the device is in kCacheTable's class. Non-HIP devices and failed queries keep the capacity table.
 inline bool nexapow_cache_table_class([[maybe_unused]] sycl::queue& queue) {
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
-  try {
-    std::string architecture;
-    return mom_is_hip(queue.get_device()) && mom::hip_queue_architecture(queue, architecture, nullptr) &&
-           mom::amd::has_32mib_infinity_cache(architecture);
-  } catch (...) {
-    // Optional performance information must not make an otherwise usable device fail.
-  }
+  return mom::hip_tuning_enabled(queue, [&] { return mom_is_hip(queue.get_device()); },
+                                 mom::amd::has_32mib_infinity_cache);
 #endif
   return false;
 }
@@ -1625,14 +1609,10 @@ inline bool nexapow_cache_table_class([[maybe_unused]] sycl::queue& queue) {
 // else 0, the staged kernels, as when the query fails.
 inline uint32_t nexapow_overlap_slices([[maybe_unused]] sycl::queue& queue) {
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
-  try {
-    std::string architecture;
-    if (mom_is_hip(queue.get_device()) && mom::hip_queue_architecture(queue, architecture, nullptr) &&
-        mom::amd::prefers_nexapow_hash_curve_overlap(architecture))
-      return 8u;
-  } catch (...) {
-    // Optional performance information must not make an otherwise usable device fail.
-  }
+  return mom::hip_tuning_enabled(queue, [&] { return mom_is_hip(queue.get_device()); },
+                                 mom::amd::prefers_nexapow_hash_curve_overlap)
+             ? 8u
+             : 0u;
 #endif
   return 0u;
 }

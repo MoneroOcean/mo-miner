@@ -190,6 +190,14 @@ class AsyncWorkerWrapper {
 
   static void check(napi_env env, const napi_status status) { NodeWorkerEvents::check(env, status); }
 
+  static bool require_type(napi_env env, napi_value value, napi_valuetype expected, const char* message) {
+    napi_valuetype type = napi_undefined;
+    check(env, napi_typeof(env, value, &type));
+    if (type == expected) return true;
+    napi_throw_type_error(env, nullptr, message);
+    return false;
+  }
+
   static void finalize(napi_env, void* data, void*) { delete static_cast<AsyncWorker*>(data); }
 
   static napi_value New(napi_env env, napi_callback_info info) {
@@ -201,14 +209,8 @@ class AsyncWorkerWrapper {
         napi_throw_type_error(env, nullptr, "AsyncWorker requires progress, complete, and error callbacks");
         return nullptr;
       }
-      for (const napi_value callback : args) {
-        napi_valuetype type = napi_undefined;
-        check(env, napi_typeof(env, callback, &type));
-        if (type != napi_function) {
-          napi_throw_type_error(env, nullptr, "AsyncWorker callbacks must be functions");
-          return nullptr;
-        }
-      }
+      for (const napi_value callback : args)
+        if (!require_type(env, callback, napi_function, "AsyncWorker callbacks must be functions")) return nullptr;
 
       std::unique_ptr<AsyncWorker> worker =
           create_worker(std::make_unique<NodeWorkerEvents>(env, args[0], args[1], args[2]));
@@ -232,12 +234,7 @@ class AsyncWorkerWrapper {
         napi_throw_type_error(env, nullptr, "sendToCpp requires a message name");
         return nullptr;
       }
-      napi_valuetype name_type = napi_undefined;
-      check(env, napi_typeof(env, args[0], &name_type));
-      if (name_type != napi_string) {
-        napi_throw_type_error(env, nullptr, "sendToCpp message name must be a string");
-        return nullptr;
-      }
+      if (!require_type(env, args[0], napi_string, "sendToCpp message name must be a string")) return nullptr;
 
       AsyncWorker* worker = nullptr;
       check(env, napi_unwrap(env, self, reinterpret_cast<void**>(&worker)));
@@ -281,12 +278,7 @@ class AsyncWorkerWrapper {
       int32_t code = 0;
       check(env, napi_get_cb_info(env, info, &argc, args, nullptr, nullptr));
       if (argc > 0) {
-        napi_valuetype type = napi_undefined;
-        check(env, napi_typeof(env, args[0], &type));
-        if (type != napi_number) {
-          napi_throw_type_error(env, nullptr, "exitNow code must be a number");
-          return nullptr;
-        }
+        if (!require_type(env, args[0], napi_number, "exitNow code must be a number")) return nullptr;
         check(env, napi_get_value_int32(env, args[0], &code));
       }
       // Flush all streams then terminate without running destructors/atexit; the

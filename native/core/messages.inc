@@ -47,7 +47,8 @@ void Core::send_msg(const std::string& key, MessageValues values) {
 // every later submission failing at once), so the controller replaces this worker process rather than resubmitting.
 // The job's progress goes first, as on close: the replacement resumes past it even if this process dies while closing.
 void Core::send_error(const std::string& str, const bool device_failed) {
-  if (device_failed && last_nonce()) send_last_nonce(last_nonce(), m_nonce_bytes, m_pool_id, m_job_id, m_job_token);
+  if (device_failed && last_nonce())
+    send_last_nonce(last_nonce(), m_shape.nonce_bytes, m_pool_id, m_job_id, m_job_token);
   MessageValues values{{"message", str}};
   if (device_failed) values["device_failed"] = "1";
   send_msg("error", std::move(values));
@@ -66,7 +67,7 @@ static std::string nonce_to_hex(const uint64_t nonce, const unsigned noncebytes)
 
 // Attach common submit metadata to the owning solver's proof, commitment or mix fields.
 void Core::send_result(const uint64_t nonce, const uint8_t* const hash, MessageValues values) {
-  values["nonce"] = nonce_to_hex(nonce, m_nonce_bytes);
+  values["nonce"] = nonce_to_hex(nonce, m_shape.nonce_bytes);
   if (hash) values["hash"] = bin2hex(hash, HASH_LEN);
   values["pool_id"] = m_pool_id;
   values["worker_id"] = m_worker_id;
@@ -81,8 +82,8 @@ void Core::send_cycle_result(const uint64_t nonce) {
   const auto* const edges = static_cast<const uint32_t*>(m_gpu_aux);
   MessageValues fields;
   auto& proof = fields["edges"];
-  proof.reserve(m_cuckaroo_proof_size * 8);
-  for (unsigned i = 0; i < m_cuckaroo_proof_size; ++i) proof += nonce_to_hex(edges[i], 4);
+  proof.reserve(m_shape.cuckaroo_proof_size * 8);
+  for (unsigned i = 0; i < m_shape.cuckaroo_proof_size; ++i) proof += nonce_to_hex(edges[i], 4);
   send_result(nonce, m_output, std::move(fields));
 }
 

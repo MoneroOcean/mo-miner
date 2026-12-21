@@ -331,9 +331,7 @@ struct DeviceMemory {
           packed_edges[index].reset();
           packed_capacity[index] = 0;
         }
-#if defined(MOM_SYCL_ADAPTIVECPP) && (defined(__ACPP__) || defined(__HIPSYCL__) || defined(MOM_TEST_HIPSYCL))
-        hipsycl::rt::application::errors().pop_each_error([](const auto&) {});
-#endif
+        mom_clear_async_errors();
         std::fprintf(stderr, "c30: too little free GPU memory for 8-byte seed records; using 6-byte ones.\n");
         allocate_arenas();
       };

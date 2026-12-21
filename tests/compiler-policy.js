@@ -27,7 +27,7 @@ const {
 } = require("./common/miner-command");
 
 const { readSyclSource, extractCppBlock } = require("./common/cpp-source");
-const { tempDir } = require("./common/temp-dir");
+const { plainTempDir, tempDir } = require("./common/temp-dir");
 
 // Fixtures that compile production MOM_* on/off switches include the real parser.
 /** @param {string} fixture */
@@ -46,6 +46,12 @@ function extractBetween(source, start, end) {
   const last = source.indexOf(end, first);
   assert.ok(first >= 0 && last > first, start);
   return source.slice(first, last);
+}
+
+/** @param {string} fixture @param {string} library */
+function writeTransferGuard(fixture, library) {
+  fs.writeFileSync(path.join(fixture, "cleanup.inc"),
+    extractBetween(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
 }
 
 // Runs a command, asserts a clean exit, and returns the result for the caller's own checks.
@@ -133,13 +139,11 @@ test.describe("Compiler policy and GPU contracts", { concurrency: false }, () =>
     });
 
     test("command line prints each requested block in order", (t) => {
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-cpp-source-cli-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-cpp-source-cli-");
       const file = path.join(fixture, "source.cpp");
       fs.writeFileSync(file, "int a() { return 1; }\nint b() { return 2; }\n");
       const cli = path.join(__dirname, "common/cpp-source.js");
-      const result = spawnSync(process.execPath, [ cli, file, "int b(", "int a(" ], { encoding: "utf8" });
-      assert.equal(result.status, 0, result.stderr);
+      const result = spawnOk(process.execPath, [ cli, file, "int b(", "int a(" ], { encoding: "utf8" });
       assert.equal(result.stdout, "int b() { return 2; }\nint a() { return 1; }\n");
       assert.notEqual(spawnSync(process.execPath, [ cli, file, "int c(" ], { encoding: "utf8" }).status, 0);
     });
@@ -451,8 +455,7 @@ test.describe("Compiler policy and GPU contracts", { concurrency: false }, () =>
         shellFunction(source, "copy_oneapi_opencl_runtime").replaceAll("/opt/intel/oneapi", sdk),
         "copy_oneapi_opencl_runtime",
       ].join("\n");
-      const result = spawnSync("bash", [ "-c", driver, "fixture", dest ], { encoding: "utf8" });
-      assert.equal(result.status, 0, result.stderr);
+      spawnOk("bash", [ "-c", driver, "fixture", dest ], { encoding: "utf8" });
       assert.deepEqual(fs.readdirSync(dest).sort(), files.map(file => path.basename(file)).sort());
     });
 
@@ -1121,16 +1124,14 @@ test.describe("Compiler policy and GPU contracts", { concurrency: false }, () =>
       /** @type {NodeJS.ProcessEnv} */
       const portableEnv = { ...process.env, MOM_PORTABLE_BUILD: "1" };
       delete portableEnv["MOM_CPU_MARCH"];
-      const portable = spawnSync("bash", [ script ], { cwd: root, encoding: "utf8", env: portableEnv });
-      assert.equal(portable.status, 0, portable.stderr);
+      const portable = spawnOk("bash", [ script ], { cwd: root, encoding: "utf8", env: portableEnv });
       assert.equal(portable.stdout.trim(), "-march=x86-64 -mtune=generic -maes");
       assert.doesNotMatch(portable.stdout, /native|avx(?:2|512)|multiversion|multipath/i);
 
       /** @type {NodeJS.ProcessEnv} */
       const developerEnv = { ...process.env, MOM_PORTABLE_BUILD: "0" };
       delete developerEnv["MOM_CPU_MARCH"];
-      const developer = spawnSync("bash", [ script ], { cwd: root, encoding: "utf8", env: developerEnv });
-      assert.equal(developer.status, 0, developer.stderr);
+      const developer = spawnOk("bash", [ script ], { cwd: root, encoding: "utf8", env: developerEnv });
       assert.equal(developer.stdout.trim(), "-march=native");
     });
 
@@ -1182,8 +1183,7 @@ test.describe("Compiler policy and GPU contracts", { concurrency: false }, () =>
       fs.writeFileSync(path.join(fakeBin, "docker"), "#!/bin/sh\nexit 1\n");
       fs.chmodSync(path.join(fakeBin, "docker"), 0o755);
       t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-      const initialized = spawnSync("git", [ "init", "-q" ], { cwd: temp, encoding: "utf8" });
-      assert.equal(initialized.status, 0, initialized.stderr);
+      spawnOk("git", [ "init", "-q" ], { cwd: temp, encoding: "utf8" });
       const result = spawnSync("bash", [ path.join(temp, "scripts/dev-container.sh") ], {
         cwd: temp,
         encoding: "utf8",
@@ -1230,8 +1230,7 @@ test.describe("Compiler policy and GPU contracts", { concurrency: false }, () =>
       ].join("\n"));
       fs.chmodSync(docker, 0o755);
       t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-      const initialized = spawnSync("git", [ "init", "-q" ], { cwd: temp, encoding: "utf8" });
-      assert.equal(initialized.status, 0, initialized.stderr);
+      spawnOk("git", [ "init", "-q" ], { cwd: temp, encoding: "utf8" });
       const env = Object.fromEntries(Object.entries(process.env).filter(([ key ]) => !key.startsWith("MOM_")));
       Object.assign(env, {
         MOM_DOCKER_GPUS: "0",
@@ -1250,10 +1249,9 @@ test.describe("Compiler policy and GPU contracts", { concurrency: false }, () =>
         MOM_VERTHASH_DATA: verthashData,
         PATH: `${fakeBin}${path.delimiter}${process.env["PATH"] || ""}`,
       });
-      const result = spawnSync("bash", [ path.join(temp, "scripts/dev-container.sh"), "npm", "test", "--", "gpu" ], {
+      spawnOk("bash", [ path.join(temp, "scripts/dev-container.sh"), "npm", "test", "--", "gpu" ], {
         cwd: temp, encoding: "utf8", env,
       });
-      assert.equal(result.status, 0, result.stderr);
       const args = fs.readFileSync(dockerArgs, "utf8").trim().split(/\r?\n/);
       assert.deepEqual(args.filter((arg) => arg.startsWith("MOM_GPU_BACKEND")), [ "MOM_GPU_BACKEND=opencl" ]);
       assert.equal(args.some((arg) => arg.startsWith("MOM_GPU_TEST_VENDORS")), false);
@@ -1376,8 +1374,7 @@ test.describe("Compiler policy and GPU contracts", { concurrency: false }, () =>
     }, (t) => {
       const source = fs.readFileSync(path.join(__dirname, "../scripts/test-deploy.sh"), "utf8");
       const functionSource = shellFunction(source, "test_linux_release");
-      const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-linux-multi-test-"));
-      t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+      const temp = plainTempDir(t, "mom-linux-multi-test-");
       const sys = path.join(temp, "sys");
       const dri = path.join(temp, "dri");
       fs.mkdirSync(dri);
@@ -1667,8 +1664,7 @@ test.describe("Compiler policy and GPU contracts", { concurrency: false }, () =>
       const compactHelpers = [ "inline std::optional<bool> mom_env_flag(", "inline bool is_integrated_gpu(",
         "inline bool mom_portable_test_requested(", "inline bool mom_compact_correctness_test(" ]
         .map(anchor => extractCppBlock(internal, anchor)).join("\n");
-      const directory = fs.mkdtempSync(path.join(os.tmpdir(), "mom-verthash-small-"));
-      t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+      const directory = plainTempDir(t, "mom-verthash-small-");
       fs.copyFileSync(path.join(__dirname, "native/verthash-test-route.cpp"), path.join(directory, "route.cpp"));
       fs.writeFileSync(path.join(directory, "verthash_state_for.inc"),
         `${compactHelpers}\n${extractCppBlock(source, "static State& state_for(")}`);
@@ -1679,13 +1675,59 @@ test.describe("Compiler policy and GPU contracts", { concurrency: false }, () =>
       ];
       for (const [ file, marker ] of cases) {
         const executable = path.join(directory, path.basename(file, ".cpp"));
-        const built = spawnSync("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+        spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
           "-pedantic", "-I", path.join(__dirname, "native"), file, "-o", executable ],
         { encoding: "utf8", timeout: 30000 });
-        assert.equal(built.status, 0, built.stderr);
-        const run = spawnSync(executable, [], { encoding: "utf8", timeout: 10000 });
-        assert.equal(run.status, 0, run.stderr);
+        const run = spawnOk(executable, [], { encoding: "utf8", timeout: 10000 });
         assert.equal(run.stdout.trim(), marker);
+      }
+    });
+
+    test("Verthash line-layout default resolves per compiler profile, AdaptiveCpp CUDA included", {
+      skip: process.platform === "win32" ? "requires a host C++ compiler" : false,
+    }, (t) => {
+      // SM 7.0 runs the AdaptiveCpp CUDA worker, so the NVIDIA list must be reachable there and not only under DPC++.
+      const root = path.join(__dirname, "..");
+      const source = fs.readFileSync(path.join(root, "sycl/verthash/verthash.cpp"), "utf8");
+      const features = fs.readFileSync(path.join(root, "sycl/nvidia-features.h"), "utf8");
+      const lineLayout = features.match(/^constexpr bool verthash_line_layout\(const int sm\) \{[^\n]*\}$/m);
+      assert.ok(lineLayout);
+      const directory = plainTempDir(t, "mom-verthash-lines-");
+      const file = path.join(directory, "lines.cpp");
+      fs.writeFileSync(file, `#include <cstdio>
+#include <initializer_list>
+namespace sycl { struct device {}; }
+static int capability = 0;
+namespace mom::nvidia {
+inline int compute_capability(const sycl::device&) noexcept { return capability; }
+${lineLayout[0]}
+}
+inline bool mom_is_hip(const sycl::device&) { return false; }
+inline bool mom_is_bmg_g21(const sycl::device&) { return false; }
+inline bool mom_is_linux_alchemist(const sycl::device&) { return false; }
+${extractCppBlock(source, "inline bool line_layout_measured(")}
+int main() {
+  const sycl::device device;
+  for (const int sm : { 61, 70, 75, 86, 89, 120 }) {
+    capability = sm;
+    if (line_layout_measured(device)) std::printf("%d ", sm);
+  }
+  std::printf("\\n");
+}
+`);
+      /** @type {[string, string[], string][]} */
+      const profiles = [
+        [ "acpp-cuda", [ "MOM_SYCL_ADAPTIVECPP", "MOM_SYCL_ADAPTIVECPP_CUDA" ], "61 70 86 120" ],
+        [ "dpcpp-cuda", [ "MOM_SYCL_HAS_CUDA" ], "61 70 86 120" ],
+        [ "acpp-hip", [ "MOM_SYCL_ADAPTIVECPP", "MOM_SYCL_HAS_HIP" ], "" ],
+        [ "portable", [ "MOM_SYCL_PORTABLE_OPENCL" ], "" ],
+      ];
+      for (const [ name, defines, expected ] of profiles) {
+        const executable = path.join(directory, name);
+        spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
+          ...defines.map(value => "-D" + value), file, "-o", executable ], { encoding: "utf8", timeout: 30000 });
+        const run = spawnOk(executable, [], { encoding: "utf8", timeout: 10000 });
+        assert.equal(run.stdout.trim(), expected, name);
       }
     });
 
@@ -1693,22 +1735,18 @@ test.describe("Compiler policy and GPU contracts", { concurrency: false }, () =>
       skip: process.platform === "win32" ? "requires host C/C++ compilers" : false,
     }, (t) => {
       const root = path.join(__dirname, "..");
-      const directory = fs.mkdtempSync(path.join(os.tmpdir(), "mom-etchash-small-"));
-      t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+      const directory = plainTempDir(t, "mom-etchash-small-");
       const object = path.join(directory, "ethash.o");
       const executable = path.join(directory, "reference");
-      const c = spawnSync("cc", [ "-std=c11", "-O2", "-I", path.join(root, "xmrig"),
+      spawnOk("cc", [ "-std=c11", "-O2", "-I", path.join(root, "xmrig"),
         "-c", path.join(root, "xmrig/3rdparty/libethash/ethash_internal.c"), "-o", object ],
       { encoding: "utf8", timeout: 30000 });
-      assert.equal(c.status, 0, c.stderr);
-      const cpp = spawnSync("c++", [ "-std=c++17", "-O2", "-I", path.join(root, "xmrig"),
+      spawnOk("c++", [ "-std=c++17", "-O2", "-I", path.join(root, "xmrig"),
         path.join(__dirname, "reference/etchash-small.cpp"),
         path.join(root, "xmrig/base/crypto/sha3.cpp"),
         path.join(root, "xmrig/base/crypto/keccak.cpp"), object, "-o", executable ],
       { encoding: "utf8", timeout: 30000 });
-      assert.equal(cpp.status, 0, cpp.stderr);
-      const run = spawnSync(executable, [], { encoding: "utf8", timeout: 10000 });
-      assert.equal(run.status, 0, run.stderr);
+      const run = spawnOk(executable, [], { encoding: "utf8", timeout: 10000 });
       assert.equal(run.stdout.trim(), "etchash-small-reference:passed");
     });
 
@@ -1841,10 +1879,9 @@ test.describe("Compiler policy and GPU contracts", { concurrency: false }, () =>
       skip: process.platform === "win32",
     }, (t) => {
       const intensity = fs.readFileSync(path.join(__dirname, "../sycl/intensity.inc"), "utf8");
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-card-class-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-card-class-");
       const source = path.join(fixture, "card_class.cpp"), executable = path.join(fixture, "card_class");
-      // Reported sizes: CUDA on an 8 GB RTX 3060 Ti (Salad WSL2), deviceQuery's 8 GB RTX 2070, 6 GB RTX 2060 and
+      // Reported sizes: CUDA on an 8 GB RTX 3060 Ti (WSL2 rental), deviceQuery's 8 GB RTX 2070, 6 GB RTX 2060 and
       // 4 GB GTX 1650 rows, and a card a whole class below. Datasets and floors are the discovery calls' values.
       fs.writeFileSync(source, `#include <cstdint>
 #include <cstdio>
@@ -1877,9 +1914,8 @@ int main() {
   return failed;
 }
 `);
-      const built = spawnSync(process.env["CXX"] || "c++", [ "-std=c++17", "-Wall", "-Wextra", "-Werror", source, "-o", executable ],
+      spawnOk(process.env["CXX"] || "c++", [ "-std=c++17", "-Wall", "-Wextra", "-Werror", source, "-o", executable ],
         { encoding: "utf8", timeout: 30000 });
-      assert.equal(built.status, 0, built.stderr);
       const ran = spawnSync(executable, [], { encoding: "utf8", timeout: 5000 });
       assert.equal(ran.status, 0, ran.stdout + ran.stderr);
     });
@@ -1888,7 +1924,7 @@ int main() {
       skip: process.platform === "win32",
     }, (t) => {
       const intensity = fs.readFileSync(path.join(__dirname, "../sycl/intensity.inc"), "utf8");
-      const capacityProbe = extractCppBlock(intensity, "  if (amd_gfx12_int8_wmma_supported(dev)) {");
+      const capacityProbe = extractCppBlock(intensity, "  if (amd_pearlhash_native_shape(dev)) {");
       const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-pearl-capacity-probe-"));
       const source = path.join(fixture, "capacity_probe.cpp");
       const executable = path.join(fixture, "capacity_probe");
@@ -1896,7 +1932,7 @@ int main() {
         "#include <cstdio>",
         "struct Device {};",
         "struct Profile { unsigned m; };",
-        "static bool amd_gfx12_int8_wmma_supported(const Device&) { return true; }",
+        "static bool amd_pearlhash_native_shape(const Device&) { return true; }",
         "static Profile pow_device_profile(const Device&) { throw 7; }",
         "static Profile pearlhash_amd_native_profile_for(const Profile&, bool) { return {524288}; }",
         "int main() {",
@@ -1917,12 +1953,13 @@ int main() {
       assert.equal(result.stdout, "PASS capacity fallback\n");
     });
 
-    test("XelisHashV3 tunes the full RTX 2060 SUPER and preserves CUDA partitions and overrides", {
+    test("XelisHashV3 takes the measured per-SM batch by NVIDIA architecture and preserves overrides", {
       skip: process.platform !== "linux",
     }, t => {
       const syclRoot = path.join(__dirname, "..", "sycl");
       const intensity = readSyclSource(path.join(syclRoot, "intensity.inc"));
       const internal = readSyclSource(path.join(syclRoot, "lib-internal.h"));
+      const features = readSyclSource(path.join(syclRoot, "nvidia-features.h"));
       const fixture = tempDir(t, "mom-xelis-intensity-");
       const source = path.join(fixture, "selector.cpp"), executable = path.join(fixture, "selector");
       fs.writeFileSync(source, `#include "sycl/pow-intensity.h"
@@ -1946,7 +1983,10 @@ struct device {
   }
 };
 }
-namespace mom::nvidia { int compute_capability(const sycl::device& device) { return device.sm; } }
+namespace mom::nvidia {
+int compute_capability(const sycl::device& device) { return device.sm; }
+${extractCppBlock(features, "constexpr unsigned xelishashv3_nonces_per_sm(")}
+}
 static bool mom_has_usm_device(const sycl::device&) { return true; }
 static bool mom_is_linux_alchemist(const sycl::device&) { return false; }
 ${extractCppBlock(internal, "inline bool mom_parse_env_ulong(")}
@@ -1956,10 +1996,15 @@ ${extractCppBlock(intensity, "static unsigned xelishashv3_intensity(")}
 int main() {
   constexpr char override_name[] = "MOM_XELISHASHV3_INTENSITY";
   unsetenv(override_name);
-  assert(xelishashv3_intensity({1}) == 256);
-  assert(xelishashv3_intensity({2}) == 768);
+  assert(xelishashv3_intensity({1}) == 128);
+  assert(xelishashv3_intensity({2}) == 256);
   assert(xelishashv3_intensity({34}) == 4352);
-  assert(xelishashv3_intensity({34, 75, "NVIDIA GeForce GTX 1660 SUPER"}) == 5888);
+  assert(xelishashv3_intensity({34, 75, "NVIDIA GeForce GTX 1660 SUPER"}) == 4352);  // by architecture, not model
+  assert(xelishashv3_intensity({68, 75, "NVIDIA GeForce RTX 2080 Ti", 8448}) == 6319);  // memory still bounds it
+  assert(xelishashv3_intensity({28, 61, "NVIDIA GeForce GTX 1080 Ti", 8448}) == 6144);  // unmeasured: automatic
+  assert(xelishashv3_intensity({80, 70, "Tesla V100-SXM2-16GB", 12000}) == 5120);
+  assert(xelishashv3_intensity({36, 120, "NVIDIA GeForce RTX 5060 Ti", 6000}) == 2304);
+  assert(xelishashv3_intensity({28, 86, "NVIDIA GeForce RTX 3060", 8960}) == 6144);  // unmeasured: automatic
   assert(xelishashv3_intensity({34, 0}) == 5888);
   assert(setenv(override_name, "5888", 1) == 0);
   assert(xelishashv3_intensity({1}) == 5888);
@@ -2021,9 +2066,11 @@ int main() {
         '    {75, "GeForce GTX 1660 Ti", gtx1660_super},',
         '    {75, "NVIDIA GeForce GTX 1660", ordinary},',
         '    {75, "NVIDIA GeForce RTX 2060 SUPER", ordinary},',
-        '    {75, "NVIDIA GeForce RTX 2060 SUPER", {32768, 32768, 8192, 128}, 8163426304ULL},',
+        '    {75, "NVIDIA GeForce RTX 2060 SUPER", {65536, 65536, 8192, 128}, 8163426304ULL},',
         '    {75, "NVIDIA GeForce RTX 2060", ordinary},',
-        '    {89, "RTX 4060 Ti", {32768, 32768, 8192, 128}, 8187609088ULL},',
+        '    {89, "RTX 4060 Ti", {16384, 65536, 8192, 128}, 8187609088ULL},',
+        '    {89, "Ada", {16384, 65536, 8192, 128}, 8 * GiB - card_class_reserved},',
+        '    {89, "Ada", ordinary, 8 * GiB - card_class_reserved - 1},',
         '    {89, "RTX 4060 Ti", {131072, 524288, 8192, 128}, 16 * GiB},',
         '    {89, "smaller Ada", ordinary, 6 * GiB},',
         '    {86, "Ampere", ordinary, 8187609088ULL},',
@@ -2218,8 +2265,7 @@ int main() {
         { name: "cuda", defines: [ "-DMOM_SYCL_HAS_CUDA" ], compacts: [ true, false ], portable: [ false ]},
         { name: "intel", defines: [], compacts: [ false ], portable: [ false ]},
       ];
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-async-events-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-async-events-");
       fs.copyFileSync(path.join(__dirname, "native/async-event-lifetime.cpp"), path.join(fixture, "fixture.cpp"));
       for (const candidate of [ false, true ]) {
         // Negative control removes ONLY retention. A pending-handle mock is an ownership test,
@@ -2272,8 +2318,7 @@ int main() {
       // The first checkpoint tile reduction: eight accumulator words folded into one part.
       const reduction = /const uint32_t v0 = uint32_t\(accumulator\(lo\)\);[\s\S]*?uint32_t part = [^;]+;/.exec(kernel);
       assert.ok(reduction);
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-cuda-checkpoint-xor-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-cuda-checkpoint-xor-");
       const source = path.join(fixture, "reduction.cpp"), executable = path.join(fixture, "probe");
       fs.copyFileSync(path.join(__dirname, "native/pearlhash-cuda-reduction.cpp"), source);
       fs.writeFileSync(path.join(fixture, "reduction.inc"), reduction[0] + "\n");
@@ -2281,9 +2326,8 @@ int main() {
         const truth = Number(match[1]) ^ Number(negative);
         fs.writeFileSync(path.join(fixture, "xor3.inc"),
           helper.replace(assembly, `out = fixture_lop3(a, b, c, ${truth}u);`));
-        const compiled = spawnSync("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
+        spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
           source, "-o", executable ], { encoding: "utf8" });
-        assert.equal(compiled.status, 0, compiled.stderr);
         const result = spawnSync(executable, [], { encoding: "utf8", timeout: 5000 });
         assert.equal(result.error, undefined);
         assert.equal(result.status, Number(negative), result.stdout + result.stderr);
@@ -2296,8 +2340,7 @@ int main() {
     }, (t) => {
       const state = fs.readFileSync(path.join(__dirname, "../sycl/xelishashv3/state.inc"), "utf8");
       const internal = fs.readFileSync(path.join(__dirname, "../sycl/lib-internal.h"), "utf8");
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-xelis-ownership-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-xelis-ownership-");
       const source = path.join(fixture, "fixture.cpp");
       const executable = path.join(fixture, "fixture");
       fs.copyFileSync(path.join(__dirname, "native/xelishashv3-ownership.cpp"), source);
@@ -2305,21 +2348,19 @@ int main() {
         extractCppBlock(state, "  ~State()") + extractCppBlock(state, "  void ensure(unsigned count)"));
       fs.writeFileSync(path.join(fixture, "usm.inc"), extractCppBlock(internal, "class UsmPtr {") + ";\n" +
         extractCppBlock(internal, "UsmPtr<T> mom_usm_alloc("));
-      const compiled = spawnSync("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+      spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
         "-pedantic", source, "-o", executable ], { encoding: "utf8" });
-      assert.equal(compiled.status, 0, compiled.stderr);
-      const result = spawnSync(executable, [], { encoding: "utf8" });
-      assert.equal(result.status, 0, result.stderr);
+      const result = spawnOk(executable, [], { encoding: "utf8" });
       assert.equal(result.stdout, "PASS XelisHashV3 ownership cleanup and growth\n");
     });
 
     test("Zel and Beam reserve solver diagnostics for tests or explicit profiling", {
       skip: process.platform === "win32" ? "requires a host C++ compiler" : false,
     }, (t) => {
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-solver-diagnostics-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-solver-diagnostics-");
       fs.copyFileSync(path.join(__dirname, "native/solver-diagnostics.cpp"), path.join(fixture, "fixture.cpp"));
       writeEnvFlagParser(fixture);
+      writeTransferGuard(fixture, fs.readFileSync(path.join(__dirname, "../sycl/lib-internal.h"), "utf8"));
       const parts = [ "zelhash", "beamhash3" ].map((algo) => {
         const source = fs.readFileSync(path.join(__dirname, "../sycl", algo, algo + ".cpp"), "utf8");
         const prof = source.match(/static const bool prof = [^;]+;/)?.[0];
@@ -2344,8 +2385,7 @@ int main() {
           fs.writeFileSync(path.join(fixture, part.prefix + "-diagnostic.inc"), part.diagnostic);
         }
         const executable = path.join(fixture, legacy ? "legacy" : "candidate");
-        const compile = spawnSync("c++", [ "-std=c++17", "-O0", path.join(fixture, "fixture.cpp"), "-o", executable ], { encoding: "utf8" });
-        assert.equal(compile.status, 0, compile.stderr);
+        spawnOk("c++", [ "-std=c++17", "-O0", path.join(fixture, "fixture.cpp"), "-o", executable ], { encoding: "utf8" });
         for (const part of parts) {
           for (const mode of legacy ? [ 0 ] : [ 0, 1, 2 ]) {
             for (const prof of legacy ? [ 0 ] : [ 0, 1 ]) {
@@ -2367,6 +2407,65 @@ int main() {
           }
         }
       }
+    });
+
+    test("BeamHash3 counts nonqualifying M4 proofs but never submits them through the retired override", {
+      skip: process.platform === "win32" && "requires a host C++ compiler",
+    }, t => {
+      const vector = hashTests.find(({ name }) => name.includes("M4 keystone solve"));
+      assert.ok(vector && typeof vector.expected === "string" && vector.job.blob_hex);
+      const bytes = Buffer.from(vector.expected, "hex");
+      assert.equal(bytes[0], 3);
+      const root = path.join(__dirname, "../sycl"), fixture = tempDir(t, "mom-beam-proofs-");
+      const beam = readSyclSource(path.join(root, "beamhash3/beamhash3.cpp"));
+      const source = path.join(fixture, "proofs.cpp"), executable = path.join(fixture, "proofs");
+      writeEnvFlagParser(fixture);
+      fs.writeFileSync(source, `
+#include <cassert>
+#include <cstdlib>
+#include <optional>
+#include "equihash-pow.h"
+#include "mom_env_flag.inc"
+constexpr unsigned NUM_LEAVES = 32, INDEX_BITS = 25, PREWORK_BYTES = 32, NONCE_BYTES = 8;
+${extractCppBlock(beam, "struct BeamCandidate {")};
+${extractCppBlock(beam, "static void compress_indices(")}
+${extractCppBlock(beam, "static bool beam_target_reached(")}
+int main() {
+  const uint8_t input[] = {${Buffer.from(vector.job.blob_hex, "hex").join(",")}};
+  const uint8_t expected[] = {${bytes.subarray(0, 1 + 3 * 104).join(",")}};
+  uint8_t difficulty[32]{}, solution_out[SMALL_BLOB_SOL_LEN]{};
+  auto* target = difficulty;
+  std::vector<BeamCandidate> cand_h(3);
+  for (unsigned i = 0; i < 3; ++i) {
+    const auto* proof = expected + 1 + i * 104;
+    for (unsigned bit = 0; bit < 800; ++bit)
+      cand_h[i].leaves[bit / 25] |= ((proof[bit / 8] >> (bit % 8)) & 1u) << (bit % 25);
+  }
+  std::reverse(cand_h.begin(), cand_h.end());
+  cand_h.push_back(cand_h.front());
+  cand_h.push_back({}); // repeated leaves
+  const auto run = [&](bool is_test, bool is_benchmark) {
+    [[maybe_unused]] const size_t cand_count = cand_h.size();
+    size_t distinct_count = 0;
+    int n_solutions = 0;
+${extractBetween(beam, "    const uint8_t* extranonce = input +", "    if (log) {")}
+    assert(distinct_count == 3 && n_solutions == solution_out[0]);
+  };
+  target[28] = 128; // valid packed difficulty, well above all three proofs
+  run(false, false);
+  for (uint8_t byte : solution_out) assert(byte == 0);
+  run(true, false);
+  assert(!std::memcmp(solution_out, expected, sizeof(expected)));
+  run(false, true);
+  assert(solution_out[0] == 3);
+  target[28] = 0;
+  run(false, false);
+  assert(solution_out[0] == 3);
+}
+`);
+      spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-I", root, source, "-o", executable ],
+        { encoding: "utf8" });
+      spawnOk(executable, [], { encoding: "utf8", env: { ...process.env, MOM_BEAMHASH3_FORCE_SUBMIT: "1" }});
     });
 
     test("BeamHash3 profiles its single test solve without changing steady mining profiling", {
@@ -2400,25 +2499,26 @@ int main() {
         block = extractCppBlock(source, guard), fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-beam-kernel-limit-")),
         file = path.join(fixture, "query.cpp"), executable = path.join(fixture, "query");
       t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
-      fs.writeFileSync(file, `unsigned calls, contexts, observed_wg, observed_round; bool observed_pair, observed_type;
-template <unsigned R, bool Pair> struct BeamCompactRoundKernel { static constexpr unsigned round = R; static constexpr bool paired = Pair; };
+      fs.writeFileSync(file, `unsigned calls, contexts, observed_wg, observed_round; bool observed_pair, observed_type, observed_bmg;
+template <unsigned R, bool Pair> struct BeamCompactRoundKernel { static constexpr unsigned round = R; static constexpr bool paired = Pair, bmg = false; };
+template <unsigned R> struct BeamCompactBmgRoundKernel { static constexpr unsigned round = R; static constexpr bool paired = true, bmg = true; };
 struct Queue { int get_context() { ++contexts; return 0; } };
 struct State { Queue queue; bool device; };
 bool sycl_is_level_zero_gpu(bool device) { return device; }
 template <class K> void beamhash3_log_kernel_limit(int, bool, bool paired, unsigned wg) {
-  ++calls; observed_pair = paired; observed_type = K::paired; observed_round = K::round; observed_wg = wg;
+  ++calls; observed_pair = paired; observed_type = K::paired; observed_bmg = K::bmg; observed_round = K::round; observed_wg = wg;
 }
-void candidate(bool compact_profile, bool level_zero, bool compact_pair_partitions) {
+void candidate(bool compact_profile, bool level_zero, bool compact_pair_partitions, bool bmg_layout) {
   State state{{}, level_zero}; unsigned compact_pair_round1_wg = 640, compact_round_wg = 768;
   ${block}
 }
 int main() {
   for (unsigned prof = 0; prof < 2; ++prof) for (unsigned l0 = 0; l0 < 2; ++l0)
-    for (unsigned paired = 0; paired < 2; ++paired) {
-      calls = contexts = 0; candidate(prof, l0, paired);
+    for (unsigned paired = 0; paired < 2; ++paired) for (unsigned bmg = 0; bmg <= paired; ++bmg) {
+      calls = contexts = 0; candidate(prof, l0, paired, bmg);
       if (calls != (prof && l0) || contexts != calls) return 1;
       if (calls && (observed_round != 1 || observed_pair != bool(paired) || observed_type != bool(paired) ||
-          observed_wg != (paired ? 640u : 768u))) return 2;
+          observed_bmg != bool(bmg) || observed_wg != (paired ? 640u : 768u))) return 2;
     }
   return 0;
 }\n`);
@@ -2442,8 +2542,7 @@ int main() {
         assert.ok(declaration, name);
         return declaration[0];
       })) ];
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-octopus-polynomial-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-octopus-polynomial-");
       fs.writeFileSync(path.join(fixture, "field.inc"), constants.join("\n") + "\n" +
         [ "inline uint64_t fnv64(", "inline uint32_t mod_field(", "inline uint32_t mad_field(" ]
           .map(anchor => extractCppBlock(source, anchor)).join("\n"));
@@ -2455,16 +2554,42 @@ int main() {
       })) {
         await t.test(name, () => {
           const executable = path.join(fixture, name);
-          const compiled = spawnSync("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+          spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
             "-pedantic", "-UNDEBUG", ...defines.map(value => "-D" + value), "-I" + fixture,
             path.join(__dirname, "native/octopus-polynomial.cpp"), "-o", executable ],
           { encoding: "utf8", timeout: 60000 });
-          assert.equal(compiled.error, undefined);
-          assert.equal(compiled.status, 0, compiled.stderr);
           const result = spawnOk(executable, [], { encoding: "utf8", timeout: 10000 });
           assert.equal(result.stdout, "Octopus polynomial: 512 lanes / 16384 points and ordered FNV passed\n");
         });
       }
+    });
+
+    test("Octopus Toom-3 planes decode every field value and fold exactly", {
+      skip: process.platform === "win32" ? "requires a POSIX host C++ compiler" : false,
+    }, (t) => {
+      const device = fs.readFileSync(path.join(__dirname, "../sycl/octopus/device.inc"), "utf8");
+      const matrix = fs.readFileSync(path.join(__dirname, "../sycl/octopus/matrix-search.inc"), "utf8");
+      const hip = fs.readFileSync(path.join(__dirname, "../sycl/octopus/amd-walk.hip.inc"), "utf8")
+        .replace(/^R"HIP\(\n|\)HIP"\n$/g, "");
+      const modulus = device.match(/^constexpr uint32_t MOD = [^;]+;/m);
+      assert.ok(modulus);
+      const toom = extractBetween(matrix, "constexpr unsigned NativeToomProducts = 5;",
+        "#if defined(OCTOPUS_ESIMD)\nconstexpr unsigned NativeModBits");
+      const fixture = tempDir(t, "mom-octopus-toom-");
+      fs.writeFileSync(path.join(fixture, "field.inc"), modulus[0] + "\n");
+      fs.writeFileSync(path.join(fixture, "toom.inc"), toom);
+      fs.writeFileSync(path.join(fixture, "gfx11.inc"), "namespace gfx11 {\nusing u32 = uint32_t;\n" +
+        "#define OCTOPUS_TOOM 1\n#define __device__\n#define __forceinline__ inline\n" +
+        extractBetween(hip, "constexpr u32 MOD =", "struct Hits") +
+        [ "int toom_plane(", "void split_toom(", "int fold_carry(" ]
+          .map(declaration => extractCppBlock(hip, "__device__ __forceinline__ " + declaration)).join("") +
+        "#undef OCTOPUS_TOOM\n#undef __device__\n#undef __forceinline__\n}\n");
+      const executable = path.join(fixture, "toom");
+      spawnOk("c++", [ "-std=c++17", "-O2", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror",
+        "-pedantic", "-Wno-unknown-pragmas", "-I" + fixture, path.join(__dirname, "native/octopus-toom-planes.cpp"),
+        "-o", executable ], { encoding: "utf8", timeout: 60000 });
+      const result = spawnOk(executable, [], { encoding: "utf8", timeout: FIXTURE_RUN_TIMEOUT });
+      assert.equal(result.stdout, "Octopus Toom planes and gfx11 carry: 1032193 values exact\n");
     });
 
     test("Xelis, HooHash, ESIMD and portable wide products retain exact limb carries", {
@@ -2518,6 +2643,55 @@ int main() {
       }
     });
 
+    test("BeamHash3 fine-bucket arenas are admitted on free memory in 64-bit arithmetic", {
+      skip: process.platform === "win32" ? "requires a POSIX host C++ compiler" : false,
+    }, (t) => {
+      // The real geometry: device.inc's parameters, layout.inc's compact constants (CUDA build) and its fine section.
+      const read = (/** @type {string} */ file) =>
+        fs.readFileSync(path.join(__dirname, "../sycl/beamhash3", file), "utf8");
+      const device = read("device.inc"), layout = read("layout.inc");
+      const params = device.slice(0, device.indexOf("// blob layout"));
+      const compact = layout.slice(0, layout.indexOf("// Keep arena selection consistent"))
+        .replace(/^using \w+_atomic_u32 = [^;]+;/gm, "");
+      const fineStart = layout.indexOf("// ---- Fine-bucket compact layout"),
+        fineEnd = layout.indexOf("constexpr bool beam_fine_memory_admits(");
+      assert.ok(fineStart > 0 && fineEnd > fineStart);
+      const fine = layout.slice(fineStart, layout.indexOf("\n", fineEnd) + 1);
+      const fixture = tempDir(t, "mom-beam-fine-admission-"), source = path.join(fixture, "fine.cpp"),
+        executable = path.join(fixture, "fine");
+      fs.writeFileSync(source, `#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+${params}
+${compact}
+${fine}
+constexpr uint64_t GiB = 1ull << 30, MiB = 1ull << 20;
+// Two arenas of 65536 x 640 64-byte rows and 65536 counters: 5.0 GiB, past 2^32; then 512 MiB of headroom.
+static_assert(FINE_ROWS == 41943040 && FINE_ARENA_BYTES == 5 * GiB + 512 * 1024 && FINE_ARENA_BYTES > UINT32_MAX);
+static_assert(FINE_FREE_BYTES == FINE_ARENA_BYTES + 512 * MiB);
+static_assert(COMPACT_MAX_ROWS == 8192 * 4480 && FINE_ROWS > COMPACT_MAX_ROWS);
+static_assert(FINE_ROUND_LOCAL_BYTES == 47364);
+int main() {
+  int failed = 0;
+  failed += fine_pos(FINE_NBUCKETS - 1, FINE_NSLOTS - 1) != FINE_ROWS - 1; // the last row, in 32 bits
+  failed += !beam_fine_memory_admits(FINE_FREE_BYTES);
+  failed += beam_fine_memory_admits(FINE_FREE_BYTES - 1);
+  failed += beam_fine_memory_admits(0);                           // unknown free memory
+  failed += !beam_fine_memory_admits(7 * GiB + 900 * MiB);        // an idle 8 GB card
+  failed += beam_fine_memory_admits(5 * GiB + 400 * MiB);         // an 8 GB card with 2.6 GiB in use
+  failed += beam_fine_memory_admits(uint32_t(FINE_FREE_BYTES));   // the sum truncated to 32 bits
+  std::printf("%d\\n", failed);
+  return failed;
+}
+`);
+      spawnOk(process.env["CXX"] || "c++", [ "-std=c++17", "-Wall", "-Wextra", "-Werror",
+        "-Wno-unknown-pragmas", "-DMOM_SYCL_ADAPTIVECPP_CUDA", source, "-o", executable ],
+      { encoding: "utf8", timeout: 30000 });
+      const ran = spawnSync(executable, [], { encoding: "utf8", timeout: 5000 });
+      assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    });
+
     test("Combined compiler wrapper fails closed on missing targets or an AOT device without spir64_gen", {
       skip: process.platform === "win32",
     }, () => {
@@ -2555,8 +2729,7 @@ int main() {
       const read = (/** @type {string} */ file) => fs.readFileSync(path.join(root, file), "utf8");
       const kawpow = read("sycl/kawpow/state.inc"), ethashDag = read("sycl/ethash-dag.inc");
       const library = read("sycl/lib-internal.h");
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-ethash-dag-chunks-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-ethash-dag-chunks-");
       fs.writeFileSync(path.join(fixture, "unsigned-env.inc"),
         extractCppBlock(library, "inline bool mom_parse_env_ulong(") + "\n" +
         extractCppBlock(library, "inline bool mom_parse_env_u32("));
@@ -2844,7 +3017,7 @@ int main() {
         [ "NVIDIA and AMD", [ nvidia, [ "0000:0a:00.0", "0x1002", "0x7590" ]], "" ],
         [ "an unknown GPU", [[ "0000:05:00.0", "0x9999", "0x0001" ]], "opencl" ],
         [ "an Intel audio device", [[ "0000:00:1f.3", "0x8086", "0x7ad0", "0x040300" ]], "" ],
-        // WSL2 GPU-PV placeholders (Salad RX 7800 XT host with its CPU's iGPU): Microsoft functions, not GPUs.
+        // WSL2 GPU-PV placeholders (WSL2 rental RX 7800 XT host with its CPU's iGPU): Microsoft functions, not GPUs.
         [ "WSL2 GPU-PV placeholders", [[ "3896:00:00.0", "0x1414", "0x008e", "0x030200" ],
           [ "7792:00:00.0", "0x1414", "0x008e", "0x030200" ]], "" ],
         [ "NVIDIA with Hyper-V video", [ nvidia, [ "0000:00:08.0", "0x1414", "0x5353" ]], "nvidia" ],
@@ -2876,16 +3049,16 @@ int main() {
       const dxg = "/dev/dxg", dxgOn = { HSA_ENABLE_DXG_DETECTION: "1" };
       /** @type {Array<[string, string[], NodeJS.ProcessEnv, string]>} */
       const layouts = [
-        // Salad's AMD containers: the host's ROCm mapped as /opt/rocm-host, the DXG request set by the image.
-        [ "Salad AMD", [ dxg, "/opt/rocm-host/lib/librocdxg.so", "/opt/rocm-host/lib/librocdxg.so.1",
+        // Rented AMD containers: the host's ROCm mapped as /opt/rocm-host, the DXG request set by the image.
+        [ "WSL2 rental AMD", [ dxg, "/opt/rocm-host/lib/librocdxg.so", "/opt/rocm-host/lib/librocdxg.so.1",
           "/opt/rocm-host/lib/librocdxg.so.1.2.2" ], dxgOn, "amd" ],
-        [ "Salad AMD without the request", [ dxg, "/opt/rocm-host/lib/librocdxg.so" ], {}, "amd" ],
+        [ "WSL2 rental AMD without the request", [ dxg, "/opt/rocm-host/lib/librocdxg.so" ], {}, "amd" ],
         [ "WSL distro, versioned ROCm only", [ dxg, "/opt/rocm-7.2.0/lib/librocdxg.so.1" ], {}, "amd" ],
         [ "Debian packaging", [ dxg, "/usr/lib/x86_64-linux-gnu/librocdxg.so.1.2.2",
           "/usr/lib/x86_64-linux-gnu/librocdxg.so.1" ], {}, "amd" ],
         [ "a future SONAME only", [ dxg, "/opt/rocm/lib/librocdxg.so.2" ], {}, "amd" ],
         [ "NVIDIA, WSL distro", [ dxg, "/usr/lib/wsl/lib/libcuda.so.1" ], {}, "nvidia" ],
-        // Salad's NVIDIA containers have no /usr/lib/wsl/lib: the container runtime copies libcuda.
+        // Rented NVIDIA containers have no /usr/lib/wsl/lib: the container runtime copies libcuda.
         [ "NVIDIA, system directory", [ dxg, "/usr/lib/x86_64-linux-gnu/libcuda.so.1",
           "/usr/lib/wsl/drivers/nv_dispsi.inf_amd64_c04e95b1b45b2592/nvcuda.dll" ], {}, "nvidia" ],
         [ "NVIDIA, driver store only", [ dxg, "/usr/lib/wsl/drivers/nv_dispsi.inf_amd64_c04e95b1b45b2592/libcuda.so.1.1" ],
@@ -2968,8 +3141,7 @@ int main() {
         MOM_NVIDIA_COMPUTE_CAPABILITY: { toString: () => "8.0" },
       }]), /Invalid MOM_NVIDIA_COMPUTE_CAPABILITY/);
 
-      const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-policy-contract-"));
-      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      const root = plainTempDir(t, "mom-policy-contract-");
       fs.mkdirSync(path.join(root, "oneapi"));
       fs.writeFileSync(path.join(root, "oneapi", "mom.node"), "test");
       fs.mkdirSync(path.join(root, "dpcpp-opencl"));
@@ -3034,6 +3206,17 @@ int main() {
         assert.equal(env["SYCL_PI_LEVEL_ZERO_USE_IMMEDIATE_COMMANDLISTS"], "0");
       }
       assert.equal(api.workerRuntimeEnv("hoohash")["SYCL_UR_USE_LEVEL_ZERO_V2"], undefined);
+    });
+
+    test("Linux workers keep Level Zero copies off the copy engine unless the environment says otherwise", () => {
+      const copyOffload = "UR_L0_V2_FORCE_DISABLE_COPY_OFFLOAD";
+      const expected = process.platform === "linux" ? "1" : undefined;
+      for (const algo of [ "pearlhash", "c29", "hoohash" ]) {
+        assert.equal(testJobApi().workerRuntimeEnv(algo)[copyOffload], expected, algo);
+      }
+      // Workers inherit the miner's environment, so an explicit value reaches them when this layer adds none.
+      assert.equal(testJobApi({ ...process.env, [copyOffload]: "0" }).workerRuntimeEnv("pearlhash")[copyOffload],
+        undefined);
     });
 
     test("test-only nonce offsets stay optional but explicit invalid offsets fail", () => {
@@ -3116,7 +3299,8 @@ static std::string nonce_to_hex(uint64_t nonce, unsigned width) {
 struct Worker {
   DEV m_dev = DEV::PEARLHASH_GPU;
   uint64_t m_nonce64 = 10, m_target = 1, found_seed = 0;
-  unsigned m_thread_num = 2, m_pearlhash_seed_stride = 3, claim_calls = 0;
+  struct { unsigned thread_num = 2, pearlhash_seed_stride = 3; } m_shape;
+  unsigned claim_calls = 0;
   std::string m_pool_id = "pool", m_worker_id = "worker", m_job_id = "job", m_job_token = "token";
   bool available = true, active = true;
   std::string proof;
@@ -3266,10 +3450,8 @@ int main() {
       fs.copyFileSync(path.join(__dirname, "native/windows-poll-pause.cpp"), path.join(fixture, "probe.cpp"));
       for (const baseline of [ true, false ]) {
         fs.writeFileSync(path.join(fixture, "poll_pause.inc"), baseline ? unbounded : current);
-        const compiled = spawnSync("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+        spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
           "-pedantic", "-pthread", path.join(fixture, "probe.cpp"), "-o", executable ], { encoding: "utf8" });
-        assert.equal(compiled.error, undefined);
-        assert.equal(compiled.status, 0, compiled.stderr);
         const scenarios = [ "normal", "lost-signal", "create-failure", "arm-failure", "wait-failure" ];
         if (!baseline) { scenarios.push("timeout-then-signaled", "sequential-workers"); }
         for (const scenario of scenarios) {
@@ -3672,17 +3854,17 @@ int main() {
       const nexaOwners = nexaScope.split("\n").filter(line => /SearchResult found|MomSyclHostTransferGuard host_transfers/.test(line)).join("\n") + "\n";
       const monolithicScope = cut(monolithic, "  state.init_portable();", "  if (!found.count)");
       const monolithicOwners = monolithicScope.split("\n").filter(line => /Result found|MomSyclHostTransferGuard host_transfers/.test(line)).join("\n") + "\n";
-      const statusScope = cut(equi, "    std::array<std::uint64_t, 10> input{};", "    const std::uint32_t overflow =");
-      const statusOwners = statusScope.split("\n").filter(line => /std::array<std::uint64_t, 10> input|std::uint32_t status\[2\]|MomSyclHostTransferGuard input_transfer/.test(line)).join("\n") + "\n";
+      const statusScope = cut(equi, "    std::array<std::uint64_t, 10> input{};", "    return finish_layout<ActiveArena>(");
+      const statusOwners = statusScope.split("\n").filter(line => /std::array<std::uint64_t, 10> input|std::uint32_t status\[4\]|MomSyclHostTransferGuard input_transfer/.test(line)).join("\n") + "\n";
       // The HIP branch waits natively; the host fixture compiles the polled branch.
-      const statusCopy = cut(equi, "#ifdef MOM_SYCL_HAS_HIP\n    queue_.memcpy(status,", "    const std::uint32_t overflow =");
+      const statusCopy = cut(equi, "    constexpr std::size_t status_bytes =", "    std::uint32_t overflow =");
       const routes = [
         { id: 1, name: "Nexa found", owner: "    SearchResult found{};\n", guard: "    MomSyclHostTransferGuard host_transfers(queue, \"nexapow staged host transfers\");\n",
           entry: nexaOwners + cut(nexa, "    sycl_wait_and_throw(queue.memcpy(&found,", "    if (!found.count)") },
-        { id: 2, name: "Equihash status", owner: "    std::uint32_t status[2]{};\n", guard: "    MomSyclHostTransferGuard input_transfer(queue_, \"equihash192_7 input upload\");\n",
+        { id: 2, name: "Equihash status", owner: "    std::uint32_t status[4]{};\n", guard: "    MomSyclHostTransferGuard input_transfer(queue_, \"equihash192_7 input upload\");\n",
           entry: statusOwners + statusCopy },
         { id: 3, name: "Equihash overflow counts", entry: statusOwners + statusCopy +
-        cut(equi, "    const std::uint32_t overflow =", "    if (root_count > root_capacity)") },
+        cut(equi, "    std::uint32_t overflow =", "    if (root_count > root_capacity)") },
         { id: 4, name: "Nexa monolithic found", owner: "  Result found{};\n", guard: "  MomSyclHostTransferGuard host_transfers(state.queue, \"nexapow monolithic host transfers\");\n",
           entry: monolithicOwners + cut(monolithic, "  sycl_wait_and_throw(state.queue.memcpy(&found,", "  if (!found.count)") },
       ];
@@ -4097,8 +4279,7 @@ int main() {
         skip: process.platform === "win32" ? "requires a host C++ compiler" : false,
       }, (t) => {
         const headerPath = path.resolve(__dirname, "../sycl/nvrtc-api.h");
-        const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-nvrtc-header-"));
-        t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+        const fixture = plainTempDir(t, "mom-nvrtc-header-");
         fs.writeFileSync(path.join(fixture, "nvrtc.h"), `
 #pragma once
 #include <stddef.h>
@@ -4140,8 +4321,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
         skip: process.platform === "win32" ? "requires a host C++ compiler" : false,
       }, async (t) => {
         const header = fs.readFileSync(path.join(__dirname, "../sycl/nvrtc-api.h"), "utf8");
-        const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-nvrtc-shared-"));
-        t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+        const fixture = plainTempDir(t, "mom-nvrtc-shared-");
         // The driver rule lives with the CUDA driver contract; only its NVRTC check is compiled here.
         const driverHeader = fs.readFileSync(path.join(__dirname, "../sycl/cuda-api.h"), "utf8");
         fs.writeFileSync(path.join(fixture, "loader.inc"), extractCppBlock(header, "class NvrtcApi {") + ";\n" +
@@ -4287,8 +4467,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
         };
         const finalReturn = "  return static_cast<int>(hits);\n";
         const entry = section(host, "  state.init_portable();", finalReturn) + finalReturn;
-        const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-nexapow-submission-"));
-        t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+        const fixture = plainTempDir(t, "mom-nexapow-submission-");
         const source = path.join(fixture, "submission.cpp"), executable = path.join(fixture, "probe");
         fs.copyFileSync(path.join(__dirname, "native/nexapow-submission.cpp"), source);
         writeEnvFlagParser(fixture);
@@ -4334,7 +4513,8 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
         fs.writeFileSync(path.join(fixture, "capability.inc"), "namespace mom {\n" + probeConstant + "\n" +
         [ "inline int hip_int8_kernel(", "inline std::filesystem::path hip_int8_probe_file(",
           "inline std::vector<int> hip_int8_kernel_candidates(", "inline void hip_int8_probe_store(",
-          "inline bool hip_queue_architecture(", "inline bool hip_gfx12_int8_wmma_supported(",
+          "inline bool hip_queue_architecture(", "inline bool hip_tuning_enabled(", "inline bool hip_load_module(",
+          "inline bool hip_gfx12_int8_wmma_supported(",
           "inline bool hip_int8_kernel_supported(" ].map(declaration => extractCppBlock(header, declaration)).join("") + "}\n");
         fs.writeFileSync(path.join(fixture, "octopus-kernel.inc"), extractCppBlock(
           fs.readFileSync(path.join(root, "octopus/device.inc"), "utf8"), "static int octopus_hip_kernel("));
@@ -4348,7 +4528,8 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
           const start = caller.indexOf("struct ");
           const end = caller.indexOf("  bool launch(");
           assert.ok(start >= 0 && end > start);
-          fs.writeFileSync(path.join(fixture, algorithm + ".inc"), caller.slice(start, end) + "};\n");
+          const walk = algorithm === "octopus" ? extractCppBlock(caller, "  bool ensure_walk(") : "";
+          fs.writeFileSync(path.join(fixture, algorithm + ".inc"), caller.slice(start, end) + walk + "};\n");
         }
         const pearl = fs.readFileSync(path.join(root, "pearlhash/hip-jit.inc"), "utf8");
         const pearlEnd = pearl.indexOf("  void launch(");
@@ -4427,6 +4608,17 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
             assert.equal(result.stdout, output);
           });
         }
+        /** @type {[string, string][]} */
+        const walkRoutes = [
+          [ "gfx1100", "toom" ], [ "gfx1101:sramecc+", "toom" ], [ "gfx1151", "gfx11" ],
+          [ "gfx1102", "fallback" ], [ "gfx1200", "gfx12" ], [ "gfx1201", "gfx12" ], [ "gfx1030", "dot1-toom-split" ], [ "gfx1031", "dot1" ],
+        ];
+        for (const [ arch, route ] of walkRoutes) {
+          await t.test("Octopus " + arch + " walk uses " + route, () => {
+            const result = spawnOk(executable, [ "octopus-walk", arch, route ], { encoding: "utf8" });
+            assert.equal(result.stdout, "PASS Octopus persistent walk selection\n");
+          });
+        }
       });
 
       test("HIP interop and Octopus submitted faults propagate without fallback", {
@@ -4493,6 +4685,18 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
                 name: operation + " retires pipeline before retry" + (target === 4 ? " despite cleanup faults" : "") });
             }
           }
+        }
+        /** @type {[number, string][]} */
+        const bCacheCases = [
+          [ 5, "Five-plane B follows persistent walk availability at the same points version" ],
+          [ 6, "Six-plane B is shared by the gfx11 walk and its fallback" ],
+          [ 7, "Six-plane B is used when the persistent walk is disabled" ],
+        ];
+        for (const [ target, name ] of bCacheCases) {
+          await t.test(name, () => {
+            const result = spawnOk(executable, [ String(target), "0", "0" ], { encoding: "utf8" });
+            assert.equal(result.stdout, "PASS Octopus B encoding cache\n");
+          });
         }
         await runGroupedCases(
           t, cases,
@@ -4768,13 +4972,19 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
         );
         assert.equal(explicit.target, "ab".repeat(32));
 
-        for (const certVersion of [ 1, 2, 4 ]) {
+        for (const certVersion of [ 1, 2, 5 ]) {
           const unsupported = makeJob();
           Reflect.set(unsupported, "pearlhash_cert_version", certVersion);
           assert.throws(() => gpuTuning.applyNativeJobTuning(
             unsupported, gpuTuning.parseDeviceEntry("gpu1*[m=8192]", "pearlhash"), "pearlhash"
           ), /certificate version/);
         }
+        // A V4 job never takes the V3 shape: its rank is 32.
+        const v4 = makeJob();
+        v4.pearlhash_cert_version = 4;
+        assert.throws(() => gpuTuning.applyNativeJobTuning(
+          v4, gpuTuning.parseDeviceEntry("gpu1*[m=8192]", "pearlhash"), "pearlhash"
+        ), /rank must be 32 for V4/);
       });
 
       test("thread selection preserves algorithm-specific *B shorthand until worker resolution", () => {
@@ -4908,12 +5118,22 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       assert.equal(policy.selection("cn/gpu", "nvidia", "win32", 70).backend, "sycl");
       assert.equal(policy.selection("etchash", "nvidia", "linux", 75).key, "acpp-cuda");
       assert.equal(policy.selection("etchash", "nvidia", "linux", 80).key, "dpcpp");
-      assert.equal(policy.selection("octopus", "nvidia", "linux", 61).backend, "sycl");
+      assert.equal(policy.selection("octopus", "nvidia", "linux", 60).backend, "sycl");
+      assert.equal(policy.selection("octopus", "nvidia", "linux", 61).key, "acpp-cuda");
+      assert.equal(policy.selection("octopus", "nvidia", "linux", 61).backend, "sycl-native");
+      assert.equal(policy.selection("octopus", "nvidia", "win32", 61).backend, "sycl-native");
+      assert.equal(policy.selection("octopus", "nvidia", "linux", 62).backend, "sycl");
       assert.equal(policy.selection("octopus", "nvidia", "linux", 70).key, "acpp-cuda");
       assert.equal(policy.selection("octopus", "nvidia", "linux", 70).backend, "sycl-native");
       assert.equal(policy.selection("octopus", "nvidia", "linux", 75).backend, "sycl-native");
       assert.equal(policy.selection("octopus", "nvidia", "linux", 80).key, "dpcpp");
       assert.equal(policy.selection("octopus", "nvidia", "linux", 80).backend, "sycl-native");
+      for (const platform of /** @type {NodeJS.Platform[]} */ ([ "linux", "win32" ])) {
+        assert.equal(policy.selection("equihash192_7", "nvidia", platform, 86).key, "acpp-cuda", platform);
+        assert.equal(policy.selection("equihash192_7", "nvidia", platform, 86).backend, "sycl", platform);
+        assert.equal(policy.selection("equihash192_7", "nvidia", platform, 89).key, "dpcpp", platform);
+        assert.equal(policy.selection("zhash", "nvidia", platform, 86).key, "acpp-cuda", platform);
+      }
       assert.equal(policy.selection("xelishashv3", "nvidia", "linux", 75).backend, "sycl-native");
       assert.equal(policy.selection("xelishashv3", "nvidia", "linux", 80).backend, "sycl-native");
       assert.equal(policy.selection("nexapow", "nvidia", "linux", 70).backend, "sycl");
@@ -5046,8 +5266,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
     test("coinstalled ROCm versions cannot reproduce the v0.8.0 mixed-runtime crash", {
       skip: process.platform !== "linux",
     }, (t) => {
-      const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-policy-"));
-      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      const root = plainTempDir(t, "mom-policy-");
       fs.mkdirSync(path.join(root, "native", "acpp-hip"), { recursive: true });
       fs.writeFileSync(path.join(root, "native", "acpp-hip", "mom.node"), "test");
 
@@ -5093,8 +5312,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
     test("vendor toolkit paths remain scoped to their matching Linux worker", {
       skip: process.platform !== "linux",
     }, (t) => {
-      const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-policy-"));
-      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      const root = plainTempDir(t, "mom-policy-");
       for (const key of [ "acpp-cuda", "oneapi", "dpcpp-opencl" ]) {
         fs.mkdirSync(path.join(root, "native", key), { recursive: true });
         fs.writeFileSync(path.join(root, "native", key, "mom.node"), "test");
@@ -5217,8 +5435,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
     });
 
     test("Windows portable workers share oneAPI JIT without crossing into nightly runtimes", (t) => {
-      const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-runtime-cohort-"));
-      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      const root = plainTempDir(t, "mom-runtime-cohort-");
       for (const key of [ "oneapi", "dpcpp", "dpcpp-opencl", "acpp-hip" ]) {
         fs.mkdirSync(path.join(root, key));
         fs.writeFileSync(path.join(root, key, "mom.node"), "fixture");
@@ -5378,6 +5595,17 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       assert.equal(intelXelis["RenderCompressedBuffersEnabled"], "0");
       const intelZhash = policy.workerEnv("zhash", { MOM_GPU_BACKEND: "intel", MOM_NATIVE_DIR: root }, "linux");
       assert.equal(intelZhash["RenderCompressedBuffersEnabled"], undefined);
+      // Only Linux Intel HooHash workers start the runtime's FP64 emulation (Alchemist); a user value is kept.
+      assert.equal(policy.workerEnv("hoohash", { MOM_GPU_BACKEND: "intel", MOM_NATIVE_DIR: root }, "linux")["NEO_FP64_EMULATION"], "1");
+      assert.equal(policy.workerEnv("hoohash", { MOM_GPU_BACKEND: "intel", MOM_NATIVE_DIR: root, NEO_FP64_EMULATION: "0" },
+        "linux")["NEO_FP64_EMULATION"], undefined);
+      assert.equal(intelZhash["NEO_FP64_EMULATION"], undefined);
+      assert.equal(policy.workerEnv("__control__", { MOM_GPU_BACKEND: "intel", MOM_NATIVE_DIR: root }, "linux")["NEO_FP64_EMULATION"],
+        undefined);
+      assert.equal(policy.workerEnv("hoohash", { MOM_GPU_BACKEND: "intel", MOM_NATIVE_DIR: root, Path: "C:\\Windows" },
+        "win32")["NEO_FP64_EMULATION"], undefined);
+      assert.equal(policy.workerEnv("hoohash", { MOM_GPU_BACKEND: "amd", MOM_NATIVE_DIR: root }, "linux")["NEO_FP64_EMULATION"],
+        undefined);
       assert.equal(policy.workerEnv("xelishashv3", {
         MOM_GPU_BACKEND: "intel", MOM_NATIVE_DIR: root, RenderCompressedBuffersEnabled: "1"
       }, "linux")["RenderCompressedBuffersEnabled"], undefined);
@@ -5638,10 +5866,9 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
         fs.writeFileSync(path.join(fixture, "select.inc"), select);
         fs.writeFileSync(path.join(fixture, "host.inc"), proofBody);
         const executable = path.join(fixture, "test");
-        const compiled = spawnSync("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+        spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
           "-Wno-unused-function", "-I" + fixture, path.join(__dirname, "native/pearlhash-input-modes.cpp"),
           "-o", executable ], { encoding: "utf8", timeout: 30000 });
-        assert.equal(compiled.status, 0, compiled.stderr);
         const result = spawnSync(executable, [], { encoding: "utf8", timeout: 30000,
           env: { ...process.env, MOM_TEST_EXPORT_PROOFS: "" }});
         assert.equal(result.error, undefined); assert.equal(result.signal, null);
@@ -5673,8 +5900,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       const gate = extractCppBlock(production, "static bool pearlhash_positive_inputs(");
       const pairGuard = production.match(/if \(pair_dist8 && !b\.positive_inputs\)\s*throw [^;]+;/u)?.[0];
       assert.ok(pairGuard, "unsigned CUDA MMA must reject incompatible producer bytes");
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-pearlhash-positive-gate-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-pearlhash-positive-gate-");
       const source = [
         "#include <cstdint>",
         "#include <cstdio>",
@@ -5745,17 +5971,14 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       skip: process.platform === "win32" ? "requires a host C++ compiler" : false,
     }, (t) => {
       const source = fs.readFileSync(path.join(__dirname, "../sycl/pearlhash/hip-jit.inc"), "utf8");
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-pearl-hip-shape-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-pearl-hip-shape-");
       fs.writeFileSync(path.join(fixture, "hip-shape.inc"),
         extractCppBlock(source, "  static bool supports_shape(const int"));
       const executable = path.join(fixture, "hip-shape");
-      const compiled = spawnSync("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+      spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
         "-pedantic", "-I" + fixture, path.join(__dirname, "native/pearlhash-hip-shape.cpp"),
         "-o", executable ], { encoding: "utf8" });
-      assert.equal(compiled.status, 0, compiled.stderr);
-      const result = spawnSync(executable, [], { encoding: "utf8" });
-      assert.equal(result.status, 0, result.stderr);
+      const result = spawnOk(executable, [], { encoding: "utf8" });
       assert.match(result.stdout, /supports bounded row slices/);
     });
 
@@ -5766,8 +5989,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       const starts = [ ...source.matchAll(/^[ \t]*int block_m = int\(blockIdx\.x\)(?=[;,])/gmu) ]
         .map(({ index }) => index);
       assert.equal(starts.length, 2, "both staged and packed CUDA branches must retain swizzle");
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-pearl-cuda-swizzle-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-pearl-cuda-swizzle-");
       const common = fs.readFileSync(path.join(__dirname, "../sycl/pearlhash/cuda-common.inc"), "utf8");
       fs.writeFileSync(path.join(fixture, "swizzle-full.inc"), extractCppBlock(common,
         "__device__ __forceinline__ bool swizzle_full_grid("));
@@ -5778,10 +6000,9 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
         assert.ok(end > start, `swizzle branch ${branch} is incomplete`);
         fs.writeFileSync(path.join(fixture, "swizzle.inc"), source.slice(start, end));
         const executable = path.join(fixture, `swizzle-${branch}`);
-        const compiled = spawnSync("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+        spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
           "-pedantic", "-I" + fixture, path.join(__dirname, "native/pearlhash-cuda-swizzle.cpp"),
           "-o", executable ], { encoding: "utf8" });
-        assert.equal(compiled.status, 0, compiled.stderr);
         const result = spawnSync(executable, [], { encoding: "utf8" });
         assert.equal(result.status, 0, result.stdout + result.stderr);
         assert.match(result.stdout, /CUDA swizzle coordinate checks passed/u);
@@ -5900,8 +6121,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       const checkpointEnd = kernel.indexOf(checkpointEndNeedle, checkpointStart);
       assert.ok(checkpointEnd > checkpointStart, "rank-128 recurrence end anchor is required");
       const checkpointBody = kernel.slice(checkpointStart, checkpointEnd + checkpointEndNeedle.length);
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-pearl-cuda-pair-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-pearl-cuda-pair-");
       for (const fixed of [ false, true ]) {
         // The failed private prototype decoded this warp-major index as
         // row-major 16x16 tiles. Keep that real defect as the negative control.
@@ -6149,8 +6369,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       assert.ok(begin >= 0 && end > begin);
       const admission = host.slice(begin, end);
       const shape = extractCppBlock(policy, "  static bool supports(int m, int n, int requested_k, int requested_rank) {");
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-compact-admission-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-compact-admission-");
       fs.copyFileSync(path.join(__dirname, "native/pearlhash-compact-admission.cpp"), path.join(fixture, "test.cpp"));
       const run = (/** @type {string} */ mode, /** @type {string} */ body,
         /** @type {string} */ shapeSource, /** @type {RegExp | undefined} */ fail = undefined) => {
@@ -6185,11 +6404,11 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       const guardStart = hip.indexOf("if (!b.Ap || !b.Bp)");
       const guardEnd = hip.indexOf("if (!mom_is_hip(", guardStart);
       assert.ok(guardStart >= 0 && guardEnd > guardStart);
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-pearl-allocation-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-pearl-allocation-");
       fs.writeFileSync(path.join(fixture, "pearlhash_allocation_policy.inc"),
         extractCppBlock(state, "static bool pearlhash_required_layout_admitted("));
-      fs.writeFileSync(path.join(fixture, "pearlhash_native_allocation.inc"), [
+      fs.writeFileSync(path.join(fixture, "pearlhash_native_allocation.inc"), extractCppBlock(
+        fs.readFileSync(path.join(root, "../lib-internal.h"), "utf8"), "inline void mom_clear_async_errors(") + [
         "template <typename T> static T* alloc_buffer(",
         "template <typename T> static T* alloc_optional(",
         "static void free_allocations(",
@@ -6197,10 +6416,9 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       fs.writeFileSync(path.join(fixture, "hip-layout-admission.inc"),
         hip.slice(guardStart, guardEnd) + "    return true;\n");
       const executable = path.join(fixture, "allocation");
-      const compiled = spawnSync("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+      spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
         "-pedantic", "-I" + fixture, "-I" + path.join(__dirname, "../sycl"),
         path.join(__dirname, "native/pearlhash-allocation.cpp"), "-o", executable ], { encoding: "utf8" });
-      assert.equal(compiled.status, 0, compiled.stderr);
       const result = spawnSync(executable, [], { encoding: "utf8" });
       assert.equal(result.status, 0, result.stdout + result.stderr);
       assert.match(result.stdout, /allocation admission and native fallback passed/u);
@@ -6216,8 +6434,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       assert.equal(loads?.length, 2);
       const [ loadA, loadB ] = loads || [];
       assert.ok(loadA && loadB);
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-pearl-hip-buffer-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-pearl-hip-buffer-");
       fs.writeFileSync(path.join(fixture, "load-a.inc"), loadA);
       fs.writeFileSync(path.join(fixture, "load-b.inc"), loadB);
       fs.writeFileSync(path.join(fixture, "pack-offset.inc"),
@@ -6234,10 +6451,9 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
         ])) {
           fs.writeFileSync(path.join(fixture, "input-resource.inc"), variant);
           const executable = path.join(fixture, "hip-buffer");
-          const compiled = spawnSync("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+          spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
             "-pedantic", `-DPEARLHASH_K=${k}`, "-I" + fixture,
             path.join(__dirname, "native/pearlhash-hip-buffer.cpp"), "-o", executable ], { encoding: "utf8" });
-          assert.equal(compiled.status, 0, compiled.stderr);
           const result = spawnSync(executable, [], { encoding: "utf8" });
           assert.equal(result.status, variant === helper ? 0 : 1, result.stdout + result.stderr);
           assert.match(result.stdout + result.stderr, expected);
@@ -6267,8 +6483,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       const laneRow = source.slice(rowStart, rowEnd) + "\n";
       const coordinates = source.slice(quarterStart, quarterEnd) + source.slice(coordinatesStart, coordinatesEnd);
       const guard = source.slice(guardStart, guardEnd) + "\n";
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-pearl-hip-transcript-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-pearl-hip-transcript-");
       fs.copyFileSync(path.join(root, "proof-axis.h"), path.join(fixture, "proof-axis.h"));
       /** @typedef {"fold" | "laneRow" | "coordinates" | "guard"} TranscriptPart */
       /** @type {Record<string, Array<[TranscriptPart, string, string]>>} */
@@ -6329,8 +6544,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       const kernelEnd = source.indexOf("\n#endif\n#endif", kernelStart);
       assert.ok(preludeStart >= 0 && preludeEnd > preludeStart && kernelStart >= 0 && kernelEnd > kernelStart);
       const kernel = source.slice(kernelStart, kernelEnd) + "\n";
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-pearl-hip-scalar-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-pearl-hip-scalar-");
       fs.copyFileSync(path.join(root, "proof-axis.h"), path.join(fixture, "proof-axis.h"));
       fs.writeFileSync(path.join(fixture, "kernel-prelude.inc"), source.slice(preludeStart, preludeEnd));
       fs.writeFileSync(path.join(fixture, "matrix-offset.inc"),
@@ -6385,8 +6599,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       const kernel = fs.readFileSync(path.join(root, "hip-kernel.inc"), "utf8");
       const state = fs.readFileSync(path.join(root, "state.inc"), "utf8");
       const matrix = fs.readFileSync(path.join(root, "matrix.inc"), "utf8");
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-pearl-hip-slices-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-pearl-hip-slices-");
       writeEnvFlagParser(fixture);
       fs.writeFileSync(path.join(fixture, "hip-launch.inc"), extractCppBlock(source, "  void launch("));
       fs.writeFileSync(path.join(fixture, "hip-wait.inc"), extractCppBlock(source, "  void wait(double learned_us)"));
@@ -6423,17 +6636,14 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       skip: process.platform === "win32" ? "requires a host C++ compiler" : false,
     }, (t) => {
       const source = fs.readFileSync(path.join(__dirname, "../sycl/pearlhash/sycl-search.inc"), "utf8");
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-pearl-launch-budget-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-pearl-launch-budget-");
       fs.writeFileSync(path.join(fixture, "launch-budget.inc"),
         extractCppBlock(source, "static size_t pearlhash_portable_launch_groups("));
       const executable = path.join(fixture, "launch-budget");
-      const compiled = spawnSync("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+      spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
         "-pedantic", "-I" + fixture, path.join(__dirname, "native/pearlhash-launch-budget.cpp"),
         "-o", executable ], { encoding: "utf8" });
-      assert.equal(compiled.status, 0, compiled.stderr);
-      const result = spawnSync(executable, [], { encoding: "utf8" });
-      assert.equal(result.status, 0, result.stderr);
+      const result = spawnOk(executable, [], { encoding: "utf8" });
       assert.match(result.stdout, /bounded with complete tile coverage/);
     });
 
@@ -6449,8 +6659,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       const block = "  } " + extractCppBlock(catchBody, "catch (...)");
       const prep = 'sycl_cleanup_noexcept("pearlhash preparation", [&] { st.prep_queue.wait_and_throw(); });';
       assert.ok(block.includes(prep));
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-pearl-split-cleanup-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-pearl-split-cleanup-");
       const source = path.join(fixture, "fixture.cpp");
       const executable = path.join(fixture, "probe");
       fs.copyFileSync(path.join(__dirname, "native/pearlhash-split-cleanup.cpp"), source);
@@ -6480,6 +6689,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       const root = path.join(__dirname, "../sycl/pearlhash");
       const dispatch = fs.readFileSync(path.join(root, "dispatch.inc"), "utf8");
       const host = fs.readFileSync(path.join(root, "pearlhash.cpp"), "utf8");
+      const state = fs.readFileSync(path.join(root, "state.inc"), "utf8");
       const invalidateStart = host.indexOf("  g_pf.count = 0;");
       // Keep only the entry invalidation block. It intentionally precedes argument validation so
       // a rejected call cannot expose a previous share; the validation body is not self-contained
@@ -6495,9 +6705,13 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       const readbackEnd = host.indexOf("  // search() retains", uploadEnd);
       const commitStart = host.indexOf("  if (!b.result->found)", waitEnd);
       const commitEnd = host.indexOf("\n}", commitStart);
+      const readbackStart = host.indexOf("  const auto run_readback =", waitEnd);
       const commitFixedStart = host.indexOf("  const auto commit_fixed_b = [&] {", waitEnd);
       const commitFixedEnd = host.indexOf("\n  if (is_test &&", commitFixedStart);
-      const pairModeStart = host.indexOf("  if (st.have_header && st.header_pair_dist8 != pair_dist8)", stateEnd);
+      const pairModeStart = host.indexOf("  [[maybe_unused]] const bool tuned_sycl =", stateEnd);
+      const axesStart = host.indexOf("  b.proof_rows = compact_mode", pairModeStart);
+      const axesEnd = host.indexOf("  if (st.have_header && st.header_pair_dist8 != paired_axes)", axesStart);
+      assert.ok(pairModeStart >= 0 && axesStart > pairModeStart && axesEnd > axesStart);
       const pairModeEnd = host.indexOf("  bool reuse_fixed_b = false;", pairModeStart);
       const pairReuseDeclEnd = host.indexOf("\n", pairModeEnd) + 1;
       const pairHeaderStart = host.indexOf("    if (!st.have_header ||", pairModeEnd);
@@ -6512,7 +6726,7 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       const pairCatch = extractCppBlock(host.slice(pairCatchStart), "catch (...)");
       assert.ok(invalidateStart > 0 && invalidateEnd > invalidateStart &&
       waitStart > invalidateEnd && waitEnd > waitStart && stateStart > 0 && stateEnd > stateStart &&
-      commitStart > waitEnd && commitEnd > commitStart && commitFixedStart > waitEnd &&
+      commitStart > waitEnd && commitEnd > commitStart && readbackStart > waitEnd && commitFixedStart > readbackStart &&
       commitFixedEnd > commitFixedStart &&
       uploadStart > invalidateEnd && uploadEnd >= waitEnd && readbackEnd > uploadEnd &&
       pairModeStart > stateEnd && pairModeEnd > pairModeStart && pairHeaderStart > pairModeEnd &&
@@ -6528,48 +6742,53 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
       writeEnvFlagParser(fixture);
       fs.copyFileSync(path.join(root, "claim.h"), path.join(fixture, "claim.h"));
       fs.copyFileSync(path.join(root, "proof-axis.h"), path.join(fixture, "proof-axis.h"));
+      const tensor = fs.readFileSync(path.join(root, "tensor-search.inc"), "utf8");
+      const tensorGeometry = tensor.match(/^constexpr int kPearlTensorBlock = .+;$/mu);
+      assert.ok(tensorGeometry);
+      fs.writeFileSync(path.join(fixture, "tensor-supports.inc"), `${tensorGeometry[0]}\n` +
+        extractCppBlock(tensor, "static bool pearlhash_tensor_search_supports("));
       // This fixture exercises the legacy pair and HIP/CUDA lifecycle, not compact root caching.
-      // Specialize only the distinct compact blocks away; retain actual legacy operations,
+      // Exclude the compact and retained proof paths; retain actual legacy operations,
       // target conversion, exception boundaries, and the compiled stale-header negative.
       const compactRoots = extractCppBlock(host, "    if (compact_mode && reuse_fixed_b) {");
-      const compactCapture = extractCppBlock(host, "  if (compact_mode && !reuse_fixed_b) {");
-      const compactWinner = extractCppBlock(host, "  if (compact_mode) {").trimEnd() + " else ";
-      assert.equal(host.split(compactWinner).length, 2);
-      const legacyCommit = host.slice(commitStart, commitEnd).replace(compactWinner, "  ");
-      assert.doesNotMatch(legacyCommit, /compact_mode|compact_roots/u);
+      const eagerStart = host.indexOf("  if (compact_mode) {", commitStart);
+      const lazyStart = host.indexOf("if (q.get_device().is_gpu()) {", eagerStart);
+      assert.ok(commitStart < eagerStart && eagerStart < lazyStart && lazyStart < commitEnd);
+      const legacyCommit = host.slice(commitStart, eagerStart) + "  " + host.slice(lazyStart, commitEnd);
+      assert.doesNotMatch(legacyCommit, /compact_mode|compact_roots|retain_levels/u);
       const compactKey = /if \(compact_mode\)\s+CompactProfile::derive_key\(input,\s*st\.key\);\s+else\s+/u;
       assert.equal(host.split(compactKey).length, 2);
       const legacyUpload = host.slice(uploadStart, uploadEnd).replace("    sycl::event compact_roots_ready;\n", "")
         .replace(compactRoots, "")
-        .replace(compactCapture, "")
         .replace(compactKey, "")
         .replace("compact_mode && reuse_fixed_b ? &compact_roots_ready : nullptr", "nullptr");
       assert.doesNotMatch(legacyUpload, /compact_mode|CompactProfile|compact_roots_ready/u);
-      const legacyCommitFixed = host.slice(commitFixedStart, commitFixedEnd).replace(compactCapture, "");
+      const legacyCommitFixed = host.slice(commitFixedStart, commitFixedEnd);
       assert.doesNotMatch(legacyCommitFixed, /compact_mode|compact_roots/u);
       const compactDispatch = extractCppBlock(dispatch, "    if (cuda->compact) {").trimEnd() + " else ";
       assert.equal(dispatch.split(compactDispatch).length, 2);
       fs.writeFileSync(path.join(fixture, "dispatch.inc"), dispatch.replace(compactDispatch, "    "));
       fs.writeFileSync(path.join(fixture, "invalidate.inc"), host.slice(invalidateStart, invalidateEnd));
       fs.writeFileSync(path.join(fixture, "state-invalidation.inc"), host.slice(stateStart, stateEnd));
+      fs.writeFileSync(path.join(fixture, "state-ensure.inc"), extractCppBlock(state, "  void ensure(int m_"));
+      fs.writeFileSync(path.join(fixture, "state-release.inc"), extractCppBlock(state, "  void release() noexcept"));
       fs.writeFileSync(path.join(fixture, "wait.inc"), host.slice(waitStart, waitEnd));
       fs.writeFileSync(path.join(fixture, "upload.inc"), legacyUpload);
       fs.writeFileSync(path.join(fixture, "readback.inc"), host.slice(uploadEnd, readbackEnd));
+      fs.writeFileSync(path.join(fixture, "run-readback.inc"), host.slice(readbackStart, commitFixedStart));
       fs.writeFileSync(path.join(fixture, "commit-fixed-b.inc"), legacyCommitFixed);
       fs.writeFileSync(path.join(fixture, "commit.inc"), legacyCommit);
-      const pairHeader = host.slice(pairModeStart, pairModeEnd) + host.slice(pairModeEnd, pairReuseDeclEnd) +
-        host.slice(pairHeaderStart, pairReuseEnd).replace(compactKey, "if (pair_dist8)");
+      fs.writeFileSync(path.join(fixture, "pair-mode.inc"), host.slice(pairModeStart, axesStart) + host.slice(axesEnd, pairReuseDeclEnd));
+      const pairHeader = host.slice(pairHeaderStart, pairReuseEnd).replace(compactKey, "");
       fs.writeFileSync(path.join(fixture, "pair-header.inc"), pairHeader);
       fs.writeFileSync(path.join(fixture, "fixed-b-seed.inc"), host.slice(fixedSeedStart, fixedSeedEnd));
       fs.writeFileSync(path.join(fixture, "pair-catch.inc"), pairCatch);
-      spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
-        "-pedantic", "-DMOM_SYCL_HAS_CUDA=1", "-DMOM_SYCL_HAS_HIP=1", source, "-o", executable ],
-      { encoding: "utf8" });
+      const compilerFlags = [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
+        "-DMOM_SYCL_HAS_CUDA=1", "-DMOM_SYCL_HAS_HIP=1", "-DMOM_SYCL_ADAPTIVECPP_CUDA=1" ];
+      spawnOk("c++", [ ...compilerFlags, source, "-o", executable ],
+        { encoding: "utf8" });
       await t.test("CUDA pair decline after key admission cannot fall back", () => {
-        const result = spawnSync(executable, [ "pair", "0", "0", "0" ], { encoding: "utf8" });
-        assert.equal(result.error, undefined);
-        assert.equal(result.status, 0, result.stderr);
-        assert.equal(result.signal, null);
+        const result = spawnOk(executable, [ "pair", "0", "0", "0" ], { encoding: "utf8" });
         assert.equal(result.stdout, "PASS actual-source Pearl pair decline fails closed\n");
       });
       await t.test("CUDA pair fixed-B miss, hit, invalidation, and fault stay source-consistent", () => {
@@ -6597,6 +6816,20 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
         assert.equal(result.signal, null);
         assert.equal(result.stdout, "PASS actual-source Pearl ESIMD fixed-B seed kept, B prepared again\n");
       });
+      await t.test("Pascal shared DP4A uses the same fixed-B seed with and without reuse", {
+        skip: process.platform !== "linux",
+      }, () => {
+        for (const retained of [ 1, 0 ]) {
+          const env = { ...process.env };
+          if (retained) { delete env["MOM_PEARLHASH_FIXED_B"]; } else { env["MOM_PEARLHASH_FIXED_B"] = "0"; }
+          const result = spawnSync(executable, [ "pascal-lifecycle", String(retained), "0", "0" ],
+            { encoding: "utf8", timeout: 5000, env });
+          assert.equal(result.error, undefined);
+          assert.equal(result.signal, null);
+          assert.equal(result.status, 0, result.stdout + result.stderr);
+          assert.match(result.stdout, /^PASS actual-source Pearl Pascal fixed-B/u);
+        }
+      });
       await t.test("CUDA pair header-invalidation mutation is rejected", (t) => {
         const headerInvalidation = "      st.have_header = false;\n";
         assert.equal(pairHeader.split(headerInvalidation).length, 2,
@@ -6604,9 +6837,8 @@ static_assert(sizeof(mom::NvrtcProgram) > 0);
         t.after(() => fs.writeFileSync(path.join(fixture, "pair-header.inc"), pairHeader));
         fs.writeFileSync(path.join(fixture, "pair-header.inc"),
           pairHeader.replace(headerInvalidation, "      /* mutated: stale header state */\n"));
-        spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
-          "-pedantic", "-DMOM_SYCL_HAS_CUDA=1", "-DMOM_SYCL_HAS_HIP=1", source, "-o", mutantExecutable ],
-        { encoding: "utf8" });
+        spawnOk("c++", [ ...compilerFlags, source, "-o", mutantExecutable ],
+          { encoding: "utf8" });
         const result = spawnSync(mutantExecutable, [ "pair-lifecycle", "0", "0", "0" ],
           { encoding: "utf8", timeout: 5000 });
         assert.equal(result.error, undefined);
@@ -6640,11 +6872,8 @@ error });
         ({ hip }) => hip ? "HIP native dispatch and completion" : "CUDA native dispatch and completion",
         async (caseTest, { dispatch: dispatchCase, hip, stage, stringError, name }) => {
           await caseTest.test(name, () => {
-            const result = spawnSync(executable,
+            const result = spawnOk(executable,
               [ String(dispatchCase), String(hip), String(stage), String(stringError) ], { encoding: "utf8" });
-            assert.equal(result.error, undefined);
-            assert.equal(result.status, 0, result.stderr);
-            assert.equal(result.signal, null);
             assert.equal(result.stdout, "PASS actual-source Pearl native fault boundary\n");
           });
         });
@@ -6663,11 +6892,8 @@ error });
         ({ hip }) => hip ? "HIP winning proof readbacks" : "CUDA winning proof readbacks",
         async (caseTest, { hip, stage, error, name }) => {
           await caseTest.test(name, () => {
-            const result = spawnSync(executable,
+            const result = spawnOk(executable,
               [ "capture", String(hip), String(stage), String(error) ], { encoding: "utf8" });
-            assert.equal(result.error, undefined);
-            assert.equal(result.status, 0, result.stderr);
-            assert.equal(result.signal, null);
             assert.equal(result.stdout, "PASS actual-source Pearl native proof capture\n");
           });
         });
@@ -6692,11 +6918,8 @@ error });
         ({ stage }) => stage === 0 ? "Healthy deferred copies" : stage <= 7 ? "Upload and native completion faults" : stage <= 13 ? "Queued upload submission faults" : "Commitment readback faults",
         async (caseTest, { readback, stage, error, name }) => {
           await caseTest.test(name, () => {
-            const result = spawnSync(executable,
+            const result = spawnOk(executable,
               [ "copies", String(readback), String(stage), String(error) ], { encoding: "utf8" });
-            assert.equal(result.error, undefined);
-            assert.equal(result.status, 0, result.stderr);
-            assert.equal(result.signal, null);
             assert.equal(result.stdout, "PASS actual-source Pearl queued-copy lifetime\n");
           });
         });
@@ -6706,18 +6929,22 @@ error });
       skip: process.platform === "win32" ? "requires a POSIX host C++ compiler" : false,
     }, (t) => {
       const state = readSyclSource(path.join(__dirname, "../sycl/autolykos2/state.inc"));
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-autolykos-pipeline-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-autolykos-pipeline-");
       fs.writeFileSync(path.join(fixture, "autolykos2-pipeline-selector.inc"),
         extractCppBlock(state, "struct AutolykosPipelineSelection {") + ";\n");
       fs.writeFileSync(path.join(fixture, "autolykos2-fused-policy.inc"),
-        extractCppBlock(state, "  static bool fused_search_device(") + "\n");
+        [ "  static std::string device_hip_architecture(", "  static bool fused_search_device(",
+          "  static bool nontemporal_rows_device(" ].map((start) => extractCppBlock(state, start)).join("\n") + "\n");
       writeEnvFlagParser(fixture);
       for (const [ name, flags ] of Object.entries({
         "linux-acpp-cuda": [ "-D__linux__", "-DMOM_SYCL_ADAPTIVECPP_CUDA" ],
+        "linux-acpp-cuda-hip": [ "-D__linux__", "-DMOM_SYCL_ADAPTIVECPP", "-DMOM_SYCL_ADAPTIVECPP_CUDA",
+          "-DMOM_SYCL_HAS_HIP", "-DMOM_TEST_ACPP_HIP=1" ],
         "linux-dpcpp-cuda": [ "-D__linux__", "-DMOM_SYCL_HAS_CUDA" ],
         "other-acpp-cuda": [ "-U__linux__", "-DMOM_SYCL_ADAPTIVECPP_CUDA" ],
         "other-dpcpp-cuda": [ "-U__linux__", "-DMOM_SYCL_HAS_CUDA" ],
+        "acpp-hip": [ "-DMOM_SYCL_ADAPTIVECPP", "-DMOM_SYCL_HAS_HIP", "-DMOM_TEST_ACPP_HIP=1" ],
+        "dpcpp-hip": [ "-DMOM_SYCL_HAS_HIP" ],
         "non-cuda": [],
       })) {
         const executable = path.join(fixture, name);
@@ -6731,14 +6958,11 @@ error });
     test("Autolykos register-only index hash equals the byte-wise reference", {
       skip: process.platform === "win32" ? "requires a POSIX host C++ compiler" : false,
     }, (t) => {
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-autolykos-index-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-autolykos-index-");
       const executable = path.join(fixture, "index-words");
-      const compiled = spawnSync("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+      spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
         "-Wno-unknown-pragmas", "-pedantic", "-I" + path.join(__dirname, "../sycl/autolykos2"),
         path.join(__dirname, "native/autolykos2-index-words.cpp"), "-o", executable ], { encoding: "utf8" });
-      assert.equal(compiled.error, undefined);
-      assert.equal(compiled.status, 0, compiled.stderr);
       spawnOk(executable, [], { encoding: "utf8", timeout: 10000 });
     });
 
@@ -6749,14 +6973,14 @@ error });
       const state = readSyclSource(path.join(root, "sycl/zhash/zhash.cpp"));
       const session = readSyclSource(path.join(root, "sycl/zhash/session.h"));
       const layout = readSyclSource(path.join(root, "sycl/zhash/session-layout.h"));
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-zhash-scheduling-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-zhash-scheduling-");
       fs.writeFileSync(path.join(fixture, "reports.inc"),
         extractCppBlock(layout, "enum class SessionStatus : std::uint8_t {") + ";\n" +
         extractCppBlock(session, "struct Solution {") + ";\n" +
         extractCppBlock(session, "struct RunReport {") + ";\n");
       for (const [ name, anchor ] of Object.entries({ same_solutions: "  static bool same_solutions(",
-        run: "  RunReport run(", select_cuda_schedule: "  RunReport select_cuda_schedule(",
+        run: "  RunReport run(", retry_safe: "  bool retry_safe(", compare_retry: "  void compare_retry(",
+        select_cuda_schedule: "  RunReport select_cuda_schedule(",
         create_fast_session: "  void create_fast_session(" })) {
         fs.writeFileSync(path.join(fixture, `${name}.inc`),
           extractCppBlock(state, anchor).replaceAll("std::chrono::", "fixture_clock::"));
@@ -6777,8 +7001,7 @@ error });
       skip: process.platform === "win32" ? "requires a POSIX host C++ compiler" : false,
     }, (t) => {
       const session = readSyclSource(path.join(__dirname, "../sycl/equihash192-7/session.h"));
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-e192-arena-selection-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-e192-arena-selection-");
       const source = path.join(fixture, "fixture.cpp");
       fs.copyFileSync(path.join(__dirname, "native/equihash192-7-arena-selection.cpp"), source);
       writeEnvFlagParser(fixture);
@@ -6786,13 +7009,14 @@ error });
         const member = extractCppBlock(session, `  std::vector<Solution> ${name}(`);
         fs.writeFileSync(path.join(fixture, `${name}.inc`), member.replaceAll("std::chrono::", "fixture_clock::"));
       }
-      for (const adaptiveCuda of [ false, true ]) {
-        const executable = path.join(fixture, adaptiveCuda ? "acpp-cuda" : "other-backend");
-        const compiled = spawnSync("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra",
-          "-Werror", "-pedantic", ...(adaptiveCuda ? [ "-DMOM_SYCL_ADAPTIVECPP_CUDA=1" ] : []),
+      // The oneAPI worker also compiles Battlemage's tiled Hybrid layout.
+      for (const [ name, define ] of [[ "other-backend" ], [ "acpp-cuda", "-DMOM_SYCL_ADAPTIVECPP_CUDA=1" ],
+        [ "oneapi", "-DMOM_EQUIHASH192_7_TILED_ARENA" ]]) {
+        assert.ok(name);
+        const executable = path.join(fixture, name);
+        spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra",
+          "-Werror", "-pedantic", ...(define ? [ define ] : []),
           source, "-o", executable ], { encoding: "utf8" });
-        assert.equal(compiled.error, undefined);
-        assert.equal(compiled.status, 0, compiled.stderr);
         const result = spawnOk(executable, [], { encoding: "utf8", timeout: FIXTURE_RUN_TIMEOUT });
         assert.equal(result.stdout, "PASS actual-source Equihash 192,7 arena selection\n");
       }
@@ -6820,7 +7044,8 @@ error });
         extractCppBlock(octopus, "  void ensure_dag(") + "\n" +
         extractCppBlock(octopus, "  void ensure_epoch(") + "\n");
       fs.writeFileSync(path.join(fixture, "generate-dag.inc"), extractCppBlock(ethashDag, "void generate_ethash_dag("));
-      fs.writeFileSync(path.join(fixture, "usm.inc"), extractCppBlock(library, "class UsmPtr {") + ";\n");
+      fs.writeFileSync(path.join(fixture, "usm.inc"), extractCppBlock(library, "class UsmPtr {") + ";\n" +
+        extractCppBlock(library, "inline void mom_clear_async_errors("));
       const hits = fs.readFileSync(path.join(root, "sycl/pow-hits.h"), "utf8");
       fs.writeFileSync(path.join(fixture, "result.inc"),
         hits.slice(hits.indexOf("template <typename Word = uint8_t>"), hits.indexOf("// Claim the next hit slot")) +
@@ -6830,8 +7055,7 @@ error });
       fs.writeFileSync(path.join(fixture, "compute-catch.inc"), execution.slice(catchStart, catchEnd));
       fs.writeFileSync(path.join(fixture, "describe-exception.inc"), extractCppBlock(
         fs.readFileSync(path.join(root, "native/core.h"), "utf8"), "inline std::string describe_current_exception("));
-      fs.writeFileSync(path.join(fixture, "cleanup.inc"),
-        extractBetween(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
+      writeTransferGuard(fixture, library);
       spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
         "-pedantic", "-DMOM_SYCL_PORTABLE_OPENCL=1", source, "-o", executable ], { encoding: "utf8" });
       const modes = [ "full DAG/cache/release", "unsupported memory", "null allocation",
@@ -6876,8 +7100,7 @@ error });
         extractBetween(hits, "template <typename Word = uint8_t>", "// Claim the next hit slot") +
         hits.slice(hits.indexOf("// Copy completed hits")) +
         extractCppBlock(device, "struct EtchashResult : PowHits<> {") + ";");
-      fs.writeFileSync(path.join(fixture, "cleanup.inc"),
-        extractBetween(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
+      writeTransferGuard(fixture, library);
       fs.writeFileSync(path.join(fixture, "selection.inc"),
         extractBetween(entry, "    sycl_wait_and_throw(state.use_inline_pair()", "\n  } else {"));
       fs.writeFileSync(path.join(fixture, "commit.inc"),
@@ -6935,29 +7158,85 @@ error });
       const pipeline = fs.readFileSync(path.join(root, "sycl-pipeline.inc"), "utf8");
       const boundary = "// Precompute SHA blocks";
       assert.equal(pipeline.split(boundary).length, 2);
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-nexa-fields-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
-      fs.writeFileSync(path.join(fixture, "nexapow_fields.inc"),
-        pipeline.slice(0, pipeline.indexOf(boundary)) + "} // namespace sycl_pipeline\n");
+      const fixture = plainTempDir(t, "mom-nexa-fields-");
       fs.writeFileSync(path.join(fixture, "nexapow_field_gate.inc"), extractCppBlock(pipeline,
         "inline __attribute__((always_inline)) bool field_uses_8x32()"));
-      for (const [ name, defines ] of Object.entries({
+      // The curve additions, multiply() and its table layout, without the SYCL-typed table gather between them.
+      const section = (/** @type {string} */ start, /** @type {string} */ end) => {
+        const begin = pipeline.indexOf(start);
+        assert.ok(begin >= 0 && pipeline.indexOf(start, begin + 1) === -1, start);
+        const stop = pipeline.indexOf(end, begin);
+        assert.ok(stop > begin, end);
+        return pipeline.slice(begin, stop);
+      };
+      const layout = section("constexpr uint32_t table_bits(", "// Gather the requested affine generator-table entry");
+      const curve = section("inline CurvePoint infinity()", "// Store a staged curve point");
+      const fields = pipeline.slice(0, pipeline.indexOf(boundary)) + "} // namespace sycl_pipeline\n";
+      fs.writeFileSync(path.join(fixture, "nexapow_curve_layout.inc"), layout);
+      /** @type {Record<string, string[]>} */
+      const variants = {
         ordinary: [], hip: [ "MOM_SYCL_HAS_HIP" ],
+        "acpp-hip": [ "MOM_SYCL_ADAPTIVECPP", "MOM_SYCL_HAS_HIP" ],
         "acpp-host": [ "TEST_NEXAPOW_ACPP_HOST" ],
         "acpp-forced-portable": [ "TEST_NEXAPOW_ACPP_HOST", "MOM_NEXAPOW_FORCE_PORTABLE" ],
         "dpcpp-host": [ "MOM_NEXAPOW_SYCL_NATIVE_FIELD" ],
-      })) {
+      };
+      /** @param {string} name @param {string[]} defines */
+      const build = (name, defines) => {
+        const executable = path.join(fixture, name);
+        spawnOk("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra",
+          "-Werror", "-pedantic", "-UNDEBUG", ...defines.map(value => "-D" + value),
+          "-I" + fixture, "-I" + root, path.join(__dirname, "native/nexapow-field-arithmetic.cpp"),
+          "-o", executable ], { encoding: "utf8", timeout: 60000 });
+        return executable;
+      };
+      fs.writeFileSync(path.join(fixture, "nexapow_fields.inc"), fields);
+      fs.writeFileSync(path.join(fixture, "nexapow_curve.inc"), curve);
+      for (const [ name, defines ] of Object.entries(variants)) {
         await t.test(name, () => {
-          const executable = path.join(fixture, name);
-          const compiled = spawnSync("c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra",
-            "-Werror", "-pedantic", "-UNDEBUG", ...defines.map(value => "-D" + value),
-            "-I" + fixture, "-I" + root, path.join(__dirname, "native/nexapow-field-arithmetic.cpp"),
-            "-o", executable ], { encoding: "utf8", timeout: 60000 });
-          assert.equal(compiled.error, undefined);
-          assert.equal(compiled.status, 0, compiled.stderr);
-          const result = spawnOk(executable, [], { encoding: "utf8", timeout: 5000 });
+          const result = spawnOk(build(name, defines), [], { encoding: "utf8", timeout: 10000 });
           assert.equal(result.stdout,
             "Nexa field fallback: 52 arithmetic cases; 960 reflected admission cases passed\n");
+        });
+      }
+      // The deferred-y additions against the plain ones and the reference multiple: each mutation of the deferred
+      // form, in the 10x26 (ordinary) and 9x29 (acpp-hip) fields, must fail.
+      /** @type {Record<string, [string, string, string[]]>} */
+      const mutations = {
+        "carried y": [ "b = affine_y;", "b = affine_x;", [ "ordinary", "acpp-hip" ]],
+        "dropped b": [ "field_add_table(b, affine_y)", "affine_y", [ "ordinary", "acpp-hip" ]],
+        "pair seed": [ "if constexpr (DeferY) b = field_from_u256(first.y);", "", [ "ordinary", "acpp-hip" ]],
+        "restore": [ "result.y = field_sub(result.y, field_mul(b, result.zzz));", "", [ "ordinary", "acpp-hip" ]],
+        "pair y": [ "DeferY ? field_mul(r, field_sub(xhh, x)) :", "DeferY ? field_mul(r, field_sub(x, xhh)) :",
+          [ "ordinary" ]],
+        "t sign": [ "point.y = field_mul(r, field_sub(v, point.x));", "point.y = field_mul(r, field_sub(point.x, v));",
+          [ "ordinary", "acpp-hip" ]],
+        "table sum": [ "return field_sub(a, field_sub(field_zero(), b));", "return field_sub(a, b);",
+          [ "ordinary" ]],
+        "9x29 table sum": [ "result.n[i] = a.n[i] + b.n[i];", "result.n[i] = a.n[i] + (b.n[i] >> 1);", [ "acpp-hip" ]],
+        "x-only peel": [ "const uint32_t rows = PeelX ? last : layout.total_rows;",
+          "const uint32_t rows = layout.total_rows;", [ "dpcpp-host" ]],
+        "x-only b": [ "field_add_table(affine_y, b)", "field_add_table(b, b)", [ "dpcpp-host" ]],
+        "x-only sum": [ "field_mul(field_sub(point.x, field_sub(field_zero(), u)), d)",
+          "field_mul(field_sub(point.x, u), d)", [ "dpcpp-host" ]],
+        "x-only zz": [ "point.zz = field_mul(point.zz, d);", "point.zz = field_square(d);", [ "dpcpp-host" ]],
+        "9x29 x": [ "2u * kNegate[i] + b.n[i] - 2u * c.n[i]", "2u * kNegate[i] - b.n[i] - 2u * c.n[i]",
+          [ "acpp-hip" ]],
+      };
+      for (const [ mutation, [ from, to, targets ]] of Object.entries(mutations)) {
+        await t.test(`deferred-y mutation: ${mutation}`, () => {
+          const inCurve = curve.includes(from);
+          assert.ok(inCurve || fields.includes(from), from);
+          fs.writeFileSync(path.join(fixture, "nexapow_fields.inc"), inCurve ? fields : fields.split(from).join(to));
+          fs.writeFileSync(path.join(fixture, "nexapow_curve.inc"), inCurve ? curve.split(from).join(to) : curve);
+          for (const name of targets) {
+            const defines = variants[name];
+            assert.ok(defines, name);
+            const result = spawnSync(build(`${name}-mutant`, defines), [],
+              { encoding: "utf8", timeout: 10000 });
+            assert.equal(result.status, 1, `${mutation}/${name} must fail: ${result.stdout}${result.stderr}`);
+            assert.match(result.stderr, /deferred-y addition mismatch/u);
+          }
         });
       }
     });
@@ -6991,6 +7270,17 @@ error });
       t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
       fs.copyFileSync(path.join(__dirname, "native/nexapow-fault.cpp"), source);
       fs.writeFileSync(path.join(fixture, "search-prefix.inc"), prefix);
+      fs.writeFileSync(path.join(fixture, "hip-tuning.inc"), extractCppBlock(
+        fs.readFileSync(path.join(root, "../hiprtc-api.h"), "utf8"), "inline bool hip_tuning_enabled("));
+      // The L2-table gate as shipped: its architecture, cache floor and device check.
+      fs.writeFileSync(path.join(fixture, "l2-gate.inc"),
+        section(pipeline, "constexpr int kL2TableSm", "class NexaPowSyclSearch {"));
+      // The NVIDIA NexaPoW gates as shipped, read by the L2-table gate's section.
+      const nvidiaFeatures = fs.readFileSync(path.join(root, "../nvidia-features.h"), "utf8");
+      fs.writeFileSync(path.join(fixture, "nvidia-gates.inc"),
+        extractCppBlock(nvidiaFeatures, "constexpr bool prefers_nexapow_deferred_y(") + "\n" +
+        extractCppBlock(nvidiaFeatures, "constexpr bool prefers_nexapow_glv(") + "\n" +
+        extractCppBlock(nvidiaFeatures, "constexpr bool prefers_nexapow_peeled_nonce("));
       fs.writeFileSync(path.join(fixture, "probe.inc"),
         section(probe, "void nexapow_test_sha256d_49(", "\n} // namespace mom_nexapow"));
       fs.writeFileSync(path.join(fixture, "caller.inc"), caller);
@@ -7005,8 +7295,8 @@ error });
       assert.equal(result.error, undefined);
       assert.equal(result.signal, null);
       assert.equal(result.status, 0, result.stdout + result.stderr);
-      assert.match(result.stdout, /^# tests 211$/m);
-      assert.match(result.stdout, /^# pass 211$/m);
+      assert.match(result.stdout, /^# tests 269$/m);
+      assert.match(result.stdout, /^# pass 269$/m);
       assert.match(result.stdout, /^# fail 0$/m);
       assert.match(result.stdout, /^# skipped 0$/m);
     });
@@ -7040,14 +7330,14 @@ error });
       fs.writeFileSync(path.join(fixture, "active-guard.inc"),
         extractBetween(execution, "    if (!m_has_fn) {", "\n    { // A compute function is active"));
       fs.writeFileSync(path.join(fixture, "dispatch.inc"),
-        extractBetween(execution, "        case DEV::C30_GPU:", "        case DEV::PROGPOW_GPU:"));
+        extractBetween(execution, "        case DEV::C29_GPU:", "        case DEV::PROGPOW_GPU:"));
       fs.writeFileSync(path.join(fixture, "compute-catch.inc"), execution.slice(catchStart, catchEnd));
       fs.writeFileSync(path.join(fixture, "describe-exception.inc"), extractCppBlock(
         fs.readFileSync(path.join(root, "native/core.h"), "utf8"), "inline std::string describe_current_exception("));
       fs.writeFileSync(path.join(fixture, "accounting.inc"),
         extractBetween(execution, "      uint64_t completed = m_batch;", "      if (is_hit_list_gpu_dev(m_dev)) {"));
       fs.writeFileSync(path.join(fixture, "nonce-commit.inc"),
-        extractBetween(execution, "      if (m_dev == DEV::C30_GPU) {", "      if (m_nonce_bytes == 4) {"));
+        extractBetween(execution, "      if (m_dev == DEV::C30_GPU) {", "      if (m_shape.nonce_bytes == 4) {"));
       spawnOk("c++", [ "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror",
         "-pedantic", "-fsanitize=address", "-fsanitize-address-use-after-scope",
         "-fno-omit-frame-pointer", ...(process.platform === "linux" ? [ "-fno-pie", "-no-pie" ] : []),
@@ -7157,6 +7447,7 @@ int main() {
 #include <vector>
 namespace sycl {
 struct exception { const char* what() const { return "unsupported"; } };
+struct uint2 { uint32_t x() const { return 0; } uint32_t y() const { return 0; } };
 namespace info {
 namespace device { struct name {}; }
 namespace platform { struct name {}; }
@@ -7275,10 +7566,8 @@ int main() {
         "++trims;\nif (mode == 3) inject();\nconst sycl::event tail_event = queue_fixture_tail(c29_buffers);\n" + tail);
       fs.writeFileSync(path.join(fixture, "active-guard.inc"),
         extractBetween(execution, "    if (!m_has_fn) {", "\n    { // A compute function is active"));
-      // Keep this fault-only fixture independent of the separately compiled telemetry hook.
-      const dispatch = extractBetween(execution, "        case DEV::C29_GPU:", "        case DEV::C30_GPU:")
-        .replace(/\n\s*if \(loop_stats\) \{\s*ls\.record_c29\(m_input_len, dev_sols\);\s*\}/, "");
-      fs.writeFileSync(path.join(fixture, "dispatch.inc"), dispatch);
+      fs.writeFileSync(path.join(fixture, "dispatch.inc"),
+        extractBetween(execution, "        case DEV::C29_GPU:", "        case DEV::PROGPOW_GPU:"));
       fs.writeFileSync(path.join(fixture, "compute-catch.inc"), execution.slice(catchStart, catchEnd));
       fs.writeFileSync(path.join(fixture, "describe-exception.inc"), extractCppBlock(
         fs.readFileSync(path.join(root, "native/core.h"), "utf8"), "inline std::string describe_current_exception("));
@@ -7314,8 +7603,7 @@ int main() {
           for (const [ mode, name ] of [[ 8, " waits before readback" ], [ 9, " fault preserves output" ],
             [ 10, " uses the cached device" ]]) {
             await recoveryTest.test("proof" + proof + name, () => {
-              const result = spawnSync(executable, [ String(mode), String(proof), "0", "0", "0" ], { encoding: "utf8" });
-              assert.equal(result.status, 0, result.stderr);
+              const result = spawnOk(executable, [ String(mode), String(proof), "0", "0", "0" ], { encoding: "utf8" });
               assert.match(result.stdout, /PASS actual-source C29 submitted fault boundary\n$/);
             });
           }
@@ -7324,16 +7612,14 @@ int main() {
         assert.ok(entry.includes(wait));
         fs.writeFileSync(path.join(fixture, "entry.inc"),
           extractCppBlock(entry, "int c29(").replace(wait, "(void)recovery_event;"));
-        const negative = spawnSync("c++", [ "-std=c++17", "-O2", source, "-o", executable ], { encoding: "utf8" });
-        assert.equal(negative.status, 0, negative.stderr);
+        spawnOk("c++", [ "-std=c++17", "-O2", source, "-o", executable ], { encoding: "utf8" });
         const result = spawnSync(executable, [ "8", "32", "0", "0", "0" ], { encoding: "utf8" });
         assert.equal(result.status, 1);
         assert.match(result.stderr, /recovery readback bypassed the low-CPU completion boundary/);
         fs.writeFileSync(path.join(fixture, "entry.inc"),
           extractCppBlock(entry, "int c29(").replace(wait,
             "sycl_wait_and_throw(recovery_event, compute_queue.get_device());"));
-        const queryControl = spawnSync("c++", [ "-std=c++17", "-O2", source, "-o", executable ], { encoding: "utf8" });
-        assert.equal(queryControl.status, 0, queryControl.stderr);
+        spawnOk("c++", [ "-std=c++17", "-O2", source, "-o", executable ], { encoding: "utf8" });
         const queried = spawnSync(executable, [ "10", "32", "0", "0", "0" ], { encoding: "utf8" });
         assert.equal(queried.status, 1);
         assert.match(queried.stderr, /recovery fault was swallowed/);
@@ -7341,8 +7627,7 @@ int main() {
         const move = "trimmed_edges = std::move(trimmed_edges),";
         assert.ok(completeSearch.includes(move));
         fs.writeFileSync(path.join(fixture, "search.inc"), fixtureSearch(completeSearch.replace(move, "")));
-        const copyControl = spawnSync("c++", [ "-std=c++17", "-O2", source, "-o", executable ], { encoding: "utf8" });
-        assert.equal(copyControl.status, 0, copyControl.stderr);
+        spawnOk("c++", [ "-std=c++17", "-O2", source, "-o", executable ], { encoding: "utf8" });
         const copied = spawnSync(executable, [ "0", "32", "0", "0", "0" ], { encoding: "utf8" });
         assert.equal(copied.status, 1);
         assert.match(copied.stderr, /cycle thread copied the retired graph/);
@@ -7392,16 +7677,18 @@ int main() {
       const beam = fs.readFileSync(path.join(root, "beamhash3/beamhash3.cpp"), "utf8");
       const library = fs.readFileSync(path.join(root, "lib-internal.h"), "utf8");
       const results = [ ...hoo.matchAll(/Result result;\s+MomSyclHostTransferGuard result_transfer[^\n]+\n\s*sycl_wait_and_throw\(state\.queue\.memcpy\(&result\.offset,[^\n]+/g) ];
-      assert.equal(results.length, 2, "both test and mining readbacks need local ownership");
+      assert.equal(results.length, 1, "the mining readback needs local ownership");
+      const digests = [ ...hoo.matchAll(/std::vector<uint8_t> digests\([^\n]+\n\s*MomSyclHostTransferGuard digest_transfer[^\n]+\n\s*sycl_wait_and_throw\(state\.queue\.memcpy\(digests\.data\(\),[^\n]+/g) ];
+      assert.equal(digests.length, 1, "the test digest readback needs local ownership");
       const start = beam.indexOf("std::vector<uint32_t> ns(NBUCKETS);");
       const end = beam.indexOf("for (uint32_t v : ns)", start);
       assert.ok(start >= 0 && end > start);
       const routes = [
         ...results.map(match => ({ id: 1, entry: match[0] })),
+        ...digests.map(match => ({ id: 1, entry: match[0].replace("std::vector", "TrackedVector") })),
         { id: 2, entry: beam.slice(start, end).replace("std::vector", "TrackedVector") },
       ];
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-nested-local-readback-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-nested-local-readback-");
       const source = path.join(fixture, "readback.cpp"), executable = path.join(fixture, "probe");
       fs.copyFileSync(path.join(__dirname, "native/nested-readback-lifetime.cpp"), source);
       writeEnvFlagParser(fixture);
@@ -7410,7 +7697,7 @@ int main() {
       assert.ok(cleanupStart >= 0 && cleanupEnd > cleanupStart);
       fs.writeFileSync(path.join(fixture, "cleanup.inc"), library.slice(cleanupStart, cleanupEnd));
       for (const route of routes) {
-        const guard = /\s*MomSyclHostTransferGuard (?:result_transfer|bucket_count_transfer)[^\n]+\n/;
+        const guard = /\s*MomSyclHostTransferGuard (?:result_transfer|digest_transfer|bucket_count_transfer)[^\n]+\n/;
         assert.match(route.entry, guard);
         for (const fixed of [ false, true ]) {
           fs.writeFileSync(path.join(fixture, "entry.inc"), fixed ? route.entry : route.entry.replace(guard, "\n"));
@@ -7463,6 +7750,9 @@ int main() {
         { name: "Verthash", file: "verthash/verthash.cpp", owner: "    std::vector<Uint2> host;",
           start: "    MomSyclHostTransferGuard host_data_transfers(",
           end: "\n  }\n};", shared: true },
+        { name: "Verthash lines", file: "verthash/verthash.cpp", owner: "    std::vector<Uint2> slice(",
+          start: "    MomSyclHostTransferGuard line_transfers(",
+          end: "\n  }\n", shared: false },
       ];
       t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
       fs.copyFileSync(path.join(__dirname, "native/cache-upload-lifetime.cpp"), source);
@@ -7510,8 +7800,7 @@ int main() {
       const root = path.join(__dirname, "../sycl");
       const state = fs.readFileSync(path.join(root, "c29/state.inc"), "utf8");
       const library = fs.readFileSync(path.join(root, "lib-internal.h"), "utf8");
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-c29-readback-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-c29-readback-");
       const source = path.join(fixture, "readback.cpp"), executable = path.join(fixture, "probe");
       fs.copyFileSync(path.join(__dirname, "native/c29-buffer-readback.cpp"), source);
       writeEnvFlagParser(fixture);
@@ -7545,8 +7834,7 @@ int main() {
       const state = fs.readFileSync(path.join(root, "state.inc"), "utf8");
       const search = fs.readFileSync(path.join(root, "search.inc"), "utf8");
       const destructor = extractCppBlock(state, "  ~C29State()");
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-c29-lifetime-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-c29-lifetime-");
       const source = path.join(fixture, "lifetime.cpp"), executable = path.join(fixture, "probe");
       fs.copyFileSync(path.join(__dirname, "native/c29-search-lifetime.cpp"), source);
       fs.copyFileSync(path.join(root, "cycle.h"), path.join(fixture, "cycle.inc"));
@@ -7578,8 +7866,7 @@ int main() {
     }, (t) => {
       const state = fs.readFileSync(path.join(__dirname, "../sycl/fishhash/state.inc"), "utf8");
       const library = fs.readFileSync(path.join(__dirname, "../sycl/lib-internal.h"), "utf8");
-      const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mom-fishhash-cooperative-"));
-      t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+      const fixture = plainTempDir(t, "mom-fishhash-cooperative-");
       fs.writeFileSync(path.join(fixture, "selection.inc"),
         [ extractCppBlock(library, "inline bool mom_parse_env_ulong("),
           extractCppBlock(library, "inline bool mom_parse_env_u32("),
@@ -7593,12 +7880,46 @@ int main() {
         "-I", fixture, path.join(__dirname, "native/fishhash-cooperative.cpp"), "-o", executable ],
       { encoding: "utf8" });
       assert.equal(compiled.status, 0, compiled.error?.message || compiled.stderr);
-      const result = spawnSync(executable, [], {
+      const result = spawnOk(executable, [], {
         env: { ...process.env, MOM_FISHHASH_COOP: undefined }, encoding: "utf8", timeout: 5000,
       });
-      assert.equal(result.status, 0, result.stderr);
       assert.equal(result.stdout, "PASS FishHash cooperative selection\n");
     });
+
+    const asanFixtureFlags = [ "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-pedantic",
+      "-fsanitize=address", "-fsanitize-address-use-after-scope", "-fno-omit-frame-pointer",
+      ...(process.platform === "linux" ? [ "-fno-pie", "-no-pie" ] : []) ];
+    const exceptionNames = [ "std::exception", "std::string", "unknown" ];
+
+    /** @param {string[]} operations */
+    function* transferFaults(operations) {
+      for (const [ offset, operation ] of operations.entries()) {
+        for (const [ kind, error ] of exceptionNames.entries()) {
+          for (const secondary of [ 0, 1 ]) {
+            yield { stage: offset + 1, kind, secondary, name: operation + ": " + error + (secondary ? " and cleanup fault" : "") };
+          }
+        }
+      }
+    }
+
+    /** @param {string} executable @param {number[]} args @param {string} success @param {string} [failure]
+     * @param {boolean} [allowNestedAsan] */
+    function checkTransfer(executable, args, success, failure, allowNestedAsan = false) {
+      const result = spawnSync(executable, args.map(String), { encoding: "utf8", timeout: FIXTURE_RUN_TIMEOUT });
+      assert.equal(result.error, undefined);
+      if (failure && allowNestedAsan && (result.signal || /AddressSanitizer/.test(result.stderr))) {
+        assert.match(result.stderr, /AddressSanitizer: heap-use-after-free/);
+        return;
+      }
+      assert.equal(result.signal, null);
+      if (failure) {
+        assert.equal(result.status, 1, result.stdout + result.stderr);
+        assert.equal(result.stderr, failure);
+      } else {
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(result.stdout, success);
+      }
+    }
 
     test("Host upload guards retire accepted copies before caller-owned buffers", {
       skip: process.platform === "win32" ? "requires a host C++ compiler" : false,
@@ -7612,8 +7933,9 @@ int main() {
         { name: "cn/gpu", file: "cn-gpu/cn-gpu.cpp", end: "  // Initial Keccak", uploads: 1 },
         { name: "Etchash", file: "etchash/etchash.cpp", end: "  sycl::queue& q = state.queue;", uploads: 2 },
         { name: "KawPow", file: "kawpow/kawpow.cpp", end: "  sycl::queue& q = state.queue;", uploads: 1 },
-        { name: "FishHash and KarlsenHashV2", file: "fishhash/fishhash.cpp", end: "  const auto search",
-          uploads: 2, fixedDag: true },
+        { name: "FishHash", file: "fishhash/fishhash.cpp", end: "  const auto search", uploads: 2, fixedDag: true },
+        { name: "Cooperative KarlsenHashV2", file: "fishhash/fishhash.cpp", end: "  const auto search",
+          uploads: 1, fixedDag: true, karlsen: true },
         { name: "Nexa monolithic", file: "nexapow/nexapow.cpp", scope: "  state.init_portable();",
           end: "  state.queue.memset(state.result,", uploads: 3, focused: true },
       ];
@@ -7628,23 +7950,21 @@ int main() {
           const entry = fs.readFileSync(path.join(root, route.file), "utf8");
           const scope = route.scope ? entry.slice(entry.indexOf(route.scope)) : entry;
           if (route.scope) { assert.ok(entry.includes(route.scope), route.scope); }
-          let upload = extractBetween(scope, "  MomSyclHostTransferGuard ", route.end);
-          if (route.fixedDag) { upload = upload.replace(/Karlsen \? "[^"]+" : /, ""); }
-          fs.writeFileSync(path.join(fixture, "upload.after.inc"), upload);
+          const upload = extractBetween(scope, "  MomSyclHostTransferGuard ", route.end);
+          const setup = route.fixedDag ? `constexpr bool Karlsen = ${Boolean(route.karlsen)}, reuse_target = false;\n` : "";
+          fs.writeFileSync(path.join(fixture, "upload.after.inc"), setup + upload);
           // The negative removes only the fix from the otherwise identical real upload scope.
           fs.writeFileSync(path.join(fixture, "upload.before.inc"),
-            upload.replace(/^\s*MomSyclHostTransferGuard[^;]*;\n/, ""));
+            setup + upload.replace(/^\s*MomSyclHostTransferGuard[^;]*;\n/, ""));
           for (const guarded of [ 0, 1 ]) {
             const executable = path.join(fixture, "host_transfer_fault_" + guarded);
-            spawnOk("c++", [ "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror",
-              "-pedantic", "-fsanitize=address", "-fsanitize-address-use-after-scope",
-              "-fno-omit-frame-pointer", ...(process.platform === "linux" ? [ "-fno-pie", "-no-pie" ] : []),
+            spawnOk("c++", [ ...asanFixtureFlags,
               "-DMOM_HOST_TRANSFER_WITH_GUARD=" + guarded,
               "-DMOM_HOST_TRANSFER_UPLOADS=" + route.uploads, source, "-o", executable ],
             { encoding: "utf8" });
             const cases = [];
-            if (route.focused || route.fixedDag) {
-              for (const [ kind, error ] of [ "std::exception", "std::string", "unknown" ].entries()) {
+            if (route.focused || (route.fixedDag && route.uploads > 1)) {
+              for (const [ kind, error ] of exceptionNames.entries()) {
                 cases.push({ stage: 4, kind, secondary: kind ? 1 : 0, mode: 0,
                   name: "second upload: " + error + (kind ? " and cleanup fault" : "") });
               }
@@ -7652,13 +7972,8 @@ int main() {
             if (route.focused) {
               cases.push({ stage: 1, kind: 0, secondary: 1, mode: 0, name: "first submit and cleanup fault" });
             } else {
-              for (const [ stage, operation ] of [ "first submit", "later submit", "device query" ].entries()) {
-                for (const [ kind, error ] of [ "std::exception", "std::string", "unknown" ].entries()) {
-                  for (const secondary of [ 0, 1 ]) {
-                    cases.push({ stage: stage + 1, kind, secondary, mode: 0,
-                      name: operation + ": " + error + (secondary ? " and cleanup fault" : "") });
-                  }
-                }
+              for (const fault of transferFaults([ "first submit", "later submit", "device query" ])) {
+                cases.push({ ...fault, mode: 0 });
               }
             }
             cases.push({ stage: 0, kind: 0, secondary: 0, mode: 0, name: "device success wait trace" });
@@ -7673,18 +7988,8 @@ int main() {
               ({ stage }) => (guarded ? "Fixed " : "Baseline ") + (stage ? "upload submission and device query faults" : "success wait traces"),
               async (caseTest, { stage, kind, secondary, mode, name }) => {
                 await caseTest.test((guarded ? "fixed: " : "baseline: ") + name, () => {
-                  const result = spawnSync(executable,
-                    [ String(stage), String(kind), String(secondary), String(mode) ],
-                    { encoding: "utf8", timeout: FIXTURE_RUN_TIMEOUT });
-                  assert.equal(result.error, undefined);
-                  assert.equal(result.signal, null);
-                  if (!guarded && stage) {
-                    assert.equal(result.status, 1, result.stdout + result.stderr);
-                    assert.equal(result.stderr, "FAIL accepted transfer outlived its host owner\n");
-                  } else {
-                    assert.equal(result.status, 0, result.stderr);
-                    assert.equal(result.stdout, "PASS actual-source host-transfer lifetime\n");
-                  }
+                  checkTransfer(executable, [ stage, kind, secondary, mode ], "PASS actual-source host-transfer lifetime\n",
+                    !guarded && stage ? "FAIL accepted transfer outlived its host owner\n" : undefined);
                 });
               });
           }
@@ -7702,13 +8007,12 @@ int main() {
       t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
       fs.copyFileSync(path.join(__dirname, "native/host-transfer-fault.cpp"), source);
       writeEnvFlagParser(fixture);
-      fs.writeFileSync(path.join(fixture, "cleanup.inc"),
-        extractBetween(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
+      writeTransferGuard(fixture, library);
       for (const [ hoo, name ] of [ "walahash", "hoohash" ].entries()) {
         await t.test(name, async (matrixTest) => {
           const host = readSyclSource(path.join(root, name, name + ".cpp"));
           const matrix = hoo
-            ? extractBetween(host, "  std::unique_ptr<FloatPair[]> normal;", "  state.queue.memcpy(state.input")
+            ? extractBetween(host, "  std::unique_ptr<uint64_t[]> scaled;", "  state.queue.memcpy(state.input")
             : extractBetween(host, "  MomSyclHostTransferGuard ", "\n") + "\n" +
             extractBetween(host, "  if (!state.matrix_ready || std::memcmp(state.matrix_seed, input, 32)) {",
               "  state.queue.memset(state.result");
@@ -7716,36 +8020,18 @@ int main() {
             fs.writeFileSync(path.join(fixture, "matrix.inc"), fixed ? matrix :
               matrix.replace("    state.matrix_ready = false;\n", ""));
             const executable = path.join(fixture, "matrix_fault_" + fixed);
-            spawnOk("c++", [ "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror",
-              "-pedantic", "-fsanitize=address", "-fsanitize-address-use-after-scope",
-              "-fno-omit-frame-pointer", ...(process.platform === "linux" ? [ "-fno-pie", "-no-pie" ] : []),
+            spawnOk("c++", [ ...asanFixtureFlags,
               "-DMOM_MATRIX_FIXTURE=1", "-DMOM_MATRIX_HOO=" + hoo, source, "-o", executable ],
             { encoding: "utf8" });
             const cases = [{ stage: 0, kind: 0, secondary: 0, name: "success, old-header change and cache hit" }];
-            for (const [ stage, operation ] of [ "preparation", "copy submission", "copy completion" ].entries()) {
-              for (const [ kind, error ] of [ "std::exception", "std::string", "unknown" ].entries()) {
-                for (const secondary of [ 0, 1 ]) {
-                  cases.push({ stage: stage + 1, kind, secondary,
-                    name: operation + ": " + error + (secondary ? " and cleanup fault" : "") });
-                }
-              }
-            }
+            cases.push(...transferFaults([ "preparation", "copy submission", "copy completion" ]));
             await runGroupedCases(
               matrixTest, cases,
               () => fixed ? "Fixed readiness invalidation" : "Baseline stale readiness",
               async (caseTest, { stage, kind, secondary, name }) => {
                 await caseTest.test((fixed ? "fixed: " : "baseline: ") + name, () => {
-                  const result = spawnSync(executable, [ String(stage), String(kind), String(secondary) ],
-                    { encoding: "utf8", timeout: FIXTURE_RUN_TIMEOUT });
-                  assert.equal(result.error, undefined);
-                  assert.equal(result.signal, null);
-                  if (!fixed && stage) {
-                    assert.equal(result.status, 1, result.stdout + result.stderr);
-                    assert.equal(result.stderr, "FAIL failed changed header kept the previous matrix ready\n");
-                  } else {
-                    assert.equal(result.status, 0, result.stderr);
-                    assert.equal(result.stdout, "PASS actual-source matrix readiness and retry\n");
-                  }
+                  checkTransfer(executable, [ stage, kind, secondary ], "PASS actual-source matrix readiness and retry\n",
+                    !fixed && stage ? "FAIL failed changed header kept the previous matrix ready\n" : undefined);
                 });
               });
           }
@@ -7772,10 +8058,10 @@ int main() {
       t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
       fs.copyFileSync(path.join(__dirname, "native/host-transfer-fault.cpp"), source);
       writeEnvFlagParser(fixture);
-      fs.writeFileSync(path.join(fixture, "cleanup.inc"),
-        extractBetween(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
+      writeTransferGuard(fixture, library);
       fs.writeFileSync(path.join(fixture, "nested-fast-readback.inc"),
-        extractCppBlock(session, "  struct FastReadback {") + ";\n");
+        extractCppBlock(session, "  struct FastReadback {") + ";\n" +
+        extractCppBlock(session, "  static void unpack_counts("));
       fs.writeFileSync(path.join(fixture, "converted-catch.inc"),
         extractBetween(session, "    } catch (const sycl::exception& error) {", "\nprivate:"));
       fs.writeFileSync(path.join(fixture, "error-report.inc"),
@@ -7786,9 +8072,7 @@ int main() {
             fs.writeFileSync(path.join(fixture, "nested.inc"), fixed ? route.body :
               route.body.replace(new RegExp(`^\\s*MomSyclHostTransferGuard ${route.guard}[^\\n]+\\n`, "m"), ""));
             const executable = path.join(fixture, "nested_fault_" + fixed);
-            spawnOk("c++", [ "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror",
-              "-pedantic", "-fsanitize=address", "-fsanitize-address-use-after-scope",
-              "-fno-omit-frame-pointer", ...(process.platform === "linux" ? [ "-fno-pie", "-no-pie" ] : []),
+            spawnOk("c++", [ ...asanFixtureFlags,
               "-DMOM_NESTED_FIXTURE=1", "-DMOM_NESTED_FAIL_COPY=" + route.failCopy,
               "-DMOM_NESTED_COPIES=" + route.copies, "-DMOM_NESTED_TAIL=" + Number(route.tail),
               source, "-o", executable ], { encoding: "utf8" });
@@ -7803,21 +8087,8 @@ int main() {
               () => fixed ? "Fixed nested readback lifetime" : "Baseline nested readback lifetime",
               async (caseTest, { stage, kind, secondary, name }) => {
                 await caseTest.test((fixed ? "fixed: " : "baseline: ") + name, () => {
-                  const result = spawnSync(executable, [ String(stage), String(kind), String(secondary) ],
-                    { encoding: "utf8", timeout: FIXTURE_RUN_TIMEOUT });
-                  assert.equal(result.error, undefined);
-                  if (!fixed && stage) {
-                    if (result.signal || /AddressSanitizer/.test(result.stderr)) {
-                      assert.match(result.stderr, /AddressSanitizer: heap-use-after-free/);
-                    } else {
-                      assert.equal(result.status, 1, result.stdout + result.stderr);
-                      assert.equal(result.stderr, "FAIL nested readback left its try-local destination pending\n");
-                    }
-                  } else {
-                    assert.equal(result.signal, null);
-                    assert.equal(result.status, 0, result.stderr);
-                    assert.equal(result.stdout, "PASS actual-source nested readback and converted status\n");
-                  }
+                  checkTransfer(executable, [ stage, kind, secondary ], "PASS actual-source nested readback and converted status\n",
+                    !fixed && stage ? "FAIL nested readback left its try-local destination pending\n" : undefined, true);
                 });
               });
           }
@@ -7836,10 +8107,10 @@ int main() {
       t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
       fs.copyFileSync(path.join(__dirname, "native/host-transfer-fault.cpp"), source);
       writeEnvFlagParser(fixture);
-      fs.writeFileSync(path.join(fixture, "cleanup.inc"),
-        extractBetween(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
+      writeTransferGuard(fixture, library);
       fs.writeFileSync(path.join(fixture, "zhash-fast-readback.inc"),
-        extractCppBlock(session, "  struct FastReadback {") + ";\n");
+        extractCppBlock(session, "  struct FastReadback {") + ";\n" +
+        extractCppBlock(session, "  static void unpack_counts("));
       fs.writeFileSync(path.join(fixture, "usm.inc"), extractCppBlock(library, "class UsmPtr {") + ";\n");
       const fieldsStart = session.indexOf("  UsmPtr<FastReadback> fast_readback_;"),
         fieldsEnd = session.indexOf("\n#ifdef MOM_SYCL_ADAPTIVECPP_CUDA", fieldsStart);
@@ -7851,10 +8122,10 @@ int main() {
       fs.writeFileSync(path.join(fixture, "zhash-host-alloc.inc"), session.slice(allocateStart, allocateEnd));
       fs.writeFileSync(path.join(fixture, "zhash-destructor.inc"),
         extractCppBlock(session, "  ~Session() {").replace("~Session()", "~ZHashUsmSession()"));
-      const inputStart = session.indexOf("      std::uint64_t midstate[8];"),
+      const fallback = "      alignas(std::uint64_t) std::uint8_t fallback_input[input_storage_bytes];";
+      const inputStart = session.indexOf(fallback),
         inputEnd = session.indexOf("      std::array<sycl::event, 6> stages;", inputStart);
       assert.ok(inputStart >= 0 && inputEnd > inputStart, "host input staging block");
-      const fallback = "      alignas(std::uint64_t) std::uint8_t fallback_input[input_storage_bytes];";
       const input = session.slice(inputStart, inputEnd + "      std::array<sycl::event, 6> stages;".length)
         .replace(fallback, `${fallback}\n      std::memset(fallback_input, 0xa5, sizeof(fallback_input));`);
       assert.notEqual(input, session.slice(inputStart, inputEnd + "      std::array<sycl::event, 6> stages;".length),
@@ -7870,14 +8141,13 @@ int main() {
       fs.writeFileSync(path.join(fixture, "zhash-catch.inc"),
         extractBetween(session, "    } catch (const sycl::exception& error) {", "\nprivate:"));
       fs.writeFileSync(path.join(fixture, "zhash-error-report.inc"),
-        extractCppBlock(session, "  RunReport& device_error_report("));
+        extractCppBlock(session, "  RunReport& device_error_report(") +
+        extractCppBlock(session, "  static void pack_input("));
 
       /** @param {string} name */
       const compile = (name) => {
         const executable = path.join(fixture, name);
-        spawnOk("c++", [ "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-pedantic",
-          "-fsanitize=address", "-fsanitize-address-use-after-scope", "-fno-omit-frame-pointer",
-          ...(process.platform === "linux" ? [ "-fno-pie", "-no-pie" ] : []),
+        spawnOk("c++", [ ...asanFixtureFlags,
           "-DMOM_ZHASH_USM_FIXTURE=1", source, "-o", executable ], { encoding: "utf8", timeout: 30000 });
         return executable;
       };
@@ -7936,8 +8206,7 @@ int main() {
       t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
       fs.copyFileSync(path.join(__dirname, "native/host-transfer-fault.cpp"), source);
       writeEnvFlagParser(fixture);
-      fs.writeFileSync(path.join(fixture, "cleanup.inc"),
-        extractBetween(library, "inline void sycl_log_cleanup_exception(", "sycl::device get_dev("));
+      writeTransferGuard(fixture, library);
       fs.writeFileSync(path.join(fixture, "search-result.inc"),
         extractBetween(nexa, "struct SearchResult {", "struct HeaderContext {"));
       fs.writeFileSync(path.join(fixture, "points-cache-hit.inc"),
@@ -7957,9 +8226,7 @@ int main() {
             fs.writeFileSync(path.join(fixture, "entry-catch.inc"), variant.ready ? caught :
               caught.replace("    state.points_ready = state.target_ready = false;\n", ""));
             const executable = path.join(fixture, "entry_fault_" + route.octopus + "_" + variant.name);
-            spawnOk("c++", [ "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror",
-              "-pedantic", "-fsanitize=address", "-fsanitize-address-use-after-scope",
-              "-fno-omit-frame-pointer", ...(process.platform === "linux" ? [ "-fno-pie", "-no-pie" ] : []),
+            spawnOk("c++", [ ...asanFixtureFlags,
               "-DMOM_ENTRY_FIXTURE=1", "-DMOM_ENTRY_OCTOPUS=" + route.octopus,
               "-DMOM_SYCL_PORTABLE_OPENCL=1", source, "-o", executable ], { encoding: "utf8" });
             await entryTest.test(variant.name, { concurrency: false }, async (variantTest) => {
@@ -7970,17 +8237,10 @@ int main() {
               const operations = route.octopus
                 ? [ "first submit", "later submit", "device query", "second upload" ]
                 : [ "result memset submit", "later submit", "device query" ];
-              for (const [ offset, operation ] of operations.entries()) {
-                const stage = offset + 1;
-                for (const [ kind, error ] of [ "std::exception", "std::string", "unknown" ].entries()) {
-                  for (const secondary of [ 0, 1 ]) {
-                    const modes = route.octopus && variant.guard && stage !== 4 ? [ 0, 1 ] : [ 0 ];
-                    for (const shared of modes) {
-                      cases.push({ stage, kind, secondary, shared,
-                        name: (shared ? "shared " : "device ") + operation + ": " + error +
-                      (secondary ? " and cleanup fault" : "") });
-                    }
-                  }
+              for (const fault of transferFaults(operations)) {
+                const modes = route.octopus && variant.guard && fault.stage !== 4 ? [ 0, 1 ] : [ 0 ];
+                for (const shared of modes) {
+                  cases.push({ ...fault, shared, name: (shared ? "shared " : "device ") + fault.name });
                 }
               }
               await runGroupedCases(
@@ -7988,21 +8248,9 @@ int main() {
                 ({ stage }) => variant.name + ": " + (stage ? operations[stage - 1] : "success wait traces"),
                 async (caseTest, { stage, kind, secondary, shared, name }) => {
                   await caseTest.test(variant.name + ": " + name, () => {
-                    const result = spawnSync(executable,
-                      [ String(stage), String(kind), String(secondary), String(shared) ],
-                      { encoding: "utf8", timeout: FIXTURE_RUN_TIMEOUT });
-                    assert.equal(result.error, undefined);
-                    assert.equal(result.signal, null);
-                    if (stage && !variant.guard) {
-                      assert.equal(result.status, 1, result.stdout + result.stderr);
-                      assert.equal(result.stderr, "FAIL accepted entry transfer outlived its host owner\n");
-                    } else if (stage && !variant.ready) {
-                      assert.equal(result.status, 1, result.stdout + result.stderr);
-                      assert.equal(result.stderr, "FAIL Octopus fault kept header or target cache ready\n");
-                    } else {
-                      assert.equal(result.status, 0, result.stderr);
-                      assert.equal(result.stdout, "PASS actual-source entry transfers and cache readiness\n");
-                    }
+                    const failure = stage && !variant.guard ? "FAIL accepted entry transfer outlived its host owner\n" :
+                      stage && !variant.ready ? "FAIL Octopus fault kept header or target cache ready\n" : undefined;
+                    checkTransfer(executable, [ stage, kind, secondary, shared ], "PASS actual-source entry transfers and cache readiness\n", failure);
                   });
                 });
             });

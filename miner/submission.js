@@ -50,7 +50,7 @@ function nexaSubmitParams(pool, job, value) {
   if (job.extra_nonce2_size === 4) {
     if (!/^[0-9a-f]{8}$/i.test(extraNonce)) { throw new Error("Invalid Nexa fixed nonce prefix"); }
     // Four-field jobs have no time field. This dialect ignores the timestamp slot and hashes
-    // the concatenation of submit fields 2 and 4 (MagicPool's WildRig-compatible ParseWork):
+    // the concatenation of submit fields 2 and 4 (MagicPool's ParseWork):
     // fixed extranonce(4) || complete worker nonce(8).
     return [ pool.login, job.job_id, extraNonce, "00000000", nonce ];
   }

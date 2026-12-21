@@ -85,11 +85,11 @@ void Core::advance_blob_nonce() {
   if (m_nonce_exhausted) {
     clear_fn();
     if (is_ethash_dag_gpu_dev(m_dev)) send_error("Nonce overflow");
-    else send_last_nonce(last_nonce(), m_nonce_bytes, m_pool_id, m_job_id, m_job_token);
+    else send_last_nonce(last_nonce(), m_shape.nonce_bytes, m_pool_id, m_job_id, m_job_token);
     return;
   }
-  const bool big_endian = mom::job_boundary::nonce_big_endian(m_algo_str, m_input_len);
-  if (m_nonce_bytes == 4) m_nonce32 = prepare_blob_batch(m_nonce32, big_endian);
+  const bool big_endian = mom::job_boundary::nonce_big_endian(m_algo_str, m_shape.input_len);
+  if (m_shape.nonce_bytes == 4) m_nonce32 = prepare_blob_batch(m_nonce32, big_endian);
   else m_nonce64 = prepare_blob_batch(m_nonce64, big_endian);
 }
 
@@ -239,43 +239,36 @@ void Core::Execute() try {
       const uint64_t t_dispatch = loop_stats ? loop_now_us() : 0;
       try {
         switch (m_dev) {
-        case DEV::CPU: m_fn.cpu(m_input, m_input_len, m_output, m_ctx, m_height); break;
-        case DEV::CN_GPU: m_fn.gpu_cn(m_input, m_input_len, m_output, m_batch, m_dev_str); break;
+        case DEV::CPU: m_fn.cpu(m_input, m_shape.input_len, m_output, m_ctx, m_shape.height); break;
+        case DEV::CN_GPU: m_fn.gpu_cn(m_input, m_shape.input_len, m_output, m_batch, m_dev_str); break;
         case DEV::C29_GPU:
-          // Test vectors solve the supplied blob directly; their reported nonce is irrelevant and
-          // may not use the mining layout. Keep it deterministic without reading outside the blob.
-          if (is_test) {
-            dev_nonce = 0;
-          } else if (m_nonce_bytes == 4) {
-            dev_nonce = mom::job_boundary::load_nonce<uint32_t>(nonce_address(), true);
-          } else {
-            dev_nonce = mom::job_boundary::load_nonce<uint64_t>(nonce_address(), true);
-          }
-          dev_sols = m_fn.gpu_cuckaroo(dispatch_job_ref, m_cuckaroo_proof_size, m_input, m_input_len, m_output,
-                                       static_cast<uint32_t*>(m_gpu_aux), &dev_nonce, m_dev_str);
-          if (loop_stats) { ls.record_c29(m_input_len, dev_sols); }
-          break;
         case DEV::C30_GPU:
-          dev_nonce = m_nonce64;
-          dev_sols = m_fn.gpu_cuckaroo(dispatch_job_ref, m_cuckaroo_proof_size, m_input, m_input_len, m_output,
-                                       static_cast<uint32_t*>(m_gpu_aux), &dev_nonce, m_dev_str);
+          // C29 test blobs need not contain a nonce. C30 always uses its external counter.
+          if (m_dev == DEV::C30_GPU) dev_nonce = m_nonce64;
+          else if (is_test) dev_nonce = 0;
+          else if (m_shape.nonce_bytes == 4) dev_nonce = mom::job_boundary::load_nonce<uint32_t>(nonce_address(), true);
+          else dev_nonce = mom::job_boundary::load_nonce<uint64_t>(nonce_address(), true);
+          dev_sols = m_fn.gpu_cuckaroo(dispatch_job_ref, m_shape.cuckaroo_proof_size, m_input, m_shape.input_len,
+                                       m_output, static_cast<uint32_t*>(m_gpu_aux), &dev_nonce, m_dev_str);
+          if (loop_stats && m_dev == DEV::C29_GPU) { ls.record_c29(m_shape.input_len, dev_sols); }
           break;
         case DEV::PROGPOW_GPU:
           hit_nonces[0] = mom::job_boundary::load_nonce<uint64_t>(nonce_address(), false);
-          dev_sols = m_fn.gpu_progpow(dispatch_job_ref, m_height, m_input, m_input_len, m_output,
+          dev_sols = m_fn.gpu_progpow(dispatch_job_ref, m_shape.height, m_input, m_shape.input_len, m_output,
                                       static_cast<uint8_t*>(m_gpu_aux), hit_nonces, m_target, m_batch, is_test,
                                       is_benchmark, m_dev_str);
           break;
         case DEV::AUTOLYKOS2_GPU:
           hit_nonces[0] = mom::job_boundary::load_nonce<uint64_t>(nonce_address(), false);
-          dev_sols = m_fn.gpu_autolykos2(dispatch_job_ref, m_height, m_input, m_input_len, m_output, hit_nonces,
-                                         m_target_bin, m_batch, is_test, is_benchmark, m_dev_str);
+          dev_sols = m_fn.gpu_autolykos2(dispatch_job_ref, m_shape.height, m_input, m_shape.input_len, m_output,
+                                         hit_nonces, m_target_bin, m_batch, is_test, is_benchmark, m_dev_str);
           break;
         case DEV::PEARLHASH_GPU:
           dev_nonce = m_nonce64; // the search seed is internal (not embedded in the blob)
-          dev_sols = m_fn.gpu_pearlhash(dispatch_job_ref, m_height, m_input, m_input_len, m_output, &dev_nonce,
-                                        m_target_bin, m_batch, is_test, is_benchmark, m_dev_str, m_backend,
-                                        m_pearlhash_n, m_pearlhash_k, m_pearlhash_rank, m_pearlhash_cert_version,
+          dev_sols = m_fn.gpu_pearlhash(dispatch_job_ref, m_shape.height, m_input, m_shape.input_len, m_output,
+                                        &dev_nonce, m_target_bin, m_batch, is_test, is_benchmark, m_dev_str, m_backend,
+                                        m_shape.pearlhash_n, m_shape.pearlhash_k, m_shape.pearlhash_rank,
+                                        m_shape.pearlhash_cert_version,
                                         m_pearlhash_has_base_target ? m_pearlhash_base_target_bin : nullptr);
           break;
         case DEV::KARLSENHASHV2_GPU: {
@@ -287,8 +280,9 @@ void Core::Execute() try {
           uint8_t next[8];
           if (preview) mom::job_boundary::store_nonce(next, m_nonce64, false);
           karlsen_preview = false;
-          dev_sols = m_fn.gpu_hash(dispatch_job_ref, m_height, m_input, m_input_len, m_output, nullptr, hit_nonces,
-                                   m_target_bin, preview ? next : nullptr, m_batch, is_test, is_benchmark, m_dev_str);
+          dev_sols =
+              m_fn.gpu_hash(dispatch_job_ref, m_shape.height, m_input, m_shape.input_len, m_output, nullptr, hit_nonces,
+                            m_target_bin, preview ? next : nullptr, m_batch, is_test, is_benchmark, m_dev_str);
           if (dispatch_job_ref != m_job_ref.load(std::memory_order_relaxed)) {
             if (preview) karlsenhashv2_drain(dispatch_job_ref, m_dev_str);
             continue;
@@ -300,11 +294,11 @@ void Core::Execute() try {
         case DEV::FISHHASH_GPU:
         case DEV::MISC_GPU:
         case DEV::VERTHASH_GPU: {
-          const bool big_endian = mom::job_boundary::nonce_big_endian(m_algo_str, m_input_len);
+          const bool big_endian = mom::job_boundary::nonce_big_endian(m_algo_str, m_shape.input_len);
           hit_nonces[0] = m_dev == DEV::VERTHASH_GPU
                               ? mom::job_boundary::load_nonce<uint32_t>(nonce_address(), big_endian)
                               : mom::job_boundary::load_nonce<uint64_t>(nonce_address(), big_endian);
-          dev_sols = m_fn.gpu_hash(dispatch_job_ref, m_height, m_input, m_input_len, m_output,
+          dev_sols = m_fn.gpu_hash(dispatch_job_ref, m_shape.height, m_input, m_shape.input_len, m_output,
                                    static_cast<uint8_t*>(m_gpu_aux), hit_nonces, m_target_bin, m_seed, m_batch, is_test,
                                    is_benchmark, m_dev_str);
           break;
@@ -314,9 +308,9 @@ void Core::Execute() try {
           // Both solvers return proofs or test rows through m_gpu_aux. Read the Beam counter
           // little-endian here so submission can reverse it back to the solved header bytes.
           dev_nonce = mom::job_boundary::load_nonce<uint64_t>(nonce_address(), false);
-          dev_sols =
-              m_fn.gpu_equihash(dispatch_job_ref, m_height, m_input, m_input_len, static_cast<uint8_t*>(m_gpu_aux),
-                                &dev_nonce, m_target_bin, m_batch, is_test, is_benchmark, m_dev_str);
+          dev_sols = m_fn.gpu_equihash(dispatch_job_ref, m_shape.height, m_input, m_shape.input_len,
+                                       static_cast<uint8_t*>(m_gpu_aux), &dev_nonce, m_target_bin, m_batch, is_test,
+                                       is_benchmark, m_dev_str);
           break;
         case DEV::RX_CPU:
           // RandomX work runs only in the per-job thread pool.
@@ -336,7 +330,7 @@ void Core::Execute() try {
       }
 
       if (is_test) {
-        m_input_len = 0; // do not produce any more test jobs for async GPU code like in c29
+        m_shape.input_len = 0; // do not produce any more test jobs for async GPU code like in c29
         // Single-blob GPU tests run once: report the result (or its absence) and stop the function.
         const auto finish_single_test = [&](const bool found, const std::string& result) {
           if (found) send_msg("test", {{"result", result}});
@@ -389,7 +383,7 @@ void Core::Execute() try {
       if (m_dev == DEV::C29_GPU) {
         completed = mom::job_boundary::c29_completed_graphs(dev_sols);
       } else if (m_dev == DEV::PEARLHASH_GPU) {
-        completed = pearlhash_attempt_hashes(m_batch, m_pearlhash_n, m_pearlhash_k, m_pearlhash_rank);
+        completed = pearlhash_attempt_hashes(m_batch, m_shape.pearlhash_n, m_shape.pearlhash_k, m_shape.pearlhash_rank);
       } else if ((m_dev == DEV::ZCASH_EQUIHASH_GPU && m_algo_str != "equihash192_7") || m_dev == DEV::BEAMHASH3_GPU) {
         completed = static_cast<uint64_t>(dev_sols < 0 ? 0 : dev_sols);
       }
@@ -436,7 +430,8 @@ void Core::Execute() try {
         // PearlHash kernels consume only the low 32 bits of the external seed. Advance in the
         // negotiated worker partition and stop before the next value would wrap/repeat there.
         std::uint32_t next_seed = 0;
-        const std::uint64_t pearl_seed_step = static_cast<std::uint64_t>(m_thread_num) * m_pearlhash_seed_stride;
+        const std::uint64_t pearl_seed_step =
+            static_cast<std::uint64_t>(m_shape.thread_num) * m_shape.pearlhash_seed_stride;
         if (!mom::job_boundary::pearl_seed_next(static_cast<std::uint32_t>(prev_nonce), pearl_seed_step, next_seed)) {
           clear_fn();
           if (m_target) { send_last_nonce(prev_nonce, 8, m_pool_id, m_job_id, m_job_token); }
@@ -450,7 +445,7 @@ void Core::Execute() try {
         if (dev_sols == 1 && m_target && std::memcmp(m_output, m_target_bin, HASH_LEN) <= 0)
           send_cycle_result(dev_nonce);
         const uint64_t next_nonce = prev_nonce + m_nonce_step;
-        if (m_target && mom::job_boundary::nonce_overflowed(prev_nonce, next_nonce, m_nicehash_mask)) {
+        if (m_target && mom::job_boundary::nonce_overflowed(prev_nonce, next_nonce, m_shape.nicehash_mask)) {
           // A later close or job replacement also reads m_nonce64 to report progress.
           clear_fn();
           send_last_nonce(prev_nonce, 8, m_pool_id, m_job_id, m_job_token);
@@ -459,7 +454,7 @@ void Core::Execute() try {
         }
         continue;
       }
-      if (m_nonce_bytes == 4) {
+      if (m_shape.nonce_bytes == 4) {
         finish_lane_batch(m_nonce32, dev_sols, dev_nonce);
       } else {
         finish_lane_batch(m_nonce64, dev_sols, dev_nonce);

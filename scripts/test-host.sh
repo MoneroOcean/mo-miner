@@ -362,6 +362,26 @@ build_run nexapow-glv "$root/tests/native/nexapow-glv.cpp"
 build_run cpu-scheduling -std=c++20 "$root/tests/native/cpu-scheduling.cpp"
 build_run verthash-data -std=c++20 -pthread "$root/tests/native/verthash-data.cpp"
 
+commit3=sycl-commit3-fixes
+mkdir -p "$out/$commit3"
+extract_cpp "$commit3/hip_module.inc" sycl/hiprtc-api.h 'inline bool hip_load_module(' 'class HipModule {'
+printf ';\n' >> "$out/$commit3/hip_module.inc"
+extract_cpp "$commit3/usm.inc" sycl/lib-internal.h \
+  'inline void sycl_log_cleanup_exception(' 'inline void sycl_cleanup_noexcept(' 'class UsmPtr {'
+printf ';\n' >> "$out/$commit3/usm.inc"
+extract_cpp "$commit3/usm_helpers.inc" sycl/lib-internal.h \
+  'UsmPtr<T> mom_usm_alloc(' 'inline void mom_clear_async_errors(' 'UsmPtr<T> mom_usm_try_alloc(' \
+  'struct MomQueuedSlotPair {'
+printf ';\n' >> "$out/$commit3/usm_helpers.inc"
+node -e '
+  const fs = require("node:fs"), source = fs.readFileSync(process.argv[1], "utf8");
+  const start = source.indexOf("        size_t a_offset[ER], b_offset[EC];");
+  const end = source.indexOf("        uint32_t acc[ER][EC];", start);
+  if (start < 0 || end <= start) throw new Error("Failed to slice pearlhash offsets");
+  process.stdout.write(source.slice(start, end));
+' "$root/sycl/pearlhash/sycl-search.inc" > "$out/$commit3/pearlhash_offsets.inc"
+build_run "$commit3-host" -UNDEBUG -I "$out/$commit3" -I "$root/sycl" "$root/tests/native/sycl-commit3-fixes.cpp"
+
 # Consensus references complement the production helper/session regressions above.
 build_run nexapow-reference "$root/tests/reference/nexapow-echelon.cpp"
 build_run octopus-reference "$root/tests/reference/octopus-conflux.cpp"

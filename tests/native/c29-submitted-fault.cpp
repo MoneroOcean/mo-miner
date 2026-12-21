@@ -290,7 +290,7 @@ static void clear_fn() {
   ++clears;
   m_has_fn = false;
 }
-enum class DEV { C29_GPU, PEARLHASH_GPU, ZCASH_EQUIHASH_GPU, BEAMHASH3_GPU };
+enum class DEV { C29_GPU, C30_GPU, PEARLHASH_GPU, ZCASH_EQUIHASH_GPU, BEAMHASH3_GPU };
 static uint64_t pearlhash_attempt_hashes(unsigned, unsigned, unsigned, unsigned) { return 0; }
 static uint8_t input[4] = {0, 0, 0, 71};
 static uint8_t* nonce_address() { return input; }
@@ -298,13 +298,26 @@ static std::atomic<uint64_t> m_hash_count{0};
 static void compute_owner(uint8_t* output, uint32_t* edges) {
   const DEV m_dev = DEV::C29_GPU;
   const bool is_test = false, is_gpu = true;
-  const unsigned m_nonce_bytes = 4, dispatch_job_ref = 9, m_cuckaroo_proof_size = proof_size;
+  const unsigned dispatch_job_ref = 9;
+  const uint64_t m_nonce64 = 0;
+  const struct {
+    unsigned nonce_bytes, cuckaroo_proof_size, input_len;
+    unsigned pearlhash_n = 1, pearlhash_k = 1, pearlhash_rank = 1;
+    uint64_t nicehash_mask = 0;
+  } m_shape{4, static_cast<unsigned>(proof_size), sizeof(input)};
+  const bool loop_stats = true;
+  struct {
+    unsigned graphs = 0;
+    void record_c29(unsigned length, int) {
+      require(length == sizeof(input), "C29 telemetry input length changed");
+      ++graphs;
+    }
+  } ls;
   const auto m_input = input;
-  const unsigned m_input_len = sizeof(input), m_batch = 1;
+  const unsigned m_batch = 1;
   const auto m_output = output;
   void* m_gpu_aux = edges;
   const std::string m_dev_str = "fixture", m_algo_str = "c29";
-  const unsigned m_pearlhash_n = 1, m_pearlhash_k = 1, m_pearlhash_rank = 1;
   struct {
     decltype(&call) gpu_cuckaroo = call;
   } m_fn;
@@ -320,6 +333,7 @@ static void compute_owner(uint8_t* output, uint32_t* edges) {
 #include "compute-catch.inc"
 #include "accounting.inc"
     }
+    require(ls.graphs == m_hash_count, "C29 telemetry did not follow completed dispatches");
   }
 
   // Two graphs, then a poll: through the real Core dispatch (owner) or the entry. With host slots (route 0, or route 2

@@ -248,20 +248,29 @@ static std::uint64_t m_nonce64 = 71;
 static void compute_owner(std::uint8_t* output, std::uint32_t* edges) {
   const DEV m_dev = DEV::C30_GPU;
   const bool is_gpu = true;
-  const unsigned dispatch_job_ref = 9, m_cuckaroo_proof_size = 42, m_batch = 1;
+  const unsigned dispatch_job_ref = 9, m_batch = 1;
+  const bool is_test = false;
+  const auto nonce_address = []() -> uint8_t* { throw std::logic_error("C30 read an embedded nonce"); };
   std::uint8_t input[32]{};
+  const struct {
+    unsigned nonce_bytes, cuckaroo_proof_size, input_len;
+    unsigned pearlhash_n = 1, pearlhash_k = 1, pearlhash_rank = 1;
+    uint64_t nicehash_mask = 0;
+  } m_shape{8, 42, sizeof(input)};
+  const bool loop_stats = true;
+  struct {
+    void record_c29(unsigned, int) { throw std::logic_error("C30 recorded C29 statistics"); }
+  } ls;
   const auto m_input = input;
-  const unsigned m_input_len = sizeof(input);
   const auto m_output = output;
   void* m_gpu_aux = edges;
   const auto send_cycle_result = [&](std::uint64_t nonce) {
-    require(nonce >= 71 && output[0] == 42 && edges[41] == 41 && m_cuckaroo_proof_size == 42,
+    require(nonce >= 71 && output[0] == 42 && edges[41] == 41 && m_shape.cuckaroo_proof_size == 42,
             "successful Core result changed");
     ++results;
   };
   const std::string m_dev_str = "fixture", m_algo_str = "c30";
-  const unsigned m_pearlhash_n = 1, m_pearlhash_k = 1, m_pearlhash_rank = 1;
-  const std::uint64_t m_target = 1, m_nonce_step = 1, m_nicehash_mask = 0;
+  const std::uint64_t m_target = 1, m_nonce_step = 1;
   struct {
     decltype(&call) gpu_cuckaroo = call;
   } m_fn;

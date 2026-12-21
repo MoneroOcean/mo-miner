@@ -56,12 +56,6 @@ template <typename Arena = ProductionArena, unsigned Round0WorkGroup = 1024, uns
 class Session {
 public:
   using Layout = typename Arena::Layout;
-  using Round0 = LaunchLayout<Round0WorkGroup, typename Arena::Level0Layout>;
-  using Round1 = LaunchLayout<Round1WorkGroup, typename Arena::Round1Layout>;
-  using Round2 = LaunchLayout<Round2WorkGroup, typename Arena::Round2Layout>;
-  using Round3 = LaunchLayout<Round3WorkGroup, typename Arena::Round3Layout>;
-  using Round4 = LaunchLayout<Round4WorkGroup, typename Arena::Round4Layout>;
-  using Round5 = LaunchLayout<Round5WorkGroup, typename Arena::Round5Layout>;
   using Root = LaunchLayout<RootWorkGroup, typename Arena::Round6Layout>;
   // Root counts vary with the header. Keep enough result space for valid high-count jobs instead
   // of failing an otherwise healthy device when a header narrowly exceeds the former 4096 limit.

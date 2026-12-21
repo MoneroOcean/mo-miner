@@ -355,6 +355,7 @@ static bool hip_queue_architecture(sycl::queue&, std::string& architecture, std:
   architecture = device_arch;
   return true;
 }
+#include "hip-tuning.inc"
 } // namespace mom
 #include "amd-features.h"
 #define MOM_SYCL_HAS_CUDA

@@ -167,15 +167,8 @@ static bool pearlhash_checksum_target(uint8_t target_le[32]) {
     const char* const text = std::getenv("MOM_PEARLHASH_CHK_TARGET");
     if (!text || std::strlen(text) != 64 || !mom_env_flag("MOM_PEARLHASH_CHK").value_or(false)) return std::nullopt;
     std::array<uint8_t, 32> bytes{};
-    for (int i = 0; i < 64; ++i) {
-      const char c = text[i];
-      const int digit = c >= '0' && c <= '9'   ? c - '0'
-                        : c >= 'a' && c <= 'f' ? c - 'a' + 10
-                        : c >= 'A' && c <= 'F' ? c - 'A' + 10
-                                               : -1;
-      if (digit < 0) return std::nullopt;
-      bytes[static_cast<size_t>(31 - i / 2)] |= static_cast<uint8_t>(digit << (i % 2 ? 0 : 4));
-    }
+    if (!mom::job_boundary::decode_hex(text, bytes.data())) return std::nullopt;
+    std::reverse(bytes.begin(), bytes.end());
     return bytes;
   }();
   if (!lent) return false;
@@ -432,6 +425,15 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
     sycl_cleanup_noexcept("pearlhash preparation", [&] { st.prep_queue.wait_and_throw(); });
     throw;
   }
+  const auto run_readback = [&](const char* const scope, auto&& enqueue) {
+    try {
+      enqueue();
+      q.wait_and_throw();
+    } catch (...) {
+      sycl_cleanup_noexcept(scope, [&] { q.wait_and_throw(); });
+      throw;
+    }
+  };
   const auto commit_fixed_b = [&] {
     if (fixed_b_route) {
       st.fixed_b_seed = reuse_fixed_b ? prior_fixed_b_seed : attempt_seed;
@@ -455,14 +457,10 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
     reference.seed_prefix_inputs = b.seed_prefix_inputs;
     const uint32_t* const reference_b_seed = reuse_fixed_b ? &prior_fixed_b_seed : nullptr;
     prepare_roots_cpu(reference, attempt_seed, m, n, k, reference_b_seed);
-    try {
+    run_readback("pearlhash commitment readback", [&] {
       q.memcpy(observed_a.data(), b.cA, observed_a.size());
       q.memcpy(observed_b.data(), b.cB, observed_b.size());
-      q.wait_and_throw();
-    } catch (...) {
-      sycl_cleanup_noexcept("pearlhash commitment readback", [&] { q.wait_and_throw(); });
-      throw;
-    }
+    });
     if (observed_a != expected_a || observed_b != expected_b)
       throw std::string("PearlHash GPU/host commitment seed mismatch");
     const char* const search_name = search_backend == PearlHashSearchBackend::cuda_jit  ? "cuda-jit"
@@ -475,16 +473,6 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
   // search() retains the scalar MAC expression, independent of the optional NVIDIA packed-dot path.
   // Explicit "sycl" already uses this reference; tuned searches must compare against it.
   // Keep this outside vendor guards so Intel ESIMD receives the same correctness check.
-  // Define after readbackEnd so extracted test slices (upload/readback/commit) remain self-contained.
-  const auto run_readback = [&](const char* const scope, auto&& enqueue) {
-    try {
-      enqueue();
-      q.wait_and_throw();
-    } catch (...) {
-      sycl_cleanup_noexcept(scope, [&] { q.wait_and_throw(); });
-      throw;
-    }
-  };
   if (is_test && q.get_device().is_gpu() && backend != "sycl") {
     const Result accelerated = *b.result;
     const Winner& first = accelerated.winners[0];
@@ -684,14 +672,10 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
     // those leaves avoids regenerating and hashing both full matrices on the host per share.
     g_pf.leaves_a.resize(checked_chunk_count(checked_elements(m, k, "proof A"), "proof A"));
     g_pf.leaves_b.resize(checked_chunk_count(checked_elements(n, k, "proof B"), "proof B"));
-    try {
+    run_readback("pearlhash proof leaf readback", [&] {
       q.memcpy(g_pf.leaves_a.data(), b.CVA, g_pf.leaves_a.size() * sizeof(CV));
       q.memcpy(g_pf.leaves_b.data(), b.CVB, g_pf.leaves_b.size() * sizeof(CV));
-      q.wait_and_throw();
-    } catch (...) {
-      sycl_cleanup_noexcept("pearlhash proof leaf readback", [&] { q.wait_and_throw(); });
-      throw;
-    }
+    });
   }
   commit_fixed_b();
   *pseed = b.result->seed;

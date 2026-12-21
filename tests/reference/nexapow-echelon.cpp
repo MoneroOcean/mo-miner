@@ -459,7 +459,7 @@ int main() {
        }}};
   constexpr std::array<PowVector<12>, 1> four_byte_prefix_vectors{{
       {
-          // WildRig-compatible short jobs concatenate the fixed prefix and worker nonce.
+          // Four-field short jobs concatenate the fixed prefix and worker nonce.
           from_hex<12>("102030400102030405060708"),
           from_hex<32>("50feb0496eb956fbb90df8fcf012302dcb22373a5492b90fe54ec206304d17ff"),
           from_hex<32>("30e99bc61cf5096497ec0ddad9b5671b31f151c347192be7d8cafa73e24ed816"),

@@ -132,6 +132,7 @@ private:
 
 class handler {
 public:
+  template <typename Name, typename Kernel> void single_task(const Kernel kernel) { kernel(); }
   // Local accessors share one 16-byte-aligned allocation per work-group.
   std::size_t reserve(const std::size_t bytes) {
     const std::size_t offset = (end_ + 15) & ~std::size_t{15};
@@ -162,6 +163,23 @@ public:
 
 private:
   std::size_t end_ = 0, requested_ = 0;
+};
+
+// Model host write-back at buffer destruction for the bounded generation tests.
+struct WriteOnly {};
+struct NoInit {};
+inline constexpr WriteOnly write_only{};
+inline constexpr NoInit no_init{};
+template <typename T> struct buffer {
+  T* out;
+  std::vector<T> data;
+  buffer(T* dest, range<1> size) : out(dest), data(size.size) {}
+  ~buffer() { std::copy(data.begin(), data.end(), out); }
+};
+template <typename T> struct accessor {
+  buffer<T>& bytes;
+  accessor(buffer<T>& b, handler&, WriteOnly, NoInit) : bytes(b) {}
+  T& operator[](std::size_t i) const { return bytes.data.at(i); }
 };
 
 template <typename T, int Dimensions = 1> class local_accessor {

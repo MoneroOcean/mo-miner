@@ -37,8 +37,6 @@ struct SessionOptions {
 };
 
 struct Solution {
-  std::uint32_t root_slot = 0;
-  std::array<std::uint32_t, ZHashSpec::proof_indices> indices{};
   std::array<std::uint8_t, ZHashSpec::solution_length> encoded{};
 };
 
@@ -48,7 +46,7 @@ struct RunReport {
   std::array<std::uint32_t, 5> flat_counts{};
   std::array<std::uint32_t, 5> overflow_counts{}; // generation, then four bucket rounds
   std::array<double, 6> stage_ms{};               // generation, four collision rounds, zero-root round
-  std::uint32_t root_count = 0, zero_root_count = 0, rejected_root_count = 0;
+  std::uint32_t root_count = 0, zero_root_count = 0;
   std::uint32_t parent_misses = 0; // parent-bin records the recovery did not resolve to one pair
   std::string error;
   std::vector<Solution> solutions;
@@ -83,14 +81,8 @@ public:
         queue_.get_device().get_info<sycl::info::device::local_mem_size>() >= required_cache_local_bytes;
 #endif
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
-    try {
-      std::string architecture;
-      round1_quarters_ = mom_is_hip(queue_.get_device()) &&
-                         mom::hip_queue_architecture(queue_, architecture, nullptr) &&
-                         mom::amd::prefers_zhash_round1_quarters(architecture);
-    } catch (...) {
-      // Optional performance information must not make an otherwise usable device fail.
-    }
+    round1_quarters_ = mom::hip_tuning_enabled(queue_, [&] { return mom_is_hip(queue_.get_device()); },
+                                               mom::amd::prefers_zhash_round1_quarters);
 #endif
 #ifdef MOM_SYCL_ADAPTIVECPP_CUDA
     cuda_partition_plan_ = cuda_partition_plan(mom::nvidia::compute_capability(queue_.get_device()));
@@ -105,12 +97,6 @@ public:
 
   Session(const Session&) = delete;
   Session& operator=(const Session&) = delete;
-
-  sycl::device device() const { return queue_.get_device(); }
-  const sycl::queue& queue() const { return queue_; }
-  std::size_t device_bytes() const { return Layout::device_bytes; }
-  SessionStatus status() const { return lifecycle_.status(); }
-  const std::string& last_error() const { return last_error_; }
 
   // The flat CUDA schedule's round 1 writes heads only (Layout::head_only_round1); the partitioned rounds keep tails.
 #ifdef MOM_SYCL_ADAPTIVECPP_CUDA
@@ -128,35 +114,16 @@ public:
   }
 #endif
 
-  // Discards all counters and starts a clean attempt.  It is safe to call after an overflow or a
-  // rejected root; a different capacity requires a different Session<Layout> instantiation.
-  void reset() {
-    queue_.wait_and_throw();
-    clear_device_state();
-    lifecycle_.reset();
-    last_error_.clear();
-  }
-
   // Run a complete header attempt with overflow accounting, then recover and independently verify bounded roots.
   RunReport run(const std::uint8_t (&header)[Spec::header_length]) {
     RunReport report;
-    report.device_bytes = Layout::device_bytes;
-    if (!lifecycle_.begin()) {
-      report.status = SessionStatus::device_error;
-      report.error = "ZHash session is already running";
-      return report;
-    }
-    last_error_.clear();
+    if (!begin_report(report)) return report;
 
     try {
       clear_device_state();
-      std::uint64_t midstate[8];
-      mom_equihash::hash_header_midstate<Spec>(header, midstate);
       alignas(std::uint64_t) std::uint8_t fallback_input[input_storage_bytes];
       std::uint8_t* const input = host_input_ != nullptr ? host_input_ : fallback_input;
-      std::memset(input, 0, input_storage_bytes);
-      std::memcpy(input, header, Spec::header_length);
-      std::memcpy(input + midstate_offset, midstate, sizeof(midstate));
+      pack_input(header, input);
       MomSyclHostTransferGuard input_transfer(queue_, "zhash input upload");
       queue_.memcpy(input_storage_, input, input_storage_bytes);
 
@@ -173,9 +140,7 @@ public:
         queue_.memcpy(report.flat_counts.data(), flat_counts_, sizeof(report.flat_counts));
       const sycl::event readback_ready = queue_.memcpy(fast_readback, result_counts_storage_, sizeof(*fast_readback));
       sycl_wait_and_throw(readback_ready, queue_.get_device());
-      std::copy_n(fast_readback->counts.begin(), 5, report.overflow_counts.begin());
-      report.zero_root_count = fast_readback->counts[5];
-      if constexpr (Layout::parent_bin_records) report.parent_misses = fast_readback->counts[6];
+      unpack_counts(report, *fast_readback);
       if (options_.collect_stage_times)
         for (unsigned i = 0; i < stages.size(); ++i) report.stage_ms[i] = mom_event_ms(stages[i]);
 
@@ -228,6 +193,28 @@ private:
                 Layout::result_counts * sizeof(std::uint32_t) + Layout::recovered_valid_bytes);
   static_assert(sizeof(FastReadback) == Layout::result_counts * sizeof(std::uint32_t) + Layout::recovered_valid_bytes +
                                             fast_candidate_roots * Spec::proof_indices * sizeof(std::uint32_t));
+
+  bool begin_report(RunReport& report) {
+    report.device_bytes = Layout::device_bytes;
+    if (lifecycle_.begin()) return true;
+    report.status = SessionStatus::device_error;
+    report.error = "ZHash session is already running";
+    return false;
+  }
+
+  static void pack_input(const std::uint8_t (&header)[Spec::header_length], std::uint8_t* input) {
+    std::uint64_t midstate[8];
+    mom_equihash::hash_header_midstate<Spec>(header, midstate);
+    std::memset(input, 0, input_storage_bytes);
+    std::memcpy(input, header, Spec::header_length);
+    std::memcpy(input + midstate_offset, midstate, sizeof(midstate));
+  }
+
+  static void unpack_counts(RunReport& report, const FastReadback& readback) {
+    std::copy_n(readback.counts.begin(), report.overflow_counts.size(), report.overflow_counts.begin());
+    report.zero_root_count = readback.counts[5];
+    if constexpr (Layout::parent_bin_records) report.parent_misses = readback.counts[6];
+  }
 
   struct QueuedSolve {
     UsmPtr<FastReadback> readback;
@@ -376,7 +363,6 @@ private:
   sycl::queue queue_;
   SessionOptions options_;
   ZHashSessionLifecycle lifecycle_;
-  std::string last_error_;
   // Optional host USM; null selects the guarded stack fallback in run().
   UsmPtr<FastReadback> fast_readback_;
   UsmPtr<std::uint8_t> host_input_;
@@ -632,7 +618,6 @@ private:
   RunReport& capacity_report(RunReport& report, const char* const message) {
     report.status = SessionStatus::capacity_overflow;
     report.error = message;
-    last_error_ = report.error;
     return report;
   }
 
@@ -641,29 +626,18 @@ private:
     lifecycle_.device_error();
     report.status = SessionStatus::device_error;
     report.error = message;
-    last_error_ = report.error;
     return report;
   }
 
-  // Encode verified leaves and deduplicate canonical proofs; invalid roots contribute only rejection counts.
+  // Only admitted packets reach here. Encode verified leaves and deduplicate canonical proofs.
   void recover_roots(RunReport& report, const std::uint32_t* leaves, const std::uint8_t* valid) {
     for (std::size_t candidate = 0; candidate < report.zero_root_count; ++candidate) {
+      if (!valid[candidate]) continue;
       Solution solution{};
-      solution.root_slot = static_cast<std::uint32_t>(candidate);
-      for (unsigned i = 0; i < Spec::proof_indices; ++i)
-        solution.indices[i] = leaves[candidate * Spec::proof_indices + i];
-      mom_equihash::encode_indices<Spec>(solution.indices.data(), solution.encoded.data());
-      if (!valid[candidate]) {
-        ++report.rejected_root_count;
-        continue;
-      }
-      bool duplicate = false;
-      for (const Solution& previous : report.solutions)
-        if (std::memcmp(previous.encoded.data(), solution.encoded.data(), solution.encoded.size()) == 0) {
-          duplicate = true;
-          break;
-        }
-      if (!duplicate) { report.solutions.push_back(solution); }
+      mom_equihash::encode_indices<Spec>(leaves + candidate * Spec::proof_indices, solution.encoded.data());
+      if (std::none_of(report.solutions.begin(), report.solutions.end(),
+                       [&](const Solution& previous) { return previous.encoded == solution.encoded; }))
+        report.solutions.push_back(solution);
     }
   }
 
@@ -692,11 +666,7 @@ public:
     QueuedSolve& queued = slots_.slots[slot];
     std::memcpy(queued.header, header, Spec::header_length);
     clear_device_state();
-    std::uint64_t midstate[8];
-    mom_equihash::hash_header_midstate<Spec>(header, midstate);
-    std::memset(queued.input.get(), 0, input_storage_bytes);
-    std::memcpy(queued.input.get(), header, Spec::header_length);
-    std::memcpy(queued.input.get() + midstate_offset, midstate, sizeof(midstate));
+    pack_input(header, queued.input.get());
     queue_.memcpy(input_storage_, queued.input.get(), input_storage_bytes);
     std::array<sycl::event, 6> stages;
     submit_solve(header, stages);
@@ -711,19 +681,11 @@ public:
     QueuedSolve& queued = slots_.slots[slot];
     queued.busy = false;
     RunReport report;
-    report.device_bytes = Layout::device_bytes;
-    if (!lifecycle_.begin()) {
-      report.status = SessionStatus::device_error;
-      report.error = "ZHash session is already running";
-      return report;
-    }
-    last_error_.clear();
+    if (!begin_report(report)) return report;
     try {
       sycl_wait_and_throw(queued.done, queue_.get_device());
       const FastReadback& readback = *queued.readback;
-      std::copy_n(readback.counts.begin(), 5, report.overflow_counts.begin());
-      report.zero_root_count = readback.counts[5];
-      if constexpr (Layout::parent_bin_records) report.parent_misses = readback.counts[6];
+      unpack_counts(report, readback);
       if (report.zero_root_count > fast_candidate_roots || report.parent_misses != 0 ||
           std::any_of(report.overflow_counts.begin(), report.overflow_counts.end(), [](auto n) { return n != 0; })) {
         lifecycle_.reset();

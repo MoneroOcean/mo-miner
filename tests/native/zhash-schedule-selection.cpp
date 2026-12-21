@@ -34,7 +34,7 @@ struct Control {
   unsigned fast_created = 0, active_fast = 0, active_safe = 0, fast_calls = 0;
   int fault_call = -1, throw_call = -1, mismatch_call = -1, mismatch_kind = 0;
   SessionStatus fault = SessionStatus::device_error, safe_status = SessionStatus::solved;
-  bool safe_mismatch = false, safe_throw = false, empty = false;
+  bool safe_mismatch = false, safe_throw = false, fail_allocation = false, empty = false;
   RunReport result(bool partition, bool safe) {
     calls.push_back(safe ? 2 : partition ? 1 : 0);
     const unsigned call = safe ? 0 : ++fast_calls;
@@ -97,6 +97,7 @@ template <typename = void> struct Session {
   Control& control;
   Session(Queue queue, const SessionOptions&) : control(*queue.control) {
     require(!control.active_fast && !control.active_safe, "safe allocation before fast release");
+    if (control.fail_allocation) throw std::bad_alloc();
     ++control.active_safe;
   }
   ~Session() { --control.active_safe; }
@@ -120,13 +121,8 @@ struct MiningState {
     fixture_clock::elapsed = {1, .9, 1, .9, .9, 1};
     create_fast_session();
   }
-  void compare_retry(const RunReport& first, RunReport& safe, const char* mismatch) const {
-    if (safe.status == SessionStatus::device_error || safe.status == SessionStatus::capacity_overflow) return;
-    if (!same_solutions(first, safe)) {
-      safe.status = SessionStatus::device_error;
-      safe.error = mismatch;
-    }
-  }
+#include "compare_retry.inc"
+#include "retry_safe.inc"
 #include "same_solutions.inc"
 #include "run.inc"
 #ifdef MOM_SYCL_ADAPTIVECPP_CUDA
@@ -274,6 +270,16 @@ static void checks() {
       require(!failure.fast_session, "safe failure restored a fast session");
     }
   }
+  MiningState allocation(true);
+  allocation.control.fail_allocation = true;
+  try {
+    allocation.run(header, true);
+    require(false, "safe allocation failure swallowed");
+  } catch (const std::bad_alloc&) {}
+  require(!allocation.fast_session && !allocation.control.active_safe, "arena survived failed safe allocation");
+  MiningState logging(true);
+  logging.compare_only = logging.control.safe_mismatch = true;
+  require(logging.run(header, true).status == SessionStatus::solved, "compare-only rejected safe proofs");
   MiningState safe_thrown(true);
   safe_thrown.control.safe_throw = true;
   expect_runtime_fault(safe_thrown, true);

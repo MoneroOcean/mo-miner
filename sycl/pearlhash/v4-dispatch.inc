@@ -29,7 +29,7 @@ struct Slot {
   uint8_t* bound = nullptr;  // the attempt's little-endian bound, read by the device
   SearchResult* result = nullptr;
   uint32_t* bad = nullptr;
-  sycl::event done;
+  std::optional<sycl::event> done; // resetting a slot must not construct a new event during release
   bool pending = false;
   uint32_t seed = 0;
 };
@@ -167,13 +167,19 @@ struct DeviceState {
 
   void release() noexcept {
     sycl_cleanup_noexcept("pearlhash v4 queue", [&] { q.wait_and_throw(); });
-    std::vector<void*> owned = {magnitudes, keys, constants, cvs, e, f, a, b, result, bad};
-    for (Slot& slot : slots) {
-      owned.insert(owned.end(), {slot.leaves, slot.root, slot.bound, slot.result, slot.bad});
+    void* const base[] = {magnitudes, keys, constants, cvs, e, f, a, b, result, bad};
+    std::array<void*, 5> buffers[std::extent_v<decltype(slots)>];
+    for (size_t i = 0; i < std::size(slots); ++i) {
+      Slot& slot = slots[i];
+      buffers[i] = {slot.leaves, slot.root, slot.bound, slot.result, slot.bad};
       slot = Slot{};
     }
-    for (void* p : owned)
+    const auto release_buffer = [&](void* p) {
       if (p) sycl_cleanup_noexcept("pearlhash v4 free", [&] { sycl::free(p, q); });
+    };
+    for (void* p : base) release_buffer(p);
+    for (const auto& slot : buffers)
+      for (void* p : slot) release_buffer(p);
     magnitudes = keys = constants = cvs = e = f = a = b = nullptr;
     result = nullptr;
     bad = nullptr;
@@ -227,8 +233,11 @@ struct DeviceState {
                                     : reduce_tree(q, cvs, key_device, int(leaves), true, &kept);
     std::vector<Hash> all(kept);
     Hash root;
-    q.memcpy(all.data(), cvs, kept * 32);
-    q.memcpy(root.data(), cvs + at * 32, 32).wait_and_throw();
+    {
+      MomSyclHostTransferGuard transfer(q, "pearlhash v4 Merkle readback");
+      q.memcpy(all.data(), cvs, kept * 32);
+      q.memcpy(root.data(), cvs + at * 32, 32).wait_and_throw();
+    }
     CVLayers layers;
     for (size_t start = 0, count = leaves; start < kept; start += count, count /= 2)
       layers.emplace_back(all.begin() + start, all.begin() + start + count);
@@ -321,7 +330,7 @@ struct DeviceState {
     const Job& job = ctx->job;
     Slot& slot = slots[next_slot];
     next_slot ^= 1;
-    if (slot.pending) slot.done.wait_and_throw(); // never reached: the caller collects every attempt first
+    if (slot.pending) slot.done->wait_and_throw(); // never reached: the caller collects every attempt first
     slot.seed = seed;
     std::memcpy(slot.bound, bound_le, 32);
     const size_t leaves = size_t(job.m) * (job.k / 1024);
@@ -451,7 +460,7 @@ inline bool known_answer_depth(DeviceState& st, const uint32_t k) {
   uint8_t bound[32];
   std::memset(bound, 0xff, 32);
   Slot& slot = st.enqueue(seed_a, bound);
-  slot.done.wait_and_throw();
+  slot.done->wait_and_throw();
   slot.pending = false;
   const Context& x = *st.ctx;
   Hash root_a;
@@ -465,7 +474,10 @@ inline bool known_answer_depth(DeviceState& st, const uint32_t k) {
   for (uint32_t side = 0; ok && side < 2; side++) {
     const uint32_t rows = side ? kTestRowsB : kTestRowsA, panel_rows = side ? kPanelRowsB : kPanelRowsA;
     std::vector<uint8_t> device(size_t(rows) * k);
-    st.q.memcpy(device.data(), side ? st.b : st.a, device.size()).wait_and_throw();
+    {
+      MomSyclHostTransferGuard transfer(st.q, "pearlhash v4 known-answer readback");
+      st.q.memcpy(device.data(), side ? st.b : st.a, device.size()).wait_and_throw();
+    }
     const auto codes = quantized_rows(x.job, seeds, side ? b_seed : seed_a, side, 0, rows, &x.b->lines[side]);
     for (uint32_t r = 0; ok && r < rows; r++)
       for (uint32_t j = 0; ok && j < k; j++)
@@ -546,7 +558,7 @@ inline int mine(const uint8_t* const input, const unsigned input_size, uint64_t*
     throw;
   }
   if (previous.pending) {
-    previous.done.wait_and_throw();
+    previous.done->wait_and_throw();
     previous.pending = false;
     const uint32_t count = previous.result->count, stored = std::min(count, kMaxWinners);
     if (!*previous.bad && stored) { // a bad flag: the protocol rejects that attempt's A operand

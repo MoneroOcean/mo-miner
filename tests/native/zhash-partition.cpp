@@ -66,7 +66,6 @@ struct SessionFixture {
   bool cuda_partition_ = false;
   CudaPartitionPlan cuda_partition_plan_ = CudaPartitionPlan::plain;
   ZHashSessionLifecycle lifecycle_{TightLayout::slot_count};
-  std::string last_error_;
   std::array<std::array<std::uint32_t, TightLayout::bucket_count>, 5> counts_{};
   std::array<std::uint32_t*, 5> bucket_counts_{counts_[0].data(), counts_[1].data(), counts_[2].data(),
                                                 counts_[3].data(), counts_[4].data()};

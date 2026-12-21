@@ -12,9 +12,7 @@ template <typename T> static T* alloc_optional(sycl::queue& q, const size_t coun
   } catch (const sycl::exception& error) {
     if (error.code() != sycl::errc::memory_allocation && error.code() != sycl::errc::feature_not_supported) throw;
   }
-#if defined(MOM_SYCL_ADAPTIVECPP) && (defined(__ACPP__) || defined(__HIPSYCL__) || defined(MOM_TEST_HIPSYCL))
-  if (!pointer) hipsycl::rt::application::errors().pop_each_error([](const auto&) {});
-#endif
+  if (!pointer) mom_clear_async_errors();
   return pointer;
 }
 

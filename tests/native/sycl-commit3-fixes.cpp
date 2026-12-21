@@ -37,7 +37,7 @@ int g_wait_calls = 0;
 
 } // namespace
 
-// Mock HIP driver types/functions consumed by HipModule and amd-wmma load_module.
+// Mock HIP driver types/functions consumed by HipModule and hip_load_module.
 using hipDevice_t = int;
 using hipModule_t = void*;
 using hipFunction_t = void*;
@@ -80,13 +80,6 @@ static hipError_t hipModuleLaunchKernel(hipFunction_t fn, unsigned, unsigned, un
 }
 
 #include "hip_module.inc"
-
-struct MockWalaLoader {
-#include "walahash_load_module.inc"
-};
-struct MockOctopusLoader {
-#include "octopus_load_module.inc"
-};
 
 // Mock AdaptiveCpp error queue and minimal SYCL surface consumed by UsmPtr / MomQueuedSlotPair.
 namespace hipsycl::rt::application {
@@ -164,18 +157,19 @@ static void test_hip_module_leak_fixes() {
   }
   assert(g_active_modules == 0 && g_unload_calls == 2);
 
-  // Also test the standalone load_module copies used when hiprtc-api.h isn't included.
   hipModule_t mod = nullptr;
   hipFunction_t fn = nullptr;
-  g_active_modules = g_unload_calls = g_load_calls = g_get_fn_calls = 0;
-  g_fail_get_fn_at = 1;
-  assert(!MockWalaLoader::load_module(0, mod, fn, &image, "wala"));
-  assert(mod == nullptr && fn == nullptr && g_active_modules == 0 && g_unload_calls == 1);
-
-  g_get_fn_calls = 0;
-  g_fail_get_fn_at = 1;
-  assert(!MockOctopusLoader::load_module(0, mod, fn, &image, "oct"));
-  assert(mod == nullptr && fn == nullptr && g_active_modules == 0 && g_unload_calls == 2);
+  for (const char* name : {"walahash_wmma", "octopus_wmma", "octopus_walk"}) {
+    g_unload_calls = g_load_calls = g_get_fn_calls = 0;
+    g_fail_get_fn_at = 1;
+    assert(!hip_load_module(0, mod, fn, &image, name));
+    assert(!mod && !fn && g_active_modules == 0 && g_unload_calls == 1);
+    assert(hip_load_module(0, mod, fn, &image, name));
+    assert(!hip_load_module(-1, mod, fn, &image, name));
+    assert(mod && fn && g_active_modules == 1 && g_unload_calls == 1);
+    assert(!hip_load_module(0, mod, fn, nullptr, name));
+    assert(!mod && !fn && g_active_modules == 0 && g_unload_calls == 2);
+  }
 }
 
 static void test_usm_try_alloc_drains_async_errors() {

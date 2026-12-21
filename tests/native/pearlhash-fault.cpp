@@ -473,6 +473,7 @@ static int run(bool dispatch, bool hip, sycl::queue& q, Buffers& b, uint64_t* ps
       : hip    ? PearlHashSearchBackend::hip_jit
                : PearlHashSearchBackend::cuda_jit;
 #include "wait.inc"
+#include "run-readback.inc"
 #include "commit-fixed-b.inc"
 #include "commit.inc"
 }

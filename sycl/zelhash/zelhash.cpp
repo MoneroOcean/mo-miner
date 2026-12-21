@@ -245,6 +245,7 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
   if (log) {
     // Survivor counters are diagnostic-only; normal mining needs just the candidate readback below.
     std::vector<uint32_t> ns_host((size_t)NSTORED_LEVELS * NBUCKETS);
+    MomSyclHostTransferGuard counts_transfer(q, "zelhash slot count readback");
     sycl_wait_and_throw(q.memcpy(ns_host.data(), state.nslots, ns_host.size() * sizeof(uint32_t)), state.device);
     for (unsigned L = 0; L < NSTORED_LEVELS; ++L) {
       uint64_t sum = 0, overflow = 0;
@@ -267,27 +268,17 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
   if (cand_n) {
     // Device recovery already produced the 16 leaf indices, so copy back only this tiny list.
     std::vector<EqCandidate> cand_h(cand_n);
-    sycl_wait_and_throw(q.memcpy(cand_h.data(), state.cand, cand_n * sizeof(EqCandidate)), state.device);
-
-    // De-dup distinct solutions (the same proof can surface via several candidates).
-    std::vector<std::array<uint8_t, 52>> seen;
-    for (uint32_t ci = 0; ci < cand_n; ++ci) {
-      // Each candidate is one recovered final-zero pair; DistinctIndices requires unique leaves.
-      std::array<uint32_t, 1u << K> leaves;
-      std::copy_n(cand_h[ci].leaves, leaves.size(), leaves.begin());
-      if (!mom_equihash::pow::leaves_distinct(leaves.data(), 1u << K)) continue;
-
-      // Canonical IndicesBefore ordering, then compress 26-bit leaves to 52 big-endian proof bytes.
-      mom_equihash::pow::canonicalize_leaves<K>(leaves.data());
-      std::array<uint8_t, 52> sol{};
-      mom_equihash::encode_indices<(1u << K), COLLISION_BIT_LENGTH + 1u, 52>(leaves.data(), sol.data());
-      seen.push_back(sol);
+    {
+      MomSyclHostTransferGuard transfer(q, "zelhash candidate readback");
+      sycl_wait_and_throw(q.memcpy(cand_h.data(), state.cand, cand_n * sizeof(EqCandidate)), state.device);
     }
-
-    // Candidate collection order is nondeterministic. Sorting before filtering keeps the
-    // offline proof buffer deterministic while counting each distinct solution once.
-    std::sort(seen.begin(), seen.end());
-    seen.erase(std::unique(seen.begin(), seen.end()), seen.end());
+    const auto seen = mom_equihash::pow::collect_proofs<52>(cand_h, [](const uint32_t* indices, uint8_t* proof) {
+      // Canonicalize a private copy before packing the 26-bit leaves in big-endian order.
+      uint32_t leaves[1u << K];
+      std::copy_n(indices, 1u << K, leaves);
+      mom_equihash::pow::canonicalize_leaves<K>(leaves);
+      mom_equihash::encode_indices<(1u << K), COLLISION_BIT_LENGTH + 1u, 52>(leaves, proof);
+    });
     distinct_count = seen.size();
     // Test mode emits all proofs that fit. Benchmarks count distinct proofs without hashing
     // their share targets or writing a payload.

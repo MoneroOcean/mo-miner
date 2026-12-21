@@ -135,9 +135,7 @@ public:
       candidate = mom_usm_alloc<uint32_t>(queue, static_cast<size_t>(bytes / sizeof(uint32_t)), shared_io,
                                           "Can't allocate octopus DAG");
     } catch (...) {
-#if defined(MOM_SYCL_ADAPTIVECPP) && (defined(__ACPP__) || defined(__HIPSYCL__) || defined(MOM_TEST_HIPSYCL))
-      hipsycl::rt::application::errors().pop_each_error([](const auto&) {});
-#endif
+      mom_clear_async_errors();
       return; // The light path remains correct on small or fragmented devices.
     }
 

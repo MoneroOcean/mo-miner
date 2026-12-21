@@ -299,7 +299,6 @@ struct ZHashUsmSession {
 
   sycl::queue queue_;
   Lifecycle lifecycle_;
-  std::string last_error_;
   struct Options {
     bool collect_round_counts = false, collect_stage_times = false;
   } options_;
@@ -397,7 +396,6 @@ static void sycl_wait_and_throw(sycl::event, int) { active_nested_queue->wait_an
 struct NestedSession {
   sycl::queue queue_;
   Lifecycle lifecycle_;
-  std::string last_error_;
   struct Spec {
     static constexpr unsigned proof_indices = 2;
   };

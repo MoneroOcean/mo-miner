@@ -102,7 +102,7 @@ module.exports = ({
     return algo === "xelishashv3" && typeof json.params[4] === "boolean";
   }
 
-  // Echelon accepts the four-field WildRig dialect plus the official five-field form.
+  // Echelon accepts the four-field short job dialect plus the official five-field form.
   // Pearl pools push mining.notify with OBJECT params; XMRig Proxy uses method "job" for later
   // updates with the same payload.
   /** @param {PoolMessage} json @returns {json is ObjectParamsPoolMessage} */
@@ -253,7 +253,7 @@ module.exports = ({
     return number;
   }
 
-  // Build a NexaPoW job from the four-field WildRig dialect (fixed 4-byte extranonce prefix) or the
+  // Build a NexaPoW job from the four-field short job dialect (fixed 4-byte extranonce prefix) or the
   // official five-field form (8-byte extranonce plus ntime). Returns null for malformed fields.
   /** @param {PoolConfig} pool @param {ArrayPoolMessage} json @returns {PoolJob | null} */
   function nexaNotifyJob(pool, json) {

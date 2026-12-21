@@ -16,26 +16,6 @@ struct OctopusAmdWmma {
   int walk_dot4 = 0; // packed-dot variant (1 or 2) of the persistent walk's GEMM on GPUs without WMMA
   static constexpr unsigned WalkThreads = 512, WalkRows = 16;
 
-  // Load a compiled code object and resolve `name`, unloading the module if symbol lookup fails.
-  static bool load_module(const hipDevice_t target_device, hipModule_t& target_module, hipFunction_t& target_kernel,
-                          const void* const image, const char* const name) {
-    if (hipSetDevice(target_device) != hipSuccess) return false;
-    if (target_module) (void)hipModuleUnload(target_module);
-    target_module = nullptr;
-    target_kernel = nullptr;
-    if (!image || hipModuleLoadData(&target_module, image) != hipSuccess) {
-      target_module = nullptr;
-      return false;
-    }
-    if (hipModuleGetFunction(&target_kernel, target_module, name) != hipSuccess) {
-      (void)hipModuleUnload(target_module);
-      target_module = nullptr;
-      target_kernel = nullptr;
-      return false;
-    }
-    return true;
-  }
-
   // Compile/cache the gfx12 WMMA or the packed int8 dot specialization for the requested row count.
   bool ensure(sycl::queue& queue, const unsigned requested_rows) {
     if (!requested_rows || requested_rows % 64 || !mom_is_hip(queue.get_device())) return false;
@@ -236,7 +216,7 @@ extern "C" __global__ OCTOPUS_BOUNDS void octopus_wmma(const signed char* A, con
                      mom_env_flag("MOM_OCTOPUS_SPLIT")
                          .value_or(split_platform && mom::amd::prefers_octopus_split(properties.gcnArchName));
       }
-      return load_module(device, module, kernel, code.data(), "octopus_wmma");
+      return mom::hip_load_module(device, module, kernel, code.data(), "octopus_wmma");
     }
     return false;
   }
@@ -275,7 +255,7 @@ extern "C" __global__ OCTOPUS_BOUNDS void octopus_wmma(const signed char* A, con
                                  (walk_split ? "#define OCTOPUS_SPLIT 1\n" : "") + octopus_amd_walk_source;
       const auto code = mom::compileHipKernel(mom::HiprtcApi::instance(), source.c_str(), "octopus-walk.hip",
                                               arch.c_str(), "Octopus walk");
-      if (!code.empty()) return load_module(device, walk_module, walk, code.data(), "octopus_walk");
+      if (!code.empty()) return mom::hip_load_module(device, walk_module, walk, code.data(), "octopus_walk");
       if (!walk_split) return false;
     }
   }

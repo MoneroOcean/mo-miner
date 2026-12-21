@@ -33,24 +33,24 @@ static randomx_flags get_rx_vm_flags(const std::string& algo, const bool is_rx_j
   return static_cast<randomx_flags>(rx_flags);
 }
 
-// Embed this worker's first single-blob batch start, base + m_thread_id * m_batch, and return the next batch start.
+// Embed this worker's first single-blob batch start, base + m_shape.thread_id * m_batch, and return the next batch start.
 // Throws when the first batch leaves the counter range or the pool-owned (NiceHash) prefix bits while mining.
 template <typename UInt> UInt Core::first_blob_batch(const UInt base, const bool big_endian) {
-  const UInt mask = static_cast<UInt>(m_nicehash_mask);
-  UInt first = static_cast<UInt>(base + static_cast<UInt>(m_thread_id) * m_batch), last = 0;
-  if (m_target && (!mom::job_boundary::nonce_with_offset<UInt>(base, m_thread_id, m_batch, mask, first) ||
+  const UInt mask = static_cast<UInt>(m_shape.nicehash_mask);
+  UInt first = static_cast<UInt>(base + static_cast<UInt>(m_shape.thread_id) * m_batch), last = 0;
+  if (m_target && (!mom::job_boundary::nonce_with_offset<UInt>(base, m_shape.thread_id, m_batch, mask, first) ||
                    !mom::job_boundary::nonce_with_offset<UInt>(first, m_batch - 1, 1, mask, last)))
     throw std::string("Initial worker nonce range overflows");
   return prepare_blob_batch(first, big_endian);
 }
 
 // Lay out this worker's first generic multi-lane batch: lane i stores the big-endian nonce first + i * m_nonce_step,
-// where first = base + m_thread_id * nonce_unit keeps the NiceHash prefix bits of the job blob `input`. Returns the
+// where first = base + m_shape.thread_id * nonce_unit keeps the NiceHash prefix bits of the job blob `input`. Returns the
 // next batch start; throws when the first batch already leaves the worker's range while mining.
 template <typename UInt> UInt Core::first_lane_batch(const UInt base, uint8_t* const input, const unsigned nonce_unit) {
-  const UInt mask = static_cast<UInt>(m_nicehash_mask);
-  UInt first = static_cast<UInt>(base + static_cast<UInt>(m_thread_id) * nonce_unit);
-  if (m_target && !mom::job_boundary::nonce_with_offset<UInt>(base, m_thread_id, nonce_unit, 0, first))
+  const UInt mask = static_cast<UInt>(m_shape.nicehash_mask);
+  UInt first = static_cast<UInt>(base + static_cast<UInt>(m_shape.thread_id) * nonce_unit);
+  if (m_target && !mom::job_boundary::nonce_with_offset<UInt>(base, m_shape.thread_id, nonce_unit, 0, first))
     throw std::string("Initial worker nonce overflows");
   if (mask) first |= mom::job_boundary::load_nonce<UInt>(nonce_address(input), true) & mask;
   UInt last = 0;
@@ -61,11 +61,9 @@ template <typename UInt> UInt Core::first_lane_batch(const UInt base, uint8_t* c
 
 struct Core::ParsedJob {
   std::string dev_str, dev_name, algo_str, input_hex, seed_hex, backend;
-  unsigned height = 0, batch = 1, mem_size = 0, input_len = 0, nonce_bytes = 4, nonce_offset = 39, thread_id = 0,
-           thread_num = 1, cuckaroo_proof_size = 32, pearlhash_n = 131072, pearlhash_k = 4096, pearlhash_rank = 256,
-           pearlhash_cert_version = 3, nonce_unit = 1, seed_len = HASH_LEN;
-  uint32_t pearlhash_seed_stride = 1, pearlhash_seed_start = 0;
-  uint64_t nonce = 0, nicehash_mask = 0, nonce_prefix = 0;
+  JobShape shape;
+  unsigned batch = 1, mem_size = 0, nonce_unit = 1, seed_len = HASH_LEN;
+  uint64_t nonce = 0, nonce_prefix = 0;
   DEV dev = DEV::CPU;
   FN fn{};
   const RandomX_ConfigurationBase* rx_config = nullptr;
@@ -98,24 +96,25 @@ Core::ParsedJob Core::parse_and_validate_job(const JobMode mode, const MessageVa
   };
 
   ParsedJob job;
+  auto& shape = job.shape;
   job.is_set_nonce = mode != JobMode::test;
   job.dev_str = v.at("dev");
   job.algo_str = v.at("algo");
   job.input_hex = v.at("blob_hex");
   job.seed_hex = optional_value(v, "seed_hex");
   job.backend = v.contains("backend") && !v.at("backend").empty() ? v.at("backend") : "auto";
-  job.height = opt_uint("height", 0);
-  job.thread_id = opt_uint("thread_id", 0);
-  job.thread_num = opt_uint("thread_num", 1);
-  job.nonce_bytes = opt_uint("noncebytes", 4);
-  job.nonce_offset = opt_uint("nonceoffset", 39);
-  job.cuckaroo_proof_size = opt_uint("proofsize", 32);
-  job.pearlhash_n = opt_uint("pearlhash_n", 131072);
-  job.pearlhash_k = opt_uint("pearlhash_k", 4096);
-  job.pearlhash_rank = opt_uint("pearlhash_rank", 256);
-  job.pearlhash_cert_version = opt_uint("pearlhash_cert_version", 3);
+  shape.height = opt_uint("height", shape.height);
+  shape.thread_id = opt_uint("thread_id", shape.thread_id);
+  shape.thread_num = opt_uint("thread_num", shape.thread_num);
+  shape.nonce_bytes = opt_uint("noncebytes", shape.nonce_bytes);
+  shape.nonce_offset = opt_uint("nonceoffset", shape.nonce_offset);
+  shape.cuckaroo_proof_size = opt_uint("proofsize", shape.cuckaroo_proof_size);
+  shape.pearlhash_n = opt_uint("pearlhash_n", shape.pearlhash_n);
+  shape.pearlhash_k = opt_uint("pearlhash_k", shape.pearlhash_k);
+  shape.pearlhash_rank = opt_uint("pearlhash_rank", shape.pearlhash_rank);
+  shape.pearlhash_cert_version = opt_uint("pearlhash_cert_version", shape.pearlhash_cert_version);
   job.nonce = opt_u64_hex("nonce");
-  job.nicehash_mask = opt_u64_hex("nicehash_mask");
+  shape.nicehash_mask = opt_u64_hex("nicehash_mask");
 
   // GPU launch depth is an explicit job field. CPU keeps cpu*B because B selects a
   // compiled multi-way CPU hash function rather than an algorithm tuning profile.
@@ -143,65 +142,68 @@ Core::ParsedJob Core::parse_and_validate_job(const JobMode mode, const MessageVa
           parse_uint(v.at("nonce_stride"), 10, std::numeric_limits<std::uint32_t>::max(), "nonce_stride");
       if (!stride || (stride & (stride - 1)) != 0)
         throw std::string("PearlHash nonce stride must be a positive power of two");
-      job.pearlhash_seed_stride = static_cast<std::uint32_t>(stride);
+      shape.pearlhash_seed_stride = static_cast<std::uint32_t>(stride);
     }
     if (job.nonce > std::numeric_limits<std::uint32_t>::max())
       throw std::string("PearlHash seed slot exceeds uint32_t");
-    if (!mom::job_boundary::pearl_seed_start(static_cast<std::uint32_t>(job.nonce), job.thread_id, job.thread_num,
-                                             job.pearlhash_seed_stride, job.pearlhash_seed_start))
+    if (!mom::job_boundary::pearl_seed_start(static_cast<std::uint32_t>(job.nonce), shape.thread_id, shape.thread_num,
+                                             shape.pearlhash_seed_stride, shape.pearlhash_seed_start))
       throw std::string("PearlHash seed partition overflows uint32_t");
   }
   // NiceHash reserves physical nonce byte 3; BE generic counters therefore advance in increments of 256.
-  job.nonce_unit = job.nonce_bytes == 4 && job.nicehash_mask == 0xff &&
+  job.nonce_unit = shape.nonce_bytes == 4 && shape.nicehash_mask == 0xff &&
                            (job.dev == DEV::CPU || job.dev == DEV::RX_CPU || job.dev == DEV::CN_GPU)
                        ? 256
                        : 1;
 
   if (job.batch == 0) throw std::string("Batch size must be positive");
-  if (job.thread_num == 0 || job.thread_id >= job.thread_num) throw std::string("Invalid worker thread index/count");
-  if (job.batch > std::numeric_limits<unsigned>::max() / job.thread_num / job.nonce_unit)
+  if (shape.thread_num == 0 || shape.thread_id >= shape.thread_num)
+    throw std::string("Invalid worker thread index/count");
+  if (job.batch > std::numeric_limits<unsigned>::max() / shape.thread_num / job.nonce_unit)
     throw std::string("Worker nonce step is too large");
   if ((job.dev == DEV::C29_GPU || job.dev == DEV::C30_GPU) && job.batch != 1)
     throw std::string("Cycle solvers require batch size 1");
   if (is_equihash_gpu_dev(job.dev) && job.batch != 1) throw std::string("Single-header solvers require intensity 1");
-  if (job.dev == DEV::C29_GPU && job.cuckaroo_proof_size != 32 && job.cuckaroo_proof_size != 42)
+  if (job.dev == DEV::C29_GPU && shape.cuckaroo_proof_size != 32 && shape.cuckaroo_proof_size != 42)
     throw std::string("c29 requires proof size 32 or 42");
-  if (job.dev == DEV::C30_GPU && job.cuckaroo_proof_size != 42) throw std::string("c30 requires proof size 42");
+  if (job.dev == DEV::C30_GPU && shape.cuckaroo_proof_size != 42) throw std::string("c30 requires proof size 42");
   if (!valid_gpu_backend(job.backend)) throw std::string("Invalid GPU backend");
   if (job.dev == DEV::PEARLHASH_GPU) {
-    if (job.pearlhash_cert_version == 4) {
+    if (shape.pearlhash_cert_version == 4) {
       // V4 runs the requested shape as is, test jobs included (the worker's known-answer run is separate).
-      if (!mom::job_boundary::valid_pearlhash_v4_shape(job.batch, job.pearlhash_n, job.pearlhash_k, job.pearlhash_rank))
+      if (!mom::job_boundary::valid_pearlhash_v4_shape(job.batch, shape.pearlhash_n, shape.pearlhash_k,
+                                                       shape.pearlhash_rank))
         throw std::string("Invalid PearlHash V4 M/N/K/rank profile");
     } else {
-      if (job.pearlhash_cert_version != 3) throw std::string("Unsupported PearlHash certificate version");
+      if (shape.pearlhash_cert_version != 3) throw std::string("Unsupported PearlHash certificate version");
       const uint64_t pearlhash_m =
           mom::job_boundary::pearlhash_effective_m(mode == JobMode::test, job.backend == "native", job.batch);
-      const uint64_t pearlhash_n = mode == JobMode::test ? pearlhash_m : job.pearlhash_n;
+      const uint64_t pearlhash_n = mode == JobMode::test ? pearlhash_m : shape.pearlhash_n;
       // Align effective matrices before allocation so transcript, tile, matrix and PlainProof accesses stay bounded.
-      if (!mom::job_boundary::valid_pearlhash_shape(pearlhash_m, pearlhash_n, job.pearlhash_k, job.pearlhash_rank))
+      if (!mom::job_boundary::valid_pearlhash_shape(pearlhash_m, pearlhash_n, shape.pearlhash_k, shape.pearlhash_rank))
         throw std::string("Invalid PearlHash M/N/K/rank profile");
     }
   }
-  if (job.nonce_bytes != 4 && job.nonce_bytes != 8) throw std::string("Only support 4 or 8 bytes long nonces");
-  if (job.dev == DEV::PEARLHASH_GPU && job.nonce_bytes != 8)
+  if (shape.nonce_bytes != 4 && shape.nonce_bytes != 8) throw std::string("Only support 4 or 8 bytes long nonces");
+  if (job.dev == DEV::PEARLHASH_GPU && shape.nonce_bytes != 8)
     throw std::string("PearlHash requires an 8-byte external seed");
-  if (job.nonce_bytes == 4 &&
-      (job.nonce > std::numeric_limits<uint32_t>::max() || job.nicehash_mask > std::numeric_limits<uint32_t>::max()))
+  if (shape.nonce_bytes == 4 &&
+      (job.nonce > std::numeric_limits<uint32_t>::max() || shape.nicehash_mask > std::numeric_limits<uint32_t>::max()))
     throw std::string("Nonce and mask must fit the configured 4-byte width");
-  if (job.dev == DEV::RX_CPU && job.nonce_bytes != 4) throw std::string("RandomX requires a 4-byte nonce");
+  if (job.dev == DEV::RX_CPU && shape.nonce_bytes != 4) throw std::string("RandomX requires a 4-byte nonce");
 
   const auto require_nonce64 = [&](const unsigned offset) {
-    if (job.nonce_bytes != 8 || job.nonce_offset != offset)
+    if (shape.nonce_bytes != 8 || shape.nonce_offset != offset)
       throw job.algo_str + " requires an 8-byte nonce at offset " + std::to_string(offset);
   };
   if (is_nonce_at_32_gpu_dev(job.dev) || job.dev == DEV::BEAMHASH3_GPU) require_nonce64(32);
   if (job.dev == DEV::MISC_GPU && job.algo_str != "nexapow") require_nonce64(job.algo_str == "xelishashv3" ? 40 : 72);
-  if (job.dev == DEV::VERTHASH_GPU && (job.nonce_bytes != 4 || job.nonce_offset != 76))
+  if (job.dev == DEV::VERTHASH_GPU && (shape.nonce_bytes != 4 || shape.nonce_offset != 76))
     throw std::string("verthash requires a 4-byte nonce at offset 76");
   // Zcash-family headers carry a 32-byte nonce at offset 108. Advance an 8-byte counter after any
   // fixed pool prefix while keeping it entirely inside that nonce.
-  if (job.dev == DEV::ZCASH_EQUIHASH_GPU && (job.nonce_bytes != 8 || job.nonce_offset < 108 || job.nonce_offset > 132))
+  if (job.dev == DEV::ZCASH_EQUIHASH_GPU &&
+      (shape.nonce_bytes != 8 || shape.nonce_offset < 108 || shape.nonce_offset > 132))
     throw std::string(job.algo_str + " requires an 8-byte counter inside its 32-byte nonce");
 
   switch (job.dev) {
@@ -236,13 +238,13 @@ Core::ParsedJob Core::parse_and_validate_job(const JobMode mode, const MessageVa
 
   const std::size_t input_hex_size = job.input_hex.size();
   if ((input_hex_size & 1) || input_hex_size / 2 > MAX_BLOB_LEN) throw std::string("Bad input length");
-  job.input_len = static_cast<unsigned>(input_hex_size / 2);
+  shape.input_len = static_cast<unsigned>(input_hex_size / 2);
   if (!mom::job_boundary::decode_hex(job.input_hex, job.input)) throw std::string("Bad input hex");
 
   if (job.dev == DEV::C30_GPU) {
-    const bool canonical_search = job.input_len == 32 && job.nonce_bytes == 8 && job.nonce_offset == 0;
+    const bool canonical_search = shape.input_len == 32 && shape.nonce_bytes == 8 && shape.nonce_offset == 0;
     const bool test_vector =
-        mode == JobMode::test && job.input_len == 40 && job.nonce_bytes == 8 && job.nonce_offset == 32;
+        mode == JobMode::test && shape.input_len == 40 && shape.nonce_bytes == 8 && shape.nonce_offset == 32;
     if (!canonical_search && !test_vector)
       throw std::string("c30 requires a canonical 32-byte search header with an 8-byte nonce at offset 0; "
                         "only test mode accepts the 40-byte header-plus-nonce vector at offset 32");
@@ -252,26 +254,26 @@ Core::ParsedJob Core::parse_and_validate_job(const JobMode mode, const MessageVa
     switch (job.dev) {
     case DEV::MISC_GPU:
       if (job.algo_str == "nexapow")
-        return job.nonce_bytes == 8 && mom::job_boundary::valid_nexapow_layout(job.input_len, job.nonce_offset);
-      return job.input_len == (job.algo_str == "xelishashv3" ? 112u : 80u);
-    case DEV::BEAMHASH3_GPU: return mom::job_boundary::valid_beamhash3_input(job.input_len);
-    case DEV::PEARLHASH_GPU: return job.input_len == (job.pearlhash_cert_version == 4 ? 184u : 76u); // V4: + parent
-    case DEV::VERTHASH_GPU: return job.input_len == 80;
-    case DEV::ZCASH_EQUIHASH_GPU: return job.input_len == 140;
-    case DEV::FISHHASH_GPU: return job.input_len >= 40;
-    case DEV::KARLSENHASHV2_GPU: return job.input_len >= 80;
-    default: return !is_nonce_at_32_gpu_dev(job.dev) || job.input_len >= 40;
+        return shape.nonce_bytes == 8 && mom::job_boundary::valid_nexapow_layout(shape.input_len, shape.nonce_offset);
+      return shape.input_len == (job.algo_str == "xelishashv3" ? 112u : 80u);
+    case DEV::BEAMHASH3_GPU: return mom::job_boundary::valid_beamhash3_input(shape.input_len);
+    case DEV::PEARLHASH_GPU: return shape.input_len == (shape.pearlhash_cert_version == 4 ? 184u : 76u); // V4: + parent
+    case DEV::VERTHASH_GPU: return shape.input_len == 80;
+    case DEV::ZCASH_EQUIHASH_GPU: return shape.input_len == 140;
+    case DEV::FISHHASH_GPU: return shape.input_len >= 40;
+    case DEV::KARLSENHASHV2_GPU: return shape.input_len >= 80;
+    default: return !is_nonce_at_32_gpu_dev(job.dev) || shape.input_len >= 40;
     }
   };
   if (!valid_input_length()) throw std::string("Bad " + job.algo_str + " input length");
-  if (job.dev == DEV::CN_GPU && !mom::job_boundary::valid_cn_gpu_input(job.input_len))
+  if (job.dev == DEV::CN_GPU && !mom::job_boundary::valid_cn_gpu_input(shape.input_len))
     throw std::string("cn/gpu input must be 1 to 135 bytes");
   if (job.dev == DEV::FISHHASH_GPU &&
-      (job.nonce_bytes != 8 || !mom::job_boundary::valid_fishhash_layout(job.input_len, job.nonce_offset)))
+      (shape.nonce_bytes != 8 || !mom::job_boundary::valid_fishhash_layout(shape.input_len, shape.nonce_offset)))
     throw std::string("fishhash requires a 40-byte header with nonce at offset 32 or a 180-byte header with "
                       "nonce at offset 172");
   if (job.dev == DEV::KARLSENHASHV2_GPU &&
-      (job.nonce_bytes != 8 || !mom::job_boundary::valid_karlsenhashv2_layout(job.input_len, job.nonce_offset)))
+      (shape.nonce_bytes != 8 || !mom::job_boundary::valid_karlsenhashv2_layout(shape.input_len, shape.nonce_offset)))
     throw std::string("karlsenhashv2 requires an 80-byte header with nonce at offset 72");
 
   // Test-only CPU/CN jobs hash arbitrary bytes and C29 solves the supplied header; C30 and PearlHash
@@ -281,16 +283,16 @@ Core::ParsedJob Core::parse_and_validate_job(const JobMode mode, const MessageVa
   const bool validates_embedded_nonce =
       !job.external_nonce && (job.is_set_nonce || job.single_blob || v.contains("nonceoffset"));
   if (validates_embedded_nonce &&
-      (job.nonce_offset > job.input_len || job.nonce_bytes > job.input_len - job.nonce_offset))
+      (shape.nonce_offset > shape.input_len || shape.nonce_bytes > shape.input_len - shape.nonce_offset))
     throw std::string("Nonce falls outside input blob");
   if (job.nonce_unit == 256 && job.is_set_nonce) {
-    const uint32_t blob_nonce = mom::job_boundary::load_nonce<uint32_t>(job.input + job.nonce_offset, true);
+    const uint32_t blob_nonce = mom::job_boundary::load_nonce<uint32_t>(job.input + shape.nonce_offset, true);
     job.nonce = (job.nonce & ~uint64_t{0xff}) | (blob_nonce & 0xff);
   }
   if (job.dev == DEV::RX_CPU && job.is_set_nonce) {
     uint32_t first_initial_nonce = 0, last_initial_nonce = 0;
     if (!mom::job_boundary::nonce_with_offset<uint32_t>(static_cast<uint32_t>(job.nonce),
-                                                        static_cast<uint64_t>(job.thread_id) * job.batch,
+                                                        static_cast<uint64_t>(shape.thread_id) * job.batch,
                                                         job.nonce_unit, 0, first_initial_nonce) ||
         !mom::job_boundary::nonce_with_offset<uint32_t>(first_initial_nonce, job.batch - 1, job.nonce_unit, 0,
                                                         last_initial_nonce))
@@ -298,19 +300,14 @@ Core::ParsedJob Core::parse_and_validate_job(const JobMode mode, const MessageVa
   }
 
   job.mem_size = gpu_algo ? 0 : xmrig::Algorithm(cpu_name2algo.at(job.algo_str)).l3();
-  job.nonce_prefix = job.nonce & job.nicehash_mask;
+  job.nonce_prefix = job.nonce & shape.nicehash_mask;
   return job;
 }
 
 bool Core::same_job_shape(const JobMode mode, const ParsedJob& job) const noexcept {
   return mode != JobMode::test && m_job_mode == mode && m_batch == job.batch && m_mem_size == job.mem_size &&
          m_seed_hex == job.seed_hex && m_algo_str == job.algo_str && m_dev == job.dev && m_dev_str == job.dev_name &&
-         m_height == job.height && m_nonce_bytes == job.nonce_bytes && m_nonce_offset == job.nonce_offset &&
-         m_cuckaroo_proof_size == job.cuckaroo_proof_size && m_input_len == job.input_len &&
-         m_nicehash_mask == job.nicehash_mask && m_thread_id == job.thread_id && m_thread_num == job.thread_num &&
-         m_pearlhash_seed_start == job.pearlhash_seed_start && m_pearlhash_seed_stride == job.pearlhash_seed_stride &&
-         m_backend == job.backend && m_pearlhash_n == job.pearlhash_n && m_pearlhash_k == job.pearlhash_k &&
-         m_pearlhash_rank == job.pearlhash_rank && m_pearlhash_cert_version == job.pearlhash_cert_version;
+         m_backend == job.backend && m_shape == job.shape;
 }
 
 void Core::clear_mining_state() {
@@ -330,22 +327,9 @@ void Core::apply_job_metadata(const JobMode mode, const ParsedJob& job) {
   m_input_hex = job.input_hex;
   m_dev = job.dev;
   m_dev_str = job.dev_name;
-  m_height = job.height;
-  m_nonce_bytes = job.nonce_bytes;
-  m_nonce_offset = job.nonce_offset;
-  m_cuckaroo_proof_size = job.cuckaroo_proof_size;
-  m_input_len = job.input_len;
-  m_nicehash_mask = job.nicehash_mask;
+  m_shape = job.shape;
   m_nonce_prefix = job.nonce_prefix;
-  m_thread_id = job.thread_id;
-  m_thread_num = job.thread_num;
-  m_pearlhash_seed_start = job.pearlhash_seed_start;
-  m_pearlhash_seed_stride = job.pearlhash_seed_stride;
   m_backend = job.backend;
-  m_pearlhash_n = job.pearlhash_n;
-  m_pearlhash_k = job.pearlhash_k;
-  m_pearlhash_rank = job.pearlhash_rank;
-  m_pearlhash_cert_version = job.pearlhash_cert_version;
   m_job_mode = mode;
   std::memcpy(m_seed, job.seed, HASH_LEN);
 }
@@ -430,15 +414,16 @@ void Core::setup_job_buffers(const ParsedJob& job) {
 
 void Core::start_rx_workers(const ParsedJob& job) {
   std::array<uint8_t, MAX_BLOB_LEN> job_input{};
-  std::memcpy(job_input.data(), job.input, m_input_len);
+  std::memcpy(job_input.data(), job.input, m_shape.input_len);
   if (!xmrig::Cpu::info()->hasAES()) { SelectSoftAESImpl(m_batch); }
   m_rx_threads.reserve(m_batch);
 
   const unsigned job_ref = m_job_ref.load(std::memory_order_relaxed);
   const bool is_rx_v2 = job.algo_str == "rx/2";
-  const unsigned input_len = m_input_len, nonce_offset = m_nonce_offset, thread_count = m_batch;
-  const uint32_t nicehash_mask = static_cast<uint32_t>(m_nicehash_mask);
-  const uint32_t nonce_step = static_cast<uint32_t>(static_cast<uint64_t>(job.thread_num) * m_batch * job.nonce_unit);
+  const unsigned input_len = m_shape.input_len, nonce_offset = m_shape.nonce_offset, thread_count = m_batch;
+  const uint32_t nicehash_mask = static_cast<uint32_t>(m_shape.nicehash_mask);
+  const uint32_t nonce_step =
+      static_cast<uint32_t>(static_cast<uint64_t>(job.shape.thread_num) * m_batch * job.nonce_unit);
   const uint64_t target = m_target;
   const std::string pool_id = m_pool_id, job_id = m_job_id, job_token = m_job_token;
   const bool is_mining = m_job_mode == JobMode::mine, is_test = m_job_mode == JobMode::test;
@@ -448,7 +433,7 @@ void Core::start_rx_workers(const ParsedJob& job) {
     for (unsigned batch_id = 0; batch_id != m_batch; ++batch_id) {
       randomx_vm* const vm = m_vms[batch_id].get();
       const auto initial_nonce = static_cast<uint32_t>(
-          job.nonce + (static_cast<uint64_t>(job.thread_id) * m_batch + batch_id) * job.nonce_unit);
+          job.nonce + (static_cast<uint64_t>(job.shape.thread_id) * m_batch + batch_id) * job.nonce_unit);
       m_rx_threads.emplace_back([this, job_input, job_ref, is_rx_v2, input_len, nonce_offset, nicehash_mask, nonce_step,
                                  target, pool_id, job_id, job_token, is_mining, is_test, vm, initial_nonce,
                                  exhausted_threads, thread_count]() {
@@ -520,30 +505,30 @@ void Core::start_rx_workers(const ParsedJob& job) {
 void Core::init_job_nonces(const ParsedJob& job) {
   // Single-blob searches (including those with external counters) share the header across lanes.
   const unsigned copies = job.single_blob ? 1 : m_batch;
-  for (unsigned i = 0; i < copies; ++i) std::memcpy(m_input + i * m_input_len, job.input, m_input_len);
+  for (unsigned i = 0; i < copies; ++i) std::memcpy(m_input + i * m_shape.input_len, job.input, m_shape.input_len);
 
   if (job.external_nonce) {
-    m_nonce_step = job.thread_num;
+    m_nonce_step = job.shape.thread_num;
     if (!job.is_set_nonce) return;
     if (job.dev == DEV::PEARLHASH_GPU) {
-      m_nonce64 = job.pearlhash_seed_start;
+      m_nonce64 = job.shape.pearlhash_seed_start;
       return;
     }
-    uint64_t start_nonce = job.nonce + job.thread_id;
-    if (m_target &&
-        !mom::job_boundary::nonce_with_offset<uint64_t>(job.nonce, job.thread_id, 1, job.nicehash_mask, start_nonce))
+    uint64_t start_nonce = job.nonce + job.shape.thread_id;
+    if (m_target && !mom::job_boundary::nonce_with_offset<uint64_t>(job.nonce, job.shape.thread_id, 1,
+                                                                    job.shape.nicehash_mask, start_nonce))
       throw std::string("Initial worker nonce overflows");
     m_nonce64 = start_nonce;
     return;
   }
 
-  m_nonce_step = job.thread_num * (job.single_blob ? m_batch : job.nonce_unit);
+  m_nonce_step = job.shape.thread_num * (job.single_blob ? m_batch : job.nonce_unit);
   if (!job.is_set_nonce) return;
-  const bool big_endian = mom::job_boundary::nonce_big_endian(job.algo_str, m_input_len);
+  const bool big_endian = mom::job_boundary::nonce_big_endian(job.algo_str, m_shape.input_len);
   const auto first_batch = [&](auto base) {
     return job.single_blob ? first_blob_batch(base, big_endian) : first_lane_batch(base, m_input, job.nonce_unit);
   };
-  if (m_nonce_bytes == 4) m_nonce32 = first_batch(static_cast<uint32_t>(job.nonce));
+  if (m_shape.nonce_bytes == 4) m_nonce32 = first_batch(static_cast<uint32_t>(job.nonce));
   else m_nonce64 = first_batch(job.nonce);
 }
 

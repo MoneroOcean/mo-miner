@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <optional>
 #include <vector>
 #include "mom_env_flag.inc" // the production on/off switch parser (sycl/lib-internal.h)
@@ -15,6 +16,7 @@ static int report(FILE*, const char*, ...) {
 }
 static int flush(FILE*) { return 0; }
 struct Queue {
+  void wait_and_throw() { ++waits; }
   int memcpy(void* dst, const void* src, std::size_t count) {
     ++copies;
     bytes += count;
@@ -22,6 +24,10 @@ struct Queue {
     return 0;
   }
 };
+namespace sycl {
+using queue = Queue;
+}
+#include "cleanup.inc"
 static void sycl_wait_and_throw(int, int) { ++waits; }
 // Mock geometry tests the exact diagnostic copy expression, not a production arena layout.
 constexpr unsigned NSTORED_LEVELS = 2, NBUCKETS = 3;

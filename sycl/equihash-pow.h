@@ -7,10 +7,12 @@
 // the count-prefixed solution buffer handed to the native worker.
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -60,6 +62,19 @@ inline bool leaves_distinct(const std::uint32_t* const leaves, const unsigned co
     for (unsigned j = i + 1; j < count; ++j)
       if (leaves[i] == leaves[j]) return false;
   return true;
+}
+
+// Recovery order can vary. Deduplicate the encoded bytes before counting or filtering by target.
+template <std::size_t Bytes, typename Candidate, typename Encode>
+inline auto collect_proofs(const std::vector<Candidate>& candidates, Encode encode) {
+  std::vector<std::array<std::uint8_t, Bytes>> proofs;
+  for (const auto& candidate : candidates) {
+    if (!leaves_distinct(candidate.leaves, std::size(candidate.leaves))) continue;
+    encode(candidate.leaves, proofs.emplace_back().data());
+  }
+  std::sort(proofs.begin(), proofs.end());
+  proofs.erase(std::unique(proofs.begin(), proofs.end()), proofs.end());
+  return proofs;
 }
 
 // Hash a bounded host proof preimage; this is target verification, not the Equihash device kernel.

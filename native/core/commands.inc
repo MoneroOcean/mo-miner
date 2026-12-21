@@ -5,7 +5,7 @@
 // half-applied ids; otherwise the next switch would report a partially written nonce under them.
 void Core::replace_job(JobMode mode, const MessageValues& v, std::function<void(void)> fn_extra_setup) {
   const uint64_t prev_last_nonce = last_nonce();
-  const unsigned prev_nonce_bytes = m_nonce_bytes;
+  const unsigned prev_nonce_bytes = m_shape.nonce_bytes;
   const std::string prev_pool_id = m_pool_id, prev_job_id = m_job_id, prev_job_token = m_job_token;
   const unsigned prev_job_ref = m_job_ref.load(std::memory_order_relaxed);
   try {
@@ -137,7 +137,7 @@ bool Core::process_message(const std::string& type, const MessageValues& v) {
 
   } else if (type == "close") {
     const uint64_t prev_last_nonce = last_nonce();
-    if (prev_last_nonce) { send_last_nonce(prev_last_nonce, m_nonce_bytes, m_pool_id, m_job_id, m_job_token); }
+    if (prev_last_nonce) { send_last_nonce(prev_last_nonce, m_shape.nonce_bytes, m_pool_id, m_job_id, m_job_token); }
     free_memory();
     return false; // stop processing messages
 

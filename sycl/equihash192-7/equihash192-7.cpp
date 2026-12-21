@@ -91,23 +91,13 @@ class GenerationTestKernel;
 // Return the first personalized device hash as a bounded generation guard, without solving.
 static int run_generation_test(const std::string& device_name, const std::uint8_t* input, std::uint8_t* output) {
   using Spec = direct::Spec;
-  std::array<std::uint8_t, Spec::header_length> header;
-  std::array<std::uint8_t, Spec::hash_length> digest{};
-  std::memcpy(header.data(), input, header.size());
   sycl::queue queue{get_dev(device_name)};
-  {
-    sycl::buffer bytes(digest.data(), sycl::range<1>(digest.size()));
-    queue.submit([&](sycl::handler& handler) {
-      sycl::accessor result(bytes, handler, sycl::write_only, sycl::no_init);
-      handler.single_task<GenerationTestKernel>([=] {
-        std::uint8_t value[Spec::hash_length];
-        mom_equihash::hash_index<Spec>(header.data(), 0, value);
-        for (unsigned i = 0; i < Spec::hash_length; ++i) result[i] = value[i];
-      });
-    });
-  }
-  mom_equihash::pow::emit_test_rows(output, digest.data(), digest.size());
-  return 1;
+  return mom_equihash::generation_test<GenerationTestKernel, Spec::header_length, Spec::hash_length>(
+      queue, input, output, [](const std::uint8_t* header, const auto& result) {
+    std::uint8_t value[Spec::hash_length];
+    mom_equihash::hash_index<Spec>(header, 0, value);
+    for (unsigned i = 0; i < Spec::hash_length; ++i) result[i] = value[i];
+  });
 }
 
 struct State {
