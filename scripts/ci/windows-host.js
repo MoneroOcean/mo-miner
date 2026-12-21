@@ -10,11 +10,12 @@ const ciJob = require("../native-ci-job"),
   ciSources = require("../native-ci-linux-sources"),
   ciTar = require("../native-ci-tar"),
   ciWindowsLlvm = require("../native-ci-windows-llvm"),
-  dpcppInputs = require("../native-dpcpp-cuda-inputs"), { fileHash, readBuildJson, readBuildJsonSnapshot } = require("../build-source-inputs");
+  dpcppInputs = require("../native-dpcpp-cuda-inputs"),
+  { fileHash, isRecord, isSha256, readBuildJson, readBuildJsonSnapshot, regularFileSnapshot, writeJsonExclusive } = require("../build-source-inputs");
 const { ciSuffix, validCiSuffix } = require("../native-ci-job");
 const { ciDeadline, boundedStepMs, runBoundedNode } = require("./job");
 
-const repo = path.resolve(__dirname, "../.."), digest = /^[a-f0-9]{64}$/, epochPattern = /^\d{10}$/,
+const repo = path.resolve(__dirname, "../.."), epochPattern = /^\d{10}$/,
   intelBin = "/opt/intel/oneapi/compiler/2026.2/bin", sourceGit = "/usr/bin/git",
   maxRunSeconds = 8 * 60 * 60, minJobSeconds = 300, minute = 60 * 1000;
 
@@ -46,7 +47,7 @@ function externalPins(env) {
   const pins = /** @type {Pins} */ ({});
   for (const [ label, name ] of /** @type {Array<[PinLabel, string]>} */ (Object.entries(inputPins))) {
     const value = env[name] || "";
-    if (!digest.test(value)) { throw new Error("Missing or malformed " + label + " pin"); }
+    if (!isSha256(value)) { throw new Error("Missing or malformed " + label + " pin"); }
     pins[label] = value;
   }
   return pins;
@@ -111,30 +112,24 @@ function validatePins(env, nowSeconds = Math.floor(Date.now() / 1000)) {
   if (remaining < minJobSeconds) { throw new Error("Insufficient budget remains for a bounded host-component job"); }
   if (!path.isAbsolute(output)) { throw new Error("Windows host-component pins need an absolute GITHUB_OUTPUT"); }
   const names = artifactNames(suffix);
-  fs.appendFileSync(output, Object.entries(names).map(([ key, value ]) => key + "=" + value + "\n").join(""));
+  ciJob.appendWorkflowOutputs(env, names);
   return names;
 }
 
 /** Hash-admit one single-link canonical regular file and reject it if it changes while hashed.
  * @param {string} file @param {string} expectedSha256 */
 function pinnedFile(file, expectedSha256) {
-  const before = fs.lstatSync(file, { bigint: true });
-  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || before.size < 1n || fs.realpathSync(file) !== file ||
-      fileHash(file) !== expectedSha256) {
+  const snapshot = regularFileSnapshot(file, "Same-run input", Number.MAX_SAFE_INTEGER);
+  if (snapshot.sha256 !== expectedSha256) {
     throw new Error("Same-run input differs from its external SHA-256 pin: " + path.basename(file));
   }
-  const after = fs.lstatSync(file, { bigint: true });
-  if (before.dev !== after.dev || before.ino !== after.ino || before.nlink !== after.nlink || before.size !== after.size ||
-      before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || fileHash(file) !== expectedSha256) {
-    throw new Error("Same-run input changed while being admitted: " + path.basename(file));
-  }
-  return Number(after.size);
+  return snapshot.size;
 }
 
 /** Read a small pinned manifest once through one descriptor so the parsed bytes are the hashed bytes.
  * @param {string} file @param {string} expectedSha256 @param {number} [maxBytes] */
 function pinnedManifest(file, expectedSha256, maxBytes = 1 << 20) {
-  if (!digest.test(expectedSha256 || "") || !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 1 << 20) {
+  if (!isSha256(expectedSha256) || !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 1 << 20) {
     throw new Error("Windows LLVM state manifest pin or byte bound is invalid");
   }
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
@@ -170,7 +165,7 @@ function admitHostJob(env, nowMs = Date.now()) {
   ciDeadline(env, nowSeconds * 1000);
   const manifestPin = pinnedManifest(incoming(env, names.windows_state_manifest), pins.WINDOWS_STATE_MANIFEST),
     manifest = /** @type {unknown} */ (JSON.parse(manifestPin.bytes.toString("utf8"))),
-    runDeadline = manifest && typeof manifest === "object" ? /** @type {Record<string, unknown>} */ (manifest)["runDeadlineEpoch"] : undefined,
+    runDeadline = isRecord(manifest) ? manifest["runDeadlineEpoch"] : undefined,
     deadlines = jobDeadlines(env, runDeadline, nowSeconds);
   return { suffix, pins, names, runnerTemp, manifest, manifestSha256: manifestPin.sha256, deadlines,
     environment: jobEnvironment(runnerTemp, suffix, deadlines) };
@@ -269,7 +264,7 @@ function writeDescriptorInput(runnerTemp, suffix, hermesRoot, hermesHandoffSha25
     windowsSdkRoot = ciWindowsLlvm.windowsHostSdkPaths(runnerTemp, suffix).sdkOutput,
     windowsSdkPins = { resultSha256: fileHash(path.join(windowsSdkRoot, "result.json")), descriptorSha256: fileHash(path.join(windowsSdkRoot, "sdk.json")),
       filesSha256: fileHash(path.join(windowsSdkRoot, "files.json")), overlaySha256: fileHash(path.join(windowsSdkRoot, "vfs-overlay.json")) };
-  if (!hostSdkMetadata || !Object.values(windowsSdkPins).every(value => digest.test(value))) {
+  if (!hostSdkMetadata || !Object.values(windowsSdkPins).every(value => isSha256(value))) {
     throw new Error("Locally reacquired Windows host SDK is missing its hash-pinned composition receipts");
   }
   const tools = { clangCl: { path: intelBin + "/icx-cl", sha256: fileHash(intelBin + "/icx-cl") },
@@ -353,7 +348,7 @@ function buildComgr(deadlineMs, runnerTemp, suffix, input) {
     configFile = path.join(runnerTemp, "native-windows-rocm-resources-config-" + suffix + ".json"),
     config = ciRocm.rocmResourcesConfig({ source: input.rocmSource, llvmSdk: input.linuxSdkPath, hipIncludeRoot: input.hipInclude },
       { cmake: "/usr/bin/cmake", cc: intelBin + "/icx", cxx: intelBin + "/icpx" }, "win32");
-  fs.writeFileSync(configFile, JSON.stringify(config, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  writeJsonExclusive(configFile, config, 0o600);
   runBounded(deadlineMs, "scripts/build-native-rocm-resources.js", [ configFile, resourcesRoot ], 12 * minute);
   const resourceResult = path.join(resourcesRoot, "result.json"), comgrRoot = path.join(runnerTemp, "native-windows-comgr-" + suffix);
   runBounded(deadlineMs, "scripts/build-native-windows-comgr-sdk.js", [ "configure", input.rocmSource + "/roots/rocmLlvm", input.descriptor,
@@ -378,7 +373,7 @@ function buildHiprtc(deadlineMs, runnerTemp, suffix, input, comgr) {
   const config = { source: checkout, descriptorFile: input.descriptor, hipInclude: input.hipInclude,
     comgrResult: comgr.comgrResult, deviceReceipt: comgr.resourceResult,
     deviceInstall: path.join(comgr.resourcesRoot, "install"), llvmAr: input.llvmAr, output };
-  fs.writeFileSync(configFile, JSON.stringify(config, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  writeJsonExclusive(configFile, config, 0o600);
   runBounded(deadlineMs, "scripts/build-native-windows-hiprtc-sdk.js", [ configFile ], 5 * minute);
   const result = path.join(output, "result.json"), receipt = readBuildJson(result);
   if (receipt.role !== "windows-hiprtc-static-host" || receipt.sourceRevision !== builder.clrRevision ||
@@ -481,12 +476,13 @@ function sealHostComponent(input, nowMs = Date.now()) {
     after = windowsHostComponentInputs(root), expandedBytes = ciTar.tarExpandedBytes(archive, listed.length, operationTimeout()),
     bundleSha256 = fileHash(archive);
   if (!packed.bytes || actual.join("\0") !== expectedMembers(root, before.files).join("\0") || expandedBytes < 1 ||
-      expandedBytes > 1024 ** 3 || !isDeepStrictEqual(after.files, before.files) || !digest.test(bundleSha256) ||
+      expandedBytes > 1024 ** 3 || !isDeepStrictEqual(after.files, before.files) || !isSha256(bundleSha256) ||
       fileHash(receipt) !== manifestSha256) {
     throw new Error("Final Windows host-component tar is incomplete, changed, or outside its archive-only closure");
   }
   operationTimeout();
-  fs.appendFileSync(input.outputFile, `bundle_sha256=${bundleSha256}\nmanifest_sha256=${manifestSha256}\nartifact_name=${name}.tar\n`);
+  ciJob.appendWorkflowOutputs({ GITHUB_OUTPUT: input.outputFile },
+    { bundle_sha256: bundleSha256, manifest_sha256: manifestSha256, artifact_name: name + ".tar" });
   return { archive, bundleSha256, manifestSha256, artifactName: name + ".tar" };
 }
 

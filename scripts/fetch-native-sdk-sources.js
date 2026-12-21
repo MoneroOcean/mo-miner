@@ -7,7 +7,8 @@ const { isDeepStrictEqual } = require("node:util");
 const { Readable, Transform } = require("node:stream"), { pipeline } = require("node:stream/promises");
 const { setTimeout: sleep } = require("node:timers/promises");
 const { sdkComponents, sdkSourceEnvironment } = require("./prepare-native-sdk-sources");
-const { hasExactBuildFields, fileHash, sourceInputs, readBuildText } = require("./build-source-inputs");
+const { hasExactBuildFields, fileHash, sourceInputs, readBuildText,
+  isSha256, isRecord, sha256Text, writeJsonExclusive, safeAbsolutePath } = require("./build-source-inputs");
 const { ioPins } = require("./build-native-io");
 const { archiveName: llvmArchiveName, archiveSha256: llvmArchiveSha256 } = require("./native-llvm-sdk");
 const { opensslPin, opensslBuildRecipe } = require("./build-native-openssl");
@@ -162,7 +163,7 @@ async function fetchSdkSources(target, git, output, environment = process.env, a
   if (process.platform !== "linux" || environment["MOM_AOT_BUILD_ONLY"] !== "1" || !allowNetwork) {
     throw new Error("SDK source fetch requires Linux, MOM_AOT_BUILD_ONLY=1, and explicit --allow-network");
   }
-  if (!path.isAbsolute(git) || !path.isAbsolute(output) || /[\r\n\0]/.test(git + output) ||
+  if (!safeAbsolutePath(git, /[\r\n\0]/) || !safeAbsolutePath(output, /[\r\n\0]/) ||
       names.some(name => !origins[name]) || !executableGit(git)) {
     throw new Error("SDK fetch needs an absolute executable Git and complete pinned origin cohort");
   }
@@ -238,9 +239,9 @@ async function fetchSdkSources(target, git, output, environment = process.env, a
   }
   const provenance = { version: 1, target, status: "PASS", networked: true, buildOnly: true, compiled: false, publicationQualified: false,
     git: { path: tool, sha256: toolHash }, fetcherSha256: fetcherHash,
-    recipe: { sha256: createHash("sha256").update(JSON.stringify(recipe)).digest("hex"), files: recipe.graph }, components: fetched };
-  fs.writeFileSync(path.join(destination, "roots.json"), JSON.stringify(roots, null, 2) + "\n", { flag: "wx" });
-  fs.writeFileSync(path.join(destination, "fetch.json"), JSON.stringify(provenance, null, 2) + "\n", { flag: "wx" });
+    recipe: { sha256: sha256Text(JSON.stringify(recipe)), files: recipe.graph }, components: fetched };
+  writeJsonExclusive(path.join(destination, "roots.json"), roots);
+  writeJsonExclusive(path.join(destination, "fetch.json"), provenance);
   return provenance;
 }
 
@@ -263,7 +264,7 @@ async function fetchArchiveCohort(output, environment, allowNetwork, cohort) {
     throw new Error(sourceLabel + " fetch requires Linux/Windows, MOM_AOT_BUILD_ONLY=1, and explicit --allow-network");
   }
   const outputError = sourceLabel + " output must be a new absolute directory outside the repository";
-  if (typeof output !== "string" || !path.isAbsolute(output) || /[\r\n\0]/.test(output)) {
+  if (!safeAbsolutePath(output, /[\r\n\0]/)) {
     throw new Error(outputError);
   }
   const parent = fs.realpathSync(path.dirname(output)), destination = path.join(parent, path.basename(output));
@@ -276,7 +277,7 @@ async function fetchArchiveCohort(output, environment, allowNetwork, cohort) {
   const names = Object.keys(specs).sort();
   const fileNames = names.map(name => specs[name]?.fileName);
   if (!names.length || !hasExactBuildFields(pins, names) || names.some(name =>
-    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name) || !/^[0-9a-f]{64}$/.test(pins[name]?.sha256 || "") ||
+    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name) || !isSha256(pins[name]?.sha256) ||
     !archiveLeaf(specs[name]?.fileName) || typeof specs[name]?.url !== "string" || !specs[name].url ||
     !Array.isArray(specs[name]?.origins) || specs[name].origins.length === 0 ||
     specs[name].origins.some(origin => typeof origin !== "string"))) {
@@ -393,9 +394,9 @@ async function fetchArchiveCohort(output, environment, allowNetwork, cohort) {
       throw new Error(archiveLabel + " fetcher, pins, or recipe changed during download");
     }
     const provenance = { version: 1, target, status: "PASS", networked: true, buildOnly: true, compiled: false, publicationQualified: false,
-      fetcherSha256: fetcherHash, recipe: { sha256: createHash("sha256").update(recipeJson).digest("hex"), files: recipe.graph }, archives };
+      fetcherSha256: fetcherHash, recipe: { sha256: sha256Text(recipeJson), files: recipe.graph }, archives };
     const receipt = path.join(staging, "fetch.json"), receiptTarget = path.join(destination, "fetch.json");
-    fs.writeFileSync(receipt, JSON.stringify(provenance, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+    writeJsonExclusive(receipt, provenance, 0o600);
     fs.chmodSync(receipt, 0o444); fs.linkSync(receipt, receiptTarget);
     const receiptStat = fs.lstatSync(receiptTarget);
     promoted.push({ path: receiptTarget, dev: receiptStat.dev, ino: receiptStat.ino });
@@ -420,7 +421,7 @@ async function fetchArchiveCohort(output, environment, allowNetwork, cohort) {
 async function fetchIoArchives(output, environment = process.env, allowNetwork = false, dependencies = {}) {
   const pins = /** @type {IoArchivePins} */ (dependencies.pins || ioPins), names = /** @type {(keyof IoArchivePins)[]} */ (Object.keys(ioPins).sort());
   if (!pins || !hasExactBuildFields(pins, names) || names.some(name =>
-    pins[name]?.directory !== ioPins[name]?.directory || !/^[0-9a-f]{64}$/.test(pins[name]?.sha256 || ""))) {
+    pins[name]?.directory !== ioPins[name]?.directory || !isSha256(pins[name]?.sha256))) {
     throw new Error("I/O source fetch needs the exact pinned libuv/zlib archive cohort");
   }
   const maxBytes = dependencies.maxBytes ?? maxIoArchiveBytes, timeoutMs = dependencies.timeoutMs ?? ioArchiveTimeoutMs;
@@ -540,7 +541,7 @@ function nvrtcArchiveCatalog(platform, hashes, cohort = platform) {
   if (platform !== "linux" && platform !== "windows") { throw new Error("NVRTC vendor input target must be linux or windows"); }
   const { nvrtcCohortInfo } = require("./probe-static-nvrtc"), pins = nvrtcCohortInfo(platform, cohort), names = Object.keys(pins.archives).sort();
   if (hashes && (!hasExactBuildFields(hashes, names) ||
-      names.some(name => !/^[0-9a-f]{64}$/.test(hashes[name]?.sha256 || "")))) {
+      names.some(name => !isSha256(hashes[name]?.sha256)))) {
     throw new Error("NVRTC vendor fetch needs the exact pinned compiler archive cohort");
   }
   return Object.fromEntries(Object.entries(pins.archives).map(([ name, pin ]) => [ name, { ...pin, sha256: hashes?.[name]?.sha256 || pin.sha256,
@@ -556,7 +557,7 @@ function buildArchiveCatalog(hashes) {
   });
   if (!hashes) { return canonical; }
   const names = /** @type {BuildArchiveName[]} */ (Object.keys(canonical).sort());
-  if (!hasExactBuildFields(hashes, names) || names.some(name => !/^[0-9a-f]{64}$/.test(hashes[name]?.sha256 || ""))) {
+  if (!hasExactBuildFields(hashes, names) || names.some(name => !isSha256(hashes[name]?.sha256))) {
     throw new Error("Native SDK source fetch needs the exact pinned LLVM/OpenSSL archive cohort");
   }
   const result = Object.fromEntries(names.map(name => [ name, { ...canonical[name], sha256: hashes[name]?.sha256 || "" }]));
@@ -566,7 +567,7 @@ function buildArchiveCatalog(hashes) {
 /** Preserve the original Windows OpenSSL cohort while allowing fixture-only digest substitution.
  * @param {ArchiveHashes} [hashes] */
 function windowsOpenSslArchiveCatalog(hashes) {
-  if (hashes && (Object.keys(hashes).join(",") !== "openssl" || !/^[0-9a-f]{64}$/.test(hashes["openssl"]?.sha256 || ""))) {
+  if (hashes && (Object.keys(hashes).join(",") !== "openssl" || !isSha256(hashes["openssl"]?.sha256))) {
     throw new Error("Windows OpenSSL source fetch needs its exact pinned archive cohort");
   }
   return { openssl: { fileName: "openssl-" + opensslPin.version + ".tar.gz", sha256: hashes?.["openssl"]?.sha256 || opensslPin.sha256,
@@ -579,7 +580,7 @@ function windowsOpenSslArchiveCatalog(hashes) {
 function ioArchiveCatalog(hashes) {
   const names = /** @type {(keyof IoArchivePins)[]} */ (Object.keys(ioPins).sort());
   if (hashes && (!hasExactBuildFields(hashes, names) ||
-      names.some(name => !/^[0-9a-f]{64}$/.test(hashes[name]?.sha256 || "")))) {
+      names.some(name => !isSha256(hashes[name]?.sha256)))) {
     throw new Error("I/O source fetch needs the exact pinned libuv/zlib archive cohort");
   }
   return Object.fromEntries(names.map(name => [ name, { fileName: ioPins[name].directory + ".tar.gz",
@@ -593,7 +594,7 @@ function ioArchiveCatalog(hashes) {
  * @param {typeof buildSourceRecipe} recipeFor @param {number} maximum
  * @returns {BuildArchiveReceipt} */
 function verifyArchiveCohort(output, target, catalog, recipeFor, maximum) {
-  if (typeof output !== "string" || !path.isAbsolute(output) || /[\r\n\0]/.test(output)) {
+  if (!safeAbsolutePath(output, /[\r\n\0]/)) {
     throw new Error("Native SDK source verification needs an absolute output directory");
   }
   const directory = path.resolve(output), directoryStat = fs.lstatSync(directory, { bigint: true });
@@ -616,17 +617,17 @@ function verifyArchiveCohort(output, target, catalog, recipeFor, maximum) {
   // This records the historical downloader, not archive identity. Unrelated acquisition changes
   // must not invalidate immutable sources: current URLs, pins, recipe and actual bytes are checked
   // below. Preserve the original receipt; its self-reported provenance is not authentication.
-  if (typeof receipt.fetcherSha256 !== "string" || !/^[0-9a-f]{64}$/.test(receipt.fetcherSha256)) {
+  if (!isSha256(receipt.fetcherSha256)) {
     throw new Error("Native SDK source receipt has invalid fetcher provenance");
   }
   // Builder fingerprints describe acquisition history, not immutable archive identity.
   // Current URLs/pins and actual bytes below are authoritative; compiled SDK receipts
   // separately require current build recipes. Validate metadata without restamping it.
   const recipe = recipeFor(), graph = receipt.recipe?.files;
-  if (!graph || typeof graph !== "object" || Array.isArray(graph) ||
+  if (!isRecord(graph) ||
       !isDeepStrictEqual(Object.keys(graph).sort(), Object.keys(recipe.graph).sort()) ||
-      Object.values(graph).some(value => typeof value !== "string" || !/^[0-9a-f]{64}$/.test(value)) ||
-      receipt.recipe.sha256 !== createHash("sha256").update(JSON.stringify({ files: {}, graph })).digest("hex")) {
+      Object.values(graph).some(value => !isSha256(value)) ||
+      receipt.recipe.sha256 !== sha256Text(JSON.stringify({ files: {}, graph }))) {
     throw new Error("Native SDK source receipt has stale builder recipe provenance");
   }
   if (!receipt.archives || !hasExactBuildFields(receipt.archives, names)) {
@@ -736,7 +737,7 @@ function validateWindowsHostSdkLock() {
   const expectedRoots = [ "sdk/include/ucrt", "sdk/include/shared", "sdk/include/um", "sdk/include/winrt",
     "sdk/lib/ucrt", "sdk/lib/um", "msvc/include", "msvc/lib" ];
   const lockHash = lock?.sourceCatalog?.sha256;
-  if (!lock || lock.version !== 1 || lock.target !== "windows-host" || !/^[0-9a-f]{64}$/.test(lockHash || "") ||
+  if (!lock || lock.version !== 1 || lock.target !== "windows-host" || !isSha256(lockHash) ||
       !Number.isSafeInteger(lock.sourceCatalog.bytes) || lock.sourceCatalog.bytes < 1 ||
       lock.sourceCatalog.publisherAuthenticated !== false || lock.sourceCatalog.channelCatalogBindingVerified !== false ||
       !isDeepStrictEqual(lock.roots, expectedRoots) || !lock.packages || !lock.cabinets || !Array.isArray(lock.selections) || !lock.msiCabinets) {
@@ -749,7 +750,7 @@ function validateWindowsHostSdkLock() {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(key) || row.format !== format || !archiveLeaf(row.fileName, 128) ||
         !vendor || vendor.startsWith("/") || vendor.split("/").some(part => !part || part === "." || part === ".." || part.includes(":")) ||
         typeof row.id !== "string" || !row.id || typeof row.version !== "string" || !row.version ||
-        !/^[0-9a-f]{64}$/.test(row.sha256) || !Number.isSafeInteger(row.declaredBytes) || row.declaredBytes < 1 ||
+        !isSha256(row.sha256) || !Number.isSafeInteger(row.declaredBytes) || row.declaredBytes < 1 ||
         row.maxBytes !== maxWindowsHostArchiveBytes || row.declaredBytes > row.maxBytes) {
       throw new Error("Windows host-SDK archive lock row is malformed: " + key);
     }
@@ -824,7 +825,7 @@ function windowsHostSdkArchiveCatalog(hashes) {
   for (const [ key, row ] of Object.entries(lock.cabinets)) { rows.set("cab." + key, row); }
   const names = [ ...rows.keys() ].sort();
   if (hashes && (!hasExactBuildFields(hashes, names) ||
-      names.some(name => !/^[0-9a-f]{64}$/.test(hashes[name]?.sha256 || "")))) {
+      names.some(name => !isSha256(hashes[name]?.sha256)))) {
     throw new Error("Windows host-SDK fetch needs the exact pinned package/CAB cohort");
   }
   return Object.fromEntries(names.map(key => {
@@ -924,7 +925,7 @@ function sysrootSourceRecipe() {
  * @returns {Record<string, {fileName: string, sha256: string, url: string}>} */
 function sysrootArchiveCatalog(hashes) {
   const rows = linuxSysrootPackages.map(row => ({ ...row, key: row.asset.split("_")[0] || "" })), names = rows.map(row => row.key).sort();
-  if (hashes && (!hasExactBuildFields(hashes, names) || names.some(name => !/^[0-9a-f]{64}$/.test(hashes[name]?.sha256 || "")))) {
+  if (hashes && (!hasExactBuildFields(hashes, names) || names.some(name => !isSha256(hashes[name]?.sha256)))) {
     throw new Error("Linux sysroot fetch needs the exact pinned package cohort");
   }
   return Object.fromEntries(rows.map(row => [ row.key, { fileName: row.asset,
@@ -933,7 +934,7 @@ function sysrootArchiveCatalog(hashes) {
 
 /** @param {ArchiveHashes} [hashes] */
 function libdrmArchiveCatalog(hashes) {
-  if (hashes && (Object.keys(hashes).join(",") !== "libdrm" || !/^[0-9a-f]{64}$/.test(hashes["libdrm"]?.sha256 || ""))) {
+  if (hashes && (Object.keys(hashes).join(",") !== "libdrm" || !isSha256(hashes["libdrm"]?.sha256))) {
     throw new Error("libdrm source fetch needs the exact pinned archive cohort");
   }
   return { libdrm: { fileName: libdrmPin.fileName, sha256: hashes?.["libdrm"]?.sha256 || libdrmPin.sha256, url: libdrmPin.url }};
@@ -942,7 +943,7 @@ function libdrmArchiveCatalog(hashes) {
 /** Keep the one-source archive's public name and release URL fixed; fixture seams replace only its digest.
  * @param {ArchiveHashes} [hashes] */
 function zstdArchiveCatalog(hashes) {
-  if (hashes && (Object.keys(hashes).join(",") !== "zstd" || !/^[0-9a-f]{64}$/.test(hashes["zstd"]?.sha256 || ""))) {
+  if (hashes && (Object.keys(hashes).join(",") !== "zstd" || !isSha256(hashes["zstd"]?.sha256))) {
     throw new Error("zstd source fetch needs the exact pinned archive cohort");
   }
   return { zstd: { fileName: "zstd-" + zstdPin.version + ".tar.gz", sha256: hashes?.["zstd"]?.sha256 || zstdPin.sha256, url: zstdArchiveUrl }};

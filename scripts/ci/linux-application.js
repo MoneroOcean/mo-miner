@@ -10,8 +10,8 @@ const { spawn } = require("node:child_process");
 const ciRelease = require("../native-ci-linux-release"),
   ciSources = require("../native-ci-linux-sources"),
   ciTar = require("../native-ci-tar");
-const { appendWorkflowOutputs, applicationBuildName, writeApplicationBuildEvidence, ciSuffix, runNativeCiCli } = require("../native-ci-job");
-const { fileHash, readBuildJson } = require("../build-source-inputs");
+const { appendWorkflowOutputs, applicationBuildName, canonicalRunnerTemp, writeApplicationBuildEvidence, ciSuffix, runNativeCiCli } = require("../native-ci-job");
+const { canonicalBuildDirectory, fileHash, isRecord, readBuildJson, regularFileSnapshot, verifyFileSnapshot } = require("../build-source-inputs");
 const { canonicalFile } = require("./seal");
 const { boundedStepMs } = require("./job");
 
@@ -41,21 +41,12 @@ function sealLinuxComponent(paths, profile) {
   return { bundle_sha256: fileHash(state.archive) };
 }
 
-/** Validate RUNNER_TEMP as an absolute canonical directory path. @param {NodeJS.ProcessEnv} environment */
-function canonicalRunnerTemp(environment) {
-  const runnerTemp = environment["RUNNER_TEMP"] || "";
-  if (!path.isAbsolute(runnerTemp) || path.resolve(runnerTemp) !== runnerTemp || fs.realpathSync(runnerTemp) !== runnerTemp) {
-    throw new Error("RUNNER_TEMP must be an absolute canonical path");
-  }
-  return runnerTemp;
-}
-
 /** Run the bounded application stage with stderr merged into stdout, keep only the last 1 MiB
  * as the uploaded diagnostics log, and on failure copy the head of the linker log beside it.
  * @param {NodeJS.ProcessEnv} [environment] @param {string[]} [command] @returns {Promise<number>} the stage exit status */
 async function runApplicationBuild(environment = process.env,
   command = [ "scripts/run-bounded-native-ci.sh", "node", "scripts/run-native-ci.js", "stage", "linux-native-application" ]) {
-  const suffix = ciSuffix(environment), runnerTemp = canonicalRunnerTemp(environment);
+  const suffix = ciSuffix(environment), runnerTemp = canonicalRunnerTemp(environment, "Linux application CI");
   const child = spawn("/bin/sh", [ "-c", "exec \"$@\" 2>&1", "sh", ...command ], { cwd: repo, env: environment, stdio: [ "ignore", "pipe", "inherit" ]});
   /** @type {Buffer[]} */
   const chunks = [];
@@ -89,13 +80,6 @@ function copyLinkDiagnostics(suffix, runnerTemp) {
   } finally { fs.closeSync(fd); }
 }
 
-/** Admit a canonical regular application file and remember its identity for later drift checks.
- * @param {string} file @param {string} label @param {number} maximum */
-function applicationFile(file, label, maximum) {
-  const stat = canonicalFile(file, "Linux application " + label, maximum);
-  return { bytes: stat.size, sha256: fileHash(file), identity: { dev: stat.dev, ino: stat.ino, size: stat.size }};
-}
-
 /** The entrypoint and producer receipt must both describe this exact executable and derived config.
  * @param {any} result @param {any} entrypoint
  * @param {{binary: string, receiptPath: string, configPath: string, bytes: number, sha256: string, receiptSha256: string, configSha256: string}} expected */
@@ -108,8 +92,7 @@ function assertApplicationReceipts(result, entrypoint, expected) {
       entrypoint.source?.path !== binary || entrypoint.source.sha256 !== sha256 ||
       entrypoint.artifact?.path !== binary || entrypoint.artifact.bytes !== bytes || entrypoint.artifact.sha256 !== sha256 ||
       entrypoint.producerReceipt?.path !== receiptPath || entrypoint.producerReceipt.sha256 !== receiptSha256 ||
-      !entrypoint.recipe || typeof entrypoint.recipe !== "object" || Array.isArray(entrypoint.recipe) ||
-      !entrypoint.componentHashes || typeof entrypoint.componentHashes !== "object" || Array.isArray(entrypoint.componentHashes) ||
+      !isRecord(entrypoint.recipe) || !isRecord(entrypoint.componentHashes) ||
       Object.keys(entrypoint.componentHashes).join("\0") !== receiptPath || entrypoint.componentHashes[receiptPath] !== receiptSha256 ||
       entrypoint.buildOnly !== true || entrypoint.publicationQualified !== false) {
     throw new Error("Linux handoff differs from the public build-only entrypoint, config or producer receipt");
@@ -119,7 +102,7 @@ function assertApplicationReceipts(result, entrypoint, expected) {
 /** Plan the fresh CI work-root paths for the application handoff, validating the aggregate deadline.
  * @param {NodeJS.ProcessEnv} environment */
 function applicationHandoffPlan(environment) {
-  const suffix = ciSuffix(environment), runnerTemp = canonicalRunnerTemp(environment),
+  const suffix = ciSuffix(environment), runnerTemp = canonicalRunnerTemp(environment, "Linux application CI"),
     deadline = Number(environment["MOM_NATIVE_APPLICATION_DEADLINE_EPOCH"]), appRoot = path.join("/tmp", "mom-native-linux-application-" + suffix),
     evidenceName = applicationBuildName("linux", suffix);
   const plan = { suffix, deadline, appRoot, evidenceName, evidenceRoot: path.join("/tmp", evidenceName),
@@ -130,10 +113,7 @@ function applicationHandoffPlan(environment) {
       fs.existsSync(plan.runtimeDirectory) || fs.existsSync(plan.evidenceRoot) || fs.existsSync(plan.archive)) {
     throw new Error("Linux application handoff paths are not the fresh canonical CI work-root plan");
   }
-  const rootStat = fs.lstatSync(appRoot);
-  if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || fs.realpathSync(appRoot) !== appRoot) {
-    throw new Error("Linux application output is not a canonical directory");
-  }
+  canonicalBuildDirectory(appRoot, "Linux application output");
   return plan;
 }
 
@@ -147,15 +127,15 @@ function remainingMs(deadline, capMs) {
  * @param {NodeJS.ProcessEnv} [environment] @returns {Record<string, string | number>} the step outputs */
 function bindApplicationHandoff(environment = process.env) {
   const plan = applicationHandoffPlan(environment), { suffix, binary, receiptPath, entrypointPath, configPath, evidenceName, archive } = plan;
-  const artifact = applicationFile(binary, "runtime executable", (1 << 30) - 1),
-    resultRecord = applicationFile(receiptPath, "producer receipt", 8 << 20),
-    entrypointRecord = applicationFile(entrypointPath, "original entrypoint", 8 << 20),
-    configRecord = applicationFile(configPath, "derived application config", 8 << 20);
+  const artifact = regularFileSnapshot(binary, "Linux application runtime executable", (1 << 30) - 1),
+    resultRecord = regularFileSnapshot(receiptPath, "Linux application producer receipt", 8 << 20),
+    entrypointRecord = regularFileSnapshot(entrypointPath, "Linux application original entrypoint", 8 << 20),
+    configRecord = regularFileSnapshot(configPath, "Linux application derived application config", 8 << 20);
   assertApplicationReceipts(readBuildJson(receiptPath), readBuildJson(entrypointPath),
     { binary, receiptPath, configPath,
-      bytes: artifact.bytes, sha256: artifact.sha256, receiptSha256: resultRecord.sha256, configSha256: configRecord.sha256 });
+      bytes: artifact.size, sha256: artifact.sha256, receiptSha256: resultRecord.sha256, configSha256: configRecord.sha256 });
   const handoff = { version: 1, format: "mom-linux-application-build-handoff-v1",
-      target: "x86_64-unknown-linux-gnu", artifact: { file: "mom", bytes: artifact.bytes, sha256: artifact.sha256 },
+      target: "x86_64-unknown-linux-gnu", artifact: { file: "mom", bytes: artifact.size, sha256: artifact.sha256 },
       config: { file: "application-config.json", sha256: configRecord.sha256 },
       producerReceipt: { file: "result.json", sha256: resultRecord.sha256 },
       entrypointReceipt: { file: "entrypoint.json", sha256: entrypointRecord.sha256 },
@@ -163,20 +143,19 @@ function bindApplicationHandoff(environment = process.env) {
     handoffSha256 = writeApplicationBuildEvidence({ evidenceName, archive, handoff,
       remainingMs: () => remainingMs(plan.deadline, 5 * 60 * 1000),
       evidence: [[ configPath, handoff.config ], [ entrypointPath, handoff.entrypointReceipt ], [ receiptPath, handoff.producerReceipt ]]});
-  const runtimeStat = fs.lstatSync(binary), outputStat = fs.lstatSync(environment["GITHUB_OUTPUT"] || "");
-  if (artifact.identity.dev !== runtimeStat.dev || artifact.identity.ino !== runtimeStat.ino || artifact.identity.size !== runtimeStat.size ||
-      fileHash(binary) !== artifact.sha256 ||
-      !outputStat.isFile() || outputStat.isSymbolicLink()) {
+  verifyFileSnapshot(artifact, "Linux application runtime executable", (1 << 30) - 1);
+  const outputStat = fs.lstatSync(environment["GITHUB_OUTPUT"] || "");
+  if (!outputStat.isFile() || outputStat.isSymbolicLink()) {
     throw new Error("Linux application runtime or compact evidence changed while sealing");
   }
   fs.mkdirSync(plan.runtimeDirectory, { mode: 0o700 });
   const runtimeBinary = path.join(plan.runtimeDirectory, "mom");
   fs.copyFileSync(binary, runtimeBinary, fs.constants.COPYFILE_EXCL);
-  fs.chmodSync(runtimeBinary, runtimeStat.mode & 0o777);
+  fs.chmodSync(runtimeBinary, artifact.stat.mode & 0o777);
   if (fileHash(runtimeBinary) !== artifact.sha256 || fileHash(binary) !== artifact.sha256) {
     throw new Error("Runtime handoff copy differs from the pinned build receipt");
   }
-  const outputs = { sha256: artifact.sha256, artifact_name: "native-linux-executable-" + suffix, executable_bytes: String(artifact.bytes),
+  const outputs = { sha256: artifact.sha256, artifact_name: "native-linux-executable-" + suffix, executable_bytes: String(artifact.size),
     entrypoint_sha256: entrypointRecord.sha256, producer_receipt_sha256: resultRecord.sha256,
     build_handoff_artifact_name: evidenceName + ".tar", build_handoff_bundle_sha256: fileHash(archive), build_handoff_sha256: handoffSha256 };
   appendWorkflowOutputs(environment, outputs);

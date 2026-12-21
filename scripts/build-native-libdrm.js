@@ -5,7 +5,8 @@
 // the original upstream release is built against the glibc 2.31 sysroot instead.
 const fs = require("node:fs"), path = require("node:path");
 const { isDeepStrictEqual } = require("node:util");
-const { hasExactBuildFields, fileHash, sourceInputs, verifySourceInputs, readBuildJsonSnapshot, nativeBuildJobs } = require("./build-source-inputs");
+const { fileHash, sourceInputs, verifySourceInputs, readBuildJsonSnapshot, nativeBuildJobs,
+  isRecord, writeJsonExclusive, safeAbsolutePath, validateNamedTools } = require("./build-source-inputs");
 const { nativeSdkEnvironment } = require("./build-environment");
 const { runLoggedSdkStage } = require("./native-sdk-stage");
 const { isStaticArchive } = require("./native-audit");
@@ -27,14 +28,13 @@ const mesonOptions = Object.freeze([ "--buildtype=release", "--libdir=lib", "--i
   "-Dinstall-test-programs=false", "-Dudev=false", "-Dtests=false" ]);
 
 /** @param {unknown} value @returns {value is string} */
-const literal = value => typeof value === "string" && value.length <= 4096 && path.isAbsolute(value) && path.resolve(value) === value &&
-  !/[\s;"'$`\\]/.test(value) && !Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
+const literal = value => safeAbsolutePath(value, /[\s;"'$`\\]/) && path.resolve(value) === value;
 
 /** @param {unknown} value @returns {{cc: string, meson: string, ninja: string, tar: string}} */
 function validateTools(value) {
-  const tools = /** @type {{cc: string, meson: string, ninja: string, tar: string}} */ (value);
-  if (!hasExactBuildFields(tools, toolNames) ||
-      !Object.values(tools).every(literal) || path.basename(tools.cc) !== "icx") {
+  const tools = /** @type {{cc: string, meson: string, ninja: string, tar: string}} */ (validateNamedTools(
+    value, toolNames, "libdrm SDK needs explicit absolute icx, meson, ninja and tar tools", literal));
+  if (path.basename(tools.cc) !== "icx") {
     throw new Error("libdrm SDK needs explicit absolute icx, meson, ninja and tar tools");
   }
   return tools;
@@ -107,7 +107,7 @@ fs.realpathSync(path.dirname(output)) !== path.dirname(output)) {
   const result = { version: 1, libdrmVersion: libdrmPin.version, archive: { path: archive, sha256: libdrmPin.sha256, bytes: libdrmPin.bytes },
     tools: toolHashes, plan, amdgpuIds, sysroot: linuxSysrootRecord(sysroot), recipe, files, buildOnly: true, executed: false,
     publicationQualified: false };
-  fs.writeFileSync(path.join(output, "result.json"), JSON.stringify(result, null, 2) + "\n", { flag: "wx" });
+  writeJsonExclusive(path.join(output, "result.json"), result);
   console.log("[native-sdk] Built static libdrm " + libdrmPin.version + " (core and amdgpu) against the glibc sysroot; nothing executed.");
   return nativeLibdrmInputs(output);
 }
@@ -116,15 +116,17 @@ fs.realpathSync(path.dirname(output)) !== path.dirname(output)) {
 function nativeLibdrmInputs(root) {
   if (!literal(root) || fs.realpathSync(root) !== root) { throw new Error("Select the canonical libdrm SDK root"); }
   const receipt = path.join(root, "result.json"), { value: record, sha256: receiptSha256 } = readBuildJsonSnapshot(receipt), sdk = path.join(root, "sdk");
-  if (!record || record.version !== 1 || record.libdrmVersion !== libdrmPin.version || record.archive?.sha256 !== libdrmPin.sha256 ||
-      record.amdgpuIds !== amdgpuIds || record.buildOnly !== true || record.publicationQualified !== false ||
-      !isDeepStrictEqual(record.files, sdkFiles(sdk))) {
+  if (!isRecord(record) || record["version"] !== 1 || record["libdrmVersion"] !== libdrmPin.version ||
+      !isRecord(record["archive"]) || record["archive"]["sha256"] !== libdrmPin.sha256 ||
+      record["amdgpuIds"] !== amdgpuIds || record["buildOnly"] !== true || record["publicationQualified"] !== false ||
+      !isRecord(record["files"]) || !isDeepStrictEqual(record["files"], sdkFiles(sdk))) {
     throw new Error("libdrm SDK receipt or installed files differ; rebuild it in a new output");
   }
-  verifyLinuxSysrootRecord(record.sysroot, "libdrm SDK");
+  verifyLinuxSysrootRecord(record["sysroot"], "libdrm SDK");
   if (fileHash(receipt) !== receiptSha256) { throw new Error("libdrm SDK receipt changed during admission"); }
   return { root, sdk, drm: path.join(sdk, "lib", "libdrm.a"), drmAmdgpu: path.join(sdk, "lib", "libdrm_amdgpu.a"),
-    pkgConfigDir: path.join(sdk, "lib", "pkgconfig"), include: path.join(sdk, "include"), files: record.files, receipt, receiptSha256 };
+    pkgConfigDir: path.join(sdk, "lib", "pkgconfig"), include: path.join(sdk, "include"),
+    files: /** @type {Record<string, string>} */ (record["files"]), receipt, receiptSha256 };
 }
 
 module.exports = { libdrmPin, toolNames, libdrmSdkPlan, buildNativeLibdrm, nativeLibdrmInputs, libdrmBuildRecipe: () => sourceInputs(repo, [], recipeLeaves) };

@@ -4,7 +4,8 @@
 // shared application library, package-manager state or miner execution is involved.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
-const { hasExactBuildFields, fileHash, sourceInputs, verifySourceInputs, readBuildJsonSnapshot } = require("./build-source-inputs");
+const { hasExactBuildFields, fileHash, sourceInputs, verifySourceInputs, readBuildJsonSnapshot,
+  hasControlChar, isRecord, writeJsonExclusive, safeAbsolutePath, validateNamedTools } = require("./build-source-inputs");
 const { nativeSdkEnvironment } = require("./build-environment");
 const { isStaticArchive } = require("./native-audit");
 const { requireLinuxSysroot, linuxSysrootRecord, verifyLinuxSysrootRecord } = require("./native-linux-sysroot");
@@ -19,19 +20,19 @@ const ioPins = Object.freeze({
 
 /** Literal CMake arguments cannot contain list separators, interpolation or controls.
  * @param {unknown} value @returns {value is string} */
-const literal = value => typeof value === "string" && value.length <= 4096 && path.isAbsolute(value) &&
-  !/[;"$]/.test(value) && !Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
+const literal = value => safeAbsolutePath(value, /[;"$]/);
 /** @typedef {{cmake: string, cc: string, ninja: string}} IoTools */
 
 /** Build the same required static targets on Linux/Windows; do not build examples/tests
  * or rely on PATH to select a compiler/build runner. Linux selects the glibc sysroot toolchain file.
  * @param {string} output @param {IoTools} tools @param {number} jobs @param {NodeJS.Platform} [platform] @param {string} [toolchain] */
 function nativeIoPlan(output, tools, jobs, platform = process.platform, toolchain) {
-  if (![ "linux", "win32" ].includes(platform) || !tools || !hasExactBuildFields(tools, [ "cc", "cmake", "ninja" ]) ||
-      ![ output, ...Object.values(tools) ].every(literal) || !Number.isInteger(jobs) || jobs < 1 || jobs > 16 ||
+  const errorMessage = "Native I/O SDK needs Linux/Windows, absolute tools/output and jobs in 1..16";
+  if (![ "linux", "win32" ].includes(platform) || !literal(output) || !Number.isInteger(jobs) || jobs < 1 || jobs > 16 ||
       (toolchain !== undefined && (platform !== "linux" || !literal(toolchain)))) {
-    throw new Error("Native I/O SDK needs Linux/Windows, absolute tools/output and jobs in 1..16");
+    throw new Error(errorMessage);
   }
+  validateNamedTools(tools, [ "cc", "cmake", "ninja" ], errorMessage, literal);
   const windows = platform === "win32", cmakePath = (/** @type {string} */ p) => p.replaceAll("\\", "/");
   return Object.entries(ioPins).map(([ name, pin ]) => {
     const source = path.join(output, pin.directory), build = path.join(output, name + "-build");
@@ -57,8 +58,7 @@ function nativeIoPlan(output, tools, jobs, platform = process.platform, toolchai
 function validateIoArchive(listing, directory) {
   const rows = listing.trimEnd().split(/\r?\n/);
   if (!rows.length || rows.length > 10000 || rows.some(row => row !== directory && !row.startsWith(directory + "/") ||
-      row.includes("\\") || row.split("/").some(part => part === "." || part === "..") ||
-      Array.from(row).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127))) {
+      row.includes("\\") || row.split("/").some(part => part === "." || part === "..") || hasControlChar(row))) {
     throw new Error("Invalid pinned I/O source archive members");
   }
 }
@@ -148,7 +148,7 @@ function buildNativeIo(archives, output, tools, jobs, environment = process.env)
   const artifacts = ioFiles(output);
   const result = { version: 1, target: process.platform, pins: ioPins, inputs, fingerprints, recipe, artifacts,
     ...(sysroot ? { sysroot: linuxSysrootRecord(sysroot) } : {}), buildOnly: true, publicationQualified: false };
-  fs.writeFileSync(path.join(output, "result.json"), JSON.stringify(result, null, 2) + "\n", { flag: "wx" });
+  writeJsonExclusive(path.join(output, "result.json"), result);
   console.log("[native-sdk] Original static libuv/zlib SDK built; no application execution.");
   return result;
 }
@@ -160,7 +160,7 @@ function nativeIoInputs(root, platform = process.platform) {
   root = fs.realpathSync(root);
   const receipt = path.join(root, "result.json"), { value: record, sha256: receiptSha256 } = readBuildJsonSnapshot(receipt);
   if (record.version !== 1 || record.target !== platform || record.buildOnly !== true || !isDeepStrictEqual(record.pins, ioPins) ||
-      !record.artifacts || typeof record.artifacts !== "object" || Array.isArray(record.artifacts) || Object.keys(record.artifacts).length > 256) {
+      !isRecord(record.artifacts) || Object.keys(record.artifacts).length > 256) {
     throw new Error("Invalid native I/O SDK receipt");
   }
   if (platform === "linux") { verifyLinuxSysrootRecord(record.sysroot, "Native I/O SDK"); }

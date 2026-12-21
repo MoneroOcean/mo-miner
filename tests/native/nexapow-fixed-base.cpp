@@ -1,5 +1,4 @@
-// Host-only differential test.  Compile with:
-// Run through npm test -- host, or scripts/test-nexapow.sh for compiler coverage too.
+// Host-only differential test. Run through npm test -- host.
 
 #include <array>
 #include <cstdint>

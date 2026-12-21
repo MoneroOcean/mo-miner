@@ -42,7 +42,6 @@ const prunedPaths = Object.freeze([ "bin", "sbin", "etc", "var", "usr/bin", "usr
 // headers, libraries and packages only below the sysroot, these roots, the SDK work root and the checkout.
 const vendorFindRoots = Object.freeze([ "/opt/intel/oneapi", "/opt/dpcpp", "/usr/local/cuda-12.6" ]);
 const repo = fs.realpathSync(path.resolve(__dirname, ".."));
-const sysrootEnvironmentNames = Object.freeze([ "ICXCFG", "ICPXCFG", "PKG_CONFIG_LIBDIR", "PKG_CONFIG_SYSROOT_DIR", "CMAKE_TOOLCHAIN_FILE" ]);
 
 /** The location-independent receipt; its SHA-256 identifies the sysroot in SDK receipts and cache keys.
  * The generated compiler/CMake templates are part of the identity, so changing them rebuilds every SDK. */
@@ -287,7 +286,7 @@ function verifyLinuxSysrootRecord(record, label) {
 }
 
 module.exports = { linuxGlibcBaseline, linuxSysrootRelease, linuxSysrootOrigins, linuxSysrootPackages, linuxSysrootTreeSha256,
-  linuxSysrootReceipt, linuxSysrootReceiptSha256, vendorFindRoots, sysrootEnvironmentNames, treeDigest,
+  linuxSysrootReceipt, linuxSysrootReceiptSha256, vendorFindRoots, treeDigest,
   prepareLinuxSysroot, linuxSysrootInputs, linuxSysrootFlags, linuxSysrootEnvironment, applyLinuxSysrootEnvironment,
   requireLinuxSysroot, linuxSysrootToolchain, linuxSysrootRecord, verifyLinuxSysrootRecord, compilerIdentityText };
 

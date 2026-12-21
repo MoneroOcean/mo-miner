@@ -4,18 +4,19 @@
 // Final Windows application CI job: admit the external same-run pins, restore every pinned
 // handoff, compose the current SDK descriptor, link the build-only mom.exe, and seal the raw
 // executable plus compact build evidence. Workflow provisioning and artifact transfer stay in YAML.
-const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
+const fs = require("node:fs"), path = require("node:path");
 const { isDeepStrictEqual } = require("node:util");
 const { windowsHostSdkEnvironment, windowsHostSdkPaths } = require("../native-ci-windows-llvm");
-const { hasExactBuildFields, fileHash, readCanonicalBuildJson } = require("../build-source-inputs");
-const { applicationBuildName, writeApplicationBuildEvidence, ciSuffix, ciBuildJobs, runNativeCiCli } = require("../native-ci-job");
+const { fileHash, hasExactBuildFields, isRecord, isSha256, readCanonicalBuildJson, regularFileSnapshot, sha256Text,
+  verifyFileSnapshot, writeJsonExclusive } = require("../build-source-inputs");
+const { appendWorkflowOutputs, applicationBuildName, writeApplicationBuildEvidence, ciSuffix, ciBuildJobs,
+  runNativeCiCli } = require("../native-ci-job");
 const { ciDeadline, boundedStepMs } = require("./job");
 
 const repo = path.resolve(__dirname, "../.."), intelRoot = "/opt/intel/oneapi/compiler/2026.2",
   profiles = [ "acpp-cuda", "acpp-hip", "dpcpp", "dpcpp-opencl", "oneapi" ],
   incomingGpuPinKeys = [ "bundleSha256", "configSha256", "handoffSha256", "profile", "receiptSha256" ],
   sealedGpuPinKeys = [ "configSha256", "handoffSha256", "profile", "receiptSha256" ],
-  sha256Pattern = /^[a-f0-9]{64}$/,
   restoreReserve = 4n * 1024n ** 3n, GiB = 1024 ** 3, MiB = 1024 ** 2;
 
 // Environment segment of each MOM_NATIVE_WINDOWS_APPLICATION_<NAME>_SHA256 pin.
@@ -59,11 +60,10 @@ function realBuildDependencies() {
 
 /** @param {unknown} value @returns {value is GpuPin} */
 function incomingGpuPin(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) { return false; }
-  const pin = /** @type {Record<string, unknown>} */ (value);
-  return hasExactBuildFields(pin, incomingGpuPinKeys) && typeof pin["profile"] === "string" &&
-    profiles.includes(pin["profile"]) && [ pin["bundleSha256"], pin["configSha256"], pin["handoffSha256"], pin["receiptSha256"] ]
-    .every(digest => typeof digest === "string" && sha256Pattern.test(digest));
+  if (!isRecord(value)) { return false; }
+  return hasExactBuildFields(value, incomingGpuPinKeys) && typeof value["profile"] === "string" &&
+    profiles.includes(value["profile"]) && [ value["bundleSha256"], value["configSha256"], value["handoffSha256"], value["receiptSha256"] ]
+    .every(isSha256);
 }
 
 /** Admit the 19 external bundle/receipt pins and exactly one GPU handoff pin per maintained profile.
@@ -71,7 +71,7 @@ function incomingGpuPin(value) {
 function admitPins(environment) {
   const pins = /** @type {ApplicationPins} */ (Object.fromEntries(Object.entries(pinVariables).map(([ key, name ]) =>
     [ key, environment[`MOM_NATIVE_WINDOWS_APPLICATION_${name}_SHA256`] || "" ])));
-  if (Object.values(pins).some(pin => !sha256Pattern.test(pin))) {
+  if (Object.values(pins).some(pin => !isSha256(pin))) {
     throw new Error("Missing or malformed external Windows application bundle/receipt pin");
   }
   const raw = environment["MOM_NATIVE_WINDOWS_APPLICATION_GPU_HANDOFFS_JSON"] || "";
@@ -94,12 +94,6 @@ function admitPins(environment) {
  * @param {number} deadline @param {number} capMs @param {number} reserveMs */
 function remainingMs(deadline, capMs, reserveMs) {
   return boundedStepMs(deadline * 1000, capMs, reserveMs, "Windows application aggregate deadline expired");
-}
-
-/** Workflow command files must be one ordinary file, never a link to somewhere else. @param {string} file */
-function assertWorkflowFile(file) {
-  const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) { throw new Error("Workflow output is not a canonical regular file"); }
 }
 
 /** `pins` command: fail fast on malformed external pins before provisioning starts.
@@ -295,10 +289,9 @@ function composeApplication(plan, deps) {
         cudaImages: imagePath }},
     config = deps.composeWindowsApplicationConfig({ llvmDescriptor: llvmDescriptor.descriptor, io,
       hermes: windowsHermes, hermesAot: hermesInputs, tools: { shermaot: hermesCompiler,
-        llvmReadobj: path.join(toolRoot, "llvm-readobj") }, allowedImports: deps.windowsSystemImports(), application }),
-    configText = JSON.stringify(config, null, 2) + "\n";
-  fs.writeFileSync(plan.configFile, configText, { flag: "wx", mode: 0o444 });
-  if (fileHash(plan.configFile) !== crypto.createHash("sha256").update(configText).digest("hex")) {
+        llvmReadobj: path.join(toolRoot, "llvm-readobj") }, allowedImports: deps.windowsSystemImports(), application });
+  writeJsonExclusive(plan.configFile, config, 0o444);
+  if (fileHash(plan.configFile) !== sha256Text(JSON.stringify(config, null, 2) + "\n")) {
     throw new Error("Composed Windows application descriptor changed during admission");
   }
   return { hipRoot, hipExpectation, hipHeaders, toolRoot };
@@ -381,27 +374,17 @@ function runBuild(environment = process.env, deps = realBuildDependencies()) {
     throw new Error("HIP header files changed during the Windows application build");
   }
   const { executable, resultFile, entrypoint } = admitBuildOutput(output, configFile, deps);
-  fs.appendFileSync(environment["GITHUB_OUTPUT"] || "", [
-    `build_output=${output}`, `config_file=${configFile}`, `executable=${executable}`,
-    `result_file=${resultFile}`, `entrypoint_file=${entrypoint}`,
-  ].join("\n") + "\n");
-}
-
-/** @param {string} file @param {string} label @param {number} maximum */
-function canonicalRegular(file, label, maximum) {
-  const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size < 1 || stat.size > maximum ||
-      fs.realpathSync(file) !== file || path.resolve(file) !== file) { throw new Error("Invalid Windows application " + label); }
-  return { bytes: stat.size, sha256: fileHash(file), identity: fileIdentity(stat) };
+  appendWorkflowOutputs(environment, { build_output: output, config_file: configFile, executable,
+    result_file: resultFile, entrypoint_file: entrypoint });
 }
 
 /** The composed config must carry exactly one same-run receipt pin per maintained GPU profile.
  * @param {unknown} gpuPins */
 function sealedGpuPinsValid(gpuPins) {
   return Array.isArray(gpuPins) && gpuPins.length === profiles.length && gpuPins.every(pin =>
-    pin && typeof pin === "object" && !Array.isArray(pin) && hasExactBuildFields(pin, sealedGpuPinKeys) &&
-    profiles.includes(pin.profile) &&
-    [ pin.configSha256, pin.handoffSha256, pin.receiptSha256 ].every(value => typeof value === "string" && sha256Pattern.test(value))) &&
+    isRecord(pin) && hasExactBuildFields(pin, sealedGpuPinKeys) && typeof pin["profile"] === "string" &&
+    profiles.includes(pin["profile"]) &&
+    [ pin["configSha256"], pin["handoffSha256"], pin["receiptSha256"] ].every(isSha256)) &&
     new Set(gpuPins.map(pin => pin.profile)).size === profiles.length;
 }
 
@@ -434,7 +417,7 @@ function runSeal(environment = process.env) {
     configFile = path.join(temp, `native-windows-application-config-${suffix}.json`),
     executable = path.join(buildRoot, "mom.exe"), resultFile = path.join(buildRoot, "result.json"),
     entrypointFile = path.join(buildRoot, "entrypoint.json"), evidenceName = applicationBuildName("windows", suffix),
-    evidenceRoot = path.join("/tmp", evidenceName), archive = path.join(temp, evidenceName + ".tar"), output = environment["GITHUB_OUTPUT"] || "";
+    evidenceRoot = path.join("/tmp", evidenceName), archive = path.join(temp, evidenceName + ".tar");
   const deadline = ciDeadline(environment);
   if (fs.realpathSync(temp) !== temp ||
       environment["BUILD_OUTPUT"] !== buildRoot || environment["CONFIG_FILE"] !== configFile || environment["EXECUTABLE"] !== executable ||
@@ -443,13 +426,13 @@ function runSeal(environment = process.env) {
   const { value: config, sha256: configSha256 } = readCanonicalBuildJson(configFile, 8 << 20, "Windows application composed config"),
     { value: result, sha256: resultSha256 } = readCanonicalBuildJson(resultFile, 8 << 20, "Windows application producer receipt"),
     { value: entrypoint, sha256: entrypointSha256 } = readCanonicalBuildJson(entrypointFile, 8 << 20, "Windows application entrypoint receipt"),
-    artifact = canonicalRegular(executable, "runtime executable", (1 << 30) - 1);
+    artifact = regularFileSnapshot(executable, "Windows application runtime executable", (1 << 30) - 1);
   if (!sealedReceiptsValid(config, result, entrypoint, { executable, configFile, resultFile },
-    { configSha256, resultSha256, artifact }) || fs.existsSync(evidenceRoot)) {
+    { configSha256, resultSha256, artifact: { bytes: artifact.size, sha256: artifact.sha256 }}) || fs.existsSync(evidenceRoot)) {
     throw new Error("Windows application receipts, same-run GPU cohort or runtime executable failed sealing");
   }
   const handoff = { version: 1, format: "mom-windows-application-build-handoff-v1",
-      target: "x86_64-pc-windows-msvc", artifact: { file: "mom.exe", bytes: artifact.bytes, sha256: artifact.sha256 },
+      target: "x86_64-pc-windows-msvc", artifact: { file: "mom.exe", bytes: artifact.size, sha256: artifact.sha256 },
       config: { file: "application-config.json", sha256: configSha256 },
       producerReceipt: { file: "result.json", sha256: resultSha256 },
       entrypointReceipt: { file: "entrypoint.json", sha256: entrypointSha256 },
@@ -457,18 +440,13 @@ function runSeal(environment = process.env) {
     handoffSha256 = writeApplicationBuildEvidence({ evidenceName, archive, handoff,
       remainingMs: () => remainingMs(deadline, 5 * 60 * 1000, 0),
       evidence: [[ configFile, handoff.config ], [ resultFile, handoff.producerReceipt ], [ entrypointFile, handoff.entrypointReceipt ]]});
-  if (artifact.identity.dev !== fs.lstatSync(executable).dev || artifact.identity.ino !== fs.lstatSync(executable).ino ||
-      fileHash(executable) !== artifact.sha256) {
-    throw new Error("Windows application runtime or compact build handoff changed during sealing");
-  }
-  const bundleSha256 = fileHash(archive);
-  assertWorkflowFile(output);
-  fs.appendFileSync(output, [
-    `executable_artifact_name=native-windows-executable-${suffix}`,
-    `executable_sha256=${artifact.sha256}`, `executable_bytes=${artifact.bytes}`,
-    `build_handoff_artifact_name=${evidenceName}.tar`, `build_handoff_bundle_sha256=${bundleSha256}`,
-    `build_handoff_sha256=${handoffSha256}`,
-  ].join("\n") + "\n");
+  verifyFileSnapshot(artifact, "Windows application runtime executable", (1 << 30) - 1);
+  appendWorkflowOutputs(environment, {
+    executable_artifact_name: `native-windows-executable-${suffix}`,
+    executable_sha256: artifact.sha256, executable_bytes: String(artifact.size),
+    build_handoff_artifact_name: `${evidenceName}.tar`, build_handoff_bundle_sha256: fileHash(archive),
+    build_handoff_sha256: handoffSha256,
+  });
 }
 
 module.exports = { profiles, inputRows, runPins, runBuild, runSeal };

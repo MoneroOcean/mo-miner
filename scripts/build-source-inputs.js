@@ -1,6 +1,6 @@
 "use strict";
 
-const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto");
+const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process"), { createHash } = require("node:crypto");
 const { isDeepStrictEqual } = require("node:util");
 
 const includeOptions = [ "-idirafter", "-isystem", "-iquote", "-imsvc", "-I" ];
@@ -193,7 +193,7 @@ function verifySourceInputs(expected, actual, label) {
 /** @param {import("node:fs").Stats} a @param {import("node:fs").Stats} b */
 function sameBuildFile(a, b) {
   return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.nlink === b.nlink &&
-    a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+    a.mode === b.mode && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
 }
 
 /** Freeze one fd and reject growth or truncation. The 256 MiB ceiling covers the largest
@@ -379,7 +379,163 @@ function completeBuildInputs(depfiles, repo, output, startedAt, initial) {
   return current;
 }
 
+const sha256Pattern = /^[0-9a-f]{64}$/;
+const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+
+/** @param {unknown} value @returns {value is string} */
+function isSha256(value) { return typeof value === "string" && sha256Pattern.test(value); }
+
+/** @param {unknown} value @returns {value is string} */
+function isUuid(value) { return typeof value === "string" && uuidPattern.test(value); }
+
+/** @param {unknown} value @returns {boolean} */
+function hasControlChar(value) {
+  return typeof value === "string" && Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
+}
+
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
+function isRecord(value) { return Boolean(value) && typeof value === "object" && !Array.isArray(value); }
+
+/** @param {string | Buffer} value */
+function sha256Text(value) { return createHash("sha256").update(value).digest("hex"); }
+
+/** Write formatted JSON to a brand-new file using exclusive creation (`wx`).
+ * @param {string} file @param {unknown} value @param {number} [mode] */
+function writeJsonExclusive(file, value, mode) {
+  const options = mode === undefined ? { flag: "wx" } : { flag: "wx", mode };
+  fs.writeFileSync(file, JSON.stringify(value, null, 2) + "\n", options);
+}
+
+/** Validate a bounded absolute path free of control characters and shell/CMake metacharacters.
+ * @param {unknown} value @param {RegExp} [forbidden] @returns {value is string} */
+function safeAbsolutePath(value, forbidden = /[;"'$%&|<>^!\r\n\0]/) {
+  return typeof value === "string" && value.length > 0 && value.length <= 4096 && path.isAbsolute(value) &&
+    !forbidden.test(value) && !hasControlChar(value);
+}
+
+/** Admit an absolute canonical regular input file (optionally checking execute permission).
+ * @param {string} file @param {string} label
+ * @param {{executable?: boolean, checkPath?: (value: unknown) => value is string}} [options] */
+function regularInputFile(file, label, { executable = false, checkPath = safeAbsolutePath } = {}) {
+  if (!checkPath(file)) { throw new Error(label + " must be an absolute path"); }
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.isSymbolicLink() ||
+      (process.platform === "win32"
+        ? fs.realpathSync(file).toLowerCase() !== file.replaceAll("/", "\\").toLowerCase()
+        : fs.realpathSync(file) !== file)) {
+    throw new Error(label + " must be a canonical regular file");
+  }
+  if (executable) { fs.accessSync(file, fs.constants.X_OK); }
+  return stat;
+}
+
+/** Validate a tool map with exact required keys and safe absolute paths.
+ * @template {string} K
+ * @param {unknown} value @param {readonly K[]} names @param {string} errorMessage
+ * @param {(value: unknown) => value is string} [checkPath] @returns {Record<K, string>} */
+function validateNamedTools(value, names, errorMessage, checkPath = safeAbsolutePath) {
+  const tools = /** @type {Record<K, string>} */ (value);
+  if (!hasExactBuildFields(tools, names) || Object.values(tools).some(file => !checkPath(file))) {
+    throw new Error(errorMessage);
+  }
+  return tools;
+}
+
+/** Record exact argv and stream both output channels to a fresh stage log.
+ * @param {string[]} command @param {string} cwd @param {NodeJS.ProcessEnv} env
+ * @param {string} output @param {string} stage @param {string} label @param {number} timeout */
+function runLoggedSdkStage(command, cwd, env, output, stage, label, timeout) {
+  const prefix = path.join(output, "logs", stage), log = prefix + ".log";
+  const fd = fs.openSync(log, "wx");
+  try {
+    fs.writeFileSync(prefix + ".json", JSON.stringify(command) + "\n", { flag: "wx" });
+    const result = spawnSync(command[0] || "", command.slice(1), { cwd, env, stdio: [ "ignore", fd, fd ], timeout });
+    if (result.error || result.signal || result.status !== 0) {
+      throw new Error(`${label} stage failed: ${stage}; inspect ${log}`, { cause: result.error });
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Parse a bounded CMakeCache.txt and verify every required key matches its expected literal value.
+ * @param {string} cacheFile @param {Record<string, string>} expected @param {string} label */
+function verifyCMakeCache(cacheFile, expected, label) {
+  const stat = fs.lstatSync(cacheFile, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.isSymbolicLink() || stat.size < 1 || stat.size > (8 << 20)) {
+    throw new Error(`Invalid or excessive ${label} CMake cache: ${cacheFile}`);
+  }
+  const entries = new Map();
+  for (const line of readBuildBytes(cacheFile, 8 << 20, stat).toString("utf8").split(/\r?\n/)) {
+    const match = /^([^#/:\s][^:=]*):[^=]*=(.*)$/.exec(line);
+    if (!match?.[1]) { continue; }
+    if (entries.has(match[1])) { throw new Error(`Duplicate ${label} CMake cache entry: ${match[1]}`); }
+    entries.set(match[1], match[2] || "");
+  }
+  for (const [ key, value ] of Object.entries(expected)) {
+    if (entries.get(key) !== value) { throw new Error(`${label} CMake cache drift for ${key}`); }
+  }
+  return entries;
+}
+
+/** Verify a managed output root has only its expected subdirectories and bounded regular files.
+ * @param {string} root @param {readonly string[]} dirs @param {readonly string[]} files
+ * @param {string} label @param {{allowMissing?: boolean, maxFileBytes?: number}} [options] */
+function checkManagedRoot(root, dirs, files, label, { allowMissing = false, maxFileBytes = 8 << 20 } = {}) {
+  if (!canonicalBuildDirectory(root, label, allowMissing)) { return false; }
+  verifyBuildDirectoryEntries(root, [ ...dirs, ...files ], label);
+  for (const name of dirs) { canonicalBuildDirectory(path.join(root, name), label + " " + name); }
+  for (const name of files) { canonicalBuildFile(path.join(root, name), label + " " + name, maxFileBytes); }
+  return true;
+}
+
+/** Capture identity metadata and SHA-256 of a bounded canonical regular file for TOCTOU verification.
+ * @param {string} file @param {string} label @param {number} [maximum] */
+function regularFileSnapshot(file, label, maximum = 8 << 20) {
+  const stat = canonicalBuildFile(file, label, maximum);
+  const sha256 = fileHash(file);
+  if (!sameBuildFile(stat, canonicalBuildFile(file, label, maximum))) {
+    throw new Error(label + " changed while hashing: " + file);
+  }
+  return { file, stat, size: stat.size, sha256 };
+}
+
+/** Re-verify that a regular file still matches an earlier snapshot (same inode, size, mtime, and hash).
+ * @param {{file: string, stat: fs.Stats, sha256: string}} snapshot @param {string} label @param {number} [maximum] */
+function verifyFileSnapshot(snapshot, label, maximum = 8 << 20) {
+  const current = canonicalBuildFile(snapshot.file, label, maximum);
+  if (!sameBuildFile(snapshot.stat, current) || fileHash(snapshot.file) !== snapshot.sha256 ||
+      !sameBuildFile(snapshot.stat, canonicalBuildFile(snapshot.file, label, maximum))) {
+    throw new Error(label + " changed: " + snapshot.file);
+  }
+}
+
+/** Freeze a real directory tree read-only (files 0o444/0o555, directories 0o555) bottom-up.
+ * Symlinks are left untouched so permissions outside the tree cannot be modified.
+ * @param {string} root */
+function freezeDirectoryTree(root) {
+  const rootStat = fs.lstatSync(root);
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+    throw new Error("Cannot freeze non-directory: " + root);
+  }
+  for (const entry of sortedBuildEntries(root)) {
+    const target = path.join(root, entry.name);
+    if (entry.isDirectory()) {
+      freezeDirectoryTree(target);
+    } else if (entry.isFile()) {
+      const targetStat = fs.lstatSync(target);
+      if (targetStat.isFile() && !targetStat.isSymbolicLink()) {
+        fs.chmodSync(target, (targetStat.mode & 0o111) ? 0o555 : 0o444);
+      }
+    }
+  }
+  fs.chmodSync(root, 0o555);
+}
+
 module.exports = { compilerIncludePaths, containsBuildPath, buildPathsOverlap, isBuildIncludeDirectory, nativeBuildJobs, fileHash, inventoryRegularFileTree, sortedBuildEntries, walk, sourceInputs, nativeSourceInputs, verifySourceInputs, readBuildBytes, readBuildJson, readBuildText,
   hasExactBuildFields, requireBuildFields, canonicalBuildFile, readBuildJsonSnapshot, readCanonicalBuildJson, canonicalBuildDirectory, hasBuildDirectoryEntries,
   verifyBuildDirectoryEntries, verifyStableBuildBytes, verifyStableBuildJson,
-  buildDependencies, buildFileInputs, completeBuildInputs };
+  buildDependencies, buildFileInputs, completeBuildInputs,
+  isSha256, isUuid, hasControlChar, isRecord, sha256Text, writeJsonExclusive, safeAbsolutePath, regularInputFile,
+  validateNamedTools, runLoggedSdkStage, verifyCMakeCache, checkManagedRoot, regularFileSnapshot, verifyFileSnapshot,
+  freezeDirectoryTree };

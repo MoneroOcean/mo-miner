@@ -13,7 +13,7 @@ const ciJit = require("../native-ci-linux-jit"),
   ciTar = require("../native-ci-tar"),
   dpcppInputs = require("../native-dpcpp-cuda-inputs"),
   { auditGnuHeaders } = require("../prepare-native-gnu-headers");
-const { fileHash, readBuildJson, readCanonicalBuildJson } = require("../build-source-inputs");
+const { fileHash, isSha256, readBuildJson, readCanonicalBuildJson, writeJsonExclusive } = require("../build-source-inputs");
 const { canonicalFile } = require("./seal");
 const { appendWorkflowOutputs, runNativeCiCli } = require("../native-ci-job");
 
@@ -104,7 +104,7 @@ function windowsJitInputPins(environment) {
 /** Verify one incoming tar against its external SHA-256 pin before any extraction.
  * @param {string} file @param {string} expected @param {string} label */
 function pinnedArchive(file, expected, label) {
-  if (!/^[a-f0-9]{64}$/.test(expected)) { throw new Error(label + " SHA-256 pin is missing"); }
+  if (!isSha256(expected)) { throw new Error(label + " SHA-256 pin is missing"); }
   return ciSources.dpcppSourceArchivePin(file, expected);
 }
 
@@ -193,7 +193,7 @@ function produceWindowsJitResourcesCi(paths, environment = process.env) {
     nativeTools: { root: nativeTools.toolRoot, manifest: nativeTools.manifestFile, manifestSha256: nativeTools.manifestSha256,
       files: nativeTools.files, hashes: nativeTools.hashes, source: nativeTools.source },
   };
-  fs.writeFileSync(resultFile, JSON.stringify(resultRecord, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  writeJsonExclusive(resultFile, resultRecord, 0o600);
   const archive = path.join(paths.runnerTemp, "mom-native-windows-jit-resources-" + suffix + ".tar");
   const packed = ciTar.packState(archive, "/tmp", [ path.basename(output.root) ], 5 * 60 * 1000);
   ciTar.listState(archive, [ path.basename(output.root) ]);

@@ -3,7 +3,9 @@ const test = require("node:test"), assert = require("node:assert/strict"), fs = 
 const { createHash } = require("node:crypto"), { spawnSync } = require("node:child_process");
 const { buildPathsOverlap, fileHash, walk, sourceInputs, nativeSourceInputs, verifySourceInputs, readBuildJson, readBuildText,
   hasExactBuildFields, requireBuildFields, hasBuildDirectoryEntries, canonicalBuildFile, readCanonicalBuildJson, verifyStableBuildJson,
-  buildDependencies, buildFileInputs, completeBuildInputs } = require("../scripts/build-source-inputs");
+  buildDependencies, buildFileInputs, completeBuildInputs, isSha256, isUuid, hasControlChar, isRecord, sha256Text,
+  writeJsonExclusive, safeAbsolutePath, regularInputFile, validateNamedTools, runLoggedSdkStage, verifyCMakeCache,
+  checkManagedRoot, regularFileSnapshot, verifyFileSnapshot, freezeDirectoryTree } = require("../scripts/build-source-inputs");
 const { admitCpuCache } = require("../scripts/build-native-core");
 const { nativeApplicationInputs, nativeApplicationBuildInputs, nativeApplicationCudaImages, verifyCudaImageReceiptInputs } = require("../scripts/build-native-application");
 const { tempDir } = require("./common/temp-dir");
@@ -597,5 +599,162 @@ test.describe("Shared native CUDA image application admission", () => {
     const f = application(t); f.graph.factory = "mom_native_gpu_dpcpp"; f.factories[0] = f.graph.factory;
     Object.assign(f.graph, { cudaImages: "/omitted/cuda-images.inc" }); f.save();
     assert.throws(f.admit, /matching shared application image bundle/);
+  });
+});
+
+test.describe("Shared native build validation and freezing primitives", { concurrency: false }, () => {
+  test("type predicates, digests, and exclusive JSON writes enforce strict boundaries", t => {
+    const root = fs.realpathSync(tempDir(t, "mom-build-primitives-"));
+    assert.equal(isSha256("a".repeat(64)), true);
+    for (const bad of [ "A".repeat(64), "a".repeat(63), "g".repeat(64), null, 123 ]) {
+      assert.equal(isSha256(bad), false);
+    }
+    const validUuid = "550e8400-e29b-41d4-a716-446655440000";
+    assert.equal(isUuid(validUuid), true);
+    for (const bad of [ validUuid.toUpperCase(), "550e8400-e29b-01d4-a716-446655440000", "550e8400-e29b-41d4-0716-446655440000", null ]) {
+      assert.equal(isUuid(bad), false);
+    }
+    assert.equal(hasControlChar("ok/path"), false);
+    assert.equal(hasControlChar("bad\npath"), true);
+    assert.equal(hasControlChar("bad\x7fpath"), true);
+    assert.equal(hasControlChar(null), false);
+    assert.equal(isRecord({ a: 1 }), true);
+    for (const bad of [ null, undefined, [], "obj", 7 ]) { assert.equal(isRecord(bad), false); }
+    assert.equal(sha256Text("hello"), digest("hello"));
+
+    const jsonFile = path.join(root, "out.json");
+    writeJsonExclusive(jsonFile, { value: 7 }, 0o444);
+    assert.equal(fs.readFileSync(jsonFile, "utf8"), '{\n  "value": 7\n}\n');
+    if (process.platform !== "win32") { assert.equal(fs.statSync(jsonFile).mode & 0o777, 0o444); }
+    assert.throws(() => writeJsonExclusive(jsonFile, { value: 8 }), /EEXIST/);
+  });
+
+  test("safeAbsolutePath, regularInputFile, and validateNamedTools reject unsafe, missing, or symlinked inputs", t => {
+    const root = fs.realpathSync(tempDir(t, "mom-input-file-"));
+    const script = path.join(root, "tool.sh"), subdir = path.join(root, "dir");
+    fs.writeFileSync(script, "#!/bin/sh\n", { mode: 0o644 });
+    fs.mkdirSync(subdir);
+    assert.equal(safeAbsolutePath(script), true);
+    for (const bad of [ "relative/file", "", "/" + "x".repeat(4096), path.join(root, "bad;cmd"), path.join(root, "bad\nline") ]) {
+      assert.equal(safeAbsolutePath(bad), false);
+      assert.throws(() => regularInputFile(bad, "Fixture input"), /must be an absolute path/);
+    }
+    assert.ok(regularInputFile(script, "Fixture script").isFile());
+    assert.throws(() => regularInputFile(path.join(root, "missing"), "Fixture missing"), /must be a canonical regular file/);
+    assert.throws(() => regularInputFile(subdir, "Fixture dir"), /must be a canonical regular file/);
+    if (process.platform !== "win32") {
+      assert.throws(() => regularInputFile(script, "Fixture exec", { executable: true }), /EACCES/);
+      fs.chmodSync(script, 0o755);
+      assert.ok(regularInputFile(script, "Fixture exec", { executable: true }).isFile());
+      const alias = path.join(root, "alias.sh"), dangling = path.join(root, "dangling.sh");
+      fs.symlinkSync(script, alias);
+      fs.symlinkSync(path.join(root, "absent"), dangling);
+      assert.throws(() => regularInputFile(alias, "Fixture alias"), /must be a canonical regular file/);
+      assert.throws(() => regularInputFile(dangling, "Fixture dangling"), /must be a canonical regular file/);
+    }
+    assert.deepEqual(validateNamedTools({ cc: script }, [ "cc" ], "Bad tools"), { cc: script });
+    assert.throws(() => validateNamedTools({ cc: script, extra: script }, [ "cc" ], "Bad tools"), /Bad tools/);
+    assert.throws(() => validateNamedTools({ cc: "rel" }, [ "cc" ], "Bad tools"), /Bad tools/);
+  });
+
+  test("verifyCMakeCache parses valid caches and rejects drift, duplicates, empty, oversized, or symlink caches", t => {
+    const root = fs.realpathSync(tempDir(t, "mom-cmake-cache-")), cache = path.join(root, "CMakeCache.txt");
+    fs.writeFileSync(cache, "# Comment\n// Details: with=equal\nCMAKE_BUILD_TYPE:STRING=Release\nFLAGS:STRING=-DFOO=bar=baz\n");
+    const parsed = verifyCMakeCache(cache, { CMAKE_BUILD_TYPE: "Release", FLAGS: "-DFOO=bar=baz" }, "Fixture");
+    assert.equal(parsed.get("FLAGS"), "-DFOO=bar=baz");
+    assert.throws(() => verifyCMakeCache(cache, { CMAKE_BUILD_TYPE: "Debug" }, "Fixture"), /Fixture CMake cache drift for CMAKE_BUILD_TYPE/);
+    assert.throws(() => verifyCMakeCache(cache, { MISSING_KEY: "1" }, "Fixture"), /Fixture CMake cache drift for MISSING_KEY/);
+
+    const dup = path.join(root, "dup-CMakeCache.txt");
+    fs.writeFileSync(dup, "KEY:STRING=1\nKEY:STRING=2\n");
+    assert.throws(() => verifyCMakeCache(dup, { KEY: "2" }, "Fixture"), /Duplicate Fixture CMake cache entry: KEY/);
+
+    const empty = path.join(root, "empty-CMakeCache.txt");
+    fs.writeFileSync(empty, "");
+    assert.throws(() => verifyCMakeCache(empty, {}, "Fixture"), /Invalid or excessive/);
+    assert.throws(() => verifyCMakeCache(root, {}, "Fixture"), /Invalid or excessive/);
+    assert.throws(() => verifyCMakeCache(path.join(root, "absent"), {}, "Fixture"), /Invalid or excessive/);
+    if (process.platform !== "win32") {
+      const alias = path.join(root, "alias-CMakeCache.txt");
+      fs.symlinkSync(cache, alias);
+      assert.throws(() => verifyCMakeCache(alias, { CMAKE_BUILD_TYPE: "Release" }, "Fixture"), /Invalid or excessive/);
+    }
+  });
+
+  test("checkManagedRoot validates expected subdirs and files and rejects extra or symlinked entries", t => {
+    const root = fs.realpathSync(tempDir(t, "mom-managed-root-")), target = path.join(root, "managed");
+    assert.equal(checkManagedRoot(target, [ "bin" ], [ "result.json" ], "Managed", { allowMissing: true }), false);
+    assert.throws(() => checkManagedRoot(target, [ "bin" ], [ "result.json" ], "Managed"), /not a canonical directory/);
+
+    fs.mkdirSync(path.join(target, "bin"), { recursive: true });
+    fs.writeFileSync(path.join(target, "result.json"), "{}\n");
+    assert.equal(checkManagedRoot(target, [ "bin" ], [ "result.json" ], "Managed"), true);
+
+    fs.writeFileSync(path.join(target, "extra.txt"), "extra");
+    assert.throws(() => checkManagedRoot(target, [ "bin" ], [ "result.json" ], "Managed"), /unknown entries/);
+    fs.unlinkSync(path.join(target, "extra.txt"));
+    fs.rmdirSync(path.join(target, "bin"));
+    fs.writeFileSync(path.join(target, "bin"), "not-a-dir");
+    assert.throws(() => checkManagedRoot(target, [ "bin" ], [ "result.json" ], "Managed"), /not a canonical directory/);
+  });
+
+  test("runLoggedSdkStage writes exclusive argv/logs and fails closed on pre-existing log or nonzero status", t => {
+    const root = fs.realpathSync(tempDir(t, "mom-logged-stage-")), output = path.join(root, "sdk");
+    fs.mkdirSync(path.join(output, "logs"), { recursive: true });
+    const okCmd = [ process.execPath, "-e", "process.stdout.write('out\\n');process.stderr.write('err\\n');" ];
+    runLoggedSdkStage(okCmd, root, process.env, output, "configure", "Fixture", 10000);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(output, "logs/configure.json"), "utf8")), okCmd);
+    const log = fs.readFileSync(path.join(output, "logs/configure.log"), "utf8");
+    assert.match(log, /out/);
+    assert.match(log, /err/);
+    assert.throws(() => runLoggedSdkStage(okCmd, root, process.env, output, "configure", "Fixture", 10000), /EEXIST/);
+    assert.throws(() => runLoggedSdkStage([ process.execPath, "-e", "process.exit(2)" ], root, process.env, output, "build", "Fixture", 10000),
+      /Fixture stage failed: build/);
+  });
+
+  test("regularFileSnapshot, verifyFileSnapshot, and freezeDirectoryTree guard metadata, symlinks, and read-only modes", { skip: process.platform === "win32" }, t => {
+    const root = fs.realpathSync(tempDir(t, "mom-snapshot-freeze-")), outside = path.join(root, "outside.txt"),
+      tree = path.join(root, "tree"), file = path.join(tree, "bin", "tool"), data = path.join(tree, "data.txt"),
+      link = path.join(tree, "link.txt");
+    fs.mkdirSync(path.join(tree, "bin"), { recursive: true });
+    fs.writeFileSync(outside, "keep-writable", { mode: 0o644 });
+    fs.writeFileSync(file, "exec-bytes", { mode: 0o755 });
+    fs.writeFileSync(data, "data-bytes", { mode: 0o644 });
+    fs.symlinkSync(outside, link);
+
+    const snapshot = regularFileSnapshot(data, "Snapshot fixture");
+    verifyFileSnapshot(snapshot, "Snapshot fixture");
+    fs.chmodSync(data, 0o600);
+    assert.throws(() => verifyFileSnapshot(snapshot, "Snapshot fixture"), /Snapshot fixture changed/);
+    fs.chmodSync(data, snapshot.stat.mode & 0o777);
+    const updated = regularFileSnapshot(data, "Snapshot fixture");
+    fs.linkSync(data, path.join(root, "hardlink.txt"));
+    assert.throws(() => verifyFileSnapshot(updated, "Snapshot fixture"), /not a bounded canonical regular file/);
+    fs.unlinkSync(path.join(root, "hardlink.txt"));
+
+    const originalData = regularFileSnapshot(data, "Post-hash fixture"), open = fs.openSync;
+    fs.openSync = /** @type {typeof fs.openSync} */ ((...args) => {
+      const fd = Reflect.apply(open, fs, args);
+      if (args[0] === data) {
+        fs.unlinkSync(data);
+        fs.symlinkSync(outside, data);
+      }
+      return fd;
+    });
+    try { assert.throws(() => verifyFileSnapshot(originalData, "Post-hash fixture"), /changed|not a bounded/); } finally { fs.openSync = open; }
+    fs.unlinkSync(data);
+    fs.writeFileSync(data, "data-bytes", { mode: 0o644 });
+
+    assert.throws(() => freezeDirectoryTree(link), /Cannot freeze non-directory/);
+    const treeAlias = path.join(root, "tree-alias");
+    fs.symlinkSync(tree, treeAlias, "dir");
+    assert.throws(() => freezeDirectoryTree(treeAlias), /Cannot freeze non-directory/);
+
+    freezeDirectoryTree(tree);
+    assert.equal(fs.lstatSync(file).mode & 0o777, 0o555);
+    assert.equal(fs.lstatSync(data).mode & 0o777, 0o444);
+    assert.equal(fs.lstatSync(path.join(tree, "bin")).mode & 0o777, 0o555);
+    assert.equal(fs.lstatSync(tree).mode & 0o777, 0o555);
+    assert.equal(fs.lstatSync(outside).mode & 0o777, 0o644);
   });
 });

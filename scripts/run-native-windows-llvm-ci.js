@@ -7,9 +7,10 @@ const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual 
   { createHash } = require("node:crypto");
 const ciJob = require("./native-ci-job"),
   ciTar = require("./native-ci-tar"),
-  ciWindowsLlvm = require("./native-ci-windows-llvm"), { fileHash } = require("./build-source-inputs");
+  ciWindowsLlvm = require("./native-ci-windows-llvm"),
+  { fileHash, hasControlChar, isSha256, readBuildJsonSnapshot } = require("./build-source-inputs");
 const stateTransport = require("./native-windows-llvm-state");
-const { ciSuffix } = require("./native-ci-job");
+const { appendWorkflowEnv, ciSuffix } = require("./native-ci-job");
 const { boundedStepMs } = require("./ci/job");
 const { archiveName, archiveSha256 } = require("./native-llvm-sdk");
 const { linuxLlvmToolHandoffInputs } = require("./native-linux-llvm-tools");
@@ -65,7 +66,7 @@ function windowsLlvmCiJobPlan(stage, environment = process.env, platform = proce
   }
   const hashPins = [ toolsBundleSha256, toolsHandoffSha256, hermesBundleSha256, hermesHandoffSha256,
     ...(previousStage ? [ stateBundleSha256, stateManifestSha256 ] : []) ];
-  if (hashPins.some(value => !/^[a-f0-9]{64}$/.test(value))) { throw new Error("Windows LLVM CI is missing an external artifact SHA-256 pin"); }
+  if (hashPins.some(value => !isSha256(value))) { throw new Error("Windows LLVM CI is missing an external artifact SHA-256 pin"); }
   const budget = ciWindowsLlvm.windowsNativeLlvmCiDeadlineBudget(jobDeadlineEpoch, stage === "configure" ? "configure" : stage === "audit" ? "audit" : "build",
     nowMs, runDeadlineEpoch);
   return { stage, builderPhases: group?.phases || (buildPhases.some(row => row.name === stage) ? [ stage ] : []),
@@ -111,7 +112,8 @@ function windowsLlvmCiJobPreflight(stage, environment = process.env, platform = 
   if (plan.previousStage) {
     stateArchive = stableRegular(plan.incomingStateArchive || "", 16 * 1024 ** 3, "Prior Windows LLVM state archive", plan.stateBundleSha256);
     const manifestFile = stableRegular(plan.incomingStateManifest || "", maxManifestBytes, "Prior Windows LLVM state manifest", plan.stateManifestSha256);
-    manifestValue = JSON.parse(fs.readFileSync(plan.incomingStateManifest || "", "utf8"));
+    manifestValue = readBuildJsonSnapshot(plan.incomingStateManifest || "", maxManifestBytes,
+      { sha256: plan.stateManifestSha256, message: "Prior Windows LLVM state manifest differs from its external SHA-256 pin" }).value;
     const priorJobStage = plan.previousProducerStage === "configured" ? "configure" : plan.previousProducerStage;
     if (manifestFile.bytes > maxManifestBytes ||
         manifestValue.archive?.sha256 !== plan.stateBundleSha256 || manifestValue.producerJob !== `${plan.workflowJob}_${priorJobStage}`) {
@@ -137,7 +139,7 @@ function windowsLlvmCiJobPreflight(stage, environment = process.env, platform = 
 /** @param {string} file @param {string} expectedSha256 @param {string} label @param {number} maximum */
 function stableRegular(file, maximum, label, expectedSha256 = "", allowEmpty = false) {
   const before = fs.lstatSync(file, { bigint: true });
-  if (!path.isAbsolute(file) || /[\r\n\0]/.test(file) || !before.isFile() || before.isSymbolicLink() || before.nlink !== 1n ||
+  if (!path.isAbsolute(file) || hasControlChar(file) || !before.isFile() || before.isSymbolicLink() || before.nlink !== 1n ||
       before.size < (allowEmpty ? 0n : 1n) || before.size > BigInt(maximum) || path.resolve(fs.realpathSync(file)) !== path.resolve(file)) {
     throw new Error(label + " must be a canonical singly-linked file within its bound");
   }
@@ -189,8 +191,7 @@ function copyPinned(file, expected, label) {
 function windowsLlvmDescriptorProducerPins(generated, descriptorPath, provenancePath) {
   const descriptorSha = generated["windows_llvm_descriptor_sha256"], provenanceSha = generated["windows_llvm_descriptor_provenance_sha256"];
   if (generated["windows_llvm_descriptor_path"] !== descriptorPath || generated["windows_llvm_descriptor_provenance_path"] !== provenancePath ||
-      typeof descriptorSha !== "string" || typeof provenanceSha !== "string" ||
-      !/^[a-f0-9]{64}$/.test(descriptorSha) || !/^[a-f0-9]{64}$/.test(provenanceSha)) {
+      !isSha256(descriptorSha) || !isSha256(provenanceSha)) {
     throw new Error("Windows LLVM descriptor producer returned inconsistent paths or pins");
   }
   copyPinned(descriptorPath, descriptorSha, "Produced Windows LLVM descriptor");
@@ -208,8 +209,7 @@ function runWindowsLlvmCiJob(stage, environment = process.env) {
     if (!environment["GITHUB_ENV"] || !path.isAbsolute(environment["GITHUB_ENV"])) {
       throw new Error("Windows LLVM configure needs a workflow environment file for its immutable run deadline");
     }
-    const record = `MOM_NATIVE_WINDOWS_LLVM_RUN_DEADLINE_EPOCH=${plan.runDeadlineEpoch}\n`;
-    fs.appendFileSync(environment["GITHUB_ENV"], record, "utf8");
+    appendWorkflowEnv(environment, { MOM_NATIVE_WINDOWS_LLVM_RUN_DEADLINE_EPOCH: plan.runDeadlineEpoch });
   }
   const toolsRoot = path.join(plan.runnerTemp, `linux-llvm-tools-extracted-${suffix}`), toolsName = `native-linux-llvm-tools-${suffix}`,
     hermesName = `native-windows-controller-hermes-${suffix}`;

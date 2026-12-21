@@ -4,7 +4,9 @@
 // This is extraction/composition only: it does not install Microsoft tooling or admit an app.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
-const { buildPathsOverlap, fileHash, sourceInputs, verifySourceInputs } = require("./build-source-inputs");
+const { buildPathsOverlap, fileHash, sourceInputs, verifySourceInputs,
+  writeJsonExclusive, safeAbsolutePath, regularInputFile, canonicalBuildFile,
+  canonicalBuildDirectory } = require("./build-source-inputs");
 const { windowsHostSdkCatalog, verifyWindowsHostSdkArchives } = require("./fetch-native-sdk-sources");
 const windowsIntelRuntimeCatalog = require("../runtime/windows-intel-runtime.json");
 const repo = path.resolve(__dirname, ".."), MAX_ENTRIES = 50000, MAX_EXPANDED = 2 * 1024 * 1024 * 1024,
@@ -253,8 +255,7 @@ function runTool(output, label, command, args, deadline, cwd) {
 
 /** @param {string} executable @param {string[]} args @param {string} expect */
 function toolIdentity(executable, args, expect) {
-  const real = fs.realpathSync(executable), st = fs.statSync(real);
-  if (!path.isAbsolute(real) || !st.isFile()) { throw new Error("Extraction tool is not a canonical regular file"); }
+  const real = fs.realpathSync(executable), st = regularInputFile(real, "Windows SDK extraction tool", { executable: true });
   const result = spawnSync(real, args, { encoding: "utf8", timeout: 30000, maxBuffer: 64 * 1024,
     env: { PATH: "/usr/bin:/bin", HOME: "/tmp", LC_ALL: "C", LANG: "C" }});
   const output = (result.stdout || "") + (result.stderr || "");
@@ -318,9 +319,9 @@ function verifyArchiveInputs(archiveRoot, work) {
   for (const [ key, row ] of Object.entries(archiveRows).sort(([ a ], [ b ]) => compare(a, b))) {
     const item = receipt.archives[key], file = item?.path;
     if (typeof file !== "string") { throw new Error("Windows SDK archive receipt path is absent: " + key); }
-    const st = fs.lstatSync(file);
-    if (item.url !== row.url || item.sha256 !== row.sha256 || item.bytes !== st.size || st.size > row.maxBytes ||
-        !st.isFile() || st.isSymbolicLink() || st.nlink !== 1 || fileHash(file) !== row.sha256 || path.dirname(file) !== fs.realpathSync(archiveRoot) ||
+    const st = canonicalBuildFile(file, "Windows SDK archive " + key, row.maxBytes);
+    if (item.url !== row.url || item.sha256 !== row.sha256 || item.bytes !== st.size ||
+        fileHash(file) !== row.sha256 || path.dirname(file) !== fs.realpathSync(archiveRoot) ||
         path.basename(file) !== row.fileName) { throw new Error("Windows SDK archive receipt row differs from locked bytes: " + key); }
     totalBytes += st.size; if (!Number.isSafeInteger(totalBytes) || totalBytes > MAX_INPUT) { throw new Error("Windows SDK archive inputs exceed aggregate cap"); }
     const staged = path.join(work, row.fileName); fs.copyFileSync(file, staged, fs.constants.COPYFILE_EXCL);
@@ -337,7 +338,7 @@ function verifyArchiveInputs(archiveRoot, work) {
  * @returns {any} */
 function prepareWindowsHostSdk(archiveRoot, output, environment = process.env) {
   if (process.platform !== "linux" || environment["MOM_AOT_BUILD_ONLY"] !== "1") { throw new Error("Windows host SDK preparation requires Linux and MOM_AOT_BUILD_ONLY=1"); }
-  if (![ archiveRoot, output ].every(value => typeof value === "string" && path.isAbsolute(value) && !/[\r\n\0]/.test(value))) { throw new Error("Windows host SDK paths must be absolute"); }
+  if (![ archiveRoot, output ].every(value => safeAbsolutePath(value, /[\r\n\0]/))) { throw new Error("Windows host SDK paths must be absolute"); }
   const archiveReal = fs.realpathSync(archiveRoot), parent = fs.realpathSync(path.dirname(output)), destination = path.join(parent, path.basename(output));
   const work = destination + ".work";
   if (destination !== path.resolve(output) || destination === repo || destination.startsWith(repo + path.sep) ||
@@ -448,16 +449,16 @@ function prepareWindowsHostSdk(archiveRoot, output, environment = process.env) {
   // Build the VFS from the physical selected headers, with stable Windows virtual names.
   const overlay = path.join(destination, "vfs-overlay.json"), sourceRoot = path.join(destination, "sdk");
   const overlayRoots = headerOverlayEntries(selectedRows, sourceRoot);
-  fs.writeFileSync(overlay, JSON.stringify({ version: 0, "case-sensitive": false, roots: overlayRoots }, null, 2) + "\n", { flag: "wx", mode: 0o644 });
+  writeJsonExclusive(overlay, { version: 0, "case-sensitive": false, roots: overlayRoots }, 0o644);
   const sdkDescriptor = { sourceRoot, overlay, includeRoots: [ ...INCLUDE_ROOTS ], libraryRoots: EXPECTED_ROOTS.filter(root => root === "msvc/lib" || root.startsWith("sdk/lib/")).map(root => path.join(sourceRoot, ...root.split("/"))) };
-  const descriptorFile = path.join(destination, "sdk.json"); fs.writeFileSync(descriptorFile, JSON.stringify(sdkDescriptor, null, 2) + "\n", { flag: "wx", mode: 0o644 });
-  fs.writeFileSync(path.join(destination, "files.json"), JSON.stringify({ files: selectedRows, origins: provenance }, null, 2) + "\n", { flag: "wx", mode: 0o644 });
+  const descriptorFile = path.join(destination, "sdk.json"); writeJsonExclusive(descriptorFile, sdkDescriptor, 0o644);
+  writeJsonExclusive(path.join(destination, "files.json"), { files: selectedRows, origins: provenance }, 0o644);
   const currentRecipe = sourceInputs(repo, [], recipeLeaves); verifySourceInputs(recipe, currentRecipe, "Windows host-SDK extraction recipe");
   for (const [ key, archive ] of Object.entries(inputs.archives)) { if (fileHash(archive.path) !== archive.sha256) { throw new Error("Windows SDK archive changed during extraction: " + key); } }
   for (const tool of toolRows) { if (fileHash(tool.path) !== tool.sha256) { throw new Error("Windows SDK extraction tool changed during preparation: " + path.basename(tool.path)); } }
   if (fileHash(fetchReceipt) !== inputs.receiptHash) { throw new Error("Windows SDK archive receipt changed during extraction"); }
   // Only this invocation's fresh, canonical scratch is disposable; failures retain diagnostics.
-  if (fs.realpathSync(work) !== work || !fs.lstatSync(work).isDirectory() || fs.lstatSync(work).isSymbolicLink()) { throw new Error("Windows SDK scratch identity changed"); }
+  canonicalBuildDirectory(work, "Windows SDK scratch");
   fs.rmSync(work, { recursive: true });
   const result = { version: 1, status: "PASS", target: "windows-host", buildOnly: true, compiled: false, executed: false, publicationQualified: false,
     sourceCatalog: inputs.lock.sourceCatalog, sourceCatalogPublisherAuthenticated: false, sourceCatalogBindingVerified: false,
@@ -468,7 +469,7 @@ function prepareWindowsHostSdk(archiveRoot, output, environment = process.env) {
     roots: EXPECTED_ROOTS, descriptor: { path: descriptorFile, sha256: fileHash(descriptorFile) }, overlay: { path: overlay, sha256: fileHash(overlay) },
     provenance: { path: path.join(destination, "files.json"), sha256: fileHash(path.join(destination, "files.json")) },
     note: "Offline selected-root reconstruction only; not a complete Windows installation, compiler/runtime admission, publisher authentication, or publication qualification." };
-  fs.writeFileSync(path.join(destination, "result.json"), JSON.stringify(result, null, 2) + "\n", { flag: "wx", mode: 0o644 });
+  writeJsonExclusive(path.join(destination, "result.json"), result, 0o644);
   return result;
 }
 

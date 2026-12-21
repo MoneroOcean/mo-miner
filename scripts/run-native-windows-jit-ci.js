@@ -7,8 +7,9 @@ const ciJob = require("./native-ci-job"),
   ciSources = require("./native-ci-linux-sources"),
   ciTar = require("./native-ci-tar"),
   ciWindowsLlvm = require("./native-ci-windows-llvm"),
-  dpcppInputs = require("./native-dpcpp-cuda-inputs"), { hasExactBuildFields, containsBuildPath, fileHash, readBuildJson } = require("./build-source-inputs");
-const { ciSuffix } = require("./native-ci-job");
+  dpcppInputs = require("./native-dpcpp-cuda-inputs"), { containsBuildPath, fileHash, hasControlChar, hasExactBuildFields,
+    isRecord, isSha256, readBuildJson, writeJsonExclusive } = require("./build-source-inputs");
+const { appendWorkflowEnv, appendWorkflowOutputs, ciSuffix } = require("./native-ci-job");
 const { boundedStepMs } = require("./ci/job");
 const { jitSdkConfig } = require("./build-native-jit-sdk"), { jitBuildStages } = require("./native-jit-stages");
 const { verifyPreparedSdkSources } = require("./prepare-native-sdk-sources");
@@ -36,12 +37,12 @@ function canonicalIntelCompiler() {
 /** @param {string} file @param {string} expected @param {number} maximum @param {string} label */
 function stableFile(file, expected, maximum, label) {
   const before = fs.lstatSync(file, { bigint: true });
-  if (!path.isAbsolute(file) || /[\r\n\0]/.test(file) || !before.isFile() || before.isSymbolicLink() || before.nlink !== 1n ||
+  if (!path.isAbsolute(file) || hasControlChar(file) || !before.isFile() || before.isSymbolicLink() || before.nlink !== 1n ||
       before.size < 1n || before.size > BigInt(maximum) || fs.realpathSync(file) !== path.resolve(file)) {
     throw new Error(label + " must be a bounded canonical singly-linked regular file");
   }
   const sha256 = fileHash(file), after = fs.lstatSync(file, { bigint: true });
-  if (expected && (!/^[a-f0-9]{64}$/.test(expected) || sha256 !== expected) || before.dev !== after.dev || before.ino !== after.ino ||
+  if (expected && (!isSha256(expected) || sha256 !== expected) || before.dev !== after.dev || before.ino !== after.ino ||
       before.nlink !== after.nlink || before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) {
     throw new Error(label + " changed or differs from its external SHA-256 pin");
   }
@@ -51,7 +52,7 @@ function stableFile(file, expected, maximum, label) {
 /** @param {string} directory @param {string} label */
 function canonicalDirectory(directory, label) {
   const stat = fs.lstatSync(directory);
-  if (!path.isAbsolute(directory) || /[\r\n\0]/.test(directory) || !stat.isDirectory() || stat.isSymbolicLink() ||
+  if (!path.isAbsolute(directory) || hasControlChar(directory) || !stat.isDirectory() || stat.isSymbolicLink() ||
       fs.realpathSync(directory) !== path.resolve(directory)) { throw new Error(label + " must be a canonical real directory"); }
   return directory;
 }
@@ -68,7 +69,7 @@ function windowsJitNativeToolInputs(nativeTools) {
       !hashes || !hasExactBuildFields(hashes, [ "clangTableGenSha256", "llvmTableGenSha256" ]) ||
       files.clangTableGen !== path.join(toolRoot, "bin", "clang-tblgen") || files.llvmTableGen !== path.join(toolRoot, "bin", "llvm-tblgen") ||
       typeof source?.receiptFile !== "string" || !path.isAbsolute(source.receiptFile) || path.resolve(source.receiptFile) !== source.receiptFile ||
-      typeof source?.commit !== "string" || !source.commit || source.commit.length > 128 || /[\r\n\0]/.test(source.commit)) {
+      typeof source?.commit !== "string" || !source.commit || source.commit.length > 128 || hasControlChar(source.commit)) {
     throw new Error("Windows JIT native TableGen admission is incomplete");
   }
   const rows = [
@@ -77,7 +78,7 @@ function windowsJitNativeToolInputs(nativeTools) {
     { file: files.clangTableGen, sha256: hashes.clangTableGenSha256, label: "clang-tblgen" },
     { file: files.llvmTableGen, sha256: hashes.llvmTableGenSha256, label: "llvm-tblgen" },
   ];
-  if (rows.some(row => !/^[a-f0-9]{64}$/.test(row.sha256 || "") || /[\r\n\0]/.test(row.file)) ||
+  if (rows.some(row => !isSha256(row.sha256) || hasControlChar(row.file)) ||
       new Set(rows.map(row => row.file)).size !== rows.length || !/^[a-f0-9]{40,64}$/.test(source.commit)) {
     throw new Error("Windows JIT native TableGen inputs are not completely pinned");
   }
@@ -107,7 +108,7 @@ function validateWindowsJitDescriptorInputs(descriptor, expected) {
  * @param {NodeJS.ProcessEnv} [environment] @param {NodeJS.Platform} [platform] @param {string} [architecture] @param {number} [nowMs] */
 function windowsJitCiJobPlan(stage, configPath, configSha256, environment = process.env, platform = process.platform,
   architecture = process.arch, nowMs = Date.now()) {
-  const validConfigPin = stage === "configure" ? configSha256 === undefined || configSha256 === "" : /^[a-f0-9]{64}$/.test(configSha256 || "");
+  const validConfigPin = stage === "configure" ? configSha256 === undefined || configSha256 === "" : isSha256(configSha256);
   if (!phases.includes(stage) || platform !== "linux" || architecture !== "x64" || !validConfigPin ||
       environment["MOM_AOT_BUILD_ONLY"] !== "1" || environment["MOM_BUILD_JOBS"] !== ciJob.ciBuildJobs(environment)) {
     throw new Error("Windows source-JIT CI needs a maintained phase, Linux x64, build-only mode, and a valid job count");
@@ -148,7 +149,7 @@ function windowsJitCiJobPlan(stage, configPath, configSha256, environment = proc
       environment["MOM_NATIVE_WINDOWS_JIT_DESCRIPTOR_FILE"] !== descriptor || environment["MOM_NATIVE_WINDOWS_JIT_WINDOWS_SDK_ROOT"] !== windowsSdk ||
       stage === "configure" && (environment["MOM_NATIVE_WINDOWS_JIT_STATE_PREVIOUS_PHASE"] || environment["MOM_NATIVE_WINDOWS_JIT_STATE_BUNDLE_SHA256"]) ||
       stage !== "configure" && (environment["MOM_NATIVE_WINDOWS_JIT_STATE_PREVIOUS_PHASE"] !== previousPhase ||
-        !/^[a-f0-9]{64}$/.test(environment["MOM_NATIVE_WINDOWS_JIT_STATE_BUNDLE_SHA256"] || ""))) {
+        !isSha256(environment["MOM_NATIVE_WINDOWS_JIT_STATE_BUNDLE_SHA256"]))) {
     throw new Error("Windows source-JIT paths or immediately preceding state do not match this run");
   }
   const pins = {
@@ -166,7 +167,7 @@ function windowsJitCiJobPlan(stage, configPath, configSha256, environment = proc
     state: environment["MOM_NATIVE_WINDOWS_JIT_STATE_BUNDLE_SHA256"] || "",
   };
   if ([ pins.source, pins.dpcpp, pins.dpcppManifest, pins.tools, pins.toolsHandoff, pins.hermes, pins.hermesHandoff, pins.resources, pins.descriptor,
-    ...pins.windowsSdk, ...(previousPhase ? [ pins.state ] : []) ].some(hash => !/^[a-f0-9]{64}$/.test(hash))) {
+    ...pins.windowsSdk, ...(previousPhase ? [ pins.state ] : []) ].some(hash => !isSha256(hash))) {
     throw new Error("Windows source-JIT CI is missing an external source, SDK, resource or state pin");
   }
   const outputFiles = [ environment["GITHUB_OUTPUT"] || "", environment["GITHUB_STEP_SUMMARY"] || "" ],
@@ -226,7 +227,7 @@ function composeWindowsJitConfig(plan, admitted) {
       admitted.toolchainResult.inputs[admitted.nativeJitTools.files.clangTableGen] !== admitted.nativeJitTools.hashes.clangTableGenSha256 ||
       admitted.toolchainResult.inputs[admitted.nativeJitTools.files.llvmTableGen] !== admitted.nativeJitTools.hashes.llvmTableGenSha256 ||
       !path.isAbsolute(compiler) || toolchainInputs.length > 16384 ||
-      entries.some(([ file, sha256 ]) => !path.isAbsolute(file) || !/^[a-f0-9]{64}$/.test(sha256 || ""))) {
+      entries.some(([ file, sha256 ]) => !path.isAbsolute(file) || !isSha256(sha256))) {
     throw new Error("Windows JIT config can only be composed from admitted same-run inputs");
   }
   return jitSdkConfig({ version: 1, target: "windows", sources: admitted.linux.compilerPreparedReceipt,
@@ -256,9 +257,10 @@ function ensureConfigParent(file, runnerTemp) {
 function writeWindowsJitConfig(plan, config) {
   if (plan.stage !== "configure" || fs.existsSync(plan.config)) { throw new Error("Windows JIT config output is not fresh"); }
   ensureConfigParent(plan.config, plan.runnerTemp);
-  const text = JSON.stringify(config, null, 2) + "\n";
-  if (Buffer.byteLength(text) > maxConfigBytes) { throw new Error("Generated Windows JIT config exceeds bounds"); }
-  fs.writeFileSync(plan.config, text, { flag: "wx", mode: 0o600 });
+  if (Buffer.byteLength(JSON.stringify(config, null, 2) + "\n") > maxConfigBytes) {
+    throw new Error("Generated Windows JIT config exceeds bounds");
+  }
+  writeJsonExclusive(plan.config, config, 0o600);
   const pin = stableFile(plan.config, "", maxConfigBytes, "Generated Windows JIT configuration"), value = readBuildJson(plan.config);
   if (!isDeepStrictEqual(value, config) || stableFile(plan.config, pin.sha256, maxConfigBytes, "Generated Windows JIT configuration").bytes !== pin.bytes) {
     throw new Error("Generated Windows JIT config changed while writing");
@@ -376,7 +378,7 @@ function invokeBuilder(plan, args) {
 function phaseReceipt(file, stage) {
   const before = stableFile(file, "", 64 << 20, "Original Windows JIT phase receipt");
   const receipt = readBuildJson(file);
-  if (receipt.stage !== stage || receipt.buildOnly !== true || !receipt.outputs || typeof receipt.outputs !== "object" ||
+  if (receipt.stage !== stage || receipt.buildOnly !== true || !isRecord(receipt.outputs) ||
       stableFile(file, before.sha256, 64 << 20, "Original Windows JIT phase receipt").bytes !== before.bytes) {
     throw new Error("Original Windows JIT phase receipt does not bind the selected phase");
   }
@@ -425,16 +427,15 @@ function runWindowsJitCiJob(stage, configPath, configSha256, environment = proce
   }
   const runRecord = path.join(plan.root, "ci-run-deadline.json"), jobRecord = path.join(plan.root, `ci-job-deadline-${plan.jobId}.json`);
   if (stage === "configure") {
-    fs.writeFileSync(runRecord, JSON.stringify({ version: 1, runDeadlineEpoch: plan.runDeadlineEpoch }) + "\n", { flag: "wx", mode: 0o444 });
+    writeJsonExclusive(runRecord, { version: 1, runDeadlineEpoch: plan.runDeadlineEpoch }, 0o444);
   } else {
     const saved = readBuildJson(runRecord);
     if (saved.version !== 1 || saved.runDeadlineEpoch !== plan.runDeadlineEpoch) {
       throw new Error("Windows JIT phase attempted to replace the original immutable run deadline");
     }
   }
-  fs.writeFileSync(jobRecord, JSON.stringify({ version: 1, job: plan.jobId,
-    deadlineEpoch: plan.jobDeadlineEpoch, runDeadlineEpoch: plan.runDeadlineEpoch }) + "\n",
-  { flag: "wx", mode: 0o444 });
+  writeJsonExclusive(jobRecord, { version: 1, job: plan.jobId,
+    deadlineEpoch: plan.jobDeadlineEpoch, runDeadlineEpoch: plan.runDeadlineEpoch }, 0o444);
   const admitted = admitInputs(plan, configValue);
   if (stage === "configure") {
     const generated = writeWindowsJitConfig(plan, admitted.config);
@@ -442,7 +443,7 @@ function runWindowsJitCiJob(stage, configPath, configSha256, environment = proce
   }
   if (!configPin) { throw new Error("Windows JIT config was not pinned before running the original builder"); }
   ciWindowsLlvm.windowsNativeLlvmCiDeadlineBudget(plan.jobDeadlineEpoch, stage === "configure" ? "configure" : "build", Date.now(), plan.runDeadlineEpoch);
-  if (envFile) { fs.appendFileSync(envFile, `MOM_NATIVE_WINDOWS_JIT_RUN_DEADLINE_EPOCH=${plan.runDeadlineEpoch}\n`, "utf8"); }
+  if (envFile) { appendWorkflowEnv(environment, { MOM_NATIVE_WINDOWS_JIT_RUN_DEADLINE_EPOCH: plan.runDeadlineEpoch }); }
   invokeBuilder(plan, [ stage ]);
   const before = readBuildJson(path.join(plan.output, "before.json"));
   if (JSON.stringify(before.config) !== JSON.stringify(admitted.config)) { throw new Error("Original JIT builder changed the externally pinned config"); }
@@ -456,8 +457,8 @@ function runWindowsJitCiJob(stage, configPath, configSha256, environment = proce
     windows_jit_state_bundle_sha256: archived.sha256, windows_jit_config_sha256: configPin.sha256,
     windows_jit_build_only: "true", windows_jit_executed: "false", windows_jit_publication_qualified: "false" };
   ciWindowsLlvm.windowsNativeLlvmCiDeadlineBudget(plan.jobDeadlineEpoch, "outputs", Date.now(), plan.runDeadlineEpoch);
-  const outputFile = environment["GITHUB_OUTPUT"] || "", summaryFile = environment["GITHUB_STEP_SUMMARY"] || "";
-  fs.appendFileSync(outputFile, Object.entries(values).map(([ key, value ]) => `${key}=${value}`).join("\n") + "\n", "utf8");
+  const summaryFile = environment["GITHUB_STEP_SUMMARY"] || "";
+  appendWorkflowOutputs(environment, values);
   fs.appendFileSync(summaryFile, `### Windows source JIT ${stage}\n- Original builder phase receipt SHA-256: ${fileHash(receiptPath)}.\n- Build-only; not executed or publication-qualified.\n`, "utf8");
   return { ...values, receiptSha256: fileHash(receiptPath), stateBytes: archived.bytes, phase: receipt.stage };
 }

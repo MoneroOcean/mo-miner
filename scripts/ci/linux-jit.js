@@ -29,9 +29,13 @@ function runLinuxJitChain(environment = process.env) {
     chain.resetWorkRoots(context, [ proof ]);
     previous = produced;
   }
+  const bundleBytes = proofOutputs["bundle_bytes"] || "";
+  if (!/^[1-9][0-9]*$/.test(bundleBytes) || !Number.isSafeInteger(Number(bundleBytes))) {
+    throw new Error("Chained CI phase did not report positive integer bundle_bytes");
+  }
   chain.writeWorkflowOutputs(environment, { proof_sha256: chain.requiredOutput(proofOutputs, "proof_sha256"),
     result_sha256: chain.requiredOutput(proofOutputs, "result_sha256"), bundle_sha256: chain.requiredOutput(proofOutputs, "bundle_sha256"),
-    bundle_bytes: String(Number(proofOutputs["bundle_bytes"] || "")) });
+    bundle_bytes: bundleBytes });
 }
 
 module.exports = { phases };

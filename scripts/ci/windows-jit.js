@@ -5,8 +5,8 @@
 // restores the pinned predecessor state. Phase deadlines never outlive the merged job.
 const fs = require("node:fs"), path = require("node:path"), chain = require("./chain");
 const ciTar = require("../native-ci-tar"),
-  ciWindowsLlvm = require("../native-ci-windows-llvm"), { fileHash } = require("../build-source-inputs");
-const { ciSuffix, runNativeCiCli } = require("../native-ci-job");
+  ciWindowsLlvm = require("../native-ci-windows-llvm"), { fileHash, writeJsonExclusive } = require("../build-source-inputs");
+const { ciSuffix, runNativeCiCli, appendWorkflowEnv, canonicalRunnerTemp } = require("../native-ci-job");
 const { linuxLlvmToolHandoffInputs } = require("../native-linux-llvm-tools");
 const { windowsControllerHandoffInputs } = require("../native-windows-controller-handoff");
 
@@ -39,7 +39,7 @@ function extractHandoff(archive, name, temp, maxExpanded) {
 /** Compose the Windows host SDK and original LLVM descriptor; returns the environment the JIT phase reads.
  * @param {NodeJS.ProcessEnv} env */
 function composeWindowsJitInputs(env) {
-  const suffix = ciSuffix(env), temp = fs.realpathSync(env["RUNNER_TEMP"] || ""),
+  const suffix = ciSuffix(env), temp = canonicalRunnerTemp(env, "Windows JIT composition"),
     sdkRoot = ciWindowsLlvm.windowsHostSdkPaths(temp, suffix).sdkOutput,
     toolName = `native-linux-llvm-tools-${suffix}`, hermesName = `native-windows-controller-hermes-${suffix}`,
     toolArchive = path.join(temp, "incoming", `${toolName}.tar`), hermesArchive = path.join(temp, "incoming", `${hermesName}.tar`),
@@ -65,8 +65,7 @@ function composeWindowsJitInputs(env) {
     tools: { clangCl: { path: intelRoot + "/bin/icx-cl", sha256: fileHash(intelRoot + "/bin/icx-cl") },
       lldLink: { path: tools.lldLink, sha256: fileHash(tools.lldLink), linkTarget: "lld" },
       llvmNm: { path: tools.llvmNm, sha256: fileHash(tools.llvmNm) }, clangResourceInclude: intelRoot + "/lib/clang/23/include" }};
-  if (fs.existsSync(inputFile)) { throw new Error("Descriptor composer input is not fresh"); }
-  fs.writeFileSync(inputFile, JSON.stringify(input) + "\n", { flag: "wx", mode: 0o600 });
+  writeJsonExclusive(inputFile, input, 0o600);
   const produced = ciWindowsLlvm.buildWindowsNativeLlvmDescriptorCi([ inputFile, fileHash(inputFile) ], process.env);
   if (produced["windows_llvm_descriptor_path"] !== descriptorState.descriptorOutput ||
       produced["windows_llvm_descriptor_provenance_path"] !== descriptorState.provenanceOutput) {
@@ -133,8 +132,8 @@ if (require.main === module) {
     if (command === "chain") {
       runWindowsJitChain();
     } else {
-      const exports = composeWindowsJitInputs(process.env);
-      fs.appendFileSync(process.env["GITHUB_ENV"] || "", Object.entries(exports).map(([ key, value ]) => `${key}=${value}`).join("\n") + "\n");
+      const envValues = composeWindowsJitInputs(process.env);
+      appendWorkflowEnv(process.env, envValues);
     }
   });
 }

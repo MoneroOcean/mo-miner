@@ -5,7 +5,7 @@
 // lists name files with "@" standing for MOM_NATIVE_CI_SUFFIX, the suffix every producer embeds.
 // Also owns the deadline and bounded-runner helpers the job scripts share.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const { ciSuffix, ciScopedEntries, runNativeCiCli } = require("../native-ci-job");
+const { appendWorkflowEnv, appendWorkflowOutputs, boundedStepMs, ciSuffix, ciScopedEntries, runNativeCiCli } = require("../native-ci-job");
 
 /** Environment name suffix -> /tmp/mom-native-<stem>-<suffix>. */
 const roots = Object.freeze({
@@ -83,16 +83,6 @@ function ciDeadline(environment, nowMs = Date.now()) {
   return Number(value);
 }
 
-/** Milliseconds one child step may run: its own cap, shortened so `reserveMs` (final reporting,
- * cleanup or later phases) still fits before `endMs`. A step with under one second left is refused
- * with `message` rather than started with a timeout it cannot meet.
- * @param {number} endMs @param {number} capMs @param {number} reserveMs @param {string} message */
-function boundedStepMs(endMs, capMs, reserveMs, message) {
-  const ms = Math.min(capMs, endMs - Date.now() - reserveMs);
-  if (!Number.isSafeInteger(endMs) || !Number.isSafeInteger(ms) || ms < 1000) { throw new Error(message); }
-  return ms;
-}
-
 /** Run one repository Node script inside the memory-scoped CI wrapper under GNU timeout (TERM, then
  * KILL five seconds later). The outer spawn timeout only backs up a wedged wrapper.
  * @param {string} script @param {string[]} args @param {number} timeoutMs from boundedStepMs @param {string} label */
@@ -126,9 +116,8 @@ function prepareJob(environment, temp = "/tmp") {
     outputs[`upload_${index + 1}`] = row.path;
     outputs[`upload_${index + 1}_name`] = row.name;
   });
-  fs.appendFileSync(envFile, Object.entries(values).map(([ key, value ]) => key + "=" + value).join("\n") + "\n",
-    "utf8");
-  fs.appendFileSync(outputFile, Object.entries(outputs).map(([ key, value ]) => key + "=" + value).join("\n") + "\n", "utf8");
+  appendWorkflowEnv(environment, values);
+  appendWorkflowOutputs(environment, outputs);
   return { values, outputs };
 }
 

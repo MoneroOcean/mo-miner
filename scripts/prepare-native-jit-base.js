@@ -3,7 +3,8 @@
 // Build-only SYCL JIT resource base producer. Use upstream CMake install metadata for source headers, the stamped SDK
 // only for its pinned device-library files, and keep admission in prepare-native-sycl-jit-resources.js.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const { hasExactBuildFields, containsBuildPath, fileHash, readBuildText, buildFileInputs, sourceInputs, verifySourceInputs } = require("./build-source-inputs");
+const { hasExactBuildFields, containsBuildPath, fileHash, readBuildText, buildFileInputs, sourceInputs, verifySourceInputs,
+  isSha256, writeJsonExclusive } = require("./build-source-inputs");
 const { verifyPreparedSdkSources } = require("./prepare-native-sdk-sources");
 const { sdkIdentity, pins } = require("./native-dpcpp-pins");
 const { jitSdkPlan } = require("./native-jit-sdk");
@@ -147,8 +148,9 @@ function verifyBitcode(file, expected, label) {
  * @param {string} root @param {{source: string, virtual: string, sha256: string}} required @param {string} label
  * @returns {{file: string, sha256: string}} */
 function pinnedBitcodeInput(root, required, label) {
-  if (!hasExactBuildFields(required, [ "sha256", "source", "virtual" ]) ||
-      !/^[a-f0-9]{64}$/.test(required.sha256 || "")) { throw new Error(label + " pin is malformed"); }
+  if (!hasExactBuildFields(required, [ "sha256", "source", "virtual" ]) || !isSha256(required.sha256)) {
+    throw new Error(label + " pin is malformed");
+  }
   const selectedRoot = inputDirectory(root, label + " root"), source = relativeName(required.source, label + " source"),
     virtual = relativeName(required.virtual, label + " virtual path");
   const file = inputFile(path.join(selectedRoot, ...source.split("/")), selectedRoot, label);
@@ -414,8 +416,7 @@ function prepareNativeJitBase(options, environment = process.env, dependencies =
       fs.copyFileSync(file, destination, fs.constants.COPYFILE_EXCL); fs.chmodSync(destination, 0o644);
     }
     const manifest = baseManifest(base), manifestFile = path.join(staging, "base-manifest.json");
-    const manifestText = JSON.stringify(manifest, null, 2) + "\n";
-    fs.writeFileSync(manifestFile, manifestText, { flag: "wx" });
+    writeJsonExclusive(manifestFile, manifest);
     for (const { row } of [ ...dpcppRequired, { row: REQUIRED.libdevice, file: cudaFile }]) {
       const entry = manifest.files.find(file => file.virtual === row.virtual);
       if (!entry || entry.sha256 !== row.sha256) { throw new Error("Required pinned bitcode is absent from generated base manifest"); }
@@ -460,7 +461,7 @@ function prepareNativeJitBase(options, environment = process.env, dependencies =
         libsycldeviceInstallSha256: fileHash(deviceScript), libsycldeviceFiles: deviceFiles.map(item => item.virtual).sort() },
       inputs: currentInputs, recipe: sourceRecipe, required: REQUIRED, buildOnly: true, compiled: false, executed: false,
       publicationQualified: false, scope: "Pinned, build-only SYCL JIT resource base staging. No compiler SDK qualification, device execution, GPU or publication claim." };
-    fs.writeFileSync(path.join(staging, "result.json"), JSON.stringify(result, null, 2) + "\n", { flag: "wx" });
+    writeJsonExclusive(path.join(staging, "result.json"), result);
     if (fs.lstatSync(outputPath, { throwIfNoEntry: false })) {
       throw new Error("JIT base output appeared during staging");
     }

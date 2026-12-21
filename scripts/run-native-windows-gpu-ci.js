@@ -9,7 +9,8 @@ const ciJob = require("./native-ci-job"),
   ciTar = require("./native-ci-tar"),
   ciWindowsGpu = require("./native-ci-windows-gpu"),
   ciWindowsLlvm = require("./native-ci-windows-llvm"),
-  dpcppInputs = require("./native-dpcpp-cuda-inputs"), { readBuildJson, readBuildJsonSnapshot } = require("./build-source-inputs");
+  dpcppInputs = require("./native-dpcpp-cuda-inputs"),
+  { hasControlChar, isSha256, readBuildJson, readBuildJsonSnapshot, writeJsonExclusive } = require("./build-source-inputs");
 const { sdkComponents } = require("./prepare-native-sdk-sources");
 const { boundedStepMs } = require("./ci/job");
 const { linuxLlvmToolHandoffInputs, linuxLlvmAcppFrontendInputs } = require("./native-linux-llvm-tools");
@@ -65,12 +66,12 @@ function windowsGpuCiJobPlan(profile) {
       ...(profile === "acpp-hip" ? [ "HIP_HEADERS_BUNDLE", "HIP_HEADERS_HANDOFF" ] : []),
       ...(acppSource ? [ "ACPP_SOURCE_BUNDLE", "ACPP_SDK_BUNDLE", "FRONTEND_BUNDLE", "FRONTEND_HANDOFF" ] : []) ],
     pins = Object.fromEntries(pinNames.map(name => [ name, environment["MOM_NATIVE_WINDOWS_GPU_" + name + "_SHA256"] || "" ]));
-  if (Object.values(pins).some(pin => !/^[a-f0-9]{64}$/.test(pin))) {
+  if (Object.values(pins).some(pin => !isSha256(pin))) {
     throw new Error("Windows GPU CI requires every selected input's external same-run SHA-256 pin");
   }
   const imagesPin = environment["MOM_NATIVE_WINDOWS_GPU_IMAGES_BUNDLE_SHA256"] || "";
   const needsImages = profile === "dpcpp" || profile === "acpp-cuda";
-  if (needsImages ? !/^[a-f0-9]{64}$/.test(imagesPin) : imagesPin !== "") {
+  if (needsImages ? !isSha256(imagesPin) : imagesPin !== "") {
     throw new Error("Only the DPC++ CUDA or ACPP CUDA factories require an external image-bundle SHA-256");
   }
   const acppPinNames = [ "ACPP_SOURCE_BUNDLE", "ACPP_SDK_BUNDLE", "FRONTEND_BUNDLE", "FRONTEND_HANDOFF" ],
@@ -121,7 +122,7 @@ function windowsGpuCiJobPreflight(profile) {
     throw new Error("Windows GPU CI requires fresh canonical input/output roots");
   }
   const reportIds = reports.map(file => {
-    if (!path.isAbsolute(file) || /[\r\n\0]/.test(file)) { throw new Error("Windows GPU workflow reports must be canonical empty files"); }
+    if (!path.isAbsolute(file) || hasControlChar(file)) { throw new Error("Windows GPU workflow reports must be canonical empty files"); }
     const stat = fs.lstatSync(file);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size !== 0 || fs.realpathSync(file) !== file ||
         fresh.some(root => file === root || file.startsWith(root + path.sep))) {
@@ -155,7 +156,7 @@ function windowsGpuHostSdkPins(root, producer) {
   const { value: result } = readBuildJsonSnapshot(resultFile, undefined,
     { sha256: producer.sdk_receipt_sha256, message: "Windows GPU SDK receipt changed after its producer" });
   if (result.descriptor?.sha256 !== producer.descriptor_sha256 || result.provenance?.sha256 !== producer.files_provenance_sha256 ||
-      !/^[a-f0-9]{64}$/.test(result.overlay?.sha256 || "")) {
+      !isSha256(result.overlay?.sha256)) {
     throw new Error("Windows GPU SDK metadata differs from its producer pins");
   }
   return { resultSha256: producer.sdk_receipt_sha256, descriptorSha256: producer.descriptor_sha256,
@@ -165,7 +166,7 @@ function windowsGpuHostSdkPins(root, producer) {
 /** A same-run DPC++ producer must have consumed this exact source artifact, not another tar.
  * @param {string} file @param {string} manifestSha256 @param {string} sourceSha256 */
 function windowsGpuDpcppManifest(file, manifestSha256, sourceSha256) {
-  if (![ manifestSha256, sourceSha256 ].every(pin => /^[a-f0-9]{64}$/.test(pin))) {
+  if (![ manifestSha256, sourceSha256 ].every(isSha256)) {
     throw new Error("DPC++ input manifest differs from its external pin");
   }
   const { value: manifest } = readBuildJsonSnapshot(file, undefined,
@@ -224,7 +225,7 @@ function runWindowsGpuCiJob(profile) {
 
   const rawRoots = readBuildJson(linux.rootsFile), sourceRoots = Object.fromEntries(Object.keys(sdkComponents("windows"))
       .map(name => [ name, rawRoots[name] ])), windowsSources = path.join(linux.prepared, "windows");
-  fs.writeFileSync(plan.windowsRootsFile, JSON.stringify(sourceRoots) + "\n", { flag: "wx", mode: 0o444 });
+  writeJsonExclusive(plan.windowsRootsFile, sourceRoots, 0o444);
   // GNU timeout owns a process group, so deadline expiry also terminates Git/patch children.
   const prepareMs = remaining(plan, 10 * 60 * 1000, factoryReserveMs), prepared = spawnSync("/usr/bin/timeout",
     [ "--signal=TERM", "--kill-after=5s", Math.floor(prepareMs / 1000) + "s", process.execPath,

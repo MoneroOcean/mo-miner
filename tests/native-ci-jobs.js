@@ -8,6 +8,7 @@ const { describe, test } = require("node:test");
 const job = require("../scripts/ci/job");
 const chain = require("../scripts/ci/chain");
 const { cacheKey } = require("../scripts/ci/cache");
+const { appendWorkflowOutputs, appendWorkflowEnv, boundedStepMs, canonicalRunnerTemp } = require("../scripts/native-ci-job");
 const { reuseCachedLinuxLlvm } = require("../scripts/native-ci-linux-llvm");
 const { tempDir } = require("./common/temp-dir");
 
@@ -136,5 +137,63 @@ describe("Workflow stage deadlines", () => {
       const set = new RegExp(`\\b${name}=`).test(workflowText) || new RegExp(`\\b${name}:`).test(wrappers);
       assert.ok(set, `${name} is read by a CI script but no workflow sets it and no CI wrapper derives it`);
     }
+  });
+});
+
+describe("Shared CI workflow file, runner temp, and timeout helpers", { skip: process.platform !== "linux" }, () => {
+  test("appendWorkflowOutputs and appendWorkflowEnv validate paths, links, keys, and single-line values", t => {
+    const { root, files, environment } = workspace(t);
+    appendWorkflowOutputs(environment, { bundle_sha256: "a".repeat(64), status: "ok" });
+    appendWorkflowEnv(environment, { MOM_TEST_FLAG: "enabled", MOM_RUN_ID: "42" });
+    assert.equal(fs.readFileSync(files.GITHUB_OUTPUT, "utf8"), `bundle_sha256=${"a".repeat(64)}\nstatus=ok\n`);
+    assert.equal(fs.readFileSync(files.GITHUB_ENV, "utf8"), "MOM_TEST_FLAG=enabled\nMOM_RUN_ID=42\n");
+
+    assert.throws(() => appendWorkflowOutputs(environment, {}), /existing regular GITHUB_OUTPUT/);
+    assert.throws(() => appendWorkflowOutputs(environment, { BAD_KEY: "1" }), /existing regular GITHUB_OUTPUT/);
+    assert.throws(() => appendWorkflowEnv(environment, { bad_key: "1" }), /existing regular GITHUB_ENV/);
+    for (const badValue of [ "a\nb", "a\rb", "a\0b" ]) {
+      assert.throws(() => appendWorkflowOutputs(environment, { out_key: badValue }), /single-line values/);
+    }
+    assert.throws(() => appendWorkflowOutputs({ GITHUB_OUTPUT: "relative-output" }, { out_key: "1" }), /existing regular GITHUB_OUTPUT/);
+    assert.throws(() => appendWorkflowOutputs({ GITHUB_OUTPUT: path.join(root, "missing") }, { out_key: "1" }), /existing regular GITHUB_OUTPUT/);
+    assert.throws(() => appendWorkflowOutputs({ GITHUB_OUTPUT: root }, { out_key: "1" }), /existing regular GITHUB_OUTPUT/);
+
+    const linked = path.join(root, "linked-output"), hard = path.join(root, "hard-env");
+    fs.symlinkSync(files.GITHUB_OUTPUT, linked);
+    fs.linkSync(files.GITHUB_ENV, hard);
+    assert.throws(() => appendWorkflowOutputs({ GITHUB_OUTPUT: linked }, { out_key: "1" }), /existing regular GITHUB_OUTPUT/);
+    assert.throws(() => appendWorkflowEnv({ GITHUB_ENV: hard }, { MOM_X: "1" }), /existing regular GITHUB_ENV/);
+  });
+
+  test("appendWorkflowFile rejects a symlink swap between lstat and open/fstat", t => {
+    const { root, files } = workspace(t), decoy = path.join(root, "decoy"), swapped = path.join(root, "swapped-output");
+    fs.writeFileSync(decoy, "decoy\n");
+    fs.writeFileSync(swapped, "");
+    const open = fs.openSync;
+    fs.openSync = /** @type {typeof fs.openSync} */ ((...args) => {
+      if (args[0] === swapped) {
+        fs.unlinkSync(swapped);
+        fs.symlinkSync(decoy, swapped);
+      }
+      return Reflect.apply(open, fs, args);
+    });
+    try {
+      assert.throws(() => appendWorkflowOutputs({ GITHUB_OUTPUT: swapped }, { out_key: "1" }), /ELOOP|changed before append/);
+    } finally { fs.openSync = open; }
+    assert.equal(fs.readFileSync(files.GITHUB_OUTPUT, "utf8"), "");
+    assert.equal(fs.readFileSync(decoy, "utf8"), "decoy\n");
+  });
+
+  test("canonicalRunnerTemp and boundedStepMs reject invalid directories and exhausted budgets", t => {
+    const { root, files } = workspace(t), alias = path.join(root, "temp-alias");
+    fs.symlinkSync(root, alias, "dir");
+    assert.equal(canonicalRunnerTemp({ RUNNER_TEMP: root }), root);
+    for (const bad of [ "", "relative-temp", path.join(root, "missing"), files.GITHUB_OUTPUT, alias ]) {
+      assert.throws(() => canonicalRunnerTemp({ RUNNER_TEMP: bad }, "Fixture CI"), /Fixture CI needs a canonical RUNNER_TEMP/);
+    }
+    assert.equal(boundedStepMs(100_000, 30_000, 5_000, "Expired", 50_000), 30_000);
+    assert.equal(boundedStepMs(100_000, 60_000, 5_000, "Expired", 80_000), 15_000);
+    assert.throws(() => boundedStepMs(100_000, 60_000, 5_000, "Expired", 94_500), /Expired/);
+    assert.throws(() => boundedStepMs(NaN, 60_000, 5_000, "Expired", 0), /Expired/);
   });
 });

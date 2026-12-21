@@ -4,8 +4,8 @@
 // of the GitHub run identity, so "Re-run failed jobs" and restored caches see the same absolute paths
 // and artifact names as the first attempt. Hosted runners start empty; a root left by an earlier job
 // on the same machine is rejected when the next job starts.
-const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process"), { createHash } = require("node:crypto");
-const { fileHash } = require("./build-source-inputs");
+const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
+const { fileHash, isSha256, sha256Text, writeJsonExclusive } = require("./build-source-inputs");
 const { packState, admitStateMembers } = require("./native-ci-tar");
 
 /** The work-root suffix the workflow exports (`ci`); test fixtures pass a unique value to stay isolated.
@@ -33,7 +33,7 @@ function writeApplicationBuildEvidence({ evidenceName, archive, evidence, handof
     if (fileHash(source) !== sha256 || fileHash(destination) !== sha256) { throw new Error("Application evidence copy changed: " + file); }
   }
   const file = path.join(evidenceRoot, "handoff.json");
-  fs.writeFileSync(file, JSON.stringify(handoff, null, 2) + "\n", { flag: "wx", mode: 0o444 });
+  writeJsonExclusive(file, handoff, 0o444);
   const digest = fileHash(file);
   packState(archive, "/tmp", [ evidenceName ], remainingMs());
   // Seal against the same member set and expansion bound that the packer and package job admit.
@@ -64,7 +64,17 @@ function releaseArtifactNames(env) {
 /** @param {NodeJS.ProcessEnv} env @param {string} name */
 function sha256Pin(env, name) {
   const value = env[name];
-  return value !== undefined && /^[a-f0-9]{64}$/.test(value) ? value : null;
+  return isSha256(value) ? value : null;
+}
+
+/** Verify RUNNER_TEMP is a canonical absolute directory. @param {NodeJS.ProcessEnv} env @param {string} [label] */
+function canonicalRunnerTemp(env, label = "Native CI job") {
+  const runnerTemp = env["RUNNER_TEMP"] || "";
+  const stat = path.isAbsolute(runnerTemp) ? fs.lstatSync(runnerTemp, { throwIfNoEntry: false }) : undefined;
+  if (!stat?.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(runnerTemp) !== runnerTemp) {
+    throw new Error(label + " needs a canonical RUNNER_TEMP");
+  }
+  return runnerTemp;
 }
 
 /** @param {NodeJS.ProcessEnv} env @param {string} name */
@@ -81,7 +91,7 @@ function admitReleaseFile(file, pin, maximum, label = file) {
   const stat = fs.lstatSync(file);
   const rejection = "Native release " + label + " differs from its bounded regular-file pin";
   if (!stat.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > maximum ||
-      fs.realpathSync(file) !== file || (pin !== null && (typeof pin !== "string" || !/^[a-f0-9]{64}$/.test(pin)))) {
+      fs.realpathSync(file) !== file || (pin !== null && !isSha256(pin))) {
     throw new Error(rejection);
   }
   const sha256 = fileHash(file);
@@ -127,21 +137,46 @@ function runNode(file, args, env, timeout = 50 * 60 * 1000) {
 }
 
 /** @param {string} value */
-function jsonHash(value) { return createHash("sha256").update(value).digest("hex"); }
+function jsonHash(value) { return sha256Text(value); }
 
-/** Append step outputs for every native CI job and scripts/ci step in one write. GITHUB_OUTPUT is
- * line-based `key=value`, so a value with a line break could forge another output; reject it
- * instead of using heredoc syntax. The runner creates the file before each step, so a missing,
- * relative or redirected path is a misconfigured caller, never a file to create.
+/** Append key=value records to a GitHub Actions workflow command file (GITHUB_OUTPUT or GITHUB_ENV)
+ * in one write. Rejects missing, relative, symlinked, hard-linked, or non-regular files and multiline
+ * or NUL values so line-based command files cannot be forged or redirected.
+ * @param {NodeJS.ProcessEnv} environment @param {Record<string, string>} values
+ * @param {"GITHUB_OUTPUT" | "GITHUB_ENV"} [envVar] @param {RegExp} [keyPattern] */
+function appendWorkflowFile(environment, values, envVar = "GITHUB_OUTPUT", keyPattern = /^[a-z][a-z0-9_]*$/) {
+  const output = environment[envVar],
+    stat = output && path.isAbsolute(output) ? fs.lstatSync(output, { throwIfNoEntry: false }) : undefined,
+    lines = Object.entries(values);
+  if (!output || !stat?.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || !lines.length ||
+      lines.some(([ key, value ]) => !keyPattern.test(key) || typeof value !== "string" || /[\r\n\0]/.test(value))) {
+    throw new Error(`Native CI workflow ${envVar} requires an existing regular ${envVar} file and one or more plain keys with single-line values`);
+  }
+  const fd = fs.openSync(output, fs.constants.O_WRONLY | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    const opened = fs.fstatSync(fd);
+    if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== stat.dev || opened.ino !== stat.ino) {
+      throw new Error(`Native CI workflow ${envVar} changed before append`);
+    }
+    const data = Buffer.from(lines.map(([ key, value ]) => key + "=" + value).join("\n") + "\n", "utf8");
+    for (let offset = 0; offset < data.length;) {
+      offset += fs.writeSync(fd, data, offset, data.length - offset, null);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Append step outputs for every native CI job and scripts/ci step in one write.
  * @param {NodeJS.ProcessEnv} environment @param {Record<string, string>} values */
 function appendWorkflowOutputs(environment, values) {
-  const output = environment["GITHUB_OUTPUT"], stat = output && path.isAbsolute(output) ? fs.lstatSync(output, { throwIfNoEntry: false }) : undefined,
-    lines = Object.entries(values);
-  if (!output || !stat?.isFile() || stat.isSymbolicLink() || !lines.length || lines.some(([ key, value ]) =>
-    !/^[a-z][a-z0-9_]*$/.test(key) || /[\r\n]/.test(value))) {
-    throw new Error("Native CI workflow outputs require an existing regular GITHUB_OUTPUT file and one or more plain keys with single-line values");
-  }
-  fs.appendFileSync(output, lines.map(([ key, value ]) => key + "=" + value).join("\n") + "\n", { encoding: "utf8" });
+  appendWorkflowFile(environment, values, "GITHUB_OUTPUT", /^[a-z][a-z0-9_]*$/);
+}
+
+/** Append environment variables to GITHUB_ENV in one validated write.
+ * @param {NodeJS.ProcessEnv} environment @param {Record<string, string>} values */
+function appendWorkflowEnv(environment, values) {
+  appendWorkflowFile(environment, values, "GITHUB_ENV", /^[A-Z_][A-Z0-9_]*$/);
 }
 
 /** Run one native CI CLI command, synchronous or asynchronous, with the workflow's stable error prefix. A numeric
@@ -166,21 +201,25 @@ function canonicalExecutable(file) {
   return selected;
 }
 
+/** Milliseconds one child step may run: its own cap, shortened so `reserveMs` still fits before `endMs`.
+ * @param {number} endMs @param {number} capMs @param {number} reserveMs @param {string} message @param {number} [nowMs] */
+function boundedStepMs(endMs, capMs, reserveMs, message, nowMs = Date.now()) {
+  const ms = Math.min(capMs, endMs - nowMs - reserveMs);
+  if (!Number.isSafeInteger(endMs) || !Number.isSafeInteger(ms) || ms < 1000) { throw new Error(message); }
+  return ms;
+}
+
 /** Convert the explicit job-start epoch to a bounded child timeout, optionally reserving
- * time for the remaining audit/package stages before the hosted job limit. This is
- * ci/job.js boundedStepMs plus the 60-minute bound and an injectable clock; it cannot
- * import that helper because ci/job.js depends on this module.
+ * time for the remaining audit/package stages before the hosted job limit.
  * @param {string} deadlineEpoch @param {number} maximumMs @param {number} [nowMs] @param {number} [reserveMs] */
 function ioOpenSslChildTimeout(deadlineEpoch, maximumMs, nowMs = Date.now(), reserveMs = 0) {
   if (!/^\d{10}$/.test(deadlineEpoch) || !Number.isSafeInteger(nowMs) || nowMs < 0 ||
       !Number.isSafeInteger(reserveMs) || reserveMs < 0) {
     throw new Error("Native I/O/OpenSSL CI needs a valid bounded job-start deadline");
   }
-  const remainingMs = Number(deadlineEpoch) * 1000 - nowMs;
-  if (remainingMs > 60 * 60 * 1000) { throw new Error("Native I/O/OpenSSL deadline exceeds the 60-minute job bound"); }
-  const timeout = Math.min(maximumMs, remainingMs - reserveMs);
-  if (!Number.isSafeInteger(timeout) || timeout < 1000) { throw new Error("Native I/O/OpenSSL deadline expired before the next child stage"); }
-  return timeout;
+  const endMs = Number(deadlineEpoch) * 1000;
+  if (endMs - nowMs > 60 * 60 * 1000) { throw new Error("Native I/O/OpenSSL deadline exceeds the 60-minute job bound"); }
+  return boundedStepMs(endMs, maximumMs, reserveMs, "Native I/O/OpenSSL deadline expired before the next child stage", nowMs);
 }
 
 /** Run an SDK producer in its own process group so a bounded timeout also contains compiler children.
@@ -205,5 +244,5 @@ function runNodeProcessGroup(script, args, environment, timeoutMs) {
 }
 
 module.exports = { ciSuffix, validCiSuffix, ciBuildJobs, ciScopedEntries, removeTree, runNode, runNodeProcessGroup, jsonHash,
-  appendWorkflowOutputs, runNativeCiCli, canonicalExecutable, ioOpenSslChildTimeout,
-  applicationBuildFiles, applicationBuildName, writeApplicationBuildEvidence, releaseArtifactNames, sha256Pin, runnerPath, admitReleaseFile };
+  appendWorkflowFile, appendWorkflowOutputs, appendWorkflowEnv, runNativeCiCli, canonicalExecutable, boundedStepMs, ioOpenSslChildTimeout,
+  canonicalRunnerTemp, applicationBuildFiles, applicationBuildName, writeApplicationBuildEvidence, releaseArtifactNames, sha256Pin, runnerPath, admitReleaseFile };

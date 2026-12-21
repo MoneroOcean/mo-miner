@@ -6,7 +6,8 @@
 // unchanged phase scripts therefore keep their fresh-root, pinned-archive and receipt admission.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { safeRelative } = require("../native-ci-tar");
-const { ciSuffix, ciScopedEntries, removeTree } = require("../native-ci-job");
+const { isSha256 } = require("../build-source-inputs");
+const { ciSuffix, ciScopedEntries, removeTree, appendWorkflowOutputs, canonicalRunnerTemp } = require("../native-ci-job");
 const { ciDeadline } = require("./job");
 
 const repo = path.resolve(__dirname, "../.."), phaseBudgetSeconds = 55 * 60, minimumPhaseSeconds = 2 * 60,
@@ -18,8 +19,7 @@ const repo = path.resolve(__dirname, "../.."), phaseBudgetSeconds = 55 * 60, min
 /** Validate the job suffix and deadline once and record pre-existing work-root entries.
  * @param {NodeJS.ProcessEnv} [environment] @returns {ChainContext} */
 function chainContext(environment = process.env) {
-  const runnerTemp = environment["RUNNER_TEMP"] || "";
-  if (!path.isAbsolute(runnerTemp) || fs.realpathSync(runnerTemp) !== runnerTemp) { throw new Error("Chained CI job needs a canonical RUNNER_TEMP"); }
+  const runnerTemp = canonicalRunnerTemp(environment, "Chained CI job");
   const deadlineEpoch = ciDeadline(environment);
   const suffix = ciSuffix(environment), incoming = path.join(runnerTemp, "incoming"), reports = path.join(runnerTemp, "chain-reports");
   fs.mkdirSync(incoming, { recursive: true, mode: 0o700 });
@@ -107,13 +107,13 @@ function resetWorkRoots(context, keep = []) {
 
 /** Publish the final machine outputs of the merged job. @param {NodeJS.ProcessEnv} environment @param {Record<string, string>} values */
 function writeWorkflowOutputs(environment, values) {
-  const file = environment["GITHUB_OUTPUT"] || "";
-  if (!path.isAbsolute(file)) { throw new Error("Chained CI job needs GITHUB_OUTPUT"); }
-  const lines = Object.entries(values).map(([ key, value ]) => {
-    if (!/^[a-z][a-z0-9_]*$/.test(key) || !/^[A-Za-z0-9._/-]*$/.test(value)) { throw new Error("Chained CI output is malformed: " + key); }
-    return key + "=" + value;
-  });
-  fs.appendFileSync(file, lines.join("\n") + "\n", "utf8");
+  if (!path.isAbsolute(environment["GITHUB_OUTPUT"] || "")) { throw new Error("Chained CI job needs GITHUB_OUTPUT"); }
+  for (const [ key, value ] of Object.entries(values)) {
+    if (!/^[a-z][a-z0-9_]*$/.test(key) || !/^[A-Za-z0-9._/-]*$/.test(value)) {
+      throw new Error("Chained CI output is malformed: " + key);
+    }
+  }
+  appendWorkflowOutputs(environment, values);
 }
 
 /** @param {...string} parts */
@@ -122,7 +122,7 @@ function nodeScript(...parts) { return [ process.execPath, path.join(repo, ...pa
 /** @param {Record<string, string>} values @param {string} key */
 function requiredOutput(values, key) {
   const value = values[key] || "";
-  if (!/^[a-f0-9]{64}$/.test(value)) { throw new Error("Chained CI phase did not report " + key); }
+  if (!isSha256(value)) { throw new Error("Chained CI phase did not report " + key); }
   return value;
 }
 

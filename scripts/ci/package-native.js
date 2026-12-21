@@ -4,13 +4,13 @@
 // bundle and original build handoff, then package and audit through the existing release APIs.
 // The candidate is never executed and nothing is rebuilt.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const ci = require("../native-ci-tar"), { hasExactBuildFields, hasBuildDirectoryEntries, fileHash, readBuildJson } = require("../build-source-inputs");
-const { applicationBuildFiles, releaseArtifactNames, sha256Pin, runnerPath, admitReleaseFile,
+const ci = require("../native-ci-tar"), { canonicalBuildDirectory, fileHash, hasBuildDirectoryEntries, hasControlChar,
+  hasExactBuildFields, isRecord, isSha256, readBuildJson, writeJsonExclusive } = require("../build-source-inputs");
+const { appendWorkflowOutputs, applicationBuildFiles, releaseArtifactNames, sha256Pin, admitReleaseFile,
   canonicalExecutable: resolveCanonicalExecutable, runNativeCiCli } = require("../native-ci-job");
 const { auditNativeRelease } = require("../check-native-release"), { packageNativeRelease } = require("../package-native-release");
 const { checkNativeNoticeReview } = require("../check-native-notices");
 
-const hashPattern = /^[a-f0-9]{64}$/;
 const packedFiles = [ "entrypoint.json", "result.json", "pack.log", "integrity.log", "restore.log" ];
 
 /** @typedef {{version: number, notice: {bytes: number, sha256: string}, dependencies: unknown}} NoticeReview */
@@ -72,7 +72,7 @@ function preflightPackage(env, io) {
   }
   io.checkNativeNoticeReview();
   const cmake = resolveCmake(env);
-  fs.appendFileSync(runnerPath(env, "GITHUB_OUTPUT"), `path=${cmake}\n`);
+  appendWorkflowOutputs(env, { path: cmake });
   return cmake;
 }
 
@@ -80,7 +80,7 @@ function preflightPackage(env, io) {
  * @param {string | undefined} file @returns {file is string} */
 function canonicalExecutable(file) {
   // The canonical-path comparison below implies an absolute, normalized path.
-  if (!file || Array.from(file).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) { return false; }
+  if (!file || hasControlChar(file)) { return false; }
   try { return resolveCanonicalExecutable(file) === file; } catch { return false; }
 }
 
@@ -124,15 +124,14 @@ function packageNative(env, io) {
   }
   for (const directory of [ ...Object.values(inputDirs), incoming ]) {
     if (directory !== incoming && path.dirname(directory) !== inputRoot) { throw new Error("Native download directory escaped its bounded root"); }
-    const stat = fs.lstatSync(directory);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(directory) !== directory) { throw new Error("Native download root is not canonical"); }
+    canonicalBuildDirectory(directory, "Native download root");
   }
 
   const noticeReview = io.checkNativeNoticeReview(undefined, noticeBody),
     noticeManifestInfo = admitReleaseFile(noticeManifest, null, 2 << 20, "notice review manifest"),
     reviewedNoticeInfo = admitReleaseFile(noticeBody, noticeReview.notice?.sha256, 8 << 20, "reviewed third-party notices");
-  if (noticeReview.version !== 1 || !noticeReview.dependencies || typeof noticeReview.dependencies !== "object" ||
-      Array.isArray(noticeReview.dependencies) || noticeReview.notice?.bytes !== reviewedNoticeInfo.bytes) {
+  if (noticeReview.version !== 1 || !isRecord(noticeReview.dependencies) ||
+      noticeReview.notice?.bytes !== reviewedNoticeInfo.bytes) {
     throw new Error("Native notice review did not admit the tracked notice body and dependency snapshot");
   }
   const assertNoticeReviewStable = () => {
@@ -205,7 +204,7 @@ function packageNative(env, io) {
   }
   for (const stage of [ "pack", "integrity", "restore" ]) {
     const logPath = path.join(packedRoot, stage + ".log"), row = packing.logs[stage];
-    if (row?.path !== logPath || !hashPattern.test(row.sha256 || "")) { throw new Error("Packed receipt has an invalid " + stage + " log binding"); }
+    if (row?.path !== logPath || !isSha256(row.sha256)) { throw new Error("Packed receipt has an invalid " + stage + " log binding"); }
     admitReleaseFile(logPath, row.sha256, 8 << 20, stage + " log");
   }
   fs.mkdirSync(rawDirectory, { mode: 0o700 });
@@ -224,7 +223,7 @@ function packageNative(env, io) {
       fileHash(entrypoint) !== candidateEntryInfo.sha256) {
     throw new Error("Existing build-only audit did not admit the packed candidate and its original build chain");
   }
-  const version = JSON.parse(fs.readFileSync(path.join(workspace, "package.json"), "utf8")).version;
+  const version = readBuildJson(path.join(workspace, "package.json")).version;
   if (typeof version !== "string") { throw new Error("Workspace package.json has no release version"); }
   const archiveName = `mom-v${version}-${target === "win32" ? "win.zip" : "lin.tgz"}`,
     archivePath = path.join(outputRoot, archiveName), packageReceipt = path.join(outputRoot, "native-package.json");
@@ -255,10 +254,8 @@ function packageNative(env, io) {
   }
   fs.mkdirSync(metadataRoot, { mode: 0o700 });
   fs.copyFileSync(packageReceipt, path.join(metadataRoot, "native-package.json"), fs.constants.COPYFILE_EXCL);
-  fs.writeFileSync(path.join(metadataRoot, "build-audit.json"), JSON.stringify({ beforePackaging: preAudit, archive: postAudit }, null, 2) + "\n",
-    { flag: "wx", mode: 0o600 });
-  fs.writeFileSync(path.join(metadataRoot, "native-notice-review.json"), JSON.stringify(noticeReviewAudit, null, 2) + "\n",
-    { flag: "wx", mode: 0o600 });
+  writeJsonExclusive(path.join(metadataRoot, "build-audit.json"), { beforePackaging: preAudit, archive: postAudit }, 0o600);
+  writeJsonExclusive(path.join(metadataRoot, "native-notice-review.json"), noticeReviewAudit, 0o600);
   admitReleaseFile(path.join(metadataRoot, "native-notice-review.json"), null, 8 << 20, "notice review snapshot");
   if (admitReleaseFile(path.join(metadataRoot, "native-package.json"), packageInfo.sha256, 8 << 20, "copied package receipt").sha256 !== packageInfo.sha256) {
     throw new Error("Package receipt changed while retaining the audit metadata");
@@ -268,9 +265,11 @@ function packageNative(env, io) {
   if (!Number.isSafeInteger(metadataBundle?.bytes) || metadataBundle.bytes < 1 || metadataBundle.bytes > 16 << 20 ||
       metadataBundle.bytes !== metadataBundleInfo.bytes) { throw new Error("Native package metadata tar exceeds its bounded receipt-only size"); }
   io.ci.admitStateMembers(metadataTar, metadataName, [ "build-audit.json", "native-package.json", "native-notice-review.json" ], 16 << 20);
-  fs.appendFileSync(outputFile, `archive_artifact_name=native-${platform}-application-package-${suffix}\n` +
-    `archive_sha256=${packaged.archive.sha256}\narchive_file=${archivePath}\n` +
-    `metadata_artifact_name=${metadataName}.tar\nmetadata_file=${metadataTar}\n`);
+  appendWorkflowOutputs(env, {
+    archive_artifact_name: `native-${platform}-application-package-${suffix}`,
+    archive_sha256: packaged.archive.sha256, archive_file: archivePath,
+    metadata_artifact_name: `${metadataName}.tar`, metadata_file: metadataTar,
+  });
 }
 
 /** Run one workflow step: `preflight` before downloads, `package` after them. @param {string | undefined} command */

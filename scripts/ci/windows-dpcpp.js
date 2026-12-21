@@ -7,9 +7,9 @@ const ciSources = require("../native-ci-linux-sources"),
   ciTar = require("../native-ci-tar"),
   ciWindowsLlvm = require("../native-ci-windows-llvm"),
   dpcppInputs = require("../native-dpcpp-cuda-inputs");
-const { ciSuffix, runNativeCiCli } = require("../native-ci-job");
+const { appendWorkflowEnv, appendWorkflowOutputs, ciSuffix, runNativeCiCli } = require("../native-ci-job");
 const { ciDeadline, boundedStepMs, runBoundedNode } = require("./job");
-const { hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot } = require("../build-source-inputs");
+const { hasExactBuildFields, fileHash, isSha256, readBuildJson, readBuildJsonSnapshot, writeJsonExclusive } = require("../build-source-inputs");
 const { sdkComponents } = require("../prepare-native-sdk-sources");
 const { linuxLlvmToolHandoffInputs } = require("../native-linux-llvm-tools");
 const { windowsControllerHandoffInputs } = require("../native-windows-controller-handoff");
@@ -51,7 +51,7 @@ function requiredEnv(environment, name) {
 function readPins(environment) {
   const entries = Object.entries(pinNames).map(([ key, name ]) => {
     const pin = environment[pinPrefix + name] || "";
-    if (!/^[a-f0-9]{64}$/.test(pin)) { throw new Error("Missing or malformed external artifact/handoff SHA-256 pin"); }
+    if (!isSha256(pin)) { throw new Error("Missing or malformed external artifact/handoff SHA-256 pin"); }
     return [ key, pin ];
   });
   return /** @type {DpcppPins} */ (Object.fromEntries(entries));
@@ -147,7 +147,7 @@ function buildComponent() {
     throw new Error("Pinned Windows source roots are incomplete or the preparation output is not fresh");
   }
   const windowsRoots = Object.fromEntries(windowsNames.map(name => [ name, roots[name] ]));
-  fs.writeFileSync(rootsFile, JSON.stringify(windowsRoots) + "\n", { flag: "wx", mode: 0o444 });
+  writeJsonExclusive(rootsFile, windowsRoots, 0o444);
   runNode(deadline, "scripts/prepare-native-sdk-sources.js", [ "windows", rootsFile, preparedWindows ], 10 * 60 * 1000);
   const sourcesFile = path.join(preparedWindows, "sources.json"), hostState = ciWindowsLlvm.windowsHostSdkStatePaths(),
     hostProducer = ciWindowsLlvm.buildWindowsHostSdkSourcesCi(), hostPins = windowsGpuHostSdkPins(hostState.sdkOutput, hostProducer),
@@ -160,9 +160,9 @@ function buildComponent() {
         clangResourceInclude: path.join(intelRoot, "lib/clang/23/include") }}),
     config = composeWindowsApplicationConfig({ llvmDescriptor: llvmDescriptor.descriptor, io, hermes: windowsHermes,
       hermesAot: linuxHermes, tools: { shermaot: linuxHermes.artifacts["compiler"], llvmReadobj: path.join(tools.toolRoot, "llvm-readobj") }, allowedImports });
-  fs.writeFileSync(descriptorFile, JSON.stringify(config, null, 2) + "\n", { flag: "wx", mode: 0o444 });
-  fs.writeFileSync(toolsManifest, JSON.stringify({ version: 1, tools: { llvmAr: path.join(tools.toolRoot, "llvm-ar"),
-    llvmNm: tools.llvmNm, llvmObjcopy: path.join(tools.toolRoot, "llvm-objcopy") }}, null, 2) + "\n", { flag: "wx", mode: 0o444 });
+  writeJsonExclusive(descriptorFile, config, 0o444);
+  writeJsonExclusive(toolsManifest, { version: 1, tools: { llvmAr: path.join(tools.toolRoot, "llvm-ar"),
+    llvmNm: tools.llvmNm, llvmObjcopy: path.join(tools.toolRoot, "llvm-objcopy") }}, 0o444);
 
   const sourceJitResultSha256 = fileHash(path.join(jitSdk, "result.json"));
   env["PATH"] = [ path.join(dpcpp.dpcppRoot, "bin"), path.join(intelRoot, "bin"), tools.toolRoot, "/usr/local/bin", "/usr/bin", "/bin" ].join(":");
@@ -175,7 +175,7 @@ function buildComponent() {
   runNode(deadline, "scripts/native-windows-dpcpp-component.js", [ path.join(adaptersRoot, "result.json"), dpcpp.cudaRoot, componentRoot ], 5 * 60 * 1000);
   windowsDpcppComponentInputs(componentRoot);
   for (const file of [ sourceTar, dpcppTar, jitTar, toolsTar, ioTar, windowsHermesTar, linuxHermesTar ]) { fs.unlinkSync(file); }
-  fs.appendFileSync(requiredEnv(env, "GITHUB_ENV"), `MOM_NATIVE_WINDOWS_DPCPP_STATIC_COMPONENT_ROOT=${componentRoot}\n`, "utf8");
+  appendWorkflowEnv(env, { MOM_NATIVE_WINDOWS_DPCPP_STATIC_COMPONENT_ROOT: componentRoot });
 }
 
 /** Revalidate the fresh same-run component, pack exactly its manifest-listed members into
@@ -199,8 +199,8 @@ function sealComponent(env) {
       ciTar.tarExpandedBytes(archive, members.length) > 1024 ** 3 || fileHash(receipt) !== result.files[receipt]) {
     throw new Error("Windows DPC++ component bundle is incomplete or changed while packing");
   }
-  fs.appendFileSync(requiredEnv(env, "GITHUB_OUTPUT"), `bundle_sha256=${fileHash(archive)}\ncomponent_manifest_sha256=${fileHash(receipt)}\n` +
-    `artifact_name=native-windows-dpcpp-static-${suffix}.tar\n`, "utf8");
+  appendWorkflowOutputs(env, { bundle_sha256: fileHash(archive), component_manifest_sha256: fileHash(receipt),
+    artifact_name: `native-windows-dpcpp-static-${suffix}.tar` });
 }
 
 /** Dispatch one workflow step by name. @param {string | undefined} command */

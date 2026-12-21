@@ -5,7 +5,9 @@
 const fs = require("node:fs"), path = require("node:path"), { spawn, spawnSync } = require("node:child_process");
 const { Transform } = require("node:stream"), { pipeline } = require("node:stream/promises");
 const { createHash } = require("node:crypto"), { isDeepStrictEqual } = require("node:util");
-const { hasExactBuildFields, fileHash, readBuildText, sourceInputs } = require("./build-source-inputs");
+const { hasExactBuildFields, fileHash, readBuildText, sourceInputs,
+  isSha256, isRecord, sha256Text, writeJsonExclusive, safeAbsolutePath, canonicalBuildDirectory,
+  regularFileSnapshot, verifyFileSnapshot, freezeDirectoryTree } = require("./build-source-inputs");
 const { verifyNvrtcArchives, nvrtcArchiveCatalog, nvrtcSourceRecipe } = require("./fetch-native-sdk-sources");
 const { nvrtcCohortInfo } = require("./probe-static-nvrtc");
 
@@ -200,7 +202,7 @@ function streamMember(tool, args, destination, maximum, label) {
 
 /** @param {string} output */
 function newDestination(output) {
-  if (typeof output !== "string" || !path.isAbsolute(output) || /[\r\n\0]/.test(output)) { throw new Error("NVRTC SDK output needs a new absolute directory outside the repository"); }
+  if (!safeAbsolutePath(output, /[\r\n\0]/)) { throw new Error("NVRTC SDK output needs a new absolute directory outside the repository"); }
   const parent = fs.realpathSync(path.dirname(output)), destination = path.join(parent, path.basename(output));
   let exists = false; try { fs.lstatSync(destination); exists = true; } catch (error) { if (Reflect.get(Object(error), "code") !== "ENOENT") { throw error; } }
   if (destination !== path.resolve(output) || exists || destination === repo || destination.startsWith(repo + path.sep)) {
@@ -211,9 +213,10 @@ function newDestination(output) {
 
 /** @param {string} output */
 function existingDestination(output) {
-  if (typeof output !== "string" || !path.isAbsolute(output) || /[\r\n\0]/.test(output)) { throw new Error("NVRTC SDK admission needs an absolute path"); }
-  const directory = path.resolve(output), stat = fs.lstatSync(directory);
-  if (!stat.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(directory) !== directory || directory === repo || directory.startsWith(repo + path.sep)) {
+  if (!safeAbsolutePath(output, /[\r\n\0]/)) { throw new Error("NVRTC SDK admission needs an absolute path"); }
+  const directory = path.resolve(output);
+  canonicalBuildDirectory(directory, "NVRTC SDK output");
+  if (directory === repo || directory.startsWith(repo + path.sep)) {
     throw new Error("NVRTC SDK output must be a canonical real directory outside the repository");
   }
   return directory;
@@ -222,15 +225,9 @@ function existingDestination(output) {
 /** Keep existing source hashes bounded and refuse linked or writable SDK files.
  * @param {string} file @param {number} maximum @returns {{bytes: number, sha256: string}} */
 function readonlyHash(file, maximum) {
-  const before = fs.lstatSync(file, { bigint: true });
-  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || (before.mode & 0o222n) !== 0n ||
-      before.size < 1n || before.size > BigInt(maximum)) { throw new Error("NVRTC SDK file is not bounded, read-only, and single-link: " + file); }
-  const sha256 = fileHash(file), after = fs.lstatSync(file, { bigint: true });
-  if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mode !== after.mode ||
-      before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || after.nlink !== 1n) {
-    throw new Error("NVRTC SDK file changed while hashing: " + file);
-  }
-  return { bytes: Number(after.size), sha256 };
+  const snap = regularFileSnapshot(file, "NVRTC SDK file", maximum);
+  if ((snap.stat.mode & 0o222) !== 0) { throw new Error("NVRTC SDK file is not bounded, read-only, and single-link: " + file); }
+  return { bytes: snap.size, sha256: snap.sha256 };
 }
 
 /** In-memory identities catch replacements/restores during one assembly or admission pass;
@@ -257,9 +254,11 @@ function assertSnapshots(snapshots, label) {
 
 /** @param {string} file @returns {{value: unknown, sha256: string}} */
 function readReceipt(file) {
-  const digest = readonlyHash(file, 1 << 20), value = JSON.parse(readBuildText(file, 1 << 20));
-  if (fileHash(file) !== digest.sha256) { throw new Error("NVRTC SDK receipt changed while reading"); }
-  return { value, sha256: digest.sha256 };
+  const snap = regularFileSnapshot(file, "NVRTC SDK receipt", 1 << 20);
+  if ((snap.stat.mode & 0o222) !== 0) { throw new Error("NVRTC SDK file is not bounded, read-only, and single-link: " + file); }
+  const value = JSON.parse(readBuildText(file, 1 << 20));
+  verifyFileSnapshot(snap, "NVRTC SDK receipt", 1 << 20);
+  return { value, sha256: snap.sha256 };
 }
 
 /** @param {unknown} value @returns {value is SdkReceipt} */
@@ -270,7 +269,7 @@ function isSdkReceipt(value) {
   return row["version"] === 1 && (row["platform"] === "linux" || row["platform"] === "windows") &&
     (row["cohort"] === "linux" || row["cohort"] === "windows" || row["cohort"] === "linux-12.6") && typeof row["target"] === "string" &&
     typeof row["vendorVersion"] === "string" && row["status"] === "PASS" && typeof row["output"] === "string" &&
-    typeof row["producerSha256"] === "string" && typeof row["files"] === "object" && row["files"] !== null;
+    typeof row["producerSha256"] === "string" && isRecord(row["files"]);
 }
 
 /** @param {Platform} platform @param {string} directory @param {ArchiveHashes | undefined} hashes
@@ -285,8 +284,8 @@ async function prepareNvrtcSdk(platform, sourceDirectory, output, dependencies =
   if (process.platform !== "linux") { throw new Error("NVRTC SDK assembly runs on Linux for either SDK target"); }
   const cohort = dependencies.cohort === undefined ? platform : dependencies.cohort, pin = nvrtcCohortInfo(platform, cohort),
     plan = memberPlan(platform, cohort), destination = newDestination(output);
-  if (typeof sourceDirectory !== "string" || !path.isAbsolute(sourceDirectory) || path.resolve(sourceDirectory) !== sourceDirectory ||
-      /[\r\n\0]/.test(sourceDirectory) || destination === sourceDirectory || destination.startsWith(sourceDirectory + path.sep)) {
+  if (!safeAbsolutePath(sourceDirectory, /[\r\n\0]/) || path.resolve(sourceDirectory) !== sourceDirectory ||
+      destination === sourceDirectory || destination.startsWith(sourceDirectory + path.sep)) {
     throw new Error("NVRTC SDK assembly needs a canonical verified source directory separate from output");
   }
   const memberLimit = dependencies.maxMemberBytes ?? maxMemberBytes, totalLimit = dependencies.maxTotalBytes ?? maxTotalBytes;
@@ -324,7 +323,7 @@ async function prepareNvrtcSdk(platform, sourceDirectory, output, dependencies =
     const args = kind === "tar" ? [ "-xJOf", archive.path, "--", sourceMember.member ] : [ "-p", archive.path, sourceMember.member ];
     const result = /** @type {{bytes: number, sha256: string}} */ (await streamMember(tool, args, target, memberLimit, sourceMember.member));
     if (result.bytes !== memberSize) { throw new Error("NVRTC SDK member size differs from its original metadata: " + sourceMember.member); }
-    fs.chmodSync(target, 0o444); total += result.bytes;
+    total += result.bytes;
     files[row.output] = { kind: "file", bytes: result.bytes, sha256: result.sha256,
       source: { archive: sourceMember.archive, member: sourceMember.member }};
   }
@@ -336,17 +335,13 @@ async function prepareNvrtcSdk(platform, sourceDirectory, output, dependencies =
     throw new Error("NVRTC SDK original acquisition changed during assembly");
   }
   assertSnapshots(inputSnapshots, "input");
-  const directories = [ ...new Set(plan.flatMap(row => {
-    const parts = row.output.split("/"); return parts.slice(0, -1).map((_part, index) => parts.slice(0, index + 1).join("/"));
-  })) ].sort((a, b) => b.length - a.length);
-  for (const relative of directories) { fs.chmodSync(path.join(destination, relative), 0o555); }
   const receipt = /** @type {SdkReceipt} */ ({ version: 1, target: "nvrtc-sdk-" + cohort, platform, cohort, vendorVersion: pin.version,
     status: "PASS", networked: false, buildOnly: true, compiled: false, sourceRebuilt: false, vendorPrebuilt: true,
     publicationQualified: false, redistributionQualified: false, producerSha256,
-    recipe: { sha256: createHash("sha256").update(recipeJson).digest("hex"), files: recipe.graph },
+    recipe: { sha256: sha256Text(recipeJson), files: recipe.graph },
     tool: toolInfo, source, output: destination, files });
-  fs.writeFileSync(path.join(destination, "sdk.json"), JSON.stringify(receipt, null, 2) + "\n", { flag: "wx", mode: 0o600 });
-  fs.chmodSync(path.join(destination, "sdk.json"), 0o444); fs.chmodSync(destination, 0o555);
+  writeJsonExclusive(path.join(destination, "sdk.json"), receipt, 0o600);
+  freezeDirectoryTree(destination);
   return receipt;
 }
 
@@ -363,7 +358,7 @@ function admitNvrtcSdk(platform, output, dependencies = {}) {
   const outputSnapshots = snapshotPaths(outputPaths), saved = readReceipt(path.join(directory, "sdk.json"));
   if (!isSdkReceipt(saved.value)) { throw new Error("NVRTC SDK receipt has an invalid schema"); }
   const receipt = saved.value, recipeFor = dependencies.recipe || nvrtcSdkRecipe, recipe = recipeFor(),
-    recipeHash = createHash("sha256").update(JSON.stringify(recipe)).digest("hex");
+    recipeHash = sha256Text(JSON.stringify(recipe));
   if (receipt.version !== 1 || receipt.target !== "nvrtc-sdk-" + cohort || receipt.platform !== platform || receipt.cohort !== cohort ||
       receipt.vendorVersion !== pin.version || receipt.status !== "PASS" || receipt.networked !== false ||
       receipt.buildOnly !== true || receipt.compiled !== false || receipt.sourceRebuilt !== false || receipt.vendorPrebuilt !== true ||
@@ -376,8 +371,9 @@ function admitNvrtcSdk(platform, output, dependencies = {}) {
   const toolSnapshots = snapshotPaths([ actualTool.path ]);
   if (!isDeepStrictEqual(receipt.tool, actualTool)) { throw new Error("NVRTC SDK receipt has stale archive-tool identity"); }
   const sourceDirectory = receipt.source?.directory, sourceReceipt = receipt.source?.receipt;
-  if (!hasExactBuildFields(receipt.source, [ "directory", "receipt", "receiptSha256" ]) || typeof sourceDirectory !== "string" ||
-      !/^[0-9a-f]{64}$/.test(receipt.source.receiptSha256 || "") || !path.isAbsolute(sourceDirectory) || path.resolve(sourceDirectory) !== sourceDirectory ||
+  if (!hasExactBuildFields(receipt.source, [ "directory", "receipt", "receiptSha256" ]) ||
+      !safeAbsolutePath(sourceDirectory, /[\r\n\0]/) || path.resolve(sourceDirectory) !== sourceDirectory ||
+      !isSha256(receipt.source.receiptSha256) ||
       directory === sourceDirectory || directory.startsWith(sourceDirectory + path.sep)) { throw new Error("NVRTC SDK receipt has an invalid source directory"); }
   const sourceReceiptPath = path.join(sourceDirectory, "fetch.json"), sourceArchives = Object.values(nvrtcArchiveCatalog(platform, dependencies.hashes, cohort))
       .map(row => path.join(sourceDirectory, row.fileName)), sourceSnapshots = snapshotPaths([ sourceDirectory, sourceReceiptPath, ...sourceArchives ]);
@@ -441,7 +437,7 @@ function nvrtcSdkInputs(platform, output, dependencies = {}) {
   for (const row of memberPlan(platform, cohort)) {
     if (!isVendorRow(row)) { continue; }
     const member = receipt.files[row.output];
-    if (!member || member.kind !== "file" || !/^[a-f0-9]{64}$/.test(member.sha256)) { throw new Error("NVRTC SDK output is not a recorded regular file: " + row.output); }
+    if (!member || member.kind !== "file" || !isSha256(member.sha256)) { throw new Error("NVRTC SDK output is not a recorded regular file: " + row.output); }
     files[path.join(directory, row.output)] = member.sha256;
   }
   const sourceReceiptFile = path.join(receipt.source.directory, "fetch.json");
@@ -451,7 +447,7 @@ function nvrtcSdkInputs(platform, output, dependencies = {}) {
   // The admission routine compares this receipt cohort to the canonical four repo-relative inputs.
   for (const [ relative, hash ] of Object.entries(receipt.recipe.files)) { files[path.resolve(repo, ...relative.split("/"))] = hash; }
   for (const [ file, hash ] of Object.entries(files)) {
-    if (!/^[a-f0-9]{64}$/.test(hash) || fileHash(file) !== hash) { throw new Error("NVRTC SDK input changed during final admission: " + file); }
+    if (!isSha256(hash) || fileHash(file) !== hash) { throw new Error("NVRTC SDK input changed during final admission: " + file); }
   }
   return { receipt, receiptFile, receiptSha256, files };
 }

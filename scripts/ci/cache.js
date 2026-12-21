@@ -4,8 +4,8 @@
 // hashes the producer recipe and every input its admission compares, so a hit is only a candidate: the
 // producer re-admits the restored root with its normal admission and rebuilds it when that fails. A
 // release never sees which way the root was obtained.
-const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto");
-const { fileHash, sourceInputs } = require("../build-source-inputs");
+const fs = require("node:fs"), path = require("node:path");
+const { fileHash, sha256Text, sourceInputs } = require("../build-source-inputs");
 const { appendWorkflowOutputs, ciSuffix, ciBuildJobs, runNativeCiCli } = require("../native-ci-job");
 
 const repo = path.resolve(__dirname, "../..");
@@ -28,7 +28,7 @@ const caches = Object.freeze({
 function cacheKey(name, environment = process.env) {
   if (!Object.hasOwn(caches, name)) { throw new Error("Unknown native CI cache: " + name); }
   const { root, inputs } = caches[/** @type {keyof typeof caches} */ (name)](environment);
-  return { path: root, key: "mom-native-" + name + "-" + createHash("sha256").update(JSON.stringify(inputs)).digest("hex") };
+  return { path: root, key: "mom-native-" + name + "-" + sha256Text(JSON.stringify(inputs)) };
 }
 
 module.exports = { cacheKey };

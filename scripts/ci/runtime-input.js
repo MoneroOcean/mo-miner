@@ -5,7 +5,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { fileHash } = require("../build-source-inputs");
+const { fileHash, isSha256 } = require("../build-source-inputs");
 const { appendWorkflowOutputs, ciSuffix, runNativeCiCli } = require("../native-ci-job");
 
 /** Derive the executable artifact name and fresh download directory.
@@ -26,7 +26,7 @@ function admitCandidate(environment = process.env) {
   if (![ "linux", "win32" ].includes(platform)) { throw new Error("platform must be linux or win32"); }
   if (![ "raw", "packed" ].includes(variant)) { throw new Error("variant must be raw or packed"); }
   const location = runtimeLocation(environment, platform, variant);
-  if (!/^[0-9a-f]{64}$/.test(sha256)) { throw new Error("expected_sha256 must be 64 lowercase hexadecimal digits"); }
+  if (!isSha256(sha256)) { throw new Error("expected_sha256 must be 64 lowercase hexadecimal digits"); }
   const current = process.platform === "win32" ? "win32" : process.platform === "linux" ? "linux" : "unsupported";
   if (process.arch !== "x64" || current !== platform) { throw new Error("platform must match this Linux/Windows x64 runner"); }
   if (!path.isAbsolute(location.directory) || fs.existsSync(location.directory)) {
@@ -51,7 +51,7 @@ function admitBinary(environment = process.env) {
     throw new Error("runtime artifact must be a nonempty regular executable smaller than 1 GiB");
   }
   const actual = fileHash(binary);
-  if (!/^[0-9a-f]{64}$/.test(expected) || actual !== expected) { throw new Error("runtime artifact SHA-256 differs from the explicit build-audit hash"); }
+  if (!isSha256(expected) || actual !== expected) { throw new Error("runtime artifact SHA-256 differs from the explicit build-audit hash"); }
   if (platform === "linux" && !(stat.mode & 0o111)) { fs.chmodSync(binary, stat.mode | 0o111); }
   console.log("Selected executable SHA-256 verified: " + actual);
   return { binary };
