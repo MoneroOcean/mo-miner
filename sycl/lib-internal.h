@@ -290,6 +290,15 @@ inline bool mom_is_linux_alchemist(const sycl::device& device) {
 #endif
 }
 
+// Linux Alchemist keeps one half-batch (2^18 items, ~16.5 ms) queued ahead so per-batch host turnaround
+// (~0.4 ms) overlaps with GPU execution while keeping live job latency at ~33 ms. MOM_KARLSEN_QUEUE_HALVES=0
+// disables it for A/B comparison or diagnostics.
+inline bool mom_karlsen_queue_halves(const sycl::device& device) {
+  return mom_env_flag("MOM_KARLSEN_QUEUE_HALVES").value_or(true) && mom_is_linux_alchemist(device) &&
+         device.has(sycl::aspect::usm_host_allocations) && sycl_supports_subgroup_size(device, 16) &&
+         mom_env_flag("MOM_FISHHASH_COOP").value_or(true);
+}
+
 // Identify physically shared GPU memory, not the separate capability to allocate shared USM.
 inline bool is_integrated_gpu(const sycl::device& device) {
   if (!device.is_gpu()) return false;

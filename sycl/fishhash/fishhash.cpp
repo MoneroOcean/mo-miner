@@ -122,7 +122,7 @@ using namespace mom_fishhash;
 template <bool Karlsen>
 static int searchFixedDag(const uint8_t* input, unsigned input_size, uint8_t* output, uint64_t* pnonce,
                           const uint8_t* target, unsigned intensity, bool is_test, bool is_benchmark,
-                          const std::string& dev_str) {
+                          const std::string& dev_str, unsigned generation = 0, const uint8_t* next_nonce_le = nullptr) {
   constexpr const char* algorithm = Karlsen ? "karlsenhashv2" : "fishhash";
   if (!input || !output || !pnonce || !target || !intensity)
     throw std::string(algorithm) + " requires input, output, nonce, target, and nonzero intensity";
@@ -159,20 +159,39 @@ static int searchFixedDag(const uint8_t* input, unsigned input_size, uint8_t* ou
 
   State& state = persistentDeviceState<State>(dev_str);
   std::lock_guard<std::mutex> lock(state.mutex);
+  // The in-order target is shared by both kernels. Invalidate before any fallible work, including
+  // a FishHash overwrite. Only a completed search can publish a reusable copy.
+  const bool reuse_target = std::exchange(state.target_valid, false) && Karlsen && input_size <= state.input_cap &&
+                            std::memcmp(state.cached_target, target, HASH_LEN) == 0;
+  int current = -1;
+  if (state.queue_halves) {
+    if (reuse_target && !is_test) current = state.match_half(input, generation, intensity, is_benchmark);
+    if (current < 0) state.halves.drain(state.device);
+  }
   const bool lightTest = state.prepareJob(input_size, is_test, is_benchmark);
+  bool header_uploaded = false;
   // Device copies borrow the caller's job bytes until the queue finishes using them.
   MomSyclHostTransferGuard host_transfers(state.queue,
                                           Karlsen ? "karlsenhashv2 host transfers" : "fishhash host transfers");
-  mom_usm_upload(state.queue, state.input, input, input_size, state.shared_io);
-  mom_usm_upload(state.queue, state.target, target, HASH_LEN, state.shared_io);
-  const auto search = [&]([[maybe_unused]] bool cooperative, unsigned count, bool test) {
+  if (!Karlsen) mom_usm_upload(state.queue, state.input, input, input_size, state.shared_io);
+  if (!reuse_target) mom_usm_upload(state.queue, state.target, target, HASH_LEN, state.shared_io);
+  const auto search = [&]([[maybe_unused]] bool cooperative, unsigned count, bool test,
+                          [[maybe_unused]] State::Slot* slot = nullptr) {
     if constexpr (Karlsen) {
 #if !defined(MOM_SYCL_PORTABLE_OPENCL)
-      if (cooperative)
-        return submit_karlsenhashv2_search_coop(state.queue, seed, start_nonce, state.dag, count, state.target,
-                                                state.result, test, state.karlsen_workgroup,
-                                                fishhash_large_grf && mom_is_bmg_g21(state.device));
+      if (cooperative) {
+        const auto nonce =
+            slot ? mom::job_boundary::load_nonce<uint64_t>(slot->header + nonce_off, false) : start_nonce;
+        return submit_karlsenhashv2_search_coop(
+            state.queue, seed, nonce, state.dag, count, state.target, slot ? slot->result.get() : state.result.get(),
+            test, state.karlsen_workgroup, fishhash_large_grf && mom_is_bmg_g21(state.device));
+      }
 #endif
+      // The cooperative seed is passed by value. Only a scalar call (including a probe) needs USM.
+      if (!header_uploaded) {
+        mom_usm_upload(state.queue, state.input, input, input_size, state.shared_io);
+        header_uploaded = true;
+      }
       if (lightTest)
         return submit_karlsenhashv2_search<false>(state.queue, state.input, input_size, start_nonce, state.cache,
                                                   nullptr, count, state.target, state.result, test);
@@ -203,8 +222,41 @@ static int searchFixedDag(const uint8_t* input, unsigned input_size, uint8_t* ou
   };
   int& choice = Karlsen ? state.karlsenhashv2Cooperative : state.fishhashCooperative;
   const bool cooperative = !lightTest && selectCooperative(state, choice, algorithm, !Karlsen, search);
-  std::memset(state.result, 0, sizeof(*state.result));
-  sycl_wait_and_throw(search(cooperative, intensity, is_test), state.device);
+  FishResult* result = state.result;
+  if constexpr (Karlsen) {
+    if (state.queue_halves && cooperative && !is_test && (current >= 0 || next_nonce_le) && state.ensure_halves()) {
+      const auto submit = [&](int index, const uint8_t* nonce) {
+        auto& slot = state.halves.slots[index];
+        std::memcpy(slot.header, input, nonce_off);
+        std::memcpy(slot.header + nonce_off, nonce, sizeof(start_nonce));
+        slot.generation = generation;
+        slot.count = intensity;
+        slot.benchmark = is_benchmark;
+        slot.result->count = 0;
+        slot.done = search(true, intensity, false, &slot);
+        slot.busy = true;
+      };
+      if (current < 0) {
+        current = 0;
+        submit(current, input + nonce_off);
+      }
+      if (next_nonce_le) submit(current ^ 1, next_nonce_le);
+      auto& slot = state.halves.slots[current];
+      // The atomic count is claimed before the nonce and digest are stored.
+      sycl_wait_and_throw(slot.done, state.device);
+      slot.busy = false;
+      result = slot.result;
+    } else {
+      if (current >= 0) state.halves.drain(state.device);
+      state.result->count = 0;
+      sycl_wait_and_throw(search(cooperative, intensity, is_test), state.device);
+    }
+    if (!reuse_target) std::memcpy(state.cached_target, target, HASH_LEN);
+    state.target_valid = true;
+  } else {
+    std::memset(state.result, 0, sizeof(*state.result));
+    sycl_wait_and_throw(search(cooperative, intensity, is_test), state.device);
+  }
 
   // Diagnostic: log the mining hashrate per device.
   static const bool perf_log = mom_env_flag(Karlsen ? "MOM_KARLSEN_PERF" : "MOM_FISHHASH_PERF").value_or(false);
@@ -214,7 +266,7 @@ static int searchFixedDag(const uint8_t* input, unsigned input_size, uint8_t* ou
       std::fprintf(stderr, "[%s] %.2f MH/s (%s)\n", algorithm, hashesPerSecond / 1e6, dev_str.c_str());
     });
   }
-  return mom_take_pow_hits(*state.result, output, pnonce);
+  return mom_take_pow_hits(*result, output, pnonce);
 }
 
 int fishhash(const unsigned, const uint32_t, const uint8_t* const input, const unsigned input_size,
@@ -224,9 +276,22 @@ int fishhash(const unsigned, const uint32_t, const uint8_t* const input, const u
   return searchFixedDag<false>(input, input_size, output, pnonce, target, intensity, is_test, is_benchmark, dev_str);
 }
 
-int karlsenhashv2(const unsigned, const uint32_t, const uint8_t* const input, const unsigned input_size,
+int karlsenhashv2(const unsigned generation, const uint32_t, const uint8_t* const input, const unsigned input_size,
                   uint8_t* const output, uint8_t* const /*mix_hash*/, uint64_t* const pnonce,
-                  const uint8_t* const target, const uint8_t* const /*seed_hash*/, const unsigned intensity,
+                  const uint8_t* const target, const uint8_t* const next_nonce_le, const unsigned intensity,
                   const bool is_test, const bool is_benchmark, const std::string& dev_str) {
-  return searchFixedDag<true>(input, input_size, output, pnonce, target, intensity, is_test, is_benchmark, dev_str);
+  return searchFixedDag<true>(input, input_size, output, pnonce, target, intensity, is_test, is_benchmark, dev_str,
+                              generation, next_nonce_le);
+}
+
+void karlsenhashv2_drain(unsigned generation, const std::string& dev_str) {
+  State& state = persistentDeviceState<State>(dev_str);
+  std::lock_guard<std::mutex> lock(state.mutex);
+  // Another worker may already have replaced our prediction on the same device.
+  for (int i = 0; i < 2; ++i) {
+    if (!state.halves.busy(i) || state.halves.slots[i].generation != generation) continue;
+    const bool valid = std::exchange(state.target_valid, false);
+    state.halves.drop(i, state.device);
+    state.target_valid = valid;
+  }
 }

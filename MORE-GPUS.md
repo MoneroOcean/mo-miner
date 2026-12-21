@@ -55,24 +55,18 @@ in the last column.
 |                         | 4060 Ti    | -                   | DAG over 8 GB                     |
 | `fishhash` / IRON       | W6800      | 33.45 MH/s (100%)   | lolMiner                          |
 |                         | 7800 XT    | 38.39 MH/s (106%)   | lolMiner                          |
-|                         | 7900 XT    | 57.07 MH/s (99%)    | lolMiner                          |
-|                         | 9070 XT    | 24.40 MH/s (100%)   | lolMiner                          |
 |                         | 1080 Ti    | 22.43 MH/s (104%)   | lolMiner                          |
-|                         | V100       | 60.85 MH/s (97%)    | lolMiner                          |
-|                         | 2060 SUPER | 24.11 MH/s (146%)   | lolMiner                          |
-|                         | 2080 Ti    | 33.74 MH/s (100%)   | lolMiner                          |
-|                         | 3060       | 26.95 MH/s (97%)    | lolMiner                          |
+|                         | V100       | 61.62 MH/s (98%)    | lolMiner; cost over benefit       |
+|                         | 2060 SUPER | 24.11 MH/s (101%)   | memory limit                      |
+|                         | 3060       | 27.62 MH/s (100%)   | lolMiner                          |
 |                         | 4060 Ti    | 22.37 MH/s (100%)   | lolMiner                          |
 | `karlsenhashv2` / KLS   | W6800      | 33.45 MH/s (100%)   | lolMiner                          |
 |                         | 7800 XT    | 36.29 MH/s (102%)   | lolMiner                          |
-|                         | 7900 XT    | 57.05 MH/s (99%)    | lolMiner                          |
-|                         | 9070 XT    | 24.58 MH/s (103%)   | lolMiner                          |
 |                         | 1080 Ti    | 22.54 MH/s (104%)   | lolMiner                          |
-|                         | V100       | 61.80 MH/s (99%)    | lolMiner                          |
-|                         | 2060 SUPER | 24.21 MH/s (143%)   | lolMiner                          |
-|                         | 2080 Ti    | 33.76 MH/s (100%)   | lolMiner                          |
-|                         | 3060       | 27.58 MH/s (100%)   | lolMiner                          |
-|                         | 4060 Ti    | 22.40 MH/s (100%)   | lolMiner                          |
+|                         | V100       | 61.92 MH/s (99%)    | lolMiner                          |
+|                         | 2060 SUPER | 24.21 MH/s (101%)   | memory limit                      |
+|                         | 3060       | 27.37 MH/s (98%)    | lolMiner; live batch              |
+|                         | 4060 Ti    | 22.24 MH/s (99%)    | lolMiner                          |
 | `beamhash3` / BEAM      | W6800      | 31.46 Sol/s (99%)   | lolMiner                          |
 |                         | 7800 XT    | 32.12 Sol/s (106%)  | lolMiner                          |
 |                         | 1080 Ti    | 20.04 Sol/s (74%)   | miniZ; cost over benefit          |
@@ -151,16 +145,13 @@ in the last column.
 |                         | 2060 SUPER | 4.28 KH/s (88%)     | Rigel; cost over benefit          |
 |                         | 3060       | 6.22 KH/s (94%)     | Rigel; cost over benefit          |
 |                         | 4060 Ti    | 4.53 KH/s (97%)     | Rigel; cost over benefit          |
-| `verthash` / VTC        | W6800      | 756.21 KH/s (99%)   | memory limit                      |
-|                         | 7800 XT    | 853.57 KH/s (95%)   | TeamRedMiner                      |
-|                         | 7900 XT    | 1.20 MH/s (92%)     | TeamRedMiner                      |
-|                         | 9070 XT    | 578.47 KH/s (98%)   | SRBMiner                          |
-|                         | 1080 Ti    | 418.45 KH/s (82%)   | SRBMiner                          |
-|                         | V100       | 1.03 MH/s           | pending                           |
-|                         | 2060 SUPER | 486.78 KH/s (84%)   | SRBMiner                          |
-|                         | 2080 Ti    | 608.63 KH/s         | pending                           |
-|                         | 3060       | 773.50 KH/s         | pending                           |
-|                         | 4060 Ti    | 543.27 KH/s         | pending                           |
+| `verthash` / VTC        | W6800      | 820.91 KH/s (100%)  | TeamRedMiner                      |
+|                         | 7800 XT    | 977.80 KH/s (100%)  | TeamRedMiner                      |
+|                         | 1080 Ti    | 478.73 KH/s (96%)   | SRBMiner; cost over benefit       |
+|                         | V100       | 1.43 MH/s (100%)    | SRBMiner                          |
+|                         | 2060 SUPER | 580.54 KH/s (100%)  | SRBMiner                          |
+|                         | 3060       | 817.42 KH/s (103%)  | SRBMiner                          |
+|                         | 4060 Ti    | 579.06 KH/s (106%)  | SRBMiner                          |
 | `walahash` / WALA       | W6800      | 1.14 GH/s (103%)    | SRBMiner                          |
 |                         | 7800 XT    | 1.02 GH/s (105%)    | SRBMiner                          |
 |                         | 1080 Ti    | 750.48 MH/s (100%)  | SRBMiner                          |

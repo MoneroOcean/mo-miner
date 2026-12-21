@@ -558,10 +558,16 @@ void Core::set_job(const JobMode mode, const MessageValues& v, std::function<voi
       same_shape && m_has_fn && job.input_hex == m_input_hex && m_nonce_prefix == job.nonce_prefix;
   if (m_dev == DEV::RX_CPU) { stop_rx_threads(); }
   if (same_compute_input) {
+    // A new Karlsen token can replace identical work. Keep the nonce cursor but retire its generation.
+    if (m_dev == DEV::KARLSENHASHV2_GPU) {
+      m_has_fn = false;
+      next_job_ref();
+    }
     // Pools can retarget c29 by sending the same work with a new target/job id.
     m_job_mode = mode;
     if (mode != JobMode::mine) clear_mining_state();
     fn_extra_setup();
+    if (m_dev == DEV::KARLSENHASHV2_GPU) m_has_fn = true;
     return;
   }
 

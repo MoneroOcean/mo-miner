@@ -19,9 +19,12 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "../lib-internal.h"
+#include "../nvidia-features.h"
 #include "../pow-hits.h"
 #include "data-file.h"
 
@@ -30,6 +33,12 @@
     __has_include(<sycl/ext/intel/experimental/grf_size_properties.hpp>)
 #include <sycl/ext/intel/experimental/grf_size_properties.hpp>
 #define MOM_VERTHASH_INTEL_LARGE_GRF 1
+#endif
+#if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+#define MOM_VERTHASH_REGISTER_SEEK 1
+#endif
+#if defined(MOM_VERTHASH_REGISTER_SEEK) && defined(__acpp_if_target_sscp)
+#include "../nvidia-matrix.h" // ptx_target_sm
 #endif
 
 namespace mom_verthash {
@@ -46,6 +55,17 @@ constexpr uint32_t TEST_MDIV = 4093;
 constexpr size_t TEST_DATA_BYTES = (static_cast<size_t>(TEST_MDIV) * 2 + 2) * sizeof(Uint2);
 constexpr size_t TEST_DATA_ELEMENTS = TEST_DATA_BYTES / sizeof(Uint2);
 constexpr unsigned WG = 64;
+
+// Line layout. An item is 32 bytes at a 16-byte-aligned offset, so in the file's own layout a quarter of the items
+// span two 64-byte lines. The line layout's device copy gives every line four 16-byte units, the last one repeating
+// the next line's first: item i then starts at unit i + i / 3 and never leaves its line. The copy is 4/3 of the file
+// (1.59 GiB).
+static_assert(DATA_BYTES == (static_cast<size_t>(MDIV) + 1) * 16); // items 0 .. MDIV - 1 read units 0 .. MDIV
+constexpr size_t LINE_COUNT = (MDIV - 1) / 3 + 1;
+constexpr size_t LINE_ELEMENTS = 64 / sizeof(Uint2);
+static_assert(LINE_COUNT * LINE_ELEMENTS <= UINT32_MAX); // the kernel indexes the copy with 32 bits
+// A card that cannot hold the larger copy beside its scratch buffers keeps the file's layout.
+constexpr uint64_t LINE_MIN_DEVICE_BYTES = 3ULL << 30;
 
 // Derive deterministic bounded-fixture words; these are never production dataset values.
 inline uint32_t test_data_word(uint64_t index, uint64_t seed) {
@@ -72,20 +92,61 @@ inline void make_state(const uint32_t* header, unsigned first, uint64_t state[25
 
 inline uint32_t fnv1a(uint32_t a, uint32_t b) { return (a ^ b) * 0x01000193u; }
 
+// Both words of a dataset item in one 64-bit load: every item sits at an even word, but Uint2's 4-byte alignment makes
+// the NVIDIA back ends split the load in two. Other targets keep the plain load, which was not measured with it.
+inline Uint2 load_item(const Uint2* const item) {
+#if defined(__NVPTX__) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  return *static_cast<const Uint2*>(__builtin_assume_aligned(item, 8));
+#else
+  return *item;
+#endif
+}
+
+#if defined(MOM_VERTHASH_REGISTER_SEEK)
+#include "register-seek.inc"
+class SeekSeedKernel;
+class SeekKernel;
+template <bool Lines> class SeekSearchKernel;
+#endif
+
 template <bool Compact> class SeedKernel;
 template <bool Compact> class SearchKernel;
 template <bool Compact> class SeedLargeGrfKernel;
 template <bool Compact> class SearchLargeGrfKernel;
+// The line layout searches in kernels of its own, so the file layout's kernels are the same on every device.
+class SearchLinesKernel;
+class SearchLinesLargeGrfKernel;
+
+// The line layout is the default where a card of the class measured it faster (Linux, file -> line layout): AMD
+// through HIP (RX 9060 XT 293.4 -> 309.6 KH/s), Battlemage G21 (B580 410.2 -> 434.1), Alchemist (A770 961.6 -> 1070,
+// Linux only), NVIDIA SM 12.0 (RTX 5060 Ti 907.7 -> 952.9), NVIDIA SM 8.6 (RTX 3060 12 GB 770.0 -> 817.4 KH/s,
+// +6.17% / +6.15%, drift 0.00% / -0.01%), and NVIDIA SM 7.0 and 6.1 with the register-seek search (V100 SXM2 1.33 ->
+// 1.35 MH/s, V100S PCIe 1.27 -> 1.29; GTX 1080 Ti 475.6 -> 478.7 KH/s at 1873 MHz and, on a second card held at
+// 1088 MHz, 617.2 -> 633.1); mom::nvidia::verthash_line_layout holds the NVIDIA list. Other classes keep
+// the file's layout until one of their cards is measured. The GTX 1080 Ti keeps the line layout after its register-seek
+// walk fell to 55 registers in the file layout (36 resident warps against 32): 478.73 -> 470.75 KH/s (-1.66% in both
+// halves). One 32-byte record per item (2.39 GiB, 55 registers, one sector per item) read 478.49 KH/s (-0.05%).
+inline bool line_layout_measured(const sycl::device& device) {
+#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  if (mom::nvidia::verthash_line_layout(mom::nvidia::compute_capability(device))) return true;
+#endif
+  return mom_is_hip(device) || mom_is_bmg_g21(device) || mom_is_linux_alchemist(device);
+}
 
 class State {
 public:
   sycl::device device;
   sycl::queue queue;
   bool compact_test_data = false;
+  bool lines = false; // the dataset is stored in the line layout
   UsmPtr<Uint2> data;
   UsmPtr<uint32_t> header;
   UsmPtr<uint64_t> states;
   UsmPtr<Uint2> hashes;
+#if defined(MOM_VERTHASH_REGISTER_SEEK)
+  bool register_seek = false;
+  UsmPtr<SeekQuad> seeks; // 512 B per nonce, for the register-seek search
+#endif
   UsmPtr<uint32_t> target;
   UsmPtr<PowHits<uint32_t>> result;
   unsigned hash_capacity = 0;
@@ -97,6 +158,15 @@ public:
         compact_test_data(use_compact_test_data && (device.is_cpu() || is_integrated_gpu(device))) {
     if (!mom_has_usm_device(device) || !mom_has_usm_shared(device))
       throw std::string("verthash requires SYCL device and shared USM");
+    // MOM_VERTHASH_LINES=0/1 replaces the class default, so any GPU with the memory can compare the two layouts in
+    // one binary.
+    lines = !compact_test_data && device.is_gpu() &&
+            device.get_info<sycl::info::device::global_mem_size>() >= LINE_MIN_DEVICE_BYTES &&
+            mom_env_flag("MOM_VERTHASH_LINES").value_or(line_layout_measured(device));
+#if defined(MOM_VERTHASH_REGISTER_SEEK)
+    register_seek = !compact_test_data && mom_is_cuda(device) &&
+                    mom::nvidia::verthash_register_seek(mom::nvidia::compute_capability(device));
+#endif
     load_data();
     const char* const failure = "Can't allocate verthash buffers";
     header = mom_usm_alloc<uint32_t>(queue, 20, false, failure);
@@ -117,10 +187,38 @@ public:
     hashes.reset();
     hash_capacity = 0;
     hashes = mom_usm_alloc<Uint2>(queue, static_cast<size_t>(count) * 4, false, "Can't allocate verthash hash buffer");
+#if defined(MOM_VERTHASH_REGISTER_SEEK)
+    seeks.reset();
+    if (register_seek)
+      seeks =
+          mom_usm_alloc<SeekQuad>(queue, static_cast<size_t>(count) * 32, false, "Can't allocate verthash seek buffer");
+#endif
     hash_capacity = count;
   }
 
 private:
+  // Fill the allocated line layout from the verified file, 64 MiB at a time so that the host never holds a second
+  // full copy. Line j holds the file's units 3 j .. 3 j + 3; the file ends before the last line does, in units that
+  // no item reads.
+  void upload_lines(const std::vector<Uint2>& host) {
+    constexpr size_t UNIT = 16 / sizeof(Uint2), SLICE_LINES = size_t{1} << 20;
+    const size_t units = host.size() / UNIT;
+    Uint2* const lined = data;
+    std::vector<Uint2> slice(SLICE_LINES * LINE_ELEMENTS);
+    MomSyclHostTransferGuard line_transfers(queue, "verthash line upload");
+    for (size_t first = 0; first < LINE_COUNT; first += SLICE_LINES) {
+      const size_t count = std::min(SLICE_LINES, LINE_COUNT - first);
+      for (size_t line = 0; line < count; ++line) {
+        const size_t unit = (first + line) * 3, have = std::min<size_t>(4, units - unit);
+        Uint2* const to = &slice[line * LINE_ELEMENTS];
+        std::memcpy(to, &host[unit * UNIT], have * 16);
+        std::memset(to + have * UNIT, 0, (4 - have) * 16);
+      }
+      sycl_wait_and_throw(
+          queue.memcpy(lined + first * LINE_ELEMENTS, slice.data(), count * LINE_ELEMENTS * sizeof(Uint2)), device);
+    }
+  }
+
   // Validate official dataset bytes before upload; only gated compact tests use synthetic data.
   void load_data() {
     std::vector<Uint2> host;
@@ -158,6 +256,14 @@ private:
           data_file::expected_sha256)
         throw std::string("Invalid Verthash data file; remove it to regenerate: ") + selected.string();
     }
+    if (lines) {
+      data = mom_usm_try_alloc<Uint2>(queue, LINE_COUNT * LINE_ELEMENTS, false);
+      if (!data) {
+        lines = false;
+        std::fprintf(stderr, "Verthash: too little free GPU memory for the 1.59 GiB table; using the 1.20 GiB one.\n");
+      }
+    }
+    if (lines) return upload_lines(host);
     const size_t data_bytes = host.size() * sizeof(Uint2);
     // Intel's Windows CPU OpenCL runtime can fault while copying the 1.20 GiB dataset into device
     // USM. Shared USM is native host memory on a CPU and avoids that runtime path; GPU builds retain
@@ -187,19 +293,40 @@ static State& state_for(const std::string& dev_str, const bool is_test, const bo
 // Release device state before the compiler runtime unloads without escaping exceptions.
 void verthash_cleanup_states() noexcept { clearPersistentDeviceStates<State>("verthash"); }
 
-// Sequence seed generation and four-lane dependent dataset mixing for the nonce range.
-template <bool Compact> static sycl::event submit_search(State& s, uint32_t start_nonce, unsigned count, bool is_test) {
+#if defined(MOM_VERTHASH_REGISTER_SEEK)
+// The register-seek search: two kernels write every nonce's seed hash and seek words, then the walk runs without
+// work-group memory.
+template <bool Lines>
+static sycl::event submit_register_seek(State& s, uint32_t start_nonce, unsigned count, bool is_test) {
   uint32_t* const header = s.header;
   uint64_t* const states = s.states;
   Uint2* const data = s.data;
   Uint2* const hashes = s.hashes;
+  SeekQuad* const seeks = s.seeks;
   uint32_t* const target = s.target;
   PowHits<uint32_t>* const result = s.result;
-  constexpr uint32_t data_mdiv = Compact ? TEST_MDIV : MDIV;
-  // One padding word spreads the four-lane teams' simultaneous seed reads across BMG SLM banks.
-  const bool bmg_g21 = mom_is_bmg_g21(s.device);
-  const unsigned seed_stride = bmg_g21 ? 129 : 128;
-  [[maybe_unused]] const bool large_grf = bmg_g21;
+  s.queue.submit([&](sycl::handler& h) {
+    h.parallel_for<SeekSeedKernel>(sycl::range<1>(count),
+                                   [=](sycl::id<1> id) { seed_item(id[0], start_nonce, header, hashes); });
+  });
+  s.queue.submit([&](sycl::handler& h) {
+    h.parallel_for<SeekKernel>(sycl::range<1>(static_cast<size_t>(count) * 8),
+                               [=](sycl::id<1> id) { seek_item(id[0], start_nonce, header, states, seeks); });
+  });
+  return s.queue.submit([&](sycl::handler& h) {
+    const sycl::nd_range<1> search_range{sycl::range<1>(static_cast<size_t>(count) * 4), sycl::range<1>(WG)};
+    h.parallel_for<SeekSearchKernel<Lines>>(search_range, [=](sycl::nd_item<1> it) {
+      search_item<MDIV, Lines>(it, start_nonce, data, hashes, seeks, target, result, is_test);
+    });
+  });
+}
+#endif
+
+// Queue every nonce's seed hash for the search kernel that follows.
+template <bool Compact>
+static void submit_seed(State& s, uint32_t start_nonce, unsigned count, [[maybe_unused]] bool large_grf) {
+  uint32_t* const header = s.header;
+  Uint2* const hashes = s.hashes;
   s.queue.submit([&](sycl::handler& h) {
     const auto seed = [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
       const size_t hash = id[0];
@@ -222,6 +349,29 @@ template <bool Compact> static sycl::event submit_search(State& s, uint32_t star
 #endif
     h.parallel_for<SeedKernel<Compact>>(sycl::range<1>(count), seed);
   });
+}
+
+// Sequence seed generation and four-lane dependent dataset mixing for the nonce range. Lines selects the line layout's
+// item index at compile time: with it off, the kernel is the file layout's own.
+template <bool Compact, bool Lines>
+static sycl::event submit_search(State& s, uint32_t start_nonce, unsigned count, bool is_test) {
+  static_assert(!(Compact && Lines));
+#if defined(MOM_VERTHASH_REGISTER_SEEK)
+  if constexpr (!Compact)
+    if (s.register_seek) return submit_register_seek<Lines>(s, start_nonce, count, is_test);
+#endif
+  uint32_t* const header = s.header;
+  uint64_t* const states = s.states;
+  Uint2* const data = s.data;
+  Uint2* const hashes = s.hashes;
+  uint32_t* const target = s.target;
+  PowHits<uint32_t>* const result = s.result;
+  constexpr uint32_t data_mdiv = Compact ? TEST_MDIV : MDIV;
+  // One padding word spreads the four-lane teams' simultaneous seed reads across BMG SLM banks.
+  const bool bmg_g21 = mom_is_bmg_g21(s.device);
+  const unsigned seed_stride = bmg_g21 ? 129 : 128;
+  [[maybe_unused]] const bool large_grf = bmg_g21;
+  submit_seed<Compact>(s, start_nonce, count, large_grf);
   return s.queue.submit([&](sycl::handler& h) {
     sycl::local_accessor<uint32_t, 1> sha3(WG / 4 * seed_stride, h);
 #if defined(MOM_SYCL_PORTABLE_OPENCL)
@@ -265,7 +415,8 @@ template <bool Compact> static sycl::event submit_search(State& s, uint32_t star
         const uint32_t word = combined[i & 127u];
         const unsigned shift = i >> 7;
         const uint32_t seek = shift ? mom_rotate(word, shift) : word;
-        const Uint2 item = data[((fnv1a(seek, accumulator) % data_mdiv) << 1) + lane];
+        const uint32_t at = fnv1a(seek, accumulator) % data_mdiv;
+        const Uint2 item = load_item(&data[((Lines ? at + at / 3u : at) << 1) + lane]); // line layout: unit at + at / 3
         value.x = fnv1a(value.x, item.x);
         value.y = fnv1a(value.y, item.y);
 #if defined(MOM_SYCL_PORTABLE_OPENCL)
@@ -313,11 +464,11 @@ template <bool Compact> static sycl::event submit_search(State& s, uint32_t star
     // BMG-G21 runs the seed Keccak and the 4096 dependent rounds faster with the 256-entry
     // register file, at half the EU threads: 309.4 -> 323.6 KH/s on Arc B580.
     if (large_grf)
-      return h.parallel_for<SearchLargeGrfKernel<Compact>>(
+      return h.parallel_for<std::conditional_t<Lines, SearchLinesLargeGrfKernel, SearchLargeGrfKernel<Compact>>>(
           search_range, sycl::ext::oneapi::experimental::properties{sycl::ext::intel::experimental::grf_size<256>},
           search);
 #endif
-    h.parallel_for<SearchKernel<Compact>>(search_range, search);
+    h.parallel_for<std::conditional_t<Lines, SearchLinesKernel, SearchKernel<Compact>>>(search_range, search);
   });
 }
 
@@ -345,8 +496,10 @@ int verthash(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint
   state.queue.memcpy(state.states, states, sizeof(states));
   state.queue.memcpy(state.target, target, HASH_LEN);
   std::memset(state.result, 0, sizeof(PowHits<uint32_t>));
-  const sycl::event search = state.compact_test_data ? submit_search<true>(state, start_nonce, intensity, is_test)
-                                                     : submit_search<false>(state, start_nonce, intensity, is_test);
+  const sycl::event search = state.compact_test_data
+                                 ? submit_search<true, false>(state, start_nonce, intensity, is_test)
+                             : state.lines ? submit_search<false, true>(state, start_nonce, intensity, is_test)
+                                           : submit_search<false, false>(state, start_nonce, intensity, is_test);
   sycl_wait_and_throw(search, state.device);
   return mom_take_pow_hits(*state.result, output, pnonce);
 }

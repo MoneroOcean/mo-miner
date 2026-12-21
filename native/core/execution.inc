@@ -151,6 +151,7 @@ void Core::Execute() try {
     debug_async_worker("runtime init done");
   };
 
+  bool karlsen_preview = false;
   unsigned hashrate_check_counter = HASHRATE_COUNTER_INTERVAL;
   while (true) {
     const uint64_t t_loop_start = loop_stats ? loop_now_us() : 0;
@@ -171,6 +172,15 @@ void Core::Execute() try {
     }
 
     const std::deque<Message> messages = fromNode.drain();
+    if (karlsen_preview && !messages.empty()) {
+      karlsen_preview = false;
+      try {
+        karlsenhashv2_drain(m_job_ref.load(std::memory_order_relaxed), m_dev_str);
+      } catch (...) {
+        send_error(describe_current_exception("Karlsen queue drain"), true);
+        clear_fn();
+      }
+    }
     for (const auto& message : messages) {
       try {
         debug_async_worker("message ", message.name);
@@ -268,9 +278,26 @@ void Core::Execute() try {
                                         m_pearlhash_n, m_pearlhash_k, m_pearlhash_rank, m_pearlhash_cert_version,
                                         m_pearlhash_has_base_target ? m_pearlhash_base_target_bin : nullptr);
           break;
+        case DEV::KARLSENHASHV2_GPU: {
+          // prepare_blob_batch already checked the whole successor with next_nonce_batch, including
+          // worker stride and protected bits. At exhaustion m_nonce64 holds the last nonce instead.
+          // Passing the next legal nonce lets backends that enable queued halves (mom_karlsen_queue_halves)
+          // keep one half-batch in flight; other backends ignore it and karlsenhashv2_drain is a no-op.
+          const bool preview = !is_test && !m_nonce_exhausted;
+          uint8_t next[8];
+          if (preview) mom::job_boundary::store_nonce(next, m_nonce64, false);
+          karlsen_preview = false;
+          dev_sols = m_fn.gpu_hash(dispatch_job_ref, m_height, m_input, m_input_len, m_output, nullptr, hit_nonces,
+                                   m_target_bin, preview ? next : nullptr, m_batch, is_test, is_benchmark, m_dev_str);
+          if (dispatch_job_ref != m_job_ref.load(std::memory_order_relaxed)) {
+            if (preview) karlsenhashv2_drain(dispatch_job_ref, m_dev_str);
+            continue;
+          }
+          karlsen_preview = preview;
+          break;
+        }
         case DEV::ETHASH_FAMILY_GPU:
         case DEV::FISHHASH_GPU:
-        case DEV::KARLSENHASHV2_GPU:
         case DEV::MISC_GPU:
         case DEV::VERTHASH_GPU: {
           const bool big_endian = mom::job_boundary::nonce_big_endian(m_algo_str, m_input_len);
@@ -356,7 +383,7 @@ void Core::Execute() try {
       }
 
       // C29 counts new graphs, not proof recovery. PearlHash counts rank-128-equivalent GEMM MACs. Equihash 192,7
-      // counts input headers like miniZ; the other Equihash solvers return their distinct proofs (Sol/s) and count the
+      // counts input headers (solvers that count them); the other Equihash solvers return their distinct proofs (Sol/s) and count the
       // target-passing ones in the m_gpu_aux payload. All remaining GPU paths count the requested batch.
       uint64_t completed = m_batch;
       if (m_dev == DEV::C29_GPU) {

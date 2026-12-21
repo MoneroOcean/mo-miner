@@ -286,7 +286,9 @@ void algo_params(const std::map<std::string, DEV>& gpu_algos, std::map<std::stri
     else if (dev == DEV::PEARLHASH_GPU) add_gpu_pearlhash_algo_dev(result_dev);
     else if (dev == DEV::FISHHASH_GPU || dev == DEV::KARLSENHASHV2_GPU) {
       // Both share the DAG and can use the 128-lane scalar kernel when cooperative search is unavailable.
-      add_gpu_dataset_algo_dev(result_dev, 4608 * MiB, 6 * GiB, fishhash_intensity, "intensity", GpuUsm::both, 128);
+      add_gpu_dataset_algo_dev(result_dev, 4608 * MiB, 6 * GiB,
+                               dev == DEV::FISHHASH_GPU ? fishhash_intensity<true> : karlsenhashv2_intensity,
+                               "intensity", GpuUsm::both, 128);
     } else if (dev == DEV::MISC_GPU) {
       // These algorithms return a zero intensity when their device requirements are unmet.
       unsigned (*intensity)(const sycl::device&) = nullptr;

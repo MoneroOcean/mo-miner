@@ -105,11 +105,15 @@ MOM_SYCL_API int fishhash(unsigned job_id, uint32_t height, const uint8_t* input
                           unsigned intensity, bool is_test, bool is_benchmark, const std::string& dev_str);
 
 // KarlsenHashV2 (Karlsen KLS): FishHashPlus -- the FishHash 4.6 GB DAG with a folded index derivation
-// and plain-BLAKE3 wrapping. Same etchash ABI; 80-byte Kaspa blob with the 8-byte nonce at offset 72.
+// and plain-BLAKE3 wrapping. The 80-byte Kaspa blob holds the nonce at offset 72. In place of an
+// epoch seed, Core may supply the next legal batch start (8 bytes LE) for this job generation.
 MOM_SYCL_API int karlsenhashv2(unsigned job_id, uint32_t height, const uint8_t* input, unsigned input_size,
                                uint8_t* output, uint8_t* mix_hash, uint64_t* pnonce, const uint8_t* target,
-                               const uint8_t* seed_hash, unsigned intensity, bool is_test, bool is_benchmark,
+                               const uint8_t* next_nonce_le, unsigned intensity, bool is_test, bool is_benchmark,
                                const std::string& dev_str);
+
+// Retire an unclaimed prediction before the worker leaves this job or device.
+MOM_SYCL_API void karlsenhashv2_drain(unsigned job_id, const std::string& dev_str);
 
 // Hoosat HooHash v1.1.0: accelerated FP64 search filter with canonical host verification.
 // Its 80-byte Kaspa-family header carries the little-endian nonce at offset 72.

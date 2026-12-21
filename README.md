@@ -61,12 +61,12 @@ means the reference was measured on that OS only. `-` means not measured, and `U
 |                         | 9060 XT | 19.56 MH/s (100%)   | 19.48 MH/s (111%)   | SRBMiner                       |
 | `fishhash` / IRON       | B580    | 18.48 MH/s (143%)   | 18.48 MH/s (144%)   | SRBMiner                       |
 |                         | A770    | 15.90 MH/s (100%)   | -                   | SRBMiner                       |
-|                         | 5060 Ti | 34.73 MH/s (98%)    | 34.56 MH/s (100%)   | miniZ                          |
+|                         | 5060 Ti | 34.73 MH/s (100%)   | 34.56 MH/s (100%)   | miniZ                          |
 |                         | 9060 XT | 13.07 MH/s (100%)   | 13.07 MH/s (113%)   | lolMiner                       |
-| `karlsenhashv2` / KLS   | B580    | 18.18 MH/s (145%)   | 18.17 MH/s (146%)   | SRBMiner                       |
-|                         | A770    | 15.84 MH/s (105%)   | -                   | SRBMiner                       |
-|                         | 5060 Ti | 34.74 MH/s (98%)    | 34.59 MH/s (100%)   | miniZ                          |
-|                         | 9060 XT | 13.09 MH/s (100%)   | 13.06 MH/s (113%)   | SRBMiner                       |
+| `karlsenhashv2` / KLS   | B580    | 17.96 MH/s (143%)   | 17.62 MH/s (142%)   | SRBMiner                       |
+|                         | A770    | 15.59 MH/s (103%)   | -                   | SRBMiner                       |
+|                         | 5060 Ti | 34.11 MH/s (96%)    | 33.86 MH/s (98%)    | miniZ; live batch              |
+|                         | 9060 XT | 13.02 MH/s (99%)    | 12.99 MH/s (112%)   | SRBMiner                       |
 | `beamhash3` / BEAM      | B580    | 29.64 Sol/s (78%)   | 28.30 Sol/s (75%)   | memory bound (Linux)           |
 |                         | A770    | 31.61 Sol/s (137%)  | -                   | lolMiner                       |
 |                         | 5060 Ti | 39.15 Sol/s (94%)   | 38.32 Sol/s (92%)   | miniZ; cost over benefit       |
@@ -111,10 +111,10 @@ means the reference was measured on that OS only. `-` means not measured, and `U
 |                         | A770    | 5.31 KH/s (102%)    | -                   | SRBMiner                       |
 |                         | 5060 Ti | 6.69 KH/s (96%)     | 6.68 KH/s (96%)     | Rigel; memory bound            |
 |                         | 9060 XT | 2.62 KH/s (99%)     | 2.61 KH/s (110%)    | SRBMiner / BZMiner             |
-| `verthash` / VTC        | B580    | 410.48 KH/s (131%)  | 409.92 KH/s (129%)  | SRBMiner                       |
-|                         | A770    | 959.49 KH/s (98%)   | -                   | SRBMiner                       |
-|                         | 5060 Ti | 908.06 KH/s (98%)   | 873.84 KH/s (94%)   | TBMiner                        |
-|                         | 9060 XT | 293.48 KH/s (101%)  | 292.17 KH/s (100%)  | TBMiner                        |
+| `verthash` / VTC        | B580    | 434.05 KH/s (138%)  | 409.92 KH/s (129%)  | SRBMiner                       |
+|                         | A770    | 1.07 MH/s (109%)    | -                   | SRBMiner                       |
+|                         | 5060 Ti | 952.87 KH/s (102%)  | 916.31 KH/s (98%)   | TBMiner                        |
+|                         | 9060 XT | 309.56 KH/s (106%)  | 305.81 KH/s (105%)  | TBMiner                        |
 | `walahash` / WALA       | B580    | 630.42 MH/s (174%)  | 575.96 MH/s (142%)  | SRBMiner                       |
 |                         | A770    | 760.49 MH/s (118%)  | -                   | SRBMiner                       |
 |                         | 5060 Ti | 1.07 GH/s (103%)    | 979.35 MH/s (96%)   | SRBMiner                       |

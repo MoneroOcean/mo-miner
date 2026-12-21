@@ -90,6 +90,11 @@ static std::array<std::uint8_t, 4096> wala_matrix;
 static std::array<std::uint64_t, 32> fishhash_cache;
 static std::array<std::uint32_t, 32> octopus_points;
 
+struct Uint2 {
+  std::uint32_t x, y;
+};
+static std::array<Uint2, 24> verthash_lines;
+
 struct WalaState {
   sycl::queue& queue;
   sycl::device& device;
@@ -128,6 +133,11 @@ static void run_scope(sycl::queue& queue, const bool shared) {
   [[maybe_unused]] void* cache = fishhash_cache.data();
   [[maybe_unused]] std::uint32_t* points = octopus_points.data();
   [[maybe_unused]] WalaState state{queue, device, wala_matrix.data()};
+  // Verthash line upload: three lines over the eight 16-byte units of `host`, the last one short, in one slice.
+  [[maybe_unused]] constexpr std::size_t LINE_COUNT = 3, LINE_ELEMENTS = 8, SLICE_LINES = 4, UNIT = 2;
+  [[maybe_unused]] const std::size_t units = host.size() / UNIT;
+  [[maybe_unused]] std::vector<Uint2> slice(SLICE_LINES * LINE_ELEMENTS);
+  [[maybe_unused]] Uint2* const lined = verthash_lines.data();
 
   // Route setup is supplied by compiler-policy.js; only the following source-derived transfer
   // span is included here. The route setup aliases the destination expected by that span.

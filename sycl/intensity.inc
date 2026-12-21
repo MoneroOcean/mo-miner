@@ -268,7 +268,7 @@ static pearlhash_profile_t pearlhash_profile(const sycl::device& dev) {
 }
 
 // FishHash: memory-gather over the 4.6 GiB DAG (bandwidth-bound like etchash). etchash-class intensities.
-static unsigned fishhash_intensity(const sycl::device& dev) {
+template <bool FishHash> static unsigned fishhash_intensity(const sycl::device& dev) {
 #if defined(_WIN32)
   if (mom_is_hip(dev)) {
     // The Windows HIP cooperative path reaches its throughput knee at 7.46M (11.43/11.41 MH/s)
@@ -282,12 +282,34 @@ static unsigned fishhash_intensity(const sycl::device& dev) {
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   if (mom_is_cuda(dev) && dev.get_info<sycl::info::device::max_compute_units>() >= 64) fallback_workgroup = 256;
 #endif
+#if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  // FishHash's state takes 64-thread groups on these devices; KarlsenHashV2 keeps its own.
+  if (FishHash && mom_is_cuda(dev) && mom::nvidia::fishhash_workgroup_64(mom::nvidia::compute_capability(dev)))
+    fallback_workgroup = 64;
+#endif
   return pow_intensity(
       dev, "MOM_FISHHASH_WORKGROUP", {64, 128, 256, 512}, "MOM_FISHHASH_INTENSITY",
       {{fallback_workgroup, 32768, 36}, {fallback_workgroup, 65536, 36}, {fallback_workgroup, 131072, 40}});
 }
 
-// Bound HooHash dispatch latency while amortizing Windows submission overhead.
+// KarlsenHashV2 shares FishHash's kernels but not its job rate: bound the batch time (pow-intensity.h). The limits are
+// multiples of every listed workgroup, so the bounded batch stays aligned; an explicit batch is kept as given.
+static unsigned karlsenhashv2_intensity(const sycl::device& dev) {
+  const unsigned batch = fishhash_intensity<false>(dev);
+  if (parse_pow_intensity_override(1, "MOM_FISHHASH_INTENSITY")) return batch;
+  if (mom_karlsen_queue_halves(dev)) return std::min(batch, 1u << 18);
+#if defined(_WIN32)
+  const auto host = mom_is_hip(dev)    ? KarlsenHashV2Host::windows_hip
+                    : mom_is_cuda(dev) ? KarlsenHashV2Host::windows_cuda
+                                       : KarlsenHashV2Host::other;
+#else
+  const auto host = KarlsenHashV2Host::other;
+#endif
+  return std::min(batch, karlsenhashv2_batch_limit(host));
+}
+
+// Bound HooHash dispatch latency while amortizing Windows submission overhead. Linux Alchemist lacks FP64 here, in the
+// control process; its HooHash worker starts the runtime's FP64 emulation (compiler-policy.js).
 static unsigned hoohash_intensity(const sycl::device& dev) {
   if (!(dev.has(sycl::aspect::fp64) || mom_is_linux_alchemist(dev)) || !mom_has_usm_device(dev)) return 0;
   const unsigned override = parse_pow_intensity_override(1, "MOM_HOOHASH_INTENSITY");
