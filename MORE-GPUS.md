@@ -1,11 +1,12 @@
 # More GPUs
 
-MoM against the best other miner on GPUs beyond the [README table](README.md#supported-algorithms), one row per
-algorithm and card. The percentage compares MoM with the reference in the last column: the fastest other miner measured
-on the same GPU model, or, where none runs, the card's measured hardware limit for the algorithm (`memory limit` or
-`tensor limit`). `pending` means neither has been measured yet; `-` means not measured, or not possible for the reason
-in the last column.
-[DEVELOPMENT.md](DEVELOPMENT.md#performance-measurements) records how each reference was measured.
+Each row compares MoM with the fastest comparable peer on the same GPU model or with a hardware
+estimate. A `limit` label requires a profile showing at least 90% of the estimate. A `memory bound`,
+`compute bound` or `tensor bound` leaves room for improvement or lacks that profile. A dash means
+the workload was unavailable on the card. A reason such as `cost over benefit` records why tuning
+stopped. The RTX 4060 Ti HooHash row has no measured peer and therefore no percentage.
+See [measurements](DEVELOPMENT.md#performance-measurements) and
+[remaining gaps](DEVELOPMENT.md#rows-left-below-the-reference) for details.
 
 | Algo / coin / pool      | GPU        | MoM                 | Reference / evidence              |
 | ----------------------- | ---------- | ------------------- | --------------------------------- |
@@ -174,20 +175,28 @@ in the last column.
 |                         | 3060       | 50.36 MH/s (95%)    | lolMiner; cost over benefit       |
 |                         | 4060 Ti    | 81.32 MH/s (93%)    | lolMiner; cost over benefit       |
 
-MoM rates are `mom bench` medians of 10-s samples after warm-up with automatic settings; peer rates are each miner's
-own benchmark on the same card model and OS; DEVELOPMENT.md lists the exceptions.
+Most rates use warm `mom bench` samples and the peer's own benchmark. The
+[measurement notes](DEVELOPMENT.md#performance-measurements) identify live jobs, counted shares,
+scaled results, older builds and comparisons across cards or power limits.
 
-Test environments, one GPU per process:
+Only the RTX 3060 and RTX 4060 Ti KarlsenHashV2 rows use the shorter batch (at most 524,288
+items on Linux, 15-40 ms). This reduces work lost at a job change. On the README cards
+the bound cost 0.4-2.7% of the Linux bench rate and raised the replayed live rate 9% on the RX 9060 XT and RTX 5060
+Ti and about 8 times on the Arc B580; the Arc A770 found no shares at the old batch and 14.1 MH/s at the new one.
 
-| GPU        | Card                                        | OS                         | Driver and runtime                    | MoM worker              | Power limit  | MoM build                                             |
-| ---------- | ------------------------------------------- | -------------------------- | ------------------------------------- | ----------------------- | ------------ | ----------------------------------------------------- |
-| W6800      | Radeon Pro W6800, RDNA2 gfx1030, 32 GB      | Ubuntu 26.04               | amdgpu, ROCm 10.1                     | AdaptiveCpp HIP         | 213 W fixed  | master d1c2f06c                                       |
-| 7800 XT    | Radeon RX 7800 XT, RDNA3 gfx1101, 16 GB     | Windows, WSL2 Ubuntu 24.04 | AMD driver, ROCm 7.2, librocdxg 1.2.2 | AdaptiveCpp HIP         | card default | master e1ed3275                                       |
-| 7900 XT    | Radeon RX 7900 XT, RDNA3 gfx1100, 20 GB     | Windows, WSL2 Ubuntu 24.04 | AMD driver, ROCm 7.2, librocdxg 1.2.2 | AdaptiveCpp HIP         | card default | master e1ed3275                                       |
-| 9070 XT    | Radeon RX 9070 XT, RDNA4 gfx1201, 16 GB     | Windows, WSL2 Ubuntu 24.04 | AMD driver, ROCm 7.2, librocdxg 1.2.2 | AdaptiveCpp HIP         | card default | master e1ed3275                                       |
-| 1080 Ti    | GeForce GTX 1080 Ti, Pascal SM 6.1, 11 GB   | Linux                      | NVIDIA 580.126                        | AdaptiveCpp CUDA        | card default | master f585c7b3; ZelHash ba84c15c                     |
-| V100       | Tesla V100-SXM2, Volta SM 7.0, 16 GB        | Linux                      | NVIDIA 580.196                        | AdaptiveCpp CUDA        | 300 W        | master f585c7b3; ZelHash ba84c15c, PearlHash e4109013 |
-| 2060 SUPER | GeForce RTX 2060 SUPER, Turing SM 7.5, 8 GB | Linux                      | NVIDIA 620.85                         | AdaptiveCpp CUDA        | card default | master f585c7b3; ZelHash ba84c15c                     |
-| 2080 Ti    | GeForce RTX 2080 Ti, Turing SM 7.5, 11 GB   | Linux                      | NVIDIA 580.126.18                     | AdaptiveCpp CUDA        | 300 W        | master 2f487c3d; PearlHash e1c42ef2                   |
-| 3060       | GeForce RTX 3060, Ampere SM 8.6, 12 GB      | Linux                      | NVIDIA 550.144                        | AdaptiveCpp CUDA, DPC++ | card default | master 649cd45e                                       |
-| 4060 Ti    | GeForce RTX 4060 Ti, Ada SM 8.9, 8 GB       | Linux                      | NVIDIA 580.196                        | AdaptiveCpp CUDA, DPC++ | card default | master 649cd45e, f585c7b3                             |
+## Test environments
+
+| GPU        | Card                                        | OS                         | Power limit | Driver and runtime   |
+| ---------- | ------------------------------------------- | -------------------------- | ----------- | -------------------- |
+| W6800      | Radeon Pro W6800, RDNA2 gfx1030, 32 GB      | Ubuntu 26.04               | 213 W       | amdgpu, ROCm 10.1    |
+| 7800 XT    | Radeon RX 7800 XT, RDNA3 gfx1101, 16 GB     | Windows, WSL2 Ubuntu 24.04 | default     | AMD driver, ROCm 7.2 |
+| 1080 Ti    | GeForce GTX 1080 Ti, Pascal SM 6.1, 11 GB   | Linux                      | 250 W       | NVIDIA 580.x         |
+| V100       | Tesla V100-SXM2, Volta SM 7.0, 16 GB        | Linux                      | 150–300 W   | NVIDIA 580.x         |
+| 2060 SUPER | GeForce RTX 2060 SUPER, Turing SM 7.5, 8 GB | Linux                      | 125–175 W   | NVIDIA 580.x / 620.x |
+| 2080 Ti    | GeForce RTX 2080 Ti, Turing SM 7.5, 11 GB   | Linux                      | 250–300 W   | NVIDIA 580.x / 595.x |
+| 3060       | GeForce RTX 3060, Ampere SM 8.6, 12 GB      | Linux                      | 125–170 W   | NVIDIA 550.x–620.x   |
+| 4060 Ti    | GeForce RTX 4060 Ti, Ada SM 8.9, 8 GB       | Linux                      | 110–176 W   | NVIDIA 580.x–620.x   |
+
+Each process used one GPU. AMD ran AdaptiveCpp HIP; NVIDIA ran AdaptiveCpp CUDA on Pascal, Volta
+and Turing, and DPC++ or AdaptiveCpp CUDA on Ampere and Ada. Per-algorithm power limits and run
+details are in [DEVELOPMENT.md](DEVELOPMENT.md#performance-measurements).

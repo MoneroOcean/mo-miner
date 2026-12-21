@@ -28,10 +28,14 @@ requirements below.
 GPU cells use `A770` and `B580` for Intel Arc A770 and B580, `5060 Ti` for NVIDIA RTX 5060 Ti, and
 `9060 XT` for AMD RX 9060 XT. `/ MO` marks algorithms served by MoneroOcean.
 
-Percentages compare MoM with the reference in the last column: the fastest other miner measured
-on the same GPU model, or, where no other miner runs, this GPU's measured hardware limit for the
-algorithm (`memory limit`, `compute limit` or `tensor limit`). A `(Linux)` or `(Windows)` suffix
-means the reference was measured on that OS only. `-` means not measured, and `Unsupported` means the device cannot run the algorithm.
+Percentages compare MoM with the fastest comparable miner measured on the same GPU model or
+with an estimate from the card's measured memory, compute or tensor throughput. A `limit` label
+requires a profile showing at least 90% of the estimate. Otherwise the label is `bound`.
+`pending` means no reference yet. Reasons such as `compiler bound` explain the remaining gap
+([details](DEVELOPMENT.md#rows-left-below-the-reference)). A dash means unmeasured or unavailable.
+Two peer names separated by `/` are in Linux, Windows order. An OS suffix identifies a shared
+reference. The Windows RTX 5060 Ti and RX 9060 XT PearlHash V3 cells also use Linux peers.
+The B580 ZHash percentages compare both rates with the earlier layout's memory model.
 
 | Algo / coin / pool      | GPU     | Linux               | Windows             | Reference / evidence           |
 | ----------------------- | ------- | ------------------- | ------------------- | ------------------------------ |
@@ -128,13 +132,31 @@ means the reference was measured on that OS only. `-` means not measured, and `U
 |                         | 5060 Ti | 86.14 MH/s (98%)    | 85.68 MH/s (98%)    | lolMiner (Linux); IMAD bound   |
 |                         | 9060 XT | 39.42 MH/s (122%)   | 39.18 MH/s (125%)   | WildRig                        |
 
-Rates are steady-state measurements on these GPUs, one GPU at a time, with the RTX 5060 Ti and
-RX 9060 XT at 150 W and 145 W power limits. Your rates will vary with drivers, clocks, power limits
-and pool workload. [DEVELOPMENT.md](DEVELOPMENT.md#performance-measurements) describes the method
-and how each reference was measured.
+These measurements use one GPU at a time. Power limits were 150 W on the RTX 5060 Ti, 145 W on the
+RX 9060 XT and 190 W on both Arc cards. Rates vary with drivers, clocks, power limits and workload.
+[DEVELOPMENT.md](DEVELOPMENT.md#performance-measurements) describes the runs.
 
-[MORE-GPUS.md](MORE-GPUS.md) has the same comparison on more GPUs: Radeon Pro W6800, RX 7800 XT, RX 7900 XT,
-RX 9070 XT, GTX 1080 Ti, Tesla V100, RTX 2060 SUPER, RTX 3060 and RTX 4060 Ti.
+Live mining can fall short of these benchmark rates when a batch outlasts a job. Conflux, for example,
+moves to a new height about once a second and drops any share found for an earlier one. On NVIDIA and
+AMD, MoM therefore keeps each `octopus` batch to about 10-30 ms, at the long end on Windows, where each
+batch costs more. That costs up to 2.4% of the benchmark rate, and the rows above include it. On a
+recorded live job stream it raised the rate of valid shares from 29.8 to 34.0 MH/s on the RX 9060 XT,
+from 44.8 to 49.0 MH/s on the RTX 5060 Ti and from 27.6 to 47.2 MH/s on a Tesla V100. Saved configs keep
+the old Octopus batch: in config.json set `algo_params.octopus.dev` to the bare device list (for example
+`"gpu1"`), or delete the `octopus` entry, and restart.
+
+KarlsenHashV2 pools send a new block template about once a second, and a new template drops the hits of the
+batch in flight, so MoM keeps KarlsenHashV2 batches to 15-40 ms (about 30 ms with Windows CUDA, 0.2 s with
+Windows HIP). Configs saved before this change keep the old, longer batch: in config.json set
+`algo_params.karlsenhashv2.dev` to the bare device list (for example `"gpu1"`), or delete the `karlsenhashv2`
+entry, and restart. WalaHash pools do the same, so Intel Arc WalaHash batches are halved to about 25 ms; saved
+WalaHash configs migrate the same way through `algo_params.walahash.dev`.
+
+On Linux, the A770 cooperative 16-lane KarlsenHashV2 kernel uses 262,144-item batches when host
+USM is available. It queues the next batch while the current one runs.
+
+[MORE-GPUS.md](MORE-GPUS.md) covers the Radeon Pro W6800, RX 7800 XT, GTX 1080 Ti, Tesla V100,
+RTX 2060 SUPER, RTX 3060 and RTX 4060 Ti, plus the RTX 2080 Ti for C30, MeowPoW and Octopus.
 
 ## GPU memory requirements
 
@@ -144,20 +166,27 @@ display; DAG- and table-based networks can grow over time.
 
 - **1 GiB minimum:** `hoohash`, `cn/gpu`, `xelishashv3`
 - **2 GiB minimum:** `verthash`
-- **2 GiB minimum; 8 GiB recommended:** `pearlhash`
+- **2 GiB minimum; 8 GiB recommended:** `pearlhash` V3
+- **About 3.63 GiB in device buffers plus runtime overhead:** PearlHash V4 requires an FP8-enabled
+  NVIDIA SM 12.0 worker.
 - **2 GiB minimum; 8 GiB recommended:** `walahash`
 - **3 GiB minimum; 8 GiB recommended:** `autolykos2`
 - **4 GiB minimum:** `zhash`
 - **5 GiB minimum:** `etchash`
 - **5 GiB minimum (an explicit device from 1 GiB runs a far slower fallback):** `nexapow`
-- **6 GiB minimum:** `firopow`, `evrprogpow`, `meowpow`, `fishhash`, `karlsenhashv2`
+- **6 GiB minimum:** `firopow`, `evrprogpow`, `fishhash`, `karlsenhashv2`
 - **6.25 GiB minimum (its DAG is 5.6 GiB and grows), so an 8 GB card:** `kawpow`
 - **8 GiB minimum:** `c29`, `zelhash`, `equihash192_7`, `beamhash3`
 - **9.25 GiB minimum (its DAG is 8.5 GiB and grows about 2 GiB a year), so a 10 GB card:** `octopus`
-- **12 GiB minimum; 16 GiB recommended:** `c30`
+- **12 GiB minimum (its DAG is 10.1 GiB and grows about 2.3 GiB a year):** `meowpow`
+- **11 GiB minimum, 16 GiB recommended:** `c30`
 
-`hoohash` needs double precision (FP64), which Intel Arc A770 and Intel UHD 750 lack. UHD 750 also
-cannot run `c29`, `zelhash`, `equihash192_7` or `zhash`: their solvers need 1,024 threads per GPU
+Discovery uses a smaller dataset estimate for `meowpow`. Its benchmark DAG at height 825,000
+fits on some cards that cannot allocate the live DAG.
+
+`hoohash` needs double precision (FP64), which Intel Arc A770 and Intel UHD 750 lack. On Linux the
+A770 runs it through the Intel driver's FP64 emulation, which MoM turns on for `hoohash` alone.
+UHD 750 also cannot run `c29`, `zelhash`, `equihash192_7` or `zhash`: their solvers need 1,024 threads per GPU
 group, and it has 512.
 
 On Windows, GPU buffers also count against the commit limit (RAM plus page file). Near that limit
@@ -338,3 +367,8 @@ modules itself.
 # License
 
 MoM is licensed under [GPL-3.0-or-later](LICENSE).
+
+The C29 solver is based on [Grin GPU Miner](https://github.com/swap-dev/SwapReferenceMiner).
+Verthash data generation and GPU search follow the GPLv2+ reference
+[VerthashMiner](https://github.com/CryptoGraphics/VerthashMiner). XelisHashV3 follows the
+MIT-licensed XELIS and TNN implementations.

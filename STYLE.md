@@ -7,7 +7,7 @@ unchanged except for a narrowly required integration fix.
   the same line. Keep every line within 120 columns, and never exceed that to save a line.
 - Prefer short functions, early returns, and direct ownership of state. Do not hide simple control
   flow behind wrappers or introduce an abstraction without more than one concrete use.
-- Name MoM-owned files and directories in kebab-case (`pool-transport.js`, `native-ci.js`); the
+- Name MoM-owned files and directories in kebab-case (`worker-protocol.js`, `native-ci-job.js`); the
   exceptions are conventional or vendor-named files (`LICENSE`, `Hermes.cmake`, vendored headers)
   and `xmrig/`. JavaScript and C++ internal identifiers are camelCase; preserve snake_case names that
   are part of native, configuration, environment, pool, or wire contracts.
@@ -27,7 +27,8 @@ unchanged except for a narrowly required integration fix.
   choices. Do not narrate obvious code or retain stale experiments.
 - Each nontrivial function needs a concise purpose comment and any important preconditions,
   ownership, synchronization, or numerical caveats not evident from its signature.
-- Keep each SYCL algorithm's public entrypoints in its named `.cpp`. Use private `.inc` fragments
+- Keep each SYCL algorithm's public entrypoints in its named `.cpp`. Separate device images, such as
+  PearlHash's `esimd.cpp` and `v4-search.cpp`, need their own translation units. Use private `.inc` fragments
   only for substantial, named responsibilities (`state`, `device`, `search`, proof helpers), with
   namespace/include order visible in the `.cpp`; avoid entry-only indirection and trivial wrappers.
   Standalone test programs belong in `tests/`, not beside production algorithm sources.

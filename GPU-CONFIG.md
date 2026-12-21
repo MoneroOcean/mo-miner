@@ -10,7 +10,7 @@ mining.
 [GPU selection](README.md#gpu-selection)). `intel` never falls back to Intel integrated GPUs; use
 `intel_igpu` for them. Generic `opencl` needs a driver that accepts SPIR-V programs; set
 `MOM_OPENCL_DEVICE_TYPE=cpu` with `opencl` for the portable CPU path, which lists `cpuN` devices.
-`all` is accepted only by `npm run dev` (see [DEVELOPMENT.md](DEVELOPMENT.md)), not at runtime.
+`all` selects every backend in the [development and build tools](DEVELOPMENT.md) only.
 
 To select one GPU, add the zero-based `MOM_GPU_INDEX` (0-1023):
 
@@ -76,10 +76,15 @@ Fields may be supplied inline or in the optional `algo_params.<algo>.tuning` obj
 take precedence. `search_mode` accepts
 `auto`, `scalar`, or `cooperative`; `layout` accepts `auto`, `compact`, or `full`. Pearl's `tile`
 accepts `auto`, `1x1`, `2x2`, `2x4`, `4x2`, `4x4`, or `8x2`; the setting applies to the portable
-kernel on AMD GPUs without a native one (no gfx12 WMMA and no packed int8 dot products, such as Navi 10).
-On AMD, PearlHash, Octopus and WalaHash use gfx12 WMMA on RDNA4, gfx11 WMMA on RDNA3, packed int8 dot products on RDNA2
-and other GPUs with them (WalaHash: its fixed-hash search), and portable kernels on Navi 10, Polaris and Vega 10.
-Other secondary fields affect only implementations that expose the corresponding launch control.
+kernel on AMD GPUs without a native route, such as Navi 10.
+On AMD, PearlHash V3, Octopus and WalaHash can use gfx12 or gfx11 WMMA. Other routes include
+packed int8 dot products and portable kernels. WalaHash uses packed 4-bit products on supported
+targets, including the fused gfx1030 path. Other secondary fields affect only implementations
+that expose the corresponding launch control.
+
+PearlHash certificate V4 (FP8) ignores the V3 tuning fields. Its fixed 4096×589824×6144 shape
+at rank 32 uses about 3.63 GiB of device buffers plus runtime overhead. V4 requires NVIDIA SM 12.0
+and a DPC++ worker built with the separate `sm_120a` search. Unsupported threads wait for V3.
 
 For an optional empirical pass, add `--gpu_tune 1` to the first `mine` command together with
 `--save_config config.json`. It can take hours, especially for algorithms with large datasets.
@@ -111,12 +116,18 @@ User-settable variables read by the shipped miner:
 | `MOM_VERTHASH_DATA`          | Path of `verthash.dat` instead of the current directory.       |
 | `MOM_JIT_CACHE_DIR`          | Directory for the compiled GPU-kernel cache.                   |
 | `MOM_SKIP_MSR`               | `1` disables CPU MSR tuning (Linux).                           |
-| `MOM_USE_SUBPROCESS_WORKERS` | `1` runs workers as child processes (always on for AMD).       |
+| `MOM_USE_SUBPROCESS_WORKERS` | `1` selects child processes. Windows and AMD always use them.  |
 | `MOM_DEBUG_STARTUP`          | Any value prints worker startup trace lines to stderr.         |
 | `MOM_COMMAND`                | Command name shown in `--help` output.                         |
 | `MOM_PEARLHASH_LOGIN`        | Forces the pearlpool.cloud login dialect for CLI mining.       |
 
 Other `MOM_*` variables are internal build, CI or test settings; do not set them for mining.
+
+The tables below supply defaults to `compiler-policy.js`. NVIDIA devices below SM 8.0 or with
+unknown capability use `acpp-cuda`. They use portable SYCL for `cn/gpu` and `nexapow`, for
+`walahash` and `pearlhash` below SM 6.1, and for `octopus` below SM 7.0 except SM 6.1.
+The remaining legacy PearlHash and Octopus routes use `sycl-native`. SM 8.6 also selects
+`acpp-cuda` for `equihash192_7`.
 
 ## Compiler artifacts
 
