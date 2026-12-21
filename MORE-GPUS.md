@@ -172,7 +172,7 @@ in the last column.
 |                         | V100       | 87.05 MH/s (190%)   | BZMiner                           |
 |                         | 2060 SUPER | 40.84 MH/s (92%)    | lolMiner; cost over benefit       |
 |                         | 3060       | 50.36 MH/s (95%)    | lolMiner; cost over benefit       |
-|                         | 4060 Ti    | 74.10 MH/s (85%)    | lolMiner                          |
+|                         | 4060 Ti    | 81.32 MH/s (93%)    | lolMiner; cost over benefit       |
 
 MoM rates are `mom bench` medians of 10-s samples after warm-up with automatic settings; peer rates are each miner's
 own benchmark on the same card model and OS; DEVELOPMENT.md lists the exceptions.

@@ -17,7 +17,8 @@
 
 #define MOM_SYCL_KERNEL_ARGS_RESTRICT
 struct Trace {
-  int setup = 0, large = 0, small = 0, l2 = 0, mixed = 0, cache = 0, glv = 0, headroom = 0, submits = 0, copies = 0, waits = 0;
+  int setup = 0, large = 0, small = 0, l2 = 0, mixed = 0, cache = 0, glv = 0, hot12 = 0;
+  int headroom = 0, submits = 0, copies = 0, waits = 0;
   int searches = 0, monolithic = 0, query = 0, cache_query = 0, readbacks = 0;
   int pending = 0, cleanup_waits = 0, free_before_drain = 0, free_faults = 0;
 } counts;
@@ -45,11 +46,10 @@ static std::unordered_map<void*, std::function<void()>> mock_owners;
 static std::unordered_map<void*, size_t> mock_sizes;
 static std::unordered_map<void*, unsigned> release_attempts;
 // The modelled card: memory, CUDA compute capability and L2 size. The default is a 10 GiB SM 12.0 class with a 32 MiB
-// L2, which must keep the capacity-selected large table (from 11 GiB the glv table is the default).
+// L2, which must keep the capacity-selected large table. Zero free bytes models an unavailable query.
 static uint64_t device_memory = uint64_t{10} << 30, device_l2 = uint64_t{32} << 20;
+static uint64_t device_free = 0;
 static int device_sm = 120;
-// Whether the modelled card is a CUDA device, whose 8 GB class takes the large table where it fits. The mocked table
-// geometry is a few points, so every modelled CUDA card passes the memory gate; the headroom probe models the fit.
 static bool device_cuda = false;
 static bool device_bmg = false;
 // The modelled HIP architecture; empty for a device that is not HIP.
@@ -98,17 +98,19 @@ struct TableLayout {
 };
 constexpr TableLayout kSmallTable{22, 4, 21, 12}, kLargeTable{24, 3, 23, 11}, kL2Table{15, 4, 14, 18};
 constexpr TableLayout kMixedTable{15, 10, 23, 15}, kCacheTable{16, 4, 24, 12}, kGlvTable{26, 3, 25, 5, true};
-// Only geometry/math is mocked. No virtual GiB allocation or device operation occurs.
+constexpr TableLayout kGlv6Hot12{17, 3, 26, 6, true};
+// Preserve the actual byte thresholds for the two tables compared with free memory. Shrink allocations below.
 constexpr uint32_t table_points(TableLayout v) {
-  return v.total_rows == 11 ? 3 : v.total_rows == 18 ? 5 : v.total_rows == 15 ? 6 : v.total_rows == 5 ? 8
-         : v.wide_bits == 16 ? 7 : 2;
+  if (v.total_rows == 11) return 117440501u;
+  if (v.total_rows == 6) return 88801280u;
+  return v.total_rows == 18 ? 5 : v.total_rows == 15 ? 6 : v.total_rows == 5 ? 8 : v.wide_bits == 16 ? 7 : 2;
 }
 constexpr uint32_t table_entries(uint32_t) { return 1; }
 constexpr uint32_t table_last_bits(TableLayout) { return 1; }
 constexpr uint32_t table_bits(TableLayout, uint32_t) { return 1; }
 constexpr uint32_t table_start(TableLayout, uint32_t) { return 0; }
 constexpr uint32_t table_offset(TableLayout, uint32_t) { return 0; }
-using Field = U256;
+struct Field { uint32_t n[10]; };
 using AffineTablePoint = Point;
 using CurvePoint = Point;
 struct PointPlanes {
@@ -132,7 +134,7 @@ static Point kGeneratorWindow8[sycl_pipeline::kCompactPoints]{};
 inline Point np_affine(Point p) { return p; }
 inline Point np_scalar_mul(U256) { return {}; }
 inline Point np_generator_mul(U256) { return {}; }
-constexpr uint32_t glv_entries(uint32_t) { return 1; }
+constexpr uint32_t glv_entries(uint32_t, uint32_t) { return 1; }
 inline std::vector<U256> glv_check_scalars(uint32_t extra) { return std::vector<U256>(extra + 16u); }
 inline int np_cmp(U256 a, U256 b) { return std::memcmp(&a, &b, sizeof(a)); }
 class SearchKernel;
@@ -244,6 +246,8 @@ template <typename T> T* malloc_device(size_t count, queue&) {
     mock_sizes[result] = 1;
     return result;
   }
+  if (count == sycl_pipeline::table_points(sycl_pipeline::kLargeTable)) count = 3;
+  if (count == sycl_pipeline::table_points(sycl_pipeline::kGlv6Hot12)) count = 9;
   // The multiplication check's scalars and results (glv_check_scalars) are neither seed nor table allocations.
   if (std::is_same_v<T, U256> || count > 7 * sycl_pipeline::kCompactPoints) {
     auto* result = new T[count]{};
@@ -254,7 +258,8 @@ template <typename T> T* malloc_device(size_t count, queue&) {
   }
   int step = count == sycl_pipeline::kCompactPoints ? 1 : count == 7 * sycl_pipeline::kCompactPoints ? 2 : 3;
   if (step == 1) ++counts.setup;
-  if (step == 3 && count == 8) ++counts.glv;
+  if (step == 3 && count == 9) ++counts.hot12;
+  else if (step == 3 && count == 8) ++counts.glv;
   else if (step == 3 && count == 7) ++counts.cache;
   else if (step == 3 && count == 6) ++counts.mixed;
   else if (step == 3 && count == 5) ++counts.l2;
@@ -346,6 +351,7 @@ static bool mom_is_cuda(const sycl::device&) { return device_cuda; }
 // The L2-table gate is the shipped source, reading the modelled card's compute capability and L2 size.
 namespace mom::nvidia {
 static int compute_capability(const sycl::device&) { return device_sm; }
+static uint64_t free_memory(const sycl::device&) { return device_free; }
 #include "nvidia-gates.inc"
 } // namespace mom::nvidia
 // The cache-table gate likewise reads the modelled HIP architecture.
@@ -358,6 +364,7 @@ static bool hip_queue_architecture(sycl::queue&, std::string& architecture, std:
 #include "hip-tuning.inc"
 } // namespace mom
 #include "amd-features.h"
+#define MOM_NEXAPOW_SYCL_NATIVE_FIELD
 #define MOM_SYCL_HAS_CUDA
 #define MOM_SYCL_ADAPTIVECPP
 #define MOM_SYCL_HAS_HIP
@@ -452,6 +459,7 @@ static void reset() {
   found_candidate = true;
   device_memory = uint64_t{10} << 30;
   device_l2 = uint64_t{32} << 20;
+  device_free = 0;
   device_sm = 120;
   device_cuda = false;
   device_bmg = false;
@@ -756,7 +764,7 @@ int main(int argc, char** argv) {
       require(!counts.headroom, "headroom probe without a tight large table");
     });
   }
-  // 'L' large, 'S' small, '2' the L2-resident table, 'M' the mixed table, 'C' the cache table, 'G' the glv table.
+  // 'L' large, 'S' small, '2' L2, 'M' mixed, 'C' cache, 'G' glv, 'H' glv6-hot12.
   struct Card {
     const char* name;
     unsigned gib;
@@ -767,9 +775,9 @@ int main(int argc, char** argv) {
   const auto chose = [](const char table) {
     return counts.setup == 1 && counts.searches == 1 && !counts.monolithic && counts.large == (table == 'L') &&
            counts.small == (table == 'S') && counts.l2 == (table == '2') && counts.mixed == (table == 'M') &&
-           counts.cache == (table == 'C') && counts.glv == (table == 'G');
+           counts.cache == (table == 'C') && counts.glv == (table == 'G') && counts.hot12 == (table == 'H');
   };
-  // Only Ada with a 32 MiB or larger L2 leaves the capacity choice, and only Ada is asked for its L2 size.
+  // An unavailable free-memory query preserves the old capacity and Ada cache choices.
   const Card cards[] = {
       {"SM 12.0 16 GiB with a 32 MiB L2", 16, 120, 32, 'L'}, {"SM 8.9 8 GiB with a 32 MiB L2", 8, 89, 32, 'M'},
       {"SM 8.9 12 GiB with a 36 MiB L2", 12, 89, 36, 'M'},   {"SM 8.9 8 GiB with a 24 MiB L2", 8, 89, 24, 'S'},
@@ -785,6 +793,75 @@ int main(int argc, char** argv) {
       require(!a.error && a.result == 1 && chose(card.table), "wrong table for the card class");
       require(counts.cache_query == (card.sm == 89), "L2 size was queried outside the gated architecture");
     });
+  }
+  // Real table sizes, 2^21 nonces, 937.25 MiB of headroom and eight mock seed banks.
+  constexpr uint64_t mib = uint64_t{1} << 20;
+  constexpr uint64_t reserve = 937 * mib + mib / 4 + 8 * sycl_pipeline::kCompactPoints * sizeof(Point);
+  constexpr uint64_t hot_min = 5817 * mib + reserve, large_min = 7168 * mib - 11 * sizeof(Point) + reserve;
+  struct CudaCase {
+    int sm;
+    unsigned gib, l2;
+    uint64_t free;
+    char table;
+  };
+  const CudaCase cuda_cards[] = {
+      {120, 16, 32, 15000 * mib, 'L'}, {89, 12, 36, 11000 * mib, 'M'}, {86, 12, 3, 11000 * mib, 'G'},
+      {89, 8, 32, 7857 * mib, 'H'},    {120, 8, 32, 7857 * mib, 'H'},  {80, 8, 24, hot_min, 'H'},
+      {89, 8, 23, 7857 * mib, 'L'},    {86, 8, 4, 7857 * mib, 'L'},    {75, 8, 32, 7857 * mib, 'L'},
+      {120, 8, 32, hot_min - 1, 'L'},  {89, 8, 32, hot_min - 1, 'M'},  {120, 8, 32, large_min, 'L'},
+      {120, 8, 32, large_min - 1, 'H'}, {89, 8, 32, 0, 'M'}};
+  for (const CudaCase card : cuda_cards) {
+    test("CUDA SM " + std::to_string(card.sm) + " L2 MiB " + std::to_string(card.l2) + " free " +
+             std::to_string(card.free), [=] {
+      device_cuda = true;
+      device_memory = uint64_t{card.gib} << 30;
+      device_sm = card.sm;
+      device_l2 = card.l2 * mib;
+      device_free = card.free;
+      Attempt a;
+      a.intensity = 1u << 21;
+      a.run();
+      require(!a.error && a.result == 1 && chose(card.table), "wrong CUDA table");
+      if (card.table == 'H')
+        require(counts.headroom == 1 && state->portable.defer_y() && state->portable.nonce_peel() &&
+                    std::string(state->portable.table_name()) == "glv6-hot12",
+                "missing glv6-hot12 probe or curve schedule");
+    });
+  }
+  test("glv6-hot12 requires a successful cache query", [=] {
+    device_cuda = true;
+    device_memory = 8 * 1024 * mib;
+    device_free = 7200 * mib;
+    fault = "cache-query";
+    Attempt a;
+    a.run();
+    require(!a.error && a.result == 1 && chose('L'), "failed cache query did not keep capacity table");
+  });
+  for (const int sm : {89, 120}) {
+    for (const char* stage : {"allocation", "headroom", "mismatch"}) {
+      test(std::string("glv6-hot12 SM ") + std::to_string(sm) + " falls back to " +
+               (sm == 89 ? "mixed" : "small") + " on " + stage,
+           [=] {
+        device_cuda = true;
+        device_sm = sm;
+        device_memory = 8 * 1024 * mib;
+        device_free = 7200 * mib;
+        fault = stage;
+        numerical_mismatch = fault == "mismatch";
+        first_only = true;
+        allocation_step = 3;
+        error_kind = -1;
+        Attempt a;
+        a.run();
+        const bool expect_mixed = sm == 89;
+        require(!a.error && a.result == 1 && counts.setup == 2 && counts.hot12 == 1 &&
+                    counts.mixed == (expect_mixed ? 1 : 0) && counts.small == (expect_mixed ? 0 : 1) &&
+                    counts.searches == 1 && !counts.monolithic &&
+                    state->portable.defer_y() == expect_mixed && state->portable.nonce_peel() == expect_mixed &&
+                    !counts.free_before_drain && !async_errors,
+                "glv6-hot12 fallback retained resources or the wrong schedule");
+      });
+    }
   }
   // Navi 33 and Navi 44 (32 MiB of Infinity Cache) take the cache table where 11 GiB allow it; larger caches take
   // the glv table there, and the large table below.
@@ -941,10 +1018,12 @@ int main(int argc, char** argv) {
               "wrong table or nonce peel for SM 8.6 glv gate");
     });
   }
-  test("SM 8.9 enables peeled nonce by default and honors override", [=] {
+  test("SM 8.9 honors an explicit mixed table over glv6-hot12", [=] {
     device_cuda = true;
     device_sm = 89;
     device_memory = uint64_t{8} << 30;
+    device_free = 7200 * mib;
+    env_flags["MOM_NEXAPOW_MIXED_TABLE"] = true;
     Attempt a;
     a.run();
     require(!a.error && a.result == 1 && chose('M') && state->portable.nonce_peel(),
@@ -954,6 +1033,7 @@ int main(int argc, char** argv) {
     device_cuda = true;
     device_sm = 89;
     device_memory = uint64_t{8} << 30;
+    device_free = 7200 * mib;
     env_flags["MOM_NEXAPOW_NONCE_PEEL"] = false;
     Attempt a;
     a.run();

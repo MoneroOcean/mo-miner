@@ -21,22 +21,25 @@ namespace nexa {
 #include "nexapow_fields.inc"
 namespace sycl_pipeline {
 #include "nexapow_curve_layout.inc"
-// The device gathers through vector loads; the host reads the same entry. The glv table (8.28 GiB) is the sentinel
-// below: its entry is computed from the index, row start and digit, with the reference multiplication.
-extern const AffineTablePoint kGlvTableSentinel;
-inline AffineTablePoint load_table_point(const AffineTablePoint* table, const uint64_t index) {
-  if (table != &kGlvTableSentinel) return table[index];
+// Generate just the requested point, using the production builder's row boundaries and bit positions.
+constexpr AffineTablePoint kGlvTableSentinel{}, kGlv6TableSentinel{};
+template <bool Retain = false>
+inline AffineTablePoint load_table_point(const AffineTablePoint* table, const uint64_t index, const bool cold = false) {
+  if (table != &kGlvTableSentinel && table != &kGlv6TableSentinel) return table[index];
+  const TableLayout layout = table == &kGlvTableSentinel ? kGlvTable : kGlv6Hot12;
+  assert(index < table_points(layout));
   uint32_t row = 0;
-  while (row + 1u != kGlvRows && index >= glv_offset(row + 1u)) ++row;
-  const uint64_t digit = index - glv_offset(row) + 1u, shifted = digit << (glv_start(row) & 31u);
+  while (row + 1u != layout.total_rows && index >= table_offset(layout, row + 1u)) ++row;
+  if constexpr (Retain) assert(table == &kGlv6TableSentinel && cold == (row >= 3u));
+  const uint32_t start = table_start(layout, row);
+  const uint64_t digit = index - table_offset(layout, row) + 1u, shifted = digit << (start & 31u);
   U256 scalar{};
-  scalar.w[glv_start(row) >> 5] = static_cast<uint32_t>(shifted);
-  if (glv_start(row) >> 5 != 7u) scalar.w[(glv_start(row) >> 5) + 1u] = static_cast<uint32_t>(shifted >> 32);
+  scalar.w[start >> 5] = static_cast<uint32_t>(shifted);
+  scalar.w[(start >> 5) + 1u] = static_cast<uint32_t>(shifted >> 32);
   const Point point = np_affine(np_generator_mul(scalar));
   return {point.x, point.y};
 }
 #include "nexapow_curve.inc"
-const AffineTablePoint kGlvTableSentinel{};
 } // namespace sycl_pipeline
 } // namespace nexa
 #ifdef TEST_NEXAPOW_ACPP_HOST
@@ -218,21 +221,36 @@ int run_glv() {
   for (unsigned index = 0; index != scalars.size(); ++index) {
     const U256& scalar = scalars[index];
     const Point reference = np_affine(np_generator_mul(scalar));
-    for (unsigned form = 0; form != 4u; ++form) {
-      const bool deferred = form & 1u, x_only = form & 2u;
-      const field::CurvePoint point = deferred ? field::multiply_glv<false, true>(scalar, &field::kGlvTableSentinel, x_only)
-                                               : field::multiply_glv<false, false>(scalar, &field::kGlvTableSentinel, x_only);
-      bool ok = !point.infinity;
-      if (ok) {
-        const U256 x = np_field_mul(field::field_to_u256(point.x), np_field_inverse(field::field_to_u256(point.zz)));
-        ok = np_cmp(x, reference.x) == 0;
-        if (ok && !x_only) {
-          const U256 y = np_field_mul(field::field_to_u256(point.y), np_field_inverse(field::field_to_u256(point.zzz)));
-          ok = np_cmp(y, reference.y) == 0;
+    for (const auto layout : {field::kGlvTable, field::kGlv6Hot12}) {
+      const bool hot = layout.total_rows == kGlv6Rows;
+      const auto* table = hot ? &field::kGlv6TableSentinel : &field::kGlvTableSentinel;
+      for (unsigned form = 0; form != 4u; ++form) {
+        const bool deferred = form & 1u, x_only = form & 2u;
+        const field::CurvePoint point =
+            deferred ? field::multiply_glv<false, true>(scalar, table, x_only, layout.total_rows)
+                     : field::multiply_glv(scalar, table, x_only, layout.total_rows);
+        bool ok = !point.infinity;
+        if (ok) {
+          const U256 x = np_field_mul(field::field_to_u256(point.x), np_field_inverse(field::field_to_u256(point.zz)));
+          ok = np_cmp(x, reference.x) == 0;
+          if (ok && !x_only) {
+            const U256 y = np_field_mul(field::field_to_u256(point.y), np_field_inverse(field::field_to_u256(point.zzz)));
+            ok = np_cmp(y, reference.y) == 0;
+          }
         }
+        if (!ok && failures++ < 8)
+          std::fprintf(stderr, "glv%u multiplication mismatch: scalar %u form %u\n", layout.total_rows, index, form);
       }
-      if (!ok && failures++ < 8) std::fprintf(stderr, "glv multiplication mismatch: scalar %u form %u\n", index, form);
     }
+#ifdef MOM_NEXAPOW_SYCL_NATIVE_FIELD
+    const auto* table = &field::kGlv6TableSentinel;
+    const auto pub = field::affine(field::multiply_curve<kGlv6Rows, false, true>(scalar, table, field::kGlv6Hot12));
+    const auto nonce = field::multiply_form(scalar, table, field::kGlv6Hot12, 3u);
+    if (np_cmp(pub.x, reference.x) || np_cmp(pub.y, reference.y) || np_cmp(nonce.x, reference.x)) {
+      std::fprintf(stderr, "glv6-hot12 curve mismatch: scalar %u\n", index);
+      return 1;
+    }
+#endif
   }
   return failures ? 1 : 0;
 }

@@ -6,7 +6,7 @@
 // u and v; rounding only keeps the halves short: |a| <= (C + (C+D)) / 2 and |b| <= (C+D) / 2 up to the 2^-28 error
 // of the truncated quotients below. Both halves then share one fixed-base table (lambda (x, y) = (beta x, y)).
 //
-// Each magnitude is cut into five windows (26, 26, 26, 25, 25 bits from the bottom) and recoded as signed digits: a
+// Each magnitude uses 26/26/26/25/25 or 17/17/17/26/26/25 bits from the bottom. In the signed recoding, a
 // digit above half its range borrows from the next window. The last window is not recoded; with the carry it stays
 // below 41 * 2^19 (0.636 * 2^25 + 1 = 21.34 M < 21.50 M).
 
@@ -21,16 +21,23 @@ struct GlvHalf {
   bool negative;
 };
 
-constexpr uint32_t kGlvRows = 5u;
-// Rows 0-3 hold digits 1..2^(width-1), the last row 41 * 2^19 digits including the carry.
+constexpr uint32_t kGlvRows = 5u, kGlv6Rows = 6u;
+// Both layouts leave the same 25 bits above bit 102, including space for the carry.
 constexpr uint32_t kGlvLastEntries = 41u << 19;
-
-constexpr uint32_t glv_bits(const uint32_t row) { return row < 3u ? 26u : 25u; }
-constexpr uint32_t glv_start(const uint32_t row) { return row < 4u ? 26u * row : 103u; }
-constexpr uint32_t glv_entries(const uint32_t row) { return row < 4u ? 1u << (glv_bits(row) - 1u) : kGlvLastEntries; }
-constexpr uint32_t glv_offset(const uint32_t row) { return row < 4u ? row << 25 : (3u << 25) + (1u << 24); }
-constexpr uint32_t glv_points() { return glv_offset(4u) + kGlvLastEntries; }
-static_assert(glv_points() == 138936320u);  // 8.28125 GiB of 64-byte points
+constexpr uint32_t glv_bits(const uint32_t row, const uint32_t rows) {
+  if (rows == kGlv6Rows) return row < 3u ? 17u : row == 5u ? 25u : 26u;
+  return row < 3u ? 26u : 25u;
+}
+constexpr uint32_t glv_start(const uint32_t row, const uint32_t rows) {
+  return row < 3u ? row * glv_bits(0, rows) : 3u * glv_bits(0, rows) + (row - 3u) * glv_bits(3, rows);
+}
+constexpr uint32_t glv_entries(const uint32_t row, const uint32_t rows) {
+  return row + 1u == rows ? kGlvLastEntries : 1u << (glv_bits(row, rows) - 1u);
+}
+constexpr uint32_t glv_offset(const uint32_t row, const uint32_t rows) {
+  return row < 3u ? row * glv_entries(0, rows) : 3u * glv_entries(0, rows) + (row - 3u) * glv_entries(3, rows);
+}
+constexpr uint32_t glv_points(const uint32_t rows) { return glv_offset(rows - 1u, rows) + kGlvLastEntries; }
 
 constexpr uint32_t kGlvC[4] = {0x9284eb15u, 0xe86c90e4u, 0xa7d46bcdu, 0x3086d221u};
 constexpr uint32_t kGlvD[4] = {0x0abfe4c3u, 0x6f547fa9u, 0x010e8828u, 0xe4437ed6u};
@@ -125,12 +132,13 @@ MOM_NEXAPOW_GLV_INLINE void glv_split(const U256& k, GlvHalf& a, GlvHalf& b) {
 
 // Signed digit of the half's row, in [-2^(width-1) + 1, 2^(width-1)] below the last row. `carry` is the borrow of the
 // rows below (zero before row 0), updated for the next row.
-MOM_NEXAPOW_GLV_INLINE int32_t glv_digit(const GlvHalf& half, const uint32_t row, uint32_t& carry) {
-  const uint32_t start = glv_start(row), width = glv_bits(row), limb = start >> 5, shift = start & 31u;
+MOM_NEXAPOW_GLV_INLINE int32_t glv_digit(const GlvHalf& half, const uint32_t row, const uint32_t rows,
+                                        uint32_t& carry) {
+  const uint32_t start = glv_start(row, rows), width = glv_bits(row, rows), limb = start >> 5, shift = start & 31u;
   const uint64_t pair = static_cast<uint64_t>(half.w[limb]) | (limb != 3u ? static_cast<uint64_t>(half.w[limb + 1u]) << 32 : 0u);
   const int32_t digit = static_cast<int32_t>((pair >> shift) & ((1u << width) - 1u)) + static_cast<int32_t>(carry);
   const int32_t range = 1 << width;
-  if (row == 4u) return digit;
+  if (row + 1u == rows) return digit;
   carry = digit > range / 2 ? 1u : 0u;
   return carry ? digit - range : digit;
 }

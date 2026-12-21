@@ -44,27 +44,30 @@ int check_scalar(const U256& k, Totals& totals) {
     return 1;
   }
   for (const GlvHalf& half : halves) {
-    U256 magnitude{}, rebuilt{};
+    U256 magnitude{};
     for (unsigned i = 0; i != 4; ++i) magnitude.w[i] = half.w[i];
-    uint32_t carry = 0;
-    for (uint32_t row = 0; row != kGlvRows; ++row) {
-      const int32_t digit = glv_digit(half, row, carry);
-      const uint32_t entries = glv_entries(row), size = digit < 0 ? 0u - static_cast<uint32_t>(digit) : static_cast<uint32_t>(digit);
-      if (size > entries || (row == 4u && digit < 0)) {
-        std::fprintf(stderr, "GLV digit %d outside row %u\n", digit, row);
+    for (const uint32_t rows : {kGlvRows, kGlv6Rows}) {
+      U256 rebuilt{};
+      uint32_t carry = 0;
+      for (uint32_t row = 0; row != rows; ++row) {
+        const int32_t digit = glv_digit(half, row, rows, carry);
+        const uint32_t size = digit < 0 ? 0u - static_cast<uint32_t>(digit) : static_cast<uint32_t>(digit);
+        if (size > glv_entries(row, rows) || (row + 1u == rows && digit < 0)) {
+          std::fprintf(stderr, "GLV digit %d outside row %u\n", digit, row);
+          return 1;
+        }
+        if (row + 1u == rows && size > totals.top_carry) totals.top_carry = size;
+        U256 term{};  // |digit| * 2^start
+        const uint64_t shifted = static_cast<uint64_t>(size) << (glv_start(row, rows) & 31u);
+        term.w[glv_start(row, rows) >> 5] = static_cast<uint32_t>(shifted);
+        term.w[(glv_start(row, rows) >> 5) + 1u] = static_cast<uint32_t>(shifted >> 32);
+        if (digit < 0) np_sub_raw(rebuilt, term, rebuilt);
+        else np_add_raw(rebuilt, term, rebuilt);
+      }
+      if (np_cmp(rebuilt, magnitude) != 0) {
+        std::fputs("GLV digits do not rebuild the half\n", stderr);
         return 1;
       }
-      if (row == 4u && static_cast<uint32_t>(digit) > totals.top_carry) totals.top_carry = static_cast<uint32_t>(digit);
-      U256 term{};  // |digit| * 2^start
-      const uint64_t shifted = static_cast<uint64_t>(size) << (glv_start(row) & 31u);
-      term.w[glv_start(row) >> 5] = static_cast<uint32_t>(shifted);
-      term.w[(glv_start(row) >> 5) + 1u] = static_cast<uint32_t>(shifted >> 32);
-      if (digit < 0) np_sub_raw(rebuilt, term, rebuilt);
-      else np_add_raw(rebuilt, term, rebuilt);
-    }
-    if (np_cmp(rebuilt, magnitude) != 0) {
-      std::fputs("GLV digits do not rebuild the half\n", stderr);
-      return 1;
     }
     if (half.w[3] > totals.top) totals.top = half.w[3];
     // Below 0.636 * 2^128 (0.6353 plus the quotient error): the table's last row depends on it.
@@ -136,12 +139,17 @@ int main() {
     if (check_scalar(k, totals)) return 1;
   }
   // Table rows: offsets are contiguous and the point count is the table's.
-  for (uint32_t row = 0; row != kGlvRows; ++row) {
-    const uint32_t end = row + 1u == kGlvRows ? glv_points() : glv_offset(row + 1u);
-    if (glv_offset(row) + glv_entries(row) != end) {
-      std::fputs("GLV rows are not contiguous\n", stderr);
-      return 1;
+  for (const uint32_t rows : {kGlvRows, kGlv6Rows}) {
+    uint32_t start = 0, offset = 0;
+    for (uint32_t row = 0; row != rows; ++row) {
+      if (glv_start(row, rows) != start || glv_offset(row, rows) != offset) {
+        std::fputs("GLV rows are not contiguous\n", stderr);
+        return 1;
+      }
+      start += glv_bits(row, rows);
+      offset += glv_entries(row, rows);
     }
+    if (start != 128u || offset != glv_points(rows)) return 1;
   }
   std::printf("nexapow GLV tests passed (%llu scalars, top word %08x, last digit %u of %u)\n", totals.cases, totals.top,
               totals.top_carry, kGlvLastEntries);
