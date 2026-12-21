@@ -127,21 +127,21 @@ static_assert(MAX_SLOTS < (1u << 14) && NBUCKETS < (1u << 18));
 #if defined(MOM_ZELHASH_CUDA_TILES)
 // Round two holds two follower planes, one chain link per slot, and the exact-bin heads.
 constexpr size_t CUDA_DIRECT_MAX_BYTES = (NRESTBINS + 2u * MAX_SLOTS) * sizeof(uint32_t) + MAX_SLOTS * sizeof(uint16_t);
-// The direct rounds keep level 2 in eight bytes: {f3 | rest_low7 << 25, f4 | rest_high5 << 25 | parent_low2 << 30}.
-// Round 2 needs nothing else; the 14-bit parent bucket, which only recovery reads, no longer fits. Round 1 instead
-// leaves, per group, a bitmap of a PARENT_TAG_BITS-bit tag of every record it stores (built in shared memory and
-// written once), and every PARENT_SNAP-th group first copies the level-2 counters. Recovery brackets a record's
-// slot between two counter rows, which bounds the groups that could have written it, and joins those whose bitmap
-// has the record's tag and whose index has its two parent bits (see submit_recover).
+// The direct rounds, and SM 6.1's tiled rounds (State::packed_l2), keep level 2 in eight bytes:
+// {f3 | rest_low7 << 25, f4 | rest_high5 << 25 | parent_low2 << 30}. Round 2 needs nothing else; the 14-bit parent
+// bucket, which only recovery reads, no longer fits. Round 1 instead leaves, per group, a bitmap of a
+// PARENT_TAG_BITS-bit tag of every record it stores (built in shared memory and written once), and every
+// PARENT_SNAP-th group first copies the level-2 counters. Recovery brackets a record's slot between two counter rows,
+// which bounds the groups that could have written it, and joins those whose bitmap has the record's tag and whose
+// index has its two parent bits (see submit_recover).
 constexpr unsigned PARENT_TAG_BITS = 16u, PARENT_TAG_WORDS = 1u << (PARENT_TAG_BITS - 5u), PARENT_SNAP = 16u;
 constexpr unsigned PARENT_SNAP_ROWS = (NBUCKETS + PARENT_SNAP - 1u) / PARENT_SNAP;
 // Groups start in index order with one per SM in flight, so a record stored between two rows comes from a group
 // between PARENT_BACK before the first row's group and PARENT_FORWARD after the second row's (RTX 5060 Ti, 3700
 // records: from 91 before the first to 2 before the second). Recovery finds any other parent among all groups.
 constexpr unsigned PARENT_BACK = 96u, PARENT_FORWARD = 16u;
-#if defined(MOM_SYCL_HAS_CUDA) // only the direct rounds pack these widths; the tiled experiment has more buckets
+// The tag key packs the slot into 13 bits; both CUDA layouts fit (DPC++ 8759 x 8192, AdaptiveCpp 11799 x 6144).
 static_assert(MAX_SLOTS <= (1u << 13) && NBUCKETS < (1u << 14));
-#endif
 // Slots written in one time window share their high bits across buckets, so the tag mixes the whole key.
 inline uint32_t parent_tag(uint32_t bucket, uint32_t slot) {
   return (((bucket << 13) | slot) * 0x9e3779b1u) >> (32u - PARENT_TAG_BITS);

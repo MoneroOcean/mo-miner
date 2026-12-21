@@ -1,6 +1,15 @@
 #if defined(MOM_ZELHASH_CUDA_TILES)
 if constexpr (GPU_COMPACT) {
-  using TiledKernel = std::conditional_t<R == 0u, ZelHashCudaTiledRound0Kernel, ZelHashCudaTiledLaterRoundKernel<R>>;
+  // The tiled rounds of the packed level 2 (SM 6.1) are kernels of their own: round 1 packs it, round 2 reads it, and
+  // rounds 0 and 2 store only the destination buckets of their pass [dest_lo, dest_hi).
+  constexpr bool TILED_PACKED = PACKED_L2 && !CUDA_DIRECT;
+  using TiledKernel = std::conditional_t<
+      TILED_PACKED, ZelHashCudaTiledPackedRoundKernel<R>,
+      std::conditional_t<R == 0u, ZelHashCudaTiledRound0Kernel, ZelHashCudaTiledLaterRoundKernel<R>>>;
+  static_assert(!CUDA_DIRECT || PACKED_L2, "the direct rounds always pack level 2");
+  // The tiled round 1 that packs level 2 builds its parent-tag bitmap in the second field plane, dead by its stores.
+  constexpr bool TILED_PACK = TILED_PACKED && R == 1u;
+  static_assert(!TILED_PACK || MAX_SLOTS + PARENT_TAG_WORDS <= 2u * MAX_SLOTS);
   using Kernel = std::conditional_t<CUDA_DIRECT, ZelHashCudaDirectRoundKernel<R>, TiledKernel>;
   // Each lane keeps TILE_ROWS records of its bucket in registers and TILE_PAIRS_PER_LANE pairs (layout.inc).
   constexpr unsigned TILE_ROWS = MAX_SLOTS / ROUND_WG, PAIRS_PER_LANE = TILE_PAIRS_PER_LANE;
@@ -103,6 +112,13 @@ if constexpr (GPU_COMPACT) {
           parent_tags.bitmaps[(size_t)bucket * PARENT_TAG_WORDS + w] = scratch32[TAGS + w];
         return;
       }
+      if constexpr (TILED_PACK) {
+        // Every PARENT_SNAP-th group copies the output counters before it appends (see layout.inc).
+        if (bucket % PARENT_SNAP == 0u)
+          for (unsigned d = lid; d < NBUCKETS; d += ROUND_WG)
+            parent_tags.snap[(size_t)(bucket / PARENT_SNAP) * NBUCKETS + d] =
+                (uint16_t)sycl::min(d_out_nslots[d], 0xffffu);
+      }
       uint32_t w0[TILE_ROWS], w1[TILE_ROWS], w2[TILE_ROWS], w3[TILE_ROWS];
 #pragma unroll
       for (unsigned t = 0; t < TILE_ROWS; ++t) {
@@ -110,7 +126,7 @@ if constexpr (GPU_COMPACT) {
         NativeU32x4 v = {0u, 0u, 0u, 0u};
         if (s < cnt) {
           const uint32_t* p = d_in + cuda_record_pos(bucket, s) * IN_U32;
-          if constexpr (CUDA_DIRECT && R == 2u) {
+          if constexpr (PACKED_L2 && R == 2u) {
             // Packed level 2 (layout.inc): unpack to the exact bin and the two followers.
             using NativeU32x2 = uint32_t __attribute__((ext_vector_type(2)));
             const NativeU32x2 pair = *reinterpret_cast<const NativeU32x2*>(d_in + cuda_record_pos(bucket, s) * 2u);
@@ -282,6 +298,8 @@ if constexpr (GPU_COMPACT) {
             }
           }
         }
+        if constexpr (TILED_PACK)
+          for (unsigned w = lid; w < PARENT_TAG_WORDS; w += ROUND_WG) scratch32[MAX_SLOTS + w] = 0;
         sycl::group_barrier(it.get_group());
       }
 #pragma unroll
@@ -295,8 +313,21 @@ if constexpr (GPU_COMPACT) {
           if (idx < cand_cap) d_ref[idx] = {bucket, a, b};
         } else {
           const uint32_t out_bucket = field_bucket(new_active);
+          // A pass stores only its range of destination buckets: fewer bucket tails are open at a time, so more of
+          // their DRAM lines leave the L2 whole.
+          if constexpr (TILED_PACKED && !TILED_PACK) // round 1 runs once (run_collision_rounds)
+            if (out_bucket < dest_lo || out_bucket >= dest_hi) continue;
           const uint32_t oslot = dev_atomic_u32(d_out_nslots[out_bucket]).fetch_add(1u);
           if (oslot >= slot_capacity) continue;
+          if constexpr (TILED_PACK) {
+            const uint32_t rest = field_rest(new_active);
+            using NativeU32x2 = uint32_t __attribute__((ext_vector_type(2)));
+            *reinterpret_cast<NativeU32x2*>(d_out + cuda_record_pos(out_bucket, oslot) * 2u) = NativeU32x2{
+                packed_level2_w0(rest, x1[j]), packed_level2_w1(rest, scratch32[a] ^ scratch32[b], bucket)};
+            const uint32_t tag = parent_tag(out_bucket, oslot);
+            slm_atomic_u32(scratch32[MAX_SLOTS + (tag >> 5)]).fetch_or(1u << (tag & 31u));
+            continue;
+          }
           uint32_t* o = d_out + cuda_record_pos(out_bucket, oslot) * OUT_U32;
           if constexpr (R <= 1u) {
             const uint32_t last = R == 0u ? scratch32[MAX_SLOTS + a] ^ scratch32[MAX_SLOTS + b] : 0u;
@@ -307,6 +338,11 @@ if constexpr (GPU_COMPACT) {
             o[1] = x1[j];
           }
         }
+      }
+      if constexpr (TILED_PACK) {
+        sycl::group_barrier(it.get_group());
+        for (unsigned w = lid; w < PARENT_TAG_WORDS; w += ROUND_WG)
+          parent_tags.bitmaps[(size_t)bucket * PARENT_TAG_WORDS + w] = scratch32[MAX_SLOTS + w];
       }
     });
   });

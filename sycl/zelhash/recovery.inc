@@ -1,7 +1,7 @@
 struct EqLevels {
   const uint32_t* level[NSTORED_LEVELS];
   const uint32_t* l0_index;
-  // Direct CUDA layout only: round 1's per-group tag bitmaps and the level-2 counter rows.
+  // Packed level 2 only: round 1's per-group tag bitmaps and the level-2 counter rows.
   const uint32_t* parent_tags = nullptr;
   const uint16_t* parent_snap = nullptr;
 };
@@ -9,8 +9,8 @@ struct EqLevels {
 template <bool GPU_COMPACT, bool CUDA_DIRECT> class ZelHashRecoverKernel;
 // Zero roots are rare. Rescan their recorded parent buckets to recover the leaves without carrying
 // a 26-bit parent-pair index through every survivor. Reject duplicate leaves before publication.
-// CUDA_DIRECT (SM 12.0 direct rounds): level 2 is packed and names its parent bucket only through round 1's tag
-// bitmaps and counter rows (layout.inc).
+// CUDA_DIRECT (the packed level 2 of the direct rounds and of SM 6.1's tiled rounds): level 2 names its parent bucket
+// only through round 1's tag bitmaps and counter rows (layout.inc).
 template <bool GPU_COMPACT = false, bool CUDA_DIRECT = false>
 static sycl::event submit_recover(sycl::queue& q, EqLevels lv, const uint32_t* d_nslots, const EqCandidateRef* d_ref,
                                   uint32_t ref_count, EqCandidate* d_cand, uint32_t* d_cand_count, uint32_t cand_cap,
@@ -37,7 +37,12 @@ static sycl::event submit_recover(sycl::queue& q, EqLevels lv, const uint32_t* d
     // Among all groups about 230 have the tag by chance (a 16-bit tag, 7200 records per group); the window a few.
     constexpr unsigned PARENT_COUNT = 0, PARENT_FOUND = 1, SCAN_TAG = 2, SCAN_BITS = 3, SCAN_FIRST = 4, SCAN_LAST = 5;
     constexpr unsigned PARENT_LIST = 6, PARENT_CAP = 506;
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    // AdaptiveCpp CUDA has 48 KiB of shared memory per group: the join reads the first followers from global memory.
+    sycl::local_accessor<uint32_t, 1> first_plane(sycl::range<1>(1u), h);
+#else
     sycl::local_accessor<uint32_t, 1> first_plane(sycl::range<1>(CUDA_DIRECT ? MAX_SLOTS : 1u), h);
+#endif
     sycl::local_accessor<uint32_t, 1> parents(sycl::range<1>(CUDA_DIRECT ? PARENT_LIST + PARENT_CAP : 1u), h);
     h.parallel_for<ZelHashRecoverKernel<GPU_COMPACT, CUDA_DIRECT>>(
         sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(wg)),
@@ -61,7 +66,7 @@ static sycl::event submit_recover(sycl::queue& q, EqLevels lv, const uint32_t* d
         unsigned node_count = 2;
         for (unsigned level = K - 1u; level != 0; --level) {
           for (unsigned ni = 0; ni < node_count; ++ni) {
-#if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_ZELHASH_CUDA_TILES)
             if constexpr (CUDA_DIRECT) {
               const unsigned parent_level = level - 1u;
               const bool packed_child = level == 2u;
@@ -147,17 +152,33 @@ static sycl::event submit_recover(sycl::queue& q, EqLevels lv, const uint32_t* d
                       const unsigned s = lid + (base + t) * lsz;
                       if (s >= cnt) continue;
                       const uint32_t rb = high_rest ? high_bits_rest(head0[t], head1[t]) : stored_rest(head0[t]);
+#if !defined(MOM_SYCL_ADAPTIVECPP_CUDA)
                       first_plane[s] = high_rest ? head0[t] & 0x1ffffffu : head1[t];
+#endif
                       bin_next[s] = (uint16_t)slm_atomic_u32(bin_head[rb]).exchange(s + 1u);
                     }
                   }
                   sycl::group_barrier(it.get_group());
                   const uint32_t want = target[0];
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+                  const auto first_follower = [&](const unsigned slot) {
+                    const uint32_t* r = lv.level[parent_level] + cuda_record_pos(pb, slot) * parent_u32;
+                    return high_rest ? r[0] & 0x1ffffffu : r[1];
+                  };
+#endif
                   for (unsigned s = lid; s < cnt; s += lsz) {
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+                    const uint32_t mine = first_follower(s);
+#else
                     const uint32_t mine = first_plane[s];
+#endif
                     for (uint32_t link = bin_next[s]; link != 0; link = bin_next[link - 1u]) {
                       const unsigned t = link - 1u;
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+                      if ((mine ^ first_follower(t)) != want) continue;
+#else
                       if ((mine ^ first_plane[t]) != want) continue;
+#endif
                       const uint32_t* a = lv.level[parent_level] + cuda_record_pos(pb, s) * parent_u32;
                       const uint32_t* b = lv.level[parent_level] + cuda_record_pos(pb, t) * parent_u32;
                       bool match = true;

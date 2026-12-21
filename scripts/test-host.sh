@@ -151,6 +151,8 @@ extract_cpp "$geometry/intel_geometry_helper.inc" sycl/lib-internal.h \
 # Keep the actual large-GRF build guard and complete wrapper; the fixture mocks only submission.
 extract_conditional '#define MOM_ZELHASH_INTEL_LARGE_GRF' sycl/zelhash/zelhash.cpp \
   > "$out/$geometry/zelhash_generator_guard.inc"
+extract_conditional 'static bool zelhash_tail_hash_gen_fill' sycl/zelhash/generation.inc \
+  > "$out/$geometry/zelhash_tail_hash_gate.inc"
 extract_cpp "$geometry/zelhash_generator_dispatch.inc" sycl/zelhash/generation.inc \
   'static sycl::event submit_gen_fill('
 extract_cpp "$geometry/env_flag.inc" sycl/lib-internal.h 'inline std::optional<bool> mom_env_flag('

@@ -39,6 +39,7 @@ struct device {
   bool gpu = true, advertised = true;
   std::string vendor_name = "Intel";
   unsigned width = 8, failure = 0, driver_build = 37020;
+  int sm = 0; // NVIDIA compute capability (mom::nvidia::compute_capability)
   bool subgroup_supported = true, level_zero = true;
   std::uint64_t global_bytes = 250, max_alloc = 100;
   mutable unsigned queries = 0, backend_queries = 0, driver_queries = 0;
@@ -78,7 +79,7 @@ struct device {
 #endif
 };
 struct event {
-  bool large_grf, compact, forwarded;
+  bool large_grf, compact, forwarded, tail_hash;
 };
 struct queue {
   device d;
@@ -129,14 +130,19 @@ static unsigned zelhash_calls = 0;
 static uint64_t zelhash_h[8];
 static uint8_t zelhash_pending[12];
 static uint32_t zelhash_level[1], zelhash_index[1], zelhash_slots[1];
-template <bool GPU_COMPACT, bool LARGE_GRF = false>
+template <bool GPU_COMPACT, bool LARGE_GRF = false, bool TAIL_HASH = false>
 static sycl::event submit_gen_fill_impl(sycl::queue&, const uint64_t* h, const uint8_t* pending, uint32_t* level,
                                         uint32_t* index, uint32_t* slots, unsigned capacity) {
   ++zelhash_calls;
   return {LARGE_GRF, GPU_COMPACT,
           h == zelhash_h && pending == zelhash_pending && level == zelhash_level && index == zelhash_index &&
-              slots == zelhash_slots && capacity == 123};
+              slots == zelhash_slots && capacity == 123,
+          TAIL_HASH};
 }
+namespace mom::nvidia {
+inline int compute_capability(const sycl::device& device) { return device.sm; }
+} // namespace mom::nvidia
+#include "zelhash_tail_hash_gate.inc"
 #include "zelhash_generator_dispatch.inc"
 
 // Small boundary parameters test the real selection/fit policy, not GPU allocation sizes.
@@ -243,6 +249,23 @@ void test_zelhash_generator_policy() {
               false,
 #endif
           "Zel GenFill unrelated query error not swallowed");
+  // AdaptiveCpp CUDA hashes the compact gen-fill with the tail function below SM 8.0, an unknown SM included.
+  for (const int sm : {0, 61, 70, 75, 79, 80, 86}) {
+    for (const bool compact : {false, true}) {
+      sycl::queue q{};
+      q.d.sm = sm;
+      const auto event =
+          compact
+              ? submit_gen_fill<true>(q, zelhash_h, zelhash_pending, zelhash_level, zelhash_index, zelhash_slots, 123)
+              : submit_gen_fill<false>(q, zelhash_h, zelhash_pending, zelhash_level, zelhash_index, zelhash_slots, 123);
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+      require(event.tail_hash == (compact && sm < 80), "Zel GenFill tail hash below SM 8.0");
+#else
+      require(!event.tail_hash, "Zel GenFill tail hash only on AdaptiveCpp CUDA");
+#endif
+      require(event.compact == compact && event.forwarded, "Zel GenFill tail-hash arguments unchanged");
+    }
+  }
 }
 
 void test_kawpow_policy() {

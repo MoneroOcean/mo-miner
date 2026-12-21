@@ -55,6 +55,17 @@ public:
   unsigned slot_capacity;
 #if defined(MOM_SYCL_HAS_CUDA)
   bool cuda_direct;
+  bool cuda_tiled_r0; // direct rounds 1-3 after the tiled round 0 (its level-1 records are the same)
+  bool cuda_tiled_r1; // the tiled round 1 that packs level 2 as well, before the direct rounds 2 and 3
+#endif
+#if defined(MOM_ZELHASH_CUDA_TILES)
+  // Level 2 as packed eight-byte records, found again by recovery through round 1's parent tags (layout.inc): the
+  // direct rounds, and AdaptiveCpp's tiled rounds on SM 6.1.
+  bool packed_l2 = false;
+  // The tiled rounds 0 and 2 in two passes, each storing only half of the destination buckets (round-cuda.inc), and
+  // the first passes' events, kept until the next solve (run_collision_rounds).
+  bool two_passes = false;
+  std::array<sycl::event, 2> pass_events;
 #endif
   // Generation-test I/O
   UsmPtr<uint64_t> base_h;      // 8 words
@@ -69,9 +80,9 @@ public:
   UsmPtr<uint32_t> ref_count;             // shared: zero-node reference counter
   UsmPtr<EqCandidate> cand;               // final candidate list (recovered leaf indices)
   UsmPtr<uint32_t> cand_count;            // shared: atomic candidate counter
-#if defined(MOM_SYCL_HAS_CUDA)
-  // Direct CUDA rounds (layout.inc): round 1's per-group tag bitmaps of the packed level 2 and the level-2 counter
-  // rows; recovery finds a level-2 record's parent bucket through them.
+#if defined(MOM_ZELHASH_CUDA_TILES)
+  // Packed level 2 (layout.inc): round 1's per-group tag bitmaps and the level-2 counter rows; recovery finds a
+  // level-2 record's parent bucket through them.
   UsmPtr<uint32_t> parent_tags;
   UsmPtr<uint16_t> parent_snap;
 #endif
@@ -86,8 +97,33 @@ public:
         shared_io(mom_io_usm_shared(device)), gpu_compact(mom_is_cuda(device) || mom_is_hip(device)),
         slot_capacity(zelhash_configured_slots(device)) {
 #if defined(MOM_SYCL_HAS_CUDA)
-    cuda_direct =
-        mom::nvidia::compute_capability(device) == 120 && sycl_local_memory_fits(device, CUDA_DIRECT_MAX_BYTES);
+    // SM 8.6 and 8.9 keep the tiled round 0 and run rounds 1-3 direct: RTX 3060 38.5 -> 40.8 Sol/s, where all four
+    // direct rounds lost 15%; RTX 4060 Ti 49.2 -> 55.5 Sol/s, where all four direct rounds gained nothing.
+    const int sm = mom::nvidia::compute_capability(device);
+    const bool tiled_r0 = sm == 86 || sm == 89;
+    cuda_direct = (sm == 120 || tiled_r0) && sycl_local_memory_fits(device, CUDA_DIRECT_MAX_BYTES);
+    cuda_tiled_r0 = cuda_direct && tiled_r0;
+    // The direct round 1 reads each bucket twice and needs the second read to hit the L2. With one 64-KiB group per SM,
+    // the buckets in flight hold SMs x the mean bucket's 16-byte level-1 records; past the L2 (RTX 3060: 28 x 7662 x 16 B
+    // = 3.4 MB against 3 MiB) the second read goes back to DRAM, and the tiled round 1, which reads level 1 once and
+    // packs level 2 with the same parent tags, takes its place.
+    const uint64_t l2 = device.get_info<sycl::info::device::global_mem_cache_size>();
+    const uint64_t in_flight = uint64_t{device.get_info<sycl::info::device::max_compute_units>()} *
+                               (NUM_ENTRIES / NBUCKETS) * level_u32(1, true) * sizeof(uint32_t);
+    cuda_tiled_r1 = cuda_tiled_r0 && l2 && l2 < in_flight;
+    packed_l2 = cuda_direct;
+#elif defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    // SM 6.1 packs level 2 in its tiled rounds and runs rounds 0 and 2 in two passes (GTX 1080 Ti, 250 W: 32.20 ->
+    // 34.60 Sol/s with the packed level 2, 39.79 with the passes as well; round 1 gained nothing from them). SM 7.0
+    // does the same: two Tesla V100 SXM2 16 GB cards at 300 W gained 47.62 -> 61.12 and 47.65 -> 59.67 Sol/s, but a
+    // V100S PCIe 32 GB at 250 W lost 13.6% (97.8 -> 84.5). Neither its power cap (the passes drew less power there) nor
+    // its 26% more bandwidth explains that card running both MoM and the peer about twice as fast as the SXM2 cards, so
+    // the gate follows the SXM2, the common mining part.
+    // SM 7.5 packs level 2 in one pass (RTX 2060 SUPER, 175 W: 43.35 -> 44.62 Sol/s, 48.6 -> 47.4 ms per solve at
+    // equal yield); with the passes it lost 13%: its 4 MiB L2 already keeps the single pass's appends.
+    const int sm = mom_is_cuda(device) ? mom::nvidia::compute_capability(device) : 0;
+    packed_l2 = sm == 61 || sm == 70 || sm == 75;
+    two_passes = sm == 61 || sm == 70;
 #endif
     mom_require_io_usm(device, "zelhash SYCL device does not support required allocations");
   }
@@ -111,7 +147,7 @@ public:
     ref_count.reset();
     cand.reset();
     cand_count.reset();
-#if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_ZELHASH_CUDA_TILES)
     parent_tags.reset();
     parent_snap.reset();
 #endif
@@ -142,9 +178,9 @@ public:
       const size_t slots_per_level = (size_t)NBUCKETS * slot_capacity;
       size_t total = 0;
       for (unsigned L = 0; L < NSTORED_LEVELS; ++L) {
-#if defined(MOM_SYCL_HAS_CUDA)
-        // The direct rounds and their recovery address level 2 as packed eight-byte records (layout.inc).
-        const size_t lvl_u32 = slots_per_level * (cuda_direct && L == 2u ? 2u : level_u32(L, gpu_compact));
+#if defined(MOM_ZELHASH_CUDA_TILES)
+        // The packed level 2 and its recovery address eight-byte records (layout.inc).
+        const size_t lvl_u32 = slots_per_level * (packed_l2 && L == 2u ? 2u : level_u32(L, gpu_compact));
 #else
         const size_t lvl_u32 = slots_per_level * level_u32(L, gpu_compact);
 #endif
@@ -162,8 +198,8 @@ public:
       ref_count = mom_usm_alloc<uint32_t>(queue, 1, true, counters);
       cand = alloc<EqCandidate>(CAND_CAP, counters);
       cand_count = mom_usm_alloc<uint32_t>(queue, 1, true, counters); // host reads the count
-#if defined(MOM_SYCL_HAS_CUDA)
-      if (cuda_direct) {
+#if defined(MOM_ZELHASH_CUDA_TILES)
+      if (packed_l2) {
         constexpr size_t tag_words = (size_t)NBUCKETS * PARENT_TAG_WORDS;
         constexpr size_t snap_entries = (size_t)PARENT_SNAP_ROWS * NBUCKETS;
         parent_tags = alloc<uint32_t>(tag_words, counters);

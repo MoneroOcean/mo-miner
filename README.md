@@ -74,7 +74,7 @@ means the reference was measured on that OS only. `-` means not measured, and `U
 | `zelhash` / CS          | B580    | 47.12 Sol/s (153%)  | 45.59 Sol/s (148%)  | lolMiner                       |
 |                         | A770    | 44.40 Sol/s (118%)  | -                   | lolMiner                       |
 |                         | 5060 Ti | 80.58 Sol/s (104%)  | 78.65 Sol/s (104%)  | lolMiner                       |
-|                         | 9060 XT | 51.64 Sol/s (111%)  | 43.29 Sol/s (94%)   | lolMiner                       |
+|                         | 9060 XT | 51.64 Sol/s (111%)  | 52.43 Sol/s (114%)  | lolMiner                       |
 | `equihash192_7` / ZCL   | B580    | 21.00 I/s (88%)     | 21.04 I/s (88%)     | memory bound (Linux)           |
 |                         | A770    | 19.51 I/s (93%)     | -                   | memory bound                   |
 |                         | 5060 Ti | 31.20 I/s (101%)    | 30.60 I/s (99%)     | miniZ                          |

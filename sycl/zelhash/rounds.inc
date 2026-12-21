@@ -9,6 +9,7 @@ template <unsigned R, bool GPU_COMPACT> class ZelHashSplitRoundKernel;
 class ZelHashCudaTiledRound0Kernel;
 template <unsigned R> class ZelHashCudaTiledLaterRoundKernel;
 template <unsigned R> class ZelHashCudaDirectRoundKernel;
+template <unsigned R> class ZelHashCudaTiledPackedRoundKernel;
 #if defined(MOM_ZELHASH_CUDA_TILES)
 // A lane's rank among the lanes of its warp for which `joins` holds, and the warp's count of them. NVPTX takes one
 // ballot; the generic sub-group scan (a shuffle network there) serves the other targets, which only compile the
@@ -27,7 +28,7 @@ inline uint32_t warp_rank(const sycl::sub_group& sg, const bool joins, uint32_t&
 #endif
 }
 #endif
-// What the direct CUDA round 1 leaves for recovery about the parents of its packed level-2 records (layout.inc).
+// What round 1 leaves for recovery about the parents of its packed level-2 records (layout.inc).
 struct ParentTags {
   uint32_t* bitmaps = nullptr; // PARENT_TAG_WORDS words per group
   uint16_t* snap = nullptr;    // the level-2 counters at every PARENT_SNAP-th group
@@ -40,12 +41,15 @@ template <unsigned W> inline uint32_t row_word(const uint32_t (&row)[W], const u
   for (unsigned w = 1; w < W; ++w) word = i == w ? row[w] : word;
   return word;
 }
-template <unsigned R, bool GPU_COMPACT = false, bool CUDA_DIRECT = false>
-// Join one round's collision buckets, selecting compact backend fragments without changing round order.
+template <unsigned R, bool GPU_COMPACT = false, bool CUDA_DIRECT = false, bool PACKED_L2 = CUDA_DIRECT>
+// Join one round's collision buckets, selecting compact backend fragments without changing round order. PACKED_L2:
+// round 1 writes level 2 packed, with its parent tags, and round 2 reads it so (the direct rounds always do); the
+// tiled rounds 0 and 2 then store only destination buckets [dest_lo, dest_hi) (State::two_passes).
 static sycl::event submit_round(sycl::queue& q, const uint32_t* d_in, uint32_t* d_out, const uint32_t* d_in_nslots,
                                 uint32_t* d_out_nslots, unsigned wg, unsigned slot_capacity,
                                 EqCandidateRef* d_ref = nullptr, uint32_t* d_ref_count = nullptr, uint32_t cand_cap = 0,
-                                [[maybe_unused]] ParentTags parent_tags = {}) {
+                                [[maybe_unused]] ParentTags parent_tags = {},
+                                [[maybe_unused]] uint32_t dest_lo = 0, [[maybe_unused]] uint32_t dest_hi = NBUCKETS) {
   // Progressive per-level widths (compile-time): round R reads level R (IN_FIELDS field words at stride
   // IN_U32) and writes level R+1 (OUT_FIELDS = IN_FIELDS-1 field words at stride OUT_U32). Fewer words
   // written per survivor == less scattered global write traffic (the bandwidth bottleneck).
@@ -136,7 +140,9 @@ static sycl::event submit_round(sycl::queue& q, const uint32_t* d_in, uint32_t* 
       });
     });
   }
-  if constexpr (!ROUND_DIRECT_CHAINS && !CUDA_DIRECT) {
+  // The direct rounds and the packed level 2 exist only in the CUDA rounds (round-cuda.inc returned above): this kernel's
+  // name must not repeat for them.
+  if constexpr (!ROUND_DIRECT_CHAINS && !CUDA_DIRECT && !PACKED_L2) {
     // Register rows index slot lid + j * ROUND_WG, so they need exactly ROUND_WG lanes per bucket.
     if (ROUND_REGISTER_ROWS && wg != ROUND_WG) throw std::string("zelhash register rows need ROUND_WG lanes");
     const size_t global = (size_t)NBUCKETS * wg;

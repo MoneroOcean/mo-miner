@@ -38,6 +38,7 @@
 #include <vector>
 
 #include "../blake2b.h"
+#include "../equihash-core.h"
 #include "../equihash-pow.h"
 #include "../lib-internal.h"
 #include "../nvidia-features.h"
@@ -171,7 +172,11 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
       : state.gpu_compact ? run_collision_rounds<true>(state, wg, wait_stages, prof, t_round)
                           : run_collision_rounds<false>(state, wg, wait_stages, prof, t_round);
 #elif defined(MOM_SYCL_HAS_HIP) || defined(MOM_SYCL_ADAPTIVECPP)
-  [[maybe_unused]] const auto round_events = run_collision_rounds<true>(state, wg, wait_stages, prof, t_round);
+  [[maybe_unused]] const auto round_events =
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+      state.packed_l2 ? run_collision_rounds<true, false, true>(state, wg, wait_stages, prof, t_round) :
+#endif
+                      run_collision_rounds<true>(state, wg, wait_stages, prof, t_round);
 #else
   // oneAPI Intel-only artifact: do not instantiate the bad-on-Xe 16-byte writer at all.
   [[maybe_unused]] const auto round_events = run_collision_rounds<false>(state, wg, wait_stages, prof, t_round);
@@ -184,7 +189,7 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
   EqLevels lv;
   for (unsigned L = 0; L < NSTORED_LEVELS; ++L) lv.level[L] = state.level[L];
   lv.l0_index = state.l0_index;
-#if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_ZELHASH_CUDA_TILES)
   lv.parent_tags = state.parent_tags;
   lv.parent_snap = state.parent_snap;
 #endif
@@ -199,6 +204,11 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
     return submit_recover<false>(q, lv, state.nslots, state.ref, count, state.cand, state.cand_count, State::CAND_CAP,
                                  wg, state.slot_capacity, device_count);
 #elif defined(MOM_SYCL_HAS_HIP) || defined(MOM_SYCL_ADAPTIVECPP)
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    if (state.packed_l2)
+      return submit_recover<true, true>(q, lv, state.nslots, state.ref, count, state.cand, state.cand_count,
+                                        State::CAND_CAP, wg, state.slot_capacity, device_count);
+#endif
     return submit_recover<true>(q, lv, state.nslots, state.ref, count, state.cand, state.cand_count, State::CAND_CAP,
                                 wg, state.slot_capacity, device_count);
 #else
@@ -263,13 +273,14 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
     std::vector<std::array<uint8_t, 52>> seen;
     for (uint32_t ci = 0; ci < cand_n; ++ci) {
       // Each candidate is one recovered final-zero pair; DistinctIndices requires unique leaves.
-      std::vector<uint32_t> leaves(cand_h[ci].leaves, cand_h[ci].leaves + (1u << K));
+      std::array<uint32_t, 1u << K> leaves;
+      std::copy_n(cand_h[ci].leaves, leaves.size(), leaves.begin());
       if (!mom_equihash::pow::leaves_distinct(leaves.data(), 1u << K)) continue;
 
-      // Canonical IndicesBefore ordering, then compress to 52 bytes.
+      // Canonical IndicesBefore ordering, then compress 26-bit leaves to 52 big-endian proof bytes.
       mom_equihash::pow::canonicalize_leaves<K>(leaves.data());
       std::array<uint8_t, 52> sol{};
-      compress_indices(leaves, sol.data());
+      mom_equihash::encode_indices<(1u << K), COLLISION_BIT_LENGTH + 1u, 52>(leaves.data(), sol.data());
       seen.push_back(sol);
     }
 
