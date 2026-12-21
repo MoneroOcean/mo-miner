@@ -139,38 +139,46 @@ function runNode(file, args, env, timeout = 50 * 60 * 1000) {
 /** @param {string} value */
 function jsonHash(value) { return sha256Text(value); }
 
-/** Append key=value records to a GitHub Actions workflow command file (GITHUB_OUTPUT or GITHUB_ENV)
- * in one write. Rejects missing, relative, symlinked, hard-linked, or non-regular files and multiline
- * or NUL values so line-based command files cannot be forged or redirected.
+/** @typedef {Pick<fs.BigIntStats, "dev" | "ino" | "ctimeNs" | "size">} WorkflowIdentity */
+
+/** Append a batch of single-line records, rolling back short writes on the same descriptor.
  * @param {NodeJS.ProcessEnv} environment @param {Record<string, string>} values
- * @param {"GITHUB_OUTPUT" | "GITHUB_ENV"} [envVar] @param {RegExp} [keyPattern] */
-function appendWorkflowFile(environment, values, envVar = "GITHUB_OUTPUT", keyPattern = /^[a-z][a-z0-9_]*$/) {
+ * @param {"GITHUB_OUTPUT" | "GITHUB_ENV"} [envVar] @param {RegExp} [keyPattern] @param {WorkflowIdentity} [expected] */
+function appendWorkflowFile(environment, values, envVar = "GITHUB_OUTPUT", keyPattern = /^[a-z][a-z0-9_]*$/, expected) {
   const output = environment[envVar],
-    stat = output && path.isAbsolute(output) ? fs.lstatSync(output, { throwIfNoEntry: false }) : undefined,
+    stat = output && path.isAbsolute(output) ? fs.lstatSync(output, { bigint: true, throwIfNoEntry: false }) : undefined,
     lines = Object.entries(values);
-  if (!output || !stat?.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || !lines.length ||
+  if (!output || !stat?.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n || !lines.length ||
       lines.some(([ key, value ]) => !keyPattern.test(key) || typeof value !== "string" || /[\r\n\0]/.test(value))) {
     throw new Error(`Native CI workflow ${envVar} requires an existing regular ${envVar} file and one or more plain keys with single-line values`);
   }
-  const fd = fs.openSync(output, fs.constants.O_WRONLY | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW || 0));
+  const fd = fs.openSync(output, fs.constants.O_WRONLY | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
   try {
-    const opened = fs.fstatSync(fd);
-    if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== stat.dev || opened.ino !== stat.ino) {
+    const opened = fs.fstatSync(fd, { bigint: true }), beforeSize = Number(opened.size);
+    if (!opened.isFile() || opened.nlink !== 1n || !Number.isSafeInteger(beforeSize) || opened.dev !== stat.dev || opened.ino !== stat.ino ||
+        expected && (opened.dev !== expected.dev || opened.ino !== expected.ino || opened.ctimeNs !== expected.ctimeNs ||
+          opened.size !== expected.size || fs.realpathSync(output) !== output)) {
       throw new Error(`Native CI workflow ${envVar} changed before append`);
     }
     const data = Buffer.from(lines.map(([ key, value ]) => key + "=" + value).join("\n") + "\n", "utf8");
-    for (let offset = 0; offset < data.length;) {
-      offset += fs.writeSync(fd, data, offset, data.length - offset, null);
+    try {
+      for (let offset = 0; offset < data.length;) {
+        const written = fs.writeSync(fd, data, offset, data.length - offset, null);
+        if (written <= 0) { throw new Error("Native CI workflow append made no progress"); }
+        offset += written;
+      }
+    } catch (error) {
+      try { fs.ftruncateSync(fd, beforeSize); } catch (cleanup) { console.error("[native-ci] Workflow rollback failed", cleanup); }
+      throw error;
     }
   } finally {
     fs.closeSync(fd);
   }
 }
 
-/** Append step outputs for every native CI job and scripts/ci step in one write.
- * @param {NodeJS.ProcessEnv} environment @param {Record<string, string>} values */
-function appendWorkflowOutputs(environment, values) {
-  appendWorkflowFile(environment, values, "GITHUB_OUTPUT", /^[a-z][a-z0-9_]*$/);
+/** @param {NodeJS.ProcessEnv} environment @param {Record<string, string>} values @param {WorkflowIdentity} [expected] */
+function appendWorkflowOutputs(environment, values, expected) {
+  appendWorkflowFile(environment, values, "GITHUB_OUTPUT", /^[a-z][a-z0-9_]*$/, expected);
 }
 
 /** Append environment variables to GITHUB_ENV in one validated write.
@@ -225,7 +233,8 @@ function ioOpenSslChildTimeout(deadlineEpoch, maximumMs, nowMs = Date.now(), res
 /** Run an SDK producer in its own process group so a bounded timeout also contains compiler children.
  * @param {string} script @param {string[]} args @param {NodeJS.ProcessEnv} environment @param {number} timeoutMs */
 function runNodeProcessGroup(script, args, environment, timeoutMs) {
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 45 * 60 * 1000) { throw new Error("SDK producer child timeout is invalid"); }
+  const minutes = [ "scripts/build-native-jit-sdk.js", "scripts/build-native-dpcpp-sdk.js" ].includes(script) ? 50 : 45;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > minutes * 60 * 1000) { throw new Error("SDK producer child timeout is invalid"); }
   const timeoutPath = "/usr/bin/timeout", timeoutReal = fs.realpathSync(timeoutPath), timeoutStat = fs.statSync(timeoutReal);
   if (!timeoutStat.isFile()) { throw new Error("GNU timeout is unavailable for bounded SDK production"); }
   const timeoutSha256 = fileHash(timeoutReal);

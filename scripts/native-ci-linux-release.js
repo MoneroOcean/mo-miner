@@ -59,7 +59,7 @@ function linuxNativeSdkDescriptorStatePaths(paths, environment = process.env) {
     ioSdk: paths.ioSdk, opensslSdk: paths.opensslSdk, runnerTemp: paths.runnerTemp,
     inputRows: [ input(linux.sourceTar, [ linux.sourceName ]),
       input(dpcpp.sdkTar, [ dpcpp.name ]), input(gnu.sdkTar, [ gnu.name ], undefined, true), input(images.tar, [ images.handoffName ], imageMembers),
-      input(jit.phaseTar("static-dpcpp"), [ jit.name ]), input(acpp.sourceTar, [ acpp.sourceName ]), input(acppSdk.sdkTar, [ acppSdk.sdkName ]),
+      input(jit.staticTar, [ jit.name ]), input(acpp.sourceTar, [ acpp.sourceName ]), input(acppSdk.sdkTar, [ acppSdk.sdkName ]),
       input(hermes.sdkTar, [ hermes.sourceName, hermes.sdkName ]), input(rocm.hostSdkTar,
         [ rocm.sourceName, rocm.llvmSourceName, rocm.llvmSdkName, rocm.hipHeadersName, rocm.resourcesName, rocm.sdkName, rocm.hostSdkName ]),
       input(openmp.sdkTar, [ paths.sourceName, openmp.sdkName ]), input(zstd.sdkTar, [ zstd.sourceName, zstd.sdkName ]),

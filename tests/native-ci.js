@@ -17,7 +17,7 @@ const { admitStateMembers, extractState, packState, listState, restorePinnedStat
   { rocmComgrStatePaths, rocmHostStatePaths, rocmHostBuildConfig, rocmResourcesConfig, rocmComgrBuildCommands, buildRocmComgrFromInputs, rocmClrHipamdTreeish, assembleRocmHipHeaders, hipHeaderConfigureCommand, provisionRocmHostPackages, admitRocmParserInstallation, rocmHostNoticeRows, auditRocmHostNoticeSources, acppCudaHipSdkStatePaths, acppCudaHipSdkBuildCommand, assertAcppCudaHipSdk, buildAcppCudaHipSdk } = require("../scripts/native-ci-linux-rocm"),
   { copyDpcppBuildInputs, copyCudaBuildInputs, cudaToolkitProbeCMakeLists, cudaToolkitProbeRoot, probeCudaToolkit, preparedDpcppCudaSourceOrigin, dpcppCudaInputsManifest, auditDpcppCudaInputs } = require("../scripts/native-dpcpp-cuda-inputs"),
   { auditGnuHeaders, capturePackageCopyright } = require("../scripts/prepare-native-gnu-headers"),
-  { linuxJitResourcesStatePaths, linuxJitResourceBuildPlan, linuxJitResourceProfile, buildLinuxJitResourceTree, assertLinuxJitResourceManifest, auditLinuxJitResourceTree, linuxJitBootstrapOverlayPlan, seedLinuxJitBootstrapOverlay, auditLinuxJitBootstrapOverlay, linuxJitSdkStatePaths, linuxJitSdkArtifactPhase, linuxJitSdkInputManifest, linuxJitSdkBuildPlan, restoreLinuxJitSdkInputs, auditLinuxJitSdkConfigureArtifacts, linuxJitRuntimeProofPaths, packLinuxJitRuntimeProofFiles, extractLinuxJitRuntimeProof } = require("../scripts/native-ci-linux-jit"),
+  { linuxJitResourcesStatePaths, linuxJitResourceBuildPlan, linuxJitResourceProfile, buildLinuxJitResourceTree, assertLinuxJitResourceManifest, auditLinuxJitResourceTree, linuxJitBootstrapOverlayPlan, seedLinuxJitBootstrapOverlay, auditLinuxJitBootstrapOverlay, linuxJitSdkStatePaths, linuxJitSdkInputManifest, linuxJitSdkBuildPlan, restoreLinuxJitSdkInputs, auditLinuxJitSdkConfigureArtifacts, linuxJitRuntimeProofPaths, packLinuxJitRuntimeProofFiles, extractLinuxJitRuntimeProof } = require("../scripts/native-ci-linux-jit"),
   { linuxNativeSdkDescriptorStatePaths, linuxNativeSdkGnuNoticeSources, linuxNativeSdkRocmNoticeSources, auditLinuxNativeSdkDescriptorInputArchive, auditLinuxNativeSdkDescriptorLineage, linuxNativeGpuProfiles, linuxNativeComponentProfiles, linuxNativeComponentStatePaths, linuxNativeAssemblyComponents, linuxNativeAssemblyConfig, writeLinuxNativeComponentManifest, auditLinuxNativeComponentTree, linuxNativeComponentArchivePins, auditLinuxNativeComponentArchive, partitionLinuxNativeDownloads, restoreLinuxNativeDescriptorHandoff, linuxNativeApplicationStatePaths, linuxNativeApplicationBuildCommand, auditLinuxNativeApplicationEntrypoint, buildLinuxNativeSdkDescriptor } = require("../scripts/native-ci-linux-release"),
   { linuxNativeSdkLldPath, linuxNativeSdkDescriptorConfig } = require("../scripts/native-linux-sdk-config"),
   { nvrtcStatePaths, cudaImagesStatePaths, cudaImageWorkerRecipe, cudaNoticeSourcePlan, retainCudaNoticeSources, auditCudaNoticeFiles, auditCudaNoticeSources, packNvrtcVerification } = require("../scripts/native-ci-linux-cuda"),
@@ -165,7 +165,7 @@ test.describe("Native prerequisite acquisition workflow", () => {
     const result = spawnSync(process.execPath, [ "scripts/run-native-ci.js" ], { cwd: root, encoding: "utf8", timeout: 10000 }),
       listed = result.stderr.slice(result.stderr.indexOf(" stage ") + 7).trim().split("|").map(entry => entry.split(" ")[0]);
     assert.equal(result.status, 1);
-    for (const stage of [ "sources", "linux-llvm", "linux-llvm-tools", "linux-native-component", "linux-jit-link", "windows-native-gpu" ]) {
+    for (const stage of [ "sources", "linux-llvm", "linux-llvm-tools", "linux-native-component", "linux-jit", "windows-native-gpu" ]) {
       assert.ok(listed.includes(stage), stage);
     }
     for (const phase of [ "llvm-foundation", "llvm-x86", "clang-sema", "lld", "tools", "configure", "install-audit" ]) { assert.ok(!listed.includes(phase), phase); }
@@ -2453,12 +2453,10 @@ test.describe("Linux source-JIT prerequisite handoffs", () => {
     return { runnerTemp, paths, environment, state };
   };
 
-  test("uses the exact same-run roots and distinct mutable compiler-state artifacts", { skip: linuxOnlySkip }, t => {
+  test("uses the exact same-run roots and immutable prerequisite names", { skip: linuxOnlySkip }, t => {
     const f = fixture("plan"); t.after(() => fs.rmSync(f.runnerTemp, { recursive: true, force: true }));
     assert.equal(f.state.root, f.environment.MOM_NATIVE_LINUX_JIT_SDK_DIR);
     assert.equal(f.state.output, path.join(f.state.root, "compiler-sdk"));
-    assert.equal(path.basename(f.state.phaseTar("configure")), "native-linux-jit-sdk-ci-987654-1-configured.tar");
-    assert.equal(path.basename(f.state.phaseTar("link")), "native-linux-jit-sdk-ci-987654-1-link.tar");
     assert.equal(path.basename(f.state.inputTars[0]?.file || ""), "native-linux-sdk-state-ci-987654-1-sources.tar");
     assert.equal(path.basename(f.state.inputTars[1]?.file || ""), "native-linux-dpcpp-cuda-inputs-ci-987654-1.tar");
     assert.equal(path.basename(f.state.inputTars[2]?.file || ""), "native-linux-gnu-headers-ci-987654-1.tar");
@@ -2466,27 +2464,21 @@ test.describe("Linux source-JIT prerequisite handoffs", () => {
     assert.throws(() => linuxJitSdkStatePaths(f.paths, { ...f.environment, MOM_NATIVE_LINUX_JIT_SDK_DIR: "/tmp/other" }), /exactly match/);
   });
 
-  test("all five producer phases use the existing phase API and chain only the prior build tar", { skip: linuxOnlySkip }, t => {
+  test("all five producer phases use one config and one compiler workspace", { skip: linuxOnlySkip }, t => {
     const f = fixture("plan-phases"); t.after(() => fs.rmSync(f.runnerTemp, { recursive: true, force: true }));
-    for (const [ index, phase ] of [ "configure", "support", "targets", "frontend", "link" ].entries()) {
+    for (const phase of [ "configure", "support", "targets", "frontend", "link" ]) {
       const plan = linuxJitSdkBuildPlan(f.state, phase || "", tools);
-      assert.equal(plan.previous, index ? [ "configure", "support", "targets", "frontend" ][index - 1] : "");
       assert.equal(plan.commands[0]?.script, "scripts/build-native-jit-sdk.js");
       assert.deepEqual(plan.commands[0]?.args, [ f.state.configFile, f.state.output, phase ]);
-      assert.equal(path.basename(plan.artifact.file), "native-linux-jit-sdk-ci-987654-2-" + (phase === "configure" ? "configured" : phase) + ".tar");
-      assert.equal(plan.inputTars.length, 4, "same immutable inputs are restored without being repackaged");
       if (phase === "configure") {
         assert.ok(plan.config);
         assert.equal(plan.config.sources, f.state.linux.compilerPreparedReceipt);
         assert.equal(plan.config.sdk, f.state.dpcpp.dpcppRoot);
         assert.equal(plan.config.resources, path.join(f.state.resources.root, "resources"));
         assert.deepEqual(plan.config.tools, tools); assert.equal(plan.config.jobs, 4);
-      } else {
-        assert.equal(path.basename(plan.previousTar), "native-linux-jit-sdk-ci-987654-2-" + plan.previousArtifact + ".tar");
       }
     }
     for (const phase of [ "all", "install", "isolation" ]) { assert.throws(() => linuxJitSdkBuildPlan(f.state, phase, tools), /existing producer phase/); }
-    assert.equal(linuxJitSdkArtifactPhase("configure"), "configured");
   });
 
   test("input manifest must agree with the resource receipt and all four original archive hashes", { skip: linuxOnlySkip }, t => {
@@ -2532,7 +2524,7 @@ test.describe("Linux source-JIT prerequisite handoffs", () => {
     packState(state.inputTars[3]?.file || "", "/tmp", [ state.resources.name ]);
     fs.rmSync(state.resources.root, { recursive: true });
     for (const row of state.inputTars.slice(0, 3)) { fs.writeFileSync(row.file, "not the pinned DPC++/CUDA bundle\n"); }
-    assert.throws(() => restoreLinuxJitSdkInputs(paths, state, "configure"), /externally pinned same-run source tar/);
+    assert.throws(() => restoreLinuxJitSdkInputs(paths, state, String(Math.floor(Date.now() / 1000) + 600)), /externally pinned same-run source tar/);
     assert.equal(fs.existsSync(state.resources.root), false, "the valid resource tar must not be extracted before the bundle pin is checked");
     assert.equal(fs.existsSync(state.linux.source), false);
     assert.equal(fs.existsSync(state.dpcpp.root), false);
@@ -2595,17 +2587,25 @@ test.describe("Linux source-JIT prerequisite handoffs", () => {
   test("static DPC++ continuation uses the existing isolation and SDK producers", { skip: linuxOnlySkip }, t => {
     const f = fixture("static-plan"); t.after(() => fs.rmSync(f.runnerTemp, { recursive: true, force: true }));
     const plan = linuxJitSdkBuildPlan(f.state, "static-dpcpp", tools);
-    assert.equal(plan.previous, "link");
-    assert.equal(path.basename(plan.previousTar), "native-linux-jit-sdk-ci-987654-2-link.tar");
     assert.deepEqual(plan.commands[0], { script: "scripts/native-compiler-isolation.js",
       args: [ path.join(f.state.output, "build"), f.state.isolation ]});
     assert.equal(plan.commands[1]?.script, "scripts/build-native-dpcpp-sdk.js");
     assert.deepEqual(plan.commands[1]?.args, [ f.state.linux.preparedReceipt, f.state.dpcpp.dpcppRoot, f.state.dpcpp.cudaRoot,
       f.state.isolatedObject, f.state.staticOutput, tools.cmake, tools.ninja, "4", tools.cc, tools.cxx ]);
-    assert.equal(path.basename(plan.artifact.file), "native-linux-jit-sdk-ci-987654-2-static-dpcpp.tar");
+    assert.equal(path.basename(f.state.staticTar), "native-linux-jit-sdk-ci-987654-2-static-dpcpp.tar");
   });
 
-  test("proof-only runtime handoff preserves original bytes and rejects substituted archives", { skip: linuxOnlySkip }, t => {
+  test("the v1 link digest matches the original packer without materializing a handoff", { skip: linuxOnlySkip }, async t => {
+    const root = tempDir(t, "mom-linked-jit-"), sdk = path.join(root, "sdk"), archive = path.join(root, "reference.tar"),
+      epoch = String(Math.floor(Date.now() / 1000) + 60), options = { omitAccessTimes: true };
+    fs.mkdirSync(sdk, { mode: 0o700 }); fs.writeFileSync(path.join(sdk, "object"), "compiler object");
+    const digest = await require("../scripts/native-ci-linux-jit").linkedJitDigest(sdk, epoch, { TAR_OPTIONS: "--exclude=object" }, options);
+    assert.deepEqual(fs.readdirSync(root), [ "sdk" ]);
+    packState(archive, root, [ "sdk" ], undefined, options);
+    assert.equal(digest, fileHash(archive));
+  });
+
+  test("proof-only runtime handoff preserves original bytes and rejects substituted archives", { skip: linuxOnlySkip }, async t => {
     const base = tempDir(t, "mom-native-ci-jit-runtime-proof-");
     const source = path.join(base, "source"), packageBase = path.join(base, "package-base"), runnerTemp = path.join(base, "runner-temp");
     fs.mkdirSync(source); fs.mkdirSync(packageBase); fs.mkdirSync(runnerTemp);
@@ -2618,6 +2618,21 @@ test.describe("Linux source-JIT prerequisite handoffs", () => {
     const transfer = linuxJitRuntimeProofPaths({ suffix: "ci-123456-2", runnerTemp }), name = transfer.name,
       packed = packLinuxJitRuntimeProofFiles(proof, receipt, packageBase, name, transfer.archive), restore = path.join(base, "restore");
     assert.equal(path.basename(transfer.archive), "native-linux-jit-runtime-proof-ci-123456-2.tar");
+    const { chainContext, sealArtifacts } = require("../scripts/ci/chain"), epoch = String(Math.floor(Date.now() / 1000) + 600),
+      output = path.join(runnerTemp, "output"), bundle = path.join(runnerTemp, "sealed.tar"), sdk = path.join(runnerTemp, "sdk.tar");
+    fs.writeFileSync(output, "");
+    const context = chainContext({ RUNNER_TEMP: runnerTemp, MOM_NATIVE_CI_SUFFIX: "ci-123456-2", GITHUB_OUTPUT: output, MOM_CI_DEADLINE_EPOCH: epoch }),
+      pins = { proof_sha256: packed.proofSha256, result_sha256: packed.resultSha256,
+        bundle_sha256: packed.bundleSha256, bundle_bytes: String(packed.bundleBytes) };
+    const seal = (/** @type {string} */ proofHash) => sealArtifacts(context, epoch, { bundle, sdk }, staged => {
+      fs.copyFileSync(transfer.archive, staged.bundle);
+      fs.writeFileSync(staged.sdk, "sdk");
+      return { ...pins, proof_sha256: proofHash, sdk_sha256: digest("sdk") };
+    }, { members: { proof: name + "/native-dpcpp-jit", result: name + "/result.json" }});
+    await assert.rejects(seal(digest("wrong")), /pins changed: proof_sha256/);
+    assert.ok(!fs.existsSync(bundle) && !fs.existsSync(sdk));
+    await seal(packed.proofSha256);
+    assert.equal(fs.readFileSync(output, "utf8"), Object.entries(pins).map(([ key, value ]) => key + "=" + value + "\n").join(""));
     fs.mkdirSync(restore);
     const admitted = extractLinuxJitRuntimeProof(transfer.archive, restore, name, proof,
       { proofSha256: packed.proofSha256, resultSha256: packed.resultSha256, bundleSha256: packed.bundleSha256, bundleBytes: String(packed.bundleBytes) });

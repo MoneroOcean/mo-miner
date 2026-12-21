@@ -5,6 +5,7 @@
 const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto");
 const { hasExactBuildFields, fileHash, stableBuildHash } = require("./build-source-inputs");
 const ciTar = require("./native-ci-tar"), ciWindowsLlvm = require("./native-ci-windows-llvm");
+const { inventory } = require("./ci/chain");
 const { buildPhases } = require("./build-native-windows-llvm-sdk");
 
 const maxArchiveBytes = 16 * 1024 ** 3, maxExpandedBytes = 64 * 1024 ** 3,
@@ -24,52 +25,6 @@ function pinnedFile(file, label, maximum) {
   }
   const sha256 = stableBuildHash(file, before, label + " changed while it was hashed", { checkMode: false });
   return { sha256, bytes: Number(before.size) };
-}
-
-/** Bound the exact state root before creating a potentially multi-gigabyte tar. @param {string} root @param {number} deadline */
-function stateTreeSize(root, deadline) {
-  if (fs.realpathSync(root) !== root) { throw new Error("Windows LLVM state root is not canonical"); }
-  let entries = 0, payloadBytes = 0;
-  /** @param {string} directory @param {number} depth @param {string} parentRelative */
-  const visit = (directory, depth, parentRelative) => {
-    if (depth > 128) { throw new Error("Windows LLVM state tree exceeds its depth bound"); }
-    for (const name of fs.readdirSync(directory)) {
-      const relative = parentRelative ? parentRelative + "/" + name : name;
-      if (++entries > 500000 || Date.now() >= deadline || /[\\/\r\n\0]/.test(name) || !ciTar.safeRelative(relative)) {
-        throw new Error("Windows LLVM state tree exceeds its entry or time bound");
-      }
-      const item = path.join(directory, name), stat = fs.lstatSync(item, { bigint: true });
-      if (stat.isSymbolicLink()) {
-        const targetText = fs.readlinkSync(item);
-        if (!targetText || targetText.length > 4096 || /[\r\n\0]/.test(targetText) || path.isAbsolute(targetText)) {
-          throw new Error("Windows LLVM state tree has an invalid symlink target");
-        }
-        const resolved = fs.realpathSync(item), relativeTarget = path.relative(root, resolved);
-        if (path.isAbsolute(relativeTarget) || relativeTarget === ".." || relativeTarget.startsWith(".." + path.sep)) {
-          throw new Error("Windows LLVM state tree symlink escapes its canonical root");
-        }
-        payloadBytes += Buffer.byteLength(targetText);
-        if (!Number.isSafeInteger(payloadBytes) || payloadBytes > maxExpandedBytes) {
-          throw new Error("Windows LLVM state symlink targets exceed their expanded-size bound");
-        }
-        continue;
-      }
-      if (stat.isDirectory()) { visit(item, depth + 1, relative); continue; }
-      if (!stat.isFile() || stat.nlink !== 1n || stat.size < 0n || stat.size > BigInt(maxArchiveBytes)) {
-        throw new Error("Windows LLVM state tree contains a special, aliased or oversized file");
-      }
-      payloadBytes += Number(stat.size);
-      if (!Number.isSafeInteger(payloadBytes) || payloadBytes > maxExpandedBytes) {
-        throw new Error("Windows LLVM state tree exceeds its expanded-size bound");
-      }
-    }
-  };
-  visit(root, 0, "");
-  const archiveUpperBound = payloadBytes + (entries + 1) * 8192;
-  if (!Number.isSafeInteger(archiveUpperBound) || archiveUpperBound > maxArchiveBytes) {
-    throw new Error("Windows LLVM state tar would exceed its bounded archive size");
-  }
-  return { entries, payloadBytes, archiveUpperBound };
 }
 
 /** @param {ReturnType<typeof ciWindowsLlvm.windowsNativeLlvmCiStatePaths>} state */
@@ -164,7 +119,7 @@ function packWindowsNativeLlvmState(archive, environment = process.env, nowMs = 
     throw new Error("Windows LLVM state archive must be outside the preserved CI work-root root");
   }
   ciTar.linuxNativeSdkDiskPreflight(0, ciTar.availableDiskBytes("/tmp"), ciTar.availableDiskBytes(state.runnerTemp));
-  const sourceSize = stateTreeSize(state.root, Date.now() + operationTimeout(state, 30 * 60 * 1000)),
+  const sourceSize = inventory(state.root, Date.now() + operationTimeout(state, 30 * 60 * 1000)),
     archiveParent = path.dirname(archive), neededArchiveSpace = sourceSize.archiveUpperBound + 4 * 1024 ** 3;
   if (!path.isAbsolute(archive) || /[\r\n\0]/.test(archive) || fs.realpathSync(archiveParent) !== archiveParent ||
       ciTar.availableDiskBytes(archiveParent) < neededArchiveSpace) {
@@ -176,7 +131,8 @@ function packWindowsNativeLlvmState(archive, environment = process.env, nowMs = 
     expandedBytes = ciTar.tarExpandedBytes(archive, members.length, operationTimeout(state, 15 * 60 * 1000));
   if (packed.bytes !== archivePin.bytes || packed.bytes > sourceSize.archiveUpperBound || expandedBytes > maxExpandedBytes ||
       expandedBytes > sourceSize.payloadBytes || !Number.isSafeInteger(expandedBytes) ||
-      !sameBindings(before, stateBindings(state))) {
+      !sameBindings(before, stateBindings(state)) ||
+      inventory(state.root, Number(state.deadlineEpoch) * 1000).digest !== sourceSize.digest) {
     throw new Error("Windows LLVM state changed or exceeded bounds while it was packed");
   }
   ciTar.linuxNativeSdkDiskPreflight(0, ciTar.availableDiskBytes("/tmp"), ciTar.availableDiskBytes(state.runnerTemp));

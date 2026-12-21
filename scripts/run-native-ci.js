@@ -9,8 +9,7 @@ const { buildDpcppCudaInputs, buildLinuxGnuHeaders, buildWindowsGnuHeaders, ciPa
 const { buildLinuxLlvmCi, buildLinuxLlvmSdkHandoff, buildLinuxLlvmToolsCi } = require("./native-ci-linux-llvm");
 const { buildHermesSdk, buildIoOpenSsl, buildOpenmpSdk, buildZstdSdk } = require("./native-ci-linux-support");
 const { buildLinuxCudaImages, verifyNvrtcTarget } = require("./native-ci-linux-cuda");
-const { admitLinuxJitRuntimeProof, buildLinuxJitResources, buildLinuxJitSdkPhase, buildLinuxJitStaticSdk,
-  packLinuxJitRuntimeProof } = require("./native-ci-linux-jit");
+const { admitLinuxJitRuntimeProof, buildLinuxJitResources, buildLinuxJitSdk } = require("./native-ci-linux-jit");
 const { buildAcppCudaHipSdk, buildRocmComgrSdk, buildRocmHostSdk } = require("./native-ci-linux-rocm");
 const { buildLinuxNativeApplication, buildLinuxNativeComponent, buildLinuxNativeSdkDescriptor } = require("./native-ci-linux-release");
 const { buildWindowsControllerHermesCi, buildWindowsControllerIoCi } = require("./native-ci-windows-controller");
@@ -23,14 +22,13 @@ const linuxStages = Object.freeze({
   "linux-sysroot": prepareLinuxSysrootCi, "linux-llvm": buildLinuxLlvmCi, "linux-llvm-installed-sdk": buildLinuxLlvmSdkHandoff,
   "linux-llvm-tools": buildLinuxLlvmToolsCi, "acpp-sources": fetchAcppSource, "linux-sources": fetchLinuxSources,
   "dpcpp-cuda-inputs": buildDpcppCudaInputs, "gnu-headers": buildLinuxGnuHeaders, "windows-gnu-headers": buildWindowsGnuHeaders,
-  "linux-jit-resources": buildLinuxJitResources, "linux-jit-runtime-proof": packLinuxJitRuntimeProof,
-  "linux-jit-runtime-admit": admitLinuxJitRuntimeProof, "linux-jit-static-dpcpp": buildLinuxJitStaticSdk, "rocm-sources": fetchRocmSources,
+  "linux-jit": buildLinuxJitSdk, "linux-jit-resources": buildLinuxJitResources,
+  "linux-jit-runtime-admit": admitLinuxJitRuntimeProof, "rocm-sources": fetchRocmSources,
   "rocm-comgr-sdk": buildRocmComgrSdk, "rocm-host-sdk": buildRocmHostSdk, "hermes-sources": fetchHermesSource, "hermes-sdk": buildHermesSdk,
   "zstd-sources": fetchZstdSource, "zstd-sdk": buildZstdSdk, "openmp-sdk": buildOpenmpSdk, "acpp-cuda-hip-sdk": buildAcppCudaHipSdk,
   "cuda-images-linux": buildLinuxCudaImages, "linux-sdk-descriptor": buildLinuxNativeSdkDescriptor,
   "linux-native-application": buildLinuxNativeApplication, "io-openssl": buildIoOpenSsl,
 });
-const jitPhases = Object.freeze([ "configure", "support", "targets", "frontend", "link" ]);
 
 /** Fetch the pinned LLVM/OpenSSL and libuv/zlib sources into one state tar. @param {ReturnType<typeof ciPaths>} paths */
 function fetchLlvmSources(paths) {
@@ -68,18 +66,15 @@ async function runStage(args) {
   const paths = ciPaths();
   if (stage === "sources") { fetchLlvmSources(paths); return; }
   if (stage === "nvrtc-linux" || stage === "nvrtc-windows") { verifyNvrtcTarget(paths, stage === "nvrtc-linux" ? "linux" : "windows"); return; }
-  if (stage.startsWith("linux-jit-") && jitPhases.includes(stage.slice("linux-jit-".length))) {
-    buildLinuxJitSdkPhase(paths, stage.slice("linux-jit-".length)); return;
-  }
   if (!Object.hasOwn(linuxStages, stage)) { throw new Error("Unknown native CI stage: " + stage); }
-  linuxStages[/** @type {keyof typeof linuxStages} */ (stage)](paths);
+  await linuxStages[/** @type {keyof typeof linuxStages} */ (stage)](paths);
 }
 
 module.exports = { runStage };
 
 if (require.main === module) {
   if (process.argv[2] !== "stage" || process.argv.length < 4) {
-    const stages = [ "sources", "nvrtc-linux", "nvrtc-windows", ...jitPhases.map(phase => "linux-jit-" + phase), ...Object.keys(linuxStages),
+    const stages = [ "sources", "nvrtc-linux", "nvrtc-windows", ...Object.keys(linuxStages),
       "linux-native-component <profile>", "windows-native-core", "windows-host-sdk-sources", "windows-controller-io",
       "windows-controller-hermes", "windows-native-gpu <profile> <config.json> <config-sha256>", "windows-native-llvm21-descriptor <input.json> <sha256>" ];
     console.error("Usage: run-native-ci.js stage " + stages.join("|"));

@@ -87,6 +87,25 @@ function expand(pattern) {
 function downloadedNames(name, pattern) { return name ? [ name ] : expand(pattern); }
 
 describe("Workflow structure", () => {
+  test("in-place compiler jobs keep their bounded entry points, final artifacts and consumer pins", () => {
+    const calls = new Map(nativeCalls().map(row => [ row.with["name"], row.with ]));
+    for (const [ name, uploads, consumer, pins ] of /** @type {const} */ ([
+      [ "linux-jit", [ "native-linux-jit-sdk-@-static-dpcpp.tar", "native-linux-jit-runtime-proof-@.tar" ],
+        "linux-jit-runtime", [ "proof_sha256", "result_sha256", "bundle_sha256", "bundle_bytes" ]],
+      [ "windows-jit", [ "native-windows-jit-sdk-@-link.tar" ], "windows-dpcpp", [ "state_bundle_sha256" ]],
+      [ "windows-llvm", [ "native-windows-llvm-state-@-audited.tar", "native-windows-llvm-state-@-audited.json" ],
+        "windows-host", [ "bundle_sha256", "manifest_sha256", "admission_sha256" ]],
+    ])) {
+      const job = calls.get(name);
+      assert.ok(job);
+      assert.equal(text(job["timeout"]), "330");
+      assert.equal(job["run"], "scripts/run-bounded-native-ci.sh node scripts/ci/" + name + ".js" + (name === "windows-jit" ? " chain" : ""));
+      assert.deepEqual(words(text(job["upload"])), uploads);
+      const expressions = text(calls.get(consumer)?.["pins"]).split("\n").filter(line => line.includes("needs." + name + ".outputs.json"));
+      assert.deepEqual(expressions.map(line => line.split(").")[1]?.split(" ")[0]), pins);
+    }
+  });
+
   test("every workflow and action parses and every external action is pinned to a full commit", () => {
     assert.ok(Object.keys(workflows).length >= 5);
     for (const { where, step } of allSteps()) {

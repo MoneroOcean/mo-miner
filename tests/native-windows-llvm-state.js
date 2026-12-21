@@ -52,6 +52,30 @@ function fixture(t, { checkpoint = true } = {}) {
 }
 
 test.describe("Windows LLVM build-state transport", { skip: process.platform !== "linux" }, () => {
+  test("one audited handoff preserves all six deadlines and the three external pins", async t => {
+    const { windowsLlvmCiJobPlan, sealWindowsLlvmArtifacts } = require("../scripts/run-native-windows-llvm-ci"),
+      { chainContext } = require("../scripts/ci/chain"), f = fixture(t), hash = "1".repeat(64),
+      env = { ...f.environment, GITHUB_JOB: "llvm", MOM_CI_DEADLINE_EPOCH: f.epoch(55),
+        MOM_NATIVE_WINDOWS_LLVM_DESCRIPTOR_DIR: path.join(f.runnerTemp, "mom-native-windows-llvm21-descriptor-" + f.state.suffix),
+        MOM_NATIVE_LINUX_LLVM_TOOLS_BUNDLE_SHA256: hash, MOM_NATIVE_LINUX_LLVM_TOOLS_HANDOFF_SHA256: hash,
+        MOM_NATIVE_WINDOWS_LLVM_HERMES_BUNDLE_SHA256: hash, MOM_NATIVE_WINDOWS_LLVM_HERMES_HANDOFF_SHA256: hash },
+      audit = windowsLlvmCiJobPlan("audit", env), admitted = path.join(f.state.output, "admitted.json");
+    for (const stage of [ "llvm-amdgpu", "llvm-mid", "clang", "lld", "audit" ]) {
+      ci.windowsNativeLlvmCiDeadlineRecord(ci.windowsNativeLlvmCiStatePaths({ ...env, GITHUB_JOB: "llvm_" + stage }), true);
+    }
+    fs.writeFileSync(admitted, "{}\n", { flag: "wx", mode: 0o444 });
+    const admission = fileHash(admitted);
+    await sealWindowsLlvmArtifacts(chainContext(env), audit, admission);
+    const manifest = JSON.parse(fs.readFileSync(audit.manifest, "utf8")), bundle = fileHash(audit.archive), pin = fileHash(audit.manifest);
+    assert.equal(manifest.producerJob, "llvm_audit");
+    assert.equal(manifest.bindings.jobDeadlines.length, 6);
+    assert.equal(pin, manifestHash(manifest));
+    assert.equal(fs.readFileSync(f.outputFile, "utf8"), "bundle_sha256=" + bundle + "\nmanifest_sha256=" + pin + "\nadmission_sha256=" + admission + "\n");
+    fs.rmSync(f.state.root, { recursive: true });
+    restoreWindowsNativeLlvmState(audit.archive, bundle, manifest, pin, { ...env, GITHUB_JOB: "windows_host" });
+    assert.equal(fileHash(admitted), admission);
+  });
+
   test("restored state admission requires the external SDK overlay to be reconstructed first", t => {
     const f = fixture(t), overlay = f.descriptor.windowsSdk.overlay, bytes = fs.readFileSync(overlay),
       packed = packWindowsNativeLlvmState(f.archive, f.environment, f.now),

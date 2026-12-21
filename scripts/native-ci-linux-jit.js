@@ -3,20 +3,24 @@
 // Native CI Linux source-JIT resources, SDK phases, runtime proof and the static DPC++ component.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
-const { hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot, readBuildText, verifySourceInputs, buildFileInputs } = require("./build-source-inputs");
+const { hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot, readBuildText, verifySourceInputs, buildFileInputs,
+  verifyBuildDirectoryEntries, writeJsonExclusive } = require("./build-source-inputs");
 const { auditGnuHeaders } = require("./prepare-native-gnu-headers");
 const { verifyPreparedSdkSources } = require("./prepare-native-sdk-sources");
 const { jitSdkPlan } = require("./native-jit-sdk");
-const { jitBuildStages, jitBuildOutputs } = require("./native-jit-stages");
+const { jitBuildOutputs } = require("./native-jit-stages");
 const { dpcppEntries, compilerArchives: jitCompilerArchives } = require("./native-compiler-isolation");
 const { dpcppComponentInputs } = require("./native-dpcpp-component");
 const { REQUIRED: jitBaseRequired, pinnedCommitDate } = require("./prepare-native-jit-base");
 const { resourceTarget, verifyJitResources } = require("./prepare-native-sycl-jit-resources");
-const { appendWorkflowOutputs, canonicalExecutable, runNode } = require("./native-ci-job");
-const { extractState, listState, packState, safeRelative, temp } = require("./native-ci-tar");
+const { appendWorkflowOutputs, canonicalExecutable, runNode, runNodeProcessGroup } = require("./native-ci-job");
+const { createTarArgs, extractState, listState, packState, restorePinnedState, safeRelative, tarDigest, temp } = require("./native-ci-tar");
 const { dpcppCudaInputPins, dpcppCudaInputsStatePaths, dpcppSourceArchivePin, gnuHeadersStatePaths, linuxSourceStatePaths,
   provisionOneApi, verifyLinuxSources } = require("./native-ci-linux-sources");
 const { auditDpcppCudaInputs } = require("./native-dpcpp-cuda-inputs");
+const { jitSdkConfig, jitSdkRecipe, jitSupportLibraries } = require("./build-native-jit-sdk");
+const { requireLinuxSysroot, treeDigest, linuxSysrootTreeSha256 } = require("./native-linux-sysroot");
+const { chainContext, childEnvironment, sealArtifacts, checkSpace, inventory, jitPhases, linuxJitPhases, privateWorkspace, phaseDeadline, pinInputs, remaining } = require("./ci/chain");
 const repo = path.resolve(__dirname, "..");
 
 /** Preserve every producer's original absolute path while keeping the generated JIT state separate.
@@ -332,9 +336,8 @@ function buildLinuxJitResources(paths) {
   console.log("[native-ci] Prepared and admitted the same-run Linux JIT resource pack; no JIT SDK, GPU, runtime, or publication qualification.");
 }
 
-/** Continue the resource handoff through the public source-JIT compiler phases.
- * Immutable upstream tars are independently restored at their original roots; only the
- * mutable compiler tree moves between jobs. @param {Pick<ReturnType<typeof import("./native-ci-linux-sources").ciPaths>, "suffix" | "runnerTemp">} paths
+/** Keep the absolute paths used by the producer receipts and downstream consumers.
+ * @param {Pick<ReturnType<typeof import("./native-ci-linux-sources").ciPaths>, "suffix" | "runnerTemp">} paths
  * @param {NodeJS.ProcessEnv} [environment] */
 function linuxJitSdkStatePaths(paths, environment = process.env) {
   const resources = linuxJitResourcesStatePaths(paths, environment), name = "mom-native-linux-jit-sdk-" + paths.suffix,
@@ -343,27 +346,18 @@ function linuxJitSdkStatePaths(paths, environment = process.env) {
       fs.realpathSync(paths.runnerTemp) !== paths.runnerTemp) {
     throw new Error("Native Linux source-JIT SDK root must exactly match this workflow run");
   }
-  const phaseTar = (/** @type {string} */ phase) => path.join(paths.runnerTemp, "native-linux-jit-sdk-" + paths.suffix + "-" + linuxJitSdkArtifactPhase(phase) + ".tar"),
-    phaseIncomingTar = (/** @type {string} */ phase) => path.join(paths.runnerTemp, "incoming", path.basename(phaseTar(phase)));
+  const staticTar = path.join(paths.runnerTemp, "native-linux-jit-sdk-" + paths.suffix + "-static-dpcpp.tar");
   return { resources, linux: resources.linux, dpcpp: resources.dpcpp, gnu: resources.gnu, name, root,
     output: path.join(root, "compiler-sdk"), isolation: path.join(root, "compiler-isolation"),
     isolatedObject: path.join(root, "compiler-isolation/isolated/compiler.o"), staticOutput: path.join(root, "static-dpcpp-sdk"),
     staticComponent: path.join(root, "static-dpcpp-sdk.component"), configFile: path.join(paths.runnerTemp, "native-linux-jit-sdk-" + paths.suffix + ".json"),
-    ciInputs: path.join(root, "ci-inputs.json"), staticCiInputs: path.join(root, "static-ci-inputs.json"), phaseTar, phaseIncomingTar,
+    ciInputs: path.join(root, "ci-inputs.json"), staticCiInputs: path.join(root, "static-ci-inputs.json"), staticTar,
     inputTars: [
       { file: resources.linux.incomingTar, root: resources.linux.sourceName, role: "linux-sources" },
       { file: resources.incomingDpcppTar, root: resources.dpcpp.name, role: "dpcpp-cuda-inputs" },
       { file: resources.incomingGnuTar, root: resources.gnu.name, role: "gnu-headers" },
       { file: path.join(paths.runnerTemp, "incoming", path.basename(resources.sdkTar)), root: resources.name, role: "jit-resources" },
     ]};
-}
-
-/** @param {string} phase */
-function linuxJitSdkArtifactPhase(phase) {
-  if (phase === "configure") { return "configured"; }
-  if (phase === "static-dpcpp") { return "static-dpcpp"; }
-  if (jitBuildStages.includes(phase)) { return phase; }
-  throw new Error("Unknown Linux JIT SDK handoff phase: " + phase);
 }
 
 /** A tar-level receipt ties unchanged upstream artifacts together. The resource producer
@@ -392,28 +386,21 @@ function linuxJitSdkInputManifest(state, resourceRecord, archiveHashes) {
  * @param {ReturnType<typeof linuxJitSdkStatePaths>} state @param {string} phase
  * @param {{cmake:string,ninja:string,cc:string,cxx:string}} tools */
 function linuxJitSdkBuildPlan(state, phase, tools) {
-  const phases = [ "configure", ...jitBuildStages, "static-dpcpp" ], index = phases.indexOf(phase);
-  if (index < 0 || !hasExactBuildFields(tools, [ "cc", "cmake", "cxx", "ninja" ]) ||
+  if (!linuxJitPhases.includes(phase) || !hasExactBuildFields(tools, [ "cc", "cmake", "cxx", "ninja" ]) ||
       Object.values(tools).some(file => typeof file !== "string" || !path.isAbsolute(file) || /[\r\n\0]/.test(file))) {
     throw new Error("Linux source-JIT CI needs an existing producer phase and four explicit tools");
   }
-  const previous = index ? phases[index - 1] || "" : "", inputTars = state.inputTars.map(row => ({
-    name: path.basename(row.file), root: row.root, role: row.role }));
-  if ([ "configure", ...jitBuildStages ].includes(phase)) {
+  if (jitPhases.includes(phase)) {
     /** @type {import("./build-native-jit-sdk").Config} */
     const config = { version: 1, target: "linux", sources: state.linux.compilerPreparedReceipt, sdk: state.dpcpp.dpcppRoot,
       resources: path.join(state.resources.root, "resources"), tools, jobs: 4 };
-    return { phase, previous, previousArtifact: previous ? linuxJitSdkArtifactPhase(previous) : "",
-      previousTar: previous ? state.phaseIncomingTar(previous) : "", inputTars, config, output: state.output,
-      commands: [{ script: "scripts/build-native-jit-sdk.js", args: [ state.configFile, state.output, phase ]}],
-      artifact: { name: path.basename(state.phaseTar(phase)), file: state.phaseTar(phase) }};
+    return { config, commands: [{ script: "scripts/build-native-jit-sdk.js", args: [ state.configFile, state.output, phase ]}]};
   }
-  return { phase, previous, previousArtifact: "link", previousTar: state.phaseIncomingTar("link"), inputTars,
-    output: state.staticOutput, commands: [
-      { script: "scripts/native-compiler-isolation.js", args: [ path.join(state.output, "build"), state.isolation ]},
-      { script: "scripts/build-native-dpcpp-sdk.js", args: [ state.linux.preparedReceipt, state.dpcpp.dpcppRoot, state.dpcpp.cudaRoot,
-        state.isolatedObject, state.staticOutput, tools.cmake, tools.ninja, "4", tools.cc, tools.cxx ]},
-    ], artifact: { name: path.basename(state.phaseTar(phase)), file: state.phaseTar(phase) }};
+  return { commands: [
+    { script: "scripts/native-compiler-isolation.js", args: [ path.join(state.output, "build"), state.isolation ]},
+    { script: "scripts/build-native-dpcpp-sdk.js", args: [ state.linux.preparedReceipt, state.dpcpp.dpcppRoot, state.dpcpp.cudaRoot,
+      state.isolatedObject, state.staticOutput, tools.cmake, tools.ninja, "4", tools.cc, tools.cxx ]},
+  ]};
 }
 
 /** Re-admit the configure receipt's two content hashes, not just its derived archive list.
@@ -433,139 +420,153 @@ function auditLinuxJitSdkConfigureArtifacts(output, value) {
   }
 }
 
-/** Restore and validate unchanged dependency and prior-phase archives before tool provisioning.
+/** Restore each external input once, admitting the resource producer's own three pins
+ * before extracting their archives. No phase may supply an existing work tree.
  * @param {ReturnType<typeof import("./native-ci-linux-sources").ciPaths>} paths
- * @param {ReturnType<typeof linuxJitSdkStatePaths>} state @param {string} phase */
-function restoreLinuxJitSdkInputs(paths, state, phase) {
-  const phases = [ "configure", ...jitBuildStages, "static-dpcpp" ], phaseIndex = phases.indexOf(phase);
-  if (phaseIndex < 0 || fs.lstatSync(state.root, { throwIfNoEntry: false }) ||
-      state.inputTars.some(row => fs.lstatSync(path.join(temp, row.root), { throwIfNoEntry: false }))) {
-    throw new Error("Linux source-JIT CI requires new run-scoped roots for this phase");
+ * @param {ReturnType<typeof linuxJitSdkStatePaths>} state @param {string} deadline */
+function restoreLinuxJitSdkInputs(paths, state, deadline) {
+  const transfer = linuxJitRuntimeProofPaths(paths);
+  if ([ state.root, state.staticTar, state.configFile, transfer.root, transfer.archive,
+    ...state.inputTars.map(row => path.join(temp, row.root)) ].some(file => fs.lstatSync(file, { throwIfNoEntry: false }))) {
+    throw new Error("Linux source-JIT CI requires new run-scoped roots");
   }
   for (const row of state.inputTars) {
     const stat = fs.lstatSync(row.file, { throwIfNoEntry: false });
-    if (!stat?.isFile() || stat.isSymbolicLink() || fs.realpathSync(row.file) !== row.file) {
+    if (!stat?.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > 16 * 1024 ** 3 || fs.realpathSync(row.file) !== row.file) {
       throw new Error("Linux source-JIT CI requires every named same-run dependency tar");
     }
   }
   const externalDpcppPins = dpcppCudaInputPins(paths.env), dpcppTar = state.inputTars.find(row => row.role === "dpcpp-cuda-inputs");
   if (!dpcppTar) { throw new Error("Linux source-JIT CI is missing its DPC++/CUDA input archive"); }
   dpcppSourceArchivePin(dpcppTar.file, externalDpcppPins.bundleSha256);
-  const resourceTar = state.inputTars[3]?.file || "";
-  listState(resourceTar, [ state.resources.name ]); extractState(resourceTar, temp, [ state.resources.name ]);
-  const resourceRecord = readBuildJson(state.resources.result),
-    hashes = Object.fromEntries(state.inputTars.map(row => [ row.file, fileHash(row.file) ])),
-    manifest = linuxJitSdkInputManifest(state, resourceRecord, hashes);
-  for (const row of state.inputTars.slice(0, 3)) {
-    if (row === dpcppTar) { dpcppSourceArchivePin(row.file, externalDpcppPins.bundleSha256); }
-    listState(row.file, [ row.root ]); extractState(row.file, temp, [ row.root ]);
+  const hashes = Object.fromEntries(state.inputTars.map(row => [ row.file, fileHash(row.file) ]));
+  /** @param {typeof state.inputTars[number]} row */
+  function restore(row) {
+    restorePinnedState(row.file, hashes[row.file] || "", [ row.root ], temp, 64 * 1024 ** 3, cap => remaining(deadline, cap));
   }
+  const resources = state.inputTars[3];
+  if (!resources || hashes[dpcppTar.file] !== externalDpcppPins.bundleSha256) { throw new Error("Linux JIT input archive pin changed"); }
+  restore(resources);
+  const manifest = linuxJitSdkInputManifest(state, readBuildJson(state.resources.result), hashes);
+  for (const row of state.inputTars.slice(0, 3)) { restore(row); }
   dpcppSourceArchivePin(dpcppTar.file, externalDpcppPins.bundleSha256);
   verifyLinuxSources(paths, state.linux, canonicalExecutable("/usr/bin/git"));
   auditDpcppCudaInputs(state.dpcpp, readBuildJson(state.dpcpp.manifest), externalDpcppPins.manifestSha256); auditGnuHeaders(state.gnu);
   verifyJitResources(state.resources.resources, "x86_64-unknown-linux-gnu");
-  let previous = null;
-  if (phaseIndex) {
-    previous = phases[phaseIndex - 1] || "";
-    const priorTar = state.phaseIncomingTar(previous);
-    if (!previous) { throw new Error("Linux source-JIT CI phase ancestry is incomplete"); }
-    listState(priorTar, [ state.name ]); extractState(priorTar, temp, [ state.name ]);
-    if (!isDeepStrictEqual(readBuildJson(state.ciInputs), manifest)) {
-      throw new Error("Linux source-JIT same-run input archive hashes changed between phases");
-    }
-  } else {
-    fs.mkdirSync(state.root, { mode: 0o700 });
-    fs.writeFileSync(state.ciInputs, JSON.stringify(manifest, null, 2) + "\n", { flag: "wx", mode: 0o600 });
-  }
-  // Prior-phase receipts hash compiler files; callers provision before deep admission.
-  return { manifest, hashes, previous };
-}
-
-/** Re-admit current source-JIT phase records and the exact original archive closure.
- * @param {ReturnType<typeof linuxJitSdkStatePaths>} state @param {string} phase */
-function auditLinuxJitSdkState(state, phase) {
-  const expectedConfig = linuxJitSdkBuildPlan(state, "configure", { cmake: "/usr/bin/cmake", ninja: "/usr/bin/ninja",
-    cc: "/opt/intel/oneapi/compiler/2026.2/bin/icx", cxx: "/opt/intel/oneapi/compiler/2026.2/bin/icpx" }).config;
-  if (!expectedConfig) { throw new Error("Linux source-JIT configure plan has no configuration"); }
-  return auditLinuxJitCompilerState(state.output, expectedConfig, phase);
+  fs.mkdirSync(state.root, { mode: 0o700 });
+  writeJsonExclusive(state.ciInputs, manifest, 0o600);
+  return { manifest, hashes };
 }
 
 /** Read-only phase admission shared by local builds and CI; transport identities stay with callers.
  * @param {string} output @param {import("./build-native-jit-sdk").Config} expectedConfig @param {string} phase */
 function auditLinuxJitCompilerState(output, expectedConfig, phase) {
-  if (expectedConfig.target !== "linux" || ![ "configure", ...jitBuildStages ].includes(phase) || !path.isAbsolute(output)) {
-    throw new Error("Linux JIT compiler admission requires an absolute output and a supported Linux phase");
+  if (expectedConfig.target !== "linux") { throw new Error("Linux JIT compiler admission requires a Linux phase"); }
+  return auditJitCompilerState(output, expectedConfig, phase);
+}
+
+/** @param {string} output @param {import("./build-native-jit-sdk").Config} expectedConfig @param {string} phase */
+function auditJitCompilerState(output, expectedConfig, phase) {
+  if (!jitPhases.includes(phase) || !path.isAbsolute(output)) {
+    throw new Error("JIT compiler admission requires an absolute output and a supported phase");
   }
+  const { target } = expectedConfig, windows = target === "windows";
   const build = path.join(output, "build"), beforeFile = path.join(output, "before.json"),
     before = readBuildJson(beforeFile), configure = readBuildJson(path.join(output, "stage-configure.json")),
     current = phase === "configure" ? configure : readBuildJson(path.join(output, "stage-" + phase + ".json")),
-    libraries = jitCompilerArchives(readBuildText(path.join(output, "commands.log")), build), outputs = jitBuildOutputs(build);
-  verifySourceInputs(before.recipe, require("./build-native-jit-sdk").jitSdkRecipe(), "Linux JIT compiler SDK admission");
+    support = jitSupportLibraries(expectedConfig, before.inputs),
+    libraries = jitCompilerArchives(readBuildText(path.join(output, "commands.log")), build, windows, support), outputs = jitBuildOutputs(build);
+  verifySourceInputs(before.recipe, jitSdkRecipe(), "Linux JIT compiler SDK admission");
   auditLinuxJitSdkConfigureArtifacts(output, configure);
   const compilerRoots = Object.fromEntries(Object.entries(readBuildJson(expectedConfig.sources).prepared)
-      .map(([ name, source ]) => [ name, source.root ])), resources = verifyJitResources(expectedConfig.resources, "x86_64-unknown-linux-gnu"),
-    expectedPlan = jitSdkPlan("linux", compilerRoots, expectedConfig.sdk,
+      .map(([ name, source ]) => [ name, source.root ])), resources = verifyJitResources(expectedConfig.resources, windows ? "x86_64-w64-windows-gnu" : "x86_64-unknown-linux-gnu"),
+    expectedPlan = jitSdkPlan(target, compilerRoots, expectedConfig.sdk,
       resources.overlay, output, expectedConfig.tools, expectedConfig.jobs);
-  if (before.version !== 1 || before.config?.target !== "linux" || before.plan?.target !== "linux" || before.plan.build !== build ||
+  if (before.version !== 1 || before.config?.target !== target || before.plan?.target !== target || before.plan.build !== build ||
       !isDeepStrictEqual(before.config, expectedConfig) || !isDeepStrictEqual(before.plan, expectedPlan) ||
       configure.version !== 1 || configure.stage !== "configure" || configure.beforeSha256 !== fileHash(beforeFile) ||
-      configure.buildOnly !== true || !isDeepStrictEqual(before.supportLibraries, []) || !isDeepStrictEqual(configure.supportLibraries, []) ||
+      configure.buildOnly !== true || !isDeepStrictEqual(before.supportLibraries, support) || !isDeepStrictEqual(configure.supportLibraries, support) ||
       !isDeepStrictEqual(configure.libraries, libraries) ||
       current.version !== 1 || current.stage !== phase || current.beforeSha256 !== fileHash(beforeFile) ||
-      current.buildOnly !== true || !isDeepStrictEqual(current.supportLibraries, []) ||
+      current.buildOnly !== true || !isDeepStrictEqual(current.supportLibraries, support) ||
       !isDeepStrictEqual(current.libraries, libraries) || !isDeepStrictEqual(current.outputs, outputs) ||
       !isDeepStrictEqual(current.inputs, buildFileInputs(Object.keys(current.inputs || {})))) {
-    throw new Error("Linux source-JIT compiler phase receipt or archive graph changed");
+    throw new Error("Source-JIT compiler phase receipt or archive graph changed");
   }
   if (phase !== "configure") {
-    const phases = [ "configure", ...jitBuildStages ], index = phases.indexOf(phase), previous = phases[index - 1] ||
-"",
+    const previous = jitPhases[jitPhases.indexOf(phase) - 1] || "",
       previousFile = path.join(output, "stage-" + previous + ".json"), { value: prior, sha256 } = readBuildJsonSnapshot(previousFile);
     if (!previous || current.previousSha256 !== sha256 || current.configuredSha256 !== configure.configuredSha256 ||
         current.commandsSha256 !== configure.commandsSha256 || !isDeepStrictEqual(current.libraries, prior.libraries)) {
-      throw new Error("Linux source-JIT phase ancestry changed");
+      throw new Error("Source-JIT phase ancestry changed");
     }
   }
   if (phase === "link") {
-    const result = readBuildJson(path.join(output, "result.json")), proof = path.join(build, "bin/native-dpcpp-jit"),
+    const result = readBuildJson(path.join(output, "result.json")), proof = path.join(build, "bin/native-dpcpp-jit" + (windows ? ".exe" : "")),
       expectedLibraries = libraries.map(file => ({ path: file, sha256: fileHash(file) }));
-    if (result.version !== 1 || result.kind !== "original-source-jit-sdk" || result.target !== "linux" || result.proof?.path !== proof ||
+    if (result.version !== 1 || result.kind !== "original-source-jit-sdk" || result.target !== target || result.proof?.path !== proof ||
         result.proof.sha256 !== fileHash(proof) || result.compiled !== true || result.buildOnly !== true || result.executed !== false ||
         result.publicationQualified !== false || result.sourcesFile !== before.config.sources || result.resources !== before.config.resources ||
         !isDeepStrictEqual(result.plan, before.plan) || !isDeepStrictEqual(result.recipe, before.recipe) ||
         !isDeepStrictEqual(result.inputs, current.inputs) || !isDeepStrictEqual(result.supportLibraries, current.supportLibraries) ||
         !isDeepStrictEqual(result.libraries, expectedLibraries)) {
-      throw new Error("Linux source-JIT final producer result is incomplete or changed");
+      throw new Error("Source-JIT final producer result is incomplete or changed");
     }
   }
   return current;
 }
 
-/** Build one existing public source-JIT phase and transfer only its mutable build tree.
- * @param {ReturnType<typeof import("./native-ci-linux-sources").ciPaths>} paths @param {string} phase */
-function buildLinuxJitSdkPhase(paths, phase) {
-  const state = linuxJitSdkStatePaths(paths, paths.env), { hashes, previous } = restoreLinuxJitSdkInputs(paths, state, phase);
-  provisionOneApi(paths, "/var/tmp/mom-dev-native-linux-jit-sdk-" + paths.suffix, 25 * 60 * 1000);
-  if (previous) { auditLinuxJitSdkState(state, previous); }
-  const tools = { cmake: canonicalExecutable("/usr/bin/cmake"), ninja: canonicalExecutable("/usr/bin/ninja"),
-      cc: canonicalExecutable("/opt/intel/oneapi/compiler/2026.2/bin/icx"), cxx: canonicalExecutable("/opt/intel/oneapi/compiler/2026.2/bin/icpx") },
-    plan = linuxJitSdkBuildPlan(state, phase, tools);
-  const config = require("./build-native-jit-sdk").jitSdkConfig(plan.config);
-  fs.writeFileSync(state.configFile, JSON.stringify(config, null, 2) + "\n", { flag: "wx", mode: 0o600 });
-  const command = plan.commands[0];
-  if (!command) { throw new Error("Linux source-JIT phase has no public producer command"); }
-  runNode(command.script, command.args, paths.env, 50 * 60 * 1000);
-  if ([ "configure", ...jitBuildStages ].includes(phase) &&
-      !isDeepStrictEqual(readBuildJson(path.join(state.output, "before.json")).config, plan.config)) {
-    throw new Error("Public source-JIT producer changed its run-scoped configuration");
+/** Bind the exact completed prefix in the parent. Only build/ may change in a subsequent
+ * compiler invocation. Every new receipt must also match the public producer's graph.
+ * @param {string} output @param {(phase:string) => void} audit */
+function jitWorkspace(output, audit) {
+  const evidence = [ "before.json", "configured-tools.json", "commands.log", "commands.stderr.log" ];
+  let next = 0, priorBuild = "";
+  /** @type {((epoch:string) => void) | undefined} */
+  let verifyEvidence;
+  const build = path.join(output, "build");
+  /** @type {(() => void) | undefined} */
+  let verifyOutput;
+  /** @param {string} epoch */
+  function verify(epoch) {
+    if (!verifyEvidence || !verifyOutput) { throw new Error("JIT compiler has no completed predecessor"); }
+    verifyOutput();
+    verifyEvidence(epoch);
+    verifyBuildDirectoryEntries(output, [ "build", ...evidence ], "JIT predecessor");
+    if (inventory(build, Number(epoch) * 1000).digest !== priorBuild) { throw new Error("JIT predecessor build changed"); }
   }
-  auditLinuxJitSdkState(state, phase);
-  for (const [ file, sha256 ] of Object.entries(hashes)) { if (fileHash(file) !== sha256) { throw new Error("Linux source-JIT dependency tar changed during production"); } }
-  packState(plan.artifact.file, temp, [ state.name ]); listState(plan.artifact.file, [ state.name ]);
-  console.log("[native-ci] Handed off source-JIT phase " + phase + "; build-only, no GPU/runtime/publication qualification.");
+  /** @param {string} phase @param {string} epoch @param {() => void} run */
+  function compile(phase, epoch, run) {
+    if (jitPhases[next] !== phase) { throw new Error("JIT phases must run once in order"); }
+    if (next) { verify(epoch); } else if (fs.lstatSync(output, { throwIfNoEntry: false })) { throw new Error("JIT output is not fresh"); }
+    console.log("[native-ci] Starting JIT " + phase);
+    run();
+    verifyOutput ??= privateWorkspace(output);
+    verifyOutput();
+    verifyEvidence?.(epoch);
+    evidence.push("stage-" + phase + ".json", phase + ".log");
+    if (phase !== "configure") { evidence.push("dependencies-" + phase + ".log"); }
+    if (phase === "link") { evidence.push("result.json"); }
+    verifyBuildDirectoryEntries(output, [ "build", ...evidence ], "JIT compiler output");
+    const files = evidence.map(name => path.join(output, name));
+    if (files.some(file => !fs.lstatSync(file).isFile())) { throw new Error("JIT evidence must be regular files"); }
+    verifyEvidence = pinInputs(files, epoch);
+    priorBuild = inventory(build, Number(epoch) * 1000).digest;
+    audit(phase);
+    next++;
+  }
+  return { compile, verify };
 }
 
-/** Run-scoped, proof-only handoff kept separate from the mutable SDK phase tar.
+/** Preserve the v1 static receipt's sourceJitTar digest. Stream the identical GNU tar
+ * format straight into SHA-256, with no intermediate file, extraction or transfer.
+ * @param {string} root @param {string} epoch @param {NodeJS.ProcessEnv} env @param {{omitAccessTimes?:boolean}} [options] */
+function linkedJitDigest(root, epoch, env, options = {}) {
+  return tarDigest(createTarArgs(path.dirname(root), [ path.basename(root) ], options.omitAccessTimes),
+    childEnvironment(env), remaining(epoch, 30 * 60 * 1000));
+}
+
+/** Run-scoped, proof-only handoff kept separate from the static SDK.
  * @param {Pick<ReturnType<typeof import("./native-ci-linux-sources").ciPaths>, "suffix" | "runnerTemp">} paths */
 function linuxJitRuntimeProofPaths(paths) {
   const name = "mom-native-linux-jit-runtime-proof-" + paths.suffix,
@@ -576,8 +577,8 @@ function linuxJitRuntimeProofPaths(paths) {
 }
 
 /** Package only the linked executable and its original build-only result receipt.
- * @param {string} sourceProof @param {string} sourceReceipt @param {string} base @param {string} name @param {string} archive */
-function packLinuxJitRuntimeProofFiles(sourceProof, sourceReceipt, base, name, archive) {
+ * @param {string} sourceProof @param {string} sourceReceipt @param {string} base @param {string} name @param {string} archive @param {string} [epoch] */
+function packLinuxJitRuntimeProofFiles(sourceProof, sourceReceipt, base, name, archive, epoch) {
   if (!path.isAbsolute(sourceProof) || !path.isAbsolute(sourceReceipt) || !path.isAbsolute(base) ||
       !safeRelative(name) || name.includes("/") || !path.isAbsolute(archive)) {
     throw new Error("Linux source-JIT runtime proof paths are invalid");
@@ -607,8 +608,8 @@ function packLinuxJitRuntimeProofFiles(sourceProof, sourceReceipt, base, name, a
     if (fileHash(proof) !== proofSha256 || fileHash(receipt) !== resultSha256) {
       throw new Error("Linux source-JIT runtime proof copy differs from its producer bytes");
     }
-    const packed = packState(archive, root, [ name ]); archiveCreated = true;
-    const members = listState(archive, [ name ]).map(member => member.replace(/\/$/, "")).sort(),
+    const packed = packState(archive, root, [ name ], epoch ? remaining(epoch, 30 * 60 * 1000) : undefined); archiveCreated = true;
+    const members = listState(archive, [ name ], epoch ? remaining(epoch, 5 * 60 * 1000) : undefined).map(member => member.replace(/\/$/, "")).sort(),
       expected = [ name, name + "/native-dpcpp-jit", name + "/result.json" ].sort();
     if (!isDeepStrictEqual(members, expected)) { throw new Error("Linux source-JIT runtime proof tar has unexpected members"); }
     return { proofSha256, resultSha256, bundleSha256: fileHash(archive), bundleBytes: packed.bytes };
@@ -654,18 +655,6 @@ function extractLinuxJitRuntimeProof(archive, base, name, originalProofPath, exp
   return { root, proof, receipt, proofSha256: expected.proofSha256, resultSha256: expected.resultSha256 };
 }
 
-/** Export the linked executable only after the full public producer admission succeeds.
- * @param {ReturnType<typeof import("./native-ci-linux-sources").ciPaths>} paths */
-function packLinuxJitRuntimeProof(paths) {
-  const state = linuxJitSdkStatePaths(paths, paths.env), transfer = linuxJitRuntimeProofPaths(paths);
-  auditLinuxJitSdkState(state, "link");
-  const output = path.join(state.output, "build/bin/native-dpcpp-jit"), result = path.join(state.output, "result.json"),
-    packed = packLinuxJitRuntimeProofFiles(output, result, temp, transfer.name, transfer.archive);
-  appendWorkflowOutputs(paths.env, { proof_sha256: packed.proofSha256, result_sha256: packed.resultSha256,
-    bundle_sha256: packed.bundleSha256, bundle_bytes: String(packed.bundleBytes) });
-  console.log("[native-ci] Exported only the same-run source-JIT proof and unchanged build-only receipt; no SDK, GPU, or publication handoff.");
-}
-
 /** Validate/extract the separately uploaded proof tar; the compiler SDK is not an input.
  * @param {ReturnType<typeof import("./native-ci-linux-sources").ciPaths>} paths */
 function admitLinuxJitRuntimeProof(paths) {
@@ -680,35 +669,106 @@ function admitLinuxJitRuntimeProof(paths) {
   console.log("[native-ci] Admitted the exact same-run proof-only tar and unchanged receipt; no SDK/compiler inputs restored.");
 }
 
-/** Isolate the completed original compiler closure and invoke the existing full static
- * DPC++ producer. Neither step executes a GPU or qualifies runtime/publication.
- * @param {ReturnType<typeof import("./native-ci-linux-sources").ciPaths>} paths */
-function buildLinuxJitStaticSdk(paths) {
-  const state = linuxJitSdkStatePaths(paths, paths.env), { manifest, hashes, previous } = restoreLinuxJitSdkInputs(paths, state, "static-dpcpp");
-  provisionOneApi(paths, "/var/tmp/mom-dev-native-linux-jit-sdk-" + paths.suffix, 25 * 60 * 1000);
-  if (previous) { auditLinuxJitSdkState(state, previous); }
-  const linked = readBuildJson(path.join(state.output, "result.json"));
+/** @param {ReturnType<typeof import("./native-ci-linux-sources").ciPaths>} paths */
+async function buildLinuxJitSdk(paths) {
+  const context = chainContext(paths.env), first = phaseDeadline(context), state = linuxJitSdkStatePaths(paths, paths.env),
+    env = childEnvironment(paths.env), { manifest, hashes } = restoreLinuxJitSdkInputs(paths, state, first),
+    inputs = state.inputTars.flatMap(row => [ row.file, path.join(temp, row.root) ]),
+    verifyRoot = privateWorkspace(state.root), sysroot = requireLinuxSysroot(env),
+    verifyInputs = pinInputs([ ...inputs, state.ciInputs, sysroot.receipt, sysroot.toolchain, sysroot.compilerConfig ], first);
+  for (const [ file, sha ] of Object.entries(hashes)) {
+    if (fileHash(file) !== sha) { throw new Error("Linux source-JIT dependency tar changed during restore"); }
+  }
+  provisionOneApi({ ...paths, env }, "/var/tmp/mom-dev-native-linux-jit-sdk-" + paths.suffix, remaining(first, 25 * 60 * 1000));
   const tools = { cmake: canonicalExecutable("/usr/bin/cmake"), ninja: canonicalExecutable("/usr/bin/ninja"),
       cc: canonicalExecutable("/opt/intel/oneapi/compiler/2026.2/bin/icx"), cxx: canonicalExecutable("/opt/intel/oneapi/compiler/2026.2/bin/icpx") },
-    plan = linuxJitSdkBuildPlan(state, "static-dpcpp", tools);
-  if (fs.lstatSync(state.isolation, { throwIfNoEntry: false }) || linked.target !== "linux" ||
-linked.compiled !== true ||
+    config = jitSdkConfig(linuxJitSdkBuildPlan(state, "configure", tools).config),
+    compiler = jitWorkspace(state.output, phase => auditLinuxJitCompilerState(state.output, config, phase));
+  writeJsonExclusive(state.configFile, config, 0o600);
+  const verifyConfig = pinInputs([ state.configFile ], first), toolHashes = buildFileInputs(Object.values(tools));
+  /** @param {string} deadline */
+  function verify(deadline) {
+    checkSpace(paths.runnerTemp);
+    verifyRoot();
+    verifyInputs(deadline);
+    verifyConfig(deadline);
+    if (treeDigest(sysroot.root).sha256 !== linuxSysrootTreeSha256 || !isDeepStrictEqual(buildFileInputs(Object.values(tools)), toolHashes)) {
+      throw new Error("Linux JIT sysroot or compiler tools changed");
+    }
+  }
+  for (const phase of linuxJitPhases) {
+    const epoch = phase === "configure" ? first : phaseDeadline(context), plan = linuxJitSdkBuildPlan(state, phase, tools);
+    verify(epoch);
+    if (phase === "static-dpcpp") {
+      verifyBuildDirectoryEntries(state.root, [ "ci-inputs.json", "compiler-sdk" ], "Linux linked JIT state");
+      compiler.verify(epoch);
+      const digest = await linkedJitDigest(state.root, epoch, env);
+      const check = () => { verify(epoch); compiler.verify(epoch); };
+      check();
+      buildLinuxJitStaticSdk(state, manifest, plan.commands, env, epoch, digest, check);
+      const transfer = linuxJitRuntimeProofPaths(paths);
+      await sealArtifacts(context, epoch, { bundle: transfer.archive, sdk: state.staticTar }, files => {
+        const packed = packLinuxJitRuntimeProofFiles(
+          path.join(state.output, "build/bin/native-dpcpp-jit"), path.join(state.output, "result.json"), temp, transfer.name, files.bundle, epoch);
+        const size = inventory(state.root, Number(epoch) * 1000);
+        checkSpace(paths.runnerTemp, size.archiveUpperBound);
+        packState(files.sdk, temp, [ state.name ], remaining(epoch, 30 * 60 * 1000));
+        listState(files.sdk, [ state.name ], remaining(epoch, 5 * 60 * 1000));
+        verify(epoch);
+        if (inventory(state.root, Number(epoch) * 1000).digest !== size.digest) {
+          throw new Error("Linux JIT artifacts changed during sealing");
+        }
+        checkSpace(paths.runnerTemp);
+        return { proof_sha256: packed.proofSha256, result_sha256: packed.resultSha256,
+          bundle_sha256: packed.bundleSha256, bundle_bytes: String(packed.bundleBytes), sdk_sha256: fileHash(files.sdk) };
+      }, { members: { proof: transfer.name + "/native-dpcpp-jit", result: transfer.name + "/result.json" }});
+      return;
+    }
+    const command = plan.commands[0];
+    if (!command) { throw new Error("Missing JIT phase command"); }
+    compiler.compile(phase, epoch, () => {
+      runNodeProcessGroup(command.script, command.args, env, remaining(epoch, 50 * 60 * 1000));
+      verify(epoch);
+    });
+    verifyBuildDirectoryEntries(state.root, [ "ci-inputs.json", "compiler-sdk" ], "Linux JIT state");
+    remaining(epoch, 1000);
+  }
+  throw new Error("Linux JIT chain ended before static DPC++");
+}
+
+/** @param {ReturnType<typeof linuxJitSdkStatePaths>} state
+ * @param {ReturnType<typeof linuxJitSdkInputManifest>} manifest
+ * @param {ReturnType<typeof linuxJitSdkBuildPlan>["commands"]} commands @param {NodeJS.ProcessEnv} env
+ * @param {string} epoch @param {string} digest @param {() => void} check */
+function buildLinuxJitStaticSdk(state, manifest, commands, env, epoch, digest, check) {
+  const linked = readBuildJson(path.join(state.output, "result.json"));
+  if (fs.lstatSync(state.isolation, { throwIfNoEntry: false }) || linked.target !== "linux" || linked.compiled !== true ||
       linked.executed !== false || linked.publicationQualified !== false) {
     throw new Error("Linux source-JIT isolation requires an admitted final link tree and new output");
   }
-  const isolate = plan.commands[0], build = plan.commands[1];
+  const [ isolate, build ] = commands;
   if (!isolate || !build) { throw new Error("Static DPC++ handoff omitted an existing public producer command"); }
-  runNode(isolate.script, isolate.args, paths.env, 15 * 60 * 1000);
+  runNodeProcessGroup(isolate.script, isolate.args, env, remaining(epoch, 15 * 60 * 1000));
+  check();
+  const logs = (/** @type {string[]} */ labels) => labels.flatMap(label => [ label + ".log", label + ".command.json" ]);
+  verifyBuildDirectoryEntries(state.isolation, [ "compiler-raw.o", "isolated", "result.json",
+    ...logs([ "original-graph", "partial-link" ]) ], "Compiler partial link");
+  verifyBuildDirectoryEntries(path.dirname(state.isolatedObject), [ "compiler.o", "rename.map", "result.json",
+    ...logs([ "header", "definitions", "groups", "isolate", "isolated-definitions", "isolated-groups", "undefined" ]) ], "Isolated compiler");
   const receipt = readBuildJson(path.join(state.isolation, "result.json")), raw = path.join(state.isolation, "compiler-raw.o");
   if (receipt.input !== raw || receipt.object !== state.isolatedObject || receipt.prefix !== "mom_dpcpp23_" ||
       !isDeepStrictEqual(receipt.entryPoints, dpcppEntries) || receipt.inputSha256 !== fileHash(raw) ||
       receipt.objectSha256 !== fileHash(state.isolatedObject)) { throw new Error("Linux compiler isolation receipt does not bind the linked object"); }
   if (fs.lstatSync(state.staticOutput, { throwIfNoEntry: false }) || fs.lstatSync(state.staticComponent, { throwIfNoEntry: false }) ||
       fs.lstatSync(state.staticCiInputs, { throwIfNoEntry: false })) { throw new Error("Linux static DPC++ output refuses existing evidence"); }
-  const staticInputs = { version: 1, run: manifest.run, sourceJitTar: { name: path.basename(state.phaseTar("link")), sha256: fileHash(state.phaseIncomingTar("link")) },
+  const staticInputs = { version: 1, run: manifest.run, sourceJitTar: { name: "native-linux-jit-sdk-" + manifest.run + "-link.tar", sha256: digest },
     isolatedObject: { path: state.isolatedObject, sha256: fileHash(state.isolatedObject) }, dependencies: manifest.archives };
   fs.writeFileSync(state.staticCiInputs, JSON.stringify(staticInputs, null, 2) + "\n", { flag: "wx", mode: 0o600 });
-  runNode(build.script, build.args, paths.env, 50 * 60 * 1000);
+  const checkIsolation = pinInputs([ state.isolation, state.staticCiInputs ], epoch);
+  runNodeProcessGroup(build.script, build.args, env, remaining(epoch, 50 * 60 * 1000));
+  check(); checkIsolation(epoch);
+  verifyBuildDirectoryEntries(state.root, [ "ci-inputs.json", "compiler-sdk", "compiler-isolation", "static-ci-inputs.json",
+    "static-dpcpp-sdk", "static-dpcpp-sdk.component" ], "Static DPC++ state");
   const produced = readBuildJson(path.join(state.staticOutput, "result.json")), component = dpcppComponentInputs(state.staticComponent);
   if (produced.version !== 1 || produced.target !== "linux" || produced.buildOnly !== true || produced.executed !== false ||
       produced.publicationQualified !== false || produced.archive !== path.join(state.staticOutput, "build/libmom-sycl-static.a") ||
@@ -717,14 +777,14 @@ linked.compiled !== true ||
       !isDeepStrictEqual(readBuildJson(state.staticCiInputs), staticInputs)) {
     throw new Error("Original static DPC++ producer did not preserve a complete admitted build-only component");
   }
-  for (const [ file, sha256 ] of Object.entries(hashes)) { if (fileHash(file) !== sha256) { throw new Error("Linux static DPC++ input tar changed during production"); } }
-  packState(plan.artifact.file, temp, [ state.name ]); listState(plan.artifact.file, [ state.name ]);
-  console.log("[native-ci] Built and admitted the original static Linux DPC++ component; not executed or runtime/publication qualified.");
+  verifyBuildDirectoryEntries(state.staticComponent, [ "component.json", "objects", "lib" ], "Static DPC++ component");
+  verifyBuildDirectoryEntries(state.staticOutput, [ "build", "hwloc", "before.json", "result.json", "configure.log",
+    "build.log", "dependencies.log" ], "Static DPC++ output");
 }
 
 module.exports = { admitLinuxJitRuntimeProof, assertLinuxJitResourceManifest, auditLinuxJitBootstrapOverlay,
-  auditLinuxJitCompilerState, auditLinuxJitResourceTree, auditLinuxJitSdkConfigureArtifacts,
-  buildLinuxJitResourceTree, buildLinuxJitResources, buildLinuxJitSdkPhase, buildLinuxJitStaticSdk, extractLinuxJitRuntimeProof,
+  auditJitCompilerState, auditLinuxJitCompilerState, auditLinuxJitResourceTree, auditLinuxJitSdkConfigureArtifacts,
+  buildLinuxJitResourceTree, buildLinuxJitResources, buildLinuxJitSdk, jitWorkspace, linkedJitDigest, extractLinuxJitRuntimeProof,
   linuxJitBootstrapOverlayPlan, linuxJitResourceBuildPlan, linuxJitResourceProfile, linuxJitResourcesStatePaths,
-  linuxJitRuntimeProofPaths, linuxJitSdkArtifactPhase, linuxJitSdkBuildPlan, linuxJitSdkInputManifest, linuxJitSdkStatePaths,
-  packLinuxJitRuntimeProof, packLinuxJitRuntimeProofFiles, restoreLinuxJitSdkInputs, seedLinuxJitBootstrapOverlay };
+  linuxJitRuntimeProofPaths, linuxJitSdkBuildPlan, linuxJitSdkInputManifest, linuxJitSdkStatePaths,
+  packLinuxJitRuntimeProofFiles, restoreLinuxJitSdkInputs, seedLinuxJitBootstrapOverlay };

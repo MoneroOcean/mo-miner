@@ -2,12 +2,38 @@
 
 // Pinned GNU tar state transport for native CI: bounded pack, list and extract of same-run work roots, disk
 // preflight, and the relative-path and canonical-directory admission shared by the handoff readers.
-const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
+const fs = require("node:fs"), path = require("node:path"), { spawn, spawnSync } = require("node:child_process");
+const { createHash } = require("node:crypto"), { once } = require("node:events"), { pipeline } = require("node:stream/promises");
 const { fileHash } = require("./build-source-inputs");
 
 const tar = "/usr/bin/tar", temp = "/tmp";
 
 const linuxNativeBuildReserveBytes = 4 * 1024 * 1024 * 1024;
+
+/** Never let the caller inject tar flags, including into member checks.
+ * @param {NodeJS.ProcessEnv} [environment] */
+function tarEnvironment(environment = process.env) {
+  const env = { ...environment };
+  delete env["TAR_OPTIONS"];
+  return env;
+}
+
+/** @param {string} root @param {string[]} paths @param {boolean} [omitAccessTimes] */
+function createTarArgs(root, paths, omitAccessTimes = false) {
+  return [ "--create", "--file=-", "--format=posix", "--numeric-owner",
+    ...(omitAccessTimes ? [ "--pax-option=delete=atime,delete=ctime" ] : []), "--directory", root, "--", ...paths ];
+}
+
+/** Stream an archive or a selected member of an already-open archive through SHA-256.
+ * @param {string[]} args @param {NodeJS.ProcessEnv} environment @param {number} timeout @param {number} [fd] */
+async function tarDigest(args, environment, timeout, fd) {
+  const hash = createHash("sha256"), child = spawn(tar, args, { env: tarEnvironment(environment),
+    stdio: [ "ignore", "pipe", "inherit", fd ?? "ignore" ], timeout, killSignal: "SIGKILL" });
+  if (!child.stdout) { throw new Error("Missing native CI tar stream"); }
+  const [ status ] = await Promise.all([ once(child, "close"), pipeline(child.stdout, hash) ]);
+  if (status[0] !== 0 || status[1]) { throw new Error("Native CI tar digest failed"); }
+  return hash.digest("hex");
+}
 
 /** @param {string} name */
 function safeRelative(name) {
@@ -29,7 +55,7 @@ function canonicalDirectory(value, label) {
 
 /** @param {string} command @param {string[]} args @param {number} timeout @param {number} [maxBuffer] */
 function runTar(command, args, timeout = 30 * 60 * 1000, maxBuffer = 128 << 20) {
-  const result = spawnSync(tar, args, { encoding: "utf8", timeout, maxBuffer });
+  const result = spawnSync(tar, args, { env: tarEnvironment(), encoding: "utf8", timeout, maxBuffer });
   if (result.error || result.signal || result.status !== 0) {
     throw new Error("Native CI tar " + command + " failed" + (result.stderr ? ": " + result.stderr.slice(0, 2048) : ""), { cause: result.error });
   }
@@ -58,8 +84,9 @@ function archivePaths(base, paths) {
   return resolved;
 }
 
-/** @param {string} archive @param {string} base @param {string[]} paths @param {number} [timeoutMs] @returns {{bytes: number}} */
-function packState(archive, base, paths, timeoutMs = 30 * 60 * 1000) {
+/** @param {string} archive @param {string} base @param {string[]} paths @param {number} [timeoutMs]
+ * @param {{omitAccessTimes?:boolean}} [options] @returns {{bytes: number}} */
+function packState(archive, base, paths, timeoutMs = 30 * 60 * 1000, options = {}) {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30 * 60 * 1000) { throw new Error("Native CI tar timeout is outside the bounded range"); }
   if (!path.isAbsolute(archive) || /[\r\n\0]/.test(archive)) { throw new Error("Native CI tar output must be an absolute path"); }
   const root = archivePaths(base, paths), parent = fs.realpathSync(path.dirname(archive)), target = path.join(parent, path.basename(archive));
@@ -71,8 +98,8 @@ function packState(archive, base, paths, timeoutMs = 30 * 60 * 1000) {
   }
   const fd = fs.openSync(target, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
   try {
-    const result = spawnSync(tar, [ "--create", "--file=-", "--format=posix", "--numeric-owner", "--directory", root, "--", ...paths ],
-      { stdio: [ "ignore", fd, "inherit" ], timeout: timeoutMs });
+    const result = spawnSync(tar, createTarArgs(root, paths, options.omitAccessTimes),
+      { env: tarEnvironment(), stdio: [ "ignore", fd, "inherit" ], timeout: timeoutMs });
     if (result.error || result.signal || result.status !== 0) {
       throw new Error("Native CI tar create failed", { cause: result.error });
     }
@@ -242,4 +269,4 @@ function availableDiskBytes(directory) {
 }
 
 module.exports = { admitPinnedArchive, admitStateMembers, availableDiskBytes, canonicalDirectory, extractState, linuxNativeBuildReserveBytes, linuxNativeSdkDiskPreflight, listState,
-  packState, restorePinnedState, runTar, safeRelative, tar, tarExpandedBytes, temp };
+  createTarArgs, packState, restorePinnedState, runTar, safeRelative, tar, tarDigest, tarExpandedBytes, temp };

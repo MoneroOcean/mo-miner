@@ -1,130 +1,292 @@
 "use strict";
 
-// Runs dependent build phases inside one hosted job. Each phase starts from the state a fresh runner
-// had in the former one-job-per-phase pipeline: the predecessor's state archives move into incoming/
-// and every work root a phase extracted or created under /tmp or RUNNER_TEMP is removed. The
-// unchanged phase scripts therefore keep their fresh-root, pinned-archive and receipt admission.
-const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const { safeRelative } = require("../native-ci-tar");
-const { isSha256 } = require("../build-source-inputs");
-const { ciSuffix, ciScopedEntries, removeTree, appendWorkflowOutputs, canonicalRunnerTemp } = require("../native-ci-job");
+// Same-runner phases share a private work root. Only the parent holds the admission
+// digests and the workflow output channel. A failed chain cannot be resumed.
+const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto");
+const { TextDecoder } = require("node:util");
+const { containsBuildPath, hasControlChar, isSha256, stableBuildHash } = require("../build-source-inputs");
+const { availableDiskBytes, linuxNativeSdkDiskPreflight, safeRelative, tarDigest } = require("../native-ci-tar");
+const { ciSuffix, appendWorkflowOutputs, canonicalRunnerTemp, boundedStepMs } = require("../native-ci-job");
 const { ciDeadline } = require("./job");
+const { jitBuildStages } = require("../native-jit-stages");
 
-const repo = path.resolve(__dirname, "../.."), phaseBudgetSeconds = 55 * 60, minimumPhaseSeconds = 2 * 60,
-  maxReportBytes = 1 << 20;
+const jitPhases = Object.freeze([ "configure", ...jitBuildStages ]);
+const linuxJitPhases = Object.freeze([ ...jitPhases, "static-dpcpp" ]);
+const maxArchiveBytes = 16 * 1024 ** 3;
 
-/** @typedef {{suffix: string, runnerTemp: string, incoming: string, reports: string, deadlineEpoch: number,
- * runDeadlineEpoch: number, baseline: Set<string>, environment: NodeJS.ProcessEnv, step: number}} ChainContext */
-
-/** Validate the job suffix and deadline once and record pre-existing work-root entries.
- * @param {NodeJS.ProcessEnv} [environment] @returns {ChainContext} */
-function chainContext(environment = process.env) {
-  const runnerTemp = canonicalRunnerTemp(environment, "Chained CI job");
-  const deadlineEpoch = ciDeadline(environment);
-  const suffix = ciSuffix(environment), incoming = path.join(runnerTemp, "incoming"), reports = path.join(runnerTemp, "chain-reports");
-  fs.mkdirSync(incoming, { recursive: true, mode: 0o700 });
-  fs.mkdirSync(reports, { mode: 0o700 });
-  // Downstream jobs re-admit the final state against this run deadline, so it outlives the job (8 h bound).
-  return { suffix, runnerTemp, incoming, reports, deadlineEpoch, runDeadlineEpoch: Math.floor(Date.now() / 1000) + 8 * 60 * 60,
-    baseline: ciScopedEntries([ "/tmp", runnerTemp ], suffix), environment, step: 0 };
+/** @param {NodeJS.ProcessEnv} environment */
+function childEnvironment(environment) {
+  const env = { ...environment };
+  for (const key of [ "GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_STEP_SUMMARY", "GITHUB_PATH", "GITHUB_STATE" ]) { delete env[key]; }
+  return env;
 }
 
-/** One phase keeps the former per-job deadline (55 minutes) and never outlives the merged job.
- * @param {ChainContext} context @param {number} [nowMs] */
-function phaseDeadline(context, nowMs = Date.now()) {
-  const now = Math.floor(nowMs / 1000), epoch = Math.min(now + phaseBudgetSeconds, context.deadlineEpoch);
-  if (epoch - now < minimumPhaseSeconds) {
-    throw new Error("Chained CI job deadline leaves no time for the next phase");
+/** @param {NodeJS.ProcessEnv} [environment] */
+function chainContext(environment = process.env) {
+  const runnerTemp = canonicalRunnerTemp(environment, "Chained CI job"), suffix = ciSuffix(environment),
+    deadlineEpoch = ciDeadline(environment), output = environment["GITHUB_OUTPUT"] || "";
+  const identity = fs.lstatSync(output, { bigint: true });
+  if (!identity.isFile() || identity.nlink !== 1n || identity.size !== 0n || fs.realpathSync(output) !== output) {
+    throw new Error("Chained CI job needs a fresh canonical GITHUB_OUTPUT");
   }
+  /** @param {Record<string,string>} values */
+  function publish(values) {
+    if (Object.entries(values).some(([ key, value ]) =>
+      key === "bundle_bytes" ? !/^[1-9][0-9]*$/.test(value) || !Number.isSafeInteger(Number(value)) : !isSha256(value))) {
+      throw new Error("Chained CI workflow file or final output pins changed");
+    }
+    ciDeadline(environment);
+    appendWorkflowOutputs(environment, values, identity);
+  }
+  // Downstream jobs re-admit the final state against this original eight-hour run limit.
+  return { suffix, runnerTemp, deadlineEpoch, runDeadlineEpoch: Math.floor(Date.now() / 1000) + 8 * 60 * 60, publish };
+}
+
+/** @typedef {ReturnType<typeof chainContext>} ChainContext */
+
+/** Compare with the pre-link inode. Installing an exclusive link changes ctime.
+ * @param {fs.BigIntStats} stat @param {fs.BigIntStats} expected */
+function checkInstalled(stat, expected) {
+  if (!stat.isFile() || stat.dev !== expected.dev || stat.ino !== expected.ino || stat.nlink !== 1n ||
+      stat.size !== expected.size || stat.mtimeNs !== expected.mtimeNs || stat.mode !== expected.mode) {
+    throw new Error("Native CI final artifact changed before publication");
+  }
+}
+
+/** @param {Map<string,string>} pending @param {string} key @param {string} actual */
+function verifyPin(pending, key, actual) {
+  if (pending.get(key) !== actual) { throw new Error("Native CI installed artifact pins changed: " + key); }
+  pending.delete(key);
+}
+
+/** Hash exactly the bounded bytes on the open descriptor. Keep the descriptor open
+ * for member checks and reject concurrent writes, including same-size rewrites.
+ * @param {string} file @param {fs.BigIntStats} expected @param {string} epoch
+ * @param {string} key @param {Map<string,string>} pending @param {Record<string,string>} [members] */
+async function verifyInstalled(file, expected, epoch, key, pending, members = {}) {
+  if (fs.realpathSync(file) !== file) { throw new Error("Native CI final artifact is not canonical"); }
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const opened = fs.fstatSync(fd, { bigint: true });
+    checkInstalled(opened, expected);
+    const size = Number(opened.size), hash = createHash("sha256"), buffer = Buffer.allocUnsafe(256 << 10);
+    for (let offset = 0; offset < size;) {
+      if (Date.now() >= Number(epoch) * 1000) { throw new Error("Native CI artifact verification deadline expired"); }
+      const bytes = fs.readSync(fd, buffer, 0, Math.min(size - offset, buffer.length), offset);
+      if (!bytes) { throw new Error("Native CI final artifact was truncated"); }
+      hash.update(buffer.subarray(0, bytes));
+      offset += bytes;
+    }
+    verifyPin(pending, key + "_sha256", hash.digest("hex"));
+    if (key === "bundle" && pending.has("bundle_bytes")) { verifyPin(pending, "bundle_bytes", String(opened.size)); }
+    for (const [ name, member ] of Object.entries(members)) {
+      if (!safeRelative(member)) { throw new Error("Invalid native CI archive member"); }
+      // GNU tar opens an independent offset on the inherited descriptor, never the destination path.
+      verifyPin(pending, name + "_sha256", await tarDigest([ "--extract", "--to-stdout", "--file=/proc/self/fd/3", "--", member ],
+        {}, remaining(epoch, 5 * 60 * 1000), fd));
+    }
+    const after = fs.fstatSync(fd, { bigint: true });
+    checkInstalled(after, opened);
+    if (after.ctimeNs !== opened.ctimeNs) { throw new Error("Native CI final artifact changed during verification"); }
+    return after;
+  } finally { fs.closeSync(fd); }
+}
+
+/** Build the complete upload set privately, then bind every producer pin to the
+ * installed files, the selected tar members, or the original Windows JIT config.
+ * @template {Record<string,string>} Files
+ * @param {ChainContext} context @param {string} epoch @param {Files} files
+ * @param {(staged:Files) => Record<string,string>} create
+ * @param {{members?: Record<string,string>, config?: string}} [evidence] */
+async function sealArtifacts(context, epoch, files, create, evidence = {}) {
+  const entries = Object.entries(files);
+  if (!entries.length || entries.some(([ , file ]) => path.dirname(file) !== context.runnerTemp ||
+      !safeRelative(path.basename(file)) || fs.lstatSync(file, { throwIfNoEntry: false }))) {
+    throw new Error("Native CI final artifacts must have fresh runner-temp paths");
+  }
+  const directory = fs.mkdtempSync(path.join(context.runnerTemp, ".seal-")),
+    staged = /** @type {Files} */ (Object.fromEntries(entries.map(([ key, file ]) => [ key, path.join(directory, path.basename(file)) ]))),
+    installed = /** @type {Map<string, fs.BigIntStats>} */ (new Map());
+  let staging = true;
+  try {
+    const values = { ...create(staged) }, pending = new Map(Object.entries(values));
+    for (const [ key, file ] of entries) {
+      const source = staged[key] || "", stat = fs.lstatSync(source, { bigint: true });
+      if (!stat.isFile() || stat.nlink !== 1n || stat.size < 1n || stat.size > BigInt(maxArchiveBytes) || fs.realpathSync(source) !== source) {
+        throw new Error("Native CI staged artifact is not a bounded canonical file");
+      }
+      fs.linkSync(source, file);
+      installed.set(file, stat);
+      fs.unlinkSync(source);
+    }
+    const verified = /** @type {Map<string, fs.BigIntStats>} */ (new Map());
+    for (const [ key, file ] of entries) {
+      const stat = installed.get(file);
+      if (!stat) { throw new Error("Missing native CI artifact"); }
+      verified.set(file, await verifyInstalled(file, stat, epoch, key, pending, key === "bundle" ? evidence.members : undefined));
+    }
+    if (evidence.config) {
+      const stat = fs.lstatSync(evidence.config, { bigint: true });
+      if (stat.size < 1n || stat.size > (8n << 20n)) { throw new Error("Windows JIT config size is invalid"); }
+      verified.set(evidence.config, await verifyInstalled(evidence.config, stat, epoch, "config", pending));
+    }
+    if (pending.size) { throw new Error("Unverified native CI artifact pins"); }
+    for (const [ file, stat ] of verified) {
+      const current = fs.lstatSync(file, { bigint: true });
+      checkInstalled(current, stat);
+      if (current.ctimeNs !== stat.ctimeNs || fs.realpathSync(file) !== file) { throw new Error("Native CI artifact changed before publication"); }
+    }
+    // The Linux static SDK has no public hash channel. Its seal pin stays local.
+    delete values["sdk_sha256"];
+    fs.rmdirSync(directory);
+    staging = false;
+    remaining(epoch, 1000);
+    context.publish(values);
+  } catch (error) {
+    for (const [ file, stat ] of installed) {
+      try {
+        const current = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+        if (current?.ino === stat.ino && current?.dev === stat.dev) { fs.unlinkSync(file); }
+      } catch (cleanup) {
+        if (/** @type {NodeJS.ErrnoException} */ (cleanup).code !== "ENOENT") {
+          console.error("[native-ci] Failed to roll back " + file, cleanup);
+        }
+      }
+    }
+    if (staging) {
+      try { fs.rmSync(directory, { recursive: true, force: true }); } catch (cleanup) { console.error("[native-ci] Failed to clean staging directory", cleanup); }
+    }
+    throw error;
+  }
+}
+
+/** @param {ChainContext} context @param {number} [nowMs] */
+function phaseDeadline(context, nowMs = Date.now()) {
+  const now = Math.floor(nowMs / 1000), epoch = Math.min(now + 55 * 60, context.deadlineEpoch, context.runDeadlineEpoch);
+  if (epoch - now < 120) { throw new Error("Chained CI job deadline leaves no time for the next phase"); }
   return String(epoch);
 }
 
-/** Parse a workflow command file written by a phase; only single-line KEY=value records are produced.
- * @param {string} file */
-function readWorkflowFile(file) {
-  const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxReportBytes) { throw new Error("Phase workflow file is invalid: " + file); }
-  /** @type {Record<string, string>} */
-  const values = {};
-  for (const line of fs.readFileSync(file, "utf8").split("\n").filter(Boolean)) {
-    const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line);
-    if (!match || !match[1]) { throw new Error("Phase wrote a malformed workflow record to " + path.basename(file)); }
-    values[match[1]] = match[2] || "";
-  }
-  return values;
+/** @param {string} epoch @param {number} capMs @param {number} [reserveMs] */
+function remaining(epoch, capMs, reserveMs = 0) {
+  return boundedStepMs(Number(epoch) * 1000, capMs, reserveMs, "Native CI phase deadline expired");
 }
 
-/** Run one phase command with fresh workflow files, bounded by the merged job deadline.
- * @param {ChainContext} context @param {string} label @param {string[]} argv @param {NodeJS.ProcessEnv} environment */
-function runPhaseCommand(context, label, argv, environment) {
-  context.step += 1;
-  const prefix = path.join(context.reports, String(context.step).padStart(2, "0") + "-" + label),
-    files = { GITHUB_OUTPUT: prefix + ".output", GITHUB_STEP_SUMMARY: prefix + ".summary", GITHUB_ENV: prefix +
-".env" },
-    timeoutMs = context.deadlineEpoch * 1000 - Date.now(), command = argv[0];
-  if (!command || !/^[a-z0-9-]{1,48}$/.test(label) || timeoutMs < 1000) { throw new Error("Chained CI phase is malformed or out of time: " + label); }
-  for (const file of Object.values(files)) { fs.writeFileSync(file, "", { flag: "wx", mode: 0o600 }); }
-  console.log("[native-ci] Chained phase " + label + " started");
-  const result = spawnSync(command, argv.slice(1), { cwd: repo, env: { ...environment, ...files }, stdio: "inherit", timeout: timeoutMs });
-  if (result.error || result.signal || result.status !== 0) {
-    throw new Error("Chained CI phase failed: " + label + (result.signal ? " (" + result.signal + ")" : ""), { cause: result.error });
-  }
-  return { outputs: readWorkflowFile(files.GITHUB_OUTPUT), exported: readWorkflowFile(files.GITHUB_ENV) };
+/** @param {string} runnerTemp @param {number} [archiveBytes] */
+function checkSpace(runnerTemp, archiveBytes = 0) {
+  // Charge the additional bytes to the archive destination and keep a reserve on both filesystems.
+  linuxNativeSdkDiskPreflight(archiveBytes, availableDiskBytes(runnerTemp), availableDiskBytes("/tmp"));
 }
 
-/** @param {ChainContext} context @param {string} name */
-function incomingFile(context, name) {
-  if (!safeRelative(name) || name.includes("/")) { throw new Error("Chained CI must name one incoming file: " + name); }
-  return path.join(context.incoming, name);
-}
-
-/** Move produced state archives where the next phase expects its downloaded predecessor.
- * @param {ChainContext} context @param {string[]} names */
-function handOff(context, names) {
-  for (const name of names) {
-    const target = incomingFile(context, name), source = path.join(context.runnerTemp, name), stat = fs.lstatSync(source);
-    if (!stat.isFile() || stat.isSymbolicLink() || fs.existsSync(target)) {
-      throw new Error("Chained CI handoff must move one fresh regular file: " + name);
-    }
-    fs.renameSync(source, target);
-  }
-}
-
-/** Delete consumed predecessor archives so disk use matches the former single-phase jobs.
- * @param {ChainContext} context @param {string[]} names */
-function retire(context, names) {
-  for (const name of names) { fs.rmSync(incomingFile(context, name)); }
-}
-
-/** Return /tmp and RUNNER_TEMP to the fresh-runner state, keeping incoming/ and listed final outputs.
- * @param {ChainContext} context @param {string[]} keep */
-function resetWorkRoots(context, keep = []) {
-  const kept = new Set(keep.map(name => path.join(context.runnerTemp, name)));
-  for (const entry of ciScopedEntries([ "/tmp", context.runnerTemp ], context.suffix)) {
-    if (!context.baseline.has(entry) && !kept.has(entry)) { removeTree(entry); }
-  }
-}
-
-/** Publish the final machine outputs of the merged job. @param {NodeJS.ProcessEnv} environment @param {Record<string, string>} values */
-function writeWorkflowOutputs(environment, values) {
-  if (!path.isAbsolute(environment["GITHUB_OUTPUT"] || "")) { throw new Error("Chained CI job needs GITHUB_OUTPUT"); }
-  for (const [ key, value ] of Object.entries(values)) {
-    if (!/^[a-z][a-z0-9_]*$/.test(key) || !/^[A-Za-z0-9._/-]*$/.test(value)) {
-      throw new Error("Chained CI output is malformed: " + key);
+/** Keep the original private directory even as producers add new evidence.
+ * @param {string} root */
+function privateWorkspace(root) {
+  const original = fs.lstatSync(root, { bigint: true });
+  function verify() {
+    const current = fs.lstatSync(root, { bigint: true });
+    if (!current.isDirectory() || fs.realpathSync(root) !== root || (current.mode & 0o777n) !== 0o700n ||
+        !process.getuid || current.uid !== BigInt(process.getuid()) || current.dev !== original.dev || current.ino !== original.ino) {
+      throw new Error("Native CI workspace is no longer the original private directory");
     }
   }
-  appendWorkflowOutputs(environment, values);
+  verify();
+  return verify;
 }
 
-/** @param {...string} parts */
-function nodeScript(...parts) { return [ process.execPath, path.join(repo, ...parts) ]; }
-
-/** @param {Record<string, string>} values @param {string} key */
-function requiredOutput(values, key) {
-  const value = values[key] || "";
-  if (!isSha256(value)) { throw new Error("Chained CI phase did not report " + key); }
+// Preserve a leading BOM as a literal part of the name. Invalid byte strings must never
+// alias a genuine replacement character during path lookup.
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+/** @param {Buffer} bytes */
+function decodePath(bytes) {
+  const value = utf8.decode(bytes);
+  if (!bytes.equals(Buffer.from(value))) { throw new Error("Invalid UTF-8 path in native CI inventory"); }
   return value;
 }
 
-module.exports = { chainContext, phaseDeadline, runPhaseCommand, handOff, retire, resetWorkRoots, writeWorkflowOutputs,
-  nodeScript, requiredOutput };
+/** A streaming digest binds names (including empty directories), links, permissions, file
+ * identities and bytes. Only previously admitted inputs may link between roots. Never
+ * traverse a link while enumerating. Keep the LLVM state transport's size limits.
+ * @param {string} root @param {number} deadline @param {readonly string[]} [inputs] */
+function inventory(root, deadline, inputs) {
+  if (!path.isAbsolute(root) || !Number.isSafeInteger(deadline) || fs.realpathSync(root) !== root) { throw new Error("Native CI inventory root is not canonical: " + root); }
+  // Count the root once, then reserve each entry when discovered, including pending siblings.
+  let entries = 1, payloadBytes = 0;
+  const hash = createHash("sha256"), length = Buffer.alloc(4);
+  /** @param {string} value */
+  function field(value) {
+    length.writeUInt32BE(Buffer.byteLength(value));
+    hash.update(length).update(value);
+  }
+  /** @param {string} file @param {number} depth */
+  function visit(file, depth) {
+    const name = path.relative(root, file), stat = fs.lstatSync(file, { bigint: true });
+    if (depth > 128 || Date.now() >= deadline || name && (!safeRelative(name) || Buffer.byteLength(name) > 4096 || hasControlChar(name))) {
+      throw new Error("Native CI inventory exceeds its entry, path or time bound");
+    }
+    field(name);
+    field([ stat.dev, stat.ino, stat.mode, stat.uid, stat.gid, stat.size, stat.mtimeNs, stat.ctimeNs ].join(":"));
+    if (stat.isDirectory()) {
+      // Node supports raw dirents, but the opendir typings only expose string encodings.
+      const names = [], directory = fs.opendirSync(file, { encoding: /** @type {BufferEncoding} */ ("buffer") });
+      try {
+        for (let entry; (entry = directory.readSync());) {
+          if (++entries > 500000 || Date.now() >= deadline) { throw new Error("Native CI inventory exceeds its entry or time bound"); }
+          const raw = /** @type {unknown} */ (entry.name);
+          if (!Buffer.isBuffer(raw)) { throw new Error("Native CI directory did not supply raw names"); }
+          names.push(raw);
+        }
+      } finally { directory.closeSync(); }
+      for (const item of names.sort(Buffer.compare)) { visit(path.join(file, decodePath(item)), depth + 1); }
+      const after = fs.lstatSync(file, { bigint: true });
+      if (stat.ino !== after.ino || stat.dev !== after.dev || stat.ctimeNs !== after.ctimeNs || stat.mode !== after.mode) {
+        throw new Error("Native CI directory changed during inventory");
+      }
+      return;
+    }
+    payloadBytes += Number(stat.size);
+    if (stat.nlink !== 1n || stat.size > BigInt(maxArchiveBytes) || !Number.isSafeInteger(payloadBytes) || payloadBytes > 64 * 1024 ** 3) {
+      throw new Error("Native CI inventory contains an aliased or oversized input");
+    }
+    if (stat.isSymbolicLink()) {
+      const target = decodePath(fs.readlinkSync(file, { encoding: "buffer" }));
+      if (!target || Buffer.byteLength(target) > 4096 || hasControlChar(target) || !inputs && path.isAbsolute(target)) {
+        throw new Error("Invalid native CI symlink target: " + file);
+      }
+      const resolved = fs.realpathSync(file);
+      if (!(inputs || [ root ]).some(base => containsBuildPath(base, resolved))) {
+        throw new Error("Native CI symlink escapes the admitted tree: " + file);
+      }
+      field(target);
+    } else if (stat.isFile()) {
+      field(stableBuildHash(file, stat, "Native CI file changed during inventory: " + file));
+    } else { throw new Error("Native CI inventory contains a special file"); }
+  }
+  visit(root, 0);
+  const archiveUpperBound = payloadBytes + entries * 8192;
+  if (!Number.isSafeInteger(archiveUpperBound) || Date.now() >= deadline || !inputs && archiveUpperBound > maxArchiveBytes) {
+    throw new Error("Native CI state exceeds its time or bounded archive size");
+  }
+  return { digest: hash.digest("hex"), payloadBytes, archiveUpperBound };
+}
+
+/** Capture once outside the child's writable state, then check against the original pins.
+ * @param {string[]} files @param {string} epoch */
+function pinInputs(files, epoch) {
+  const pins = files.map(file => inventory(file, Number(epoch) * 1000, files).digest);
+  return (/** @type {string} */ deadline) => {
+    for (const [ index, file ] of files.entries()) {
+      if (inventory(file, Number(deadline) * 1000, files).digest !== pins[index]) {
+        throw new Error("Native CI input inventory changed: " + file);
+      }
+    }
+  };
+}
+
+/** @param {ChainContext} context @param {NodeJS.ProcessEnv} environment */
+function windowsPhaseEnvironment(context, environment) {
+  return { ...environment, MOM_NATIVE_WINDOWS_LLVM_RUN_DEADLINE_EPOCH: String(context.runDeadlineEpoch),
+    MOM_NATIVE_WINDOWS_LLVM_DEADLINE_EPOCH: phaseDeadline(context),
+    MOM_NATIVE_WINDOWS_LLVM_DESCRIPTOR_DIR: path.join(context.runnerTemp, "mom-native-windows-llvm21-descriptor-" + context.suffix) };
+}
+
+module.exports = { windowsPhaseEnvironment, chainContext, childEnvironment, sealArtifacts, privateWorkspace, jitPhases, linuxJitPhases, phaseDeadline, remaining, checkSpace, inventory, pinInputs };

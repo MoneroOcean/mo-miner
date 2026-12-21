@@ -14,6 +14,7 @@ const windowsIntelRuntimeCatalog = /** @type {import("./native-ci-windows-contro
   require("../runtime/windows-intel-runtime.json"));
 const { listState, packState, safeRelative, temp } = require("./native-ci-tar");
 const { windowsControllerReadJson, windowsControllerRegularFile } = require("./native-ci-windows-controller");
+const { childEnvironment, privateWorkspace } = require("./ci/chain");
 const repo = path.resolve(__dirname, "..");
 
 const windowsHostSdkArchiveMaxMs = 20 * 60 * 1000, windowsHostSdkPackageReserveMs = 4 * 60 * 1000,
@@ -114,10 +115,12 @@ function retainWindowsHostSdkMetadata(state, fetchReceiptHash) {
   return { receiptTarget, lockTarget };
 }
 
-/** Fetch the 42 pinned vendor archives, compose the selected roots offline, and upload receipts only. */
-function buildWindowsHostSdkSourcesCi() {
-  const state = windowsHostSdkStatePaths(), environment = { ...process.env, MOM_AOT_BUILD_ONLY: "1", MOM_BUILD_JOBS: ciBuildJobs() },
-    lock = windowsHostSdkCatalog(), outputFile = process.env["GITHUB_OUTPUT"] || "", summary = process.env["GITHUB_STEP_SUMMARY"] || "";
+/** Fetch the 42 pinned vendor archives, compose the selected roots offline, and upload receipts only.
+ * In a chain, return the validated evidence directly to the parent.
+ * @param {NodeJS.ProcessEnv} [env] @param {boolean} [publish] */
+function buildWindowsHostSdkSourcesCi(env = process.env, publish = true) {
+  const state = windowsHostSdkStatePaths(env), environment = childEnvironment(env),
+    lock = windowsHostSdkCatalog(), outputFile = env["GITHUB_OUTPUT"] || "", summary = env["GITHUB_STEP_SUMMARY"] || "";
   if (Object.keys(lock.packages).length + Object.keys(lock.cabinets).length !== 42 || !path.isAbsolute(outputFile) || !path.isAbsolute(summary)) {
     throw new Error("Windows host-SDK CI requires the fixed 42-archive cohort and workflow output files");
   }
@@ -216,6 +219,7 @@ function buildWindowsHostSdkSourcesCi() {
   const bundleSha256 = fileHash(state.metadataTar), output = { metadata_bundle_sha256: bundleSha256,
     metadata_bundle_bytes: packed.bytes, sdk_receipt_sha256: fileHash(resultFile), descriptor_sha256: fileHash(descriptorFile),
     files_provenance_sha256: fileHash(filesFile), handoff_sha256: fileHash(handoffFile), selected_file_count: result.selectedFileCount };
+  if (!publish) { return output; }
   appendWindowsHostSdkOutputs(outputFile, output);
   fs.appendFileSync(summary, `### Windows host SDK source/composition (metadata only)\n- Acquired and composed ${result.selectedFileCount} selected files from the exact 42-archive lock; raw vendor archives and SDK payloads remained runner-local.\n- The retained artifact contains only receipts, descriptor/overlay, and per-file provenance; no compiler, application, runtime, publication, or publisher-authentication claim is made.\n`, "utf8");
   return output;
@@ -472,9 +476,9 @@ function windowsNativeLlvmDescriptorCiPreflight(args, environment = process.env,
  * The composer callback is an internal test seam; the CLI always supplies the maintained composer.
  * @param {string[]} args @param {NodeJS.ProcessEnv} [environment] @param {NodeJS.Platform} [platform]
  * @param {string} [architecture] @param {number} [nowMs]
- * @param {(input:any)=>{descriptor:Record<string,unknown>,provenance:Record<string,unknown>}} [composer] */
+ * @param {(input:any)=>{descriptor:Record<string,unknown>,provenance:Record<string,unknown>}} [composer] @param {boolean} [publish] */
 function buildWindowsNativeLlvmDescriptorCi(args, environment = process.env, platform = process.platform, architecture = process.arch,
-  nowMs = Date.now(), composer = composeWindowsLlvmSdkDescriptor) {
+  nowMs = Date.now(), composer = composeWindowsLlvmSdkDescriptor, publish = true) {
   const preflight = windowsNativeLlvmDescriptorCiPreflight(args, environment, platform, architecture, nowMs),
     { state, reports, inputFile, inputSha256, input, toolPins, toolIdentities } = preflight,
     composed = composer(input);
@@ -513,6 +517,7 @@ function buildWindowsNativeLlvmDescriptorCi(args, environment = process.env, pla
     windows_llvm_descriptor_provenance_path: state.provenanceOutput, windows_llvm_descriptor_provenance_sha256: fileHash(state.provenanceOutput) };
   windowsNativeLlvmCiDeadlineBudget(state.deadlineEpoch, "outputs", Date.now(), state.runDeadlineEpoch);
   for (const report of reports) { verifyWindowsNativeLlvmCiReport(report); }
+  if (!publish) { return values; }
   appendWorkflowOutputs(environment, values);
   fs.appendFileSync(environment["GITHUB_STEP_SUMMARY"] || "", `### Windows LLVM 21 descriptor inputs\n- Same-run descriptor: ${state.descriptorOutput} (SHA-256 ${descriptorSha256}).\n` +
     `- Provenance: ${state.provenanceOutput} (SHA-256 ${values.windows_llvm_descriptor_provenance_sha256}).\n` +
@@ -783,15 +788,16 @@ function windowsNativeLlvmCiPreflight(args, environment = process.env, platform 
 }
 
 /** Invoke one original public Windows LLVM builder phase; never restamp its receipts or ship the CMake tree.
- * @param {string[]} args @param {NodeJS.ProcessEnv} [environment] */
-function buildWindowsNativeLlvmCi(args, environment = process.env) {
+ * @param {string[]} args @param {NodeJS.ProcessEnv} [environment] @param {boolean} [publish] */
+function buildWindowsNativeLlvmCi(args, environment = process.env, publish = true) {
   const input = windowsNativeLlvmCiPreflight(args, environment), { phase, state } = input,
     builder = "scripts/build-native-windows-llvm-sdk.js",
-    buildEnvironment = { ...environment, MOM_AOT_BUILD_ONLY: "1" };
+    buildEnvironment = childEnvironment(environment);
   if (phase === "configure") {
     const descriptorBytes = input.descriptorBytes;
     if (!descriptorBytes) { throw new Error("Windows LLVM configure lost its prevalidated descriptor bytes"); }
     fs.mkdirSync(state.root, { mode: 0o700 });
+    const verifyRoot = privateWorkspace(state.root);
     windowsNativeLlvmCiDeadlineRecord(input.state, true);
     fs.writeFileSync(state.descriptor, descriptorBytes, { flag: "wx", mode: 0o444 });
     const stat = windowsControllerRegularFile(state.descriptor, "Staged Windows LLVM descriptor");
@@ -804,6 +810,7 @@ function buildWindowsNativeLlvmCi(args, environment = process.env) {
       windowsNativeLlvmCiDeadlineBudget(state.deadlineEpoch, phase, Date.now(), state.runDeadlineEpoch).timeoutMs);
     runNodeProcessGroup(builder, [ "configure", state.descriptor, input.archive, state.output,
       input.tools.cmake, input.tools.ninja, ciBuildJobs(buildEnvironment) ], buildEnvironment, childTimeoutMs);
+    verifyRoot();
     const receipt = windowsControllerReadJson(state.result, 64 << 20, "Windows LLVM configure receipt");
     windowsNativeLlvmCiDeadlineRecord(state);
     if (receipt.role !== "windows-llvm21-host-sdk" || receipt.stage !== "configured" || receipt.plan?.output !== state.output ||
@@ -849,6 +856,7 @@ function buildWindowsNativeLlvmCi(args, environment = process.env) {
   }
   windowsNativeLlvmCiDeadlineBudget(state.deadlineEpoch, "outputs", Date.now(), state.runDeadlineEpoch);
   for (const report of input.reports) { verifyWindowsNativeLlvmCiReport(report); }
+  if (!publish) { return values; }
   appendWorkflowOutputs(environment, values);
   const summary = environment["GITHUB_STEP_SUMMARY"] || "";
   fs.appendFileSync(summary, `### Windows LLVM 21 ${values["windows_llvm_phase"]}\n` +

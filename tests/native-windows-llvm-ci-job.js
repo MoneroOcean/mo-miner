@@ -1,10 +1,8 @@
 "use strict";
 
 const test = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs"), os = require("node:os"),
-  path = require("node:path"), vm = require("node:vm"), { createHash } = require("node:crypto");
-const { buildPhases } = require("../scripts/build-native-windows-llvm-sdk"),
-  { windowsLlvmCiJobPlan, windowsLlvmCiJobPreflight, windowsLlvmDescriptorProducerPins, windowsLlvmOutputValid, hostSdkDeadline } = require("../scripts/run-native-windows-llvm-ci");
-const { tempDir } = require("./common/temp-dir");
+  path = require("node:path"), { createHash } = require("node:crypto");
+const { windowsLlvmCiJobPlan, windowsLlvmCiJobPreflight, windowsLlvmDescriptorProducerPins, verifyWindowsLlvmPrefix, sealWindowsLlvm, hostSdkDeadline } = require("../scripts/run-native-windows-llvm-ci");
 
 let fixtureSequence = 0;
 
@@ -47,130 +45,27 @@ function fixture(t, nowMs = Date.now()) {
     environment, configure };
 }
 
-/** @param {ReturnType<typeof fixture>} f @param {string} stage */
-function phaseFixture(f, stage) {
-  const stageIndex = buildPhases.findIndex(row => row.name === stage),
-    previousStage = stage === "audit" ? "lld" : stage === "llvm-mid" ? "llvm-amdgpu" : stageIndex < 0 ? "" :
-      stageIndex === 0 ? "configured" : buildPhases[stageIndex - 1]?.name || "";
-  f.environment["MOM_NATIVE_WINDOWS_LLVM_STATE_PREVIOUS_STAGE"] = previousStage;
-  f.environment["MOM_NATIVE_WINDOWS_LLVM_STATE_BUNDLE_SHA256"] = "3".repeat(64);
-  f.environment["MOM_NATIVE_WINDOWS_LLVM_STATE_MANIFEST_SHA256"] = "4".repeat(64);
-  const expected = windowsLlvmCiJobPlan(stage, f.environment, "linux", "x64"),
-    archiveBytes = Buffer.from("prior state archive for " + expected.previousStage + "\n"),
-    producerStage = expected.previousProducerStage || previousStage,
-    manifest = { runAttempt: f.suffix, producerJob: f.configure.workflowJob + "_" + (producerStage === "configured" ? "configure" : producerStage),
-      archive: { sha256: sha256(archiveBytes) }};
-  if (!expected.incomingStateArchive || !expected.incomingStateManifest || !expected.previousStage) {
-    throw new Error("Phase fixture did not derive a previous state artifact");
-  }
-  fs.mkdirSync(path.dirname(expected.incomingStateArchive), { recursive: true });
-  const manifestPath = expected.incomingStateManifest;
-  if (!manifestPath) { throw new Error("Phase fixture omitted its manifest path"); }
-  fs.writeFileSync(expected.incomingStateArchive, archiveBytes, { flag: "wx" });
-  fs.writeFileSync(manifestPath, JSON.stringify(manifest) + "\n", { flag: "wx" });
-  f.environment["MOM_NATIVE_WINDOWS_LLVM_STATE_BUNDLE_SHA256"] = sha256(archiveBytes);
-  f.environment["MOM_NATIVE_WINDOWS_LLVM_STATE_MANIFEST_SHA256"] = sha256(JSON.stringify(manifest) + "\n");
-  f.environment["MOM_NATIVE_WINDOWS_LLVM_STATE_PREVIOUS_STAGE"] = expected.previousStage;
-  return expected;
-}
-
 test.describe("Windows LLVM CI phase job plan", { skip: process.platform !== "linux" }, () => {
-  test("reconstructs external SDK and tool inputs before admitting restored compiler state", () => {
-    const source = fs.readFileSync(require.resolve("../scripts/run-native-windows-llvm-ci"), "utf8"),
-      restore = source.indexOf("stateTransport.restoreWindowsNativeLlvmState("),
-      sdk = source.indexOf(".buildWindowsHostSdkSourcesCi();"),
-      tools = source.indexOf("const tools = linuxLlvmToolHandoffInputs("),
-      hermes = source.indexOf("hermes = windowsControllerHandoffInputs(");
-    assert.ok(Math.min(restore, sdk, tools, hermes) >= 0);
-    assert.ok(restore > Math.max(sdk, tools, hermes), "restoration validates the external descriptor inputs, not just archived state");
-  });
-
   test("maps only the maintained configure, builder, and audit order to distinct job identities", t => {
-    const f = fixture(t), names = [ "configure", "llvm-amdgpu", "llvm-mid", "clang", "lld", "audit" ], plans = names.map(stage => {
-      if (stage !== "configure") { phaseFixture(f, stage); }
-      return windowsLlvmCiJobPlan(stage, f.environment, "linux", "x64");
-    });
+    const f = fixture(t), names = [ "configure", "llvm-amdgpu", "llvm-mid", "clang", "lld", "audit" ], plans = names.map(stage =>
+      windowsLlvmCiJobPlan(stage, f.environment, "linux", "x64"));
+    assert.deepEqual(require("../scripts/ci/windows-llvm").phases, names);
     assert.deepEqual(plans.map(row => row.stage), names);
     assert.deepEqual(plans.map(row => row.builderPhases), [[], [ "llvm-amdgpu" ], [ "llvm-nvptx", "llvm-x86", "llvm-core" ], [ "clang" ], [ "lld" ], []]);
-    assert.deepEqual(plans.map(row => row.statePhase), [ "configured", "llvm-amdgpu", "llvm-core", "clang", "lld", "audited" ]);
-    assert.deepEqual(plans.map(row => row.previousStage), [ null, "configured", "llvm-amdgpu", "llvm-core", "clang", "lld" ]);
-    assert.deepEqual(plans.map(row => row.previousProducerStage), [ null, "configured", "llvm-amdgpu", "llvm-mid", "clang", "lld" ]);
-    assert.ok(plans.every(row => !Object.hasOwn(row, "builderPhase")), "the obsolete single-phase selector is not maintained");
+    assert.equal(new Set(plans.map(row => row.stateRoot)).size, 1);
+    assert.ok(plans.every(row => row.archive === path.join(f.runnerTemp, "native-windows-llvm-state-" + f.suffix + "-audited.tar") &&
+      row.manifest === path.join(f.runnerTemp, "native-windows-llvm-state-" + f.suffix + "-audited.json")));
     assert.equal(new Set(plans.map(row => row.jobId)).size, names.length, "each phase uses a distinct immutable deadline-record identity");
-    assert.ok(plans.every(row => row.workflowJob === "windows_llvm"));
+    assert.deepEqual(plans.map(row => row.jobId), names.map(name => "windows_llvm_" + name));
     for (const retired of [ "llvm-nvptx", "llvm-x86", "llvm-core", "llvm-unknown" ]) {
       assert.throws(() => windowsLlvmCiJobPlan(retired, f.environment, "linux", "x64"), /maintained phase order/);
     }
     assert.throws(() => windowsLlvmCiJobPlan("configure", f.environment, "win32", "x64"), /Linux x64/);
   });
 
-  test("finishStage accepts each maintained phase and rejects malformed output without appending it", t => {
-    const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "mom-windows-llvm-finish-stage-")),
-      archive = path.join(root, "bundle.tar"), bundleSha256 = sha256(Buffer.from("small state archive fixture\n")),
-      source = fs.readFileSync(require.resolve("../scripts/run-native-windows-llvm-ci"), "utf8"),
-      start = source.indexOf("function finishStage("), end = source.indexOf("\nmodule.exports", start);
-    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-    fs.writeFileSync(archive, "small state archive fixture\n", { flag: "wx" });
-    assert.ok(start >= 0 && end > start, "finishStage remains extractable for direct behavior coverage");
-    const finishStage = vm.runInNewContext("(" + source.slice(start, end) + ")", {
-      Buffer, createHash, fs, path, windowsLlvmOutputValid, buildPhaseOutputValues: new Set(buildPhases.map(row => "build-" + row.name)),
-      fileHash: (/** @type {string} */ file) => sha256(fs.readFileSync(file)),
-      stateTransport: { packWindowsNativeLlvmState: () => {
-        const manifest = { archive: { sha256: bundleSha256 }}, manifestSha256 = sha256(JSON.stringify(manifest) + "\n");
-        return { manifest, manifestSha256 };
-      } },
-    });
-    const names = [ "configure", "llvm-amdgpu", "llvm-mid", "clang", "lld", "audit" ];
-    /** @param {number} index */
-    function environmentFor(index) {
-      const output = path.join(root, "output-" + index), summary = path.join(root, "summary-" + index);
-      fs.writeFileSync(output, "", { flag: "wx" }); fs.writeFileSync(summary, "", { flag: "wx" });
-      return { GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary };
-    }
-
-    /** @param {string} stage @param {number} index */
-    function planFor(stage, index) {
-      return { stage, statePhase: stage === "llvm-mid" ? "llvm-core" : stage, archive,
-        manifest: path.join(root, "manifest-" + index), runDeadlineEpoch: "1794850000", environment: {}};
-    }
-
-    /** @param {string} stage */
-    function valuesFor(stage) {
-      const outputPhase = stage === "llvm-mid" ? "llvm-core" : stage;
-      return { windows_llvm_phase: stage === "configure" || stage === "audit" ? stage : "build-" + outputPhase,
-        windows_llvm_build_only: "true", windows_llvm_executed: "false",
-        windows_llvm_admission_sha256: "a".repeat(64) };
-    }
-    for (const [ index, stage ] of names.entries()) {
-      const outputPhase = stage === "llvm-mid" ? "llvm-core" : stage,
-        environment = environmentFor(index), value = stage === "configure" || stage === "audit" ? stage : "build-" + outputPhase,
-        result = finishStage(planFor(stage, index), valuesFor(stage), environment);
-      assert.equal(result.windows_llvm_phase, value);
-      assert.ok(fs.readFileSync(environment.GITHUB_OUTPUT, "utf8").split("\n").includes("windows_llvm_phase=" + value));
-    }
-    for (const [ index, invalid ] of [
-      { windows_llvm_phase: "build-llvm-mid\ninjected=value" },
-      { windows_llvm_phase: "build-llvm-unmaintained" },
-      { windows_llvm_phase: "build-llvm-core", "injected\nkey": "true" },
-    ].entries()) {
-      const environment = environmentFor(names.length + index), before = "preserve=this\n";
-      fs.writeFileSync(environment.GITHUB_OUTPUT, before);
-      assert.throws(() => finishStage(planFor("llvm-mid", names.length + index), { ...valuesFor("llvm-mid"), ...invalid }, environment),
-        /Windows LLVM workflow output is malformed/);
-      assert.equal(fs.readFileSync(environment.GITHUB_OUTPUT, "utf8"), before);
-    }
-    const environment = environmentFor(names.length + 3);
-    assert.throws(() => finishStage(planFor("llvm-mid", names.length + 3), { ...valuesFor("llvm-mid"), windows_llvm_phase: "build-llvm-x86" }, environment),
-      /builder result does not match its maintained phase/);
-    assert.equal(fs.readFileSync(environment.GITHUB_OUTPUT, "utf8"), "", "the group cannot emit an intermediate phase as its checkpoint");
-  });
-
   test("preflights a fresh configure cohort and keeps outputs separate from immutable inputs", t => {
     const f = fixture(t), plan = windowsLlvmCiJobPreflight("configure", f.environment, "linux", "x64");
-    assert.equal(plan.previousStage, null);
     assert.deepEqual(plan.builderPhases, []);
-    assert.equal(plan.statePhase, "configured");
-    assert.equal(plan.incomingStateArchive, null);
     assert.equal(fs.existsSync(plan.stateRoot), false);
     assert.equal(fs.existsSync(plan.archive), false);
     assert.equal(plan.toolsArchive.sha256, f.environment["MOM_NATIVE_LINUX_LLVM_TOOLS_BUNDLE_SHA256"]);
@@ -194,6 +89,20 @@ test.describe("Windows LLVM CI phase job plan", { skip: process.platform !== "li
     assert.equal(fs.readFileSync(plan.incomingToolsArchive, "utf8"), "small tools archive fixture\n");
   });
 
+  test("rejects report aliases by device and inode even at different canonical paths", t => {
+    const f = fixture(t), plan = f.configure;
+    for (const file of [ plan.incomingToolsArchive, plan.incomingHermesArchive, plan.archive, plan.manifest ]) {
+      if (!fs.existsSync(file)) { fs.writeFileSync(file, "artifact"); }
+      const alias = file + "-report";
+      fs.linkSync(file, alias);
+      assert.throws(() => windowsLlvmCiJobPreflight("configure", { ...f.environment, GITHUB_ENV: alias }, "linux", "x64"),
+        /must not alias pinned artifacts/);
+      fs.unlinkSync(alias);
+    }
+    assert.throws(() => windowsLlvmCiJobPreflight("configure", { ...f.environment, GITHUB_ENV: f.runnerTemp + "/./github-env" },
+      "linux", "x64"), /distinct canonical/);
+  });
+
   test("rejects missing or wrong external bundle pins and another work root before mutation", t => {
     const f = fixture(t), before = fs.readFileSync(f.outputFile, "utf8");
     const missingPin = { ...f.environment }; delete missingPin["MOM_NATIVE_LINUX_LLVM_TOOLS_HANDOFF_SHA256"];
@@ -209,56 +118,67 @@ test.describe("Windows LLVM CI phase job plan", { skip: process.platform !== "li
     assert.equal(fs.readFileSync(f.outputFile, "utf8"), before);
   });
 
-  test("requires the exact immediately preceding phase artifact and rejects stale manifests", t => {
-    const f = fixture(t), configuredInput = phaseFixture(f, "llvm-amdgpu"), configured = windowsLlvmCiJobPreflight("llvm-amdgpu", f.environment, "linux", "x64");
-    assert.equal(configured.previousStage, "configured");
-    assert.equal(configuredInput.incomingStateManifest && JSON.parse(fs.readFileSync(configuredInput.incomingStateManifest, "utf8")).producerJob,
-      "windows_llvm_configure", "the configured artifact is emitted by the configure job, not a synthetic configured job");
-    const phase = phaseFixture(f, "llvm-mid"), valid = windowsLlvmCiJobPreflight("llvm-mid", f.environment, "linux", "x64");
-    assert.equal(phase.previousStage, "llvm-amdgpu");
-    assert.equal(valid.previousStage, "llvm-amdgpu");
-    assert.equal(valid.manifestValue.producerJob, "windows_llvm_llvm-amdgpu");
-
-    const wrongPrevious = { ...f.environment, MOM_NATIVE_WINDOWS_LLVM_STATE_PREVIOUS_STAGE: "configured" };
-    assert.throws(() => windowsLlvmCiJobPlan("llvm-mid", wrongPrevious, "linux", "x64"), /immediately preceding/);
-    const wrongProducer = { ...valid.manifestValue, producerJob: "windows_llvm_lld" };
-    const manifestPath = phase.incomingStateManifest;
-    if (!manifestPath) { throw new Error("Phase fixture omitted its manifest path"); }
-    fs.writeFileSync(manifestPath, JSON.stringify(wrongProducer) + "\n");
-    f.environment["MOM_NATIVE_WINDOWS_LLVM_STATE_MANIFEST_SHA256"] = sha256(JSON.stringify(wrongProducer) + "\n");
-    assert.throws(() => windowsLlvmCiJobPreflight("llvm-mid", f.environment, "linux", "x64"), /immediately preceding stage/);
-    assert.equal(fs.existsSync(valid.stateRoot), false, "stale restore artifacts never create a local state root");
-
-    const wrongBundlePin = { ...f.environment, MOM_NATIVE_WINDOWS_LLVM_STATE_BUNDLE_SHA256: "e".repeat(64) };
-    assert.throws(() => windowsLlvmCiJobPreflight("llvm-mid", wrongBundlePin, "linux", "x64"), /external SHA-256 pin/);
-  });
-
-  test("groups NVPTX, X86, and core into one final-core handoff with the original pinned predecessor", t => {
-    const f = fixture(t), input = phaseFixture(f, "llvm-mid"), group = windowsLlvmCiJobPreflight("llvm-mid", f.environment, "linux", "x64");
-    assert.equal(group.previousStage, "llvm-amdgpu");
-    assert.equal(group.manifestValue.producerJob, "windows_llvm_llvm-amdgpu");
-    assert.equal(group.statePhase, "llvm-core");
-    assert.deepEqual(group.builderPhases, [ "llvm-nvptx", "llvm-x86", "llvm-core" ]);
-    assert.equal(path.basename(group.archive), `native-windows-llvm-state-${f.suffix}-llvm-core.tar`);
-    assert.equal(path.basename(group.incomingStateArchive || ""), `native-windows-llvm-state-${f.suffix}-llvm-amdgpu.tar`);
-    assert.equal(input.previousStage, "llvm-amdgpu");
-
-    const next = phaseFixture(f, "clang"), clang = windowsLlvmCiJobPreflight("clang", f.environment, "linux", "x64");
-    assert.equal(next.previousStage, "llvm-core");
-    assert.equal(clang.manifestValue.producerJob, "windows_llvm_llvm-mid");
-    assert.equal(clang.previousProducerStage, "llvm-mid");
-
-    const wrongPrevious = { ...f.environment, MOM_NATIVE_WINDOWS_LLVM_STATE_PREVIOUS_STAGE: "configured" };
-    assert.throws(() => windowsLlvmCiJobPlan("llvm-mid", wrongPrevious, "linux", "x64"), /immediately preceding/);
-    const wrongProducer = { ...clang.manifestValue, producerJob: "windows_llvm_llvm-core" };
-    fs.writeFileSync(next.incomingStateManifest || "", JSON.stringify(wrongProducer) + "\n");
-    f.environment["MOM_NATIVE_WINDOWS_LLVM_STATE_MANIFEST_SHA256"] = sha256(JSON.stringify(wrongProducer) + "\n");
-    assert.throws(() => windowsLlvmCiJobPreflight("clang", f.environment, "linux", "x64"), /immediately preceding stage/);
+  test("refuses stale incoming state and a changed or out-of-order in-place checkpoint", t => {
+    const f = fixture(t), { stateOutput } = f.configure;
+    for (const key of [ "PREVIOUS_STAGE", "BUNDLE_SHA256", "MANIFEST_SHA256" ]) {
+      assert.throws(() => windowsLlvmCiJobPlan("configure", { ...f.environment,
+        ["MOM_NATIVE_WINDOWS_LLVM_STATE_" + key]: "a".repeat(64) }), /stale predecessor/);
+    }
+    const runId = require("node:crypto").randomUUID(), build = path.join(stateOutput, "build"),
+      object = path.join(build, "output.obj"), name = "llvm-amdgpu", proof = path.join(stateOutput, "phase-" + name + "-" + runId + ".json");
+    fs.mkdirSync(build, { recursive: true });
+    fs.writeFileSync(object, "object", { mode: 0o600 });
+    const passed = JSON.stringify({ pass: true }), outputs = { "output.obj": "mode:600:sha256:" + sha256("object") },
+      log = path.join(stateOutput, "build-" + name + "-" + runId + ".log"),
+      checkpoint = { version: 1, runId, outputs, role: "windows-llvm21-build-checkpoint", nextPhase: 1,
+        completedPhases: [ name ], phaseProofs: [{ name, target: "lib/Target/AMDGPU/all", path: proof,
+          sha256: sha256(passed), log: { path: log, sha256: sha256("log") }}], stage: "building" };
+    fs.writeFileSync(proof, passed); fs.writeFileSync(log, "log");
+    fs.writeFileSync(path.join(stateOutput, "result.json"), JSON.stringify({ runId, outputs }));
+    assert.equal(verifyWindowsLlvmPrefix(stateOutput, []), runId);
+    const state = path.join(stateOutput, "build-state.json");
+    assert.throws(() => verifyWindowsLlvmPrefix(stateOutput, [ name ]), /ENOENT/);
+    for (const change of [{ runId: require("node:crypto").randomUUID() }, { stage: "failed" }, { nextPhase: 2 },
+      { completedPhases: [ "clang" ]}, { phaseProofs: [{ name, path: proof + "-old" }]}]) {
+      fs.writeFileSync(state, JSON.stringify({ ...checkpoint, ...change }));
+      assert.throws(() => verifyWindowsLlvmPrefix(stateOutput, [ name ]), /stale, changed or out of order/);
+    }
+    fs.writeFileSync(state, JSON.stringify(checkpoint));
+    assert.equal(verifyWindowsLlvmPrefix(stateOutput, [ name ]), runId);
+    assert.throws(() => verifyWindowsLlvmPrefix(stateOutput, [ "clang" ]), /out of order/);
+    for (const file of [ proof, log, state, path.join(stateOutput, "result.json") ]) {
+      fs.linkSync(file, file + "-alias");
+      assert.throws(() => verifyWindowsLlvmPrefix(stateOutput, [ name ]), /canonical singly-linked/);
+      fs.unlinkSync(file + "-alias");
+    }
+    for (const [ file, bytes ] of [[ proof, passed ], [ log, "log" ]]) {
+      assert.ok(file && bytes);
+      fs.writeFileSync(file, "swapped");
+      assert.throws(() => verifyWindowsLlvmPrefix(stateOutput, [ name ]), /changed or differs/);
+      fs.writeFileSync(file, bytes);
+    }
+    const second = "llvm-nvptx", secondProof = proof.replace(name, second), secondLog = log.replace(name, second),
+      completedPhases = [ name, second ], failed = JSON.stringify({ pass: false });
+    fs.writeFileSync(secondProof, passed); fs.writeFileSync(secondLog, "log");
+    checkpoint.phaseProofs.push({ name: second, target: "lib/Target/NVPTX/all", path: secondProof, sha256: sha256(passed),
+      log: { path: secondLog, sha256: sha256("log") }});
+    Object.assign(checkpoint, { completedPhases, nextPhase: 2 });
+    fs.writeFileSync(state, JSON.stringify(checkpoint));
+    assert.equal(verifyWindowsLlvmPrefix(stateOutput, completedPhases), runId);
+    const first = checkpoint.phaseProofs[0];
+    assert.ok(first);
+    fs.writeFileSync(proof, failed);
+    first.sha256 = sha256(failed);
+    fs.writeFileSync(state, JSON.stringify(checkpoint));
+    assert.throws(() => verifyWindowsLlvmPrefix(stateOutput, completedPhases), /out of order/);
+    fs.writeFileSync(object, "forged");
+    fs.writeFileSync(proof, passed); first.sha256 = sha256(passed);
+    fs.writeFileSync(state, JSON.stringify(checkpoint));
+    assert.throws(() => verifyWindowsLlvmPrefix(stateOutput, completedPhases), /changed/);
   });
 
   test("gives llvm-mid the shared bounded deadline without minting a new run window", t => {
     const f = fixture(t), nowMs = Date.now(), groupDeadline = String(Math.ceil((nowMs + 55 * 60 * 1000) / 1000));
-    phaseFixture(f, "llvm-mid");
     f.environment["MOM_NATIVE_WINDOWS_LLVM_DEADLINE_EPOCH"] = groupDeadline;
     const plan = windowsLlvmCiJobPlan("llvm-mid", f.environment, "linux", "x64", nowMs);
     assert.equal(plan.jobDeadlineEpoch, groupDeadline);
@@ -272,11 +192,10 @@ test.describe("Windows LLVM CI phase job plan", { skip: process.platform !== "li
 
   });
 
-  test("cold grouped transfers retain SDK reserves without extending the job or original run", t => {
+  test("cold configure retains SDK reserves without extending the job or original run", t => {
     // Run 43827203471 spent 6m18s provisioning and transferring same-run inputs.
     const started = Date.now(), f = fixture(t, started), setupFinished = started + (6 * 60 + 18) * 1000;
-    phaseFixture(f, "llvm-mid");
-    const planFor = (/** @type {number} */ minutes) => windowsLlvmCiJobPlan("llvm-mid", { ...f.environment,
+    const planFor = (/** @type {number} */ minutes) => windowsLlvmCiJobPlan("configure", { ...f.environment,
       MOM_NATIVE_WINDOWS_LLVM_DEADLINE_EPOCH: String(Math.floor((started + minutes * 60 * 1000) / 1000)) }, "linux", "x64", setupFinished);
     assert.throws(() => hostSdkDeadline(planFor(28), 6 * 60 * 1000, setupFinished), /Insufficient remaining stage budget/);
     const current = planFor(55), deadline = Number(hostSdkDeadline(current, 6 * 60 * 1000, setupFinished)) * 1000;
@@ -289,52 +208,17 @@ test.describe("Windows LLVM CI phase job plan", { skip: process.platform !== "li
       "a larger job allowance cannot extend the immutable run deadline or consume the phase reserve");
   });
 
-  test("publishes the grouped checkpoint only after all original builder phases succeed", () => {
-    const source = fs.readFileSync(require.resolve("../scripts/run-native-windows-llvm-ci"), "utf8"),
-      start = source.indexOf("function runBuilderPhases("), end = source.indexOf("\n/**", start);
-    assert.ok(start >= 0 && end > start, "group phase runner remains a small independently testable boundary");
-    const runBuilderPhases = /** @type {(phases:readonly string[],build:(phase:string)=>{phase:string},
-      publish:(values:{phase:string})=>{phase:string})=>{phase:string}} */ (
-          vm.runInNewContext("(" + source.slice(start, end) + ")", {})),
-      phases = [ "llvm-nvptx", "llvm-x86", "llvm-core" ];
-    /** @type {string[]} */ const completed = [];
-    /** @type {{phase:string}[]} */ const published = [];
-    const result = runBuilderPhases(phases, phase => { completed.push(phase); return { phase }; }, values => { published.push(values); return values; });
-    assert.deepEqual(completed, phases);
-    assert.deepEqual(result, { phase: "llvm-core" });
-    assert.deepEqual(published, [{ phase: "llvm-core" }], "one final builder result is packed once");
-
-    completed.length = 0; published.length = 0;
-    assert.throws(() => runBuilderPhases(phases, phase => {
-      completed.push(phase);
-      if (phase === "llvm-x86") { throw new Error("injected phase failure"); }
-      return { phase };
-    }, values => { published.push(values); return values; }), /injected phase failure/);
-    assert.deepEqual(completed, [ "llvm-nvptx", "llvm-x86" ]);
-    assert.deepEqual(published, [], "no grouped state handoff is published after a failed phase");
-  });
-
-  test("reports a completed stage as passed even when little job time remains", t => {
-    const f = fixture(t), expected = phaseFixture(f, "llvm-mid"),
-      source = fs.readFileSync(require.resolve("../scripts/run-native-windows-llvm-ci"), "utf8"),
-      start = source.indexOf("if (require.main === module) {");
-    assert.ok(start >= 0, "the CLI entry remains extractable for direct behavior coverage");
-    // The stage finished with three minutes left, below the six-minute budget needed to start a phase.
-    const env = /** @type {NodeJS.ProcessEnv} */ ({ ...f.environment,
-        MOM_NATIVE_WINDOWS_LLVM_DEADLINE_EPOCH: String(Math.ceil((Date.now() + 3 * 60 * 1000) / 1000)) }),
-      cli = { argv: [ "node", "run-native-windows-llvm-ci.js", "llvm-mid" ], env, exitCode: 0, written: "",
-        stdout: { write: (/** @type {string} */ text) => { cli.written += text; } }, stderr: { write: (/** @type {string} */ text) => { cli.written += text; } }},
-      main = {};
-    vm.runInNewContext(source.slice(start), { process: cli, require: { main }, module: main,
-      stages: [ "configure", "llvm-amdgpu", "llvm-mid", "clang", "lld", "audit" ],
-      windowsLlvmCiJobPlan: (/** @type {string} */ stage) => windowsLlvmCiJobPlan(stage, cli.env, "linux", "x64"),
-      runWindowsLlvmCiJob: () => {
-        cli.env["GITHUB_JOB"] = expected.jobId;
-        return { windows_llvm_phase: "build-llvm-core", bundle_sha256: "a".repeat(64),
-          manifest_sha256: "b".repeat(64) };
-      } });
-    assert.equal(cli.exitCode, 0, cli.written);
-    assert.equal(JSON.parse(cli.written).output, "build-llvm-core");
+  test("seals only audited bytes and publishes no pins on a bad manifest", t => {
+    const f = fixture(t), audit = windowsLlvmCiJobPlan("audit", f.environment),
+      transport = require("../scripts/native-windows-llvm-state"), admission = sha256("evidence");
+    fs.mkdirSync(audit.stateOutput, { recursive: true });
+    fs.writeFileSync(path.join(audit.stateOutput, "admitted.json"), "evidence");
+    assert.throws(() => sealWindowsLlvm(f.configure, admission), /audit pin/);
+    assert.throws(() => sealWindowsLlvm(audit, "b".repeat(64)), /external SHA-256/);
+    t.mock.method(transport, "packWindowsNativeLlvmState", () => ({ manifest: {}, manifestSha256: "a".repeat(64) }));
+    assert.throws(() => sealWindowsLlvm(audit, admission), /canonical external hash/);
+    assert.equal(fs.existsSync(audit.manifest), false);
+    assert.equal(fs.readFileSync(f.outputFile, "utf8"), "");
   });
 
   test("rejects expired, extended, or missing original run deadlines and oversized phase identities", t => {
@@ -369,10 +253,8 @@ test.describe("Windows LLVM CI phase job plan", { skip: process.platform !== "li
 
 test.describe("Windows LLVM descriptor producer output pins", { skip: process.platform !== "linux" }, () => {
   test("configure consumes the producer descriptor before the builder retains it in state", t => {
-    const f = fixture(t), plan = f.configure,
-      source = fs.readFileSync(require.resolve("../scripts/run-native-windows-llvm-ci"), "utf8");
+    const f = fixture(t), plan = f.configure;
     assert.notEqual(plan.descriptorState.descriptorOutput, path.join(plan.stateRoot, "descriptor.json"));
-    assert.match(source, /descriptorPath = plan\.descriptorState\.descriptorOutput, provenancePath = plan\.descriptorState\.provenanceOutput/);
     fs.mkdirSync(plan.descriptorState.root);
     fs.writeFileSync(plan.descriptorState.descriptorOutput, "{}\n");
     fs.writeFileSync(plan.descriptorState.provenanceOutput, "{}\n");
@@ -432,16 +314,4 @@ test.describe("Windows LLVM descriptor producer output pins", { skip: process.pl
     assert.throws(() => windowsLlvmDescriptorProducerPins(f.generated, path.join(f.root, "other.json"), f.provenancePath), /inconsistent paths or pins/);
     assert.throws(() => windowsLlvmDescriptorProducerPins(f.generated, f.descriptorPath, path.join(f.root, "other-provenance.json")), /inconsistent paths or pins/);
   });
-});
-
-test("workflow outputs admit the CI state directory for the plain run-independent suffix", { skip: process.platform !== "linux" }, t => {
-  // CI sets MOM_NATIVE_CI_SUFFIX=ci; a digits-only directory pattern rejected every configure output.
-  const runnerTemp = fs.realpathSync(tempDir(t, "mom-win-llvm-output-"));
-  const { windowsNativeLlvmCiStatePaths } = require("../scripts/native-ci-windows-llvm");
-  const state = windowsNativeLlvmCiStatePaths({ RUNNER_TEMP: runnerTemp, MOM_NATIVE_CI_SUFFIX: "ci", MOM_AOT_BUILD_ONLY: "1",
-    MOM_BUILD_JOBS: "4", MOM_NATIVE_WINDOWS_LLVM_RUN_DEADLINE_EPOCH: "1900000000", GITHUB_JOB: "windows_llvm",
-    MOM_NATIVE_WINDOWS_LLVM_DIR: "/tmp/mom-native-windows-llvm21-ci" }, "linux", "x64");
-  assert.equal(windowsLlvmOutputValid("windows_llvm_state_dir", state.output), true);
-  assert.equal(windowsLlvmOutputValid("windows_llvm_state_dir", "/tmp/mom-native-windows-llvm21-ci/../output"), false);
-  assert.equal(windowsLlvmOutputValid("Bad-Key", "true"), false);
 });
