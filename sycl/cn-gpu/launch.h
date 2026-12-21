@@ -44,3 +44,14 @@ inline constexpr unsigned cn_gpu_recurrence_group_size(const bool native_width8)
 inline constexpr unsigned cn_gpu_aes_group_rows(const unsigned padded_batch) {
   return padded_batch % 4U == 0 ? 4U : 2U;
 }
+
+// Rows per work-group of the bank-replicated AES table (nvidia-features.h cn_gpu_banked_aes), which only batches of
+// whole groups take.
+inline constexpr unsigned cn_gpu_banked_rows = 64;
+
+// A memory-bound default batch in whole 64-row groups, so the AES kernel runs four-row groups (or the banked table)
+// instead of two-row ones: RTX 4060 Ti 8 GB, four tables, 2925 hashes 3.40 KH/s against 2880 at 3.60. Bounds under
+// one group are kept.
+inline constexpr unsigned cn_gpu_whole_aes_groups(const unsigned batch) {
+  return batch >= cn_gpu_banked_rows ? batch / cn_gpu_banked_rows * cn_gpu_banked_rows : batch;
+}

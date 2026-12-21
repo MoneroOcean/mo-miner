@@ -99,8 +99,9 @@ static void add_gpu_cn_algo_dev(std::string& result_dev, std::string& backend_hi
         mom_is_hip(dev) ? std::max(8u, max_compute_units * hip_worker_per_cu) : max_alloc_batch;
     const unsigned max_thread_batch = std::min(std::min(max_alloc_batch, transport_batch), max_batch);
     // A default batch leaves a quarter of device memory free (an 8 GB card with many SMs would otherwise claim all of
-    // it); an explicit MOM_CN_GPU_INTENSITY may still use up to max_batch.
-    const unsigned default_batch = std::min(max_compute_units * batch_multiplier, max_batch / 4 * 3);
+    // it), in whole AES groups; an explicit MOM_CN_GPU_INTENSITY may still use up to max_batch.
+    const unsigned default_batch =
+        std::min(max_compute_units * batch_multiplier, cn_gpu_whole_aes_groups(max_batch / 4 * 3));
     const unsigned best_batch = cn_gpu_env_intensity(default_batch, max_batch);
     if (!max_thread_batch) return;
     unsigned used_batch = 0;

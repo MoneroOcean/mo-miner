@@ -76,35 +76,105 @@ inline const char* cn_gpu_fp_compile_options(const sycl::device& dev) {
   }
 }
 
-// Accumulate one numerator/divisor step in the consensus floating-point operation order.
+// The recurrence's bit shaping, keyed on the lane seed. Each and_or_ps(x, A, O) forces the bits under A's zeros and
+// O's ones; on NVIDIA one LOP3 takes those bits from the seed instead of a second constant, which the two-constant
+// form reloads into a register before each of its 81 uses per round loop (RTX 5060 Ti: 344 of 2,892 SASS slots per
+// iteration). Every seed is in [1, 1.5) (static_assert after cn_lane_count): exponent 127, fraction bit 22 clear. So
+// ~seed carries exponent bits 1000'0000 (bit 30 set, bit 23 clear) and ~(seed << 1) carries bits 24..23 = 01, and
+// each merge below equals its constant form for every x. Other backends keep the constant forms.
+struct CnSeed {
+  uint32_t bits;    // the seed's float bits
+  uint32_t shifted; // bits << 1
+  explicit CnSeed(const float seed) : bits(sycl::bit_cast<uint32_t>(seed)), shifted(bits << 1) {}
+};
+
+// DPC++ compiles NVPTX directly (MOM_CN_SEED_LOP3 1). AdaptiveCpp's CUDA worker (NVIDIA below SM 8.0) compiles generic
+// SSCP code until its JIT picks a device (2): there the LOP3 sits behind PTX target reflection, which the JIT folds,
+// and stays out of the host pass. Every other backend keeps the constant forms.
+#if defined(__NVPTX__) && (!defined(MOM_SYCL_ADAPTIVECPP) || defined(__CUDA_ARCH__))
+#define MOM_CN_SEED_LOP3 1
+#elif defined(MOM_SYCL_ADAPTIVECPP_CUDA) && defined(__acpp_if_target_sscp)
+#define MOM_CN_SEED_LOP3 2
+#endif
+
+#if defined(MOM_CN_SEED_LOP3)
+template <uint32_t Mask> inline sycl::float4 seed_lop3(const sycl::float4 x, const uint32_t src) {
+  sycl::float4 r;
+#pragma unroll
+  for (int k = 0; k < 4; ++k) {
+    uint32_t v; // (x & ~Mask) | (~src & Mask)
+    asm("lop3.b32 %0, %1, %2, %3, 0x74;" : "=r"(v) : "r"(sycl::bit_cast<uint32_t>(x[k])), "n"(Mask), "r"(src));
+    r[k] = sycl::bit_cast<float>(v);
+  }
+  return r;
+}
+
+// Whether seed_merge takes the LOP3 (lop3.b32 needs PTX 4.3).
+inline bool cn_seed_merges() {
+#if MOM_CN_SEED_LOP3 == 1
+  return true;
+#else
+  __acpp_if_target_sscp(return mom::nvidia::ptx_target_sm(43) != 0;) return false;
+#endif
+}
+
+// and_or_ps(x, And, Or), or the same bits taken from the seed by one LOP3 under Mask = ~And | Or.
+template <uint32_t And, uint32_t Or> inline sycl::float4 seed_merge(const sycl::float4 x, const uint32_t src) {
+#if MOM_CN_SEED_LOP3 == 1
+  return seed_lop3<~And | Or>(x, src);
+#else
+  __acpp_if_target_sscp(if (cn_seed_merges()) return seed_lop3<~And | Or>(x, src);) return and_or_ps(x, And, Or);
+#endif
+}
+inline sycl::float4 seed_break(const sycl::float4 x, const CnSeed s) {
+  return seed_merge<0xFEFFFFFF, 0x00800000>(x, s.shifted); // fma_break's constants
+}
+inline sycl::float4 seed_exp(const sycl::float4 x, const CnSeed s) {
+  return seed_merge<0x807FFFFF, 0x40000000>(x, s.bits);
+}
+inline sycl::float4 seed_div(const sycl::float4 x, const CnSeed s) {
+  return seed_merge<0xFF7FFFFF, 0x40000000>(x, s.bits);
+}
+#else
+consteval bool cn_seed_merges() { return false; } // folds even in unoptimized SSCP IR
+inline sycl::float4 seed_break(const sycl::float4 x, CnSeed) { return fma_break(x); }
+inline sycl::float4 seed_exp(const sycl::float4 x, CnSeed) { return and_or_ps(x, 0x807FFFFF, 0x40000000); }
+inline sycl::float4 seed_div(const sycl::float4 x, CnSeed) { return and_or_ps(x, 0xFF7FFFFF, 0x40000000); }
+#endif
+
+// Accumulate one numerator/divisor step in the consensus floating-point operation order. First starts the sums:
+// seed_break forces bits 24..23 to 01, so nn and dd are never zero, infinite or NaN and 0 + nn == nn exactly. The
+// compiler folds the add through the constant forms but not through the NVIDIA merge, so that path spells it out.
+template <bool First = false>
 inline void sub_round(const sycl::float4 n0, const sycl::float4 n1, const sycl::float4 n2, const sycl::float4 n3,
-                      const sycl::float4 rnd_c, sycl::float4* const pn, sycl::float4* const pd,
+                      const sycl::float4 rnd_c, const CnSeed seed, sycl::float4* const pn, sycl::float4* const pd,
                       sycl::float4* const pc) {
   const sycl::float4 nn2 = n0 * *pc;
-  const sycl::float4 nn = fma_break((n1 + *pc) * (nn2 * nn2));
-  *pn += nn;
+  const sycl::float4 nn = seed_break((n1 + *pc) * (nn2 * nn2), seed);
+  *pn = First && cn_seed_merges() ? nn : *pn + nn;
 
   const sycl::float4 dd2 = n2 * *pc;
-  const sycl::float4 dd = fma_break((n3 - *pc) * (dd2 * dd2));
-  *pd += dd;
-  *pc = ((*pc + rnd_c) + sycl::float4(0.734375f)) + and_or_ps(nn + dd, 0x807FFFFF, 0x40000000); // order matters
+  const sycl::float4 dd = seed_break((n3 - *pc) * (dd2 * dd2), seed);
+  *pd = First && cn_seed_merges() ? dd : *pd + dd;
+  *pc = ((*pc + rnd_c) + sycl::float4(0.734375f)) + seed_exp(nn + dd, seed); // order matters
 }
 
 // One cn/gpu FP round: eight sub-rounds accumulate a numerator/denominator pair that is divided
 // into *pr. The divisor mask also prevents divide-by-near-zero overflow.
 inline void round_compute(const sycl::float4 n0, const sycl::float4 n1, const sycl::float4 n2, const sycl::float4 n3,
-                          const sycl::float4 rnd_c, sycl::float4* const pc, sycl::float4* const pr) {
+                          const sycl::float4 rnd_c, const CnSeed seed, sycl::float4* const pc,
+                          sycl::float4* const pr) {
   sycl::float4 n = sycl::float4(0.0f), d = sycl::float4(0.0f);
 
-  sub_round(n0, n1, n2, n3, rnd_c, &n, &d, pc);
-  sub_round(n1, n2, n3, n0, rnd_c, &n, &d, pc);
-  sub_round(n2, n3, n0, n1, rnd_c, &n, &d, pc);
-  sub_round(n3, n0, n1, n2, rnd_c, &n, &d, pc);
-  sub_round(n3, n2, n1, n0, rnd_c, &n, &d, pc);
-  sub_round(n2, n1, n0, n3, rnd_c, &n, &d, pc);
-  sub_round(n1, n0, n3, n2, rnd_c, &n, &d, pc);
-  sub_round(n0, n3, n2, n1, rnd_c, &n, &d, pc);
-  *pr += div_rn(n, and_or_ps(d, 0xFF7FFFFF, 0x40000000));
+  sub_round<true>(n0, n1, n2, n3, rnd_c, seed, &n, &d, pc);
+  sub_round(n1, n2, n3, n0, rnd_c, seed, &n, &d, pc);
+  sub_round(n2, n3, n0, n1, rnd_c, seed, &n, &d, pc);
+  sub_round(n3, n0, n1, n2, rnd_c, seed, &n, &d, pc);
+  sub_round(n3, n2, n1, n0, rnd_c, seed, &n, &d, pc);
+  sub_round(n2, n1, n0, n3, rnd_c, seed, &n, &d, pc);
+  sub_round(n1, n0, n3, n2, rnd_c, seed, &n, &d, pc);
+  sub_round(n0, n3, n2, n1, rnd_c, seed, &n, &d, pc);
+  *pr += div_rn(n, seed_div(d, seed));
 }
 
 // Run four recurrence rounds and convert the shaped result with round-to-nearest-even.
@@ -114,9 +184,10 @@ inline sycl::int4 single_compute(const sycl::float4 n0, const sycl::float4 n1, c
   sycl::float4 c = sycl::float4(cnt), r = sycl::float4(0.0f);
 
   // Partial unroll improves pipeline utilization.
-  for (int i = 0; i < 4; ++i) round_compute(n0, n1, n2, n3, rnd_c, &c, &r);
+  const CnSeed seed(cnt);
+  for (int i = 0; i < 4; ++i) round_compute(n0, n1, n2, n3, rnd_c, seed, &c, &r);
 
-  const sycl::float4 r2 = and_or_ps(r, 0x807FFFFF, 0x40000000);
+  const sycl::float4 r2 = seed_exp(r, seed);
   *psum = r2;
   return (r2 * sycl::float4(536870880.0f)).convert<int32_t, sycl::rounding_mode::rte>();
 }
@@ -202,7 +273,7 @@ inline unsigned cn_lane_select(const unsigned lane, const unsigned column) {
 
 template <bool Portable = mom_sycl_portable_opencl>
 // Return the reference lane-dependent recurrence seed without portable global table loads.
-inline float cn_lane_count(const unsigned lane) {
+constexpr float cn_lane_count(const unsigned lane) {
   if constexpr (Portable) {
     unsigned numerator;
     switch (lane) {
@@ -231,6 +302,24 @@ inline float cn_lane_count(const unsigned lane) {
     return counts[lane];
   }
 }
+
+// seed_merge's LOP3 (LUT 0x74: (x & ~Mask) | (~src & Mask)) must equal each constant form for every lane seed in both
+// table forms; it does while every seed lies in [1, 1.5). Each result bit depends only on the same bit of x, so
+// x = 0 and x = ~0 cover every input.
+constexpr bool cn_lane_seeds_fit_merges() {
+  for (unsigned lane = 0; lane < 16; ++lane)
+    for (const float seed : {cn_lane_count<false>(lane), cn_lane_count<true>(lane)})
+      for (const uint32_t x : {0u, ~0u}) {
+        const uint32_t u = std::bit_cast<uint32_t>(seed);
+        const auto merge = [x](const uint32_t mask, const uint32_t src) { return (x & ~mask) | (~src & mask); };
+        if (merge(0x01800000, u << 1) != ((x & 0xFEFFFFFF) | 0x00800000) || // seed_break
+            merge(0x7F800000, u) != ((x & 0x807FFFFF) | 0x40000000) ||      // seed_exp
+            merge(0x40800000, u) != ((x & 0xFF7FFFFF) | 0x40000000))        // seed_div
+          return false;
+      }
+  return true;
+}
+static_assert(cn_lane_seeds_fit_merges(), "cn/gpu lane seeds must lie in [1, 1.5) for seed_merge");
 
 // Apply the AES S-box to each byte of a key-expansion word.
 inline uint32_t sw(const uint32_t inw) {
@@ -355,6 +444,54 @@ inline void aes_round(sycl::uint4* const px, const sycl::uint4 key, const AesTab
   px->z() = key[2] ^ aes0[c & 0xffU] ^ aes1[aes_byte<1>(d)] ^ aes2[aes_byte<2>(a)] ^ aes3[aes_byte<3>(b)];
   px->w() = key[3] ^ aes0[d & 0xffU] ^ aes1[aes_byte<1>(a)] ^ aes2[aes_byte<2>(b)] ^ aes3[aes_byte<3>(c)];
 }
+
+// The four rotated 256-entry T-tables (4 KiB per work-group).
+struct AesTables {
+  static constexpr bool cache_keys = false;
+  AesTable t0, t1, t2, t3;
+  void fill(const sycl::nd_item<2>& nd) const { aes_fill_tables(t0, t1, t2, t3, nd); }
+  void round(sycl::uint4* const px, const sycl::uint4 key) const { aes_round(px, key, t0, t1, t2, t3); }
+};
+
+#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+// CUDA SM 8.9 and 12.0 (nvidia-features.h cn_gpu_banked_aes): one 32 KiB table holds T[32 * byte + bank] = AES[byte] in
+// each of the 32 four-byte shared-memory banks. Lane L of a warp always reads bank L, so a round's 16 lookups never
+// conflict; with the four 256-entry tables 32 random byte indices put about three distinct words in the busiest bank.
+// The other columns rotate the base entry instead of reading their own table. Rows of 8 lanes run in 32-lane warps
+// here, so the bank is the low five bits of the local linear id. column points at T[bank]: a lookup is one byte extract
+// and one scaled add, as with the four tables.
+inline constexpr unsigned CN_AES_BANKED_WORDS = 256 * 32;
+template <bool CacheKeys> struct AesBankedTable {
+  static constexpr bool cache_keys = CacheKeys;
+  AesTable t;
+  const uint32_t* column;
+  void fill(const sycl::nd_item<2>& nd) const {
+    const unsigned threads = nd.get_local_range(0) * nd.get_local_range(1);
+    for (unsigned i = nd.get_local_linear_id(); i < CN_AES_BANKED_WORDS; i += threads) t[i] = AES[i >> 5];
+  }
+  template <unsigned B> uint32_t lookup(const uint32_t word) const {
+    uint32_t byte = (word >> (8 * B)) & 0xffU;
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) && defined(__acpp_if_target_sscp)
+    // Expose the byte before widening so the 128-byte stride folds into one address operation.
+    if constexpr (CacheKeys) {
+      __acpp_if_target_sscp(if (mom::nvidia::ptx_target_sm(60)) {
+        asm("bfe.u32 %0, %1, %2, 8;" : "=r"(byte) : "r"(word), "n"(8 * B));
+      })
+    }
+#endif
+    const uint32_t value = column[CacheKeys ? static_cast<size_t>(byte) * 32 : byte * 32];
+    if constexpr (B == 0) return value;
+    else return mom_rotate(value, 8U * B);
+  }
+  void round(sycl::uint4* const px, const sycl::uint4 key) const {
+    const uint32_t a = px->x(), b = px->y(), c = px->z(), d = px->w();
+    px->x() = key[0] ^ lookup<0>(a) ^ lookup<1>(b) ^ lookup<2>(c) ^ lookup<3>(d);
+    px->y() = key[1] ^ lookup<0>(b) ^ lookup<1>(c) ^ lookup<2>(d) ^ lookup<3>(a);
+    px->z() = key[2] ^ lookup<0>(c) ^ lookup<1>(d) ^ lookup<2>(a) ^ lookup<3>(b);
+    px->w() = key[3] ^ lookup<0>(d) ^ lookup<1>(a) ^ lookup<2>(b) ^ lookup<3>(c);
+  }
+};
+#endif
 
 union AesKey {
   uint32_t u[40];

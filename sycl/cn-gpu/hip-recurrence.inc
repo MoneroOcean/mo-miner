@@ -3,21 +3,21 @@
 // scheduler and cached on disk per source, options and HIP version. Other HIP targets keep the SYCL recurrence, and so
 // does gfx12 when HIPRTC is missing or MOM_CN_GPU_HIP_RECURRENCE=0 (diagnostic).
 struct CnGpuHipRecurrence {
-  hipModule_t module = nullptr;
-  hipFunction_t kernel = nullptr;
-  hipDevice_t device = -1;
+  mom::HipModule module;
   bool checked = false;
 
   bool ensure(sycl::queue& queue) {
-    if (checked) return kernel != nullptr;
+    if (checked) return static_cast<bool>(module);
     checked = true;
     if (!mom_is_hip(queue.get_device()) || !mom_env_flag("MOM_CN_GPU_HIP_RECURRENCE").value_or(true)) return false;
     std::string architecture;
     if (!mom::hip_queue_architecture(queue, architecture, nullptr) || !mom::amd::has_gfx12_int8_wmma(architecture))
       return false;
+    hipDevice_t device = -1;
     mom::hip_queue_device(queue, device);
+    module.set_device(device);
     mom::HiprtcApi& rtc = mom::HiprtcApi::instance();
-    if (hipSetDevice(device) != hipSuccess) return false;
+    if (!module.activate()) return false;
     const std::string source = "#define CN_MEMORY4 " + std::to_string(CN_MEMORY4) + "u\n#define CN_GPU_ITER " +
                                std::to_string(CN_GPU_ITER) + "u\n#define CN_GPU_MASK " + std::to_string(CN_GPU_MASK) +
                                "u\n" +
@@ -32,37 +32,22 @@ struct CnGpuHipRecurrence {
     std::snprintf(name, sizeof(name), "cn-gpu-recurrence-%016llx.co",
                   static_cast<unsigned long long>(mom::jit_cache::hash(key)));
     const auto cache_path = mom::jit_cache::file(name);
-    const auto load = [&](const char* image) {
-      return hipModuleLoadData(&module, image) == hipSuccess &&
-             hipModuleGetFunction(&kernel, module, "cn_gpu_recurrence") == hipSuccess;
-    };
+    const auto load = [&](const char* image) { return module.load(image, "cn_gpu_recurrence"); };
     if (mom::jit_cache::load(cache_path, load)) return true;
-    if (module) (void)hipModuleUnload(module);
-    module = nullptr;
-    kernel = nullptr;
     if (!rtc.available()) return false;
     const auto code = mom::compileHipKernel(rtc, source.c_str(), "cn-gpu-recurrence.hip", architecture.c_str(),
                                             "cn/gpu", true, options);
-    if (code.empty() || !load(code.data())) {
-      kernel = nullptr;
-      return false;
-    }
+    if (code.empty() || !load(code.data())) return false;
     mom::jit_cache::write(cache_path, code);
     return true;
   }
 
   // One 32-lane workgroup per two hashes of the padded batch.
   bool launch(const uint32_t* spads4, int32_t* lpads4, const unsigned batch_eff, hipStream_t stream) const {
-    if (hipSetDevice(device) != hipSuccess) return false;
     void* s = const_cast<uint32_t*>(spads4);
     void* p = lpads4;
     void* args[] = {&s, &p};
-    return hipModuleLaunchKernel(kernel, batch_eff / 2, 1, 1, 32, 1, 1, 0, stream, args, nullptr) == hipSuccess;
-  }
-
-  ~CnGpuHipRecurrence() {
-    if (device >= 0) (void)hipSetDevice(device);
-    if (module) (void)hipModuleUnload(module);
+    return module.launch(batch_eff / 2, 32, stream, args);
   }
 };
 #endif

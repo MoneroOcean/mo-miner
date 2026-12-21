@@ -80,6 +80,8 @@ int main() {
   static_assert(cn_gpu_lanes_per_hash == 16);
   static_assert(cn_gpu_padded_batch(1) == 2);
   static_assert(cn_gpu_padded_batch(8) == 8);
+  static_assert(cn_gpu_whole_aes_groups(2925) == 2880 && cn_gpu_whole_aes_groups(3584) == 3584);
+  static_assert(cn_gpu_whole_aes_groups(63) == 63 && cn_gpu_whole_aes_groups(0) == 0);
   require(std::strcmp(cn_gpu_intel_backend(false, true), "sycl-native") == 0,
           "known native width8 uses its optimized recurrence worker");
   require(std::strcmp(cn_gpu_intel_backend(false, false), "sycl-l0") == 0,

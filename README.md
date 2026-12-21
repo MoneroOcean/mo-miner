@@ -89,7 +89,7 @@ means the reference was measured on that OS only. `-` means not measured, and `U
 |                         | 9060 XT | 37.87 MH/s (101%)   | 37.87 MH/s (99%)    | lolMiner / BZMiner             |
 | `cn/gpu` / RYO / MO     | B580    | 2.94 KH/s (107%)    | 2.92 KH/s (107%)    | SRBMiner                       |
 |                         | A770    | 2.41 KH/s (106%)    | -                   | SRBMiner                       |
-|                         | 5060 Ti | 3.73 KH/s (96%)     | 3.73 KH/s (96%)     | XMR-Stak                       |
+|                         | 5060 Ti | 4.08 KH/s (107%)    | 4.06 KH/s (104%)    | XMR-Stak                       |
 |                         | 9060 XT | 3.40 KH/s (117%)    | 3.43 KH/s (116%)    | BZMiner                        |
 | `pearlhash` / PRL       | B580    | 92.49 TH/s (109%)   | 92.24 TH/s (108%)   | BZMiner                        |
 |                         | A770    | 95.80 TH/s (78%)    | 89.00 TH/s (72%)    | tensor bound (Linux)           |

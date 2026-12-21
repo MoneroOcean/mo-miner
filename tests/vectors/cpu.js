@@ -162,6 +162,13 @@ module.exports = [
     expected: dup("e55cb23e51649a59b127b96b515f2bf7bfea199741a0216cf838ded06eff82df", 8),
   },
   {
+    // 64 rows fill one bank-replicated AES work-group on CUDA SM 7.0+ (sycl/cn-gpu/cn-gpu.cpp).
+    name: "cn/gpu gpu1*[intensity=64]",
+    gpu: true,
+    job: { algo: "cn/gpu", dev: "gpu1*[intensity=64]" },
+    expected: dup("e55cb23e51649a59b127b96b515f2bf7bfea199741a0216cf838ded06eff82df", 64),
+  },
+  {
     name: "cn/gpu odd batch gpu1*[intensity=1]",
     gpu: true,
     job: { algo: "cn/gpu", dev: "gpu1*[intensity=1]" },

@@ -110,14 +110,11 @@ in the last column.
 |                         | 4060 Ti    | 77.38 MH/s (107%)   | Rigel                             |
 | `cn/gpu` / RYO / MO     | W6800      | 3.38 KH/s (101%)    | BZMiner                           |
 |                         | 7800 XT    | 4.05 KH/s (103%)    | BZMiner                           |
-|                         | 7900 XT    | 6.70 KH/s (111%)    | BZMiner                           |
-|                         | 9070 XT    | 5.69 KH/s (110%)    | BZMiner                           |
-|                         | 1080 Ti    | 2.12 KH/s (96%)     | SRBMiner                          |
-|                         | V100       | 3.94 KH/s           | pending                           |
-|                         | 2060 SUPER | 1.72 KH/s           | pending                           |
-|                         | 2080 Ti    | 3.31 KH/s           | pending                           |
-|                         | 3060       | 1.83 KH/s           | pending                           |
-|                         | 4060 Ti    | 3.18 KH/s           | pending                           |
+|                         | 1080 Ti    | 2.21 KH/s (103%)    | SRBMiner                          |
+|                         | V100       | 4.41 KH/s (102%)    | XMR-Stak                          |
+|                         | 2060 SUPER | 1.72 KH/s (107%)    | XMR-Stak                          |
+|                         | 3060       | 2.1475 KH/s (99%)   | SRBMiner                          |
+|                         | 4060 Ti    | 3.66 KH/s (102%)    | SRBMiner                          |
 | `pearlhash` / PRL       | W6800      | 26.56 TH/s (125%)   | BZMiner                           |
 |                         | 7800 XT    | 32.64 TH/s (97%)    | BZMiner; cost over benefit        |
 |                         | 1080 Ti    | 17.47 TH/s (85%)    | OneZeroMiner; cost over benefit   |
