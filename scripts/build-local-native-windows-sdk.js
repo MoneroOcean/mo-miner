@@ -1,5 +1,7 @@
 "use strict";
 
+const { record, controllerInputs, applicationInputs, matchesGpuReceipt } = require("./native-windows-recipes");
+
 // Assemble the already-produced Windows-target SDK/application graph for local WSL distribution.
 const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
 const local = require("./build-local-native-sdk"), hostSdkBuilder = require("./build-local-native-windows-host-sdk"),
@@ -11,14 +13,10 @@ const local = require("./build-local-native-sdk"), hostSdkBuilder = require("./b
   applicationConfig = require("./native-windows-application-config"), windowsApplication = require("./native-windows-application"),
   windowsController = require("./build-native-windows-controller"), release = require("./build-release"),
   { checkNativeNoticeReview } = require("./check-native-notices");
-const { hasExactBuildFields, requireBuildFields, verifyBuildDirectoryEntries, canonicalBuildFile, fileHash, readBuildJson } = require("./build-source-inputs");
-
-const repo = path.resolve(__dirname, ".."),
-  { gpuProfileBuildOrder: profiles } = require("./native-gpu-profiles"),
-  localId = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-
-/** @param {unknown} value @returns {value is Record<string, any>} */
-function record(value) { return value !== null && typeof value === "object" && !Array.isArray(value); }
+const { validHostSdkPins } = require("./native-windows-recipes-llvm");
+const { requireBuildFields, verifyBuildDirectoryEntries, canonicalBuildFile, fileHash,
+  readBuildJson, sha256Text, isSha256, isUuid } = require("./build-source-inputs");
+const repo = path.resolve(__dirname, ".."), { gpuProfileBuildOrder: profiles } = require("./native-gpu-profiles");
 
 /** @param {string} workspace @param {string} output */
 function localWindowsSdkStagePaths(workspace, output) {
@@ -66,13 +64,8 @@ async function buildLocalNativeWindowsSdk(input, dependencies = {}) {
   if (typeof args["workspace"] !== "string") { throw new Error("Local Windows SDK workspace must be marked and canonical"); }
   const workspace = local.admitWorkspace(args["workspace"], repo);
   if (workspace !== args["workspace"]) { throw new Error("Local Windows SDK workspace must be canonical and marked"); }
-  const jobs = local.localBuildJobs({ ...process.env, ...(dependencies.environment || {}) }),
-    paths = localWindowsSdkStagePaths(workspace, args["output"]), environment = { ...process.env, ...(dependencies.environment || {}),
-      MOM_AOT_BUILD_ONLY: "1", MOM_BUILD_JOBS: String(jobs), OMP_NUM_THREADS: String(jobs) },
-    suppliedTools = requireBuildFields(args["tools"], [ "cc", "cmake", "cxx", "git", "ninja", "systemdRun" ], "Selected local tools"),
-    selectedTools = (dependencies.resolveTools || local.localTools)(environment),
-    tools = /** @type {ReturnType<typeof local.localTools>} */ (suppliedTools);
-  if (!isDeepStrictEqual(tools, selectedTools)) { throw new Error("Local Windows SDK tools differ from the current pinned selection"); }
+  const paths = localWindowsSdkStagePaths(workspace, args["output"]),
+    { jobs, environment, tools } = windowsLlvmBuilder.localWindowsStage("SDK", args["tools"], dependencies);
 
   const support = local.supportPaths(workspace), linuxSdk = args["linuxSdk"];
   if (!record(linuxSdk)) { throw new Error("Admitted local Linux SDK result is required"); }
@@ -100,9 +93,7 @@ async function buildLocalNativeWindowsSdk(input, dependencies = {}) {
     windowsHostSdk = await buildHostSdk({ workspace }, { verifyScope, environment }),
     hostSdk = { root: windowsHostSdk.root, pins: windowsHostSdk.pins };
   assertWorkspaceResult(windowsHostSdk, workspace, "Windows host SDK");
-  if (hostSdk.root !== path.join(workspace, "windows-host-sdk", "sdk") ||
-      !hasExactBuildFields(hostSdk.pins, [ "descriptorSha256", "filesSha256", "overlaySha256", "resultSha256" ]) ||
-      Object.values(hostSdk.pins).some(hash => !/^[a-f0-9]{64}$/.test(hash || ""))) {
+  if (hostSdk.root !== path.join(workspace, "windows-host-sdk", "sdk") || !validHostSdkPins(hostSdk.pins)) {
     throw new Error("Local Windows host-SDK producer returned invalid root or receipt pins");
   }
   const admitHostSdk = dependencies.admitHostSdk || windowsHostReader.windowsHostSdkInputs,
@@ -113,7 +104,7 @@ async function buildLocalNativeWindowsSdk(input, dependencies = {}) {
 
   const admitController = dependencies.admitControllerSupport || ((value) => dpcppBuilder.admitControllerSupport(value,
       windowsHandoffs.windowsLocalControllerHandoffInputs)), controller = admitController(args["controllerSupport"]);
-  if (!localId.test(controller.id || "") || controller.id !== args["controllerSupport"]?.localBuildId ||
+  if (!isUuid(controller.id) || controller.id !== args["controllerSupport"]?.localBuildId ||
       controller.hermesInput?.localBuildId !== controller.id) {
     throw new Error("Local Windows controller handoffs do not retain their shared UUID identity");
   }
@@ -162,7 +153,7 @@ async function buildLocalNativeWindowsSdk(input, dependencies = {}) {
   for (const profile of profiles) {
     const selected = gpuConfigs.profiles[profile];
     if (!selected || !record(selected) || !Buffer.isBuffer(selected.configBytes) || selected.configBytes.length < 1 || selected.configBytes.length > 8 << 20 ||
-        !/^[a-f0-9]{64}$/.test(selected.configSha256 || "") || fileHashOf(selected.configBytes) !== selected.configSha256 ||
+        !isSha256(selected.configSha256) || sha256Text(selected.configBytes) !== selected.configSha256 ||
         selected.config?.profile !== profile) {
       throw new Error("Local Windows GPU profile config is malformed: " + profile);
     }
@@ -181,9 +172,9 @@ async function buildLocalNativeWindowsSdk(input, dependencies = {}) {
     const produced = buildGpu(configFile, output, environment), receiptFile = path.join(output, "result.json");
     canonicalBuildFile(receiptFile, "Windows GPU producer receipt");
     const receipt = (dependencies.readJson || readBuildJson)(receiptFile);
-    if (!record(produced) || !isDeepStrictEqual(produced, receipt) || produced.version !== 1 || produced.profile !== profile ||
-        produced.factory !== "mom_native_gpu_" + profile.replaceAll("-", "_") || produced.configFile !== configFile ||
-        produced.configSha256 !== selected.configSha256 || fileHash(configFile) !== selected.configSha256) {
+    if (!record(produced) || !isDeepStrictEqual(produced, receipt) ||
+        !matchesGpuReceipt(produced, profile, configFile, selected.configSha256) ||
+        fileHash(configFile) !== selected.configSha256) {
       throw new Error("Original Windows GPU producer did not retain the selected config and receipt: " + profile);
     }
     gpuReceipts.push(receiptFile);
@@ -197,17 +188,13 @@ async function buildLocalNativeWindowsSdk(input, dependencies = {}) {
   }
   const readLinuxHermes = dependencies.readLinuxHermes || linuxHermesReader.nativeHermesInputs,
     hermesAot = readLinuxHermes(path.join(support.hermesSdk, "result.json")), admitted = gpuConfigs.admitted,
-    application = { core: coreArchive, gpuReceipts, defaultCompiler: "dpcpp",
-      tools: { llvmAr: path.join(support.llvmSdk, "sdk/bin/llvm-ar"), llvmObjcopy: path.join(support.llvmSdk, "sdk/bin/llvm-objcopy") },
-      sdk: { libraries: [], wholeArchives: [], objects: [], includeRoots: [ path.join(admitted.cudaRoot, "include"), admitted.hip.include ],
-        nvmlHeader: path.join(admitted.cudaRoot, "include/nvml.h"), hipDriverLibrary: windowsHostComponent.amdhip64.amdhip64,
-        dpcppComponent: windowsDpcppSdk.component.root, hostComponent: windowsHostComponent.componentRoot,
-        cudaImages: admitted.cudaImages.include }},
+    application = applicationInputs(coreArchive, gpuReceipts, path.join(support.llvmSdk, "sdk/bin"), admitted.cudaRoot,
+      admitted.hip.include, windowsHostComponent.amdhip64.amdhip64, windowsDpcppSdk.component.root,
+      windowsHostComponent.componentRoot, admitted.cudaImages.include),
     llvmDescriptor = (dependencies.readJson || readBuildJson)(windowsLlvm.descriptor),
     composeDescriptor = dependencies.composeDescriptor || applicationConfig.composeWindowsApplicationDescriptor,
-    descriptor = composeDescriptor({ llvmDescriptor, io: controller.io, hermes: controller.hermes, hermesAot,
-      tools: { shermaot: hermesAot.artifacts?.["compiler"], llvmReadobj: path.join(admitted.tools.toolRoot, "llvm-readobj") },
-      allowedImports: (dependencies.systemImports || windowsController.windowsSystemImports)(), application }),
+    descriptor = composeDescriptor({ ...controllerInputs(llvmDescriptor, controller, hermesAot, admitted.tools.toolRoot,
+      (dependencies.systemImports || windowsController.windowsSystemImports)()), application }),
     reviewNotices = dependencies.reviewNotices || checkNativeNoticeReview,
     noticeReview = reviewNotices(), noticeFile = path.join(repo, "THIRD-PARTY-NOTICES.txt"),
     notices = { path: noticeFile, sha256: noticeReview.notice?.sha256 },
@@ -233,7 +220,8 @@ async function buildLocalNativeWindowsSdk(input, dependencies = {}) {
   const descriptorBytes = Buffer.from(JSON.stringify(config, null, 2) + "\n");
   if (descriptorBytes.length < 2 || descriptorBytes.length > 8 << 20) { throw new Error("Windows SDK descriptor exceeds its bound"); }
   fs.writeFileSync(paths.configFile, descriptorBytes, { flag: "wx", mode: 0o444 });
-  if (!fs.readFileSync(paths.configFile).equals(descriptorBytes) || fileHash(paths.configFile) !== fileHashOf(descriptorBytes)) {
+  if (!fs.readFileSync(paths.configFile).equals(descriptorBytes) ||
+      fileHash(paths.configFile) !== sha256Text(descriptorBytes)) {
     throw new Error("Windows SDK descriptor changed while staging");
   }
   const reread = (dependencies.readJson || readBuildJson)(paths.configFile);
@@ -248,8 +236,5 @@ async function buildLocalNativeWindowsSdk(input, dependencies = {}) {
     windowsJitResources, windowsJitSdk, windowsDpcppSdk, windowsHostComponent, gpuReceipts, applicationAdmission,
     jobs, buildOnly: true, compiled: true, executed: false, publicationQualified: false };
 }
-
-/** @param {Buffer} value */
-function fileHashOf(value) { return require("node:crypto").createHash("sha256").update(value).digest("hex"); }
 
 module.exports = { localWindowsSdkStagePaths, buildLocalNativeWindowsSdk, profiles };

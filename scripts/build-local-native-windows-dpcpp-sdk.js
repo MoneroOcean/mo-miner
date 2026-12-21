@@ -1,5 +1,7 @@
 "use strict";
 
+const { record, controllerInputs, dpcppEnvironment } = require("./native-windows-recipes");
+
 // Local WSL coordinator for the maintained static Windows DPC++ SDK and its relocatable component.
 const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
 const local = require("./build-local-native-sdk"), gpu = require("./build-local-native-windows-gpu-config"),
@@ -8,21 +10,14 @@ const local = require("./build-local-native-sdk"), gpu = require("./build-local-
   handoffs = require("./native-windows-controller-handoff"), hermesInputs = require("./native-release-sdk-inputs"),
   appConfig = require("./native-windows-application-config"), sdkProducer = require("./build-native-windows-sdk"),
   adapterProducer = require("./prepare-native-windows-adapters"), component = require("./native-windows-dpcpp-component");
-const { hasExactBuildFields, requireBuildFields, checkManagedRoot, verifyBuildDirectoryEntries, canonicalBuildDirectory, canonicalBuildFile, verifyStableBuildJson, fileHash, readBuildJson } = require("./build-source-inputs");
-const repo = fs.realpathSync(path.resolve(__dirname, "..")),
-  localBuildIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/,
-  allowedImports = [ "advapi32.dll", "cfgmgr32.dll", "dbghelp.dll", "kernel32.dll", "ntdll.dll", "ole32.dll", "oleaut32.dll",
-    "setupapi.dll", "shell32.dll", "shlwapi.dll", "version.dll" ];
-
-/** @param {unknown} value @returns {value is Record<string, any>} */
-function record(value) { return value !== null && typeof value === "object" && !Array.isArray(value); }
+const { hasExactBuildFields, requireBuildFields, checkManagedRoot, verifyBuildDirectoryEntries,
+  canonicalBuildDirectory, canonicalBuildFile, verifyStableBuildJson, fileHash, readBuildJson, isUuid } =
+  require("./build-source-inputs");
+const repo = fs.realpathSync(path.resolve(__dirname, ".."));
 
 /** @param {string} workspace */
 function localWindowsDpcppSdkPaths(workspace) {
-  if (typeof workspace !== "string" || !path.isAbsolute(workspace) || path.resolve(workspace) !== workspace || /[\r\n\0]/.test(workspace)) {
-    throw new Error("Local Windows DPC++ workspace must be canonical and absolute");
-  }
-  const root = path.join(workspace, "windows-dpcpp-sdk");
+  const root = windowsLlvm.localWindowsRoot(workspace, "DPC++", "windows-dpcpp-sdk");
   return { root, descriptor: path.join(root, "descriptor.json"), sdk: path.join(root, "sdk"),
     adapters: path.join(root, "adapters"), component: path.join(root, "component") };
 }
@@ -51,7 +46,7 @@ function stableJitResult(value) {
 function admitControllerSupport(input, readHandoff) {
   const support = requireBuildFields(input, [ "localBuildId", "io", "hermes" ], "Local Windows controller support"),
     id = support["localBuildId"], ioInput = support["io"], hermesInput = support["hermes"];
-  if (!localBuildIdPattern.test(id || "")) { throw new Error("Local Windows controller support needs one UUID build identity"); }
+  if (!isUuid(id)) { throw new Error("Local Windows controller support needs one UUID build identity"); }
   /** @param {any} value @param {"io"|"hermes"} kind */
   const admit = (value, kind) => {
     if (!record(value) || typeof value["root"] !== "string" || typeof value["handoffSha256"] !== "string" ||
@@ -71,8 +66,7 @@ function admitControllerSupport(input, readHandoff) {
  * composeDescriptor?:typeof appConfig.composeWindowsApplicationDescriptor,buildSdk?:typeof sdkProducer.buildWindowsStaticSdk,
  * prepareAdapters?:typeof adapterProducer.prepareWindowsAdapters,exportComponent?:typeof component.exportWindowsDpcppComponent,
  * producerInputs?:typeof component.windowsDpcppProducerInputs,matchComponent?:typeof component.matchWindowsDpcppComponent,
- * readJson?:typeof readBuildJson}} [dependencies]
- * @returns {Promise<any>} */
+ * readJson?:typeof readBuildJson}} [dependencies] @returns {Promise<any>} */
 async function buildLocalNativeWindowsDpcppSdk(input, dependencies = {}) {
   const verifyScope = dependencies.verifyScope || local.verifyCurrentMemoryScope;
   verifyScope();
@@ -83,11 +77,7 @@ async function buildLocalNativeWindowsDpcppSdk(input, dependencies = {}) {
   }
   const args = /** @type {{controllerSupport:any,tools:any,windowsHostSdk:any,windowsJitResources:any,windowsJitSdk:any,windowsLlvm:any,workspace:string}} */ (input),
     workspace = local.admitWorkspace(args.workspace, repo), paths = localWindowsDpcppSdkPaths(workspace), supportPaths = local.supportPaths(workspace),
-    jobs = local.localBuildJobs({ ...process.env, ...(dependencies.environment || {}) }),
-    env = { ...process.env, ...(dependencies.environment || {}), MOM_AOT_BUILD_ONLY: "1", MOM_BUILD_JOBS: String(jobs), OMP_NUM_THREADS: String(jobs) },
-    tools = /** @type {ReturnType<typeof local.localTools>} */ (requireBuildFields(args.tools, [ "cc", "cmake", "cxx", "git", "ninja", "systemdRun" ], "Selected local tools")),
-    resolveTools = dependencies.resolveTools || local.localTools, selectedTools = resolveTools(env);
-  if (!isDeepStrictEqual(tools, selectedTools)) { throw new Error("Local Windows DPC++ tools differ from the current pinned selection"); }
+    { jobs, environment: env, tools } = windowsLlvm.localWindowsStage("DPC++", args.tools, dependencies);
 
   if (!record(args.windowsHostSdk)) { throw new Error("Local Windows host-SDK input is malformed"); }
   const hostSdk = { root: args.windowsHostSdk["root"], pins: args.windowsHostSdk["pins"] };
@@ -123,8 +113,8 @@ async function buildLocalNativeWindowsDpcppSdk(input, dependencies = {}) {
     if (!isDeepStrictEqual(suppliedJit, checkedJit)) { throw new Error("Local Windows JIT handoff differs from its current producer admission"); }
     const hermesAot = readLinuxHermes(path.join(supportPaths.hermesSdk, "result.json")), llvmReadobj = path.join(admittedGpu.tools.toolRoot, "llvm-readobj");
     if (!admittedGpu.tools.files?.[llvmReadobj]) { throw new Error("Local Windows DPC++ descriptor needs admitted Linux llvm-readobj"); }
-    const descriptor = compose({ llvmDescriptor: readJson(llvmPaths.descriptor), io: currentController.io, hermes: currentController.hermes,
-      hermesAot, tools: { shermaot: hermesAot.artifacts["compiler"], llvmReadobj }, allowedImports });
+    const descriptor = compose(controllerInputs(readJson(llvmPaths.descriptor), currentController,
+      hermesAot, admittedGpu.tools.toolRoot));
     return { sourceSha256: currentSourceSha256, gpu: admittedGpu, jit: checkedJit, controller: currentController, hermesAot, descriptor };
   };
 
@@ -146,10 +136,8 @@ async function buildLocalNativeWindowsDpcppSdk(input, dependencies = {}) {
     // The original producer invokes CMake by name and probes DPC++; do not inherit
     // Windows/WSL PATH entries or another installation's compiler runtime libraries.
     const buildEnv = { ...env, MOM_AOT_DPCPP_JIT_RECEIPT: jitReceipt,
-      PATH: [ ...new Set([ path.dirname(tools.cmake), path.dirname(tools.ninja), path.dirname(tools.cc),
-        path.join(before.gpu.dpcppRoot, "bin"), before.gpu.tools.toolRoot, "/usr/bin", "/bin" ]) ].join(":"),
-      LD_LIBRARY_PATH: [ path.join(before.gpu.dpcppRoot, "lib"), path.resolve(path.dirname(tools.cc), "../lib"),
-        "/usr/lib/x86_64-linux-gnu" ].join(":") };
+      ...dpcppEnvironment(before.gpu.dpcppRoot, path.dirname(path.dirname(tools.cc)), before.gpu.tools.toolRoot,
+        [ path.dirname(tools.cmake), path.dirname(tools.ninja) ]) };
     (dependencies.buildSdk || sdkProducer.buildWindowsStaticSdk)(path.join(workspace, "windows-sources", "sources.json"),
       paths.descriptor, before.gpu.dpcppRoot, before.gpu.cudaRoot, paths.sdk, buildEnv);
     (dependencies.prepareAdapters || adapterProducer.prepareWindowsAdapters)(sdkReceipt, paths.descriptor, before.gpu.cudaRoot,

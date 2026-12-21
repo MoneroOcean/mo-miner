@@ -1,15 +1,17 @@
 "use strict";
 
+const { boundedBytes } = require("./native-windows-recipes");
+
 // Native-Windows half of the WSL release build. Original source receipts survive
 // transport unchanged; only selected support artifacts are exported back to WSL.
 const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto");
 const support = require("./build-local-native-windows-support"), { samePath } = support, sources = require("./fetch-native-sdk-sources"),
-  ci = require("./native-ci-windows-controller"), exporter = require("./build-local-native-windows-support-export");
+  recipes = require("./native-windows-recipes-support"),
+  exporter = require("./build-local-native-windows-support-export");
 const { hasExactBuildFields, requireBuildFields, buildPathsOverlap, fileHash } = require("./build-source-inputs"), { opensslPin } = require("./build-native-openssl");
 const repo = fs.realpathSync(path.resolve(__dirname, "..")), maxInputBytes = 64 << 10, maxToolsBytes = 128 << 10, maxOutputBytes = 16 << 20;
 const inputKeys = [ "exportWorkspace", "hermesArchive", "workspace" ], archiveKeys = [ "originalRoot", "path", "rootName", "sha256" ],
-  toolKeys = { core: [ "compiler", "dumpbin", "msbuild", "nodeGyp", "python" ], io: [ "cc", "cmake", "ninja" ],
-    openssl: [ "ar", "cc", "link", "make", "perl", "rc", "tar" ], hermes: [ "cc", "cmake", "cxx", "git", "ninja" ]};
+  { toolKeys } = recipes;
 /** @typedef {{workspace:string,exportWorkspace:string,hermesArchive:{path:string,sha256:string,rootName:string,originalRoot:string}}} WindowsSupportCommandInput */
 /** @typedef {import('./build-local-native-windows-support').WindowsSupportTools} WindowsSupportTools */
 
@@ -34,29 +36,11 @@ function sameSnapshot(left, right) {
 
 /** @param {string} file */
 function readStableInput(file) {
-  const before = canonicalJsonFile(file, "Windows support command input"), fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
-  let bytes;
-  try {
-    const opened = fs.fstatSync(fd);
-    if (!opened.isFile() || !sameSnapshot(before, opened)) { throw new Error("Windows support command input changed while opening"); }
-    // Bound allocation even if a writer grows the file after the size check.
-    const buffer = Buffer.alloc(maxInputBytes + 1); let offset = 0;
-    while (offset < buffer.length) {
-      const count = fs.readSync(fd, buffer, offset, buffer.length - offset, null);
-      if (!count) { break; }
-      offset += count;
-    }
-    bytes = buffer.subarray(0, offset);
-    const after = fs.fstatSync(fd), currentPath = fs.lstatSync(file, { throwIfNoEntry: false });
-    if (bytes.length > maxInputBytes || !currentPath?.isFile() || currentPath.isSymbolicLink() || currentPath.nlink !== 1 ||
-        !sameSnapshot(before, after) || !sameSnapshot(before, currentPath) || !samePath(fs.realpathSync(file), file)) {
-      throw new Error("Windows support command input changed during its bounded read");
-    }
-  } finally { fs.closeSync(fd); }
-  let value;
-  try { value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); } catch (error) { throw new Error("Windows support command input must be valid UTF-8 JSON", { cause: error }); }
-  const parsed = requireBuildFields(value, inputKeys, "Windows support command input");
-  const archive = requireBuildFields(parsed["hermesArchive"], archiveKeys, "Original Hermes archive descriptor");
+  const label = "Windows support command input", before = canonicalJsonFile(file, label),
+    bytes = boundedBytes(file, maxInputBytes, label, samePath), value = decodeBoundedJson(bytes, maxInputBytes, label);
+  if (!sameSnapshot(before, canonicalJsonFile(file, label))) { throw new Error(label + " changed while opening"); }
+  const parsed = requireBuildFields(value, inputKeys, "Windows support command input"),
+    archive = requireBuildFields(parsed["hermesArchive"], archiveKeys, "Original Hermes archive descriptor");
   for (const [ name, file ] of Object.entries({ workspace: parsed["workspace"], exportWorkspace: parsed["exportWorkspace"], archive: archive["path"] })) {
     if (typeof file !== "string" || !path.isAbsolute(file) || /[\r\n\0]/.test(file) || file.length > 4096) {
       throw new Error("Windows support command " + name + " path must be absolute and bounded");
@@ -211,7 +195,7 @@ function sourceDirectory(root, label) {
  * validateTools?:typeof support.validateWindowsSupportTools,
  * fetchIo?:typeof sources.fetchIoArchives,verifyIo?:typeof sources.verifyIoArchives,
  * fetchOpenSsl?:typeof sources.fetchWindowsOpenSslArchives,verifyOpenSsl?:typeof sources.verifyWindowsOpenSslArchives,
- * extractHermes?:typeof ci.extractWindowsHermesSource,readHermes?:(state:any,originalRoot:string)=>any,
+ * extractHermes?:typeof recipes.extractWindowsHermesSource,readHermes?:(state:any,originalRoot:string)=>any,
  * buildSupport?:typeof support.buildLocalNativeWindowsSupport,exportSupport?:(value:any,options:any)=>any,retireSupport?:(candidates:any)=>any,
  * environment?:NodeJS.ProcessEnv}} [dependencies] */
 async function buildLocalWindowsSupportCommand(input, dependencies = {}) {
@@ -221,7 +205,8 @@ async function buildLocalWindowsSupportCommand(input, dependencies = {}) {
   if (!input || !hasExactBuildFields(input, [ "exportWorkspace", "hermesArchive", "tools", "workspace" ]) ||
       !input.hermesArchive || !hasExactBuildFields(input.hermesArchive, [ "originalRoot", "path", "rootName", "sha256" ]) ||
       !/^[a-f0-9]{64}$/.test(input.hermesArchive.sha256 || "") ||
-      !ci.windowsHermesSourceName(input.hermesArchive.rootName) || !ci.canonicalHermesOriginalRoot(input.hermesArchive.originalRoot) ||
+      !recipes.windowsHermesSourceName(input.hermesArchive.rootName) ||
+      !recipes.canonicalHermesOriginalRoot(input.hermesArchive.originalRoot) ||
       ![ input.workspace, input.exportWorkspace, input.hermesArchive.path ].every(file => typeof file === "string" && path.isAbsolute(file) && !/[\r\n\0]/.test(file))) {
     throw new Error("Local Windows support needs explicit workspaces, tools and the original pinned Hermes source archive");
   }
@@ -247,9 +232,9 @@ async function buildLocalWindowsSupportCommand(input, dependencies = {}) {
     hermesState = { kind: /** @type {"hermes"} */ ("hermes"), hermesSourceTar: archive,
       hermesSourceName: input.hermesArchive.rootName, hermesExtractRoot: hermesRoot },
     hermes = sourceDirectory(hermesRoot, "Windows Hermes source cache") ?
-      (dependencies.readHermes || ci.readWindowsHermesSource)({ hermesExtractRoot: hermesRoot,
+      (dependencies.readHermes || recipes.readWindowsHermesSource)({ hermesExtractRoot: hermesRoot,
         hermesSourceName: input.hermesArchive.rootName }, input.hermesArchive.originalRoot) :
-      (dependencies.extractHermes || ci.extractWindowsHermesSource)(hermesState,
+      (dependencies.extractHermes || recipes.extractWindowsHermesSource)(hermesState,
         path.join(environment["SystemRoot"] || "C:\\Windows", "System32/tar.exe"), 5 * 60 * 1000, input.hermesArchive.originalRoot),
     libuv = io.archives["libuv"]?.path, zlib = io.archives["zlib"]?.path, openssl = ssl.archives["openssl"]?.path;
   if (!libuv || !zlib || !openssl || path.basename(openssl) !== "openssl-" + opensslPin.version + ".tar.gz" ||

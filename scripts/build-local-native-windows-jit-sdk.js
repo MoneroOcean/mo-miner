@@ -1,5 +1,8 @@
 "use strict";
 
+const { llvmToolPaths } = require("./native-windows-recipes-llvm");
+const { record, jitConfig, isolationTools } = require("./native-windows-recipes");
+
 // Continue admitted local inputs through the original Windows source-JIT producer and
 // COFF isolation pipeline. This is a build-only WSL adapter, not a release command.
 const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
@@ -8,22 +11,16 @@ const local = require("./build-local-native-sdk"), localJit = require("./build-l
   nativeCi = require("./native-ci-linux-jit"),
   windowsToolchain = require("./prepare-native-jit-toolchain"), jitSdk = require("./build-native-jit-sdk"),
   windowsIsolation = require("./isolate-native-windows-jit"),
-  { dpcppEntries } = require("./native-compiler-isolation"), { jitBuildStages } = require("./native-jit-stages"),
+  { dpcppEntries } = require("./native-compiler-isolation"), { jitPhases } = require("./native-jit-stages"),
   { vfsFiles } = require("./build-native-windows-controller");
-const { hasExactBuildFields, requireBuildFields, checkManagedRoot, verifyBuildDirectoryEntries, canonicalBuildFile,
+const { hasExactBuildFields, checkManagedRoot, verifyBuildDirectoryEntries, canonicalBuildFile,
   verifyStableBuildJson, fileHash, readBuildJson, readCanonicalBuildJson, buildFileInputs, verifySourceInputs } = require("./build-source-inputs");
 
 const repo = fs.realpathSync(path.resolve(__dirname, "..")), hashPattern = /^[a-f0-9]{64}$/;
 
-/** @param {unknown} value @returns {value is Record<string, any>} */
-function record(value) { return value !== null && typeof value === "object" && !Array.isArray(value); }
-
 /** @param {string} workspace */
 function localWindowsJitSdkPaths(workspace) {
-  if (typeof workspace !== "string" || !path.isAbsolute(workspace) || path.resolve(workspace) !== workspace || /[\r\n\0]/.test(workspace)) {
-    throw new Error("Local Windows JIT workspace must be canonical and absolute");
-  }
-  const root = path.join(workspace, "windows-jit-sdk");
+  const root = localWindowsLlvm.localWindowsRoot(workspace, "JIT", "windows-jit-sdk");
   return { root, descriptor: path.join(root, "descriptor.json"), tools: path.join(root, "llvm-tools.json"),
     config: path.join(root, "config.json"), toolchain: path.join(root, "toolchain"), output: path.join(root, "compiler-sdk"),
     isolation: path.join(root, "isolation"), provenance: path.join(root, "provenance.json") };
@@ -114,14 +111,14 @@ function verifyLocalWindowsJitToolchain(descriptorFile, sdk, nativeTools, output
   // the entry from the plan anyway so it cannot disagree with what the producer writes.
   const expectedEntries = [ "bin", "lib", ...[ ...expectedGenerated.keys() ].map(file => path.basename(file)), "result.json" ];
   verifyBuildDirectoryEntries(output, expectedEntries, "Windows JIT toolchain output");
-  return result;
+  return /** @type {{toolchain:string,inputs:Record<string,string>}} */ (result);
 }
 
 /** @param {any} linuxAdmission */
 function localWindowsJitIsolationTools(linuxAdmission) {
   const sdk = linuxAdmission?.sdk, root = sdk?.path, snapshot = sdk?.snapshot?.files;
   if (typeof root !== "string" || !record(snapshot)) { throw new Error("Local Windows JIT isolation needs the admitted Linux LLVM tools snapshot"); }
-  const tools = { llvmAr: path.join(root, "bin/llvm-ar"), llvmNm: path.join(root, "bin/llvm-nm"), llvmObjcopy: path.join(root, "bin/llvm-objcopy") };
+  const tools = isolationTools(path.join(root, "bin"));
   for (const [ name, file ] of Object.entries(tools)) {
     const row = snapshot["bin/" + path.basename(file)];
     canonicalBuildFile(file, "Admitted Linux LLVM " + name, 256 << 20);
@@ -244,11 +241,13 @@ function admitLocalWindowsJitInputs(input, environment, tools, dependencies) {
     }
   }
   const descriptor = readBuildJson(llvmPaths.descriptor), descriptorTools = localWindowsLlvm.localWindowsLlvmDescriptorTools(tools, checkedLlvm.linux);
-  if (!isDeepStrictEqual(descriptor.tools, descriptorTools)) { throw new Error("Windows JIT compiler/toolchain differs from the admitted Intel/LLVM descriptor"); }
+  if (!isDeepStrictEqual(descriptor.tools, llvmToolPaths(descriptorTools))) {
+    throw new Error("Windows JIT compiler/toolchain differs from the admitted Intel/LLVM descriptor");
+  }
   const isolationTools = localWindowsJitIsolationTools(checkedLlvm.linux), toolManifest = localWindowsJitToolsManifest(isolationTools);
   return { workspace, support, paths: localWindowsJitSdkPaths(workspace), windowsLlvm: checkedLlvm, windowsResources: checkedResources,
-    descriptor, descriptorFile: llvmPaths.descriptor, hostCompiler: descriptor.tools.clangCl.path,
-    hostCompilers: { cc: descriptor.tools.clangCl.path, cxx: descriptor.tools.clangCl.path },
+    descriptor, descriptorFile: llvmPaths.descriptor, hostCompiler: descriptor.tools.clangCl,
+    hostCompilers: { cc: descriptor.tools.clangCl, cxx: descriptor.tools.clangCl },
     sdk: path.join(support.dpcppCudaRoot, "dpcpp"), nativeTools: nativeToolRoot, sources: sourceReceipt,
     resources: resourcesPaths.resources, isolationTools, toolManifest, linuxResources, source,
     windowsHostSdk: args["windowsHostSdk"], hermes: args["hermes"], tools };
@@ -288,11 +287,7 @@ async function buildLocalNativeWindowsJitSdk(input, dependencies = {}) {
       typeof input["workspace"] !== "string") {
     throw new Error("Local Windows JIT needs the marked workspace, admitted Windows LLVM/resources, Hermes/host-SDK pins and selected tools");
   }
-  const jobs = local.localBuildJobs({ ...process.env, ...(dependencies.environment || {}) }),
-    environment = { ...process.env, ...(dependencies.environment || {}), MOM_AOT_BUILD_ONLY: "1", MOM_BUILD_JOBS: String(jobs) },
-    resolveTools = dependencies.resolveTools || local.localTools, tools = input["tools"], selectedTools = resolveTools(environment);
-  requireBuildFields(tools, [ "cc", "cmake", "cxx", "git", "ninja", "systemdRun" ], "Selected local tools");
-  if (!isDeepStrictEqual(tools, selectedTools)) { throw new Error("Local Windows JIT tools differ from the current pinned selection"); }
+  const { jobs, environment, tools } = localWindowsLlvm.localWindowsStage("JIT", input["tools"], dependencies);
   const admit = () => admitLocalWindowsJitInputs(input, environment, tools, dependencies), before = admit(), paths = before.paths,
     toolManifestBytes = jsonBytes(before.toolManifest),
     verifyToolchain = dependencies.verifyToolchain || verifyLocalWindowsJitToolchain,
@@ -311,9 +306,8 @@ async function buildLocalNativeWindowsJitSdk(input, dependencies = {}) {
   if (existing) { verifyStableBuildJson(paths.tools, before.toolManifest, "Local Windows JIT LLVM tools manifest"); }
   // A warm compiler keeps the job count its config recorded; that count is provenance, not an output input.
   const toolchainResult = verifyToolchain(before.descriptorFile, before.sdk, before.nativeTools, paths.toolchain, before.hostCompilers),
-    config = localWindowsJitCompilerConfig(before.support, { version: 1, target: "windows", sources: before.sources, sdk: before.sdk,
-      resources: before.resources, tools: { cmake: tools.cmake, ninja: tools.ninja, toolchain: toolchainResult["toolchain"] },
-      inputs: Object.keys(toolchainResult["inputs"]), jobs: existing ? readBuildJson(paths.config)?.jobs : jobs });
+    config = localWindowsJitCompilerConfig(before.support, jitConfig(before.sources, before.sdk, before.resources,
+      existing ? readBuildJson(paths.config)?.jobs : jobs, tools, toolchainResult));
   if (!existing) {
     fs.writeFileSync(paths.config, jsonBytes(config), { flag: "wx", mode: 0o444 });
     fs.writeFileSync(paths.descriptor, jsonBytes(localWindowsJitDescriptor(paths, before)),
@@ -327,11 +321,7 @@ async function buildLocalNativeWindowsJitSdk(input, dependencies = {}) {
     }
   }
 
-  const buildEnv = { ...environment, MOM_AOT_BUILD_ONLY: "1" };
-  if (!existing) {
-    await buildPhase(config, paths.output, buildEnv, "configure");
-    for (const phase of jitBuildStages) { await buildPhase(config, paths.output, buildEnv, phase); }
-  }
+  if (!existing) { for (const phase of jitPhases) { await buildPhase(config, paths.output, environment, phase); } }
   if (localJit.localJitSdkPhasePrefix(paths.output) !== "link") { throw new Error("Local Windows JIT output is incomplete; preserve it for inspection"); }
   canonicalBuildFile(path.join(paths.output, "result.json"), "Original Windows JIT result");
   const producerResultSha256 = fileHash(path.join(paths.output, "result.json"));
@@ -347,11 +337,10 @@ async function buildLocalNativeWindowsJitSdk(input, dependencies = {}) {
     }
     return current;
   };
-  const prior = readmittedProducer();
-  const isolationExists = fs.lstatSync(paths.isolation, { throwIfNoEntry: false });
+  const prior = readmittedProducer(), isolationExists = fs.lstatSync(paths.isolation, { throwIfNoEntry: false });
   if (!isolationExists) {
     windowsIsolation.validateFreshOutput(prior, paths.tools, paths.isolation);
-    runIsolation(prior, paths.tools, paths.isolation, buildEnv);
+    runIsolation(prior, paths.tools, paths.isolation, environment);
   }
   const checkedPrior = readmittedProducer();
   if (!isDeepStrictEqual(prior, checkedPrior)) { throw new Error("Windows JIT producer or its inputs changed during COFF isolation"); }

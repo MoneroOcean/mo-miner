@@ -1,27 +1,18 @@
 "use strict";
 
+const { windowsHostSdkPins } = require("./native-windows-recipes-llvm");
+
 // Local WSL acquisition/extraction adapter for the shared build-only Windows host SDK.
-const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
-const local = require("./build-local-native-sdk");
-const { canonicalBuildDirectory, fileHash } = require("./build-source-inputs");
-const { fetchWindowsHostSdkArchives, verifyWindowsHostSdkArchives } = require("./fetch-native-sdk-sources");
-const { prepareWindowsHostSdk } = require("./prepare-native-windows-sdk");
-const { windowsHostSdkInputs } = require("./native-windows-host-sdk-inputs");
+const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util"),
+  local = require("./build-local-native-sdk"), { canonicalBuildDirectory, fileHash } = require("./build-source-inputs"),
+  { fetchWindowsHostSdkArchives, verifyWindowsHostSdkArchives } = require("./fetch-native-sdk-sources"),
+  { prepareWindowsHostSdk } = require("./prepare-native-windows-sdk"),
+  { windowsHostSdkInputs } = require("./native-windows-host-sdk-inputs");
 const repo = fs.realpathSync(path.resolve(__dirname, ".."));
 
-/** Hash the exact public producer receipt names; the shared reader validates their content and tree.
- * @param {string} root @returns {{resultSha256:string,descriptorSha256:string,filesSha256:string,overlaySha256:string}} */
-function windowsHostSdkPins(root) {
-  return { resultSha256: fileHash(path.join(root, "result.json")), descriptorSha256: fileHash(path.join(root, "sdk.json")),
-    filesSha256: fileHash(path.join(root, "files.json")),
-    overlaySha256: fileHash(path.join(root, "vfs-overlay.json")) };
-}
-
-/**
- * Prepare or re-admit the immutable Windows build-only SDK in the marked Linux workspace.
+/** Prepare or re-admit the immutable Windows build-only SDK in the marked Linux workspace.
  * Acquisition is the only network step; extraction and all receipt/tree admission reuse public APIs.
- * @param {{workspace:string}} input
- * @param {{verifyScope?:()=>unknown,admitWorkspace?:typeof local.admitWorkspace,
+ * @param {{workspace:string}} input @param {{verifyScope?:()=>unknown,admitWorkspace?:typeof local.admitWorkspace,
  * fetchArchives?:typeof fetchWindowsHostSdkArchives,verifyArchives?:typeof verifyWindowsHostSdkArchives,
  * prepareSdk?:typeof prepareWindowsHostSdk,readSdk?:typeof windowsHostSdkInputs,environment?:NodeJS.ProcessEnv}} [dependencies]
  */

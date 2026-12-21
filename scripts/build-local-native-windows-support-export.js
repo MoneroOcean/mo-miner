@@ -1,29 +1,26 @@
 "use strict";
 
+const { requireBuildFields: exactRecord, isSha256: isHash, isUuid: isLocalBuildId,
+  sha256Text, writeJsonExclusive } = require("./build-source-inputs");
+
 // Export only the selected Windows controller-support closure for WSL consumption.
-const fs = require("node:fs"), path = require("node:path"), { createHash, randomUUID } = require("node:crypto"), { isDeepStrictEqual } = require("node:util");
+const fs = require("node:fs"), path = require("node:path"), { randomUUID } = require("node:crypto"),
+  { isDeepStrictEqual } = require("node:util");
 const { hasExactBuildFields, verifyBuildDirectoryEntries, buildPathsOverlap, fileHash, readBuildJson, sourceInputs } = require("./build-source-inputs");
-const { ioPins } = require("./build-native-io"), { opensslPin } = require("./build-native-openssl"), { hermesPins } = require("./build-native-hermes");
-const { windowsLocalControllerHandoffInputs } = require("./native-windows-controller-handoff");
-const { copyWindowsControllerPath, copyWindowsControllerIntelRuntime, windowsControllerPackageInventory } = require("./native-ci-windows-controller");
-const windowsSupport = require("./build-local-native-windows-support"), { samePath } = windowsSupport;
-const repo = fs.realpathSync(path.resolve(__dirname, "..")), uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const { windowsLocalControllerHandoffInputs } = require("./native-windows-controller-handoff"),
+  { copyIo, copyHermes, hermesLibraries, hermesSelection, sslSelection, supportHandoff,
+    copyWindowsControllerIntelRuntime, windowsControllerPackageInventory } =
+    require("./native-windows-recipes-support");
+const windowsSupport = require("./build-local-native-windows-support"),
+  { samePath, regularFile: canonicalFile } = windowsSupport;
+const repo = fs.realpathSync(path.resolve(__dirname, ".."));
 const exportMarker = ".mom-native-windows-support-export.json", exportMarkerValue = { version: 1, format: "mom-native-windows-support-export-cache-v1", checkout: repo },
   exportRecipeFiles = [ "scripts/build-local-native-windows-support-export.js", "scripts/build-local-native-windows-support.js", "scripts/build-native-windows-core.js", "scripts/native-windows-controller-handoff.js",
-    "scripts/native-ci-windows-controller.js", "scripts/build-source-inputs.js", "scripts/build-native-io.js", "scripts/build-native-openssl.js",
+    "scripts/native-windows-recipes-support.js", "scripts/build-source-inputs.js", "scripts/build-native-io.js",
+    "scripts/build-native-openssl.js",
     "scripts/build-native-hermes.js", "scripts/fetch-native-sdk-sources.js", "scripts/native-audit.js", "runtime/windows-intel-runtime.json" ],
   sourceReceiptKeys = [ "hermesFetch", "hermesRoots", "ioFetch", "opensslFetch" ], maxExportGenerations = 128;
 /** @typedef {{files:Array<{path:string,bytes:number,sha256:string}>,bytes:number}} WindowsControllerFileLedger */
-
-/** @param {string} file @param {string} label */
-function canonicalFile(file, label) {
-  if (typeof file !== "string" || !path.isAbsolute(file)) { throw new Error(label + " must be an absolute canonical regular file"); }
-  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (!stat?.isFile() || stat.isSymbolicLink() || !samePath(fs.realpathSync(file), file)) {
-    throw new Error(label + " must be an absolute canonical regular file");
-  }
-  return file;
-}
 
 /** @param {string} root @param {string[]} protectedPaths */
 function freshRoot(root, protectedPaths) {
@@ -37,7 +34,7 @@ function freshRoot(root, protectedPaths) {
 
 /** @param {any} support @param {any} options */
 function exportLocalWindowsSupport(support, options) {
-  if (!support?.plan || !options || !uuid.test(options.localBuildId || "") ||
+  if (!support?.plan || !options || !isLocalBuildId(options.localBuildId) ||
       !options.roots || !hasExactBuildFields(options.roots, [ "hermes", "io" ]) ||
       !options.sourceReceipts || !hasExactBuildFields(options.sourceReceipts, [ "hermesFetch", "hermesRoots", "ioFetch", "opensslFetch" ])) {
     throw new Error("Windows support export needs the finished producer result, UUID, role roots and original source receipts");
@@ -47,10 +44,8 @@ function exportLocalWindowsSupport(support, options) {
       io.receipt !== path.join(plan.io.output, "result.json") || ssl.receipt !== path.join(plan.openssl.output, "result.json") ||
       hermes.receipt !== path.join(plan.hermes.output, "result.json") || hermes.before !== path.join(plan.hermes.output, "before.json") ||
       !isDeepStrictEqual(hermes.result, readBuildJson(hermes.receipt))) { throw new Error("Support result no longer matches its admitted roots or Hermes receipt"); }
-  const hermesSelected = [ "source/LICENSE", "source/include", "source/API", "source/public", "build/lib/config", "build/lib/hermesvmlean_a.lib",
-      "build/jsi/jsi.lib", "build/external/boost/boost_1_86_0/libs/context/boost_context.lib" ],
-    plannedRuntime = plan.hermes.runtimeEntries || [], admittedRuntime = hermes.runtimeEntries || [];
-  if (!isDeepStrictEqual(plan.selected.hermes, [ ...hermesSelected, "before.json", "result.json" ]) ||
+  const plannedRuntime = plan.hermes.runtimeEntries || [], admittedRuntime = hermes.runtimeEntries || [];
+  if (!isDeepStrictEqual(plan.selected.hermes, hermesSelection) ||
       !Array.isArray(plannedRuntime) || !Array.isArray(admittedRuntime) || !isDeepStrictEqual(plannedRuntime, admittedRuntime)) {
     throw new Error("Hermes support plan differs from the selected controller handoff layout");
   }
@@ -74,8 +69,8 @@ function exportLocalWindowsSupport(support, options) {
   };
   for (const [ file, sha ] of Object.entries(io.artifacts || {}).map(([ relative, sha ]) => [ path.join(io.root, ...relative.split("/")), sha ])) { admitFile(file, sha); }
   for (const [ file, sha ] of Object.entries(ssl.files || {})) { admitFile(file, sha); }
-  const artifactTails = /** @type {Record<string, string>} */ ({ compiler: "build/bin/shermes.exe", context: "build/external/boost/boost_1_86_0/libs/context/boost_context.lib",
-    jsi: "build/jsi/jsi.lib", public: "build/public/hermes/Public/hermesPublic.lib", runtime: "build/lib/hermesvmlean_a.lib" });
+  const artifactTails = /** @type {Record<string,string>} */ ({ ...hermesLibraries,
+    compiler: "build/bin/shermes.exe", public: "build/public/hermes/Public/hermesPublic.lib" });
   for (const [ name, row ] of Object.entries(hermes.result.artifacts || {})) {
     const artifactPath = artifactTails[name];
     if (!artifactPath) { throw new Error("Hermes admission contains an unknown artifact: " + name); }
@@ -91,42 +86,15 @@ function exportLocalWindowsSupport(support, options) {
 
   fs.mkdirSync(roots.io, { mode: 0o700 }); fs.mkdirSync(roots.hermes, { mode: 0o700 });
   const ioLedger = /** @type {WindowsControllerFileLedger} */ ({ files: [], bytes: 0 }),
-    hermesLedger = /** @type {WindowsControllerFileLedger} */ ({ files: [], bytes: 0 });
-  /** @param {string} source @param {string} target @param {string} relative @param {WindowsControllerFileLedger} ledger */
-  const copy = (source, target, relative, ledger) => copyWindowsControllerPath(source, target, relative, ledger);
-  for (const [ relative, sha ] of Object.entries(io.artifacts).sort(([ a ], [ b ]) => a < b ? -1 : a > b ? 1 : 0)) {
-    if ((!relative.startsWith("include/") && !relative.startsWith("lib/")) || relative.includes("\\") || relative.split("/").some(part => !part || part === "." || part === "..")) {
-      throw new Error("I/O SDK admission contains a non-selected handoff path");
-    }
-    copy(path.join(io.root, ...relative.split("/")), path.join(roots.io, "io-sdk", ...relative.split("/")), "io-sdk/" + relative, ioLedger);
-    if (fileHash(path.join(roots.io, "io-sdk", ...relative.split("/"))) !== sha) { throw new Error("Copied I/O artifact differs from its admission"); }
-  }
-  copy(io.receipt, path.join(roots.io, "io-sdk/result.json"), "io-sdk/result.json", ioLedger);
+    hermesLedger = /** @type {WindowsControllerFileLedger} */ ({ files: [], bytes: 0 }),
+    { ioFetch, opensslFetch, hermesFetch, hermesRoots } = options.sourceReceipts;
+  copyIo(roots.io, io, ssl, ioFetch, opensslFetch, ioLedger);
   const sslReceipt = readBuildJson(ssl.receipt), config = plan.openssl.config,
     toolsRecord = { version: config.version, jobs: config.jobs, tools: config.tools }, toolsBytes = JSON.stringify(toolsRecord),
-    toolsSha256 = createHash("sha256").update(toolsBytes).digest("hex");
+    toolsSha256 = sha256Text(toolsBytes);
   if (sslReceipt.config?.sha256 !== toolsSha256) { throw new Error("OpenSSL descriptor does not match its unchanged producer receipt"); }
-  const sslMembers = Object.keys(ssl.artifacts || {}).filter(name => name.startsWith("include/") || name === "lib/libcrypto.lib" || name === "lib/libssl.lib").sort();
-  if (!sslMembers.includes("lib/libcrypto.lib") || !sslMembers.includes("lib/libssl.lib") ||
-      Object.keys(ssl.artifacts).some(name => !name.startsWith("include/") && ![ "bin/openssl.exe", "lib/libcrypto.lib", "lib/libssl.lib" ].includes(name))) {
-    throw new Error("OpenSSL admission omits a selected library or contains an unexpected artifact");
-  }
-  for (const relative of sslMembers) {
-    copy(path.join(ssl.root, ...relative.split("/")), path.join(roots.io, "openssl-sdk", ...relative.split("/")), "openssl-sdk/" + relative, ioLedger);
-  }
-  copy(path.join(ssl.root, "source/LICENSE.txt"), path.join(roots.io, "openssl-sdk/source/LICENSE.txt"), "openssl-sdk/source/LICENSE.txt", ioLedger);
-  copy(ssl.receipt, path.join(roots.io, "openssl-sdk/result.json"), "openssl-sdk/result.json", ioLedger);
   fs.writeFileSync(path.join(roots.io, "openssl-sdk/producer-tools.json"), toolsBytes, { flag: "wx", mode: 0o600 });
-  copy(options.sourceReceipts.ioFetch, path.join(roots.io, "provenance/io-fetch.json"), "provenance/io-fetch.json", ioLedger);
-  copy(options.sourceReceipts.opensslFetch, path.join(roots.io, "provenance/openssl-fetch.json"), "provenance/openssl-fetch.json", ioLedger);
-
-  for (const relative of hermesSelected) {
-    copy(path.join(plan.hermes.output, ...relative.split("/")), path.join(roots.hermes, "hermes", ...relative.split("/")), "hermes/" + relative, hermesLedger);
-  }
-  copy(hermes.before, path.join(roots.hermes, "hermes/before.json"), "hermes/before.json", hermesLedger);
-  copy(hermes.receipt, path.join(roots.hermes, "hermes/result.json"), "hermes/result.json", hermesLedger);
-  copy(options.sourceReceipts.hermesFetch, path.join(roots.hermes, "provenance/hermes-fetch.json"), "provenance/hermes-fetch.json", hermesLedger);
-  copy(options.sourceReceipts.hermesRoots, path.join(roots.hermes, "provenance/hermes-roots.json"), "provenance/hermes-roots.json", hermesLedger);
+  copyHermes(roots.hermes, plan.hermes.output, hermesFetch, hermesRoots, hermesLedger);
   let intelRuntime;
   if (hermes.runtimeEntries?.length) {
     const runtime = copyWindowsControllerIntelRuntime(plan.tools.hermes.cc, roots.hermes, hermesLedger),
@@ -137,57 +105,28 @@ function exportLocalWindowsSupport(support, options) {
     intelRuntime = runtime.record;
   }
 
-  const ioResult = finish("io", roots.io, options.localBuildId, [ "scripts/build-native-io.js", "scripts/build-native-openssl.js" ],
-      [ "provenance/io-fetch.json", "provenance/openssl-fetch.json" ], ioLedger, {}),
-    hermesResult = finish("hermes", roots.hermes, options.localBuildId, [ "scripts/build-native-hermes.js" ],
-      [ "provenance/hermes-fetch.json", "provenance/hermes-roots.json" ], hermesLedger, { intelRuntime });
+  const ioResult = finish("io", roots.io, options.localBuildId, ioLedger),
+    hermesResult = finish("hermes", roots.hermes, options.localBuildId, hermesLedger, intelRuntime);
   for (const [ file, sha ] of unchanged) { if (fileHash(file) !== sha) { throw new Error("Original support/source receipt changed during export: " + file); } }
   return { localBuildId: options.localBuildId, io: ioResult, hermes: hermesResult };
 }
 
-/** @param {"io"|"hermes"} kind @param {string} root @param {string} localBuildId @param {string[]} scripts
- * @param {string[]} sourceFiles @param {{files:Array<{path:string,bytes:number,sha256:string}>,bytes:number}} ledger @param {Record<string,any>} extra */
-function finish(kind, root, localBuildId, scripts, sourceFiles, ledger, extra) {
-  const firstSource = sourceFiles[0], secondSource = sourceFiles[1];
-  if (typeof firstSource !== "string" || typeof secondSource !== "string") { throw new Error("Windows export needs both original role source receipts"); }
-  const packageState = windowsControllerPackageInventory(root, "native-windows-controller-" + kind), producers = kind === "io" ? [
-      { script: scripts[0], receipt: "io-sdk/result.json", receiptSha256: fileHash(path.join(root, "io-sdk/result.json")) },
-      { script: scripts[1], receipt: "openssl-sdk/result.json", receiptSha256: fileHash(path.join(root, "openssl-sdk/result.json")) },
-    ] : [{ script: scripts[0], receipt: "hermes/result.json", receiptSha256: fileHash(path.join(root, "hermes/result.json")),
-      plan: "hermes/before.json", planSha256: fileHash(path.join(root, "hermes/before.json")) }],
-    sourceReceipts = kind === "io" ? [
-      { file: firstSource, sha256: fileHash(path.join(root, ...firstSource.split("/"))), archives: { libuv: ioPins.libuv.sha256, zlib: ioPins.zlib.sha256 }},
-      { file: secondSource, sha256: fileHash(path.join(root, ...secondSource.split("/"))), archives: { openssl: opensslPin.sha256 }},
-    ] : [{ file: firstSource, sha256: fileHash(path.join(root, ...firstSource.split("/"))), rootsFile: secondSource,
-      rootsSha256: fileHash(path.join(root, ...secondSource.split("/"))), revision: hermesPins.revision }],
-    scope = kind === "io" ? "Selected Windows libuv/zlib and OpenSSL headers/static archives plus unchanged producer and source receipts; no full-SDK or application qualification." :
-      "Selected Windows Hermes headers/config/static libraries" + (extra["intelRuntime"] ? " and pinned Intel 2026.2 static runtime/license files" : "") +
-        " plus unchanged producer/source receipts; no AOT compiler or full-SDK re-admission.",
-    omitted = kind === "io" ? [ "OpenSSL source/build trees", "openssl.exe", "compiler/build tools", "DLLs" ] :
-      [ "Hermes Git/build trees", "shermes.exe", "hermesPublic.lib", "compiler/build tools", "DLLs" ],
-    handoff = { version: 1, format: "mom-windows-controller-support-handoff-v1", localBuildId, target: "win32", architecture: "x64", kind,
-      buildOnly: true, executed: false, publicationQualified: false, scope, producers, sourceReceipts, omitted,
-      ...(kind === "hermes" && extra["intelRuntime"] ? { intelRuntime: extra["intelRuntime"] } : {}), files: packageState.files };
+/** @param {"io"|"hermes"} kind @param {string} root @param {string} localBuildId
+ * @param {WindowsControllerFileLedger} ledger @param {unknown} [runtime] */
+function finish(kind, root, localBuildId, ledger, runtime) {
+  const hash = (/** @type {string} */ file) => fileHash(path.join(root, file)),
+    packageState = windowsControllerPackageInventory(root, "native-windows-controller-" + kind),
+    record = kind === "io" ? supportHandoff(kind, hash("io-sdk/result.json"), hash("openssl-sdk/result.json"),
+      hash("provenance/io-fetch.json"), hash("provenance/openssl-fetch.json")) :
+      supportHandoff(kind, hash("hermes/result.json"), hash("hermes/before.json"), hash("provenance/hermes-fetch.json"),
+        hash("provenance/hermes-roots.json"), runtime),
+    handoff = { ...record, localBuildId, files: packageState.files };
   if (ledger.bytes > (512 << 20) || packageState.bytes > (512 << 20)) { throw new Error("Windows selected support export exceeds its 512 MiB bound"); }
   fs.writeFileSync(path.join(root, "handoff.json"), JSON.stringify(handoff, null, 2) + "\n",
     { flag: "wx", mode: 0o600 });
   const handoffSha256 = fileHash(path.join(root, "handoff.json")), admitted = windowsLocalControllerHandoffInputs(root, { kind, localBuildId, handoffSha256 });
   return { root, handoff: path.join(root, "handoff.json"), handoffSha256, files: packageState.files.length, bytes: packageState.bytes, admitted };
 }
-
-/** @param {unknown} value @param {string[]} keys @param {string} label */
-function exactRecord(value, keys, label) {
-  if (!value || typeof value !== "object" || Array.isArray(value) || !isDeepStrictEqual(Object.keys(value).sort(), [ ...keys ].sort())) {
-    throw new Error(label + " has unknown or missing fields");
-  }
-  return /** @type {Record<string, any>} */ (value);
-}
-
-/** @param {unknown} value */
-function isHash(value) { return typeof value === "string" && /^[a-f0-9]{64}$/.test(value); }
-
-/** @param {unknown} value */
-function isLocalBuildId(value) { return typeof value === "string" && uuid.test(value); }
 
 /** @param {unknown} value @param {string[]} keys @param {string} label */
 function exactHashes(value, keys, label) {
@@ -294,8 +233,7 @@ function joinCurrentHandoffs(current, sourceReceipts, receiptHashes, selected) {
   }
   admitSelectedFile(expectedIo, "io-sdk/result.json", io.receipt, io.receiptSha256, "Windows I/O receipt");
   const sslConfig = { version: plan.openssl.config.version, jobs: plan.openssl.config.jobs, tools: plan.openssl.config.tools },
-    toolsBytes = JSON.stringify(sslConfig), toolsSha256 = createHash("sha256").update(toolsBytes).digest("hex"), sslMembers = Object.keys(ssl.artifacts)
-      .filter(name => name.startsWith("include/") || name === "lib/libcrypto.lib" || name === "lib/libssl.lib").sort();
+    toolsSha256 = sha256Text(JSON.stringify(sslConfig)), sslMembers = sslSelection(ssl.artifacts);
   for (const relative of sslMembers) {
     admitSelectedFile(expectedIo, "openssl-sdk/" + relative, path.join(plan.openssl.output, ...relative.split("/")), ssl.artifacts[relative], "Windows OpenSSL artifact");
   }
@@ -311,8 +249,7 @@ function joinCurrentHandoffs(current, sourceReceipts, receiptHashes, selected) {
   for (const [ relative, sha256 ] of sourceSelection) {
     admitSelectedFile(expectedHermes, "hermes/source/" + relative, path.join(plan.hermes.output, "source", ...relative.split("/")), sha256, "Windows Hermes source");
   }
-  const artifactTails = { runtime: "build/lib/hermesvmlean_a.lib", jsi: "build/jsi/jsi.lib", context: "build/external/boost/boost_1_86_0/libs/context/boost_context.lib" };
-  for (const [ name, tail ] of Object.entries(artifactTails)) {
+  for (const [ name, tail ] of Object.entries(hermesLibraries)) {
     const artifact = result.artifacts[name];
     admitSelectedFile(expectedHermes, "hermes/" + tail, path.join(plan.hermes.output, ...tail.split("/")), artifact?.sha256, "Windows Hermes " + name + " archive");
   }
@@ -333,11 +270,10 @@ function joinCurrentHandoffs(current, sourceReceipts, receiptHashes, selected) {
 
 /** @typedef {{version:number,planKeys:{io:string,openssl:string,hermes:string},sourceReceiptHashes:{hermesFetch:string,hermesRoots:string,ioFetch:string,opensslFetch:string},exportRecipeSha256:string}} WindowsExportIdentity */
 /** @param {WindowsExportIdentity} identity */
-function generationKey(identity) { return createHash("sha256").update(JSON.stringify(identity)).digest("hex"); }
+function generationKey(identity) { return sha256Text(JSON.stringify(identity)); }
 
 /** A historical generation is only a retirement candidate, not current-source proof.
- * Read its sealed identity without applying today's recipes to yesterday's payload.
- * @param {string} root */
+ * Read its sealed identity without applying today's recipes to yesterday's payload. @param {string} root */
 function generationRecord(root) {
   canonicalDirectory(root, "Windows support export generation");
   verifyBuildDirectoryEntries(root, [ "commit.json", "hermes", "io" ], "Windows support export generation");
@@ -359,8 +295,7 @@ function generationRecord(root) {
 }
 
 /** @param {string} root @param {string|undefined} localBuildId @param {{io:string,hermes:string}|undefined} handoffSha256
- * @param {WindowsExportIdentity|undefined} identity
- * @param {typeof windowsLocalControllerHandoffInputs} readHandoff */
+ * @param {WindowsExportIdentity|undefined} identity @param {typeof windowsLocalControllerHandoffInputs} readHandoff */
 function admitGeneration(root, localBuildId, handoffSha256, identity, readHandoff = windowsLocalControllerHandoffInputs) {
   const { record, checkedIdentity, pins, sourceReceiptHashes } = generationRecord(root);
   if (identity !== undefined && !isDeepStrictEqual(checkedIdentity, identity) || localBuildId !== undefined && record.localBuildId !== localBuildId ||
@@ -425,54 +360,57 @@ function exportOrAdmitLocalWindowsSupport(support, options, dependencies = {}) {
   const receipts = /** @type {Record<string,string>} */ (options.sourceReceipts), current = admitCurrentSupport(support, receipts, dependencies),
     receiptHashes = /** @type {WindowsExportIdentity["sourceReceiptHashes"]} */ (Object.fromEntries(sourceReceiptKeys.map(name => [ name, fileHash(receipts[name] || "") ]))),
     planKeys = /** @type {WindowsExportIdentity["planKeys"]} */ (Object.fromEntries([ "io", "openssl", "hermes" ].map(name => [ name, current.plan[/** @type {"io"|"openssl"|"hermes"} */ (name)].key ]))),
-    exportRecipeSha256 = createHash("sha256").update(JSON.stringify(sourceInputs(repo, [], exportRecipeFiles))).digest("hex"),
+    exportRecipeSha256 = sha256Text(JSON.stringify(sourceInputs(repo, [], exportRecipeFiles))),
     identity = /** @type {WindowsExportIdentity} */ ({ version: 1, planKeys, sourceReceiptHashes: receiptHashes, exportRecipeSha256 }), key = generationKey(identity),
     readHandoff = dependencies.readHandoff || windowsLocalControllerHandoffInputs,
     generations = admitExportWorkspace(options.workspace, support, receipts), existing = generations.find(row => row.generationKey === key);
-  if (existing) {
-    const generationRoot = path.join(options.workspace, key), checked = admitGeneration(generationRoot, undefined, undefined, identity, readHandoff),
-      result = { localBuildId: checked.record.localBuildId,
-        io: handoffResult(path.join(generationRoot, "io"), checked.record["handoffSha256"]["io"], checked.io),
-        hermes: handoffResult(path.join(generationRoot, "hermes"), checked.record["handoffSha256"]["hermes"], checked.hermes) };
-    joinCurrentHandoffs(current, receipts, receiptHashes, result);
-    const latest = admitCurrentSupport(support, receipts, dependencies), latestChecked = admitGeneration(generationRoot, undefined, undefined, identity, readHandoff),
-      latestResult = { localBuildId: latestChecked.record.localBuildId,
-        io: handoffResult(path.join(generationRoot, "io"), latestChecked.record["handoffSha256"]["io"], latestChecked.io),
-        hermes: handoffResult(path.join(generationRoot, "hermes"), latestChecked.record["handoffSha256"]["hermes"], latestChecked.hermes) };
-    if (!isDeepStrictEqual(current.plan, latest.plan)) { throw new Error("Original Windows support plan changed during warm handoff admission"); }
-    joinCurrentHandoffs(latest, receipts, receiptHashes, latestResult);
-    assertSourceReceiptsUnchanged(receipts, receiptHashes, "warm export admission");
-    return { ...latestResult, generationKey: key, reused: true, retirementCandidates: retireGenerations(options.workspace, generations, key) };
-  }
+  const generationRoot = path.join(options.workspace, key), roots = { io: path.join(generationRoot, "io"),
+    hermes: path.join(generationRoot, "hermes") };
+  /** @type {string|undefined} */ let id;
+  /** @type {{io:string,hermes:string}|undefined} */ let pins;
 
-  if (generations.length >= maxExportGenerations) { throw new Error("Windows support export cache reached its generation bound; preserve it for inspection"); }
-
-  const id = (dependencies.id || randomUUID)();
-  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(id)) {
-    throw new Error("Windows support export needs a UUIDv4 local build identity");
+  // Reopen both committed handoffs after the producer checks, on cold and warm paths alike.
+  const reopen = () => {
+    const checked = admitGeneration(generationRoot, id, pins, identity, readHandoff),
+      { localBuildId, handoffSha256 } = checked.record;
+    return { localBuildId, io: handoffResult(roots.io, handoffSha256.io, checked.io),
+      hermes: handoffResult(roots.hermes, handoffSha256.hermes, checked.hermes) };
+  };
+  if (existing) { joinCurrentHandoffs(current, receipts, receiptHashes, reopen()); } else {
+    if (generations.length >= maxExportGenerations) {
+      throw new Error("Windows support export cache reached its generation bound; preserve it for inspection");
+    }
+    id = (dependencies.id || randomUUID)();
+    if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(id)) {
+      throw new Error("Windows support export needs a UUIDv4 local build identity");
+    }
+    fs.mkdirSync(generationRoot, { mode: 0o700 });
+    const publish = dependencies.export || exportLocalWindowsSupport,
+      result = publish(support, { localBuildId: id, roots, sourceReceipts: receipts });
+    if (result.localBuildId !== id || result.io?.root !== roots.io || result.hermes?.root !== roots.hermes) {
+      throw new Error("Windows support exporter returned unexpected generation roots or identity");
+    }
+    const after = admitCurrentSupport(support, receipts, dependencies);
+    if (!isDeepStrictEqual(current.plan, after.plan)) {
+      throw new Error("Original Windows support plan changed during handoff export");
+    }
+    pins = { io: result.io.handoffSha256, hermes: result.hermes.handoffSha256 };
+    joinCurrentHandoffs(after, receipts, receiptHashes, {
+      io: handoffResult(roots.io, pins.io, result.io.admitted),
+      hermes: handoffResult(roots.hermes, pins.hermes, result.hermes.admitted) });
+    assertSourceReceiptsUnchanged(receipts, receiptHashes, "handoff export");
+    const record = { ...identity, generationKey: key, localBuildId: id, handoffSha256: pins };
+    writeJsonExclusive(path.join(generationRoot, "commit.json"), record, 0o600);
   }
-  const generationRoot = path.join(options.workspace, key);
-  fs.mkdirSync(generationRoot, { mode: 0o700 });
-  const roots = { io: path.join(generationRoot, "io"), hermes: path.join(generationRoot, "hermes") },
-    exported = (dependencies.export || exportLocalWindowsSupport)(support, { localBuildId: id, roots, sourceReceipts: receipts });
-  if (exported.localBuildId !== id || exported.io?.root !== roots.io || exported.hermes?.root !== roots.hermes) {
-    throw new Error("Windows support exporter returned unexpected generation roots or identity");
+  const latest = admitCurrentSupport(support, receipts, dependencies), result = reopen();
+  if (!isDeepStrictEqual(current.plan, latest.plan)) {
+    const phase = existing ? "warm handoff admission" : "handoff commit";
+    throw new Error("Original Windows support plan changed during " + phase);
   }
-  const after = admitCurrentSupport(support, receipts, dependencies), result = { localBuildId: id,
-    io: handoffResult(roots.io, exported.io.handoffSha256, exported.io.admitted),
-    hermes: handoffResult(roots.hermes, exported.hermes.handoffSha256, exported.hermes.admitted) };
-  if (!isDeepStrictEqual(current.plan, after.plan)) { throw new Error("Original Windows support plan changed during handoff export"); }
-  joinCurrentHandoffs(after, receipts, receiptHashes, result);
-  assertSourceReceiptsUnchanged(receipts, receiptHashes, "handoff export");
-  const pins = { io: result.io.handoffSha256, hermes: result.hermes.handoffSha256 }, record = { ...identity, generationKey: key, localBuildId: id, handoffSha256: pins };
-  fs.writeFileSync(path.join(generationRoot, "commit.json"), JSON.stringify(record, null, 2) + "\n", { flag: "wx", mode: 0o600 });
-  const latest = admitCurrentSupport(support, receipts, dependencies), latestChecked = admitGeneration(generationRoot, id, pins, identity, readHandoff),
-    latestResult = { localBuildId: id,
-      io: handoffResult(roots.io, pins.io, latestChecked.io), hermes: handoffResult(roots.hermes, pins.hermes, latestChecked.hermes) };
-  if (!isDeepStrictEqual(current.plan, latest.plan)) { throw new Error("Original Windows support plan changed during handoff commit"); }
-  joinCurrentHandoffs(latest, receipts, receiptHashes, latestResult);
-  assertSourceReceiptsUnchanged(receipts, receiptHashes, "handoff commit");
-  return { ...latestResult, generationKey: key, reused: false, retirementCandidates: retireGenerations(options.workspace, generations, key) };
+  joinCurrentHandoffs(latest, receipts, receiptHashes, result);
+  assertSourceReceiptsUnchanged(receipts, receiptHashes, existing ? "warm export admission" : "handoff commit");
+  return { ...result, generationKey: key, reused: Boolean(existing),
+    retirementCandidates: retireGenerations(options.workspace, generations, key) };
 }
 
 /** Delete every admitted generation except the current one and return the deleted rows. Only the

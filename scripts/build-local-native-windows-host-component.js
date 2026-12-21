@@ -1,5 +1,7 @@
 "use strict";
 
+const { checkoutHiprtc, hiprtcEnvironment, hiprtcConfig, cudartArgs } = require("./native-windows-recipes");
+
 // Build or re-admit the original static Windows host component from local WSL inputs.
 // All CMake, compiler, archive and provenance rules remain in the public producers.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process"),
@@ -13,23 +15,15 @@ const local = require("./build-local-native-sdk"), localRocm = require("./build-
   windowsResources = require("./build-native-windows-comgr-sdk"), windowsHiprtc = require("./build-native-windows-hiprtc-sdk"),
   windowsAcpp = require("./build-native-windows-acpp-sdk"), windowsCudart = require("./prepare-native-cudart-windows"),
   windowsAmdhip = require("./prepare-native-amdhip-windows"), hostComponent = require("./native-windows-host-component");
-const { hasExactBuildFields, requireBuildFields, verifyBuildDirectoryEntries, canonicalBuildDirectory, verifyStableBuildJson, fileHash, readBuildJson } = require("./build-source-inputs");
+const { validHostSdkPins } = require("./native-windows-recipes-llvm");
+const { requireBuildFields, verifyBuildDirectoryEntries, canonicalBuildDirectory, regularFile,
+  verifyStableBuildJson, fileHash, readBuildJson, isSha256 } = require("./build-source-inputs");
 const repo = fs.realpathSync(path.resolve(__dirname, "..")),
-  localId = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i,
-  digest = /^[a-f0-9]{64}$/;
+  localId = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 
 /** @param {unknown} value @returns {value is string} */
 function absolute(value) {
   return typeof value === "string" && path.isAbsolute(value) && path.resolve(value) === value && !/[\r\n\0]/.test(value);
-}
-
-/** @param {string} file @param {string} label */
-function regularFile(file, label) {
-  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (!stat?.isFile() || stat.isSymbolicLink() || fs.realpathSync(file) !== file) {
-    throw new Error(label + " is missing or not a canonical regular file: " + file);
-  }
-  return stat;
 }
 
 /** Stable paths under the marked workspace; original producer receipts are the only build registry.
@@ -73,41 +67,32 @@ function writeJsonOnce(file, value) {
  * @param {string} source @param {string} output @param {string} git @param {NodeJS.ProcessEnv} env
  * @param {(command:string,args:string[],options:Record<string,unknown>)=>any} execute */
 function prepareLocalHiprtcSource(source, output, git, env, execute = spawnSync) {
-  const revision = windowsHiprtc.clrRevision;
   if (!absolute(source) || !absolute(output) || !absolute(git) || fs.lstatSync(output, { throwIfNoEntry: false })) {
     throw new Error("Local HIPRTC checkout requires the pinned bare CLR source and a new output path");
   }
-  /** @param {string[]} args @param {string} label */
-  const run = (args, label) => {
+  checkoutHiprtc(source, output, windowsHiprtc.clrRevision, localGit(git, env, execute));
+  return output;
+}
+
+/** @param {string} git @param {NodeJS.ProcessEnv} env
+ * @param {(command:string,args:string[],options:Record<string,unknown>)=>any} execute */
+function localGit(git, env, execute) {
+  /** @param {string[]} args @param {string} [label] */
+  return (args, label = "pinned source check") => {
     const result = execute(git, args, { cwd: repo, env, encoding: "utf8", timeout: 120000, maxBuffer: 4 << 20 });
     if (result.error || result.signal || result.status !== 0 || typeof result.stdout !== "string") {
       throw new Error("Local HIPRTC " + label + " failed", { cause: result.error });
     }
     return result.stdout.trim();
   };
-  if (run([ "-C", source, "rev-parse", "--verify", revision + "^{commit}" ], "source pin") !== revision) {
-    throw new Error("Local ROCm CLR bare source does not contain the pinned HIPRTC commit");
-  }
-  run([ "clone", "--shared", "--no-checkout", "--", source, output ], "source clone");
-  run([ "-C", output, "checkout", "--detach", revision ], "source checkout");
-  verifyLocalHiprtcSource(output, git, env, execute);
-  return output;
 }
 
 /** @param {string} source @param {string} git @param {NodeJS.ProcessEnv} env
  * @param {(command:string,args:string[],options:Record<string,unknown>)=>any} execute */
 function verifyLocalHiprtcSource(source, git, env, execute = spawnSync) {
-  const revision = windowsHiprtc.clrRevision;
+  const revision = windowsHiprtc.clrRevision, run = localGit(git, env, execute);
   if (!absolute(source) || !absolute(git)) { throw new Error("Local HIPRTC source paths must be canonical and absolute"); }
   canonicalBuildDirectory(source, "Local HIPRTC source checkout");
-  /** @param {string[]} args */
-  const run = args => {
-    const result = execute(git, args, { cwd: repo, env, encoding: "utf8", timeout: 120000, maxBuffer: 4 << 20 });
-    if (result.error || result.signal || result.status !== 0 || typeof result.stdout !== "string") {
-      throw new Error("Local HIPRTC pinned source check failed", { cause: result.error });
-    }
-    return result.stdout.trim();
-  };
   if (run([ "-C", source, "rev-parse", "HEAD" ]) !== revision || run([ "-C", source, "diff", "--quiet", "HEAD", "--", "hipamd", "rocclr" ]) !== "" ||
       run([ "-C", source, "status", "--porcelain=v1", "--untracked-files=all", "--", "hipamd", "rocclr" ]) !== "") {
     throw new Error("Local HIPRTC source checkout is changed or not the original pinned CLR revision");
@@ -119,12 +104,11 @@ function verifyLocalHiprtcSource(source, git, env, execute = spawnSync) {
  * @param {(command:string,args:string[],options:Record<string,unknown>)=>any} [execute] */
 function downloadWindowsCudart(output, catalog, execute = spawnSync) {
   if (!absolute(output) || !catalog?.archive || !Number.isSafeInteger(catalog.archive.bytes) || catalog.archive.bytes < 1 ||
-      !digest.test(catalog.archive.sha256 || "") || !/^https:\/\//.test(catalog.archive.url || "")) {
+      !isSha256(catalog.archive.sha256 || "") || !/^https:\/\//.test(catalog.archive.url || "")) {
     throw new Error("Pinned Windows CUDA Runtime download descriptor is invalid");
   }
-  const result = execute("/usr/bin/curl", [ "--fail", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https",
-    "--max-redirs", "5", "--retry", "3", "--connect-timeout", "15", "--max-time", "300", "--max-filesize", String(catalog.archive.bytes),
-    "--output", output, catalog.archive.url ], { cwd: path.dirname(output), env: { PATH: "/usr/bin:/bin", LC_ALL: "C", LANG: "C" },
+  const result = execute("/usr/bin/curl", cudartArgs(catalog.archive, output, 300), {
+    cwd: path.dirname(output), env: { PATH: "/usr/bin:/bin", LC_ALL: "C", LANG: "C" },
     stdio: "inherit", timeout: 305000 });
   if (result.error || result.signal || result.status !== 0) { throw new Error("Pinned Windows CUDA Runtime download failed", { cause: result.error }); }
   regularFile(output, "Pinned Windows CUDA Runtime archive");
@@ -236,19 +220,16 @@ async function buildLocalNativeWindowsHostComponent(input, dependencies = {}) {
   const hostSdk = /** @type {typeof input.windowsHostSdk} */ (requireBuildFields(input.windowsHostSdk, [ "root", "pins" ], "Local Windows host-SDK input")),
     hermes = /** @type {typeof input.hermes} */ (requireBuildFields(input.hermes, [ "root", "localBuildId", "handoffSha256" ], "Local Windows Hermes input")),
     tools = /** @type {typeof input.tools} */ (requireBuildFields(input.tools, [ "cc", "cmake", "cxx", "git", "ninja", "systemdRun" ], "Local Windows host-component tools"));
-  if (!absolute(hostSdk.root) || !hostSdk.pins || !hasExactBuildFields(hostSdk.pins, [ "descriptorSha256", "filesSha256", "overlaySha256", "resultSha256" ]) ||
-      Object.values(hostSdk.pins).some(value => !digest.test(value || "")) || !absolute(hermes.root) || !localId.test(hermes.localBuildId || "") ||
-      !digest.test(hermes.handoffSha256 || "") || Object.values(tools).some(file => !absolute(file))) {
+  if (!absolute(hostSdk.root) || !validHostSdkPins(hostSdk.pins) ||
+      !absolute(hermes.root) || !localId.test(hermes.localBuildId) ||
+      !isSha256(hermes.handoffSha256) || !Object.values(tools).every(absolute)) {
     throw new Error("Local Windows host-component SDK, Hermes or tool identity is invalid");
   }
 
   const workspace = (dependencies.admitWorkspace || local.admitWorkspace)(input.workspace, repo),
-    jobs = local.localBuildJobs({ ...process.env, ...(dependencies.environment || {}) }),
-    environment = { ...process.env, ...(dependencies.environment || {}), MOM_AOT_BUILD_ONLY: "1", MOM_BUILD_JOBS: String(jobs) },
-    selectedTools = (dependencies.resolveTools || local.localTools)(environment);
-  if (workspace !== input.workspace || !isDeepStrictEqual(tools, selectedTools)) {
-    throw new Error("Local Windows host-component tools or workspace differ from their pinned selection");
-  }
+    mismatch = "Local Windows host-component tools or workspace differ from their pinned selection",
+    { jobs, environment } = localWindowsLlvm.localWindowsStage("host-component", tools, dependencies, mismatch);
+  if (workspace !== input.workspace) { throw new Error(mismatch); }
   const catalog = (dependencies.cudartCatalog || windowsCudart.windowsCudartCatalog)(),
     paths = localWindowsHostComponentPaths(workspace, catalog.archive.fileName), existing = checkManagedRoot(paths, true, catalog.archive.fileName),
     sdkAdmission = (dependencies.readWindowsHostSdk || windowsSdkReader.windowsHostSdkInputs)(hostSdk.root, hostSdk.pins),
@@ -276,14 +257,16 @@ async function buildLocalNativeWindowsHostComponent(input, dependencies = {}) {
     verifyDevice = dependencies.verifyDeviceResources || windowsResources.verifyWindowsDeviceResources,
     readCudart = dependencies.readCudart || windowsCudart.windowsCudartInputs,
     readAmdhip = dependencies.readAmdhip || windowsAmdhip.windowsAmdhipInputs,
-    cudartOutput = paths.cudart, amdhipOutput = paths.amdhip;
+    cudartOutput = paths.cudart, amdhipOutput = paths.amdhip,
+    hiprtc = hiprtcConfig(paths.hiprtcSource, llvmResult.descriptor, before.rocmState.hipIncludeRoot,
+      common.comgrResult, paths.resources, path.join(before.linux.sdk.path, "bin/llvm-ar"), paths.hiprtc),
+    { deviceReceipt: resourceReceipt, deviceInstall } = hiprtc;
 
   if (!existing) {
     fs.mkdirSync(paths.root, { mode: 0o700 }); fs.mkdirSync(paths.archives, { mode: 0o700 });
     writeJsonOnce(paths.resourcesConfig, resourcesConfig);
     (dependencies.buildResources || rocmResources.buildResources)(resourcesConfig, paths.resources, environment);
 
-    const resourceReceipt = path.join(paths.resources, "result.json"), deviceInstall = path.join(paths.resources, "install");
     verifyDevice(resourceReceipt, deviceInstall);
     (dependencies.configureComgr || windowsResources.configureWindowsComgrSdk)({ source: path.join(before.rocmContext.paths.source, "roots/rocmLlvm"),
       descriptorFile: llvmResult.descriptor, targetLlvm: llvmResult.output,
@@ -293,15 +276,11 @@ async function buildLocalNativeWindowsHostComponent(input, dependencies = {}) {
 
     const hiprtcSourcePrep = dependencies.prepareHiprtcSource || prepareLocalHiprtcSource,
       hiprtcSourceCheck = dependencies.verifyHiprtcSource || verifyLocalHiprtcSource,
-      gitEnv = { ...environment, GIT_ALLOW_PROTOCOL: "file", GIT_ATTR_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_CONFIG_NOSYSTEM: "1", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" };
+      gitEnv = hiprtcEnvironment(environment);
     hiprtcSourcePrep(before.rocmContext.paths.source + "/roots/clr", paths.hiprtcSource, tools.git, gitEnv, dependencies.executeGit || spawnSync);
     hiprtcSourceCheck(paths.hiprtcSource, tools.git, gitEnv, dependencies.executeGit || spawnSync);
-    const hiprtcConfig = { source: paths.hiprtcSource, descriptorFile: llvmResult.descriptor,
-      hipInclude: before.rocmState.hipIncludeRoot, comgrResult: path.join(paths.comgr, "result.json"),
-      deviceReceipt: resourceReceipt, deviceInstall, llvmAr: path.join(before.linux.sdk.path, "bin/llvm-ar"), output: paths.hiprtc };
-    writeJsonOnce(paths.hiprtcConfig, hiprtcConfig);
-    (dependencies.buildHiprtc || windowsHiprtc.buildNativeWindowsHiprtcSdk)(hiprtcConfig, environment);
+    writeJsonOnce(paths.hiprtcConfig, hiprtc);
+    (dependencies.buildHiprtc || windowsHiprtc.buildNativeWindowsHiprtcSdk)(hiprtc, environment);
 
     (dependencies.downloadCudart || downloadWindowsCudart)(paths.archive, catalog, dependencies.executeDownload || spawnSync);
     if (dependencies.prepareCudart) { dependencies.prepareCudart(paths.archive, cudartOutput); } else {
@@ -333,15 +312,13 @@ async function buildLocalNativeWindowsHostComponent(input, dependencies = {}) {
     (dependencies.exportComponent || hostComponent.exportWindowsHostComponent)({ ...common, output: paths.component }, environment);
   } else {
     verifyStableBuildJson(paths.resourcesConfig, resourcesConfig, "Windows ROCm resource config");
-    verifyStableBuildJson(paths.hiprtcConfig, { source: paths.hiprtcSource, descriptorFile: llvmResult.descriptor,
-      hipInclude: before.rocmState.hipIncludeRoot, comgrResult: path.join(paths.comgr, "result.json"),
-      deviceReceipt: path.join(paths.resources, "result.json"), deviceInstall: path.join(paths.resources, "install"),
-      llvmAr: path.join(before.linux.sdk.path, "bin/llvm-ar"), output: paths.hiprtc }, "Windows HIPRTC config");
-    const archiveStat = regularFile(paths.archive, "Pinned Windows CUDA Runtime archive");
+    verifyStableBuildJson(paths.hiprtcConfig, hiprtc, "Windows HIPRTC config");
+    regularFile(paths.archive, "Pinned Windows CUDA Runtime archive");
+    const archiveStat = fs.statSync(paths.archive);
     if (archiveStat.size !== catalog.archive.bytes || fileHash(paths.archive) !== catalog.archive.sha256) {
       throw new Error("Local Windows CUDA archive changed after its original pin; preserve it");
     }
-    const resource = verifyDevice(path.join(paths.resources, "result.json"), path.join(paths.resources, "install")),
+    const resource = verifyDevice(resourceReceipt, deviceInstall),
       cudart = readCudart(cudartOutput), amdhipInputs = readAmdhip(amdhipOutput), amdhipCatalog = (dependencies.amdhipCatalog || windowsAmdhip.windowsAmdhipCatalog)();
     if (cudart.cudartStatic !== path.join(cudartOutput, "runtime/cudart_static.lib") ||
         cudart.receipt?.source?.archivePath !== paths.archive || cudart.receipt?.source?.sha256 !== catalog.archive.sha256 ||
@@ -349,7 +326,7 @@ async function buildLocalNativeWindowsHostComponent(input, dependencies = {}) {
         !localId.test(amdhipInputs.receipt?.localBuildId || "")) {
       throw new Error("Local Windows CUDA/AMD runtime producer admission differs from the selected original inputs");
     }
-    if (resource.sha256 !== fileHash(path.join(paths.resources, "result.json"))) { throw new Error("Windows ROCm resource receipt changed during admission"); }
+    if (resource.sha256 !== fileHash(resourceReceipt)) { throw new Error("Windows ROCm resource receipt changed"); }
   }
 
   const after = admitWorkspaceInputs(workspace, tools, environment, dependencies),
@@ -361,8 +338,7 @@ async function buildLocalNativeWindowsHostComponent(input, dependencies = {}) {
       !sameWindowsLlvm(llvmResult, finalLlvm)) {
     throw new Error("Local Windows host-component inputs changed during production; preserve the output");
   }
-  const device = verifyDevice(path.join(paths.resources, "result.json"), path.join(paths.resources, "install")),
-    original = verifyProducers(common, environment);
+  const device = verifyDevice(resourceReceipt, deviceInstall), original = verifyProducers(common, environment);
   if (original.llvm.admission.generationId !== llvmResult.admission.admission.generationId) {
     throw new Error("Windows host component producers differ from the locally admitted LLVM generation");
   }
@@ -371,7 +347,7 @@ async function buildLocalNativeWindowsHostComponent(input, dependencies = {}) {
   checkManagedRoot(paths, false, catalog.archive.fileName);
   return { workspace, root: paths.root, componentRoot: paths.component, component, producers: original.provenance,
     windowsLlvm: { output: llvmResult.output, descriptor: llvmResult.descriptor, generationId: original.llvm.admission.generationId },
-    resources: { root: paths.resources, receipt: path.join(paths.resources, "result.json"), receiptSha256: device.sha256 },
+    resources: { root: paths.resources, receipt: resourceReceipt, receiptSha256: device.sha256 },
     comgr: { root: paths.comgr, result: common.comgrResult }, hiprtc: { source: paths.hiprtcSource, root: paths.hiprtc, result: common.hiprtcResult },
     acpp: { root: paths.acpp, result: common.acppResult }, cudart: readCudart(cudartOutput), amdhip64: readAmdhip(amdhipOutput),
     jobs, buildOnly: true, compiled: true, executed: false, publicationQualified: false, reused: existing };

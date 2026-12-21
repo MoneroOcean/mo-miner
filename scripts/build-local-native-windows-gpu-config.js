@@ -1,15 +1,16 @@
 "use strict";
 
+const { gpuProfileBuildOrder, acppGpuProfiles } = require("./native-gpu-profiles");
+
 // Local/WSL admission feeds the same Windows GPU recipes used by CI, without
 // manufacturing CI archives or run identities for workspace-owned producers.
-const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
-const local = require("./build-local-native-sdk");
-const { verifyLinuxLlvmAdmission } = require("./build-native-llvm-sdk");
-const { verifyPreparedSdkSources } = require("./prepare-native-sdk-sources");
-const { auditDpcppCudaInputs } = require("./native-dpcpp-cuda-inputs");
-const { windowsHostSdkInputs } = require("./native-windows-host-sdk-inputs");
-const images = require("./build-local-native-cuda-images");
-const acppSdk = require("./build-local-native-acpp-sdk"), { acppFrontendRows } = require("./native-linux-llvm-tools");
+const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util"),
+  local = require("./build-local-native-sdk"), { verifyLinuxLlvmAdmission } = require("./build-native-llvm-sdk"),
+  { verifyPreparedSdkSources } = require("./prepare-native-sdk-sources"),
+  { auditDpcppCudaInputs } = require("./native-dpcpp-cuda-inputs"),
+  { windowsHostSdkInputs } = require("./native-windows-host-sdk-inputs"),
+  images = require("./build-local-native-cuda-images"),
+  acppSdk = require("./build-local-native-acpp-sdk"), { acppFrontendRows } = require("./native-linux-llvm-tools");
 const { composeWindowsDpcppGpuConfig, composeWindowsAcppGpuConfig, resolveAcppFrontend } = require("./native-windows-gpu-config");
 const { hasExactBuildFields, fileHash, readBuildJsonSnapshot, buildFileInputs } = require("./build-source-inputs");
 const repo = fs.realpathSync(path.resolve(__dirname, ".."));
@@ -44,9 +45,8 @@ function localWindowsGpuTools(root, admission) {
  * readHost?:typeof windowsHostSdkInputs,auditImages?:typeof images.auditLocalCudaImages}} [dependencies] */
 function admitLocalWindowsDpcppGpuInputs(input, dependencies = {}) {
   (dependencies.verifyScope || local.verifyCurrentMemoryScope)();
-  if (process.platform !== "linux" || process.arch !== "x64" || !input ||
-      !hasExactBuildFields(input,
-        [ "tools", "windowsSdkPins", "windowsSdkRoot", "windowsSourceSha256", "workspace" ]) ||
+  if (process.platform !== "linux" || process.arch !== "x64" || !input || !hasExactBuildFields(input,
+    [ "tools", "windowsSdkPins", "windowsSdkRoot", "windowsSourceSha256", "workspace" ]) ||
       !/^[a-f0-9]{64}$/.test(input.windowsSourceSha256 || "")) {
     throw new Error("Local Windows DPC++ GPU inputs require Linux x64 and explicit workspace/source pins");
   }
@@ -119,14 +119,15 @@ function composeLocalWindowsGpuConfigs(input, dependencies = {}) {
   const admit = dependencies.admit || admitLocalWindowsGpuInputs, admitted = admit(input, dependencies),
     compose = dependencies.compose || composeWindowsDpcppGpuConfig, composeAcpp = dependencies.composeAcpp || composeWindowsAcppGpuConfig;
   const profiles = /** @type {Record<string,Pick<ReturnType<typeof composeWindowsDpcppGpuConfig>,"config"|"configBytes"|"configSha256">>} */
-    (Object.fromEntries([ "oneapi", "dpcpp", "dpcpp-opencl" ].map(profile => [ profile, compose(profile, {
-      compilerRoot: profile === "oneapi" ? admitted.compilerRoot : admitted.dpcppRoot,
-      sourceRoot: admitted.sourceRoot, dpcppRoot: admitted.dpcppRoot, dpcppManifest: admitted.dpcppManifest,
-      host: admitted.host, tools: admitted.tools,
-      ...(profile === "dpcpp" ? { cudaRoot: admitted.cudaRoot } : {}),
-      cudaImages: profile === "dpcpp" ? admitted.cudaImages : null,
-    }) ])));
-  for (const profile of /** @type {const} */ ([ "acpp-cuda", "acpp-hip" ])) {
+    (Object.fromEntries(gpuProfileBuildOrder.filter(name => !acppGpuProfiles.includes(name)).map(profile =>
+      [ profile, compose(profile, {
+        compilerRoot: profile === "oneapi" ? admitted.compilerRoot : admitted.dpcppRoot,
+        sourceRoot: admitted.sourceRoot, dpcppRoot: admitted.dpcppRoot, dpcppManifest: admitted.dpcppManifest,
+        host: admitted.host, tools: admitted.tools,...(profile === "dpcpp" ? { cudaRoot: admitted.cudaRoot } : {}),
+        cudaImages: profile === "dpcpp" ? admitted.cudaImages : null,
+      }) ])));
+  for (const profile of acppGpuProfiles) {
+    if (profile !== "acpp-cuda" && profile !== "acpp-hip") { throw new Error("Unsupported Windows ACPP profile"); }
     const built = composeAcpp(profile, { host: admitted.host, tools: admitted.tools, acpp: admitted.acpp, frontend: admitted.frontend,
       ...(profile === "acpp-hip" ? { hipInclude: admitted.hip.include } : {}),
       cuda: profile === "acpp-cuda" ? { sdk: admitted.cudaRoot, images: admitted.cudaImages.include } : null });

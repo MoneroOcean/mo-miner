@@ -1,17 +1,18 @@
 "use strict";
 
+const { record, boundedBytes } = require("./native-windows-recipes");
+
 // One locked WSL coordinator owns the release graph; Linux work follows MOM_BUILD_JOBS under its derived memory cap,
 // while native Windows interop stages remain outside the Linux cgroup and retain their jobs=2 policy.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process"),
-  { createHash, randomUUID } = require("node:crypto");
-const { prepareWindowsWslRelease, wslText } = require("./build-local-native-wsl");
-const { requireBuildFields, hasBuildDirectoryEntries } = require("./build-source-inputs");
-const repo = path.resolve(__dirname, ".."), nodeVersion = "v24.15.0", relayEnvironment = "ONEAPI_ROOT/w:MOM_NATIVE_PERL_ROOT/w",
-  uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+  { createHash, randomUUID } = require("node:crypto"),
+  { prepareWindowsWslRelease, wslText } = require("./build-local-native-wsl"),
+  { requireBuildFields, hasBuildDirectoryEntries, isUuid } = require("./build-source-inputs");
+const repo = path.resolve(__dirname, ".."), nodeVersion = "v24.15.0",
+  relayEnvironment = "ONEAPI_ROOT/w:MOM_NATIVE_PERL_ROOT/w",
+  wslFields = /** @type {const} */ ([ "checkout", "checkoutWindows", "powershellWindows", "supportWorkspace",
+    "exportWorkspace", "bridgeRunWindows" ]);
 /** @typedef {(command:string,args:string[],options:import("node:child_process").SpawnSyncOptions)=>{status:number|null,error?:Error,signal?:NodeJS.Signals|null,stdout?:Buffer|string}} LocalSpawn */
-
-/** @param {unknown} value @returns {value is Record<string, any>} */
-function record(value) { return Boolean(value && typeof value === "object" && !Array.isArray(value)); }
 
 /** @param {string} value */
 function validWindowsPath(value) {
@@ -64,8 +65,7 @@ function validateWindowsNativeRoots(input) {
 /** Create only these named native cache directories; never replace a link or unknown file. @param {ReturnType<typeof localWindowsReleaseRoots>} roots */
 /** @param {ReturnType<typeof localWindowsReleaseRoots>} roots @param {{fs?:Pick<typeof fs,"lstatSync"|"mkdirSync"|"realpathSync">}} [dependencies] */
 function ensureNativeWindowsReleaseRoots(roots, dependencies = {}) {
-  const io = dependencies.fs || fs;
-  const appData = path.win32.dirname(path.win32.dirname(path.win32.dirname(roots.root)));
+  const io = dependencies.fs || fs, appData = path.win32.dirname(path.win32.dirname(path.win32.dirname(roots.root)));
   const directories = [ path.win32.join(appData, "MoM"), path.win32.join(appData, "MoM", "native-wsl-windows"), roots.root,
     roots.bridge ];
   for (const directory of directories) {
@@ -91,8 +91,7 @@ function runChecked(executable, args, spawn, environment, label) {
 /** Fixed preflight body, also exposed for real PowerShell parser checks without running SDK tools. */
 function windowsPreflightSource() {
   const source = [ "$ErrorActionPreference = 'Stop'", "$utf8 = [System.Text.UTF8Encoding]::new($false)",
-    "[Console]::OutputEncoding = $utf8", ". $env:MOM_NATIVE_WINDOWS_TOOLS_SCRIPT",
-    "[void](Get-MomNativeBuildNode)",
+    "[Console]::OutputEncoding = $utf8", ". $env:MOM_NATIVE_WINDOWS_TOOLS_SCRIPT", "[void](Get-MomNativeBuildNode)",
     "$io = Get-MomNativeWindowsBuildTools -Role io",
     "$compilerBin = Split-Path -Parent $io.cc; $compilerVersion = Split-Path -Parent $compilerBin",
     "$compilerRoot = Split-Path -Parent $compilerVersion; $oneApiRoot = Split-Path -Parent $compilerRoot",
@@ -140,7 +139,7 @@ function windowsToolPreflight(environment, spawn = spawnSync) {
 
 /** Open only a fresh UUID child of the owned bridge directory. @param {string} bridge @param {string} id */
 function createBridgeRun(bridge, id) {
-  if (!uuid.test(id || "")) { throw new Error("Windows bridge run needs a UUID"); }
+  if (!isUuid(id)) { throw new Error("Windows bridge run needs a UUID"); }
   if (fs.readdirSync(bridge).length !== 0) { throw new Error("Inspect the preserved Windows bridge run before retrying: " + bridge); }
   const root = path.win32.join(bridge, "run-" + id);
   if (fs.lstatSync(root, { throwIfNoEntry: false })) { throw new Error("Windows bridge run already exists; preserve it: " + root); }
@@ -241,40 +240,10 @@ function wslPathToWindows(posixPath, spawn = spawnSync) {
 
 /** Read a bridge file after requiring a bounded, canonical regular-file snapshot. @param {string} file @param {number} maximum */
 function readBoundedJson(file, maximum) {
-  const before = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
-  if (!before?.isFile() || before.isSymbolicLink() || before.nlink !== 1n || before.size < 1n || before.size > BigInt(maximum) || fs.realpathSync(file) !== file) {
-    throw new Error("Windows bridge JSON is missing, aliased or unbounded: " + file);
+  const bytes = boundedBytes(file, maximum, "Windows bridge JSON");
+  try { return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); } catch (error) {
+    throw new Error("Windows bridge JSON is not valid UTF-8: " + file, { cause: error });
   }
-  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK), chunk = Buffer.alloc(maximum + 1);
-  try {
-    const opened = fs.fstatSync(fd, { bigint: true });
-    if (!sameBigSnapshot(before, opened)) { throw new Error("Windows bridge JSON changed while opening: " + file); }
-    let bytes = 0;
-    while (bytes < chunk.length) {
-      const size = fs.readSync(fd, chunk, bytes, chunk.length - bytes, null);
-      if (size === 0) { break; }
-      bytes += size;
-    }
-    const after = fs.fstatSync(fd, { bigint: true }),
-      current = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
-    if (bytes > maximum || !current?.isFile() || current.isSymbolicLink() || current.nlink !== 1n ||
-        !sameBigSnapshot(before, after) || !sameBigSnapshot(before, current) || fs.realpathSync(file) !== file || BigInt(bytes) !== before.size) {
-      throw new Error("Windows bridge JSON changed during its bounded read: " + file);
-    }
-    try {
-      return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(chunk.subarray(0, bytes)));
-    } catch (error) {
-      throw new Error("Windows bridge JSON is not valid UTF-8: " + file, { cause: error });
-    }
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-/** @param {fs.BigIntStats} left @param {fs.BigIntStats} right */
-function sameBigSnapshot(left, right) {
-  return left.isFile() && right.isFile() && left.dev === right.dev && left.ino === right.ino && left.nlink === right.nlink &&
-    left.size === right.size && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
 }
 
 /** Preserve original receipts in a WSL-created tar and invoke the existing Windows support bridge.
@@ -315,7 +284,7 @@ function admitWindowsBridgeResult(value, input, dependencies = {}) {
     controller = requireBuildFields(result["controllerSupport"], [ "hermes", "io", "localBuildId" ], "Windows controller-support references"),
     id = controller["localBuildId"], archive = result["coreArchive"], receipt = requireBuildFields(result["coreReceipt"], [ "path", "sha256" ], "Windows Core receipt reference");
   const retired = requireBuildFields(result["supportRetirementCandidates"], [ "core", "hermes", "io", "openssl" ], "Windows support retirement candidates");
-  if (!uuid.test(id || "") || !validWindowsPath(archive) || !validWindowsPath(receipt["path"]) ||
+  if (!isUuid(id) || !validWindowsPath(archive) || !validWindowsPath(receipt["path"]) ||
       !/^[a-f0-9]{64}$/.test(receipt["sha256"] || "") || !windowsContained(input.supportWorkspace, archive) ||
       path.win32.dirname(archive).toLowerCase() !== path.win32.dirname(receipt["path"]).toLowerCase() ||
       path.win32.basename(receipt["path"]).toLowerCase() !== "inputs.json" ||
@@ -358,8 +327,15 @@ function verifyExt4WorkspaceParent(workspace, fileSystem = fs) {
   if (type !== 0xef53) { throw new Error("WSL native build workspace parent must be ext4"); }
 }
 
+/** @param {typeof import("./build-local-native-sdk")} local @param {NodeJS.ProcessEnv} overrides */
+function wslBuildEnvironment(local, overrides) {
+  const env = { ...process.env, ...overrides }, jobs = local.localBuildJobs(env);
+  return { jobs, environment: /** @type {NodeJS.ProcessEnv} */ ({ ...env, MOM_AOT_BUILD_ONLY: "1",
+    MOM_BUILD_JOBS: String(jobs), OMP_NUM_THREADS: String(jobs), MOM_LOCAL_NATIVE_SCOPE: "1" }) };
+}
+
 /** Build, package and transactionally publish the WSL Windows candidate while the outer scope and flock remain held.
- * @param {{checkout:string,checkoutWindows:string,powershellWindows:string,supportWorkspace:string,exportWorkspace:string,bridgeRunWindows:string}} input
+ * @param {Record<typeof wslFields[number],string>} input
  * @param {any} [dependencies] */
 async function runLocalWindowsWslRelease(input, dependencies = {}) {
   const verifyScope = dependencies.verifyScope || require("./build-local-native-sdk").verifyCurrentMemoryScope;
@@ -374,7 +350,7 @@ async function runLocalWindowsWslRelease(input, dependencies = {}) {
   if (!validWindowsPath(workerEnvironment["ONEAPI_ROOT"]) || !validWindowsPath(workerEnvironment["MOM_NATIVE_PERL_ROOT"])) {
     throw new Error("The WSL Windows release worker requires the selected native oneAPI and Perl roots");
   }
-  const args = requireBuildFields(input, [ "bridgeRunWindows", "checkout", "checkoutWindows", "exportWorkspace", "powershellWindows", "supportWorkspace" ], "WSL Windows release worker input");
+  const args = requireBuildFields(input, wslFields, "WSL Windows release worker input");
   if (args["checkout"] !== fs.realpathSync(repo) || !validWindowsPath(args["checkoutWindows"]) ||
       !validWindowsPath(args["powershellWindows"]) || !validWindowsPath(args["supportWorkspace"]) || !validWindowsPath(args["exportWorkspace"]) ||
       !validWindowsPath(args["bridgeRunWindows"])) {
@@ -388,10 +364,9 @@ async function runLocalWindowsWslRelease(input, dependencies = {}) {
     throw new Error("WSL checkout does not map back to the Windows-preflighted checkout");
   }
   const local = dependencies.local || require("./build-local-native-sdk"),
-    jobs = local.localBuildJobs({ ...process.env, ...(dependencies.environment || {}) }), environment = /** @type {NodeJS.ProcessEnv} */ ({
-      ...process.env, ...(dependencies.environment || {}), MOM_AOT_BUILD_ONLY: "1", MOM_BUILD_JOBS: String(jobs), OMP_NUM_THREADS: String(jobs),
-      MOM_NATIVE_BUILD_LOCK: "1", MOM_LOCAL_NATIVE_SCOPE: "1", WSLENV: relayEnvironment }),
+    { jobs, environment } = wslBuildEnvironment(local, dependencies.environment),
     validateReleaseVersion = dependencies.releaseVersion || require("./build-release").releaseVersion;
+  Object.assign(environment, { MOM_NATIVE_BUILD_LOCK: "1", WSLENV: relayEnvironment });
   validateReleaseVersion(environment);
   const linuxApi = dependencies.linuxApi || require("./build-local-native-linux-sdk"),
     tools = (dependencies.localTools || local.localTools)(environment),
@@ -422,13 +397,14 @@ async function runLocalWindowsWslRelease(input, dependencies = {}) {
     throw new Error("Local Linux prerequisite graph returned another workspace, tool cohort or Hermes source root");
   }
 
-  const fsApi = dependencies.fs || fs, ci = dependencies.nativeCi || { ...require("./native-ci-tar"), ...require("./native-ci-windows-controller") }, sourceRoot = prerequisites.paths.hermesSource,
+  const fsApi = dependencies.fs || fs, sourceRoot = prerequisites.paths.hermesSource,
+    hash = dependencies.fileHash || require("./build-source-inputs").fileHash,
+    ci = dependencies.nativeCi || { ...require("./native-ci-tar"), ...require("./native-windows-recipes-support") },
     hermesSourceName = path.basename(sourceRoot), fetchFile = path.join(sourceRoot, "fetch.json"), rootsFile = path.join(sourceRoot, "roots.json"),
     roots = (dependencies.readJson || require("./build-source-inputs").readBuildJson)(rootsFile),
     originalRoot = roots?.hermes, archiveWindows = path.win32.join(args["bridgeRunWindows"], "hermes-sources.tar"),
     archivePosix = toWsl(archiveWindows, spawn),
-    fetchSha256 = (dependencies.fileHash || require("./build-source-inputs").fileHash)(fetchFile),
-    rootsSha256 = (dependencies.fileHash || require("./build-source-inputs").fileHash)(rootsFile);
+    fetchSha256 = hash(fetchFile), rootsSha256 = hash(rootsFile);
   if (!ci.windowsHermesSourceName(hermesSourceName) || !ci.canonicalHermesOriginalRoot(originalRoot) ||
       !fsApi.lstatSync(path.join(sourceRoot, "roots/hermes/config"), { throwIfNoEntry: false })?.isFile()) {
     throw new Error("Local Hermes source cohort lacks its original canonical roots receipt");
@@ -437,11 +413,10 @@ async function runLocalWindowsWslRelease(input, dependencies = {}) {
   const memberNames = (dependencies.listState || ci.listState)(archivePosix, [ hermesSourceName ]);
   if (!memberNames.includes(hermesSourceName + "/fetch.json") || !memberNames.includes(hermesSourceName + "/roots.json") ||
       !memberNames.includes(hermesSourceName + "/roots/hermes/config") ||
-      (dependencies.fileHash || require("./build-source-inputs").fileHash)(fetchFile) !== fetchSha256 ||
-      (dependencies.fileHash || require("./build-source-inputs").fileHash)(rootsFile) !== rootsSha256) {
+      hash(fetchFile) !== fetchSha256 || hash(rootsFile) !== rootsSha256) {
     throw new Error("Hermes transfer did not preserve the admitted original source receipts");
   }
-  const archiveSha256 = (dependencies.fileHash || require("./build-source-inputs").fileHash)(archivePosix),
+  const archiveSha256 = hash(archivePosix),
     bridgeRunPosix = path.posix.dirname(archivePosix), inputPosix = path.posix.join(bridgeRunPosix, "support-input.json"),
     outputPosix = path.posix.join(bridgeRunPosix, "support-output.json"), inputWindows = path.win32.join(args["bridgeRunWindows"], "support-input.json"),
     outputWindows = path.win32.join(args["bridgeRunWindows"], "support-output.json"),
@@ -483,9 +458,7 @@ async function runLocalWindowsWslRelease(input, dependencies = {}) {
       if (current?.isDirectory() && !current.isSymbolicLink() && current.dev === ownedStage.dev && current.ino === ownedStage.ino) {
         fs.rmSync(stage, { recursive: true });
       } else { logger.error("[native-windows] Preserved changed release stage: " + stage); }
-    } else {
-      logger.error("[native-windows] Preserved failed release stage: " + stage);
-    }
+    } else { logger.error("[native-windows] Preserved failed release stage: " + stage); }
   }
 }
 
@@ -497,31 +470,24 @@ function launchWslWindowsWorker(input, dependencies = {}) {
     throw new Error("The local Windows release bootstrap requires Linux x64 and pinned build Node.js " + nodeVersion);
   }
   const local = dependencies.local || require("./build-local-native-sdk"),
-    jobs = local.localBuildJobs({ ...process.env, ...(dependencies.environment || {}) }), environment = /** @type {NodeJS.ProcessEnv} */ ({
-      ...process.env, ...(dependencies.environment || {}), MOM_AOT_BUILD_ONLY: "1", MOM_BUILD_JOBS: String(jobs), OMP_NUM_THREADS: String(jobs),
-      MOM_LOCAL_NATIVE_SCOPE: "1" }),
+    { environment } = wslBuildEnvironment(local, dependencies.environment),
     tools = (dependencies.localTools || local.localTools)(environment),
     preflight = (dependencies.preflight || require("./build-local-native-linux-sdk").preflightLocalLinuxSdk)({ environment, tools }),
     script = [
       // eslint-disable-next-line no-template-curly-in-string -- Established Engineering UID-scoped build lock.
       'if [ "${MOM_R_SH:-0}" != 1 ] && [ "${MOM_NATIVE_BUILD_LOCK:-0}" != 1 ]; then',
-      "  lock_dir=$(git rev-parse --path-format=absolute --git-path mom-locks)",
-      '  mkdir -p -m 700 "$lock_dir"',
+      "  lock_dir=$(git rev-parse --path-format=absolute --git-path mom-locks)", '  mkdir -p -m 700 "$lock_dir"',
       // eslint-disable-next-line no-template-curly-in-string -- Established Engineering UID-scoped build lock.
       '  exec 9>"$lock_dir/mom-r-sh-${UID}.build.lock"', "  flock 9", "fi", "export MOM_NATIVE_BUILD_LOCK=1", 'exec "$@"',
     ].join("\n"),
-    command = [ tools.systemdRun, "--user", "--scope", "--quiet", "--property=MemoryMax=" + local.localMemoryMax(environment),
-      "--property=MemorySwapMax=0", "--", process.execPath, __filename, "--wsl-build", ...inputValues(input) ],
+    command = [ tools.systemdRun, "--user", "--scope", "--quiet",
+      "--property=MemoryMax=" + local.localMemoryMax(environment), "--property=MemorySwapMax=0", "--",
+      process.execPath, __filename, "--wsl-build", ...wslFields.map(key => input[key]) ],
     result = (dependencies.spawn || spawnSync)("/usr/bin/bash", [ "-eu", "-c", script, "--", ...command ],
       { cwd: repo, env: environment, stdio: "inherit", shell: false });
   if (preflight.tools && JSON.stringify(preflight.tools) !== JSON.stringify(tools)) { throw new Error("Linux tools changed during scope bootstrap"); }
   if (result.error) { throw result.error; }
   return result.status ?? 1;
-}
-
-/** @param {Record<string, any>} input */
-function inputValues(input) {
-  return [ input["checkout"], input["checkoutWindows"], input["powershellWindows"], input["supportWorkspace"], input["exportWorkspace"], input["bridgeRunWindows"] ];
 }
 
 /** Linux entry before scope: no SDK builds or dependency installation happen here.
@@ -534,7 +500,7 @@ function launchWslBootstrap(input, dependencies = {}) {
     version = (dependencies.releaseVersion || require("./build-release").releaseVersion)(environment);
   if ((dependencies.observedNodeVersion || process.version) !== nodeVersion) { throw new Error("WSL requires pinned build Node.js " + nodeVersion); }
   verifyNodeVersionPin();
-  const values = requireBuildFields(input, [ "bridgeRunWindows", "checkout", "checkoutWindows", "exportWorkspace", "powershellWindows", "supportWorkspace" ], "WSL Windows bootstrap input");
+  const values = requireBuildFields(input, wslFields, "WSL Windows bootstrap input");
   if (values["checkout"] !== fs.realpathSync(repo)) { throw new Error("WSL checkout does not match the Windows-preflighted mapped repository"); }
   const jobs = String(local.localBuildJobs(environment)),
     env = { ...environment, MOM_AOT_BUILD_ONLY: "1", MOM_BUILD_JOBS: jobs, OMP_NUM_THREADS: jobs, MOM_RELEASE_VERSION: version };
@@ -544,25 +510,23 @@ function launchWslBootstrap(input, dependencies = {}) {
     preflight: () => preflight, spawn: dependencies.spawn });
 }
 
-/** Internal CLI: Windows uses --wsl-launch; the scoped worker uses --wsl-build. */
-/** @param {string[]} argv */
+/** Windows uses --wsl-launch and the scoped worker uses --wsl-build. @param {string[]} argv */
 function main(argv) {
   const [ mode, ...args ] = argv;
-  if (mode === "--wsl-launch" && args.length === 6) {
-    const [ checkout, checkoutWindows, powershellWindows, supportWorkspace, exportWorkspace, bridgeRunWindows ] =
-      /** @type {[string,string,string,string,string,string]} */ (args);
-    const status = launchWslBootstrap({ checkout, checkoutWindows, powershellWindows, supportWorkspace, exportWorkspace, bridgeRunWindows });
+  if ((mode !== "--wsl-launch" && mode !== "--wsl-build") || args.length !== wslFields.length) {
+    throw new Error("Internal WSL release mode; use the existing native release entrypoint");
+  }
+  const input = /** @type {Record<typeof wslFields[number],string>} */ (
+    Object.fromEntries(wslFields.map((name, index) => [ name, args[index] ])));
+  if (mode === "--wsl-launch") {
+    const status = launchWslBootstrap(input);
     if (status !== 0) { process.exitCode = status; }
     return;
   }
-  if (mode === "--wsl-build" && args.length === 6) {
-    const [ checkout, checkoutWindows, powershellWindows, supportWorkspace, exportWorkspace, bridgeRunWindows ] =
-      /** @type {[string,string,string,string,string,string]} */ (args);
-    void runLocalWindowsWslRelease({ checkout, checkoutWindows, powershellWindows, supportWorkspace, exportWorkspace, bridgeRunWindows })
-      .catch(error => { console.error("[native-windows] " + (error instanceof Error ? error.message : String(error))); process.exitCode = 1; });
-    return;
-  }
-  throw new Error("Internal WSL release mode; use the existing native release entrypoint");
+  void runLocalWindowsWslRelease(input).catch(error => {
+    console.error("[native-windows] " + (error instanceof Error ? error.message : String(error)));
+    process.exitCode = 1;
+  });
 }
 
 if (require.main === module) {

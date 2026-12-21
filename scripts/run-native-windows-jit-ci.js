@@ -1,28 +1,27 @@
 "use strict";
 
+const { jitConfig, windowsTarget } = require("./native-windows-recipes");
+
 // Cross-build the original Windows JIT in one private, non-resumable CI workspace.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process"), { isDeepStrictEqual } = require("node:util");
-const ciJob = require("./native-ci-job"),
-  ciSources = require("./native-ci-linux-sources"),
-  ciTar = require("./native-ci-tar"),
-  ciWindowsLlvm = require("./native-ci-windows-llvm"),
-  dpcppInputs = require("./native-dpcpp-cuda-inputs"), { containsBuildPath, fileHash, stableBuildHash, hasControlChar, hasExactBuildFields,
+const ciJob = require("./native-ci-job"), ciSources = require("./native-ci-linux-sources"),
+  ciTar = require("./native-ci-tar"), ciWindowsLlvm = require("./native-ci-windows-llvm"),
+  dpcppInputs = require("./native-dpcpp-cuda-inputs"),
+  { containsBuildPath, fileHash, hasControlChar, hasExactBuildFields,
     verifyBuildDirectoryEntries, isSha256, readBuildJson, writeJsonExclusive } = require("./build-source-inputs");
 const { ciSuffix, runNodeProcessGroup } = require("./native-ci-job");
 const { checkSpace, childEnvironment, sealArtifacts, inventory, jitPhases, pinInputs, privateWorkspace } = require("./ci/chain");
-const { composeWindowsInputs, hostSdkDeadline } = require("./run-native-windows-llvm-ci");
-const { jitWorkspace, auditJitCompilerState } = require("./native-ci-linux-jit");
-const { boundedStepMs } = require("./ci/job");
-const { jitSdkConfig } = require("./build-native-jit-sdk");
-const { verifyPreparedSdkSources } = require("./prepare-native-sdk-sources");
-const { verifyJitResources } = require("./prepare-native-sycl-jit-resources");
-const { linuxLlvmToolHandoffInputs } = require("./native-linux-llvm-tools");
-const { windowsControllerHandoffInputs } = require("./native-windows-controller-handoff");
-const { windowsHostSdkInputs } = require("./native-windows-host-sdk-inputs");
-const { windowsJitResourcePaths, admitWindowsJitNativeTools } = require("./native-windows-jit-resources");
+const { composeWindowsInputs, hostSdkDeadline, stableRegular, stableDirectory } =
+    require("./run-native-windows-llvm-ci"), { jitWorkspace, auditJitCompilerState } = require("./native-ci-linux-jit"),
+  { boundedStepMs } = require("./ci/job"), { jitSdkConfig } = require("./build-native-jit-sdk"),
+  { verifyPreparedSdkSources } = require("./prepare-native-sdk-sources"),
+  { verifyJitResources } = require("./prepare-native-sycl-jit-resources"),
+  { linuxLlvmToolHandoffInputs } = require("./native-linux-llvm-tools"),
+  { windowsControllerHandoffInputs } = require("./native-windows-controller-handoff"),
+  { windowsHostSdkInputs } = require("./native-windows-host-sdk-inputs"),
+  { windowsJitResourcePaths, admitWindowsJitNativeTools } = require("./native-windows-jit-resources");
 
-const maxConfigBytes = 8 << 20,
-  maxArchiveBytes = 16 * 1024 ** 3, maxMembers = 500000,
+const maxConfigBytes = 8 << 20, maxArchiveBytes = 16 * 1024 ** 3, maxMembers = 500000,
   jobLimitMs = 55 * 60 * 1000, childLimitMs = 45 * 60 * 1000,
   intelCompiler = "/opt/intel/oneapi/compiler/2026.2/bin/icx-cl";
 
@@ -36,27 +35,7 @@ function canonicalIntelCompiler() {
   return compiler;
 }
 
-/** @param {string} file @param {string} expected @param {number} maximum @param {string} label */
-function stableFile(file, expected, maximum, label) {
-  const before = fs.lstatSync(file, { bigint: true });
-  if (!path.isAbsolute(file) || hasControlChar(file) || !before.isFile() || before.isSymbolicLink() || before.nlink !== 1n ||
-      before.size < 1n || before.size > BigInt(maximum) || fs.realpathSync(file) !== path.resolve(file)) {
-    throw new Error(label + " must be a bounded canonical singly-linked regular file");
-  }
-  const sha256 = stableBuildHash(file, before, label + " changed or differs from its external SHA-256 pin", { checkMode: false, expected });
-  return { sha256, bytes: Number(before.size) };
-}
-
-/** @param {string} directory @param {string} label */
-function canonicalDirectory(directory, label) {
-  const stat = fs.lstatSync(directory);
-  if (!path.isAbsolute(directory) || hasControlChar(directory) || !stat.isDirectory() || stat.isSymbolicLink() ||
-      fs.realpathSync(directory) !== path.resolve(directory)) { throw new Error(label + " must be a canonical real directory"); }
-  return directory;
-}
-
-/** The same-source TableGen tools are distinct from the thin LLVM21 link/RC utilities.
- * @param {any} nativeTools */
+/** The same-source TableGen tools are distinct from the thin LLVM21 link/RC utilities. @param {any} nativeTools */
 function windowsJitNativeToolInputs(nativeTools) {
   const toolRoot = nativeTools?.toolRoot, manifestFile = nativeTools?.manifestFile, files = nativeTools?.files,
     hashes = nativeTools?.hashes, source = nativeTools?.source;
@@ -70,12 +49,10 @@ function windowsJitNativeToolInputs(nativeTools) {
       typeof source?.commit !== "string" || !source.commit || source.commit.length > 128 || hasControlChar(source.commit)) {
     throw new Error("Windows JIT native TableGen admission is incomplete");
   }
-  const rows = [
-    { file: manifestFile, sha256: nativeTools.manifestSha256, label: "native TableGen manifest" },
+  const rows = [{ file: manifestFile, sha256: nativeTools.manifestSha256, label: "native TableGen manifest" },
     { file: source.receiptFile, sha256: source.receiptSha256, label: "native TableGen source receipt" },
     { file: files.clangTableGen, sha256: hashes.clangTableGenSha256, label: "clang-tblgen" },
-    { file: files.llvmTableGen, sha256: hashes.llvmTableGenSha256, label: "llvm-tblgen" },
-  ];
+    { file: files.llvmTableGen, sha256: hashes.llvmTableGenSha256, label: "llvm-tblgen" }];
   if (rows.some(row => !isSha256(row.sha256) || hasControlChar(row.file)) ||
       new Set(rows.map(row => row.file)).size !== rows.length || !/^[a-f0-9]{40,64}$/.test(source.commit)) {
     throw new Error("Windows JIT native TableGen inputs are not completely pinned");
@@ -115,7 +92,7 @@ function windowsJitCiJobPlan(stage, environment = process.env, platform = proces
     throw new Error("Windows source-JIT CI requires safe phase-job identities");
   }
   const suffix = ciSuffix(environment), runnerTemp = environment["RUNNER_TEMP"] || "";
-  canonicalDirectory(runnerTemp, "RUNNER_TEMP");
+  stableDirectory(runnerTemp, "RUNNER_TEMP");
   const runDeadlineEpoch = environment["MOM_NATIVE_WINDOWS_JIT_RUN_DEADLINE_EPOCH"] ||
       (stage === "configure" ? String(Math.floor(nowMs / 1000) + 8 * 60 * 60) : ""),
     jobDeadlineEpoch = environment["MOM_NATIVE_WINDOWS_JIT_DEADLINE_EPOCH"] || "";
@@ -195,10 +172,8 @@ function validateWindowsJitConfig(value, expected) {
 }
 
 /** Derive the original builder config only from paths returned by admitted same-run inputs
- * and the deterministic toolchain producer.
- * @param {ReturnType<typeof windowsJitCiJobPlan>} plan
- * @param {{linux: {compilerPreparedReceipt: string}, dpcpp: {dpcppRoot: string}, compiler: string,
- * nativeJitTools: any,
+ * and the deterministic toolchain producer. @param {ReturnType<typeof windowsJitCiJobPlan>} plan
+ * @param {{linux: {compilerPreparedReceipt: string}, dpcpp: {dpcppRoot: string}, compiler: string, nativeJitTools: any,
  * toolchainResult: {toolchain: string, inputs: Record<string,string>}}} admitted */
 function composeWindowsJitConfig(plan, admitted) {
   const toolchain = path.join(plan.toolchain, "toolchain.cmake"), cmake = fs.realpathSync("/usr/bin/cmake"),
@@ -214,10 +189,9 @@ function composeWindowsJitConfig(plan, admitted) {
       entries.some(([ file, sha256 ]) => !path.isAbsolute(file) || !isSha256(sha256))) {
     throw new Error("Windows JIT config can only be composed from admitted same-run inputs");
   }
-  return jitSdkConfig({ version: 1, target: "windows", sources: admitted.linux.compilerPreparedReceipt,
-    sdk: admitted.dpcpp.dpcppRoot, resources: plan.resourcesRoot,
-    tools: { cc: compiler, cxx: compiler, cmake, ninja, toolchain }, jobs: Number(ciJob.ciBuildJobs(plan.environment)),
-    inputs: [ ...new Set([ ...toolchainInputs, ...nativeInputs.map(row => row.file), plan.descriptor, compiler, cmake, ninja ]) ].sort() });
+  return jitConfig(admitted.linux.compilerPreparedReceipt, admitted.dpcpp.dpcppRoot, plan.resourcesRoot,
+    Number(ciJob.ciBuildJobs(plan.environment)), { cmake, ninja }, admitted.toolchainResult,
+    { compiler, extra: [ ...nativeInputs.map(row => row.file), plan.descriptor ]});
 }
 
 /** Create the config directory without traversing a pre-existing symlink. @param {string} file @param {string} runnerTemp */
@@ -245,8 +219,10 @@ function writeWindowsJitConfig(plan, config) {
     throw new Error("Generated Windows JIT config exceeds bounds");
   }
   writeJsonExclusive(plan.config, config, 0o600);
-  const pin = stableFile(plan.config, "", maxConfigBytes, "Generated Windows JIT configuration"), value = readBuildJson(plan.config);
-  if (!isDeepStrictEqual(value, config) || stableFile(plan.config, pin.sha256, maxConfigBytes, "Generated Windows JIT configuration").bytes !== pin.bytes) {
+  const check = (/** @type {string} */ hash) =>
+      stableRegular(plan.config, maxConfigBytes, "Generated Windows JIT configuration", hash),
+    pin = check(""), value = readBuildJson(plan.config);
+  if (!isDeepStrictEqual(value, config) || check(pin.sha256).bytes !== pin.bytes) {
     throw new Error("Generated Windows JIT config changed while writing");
   }
   return { sha256: pin.sha256, bytes: pin.bytes, value };
@@ -255,7 +231,7 @@ function writeWindowsJitConfig(plan, config) {
 /** @param {string} archive @param {string} rootName @param {string} sha256 @param {string} base
  * @param {ReturnType<typeof windowsJitCiJobPlan>} plan @param {number} minutes @param {number} maxExpanded */
 function extractPinnedRoot(archive, rootName, sha256, base, plan, minutes, maxExpanded) {
-  stableFile(archive, sha256, maxArchiveBytes, "Windows JIT input archive");
+  stableRegular(archive, maxArchiveBytes, "Windows JIT input archive", sha256);
   const members = ciTar.listState(archive, [ rootName ], remaining(plan, 5 * 60 * 1000));
   if (!members.length || members.length > (base === "/tmp" ? maxMembers : 100000)) { throw new Error("Windows JIT input archive member count is outside bounds"); }
   const expanded = ciTar.tarExpandedBytes(archive, members.length, remaining(plan, 5 * 60 * 1000));
@@ -265,7 +241,7 @@ function extractPinnedRoot(archive, rootName, sha256, base, plan, minutes, maxEx
     throw new Error("Windows JIT input root already exists: " + rootName);
   }
   ciTar.extractState(archive, base, [ rootName ], [ rootName ], remaining(plan, minutes * 60 * 1000));
-  stableFile(archive, sha256, maxArchiveBytes, "Windows JIT input archive");
+  stableRegular(archive, maxArchiveBytes, "Windows JIT input archive", sha256);
   return path.join(base, rootName);
 }
 
@@ -279,8 +255,7 @@ function remaining(plan, capMs, reserveMs = 60 * 1000) {
 function admitInputs(plan) {
   const env = plan.environment, sourceRoot = extractPinnedRoot(plan.sourceArchive, plan.sourceName, plan.pins.source, "/tmp",
       plan, 15, 8 * 1024 ** 3),
-    dpcppRoot = extractPinnedRoot(plan.dpcppArchive, plan.dpcppName, plan.pins.dpcpp, "/tmp",
-      plan, 15, 16 * 1024 ** 3),
+    dpcppRoot = extractPinnedRoot(plan.dpcppArchive, plan.dpcppName, plan.pins.dpcpp, "/tmp", plan, 15, 16 * 1024 ** 3),
     toolsRoot = extractPinnedRoot(plan.toolsArchive, plan.toolsName, plan.pins.tools, plan.runnerTemp,
       plan, 8, 512 * 1024 ** 2);
   if (!toolsRoot.startsWith(plan.runnerTemp + path.sep)) { throw new Error("Linux LLVM tools extracted outside RUNNER_TEMP"); }
@@ -289,9 +264,8 @@ function admitInputs(plan) {
       plan, 8, 4 * 1024 ** 3),
     hermes = windowsControllerHandoffInputs(hermesRoot, { kind: "hermes", handoffSha256: plan.pins.hermesHandoff }),
     resourcesArtifactRoot = extractPinnedRoot(plan.resourcesArchive, plan.resourcesName, plan.pins.resources, "/tmp",
-      plan, 8, 512 * 1024 ** 2),
-    resourcesRoot = path.join(resourcesArtifactRoot, "resources"),
-    resources = verifyJitResources(resourcesRoot, "x86_64-w64-windows-gnu"),
+      plan, 8, 512 * 1024 ** 2), resourcesRoot = path.join(resourcesArtifactRoot, "resources"),
+    resources = verifyJitResources(resourcesRoot, windowsTarget),
     nativeJitTools = admitWindowsJitNativeTools(resourcesArtifactRoot, plan.suffix);
   const { linux, dpcpp } = plan, git = fs.realpathSync("/usr/bin/git");
   if (linux.source !== sourceRoot || dpcpp.root !== dpcppRoot) { throw new Error("Restored source/DPC++ roots are not canonical for this run"); }
@@ -307,7 +281,7 @@ function admitInputs(plan) {
     check = pinInputs(original, plan.jobDeadlineEpoch),
     composed = composeWindowsInputs(env, tools, plan.pins.hermesHandoff, hostSdkDeadline(plan, 10 * 60 * 1000)),
     host = windowsHostSdkInputs(plan.windowsSdk, composed.windowsSdkPins),
-    descriptorPin = stableFile(plan.descriptor, composed.descriptorSha, 8 << 20, "Windows controller descriptor"),
+    descriptorPin = stableRegular(plan.descriptor, 8 << 20, "Windows controller descriptor", composed.descriptorSha),
     { prepareWindowsJitToolchain, validateWindowsJitDescriptor } = require("./prepare-native-jit-toolchain"),
     descriptor = validateWindowsJitDescriptor(readBuildJson(plan.descriptor));
   check(plan.jobDeadlineEpoch);
@@ -325,7 +299,7 @@ function admitInputs(plan) {
   }
   const nativeInputs = windowsJitNativeToolInputs(nativeJitTools);
   for (const row of nativeInputs) {
-    stableFile(row.file, row.sha256, row.label.includes("tblgen") ? 512 * 1024 ** 2 : 8 << 20, row.label);
+    stableRegular(row.file, row.label.includes("tblgen") ? 512 * 1024 ** 2 : 8 << 20, row.label, row.sha256);
   }
   const toolchainResult = prepareWindowsJitToolchain(plan.descriptor, dpcpp.dpcppRoot, path.join(nativeJitTools.toolRoot, "bin"), plan.toolchain,
       { ...env, MOM_AOT_BUILD_ONLY: "1" }, { cc: compiler, cxx: compiler }), toolchainInputs = Object.keys(toolchainResult.inputs);
@@ -359,8 +333,7 @@ function freshWorkflowFile(file) {
   return stat;
 }
 
-/** @param {import("./ci/chain").ChainContext} context
- * @param {() => NodeJS.ProcessEnv} phaseEnvironment */
+/** @param {import("./ci/chain").ChainContext} context @param {() => NodeJS.ProcessEnv} phaseEnvironment */
 function runWindowsJitCiJob(context, phaseEnvironment) {
   const first = windowsJitCiJobPlan("configure", phaseEnvironment());
   if ([ first.root, first.archive, first.config, first.toolchain, first.windowsSdk, path.dirname(first.descriptor) ]
@@ -409,12 +382,12 @@ function runWindowsJitCiJob(context, phaseEnvironment) {
       checkSpace(first.runnerTemp, state.archiveUpperBound);
       return sealArtifacts(context, epoch, { state_bundle: first.archive }, files => {
         const packed = ciTar.packState(files.state_bundle, "/tmp", [ first.rootName ], remaining(plan, 10 * 60 * 1000)),
-          archive = stableFile(files.state_bundle, "", maxArchiveBytes, "Packed Windows JIT build state");
+          archive = stableRegular(files.state_bundle, maxArchiveBytes, "Packed Windows JIT build state");
         if (packed.bytes !== archive.bytes || packed.bytes > state.archiveUpperBound ||
             state.digest !== inventory(first.root, Number(epoch) * 1000).digest) {
           throw new Error("Windows JIT state changed or exceeded bounds during sealing");
         }
-        stableFile(first.config, generated.sha256, maxConfigBytes, "Generated Windows JIT configuration");
+        stableRegular(first.config, maxConfigBytes, "Generated Windows JIT configuration", generated.sha256);
         checkSpace(first.runnerTemp);
         ciWindowsLlvm.windowsNativeLlvmCiDeadlineBudget(epoch, "outputs", Date.now(), first.runDeadlineEpoch);
         return { state_bundle_sha256: archive.sha256, config_sha256: generated.sha256 };

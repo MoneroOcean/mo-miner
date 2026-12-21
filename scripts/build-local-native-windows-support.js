@@ -6,8 +6,8 @@ const fs = require("node:fs"), path = require("node:path"), { createHash, random
   { spawnSync } = require("node:child_process"), { isDeepStrictEqual } = require("node:util");
 const { hasExactBuildFields, requireBuildFields, buildPathsOverlap, fileHash, sourceInputs, readBuildJson, verifySourceInputs } = require("./build-source-inputs");
 const io = require("./build-native-io"), openssl = require("./build-native-openssl"), hermes = require("./build-native-hermes"),
-  core = require("./build-native-windows-core"), ciController = require("./native-ci-windows-controller"),
-  ciCore = require("./native-ci-windows-core"), { isStaticArchive } = require("./native-audit");
+  core = require("./build-native-windows-core"), recipes = require("./native-windows-recipes-support"),
+  { isStaticArchive } = require("./native-audit");
 const repo = fs.realpathSync(path.resolve(__dirname, "..")), markerName = ".mom-native-windows-support.json", jobs = 2,
   runtimeCatalogPath = path.join(repo, "runtime/windows-intel-runtime.json"), runtimeCatalog = require("../runtime/windows-intel-runtime.json");
 
@@ -19,8 +19,8 @@ const repo = fs.realpathSync(path.resolve(__dirname, "..")), markerName = ".mom-
 
 /** @param {string} file @param {string} label */
 function regularFile(file, label) {
-  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (!path.isAbsolute(file) || !stat?.isFile() || stat.isSymbolicLink() || !samePath(fs.realpathSync(file), file)) {
+  const stat = typeof file === "string" && path.isAbsolute(file) && fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat || !stat.isFile() || !samePath(fs.realpathSync(file), file)) {
     throw new Error(label + " must be an absolute canonical regular file: " + file);
   }
   return file;
@@ -44,28 +44,26 @@ function validateWindowsSupportTools(tools, targetPlatform) {
   if (!hasExactBuildFields(tools, [ "core", "hermes", "io", "openssl" ])) {
     throw new Error("Windows support needs explicit Core, I/O, OpenSSL and Hermes tool tables");
   }
-  const coreTools = /** @type {WindowsSupportTools["core"]} */ (requireBuildFields(tools.core, [ "nodeGyp", "msbuild", "dumpbin", "python", "compiler" ], "Windows Core tools")),
-    ioTools = /** @type {WindowsSupportTools["io"]} */ (requireBuildFields(tools.io, [ "cmake", "cc", "ninja" ], "Windows I/O tools")),
-    sslTools = /** @type {WindowsSupportTools["openssl"]} */ (requireBuildFields(tools.openssl, [ "ar", "cc", "link", "make", "perl", "rc", "tar" ], "Windows OpenSSL tools")),
-    hermesTools = /** @type {WindowsSupportTools["hermes"]} */ (requireBuildFields(tools.hermes, [ "git", "cmake", "cc", "cxx", "ninja" ], "Windows Hermes tools"));
-  for (const [ name,
-    table ] of Object.entries({ core: coreTools, io: ioTools, openssl: sslTools, hermes: hermesTools })) {
-    for (const [ key, file ] of Object.entries(table)) { regularFile(file, "Windows " + name + " " + key); }
+  const { core: coreTools, io: ioTools, openssl: sslTools, hermes: hermesTools } = tools;
+  // Preserve the tool order in cache keys regardless of the input JSON's property order.
+  const selected = /** @type {Record<string,Record<string,string>>} */ ({});
+  for (const role of /** @type {const} */ ([ "core", "io", "openssl", "hermes" ])) {
+    const table = requireBuildFields(tools[role], recipes.toolKeys[role], "Windows " + role + " tools");
+    selected[role] = Object.fromEntries(recipes.toolKeys[role].map(key =>
+      [ key, regularFile(table[key], "Windows " + role + " " + key) ]));
   }
   if ([ coreTools.compiler, ioTools.cc, sslTools.cc, hermesTools.cc, hermesTools.cxx ].some(file => !samePath(file, ioTools.cc, targetPlatform))) {
     throw new Error("Windows support producers must use the one selected Intel 2026.2 compiler path");
   }
   if (!/^icx-cl\.exe$/i.test(path.basename(ioTools.cc))) { throw new Error("Windows support requires the selected Intel icx-cl.exe frontend"); }
   if (targetPlatform !== "win32") { throw new Error("Windows support tools are valid only on a Windows host"); }
-  return { core: { nodeGyp: coreTools.nodeGyp, msbuild: coreTools.msbuild, dumpbin: coreTools.dumpbin, python: coreTools.python, compiler: coreTools.compiler },
-    io: { cmake: ioTools.cmake, cc: ioTools.cc, ninja: ioTools.ninja },
-    openssl: { ar: sslTools.ar, cc: sslTools.cc, link: sslTools.link, make: sslTools.make, perl: sslTools.perl, rc: sslTools.rc, tar: sslTools.tar },
-    hermes: { git: hermesTools.git, cmake: hermesTools.cmake, cc: hermesTools.cc, cxx: hermesTools.cxx, ninja: hermesTools.ninja }};
+  return /** @type {WindowsSupportTools} */ (selected);
 }
 
 /** Read-only input/recipe/tool preflight and deterministic output identities. @param {WindowsSupportOptions} options
  * @param {{platform?:NodeJS.Platform,arch?:string,hash?:typeof fileHash,gitProbe?:(git:string,source:string)=>void,
- * compilerProbe?:(file:string)=>void,runtimeEntries?:(compiler:string)=>ReturnType<typeof ciController.windowsControllerIntelRuntimeEntries>}} [dependencies] */
+ * compilerProbe?:(file:string)=>void,
+ * runtimeEntries?:(cc:string)=>ReturnType<typeof recipes.windowsControllerIntelRuntimeEntries>}} [dependencies] */
 function windowsSupportPlan(options, dependencies = {}) {
   const targetPlatform = dependencies.platform || process.platform, targetArch = dependencies.arch || process.arch,
     paths = windowsSupportPaths(options?.workspace || "", targetPlatform), hash = dependencies.hash || fileHash;
@@ -88,7 +86,7 @@ function windowsSupportPlan(options, dependencies = {}) {
   if (!isDeepStrictEqual(catalogFile, runtimeCatalog) || runtimeCatalog.compiler?.version !== "2026.2" ||
       hash(tools.io.cc) !== runtimeCatalog.compiler.sha256) { throw new Error("Intel compiler differs from the current pinned Windows runtime catalog"); }
   (dependencies.compilerProbe || probeIntelCompiler)(tools.io.cc);
-  const runtimeEntries = (dependencies.runtimeEntries || ciController.windowsControllerIntelRuntimeEntries)(tools.io.cc);
+  const runtimeEntries = (dependencies.runtimeEntries || recipes.windowsControllerIntelRuntimeEntries)(tools.io.cc);
   if (!runtimeEntries.length) { throw new Error("Pinned Intel 2026.2 runtime catalog is empty"); }
   for (const entry of runtimeEntries) {
     regularFile(entry.source, "Pinned Intel runtime " + entry.path);
@@ -98,14 +96,13 @@ function windowsSupportPlan(options, dependencies = {}) {
   }
   const probe = dependencies.gitProbe || probeHermesGit;
   probe(tools.hermes.git, sources.hermes);
-  const ioRecipe = sourceInputs(repo, [], io.ioRecipeFiles),
-    opensslRecipe = openssl.opensslBuildRecipe(), hermesPlan = hermes.hermesSdkPlan(sources.hermes, path.join(paths.hermes, "pending"), tools.hermes, jobs, "win32"),
-    hermesRecipe = sourceInputs(repo, [], hermes.hermesRecipeFiles("win32"));
+  const ioRecipe = sourceInputs(repo, [], io.ioRecipeFiles), opensslRecipe = openssl.opensslBuildRecipe(),
+    { ioTools, sslTools } = recipes.ioFingerprints(tools.io, tools.openssl, hash),
+    hermesPlan = hermes.hermesSdkPlan(sources.hermes, path.join(paths.hermes, "pending"), tools.hermes, jobs, "win32"),
+    { producerRecipe: hermesRecipe, fingerprints: hermesTools } =
+      recipes.hermesEvidence(hermesPlan, tools.hermes, hash);
   /** @param {unknown} values @param {unknown} recipe @param {unknown} inputs */
   const fingerprint = (values, recipe, inputs) => createHash("sha256").update(JSON.stringify({ version: 1, inputs, tools: values, recipe })).digest("hex"),
-    ioTools = Object.fromEntries(Object.values(tools.io).map(file => [ file, hash(file) ])),
-    sslTools = Object.fromEntries(Object.entries(tools.openssl).map(([ name, file ]) => [ name, { path: file, sha256: hash(file) }])),
-    hermesTools = Object.fromEntries([ ...Object.values(tools.hermes), ...hermesPlan.patches.map(file => path.join(repo, file)) ].map(file => [ file, hash(file) ])),
     ioKey = fingerprint(ioTools, ioRecipe, { jobs, libuv: { path: sources.libuv, sha256: hashes.libuv }, zlib: { path: sources.zlib, sha256: hashes.zlib }}),
     sslConfig = { version: 1, jobs, tools: tools.openssl },
     sslKey = fingerprint(sslTools, opensslRecipe, { archive: { path: sources.openssl, sha256: hashes.openssl }, config: sslConfig }),
@@ -118,8 +115,7 @@ function windowsSupportPlan(options, dependencies = {}) {
     openssl: { output: path.join(paths.openssl, sslKey), key: sslKey, tools: sslTools, config: sslConfig },
     hermes: { output: path.join(paths.hermes, hermesKey), key: hermesKey, tools: hermesTools, runtimeEntries, runtimeCatalog: catalogRecipe },
     selected: { io: [ "include", "lib", "result.json" ], openssl: [ "include", "lib/libcrypto.lib", "lib/libssl.lib", "source/LICENSE.txt", "result.json" ],
-      hermes: [ "source/LICENSE", "source/include", "source/API", "source/public", "build/lib/config", "build/lib/hermesvmlean_a.lib",
-        "build/jsi/jsi.lib", "build/external/boost/boost_1_86_0/libs/context/boost_context.lib", "before.json", "result.json" ]}};
+      hermes: [ ...recipes.hermesSelection ]}};
 }
 
 /** @param {string} git @param {string} source */
@@ -249,23 +245,15 @@ function admitHermesOutput(plan, deps = {}) {
     buildPlan = hermes.hermesSdkPlan(plan.sources.hermes, output, plan.tools.hermes, jobs, "win32"),
     result = readJson(path.join(output, "result.json")), before = readJson(path.join(output, "before.json")),
     currentRecipe = plan.recipes.hermes, currentTools = plan.hermes.tools;
-  if (!hasExactBuildFields(result, [ "artifacts", "build", "buildOnly", "fingerprints", "pins", "publicationQualified", "recipe", "source", "sources", "target", "version" ]) ||
-      !hasExactBuildFields(before, [ "compile", "configure", "fingerprints", "pins", "recipe", "sources" ]) ||
-      !isDeepStrictEqual(Object.keys(result.artifacts || {}).sort(), Object.keys(buildPlan.artifacts).sort()) ||
-      result.version !== 1 || result.target !== "win32" || !isDeepStrictEqual(result.pins, hermes.hermesPins) || result.source !== buildPlan.source ||
-      result.build !== buildPlan.build || result.buildOnly !== true || result.publicationQualified !== false ||
-      !isDeepStrictEqual(result.recipe, currentRecipe) || !isDeepStrictEqual(result.fingerprints, currentTools) ||
-      !isDeepStrictEqual(before.pins, hermes.hermesPins) || !isDeepStrictEqual(before.recipe, currentRecipe) ||
-      !isDeepStrictEqual(before.fingerprints, currentTools) || !isDeepStrictEqual(before.configure, buildPlan.configure) ||
-      !isDeepStrictEqual(before.compile, buildPlan.compile) || !isDeepStrictEqual(before.sources, result.sources)) {
+  if (!recipes.matchesHermes(buildPlan, result, before, currentRecipe, currentTools)) {
     throw new Error("Cached Windows Hermes SDK no longer binds the current source, tools and recipe");
   }
   /** @param {string[]} args */
   const git = args => {
     const execute = deps.gitCommand || (/** @param {string} tool @param {string[]} argv */
-      (tool, argv) => spawnSync(tool, argv,
-        { encoding: "utf8", timeout: 60000, maxBuffer: 8 << 20, windowsHide: true }));
-    const run = execute(plan.tools.hermes.git, args);
+        (tool, argv) => spawnSync(tool, argv,
+          { encoding: "utf8", timeout: 60000, maxBuffer: 8 << 20, windowsHide: true })),
+      run = execute(plan.tools.hermes.git, args);
     if (run.error || run.signal || run.status !== 0) { throw new Error("Cached Hermes source Git admission failed", { cause: run.error }); }
     return run.stdout || "";
   };
@@ -276,11 +264,8 @@ function admitHermesOutput(plan, deps = {}) {
   if (git([ "-C", buildPlan.source, "ls-files", "--others", "-z" ])) { throw new Error("Cached Hermes source has untracked files"); }
   verifySourceInputs({ files: result.sources, graph: {}}, { files: currentSources, graph: {}}, "Cached Windows Hermes SDK");
   hermes.validateHermesCMakeCache(buildPlan, "win32");
-  for (const [ name, file ] of Object.entries(buildPlan.artifacts)) {
-    const row = result.artifacts?.[name], stat = fs.lstatSync(file, { throwIfNoEntry: false });
-    if (!stat?.isFile() || stat.isSymbolicLink() || row?.path !== file || row.bytes !== stat.size || row.sha256 !== (deps.hash || fileHash)(file) ||
-        (name !== "compiler" && !isStaticArchive(file))) { throw new Error("Cached Hermes artifact is invalid: " + name); }
-  }
+  recipes.verifyHermesArtifacts(buildPlan.artifacts, result.artifacts, "Cached Hermes artifact is invalid: ",
+    deps.hash);
   return { root: output, receipt: path.join(output, "result.json"), before: path.join(output, "before.json"), result };
 }
 
@@ -293,7 +278,7 @@ function admitHermesOutput(plan, deps = {}) {
  * currentCoreAdmission?:(descriptor:string,prospectiveOutput:string,env:NodeJS.ProcessEnv)=>any,
  * admitIo?:(output:string,platform:string)=>any,admitOpenSsl?:(output:string,platform:string)=>any,readJson?:(file:string)=>any,
  * auditCore?:(state:any)=>any,compilerProbe?:(file:string)=>void,
- * runtimeEntries?:(compiler:string)=>ReturnType<typeof ciController.windowsControllerIntelRuntimeEntries>,
+ * runtimeEntries?:(cc:string)=>ReturnType<typeof recipes.windowsControllerIntelRuntimeEntries>,
  * environment?:NodeJS.ProcessEnv,id?:()=>string}} [dependencies] */
 function buildLocalNativeWindowsSupport(options, dependencies = {}) {
   const inputEnv = dependencies.environment || process.env;
@@ -309,11 +294,9 @@ function buildLocalNativeWindowsSupport(options, dependencies = {}) {
   };
   const ioResult = obtain(plan.io.output,
       () => (dependencies.buildIo || io.buildNativeIo)({ libuv: plan.sources.libuv, zlib: plan.sources.zlib }, plan.io.output, plan.tools.io, jobs, env),
-      () => admitIoOutput(plan, dependencies)),
-    sslResult = obtain(plan.openssl.output,
+      () => admitIoOutput(plan, dependencies)), sslResult = obtain(plan.openssl.output,
       () => (dependencies.buildOpenSsl || openssl.buildNativeOpenSsl)(plan.sources.openssl, plan.openssl.output, plan.openssl.config, env),
-      () => admitOpenSslOutput(plan, dependencies)),
-    hermesResult = obtain(plan.hermes.output,
+      () => admitOpenSslOutput(plan, dependencies)), hermesResult = obtain(plan.hermes.output,
       () => (dependencies.buildHermes || hermes.buildNativeHermes)(plan.sources.hermes, plan.hermes.output, plan.tools.hermes, jobs, env),
       () => admitHermesOutput(plan, dependencies)),
     ioSdk = ioResult.value, sslSdk = sslResult.value, hermesSdk = hermesResult.value;
@@ -334,7 +317,8 @@ function buildLocalNativeWindowsSupport(options, dependencies = {}) {
     }
   } else { fs.writeFileSync(descriptor, JSON.stringify(descriptorValue, null, 2) + "\n", { flag: "wx", mode: 0o600 }); }
   if (fs.lstatSync(prospectiveCoreOutput, { throwIfNoEntry: false })) { throw new Error("Windows Core output identity is already occupied"); }
-  const readJson = dependencies.readJson || readBuildJson, auditCore = dependencies.auditCore || ciCore.auditWindowsNativeCoreOutput,
+  const readJson = dependencies.readJson || readBuildJson,
+    auditCore = dependencies.auditCore || recipes.auditWindowsNativeCoreOutput,
     forceCoreBuild = inputEnv["MOM_FORCE_REBUILD"] === "1" || inputEnv["MOM_NATIVE_CACHE"] === "0",
     currentAdmission = dependencies.currentCoreAdmission || core.windowsCoreCurrentCacheAdmission;
   /** @param {string} file */
@@ -427,6 +411,6 @@ function buildLocalNativeWindowsSupport(options, dependencies = {}) {
       hermes: managedOutputCandidates(paths.hermes, plan.hermes.output), core: managedCoreCandidates(paths.coreRuns, coreOutput) }, plan };
 }
 
-module.exports = { samePath, validateWindowsSupportTools, windowsSupportPlan, admitWindowsSupportWorkspace,
+module.exports = { regularFile, samePath, validateWindowsSupportTools, windowsSupportPlan, admitWindowsSupportWorkspace,
   admitIoOutput, admitOpenSslOutput, admitHermesOutput, managedOutputCandidates, managedCoreCandidates, retireManagedOutputs,
   buildLocalNativeWindowsSupport };

@@ -93,6 +93,9 @@ describe("Local Windows LLVM SDK coordinator", { skip: process.platform !== "lin
     assert.equal(descriptorTools.lldLink.path, path.join(f.bin, "lld-link"));
     assert.equal(descriptorTools.lldLink.linkTarget, "lld");
     assert.equal(descriptorTools.llvmNm.sha256, f.admission.sdk.snapshot.files["bin/llvm-nm"].sha256);
+    assert.deepEqual(require("../scripts/native-windows-recipes-llvm").llvmToolPaths(descriptorTools), {
+      clangCl: f.compiler, lldLink: path.join(f.bin, "lld-link"), llvmNm: path.join(f.bin, "llvm-nm"),
+      clangResourceInclude: f.resource });
     const redirected = structuredClone(f.admission); redirected.sdk.snapshot.files["bin/lld-link"].target = "outside";
     assert.throws(() => localWindowsLlvmDescriptorTools(f.tools, redirected), /alias differs from its admitted SDK snapshot/);
   });

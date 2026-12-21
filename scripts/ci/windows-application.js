@@ -1,20 +1,22 @@
 #!/usr/bin/env node
 "use strict";
 
+const { externalPins } = require("../native-ci-windows-job");
+const { controllerInputs, applicationInputs, systemLib } = require("../native-windows-recipes");
+const { llvmDescriptorInput, intelRoot } = require("../native-windows-recipes-llvm");
+
 // Final Windows application CI job: admit the external same-run pins, restore every pinned
 // handoff, compose the current SDK descriptor, link the build-only mom.exe, and seal the raw
 // executable plus compact build evidence. Workflow provisioning and artifact transfer stay in YAML.
-const fs = require("node:fs"), path = require("node:path");
-const { isDeepStrictEqual } = require("node:util");
-const { windowsHostSdkEnvironment, windowsHostSdkPaths } = require("../native-ci-windows-llvm");
-const { fileHash, hasExactBuildFields, isRecord, isSha256, readCanonicalBuildJson, regularFileSnapshot, sha256Text,
-  verifyFileSnapshot, writeJsonExclusive } = require("../build-source-inputs");
-const { appendWorkflowOutputs, applicationBuildName, writeApplicationBuildEvidence, ciSuffix, ciBuildJobs,
-  runNativeCiCli } = require("../native-ci-job");
-const { gpuProfilesSorted: profiles } = require("../native-gpu-profiles");
-const { ciDeadline, boundedStepMs } = require("./job");
+const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util"),
+  { windowsHostSdkEnvironment, windowsHostSdkPaths } = require("../native-ci-windows-llvm"),
+  { fileHash, hasExactBuildFields, isRecord, isSha256, readCanonicalBuildJson, regularFileSnapshot, sha256Text,
+    verifyFileSnapshot, writeJsonExclusive } = require("../build-source-inputs"),
+  { appendWorkflowOutputs, applicationBuildName, writeApplicationBuildEvidence, ciSuffix, ciBuildJobs,
+    runNativeCiCli } = require("../native-ci-job"), { gpuProfilesSorted: profiles } = require("../native-gpu-profiles"),
+  { ciDeadline, boundedStepMs } = require("./job");
 
-const repo = path.resolve(__dirname, "../.."), intelRoot = "/opt/intel/oneapi/compiler/2026.2",
+const repo = path.resolve(__dirname, "../.."),
   incomingGpuPinKeys = [ "bundleSha256", "configSha256", "handoffSha256", "profile", "receiptSha256" ],
   sealedGpuPinKeys = [ "configSha256", "handoffSha256", "profile", "receiptSha256" ],
   restoreReserve = 4n * 1024n ** 3n, GiB = 1024 ** 3, MiB = 1024 ** 2;
@@ -53,28 +55,25 @@ function realBuildDependencies() {
     nativeHermesInputs: require("../native-release-sdk-inputs").nativeHermesInputs,
     composeWindowsApplicationConfig: require("../native-windows-application-config").composeWindowsApplicationConfig,
     windowsSystemImports: require("../build-native-windows-controller").windowsSystemImports,
-    windowsGpu: require("../run-native-windows-gpu-ci"),
-    spawnSync: require("node:child_process").spawnSync,
+    windowsGpu: require("../native-ci-windows-job"), spawnSync: require("node:child_process").spawnSync,
   };
 }
 
-/** @param {unknown} value @returns {value is GpuPin} */
-function incomingGpuPin(value) {
-  if (!isRecord(value)) { return false; }
-  return hasExactBuildFields(value, incomingGpuPinKeys) && typeof value["profile"] === "string" &&
-    profiles.includes(value["profile"]) && [ value["bundleSha256"], value["configSha256"], value["handoffSha256"], value["receiptSha256"] ]
-    .every(isSha256);
+/** Incoming pins also identify the transfer archive. Sealed pins identify the restored graph.
+ * @param {unknown} pins @param {string[]} keys */
+function gpuPinsValid(pins, keys) {
+  return Array.isArray(pins) && pins.length === profiles.length && pins.every(pin =>
+    isRecord(pin) && hasExactBuildFields(pin, keys) && typeof pin["profile"] === "string" &&
+    profiles.includes(pin["profile"]) && keys.every(key => key === "profile" || isSha256(pin[key]))) &&
+    new Set(pins.map(pin => pin.profile)).size === profiles.length;
 }
 
 /** Admit the 19 external bundle/receipt pins and exactly one GPU handoff pin per maintained profile.
  * @param {NodeJS.ProcessEnv} environment @returns {{pins:ApplicationPins,gpuPins:GpuPin[]}} */
 function admitPins(environment) {
-  const pins = /** @type {ApplicationPins} */ (Object.fromEntries(Object.entries(pinVariables).map(([ key, name ]) =>
-    [ key, environment[`MOM_NATIVE_WINDOWS_APPLICATION_${name}_SHA256`] || "" ])));
-  if (Object.values(pins).some(pin => !isSha256(pin))) {
-    throw new Error("Missing or malformed external Windows application bundle/receipt pin");
-  }
-  const raw = environment["MOM_NATIVE_WINDOWS_APPLICATION_GPU_HANDOFFS_JSON"] || "";
+  const pins = externalPins(environment, pinVariables, "MOM_NATIVE_WINDOWS_APPLICATION_",
+      "Missing or malformed external Windows application bundle/receipt pin"),
+    raw = environment["MOM_NATIVE_WINDOWS_APPLICATION_GPU_HANDOFFS_JSON"] || "";
   if (!raw || Buffer.byteLength(raw, "utf8") > 64 * 1024) {
     throw new Error("GPU handoff pins are empty or excessive");
   }
@@ -83,11 +82,10 @@ function admitPins(environment) {
   try {
     parsed = JSON.parse(raw);
   } catch (error) { throw new Error("GPU handoff pins are invalid JSON", { cause: error }); }
-  if (!Array.isArray(parsed) || parsed.length !== profiles.length || !parsed.every(incomingGpuPin) ||
-      new Set(parsed.map(pin => pin.profile)).size !== profiles.length) {
+  if (!gpuPinsValid(parsed, incomingGpuPinKeys)) {
     throw new Error("GPU handoff pins must cover the exact five maintained profiles once each");
   }
-  return { pins, gpuPins: parsed };
+  return { pins, gpuPins: /** @type {GpuPin[]} */ (parsed) };
 }
 
 /** Bound one child operation by its cap and the aggregate deadline (Unix seconds) minus a reserve.
@@ -277,19 +275,12 @@ function composeApplication(plan, deps) {
   }
   const hostSdkRoot = windowsHostSdkPaths(temp, suffix).sdkOutput,
     sdkPins = deps.windowsGpu.windowsGpuHostSdkPins(hostSdkRoot, ci.buildWindowsHostSdkSourcesCi()),
-    toolRoot = tools.toolRoot, clangCl = path.join(intelRoot, "bin/icx-cl"),
-    llvmDescriptor = ci.composeWindowsLlvmSdkDescriptor({ windowsSdkRoot: hostSdkRoot, windowsSdkPins: sdkPins, hermesRoot, hermesExpectation,
-      tools: { clangCl: { path: clangCl, sha256: fileHash(clangCl) },
-        lldLink: { path: tools.lldLink, sha256: fileHash(tools.lldLink), linkTarget: "lld" },
-        llvmNm: { path: tools.llvmNm, sha256: fileHash(tools.llvmNm) }, clangResourceInclude: path.join(intelRoot, "lib/clang/23/include") }}),
-    application = { core: core.archive, gpuReceipts, gpuHandoffs, defaultCompiler: "dpcpp",
-      tools: { llvmAr: path.join(toolRoot, "llvm-ar"), llvmObjcopy: path.join(toolRoot, "llvm-objcopy") },
-      sdk: { libraries: [], wholeArchives: [], objects: [], includeRoots: [ cudaInclude, hipInclude ], nvmlHeader,
-        hipDriverLibrary, dpcppComponent: dpcppComponentRoot, hostComponent: hostComponentRoot,
-        cudaImages: imagePath }},
-    config = deps.composeWindowsApplicationConfig({ llvmDescriptor: llvmDescriptor.descriptor, io,
-      hermes: windowsHermes, hermesAot: hermesInputs, tools: { shermaot: hermesCompiler,
-        llvmReadobj: path.join(toolRoot, "llvm-readobj") }, allowedImports: deps.windowsSystemImports(), application });
+    toolRoot = tools.toolRoot, llvmDescriptor = ci.composeWindowsLlvmSdkDescriptor(
+      llvmDescriptorInput(hostSdkRoot, sdkPins, hermesRoot, pins.hermesHandoff, tools, fileHash)),
+    application = applicationInputs(core.archive, gpuReceipts, toolRoot, dpcpp.cudaRoot, hipInclude,
+      hipDriverLibrary, dpcppComponentRoot, hostComponentRoot, imagePath, gpuHandoffs),
+    config = deps.composeWindowsApplicationConfig({ ...controllerInputs(llvmDescriptor.descriptor,
+      { io, hermes: windowsHermes }, hermesInputs, toolRoot, deps.windowsSystemImports()), application });
   writeJsonExclusive(plan.configFile, config, 0o444);
   if (fileHash(plan.configFile) !== sha256Text(JSON.stringify(config, null, 2) + "\n")) {
     throw new Error("Composed Windows application descriptor changed during admission");
@@ -299,15 +290,14 @@ function composeApplication(plan, deps) {
 
 /** Run the public release command inside the host memory scope and the aggregate deadline.
  * Admission pins and the aggregate deadline belong to transport, not compilation: the
- * descriptor binds actual inputs and the outer timeout keeps the deadline without poisoning
- * every object-cache key.
+ * descriptor binds actual inputs and the outer timeout keeps the deadline without poisoning every object-cache key.
  * @param {NodeJS.ProcessEnv} environment @param {string} toolRoot @param {string} configFile @param {string} output
  * @param {number} deadline @param {BuildDependencies} deps */
 function runReleaseBuild(environment, toolRoot, configFile, output, deadline, deps) {
   /** @type {NodeJS.ProcessEnv} */
   const buildEnvironment = { ...environment, MOM_AOT_BUILD_ONLY: "1", MOM_BUILD_JOBS: ciBuildJobs(environment),
     PATH: [ path.join(intelRoot, "bin"), toolRoot, environment["PATH"] || "", "/usr/local/bin", "/usr/bin", "/bin" ].filter(Boolean).join(":"),
-    LD_LIBRARY_PATH: [ path.join(intelRoot, "lib"), "/usr/lib/x86_64-linux-gnu" ].join(":") };
+    LD_LIBRARY_PATH: [ path.join(intelRoot, "lib"), systemLib ].join(":") };
   for (const key of Object.keys(buildEnvironment)) {
     if (key.startsWith("MOM_NATIVE_WINDOWS_APPLICATION_") || key === "MOM_CI_DEADLINE_EPOCH") { delete buildEnvironment[key]; }
   }
@@ -378,22 +368,12 @@ function runBuild(environment = process.env, deps = realBuildDependencies()) {
     result_file: resultFile, entrypoint_file: entrypoint });
 }
 
-/** The composed config must carry exactly one same-run receipt pin per maintained GPU profile.
- * @param {unknown} gpuPins */
-function sealedGpuPinsValid(gpuPins) {
-  return Array.isArray(gpuPins) && gpuPins.length === profiles.length && gpuPins.every(pin =>
-    isRecord(pin) && hasExactBuildFields(pin, sealedGpuPinKeys) && typeof pin["profile"] === "string" &&
-    profiles.includes(pin["profile"]) &&
-    [ pin["configSha256"], pin["handoffSha256"], pin["receiptSha256"] ].every(isSha256)) &&
-    new Set(gpuPins.map(pin => pin.profile)).size === profiles.length;
-}
-
 /** Cross-check config, producer receipt, entrypoint receipt and executable before sealing.
  * @param {any} config @param {any} result @param {any} entrypoint @param {{executable:string,configFile:string,resultFile:string}} plan
  * @param {{configSha256:string,resultSha256:string,artifact:{bytes:number,sha256:string}}} records */
 function sealedReceiptsValid(config, result, entrypoint, plan, records) {
   const { executable, configFile, resultFile } = plan, { artifact } = records;
-  return Boolean(config.application) && sealedGpuPinsValid(config.application.gpuHandoffs) &&
+  return Boolean(config.application) && gpuPinsValid(config.application.gpuHandoffs, sealedGpuPinKeys) &&
     result.target === "x86_64-pc-windows-msvc" && result.nativeRuntime === true && result.buildOnly === true &&
     result.executed === false && result.publicationQualified === false && result.configHash === records.configSha256 &&
     result.artifact?.path === executable && result.artifact.bytes === artifact.bytes && result.artifact.sha256 === artifact.sha256 &&
@@ -453,8 +433,8 @@ module.exports = { profiles, inputRows, runPins, runBuild, runSeal };
 
 if (require.main === module) {
   /** @type {Record<string, () => void>} */
-  const commands = { pins: () => runPins(), build: () => runBuild(), seal: () => runSeal() };
-  const command = commands[process.argv[2] || ""];
+  const commands = { pins: () => runPins(), build: () => runBuild(), seal: () => runSeal() },
+    command = commands[process.argv[2] || ""];
   runNativeCiCli(() => {
     if (!command || process.argv.length !== 3) { throw new Error("Usage: windows-application.js pins|build|seal"); }
     command();

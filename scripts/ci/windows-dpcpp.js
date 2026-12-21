@@ -1,42 +1,26 @@
 "use strict";
+
+const { controllerInputs, dpcppEnvironment, isolationTools } = require("../native-windows-recipes");
+const { llvmDescriptorInput, intelRoot } = require("../native-windows-recipes-llvm");
 // Windows original static DPC++ component job: deadline/pin preflight, same-run input re-admission and
 // producer chain, and the relocatable component seal. Run from the repository checkout on a Linux x64 runner.
-const fs = require("node:fs");
-const path = require("node:path");
-const ciSources = require("../native-ci-linux-sources"),
-  ciTar = require("../native-ci-tar"),
-  ciWindowsLlvm = require("../native-ci-windows-llvm"),
-  dpcppInputs = require("../native-dpcpp-cuda-inputs");
-const { appendWorkflowEnv, appendWorkflowOutputs, ciSuffix, runNativeCiCli } = require("../native-ci-job");
-const { ciDeadline, boundedStepMs, runBoundedNode } = require("./job");
-const { hasExactBuildFields, fileHash, isSha256, readBuildJson, readBuildJsonSnapshot, writeJsonExclusive } = require("../build-source-inputs");
-const { sdkComponents } = require("../prepare-native-sdk-sources");
-const { linuxLlvmToolHandoffInputs } = require("../native-linux-llvm-tools");
-const { windowsControllerHandoffInputs } = require("../native-windows-controller-handoff");
-const { nativeHermesInputs } = require("../native-release-sdk-inputs");
-const { composeWindowsApplicationConfig } = require("../native-windows-application-config");
-const { windowsDpcppComponentInputs } = require("../native-windows-dpcpp-component");
-const { windowsGpuHostSdkPins, windowsGpuDpcppManifest } = require("../run-native-windows-gpu-ci");
+const fs = require("node:fs"), path = require("node:path");
+const ciSources = require("../native-ci-linux-sources"), ciTar = require("../native-ci-tar"),
+  ciWindowsLlvm = require("../native-ci-windows-llvm"), dpcppInputs = require("../native-dpcpp-cuda-inputs");
+const { appendWorkflowEnv, appendWorkflowOutputs, ciSuffix, runNativeCiCli } = require("../native-ci-job"),
+  { ciDeadline, boundedStepMs, runBoundedNode } = require("./job"),
+  { fileHash, readBuildJsonSnapshot, writeJsonExclusive } = require("../build-source-inputs"),
+  { linuxLlvmToolHandoffInputs } = require("../native-linux-llvm-tools"),
+  { windowsControllerHandoffInputs } = require("../native-windows-controller-handoff"),
+  { nativeHermesInputs } = require("../native-release-sdk-inputs"),
+  { composeWindowsApplicationConfig } = require("../native-windows-application-config"),
+  { windowsDpcppComponentInputs } = require("../native-windows-dpcpp-component"),
+  { windowsGpuHostSdkPins, windowsGpuDpcppManifest, externalPins, windowsSourceRoots } =
+    require("../native-ci-windows-job");
 
-const pinPrefix = "MOM_NATIVE_WINDOWS_DPCPP_STATIC_";
-const pinNames = /** @type {const} */ ({
-  source: "SOURCE_BUNDLE_SHA256",
-  dpcpp: "DPCPP_BUNDLE_SHA256",
-  dpcppManifest: "DPCPP_MANIFEST_SHA256",
-  jit: "JIT_BUNDLE_SHA256",
-  tools: "TOOLS_BUNDLE_SHA256",
-  toolsHandoff: "TOOLS_HANDOFF_SHA256",
-  io: "IO_BUNDLE_SHA256",
-  ioHandoff: "IO_HANDOFF_SHA256",
-  hermes: "HERMES_BUNDLE_SHA256",
-  hermesHandoff: "HERMES_HANDOFF_SHA256",
-  linuxHermes: "LINUX_HERMES_BUNDLE_SHA256",
-});
-const intelRoot = "/opt/intel/oneapi/compiler/2026.2";
-const allowedImports = [ "advapi32.dll", "cfgmgr32.dll", "dbghelp.dll", "kernel32.dll", "ntdll.dll", "ole32.dll",
-  "oleaut32.dll", "setupapi.dll", "shell32.dll", "shlwapi.dll", "version.dll" ];
-
-/** @typedef {Record<keyof typeof pinNames, string>} DpcppPins */
+const pinNames = { source: "SOURCE_BUNDLE", dpcpp: "DPCPP_BUNDLE", dpcppManifest: "DPCPP_MANIFEST",
+  jit: "JIT_BUNDLE", tools: "TOOLS_BUNDLE", toolsHandoff: "TOOLS_HANDOFF", io: "IO_BUNDLE", ioHandoff: "IO_HANDOFF",
+  hermes: "HERMES_BUNDLE", hermesHandoff: "HERMES_HANDOFF", linuxHermes: "LINUX_HERMES_BUNDLE" };
 
 /** Read a required, non-empty environment value (the shell step ran under `set -u`).
  * @param {NodeJS.ProcessEnv} environment @param {string} name */
@@ -46,23 +30,13 @@ function requiredEnv(environment, name) {
   return value;
 }
 
-/** Validate every external artifact/handoff SHA-256 pin and return them keyed by role.
- * @param {NodeJS.ProcessEnv} environment @returns {DpcppPins} */
-function readPins(environment) {
-  const entries = Object.entries(pinNames).map(([ key, name ]) => {
-    const pin = environment[pinPrefix + name] || "";
-    if (!isSha256(pin)) { throw new Error("Missing or malformed external artifact/handoff SHA-256 pin"); }
-    return [ key, pin ];
-  });
-  return /** @type {DpcppPins} */ (Object.fromEntries(entries));
-}
-
 /** Check the job deadline and all pins before any mutation, then derive the Windows host-SDK paths and
  * deadline that the in-process host-SDK producer reads from its environment.
  * @param {NodeJS.ProcessEnv} environment @param {number} [nowSeconds] */
 function jobEnvironment(environment, nowSeconds = Math.floor(Date.now() / 1000)) {
-  const deadline = ciDeadline(environment, nowSeconds * 1000);
-  const pins = readPins(environment);
+  const deadline = ciDeadline(environment, nowSeconds * 1000),
+    pins = externalPins(environment, pinNames, "MOM_NATIVE_WINDOWS_DPCPP_STATIC_",
+      "Missing or malformed external artifact/handoff SHA-256 pin");
   if (deadline - nowSeconds < 120) { throw new Error("Insufficient time remains before the job deadline"); }
   const hostSdk = ciWindowsLlvm.windowsHostSdkEnvironment(
     requiredEnv(environment, "RUNNER_TEMP"), ciSuffix(environment), deadline);
@@ -110,8 +84,7 @@ function buildComponent() {
     sourceTar = path.join(incoming, path.basename(source.sourceTar)),
     dpcppTar = path.join(incoming, path.basename(dpcpp.sdkTar)),
     jitTar = path.join(incoming, `native-windows-jit-sdk-${suffix}-link.tar`),
-    toolsTar = path.join(incoming, toolsName + ".tar"),
-    ioTar = path.join(incoming, ioName + ".tar"),
+    toolsTar = path.join(incoming, toolsName + ".tar"), ioTar = path.join(incoming, ioName + ".tar"),
     windowsHermesTar = path.join(incoming, windowsHermesName + ".tar"),
     linuxHermesTar = path.join(incoming, `native-linux-hermes-sdk-${suffix}.tar`),
     toolsParent = path.join(temp, `windows-dpcpp-static-tools-${suffix}`),
@@ -139,34 +112,19 @@ function buildComponent() {
   if (io.kind !== "io" || windowsHermes.kind !== "hermes" || !windowsHermes.intelRuntime) {
     throw new Error("Windows DPC++ composition requires admitted same-run I/O and Hermes handoffs");
   }
-  const roots = /** @type {Record<string, string> | undefined} */ (readBuildJson(source.rootsFile)),
-    compilerNames = Object.keys(sdkComponents("compiler")),
-    windowsNames = Object.keys(sdkComponents("windows")), preparedWindows = path.join(source.prepared, "windows");
-  if (!roots || !hasExactBuildFields(roots, compilerNames) ||
-      windowsNames.some(name => roots[name] !== path.join(source.source, "roots", name)) || fs.existsSync(preparedWindows)) {
-    throw new Error("Pinned Windows source roots are incomplete or the preparation output is not fresh");
-  }
-  const windowsRoots = Object.fromEntries(windowsNames.map(name => [ name, roots[name] ]));
-  writeJsonExclusive(rootsFile, windowsRoots, 0o444);
+  const preparedWindows = windowsSourceRoots(source, rootsFile);
   runNode(deadline, "scripts/prepare-native-sdk-sources.js", [ "windows", rootsFile, preparedWindows ], 10 * 60 * 1000);
   const sourcesFile = path.join(preparedWindows, "sources.json"), hostState = ciWindowsLlvm.windowsHostSdkStatePaths(),
     hostProducer = ciWindowsLlvm.buildWindowsHostSdkSourcesCi(), hostPins = windowsGpuHostSdkPins(hostState.sdkOutput, hostProducer),
-    clangCl = path.join(intelRoot, "bin/icx-cl"),
-    llvmDescriptor = ciWindowsLlvm.composeWindowsLlvmSdkDescriptor({ windowsSdkRoot: hostState.sdkOutput, windowsSdkPins: hostPins,
-      hermesRoot: windowsHermesRoot, hermesExpectation: { kind: "hermes", handoffSha256: pins.hermesHandoff },
-      tools: { clangCl: { path: clangCl, sha256: fileHash(clangCl) },
-        lldLink: { path: tools.lldLink, sha256: fileHash(tools.lldLink), linkTarget: "lld" },
-        llvmNm: { path: tools.llvmNm, sha256: fileHash(tools.llvmNm) },
-        clangResourceInclude: path.join(intelRoot, "lib/clang/23/include") }}),
-    config = composeWindowsApplicationConfig({ llvmDescriptor: llvmDescriptor.descriptor, io, hermes: windowsHermes,
-      hermesAot: linuxHermes, tools: { shermaot: linuxHermes.artifacts["compiler"], llvmReadobj: path.join(tools.toolRoot, "llvm-readobj") }, allowedImports });
+    llvmDescriptor = ciWindowsLlvm.composeWindowsLlvmSdkDescriptor(
+      llvmDescriptorInput(hostState.sdkOutput, hostPins, windowsHermesRoot, pins.hermesHandoff, tools)),
+    config = composeWindowsApplicationConfig(controllerInputs(llvmDescriptor.descriptor,
+      { io, hermes: windowsHermes }, linuxHermes, tools.toolRoot));
   writeJsonExclusive(descriptorFile, config, 0o444);
-  writeJsonExclusive(toolsManifest, { version: 1, tools: { llvmAr: path.join(tools.toolRoot, "llvm-ar"),
-    llvmNm: tools.llvmNm, llvmObjcopy: path.join(tools.toolRoot, "llvm-objcopy") }}, 0o444);
+  writeJsonExclusive(toolsManifest, { version: 1, tools: isolationTools(tools.toolRoot, tools.llvmNm) }, 0o444);
 
   const sourceJitResultSha256 = fileHash(path.join(jitSdk, "result.json"));
-  env["PATH"] = [ path.join(dpcpp.dpcppRoot, "bin"), path.join(intelRoot, "bin"), tools.toolRoot, "/usr/local/bin", "/usr/bin", "/bin" ].join(":");
-  env["LD_LIBRARY_PATH"] = [ path.join(dpcpp.dpcppRoot, "lib"), path.join(intelRoot, "lib"), "/usr/lib/x86_64-linux-gnu" ].join(":");
+  Object.assign(env, dpcppEnvironment(dpcpp.dpcppRoot, intelRoot, tools.toolRoot));
   runNode(deadline, "scripts/isolate-native-windows-jit.js", [ jitSdk, sourceJitResultSha256, toolsManifest, jitIsolation ], 15 * 60 * 1000);
   env["MOM_AOT_DPCPP_JIT_RECEIPT"] = path.join(jitIsolation, "result.json");
   runNode(deadline, "scripts/build-native-windows-sdk.js", [ sourcesFile, descriptorFile, dpcpp.dpcppRoot, dpcpp.cudaRoot, sdkRoot ], 30 * 60 * 1000);
@@ -182,8 +140,7 @@ function buildComponent() {
  * RUNNER_TEMP/native-windows-dpcpp-static-<run>-<attempt>.tar, and write the hash-bound job outputs.
  * @param {NodeJS.ProcessEnv} env */
 function sealComponent(env) {
-  const suffix = ciSuffix(env),
-    root = path.join("/tmp", `native-windows-dpcpp-static-${suffix}`),
+  const suffix = ciSuffix(env), root = path.join("/tmp", `native-windows-dpcpp-static-${suffix}`),
     archive = path.join(fs.realpathSync(requiredEnv(env, "RUNNER_TEMP")), `native-windows-dpcpp-static-${suffix}.tar`),
     receipt = path.join(root, "component.json"), result = windowsDpcppComponentInputs(root),
     { value: metadata, sha256: receiptSha256 } = readBuildJsonSnapshot(receipt);
@@ -205,15 +162,10 @@ function sealComponent(env) {
 
 /** Dispatch one workflow step by name. @param {string | undefined} command */
 function main(command) {
-  if (command === "preflight") {
-    jobEnvironment(process.env);
-  } else if (command === "build") {
-    buildComponent();
-  } else if (command === "seal") {
-    sealComponent(process.env);
-  } else {
-    throw new Error("Usage: node scripts/ci/windows-dpcpp.js preflight|build|seal");
-  }
+  if (command === "preflight") { return jobEnvironment(process.env); }
+  if (command === "build") { return buildComponent(); }
+  if (command === "seal") { return sealComponent(process.env); }
+  throw new Error("Usage: node scripts/ci/windows-dpcpp.js preflight|build|seal");
 }
 
 if (require.main === module) { runNativeCiCli(() => main(process.argv[2])); }

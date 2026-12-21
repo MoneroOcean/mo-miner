@@ -2,18 +2,41 @@
 
 // Local WSL coordinator for the maintained Windows-target LLVM 21 builder.
 const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
-const local = require("./build-local-native-sdk"), nativeCi = require("./native-ci-windows-llvm"),
+const local = require("./build-local-native-sdk"), recipes = require("./native-windows-recipes-llvm"),
   linuxLlvm = require("./build-native-llvm-sdk"), windowsLlvm = require("./build-native-windows-llvm-sdk"),
   sourceArchives = require("./fetch-native-sdk-sources");
-const { hasExactBuildFields, requireBuildFields, checkManagedRoot, verifyBuildDirectoryEntries, canonicalBuildDirectory, canonicalBuildFile, verifyStableBuildBytes, fileHash, readBuildJson } = require("./build-source-inputs"), { archiveName, archiveSha256 } = require("./native-llvm-sdk");
-const repo = path.resolve(__dirname, ".."), localBuildIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const { hasExactBuildFields, requireBuildFields, checkManagedRoot, verifyBuildDirectoryEntries,
+    canonicalBuildDirectory, canonicalBuildFile, verifyStableBuildBytes, fileHash, readBuildJson, isUuid } =
+    require("./build-source-inputs"), { archiveName, archiveSha256 } = require("./native-llvm-sdk");
+const repo = path.resolve(__dirname, "..");
+
+/** Re-resolve the selected WSL tools under each stage's actual job and thread settings.
+ * @param {string} stage @param {unknown} supplied
+ * @param {{environment?:NodeJS.ProcessEnv,resolveTools?:typeof local.localTools}} dependencies
+ * @param {string} [message] */
+function localWindowsStage(stage, supplied, dependencies,
+  message = "Local Windows " + stage + " tools differ from the current pinned selection") {
+  const env = { ...process.env, ...dependencies.environment }, jobs = local.localBuildJobs(env),
+    environment = { ...env, MOM_AOT_BUILD_ONLY: "1", MOM_BUILD_JOBS: String(jobs),
+      ...([ "DPC++", "SDK" ].includes(stage) ? { OMP_NUM_THREADS: String(jobs) } : {}) },
+    tools = (dependencies.resolveTools || local.localTools)(environment);
+  requireBuildFields(supplied, [ "cc", "cmake", "cxx", "git", "ninja", "systemdRun" ], "Selected local tools");
+  if (!isDeepStrictEqual(supplied, tools)) { throw new Error(message); }
+  return { jobs, environment, tools };
+}
+
+/** @param {string} workspace @param {string} label @param {string} name */
+function localWindowsRoot(workspace, label, name) {
+  if (typeof workspace !== "string" || !path.isAbsolute(workspace) || path.resolve(workspace) !== workspace ||
+      /[\r\n\0]/.test(workspace)) {
+    throw new Error("Local Windows " + label + " workspace must be canonical and absolute");
+  }
+  return path.join(workspace, name);
+}
 
 /** @param {string} workspace */
 function localWindowsLlvmSdkPaths(workspace) {
-  if (typeof workspace !== "string" || !path.isAbsolute(workspace) || path.resolve(workspace) !== workspace || /[\r\n\0]/.test(workspace)) {
-    throw new Error("Local Windows LLVM workspace must be canonical and absolute");
-  }
-  const root = path.join(workspace, "windows-llvm-sdk");
+  const root = localWindowsRoot(workspace, "LLVM", "windows-llvm-sdk");
   return { root, descriptor: path.join(root, "descriptor.json"), provenance: path.join(root, "provenance.json"),
     output: path.join(root, "output"), archive: path.join(local.supportPaths(workspace).buildInputs, archiveName) };
 }
@@ -21,8 +44,7 @@ function localWindowsLlvmSdkPaths(workspace) {
 /** @param {string} root @param {{resultSha256:string,descriptorSha256:string,filesSha256:string,overlaySha256:string}} pins
  * @param {string} workspace */
 function validateWindowsHostSdk(root, pins, workspace) {
-  requireBuildFields(pins, [ "resultSha256", "descriptorSha256", "filesSha256", "overlaySha256" ], "Local Windows host-SDK pins");
-  if (root !== path.join(workspace, "windows-host-sdk", "sdk") || Object.values(pins).some(hash => !/^[a-f0-9]{64}$/.test(hash || ""))) {
+  if (root !== path.join(workspace, "windows-host-sdk", "sdk") || !recipes.validHostSdkPins(pins)) {
     throw new Error("Local Windows LLVM needs the admitted host-SDK root and exact receipt pins");
   }
   canonicalBuildDirectory(root, "Local Windows host SDK");
@@ -32,7 +54,7 @@ function validateWindowsHostSdk(root, pins, workspace) {
 function validateHermes(hermes) {
   requireBuildFields(hermes, [ "root", "localBuildId", "handoffSha256" ], "Local Windows Hermes input");
   if (typeof hermes.root !== "string" || !path.isAbsolute(hermes.root) || path.resolve(hermes.root) !== hermes.root || /[\r\n\0]/.test(hermes.root) ||
-      !localBuildIdPattern.test(hermes.localBuildId || "") || !/^[a-f0-9]{64}$/.test(hermes.handoffSha256 || "")) {
+      !isUuid(hermes.localBuildId) || !/^[a-f0-9]{64}$/.test(hermes.handoffSha256 || "")) {
     throw new Error("Local Windows LLVM needs the exact local Hermes handoff identity and hash");
   }
   canonicalBuildDirectory(hermes.root, "Local Windows Hermes handoff");
@@ -46,9 +68,8 @@ function localWindowsLlvmDescriptorTools(tools, admission) {
       path.dirname(tools.cc) !== path.dirname(tools.cxx) || path.basename(path.dirname(path.dirname(tools.cc))) !== "2026.2") {
     throw new Error("Local Windows LLVM requires the selected Intel oneAPI 2026.2 toolchain");
   }
-  const compilerRoot = path.dirname(path.dirname(tools.cc)), compilerBin = path.dirname(tools.cc), clangCl = path.join(compilerBin, "icx-cl"),
-    clangResourceInclude = path.join(compilerRoot, "lib", "clang", "23", "include"), clangClSha256 = fileHash(clangCl);
-  const sdk = admission?.sdk, sdkRoot = sdk?.path, snapshot = sdk?.snapshot?.files;
+  const compilerRoot = path.dirname(path.dirname(tools.cc)),
+    sdk = admission?.sdk, sdkRoot = sdk?.path, snapshot = sdk?.snapshot?.files;
   if (typeof sdkRoot !== "string" || !snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) {
     throw new Error("Local Windows LLVM needs the public Linux LLVM admission snapshot");
   }
@@ -63,9 +84,8 @@ function localWindowsLlvmDescriptorTools(tools, admission) {
       fs.readlinkSync(lldLink) !== "lld" || fs.realpathSync(lldLink) !== path.join(toolRoot, "lld")) {
     throw new Error("Selected Linux LLVM lld-link alias differs from its admitted SDK snapshot");
   }
-  return { clangCl: { path: clangCl, sha256: clangClSha256 },
-    lldLink: { path: lldLink, sha256: lldRow.sha256, linkTarget: "lld" },
-    llvmNm: { path: nm, sha256: nmRow.sha256 }, clangResourceInclude };
+  return recipes.llvmTools(compilerRoot, { lldLink, llvmNm: nm }, fileHash, {
+    lldLink: lldRow.sha256, llvmNm: nmRow.sha256 });
 }
 
 /** @param {ReturnType<typeof localWindowsLlvmSdkPaths>} paths @param {boolean} allowMissing */
@@ -109,11 +129,10 @@ function jsonBytes(value) {
  * hermes:{root:string,localBuildId:string,handoffSha256:string},tools:ReturnType<typeof local.localTools>}} input
  * @param {{verifyScope?:()=>unknown,admitWorkspace?:typeof local.admitWorkspace,resolveTools?:typeof local.localTools,
  * verifyArchives?:typeof sourceArchives.verifyBuildArchives,verifyLinuxLlvm?:typeof linuxLlvm.verifyLinuxLlvmAdmission,
- * composeDescriptor?:typeof nativeCi.composeLocalWindowsLlvmSdkDescriptor,
+ * composeDescriptor?:typeof recipes.composeLocalWindowsLlvmSdkDescriptor,
  * configure?:typeof windowsLlvm.configureWindowsLlvmSdk,buildPhase?:typeof windowsLlvm.buildWindowsLlvmSdk,
  * audit?:typeof windowsLlvm.auditWindowsLlvmAdmission,verify?:typeof windowsLlvm.verifyWindowsLlvmAdmission,
- * verifyOutputInventory?:(output:string,result:any)=>unknown,
- * environment?:NodeJS.ProcessEnv}} [dependencies] */
+ * verifyOutputInventory?:(output:string,result:any)=>unknown, environment?:NodeJS.ProcessEnv}} [dependencies] */
 function buildLocalNativeWindowsLlvmSdk(input, dependencies = {}) {
   if (process.platform !== "linux" || process.arch !== "x64") { throw new Error("Local Windows LLVM SDK production requires Linux x64 (WSL2)"); }
   const verifyScope = dependencies.verifyScope || local.verifyCurrentMemoryScope;
@@ -125,15 +144,10 @@ function buildLocalNativeWindowsLlvmSdk(input, dependencies = {}) {
     sdk = /** @type {typeof input.windowsHostSdk} */ (requireBuildFields(input.windowsHostSdk, [ "root", "pins" ], "Local Windows host-SDK input")),
     hermes = /** @type {typeof input.hermes} */ (requireBuildFields(input.hermes, [ "root", "localBuildId", "handoffSha256" ], "Local Windows Hermes input"));
   validateWindowsHostSdk(sdk.root, sdk.pins, workspace); validateHermes(hermes);
-  const tools = /** @type {ReturnType<typeof local.localTools>} */ (requireBuildFields(input.tools,
-      [ "git", "cmake", "ninja", "systemdRun", "cc", "cxx" ], "Selected local tools")),
-    jobs = local.localBuildJobs({ ...process.env, ...(dependencies.environment || {}) }),
-    environment = { ...process.env, ...(dependencies.environment || {}), MOM_AOT_BUILD_ONLY: "1", MOM_BUILD_JOBS: String(jobs) },
-    resolveTools = dependencies.resolveTools || local.localTools, selectedTools = resolveTools(environment);
-  if (!isDeepStrictEqual(tools, selectedTools)) { throw new Error("Local Windows LLVM tools differ from the current pinned selection"); }
+  const { jobs, environment, tools } = localWindowsStage("LLVM", input.tools, dependencies);
   const verifyArchives = dependencies.verifyArchives || sourceArchives.verifyBuildArchives,
     verifyLinux = dependencies.verifyLinuxLlvm || linuxLlvm.verifyLinuxLlvmAdmission,
-    compose = dependencies.composeDescriptor || nativeCi.composeLocalWindowsLlvmSdkDescriptor,
+    compose = dependencies.composeDescriptor || recipes.composeLocalWindowsLlvmSdkDescriptor,
     configure = dependencies.configure || windowsLlvm.configureWindowsLlvmSdk,
     buildPhase = dependencies.buildPhase || windowsLlvm.buildWindowsLlvmSdk,
     audit = dependencies.audit || windowsLlvm.auditWindowsLlvmAdmission,
@@ -159,53 +173,41 @@ function buildLocalNativeWindowsLlvmSdk(input, dependencies = {}) {
     return { archiveReceipt, linux, descriptorTools, composed, descriptorBytes: jsonBytes(composed.descriptor), provenanceBytes: jsonBytes(composed.provenance) };
   };
 
-  const existing = checkOutput(paths, true), before = admitInputs();
-  if (existing) {
-    const descriptorSha256 = verifyStableBuildBytes(paths.descriptor, before.descriptorBytes, "Local Windows LLVM descriptor"),
-      provenanceSha256 = verifyStableBuildBytes(paths.provenance, before.provenanceBytes, "Local Windows LLVM provenance"),
-      resultFile = path.join(paths.output, "result.json");
-    canonicalBuildFile(resultFile, "Local Windows LLVM build receipt");
-    const result = readBuildJson(resultFile);
-    // The recorded job count is parallelism provenance; the output inventory re-derives its plan with that count.
-    if (result?.plan?.output !== paths.output || result.plan.descriptorFile !== paths.descriptor || result.plan.archive !== paths.archive ||
-        !isDeepStrictEqual(result.plan.tools, { cmake: tools.cmake, ninja: tools.ninja })) {
-      throw new Error("Local Windows LLVM warm output belongs to another descriptor, archive or tools; preserve it");
+  const existing = checkOutput(paths, true), before = admitInputs(), { descriptorBytes, provenanceBytes } = before,
+    descriptor = () => verifyStableBuildBytes(paths.descriptor, descriptorBytes, "Local Windows LLVM descriptor"),
+    provenance = () => verifyStableBuildBytes(paths.provenance, provenanceBytes, "Local Windows LLVM provenance"),
+    resultFile = path.join(paths.output, "result.json"), buildTools = { cmake: tools.cmake, ninja: tools.ninja };
+  if (!existing) {
+    fs.mkdirSync(paths.root, { mode: 0o700 });
+    fs.writeFileSync(paths.descriptor, descriptorBytes, { flag: "wx", mode: 0o444 });
+    fs.writeFileSync(paths.provenance, provenanceBytes, { flag: "wx", mode: 0o444 });
+    configure(paths.descriptor, paths.archive, paths.output, buildTools, jobs, environment);
+    if (!Array.isArray(windowsLlvm.buildPhases) || !windowsLlvm.buildPhases.length) {
+      throw new Error("Maintained Windows LLVM builder has no public build phases");
     }
-    const admission = verify(paths.output, environment);
-    verifyOutputInventory(paths.output, result);
-    const after = admitInputs();
-    if (!isDeepStrictEqual(before.archiveReceipt, after.archiveReceipt) || !isDeepStrictEqual(before.linux, after.linux) ||
-        !isDeepStrictEqual(before.descriptorTools, after.descriptorTools) || !isDeepStrictEqual(before.composed, after.composed) ||
-        descriptorSha256 !== fileHash(paths.descriptor) || provenanceSha256 !== fileHash(paths.provenance)) {
-      throw new Error("Local Windows LLVM inputs changed during warm admission; preserve the output and investigate");
-    }
-    return { workspace, root: paths.root, output: paths.output, descriptor: paths.descriptor, provenance: paths.provenance,
-      archive: paths.archive, descriptorSha256, provenanceSha256, archiveReceipt: after.archiveReceipt, linux: after.linux,
-      admission, jobs, buildOnly: true, compiled: true, executed: false, publicationQualified: false, reused: true };
+    for (const phase of windowsLlvm.buildPhases) { buildPhase(paths.output, phase.name, environment); }
+    audit(paths.output, environment);
   }
-
-  fs.mkdirSync(paths.root, { mode: 0o700 });
-  fs.writeFileSync(paths.descriptor, before.descriptorBytes, { flag: "wx", mode: 0o444 });
-  fs.writeFileSync(paths.provenance, before.provenanceBytes, { flag: "wx", mode: 0o444 });
-  configure(paths.descriptor, paths.archive, paths.output, { cmake: tools.cmake, ninja: tools.ninja }, jobs,
-    environment);
-  if (!Array.isArray(windowsLlvm.buildPhases) || !windowsLlvm.buildPhases.length) { throw new Error("Maintained Windows LLVM builder has no public build phases"); }
-  for (const phase of windowsLlvm.buildPhases) { buildPhase(paths.output, phase.name, environment); }
-  audit(paths.output, environment);
-  const admission = verify(paths.output, environment), outputReceiptFile = path.join(paths.output, "result.json");
-  canonicalBuildFile(outputReceiptFile, "Local Windows LLVM build receipt");
-  verifyOutputInventory(paths.output, readBuildJson(outputReceiptFile));
+  const descriptorSha256 = descriptor(), provenanceSha256 = provenance();
+  canonicalBuildFile(resultFile, "Local Windows LLVM build receipt");
+  const result = existing ? readBuildJson(resultFile) : undefined;
+  // Parallelism is provenance. Re-derive the inventory with the original job count.
+  if (existing && (result?.plan?.output !== paths.output || result.plan.descriptorFile !== paths.descriptor ||
+      result.plan.archive !== paths.archive || !isDeepStrictEqual(result.plan.tools, buildTools))) {
+    throw new Error("Local Windows LLVM warm output belongs to another descriptor, archive or tools; preserve it");
+  }
+  const admission = verify(paths.output, environment);
+  verifyOutputInventory(paths.output, existing ? result : readBuildJson(resultFile));
   const after = admitInputs();
   checkOutput(paths, false);
-  const descriptorSha256 = verifyStableBuildBytes(paths.descriptor, before.descriptorBytes, "Local Windows LLVM descriptor"),
-    provenanceSha256 = verifyStableBuildBytes(paths.provenance, before.provenanceBytes, "Local Windows LLVM provenance");
-  if (!isDeepStrictEqual(before.archiveReceipt, after.archiveReceipt) || !isDeepStrictEqual(before.linux, after.linux) ||
-      !isDeepStrictEqual(before.descriptorTools, after.descriptorTools) || !isDeepStrictEqual(before.composed, after.composed)) {
-    throw new Error("Local Windows LLVM inputs changed during production; preserve the output and investigate");
+  if (!isDeepStrictEqual(before, after) || descriptorSha256 !== descriptor() || provenanceSha256 !== provenance()) {
+    const phase = existing ? "warm admission" : "production";
+    throw new Error("Local Windows LLVM inputs changed during " + phase + "; preserve the output and investigate");
   }
-  return { workspace, root: paths.root, output: paths.output, descriptor: paths.descriptor, provenance: paths.provenance,
-    archive: paths.archive, descriptorSha256, provenanceSha256, archiveReceipt: after.archiveReceipt, linux: after.linux,
-    admission, jobs, buildOnly: true, compiled: true, executed: false, publicationQualified: false, reused: false };
+  return { workspace, ...paths, descriptorSha256, provenanceSha256, archiveReceipt: after.archiveReceipt,
+    linux: after.linux, admission, jobs, buildOnly: true, compiled: true, executed: false,
+    publicationQualified: false, reused: existing };
 }
 
-module.exports = { localWindowsLlvmSdkPaths, localWindowsLlvmDescriptorTools, verifyLocalWindowsLlvmOutput, buildLocalNativeWindowsLlvmSdk };
+module.exports = { localWindowsRoot, localWindowsStage, localWindowsLlvmSdkPaths, localWindowsLlvmDescriptorTools,
+  verifyLocalWindowsLlvmOutput, buildLocalNativeWindowsLlvmSdk };

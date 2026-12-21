@@ -1,27 +1,25 @@
 "use strict";
 
+const { llvmDescriptorInput } = require("./native-windows-recipes-llvm");
+
 // One Windows LLVM cross-build. Preserve every original phase proof and deadline
 // record, but transport only the audited state to the downstream host job.
 const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util"),
   { createHash } = require("node:crypto");
-const ciJob = require("./native-ci-job"),
-  ciTar = require("./native-ci-tar"),
+const ciJob = require("./native-ci-job"), ciTar = require("./native-ci-tar"),
   ciWindowsLlvm = require("./native-ci-windows-llvm"),
   { fileHash, stableBuildHash, hasControlChar, isSha256, isUuid, readBuildJsonSnapshot, verifyBuildDirectoryEntries } = require("./build-source-inputs");
-const stateTransport = require("./native-windows-llvm-state");
-const { ciSuffix } = require("./native-ci-job");
-const { checkSpace, inventory, pinInputs, privateWorkspace, sealArtifacts } = require("./ci/chain");
-const { windowsGpuHostSdkPins } = require("./run-native-windows-gpu-ci");
-const { jitBuildOutputs } = require("./native-jit-stages");
-const { boundedStepMs } = require("./ci/job");
-const { archiveName, archiveSha256 } = require("./native-llvm-sdk");
-const { linuxLlvmToolHandoffInputs } = require("./native-linux-llvm-tools");
-const { windowsControllerHandoffInputs } = require("./native-windows-controller-handoff");
-const { buildPhases } = require("./build-native-windows-llvm-sdk");
+const stateTransport = require("./native-windows-llvm-state"), { ciSuffix } = require("./native-ci-job"),
+  { checkSpace, inventory, pinInputs, privateWorkspace, sealArtifacts } = require("./ci/chain"),
+  { windowsGpuHostSdkPins, stageDescriptorInput } = require("./native-ci-windows-job"),
+  { jitBuildOutputs } = require("./native-jit-stages"), { boundedStepMs } = require("./ci/job"),
+  { archiveName, archiveSha256 } = require("./native-llvm-sdk"),
+  { linuxLlvmToolHandoffInputs } = require("./native-linux-llvm-tools"),
+  { windowsControllerHandoffInputs } = require("./native-windows-controller-handoff"),
+  { buildPhases } = require("./build-native-windows-llvm-sdk");
 
-const stages = Object.freeze([ "configure", "llvm-amdgpu", "llvm-mid", "clang", "lld", "audit" ]);
-const maxHermesArchiveBytes = 2 * 1024 ** 3, maxToolsArchiveBytes = 1 * 1024 ** 3,
-  sdkComposeWindowMs = 25 * 60 * 1000;
+const stages = Object.freeze([ "configure", "llvm-amdgpu", "llvm-mid", "clang", "lld", "audit" ]),
+  maxHermesArchiveBytes = 2 * 1024 ** 3, maxToolsArchiveBytes = 1 * 1024 ** 3, sdkComposeWindowMs = 25 * 60 * 1000;
 
 /** @param {string} stage @param {NodeJS.ProcessEnv} [environment] @param {NodeJS.Platform} [platform]
  * @param {string} [architecture] @param {number} [nowMs] */
@@ -33,7 +31,7 @@ function windowsLlvmCiJobPlan(stage, environment = process.env, platform = proce
   }
   const suffix = ciSuffix(environment),
     builderPhases = stage === "llvm-mid" ? [ "llvm-nvptx", "llvm-x86", "llvm-core" ] :
-      buildPhases.some(row => row.name === stage) ? [ stage ] : [],
+      buildPhases.filter(row => row.name === stage).map(row => row.name),
     runDeadlineEpoch = environment["MOM_NATIVE_WINDOWS_LLVM_RUN_DEADLINE_EPOCH"] ||
       (stage === "configure" ? String(Math.floor(nowMs / 1000) + 8 * 60 * 60) : ""),
     jobDeadlineEpoch = environment["MOM_NATIVE_WINDOWS_LLVM_DEADLINE_EPOCH"] || "";
@@ -56,8 +54,8 @@ function windowsLlvmCiJobPlan(stage, environment = process.env, platform = proce
       environment["MOM_NATIVE_WINDOWS_LLVM_STATE_MANIFEST_SHA256"]) { throw new Error("Windows LLVM CI refuses stale predecessor state"); }
   const hashPins = [ toolsBundleSha256, toolsHandoffSha256, hermesBundleSha256, hermesHandoffSha256 ];
   if (hashPins.some(value => !isSha256(value))) { throw new Error("Windows LLVM CI is missing an external artifact SHA-256 pin"); }
-  const budget = ciWindowsLlvm.windowsNativeLlvmCiDeadlineBudget(jobDeadlineEpoch, stage === "configure" ? "configure" : stage === "audit" ? "audit" : "build",
-    nowMs, runDeadlineEpoch);
+  const phase = stage === "configure" || stage === "audit" ? stage : "build",
+    budget = ciWindowsLlvm.windowsNativeLlvmCiDeadlineBudget(jobDeadlineEpoch, phase, nowMs, runDeadlineEpoch);
   return { stage, builderPhases, suffix, jobId, runnerTemp, stateRoot: state.root, stateOutput: state.output, descriptorState,
     incomingToolsArchive, incomingHermesArchive, archive, manifest,
     toolsBundleSha256, toolsHandoffSha256, hermesBundleSha256, hermesHandoffSha256,
@@ -105,8 +103,8 @@ function windowsLlvmCiJobPreflight(stage, environment = process.env, platform = 
   if (reportFiles.some((file, index) => file !== env["GITHUB_ENV"] && reportStats[index]?.bytes !== 0)) {
     throw new Error("Windows LLVM workflow output files must start empty");
   }
-  ciWindowsLlvm.windowsNativeLlvmCiDeadlineBudget(plan.jobDeadlineEpoch, stage === "configure" ? "configure" : stage === "audit" ? "audit" : "build",
-    nowMs, plan.runDeadlineEpoch);
+  const phase = stage === "configure" || stage === "audit" ? stage : "build";
+  ciWindowsLlvm.windowsNativeLlvmCiDeadlineBudget(plan.jobDeadlineEpoch, phase, nowMs, plan.runDeadlineEpoch);
   return { ...plan, toolsArchive, hermesArchive };
 }
 
@@ -124,7 +122,8 @@ function stableRegular(file, maximum, label, expectedSha256 = "", allowEmpty = f
 /** @param {string} directory @param {string} label */
 function stableDirectory(directory, label) {
   const stat = fs.lstatSync(directory);
-  if (!path.isAbsolute(directory) || !stat.isDirectory() || stat.isSymbolicLink() || path.resolve(fs.realpathSync(directory)) !== path.resolve(directory)) {
+  if (!path.isAbsolute(directory) || hasControlChar(directory) || !stat.isDirectory() ||
+      fs.realpathSync(directory) !== path.resolve(directory)) {
     throw new Error(label + " must be a canonical real directory");
   }
   return directory;
@@ -170,16 +169,9 @@ function composeWindowsInputs(env, tools, hermesHandoffSha256, deadline) {
     sdk = ciWindowsLlvm.buildWindowsHostSdkSourcesCi({ ...env,
       ...ciWindowsLlvm.windowsHostSdkEnvironment(runnerTemp, suffix, deadline) }, false),
     windowsSdkPins = windowsGpuHostSdkPins(windowsSdkRoot, sdk),
-    inputFile = path.join(runnerTemp, "windows-llvm21-descriptor-input-" + suffix + ".json"),
-    input = { windowsSdkRoot, windowsSdkPins, hermesRoot, hermesExpectation: { kind: "hermes", handoffSha256: hermesHandoffSha256 },
-      tools: { clangCl: { path: "/opt/intel/oneapi/compiler/2026.2/bin/icx-cl", sha256: fileHash("/opt/intel/oneapi/compiler/2026.2/bin/icx-cl") },
-        lldLink: { path: tools.lldLink, sha256: fileHash(tools.lldLink), linkTarget: "lld" },
-        llvmNm: { path: tools.llvmNm, sha256: fileHash(tools.llvmNm) },
-        clangResourceInclude: "/opt/intel/oneapi/compiler/2026.2/lib/clang/23/include" }},
-    inputBytes = Buffer.from(JSON.stringify(input) + "\n");
-  if (inputBytes.length > (8 << 20)) { throw new Error("Windows LLVM descriptor input exceeds bounds"); }
-  fs.writeFileSync(inputFile, inputBytes, { flag: "wx", mode: 0o600 });
-  const inputSha256 = createHash("sha256").update(inputBytes).digest("hex"),
+    { input, file: inputFile, bytes } = stageDescriptorInput(runnerTemp, suffix,
+      llvmDescriptorInput(windowsSdkRoot, windowsSdkPins, hermesRoot, hermesHandoffSha256, tools)),
+    inputSha256 = createHash("sha256").update(bytes).digest("hex"),
     generated = ciWindowsLlvm.buildWindowsNativeLlvmDescriptorCi([ inputFile, inputSha256 ], env,
       process.platform, process.arch, Date.now(), ciWindowsLlvm.composeWindowsLlvmSdkDescriptor, false),
     pins = windowsLlvmDescriptorProducerPins(generated, state.descriptorOutput, state.provenanceOutput);
@@ -189,29 +181,21 @@ function composeWindowsInputs(env, tools, hermesHandoffSha256, deadline) {
 
 /** @param {ReturnType<typeof windowsLlvmCiJobPreflight>} plan */
 function prepareWindowsLlvm(plan) {
-  const { suffix, environment: env, jobDeadlineEpoch: epoch } = plan;
-  const remaining = (/** @type {number} */ capMs) => boundedStepMs(Number(epoch) * 1000, capMs, 60000,
-    "Windows LLVM shared job/run budget expired before configure");
+  const { suffix, environment: env, jobDeadlineEpoch: epoch } = plan,
+    remaining = (/** @type {number} */ capMs) => boundedStepMs(Number(epoch) * 1000, capMs, 60000,
+      "Windows LLVM shared job/run budget expired before configure");
   const toolsRoot = path.join(plan.runnerTemp, `linux-llvm-tools-extracted-${suffix}`), toolsName = `native-linux-llvm-tools-${suffix}`,
     hermesName = `native-windows-controller-hermes-${suffix}`;
   if ([ toolsRoot, path.join(plan.runnerTemp, hermesName) ].some(file => fs.lstatSync(file, { throwIfNoEntry: false }))) {
     throw new Error("Windows LLVM handoff extraction root already exists");
   }
   fs.mkdirSync(toolsRoot, { mode: 0o700 });
-  const toolsMembers = ciTar.listState(plan.incomingToolsArchive, [ toolsName ], remaining(5 * 60 * 1000)),
-    toolsExpanded = ciTar.tarExpandedBytes(plan.incomingToolsArchive, toolsMembers.length, remaining(5 * 60 * 1000));
-  if (toolsExpanded > 512 * 1024 ** 2 || ciTar.availableDiskBytes(plan.runnerTemp) < toolsExpanded + 4 * 1024 ** 3) {
-    throw new Error("Thin Linux LLVM tool handoff exceeds its expanded-size or runner-temp disk bound");
-  }
-  ciTar.extractState(plan.incomingToolsArchive, toolsRoot, [ toolsName ], [ toolsName ], remaining(8 * 60 * 1000));
+  const step = (/** @type {number} */ cap) => remaining(Math.min(cap, 8 * 60 * 1000));
+  ciTar.restorePinnedState(plan.incomingToolsArchive, plan.toolsBundleSha256, [ toolsName ],
+    toolsRoot, 512 << 20, step);
   const tools = linuxLlvmToolHandoffInputs(path.join(toolsRoot, toolsName), { handoffSha256: plan.toolsHandoffSha256 });
-  const hermesMembers = ciTar.listState(plan.incomingHermesArchive, [ hermesName ], remaining(5 * 60 * 1000)),
-    hermesExpanded = ciTar.tarExpandedBytes(plan.incomingHermesArchive, hermesMembers.length, remaining(5 * 60 * 1000));
-  if (hermesExpanded > 4 * 1024 ** 3 || ciTar.availableDiskBytes(plan.runnerTemp) < hermesExpanded + 4 * 1024 ** 3) {
-    throw new Error("Windows Hermes source handoff exceeds its expanded-size or runner-temp disk bound");
-  }
-  ciTar.extractState(plan.incomingHermesArchive, plan.runnerTemp, [ hermesName ], [ hermesName ],
-    remaining(8 * 60 * 1000));
+  ciTar.restorePinnedState(plan.incomingHermesArchive, plan.hermesBundleSha256, [ hermesName ],
+    plan.runnerTemp, 4 * 1024 ** 3, step);
   const hermesRoot = path.join(plan.runnerTemp, hermesName), hermes = windowsControllerHandoffInputs(hermesRoot,
     { kind: "hermes", handoffSha256: plan.hermesHandoffSha256 });
   if (hermes.kind !== "hermes" || !hermes.intelRuntime || tools.sourceArchive !== path.join(path.dirname(tools.toolRoot), archiveName) ||
@@ -263,8 +247,7 @@ function verifyWindowsLlvmPrefix(output, completed) {
               proof.log?.path !== log || !isSha256(proof.sha256) || !isSha256(proof.log.sha256)) { return true; }
           stableRegular(log, 16 * 1024 ** 3, "Windows LLVM build log", proof.log.sha256, true);
           return checkpointJson(file, proof.sha256).pass !== true;
-        })) ||
-      !isDeepStrictEqual(state.outputs, jitBuildOutputs(path.join(output, "build")))) {
+        })) || !isDeepStrictEqual(state.outputs, jitBuildOutputs(path.join(output, "build")))) {
     throw new Error("Windows LLVM checkpoint is stale, changed or out of order");
   }
   return receipt.runId;
@@ -285,16 +268,18 @@ function runWindowsLlvmCiJob(context, phaseEnvironment) {
   for (const stage of stages) {
     const plan = stage === "configure" ? first : windowsLlvmCiJobPlan(stage, phaseEnvironment()),
       { jobDeadlineEpoch: epoch, environment: env } = plan, end = Number(epoch) * 1000,
-      commands = stage === "configure" ? [ configure ] : stage === "audit" ? [[ "audit" ]] : plan.builderPhases.map(name => [ "build", name ]);
+      commands = plan.builderPhases.map(name => [ "build", name ]);
+    if (stage === "configure") { commands.push(configure); }
+    if (stage === "audit") { commands.push([ "audit" ]); }
     for (const args of commands) {
       const build = args[0] === "build", phase = build ? args[1] || "" : stage;
       checkSpace(plan.runnerTemp);
       verify(epoch);
       verifyRoot?.();
       if (previous && inventory(stateRoot, end).digest !== previous) { throw new Error("Windows LLVM predecessor changed before reuse"); }
-      const fixed = previous ? pinInputs([ ...rootFiles.map(name => path.join(stateRoot, name)),
-        ...files.map(name => path.join(stateOutput, name)),
-        ...(stage === "audit" ? [ path.join(stateOutput, "build-state.json"), path.join(stateOutput, "build") ] : []) ], epoch) : null;
+      const immutable = stage === "audit" ? [ ...files, "build-state.json", "build" ] : files,
+        fixed = previous ? pinInputs([ ...rootFiles.map(name => path.join(stateRoot, name)),
+          ...immutable.map(name => path.join(stateOutput, name)) ], epoch) : null;
       console.log("[native-ci] Starting Windows LLVM " + phase);
       const result = ciWindowsLlvm.buildWindowsNativeLlvmCi(args, env, false);
       verifyRoot ??= privateWorkspace(stateRoot);
@@ -353,5 +338,6 @@ function sealWindowsLlvm(plan, admission) {
   return { bundle_sha256: manifest.archive.sha256, manifest_sha256: manifestSha256, admission_sha256: admission };
 }
 
-module.exports = { stages, windowsLlvmCiJobPlan, windowsLlvmCiJobPreflight, windowsLlvmDescriptorProducerPins,
+module.exports = { stableRegular, stableDirectory, stages, windowsLlvmCiJobPlan, windowsLlvmCiJobPreflight,
+  windowsLlvmDescriptorProducerPins,
   hostSdkDeadline, composeWindowsInputs, verifyWindowsLlvmPrefix, runWindowsLlvmCiJob, sealWindowsLlvmArtifacts, sealWindowsLlvm };

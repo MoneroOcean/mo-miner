@@ -1,34 +1,31 @@
 "use strict";
 
+const { intelRoot } = require("./native-windows-recipes-llvm");
+const { systemLib } = require("./native-windows-recipes");
+
 // One Windows factory job reuses the original source/input producers and GPU builder.
 // Downloaded tars are retired only after successful pinned restoration and admission.
-const fs = require("node:fs"), path = require("node:path");
-const { spawnSync } = require("node:child_process");
-const ciJob = require("./native-ci-job"),
-  ciSources = require("./native-ci-linux-sources"),
-  ciTar = require("./native-ci-tar"),
-  ciWindowsGpu = require("./native-ci-windows-gpu"),
-  ciWindowsLlvm = require("./native-ci-windows-llvm"),
-  dpcppInputs = require("./native-dpcpp-cuda-inputs"),
-  { hasControlChar, isSha256, readBuildJson, readBuildJsonSnapshot, writeJsonExclusive } = require("./build-source-inputs");
-const { sdkComponents } = require("./prepare-native-sdk-sources");
-const { boundedStepMs } = require("./ci/job");
-const { linuxLlvmToolHandoffInputs, linuxLlvmAcppFrontendInputs } = require("./native-linux-llvm-tools");
-const { windowsNativeGpuConfig, windowsNativeAcppGpuConfig } = require("./native-windows-gpu-config");
-const { acppGpuProfiles, gpuProfileBuildOrder: windowsGpuProfiles } = require("./native-gpu-profiles");
+const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
+const ciJob = require("./native-ci-job"), ciSources = require("./native-ci-linux-sources"),
+  ciTar = require("./native-ci-tar"), ciWindowsGpu = require("./native-ci-windows-gpu"),
+  ciWindowsLlvm = require("./native-ci-windows-llvm"), dpcppInputs = require("./native-dpcpp-cuda-inputs"),
+  { hasControlChar, isSha256 } = require("./build-source-inputs");
+const { windowsGpuHostSdkPins, windowsGpuDpcppManifest, windowsSourceRoots } = require("./native-ci-windows-job"),
+  { boundedStepMs } = require("./ci/job"),
+  { linuxLlvmToolHandoffInputs, linuxLlvmAcppFrontendInputs } = require("./native-linux-llvm-tools"),
+  { windowsNativeGpuConfig, windowsNativeAcppGpuConfig } = require("./native-windows-gpu-config"),
+  { acppGpuProfiles, gpuProfileBuildOrder: windowsGpuProfiles } = require("./native-gpu-profiles");
 // Reserve the producer's five-minute build minimum, seven-minute pack budget and admission margin.
 const factoryReserveMs = 14 * 60 * 1000;
 
 /** Keep ACPP plugin/frontend execution free of unrelated DPC++ or Intel loader state. @param {string} profile @param {string|null} dpcppRoot */
 function windowsGpuLibraryPath(profile, dpcppRoot) {
-  if (profile === "oneapi") {
-    return [ "/opt/intel/oneapi/compiler/2026.2/lib", "/usr/lib/x86_64-linux-gnu" ].join(":");
-  }
+  if (profile === "oneapi") { return path.join(intelRoot, "lib") + ":" + systemLib; }
   if (profile === "dpcpp" || profile === "dpcpp-opencl") {
     if (!dpcppRoot) { throw new Error("DPC++ profiles require their admitted compiler root"); }
-    return [ path.join(dpcppRoot, "lib"), "/usr/lib/x86_64-linux-gnu" ].join(":");
+    return path.join(dpcppRoot, "lib") + ":" + systemLib;
   }
-  if (acppGpuProfiles.includes(profile)) { return "/usr/lib/x86_64-linux-gnu"; }
+  if (acppGpuProfiles.includes(profile)) { return systemLib; }
   throw new Error("Unsupported Windows GPU profile loader environment");
 }
 
@@ -39,8 +36,7 @@ function windowsGpuAcppConfigInput(plan, windowsSdkRoot, windowsSdkPins) {
   const { acpp, dpcpp, cudaImages, hipHeaders, pins } = plan;
   if (!acpp) { throw new Error("The selected Windows GPU profile has no admitted ACPP inputs"); }
   return { windowsSdkRoot, windowsSdkPins, toolsRoot: plan.toolsRoot,
-    toolsExpectation: { handoffSha256: pins["TOOLS_HANDOFF"] || "" },
-    frontendRoot: acpp.frontendRoot,
+    toolsExpectation: { handoffSha256: pins["TOOLS_HANDOFF"] || "" }, frontendRoot: acpp.frontendRoot,
     frontendExpectation: { handoffSha256: pins["FRONTEND_HANDOFF"] || "" }, suffix: plan.suffix,
     acpp: { archive: acpp.sdkTar, bundleSha256: pins["ACPP_SDK_BUNDLE"] || "", root: acpp.sdkRoot,
       sourceRoot: acpp.source.preparedCheckout },
@@ -60,25 +56,21 @@ function windowsGpuCiJobPlan(profile) {
     dpcpp = profile === "acpp-hip" ? null : ciSources.dpcppCudaInputsStatePaths(paths, environment),
     acppSource = acppGpuProfiles.includes(profile) ? ciSources.acppStatePaths(paths, environment) : null,
     factory = ciWindowsGpu.windowsGpuHandoffStatePaths(profile, environment), suffix = paths.suffix,
-    pinNames = [ "SOURCE_BUNDLE", "TOOLS_BUNDLE", "TOOLS_HANDOFF",
-      ...(dpcpp ? [ "DPCPP_BUNDLE", "DPCPP_MANIFEST" ] : []),
-      ...(profile === "acpp-hip" ? [ "HIP_HEADERS_BUNDLE", "HIP_HEADERS_HANDOFF" ] : []),
-      ...(acppSource ? [ "ACPP_SOURCE_BUNDLE", "ACPP_SDK_BUNDLE", "FRONTEND_BUNDLE", "FRONTEND_HANDOFF" ] : []) ],
-    pins = Object.fromEntries(pinNames.map(name => [ name, environment["MOM_NATIVE_WINDOWS_GPU_" + name + "_SHA256"] || "" ]));
-  if (Object.values(pins).some(pin => !isSha256(pin))) {
+    dpcppPins = [ "DPCPP_BUNDLE", "DPCPP_MANIFEST" ], hipPins = [ "HIP_HEADERS_BUNDLE", "HIP_HEADERS_HANDOFF" ],
+    acppPins = [ "ACPP_SOURCE_BUNDLE", "ACPP_SDK_BUNDLE", "FRONTEND_BUNDLE", "FRONTEND_HANDOFF" ],
+    selected = [ "SOURCE_BUNDLE", "TOOLS_BUNDLE", "TOOLS_HANDOFF", ...(dpcpp ? dpcppPins : hipPins),
+      ...(acppSource ? acppPins : []) ],
+    pin = (/** @type {string} */ name) => environment["MOM_NATIVE_WINDOWS_GPU_" + name + "_SHA256"] || "",
+    pins = Object.fromEntries(selected.map(name => [ name, pin(name) ]));
+  if (!Object.values(pins).every(isSha256)) {
     throw new Error("Windows GPU CI requires every selected input's external same-run SHA-256 pin");
   }
-  const imagesPin = environment["MOM_NATIVE_WINDOWS_GPU_IMAGES_BUNDLE_SHA256"] || "";
-  const needsImages = profile === "dpcpp" || profile === "acpp-cuda";
+  if ([ ...dpcppPins, ...hipPins, ...acppPins ].some(name => !selected.includes(name) && pin(name))) {
+    throw new Error("Windows GPU job received an input pin unused by its selected profile");
+  }
+  const imagesPin = pin("IMAGES_BUNDLE"), needsImages = profile === "dpcpp" || profile === "acpp-cuda";
   if (needsImages ? !isSha256(imagesPin) : imagesPin !== "") {
     throw new Error("Only the DPC++ CUDA or ACPP CUDA factories require an external image-bundle SHA-256");
-  }
-  const acppPinNames = [ "ACPP_SOURCE_BUNDLE", "ACPP_SDK_BUNDLE", "FRONTEND_BUNDLE", "FRONTEND_HANDOFF" ],
-    dpcppPinNames = [ "DPCPP_BUNDLE", "DPCPP_MANIFEST" ];
-  if ((!acppSource && acppPinNames.some(name => environment["MOM_NATIVE_WINDOWS_GPU_" + name + "_SHA256"])) ||
-      (profile !== "acpp-hip" && [ "HIP_HEADERS_BUNDLE", "HIP_HEADERS_HANDOFF" ].some(name => environment["MOM_NATIVE_WINDOWS_GPU_" + name + "_SHA256"])) ||
-      (!dpcpp && dpcppPinNames.some(name => environment["MOM_NATIVE_WINDOWS_GPU_" + name + "_SHA256"]))) {
-    throw new Error("Windows GPU job received an input pin unused by its selected profile");
   }
   const deadlineEpoch = environment["MOM_NATIVE_WINDOWS_GPU_DEADLINE_EPOCH"] || "";
   ciWindowsGpu.windowsGpuDeadlineBudget(deadlineEpoch, "build");
@@ -93,8 +85,7 @@ function windowsGpuCiJobPlan(profile) {
   const hipHeadersName = "native-rocm-hip-headers-" + suffix,
     hipHeaders = profile === "acpp-hip" ? { name: hipHeadersName, root: path.join("/tmp", hipHeadersName),
       archive: path.join(incoming, hipHeadersName + ".tar") } : null;
-  const acpp = acppSource ? { source: acppSource,
-    sourceTar: path.join(incoming, path.basename(acppSource.sourceTar)),
+  const acpp = acppSource ? { source: acppSource, sourceTar: path.join(incoming, path.basename(acppSource.sourceTar)),
     sdkName: "mom-native-acpp-cuda-hip-sdk-" + suffix,
     sdkRoot: path.join("/tmp", "mom-native-acpp-cuda-hip-sdk-" + suffix),
     sdkTar: path.join(incoming, "native-linux-acpp-cuda-hip-sdk-" + suffix + ".tar"),
@@ -107,15 +98,13 @@ function windowsGpuCiJobPlan(profile) {
     configSource, windowsRootsFile, sdkBase, sdkMetadata, cudaImages, imagesName };
 }
 
-/** Reject path/report aliases and stale outputs before restoring or retiring any input.
- * @param {string} profile */
+/** Reject path/report aliases and stale outputs before restoring or retiring any input. @param {string} profile */
 function windowsGpuCiJobPreflight(profile) {
   const plan = windowsGpuCiJobPlan(profile), reports = [ process.env["GITHUB_OUTPUT"] || "", process.env["GITHUB_STEP_SUMMARY"] || "" ],
     fresh = [ plan.configSource, plan.windowsRootsFile, plan.toolsParent, plan.factory.root,
       plan.linux.source, plan.linux.prepared, ...(plan.dpcpp ? [ plan.dpcpp.root ] : []),
       ...(plan.acpp ? [ plan.acpp.source.source, plan.acpp.sdkRoot, plan.acpp.frontendRoot ] : []),
-      ...(plan.hipHeaders ? [ plan.hipHeaders.root ] : []),
-      plan.sdkBase, plan.sdkMetadata, plan.factory.archive,
+      ...(plan.hipHeaders ? [ plan.hipHeaders.root ] : []), plan.sdkBase, plan.sdkMetadata, plan.factory.archive,
       ...(plan.cudaImages ? [ plan.cudaImages.root ] : []) ];
   if (fs.realpathSync("/tmp") !== "/tmp" || fresh.some(file => fs.existsSync(file))) {
     throw new Error("Windows GPU CI requires fresh canonical input/output roots");
@@ -147,33 +136,6 @@ function remaining(plan, capMs, reserveMs = 60000) {
   return boundedStepMs(Number(plan.deadlineEpoch) * 1000, capMs, reserveMs, "Windows GPU input preparation exhausted its job deadline");
 }
 
-/** Bind SDK metadata to the just-finished producer, not a new self-attested hash.
- * @param {string} root @param {Pick<ReturnType<typeof ciWindowsLlvm.buildWindowsHostSdkSourcesCi>,
- * "sdk_receipt_sha256"|"descriptor_sha256"|"files_provenance_sha256">} producer */
-function windowsGpuHostSdkPins(root, producer) {
-  const resultFile = path.join(root, "result.json");
-  const { value: result } = readBuildJsonSnapshot(resultFile, undefined,
-    { sha256: producer.sdk_receipt_sha256, message: "Windows GPU SDK receipt changed after its producer" });
-  if (result.descriptor?.sha256 !== producer.descriptor_sha256 || result.provenance?.sha256 !== producer.files_provenance_sha256 ||
-      !isSha256(result.overlay?.sha256)) {
-    throw new Error("Windows GPU SDK metadata differs from its producer pins");
-  }
-  return { resultSha256: producer.sdk_receipt_sha256, descriptorSha256: producer.descriptor_sha256,
-    filesSha256: producer.files_provenance_sha256, overlaySha256: result.overlay.sha256 };
-}
-
-/** A same-run DPC++ producer must have consumed this exact source artifact, not another tar.
- * @param {string} file @param {string} manifestSha256 @param {string} sourceSha256 */
-function windowsGpuDpcppManifest(file, manifestSha256, sourceSha256) {
-  if (![ manifestSha256, sourceSha256 ].every(isSha256)) {
-    throw new Error("DPC++ input manifest differs from its external pin");
-  }
-  const { value: manifest } = readBuildJsonSnapshot(file, undefined,
-    { sha256: manifestSha256, message: "DPC++ input manifest differs from its external pin" });
-  if (manifest.source?.tarSha256 !== sourceSha256) { throw new Error("DPC++ inputs consumed a different source artifact"); }
-  return manifest;
-}
-
 /** Re-admit the restored same-run DPC++ bundle with its already verified manifest pin.
  * The caller must first verify the external bundle pin and restore this root from that tar.
  * @param {ReturnType<typeof ciSources.dpcppCudaInputsStatePaths>} state @param {string} manifestSha256 @param {string} sourceSha256 */
@@ -190,8 +152,7 @@ function restore(plan, archive, pin, destination, root) {
   ciTar.restorePinnedState(archive, pin, [ root ], destination, Number.POSITIVE_INFINITY, capMs => remaining(plan, capMs));
 }
 
-/** Run one existing factory producer; no runtime or hardware test is performed.
- * @param {string} profile */
+/** Run one existing factory producer; no runtime or hardware test is performed. @param {string} profile */
 function runWindowsGpuCiJob(profile) {
   const plan = windowsGpuCiJobPreflight(profile), { paths, linux, dpcpp, acpp, pins } = plan, git = fs.realpathSync("/usr/bin/git");
   restore(plan, plan.sourceTar, pins["SOURCE_BUNDLE"] || "", "/tmp", linux.sourceName);
@@ -222,9 +183,7 @@ function runWindowsGpuCiJob(profile) {
     restore(plan, plan.hipHeaders.archive, pins["HIP_HEADERS_BUNDLE"] || "", "/tmp", plan.hipHeaders.name);
   }
 
-  const rawRoots = readBuildJson(linux.rootsFile), sourceRoots = Object.fromEntries(Object.keys(sdkComponents("windows"))
-      .map(name => [ name, rawRoots[name] ])), windowsSources = path.join(linux.prepared, "windows");
-  writeJsonExclusive(plan.windowsRootsFile, sourceRoots, 0o444);
+  const windowsSources = windowsSourceRoots(linux, plan.windowsRootsFile);
   // GNU timeout owns a process group, so deadline expiry also terminates Git/patch children.
   const prepareMs = remaining(plan, 10 * 60 * 1000, factoryReserveMs), prepared = spawnSync("/usr/bin/timeout",
     [ "--signal=TERM", "--kill-after=5s", Math.floor(prepareMs / 1000) + "s", process.execPath,
@@ -235,9 +194,9 @@ function runWindowsGpuCiJob(profile) {
   }
   remaining(plan, 25 * 60 * 1000, factoryReserveMs);
   const sdkDeadline = Math.floor(Math.min(Date.now() + 25 * 60 * 1000,
-    Number(plan.deadlineEpoch) * 1000 - factoryReserveMs) / 1000);
-  const sdkEnvironment = ciWindowsLlvm.windowsHostSdkEnvironment(paths.runnerTemp, plan.suffix, sdkDeadline);
-  const sdkRoot = sdkEnvironment.MOM_NATIVE_WINDOWS_HOST_SDK_OUTPUT_DIR;
+      Number(plan.deadlineEpoch) * 1000 - factoryReserveMs) / 1000),
+    sdkEnvironment = ciWindowsLlvm.windowsHostSdkEnvironment(paths.runnerTemp, plan.suffix, sdkDeadline),
+    sdkRoot = sdkEnvironment.MOM_NATIVE_WINDOWS_HOST_SDK_OUTPUT_DIR;
   Object.assign(process.env, sdkEnvironment);
   const sdkProducer = ciWindowsLlvm.buildWindowsHostSdkSourcesCi();
   // Match standalone compiler queries/builds without borrowing another profile's runtime.
@@ -254,7 +213,7 @@ function runWindowsGpuCiJob(profile) {
     produced = windowsNativeGpuConfig(profile, { windowsSdkRoot: sdkRoot, windowsSdkPins,
       windowsSourcesFile: path.join(windowsSources, "sources.json"), dpcppState: dpcpp,
       dpcppManifestSha256: pins["DPCPP_MANIFEST"] || "", toolsRoot: plan.toolsRoot,
-      toolsExpectation, suffix: plan.suffix, compilerRoot: profile === "oneapi" ? "/opt/intel/oneapi/compiler/2026.2" : dpcpp?.dpcppRoot || "",
+      toolsExpectation, suffix: plan.suffix, compilerRoot: profile === "oneapi" ? intelRoot : dpcpp.dpcppRoot,
       ...(plan.cudaImages ? { cudaImages: plan.cudaImages } : {}) });
   }
   // The config reader also verifies the original image artifact before it is retired.

@@ -1,40 +1,19 @@
 "use strict";
 
+const { windowsGpuDeadlineBudget } = require("./native-ci-windows-job");
+const { matchesGpuReceipt } = require("./native-windows-recipes");
+
 // Native CI Windows GPU factory profiles cross-built on Linux and their handoffs.
-const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto");
-const { isDeepStrictEqual } = require("node:util");
-const { appendWorkflowOutputs, ciBuildJobs, ciSuffix, runNode } = require("./native-ci-job");
-const { fileHash, nativeSourceInputs, verifySourceInputs } = require("./build-source-inputs");
-const { listState, packState, safeRelative, temp } = require("./native-ci-tar");
-const { windowsControllerReadJson, windowsControllerRegularFile } = require("./native-ci-windows-controller");
-const { gpuProfilesSorted: windowsGpuHandoffProfiles } = require("./native-gpu-profiles");
+const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto"),
+  { isDeepStrictEqual } = require("node:util"),
+  { appendWorkflowOutputs, ciBuildJobs, ciSuffix, runNode } = require("./native-ci-job"),
+  { fileHash, nativeSourceInputs, verifySourceInputs } = require("./build-source-inputs"),
+  { listState, packState, safeRelative, temp } = require("./native-ci-tar"),
+  { compare, windowsControllerReadJson, windowsControllerRegularFile } = require("./native-windows-recipes-support"),
+  { gpuProfilesSorted: windowsGpuHandoffProfiles } = require("./native-gpu-profiles");
 const repo = path.resolve(__dirname, "..");
 
 const windowsGpuHandoffMaxFiles = 512, windowsGpuHandoffMaxBytes = 512 << 20;
-
-const windowsGpuPackReserveMs = 7 * 60 * 1000, windowsGpuMinBuildMs = 5 * 60 * 1000, windowsGpuMaxBuildMs = 45 * 60 * 1000;
-
-/** Keep one Windows GPU factory build and its archive inside the job-start deadline.
- * @param {string} deadlineEpoch @param {"build" | "package"} phase @param {number} [nowMs] */
-function windowsGpuDeadlineBudget(deadlineEpoch, phase, nowMs = Date.now()) {
-  if (!/^\d{10}$/.test(deadlineEpoch) || !Number.isSafeInteger(nowMs) || nowMs < 0 || ![ "build", "package" ].includes(phase)) {
-    throw new Error("Windows GPU profile stage needs a valid bounded job-start deadline");
-  }
-  const remainingMs = Number(deadlineEpoch) * 1000 - nowMs;
-  if (!Number.isSafeInteger(remainingMs) || remainingMs <= 0 || remainingMs > 60 * 60 * 1000) {
-    throw new Error("Windows GPU profile deadline is expired or exceeds the 60-minute job bound");
-  }
-  if (phase === "build") {
-    if (remainingMs < windowsGpuMinBuildMs + windowsGpuPackReserveMs + 60 * 1000) {
-      throw new Error("Insufficient aggregate job time remains before the Windows GPU producer");
-    }
-    return { timeoutMs: Math.min(windowsGpuMaxBuildMs, remainingMs - windowsGpuPackReserveMs), remainingMs };
-  }
-  if (remainingMs < 60 * 1000) {
-    throw new Error("Insufficient aggregate job time remains for the Windows GPU handoff");
-  }
-  return { timeoutMs: Math.min(windowsGpuPackReserveMs, remainingMs), remainingMs };
-}
 
 /** Run-scoped producer paths for one independent Windows GPU factory job.
  * @param {string} profile @param {NodeJS.ProcessEnv} [environment] @param {NodeJS.Platform} [platform] @param {string} [architecture] */
@@ -72,9 +51,8 @@ function windowsGpuProfileHandoffPlan(profile, environment = process.env, platfo
   const graph = windowsControllerReadJson(state.receipt, 16 << 20, "Windows GPU factory receipt"),
     configStat = windowsControllerRegularFile(state.configFile, "Windows GPU profile configuration"),
     configHash = fileHash(state.configFile), config = windowsControllerReadJson(state.configFile, 4 << 20, "Windows GPU profile configuration");
-  if (configStat.nlink !== 1 || graph.version !== 1 || graph.profile !== profile ||
-      graph.factory !== "mom_native_gpu_" + profile.replaceAll("-", "_") || graph.configFile !== state.configFile ||
-      !/^[a-f0-9]{64}$/.test(graph.configSha256 || "") || configHash !== graph.configSha256 || config.profile !== profile ||
+  if (configStat.nlink !== 1 || !matchesGpuReceipt(graph, profile, state.configFile, configHash) ||
+      config.profile !== profile ||
       graph.isolation !== state.isolation || !Array.isArray(graph.objects) || !graph.objects.length || graph.objects.length > 128 ||
       !graph.sourceState || !graph.sdkInputs || typeof graph.sdkInputs !== "object" || Array.isArray(graph.sdkInputs) ||
       Object.keys(graph.sdkInputs).length > 16384 ||
@@ -153,10 +131,9 @@ function packWindowsGpuHandoff(profile, environment = process.env, platform = pr
   const plan = windowsGpuProfileHandoffPlan(profile, environment, platform, architecture, sourceRoot), state = plan.state,
     before = plan.files.map(({ member, bytes, sha256, role }) => ({ member, bytes, sha256, role })),
     graph = windowsControllerReadJson(state.receipt, 16 << 20, "Windows GPU factory receipt"),
-    handoffFile = path.join(state.root, "handoff.json"),
-    handoff = { format: "mom-windows-gpu-handoff-v1", profile,
+    handoffFile = path.join(state.root, "handoff.json"), handoff = { format: "mom-windows-gpu-handoff-v1", profile,
       files: plan.files.map(row => ({ path: path.relative(state.root, row.path).split(path.sep).join("/"), bytes: row.bytes, sha256: row.sha256 }))
-        .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+        .sort((a, b) => compare(a.path, b.path)),
       sdkInputs: Object.fromEntries(Object.keys(graph.sdkInputs).sort().map(file => [ file, graph.sdkInputs[file] ])),
       buildOnly: true, executed: false, publicationQualified: false },
     handoffBytes = Buffer.from(JSON.stringify(handoff, null, 2) + "\n");
@@ -237,8 +214,7 @@ function windowsGpuProfileCiPreflight(profile, configSource, expectedConfigSha25
   const config = require("./build-native-windows-gpu").validateWindowsGpuConfig(configValue);
   if (config.profile !== profile) { throw new Error("Windows GPU configuration profile differs from the explicit producer profile"); }
   const workflowFiles = /** @type {Array<[string, string]>} */ ([[ environment["GITHUB_OUTPUT"] || "",
-    "GitHub output" ],
-  [ environment["GITHUB_STEP_SUMMARY"] || "", "GitHub step summary" ]]);
+    "GitHub output" ], [ environment["GITHUB_STEP_SUMMARY"] || "", "GitHub step summary" ]]);
   if (workflowFiles.some(([ name ]) => !name)) { throw new Error("Windows GPU profile CI requires GitHub output and summary files"); }
   for (const [ name, label ] of workflowFiles) { windowsControllerRegularFile(name, label); }
   if (path.resolve(environment["GITHUB_OUTPUT"] || "") === path.resolve(environment["GITHUB_STEP_SUMMARY"] || "") ||
