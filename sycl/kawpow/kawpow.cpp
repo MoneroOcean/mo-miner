@@ -28,6 +28,9 @@
 
 #include "../lib-internal.h"
 #include "../nvidia-features.h"
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) && defined(__acpp_if_target_sscp)
+#include "../nvidia-matrix.h"
+#endif
 #include "../../native/consts.h"
 #include "../../native/job-boundary.h"
 #include "../../xmrig/3rdparty/libethash/ethash.h"
@@ -124,9 +127,14 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
   uint64_t start_nonce = 0;
   std::memcpy(&start_nonce, input + 32, sizeof(start_nonce));
   const uint32_t search_intensity = intensity;
-  if (!mom::job_boundary::padded_u32_range_fits(search_intensity, state.workgroup))
+  // The Intel (spec-const) kernels can't bake REGS/CNT_* at JIT time the way the CUDA path does, so they
+  // pick the active inner-loop shape at runtime. There are exactly two ProgPoW shapes: MeowPow's 16/6/9
+  // and everyone else's 32/11/18. (variant.regs is published into state.regs above.)
+  const bool meowpow_shape = (variant.regs == MEOWPOW_REGS);
+  const unsigned local_size = meowpow_shape ? state.meowpow_workgroup : state.workgroup;
+  if (!mom::job_boundary::padded_u32_range_fits(search_intensity, local_size))
     throw std::string("KawPow intensity is too large");
-  const size_t global_size = mom_round_up_size(std::max(search_intensity, state.workgroup), state.workgroup);
+  const size_t global_size = mom_round_up_size(std::max(search_intensity, local_size), local_size);
   const uint32_t dag_elements = static_cast<uint32_t>(dag_bytes / 256);
   const FastModData dag_mod = make_fast_mod_data(dag_elements);
   MomSyclHostTransferGuard host_transfers(state.queue, "kawpow host transfers");
@@ -135,7 +143,6 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
   std::memset(state.result, 0, sizeof(KawpowResult));
 
   sycl::queue& q = state.queue;
-  const unsigned local_size = state.workgroup;
   uint8_t* const d_input = state.input;
   const DagLoad* const d_dag_load = reinterpret_cast<const DagLoad*>(state.dag.get());
   KawpowResult* const d_result = state.result;
@@ -148,16 +155,13 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
   if (exchange_env && std::strcmp(exchange_env, "sg") == 0) use_sg = kawpow_subgroup_exchange_supported(state.device);
   else if (exchange_env && std::strcmp(exchange_env, "slm") == 0) use_sg = false;
 #endif
-  // The Intel (spec-const) kernels can't bake REGS/CNT_* at JIT time the way the CUDA path does, so they
-  // pick the active inner-loop shape at runtime. There are exactly two ProgPoW shapes: MeowPow's 16/6/9
-  // and everyone else's 32/11/18. (variant.regs is published into state.regs above.)
-  const bool meowpow_shape = (variant.regs == MEOWPOW_REGS);
 
   // All lanes must fill the cache and participate in the search, including the padded tail.
   // Only the result store is restricted to active nonces.
   using LocalDag = sycl::local_accessor<uint32_t, 1>;
   const auto search_nonce = [=](sycl::nd_item<1> item, auto exchange, uint32_t lane_id, const LocalDag& c_dag,
-                                const KawpowProgram& program, FastModData modulus, bool short_program) {
+                                const KawpowProgram& program, FastModData modulus, bool short_program,
+                                auto... form) {
     for (uint32_t word = item.get_local_id(0) * KAWPOW_DAG_LOADS; word < KAWPOW_CACHE_WORDS;
          word += item.get_local_range(0) * KAWPOW_DAG_LOADS) {
       const DagLoad load = d_dag_load[word / KAWPOW_DAG_LOADS];
@@ -174,6 +178,26 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
     if (short_program) {
       kawpow_search_dev<decltype(exchange), LocalDag, MEOWPOW_REGS, MEOWPOW_CNT_CACHE, MEOWPOW_CNT_MATH>(
           exchange, lane_id, state2, c_dag, d_dag_load, program, modulus, digest);
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    } else if ((form.enabled || ...)) {
+      // The intensity is nonzero (checked on entry), so the guards' `never` is false; the kernel cannot prove it.
+      const KawpowOverlap overlap{true, (form.stream_dag || ...), search_intensity == 0, (form.cold || ...)};
+      if ((form.cold || ...)) {
+        // The search reads each seed word and writes each digest word once per lane hash, never inside the round
+        // loop. Volatile thread-local copies keep these 16 words out of registers across that loop, as in the DPC++
+        // source-JIT kernel. volatile only fixes where the words live, so the result is exact: every value is stored
+        // and read back unchanged, and each lane stores its eight digest words once (at h0 == lane_id) before the
+        // copy-out below reads them.
+        volatile uint32_t cold_state2[8], cold_digest[8];
+        for (unsigned i = 0; i < 8; ++i) cold_state2[i] = state2[i];
+        kawpow_search_dev<decltype(exchange), LocalDag, KAWPOW_REGS, KAWPOW_CNT_CACHE, KAWPOW_CNT_MATH, true>(
+            exchange, lane_id, cold_state2, c_dag, d_dag_load, program, modulus, cold_digest, overlap);
+        for (unsigned i = 0; i < 8; ++i) digest[i] = cold_digest[i];
+      } else {
+        kawpow_search_dev<decltype(exchange), LocalDag, KAWPOW_REGS, KAWPOW_CNT_CACHE, KAWPOW_CNT_MATH, true>(
+            exchange, lane_id, state2, c_dag, d_dag_load, program, modulus, digest, overlap);
+      }
+#endif
     } else {
       kawpow_search_dev(exchange, lane_id, state2, c_dag, d_dag_load, program, modulus, digest);
     }
@@ -221,11 +245,19 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
         const sycl::specialized<KawpowProgram> adaptive_program{state.program};
         const sycl::specialized<FastModData> adaptive_dag_mod{dag_mod};
         const sycl::specialized<bool> adaptive_meowpow_shape{meowpow_shape};
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+        const sycl::specialized<bool> adaptive_overlap{kawpow_overlap_search(state.device, variant.regs)};
+        const sycl::specialized<bool> adaptive_stream_dag{kawpow_stream_dag_load(state.device, variant.regs)};
+        const sycl::specialized<bool> adaptive_cold{kawpow_cold_words(state.device, variant.regs)};
+#endif
         h.parallel_for<KawpowSgKernel>(sycl::nd_range<1>(sycl::range<1>(global_size), sycl::range<1>(local_size)),
                                        [=](sycl::nd_item<1> item) MOM_REQD_SG_16 MOM_SYCL_KERNEL_ARGS_RESTRICT {
           const KawpowProgram program = adaptive_program;
           const FastModData dag_mod = adaptive_dag_mod;
           const bool specialized_meowpow_shape = adaptive_meowpow_shape;
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+          const KawpowOverlap form{adaptive_overlap, adaptive_stream_dag, false, adaptive_cold};
+#endif
 #else
         h.use_kernel_bundle(*state.period_bundle);
         h.parallel_for<KawpowSgKernel>(sycl::nd_range<1>(sycl::range<1>(global_size), sycl::range<1>(local_size)),
@@ -238,7 +270,13 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
           const auto sg = item.get_sub_group();
           const uint32_t lane = sg.get_local_id()[0];
           const KawpowSgExchange exchange{sg, lane & ~(KAWPOW_LANES - 1u)};
+          // Only the AdaptiveCpp CUDA worker passes a form; the others keep the stock search's exact device code.
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+          search_nonce(item, exchange, lane & (KAWPOW_LANES - 1u), c_dag, program, dag_mod, specialized_meowpow_shape,
+                       form);
+#else
           search_nonce(item, exchange, lane & (KAWPOW_LANES - 1u), c_dag, program, dag_mod, specialized_meowpow_shape);
+#endif
         });
       });
     }

@@ -107,11 +107,25 @@ build_run sycl-env -UNDEBUG -pthread -I "$out" -I "$root/native" "$root/tests/na
   -Wl,--wrap=setenv
 
 extract_cpp ethash_dag_words.inc sycl/ethash-dag.inc 'inline bool ethash_dag_words_addressable('
+extract_cpp ethash_epoch_fits.inc sycl/lib-internal.h 'inline bool mom_ethash_epoch_fits('
 build_run ethash-keccak -UNDEBUG -I "$root/xmrig" "$root/tests/native/ethash-keccak.cpp" \
   "$root/xmrig/base/crypto/keccak.cpp"
 build_run ethash-dag-words -UNDEBUG -I "$out" "$root/tests/native/ethash-dag-words.cpp"
 extract_cpp etchash_resolve_epochs.inc sycl/etchash/state.inc '  void resolve_epochs('
 build_run etchash-epoch -UNDEBUG -I "$out" "$root/tests/native/etchash-epoch.cpp"
+# Etchash's AdaptiveCpp CUDA search kernels on host work-groups. The test defines the SYCL subset it uses, so its SYCL
+# header stays empty; the kernels read DAG words through vector types.
+etchash_search=etchash-search
+mkdir -p "$out/$etchash_search/sycl"
+printf '%s\n' '// Test-only: etchash-search.cpp defines the SYCL subset it uses.' > "$out/$etchash_search/sycl/sycl.hpp"
+extract_conditional 'mom_sycl_portable_opencl = false' sycl/lib-internal.h > "$out/$etchash_search/opencl_policy.inc"
+extract_cpp "$etchash_search/fast_mod_data.inc" sycl/lib-internal.h 'struct FastModData {'
+printf ';\n' >> "$out/$etchash_search/fast_mod_data.inc"
+extract_cpp "$etchash_search/fast_mod.inc" sycl/lib-internal.h 'inline uint32_t mom_clz32(' \
+  'inline FastModData make_fast_mod_data(' 'inline size_t mom_round_up_size(' 'inline uint32_t fast_mod_dev(' \
+  'inline uint32_t mom_select_from_group('
+build_run "$etchash_search-acpp-cuda" -std=c++20 -pthread -fno-strict-aliasing -Wno-unknown-pragmas \
+  -I "$out/$etchash_search" "$root/tests/native/etchash-search.cpp"
 
 build_run cn-gpu-launch "$root/tests/native/cn-gpu-launch.cpp"
 build_run cn-gpu-keccak -std=c++20 "$root/tests/native/cn-gpu-keccak.cpp"
@@ -135,6 +149,22 @@ build_run progpow-epoch "$root/tests/native/progpow-epoch.cpp"
 extract_cpp kawpow_bundle_key.inc sycl/kawpow/state.inc '  static bool bundle_key_eq(' \
   '  void ensure_period_bundle('
 build_run kawpow-bundle-key -UNDEBUG -pthread -I "$out" "$root/tests/native/kawpow-bundle-key.cpp"
+# The AdaptiveCpp CUDA worker's ProgPoW search form: the production gate and device search on mocked sub-groups.
+form=kawpow-search-form
+mkdir -p "$out/$form.inc"
+extract_cpp "$form.inc/fast_mod.inc" sycl/lib-internal.h 'struct FastModData {'
+printf ';\n' >> "$out/$form.inc/fast_mod.inc"
+extract_cpp "$form.inc/fast_mod_helpers.inc" sycl/lib-internal.h 'inline uint32_t mom_clz32(' \
+  'inline FastModData make_fast_mod_data(' 'inline uint32_t fast_mod_dev('
+cat "$out/$form.inc/fast_mod_helpers.inc" >> "$out/$form.inc/fast_mod.inc"
+extract_cpp "$form.inc/env_flag.inc" sycl/lib-internal.h 'inline std::optional<bool> mom_env_flag('
+extract_cpp "$form.inc/stream_dag.inc" sycl/nvidia-features.h 'constexpr bool kawpow_stream_dag(' \
+  'constexpr bool kawpow_overlap_form(' 'constexpr bool kawpow_overlap_cold_words(' 'constexpr bool meowpow_workgroup_256('
+extract_cpp "$form.inc/overlap_gate.inc" sycl/kawpow/state.inc 'static bool kawpow_overlap_search(' \
+  'static bool kawpow_stream_dag_load(' 'static bool kawpow_cold_words(' 'static bool kawpow_meowpow_workgroup_256('
+set_profile_flags acpp-cuda
+build_run "$form" -UNDEBUG -Wno-unknown-pragmas -Wno-unused-function "${profile_flags[@]}" -I "$out/$form.inc" \
+  "$root/tests/native/$form.cpp"
 
 build_run pearlhash-seed "$root/tests/reference/pearlhash-seed.cpp"
 build_run pearlhash-jackpot "$root/tests/native/pearlhash-jackpot.cpp"

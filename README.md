@@ -46,19 +46,19 @@ means the reference was measured on that OS only. `-` means not measured, and `U
 | `kawpow` / RVN / MO     | B580    | 27.21 MH/s (143%)   | 27.07 MH/s (142%)   | SRBMiner                       |
 |                         | A770    | 13.96 MH/s (148%)   | -                   | WildRig                        |
 |                         | 5060 Ti | 26.04 MH/s (100%)   | 26.00 MH/s (100%)   | Rigel                          |
-|                         | 9060 XT | 19.45 MH/s (99%)    | 19.37 MH/s (97%)    | SRBMiner                       |
+|                         | 9060 XT | 19.45 MH/s (99%)    | 19.37 MH/s (114%)   | SRBMiner                       |
 | `evrprogpow` / EVR      | B580    | 27.12 MH/s (142%)   | 27.00 MH/s (141%)   | SRBMiner                       |
 |                         | A770    | 21.67 MH/s (122%)   | -                   | WildRig                        |
 |                         | 5060 Ti | 26.08 MH/s (100%)   | 26.04 MH/s (100%)   | SRBMiner (Linux)               |
-|                         | 9060 XT | 19.49 MH/s (99%)    | 19.40 MH/s (98%)    | SRBMiner                       |
+|                         | 9060 XT | 19.49 MH/s (99%)    | 19.40 MH/s (110%)   | SRBMiner                       |
 | `firopow` / FIRO        | B580    | 27.06 MH/s (145%)   | 27.02 MH/s (144%)   | SRBMiner                       |
 |                         | A770    | 15.33 MH/s (165%)   | -                   | WildRig                        |
 |                         | 5060 Ti | 26.03 MH/s (100%)   | 26.04 MH/s (100%)   | SRBMiner (Linux)               |
-|                         | 9060 XT | 19.46 MH/s (99%)    | 19.67 MH/s (98%)    | SRBMiner                       |
+|                         | 9060 XT | 19.46 MH/s (99%)    | 19.32 MH/s (112%)   | SRBMiner                       |
 | `meowpow` / MEWC        | B580    | 27.45 MH/s (146%)   | 27.42 MH/s (146%)   | SRBMiner                       |
 |                         | A770    | 17.79 MH/s (99%)    | -                   | WildRig                        |
 |                         | 5060 Ti | 26.08 MH/s (100%)   | 26.04 MH/s (100%)   | SRBMiner (Linux)               |
-|                         | 9060 XT | 19.56 MH/s (100%)   | 19.48 MH/s (97%)    | SRBMiner                       |
+|                         | 9060 XT | 19.56 MH/s (100%)   | 19.48 MH/s (111%)   | SRBMiner                       |
 | `fishhash` / IRON       | B580    | 18.48 MH/s (143%)   | 18.48 MH/s (144%)   | SRBMiner                       |
 |                         | A770    | 15.90 MH/s (100%)   | -                   | SRBMiner                       |
 |                         | 5060 Ti | 34.73 MH/s (98%)    | 34.56 MH/s (100%)   | miniZ                          |
@@ -116,7 +116,7 @@ means the reference was measured on that OS only. `-` means not measured, and `U
 |                         | 5060 Ti | 987.48 MH/s (96%)   | 979.35 MH/s (96%)   | SRBMiner                       |
 |                         | 9060 XT | 769.41 MH/s (99%)   | 744.02 MH/s (95%)   | SRBMiner                       |
 | `etchash` / ETC / MO    | B580    | 27.56 MH/s (130%)   | 27.55 MH/s (130%)   | lolMiner                       |
-|                         | A770    | 27.37 MH/s (102%)   | -                   | Nanominer                      |
+|                         | A770    | 29.67 MH/s (111%)   | -                   | Nanominer                      |
 |                         | 5060 Ti | 51.99 MH/s (100%)   | 51.73 MH/s (100%)   | Rigel                          |
 |                         | 9060 XT | 19.60 MH/s (100%)   | 19.46 MH/s (100%)   | SRBMiner                       |
 | `nexapow` / NEXA        | B580    | 30.22 MH/s (413%)   | 29.16 MH/s (313%)   | WildRig                        |

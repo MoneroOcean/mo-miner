@@ -182,11 +182,20 @@ static sycl::event etchash_search_kernel(sycl::queue& q, const uint8_t* const d_
   });
 }
 
+#if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+#include "team-search.inc"
+#endif
+
 template <bool INLINE_PAIR>
 static sycl::event submit_etchash_search_gpu(sycl::queue& q, const uint8_t* input, uint64_t start_nonce,
                                              const uint32_t* dag, FastModData mod, uint32_t count,
                                              const uint8_t* target, EtchashResult* result, bool test) {
   auto kernel = etchash_search_kernel<INLINE_PAIR, 16>;
+#if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  const auto teams = mom::nvidia::etchash_team_search(mom::nvidia::compute_capability(q.get_device()));
+  if (teams.lanes == 8 && teams.hashes == 2) kernel = etchash_team_search_kernel<INLINE_PAIR, 8, 2>;
+  if (teams.lanes == 4 && teams.hashes == 1) kernel = etchash_team_search_kernel<INLINE_PAIR, 4, 1>;
+#endif
 #if defined(__linux__) && defined(PEARLHASH_ESIMD)
   // The startup self-test checks Alchemist's faster SIMD8 kernel against the original reference.
   if constexpr (INLINE_PAIR) {

@@ -26,6 +26,41 @@ static bool kawpow_default_subgroup_exchange(const sycl::device& device) {
   return (build < 30000u || build >= 35000u) && mom_intel_eu_simd_width(device) != 8;
 }
 
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+// The AdaptiveCpp CUDA worker serves NVIDIA below SM 8.0 (and every card of a rig whose lowest card is). Its JIT lowers
+// the stock search with each round's DAG load right before its first use, and on SM 7.x with mix in a 128-byte stack
+// frame. The overlapped form (kawpow_search_dev's OVERLAP, with kawpow.cpp's cold seed and digest words) removes both
+// and pays for the 32/11/18 program of KawPoW, FiroPoW and EvrProgPoW. MeowPoW's 16/6/9 program lost 1.6-12.3% with
+// it, so the gate is the program shape. nvidia-features.h's kawpow_overlap_form admits the architectures (SM 6.1 and
+// SM 7.0 or newer; not an unknown architecture (0) nor AMD devices of a combined CUDA and HIP build).
+// MOM_KAWPOW_ACPP_OVERLAP=0 returns NVIDIA to the stock form, for A/B runs and as a field fallback.
+static bool kawpow_overlap_search(const sycl::device& device, const unsigned regs) {
+  return regs == KAWPOW_REGS && mom_is_cuda(device) &&
+         mom::nvidia::kawpow_overlap_form(mom::nvidia::compute_capability(device)) &&
+         mom_env_flag("MOM_KAWPOW_ACPP_OVERLAP").value_or(true);
+}
+
+// Within the overlapped form, the seed and digest words live in volatile thread-local memory where nvidia-features.h's
+// kawpow_overlap_cold_words admits the architecture (kawpow.cpp search_nonce).
+static bool kawpow_cold_words(const sycl::device& device, const unsigned regs) {
+  return kawpow_overlap_search(device, regs) &&
+         mom::nvidia::kawpow_overlap_cold_words(mom::nvidia::compute_capability(device));
+}
+
+// Within the overlapped form, each round's DAG entry loads evict-first where nvidia-features.h's kawpow_stream_dag
+// admits the architecture (device.inc kawpow_dag_entry).
+static bool kawpow_stream_dag_load(const sycl::device& device, const unsigned regs) {
+  return kawpow_overlap_search(device, regs) && mom::nvidia::kawpow_stream_dag(mom::nvidia::compute_capability(device));
+}
+
+// MeowPoW's program searches in 256-wide work-groups where nvidia-features.h's meowpow_workgroup_256 admits the
+// architecture; MOM_KAWPOW_WORKGROUP still overrides every program (State::kawpow_workgroup).
+static bool kawpow_meowpow_workgroup_256(const sycl::device& device, const unsigned regs) {
+  return regs == MEOWPOW_REGS && mom_is_cuda(device) &&
+         mom::nvidia::meowpow_workgroup_256(mom::nvidia::compute_capability(device));
+}
+#endif
+
 class State {
 public:
   sycl::device device;
@@ -40,7 +75,8 @@ public:
   uint32_t epoch = UINT32_MAX;
   uint64_t period = UINT64_MAX;
   KawpowProgram program{};
-  unsigned workgroup;
+  // Search work-group of the 32/11/18 programs and of MeowPoW's 16/6/9 program.
+  unsigned workgroup, meowpow_workgroup;
   bool default_subgroup_exchange;
   std::mutex mutex;
 
@@ -88,7 +124,8 @@ public:
   // Bind allocations and launch policy to one device shared by all variants.
   explicit State(const std::string& dev_str)
       : device(get_dev(dev_str)), queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
-        shared_io(mom_io_usm_shared(device)), shared_dag(shared_io), workgroup(kawpow_workgroup(device)),
+        shared_io(mom_io_usm_shared(device)), shared_dag(shared_io), workgroup(kawpow_workgroup(device, KAWPOW_REGS)),
+        meowpow_workgroup(kawpow_workgroup(device, MEOWPOW_REGS)),
         default_subgroup_exchange(kawpow_default_subgroup_exchange(device)) {
     if (!mom_has_usm_shared(device)) { throw std::string("kawpow SYCL device does not support required allocations"); }
 #if defined(MOM_SYCL_HAS_CUDA)
@@ -110,16 +147,17 @@ public:
   }
 
   // Choose the backend search default, then apply its validated override.
-  static unsigned kawpow_workgroup(const sycl::device& dev) {
+  static unsigned kawpow_workgroup(const sycl::device& dev, [[maybe_unused]] const unsigned regs) {
     // Windows CUDA, Intel, and HIP use 256 as before. On Linux CUDA, compact GPUs benefit from local 256 (36-CU RTX
     // 5060 Ti: +5--6%), while wider GPUs have enough resident blocks at local 128 (60-CU L4 winner). Use the portable
     // compute-unit count rather than a product-name list so future devices choose a reasonable side of the same
     // occupancy tradeoff. NVIDIA below SM 8.0 (this AdaptiveCpp worker on Linux) prefers 128 at every width: a Tesla
-    // V100S limited by CUDA MPS to 80/40/20 SMs ran 42.44/32.23/18.48 MH/s at 128 against 39.32/25.94/14.08 at 256.
+    // V100S limited by CUDA MPS to 80/40/20 SMs ran 42.44/32.23/18.48 MH/s at 128 against 39.32/25.94/14.08 at 256;
+    // MeowPoW's shorter program is the exception where kawpow_meowpow_workgroup_256 admits the architecture.
 #if defined(_WIN32)
     const unsigned gpu_default = 256;
 #elif defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-    const unsigned gpu_default = 128;
+    const unsigned gpu_default = kawpow_meowpow_workgroup_256(dev, regs) ? 256 : 128;
 #else
     const bool wide_cuda = mom_is_cuda(dev) && dev.get_info<sycl::info::device::max_compute_units>() >= 48;
     const unsigned gpu_default = wide_cuda ? 128 : 256;
@@ -164,15 +202,8 @@ public:
 
   // Grow job buffers only after queued consumers finish.
   void ensure_input(const unsigned input_size) {
-    if (input && input_size <= input_cap && result) return;
-    queue.wait_and_throw();
-    input.reset();
-    result.reset();
-    input_cap = 0;
-    constexpr const char* failure = "Can't allocate kawpow SYCL input buffers";
-    input = mom_usm_alloc<uint8_t>(queue, input_size, shared_io, failure);
-    result = mom_usm_alloc<KawpowResult>(queue, 1, true, failure);
-    input_cap = input_size;
+    mom_ensure_pow_io(queue, shared_io, input, input_cap, input_size, nullptr, result,
+                      "Can't allocate kawpow SYCL input buffers");
   }
 
   // Variants may change buffer sizes at the same epoch. Even when MeowPow scales the sizes,
@@ -192,27 +223,19 @@ public:
         dag)
       return;
 
-    std::vector<uint32_t> host_cache;
-    const uint64_t start_ms = mom_now_ms();
-    compute_light_cache(host_cache, new_cache_bytes, new_epoch, "Can't calculate kawpow light cache");
-
-    queue.wait_and_throw();
     // Invalidate the old key before an in-place rebuild can fail; it must not remain reusable.
     epoch = UINT32_MAX;
-    constexpr const char* failure = "Can't allocate kawpow DAG buffers";
-    mom_resize_usm(queue, light_cache, light_cache_words, new_light_cache_words, shared_dag, failure);
-    mom_resize_usm(queue, dag, dag_words, new_dag_words, shared_dag, failure);
-
-    upload_ethash_light_cache(queue, device, light_cache, host_cache, shared_dag, "kawpow cache upload");
-    const uint32_t light_nodes = static_cast<uint32_t>(new_light_cache_words / NODE_WORDS);
-    generate_ethash_dag<KAWPOW_DATASET_PARENTS>(
-        queue, device, light_cache, light_nodes, dag, static_cast<uint32_t>(new_dag_words / NODE_WORDS),
-        ethash_dag_workgroup(device, "MOM_KAWPOW_DAG_WORKGROUP"), kawpow_dag_chunk_nodes(device));
+    const uint64_t elapsed_ms = mom_rebuild_ethash_epoch_dag(
+        queue, device, light_cache, light_cache_words, dag, dag_words, new_cache_bytes, new_dag_bytes, new_epoch,
+        shared_dag, ethash_dag_workgroup(device, "MOM_KAWPOW_DAG_WORKGROUP"), kawpow_dag_chunk_nodes(device),
+        "Can't calculate kawpow light cache", "Can't allocate kawpow DAG buffers", "kawpow cache upload",
+        compute_light_cache, upload_ethash_light_cache, generate_ethash_dag<KAWPOW_DATASET_PARENTS>,
+        [](bool, uint64_t) {});
 
     epoch = new_epoch;
     if (should_log) {
       char elapsed[32];
-      mom_format_duration_ms(elapsed, sizeof(elapsed), mom_now_ms() - start_ms);
+      mom_format_duration_ms(elapsed, sizeof(elapsed), elapsed_ms);
       std::fprintf(stderr, "KawPow DAG for epoch %u calculated (%s)\n", new_epoch, elapsed);
     }
   }

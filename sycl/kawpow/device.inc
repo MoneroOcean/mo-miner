@@ -155,7 +155,8 @@ struct KawpowSgExchange {
   inline uint32_t lane(const uint32_t l) const { return base + l; }
 
   // Broadcast the selected nonce seed without crossing the 16-lane team boundary.
-  inline void seed(uint32_t& s0, uint32_t& s1, const MO_KAW_COLD uint32_t* const state2, const uint32_t h0) const {
+  template <typename Word>
+  inline void seed(uint32_t& s0, uint32_t& s1, const Word* const state2, const uint32_t h0) const {
     s0 = mom_select_from_group(sg, state2[0], lane(h0));
     s1 = mom_select_from_group(sg, state2[1], lane(h0));
   }
@@ -166,7 +167,7 @@ struct KawpowSgExchange {
   }
 
   // Fold team lane hashes and retain only this work-item's nonce digest.
-  inline void digest(MO_KAW_COLD uint32_t* const digest_out, const uint32_t lane_hash, const bool keep) const {
+  template <typename Word> inline void digest(Word* const digest_out, const uint32_t lane_hash, const bool keep) const {
     // Each lane j folds fnv1a(fnv1a(basis, lane_hash[j]), lane_hash[j + 8]); lanes 0..7 hold the eight results, which
     // are then distributed to every lane. shift_group_left by 8 stays within each 16-lane group on a 32-wide warp
     // (groups are 16-aligned), so only the distribution select needs rebasing.
@@ -190,7 +191,8 @@ struct KawpowSlmExchange {
   bool cpu_offset_barrier;
 
   // Publish the selected seed through local memory before all lanes consume it.
-  inline void seed(uint32_t& s0, uint32_t& s1, const MO_KAW_COLD uint32_t* const state2, const uint32_t h0) const {
+  template <typename Word>
+  inline void seed(uint32_t& s0, uint32_t& s1, const Word* const state2, const uint32_t h0) const {
     if (lane_id == h0) {
       share[0] = state2[0];
       share[1] = state2[1];
@@ -210,7 +212,7 @@ struct KawpowSlmExchange {
   }
 
   // Fold published lane hashes, then fence before the shared slots are reused.
-  inline void digest(MO_KAW_COLD uint32_t* const digest_out, const uint32_t lane_hash, const bool keep) const {
+  template <typename Word> inline void digest(Word* const digest_out, const uint32_t lane_hash, const bool keep) const {
     share[lane_id] = lane_hash;
     item.barrier(sycl::access::fence_space::local_space);
 
@@ -224,21 +226,54 @@ struct KawpowSlmExchange {
   }
 };
 
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+// The AdaptiveCpp CUDA worker's search form, set by kawpow.cpp: `enabled`, `stream_dag` and `cold` are JIT-specialized
+// from kawpow_overlap_search, kawpow_stream_dag_load and kawpow_cold_words (state.inc); search_nonce sets `never` for
+// the overlapped search, false at run time but opaque to the JIT. `cold` is read by kawpow.cpp's search_nonce alone.
+struct KawpowOverlap {
+  bool enabled, stream_dag, never, cold;
+};
+
+// A round's DAG entry. With stream_dag, one evict-first 128-bit load on a reflected NVIDIA PTX target, as the DPC++
+// source-JIT search loads it on newer cards: the entry is read once and should not displace lines that are still
+// needed. volatile keeps the overlapped form's untaken re-read a second load rather than a copy of the first. `%{ %}`:
+// the generic SSCP pass parses inline assembly with host rules, where bare braces select dialects. The words are
+// written through `data`: returned by value, the entry was split into 64-bit halves and the lowered SM 7.0 kernel
+// differed from the measured one.
+template <typename... Overlap>
+inline void kawpow_dag_entry(DagLoad& data, const DagLoad* const entry, [[maybe_unused]] const Overlap... overlap) {
+#if defined(__acpp_if_target_sscp)
+  __acpp_if_target_sscp(if ((overlap.stream_dag || ...) && mom::nvidia::ptx_target_sm(60) != 0) {
+    asm volatile("ld.global.cs.v4.u32 %{%0,%1,%2,%3%}, [%4];"
+                 : "=r"(data.s[0]), "=r"(data.s[1]), "=r"(data.s[2]), "=r"(data.s[3])
+                 : "l"(entry));
+    return;
+  })
+#endif
+  data = *entry;
+}
+#endif
+
 // One full ProgPoW search round for this work-item's lane group: 16 hashes are
 // computed cooperatively; the work-item keeps the digest of its own nonce.
 // REGS/CNT_CACHE/CNT_MATH are template non-type params (default to the KawPoW 32/11/18); meowpow
 // instantiates 16/6/9. mix[] is always sized at the 32-reg max so the KawpowProgram layout is shared.
+// OVERLAP selects the AdaptiveCpp CUDA worker's search form (kawpow_overlap_search in state.inc): the mix fill and
+// lane hash are unrolled, so mix stays in registers, and two untaken guards keep each round's DAG load ahead of the
+// cache and math sequence. Only that form takes a KawpowOverlap; it is a pack so that the stock form keeps its exact
+// signature, and so its exact device code, in every other worker.
 template <typename Exchange, typename LocalDag, unsigned REGS = KAWPOW_REGS, unsigned CNT_CACHE = KAWPOW_CNT_CACHE,
-          unsigned CNT_MATH = KAWPOW_CNT_MATH>
-MO_KAW_AINLINE void kawpow_search_dev(const Exchange& ex, const uint32_t lane_id,
-                                      const MO_KAW_COLD uint32_t* const state2, const LocalDag& c_dag,
-                                      const DagLoad* const __restrict__ dag, const KawpowProgram& program,
-                                      const FastModData dag_mod, MO_KAW_COLD uint32_t* const digest) {
+          unsigned CNT_MATH = KAWPOW_CNT_MATH, bool OVERLAP = false, typename Word, typename... Overlap>
+MO_KAW_AINLINE void kawpow_search_dev(const Exchange& ex, const uint32_t lane_id, const Word* const state2,
+                                      const LocalDag& c_dag, const DagLoad* const __restrict__ dag,
+                                      const KawpowProgram& program, const FastModData dag_mod, Word* const digest,
+                                      const Overlap... overlap) {
+  static_assert(sizeof...(Overlap) == (OVERLAP ? 1 : 0), "only the overlapped search takes a KawpowOverlap");
   for (uint32_t h0 = 0; h0 < KAWPOW_LANES; ++h0) {
     uint32_t mix[KAWPOW_REGS];
     uint32_t s0, s1;
     ex.seed(s0, s1, state2, h0);
-    fill_mix_dev<REGS>(s0, s1, lane_id, mix);
+    fill_mix_dev<REGS, OVERLAP>(s0, s1, lane_id, mix);
 
     for (uint32_t loop = 0; loop < KAWPOW_CNT_DAG; ++loop) {
       const uint32_t selected_offset = ex.offset(mix[0], loop & (KAWPOW_LANES - 1));
@@ -262,17 +297,40 @@ MO_KAW_AINLINE void kawpow_search_dev(const Exchange& ex, const uint32_t lane_id
             : "=r"(data_dag.s[0]), "=r"(data_dag.s[1]), "=r"(data_dag.s[2]), "=r"(data_dag.s[3])
             : "l"(dag + offset));
       }
+#elif defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+      DagLoad data_dag;
+      kawpow_dag_entry(data_dag, dag + offset, overlap...);
 #else
-      const DagLoad data_dag = dag[offset];
+      DagLoad data_dag = dag[offset];
 #endif
+      // OVERLAP: left alone, ptxas issues this load right before its first consumer, so the round's dependent cache
+      // reads and math start only after the DRAM data arrives. A fence that never runs pins the load above the cache
+      // reads. `never` is false at run time but opaque to the compiler; a JIT that could prove it false (for example
+      // from a specialized intensity) would drop both guards silently and the load would sink back.
+      if constexpr (OVERLAP)
+        if ((overlap.never || ...)) sycl::atomic_fence(sycl::memory_order::acq_rel, sycl::memory_scope::work_group);
 
       apply_progpow_ops_dev<0, LocalDag, CNT_CACHE, CNT_MATH>(mix, c_dag, program);
+      // With only a fence here ptxas still hoists the DAG-word merges into the cache and math sequence, where the
+      // first one waits on the load. Re-reading the same read-only entry on the untaken path makes the merged words a
+      // join of two loads, which keeps the merges after the round's cache and math operations.
+      if constexpr (OVERLAP) {
+        if ((overlap.never || ...)) {
+          sycl::atomic_fence(sycl::memory_order::acq_rel, sycl::memory_scope::work_group);
+          kawpow_dag_entry(data_dag, dag + offset, overlap...);
+        }
+      }
       apply_progpow_data_dev<0>(mix, data_dag, program);
     }
 
     uint32_t lane_hash = FNV_OFFSET_BASIS;
-    MO_KAW_UNROLL
-    for (unsigned i = 0; i < REGS; ++i) lane_hash = fnv1a(lane_hash, mix[i]);
+    if constexpr (OVERLAP) {
+#pragma unroll
+      for (unsigned i = 0; i < REGS; ++i) lane_hash = fnv1a(lane_hash, mix[i]);
+    } else {
+      MO_KAW_UNROLL
+      for (unsigned i = 0; i < REGS; ++i) lane_hash = fnv1a(lane_hash, mix[i]);
+    }
 
     ex.digest(digest, lane_hash, h0 == lane_id);
   }

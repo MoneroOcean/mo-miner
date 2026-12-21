@@ -25,45 +25,34 @@ in the last column.
 |                         | 3060       | 2.31 g/s (137%)     | lolMiner                          |
 |                         | 4060 Ti    | -                   | Needs 11 GB                       |
 | `kawpow` / RVN / MO     | W6800      | 26.85 MH/s (101%)   | WildRig                           |
-|                         | 7800 XT    | 35.84 MH/s (99%)    | SRBMiner                          |
-|                         | 7900 XT    | 34.32 MH/s (97%)    | SRBMiner                          |
-|                         | 9070 XT    | 38.64 MH/s (99%)    | SRBMiner                          |
-|                         | 1080 Ti    | 21.91 MH/s (87%)    | memory limit                      |
-|                         | V100       | 39.27 MH/s (73%)    | memory limit                      |
-|                         | 2060 SUPER | 19.54 MH/s (76%)    | memory limit                      |
-|                         | 2080 Ti    | 27.68 MH/s (78%)    | memory limit                      |
+|                         | 7800 XT    | 36.34 MH/s (98%)    | SRBMiner; cost over benefit       |
+|                         | 1080 Ti    | 22.16 MH/s (99%)    | Kobold                            |
+|                         | V100       | 48.73 MH/s (92%)    | Kobold; cost over benefit         |
+|                         | 2060 SUPER | 17.16 MH/s (98%)    | Kobold; cost over benefit         |
 |                         | 3060       | 19.74 MH/s (96%)    | memory limit                      |
 |                         | 4060 Ti    | 16.71 MH/s (100%)   | memory limit                      |
 | `evrprogpow` / EVR      | W6800      | 27.02 MH/s (101%)   | WildRig                           |
-|                         | 7800 XT    | 31.56 MH/s (100%)   | SRBMiner                          |
-|                         | 7900 XT    | 39.87 MH/s (98%)    | SRBMiner                          |
-|                         | 9070 XT    | 38.74 MH/s (99%)    | SRBMiner                          |
-|                         | 1080 Ti    | 22.48 MH/s (89%)    | memory limit                      |
-|                         | V100       | 39.13 MH/s (72%)    | memory limit                      |
-|                         | 2060 SUPER | 19.55 MH/s (76%)    | memory limit                      |
-|                         | 2080 Ti    | 27.61 MH/s (78%)    | memory limit                      |
+|                         | 7800 XT    | 36.50 MH/s (98%)    | SRBMiner; cost over benefit       |
+|                         | 1080 Ti    | 22.16 MH/s (99%)    | SRBMiner                          |
+|                         | V100       | 49.37 MH/s (91%)    | memory limit                      |
+|                         | 2060 SUPER | 17.19 MH/s (104%)   | SRBMiner                          |
 |                         | 3060       | 19.75 MH/s (96%)    | memory limit                      |
 |                         | 4060 Ti    | 16.72 MH/s (99%)    | memory limit                      |
 | `firopow` / FIRO        | W6800      | 26.88 MH/s (100%)   | WildRig                           |
 |                         | 7800 XT    | 36.26 MH/s (112%)   | SRBMiner                          |
-|                         | 7900 XT    | 39.88 MH/s (98%)    | SRBMiner                          |
-|                         | 9070 XT    | 38.99 MH/s (100%)   | SRBMiner                          |
-|                         | 1080 Ti    | 22.25 MH/s (88%)    | memory limit                      |
-|                         | V100       | 39.12 MH/s (72%)    | memory limit                      |
-|                         | 2060 SUPER | 19.46 MH/s (76%)    | memory limit                      |
-|                         | 2080 Ti    | 27.73 MH/s (78%)    | memory limit                      |
+|                         | 1080 Ti    | 22.08 MH/s (98%)    | SRBMiner; cost over benefit       |
+|                         | V100       | 49.34 MH/s (91%)    | memory limit                      |
+|                         | 2060 SUPER | 18.12 MH/s (106%)   | SRBMiner                          |
 |                         | 3060       | 19.76 MH/s (96%)    | memory limit                      |
-|                         | 4060 Ti    | 16.79 MH/s (95%)    | memory limit                      |
+|                         | 4060 Ti    | 16.72 MH/s (100%)   | memory limit                      |
 | `meowpow` / MEWC        | W6800      | 27.16 MH/s (100%)   | WildRig                           |
 |                         | 7800 XT    | 37.19 MH/s (100%)   | memory limit                      |
-|                         | 7900 XT    | 44.45 MH/s (99%)    | SRBMiner                          |
-|                         | 9070 XT    | 38.97 MH/s (105%)   | SRBMiner                          |
-|                         | 1080 Ti    | 23.33 MH/s (92%)    | memory limit                      |
-|                         | V100       | 51.70 MH/s (96%)    | memory limit                      |
-|                         | 2060 SUPER | 24.53 MH/s (95%)    | memory limit                      |
+|                         | 1080 Ti    | 24.04 MH/s (99%)    | SRBMiner                          |
+|                         | V100       | 52.68 MH/s (98%)    | SRBMiner; cost over benefit       |
+|                         | 2060 SUPER | -                   | DAG over 8 GB                     |
 |                         | 2080 Ti    | 35.32 MH/s (99%)    | memory limit                      |
 |                         | 3060       | 19.72 MH/s (96%)    | memory limit                      |
-|                         | 4060 Ti    | 16.72 MH/s (100%)   | memory limit                      |
+|                         | 4060 Ti    | -                   | DAG over 8 GB                     |
 | `fishhash` / IRON       | W6800      | 33.45 MH/s (100%)   | lolMiner                          |
 |                         | 7800 XT    | 38.39 MH/s (106%)   | lolMiner                          |
 |                         | 7900 XT    | 57.07 MH/s (99%)    | lolMiner                          |
@@ -184,14 +173,11 @@ in the last column.
 |                         | 2080 Ti    | 1.11 GH/s           | pending                           |
 |                         | 3060       | 561.78 MH/s         | pending                           |
 |                         | 4060 Ti    | 964.54 MH/s         | pending                           |
-| `etchash` / ETC / MO    | W6800      | 50.20 MH/s (99%)    | lolMiner                          |
-|                         | 7800 XT    | 53.00 MH/s (98%)    | lolMiner                          |
-|                         | 7900 XT    | 84.23 MH/s (97%)    | lolMiner                          |
-|                         | 9070 XT    | 38.23 MH/s (97%)    | BZMiner                           |
-|                         | 1080 Ti    | 27.25 MH/s (83%)    | BZMiner                           |
-|                         | V100       | 87.64 MH/s (93%)    | lolMiner                          |
-|                         | 2060 SUPER | 35.54 MH/s (97%)    | BZMiner                           |
-|                         | 2080 Ti    | 48.71 MH/s (96%)    | lolMiner                          |
+| `etchash` / ETC / MO    | W6800      | 50.20 MH/s (98%)    | lolMiner; cost over benefit       |
+|                         | 7800 XT    | 62.74 MH/s (98%)    | lolMiner; cost over benefit       |
+|                         | 1080 Ti    | 32.25 MH/s (103%)   | BZMiner                           |
+|                         | V100       | 92.88 MH/s (99%)    | lolMiner                          |
+|                         | 2060 SUPER | 35.54 MH/s (97%)    | BZMiner; memory bound             |
 |                         | 3060       | 41.08 MH/s (99%)    | BZMiner                           |
 |                         | 4060 Ti    | 33.55 MH/s (100%)   | lolMiner                          |
 | `nexapow` / NEXA        | W6800      | 45.06 MH/s (65%)    | lolMiner                          |

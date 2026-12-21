@@ -46,7 +46,8 @@ MO_KAW_AINLINE void keccak_f800_dev(uint32_t st[25]) {
 
 // REGS is the active per-lane register count (KawPoW 32, meowpow 16); defaults to KAWPOW_REGS so the existing variants
 // compile unchanged. `mix` is sized at the 32-reg max by the caller; only the first REGS entries are seeded/used.
-template <unsigned REGS = KAWPOW_REGS>
+// UNROLL fully unrolls the fill, so the AdaptiveCpp search keeps mix in registers instead of a 128-byte stack frame.
+template <unsigned REGS = KAWPOW_REGS, bool UNROLL = false>
 MO_KAW_AINLINE void fill_mix_dev(const uint32_t seed0, const uint32_t seed1, const uint32_t lane, uint32_t* mix) {
   uint32_t fnv_hash = FNV_OFFSET_BASIS;
   Kiss99 st{};
@@ -55,6 +56,11 @@ MO_KAW_AINLINE void fill_mix_dev(const uint32_t seed0, const uint32_t seed1, con
   st.jsr = fnv1a(fnv_hash, lane);
   st.jcong = fnv1a(fnv_hash, lane);
 
-  MO_KAW_UNROLL
-  for (unsigned i = 0; i < REGS; ++i) mix[i] = kiss99(st);
+  if constexpr (UNROLL) {
+#pragma unroll
+    for (unsigned i = 0; i < REGS; ++i) mix[i] = kiss99(st);
+  } else {
+    MO_KAW_UNROLL
+    for (unsigned i = 0; i < REGS; ++i) mix[i] = kiss99(st);
+  }
 }

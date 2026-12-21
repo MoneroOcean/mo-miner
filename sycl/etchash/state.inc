@@ -164,17 +164,8 @@ public:
 
   // Grow job buffers after queue completion; failed allocation leaves capacity invalid.
   void ensure_input(const unsigned input_size) {
-    if (input && input_size <= input_cap && result && target) return;
-    queue.wait_and_throw();
-    input.reset();
-    target.reset();
-    result.reset();
-    input_cap = 0;
-    constexpr const char* failure = "Can't allocate etchash SYCL input buffers";
-    input = mom_usm_alloc<uint8_t>(queue, input_size, shared_io, failure);
-    target = mom_usm_alloc<uint8_t>(queue, HASH_LEN, shared_io, failure);
-    result = mom_usm_alloc<EtchashResult>(queue, 1, true, failure);
-    input_cap = input_size;
+    mom_ensure_pow_io(queue, shared_io, input, input_cap, input_size, &target, result,
+                      "Can't allocate etchash SYCL input buffers");
   }
 
   // Validate dimensions and publish the rebuilt key only after all DAG chunks finish.
@@ -189,50 +180,40 @@ public:
 
     const uint64_t new_light_cache_words = new_cache_bytes / sizeof(uint32_t);
     const uint64_t new_dag_words = new_dag_bytes / sizeof(uint32_t);
-    const uint64_t new_dag_nodes = new_dag_bytes / (ETHASH_NODE_WORDS * sizeof(uint32_t));
     if (!ethash_dag_words_addressable(new_dag_words)) throw std::string("Etchash DAG exceeds 32-bit word addressing");
     if (epoch == new_epoch && seed_epoch == new_seed_epoch && light_cache_words == new_light_cache_words &&
         dag_words == new_dag_words && light_cache && dag)
       return;
 
-    std::vector<uint32_t> host_cache;
-    const uint64_t start_ms = mom_now_ms();
-    compute_light_cache(host_cache, new_cache_bytes, new_seed_epoch, "Can't calculate etchash light cache");
-
-    queue.wait_and_throw();
     // Invalidate the old key before an in-place rebuild can fail; it must not remain reusable.
     epoch = UINT32_MAX;
     seed_epoch = UINT32_MAX;
     constexpr const char* failure = "Can't allocate etchash DAG buffers";
-    mom_resize_usm(queue, light_cache, light_cache_words, new_light_cache_words, shared_dag, failure);
-    const bool fresh_dag = !dag || dag_words != new_dag_words;
-    mom_resize_usm(queue, dag, dag_words, new_dag_words, shared_dag, failure);
+    const uint64_t elapsed_ms = mom_rebuild_ethash_epoch_dag(
+        queue, device, light_cache, light_cache_words, dag, dag_words, new_cache_bytes, new_dag_bytes, new_seed_epoch,
+        shared_dag, ethash_dag_workgroup(device, "MOM_ETCHASH_DAG_WORKGROUP"),
+        ethash_dag_chunk_nodes(device, "MOM_ETCHASH_DAG_CHUNK_NODES", 0), "Can't calculate etchash light cache",
+        failure, "etchash cache upload", compute_light_cache, upload_ethash_light_cache,
+        generate_ethash_dag<ETHASH_DATASET_PARENTS2>,
+        [&]([[maybe_unused]] const bool fresh_dag, [[maybe_unused]] const uint64_t rebuilt_dag_words) {
 #if defined(__linux__) && defined(PEARLHASH_ESIMD)
-    // Linux Alchemist: two allocations of one size read at different random rates (a 4.21 GiB DAG 1.60-1.89 G
-    // 128-byte pages/s between fresh allocations, fixed for the allocation's lifetime) and the search runs at its own
-    // allocation's rate. Hold the first allocation, try two more while it is held, keep the fastest. Skipped when two
-    // DAGs and a 2 GiB margin do not fit. MOM_ETCHASH_PLACEMENT=0 keeps the first allocation.
-    mom_place_allocation(
-        queue, dag, static_cast<size_t>(new_dag_words), shared_dag, failure,
-        fresh_dag && mom_is_linux_alchemist(device) &&
-            device.get_info<sycl::info::device::global_mem_size>() >= new_dag_words * 8 + (uint64_t{2} << 30),
-        "MOM_ETCHASH_PLACEMENT", 2, [&](const uint32_t* candidate) {
-          return etchash_dag_read_rate(queue, candidate, new_dag_words);
-        }, should_log, "Etchash DAG placement", 3, "G pages/s");
+      // Linux Alchemist: two allocations of one size read at different random rates; hold the
+      // first, try two more while held, and keep the fastest within free-memory limits.
+      mom_place_allocation(queue, dag, static_cast<size_t>(rebuilt_dag_words), shared_dag, failure,
+                           fresh_dag && mom_is_linux_alchemist(device) &&
+                               device.get_info<sycl::info::device::global_mem_size>() >=
+                                   rebuilt_dag_words * 8 + (uint64_t{2} << 30),
+                           "MOM_ETCHASH_PLACEMENT", 2, [&](const uint32_t* candidate) {
+        return etchash_dag_read_rate(queue, candidate, rebuilt_dag_words);
+      }, should_log, "Etchash DAG placement", 3, "G pages/s");
 #endif
-
-    upload_ethash_light_cache(queue, device, light_cache, host_cache, shared_dag, "etchash cache upload");
-    const uint32_t light_nodes = static_cast<uint32_t>(new_light_cache_words / ETHASH_NODE_WORDS);
-    generate_ethash_dag<ETHASH_DATASET_PARENTS2>(queue, device, light_cache, light_nodes, dag,
-                                                 static_cast<uint32_t>(new_dag_nodes),
-                                                 ethash_dag_workgroup(device, "MOM_ETCHASH_DAG_WORKGROUP"),
-                                                 ethash_dag_chunk_nodes(device, "MOM_ETCHASH_DAG_CHUNK_NODES", 0));
+    });
 
     epoch = new_epoch;
     seed_epoch = new_seed_epoch;
     if (should_log) {
       char elapsed[32];
-      mom_format_duration_ms(elapsed, sizeof(elapsed), mom_now_ms() - start_ms);
+      mom_format_duration_ms(elapsed, sizeof(elapsed), elapsed_ms);
       std::fprintf(stderr, "Etchash DAG for epoch %u seed epoch %u calculated (%s)\n", new_epoch, new_seed_epoch,
                    elapsed);
     }
