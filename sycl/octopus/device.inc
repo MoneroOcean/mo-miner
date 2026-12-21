@@ -16,8 +16,7 @@ static bool native_matrix_supported(sycl::queue& queue) {
 #elif defined(MOM_SYCL_HAS_CUDA)
   return mom::nvidia::has_int8_async_matrix(mom::nvidia::compute_capability(queue.get_device()));
 #elif defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  // SM 7.x Tensor Cores carry the exact int8 products: FP16 copies on Volta, int8 on Turing.
-  return mom::nvidia::has_f16_mma_8x8x4(mom::nvidia::compute_capability(queue.get_device()));
+  return mom::nvidia::octopus_acpp_native_gemm(mom::nvidia::compute_capability(queue.get_device()));
 #elif defined(MOM_SYCL_HAS_HIP)
   hipDevice_t device = -1;
   hipDeviceProp_t properties{};
@@ -167,6 +166,30 @@ inline void make_polynomial_lane(const uint64_t nonce, const uint32_t lane,
   polynomial[lane] = value;
 }
 
+// Derive per-header quadratic-polynomial parameters (a, b, c, w, w^2 mod P) given preloaded v0.
+inline void derive_polynomial_params(const uint64_t v0, const uint8_t* const header, uint32_t& a, uint32_t& b,
+                                     uint32_t& c, uint32_t& w, uint32_t& w2) {
+  const uint64_t v1 = load64_le_dev(header + 8);
+  const uint64_t v2 = load64_le_dev(header + 16), v3 = load64_le_dev(header + 24);
+  a = remap(v0);
+  b = remap(v1);
+  uint64_t c_input = v2;
+  do { c = remap(c_input++); } while ((static_cast<uint64_t>(b) * b) % MOD == (static_cast<uint64_t>(4) * a * c) % MOD);
+  w = remap(v3);
+  w2 = mod_field(static_cast<uint64_t>(w) * w);
+}
+
+// Fold one 4+4 slice of the 64-word Octopus mix page with FNV-1 into a single 32-bit digest word.
+template <typename Mix> inline uint32_t compress_mix_lane(const Mix& mix, const unsigned lane) {
+  const unsigned left_offset = lane * 4, right_offset = (8 + lane) * 4;
+  uint32_t left = mix[left_offset], right = mix[right_offset];
+  for (unsigned j = 1; j < 4; ++j) {
+    left = fnv_dev(left, mix[left_offset + j]);
+    right = fnv_dev(right, mix[right_offset + j]);
+  }
+  return fnv_dev(left, right);
+}
+
 // Hash one nonce per workgroup; inactive lanes must still participate in every barrier.
 template <bool FULL_DAG>
 inline void octopus_hash_scalar(sycl::nd_item<1> item, const uint8_t* const header, const uint64_t nonce,
@@ -184,20 +207,14 @@ inline void octopus_hash_scalar(sycl::nd_item<1> item, const uint8_t* const head
   sycl::group_barrier(item.get_group());
 
   if (lane == 0) {
-    const uint64_t v0 = load64_le_dev(header), v1 = load64_le_dev(header + 8);
-    const uint64_t v2 = load64_le_dev(header + 16), v3 = load64_le_dev(header + 24);
-    const uint32_t a = remap(v0), b = remap(v1);
-    uint64_t c_input = v2;
-    uint32_t c;
-    do {
-      c = remap(c_input++);
-    } while ((static_cast<uint64_t>(b) * b) % MOD == (static_cast<uint64_t>(4) * a * c) % MOD);
-    const uint32_t w = remap(v3);
+    const uint64_t v0 = load64_le_dev(header);
+    uint32_t a, b, c, w, w2;
+    derive_polynomial_params(v0, header, a, b, c, w, w2);
     parameters[0] = a;
     parameters[1] = b;
     parameters[2] = c;
     parameters[3] = w;
-    parameters[4] = mod_field(static_cast<uint64_t>(w) * w);
+    parameters[4] = w2;
   }
   sycl::group_barrier(item.get_group());
 
@@ -241,16 +258,7 @@ inline void octopus_hash_scalar(sycl::nd_item<1> item, const uint8_t* const head
     sycl::group_barrier(item.get_group());
   }
 
-  if (lane < 8) {
-    const unsigned left_offset = lane * 4;
-    const unsigned right_offset = (8 + lane) * 4;
-    uint32_t left = mix[left_offset], right = mix[right_offset];
-    for (unsigned j = 1; j < 4; ++j) {
-      left = fnv_dev(left, mix[left_offset + j]);
-      right = fnv_dev(right, mix[right_offset + j]);
-    }
-    compressed[lane] = fnv_dev(left, right);
-  }
+  if (lane < 8) compressed[lane] = compress_mix_lane(mix, lane);
   sycl::group_barrier(item.get_group());
 
   if (lane == 0 && active) {
@@ -334,16 +342,7 @@ inline void octopus_hash_batched(sycl::nd_item<1> item, const uint8_t* const hea
   }
 
   uint32_t compressed[8];
-  for (unsigned lane8 = 0; lane8 < 8; ++lane8) {
-    const unsigned left_offset = lane8 * 4;
-    const unsigned right_offset = (8 + lane8) * 4;
-    uint32_t left = mix[left_offset], right = mix[right_offset];
-    for (unsigned j = 1; j < 4; ++j) {
-      left = fnv_dev(left, mix[left_offset + j]);
-      right = fnv_dev(right, mix[right_offset + j]);
-    }
-    compressed[lane8] = fnv_dev(left, right);
-  }
+  for (unsigned lane8 = 0; lane8 < 8; ++lane8) compressed[lane8] = compress_mix_lane(mix, lane8);
   uint8_t output[HASH_LEN];
   keccak256SeedMix(seed, compressed, output);
   if (is_test ? nonce == start : mom_meets_target_be(output, target)) mom_store_pow_hit(result, nonce, output);

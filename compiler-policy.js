@@ -231,8 +231,9 @@ function selection(algo, gpu, platform = process.platform, nvidiaSm = null) {
   }
   // Pearl's packed integer dot path needs DP4A, not the SM80 tensor/copy instructions.
   if (legacyNvidia && algo === "pearlhash" && nvidiaSm >= 61) { backend = "sycl-native"; }
-  // Octopus's polynomial GEMM runs exactly on SM 7.x Tensor Cores: FP16 on Volta, int8 on Turing.
-  if (legacyNvidia && algo === "octopus" && nvidiaSm >= 70) { backend = "sycl-native"; }
+  // Octopus's polynomial GEMM runs exactly on SM 7.x Tensor Cores (FP16 on Volta, int8 on Turing) and on DP4A on the
+  // architectures of sycl/nvidia-features.h octopus_dp4a_gemm (SM 6.1).
+  if (legacyNvidia && algo === "octopus" && (nvidiaSm >= 70 || nvidiaSm === 61)) { backend = "sycl-native"; }
   return { key, addon, backend, pearlhashProfile: row.pearlhashProfile };
 }
 

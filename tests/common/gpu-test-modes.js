@@ -110,6 +110,17 @@ function cloneForDiscreteGpu(definition, vendor, dev, backend) {
   return copy;
 }
 
+// Each NVIDIA worker carries two Octopus finish walks, the default one and a coalesced one (the pair form on
+// AdaptiveCpp), and picks one by compute capability. This copy forces the coalesced walk through its test-only flag,
+// so every NVIDIA card of the native route checks it on the full DAG.
+/** @param {HashVectorDefinition} definition @param {string} dev @returns {HashVectorDefinition} */
+function cloneForOctopusCoalescedWalk(definition, dev) {
+  const copy = cloneForDiscreteGpu(definition, "nvidia", dev, "sycl-native");
+  copy.env = { ...copy.env, MOM_OCTOPUS_COALESCED_WALK: "1" };
+  copy.name = `${copy.name} (coalesced walk)`;
+  return copy;
+}
+
 /** @param {"cpu" | "gpu"} deviceType @returns {Record<string, string | undefined>} */
 function openclSyclEnv(deviceType) {
   const base = {
@@ -212,6 +223,7 @@ module.exports = {
   TEST_TIMEOUT_MS,
   cloneForDiscreteGpu,
   cloneForIntelIntegrated,
+  cloneForOctopusCoalescedWalk,
   cloneForOpenclSycl,
   configuredDeviceSupports,
   fastVectorFor,

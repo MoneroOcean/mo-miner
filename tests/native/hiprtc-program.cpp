@@ -8,9 +8,11 @@
 #include <iomanip>
 #include <limits>
 #include <new>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -44,6 +46,8 @@ struct hipDeviceProp_t {
   char gcnArchName[64] = "gfx1201:feature";
   int warpSize = 32;
   int multiProcessorCount = 16;
+  int maxThreadsPerBlock = 1024;
+  size_t sharedMemPerBlock = 65536;
 };
 static int fault = 0;
 static int handles[8];
@@ -52,6 +56,8 @@ static bool compile_options_match = true;
 static bool module_code_match = false;
 static bool dot8_requested = false; // the current program asks for v_dot4_i32_iu8 (an unlisted target's first probe)
 static char stored_probe = 0;       // probe outcome written to the kernel cache
+static const char* arch_override;
+static std::string walk_prefix;
 struct Counts {
   unsigned creates = 0, destroys = 0, null_destroys = 0;
   unsigned compile = 0, log_size = 0, log = 0;
@@ -63,7 +69,7 @@ static hiprtcResult create_program(hiprtcProgram* output, const char* source, co
                                    const char* const*) {
   ++counts.creates;
   dot8_requested = source && std::strstr(source, "#define OCTOPUS_DOT4 2");
-  (void)name;
+  if (std::strcmp(name, "octopus-walk.hip") == 0) walk_prefix = source;
   if (fault == 2) return 1;
   if (fault == 12) {
     *output = nullptr;
@@ -130,6 +136,7 @@ static const char* error_string(hiprtcResult) { return "fake compiler error"; }
 static hipError_t hipSetDevice(hipDevice_t) { return hipSuccess; }
 static hipError_t hipGetDeviceProperties(hipDeviceProp_t* properties, hipDevice_t) {
   if (fault == 15) return 1;
+  if (arch_override) std::strcpy(properties->gcnArchName, arch_override);
   // gfx1010 has neither WMMA nor packed int8 dot products; gfx1030 has dot4 but no WMMA.
   if (fault == 11) std::strcpy(properties->gcnArchName, "gfx1010");
   if (fault == 19) std::strcpy(properties->gcnArchName, "gfx1030");
@@ -210,6 +217,9 @@ void write(const std::filesystem::path&, const std::vector<char>& bytes) {
 #include "octopus-kernel.inc"
 #include "owner.inc"
 #include "compile.inc"
+static constexpr unsigned GPU_MAX_HITS = 8;
+static constexpr char octopus_amd_walk_source[] = "WALK";
+static std::optional<bool> mom_env_flag(const char*) { return std::nullopt; }
 #include "octopus.inc"
 #include "walahash.inc"
 struct Buffers {
@@ -228,8 +238,37 @@ static void check(bool valid, const char* message) {
   if (!valid) throw std::runtime_error(message);
 }
 
+static void check_octopus_walk(sycl::queue& queue, std::string_view route) {
+  OctopusAmdWmma value;
+  check(value.ensure(queue, 64), "could not initialize Octopus matrix kernel");
+  const bool gfx11 = route == "toom" || route == "gfx11";
+  const bool dot1_toom = route == "dot1-toom" || route == "dot1-toom-split";
+  check(value.walk_gfx11 == gfx11 && value.walk_toom == (route == "toom" || dot1_toom) &&
+            value.walk_split == (route == "dot1-toom-split"),
+        "Octopus walk flags changed");
+  check(value.ensure_walk(137) == (route != "fallback"), "Octopus walk availability changed");
+  std::string expected;
+  if (route != "fallback") {
+    expected = "#define OCTOPUS_PAGES 137u\n#define OCTOPUS_MAX_HITS 8\n";
+    if (gfx11) expected += "#define OCTOPUS_GFX11 1\n";
+    if (route == "dot1" || dot1_toom) expected += "#define OCTOPUS_DOT4 1\n";
+    if (route == "toom" || dot1_toom) expected += "#define OCTOPUS_TOOM 1\n";
+    if (route == "dot1-toom-split") expected += "#define OCTOPUS_SPLIT 1\n";
+    expected += octopus_amd_walk_source;
+  }
+  check(walk_prefix == expected, "Octopus walk HIPRTC specialization changed");
+}
+
 int main(int argc, char** argv) {
   try {
+    if (argc == 4 && std::strcmp(argv[1], "octopus-walk") == 0) {
+      check(std::strlen(argv[2]) < sizeof(hipDeviceProp_t::gcnArchName), "invalid architecture name");
+      arch_override = argv[2];
+      sycl::queue queue;
+      check_octopus_walk(queue, argv[3]);
+      std::puts("PASS Octopus persistent walk selection");
+      return 0;
+    }
     check(argc == 3, "expected algorithm and case");
     const int algorithm = std::atoi(argv[1]);
     fault = std::atoi(argv[2]);

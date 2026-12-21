@@ -9,6 +9,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 enum class Stage {
@@ -34,7 +35,7 @@ enum class Stage {
 struct Counters {
   int interop = 0, api = 0, allocations = 0;
   int prepare = 0, make_a = 0, gemm = 0;
-  int finish = 0, completion = 0, drains = 0;
+  int finish = 0, completion = 0, drains = 0, walk = 0;
 } counts;
 
 static Stage failure_stage;
@@ -43,7 +44,8 @@ static const void* thrown_address;
 static bool reached_return;
 static bool checked_at_destroy;
 static int device_at_destroy = -1;
-static bool cleanup_fault;
+static bool cleanup_fault, b_toom;
+static bool walk_toom = true, walk_enabled = true;
 static constexpr int selected_device = 7;
 
 static void require(bool condition, const char* message) {
@@ -173,18 +175,17 @@ using NativeProduct = int32_t;
 struct FastModData {
   uint32_t divisor = 0;
 };
-static std::optional<bool> mom_env_flag(const char*) { return std::nullopt; }
+static std::optional<bool> mom_env_flag(const char*) { return walk_enabled; }
 struct Result {};
 
 struct OctopusAmdWmma {
   hipDevice_t device = -1;
   void* kernel = nullptr;
   unsigned rows = 0, units = 1;
-  bool checked = false;
+  bool checked = false, walk_toom = ::walk_toom, walk_split = false;
   static constexpr unsigned WalkRows = 16;
   unsigned walk_words() const { return 2 * WalkRows * 1024; }
-  // The persistent walk kernel needs the runtime compiler; this fixture exercises the three-kernel fallback.
-  bool ensure_walk(uint32_t) { return false; }
+  bool ensure_walk(uint32_t pages) { return pages == 1; }
 #include "wmma-init.inc"
   inject(Stage::compiler_exception);
   if (failure_stage == Stage::unavailable) return false;
@@ -198,25 +199,32 @@ struct OctopusAmdWmma {
 ;
 
 #include "gemm-context.inc"
-static sycl::event octopus_amd_walk(sycl::queue&, OctopusAmdWmma&, const uint8_t*, const uint32_t*, const int8_t*,
+static sycl::event octopus_amd_walk(sycl::queue&, OctopusAmdWmma& wmma, const uint8_t*, const uint32_t*, const int8_t*,
                                     int32_t*, uint64_t, uint32_t, const uint8_t*, void*, bool, bool&) {
-  throw std::logic_error("persistent walk launched without a compiled kernel");
+  ++counts.walk;
+  require(b_toom == wmma.walk_toom, "persistent walk received the wrong B encoding");
+  return {};
 }
 static void sycl_wait_and_throw(const sycl::event event, sycl::device) { event.wait_and_throw(); }
-static sycl::event native_make_b(sycl::queue&, const uint32_t*, int8_t*) {
+template <bool Toom = false>
+static sycl::event native_make_b(sycl::queue&, const uint32_t*, int8_t*, bool = false) {
   ++counts.prepare;
   inject(Stage::prepare);
+  b_toom = Toom;
   return {Stage::prepare_wait};
 }
-static unsigned native_groups(const sycl::device&) { return NativeGroups; }
+static unsigned native_groups(const sycl::device&, bool) { return NativeGroups; }
 static void native_make_a(sycl::queue&, const uint8_t*, uint64_t, int8_t*, unsigned) {
   ++counts.make_a;
   inject(Stage::make_a);
 }
 static void native_gemm(sycl::queue&, NativeGemmContext&, const int8_t*, const int8_t*, NativeProduct*, unsigned) {
+  require(!b_toom, "fallback GEMM received five-plane B");
   ++counts.gemm;
   inject(Stage::gemm);
 }
+enum class FinishWalk { Default, Coalesced, Pair };
+template <FinishWalk>
 static sycl::event native_finish(sycl::queue&, const uint8_t*, const uint32_t*, FastModData, const NativeProduct*,
                                  uint64_t, unsigned, const uint8_t*, Result*, bool, unsigned) {
   ++counts.finish;
@@ -256,6 +264,18 @@ static void retry_after_fault(sycl::queue& queue, bool fail_cleanup) {
   require(counts.allocations == 12, "retry reused the faulted pipeline allocations");
 }
 
+static void switch_b_encoding(sycl::queue& queue) {
+  OctopusSyclNativeSearch search;
+  uint8_t header[32]{};
+  uint32_t points[1024]{};
+  Result result;
+  for (const uint32_t pages : {1u, 1u, 2u, 2u, 1u})
+    require(search.search(queue, header, nullptr, {pages}, points, 42, 5, 130, nullptr, &result, false),
+            "gfx11 route did not produce a result");
+  require(counts.prepare == (walk_enabled && walk_toom ? 3 : 1), "B encoding invalidated the cache incorrectly");
+  require(counts.walk == (walk_enabled ? 3 : 0), "unexpected number of persistent walks");
+}
+
 int main(int argc, char** argv) {
   if (argc != 4) return 2;
   const int target = std::atoi(argv[1]);
@@ -268,6 +288,13 @@ int main(int argc, char** argv) {
   bool returned = false, caught = false, same_exception = false;
   bool status_exception = false;
   try {
+    if (target >= 5) {
+      walk_toom = target != 6;
+      walk_enabled = target != 7;
+      switch_b_encoding(queue);
+      std::puts("PASS Octopus B encoding cache");
+      return 0;
+    }
     if (target == 3 || target == 4) {
       retry_after_fault(queue, target == 4);
       std::puts("PASS actual-source HIP interop/Octopus fault boundary");

@@ -103,6 +103,34 @@ describe("GPU matrix vendor-major execution", { concurrency: false }, () => {
     assert.deepEqual(orderedLanes(new Map()), []);
   });
 
+  test("Octopus checks the coalesced finish walk on every NVIDIA card of the native route", async (t) => {
+    // An SM 6.0 card takes the portable route, which has one finish.
+    /** @type {[number, string, string, number][]} */
+    const cards = [[ 120, "dpcpp", "sycl-native", 1 ], [ 86, "dpcpp", "sycl-native", 1 ],
+      [ 75, "acpp-cuda", "sycl-native", 1 ], [ 70, "acpp-cuda", "sycl-native", 1 ], [ 60, "acpp-cuda", "sycl", 0 ]];
+    for (const [ sm, key, backend, walks ] of cards) {
+      t.mock.method(policy, "nvidiaComputeCapability", () => sm);
+      t.mock.method(policy, "selection", () => ({ key, backend }));
+      /** @type {MatrixPlan} */
+      const plan = new Map();
+      await addDiscreteCases(plan, "octopus", [ "nvidia" ], async (algo) => ({
+        skipped: false, devices: [{ dev: "gpu1", description: "NVIDIA GPU", integrated: false }],
+        params: { [algo]: "gpu1" },
+      }));
+      const cases = executionCases(plan);
+      assert.equal(cases.length, 1 + walks, `SM ${sm}`);
+      const flags = cases.map(entry => selectedDefinition(entry).env?.["MOM_OCTOPUS_COALESCED_WALK"]);
+      assert.deepEqual(flags, walks ? [ undefined, "1" ] : [ undefined ]);
+      for (const entry of cases) {
+        const definition = selectedDefinition(entry);
+        assert.equal(definition.env?.["MOM_OCTOPUS_TEST_FULL_DAG"], "1");
+        assert.equal(definition.env?.["MOM_OCTOPUS_TEST_NATIVE"], walks ? "1" : undefined);
+        assert.equal(definition.job["backend"], backend);
+      }
+      t.mock.restoreAll();
+    }
+  });
+
   test("standalone NVIDIA backend annotations drive lanes without a host SM query", async (t) => {
     t.mock.method(policy, "nvidiaComputeCapability", () => {
       throw new Error("standalone backend selection must not query test-host hardware");

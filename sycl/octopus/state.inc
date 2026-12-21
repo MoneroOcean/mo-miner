@@ -68,15 +68,9 @@ public:
   // Refresh header-dependent evaluation points only when the problem hash changes.
   bool ensure_points(const uint8_t next_header[HASH_LEN]) {
     if (points_ready && std::memcmp(points_header.data(), next_header, HASH_LEN) == 0) return false;
-    const uint64_t v0 = load64_le_dev(next_header), v1 = load64_le_dev(next_header + 8);
-    const uint64_t v2 = load64_le_dev(next_header + 16), v3 = load64_le_dev(next_header + 24);
-    const uint32_t a = remap(v0), b = remap(v1);
-    uint64_t c_input = v2;
-    uint32_t c;
-    do {
-      c = remap(c_input++);
-    } while ((static_cast<uint64_t>(b) * b) % MOD == (static_cast<uint64_t>(4) * a * c) % MOD);
-    const uint32_t w = remap(v3), w2 = mod_field(static_cast<uint64_t>(w) * w);
+    const uint64_t v0 = load64_le_dev(next_header);
+    uint32_t a, b, c, w, w2;
+    derive_polynomial_params(v0, next_header, a, b, c, w, w2);
     uint32_t wpow = 1, w2pow = 1;
     std::array<uint32_t, POLYNOMIAL_SIZE> host_points;
     for (uint32_t exponent = 0; exponent < POLYNOMIAL_SIZE; ++exponent) {
@@ -141,6 +135,9 @@ public:
       candidate = mom_usm_alloc<uint32_t>(queue, static_cast<size_t>(bytes / sizeof(uint32_t)), shared_io,
                                           "Can't allocate octopus DAG");
     } catch (...) {
+#if defined(MOM_SYCL_ADAPTIVECPP) && (defined(__ACPP__) || defined(__HIPSYCL__) || defined(MOM_TEST_HIPSYCL))
+      hipsycl::rt::application::errors().pop_each_error([](const auto&) {});
+#endif
       return; // The light path remains correct on small or fragmented devices.
     }
 

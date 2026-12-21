@@ -12,8 +12,29 @@ struct OctopusAmdWmma {
   std::string arch;
   unsigned rows = 0, units = 0;
   uint32_t walk_pages = 0;
-  bool checked = false, walk_wmma = false, walk_gfx11 = false;
-  int walk_dot4 = 0;  // packed-dot variant (1 or 2) of the persistent walk's GEMM on GPUs without WMMA
+  bool checked = false, walk_wmma = false, walk_gfx11 = false, walk_toom = false, walk_split = false;
+  int walk_dot4 = 0; // packed-dot variant (1 or 2) of the persistent walk's GEMM on GPUs without WMMA
+  static constexpr unsigned WalkThreads = 512, WalkRows = 16;
+
+  // Load a compiled code object and resolve `name`, unloading the module if symbol lookup fails.
+  static bool load_module(const hipDevice_t target_device, hipModule_t& target_module, hipFunction_t& target_kernel,
+                          const void* const image, const char* const name) {
+    if (hipSetDevice(target_device) != hipSuccess) return false;
+    if (target_module) (void)hipModuleUnload(target_module);
+    target_module = nullptr;
+    target_kernel = nullptr;
+    if (!image || hipModuleLoadData(&target_module, image) != hipSuccess) {
+      target_module = nullptr;
+      return false;
+    }
+    if (hipModuleGetFunction(&target_kernel, target_module, name) != hipSuccess) {
+      (void)hipModuleUnload(target_module);
+      target_module = nullptr;
+      target_kernel = nullptr;
+      return false;
+    }
+    return true;
+  }
 
   // Compile/cache the gfx12 WMMA or the packed int8 dot specialization for the requested row count.
   bool ensure(sycl::queue& queue, const unsigned requested_rows) {
@@ -28,11 +49,12 @@ struct OctopusAmdWmma {
     if (hipGetDeviceProperties(&properties, device) != hipSuccess || !rtc.available()) return false;
     const int kind = octopus_hip_kernel(properties);
     if (kind == -1) return false;
-    walk_wmma = kind == 0;  // the persistent walk takes gfx12 WMMA, gfx11 WMMA or packed dot products (walk_dot4)
+    walk_wmma = kind == 0; // the persistent walk takes gfx12 WMMA, gfx11 WMMA or packed dot products (walk_dot4)
     // gfx11 needs the 1,536-entry VGPR file for the walk's 192 VGPRs at 8 waves per SIMD (Navi 31/32, Strix Halo);
     // the other gfx11 parts would compile it to 128 VGPRs and spill, and keep the three-kernel pipeline.
     const std::string_view base = mom::amd::base_architecture(properties.gcnArchName);
-    walk_gfx11 = kind == 3 && (base == "gfx1100" || base == "gfx1101" || base == "gfx1151");
+    walk_gfx11 = kind == 3 && mom::amd::has_gfx11_large_vgpr_file(base);
+    walk_toom = walk_gfx11 && (base == "gfx1100" || base == "gfx1101");
     arch = properties.gcnArchName;
     // multiProcessorCount counts WGPs on gfx11/gfx12 (two compute units each); the walk runs one workgroup per
     // compute unit. Both fit a WGP at once (2 x 48 KiB LDS, gfx11 2 x 64 KiB; 8 waves per SIMD at 192 VGPRs) although
@@ -196,9 +218,25 @@ extern "C" __global__ OCTOPUS_BOUNDS void octopus_wmma(const signed char* A, con
                                               "Octopus", kind != mom::hip_int8_kernel_probe);
       if (code.empty()) continue;
       if (kind == mom::hip_int8_kernel_probe) mom::hip_int8_probe_store(properties.gcnArchName, candidates[attempt]);
-      if (variant == 1 || variant == 2) walk_dot4 = variant;
-      return hipModuleLoadData(&module, code.data()) == hipSuccess &&
-             hipModuleGetFunction(&kernel, module, "octopus_wmma") == hipSuccess;
+      if (variant == 1 || variant == 2) {
+        walk_dot4 = variant;
+        // MOM_OCTOPUS_DOT4_TOOM=0 or 1 overrides the per-architecture default of five Toom-3 planes for this walk.
+        const char* const forced = std::getenv("MOM_OCTOPUS_DOT4_TOOM");
+        walk_toom = forced && *forced ? *forced != '0' : mom::amd::prefers_octopus_dot4_toom(properties.gcnArchName);
+        // The producer/walker split needs 512-thread groups, 64 KiB of LDS and wave32 (MOM_OCTOPUS_SPLIT=0 or 1 overrides).
+        // Default off on Windows until measured there: the Windows HIP SDK compiler holds register budgets differently,
+        // and the split kernel sits at 123 of 128 VGPRs on Linux.
+#if defined(_WIN32)
+        constexpr bool split_platform = false;
+#else
+        constexpr bool split_platform = true;
+#endif
+        walk_split = walk_toom && static_cast<unsigned>(properties.maxThreadsPerBlock) >= WalkThreads &&
+                     properties.sharedMemPerBlock >= 65536 && properties.warpSize == 32 &&
+                     mom_env_flag("MOM_OCTOPUS_SPLIT")
+                         .value_or(split_platform && mom::amd::prefers_octopus_split(properties.gcnArchName));
+      }
+      return load_module(device, module, kernel, code.data(), "octopus_wmma");
     }
     return false;
   }
@@ -226,18 +264,20 @@ extern "C" __global__ OCTOPUS_BOUNDS void octopus_wmma(const signed char* A, con
     walk_module = nullptr;
     walk = nullptr;
     walk_pages = pages;
-    const std::string source = "#define OCTOPUS_PAGES " + std::to_string(pages) + "u\n#define OCTOPUS_MAX_HITS " +
-                               std::to_string(GPU_MAX_HITS) + "\n" +
-                               (walk_wmma    ? ""
-                                : walk_gfx11 ? "#define OCTOPUS_GFX11 1\n"
-                                             : "#define OCTOPUS_DOT4 " + std::to_string(walk_dot4) + "\n") +
-                               octopus_amd_walk_source;
-    const auto code = mom::compileHipKernel(mom::HiprtcApi::instance(), source.c_str(), "octopus-walk.hip",
-                                            arch.c_str(), "Octopus walk");
-    if (code.empty() || hipModuleLoadData(&walk_module, code.data()) != hipSuccess ||
-        hipModuleGetFunction(&walk, walk_module, "octopus_walk") != hipSuccess)
-      walk = nullptr;
-    return walk != nullptr;
+    // The split walk falls back to the single-role walk (same planes) when HIPRTC rejects it.
+    for (;; walk_split = false) {
+      const std::string source = "#define OCTOPUS_PAGES " + std::to_string(pages) + "u\n#define OCTOPUS_MAX_HITS " +
+                                 std::to_string(GPU_MAX_HITS) + "\n" +
+                                 (walk_wmma    ? ""
+                                  : walk_gfx11 ? "#define OCTOPUS_GFX11 1\n"
+                                               : "#define OCTOPUS_DOT4 " + std::to_string(walk_dot4) + "\n") +
+                                 (walk_toom ? "#define OCTOPUS_TOOM 1\n" : "") +
+                                 (walk_split ? "#define OCTOPUS_SPLIT 1\n" : "") + octopus_amd_walk_source;
+      const auto code = mom::compileHipKernel(mom::HiprtcApi::instance(), source.c_str(), "octopus-walk.hip",
+                                              arch.c_str(), "Octopus walk");
+      if (!code.empty()) return load_module(device, walk_module, walk, code.data(), "octopus_walk");
+      if (!walk_split) return false;
+    }
   }
 
   // Each workgroup walks its batches of 512 nonces while it evaluates the next batch's polynomials; `c` holds two
@@ -250,11 +290,10 @@ extern "C" __global__ OCTOPUS_BOUNDS void octopus_wmma(const signed char* A, con
     return hipModuleLaunchKernel(walk, units, 1, 1, WalkThreads, 1, 1, 0, stream, args, nullptr) == hipSuccess;
   }
 
-  static constexpr unsigned WalkThreads = 512, WalkRows = 16;
-  // int32 words of one workgroup's buffer: two product buffers, plus the running totals of the gfx11 walk or the six A
-  // planes of the packed-dot walk.
+  // int32 words of one workgroup's buffer: two product buffers, plus the six A planes of the packed-dot walk.
   unsigned walk_words() const {
-    return 2 * WalkRows * 1024 + (walk_wmma ? 0 : walk_gfx11 ? WalkRows * 1024 : 6 * WalkRows * 1024 / 4);
+    if (!(walk_wmma || walk_gfx11 || walk_dot4)) return 0u;
+    return 2 * WalkRows * 1024 + (walk_wmma || walk_gfx11 ? 0 : 6 * WalkRows * 1024 / 4);
   }
 
   ~OctopusAmdWmma() {
@@ -285,7 +324,11 @@ static sycl::event octopus_amd_walk(sycl::queue& queue, OctopusAmdWmma& wmma, co
   // Diagnostic: confirm once that the persistent route is active.
   if (!logged && mom_env_flag("MOM_OCTOPUS_AMD_WMMA_LOG").value_or(false)) {
     std::fprintf(stderr, "Octopus persistent walk active (%s): %u workgroups\n",
-                 wmma.walk_wmma ? "WMMA" : wmma.walk_gfx11 ? "gfx11 WMMA" : "dot4", wmma.units);
+                 wmma.walk_wmma    ? "WMMA"
+                 : wmma.walk_gfx11 ? "gfx11 WMMA"
+                 : wmma.walk_split ? "dot4 split"
+                                   : "dot4",
+                 wmma.units);
     logged = true;
   }
   return queue.AdaptiveCpp_enqueue_custom_operation(

@@ -20,6 +20,7 @@ const {
   TEST_TIMEOUT_MS,
   cloneForDiscreteGpu,
   cloneForIntelIntegrated,
+  cloneForOctopusCoalescedWalk,
   cloneForOpenclSycl,
   configuredDeviceSupports,
   fastVectorFor,
@@ -157,6 +158,13 @@ function selectedBackend(algo, vendor, params) {
   return selected ? selected.backend : "sycl";
 }
 
+// Octopus on the native route of NVIDIA cards: both workers there carry a coalesced finish walk (DPC++ the walk
+// itself, AdaptiveCpp its pair form) beside the default one.
+/** @param {string} algo @param {string} vendor @param {string} backend */
+function checksCoalescedWalk(algo, vendor, backend) {
+  return algo === "octopus" && vendor === "nvidia" && backend === "sycl-native" && !hasReleaseExecutable;
+}
+
 /** @param {string} backend */
 function backendGroup(backend) { return backend === "native" || backend === "sycl-native" ? backend : "sycl"; }
 
@@ -244,6 +252,10 @@ async function addDiscreteCases(plan, algo, vendors, discover) {
       } else {
         addCase(plan, backendGroup(backend), "discrete", deviceCase(name, definitions,
           (definition) => cloneForDiscreteGpu(definition, vendor, device.dev, backend)), vendor);
+        if (checksCoalescedWalk(algo, vendor, backend)) {
+          addCase(plan, backendGroup(backend), "discrete", deviceCase(`${name} (coalesced walk)`, definitions,
+            (definition) => cloneForOctopusCoalescedWalk(definition, device.dev)), vendor);
+        }
       }
     }
   }

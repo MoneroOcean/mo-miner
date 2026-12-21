@@ -8,10 +8,11 @@
 //
 // Performance/portability notes:
 // - Matrix execution is capability-gated: Intel uses XMX/ESIMD, NVIDIA uses inline tensor-core
-//   operations inside a SYCL kernel, and gfx12 AMD uses source-JIT WMMA. DPC++'s NVIDIA matrix API
-//   lacks the efficient m16n8k32 shape, so that path uses inline PTX while retaining SYCL ownership
-//   of memory, launches, and fallback. Unsupported devices retain the complete portable SYCL path.
-// - NVIDIA fuses six field products before its four-lane DAG finish. Aligned 128-bit evict-first
+//   operations inside a SYCL kernel (DP4A dot products on SM 6.1), and gfx12 AMD uses source-JIT WMMA.
+//   DPC++'s NVIDIA matrix API lacks the efficient m16n8k32 shape, so that path uses inline PTX while
+//   retaining SYCL ownership of memory, launches, and fallback. Unsupported devices retain the complete
+//   portable SYCL path.
+// - NVIDIA fuses five field products before its four-lane DAG finish. Aligned 128-bit evict-first
 //   loads fit its one-pass random DAG access pattern without retaining those pages in L1. The
 //   remaining gap is not a proven hardware limit.
 // - AMD runs one persistent kernel (amd-walk.hip.inc) on gfx12, on gfx11 with the 1,536-entry register file (Navi
@@ -23,7 +24,7 @@
 // - B580 uses XMX for field products, then fuses Keccak and the random DAG mix in ESIMD. Four
 //   independent hashes expose dependent page reads without intermediate seed/mix buffers, and
 //   the field-specific modulus fold halves matrix-result traffic. Batches of 65536 groups amortize
-//   submission work; two slots use 1.25 GiB, with allocation failure retaining the portable fallback.
+//   submission work; two slots use 1.13 GiB, with allocation failure retaining the portable fallback.
 //   The Intel 32x16 XMX tile reuses B across four row fragments; 256 GRFs prevent measured 128-GRF
 //   spills. Bounded next-K input pipelining raised the matched Linux median from 30.42 to 31.27 MH/s;
 //   the remaining best-peer gap is not a proven ceiling.
@@ -55,11 +56,14 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "../lib-internal.h"
 #include "../nvidia-features.h"
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+#include "../nvidia-dot.h"
 #include "../nvidia-matrix.h"
 #endif
 #include "../pow-hits.h"

@@ -93,20 +93,33 @@ static unsigned etchash_intensity(const sycl::device& dev) {
                        {{64, 32768, 36}, {64, 65536, 36}, {64, 131072, 40}}, 4);
 }
 
+// Octopus batch per reported compute unit on CUDA and HIP; RDNA reports a WGP (two CUs) as one. Windows adds a longer
+// fixed turnaround per batch (CUDA about 0.6 ms and HIP about 1.7 ms, against 0.13-0.35 ms on Linux), which moves the
+// optimum to longer batches. Modelled live rates under Windows: RTX 5060 Ti 47.8 MH/s at 1,474,560 items against
+// 47.0 at 589,824 and 45.6 at 4,194,304; RX 9060 XT 34.1 at 1,048,576 against 31.6 at 524,288 and 31.9 at 4,194,304.
+static constexpr unsigned octopus_batch_per_unit(const bool hip) {
+#if defined(_WIN32)
+  return hip ? 65536u : 40960u;
+#else
+  return hip ? 32768u : 16384u;
+#endif
+}
+
 // Keep Etchash's tuning overrides on each Octopus backend.
 static unsigned octopus_intensity(const sycl::device& dev) {
-  if (mom_is_linux_alchemist(dev)) {
-    // Two full XMX batches sustain 16.6 MH/s on A770 and return control every quarter second.
-    const unsigned local = sycl_env_workgroup(dev, "MOM_ETCHASH_WORKGROUP", {32, 64, 128, 256, 512}, 64);
-    const unsigned override = parse_pow_intensity_override(local, "MOM_ETCHASH_INTENSITY");
-    return override ? override : 4u * 1024 * 1024;
+  const unsigned local = sycl_env_workgroup(dev, "MOM_ETCHASH_WORKGROUP", {32, 64, 128, 256, 512}, 64);
+  if (const unsigned override = parse_pow_intensity_override(local, "MOM_ETCHASH_INTENSITY")) return override;
+  if (mom_is_cuda(dev) || mom_is_hip(dev)) {
+    // Hits are read when a batch ends, and a new Conflux height (about one a second) drops every hit of the batch in
+    // flight, so live mining loses heights/s x batch seconds while a short batch costs only its fixed per-call
+    // turnaround. Aim near the optimum sqrt(turnaround / heights per second), about 10-30 ms: on a recorded live job
+    // stream the Tesla V100 went from 27.6 to 47.2 MH/s of valid shares for 1.6% less bench.
+    const unsigned compute_units = std::clamp(dev.get_info<sycl::info::device::max_compute_units>(), 4u, 256u);
+    return round_down_to_multiple(compute_units * octopus_batch_per_unit(mom_is_hip(dev)), local);
   }
-  if (!mom_is_hip(dev)) return etchash_intensity(dev);
-  // AMD's queue-native WMMA pipeline reaches its throughput plateau with a deeper dispatch. On the
-  // RX 9060 XT, 4,194,304 work-items sustained 29.18 MH/s while Etchash's 1,864,128 held 26.34 MH/s.
-  // Scale the same device profiles instead of introducing a card-specific setting.
-  return pow_intensity(dev, "MOM_ETCHASH_WORKGROUP", {32, 64, 128, 256, 512}, "MOM_ETCHASH_INTENSITY",
-                       {{64, 73728, 36}, {64, 147456, 36}, {64, 294912, 40}}, 9);
+  // Two full XMX batches sustain 16.6 MH/s on A770 and return control every quarter second.
+  if (mom_is_linux_alchemist(dev)) return 4u * 1024 * 1024;
+  return etchash_intensity(dev);
 }
 
 // Match launch depth to backend overhead while leaving the shared Autolykos2 kernels unchanged.

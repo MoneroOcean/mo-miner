@@ -9,7 +9,7 @@ constexpr unsigned NativeGroups = 65536, NativeParallel = 2;
 // and plane-stride size; NVIDIA launches native_groups() of them at a time.
 constexpr unsigned NativeGroups = 1024;
 #endif
-constexpr unsigned NativeM = NativeGroups, NativeN = 1024, NativeK = 1024, NativeProducts = 6;
+constexpr unsigned NativeM = NativeGroups, NativeN = 1024, NativeK = 1024;
 using NativeProduct = int32_t;
 #if defined(OCTOPUS_ESIMD) || (defined(MOM_SYCL_HAS_HIP) && defined(_WIN32))
 // B580 retains its three-slot throughput with two slots while using one-third less scratch. Windows HIP keeps two
@@ -37,31 +37,72 @@ namespace octopus_esimd = sycl::ext::intel::esimd;
 
 class OctopusSyclNativeMakeA;
 class OctopusSyclNativeMakeB;
+class OctopusSyclNativeMakeBToom;
 class OctopusSyclNativeGemm;
 #if defined(OCTOPUS_ESIMD)
 template <unsigned Width> class OctopusSyclNativeGemmIntel;
 #endif
 class OctopusSyclNativeFinish;
+class OctopusSyclNativeFinishCoalesced;
+class OctopusSyclNativeFinishPair;
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+class OctopusSyclNativeGemmDp4a;
+#endif
 
-// Decompose a field value into signed int8 products for exact native-matrix reconstruction.
-inline void native_split_field(const uint32_t value, int8_t out[NativeProducts]) {
-  int8_t limb[3];
-  uint32_t remaining = value;
+constexpr unsigned NativeToomProducts = 5;
+#if defined(MOM_SYCL_HAS_HIP)
+constexpr unsigned NativeProducts = 6;
+#else
+constexpr unsigned NativeProducts = NativeToomProducts;
+#endif
+
+// Five Toom-3 planes: a field value v is written as radix-128 digits (a, b, c) with a + 128 b + 128^2 c == v
+// (mod MOD) and stored as their evaluations at 0, infinity, 1, -1 and 2: (a, c, a+b+c, a-b+c, a+2b+4c). The dot of
+// two vectors' planes at one point is their digit polynomials' product evaluated there, so the five dots interpolate
+// that product, whose value at 128 is the field dot product. The planes span [-64, 63], [-94, 94], [-127, 126],
+// [-128, 127] and [-126, 126] (exhaustive check over every residue), so every product is at most 2^14 and every
+// 1024-term sum at most 2^24 in magnitude, as with the six radix-128 Karatsuba planes this replaces, with one GEMM
+// plane fewer: B580 42.47 -> 44.13 MH/s (GEMM 126.6 -> 104.3 ms, make_a 42.0 -> 34.3 ms per 16 batches), RTX 5060 Ti
+// 50.21 -> 50.63 MH/s.
+// From the centered value: a balanced low digit, b in [l, l + 127] with l = floor((a - 126) / 2), and one correction
+// by +-MOD = +-(1 + 63 * 128^2) on a and c when a + 2b + 4c leaves [-126, 126].
+template <bool Toom = NativeProducts == NativeToomProducts>
+inline void native_split_field(const uint32_t value, int8_t* out) {
+  if constexpr (Toom) {
+    const int z = static_cast<int>(value) - (value > MOD / 2 ? static_cast<int>(MOD) : 0);
+    int a = ((z + 64) & 127) - 64;
+    const int q = (z - a) >> 7, low = (a - 126) >> 1;
+    const int b = low + ((q - low) & 127);
+    int c = (q - b) >> 7;
+    const int two = a + 2 * b + 4 * c;
+    const int k = (two < -126) - (two > 126);
+    a += k;
+    c += 63 * k;
+    out[0] = static_cast<int8_t>(a);
+    out[1] = static_cast<int8_t>(c);
+    out[2] = static_cast<int8_t>(a + b + c);
+    out[3] = static_cast<int8_t>(a - b + c);
+    out[4] = static_cast<int8_t>(a + 2 * b + 4 * c);
+  } else {
+    int8_t limb[3];
+    uint32_t remaining = value;
 #pragma unroll
-  for (unsigned i = 0; i < 3; ++i) {
-    int digit = static_cast<int>(remaining & 127U);
-    if (digit >= 64) digit -= 128;
-    limb[i] = static_cast<int8_t>(digit);
-    remaining = static_cast<uint32_t>((static_cast<int>(remaining) - digit) / 128);
+    for (unsigned i = 0; i < 3; ++i) {
+      int digit = static_cast<int>(remaining & 127U);
+      if (digit >= 64) digit -= 128;
+      limb[i] = static_cast<int8_t>(digit);
+      remaining = static_cast<uint32_t>((static_cast<int>(remaining) - digit) / 128);
+    }
+    out[0] = limb[0];
+    out[1] = limb[1];
+    out[2] = limb[2];
+    out[3] = static_cast<int8_t>(limb[0] + limb[1]);
+    out[4] = static_cast<int8_t>(limb[0] + limb[2]);
+    out[5] = static_cast<int8_t>(limb[1] + limb[2]);
   }
-  out[0] = limb[0];
-  out[1] = limb[1];
-  out[2] = limb[2];
-  out[3] = static_cast<int8_t>(limb[0] + limb[1]);
-  out[4] = static_cast<int8_t>(limb[0] + limb[2]);
-  out[5] = static_cast<int8_t>(limb[1] + limb[2]);
 }
 
+#if defined(MOM_SYCL_HAS_HIP)
 // Return the radix weight used to reconstruct one signed-int8 product plane.
 inline int64_t native_weight(const unsigned product) {
   constexpr int64_t b = 128, b2 = b * b, b3 = b2 * b, b4 = b2 * b2;
@@ -74,14 +115,35 @@ inline int64_t native_weight(const unsigned product) {
   default: return b3;
   }
 }
+#else
+// Return the weight that folds one plane's dot product into the field value. Toom-3 interpolation of the product at
+// 128 has denominators 2 and 6, so the weights are kept reduced modulo MOD and centred (|w| < 2^19): the weighted sum
+// of the five dots equals the field dot product only modulo MOD and can be negative (hence NativeToomBias on Intel).
+constexpr int64_t native_weight(const unsigned product) {
+  constexpr int64_t weights[NativeProducts] = {-64, -16384, -8063, -341376, 349504};
+  return weights[product];
+}
+#endif
 
 #if defined(OCTOPUS_ESIMD)
 constexpr unsigned NativeModBits = 20, NativeModFoldShift = 14;
 constexpr uint64_t NativeModMask = (uint64_t{1} << NativeModBits) - 1;
 constexpr uint64_t NativeModFoldFactor = (uint64_t{1} << NativeModFoldShift) - 1;
 static_assert(MOD == (uint64_t{1} << NativeModBits) - NativeModFoldFactor);
-constexpr uint64_t NativeMaxTotal =
-    static_cast<uint64_t>(NativeK) * (static_cast<uint64_t>(MOD) - 1) * (static_cast<uint64_t>(MOD) - 1);
+// The ESIMD GEMM folds the five signed Toom weights: its totals start at this multiple of MOD so they stay positive.
+// Each dot is at most 2^24 in magnitude.
+static_assert(NativeProducts == 5, "the bias below covers the five Toom-3 planes");
+constexpr int64_t native_max_weight() {
+  int64_t largest = 0;
+  for (unsigned product = 0; product < NativeProducts; ++product) {
+    const int64_t weight = native_weight(product) < 0 ? -native_weight(product) : native_weight(product);
+    largest = weight > largest ? weight : largest;
+  }
+  return largest;
+}
+constexpr int64_t NativeToomBias = static_cast<int64_t>(MOD) << 26;
+static_assert(int64_t{NativeProducts} * (int64_t{1} << 24) * native_max_weight() < NativeToomBias);
+constexpr uint64_t NativeMaxTotal = 2 * static_cast<uint64_t>(NativeToomBias);
 static_assert(NativeMaxTotal < (uint64_t{1} << 50));
 
 // Upper bound of a value <= max after one 2^NativeModBits fold of the field reduction; chaining it
@@ -102,7 +164,7 @@ constexpr uint64_t NativeFold5Bound = native_max_after_fold(NativeFold4Bound);
 static_assert(NativeFold3Bound < (uint64_t{1} << 32));
 static_assert(NativeFold5Bound < static_cast<uint64_t>(MOD) * 2);
 
-// MOD = 2^20 - (2^14 - 1). Five shift/subtract folds normalize every legal 1024-term dot product without vector
+// MOD = 2^20 - (2^14 - 1). Five shift/subtract folds normalize every biased weighted total without vector
 // division; switching to 32-bit after the third fold also halves Intel's GEMM-to-finish scratch traffic.
 template <int N> inline octopus_esimd::simd<int32_t, N> native_reduce(const octopus_esimd::simd<int64_t, N> total) {
   octopus_esimd::simd<uint64_t, N> value = octopus_esimd::convert<uint64_t>(total);
@@ -139,6 +201,12 @@ inline size_t octopus_wmma_tile_index(const unsigned vector, const unsigned k) {
          ((k & 8U) ? 128U : 0U) + (vector & 15U) * 8U + (k & 7U);
 }
 #endif
+
+// Column 32 point + nonce column n of the products, at 64 (n >> 1) + 2 point + (n & 1) in the producer/walker split's
+// B: its producer wave n >> 1 (of 16 virtual waves) owns 64 consecutive columns, lane = point.
+inline unsigned octopus_split_column(const unsigned column) {
+  return (column & 31U) / 2 * 64U + (column >> 5) * 2U + (column & 1U);
+}
 
 // Prepare nonce-group coefficient planes for the native GEMM slots.
 static sycl::event native_make_a(sycl::queue& queue, const uint8_t* const header, const uint64_t start,
@@ -219,93 +287,116 @@ SYCL_ESIMD_FUNCTION inline void octopus_esimd_sip_round(OctopusEsimdWord v[4]) {
   v[2] = octopus_esimd_rotl<32>(v[2]);
 }
 
-// native_make_a with one EU thread per nonce group: the 32 nonce lanes' SipHash states live in vector registers
-// and each row's six digit planes leave as 32-byte block stores. The per-lane kernel writes them as byte scatters:
-// Arc A770 make_a 22.2 -> 1.86 ms per 4,194,304 nonces.
+// The coefficient planes of nonce group `id`: the 32 nonce lanes' SipHash states live in vector registers and each
+// row's five digit planes leave as 32-byte block stores, into `digits` in the GEMM's layout or, with Slm, into the
+// band's rows of the work-group's SLM (NativeWalkEsimd). Inlined before any optimization: the make_a kernel stays
+// the code it was with this as its body.
+template <bool Slm>
+[[gnu::always_inline]] SYCL_ESIMD_FUNCTION inline void
+octopus_esimd_make_a(const uint8_t* const header, const uint64_t start, const sycl::id<1> id, int8_t* const digits) {
+  using Lanes = octopus_esimd::simd<uint32_t, NativeSubgroup>;
+  using Signed = octopus_esimd::simd<int32_t, NativeSubgroup>;
+  const unsigned group = static_cast<unsigned>(id[0]);
+  const octopus_esimd::simd<uint32_t, 8> key =
+      octopus_esimd::block_load<uint32_t, 8>(reinterpret_cast<const uint32_t*>(header));
+  OctopusEsimdWord v[4];
+#pragma unroll
+  for (unsigned i = 0; i < 4; ++i) v[i] = {Lanes(key[2 * i]), Lanes(key[2 * i + 1])};
+  // The group's first nonce is a multiple of 32, so adding the lane never carries into the high half.
+  const uint64_t first = (start & ~31ULL) + static_cast<uint64_t>(group) * 32ULL;
+  const OctopusEsimdWord nonce{Lanes(static_cast<uint32_t>(first), 1), Lanes(static_cast<uint32_t>(first >> 32))};
+  octopus_esimd_xor(v[3], nonce);
+  octopus_esimd_sip_round(v);
+  octopus_esimd_sip_round(v);
+  octopus_esimd_xor(v[0], nonce);
+  v[2].lo ^= 0xffU;
+#pragma unroll
+  for (unsigned i = 0; i < 4; ++i) octopus_esimd_sip_round(v);
+  [[maybe_unused]] int8_t* const base =
+      Slm ? nullptr : digits + static_cast<size_t>(group / 8) * (NativeK / 32) * 256 + (group & 7) * 32;
+  for (unsigned row = 0; row < 32; ++row) {
+    octopus_esimd_sip_round(v);
+    // value % MOD by the shift/subtract folds of native_reduce: 2^20 = 2^14 - 1 (mod MOD).
+    Lanes value = v[0].lo ^ v[1].lo ^ v[2].lo ^ v[3].lo;
+#pragma unroll
+    for (unsigned fold = 0; fold < 3; ++fold) {
+      const Lanes high = value >> NativeModBits;
+      value = (value & static_cast<uint32_t>(NativeModMask)) + ((high << NativeModFoldShift) - high);
+    }
+    value.merge(value - MOD, value >= MOD);
+    // native_split_field across the lanes.
+    const Signed field = value;
+    Signed z = field;
+    z.merge(field - static_cast<int>(MOD), field > static_cast<int>(MOD / 2));
+    Signed a = ((z + 64) & 127) - 64;
+    const Signed q = (z - a) >> 7, low = (a - 126) >> 1;
+    const Signed b = low + ((q - low) & 127);
+    Signed c = (q - b) >> 7;
+    const Signed two = a + 2 * b + 4 * c;
+    Signed k = 0;
+    k.merge(Signed(1), two < -126);
+    k.merge(Signed(-1), two > 126);
+    a += k;
+    c += 63 * k;
+    const Signed planes[NativeProducts] = {a, c, a + b + c, a - b + c, a + 2 * b + 4 * c};
+#pragma unroll
+    for (unsigned product = 0; product < NativeProducts; ++product) {
+      if constexpr (Slm)
+        octopus_esimd::slm_block_store<int8_t, NativeSubgroup>(product * 8 * NativeK + row * 256 + (group & 7) * 32,
+                                                               octopus_esimd::convert<int8_t>(planes[product]));
+      else
+        octopus_esimd::block_store<int8_t, NativeSubgroup>(
+            base + static_cast<size_t>(product) * NativeGroups * NativeK + static_cast<size_t>(row) * 256,
+            octopus_esimd::convert<int8_t>(planes[product]));
+    }
+  }
+}
+
+// native_make_a with one EU thread per nonce group. The per-lane kernel writes the planes as byte scatters: Arc A770
+// make_a 22.2 -> 1.86 ms per 4,194,304 nonces.
 static sycl::event native_make_a_esimd(sycl::queue& queue, const uint8_t* const header, const uint64_t start,
                                        int8_t* const digits) {
   return queue.submit([&](sycl::handler& handler) {
-    handler.parallel_for<OctopusSyclNativeMakeAEsimd>(
-        sycl::range<1>(NativeGroups), [header, start, digits](sycl::id<1> id) SYCL_ESIMD_KERNEL {
-      using Lanes = octopus_esimd::simd<uint32_t, NativeSubgroup>;
-      using Signed = octopus_esimd::simd<int32_t, NativeSubgroup>;
-      const unsigned group = static_cast<unsigned>(id[0]);
-      const octopus_esimd::simd<uint32_t, 8> key =
-          octopus_esimd::block_load<uint32_t, 8>(reinterpret_cast<const uint32_t*>(header));
-      OctopusEsimdWord v[4];
-#pragma unroll
-      for (unsigned i = 0; i < 4; ++i) v[i] = {Lanes(key[2 * i]), Lanes(key[2 * i + 1])};
-      // The group's first nonce is a multiple of 32, so adding the lane never carries into the high half.
-      const uint64_t first = (start & ~31ULL) + static_cast<uint64_t>(group) * 32ULL;
-      const OctopusEsimdWord nonce{Lanes(static_cast<uint32_t>(first), 1), Lanes(static_cast<uint32_t>(first >> 32))};
-      octopus_esimd_xor(v[3], nonce);
-      octopus_esimd_sip_round(v);
-      octopus_esimd_sip_round(v);
-      octopus_esimd_xor(v[0], nonce);
-      v[2].lo ^= 0xffU;
-#pragma unroll
-      for (unsigned i = 0; i < 4; ++i) octopus_esimd_sip_round(v);
-      int8_t* const base = digits + static_cast<size_t>(group / 8) * (NativeK / 32) * 256 + (group & 7) * 32;
-      for (unsigned row = 0; row < 32; ++row) {
-        octopus_esimd_sip_round(v);
-        // value % MOD by the shift/subtract folds of native_reduce: 2^20 = 2^14 - 1 (mod MOD).
-        Lanes value = v[0].lo ^ v[1].lo ^ v[2].lo ^ v[3].lo;
-#pragma unroll
-        for (unsigned fold = 0; fold < 3; ++fold) {
-          const Lanes high = value >> NativeModBits;
-          value = (value & static_cast<uint32_t>(NativeModMask)) + ((high << NativeModFoldShift) - high);
-        }
-        value.merge(value - MOD, value >= MOD);
-        // native_split_field: three balanced base-128 digits and their pairwise sums.
-        Signed remaining = value, limb[3];
-#pragma unroll
-        for (unsigned i = 0; i < 3; ++i) {
-          Signed digit = remaining & 127;
-          digit.merge(digit - 128, digit >= 64);
-          limb[i] = digit;
-          remaining = (remaining - digit) >> 7;
-        }
-        const Signed planes[NativeProducts] = {limb[0], limb[1], limb[2], limb[0] + limb[1], limb[0] + limb[2],
-                                               limb[1] + limb[2]};
-#pragma unroll
-        for (unsigned product = 0; product < NativeProducts; ++product)
-          octopus_esimd::block_store<int8_t, NativeSubgroup>(
-              base + static_cast<size_t>(product) * NativeGroups * NativeK + static_cast<size_t>(row) * 256,
-              octopus_esimd::convert<int8_t>(planes[product]));
-      }
+    handler.parallel_for<OctopusSyclNativeMakeAEsimd>(sycl::range<1>(NativeGroups),
+                                                      [header, start, digits](sycl::id<1> id) SYCL_ESIMD_KERNEL {
+      octopus_esimd_make_a<false>(header, start, id, digits);
     });
   });
 }
 #endif
 
 // Prepare header-dependent evaluation-point planes in the native GEMM layout.
+// `halves`: Intel width-8 DPAS planes; HIP: the producer/walker split's column order (see octopus_split_column).
+template <bool Toom = NativeProducts == NativeToomProducts>
 static sycl::event native_make_b(sycl::queue& queue, const uint32_t* const points, int8_t* const digits,
                                  [[maybe_unused]] const bool halves = false) {
+  using Kernel = std::conditional_t<Toom && NativeProducts != NativeToomProducts, OctopusSyclNativeMakeBToom,
+                                    OctopusSyclNativeMakeB>;
+  constexpr unsigned products = Toom ? NativeToomProducts : NativeProducts;
   return queue.submit([&](sycl::handler& handler) {
-    handler.parallel_for<OctopusSyclNativeMakeB>(
-        sycl::nd_range<1>(sycl::range<1>(NativeN), sycl::range<1>(NativeWorkgroup)),
-        [points, digits, halves](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+    handler.parallel_for<Kernel>(sycl::nd_range<1>(sycl::range<1>(NativeN), sycl::range<1>(NativeWorkgroup)),
+                                 [points, digits, halves](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
       const unsigned column = static_cast<unsigned>(item.get_global_id(0));
       uint64_t power = 1;
       const uint32_t x = points[column];
       for (unsigned k = 0; k < NativeK; ++k) {
-        int8_t value[NativeProducts];
-        native_split_field(static_cast<uint32_t>(power), value);
+        int8_t value[products];
+        native_split_field<Toom>(static_cast<uint32_t>(power), value);
 #if defined(MOM_SYCL_HAS_HIP)
-        const size_t index = octopus_wmma_tile_index(column, k);
+        const size_t index = octopus_wmma_tile_index(halves ? octopus_split_column(column) : column, k);
 #elif !defined(OCTOPUS_ESIMD)
         const size_t index = static_cast<size_t>(column) * NativeK + k;
 #endif
 #pragma unroll
-        for (unsigned product = 0; product < NativeProducts; ++product) {
+        for (unsigned product = 0; product < products; ++product) {
 #if defined(OCTOPUS_ESIMD)
           // Width-8 DPAS (halves): each 16-column tile is two 8-column planes, K-major, so one K step of a half is
           // one contiguous 256-byte operand.
-          const size_t tiled =
-              halves ? static_cast<size_t>(column / 16) * NativeK * 16 + ((column >> 3) & 1) * NativeK * 8 +
-                           static_cast<size_t>(k / 4) * 32 + (column & 7) * 4 + (k & 3)
-                     : static_cast<size_t>(column / 16) * NativeK * 16 + static_cast<size_t>(k / 4) * 64 +
-                           (column & 15) * 4 + (k & 3);
+          const size_t tiled = halves ? static_cast<size_t>(column / 16) * NativeK * 16 +
+                                            ((column >> 3) & 1) * NativeK * 8 + static_cast<size_t>(k / 4) * 32 +
+                                            (column & 7) * 4 + (k & 3)
+                                      : static_cast<size_t>(column / 16) * NativeK * 16 +
+                                            static_cast<size_t>(k / 4) * 64 + (column & 15) * 4 + (k & 3);
           digits[static_cast<size_t>(product) * NativeK * NativeN + tiled] = value[product];
 #else
           digits[static_cast<size_t>(product) * NativeK * NativeN + index] = value[product];
@@ -328,7 +419,11 @@ struct NativeGemmContext {
   // Initialize the selected native GEMM resources; unsupported hardware leaves the portable path available.
   bool ensure(sycl::queue& queue) { return wmma.ensure(queue, NativeM); }
 #elif defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  bool checked = false, supported = false;
+  // coalesced_walk: this worker's second finish kernel, the coalesced walk on DPC++ and its pair form on AdaptiveCpp.
+  bool checked = false, supported = false, coalesced_walk = false;
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  bool dp4a = false;
+#endif
 
   // Initialize the selected native GEMM resources; unsupported hardware leaves the portable path available.
   bool ensure(sycl::queue& queue) {
@@ -336,10 +431,15 @@ struct NativeGemmContext {
     if (!checked) {
       const int sm = mom::nvidia::compute_capability(queue.get_device());
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-      supported = mom::nvidia::has_f16_mma_8x8x4(sm);
+      dp4a = mom::nvidia::octopus_dp4a_gemm(sm);
+      supported = mom::nvidia::octopus_acpp_native_gemm(sm);
+      const bool walk = mom::nvidia::octopus_pair_walk(sm);
 #else
       supported = mom::nvidia::has_int8_async_matrix(sm);
+      const bool walk = mom::nvidia::octopus_coalesced_walk(sm);
 #endif
+      // Diagnostic for tests only: MOM_OCTOPUS_COALESCED_WALK=1/0 picks either finish kernel this worker carries.
+      coalesced_walk = mom_env_flag("MOM_OCTOPUS_COALESCED_WALK").value_or(walk);
       checked = true;
     }
     return supported;
@@ -404,6 +504,59 @@ inline void octopus_cuda_store2(int32_t* const destination, const int32_t first,
 inline unsigned octopus_cuda_swizzle(const unsigned offset) { return offset ^ ((offset & 0x380U) >> 3); }
 #endif
 
+#if defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_HAS_HIP) && !defined(OCTOPUS_ESIMD)
+// The tensor-core GEMM carries one s32 residue per output from plane to plane in the MMA accumulator: after plane p's
+// dots it multiplies by r_p = w_p / w_(p+1) (mod MOD, centred; w_5 = 1), so the accumulator ends at sum_p w_p dot_p.
+// q = floor(x * s_p / 2^32) with s_p = round(2^32 r_p / MOD) leaves x r_p - q MOD in (-2141, MOD + 2141) for every
+// |x| < 2^24 + MOD + 2200 (an error of at most |x| MOD / 2^33), and the next plane adds at most 2^24: s32 holds every
+// step, and the stores correct once each way.
+constexpr int64_t native_carry_inverse(const int64_t value) { // value^(MOD - 2) mod MOD, MOD prime
+  int64_t result = 1, base = (value % MOD + MOD) % MOD;
+  for (int64_t e = MOD - 2; e; e >>= 1, base = base * base % MOD)
+    if (e & 1) result = result * base % MOD;
+  return result;
+}
+constexpr int32_t native_carry_ratio(const unsigned product) {
+  const int64_t next = product + 1 < NativeProducts ? native_weight(product + 1) : 1;
+  const int64_t ratio = (native_weight(product) % MOD + MOD) * native_carry_inverse(next) % MOD;
+  return static_cast<int32_t>(ratio > MOD / 2 ? ratio - MOD : ratio);
+}
+constexpr int32_t native_carry_scale(const unsigned product) { // round(2^32 r / MOD)
+  return static_cast<int32_t>(((int64_t{native_carry_ratio(product)} << 33) + MOD + (int64_t{MOD} << 34)) / (2 * MOD) -
+                              (int64_t{1} << 33));
+}
+static_assert((int64_t{1} << 24) + MOD + 2200 < (int64_t{1} << 31) &&
+                  ((int64_t{1} << 24) + MOD + 2200) * MOD < int64_t{2200} << 33,
+              "a carried residue stays inside (-2200, MOD + 2200)");
+// The ratio or scale of a plane the unrolled-once plane loop knows only at run time, as selects (no indexed table).
+inline int32_t native_carry_select(const unsigned product, const bool scale) {
+  int32_t selected = 0;
+#pragma unroll
+  for (unsigned p = 0; p < NativeProducts; ++p)
+    selected = product == p ? (scale ? native_carry_scale(p) : native_carry_ratio(p)) : selected;
+  return selected;
+}
+#endif
+
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+// Load 16 bytes of a DAG page in the pair walk. A page is read once, so on a reflected NVIDIA PTX target it loads with
+// `.cs` (evict-first in L1 and L2; LDG.E.EF on SM 7.0) and does not push the GEMM's A and B planes out of the L2. The
+// JIT's PTX version (6.0 on Volta) has no L1::evict_first. `%{ %}`: SSCP parses inline assembly with host rules. Not
+// volatile: the compiler may issue the independent hashes' loads together.
+inline void octopus_acpp_stream_load4(uint32_t values[4], const uint32_t* const source) {
+#if defined(__acpp_if_target_sscp)
+  __acpp_if_target_sscp(if (mom::nvidia::ptx_target_sm(60) != 0) {
+    asm("ld.global.cs.v4.u32 %{%0,%1,%2,%3%}, [%4];\n"
+        : "=r"(values[0]), "=r"(values[1]), "=r"(values[2]), "=r"(values[3])
+        : "l"(source));
+    return;
+  })
+#endif
+#pragma unroll
+      for (unsigned word = 0; word < 4; ++word) values[word] = source[word];
+}
+#endif
+
 #if defined(OCTOPUS_ESIMD)
 // Combine weighted int8 polynomial products, widening each DPAS result before modular reduction.
 template <unsigned Width> struct NativeIntelGemm {
@@ -427,7 +580,7 @@ template <unsigned Width> struct NativeIntelGemm {
     const unsigned column = static_cast<unsigned>(tile % tiles_n) * 16;
     octopus_esimd::simd<int64_t, 128> totals[Fragments];
 #pragma unroll
-    for (unsigned fragment = 0; fragment < Fragments; ++fragment) totals[fragment] = 0;
+    for (unsigned fragment = 0; fragment < Fragments; ++fragment) totals[fragment] = NativeToomBias;
     for (unsigned product = 0; product < NativeProducts; ++product) {
       octopus_esimd::simd<int32_t, 128> accumulators[Fragments];
 #pragma unroll
@@ -516,7 +669,8 @@ struct NativeIntelGemmHalves {
     const unsigned column = static_cast<unsigned>(tile % tiles_n) * 16;
     octopus_esimd::simd<int64_t, 64> totals[Fragments][2];
 #pragma unroll
-    for (unsigned fragment = 0; fragment < Fragments; ++fragment) totals[fragment][0] = totals[fragment][1] = 0;
+    for (unsigned fragment = 0; fragment < Fragments; ++fragment)
+      totals[fragment][0] = totals[fragment][1] = NativeToomBias;
     for (unsigned product = 0; product < NativeProducts; ++product) {
       octopus_esimd::simd<int32_t, 64> accumulators[Fragments][2];
 #pragma unroll
@@ -594,6 +748,18 @@ struct NativeIntelGemmHalves {
   }
 #endif
 };
+
+// The Arc B580 class on Linux runs a search as one persistent walk (NativeWalkEsimd), whose gain is measured on that
+// die only; MOM_OCTOPUS_INTEL_WALK=0 keeps the three kernels per batch, as Windows does until the walk is measured
+// there.
+inline bool octopus_intel_walk([[maybe_unused]] const sycl::device& device) {
+#if defined(__linux__) && defined(MOM_OCTOPUS_INTEL_LARGE_GRF)
+  static const bool enabled = mom_env_flag("MOM_OCTOPUS_INTEL_WALK").value_or(true);
+  return enabled && mom_is_bmg_g21(device);
+#else
+  return false;
+#endif
+}
 
 // Linux Alchemist (width-8 DPAS) reads B as two 8-column halves; MOM_OCTOPUS_B_HALVES=0 keeps the 16-column view.
 // make_b and the GEMM must agree, so both ask here.
@@ -744,6 +910,123 @@ static sycl::event native_gemm_wmma(sycl::queue& queue, const int8_t* const a, c
 }
 #endif
 
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+constexpr unsigned NativeDp4aStageK = 64, NativeDp4aStride = NativeDp4aStageK / 4 + 4;
+constexpr unsigned NativeDp4aSharedWords = 2 * NativeBlock * NativeDp4aStride + 4;
+// Resident GEMM groups per SM 6.1 multiprocessor (64K registers, 96 KiB shared memory), which size native_groups().
+// NativeDp4aRegisters is the kernel's lowered register count rounded up to the allocation unit (ptxas sm_61: 150 ->
+// 152); the offline lowering check fails when the kernel exceeds it. Three groups fit by registers, nine by tiles.
+constexpr unsigned NativeDp4aRegisters = 152;
+constexpr unsigned NativeDp4aResidentPerSm =
+    std::min(65536 / (NativeWorkgroup * NativeDp4aRegisters), 98304 / (NativeDp4aSharedWords * 4));
+
+// SM 6.1 has no Tensor Cores but full-rate DP4A (GTX 1080 Ti: 12.24 -> 16.66 MH/s against the cooperative route's
+// per-nonce Horner products). Each 128-item group computes one 64x64 product block; item (ty, tx) owns rows ty + 16i
+// and columns tx + 8j. A stage stages 64 K bytes of the block's A rows and B columns in shared memory with an 80-byte
+// line stride, so the 16-byte reads of four rows or eight columns fall in distinct banks. Signed int8 limb dots are
+// exact in s32: |dot| <= 1024 * 128 * 128 = 2^24.
+static sycl::event native_gemm_dp4a(sycl::queue& queue, const int8_t* const a, const int8_t* const b,
+                                    NativeProduct* const products, const unsigned groups) {
+  constexpr unsigned stage_k = NativeDp4aStageK, stride = NativeDp4aStride, plane_stages = NativeK / stage_k;
+  constexpr unsigned tile_words = NativeBlock * stride, per_item = NativeBlock * stage_k / 16 / NativeWorkgroup;
+  static_assert(NativeBlock == 64 && NativeWorkgroup == 128 && per_item == 2, "16 x 8 items own a 64x64 block");
+  static_assert(int64_t{NativeK} * 128 * 128 <= int64_t{1} << 24, "signed int8 limb dots must stay within 2^24");
+  static_assert(int64_t{17} * MOD > int64_t{1} << 24, "the fold's lift must make every dot positive");
+  const size_t global = static_cast<size_t>(groups / NativeBlock) * (NativeN / NativeBlock) * NativeWorkgroup;
+  return queue.submit([&](sycl::handler& handler) {
+    // Four spare words let the tiles start on a 16-byte boundary.
+    sycl::local_accessor<uint32_t, 1> shared(sycl::range<1>(NativeDp4aSharedWords), handler);
+    handler.parallel_for<OctopusSyclNativeGemmDp4a>(
+        sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(NativeWorkgroup)),
+        [a, b, products, shared](sycl::nd_item<1> item)
+            [[sycl::reqd_sub_group_size(32)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
+      // Four words as one 16-byte vector: whole-vector loads and stores of shared and global memory.
+      typedef uint32_t Words __attribute__((vector_size(16)));
+      const unsigned local = static_cast<unsigned>(item.get_local_id(0));
+      const unsigned block = static_cast<unsigned>(item.get_group(0));
+      const unsigned row_base = block / (NativeN / NativeBlock) * NativeBlock;
+      const unsigned column_base = block % (NativeN / NativeBlock) * NativeBlock;
+      const unsigned tx = local % 8, ty = local / 8;
+      uint32_t* const base = shared.get_multi_ptr<sycl::access::decorated::no>().get();
+      // Offsetting the shared pointer (not rebuilding it from an integer) keeps its address space for the compiler.
+      uint32_t* const a_tile = static_cast<uint32_t*>(
+          __builtin_assume_aligned(base + ((16 - (reinterpret_cast<uintptr_t>(base) & 15)) & 15) / 4, 16));
+      uint32_t* const b_tile = a_tile + tile_words;
+      Words next_a[per_item], next_b[per_item];
+      uint32_t totals[4][8]{}, dots[4][8]{};
+#pragma unroll
+      for (unsigned c = 0; c < per_item; ++c) {
+        const unsigned copy = local + c * NativeWorkgroup;
+        next_a[c] =
+            *reinterpret_cast<const Words*>(a + static_cast<size_t>(row_base + copy / 4) * NativeK + copy % 4 * 16);
+        next_b[c] =
+            *reinterpret_cast<const Words*>(b + static_cast<size_t>(column_base + copy / 4) * NativeK + copy % 4 * 16);
+      }
+#pragma unroll 1
+      for (unsigned stage = 0; stage < NativeProducts * plane_stages; ++stage) {
+#pragma unroll
+        for (unsigned c = 0; c < per_item; ++c) {
+          const unsigned copy = local + c * NativeWorkgroup, offset = copy / 4 * stride + copy % 4 * 4;
+          *reinterpret_cast<Words*>(a_tile + offset) = next_a[c];
+          *reinterpret_cast<Words*>(b_tile + offset) = next_b[c];
+        }
+        sycl::group_barrier(item.get_group());
+        // Fetch the next stage's segments before this stage's dot products, so their latency overlaps the math.
+        if (stage + 1 < NativeProducts * plane_stages) {
+          const size_t plane = (stage + 1) / plane_stages, k = (stage + 1) % plane_stages * stage_k;
+#pragma unroll
+          for (unsigned c = 0; c < per_item; ++c) {
+            const unsigned copy = local + c * NativeWorkgroup;
+            next_a[c] = *reinterpret_cast<const Words*>(
+                a + plane * NativeM * NativeK + static_cast<size_t>(row_base + copy / 4) * NativeK + k + copy % 4 * 16);
+            next_b[c] = *reinterpret_cast<const Words*>(b + plane * NativeK * NativeN +
+                                                        static_cast<size_t>(column_base + copy / 4) * NativeK + k +
+                                                        copy % 4 * 16);
+          }
+        }
+#pragma unroll
+        for (unsigned part = 0; part < stage_k / 16; ++part) {
+          Words rows[4];
+#pragma unroll
+          for (unsigned i = 0; i < 4; ++i)
+            rows[i] = *reinterpret_cast<const Words*>(a_tile + (ty + 16 * i) * stride + part * 4);
+#pragma unroll
+          for (unsigned j = 0; j < 8; ++j) {
+            const Words column = *reinterpret_cast<const Words*>(b_tile + (tx + 8 * j) * stride + part * 4);
+#pragma unroll
+            for (unsigned i = 0; i < 4; ++i)
+#pragma unroll
+              for (unsigned word = 0; word < 4; ++word)
+                dots[i][j] = mom::nvidia::dot4_s8<true>(rows[i][word], column[word], dots[i][j]);
+          }
+        }
+        sycl::group_barrier(item.get_group());
+        if ((stage + 1) % plane_stages != 0) continue;
+        const int64_t signed_weight = native_weight(stage / plane_stages) % MOD;
+        const uint64_t weight = static_cast<uint64_t>(signed_weight < 0 ? signed_weight + MOD : signed_weight);
+#pragma unroll
+        for (unsigned i = 0; i < 4; ++i) {
+#pragma unroll
+          for (unsigned j = 0; j < 8; ++j) {
+            // 17 * MOD > 2^24 lifts the dot above zero; both folds stay inside mod_field's 2 * MOD^2 + MOD range.
+            const uint32_t field = mod_field(
+                static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(dots[i][j])) + int64_t{17} * MOD));
+            totals[i][j] = mod_field(field * weight + totals[i][j]);
+            dots[i][j] = 0;
+          }
+        }
+      }
+#pragma unroll
+      for (unsigned i = 0; i < 4; ++i)
+#pragma unroll
+        for (unsigned j = 0; j < 8; ++j)
+          products[static_cast<size_t>(row_base + ty + 16 * i) * NativeN + column_base + tx + 8 * j] =
+              static_cast<NativeProduct>(totals[i][j]);
+    });
+  });
+}
+#endif
+
 // Dispatch exact polynomial products to the supported GPU matrix implementation.
 static sycl::event native_gemm(sycl::queue& queue, NativeGemmContext& context, const int8_t* const a,
                                const int8_t* const b, NativeProduct* const products,
@@ -763,7 +1046,7 @@ static sycl::event native_gemm(sycl::queue& queue, NativeGemmContext& context, c
   if (context.dpas_width == 8) return native_gemm_intel<8>(queue, a, b, products);
   return native_gemm_intel<16>(queue, a, b, products);
 #elif defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  (void)context;
+  if (context.dp4a) return native_gemm_dp4a(queue, a, b, products, groups);
   return native_gemm_wmma(queue, a, b, products, groups);
 #else
   (void)context;
@@ -774,8 +1057,8 @@ static sycl::event native_gemm(sycl::queue& queue, NativeGemmContext& context, c
   constexpr unsigned stage_copies = stage_elements / 16;
   constexpr size_t blocks_n = NativeN / NativeBlock;
   const size_t global = static_cast<size_t>(groups / NativeBlock) * blocks_n * NativeWorkgroup;
-  // A 64x64 tile doubles operand reads but keeps all six weighted products in registers,
-  // replacing six product buffers and their weighted rereads with one normalized buffer.
+  // A 64x64 tile doubles operand reads but keeps all weighted products in registers,
+  // replacing one product buffer per plane and their weighted rereads with one normalized buffer.
   return queue.submit([&](sycl::handler& handler) {
     sycl::local_accessor<int8_t, 1> a_stages(sycl::range<1>(stages * stage_elements), handler);
     sycl::local_accessor<int8_t, 1> b_stages(sycl::range<1>(stages * stage_elements), handler);
@@ -814,12 +1097,11 @@ static sycl::event native_gemm(sycl::queue& queue, NativeGemmContext& context, c
         octopus_cuda_copy_commit();
       };
 
-      int64_t totals[2][4][4]{};
+      int32_t accumulators[2][4][4]{}; // the carried residues (native_carry_ratio)
 #pragma unroll 1
       for (unsigned product = 0; product < NativeProducts; ++product) {
         const int8_t* const a_source = a + static_cast<size_t>(product) * NativeM * NativeK;
         const int8_t* const b_source = b + static_cast<size_t>(product) * NativeK * NativeN;
-        int32_t accumulators[2][4][4]{};
         load_stage(0, 0, a_source, b_source);
         load_stage(1, 1, a_source, b_source);
 #pragma unroll 1
@@ -867,14 +1149,18 @@ static sycl::event native_gemm(sycl::queue& queue, NativeGemmContext& context, c
           sycl::group_barrier(item.get_group());
         }
 
-        const int64_t weight = native_weight(product);
+        const uint32_t ratio = static_cast<uint32_t>(native_carry_select(product, false));
+        const int64_t scale = native_carry_select(product, true);
 #pragma unroll
         for (unsigned row = 0; row < 2; ++row) {
 #pragma unroll
           for (unsigned column = 0; column < 4; ++column) {
 #pragma unroll
-            for (unsigned value = 0; value < 4; ++value)
-              totals[row][column][value] += static_cast<int64_t>(accumulators[row][column][value]) * weight;
+            for (unsigned value = 0; value < 4; ++value) {
+              int32_t& x = accumulators[row][column][value];
+              const uint32_t q = static_cast<uint32_t>((x * scale) >> 32);
+              x = static_cast<int32_t>(static_cast<uint32_t>(x) * ratio - q * MOD);
+            }
           }
         }
         sycl::group_barrier(item.get_group());
@@ -887,9 +1173,8 @@ static sycl::event native_gemm(sycl::queue& queue, NativeGemmContext& context, c
           int32_t normalized[4];
 #pragma unroll
           for (unsigned value = 0; value < 4; ++value) {
-            int64_t field_value = totals[row][column][value] % static_cast<int64_t>(MOD);
-            if (field_value < 0) field_value += MOD;
-            normalized[value] = static_cast<int32_t>(field_value);
+            const int32_t x = accumulators[row][column][value], mod = static_cast<int32_t>(MOD);
+            normalized[value] = x < 0 ? x + mod : x >= mod ? x - mod : x;
           }
           int32_t* const destination = products +
                                        static_cast<size_t>(row_base + warp_row + row * 16 + (lane >> 2)) * NativeN +
@@ -912,7 +1197,14 @@ static sycl::event native_gemm(sycl::queue& queue, NativeGemmContext& context, c
 }
 
 #if !defined(OCTOPUS_ESIMD)
-// Consume polynomial products, mix the DAG, and test only nonces in the requested range.
+// NVIDIA finish walks: the default walk, the coalesced walk with whole-sector page loads (DPC++ worker,
+// octopus_coalesced_walk) and the wide walk with 16-lane teams and evict-first loads (AdaptiveCpp worker,
+// octopus_pair_walk).
+enum class FinishWalk { Default, Coalesced, Pair };
+
+// Consume polynomial products, mix the DAG, and test only nonces in the requested range. Other targets than NVIDIA
+// ignore Walk.
+template <FinishWalk Walk>
 static sycl::event native_finish(sycl::queue& queue, const uint8_t* const header, const uint32_t* const dag,
                                  const FastModData page_mod, const NativeProduct* const products, const uint64_t start,
                                  const uint32_t count, const uint8_t* const target, Result* const result,
@@ -955,7 +1247,7 @@ static sycl::event native_finish(sycl::queue& queue, const uint8_t* const header
       keccak512Header(header, polynomial_hash, seed);
       sycl::group_barrier(subgroup);
 
-#if defined(OCTOPUS_ESIMD) || defined(MOM_SYCL_HAS_HIP)
+#if defined(MOM_SYCL_HAS_HIP)
       const unsigned team_base = lane & ~15U, team_lane = lane & 15U;
       const unsigned mix_part = team_lane & 3U;
       uint32_t final_mix[8]{};
@@ -1017,9 +1309,120 @@ static sycl::event native_finish(sycl::queue& queue, const uint8_t* const header
       constexpr unsigned MixWordsPerLane = PAGE_WORDS / DagTeam;
       const unsigned team_base = lane & ~(DagTeam - 1), team_lane = lane & (DagTeam - 1);
       const unsigned team_index = lane / DagTeam;
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+      if constexpr (Walk == FinishWalk::Pair) {
+        // SM 7.0's walk: 16-lane teams, so one warp load fetches two whole pages (lane t reads bytes 16t..16t+15 and
+        // holds mix words 4t..4t+3) where four-lane teams split each page into four row requests. Every lane computes
+        // each hash's page from its own word and the owner of mix word `access` (lane access / 4) supplies it. Tesla
+        // V100 at 300 W against four-lane teams with two hashes each: 49.97 -> 67.26 MH/s, now at the power cap. Eight
+        // hashes per team walked faster alone (104.2 against 97.7 MH/s) but matched four in the pipeline at 9 W more.
+        static_assert(ACCESSES == 32 && PAGE_WORDS == 64 && CACHE_NODE_WORDS == 16 && NativeFinishSubgroup == 32,
+                      "the wide walk hard-codes 32 accesses, 64-word pages and two 16-lane teams");
+        constexpr unsigned WideHashes = 4; // hashes a team walks at once
+        const unsigned wide_base = lane & ~15U, wide_lane = lane & 15U;
+        for (unsigned first = 0; first < 16; first += WideHashes) {
+          unsigned sources[WideHashes];
+          uint32_t initials[WideHashes], mix[WideHashes][4];
+#pragma unroll
+          for (unsigned hash = 0; hash < WideHashes; ++hash) {
+            sources[hash] = wide_base + first + hash;
+            initials[hash] = mom_select_from_group(subgroup, seed[0], sources[hash]);
+            // Mix word 4t + w starts as seed word 4 (t % 4) + w.
+#pragma unroll
+            for (unsigned part = 0; part < 4; ++part)
+#pragma unroll
+              for (unsigned word = 0; word < 4; ++word) {
+                const uint32_t selected = mom_select_from_group(subgroup, seed[part * 4 + word], sources[hash]);
+                if ((wide_lane & 3U) == part) mix[hash][word] = selected;
+              }
+          }
+#pragma clang loop unroll(full)
+          for (unsigned access = 0; access < ACCESSES; ++access) {
+            uint32_t values[WideHashes][4];
+#pragma unroll
+            for (unsigned hash = 0; hash < WideHashes; ++hash) {
+              const uint32_t polynomial_value =
+                  polynomial[polynomial_base + access * NativeFinishSubgroup + sources[hash]];
+              const uint32_t own = fast_mod_dev(
+                  fnv_dev(initials[hash] ^ access ^ polynomial_value, mix[hash][access & 3]), page_mod);
+              const uint32_t page = mom_select_from_group(subgroup, own, wide_base + access / 4);
+              octopus_acpp_stream_load4(values[hash], dag + static_cast<size_t>(page) * PAGE_WORDS + wide_lane * 4);
+            }
+#pragma unroll
+            for (unsigned hash = 0; hash < WideHashes; ++hash)
+#pragma unroll
+              for (unsigned word = 0; word < 4; ++word) mix[hash][word] = fnv_dev(mix[hash][word], values[hash][word]);
+          }
+#pragma unroll
+          for (unsigned hash = 0; hash < WideHashes; ++hash) {
+            // Lane t reduces group t; compressed word c folds groups c and c + 8.
+            const uint32_t reduced =
+                fnv_dev(fnv_dev(fnv_dev(mix[hash][0], mix[hash][1]), mix[hash][2]), mix[hash][3]);
+            const uint32_t upper = mom_select_from_group(subgroup, reduced, wide_base + ((wide_lane + 8) & 15U));
+            if (wide_lane < 8)
+              polynomial[polynomial_base + wide_lane * NativeFinishSubgroup + sources[hash]] = fnv_dev(reduced, upper);
+          }
+        }
+      } else
+#endif
       for (unsigned first = 0; first < NativeFinishSubgroup; first += HashesPerBatch) {
         const unsigned source = first + team_index;
         const uint32_t initial = mom_select_from_group(subgroup, seed[0], source);
+        if constexpr (Walk == FinishWalk::Coalesced) {
+          // Lane t of a team reads bytes 16t..16t+15 of each of a page's four 64-byte rows, so a team's four loads of
+          // one row fill two whole 32-byte sectors (the default slices touch half of each of four sectors). Lane t
+          // holds the mix's four-word groups t, t+4, t+8 and t+12 as register rows 0-3. Every index is a constant,
+          // which keeps the mix out of local memory, and an access needs one shuffle: all four lanes compute the page.
+          static_assert(ACCESSES == 32 && DagTeam == 4 && PAGE_WORDS == 64 && CACHE_NODE_WORDS == 16,
+                        "the walk hard-codes 32 accesses, four-lane teams and 16-word seed groups");
+          uint32_t mix[MixWordsPerLane];
+#pragma unroll
+          for (unsigned word = 0; word < 4; ++word) {
+            uint32_t value = 0;
+#pragma unroll
+            for (unsigned owner = 0; owner < DagTeam; ++owner) {
+              const uint32_t selected = mom_select_from_group(subgroup, seed[owner * 4 + word], source);
+              if (team_lane == owner) value = selected;
+            }
+            // Mix word 16r + 4t + w starts as seed word 4t + w in every row r.
+#pragma unroll
+            for (unsigned row = 0; row < 4; ++row) mix[row * 4 + word] = value;
+          }
+          for (unsigned half = 0; half < ACCESSES / 16; ++half) {
+#pragma unroll
+            for (unsigned step = 0; step < 16; ++step) {
+              const unsigned access = half * 16 + step;
+              // Mix word `access` is word step % 4 of group access / 4: lane step / 4, register row `half`.
+              const uint32_t owned = half ? mix[4 + (step & 3)] : mix[step & 3];
+              const uint32_t address_mix = mom_select_from_group(subgroup, owned, team_base + step / 4);
+              const uint32_t polynomial_value = polynomial[polynomial_base + access * NativeFinishSubgroup + source];
+              const uint32_t page = fast_mod_dev(fnv_dev(initial ^ access ^ polynomial_value, address_mix), page_mod);
+              const uint32_t* const words = dag + static_cast<size_t>(page) * PAGE_WORDS + team_lane * 4;
+#pragma unroll
+              for (unsigned row = 0; row < 4; ++row) {
+                uint32_t values[4];
+#if defined(__SYCL_DEVICE_ONLY__) && defined(__NVPTX__)
+                octopus_cuda_load4(values, words + row * 16);
+#else
+                for (unsigned word = 0; word < 4; ++word) values[word] = words[row * 16 + word];
+#endif
+#pragma unroll
+                for (unsigned word = 0; word < 4; ++word)
+                  mix[row * 4 + word] = fnv_dev(mix[row * 4 + word], values[word]);
+              }
+            }
+          }
+          uint32_t reduced[4];
+#pragma unroll
+          for (unsigned row = 0; row < 4; ++row)
+            reduced[row] =
+                fnv_dev(fnv_dev(fnv_dev(mix[row * 4], mix[row * 4 + 1]), mix[row * 4 + 2]), mix[row * 4 + 3]);
+          // Compressed word c folds groups c and c + 8: this lane owns words t (rows 0, 2) and t + 4 (rows 1, 3).
+          polynomial[polynomial_base + team_lane * NativeFinishSubgroup + source] = fnv_dev(reduced[0], reduced[2]);
+          polynomial[polynomial_base + (team_lane + 4) * NativeFinishSubgroup + source] =
+              fnv_dev(reduced[1], reduced[3]);
+          continue;
+        }
         uint32_t mix[MixWordsPerLane];
 #pragma unroll
         for (unsigned word = 0; word < MixWordsPerLane; ++word)
@@ -1083,7 +1486,11 @@ static sycl::event native_finish(sycl::queue& queue, const uint8_t* const header
       if (active && (is_test ? nonce == start : mom_meets_target_be(output, target)))
         mom_store_pow_hit(result, nonce, output);
     };
-    handler.parallel_for<OctopusSyclNativeFinish>(range, finish_kernel);
+    // The default walk keeps its kernel name, so its device image is the one of earlier builds.
+    using Name = std::conditional_t<Walk == FinishWalk::Default, OctopusSyclNativeFinish,
+                                    std::conditional_t<Walk == FinishWalk::Coalesced, OctopusSyclNativeFinishCoalesced,
+                                                       OctopusSyclNativeFinishPair>>;
+    handler.parallel_for<Name>(range, finish_kernel);
   });
 }
 #endif
@@ -1097,7 +1504,7 @@ static sycl::event native_finish(sycl::queue& queue, const uint8_t* const header
 // per SM, so the launch is sized to a third of that capacity, as a power of two the 64-row GEMM blocks divide.
 // RTX 5060 Ti (36 SMs), groups x slots: 128x3 45.54, 256x3 50.61, 256x4 49.50, 384x3 45.76, 512x2 47.78, 512x3 48.49,
 // 512x4 45.66, 1024x3 45.62, 2048x3 43.13, 8192x3 42.06 MH/s. Cards with more SMs keep larger launches.
-inline unsigned native_groups([[maybe_unused]] const sycl::device& device) {
+inline unsigned native_groups([[maybe_unused]] const sycl::device& device, [[maybe_unused]] const bool dp4a) {
 #if defined(MOM_SYCL_HAS_HIP) || defined(OCTOPUS_ESIMD)
   return NativeGroups;
 #else
@@ -1107,6 +1514,18 @@ inline unsigned native_groups([[maybe_unused]] const sycl::device& device) {
   if (mom_parse_env_ulong("MOM_OCTOPUS_NATIVE_GROUPS", pinned) && pinned >= NativeBlock && pinned <= NativeGroups &&
       pinned % NativeBlock == 0)
     return static_cast<unsigned>(pinned);
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  // The SM 6.1 DP4A route runs one slot, so its GEMM grid sizes the launch instead: each 64 groups are NativeN / 64
+  // blocks, NativeDp4aResidentPerSm of them resident per SM. Launch the most 64-group rows one wave holds, at least
+  // one. GTX 1080 Ti (28 SMs, 84 resident): 320 groups (80 blocks) 22.42 MH/s, GEMM alone 60.1, against 256 (64
+  // blocks) 19.63 and 50.7, 384 (96 blocks, two waves) 17.70 and 448 10.63; shares at the live batch +12.6 %.
+  // GTX 1070 (15 SMs, 45 resident, epoch 180): 128 groups 10.73, 192 10.61, 256 7.29, 320 7.48.
+  if (dp4a) {
+    const unsigned rows = device.get_info<sycl::info::device::max_compute_units>() * NativeDp4aResidentPerSm /
+                          (NativeN / NativeBlock);
+    return std::clamp(rows, 1u, NativeGroups / NativeBlock) * NativeBlock;
+  }
+#endif
   const unsigned fitting = device.get_info<sycl::info::device::max_compute_units>() * 5U * 4U / NativeSlots;
   unsigned groups = 256;
   // Round to the nearest power of two on a log scale: double while the next size is closer than this one.
@@ -1124,14 +1543,14 @@ class OctopusSyclNativeSearch {
 
   int8_t* b_ = nullptr;
 #if defined(MOM_SYCL_HAS_HIP)
-  int32_t* walk_c_ = nullptr;  // persistent walk: OctopusAmdWmma::walk_words() per workgroup
+  int32_t* walk_c_ = nullptr; // persistent walk: OctopusAmdWmma::walk_words() per workgroup
 #endif
   std::array<Slot, NativeSlots> slots_{};
   NativeGemmContext gemm_;
   sycl::queue* base_queue_ = nullptr;
-  uint64_t points_version_ = ~uint64_t(0);
+  std::pair<uint64_t, unsigned> b_version_{~uint64_t(0), 0u}; // points, layout: bit 0 Toom-3 planes, bit 1 split columns
   bool ready_ = false;
-  unsigned groups_ = NativeGroups;
+  unsigned groups_ = NativeGroups, slot_count_ = NativeSlots;
 #if defined(OCTOPUS_ESIMD)
   // Diagnostic: report per-stage native search timings.
   const bool profile_ = mom_env_flag("MOM_OCTOPUS_PROFILE").value_or(false);
@@ -1144,7 +1563,13 @@ class OctopusSyclNativeSearch {
     base_queue_ = &base;
     // Interop/JIT exceptions must propagate before the allocation-only fallback boundary.
     if (!gemm_.ensure(base)) return false;
-    groups_ = native_groups(base.get_device());
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    groups_ = native_groups(base.get_device(), gemm_.dp4a);
+    // The DP4A GEMM and the walk both stream from DRAM on SM 6.1; overlapping batches only adds interference there.
+    slot_count_ = gemm_.dp4a ? 1 : NativeSlots;
+#else
+    groups_ = native_groups(base.get_device(), false);
+#endif
     try {
       for (Slot& slot : slots_) {
 #if defined(OCTOPUS_ESIMD)
@@ -1166,23 +1591,30 @@ class OctopusSyclNativeSearch {
         if (!slot.a || !slot.products) return false;
       }
 #if defined(MOM_SYCL_HAS_HIP)
-      walk_c_ = sycl::malloc_device<int32_t>(static_cast<size_t>(gemm_.wmma.units) * gemm_.wmma.walk_words(), base);
-      if (!walk_c_) return false;
+      if (const size_t walk_words = gemm_.wmma.walk_words()) {
+        walk_c_ = sycl::malloc_device<int32_t>(static_cast<size_t>(gemm_.wmma.units) * walk_words, base);
+        if (!walk_c_) return false;
+      }
 #endif
       ready_ = true;
       return true;
     } catch (...) { return false; }
   }
 
-  // Regenerate shared B planes only when the header-derived point version changes.
-  void prepare_b(sycl::queue& base, const uint32_t* const points, const uint64_t points_version) {
-    if (points_version_ == points_version) return;
-#if defined(OCTOPUS_ESIMD)
+  // The five-plane persistent walk and its six-plane fallback share the buffer with different encodings.
+  void prepare_b(sycl::queue& base, const uint32_t* const points, const uint64_t points_version,
+                 const bool toom = false, const bool split = false) {
+    const std::pair version{points_version, (toom ? 1u : 0u) | (split ? 2u : 0u)};
+    if (b_version_ == version) return;
+#if defined(MOM_SYCL_HAS_HIP)
+    sycl_wait_and_throw(toom ? native_make_b<true>(base, points, b_, split) : native_make_b(base, points, b_, split),
+                        base.get_device());
+#elif defined(OCTOPUS_ESIMD)
     sycl_wait_and_throw(native_make_b(base, points, b_, octopus_b_halves(base.get_device())), base.get_device());
 #else
     sycl_wait_and_throw(native_make_b(base, points, b_), base.get_device());
 #endif
-    points_version_ = points_version;
+    b_version_ = version;
   }
 
 public:
@@ -1190,47 +1622,30 @@ public:
 
   // Drain base/slot queues before freeing shared planes and each pipelined slot.
   void release() noexcept {
-    for (Slot& slot : slots_)
-      if (slot.queue) try {
-          slot.queue->wait_and_throw();
+    const auto drain = [](auto* const queue) {
+      if (queue) try {
+          queue->wait_and_throw();
         } catch (...) {}
-    if (base_queue_) try {
-        base_queue_->wait_and_throw();
-      } catch (...) {}
-
-    if (base_queue_) {
-      for (Slot& slot : slots_) {
-        if (slot.products) try {
-            sycl::free(slot.products, *base_queue_);
-          } catch (...) {}
-        if (slot.a) try {
-            sycl::free(slot.a, *base_queue_);
-          } catch (...) {}
-        slot.products = nullptr;
-        slot.a = nullptr;
-        slot.queue.reset();
-      }
-      if (b_) try {
-          sycl::free(b_, *base_queue_);
+    };
+    const auto free_usm = [&](auto*& pointer) {
+      if (base_queue_ && pointer) try {
+          sycl::free(pointer, *base_queue_);
         } catch (...) {}
-#if defined(MOM_SYCL_HAS_HIP)
-      if (walk_c_) try {
-          sycl::free(walk_c_, *base_queue_);
-        } catch (...) {}
-#endif
-    } else {
-      for (Slot& slot : slots_) {
-        slot.products = nullptr;
-        slot.a = nullptr;
-        slot.queue.reset();
-      }
+      pointer = nullptr;
+    };
+    for (Slot& slot : slots_) drain(slot.queue.get());
+    drain(base_queue_);
+    for (Slot& slot : slots_) {
+      free_usm(slot.products);
+      free_usm(slot.a);
+      slot.queue.reset();
     }
-    b_ = nullptr;
+    free_usm(b_);
 #if defined(MOM_SYCL_HAS_HIP)
-    walk_c_ = nullptr;
+    free_usm(walk_c_);
 #endif
     base_queue_ = nullptr;
-    points_version_ = ~uint64_t(0);
+    b_version_ = {~uint64_t(0), 0u};
     ready_ = false;
   }
 
@@ -1243,8 +1658,6 @@ public:
       return false;
     }
     // Preparation and search submit work; a failure must abort instead of retrying that queue.
-    prepare_b(base, points, points_version);
-
     const unsigned search_count = is_test ? 1u : count;
 #if defined(MOM_SYCL_HAS_HIP)
     // gfx12, gfx11 and packed-dot GPUs: one persistent kernel walks the DAG for one batch while its WMMAs or dot
@@ -1252,10 +1665,24 @@ public:
     // RX 7900 XT (gfx11): 61.73 -> 63.26 MH/s. Radeon Pro W6800 (packed dot products, bound by its fixed 213 W cap):
     // 33.2 -> 34.6-36.2 MH/s. MOM_OCTOPUS_AMD_WALK=0 keeps the three-kernel pipeline below.
     static const bool walk = mom_env_flag("MOM_OCTOPUS_AMD_WALK").value_or(true);
-    if (walk && gemm_.wmma.ensure_walk(page_mod.divisor)) {
+    const bool persistent = walk && gemm_.wmma.ensure_walk(page_mod.divisor);
+    prepare_b(base, points, points_version, persistent && gemm_.wmma.walk_toom, persistent && gemm_.wmma.walk_split);
+    if (persistent) {
       sycl_wait_and_throw(octopus_amd_walk(base, gemm_.wmma, header, dag, b_, walk_c_, start, search_count, target,
                                            result, is_test, gemm_.logged),
                           base.get_device());
+      return true;
+    }
+#else
+    prepare_b(base, points, points_version);
+#endif
+#if defined(OCTOPUS_ESIMD)
+    // One persistent kernel walks the DAG for one batch and computes the next batch's products between a step's page
+    // loads and their use. B580 Linux: 44.31 -> 47.43 MH/s.
+    if (octopus_intel_walk(base.get_device())) {
+      sycl_wait_and_throw(
+          native_walk_esimd(*slots_[0].queue, header, dag, page_mod, b_, start, search_count, target, result, is_test),
+          base.get_device());
       return true;
     }
 #endif
@@ -1268,9 +1695,16 @@ public:
     static const bool esimd_make_a = mom_env_flag("MOM_OCTOPUS_ESIMD_MAKE_A").value_or(true);
     const bool collect_profile = profile_ && profile_reports_ < 8;
     std::vector<std::array<sycl::event, 3>> profile_events;
+#elif defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    const auto finish = gemm_.coalesced_walk ? native_finish<FinishWalk::Pair> : native_finish<FinishWalk::Default>;
+#elif defined(MOM_SYCL_HAS_CUDA)
+    const auto finish =
+        gemm_.coalesced_walk ? native_finish<FinishWalk::Coalesced> : native_finish<FinishWalk::Default>;
+#else
+    const auto finish = native_finish<FinishWalk::Default>;
 #endif
     while (offset < search_count) {
-      const unsigned slot_index = chunk_index % NativeSlots;
+      const unsigned slot_index = chunk_index % slot_count_;
       Slot& slot = slots_[slot_index];
       const uint64_t batch_start = start + offset;
       const unsigned capacity = groups_ * NativeSubgroup - static_cast<unsigned>(batch_start & 31ULL);
@@ -1288,13 +1722,13 @@ public:
 #else
       native_make_a(*slot.queue, header, batch_start, slot.a, groups_);
       native_gemm(*slot.queue, gemm_, slot.a, b_, slot.products, groups_);
-      completed[slot_index] = native_finish(*slot.queue, header, dag, page_mod, slot.products, batch_start, chunk,
-                                            target, result, is_test, groups_);
+      completed[slot_index] = finish(*slot.queue, header, dag, page_mod, slot.products, batch_start, chunk, target,
+                                     result, is_test, groups_);
 #endif
       offset += chunk;
       ++chunk_index;
     }
-    const unsigned active_slots = std::min<unsigned>(chunk_index, NativeSlots);
+    const unsigned active_slots = std::min<unsigned>(chunk_index, slot_count_);
     for (unsigned slot = 0; slot < active_slots; ++slot) sycl_wait_and_throw(completed[slot], base.get_device());
 #if defined(OCTOPUS_ESIMD)
     if (collect_profile) {

@@ -169,15 +169,13 @@ in the last column.
 |                         | 2080 Ti    | 6.11 MH/s           | pending                           |
 |                         | 3060       | 2.20 MH/s           | pending                           |
 |                         | 4060 Ti    | 3.76 MH/s           | pending                           |
-| `octopus` / CFX         | W6800      | 35.05 MH/s          | pending                           |
-|                         | 7800 XT    | 55.91 MH/s (75%)    | memory limit                      |
-|                         | 7900 XT    | 65.16 MH/s (68%)    | memory limit                      |
-|                         | 9070 XT    | 68.73 MH/s (88%)    | memory limit                      |
-|                         | 1080 Ti    | 12.86 MH/s (54%)    | lolMiner                          |
-|                         | V100       | 27.02 MH/s (33%)    | lolMiner                          |
+| `octopus` / CFX         | W6800      | 42.40 MH/s (80%)    | lolMiner; cost over benefit       |
+|                         | 7800 XT    | 64.99 MH/s (86%)    | memory bound                      |
+|                         | 1080 Ti    | 22.42 MH/s (74%)    | Rigel; cost over benefit          |
+|                         | V100       | 67.26 MH/s (66%)    | Rigel; cost over benefit          |
 |                         | 2060 SUPER | -                   | DAG over 8 GB                     |
 |                         | 2080 Ti    | 43.32 MH/s (126%)   | lolMiner                          |
-|                         | 3060       | 23.93 MH/s (58%)    | memory limit                      |
+|                         | 3060       | 30.71 MH/s (74%)    | Rigel; cost over benefit          |
 |                         | 4060 Ti    | -                   | DAG over 8 GB                     |
 | `xelishashv3` / XEL     | W6800      | 5.35 KH/s (101%)    | BZMiner                           |
 |                         | 7800 XT    | 5.66 KH/s (101%)    | BZMiner                           |
