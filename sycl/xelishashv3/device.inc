@@ -12,10 +12,17 @@ template <bool, unsigned> class Stage1Kernel;
 template <bool> class ParallelStage4Kernel;
 template <bool, bool, bool> class Stage3Kernel;
 #ifdef MOM_XELISHASHV3_ESIMD
-template <bool, bool> class Stage3EsimdKernel;
+template <bool, bool, bool> class Stage3EsimdKernel;
 namespace esimd = sycl::ext::intel::esimd;
 #endif
 template <bool> class Stage4Kernel;
+
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+// AdaptiveCpp's single-pass kernel never sees __NVPTX__. Target reflection answers this when the JIT lowers the kernel
+// for one device, so the merged walk reaches exactly the architectures of xelishashv3_merged_walk: the build define
+// alone could not tell SM 7.0 from the worker's other targets, and an unknown target keeps the default walk.
+inline bool merged_walk_target() { return mom::nvidia::xelishashv3_merged_walk(mom::nvidia::ptx_target_sm(60)); }
+#endif
 
 #ifndef MOM_XELISHASHV3_HOST_TEST
 // Require device USM for the per-nonce scratch and work buffers.
@@ -556,6 +563,8 @@ inline uint64_t operation(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint3
                           uint32_t j, const double* lut) {
 #if defined(__SYCL_DEVICE_ONLY__) && defined(__NVPTX__)
   if constexpr (!Esimd) return operation_merged(op, a, b, c, r, result, i, j);
+#elif defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  if (merged_walk_target()) return operation_merged(op, a, b, c, r, result, i, j);
 #endif
   // These are the 16 consensus operation selectors. The masked groups keep the common arithmetic
   // cases branch-light while the two full-width division selectors stay on their exact slow path.

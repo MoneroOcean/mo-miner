@@ -20,6 +20,13 @@ template <bool Native> inline void scratch_load2(const uint64_t* p, uint64_t& x,
     asm volatile("ld.global.cg.v2.u64 {%0,%1}, [%2];" : "=l"(x), "=l"(y) : "l"(p));
     return;
   }
+#elif defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  if constexpr (Native) {
+    __acpp_if_target_sscp(if (mom::nvidia::ptx_target_sm(60)) {
+      asm volatile("ld.global.v2.u64 %{%0,%1%}, [%2];" : "=l"(x), "=l"(y) : "l"(p) : "memory");
+      return;
+    })
+  }
 #else
   (void)Native;
 #endif
@@ -165,11 +172,30 @@ inline void stage1(const uint8_t source[112], uint64_t* scratch, uint64_t nonce,
   }
 }
 
+// Delayed-walk scratch accesses: NVPTX cache-policy loads and stores, or ESIMD gathers and scatters.
+template <bool Native, bool Esimd> inline uint64_t walk_load(const uint64_t* p) {
+  if constexpr (Esimd) return stage3_load<true>(p);
+  else return scratch_load<Native>(p);
+}
+template <bool Native, bool Esimd> inline void walk_store(uint64_t* p, uint64_t value) {
+  if constexpr (Esimd) stage3_store<true>(p, value);
+  else scratch_store<Native>(p, value);
+}
+
+// The next iteration's A-row word. AdaptiveCpp's generic IR leaves this load at the loop head, behind the use of t (SM
+// 7.0 SASS); on the merged walk's architectures a volatile load issues it here, beside t's load.
+template <bool Native, bool Esimd> inline uint64_t walk_load_next_a(const uint64_t* p) {
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  if (merged_walk_target()) return *static_cast<const volatile uint64_t*>(p);
+#endif
+  return walk_load<Native, Esimd>(p);
+}
+
 // Run the data-dependent mixing loop in one work-item per nonce; scratch accesses remain sequential.
-template <bool Native, bool Esimd = false, bool Fp64 = true, bool Runs = false>
+template <bool Native, bool Esimd = false, bool Fp64 = true, bool Runs = false, bool Delayed = false>
 inline void stage3(uint64_t* scratch, const double* lut) {
-  // Stage 3 is the consensus-critical dependent walk. NVPTX overlaps one iteration's reads/writes;
-  // ESIMD and portable SYCL share the straight-line ordering because that pipeline did not help B580.
+  // Stage 3 is the consensus-critical dependent walk. NVPTX, and ESIMD when Delayed (Linux Battlemage, State), overlap
+  // one iteration's reads/writes; other devices keep the straight-line ordering.
   uint64_t* a_mem = scratch;
   uint64_t* b_mem = scratch + HALF;
   uint64_t addr_a = stage3_load<Esimd>(b_mem + HALF - 1), addr_b = stage3_load<Esimd>(a_mem + HALF - 1) >> 32;
@@ -184,88 +210,97 @@ inline void stage3(uint64_t* scratch, const double* lut) {
     // the route explicitly: Tesla V100S 6.26 -> 6.79 KH/s.
 #if defined(__NVPTX__) && (!defined(MOM_SYCL_ADAPTIVECPP) || defined(__CUDA_ARCH__)) || \
     defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-    uint64_t read_a = map_index<Esimd>(result), next_a = scratch_load<Native>(a_mem + read_a), write_a = HALF + 1,
-             write_b = HALF + 1, pending_t = 0;
-    uint32_t pending_ij = 0;
-    bool pending = false;
-    // The sequential word c = scratch[r] is read as whole 128-byte runs (16 words, r advances by one per iteration
-    // and the scratchpad is 128-byte aligned): the run costs the DRAM about what one 8-byte read did, which a
-    // same-board probe puts at 2.3 % of the stage at 2,304 scratchpads (463 -> 474 M iterations/s). Every store into
-    // the run after it was read also updates the copy; the pending store of the previous iteration is forwarded below.
-    // DPC++ NVPTX only, selected per device (Runs); the AdaptiveCpp CUDA worker keeps the per-iteration read.
-#if defined(__NVPTX__) && !defined(MOM_SYCL_ADAPTIVECPP)
-    constexpr bool runs = Runs;
+    constexpr bool delayed = true;
 #else
-    constexpr bool runs = false;
+    constexpr bool delayed = Delayed;
 #endif
-    uint64_t run[16];
-    uint32_t run_base = 0;
-    for (uint32_t j = 0; j < HALF; ++j) {
-      const uint64_t a = pending && write_a == read_a ? pending_t : next_a,
-                     baddr = map_index<Esimd>(a ^ ~rotr64(result, r));
-      if (runs && !(r & 15)) {
-        run_base = r;
-        for (unsigned q = 0; q < 16; q += 2) scratch_load2<Native>(scratch + r + q, run[q], run[q + 1]);
-      }
-      uint64_t b = scratch_load<Native>(b_mem + baddr), old_a = 0, old_b = 0, pending_b = 0,
-               c = runs ? run[r & 15] : scratch_load<Native>(scratch + r);
-      if (pending) {
-        old_a = scratch_load<Native>(a_mem + write_a);
-        old_b = scratch_load<Native>(b_mem + write_b);
-        pending_b = old_b ^ old_a ^ rotr64(pending_t, pending_ij);
-        if (write_a == r) c = pending_t;
-        else if (write_b + HALF == r) c = pending_b;
-      }
-      r = r < WORDS - 1 ? r + 1 : 0;
-      const uint32_t op = rotl64(result, static_cast<uint32_t>(c)) & 15;
-      if (pending) {
-        if (write_b == baddr) b = pending_b;
-        scratch_store<Native>(b_mem + write_b, pending_b);
-        scratch_store<Native>(a_mem + write_a, pending_t);
-        if (runs && write_b + HALF - run_base < 16) run[write_b + HALF - run_base] = pending_b;
-        if (runs && write_a - run_base < 16) run[write_a - run_base] = pending_t;
-      }
-      const uint64_t v = operation<Esimd, Fp64>(op, a, b, c, r, result, i, j, lut);
-      const uint64_t seed = v ^ result;
-      result = rotl64(seed, r);
-      const uint64_t idx = map_index<Esimd>(seed);
-      read_a = map_index<Esimd>(result);
-      next_a = scratch_load<Native>(a_mem + read_a);
-      pending_t =
-          (murmur(v) & (1ULL << 58) ? scratch_load<Native>(b_mem + idx) : scratch_load<Native>(a_mem + idx)) ^ result;
-      write_a = map_index<Esimd>(pending_t ^ result ^ 0x9e3779b97f4a7c15ULL);
-      write_b = map_index<Esimd>(write_a ^ ~result ^ 0xd2b74407b1ce6e93ULL);
-      pending_ij = i + j;
-      pending = true;
-    }
-    if (pending) {
-      const uint64_t old_a = scratch_load<Native>(a_mem + write_a), old_b = scratch_load<Native>(b_mem + write_b);
-      scratch_store<Native>(b_mem + write_b, old_b ^ old_a ^ rotr64(pending_t, pending_ij));
-      scratch_store<Native>(a_mem + write_a, pending_t);
-    }
+    if constexpr (delayed) {
+      uint64_t read_a = map_index<Esimd>(result), next_a = walk_load<Native, Esimd>(a_mem + read_a), write_a = HALF + 1,
+               write_b = HALF + 1, pending_t = 0;
+      uint32_t pending_ij = 0;
+      bool pending = false;
+      // The sequential word c = scratch[r] is read as whole 128-byte runs (16 words, r advances by one per iteration
+      // and the scratchpad is 128-byte aligned): the run costs the DRAM about what one 8-byte read did, which a
+      // same-board probe puts at 2.3 % of the stage at 2,304 scratchpads (463 -> 474 M iterations/s). Every store into
+      // the run after it was read also updates the copy; the pending store of the previous iteration is forwarded below.
+      // Both CUDA workers can specialize the load on targets where the sequential line is evicted between steps.
+#if (defined(__NVPTX__) && !defined(MOM_SYCL_ADAPTIVECPP)) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+      constexpr bool runs = Runs;
 #else
-    for (uint32_t j = 0; j < HALF; ++j) {
-      const uint64_t a = stage3_load<Esimd>(a_mem + map_index<Esimd>(result)),
-                     b = stage3_load<Esimd>(b_mem + map_index<Esimd>(a ^ ~rotr64(result, r))),
-                     c = stage3_load<Esimd>(scratch + r);
-      r = r < WORDS - 1 ? r + 1 : 0;
-      const uint64_t v = operation<Esimd, Fp64>(rotl64(result, static_cast<uint32_t>(c)) & 15, a, b, c, r, result, i, j,
-                                                lut),
-                     seed = v ^ result;
-      result = rotl64(seed, r);
-      const uint64_t idx = map_index<Esimd>(seed),
-                     t = (murmur(v) & (1ULL << 58) ? stage3_load<Esimd>(b_mem + idx)
-                                                   : stage3_load<Esimd>(a_mem + idx)) ^
-                         result,
-                     ia = map_index<Esimd>(t ^ result ^ 0x9e3779b97f4a7c15ULL),
-                     ib = map_index<Esimd>(ia ^ ~result ^ 0xd2b74407b1ce6e93ULL), old = stage3_load<Esimd>(a_mem + ia),
-                     old_b = stage3_load<Esimd>(b_mem + ib);
-      stage3_store<Esimd>(a_mem + ia, t);
-      stage3_store<Esimd>(b_mem + ib, old_b ^ old ^ rotr64(t, i + j));
-      // Only this work-item consumes the dependent stores; avoid a system-wide commit fence.
-      stage3_order_writes<Esimd>();
-    }
+      constexpr bool runs = false;
 #endif
+      uint64_t run[16];
+      uint32_t run_base = 0;
+      for (uint32_t j = 0; j < HALF; ++j) {
+        const uint64_t a = pending && write_a == read_a ? pending_t : next_a,
+                       baddr = map_index<Esimd>(a ^ ~rotr64(result, r));
+        if (runs && !(r & 15)) {
+          run_base = r;
+          for (unsigned q = 0; q < 16; q += 2) scratch_load2<Native>(scratch + r + q, run[q], run[q + 1]);
+        }
+        uint64_t b = walk_load<Native, Esimd>(b_mem + baddr), old_a = 0, old_b = 0, pending_b = 0,
+                 c = runs ? run[r & 15] : walk_load<Native, Esimd>(scratch + r);
+        if (pending) {
+          old_a = walk_load<Native, Esimd>(a_mem + write_a);
+          old_b = walk_load<Native, Esimd>(b_mem + write_b);
+          pending_b = old_b ^ old_a ^ rotr64(pending_t, pending_ij);
+          if (write_a == r) c = pending_t;
+          else if (write_b + HALF == r) c = pending_b;
+        }
+        r = r < WORDS - 1 ? r + 1 : 0;
+        const uint32_t op = rotl64(result, static_cast<uint32_t>(c)) & 15;
+        if (pending) {
+          if (write_b == baddr) b = pending_b;
+          walk_store<Native, Esimd>(b_mem + write_b, pending_b);
+          walk_store<Native, Esimd>(a_mem + write_a, pending_t);
+          stage3_order_writes<Esimd>();
+          if (runs && write_b + HALF - run_base < 16) run[write_b + HALF - run_base] = pending_b;
+          if (runs && write_a - run_base < 16) run[write_a - run_base] = pending_t;
+        }
+        const uint64_t v = operation<Esimd, Fp64>(op, a, b, c, r, result, i, j, lut);
+        const uint64_t seed = v ^ result;
+        result = rotl64(seed, r);
+        const uint64_t idx = map_index<Esimd>(seed);
+        read_a = map_index<Esimd>(result);
+        next_a = walk_load_next_a<Native, Esimd>(a_mem + read_a);
+        pending_t =
+            (murmur(v) & (1ULL << 58) ? walk_load<Native, Esimd>(b_mem + idx) : walk_load<Native, Esimd>(a_mem + idx)) ^
+            result;
+        write_a = map_index<Esimd>(pending_t ^ result ^ 0x9e3779b97f4a7c15ULL);
+        write_b = map_index<Esimd>(write_a ^ ~result ^ 0xd2b74407b1ce6e93ULL);
+        pending_ij = i + j;
+        pending = true;
+      }
+      if (pending) {
+        const uint64_t old_a = walk_load<Native, Esimd>(a_mem + write_a),
+                       old_b = walk_load<Native, Esimd>(b_mem + write_b);
+        walk_store<Native, Esimd>(b_mem + write_b, old_b ^ old_a ^ rotr64(pending_t, pending_ij));
+        walk_store<Native, Esimd>(a_mem + write_a, pending_t);
+        stage3_order_writes<Esimd>();
+      }
+    } else {
+      for (uint32_t j = 0; j < HALF; ++j) {
+        const uint64_t a = stage3_load<Esimd>(a_mem + map_index<Esimd>(result)),
+                       b = stage3_load<Esimd>(b_mem + map_index<Esimd>(a ^ ~rotr64(result, r))),
+                       c = stage3_load<Esimd>(scratch + r);
+        r = r < WORDS - 1 ? r + 1 : 0;
+        const uint64_t v = operation<Esimd, Fp64>(rotl64(result, static_cast<uint32_t>(c)) & 15, a, b, c, r, result, i,
+                                                  j, lut),
+                       seed = v ^ result;
+        result = rotl64(seed, r);
+        const uint64_t idx = map_index<Esimd>(seed),
+                       t = (murmur(v) & (1ULL << 58) ? stage3_load<Esimd>(b_mem + idx)
+                                                     : stage3_load<Esimd>(a_mem + idx)) ^
+                           result,
+                       ia = map_index<Esimd>(t ^ result ^ 0x9e3779b97f4a7c15ULL),
+                       ib = map_index<Esimd>(ia ^ ~result ^ 0xd2b74407b1ce6e93ULL),
+                       old = stage3_load<Esimd>(a_mem + ia), old_b = stage3_load<Esimd>(b_mem + ib);
+        stage3_store<Esimd>(a_mem + ia, t);
+        stage3_store<Esimd>(b_mem + ib, old_b ^ old ^ rotr64(t, i + j));
+        // Only this work-item consumes the dependent stores; avoid a system-wide commit fence.
+        stage3_order_writes<Esimd>();
+      }
+    }
     addr_a = modpow<Esimd, Fp64>(addr_a, addr_b, result);
     addr_b = isqrt64<Esimd>(result) * (r + 1) * isqrt64<Esimd>(addr_a);
   }

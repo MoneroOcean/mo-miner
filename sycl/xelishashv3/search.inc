@@ -54,14 +54,29 @@ static void search(State& s, uint64_t first, unsigned count, bool test, bool use
 #ifdef MOM_XELISHASHV3_ESIMD
     if constexpr (Native && !Runs) {
       if (use_esimd) {
-        return run_stage("stage 3", false, [&] {
-          return s.queue.submit([&](sycl::handler& h) {
-            h.parallel_for<Stage3EsimdKernel<Native, Fp64>>(
-                sycl::range<1>(count), [=](sycl::id<1> id) SYCL_ESIMD_KERNEL MOM_SYCL_KERNEL_ARGS_RESTRICT {
-              stage3<Native, true, Fp64>(scratch + id[0] * WORDS, lut);
+        // A nonzero stage3_wave (State) runs the delayed walk in in-order launches of about that many chains. Equal
+        // launches keep the last one full: one partial launch cost the B580 about 1.5 %.
+        const auto submit_esimd = [&]<bool Delayed>() {
+          const unsigned launches = s.stage3_wave ? (count + s.stage3_wave - 1) / s.stage3_wave : 1,
+                         step = (count + launches - 1) / launches;
+          const auto launch = [&](unsigned base, unsigned n) {
+            // Offset the scratch on the host: indexing it in the kernel cost the B580 stage 3 1.6 %.
+            uint64_t* const part = scratch + static_cast<size_t>(base) * WORDS;
+            return run_stage("stage 3", false, [&] {
+              return s.queue.submit([&](sycl::handler& h) {
+                h.parallel_for<Stage3EsimdKernel<Native, Fp64, Delayed>>(
+                    sycl::range<1>(n), [=](sycl::id<1> id) SYCL_ESIMD_KERNEL MOM_SYCL_KERNEL_ARGS_RESTRICT {
+                  stage3<Native, true, Fp64, false, Delayed>(part + id[0] * WORDS, lut);
+                });
+              });
             });
-          });
-        });
+          };
+          // The in-order queue orders the launches; the last one's event stands for the stage.
+          unsigned base = 0;
+          for (; count - base > step; base += step) launch(base, step);
+          return launch(base, count - base);
+        };
+        return s.stage3_wave ? submit_esimd.template operator()<true>() : submit_esimd.template operator()<false>();
       }
     }
 #endif
@@ -75,10 +90,19 @@ static void search(State& s, uint64_t first, unsigned count, bool test, bool use
     });
   };
   const auto dispatch_stage3 = [&] {
-    if (lut) return submit_stage3.template operator()<true, false>();
 #ifdef MOM_SYCL_HAS_CUDA
-    if (s.stage3_runs) return submit_stage3.template operator()<false, true>();
+    // One stage-3 step brings in five random 128-byte lines per chain. Once those overflow the L2 (RTX 3060: 5.7 MB at
+    // its 8,960 chains against 3 MiB), a chain's sequential line is evicted before its next step, and the runs fetch it
+    // once per 16 steps. Their kernel is the table-free one: the FP64 table serves only modpow there.
+    if (s.stage3_runs || (s.stage3_runs_l2 && uint64_t{count} * 5 * 128 > s.stage3_runs_l2))
+      return submit_stage3.template operator()<false, true>();
+#elif defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    // The unmerged operation uses the reciprocal table inside the loop. Keep that path unchanged.
+    if constexpr (Native)
+      if (lut && s.stage3_runs_l2 && uint64_t{count} * 5 * 128 > s.stage3_runs_l2)
+        return submit_stage3.template operator()<true, true>();
 #endif
+    if (lut) return submit_stage3.template operator()<true, false>();
     return submit_stage3.template operator()<false, false>();
   };
   [[maybe_unused]] const auto stage3_event = dispatch_stage3();

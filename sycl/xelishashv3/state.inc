@@ -12,6 +12,8 @@ public:
   const bool profile;
   unsigned profile_reports = 0;
   bool stage3_runs = false;
+  uint64_t stage3_runs_l2 = 0; // CUDA: the L2 bytes; batches whose stage-3 step overflows them take the runs (search.inc)
+  unsigned stage3_wave = 0; // Chains per stage-3 ESIMD launch with the delayed walk; 0: one straight-walk launch.
   // Allocate fixed work/LUT state on an in-order queue.
   explicit State(const std::string& dev)
       : device(get_dev(dev)), queue(device, sycl::async_handler([](sycl::exception_list errors) {
@@ -34,6 +36,24 @@ public:
     // Stage 3's 128-byte runs pay at SM 12.0's batch of 64 scratchpads per SM (intensity.inc) but cost about 1 % at
     // the 12,032-scratchpad batch other NVIDIA devices keep (RTX 5060 Ti at 12032: 6.51 -> 6.44 KH/s).
     stage3_runs = sm == 120;
+    if (mom_is_cuda(device)) stage3_runs_l2 = device.get_info<sycl::info::device::global_mem_cache_size>();
+#elif defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    // The AdaptiveCpp CUDA worker takes the runs on SM 6.1 where its batch overflows the L2 (search.inc): GTX 1080 Ti
+    // at 8,448 scratchpads against 2.75 MiB, stage 3 2,340 -> 2,181 ms per batch, 3.50 -> 3.75 KH/s in both halves of
+    // a same-session A/B. SM 7.0 and 7.5 are unmeasured.
+    if (mom::nvidia::compute_capability(device) == 61)
+      stage3_runs_l2 = device.get_info<sycl::info::device::global_mem_cache_size>();
+#endif
+#if defined(__linux__) && defined(MOM_XELISHASHV3_ESIMD)
+    // Linux Battlemage only: the gain needs compression off (compiler-policy.js), and Windows ordering and rate are
+    // unmeasured. Its stage-3 random reads are served fastest with about 3.2 chains per vector engine in flight, not
+    // the 8 resident threads; search.inc splits the batch into equal launches near this size. B580 (160 engines),
+    // KH/s at 9,216 hashes: one launch 2.94; delayed walk in launches of 512 3.13, 576 3.12, 640 3.07 (a partial last
+    // launch costs about 1.5 %); at 8,960: 320 2.66 (-15 %), 448 3.12, 560 3.13, 640 3.11, 896 3.05, 1,280 3.00, and
+    // the straight walk in 640s 3.06.
+    constexpr unsigned stage3_chains_per_engine_fifths = 16;
+    if (mom_is_bmg(device))
+      stage3_wave = device.get_info<sycl::info::device::max_compute_units>() * stage3_chains_per_engine_fifths / 5;
 #endif
     if (reciprocal_table) {
       lut = mom_usm_alloc<double>(queue, 512, false, "Can't allocate xelishashv3 reciprocal table");

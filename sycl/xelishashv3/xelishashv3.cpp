@@ -10,9 +10,10 @@
 //   Intel paths retain the ordinary portable SYCL kernel.
 // - FP64 only accelerates exact integer division. Devices without it use integer quotient
 //   estimates in the same kernel; no floating-point emulation or consensus changes are needed.
-// - Cache-only hints, next-read prefetch, block load/store, subgroup-width changes, and a copied
-//   NVIDIA-style software pipeline were neutral or slower in matched tests. That narrows the useful
-//   direction toward overlapping independent nonces; it does not establish a hardware ceiling.
+// - Cache-only hints, next-read prefetch, block load/store and subgroup-width changes were neutral or
+//   slower in matched tests. The NVIDIA delayed walk is neutral with all 1,280 B580 threads busy; it pays
+//   only with fewer chains in flight, which Linux Battlemage gets from stage-3 launches of about 3.2
+//   chains per vector engine (state.inc; compression-on rates were measured before that change).
 // - Replacing B580's 64-bit division helpers with exact reciprocal-based 32-bit operations removed
 //   those helpers but raised Stage 3 from 5,796 to 6,579 instructions and left 2.16 KH/s unchanged.
 // - Complete each per-job setup transfer before Stage 1. Windows Level Zero also needs explicit
@@ -61,6 +62,7 @@ inline uint64_t mom_rotate(uint64_t x, uint64_t n) {
 
 #include "../lib-internal.h"
 #include "../nvidia-features.h"
+#include "../nvidia-matrix.h"
 #include "../pow-hits.h"
 #include "../pow-target.h"
 #endif
@@ -108,11 +110,9 @@ int xelishashv3(unsigned, uint32_t, const uint8_t* input, unsigned input_size, u
   const bool use_esimd = false;
 #endif
   bool parallel_device = alchemist;
-#if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  const int sm = mom::nvidia::compute_capability(s.device);
-  parallel_device = sm >= 70 && sm < 75;
-#elif defined(MOM_SYCL_HAS_CUDA)
-  parallel_device = parallel_device || mom::nvidia::compute_capability(s.device) == 120;
+#if (defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)) || defined(MOM_SYCL_HAS_CUDA)
+  parallel_device =
+      parallel_device || mom::nvidia::xelishashv3_parallel_scratch(mom::nvidia::compute_capability(s.device));
 #endif
   const bool parallel_scratch =
       native && parallel_device && sycl_workgroup_fits(s.device, ScratchLanes, ScratchChunks * 8 * sizeof(uint32_t));

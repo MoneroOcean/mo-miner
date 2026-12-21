@@ -103,9 +103,9 @@ means the reference was measured on that OS only. `-` means not measured, and `U
 |                         | A770    | 20.35 MH/s (91%)    | -                   | memory bound                   |
 |                         | 5060 Ti | 50.27 MH/s (97%)    | 49.35 MH/s (96%)    | lolMiner; live batch           |
 |                         | 9060 XT | 35.52 MH/s (94%)    | 35.25 MH/s (109%)   | lolMiner; memory bound         |
-| `xelishashv3` / XEL     | B580    | 2.94 KH/s (95%)     | 3.00 KH/s (96%)     | memory limit                   |
-|                         | A770    | 5.31 KH/s (89%)     | -                   | SRBMiner                       |
-|                         | 5060 Ti | 6.69 KH/s (96%)     | 6.68 KH/s (96%)     | Rigel                          |
+| `xelishashv3` / XEL     | B580    | 3.13 KH/s (60%)     | 3.00 KH/s (58%)     | memory bound (Linux)           |
+|                         | A770    | 5.31 KH/s (102%)    | -                   | SRBMiner                       |
+|                         | 5060 Ti | 6.69 KH/s (96%)     | 6.68 KH/s (96%)     | Rigel; memory bound            |
 |                         | 9060 XT | 2.62 KH/s (99%)     | 2.61 KH/s (110%)    | SRBMiner / BZMiner             |
 | `verthash` / VTC        | B580    | 410.48 KH/s (131%)  | 409.92 KH/s (129%)  | SRBMiner                       |
 |                         | A770    | 959.49 KH/s (98%)   | -                   | SRBMiner                       |

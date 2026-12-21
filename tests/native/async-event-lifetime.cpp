@@ -69,6 +69,7 @@ struct queue {
 } // namespace sycl
 static void sycl_wait_and_throw(const sycl::event&, const sycl::device&) { pool.complete(); }
 template <typename = uint8_t> struct PowHits {};
+constexpr size_t WORDS = 1; // the scratchpad stride the stage-3 launch split offsets by
 struct State {
   sycl::queue queue;
   sycl::device device;
@@ -78,6 +79,8 @@ struct State {
   PowHits<>* result = nullptr;
   const double* lut = nullptr;
   bool stage3_runs = false; // the direct CUDA SM 12.0 stage 3 only
+  uint64_t stage3_runs_l2 = 0; // CUDA: the L2 bytes of the runs rule
+  unsigned stage3_wave = 0; // the Linux Battlemage stage-3 launch split only
   bool profile = false;
   unsigned profile_reports = 8; // Do not emit ordinary profiling chatter from the fixture.
 };
@@ -97,11 +100,11 @@ struct State {
   uint32_t* parent_tags = storage; // direct CUDA layout only
   uint16_t* parent_snap = nullptr;
   unsigned slot_capacity = 1;
-  bool gpu_compact = true, cuda_direct = false;
+  bool gpu_compact = true, cuda_direct = false, cuda_tiled_r0 = false, cuda_tiled_r1 = false;
   static constexpr unsigned CAND_CAP = 1;
 };
 static uint64_t mom_now_ms() { return 0; }
-template <unsigned Round, bool Compact, bool CudaDirect = false, class... Arguments>
+template <unsigned Round, bool Compact, bool CudaDirect = false, bool PackedL2 = CudaDirect, class... Arguments>
 static sycl::event submit_round(sycl::queue& queue, Arguments...) {
   static const char* names[] = {"r0", "r1", "r2", "r3"};
   return queue.submit(names[Round]);

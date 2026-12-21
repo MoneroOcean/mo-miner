@@ -139,14 +139,11 @@ in the last column.
 |                         | 4060 Ti    | -                   | DAG over 8 GB                     |
 | `xelishashv3` / XEL     | W6800      | 5.35 KH/s (101%)    | BZMiner                           |
 |                         | 7800 XT    | 5.66 KH/s (101%)    | BZMiner                           |
-|                         | 7900 XT    | 9.22 KH/s (107%)    | BZMiner                           |
-|                         | 9070 XT    | 4.68 KH/s (104%)    | BZMiner                           |
-|                         | 1080 Ti    | 3.64 KH/s (87%)     | BZMiner                           |
-|                         | V100       | 8.68 KH/s (93%)     | BZMiner                           |
-|                         | 2060 SUPER | 4.07 KH/s (87%)     | BZMiner                           |
-|                         | 2080 Ti    | 5.52 KH/s           | pending                           |
-|                         | 3060       | 5.62 KH/s (82%)     | BZMiner                           |
-|                         | 4060 Ti    | 4.25 KH/s (89%)     | BZMiner                           |
+|                         | 1080 Ti    | 3.74 KH/s (91%)     | Rigel; cost over benefit          |
+|                         | V100       | 8.99 KH/s (95%)     | BZMiner; cost over benefit        |
+|                         | 2060 SUPER | 4.28 KH/s (88%)     | Rigel; cost over benefit          |
+|                         | 3060       | 6.22 KH/s (94%)     | Rigel; cost over benefit          |
+|                         | 4060 Ti    | 4.53 KH/s (97%)     | Rigel; cost over benefit          |
 | `verthash` / VTC        | W6800      | 756.21 KH/s (99%)   | memory limit                      |
 |                         | 7800 XT    | 853.57 KH/s (95%)   | TeamRedMiner                      |
 |                         | 7900 XT    | 1.20 MH/s (92%)     | TeamRedMiner                      |
