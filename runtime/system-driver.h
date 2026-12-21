@@ -45,4 +45,17 @@ template <SystemDriver Driver, class Function> Function systemDriverSymbol(const
   return library ? reinterpret_cast<Function>(dlsym(library, name)) : nullptr;
 #endif
 }
+
+// Generated Windows driver thunks share this wrapper: resolve and cache the fixed System32 export
+// on first call, or return the driver policy's safe missing-driver status.
+template <class Policy, class Signature> struct WindowsDriverCall;
+
+template <class Policy, class Result, class... Args> struct WindowsDriverCall<Policy, Result (*)(Args...)> {
+  template <const char* Name> static Result call(Args... args) {
+    constexpr SystemDriver driver = Policy::template driver<Result>();
+    static const auto function = systemDriverSymbol<driver, Result (*)(Args...)>(Name);
+    if (function) return function(args...);
+    return Policy::template fallback<Result, Name>(args...);
+  }
+};
 } // namespace mom::runtime

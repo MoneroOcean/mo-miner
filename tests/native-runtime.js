@@ -5,8 +5,11 @@ const test = require("node:test");
 const nodeNet = require("node:net");
 const { Socket, connect, isIP } = require("../runtime/net");
 const bytes = require("../runtime/bytes");
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
 const esbuild = require("esbuild");
+const { extractCppBlock } = require("./common/cpp-source");
+const { tempDir } = require("./common/temp-dir");
 
 test.describe("Native TCP adapter", { concurrency: false }, () => {
   /** @type {(event: string, value?: unknown) => void} */
@@ -257,5 +260,168 @@ test.describe("Native TCP adapter", { concurrency: false }, () => {
   test("reference changes forward only the private handle and requested state", () => {
     const client = socket(); assert.equal(client.unref().ref(), client);
     assert.deepEqual(actions, [ 7, false, 7, true ]);
+  });
+  test("tracks readable and writable state across end/destroy and rejects closed writes before parsing bytes", async () => {
+    const client = socket();
+    assert.equal(client.readable, true); assert.equal(client.writable, true);
+    dispatch("end");
+    assert.equal(client.readable, false); assert.equal(client.writable, false);
+    /** @type {Error | undefined} */
+    let callbackError, emittedError;
+    client.on("error", (value) => { emittedError = value; });
+    const bad = /** @type {string} */ (/** @type {unknown} */ ({}));
+    assert.equal(client.write(bad, (value) => { callbackError = value; }), false);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(/** @type {NodeJS.ErrnoException | undefined} */ (callbackError)?.code, "ERR_STREAM_WRITE_AFTER_END");
+    assert.equal(emittedError, callbackError);
+    assert.equal(writes.length, 0);
+    const destroyed = socket().destroy();
+    assert.equal(destroyed.readable, false); assert.equal(destroyed.writable, false);
+    /** @type {Error | undefined} */
+    let destroyedError;
+    assert.equal(destroyed.write(bad, (value) => { destroyedError = value; }), false);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(/** @type {NodeJS.ErrnoException | undefined} */ (destroyedError)?.code, "ERR_STREAM_DESTROYED");
+  });
+});
+
+test.describe("Native event loop C++ lifecycle regressions", {
+  skip: process.platform !== "linux",
+}, () => {
+  const compiler = process.env["CXX"] || "c++";
+
+  test("closeLoop snapshots resources and guarded/drainWorker preserve depth and failure invariants", (t) => {
+    const directory = tempDir(t, "mom-event-loop-");
+    const source = fs.readFileSync(path.join(__dirname, "../runtime/event-loop.cpp"), "utf8");
+    /** @param {string} start @param {string} end */
+    const between = (start, end) => {
+      const a = source.indexOf(start), b = source.indexOf(end, a);
+      assert.ok(a !== -1 && b > a, `Missing slice ${start} .. ${end}`);
+      return source.slice(a, b);
+    };
+    const cpp = path.join(directory, "event-loop-regressions.cpp"), exe = path.join(directory, "event-loop-regressions");
+    fs.writeFileSync(cpp, [
+      "#include <uv.h>", "#include <array>", "#include <cassert>", "#include <cmath>", "#include <condition_variable>",
+      "#include <csignal>", "#include <cstdint>", "#include <cstdio>", "#include <cstdlib>", "#include <cstring>",
+      "#include <deque>", "#include <functional>", "#include <map>", "#include <memory>", "#include <mutex>",
+      "#include <stdexcept>", "#include <string>", "#include <type_traits>", "#include <variant>", "#include <vector>",
+      "namespace facebook::jsi {",
+      "class Runtime;",
+      "struct String { static String createFromUtf8(Runtime&, const std::string&) { return {}; } };",
+      "struct Value { Value() = default; explicit Value(bool) {} Value(String&&) {} template <typename T> explicit Value(T&&) {}",
+      "  bool asBool() const { return boolValue; } bool boolValue = false; static Value undefined() { return {}; } };",
+      "struct Object { Object() = default; explicit Object(Runtime&) {}",
+      "  void setProperty(Runtime&, const char*, Value&&) {} };",
+      "struct Function { std::function<Value(Runtime&)> fn; Function() = default;",
+      "  template <typename F> explicit Function(F f) : fn([f = std::move(f)](Runtime& rt) -> Value {",
+      "    if constexpr (std::is_void_v<std::invoke_result_t<F, Runtime&>>) { f(rt); return Value::undefined(); }",
+      "    else { return f(rt); } }) {}",
+      "  template <typename... Args> Value call(Runtime& rt, Args&&...) const { return fn ? fn(rt) : Value::undefined(); } };",
+      "struct Runtime { std::deque<std::function<void()>> microtasks;",
+      "  void drainMicrotasks() { while (!microtasks.empty()) { auto t = std::move(microtasks.front());",
+      "    microtasks.pop_front(); t(); } } };",
+      "}",
+      "using namespace facebook::jsi;",
+      "namespace mom::runtime { struct AsyncWorker { virtual ~AsyncWorker() = default; };",
+      "enum class EventType { progress, complete, error };",
+      "struct WorkerEvent { using Type = EventType; Type type; std::string name;",
+      "  std::map<std::string, std::string> values; std::string error; };",
+      "struct TlsError : std::runtime_error { std::string code; using std::runtime_error::runtime_error; };",
+      "class TlsSession { public: std::string authorizationError() const { return {}; } };",
+      "using WorkerFactory = std::unique_ptr<AsyncWorker>(*)(void*);",
+      "inline Object errorObject(Runtime& rt, const std::string&) { return Object(rt); } }",
+      "namespace mom::runtime::detail { struct Resource; }",
+      extractCppBlock(source, "struct SHConsoleContext {") + ";",
+      "namespace mom::runtime::detail {",
+      "template <typename Handle> void setReferenced(Handle* watcher, bool referenced) {",
+      "  auto* h = reinterpret_cast<uv_handle_t*>(watcher); if (referenced) uv_ref(h); else uv_unref(h); }",
+      "constexpr size_t maximumConnectAddresses = 64; constexpr uint32_t defaultConnectAttemptTimeout = 250;",
+      "struct ConnectAddress { sockaddr_storage storage{}; int family = AF_UNSPEC; };",
+      "struct QueuedEvent { mom::runtime::WorkerEvent event; size_t bytes; };",
+      extractCppBlock(source, "struct WorkerState {") + ";",
+      between("struct TimerResource {", "// libuv read allocator:"),
+      extractCppBlock(source, "template <typename Action> void guarded("),
+      "void resumeWorkers(SHConsoleContext&) {}",
+      "bool outputBlocked(SHConsoleContext&) { return false; }",
+      "void emit(Resource&, const char*, Value = Value::undefined()) {}",
+      extractCppBlock(source, "void finishClose("),
+      extractCppBlock(source, "void close("),
+      extractCppBlock(source, "void drainWorker("),
+      "} // namespace mom::runtime::detail",
+      "namespace mom::runtime {",
+      "using namespace detail;",
+      extractCppBlock(source, "void closeLoop("),
+      "} // namespace mom::runtime",
+      "int main() {",
+      "  Runtime rt;",
+      "  {",
+      "    // Bug 1: closeLoop must snapshot resources so synchronous closingHandles == 0 erases do not corrupt.",
+      "    SHConsoleContext ctx(rt, nullptr);",
+      "    assert(uv_loop_init(&ctx.loop) == 0);",
+      "    for (int i = 0; i < 3; ++i) {",
+      "      auto tcp = std::make_shared<mom::runtime::detail::Resource>(ctx,",
+      "        std::in_place_type<mom::runtime::detail::TcpResource>, Function{});",
+      "      ctx.resources.emplace(tcp->id, tcp);",
+      "    }",
+      "    auto timer = std::make_shared<mom::runtime::detail::Resource>(ctx,",
+      "      std::in_place_type<mom::runtime::detail::TimerResource>, Function{});",
+      "    assert(uv_timer_init(&ctx.loop, &timer->as<mom::runtime::detail::TimerResource>().timer) == 0);",
+      "    timer->handle()->data = timer.get();",
+      "    ctx.resources.emplace(timer->id, timer);",
+      "    mom::runtime::closeLoop(&ctx);",
+      "    assert(ctx.resources.empty());",
+      "    assert(uv_loop_close(&ctx.loop) == 0);",
+      "  }",
+      "  {",
+      "    // Bug 2a: guarded() drains nextTicks/microtasks only on the outermost turn (depth == 1).",
+      "    SHConsoleContext ctx(rt, nullptr);",
+      "    assert(uv_loop_init(&ctx.loop) == 0);",
+      "    std::vector<std::string> log;",
+      "    mom::runtime::detail::guarded(ctx, [&] {",
+      "      ctx.nextTicks.push_back([&] { log.push_back(\"tick\"); });",
+      "      rt.microtasks.push_back([&] { log.push_back(\"micro\"); });",
+      "      mom::runtime::detail::guarded(ctx, [&] { log.push_back(\"inner\"); });",
+      "      log.push_back(\"after-inner\");",
+      "    });",
+      "    assert((log == std::vector<std::string>{\"inner\", \"after-inner\", \"tick\", \"micro\"}));",
+      "    assert(ctx.guardedDepth == 0);",
+      "    // Exception in inner guarded() stops loop and skips queued nextTicks/microtasks.",
+      "    bool leaked = false;",
+      "    mom::runtime::detail::guarded(ctx, [&] {",
+      "      ctx.nextTicks.push_back([&] { leaked = true; });",
+      "      mom::runtime::detail::guarded(ctx, [&] { throw std::runtime_error(\"boom\"); });",
+      "      log.push_back(\"resumed\");",
+      "    });",
+      "    assert(!leaked && ctx.failure == \"boom\" && ctx.guardedDepth == 0);",
+      "    assert(uv_loop_close(&ctx.loop) == 0);",
+      "  }",
+      "  {",
+      "    // Bug 2b: drainWorker() must not invoke worker->error after owner.failure is non-empty.",
+      "    SHConsoleContext ctx(rt, nullptr);",
+      "    assert(uv_loop_init(&ctx.loop) == 0);",
+      "    int errorCalls = 0;",
+      "    auto worker = std::make_shared<mom::runtime::detail::Resource>(ctx,",
+      "      std::in_place_type<mom::runtime::detail::WorkerResource>,",
+      "      Function{[](Runtime&) { throw std::runtime_error(\"callback-fail\"); }});",
+      "    auto& wr = worker->as<mom::runtime::detail::WorkerResource>();",
+      "    assert(uv_async_init(&ctx.loop, &wr.async, nullptr) == 0);",
+      "    worker->handle()->data = worker.get();",
+      "    wr.state = std::make_unique<mom::runtime::detail::WorkerState>(Function{},",
+      "      Function{[&](Runtime&) { ++errorCalls; }});",
+      "    wr.state->events.push_back({{mom::runtime::EventType::progress, \"progress\", {}, {}}, 1});",
+      "    wr.state->failed = true;",
+      "    ctx.resources.emplace(worker->id, worker);",
+      "    mom::runtime::detail::drainWorker(*worker);",
+      "    assert(ctx.failure == \"callback-fail\" && errorCalls == 0);",
+      "    mom::runtime::closeLoop(&ctx);",
+      "    assert(uv_loop_close(&ctx.loop) == 0);",
+      "  }",
+      "}", "",
+    ].join("\n"));
+    const build = spawnSync(compiler, [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread", cpp,
+      "-luv", "-o", exe ], { encoding: "utf8", timeout: 30000 });
+    assert.equal(build.status, 0, build.error?.message || build.stderr);
+    const run = spawnSync(exe, [], { encoding: "utf8", timeout: 30000 });
+    assert.equal(run.status, 0, run.error?.message || run.stderr);
   });
 });

@@ -35,10 +35,9 @@ public:
     try {
       throw;
     } catch (const NapiFailure&) {
-    } catch (const std::string& error) {
-      napi_throw_error(env, nullptr, error.c_str());
-    } catch (const std::exception& error) { napi_throw_error(env, nullptr, error.what()); } catch (...) {
-      napi_throw_error(env, nullptr, "Native addon exception");
+    } catch (...) {
+      handle_worker_exception("Native addon exception",
+                              [env](const char* const message) { napi_throw_error(env, nullptr, message); });
     }
   }
 

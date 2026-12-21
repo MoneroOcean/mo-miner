@@ -214,6 +214,14 @@ void test_nonce_overflow() {
   assert(next == 0xfffffffc);
   assert(!next_nonce_batch<std::uint32_t>(0xfffffffc, 4, 1, 4, 0, last, next));
   assert(last == std::numeric_limits<std::uint32_t>::max());
+
+  // Large 64-bit lane and batch strides must not wrap in 32-bit arithmetic.
+  assert(nonce_with_offset<std::uint64_t>(0x10, 3, 0x80000000ULL, 0, value64));
+  assert(value64 == 0x180000010ULL);
+  std::uint64_t last64 = 0, next64 = 0;
+  assert(next_nonce_batch<std::uint64_t>(0x10, 4, 0x40000001ULL, 4 * 0x40000001ULL, 0, last64, next64));
+  assert(last64 == 0xc0000013ULL);
+  assert(next64 == 0x100000014ULL);
 }
 
 void test_pearl_seed_partition() {

@@ -108,6 +108,110 @@ test.describe("Native certificate verification diagnostics", { skip: process.pla
     const run = spawnSync(executable, [ certificateFile ], { encoding: "utf8", timeout: 30000 });
     assert.equal(run.status, 0, run.error?.message || run.stderr);
   });
+
+  test("extra CA bundle loader handles UTF-8 paths on POSIX and mocked Windows libuv paths", (t) => {
+    const directory = tempDir(t, "mom-tls-extra-ca-");
+    const source = fs.readFileSync(path.join(__dirname, "../runtime/tls.cpp"), "utf8");
+    const loader = extractCppBlock(source, "bool readExtraCaBundle(");
+    const certPath = path.join(directory, "ca-é-💎.pem"), oversizedPath = path.join(directory, "large.pem"),
+      missingPath = path.join(directory, "missing.pem");
+    const certText = "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n";
+    fs.writeFileSync(certPath, certText);
+    fs.writeFileSync(oversizedPath, Buffer.alloc(8 * 1024 * 1024 + 1, "x"));
+
+    const posixCpp = path.join(directory, "extra-posix.cpp"), posixExe = path.join(directory, "extra-posix");
+    fs.writeFileSync(posixCpp, [
+      "#include <cassert>", "#include <cstdio>", "#include <cstdlib>", "#include <memory>",
+      "#include <stdexcept>", "#include <string>",
+      "struct TlsError : std::runtime_error { std::string code; TlsError(std::string c, std::string m) :",
+      "  std::runtime_error(m), code(std::move(c)) {} };",
+      loader,
+      "int main(int argc, char** argv) {",
+      "  assert(argc == 4);",
+      "  std::string pem;",
+      "  unsetenv(\"NODE_EXTRA_CA_CERTS\");",
+      "  assert(!readExtraCaBundle(pem));",
+      "  setenv(\"NODE_EXTRA_CA_CERTS\", argv[1], 1);",
+      "  assert(readExtraCaBundle(pem));",
+      "  assert(pem == std::string(" + JSON.stringify(certText) + "));",
+      "  pem.clear();",
+      "  setenv(\"NODE_EXTRA_CA_CERTS\", argv[2], 1);",
+      "  assert(!readExtraCaBundle(pem));",
+      "  pem.clear();",
+      "  setenv(\"NODE_EXTRA_CA_CERTS\", argv[3], 1);",
+      "  bool threw = false;",
+      "  try { readExtraCaBundle(pem); } catch (const TlsError& error) {",
+      "    threw = std::string(error.what()).find(\"8 MiB\") != std::string::npos;",
+      "  }",
+      "  assert(threw);",
+      "}", "",
+    ].join("\n"));
+    const buildPosix = spawnSync(compiler, [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", posixCpp, "-o",
+      posixExe ], { encoding: "utf8", timeout: 30000 });
+    assert.equal(buildPosix.status, 0, buildPosix.error?.message || buildPosix.stderr);
+    const runPosix = spawnSync(posixExe, [ certPath, missingPath, oversizedPath ], { encoding: "utf8", timeout: 30000 });
+    assert.equal(runPosix.status, 0, runPosix.error?.message || runPosix.stderr);
+    assert.match(runPosix.stderr, /Warning: cannot read NODE_EXTRA_CA_CERTS/);
+
+    // Simulate the Windows libuv path cleanly on Linux to verify non-ACP UTF-8/WTF-8 handling and FD cleanup.
+    const winDir = path.join(directory, "win"), winCpp = path.join(directory, "extra-win.cpp"),
+      winExe = path.join(directory, "extra-win");
+    fs.mkdirSync(winDir);
+    fs.writeFileSync(path.join(winDir, "uv.h"), [
+      "#pragma once", "#include <cstddef>", "#include <cstdint>", "#include <cstring>", "#include <string>",
+      "enum { UV_ENOENT = -2, UV_EINVAL = -22, UV_ENOBUFS = -105, UV_FS_O_RDONLY = 0 };",
+      "struct uv_fs_t { int unused = 0; };",
+      "struct uv_buf_t { char* base; size_t len; };",
+      "inline uv_buf_t uv_buf_init(char* b, unsigned l) { return {b, l}; }",
+      "struct MockEnv { std::string value; bool present = false; bool forceTooBig = false;",
+      "  std::string openedPath, payload; size_t offset = 0; int openCount = 0, closeCount = 0; };",
+      "inline MockEnv& mock() { static MockEnv m; return m; }",
+      "inline int uv_os_getenv(const char* name, char* buf, size_t* size) {",
+      "  assert(std::strcmp(name, \"NODE_EXTRA_CA_CERTS\") == 0);",
+      "  if (!mock().present) return UV_ENOENT;",
+      "  if (*size <= mock().value.size()) { *size = mock().value.size() + 1; return UV_ENOBUFS; }",
+      "  std::memcpy(buf, mock().value.data(), mock().value.size());",
+      "  buf[mock().value.size()] = '\\0'; *size = mock().value.size(); return 0;",
+      "}",
+      "inline int uv_fs_open(void*, uv_fs_t*, const char* path, int, int, void*) {",
+      "  mock().openedPath = path; mock().offset = 0; ++mock().openCount; return 7;",
+      "}",
+      "inline ssize_t uv_fs_read(void*, uv_fs_t*, int fd, const uv_buf_t* buf, unsigned, int64_t, void*) {",
+      "  assert(fd == 7);",
+      "  if (mock().forceTooBig) { size_t n = buf->len; std::memset(buf->base, 'a', n); return static_cast<ssize_t>(n); }",
+      "  size_t rem = mock().payload.size() - mock().offset; if (!rem) return 0;",
+      "  size_t n = rem < buf->len ? rem : buf->len; std::memcpy(buf->base, mock().payload.data() + mock().offset, n);",
+      "  mock().offset += n; return static_cast<ssize_t>(n);",
+      "}",
+      "inline int uv_fs_close(void*, uv_fs_t*, int fd, void*) { assert(fd == 7); ++mock().closeCount; return 0; }",
+      "inline void uv_fs_req_cleanup(uv_fs_t*) {}", "",
+    ].join("\n"));
+    fs.writeFileSync(winCpp, [
+      "#include <cassert>", "#include <cstdio>", "#include <memory>", "#include <stdexcept>", "#include <string>",
+      "#include \"uv.h\"",
+      "struct TlsError : std::runtime_error { std::string code; TlsError(std::string c, std::string m) :",
+      "  std::runtime_error(m), code(std::move(c)) {} };",
+      loader,
+      "int main() {",
+      "  std::string pem;",
+      "  assert(!readExtraCaBundle(pem));",
+      "  assert(mock().openCount == 0);",
+      "  std::string longUtf8Path = std::string(\"C:\\\\Users\\\\é-💎\\\\\") + std::string(300, 'x') + \"\\\\ca.pem\";",
+      "  mock().present = true; mock().value = longUtf8Path; mock().payload = \"CERT-é-💎\";",
+      "  assert(readExtraCaBundle(pem));",
+      "  assert(mock().openedPath == longUtf8Path && pem == \"CERT-é-💎\" && mock().closeCount == 1);",
+      "  pem.clear(); mock().forceTooBig = true;",
+      "  bool threw = false;",
+      "  try { readExtraCaBundle(pem); } catch (const TlsError&) { threw = true; }",
+      "  assert(threw && mock().closeCount == 2);",
+      "}", "",
+    ].join("\n"));
+    const buildWin = spawnSync(compiler, [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-D_WIN32",
+      "-I", winDir, winCpp, "-o", winExe ], { encoding: "utf8", timeout: 30000 });
+    assert.equal(buildWin.status, 0, buildWin.error?.message || buildWin.stderr);
+    const runWin = spawnSync(winExe, [], { encoding: "utf8", timeout: 30000 });
+    assert.equal(runWin.status, 0, runWin.error?.message || runWin.stderr);
+  });
 });
 
 test.describe("Native TLS adapter", { concurrency: false }, () => {
@@ -236,5 +340,27 @@ test.describe("Native TLS adapter", { concurrency: false }, () => {
   });
   test("application data before authentication is an explicit fatal bridge error", () => {
     socket(); assert.throws(() => dispatch("data", new ArrayBuffer(1)), /before authentication/);
+  });
+  test("tracks readable and writable state across end/destroy and rejects closed writes before parsing bytes", async () => {
+    const client = socket();
+    assert.equal(client.readable, true); assert.equal(client.writable, true);
+    dispatch("end");
+    assert.equal(client.readable, false); assert.equal(client.writable, false);
+    /** @type {Error | undefined} */
+    let callbackError, emittedError;
+    client.on("error", (error) => { emittedError = error; });
+    const bad = /** @type {string} */ (/** @type {unknown} */ (123));
+    assert.equal(client.write(bad, (error) => { callbackError = error; }), false);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(/** @type {NodeJS.ErrnoException | undefined} */ (callbackError)?.code, "ERR_STREAM_WRITE_AFTER_END");
+    assert.equal(emittedError, callbackError);
+    assert.deepEqual(writes, []);
+    const destroyed = socket().destroy();
+    assert.equal(destroyed.readable, false); assert.equal(destroyed.writable, false);
+    /** @type {Error | undefined} */
+    let destroyedError;
+    assert.equal(destroyed.write(bad, (error) => { destroyedError = error; }), false);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(/** @type {NodeJS.ErrnoException | undefined} */ (destroyedError)?.code, "ERR_STREAM_DESTROYED");
   });
 });

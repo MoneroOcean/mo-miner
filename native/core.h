@@ -75,6 +75,26 @@ inline bool is_hit_list_gpu_dev(const DEV dev) {
 }
 // Equihash solvers return proofs out-of-band instead of running a conventional hash loop.
 inline bool is_equihash_gpu_dev(const DEV dev) { return dev == DEV::ZCASH_EQUIHASH_GPU || dev == DEV::BEAMHASH3_GPU; }
+
+struct EquihashSpec {
+  const char* algo;
+  unsigned solution_size;
+  bool compact_size_prefix;
+};
+
+// Submission proof size and CompactSize framing for each supported Equihash algorithm.
+inline const EquihashSpec* equihash_spec(const std::string_view algo) {
+  static constexpr EquihashSpec table[] = {
+      {"equihash192_7", 400, true},
+      {"zhash", 100, true},
+      {"zelhash", 52, true},
+      {"beamhash3", 104, false},
+  };
+  for (const auto& entry : table) {
+    if (entry.algo == algo) return &entry;
+  }
+  return nullptr;
+}
 // GPU pow devices that allocate a single small input blob + small output (not a per-batch buffer).
 // Equihash also has an out-of-band proof buffer.
 inline bool is_small_blob_gpu_dev(const DEV dev) {
@@ -144,6 +164,21 @@ class Core : public AsyncWorker {
     return next;
   }
 
+  // Write the current single-blob start nonce and compute the following batch start.
+  template <typename UInt> UInt prepare_blob_batch(UInt first, bool big_endian) {
+    mom::job_boundary::store_nonce(nonce_address(), first, big_endian);
+    return next_nonce_after_batch(first, m_batch, 1, m_nonce_step, static_cast<UInt>(m_nicehash_mask));
+  }
+
+  // Write big-endian nonces first + i * m_nonce_step across all lanes and return the next start.
+  template <typename UInt> UInt prepare_lane_batch(UInt first) {
+    for (unsigned i = 0; i != m_batch; ++i)
+      mom::job_boundary::store_nonce(nonce_address(i), static_cast<UInt>(first + static_cast<UInt>(i) * m_nonce_step),
+                                     true);
+    return next_nonce_after_batch(first, m_batch, m_nonce_step, static_cast<uint64_t>(m_batch) * m_nonce_step,
+                                  static_cast<UInt>(m_nicehash_mask));
+  }
+
   static std::string bin2hex(const uint8_t* data, size_t size);
   void send_msg(const std::string& key, MessageValues values);
   void send_error(const std::string& str, bool device_failed = false);
@@ -161,6 +196,15 @@ class Core : public AsyncWorker {
   void free_memory(const bool layout_changed = true, const bool is_mem_size_changed = true,
                    const bool is_free_rx = true);
   void clear_fn(bool reset_hashrate = true);
+  struct ParsedJob;
+  static ParsedJob parse_and_validate_job(JobMode mode, const MessageValues& v);
+  bool same_job_shape(JobMode mode, const ParsedJob& job) const noexcept;
+  void clear_mining_state();
+  void apply_job_metadata(JobMode mode, const ParsedJob& job);
+  void setup_rx_resources(const ParsedJob& job, bool is_algo_changed);
+  void setup_job_buffers(const ParsedJob& job);
+  void start_rx_workers(const ParsedJob& job);
+  void init_job_nonces(const ParsedJob& job);
   void set_job(JobMode mode, const MessageValues& v, std::function<void(void)> fn_extra_setup);
   void replace_job(JobMode mode, const MessageValues& v, std::function<void(void)> fn_extra_setup = []() {});
   void get_algo_params(const MessageValues& v);

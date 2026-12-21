@@ -96,6 +96,16 @@ public:
   virtual void finish() noexcept = 0;
 };
 
+// Forward the current exception's text (or `fallback` for unknown exception types) to `report`;
+// call only from inside a catch handler.
+template <typename Report> inline void handle_worker_exception(const char* const fallback, Report&& report) {
+  try {
+    throw;
+  } catch (const std::string& error) { report(error.c_str()); } catch (const std::exception& error) {
+    report(error.what());
+  } catch (...) { report(fallback); }
+}
+
 // One message queue, compute thread and shutdown policy serve both Node development and native
 // releases. Only event delivery differs; algorithms and command processing stay in Core.
 class AsyncWorker {
@@ -120,15 +130,10 @@ class AsyncWorker {
       debug_async_worker("AsyncWorker Execute returned");
       m_accepting = false;
       terminal(WorkerEvent::Type::complete);
-    } catch (const std::string& error) {
-      m_accepting = false;
-      terminal(WorkerEvent::Type::error, error);
-    } catch (const std::exception& error) {
-      m_accepting = false;
-      terminal(WorkerEvent::Type::error, error.what());
     } catch (...) {
       m_accepting = false;
-      terminal(WorkerEvent::Type::error, "Compute worker exception");
+      handle_worker_exception("Compute worker exception",
+                              [&](const char* const message) { terminal(WorkerEvent::Type::error, message); });
     }
     m_stopped = true;
     m_events->finish();

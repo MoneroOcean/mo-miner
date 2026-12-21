@@ -9,6 +9,7 @@
 #include <string>
 #include <unistd.h>
 #include <utility>
+#include <vector>
 
 namespace { thread_local bool deniedLibrary = false; }
 
@@ -34,19 +35,31 @@ struct DriverFamily {
   bool numbered;
   DriverKind kind;
 };
-static const DriverFamily driverFamilies[] = {
-    {"libcuda", false, DriverKind::soname},          {"libnvidia-ptxjitcompiler", false, DriverKind::soname},
-    {"libnvidia-ml", false, DriverKind::soname},     {"libze_intel_gpu", false, DriverKind::soname},
-    {"libze_intel_gpu_legacy", true, DriverKind::soname}, {"libigdrcl", false, DriverKind::icd},
-    {"libigdrcl_legacy", true, DriverKind::icd},     {"libamdocl64", false, DriverKind::icd},
-    {"libnvidia-opencl", false, DriverKind::icd},    {"libRusticlOpenCL", false, DriverKind::icd},
-    {"librocdxg", false, DriverKind::wsl}};
+static const DriverFamily driverFamilies[] = {{"libcuda", false, DriverKind::soname},
+                                              {"libnvidia-ptxjitcompiler", false, DriverKind::soname},
+                                              {"libnvidia-ml", false, DriverKind::soname},
+                                              {"libze_intel_gpu", false, DriverKind::soname},
+                                              {"libze_intel_gpu_legacy", true, DriverKind::soname},
+                                              {"libigdrcl", false, DriverKind::icd},
+                                              {"libigdrcl_legacy", true, DriverKind::icd},
+                                              {"libamdocl64", false, DriverKind::icd},
+                                              {"libnvidia-opencl", false, DriverKind::icd},
+                                              {"libRusticlOpenCL", false, DriverKind::icd},
+                                              {"librocdxg", false, DriverKind::wsl}};
 
 // Where a driver is searched when the system loader does not find the requested name, in order. In "/opt/rocm-*/lib"
 // the star is a digit-dot version (newest first); a whole "*" component is any driver-store package directory.
-static const char* const driverRoots[] = {"/opt/rocm-wsl/lib", "/opt/rocm-host/lib", "/opt/rocm/lib", "/opt/rocm-*/lib",
-                                          "/usr/lib/wsl/lib", "/usr/lib/wsl/drivers/*", "/usr/local/nvidia/lib64",
-                                          "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"};
+static const char* const driverRoots[] = {"/opt/rocm-wsl/lib",
+                                          "/opt/rocm-host/lib",
+                                          "/opt/rocm/lib",
+                                          "/opt/rocm-*/lib",
+                                          "/usr/lib/wsl/lib",
+                                          "/usr/lib/wsl/drivers/*",
+                                          "/usr/local/nvidia/lib64",
+                                          "/usr/lib/x86_64-linux-gnu",
+                                          "/lib/x86_64-linux-gnu",
+                                          "/usr/lib64",
+                                          "/usr/lib"};
 
 // One to nine digits; returns the end, or null.
 static const char* digitRun(const char* p) {
@@ -93,34 +106,37 @@ static bool wslDxgRequested() {
   return dxg && std::strcmp(dxg, "1") == 0 && access("/dev/dxg", F_OK) == 0;
 }
 
-// Expand one root into its directories (a wildcard component listed newest first). The buffers stay small: dlopen
-// can run on a thread with a small stack, and every root expands to a short path.
-static constexpr int rootDirectoryMax = 16, rootDirectoryLength = 256;
-using RootDirectories = char[rootDirectoryMax][rootDirectoryLength];
-static int rootDirectories(const char* root, RootDirectories& out) {
+// Expand one root into its directories (a wildcard component listed newest first). Heap storage avoids
+// multi-KiB stack buffers in dlopen while keeping wildcard expansion bounded.
+static constexpr std::size_t rootDirectoryMax = 16, rootDirectoryLength = 256;
+static std::vector<std::string> rootDirectories(const char* root) {
+  std::vector<std::string> out;
   const char* const star = std::strchr(root, '*');
-  if (!star) return std::snprintf(out[0], rootDirectoryLength, "%s", root) < rootDirectoryLength ? 1 : 0;
+  if (!star) {
+    if (std::strlen(root) < rootDirectoryLength) out.emplace_back(root);
+    return out;
+  }
   const char* slash = star;
   while (slash > root && *slash != '/') --slash;
   const std::string parent(root, slash), prefix(slash + 1, star);
-  int count = 0;
   if (DIR* dir = opendir(parent.c_str())) {
     while (const dirent* entry = readdir(dir)) {
       const char* rest = entry->d_name;
-      if (count == rootDirectoryMax || entry->d_name[0] == '.' || std::strncmp(rest, prefix.c_str(), prefix.size()) != 0)
+      if (out.size() == rootDirectoryMax || entry->d_name[0] == '.' ||
+          std::strncmp(rest, prefix.c_str(), prefix.size()) != 0)
         continue;
       rest += prefix.size();
       // "rocm-*" names a version; a bare "*" any package directory (no further checks are needed for a single name).
       if (!prefix.empty() && !versionText(rest, false)) continue;
-      if (std::snprintf(out[count], rootDirectoryLength, "%s/%s%s", parent.c_str(), entry->d_name, star + 1) <
-          rootDirectoryLength)
-        ++count;
+      std::string expanded = parent + "/" + entry->d_name + (star + 1);
+      if (expanded.size() < rootDirectoryLength) out.push_back(std::move(expanded));
     }
     closedir(dir);
   }
-  for (int i = 1; i < count; ++i)  // newest first
-    for (int j = i; j > 0 && versionCompare(out[j], out[j - 1]) > 0; --j) std::swap(out[j], out[j - 1]);
-  return count;
+  for (std::size_t i = 1; i < out.size(); ++i) // newest first
+    for (std::size_t j = i; j > 0 && versionCompare(out[j].c_str(), out[j - 1].c_str()) > 0; --j)
+      std::swap(out[j], out[j - 1]);
+  return out;
 }
 
 // In one directory: the requested name itself, else the newest member of its family.
@@ -128,12 +144,13 @@ static bool driverInDirectory(const char* directory, const char* requested, cons
   if (std::snprintf(path, PATH_MAX, "%s/%s", directory, requested) < PATH_MAX && access(path, R_OK) == 0) return true;
   DIR* dir = opendir(directory);
   if (!dir) return false;
-  char best[NAME_MAX + 1] = "";
+  std::string best;
   while (const dirent* entry = readdir(dir))
-    if (driverFamily(entry->d_name) == family && (!best[0] || versionCompare(entry->d_name, best) > 0))
-      std::snprintf(best, sizeof(best), "%s", entry->d_name);
+    if (driverFamily(entry->d_name) == family && (best.empty() || versionCompare(entry->d_name, best.c_str()) > 0))
+      best = entry->d_name;
   closedir(dir);
-  return best[0] && std::snprintf(path, PATH_MAX, "%s/%s", directory, best) < PATH_MAX && access(path, R_OK) == 0;
+  return !best.empty() && std::snprintf(path, PATH_MAX, "%s/%s", directory, best.c_str()) < PATH_MAX &&
+         access(path, R_OK) == 0;
 }
 
 extern "C" void* __real_dlopen(const char* name, int flags);
@@ -149,14 +166,13 @@ static void* openDriver(const char* name, const DriverFamily* family, const int 
       return loaded;
     }
   }
-  char path[PATH_MAX];
+  std::vector<char> path(PATH_MAX);
   for (const char* root : driverRoots) {
-    RootDirectories directories;
-    for (int i = 0, count = rootDirectories(root, directories); i < count; ++i) {
-      if (!driverInDirectory(directories[i], name, family, path)) continue;
-      if (std::strcmp(std::strrchr(path, '/') + 1, name) != 0)
-        std::fprintf(stderr, "MoM: loaded driver %s (requested %s)\n", path, name);
-      return __real_dlopen(path, flags);
+    for (const std::string& directory : rootDirectories(root)) {
+      if (!driverInDirectory(directory.c_str(), name, family, path.data())) continue;
+      if (std::strcmp(std::strrchr(path.data(), '/') + 1, name) != 0)
+        std::fprintf(stderr, "MoM: loaded driver %s (requested %s)\n", path.data(), name);
+      return __real_dlopen(path.data(), flags);
     }
   }
   return nullptr;
@@ -181,11 +197,9 @@ static bool admittedPath(const char* name, const DriverKind kind) {
     return false;
   }
   if (kind != DriverKind::wsl) return false;
-  for (const char* root : driverRoots) {
-    RootDirectories directories;
-    for (int i = 0, count = rootDirectories(root, directories); i < count; ++i)
-      if (directory == directories[i]) return true;
-  }
+  for (const char* root : driverRoots)
+    for (const std::string& candidate : rootDirectories(root))
+      if (directory == candidate) return true;
   return false;
 }
 

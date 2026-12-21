@@ -89,13 +89,8 @@ void Core::advance_blob_nonce() {
     return;
   }
   const bool big_endian = mom::job_boundary::nonce_big_endian(m_algo_str, m_input_len);
-  if (m_nonce_bytes == 4) {
-    mom::job_boundary::store_nonce(nonce_address(), m_nonce32, big_endian);
-    m_nonce32 = next_nonce_after_batch(m_nonce32, m_batch, 1, m_nonce_step, static_cast<uint32_t>(m_nicehash_mask));
-  } else {
-    mom::job_boundary::store_nonce(nonce_address(), m_nonce64, big_endian);
-    m_nonce64 = next_nonce_after_batch(m_nonce64, m_batch, 1, m_nonce_step, m_nicehash_mask);
-  }
+  if (m_nonce_bytes == 4) m_nonce32 = prepare_blob_batch(m_nonce32, big_endian);
+  else m_nonce64 = prepare_blob_batch(m_nonce64, big_endian);
 }
 
 // Report the hits of a generic multi-lane batch (CPU, cn/gpu, C29) and lay out the next one:
@@ -116,11 +111,7 @@ template <typename UInt> void Core::finish_lane_batch(UInt& nonce, const int dev
     clear_fn();
     return;
   }
-  const UInt first_nonce = nonce;
-  for (unsigned i = 0; i != m_batch; ++i)
-    mom::job_boundary::store_nonce(nonce_address(i), first_nonce + i * m_nonce_step, true);
-  nonce = next_nonce_after_batch(first_nonce, m_batch, m_nonce_step, static_cast<uint64_t>(m_batch) * m_nonce_step,
-                                 static_cast<UInt>(m_nicehash_mask));
+  nonce = prepare_lane_batch(nonce);
 }
 
 // Run the compute loop on the worker thread: drain controller messages, then dispatch one batch of
@@ -389,12 +380,8 @@ void Core::Execute() try {
         // shares prefix each proof with its CompactSize (ZIP-301); Beam submits its 104-byte solution
         // as is, already filtered against the packed difficulty in m_target_bin.
         if (dev_sols > 0 && m_target) {
-          if (m_dev == DEV::BEAMHASH3_GPU) {
-            send_equihash_results(dev_nonce, 104, false);
-          } else {
-            const unsigned solution_size = m_algo_str == "equihash192_7" ? 400 : m_algo_str == "zhash" ? 100 : 52;
-            send_equihash_results(dev_nonce, solution_size, true);
-          }
+          if (const auto* const spec = equihash_spec(m_algo_str))
+            send_equihash_results(dev_nonce, spec->solution_size, spec->compact_size_prefix);
         }
         advance_blob_nonce();
         continue;
@@ -403,22 +390,20 @@ void Core::Execute() try {
         const uint64_t prev_nonce = m_nonce64;
         // Distinct winning seeds, and distinct winning tiles of one seed, are separate shares.
         for (int winner = 0; m_target && winner < dev_sols; ++winner) {
-          MessageValues values;
-          values["nonce"] = nonce_to_hex(dev_nonce, 8); // winning seed, for logging/traceability
           uint8_t jackpot[HASH_LEN];
           uint32_t adjustment_factor = 0;
           const char* const plain_proof = pearlhash_claim(static_cast<unsigned>(winner), jackpot, &adjustment_factor);
           if (!plain_proof) {
             send_error("PearlHash proof claim unavailable");
           } else {
-            values["plain_proof"] = plain_proof; // builds the proof for the captured tile (lazy)
-            values["jackpot"] = bin2hex(jackpot, HASH_LEN);
-            values["adjustment_factor"] = std::to_string(adjustment_factor);
-            values["pool_id"] = m_pool_id;
-            values["worker_id"] = m_worker_id;
-            values["job_id"] = m_job_id;
-            values["job_token"] = m_job_token;
-            send_msg("result", std::move(values));
+            send_msg("result", {{"nonce", nonce_to_hex(dev_nonce, 8)}, // winning seed, for logging/traceability
+                                {"plain_proof", plain_proof},          // builds the proof for the captured tile
+                                {"jackpot", bin2hex(jackpot, HASH_LEN)},
+                                {"adjustment_factor", std::to_string(adjustment_factor)},
+                                {"pool_id", m_pool_id},
+                                {"worker_id", m_worker_id},
+                                {"job_id", m_job_id},
+                                {"job_token", m_job_token}});
           }
         }
         // PearlHash kernels consume only the low 32 bits of the external seed. Advance in the

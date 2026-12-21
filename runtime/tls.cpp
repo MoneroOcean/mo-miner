@@ -6,7 +6,9 @@
 
 #include <cstdlib>
 #include <cstdio>
-#include <fstream>
+#ifdef _WIN32
+#include <uv.h>
+#endif
 #include "tls-roots.inc"
 
 namespace mom::runtime {
@@ -60,6 +62,72 @@ void addCertificates(SSL_CTX* context, const std::string& pem) {
   }
   // EOF is reported as PEM_R_NO_START_LINE. Never let that expected parse status poison I/O errors.
   ERR_clear_error();
+}
+
+// Read NODE_EXTRA_CA_CERTS with OS Unicode paths (WTF-8 via libuv on Windows, UTF-8 on POSIX).
+bool readExtraCaBundle(std::string& pem) {
+  constexpr size_t limit = 8 * 1024 * 1024;
+  auto appendChunk = [&](const char* block, size_t size) {
+    if (size > limit - pem.size()) { throw TlsError("ERR_TLS_INVALID_CA", "Extra CA bundle exceeds 8 MiB"); }
+    pem.append(block, size);
+  };
+#ifdef _WIN32
+  std::string path(256, '\0');
+  size_t size = path.size();
+  int status = uv_os_getenv("NODE_EXTRA_CA_CERTS", path.data(), &size);
+  if (status == UV_ENOBUFS) {
+    path.resize(size);
+    status = uv_os_getenv("NODE_EXTRA_CA_CERTS", path.data(), &size);
+  }
+  if (status == UV_ENOENT || status == UV_EINVAL) { return false; }
+  if (status || !size || !path[0]) {
+    if (status) { std::fputs("Warning: cannot read NODE_EXTRA_CA_CERTS\n", stderr); }
+    return false;
+  }
+  path.resize(size);
+  uv_fs_t openRequest{};
+  const int fd = uv_fs_open(nullptr, &openRequest, path.c_str(), UV_FS_O_RDONLY, 0, nullptr);
+  uv_fs_req_cleanup(&openRequest);
+  if (fd < 0) {
+    std::fputs("Warning: cannot read NODE_EXTRA_CA_CERTS\n", stderr);
+    return false;
+  }
+  struct DescriptorGuard {
+    int fd;
+    ~DescriptorGuard() {
+      uv_fs_t closeRequest{};
+      uv_fs_close(nullptr, &closeRequest, fd, nullptr);
+      uv_fs_req_cleanup(&closeRequest);
+    }
+  } guard{fd};
+  char block[8192];
+  for (;;) {
+    uv_buf_t buffer = uv_buf_init(block, sizeof(block));
+    uv_fs_t readRequest{};
+    const auto read = uv_fs_read(nullptr, &readRequest, fd, &buffer, 1, -1, nullptr);
+    uv_fs_req_cleanup(&readRequest);
+    if (read < 0) { throw TlsError("ERR_TLS_INVALID_CA", "Cannot read extra CA bundle"); }
+    if (!read) { break; }
+    appendChunk(block, static_cast<size_t>(read));
+  }
+  return true;
+#else
+  const char* const extra = std::getenv("NODE_EXTRA_CA_CERTS");
+  if (!extra || !*extra) { return false; }
+  std::FILE* const file = std::fopen(extra, "rb");
+  if (!file) {
+    std::fputs("Warning: cannot read NODE_EXTRA_CA_CERTS\n", stderr);
+    return false;
+  }
+  struct FileCloser {
+    void operator()(std::FILE* stream) const { std::fclose(stream); }
+  };
+  const std::unique_ptr<std::FILE, FileCloser> owned(file);
+  char block[8192];
+  while (const size_t chunk = std::fread(block, 1, sizeof(block), owned.get())) { appendChunk(block, chunk); }
+  if (std::ferror(owned.get())) { throw TlsError("ERR_TLS_INVALID_CA", "Cannot read extra CA bundle"); }
+  return true;
+#endif
 }
 
 // Match Node's PeerCertificate.fingerprint256 representation (uppercase, colon-separated SHA-256).
@@ -142,25 +210,8 @@ TlsSession::TlsSession(const std::string& hostname, const std::string& servernam
     addCertificates(context_.get(), *customCa);
   } else {
     addCertificates(context_.get(), kTlsRoots);
-    if (const char* extra = std::getenv("NODE_EXTRA_CA_CERTS"); extra && *extra) {
-      std::ifstream input(extra, std::ios::binary);
-      if (input) {
-        std::string pem;
-        char block[8192];
-        while (input) {
-          input.read(block, sizeof(block));
-          const auto size = static_cast<size_t>(input.gcount());
-          if (size > 8 * 1024 * 1024 - pem.size()) {
-            throw TlsError("ERR_TLS_INVALID_CA", "Extra CA bundle exceeds 8 MiB");
-          }
-          pem.append(block, size);
-        }
-        if (input.bad()) { throw TlsError("ERR_TLS_INVALID_CA", "Cannot read extra CA bundle"); }
-        addCertificates(context_.get(), pem);
-      } else {
-        std::fputs("Warning: cannot read NODE_EXTRA_CA_CERTS\n", stderr);
-      }
-    }
+    std::string extraPem;
+    if (readExtraCaBundle(extraPem)) { addCertificates(context_.get(), extraPem); }
   }
   ssl_.reset(SSL_new(context_.get()));
   if (!ssl_) { throw std::bad_alloc(); }

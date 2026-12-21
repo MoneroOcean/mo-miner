@@ -12,15 +12,13 @@
 #include <type_traits>
 
 namespace mom::runtime {
-template <class Signature> struct WindowsCudaCall;
+struct WindowsCudaPolicy {
+  template <class Result> static constexpr SystemDriver driver() {
+    return std::is_same_v<Result, CUresult> ? SystemDriver::cuda : SystemDriver::nvml;
+  }
 
-// Like WindowsHipCall, a generated import pointer retains the compiler's ABI without parsing
-// an AST or restating parameter lists. Missing drivers/exports never claim successful compute.
-template <class Result, class... Args> struct WindowsCudaCall<Result (*)(Args...)> {
-  template <const char* Name> static Result call(Args... args) {
-    constexpr auto driver = std::is_same_v<Result, CUresult> ? SystemDriver::cuda : SystemDriver::nvml;
-    static const auto function = systemDriverSymbol<driver, Result (*)(Args...)>(Name);
-    if (function) return function(args...);
+  template <class Result, const char* Name, class... Args> static Result fallback(Args... args) {
+    ((void)args, ...);
     if constexpr (std::is_same_v<Result, CUresult>) {
       if constexpr (std::string_view(Name) == "cuGetErrorName" || std::string_view(Name) == "cuGetErrorString") {
         static_assert(sizeof...(Args) == 2);
@@ -34,4 +32,8 @@ template <class Result, class... Args> struct WindowsCudaCall<Result (*)(Args...
       static_assert(std::is_same_v<Result, CUresult>, "Review the missing-driver fallback for this NVIDIA result type");
   }
 };
+
+// Like WindowsHipCall, a generated import pointer retains the compiler's ABI without parsing
+// an AST or restating parameter lists. Missing drivers/exports never claim successful compute.
+template <class Signature> using WindowsCudaCall = WindowsDriverCall<WindowsCudaPolicy, Signature>;
 } // namespace mom::runtime
