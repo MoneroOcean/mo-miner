@@ -1,9 +1,16 @@
-// Runtime-compiled gfx12 WalaHash (included by amd-wmma.inc), one kernel: BLAKE3 -> SHA3-256 -> WMMA HeavyHash mix ->
-// BLAKE3 -> target test.
+// Runtime-compiled gfx12 and gfx11 WalaHash (included by amd-hash.inc), one kernel: BLAKE3 -> SHA3-256 -> WMMA
+// HeavyHash mix -> BLAKE3 -> target test. WALAHASH_GFX11, defined by the host for gfx11, selects that WMMA operand
+// layout; the rest is common.
 R"===HIP(
+#ifndef WALAHASH_GFX11
+#define WALAHASH_GFX11 0
+#endif
 typedef unsigned u32;
 typedef unsigned long long u64;
 typedef int v2i __attribute__((ext_vector_type(2)));
+#if WALAHASH_GFX11
+typedef int v4i __attribute__((ext_vector_type(4)));
+#endif
 typedef int v8i __attribute__((ext_vector_type(8)));
 #define DEV __device__ __forceinline__
 
@@ -155,14 +162,24 @@ DEV u32 fold_pair(int even, int odd) {
 }
 DEV u32 swap_halves(u32 x) { return __builtin_amdgcn_permlanex16(0u, x, 0x76543210u, 0xfedcba98u, false, false); }
 
-// Lane l of a wave hashes nonce first + 32 * wave + l. The two 16-lane halves form the two WMMA column tiles; the K
-// order of each 16-nibble step is permuted so that lane half h feeds hash words 4h..4h+3 and the matrix rows are
-// permuted so that lane half h gets back result rows 32h..32h+31 = those same words. Every lane runs to the end:
-// a per-lane exit would be hoisted above the WMMA and the lane exchanges, which need all 32 lanes, so padding
-// nonces past the batch are hashed too and the host drops their hits.
-extern "C" __global__ void walahash_hip(const signed char* A, const WalaJob job, const u32* target, u32* hit_count,
-                                        u64* hit_nonce, u32* hit_hash, u64 first, unsigned padded,
-                                        unsigned max_hits, int is_test) {
+// Lane l of a wave hashes nonce first + 32 * wave + l. The two 16-lane halves form the two WMMA column tiles, and the
+// matrix rows are permuted so that lane half h gets back result rows 32h..32h+31 = hash words 4h..4h+3 of a tile's
+// nonce. gfx12 WMMA takes eight K bytes per lane: the K order of each 16-nibble step is permuted so that lane half h
+// feeds those same words. gfx11 WMMA takes a row's or a column's 16 K bytes in one lane, the same in both halves, and
+// returns row 2e + h of a 16-row tile in element e: its lanes hold all eight hash words of both tiles' nonces (K step
+// t = words 2t and 2t + 1) and whole matrix rows. Every lane runs to the end: a per-lane exit would be hoisted above
+// the WMMA and the lane exchanges, which need all 32 lanes, so padding nonces past the batch are hashed too and the
+// host drops their hits.
+#if WALAHASH_GFX11
+// The host launches 256 threads. Without this bound the gfx11 parts with 1,024 VGPRs per SIMD (Navi 33, the APUs)
+// compile for 1,024-thread groups, 128 VGPRs, and spill.
+#define WALAHASH_BOUNDS __launch_bounds__(256)
+#else
+#define WALAHASH_BOUNDS
+#endif
+extern "C" __global__ WALAHASH_BOUNDS void walahash_hip(const signed char* A, const WalaJob job, const u32* target,
+                                                        u32* hit_count, u64* hit_nonce, u32* hit_hash, u64 first,
+                                                        unsigned padded, unsigned max_hits, int is_test) {
   const unsigned lane = threadIdx.x & 31, h = lane >> 4, rc = lane & 15;
   const unsigned wave = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
   if (wave >= padded / 32) return;
@@ -173,15 +190,41 @@ extern "C" __global__ void walahash_hip(const signed char* A, const WalaJob job,
     b3_block(pow, job.cv, m, 16, 10);
   }
   sha3_32(pow);
+#if WALAHASH_GFX11
+  // kw[j][q]: hash word q of the tile-j nonce 16j + rc, in both lane halves.
+  u32 kw[2][8];
+  #pragma unroll
+  for (int q = 0; q < 8; ++q) {
+    const u32 mine = pow[q], other = swap_halves(mine);
+    kw[0][q] = h ? other : mine;
+    kw[1][q] = h ? mine : other;
+  }
+#endif
   // words[j][q]: hash word 4h + q of the tile-j nonce 16j + rc; tile h is this lane's own nonce.
   u32 words[2][4];
   #pragma unroll
   for (int q = 0; q < 4; ++q) {
+#if WALAHASH_GFX11
+    words[0][q] = h ? kw[0][4 + q] : kw[0][q];
+    words[1][q] = h ? kw[1][4 + q] : kw[1][q];
+#else
     const u32 mine = h ? pow[4 + q] : pow[q], other = swap_halves(h ? pow[q] : pow[4 + q]);
     words[0][q] = h ? other : mine;
     words[1][q] = h ? mine : other;
+#endif
   }
   const int* aw = (const int*)A;
+#if WALAHASH_GFX11
+  // Lane rc feeds row 32 * (rc % 2) + 8i + rc / 2 of row tile i, so element e of half h is row 32h + 8i + e.
+  v4i a[4][4];
+  #pragma unroll
+  for (unsigned i = 0; i < 4; ++i)
+    #pragma unroll
+    for (unsigned t = 0; t < 4; ++t) {
+      const unsigned row = 32 * (rc & 1) + 8 * i + (rc >> 1), word = row * 16 + 4 * t;
+      a[i][t] = {aw[word], aw[word + 1], aw[word + 2], aw[word + 3]};
+    }
+#else
   v2i a[4][4];
   #pragma unroll
   for (unsigned i = 0; i < 4; ++i)
@@ -190,16 +233,25 @@ extern "C" __global__ void walahash_hip(const signed char* A, const WalaJob job,
       const unsigned row = 32 * (rc >> 3) + 8 * i + (rc & 7), word = row * 16 + 2 * (4 * h + t);
       a[i][t] = {aw[word], aw[word + 1]};
     }
+#endif
   u32 mixed[2][4];
   #pragma unroll
   for (unsigned j = 0; j < 2; ++j) {
     v8i acc[4] = {};
     #pragma unroll
     for (unsigned t = 0; t < 4; ++t) {
+#if WALAHASH_GFX11
+      const v2i lo = nibble_operand(kw[j][2 * t]), hi = nibble_operand(kw[j][2 * t + 1]);
+      const v4i b = {lo[0], lo[1], hi[0], hi[1]};
+      #pragma unroll
+      for (unsigned i = 0; i < 4; ++i)
+        acc[i] = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a[i][t], true, b, acc[i], false);
+#else
       const v2i b = nibble_operand(words[j][t]);
       #pragma unroll
       for (unsigned i = 0; i < 4; ++i)
         acc[i] = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(true, a[i][t], true, b, acc[i], false);
+#endif
     }
     #pragma unroll
     for (unsigned i = 0; i < 4; ++i) {

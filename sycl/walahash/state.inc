@@ -7,13 +7,51 @@ public:
   uint8_t matrix_seed[32]{};
   UsmPtr<PowHits<>> result;
   bool matrix_ready = false;
-#ifdef MOM_SYCL_HAS_CUDA
+#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   const int cuda_sm = mom::nvidia::compute_capability(device);
 #endif
   std::mutex mutex;
 #ifdef MOM_SYCL_HAS_HIP
   WalaHashAmdHash amd_hash;
   WalaHashAmdWmma amd_wmma;
+  int amd_fold = -1; // the fused HIP kernel's theta fold (walahash_amd_fold), queried once
+  int amd_packed = -1; // the fused HIP kernel's packed form (walahash_amd_packed), queried once
+
+  // mom::amd::prefers_walahash_amd_packed for this device, MOM_WALAHASH_AMD_PACKED=0 or 1 overriding it.
+  bool walahash_amd_packed() {
+    if (amd_packed < 0) {
+      bool packed = false;
+#if defined(MOM_SYCL_ADAPTIVECPP)
+      try {
+        std::string architecture;
+        packed = mom_is_hip(device) && mom::hip_queue_architecture(queue, architecture, nullptr) &&
+                 mom::amd::prefers_walahash_amd_packed(architecture);
+      } catch (...) {
+        // Optional performance information must not make an otherwise usable device fail.
+      }
+#endif
+      amd_packed = mom_env_flag("MOM_WALAHASH_AMD_PACKED").value_or(packed) ? 1 : 0;
+    }
+    return amd_packed != 0;
+  }
+
+  // mom::amd::prefers_walahash_theta_fold for this device, MOM_WALAHASH_AMD_FOLD=0 or 1 overriding it.
+  bool walahash_amd_fold() {
+    if (amd_fold < 0) {
+      bool fold = false;
+#if defined(MOM_SYCL_ADAPTIVECPP)
+      try {
+        std::string architecture;
+        fold = mom_is_hip(device) && mom::hip_queue_architecture(queue, architecture, nullptr) &&
+               mom::amd::prefers_walahash_theta_fold(architecture);
+      } catch (...) {
+        // Optional performance information must not make an otherwise usable device fail.
+      }
+#endif
+      amd_fold = mom_env_flag("MOM_WALAHASH_AMD_FOLD").value_or(fold) ? 1 : 0;
+    }
+    return amd_fold != 0;
+  }
 #endif
 #if defined(WALAHASH_ESIMD) || defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA) || \
     defined(MOM_SYCL_HAS_HIP)

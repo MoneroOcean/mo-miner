@@ -1,37 +1,37 @@
 namespace {
 
 struct WalaHashAmdHash {
-  hipModule_t module = nullptr;
-  hipFunction_t kernel = nullptr;
-  hipDevice_t device = -1;
+  mom::HipModule module;
   bool checked = false;
 
-  // Compile the gfx12 whole-hash kernel (hip-hash.inc) in the owning SYCL context. gfx11 keeps the prehash, the
-  // WMMA mix of amd-wmma.inc and the finalize; HIP GPUs without int8 WMMA keep the fixed-hash fused SYCL kernel.
+  // Compile the whole-hash kernel (hip-hash.inc) for gfx12 or gfx11 int8 WMMA in the owning SYCL context. Without it
+  // these GPUs keep the prehash, the WMMA mix of amd-wmma.inc and the finalize; HIP GPUs without int8 WMMA keep the
+  // fixed-hash fused SYCL kernel.
   bool ensure(sycl::queue& queue) {
     if (!mom_is_hip(queue.get_device())) return false;
-    if (checked) return kernel != nullptr;
+    if (checked) return static_cast<bool>(module);
+    hipDevice_t device = -1;
     mom::hip_queue_device(queue, device);
+    module.set_device(device);
     checked = true;
-    if (hipSetDevice(device) != hipSuccess) return false;
+    if (!module.activate()) return false;
     hipDeviceProp_t properties{};
     mom::HiprtcApi& rtc = mom::HiprtcApi::instance();
-    if (hipGetDeviceProperties(&properties, device) != hipSuccess ||
-        !mom::amd::has_gfx12_int8_wmma(properties.gcnArchName) || !rtc.available())
-      return false;
-    const std::string source(
+    if (hipGetDeviceProperties(&properties, device) != hipSuccess || !rtc.available()) return false;
+    const bool gfx11 = mom::amd::has_gfx11_int8_wmma(properties.gcnArchName);
+    if (!gfx11 && !mom::amd::has_gfx12_int8_wmma(properties.gcnArchName)) return false;
+    // gfx12 compiles the text as it is; gfx11 selects its operand layout.
+    const std::string source = std::string(gfx11 ? "#define WALAHASH_GFX11 1\n" : "") +
 #include "hip-hash.inc"
-    );
+        ;
     const auto code =
         mom::compileHipKernel(rtc, source.c_str(), "walahash-hip.hip", properties.gcnArchName, "WalaHash");
-    return !code.empty() && hipModuleLoadData(&module, code.data()) == hipSuccess &&
-           hipModuleGetFunction(&kernel, module, "walahash_hip") == hipSuccess;
+    return !code.empty() && module.load(code.data(), "walahash_hip");
   }
 
   // Hash the padded 32-nonce waves starting at `first`; padding nonces may report hits too (the host drops them).
   bool launch(const int8_t* a, const Blake3Cv& cv, const uint8_t* input, const uint8_t* target, PowHits<>* hits,
               const uint64_t first, const unsigned padded, const bool is_test, hipStream_t stream) {
-    if (hipSetDevice(device) != hipSuccess) return false;
     struct {
       uint32_t cv[8], tail[2];
     } job;
@@ -49,12 +49,7 @@ struct WalaHashAmdHash {
     void* args[] = {&aa, &job, &tt, &cc, &nn, &ww, &f, &p, &mx, &test};
     constexpr unsigned threads = 256;
     const unsigned blocks = (padded + threads - 1) / threads;
-    return hipModuleLaunchKernel(kernel, blocks, 1, 1, threads, 1, 1, 0, stream, args, nullptr) == hipSuccess;
-  }
-
-  ~WalaHashAmdHash() {
-    if (device >= 0) (void)hipSetDevice(device);
-    if (module) (void)hipModuleUnload(module);
+    return module.launch(blocks, threads, stream, args);
   }
 };
 
@@ -72,7 +67,7 @@ static sycl::event walahash_amd_search(sycl::queue& queue, WalaHashAmdHash& hip,
   queue.AdaptiveCpp_enqueue_custom_operation([=, &hip](sycl::interop_handle& handle) {
     if (!hip.launch(matrix, cv, input, target, hits, first, padded, is_test,
                     handle.get_native_queue<sycl::backend::hip>()))
-      throw std::string("WalaHash gfx12 kernel launch failed");
+      throw std::string("WalaHash HIP kernel launch failed");
   });
   return queue.single_task<WalaHashAmdDone>([] {});
 }

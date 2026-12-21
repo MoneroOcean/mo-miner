@@ -111,9 +111,9 @@ means the reference was measured on that OS only. `-` means not measured, and `U
 |                         | A770    | 959.49 KH/s (98%)   | -                   | SRBMiner                       |
 |                         | 5060 Ti | 908.06 KH/s (98%)   | 873.84 KH/s (94%)   | TBMiner                        |
 |                         | 9060 XT | 293.48 KH/s (101%)  | 292.17 KH/s (100%)  | TBMiner                        |
-| `walahash` / WALA       | B580    | 634.61 MH/s (175%)  | 577.89 MH/s (142%)  | SRBMiner                       |
-|                         | A770    | 762.52 MH/s (118%)  | -                   | SRBMiner                       |
-|                         | 5060 Ti | 987.48 MH/s (96%)   | 979.35 MH/s (96%)   | SRBMiner                       |
+| `walahash` / WALA       | B580    | 630.42 MH/s (174%)  | 575.96 MH/s (142%)  | SRBMiner                       |
+|                         | A770    | 760.49 MH/s (118%)  | -                   | SRBMiner                       |
+|                         | 5060 Ti | 1.07 GH/s (103%)    | 979.35 MH/s (96%)   | SRBMiner                       |
 |                         | 9060 XT | 769.41 MH/s (99%)   | 744.02 MH/s (95%)   | SRBMiner                       |
 | `etchash` / ETC / MO    | B580    | 27.56 MH/s (130%)   | 27.55 MH/s (130%)   | lolMiner                       |
 |                         | A770    | 29.67 MH/s (111%)   | -                   | Nanominer                      |

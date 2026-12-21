@@ -157,16 +157,13 @@ in the last column.
 |                         | 2080 Ti    | 608.63 KH/s         | pending                           |
 |                         | 3060       | 773.50 KH/s         | pending                           |
 |                         | 4060 Ti    | 543.27 KH/s         | pending                           |
-| `walahash` / WALA       | W6800      | 609.59 MH/s         | pending                           |
-|                         | 7800 XT    | 917.56 MH/s (90%)   | SRBMiner                          |
-|                         | 7900 XT    | 1.36 GH/s (95%)     | SRBMiner                          |
-|                         | 9070 XT    | 1.40 GH/s (98%)     | SRBMiner                          |
-|                         | 1080 Ti    | 369.62 MH/s         | pending                           |
-|                         | V100       | 1.04 GH/s           | pending                           |
-|                         | 2060 SUPER | 584.31 MH/s         | pending                           |
-|                         | 2080 Ti    | 1.11 GH/s           | pending                           |
-|                         | 3060       | 561.78 MH/s         | pending                           |
-|                         | 4060 Ti    | 964.54 MH/s         | pending                           |
+| `walahash` / WALA       | W6800      | 1.14 GH/s (103%)    | SRBMiner                          |
+|                         | 7800 XT    | 1.02 GH/s (105%)    | SRBMiner                          |
+|                         | 1080 Ti    | 750.48 MH/s (100%)  | SRBMiner                          |
+|                         | V100       | 1.16 GH/s (106%)    | SRBMiner                          |
+|                         | 2060 SUPER | 576.68 MH/s (101%)  | SRBMiner                          |
+|                         | 3060       | 515.84 MH/s (100%)  | SRBMiner                          |
+|                         | 4060 Ti    | 990.84 MH/s (99%)   | SRBMiner                          |
 | `etchash` / ETC / MO    | W6800      | 50.20 MH/s (98%)    | lolMiner; cost over benefit       |
 |                         | 7800 XT    | 62.74 MH/s (98%)    | lolMiner; cost over benefit       |
 |                         | 1080 Ti    | 32.25 MH/s (103%)   | BZMiner                           |

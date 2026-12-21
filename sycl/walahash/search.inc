@@ -22,8 +22,29 @@ constexpr unsigned WalaMmaRow = 20;
 // Mma (NVIDIA SM 8.0+): each warp multiplies its 32 nonces' nibble vectors as one 64x64 by 64x32 int8 product on the
 // tensor cores instead of 1024 DP4A and 1024 matrix loads per nonce, with the matrix held as A fragments in 32 registers
 // per lane. RTX 5060 Ti: 22.5% fewer instructions per launch, 883 -> 987 MH/s, below the 150 W cap.
-template <bool Native, bool FixedHashes, bool SplitKeccak = false, bool Mma = false>
-static sycl::event search(State& s, uint64_t first, unsigned count, bool is_test, const unsigned work_group) {
+// SharedMatrix (AdaptiveCpp CUDA, mom::nvidia::walahash_shared_matrix): each work-group first copies the matrix to
+// shared memory, and the DP4A product reads it there as 16-byte rows of four words.
+// Keccak folds theta into three-input XORs (sha3f, keccak_round) on the AdaptiveCpp CUDA worker's 64-bit Keccak
+// (WalaFoldTheta: 198 -> 186 instructions per round at SM 6.1, 7.0 and 7.5) and on the split Keccak beside the tensor
+// cores (Mma, SM 12.0 on Linux: 192 -> 183); ptxas does not fold it by itself. SharedMatrix and the SM 12.0 split route
+// also build the vector from the hash words, and SharedMatrix keeps the mixed hash in registers (the DP4A product
+// below). Production A/B, rates to three digits above 1 GH/s: GTX 1080 Ti at its stock 250 W, both levers, 708.5 ->
+// 750.6 and 706.1 -> 751.3 MH/s (+5.9%, +6.4%; the fold alone +3.8% and +4.1%); Tesla V100 at its stock 300 W, both
+// levers, 1.0725 -> 1.170 and 1.070 -> 1.160 GH/s (+9.1%, +8.4%); RTX 2060 SUPER at its stock 175 W, the fold alone on
+// the global-matrix route, 558.1 -> 576.8 and 558.4 -> 576.6 MH/s (+3.3%, +3.3%); RTX 5060 Ti (Linux), fold and vector,
+// 1.03 -> 1.06 GH/s in all eight legs (+2.9%). The DPC++ 64-bit Keccak (SM 8.x, and SM 12.0 on Windows) and HIP's split
+// Keccak were not measured and keep the plain form.
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+constexpr bool WalaFoldTheta = true;
+#else
+constexpr bool WalaFoldTheta = false;
+#endif
+// AmdPacked (HIP, mom::amd::prefers_walahash_amd_packed): ordinary-halves Keccak with a plain chi and the product of the
+// hash words against the nibble-packed matrix of walahash_pack_matrix (v_dot8_u32_u4, eight dots per matrix load).
+template <bool Native, bool FixedHashes, bool SplitKeccak = false, bool Mma = false, bool SharedMatrix = false,
+          bool AmdPacked = false>
+static sycl::event search(State& s, uint64_t first, unsigned count, bool is_test, const unsigned work_group,
+                          const bool amd_fold = false) {
   const size_t global = mom_round_up_size(count, work_group);
   const uint8_t* matrix = s.matrix;
   const uint8_t* input = s.input;
@@ -36,7 +57,10 @@ static sycl::event search(State& s, uint64_t first, unsigned count, bool is_test
 #if defined(MOM_SYCL_HAS_CUDA)
     sycl::local_accessor<uint32_t, 1> stage(sycl::range<1>(Mma ? work_group * WalaMmaRow : 1), h);
 #endif
-    h.parallel_for<SearchKernel<Native, FixedHashes, SplitKeccak, Mma>>(
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    sycl::local_accessor<sycl::vec<uint32_t, 4>, 1> shared_matrix(sycl::range<1>(SharedMatrix ? 256 : 1), h);
+#endif
+    h.parallel_for<SearchKernel<Native, FixedHashes, SplitKeccak, Mma, SharedMatrix, AmdPacked>>(
         sycl::nd_range<1>(global, work_group),
 #ifdef MOM_SYCL_HAS_CUDA
         [=](sycl::nd_item<1> it) [[sycl::work_group_size_hint(128)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
@@ -44,6 +68,14 @@ static sycl::event search(State& s, uint64_t first, unsigned count, bool is_test
         [=](sycl::nd_item<1> it) MOM_SYCL_KERNEL_ARGS_RESTRICT {
 #endif
       const unsigned gid = it.get_global_id(0);
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+      // Every work-item, padding included, copies its share before the barrier.
+      if constexpr (SharedMatrix) {
+        const auto* const rows = reinterpret_cast<const sycl::vec<uint32_t, 4>*>(matrix);
+        for (unsigned q = it.get_local_id(0); q < 256; q += work_group) shared_matrix[q] = rows[q];
+        sycl::group_barrier(it.get_group());
+      }
+#endif
       // The warp-wide MMA needs every lane, so the padding lanes of the last group compute too and report nothing.
       if (!Mma && gid >= count) return;
       const uint64_t nonce = first + gid;
@@ -52,8 +84,15 @@ static sycl::event search(State& s, uint64_t first, unsigned count, bool is_test
 #if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA) || defined(MOM_SYCL_HAS_HIP)
       if constexpr (FixedHashes) {
         b3_80_from_cv(pow_words, prehash_cv, input + 64, nonce);
-        if constexpr (SplitKeccak) sha3_words(pow_words);
-        else sha3_words64(pow_words);
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+        if constexpr (AmdPacked) sha3_words_halves(pow_words);
+        else
+#endif
+        if constexpr (SplitKeccak) {
+          // HIP: theta folded into v_xor3_b32 on the JIT targets that measured it (walahash_xor3, amd_fold).
+          if (amd_fold) sha3_words<true>(pow_words);
+          else sha3_words<Mma>(pow_words);
+        } else sha3_words64<WalaFoldTheta>(pow_words);
       } else
 #endif
       {
@@ -63,7 +102,11 @@ static sycl::event search(State& s, uint64_t first, unsigned count, bool is_test
         blake3_dev(pow, 32, pre, 80);
         sha3_256(pow, pow);
       }
-      uint32_t vec[16];
+      [[maybe_unused]] uint32_t vec[16];
+      if constexpr (AmdPacked) {
+        // The packed product reads the hash words themselves.
+      } else if constexpr (FixedHashes && (SharedMatrix || (SplitKeccak && Mma))) walahash_vector(pow_words, vec);
+      else
 #pragma unroll
       for (unsigned k = 0; k < 16; ++k) {
         const unsigned j = 4 * k;
@@ -128,6 +171,68 @@ static sycl::event search(State& s, uint64_t first, unsigned count, bool is_test
                                   (lo >> 24 & 0x0fu) << 8 | (hi << 20 & 0xf00000u) | (hi >> 8 & 0x0fu) << 16 |
                                   ((hi >> 16) << 28 & 0xf0000000u) | (hi >> 24 & 0x0fu) << 24;
           mixed_words[w] = pow_words[w] ^ packed;
+        }
+      } else
+#endif
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+      // The shared-matrix product keeps the mixed hash in registers: with all 16 row groups unrolled, each pair of
+      // nibbles lands in its word directly (no byte array, no stack frame). Rows are read four words per load, in the
+      // same summation order as below. The global-matrix route lost about 10% with this form (RTX 2060 SUPER).
+      if constexpr (SharedMatrix && FixedHashes) {
+#pragma unroll
+        for (unsigned i = 0; i < 64; i += 4) {
+          int32_t acc[4]{};
+#pragma unroll
+          for (unsigned q = 0; q < 4; ++q)
+#pragma unroll
+            for (unsigned r = 0; r < 4; ++r) {
+              const sycl::vec<uint32_t, 4> m = shared_matrix[(i + r) * 4 + q];
+              acc[r] = dot4<Native>(m.x(), vec[4 * q], acc[r]);
+              acc[r] = dot4<Native>(m.y(), vec[4 * q + 1], acc[r]);
+              acc[r] = dot4<Native>(m.z(), vec[4 * q + 2], acc[r]);
+              acc[r] = dot4<Native>(m.w(), vec[4 * q + 3], acc[r]);
+            }
+          const uint32_t pair = walahash_nibble_byte(acc[0], acc[1]) | walahash_nibble_byte(acc[2], acc[3]) << 8;
+          if (i & 4) mixed_words[i / 8] |= pair << 16;
+          else mixed_words[i / 8] = pair;
+        }
+#pragma unroll
+        for (unsigned w = 0; w < 8; ++w) mixed_words[w] ^= pow_words[w];
+      } else
+#endif
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+      // The same product on v_dot8_u32_u4 where the target has it (walahash_dot8_target). Field 2b of an operand takes
+      // byte b of word 2j and field 2b + 1 byte b of word 2j + 1 (every entry is below 16), alike for the matrix and
+      // the vector, so the sums are the DP4A sums. W6800 harness of this kernel: 635 -> 1056 MH/s, digests identical.
+      if constexpr (AmdPacked) {
+        // Word k of the hash holds vector elements 8k..8k+7 in nibble fields 2b + 1 (byte b's high nibble, element
+        // 8k + 2b) and 2b (low nibble), which walahash_pack_matrix gives the matrix words, so pow_words feed the dots.
+        for (unsigned i = 0; i < 8; ++i) {
+          uint32_t acc[8]{};
+#pragma unroll
+          for (unsigned k = 0; k < 8; ++k)
+#pragma unroll
+            for (unsigned j = 0; j < 8; ++j) acc[j] = walahash_dot8(m4[(i * 8 + j) * 8 + k], pow_words[k], acc[j]);
+          // Rows 8i + 2n and 8i + 2n + 1 are byte n of mixed word i.
+          mixed_words[i] =
+              pow_words[i] ^ walahash_pack_bytes(walahash_fold_pair(acc[0], acc[1]), walahash_fold_pair(acc[2], acc[3]),
+                                                 walahash_fold_pair(acc[4], acc[5]), walahash_fold_pair(acc[6], acc[7]));
+        }
+      } else if (FixedHashes && walahash_dot8_target()) {
+        uint32_t vec8[8];
+#pragma unroll
+        for (unsigned j = 0; j < 8; ++j) vec8[j] = vec[2 * j] | vec[2 * j + 1] << 4;
+        for (unsigned i = 0; i < 64; i += 4) {
+          uint32_t acc[4]{};
+#pragma unroll
+          for (unsigned j = 0; j < 8; ++j)
+#pragma unroll
+            for (unsigned r = 0; r < 4; ++r)
+              acc[r] = walahash_dot8(m4[(i + r) * 16 + 2 * j] | m4[(i + r) * 16 + 2 * j + 1] << 4, vec8[j], acc[r]);
+          uint8_t nibble[4];
+          for (unsigned r = 0; r < 4; ++r) nibble[r] = (acc[r] & 15) ^ ((acc[r] >> 4) & 15) ^ ((acc[r] >> 8) & 15);
+          mixed[i / 2] = pow[i / 2] ^ static_cast<uint8_t>(nibble[0] << 4 | nibble[1]);
+          mixed[i / 2 + 1] = pow[i / 2 + 1] ^ static_cast<uint8_t>(nibble[2] << 4 | nibble[3]);
         }
       } else
 #endif

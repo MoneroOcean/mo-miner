@@ -63,13 +63,42 @@ static void check(const uint8_t input[80], uint64_t nonce, const uint8_t matrix[
   for (unsigned i = 0; i < 8; ++i) store32_le_dev(fixed + 4 * i, words[i]);
   assert(std::memcmp(generic, fixed, 32) == 0);
   sha3_256(generic, generic);
+  uint32_t folded[8], split[8], split_folded[8];
+  std::memcpy(folded, words, sizeof(folded));
+  std::memcpy(split, words, sizeof(split));
+  std::memcpy(split_folded, words, sizeof(split_folded));
   sha3_words64(words);
+  sha3_words64<true>(folded);
+  sha3_words(split);
+  sha3_words<true>(split_folded);
+  assert(std::memcmp(words, folded, sizeof(folded)) == 0);
+  assert(std::memcmp(words, split, sizeof(split)) == 0);
+  assert(std::memcmp(words, split_folded, sizeof(split_folded)) == 0);
   for (unsigned i = 0; i < 8; ++i) store32_le_dev(fixed + 4 * i, words[i]);
   assert(std::memcmp(generic, fixed, 32) == 0);
+  // The vector built from the words and the register-packed mix (shared-matrix route) equal the byte-wise forms.
+  uint32_t vec[16], word_vec[16];
+  for (unsigned k = 0; k < 16; ++k)
+    vec[k] = static_cast<uint32_t>(fixed[2 * k] >> 4) | static_cast<uint32_t>(fixed[2 * k] & 15) << 8 |
+             static_cast<uint32_t>(fixed[2 * k + 1] >> 4) << 16 | static_cast<uint32_t>(fixed[2 * k + 1] & 15) << 24;
+  walahash_vector(words, word_vec);
+  assert(std::memcmp(vec, word_vec, sizeof(vec)) == 0);
+  uint32_t packed_mix[8];
+  for (unsigned i = 0; i < 64; i += 4) {
+    int32_t acc[4]{};
+    for (unsigned r = 0; r < 4; ++r)
+      for (unsigned k = 0; k < 16; ++k)
+        acc[r] = dot4<true>(load32_le_dev(matrix + (i + r) * 64 + k * 4), word_vec[k], acc[r]);
+    const uint32_t pair = walahash_nibble_byte(acc[0], acc[1]) | walahash_nibble_byte(acc[2], acc[3]) << 8;
+    if (i & 4) packed_mix[i / 8] |= pair << 16;
+    else packed_mix[i / 8] = pair;
+  }
+  for (unsigned w = 0; w < 8; ++w) packed_mix[w] ^= words[w];
   uint8_t generic_mix[32], fixed_mix[32];
   mix<false>(generic_mix, generic, matrix);
   mix<true>(fixed_mix, fixed, matrix);
   assert(std::memcmp(generic_mix, fixed_mix, 32) == 0);
+  for (unsigned w = 0; w < 8; ++w) assert(load32_le_dev(fixed_mix + 4 * w) == packed_mix[w]);
   blake3_dev(generic, 32, generic_mix, 32);
   for (unsigned i = 0; i < 8; ++i) words[i] = load32_le_dev(fixed_mix + 4 * i);
   b3_32(words, words);

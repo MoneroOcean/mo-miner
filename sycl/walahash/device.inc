@@ -1,7 +1,7 @@
 // WalaHash consensus math and packed hash primitives; included inside mom_walahash.
 #include "../blake3-device.inc"
 
-template <bool, bool, bool, bool> class SearchKernel;
+template <bool, bool, bool, bool, bool, bool> class SearchKernel;
 #ifdef WALAHASH_ESIMD
 class PrehashKernel;
 class FinalKernel;
@@ -15,6 +15,43 @@ namespace esimd = sycl::ext::intel::esimd;
 #endif
 
 inline uint64_t rotl64(uint64_t v, unsigned n) { return (v << n) | (v >> (64 - n)); }
+
+// a ^ b ^ c. On NVIDIA PTX targets one LOP3 per word: written as plain XORs, LLVM shares theta's column term across
+// the five lanes of a column (ten more XORs per Keccak round) and ptxas cannot merge it back.
+inline uint32_t walahash_xor3(const uint32_t a, const uint32_t b, const uint32_t c) {
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) && defined(__acpp_if_target_sscp)
+  __acpp_if_target_sscp(namespace jit = sycl::AdaptiveCpp_jit; namespace query = jit::reflection_query;
+                        if (jit::knows<query::compiler_backend>() &&
+                            jit::reflect<query::compiler_backend>() == jit::compiler_backend::ptx) {
+                          uint32_t r;
+                          asm("lop3.b32 %0, %1, %2, %3, 0x96;" : "=r"(r) : "r"(a), "r"(b), "r"(c));
+                          return r;
+                        })
+#elif defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP) && defined(__acpp_if_target_sscp)
+  // Navi 2x: one v_xor3_b32 per word; the compiler otherwise shares theta's column term across the five lanes of a
+  // column (ten more XORs per Keccak round, see above). Other AMD targets keep the plain form.
+  __acpp_if_target_sscp(namespace jit = sycl::AdaptiveCpp_jit; namespace query = jit::reflection_query;
+                        if (jit::knows<query::compiler_backend>() &&
+                            jit::reflect<query::compiler_backend>() == jit::compiler_backend::amdgpu &&
+                            jit::knows<query::target_arch>() &&
+                            jit::reflect<query::target_arch>() >= 0x1030 && jit::reflect<query::target_arch>() <= 0x1036) {
+                          uint32_t r;
+                          asm("v_xor3_b32 %0, %1, %2, %3" : "=v"(r) : "v"(a), "v"(b), "v"(c));
+                          return r;
+                        })
+#elif defined(__SYCL_DEVICE_ONLY__) && defined(__NVPTX__) && !defined(MOM_SYCL_ADAPTIVECPP)
+  uint32_t r;
+  asm("lop3.b32 %0, %1, %2, %3, 0x96;" : "=r"(r) : "r"(a), "r"(b), "r"(c));
+  return r;
+#endif
+  return a ^ b ^ c;
+}
+inline uint64_t walahash_xor3(const uint64_t a, const uint64_t b, const uint64_t c) {
+  return walahash_xor3(static_cast<uint32_t>(a), static_cast<uint32_t>(b), static_cast<uint32_t>(c)) |
+         static_cast<uint64_t>(walahash_xor3(static_cast<uint32_t>(a >> 32), static_cast<uint32_t>(b >> 32),
+                                             static_cast<uint32_t>(c >> 32)))
+             << 32;
+}
 
 // Accumulate four packed int8 products; unsupported backends retain the scalar-equivalent path.
 template <bool Native> inline int32_t dot4(uint32_t a, uint32_t b, int32_t c) {
@@ -77,8 +114,24 @@ static void make_matrix(const uint8_t hash[32], uint8_t matrix[4096]) {
   while (matrix_rank(matrix) != 64);
 }
 
-// Permute the SHA3 state; the 23-round specialization leaves the final round to packed code.
-template <unsigned FullRounds = 24> inline void sha3f(uint64_t st[25]) {
+// The 64x64 nibble matrix as 64 rows of eight words for v_dot8_u32_u4 on hash words (search.inc, AmdPacked): the
+// product's vector element 2b of hash word k is byte b's high nibble, which sits in nibble field 2b + 1 of the word, so
+// matrix word k of a row holds columns 8k + 2b in field 2b + 1 and 8k + 2b + 1 in field 2b.
+static void walahash_pack_matrix(const uint8_t matrix[4096], uint32_t packed[512]) {
+  for (unsigned row = 0; row < 64; ++row)
+    for (unsigned k = 0; k < 8; ++k) {
+      uint32_t word = 0;
+      for (unsigned b = 0; b < 4; ++b)
+        word |= static_cast<uint32_t>(matrix[row * 64 + 8 * k + 2 * b] & 15u) << (8 * b + 4) |
+                static_cast<uint32_t>(matrix[row * 64 + 8 * k + 2 * b + 1] & 15u) << (8 * b);
+      packed[row * 8 + k] = word;
+    }
+}
+
+// Permute the SHA3 state; the 23-round specialization leaves the final round to packed code. FoldTheta puts theta's
+// column term into each lane with one three-input XOR (walahash_xor3) and runs round 0 outside the loop, so the mostly
+// zero padded state folds.
+template <unsigned FullRounds = 24, bool FoldTheta = false> inline void sha3f(uint64_t st[25]) {
   static_assert(FullRounds == 23 || FullRounds == 24);
   constexpr uint64_t rc[24] = {0x1,
                                0x8082,
@@ -104,7 +157,7 @@ template <unsigned FullRounds = 24> inline void sha3f(uint64_t st[25]) {
                                0x8000000000008080,
                                0x80000001,
                                0x8000000080008008};
-  for (unsigned r = 0; r < FullRounds; ++r) {
+  const auto round = [&](const unsigned r) {
     uint64_t b[5];
     b[0] = st[0] ^ st[5] ^ st[10] ^ st[15] ^ st[20];
     b[1] = st[1] ^ st[6] ^ st[11] ^ st[16] ^ st[21];
@@ -112,6 +165,11 @@ template <unsigned FullRounds = 24> inline void sha3f(uint64_t st[25]) {
     b[3] = st[3] ^ st[8] ^ st[13] ^ st[18] ^ st[23];
     b[4] = st[4] ^ st[9] ^ st[14] ^ st[19] ^ st[24];
     for (unsigned i = 0; i < 5; ++i) {
+      if constexpr (FoldTheta) {
+        const uint64_t left = b[(i + 4) % 5], right = rotl64(b[(i + 1) % 5], 1);
+        for (unsigned j = i; j < 25; j += 5) st[j] = walahash_xor3(st[j], left, right);
+        continue;
+      }
       const uint64_t t = b[(i + 4) % 5] ^ rotl64(b[(i + 1) % 5], 1);
       st[i] ^= t;
       st[i + 5] ^= t;
@@ -154,7 +212,13 @@ template <unsigned FullRounds = 24> inline void sha3f(uint64_t st[25]) {
       st[j + 4] ^= (~b[0]) & b[1];
     }
     st[0] ^= rc[r];
+  };
+  unsigned first = 0;
+  if constexpr (FoldTheta) {
+    round(0);
+    first = 1;
   }
+  for (unsigned r = first; r < FullRounds; ++r) round(r);
   if constexpr (FullRounds == 23) {
     // SHA3-256 exposes only the first four lanes. Compute just those lanes in the final Keccak
     // round instead of transforming the other 21 values that the WalaHash matrix never reads.
@@ -187,19 +251,62 @@ inline void sha3_256(uint8_t out[32], const uint8_t in[32]) {
 
 #if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA) || defined(MOM_SYCL_HAS_HIP)
 // Apply SHA3-256 to eight packed words for the CUDA fixed-hash path (HIP selects the split form).
-inline void sha3_words64(uint32_t io[8]) {
+template <bool FoldTheta = false> inline void sha3_words64(uint32_t io[8]) {
   uint64_t st[25]{};
   for (unsigned i = 0; i < 4; ++i)
     st[i] = static_cast<uint64_t>(io[2 * i]) | (static_cast<uint64_t>(io[2 * i + 1]) << 32);
   st[4] = 0x06;
   st[16] = 0x8000000000000000ULL;
-  sha3f<23>(st);
+  sha3f<23, FoldTheta>(st);
   for (unsigned i = 0; i < 4; ++i) {
     io[2 * i] = static_cast<uint32_t>(st[i]);
     io[2 * i + 1] = static_cast<uint32_t>(st[i] >> 32);
   }
 }
 #endif
+
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+// True when AdaptiveCpp's JIT compiles the kernel for an AMD GPU with v_dot8_u32_u4 (mom::amd::has_dot8_u4). On the
+// fused HIP kernel's route (targets without the gfx11 and gfx12 WMMA kernels) the portable dot4 compiles to four 24-bit
+// multiplies and adds per word, not v_dot4; v_dot8_u32_u4 takes eight nibble products per instruction (search.inc).
+// Measured on gfx1030 only; the other listed targets are compile-checked.
+[[gnu::always_inline]] inline bool walahash_dot8_target() {
+  __acpp_if_target_sscp(namespace jit = sycl::AdaptiveCpp_jit; namespace query = jit::reflection_query;
+                        return jit::knows<query::compiler_backend>() &&
+                               jit::reflect<query::compiler_backend>() == jit::compiler_backend::amdgpu &&
+                               jit::knows<query::target_arch>() &&
+                               mom::amd::has_dot8_u4(static_cast<unsigned>(jit::reflect<query::target_arch>()));)
+  return false;
+}
+
+// acc + the eight products of the nibbles of m and v, modulo 2^32. m is sub-group uniform (a matrix word), so it is a
+// scalar operand, which VOP3P takes as its first source.
+[[gnu::always_inline]] inline uint32_t walahash_dot8(const uint32_t m, const uint32_t v, const uint32_t acc) {
+  __acpp_if_target_sscp(if (walahash_dot8_target()) {
+    uint32_t out;
+    asm("v_dot8_u32_u4 %0, %1, %2, %3" : "=v"(out) : "s"(m), "v"(v), "v"(acc));
+    return out;
+  })
+  uint32_t sum = acc;
+  for (unsigned shift = 0; shift < 32; shift += 4) sum += (m >> shift & 15u) * (v >> shift & 15u);
+  return sum;
+}
+#endif
+
+// The DP4A vector straight from the hash words, two nibble lanes per byte (high nibble first), equal to the byte-wise
+// form in search(); and two DP4A rows' nibbles as one byte, high row first.
+inline void walahash_vector(const uint32_t pow_words[8], uint32_t vec[16]) {
+#pragma unroll
+  for (unsigned m = 0; m < 8; ++m) {
+    const uint32_t low = pow_words[m] & 0x0f0f0f0fu, high = pow_words[m] >> 4 & 0x0f0f0f0fu;
+    vec[2 * m] = (high & 0xffu) | (low & 0xffu) << 8 | (high & 0xff00u) << 8 | (low & 0xff00u) << 16;
+    vec[2 * m + 1] = (high >> 16 & 0xffu) | (low >> 8 & 0xff00u) | (high >> 8 & 0xff0000u) | (low & 0xff000000u);
+  }
+}
+inline uint32_t walahash_nibble_byte(const int32_t first, const int32_t second) {
+  const uint32_t a = static_cast<uint32_t>(first), b = static_cast<uint32_t>(second);
+  return ((a ^ a >> 4 ^ a >> 8) << 4 & 0xf0u) | ((b ^ b >> 4 ^ b >> 8) & 0x0fu);
+}
 
 #ifdef MOM_SYCL_HAS_HIP
 #include "amd-wmma.inc"
@@ -336,38 +443,71 @@ constexpr uint32_t KECCAK_RC_HI[24] = {0,          0x89,       0x8000008b, 0x800
                                        0x80008088, 0x80000082, 0xb,        0xa,        0x8082,     0x8003,
                                        0x808b,     0x8000000b, 0x8000008a, 0x80000081, 0x80000081, 0x80000008,
                                        0x83,       0x80008003, 0x80008088, 0x80000088, 0x8000,     0x80008082};
+inline KeccakWord keccak_xor3(const KeccakWord a, const KeccakWord b, const KeccakWord c) {
+  return {walahash_xor3(a.lo, b.lo, c.lo), walahash_xor3(a.hi, b.hi, c.hi)};
+}
 // Apply one Keccak-f round to the bit-interleaved state.
-inline void keccak_round(KeccakState& a, KeccakWord rc) {
+template <bool FoldTheta = false> inline void keccak_round(KeccakState& a, KeccakWord rc) {
   const KeccakWord c0 = a.a0 ^ a.a5 ^ a.a10 ^ a.a15 ^ a.a20, c1 = a.a1 ^ a.a6 ^ a.a11 ^ a.a16 ^ a.a21,
                    c2 = a.a2 ^ a.a7 ^ a.a12 ^ a.a17 ^ a.a22, c3 = a.a3 ^ a.a8 ^ a.a13 ^ a.a18 ^ a.a23,
                    c4 = a.a4 ^ a.a9 ^ a.a14 ^ a.a19 ^ a.a24;
-  const KeccakWord d0 = c4 ^ keccak_rotl<1>(c1), d1 = c0 ^ keccak_rotl<1>(c2), d2 = c1 ^ keccak_rotl<1>(c3),
-                   d3 = c2 ^ keccak_rotl<1>(c4), d4 = c3 ^ keccak_rotl<1>(c0);
-  a.a0 ^= d0;
-  a.a5 ^= d0;
-  a.a10 ^= d0;
-  a.a15 ^= d0;
-  a.a20 ^= d0;
-  a.a1 ^= d1;
-  a.a6 ^= d1;
-  a.a11 ^= d1;
-  a.a16 ^= d1;
-  a.a21 ^= d1;
-  a.a2 ^= d2;
-  a.a7 ^= d2;
-  a.a12 ^= d2;
-  a.a17 ^= d2;
-  a.a22 ^= d2;
-  a.a3 ^= d3;
-  a.a8 ^= d3;
-  a.a13 ^= d3;
-  a.a18 ^= d3;
-  a.a23 ^= d3;
-  a.a4 ^= d4;
-  a.a9 ^= d4;
-  a.a14 ^= d4;
-  a.a19 ^= d4;
-  a.a24 ^= d4;
+  if constexpr (FoldTheta) {
+    const KeccakWord r0 = keccak_rotl<1>(c1), r1 = keccak_rotl<1>(c2), r2 = keccak_rotl<1>(c3),
+                     r3 = keccak_rotl<1>(c4), r4 = keccak_rotl<1>(c0);
+    a.a0 = keccak_xor3(a.a0, c4, r0);
+    a.a5 = keccak_xor3(a.a5, c4, r0);
+    a.a10 = keccak_xor3(a.a10, c4, r0);
+    a.a15 = keccak_xor3(a.a15, c4, r0);
+    a.a20 = keccak_xor3(a.a20, c4, r0);
+    a.a1 = keccak_xor3(a.a1, c0, r1);
+    a.a6 = keccak_xor3(a.a6, c0, r1);
+    a.a11 = keccak_xor3(a.a11, c0, r1);
+    a.a16 = keccak_xor3(a.a16, c0, r1);
+    a.a21 = keccak_xor3(a.a21, c0, r1);
+    a.a2 = keccak_xor3(a.a2, c1, r2);
+    a.a7 = keccak_xor3(a.a7, c1, r2);
+    a.a12 = keccak_xor3(a.a12, c1, r2);
+    a.a17 = keccak_xor3(a.a17, c1, r2);
+    a.a22 = keccak_xor3(a.a22, c1, r2);
+    a.a3 = keccak_xor3(a.a3, c2, r3);
+    a.a8 = keccak_xor3(a.a8, c2, r3);
+    a.a13 = keccak_xor3(a.a13, c2, r3);
+    a.a18 = keccak_xor3(a.a18, c2, r3);
+    a.a23 = keccak_xor3(a.a23, c2, r3);
+    a.a4 = keccak_xor3(a.a4, c3, r4);
+    a.a9 = keccak_xor3(a.a9, c3, r4);
+    a.a14 = keccak_xor3(a.a14, c3, r4);
+    a.a19 = keccak_xor3(a.a19, c3, r4);
+    a.a24 = keccak_xor3(a.a24, c3, r4);
+  } else {
+    const KeccakWord d0 = c4 ^ keccak_rotl<1>(c1), d1 = c0 ^ keccak_rotl<1>(c2), d2 = c1 ^ keccak_rotl<1>(c3),
+                     d3 = c2 ^ keccak_rotl<1>(c4), d4 = c3 ^ keccak_rotl<1>(c0);
+    a.a0 ^= d0;
+    a.a5 ^= d0;
+    a.a10 ^= d0;
+    a.a15 ^= d0;
+    a.a20 ^= d0;
+    a.a1 ^= d1;
+    a.a6 ^= d1;
+    a.a11 ^= d1;
+    a.a16 ^= d1;
+    a.a21 ^= d1;
+    a.a2 ^= d2;
+    a.a7 ^= d2;
+    a.a12 ^= d2;
+    a.a17 ^= d2;
+    a.a22 ^= d2;
+    a.a3 ^= d3;
+    a.a8 ^= d3;
+    a.a13 ^= d3;
+    a.a18 ^= d3;
+    a.a23 ^= d3;
+    a.a4 ^= d4;
+    a.a9 ^= d4;
+    a.a14 ^= d4;
+    a.a19 ^= d4;
+    a.a24 ^= d4;
+}
   const KeccakWord t = a.a1;
   a.a1 = keccak_rotl<44>(a.a6);
   a.a6 = keccak_rotl<20>(a.a9);
@@ -491,7 +631,7 @@ inline void sha3_words_finish(KeccakState& a, uint32_t io[8]) {
 }
 #endif
 // Hash fixed-size packed input, choosing the ESIMD or scalar permutation at compile time.
-inline void sha3_words(uint32_t io[8]) {
+template <bool FoldTheta = false> inline void sha3_words(uint32_t io[8]) {
   KeccakState a{};
 #ifdef WALAHASH_ESIMD
   a.a0 = keccak_pack(io[0], io[1]);
@@ -510,12 +650,212 @@ inline void sha3_words(uint32_t io[8]) {
   sha3_words_init(a, io);
   // Keep the first round outside the runtime-indexed loop so the compiler can fold the mostly-zero
   // initial SHA3 state. The remaining rounds stay rolled to avoid inflating per-thread registers.
-  keccak_round(a, {KECCAK_RC_LO[0], KECCAK_RC_HI[0]});
+  keccak_round<FoldTheta>(a, {KECCAK_RC_LO[0], KECCAK_RC_HI[0]});
 #pragma unroll 1
-  for (unsigned r = 1; r < 23; ++r) keccak_round(a, {KECCAK_RC_LO[r], KECCAK_RC_HI[r]});
+  for (unsigned r = 1; r < 23; ++r) keccak_round<FoldTheta>(a, {KECCAK_RC_LO[r], KECCAK_RC_HI[r]});
   sha3_words_finish(a, io);
 #endif
 }
+
+
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+// ~b & c. AMD has no vector and-not and LLVM does not form one for the plain chi expression: v_bfi_b32 (b, 0, c) is it.
+[[gnu::always_inline]] inline uint32_t walahash_andn(const uint32_t b, const uint32_t c) {
+  __acpp_if_target_sscp(namespace jit = sycl::AdaptiveCpp_jit; namespace query = jit::reflection_query;
+                        if (jit::knows<query::compiler_backend>() &&
+                            jit::reflect<query::compiler_backend>() == jit::compiler_backend::amdgpu) {
+                          uint32_t r;
+                          asm("v_bfi_b32 %0, %1, 0, %2" : "=v"(r) : "v"(b), "v"(c));
+                          return r;
+                        })
+  return ~b & c;
+}
+
+// Keccak lanes as ordinary little-endian (lo, hi) 32-bit halves: a rotation is two funnel shifts (v_alignbit) and no
+// bit-interleave conversions are needed at either end (keccak_pack, keccak_unpack: about 330 vector instructions).
+template <unsigned N> [[gnu::always_inline]] inline KeccakWord halves_rotl(const KeccakWord a) {
+  if constexpr (N == 0) return a;
+  else if constexpr (N == 32) return {a.hi, a.lo};
+  else if constexpr (N < 32) return {a.lo << N | a.hi >> (32 - N), a.hi << N | a.lo >> (32 - N)};
+  else return {a.hi << (N - 32) | a.lo >> (64 - N), a.lo << (N - 32) | a.hi >> (64 - N)};
+}
+[[gnu::always_inline]] inline KeccakWord halves_andn(const KeccakWord b, const KeccakWord c) {
+  return {walahash_andn(b.lo, c.lo), walahash_andn(b.hi, c.hi)};
+}
+constexpr uint32_t HALVES_RC_LO[24] = {0x00000001, 0x00008082, 0x0000808a, 0x80008000, 0x0000808b, 0x80000001,
+                                       0x80008081, 0x00008009, 0x0000008a, 0x00000088, 0x80008009, 0x8000000a,
+                                       0x8000808b, 0x0000008b, 0x00008089, 0x00008003, 0x00008002, 0x00000080,
+                                       0x0000800a, 0x8000000a, 0x80008081, 0x00008080, 0x80000001, 0x80008008};
+constexpr uint32_t HALVES_RC_HI[24] = {0x00000000, 0x00000000, 0x80000000, 0x80000000, 0x00000000, 0x00000000,
+                                       0x80000000, 0x80000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+                                       0x00000000, 0x80000000, 0x80000000, 0x80000000, 0x80000000, 0x80000000,
+                                       0x00000000, 0x80000000, 0x80000000, 0x80000000, 0x00000000, 0x80000000};
+
+[[gnu::always_inline]] inline void halves_rhopi(KeccakWord a[25]) {
+  const KeccakWord t = a[1];
+  a[1] = halves_rotl<44>(a[6]); a[6] = halves_rotl<20>(a[9]); a[9] = halves_rotl<61>(a[22]);
+  a[22] = halves_rotl<39>(a[14]); a[14] = halves_rotl<18>(a[20]); a[20] = halves_rotl<62>(a[2]);
+  a[2] = halves_rotl<43>(a[12]); a[12] = halves_rotl<25>(a[13]); a[13] = halves_rotl<8>(a[19]);
+  a[19] = halves_rotl<56>(a[23]); a[23] = halves_rotl<41>(a[15]); a[15] = halves_rotl<27>(a[4]);
+  a[4] = halves_rotl<14>(a[24]); a[24] = halves_rotl<2>(a[21]); a[21] = halves_rotl<55>(a[8]);
+  a[8] = halves_rotl<45>(a[16]); a[16] = halves_rotl<36>(a[5]); a[5] = halves_rotl<28>(a[3]);
+  a[3] = halves_rotl<21>(a[18]); a[18] = halves_rotl<15>(a[17]); a[17] = halves_rotl<10>(a[11]);
+  a[11] = halves_rotl<6>(a[7]); a[7] = halves_rotl<3>(a[10]); a[10] = halves_rotl<1>(t);
+}
+
+// Fused chi_r + iota_r + theta_{r+1} + rho_pi_{r+1} on pre-chi state a[25].
+// Parities in order 0, 2, 4, 1, 3 keep only three columns of chi terms live at peak.
+[[gnu::always_inline]] inline void halves_chi_iota_theta_rhopi(KeccakWord a[25], const KeccakWord rc) {
+  {
+    const KeccakWord b0 = a[0], b1 = a[1], b2 = a[2], b3 = a[3], b4 = a[4];
+    a[0] = keccak_xor3(b0, halves_andn(b1, b2), rc);
+    a[1] = b1 ^ halves_andn(b2, b3);
+    a[2] = b2 ^ halves_andn(b3, b4);
+    a[3] = b3 ^ halves_andn(b4, b0);
+    a[4] = b4 ^ halves_andn(b0, b1);
+  }
+  KeccakWord t0[4], t2[4], t4[4];
+  KeccakWord c0 = a[0], c2 = a[2], c4 = a[4];
+#pragma unroll
+  for (unsigned r = 0; r < 4; ++r) {
+    const unsigned y = 5 * (r + 1);
+    t0[r] = halves_andn(a[y + 1], a[y + 2]);
+    c0 = keccak_xor3(c0, a[y + 0], t0[r]);
+  }
+#pragma unroll
+  for (unsigned r = 0; r < 4; ++r) {
+    const unsigned y = 5 * (r + 1);
+    t2[r] = halves_andn(a[y + 3], a[y + 4]);
+    c2 = keccak_xor3(c2, a[y + 2], t2[r]);
+  }
+  const KeccakWord d1 = c0 ^ halves_rotl<1>(c2);
+#pragma unroll
+  for (unsigned r = 0; r < 4; ++r) {
+    const unsigned y = 5 * (r + 1);
+    t4[r] = halves_andn(a[y + 0], a[y + 1]);
+    c4 = keccak_xor3(c4, a[y + 4], t4[r]);
+  }
+  const KeccakWord d3 = c2 ^ halves_rotl<1>(c4);
+  KeccakWord c1 = a[1];
+  a[1] ^= d1;
+#pragma unroll
+  for (unsigned r = 0; r < 4; ++r) {
+    const unsigned y = 5 * (r + 1);
+    const KeccakWord t = halves_andn(a[y + 2], a[y + 3]);
+    c1 = keccak_xor3(c1, a[y + 1], t);
+    a[y + 1] = keccak_xor3(a[y + 1], t, d1);
+  }
+  const KeccakWord d0 = c4 ^ halves_rotl<1>(c1);
+  KeccakWord c3 = a[3];
+  a[3] ^= d3;
+#pragma unroll
+  for (unsigned r = 0; r < 4; ++r) {
+    const unsigned y = 5 * (r + 1);
+    const KeccakWord t = halves_andn(a[y + 4], a[y + 0]);
+    c3 = keccak_xor3(c3, a[y + 3], t);
+    a[y + 3] = keccak_xor3(a[y + 3], t, d3);
+  }
+  a[0] ^= d0;
+#pragma unroll
+  for (unsigned r = 0; r < 4; ++r) a[5 * (r + 1) + 0] = keccak_xor3(a[5 * (r + 1) + 0], t0[r], d0);
+  const KeccakWord d2 = c1 ^ halves_rotl<1>(c3);
+  a[2] ^= d2;
+#pragma unroll
+  for (unsigned r = 0; r < 4; ++r) a[5 * (r + 1) + 2] = keccak_xor3(a[5 * (r + 1) + 2], t2[r], d2);
+  const KeccakWord d4 = c3 ^ halves_rotl<1>(c0);
+  a[4] ^= d4;
+#pragma unroll
+  for (unsigned r = 0; r < 4; ++r) a[5 * (r + 1) + 4] = keccak_xor3(a[5 * (r + 1) + 4], t4[r], d4);
+  halves_rhopi(a);
+}
+
+// SHA3-256 on ordinary halves with chi_r and iota_r fused into theta_{r+1}.
+inline void sha3_words_halves(uint32_t io[8]) {
+  KeccakWord a[25];
+#pragma unroll
+  for (unsigned i = 0; i < 25; ++i) a[i] = {0, 0};
+#pragma unroll
+  for (unsigned i = 0; i < 4; ++i) a[i] = {io[2 * i], io[2 * i + 1]};
+  a[4] = {6, 0};
+  a[16] = {0, 0x80000000u};
+  {
+    KeccakWord c[5];
+#pragma unroll
+    for (unsigned x = 0; x < 5; ++x) c[x] = a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20];
+    const KeccakWord r0 = halves_rotl<1>(c[0]), r1 = halves_rotl<1>(c[1]), r2 = halves_rotl<1>(c[2]),
+                     r3 = halves_rotl<1>(c[3]), r4 = halves_rotl<1>(c[4]);
+#pragma unroll
+    for (unsigned y = 0; y < 25; y += 5) {
+      a[y] = keccak_xor3(a[y], c[4], r1);
+      a[y + 1] = keccak_xor3(a[y + 1], c[0], r2);
+      a[y + 2] = keccak_xor3(a[y + 2], c[1], r3);
+      a[y + 3] = keccak_xor3(a[y + 3], c[2], r4);
+      a[y + 4] = keccak_xor3(a[y + 4], c[3], r0);
+    }
+    halves_rhopi(a);
+  }
+#pragma unroll 1
+  for (unsigned r = 0; r < 22; ++r) halves_chi_iota_theta_rhopi(a, {HALVES_RC_LO[r], HALVES_RC_HI[r]});
+  // Fuse round 22 chi + iota directly into round 23 partial output (only lanes 0, 6, 12, 18, 24 survive).
+  const KeccakWord a0 = keccak_xor3(a[0], halves_andn(a[1], a[2]), {HALVES_RC_LO[22], HALVES_RC_HI[22]});
+  const KeccakWord a1 = a[1] ^ halves_andn(a[2], a[3]);
+  const KeccakWord a2 = a[2] ^ halves_andn(a[3], a[4]);
+  const KeccakWord a3 = a[3] ^ halves_andn(a[4], a[0]);
+  const KeccakWord a4 = a[4] ^ halves_andn(a[0], a[1]);
+  KeccakWord c[5] = {a0, a1, a2, a3, a4};
+  KeccakWord t6{}, t12{}, t18{}, t24{};
+#pragma unroll
+  for (unsigned r = 0; r < 4; ++r) {
+    const unsigned y = 5 * (r + 1);
+    const KeccakWord t0 = halves_andn(a[y + 1], a[y + 2]);
+    const KeccakWord t1 = halves_andn(a[y + 2], a[y + 3]);
+    const KeccakWord t2 = halves_andn(a[y + 3], a[y + 4]);
+    const KeccakWord t3 = halves_andn(a[y + 4], a[y + 0]);
+    const KeccakWord t4 = halves_andn(a[y + 0], a[y + 1]);
+    c[0] = keccak_xor3(c[0], a[y + 0], t0);
+    c[1] = keccak_xor3(c[1], a[y + 1], t1);
+    c[2] = keccak_xor3(c[2], a[y + 2], t2);
+    c[3] = keccak_xor3(c[3], a[y + 3], t3);
+    c[4] = keccak_xor3(c[4], a[y + 4], t4);
+    if (r == 0) t6 = t1;
+    else if (r == 1) t12 = t2;
+    else if (r == 2) t18 = t3;
+    else t24 = t4;
+  }
+  const KeccakWord d0 = c[4] ^ halves_rotl<1>(c[1]), d1 = c[0] ^ halves_rotl<1>(c[2]),
+                   d2 = c[1] ^ halves_rotl<1>(c[3]), d3 = c[2] ^ halves_rotl<1>(c[4]),
+                   d4 = c[3] ^ halves_rotl<1>(c[0]);
+  const KeccakWord x0 = a0 ^ d0, x1 = halves_rotl<44>(keccak_xor3(a[6], t6, d1)),
+                   x2 = halves_rotl<43>(keccak_xor3(a[12], t12, d2)),
+                   x3 = halves_rotl<21>(keccak_xor3(a[18], t18, d3)),
+                   x4 = halves_rotl<14>(keccak_xor3(a[24], t24, d4));
+  const KeccakWord o0 = keccak_xor3(x0, halves_andn(x1, x2), {HALVES_RC_LO[23], HALVES_RC_HI[23]}),
+                   o1 = x1 ^ halves_andn(x2, x3), o2 = x2 ^ halves_andn(x3, x4), o3 = x3 ^ halves_andn(x4, x0);
+  io[0] = o0.lo; io[1] = o0.hi; io[2] = o1.lo; io[3] = o1.hi; io[4] = o2.lo; io[5] = o2.hi; io[6] = o3.lo;
+  io[7] = o3.hi;
+}
+
+// HeavyHash fold of two products (each below 2^14) to the byte (even row nibble << 4) | odd row nibble in byte 0 of the
+// result; the odd row sits in bits 0-13 and the even row's low 12 bits in bits 20-31, so one shift-xor fold leaves the
+// two nibbles in bits 0-3 and 20-23. Bits 8-31 are don't-care.
+[[gnu::always_inline]] inline uint32_t walahash_fold_pair(const uint32_t even, const uint32_t odd) {
+  const uint32_t v = odd | even << 20, f = v ^ (v >> 4) ^ (v >> 8);
+  return ((f >> 16) & 0xf0u) | (f & ~0xf0u);
+}
+// Byte 0 of each argument as bytes 0 to 3 of the result (the don't-care bits of walahash_fold_pair are dropped).
+[[gnu::always_inline]] inline uint32_t walahash_pack_bytes(const uint32_t b0, const uint32_t b1, const uint32_t b2,
+                                                           const uint32_t b3) {
+  __acpp_if_target_sscp(namespace jit = sycl::AdaptiveCpp_jit; namespace query = jit::reflection_query;
+                        if (jit::knows<query::compiler_backend>() &&
+                            jit::reflect<query::compiler_backend>() == jit::compiler_backend::amdgpu) {
+                          uint32_t lo, hi;
+                          asm("v_perm_b32 %0, %1, %2, 0x0c0c0400" : "=v"(lo) : "v"(b1), "v"(b0));
+                          asm("v_perm_b32 %0, %1, %2, 0x04000c0c" : "=v"(hi) : "v"(b3), "v"(b2));
+                          return lo | hi;
+                        })
+  return (b0 & 0xffu) | (b1 & 0xffu) << 8 | (b2 & 0xffu) << 16 | b3 << 24;
+}
+#endif
 
 #endif
 

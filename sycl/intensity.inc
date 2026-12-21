@@ -389,7 +389,7 @@ static unsigned walahash_intensity(const sycl::device& dev) {
   // a GPU model so future compatible devices inherit the measured default.
   if (mom_is_hip(dev) && global_mem >= 8ULL * GiB) return 33554432;
   if (sycl_is_level_zero_gpu(dev) && global_mem >= 8ULL * GiB && max_alloc >= 2ULL * GiB)
-    return 33554432; // Memory-guarded Intel matrix batch also fits under WDDM.
+    return walahash_level_zero_batch; // Memory-guarded Intel matrix batch, bounded in time (pow-intensity.h).
 #ifdef _WIN32
   return 16777216; // smaller fallback for constrained Windows devices.
 #else

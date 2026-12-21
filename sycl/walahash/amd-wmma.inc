@@ -6,6 +6,26 @@ struct WalaHashAmdWmma {
   hipDevice_t device = -1;
   bool checked = false;
 
+  // Load a compiled code object and resolve `name`, unloading the module if symbol lookup fails.
+  static bool load_module(const hipDevice_t target_device, hipModule_t& target_module, hipFunction_t& target_kernel,
+                          const void* const image, const char* const name) {
+    if (hipSetDevice(target_device) != hipSuccess) return false;
+    if (target_module) (void)hipModuleUnload(target_module);
+    target_module = nullptr;
+    target_kernel = nullptr;
+    if (!image || hipModuleLoadData(&target_module, image) != hipSuccess) {
+      target_module = nullptr;
+      return false;
+    }
+    if (hipModuleGetFunction(&target_kernel, target_module, name) != hipSuccess) {
+      (void)hipModuleUnload(target_module);
+      target_module = nullptr;
+      target_kernel = nullptr;
+      return false;
+    }
+    return true;
+  }
+
   // Compile/cache the optional gfx11 or gfx12 WMMA mix kernel in the owning SYCL context.
   bool ensure(sycl::queue& queue) {
     if (!mom_is_hip(queue.get_device())) return false;
@@ -116,8 +136,7 @@ extern "C" __global__ WALAHASH_BOUNDS void walahash_wmma(
 })";
     const auto code =
         mom::compileHipKernel(rtc, source.c_str(), "walahash-wmma.hip", properties.gcnArchName, "WalaHash");
-    return !code.empty() && hipModuleLoadData(&module, code.data()) == hipSuccess &&
-           hipModuleGetFunction(&kernel, module, "walahash_wmma") == hipSuccess;
+    return !code.empty() && load_module(device, module, kernel, code.data(), "walahash_wmma");
   }
 
   // Launch the matrix mix on the supplied native stream with the padded nonce layout.
