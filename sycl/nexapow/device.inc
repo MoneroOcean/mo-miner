@@ -438,18 +438,22 @@ inline bool np_quadratic_residue(const U256& value) {
 #define MOM_NEXAPOW_SHA_ATTR inline
 #endif
 // Precompute SHA-256 states for the HMAC key's inner and outer pads.
-MOM_NEXAPOW_SHA_ATTR void np_hmac_states(const uint32_t key[8], uint32_t inner[8], uint32_t outer[8]) {
+template <class Ops = mom_sha256::PlainOps>
+MOM_NEXAPOW_SHA_ATTR void np_hmac_states(const uint32_t key[8], uint32_t inner[8], uint32_t outer[8],
+                                         const Ops& ops = Ops{}) {
   uint32_t block[16];
   for (unsigned i = 0; i < 16; ++i) block[i] = (i < 8 ? key[i] : 0) ^ 0x36363636u;
   mom_sha256::init(inner);
-  mom_sha256::compress(inner, block);
+  mom_sha256::compress(inner, block, ops);
   for (unsigned i = 0; i < 16; ++i) block[i] ^= 0x6a6a6a6au;
   mom_sha256::init(outer);
-  mom_sha256::compress(outer, block);
+  mom_sha256::compress(outer, block, ops);
 }
 
 // Finalize one HMAC digest from its precomputed outer-pad state.
-MOM_NEXAPOW_SHA_ATTR void np_hmac_outer(const uint32_t digest[8], const uint32_t outer[8], uint32_t output[8]) {
+template <class Ops = mom_sha256::PlainOps>
+MOM_NEXAPOW_SHA_ATTR void np_hmac_outer(const uint32_t digest[8], const uint32_t outer[8], uint32_t output[8],
+                                        const Ops& ops = Ops{}) {
   uint32_t block[16]{};
   for (unsigned i = 0; i < 8; ++i) {
     block[i] = digest[i];
@@ -457,12 +461,13 @@ MOM_NEXAPOW_SHA_ATTR void np_hmac_outer(const uint32_t digest[8], const uint32_t
   }
   block[8] = 0x80000000u;
   block[15] = 96u * 8u;
-  mom_sha256::compress(output, block);
+  mom_sha256::compress(output, block, ops);
 }
 
 // Hash one fixed 32-byte HMAC message from the cached pad states.
+template <class Ops = mom_sha256::PlainOps>
 MOM_NEXAPOW_SHA_ATTR void np_hmac32(const uint32_t inner[8], const uint32_t outer[8], const uint32_t data[8],
-                                    uint32_t output[8]) {
+                                    uint32_t output[8], const Ops& ops = Ops{}) {
   uint32_t block[16]{}, digest[8];
   for (unsigned i = 0; i < 8; ++i) {
     block[i] = data[i];
@@ -470,14 +475,15 @@ MOM_NEXAPOW_SHA_ATTR void np_hmac32(const uint32_t inner[8], const uint32_t oute
   }
   block[8] = 0x80000000u;
   block[15] = 96u * 8u;
-  mom_sha256::compress(digest, block);
-  np_hmac_outer(digest, outer, output);
+  mom_sha256::compress(digest, block, ops);
+  np_hmac_outer(digest, outer, output, ops);
 }
 
 // Hash the fixed RFC6979 update message without materializing generic HMAC buffers.
+template <class Ops = mom_sha256::PlainOps>
 MOM_NEXAPOW_SHA_ATTR void np_hmac_update113(const uint32_t inner[8], const uint32_t outer[8], const uint32_t v[8],
                                             const uint8_t marker, const uint32_t key[8], const uint32_t message[8],
-                                            uint32_t output[8]) {
+                                            uint32_t output[8], const Ops& ops = Ops{}) {
   static constexpr uint32_t algorithm[4] = {
       0x5363686eu,
       0x6f72722bu,
@@ -491,7 +497,7 @@ MOM_NEXAPOW_SHA_ATTR void np_hmac_update113(const uint32_t inner[8], const uint3
   }
   block[8] = (static_cast<uint32_t>(marker) << 24) | (key[0] >> 8);
   for (unsigned i = 9; i < 16; ++i) block[i] = (key[i - 9] << 24) | (key[i - 8] >> 8);
-  mom_sha256::compress(digest, block);
+  mom_sha256::compress(digest, block, ops);
   block[0] = (key[7] << 24) | (message[0] >> 8);
   for (unsigned i = 1; i < 8; ++i) block[i] = (message[i - 1] << 24) | (message[i] >> 8);
   block[8] = (message[7] << 24) | (algorithm[0] >> 8);
@@ -499,12 +505,14 @@ MOM_NEXAPOW_SHA_ATTR void np_hmac_update113(const uint32_t inner[8], const uint3
   block[12] = (algorithm[3] << 24) | 0x00800000u;
   block[13] = block[14] = 0;
   block[15] = 177u * 8u;
-  mom_sha256::compress(digest, block);
-  np_hmac_outer(digest, outer, output);
+  mom_sha256::compress(digest, block, ops);
+  np_hmac_outer(digest, outer, output, ops);
 }
 
 // Derive the requested deterministic Schnorr nonce candidate from the reduced message and private key.
-MOM_NEXAPOW_SHA_ATTR U256 np_rfc6979(const U256& message, const U256& key, unsigned counter = 0) {
+template <class Ops = mom_sha256::PlainOps>
+MOM_NEXAPOW_SHA_ATTR U256 np_rfc6979(const U256& message, const U256& key, unsigned counter = 0,
+                                     const Ops& ops = Ops{}) {
   static constexpr uint32_t initial_inner[8] = {
       0xf454deadu, 0x9725214fu, 0x90daf2a0u, 0xdf1228eau, 0x64e5750fu, 0xa3924181u, 0x824a932bu, 0xf8e04e32u,
   };
@@ -525,14 +533,14 @@ MOM_NEXAPOW_SHA_ATTR U256 np_rfc6979(const U256& message, const U256& key, unsig
     inner[i] = initial_inner[i];
     outer[i] = initial_outer[i];
   }
-  np_hmac_update113(inner, outer, v, 0, secret, reduced, hmac_key);
-  np_hmac_states(hmac_key, inner, outer);
-  np_hmac32(inner, outer, v, v);
-  np_hmac_update113(inner, outer, v, 1, secret, reduced, hmac_key);
-  np_hmac_states(hmac_key, inner, outer);
-  np_hmac32(inner, outer, v, v);
-  np_hmac32(inner, outer, v, v);
-  for (unsigned i = 0; i < counter; ++i) np_hmac32(inner, outer, v, v);
+  np_hmac_update113(inner, outer, v, 0, secret, reduced, hmac_key, ops);
+  np_hmac_states(hmac_key, inner, outer, ops);
+  np_hmac32(inner, outer, v, v, ops);
+  np_hmac_update113(inner, outer, v, 1, secret, reduced, hmac_key, ops);
+  np_hmac_states(hmac_key, inner, outer, ops);
+  np_hmac32(inner, outer, v, v, ops);
+  np_hmac32(inner, outer, v, v, ops);
+  for (unsigned i = 0; i < counter; ++i) np_hmac32(inner, outer, v, v, ops);
   U256 result{};
   for (unsigned i = 0; i < 8; ++i) result.w[i] = v[7u - i];
   return result;

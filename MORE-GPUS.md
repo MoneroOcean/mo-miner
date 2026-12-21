@@ -168,16 +168,13 @@ in the last column.
 |                         | 2060 SUPER | 35.54 MH/s (97%)    | BZMiner; memory bound             |
 |                         | 3060       | 41.08 MH/s (99%)    | BZMiner                           |
 |                         | 4060 Ti    | 33.55 MH/s (100%)   | lolMiner                          |
-| `nexapow` / NEXA        | W6800      | 45.06 MH/s (65%)    | lolMiner                          |
-|                         | 7800 XT    | 46.65 MH/s (72%)    | lolMiner                          |
-|                         | 7900 XT    | 64.93 MH/s (72%)    | lolMiner                          |
-|                         | 9070 XT    | 60.59 MH/s (72%)    | lolMiner                          |
-|                         | 1080 Ti    | 16.39 MH/s (89%)    | lolMiner                          |
-|                         | V100       | 87.79 MH/s          | pending                           |
-|                         | 2060 SUPER | 43.10 MH/s (79%)    | lolMiner                          |
-|                         | 2080 Ti    | 50.61 MH/s (43%)    | lolMiner                          |
-|                         | 3060       | 47.07 MH/s (78%)    | lolMiner                          |
-|                         | 4060 Ti    | 43.12 MH/s (42%)    | lolMiner                          |
+| `nexapow` / NEXA        | W6800      | 60.93 MH/s (89%)    | lolMiner; cost over benefit       |
+|                         | 7800 XT    | 68.50 MH/s (96%)    | lolMiner; cost over benefit       |
+|                         | 1080 Ti    | 16.93 MH/s (96%)    | lolMiner; cost over benefit       |
+|                         | V100       | 87.05 MH/s (190%)   | BZMiner                           |
+|                         | 2060 SUPER | 40.84 MH/s (92%)    | lolMiner; cost over benefit       |
+|                         | 3060       | 50.36 MH/s (95%)    | lolMiner; cost over benefit       |
+|                         | 4060 Ti    | 74.10 MH/s (85%)    | lolMiner                          |
 
 MoM rates are `mom bench` medians of 10-s samples after warm-up with automatic settings; peer rates are each miner's
 own benchmark on the same card model and OS; DEVELOPMENT.md lists the exceptions.

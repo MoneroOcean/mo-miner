@@ -331,6 +331,18 @@ int main() {
       return 1;
     }
   }
+  // The device hash stage's multiply-add additions (mom_sha256::MultiplyAddOps) give the plain RFC6979 nonces.
+  for (unsigned sample = 0; sample < 256; ++sample) {
+    U256 message{}, key{};
+    for (uint32_t& word : message.w) word = static_cast<uint32_t>(next_random(random_state));
+    for (uint32_t& word : key.w) word = static_cast<uint32_t>(next_random(random_state));
+    const unsigned counter = sample % 3u;
+    const U256 multiply_add = np_rfc6979(message, key, counter, mom_sha256::MultiplyAddOps{});
+    if (np_cmp(multiply_add, np_rfc6979(message, key, counter)) != 0) {
+      std::fprintf(stderr, "multiply-add RFC6979 mismatch for sample %u\n", sample);
+      return 1;
+    }
+  }
   std::puts("nexapow fixed-base differential tests passed");
   return 0;
 }

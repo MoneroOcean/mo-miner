@@ -44,14 +44,26 @@ inline std::uint32_t rotr(const std::uint32_t value, const unsigned bits) {
   return (value >> bits) | (value << (32u - bits));
 }
 
+// The additions of rounds()/compress(). PlainOps adds. MultiplyAddOps computes a * one + b with a run-time one (a
+// kernel argument, never a compile-time constant), which device compilers cannot fold back into an add: NVIDIA then
+// issues it as IMAD on the multiply-add pipe instead of IADD3 on the integer ALU pipe, which SHA-256's rotations and
+// logic otherwise saturate (91% of NexaPoW's hash-stage instructions; see nexapow_sha_multiply_add_class()).
+struct PlainOps {
+  static std::uint32_t add(const std::uint32_t a, const std::uint32_t b) { return a + b; }
+};
+struct MultiplyAddOps {
+  std::uint32_t one = 1;
+  std::uint32_t add(const std::uint32_t a, const std::uint32_t b) const { return a * one + b; }
+};
+
 inline void init(std::uint32_t state[8]) {
   for (unsigned i = 0; i < 8; ++i) state[i] = kInitialState[i];
 }
 
 // Preserve the working state between ranges so Nexa can hash the fixed part of a job once.
-template <unsigned First, unsigned Last, std::size_t Words>
-MOM_SHA256_COMPRESS_INLINE void rounds(const std::uint32_t state[8], std::uint32_t (&w)[Words],
-                                       std::uint32_t result[8]) {
+template <unsigned First, unsigned Last, class Ops = PlainOps, std::size_t Words>
+MOM_SHA256_COMPRESS_INLINE void rounds(const std::uint32_t state[8], std::uint32_t (&w)[Words], std::uint32_t result[8],
+                                       const Ops& ops = Ops{}) {
   static_assert(First <= Last && Last <= 64 && Words >= (Last < 16 ? Last : 16));
   std::uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
   std::uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
@@ -63,32 +75,35 @@ MOM_SHA256_COMPRESS_INLINE void rounds(const std::uint32_t state[8], std::uint32
       const std::uint32_t y = w[(j + 14u) & 15u];
       const std::uint32_t s0 = rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3);
       const std::uint32_t s1 = rotr(y, 17) ^ rotr(y, 19) ^ (y >> 10);
-      w[j] += s0 + w[(j + 9u) & 15u] + s1;
+      w[j] = ops.add(w[j], ops.add(ops.add(s0, w[(j + 9u) & 15u]), s1));
     }
     const std::uint32_t s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
-    const std::uint32_t t1 = h + s1 + (g ^ (e & (f ^ g))) + kRoundConstants[i] + w[j];
+    const std::uint32_t t1 =
+        ops.add(ops.add(ops.add(ops.add(h, s1), g ^ (e & (f ^ g))), kRoundConstants[i]), w[j]);
     const std::uint32_t s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
-    const std::uint32_t t2 = s0 + ((a & b) | (c & (a | b)));
+    const std::uint32_t t2 = ops.add(s0, (a & b) | (c & (a | b)));
     h = g;
     g = f;
     f = e;
-    e = d + t1;
+    e = ops.add(d, t1);
     d = c;
     c = b;
     b = a;
-    a = t1 + t2;
+    a = ops.add(t1, t2);
   }
   const std::uint32_t working[] = {a, b, c, d, e, f, g, h};
   for (unsigned i = 0; i < 8; ++i) result[i] = working[i];
 }
 
 // Compress big-endian words with a rolling schedule to keep per-work-item storage small.
-MOM_SHA256_COMPRESS_INLINE void compress(std::uint32_t state[8], const std::uint32_t block[16]) {
+template <class Ops = PlainOps>
+MOM_SHA256_COMPRESS_INLINE void compress(std::uint32_t state[8], const std::uint32_t block[16],
+                                         const Ops& ops = Ops{}) {
   std::uint32_t w[16];
   MOM_SHA256_UNROLL
   for (unsigned i = 0; i < 16; ++i) w[i] = block[i];
   std::uint32_t result[8];
-  rounds<0, 64>(state, w, result);
+  rounds<0, 64>(state, w, result, ops);
   for (unsigned i = 0; i < 8; ++i) state[i] += result[i];
 }
 

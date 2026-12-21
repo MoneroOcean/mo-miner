@@ -22,6 +22,9 @@ static const char* staged_field_name(const sycl::device& device) {
 #elif defined(MOM_SYCL_ADAPTIVECPP_CUDA) && !defined(MOM_NEXAPOW_FORCE_PORTABLE)
   (void)device;
   return "jit-ptx-or-10x26";
+#elif defined(MOM_NEXAPOW_FIELD_9X29)
+  (void)device;
+  return "portable-9x29";
 #else
   (void)device;
   return "portable-10x26";

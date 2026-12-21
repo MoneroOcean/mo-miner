@@ -365,6 +365,12 @@ static unsigned nexapow_intensity(const sycl::device& dev) {
   // RTX 2060 SUPER +2.2-2.3% twice, RTX 4060 Ti 8 GB 43.08 -> 44.66 MH/s (+3.7%). At 45 MH/s that is 23 ms instead of
   // 6 ms per batch, about 0.007% more stale work at NEXA's 120-s blocks. The small table plus 2^20 nonces of staging
   // (about 0.3 GiB) fit the 5-GiB class.
+  // Ada (SM 8.9) 8 GB, mixed table: 2^21 over 2^20 on two Linux RTX 4060 Ti 8 GB, 69.88 -> 70.50 MH/s at 160 W (+0.89%)
+  // and 58.64 -> 59.35 clock-locked at 2205 MHz (+1.21%), against about 0.006% more stale work (30 instead of 15 ms per
+  // batch at NEXA's 120-s blocks).
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) || defined(MOM_SYCL_HAS_CUDA)
+  if (mom_is_cuda(dev) && memory >= 5 * GiB && mom::nvidia::compute_capability(dev) == 89) return 1u << 21;
+#endif
   if (mom_is_cuda(dev) && memory >= 5 * GiB) return 1u << 20;
   return std::max(256u, dev.get_info<sycl::info::device::max_compute_units>() * 64u);
 }

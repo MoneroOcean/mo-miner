@@ -357,6 +357,7 @@ build_run pearlhash-f16-matrix "$root/tests/native/pearlhash-f16-matrix.cpp"
 build_run octopus-validation "$root/tests/native/octopus-validation.cpp"
 build_run nexapow-recorded "$root/tests/native/nexapow-recorded.cpp"
 build_run nexapow-fixed-base "$root/tests/native/nexapow-fixed-base.cpp"
+build_run nexapow-glv "$root/tests/native/nexapow-glv.cpp"
 build_run cpu-scheduling -std=c++20 "$root/tests/native/cpu-scheduling.cpp"
 build_run verthash-data -std=c++20 -pthread "$root/tests/native/verthash-data.cpp"
 

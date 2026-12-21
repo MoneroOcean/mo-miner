@@ -119,10 +119,10 @@ means the reference was measured on that OS only. `-` means not measured, and `U
 |                         | A770    | 29.67 MH/s (111%)   | -                   | Nanominer                      |
 |                         | 5060 Ti | 51.99 MH/s (100%)   | 51.73 MH/s (100%)   | Rigel                          |
 |                         | 9060 XT | 19.60 MH/s (100%)   | 19.46 MH/s (100%)   | SRBMiner                       |
-| `nexapow` / NEXA        | B580    | 30.22 MH/s (413%)   | 29.16 MH/s (313%)   | WildRig                        |
-|                         | A770    | 32.32 MH/s (111%)   | -                   | WildRig                        |
-|                         | 5060 Ti | 86.14 MH/s (98%)    | 85.68 MH/s (98%)    | lolMiner (Linux)               |
-|                         | 9060 XT | 31.96 MH/s (99%)    | 31.43 MH/s (101%)   | WildRig                        |
+| `nexapow` / NEXA        | B580    | 32.11 MH/s (439%)   | 29.16 MH/s (313%)   | WildRig                        |
+|                         | A770    | 34.28 MH/s (118%)   | -                   | WildRig                        |
+|                         | 5060 Ti | 86.14 MH/s (98%)    | 85.68 MH/s (98%)    | lolMiner (Linux); IMAD bound   |
+|                         | 9060 XT | 39.42 MH/s (122%)   | 39.18 MH/s (125%)   | WildRig                        |
 
 Rates are steady-state measurements on these GPUs, one GPU at a time, with the RTX 5060 Ti and
 RX 9060 XT at 150 W and 145 W power limits. Your rates will vary with drivers, clocks, power limits

@@ -11,7 +11,7 @@
 // - The capacity-selected 7-GiB table raised B580 from 19.65 to 21.27 MH/s on Linux and from 18.60
 //   to 20.23 MH/s on Windows. Fixed-base secp256k1 scalar multiplication and its carry-heavy 256-bit
 //   integer arithmetic still consume most of the pipeline and dominate the remaining gap.
-// - The staged fixed-base table selects its small or large layout by device capacity; this changes the
+// - The staged fixed-base table selects its layout by capacity, or by L2 size on Ada; this changes the
 //   fixed-base window count while field representation remains backend-selected. The portable 8x32
 //   field representation remains the production baseline for CPU, iGPU, OpenCL, and unsupported
 //   devices; profiles that select the 10x26 field representation retain it. Table construction and
@@ -26,13 +26,38 @@
 //   RTX 5060 Ti 78.1 -> 79.9 MH/s; Arc B580 +1.2% once the skip is a flag inside the one addition body (a separate
 //   last addition gained nothing there).
 // - The batch inversion of the two points' Z factors runs as serial chains without work-group barriers on Level
-//   Zero (Arc B580: product pass, back pass and finish 0.9 + 1.4 + 5.5 ms per 2^21 nonces against 1.3 + 9.6 for the
-//   work-group trees). Building the tree inside the nonce kernel lost on both cards (B580 nonce stage 24.4 -> 27.2
-//   ms, RTX 28.4 -> 37.7 ms); two tree levels per barrier lost on the B580 (29.7 -> 28.3 MH/s).
+//   Zero and HIP (Arc B580: product pass, back pass and finish 0.9 + 1.4 + 5.5 ms per 2^21 nonces against 1.3 + 9.6
+//   for the work-group trees; RX 9060 XT 3.7 + 4.9 + 16.3 ms per 2^23 against 5.7 + 31.2). Building the tree inside
+//   the nonce kernel lost on both other cards (B580 nonce stage 24.4 -> 27.2 ms, RTX 28.4 -> 37.7 ms); two tree
+//   levels per barrier lost on the B580 (29.7 -> 28.3 MH/s).
 // - The CUDA PTX field adds every 32x32 product to a fixed pair of limbs, so a row of products is one chain of wide
 //   multiply-adds (field-8x32-hybrid-ptx.inc): RTX 5060 Ti 78.1 -> 82.5 MH/s. The curve kernels follow the field,
 //   not the table: additions per second per MHz are the same from a 4 MiB and from the 7 GiB table, but the random
 //   reads cost power at the 150 W cap (SM clock about 2450 instead of 2690 MHz).
+// - Ada (SM 8.9) is the opposite: its curve kernels are bound by the big tables' random DRAM gathers. With a 32 MiB
+//   or larger L2 an 18-row, 22 MiB table that stays in L2 is faster despite 1.5-1.6x the additions (kL2Table in
+//   sycl-pipeline.inc): RTX 4060 Ti 8 GB 45.4 -> 61.6 MH/s at 2^18 nonces per batch, reaching its 160 W limit; RTX
+//   4070 68.9 -> 83.3 MH/s at 2^22. Prefetching later rows' points into L2 with the big table gained less (two rows
+//   ahead +14% and +16%; all rows ahead lost 8% on the RTX 4070), and a 19-row, 14 MiB table lost 2.4% and 3.8%
+//   against the 18 rows.
+// - Four DRAM rows next to L2 rows suit Ada better still (kMixedTable, 14 additions instead of 17): RTX 4060 Ti 8 GB
+//   64.56 -> 70.38 MH/s at 2^20 with the L2 rows added first, 69.97 with the DRAM rows first. RTX 4070 at 2^22: 64.63
+//   -> 71.3 MH/s in either order at 1.91-1.95 GHz, and 76.50 -> 83.46 (L2 rows first) in the legs the card ran at
+//   2.17-2.24 GHz. Requesting the four DRAM points at entry (prefetch.global.L2) lost: 59.85 MH/s on the RTX 4060 Ti
+//   with the L2 rows first, 69.51 with the DRAM rows first. The L2-first runs added the 14-bit row before the DRAM
+//   rows; the layout has it last, where the kernels' table order reaches it, so no kernel changed.
+// - AMD's HIP worker computes the field in nine 29-bit limbs (field-9x29.inc): a product is 81 wide multiply-adds
+//   whose column sums need no carries (100 in 10x26), and each compound value of a table addition (a*b - c,
+//   a^2 - b - 2c, a*b - c*d) is reduced once, nine reductions for the addition. Without its table reads the
+//   addition runs 21.9% faster on the RX 9060 XT (1.09 -> 1.32 G/s), a product 18.2% and a square 17.4%.
+// - A 32 MiB Infinity Cache card then reads the large table at its random-read rate (RX 9060 XT: 22 gathers per nonce
+//   at 1.13 G/s against 1.25 G/s random 64-byte reads). The cache table (kCacheTable) holds four 16-bit rows in the
+//   Infinity Cache and needs 8 DRAM gathers per multiplication instead of 11 for one more addition: RX 9060 XT
+//   36.50 -> 37.87 MH/s, with the curve kernels back at the VALU and power limit. With 64 or 80 MiB the large table
+//   is not read-bound and the extra addition loses: RX 9070 XT 65.38 -> 62.80, RX 7900 XT 82.51 -> 77.53 MH/s. On the
+//   RX 9060 XT, ten 24-bit DRAM rows after one 16-bit row (10 GiB) ran 37.85-37.88, the DRAM rows first 37.48, two
+//   64 MiB rows in place of the cache rows 36.30 (they do not stay in a 32 MB cache), non-temporal loads of the DRAM
+//   rows made no difference, and Ada's mixed table ran 32.78.
 // - This is a compiler/code-generation and algorithm-structure gap, not proof that Intel/NVIDIA parity
 //   is impossible. Native paths must remain capability-gated with the portable fallback intact.
 
@@ -55,12 +80,17 @@
 #include <type_traits>
 
 #include "../lib-internal.h"
+#include "../nvidia-features.h"
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+#include "../hiprtc-api.h"
+#endif
 #else
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #endif
+#include <vector>
 
 #include "../../native/consts.h"
 #include "../../native/job-boundary.h"
@@ -74,6 +104,7 @@ namespace mom_nexapow {
 #endif
 #include "device.inc"
 #undef MOM_NEXAPOW_SHA_ATTR
+#include "glv.inc"
 
 struct Result {
   static constexpr uint32_t kCapacity = 15;
@@ -234,11 +265,14 @@ int nexapow(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint8
     return scan_host(input, extra_bytes, first, count, target, is_test, output, pnonce);
 
   std::string reason;
-  if (!portable_cpu_test && state.portable.ensure(state.queue, state.device, &reason)) {
+  if (!portable_cpu_test && state.portable.ensure(state.queue, state.device, count, &reason)) {
     if (mom_env_flag("MOM_NEXAPOW_STAGED_LOG").value_or(false) && !state.staged_logged) {
-      std::fprintf(stderr, "NexaPoW staged SYCL active (field=%s, table=%s, points=%u, bytes=%llu, count=%u)\n",
-                   staged_field_name(state.device), state.portable.table_name(), state.portable.table_points(),
-                   static_cast<unsigned long long>(state.portable.table_bytes()), count);
+      std::fprintf(
+          stderr,
+          "NexaPoW staged SYCL active (field=%s, table=%s, points=%u, bytes=%llu, count=%u, defer_y=%d, nonce_peel=%d)\n",
+          staged_field_name(state.device), state.portable.table_name(), state.portable.table_points(),
+          static_cast<unsigned long long>(state.portable.table_bytes()), count, state.portable.defer_y(),
+          state.portable.nonce_peel());
       state.staged_logged = true;
     }
     uint64_t candidates[Result::kCapacity];

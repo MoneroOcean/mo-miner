@@ -3,6 +3,11 @@
 #endif
 #include "field-10x26-ref.inc"
 #include "field-8x32-portable.inc"
+// AMD's HIP worker multiplies in nine 29-bit limbs.
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+#define MOM_NEXAPOW_FIELD_9X29
+#include "field-9x29.inc"
+#endif
 #if defined(MOM_NEXAPOW_SYCL_NATIVE_FIELD) || defined(MOM_NEXAPOW_ACPP_PTX_FIELD)
 #include "field-4x64-ptx.inc"
 #include "field-8x32-hybrid-ptx.inc"
@@ -20,7 +25,7 @@ namespace sycl_pipeline {
 #define MOM_NEXAPOW_USE_NATIVE_FIELD
 #endif
 #if defined(MOM_NEXAPOW_USE_NATIVE_FIELD) || defined(MOM_NEXAPOW_PORTABLE_FIELD32) || \
-    defined(MOM_NEXAPOW_ACPP_PTX_FIELD)
+    defined(MOM_NEXAPOW_ACPP_PTX_FIELD) || defined(MOM_NEXAPOW_FIELD_9X29)
 #define MOM_NEXAPOW_FIELD_INLINE MOM_NEXAPOW_ALWAYS_INLINE
 #else
 #define MOM_NEXAPOW_FIELD_INLINE inline
@@ -29,21 +34,48 @@ namespace sycl_pipeline {
 constexpr uint32_t kWorkGroup = 128u, kPublicCurveWorkGroup = 64u, kNonceCurveWorkGroup = 128u;
 constexpr uint32_t kCompactPoints = 32u * 255u;
 
+// The first wide_rows rows are wide_bits windows and the others narrow_bits ones, in scalar, table and addition order.
+// The last row's window may end past bit 255: window_value() reads zeros there, and the table holds only the entries
+// of the bits that are left (table_last_bits).
+// A glv layout is the signed-digit table of two scalar halves (glv.inc): its rows hold digits 1..2^(bits-1), the
+// last one the carry's digits too, and the multiplication adds ten points, five of each half.
 struct TableLayout {
   uint32_t wide_bits, wide_rows, narrow_bits;
   uint32_t total_rows;
+  bool glv = false;
 };
 static_assert(std::is_trivially_copyable<TableLayout>::value);
 
 constexpr TableLayout kSmallTable{22u, 4u, 21u, 12u}, kLargeTable{24u, 3u, 23u, 11u};
+// 18 rows of 15- and 14-bit windows: 22.0 MiB of points, held by a 32 MiB or larger L2 (kL2TableMinCache).
+constexpr TableLayout kL2Table{15u, 4u, 14u, 18u};
+// Mixed: ten 15-bit rows and the scalar's top 14 bits stay in L2 (21.0 MiB), the four 23-bit rows between them are
+// 2 GiB of DRAM: 14 additions instead of kL2Table's 17, four of them from DRAM. The L2 rows lead, as the `wide` group
+// although they are the narrower ones, because the rows are added in table order.
+constexpr TableLayout kMixedTable{15u, 10u, 23u, 15u};
+// Cache: four 16-bit rows, 16 MiB that an AMD Infinity Cache holds, lead eight 24-bit DRAM rows (8 GiB): 11 additions
+// instead of the large table's 10, eight DRAM gathers instead of 11 (nexapow_cache_table_class).
+constexpr TableLayout kCacheTable{16u, 4u, 24u, 12u};
+// GLV: five rows of 26/26/26/25/25-bit signed windows shared by the two 128-bit halves of a scalar, 8.28 GiB: 10
+// gathers and additions per multiplication instead of the large table's 11 (nexapow_glv_class).
+constexpr TableLayout kGlvTable{26u, 3u, 25u, kGlvRows, true};
 
 constexpr uint32_t table_entries(const uint32_t bits) { return (1u << bits) - 1u; }
+constexpr uint32_t table_last_bits(const TableLayout layout) {
+  return 256u - layout.wide_rows * layout.wide_bits - (layout.total_rows - layout.wide_rows - 1u) * layout.narrow_bits;
+}
 constexpr uint32_t table_points(const TableLayout layout) {
+  if (layout.glv) return glv_points();
   return layout.wide_rows * table_entries(layout.wide_bits) +
-         (layout.total_rows - layout.wide_rows) * table_entries(layout.narrow_bits);
+         (layout.total_rows - layout.wide_rows - 1u) * table_entries(layout.narrow_bits) +
+         table_entries(table_last_bits(layout));
 }
 static_assert(table_points(kSmallTable) == 33554420u);
 static_assert(table_points(kLargeTable) == 117440501u);
+static_assert(table_points(kL2Table) == 360430u);
+static_assert(table_points(kMixedTable) == 33898481u);
+static_assert(table_points(kCacheTable) == 134479860u);
+static_assert(table_points(kGlvTable) == 138936320u);
 
 #if defined(MOM_NEXAPOW_PORTABLE_FIELD32)
 struct Field {
@@ -166,6 +198,134 @@ MOM_NEXAPOW_FIELD_INLINE Field field_sub(const Field& a, const Field& b) {
   Field result{};
   field32::sub(result.n, a.n, b.n);
   return result;
+}
+
+#elif defined(MOM_NEXAPOW_FIELD_9X29)
+namespace field9 = mom_nexa_field9;
+
+// Limb bounds of this representation. "Reduced" limbs are those of a product, a normalized value or a table
+// coordinate: below 2^29 + 2^23. field_sub() returns "loose" limbs, up to 2^30 more than its minuend's. A product
+// takes reduced limbs against reduced or loose ones, a square reduced ones, and a sum of two products one of each
+// kind (field_mul_sub_mul): nine terms of a column then stay below field9::kColumnLimit.
+
+// 64 p in limbs that each exceed a reduced limb, so that a + kNegate - b has no negative limb for a reduced b.
+constexpr uint32_t kNegate[9] = {
+    0x3fff0bc0u, 0x3ffffdfeu, 0x3ffffffeu, 0x3ffffffeu, 0x3ffffffeu, 0x3ffffffeu, 0x3ffffffeu, 0x3ffffffeu, 0x3ffffffeu,
+};
+
+MOM_NEXAPOW_FIELD_INLINE Field field_from_u256(const U256& value) {
+  Field result{};
+  for (uint32_t i = 0; i != 9u; ++i) result.n[i] = np_window_value(value, 29u * i, i == 8u ? 24u : 29u);
+  return result;
+}
+
+// Reduce limb magnitude without requiring a fully canonical field encoding: fold the bits from 2^256 up and carry.
+// Takes limbs below 2^32 - 2^18; returns limbs below 2^29, the top one below 2^24 + 8.
+MOM_NEXAPOW_FIELD_INLINE void field_normalize_weak(Field& value) {
+  const uint32_t carry = value.n[8] >> 24u;
+  value.n[8] &= 0x00ffffffu;
+  value.n[0] += carry * 0x3d1u;
+  value.n[1] += carry << 3u;
+  for (uint32_t i = 0; i != 8u; ++i) {
+    value.n[i + 1u] += value.n[i] >> 29u;
+    value.n[i] &= field9::kMask;
+  }
+}
+
+// Canonicalize the selected field representation before conversion or comparison.
+MOM_NEXAPOW_FIELD_INLINE void field_normalize(Field& value) {
+  field_normalize_weak(value);
+  // Below 2^256 + 2^235 now: subtract p once more when the value is p or more.
+  uint32_t ones = field9::kMask;
+  for (uint32_t i = 2; i != 8u; ++i) ones &= value.n[i];
+  const uint32_t carry = (value.n[8] >> 24u) | ((value.n[8] == 0x00ffffffu) & (ones == field9::kMask) &
+                                                ((value.n[1] + 8u + ((value.n[0] + 0x3d1u) >> 29u)) > field9::kMask));
+  value.n[0] += carry * 0x3d1u;
+  value.n[1] += carry << 3u;
+  for (uint32_t i = 0; i != 8u; ++i) {
+    value.n[i + 1u] += value.n[i] >> 29u;
+    value.n[i] &= field9::kMask;
+  }
+  value.n[8] &= 0x00ffffffu;
+}
+
+// Canonicalize as needed and convert field limbs to the shared 8x32 integer representation.
+MOM_NEXAPOW_FIELD_INLINE U256 field_to_u256(Field value) {
+  field_normalize(value);
+  U256 result{};
+  for (uint32_t i = 0; i != 9u; ++i) {
+    const uint32_t low = 29u * i, word = low >> 5u, shift = low & 31u;
+    result.w[word] |= value.n[i] << shift;
+    if (shift && word != 7u) result.w[word + 1u] |= value.n[i] >> (32u - shift);
+  }
+  return result;
+}
+
+MOM_NEXAPOW_FIELD_INLINE Field field_reduce(uint64_t columns[17]) {
+  Field result{};
+  field9::reduce(columns, result.n);
+  return result;
+}
+
+// Multiply exact field values using the backend-selected limb representation.
+MOM_NEXAPOW_FIELD_INLINE Field field_mul(const Field& a, const Field& b) {
+  uint64_t columns[17] = {};
+  field9::accumulate(columns, a.n, b.n);
+  return field_reduce(columns);
+}
+
+// Square exact field values using the backend-selected limb representation.
+MOM_NEXAPOW_FIELD_INLINE Field field_square(const Field& value) {
+  uint64_t columns[17] = {};
+  field9::accumulate_square(columns, value.n);
+  return field_reduce(columns);
+}
+
+// Subtract a reduced value modulo the field prime, without carries: loose limbs.
+MOM_NEXAPOW_FIELD_INLINE Field field_sub(const Field& a, const Field& b) {
+  Field result{};
+  for (uint32_t i = 0; i != 9u; ++i) result.n[i] = a.n[i] + kNegate[i] - b.n[i];
+  return result;
+}
+
+// a - b with reduced limbs, for a difference that is squared.
+MOM_NEXAPOW_FIELD_INLINE Field field_difference(const Field& a, const Field& b) {
+  Field result = field_sub(a, b);
+  field_normalize_weak(result);
+  return result;
+}
+
+// a * b - c for a reduced c, which enters the product's low columns: one reduction, reduced limbs.
+MOM_NEXAPOW_FIELD_INLINE Field field_mul_sub(const Field& a, const Field& b, const Field& c) {
+  uint64_t columns[17] = {};
+  for (uint32_t i = 0; i != 9u; ++i) columns[i] = kNegate[i] - c.n[i];
+  field9::accumulate(columns, a.n, b.n);
+  return field_reduce(columns);
+}
+
+// a^2 - b - 2 c for reduced b and c, likewise.
+MOM_NEXAPOW_FIELD_INLINE Field field_square_sub2(const Field& a, const Field& b, const Field& c) {
+  uint64_t columns[17] = {};
+  for (uint32_t i = 0; i != 9u; ++i) columns[i] = 2u * kNegate[i] - b.n[i] - 2u * c.n[i];
+  field9::accumulate_square(columns, a.n);
+  return field_reduce(columns);
+}
+
+// a^2 + b - 2 c for reduced b and c, likewise: 2 kNegate + b - 2 c stays below 2^32 and positive.
+MOM_NEXAPOW_FIELD_INLINE Field field_square_add_sub2(const Field& a, const Field& b, const Field& c) {
+  uint64_t columns[17] = {};
+  for (uint32_t i = 0; i != 9u; ++i) columns[i] = 2u * kNegate[i] + b.n[i] - 2u * c.n[i];
+  field9::accumulate_square(columns, a.n);
+  return field_reduce(columns);
+}
+
+// Compute a*b-c*d in the selected field representation for curve-point updates: both products' columns in one
+// reduction, for reduced a, c and d.
+MOM_NEXAPOW_FIELD_INLINE Field field_mul_sub_mul(const Field& a, const Field& b, const Field& c, const Field& d) {
+  uint64_t columns[17] = {};
+  field9::accumulate(columns, a.n, b.n);
+  field9::accumulate(columns, c.n, field_sub(field_zero(), d).n);
+  return field_reduce(columns);
 }
 
 #else
@@ -340,6 +500,7 @@ MOM_NEXAPOW_FIELD_INLINE Field field_inverse(const Field& value) {
   return field_from_u256(np_field_inverse(field_to_u256(value)));
 }
 
+#ifndef MOM_NEXAPOW_FIELD_9X29
 // Compute a*b-c*d in the selected field representation for curve-point updates.
 MOM_NEXAPOW_FIELD_INLINE Field field_mul_sub_mul(const Field& a, const Field& b, const Field& c, const Field& d) {
 #if defined(MOM_NEXAPOW_USE_NATIVE_FIELD) || defined(MOM_NEXAPOW_PORTABLE_FIELD32) || \
@@ -351,6 +512,52 @@ MOM_NEXAPOW_FIELD_INLINE Field field_mul_sub_mul(const Field& a, const Field& b,
   }
 #endif
   return field_sub(field_mul(a, b), field_mul(c, d));
+}
+#endif
+
+// a + b for two table coordinates (canonical, below p), as a product operand: the deferred addition's b + y
+// (add_affine_deferred). The 9x29 limbs add to below 2^30, a loose operand; the 8x32 sum, below 2p, is back below
+// 2^256 after one fold of 2^256 = 2^32 + 977 (mod p); the 10x26 and portable fields subtract the negation.
+MOM_NEXAPOW_FIELD_INLINE Field field_add_table(const Field& a, const Field& b) {
+#if defined(MOM_NEXAPOW_FIELD_9X29)
+  Field result{};
+  for (uint32_t i = 0; i != 9u; ++i) result.n[i] = a.n[i] + b.n[i];
+  return result;
+#else
+#if defined(MOM_NEXAPOW_USE_NATIVE_FIELD) || defined(MOM_NEXAPOW_ACPP_PTX_FIELD)
+  if (field_uses_8x32()) {
+    Field result{};
+    uint32_t carry;
+    asm volatile("add.cc.u32 %0, %9, %17;\n\t"
+                 "addc.cc.u32 %1, %10, %18;\n\t"
+                 "addc.cc.u32 %2, %11, %19;\n\t"
+                 "addc.cc.u32 %3, %12, %20;\n\t"
+                 "addc.cc.u32 %4, %13, %21;\n\t"
+                 "addc.cc.u32 %5, %14, %22;\n\t"
+                 "addc.cc.u32 %6, %15, %23;\n\t"
+                 "addc.cc.u32 %7, %16, %24;\n\t"
+                 "addc.u32 %8, 0, 0;"
+                 : "=&r"(result.n[0]), "=&r"(result.n[1]), "=&r"(result.n[2]), "=&r"(result.n[3]), "=&r"(result.n[4]),
+                   "=&r"(result.n[5]), "=&r"(result.n[6]), "=r"(result.n[7]), "=r"(carry)
+                 : "r"(a.n[0]), "r"(a.n[1]), "r"(a.n[2]), "r"(a.n[3]), "r"(a.n[4]), "r"(a.n[5]), "r"(a.n[6]),
+                   "r"(a.n[7]), "r"(b.n[0]), "r"(b.n[1]), "r"(b.n[2]), "r"(b.n[3]), "r"(b.n[4]), "r"(b.n[5]),
+                   "r"(b.n[6]), "r"(b.n[7]));
+    asm volatile("add.cc.u32 %0, %0, %8;\n\t"
+                 "addc.cc.u32 %1, %1, %9;\n\t"
+                 "addc.cc.u32 %2, %2, 0;\n\t"
+                 "addc.cc.u32 %3, %3, 0;\n\t"
+                 "addc.cc.u32 %4, %4, 0;\n\t"
+                 "addc.cc.u32 %5, %5, 0;\n\t"
+                 "addc.cc.u32 %6, %6, 0;\n\t"
+                 "addc.u32 %7, %7, 0;"
+                 : "+&r"(result.n[0]), "+&r"(result.n[1]), "+&r"(result.n[2]), "+&r"(result.n[3]), "+&r"(result.n[4]),
+                   "+&r"(result.n[5]), "+&r"(result.n[6]), "+r"(result.n[7])
+                 : "r"(carry * 977u), "r"(carry));
+    return result;
+  }
+#endif
+  return field_sub(a, field_sub(field_zero(), b));
+#endif
 }
 
 // Select the exact field residue predicate required by Schnorr signing.
@@ -449,8 +656,14 @@ MOM_NEXAPOW_ALWAYS_INLINE Field plane_get(const Field* plane, const uint32_t ind
   const sycl::uint4* words = reinterpret_cast<const sycl::uint4*>(plane) + 2u * index;
   const sycl::uint4 low = words[0], high = words[1];
   Field value{};
-  value.n[0] = low.x(); value.n[1] = low.y(); value.n[2] = low.z(); value.n[3] = low.w();
-  value.n[4] = high.x(); value.n[5] = high.y(); value.n[6] = high.z(); value.n[7] = high.w();
+  value.n[0] = low.x();
+  value.n[1] = low.y();
+  value.n[2] = low.z();
+  value.n[3] = low.w();
+  value.n[4] = high.x();
+  value.n[5] = high.y();
+  value.n[6] = high.z();
+  value.n[7] = high.w();
   return value;
 }
 
@@ -459,10 +672,10 @@ MOM_NEXAPOW_ALWAYS_INLINE void plane_set(Field* plane, const uint32_t index, con
   words[0] = sycl::uint4(value.n[0], value.n[1], value.n[2], value.n[3]);
   words[1] = sycl::uint4(value.n[4], value.n[5], value.n[6], value.n[7]);
 }
-#define MOM_NEXAPOW_PLANE_GET(plane, index) plane_get(plane, index)
+#define MOM_NEXAPOW_PLANE_GET(plane, index)        plane_get(plane, index)
 #define MOM_NEXAPOW_PLANE_SET(plane, index, value) plane_set(plane, index, value)
 #else
-#define MOM_NEXAPOW_PLANE_GET(plane, index) (plane)[index]
+#define MOM_NEXAPOW_PLANE_GET(plane, index)        (plane)[index]
 #define MOM_NEXAPOW_PLANE_SET(plane, index, value) ((plane)[index] = (value))
 #endif
 
@@ -503,9 +716,9 @@ inline HeaderContext make_header_context(const uint8_t header[32], const uint8_t
 }
 
 // Hash the nonce-bearing work using invariant header state and the selected extranonce width.
-template <unsigned ExtraBytes>
+template <unsigned ExtraBytes, class Ops = mom_sha256::PlainOps>
 MOM_NEXAPOW_ALWAYS_INLINE void fast_header_sha256(const HeaderContext& context, const uint64_t nonce,
-                                                  uint32_t output[8]) {
+                                                  uint32_t output[8], const Ops& ops = Ops{}) {
   uint32_t w[16] = {
       context.words[0],
       context.words[1],
@@ -542,34 +755,39 @@ MOM_NEXAPOW_ALWAYS_INLINE void fast_header_sha256(const HeaderContext& context, 
     w[15] = 392u;
   }
   constexpr unsigned prefixRounds = 8u + ExtraBytes / 4u;
-  mom_sha256::rounds<prefixRounds, 64>(context.state, w, output);
+  mom_sha256::rounds<prefixRounds, 64>(context.state, w, output, ops);
   for (unsigned i = 0; i < 8; ++i) output[i] += mom_sha256::kInitialState[i];
 }
 
 // Hash the nonce-bearing work using invariant header state and the selected extranonce width.
+template <class Ops = mom_sha256::PlainOps>
 MOM_NEXAPOW_ALWAYS_INLINE void fast_header_sha256(const HeaderContext& context, const uint64_t nonce,
-                                                  uint32_t output[8]) {
-  if (context.extra_bytes == 0u) fast_header_sha256<0u>(context, nonce, output);
-  else if (context.extra_bytes == 4u) fast_header_sha256<4u>(context, nonce, output);
-  else fast_header_sha256<8u>(context, nonce, output);
+                                                  uint32_t output[8], const Ops& ops = Ops{}) {
+  if (context.extra_bytes == 0u) fast_header_sha256<0u>(context, nonce, output, ops);
+  else if (context.extra_bytes == 4u) fast_header_sha256<4u>(context, nonce, output, ops);
+  else fast_header_sha256<8u>(context, nonce, output, ops);
 }
 
 // Hash a fixed 32-byte word digest with compile-time SHA padding.
-MOM_NEXAPOW_ALWAYS_INLINE __attribute__((flatten)) void fast_sha256_32(const uint32_t input[8], uint32_t output[8]) {
+template <class Ops = mom_sha256::PlainOps>
+MOM_NEXAPOW_ALWAYS_INLINE __attribute__((flatten)) void fast_sha256_32(const uint32_t input[8], uint32_t output[8],
+                                                                       const Ops& ops = Ops{}) {
   uint32_t block[16]{};
   for (uint32_t i = 0; i != 8u; ++i) block[i] = input[i];
   block[8] = 0x80000000u;
   block[15] = 256u;
   mom_sha256::init(output);
-  mom_sha256::compress(output, block);
+  mom_sha256::compress(output, block, ops);
 }
 
 // SHA-256 emits its most significant word first; group arithmetic consumes little-endian limbs.
-MOM_NEXAPOW_ALWAYS_INLINE U256 hash_work(const HeaderContext& context, uint64_t nonce, U256& message) {
+template <class Ops = mom_sha256::PlainOps>
+MOM_NEXAPOW_ALWAYS_INLINE U256 hash_work(const HeaderContext& context, uint64_t nonce, U256& message,
+                                         const Ops& ops = Ops{}) {
   uint32_t first[8], mining[8], digest[8];
-  fast_header_sha256(context, nonce, first);
-  fast_sha256_32(first, mining);
-  fast_sha256_32(mining, digest);
+  fast_header_sha256(context, nonce, first, ops);
+  fast_sha256_32(first, mining, ops);
+  fast_sha256_32(mining, digest, ops);
   U256 key{};
   for (unsigned i = 0; i < 8; ++i) {
     key.w[i] = mining[7 - i];
@@ -675,18 +893,27 @@ constexpr uint32_t table_start(const TableLayout layout, const uint32_t row) {
                                 : layout.wide_rows * layout.wide_bits + (row - layout.wide_rows) * layout.narrow_bits;
 }
 constexpr uint32_t table_offset(const TableLayout layout, const uint32_t row) {
+  if (layout.glv) return glv_offset(row);
   const uint32_t wide_entries = table_entries(layout.wide_bits);
   const uint32_t narrow_entries = table_entries(layout.narrow_bits);
   return row < layout.wide_rows ? row * wide_entries
                                 : layout.wide_rows * wide_entries + (row - layout.wide_rows) * narrow_entries;
 }
 constexpr bool table_layout_is_complete(const TableLayout layout) {
-  const uint32_t last = layout.total_rows - 1u;
-  return table_start(layout, last) + table_bits(layout, last) == 256u &&
-         table_offset(layout, last) + table_entries(table_bits(layout, last)) == table_points(layout);
+  const uint32_t last = layout.total_rows - 1u, bits = table_last_bits(layout);
+  if (layout.glv)
+    return table_start(layout, last) + table_bits(layout, last) == 128u &&
+           table_offset(layout, last) + glv_entries(last) == table_points(layout);
+  return layout.wide_rows < last && bits >= 1u && bits <= layout.narrow_bits &&
+         table_start(layout, last) + bits == 256u &&
+         table_offset(layout, last) + table_entries(bits) == table_points(layout);
 }
 static_assert(table_layout_is_complete(kSmallTable));
 static_assert(table_layout_is_complete(kLargeTable));
+static_assert(table_layout_is_complete(kL2Table));
+static_assert(table_layout_is_complete(kMixedTable));
+static_assert(table_layout_is_complete(kCacheTable));
+static_assert(table_layout_is_complete(kGlvTable));
 // Gather the requested affine generator-table entry in the backend's field representation.
 MOM_NEXAPOW_ALWAYS_INLINE AffineTablePoint load_table_point(const AffineTablePoint* table, const uint64_t index) {
 #ifdef MOM_NEXAPOW_USE_NATIVE_FIELD
@@ -710,7 +937,69 @@ MOM_NEXAPOW_ALWAYS_INLINE AffineTablePoint load_table_point(const AffineTablePoi
 
 inline CurvePoint infinity() { return {field_zero(), field_zero(), field_zero(), field_zero(), true}; }
 
-// Add two finite affine points into the Jacobian representation used by staged multiplication.
+// The 9x29 field computes each compound value of an addition (a*b - c, a^2 - b - 2c, a*b - c*d) with one reduction.
+// The other fields keep the step-by-step form: the same operations written through the compound wrappers changed the
+// Level Zero code and cost the Arc B580 1.4% (30.71 -> 30.28 MH/s).
+#if defined(MOM_NEXAPOW_FIELD_9X29)
+// Same contracts as the step-by-step add_affine_pair(), add_affine() and add_affine_deferred() below.
+template <bool DeferY = false>
+MOM_NEXAPOW_ALWAYS_INLINE CurvePoint add_affine_pair(const U256& x1, const U256& y1, const U256& x2, const U256& y2) {
+  const Field ax1 = field_from_u256(x1), ay1 = field_from_u256(y1);
+  const Field h = field_difference(field_from_u256(x2), ax1);
+  const Field r = field_difference(field_from_u256(y2), ay1);
+  const Field hh = field_square(h), hhh = field_mul(h, hh);
+  const Field xhh = field_mul(ax1, hh);
+  const Field x = field_square_sub2(r, hhh, xhh);
+  if constexpr (DeferY) return {x, field_mul(r, field_sub(xhh, x)), hh, hhh, false};
+  return {x, field_mul_sub_mul(r, field_sub(xhh, x), ay1, hhh), hh, hhh, false};
+}
+
+// The 9x29 form of add_affine_deferred() negates h and r, as add_affine() does, so that both take one fused
+// reduction: h = u - X, r = (b + y) ZZZ - T, X' = r^2 + h^3 - 2 v with v = x ZZ' (= u h^2), ZZZ' = ZZZ h^3 and
+// T' = r (v - X'): the other form's T' and ZZZ' both negated, the same point.
+MOM_NEXAPOW_ALWAYS_INLINE void add_affine_deferred(CurvePoint& point, Field& b, const U256& x, const U256& y,
+                                                   const bool with_y) {
+  const Field affine_x = field_from_u256(x), affine_y = field_from_u256(y);
+  // At infinity, before the accumulator's first point, b is still zero.
+  if (__builtin_expect(point.infinity, 0)) {
+    point = {affine_x, affine_y, field_one(), field_one(), false};
+    return;
+  }
+  const Field h = field_mul_sub(affine_x, point.zz, point.x);
+  const Field r = field_mul_sub(field_add_table(b, affine_y), point.zzz, point.y);
+  const Field hh = field_square(h), hhh = field_mul(h, hh);
+  point.zz = field_mul(point.zz, hh);
+  const Field v = field_mul(affine_x, point.zz);
+  point.x = field_square_add_sub2(r, hhh, v);
+  if (with_y) {
+    point.y = field_mul(r, field_sub(v, point.x));
+    point.zzz = field_mul(point.zzz, hhh);
+    b = affine_y;
+  }
+}
+
+// `SplitY` changes nothing here: field_mul_sub_mul() already reduces y once.
+template <bool SplitY = false>
+MOM_NEXAPOW_ALWAYS_INLINE CurvePoint add_affine(const CurvePoint& point, const U256& x, const U256& y,
+                                                const bool with_y = true) {
+  const Field affine_x = field_from_u256(x), affine_y = field_from_u256(y);
+  if (__builtin_expect(point.infinity, 0)) return {affine_x, affine_y, field_one(), field_one(), false};
+  const Field h = field_mul_sub(affine_x, point.zz, point.x);
+  const Field r = field_mul_sub(affine_y, point.zzz, point.y);
+  const Field hh = field_square(h), hhh = field_mul(h, hh);
+  const Field xhh = field_mul(point.x, hh);
+  const Field output_x = field_square_sub2(r, hhh, xhh);
+  Field output_y = point.y, output_zzz = point.zzz;
+  if (with_y) {
+    output_y = field_mul_sub_mul(r, field_sub(xhh, output_x), point.y, hhh);
+    output_zzz = field_mul(point.zzz, hhh);
+  }
+  return {output_x, output_y, field_mul(point.zz, hh), output_zzz, false};
+}
+#else
+// Add two finite affine points into the Jacobian representation used by staged multiplication. `DeferY` leaves out
+// y's - y1 h^3, as add_affine_deferred() carries it: the sum's y is the returned y minus y1 times its zzz.
+template <bool DeferY = false>
 MOM_NEXAPOW_ALWAYS_INLINE CurvePoint add_affine_pair(const U256& x1, const U256& y1, const U256& x2, const U256& y2) {
   const Field ax1 = field_from_u256(x1), ay1 = field_from_u256(y1);
   const Field h = field_sub(field_from_u256(x2), ax1);
@@ -719,14 +1008,65 @@ MOM_NEXAPOW_ALWAYS_INLINE CurvePoint add_affine_pair(const U256& x1, const U256&
   const Field xhh = field_mul(ax1, hh);
   Field x = field_sub(field_sub(field_sub(field_square(r), hhh), xhh), xhh);
   field_normalize_weak(x);
-  Field y = field_mul_sub_mul(r, field_sub(xhh, x), ay1, hhh);
+  Field y = DeferY ? field_mul(r, field_sub(xhh, x)) : field_mul_sub_mul(r, field_sub(xhh, x), ay1, hhh);
   field_normalize_weak(y);
   return {x, y, hh, hhh, false};
 }
 
+// add_affine() on an accumulator whose y is deferred: point.y holds T and the actual y is T - b * zzz, where b is the
+// y of the previous table point (zero after a single point). The sum's y is then r (v - X') - y * zzz' with the table
+// point's y in the second term (the U2/S2 form of the XYZZ addition: h = X - u, r = T - (b + y) zzz, v = u h^2), so
+// T' = r (v - X') and b' = y: seven multiplications and two squarings, one fewer than add_affine(), for the same X'
+// and zz' and a sum whose y and zzz are both negated. multiply() restores y once at the end.
+MOM_NEXAPOW_ALWAYS_INLINE void add_affine_deferred(CurvePoint& point, Field& b, const U256& x, const U256& y,
+                                                   const bool with_y) {
+  const Field affine_x = field_from_u256(x), affine_y = field_from_u256(y);
+  // At infinity, before the accumulator's first point, b is still zero.
+  if (__builtin_expect(point.infinity, 0)) {
+    point = {affine_x, affine_y, field_one(), field_one(), false};
+    return;
+  }
+  const Field u = field_mul(affine_x, point.zz);
+  const Field h = field_sub(point.x, u);
+  const Field r = field_sub(point.y, field_mul(field_add_table(b, affine_y), point.zzz));
+  const Field hh = field_square(h), hhh = field_mul(h, hh), v = field_mul(u, hh);
+  point.zz = field_mul(point.zz, hh);
+  point.x = field_sub(field_sub(field_sub(field_square(r), hhh), v), v);
+  field_normalize_weak(point.x);
+  if (with_y) {
+    point.y = field_mul(r, field_sub(v, point.x));
+    field_normalize_weak(point.y);
+    point.zzz = field_mul(point.zzz, hhh);
+    b = affine_y;
+  }
+}
+
+#if defined(MOM_NEXAPOW_SYCL_NATIVE_FIELD)
+// The last addition of an x-only deferred multiply, of which only X' and zz' are read: with h = X - u and d = h^2,
+// X' = r^2 - h^3 - 2 u d = r^2 - (X + u) d and zz' = zz d. Four multiplications and two squarings against
+// add_affine_deferred()'s five and two without y; multiply<false, true, true>() peels it off its loop, which then
+// always computes y.
+MOM_NEXAPOW_ALWAYS_INLINE void add_affine_deferred_x(CurvePoint& point, const Field& b, const U256& x, const U256& y) {
+  const Field affine_x = field_from_u256(x), affine_y = field_from_u256(y);
+  if (__builtin_expect(point.infinity, 0)) {
+    point = {affine_x, affine_y, field_one(), field_one(), false};
+    return;
+  }
+  const Field r = field_sub(point.y, field_mul(field_add_table(affine_y, b), point.zzz));
+  const Field u = field_mul(affine_x, point.zz), d = field_square(field_sub(point.x, u));
+  // X + u as X - (0 - u): field_add_table() needs operands below p, which X and u need not be.
+  point.x = field_sub(field_square(r), field_mul(field_sub(point.x, field_sub(field_zero(), u)), d));
+  field_normalize_weak(point.x);
+  point.zz = field_mul(point.zz, d);
+}
+#endif
+
 // Add a finite table point to a Jacobian accumulator, retaining the infinity fast path. Without `with_y` (the same
 // for every work-item) the sum's y and zzz are not computed and keep stale values: five multiplications and two
-// squarings instead of eight and two, for a sum of which only x is read.
+// squarings instead of eight and two, for a sum of which only x is read. `SplitY` retires hh first and computes y's
+// a*b - c*d as two reduced products, so no unreduced product lives across the second multiplication: one more
+// reduction for fewer live registers (mom::nvidia::nexapow_split_nonce_addition).
+template <bool SplitY = false>
 MOM_NEXAPOW_ALWAYS_INLINE CurvePoint add_affine(const CurvePoint& point, const U256& x, const U256& y,
                                                 const bool with_y = true) {
   const Field affine_x = field_from_u256(x), affine_y = field_from_u256(y);
@@ -735,6 +1075,19 @@ MOM_NEXAPOW_ALWAYS_INLINE CurvePoint add_affine(const CurvePoint& point, const U
   const Field r = field_sub(field_mul(affine_y, point.zzz), point.y);
   const Field hh = field_square(h), hhh = field_mul(h, hh);
   const Field xhh = field_mul(point.x, hh);
+  if constexpr (SplitY) {
+    const Field zz = field_mul(point.zz, hh);
+    Field output_x = field_sub(field_sub(field_sub(field_square(r), hhh), xhh), xhh);
+    field_normalize_weak(output_x);
+    Field output_y = point.y, output_zzz = point.zzz;
+    if (with_y) {
+      const Field lhs = field_mul(r, field_sub(xhh, output_x));
+      output_y = field_sub(lhs, field_mul(point.y, hhh));
+      field_normalize_weak(output_y);
+      output_zzz = field_mul(point.zzz, hhh);
+    }
+    return {output_x, output_y, zz, output_zzz, false};
+  }
   Field output_x = field_sub(field_sub(field_sub(field_square(r), hhh), xhh), xhh);
   field_normalize_weak(output_x);
   Field output_y = point.y, output_zzz = point.zzz;
@@ -745,6 +1098,7 @@ MOM_NEXAPOW_ALWAYS_INLINE CurvePoint add_affine(const CurvePoint& point, const U
   }
   return {output_x, output_y, field_mul(point.zz, hh), output_zzz, false};
 }
+#endif
 
 // Normalize a finite Jacobian point with one field inverse.
 inline AffineTablePoint affine(const CurvePoint& point) {
@@ -760,40 +1114,187 @@ inline uint32_t window_value(const U256& scalar, const uint32_t low, const uint3
   return static_cast<uint32_t>(value) & ((1u << width) - 1u);
 }
 
-// Accumulate fixed-base generator windows using the capacity-selected table layout. With `x_only` the last addition
-// skips y: the Schnorr nonce point only contributes its x coordinate.
+// Accumulate fixed-base generator windows using the selected table layout. With `x_only` the last addition
+// skips y: the Schnorr nonce point only contributes its x coordinate. `SplitY` selects add_affine()'s split form,
+// `DeferY` add_affine_deferred() (nexapow_defer_y_class), and `PeelX` (compile-time, DPC++ CUDA non-GLV nonce kernel
+// only) peels the x-only last row into add_affine_deferred_x() without touching the non-peeled instantiations.
+template <bool SplitY = false, bool DeferY = false, bool PeelX = false>
 MOM_NEXAPOW_ALWAYS_INLINE CurvePoint multiply(const U256& scalar, const AffineTablePoint* table,
                                               const TableLayout layout, const bool x_only = false) {
+#if defined(MOM_NEXAPOW_SYCL_NATIVE_FIELD)
+  static_assert(!PeelX || DeferY);
+#else
+  static_assert(!PeelX);
+#endif
   const uint32_t wide_entries = table_entries(layout.wide_bits);
   const uint32_t first_digit = window_value(scalar, table_start(layout, 0u), table_bits(layout, 0u));
   const uint32_t second_digit = window_value(scalar, table_start(layout, 1u), table_bits(layout, 1u));
   CurvePoint result;
+  Field b = field_zero();  // With DeferY the accumulator's y is result.y - b * result.zzz.
   if (__builtin_expect(first_digit && second_digit, 1)) {
     const AffineTablePoint first = load_table_point(table, first_digit - 1u);
     const AffineTablePoint second = load_table_point(table, wide_entries + second_digit - 1u);
-    result = add_affine_pair(first.x, first.y, second.x, second.y);
+    result = add_affine_pair<DeferY>(first.x, first.y, second.x, second.y);
+    if constexpr (DeferY) b = field_from_u256(first.y);
   } else {
     result = infinity();
     if (first_digit) {
       const AffineTablePoint point = load_table_point(table, first_digit - 1u);
-      result = add_affine(result, point.x, point.y);
+      result = add_affine<SplitY>(result, point.x, point.y);
     }
     if (second_digit) {
       const AffineTablePoint point = load_table_point(table, wide_entries + second_digit - 1u);
-      result = add_affine(result, point.x, point.y);
+      result = add_affine<SplitY>(result, point.x, point.y);
     }
   }
+  const uint32_t last = layout.total_rows - 1u;
+  const uint32_t rows = PeelX ? last : layout.total_rows;
 #if defined(__SYCL_DEVICE_ONLY__)
 #pragma unroll 1
 #endif
-  for (uint32_t row = 2u; row != layout.total_rows; ++row) {
+  for (uint32_t row = 2u; row != rows; ++row) {
     const uint32_t digit = window_value(scalar, table_start(layout, row), table_bits(layout, row));
     if (__builtin_expect(digit != 0u, 1)) {
       const AffineTablePoint point = load_table_point(table, table_offset(layout, row) + digit - 1u);
-      result = add_affine(result, point.x, point.y, !x_only || row + 1u != layout.total_rows);
+      const bool with_y = PeelX || !x_only || row + 1u != layout.total_rows;
+      if constexpr (DeferY) add_affine_deferred(result, b, point.x, point.y, with_y);
+      else result = add_affine<SplitY>(result, point.x, point.y, with_y);
+    }
+  }
+#if defined(MOM_NEXAPOW_SYCL_NATIVE_FIELD)
+  if constexpr (PeelX) {
+    const uint32_t digit = window_value(scalar, table_start(layout, last), table_bits(layout, last));
+    if (__builtin_expect(digit != 0u, 1)) {
+      const AffineTablePoint point = load_table_point(table, table_offset(layout, last) + digit - 1u);
+      add_affine_deferred_x(result, b, point.x, point.y);
+    }
+  } else
+#endif
+  if constexpr (DeferY) {
+    if (!x_only) {
+      result.y = field_sub(result.y, field_mul(b, result.zzz));
+      field_normalize_weak(result.y);
     }
   }
   return result;
+}
+
+// The table point of a signed digit: row `row` holds 1..|digit| times 2^start G, y flipped for a negative digit.
+// `negative` is the half's sign, so a negative digit of a negative half adds the table's own point.
+MOM_NEXAPOW_ALWAYS_INLINE AffineTablePoint glv_table_point(const AffineTablePoint* table, const uint32_t row,
+                                                          const int32_t digit, const bool negative) {
+  AffineTablePoint point = load_table_point(table, uint64_t{glv_offset(row)} + (digit < 0 ? -digit : digit) - 1u);
+  if ((digit < 0) != negative) {
+    uint64_t borrow = 0;
+    for (uint32_t i = 0; i != 8u; ++i) {  // p - y
+      const uint64_t difference = static_cast<uint64_t>(kFieldPrime.w[i]) - point.y.w[i] - borrow;
+      point.y.w[i] = static_cast<uint32_t>(difference);
+      borrow = (difference >> 32) & 1u;
+    }
+  }
+  return point;
+}
+
+// multiply() on the glv layout: k = a + lambda b, ten signed-digit points of one shared table. The five points of b
+// are summed first, their x is scaled by beta once (lambda (x, y) = (beta x, y), which keeps y, zzz and DeferY's b),
+// and the five of a follow in the same accumulator. Rows are added lowest first and `x_only` skips y in the last.
+template <bool SplitY = false, bool DeferY = false>
+MOM_NEXAPOW_ALWAYS_INLINE CurvePoint multiply_glv(const U256& scalar, const AffineTablePoint* table,
+                                                  const bool x_only = false) {
+  GlvHalf half, next;
+  glv_split(scalar, next, half);  // `half` is b, summed first; `next` is a
+  uint32_t carry = 0;
+  const int32_t first_digit = glv_digit(half, 0u, carry), second_digit = glv_digit(half, 1u, carry);
+  CurvePoint result;
+  Field b = field_zero();  // With DeferY the accumulator's y is result.y - b * result.zzz.
+  if (__builtin_expect(first_digit && second_digit, 1)) {
+    const AffineTablePoint first = glv_table_point(table, 0u, first_digit, half.negative);
+    const AffineTablePoint second = glv_table_point(table, 1u, second_digit, half.negative);
+    result = add_affine_pair<DeferY>(first.x, first.y, second.x, second.y);
+    if constexpr (DeferY) b = field_from_u256(first.y);
+  } else {
+    result = infinity();
+    if (first_digit) {
+      const AffineTablePoint point = glv_table_point(table, 0u, first_digit, half.negative);
+      result = add_affine<SplitY>(result, point.x, point.y);
+    }
+    if (second_digit) {
+      const AffineTablePoint point = glv_table_point(table, 1u, second_digit, half.negative);
+      result = add_affine<SplitY>(result, point.x, point.y);
+    }
+  }
+  // The portable OpenCL image leaves the hint out: on this constant-trip loop it survives as
+  // SPV_INTEL_unstructured_loop_controls, which the portable build rejects. Every other image keeps the measured form.
+#if defined(__SYCL_DEVICE_ONLY__) && !defined(MOM_SYCL_PORTABLE_OPENCL)
+#pragma unroll 1
+#endif
+  for (uint32_t step = 2u; step != 2u * kGlvRows; ++step) {
+    uint32_t row = step;
+    if (step == kGlvRows) {
+      if (!result.infinity) result.x = field_mul(result.x, field_from_u256(kGlvBeta));
+      half = next;
+      carry = 0;
+    }
+    if (step >= kGlvRows) row -= kGlvRows;
+    const int32_t digit = glv_digit(half, row, carry);
+    if (__builtin_expect(digit != 0, 1)) {
+      const AffineTablePoint point = glv_table_point(table, row, digit, half.negative);
+      const bool with_y = !x_only || step + 1u != 2u * kGlvRows;
+      if constexpr (DeferY) add_affine_deferred(result, b, point.x, point.y, with_y);
+      else result = add_affine<SplitY>(result, point.x, point.y, with_y);
+    }
+  }
+  if constexpr (DeferY) {
+    if (!x_only) {
+      result.y = field_sub(result.y, field_mul(b, result.zzz));
+      field_normalize_weak(result.y);
+    }
+  }
+  return result;
+}
+
+// The multiplication of a curve kernel compiled for its layout kind.
+template <bool Glv, bool SplitY, bool DeferY, bool PeelX = false>
+MOM_NEXAPOW_ALWAYS_INLINE CurvePoint multiply_curve(const U256& scalar, const AffineTablePoint* table,
+                                                    const TableLayout layout, const bool x_only = false) {
+  if constexpr (Glv) {
+    static_assert(!PeelX);
+    return multiply_glv<SplitY, DeferY>(scalar, table, x_only);
+  } else {
+    return multiply<SplitY, DeferY, PeelX>(scalar, table, layout, x_only);
+  }
+}
+
+// Run `launch` with std::true_type or std::false_type for a glv or another layout: the curve kernels are compiled
+// per kind.
+template <class Launch> inline void with_layout_kind(const TableLayout layout, Launch&& launch) {
+  if (layout.glv) launch(std::true_type{});
+  else launch(std::false_type{});
+}
+
+// The multiplication of the table's layout, for the kernels that are not compiled per layout.
+inline CurvePoint multiply_layout(const U256& scalar, const AffineTablePoint* table, const TableLayout layout) {
+  return layout.glv ? multiply_glv(scalar, table) : multiply(scalar, table, layout);
+}
+
+// A form of the multiplication that the curve kernels take, for the table check: 0 the full point, 1 the full point
+// of the deferred-y form, 2 the x-only nonce point (its x, y left zero), and (on DPC++ CUDA non-GLV layouts) 3 the
+// peeled deferred-y x-only nonce point.
+inline AffineTablePoint multiply_form(const U256& scalar, const AffineTablePoint* table, const TableLayout layout,
+                                      const uint32_t form) {
+  const auto run = [&](const auto deferred, const bool x_only) {
+    return layout.glv ? multiply_glv<false, decltype(deferred)::value>(scalar, table, x_only)
+                      : multiply<false, decltype(deferred)::value>(scalar, table, layout, x_only);
+  };
+  if (form == 0u) return affine(run(std::false_type{}, false));
+  if (form == 1u) return affine(run(std::true_type{}, false));
+#if defined(MOM_NEXAPOW_SYCL_NATIVE_FIELD)
+  const CurvePoint nonce =
+      form == 3u && !layout.glv ? multiply<false, true, true>(scalar, table, layout, true) : run(std::false_type{}, true);
+#else
+  const CurvePoint nonce = run(std::false_type{}, true);
+#endif
+  return {field_to_u256(field_mul(nonce.x, field_inverse(nonce.zz))), U256{}};
 }
 
 // Store a staged curve point and expose its Z factor for batch inversion.
@@ -883,12 +1384,12 @@ MOM_NEXAPOW_TREE_INLINE void tree_down(const sycl::nd_item<1>& item, const sycl:
 // five 128-wide nonce groups per SM (20 warps) fit 96 and 94 registers without spilling; 24 warps spill and lose.
 #ifdef MOM_NEXAPOW_USE_NATIVE_FIELD
 #define MOM_NEXAPOW_PUBLIC_OCCUPANCY [[intel::min_work_groups_per_cu(10)]]
-#define MOM_NEXAPOW_NONCE_OCCUPANCY [[intel::min_work_groups_per_cu(5)]]
+#define MOM_NEXAPOW_NONCE_OCCUPANCY  [[intel::min_work_groups_per_cu(5)]]
 #else
 #define MOM_NEXAPOW_PUBLIC_OCCUPANCY
 #define MOM_NEXAPOW_NONCE_OCCUPANCY
 #endif
-struct PublicCurveFunctor {
+template <bool DeferY, bool Glv> struct PublicCurveFunctor {
   uint32_t count;
   const U256* private_keys;
   const AffineTablePoint* table;
@@ -897,10 +1398,11 @@ struct PublicCurveFunctor {
   [[sycl::reqd_work_group_size(kPublicCurveWorkGroup)]] MOM_NEXAPOW_PUBLIC_OCCUPANCY MOM_SYCL_KERNEL_ARGS_RESTRICT void
   operator()(sycl::nd_item<1> item) const {
     const uint32_t ordinal = item.get_global_linear_id();
-    if (ordinal < count) store_curve(multiply(private_keys[ordinal], table, layout), ordinal, public_points);
+    if (ordinal < count)
+      store_curve(multiply_curve<Glv, false, DeferY>(private_keys[ordinal], table, layout), ordinal, public_points);
   }
 };
-struct NonceCurveFunctor {
+template <bool SplitY, bool DeferY, bool Glv, bool PeelX = false> struct NonceCurveFunctor {
   uint32_t count;
   const U256* nonce_keys;
   const uint32_t* valid;
@@ -911,7 +1413,46 @@ struct NonceCurveFunctor {
   operator()(sycl::nd_item<1> item) const {
     const uint32_t ordinal = item.get_global_linear_id();
     if (ordinal < count && valid[ordinal])
-      store_curve_x(multiply(nonce_keys[ordinal], table, layout, true), ordinal, nonce_points);
+      store_curve_x(multiply_curve<Glv, SplitY, DeferY, PeelX>(nonce_keys[ordinal], table, layout, true), ordinal,
+                    nonce_points);
+  }
+};
+// One launch of the overlapped schedule (nexapow_overlap_slices): its even work-groups run both curve stages of one
+// slice of the batch and its odd ones the hash stage of the next slice, so ready hash waves take the issue slots that
+// gather-stalled curve waves leave idle. An empty range idles its role. The hash is the fused one with plain
+// additions, as on HIP, where the schedule is taken by default.
+template <bool DeferY, bool Glv> struct OverlapFunctor {
+  uint32_t curve_begin, curve_end, hash_begin, hash_end;
+  HeaderContext context;
+  uint64_t first_nonce;
+  U256* private_keys;
+  U256* nonce_keys;
+  U256* h1;
+  uint32_t* valid;
+  const AffineTablePoint* table;
+  TableLayout layout;
+  PointPlanes public_points, nonce_points;
+  [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT void
+  operator()(sycl::nd_item<1> item) const {
+    const uint32_t group = static_cast<uint32_t>(item.get_group_linear_id());
+    const uint32_t offset = (group >> 1u) * kWorkGroup + static_cast<uint32_t>(item.get_local_linear_id());
+    if (group & 1u) {
+      const uint32_t ordinal = hash_begin + offset;
+      if (ordinal >= hash_end) return;
+      U256 h1_value{};
+      const U256 private_key = hash_work(context, first_nonce + ordinal, h1_value);
+      const U256 nonce_key = np_rfc6979(h1_value, private_key);
+      private_keys[ordinal] = private_key;
+      nonce_keys[ordinal] = nonce_key;
+      h1[ordinal] = h1_value;
+      valid[ordinal] = np_valid_scalar(private_key) && np_valid_scalar(nonce_key);
+      return;
+    }
+    const uint32_t ordinal = curve_begin + offset;
+    if (ordinal >= curve_end) return;
+    store_curve(multiply_curve<Glv, false, DeferY>(private_keys[ordinal], table, layout), ordinal, public_points);
+    if (valid[ordinal])
+      store_curve_x(multiply_curve<Glv, false, DeferY>(nonce_keys[ordinal], table, layout, true), ordinal, nonce_points);
   }
 };
 #undef MOM_NEXAPOW_PUBLIC_OCCUPANCY
@@ -923,9 +1464,10 @@ struct NonceCurveFunctor {
 class ShiftedTableKernel;
 class LargeTableKernel;
 class TableCheckKernel;
+class MultiplyCheckKernel;
 class HashKernel;
-class InitialHashKernel;
-class Rfc6979Kernel;
+template <class Ops> class InitialHashKernel;
+template <class Ops> class Rfc6979Kernel;
 class ProductsKernel;
 class ChainProductsKernel;
 class BlockInverseKernel;
@@ -935,6 +1477,174 @@ class FinishChainKernel;
 class ResidueKernel;
 
 } // namespace sycl_pipeline
+
+// kL2Table replaces the capacity-selected table on Ada (SM 8.9) with a 32 MiB or larger L2 (rates in nexapow.cpp's
+// notes): with the 7 GiB table an RTX 4070, at 2.74x the SM count x clock of an RTX 3060, takes about the same
+// public/nonce time per 2^22 nonces (22.1/20.4 against 23.0/24.0 ms), so 18 additions from L2 beat 11 or 12 gathered
+// ones. Not elsewhere: SM 8.6 lost 21% (RTX 3070, 4 MiB L2), and SM 12.0's curve kernels follow the field, so the RTX
+// 5060 Ti's 32 MiB L2 would only pay the additions. Measured on Linux with the DPC++ CUDA worker (MOM_SYCL_HAS_CUDA);
+// its Windows build shares the choice, AdaptiveCpp's CUDA worker and the other backends keep the capacity table.
+constexpr int kL2TableSm = 89;
+constexpr uint64_t kL2TableMinCache = uint64_t{32} << 20;
+// The table was measured at 11/16 of the cache, which the staged planes pass through as well. A larger share (Ada's
+// 24 MiB parts would run at 92%) needs its own measurement before the layout grows or the floor drops.
+static_assert(sycl_pipeline::table_points(sycl_pipeline::kL2Table) <=
+              kL2TableMinCache / 16u * 11u / sizeof(sycl_pipeline::AffineTablePoint));
+// kMixedTable is the class's first choice (ensure()): four DRAM gathers save three of the 17 additions, and its L2 rows
+// take less of the cache than kL2Table.
+
+// Whether the device is in kL2Table's class. Other and unknown (0) architectures are never asked for their L2 size.
+inline bool nexapow_l2_table_class([[maybe_unused]] const sycl::device& device) {
+#if defined(MOM_SYCL_HAS_CUDA)
+  try {
+    return mom::nvidia::compute_capability(device) == kL2TableSm &&
+           device.get_info<sycl::info::device::global_mem_cache_size>() >= kL2TableMinCache;
+  } catch (const sycl::exception&) {
+    // Optional performance information must not make an otherwise usable device fail.
+  }
+#endif
+  return false;
+}
+
+// Whether the split hash kernels add on the multiply-add pipe (mom_sha256::MultiplyAddOps). Their SHA-256 runs at the
+// integer ALU pipe's limit (SHF/LOP3/IADD3 are 91% of the instructions) while IMAD idles. Measured on Linux at the
+// hosts' power limits, ABBA then BAAB, hash stage and rate: RTX 2060 SUPER (SM 7.5, AdaptiveCpp worker, 125 W)
+// 7.61 -> 6.90 ms per 2^20, 39.93 -> 40.57 MH/s (+1.6%); RTX 3060 (SM 8.6, DPC++ worker, 150 W) 31.77 -> 29.14 ms per
+// 2^22, 47.34 -> 47.95 MH/s (+1.3%). Moving one rotation of each Sigma1 and sigma0 onto IMAD.WIDE as well lost on both
+// (-1.3%, -0.4%). MOM_NEXAPOW_SHA_MULTIPLY_ADD=1 or 0 forces the choice on any device.
+inline bool nexapow_sha_multiply_add_class([[maybe_unused]] const sycl::device& device) {
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) || defined(MOM_SYCL_HAS_CUDA)
+  if (mom_is_cuda(device)) {
+    const int sm = mom::nvidia::compute_capability(device);
+    return sm == 75 || sm == 86;
+  }
+#endif
+  return false;
+}
+
+// Whether the nonce curve kernel takes the split addition (mom::nvidia::nexapow_split_nonce_addition). Only the
+// AdaptiveCpp CUDA worker, where it was measured, compiles that kernel.
+inline bool nexapow_split_nonce_addition_class([[maybe_unused]] const sycl::device& device) {
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  if (mom_is_cuda(device)) return mom::nvidia::nexapow_split_nonce_addition(mom::nvidia::compute_capability(device));
+#endif
+  return false;
+}
+
+// The curve kernels that have a deferred-y form (multiply<SplitY, true>, add_affine_deferred()): one multiplication
+// fewer per addition, 646 -> 583 wide multiply-adds per addition in the SM 8.6/8.9 public-key loop. The NVIDIA workers
+// compile it for the public-key kernel only: their nonce kernel spills with it (29 STL / 21 LDL at 96 registers).
+// HIP takes it on both curves, in the staged and the overlapped kernels. On the RTX 5060 Ti (SM 12.0, DPC++ worker,
+// 150 W) the public-key stage ran slower with it (27.2 -> 28.1 ms per 2^23, -0.6 % in both halves of an ABBA/BAAB),
+// so NVIDIA keeps the plain form by default except on mom::nvidia::prefers_nexapow_deferred_y SMs.
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+#define MOM_NEXAPOW_DEFER_PUBLIC
+#define MOM_NEXAPOW_DEFER_NONCE
+#elif defined(MOM_SYCL_ADAPTIVECPP_CUDA) || defined(MOM_SYCL_HAS_CUDA)
+#define MOM_NEXAPOW_DEFER_PUBLIC
+#endif
+
+// Whether the curve kernels take their deferred-y form by default: mom::amd::prefers_nexapow_deferred_y targets and
+// mom::nvidia::prefers_nexapow_deferred_y SMs. MOM_NEXAPOW_DEFER_Y=1 or 0 forces the choice wherever the form is
+// compiled. Failed queries keep the plain form.
+inline bool nexapow_defer_y_class([[maybe_unused]] sycl::queue& queue) {
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) || defined(MOM_SYCL_HAS_CUDA)
+  const sycl::device device = queue.get_device();
+  if (mom_is_cuda(device)) return mom::nvidia::prefers_nexapow_deferred_y(mom::nvidia::compute_capability(device));
+#endif
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+  try {
+    std::string architecture;
+    return mom_is_hip(queue.get_device()) && mom::hip_queue_architecture(queue, architecture, nullptr) &&
+           mom::amd::prefers_nexapow_deferred_y(architecture);
+  } catch (...) {
+    // Optional performance information must not make an otherwise usable device fail.
+  }
+#endif
+  return false;
+}
+
+// kCacheTable replaces the large table on cards with 32 MiB of Infinity Cache. There the large table's curve kernels
+// run at the card's random-read rate (RX 9060 XT: 22 gathers per nonce at 1.13 G/s against 1.25 G/s random 64-byte
+// reads), so three DRAM rows traded for four cache-resident ones put them back on the VALU limit despite the extra
+// addition: 36.50 -> 37.87 MH/s (+3.7%). Larger caches already keep enough of the large table's gathers, and the
+// extra addition loses: RX 7900 XT (80 MiB) -6.0%, RX 9070 XT (64 MiB) -3.9%. Its 8 GiB need an 11 GiB card, as the
+// 7 GiB large table needs 10.
+constexpr uint64_t kCacheTableMinMemory = uint64_t{11} << 30;
+// The glv table's 8.28 GiB and the batch buffers: the same 11 GiB card class.
+constexpr uint64_t kGlvTableMinMemory = uint64_t{11} << 30;
+
+// Whether the glv table is the default on the device: mom::amd::prefers_nexapow_glv targets,
+// mom::nvidia::prefers_nexapow_glv SMs, and Battlemage, the ones measured; other devices keep their table until an
+// A/B shows the gain. Failed queries keep the current table.
+inline bool nexapow_glv_class([[maybe_unused]] sycl::queue& queue) {
+  const sycl::device device = queue.get_device();
+  if (mom_is_bmg(device)) return true;
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) || defined(MOM_SYCL_HAS_CUDA)
+  if (mom_is_cuda(device)) return mom::nvidia::prefers_nexapow_glv(mom::nvidia::compute_capability(device));
+#endif
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+  try {
+    std::string architecture;
+    return mom_is_hip(device) && mom::hip_queue_architecture(queue, architecture, nullptr) &&
+           mom::amd::prefers_nexapow_glv(architecture);
+  } catch (...) {
+    // Optional performance information must not make an otherwise usable device fail.
+  }
+#endif
+  return false;
+}
+
+// Whether the non-GLV staged nonce curve kernel takes the peeled deferred-y form
+// (mom::nvidia::prefers_nexapow_peeled_nonce, DPC++ CUDA worker only).
+inline bool nexapow_peeled_nonce_enabled([[maybe_unused]] const sycl::device& device) {
+#if defined(MOM_SYCL_HAS_CUDA)
+  if (mom_is_cuda(device))
+    return mom_env_flag("MOM_NEXAPOW_NONCE_PEEL")
+        .value_or(mom::nvidia::prefers_nexapow_peeled_nonce(mom::nvidia::compute_capability(device)));
+#endif
+  return false;
+}
+
+// Whether the device is in kCacheTable's class. Non-HIP devices and failed queries keep the capacity table.
+inline bool nexapow_cache_table_class([[maybe_unused]] sycl::queue& queue) {
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+  try {
+    std::string architecture;
+    return mom_is_hip(queue.get_device()) && mom::hip_queue_architecture(queue, architecture, nullptr) &&
+           mom::amd::has_32mib_infinity_cache(architecture);
+  } catch (...) {
+    // Optional performance information must not make an otherwise usable device fail.
+  }
+#endif
+  return false;
+}
+
+// Slices of the overlapped schedule (OverlapFunctor) on the device: eight on
+// mom::amd::prefers_nexapow_hash_curve_overlap targets (four gave +5.2 % against eight's +6.5 % on the RX 9070 XT),
+// else 0, the staged kernels, as when the query fails.
+inline uint32_t nexapow_overlap_slices([[maybe_unused]] sycl::queue& queue) {
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+  try {
+    std::string architecture;
+    if (mom_is_hip(queue.get_device()) && mom::hip_queue_architecture(queue, architecture, nullptr) &&
+        mom::amd::prefers_nexapow_hash_curve_overlap(architecture))
+      return 8u;
+  } catch (...) {
+    // Optional performance information must not make an otherwise usable device fail.
+  }
+#endif
+  return 0u;
+}
+
+// Whether a card below the 10 GiB class takes the large table by default where it fits (ensure(), table_headroom()).
+inline bool nexapow_tight_large_table_class([[maybe_unused]] const sycl::device& device) {
+#if defined(__linux__)
+  return mom_is_cuda(device);
+#else
+  return false;
+#endif
+}
 
 class NexaPowSyclSearch {
   using Affine = sycl_pipeline::AffineTablePoint;
@@ -952,6 +1662,11 @@ class NexaPowSyclSearch {
   SearchResult* result_ = nullptr;
   uint32_t capacity_ = 0;
   bool checked_ = false, enabled_ = false;
+  bool sha_multiply_add_ = false;  // the hash kernels' additions (nexapow_sha_multiply_add_class), latched by ensure()
+  bool split_nonce_addition_ = false;  // nexapow_split_nonce_addition_class, latched by ensure()
+  bool defer_y_ = false;               // nexapow_defer_y_class or MOM_NEXAPOW_DEFER_Y, latched by ensure()
+  bool nonce_peel_ = false;            // DPC++ CUDA non-GLV staged nonce only, latched after layout fallback
+  uint32_t overlap_slices_ = 0;        // nexapow_overlap_slices or MOM_NEXAPOW_OVERLAP, latched by ensure()
   uint32_t searches_ = 0;
   std::string error_;
 
@@ -973,22 +1688,14 @@ class NexaPowSyclSearch {
     }
   }
 
+  template <typename... Ptrs> static void release_all(sycl::queue& queue, Ptrs&... ptrs) noexcept {
+    (release_one(ptrs, queue), ...);
+  }
+
   // Release per-batch staged scratch after the caller drains work; retain the reusable generator table.
   void release_buffers(sycl::queue& queue) noexcept {
-    release_one(result_, queue);
-    release_one(target_, queue);
-    release_one(chain_, queue);
-    release_one(inverses_, queue);
-    release_one(products_, queue);
-    release_one(nonce_.z, queue);
-    release_one(nonce_.x, queue);
-    release_one(public_.z, queue);
-    release_one(public_.y, queue);
-    release_one(public_.x, queue);
-    release_one(valid_, queue);
-    release_one(h1_, queue);
-    release_one(nonce_keys_, queue);
-    release_one(private_keys_, queue);
+    release_all(queue, result_, target_, chain_, inverses_, products_, nonce_.z, nonce_.x, public_.z, public_.y,
+                public_.x, valid_, h1_, nonce_keys_, private_keys_);
     capacity_ = 0;
   }
 
@@ -997,25 +1704,27 @@ class NexaPowSyclSearch {
     if (count <= capacity_ && result_) return;
     release_buffers(queue);
     const size_t blocks = (static_cast<size_t>(count) + sycl_pipeline::kWorkGroup - 1u) / sycl_pipeline::kWorkGroup;
+    const auto alloc = [&](auto*& dst, const size_t n) {
+      using Elem = std::remove_pointer_t<std::remove_reference_t<decltype(dst)>>;
+      dst = sycl::malloc_device<Elem>(n, queue);
+      if (!dst) throw std::string("NexaPoW staged SYCL buffer allocation failed");
+    };
     try {
-      private_keys_ = sycl::malloc_device<U256>(count, queue);
-      nonce_keys_ = sycl::malloc_device<U256>(count, queue);
-      h1_ = sycl::malloc_device<U256>(count, queue);
-      valid_ = sycl::malloc_device<uint32_t>(count, queue);
-      public_.x = sycl::malloc_device<Field>(count, queue);
-      public_.y = sycl::malloc_device<Field>(count, queue);
-      public_.z = sycl::malloc_device<Field>(count, queue);
-      nonce_.x = sycl::malloc_device<Field>(count, queue);
-      nonce_.z = sycl::malloc_device<Field>(count, queue);
-      products_ = sycl::malloc_device<Field>(blocks, queue);
-      inverses_ = sycl::malloc_device<Field>(blocks, queue);
+      alloc(private_keys_, count);
+      alloc(nonce_keys_, count);
+      alloc(h1_, count);
+      alloc(valid_, count);
+      alloc(public_.x, count);
+      alloc(public_.y, count);
+      alloc(public_.z, count);
+      alloc(nonce_.x, count);
+      alloc(nonce_.z, count);
+      alloc(products_, blocks);
+      alloc(inverses_, blocks);
       // Whole chains: `blocks` chains of kWorkGroup nonces cover the padded batch.
-      if (chains) chain_ = sycl::malloc_device<Field>(blocks * sycl_pipeline::kWorkGroup, queue);
-      target_ = sycl::malloc_device<uint8_t>(32, queue);
-      result_ = sycl::malloc_device<SearchResult>(1, queue);
-      if (!private_keys_ || !nonce_keys_ || !h1_ || !valid_ || !public_.x || !public_.y || !public_.z || !nonce_.x ||
-          !nonce_.z || !products_ || !inverses_ || (chains && !chain_) || !target_ || !result_)
-        throw std::string("NexaPoW staged SYCL buffer allocation failed");
+      if (chains) alloc(chain_, blocks * sycl_pipeline::kWorkGroup);
+      alloc(target_, 32);
+      alloc(result_, 1);
     } catch (...) {
       release_buffers(queue);
       throw;
@@ -1023,8 +1732,21 @@ class NexaPowSyclSearch {
     capacity_ = count;
   }
 
+  // Device memory a large table below the 10 GiB class must leave free: allocate_buffers() for `count` nonces (292 B
+  // each, 0.29 GiB at the 2^20 nonces of 5-10 GiB CUDA cards) plus slack for runtime allocations such as kernel local
+  // memory. An RTX 2060 SUPER 8 GB passed a 512 MiB probe beside the table and then held 7572 MiB in use at 2^20.
+  static uint64_t table_headroom(const uint32_t count) {
+    const uint64_t blocks = (uint64_t{count} + sycl_pipeline::kWorkGroup - 1u) / sycl_pipeline::kWorkGroup;
+    const uint64_t padded = blocks * sycl_pipeline::kWorkGroup;
+    return uint64_t{count} * (3 * sizeof(U256) + sizeof(uint32_t) + 5 * sizeof(Field)) +
+           (2 * blocks + padded) * sizeof(Field) + (uint64_t{256} << 20);
+  }
+
   // Build the selected fixed-base generator table, then normalize its points with batched inversion.
-  bool setup_tables(sycl::queue& queue, const sycl_pipeline::TableLayout layout, std::string& failure) {
+  // headroom: bytes that must still be allocatable beside the table (one probe allocation, freed again), so a large
+  // table below its card class leaves room for the staged batch buffers instead of failing at the first search.
+  bool setup_tables(sycl::queue& queue, const sycl_pipeline::TableLayout layout, std::string& failure,
+                    const uint64_t headroom = 0) {
     Affine* compact = nullptr;
     Affine* shifted = nullptr;
     try {
@@ -1041,11 +1763,19 @@ class NexaPowSyclSearch {
 #endif
       if (!table_) table_ = sycl::malloc_device<Affine>(points, queue);
       if (!table_) throw std::string("NexaPoW staged SYCL table allocation failed");
+      if (headroom) {
+        uint8_t* probe = sycl::malloc_device<uint8_t>(headroom, queue);
+        if (!probe) throw std::string("NexaPoW staged SYCL table headroom allocation failed");
+        release_one(probe, queue);
+      }
     } catch (...) {
       // Allocation-only absence is recoverable: no table commands have been submitted yet.
       release_one(compact, queue);
       release_one(shifted, queue);
       release_one(table_, queue);
+      // AdaptiveCpp also records the failed allocation as an asynchronous error, which the fallback table's first wait
+      // would raise: RTX 2060 SUPER 8 GB hosts whose large-table headroom probe failed lost every search that way.
+      mom_clear_async_errors();
       failure = "NexaPoW staged SYCL table allocation failed";
       return false;
     }
@@ -1071,7 +1801,11 @@ class NexaPowSyclSearch {
         });
       });
       for (uint32_t window = 0; window != layout.total_rows; ++window) {
-        const uint32_t entries = sycl_pipeline::table_entries(sycl_pipeline::table_bits(layout, window));
+        const uint32_t entries =
+            layout.glv ? glv_entries(window)
+                       : sycl_pipeline::table_entries(window + 1u == layout.total_rows
+                                                          ? sycl_pipeline::table_last_bits(layout)
+                                                          : sycl_pipeline::table_bits(layout, window));
         Affine* output = table_ + sycl_pipeline::table_offset(layout, window);
         queue.submit([&](sycl::handler& handler) {
           handler.parallel_for<sycl_pipeline::LargeTableKernel>(sycl::range<1>(entries),
@@ -1082,7 +1816,8 @@ class NexaPowSyclSearch {
             const uint32_t shift = start & 7u, row = start / 8u;
             const Affine* input = shift ? shifted + (shift - 1u) * sycl_pipeline::kCompactPoints : compact;
             sycl_pipeline::CurvePoint sum = sycl_pipeline::infinity();
-            for (uint32_t part = 0; part != 3u; ++part) {
+            // Four bytes: a glv row's digits reach 41 * 2^19.
+            for (uint32_t part = 0; part != 4u; ++part) {
               const uint32_t part_digit = (digit >> (8u * part)) & 255u;
               if (part_digit)
                 sum = sycl_pipeline::add_affine(sum, input[(row + part) * 255u + part_digit - 1u].x,
@@ -1097,7 +1832,7 @@ class NexaPowSyclSearch {
       const Affine* table = table_;
       const sycl::event table_check = queue.submit([&](sycl::handler& handler) {
         handler.single_task<sycl_pipeline::TableCheckKernel>([=]() MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          shifted[0] = sycl_pipeline::affine(sycl_pipeline::multiply(check_scalar, table, layout));
+          shifted[0] = sycl_pipeline::affine(sycl_pipeline::multiply_layout(check_scalar, table, layout));
         });
       });
       // Do not submit the host copy behind the long table build: some runtimes busy-spin during
@@ -1124,9 +1859,75 @@ class NexaPowSyclSearch {
     }
   }
 
+  // Compare the staged multiplication of the active layout with the host's fixed-base reference for edge scalars
+  // and `extra` pseudo-random ones, in each form the curve kernels take: the full point, the deferred-y point and
+  // the x of the x-only nonce point. MOM_NEXAPOW_GLV_CHECK=count extends it to a diagnostic of that many scalars.
+  bool check_multiplications(sycl::queue& queue, const sycl_pipeline::TableLayout layout, const uint32_t extra,
+                             std::string& failure) {
+    const std::vector<U256> scalars = glv_check_scalars(extra);
+    const size_t count = scalars.size();
+    U256* inputs = nullptr;
+    Affine* outputs = nullptr;
+#if defined(MOM_NEXAPOW_SYCL_NATIVE_FIELD)
+    const unsigned forms = layout.glv ? 3u : 4u;
+#else
+    constexpr unsigned forms = 3u;
+#endif
+    std::vector<Affine> results(forms * count);
+    try {
+      inputs = sycl::malloc_device<U256>(count, queue);
+      outputs = sycl::malloc_device<Affine>(results.size(), queue);
+      if (!inputs || !outputs) throw std::string("NexaPoW staged SYCL check allocation failed");
+      queue.memcpy(inputs, scalars.data(), count * sizeof(U256));
+      const Affine* table = table_;
+      const sycl::event check = queue.submit([&](sycl::handler& handler) {
+        handler.parallel_for<sycl_pipeline::MultiplyCheckKernel>(sycl::range<1>(results.size()),
+                                                                 [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+          outputs[id[0]] = sycl_pipeline::multiply_form(inputs[id[0] / forms], table, layout, id[0] % forms);
+        });
+      });
+      sycl_wait_and_throw(check, queue.get_device());
+      sycl_wait_and_throw(queue.memcpy(results.data(), outputs, results.size() * sizeof(Affine)), queue.get_device());
+      release_one(inputs, queue, true);
+      release_one(outputs, queue, true);
+    } catch (...) {
+      sycl_cleanup_noexcept("nexapow staged check wait", [&] { queue.wait_and_throw(); });
+      release_one(inputs, queue);
+      release_one(outputs, queue);
+      throw;
+    }
+    for (size_t i = 0; i != count; ++i) {
+      const Point expected = np_affine(np_generator_mul(scalars[i]));
+      for (unsigned form = 0; form != forms; ++form) {
+        const Affine& got = results[forms * i + form];
+        if (np_cmp(got.x, expected.x) || (form < 2u && np_cmp(got.y, expected.y))) {
+          failure = "NexaPoW staged SYCL multiplication check failed";
+          if (mom_env_flag("MOM_NEXAPOW_STAGED_LOG").value_or(false))
+            std::fprintf(stderr, "NexaPoW multiplication check: scalar %zu form %u differs\n", i, form);
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
 public:
+  bool defer_y() const { return defer_y_; }
+  bool nonce_peel() const { return nonce_peel_; }
+
+  // Row counts tell the layouts apart (two equal ones would not compile as case labels), and the first row's width
+  // the two of twelve rows.
   const char* table_name() const {
-    return layout_.wide_bits == sycl_pipeline::kLargeTable.wide_bits ? "large" : "small";
+    static_assert(sycl_pipeline::kCacheTable.total_rows == sycl_pipeline::kSmallTable.total_rows &&
+                  sycl_pipeline::kCacheTable.wide_bits != sycl_pipeline::kSmallTable.wide_bits);
+    switch (layout_.total_rows) {
+    case sycl_pipeline::kGlvTable.total_rows: return "glv";
+    case sycl_pipeline::kMixedTable.total_rows: return "mixed";
+    case sycl_pipeline::kL2Table.total_rows: return "l2";
+    case sycl_pipeline::kLargeTable.total_rows: return "large";
+    case sycl_pipeline::kSmallTable.total_rows:
+    default: return layout_.wide_bits == sycl_pipeline::kCacheTable.wide_bits ? "cache" : "small";
+    }
   }
 
   uint32_t table_points() const { return sycl_pipeline::table_points(layout_); }
@@ -1134,7 +1935,8 @@ public:
   uint64_t table_bytes() const { return static_cast<uint64_t>(table_points()) * sizeof(Affine); }
 
   // Choose a capacity-compatible fixed-base table and initialize it before staged search.
-  bool ensure(sycl::queue& queue, const sycl::device& device, std::string* reason = nullptr) {
+  // count: the caller's batch size, which a large table below the 10 GiB class must leave room for.
+  bool ensure(sycl::queue& queue, const sycl::device& device, const uint32_t count, std::string* reason = nullptr) {
     if (checked_) {
       if (reason) *reason = error_;
       return enabled_;
@@ -1152,26 +1954,86 @@ public:
     // Linux Alchemist reaches only a few GiB of a table without a page walk, so the 7 GiB large table's gathers run at
     // the page-walk rate (0.79 G random 64-byte reads/s at 7 GiB against 4.05 at 2.2 GiB on the Arc A770) and the 2 GiB
     // small table is faster despite its extra row: A770 28.53 -> 32.32 MH/s. MOM_NEXAPOW_LARGE_TABLE=1 or 0 forces
-    // the choice where memory allows.
-    const bool large = mom_env_flag("MOM_NEXAPOW_LARGE_TABLE").value_or(!mom_is_linux_alchemist(device));
-    const sycl_pipeline::TableLayout preferred =
-        memory >= (uint64_t{10} << 30) && large ? sycl_pipeline::kLargeTable : sycl_pipeline::kSmallTable;
+    // the choice where memory allows. Ada (kL2TableSm) takes the mixed table instead, whose L2 rows replace most of
+    // the DRAM gathers; MOM_NEXAPOW_L2_TABLE=1 or 0 forces Ada's choice on or off, and an explicit large/small request
+    // also keeps it off. MOM_NEXAPOW_MIXED_TABLE=0 stays with the all-L2 table, which is also what a failed mixed
+    // table (2 GiB more) falls back to, and =1 takes the mixed table on any card. Cards with 32 MiB of Infinity Cache
+    // take the cache table in place of the large one; MOM_NEXAPOW_CACHE_TABLE=1 or 0 forces that choice where memory
+    // allows, and an explicit large/small request keeps it off.
+    sha_multiply_add_ = mom_env_flag("MOM_NEXAPOW_SHA_MULTIPLY_ADD").value_or(nexapow_sha_multiply_add_class(device));
+    split_nonce_addition_ = nexapow_split_nonce_addition_class(device);
+    defer_y_ = mom_env_flag("MOM_NEXAPOW_DEFER_Y").value_or(nexapow_defer_y_class(queue));
+    // MOM_NEXAPOW_OVERLAP=slices (1 to 64) takes the overlapped schedule on any device, =0 the staged kernels.
+    unsigned long slices = 0;
+    overlap_slices_ = mom_parse_env_ulong("MOM_NEXAPOW_OVERLAP", slices) && slices <= 64u
+                          ? static_cast<uint32_t>(slices)
+                          : nexapow_overlap_slices(queue);
+    const std::optional<bool> large_request = mom_env_flag("MOM_NEXAPOW_LARGE_TABLE");
+    const bool large = large_request.value_or(!mom_is_linux_alchemist(device));
+    const bool l2 = mom_env_flag("MOM_NEXAPOW_L2_TABLE").value_or(!large_request && nexapow_l2_table_class(device));
+    // Below the 10 GiB class the large table is taken where it fits beside table_headroom(): by default on Linux CUDA
+    // devices (RTX 2060 SUPER 8 GB under a 125 W limit: 38.14 -> 40.07 MH/s, +5.1%, 7572 MiB in use), and on any
+    // device with MOM_NEXAPOW_LARGE_TABLE=1. Setup proves the headroom with a real allocation beside the table and
+    // falls back to the small table, as on an RTX 4060 Ti 8 GB with 7805 of 8188 MiB free (whose default is the mixed
+    // table anyway). Windows is left out: WDDM can page device memory instead of failing the allocation.
+    const uint64_t headroom = table_headroom(count);
+    const bool tight_large =
+        memory < (uint64_t{10} << 30) &&
+        memory >= uint64_t{sycl_pipeline::table_points(sycl_pipeline::kLargeTable)} * sizeof(Affine) + headroom &&
+        large_request.value_or(nexapow_tight_large_table_class(device));
+    const bool cache =
+        memory >= kCacheTableMinMemory &&
+        mom_env_flag("MOM_NEXAPOW_CACHE_TABLE").value_or(!large_request && nexapow_cache_table_class(queue));
+    // The glv table: where the large table is the default and the card holds the 8.28 GiB table beside the batch
+    // buffers (11 GiB, kGlvTableMinMemory). A scalar splits into two 128-bit halves that share five signed-digit rows,
+    // so a multiplication gathers and adds ten points instead of the large table's eleven, for a split of 71 wide
+    // multiplies (glv.inc). Radeon Pro W6800 (213 W): 57.43 -> 60.93 MH/s (+6.1%; ABBA 57.62 -> 61.01, BAAB 57.24 ->
+    // 60.84), the public-key kernel at 147 VGPRs against 103 (three waves per SIMD instead of four, no scratch); Arc
+    // B580 (190 W): 30.86 -> 32.11 MH/s (+4.1%; ABBA 30.86 -> 32.11, BAAB 30.86 -> 32.11). The table is built at setup
+    // (+19% points) and checked against the host multiple. Cards that keep their own table (Alchemist, Ada's mixed,
+    // the cache table) and the 8 and 10 GiB classes are unchanged. MOM_NEXAPOW_GLV=1 or 0 forces the choice where
+    // memory allows; MOM_NEXAPOW_GLV_CHECK=count checks that many more scalars at setup.
+    const bool glv_fits =
+        memory >= uint64_t{sycl_pipeline::table_points(sycl_pipeline::kGlvTable)} * sizeof(Affine) + headroom;
+    const bool glv = glv_fits && mom_env_flag("MOM_NEXAPOW_GLV").value_or(!large_request && !l2 && !cache && large &&
+                                                                         memory >= kGlvTableMinMemory &&
+                                                                         nexapow_glv_class(queue));
+    const sycl_pipeline::TableLayout capacity =
+        cache ? sycl_pipeline::kCacheTable
+        : large && (memory >= (uint64_t{10} << 30) || tight_large) ? sycl_pipeline::kLargeTable
+                                                                   : sycl_pipeline::kSmallTable;
+    const bool mixed = mom_env_flag("MOM_NEXAPOW_MIXED_TABLE").value_or(l2);
+    const sycl_pipeline::TableLayout preferred = glv     ? sycl_pipeline::kGlvTable
+                                                 : mixed ? sycl_pipeline::kMixedTable
+                                                 : l2    ? sycl_pipeline::kL2Table
+                                                         : capacity;
+    const sycl_pipeline::TableLayout fallback =
+        glv ? capacity : mixed ? sycl_pipeline::kL2Table : sycl_pipeline::kSmallTable;
     const auto try_setup = [&](const sycl_pipeline::TableLayout layout, std::string& failure) {
       layout_ = layout;
-      if (setup_tables(queue, layout, failure)) {
-        enabled_ = true;
-        error_.clear();
-        return true;
+      const bool tight =
+          (tight_large && layout.total_rows == sycl_pipeline::kLargeTable.total_rows) || layout.glv;
+      if (!setup_tables(queue, layout, failure, tight ? headroom : 0u)) return false;
+      unsigned long extra = 0;
+      if (!mom_parse_env_ulong("MOM_NEXAPOW_GLV_CHECK", extra)) extra = 0;
+      if (!check_multiplications(queue, layout, static_cast<uint32_t>(std::min(extra, 1ul << 20)), failure)) {
+        release_one(table_, queue, true);
+        return false;
       }
-      return false;
+      nonce_peel_ = !layout.glv && !overlap_slices_ && nexapow_peeled_nonce_enabled(device);
+      enabled_ = true;
+      error_.clear();
+      return true;
     };
 
     std::string first_failure;
-    if (!try_setup(preferred, first_failure) && preferred.wide_bits == sycl_pipeline::kLargeTable.wide_bits) {
-      const std::string large_failure = first_failure;
-      std::string small_failure;
-      if (!try_setup(sycl_pipeline::kSmallTable, small_failure))
-        error_ = "large table setup failed: " + large_failure + "; small table setup failed: " + small_failure;
+    if (!try_setup(preferred, first_failure) && preferred.total_rows != fallback.total_rows) {
+      const std::string preferred_failure = std::string(table_name()) + " table setup failed: " + first_failure;
+      std::string fallback_failure;
+      if (!try_setup(fallback, fallback_failure))
+        error_ = preferred_failure + "; " + table_name() + " table setup failed: " + fallback_failure;
+      else  // A working fallback is not an error, but the preferred table should not vanish silently.
+        std::fprintf(stderr, "NexaPoW staged SYCL: %s; using the %s table\n", preferred_failure.c_str(), table_name());
     } else if (!first_failure.empty()) {
       error_ = first_failure;
     }
@@ -1209,8 +2071,8 @@ public:
                    std::chrono::duration<double, std::milli>(now - last).count());
       last = now;
     };
-    // Level Zero GPUs walk the batch inversion as serial chains, other devices as work-group trees (see below).
-    const bool chain_inverse = sycl_is_level_zero_gpu(device);
+    // Level Zero and HIP devices walk the batch inversion as serial chains, others as work-group trees (see below).
+    const bool chain_inverse = sycl_is_level_zero_gpu(device) || mom_is_hip(device);
     allocate_buffers(queue, count, chain_inverse);
     SearchResult found{};
     MomSyclHostTransferGuard host_transfers(queue, "nexapow staged host transfers");
@@ -1224,69 +2086,149 @@ public:
     const sycl_pipeline::TableLayout layout = layout_;
     const HeaderContext context = make_header_context(header, extranonce, extra_bytes);
     const size_t global = (static_cast<size_t>(count) + kWorkGroup - 1u) / kWorkGroup * kWorkGroup;
-    if (split_hash) {
-      queue.submit([&](sycl::handler& handler) {
-        handler.parallel_for<InitialHashKernel>(
-            sycl::nd_range<1>(global, kWorkGroup),
-            [=](sycl::nd_item<1> item) [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const uint32_t ordinal = item.get_global_linear_id();
-          if (ordinal >= count) return;
-          U256 h1_value{};
-          const U256 private_key = hash_work(context, first_nonce + ordinal, h1_value);
-          private_keys[ordinal] = private_key;
-          h1[ordinal] = h1_value;
-          valid[ordinal] = np_valid_scalar(private_key);
-        });
-      });
-      queue.submit([&](sycl::handler& handler) {
-        handler.parallel_for<Rfc6979Kernel>(
-            sycl::nd_range<1>(global, kWorkGroup),
-            [=](sycl::nd_item<1> item) [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const uint32_t ordinal = item.get_global_linear_id();
-          if (ordinal >= count || !valid[ordinal]) return;
-          const U256 nonce_key = np_rfc6979(h1[ordinal], private_keys[ordinal]);
-          nonce_keys[ordinal] = nonce_key;
-          valid[ordinal] = np_valid_scalar(nonce_key);
-        });
-      });
-    } else
-      queue.submit([&](sycl::handler& handler) {
-        handler.parallel_for<HashKernel>(sycl::nd_range<1>(global, kWorkGroup),
-                                         [=](sycl::nd_item<1> item)
-                                             [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const uint32_t ordinal = item.get_global_linear_id();
-          if (ordinal >= count) return;
-          U256 h1_value{};
-          const U256 private_key = hash_work(context, first_nonce + ordinal, h1_value);
-          const U256 nonce_key = np_rfc6979(h1_value, private_key);
-          private_keys[ordinal] = private_key;
-          nonce_keys[ordinal] = nonce_key;
-          h1[ordinal] = h1_value;
-          valid[ordinal] = np_valid_scalar(private_key) && np_valid_scalar(nonce_key);
-        });
-      });
-    mark("hash");
     const Planes public_points = public_, nonce_points = nonce_;
     Field* products = products_;
     Field* inverses = inverses_;
     const uint8_t* device_target = target_;
     SearchResult* result = result_;
-    queue.submit([&](sycl::handler& handler) {
-      handler.parallel_for(sycl::nd_range<1>(global, kPublicCurveWorkGroup),
-                           PublicCurveFunctor{count, private_keys, table, layout, public_points});
-    });
-    mark("public");
-    queue.submit([&](sycl::handler& handler) {
-      handler.parallel_for(sycl::nd_range<1>(global, kNonceCurveWorkGroup),
-                           NonceCurveFunctor{count, nonce_keys, valid, table, layout, nonce_points});
-    });
-    mark("nonce");
+    [[maybe_unused]] const bool defer_y = defer_y_;
+    if (overlap_slices_ != 0u) {
+      // Slice i's curves run beside slice i + 1's hash; the first launch hashes only, the last one curves only.
+      const uint32_t slices = overlap_slices_;
+      const uint32_t slice = ((count + slices - 1u) / slices + kWorkGroup - 1u) / kWorkGroup * kWorkGroup;
+      const auto range_begin = [&](const uint32_t i) { return std::min(count, i * slice); };
+      for (uint32_t i = 0; i <= slices; ++i) {
+        const uint32_t curve_begin = i ? range_begin(i - 1u) : 0u, curve_end = i ? range_begin(i) : 0u;
+        const uint32_t hash_begin = i < slices ? range_begin(i) : 0u, hash_end = i < slices ? range_begin(i + 1u) : 0u;
+        const uint32_t groups =
+            (std::max(curve_end - curve_begin, hash_end - hash_begin) + kWorkGroup - 1u) / kWorkGroup;
+        if (groups == 0u) continue;
+        queue.submit([&](sycl::handler& handler) {
+          const auto launch = [&](const auto defer) {
+            with_layout_kind(layout, [&](const auto glv) {
+              handler.parallel_for(sycl::nd_range<1>(static_cast<size_t>(2u * groups) * kWorkGroup, kWorkGroup),
+                                   OverlapFunctor<decltype(defer)::value, decltype(glv)::value>{
+                                       curve_begin, curve_end, hash_begin, hash_end, context, first_nonce,
+                                       private_keys, nonce_keys, h1, valid, table, layout, public_points,
+                                       nonce_points});
+            });
+          };
+#ifdef MOM_NEXAPOW_DEFER_NONCE
+          if (defer_y) return launch(std::true_type{});
+#endif
+          launch(std::false_type{});
+        });
+      }
+      mark("overlap");
+    } else {
+      if (split_hash) {
+        // The ops object is a kernel argument, so MultiplyAddOps::one is not a compile-time constant (AdaptiveCpp
+        // specializes invariant arguments only from ACPP_ADAPTIVITY_LEVEL 2, above its default).
+        const auto submit_split = [&](const auto ops) {
+          using Ops = decltype(ops);
+          queue.submit([&](sycl::handler& handler) {
+            handler.parallel_for<InitialHashKernel<Ops>>(
+                sycl::nd_range<1>(global, kWorkGroup),
+                [=](sycl::nd_item<1> item) [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
+              const uint32_t ordinal = item.get_global_linear_id();
+              if (ordinal >= count) return;
+              U256 h1_value{};
+              const U256 private_key = hash_work(context, first_nonce + ordinal, h1_value, ops);
+              private_keys[ordinal] = private_key;
+              h1[ordinal] = h1_value;
+              valid[ordinal] = np_valid_scalar(private_key);
+            });
+          });
+          queue.submit([&](sycl::handler& handler) {
+            handler.parallel_for<Rfc6979Kernel<Ops>>(
+                sycl::nd_range<1>(global, kWorkGroup),
+                [=](sycl::nd_item<1> item) [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
+              const uint32_t ordinal = item.get_global_linear_id();
+              if (ordinal >= count || !valid[ordinal]) return;
+              const U256 nonce_key = np_rfc6979(h1[ordinal], private_keys[ordinal], 0u, ops);
+              nonce_keys[ordinal] = nonce_key;
+              valid[ordinal] = np_valid_scalar(nonce_key);
+            });
+          });
+        };
+        if (sha_multiply_add_)
+          submit_split(mom_sha256::MultiplyAddOps{});
+        else
+          submit_split(mom_sha256::PlainOps{});
+      } else
+        queue.submit([&](sycl::handler& handler) {
+          handler.parallel_for<HashKernel>(
+              sycl::nd_range<1>(global, kWorkGroup),
+              [=](sycl::nd_item<1> item) [[sycl::reqd_work_group_size(kWorkGroup)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
+            const uint32_t ordinal = item.get_global_linear_id();
+            if (ordinal >= count) return;
+            U256 h1_value{};
+            const U256 private_key = hash_work(context, first_nonce + ordinal, h1_value);
+            const U256 nonce_key = np_rfc6979(h1_value, private_key);
+            private_keys[ordinal] = private_key;
+            nonce_keys[ordinal] = nonce_key;
+            h1[ordinal] = h1_value;
+            valid[ordinal] = np_valid_scalar(private_key) && np_valid_scalar(nonce_key);
+          });
+        });
+      mark("hash");
+      queue.submit([&](sycl::handler& handler) {
+        const auto launch = [&](const auto defer) {
+          with_layout_kind(layout, [&](const auto glv) {
+            handler.parallel_for(sycl::nd_range<1>(global, kPublicCurveWorkGroup),
+                                 PublicCurveFunctor<decltype(defer)::value, decltype(glv)::value>{
+                                     count, private_keys, table, layout, public_points});
+          });
+        };
+#ifdef MOM_NEXAPOW_DEFER_PUBLIC
+        if (defer_y) return launch(std::true_type{});
+#endif
+        launch(std::false_type{});
+      });
+      mark("public");
+      [[maybe_unused]] const bool split_nonce_addition = split_nonce_addition_;
+      [[maybe_unused]] const bool nonce_peel = nonce_peel_;
+      queue.submit([&](sycl::handler& handler) {
+        const sycl::nd_range<1> range(global, kNonceCurveWorkGroup);
+#if defined(MOM_SYCL_HAS_CUDA) && defined(MOM_NEXAPOW_SYCL_NATIVE_FIELD)
+        if (nonce_peel) {
+          handler.parallel_for(range, NonceCurveFunctor<false, true, false, true>{
+                                          count, nonce_keys, valid, table, layout, nonce_points});
+          return;
+        }
+#endif
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+        if (split_nonce_addition) {
+          with_layout_kind(layout, [&](const auto glv) {
+            handler.parallel_for(range, NonceCurveFunctor<true, false, decltype(glv)::value>{
+                                            count, nonce_keys, valid, table, layout, nonce_points});
+          });
+          return;
+        }
+#endif
+#ifdef MOM_NEXAPOW_DEFER_NONCE
+        if (defer_y) {
+          with_layout_kind(layout, [&](const auto glv) {
+            handler.parallel_for(range, NonceCurveFunctor<false, true, decltype(glv)::value>{
+                                            count, nonce_keys, valid, table, layout, nonce_points});
+          });
+          return;
+        }
+#endif
+        with_layout_kind(layout, [&](const auto glv) {
+          handler.parallel_for(range, NonceCurveFunctor<false, false, decltype(glv)::value>{
+                                          count, nonce_keys, valid, table, layout, nonce_points});
+        });
+      });
+      mark("nonce");
+    }
     // The batch inversion's element of a nonce is the product of both points' Z factors. Work-group trees multiply
-    // them in a local accessor between barriers, here and again in the finish kernel. On Level Zero those barriers
-    // cost more than the multiplications, so there chain c multiplies the elements of nonces c, c + blocks,
+    // them in a local accessor between barriers, here and again in the finish kernel. On Level Zero and HIP those
+    // barriers cost more than the multiplications, so there chain c multiplies the elements of nonces c, c + blocks,
     // c + 2 * blocks, ... in one work-item and keeps the prefix products; after the block inversion a second pass
     // walks each chain back into the nonces' inverses and the finish kernel needs no tree. Arc B580, ms per 2^21
-    // nonces: trees 1.3 here + 9.6 finish; chains 0.9 here + 1.4 back + 5.5 finish.
+    // nonces: trees 1.3 here + 9.6 finish; chains 0.9 here + 1.4 back + 5.5 finish. RX 9060 XT, per 2^23: trees
+    // 5.7 + 31.2; chains 3.7 + 4.9 + 16.3.
     const uint32_t blocks = static_cast<uint32_t>(global / kWorkGroup);
     Field* chain_values = chain_;
     if (chain_inverse)
@@ -1405,10 +2347,11 @@ public:
         // A nonce outside the batch can only come from a faulty device and has no scalar to redo.
         const uint64_t ordinal = result->nonce[id[0]] - first_nonce;
         if (ordinal >= count) return;
-        const CurvePoint point = multiply(nonce_keys[ordinal], table, layout);
+        const CurvePoint point = multiply_layout(nonce_keys[ordinal], table, layout);
         if (field_quadratic_residue(field_mul(point.y, point.zzz))) result->signs[id[0]] |= SearchResult::kResidue;
       });
-    }), queue.get_device());
+    }),
+                        queue.get_device());
     sycl_wait_and_throw(queue.memcpy(&found, result_, sizeof(found)), queue.get_device());
     uint32_t candidates = 0;
     for (uint32_t index = 0; index < staged && candidates < SearchResult::kCapacity; ++index) {
@@ -1423,3 +2366,5 @@ public:
 };
 #undef MOM_NEXAPOW_PLANE_SET
 #undef MOM_NEXAPOW_PLANE_GET
+#undef MOM_NEXAPOW_DEFER_PUBLIC
+#undef MOM_NEXAPOW_DEFER_NONCE
