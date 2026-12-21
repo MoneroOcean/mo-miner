@@ -26,7 +26,8 @@
 //   compare matched steady windows, not just the first report. At 150 W on RTX 5060 Ti,
 //   historical/current solvers both measured about 32.3 Sol/s steady; an old first report was 36.9.
 // - Memory-limited devices use the compact two-arena solver. B580 uses an explicit SIMD16 ESIMD
-//   seed, 768-lane ordinary collision workgroups, and paired first/fourth-round partitions; larger
+//   seed, 768-lane ordinary collision workgroups, and paired first/fourth-round partitions (Battlemage:
+//   its own sizes, tiled levels and every round paired, see bmg_layout below); larger
 //   devices may select the full layout, so cross-GPU rates are not automatically comparable.
 // - The ESIMD seed cuts the measured B580 seed from about 33 to 15 ms and raises the reproducible
 //   Linux median from 20.63 to 22.80 Sol/s. Other devices retain the portable seed.
@@ -38,7 +39,8 @@
 //   five-sample Linux median to 24.72 Sol/s.
 // - Pairing middle rounds, concentrating early output buckets, direct source-index chains, and
 //   four-way round-1 merging did not improve on 12.60 attempts/s: reduced input scans were offset
-//   by slower collision traversal or less balanced workgroups.
+//   by slower collision traversal or less balanced workgroups. (Bucket-major: with tiled levels paired
+//   middle rounds are faster on Battlemage.)
 // - In matched SIMD16 middle-round tests, 768-lane groups beat 128/256/512/1024; Battlemage later timed
 //   640 lanes faster still (see the per-round sizes below). Halving local index widths and narrowing the
 //   two barriers to local memory were throughput-neutral; theoretical SLM occupancy alone does not
@@ -73,9 +75,14 @@
 #include <type_traits>
 #include <vector>
 #include "../blake2b.h"
+#include "../equihash-core.h"
 #include "../equihash-pow.h"
 #include "../lib-internal.h"
 #include "../nvidia-features.h"
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+#include "../hiprtc-api.h"
+#endif
+#include "../nvidia-matrix.h"
 #include "../../native/consts.h"
 
 namespace mom_beamhash3 {
@@ -202,8 +209,8 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
     // zero as 16-byte work+parent records while arena one retains the level-3 recovery trees; this
     // removes the last round's otherwise-dead 48-byte tree traffic. The in-order queue makes every
     // clear/round dependency explicit without a host synchronization point.
-    // B580 uses measured per-round workgroup sizes: 768 for ordinary collision rounds, 640 for paired
-    // round 1, and 1024 for paired round 4 when each fits the device.
+    // Level Zero devices use measured per-round workgroup sizes: 768 for ordinary collision rounds, 640 for
+    // paired round 1, and 1024 for paired round 4 when each fits the device. Battlemage's follow below.
     // Linux Alchemist runs rounds 1 and 4 unpaired: the paired partitions cost the Arc A770 15 % (27.06 against
     // 31.98 Sol/s). MOM_BEAMHASH3_PAIRED=0 or 1 overrides where the paired work-group fits.
     const bool compact_pair_partitions =
@@ -221,7 +228,7 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
     // 768 for paired round 4 (10.7 against 10.9 ms at 1024) and 512 for the thin final round, where two groups share
     // each Xe core (2.75 against 4.08 ms at 768), run with 32-lane sub-groups (see submit_compact_final_thin).
     // Alchemist keeps the sizes above. MOM_BEAMHASH3_BMG=0 is a diagnostic opt-out of these sizes, the sub-group width
-    // and the 64-bit seed.
+    // and the 64-bit seed, not of the layout below.
     static const bool battlemage_tuning = mom_env_flag("MOM_BEAMHASH3_BMG").value_or(true);
     const bool battlemage = battlemage_tuning && mom_is_bmg_g21(state.device);
     const auto battlemage_wg = [&](const unsigned preferred, const unsigned fallback, const size_t local) {
@@ -244,6 +251,14 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
         compact_pair_partitions && sycl_workgroup_fits(state.device, 640, COMPACT_PAIRED_COLLISION_LOCAL_BYTES)
             ? 640
             : compact_round_wg;
+    // Battlemage's layout (BEAM_BMG_TILE_ROWS in compact-solver.inc): levels 1-4 in tiles and all four rounds paired.
+    // With tiled levels rounds 2 and 3 take 14.5 / 15.3 ms paired at round 1's lanes against 15.1 / 15.7 unpaired at
+    // the middle sizes above, which then apply only without the layout (Arc B580 Linux, profiled solve 72.7 -> 66.3
+    // ms, twelve-window means 27.47 -> 29.88 Sol/s). MOM_BEAMHASH3_TILED=0 is a diagnostic opt-out, and
+    // MOM_BEAMHASH3_PAIRED=0 switches the layout off with the pairs.
+    static const bool tiled_enabled = mom_env_flag("MOM_BEAMHASH3_TILED").value_or(true);
+    const bool bmg_layout = tiled_enabled && compact_pair_partitions && mom_is_bmg(state.device);
+    const bool hip_paired_rounds = state.hip_paired_rounds; // set when the arenas were built (state.inc)
     static unsigned compact_profile_call = 0;
     // Mining profiles the second solve to exclude first-dispatch JIT. A full-solve test runs only
     // once: its requested stage diagnostics must include that first solve, including JIT time.
@@ -265,7 +280,52 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
     // Queue one compact solve: counter clears, seed, rounds 1-4 and the final round, which publishes candidates
     // through `cand` / `cand_count`.
     auto submit_solve = [&](const uint64_t* key, BeamCandidate* cand, uint32_t* cand_count) {
-      q.memset(state.compact_ns[0], 0, (size_t)compact_nbuckets(0) * COMPACT_COUNT_STRIDE * sizeof(uint32_t));
+#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+      if (state.nvidia_shape.fine_rounds) {
+        // Older NVIDIA cards (beam_nvidia_shape): the stages and arena hand-over below, in the fine-bucket layout.
+        // GTX 1080 Ti, 250 W, AdaptiveCpp: 12.83 -> 16.56 Sol/s with the vector seed, which alone is worth about 1 %.
+        const size_t counters = (size_t)FINE_NBUCKETS * sizeof(uint32_t);
+        const auto round = [&](const auto tag, const char* const name) {
+          constexpr unsigned R = decltype(tag)::value;
+          const unsigned in = (R - 1u) & 1u, out = in ^ 1u;
+          // Round 4 fills the stock level-4 buckets, with their counter spacing.
+          q.memset(state.compact_ns[out], 0,
+                   R == 4 ? (size_t)compact_nbuckets(4) * COMPACT_COUNT_STRIDE * sizeof(uint32_t) : counters);
+          compact_stage_done(name, submit_fine_round<R>(q, state.compact[in], state.compact_ns[in], state.compact[out],
+                                                        state.compact_ns[out]));
+        };
+        q.memset(state.compact_ns[0], 0, counters);
+        if (state.nvidia_shape.thin_level0) { // level 0 as a directory in arena 0 (submit_thin_seed)
+          compact_stage_done("seed", submit_thin_seed(q, key, reinterpret_cast<uint32_t*>(state.compact[0].get()),
+                                                      state.compact_ns[0], wg));
+          q.memset(state.compact_ns[1], 0, counters);
+          compact_stage_done("round 1", submit_fine_round<1, true>(q, state.compact[0], state.compact_ns[0],
+                                                                   state.compact[1], state.compact_ns[1], key));
+        } else {
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+          compact_stage_done(
+              "seed", state.nvidia_shape.vector_seed
+                          ? submit_compact_seed<true, true, true>(q, key, state.compact[0], state.compact_ns[0], wg)
+                          : submit_compact_seed<false, true>(q, key, state.compact[0], state.compact_ns[0], wg));
+#else
+          compact_stage_done("seed",
+                             submit_compact_seed<false, true>(q, key, state.compact[0], state.compact_ns[0], wg));
+#endif
+          round(std::integral_constant<unsigned, 1>{}, "round 1");
+        }
+        round(std::integral_constant<unsigned, 2>{}, "round 2");
+        round(std::integral_constant<unsigned, 3>{}, "round 3");
+        round(std::integral_constant<unsigned, 4>{}, "round 4");
+        const sycl::event tail = submit_compact_final_bucket<false, true>(
+            q, reinterpret_cast<const BeamLevel4Row*>(state.compact[0].get()), state.compact_ns[0], state.compact[1],
+            cand, cand_count, State::CAND_CAP);
+        compact_stage_done("round 5", tail);
+        return tail;
+      }
+#endif
+      q.memset(state.compact_ns[0], 0,
+               state.nvidia_shape.dir_rounds ? (size_t)FINE_NBUCKETS * sizeof(uint32_t)
+                                             : (size_t)compact_nbuckets(0) * COMPACT_COUNT_STRIDE * sizeof(uint32_t));
 #if defined(MOM_BEAMHASH3_ESIMD)
       auto compact_event = !use_esimd_seed ? submit_compact_seed(q, key, state.compact[0], state.compact_ns[0], wg)
                            : battlemage    ? submit_compact_seed_esimd64(q, key, state.compact[0], state.compact_ns[0])
@@ -274,14 +334,32 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
       // AMD HIP flushes the seed rows as 16-byte vectors too: RX 9060 XT seed 15 -> 9 ms (+5 % solves); W6800, with
       // other HIP knobs, 12 -> 7 ms. Diagnostic: MOM_BEAMHASH3_HIP_SEEDVEC=0 restores the word-wise flush.
       static const bool hip_seedvec = mom_env_flag("MOM_BEAMHASH3_HIP_SEEDVEC").value_or(true);
-      auto compact_event = hip_seedvec && mom_is_hip(state.device)
-                               ? submit_compact_seed<true>(q, key, state.compact[0], state.compact_ns[0], wg)
-                               : submit_compact_seed(q, key, state.compact[0], state.compact_ns[0], wg);
+      auto compact_event =
+          hip_seedvec && mom_is_hip(state.device)
+              ? submit_compact_seed<true>(q, key, state.compact[0], state.compact_ns[0], wg)
+#if defined(MOM_BEAMHASH3_DIR_ROUNDS)
+          : state.nvidia_shape.thin_level0 // the thin level 0 that submit_dir_round1<true> joins
+              ? submit_thin_seed(q, key, reinterpret_cast<uint32_t*>(state.compact[0].get()), state.compact_ns[0], wg)
+#endif
+#if defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_ADAPTIVECPP)
+          : state.nvidia_shape.dir_rounds // the fine level 0 that submit_dir_round1 joins; NVPTX flushes as vectors
+              ? submit_compact_seed<false, true>(q, key, state.compact[0], state.compact_ns[0], wg)
+#endif
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+          : state.nvidia_shape.dir_rounds // the fine level 0 that submit_dir_round1 joins
+              ? submit_compact_seed<true, true, true>(q, key, state.compact[0], state.compact_ns[0], wg)
+          : state.nvidia_shape.vector_seed
+              ? submit_compact_seed<true, false, true>(q, key, state.compact[0], state.compact_ns[0], wg)
+#endif
+              : submit_compact_seed(q, key, state.compact[0], state.compact_ns[0], wg);
 #endif
       compact_stage_done("seed", compact_event);
 #if !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL)
       if (compact_profile && sycl_is_level_zero_gpu(state.device)) {
-        if (compact_pair_partitions)
+        if (bmg_layout)
+          beamhash3_log_kernel_limit<BeamCompactBmgRoundKernel<1>>(state.queue.get_context(), state.device, true,
+                                                                   compact_pair_round1_wg);
+        else if (compact_pair_partitions)
           beamhash3_log_kernel_limit<BeamCompactRoundKernel<1, true>>(state.queue.get_context(), state.device, true,
                                                                       compact_pair_round1_wg);
         else
@@ -289,39 +367,102 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
                                                                        compact_round_wg);
       }
 #endif
-      q.memset(state.compact_ns[1], 0, (size_t)compact_nbuckets(1) * COMPACT_COUNT_STRIDE * sizeof(uint32_t));
-      if (compact_pair_partitions)
-        compact_event = submit_compact_round<1, true>(q, state.compact[0], state.compact_ns[0], state.compact[1],
-                                                      state.compact_ns[1], cand, cand_count, State::CAND_CAP,
-                                                      compact_pair_round1_wg);
-      else
+#if defined(MOM_BEAMHASH3_DIR_ROUNDS)
+      if (state.dir_aux) { // Beamhash3Shape::dir_rounds (SM 7.0, 8.6): rounds 1-4 in producer order with directories
+        uint32_t* const aux = state.dir_aux;
+        constexpr uint32_t cap = (uint32_t)COMPACT_MAX_ROWS;
+        const size_t counters = (size_t)compact_nbuckets(1) * COMPACT_COUNT_STRIDE * sizeof(uint32_t);
+        q.memset(aux, 0, DIR_AUX_LIST * sizeof(uint32_t));
+        q.memset(state.compact_ns[1], 0, counters);
+        compact_stage_done("round 1",
+                           state.nvidia_shape.thin_level0
+                               ? submit_dir_round1<true>(q, state.compact[0], state.compact_ns[0], state.compact[1],
+                                                         state.dir[1], state.compact_ns[1], aux, cap, key)
+                               : submit_dir_round1(q, state.compact[0], state.compact_ns[0], state.compact[1],
+                                                   state.dir[1], state.compact_ns[1], aux, cap));
+        // Level L lives in arena, directory and counters L & 1: round R reads (R - 1) & 1 and writes the others. Round 4
+        // writes the thin level 4 into compact[0] (no directory), keeping level 3 in compact[1] for the final round.
+        const auto round = [&](const auto tag, const char* const name, const char* const replay_name) {
+          constexpr unsigned R = decltype(tag)::value;
+          const unsigned in = (R - 1u) & 1u, out = in ^ 1u;
+          q.memset(state.compact_ns[out], 0, counters);
+          compact_stage_done(name,
+                             submit_dir_round<R>(q, state.compact[in], state.dir[in], state.compact_ns[in],
+                                                 state.compact[out], state.dir[out], state.compact_ns[out], aux, cap));
+          compact_stage_done(replay_name,
+                             submit_dir_replay<R>(q, state.compact[in], state.dir[in], state.compact_ns[in],
+                                                  state.compact[out], state.dir[out], state.compact_ns[out], aux, cap));
+        };
+        round(std::integral_constant<unsigned, 2>{}, "round 2", "round 2 replay");
+        round(std::integral_constant<unsigned, 3>{}, "round 3", "round 3 replay");
+        round(std::integral_constant<unsigned, 4>{}, "round 4", "round 4 replay");
         compact_event =
-            submit_compact_round<1>(q, state.compact[0], state.compact_ns[0], state.compact[1], state.compact_ns[1],
-                                    cand, cand_count, State::CAND_CAP, compact_round_wg);
-      compact_stage_done("round 1", compact_event);
-      q.memset(state.compact_ns[0], 0, (size_t)compact_nbuckets(2) * COMPACT_COUNT_STRIDE * sizeof(uint32_t));
-      compact_event =
-          submit_compact_round<2>(q, state.compact[1], state.compact_ns[1], state.compact[0], state.compact_ns[0], cand,
-                                  cand_count, State::CAND_CAP, compact_middle_wg);
-      compact_stage_done("round 2", compact_event);
-      q.memset(state.compact_ns[1], 0, (size_t)compact_nbuckets(3) * COMPACT_COUNT_STRIDE * sizeof(uint32_t));
-      compact_event =
-          submit_compact_round<3>(q, state.compact[0], state.compact_ns[0], state.compact[1], state.compact_ns[1], cand,
-                                  cand_count, State::CAND_CAP, compact_middle_wg);
-      compact_stage_done("round 3", compact_event);
-      q.memset(state.compact_ns[0], 0, (size_t)compact_nbuckets(4) * COMPACT_COUNT_STRIDE * sizeof(uint32_t));
-      if (compact_pair_partitions)
-        compact_event = submit_compact_round<4, true>(q, state.compact[1], state.compact_ns[1], state.compact[0],
-                                                      state.compact_ns[0], cand, cand_count, State::CAND_CAP,
-                                                      compact_pair_round_wg);
-      else
-        compact_event =
-            submit_compact_round<4>(q, state.compact[1], state.compact_ns[1], state.compact[0], state.compact_ns[0],
-                                    cand, cand_count, State::CAND_CAP, compact_round_wg);
-      compact_stage_done("round 4", compact_event);
-      auto compact_tail = submit_compact_final_thin(q, reinterpret_cast<const BeamLevel4Row*>(state.compact[0].get()),
-                                                    state.compact_ns[0], state.compact[1], cand, cand_count,
-                                                    State::CAND_CAP, compact_final_wg, battlemage);
+            submit_compact_final_bucket<true>(q, reinterpret_cast<const BeamLevel4Row*>(state.compact[0].get()),
+                                              state.compact_ns[0], state.compact[1], cand, cand_count, State::CAND_CAP);
+        compact_stage_done("round 5", compact_event);
+        if (compact_profile) {
+          // The profiled solve also reports the rows per level, the replayed groups per round and the rows dropped.
+          uint32_t head[DIR_AUX_LIST];
+          q.memcpy(head, aux, sizeof(head)).wait();
+          std::fprintf(stderr, "beamhash3 dir rows=%u/%u/%u replays=%u/%u/%u dropped=%u\n", head[0], head[1], head[2],
+                       head[3], head[4], head[5], head[6]);
+          std::fflush(stderr);
+        }
+        return compact_event;
+      }
+#endif
+      // <round, paired, not grouped, Battlemage's layout>
+      const auto compact_round = [&](const auto tag, const char* const name, const bool pair_default,
+                                     const unsigned bmg_wg, const unsigned pair_default_wg, const unsigned plain_wg) {
+        constexpr unsigned R = decltype(tag)::value;
+        // The paired round kernel for rounds 1-4 at work-group 512 where hip_paired_rounds (above) holds.
+        const bool pair = pair_default || hip_paired_rounds;
+        const unsigned pair_wg = hip_paired_rounds ? 512u : pair_default_wg;
+        // Not IN/OUT: windows.h defines both as empty macros.
+        constexpr unsigned in_slot = (R - 1u) & 1u, out_slot = in_slot ^ 1u;
+        q.memset(state.compact_ns[out_slot], 0, (size_t)compact_nbuckets(R) * COMPACT_COUNT_STRIDE * sizeof(uint32_t));
+        const sycl::event ev =
+            bmg_layout
+                ? submit_compact_round<R, true, false, true>(q, state.compact[in_slot], state.compact_ns[in_slot],
+                                                             state.compact[out_slot], state.compact_ns[out_slot], cand,
+                                                             cand_count, State::CAND_CAP, bmg_wg)
+            : pair
+                ? submit_compact_round<R, true>(q, state.compact[in_slot], state.compact_ns[in_slot],
+                                                state.compact[out_slot], state.compact_ns[out_slot], cand, cand_count,
+                                                State::CAND_CAP, pair_wg)
+                : submit_compact_round<R>(q, state.compact[in_slot], state.compact_ns[in_slot], state.compact[out_slot],
+                                          state.compact_ns[out_slot], cand, cand_count, State::CAND_CAP, plain_wg);
+        compact_stage_done(name, ev);
+      };
+      compact_round(std::integral_constant<unsigned, 1>{}, "round 1", compact_pair_partitions, compact_pair_round1_wg,
+                    compact_pair_round1_wg, compact_round_wg);
+      compact_round(std::integral_constant<unsigned, 2>{}, "round 2", false, compact_pair_round1_wg, compact_middle_wg,
+                    compact_middle_wg);
+      compact_round(std::integral_constant<unsigned, 3>{}, "round 3", false, compact_pair_round1_wg, compact_middle_wg,
+                    compact_middle_wg);
+#if defined(MOM_SYCL_HAS_HIP)
+      static const bool compact_r45 = mom_env_flag("MOM_BEAMHASH3_COMPACT_R45").value_or(true);
+      if (hip_paired_rounds && compact_r45 && sycl_workgroup_fits(state.device, 1024)) {
+        q.memset(state.compact_ns[0], 0, (size_t)compact_nbuckets(4) * COMPACT_COUNT_STRIDE * sizeof(uint32_t));
+        const sycl::event r4_ev = submit_compact_round4_bucket(
+            q, state.compact[1], state.compact_ns[1], reinterpret_cast<uint64_t*>(state.compact[0].get()),
+            state.compact_ns[0]);
+        compact_stage_done("round 4", r4_ev);
+        const auto* const level4 = reinterpret_cast<const BeamLevel4Row*>(state.compact[0].get());
+        const sycl::event compact_tail = submit_compact_final_bucket<false, false, true>(
+            q, level4, state.compact_ns[0], state.compact[1], cand, cand_count, State::CAND_CAP);
+        compact_stage_done("round 5", compact_tail);
+        return compact_tail;
+      }
+#endif
+      compact_round(std::integral_constant<unsigned, 4>{}, "round 4", compact_pair_partitions, compact_pair_round_wg,
+                    compact_pair_round_wg, compact_round_wg);
+      const auto* const level4 = reinterpret_cast<const BeamLevel4Row*>(state.compact[0].get());
+      auto compact_tail =
+          bmg_layout ? submit_compact_final_thin<true>(q, level4, state.compact_ns[0], state.compact[1], cand,
+                                                       cand_count, State::CAND_CAP, compact_final_wg, battlemage)
+                     : submit_compact_final_thin(q, level4, state.compact_ns[0], state.compact[1], cand, cand_count,
+                                                 State::CAND_CAP, compact_final_wg, battlemage);
       compact_stage_done("round 5", compact_tail);
       return compact_tail;
     };
@@ -336,63 +477,38 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
         std::fflush(stderr);
       }
     } else {
-      // A slot's solve ends with the copy of its candidate counter to pinned memory.
-      const auto submit_slot = [&](State::PipeSlot& slot, const uint8_t* header, const uint64_t key[4]) {
-        std::memcpy(slot.input, header, BLOB_BYTES);
-        std::memcpy(slot.key_host, key, sizeof(slot.key_host));
-        q.memcpy(slot.key.get(), slot.key_host, sizeof(slot.key_host));
-        q.memset(slot.count.get(), 0, sizeof(uint32_t));
-        submit_solve(slot.key, slot.cand, slot.count);
-        slot.done = q.memcpy(slot.count_host.get(), slot.count.get(), sizeof(uint32_t));
-        slot.busy = true;
+      struct PipeSession {
+        State& state;
+        decltype(submit_solve)& submit;
+        struct Report {
+          bool needs_rerun = false;
+          const uint32_t* count = nullptr;
+          const BeamCandidate* cand = nullptr;
+        };
+        int queued_slot(const uint8_t* header) const { return state.pipe.find(header); }
+        bool slot_busy(const int index) const { return state.pipe.busy(index); }
+        void queue_solve(const int index, const uint8_t* header) const {
+          State::PipeSlot& slot = state.pipe.slots[index];
+          std::memcpy(slot.header, header, BLOB_BYTES);
+          individual_work(header, slot.key_host);
+          state.queue.memcpy(slot.key.get(), slot.key_host, sizeof(slot.key_host));
+          state.queue.memset(slot.count.get(), 0, sizeof(uint32_t));
+          submit(slot.key, slot.cand, slot.count);
+          slot.done = state.queue.memcpy(slot.count_host.get(), slot.count.get(), sizeof(uint32_t));
+          slot.busy = true;
+        }
+        void drop_solve(const int index) const { state.pipe.drop(index, state.device); }
+        Report take_solve(const int index) const {
+          drop_solve(index);
+          return {false, state.pipe.slots[index].count_host.get(), state.pipe.slots[index].cand.get()};
+        }
       };
-      // This header's solve is normally the prediction queued by the previous call; otherwise (first call, new job,
-      // or a nonce jump) queue it now, behind any stale prediction, in the slot that is free.
-      int cur = -1;
-      for (int s = 0; s < 2; ++s)
-        if (state.pipe[s].busy && std::memcmp(state.pipe[s].input, input, BLOB_BYTES) == 0) cur = s;
-      if (cur < 0) {
-        if (state.pipe[0].busy && state.pipe[1].busy) state.drain_pipe(); // only after an interrupted call
-        cur = state.pipe[0].busy ? 1 : 0;
-        submit_slot(state.pipe[cur], input, prePow);
-      }
-      // Predict the next header: the same job with the nonce advanced by the caller's last step (1 at first). The miner
-      // stores Beam's nonce big-endian (mom::job_boundary::nonce_big_endian), so the step is taken in that byte order;
-      // read little-endian, the step is 2^56 and every carry out of the low byte mispredicts. A stale prediction in
-      // the other slot finishes before this header's solve in the in-order queue, so waiting for it costs no card time.
-      State::PipeSlot& next = state.pipe[cur ^ 1];
-      if (next.busy) {
-        next.busy = false;
-        sycl_wait_and_throw(next.done, state.device);
-      }
-      constexpr unsigned NONCE_AT = PREWORK_BYTES, EXTRA_AT = PREWORK_BYTES + NONCE_BYTES;
-      const auto load_nonce = [](const uint8_t* header) {
-        uint64_t value = 0;
-        for (unsigned i = 0; i < NONCE_BYTES; ++i) value = value << 8 | header[NONCE_AT + i];
-        return value;
-      };
-      uint64_t nonce = load_nonce(input), step = 1;
-      if (state.pipe_have_prev && std::memcmp(state.pipe_prev_input, input, PREWORK_BYTES) == 0 &&
-          std::memcmp(state.pipe_prev_input + EXTRA_AT, input + EXTRA_AT, EXTRANONCE_BYTES) == 0) {
-        const uint64_t prev_nonce = load_nonce(state.pipe_prev_input);
-        if (nonce != prev_nonce) step = nonce - prev_nonce;
-      }
-      std::memcpy(state.pipe_prev_input, input, BLOB_BYTES);
-      state.pipe_have_prev = true;
-      uint8_t predicted[BLOB_BYTES];
-      std::memcpy(predicted, input, BLOB_BYTES);
-      nonce += step;
-      for (unsigned i = 0; i < NONCE_BYTES; ++i)
-        predicted[NONCE_AT + i] = (uint8_t)(nonce >> (8 * (NONCE_BYTES - 1 - i)));
-      uint64_t predicted_key[4];
-      individual_work(predicted, predicted_key);
-      submit_slot(next, predicted, predicted_key);
-      // The predicted solve keeps the card busy while the host waits for and recovers this one.
-      State::PipeSlot& slot = state.pipe[cur];
-      slot.busy = false;
-      sycl_wait_and_throw(slot.done, state.device);
-      cand_count_src = slot.count_host;
-      cand_host = slot.cand;
+      PipeSession session{state, submit_solve};
+      const uint64_t nonce = decltype(state.queued_pipe)::read_u64(input + PREWORK_BYTES);
+      const auto report =
+          state.queued_pipe.run(session, input, nonce, [&](const uint8_t*) { return PipeSession::Report{}; });
+      cand_count_src = report.count;
+      cand_host = report.cand;
     }
   } else
 #endif
@@ -423,6 +539,10 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
       std::fflush(stderr);
     }
 
+    const auto log_round = [&](const unsigned r, const uint32_t in, const uint32_t out) {
+      std::fprintf(stderr, "beamhash3 round %u: in=%u out=%u%s\n", r, in, out,
+                   state.mixed_count[r] > MIXED_CAP ? " (OVERFLOW)" : "");
+    };
     // Rounds 1..4 collide and advance directly into the other bucket arena. Round 5 writes only the
     // compact final merged word. Each output counter remains a linear source-ID namespace for tree logs.
     auto do_round = [&](auto Rconst) {
@@ -464,19 +584,14 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
           else sycl_wait_and_throw(scatter, state.device);
         }
       } else {
-        if (level_zero_layout) {
-          auto collide = submit_collide<R, true, true>(
+        const auto submit_l0 = [&](auto l0_tag) {
+          return submit_collide<R, true, decltype(l0_tag)::value>(
               q, state.bucket[CUR], state.bucket_ns[CUR], state.final_mixed, state.mixed_count + R, state.tree[R],
               R < NUM_ROUNDS ? state.bucket[NEXT] : nullptr, R < NUM_ROUNDS ? state.bucket_ns[NEXT] : nullptr, wg);
-          if (async_fused) fused_tail = collide;
-          else sycl_wait_and_throw(collide, state.device);
-        } else {
-          auto collide = submit_collide<R, true, false>(
-              q, state.bucket[CUR], state.bucket_ns[CUR], state.final_mixed, state.mixed_count + R, state.tree[R],
-              R < NUM_ROUNDS ? state.bucket[NEXT] : nullptr, R < NUM_ROUNDS ? state.bucket_ns[NEXT] : nullptr, wg);
-          if (async_fused) fused_tail = collide;
-          else sycl_wait_and_throw(collide, state.device);
-        }
+        };
+        auto collide = level_zero_layout ? submit_l0(std::true_type{}) : submit_l0(std::false_type{});
+        if (async_fused) fused_tail = collide;
+        else sycl_wait_and_throw(collide, state.device);
       }
       if (!async_pipeline && (prof || log)) {
         const uint32_t out = std::min<uint32_t>(state.mixed_count[R], (uint32_t)MIXED_CAP);
@@ -506,8 +621,7 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
                          state.mixed_count[R] > MIXED_CAP ? " (OVERFLOW)" : "");
           }
         } else {
-          std::fprintf(stderr, "beamhash3 round %u: in=%u out=%u%s\n", R, in_count, out,
-                       state.mixed_count[R] > MIXED_CAP ? " (OVERFLOW)" : "");
+          log_round(R, in_count, out);
         }
         std::fflush(stderr);
       }
@@ -520,12 +634,9 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
     // mixed_count[5] is shared USM; complete the queued chain before the host sizes the final launch.
     if (async_pipeline) sycl_wait_and_throw(fused_tail, state.device);
     if (async_pipeline && log) {
-      for (unsigned R = 1; R <= NUM_ROUNDS; ++R) {
-        const uint32_t in = std::min<uint32_t>(state.mixed_count[R - 1], (uint32_t)MIXED_CAP);
-        const uint32_t out = std::min<uint32_t>(state.mixed_count[R], (uint32_t)MIXED_CAP);
-        std::fprintf(stderr, "beamhash3 round %u: in=%u out=%u%s\n", R, in, out,
-                     state.mixed_count[R] > MIXED_CAP ? " (OVERFLOW)" : "");
-      }
+      for (unsigned R = 1; R <= NUM_ROUNDS; ++R)
+        log_round(R, std::min<uint32_t>(state.mixed_count[R - 1], (uint32_t)MIXED_CAP),
+                  std::min<uint32_t>(state.mixed_count[R], (uint32_t)MIXED_CAP));
       std::fflush(stderr);
     }
 

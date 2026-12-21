@@ -22,7 +22,7 @@ test.describe("NVIDIA compatibility", { concurrency: false }, () => {
   const driverSymbols = [ "cuDriverGetVersion", "cuDevicePrimaryCtxRetain", "cuDevicePrimaryCtxRelease",
     "cuCtxSetCurrent", "cuCtxSynchronize", "cuModuleLoadData", "cuModuleUnload", "cuModuleGetFunction",
     "cuFuncSetAttribute", "cuLaunchKernel", "cuEventCreate", "cuEventDestroy", "cuEventRecord",
-    "cuEventQuery", "cuEventElapsedTime", "cuGetErrorString" ];
+    "cuEventQuery", "cuEventElapsedTime", "cuGetErrorString", "cuMemGetInfo", "cuCtxPushCurrent", "cuCtxPopCurrent" ];
   const rtcSymbols = [ "nvrtcCreateProgram", "nvrtcCompileProgram", "nvrtcGetProgramLogSize",
     "nvrtcGetProgramLog", "nvrtcGetPTXSize", "nvrtcGetPTX", "nvrtcGetCUBINSize", "nvrtcGetCUBIN",
     "nvrtcGetNumSupportedArchs", "nvrtcGetSupportedArchs", "nvrtcDestroyProgram", "nvrtcVersion" ];
@@ -31,7 +31,7 @@ test.describe("NVIDIA compatibility", { concurrency: false }, () => {
   const cudaStubHeaders = {
     "cuda.h": `#pragma once
 #include <cstddef>
-using CUdevice=int; using CUresult=int;
+using CUdevice=int; using CUresult=int; using CUcontext=void*;
 inline constexpr int CUDA_SUCCESS=0;
 inline constexpr int CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR=75;
 inline constexpr int CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR=76;

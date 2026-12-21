@@ -74,12 +74,20 @@ public:
   UsmPtr<uint32_t> bucket_ns[2];     // counters paired with the allocated bucket arenas
   UsmPtr<BeamCompactRow> compact[2]; // packed two-arena Beam pipeline
   UsmPtr<uint32_t> compact_ns[2];
+#if defined(MOM_BEAMHASH3_DIR_ROUNDS)
+  // Directory rounds only (Beamhash3Shape::dir_rounds): the alternating level directories, the id and replay counters
+  // and the replay list. Allocated exactly when the rounds run.
+  UsmPtr<uint32_t> dir[2];
+  UsmPtr<uint32_t> dir_aux;
+#endif
   UsmPtr<uint32_t> mixed_count;          // shared: per-round output counter (NUM_ROUNDS+1 entries)
   UsmPtr<uint32_t> tree[NUM_ROUNDS + 1]; // tree[L] (L=1..5): NUM_ENTRIES * 2
   UsmPtr<BeamCandidate> cand;
   UsmPtr<uint32_t> cand_count;
   static constexpr uint32_t CAND_CAP = 8192;
   bool arenas_built = false;
+  bool hip_paired_rounds = false; // AMD HIP runs compact rounds 1-4 paired (mom::amd::prefers_beamhash3_paired_rounds)
+  mom::nvidia::Beamhash3Shape nvidia_shape; // what the compact arenas were sized for (beam_nvidia_shape)
   std::mutex mutex;
   // CUDA mining and benchmarks keep two compact solves queued: while the host recovers one header's proofs, the solve
   // of the predicted next header already runs, so the card never waits for the host between solves. Each slot owns its
@@ -87,45 +95,32 @@ public:
   // shared allocation while kernels run (Windows has no concurrent managed access). The rows reuse the two arenas,
   // which the in-order queue hands from one solve to the next.
   struct PipeSlot {
-    UsmPtr<uint64_t> key;        // device: the SipHash key (4 words)
-    UsmPtr<uint32_t> count;      // device: the final kernel's candidate counter
-    UsmPtr<uint32_t> count_host; // pinned: the counter, copied back behind the final kernel
-    UsmPtr<BeamCandidate> cand;  // pinned: CAND_CAP candidates, written by the final kernel
-    uint64_t key_host[4]{};      // copy source of `key`; rewritten only while the slot is idle
-    uint8_t input[BLOB_BYTES]{}; // the header this slot solves
-    sycl::event done;            // the counter copy, i.e. the end of this slot's solve
-    bool busy = false;           // submitted and not yet waited for
+    UsmPtr<uint64_t> key;         // device: the SipHash key (4 words)
+    UsmPtr<uint32_t> count;       // device: the final kernel's candidate counter
+    UsmPtr<uint32_t> count_host;  // pinned: the counter, copied back behind the final kernel
+    UsmPtr<BeamCandidate> cand;   // pinned: CAND_CAP candidates, written by the final kernel
+    uint64_t key_host[4]{};       // copy source of `key`; rewritten only while the slot is idle
+    uint8_t header[BLOB_BYTES]{}; // the header this slot solves
+    sycl::event done;             // the counter copy, i.e. the end of this slot's solve
+    bool busy = false;            // submitted and not yet waited for
+    bool ready() const noexcept { return static_cast<bool>(cand); }
   };
-  PipeSlot pipe[2];
-  uint8_t pipe_prev_input[BLOB_BYTES]{};
-  bool pipe_have_prev = false;
+  MomQueuedSlotPair<PipeSlot, BLOB_BYTES> pipe;
+  mom_equihash::QueuedSolves<BLOB_BYTES, PREWORK_BYTES, true> queued_pipe;
 
   // Allocate the pipeline slots once; a failure releases them and leaves the synchronous solve in use.
   bool ensure_pipe() {
-    if (pipe[1].cand) return true;
-    try {
-      for (auto& slot : pipe) {
-        slot.key = mom_usm_alloc<uint64_t>(queue, 4, false, "Can't allocate beamhash3 pipeline key");
-        slot.count = mom_usm_alloc<uint32_t>(queue, 1, false, "Can't allocate beamhash3 pipeline counter");
-        slot.count_host = UsmPtr<uint32_t>(sycl::malloc_host<uint32_t>(1, queue), queue);
-        slot.cand = UsmPtr<BeamCandidate>(sycl::malloc_host<BeamCandidate>(CAND_CAP, queue), queue);
-        if (!slot.count_host || !slot.cand) throw std::string("Can't allocate beamhash3 pipeline candidates");
-      }
-      return true;
-    } catch (...) {
-      for (auto& slot : pipe) slot = PipeSlot{};
-      return false;
-    }
+    return pipe.ensure([&](PipeSlot& slot) {
+      slot.key = mom_usm_alloc<uint64_t>(queue, 4, false, "Can't allocate beamhash3 pipeline key");
+      slot.count = mom_usm_alloc<uint32_t>(queue, 1, false, "Can't allocate beamhash3 pipeline counter");
+      slot.count_host = UsmPtr<uint32_t>(sycl::malloc_host<uint32_t>(1, queue), queue);
+      slot.cand = UsmPtr<BeamCandidate>(sycl::malloc_host<BeamCandidate>(CAND_CAP, queue), queue);
+      return slot.count_host && slot.cand;
+    });
   }
 
   // Retire queued solves (a test or profiling call follows mining, or a stale prediction holds a slot).
-  void drain_pipe() {
-    for (auto& slot : pipe) {
-      if (!slot.busy) continue;
-      slot.busy = false;
-      sycl_wait_and_throw(slot.done, device);
-    }
-  }
+  void drain_pipe() { pipe.drain(device); }
 
   // Create the per-device ordered pipeline and require host-visible I/O plus GPU device allocations.
   explicit State(const std::string& dev_str)
@@ -165,12 +160,59 @@ public:
       const bool cuda_layout = mom_is_cuda(device);
       const bool compact_layout = beam_compact_enabled(device);
       if (compact_layout) {
+#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+        // Read with no arenas allocated: the fine layout's admission is the device's free memory.
+        nvidia_shape = beam_nvidia_shape(device);
+#endif
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+        // MOM_BEAMHASH3_HIP_PAIRED=0 or 1 overrides the per-architecture default; the paired kernel needs its LDS.
+        hip_paired_rounds = false;
+        if (mom_is_hip(device)) {
+          try {
+            std::string architecture;
+            sycl::queue arch_queue{device};
+            hip_paired_rounds = mom::hip_queue_architecture(arch_queue, architecture, nullptr) &&
+                                mom::amd::prefers_beamhash3_paired_rounds(architecture);
+          } catch (...) {
+            // Optional performance information must not make an otherwise usable device fail.
+          }
+          hip_paired_rounds = mom_env_flag("MOM_BEAMHASH3_HIP_PAIRED").value_or(hip_paired_rounds) &&
+                              sycl_workgroup_fits(device, 512, COMPACT_PAIRED_COLLISION_LOCAL_BYTES);
+        }
+#endif
+        const bool fine = nvidia_shape.fine_rounds;
+        const bool dir_route = nvidia_shape.dir_rounds; // never with the fine rounds (beam_nvidia_shape)
         for (unsigned parity = 0; parity < 2; ++parity) {
+          // The directory rounds start from the fine seed: level 0 takes the fine arena and counters.
+          const bool fine_level = fine || (dir_route && parity == 0);
+          const size_t rows = fine_level ? FINE_ROWS : COMPACT_MAX_ROWS;
+          const size_t counters = fine_level ? FINE_NBUCKETS : (size_t)COMPACT_MAX_NBUCKETS * COMPACT_COUNT_STRIDE;
           constexpr const char* failure = "Can't allocate beamhash3 compact arenas";
-          compact[parity] = alloc<BeamCompactRow>(COMPACT_MAX_ROWS, failure);
-          total += COMPACT_MAX_ROWS * sizeof(BeamCompactRow);
-          compact_ns[parity] = alloc<uint32_t>((size_t)COMPACT_MAX_NBUCKETS * COMPACT_COUNT_STRIDE, failure);
-          total += (size_t)COMPACT_MAX_NBUCKETS * COMPACT_COUNT_STRIDE * sizeof(uint32_t);
+          compact[parity] = alloc<BeamCompactRow>(rows, failure);
+          total += rows * sizeof(BeamCompactRow);
+          compact_ns[parity] = alloc<uint32_t>(counters, failure);
+          total += counters * sizeof(uint32_t);
+        }
+#if defined(MOM_BEAMHASH3_DIR_ROUNDS)
+        if (dir_route) {
+          constexpr const char* failure = "Can't allocate beamhash3 directories";
+          for (auto& level : dir) level = alloc<uint32_t>(DIR_ENTRIES, failure);
+          dir_aux = alloc<uint32_t>(DIR_AUX_WORDS, failure);
+          total += (2 * DIR_ENTRIES + DIR_AUX_WORDS) * sizeof(uint32_t);
+        }
+#endif
+        if (fine || nvidia_shape.vector_seed || dir_route) {
+          // Once per device and process, in every mode: names the shape the solves run.
+          std::fprintf(stderr, "beamhash3 rounds=%s%s seed=%s\n",
+                       fine        ? "fine"
+                       : dir_route ? "dir"
+                                   : "split",
+                       dir_route ? " final=bucket" : "",
+                       nvidia_shape.thin_level0   ? "thin"
+                       : dir_route                ? "fine"
+                       : nvidia_shape.vector_seed ? "vector"
+                                                  : "stock");
+          std::fflush(stderr);
         }
       } else if (cuda_layout) {
         const size_t n = (size_t)MIXED_CAP * MAX_MIXED_STRIDE;
@@ -233,7 +275,12 @@ public:
       bucket[parity].reset();
       bucket_ns[parity].reset();
     }
+#if defined(MOM_BEAMHASH3_DIR_ROUNDS)
+    for (auto& level : dir) level.reset();
+    dir_aux.reset();
+#endif
     for (auto& level : tree) level.reset();
+    nvidia_shape = {};
     mixed_count.reset();
     cand.reset();
     cand_count.reset();

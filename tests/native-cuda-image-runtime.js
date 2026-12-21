@@ -12,6 +12,7 @@ test.describe("Native CUDA image runtime", { concurrency: false }, () => {
     const scratch = tempDir(t, "mom-cuda-image-runtime-");
     fs.writeFileSync(path.join(scratch, "cuda.h"), String.raw`
 #pragma once
+#include <cstddef>
 typedef int CUresult;
 typedef int CUdevice;
 typedef int CUdevice_attribute;
@@ -45,7 +46,10 @@ CUresult cuDeviceGetAttribute(int*, CUdevice_attribute, CUdevice);
 CUresult cuDevicePrimaryCtxRetain(CUcontext*, CUdevice);
 CUresult cuDevicePrimaryCtxRelease(CUdevice);
 CUresult cuCtxSetCurrent(CUcontext);
+CUresult cuCtxPushCurrent(CUcontext);
+CUresult cuCtxPopCurrent(CUcontext*);
 CUresult cuCtxSynchronize();
+CUresult cuMemGetInfo(size_t*, size_t*);
 CUresult cuModuleLoadData(CUmodule*, const void*);
 CUresult cuModuleUnload(CUmodule);
 CUresult cuModuleGetFunction(CUfunction*, CUmodule, const char*);

@@ -45,13 +45,21 @@ inline mom::SplitWord64 beam_leaf_word(mom::SplitSipHash state, uint32_t index, 
 // ===========================================================================================
 
 // makeLeaf: workBits word i = siphash24(prePow, (index<<3)+i). indexTree=[index].
-// Build the 448-bit Beam leaf work from its SipHash index-derived nonce sequence.
+// Build the 448-bit Beam leaf work from its SipHash index-derived nonce sequence. Unrolled is the NVPTX form below for
+// a compiler that does not define __NVPTX__: AdaptiveCpp's CUDA worker.
+template <bool Unrolled = false>
 inline void make_leaf(const uint64_t prePow[4], uint32_t index, uint64_t w[WORK_WORDS]) {
 #if defined(MOM_BEAMHASH3_INTEL_PAIR32)
   const auto key = beam_split_key(prePow);
   for (unsigned i = 0; i < WORK_WORDS; ++i) w[i] = static_cast<uint64_t>(beam_leaf_word(key, index, i));
 #else
   const uint64_t base = ((uint64_t)index << 3);
+  if constexpr (Unrolled) {
+#pragma unroll
+    for (unsigned i = 0; i < WORK_WORDS; ++i)
+      w[i] = DeviceSipHash{prePow[0], prePow[1], prePow[2], prePow[3]}.hash<2, 4>(base + i);
+    return;
+  }
 #if defined(__NVPTX__)
   // Unrolled, the seven words drop the loop's register moves and the work array's local memory: RTX 5060 Ti seed
   // 7.17 -> 6.68 ms (the seed is ALU-bound; SHF and LOP3 issue at half rate on SM 12.0).

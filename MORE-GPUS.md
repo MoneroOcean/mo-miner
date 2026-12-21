@@ -89,16 +89,13 @@ in the last column.
 |                         | 2080 Ti    | 33.76 MH/s (100%)   | lolMiner                          |
 |                         | 3060       | 27.58 MH/s (100%)   | lolMiner                          |
 |                         | 4060 Ti    | 22.40 MH/s (100%)   | lolMiner                          |
-| `beamhash3` / BEAM      | W6800      | 28.49 Sol/s (90%)   | lolMiner                          |
+| `beamhash3` / BEAM      | W6800      | 31.46 Sol/s (99%)   | lolMiner                          |
 |                         | 7800 XT    | 32.12 Sol/s (106%)  | lolMiner                          |
-|                         | 7900 XT    | 49.47 Sol/s (121%)  | lolMiner                          |
-|                         | 9070 XT    | 52.08 Sol/s (128%)  | lolMiner                          |
-|                         | 1080 Ti    | 13.51 Sol/s (69%)   | lolMiner                          |
-|                         | V100       | 25.19 Sol/s (53%)   | lolMiner                          |
-|                         | 2060 SUPER | 16.59 Sol/s (80%)   | lolMiner                          |
-|                         | 2080 Ti    | 23.12 Sol/s (75%)   | lolMiner                          |
-|                         | 3060       | 16.15 Sol/s (63%)   | lolMiner                          |
-|                         | 4060 Ti    | 22.28 Sol/s (90%)   | lolMiner                          |
+|                         | 1080 Ti    | 20.04 Sol/s (74%)   | miniZ; cost over benefit          |
+|                         | V100       | 41.64 Sol/s (85%)   | lolMiner; cost over benefit       |
+|                         | 2060 SUPER | 19.31 Sol/s (83%)   | miniZ; cost over benefit          |
+|                         | 3060       | 22.04 Sol/s (86%)   | lolMiner; cost over benefit       |
+|                         | 4060 Ti    | 27.76 Sol/s (113%)  | lolMiner                          |
 | `zelhash` / CS          | W6800      | 55.99 Sol/s (100%)  | lolMiner                          |
 |                         | 7800 XT    | 72.09 Sol/s (113%)  | lolMiner                          |
 |                         | 1080 Ti    | 40.02 Sol/s (70%)   | miniZ; cost over benefit          |

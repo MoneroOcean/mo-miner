@@ -201,7 +201,18 @@ constexpr unsigned COMPACT_EARLY_BUCKET_BITS = 13, COMPACT_EARLY_SUBGROUP_BITS =
 #else
 constexpr unsigned COMPACT_EARLY_BUCKET_BITS = 12, COMPACT_EARLY_SUBGROUP_BITS = 2, COMPACT_EARLY_NSLOTS = 8800;
 #endif
-constexpr unsigned COMPACT_LATE_BUCKET_BITS = 13, COMPACT_LATE_SUBGROUP_BITS = 1, COMPACT_LATE_NSLOTS = 4480;
+constexpr unsigned COMPACT_LATE_BUCKET_BITS = 13, COMPACT_LATE_SUBGROUP_BITS = 1;
+// A bucket-major arena places its buckets one slot count apart, so the slot count is also the bucket pitch. AMD (HIP)
+// keeps its arenas bucket-major, and 4480 rows put the 8192 late buckets 2^13 x 35 bytes apart (level 3) or 2^11 x 35
+// bytes (the 16-byte level-4 rows). Rounds 3 and 4 append faster at every pitch tried without that power of two (4481,
+// 4484, 4496 and 4517 rows alike; RX 9060 XT round 3 20.56 -> 20.18 ms, round 4 18.08 -> 17.42 ms), as the c29 and c30
+// trims do on AMD. The early levels' 8800 rows (2^11 x 275 bytes) measure the same as 8801. A combined CUDA and HIP
+// AdaptiveCpp build tiles its arenas for CUDA (compact-solver.inc), so it keeps the tile-divisible 4480.
+#if defined(MOM_SYCL_HAS_HIP) && !defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+constexpr unsigned COMPACT_LATE_NSLOTS = 4481;
+#else
+constexpr unsigned COMPACT_LATE_NSLOTS = 4480;
+#endif
 constexpr unsigned COMPACT_BUCKET_SUBGROUP_BITS = 14;
 constexpr unsigned COMPACT_RESTBITS = COLLISION_BIT_SIZE - COMPACT_BUCKET_SUBGROUP_BITS;
 constexpr unsigned COMPACT_NRESTBINS = 1u << COMPACT_RESTBITS;
@@ -242,6 +253,44 @@ static_assert(COMPACT_EARLY_NSLOTS <= UINT16_MAX && COMPACT_LATE_NSLOTS <= UINT1
                   COMPACT_PAIRED_LOCAL_CAP <= UINT16_MAX,
               "Compact paired slot indices must fit uint16_t");
 constexpr size_t COMPACT_SEED_LOCAL_BYTES_PER_ITEM = sizeof(BeamCompactRow) + sizeof(uint32_t);
+
+#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+#define MOM_BEAMHASH3_DIR_ROUNDS 1 // both CUDA workers: SM 7.0 on AdaptiveCpp, SM 8.6 on DPC++ (beamhash3_shape)
+#endif
+#if defined(MOM_BEAMHASH3_DIR_ROUNDS)
+// The directory rounds (beam_nvidia_shape; submit_dir_round1 and the kernels after it in compact-solver.inc).
+// Round 1 joins the fine seed's level 0 (FINE_* below) with the fine rounds' slot and pair caps. Rounds 1-3 write each
+// row once in producer order, at an id taken from its level's counter, and append a 32-bit directory entry to the
+// row's bucket: the 26-bit id and the DIR_SUB_BITS collision bits above the bucket's. Rounds 2-4 run eight
+// work-groups per bucket, one per value of those bits, each joining its eighth (512 rows on average) in shared memory.
+// A group holds 640 rows (+5.7 sigma) and 768 pairs (+5 sigma of 512, sigma 50.6) with their row ids in the 48 KiB
+// every CUDA block gets, so two groups stay resident per SM where shared memory is 96 KiB. A group past either writes
+// nothing and lists itself; the replay kernel joins it without a cap, so rounds 2-4 drop no row that the split rounds
+// keep (their slot and half-bucket caps apply alike).
+constexpr unsigned DIR_ID_BITS = 26, DIR_SUB_BITS = 3, DIR_SUBS = 1u << DIR_SUB_BITS;
+constexpr uint32_t DIR_ID_MASK = (1u << DIR_ID_BITS) - 1u, DIR_INVALID = DIR_ID_MASK; // a row past its arena
+constexpr unsigned DIR_BINS = 1u << (COLLISION_BIT_SIZE - COMPACT_LATE_BUCKET_BITS - DIR_SUB_BITS);
+constexpr unsigned DIR_WG = 640, DIR_ROWS = 640, DIR_PAIR_CAP = 768;
+constexpr size_t DIR_LOCAL_BYTES = DIR_ROWS * (sizeof(BeamCompactRow) + sizeof(uint32_t) + sizeof(uint16_t)) +
+                                   (DIR_BINS + DIR_PAIR_CAP + 3) * sizeof(uint32_t);
+// The replay holds a whole bucket's ids and chains (its rows stay in DRAM); a few groups stride over the rare entries.
+constexpr unsigned DIR_REPLAY_WG = 256, DIR_REPLAY_GROUPS = 160;
+constexpr size_t DIR_REPLAY_LOCAL_BYTES =
+    (size_t)COMPACT_LATE_NSLOTS * (sizeof(uint32_t) + sizeof(uint16_t)) + (DIR_BINS + 1) * sizeof(uint32_t);
+constexpr size_t DIR_ENTRIES = (size_t)compact_nbuckets(1) * compact_nslots(1);
+// d_aux words: the id counters of levels 1-3, the replay counts of rounds 2-4, rows dropped past the arena, then the
+// replay list ((bucket << DIR_SUB_BITS) | sub), reused by every round.
+constexpr unsigned DIR_AUX_BUMP = 0, DIR_AUX_REPLAY = 3, DIR_AUX_DROPS = 6, DIR_AUX_LIST = 8;
+constexpr size_t DIR_AUX_WORDS = DIR_AUX_LIST + (size_t)compact_nbuckets(1) * DIR_SUBS;
+static_assert(DIR_ID_BITS + DIR_SUB_BITS <= 32 && COMPACT_MAX_ROWS < DIR_INVALID,
+              "A directory entry holds a row id of either arena and its sub-bucket");
+static_assert(compact_nbuckets(0) == compact_nbuckets(3) && compact_nslots(0) == compact_nslots(3) &&
+                  compact_subgroups(0) == 2,
+              "Every directory level has the same buckets and slots");
+static_assert(DIR_LOCAL_BYTES <= 48 * 1024 && DIR_REPLAY_LOCAL_BYTES <= 48 * 1024 && DIR_ROWS <= DIR_WG &&
+                  DIR_BINS <= DIR_WG && DIR_WG % 32 == 0 && COMPACT_LATE_NSLOTS < UINT16_MAX,
+              "Directory rounds: one CUDA block's shared memory, one row per lane quad, 16-bit chain links");
+#endif
 
 // Keep arena selection consistent with compiled backend kernels and the compact-layout opt-out.
 inline bool beam_compact_enabled(const sycl::device& device) {
@@ -304,6 +353,48 @@ unsigned beamhash3_workgroup(const sycl::device& device) {
       sycl_default_workgroup(device, {128, 256, 384, 512, 640, 768, 1024}, preferred, 0, per_item_local), 1024,
       per_item_local);
 }
+
+// ---- Fine-bucket compact layout of levels 0-3 (older NVIDIA cards, beam_nvidia_shape in compact-solver.inc) ------
+// Sixteen of the 24 collision bits pick the bucket, so a bucket holds about 512 rows (32 KiB) instead of 4096. A
+// work-group then reads its bucket once, in whole DRAM lines, into shared memory and joins there: a round moves each
+// row through DRAM once in and once out. The 8192-bucket rounds read every row's key once per partition and reload
+// both rows of every pair, about 2.6 line fetches per row; those reloads stay in L2 only where the L2 holds the
+// buckets in flight (32 MiB on SM 8.9 and SM 12.0, against 2.25-6 MiB, 75-118 KiB per SM, on the cards below).
+// Level 4 keeps the 8192-bucket layout and the stock final round.
+constexpr unsigned FINE_BUCKET_BITS = 16, FINE_NBUCKETS = 1u << FINE_BUCKET_BITS;
+constexpr unsigned FINE_BINS = 1u << (COLLISION_BIT_SIZE - FINE_BUCKET_BITS); // collision chains per bucket
+// Mean occupancy 512, sigma 22.6: 640 slots are +5.7 sigma. An overflow drops that row, as in the layout above.
+constexpr unsigned FINE_NSLOTS = 640, FINE_TILE_ROWS = 64;
+constexpr size_t FINE_ROWS = (size_t)FINE_NBUCKETS * FINE_NSLOTS;
+// A bucket joins 512 pairs on average (sigma 51; 800 when all 640 slots are used). Pairs past the list are dropped.
+constexpr unsigned FINE_PAIR_CAP = 1024;
+// A round's work-group gives every slot of a full bucket its own lane, in whole warps: four consecutive lanes stream
+// one row.
+constexpr unsigned FINE_ROUND_WG = 640;
+static_assert(FINE_ROUND_WG % 32 == 0, "A fine Beam round must run whole warps");
+constexpr size_t FINE_ROUND_LOCAL_BYTES = FINE_NSLOTS * sizeof(BeamCompactRow) + FINE_BINS * sizeof(uint32_t) +
+                                          FINE_NSLOTS * sizeof(uint16_t) + FINE_PAIR_CAP * sizeof(uint32_t) +
+                                          sizeof(uint32_t);
+static_assert(FINE_NSLOTS % FINE_TILE_ROWS == 0 && FINE_NSLOTS < UINT16_MAX && FINE_ROWS <= SOURCE_MASK + 1ull,
+              "Fine Beam slots must fill whole tiles, fit 16-bit chain links and 26-bit source IDs");
+// A CUDA block takes at most 48 KiB of shared memory unless its kernel opts in to more, on every architecture.
+static_assert(FINE_ROUND_LOCAL_BYTES + 256 <= 48 * 1024, "A fine Beam round must fit one default CUDA block");
+// Physical row of a fine (bucket, slot): the tile interleave of beam_pos. 32-bit on purpose (shifts).
+static_assert(FINE_ROWS * 4 <= UINT32_MAX, "Fine Beam positions and their 16-byte quarters must fit 32 bits");
+inline uint32_t fine_pos(uint32_t bucket, uint32_t slot) {
+  return ((slot / FINE_TILE_ROWS) * FINE_NBUCKETS + bucket) * FINE_TILE_ROWS + slot % FINE_TILE_ROWS;
+}
+// The row of a source ID (`bucket * FINE_NSLOTS + slot`, as the fine rounds record their parents).
+inline uint32_t fine_source_pos(uint32_t source) { return fine_pos(source / FINE_NSLOTS, source % FINE_NSLOTS); }
+// The fine arenas replace the split layout's (round 4 still writes the stock level 4 into them): 5.0 GiB against 4.4.
+// They are admitted only where the device reports that much free memory, plus the 512 MiB the dataset admission keeps
+// for the runtime (pow_memory_admits, sycl/intensity.inc), before they are allocated. 64-bit: the sum passes 2^32.
+static_assert(FINE_ROWS >= COMPACT_MAX_ROWS && FINE_NBUCKETS >= COMPACT_MAX_NBUCKETS * COMPACT_COUNT_STRIDE,
+              "The fine arenas must also hold the split layout's levels and counters");
+constexpr uint64_t FINE_ARENA_BYTES =
+    2 * ((uint64_t)FINE_ROWS * sizeof(BeamCompactRow) + (uint64_t)FINE_NBUCKETS * sizeof(uint32_t));
+constexpr uint64_t FINE_FREE_BYTES = FINE_ARENA_BYTES + (512ull << 20);
+constexpr bool beam_fine_memory_admits(const uint64_t free_bytes) { return free_bytes >= FINE_FREE_BYTES; }
 
 constexpr unsigned compact_work_bits(unsigned L) { return BUCKET_WORK_BITS[L]; }
 constexpr unsigned compact_tree_len(unsigned L) { return 1u << L; }
