@@ -20,6 +20,14 @@
 #define MOM_AUTOLYKOS2_INTEL_LARGE_GRF 1
 #endif
 
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+#ifndef __HIP_PLATFORM_AMD__
+#define __HIP_PLATFORM_AMD__
+#endif
+#include "../hiprtc-api.h"
+#endif
+
+#include "../amd-features.h"
 #include "../blake2b.h"
 #include "../lib-internal.h"
 #include "../nvidia-features.h"
@@ -30,6 +38,16 @@ namespace mom_autolykos2 {
 
 #include "blake2b.inc"
 #include "prehash.inc"
+
+// A table limb load; non-temporal only in the AdaptiveCpp HIP-capable workers, the only ones that select it (its LLVM
+// metadata reaches the AMDGPU JIT). Every other build reads normally. Fused search: RX 9060 XT (RDNA4) 37.42 -> 37.87
+// MH/s, though a bare gather probe read 1 % slower non-temporally there; RX 7900 XT (RDNA3) 152.4 -> 162.9 MH/s.
+template <bool Nontemporal> AUTOLYKOS_DEVICE_INLINE uint32_t autolykos_row_load(const uint32_t* const limb) {
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+  if constexpr (Nontemporal) return __builtin_nontemporal_load(limb);
+#endif
+  return *limb;
+}
 // Apply the consensus growth schedule; each step truncates before the 5% increase.
 inline uint32_t calc_n(const uint32_t height) {
   if (height < INCREASE_START) return INIT_N_LEN;
@@ -174,91 +192,103 @@ int autolykos2(const unsigned, const uint32_t height, const uint8_t* const input
       // index words and final digest, so no lane idles through a BLAKE2b, and in between the team gathers the 32
       // rows of one nonce at a time with one limb per lane. No index pass leaves the table idle. RTX 5060 Ti:
       // 107.4 -> 116.3 MH/s; at 33 row fetches per nonce that is 3.84 G fetches/s of the 3.93 G/s the card sustains.
+      // RX 9060 XT (RDNA4): the index kernel took 2.24 of 55.6 ms per batch; fused, 37.72 -> 38.16 MH/s, 1.26 G
+      // fetches/s, 99.3 % of the card's random 32-byte read rate. RX 7900 XT (RDNA3): 154.35 -> 159.19 MH/s. Gathering
+      // two nonces per step (64 loads in flight per lane) was no faster.
       uint64_t target_lead = 0;
       for (unsigned i = 0; i < 8; ++i) target_lead = (target_lead << 8) | job.target[i];
+      const auto fused_search = [=]<bool Nontemporal>(sycl::nd_item<1> item) {
+        const uint32_t gid = item.get_global_id(0);
+        const auto sg = item.get_sub_group();
+        const uint32_t lane = static_cast<uint32_t>(sg.get_local_linear_id());
+        const uint32_t team_lane = lane & 7U, team_base = lane - team_lane;
+        const auto swap32 = [](const uint32_t v) {
+          return (v >> 24) | ((v >> 8) & 0x0000FF00U) | ((v << 8) & 0x00FF0000U) | (v << 24);
+        };
+
+        // Lanes past the batch end hash a real nonce too, so every team gathers valid rows; they report nothing.
+        uint32_t words[8];
+        autolykos_index_words_dev(message_words, start_nonce + gid, d_table, n_len, n_len_divM, words);
+
+        uint32_t sum[8] = {};
+        for (uint32_t owner = 0; owner < 8; ++owner) {
+          uint32_t owner_words[8];
+#pragma unroll
+          for (unsigned i = 0; i < 8; ++i) owner_words[i] = mom_select_from_group(sg, words[i], team_base + owner);
+          uint64_t partial[4] = {};
+#pragma unroll
+          for (unsigned k = 0; k < K_LEN; ++k) {
+            const unsigned wi = k >> 2;
+            const uint32_t idx =
+                autolykos_index_from_words_dev(owner_words[wi], owner_words[(wi + 1U) & 7U], k & 3U, n_len, n_len_M);
+            partial[k & 3U] += autolykos_row_load<Nontemporal>(d_table + static_cast<uint64_t>(idx) * 8U + team_lane);
+          }
+          const uint64_t column = (partial[0] + partial[1]) + (partial[2] + partial[3]);
+
+          // Carry from limb 7 toward limb 0, as in the cooperative kernel below.
+          uint32_t carry = 0, output_limb = 0;
+#pragma unroll
+          for (unsigned step = 0; step < 8; ++step) {
+            if (team_lane == 7U - step) {
+              const uint64_t with_carry = column + carry;
+              output_limb = static_cast<uint32_t>(with_carry);
+              carry = static_cast<uint32_t>(with_carry >> 32);
+            }
+            carry = mom_select_from_group(sg, carry, team_base + 7U - step);
+          }
+#pragma unroll
+          for (unsigned i = 0; i < 8; ++i) {
+            const uint32_t value = mom_select_from_group(sg, output_limb, team_base + i);
+            if (team_lane == owner) sum[i] = value;
+          }
+        }
+        if (gid >= effective_intensity) return;
+        if (gid < verify_count) {
+#pragma unroll
+          for (unsigned i = 0; i < 8; ++i) {
+            d_bhashes[static_cast<uint64_t>(gid) * 8U + i] = words[i];
+            verify_sums[static_cast<uint64_t>(gid) * 8U + i] = sum[i];
+          }
+        }
+
+        // The final block on message words: the sum's big-endian bytes read as little-endian words.
+        uint64_t final_state[8], final_message[16];
+#pragma unroll
+        for (unsigned i = 0; i < 4; ++i)
+          final_message[i] =
+              static_cast<uint64_t>(swap32(sum[2 * i])) | (static_cast<uint64_t>(swap32(sum[2 * i + 1])) << 32);
+#pragma unroll
+        for (unsigned i = 4; i < 16; ++i) final_message[i] = 0;
+        blake2b256_init_dev(final_state);
+        blake2b_compress_dev(final_state, final_message, 32, true);
+        if (gid < verify_count) {
+          uint32_t* const digest = verify_sums + (static_cast<uint64_t>(verify_count) + gid) * 8U;
+#pragma unroll
+          for (unsigned i = 0; i < 4; ++i) {
+            digest[2 * i] = static_cast<uint32_t>(final_state[i]);
+            digest[2 * i + 1] = static_cast<uint32_t>(final_state[i] >> 32);
+          }
+        }
+        // A digest whose first eight bytes exceed the target's cannot meet it; the exact byte-wise check and
+        // its stack buffer run only for the rare survivor.
+        if (bswap64_dev(final_state[0]) > target_lead) return;
+        uint8_t final_hash[32];
+#pragma unroll
+        for (unsigned i = 0; i < 32; ++i)
+          final_hash[i] = static_cast<uint8_t>(final_state[i >> 3] >> (8U * (i & 7U)));
+        if (mom_meets_target_be(final_hash, job.target)) mom_store_pow_hit(d_result, start_nonce + gid, final_hash);
+      };
+      const bool nontemporal = state.nontemporal_rows;
       search_event = q.submit([&](sycl::handler& h) {
-        h.parallel_for(sycl::nd_range<1>(sycl::range<1>(global_size), sycl::range<1>(local_size)),
-                       [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const uint32_t gid = item.get_global_id(0);
-          const auto sg = item.get_sub_group();
-          const uint32_t lane = static_cast<uint32_t>(sg.get_local_linear_id());
-          const uint32_t team_lane = lane & 7U, team_base = lane - team_lane;
-          const auto swap32 = [](const uint32_t v) {
-            return (v >> 24) | ((v >> 8) & 0x0000FF00U) | ((v << 8) & 0x00FF0000U) | (v << 24);
-          };
-
-          // Lanes past the batch end hash a real nonce too, so every team gathers valid rows; they report nothing.
-          uint32_t words[8];
-          autolykos_index_words_dev(message_words, start_nonce + gid, d_table, n_len, n_len_divM, words);
-
-          uint32_t sum[8] = {};
-          for (uint32_t owner = 0; owner < 8; ++owner) {
-            uint32_t owner_words[8];
-#pragma unroll
-            for (unsigned i = 0; i < 8; ++i) owner_words[i] = mom_select_from_group(sg, words[i], team_base + owner);
-            uint64_t partial[4] = {};
-#pragma unroll
-            for (unsigned k = 0; k < K_LEN; ++k) {
-              const unsigned wi = k >> 2;
-              const uint32_t idx =
-                  autolykos_index_from_words_dev(owner_words[wi], owner_words[(wi + 1U) & 7U], k & 3U, n_len, n_len_M);
-              partial[k & 3U] += d_table[static_cast<uint64_t>(idx) * 8U + team_lane];
-            }
-            const uint64_t column = (partial[0] + partial[1]) + (partial[2] + partial[3]);
-
-            // Carry from limb 7 toward limb 0, as in the cooperative kernel below.
-            uint32_t carry = 0, output_limb = 0;
-#pragma unroll
-            for (unsigned step = 0; step < 8; ++step) {
-              if (team_lane == 7U - step) {
-                const uint64_t with_carry = column + carry;
-                output_limb = static_cast<uint32_t>(with_carry);
-                carry = static_cast<uint32_t>(with_carry >> 32);
-              }
-              carry = mom_select_from_group(sg, carry, team_base + 7U - step);
-            }
-#pragma unroll
-            for (unsigned i = 0; i < 8; ++i) {
-              const uint32_t value = mom_select_from_group(sg, output_limb, team_base + i);
-              if (team_lane == owner) sum[i] = value;
-            }
-          }
-          if (gid >= effective_intensity) return;
-          if (gid < verify_count) {
-#pragma unroll
-            for (unsigned i = 0; i < 8; ++i) {
-              d_bhashes[static_cast<uint64_t>(gid) * 8U + i] = words[i];
-              verify_sums[static_cast<uint64_t>(gid) * 8U + i] = sum[i];
-            }
-          }
-
-          // The final block on message words: the sum's big-endian bytes read as little-endian words.
-          uint64_t final_state[8], final_message[16];
-#pragma unroll
-          for (unsigned i = 0; i < 4; ++i)
-            final_message[i] =
-                static_cast<uint64_t>(swap32(sum[2 * i])) | (static_cast<uint64_t>(swap32(sum[2 * i + 1])) << 32);
-#pragma unroll
-          for (unsigned i = 4; i < 16; ++i) final_message[i] = 0;
-          blake2b256_init_dev(final_state);
-          blake2b_compress_dev(final_state, final_message, 32, true);
-          if (gid < verify_count) {
-            uint32_t* const digest = verify_sums + (static_cast<uint64_t>(verify_count) + gid) * 8U;
-#pragma unroll
-            for (unsigned i = 0; i < 4; ++i) {
-              digest[2 * i] = static_cast<uint32_t>(final_state[i]);
-              digest[2 * i + 1] = static_cast<uint32_t>(final_state[i] >> 32);
-            }
-          }
-          // A digest whose first eight bytes exceed the target's cannot meet it; the exact byte-wise check and
-          // its stack buffer run only for the rare survivor.
-          if (bswap64_dev(final_state[0]) > target_lead) return;
-          uint8_t final_hash[32];
-#pragma unroll
-          for (unsigned i = 0; i < 32; ++i)
-            final_hash[i] = static_cast<uint8_t>(final_state[i >> 3] >> (8U * (i & 7U)));
-          if (mom_meets_target_be(final_hash, job.target)) mom_store_pow_hit(d_result, start_nonce + gid, final_hash);
-        });
+        const sycl::nd_range<1> range{sycl::range<1>(global_size), sycl::range<1>(local_size)};
+        if (nontemporal)
+          h.parallel_for(range, [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+            fused_search.template operator()<true>(item);
+          });
+        else
+          h.parallel_for(range, [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+            fused_search.template operator()<false>(item);
+          });
       });
     } else if (subgroup_coop) {
       const size_t coop_global = mom_round_up_size(static_cast<uint64_t>(effective_intensity) * 8U, local_size);
@@ -475,7 +505,8 @@ int autolykos2(const unsigned, const uint32_t height, const uint8_t* const input
       std::fprintf(stderr,
                    "AUTOLYKOS2_PROFILE split%s intensity=%u local=%u index=%.3fms search=%.3fms "
                    "total=%.3fms\n",
-                   fused || nonce_fused ? "-fused"
+                   fused && state.nontemporal_rows ? "-fused-nontemporal"
+                   : fused || nonce_fused           ? "-fused"
                    : subgroup_coop      ? "-subgroup-coop"
                                         : "",
                    effective_intensity, local_size, static_cast<double>(profile_t1 - profile_t0) / 1000.0,

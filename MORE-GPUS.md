@@ -102,15 +102,12 @@ in the last column.
 |                         | 3060       | 36.37 Sol/s (101%)  | lolMiner                          |
 |                         | 4060 Ti    | 70.49 Sol/s (109%)  | lolMiner                          |
 | `autolykos2` / ERG / MO | W6800      | 92.34 MH/s (106%)   | BZMiner                           |
-|                         | 7800 XT    | 101.87 MH/s (77%)   | BZMiner                           |
-|                         | 7900 XT    | 153.66 MH/s (91%)   | BZMiner                           |
-|                         | 9070 XT    | 69.07 MH/s (100%)   | BZMiner                           |
+|                         | 7800 XT    | 132.55 MH/s (100%)  | BZMiner                           |
 |                         | 1080 Ti    | 63.67 MH/s (107%)   | BZMiner                           |
 |                         | V100       | 180.92 MH/s (158%)  | lolMiner                          |
 |                         | 2060 SUPER | 73.00 MH/s (114%)   | BZMiner                           |
-|                         | 2080 Ti    | 100.05 MH/s         | pending                           |
-|                         | 3060       | 104.14 MH/s (98%)   | BZMiner                           |
-|                         | 4060 Ti    | 72.21 MH/s (93%)    | BZMiner                           |
+|                         | 3060       | 103.70 MH/s (99%)   | Rigel                             |
+|                         | 4060 Ti    | 77.38 MH/s (107%)   | Rigel                             |
 | `cn/gpu` / RYO / MO     | W6800      | 3.38 KH/s (101%)    | BZMiner                           |
 |                         | 7800 XT    | 4.05 KH/s (103%)    | BZMiner                           |
 |                         | 7900 XT    | 6.70 KH/s (111%)    | BZMiner                           |

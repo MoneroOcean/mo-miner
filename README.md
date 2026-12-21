@@ -85,8 +85,8 @@ means the reference was measured on that OS only. `-` means not measured, and `U
 |                         | 9060 XT | 91.00 Sol/s (110%)  | 87.29 Sol/s (106%)  | lolMiner                       |
 | `autolykos2` / ERG / MO | B580    | 53.63 MH/s (132%)   | 53.51 MH/s (141%)   | BZMiner                        |
 |                         | A770    | 26.93 MH/s (99%)    | -                   | SRBMiner                       |
-|                         | 5060 Ti | 116.34 MH/s (97%)   | 116.00 MH/s (97%)   | BZMiner                        |
-|                         | 9060 XT | 36.96 MH/s (99%)    | 37.30 MH/s (97%)    | lolMiner / BZMiner             |
+|                         | 5060 Ti | 118.46 MH/s (99%)   | 118.55 MH/s (99%)   | BZMiner                        |
+|                         | 9060 XT | 37.87 MH/s (101%)   | 37.87 MH/s (99%)    | lolMiner / BZMiner             |
 | `cn/gpu` / RYO / MO     | B580    | 2.94 KH/s (107%)    | 2.92 KH/s (107%)    | SRBMiner                       |
 |                         | A770    | 2.41 KH/s (106%)    | -                   | SRBMiner                       |
 |                         | 5060 Ti | 3.73 KH/s (96%)     | 3.73 KH/s (96%)     | XMR-Stak                       |

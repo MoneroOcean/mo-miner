@@ -8,14 +8,25 @@
 #include <initializer_list>
 #include <limits>
 #include <optional>
+#include <string>
 
 #include "autolykos2-pipeline-selector.inc"
 #include "mom_env_flag.inc"
+
+#include "../../sycl/amd-features.h"
+
+#ifndef MOM_TEST_ACPP_HIP
+#define MOM_TEST_ACPP_HIP 0
+#endif
 
 namespace sycl {
 struct device {
   int sm;
   bool bmg_g21 = false;
+  const char* hip_architecture = nullptr; // HIP device; an empty name is an unreadable architecture
+};
+struct queue {
+  const device* dev;
 };
 } // namespace sycl
 
@@ -24,12 +35,59 @@ inline int compute_capability(const sycl::device& dev) { return dev.sm; }
 } // namespace mom::nvidia
 
 inline bool mom_is_bmg_g21(const sycl::device& dev) { return dev.bmg_g21; }
+inline bool mom_is_hip(const sycl::device& dev) { return dev.hip_architecture != nullptr; }
+
+namespace mom {
+inline bool hip_queue_architecture(sycl::queue& queue, std::string& architecture, std::string*) {
+  if (!queue.dev->hip_architecture || !*queue.dev->hip_architecture) return false;
+  architecture = queue.dev->hip_architecture;
+  return true;
+}
+} // namespace mom
 
 #include "autolykos2-fused-policy.inc"
+
+static bool fused_search_device(const sycl::device& dev) {
+  sycl::queue queue{&dev};
+  return fused_search_device(dev, device_hip_architecture(dev, queue));
+}
+
+// The State members' composition: non-temporal rows only inside the fused search.
+static bool nontemporal_rows(const sycl::device& dev) {
+  sycl::queue queue{&dev};
+  const std::string architecture = device_hip_architecture(dev, queue);
+  return fused_search_device(dev, architecture) && nontemporal_rows_device(architecture);
+}
+
+// RDNA3 and RDNA4 fuse in the AdaptiveCpp HIP worker alone or combined with CUDA; RDNA2, GCN, unknown targets and an
+// unreadable architecture keep the split search, and every other worker leaves HIP devices split.
+static void check_hip_fused_search() {
+  constexpr bool hip = MOM_TEST_ACPP_HIP;
+  for (const char* const architecture : {"gfx1100", "gfx1101", "gfx1102", "gfx1151", "gfx1200", "gfx1201:xnack-"})
+    assert(fused_search_device({0, false, architecture}) == hip);
+  for (const char* const architecture : {"gfx1030", "gfx1010", "gfx906", "gfx1300", ""})
+    assert(!fused_search_device({0, false, architecture}));
+  // Non-temporal rows on every fused HIP device, never on split or non-HIP devices; the override turns them off.
+  for (const char* const architecture : {"gfx1100", "gfx1101", "gfx1151", "gfx1200", "gfx1201:xnack-"})
+    assert(nontemporal_rows({0, false, architecture}) == hip);
+  for (const char* const architecture : {"gfx1030", "gfx906", ""}) assert(!nontemporal_rows({0, false, architecture}));
+  assert(!nontemporal_rows({80}));
+  assert(!nontemporal_rows({0, true}));
+  assert(setenv("MOM_AUTOLYKOS2_NONTEMPORAL", "1", 1) == 0);
+  assert(!nontemporal_rows({0, false, "gfx1030"}));
+  assert(setenv("MOM_AUTOLYKOS2_NONTEMPORAL", "0", 1) == 0);
+  assert(!nontemporal_rows({0, false, "gfx1200"}));
+  assert(unsetenv("MOM_AUTOLYKOS2_NONTEMPORAL") == 0);
+  assert(setenv("MOM_AUTOLYKOS2_FUSED", "0", 1) == 0);
+  assert(!fused_search_device({0, false, "gfx1200"}));
+  assert(!nontemporal_rows({0, false, "gfx1200"}));
+  assert(unsetenv("MOM_AUTOLYKOS2_FUSED") == 0);
+}
 
 static void check_fused_search() {
   constexpr char env[] = "MOM_AUTOLYKOS2_FUSED";
   assert(unsetenv(env) == 0);
+  check_hip_fused_search();
   assert(!fused_search_device({0}));
   assert(!fused_search_device({60}));
   assert(!fused_search_device({72}));

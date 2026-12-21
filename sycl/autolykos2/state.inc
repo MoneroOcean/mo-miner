@@ -53,7 +53,9 @@ struct State {
   uint32_t table_height = UINT32_MAX, table_n = 0, table_cap_n = 0;
   uint32_t bhashes_cap = 0;
   bool subgroup_coop_verified = false;
-  const bool fused_search = fused_search_device(device);
+  const std::string hip_architecture = device_hip_architecture(device, queue);
+  const bool fused_search = fused_search_device(device, hip_architecture);
+  const bool nontemporal_rows = fused_search && nontemporal_rows_device(hip_architecture);
   unsigned workgroup, prehash_workgroup;
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   AutolykosPipelineSelection pipeline_selection;
@@ -87,7 +89,12 @@ struct State {
   static unsigned autolykos_workgroup(const sycl::device& dev) {
     // CUDA/HIP: 128 is a reliable default for both the scalar diagnostic and the eight-lane
     // subgroup path. The latter is insensitive between 64 and 128 on current NVIDIA hardware.
+    // SM 12.x: 256, batch unchanged. Linux ABBA brackets: RTX 5060 Ti (150 W) 116.24 -> 118.46 MH/s (+1.9%; 64 ties
+    // 128), RTX 5070 (250 W) 204.4 -> 209.9 MH/s (+2.7%).
     const unsigned preferred =
+#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+        mom::nvidia::compute_capability(dev) / 10 == 12 ? 256 :
+#endif
         (mom_is_cuda(dev) || mom_is_hip(dev))
             ? 128
             :
@@ -126,8 +133,22 @@ struct State {
   // footprint and turns every random table row into one contiguous 32-byte subgroup transaction.
   // gpu-tuning.js search_mode writes MOM_AUTOLYKOS2_SUBGROUP_COOP; it defaults on.
   static bool autolykos_subgroup_coop() { return mom_env_flag("MOM_AUTOLYKOS2_SUBGROUP_COOP").value_or(true); }
-  // AdaptiveCpp CUDA samples the table-backed fused and monolithic pipelines.
-  static bool fused_search_device(const sycl::device& dev) {
+  // The HIP architecture name (gcnArchName), empty for other devices and when the properties cannot be read. The
+  // release's AdaptiveCpp worker defines both MOM_SYCL_ADAPTIVECPP_CUDA and MOM_SYCL_HAS_HIP, so it stands apart.
+  static std::string device_hip_architecture(const sycl::device& dev, sycl::queue& queue) {
+    std::string architecture;
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+    if (mom_is_hip(dev) && !mom::hip_queue_architecture(queue, architecture, nullptr)) architecture.clear();
+#else
+    (void)dev;
+    (void)queue;
+#endif
+    return architecture;
+  }
+
+  // AdaptiveCpp CUDA samples the table-backed fused and monolithic pipelines. RDNA3 and RDNA4 fuse; an unreadable
+  // HIP architecture keeps the split search.
+  static bool fused_search_device(const sycl::device& dev, const std::string& hip_architecture) {
 #if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
     const int sm = mom::nvidia::compute_capability(dev);
     bool supported = sm >= 80;
@@ -137,10 +158,17 @@ struct State {
     supported = supported || sm == 70;
 #endif
 #endif
-    return supported && mom_env_flag("MOM_AUTOLYKOS2_FUSED").value_or(true);
 #else
-    return mom_is_bmg_g21(dev) && mom_env_flag("MOM_AUTOLYKOS2_FUSED").value_or(true);
+    bool supported = mom_is_bmg_g21(dev);
 #endif
+    supported = supported || mom::amd::prefers_autolykos2_fused_search(hip_architecture);
+    return supported && mom_env_flag("MOM_AUTOLYKOS2_FUSED").value_or(true);
+  }
+
+  // Every fused HIP search (RDNA3 and RDNA4) reads its table rows non-temporally; MOM_AUTOLYKOS2_NONTEMPORAL=0 restores
+  // ordinary loads.
+  static bool nontemporal_rows_device(const std::string& hip_architecture) {
+    return !hip_architecture.empty() && mom_env_flag("MOM_AUTOLYKOS2_NONTEMPORAL").value_or(true);
   }
 
   // Diagnostic opt-in: cross-check one scalar/cooperative search per state.
@@ -165,13 +193,7 @@ struct State {
 
   // Grow split-search intermediate storage only after its queued users finish.
   void ensure_bhashes(const uint32_t intensity) {
-    if (bhashes && bhashes_cap >= intensity) return;
-    queue.wait_and_throw();
-    bhashes.reset();
-    bhashes_cap = 0;
-    bhashes = mom_usm_alloc<uint32_t>(queue, static_cast<uint64_t>(intensity) * 8U, false,
-                                      "Can't allocate autolykos2 intermediate buffer");
-    bhashes_cap = intensity;
+    mom_grow_usm(queue, bhashes, bhashes_cap, intensity, 8U, false, "Can't allocate autolykos2 intermediate buffer");
   }
 
   // Choose precomputed rows only when backend capabilities and the memory reserve permit.
