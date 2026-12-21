@@ -31,7 +31,25 @@ bool check_layout(const std::uint32_t u, const std::uint32_t v) {
 
   C30PackedEdge reversed{};
   c30_edge_write(&reversed, 0, v, u);
-  return c30_edge_u(reversed, v & (C30_BUCKET_COUNT - 1u)) == v && c30_edge_v(reversed) == u;
+  if (c30_edge_u(reversed, v & (C30_BUCKET_COUNT - 1u)) != v || c30_edge_v(reversed) != u) return false;
+
+  // Split records at both slot parities, between neighbours whose bytes must survive.
+  for (std::uint32_t k = 1; k <= 2; ++k) {
+    alignas(4) C30SplitEdge split[4] = {};
+    c30_edge_write(split, k - 1u, C30_EDGE_MASK, C30_EDGE_MASK);
+    c30_edge_write(split, k + 1u, C30_EDGE_MASK, C30_EDGE_MASK);
+    c30_edge_write(split, k, u, v);
+    const C30SplitRecord record = c30_edge_at(static_cast<const C30SplitEdge*>(split), k);
+    if (c30_edge_u(record, bucket) != u || c30_edge_v(record) != v || c30_edge_u_at(split, k, bucket) != u)
+      return false;
+    const C30SplitRecord left = c30_edge_at(static_cast<const C30SplitEdge*>(split), k - 1u);
+    const C30SplitRecord right = c30_edge_at(static_cast<const C30SplitEdge*>(split), k + 1u);
+    if (c30_edge_v(left) != C30_EDGE_MASK || c30_edge_v(right) != C30_EDGE_MASK ||
+        c30_edge_u(left, C30_BUCKET_COUNT - 1u) != C30_EDGE_MASK ||
+        c30_edge_u(right, C30_BUCKET_COUNT - 1u) != C30_EDGE_MASK)
+      return false;
+  }
+  return true;
 }
 } // namespace
 

@@ -39,10 +39,10 @@ means the reference was measured on that OS only. `-` means not measured, and `U
 |                         | A770    | 5.97 g/s (98%)      | -                   | memory limit                   |
 |                         | 5060 Ti | 9.15 g/s (119%)     | 9.07 g/s (146%)     | BZMiner                        |
 |                         | 9060 XT | 7.52 g/s (107%)     | 7.39 g/s (112%)     | BZMiner                        |
-| `c30` / CTXC            | B580    | 1.68 g/s (54%)      | 1.57 g/s (50%)      | memory limit (Linux)           |
-|                         | A770    | 2.07 g/s (81%)      | -                   | memory limit                   |
-|                         | 5060 Ti | 3.08 g/s (74%)      | 3.02 g/s (73%)      | memory limit (Linux)           |
-|                         | 9060 XT | 1.69 g/s (57%)      | 1.51 g/s (51%)      | memory limit (Linux)           |
+| `c30` / CTXC            | B580    | 2.81 g/s (73%)      | 2.75 g/s (71%)      | memory bound (Linux)           |
+|                         | A770    | 2.47 g/s (76%)      | -                   | memory bound                   |
+|                         | 5060 Ti | 4.15 g/s (85%)      | 4.01 g/s (82%)      | memory bound (Linux)           |
+|                         | 9060 XT | 3.64 g/s (89%)      | 3.72 g/s (91%)      | memory bound (Linux)           |
 | `kawpow` / RVN / MO     | B580    | 27.21 MH/s (143%)   | 27.07 MH/s (142%)   | SRBMiner                       |
 |                         | A770    | 13.96 MH/s (148%)   | -                   | WildRig                        |
 |                         | 5060 Ti | 26.04 MH/s (100%)   | 26.00 MH/s (100%)   | Rigel                          |

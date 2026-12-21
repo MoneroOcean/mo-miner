@@ -88,11 +88,18 @@ struct queue {
 struct uint2 {
   std::uint32_t x, y;
 };
+// A test can fail the fixture device's Nth allocation from now (0: none) and count the live ones.
+static unsigned fail_allocation = 0, live_allocations = 0;
 template <typename T> T* malloc_device(std::size_t count, queue&) {
+  if (fail_allocation && !--fail_allocation) return nullptr;
+  ++live_allocations;
   return static_cast<T*>(std::calloc(count, sizeof(T)));
 }
 template <typename T> T* malloc_shared(std::size_t count, queue& q) { return malloc_device<T>(count, q); }
-template <typename T> void free(T* pointer, queue&) { std::free(pointer); }
+template <typename T> void free(T* pointer, queue&) {
+  if (pointer) --live_allocations;
+  std::free(pointer);
+}
 } // namespace sycl
 
 // Generated from production, including its actual build guards; excluded profiles have no tags.
@@ -148,15 +155,28 @@ inline int compute_capability(const sycl::device& device) { return device.sm; }
 // Small boundary parameters test the real selection/fit policy, not GPU allocation sizes.
 constexpr std::uint64_t kMaxEdgeArrayBytes = 100, kRequiredDeviceBytes = 200, kSafetyReserve = 50;
 constexpr std::uint64_t kLowMemoryRequiredDeviceBytes = 100, kLowMemoryReserve = 25;
+constexpr std::uint64_t kWideSeedRequiredDeviceBytes = 150;
 constexpr std::uint64_t kSeedCapacity = 4, kTrimCapacity = 4, kLowMemoryTrimCapacity = 2;
 constexpr unsigned C30_BUCKET_COUNT = 4, kProofSize = 42;
-// Linux Alchemist's tiled arenas are not selected on the fixture's devices.
-constexpr unsigned kAlchemistSeedTile = 0, kAlchemistTrimTile = 0;
+// A fixture device belongs to the plain class unless c30_class names one with an arena shape of its own; each class
+// gets distinct tiles so the selection shows.
+enum class C30Class { plain, hip, cuda, battlemage, alchemist };
+static C30Class c30_class = C30Class::plain;
+constexpr unsigned kAlchemistSeedTile = 10, kAlchemistTrimTile = 9, kHipTile = 8, kCudaTile = 6;
+constexpr unsigned kBattlemageTrimTile = 7, kBattlemageCountStride = 4, kAlchemistCountStride = 4;
+constexpr std::uint32_t kSeedBucketStride = 64, kTrimBucketStride = 32, kLowMemoryTrimBucketStride = 16;
+// NVIDIA's split and grouped 8-byte layouts: slot limits per arena, and the grouped arenas' records and fit.
+constexpr std::uint32_t kWideSeedArenaStride = 24, kWideTrimArenaStride = 8, kGroupedArenaStride = 20;
+constexpr std::array<std::uint64_t, 2> kGroupedArenaEdges{20, 24};
+constexpr std::uint64_t kGroupedRequiredDeviceBytes = 300;
 struct C30PackedEdge {
   std::uint32_t words[3];
 };
 static bool mom_has_usm_device(const sycl::device&) { return true; }
-static bool mom_is_linux_alchemist(const sycl::device&) { return false; }
+static bool mom_is_linux_alchemist(const sycl::device&) { return c30_class == C30Class::alchemist; }
+static bool mom_is_hip(const sycl::device&) { return c30_class == C30Class::hip; }
+static bool mom_is_cuda(const sycl::device&) { return c30_class == C30Class::cuda; }
+static bool mom_is_bmg(const sycl::device&) { return c30_class == C30Class::battlemage; }
 // Production c30 DeviceMemory: layout selection, fit checks and partial-allocation cleanup, on the
 // production USM owner and allocator.
 #include "env_flag.inc"
@@ -165,6 +185,11 @@ inline void* mom_intel_alloc_uncompressed(sycl::queue&, std::size_t) { return nu
 inline bool mom_intel_free_uncompressed(void*) noexcept { return false; }
 #include "usm_owner.inc"
 #include "usm_alloc.inc"
+// The wide-seed gate is the Intel worker's (c30.cpp's build guard); it is under test in every profile.
+#define MOM_C30_INTEL_LARGE_GRF 1
+// So are NVIDIA's split and grouped gates (the AdaptiveCpp CUDA worker's).
+#define MOM_C30_SPLIT_EDGES 1
+#define MOM_C30_GROUPED_SEED 1
 #include "c30_device_memory.inc"
 
 // Construct the production arena on a device reporting the given memory limits.
@@ -192,6 +217,148 @@ void require(bool condition, const char* label) {
   if (condition) return;
   std::fprintf(stderr, "Intel geometry regression: %s\n", label);
   std::abort();
+}
+
+// The arena shape of each device class (DeviceMemory::shape_of) and the strides the constructor derives from it, on a
+// device whose memory holds the full layout (width 16: no packed layout by geometry).
+void test_c30_shapes() {
+  struct Expected {
+    C30Class device_class;
+    const char* tiled; // MOM_C30_TILED
+    const char* force; // MOM_C30_FORCE_LOW_MEMORY
+    bool packed;
+    std::uint32_t seed_tile, trim_tile, seed_stride, trim_stride0, trim_stride1, count_stride;
+  };
+  const Expected cases[] = {
+      {C30Class::plain, nullptr, nullptr, false, 0, 0, 64, 64, 32, 1},
+      {C30Class::plain, nullptr, "1", true, 0, 0, 64, 16, 16, 1},
+      // AMD: tiles, one odd trim pitch, 6-byte edges unless forced off; the tiled seed keeps its whole stride.
+      {C30Class::hip, nullptr, nullptr, true, 8, 8, 64, 15, 15, 1},
+      {C30Class::hip, nullptr, "0", false, 8, 8, 64, 31, 31, 1},
+      // NVIDIA: tiles alone, with either edge size.
+      {C30Class::cuda, nullptr, nullptr, false, 6, 6, 64, 64, 32, 1},
+      {C30Class::cuda, nullptr, "1", true, 6, 6, 64, 16, 16, 1},
+      // Battlemage: bucket-major seed at an odd pitch, tiled trims, spaced counters.
+      {C30Class::battlemage, nullptr, nullptr, false, 0, 7, 63, 31, 31, 4},
+      {C30Class::battlemage, nullptr, "1", true, 0, 7, 63, 15, 15, 4},
+      // Alchemist: tiles, one odd trim pitch, spaced counters; the tiled seed keeps its whole stride.
+      {C30Class::alchemist, nullptr, "1", true, 10, 9, 64, 15, 15, 4},
+      // MOM_C30_TILED=0: the plain shape for every class.
+      {C30Class::hip, "0", nullptr, false, 0, 0, 64, 64, 32, 1},
+      {C30Class::cuda, "0", nullptr, false, 0, 0, 64, 64, 32, 1},
+      {C30Class::battlemage, "0", nullptr, false, 0, 0, 64, 64, 32, 1},
+      {C30Class::alchemist, "0", "1", true, 0, 0, 64, 16, 16, 1},
+  };
+  sycl::device device;
+  device.width = 16;
+  for (const Expected& expected : cases) {
+    c30_class = expected.device_class;
+    if ((expected.tiled ? setenv("MOM_C30_TILED", expected.tiled, 1) : unsetenv("MOM_C30_TILED")) ||
+        (expected.force ? setenv("MOM_C30_FORCE_LOW_MEMORY", expected.force, 1) : unsetenv("MOM_C30_FORCE_LOW_MEMORY")))
+      throw std::runtime_error("fixture ENV setup failed");
+    sycl::queue queue{device};
+    const DeviceMemory memory(queue);
+    require(memory.low_memory == expected.packed, "c30 class edge size");
+    require(memory.seed_tile == expected.seed_tile && memory.trim_tile == expected.trim_tile, "c30 class tiles");
+    require(memory.seed_stride == expected.seed_stride && memory.trim_strides[0] == expected.trim_stride0 &&
+                memory.trim_strides[1] == expected.trim_stride1,
+            "c30 class strides");
+    require(memory.count_stride == expected.count_stride, "c30 class counter spacing");
+  }
+  c30_class = C30Class::plain;
+  if (unsetenv("MOM_C30_TILED") || unsetenv("MOM_C30_FORCE_LOW_MEMORY"))
+    throw std::runtime_error("fixture ENV cleanup failed");
+}
+
+// The wide seed: for a class that takes it (or MOM_C30_WIDE_SEED), in the low-memory layout, when its 8-byte seed
+// arena passes the full layout's allocation limit and the layout fits with the full layout's reserve.
+void test_c30_wide_seed() {
+  const auto wide = [](const C30Class device_class, const std::uint64_t global_bytes, const std::uint64_t max_alloc,
+                       const char* const flag = nullptr, const char* const force = "1") {
+    c30_class = device_class;
+    if (setenv("MOM_C30_FORCE_LOW_MEMORY", force, 1) ||
+        (flag ? setenv("MOM_C30_WIDE_SEED", flag, 1) : unsetenv("MOM_C30_WIDE_SEED")))
+      throw std::runtime_error("fixture ENV setup failed");
+    sycl::device device;
+    device.width = 16;
+    sycl::queue queue{device};
+    queue.d.global_bytes = global_bytes;
+    queue.d.max_alloc = max_alloc;
+    const DeviceMemory memory(queue);
+    const std::uint64_t seed_arena = memory.wide_seed    ? kMaxEdgeArrayBytes / sizeof(C30PackedEdge) + 1u
+                                     : memory.low_memory ? kSeedCapacity
+                                                         : 0u;
+    require(memory.packed_capacity[0] == seed_arena, "c30 packed seed arena size");
+    return memory.wide_seed;
+  };
+  require(wide(C30Class::alchemist, 200, 100), "wide seed exact fit");
+  require(!wide(C30Class::alchemist, 199, 100), "wide seed global threshold minus one");
+  require(!wide(C30Class::alchemist, 200, 99), "wide seed allocation threshold minus one");
+  require(!wide(C30Class::alchemist, 250, 100, "0"), "MOM_C30_WIDE_SEED=0");
+  require(!wide(C30Class::battlemage, 250, 100), "wide seed is the class's");
+  require(wide(C30Class::battlemage, 200, 100, "1"), "MOM_C30_WIDE_SEED=1");
+  require(!wide(C30Class::battlemage, 199, 100, "1"), "MOM_C30_WIDE_SEED=1 keeps the fit");
+  require(!wide(C30Class::battlemage, 250, 100, "1", "0"), "wide seed is the low-memory layout's");
+  // The gate reads total memory, so either arena of the wide layout (the fixture's first and second allocations) can
+  // still fail: the layout then is the 6-byte one and nothing of the wide one stays allocated. Without a wide seed a
+  // failed arena throws as before.
+  for (const unsigned failing : {1u, 2u}) {
+    const unsigned live = sycl::live_allocations;
+    sycl::fail_allocation = failing;
+    require(!wide(C30Class::alchemist, 200, 100), "wide seed allocation failure takes the 6-byte layout");
+    require(sycl::live_allocations == live && !sycl::fail_allocation, "wide seed fallback frees its arenas");
+  }
+  bool thrown = false;
+  sycl::fail_allocation = 1;
+  try {
+    wide(C30Class::alchemist, 200, 100, "0");
+  } catch (const std::string&) { thrown = true; }
+  require(thrown, "a 6-byte arena's allocation failure throws");
+  c30_class = C30Class::plain;
+  if (unsetenv("MOM_C30_FORCE_LOW_MEMORY") || unsetenv("MOM_C30_WIDE_SEED"))
+    throw std::runtime_error("fixture ENV cleanup failed");
+}
+
+// The grouped seed: NVIDIA's split layout with tiles, when its second arena passes the allocation limit and both fit
+// with the full layout's reserve. Either arena's allocation failure takes the split layout and frees both.
+void test_c30_grouped_seed() {
+  const auto grouped = [](const std::uint64_t global_bytes, const std::uint64_t max_alloc,
+                          const char* const flag = nullptr, const char* const tiled = nullptr) {
+    c30_class = C30Class::cuda;
+    if (setenv("MOM_C30_FORCE_LOW_MEMORY", "1", 1) ||
+        (flag ? setenv("MOM_C30_GROUPED_SEED", flag, 1) : unsetenv("MOM_C30_GROUPED_SEED")) ||
+        (tiled ? setenv("MOM_C30_TILED", tiled, 1) : unsetenv("MOM_C30_TILED")))
+      throw std::runtime_error("fixture ENV setup failed");
+    sycl::device device;
+    device.width = 16;
+    sycl::queue queue{device};
+    queue.d.global_bytes = global_bytes;
+    queue.d.max_alloc = max_alloc;
+    const DeviceMemory memory(queue);
+    const bool on = memory.grouped_seed;
+    // The arenas count the fixture's 12-byte C30PackedEdge: 20 and 24 8-byte records round up to 14 and 16.
+    require(memory.split_edges && memory.packed_capacity[0] == (on ? 14u : kSeedCapacity) &&
+                memory.packed_capacity[1] == (on ? 16u : kLowMemoryTrimCapacity),
+            "c30 grouped arena sizes");
+    require(memory.wide_strides[0] == (on ? kGroupedArenaStride : kWideSeedArenaStride) &&
+                memory.wide_strides[1] == (on ? kLowMemoryTrimBucketStride : kWideTrimArenaStride),
+            "c30 grouped strides");
+    return on;
+  };
+  require(grouped(350, 192), "grouped seed exact fit");
+  require(!grouped(349, 192), "grouped seed global threshold minus one");
+  require(!grouped(350, 191), "grouped seed allocation threshold minus one");
+  require(!grouped(400, 200, "0"), "MOM_C30_GROUPED_SEED=0");
+  require(!grouped(400, 200, nullptr, "0"), "grouped seed needs tiles");
+  for (const unsigned failing : {1u, 2u}) {
+    const unsigned live = sycl::live_allocations;
+    sycl::fail_allocation = failing;
+    require(!grouped(350, 192), "grouped seed allocation failure takes the split layout");
+    require(sycl::live_allocations == live && !sycl::fail_allocation, "grouped seed fallback frees its arenas");
+  }
+  c30_class = C30Class::plain;
+  if (unsetenv("MOM_C30_FORCE_LOW_MEMORY") || unsetenv("MOM_C30_GROUPED_SEED") || unsetenv("MOM_C30_TILED"))
+    throw std::runtime_error("fixture ENV cleanup failed");
 }
 
 void test_zelhash_generator_policy() {
@@ -329,6 +496,9 @@ void test_kawpow_policy() {
 int main() {
   test_zelhash_generator_policy();
   test_kawpow_policy();
+  test_c30_shapes();
+  test_c30_wide_seed();
+  test_c30_grouped_seed();
   sycl::device device;
   for (unsigned width : {0u, 4u, 8u, 16u, 32u}) {
     device.width = width;

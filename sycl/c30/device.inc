@@ -24,6 +24,13 @@ constexpr std::uint32_t C30_SEED_BLOCKS_PER_ITEM = 16u;
 #else
 constexpr std::uint32_t C30_SEED_BLOCKS_PER_ITEM = 1u;
 #endif
+// The HIP seed hashes on split 32-bit words: 64-bit rotates cost AMD more than the half-word shifts, and with the
+// arenas tiled the seed is bound by hashing (RX 9060 XT seed 0.083 -> 0.074 s per graph).
+#if defined(MOM_SYCL_HAS_HIP)
+using C30SeedWord = mom::SplitWord64;
+#else
+using C30SeedWord = std::uint64_t;
+#endif
 constexpr std::uint32_t C30_BUCKET_BITS = MOM_C30_BUCKET_BITS, C30_BUCKET_COUNT = 1u << C30_BUCKET_BITS;
 constexpr std::uint32_t C30_COUNTER_WORDS = 1u << (mom_c30::kEdgeBits - C30_BUCKET_BITS - 5u);
 constexpr std::uint32_t C30_COUNTER_WORDS_2 = C30_COUNTER_WORDS * 2u, C30_SPARSE_EDGE_CAPACITY = 512u;
@@ -52,22 +59,23 @@ using C30LocalAtomic = sycl::atomic_ref<std::uint32_t, sycl::memory_order::relax
                                         sycl::access::address_space::local_space>;
 
 #if defined(MOM_C30_INTEL_LARGE_GRF)
-// The register seed (c30_seed_registers) is Linux Battlemage's alone: Windows ran it slower (Arc B580 1.48 -> 1.45
-// graphs/s) and keeps the shared seed.
-inline bool c30_linux_bmg(const sycl::device& device) {
+// The register seed (c30_seed_registers) is Linux Battlemage's and Linux Alchemist's. Windows keeps the shared seed:
+// the register seed's first form, two fully unrolled loops, ran slower there (Arc B580 1.48 -> 1.45 graphs/s), and
+// this form is not measured on Windows.
+inline bool c30_register_seed(const sycl::device& device) {
 #if defined(__linux__)
-  return mom_is_bmg_g21(device);
+  return mom_is_bmg_g21(device) || mom_is_linux_alchemist(device);
 #else
   (void)device;
   return false;
 #endif
 }
 
-// Battlemage runs the dense trim rounds, the compaction and the recovery at SIMD16 (the compiler picks SIMD32, which
-// measures like forced SIMD32): Arc B580 Linux nonce recovery 111 -> 91 ms; the 64 dense rounds 389 -> 366 ms per
-// graph on Linux and 404 -> 383 ms on Windows. The sparse rounds keep the compiler's width, as SIMD16 makes their 320
-// launches slower (Linux 21 -> 34 ms, Windows 26 -> 40 ms per graph). MOM_C30_SIMD16 forces SIMD16 for every kernel
-// (1) or none (0).
+// Battlemage runs the compaction and the recovery at SIMD16 (the compiler picks SIMD32, which measures like forced
+// SIMD32): Arc B580 Linux nonce recovery 111 -> 91 ms. The trim rounds keep the compiler's width. SIMD16 makes the 320
+// sparse launches slower (Linux 21 -> 34 ms, Windows 26 -> 40 ms per graph). The 64 dense rounds gained from it while
+// the bucket-major appends bound them (389 -> 366 ms per graph on Linux, 404 -> 383 ms on Windows) and lose with the
+// arenas of DeviceMemory::Shape (Linux 238 -> 259 ms). MOM_C30_SIMD16 forces SIMD16 for every kernel (1) or none (0).
 template <typename Kernel> struct C30Simd16 {
   Kernel kernel;
   [[sycl::reqd_sub_group_size(16)]] MOM_SYCL_KERNEL_ARGS_RESTRICT void operator()(sycl::nd_item<1> item) const {
@@ -200,11 +208,38 @@ inline std::uint32_t c30_arena_index(const std::uint32_t bucket, const std::uint
          (slot & ((1u << tile_shift) - 1u));
 }
 
+// The same in the arena of one bucket group (C30Group), whose tiles interleave only its `buckets` buckets, numbered
+// from 0.
+inline std::uint32_t c30_group_index(const std::uint32_t bucket, const std::uint32_t slot, const std::uint32_t stride,
+                                     const std::uint32_t tile_shift, const std::uint32_t buckets) {
+  if (!tile_shift) return bucket * stride + slot;
+  return (((slot >> tile_shift) * buckets + bucket) << tile_shift) + (slot & ((1u << tile_shift) - 1u));
+}
+
+// The buckets an input arena holds: all of them, or C30GroupEdge's group.
+template <typename Edge> struct C30Group {
+  static constexpr std::uint32_t first = 0u, count = C30_BUCKET_COUNT;
+};
+template <std::uint32_t First, std::uint32_t Count> struct C30Group<C30GroupEdge<First, Count>> {
+  static constexpr std::uint32_t first = First, count = Count;
+};
+
+// Word of a bucket's counter. Battlemage and Alchemist on Linux keep the counters `stride` words apart
+// (DeviceMemory::Shape::count_stride); only the Intel worker's kernels compute with the spacing, every other worker's
+// index their counters as before.
+inline std::uint32_t c30_counter(const std::uint32_t bucket, [[maybe_unused]] const std::uint32_t stride) {
+#if defined(MOM_C30_INTEL_LARGE_GRF)
+  return bucket * stride;
+#else
+  return bucket;
+#endif
+}
+
 // Generate edge blocks into bounded buckets and flag every output-capacity overflow.
 template <typename Edge>
 sycl::event c30_seed(sycl::queue& queue, const mom_c30::host::SipKey key, std::uint32_t* counts,
                      const std::uint32_t output_stride, Edge* output_edges, std::uint32_t* overflow,
-                     const std::uint32_t tile_shift = 0) {
+                     const std::uint32_t tile_shift = 0, const std::uint32_t count_stride = 1) {
   constexpr std::size_t local_size = C30_SEED_LOCAL_SIZE;
   constexpr std::size_t work_items = (1ull << mom_c30::kEdgeBits) / (C30_EDGE_BLOCK_SIZE * C30_SEED_BLOCKS_PER_ITEM);
   return queue.submit([&](sycl::handler& handler) {
@@ -213,14 +248,14 @@ sycl::event c30_seed(sycl::queue& queue, const mom_c30::host::SipKey key, std::u
       const std::uint32_t work_item = item.get_global_id(0);
       for (std::uint32_t block = 0; block < C30_SEED_BLOCKS_PER_ITEM; ++block) {
         const std::uint32_t first = (work_item * C30_SEED_BLOCKS_PER_ITEM + block) * C30_EDGE_BLOCK_SIZE;
-        std::uint64_t values[C30_EDGE_BLOCK_SIZE];
+        C30SeedWord values[C30_EDGE_BLOCK_SIZE];
         c30_sip_block(key, first, values);
-        const std::uint64_t last = values[C30_EDGE_BLOCK_MASK];
+        const C30SeedWord last = values[C30_EDGE_BLOCK_MASK];
         for (std::uint32_t i = 0; i < C30_EDGE_BLOCK_SIZE; ++i) {
-          const std::uint64_t hash = i == C30_EDGE_BLOCK_MASK ? last : values[i] ^ last;
+          const C30SeedWord hash = i == C30_EDGE_BLOCK_MASK ? last : values[i] ^ last;
           const std::uint32_t u = c30_u(hash);
           const std::uint32_t bucket = c30_bucket(u);
-          const std::uint32_t slot = C30GlobalAtomic(counts[bucket]).fetch_add(1u);
+          const std::uint32_t slot = C30GlobalAtomic(counts[c30_counter(bucket, count_stride)]).fetch_add(1u);
           if (slot >= output_stride) {
             C30GlobalAtomic(*overflow).fetch_add(1u);
             continue;
@@ -232,90 +267,105 @@ sycl::event c30_seed(sycl::queue& queue, const mom_c30::host::SipKey key, std::u
   });
 }
 
-#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-// NVIDIA seed: a scattered global store costs the same for 8 and 16 bytes, and with one atomic slot reservation per
-// edge the seed is bound by those stores and the reservations' latency, not by hashing. A work group therefore pairs
-// edges bound for the same bucket in local memory (the scheme of the C29 seed) and writes each pair with one aligned
-// 16-byte store from the front of the bucket (`counts`, advanced by 2). An edge that finds its bucket's slot held, or
-// is still parked when the group ends, is written alone from the back of the bucket (`tails`), so the bucket holds no
-// padding and keeps the unpaired seed's capacity; the first trim round reads both ranges. Each block's 64 hashes are
-// walked twice (first for the last hash) instead of kept in thread-private memory. A parked edge takes 6 bytes, so the
-// 8192 buckets fit the 48 KiB a work group gets without an opt-in. u's low bits are the bucket, so per bucket:
-//   tag word: 0 = empty, ~0 = held by a thread, otherwise (v + 1) | (bit 16 of u >> C30_BUCKET_BITS) << 31;
-//   data half-word: the low 16 bits of u >> C30_BUCKET_BITS.
-// The first walk also keeps its first 16 hashes in registers and saves the SipHash state after them, so the second walk
-// recomputes only the remaining 48 (RTX 5060 Ti seed 113 -> 104 ms; keeping 32 costs registers and took 110 ms).
-// Work groups of 512 (256 and 1024 measured 3.00 against 3.03 graphs/s on the RTX 5060 Ti).
-sycl::event c30_seed_paired(sycl::queue& queue, const mom_c30::host::SipKey key, std::uint32_t* counts,
-                            std::uint32_t* tails, const std::uint32_t stride, sycl::uint2* output_edges,
-                            std::uint32_t* overflow) {
-  constexpr unsigned Keep = 16;
-  constexpr std::size_t local_size = 512;
-  constexpr std::size_t work_items = (1ull << mom_c30::kEdgeBits) / (C30_EDGE_BLOCK_SIZE * C30_SEED_BLOCKS_PER_ITEM);
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) && !defined(MOM_SYCL_HAS_HIP)
+// A staggered-seed edge's store at its bucket's slot.
+template <typename Edge>
+inline void c30_seed_write(Edge* edges, Edge*, const std::uint32_t bucket, const std::uint32_t slot,
+                           const std::uint32_t stride, const std::uint32_t tile_shift, const std::uint32_t u,
+                           const std::uint32_t v) {
+  c30_edge_write(edges, c30_arena_index(bucket, slot, stride, tile_shift), u, v);
+}
+
+// The grouped layout's seed (DeviceMemory::grouped_seed) stores buckets from Low on in a second arena. It selects the
+// arena and its group's tile width rather than branching, so a warp stores with one instruction.
+template <std::uint32_t Low, std::uint32_t High>
+inline void c30_seed_write(C30GroupEdge<0, Low>* low, C30GroupEdge<Low, High>* high, const std::uint32_t bucket,
+                           const std::uint32_t slot, const std::uint32_t stride, const std::uint32_t tile_shift,
+                           const std::uint32_t u, const std::uint32_t v) {
+  const bool upper = bucket >= Low;
+  c30_edge_write(upper ? reinterpret_cast<C30GroupEdge<0, Low>*>(high) : low,
+                 c30_group_index(upper ? bucket - Low : bucket, slot, stride, tile_shift, upper ? High : Low), u, v);
+}
+
+// NVIDIA seed: c30_seed's work-items each hold a whole block of 64 hashes before the first append, and no other place
+// for them gained much (RTX 5060 Ti, against 94 ms on the stack: 63 hashes per lane in local memory 89 ms, registers
+// or a one-block pipeline 101-139 ms). Here the 32 lanes of a warp (the CUDA sub-group) run 32 chains staggered by
+// one tick, so the warp completes one block per tick and each lane holds just 31 hashes for the others.
+// - Tick t: lane l is at phase p = (t + l) mod 32 of its current block and hashes its nonces 2p and 2p + 1.
+// - Lane j takes the even hash of phase j (index 2j of its block, due in 31 - j ticks) and the odd one of phase 31 - j
+//   (index 63 - 2j, due in j ticks) through two FIFOs that share 31 local-memory slots, so the 64 hashes that come
+//   due together all belong to the block that finishes at that tick, lane j holding indices 2j and 63 - 2j.
+// - Lane 0's undelayed odd hash is that block's last (index 63); every lane appends its two edges against it.
+// - Lane l starts its first block at tick (32 - l) mod 32 and runs C30_SEED_BLOCKS_PER_ITEM blocks. The first 31
+//   ticks fill the warp and finish no block; from tick 31 on one block finishes per tick, each exactly once.
+// A combined CUDA and HIP build (the ROCm CI profile) keeps c30_seed: at its 4 blocks per lane the 31 fill ticks would
+// be a fifth of 159, and it is not measured.
+// RTX 5060 Ti: seed 94 -> 73 ms per graph. Local memory: 31 slots x 8 bytes per lane, 31 KiB per work-group.
+template <typename Edge, typename HighEdge = Edge>
+sycl::event c30_seed_staggered(sycl::queue& queue, const mom_c30::host::SipKey key, std::uint32_t* counts,
+                               const std::uint32_t output_stride, Edge* output_edges, std::uint32_t* overflow,
+                               const std::uint32_t tile_shift, const std::uint32_t count_stride,
+                               HighEdge* high_edges = nullptr) {
+  constexpr std::uint32_t warp = 32u, slots = warp - 1u, blocks = C30_SEED_BLOCKS_PER_ITEM;
+  constexpr std::uint32_t ticks = warp * blocks + slots, plane = slots * C30_SEED_LOCAL_SIZE;
+  static_assert(C30_SEED_LOCAL_SIZE % warp == 0 && C30_EDGE_BLOCK_SIZE == 2u * warp);
+  constexpr std::size_t work_items = (1ull << mom_c30::kEdgeBits) / (C30_EDGE_BLOCK_SIZE * blocks);
+  static_assert(work_items % C30_SEED_LOCAL_SIZE == 0 &&
+                work_items * C30_EDGE_BLOCK_SIZE * blocks == 1ull << mom_c30::kEdgeBits);
   return queue.submit([&](sycl::handler& handler) {
-    sycl::local_accessor<std::uint32_t, 1> tags{sycl::range<1>{C30_BUCKET_COUNT}, handler};
-    sycl::local_accessor<std::uint16_t, 1> parked{sycl::range<1>{C30_BUCKET_COUNT}, handler};
-    static_assert(mom_c30::kEdgeBits - C30_BUCKET_BITS <= 17u && mom_c30::kEdgeBits <= 30u, "parked edge packing");
-    handler.parallel_for(sycl::nd_range<1>{sycl::range<1>{work_items}, sycl::range<1>{local_size}},
-                         [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-      const std::uint32_t lid = item.get_local_id(0), size = item.get_local_range(0);
-      for (std::uint32_t bucket = lid; bucket < C30_BUCKET_COUNT; bucket += size) tags[bucket] = 0;
-      sycl::group_barrier(item.get_group());
-      const auto store_single = [&](const std::uint32_t bucket, const std::uint32_t u, const std::uint32_t v) {
-        const std::uint32_t slot = C30GlobalAtomic(tails[bucket]).fetch_add(1u);
-        if (slot >= stride) {
-          C30GlobalAtomic(*overflow).fetch_add(1u);
-          return;
-        }
-        output_edges[static_cast<std::size_t>(bucket) * stride + (stride - 1u - slot)] = sycl::uint2{u, v};
+    // Two 32-bit planes: AdaptiveCpp's dynamic local memory is only 4-byte aligned.
+    sycl::local_accessor<std::uint32_t, 1> ring{sycl::range<1>{2u * plane}, handler};
+    handler.parallel_for(sycl::nd_range<1>{sycl::range<1>{work_items}, sycl::range<1>{C30_SEED_LOCAL_SIZE}},
+                         [=](sycl::nd_item<1> item) [[sycl::reqd_sub_group_size(32)]] MOM_SYCL_KERNEL_ARGS_RESTRICT {
+      const sycl::sub_group group = item.get_sub_group();
+      // j is the lane in the warp: AdaptiveCpp CUDA's sub-group is the warp, local ids 32k to 32k + 31.
+      const std::uint32_t local = item.get_local_id(0), j = local & (warp - 1u);
+      // Slot s of lane j lies in its warp's region at [s][j], so a warp's access touches each bank once.
+      const std::uint32_t base = (local - j) * slots + j;
+      const std::uint32_t even_len = slots - j, odd_len = j;
+      std::uint32_t even_at = 0, odd_at = even_len;
+      // Delay a value by `len` ticks through the FIFO in slots [begin, begin + len); length 0 passes it through.
+      const auto delay = [&](std::uint32_t& at, const std::uint32_t begin, const std::uint32_t len,
+                             const std::uint64_t value) {
+        if (!len) return value;
+        const std::uint32_t cell = base + at * warp;
+        const std::uint64_t old = (std::uint64_t{ring[plane + cell]} << 32) | ring[cell];
+        ring[cell] = static_cast<std::uint32_t>(value);
+        ring[plane + cell] = static_cast<std::uint32_t>(value >> 32);
+        at = at + 1u == begin + len ? begin : at + 1u;
+        return old;
       };
-      const auto place = [&](const std::uint64_t hash) {
-        const std::uint32_t u = c30_u(hash), v = c30_v(hash), bucket = c30_bucket(u);
-        auto tag_slot = C30LocalAtomic(tags[bucket]);
-        const std::uint32_t tag = tag_slot.exchange(0xffffffffu, sycl::memory_order::acquire);
-        if (tag == 0u) { // empty: park this edge
-          const std::uint32_t high = u >> C30_BUCKET_BITS;
-          parked[bucket] = static_cast<std::uint16_t>(high);
-          tag_slot.exchange((v + 1u) | ((high >> 16u) << 31u), sycl::memory_order::release);
-        } else if (tag == 0xffffffffu) { // held by another thread: never wait
-          store_single(bucket, u, v);
-        } else { // take the parked edge and write the pair
-          const std::uint32_t parked_u = (((tag >> 31u) << 16u | parked[bucket]) << C30_BUCKET_BITS) | bucket;
-          tag_slot.exchange(0u, sycl::memory_order::release);
-          const std::uint32_t slot = C30GlobalAtomic(counts[bucket]).fetch_add(2u);
-          if (slot + 2u > stride) {
+      const std::uint32_t first = item.get_global_id(0) * blocks * C30_EDGE_BLOCK_SIZE;
+      const std::uint32_t start = (warp - j) & (warp - 1u);
+      const DeviceSipHash keyed{std::uint64_t{key.k0}, std::uint64_t{key.k1}, std::uint64_t{key.k2},
+                                std::uint64_t{key.k3}};
+      DeviceSipHash state = keyed;
+      for (std::uint32_t t = 0; t < ticks; ++t) {
+        // Before its start and after its last block a lane hashes nonces that no finishing block reads.
+        const std::uint32_t step = t - start;
+        if ((step & (warp - 1u)) == 0) state = keyed;
+        const std::uint64_t even = state.template hash<4, 8>(std::uint64_t{first + 2u * step});
+        const std::uint64_t odd = state.template hash<4, 8>(std::uint64_t{first + 2u * step + 1u});
+        const std::uint64_t due_even =
+            delay(even_at, 0u, even_len, mom_select_from_group(group, even, (j - t) & (warp - 1u)));
+        const std::uint64_t due_odd =
+            delay(odd_at, even_len, odd_len, mom_select_from_group(group, odd, (slots - j - t) & (warp - 1u)));
+        const std::uint64_t last = mom_select_from_group(group, due_odd, 0u);
+        // The finishing lane (31 - t) mod 32 completes a real block once its start plus 31 ticks have passed, and
+        // until its blocks run out; unsigned wrap-around rejects the ticks before.
+        const std::uint32_t finished = t - slots - ((warp - ((slots - t) & (warp - 1u))) & (warp - 1u));
+        if (finished >= warp * blocks) continue;
+        for (std::uint32_t k = 0; k < 2u; ++k) {
+          const std::uint64_t hash = k ? (j ? due_odd ^ last : last) : due_even ^ last;
+          const std::uint32_t u = c30_u(hash);
+          const std::uint32_t bucket = c30_bucket(u);
+          const std::uint32_t slot = C30GlobalAtomic(counts[c30_counter(bucket, count_stride)]).fetch_add(1u);
+          if (slot >= output_stride) {
             C30GlobalAtomic(*overflow).fetch_add(1u);
-            return;
+            continue;
           }
-          *reinterpret_cast<sycl::uint4*>(output_edges + static_cast<std::size_t>(bucket) * stride + slot) =
-              sycl::uint4{u, v, parked_u, (tag & 0x7fffffffu) - 1u};
+          c30_seed_write(output_edges, high_edges, bucket, slot, output_stride, tile_shift, u, c30_v(hash));
         }
-      };
-      const std::uint32_t work_item = item.get_global_id(0);
-      for (std::uint32_t block = 0; block < C30_SEED_BLOCKS_PER_ITEM; ++block) {
-        const std::uint32_t first = (work_item * C30_SEED_BLOCKS_PER_ITEM + block) * C30_EDGE_BLOCK_SIZE;
-        DeviceSipHash probe{std::uint64_t{key.k0}, std::uint64_t{key.k1}, std::uint64_t{key.k2}, std::uint64_t{key.k3}};
-        std::uint64_t kept[Keep];
-#pragma unroll
-        for (std::uint32_t i = 0; i < Keep; ++i) kept[i] = probe.template hash<4, 8>(std::uint64_t{first + i});
-        DeviceSipHash state = probe;
-        std::uint64_t last = 0;
-        for (std::uint32_t i = Keep; i < C30_EDGE_BLOCK_SIZE; ++i)
-          last = probe.template hash<4, 8>(std::uint64_t{first + i});
-#pragma unroll
-        for (std::uint32_t i = 0; i < Keep; ++i) place(kept[i] ^ last);
-        for (std::uint32_t i = Keep; i < C30_EDGE_BLOCK_SIZE; ++i) {
-          const std::uint64_t value = state.template hash<4, 8>(std::uint64_t{first + i});
-          place(i == C30_EDGE_BLOCK_MASK ? last : value ^ last);
-        }
-      }
-      // Edges left without a partner; the barrier makes every slot quiescent.
-      sycl::group_barrier(item.get_group());
-      for (std::uint32_t bucket = lid; bucket < C30_BUCKET_COUNT; bucket += size) {
-        const std::uint32_t tag = tags[bucket];
-        if (tag != 0u)
-          store_single(bucket, (((tag >> 31u) << 16u | parked[bucket]) << C30_BUCKET_BITS) | bucket,
-                       (tag & 0x7fffffffu) - 1u);
       }
     });
   });
@@ -323,13 +373,18 @@ sycl::event c30_seed_paired(sycl::queue& queue, const mom_c30::host::SipKey key,
 #endif
 
 #if defined(MOM_C30_INTEL_LARGE_GRF)
-// Linux Battlemage seed: both 64-step loops are fully unrolled, so the block's hashes are values the compiler keeps in
-// registers (it needs the 256-entry register file) instead of a thread-private array that is written and read back.
-// Arc B580: seed 0.228 -> 0.203 s per graph, 1.54 -> 1.60 graphs/s, identical survivor counts on the same graphs.
-// A separate kernel on purpose: the shared seed above stays byte-identical for every other device.
+// Linux Battlemage and Alchemist seed: a block's hashes wait for its last one as two arrays of 32-bit halves, which
+// the compiler keeps in registers (it needs the 256-entry register file, and takes SIMD8 on Alchemist). The shared
+// seed's array of 64-bit values is thread-private memory that is written and read back, 16 KiB per SIMD32 thread on
+// Alchemist. Arc A770 per graph: seed 174 -> 120 ms, which a probe that stores each edge right after its hash does
+// not beat (129-134 ms); one array of 128 halves stays in memory (180 ms in a probe) and so does either form at
+// SIMD16 (172-209 ms). Arc B580: seed 119 -> 112 ms against two fully unrolled 64-step loops, which also keep the
+// block in registers (146 ms on the A770). A separate kernel on purpose: the shared seed above stays byte-identical
+// for every other device.
 template <typename Edge>
 sycl::event c30_seed_registers(sycl::queue& queue, const mom_c30::host::SipKey key, std::uint32_t* counts,
-                               const std::uint32_t output_stride, Edge* output_edges, std::uint32_t* overflow) {
+                               const std::uint32_t output_stride, Edge* output_edges, std::uint32_t* overflow,
+                               const std::uint32_t tile_shift, const std::uint32_t count_stride) {
   constexpr std::size_t local_size = C30_SEED_LOCAL_SIZE;
   constexpr std::size_t work_items = (1ull << mom_c30::kEdgeBits) / (C30_EDGE_BLOCK_SIZE * C30_SEED_BLOCKS_PER_ITEM);
   return queue.submit([&](sycl::handler& handler) {
@@ -339,24 +394,25 @@ sycl::event c30_seed_registers(sycl::queue& queue, const mom_c30::host::SipKey k
       const std::uint32_t work_item = item.get_global_id(0);
       for (std::uint32_t block = 0; block < C30_SEED_BLOCKS_PER_ITEM; ++block) {
         const std::uint32_t first = (work_item * C30_SEED_BLOCKS_PER_ITEM + block) * C30_EDGE_BLOCK_SIZE;
-        std::uint64_t values[C30_EDGE_BLOCK_SIZE];
+        std::uint32_t low[C30_EDGE_BLOCK_SIZE], high[C30_EDGE_BLOCK_SIZE];
         DeviceSipHash state{std::uint64_t{key.k0}, std::uint64_t{key.k1}, std::uint64_t{key.k2}, std::uint64_t{key.k3}};
-#pragma unroll
-        for (std::uint32_t i = 0; i < C30_EDGE_BLOCK_SIZE; ++i)
-          values[i] = state.template hash<4, 8>(std::uint64_t{first + i});
-        const std::uint64_t last = values[C30_EDGE_BLOCK_MASK];
-#pragma unroll
         for (std::uint32_t i = 0; i < C30_EDGE_BLOCK_SIZE; ++i) {
-          const std::uint64_t hash = i == C30_EDGE_BLOCK_MASK ? last : values[i] ^ last;
-          const std::uint32_t u = c30_u(hash);
+          const std::uint64_t hash = state.template hash<4, 8>(std::uint64_t{first + i});
+          low[i] = static_cast<std::uint32_t>(hash);
+          high[i] = static_cast<std::uint32_t>(hash >> 32);
+        }
+        const std::uint32_t last_low = low[C30_EDGE_BLOCK_MASK], last_high = high[C30_EDGE_BLOCK_MASK];
+        for (std::uint32_t i = 0; i < C30_EDGE_BLOCK_SIZE; ++i) {
+          const bool last = i == C30_EDGE_BLOCK_MASK;
+          const std::uint32_t u = (last ? last_low : low[i] ^ last_low) & C30_EDGE_MASK;
           const std::uint32_t bucket = c30_bucket(u);
-          const std::uint32_t slot = C30GlobalAtomic(counts[bucket]).fetch_add(1u);
+          const std::uint32_t slot = C30GlobalAtomic(counts[c30_counter(bucket, count_stride)]).fetch_add(1u);
           if (slot >= output_stride) {
             C30GlobalAtomic(*overflow).fetch_add(1u);
             continue;
           }
-          const std::uint32_t output = bucket * output_stride + slot;
-          c30_edge_write(output_edges, output, u, c30_v(hash));
+          c30_edge_write(output_edges, c30_arena_index(bucket, slot, output_stride, tile_shift), u,
+                         (last ? last_high : high[i] ^ last_high) & C30_EDGE_MASK);
         }
       }
     });
@@ -364,62 +420,52 @@ sycl::event c30_seed_registers(sycl::queue& queue, const mom_c30::host::SipKey k
 }
 #endif
 
-// Remove degree-one endpoints and rebucket survivors using the input and output record layout. With TailRange the
-// input is the paired seed's: a bucket holds input_counts edges from its front and input_tails from its back.
-template <typename Edge, bool TailRange = false>
+// Remove degree-one endpoints and rebucket survivors using the input and output record layout.
+template <typename Edge>
 sycl::event c30_trim(sycl::queue& queue, const Edge* input_edges, std::uint32_t* input_counts,
                      const std::uint32_t input_stride, std::uint32_t* output_counts, const std::uint32_t output_stride,
-                     Edge* output_edges, std::uint32_t* overflow, const std::uint32_t* input_tails = nullptr,
-                     const std::uint32_t input_tile_shift = 0, const std::uint32_t output_tile_shift = 0) {
+                     Edge* output_edges, std::uint32_t* overflow, const std::uint32_t input_tile_shift = 0,
+                     const std::uint32_t output_tile_shift = 0, const std::uint32_t count_stride = 1) {
   const std::size_t local_size = MOM_C30_TRIM_LOCAL_SIZE;
+  // A bucket group's arena (C30GroupEdge) holds its buckets from Group::first on as its buckets 0 to Group::count - 1.
+  using Group = C30Group<Edge>;
   return queue.submit([&](sycl::handler& handler) {
     sycl::local_accessor<std::uint32_t, 1> counters{sycl::range<1>{C30_COUNTER_WORDS_2}, handler};
     c30_parallel_for(queue, handler,
-                     sycl::nd_range<1>{sycl::range<1>{static_cast<std::size_t>(C30_BUCKET_COUNT) * local_size},
+                     sycl::nd_range<1>{sycl::range<1>{static_cast<std::size_t>(Group::count) * local_size},
                                        sycl::range<1>{local_size}},
                      [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-      const std::uint32_t bucket = item.get_group(0), lane = item.get_local_id(0);
+      const std::uint32_t group = item.get_group(0), bucket = Group::first + group, lane = item.get_local_id(0);
       for (std::uint32_t i = lane; i < C30_COUNTER_WORDS_2; i += local_size) counters[i] = 0;
       sycl::group_barrier(item.get_group());
-      const std::uint32_t begin = bucket * input_stride;
-      std::uint32_t end = begin + sycl::min(input_counts[bucket], input_stride);
-      const std::uint32_t front_end = end;
-      std::uint32_t tail_start = end;
-      if constexpr (TailRange) {
-        // Front edges [begin, front_end), back edges [tail_start, begin + stride); a bucket whose two ranges met was
-        // written over and is reported as overflow.
-        const std::uint32_t tail = sycl::min(input_tails[bucket], input_stride);
-        if (input_counts[bucket] + tail > input_stride && lane == 0) C30GlobalAtomic(*overflow).fetch_add(1u);
-        tail_start = begin + input_stride - tail;
-        end = begin + input_stride;
-      }
-      // An index past the front range continues in the back range (identity without TailRange).
-      const auto wrap = [=](const std::uint32_t i) {
-        return TailRange && i >= front_end && i < tail_start ? tail_start + (i - front_end) : i;
-      };
+      const std::uint32_t begin = group * input_stride;
+      const std::uint32_t end = begin + sycl::min(input_counts[c30_counter(bucket, count_stride)], input_stride);
       // A tiled input is addressed through the bucket's slot.
       const auto at = [=](const std::uint32_t i) {
+        if constexpr (Group::count != C30_BUCKET_COUNT)
+          return c30_group_index(group, i - begin, input_stride, input_tile_shift, Group::count);
         return input_tile_shift ? c30_arena_index(bucket, i - begin, input_stride, input_tile_shift) : i;
       };
-      for (std::uint32_t i = wrap(begin + lane); i < end; i = wrap(i + local_size))
-        c30_degree_add(counters, c30_edge_u(input_edges[at(i)], bucket));
+      for (std::uint32_t i = begin + lane; i < end; i += local_size)
+        c30_degree_add(counters, c30_edge_u_at(input_edges, at(i), bucket));
       sycl::group_barrier(item.get_group());
       // Every lane has read this bucket's count: zero it, as these counts are the next round's output counts.
-      if (lane == 0) input_counts[bucket] = 0;
-      for (std::uint32_t i = wrap(begin + lane); i < end; i = wrap(i + local_size)) {
-        const Edge edge = input_edges[at(i)];
+      if (lane == 0) input_counts[c30_counter(bucket, count_stride)] = 0;
+      for (std::uint32_t i = begin + lane; i < end; i += local_size) {
+        const auto edge = c30_edge_at(input_edges, at(i));
         const std::uint32_t u = c30_edge_u(edge, bucket);
         if (!c30_degree_two(counters, u)) continue;
         const std::uint32_t v = c30_edge_v(edge);
         const std::uint32_t next_bucket = c30_bucket(v);
-        const std::uint32_t slot = C30GlobalAtomic(output_counts[next_bucket]).fetch_add(1u);
+        const std::uint32_t slot =
+            C30GlobalAtomic(output_counts[c30_counter(next_bucket, count_stride)]).fetch_add(1u);
         if (slot >= output_stride) {
           C30GlobalAtomic(*overflow).fetch_add(1u);
           continue;
         }
         c30_edge_write(output_edges, c30_arena_index(next_bucket, slot, output_stride, output_tile_shift), v, u);
       }
-    });
+    }, false);
   });
 }
 
@@ -427,7 +473,8 @@ sycl::event c30_trim(sycl::queue& queue, const Edge* input_edges, std::uint32_t*
 template <typename Edge>
 sycl::event c30_trim_sparse(sycl::queue& queue, const Edge* input_edges, std::uint32_t* input_counts,
                             const std::uint32_t input_stride, std::uint32_t* output_counts,
-                            const std::uint32_t output_stride, Edge* output_edges, std::uint32_t* overflow) {
+                            const std::uint32_t output_stride, Edge* output_edges, std::uint32_t* overflow,
+                            const std::uint32_t count_stride = 1) {
   constexpr std::size_t local_size = C30_SPARSE_LOCAL_SIZE;
   return queue.submit([&](sycl::handler& handler) {
     sycl::local_accessor<std::uint32_t, 1> table{sycl::range<1>{C30_SPARSE_TABLE_SIZE}, handler};
@@ -437,7 +484,7 @@ sycl::event c30_trim_sparse(sycl::queue& queue, const Edge* input_edges, std::ui
                      [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
       const std::uint32_t bucket = item.get_group(0), lane = item.get_local_id(0);
       const std::uint32_t begin = bucket * input_stride;
-      const std::uint32_t count = sycl::min(input_counts[bucket], input_stride);
+      const std::uint32_t count = sycl::min(input_counts[c30_counter(bucket, count_stride)], input_stride);
       const bool use_table = count <= C30_SPARSE_EDGE_CAPACITY;
       if (use_table) {
         for (std::uint32_t slot = lane; slot < C30_SPARSE_TABLE_SIZE; slot += local_size) table[slot] = 0;
@@ -445,17 +492,17 @@ sycl::event c30_trim_sparse(sycl::queue& queue, const Edge* input_edges, std::ui
       sycl::group_barrier(item.get_group());
       if (use_table)
         for (std::uint32_t slot = lane; slot < count; slot += local_size)
-          c30_sparse_add(table, c30_sparse_key(c30_edge_u(input_edges[begin + slot], bucket)));
+          c30_sparse_add(table, c30_sparse_key(c30_edge_u_at(input_edges, begin + slot, bucket)));
       sycl::group_barrier(item.get_group());
-      if (lane == 0) input_counts[bucket] = 0;
+      if (lane == 0) input_counts[c30_counter(bucket, count_stride)] = 0;
       for (std::uint32_t slot = lane; slot < count; slot += local_size) {
-        const Edge edge = input_edges[begin + slot];
+        const auto edge = c30_edge_at(input_edges, begin + slot);
         const std::uint32_t u = c30_edge_u(edge, bucket);
         bool degree_two = use_table && c30_sparse_degree_two(table, c30_sparse_key(u));
         if (!use_table) {
           for (std::uint32_t other = 0; other < count; ++other) {
             if (other == slot) continue;
-            if (c30_edge_u(input_edges[begin + other], bucket) == u) {
+            if (c30_edge_u_at(input_edges, begin + other, bucket) == u) {
               degree_two = true;
               break;
             }
@@ -464,7 +511,8 @@ sycl::event c30_trim_sparse(sycl::queue& queue, const Edge* input_edges, std::ui
         if (!degree_two) continue;
         const std::uint32_t v = c30_edge_v(edge);
         const std::uint32_t next_bucket = c30_bucket(v);
-        const std::uint32_t output_slot = C30GlobalAtomic(output_counts[next_bucket]).fetch_add(1u);
+        const std::uint32_t output_slot =
+            C30GlobalAtomic(output_counts[c30_counter(next_bucket, count_stride)]).fetch_add(1u);
         if (output_slot >= output_stride) {
           C30GlobalAtomic(*overflow).fetch_add(1u);
           continue;
@@ -478,7 +526,8 @@ sycl::event c30_trim_sparse(sycl::queue& queue, const Edge* input_edges, std::ui
 // Flatten bounded survivors into the wide edge stream consumed by host cycle search.
 template <typename Edge>
 sycl::event c30_compact(sycl::queue& queue, const Edge* input_edges, const std::uint32_t* input_counts,
-                        const std::uint32_t input_stride, sycl::uint2* output_edges, std::uint32_t* output_count) {
+                        const std::uint32_t input_stride, sycl::uint2* output_edges, std::uint32_t* output_count,
+                        const std::uint32_t count_stride = 1) {
   constexpr std::size_t local_size = 256;
   return queue.submit([&](sycl::handler& handler) {
     c30_parallel_for(queue, handler,
@@ -487,9 +536,9 @@ sycl::event c30_compact(sycl::queue& queue, const Edge* input_edges, const std::
                      [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
       const std::uint32_t bucket = item.get_group(0);
       const std::uint32_t begin = bucket * input_stride;
-      const std::uint32_t count = sycl::min(input_counts[bucket], input_stride);
+      const std::uint32_t count = sycl::min(input_counts[c30_counter(bucket, count_stride)], input_stride);
       for (std::uint32_t slot = item.get_local_id(0); slot < count; slot += item.get_local_range(0)) {
-        const Edge edge = input_edges[begin + slot];
+        const auto edge = c30_edge_at(input_edges, begin + slot);
         const std::uint32_t output = C30GlobalAtomic(*output_count).fetch_add(1u);
         output_edges[output] = sycl::uint2{c30_edge_u(edge, bucket), c30_edge_v(edge)};
       }

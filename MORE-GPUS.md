@@ -16,16 +16,14 @@ in the last column.
 |                         | 2060 SUPER | 5.01 g/s (116%)     | lolMiner                          |
 |                         | 3060       | 5.29 g/s (137%)     | lolMiner                          |
 |                         | 4060 Ti    | 6.63 g/s (123%)     | lolMiner                          |
-| `c30` / CTXC            | W6800      | 1.50 g/s (45%)      | lolMiner                          |
-|                         | 7800 XT    | 2.49 g/s (60%)      | lolMiner                          |
-|                         | 7900 XT    | 4.32 g/s (80%)      | lolMiner                          |
-|                         | 9070 XT    | 2.39 g/s (43%)      | lolMiner                          |
-|                         | 1080 Ti    | 0.40 g/s            | pending                           |
-|                         | V100       | 2.70 g/s            | pending                           |
-|                         | 2060 SUPER | -                   | Needs 12 GB                       |
-|                         | 2080 Ti    | 1.50 g/s            | pending                           |
-|                         | 3060       | 0.76 g/s            | pending                           |
-|                         | 4060 Ti    | -                   | Needs 12 GB                       |
+| `c30` / CTXC            | W6800      | 3.33 g/s (100%)     | lolMiner                          |
+|                         | 7800 XT    | 4.05 g/s (96%)      | lolMiner; atomic bound            |
+|                         | 1080 Ti    | 2.44 g/s (107%)     | lolMiner                          |
+|                         | V100       | 3.56 g/s (94%)      | lolMiner; cost over benefit       |
+|                         | 2060 SUPER | -                   | Needs 11 GB                       |
+|                         | 2080 Ti    | 3.47 g/s (115%)     | lolMiner                          |
+|                         | 3060       | 2.31 g/s (137%)     | lolMiner                          |
+|                         | 4060 Ti    | -                   | Needs 11 GB                       |
 | `kawpow` / RVN / MO     | W6800      | 26.85 MH/s (101%)   | WildRig                           |
 |                         | 7800 XT    | 35.84 MH/s (99%)    | SRBMiner                          |
 |                         | 7900 XT    | 34.32 MH/s (97%)    | SRBMiner                          |

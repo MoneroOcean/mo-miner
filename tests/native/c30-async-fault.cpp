@@ -146,7 +146,7 @@ constexpr unsigned kDefaultTrimRounds = 384, kBattlemageTrimRounds = 256, kAlche
                    kDefaultSparseTrimStart = 64;
 static bool mom_is_bmg_g21(const sycl::device&) { return false; }
 static bool mom_is_linux_alchemist(const sycl::device&) { return false; }
-constexpr unsigned kSeedBucketStride = 1, kTrimBucketStride = 1, kLowMemoryTrimBucketStride = 1;
+constexpr unsigned kMaxTile = 10;
 constexpr unsigned kMaxHostEdges = 64;
 template <typename T> struct EdgeBuffer {
   std::array<T, kProofSize> storage{};
@@ -158,17 +158,18 @@ struct DeviceMemory {
   std::array<EdgeBuffer<C30PackedEdge>, 2> packed_edges{};
   std::array<std::array<std::uint32_t, C30_BUCKET_COUNT>, 2> count_storage{};
   std::array<std::uint32_t, kProofSize> u{}, v{}, recovered_storage{};
-  std::array<std::uint32_t, C30_BUCKET_COUNT> tail_storage{};
   std::uint32_t cursor_storage = 0, overflow_storage = 0;
   std::array<std::uint32_t*, 2> bucket_counts{count_storage[0].data(), count_storage[1].data()};
   std::uint32_t* cursors = &cursor_storage;
-  std::uint32_t* seed_tails = tail_storage.data();
   std::uint32_t* overflow = &overflow_storage;
   std::uint32_t* target_u = u.data();
   std::uint32_t* target_v = v.data();
   std::uint32_t* recovered = recovered_storage.data();
   bool low_memory = layout != 0;
-  std::uint32_t seed_tile = 0, trim_tile = 0;
+  bool wide_seed = false, split_edges = false, grouped_seed = false;
+  std::array<std::uint32_t, 2> wide_strides{1, 1};
+  std::uint32_t seed_tile = 0, trim_tile = 0, seed_stride = 1, count_stride = 1;
+  std::array<std::uint32_t, 2> trim_strides{1, 1};
   explicit DeviceMemory(sycl::queue&) {}
   void allocate_edges(unsigned, std::uint64_t) {}
 };
@@ -179,14 +180,14 @@ static std::uint32_t count_edges(const std::vector<std::uint32_t>& values) {
 }
 template <typename T>
 static sycl::event c30_seed(sycl::queue& q, mom_c30::host::SipKey, std::uint32_t* counts, unsigned, T*,
-                            std::uint32_t*, unsigned = 0) {
+                            std::uint32_t*, unsigned = 0, unsigned = 1) {
   ++kernels;
   counts[0] = kProofSize;
   return {&q};
 }
-template <typename T, bool TailRange = false>
+template <typename T>
 static sycl::event c30_trim(sycl::queue& q, T*, std::uint32_t*, unsigned, std::uint32_t* out_counts, unsigned, T*,
-                            std::uint32_t*, const std::uint32_t* = nullptr, unsigned = 0, unsigned = 0) {
+                            std::uint32_t*, unsigned = 0, unsigned = 0, unsigned = 1) {
   ++kernels;
   out_counts[0] = kProofSize;
   return {&q};
@@ -194,7 +195,7 @@ static sycl::event c30_trim(sycl::queue& q, T*, std::uint32_t*, unsigned, std::u
 #define c30_trim_sparse c30_trim
 template <typename T>
 static sycl::event c30_compact(sycl::queue& q, T*, std::uint32_t*, unsigned, sycl::uint2* output,
-                               std::uint32_t* cursor) {
+                               std::uint32_t* cursor, unsigned = 1) {
   ++kernels;
   *cursor = kProofSize;
   for (unsigned i = 0; i != kProofSize; ++i) output[i] = sycl::uint2{100 + i, 200 + i};

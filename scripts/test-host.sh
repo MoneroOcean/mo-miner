@@ -295,6 +295,29 @@ build_run c30-host -I "$root/xmrig" -I "$root/sycl/c30" \
   "$root/xmrig/base/crypto/keccak.cpp"
 build_run c30-layout-hip -DMOM_C30_TEST_BUCKET_BITS=12 "$root/tests/native/c30-layout.cpp"
 build_run c30-layout-default -DMOM_C30_TEST_BUCKET_BITS=13 "$root/tests/native/c30-layout.cpp"
+# C30's seed and dense trim rounds on host work-groups: device.inc from its start through c30_trim, with host.cpp's
+# edge() to spot-check the reference graph and the production mom_env_flag. The Intel worker build spaces the bucket
+# counters for real and adds c30_seed_registers. The AdaptiveCpp CUDA worker build adds c30_seed_staggered on host
+# warps.
+c30_trim=c30-trim
+mkdir -p "$out/$c30_trim"
+node -e '
+  const { readSyclSource, extractCppBlock } = require(process.argv[1]);
+  const source = readSyclSource(process.argv[2]);
+  const block = extractCppBlock(source, process.argv[3]);
+  process.stdout.write(source.slice(0, source.indexOf(block) + block.length) + "} // namespace\n");
+' "$root/tests/common/cpp-source.js" "$root/sycl/c30/device.inc" 'sycl::event c30_trim(' \
+  > "$out/$c30_trim/c30_device.inc"
+extract_cpp "$c30_trim/c30_sip_key.inc" sycl/c30/host.h 'struct SipKey {'
+extract_cpp "$c30_trim/c30_endpoints.inc" sycl/c30/host.h 'struct Endpoints {'
+for declaration in sip_key endpoints; do printf ';\n' >> "$out/$c30_trim/c30_$declaration.inc"; done
+extract_cpp "$c30_trim/c30_host_edge.inc" sycl/c30/host.cpp 'std::uint64_t rotate_left(' 'Endpoints edge('
+extract_cpp "$c30_trim/c30_env_flag.inc" sycl/lib-internal.h 'inline std::optional<bool> mom_env_flag('
+build_run "$c30_trim-native" -std=c++20 -pthread -I "$out/$c30_trim" "$root/tests/native/c30-trim.cpp"
+build_run "$c30_trim-intel" -std=c++20 -pthread -DMOM_C30_INTEL_LARGE_GRF -I "$out/$c30_trim" \
+  "$root/tests/native/c30-trim.cpp"
+build_run "$c30_trim-acpp-cuda" -std=c++20 -pthread -Wno-unknown-pragmas -DMOM_SYCL_ADAPTIVECPP \
+  -DMOM_SYCL_ADAPTIVECPP_CUDA -I "$out/$c30_trim" "$root/tests/native/c30-trim.cpp"
 build_run nvidia-features "$root/tests/native/nvidia-features.cpp"
 build_run nvidia-dot "$root/tests/native/nvidia-dot.cpp"
 build_run amd-features "$root/tests/native/amd-features.cpp"
