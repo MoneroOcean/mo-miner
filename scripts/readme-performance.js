@@ -3,7 +3,12 @@
 const fs = require("node:fs");
 
 /** @typedef {{value: number, displayValue: number, unit: string}} Rate */
-/** @typedef {{algo: string, performance: Record<string, Rate>}} PerformanceRow */
+/** @typedef {{algo: string, variant?: string, performance: Record<string, Rate>}} PerformanceRow */
+
+// Row groups that mine another job format of an algorithm, named by a word after the algorithm: `pearlhash` FP8 is
+// PearlHash certificate V4.
+/** @type {Record<string, string[]>} */
+const algoVariants = { pearlhash: [ "FP8" ]};
 
 /** @type {Record<string, string>} */
 const gpuVendors = { "B580": "intel", "5060 Ti": "nvidia", "9060 XT": "amd" };
@@ -75,13 +80,17 @@ function parseReadmePerformance(markdown) {
   for (const line of lines.slice(headerIndex + 2)) {
     if (!line.startsWith("|")) { break; }
     const row = cells(line);
-    const algoMatch = (row[0] || "").match(/^`([^`]+)`/);
-    if (algoMatch) {
-      const algo = algoMatch[1];
+    const algoMatch = (row[0] || "").match(/^`([^`]+)`(?:\s+([A-Za-z0-9]+))?(?:\s+\/|$)/);
+    if (algoMatch || (row[0] || "").startsWith("`")) {
+      const algo = algoMatch?.[1], variant = algoMatch?.[2];
       if (!algo || !/^[a-z0-9][a-z0-9/_-]*$/i.test(algo)) {
-        throw new Error(`README contains an invalid algorithm name: ${algo || ""}`);
+        throw new Error(`README contains an invalid algorithm name: ${algo || row[0] || ""}`);
       }
-      const nextRow = { algo, performance: {}};
+      if (variant !== undefined && !algoVariants[algo]?.includes(variant)) {
+        throw new Error(`README contains an unknown ${algo} variant: ${variant}`);
+      }
+      /** @type {PerformanceRow} */
+      const nextRow = { algo, ...(variant === undefined ? {} : { variant }), performance: {}};
       parsedRow = nextRow;
       rows.push(nextRow);
     }
@@ -110,6 +119,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-  appendOutputTail, maxCapturedOutput, parseRate, parseReadmePerformance, platformColumns,
+  algoVariants, appendOutputTail, maxCapturedOutput, parseRate, parseReadmePerformance, platformColumns,
   readPerformanceFile, reportedRates,
 };

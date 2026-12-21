@@ -496,12 +496,13 @@ function jobTargetWork(job) {
   if (!target) { return null; }
   if (PROGPOW_ALGOS.has(job.algo)) { return h.kawpowTarget2diff(target); }
   // PearlHash reports rank-128-equivalent GEMM MACs. V3 normalizes the target to rank 128, so
-  // work/share = tiles/share * 16*16*k*128/rank and remains comparable across valid ranks.
+  // work/share = tiles/share * 16*16*k*128/rank and remains comparable across valid ranks. V4 credits
+  // each 16x16 tile its 16*16*k MACs.
   if (job.algo === "pearlhash") {
     if (typeof job.pearlhash_k !== "number" || typeof job.pearlhash_rank !== "number") {
       throw new Error("Invalid PearlHash K/rank");
     }
-    return h.pearlhashTargetWork(target, job.pearlhash_k, job.pearlhash_rank);
+    return h.pearlhashTargetWork(target, job.pearlhash_k, job.pearlhash_rank, job.pearlhash_cert_version);
   }
   // These algorithms carry a full 256-bit target and report hashes, so convert it to hashes/share.
   if (fullTargetAlgos.has(job.algo)) { return h.target256ToWork(target); }
@@ -555,6 +556,8 @@ function retentionGroup(job) {
   const mode = job.submit_mode ?? "login";
   const algo = job.algo ?? "";
   const scope = [ mode, job.protocol, algo, job.xn, job.extra_nonce, job.extra_nonce2_size ];
+  // A late V3 PearlHash proof is useless to a V4 job and the reverse, so a certificate switch retains no earlier job.
+  if (mode === "pearlhash") { scope.push(job.pearlhash_cert_version ?? 3); }
   const blob = hexWithoutPrefix(job.blob || job.blob_hex);
   // The first four bytes of these headers carry version, then the previous block hash.
   if (mode === "zelhash" || mode === "verthash") {

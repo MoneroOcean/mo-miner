@@ -373,6 +373,37 @@ describe("Worker failures and benchmark recovery", () => {
     assert.match(paused.loggedErrors.at(-1) || "", /^Compute worker 0 sent nothing for 3[0-9]{2} s; restarting/);
   });
 
+  test("a worker idle on a PearlHash V4 job without an FP8 route is not silent", async (t) => {
+    const { advance } = watchdogClock(t);
+    const miner = await loadMinerWithStubs();
+    const header = "00".repeat(76);
+    startLiveJob(miner, { algo: "pearlhash", blob: header + "00".repeat(108), job_id: "v4", pearlhash_cert_version: 4,
+      pearlhash_base_target: "1" });
+    miner.messageHandler({ type: "error", thread_id: 0, value: {
+      message: "Compute function exception: PearlHash V4 unsupported: no bit-exact FP8 route", device_failed: true,
+    }});
+    advance(miner, 30 * 60_000);
+    assert.equal(restartScheduled(miner), false);
+    // The next V3 job is watched again from its start, with the first-report time.
+    startLiveJob(miner, { algo: "pearlhash", blob: header, job_id: "v3", pearlhash_base_target: "1" });
+    advance(miner, 10 * 60_000);
+    assert.equal(restartScheduled(miner), false);
+    advance(miner, 60_000);
+    assert.match(miner.loggedErrors.at(-1) || "", /^Compute worker 0 sent nothing for 6[0-9]{2} s; restarting/);
+  });
+
+  test("a PearlHash V4 hashrate line names the V4 shape, not the V3 device tuning", async () => {
+    const miner = await loadMinerWithStubs({
+      argv: [ "node", "mom.js", "mine", "pool.example:1", "wallet", "x~pearlhash", "--bench_algo_params", "0" ],
+      algoParams: { pearlhash: "gpu1*[m=131072;n=524288;k=8192;rank=128]" },
+    });
+    startLiveJob(miner, { algo: "pearlhash", blob: "00".repeat(184), job_id: "v4", pearlhash_cert_version: 4,
+      pearlhash_base_target: "1" });
+    miner.messageHandler({ type: "hashrate", thread_id: 0, value: { hashrate: "1000" }});
+    assert.ok(miner.loggedMessages.some((line) =>
+      line.startsWith("Algo pearlhash (gpu1*[m=4096;n=589824;k=6144;rank=32]:")), miner.loggedMessages.join("\n"));
+  });
+
   test("the last report of a startup benchmark does not count for the live job on the same workers", async (t) => {
     const { clock, advance } = watchdogClock(t);
     const miner = await loadMinerWithStubs({ algoParams: { kawpow: "gpu1" }, waitForMessageType: "bench" });

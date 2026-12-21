@@ -4,7 +4,7 @@ const crypto = require("node:crypto");
 const { nonceMaskHex, reverseHex } = require("../helper/hash");
 const { hexWithoutPrefix, isValidNonce } = require("./submission");
 const { normalizeAlgoName, PROGPOW_ALGOS, ZCASH_HEADER_ALGOS, KASPA_HEADER_ALGOS } = require("./algorithms");
-const { isIdentifier, isJobToken, isTargetHex } = require("../helper/worker-protocol");
+const { PEARLHASH_V4_INPUT_BYTES, isIdentifier, isJobToken, isTargetHex } = require("../helper/worker-protocol");
 const { ownValue } = require("../helper/validate");
 
 // Supported headers are small; leave ample room without forwarding an unbounded pool blob.
@@ -221,12 +221,18 @@ module.exports = ({
     }
   }
 
+  // Certificate V4 (FP8) jobs use one fixed shape on every device: V3 tuning (k, rank) never applies to them. B stays
+  // resident per parent, so a wide n amortizes its preparation, a deep k amortizes each attempt's A preparation, and
+  // m = 4096 keeps A (24 MiB) inside a 32 MiB L2 while halving B's DRAM read bandwidth vs 2048.
+  const PEARLHASH_V4_SHAPE = Object.freeze({ m: 4096, n: 589824, k: 6144, rank: 32 });
+
   // Set the certificate version and matrix shape PearlHash jobs carry to the native core.
   /** @param {MiningJob} job */
   function addPearlHashJobFields(job) {
-    const shape = pearlhashShape(job.dev);
+    const v4 = job.pearlhash_cert_version === 4;
+    const shape = v4 ? PEARLHASH_V4_SHAPE : pearlhashShape(job.dev);
     if (job.pearlhash_cert_version === undefined) { job.pearlhash_cert_version = 3; }
-    if (job.pearlhash_cert_version !== 3) { throw new Error("Unsupported PearlHash certificate version"); }
+    if (!v4 && job.pearlhash_cert_version !== 3) { throw new Error("Unsupported PearlHash certificate version"); }
     job.noncebytes = 8;
     job.intensity = shape.m;
     job.pearlhash_n = shape.n;
@@ -507,7 +513,9 @@ module.exports = ({
   /** @param {MiningJob} job @param {boolean} [requireNonceOffset] @returns {NativeJob} */
   function validateMiningBlob(job, requireNonceOffset = true) {
     if (!job.blob_hex || job.blob_hex.length > MAX_MINING_BLOB_HEX_CHARS ||
-        job.blob_hex.length % 2 !== 0 || /[^0-9a-f]/i.test(job.blob_hex)) {
+        job.blob_hex.length % 2 !== 0 || /[^0-9a-f]/i.test(job.blob_hex) ||
+        (job.algo === "pearlhash" && job.pearlhash_cert_version === 4 &&
+         job.blob_hex.length !== PEARLHASH_V4_INPUT_BYTES * 2)) {
       throw new Error(`Invalid ${job.algo} job blob`);
     }
     const noncebytes = nonceByteCount(job);
@@ -724,6 +732,10 @@ module.exports = ({
   /** @param {MiningJob} job @returns {NativeJob} */
   function prepareBenchmarkJob(job) {
     addDirectJobDefaults(job);
+    // A V4 benchmark of a bare 76-byte header uses a zero parent: only pool jobs check the parent link.
+    if (job.algo === "pearlhash" && job.pearlhash_cert_version === 4 && job.blob_hex?.length === 76 * 2) {
+      job.blob_hex += "00".repeat(PEARLHASH_V4_INPUT_BYTES - 76);
+    }
     job.nonceoffset ??= 39;
     // The native core historically supplied these defaults. Make them explicit at the JavaScript
     // boundary so every benchmark command has the same complete nonce layout as a live job.

@@ -95,6 +95,10 @@ means the reference was measured on that OS only. `-` means not measured, and `U
 |                         | A770    | 95.80 TH/s (78%)    | 89.00 TH/s (72%)    | tensor bound (Linux)           |
 |                         | 5060 Ti | 94.93 TH/s (95%)    | 94.95 TH/s (95%)    | OneZeroMiner; compiler bound   |
 |                         | 9060 XT | 72.41 TH/s (99%)    | 72.45 TH/s (100%)   | SRBMiner                       |
+| `pearlhash` FP8 / PRL   | B580    | -                   | -                   | no bit-exact FP8 route         |
+|                         | A770    | -                   | -                   | no bit-exact FP8 route         |
+|                         | 5060 Ti | 90.85 TH/s (100%)   | -                   | Cyberminer                     |
+|                         | 9060 XT | -                   | -                   | no bit-exact FP8 route         |
 | `hoohash` / HTN         | B580    | 11.13 MH/s (24%)    | 10.48 MH/s (23%)    | compute bound (Linux)          |
 |                         | A770    | 7.01 MH/s           | -                   | pending                        |
 |                         | 5060 Ti | 28.23 MH/s (1627%)  | 28.03 MH/s (1615%)  | hoo_gpu (Linux)                |

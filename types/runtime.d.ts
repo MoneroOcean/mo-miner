@@ -100,7 +100,7 @@ declare global {
     nonceoffset?: number;
     ntime?: string;
     pearlhash_base_target?: string;
-    pearlhash_cert_version?: 3;
+    pearlhash_cert_version?: 3 | 4;
     pearlhash_k?: number;
     pearlhash_n?: number;
     pearlhash_rank?: number;
@@ -123,6 +123,8 @@ declare global {
     /** Earlier jobs were invalidated or the clean flag was malformed. */
     clean_jobs?: boolean;
     nbits?: string;
+    /** A V4 job's compact network target, validated but not mined against. */
+    pearlhash_network_bits?: string;
     pearlhash_proof_encodings?: Array<"none" | "gzip">;
     retention_group?: string;
     submit_mode?: string | null;
@@ -215,7 +217,7 @@ declare global {
     dev: string;
     dev_request?: string;
     height: number;
-    pearlhash_cert_version?: 3;
+    pearlhash_cert_version?: 3 | 4;
     nicehash_mask?: string;
     nonce?: number | string;
     noncebytes?: number;

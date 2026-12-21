@@ -182,8 +182,11 @@ const PEARLHASH_MAX_RANK = 1024;
 // and job shapes in gpu-tuning.js. Absent fields (and the K/rank relation when either is absent)
 // are skipped so partial tuning can be checked; complete shapes pass all four. The rank >= 128
 // floor is also what certificate v3's rank-128 target normalization relies on.
-/** @param {{m?: number, n?: number, k?: number, rank?: number}} shape @param {string} context */
-function checkPearlHashLimits(shape, context) {
+/** @param {{m?: number, n?: number, k?: number, rank?: number}} shape @param {string} context
+ * @param {unknown} [certVersion] */
+function checkPearlHashLimits(shape, context, certVersion = 3) {
+  if (certVersion === 4) { return checkPearlHashV4Limits(shape, context); }
+  if (certVersion !== 3) { throw new Error("Unsupported PearlHash certificate version"); }
   /** @type {("m" | "n")[]} */
   const matrixFields = [ "m", "n" ];
   for (const field of matrixFields) {
@@ -207,28 +210,72 @@ function checkPearlHashLimits(shape, context) {
 }
 module.exports.checkPearlHashLimits = checkPearlHashLimits;
 
-/** @param {number} k @param {number} rank */
-function pearlhashEffectiveK(k, rank) {
-  if (k === undefined || rank === undefined) { throw new Error("PearlHash K/rank is missing"); }
-  checkPearlHashLimits({ k, rank }, "PearlHash");
-  return k - (k % rank);
+// Certificate V4 (FP8) has no low-rank factor: MoM fixes the lottery tile at 16x16 and its persistent
+// search covers blocks of 256 A rows by 192 B rows, so m and n are whole blocks; the native contract fixes
+// rank at 32. The depth is a multiple of 1024 (the protocol admits 32 | k; MoM keeps whole Merkle chunks per row).
+/** @param {{m?: number, n?: number, k?: number, rank?: number}} shape @param {string} context */
+function checkPearlHashV4Limits(shape, context) {
+  // Rank first: it is what tells a V3 shape handed to a V4 job apart.
+  if (shape.rank !== undefined && shape.rank !== 32) { throw new Error(`${context}.rank must be 32 for V4`); }
+  /** @type {Array<["m" | "n", number]>} */
+  const blocks = [[ "m", 256 ], [ "n", 192 ]];
+  for (const [ field, block ] of blocks) {
+    const value = shape[field];
+    if (value !== undefined && (!Number.isSafeInteger(value) ||
+        value < block || value > PEARLHASH_MAX_DIMENSION || value % block !== 0)) {
+      throw new Error(`${context}.${field} must be a multiple of ${block} up to ${PEARLHASH_MAX_DIMENSION} for V4`);
+    }
+  }
+  const { k } = shape;
+  if (k !== undefined && (!Number.isSafeInteger(k) || k < 1024 || k > PEARLHASH_MAX_K || k % 1024 !== 0)) {
+    throw new Error(`${context}.k must be a multiple of 1024 between 1024 and ${PEARLHASH_MAX_K} for V4`);
+  }
 }
 
-// V3 normalizes the target to rank 128: the miner reports rank-128-equivalent GEMM MACs.
-/** @param {number} k @param {number} rank */
-function pearlhashScale(k, rank) { return 16n * 16n * BigInt(pearlhashEffectiveK(k, rank) / rank * 128); }
+// The jackpot threshold per base-target unit: V3 normalizes to rank 128, so the miner reports
+// rank-128-equivalent GEMM MACs; V4 credits every 16x16 tile of depth k with its 16*16*k MACs.
+/** @param {number} k @param {number} rank @param {unknown} [certVersion] */
+function pearlhashScale(k, rank, certVersion = 3) {
+  if (k === undefined || rank === undefined) { throw new Error("PearlHash K/rank is missing"); }
+  checkPearlHashLimits({ k, rank }, "PearlHash", certVersion);
+  if (certVersion === 4) { return 16n * 16n * BigInt(k); }
+  return 16n * 16n * BigInt((k - (k % rank)) / rank * 128);
+}
 
 /** @param {unknown} baseTarget @param {number} k @param {number} rank
- * @param {number} [certVersion] */
+ * @param {unknown} [certVersion] */
 module.exports.pearlhashTarget = function(baseTarget, k, rank, certVersion = 3) {
-  if (certVersion !== 3) { throw new Error("Unsupported PearlHash certificate version"); }
+  if (certVersion !== 3 && certVersion !== 4) { throw new Error("Unsupported PearlHash certificate version"); }
   const base = parseTarget256(baseTarget);
-  return target256ToHex(base * pearlhashScale(k, rank));
+  return target256ToHex(base * pearlhashScale(k, rank, certVersion));
 };
 
-/** @param {unknown} target @param {number} k @param {number} rank */
-module.exports.pearlhashTargetWork = function(target, k, rank) {
-  return module.exports.target256ToWork(target) * pearlhashScale(k, rank);
+/** @param {unknown} target @param {number} k @param {number} rank @param {unknown} [certVersion] */
+module.exports.pearlhashTargetWork = function(target, k, rank, certVersion = 3) {
+  return module.exports.target256ToWork(target) * pearlhashScale(k, rank, certVersion);
+};
+
+// Bitcoin compact ("nBits") targets: an exponent byte and a 24-bit mantissa whose top bit is a
+// sign. Negative, zero and over-256-bit values are invalid share targets.
+/** @param {unknown} bits @returns {bigint} */
+module.exports.compactToTarget256 = function(bits) {
+  const hex = typeof bits === "string" ? bits.replace(/^0x/i, "") : "";
+  if (!/^[0-9a-f]{8}$/i.test(hex)) { throw new Error("Invalid compact target"); }
+  const word = Number.parseInt(hex, 16);
+  const exponent = word >>> 24, mantissa = BigInt(word & 0x7fffff);
+  const target = exponent <= 3 ? mantissa >> BigInt(8 * (3 - exponent)) : mantissa << BigInt(8 * (exponent - 3));
+  if ((word & 0x800000) !== 0 || target === 0n || target > UINT256_MAX) { throw new Error("Invalid compact target"); }
+  return target;
+};
+
+// Round a 256-bit target down to compact precision, as a verifier that compacts it to nBits does.
+/** @param {bigint} target @returns {bigint} */
+module.exports.target256CompactFloor = function(target) {
+  // The mantissa keeps three bytes, or two when the top one would set the sign bit.
+  let size = Math.ceil(target.toString(16).length / 2);
+  if ((target >> BigInt(8 * (size - 1))) >= 0x80n) { ++size; }
+  const shift = BigInt(8 * Math.max(0, size - 3));
+  return (target >> shift) << shift;
 };
 
 // Inverse of target2diff: diff -> little-endian compact target hex, shortened to the 4-byte form

@@ -6,6 +6,7 @@
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { hasExactBuildFields, fileHash, nativeSourceInputs, verifySourceInputs, buildFileInputs, readBuildJsonSnapshot, buildDependencies } = require("./build-source-inputs");
 const { syclSources, gpuProfile, dpcppGpuFlags, dpcppCudaPtxFlags, dpcppUniquePrefixFlags, dpcppSourceFlags, portableOpenclTranslatorFlags,
+  pearlhashV4Source, dpcppV4Sources, dpcppSm120aArgs,
   nativeIncludeRoots, writeAdaptiveCppUmbrella, adaptiveCppSourceFlags, pearlhashSource } = require("./native-gpu-build");
 const { admitSyclSource } = require("./native-sycl-inputs");
 const { windowsDeviceLinkArgs, transformWindowsWrapper, extractSpecializationIds, verifyWindowsHostRetention } = require("./native-windows-wrapper");
@@ -251,7 +252,8 @@ function windowsGpuCompileCommands(plan) {
   return plan.sourceFiles.map((file, index) => {
     const object = path.join(plan.output, index + ".obj"), depfile = path.join(plan.output, index + ".d");
     const c = file.endsWith(".c"), device = index < plan.deviceCount;
-    const flags = device ? [ ...plan.gpuFlags, ...(plan.perSourceFlags[index] || []) ] :
+    const gpuFlags = file === pearlhashV4Source ? dpcppSm120aArgs(plan.gpuFlags) : plan.gpuFlags;
+    const flags = device ? [ ...gpuFlags, ...(plan.perSourceFlags[index] || []) ] :
       c ? windowsGpuHostFlags(plan.config, plan.output, true) : plan.hostFlags;
     // Plain support TUs bypass the mixed-SYCL host selector. Keep their memory builtins,
     // but use the public Intel codegen switch instead of requiring libirc helpers.
@@ -346,10 +348,14 @@ function buildNativeWindowsGpu(configFile, output, environment = process.env) {
   }
   const identityHelper = path.join(__dirname, "build-native-windows-hiprtc-sdk.js");
   const compileKeyFiles = [ ...new Set(Object.keys(initial).filter(file => file !== identityHelper && !Object.hasOwn(imageInputs, file)).map(file => fs.realpathSync(file))) ];
+  // The PearlHash V4 search follows the main SYCL sources and gets its own sm_120a device link (scripts/native-gpu-build.js).
+  const deviceSources = [ ...sources.main, ...dpcppV4Sources(profile) ];
   const hostFlags = windowsGpuHostFlags(config, output),
-    perSourceFlags = sources.main.map(file => windowsGpuSourceFlags(config, file, wrapper));
+    perSourceFlags = deviceSources.map(file => windowsGpuSourceFlags(config, file, wrapper));
   const gpuFlags = windowsGpuDeviceFlags(config, hostFlags, gyp, wrapper);
   const device = path.join(output, "device.obj"), deviceLink = acpp ? [] : windowsDeviceLinkArgs(gyp, cuda?.sdk, sources.main.map((_, index) => path.join(output, index + ".obj")), device, profile, wrapper);
+  const v4Device = path.join(output, "device-v4.obj"), v4DeviceLink = deviceSources.length > sources.main.length ?
+    dpcppSm120aArgs(windowsDeviceLinkArgs(gyp, cuda?.sdk, [ path.join(output, sources.main.length + ".obj") ], v4Device, profile, wrapper)) : [];
   fs.mkdirSync(output);
   /** @param {string} command @param {string[]} args @param {string} label @param {number} [timeout] @param {NodeJS.ProcessEnv} [runEnvironment] */
   const run = (command, args, label, timeout = 300000, runEnvironment) => {
@@ -367,7 +373,7 @@ function buildNativeWindowsGpu(configFile, output, environment = process.env) {
     fs.writeFileSync(path.join(output, label + ".log"), (result.stdout || "") + (result.stderr || "") + (result.error ? result.error + "\n" : ""), { flag: "wx" });
   };
   fs.writeFileSync(path.join(output, "inputs-before.json"), JSON.stringify({ configFile, configSha256, config, startedAt, sourceState: state,
-    sdkInputs: initial, hostFlags, gpuFlags, perSourceFlags, deviceLink }, null, 2) + "\n", { flag: "wx" });
+    sdkInputs: initial, hostFlags, gpuFlags, perSourceFlags, deviceLink, ...(v4DeviceLink.length ? { v4DeviceLink } : {}) }, null, 2) + "\n", { flag: "wx" });
   fs.writeFileSync(path.join(output, "compiler-version.log"), version.stdout, { flag: "wx" });
   if (oneapi) { fs.writeFileSync(path.join(output, "c-compiler-version.log"), oneapi.cVersion, { flag: "wx" }); }
   const admitAcpp = () => acpp && admitSyclSource(acpp.source, output, true, (command, args, log) => {
@@ -383,8 +389,8 @@ function buildNativeWindowsGpu(configFile, output, environment = process.env) {
   const compiled = [], dependencies = [];
   /** @type {Array<{file: string, object: string, status: number | null, sourceSha256: string, flags: string[], objectSha256: string | null, cacheHit: boolean}>} */
   const results = [];
-  const sourceFiles = [ ...sources.main, ...sources.support ];
-  const compileCommands = windowsGpuCompileCommands({ sourceFiles, deviceCount: sources.main.length, repo, output, config,
+  const sourceFiles = [ ...deviceSources, ...sources.support ];
+  const compileCommands = windowsGpuCompileCommands({ sourceFiles, deviceCount: deviceSources.length, repo, output, config,
     gpuFlags, hostFlags, perSourceFlags });
   const vfs = vfsFiles(config.overlay);
   /** @param {{depfileText: string, repo: string}} input @returns {string[]} */
@@ -413,13 +419,16 @@ function buildNativeWindowsGpu(configFile, output, environment = process.env) {
   }
   fs.writeFileSync(path.join(output, "compilation.json"), JSON.stringify(results, null, 2) + "\n", { flag: "wx" });
   if (results.some(row => row.status !== 0)) { throw new Error("Windows GPU compilation failed; original per-source logs retained"); }
-  const deviceObjects = compiled.slice(0, sources.main.length);
+  const deviceObjects = compiled.slice(0, deviceSources.length);
   const verifyCompiled = () => {
     if (results.some(row => fileHash(row.object) !== row.objectSha256)) { throw new Error("Windows compiled object changed after source compilation"); }
   };
   verifyCompiled();
   if (profile === "dpcpp-opencl") { fs.mkdirSync(path.join(output, "device-images")); }
   if (!acpp && run(config.tools.clang, deviceLink, "device-link", 900000, deviceLinkEnvironment).status !== 0) { throw new Error("Windows device linking failed"); }
+  if (v4DeviceLink.length && run(config.tools.clang, v4DeviceLink, "device-link-v4", 900000, deviceLinkEnvironment).status !== 0) {
+    throw new Error("Windows PearlHash V4 device linking failed");
+  }
   verifyCompiled();
   if (profile === "dpcpp-opencl") {
     const portability = validateDirectory(path.join(output, "device-images"));
@@ -427,8 +436,9 @@ function buildNativeWindowsGpu(configFile, output, environment = process.env) {
       { flag: "wx" });
     if (portability.errors.length) { throw new Error("Non-portable Windows OpenCL images: " + portability.errors.join("; ")); }
   }
-  const retained = [], retention = [], hostIds = new Set();
-  let wrapperReceipt;
+  const retained = [], retention = [], hostIds = new Set(), v4HostIds = new Set();
+  /** @type {unknown[]} */
+  const wrapperReceipts = [];
   if (acpp) { retained.push(...deviceObjects); } else {
     for (const [ index, object ] of deviceObjects.entries()) {
       verifyCompiled();
@@ -443,12 +453,17 @@ function buildNativeWindowsGpu(configFile, output, environment = process.env) {
       retention.push(verifyWindowsHostRetention(object, host, removed)); verifyCompiled();
       const originalIds = extractSpecializationIds(object), ids = extractSpecializationIds(host);
       if (JSON.stringify(originalIds) !== JSON.stringify(ids)) { throw new Error("Windows host retention changed specialization IDs"); }
-      for (const id of ids) { hostIds.add(id); } retained.push(host);
+      for (const id of ids) { (index < sources.main.length ? hostIds : v4HostIds).add(id); } retained.push(host);
     }
-    if (JSON.stringify([ ...hostIds ].sort()) !== JSON.stringify(extractSpecializationIds(device))) { throw new Error("Windows full graph specialization IDs do not match its device image"); }
-    const registered = path.join(output, "device-registration.obj"); wrapperReceipt = transformWindowsWrapper({ input: device, output: registered, profile,
-      tools: { llvmObjcopy: config.tools.llvmObjcopy, llvmReadobj: config.tools.llvmReadobj, llvmNm: config.tools.llvmNm }});
-    retained.push(registered);
+    // Each device link is checked against its own hosts, and each image keeps its own registration wrapper.
+    const links = [{ input: device, ids: hostIds, output: "device-registration.obj" },
+      ...(v4DeviceLink.length ? [{ input: v4Device, ids: v4HostIds, output: "device-registration-v4.obj" }] : []) ];
+    for (const link of links) {
+      if (JSON.stringify([ ...link.ids ].sort()) !== JSON.stringify(extractSpecializationIds(link.input))) { throw new Error("Windows full graph specialization IDs do not match its device image"); }
+      const registered = path.join(output, link.output); wrapperReceipts.push(transformWindowsWrapper({ input: link.input, output: registered, profile,
+        tools: { llvmObjcopy: config.tools.llvmObjcopy, llvmReadobj: config.tools.llvmReadobj, llvmNm: config.tools.llvmNm }}));
+      retained.push(registered);
+    }
   }
   const factoryName = "mom_native_gpu_" + profile.replaceAll("-", "_"), bridge = gpuTable(fs.readFileSync(path.join(repo, "sycl/lib.h"), "utf8"), factoryName);
   fs.writeFileSync(path.join(output, "gpu-table.h"), bridge.header, { flag: "wx" }); fs.writeFileSync(path.join(output, "gpu-factory.cpp"), bridge.definition, { flag: "wx" });
@@ -469,7 +484,7 @@ function buildNativeWindowsGpu(configFile, output, environment = process.env) {
   const objectCache = { cacheHits: objectBatch.cacheHits + factoryBatch.cacheHits,
     cacheMisses: objectBatch.cacheMisses + factoryBatch.cacheMisses, cacheRoot: objectBatch.cacheRoot, ninja: objectBatch.ninja || factoryBatch.ninja, jobs };
   const isolated = isolateCoffObjects({ tools: { llvmObjcopy: config.tools.llvmObjcopy, llvmReadobj: config.tools.llvmReadobj, llvmNm: config.tools.llvmNm },
-    objects: [ ...retained, ...compiled.slice(sources.main.length), factoryObject ], output: path.join(output, "isolated"),
+    objects: [ ...retained, ...compiled.slice(deviceSources.length), factoryObject ], output: path.join(output, "isolated"),
     prefix: "mom_" + profile.replaceAll("-", "_") + "_gpu_", entryPoints: [ factoryName ]});
   const sdkInputs = { ...initial, ...dependencyHashes(dependencies, config.overlay, output, startedAt) };
   // Hash the admitted tools again independently of dependency discovery; never restamp a
@@ -481,7 +496,8 @@ function buildNativeWindowsGpu(configFile, output, environment = process.env) {
   const receipt = { version: 1, factory: factoryName, profile, configFile, configSha256, sourceState: state, sdkInputs, compiled: results, retention,
     ...(images ? { cudaImages: images } : {}),
     objects: isolated.outputs, objectCache, factoryCacheHit: factoryResult.cacheHit,
-    isolation: path.join(output, "isolated/result.json"), wrapper: wrapperReceipt, specializationIds: [ ...hostIds ].sort(),
+    isolation: path.join(output, "isolated/result.json"), wrapper: wrapperReceipts[0], ...(wrapperReceipts.length > 1 ? { v4Wrapper: wrapperReceipts[1] } : {}),
+    specializationIds: [ ...hostIds, ...v4HostIds ].sort(),
     scope: "Original Windows GPU source graph compiled and isolated; build-only, not runtime/GPU/performance/release qualification" };
   fs.writeFileSync(path.join(output, "result.json"), JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
   return receipt;

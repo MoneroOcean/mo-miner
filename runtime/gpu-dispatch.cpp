@@ -41,49 +41,60 @@ extern "C" void __sycl_unregister_lib(void*);
 extern "C" void mom_native_sycl_prepare_shutdown();
 #endif
 namespace {
+// descriptors[0, committed) are registered with the runtime; a failed unit is never counted.
 struct StaticImages {
-  void* descriptor;
-  bool registered, failed;
+  void* descriptors[2];
+  unsigned char count, committed;
+  bool failed;
 };
 enum ImageProfileSlot : unsigned { dpcppSlot, oneapiSlot, dpcppOpenclSlot, noImageSlot };
+// Registration units per producer: the DPC++ CUDA graph adds the separately linked sm_120a PearlHash V4 image to its
+// merged sm_80/spir64 bundle (scripts/native-gpu-build.js); the other profiles emit one merged bundle.
+constexpr unsigned char imageUnits[noImageSlot] = {2, 1, 1};
 StaticImages staticImages[noImageSlot]{};
 
 void rememberImages(ImageProfileSlot profile, void* descriptor) {
   auto& image = staticImages[profile];
-  // The producer emits exactly one merged registration unit per profile. Do not silently
-  // overwrite another bundle if that build contract changes.
-  if (!descriptor || image.descriptor) std::abort();
+  // Do not silently overwrite or add a bundle if the producer's unit count changes.
+  if (!descriptor || image.count == imageUnits[profile]) std::abort();
   for (const auto& other : staticImages)
-    if (other.descriptor == descriptor) std::abort();
+    for (unsigned i = 0; i < other.count; ++i)
+      if (other.descriptors[i] == descriptor) std::abort();
 #ifdef _WIN32
   // The wrapper registers its atexit callback after this gate returns. Prepare the original
   // runtime handler first so image retirement precedes ProgramManager destruction on Windows.
+  // A second unit prepares again, which is a no-op.
   mom_native_sycl_prepare_shutdown();
 #endif
-  image.descriptor = descriptor;
+  image.descriptors[image.count++] = descriptor;
 }
 
 void forgetImages(ImageProfileSlot profile, void* descriptor) {
   auto& image = staticImages[profile];
-  if (image.descriptor != descriptor) std::abort();
-  if (image.registered) __sycl_unregister_lib(descriptor);
-  image = {};
+  unsigned i = 0;
+  while (i < image.count && image.descriptors[i] != descriptor) ++i;
+  if (i == image.count) std::abort();
+  if (i < image.committed) {
+    __sycl_unregister_lib(descriptor);
+    --image.committed;
+  }
+  for (--image.count; i < image.count; ++i) image.descriptors[i] = image.descriptors[i + 1];
 }
 
 // select() maps the key to its image slot; ACPP graphs have no static images (noImageSlot).
 void activateImages(ImageProfileSlot profile, const char* key) {
   if (profile == noImageSlot) return;
   auto& image = staticImages[profile];
-  if (!image.descriptor || image.failed) throw std::string("Native GPU images are unavailable: ") + key;
-  if (!image.registered) {
-    // addImages is non-transactional: unregister skips uncommitted images and cannot roll
-    // back their partial maps. Never retry or unregister a throwing registration; discard
-    // the worker. Ordinary failed factory selection still retries without touching images.
-    image.failed = true;
-    __sycl_register_lib(image.descriptor);
-    image.registered = true;
-    image.failed = false;
-  }
+  if (image.count != imageUnits[profile] || image.failed)
+    throw std::string("Native GPU images are unavailable: ") + key;
+  // addImages is non-transactional: unregister skips uncommitted images and cannot roll
+  // back their partial maps. Never retry or unregister a throwing registration; discard
+  // the worker. Units committed before it are still retired at exit.
+  // Ordinary failed factory selection still retries without touching images.
+  if (image.committed == image.count) return;
+  image.failed = true;
+  for (; image.committed < image.count; ++image.committed) __sycl_register_lib(image.descriptors[image.committed]);
+  image.failed = false;
 }
 } // namespace
 // Only static offload-wrapper imports are remapped. Runtime-compiled SYCL JIT images keep

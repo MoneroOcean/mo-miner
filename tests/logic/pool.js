@@ -2874,6 +2874,35 @@ describe("Earlier pool job shares", () => {
       });
   });
 
+  test("PearlHash keeps no earlier job across a certificate switch", async () => {
+    const crypto = require("node:crypto");
+    const parent = "02000000" + "11".repeat(104);
+    const link = crypto.createHash("sha256")
+      .update(crypto.createHash("sha256").update(Buffer.from(parent, "hex")).digest()).digest("hex");
+    const v4Header = "02000000" + link + "00".repeat(40);
+    await withResults({ pool: { protocol: "pearlhash" }, opt: { job: { algo: "pearlhash" }}},
+      ({ poolConfig, notify, result }) => {
+        /** @param {string} id @param {3 | 4} version */
+        const publish = (id, version) => notify({ method: "mining.notify", params: {
+          job_id: id, height: 100, difficulty: 1, cert_version: version,
+          ...(version === 4 ? { header: v4Header, ancestor_headers: [ parent ], target: "01" } : { header: "00".repeat(76) }),
+        }});
+        const proof = { plain_proof: "AQID", jackpot: "00".repeat(32), adjustment_factor: "1" };
+        publish("a", 3);
+        const v3 = poolConfig.last_job;
+        publish("b", 4);
+        const v4 = poolConfig.last_job;
+        // A late V3 share is dropped once a V4 job arrives at the same height, and the reverse.
+        assert.deepEqual(result(v3, proof), []);
+        publish("c", 4);
+        assert.deepEqual(result(v4, proof), [ "b" ]);
+        const lateV4 = poolConfig.last_job;
+        publish("d", 3);
+        assert.deepEqual(result(lateV4, proof), []);
+        assert.deepEqual(result(poolConfig.last_job, proof), [ "d" ]);
+      });
+  });
+
   test("current and earlier Cortex shares use distinct IDs and account for out-of-order replies", async () => {
     await withResults({ pool: { protocol: "cortex" }, opt: { job: { algo: "c30" }}},
       ({ poolConfig, logs, writes, notify, result }) => {

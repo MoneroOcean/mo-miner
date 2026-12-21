@@ -102,6 +102,18 @@ inline bool valid_pearlhash_shape(std::uint64_t m, std::uint64_t n, std::uint64_
          tile_rows <= signed_max / tile_columns && n <= maximum / m && m * n <= maximum / k;
 }
 
+// Certificate V4 (FP8) shapes: the protocol fixes rank 32, MoM's k is a multiple of 1024 in [1024, 65536], and MoM's
+// persistent search covers 16x16 lottery tiles in blocks of 256 A rows by 192 B rows, so M and N are whole blocks.
+// Every byte, tile and M*N*K count stays inside the ranges the kernels and the PlainProofV4 encoder use.
+inline bool valid_pearlhash_v4_shape(std::uint64_t m, std::uint64_t n, std::uint64_t k, std::uint64_t rank) {
+  constexpr std::uint64_t max_dimension = std::uint64_t{1} << 24;
+  if (rank != 32 || m < 256 || m > max_dimension || m % 256 || n < 192 || n > max_dimension || n % 192 || k < 1024 ||
+      k > (std::uint64_t{1} << 16) || k % 1024)
+    return false;
+  const std::uint64_t signed_max = std::numeric_limits<std::int32_t>::max();
+  return (m / 16) <= signed_max / (n / 16) && m * n <= std::numeric_limits<std::uint64_t>::max() / k;
+}
+
 // For non-test C29 dispatches, 0 means a new graph, 1 recovers an earlier proof, and -1 is drained.
 inline constexpr std::uint64_t c29_completed_graphs(int result) { return result == 0 ? 1 : 0; }
 

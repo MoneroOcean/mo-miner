@@ -117,7 +117,7 @@ module.exports.opt_help = {
       "hexadecimal string of seed hash blob (used for rx algos)" ],
     height:   [ 0, "Block height used by some algos" ],
     backend:  [ "auto", "GPU implementation (see GPU-CONFIG.md backend table)" ],
-    pearlhash_cert_version: [ undefined, "PearlHash certificate version (3)" ],
+    pearlhash_cert_version: [ undefined, "PearlHash certificate version (3 or 4)" ],
   },
   pool_time: {
     _help:             "JSON string of pool related timings (in seconds)",
@@ -322,7 +322,9 @@ function parseNonNegativeInteger(arg, val) {
 /** @param {string} arg @param {unknown} val */
 function parsePearlHashCertVersion(arg, val) {
   const version = parseNonNegativeInteger(arg, val);
-  if (version !== 3) { return optionError(arg, "only supports PearlHash certificate version 3: " + val); }
+  if (version !== 3 && version !== 4) {
+    return optionError(arg, "only supports PearlHash certificate version 3 or 4: " + val);
+  }
   return version;
 }
 

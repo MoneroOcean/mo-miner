@@ -13,6 +13,10 @@ const { compileNativeObjects } = require("./native-object-cache");
 const { linuxSysrootFlags, requireLinuxSysroot } = require("./native-linux-sysroot");
 
 const pearlhashSource = "sycl/pearlhash/pearlhash.cpp";
+// The PearlHash V4 (FP8) search uses a block-scaled MMA that only sm_120a accepts. The DPC++ CUDA profile compiles it
+// alone for that architecture and device-links it on its own, as scripts/cxx-combined.sh does for Engineering
+// builds: one device link per triple would otherwise put it into the sm_80 image that every other kernel shares.
+const pearlhashV4Source = "sycl/pearlhash/v4-search.cpp";
 // These translation units consume CUDA kernel images or supply their NVRTC fallback.
 const cudaKernelSources = Object.freeze([ "sycl/cn-gpu/cn-gpu.cpp", pearlhashSource ]);
 
@@ -148,6 +152,20 @@ function combinedGpuTargets(source) {
 // The device link chooses the emitted ISA, so compile and device-link commands both pass it.
 const dpcppCudaPtxFlags = Object.freeze([ "--cuda-feature=+ptx85" ]);
 
+/** The extra translation units of a DPC++ profile beyond the gyp SYCL list. @param {string} profile @returns {string[]} */
+function dpcppV4Sources(profile) { return profile === "dpcpp" ? [ pearlhashV4Source ] : []; }
+
+/** Retarget maintained DPC++ CUDA compile or device-link arguments to the sm_120a V4 image. sm_120a needs PTX ISA 8.7
+ * or newer, so the ISA 8.5 pin is dropped; SM 12.0 drivers load the toolkit's cubin. @param {string[]} args */
+function dpcppSm120aArgs(args) {
+  if (args.filter(arg => arg.startsWith("-fsycl-targets=")).length !== 1 ||
+      dpcppCudaPtxFlags.some(flag => args.filter(arg => arg === flag).length !== 1)) {
+    throw new Error("Unrecognized DPC++ CUDA arguments for the sm_120a PearlHash V4 image");
+  }
+  return args.filter(arg => !dpcppCudaPtxFlags.includes(arg)).flatMap(arg => arg.startsWith("-fsycl-targets=") ?
+    [ "-fsycl-targets=nvptx64-nvidia-cuda", "-Xsycl-target-backend=nvptx64-nvidia-cuda", "--cuda-gpu-arch=sm_120a" ] : [ arg ]);
+}
+
 /** Preserve the selected maintained compiler recipe: Intel fast paths, the combined worker's
  * SPIR-V plus single forward-compatible NVIDIA image, or portable OpenCL.
  * This reads trusted source configuration, never evaluates gyp/Python or shell expressions.
@@ -204,6 +222,8 @@ function dpcppUniquePrefixFlags(file, profile = "dpcpp") {
  * @param {string} source @param {string} file @param {string} [profile] @returns {string[]} */
 function dpcppSourceFlags(source, file, profile = "dpcpp") {
   if (![ "dpcpp", "oneapi", "dpcpp-opencl" ].includes(profile)) { throw new Error("Unrecognized maintained DPC++ compiler profile"); }
+  // pearlhash.cpp dispatches certificate 4 jobs to the separate V4 search image.
+  if (profile === "dpcpp" && file === pearlhashSource) { return [ "-DMOM_PEARLHASH_HAS_V4" ]; }
   if (profile !== "dpcpp" || file !== "sycl/zhash/zhash.cpp") { return []; }
   const blocks = [ ...source.matchAll(/^ {2}source_args=\(\)\n {2}if \[ -n "\$intel_aot_device" \] && \[\[ "\$src" == \*sycl\/zhash\/zhash\.cpp \]\]; then\n(?: {4}#[^\r\n]*\r?\n)* {4}source_args=\((-[A-Za-z0-9_]+)\)\n {2}fi$/gm) ];
   const flag = blocks.length === 1 ? blocks[0]?.[1] : undefined;
@@ -364,5 +384,5 @@ function main() {
 }
 
 module.exports = { syclSources, gpuProfile, dpcppGpuFlags, dpcppCudaPtxFlags, dpcppUniquePrefixFlags, dpcppSourceFlags, dpcppDeviceLinkFlags, portableOpenclTranslatorFlags, writeAdaptiveCppUmbrella,
-  cudaBuildHeaders, cudaKernelSources, pearlhashSource, combinedGpuTargets, nativeIncludeRoots, adaptiveCppCompileCommands, adaptiveCppSourceFlags };
+  cudaBuildHeaders, cudaKernelSources, pearlhashSource, pearlhashV4Source, dpcppV4Sources, dpcppSm120aArgs, combinedGpuTargets, nativeIncludeRoots, adaptiveCppCompileCommands, adaptiveCppSourceFlags };
 if (require.main === module) { try { main(); } catch (error) { console.error(error); process.exitCode = 1; } }

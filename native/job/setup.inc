@@ -169,13 +169,19 @@ Core::ParsedJob Core::parse_and_validate_job(const JobMode mode, const MessageVa
   if (job.dev == DEV::C30_GPU && job.cuckaroo_proof_size != 42) throw std::string("c30 requires proof size 42");
   if (!valid_gpu_backend(job.backend)) throw std::string("Invalid GPU backend");
   if (job.dev == DEV::PEARLHASH_GPU) {
-    if (job.pearlhash_cert_version != 3) throw std::string("Unsupported PearlHash certificate version");
-    const uint64_t pearlhash_m =
-        mom::job_boundary::pearlhash_effective_m(mode == JobMode::test, job.backend == "native", job.batch);
-    const uint64_t pearlhash_n = mode == JobMode::test ? pearlhash_m : job.pearlhash_n;
-    // Align effective matrices before allocation so transcript, tile, matrix and PlainProof accesses stay bounded.
-    if (!mom::job_boundary::valid_pearlhash_shape(pearlhash_m, pearlhash_n, job.pearlhash_k, job.pearlhash_rank))
-      throw std::string("Invalid PearlHash M/N/K/rank profile");
+    if (job.pearlhash_cert_version == 4) {
+      // V4 runs the requested shape as is, test jobs included (the worker's known-answer run is separate).
+      if (!mom::job_boundary::valid_pearlhash_v4_shape(job.batch, job.pearlhash_n, job.pearlhash_k, job.pearlhash_rank))
+        throw std::string("Invalid PearlHash V4 M/N/K/rank profile");
+    } else {
+      if (job.pearlhash_cert_version != 3) throw std::string("Unsupported PearlHash certificate version");
+      const uint64_t pearlhash_m =
+          mom::job_boundary::pearlhash_effective_m(mode == JobMode::test, job.backend == "native", job.batch);
+      const uint64_t pearlhash_n = mode == JobMode::test ? pearlhash_m : job.pearlhash_n;
+      // Align effective matrices before allocation so transcript, tile, matrix and PlainProof accesses stay bounded.
+      if (!mom::job_boundary::valid_pearlhash_shape(pearlhash_m, pearlhash_n, job.pearlhash_k, job.pearlhash_rank))
+        throw std::string("Invalid PearlHash M/N/K/rank profile");
+    }
   }
   if (job.nonce_bytes != 4 && job.nonce_bytes != 8) throw std::string("Only support 4 or 8 bytes long nonces");
   if (job.dev == DEV::PEARLHASH_GPU && job.nonce_bytes != 8)
@@ -249,7 +255,7 @@ Core::ParsedJob Core::parse_and_validate_job(const JobMode mode, const MessageVa
         return job.nonce_bytes == 8 && mom::job_boundary::valid_nexapow_layout(job.input_len, job.nonce_offset);
       return job.input_len == (job.algo_str == "xelishashv3" ? 112u : 80u);
     case DEV::BEAMHASH3_GPU: return mom::job_boundary::valid_beamhash3_input(job.input_len);
-    case DEV::PEARLHASH_GPU: return job.input_len == 76;
+    case DEV::PEARLHASH_GPU: return job.input_len == (job.pearlhash_cert_version == 4 ? 184u : 76u); // V4: + parent
     case DEV::VERTHASH_GPU: return job.input_len == 80;
     case DEV::ZCASH_EQUIHASH_GPU: return job.input_len == 140;
     case DEV::FISHHASH_GPU: return job.input_len >= 40;

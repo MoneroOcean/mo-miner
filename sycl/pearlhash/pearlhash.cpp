@@ -135,6 +135,17 @@ using namespace mom_pearlhash;
 
 #include "state.inc"
 
+#if defined(MOM_PEARLHASH_HAS_V4)
+#include <cmath>
+#include <condition_variable>
+#include <deque>
+#include "v4.h"
+#include "v4-host.inc"
+#include "v4-kernels.inc"
+#include "v4-search.h"
+#include "v4-dispatch.inc"
+#endif
+
 namespace {
 // Route admission owns backend/capability/shape checks; SYCL vendor IDs are not consistently PCI
 // IDs (AdaptiveCpp HIP reports 1022). Keep the older F16/F32 route on reference bytes:
@@ -202,6 +213,9 @@ void pearlhash_cleanup_states() noexcept {
 #else
   clearPersistentDeviceStates<State>("pearlhash");
 #endif
+#if defined(MOM_PEARLHASH_HAS_V4)
+  clearPersistentDeviceStates<pearlhash_v4::DeviceState>("pearlhash v4");
+#endif
 }
 
 // One seeded NoisyGEMM attempt per call (seed = *pseed). Returns 1 on a winning tile, writes the
@@ -221,6 +235,14 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
   if (intensity > max_dimension || requested_n > max_dimension || requested_k > max_dimension ||
       requested_rank > max_dimension)
     throw std::string("PearlHash dimensions exceed 32-bit kernel indexing");
+  if (cert_version == 4) {
+#if defined(MOM_PEARLHASH_HAS_V4)
+    return pearlhash_v4::mine(input, input_size, pseed, target, base_target, intensity, requested_n, requested_k,
+                              requested_rank, dev_str);
+#else
+    throw std::string("PearlHash V4 unsupported: this worker has no FP8 route");
+#endif
+  }
   const int k = static_cast<int>(requested_k);
   const int rank = static_cast<int>(requested_rank);
   if (cert_version != 3) throw std::string("Unsupported PearlHash certificate version");
@@ -714,8 +736,14 @@ const char* pearlhash_claim(const unsigned index, uint8_t jackpot[32], uint32_t*
 }
 
 // Rank-128-equivalent GEMM MACs per attempt. V3's target is normalized to rank 128,
-// so this is also the stable accounting unit advertised to switching pools.
+// so this is also the stable accounting unit advertised to switching pools. Certificate V4 is
+// the only rank-32 profile (V3 needs rank >= 128) and credits its plain m * n * k MACs.
 uint64_t pearlhash_attempt_hashes(unsigned intensity, unsigned n, unsigned k, unsigned rank) {
+  if (rank == 32) {
+    if (!mom::job_boundary::valid_pearlhash_v4_shape(intensity, n, k, rank))
+      throw std::string("Invalid PearlHash V4 work factor");
+    return uint64_t(intensity) * n * k;
+  }
   const uint64_t m = mom::job_boundary::pearlhash_effective_m(false, false, intensity);
   const uint64_t maximum = std::numeric_limits<uint64_t>::max();
   if (!mom::job_boundary::valid_pearlhash_shape(m, n, k, rank)) throw std::string("Invalid PearlHash work factor");

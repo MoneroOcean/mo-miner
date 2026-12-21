@@ -122,6 +122,13 @@ in the last column.
 |                         | 2060 SUPER | 51.385 TH/s (94%)   | SRBMiner; cost over benefit       |
 |                         | 3060       | 43.78 TH/s (84%)    | BZMiner; cost over benefit        |
 |                         | 4060 Ti    | 74.13 TH/s (84%)    | SRBMiner; cost over benefit       |
+| `pearlhash` FP8 / PRL   | W6800      | -                   | no bit-exact FP8 route            |
+|                         | 7800 XT    | -                   | no bit-exact FP8 route            |
+|                         | 1080 Ti    | -                   | no bit-exact FP8 route            |
+|                         | V100       | -                   | no bit-exact FP8 route            |
+|                         | 2060 SUPER | -                   | no bit-exact FP8 route            |
+|                         | 3060       | -                   | no bit-exact FP8 route            |
+|                         | 4060 Ti    | -                   | no bit-exact FP8 route            |
 | `hoohash` / HTN         | W6800      | 21.90 MH/s (23%)    | compute bound; cost over benefit  |
 |                         | 7800 XT    | 18.73 MH/s (855%)   | hoo_gpu                           |
 |                         | 1080 Ti    | 5.19 MH/s (140%)    | hoo_gpu                           |

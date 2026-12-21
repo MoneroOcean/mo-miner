@@ -174,6 +174,12 @@ if [ -n "${MOM_VERTHASH_DATA:-}" ]; then
   verthash_data=$(realpath "$MOM_VERTHASH_DATA")
   docker_flags+=(--env MOM_VERTHASH_DATA=/verthash.dat --mount "type=bind,source=$verthash_data,target=/verthash.dat,readonly")
 fi
+# An optional CUDA 12.8+ root for the combined worker's sm_120a PearlHash V4 image (scripts/cxx-combined.sh).
+if [ -n "${MOM_SM120A_CUDA_ROOT:-}" ]; then
+  sm120a_cuda=$(realpath "$MOM_SM120A_CUDA_ROOT")
+  docker_flags+=(--env "MOM_SM120A_CUDA_ROOT=$sm120a_cuda"
+    --mount "type=bind,source=$sm120a_cuda,target=$sm120a_cuda,readonly")
+fi
 if [ -n "${MOM_GPU_TEST_VENDORS:-}" ]; then
   docker_flags+=(--env "MOM_GPU_TEST_VENDORS=$MOM_GPU_TEST_VENDORS")
 elif [ "$backend_was_explicit" = 1 ]; then
@@ -277,7 +283,7 @@ esac
 # value again would append a second environment entry and override that mapping.
 while IFS= read -r var; do
   case "$var" in
-    MOM_GPU_BACKEND|MOM_GPU_TEST_VENDORS|MOM_VERTHASH_DATA|MOM_DOCKER_GPUS|MOM_CONTAINER_*)
+    MOM_GPU_BACKEND|MOM_GPU_TEST_VENDORS|MOM_VERTHASH_DATA|MOM_SM120A_CUDA_ROOT|MOM_DOCKER_GPUS|MOM_CONTAINER_*)
       continue ;;
   esac
   docker_flags+=(--env "$var")

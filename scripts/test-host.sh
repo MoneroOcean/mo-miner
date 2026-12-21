@@ -169,6 +169,7 @@ build_run "$form" -UNDEBUG -Wno-unknown-pragmas -Wno-unused-function "${profile_
 build_run pearlhash-seed "$root/tests/reference/pearlhash-seed.cpp"
 build_run pearlhash-jackpot "$root/tests/native/pearlhash-jackpot.cpp"
 build_run pearlhash-plain-proof "$root/tests/native/pearlhash-plain-proof.cpp"
+build_run pearlhash-v4 "$root/tests/native/pearlhash-v4.cpp"
 
 # Intel geometry, large-GRF and exchange policy under every backend profile. Its own include
 # directory keeps the test-only SYCL property-header stub away from the other fixtures.

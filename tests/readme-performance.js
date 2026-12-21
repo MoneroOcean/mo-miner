@@ -87,9 +87,14 @@ test.describe("README performance contracts", { concurrency: false }, () => {
   test("README contains measured references for every supported GPU algorithm", () => {
     const markdown = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8");
     const rows = parseReadmePerformance(markdown);
-    // Verthash's 1.20-GiB external dataset is intentionally absent from ordinary deploy tests.
-    assert.deepEqual(rows.map((row) => row.algo).sort(), [ ...new Set([ ...gpuAlgos, "verthash" ]) ].sort());
-    assert.equal(new Set(rows.map((row) => row.algo)).size, rows.length);
+    // Verthash's 1.20-GiB external dataset is intentionally absent from ordinary deploy tests. A variant group
+    // (`pearlhash` FP8) follows its algorithm's own group.
+    const plain = rows.filter((row) => row.variant === undefined);
+    assert.deepEqual(plain.map((row) => row.algo).sort(), [ ...new Set([ ...gpuAlgos, "verthash" ]) ].sort());
+    assert.equal(new Set(rows.map((row) => `${row.algo} ${row.variant || ""}`)).size, rows.length);
+    for (const [ index, row ] of rows.entries()) {
+      if (row.variant !== undefined) { assert.equal(rows[index - 1]?.algo, row.algo); }
+    }
     for (const row of rows) {
       const platforms = Object.keys(row.performance);
       assert.ok(platforms.length, `${row.algo} must have a release performance reference`);
@@ -117,15 +122,15 @@ test.describe("README performance contracts", { concurrency: false }, () => {
   test("README references are a peer, a measured limit or pending", () => {
     assertRateEvidence([ "", "B580", "42.88 MH/s (78%)", "43.73 MH/s (79%)", "memory limit (Linux)" ]);
     assertRateEvidence([ "", "A770", "93.79 TH/s (93%)", "89.00 TH/s (89%)", "tensor limit (Linux)" ]);
-    assertRateEvidence([ "", "5060 Ti", "26.08 MH/s (100%)", "26.04 MH/s (100%)", "SRBMiner (Linux)" ]);
+    assertRateEvidence([ "", "5060 Ti", "26.08 MH/s (100%)", "26.04 MH/s (100%)", "PeerA (Linux)" ]);
     assertRateEvidence([ "", "B580", "1.68 g/s", "1.57 g/s", "pending" ]);
     for (const cells of [
-      [ "", "A770", "13.96 MH/s (148%*)", "-", "WildRig*" ],
+      [ "", "A770", "13.96 MH/s (148%*)", "-", "PeerB*" ],
       [ "", "A770", "5.12 g/s (69%)", "-", "best peer" ],
       [ "", "B580", "1.68 g/s (148%)", "-", "pending" ],
-      [ "", "B580", "1.68 g/s", "-", "SRBMiner" ],
-      [ "", "B580", "1.68 g/s (95%)", "-", "lolMiner [2]" ],
-      [ "", "B580", "1.68 g/s (95%)", "-", "lolMiner, Hashrate.no" ],
+      [ "", "B580", "1.68 g/s", "-", "PeerA" ],
+      [ "", "B580", "1.68 g/s (95%)", "-", "PeerC [2]" ],
+      [ "", "B580", "1.68 g/s (95%)", "-", "PeerC, Hashrate.no" ],
       [ "", "B580", "1.68 g/s (95%)", "-", "XMX limit" ],
     ]) {
       assert.throws(() => assertRateEvidence(cells));
@@ -139,8 +144,8 @@ test.describe("README performance contracts", { concurrency: false }, () => {
     ];
     const original = [
       "| `c29` / TARI / MO | B580 | 4.55 g/s (100%*) | 4.75 g/s (100%*) | best found* |",
-      "| | 5060 Ti | 6.32 g/s (85%) | 6.28 g/s (85%) | lolMiner |",
-      "| | 9060 XT | 6.15 g/s (106%) | 5.95 g/s (103%) | lolMiner |",
+      "| | 5060 Ti | 6.32 g/s (85%) | 6.28 g/s (85%) | PeerC |",
+      "| | 9060 XT | 6.15 g/s (106%) | 5.95 g/s (103%) | PeerC |",
     ];
     const baseline = parseReadmePerformance([ ...header, ...original, "" ].join("\n"));
     assert.equal(Object.keys(baseline[0]?.performance || {}).length, 6);
@@ -199,8 +204,8 @@ test.describe("README performance contracts", { concurrency: false }, () => {
       "| Algo / coin / pool | GPU | Linux | Windows | Reference / evidence |",
       "| --- | --- | --- | --- | --- |",
       "| `c29` / TARI / MO | B580 | 4.55 g/s (100%*) | 4.75 g/s (100%*) | best found* |",
-      "| | 5060 Ti | 6.32 g/s (85%) | 6.28 g/s (85%) | lolMiner |",
-      "| | 9060 XT | 6.15 g/s (106%) | 5.95 g/s (103%) | lolMiner |",
+      "| | 5060 Ti | 6.32 g/s (85%) | 6.28 g/s (85%) | PeerC |",
+      "| | 9060 XT | 6.15 g/s (106%) | 5.95 g/s (103%) | PeerC |",
       "",
     ].join("\n");
     const [ row ] = parseReadmePerformance(markdown);
@@ -209,6 +214,10 @@ test.describe("README performance contracts", { concurrency: false }, () => {
     assert.deepEqual(Object.keys(row.performance).sort(),
       [ "amd-linux", "amd-windows", "intel-linux", "intel-windows", "nvidia-linux", "nvidia-windows" ]);
     assert.throws(() => parseReadmePerformance(markdown.replace("`c29`", "`c29 & whoami`")), /invalid algorithm name/);
+    const fp8 = markdown.replace("`c29` / TARI / MO", "`pearlhash` FP8 / PRL");
+    assert.deepEqual(parseReadmePerformance(fp8).map((parsed) => [ parsed.algo, parsed.variant ]), [[ "pearlhash", "FP8" ]]);
+    assert.throws(() => parseReadmePerformance(markdown.replace("`c29` / TARI", "`c29` FP8 / TARI")), /unknown c29 variant/);
+    assert.throws(() => parseReadmePerformance(fp8.replace(" FP8 ", " FP16 ")), /unknown pearlhash variant/);
   });
 
   test("README benchmark examples parse without shell-specific JSON quoting", () => {

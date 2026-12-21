@@ -519,6 +519,20 @@ test.describe("Windows native GPU source and host policy", () => {
     assert.ok(!c.includes("-include"));
   });
 
+  test("compiles the DPC++ PearlHash V4 search for sm_120a and dispatches to it from pearlhash.cpp", () => {
+    const { pearlhashSource, pearlhashV4Source } = require("../scripts/native-gpu-build");
+    const config = descriptor("dpcpp"), output = "/external/output", hostFlags = windowsGpuHostFlags(config, output);
+    const gpuFlags = windowsGpuDeviceFlags(config, hostFlags, gyp, combinedWrapper), sourceFiles = [ pearlhashSource, pearlhashV4Source ];
+    const [ main, v4 ] = windowsGpuCompileCommands({ sourceFiles, deviceCount: 2, repo, output, config, gpuFlags, hostFlags,
+      perSourceFlags: sourceFiles.map(file => windowsGpuSourceFlags(config, file, combinedWrapper)) });
+    assert.ok(main?.args.includes("-DMOM_PEARLHASH_HAS_V4") && main.args.includes(dpcppCudaPtxFlags[0] || ""));
+    assert.ok(v4?.args.includes("--cuda-gpu-arch=sm_120a") && !v4.args.includes(dpcppCudaPtxFlags[0] || ""));
+    assert.ok(!v4?.args.includes("-DMOM_PEARLHASH_HAS_V4"));
+    const body = buildNativeWindowsGpu.toString();
+    assert.ok(body.indexOf("dpcppSm120aArgs(windowsDeviceLinkArgs(") < body.indexOf("fs.mkdirSync(output)"));
+    assert.match(body, /compiled\.slice\(deviceSources\.length\)/, "the V4 fat object is never linked again as support code");
+  });
+
   test("routes no-builtin only to the admitted Intel oneAPI mixed-TU host half", t => {
     const f = intelFixture(t), selected = resolveOneapiCompiler(f.config, {}, f.spawn);
     assert.equal(selected.tools.clang, f.config.tools.clang, "the selector is gated by the admitted icpx path");

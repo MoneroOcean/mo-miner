@@ -111,13 +111,14 @@ function validateInteger(field, value, label) {
  * @param {unknown} k
  * @param {unknown} rank
  * @param {string} [context]
+ * @param {unknown} [certVersion]
  * @returns {{m: number, n: number, k: number, rank: number}}
  */
-function validatePearlHashShape(m, n, k, rank, context = "PearlHash shape") {
+function validatePearlHashShape(m, n, k, rank, context = "PearlHash shape", certVersion = 3) {
   /** @param {unknown} value @param {string} field */
   const normalize = (value, field) => parseInteger(value, `${context}.${field}`, 1, INT32_MAX);
   const shape = { m: normalize(m, "m"), n: normalize(n, "n"), k: normalize(k, "k"), rank: normalize(rank, "rank") };
-  checkPearlHashLimits(shape, context);
+  checkPearlHashLimits(shape, context, certVersion);
   if (shape.m * shape.rank > INT32_MAX || shape.n * shape.rank > INT32_MAX || shape.m * shape.k > INT32_MAX) {
     throw new Error(`${context} exceeds the supported signed-index range`);
   }
@@ -301,11 +302,12 @@ function nativeJobIntensity(entry, algo = "") {
 /** @param {MiningJob} job @param {DeviceEntry} entry @param {string} [algo] */
 function applyNativeJobTuning(job, entry, algo = "") {
   const inheritedPearlM = algo === "pearlhash" ? job.intensity : undefined;
-  const pearlM = entry.tuning.m ?? inheritedPearlM;
+  // Device tuning describes the V3 low-rank shape. A V4 (FP8) job keeps the shape the controller chose.
+  const tuning = algo === "pearlhash" && job.pearlhash_cert_version === 4 ? {} : entry.tuning;
+  const pearlM = tuning.m ?? inheritedPearlM;
   job.dev = nativeJobDevice(entry);
   job.intensity = algo === "pearlhash" && pearlM !== undefined ? pearlM : nativeJobIntensity(entry, algo);
   if (algo !== "pearlhash") { return job; }
-  const tuning = entry.tuning;
   // Pearl workers are independent processes, so each may use its own matrix shape. When only m is specified, retain the
   // established square-matrix behavior by using it as n as well.
   if (tuning.m !== undefined && tuning.n === undefined) { job.pearlhash_n = tuning.m; }
@@ -319,7 +321,7 @@ function applyNativeJobTuning(job, entry, algo = "") {
     throw new Error("PearlHash job shape is incomplete");
   }
   const shape = validatePearlHashShape(
-    job.intensity, job.pearlhash_n, job.pearlhash_k, job.pearlhash_rank, "PearlHash job");
+    job.intensity, job.pearlhash_n, job.pearlhash_k, job.pearlhash_rank, "PearlHash job", job.pearlhash_cert_version);
   job.intensity = shape.m;
   job.pearlhash_n = shape.n;
   job.pearlhash_k = shape.k;

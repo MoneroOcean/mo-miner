@@ -1,7 +1,8 @@
 "use strict";
 
 const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto"), test = require("node:test"), assert = require("node:assert/strict");
-const { dpcppGpuFlags, dpcppCudaPtxFlags, dpcppUniquePrefixFlags, dpcppSourceFlags, dpcppDeviceLinkFlags, syclSources, portableOpenclTranslatorFlags, combinedGpuTargets } = require("../scripts/native-gpu-build");
+const { dpcppGpuFlags, dpcppCudaPtxFlags, dpcppUniquePrefixFlags, dpcppSourceFlags, dpcppDeviceLinkFlags, syclSources, portableOpenclTranslatorFlags, combinedGpuTargets,
+  pearlhashSource, pearlhashV4Source, dpcppV4Sources, dpcppSm120aArgs } = require("../scripts/native-gpu-build");
 const { spawnSync } = require("node:child_process");
 const { runInNewContext } = require("node:vm");
 const { buildInputs, oneapiCompilerPath, admitOneapiCompiler, verifyOneapiCompiler, sourceCompiler, deviceLinkArgs, cudaDeviceLinkSetup,
@@ -187,6 +188,45 @@ test.describe("Native DPC++ source-specific policy", () => {
     ]) {
       assert.throws(() => dpcppSourceFlags(source, "sycl/zhash/zhash.cpp"), /source flag policy/);
     }
+  });
+});
+
+test.describe("PearlHash V4 sm_120a image in the DPC++ CUDA profile", () => {
+  const wrapper = fs.readFileSync(path.join(__dirname, "../scripts/cxx-combined.sh"), "utf8");
+  const gyp = fs.readFileSync(path.join(__dirname, "../binding.gyp"), "utf8");
+  test("only the DPC++ CUDA profile adds the V4 search, and only pearlhash.cpp dispatches to it", () => {
+    assert.deepEqual(dpcppV4Sources("dpcpp"), [ pearlhashV4Source ]);
+    for (const profile of [ "oneapi", "dpcpp-opencl", "acpp-cuda", "acpp-hip" ]) { assert.deepEqual(dpcppV4Sources(profile), []); }
+    assert.deepEqual(dpcppSourceFlags(wrapper, pearlhashSource), [ "-DMOM_PEARLHASH_HAS_V4" ]);
+    assert.deepEqual(dpcppSourceFlags(wrapper, pearlhashSource, "oneapi"), []);
+    assert.deepEqual(dpcppSourceFlags(wrapper, pearlhashV4Source), []);
+    // The release search is not in the shared gyp list, which feeds every profile; Engineering builds list it with
+    // the same define in their combined worker.
+    assert.ok(!syclSources(gyp).includes(pearlhashV4Source));
+    const target = gyp.slice(gyp.search(/"target_name"\s*:\s*"sycl"/));
+    const combined = target.slice(target.indexOf("mom_sycl_impl=='dpcpp-combined'"), target.indexOf("mom_sycl_impl=='dpcpp-opencl'"));
+    assert.ok(combined.includes(`"${pearlhashV4Source}"`) && combined.includes("-DMOM_PEARLHASH_HAS_V4"));
+  });
+  test("the V4 compile and device link target sm_120a alone without the sm_80 PTX ISA pin", () => {
+    const objects = [ path.resolve("/build/22.o") ], output = path.resolve("/build/device-linked-v4.o");
+    for (const args of [ dpcppGpuFlags(gyp).concat([ "--cuda-path=/cuda", ...dpcppCudaPtxFlags ]), deviceLinkArgs(gyp, path.resolve("/cuda"), objects, output) ]) {
+      const v4 = dpcppSm120aArgs(args);
+      assert.deepEqual(v4.filter(flag => /sycl-targets|sycl-target-backend|cuda-gpu-arch/.test(flag)),
+        [ "-fsycl-targets=nvptx64-nvidia-cuda", "-Xsycl-target-backend=nvptx64-nvidia-cuda", "--cuda-gpu-arch=sm_120a" ]);
+      assert.ok(!v4.some(flag => dpcppCudaPtxFlags.includes(flag)));
+      assert.ok(v4.some(flag => flag.startsWith("--cuda-path=")));
+      assert.equal(v4.length, args.length + 2 - dpcppCudaPtxFlags.length);
+    }
+    const plan = dpcppCompileCommands({ sources: [ pearlhashSource, pearlhashV4Source ], repo: "/checkout", output: "/build", sdk: "/sdk",
+      compiler: "/sdk/bin/clang++", flags: [ ...dpcppGpuFlags(gyp), "--cuda-path=/cuda", ...dpcppCudaPtxFlags ], wrapper, profile: "dpcpp" });
+    assert.ok(plan[0]?.args.includes("-DMOM_PEARLHASH_HAS_V4") && plan[0]?.args.includes(dpcppCudaPtxFlags[0] || ""));
+    assert.ok(plan[1]?.args.includes("--cuda-gpu-arch=sm_120a") && !plan[1]?.args.includes(dpcppCudaPtxFlags[0] || ""));
+  });
+  test("a changed argument shape fails instead of building the V4 search for another target", () => {
+    const args = dpcppGpuFlags(gyp).concat(dpcppCudaPtxFlags);
+    assert.throws(() => dpcppSm120aArgs(args.filter(flag => !flag.startsWith("-fsycl-targets="))), /sm_120a/);
+    assert.throws(() => dpcppSm120aArgs(args.filter(flag => !dpcppCudaPtxFlags.includes(flag))), /sm_120a/);
+    assert.throws(() => dpcppSm120aArgs([ ...args, "-fsycl-targets=spir64" ]), /sm_120a/);
   });
 });
 

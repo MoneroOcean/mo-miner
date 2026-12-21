@@ -16,11 +16,13 @@ enum Lane { Hip, Cuda, Dpcpp, Intel, Opencl, Count };
 static std::array<std::atomic<unsigned>, Count> factories{}, closes{};
 static constexpr std::array<unsigned, Count> markers{100, 150, 200, 300, 400};
 
-// Simulate three images defining the same kernel ID with different layouts. Eager registration
-// would collide before main; the real dispatcher must defer them and activate exactly one.
-static unsigned images[3]{}, registered = 0, registration_calls = 0;
-static void* active_image = nullptr;
+// Simulate three profile images defining the same kernel ID with different layouts. Eager registration
+// would collide before main; the real dispatcher must defer them and activate exactly one profile. DPC++
+// has a second unit (images[3], its PearlHash V4 image), registered with its main bundle.
+static unsigned images[4]{}, registered = 0, registration_calls = 0;
+static void* active_image = nullptr; // The profile's main bundle; its V4 unit joins it.
 static void* partial_image = nullptr;
+static int profile_of(void* image) { return image == &images[3] ? 0 : int(static_cast<unsigned*>(image) - images); }
 static unsigned unregister_calls = 0;
 #ifdef _WIN32
 // Windows' real handler destroys ProgramManager through a lazy atexit callback. It must
@@ -39,21 +41,22 @@ extern "C" void __sycl_register_lib(void* image) {
 #ifdef _WIN32
   mom_native_sycl_prepare_shutdown(); // The real first SYCL use also registers that handler.
 #endif
-  if (active_image) std::_Exit(86); // The old eager topology collides before algorithm dispatch.
+  // The old eager topology collides before algorithm dispatch.
+  if (active_image && profile_of(active_image) != profile_of(image)) std::_Exit(86);
   ++registration_calls;
-  if (std::getenv("MOM_TEST_REGISTRATION_FAIL")) {
+  const char* fault = std::getenv("MOM_TEST_REGISTRATION_FAIL");
+  if (fault && registration_calls == (std::strcmp(fault, "2") == 0 ? 2u : 1u)) {
     partial_image = image; // Models mutation before commit, not a recoverable transaction.
     throw std::string("fixture registration fault");
   }
-  active_image = image;
+  if (!active_image) active_image = image;
   ++registered;
 }
 extern "C" void __sycl_unregister_lib(void* image) {
   ++unregister_calls;
-  assert(!partial_image); // Removing an uncommitted image is not a rollback operation.
-  assert(active_image == image && registered == 1);
-  active_image = nullptr;
-  --registered;
+  if (image == partial_image) std::_Exit(87); // Removing an uncommitted image is not a rollback operation.
+  assert(registered && profile_of(active_image) == profile_of(image));
+  if (--registered == 0) active_image = nullptr;
 }
 #ifdef MOM_NATIVE_GPU_DPCPP
 extern "C" void mom_native_register_dpcpp(void*);
@@ -71,17 +74,27 @@ static struct ImageLifetime {
       __sycl_register_lib(&images[0]);
       __sycl_register_lib(&images[1]);
     }
+    // A producer that emits more units than its profile's contract must fail before dispatch.
+    if (std::getenv("MOM_TEST_SURPLUS_IMAGES")) std::signal(SIGABRT, [](int) { std::_Exit(91); });
     mom_native_register_dpcpp(&images[0]);
     if (std::getenv("MOM_TEST_ALIAS_IMAGES")) {
       mom_native_register_oneapi(&images[0]);
       std::_Exit(89); // An accepted alias must not later pass via another slot's duplicate check.
     }
+    if (!std::getenv("MOM_TEST_OMIT_V4_IMAGE")) mom_native_register_dpcpp(&images[3]);
     mom_native_register_oneapi(&images[1]);
+    if (std::getenv("MOM_TEST_SURPLUS_IMAGES")) {
+      static unsigned surplus;
+      mom_native_register_oneapi(&surplus);
+      std::_Exit(92);
+    }
     mom_native_register_dpcpp_opencl(&images[2]);
     assert(!active_image && registered == 0);
   }
   ~ImageLifetime() {
     if (std::getenv("MOM_TEST_OMIT_IMAGES")) return;
+    // The merged DPC++ object retires its units in either order.
+    if (!std::getenv("MOM_TEST_OMIT_V4_IMAGE")) mom_native_unregister_dpcpp(&images[3]);
     mom_native_unregister_dpcpp(&images[0]);
     mom_native_unregister_oneapi(&images[1]);
     mom_native_unregister_dpcpp_opencl(&images[2]);
@@ -92,7 +105,6 @@ static struct ImageLifetime {
 // Mirrors the static runtime's late shutdown: image retirement must already be complete.
 __attribute__((destructor(110))) static void runtime_shutdown() {
   if (active_image || registered) std::_Exit(87);
-  if (partial_image && unregister_calls) std::_Exit(87);
   partial_image = nullptr; // Only final process/runtime teardown discards failed bookkeeping.
 }
 
@@ -138,13 +150,18 @@ int main(int argc, char** argv) {
     assert(setenv("TMPDIR", std::getenv("MOM_TEST_WRITABLE_TMP"), 1) == 0);
   }
   if (mode == "registration-fault" || mode == "missing-images") {
+    bool second_fault = false;
     for (unsigned i = 0; i < 2; ++i) {
       bool rejected = false;
       try {
         work(7, 11);
       } catch (const std::string&) { rejected = true; }
-      assert(rejected && !active_image && !registered);
-      assert(registration_calls == (mode == "registration-fault" ? 1u : 0u));
+      // A second-unit fault keeps the committed first unit, which the image lifetime retires at exit.
+      const bool second = mode == "registration-fault" && std::getenv("MOM_TEST_REGISTRATION_FAIL") &&
+                          std::strcmp(std::getenv("MOM_TEST_REGISTRATION_FAIL"), "2") == 0;
+      if (i == 0) second_fault = second;
+      assert(rejected && registered == (second_fault ? 1u : 0u) && bool(active_image) == second_fault);
+      assert(registration_calls == (mode == "registration-fault" ? (second_fault ? 2u : 1u) : 0u));
       assert(unregister_calls == 0);
       assert(bool(partial_image) == (mode == "registration-fault"));
       unsetenv("MOM_TEST_REGISTRATION_FAIL");
@@ -179,7 +196,7 @@ int main(int argc, char** argv) {
   expectCounts(lane, 1, 0);
   const int image = lane == Dpcpp ? 0 : lane == Intel ? 1 : lane == Opencl ? 2 : -1;
   assert(active_image == (image < 0 ? nullptr : &images[image]));
-  assert(registered == (image < 0 ? 0u : 1u));
+  assert(registered == (image < 0 ? 0u : image == 0 ? 2u : 1u));
   assert(setenv("MOM_SYCL_COMPILER", lane == Dpcpp ? "acpp-hip" : "dpcpp", 1) == 0);
   assert(work(7, 0x100000003ULL) == expected); // A worker cannot retarget live state by changing env.
   sycl_cleanup();

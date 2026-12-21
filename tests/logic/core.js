@@ -1230,7 +1230,7 @@ describe("Bounded options, devices, and pool endpoints", () => {
     }
   });
 
-  test("PearlHash JSON options and config accept only certificate V3", (t) => {
+  test("PearlHash JSON options and config accept only certificates V3 and V4", (t) => {
     const originalPrintHelp = opts.print_help;
     opts.print_help = (message) => { throw new Error(message); };
     t.after(() => { opts.print_help = originalPrintHelp; });
@@ -1242,15 +1242,18 @@ describe("Bounded options, devices, and pool endpoints", () => {
     opts.apply_config(configured, { job: {}});
     assert.equal(configured.job.pearlhash_cert_version, undefined);
 
-    for (const version of [ 0, 1, 2, 4 ]) {
+    for (const version of [ 0, 1, 2, 5 ]) {
       assert.throws(() => opts.parse_opt(
         opts.create_default_opts(), opts.opt_help, "--job",
         JSON.stringify({ pearlhash_cert_version: version }), "",
-      ), /only supports PearlHash certificate version 3/);
+      ), /only supports PearlHash certificate version 3 or 4/);
       assert.throws(() => opts.apply_config(optionsWithValidPool(), {
         job: { pearlhash_cert_version: version },
-      }), /only supports PearlHash certificate version 3/);
+      }), /only supports PearlHash certificate version 3 or 4/);
     }
+    const v4 = opts.create_default_opts();
+    assert.equal(opts.parse_opt(v4, opts.opt_help, "--job", JSON.stringify({ pearlhash_cert_version: 4 }), ""), true);
+    assert.equal(v4.job.pearlhash_cert_version, 4);
   });
 
   test("JSON dev options reject invalid device specs", () => {
@@ -1857,7 +1860,8 @@ describe("Direct benchmark and native worker commands", () => {
     if (!helper.cluster_process()) {process.exit(2);}
   `;
     const baseJob = { algo: "pearlhash", dev: "cpu", blob_hex: "00" };
-    for (const version of [ undefined, null, 0, 1, 2, 4 ]) {
+    // A V4 job also needs its 184-byte input and V4 shape, which this bare job lacks.
+    for (const version of [ undefined, null, 0, 1, 2, 4, 5 ]) {
       const job = version === undefined ? baseJob : { ...baseJob, pearlhash_cert_version: version };
       const result = spawnSync(process.execPath, [ "-e", workerScript ], {
         cwd: repoRoot,
@@ -2198,7 +2202,7 @@ describe("Difficulty and target conversion", () => {
     assert.doesNotThrow(() => helper.pearlhashTargetWork(target, 8320, 128));
     assert.throws(() => helper.pearlhashTarget("1", 4096, 192), /rank/);
     assert.throws(() => helper.pearlhashTargetWork(target, 2147483648, 256), /PearlHash\.k must/);
-    for (const version of [ 0, 1, 2, 4, 2.5, NaN ]) {
+    for (const version of [ 0, 1, 2, 5, 2.5, NaN ]) {
       assert.throws(() => helper.pearlhashTarget("1", 4096, 256, version), /certificate version/);
     }
   });
@@ -2284,7 +2288,7 @@ describe("PearlHash job and tuning propagation", () => {
     assert.equal(job.target, helper.pearlhashTarget("1", job.pearlhash_k, job.pearlhash_rank, 3));
     assert.throws(() => miner.getSetJob()({
       algo: "pearlhash", blob: "00".repeat(76), difficulty: 1, job_id: "unsupported",
-      pearlhash_cert_version: 4,
+      pearlhash_cert_version: 5,
     }), /certificate version/);
   });
 
@@ -2327,7 +2331,7 @@ describe("PearlHash job and tuning propagation", () => {
     assert.equal(v3Job.pearlhash_rank, 256);
     assert.throws(() => setJob({
       algo: "pearlhash", blob_hex: v3.job.blob_hex, difficulty: 1, job_id: "invalid-version",
-      pearlhash_cert_version: 4,
+      pearlhash_cert_version: 5,
     }), /certificate version/);
     const defaultV3Job = setJob({
       algo: "pearlhash", blob_hex: portable.job.blob_hex, difficulty: 1, job_id: "v3-default",
@@ -2336,7 +2340,7 @@ describe("PearlHash job and tuning propagation", () => {
     assert.equal(defaultV3Job.pearlhash_cert_version, 3);
   });
 
-  test("PearlHash CLI accepts only V3 and defaults benchmarks to V3", async (t) => {
+  test("PearlHash CLI accepts V3 and V4 and defaults benchmarks to V3", async (t) => {
     const dev = "gpu1*[m=256;k=4096;rank=256]";
     /** @param {number | undefined} version */
     const bench = (version) => loadMinerWithStubs({
@@ -2367,8 +2371,8 @@ describe("PearlHash job and tuning propagation", () => {
     t.after(() => { opts.print_help = originalPrintHelp; });
     await assert.rejects(() => bench(2.5), /param must be a safe integer/);
     await assert.rejects(() => bench(-1), /param must be non-negative/);
-    for (const version of [ 0, 1, 2, 4 ]) {
-      await assert.rejects(() => bench(version), /only supports PearlHash certificate version 3/);
+    for (const version of [ 0, 1, 2, 5 ]) {
+      await assert.rejects(() => bench(version), /only supports PearlHash certificate version 3 or 4/);
     }
   });
 });

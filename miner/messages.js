@@ -13,6 +13,18 @@ const MAX_HEADER_HASH_HEX_CHARS = 256 * 2;
 const MAX_SOLUTION_HEX_CHARS = 403 * 2;
 const MAX_EDGES_HEX_CHARS = 42 * 8;
 
+// The device list a hashrate line names. A PearlHash V4 (FP8) job runs its own fixed shape on every GPU whatever the
+// V3 device tuning says (applyNativeJobTuning), so its GPU entries show that shape.
+/** @param {MiningJob} job */
+function hashrateDevices(job) {
+  const { intensity: m, pearlhash_n: n, pearlhash_k: k, pearlhash_rank: rank } = job;
+  if (job.algo !== "pearlhash" || job.pearlhash_cert_version !== 4 || m === undefined || n === undefined ||
+      k === undefined || rank === undefined) { return job.dev; }
+  const shape = { m, n, k, rank };
+  return gpuTuning.formatDeviceList(gpuTuning.parseDeviceList(job.dev, job.algo).map((entry) =>
+    entry.device.startsWith("gpu") ? { ...entry, tuning: { ...entry.tuning, ...shape }} : entry));
+}
+
 // A test passes when its result matches one of the "|"-separated expected results. Cycle proofs (c29)
 // compare as sorted edge sets; other results may repeat the expected hash once per tested thread.
 /** @param {string | null} algo @param {string} actual @param {string} expected */
@@ -87,6 +99,17 @@ module.exports = ({
   /** @type {Map<number, {since: number, reported: boolean}>} */
   const workerReports = new Map();
   let watchedGeneration = -1;
+  // A device without a bit-exact FP8 route fails every certificate V4 job with this error and idles until its next
+  // job. That is no device failure: it is logged once per thread, and the thread hashes again on the next V3 job.
+  const PEARLHASH_V4_UNSUPPORTED = /(?:^|: )PearlHash V4 unsupported:/;
+  // Thread ID -> the worker generation that reported it. Replacement workers start unknown.
+  /** @type {Map<number, number>} */
+  const v4UnsupportedThreads = new Map();
+
+  /** @param {number} thread */
+  function isV4Unsupported(thread) { return v4UnsupportedThreads.get(thread) === h.worker_generation(); }
+  /** @param {MiningJob | null} job @param {number} thread */
+  function isV4Idle(job, thread) { return job?.pearlhash_cert_version === 4 && isV4Unsupported(thread); }
 
   function nextShareSubmitId() {
     if (shareSubmitId === Number.MAX_SAFE_INTEGER) { throw new Error("Share submit request id space exhausted"); }
@@ -416,13 +439,22 @@ module.exports = ({
       hashrateJobIdentity = jobIdentity;
     }
     threadHashrates[msg.thread_id] = rate;
-    if (rate > 0) { deviceFailures.delete(msg.thread_id); }
-    if (Object.keys(threadHashrates).length < h.get_dev_threads(lastJob.dev)) { return; }
+    if (rate > 0) {
+      deviceFailures.delete(msg.thread_id);
+      v4UnsupportedThreads.delete(msg.thread_id);
+    }
+    // Threads idle on a V4 job send no rate; the others still report their total.
+    let idleThreads = 0;
+    for (const thread of v4UnsupportedThreads.keys()) {
+      if (isV4Idle(lastJob, thread) && !(thread in threadHashrates)) { ++idleThreads; }
+    }
+    if (Object.keys(threadHashrates).length + idleThreads < h.get_dev_threads(lastJob.dev)) { return; }
 
     const hashrate = collectedHashrate();
     const backend = lastJob.backend_request === "auto" ? `auto[${lastJob.backend}]` : lastJob.backend;
     // Bare cpu uses XMRig; numbered cpu devices use SYCL and still need the backend label.
-    const device = gpuTuning.isNativeCpuOnly(lastJob.dev, lastJob.algo) ? lastJob.dev : `${lastJob.dev}:${backend}`;
+    const devices = hashrateDevices(lastJob);
+    const device = gpuTuning.isNativeCpuOnly(lastJob.dev, lastJob.algo) ? devices : `${devices}:${backend}`;
     h.log("Algo " + lastJob.algo + " (" + device + ") hashrate: " +
         h.formatHashrate(hashrate.totalHashrate) + " (" + hashrate.threadRates + ")");
     threadHashrates = Object.create(null);
@@ -469,6 +501,15 @@ module.exports = ({
     if (msg.value["message"] === "Ignore duplicate job") { return; }
     const message = typeof msg.value["message"] === "string" ? msg.value["message"] : "Unknown error";
     const error = "Compute core error: " + JSON.stringify(message.slice(0, 1024));
+    const lastJob = getLastJob();
+    if (PEARLHASH_V4_UNSUPPORTED.test(message) && !test.result_hash_hex && !getAlgoParamsBenchCallback() &&
+        isJobToken(lastJob?.job_token)) {
+      // A known thread is not logged again, and a late error of an earlier V4 job says nothing about a V3 job.
+      if (lastJob?.pearlhash_cert_version !== 4 || isV4Unsupported(msg.thread_id)) { return undefined; }
+      v4UnsupportedThreads.set(msg.thread_id, h.worker_generation());
+      return h.log_err(`PearlHash V4 job: compute worker ${msg.thread_id} has no bit-exact FP8 route and mines ` +
+        `nothing until the next V3 job (${error})`);
+    }
     // Only workers of a live job (it has a job token) restart; tests and benchmarks fail as before.
     if (msg.value["device_failed"] === true && !test.result_hash_hex && !getAlgoParamsBenchCallback() &&
         isJobToken(getLastJob()?.job_token)) {
@@ -512,6 +553,11 @@ module.exports = ({
       for (let thread = 0; thread < h.get_dev_threads(job.dev); ++thread) {
         const report = workerReports.get(thread) || { since: now, reported: false };
         workerReports.set(thread, report);
+        // A thread idle on a V4 job is not silent: its clock starts when it hashes again.
+        if (isV4Idle(job, thread)) {
+          report.since = now;
+          continue;
+        }
         const silent = now - report.since;
         if (silent > (report.reported ? WORKER_STALL_MS : WORKER_FIRST_REPORT_MS)) {
           // The replacement workers start their own clocks.

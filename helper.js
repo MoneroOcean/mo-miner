@@ -57,8 +57,8 @@ let workerLogLevel = 0;
 const WORKER_MESSAGE_PREFIX = "MOM_WORKER_MESSAGE ";
 const MAX_WORKER_MESSAGE_LINE = 1024 * 1024;
 const {
-  MAX_PEARL_PROOF_BASE64, MAX_PROOF_EVENT_OVERHEAD, hasValidJobNumbers, isIdentifier, isJobNonce, isJobToken,
-  isNonceHex, isTargetHex, sharedJobStringFields,
+  MAX_PEARL_PROOF_BASE64, MAX_PROOF_EVENT_OVERHEAD, PEARLHASH_V4_INPUT_BYTES, hasValidJobNumbers, isIdentifier,
+  isJobNonce, isJobToken, isNonceHex, isTargetHex, sharedJobStringFields,
 } = require("./helper/worker-protocol");
 const MAX_WORKER_PROOF_LINE = MAX_PEARL_PROOF_BASE64 + MAX_PROOF_EVENT_OVERHEAD;
 const { filterWorkerStderr, filterWorkerStdoutLine } = require("./helper/diagnostics");
@@ -96,14 +96,17 @@ function isNativeJob(value) {
     if (baseTarget !== undefined && (typeof baseTarget !== "string" || !/^(?:0x)?[0-9a-f]{1,64}$/i.test(baseTarget))) {
       return false;
     }
-    if (hasPearlShape || baseTarget !== undefined) {
+    // A V4 input carries the parent header after the job header, and the native defaults are V3 shapes.
+    const certVersion = value["pearlhash_cert_version"];
+    if (certVersion === 4 && value["blob_hex"].length !== PEARLHASH_V4_INPUT_BYTES * 2) { return false; }
+    if (hasPearlShape || baseTarget !== undefined || certVersion === 4) {
       if (value["intensity"] === undefined || pearlShapeFields.some((field) => value[field] === undefined)) {
         return false;
       }
       try {
         gpuTuning.validatePearlHashShape(
           value["intensity"], value["pearlhash_n"], value["pearlhash_k"],
-          value["pearlhash_rank"]);
+          value["pearlhash_rank"], "PearlHash shape", certVersion);
       } catch {
         return false;
       }

@@ -5,7 +5,7 @@ const { decimalInteger, isObject, parseUnsignedDecimal, parseUint64Decimal } = r
 const { MAX_WORKER_ID_CHARS, hasValidJobNumbers, isIdentifier, isJobId, isJobNonce, sharedJobStringFields } =
   require("../helper/worker-protocol");
 const { hexWithoutPrefix, reverseHexBytes } = require("../miner/submission");
-const { nonceMaskHex, reverseHex, UINT256_MAX } = require("../helper/hash");
+const { compactToTarget256, nonceMaskHex, reverseHex, target256CompactFloor, UINT256_MAX } = require("../helper/hash");
 
 /**
  * @param {{
@@ -66,7 +66,9 @@ module.exports = ({
           typeof value[key] === "string" && value[key].length > 0)) {
       return false;
     }
-    return hasValidJobNumbers(value) && (value["nonce"] === undefined || isJobNonce(value["nonce"]));
+    // Only the PearlHash dialect checks a V4 job's parent chain, so other jobs stay V3.
+    return hasValidJobNumbers(value) && value["pearlhash_cert_version"] !== 4 &&
+      (value["nonce"] === undefined || isJobNonce(value["nonce"]));
   }
 
   /** @param {PoolMessage} json @returns {json is ObjectParamsPoolMessage} */
@@ -479,6 +481,80 @@ module.exports = ({
     return isPoolJob(job) ? job : null;
   }
 
+  // The job's certificate version. One pool dialect marks V4 work with required_cert_version instead of
+  // cert_version; a job carrying both must agree. Absent, it is V3.
+  /** @param {UnknownRecord} params @returns {3 | 4} */
+  function pearlHashCertVersion(params) {
+    const versions = [ "cert_version", "required_cert_version" ].filter((key) => params[key] !== undefined)
+      .map((key) => poolUnsignedInteger(params[key], "PearlHash certificate version"));
+    if (versions.length === 2 && versions[0] !== versions[1]) {
+      throw new Error("PearlHash certificate versions disagree");
+    }
+    const version = versions[0] ?? 3;
+    if (version !== 3 && version !== 4) { throw new Error("Unsupported PearlHash certificate version"); }
+    return version;
+  }
+
+  // Ancestor wire headers, parent first. Absent, null or empty means none (a V3 job).
+  /** @param {unknown} value @returns {string[]} */
+  function pearlHashAncestors(value) {
+    if (value === undefined || value === null) { return []; }
+    if (!Array.isArray(value) || value.length > 4) { throw new Error("Invalid PearlHash ancestor headers"); }
+    return value.map((ancestor) => {
+      const hex = validHexBytes(ancestor, 108);
+      if (!hex) { throw new Error("Invalid PearlHash ancestor header"); }
+      return hex.toLowerCase();
+    });
+  }
+
+  /** @param {string} hex */
+  function sha256dHex(hex) {
+    const once = crypto.createHash("sha256").update(Buffer.from(hex, "hex")).digest();
+    return crypto.createHash("sha256").update(once).digest("hex");
+  }
+
+  // A V4 job keys its B side by the parent header, so the 1 to 4 ancestors must form the header's
+  // chain: each header's prev_block (bytes 4..36, raw, not byte-reversed) is SHA256d of the next ancestor.
+  /** @param {unknown} value @param {string} header @returns {string} the parent header */
+  function pearlHashParent(value, header) {
+    const ancestors = pearlHashAncestors(value);
+    if (ancestors.length === 0) { throw new Error("PearlHash V4 job has no ancestor headers"); }
+    let child = header.toLowerCase();
+    for (const ancestor of ancestors) {
+      if (child.slice(8, 72) !== sha256dHex(ancestor)) {
+        throw new Error("PearlHash ancestor headers do not form a linked parent-first chain");
+      }
+      child = ancestor;
+    }
+    return ancestors[0] ?? "";
+  }
+
+  // A V4 base share target is a 256-bit target or the compact share_bits of another pool dialect;
+  // with both, the harder one. The verifier compacts the share target, so a 256-bit target is rounded
+  // down to compact precision and every share sent passes that check. A subscribe pool opted into final
+  // jackpot targets keeps that meaning for target. network_bits is only validated and kept.
+  /** @param {PoolConfig} pool @param {UnknownRecord} params @param {PoolJob} job @param {string} target */
+  function addPearlHashV4Target(pool, params, job, target) {
+    const shareBits = params["share_bits"], networkBits = params["network_bits"];
+    if (networkBits !== undefined) {
+      compactToTarget256(networkBits);
+      job.pearlhash_network_bits = hexWithoutPrefix(networkBits).toLowerCase();
+    }
+    if (target && shareBits === undefined && pool.use_subscribe && pool.pearlhash_target_format === "jackpot") {
+      job.target = target;
+      return job;
+    }
+    const bases = [
+      ...shareBits === undefined ? [] : [ compactToTarget256(shareBits) ],
+      ...target ? [ target256CompactFloor(BigInt("0x" + target)) ] : [],
+    ];
+    if (bases.length === 0) { throw new Error("PearlHash V4 job has no share target"); }
+    const base = bases.reduce((left, right) => left < right ? left : right);
+    if (base === 0n) { throw new Error("Invalid PearlHash target"); }
+    job.pearlhash_base_target = base.toString(16).padStart(64, "0");
+    return job;
+  }
+
   // Build a PearlHash job from object params. The target is either a base target scaled later by the
   // final matrix shape or, for opted-in subscribe pools, the final jackpot threshold.
   /** @param {PoolConfig} pool @param {UnknownRecord} params @param {unknown} messageAlgo @returns {PoolJob | null} */
@@ -497,9 +573,7 @@ module.exports = ({
     const difficulty = suppliedDifficulty === undefined
       ? pearlhashDiffFromJobId(jobId) || pool.job_state.pearlhash_difficulty
       : positiveDifficulty(suppliedDifficulty, "PearlHash");
-    const certVersion = params["cert_version"] === undefined
-      ? 3 : poolUnsignedInteger(params["cert_version"], "PearlHash certificate version");
-    if (certVersion !== 3) { throw new Error("Unsupported PearlHash certificate version"); }
+    const certVersion = pearlHashCertVersion(params);
     const advertisedEncodings = params["proof_encodings"];
     const proofEncodings = Array.isArray(advertisedEncodings) && advertisedEncodings.length <= 8 &&
       advertisedEncodings.every((encoding) => typeof encoding === "string")
@@ -510,7 +584,8 @@ module.exports = ({
     /** @type {PoolJob} */
     const job = {
       algo: normalizeAlgoName(markedAlgo || global.opt.job.algo || "pearlhash") || "pearlhash",
-      blob: header, // 76-byte incomplete header (input for the kernel)
+      // The kernel input: the 76-byte incomplete header, followed for V4 by the 108-byte parent header.
+      blob: certVersion === 4 ? header + pearlHashParent(params["ancestor_headers"], header) : header,
       job_id: jobId,
       height: params["height"] === undefined ? 0 : poolUnsignedInteger(params["height"], "PearlHash height"),
       clean_jobs: params["clean_jobs"] !== undefined && params["clean_jobs"] !== false,
@@ -533,6 +608,10 @@ module.exports = ({
         throw new Error("Invalid PearlHash seed stride");
       }
       job.nonce_stride = nonceStride;
+    }
+    if (certVersion === 4) { return addPearlHashV4Target(pool, params, job, target); }
+    if (pearlHashAncestors(params["ancestor_headers"]).length !== 0) {
+      throw new Error("PearlHash V3 job carries ancestor headers");
     }
     // Default base targets are scaled after final K/rank tuning. Subscribe pools that already
     // supply the final jackpot threshold can opt out; the login dialect stays unchanged.

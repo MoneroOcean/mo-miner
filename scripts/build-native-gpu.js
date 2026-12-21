@@ -5,6 +5,7 @@
 const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto"), { spawnSync } = require("node:child_process");
 const { fileHash, nativeSourceInputs, verifySourceInputs, buildFileInputs, completeBuildInputs } = require("./build-source-inputs");
 const { syclSources, dpcppGpuFlags, dpcppCudaPtxFlags, dpcppUniquePrefixFlags, dpcppSourceFlags, dpcppDeviceLinkFlags,
+  pearlhashV4Source, dpcppV4Sources, dpcppSm120aArgs,
   portableOpenclTranslatorFlags, nativeIncludeRoots, pearlhashSource } = require("./native-gpu-build");
 const { validateDirectory } = require("./check-portable-opencl");
 const { sdkIdentity } = require("./native-dpcpp-pins");
@@ -138,8 +139,9 @@ function dpcppCompileCommands(plan) {
   return plan.sources.map((file, index) => {
     const object = path.join(plan.output, `${index}.o`), depfile = path.join(plan.output, `${index}.d`), c = file.endsWith(".c");
     const sourceFlags = c ? [] : [ ...dpcppSourceFlags(plan.wrapper, file, plan.profile), ...dpcppUniquePrefixFlags(file, plan.profile) ];
-    const args = [ ...(plan.systemFlags || []), ...(c ? [ "-x", "c", "-O3", "-ffp-contract=off", "-fPIC" ] : [ ...plan.flags, ...sourceFlags ]),
+    const compileArgs = [ ...(plan.systemFlags || []), ...(c ? [ "-x", "c", "-O3", "-ffp-contract=off", "-fPIC" ] : [ ...plan.flags, ...sourceFlags ]),
       "-MD", "-MF", depfile, "-c", path.join(plan.repo, file), "-o", object ];
+    const args = file === pearlhashV4Source ? dpcppSm120aArgs(compileArgs) : compileArgs;
     const compiler = c ? path.join(plan.sdk, "bin/clang") : sourceCompiler(plan.compiler, file, plan.profile, plan.oneapiCompiler);
     const generatedInputs = [];
     if (file === "sycl/kawpow/kawpow.cpp") { generatedInputs.push(path.join(plan.output, "kawpow-jit-resources.inc")); }
@@ -303,7 +305,8 @@ function main() {
   for (const file of sdkFiles) { if (!fs.statSync(file).isFile()) { throw new Error("Missing regular SDK/header input: " + file); } }
   const gyp = fs.readFileSync(path.join(repo, "binding.gyp"), "utf8");
   const sourceState = nativeSourceInputs(repo, "gpu"), startedAt = Date.now();
-  const sources = [ ...syclSources(gyp), "sycl/hoohash/host-math.c" ], engineeringFlags = dpcppGpuFlags(gyp, profile);
+  // The V4 search comes last so every other object keeps its index and cache slot.
+  const sources = [ ...syclSources(gyp), "sycl/hoohash/host-math.c", ...dpcppV4Sources(profile) ], engineeringFlags = dpcppGpuFlags(gyp, profile);
   if (oneapi && oneapiMixedFrontendSources.some((file) => !sources.includes(file))) {
     throw new Error("The maintained oneAPI mixed frontend source graph is incomplete");
   }
@@ -379,16 +382,34 @@ function main() {
   if (results.some((result) => result.status !== 0)) { throw new Error("DPC++ source failures retained; see per-source logs and inputs.json"); }
   const device = path.join(output, "device-linked.o");
   if (profile === "dpcpp-opencl") { fs.mkdirSync(path.join(output, "device-images")); }
+  const v4Results = results.filter((result) => result.file === pearlhashV4Source);
+  const mainObjects = results.filter((result) => result.file !== pearlhashV4Source).map((result) => result.object);
+  const mainDevice = v4Results.length ? path.join(output, "device-linked-main.o") : device;
   // Mixed oneAPI frontends are limited to source compilation; the selected DPC++ SDK owns device linking.
-  const linked = run(compiler, [ ...systemFlags, ...deviceLinkArgs(gyp, cuda, results.map((result) => result.object), device, profile, wrapper) ], "device-link", 900000,
+  const linked = run(compiler, [ ...systemFlags, ...deviceLinkArgs(gyp, cuda, mainObjects, mainDevice, profile, wrapper) ], "device-link", 900000,
     cudaLink?.environment);
   if (linked.status !== 0) { throw new Error("DPC++ device-image linking failed; see device-link.log"); }
+  /** @type {Record<string, string>} */
+  const deviceParts = {};
+  if (v4Results.length) {
+    // The V4 image keeps its own wrapper; one relocatable link merges both registration units into the one
+    // device object that the static registration rename and host isolation below expect.
+    const v4Device = path.join(output, "device-linked-v4.o");
+    const v4Linked = run(compiler, [ ...systemFlags, ...dpcppSm120aArgs(deviceLinkArgs(gyp, cuda,
+      v4Results.map((result) => result.object), v4Device, profile, wrapper)) ], "device-link-v4", 900000, cudaLink?.environment);
+    if (v4Linked.status !== 0) { throw new Error("DPC++ PearlHash V4 image linking failed; see device-link-v4.log"); }
+    if (run("ld", [ "-r", mainDevice, v4Device, "-o", device ], "device-merge").status !== 0) {
+      throw new Error("Cannot merge the PearlHash V4 device image");
+    }
+    Object.assign(deviceParts, { main: hash(mainDevice), v4: hash(v4Device) });
+  }
   if (profile === "dpcpp-opencl") {
     const report = validateDirectory(path.join(output, "device-images"));
     fs.writeFileSync(path.join(output, "portability.json"), JSON.stringify(report, null, 2) + "\n", { flag: "wx" });
     if (report.errors.length) { throw new Error("Non-portable OpenCL image: " + report.errors.join("; ")); }
   }
   fs.writeFileSync(path.join(output, "device-images.json"), JSON.stringify({ device, bytes: fs.statSync(device).size, sha256: hash(device),
+    ...(Object.keys(deviceParts).length ? { parts: deviceParts } : {}),
     scope: "Maintained DPC++ source/device-image graph linked. Host/runtime integration, GPU correctness/mining/performance and release qualification remain separate gates." }, null, 2) + "\n", { flag: "wx" });
   // Unbundle actual host objects and retain only the profile's typed factory. CUDA image
   // selection remains an unresolved C import for the one shared application registry object.

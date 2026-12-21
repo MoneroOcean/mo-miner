@@ -111,6 +111,19 @@ test.describe("Native compiler graph dispatch and generated forwards", { skip: p
   test("a partial registration failure cannot retry the same runtime bookkeeping", () => {
     assert.equal(run("oneapi", "registration-fault", "both", { MOM_TEST_REGISTRATION_FAIL: "1" }), "");
   });
+  test("DPC++ registers its PearlHash V4 unit with its main bundle and needs both", () => {
+    assert.equal(run("dpcpp", "missing-images", "both", { MOM_TEST_OMIT_V4_IMAGE: "1" }), "");
+    // A fault on the V4 unit keeps the committed main bundle registered until exit, and never retires the faulty unit.
+    for (const lane of [ "both", "windows" ]) {
+      assert.equal(run("dpcpp", "registration-fault", lane, { MOM_TEST_REGISTRATION_FAIL: "2" }), "");
+    }
+    assert.match(run("dpcpp", "work", "windows"), /immutable route/);
+  });
+  test("a profile emitting more registration units than its contract fails before dispatch", () => {
+    const result = spawnSync(path.join(root, "both"), [ "unused" ], { encoding: "utf8", timeout: 10000,
+      env: { ...process.env, MOM_TEST_SURPLUS_IMAGES: "1" }});
+    assert.equal(result.status, 91, result.stderr);
+  });
   test("all maintained entrypoints are generated as direct typed forwards", () => {
     const header = fs.readFileSync(path.join(__dirname, "../sycl/lib.h"), "utf8"), source = gpuForwards(header);
     const entries = gpuTable(header, "mom_native_gpu_dpcpp").entries;

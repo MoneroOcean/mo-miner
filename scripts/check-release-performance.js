@@ -69,8 +69,8 @@ class RunFailure extends Error {
   }
 }
 
-/** @param {{algo: string, reference: Rate | undefined}} row
- * @returns {row is {algo: string, reference: Rate}} */
+/** @template {{reference: Rate | undefined}} T @param {T} row
+ * @returns {row is T & {reference: Rate}} */
 function hasReference(row) { return row.reference !== undefined; }
 
 /** @param {string} platform @param {string} algo @param {number} timeoutMs
@@ -488,15 +488,15 @@ function ensurePrivateEvidenceRoot(root) {
   if (process.platform !== "win32") { fs.chmodSync(root, 0o700); }
 }
 
-/** @param {string | undefined} root @param {ReleaseOptions} options @param {string} algo
+/** @param {string | undefined} root @param {ReleaseOptions} options @param {{algo: string, label: string}} row
  * @param {RunResult} result @param {string} combined @param {number} startedAt
  * @param {number} endedAt @param {number} warmupCount @param {number} sampleCount
  * @param {number} requiredRates @param {BenchmarkVerdict} verdict */
-function saveBenchmarkEvidence(root, options, algo, result, combined, startedAt, endedAt,
+function saveBenchmarkEvidence(root, options, { algo, label }, result, combined, startedAt, endedAt,
   warmupCount, sampleCount, requiredRates, verdict) {
   if (!root) { return; }
   ensurePrivateEvidenceRoot(root);
-  const safeAlgo = encodeURIComponent(algo).replace(/\./g, "%2E");
+  const safeAlgo = encodeURIComponent(label).replace(/\./g, "%2E");
   const base = path.join(root, safeAlgo);
   const rates = reportedRates(combined, algo);
   const cpuSamples = result.loopStats.map((sample) => ({
@@ -513,7 +513,7 @@ function saveBenchmarkEvidence(root, options, algo, result, combined, startedAt,
   }));
   writePrivateEvidence(`${base}.metadata.json`, `${JSON.stringify({
     schema: "release-performance-benchmark-v3",
-    algo,
+    algo: label,
     platform: options.platform,
     startedAt: new Date(startedAt).toISOString(),
     endedAt: new Date(endedAt).toISOString(),
@@ -566,7 +566,9 @@ async function main(options, onSummary = null) {
   const algoParams = JSON.parse(marker.slice("MOM_ALGORITHMS ".length));
   if (!isObject(algoParams)) { throw new Error("Release device discovery returned invalid MOM_ALGORITHMS"); }
 
-  const rows = readPerformanceFile(readme).map((row) => ({ algo: row.algo, reference: row.performance[platform] }))
+  // A variant row (`pearlhash` FP8) benchmarks its own job format of the same algorithm.
+  const rows = readPerformanceFile(readme).map((row) => ({ algo: row.algo, variant: row.variant,
+    label: row.variant ? `${row.algo} ${row.variant}` : row.algo, reference: row.performance[platform] }))
     .filter(hasReference)
     .filter((row) => !algoFilter || row.algo === algoFilter);
   if (!rows.length) { throw new Error(`README has no performance rows for ${platform}`); }
@@ -576,11 +578,11 @@ async function main(options, onSummary = null) {
   /** @type {Summary} */
   const summary = { tests: rows.length, passed: 0, skipped: 0 };
   if (onSummary) { onSummary(summary); }
-  for (const { algo, reference } of rows) {
+  for (const { algo, variant, label, reference } of rows) {
     const reported = algoParams[algo];
     if (typeof reported !== "string" || !/\bgpu\d+/i.test(reported)) {
-      failures.push(`${algo}: release discovery reported no GPU tuning`);
-      console.log(`  ✖ ${algo}: release discovery reported no GPU tuning`);
+      failures.push(`${label}: release discovery reported no GPU tuning`);
+      console.log(`  ✖ ${label}: release discovery reported no GPU tuning`);
       continue;
     }
     const selected = compilerPolicy.parseReportedAlgoParam(reported);
@@ -604,14 +606,14 @@ async function main(options, onSummary = null) {
     let computeFailure = null;
     const benchArgs = [ "bench", algo, "--job.dev", devOverride || selected.dev ];
     if (algo === "pearlhash") {
-      // Match the current network certificate without JSON quoting through cmd.exe.
-      benchArgs.push("--job.pearlhash_cert_version", "3");
+      // Select the row's certificate (FP8 is V4) without JSON quoting through cmd.exe.
+      benchArgs.push("--job.pearlhash_cert_version", variant === "FP8" ? "4" : "3");
     }
     if (selected.backend) { benchArgs.push("--job.backend", selected.backend); }
     const benchmarkStartedAt = Date.now();
     const commandTimeoutMs = benchmarkTimeout(platform, algo, timeoutMs, warmupCount);
     if (deploymentDebugEnabled()) {
-      console.log(`[perf] ${algo}: starting benchmark (deadline ${commandTimeoutMs} ms)`);
+      console.log(`[perf] ${label}: starting benchmark (deadline ${commandTimeoutMs} ms)`);
     }
     /** @type {RunResult} */
     let result;
@@ -640,7 +642,7 @@ async function main(options, onSummary = null) {
     } catch (error) {
       if (error instanceof RunFailure) {
         const failure = error.cause instanceof Error ? error.cause.message : error.message;
-        saveBenchmarkEvidence(evidenceRoot, options, algo, error.result, output(error.result),
+        saveBenchmarkEvidence(evidenceRoot, options, { algo, label }, error.result, output(error.result),
           benchmarkStartedAt, Date.now(), warmupCount, sampleCount, requiredRates, {
             selectedRate: null,
             minimumRate: minimum,
@@ -684,7 +686,7 @@ async function main(options, onSummary = null) {
     const performanceOk = sampleWindowComplete && !computeFailure && !result.fatalDeviceFailure &&
       Boolean(rate && rate.value >= minimum);
     const passed = processOk && performanceOk && !cpuFailure && !result.fatalDeviceFailure;
-    saveBenchmarkEvidence(evidenceRoot, options, algo, result, benchmarkOutput,
+    saveBenchmarkEvidence(evidenceRoot, options, { algo, label }, result, benchmarkOutput,
       benchmarkStartedAt, benchmarkEndedAt, warmupCount, sampleCount, requiredRates, {
         selectedRate: rate,
         minimumRate: minimum,
@@ -697,37 +699,37 @@ async function main(options, onSummary = null) {
           computeFailure || (sampleWindowComplete ? null : "Insufficient hashrate samples"),
       });
     if (result.fatalDeviceFailure) {
-      failures.push(`${algo}: fatal GPU device diagnostic: ${result.fatalDeviceFailure}\n` + benchmarkOutput.trim());
-      console.log(`  ✖ ${algo}: fatal GPU device diagnostic; stopping the matrix`);
+      failures.push(`${label}: fatal GPU device diagnostic: ${result.fatalDeviceFailure}\n` + benchmarkOutput.trim());
+      console.log(`  ✖ ${label}: fatal GPU device diagnostic; stopping the matrix`);
       break;
     }
     if (!processOk) {
-      failures.push(`${algo}: benchmark exited with ${result.signal || `code ${result.code}`}\n` +
-        output(result).trim() + (cpuFailure ? `\n${algo}: ${cpuFailure}` : ""));
-      console.log(`  ✖ ${algo}: benchmark process failed`);
+      failures.push(`${label}: benchmark exited with ${result.signal || `code ${result.code}`}\n` +
+        output(result).trim() + (cpuFailure ? `\n${label}: ${cpuFailure}` : ""));
+      console.log(`  ✖ ${label}: benchmark process failed`);
       continue;
     }
     if (!rate) {
-      failures.push(`${algo}: no hashrate was reported\n${output(result).trim()}` +
-        (cpuFailure ? `\n${algo}: ${cpuFailure}` : ""));
-      console.log(`  ✖ ${algo}: no hashrate was reported`);
+      failures.push(`${label}: no hashrate was reported\n${output(result).trim()}` +
+        (cpuFailure ? `\n${label}: ${cpuFailure}` : ""));
+      console.log(`  ✖ ${label}: no hashrate was reported`);
       continue;
     }
     const ratio = 100 * rate.value / reference.value;
     const ok = performanceOk && !cpuFailure;
-    console.log(`  ${ok ? "✔" : "✖"} ${algo}: ${rate.displayValue} ${rate.unit} ` +
+    console.log(`  ${ok ? "✔" : "✖"} ${label}: ${rate.displayValue} ${rate.unit} ` +
       `(${ratio.toFixed(1)}% of README, minimum ${((1 - margin) * 100).toFixed(0)}%)` +
       (cpuFailure ? `; ${cpuFailure}` : ""));
-    if (cpuFailure) { failures.push(`${algo}: ${cpuFailure}`); }
+    if (cpuFailure) { failures.push(`${label}: ${cpuFailure}`); }
     if (computeFailure) {
-      failures.push(`${algo}: ${computeFailure}\n${benchmarkOutput.trim()}`);
+      failures.push(`${label}: ${computeFailure}\n${benchmarkOutput.trim()}`);
     } else if (!sampleWindowComplete) {
-      failures.push(`${algo}: insufficient hashrate samples (need ${requiredRates})`);
+      failures.push(`${label}: insufficient hashrate samples (need ${requiredRates})`);
     } else if (!performanceOk) {
       // Retain the measured window in ordinary deployment failures, even without an evidence path.
       const samples = reportedRates(benchmarkOutput, algo).filter((sample) => sample.value > 0).slice(0, requiredRates)
         .map((sample) => `${sample.displayValue} ${sample.unit}`).join(", ");
-      failures.push(`${algo}: ${rate.value} H/s is below ${minimum} H/s; ` +
+      failures.push(`${label}: ${rate.value} H/s is below ${minimum} H/s; ` +
         `samples: [${samples}] (first ${warmupCount} warm-up)`);
     }
     if (ok) { summary.passed++; }

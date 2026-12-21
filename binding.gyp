@@ -514,11 +514,13 @@
               # per pass. Intel pearlhash keeps its full-speed ESIMD path, but ESIMD can't share a
               # -fsycl-targets with nvptx, so it is compiled spir64-only in the separate pearlhash/esimd.cpp
               # TU (the wrapper gives that file -fsycl-targets=spir64) and linked into the same binary;
-              # MOM_PEARLHASH_HAS_ESIMD tells pearlhash.cpp to call that external search_esimd.
-              "sources": [ "sycl/pearlhash/esimd.cpp" ],
+              # MOM_PEARLHASH_HAS_ESIMD tells pearlhash.cpp to call that external search_esimd. The PearlHash V4
+              # (FP8) search is likewise its own TU, pearlhash/v4-search.cpp, which the wrapper builds as a separate
+              # sm_120a image; MOM_PEARLHASH_HAS_V4 tells pearlhash.cpp to dispatch certificate 4 jobs to it.
+              "sources": [ "sycl/pearlhash/esimd.cpp", "sycl/pearlhash/v4-search.cpp" ],
               "cflags_cc!": [ "-std=gnu++20" ],
               "cflags+": [
-                "-std=c++20 -O3 -ffp-contract=off -fsycl -fsycl-embed-ir -DNDEBUG -DMOM_SYCL_HAS_CUDA -DMOM_PEARLHASH_HAS_ESIMD -DMOM_NEXAPOW_SYCL_NATIVE_FIELD -DMOM_OCTOPUS_HAS_SYCL_NATIVE"
+                "-std=c++20 -O3 -ffp-contract=off -fsycl -fsycl-embed-ir -DNDEBUG -DMOM_SYCL_HAS_CUDA -DMOM_PEARLHASH_HAS_ESIMD -DMOM_PEARLHASH_HAS_V4 -DMOM_NEXAPOW_SYCL_NATIVE_FIELD -DMOM_OCTOPUS_HAS_SYCL_NATIVE"
               ]
             } ],
             [ "mom_sycl_impl=='dpcpp-opencl'", {

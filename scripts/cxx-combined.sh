@@ -114,6 +114,37 @@ fi
 # absolute path); match any path component "sycl/" so they route to clang, not just a
 # leading "sycl/".
 if [ "$is_compile" = 1 ] && [[ "$src" == sycl/*.cpp || "$src" == */sycl/*.cpp ]]; then
+  # pearlhash/v4-search.cpp is the PearlHash V4 (FP8) search: a block-scaled MMA only sm_120a accepts. The old
+  # offload model links every nvptx translation unit into one sm_80 image, so this file gets its own device link
+  # (-fsycl-link) and only its host half plus that wrapped image reach the worker link, leaving every other image
+  # byte for byte. It needs a CUDA 12.8+ root (MOM_SM120A_CUDA_ROOT); without one it builds as an unsupported stub.
+  if [[ "$src" == *pearlhash/v4-search.cpp ]]; then
+    if [ -z "${MOM_SM120A_CUDA_ROOT:-}" ]; then
+      log "SYCL   -> clang   : $src (no sm_120a toolchain: V4 stub)"
+      mom_compile_sycl_dependencies "$TARGETS" "$script_dir/linux-build-state.js" "$CLANGXX" -fsycl-targets="$TARGETS" \
+        -DMOM_PEARLHASH_V4_NO_SEARCH "$@"
+      exit $?
+    fi
+    [ -x "$MOM_SM120A_CUDA_ROOT/bin/ptxas" ] || { echo "MOM_SM120A_CUDA_ROOT has no bin/ptxas" >&2; exit 2; }
+    out="" previous="" compile_args=()
+    for a in "$@"; do
+      if [ "$previous" = -o ]; then out=$a; compile_args+=("$out.bundle.o"); else compile_args+=("$a"); fi
+      previous=$a
+    done
+    [ -n "$out" ] || { echo "v4-search.cpp compile has no -o output" >&2; exit 2; }
+    sm120a=(-fsycl-targets=nvptx64-nvidia-cuda -Xsycl-target-backend=nvptx64-nvidia-cuda --cuda-gpu-arch=sm_120a
+      "--cuda-path=$MOM_SM120A_CUDA_ROOT")
+    log "SYCL   -> clang   : $src (sm_120a, own device link)"
+    rm -f -- "$out.bundle.o" "$out.image.o" "$out.host.o"
+    mom_compile_sycl_dependencies nvptx64-nvidia-cuda "$script_dir/linux-build-state.js" "$CLANGXX" "${sm120a[@]}" \
+      "${compile_args[@]}"
+    "$CLANGXX" -fsycl "${sm120a[@]}" -fsycl-link "$out.bundle.o" -o "$out.image.o"
+    "$DPCPP/bin/clang-offload-bundler" -unbundle -type=o -targets=host-x86_64-unknown-linux-gnu \
+      -input="$out.bundle.o" -output="$out.host.o"
+    ld -r "$out.host.o" "$out.image.o" -o "$out"
+    rm -f -- "$out.bundle.o" "$out.image.o" "$out.host.o"
+    exit 0
+  fi
   # pearlhash/esimd.cpp is the Intel ESIMD search, which can't share -fsycl-targets with nvptx, so build
   # it spir64-only; everything else gets the full spir64+nvptx target set.
   if [[ "$src" == *pearlhash/esimd.cpp ]]; then

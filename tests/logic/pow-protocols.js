@@ -735,3 +735,295 @@ describe("NiceHash nonce prefixes and saved progress", () => {
     assert.deepEqual(miner.sentMessages, []);
   });
 });
+
+describe("PearlHash certificate V4 jobs", () => {
+  const crypto = require("node:crypto");
+  /** @param {string} hex */
+  const sha256d = (hex) => crypto.createHash("sha256")
+    .update(crypto.createHash("sha256").update(Buffer.from(hex, "hex")).digest()).digest("hex");
+  // A 76-byte header whose prev_block (bytes 4..36, raw) links a parent-first chain of 108-byte ancestors.
+  /** @param {number} depth */
+  const chain = (depth) => {
+    /** @type {string[]} */
+    const ancestors = [];
+    let previous = "11".repeat(32);
+    for (let index = depth - 1; index >= 0; --index) {
+      const ancestor = "02000000" + previous + String(index + 1).padStart(2, "0").repeat(32) +
+        "00".repeat(8) + "66".repeat(32);
+      ancestors.unshift(ancestor);
+      previous = sha256d(ancestor);
+    }
+    return { header: "02000000" + previous + "33".repeat(32) + "00000000ffff7f20", ancestors };
+  };
+  const { header, ancestors } = chain(1);
+  // 0x1a33783e: mantissa 0x33783e, exponent 26 bytes.
+  const shareBitsTarget = (0x33783en << 184n).toString(16).padStart(64, "0");
+
+  const subscribed = { logged_in: true, use_subscribe: true };
+  /** @param {UnknownRecord[]} messages @param {Parameters<typeof withMockPool>[0]["pool"]} [poolOverrides] */
+  async function parse(messages, poolOverrides = subscribed) {
+    /** @type {PoolJob[]} */
+    const jobs = [];
+    const previousLogError = s.helper.log_err;
+    /** @type {string[]} */
+    const errors = [];
+    s.helper.log_err = (message) => errors.push(message);
+    try {
+      await withMockPool({ pool: { protocol: "pearlhash", ...poolOverrides }, opt: { job: { algo: "pearlhash" }}},
+        async ({ socket }) => {
+          pool.connect_pool_throttle(0, (job) => {
+            jobs.push(job);
+            return s.completeMiningJob(job);
+          });
+          s.sendLines(socket, ...messages);
+        });
+    } finally {
+      s.helper.log_err = previousLogError;
+    }
+    return { jobs, errors };
+  }
+  /** @param {UnknownRecord} params */
+  const notify = (params) => ({ method: "mining.notify", params: { job_id: "v4", header, height: 7, ...params }});
+  // The same job as a mining.notify push to a subscribed pool, or embedded in a login result.
+  /** @param {UnknownRecord} params @param {boolean} viaLogin
+   * @returns {[UnknownRecord[], Parameters<typeof withMockPool>[0]["pool"]]} */
+  const forms = (params, viaLogin) => viaLogin ? [[ login(params) ], { use_subscribe: false }] :
+    [[ notify(params) ], subscribed ];
+  /** @param {UnknownRecord} params */
+  const login = (params) => ({ id: 1, jsonrpc: "2.0", error: null, result: {
+    id: "worker", algo: "pearlhash", job: { algo: "pearlhash", job_id: "v4", header, height: 7, ...params },
+  }});
+
+  test("gateway-dialect jobs carry the parent and a compact-precision base target", async () => {
+    // 0x1d00ffff style: the 256-bit target keeps its top two bytes once compacted (sign bit).
+    const target = "00000000" + "ff".repeat(28);
+    const compacted = "00000000ffff" + "00".repeat(26);
+    const params = { cert_version: 4, ancestor_headers: ancestors, target, proof_encodings: [ "gzip" ]};
+    for (const viaLogin of [ false, true ]) {
+      const { jobs, errors } = await parse(...forms(params, viaLogin));
+      assert.deepEqual(errors, []);
+      assert.equal(jobs.length, 1);
+      const job = jobs[0];
+      assert.ok(job);
+      assert.equal(job.pearlhash_cert_version, 4);
+      assert.equal(job.blob, header + ancestors[0]);
+      assert.equal(job.pearlhash_base_target, compacted);
+      assert.equal(job.target, undefined);
+      assert.deepEqual(job.pearlhash_proof_encodings, [ "gzip" ]);
+      assert.equal(job.submit_mode, "pearlhash");
+    }
+  });
+
+  test("required_cert_version jobs take their base target from compact share bits", async () => {
+    const dialect = { required_cert_version: 4, ancestor_headers: ancestors, share_bits: "1a33783e",
+      network_bits: "207fffff" };
+    for (const viaLogin of [ false, true ]) {
+      const { jobs, errors } = await parse(...forms(dialect, viaLogin));
+      assert.deepEqual(errors, []);
+      const job = jobs[0];
+      assert.ok(job);
+      assert.equal(job.pearlhash_cert_version, 4);
+      assert.equal(job.blob, header + ancestors[0]);
+      assert.equal(job.pearlhash_base_target, shareBitsTarget);
+      assert.equal(job.pearlhash_network_bits, "207fffff");
+    }
+    // With a 256-bit target as well (and an agreeing cert_version), the harder of the two targets wins.
+    const easier = "00".repeat(5) + "ff".repeat(27);
+    const both = await parse([ notify({ ...dialect, cert_version: 4, target: easier }) ]);
+    assert.equal(both.jobs[0]?.pearlhash_base_target, shareBitsTarget);
+    const harder = "00".repeat(7) + "01" + "00".repeat(24);
+    const harderJob = await parse([ notify({ ...dialect, target: harder }) ]);
+    assert.equal(harderJob.jobs[0]?.pearlhash_base_target, harder);
+  });
+
+  test("V4 jobs accept linked chains of up to four ancestors", async () => {
+    const deep = chain(4);
+    const { jobs } = await parse([
+      { method: "mining.notify", params: {
+        job_id: "deep", header: deep.header, cert_version: 4, ancestor_headers: deep.ancestors, target: "01" },
+      },
+    ]);
+    assert.equal(jobs[0]?.blob, deep.header + deep.ancestors[0]);
+  });
+
+  test("V4 jobs reject a broken chain, wrong ancestor sizes and counts, and bad targets", async () => {
+    const deep = chain(5);
+    const broken = chain(2);
+    const unlinked = [ ...broken.ancestors ];
+    unlinked[1] = "02000000" + "11".repeat(32) + "77".repeat(72);
+    const v4 = { cert_version: 4, ancestor_headers: ancestors, target: "01" };
+    /** @type {Array<[string, UnknownRecord, RegExp]>} */
+    const cases = [
+      [ "no ancestors", { cert_version: 4, target: "01" }, /no ancestor headers/ ],
+      [ "empty ancestors", { ...v4, ancestor_headers: []}, /no ancestor headers/ ],
+      [ "wrong parent", { ...v4, ancestor_headers: [ chain(1).ancestors[0]?.replace(/66$/, "67") ]}, /linked/ ],
+      [ "wrong grandparent", { ...v4, header: broken.header, ancestor_headers: unlinked }, /linked/ ],
+      [ "107-byte ancestor", { ...v4, ancestor_headers: [ ancestors[0]?.slice(2) ]}, /ancestor header/ ],
+      [ "109-byte ancestor", { ...v4, ancestor_headers: [ ancestors[0] + "00" ]}, /ancestor header/ ],
+      [ "five ancestors", { ...v4, header: deep.header, ancestor_headers: deep.ancestors }, /ancestor headers/ ],
+      [ "ancestors not a list", { ...v4, ancestor_headers: ancestors[0] }, /ancestor headers/ ],
+      [ "V3 with ancestors", { cert_version: 3, ancestor_headers: ancestors, target: "01" }, /V3 job carries/ ],
+      [ "cert 5", { ...v4, cert_version: 5 }, /Unsupported PearlHash certificate version/ ],
+      [ "required cert 5", { required_cert_version: 5, ancestor_headers: ancestors, share_bits: "1a33783e" },
+        /Unsupported PearlHash certificate version/ ],
+      [ "disagreeing versions", { ...v4, required_cert_version: 3 }, /versions disagree/ ],
+      [ "no share target", { cert_version: 4, ancestor_headers: ancestors, difficulty: 1 }, /no share target/ ],
+      [ "integer share bits", { ...v4, share_bits: 0x1a33783e }, /compact target/ ],
+      [ "short share bits", { ...v4, share_bits: "33783e" }, /compact target/ ],
+      [ "negative share bits", { ...v4, share_bits: "1a83783e" }, /compact target/ ],
+      [ "zero share bits", { ...v4, share_bits: "1a000000" }, /compact target/ ],
+      [ "overflowing share bits", { ...v4, share_bits: "2300ffff" }, /compact target/ ],
+      [ "bad network bits", { ...v4, network_bits: "207fffffff" }, /compact target/ ],
+      [ "zero target", { ...v4, target: "00" }, /Invalid PearlHash target/ ],
+    ];
+    for (const [ name, params, error ] of cases) {
+      const { jobs, errors } = await parse([ notify(params) ]);
+      assert.deepEqual(jobs, [], name);
+      assert.match(errors.join("\n"), error, name);
+    }
+  });
+
+  test("V4 jobs reach the worker with the parent input, the fixed FP8 shape and a 16x16xk target", async () => {
+    const { jobs } = await parse([ notify({ cert_version: 4, ancestor_headers: ancestors, target: "01" }) ]);
+    const poolJob = jobs[0];
+    assert.ok(poolJob);
+    // V3 device tuning (m, k, rank) never reaches a V4 job.
+    const miner = await loadMinerWithStubs({
+      env: { MOM_GPU_BACKEND: "nvidia", MOM_NVIDIA_COMPUTE_CAPABILITY: "12.0" },
+      algoParams: { pearlhash: "gpu1*[m=256;k=4096;rank=256]" },
+      argv: [ "node", "mom.js", "mine", "pool.example:1", "user", "--job.dev", "gpu1*[m=256;k=4096;rank=256]",
+        "--bench_algo_params", "0" ],
+    });
+    const job = miner.getSetJob()({ ...poolJob, submit_mode: "pearlhash" });
+    assert.equal(job.blob_hex, header + ancestors[0]);
+    assert.equal(job.blob_hex.length, 184 * 2);
+    assert.equal(job.pearlhash_cert_version, 4);
+    assert.deepEqual([ job.intensity, job.pearlhash_n, job.pearlhash_k, job.pearlhash_rank ], [ 4096, 589824, 6144, 32 ]);
+    assert.equal(job.target, (1n * 16n * 16n * 6144n).toString(16).padStart(64, "0"));
+    const gpuTuning = require("../../gpu-tuning");
+    const tuned = gpuTuning.applyNativeJobTuning(
+      { ...job }, gpuTuning.parseDeviceEntry("gpu1*[m=256;k=4096;rank=256]", "pearlhash"), "pearlhash");
+    assert.deepEqual([ tuned.intensity, tuned.pearlhash_n, tuned.pearlhash_k, tuned.pearlhash_rank, tuned.target ],
+      [ 4096, 589824, 6144, 32, job.target ]);
+    // A later V3 job returns to the V3 shape.
+    const v3 = miner.getSetJob()({ algo: "pearlhash", blob: header, job_id: "v3", pearlhash_base_target: "1" });
+    assert.equal(v3.pearlhash_cert_version, 3);
+    assert.equal(v3.pearlhash_rank, 256);
+    assert.equal(v3.pearlhash_k, 4096);
+    // A V4 job whose input lacks the parent never reaches the workers.
+    assert.throws(() => miner.getSetJob()({ ...poolJob, blob: header }), /Invalid pearlhash job blob/);
+  });
+
+  test("V4 targets scale by 16x16xk and V4 shares count 16x16xk MACs per tile", () => {
+    assert.equal(s.helper.pearlhashTarget("1", 1024, 32, 4), "0".repeat(59) + "40000");
+    assert.equal(s.helper.pearlhashTarget("3", 65536, 32, 4), (3n << 24n).toString(16).padStart(64, "0"));
+    assert.equal(s.helper.pearlhashTarget("f".repeat(64), 1024, 32, 4), "f".repeat(64));
+    const target = s.helper.pearlhashTarget("1", 1024, 32, 4);
+    assert.equal(s.helper.pearlhashTargetWork(target, 1024, 32, 4), s.helper.target256ToWork(target) * 262144n);
+    for (const [ k, rank ] of /** @type {Array<[number, number]>} */ ([[ 1024, 128 ], [ 1536, 32 ], [ 512, 32 ],
+      [ 131072, 32 ]])) {
+      assert.throws(() => s.helper.pearlhashTarget("1", k, rank, 4), /for V4/);
+    }
+    // V3 is unchanged.
+    assert.equal(s.helper.pearlhashTarget("1", 2048, 128, 3), "0".repeat(59) + "80000");
+  });
+
+  test("compact targets decode and round 256-bit targets down like nBits", () => {
+    const hash = require("../../helper/hash");
+    assert.equal(hash.compactToTarget256("207fffff"), 0x7fffffn << 232n);
+    assert.equal(hash.compactToTarget256("0x1a33783e"), 0x33783en << 184n);
+    assert.equal(hash.compactToTarget256("03123456"), 0x123456n);
+    assert.equal(hash.compactToTarget256("02123456"), 0x1234n);
+    for (const bits of [ "1a83783e", "1a000000", "01003456", "2300ffff", "1a33783", 0x1a33783e ]) {
+      assert.throws(() => hash.compactToTarget256(bits), /compact target/, String(bits));
+    }
+    assert.equal(hash.target256CompactFloor(0x123456789an), 0x1234560000n);
+    assert.equal(hash.target256CompactFloor(0x800001n), 0x800000n);
+    assert.equal(hash.target256CompactFloor(0x7fffffn), 0x7fffffn);
+    assert.equal(hash.target256CompactFloor(0xffn), 0xffn);
+    assert.equal(hash.target256CompactFloor((1n << 256n) - 1n), 0xffffn << 240n);
+  });
+
+  test("worker commands admit V4 jobs only with the 184-byte input and a V4 shape", () => {
+    /** @type {NativeJob} */
+    const v4 = {
+      algo: "pearlhash", dev: "cpu", blob_hex: header + ancestors[0], intensity: 2048,
+      pearlhash_n: 589824, pearlhash_k: 6144, pearlhash_rank: 32, pearlhash_cert_version: 4,
+    };
+    /** @param {NativeJob} job @param {boolean} accepted */
+    const check = (job, accepted) => {
+      if (accepted) {
+        assert.doesNotThrow(() => s.helper.messageWorkers({ type: "bench", job }));
+      } else {
+        assert.throws(() => s.helper.messageWorkers({ type: "bench", job }), /Invalid worker command/);
+      }
+    };
+    check(v4, true);
+    check({ ...v4, intensity: 256, pearlhash_n: 192, pearlhash_k: 65536 }, true);
+    check({ ...v4, intensity: 128, pearlhash_n: 192 }, false); // V4 blocks are 256 x 192
+    check({ ...v4, intensity: 256, pearlhash_n: 128 }, false);
+    check({ ...v4, blob_hex: header }, false);
+    check({ ...v4, blob_hex: header + ancestors[0] + "00" }, false);
+    check({ ...v4, blob_hex: header + ancestors[0]?.slice(2) }, false);
+    check({ ...v4, pearlhash_rank: 256 }, false);
+    check({ ...v4, pearlhash_k: 1536 }, false);
+    check({ ...v4, intensity: 2304 + 128 }, false);
+    check({ ...v4, pearlhash_n: 8 }, false);
+    /** @type {NativeJob} */
+    const noShape = { ...v4 };
+    delete noShape.pearlhash_n;
+    delete noShape.pearlhash_k;
+    delete noShape.pearlhash_rank;
+    check(noShape, false);
+    check({ ...v4, pearlhash_cert_version: /** @type {4} */ (/** @type {unknown} */ (5)) }, false);
+  });
+
+  test("a device without an FP8 route idles on V4 jobs without restarts and resumes on V3", async () => {
+    const miner = await loadMinerWithStubs();
+    const setJob = miner.getSetJob();
+    const v4Job = { algo: "pearlhash", blob: header + ancestors[0], job_id: "v4", pearlhash_cert_version: 4,
+      pearlhash_base_target: "1" };
+    const live = setJob(v4Job);
+    miner.global.opt.pools[0].last_job = { ...v4Job, job_token: live.job_token };
+    const unsupported = { type: "error", thread_id: 0, value: {
+      message: "Compute function exception: PearlHash V4 unsupported: no bit-exact FP8 route on this device",
+      device_failed: true,
+    }};
+    const recreated = miner.recreatedThreadCount();
+    miner.messageHandler(unsupported);
+    miner.messageHandler(unsupported);
+    setJob({ ...v4Job, job_id: "v4b" });
+    miner.messageHandler(unsupported);
+    const lines = miner.loggedErrors.filter((line) => line.includes("no bit-exact FP8 route"));
+    assert.equal(lines.length, 1);
+    assert.match(lines[0] || "", /^PearlHash V4 job: compute worker 0 has no bit-exact FP8 route/);
+    assert.equal(miner.timers.some(({ delay }) => delay === 5000), false);
+    assert.equal(miner.recreatedThreadCount(), recreated);
+    assert.deepEqual(miner.exitCodes, []);
+
+    // The next V3 job hashes again; a later V4 job reports the device once more.
+    setJob({ algo: "pearlhash", blob: header, job_id: "v3", pearlhash_base_target: "1" });
+    miner.messageHandler(unsupported);
+    assert.equal(miner.loggedErrors.filter((line) => line.includes("no bit-exact FP8 route")).length, 1);
+    miner.messageHandler({ type: "hashrate", thread_id: 0, value: { hashrate: "100" }});
+    setJob({ ...v4Job, job_id: "v4c" });
+    miner.messageHandler(unsupported);
+    assert.equal(miner.loggedErrors.filter((line) => line.includes("no bit-exact FP8 route")).length, 2);
+    assert.equal(miner.timers.some(({ delay }) => delay === 5000), false);
+  });
+
+  test("V4 benchmarks append a zero parent to a bare header", async () => {
+    const miner = await loadMinerWithStubs({
+      argv: [ "node", "mom.js", "bench", "pearlhash", "--job.dev", "gpu1*[m=256;k=4096;rank=256]",
+        "--job.pearlhash_cert_version", "4" ],
+      env: { MOM_GPU_BACKEND: "nvidia", MOM_NVIDIA_COMPUTE_CAPABILITY: "12.0", MOM_SKIP_MSR: "1" },
+    });
+    const job = miner.sentMessages.find((item) => item.type === "bench")?.job;
+    assert.ok(job);
+    assert.equal(job.pearlhash_cert_version, 4);
+    assert.equal(job.blob_hex?.length, 184 * 2);
+    assert.ok(job.blob_hex?.endsWith("00".repeat(108)));
+    assert.deepEqual([ job["intensity"], job["pearlhash_n"], job.pearlhash_k, job.pearlhash_rank ],
+      [ 4096, 589824, 6144, 32 ]);
+  });
+});

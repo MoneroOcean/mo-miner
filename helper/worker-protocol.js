@@ -8,6 +8,8 @@ const MAX_PEARL_PROOF_BASE64 = Math.ceil(MAX_PEARL_PROOF_BYTES / 3) * 4;
 const MAX_PROOF_EVENT_OVERHEAD = 64 * 1024;
 const MAX_WORKER_ID_CHARS = 4096;
 const MAX_JOB_TOKEN_CHARS = 256;
+// A certificate-V4 PearlHash input is the 76-byte header followed by the 108-byte parent header that keys its B side.
+const PEARLHASH_V4_INPUT_BYTES = 76 + 108;
 
 // Opaque string fields that pool jobs and native worker jobs both carry.
 const sharedJobStringFields = Object.freeze([
@@ -31,7 +33,8 @@ function hasValidJobNumbers(job) {
   }
   const difficulty = job["difficulty"];
   const certVersion = job["pearlhash_cert_version"];
-  return (difficulty === undefined || isPositiveNumber(difficulty)) && (certVersion === undefined || certVersion === 3);
+  return (difficulty === undefined || isPositiveNumber(difficulty)) &&
+    (certVersion === undefined || certVersion === 3 || certVersion === 4);
 }
 
 // Pool, worker, and native job identifiers are opaque strings or safe integers.
@@ -67,6 +70,6 @@ function isJobNonce(value) { return isNonceHex(value) || isSafeIntegerAtLeast(va
 
 module.exports = {
   MAX_PEARL_PROOF_BYTES, MAX_PEARL_PROOF_BASE64, MAX_PROOF_EVENT_OVERHEAD, MAX_WORKER_ID_CHARS,
-  sharedJobStringFields, hasValidJobNumbers, isIdentifier, isJobId, isJobToken, isNonceHex, isJobNonce,
-  isTargetHex,
+  PEARLHASH_V4_INPUT_BYTES, sharedJobStringFields, hasValidJobNumbers, isIdentifier, isJobId, isJobToken, isNonceHex,
+  isJobNonce, isTargetHex,
 };
