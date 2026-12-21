@@ -100,10 +100,11 @@ if ($PortableOpencl) {
 $H = @("-std=c++20","-O3","-DNDEBUG","-D_CRT_SECURE_NO_WARNINGS","-DMOM_SYCL_BUILD","-DNOMINMAX","-DWIN32_LEAN_AND_MEAN",$inc)
 $targetList = @("spir64")
 $cudaPtxArgs = @()
+$withV4 = $false
 if ($withCuda) {
   $targetList += $CudaArch
   # Keep the embedded PTX ISA in step with the Linux and release builds: read dpcppCudaPtxFlags from
-  # native-gpu-build.js. Only the nvptx compile and the link take them; the spir64-only ESIMD TU does not.
+  # native-gpu-build.js. The pin applies only to the main CUDA compiles and DLL link.
   $global:LASTEXITCODE = $null
   $cudaPtxArgs = @(& node -e 'for (const flag of require(process.argv[1]).dpcppCudaPtxFlags) console.log(flag)' `
     (Join-Path $RepoRoot 'scripts\native-gpu-build.js'))
@@ -111,6 +112,13 @@ if ($withCuda) {
   $F += @("-DMOM_SYCL_HAS_CUDA",
           "-DMOM_OCTOPUS_HAS_SYCL_NATIVE",
           "-DMOM_NEXAPOW_SYCL_NATIVE_FIELD", "-I$env:CUDA_PATH\include")
+
+  # Assert-MomCudaCompilerSdk checks file presence. Older SDKs can still build the normal CUDA worker.
+  $cudaHeader = Join-Path $CudaPath 'include\cuda.h'
+  $cudaVersion = @(Select-String -LiteralPath $cudaHeader -CaseSensitive -Pattern '^\s*#\s*define\s+CUDA_VERSION\s+([0-9]+)\s*$')
+  if ($cudaVersion.Count -ne 1) { throw "Cannot determine CUDA_VERSION from $cudaHeader." }
+  $withV4 = [int]$cudaVersion[0].Matches[0].Groups[1].Value -ge 12080
+  if (-not $withV4) { Write-Warning 'PearlHash V4 disabled: sm_120a requires CUDA 12.8 or newer.' }
 }
 $targets = $targetList -join ','
 
@@ -201,9 +209,19 @@ $compileTasks = @()
 foreach ($entry in $main.GetEnumerator()) {
   $s = $entry.Key
   $o = Join-Path $obj "$s.obj"
+  $sourceArgs = @()
+  if ($withV4 -and $s -eq 'pearlhash') { $sourceArgs += '-DMOM_PEARLHASH_HAS_V4' }
   $compileTasks += New-ClangTask $clang (@("-fsycl","-fsycl-targets=$targets") + $cudaPtxArgs +
-    $F + @("-c",$entry.Value,"-o",$o)) "$targets $s"
+    $F + $sourceArgs + @("-c",$entry.Value,"-o",$o)) "$targets $s"
   $objs += $o
+}
+# Like cxx-combined.sh, isolate the block-scaled MMA from the sm_80 device link and its PTX 8.5 pin.
+if ($withV4) {
+  $v4Args = @('-fsycl', '-fsycl-targets=nvptx64-nvidia-cuda', '-Xsycl-target-backend=nvptx64-nvidia-cuda',
+              '--cuda-gpu-arch=sm_120a', "--cuda-path=$CudaPath")
+  $v4Bundle = Join-Path $obj 'pearlhash_v4.bundle.obj'
+  $compileTasks += New-ClangTask $clang ($v4Args + $F +
+    @('-c','sycl\pearlhash\v4-search.cpp','-o',$v4Bundle)) 'sm_120a pearlhash_v4'
 }
 # PearlHash ESIMD TU -> spir64 only (ESIMD can't share -fsycl-targets with nvptx; dispatched at runtime).
 if (-not $PortableOpencl) {
@@ -229,6 +247,18 @@ if (@($compileTasks | Where-Object { -not $_.Skip }).Count -gt 0) {
 }
 Invoke-ClangTasks $compileTasks $buildJobs
 
+if ($withV4) {
+  # Only the original host code and the separately wrapped image enter the DLL link.
+  $v4Image = Join-Path $obj 'pearlhash_v4.image.obj'
+  $v4Host = Join-Path $obj 'pearlhash_v4.host.obj'
+  $bundler = Join-Path $ToolchainDir 'bin\clang-offload-bundler.exe'
+  $v4LinkArgs = $v4Args + @('-O3','-ffp-contract=off','-fsycl-link',$v4Bundle,'-o',$v4Image)
+  Invoke-MomIncrementalLink $clang $v4LinkArgs @($v4Bundle) $v4Image "$v4Image.json" $buildContext
+  Invoke-MomIncrementalLink $bundler @('-unbundle','-type=o','-targets=host-x86_64-pc-windows-msvc',
+    "-input=$v4Bundle","-output=$v4Host") @($v4Bundle) $v4Host "$v4Host.json" $buildContext
+  $objs += $v4Host, $v4Image
+}
+
 # Link the unified sycl.dll.
 Write-Host "  [link] $out"
 $linkArgs = @("-fsycl", "-fsycl-targets=$targets") + $cudaPtxArgs + $portableSpirvArgs
@@ -237,8 +267,9 @@ if ($PortableOpencl) {
                  "-fno-sycl-instrument-device-code")
 }
 Invoke-MomIncrementalLink $clang ($linkArgs + @('-shared') + $objs + @('-o', $out)) $objs $out (Join-Path $obj 'link.json') $buildContext
-Remove-MomObsoleteCompileOutputs $obj $objs
+Remove-MomObsoleteCompileOutputs $obj ($objs + $compileTasks.Object)
 if (-not (Test-Path $out)) { throw "sycl.dll was not produced at $out." }
 if ($dll.PublishSeparate) { Copy-Item -LiteralPath $out -Destination $publishedOutput -Force }
 $profile = if ($PortableOpencl) { 'portable OpenCL/Level Zero' } else { $targets }
+if ($withV4) { $profile += ' + PearlHash V4 sm_120a' }
 Write-Host ("Built unified sycl.dll ({0:N1} MB, $profile)" -f ((Get-Item $out).Length/1MB))

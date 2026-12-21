@@ -97,7 +97,7 @@ means the reference was measured on that OS only. `-` means not measured, and `U
 |                         | 9060 XT | 72.41 TH/s (99%)    | 72.45 TH/s (100%)   | SRBMiner                       |
 | `pearlhash` FP8 / PRL   | B580    | -                   | -                   | no bit-exact FP8 route         |
 |                         | A770    | -                   | -                   | no bit-exact FP8 route         |
-|                         | 5060 Ti | 90.85 TH/s (100%)   | -                   | Cyberminer                     |
+|                         | 5060 Ti | 90.85 TH/s (100%)   | 89.88 TH/s (99%)    | Cyberminer (Linux)             |
 |                         | 9060 XT | -                   | -                   | no bit-exact FP8 route         |
 | `hoohash` / HTN         | B580    | 11.13 MH/s (24%)    | 10.48 MH/s (23%)    | compute bound (Linux)          |
 |                         | A770    | 7.01 MH/s           | -                   | pending                        |

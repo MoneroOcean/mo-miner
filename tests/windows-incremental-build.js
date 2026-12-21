@@ -581,14 +581,12 @@ $rejected = $false
 try { Complete-MomCompileTask $task } catch { $rejected = $true }
 Assert-Fixture $rejected 'midbuild source change admitted'
 Assert-Fixture (-not (Test-Path "$object.json")) 'midbuild failure receipt published'
-foreach ($targets in @('spir64', 'spir64,nvidia_gpu_sm_80')) {
+foreach ($targets in @('spir64', 'spir64,nvidia_gpu_sm_80', 'nvptx64-nvidia-cuda')) {
   $flags = @('-fsycl', "-fsycl-targets=$targets", '-c', $source, '-o', $object)
   $task = New-MomCompileTask 'Invoke-FixtureCompiler' $flags $source $object 'device fixture' 'device graph'
   Assert-Fixture ($task.DepFiles.Count -eq (1 + ($targets -split ',').Count)) 'wrong number of frontend dependency files'
-  Assert-Fixture ('-Xsycl-target-frontend=spir64' -in $task.Args) 'missing SPIR frontend dependency flag'
-  if ($targets.Contains('nvidia_gpu_')) {
-    Assert-Fixture ('-Xsycl-target-frontend=nvptx64-nvidia-cuda' -in $task.Args) 'CUDA architecture was not normalized to frontend triple'
-  }
+  Assert-Fixture (('-Xsycl-target-frontend=spir64' -in $task.Args) -eq $targets.Contains('spir64')) 'wrong SPIR frontend dependency flag'
+  Assert-Fixture (('-Xsycl-target-frontend=nvptx64-nvidia-cuda' -in $task.Args) -eq ($targets -ne 'spir64')) 'wrong CUDA frontend dependency flag'
   $compilerArgs = $task.Args
   & $task.Exe @compilerArgs
   Complete-MomCompileTask $task
@@ -633,10 +631,10 @@ $libTime = (Get-Item $libdevice).LastWriteTimeUtc
 Set-Content $libdevice 'bitcode version two'
 (Get-Item $libdevice).LastWriteTimeUtc = $libTime
 Assert-Fixture ((Initialize-MomIncrementalBuild $cache @(__HELPER__) @($sdk)) -ne $next) 'restored-timestamp libdevice change admitted'
-$sdkBin = Join-Path $sdk 'bin'
-New-Item -ItemType Directory $sdkBin | Out-Null
-foreach ($name in @('ptxas.exe', 'nvlink.exe', 'sycl-post-link.exe', 'llvm-spirv.exe', 'clang-offload-wrapper.exe', 'clang-offload-bundler.exe')) {
-  $auxiliary = Join-Path $sdkBin $name
+New-Item -ItemType Directory (Join-Path $sdk 'bin') | Out-Null
+foreach ($name in @('include\cuda.h', 'bin\ptxas.exe', 'bin\nvlink.exe', 'bin\fatbinary.exe', 'bin\llvm-objcopy.exe',
+    'bin\sycl-post-link.exe', 'bin\llvm-spirv.exe', 'bin\clang-offload-wrapper.exe', 'bin\clang-offload-bundler.exe')) {
+  $auxiliary = Join-Path $sdk $name
   Set-Content $auxiliary 'helper one'
   $context = Initialize-MomIncrementalBuild $cache @(__HELPER__) @($sdk)
   Assert-Fixture (@($script:MomBuildSnapshot | Where-Object { $_.Path -eq $auxiliary }).Count -eq 1) 'auxiliary missing or duplicated in snapshot'

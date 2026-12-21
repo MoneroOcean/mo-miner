@@ -2190,6 +2190,47 @@ int main() {
   });
 
   test.describe("Incremental builds, hardware capabilities, and portable GPU kernels", { concurrency: false }, () => {
+    test("Windows DPC++ keeps PearlHash V4 out of the ordinary CUDA device link", () => {
+      const { dpcppSm120aArgs, dpcppCudaPtxFlags } = require("../scripts/native-gpu-build");
+      const worker = fs.readFileSync(path.join(__dirname, "../scripts/build-sycl-cuda-win.ps1"), "utf8");
+      assert.equal(policy.selection("pearlhash", "nvidia", "win32", 120).key, "dpcpp");
+      assert.match(worker, /\$withV4 = \$false\s+if \(\$withCuda\) \{[\s\S]*\$withV4 = .* -ge 12080/);
+      const main = extractBetween(worker, "foreach ($entry in $main.GetEnumerator())", "if ($withV4) {");
+      assert.ok(main.includes("if ($withV4 -and $s -eq 'pearlhash') { $sourceArgs += '-DMOM_PEARLHASH_HAS_V4' }"));
+      assert.ok(main.includes("$F + $sourceArgs +"));
+      assert.equal(worker.match(/-DMOM_PEARLHASH_HAS_V4/g)?.length, 1);
+      const compile = extractBetween(worker, "if ($withV4) {", "# PearlHash ESIMD");
+      const flags = extractBetween(compile, "$v4Args = @(", ")");
+      assert.deepEqual(Array.from(flags.matchAll(/['"]([^'"]+)['"]/g), m => m[1]),
+        dpcppSm120aArgs([ "-fsycl", "-fsycl-targets=spir64,nvidia_gpu_sm_80", ...dpcppCudaPtxFlags, "--cuda-path=$CudaPath" ]));
+      assert.match(compile, /New-ClangTask \$clang \(\$v4Args \+ \$F \+\s+@\('-c','sycl\\pearlhash\\v4-search\.cpp','-o',\$v4Bundle\)/);
+      const link = extractBetween(worker, "Invoke-ClangTasks $compileTasks $buildJobs", "# Link the unified");
+      assert.doesNotMatch(compile + link, /\$cudaPtxArgs|\+ptx85/);
+      assert.match(link, /if \(\$withV4\) \{[\s\S]*\$v4LinkArgs = \$v4Args \+ .*'-fsycl-link',\$v4Bundle,'-o',\$v4Image/);
+      assert.match(link, /Invoke-MomIncrementalLink \$clang \$v4LinkArgs @\(\$v4Bundle\) \$v4Image/);
+      assert.match(link, /Invoke-MomIncrementalLink \$bundler .*'-unbundle'.*'-targets=host-x86_64-pc-windows-msvc'/);
+      assert.match(link, /"-input=\$v4Bundle","-output=\$v4Host"\) @\(\$v4Bundle\) \$v4Host/);
+      assert.ok(link.includes("$objs += $v4Host, $v4Image"));
+      assert.doesNotMatch(worker, /\$objs \+= .*?\$v4Bundle|nvidia_gpu_sm_120a/);
+      assert.ok(worker.includes("Remove-MomObsoleteCompileOutputs $obj ($objs + $compileTasks.Object)"));
+    });
+
+    test("Windows DPC++ gates PearlHash V4 on the selected CUDA header", { skip: process.platform !== "win32" }, t => {
+      const worker = fs.readFileSync(path.join(__dirname, "../scripts/build-sycl-cuda-win.ps1"), "utf8");
+      const gate = extractBetween(worker, "$cudaHeader = Join-Path", "if (-not $withV4)");
+      const sdk = tempDir(t, "mom cuda sdk ");
+      fs.mkdirSync(path.join(sdk, "include"));
+      const script = path.join(sdk, "gate.ps1");
+      fs.writeFileSync(script, "$ErrorActionPreference = 'Stop'\n$CudaPath = $PSScriptRoot\n" + gate + "\nWrite-Output $withV4\n");
+      for (const version of [ 12060, 12080, 12090, 13000, 0 ]) {
+        fs.writeFileSync(path.join(sdk, "include/cuda.h"), version ? "#define CUDA_VERSION " + version + "\r\n" : "");
+        const result = spawnSync("powershell.exe", [ "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script ],
+          { encoding: "utf8", timeout: 10000, windowsHide: true });
+        assert.equal(result.status, version ? 0 : 1, result.stdout + result.stderr);
+        if (version) { assert.equal(result.stdout.trim(), version >= 12080 ? "True" : "False"); }
+      }
+    });
+
     test("Linux AdaptiveCpp rejects a symlinked build root before cleanup", {
       skip: process.platform === "win32",
     }, () => {

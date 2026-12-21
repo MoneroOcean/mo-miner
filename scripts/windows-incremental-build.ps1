@@ -129,6 +129,7 @@ function Initialize-MomIncrementalBuild([string]$CacheDir, [string[]]$Tools, [st
       }
     }
     foreach ($relative in @('bin\clang++.exe', 'bin\lld-link.exe', 'bin\ptxas.exe', 'bin\nvlink.exe',
+        'include\cuda.h', 'bin\fatbinary.exe', 'bin\llvm-objcopy.exe',
         'bin\sycl-post-link.exe', 'bin\llvm-spirv.exe', 'bin\clang-offload-wrapper.exe', 'bin\clang-offload-bundler.exe',
         'lib\sycl.lib', 'lib\amdhip64.lib', 'lib\x64\nvrtc.lib', 'lib\x64\cuda.lib')) {
       $leaf = Join-Path $_ $relative
