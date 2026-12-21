@@ -1,20 +1,14 @@
 "use strict";
 
-const test = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs"), path = require("node:path"), os = require("node:os"),
-  { createHash } = require("node:crypto");
-const { exportLocalWindowsSupport, exportOrAdmitLocalWindowsSupport } = require("../scripts/build-local-native-windows-support-export"), { fileHash, sourceInputs } = require("../scripts/build-source-inputs");
+const test = require("node:test"), assert = require("node:assert/strict"),
+  fs = require("node:fs"), path = require("node:path");
+const { repo, write, writeFiles, save } = require("./common/local-native-windows"),
+  { plainTempDir } = require("./common/temp-dir");
+const { exportLocalWindowsSupport, exportOrAdmitLocalWindowsSupport } =
+    require("../scripts/build-local-native-windows-support-export"),
+  { fileHash, sourceInputs, sha256Text: sha } = require("../scripts/build-source-inputs");
 const { ioPins, ioRecipeFiles } = require("../scripts/build-native-io"), { opensslPin, opensslBuildRecipe } = require("../scripts/build-native-openssl"),
   { hermesPins, hermesRecipeFiles } = require("../scripts/build-native-hermes"), { ioSourceRecipe, sourceRecipe, ioArchiveUrls, buildArchiveUrls } = require("../scripts/fetch-native-sdk-sources");
-const repo = path.resolve(__dirname, "..");
-/** @param {string} text */
-const sha = text => createHash("sha256").update(text).digest("hex");
-
-/** @param {string} file @param {string} text */
-function write(file, text) {
-  fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); return file;
-}
-/** @param {string} file @param {any} value */
-function save(file, value) { return write(file, JSON.stringify(value, null, 2) + "\n"); }
 
 /** @param {string} root */
 function treeState(root) {
@@ -30,9 +24,9 @@ function treeState(root) {
   visit(root); return rows.sort(([ a ], [ b ]) => a.localeCompare(b));
 }
 
-/** @param {{after:(fn:()=>void)=>void}} t */
+/** @param {import("node:test").TestContext} t */
 function fixture(t) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "mom-local-win-export-")), producer = path.join(base, "producer"),
+  const base = plainTempDir(t, "mom-local-win-export-"), producer = path.join(base, "producer"),
     ioRoot = path.join(producer, "io-sdk"), sslRoot = path.join(producer, "openssl-sdk"), hermesRoot = path.join(producer, "hermes-sdk"),
     sourceRoot = path.join(producer, "hermes-bare"), sourceFiles = { LICENSE: "Hermes root license\n", "include/hermes.h": "hermes header\n",
       "API/jsi.h": "Hermes API\n", "public/hermes.h": "public header\n", "lib/internal.h": "unselected source\n" };
@@ -40,84 +34,103 @@ function fixture(t) {
   const archives = { libuv: "C:\\native-fetch\\libuv-v1.51.0.tar.gz", zlib: "C:\\native-fetch\\zlib-1.3.1.tar.gz",
       openssl: "C:\\native-fetch\\openssl-3.5.9.tar.gz" },
     toolPaths = { cmake: "C:\\Tools\\cmake.exe", cc: "C:\\Tools\\icx-cl.exe", ninja: "C:\\Tools\\ninja.exe" },
-    ioArtifactFiles = { "include/uv.h": "uv", "include/zlib.h": "zlib", "include/zconf.h": "zconf",
-      "lib/uv_a.lib": "!<arch>\nuv", "lib/zlibstatic.lib": "!<arch>\nzlib" };
-  for (const [ name, body ] of Object.entries(ioArtifactFiles)) { write(path.join(ioRoot, ...name.split("/")), body); }
-  const ioArtifacts = Object.fromEntries(Object.keys(ioArtifactFiles).map(name => [ name, fileHash(path.join(ioRoot, ...name.split("/"))) ])),
-    ioRecipe = sourceInputs(repo, [], ioRecipeFiles),
-    ioReceipt = path.join(ioRoot, "result.json"), ioRecord = { version: 1, target: "win32", pins: ioPins, buildOnly: true, publicationQualified: false,
+    ioArtifacts = writeFiles(ioRoot, { "include/uv.h": "uv", "include/zlib.h": "zlib", "include/zconf.h": "zconf",
+      "lib/uv_a.lib": "!<arch>\nuv", "lib/zlibstatic.lib": "!<arch>\nzlib" }),
+    ioReceipt = save(path.join(ioRoot, "result.json"), {
+      version: 1, target: "win32", pins: ioPins, buildOnly: true, publicationQualified: false,
       inputs: { [archives.libuv]: ioPins.libuv.sha256, [archives.zlib]: ioPins.zlib.sha256 },
-      fingerprints: Object.fromEntries(Object.values(toolPaths).map(file => [ file, sha(file) ])), recipe: ioRecipe, artifacts: ioArtifacts };
-  save(ioReceipt, ioRecord);
+      fingerprints: Object.fromEntries(Object.values(toolPaths).map(file => [ file, sha(file) ])),
+      recipe: sourceInputs(repo, [], ioRecipeFiles), artifacts: ioArtifacts,
+    });
 
-  const sslTools = { ar: "C:\\Tools\\lib.exe", cc: toolPaths.cc, link: "C:\\Tools\\link.exe", make: "C:\\Tools\\nmake.exe",
-      perl: "C:\\Tools\\perl.exe", rc: "C:\\Tools\\rc.exe", tar: "C:\\Windows\\System32\\tar.exe" },
+  const sslTools = {
+      ar: "C:\\Tools\\lib.exe", cc: toolPaths.cc, link: "C:\\Tools\\link.exe", make: "C:\\Tools\\nmake.exe",
+      perl: "C:\\Tools\\perl.exe", rc: "C:\\Tools\\rc.exe", tar: "C:\\Windows\\System32\\tar.exe",
+    },
     sslConfig = { version: 1, jobs: 2, tools: sslTools },
-    sslArtifactBodies = { "include/openssl/opensslv.h": '#define OPENSSL_VERSION_STR "3.5.9"\n', "include/openssl/ssl.h": "ssl header\n",
-      "lib/libcrypto.lib": "!<arch>\ncrypto", "lib/libssl.lib": "!<arch>\nssl", "bin/openssl.exe": "not included\n" };
-  for (const [ name, body ] of Object.entries(sslArtifactBodies)) {
-    write(path.join(sslRoot, ...name.split("/")), body);
-  }
-  const license = write(path.join(sslRoot, "source/LICENSE.txt"), "OpenSSL license\n"),
-    sslArtifacts = Object.fromEntries(Object.keys(sslArtifactBodies).map(name => [ name, fileHash(path.join(sslRoot, ...name.split("/"))) ])),
+    sslArtifacts = writeFiles(sslRoot, {
+      "include/openssl/opensslv.h": '#define OPENSSL_VERSION_STR "3.5.9"\n',
+      "include/openssl/ssl.h": "ssl header\n",
+      "lib/libcrypto.lib": "!<arch>\ncrypto", "lib/libssl.lib": "!<arch>\nssl",
+      "bin/openssl.exe": "not included\n",
+    }),
+    license = write(path.join(sslRoot, "source/LICENSE.txt"), "OpenSSL license\n"),
     sslRecipe = opensslBuildRecipe(),
-    sslReceipt = path.join(sslRoot, "result.json"), sslRecord = { version: 1, platform: "win32", target: "VC-WIN64A", opensslVersion: opensslPin.version,
-      sourceDateEpoch: opensslPin.sourceDateEpoch, archive: { path: archives.openssl, sha256: opensslPin.sha256, bytes: 3000, members: 20 },
-      source: { files: 10, bytes: 10000, sha256: sha("source tree"), notice: { path: "source/LICENSE.txt", sha256: fileHash(license) }},
+    sslReceipt = save(path.join(sslRoot, "result.json"), {
+      version: 1, platform: "win32", target: "VC-WIN64A", opensslVersion: opensslPin.version,
+      sourceDateEpoch: opensslPin.sourceDateEpoch,
+      archive: { path: archives.openssl, sha256: opensslPin.sha256, bytes: 3000, members: 20 },
+      source: {
+        files: 10, bytes: 10000, sha256: sha("source tree"),
+        notice: { path: "source/LICENSE.txt", sha256: fileHash(license) },
+      },
       config: { sha256: sha(JSON.stringify(sslConfig)), tools: sslTools },
       tools: Object.fromEntries(Object.entries(sslTools).map(([ name, file ]) => [ name, { path: file, sha256: sha(file) }])),
-      recipe: sslRecipe, artifacts: sslArtifacts, buildOnly: true, executed: false, publicationQualified: false };
-  save(sslReceipt, sslRecord);
+      recipe: sslRecipe, artifacts: sslArtifacts, buildOnly: true, executed: false, publicationQualified: false,
+    });
   const sslAdmissionFiles = /** @type {Record<string, string>} */ ({});
-  for (const [ name, hash ] of Object.entries(sslArtifacts)) { sslAdmissionFiles[path.join(sslRoot, ...name.split("/"))] = hash; }
+  for (const [ name, hash ] of Object.entries(sslArtifacts)) { sslAdmissionFiles[path.join(sslRoot, name)] = hash; }
   sslAdmissionFiles[license] = fileHash(license); sslAdmissionFiles[sslReceipt] = fileHash(sslReceipt);
 
-  for (const [ name, body ] of Object.entries(sourceFiles)) { write(path.join(hermesRoot, "source", ...name.split("/")), body); }
-  const hermesSelected = [ "source/LICENSE", "source/include", "source/API", "source/public", "build/lib/config", "build/lib/hermesvmlean_a.lib",
-      "build/jsi/jsi.lib", "build/external/boost/boost_1_86_0/libs/context/boost_context.lib" ],
-    hermesBuildFiles = { "build/bin/shermes.exe": "shermes", "build/public/hermes/Public/hermesPublic.lib": "!<arch>\npublic",
-      "build/lib/config/config.h": "config", "build/lib/hermesvmlean_a.lib": "!<arch>\nhermes", "build/jsi/jsi.lib": "!<arch>\njsi",
-      "build/external/boost/boost_1_86_0/libs/context/boost_context.lib": "!<arch>\ncontext" };
-  for (const [ name, body ] of Object.entries(hermesBuildFiles)) {
-    write(path.join(hermesRoot, ...name.split("/")), body);
-  }
-  const hermesTools = { git: "C:\\Tools\\git.exe", cmake: "C:\\Tools\\cmake.exe", cc: "C:\\Tools\\icx-cl.exe",
-      cxx: "C:\\Tools\\icx-cl.exe", ninja: "C:\\Tools\\ninja.exe" },
+  const hermesSources = writeFiles(path.join(hermesRoot, "source"), sourceFiles),
+    hermesSelected = [
+      "source/LICENSE", "source/include", "source/API", "source/public", "build/lib/config",
+      "build/lib/hermesvmlean_a.lib", "build/jsi/jsi.lib",
+      "build/external/boost/boost_1_86_0/libs/context/boost_context.lib",
+    ],
+    hermesBuildFiles = writeFiles(hermesRoot, {
+      "build/bin/shermes.exe": "shermes",
+      "build/public/hermes/Public/hermesPublic.lib": "!<arch>\npublic",
+      "build/lib/config/config.h": "config", "build/lib/hermesvmlean_a.lib": "!<arch>\nhermes",
+      "build/jsi/jsi.lib": "!<arch>\njsi",
+      "build/external/boost/boost_1_86_0/libs/context/boost_context.lib": "!<arch>\ncontext",
+    }),
+    hermesTools = {
+      git: "C:\\Tools\\git.exe", cmake: toolPaths.cmake, cc: toolPaths.cc, cxx: toolPaths.cc, ninja: toolPaths.ninja,
+    },
     patches = [ "runtime/hermes-host-rejections.patch", "runtime/hermes-clang-cl.patch" ],
     fingerprints = Object.fromEntries([
       ...[ ...new Set(Object.values(hermesTools)) ].map(file => [ file, sha(file) ]),
       ...patches.map(name => [ "C:\\repo\\" + name.replaceAll("/", "\\"), fileHash(path.join(repo, name)) ]),
     ]),
-    hermesSources = Object.fromEntries(Object.keys(sourceFiles).map(name => [ name, fileHash(path.join(hermesRoot, "source", ...name.split("/"))) ])),
     hermesRecipe = sourceInputs(repo, [], hermesRecipeFiles("win32")),
     windowsBuild = "C:\\producer\\hermes-sdk\\build", windowsSource = "C:\\producer\\hermes-sdk\\source",
     hermesArtifactPaths = { compiler: "build/bin/shermes.exe", context: "build/external/boost/boost_1_86_0/libs/context/boost_context.lib",
       jsi: "build/jsi/jsi.lib", public: "build/public/hermes/Public/hermesPublic.lib", runtime: "build/lib/hermesvmlean_a.lib" },
     hermesArtifacts = Object.fromEntries(Object.entries(hermesArtifactPaths).map(([ name, relative ]) => {
-      const file = path.join(hermesRoot, ...relative.split("/"));
-      return [ name, { path: path.win32.join(windowsBuild, ...relative.slice("build/".length).split("/")), sha256: fileHash(file), bytes: fs.statSync(file).size }];
+      const file = path.join(hermesRoot, relative);
+      return [ name, {
+        path: path.win32.join(windowsBuild, ...relative.slice("build/".length).split("/")),
+        sha256: hermesBuildFiles[relative], bytes: fs.statSync(file).size,
+      }];
     })),
     configure = [ hermesTools.cmake, "-DCMAKE_C_COMPILER:FILEPATH=C:/Tools/icx-cl.exe", "-DCMAKE_CXX_COMPILER:FILEPATH=C:/Tools/icx-cl.exe",
       "-DCMAKE_MAKE_PROGRAM:FILEPATH=C:/Tools/ninja.exe" ], compile = [ hermesTools.cmake, "--build", windowsBuild, "--parallel", "2" ],
     hermesResult = { version: 1, target: "win32", pins: hermesPins, source: windowsSource, build: windowsBuild, artifacts: hermesArtifacts,
       fingerprints, sources: hermesSources, recipe: hermesRecipe, buildOnly: true, publicationQualified: false },
     hermesBefore = { pins: hermesPins, recipe: hermesRecipe, fingerprints, sources: hermesSources, configure, compile },
-    hermesReceipt = path.join(hermesRoot, "result.json"), hermesBeforeFile = path.join(hermesRoot, "before.json");
-  save(hermesReceipt, hermesResult); save(hermesBeforeFile, hermesBefore);
+    hermesReceipt = save(path.join(hermesRoot, "result.json"), hermesResult),
+    hermesBeforeFile = save(path.join(hermesRoot, "before.json"), hermesBefore);
 
-  const fetcherHash = fileHash(path.join(repo, "scripts/fetch-native-sdk-sources.js")), ioFetchRecipe = ioSourceRecipe(),
-    sslFetchRecipe = opensslBuildRecipe(), hermesFetchRecipe = sourceRecipe("hermes"), ioFetch = path.join(base, "provenance/io-fetch.json"),
+  const fetcherSha256 = fileHash(path.join(repo, "scripts/fetch-native-sdk-sources.js"));
+  /** @param {string} target @param {{graph:unknown}} recipe */
+  const fetched = (target, recipe) => ({
+    version: 1, target, status: "PASS", networked: true, buildOnly: true, compiled: false,
+    publicationQualified: false, fetcherSha256, recipe: { sha256: sha(JSON.stringify(recipe)), files: recipe.graph },
+  });
+  const ioFetch = path.join(base, "provenance/io-fetch.json"),
     sslFetch = path.join(base, "provenance/openssl-fetch.json"), hermesFetch = path.join(base, "wsl-receipts/hermes-fetch.json"),
     hermesRoots = path.join(base, "wsl-receipts/hermes-roots.json"), wslGitRoot = "/tmp/mom-native-hermes-source/roots/hermes";
-  save(ioFetch, { version: 1, target: "io", status: "PASS", networked: true, buildOnly: true, compiled: false, publicationQualified: false,
-    fetcherSha256: fetcherHash, recipe: { sha256: sha(JSON.stringify(ioFetchRecipe)), files: ioFetchRecipe.graph }, archives: {
-      libuv: { path: archives.libuv, url: ioArchiveUrls.libuv, sha256: ioPins.libuv.sha256, bytes: 1000 },
-      zlib: { path: archives.zlib, url: ioArchiveUrls.zlib, sha256: ioPins.zlib.sha256, bytes: 2000 }}});
-  save(sslFetch, { version: 1, target: "windows-openssl", status: "PASS", networked: true, buildOnly: true, compiled: false, publicationQualified: false,
-    fetcherSha256: fetcherHash, recipe: { sha256: sha(JSON.stringify(sslFetchRecipe)), files: sslFetchRecipe.graph },
-    archives: { openssl: { path: archives.openssl, url: buildArchiveUrls.openssl, sha256: opensslPin.sha256, bytes: 3000 }}});
-  save(hermesFetch, { version: 1, target: "hermes", status: "PASS", networked: true, buildOnly: true, compiled: false, publicationQualified: false,
-    fetcherSha256: fetcherHash, recipe: { sha256: sha(JSON.stringify(hermesFetchRecipe)), files: hermesFetchRecipe.graph }, git: { path: "/usr/bin/git", sha256: sha("git") },
+  save(ioFetch, { ...fetched("io", ioSourceRecipe()), archives: {
+    libuv: { path: archives.libuv, url: ioArchiveUrls.libuv, sha256: ioPins.libuv.sha256, bytes: 1000 },
+    zlib: { path: archives.zlib, url: ioArchiveUrls.zlib, sha256: ioPins.zlib.sha256, bytes: 2000 }}});
+  save(sslFetch, {
+    ...fetched("windows-openssl", sslRecipe),
+    archives: {
+      openssl: { path: archives.openssl, url: buildArchiveUrls.openssl, sha256: opensslPin.sha256, bytes: 3000 },
+    },
+  });
+  save(hermesFetch, { ...fetched("hermes", sourceRecipe("hermes")), git: { path: "/usr/bin/git", sha256: sha("git") },
     components: { hermes: { origin: "https://github.com/facebook/hermes.git", revision: hermesPins.revision, root: wslGitRoot, gitDirectory: "bare", shallow: true, partialClone: false }}});
   save(hermesRoots, { hermes: wslGitRoot });
 
@@ -134,19 +147,19 @@ function fixture(t) {
     sourceReceipts = { ioFetch, opensslFetch: sslFetch, hermesFetch, hermesRoots };
   fs.mkdirSync(path.dirname(roots.io), { recursive: true });
   for (const file of [ support.plan.sources.libuv, support.plan.sources.zlib, support.plan.sources.openssl ]) { write(file, "archive placeholder"); }
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
-  return { base, support, options: { localBuildId: "00000000-0000-4000-8000-000000000001", roots, sourceReceipts },
-    cache,
-    ioReceipt, sslReceipt, hermesReceipt, hermesBeforeFile, sourceFiles: sourceReceipts };
-}
-
-/** @param {ReturnType<typeof fixture>} f */
-function admissionDependencies(f) {
-  return /** @type {any} */ ({ planSupport: () => f.support.plan,
-    admitIo: () => ({ receipt: f.ioReceipt, receiptSha256: fileHash(f.ioReceipt), artifacts: f.support.io.artifacts }),
-    admitOpenSsl: () => ({ receipt: f.sslReceipt, receiptSha256: fileHash(f.sslReceipt), artifacts: f.support.openssl.artifacts, files: f.support.openssl.files }),
-    admitHermes: () => ({ receipt: f.hermesReceipt, before: f.hermesBeforeFile, result: f.support.hermes.result, runtimeEntries: []}),
-    id: () => "00000000-0000-4000-8000-000000000002" });
+  const dependencies = /** @type {any} */ ({
+    planSupport: () => support.plan,
+    admitIo: () => ({ receipt: ioReceipt, receiptSha256: fileHash(ioReceipt), artifacts: ioArtifacts }),
+    admitOpenSsl: () => ({
+      receipt: sslReceipt, receiptSha256: fileHash(sslReceipt), artifacts: sslArtifacts, files: sslAdmissionFiles,
+    }),
+    admitHermes: () => ({ receipt: hermesReceipt, before: hermesBeforeFile, result: hermesResult, runtimeEntries: []}),
+    id: () => "00000000-0000-4000-8000-000000000002",
+  });
+  const admit = (workspace = cache) =>
+    exportOrAdmitLocalWindowsSupport(support, { workspace, sourceReceipts }, dependencies);
+  return { base, support, cache, dependencies, admit, ioReceipt, sslReceipt, hermesReceipt, sourceFiles: sourceReceipts,
+    options: { localBuildId: "00000000-0000-4000-8000-000000000001", roots, sourceReceipts }};
 }
 
 test.describe("local Windows support export", () => {
@@ -191,13 +204,10 @@ test.describe("local Windows support export", () => {
   });
 
   test("exports once, then readmits the stable generation without changing its handoffs", t => {
-    const f = fixture(t), dependencies = admissionDependencies(f), options = { workspace: f.cache, sourceReceipts: f.options.sourceReceipts },
-      fresh = exportOrAdmitLocalWindowsSupport(f.support, options, dependencies),
-      before = treeState(f.cache),
-      warm = exportOrAdmitLocalWindowsSupport(f.support, options, dependencies);
+    const f = fixture(t), fresh = f.admit(), before = treeState(f.cache), warm = f.admit();
     assert.equal(fresh.reused, false); assert.equal(warm.reused, true);
     assert.match(fresh.generationKey, /^[a-f0-9]{64}$/); assert.equal(warm.generationKey, fresh.generationKey);
-    assert.equal(warm.localBuildId, dependencies.id());
+    assert.equal(warm.localBuildId, f.dependencies.id());
     assert.equal(warm.io.admitted.kind, "io"); assert.equal(warm.hermes.admitted.kind, "hermes");
     assert.equal(warm.io.admitted.localBuildId, warm.localBuildId); assert.equal(warm.hermes.admitted.localBuildId, warm.localBuildId);
     assert.deepEqual(treeState(f.cache), before);
@@ -205,30 +215,28 @@ test.describe("local Windows support export", () => {
   });
 
   test("retires an earlier complete generation after exporting a new one without following its links", t => {
-    const f = fixture(t), dependencies = admissionDependencies(f), options = { workspace: f.cache, sourceReceipts: f.options.sourceReceipts },
-      first = exportOrAdmitLocalWindowsSupport(f.support, options, dependencies),
+    const f = fixture(t), first = f.admit(),
       fetchReceipt = JSON.parse(fs.readFileSync(f.options.sourceReceipts.ioFetch, "utf8")),
       outside = write(path.join(f.base, "outside/keep.txt"), "not owned by the export cache\n");
     fs.symlinkSync(path.dirname(outside), path.join(first.io.root, "outside-link"), "junction");
     fetchReceipt.fetcherSha256 = sha("a newer source-fetch run"); save(f.options.sourceReceipts.ioFetch, fetchReceipt);
     // An older payload may no longer pass today's source recipe. It is never selected or
     // freshly qualified, and must not prevent creating a new key.
-    dependencies.readHandoff = (/** @type {string} */ root, /** @type {any} */ expected) => {
+    f.dependencies.readHandoff = (/** @type {string} */ root, /** @type {any} */ expected) => {
       if (root.includes(first.generationKey)) { throw new Error("historical recipe is no longer current"); }
       return require("../scripts/native-windows-controller-handoff").windowsLocalControllerHandoffInputs(root, expected);
     };
-    const second = exportOrAdmitLocalWindowsSupport(f.support, options, dependencies);
+    const second = f.admit();
     assert.notEqual(second.generationKey, first.generationKey);
     assert.deepEqual(second.retirementCandidates.map(row => row.generationKey), [ first.generationKey ]);
     assert.equal(fs.existsSync(path.join(f.cache, first.generationKey)), false);
     assert.equal(fs.readFileSync(outside, "utf8"), "not owned by the export cache\n");
     assert.equal(fs.existsSync(path.join(f.cache, second.generationKey, "commit.json")), true);
-    assert.equal(exportOrAdmitLocalWindowsSupport(f.support, options, dependencies).reused, true);
+    assert.equal(f.admit().reused, true);
   });
 
   test("rejects a self-consistent cached payload that no longer matches current producer bytes", t => {
-    const f = fixture(t), dependencies = admissionDependencies(f), options = { workspace: f.cache, sourceReceipts: f.options.sourceReceipts },
-      cached = exportOrAdmitLocalWindowsSupport(f.support, options, dependencies), root = cached.io.root,
+    const f = fixture(t), cached = f.admit(), root = cached.io.root,
       artifact = path.join(root, "io-sdk/lib/uv_a.lib"), receiptFile = path.join(root, "io-sdk/result.json"), handoffFile = cached.io.handoff,
       receipt = JSON.parse(fs.readFileSync(receiptFile, "utf8"));
     write(artifact, "!<arch>\nchanged cached bytes");
@@ -241,32 +249,31 @@ test.describe("local Windows support export", () => {
     handoff.files = [ ...rows.values() ].sort((/** @type {any} */ a, /** @type {any} */ b) => a.path.localeCompare(b.path)); save(handoffFile, handoff);
     const commitFile = path.join(f.cache, cached.generationKey, "commit.json"), commit = JSON.parse(fs.readFileSync(commitFile, "utf8"));
     commit.handoffSha256.io = fileHash(handoffFile); save(commitFile, commit);
-    assert.throws(() => exportOrAdmitLocalWindowsSupport(f.support, options, dependencies), /differs from current original producer inputs/);
+    assert.throws(() => f.admit(), /differs from current original producer inputs/);
   });
 
   test("fails closed on unknown or partial cache generations", t => {
-    const f = fixture(t), dependencies = admissionDependencies(f), options = { workspace: f.cache, sourceReceipts: f.options.sourceReceipts };
-    exportOrAdmitLocalWindowsSupport(f.support, options, dependencies);
+    const f = fixture(t);
+    f.admit();
     write(path.join(f.cache, "unfinished/partial.json"), "{}");
-    assert.throws(() => exportOrAdmitLocalWindowsSupport(f.support, options, dependencies), /unknown or excessive entries/);
+    assert.throws(() => f.admit(), /unknown or excessive entries/);
 
-    const partial = fixture(t), partialDependencies = admissionDependencies(partial), partialOptions = { workspace: partial.cache, sourceReceipts: partial.options.sourceReceipts };
-    exportOrAdmitLocalWindowsSupport(partial.support, partialOptions, partialDependencies);
+    const partial = fixture(t);
+    partial.admit();
     const partialKey = sha("incomplete generation"); fs.mkdirSync(path.join(partial.cache, partialKey));
-    assert.throws(() => exportOrAdmitLocalWindowsSupport(partial.support, partialOptions, partialDependencies), /incomplete or contains unknown entries/);
+    assert.throws(() => partial.admit(), /incomplete or contains unknown entries/);
   });
 
   test("rejects cache workspaces that overlap original producers or receipts", t => {
-    const f = fixture(t), dependencies = admissionDependencies(f);
-    assert.throws(() => exportOrAdmitLocalWindowsSupport(f.support, { workspace: path.join(f.support.workspace, "exports"), sourceReceipts: f.options.sourceReceipts }, dependencies),
+    const f = fixture(t);
+    assert.throws(() => f.admit(path.join(f.support.workspace, "exports")),
       /outside the checkout, producers and source receipts/);
     assert.equal(fs.existsSync(path.join(f.support.workspace, "exports")), false);
   });
 
   test("rejects a selected payload with an external hard-link alias", t => {
-    const f = fixture(t), dependencies = admissionDependencies(f), options = { workspace: f.cache, sourceReceipts: f.options.sourceReceipts },
-      cached = exportOrAdmitLocalWindowsSupport(f.support, options, dependencies), artifact = path.join(cached.io.root, "io-sdk/lib/uv_a.lib");
+    const f = fixture(t), cached = f.admit(), artifact = path.join(cached.io.root, "io-sdk/lib/uv_a.lib");
     fs.linkSync(artifact, path.join(f.base, "cached-alias.lib"));
-    assert.throws(() => exportOrAdmitLocalWindowsSupport(f.support, options, dependencies), /regular-file bounds/);
+    assert.throws(() => f.admit(), /regular-file bounds/);
   });
 });

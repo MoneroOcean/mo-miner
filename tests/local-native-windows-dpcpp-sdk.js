@@ -1,82 +1,88 @@
 "use strict";
 
 const { describe, test } = require("node:test"), assert = require("node:assert/strict"),
-  fs = require("node:fs"), path = require("node:path"), os = require("node:os");
-const local = require("../scripts/build-local-native-sdk"), windowsLlvm = require("../scripts/build-local-native-windows-llvm-sdk"),
-  windowsResources = require("../scripts/build-local-native-windows-jit-resources"), windowsJit = require("../scripts/build-local-native-windows-jit-sdk"),
+  fs = require("node:fs"), path = require("node:path");
+const {
+  workspaceFixture, toolsFixture, hostSdk, llvmSdk, jitResources, coordinator, localBuildId, write,
+} = require("./common/local-native-windows");
+const windowsJit = require("../scripts/build-local-native-windows-jit-sdk"),
   { fileHash } = require("../scripts/build-source-inputs"),
-  { localWindowsDpcppSdkPaths, buildLocalNativeWindowsDpcppSdk } = require("../scripts/build-local-native-windows-dpcpp-sdk");
+  { localWindowsDpcppSdkPaths, buildLocalNativeWindowsDpcppSdk } =
+    require("../scripts/build-local-native-windows-dpcpp-sdk");
 
-/** Inert handoff/receipt fixtures only; public build seams prevent compilers, downloads and devices from running.
- * @param {import("node:test").TestContext} t */
+/** @param {import("node:test").TestContext} t */
 function fixture(t) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "mom-local-windows-dpcpp-sdk-")), workspace = path.join(base, "workspace"),
-    repo = fs.realpathSync(path.resolve(__dirname, ".."));
-  local.admitWorkspace(workspace, repo);
-  const paths = localWindowsDpcppSdkPaths(workspace), llvmPaths = windowsLlvm.localWindowsLlvmSdkPaths(workspace),
-    resourcePaths = windowsResources.localWindowsJitResourcePaths(workspace), jitPaths = windowsJit.localWindowsJitSdkPaths(workspace),
-    support = local.supportPaths(workspace), ioRoot = path.join(base, "controller/io"), hermesRoot = path.join(base, "controller/hermes"),
-    id = "12345678-1234-4234-9234-123456789abc", handoffSha256 = "a".repeat(64), sourceFile = path.join(workspace, "windows-sources/sources.json"),
-    calls = /** @type {Array<{name:string,args:any[]}>} */ ([]),
-    tools = /** @type {any} */ ({ cc: "/fixture/icx", cmake: "/fixture/cmake", cxx: "/fixture/icpx", git: "/fixture/git", ninja: "/fixture/ninja", systemdRun: "/fixture/systemd-run" }),
-    windowsHostSdk = { workspace, root: path.join(workspace, "windows-host-sdk/sdk"), pins: { resultSha256: "b".repeat(64),
-      descriptorSha256: "c".repeat(64), filesSha256: "d".repeat(64), overlaySha256: "e".repeat(64) }},
-    windowsLlvmResult = { workspace, root: llvmPaths.root, output: llvmPaths.output, descriptor: llvmPaths.descriptor,
-      provenance: llvmPaths.provenance, descriptorSha256: "f".repeat(64), provenanceSha256: "1".repeat(64) },
-    windowsJitResources = { workspace, root: resourcePaths.root, target: "x86_64-w64-windows-gnu",
-      resources: { root: path.join(resourcePaths.root, "resources"), manifestSha256: "2".repeat(64) },
-      profile: { sha256: "3".repeat(64) }, emitter: { receiptSha256: "4".repeat(64) }, linux: { manifestSha256: "5".repeat(64) }},
-    windowsJitResult = { workspace, root: jitPaths.root, descriptor: path.join(jitPaths.root, "descriptor.json"), descriptorSha256: "6".repeat(64),
-      config: path.join(jitPaths.root, "config.json"), configSha256: "7".repeat(64), toolchain: path.join(jitPaths.root, "toolchain"),
-      compilerSdk: path.join(jitPaths.root, "compiler-sdk"), compilerResultSha256: "8".repeat(64), isolation: path.join(jitPaths.root, "isolation"),
-      isolationHandoffSha256: "9".repeat(64), provenance: path.join(jitPaths.root, "provenance.json"), jobs: 2, buildOnly: true,
-      compiled: true, executed: false, publicationQualified: false, reused: false },
-    controllerSupport = { localBuildId: id,
-      io: { root: ioRoot, handoffSha256, admitted: { kind: "io", localBuildId: id }},
-      hermes: { root: hermesRoot, handoffSha256, admitted: { kind: "hermes", localBuildId: id }}},
-    input = { workspace, tools, windowsHostSdk, windowsLlvm: windowsLlvmResult, windowsJitResources, windowsJitSdk: windowsJitResult,
-      controllerSupport };
-  for (const directory of [ llvmPaths.root, resourcePaths.root, jitPaths.root, jitPaths.isolation, support.hermesSdk, path.dirname(sourceFile),
-    path.dirname(windowsHostSdk.root), ioRoot, hermesRoot, path.join(workspace, "dpcpp-cuda-inputs/dpcpp"),
-    path.join(workspace, "dpcpp-cuda-inputs/cuda") ]) { fs.mkdirSync(directory, { recursive: true }); }
-  fs.writeFileSync(sourceFile, "{\"fixture\":true}\n"); fs.writeFileSync(path.join(support.hermesSdk, "result.json"), "{\"fixture\":true}\n");
-  fs.writeFileSync(path.join(jitPaths.isolation, "result.json"), "{\"isolated\":true}\n");
+  const { base, workspace, support } = workspaceFixture(t, "dpcpp-sdk"),
+    paths = localWindowsDpcppSdkPaths(workspace),
+    tools = toolsFixture(), { calls, record, dependencies: defaults } = coordinator(tools),
+    ioRoot = path.join(base, "controller/io"), hermesRoot = path.join(base, "controller/hermes"),
+    handoffSha256 = "a".repeat(64),
+    windowsHostSdk = { workspace, ...hostSdk(workspace, "b", "c", "d", "e") },
+    windowsLlvm = llvmSdk(workspace, "f", "1"),
+    windowsJitResources = jitResources(workspace, "2", "3", "4", "5"),
+    { root, descriptor, config, toolchain, output: compilerSdk, isolation, provenance } =
+      windowsJit.localWindowsJitSdkPaths(workspace),
+    windowsJitResult = {
+      workspace, root, descriptor, descriptorSha256: "6".repeat(64), config, configSha256: "7".repeat(64),
+      toolchain, compilerSdk, compilerResultSha256: "8".repeat(64), isolation, isolationHandoffSha256: "9".repeat(64),
+      provenance, jobs: 2, buildOnly: true, compiled: true, executed: false, publicationQualified: false, reused: false,
+    },
+    controllerSupport = {
+      localBuildId,
+      io: { root: ioRoot, handoffSha256, admitted: { kind: "io", localBuildId }},
+      hermes: { root: hermesRoot, handoffSha256, admitted: { kind: "hermes", localBuildId }},
+    },
+    input = {
+      workspace, tools, windowsHostSdk, windowsLlvm, windowsJitResources, windowsJitSdk: windowsJitResult,
+      controllerSupport,
+    };
+  for (const directory of [
+    windowsLlvm.root, windowsJitResources.root, path.dirname(windowsHostSdk.root), ioRoot, hermesRoot,
+    path.join(support.dpcppCudaRoot, "dpcpp"), path.join(support.dpcppCudaRoot, "cuda"),
+  ]) { fs.mkdirSync(directory, { recursive: true }); }
+  const sourceFile = write(path.join(workspace, "windows-sources/sources.json"), "{\"fixture\":true}\n");
+  write(path.join(support.hermesSdk, "result.json"), "{\"fixture\":true}\n");
+  write(path.join(isolation, "result.json"), "{\"isolated\":true}\n");
   /** @param {string} file */
-  const readJson = file => file === llvmPaths.descriptor ? { fixture: "llvm-descriptor" } : JSON.parse(fs.readFileSync(file, "utf8")),
-    componentResult = /** @type {any} */ ({ link: { libraries: [ path.join(paths.component, "lib/sample.lib") ], wholeArchives: [], objects: []}, files: {}});
+  const readJson = file => file === windowsLlvm.descriptor
+      ? { fixture: "llvm-descriptor" }
+      : JSON.parse(fs.readFileSync(file, "utf8")),
+    componentResult = /** @type {any} */ ({
+      link: { libraries: [ path.join(paths.component, "lib/sample.lib") ], wholeArchives: [], objects: []}, files: {},
+    });
   const dependencies = {
-    // Fixtures assert the local default; a CI job's own MOM_BUILD_JOBS must not leak in.
-    environment: { MOM_BUILD_JOBS: "2" },
-    verifyScope() { calls.push({ name: "scope", args: []}); },
-    resolveTools() { calls.push({ name: "tools", args: []}); return /** @type {ReturnType<typeof local.localTools>} */ (tools); },
+    ...defaults,
     /** @param {string} root @param {{kind:"io"|"hermes",localBuildId:string,handoffSha256:string}} expected */
     readWindowsHandoff(root, expected) {
-      calls.push({ name: "handoff", args: [ root, expected.kind, expected.localBuildId ]});
+      record("handoff", root, expected.kind, expected.localBuildId);
       return { kind: expected.kind, localBuildId: expected.localBuildId, handoff: path.join(root, "handoff.json"),
         handoffSha256: expected.handoffSha256, files: {}, ...(expected.kind === "io" ? { libraries: { fixture: true }} : { hermes: { fixture: true }}) };
     },
     /** @param {any} value @param {any} deps */
     admitGpuInputs(value, deps) {
-      calls.push({ name: "gpu", args: [ value.workspace, value.windowsSourceSha256 ]});
+      record("gpu", value.workspace, value.windowsSourceSha256);
       assert.equal(deps.resolveTools(), tools);
-      const toolRoot = path.join(workspace, "llvm21/sdk/bin"), llvmReadobj = path.join(toolRoot, "llvm-readobj");
-      return { workspace, dpcppRoot: path.join(workspace, "dpcpp-cuda-inputs/dpcpp"), cudaRoot: path.join(workspace, "dpcpp-cuda-inputs/cuda"),
-        tools: { toolRoot, files: { [llvmReadobj]: "0".repeat(64) }}};
+      const toolRoot = path.join(support.llvmSdk, "sdk/bin"), llvmReadobj = path.join(toolRoot, "llvm-readobj");
+      return {
+        workspace, dpcppRoot: path.join(support.dpcppCudaRoot, "dpcpp"),
+        cudaRoot: path.join(support.dpcppCudaRoot, "cuda"),
+        tools: { toolRoot, files: { [llvmReadobj]: "0".repeat(64) }},
+      };
     },
     /** @param {any} value */
     async buildJitSdk(value) {
-      calls.push({ name: "jit", args: [ value.workspace, value.hermes.localBuildId ]});
+      record("jit", value.workspace, value.hermes.localBuildId);
       return windowsJitResult;
     },
     /** @param {string} receipt */
     readLinuxHermes(receipt) {
-      calls.push({ name: "linuxHermes", args: [ receipt ]});
+      record("linuxHermes", receipt);
       assert.equal(receipt, path.join(support.hermesSdk, "result.json"));
       return { artifacts: { compiler: path.join(support.hermesSdk, "build/bin/shermes") }, files: {}};
     },
     /** @param {any} value */
     composeDescriptor(value) {
-      calls.push({ name: "compose", args: [ value.tools.shermaot, value.tools.llvmReadobj ]});
+      record("compose", value.tools.shermaot, value.tools.llvmReadobj);
       assert.equal(value.hermesAot.artifacts.compiler, value.tools.shermaot);
       return { version: 1, fixture: "composed", tools: value.tools, allowedImports: value.allowedImports };
     },
@@ -84,7 +90,7 @@ function fixture(t) {
     /** @param {string} sources @param {string} descriptor @param {string} dpcpp @param {string} cuda @param {string} output
      * @param {NodeJS.ProcessEnv} env */
     buildSdk(sources, descriptor, dpcpp, cuda, output, env) {
-      calls.push({ name: "sdk", args: [ sources, descriptor, dpcpp, cuda, output, env["MOM_BUILD_JOBS"], env["MOM_AOT_DPCPP_JIT_RECEIPT"] ]});
+      record("sdk", sources, descriptor, dpcpp, cuda, output, env["MOM_BUILD_JOBS"], env["MOM_AOT_DPCPP_JIT_RECEIPT"]);
       assert.equal(env["MOM_AOT_BUILD_ONLY"], "1");
       assert.equal(env["PATH"]?.split(":")[0], path.dirname(tools.cmake));
       assert.equal(env["PATH"]?.includes("/unrelated"), false);
@@ -94,13 +100,13 @@ function fixture(t) {
     },
     /** @param {string} sdk @param {string} descriptor @param {string} cuda @param {string} output @param {NodeJS.ProcessEnv} env */
     prepareAdapters(sdk, descriptor, cuda, output, env) {
-      calls.push({ name: "adapters", args: [ sdk, descriptor, cuda, output ]});
+      record("adapters", sdk, descriptor, cuda, output);
       assert.equal(env["MOM_AOT_BUILD_ONLY"], "1");
       fs.mkdirSync(output); fs.writeFileSync(path.join(output, "result.json"), "{\"adapters\":true}\n");
     },
     /** @param {string} producer @param {string} cuda @param {string} output @param {NodeJS.ProcessEnv} env */
     exportComponent(producer, cuda, output, env) {
-      calls.push({ name: "export", args: [ producer, cuda, output ]});
+      record("export", producer, cuda, output);
       assert.equal(env["MOM_AOT_BUILD_ONLY"], "1");
       fs.mkdirSync(path.join(output, "lib"), { recursive: true }); fs.mkdirSync(path.join(output, "objects"));
       fs.writeFileSync(path.join(output, "component.json"), "{}\n");
@@ -109,18 +115,17 @@ function fixture(t) {
     },
     /** @param {string} producer @param {string} cuda @param {NodeJS.ProcessEnv} env */
     producerInputs(producer, cuda, env) {
-      calls.push({ name: "producerInputs", args: [ producer, cuda ]});
+      record("producerInputs", producer, cuda);
       assert.equal(env["MOM_AOT_BUILD_ONLY"], "1");
       return { producer: { path: producer, sha256: fileHash(producer) }, links: { libraries: [ "sample.lib" ], wholeArchives: [], objects: []}, files: {}};
     },
     /** @param {string} output @param {any} original */
     matchComponent(output, original) {
-      calls.push({ name: "match", args: [ output, original.producer.path ]});
+      record("match", output, original.producer.path);
       return componentResult;
     },
   };
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
-  return { base, workspace, paths, support, sourceFile, tools, input, dependencies, calls };
+  return { workspace, paths, support, sourceFile, input, dependencies, calls };
 }
 
 /** @param {any} f */
@@ -130,14 +135,18 @@ describe("Local Windows DPC++ SDK coordinator", { skip: process.platform !== "li
   () => {
     test("enforces memory scope before inspecting inputs", async () => {
       const calls = /** @type {string[]} */ ([]);
-      await assert.rejects(buildLocalNativeWindowsDpcppSdk(null, { verifyScope() { calls.push("scope"); throw new Error("no enforced scope"); },
-        resolveTools() { calls.push("tools"); return /** @type {ReturnType<typeof local.localTools>} */ ({}); } }), /no enforced scope/);
+      await assert.rejects(buildLocalNativeWindowsDpcppSdk(null, {
+        verifyScope() { calls.push("scope"); throw new Error("no enforced scope"); },
+        resolveTools() { calls.push("tools"); return /** @type {ReturnType<typeof toolsFixture>} */ ({}); },
+      }), /no enforced scope/);
       assert.deepEqual(calls, [ "scope" ]);
     });
 
     test("runs the original SDK, adapter and component producers in order", async t => {
       const f = fixture(t);
-      Object.assign(f.dependencies, { environment: { PATH: "/unrelated/bin", LD_LIBRARY_PATH: "/unrelated/lib", MOM_BUILD_JOBS: "2" }});
+      Object.assign(f.dependencies, {
+        environment: { PATH: "/unrelated/bin", LD_LIBRARY_PATH: "/unrelated/lib", MOM_BUILD_JOBS: "2" },
+      });
       const result = await build(f),
         stages = f.calls.filter(row => [ "sdk", "adapters", "export" ].includes(row.name)).map(row => row.name);
       assert.deepEqual(stages, [ "sdk", "adapters", "export" ]);
@@ -175,7 +184,8 @@ describe("Local Windows DPC++ SDK coordinator", { skip: process.platform !== "li
     });
 
     test("rejects descriptor drift and changed inputs after production", async t => {
-      const f = fixture(t); await build(f); fs.chmodSync(f.paths.descriptor, 0o600); fs.appendFileSync(f.paths.descriptor, "stale\n");
+      const f = fixture(t); await build(f);
+      fs.chmodSync(f.paths.descriptor, 0o600); fs.appendFileSync(f.paths.descriptor, "stale\n");
       await assert.rejects(build(f), /descriptor is stale/);
 
       const g = fixture(t), originalBuildSdk = g.dependencies.buildSdk;

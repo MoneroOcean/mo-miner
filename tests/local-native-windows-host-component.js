@@ -1,39 +1,50 @@
 "use strict";
 
 const { describe, test } = require("node:test"), assert = require("node:assert/strict"),
-  fs = require("node:fs"), path = require("node:path"), os = require("node:os");
+  fs = require("node:fs"), path = require("node:path");
 const local = require("../scripts/build-local-native-sdk"), rocm = require("../scripts/build-local-native-rocm-sdk"),
-  acpp = require("../scripts/build-local-native-acpp-sdk"), windowsLlvm = require("../scripts/build-local-native-windows-llvm-sdk"),
-  { fileHash } = require("../scripts/build-source-inputs"),
-  { localWindowsHostComponentPaths, buildLocalNativeWindowsHostComponent } = require("../scripts/build-local-native-windows-host-component");
-const repo = fs.realpathSync(path.resolve(__dirname, "..")),
-  localBuildId = "12345678-1234-4234-9234-123456789abc", handoffSha256 = "5".repeat(64);
+  acpp = require("../scripts/build-local-native-acpp-sdk"),
+  windowsLlvm = require("../scripts/build-local-native-windows-llvm-sdk"),
+  { fileHash, sha256Text } = require("../scripts/build-source-inputs"),
+  { localWindowsHostComponentPaths, buildLocalNativeWindowsHostComponent } =
+    require("../scripts/build-local-native-windows-host-component");
+const { localBuildId, workspaceFixture, toolsFixture, hostSdk, write } = require("./common/local-native-windows");
 
-/** Inert files only; all producer/auditor boundaries are injected. No SDK is built or downloaded.
- * @param {import('node:test').TestContext} t */
+/** @param {import("node:test").TestContext} t */
 function fixture(t) {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mom-local-windows-host-component-")), workspace = path.join(temp, "workspace"),
-    support = local.supportPaths(workspace), rocmPaths = rocm.localRocmSdkPaths(workspace), acppPaths = acpp.localAcppSdkPaths(workspace),
-    targetLlvm = windowsLlvm.localWindowsLlvmSdkPaths(workspace), sdkRoot = path.join(workspace, "windows-host-sdk", "sdk"),
-    hermesRoot = path.join(temp, "windows-hermes"), dpcpp = local.localDpcppCudaState(support),
-    tools = { git: "/fixture/git", cmake: "/fixture/cmake", ninja: "/fixture/ninja", systemdRun: "/fixture/systemd-run",
-      cc: "/fixture/intel/icx", cxx: "/fixture/intel/icpx" }, pins = { resultSha256: "1".repeat(64), descriptorSha256: "2".repeat(64),
-      filesSha256: "3".repeat(64), overlaySha256: "4".repeat(64) },
-    input = { workspace, windowsHostSdk: { root: sdkRoot, pins }, hermes: { root: hermesRoot, localBuildId, handoffSha256 }, tools },
-    archiveBytes = Buffer.from("pinned-cudart"), archiveSha256 = fileHashBytes(archiveBytes), calls = /** @type {string[]} */ ([]),
-    component = { files: { fixture: true }, provenance: { localBuildId }}, linux = { role: "linux-llvm21-source-sdk", stage: "audited",
+  const { base, workspace, support } = workspaceFixture(t, "host-component"),
+    dpcpp = local.localDpcppCudaState(support),
+    paths = localWindowsHostComponentPaths(workspace, "fixture.zip"),
+    rocmPaths = rocm.localRocmSdkPaths(workspace), acppPaths = acpp.localAcppSdkPaths(workspace),
+    targetLlvm = windowsLlvm.localWindowsLlvmSdkPaths(workspace),
+    windowsHostSdk = hostSdk(workspace, "1", "2", "3", "4"),
+    { root: sdkRoot, pins } = windowsHostSdk, hermesRoot = path.join(base, "windows-hermes"),
+    tools = toolsFixture("/fixture", "/fixture/intel"),
+    input = {
+      workspace, windowsHostSdk,
+      hermes: { root: hermesRoot, localBuildId, handoffSha256: "5".repeat(64) }, tools,
+    },
+    archiveBytes = Buffer.from("pinned-cudart"), archiveSha256 = sha256Text(archiveBytes),
+    calls = /** @type {string[]} */ ([]),
+    component = { files: { fixture: true }, provenance: { localBuildId }},
+    linux = {
+      role: "linux-llvm21-source-sdk", stage: "audited",
       buildOnly: true, compiled: true, executed: false, publicationQualified: false,
-      sdk: { path: path.join(support.llvmSdk, "sdk"), snapshot: { files: {}}}},
-    original = { provenance: { localBuildId },
-      llvm: { admission: { generationId: "11111111-2222-4333-8444-555555555555" }}};
-  local.admitWorkspace(workspace, repo);
+      sdk: { path: path.join(support.llvmSdk, "sdk"), snapshot: { files: {}}},
+    },
+    original = {
+      provenance: { localBuildId },
+      llvm: { admission: { generationId: "11111111-2222-4333-8444-555555555555" }},
+    };
   fs.mkdirSync(hermesRoot);
-  for (const directory of [ support.llvmSdk, support.dpcppCudaRoot, dpcpp.dpcppRoot, dpcpp.cudaRoot, path.join(dpcpp.cudaRoot, "include"),
-    rocmPaths.source, rocmPaths.hipHeadersRoot, rocmPaths.resourcesRoot, rocmPaths.sdkRoot, rocmPaths.hostSdkRoot, rocmPaths.runtimeOutput ]) {
+  for (const directory of [
+    support.llvmSdk, dpcpp.dpcppRoot, path.join(dpcpp.cudaRoot, "include"),
+    rocmPaths.source, rocmPaths.hipHeadersRoot, rocmPaths.resourcesRoot,
+    rocmPaths.sdkRoot, rocmPaths.hostSdkRoot, rocmPaths.runtimeOutput,
+  ]) {
     fs.mkdirSync(directory, { recursive: true });
   }
   fs.writeFileSync(dpcpp.manifest, "{}\n");
-  fs.mkdirSync(path.dirname(targetLlvm.root), { recursive: true });
   let amdhipBuildId = /** @type {string | undefined} */ (undefined);
   const dependencies = /** @type {Parameters<typeof buildLocalNativeWindowsHostComponent>[1]} */ ({
     // Fixtures assert the local default; a CI job's own MOM_BUILD_JOBS must not leak in.
@@ -59,8 +70,7 @@ function fixture(t) {
       fs.mkdirSync(targetLlvm.output, { recursive: true });
       writeOnce(targetLlvm.descriptor, JSON.stringify({ version: 1, localBuildId }) + "\n");
       writeOnce(targetLlvm.provenance, JSON.stringify({ localBuildId }) + "\n");
-      return /** @type {any} */ ({ workspace, root: targetLlvm.root, output: targetLlvm.output, descriptor: targetLlvm.descriptor,
-        provenance: targetLlvm.provenance, archive: path.join(support.buildInputs, "llvm-project-21.1.8.src.tar.xz"),
+      return /** @type {any} */ ({ workspace, ...targetLlvm,
         descriptorSha256: fileHash(targetLlvm.descriptor), provenanceSha256: fileHash(targetLlvm.provenance),
         admission: { admission: { generationId: original.llvm.admission.generationId }}, jobs: 2,
         buildOnly: true, compiled: true, executed: false, publicationQualified: false, reused: calls.filter(name => name === "windows-llvm").length > 1 });
@@ -79,9 +89,12 @@ function fixture(t) {
     },
     buildComgr(output) { calls.push("comgr-build"); fs.writeFileSync(path.join(output, "result.json"), "comgr\n"); },
     prepareHiprtcSource(source, output) { calls.push("hiprtc-source"); assert.equal(source, path.join(rocmPaths.source, "roots/clr")); fs.mkdirSync(output); return output; },
-    verifyHiprtcSource(source) { calls.push("verify-hiprtc-source"); assert.equal(source, localWindowsHostComponentPaths(workspace, "fixture.zip").hiprtcSource); return { source, revision: "5b591b2ff64aac4c1c08be879b0d5f89fd713d50" }; },
+    verifyHiprtcSource(source) {
+      calls.push("verify-hiprtc-source"); assert.equal(source, paths.hiprtcSource);
+      return { source, revision: "5b591b2ff64aac4c1c08be879b0d5f89fd713d50" };
+    },
     buildHiprtc(config, environment) {
-      calls.push("hiprtc-build"); assert.equal(config.output, localWindowsHostComponentPaths(workspace, "fixture.zip").hiprtc);
+      calls.push("hiprtc-build"); assert.equal(config.output, paths.hiprtc);
       assert.equal(environment?.["MOM_BUILD_JOBS"], "2"); fs.mkdirSync(config.output); fs.writeFileSync(path.join(config.output, "result.json"), "hiprtc\n");
       return /** @type {any} */ ({ version: 1, role: "windows-hiprtc-static-host" });
     },
@@ -92,12 +105,12 @@ function fixture(t) {
     downloadCudart(output) { calls.push("cudart-download"); fs.writeFileSync(output, archiveBytes); return output; },
     prepareCudart(archive, output) {
       calls.push("cudart-prepare"); assert.equal(fileHash(archive), archiveSha256);
-      fs.mkdirSync(path.join(output, "runtime"), { recursive: true }); fs.writeFileSync(path.join(output, "runtime/cudart_static.lib"), "cudart");
+      write(path.join(output, "runtime/cudart_static.lib"), "cudart");
       return /** @type {any} */ (undefined);
     },
     readCudart(output) {
       calls.push("cudart-read"); return /** @type {any} */ ({ cudartStatic: path.join(output, "runtime/cudart_static.lib"),
-        receipt: { source: { archivePath: localWindowsHostComponentPaths(workspace, "fixture.zip").archive, sha256: archiveSha256 }}});
+        receipt: { source: { archivePath: paths.archive, sha256: archiveSha256 }}});
     },
     amdhipCatalog() { return /** @type {any} */ ({ library: { fileName: "amdhip64.lib" }}); },
     async prepareAmdhip(value) {
@@ -112,21 +125,21 @@ function fixture(t) {
       return /** @type {any} */ ({ version: 1, role: "windows-acpp-static-host" });
     },
     exportComponent(value, environment) {
-      calls.push("export"); assert.equal(value.output, localWindowsHostComponentPaths(workspace, "fixture.zip").component);
+      calls.push("export"); assert.equal(value.output, paths.component);
       assert.equal(environment?.["MOM_BUILD_JOBS"], "2"); fs.mkdirSync(value.output); fs.writeFileSync(path.join(value.output, "component.json"), "component\n");
       return /** @type {any} */ (undefined);
     },
     verifyProducers(value) { calls.push("verify-producers"); assert.equal(value.llvmOutput, targetLlvm.output); return /** @type {any} */ (original); },
-    matchComponent(root) { calls.push("match-component"); assert.equal(root, localWindowsHostComponentPaths(workspace, "fixture.zip").component); return /** @type {any} */ (component); },
-    readComponent(root) { calls.push("read-component"); assert.equal(root, localWindowsHostComponentPaths(workspace, "fixture.zip").component); return /** @type {any} */ (component); },
+    matchComponent(root) {
+      calls.push("match-component"); assert.equal(root, paths.component); return /** @type {any} */ (component);
+    },
+    readComponent(root) {
+      calls.push("read-component"); assert.equal(root, paths.component); return /** @type {any} */ (component);
+    },
   });
-  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-  return { temp, workspace, support, rocmPaths, acppPaths, targetLlvm, sdkRoot, hermesRoot, tools, pins, input, dependencies, calls,
-    paths: localWindowsHostComponentPaths(workspace, "fixture.zip"), get amdhipBuildId() { return amdhipBuildId; } };
+  return { workspace, input, dependencies, calls,
+    paths, get amdhipBuildId() { return amdhipBuildId; } };
 }
-
-/** @param {Buffer} value */
-function fileHashBytes(value) { return require("node:crypto").createHash("sha256").update(value).digest("hex"); }
 
 /** @param {string} file @param {string} contents */
 function writeOnce(file, contents) { if (!fs.existsSync(file)) { fs.writeFileSync(file, contents, { flag: "wx" }); } }
@@ -138,7 +151,9 @@ describe("Local Windows host-component coordinator", { skip: process.platform !=
       verifyScope() { calls.push("scope"); throw new Error("scope missing"); },
       resolveTools() { calls.push("tools"); return {}; },
     });
-    await assert.rejects(buildLocalNativeWindowsHostComponent(/** @type {any} */ (null), dependencies), /scope missing/);
+    await assert.rejects(
+      buildLocalNativeWindowsHostComponent(/** @type {any} */ (null), dependencies), /scope missing/,
+    );
     assert.deepEqual(calls, [ "scope" ]);
   });
 
