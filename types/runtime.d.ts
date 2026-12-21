@@ -69,6 +69,7 @@ declare global {
     __kaspa_words?: unknown;
   }
 
+  type PoolControl = {kind: "target" | "difficulty" | "extranonce", params: unknown[]};
   type ArrayPoolMessage = PoolMessage & {params: unknown[]};
   type BodyPoolMessage = PoolMessage & {body: UnknownRecord};
   type ObjectParamsPoolMessage = PoolMessage & {params: UnknownRecord};
@@ -168,7 +169,7 @@ declare global {
     requested_algos?: string[];
     job_algo?: string;
     job_state: PoolJobState;
-    pending_controls?: PoolMessage[];
+    pending_controls?: Array<PoolControl & {algo: string}>;
     pending_beam_login?: boolean;
     pending_beam_submit_ids?: Map<string, number>;
     pending_cortex_login?: boolean;

@@ -38,8 +38,6 @@ const fullTargetAlgos = new Set([
 ]);
 
 /** @typedef {(job: PoolJob) => MiningJob} SetJobCallback */
-/** @typedef {(pool_id: number, isError: boolean, isOk: boolean, errorText: string,
- * json: PoolMessage, setJob: SetJobCallback) => void} PoolResponseHandler */
 /** @typedef {PoolMessage & {code: number, description?: unknown, nonceprefix?: unknown}} BeamResultMessage */
 
 /**
@@ -435,24 +433,26 @@ function rememberExtraNonceSize(pool, value) {
   pool.job_state.extra_nonce2_size = size;
 }
 
-/** @param {PoolMessage} json @returns {string} */
-function controlKind(json) {
-  if (isSetTargetNotification(json) || isIronfishSetTargetNotification(json)) { return "target"; }
-  if (isSetDifficultyNotification(json)) { return "difficulty"; }
-  return isSetExtranonceNotification(json) ? "extranonce" : "";
+// Decode a control once, retaining the original values until the job selects its dialect.
+// Iron Fish sends its target in body. Kaspa also accepts set_extranonce without the mining. prefix.
+/** @param {PoolMessage} json @returns {PoolControl | null} */
+function poolControl({ method, params, body }) {
+  if (Array.isArray(params) && params.length) {
+    if (method === "mining.set_target") { return { kind: "target", params }; }
+    if (method === "mining.set_difficulty") { return { kind: "difficulty", params }; }
+    if (method === "set_extranonce" || method === "mining.set_extranonce") { return { kind: "extranonce", params }; }
+  }
+  if (method === "mining.set_target" && isObject(body) && typeof body["target"] === "string") {
+    return { kind: "target", params: Array.isArray(params) ? params : [ body["target"] ]};
+  }
+  return null;
 }
 
-// Apply a set_target, set_difficulty, or set_extranonce push to the pool's current job state.
-/** @param {number} pool_id @param {PoolMessage} json @param {string} [kind] */
-function applyPoolControl(pool_id, json, kind = controlKind(json)) {
+/** @param {number} pool_id @param {PoolControl} control */
+function applyPoolControl(pool_id, { kind, params }) {
+  if (kind === "target") { return handleSetTarget(pool_id, params[0]); }
+  if (kind === "difficulty") { return handleSetDifficulty(pool_id, params[0]); }
   const pool = poolAt(pool_id);
-  if (kind === "target") {
-    const target = Array.isArray(json.params) ? json.params[0] : /** @type {BodyPoolMessage} */ (json).body["target"];
-    return handleSetTarget(pool_id, target);
-  }
-  if (kind === "difficulty") { return handleSetDifficulty(pool_id, /** @type {ArrayPoolMessage} */ (json)); }
-  if (kind !== "extranonce") { return; }
-  const params = /** @type {ArrayPoolMessage} */ (json).params;
   const protocol = poolProtocol(pool);
   if (protocol === "xelis") { return rememberXelisExtranonce(pool_id, params); }
   const value = params[0];
@@ -470,19 +470,15 @@ function applyPoolControl(pool_id, json, kind = controlKind(json)) {
   if (size !== undefined) { pool.job_state.extra_nonce2_size = size; }
 }
 
-const poolJobs = require("./pool/jobs")({
+const {
+  parseExtraNonce2Size, validExtraNonce, rememberPoolExtraNonceHex, rememberSubscribeExtraNonce,
+  switchPool, handleSetTarget, rememberXelisExtranonce, handleSetDifficulty, jobFromPoolMessage,
+} = require("./pool/jobs")({
   h, normalizeAlgoName, poolAt, poolProtocol,
   pearlhashDiffFromJobId, beamPackedTarget, softClosePool,
   poolLog, poolLogErr, poolErrorText, poolName, algoFromPass,
   connectPoolThrottle: (...args) => module.exports.connect_pool_throttle(...args),
 });
-const {
-  isIronfishSetTargetNotification, isSetTargetNotification,
-  isSetDifficultyNotification, isSetExtranonceNotification, parseExtraNonce2Size,
-  validExtraNonce, rememberPoolExtraNonceHex, rememberSubscribeExtraNonce,
-  switchPool, handleSetTarget, rememberXelisExtranonce, handleSetDifficulty,
-  jobFromPoolMessage,
-} = poolJobs;
 module.exports.switch_pool = switchPool;
 
 // Expected work per share, in the unit each algorithm reports its hashrate in; null if unknown.
@@ -683,18 +679,11 @@ function loginFailed(pool_id, reason) {
   return poolLogErr(pool_id, "Login to the pool failed" + reason);
 }
 
-/**
- * @param {number} pool_id
- * @param {boolean} isError
- * @param {boolean} isOk
- * @param {string} errorText
- * @param {PoolMessage} _json
- * @returns {void}
- */
-function handleLoginResponse(pool_id, isError, isOk, errorText, _json) {
+/** @param {number} pool_id @param {boolean} accepted @param {string} errorText */
+function handleLoginResponse(pool_id, accepted, errorText) {
   const pool = poolAt(pool_id);
   if (usesCortex(pool)) { pool.pending_cortex_login = false; }
-  if (isError || !isOk) {
+  if (!accepted) {
     delete pool.job_state.pending_job;
     return loginFailed(pool_id, errorText || ": Login rejected");
   }
@@ -705,28 +694,6 @@ function handleLoginResponse(pool_id, isError, isOk, errorText, _json) {
   }
 }
 
-/**
- * @param {number} pool_id
- * @param {boolean} isError
- * @param {boolean} isOk
- * @param {string} errorText
- * @param {PoolMessage} json
- * @returns {void}
- */
-function handleSubscribeResponse(pool_id, isError, isOk, errorText, json) {
-  poolAt(pool_id).pending_subscribe = false;
-  if (isError || !isOk) {
-    delete poolAt(pool_id).job_state.pending_job;
-    return isError ? poolLogErr(pool_id, "Subscribe to the pool failed" + errorText) : undefined;
-  }
-  rememberSubscribeExtraNonce(pool_id, json.result);
-  const pool = poolAt(pool_id);
-  if (pool.logged_in) { return; }
-  pool.pending_authorize = true;
-  const params = poolProtocol(pool) === "xelis" ? xelisAuthorizeParams(pool) : [ pool.login, pool.pass ];
-  return module.exports.pool_write(pool_id, { jsonrpc: "2.0", id: 2, method: "mining.authorize", params });
-}
-
 // Route the job a pool sent before its login completed, now that the session accepts work.
 /** @param {number} pool_id @param {SetJobCallback} setJob @returns {void} */
 function releasePendingJob(pool_id, setJob) {
@@ -734,26 +701,6 @@ function releasePendingJob(pool_id, setJob) {
   const pendingJob = state.pending_job;
   delete state.pending_job;
   if (pendingJob) { routePoolMessage(pool_id, pendingJob, setJob); }
-}
-
-/**
- * @param {number} pool_id
- * @param {boolean} isError
- * @param {boolean} _isOk
- * @param {string} errorText
- * @param {PoolMessage} json
- * @param {SetJobCallback} setJob
- * @returns {void}
- */
-function handleAuthorizeResponse(pool_id, isError, _isOk, errorText, json, setJob) {
-  const pool = poolAt(pool_id);
-  pool.pending_authorize = false;
-  if (!isError && json.result === true) {
-    loginSucceeded(pool_id);
-    return releasePendingJob(pool_id, setJob);
-  }
-  delete pool.job_state.pending_job;
-  return loginFailed(pool_id, errorText || ": Authorization rejected");
 }
 
 /** @param {number} pool_id @param {boolean} accepted @param {string} errorText */
@@ -797,24 +744,58 @@ function handleShareReply(pool_id, json, { conflux = false, retained = false } =
   return recordShareResponse(pool_id, !isError && accepted, poolErrorText(pool_id, reason), retained);
 }
 
-/** @param {number} pool_id @param {boolean} isError @param {boolean} _isOk @param {string} errorText @returns {void} */
-function handleCortexWorkResponse(pool_id, isError, _isOk, errorText) {
-  poolAt(pool_id).pending_cortex_work = false;
-  return poolLogErr(pool_id, "Cortex getWork failed" + (isError && errorText ? errorText : ": Invalid work response"));
-}
-
-// Route an {id, result|error} reply to the handler for the request it answers.
-/** @param {number} pool_id @param {PoolMessage} json @param {SetJobCallback} setJob @returns {void} */
+// The dialect that sent the request owns its reply. Ignore stale acknowledgements before
+// changing login state or remembering metadata, even if the reply id is normally valid.
+/** @param {number} pool_id @param {PoolMessage} json @param {SetJobCallback} setJob */
 function handlePoolResponse(pool_id, json, setJob) {
-  const isError  = "error" in json && json.error !== null;
+  const pool = poolAt(pool_id);
+  const { id, result } = json;
+  if (!isIdentifier(id) || usesIronfish(pool)) { return; }
+  const isError = "error" in json && json.error !== null;
   const errorText = isError ? poolErrorText(pool_id, json.error) : "";
-  const isOk   = "result" in json && json.result !== null && json.result !== false;
-  const handler = poolResponseHandler(pool_id, json.id);
-  const result = handler(pool_id, isError, isOk, errorText, json, setJob);
-  if (handler !== ignorePoolResponse && !isError && isOk && json.id === 1) {
-    rememberPoolResponseMetadata(pool_id, json.result);
+  const ok = !isError && "result" in json && result !== null && result !== false;
+  if (usesCortex(pool)) {
+    if (id === 72 && pool.pending_cortex_login) { return handleLoginResponse(pool_id, ok, errorText); }
+    if (id === 100 && pool.pending_cortex_work) {
+      pool.pending_cortex_work = false;
+      return poolLogErr(pool_id, "Cortex getWork failed" + (errorText || ": Invalid work response"));
+    }
+    return;
   }
-  return result;
+
+  const subscribe = pool.use_subscribe !== false && poolProtocol(pool) !== "conflux";
+  if (id === 2 && subscribe && pool.pending_authorize && (pearlhashUsesSubscribe(pool) || usesMiningSubscribe(pool))) {
+    pool.pending_authorize = false;
+    if (isError || result !== true) {
+      delete pool.job_state.pending_job;
+      return loginFailed(pool_id, errorText || ": Authorization rejected");
+    }
+    loginSucceeded(pool_id);
+    return releasePendingJob(pool_id, setJob);
+  }
+  if (id !== 1) { return; }
+
+  // An object login takes precedence over a subsequently inferred subscribe dialect.
+  const subscription = subscribe && pool.requested_extensions === undefined;
+  if (subscription && pearlhashUsesSubscribe(pool)) { return; } // authorize was already sent
+  if (subscription && usesMiningSubscribe(pool)) {
+    if (!pool.pending_subscribe) { return; }
+    pool.pending_subscribe = false;
+    if (!ok) {
+      delete pool.job_state.pending_job;
+      if (isError) { poolLogErr(pool_id, "Subscribe to the pool failed" + errorText); }
+      return;
+    }
+    rememberSubscribeExtraNonce(pool_id, result);
+    if (!pool.logged_in) {
+      pool.pending_authorize = true;
+      const params = poolProtocol(pool) === "xelis" ? xelisAuthorizeParams(pool) : [ pool.login, pool.pass ];
+      module.exports.pool_write(pool_id, { jsonrpc: "2.0", id: 2, method: "mining.authorize", params });
+    }
+  } else {
+    handleLoginResponse(pool_id, ok, errorText);
+  }
+  if (ok) { rememberPoolResponseMetadata(pool_id, result); }
 }
 
 // Store worker id, negotiated extensions, extranonce, and dialect from a successful login result.
@@ -833,41 +814,11 @@ function rememberPoolResponseMetadata(pool_id, result) {
   rememberPoolProtocol(pool_id, result);
 }
 
-/** @returns {undefined} */
-function ignorePoolResponse() { return undefined; }
-
 /** @param {unknown} id @returns {unknown} */
 function normalizedResponseId(id) {
   if (typeof id !== "string" || !/^(?:0|[1-9]\d*)$/.test(id)) { return id; }
   const numeric = Number(id);
   return Number.isSafeInteger(numeric) ? numeric : id;
-}
-
-// Pick the response handler from the reply id and the dialect's request numbering. Replies that do
-// not match an outstanding request are ignored.
-/** @param {number} pool_id @param {unknown} id @returns {PoolResponseHandler} */
-function poolResponseHandler(pool_id, id) {
-  const pool = poolAt(pool_id);
-  if (!isIdentifier(id)) { return ignorePoolResponse; }
-  if (usesCortex(pool)) {
-    if (id === 72 && pool.pending_cortex_login) { return handleLoginResponse; }
-    if (id === 100 && pool.pending_cortex_work) { return handleCortexWorkResponse; }
-    return ignorePoolResponse;
-  }
-  if (usesIronfish(pool)) { return ignorePoolResponse; }
-  const subscribeDialect = pool.use_subscribe !== false && poolProtocol(pool) !== "conflux";
-  if (id === 1) {
-    if (pool.requested_extensions !== undefined || !subscribeDialect) { return handleLoginResponse; }
-    if (pearlhashUsesSubscribe(pool)) { return ignorePoolResponse; } // subscribe ack/err (authorize already sent)
-    if (usesMiningSubscribe(pool)) {
-      return pool.pending_subscribe ? handleSubscribeResponse : ignorePoolResponse; // mining.subscribe response
-    }
-    return handleLoginResponse;
-  }
-  if (id === 2 && subscribeDialect && (pearlhashUsesSubscribe(pool) || usesMiningSubscribe(pool))) {
-    return pool.pending_authorize ? handleAuthorizeResponse : ignorePoolResponse;
-  }
-  return ignorePoolResponse;
 }
 
 // Iron Fish handshake replies are pushes. Their outer ID is assigned by the server.
@@ -914,7 +865,7 @@ function handleIronfishMessage(pool_id, json, setJob) {
     const errMsg = poolErrorText(pool_id, json.error);
     // handleLoginResponse also drops a job held for authorization.
     if (json.method === "mining.subscribed" || responseId === 1 || !pool.logged_in || pool.job_state.pending_job) {
-      handleLoginResponse(pool_id, true, false, errMsg, json);
+      handleLoginResponse(pool_id, false, errMsg);
     } else {
       poolLogErr(pool_id, "Iron Fish error" + errMsg);
     }
@@ -971,13 +922,12 @@ function handleBeamResult(pool_id, json) {
 // A mo-native pool may push a control before the job that selects its algorithm family. Retain one
 // control per kind and advertised family (plus unmarked) until that job arrives; a stale marked
 // control must not overwrite an unmarked setting intended for the next job.
-/** @param {PoolConfig} pool @param {PoolMessage} json @param {string} kind */
-function deferNativeControl(pool, json, kind) {
-  const algo = messageAlgorithm(json);
+/** @param {PoolConfig} pool @param {PoolControl} control @param {string} algo */
+function deferNativeControl(pool, control, algo) {
   if (algo && !pool.requested_algos?.includes(algo)) { return; }
   pool.pending_controls = (pool.pending_controls || []).filter((pending) =>
-    controlKind(pending) !== kind || messageAlgorithm(pending) !== algo);
-  pool.pending_controls.push(json);
+    pending.kind !== control.kind || pending.algo !== algo);
+  pool.pending_controls.push({ ...control, algo });
 }
 
 // Switch a mo-native pool to its new job's family (the marked algorithm, else the current one) and apply the controls
@@ -991,8 +941,7 @@ function startNativeJob(pool_id, json, markedAlgo) {
   const controls = pool.pending_controls || [];
   delete pool.pending_controls;
   for (const control of controls) {
-    const controlAlgo = messageAlgorithm(control);
-    if (!controlAlgo || controlAlgo === algo) { applyPoolControl(pool_id, control); }
+    if (!control.algo || control.algo === algo) { applyPoolControl(pool_id, control); }
   }
   return { ...json, algo };
 }
@@ -1046,8 +995,11 @@ function routePoolMessage(pool_id, json, setJob) {
     throw new Error("Pool assigned an unadvertised algorithm: " + markedAlgo);
   }
   if (!nativeSwitching && typeof json.method === "string") { rememberPoolProtocol(pool_id, json); }
-  const kind = controlKind(json);
-  if (kind) { return nativeSwitching ? deferNativeControl(pool, json, kind) : applyPoolControl(pool_id, json, kind); }
+  const control = poolControl(json);
+  if (control) {
+    if (nativeSwitching) { return deferNativeControl(pool, control, messageAlgorithm(json)); }
+    return applyPoolControl(pool_id, control);
+  }
   if (nativeSwitching && jobAnnouncement) { json = startNativeJob(pool_id, json, markedAlgo); }
   if (isBeamResult(json)) { return handleBeamResult(pool_id, json); }
   if (!versionedResponse && handleIronfishMessage(pool_id, json, setJob)) { return; }

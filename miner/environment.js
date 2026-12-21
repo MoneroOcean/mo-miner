@@ -222,14 +222,10 @@ module.exports = ({
 
     // Map each requested device part onto this algorithm's discovered entries, keeping saved tuning
     // and either discovery's process count or the explicit budget.
-    /** @param {string} candidateAlgo @param {AlgoParam} candidate
-     * @param {ReturnType<typeof gpuTuning.parseDeviceList>} discovery */
-    function selectAutoEntries(candidateAlgo, candidate, discovery) {
-      const configured = gpuTuning.parseDeviceList(candidate.dev, candidateAlgo);
-      const configuredDevices = new Set(configured.map((entry) => entry.device));
-      // Retain saved per-device tuning, but recover actual discovery geometry for new devices.
-      const heuristic = [ ...configured, ...discovery.filter((entry) => !configuredDevices.has(entry.device)) ];
-      /** @type {ReturnType<typeof gpuTuning.parseDeviceList>} */
+    /** @param {string} candidateAlgo @param {GpuTuning} tuning @param {DeviceEntry[]} configured
+     * @param {DeviceEntry[]} discovery */
+    function selectAutoEntries(candidateAlgo, tuning, configured, discovery) {
+      /** @type {DeviceEntry[]} */
       const result = [];
       for (const [ index, part ] of requestedParts.entries()) {
         const device = selectedEntries[index]?.device;
@@ -242,7 +238,9 @@ module.exports = ({
           throw new Error(`Selected device tuning is not supported for ${candidateAlgo}: ` +
             errorMessage(error), { cause: error });
         }
-        const matches = heuristic.filter((entry) => entry.device === device);
+        // Retain saved tuning where available, falling back to discovery for a newly selected device.
+        const saved = configured.filter((entry) => entry.device === device);
+        const matches = saved.length ? saved : discovery.filter((entry) => entry.device === device);
         const bounded = boundedDevices.has(device);
         if (requested.device.startsWith("cpu")) {
           for (const match of matches) {
@@ -259,7 +257,7 @@ module.exports = ({
         const selectedMatches = bounded ? matches.slice(0, 1) : matches;
         for (const match of selectedMatches) {
           const resolved = resolvedDeviceList(candidateAlgo, part,
-            gpuTuning.formatDeviceEntry(match), candidate.tuning);
+            gpuTuning.formatDeviceEntry(match), tuning);
           for (const entry of gpuTuning.parseDeviceList(resolved, candidateAlgo)) {
             result.push({ ...entry, processes: bounded ? entry.processes : match.processes });
           }
@@ -274,29 +272,28 @@ module.exports = ({
       const discovery = discoveredDevices.get(candidateAlgo);
       if (!discovery) { continue; }
       const discovered = new Set(discovery.map((entry) => entry.device));
-      const resolvedEntries = algo ? gpuTuning.parseDeviceList(candidate.dev, candidateAlgo)
-        : selectAutoEntries(candidateAlgo, candidate, discovery);
+      const configured = gpuTuning.parseDeviceList(candidate.dev, candidateAlgo);
+      const resolved = algo ? configured : selectAutoEntries(candidateAlgo, candidate.tuning, configured, discovery);
       const remainingProcesses = new Map(selectedProcesses);
-      if (!algo) {
-        for (const device of discovered) {
-          if (boundedDevices.has(device)) { continue; }
-          remainingProcesses.set(device, resolvedEntries.filter((entry) => entry.device === device)
-            .reduce((total, entry) => total + entry.processes, 0));
+      const entries = [];
+      for (const entry of resolved) {
+        if (!discovered.has(entry.device)) { continue; }
+        // Unbounded auto selections already carry the discovered geometry.
+        if (!algo && !boundedDevices.has(entry.device)) {
+          entries.push(entry);
+          continue;
         }
-      }
-      const entries = resolvedEntries.filter((entry) => discovered.has(entry.device)).map((entry) => {
         const remaining = remainingProcesses.get(entry.device) || 0;
+        if (!remaining) { continue; }
         const processes = Math.min(entry.processes, remaining);
         remainingProcesses.set(entry.device, remaining - processes);
-        return processes ? { ...entry, processes } : null;
-      })
-        .filter((entry) => entry !== null);
+        entries.push({ ...entry, processes });
+      }
       if (entries.length) {
         const dev = gpuTuning.formatDeviceList(entries);
         // A measured rate belongs to its effective device geometry, not a narrowed selection.
         // Disabled (zero) entries must remain disabled rather than becoming missing benchmarks.
-        const previous = gpuTuning.parseDeviceList(candidate.dev, candidateAlgo)
-          .map(gpuTuning.formatDeviceEntry).sort().join(",");
+        const previous = configured.map(gpuTuning.formatDeviceEntry).sort().join(",");
         const selected = entries.map(gpuTuning.formatDeviceEntry).sort().join(",");
         compatible[candidateAlgo] = {
           ...candidate,

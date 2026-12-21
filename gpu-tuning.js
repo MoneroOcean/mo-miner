@@ -70,12 +70,6 @@ const tuningFieldOrder = [
 ];
 const tuningFieldPosition = new Map(tuningFieldOrder.map((field, index) => [ field, index ]));
 
-/** @param {string} algo */
-function allowedFields(algo) {
-  if (algo) { return algoFields.get(algo) || new Set(); }
-  return allAlgoFields;
-}
-
 // Parse a tuning or PearlHash shape integer given as a number or as base-10 digits (device-list
 // text) and check its range.
 /** @param {unknown} value @param {string} label @param {number} minimum @param {number} maximum */
@@ -138,11 +132,11 @@ function validatePearlHashShape(m, n, k, rank, context = "PearlHash shape", cert
  */
 function validateTuning(algo, tuning, context = "tuning") {
   if (!isObject(tuning)) { throw new Error(`${context} must be an object`); }
-  const allowed = allowedFields(algo);
+  const allowed = algo ? algoFields.get(algo) : allAlgoFields;
   /** @type {GpuTuning} */
   const result = {};
   for (const [ field, value ] of Object.entries(tuning)) {
-    if (!isTuningField(field) || !allowed.has(field)) {
+    if (!isTuningField(field) || !allowed?.has(field)) {
       throw new Error(`${context}.${field} is not supported for ${algo}`);
     }
     const choices = enumFields[field];
@@ -265,7 +259,6 @@ function needsPrimaryTuning(dev, algo) {
 /** @param {DeviceEntry} entry */
 function formatDeviceEntry(entry) {
   const isCpu = entry.device.startsWith("cpu");
-  const cpuIntensity = isCpu ? entry.tuning.intensity : undefined;
   const fields = Object.entries(entry.tuning).filter(
     ([ key ]) => !(isCpu && key === "intensity")
   ).sort(([ left ], [ right ]) =>
@@ -273,11 +266,11 @@ function formatDeviceEntry(entry) {
     (tuningFieldPosition.get(right) ?? tuningFieldOrder.length));
   const tuning = fields.length ? `*[${fields.map(([ key, value ]) => `${key}=${value}`).join(";")}]` : "";
   const processes = entry.processes > 1 ? `^${entry.processes}` : "";
-  return `${entry.device}${cpuIntensity ? `*${cpuIntensity}` : ""}${tuning}${processes}`;
+  return nativeJobDevice(entry) + tuning + processes;
 }
 
 /** @param {DeviceEntry[]} entries */
-function formatDeviceList(entries) { return entries.map((entry) => formatDeviceEntry(entry)).join(","); }
+function formatDeviceList(entries) { return entries.map(formatDeviceEntry).join(","); }
 
 /** @param {DeviceEntry} entry */
 function nativeJobDevice(entry) {

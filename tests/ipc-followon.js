@@ -146,9 +146,13 @@ test.describe("Worker preparation and proof envelope safety", { concurrency: fal
         f.h.recreate_threads("cpu", message => replacements.push(message));
         assert.equal(closed, 1);
         assert.equal(f.workers.length, 4);
+        const active = f.h.messageWorkers({ type: "pause" });
+        assert.equal(active.length, 2);
         if (transport === "cluster") { f.workers[0].emit("message", event); } else { f.wire(event); }
         assert.deepEqual(f.events, [ event ]);
-        const current = f.h.messageWorkers({ type: "pause" })[0];
+        f.workers[0].emit("exit", 0, null);
+        assert.deepEqual(f.h.messageWorkers({ type: "pause" }), active);
+        const current = active[0];
         assert.ok(current);
         if (current.type === "cluster") { current.worker.emit("message", event); } else {
           assert.ok(current.worker.stdout instanceof PassThrough);
@@ -228,6 +232,30 @@ test.describe("Worker origin validation and diagnostic privacy", { concurrency: 
         f.workers[1].stdout.write(prefix + JSON.stringify(own) + "\n");
       }
       assert.deepEqual(f.events, [ own ]);
+    });
+  }
+
+  const overLine = 1024 * 1024 + 1;
+  /** @type {Array<[string, () => string]>} */
+  const cases = [
+    [ "malformed", () => prefix + "{bad" ],
+    [ "invalid-event", () => prefix + JSON.stringify({ type: "hashrate", thread_id: 99, value: { hashrate: 1 }}) ],
+    [ "oversized-envelope", () => prefix + JSON.stringify({ type: "result", thread_id: 0, value: {
+      plain_proof: "AA==", worker_id: "w", job_id: "j", job_token: "t", extra: "x".repeat(overLine),
+    }}) ],
+    [ "line-limit", () => "x".repeat(overLine) ],
+    [ "line-limit-partial-ipc", () => prefix + "x".repeat(MAX_PEARL_PROOF_BASE64 + MAX_PROOF_EVENT_OVERHEAD + 1) ],
+  ];
+  for (const [ mode, line ] of cases) {
+    test(`subprocess drops the rest of the chunk after ${mode} output`, t => {
+      const f = fixture(t), worker = f.workers[0];
+      worker.stdout.write(line() + "\nleaked-after-failure\n");
+      worker.stdout.emit("end");
+      worker.emit("exit", 1, null);
+      assert.equal(f.visible(), "");
+      assert.equal(worker.killed, true);
+      assert.equal(f.events.length, 1);
+      assert.equal(f.events[0]?.value.fatal, true);
     });
   }
 

@@ -251,10 +251,15 @@ module.exports = ({
       // Preserve an opaque numeric pool ID; the worker string is used only to match the current job.
       return submit([ submission.loginWorker(pool).worker, jobId, v.nonce ]);
     }
-    if (submitMode === "conflux") {
+    if (submitMode === "conflux" || submitMode === "raven" || submitMode === "eth") {
       const headerHash = resultHeaderHash(v, job);
       if (!headerHash) { return invalidWorkerMessage(); }
-      return submit([ pool.login, jobId, "0x" + v.nonce, "0x" + headerHash ]);
+      const params = [ pool.login, jobId, "0x" + v.nonce, "0x" + headerHash ];
+      if (submitMode !== "conflux") {
+        if (typeof v.mix_hash !== "string") { return invalidWorkerMessage(); }
+        params.push("0x" + v.mix_hash);
+      }
+      return submit(params);
     }
     if (submitMode === "cortex") {
       const headerHash = resultHeaderHash(v, job);
@@ -281,12 +286,6 @@ module.exports = ({
       return send({ id: jobId, method: "solution", nonce: submission.reverseHexBytes(v.nonce), output: v.solution });
     }
 
-    if (submitMode === "raven" || submitMode === "eth") {
-      if (typeof v.mix_hash !== "string") { return invalidWorkerMessage(); }
-      const headerHash = resultHeaderHash(v, job);
-      if (!headerHash) { return invalidWorkerMessage(); }
-      return submit([ pool.login, jobId, "0x" + v.nonce, "0x" + headerHash, "0x" + v.mix_hash ]);
-    }
     const params = loginSubmitParams(job, jobId, v);
     return params ? send({ method: "submit", params }) : invalidWorkerMessage();
   }
@@ -502,8 +501,9 @@ module.exports = ({
     const message = typeof msg.value["message"] === "string" ? msg.value["message"] : "Unknown error";
     const error = "Compute core error: " + JSON.stringify(message.slice(0, 1024));
     const lastJob = getLastJob();
-    if (PEARLHASH_V4_UNSUPPORTED.test(message) && !test.result_hash_hex && !getAlgoParamsBenchCallback() &&
-        isJobToken(lastJob?.job_token)) {
+    const callback = getAlgoParamsBenchCallback();
+    const live = !test.result_hash_hex && !callback && isJobToken(lastJob?.job_token);
+    if (live && PEARLHASH_V4_UNSUPPORTED.test(message)) {
       // A known thread is not logged again, and a late error of an earlier V4 job says nothing about a V3 job.
       if (lastJob?.pearlhash_cert_version !== 4 || isV4Unsupported(msg.thread_id)) { return undefined; }
       v4UnsupportedThreads.set(msg.thread_id, h.worker_generation());
@@ -511,13 +511,11 @@ module.exports = ({
         `nothing until the next V3 job (${error})`);
     }
     // Only workers of a live job (it has a job token) restart; tests and benchmarks fail as before.
-    if (msg.value["device_failed"] === true && !test.result_hash_hex && !getAlgoParamsBenchCallback() &&
-        isJobToken(getLastJob()?.job_token)) {
+    if (live && msg.value["device_failed"] === true) {
       return recoverDeviceFailure(msg.thread_id, error);
     }
     h.log_err(error);
     if (test.result_hash_hex) { return exit(1); }
-    const callback = getAlgoParamsBenchCallback();
     if (callback) { return callback(0); }
     if (msg.value["fatal"] === true) {
       // A fatal worker loss leaves normal mining without a worker to recover.

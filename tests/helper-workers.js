@@ -3,7 +3,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { fork, spawnSync } = require("node:child_process");
-const cp = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -565,89 +564,6 @@ test.describe("Helper worker lifecycle", { concurrency: false }, () => {
       assert.deepEqual(JSON.parse(line.slice("HELPER_SHUTDOWN_RESULT ".length)), {
         code: 0, closeCalls: 1, closeEvents: 1, emittedTypes: [ "close" ], emergencyExits: 0,
       });
-    });
-
-    test("failing subprocess stdout drops remaining lines in the same chunk", t => {
-      const saved = { spawn: cp.spawn, env: process.env, opt: global.opt, stdout: process.stdout.write };
-      /** @type {{new(filename: string, parent: unknown): {filename: string, paths: string[],
-       *   exports: typeof helper, _compile: (source: string, filename: string) => void},
-       * _nodeModulePaths: (directory: string) => string[]}} */
-      const Module = /** @type {{new(filename: string, parent: unknown): {filename: string, paths: string[],
-       *   exports: typeof helper, _compile: (source: string, filename: string) => void},
-       * _nodeModulePaths: (directory: string) => string[]}} */ (/** @type {unknown} */ (require("node:module")));
-      const { EventEmitter } = require("node:events");
-      const { PassThrough } = require("node:stream");
-      const { MAX_PEARL_PROOF_BASE64, MAX_PROOF_EVENT_OVERHEAD } = require("../helper/worker-protocol");
-      const prefix = "MOM_WORKER_MESSAGE ";
-      /** @typedef {EventEmitter & {stdout: PassThrough, stderr: PassThrough, stdin: PassThrough,
-       *   killed?: boolean, kill: () => boolean}} MockSubprocess */
-      const helperFile = path.join(__dirname, "..", "helper.js");
-
-      /** @param {string} chunk */
-      function runChunkFailure(chunk) {
-        process.env = { ...saved.env, MOM_USE_SUBPROCESS_WORKERS: "1" };
-        delete process.env["MOM_CLUSTER_WORKER"];
-        delete process.env["MOM_GPU_BACKEND"];
-        global.opt = /** @type {MinerOptions} */ (/** @type {unknown} */ ({ log_level: 0 }));
-        /** @type {MockSubprocess[]} */
-        const workers = [];
-        cp.spawn = /** @type {typeof cp.spawn} */ (/** @type {unknown} */ (() => {
-          const w = /** @type {MockSubprocess} */ (new EventEmitter());
-          w.stdout = new PassThrough();
-          w.stderr = new PassThrough();
-          w.stdin = new PassThrough();
-          w.kill = () => { w.killed = true; return true; };
-          workers.push(w);
-          return w;
-        }));
-        const mod = new Module(helperFile, module);
-        mod.filename = helperFile;
-        mod.paths = Module._nodeModulePaths(path.dirname(helperFile));
-        mod._compile(helperSource, helperFile);
-        const h = mod.exports;
-        /** @type {unknown[]} */
-        const events = [];
-        let visible = "";
-        process.stdout.write = (out) => { visible += out; return true; };
-        try {
-          h.recreate_threads("cpu", (event) => events.push(event));
-          const worker = /** @type {MockSubprocess} */ (workers[0]);
-          worker.stdout.write(chunk);
-          worker.stdout.emit("end");
-          worker.emit("exit", 1, null);
-          return { events, visible, killed: worker.killed };
-        } finally {
-          h.closeWorkers(0);
-          for (const w of workers) { w.stdout.destroy(); w.stderr.destroy(); w.stdin.destroy(); }
-          cp.spawn = saved.spawn;
-          process.env = saved.env;
-          global.opt = saved.opt;
-          process.stdout.write = saved.stdout;
-        }
-      }
-      t.after(() => {
-        cp.spawn = saved.spawn; process.env = saved.env; global.opt = saved.opt; process.stdout.write = saved.stdout;
-      });
-
-      const overLine = 1024 * 1024 + 1;
-      /** @type {Array<[string, string]>} */
-      const cases = [
-        [ "malformed", prefix + "{bad\nleaked-after-failure\n" ],
-        [ "invalid-event", prefix + JSON.stringify({ type: "hashrate", thread_id: 99, value: { hashrate: 1 }}) +
-          "\nleaked-after-failure\n" ],
-        [ "oversized-envelope", prefix + JSON.stringify({ type: "result", thread_id: 0, value: {
-          plain_proof: "AA==", worker_id: "w", job_id: "j", job_token: "t", extra: "x".repeat(overLine),
-        }}) + "\nleaked-after-failure\n" ],
-        [ "line-limit", "x".repeat(overLine) + "\nleaked-after-failure\n" ],
-        [ "line-limit-partial-ipc", prefix + "x".repeat(MAX_PEARL_PROOF_BASE64 + MAX_PROOF_EVENT_OVERHEAD + 1) +
-          "\nleaked-after-failure\n" ],
-      ];
-      for (const [ mode, chunk ] of cases) {
-        const outcome = runChunkFailure(chunk);
-        assert.equal(outcome.visible, "", mode);
-        assert.equal(outcome.killed, true, mode);
-        assert.equal(outcome.events.length, 1, mode);
-      }
     });
   });
 });

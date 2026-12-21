@@ -2,7 +2,7 @@
 
 const net = require("node:net");
 const { normalizeFingerprint } = require("../pool/tls");
-const { errorMessage, ownValue } = require("../helper/validate");
+const { errorMessage } = require("../helper/validate");
 
 /**
  * @param {{
@@ -45,20 +45,6 @@ module.exports = ({ o, opt, normalizeAlgoName }) => {
     return { url, ...parsePoolPort(portText) };
   }
 
-  /** @param {string} uri @param {string} login @param {string} pass */
-  function addPrimaryPool(uri, login, pass) {
-    const pool = parsePoolUri(uri);
-    opt.pool_ids.primary = opt.pools.length;
-    opt.pools.push(o.pool_create(pool.url, pool.port, pool.is_tls, login, pass));
-    return opt.pool_ids.primary;
-  }
-
-  /** @param {string[]} args */
-  function optionalPoolPass(args) {
-    const first = args[0];
-    return first !== undefined && !first.match(/^--/) ? args.shift() || "" : "";
-  }
-
   /** @param {string[]} args */
   function parseMineArgs(args) {
     const first = args.shift();
@@ -69,25 +55,11 @@ module.exports = ({ o, opt, normalizeAlgoName }) => {
     }
     const login = args.shift();
     if (login === undefined) { return o.print_help("Directive \"mine\" needs 2+ parameters"); }
-    return addPrimaryPool(first, login, optionalPoolPass(args));
-  }
-
-  /** @param {string[]} args */
-  function parseTestArgs(args) {
-    const algo = args.shift();
-    const expected = args.shift();
-    if (algo === undefined || expected === undefined) {
-      return o.print_help("Directive \"test\" needs two parameters");
-    }
-    opt.job.algo = algo || null;
-    return expected;
-  }
-
-  /** @param {string[]} args */
-  function parseBenchArgs(args) {
-    const algo = args.shift();
-    if (algo === undefined) { return o.print_help("Directive \"bench\" needs one parameter"); }
-    opt.job.algo = algo || null;
+    const pass = args[0] !== undefined && !args[0].startsWith("--") ? args.shift() || "" : "";
+    const { url, port, is_tls } = parsePoolUri(first);
+    opt.pool_ids.primary = opt.pools.length;
+    opt.pools.push(o.pool_create(url, port, is_tls, login, pass));
+    return opt.pool_ids.primary;
   }
 
   // Apply the remaining `--option value` pairs; --tls-fingerprint pins the positional primary pool.
@@ -95,19 +67,15 @@ module.exports = ({ o, opt, normalizeAlgoName }) => {
   function parseRemainingOptions(args) {
     while (args.length) {
       const arg = args.shift();
-      const value = args[0];
-      if (arg === "--tls-fingerprint" && value !== undefined) {
+      const value = args.shift();
+      if (arg === undefined || value === undefined) { return o.print_help("Unparsed option: " + arg); }
+      if (arg === "--tls-fingerprint") {
         const primary = opt.pool_ids.primary === null ? undefined : opt.pools[opt.pool_ids.primary];
         if (!primary?.is_tls) { return o.print_help("--tls-fingerprint requires a TLS primary pool"); }
         try { primary.tls_fingerprint = normalizeFingerprint(value); } catch (error) {
           return o.print_help(errorMessage(error));
         }
-        args.shift();
-        continue;
-      }
-      if (arg !== undefined && value !== undefined && o.parse_opt(opt, o.opt_help, arg, value, "")) {
-        args.shift();
-      } else {
+      } else if (!o.parse_opt(opt, o.opt_help, arg, value, "")) {
         return o.print_help("Unparsed option: " + arg);
       }
     }
@@ -119,20 +87,25 @@ module.exports = ({ o, opt, normalizeAlgoName }) => {
     const directive = args.shift();
     if (directive === "--help") { return o.print_help(); }
     if (directive === undefined) { return o.print_help("No directive specified"); }
-    /** @type {Record<string, (args: string[]) => unknown>} */
-    const parsers = {
-      mine: parseMineArgs,
-      test: (remaining) => { test.result_hash_hex = parseTestArgs(remaining); },
-      bench: parseBenchArgs,
-      algos: () => undefined,
-    };
-    const parser = ownValue(parsers, directive);
-    if (!parser) { return o.print_help("Unknown directive " + directive); }
-    const positionalPrimary = parser(args);
+    let positionalPrimary = null;
+    if (directive === "mine") {
+      positionalPrimary = parseMineArgs(args);
+    } else if (directive === "test" || directive === "bench") {
+      const algo = args.shift();
+      if (directive === "test") {
+        const expected = args.shift();
+        if (algo === undefined || expected === undefined) {
+          return o.print_help('Directive "test" needs two parameters');
+        }
+        test.result_hash_hex = expected;
+      } else if (algo === undefined) { return o.print_help('Directive "bench" needs one parameter'); }
+      opt.job.algo = algo || null;
+    } else if (directive !== "algos") {
+      return o.print_help("Unknown directive " + directive);
+    }
     parseRemainingOptions(args);
     opt.job.algo = normalizeAlgoName(opt.job.algo) || null;
-    if (directive === "mine" && typeof positionalPrimary === "number" &&
-        positionalPrimary === opt.pool_ids.primary && !opt.job.algo) {
+    if (positionalPrimary !== null && positionalPrimary === opt.pool_ids.primary && !opt.job.algo) {
       const pool = opt.pools[positionalPrimary];
       if (!pool) { return o.print_help("Positional primary pool is missing"); }
       // Subscribe requires a preset algorithm; automatic switching consumes pushed login jobs.

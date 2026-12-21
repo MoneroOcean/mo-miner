@@ -44,10 +44,9 @@ function processThreadId() {
 }
 
 const threadId = processThreadId();
-/** @type {number[]} */
-let workerIds = []; // active worker ids (cluster.workers can contain not yet closed workers)
-/** @type {Record<number, SubprocessWorker>} */
-let workerProcs = {};
+// Keep the workers we started, independent of cluster's registry and any draining generation.
+/** @type {Set<WorkerTarget>} */
+const activeWorkers = new Set();
 let workerGeneration = 0;
 /** @type {WeakMap<SubprocessWorker | ClusterWorker, "requested" | "forced" | "reported">} */
 const expectedWorkerCloses = new WeakMap();
@@ -370,14 +369,6 @@ function startWorkerJob(computeCore, msg, workerThreadId) {
   computeCore.emit_to(msg.type, msg.job);
 }
 
-/** @param {ComputeCore} computeCore @param {WorkerCommand} msg @param {number} workerThreadId */
-function handleWorkerMessage(computeCore, msg, workerThreadId) {
-  if (msg.type === "job" || msg.type === "bench" || msg.type === "test") {
-    return startWorkerJob(computeCore, msg, workerThreadId);
-  }
-  return computeCore.emit_to(msg.type);
-}
-
 /**
  * Read newline-delimited UTF-8 lines from `stream`, enforcing `maxBytes(text)` on both complete
  * lines and any buffered partial line. Stops immediately when `onLine` returns `false`, `onLimit`
@@ -515,12 +506,14 @@ module.exports.cluster_process = function() {
   installWorkerExitHandlers(closeWorkerProcess);
   const handleMessage = function(/** @type {unknown} */ msg) {
     if (!isWorkerCommand(msg)) { return false; }
-    if (msg.type === "close") {
-      closeWorkerProcess();
-      return true;
-    }
     if (exiting) { return true; }
-    handleWorkerMessage(computeCore, msg, workerThreadId);
+    if (msg.type === "job" || msg.type === "bench" || msg.type === "test") {
+      startWorkerJob(computeCore, msg, workerThreadId);
+    } else if (msg.type === "close") {
+      closeWorkerProcess();
+    } else {
+      computeCore.emit_to(msg.type);
+    }
     return true;
   };
 
@@ -579,109 +572,66 @@ module.exports.get_dev_batch = function(dev) {
   }
 };
 
-/** @param {SubprocessWorker | ClusterWorker} worker @param {WorkerCommand} msg */
-function markExpectedClose(worker, msg) {
-  if (msg.type === "close" && !expectedWorkerCloses.has(worker)) { expectedWorkerCloses.set(worker, "requested"); }
-}
-
-/** @param {SubprocessWorker | ClusterWorker} worker @param {WorkerCommand} msg */
-function isUnexpectedSendError(worker, msg) { return msg.type !== "close" && !expectedWorkerCloses.has(worker); }
-
-/**
- * @param {number} workerId
- * @param {SubprocessWorker | undefined} worker
- * @param {WorkerCommand} msg
- * @returns {WorkerTarget | null}
- */
-function sendSubprocessWorker(workerId, worker, msg) {
-  if (!worker) { return null; }
-  markExpectedClose(worker, msg);
-  /** @type {WorkerTarget} */
-  const target = { type: "subprocess", id: workerId, worker };
-  if (!worker.stdin || !worker.stdin.writable) { return msg.type === "close" ? target : null; }
-  worker.stdin.write(JSON.stringify(msg) + "\n");
-  return target;
-}
-
-/** @param {ClusterWorker} clusterWorker @param {WorkerCommand} msg @param {Error} error */
-function emitClusterSendError(clusterWorker, msg, error) {
-  if (isUnexpectedSendError(clusterWorker, msg)) { clusterWorker.emit("error", error); }
-}
-
-/** @param {ClusterWorker} clusterWorker */
-function canSendClusterWorker(clusterWorker) { return !clusterWorker.isConnected || clusterWorker.isConnected(); }
-
-/** @param {ClusterWorker} clusterWorker @param {WorkerCommand} msg */
-function sendClusterMessage(clusterWorker, msg) {
+// Report both synchronous and asynchronous cluster send failures, except during deliberate shutdown.
+/** @param {ClusterWorker} worker @param {WorkerCommand} msg */
+function sendClusterMessage(worker, msg) {
+  if (worker.isConnected && !worker.isConnected()) { return false; }
+  /** @param {unknown} error */
+  function report(error) {
+    if (!expectedWorkerCloses.has(worker)) {
+      worker.emit("error", error instanceof Error ? error : new Error(errorMessage(error)));
+    }
+  }
   try {
-    clusterWorker.send(msg, function(error) {
-      if (error) { emitClusterSendError(clusterWorker, msg, error); }
-    });
+    worker.send(msg, (error) => { if (error) { report(error); } });
+    return true;
   } catch (error) {
-    emitClusterSendError(clusterWorker, msg, error instanceof Error ? error : new Error(errorMessage(error)));
+    report(error);
     return false;
   }
-  return true;
 }
 
-/**
- * @param {number} workerId
- * @param {ClusterWorker | undefined} clusterWorker
- * @param {WorkerCommand} msg
- * @returns {WorkerTarget | null}
- */
-function sendClusterWorker(workerId, clusterWorker, msg) {
-  if (!clusterWorker) { return null; }
-  markExpectedClose(clusterWorker, msg);
-  /** @type {WorkerTarget} */
-  const target = { type: "cluster", id: workerId, worker: clusterWorker };
-  if (!canSendClusterWorker(clusterWorker) || !sendClusterMessage(clusterWorker, msg)) {
-    return msg.type === "close" ? target : null;
-  }
-  return target;
+// A close always returns its target for the caller to await or force, even if IPC is already down.
+/** @param {WorkerTarget} target @param {WorkerCommand} msg */
+function sendToWorker(target, msg) {
+  const closing = msg.type === "close";
+  if (closing && !expectedWorkerCloses.has(target.worker)) { expectedWorkerCloses.set(target.worker, "requested"); }
+  if (target.type === "cluster") { return sendClusterMessage(target.worker, msg) || closing; }
+  const { stdin } = target.worker;
+  if (!stdin?.writable) { return closing; }
+  stdin.write(JSON.stringify(msg) + "\n");
+  return true;
 }
 
 /** @param {WorkerCommand} msg @returns {WorkerTarget[]} */
 module.exports.messageWorkers = function(msg) {
   if (!isWorkerCommand(msg)) { throw new Error("Invalid worker command"); }
-  /** @type {WorkerTarget[]} */
   const targets = [];
-  for (const workerId of workerIds) {
-    const target = sendSubprocessWorker(workerId, workerProcs[workerId], msg) ||
-                   sendClusterWorker(workerId, cluster.workers?.[workerId], msg);
-    if (target) { targets.push(target); }
+  for (const target of [ ...activeWorkers ]) {
+    if (sendToWorker(target, msg)) { targets.push(target); }
   }
   return targets;
 };
 
 /** @param {SubprocessWorker} worker */
-function isSubprocessClosed(worker) { return worker.exitCode !== null || worker.signalCode !== null || worker.killed; }
-
-/** @param {SubprocessWorker} worker @param {NodeJS.Signals} [signal] */
-function killProcessTree(worker, signal = "SIGKILL") {
+function killProcessTree(worker) {
   if (!isWindowsProcess || !worker.pid || globalThis.__momNativeCore !== undefined) {
-    worker.kill(signal);
-    return false;
+    worker.kill("SIGKILL");
+    return;
   }
   const killer = childProcess.spawn("taskkill", [ "/pid", String(worker.pid), "/t", "/f" ], { stdio: "ignore" });
-  killer.on("error", function() { worker.kill(signal); });
-  return true;
+  killer.on("error", function() { worker.kill("SIGKILL"); });
 }
 
 /** @param {WorkerTarget} target */
 function forceCloseWorker(target) {
-  if (target.type === "subprocess") {
-    const worker = target.worker;
-    if (!isSubprocessClosed(worker)) {
-      expectedWorkerCloses.set(worker, "forced");
-      killProcessTree(worker);
-    }
-  } else {
-    const worker = target.worker;
-    if (worker.isDead && worker.isDead()) { return; }
-    expectedWorkerCloses.set(worker, "forced");
-    worker.kill("SIGKILL");
-  }
+  const { type, worker } = target;
+  const stopped = type === "subprocess"
+    ? worker.exitCode !== null || worker.signalCode !== null || worker.killed
+    : worker.isDead?.();
+  if (stopped) { return; }
+  expectedWorkerCloses.set(worker, "forced");
+  if (type === "subprocess") { killProcessTree(worker); } else { worker.kill("SIGKILL"); }
 }
 
 /** @param {number | null | undefined} forceAfterMs */
@@ -700,31 +650,30 @@ function workerError(messageHandler, threadId, message) {
   messageHandler({ type: "error", value: { message, fatal: true }, thread_id: threadId });
 }
 
-/** @param {number} threadId @param {number | null} code @param {string | null} signal @param {string[]} [detail] */
-function workerExitMessage(threadId, code, signal, detail = []) {
-  return "Worker " + threadId + " exited unexpectedly" + (signal ? " with signal " + signal : " with code " + code) +
-    (detail.length ? ". " + detail.join(" | ") : "");
-}
-
-/**
- * @param {SubprocessWorker | ClusterWorker} worker
- * @param {number} workerId
- * @param {number | null} code
- * @param {string | null} signal
- * @param {string[]} [detail]
- * @returns {boolean}
- */
-function handleExpectedWorkerExit(worker, workerId, code, signal, detail = []) {
-  const reason = expectedWorkerCloses.get(worker);
-  if (reason === "requested") {
-    if (code !== 0 || signal !== null) {
-      module.exports.log_err(workerExitMessage(workerId, code, signal, detail));
+// Retire by identity: a late exit can never remove a replacement with the same logical thread id.
+// Even after replacement, a failed requested shutdown must set the controller's exit status.
+/** @param {WorkerTarget} target @param {number} threadId @param {WorkerMessageHandler} messageHandler
+ * @param {() => string[]} [exitDetail] */
+function trackWorker(target, threadId, messageHandler, exitDetail) {
+  activeWorkers.add(target);
+  const { worker } = target;
+  worker.on("exit", (code, signal) => {
+    const current = activeWorkers.delete(target);
+    const reason = expectedWorkerCloses.get(worker);
+    if (reason === "forced" || reason === "reported") { return; }
+    if (reason === "requested" && code === 0 && signal === null) { return; }
+    if (!current && !reason) { return; }
+    const detail = exitDetail?.() ?? [];
+    const message = "Worker " + threadId + " exited unexpectedly" +
+      (signal ? " with signal " + signal : " with code " + code) + (detail.length ? ". " + detail.join(" | ") : "");
+    if (reason === "requested") {
+      module.exports.log_err(message);
       process.exitCode = 1;
       expectedWorkerCloses.set(worker, "reported");
+    } else {
+      workerError(messageHandler, threadId, message);
     }
-    return true;
-  }
-  return reason === "forced" || reason === "reported";
+  });
 }
 
 /** @param {WorkerMessageHandler} messageHandler @param {number} generation */
@@ -818,28 +767,12 @@ function createSubprocessThread(i, env, messageHandler) {
     pipe.on("error", error => failWorker("Worker " + i + " IPC error: " + error.message));
   }
   thread.on("error", function(error) { failWorker("Worker " + i + " failed to start: " + error.message); });
-  thread.on("exit", function(code, signal) {
-    const current = workerProcs[i] === thread;
-    if (current) {
-      delete workerProcs[i];
-      workerIds = workerIds.filter((workerId) => workerId !== i);
-    }
-    const detail = workerExitDetail(recentStdout, recentStderr);
-    if (handleExpectedWorkerExit(thread, i, code, signal, detail)) { return; }
-    if (!current) { return; }
-    workerError(messageHandler, i, workerExitMessage(i, code, signal, detail));
+  trackWorker({ type: "subprocess", id: i, worker: thread }, i, messageHandler, () => {
+    const detail = [];
+    if (recentStdout.trim()) { detail.push("stdout: " + recentStdout.trim()); }
+    if (recentStderr.trim()) { detail.push("stderr: " + recentStderr.trim()); }
+    return detail;
   });
-  workerIds.push(i);
-  workerProcs[i] = thread;
-}
-
-/** @param {string} recentStdout @param {string} recentStderr */
-function workerExitDetail(recentStdout, recentStderr) {
-  /** @type {string[]} */
-  const detail = [];
-  if (recentStdout.trim()) { detail.push("stdout: " + recentStdout.trim()); }
-  if (recentStderr.trim()) { detail.push("stderr: " + recentStderr.trim()); }
-  return detail;
 }
 
 // Fork worker i through cluster IPC. The first invalid event retires the worker and reports one
@@ -861,12 +794,7 @@ function createClusterThread(i, env, messageHandler) {
     if (expectedWorkerCloses.has(thread)) { return; }
     workerError(messageHandler, i, "Worker " + i + " IPC error: " + error.message);
   });
-  thread.on("exit", function(code, signal) {
-    workerIds = workerIds.filter((workerId) => workerId !== thread.id);
-    if (handleExpectedWorkerExit(thread, i, code, signal)) { return; }
-    workerError(messageHandler, i, workerExitMessage(i, code, signal));
-  });
-  workerIds.push(thread.id);
+  trackWorker({ type: "cluster", id: thread.id, worker: thread }, i, messageHandler);
 }
 
 // Counts the worker generations started by recreate_threads; events of earlier generations are dropped.
@@ -893,8 +821,7 @@ module.exports.recreate_threads = function(dev, messageHandler, extraEnv = {}) {
   }
   const generation = ++workerGeneration;
   module.exports.closeWorkers(WORKER_REPLACE_CLOSE_GRACE_MS);
-  workerIds = [];
-  workerProcs = {};
+  activeWorkers.clear();
   const currentMessageHandler = forWorkerGeneration(messageHandler, generation);
   for (const [ i, env ] of environments.entries()) {
     if (useSubprocessWorkers) {

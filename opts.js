@@ -9,7 +9,7 @@ const compilerPolicy = require("./compiler-policy.js");
 const gpuTuning = require("./gpu-tuning.js");
 const { normalizeAlgoName, POOL_PROTOCOL_BY_ALGO } = require("./miner/algorithms");
 const { normalizeFingerprint: normalizeTlsFingerprint } = require("./pool/tls");
-const { errorMessage, isReservedKey, isSafeIntegerAtLeast } = require("./helper/validate");
+const { errorMessage, isObject, isReservedKey, isSafeIntegerAtLeast } = require("./helper/validate");
 
 const VERSION = require("./package.json").version;
 const momMultiAlgoProxyHost = "mom.moneroocean.stream";
@@ -164,16 +164,16 @@ module.exports.opt_help = {
 // Plain object from this process or a VM realm (excludes arrays, class instances, and null).
 /** @param {unknown} value @returns {value is UnknownRecord} */
 function isPlainObject(value) {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) { return false; }
+  if (!isObject(value)) { return false; }
   const prototype = Object.getPrototypeOf(value);
   return prototype === null || Object.getPrototypeOf(prototype) === null;
 }
 
-/** @param {unknown} value @returns {value is OptionSchema} */
+/** @param {UnknownRecord} value @returns {value is OptionSchema} */
 function isOptionSchema(value) {
-  return isPlainObject(value) && (value["_help"] === undefined || typeof value["_help"] === "string") &&
+  return (value["_help"] === undefined || typeof value["_help"] === "string") &&
     (value["_template"] === undefined || isPlainObject(value["_template"])) &&
-    (value["_array"] === undefined || (Array.isArray(value["_array"]) && value["_array"].every(isPlainObject))) &&
+    (value["_array"] === undefined || isPlainObjectArray(value["_array"])) &&
     (value["_map"] === undefined || isPlainObject(value["_map"]));
 }
 
@@ -186,12 +186,11 @@ function nestedOptionSchema(value, key) {
 
 /** @param {unknown} value @returns {value is UnknownRecord[]} */
 function isPlainObjectArray(value) { return Array.isArray(value) && value.every(isPlainObject); }
-const jobJsonFields = new Set([
-  "algo", "dev", "blob_hex", "seed_hex", "height", "backend", "target", "nonce",
-  "nicehash_mask", "noncebytes", "nonceoffset", "proofsize", "pearlhash_cert_version",
-]);
 const jobStringFields = new Set([ "blob_hex", "seed_hex", "target", "nicehash_mask" ]);
-const jobIntegerFields = new Set([ "height", "noncebytes", "nonceoffset", "proofsize", "pearlhash_cert_version" ]);
+const jobIntegerFields = new Set([ "height", "noncebytes", "nonceoffset", "proofsize" ]);
+const jobJsonFields = new Set([
+  "algo", "dev", "backend", "nonce", "pearlhash_cert_version", ...jobStringFields, ...jobIntegerFields,
+]);
 const poolBooleanFields = [ "is_tls", "tls_verify", "is_nicehash", "is_keepalive", "use_subscribe" ];
 const poolRuntimeFields = new Set(
   Object.keys(module.exports.opt_help.pool._template).filter((key) => key.startsWith("_")).map((key) => key.slice(1))
@@ -373,24 +372,8 @@ function parseJobField(arg, field, value, algo) {
   return jobIntegerFields.has(field) ? parseNonNegativeInteger(arg, value) : value;
 }
 
-/** @param {string} arg @param {unknown} val @param {number} max */
-function parseBoundedInteger(arg, val, max) {
-  const num = parseNonNegativeInteger(arg, val);
-  if (num > max) { return optionError(arg, "param must be at most " + max + ": " + val); }
-  return num;
-}
-
 /** @param {unknown} help */
 function isNumberOption(help) { return Array.isArray(help) && typeof help[0] === "number"; }
-
-// The JSON forms of an object option: --<key> for plain objects, --add.<key> for an array
-// template, and --new.<key>.<name> for a map template.
-/** @param {string} arg @param {OptionSchema} keyHelp @param {string} keyPath
- * @param {string} newPrefix */
-function isJsonOptionArg(arg, keyHelp, keyPath, newPrefix) {
-  return (!("_template" in keyHelp) && arg === "--" + keyPath) ||
-    ("_array" in keyHelp && arg === "--add." + keyPath) || ("_map" in keyHelp && arg.startsWith(newPrefix));
-}
 
 // Merge a template option's JSON over the template defaults; unknown fields and missing required
 // fields (default undefined) are usage errors.
@@ -432,17 +415,6 @@ function validatePoolOption(arg, parsed, value) {
   return value;
 }
 
-/** @param {string} arg @param {string} option */
-function mapNameFromOption(arg, option) {
-  const marker = "." + option + ".";
-  const position = arg.indexOf(marker);
-  const name = position === -1 ? "" : arg.slice(position + marker.length);
-  if (option !== "algo_param") { return name; }
-  const normalized = normalizeAlgoName(name);
-  if (!normalized) { return optionError(arg, "has invalid algorithm name"); }
-  return normalized;
-}
-
 /** @param {string} arg @param {UnknownRecord} parsed @param {UnknownRecord} value @param {string} register */
 function validateDefaultMsrOption(arg, parsed, value, register) {
   if (!/^0x[0-9a-f]{1,8}$/i.test(register)) { return optionError(arg, "has invalid MSR register"); }
@@ -472,38 +444,33 @@ function validateAlgoParamOption(arg, parsed, value, algo) {
   return value;
 }
 
-/**
- * @param {UnknownRecord} opt
- * @param {string} key
- * @param {OptionSchema} keyHelp
- * @param {string} keyPath
- * @param {string} arg
- * @param {string} val
- */
-function parseJsonOption(opt, key, keyHelp, keyPath, arg, val) {
+// Apply --add.<key> or --new.<key>.<name>. Normalize map keys before the reserved-key check
+// and validate the complete entry before mutating either collection.
+/** @param {UnknownRecord} opt @param {string} key @param {OptionSchema} schema @param {string} keyPath
+ * @param {string} arg @param {string} val @param {string} [name] */
+function parseTemplateOption(opt, key, schema, keyPath, arg, val, name) {
   const parsed = parseJsonObject(arg, val);
-  if (!("_template" in keyHelp)) { return applyJsonOption(opt, key, keyHelp, arg, parsed); }
-  if (!keyHelp._template) { return optionError(arg, "template is missing"); }
-  const isMap = "_map" in keyHelp;
-  const mapKey = isMap ? mapNameFromOption(arg, key) : "";
-  if (isMap && (!mapKey || isReservedKey(mapKey))) {
-    return module.exports.print_help("Invalid option map key: " + mapKey);
+  if (!schema._template) { return optionError(arg, "template is missing"); }
+  let mapKey = name ?? "";
+  if (name !== undefined) {
+    if (key === "algo_param") {
+      mapKey = normalizeAlgoName(name) || "";
+      if (!mapKey) { return optionError(arg, "has invalid algorithm name"); }
+    }
+    if (!mapKey || isReservedKey(mapKey)) { return module.exports.print_help("Invalid option map key: " + mapKey); }
   }
-  const defaults = templateDefaults(arg, key, keyHelp._template, parsed);
+  const defaults = templateDefaults(arg, key, schema._template, parsed);
   const validator = templateValidators[keyPath];
   const value = validator ? validator(arg, parsed, defaults, mapKey) : defaults;
   const collection = opt[key + "s"];
-  if ("_array" in keyHelp && arg === "--add." + keyPath) {
+  if (name === undefined) {
     if (!Array.isArray(collection)) { return optionError(arg, "target is not an array"); }
     collection.push(value);
-    return true;
-  }
-  if (isMap) {
+  } else {
     if (!isPlainObject(collection)) { return optionError(arg, "target is not a map"); }
     collection[mapKey] = value;
-    return true;
   }
-  return false;
+  return true;
 }
 
 // Apply a plain JSON object option field by field. Job fields share the dotted --job.<field>
@@ -852,67 +819,48 @@ module.exports.parse_opt = function(opt, opt_help, arg, val, baseKeyPath) {
   for (const key of publicKeys(opt_help)) {
     const keyHelp = opt_help[key];
     const keyPath = baseKeyPath ? baseKeyPath + "." + key : key;
-    if (parseOptionEntry(opt, key, keyHelp, keyPath, arg, val)) { return true; }
+    const schema = nestedOptionSchema(keyHelp, keyPath);
+    if (schema) {
+      if (parseObjectOption(opt, key, schema, keyPath, arg, val)) { return true; }
+      continue;
+    }
+    if (arg !== "--" + keyPath) { continue; }
+    const max = boundedIntegerOptions.get(keyPath);
+    if (max !== undefined) {
+      const num = parseNonNegativeInteger(arg, val);
+      if (num > max) { return optionError(arg, "param must be at most " + max + ": " + val); }
+      opt[key] = num;
+    } else {
+      opt[key] = isNumberOption(keyHelp) ? parseOptionNumber(arg, val, keyPath) : val;
+    }
+    return true;
   }
   return false;
 };
 
-/**
- * @param {UnknownRecord} opt
- * @param {string} key
- * @param {OptionSchema} keyHelp
- * @param {string} keyPath
- * @param {string} arg
- * @param {string} val
- */
-function parseObjectOption(opt, key, keyHelp, keyPath, arg, val) {
-  if (!("_help" in keyHelp)) { return false; }
+/** @param {UnknownRecord} opt @param {string} key @param {OptionSchema} schema @param {string} keyPath
+ * @param {string} arg @param {string} val */
+function parseObjectOption(opt, key, schema, keyPath, arg, val) {
+  if (!("_help" in schema)) { return false; }
+  if (!("_template" in schema) && arg === "--" + keyPath) {
+    return applyJsonOption(opt, key, schema, arg, parseJsonObject(arg, val));
+  }
+  if ("_array" in schema && arg === "--add." + keyPath) {
+    return parseTemplateOption(opt, key, schema, keyPath, arg, val);
+  }
   const newPrefix = "--new." + keyPath + ".";
-  // consider val as JSON string here
-  if (isJsonOptionArg(arg, keyHelp, keyPath, newPrefix)) {
-    return parseJsonOption(opt, key, keyHelp, keyPath, arg, val);
+  if ("_map" in schema && arg.startsWith(newPrefix)) {
+    return parseTemplateOption(opt, key, schema, keyPath, arg, val, arg.slice(newPrefix.length));
   }
   const target = opt[key];
   if (!isPlainObject(target)) { return false; }
   // Dotted job fields take the JSON form's path so both forms share one set of job checks.
   const fieldPrefix = "--" + keyPath + ".";
   const field = arg.slice(fieldPrefix.length);
-  if (keyPath === "job" && arg.startsWith(fieldPrefix) && isPublicKey(field) && Object.hasOwn(keyHelp, field)) {
-    return applyJsonOption(opt, key, keyHelp, "--job", { [field]: val });
+  if (keyPath === "job" && arg.startsWith(fieldPrefix) && isPublicKey(field) && Object.hasOwn(schema, field)) {
+    return applyJsonOption(opt, key, schema, "--job", { [field]: val });
   }
-  return module.exports.parse_opt(target, keyHelp, arg, val, keyPath);
-}
-
-// Parse a scalar --<path> option; numeric options are range-checked, others are kept as strings.
-/**
- * @param {UnknownRecord} opt
- * @param {string} key
- * @param {unknown} keyHelp
- * @param {string} keyPath
- * @param {string} arg
- * @param {string} val
- */
-function parseSimpleOption(opt, key, keyHelp, keyPath, arg, val) {
-  if (arg !== "--" + keyPath) { return false; }
-  const max = boundedIntegerOptions.get(keyPath);
-  opt[key] = max === undefined ?
-    (isNumberOption(keyHelp) ? parseOptionNumber(arg, val, keyPath) : val) :
-    parseBoundedInteger(arg, val, max);
-  return true;
-}
-
-/**
- * @param {UnknownRecord} opt
- * @param {string} key
- * @param {unknown} keyHelp
- * @param {string} keyPath
- * @param {string} arg
- * @param {string} val
- */
-function parseOptionEntry(opt, key, keyHelp, keyPath, arg, val) {
-  const schema = nestedOptionSchema(keyHelp, keyPath);
-  if (schema) { return parseObjectOption(opt, key, schema, keyPath, arg, val); }
-  return parseSimpleOption(opt, key, keyHelp, keyPath, arg, val);
+  return module.exports.parse_opt(target, schema, arg, val, keyPath);
 }
 
 // inject internal default values to opt object from opt_help object

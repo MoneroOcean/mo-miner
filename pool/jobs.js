@@ -74,11 +74,9 @@ module.exports = ({
   /** @param {PoolMessage} json @returns {json is ObjectParamsPoolMessage} */
   function isJobNotification(json) { return json.method === "job" && isObject(json.params); }
 
-  // Most pool notifications use mining.notify; control messages name their method explicitly.
-  /** @param {PoolMessage} json @param {number} minimumParams @param {string} [method]
-   * @returns {json is ArrayPoolMessage} */
-  function isArrayNotification(json, minimumParams, method = "mining.notify") {
-    return json.method === method && Array.isArray(json.params) && json.params.length >= minimumParams;
+  /** @param {PoolMessage} json @param {number} minimumParams @returns {json is ArrayPoolMessage} */
+  function isArrayNotification(json, minimumParams) {
+    return json.method === "mining.notify" && Array.isArray(json.params) && json.params.length >= minimumParams;
   }
 
   // Beam JSON-RPC `job`: TOP-LEVEL {input(64hex), difficulty(int32), id, method:"job"} (no params array).
@@ -118,29 +116,10 @@ module.exports = ({
     return json.method === "mining.notify" && isObject(json.body) && typeof json.body["header"] === "string";
   }
 
-  // Iron Fish mining.set_target carries a 64-hex BE 256-bit target in body.target.
-  /** @param {PoolMessage} json @returns {json is BodyPoolMessage} */
-  function isIronfishSetTargetNotification(json) {
-    return json.method === "mining.set_target" && isObject(json.body) && typeof json.body["target"] === "string";
-  }
-
   /** @param {PoolMessage} json @returns {json is ResultArrayPoolMessage} */
   function isCortexWorkResponse(json) {
     return typeof json.method !== "string" && (json.id === 100 || json.id === 0) &&
       Array.isArray(json.result) && json.result.length >= 3;
-  }
-
-  /** @param {PoolMessage} json @returns {json is ArrayPoolMessage} */
-  function isSetTargetNotification(json) { return isArrayNotification(json, 1, "mining.set_target"); }
-
-  /** @param {PoolMessage} json @returns {json is ArrayPoolMessage} */
-  function isSetDifficultyNotification(json) { return isArrayNotification(json, 1, "mining.set_difficulty"); }
-
-  // Kaspa pushes a standalone set_extranonce (NO "mining." prefix) carrying [extranonce_hex, size]; it
-  // also rides in the subscribe result. Either way the extranonce becomes the leading bytes of the nonce.
-  /** @param {PoolMessage} json @returns {json is ArrayPoolMessage} */
-  function isSetExtranonceNotification(json) {
-    return isArrayNotification(json, 1, "set_extranonce") || isArrayNotification(json, 1, "mining.set_extranonce");
   }
 
   /** @param {unknown} value @returns {string} */
@@ -383,17 +362,9 @@ module.exports = ({
     };
   }
 
-  // 8-byte little-endian hex of a uint64 (BigInt).
+  // parseUint64Decimal has already checked the full unsigned 64-bit range.
   /** @param {bigint} value */
-  function le8Hex(value) {
-    let v = value;
-    let out = "";
-    for (let i = 0; i < 8; ++i) {
-      out += (v & 0xFFn).toString(16).padStart(2, "0");
-      v >>= 8n;
-    }
-    return out;
-  }
+  function le8Hex(value) { return reverseHex(value.toString(16).padStart(16, "0")); }
 
   // XELIS sends timestamps as hexadecimal strings or safe integer JSON numbers.
   /** @param {unknown} value */
@@ -719,11 +690,10 @@ module.exports = ({
   }
 
   // Store a set_difficulty push in the field the pool's dialect reads when it builds the next job.
-  /** @param {number} pool_id @param {ArrayPoolMessage} json */
-  function handleSetDifficulty(pool_id, json) {
+  /** @param {number} pool_id @param {unknown} raw */
+  function handleSetDifficulty(pool_id, raw) {
     const pool = poolAt(pool_id);
     const protocol = poolProtocol(pool);
-    const raw = json.params[0];
     if (protocol === "xelis") {
       // XELIS difficulty is an integer up to 256 bits, so keep its decimal string exact.
       const exactDifficulty = positiveUint256(raw, "XELIS difficulty");
@@ -1010,9 +980,7 @@ module.exports = ({
   }
 
   return {
-    isIronfishSetTargetNotification, isSetTargetNotification,
-    isSetDifficultyNotification, isSetExtranonceNotification, parseExtraNonce2Size,
-    validExtraNonce, rememberPoolExtraNonceHex, rememberSubscribeExtraNonce,
+    parseExtraNonce2Size, validExtraNonce, rememberPoolExtraNonceHex, rememberSubscribeExtraNonce,
     switchPool, handleSetTarget, rememberXelisExtranonce, handleSetDifficulty,
     jobFromPoolMessage,
   };

@@ -4,11 +4,6 @@
 
 const h = require("./helper.js");
 
-/** @typedef {import("node:child_process").ChildProcessWithoutNullStreams} SubprocessWorker */
-/** @typedef {import("node:cluster").Worker} ClusterWorker */
-/** @typedef {{type: "subprocess", worker: SubprocessWorker} |
- *   {type: "cluster", worker: ClusterWorker}} WorkerTarget */
-
 // Cluster workers stop here after cluster_process() initializes the compute-core side. Keeping the
 // application inside this branch avoids constructing the pool and controller runtime in every worker.
 if (!h.cluster_process()) {
@@ -60,18 +55,11 @@ if (!h.cluster_process()) {
     computeCore = null;
   }
 
-  /** @param {WorkerTarget} target */
-  function waitForWorkerClose(target) {
-    if (target.type === "subprocess") {
-      const worker = target.worker;
-      if (worker.exitCode !== null || worker.signalCode !== null) { return Promise.resolve(); }
-      /** @type {Promise<void>} */
-      return new Promise((resolve) => worker.once("close", () => resolve()));
-    }
-    const worker = target.worker;
-    if (worker.isDead && worker.isDead()) { return Promise.resolve(); }
-    /** @type {Promise<void>} */
-    return new Promise((resolve) => worker.once("exit", () => resolve()));
+  /** @param {import("./helper").WorkerTarget} target @returns {Promise<void>} */
+  function waitForWorkerClose({ type, worker }) {
+    const exited = type === "subprocess" ? worker.exitCode !== null || worker.signalCode !== null : worker.isDead?.();
+    if (exited) { return Promise.resolve(); }
+    return new Promise((resolve) => worker.once(type === "subprocess" ? "close" : "exit", () => resolve()));
   }
 
   // Shut down once: restore MSRs, close the core and workers, then exit. With force, a deadline

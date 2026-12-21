@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { validatePearlHashShape } = require("./gpu-tuning");
-const { isSafeIntegerAtLeast } = require("./helper/validate");
+const { isSafeIntegerAtLeast, ownValue } = require("./helper/validate");
 
 /** @typedef {{m: number, n: number, k: number, rank: number}} PearlHashProfile */
 /** @typedef {{linux: string, win32: string}} CompilerArtifact */
@@ -129,28 +129,27 @@ function parse(markdown = fs.readFileSync(policyFile, "utf8")) {
     }
     artifacts[key] = { linux, win32 };
   }
-  const policyKeys = new Set();
-  const policies = defaultTable.rows.map((row) => {
+  /** @type {Map<string, CompilerPolicy>} */
+  const policies = new Map();
+  for (const row of defaultTable.rows) {
     const [ os, gpu, defaultCompiler, defaultBackend, profile = "" ] = row;
     if (!os || !gpu || !defaultCompiler || !defaultBackend) { throw new Error("GPU policy row is incomplete"); }
     const normalizedOs = os.toLowerCase();
     const normalizedGpu = gpu.toLowerCase();
     const policyKey = `${normalizedOs}/${normalizedGpu}`;
-    if (policyKeys.has(policyKey)) { throw new Error(`Duplicate GPU policy row: ${policyKey}`); }
-    policyKeys.add(policyKey);
+    if (policies.has(policyKey)) { throw new Error(`Duplicate GPU policy row: ${policyKey}`); }
     if (!Object.hasOwn(artifacts, defaultCompiler)) { throw new Error(`Unknown GPU compiler key: ${defaultCompiler}`); }
     validateBackend(defaultBackend);
-    return {
+    policies.set(policyKey, {
       os: normalizedOs, gpu: normalizedGpu, defaultCompiler, defaultBackend,
       overrides: {}, pearlhashProfile: parsePearlHashProfile(profile),
-    };
-  });
-  const policiesByKey = new Map(policies.map((policy) => [ `${policy.os}/${policy.gpu}`, policy ]));
+    });
+  }
   for (const row of overrideTable.rows) {
     const [ algo, os, gpu, compiler = "", backend = "" ] = row;
     if (!algo || !os || !gpu) { throw new Error("GPU override row is incomplete"); }
     const policyKey = `${os.toLowerCase()}/${gpu.toLowerCase()}`;
-    const policy = policiesByKey.get(policyKey);
+    const policy = policies.get(policyKey);
     if (!policy) { throw new Error(`Unknown GPU policy row: ${policyKey}`); }
     if (Object.hasOwn(policy.overrides, algo)) { throw new Error(`Duplicate GPU override: ${policyKey}/${algo}`); }
     const compilerValue = optionalPolicyValue(compiler);
@@ -168,7 +167,7 @@ function parse(markdown = fs.readFileSync(policyFile, "utf8")) {
       configurable: true, enumerable: true, value: override, writable: true,
     });
   }
-  return { artifacts, policies };
+  return { artifacts, policies: [ ...policies.values() ]};
 }
 
 /** @param {string} platform */
@@ -180,8 +179,7 @@ function policyConfig() { return cached || (cached = parse()); }
 // The platform's worker addon path for a compiler key from the artifact table.
 /** @param {string} key @param {unknown} platform */
 function artifactAddon(key, platform) {
-  const artifacts = policyConfig().artifacts;
-  const artifact = Object.hasOwn(artifacts, key) ? artifacts[key] : undefined;
+  const artifact = ownValue(policyConfig().artifacts, key);
   if (!artifact) { throw new Error(`Unknown GPU compiler key: ${key}`); }
   return artifact[platform === "win32" ? "win32" : "linux"];
 }
@@ -220,7 +218,7 @@ function selection(algo, gpu, platform = process.platform, nvidiaSm = null) {
   }
   const row = policyConfig().policies.find((p) => p.os === osName(platform) && p.gpu === gpu.toLowerCase());
   if (!row) { return null; }
-  const override = Object.hasOwn(row.overrides, algo) ? row.overrides[algo] : undefined;
+  const override = ownValue(row.overrides, algo);
   let key = override?.compiler ?? row.defaultCompiler;
   const legacyNvidia = row.gpu === "nvidia" && nvidiaSm !== null && nvidiaSm < 80;
   if (legacyNvidia) { key = "acpp-cuda"; }
@@ -385,21 +383,19 @@ function executableFromPath(name, env) {
   return null;
 }
 
-// The lib or lib64 directory under root that contains every named library, if any.
-/** @param {string} root @param {string[]} libraries @returns {string | null} */
-function runtimeLibraryDirectory(root, libraries) {
-  for (const name of [ "lib", "lib64" ]) {
-    const directory = path.join(root, name);
-    let entries;
-    try {
-      entries = fs.readdirSync(directory);
-    } catch {
-      continue;
-    }
-    if (libraries.every((library) =>
-      entries.some((entry) =>
+// Search toolkit roots in order. A directory is usable only if all required libraries are present.
+/** @param {(string | undefined)[]} roots @param {string[]} libraries @returns {string | null} */
+function runtimeLibraryDirectory(roots, libraries) {
+  for (const root of roots) {
+    if (!root) { continue; }
+    for (const name of [ "lib", "lib64" ]) {
+      const directory = path.join(root, name);
+      let entries;
+      try { entries = fs.readdirSync(directory); } catch { continue; }
+      if (libraries.every((library) => entries.some((entry) =>
         (entry === library || entry.startsWith(`${library}.`)) && fs.existsSync(path.join(directory, entry))))) {
-      return directory;
+        return directory;
+      }
     }
   }
   return null;
@@ -416,25 +412,12 @@ function runtimeLibraryDirectory(root, libraries) {
 function linuxVendorRuntimeDirectory(gpu, env) {
   if (gpu === "amd") {
     const hipconfig = executableFromPath("hipconfig", env);
-    const roots = [ env["ROCM_PATH"], env["HIP_PATH"], hipconfig ? path.dirname(path.dirname(hipconfig)) : null ];
-    for (const root of roots) {
-      if (root) {
-        const directory = runtimeLibraryDirectory(root, [
-          "libamdhip64.so.7", "libamd_comgr.so.3", "libhsa-runtime64.so.1",
-          "libhiprtc.so.7", "libhiprtc-builtins.so.7",
-        ]);
-        if (directory) { return directory; }
-      }
-    }
+    const roots = [ env["ROCM_PATH"], env["HIP_PATH"], hipconfig ? path.dirname(path.dirname(hipconfig)) : undefined ];
+    return runtimeLibraryDirectory(roots, [
+      "libamdhip64.so.7", "libamd_comgr.so.3", "libhsa-runtime64.so.1", "libhiprtc.so.7", "libhiprtc-builtins.so.7",
+    ]);
   }
-  if (gpu === "nvidia") {
-    for (const root of [ env["CUDA_PATH"], env["CUDA_HOME"] ]) {
-      if (root) {
-        const directory = runtimeLibraryDirectory(root, [ "libnvrtc.so" ]);
-        if (directory) { return directory; }
-      }
-    }
-  }
+  if (gpu === "nvidia") { return runtimeLibraryDirectory([ env["CUDA_PATH"], env["CUDA_HOME"] ], [ "libnvrtc.so" ]); }
   return null;
 }
 
@@ -465,18 +448,16 @@ function workerEnv(algo, env = process.env, platform = process.platform, request
   if (!selected || !selected.addon || selected.addon === "—") { return deviceEnv; }
   const explicitBackend = validateBackend(requestedBackend);
   const backend = explicitBackend === "auto" ? selected.backend : explicitBackend;
-  const genericBackend = genericBackends.has(backend);
   // Intel's tuned fat image contains ESIMD/DPAS code that XeLP cannot even link when an unrelated generic kernel is
   // requested. An explicit different generic transport therefore uses the standards-only artifact. Keep auto on the
   // measured policy compiler, including cn/gpu's oneAPI OpenCL path. NexaPoW's explicit NVIDIA SYCL path uses the
   // generic AdaptiveCpp image because the DPC++ image intentionally contains its NVPTX-tuned field representation.
-  const genericFallback = explicitBackend !== "auto" && genericBackend &&
-    backend !== selected.backend && (gpu === "intel" || gpu === "opencl");
-  const nvidiaNexaPortable = algo === "nexapow" && gpu === "nvidia" &&
-    explicitBackend !== "auto" && genericBackend && backend !== selected.backend;
-  if ((genericFallback || nvidiaNexaPortable) && selected.key !== (nvidiaNexaPortable ? "acpp-cuda" : "dpcpp-opencl")) {
-    const key = nvidiaNexaPortable ? "acpp-cuda" : "dpcpp-opencl";
-    selected = { ...selected, key, addon: artifactAddon(key, platform) };
+  if (explicitBackend !== "auto" && genericBackends.has(backend) && backend !== selected.backend) {
+    const portableNexa = gpu === "nvidia" && algo === "nexapow";
+    if (gpu === "intel" || gpu === "opencl" || portableNexa) {
+      const key = portableNexa ? "acpp-cuda" : "dpcpp-opencl";
+      if (selected.key !== key) { selected = { ...selected, key, addon: artifactAddon(key, platform) }; }
+    }
   }
   // Native workers use the same policy, but never search for an addon or set application-DLL paths.
   if (globalThis.__momNativeCore !== undefined) {
@@ -568,8 +549,8 @@ function runtimeSearchPathEnv(libDir, key, gpu, platform, env) {
 /** Kernel/device selection is shared by static workers and Engineering addons; it must not
  * depend on finding an application library on disk.
  * @param {string} algo @param {string} gpu @param {string | null} key @param {string} backend
- * @param {NodeJS.ProcessEnv} env @param {NodeJS.Platform} [platform] @param {NodeJS.ProcessEnv} [deviceEnv] */
-function kernelWorkerEnv(algo, gpu, key, backend, env, platform = process.platform, deviceEnv = vendorDeviceEnv(env)) {
+ * @param {NodeJS.ProcessEnv} env @param {NodeJS.Platform} platform @param {NodeJS.ProcessEnv} deviceEnv */
+function kernelWorkerEnv(algo, gpu, key, backend, env, platform, deviceEnv) {
   /** @type {NodeJS.ProcessEnv} */
   const result = { ...deviceEnv };
   const syclNativeVariable = syclNativeVariables[algo];

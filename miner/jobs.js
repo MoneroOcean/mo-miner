@@ -5,7 +5,7 @@ const { nonceMaskHex, reverseHex } = require("../helper/hash");
 const { hexWithoutPrefix, isValidNonce } = require("./submission");
 const { normalizeAlgoName, PROGPOW_ALGOS, ZCASH_HEADER_ALGOS, KASPA_HEADER_ALGOS } = require("./algorithms");
 const { PEARLHASH_V4_INPUT_BYTES, isIdentifier, isJobToken, isTargetHex } = require("../helper/worker-protocol");
-const { ownValue } = require("../helper/validate");
+const { isPositiveNumber, ownValue } = require("../helper/validate");
 
 // Supported headers are small; leave ample room without forwarding an unbounded pool blob.
 const MAX_MINING_BLOB_HEX_CHARS = 64 * 1024 * 2;
@@ -125,25 +125,20 @@ module.exports = ({
   // The job-wide PearlHash matrix shape: explicit tuning, else the GPU policy profile, else defaults.
   /** @param {string | undefined} dev */
   function pearlhashShape(dev) {
-    const configured = ownValue(opt.algo_params, "pearlhash");
     const entries = typeof dev === "string" ? gpuTuning.parseDeviceList(dev, "pearlhash") : [];
     // CPU workers cannot share every GPU profile. Use a CPU entry as the common job shape when
     // present; complete GPU tuning is applied independently at the worker boundary.
     const baseEntry = entries.find((entry) => !entry.device.startsWith("gpu")) || entries[0];
-    const entryTuning = baseEntry?.tuning || {};
-    /** @type {GpuTuning} */
-    const tuning = { ...configured?.tuning, ...entryTuning };
-    const usesGpu = baseEntry?.device.startsWith("gpu") === true;
-    const gpu = usesGpu ? compilerPolicy.gpuFromEnv(process.env) : "";
-    const selected = gpu ? compilerPolicy.selection("pearlhash", gpu, process.platform) : null;
-    const profile = selected && selected.pearlhashProfile;
-    const m = tuning.m ?? (profile && profile.m) ?? 131072;
+    const tuning = { ...configuredTuning("pearlhash"), ...baseEntry?.tuning };
+    const gpu = baseEntry?.device.startsWith("gpu") ? compilerPolicy.gpuFromEnv(process.env) : "";
+    const profile = gpu ? compilerPolicy.selection("pearlhash", gpu, process.platform)?.pearlhashProfile : null;
+    const m = tuning.m ?? profile?.m ?? 131072;
     return {
       m,
       // An explicit M alone means a square matrix, matching per-worker tuning.
-      n: tuning.n ?? (tuning.m !== undefined ? m : (profile && profile.n) ?? m),
-      k: tuning.k ?? (profile && profile.k) ?? 4096,
-      rank: tuning.rank ?? (profile && profile.rank) ?? 256,
+      n: tuning.n ?? tuning.m ?? profile?.n ?? m,
+      k: tuning.k ?? profile?.k ?? 4096,
+      rank: tuning.rank ?? profile?.rank ?? 256,
     };
   }
 
@@ -268,7 +263,7 @@ module.exports = ({
       if (poolJob.pearlhash_base_target !== undefined) { job.pearlhash_base_target = poolJob.pearlhash_base_target; }
       addPearlHashJobFields(job);
     }
-    job.target = jobTarget(poolJob, algo, job);
+    job.target = jobTarget(poolJob, job);
     return job;
   }
 
@@ -379,28 +374,21 @@ module.exports = ({
   // Place the nonce where the algorithm's fixed header carries it (headerNonces).
   /** @param {MiningJob} job */
   function setHeaderNonce(job) {
-    if (!Object.hasOwn(headerNonces, job.algo)) { return; }
-    const layout = /** @type {{noncebytes: number, nonceoffset: number}} */ (headerNonces[job.algo]);
-    job.noncebytes = layout.noncebytes;
-    job.nonceoffset = layout.nonceoffset;
+    const layout = ownValue(headerNonces, job.algo);
+    if (layout) { Object.assign(job, layout); }
   }
 
   /** @param {unknown} value @param {string} algo @returns {number | bigint} */
   function validDifficulty(value, algo) {
-    if (typeof value === "bigint") {
-      if (value > 0n) { return value; }
-      throw new Error(`Invalid ${algo} job difficulty`);
-    }
-    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
-      throw new Error(`Invalid ${algo} job difficulty`);
-    }
-    return value;
+    if (isPositiveNumber(value) || (typeof value === "bigint" && value > 0n)) { return value; }
+    throw new Error(`Invalid ${algo} job difficulty`);
   }
 
   // The 256-bit or compact target hex the algorithm's native search compares against, from the
   // pool's target or, when absent, its difficulty.
-  /** @param {PoolJob} poolJob @param {string} algo @param {Partial<MiningJob>} [job] */
-  function jobTarget(poolJob, algo, job = {}) {
+  /** @param {PoolJob} poolJob @param {MiningJob} job */
+  function jobTarget(poolJob, job) {
+    const { algo } = job;
     const explicitTarget = poolJob.target || "";
     if (algo === "pearlhash" && poolJob.pearlhash_base_target) {
       if (!job.pearlhash_k || !job.pearlhash_rank) { throw new Error("PearlHash job shape is incomplete"); }
