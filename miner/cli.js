@@ -31,18 +31,18 @@ module.exports = ({ o, opt, normalizeAlgoName }) => {
   // Parse `host:port[tls]` or `[ipv6]:port[tls]`.
   /** @param {string} uri */
   function parsePoolUri(uri) {
+    let url, portText;
     if (uri.startsWith("[")) {
       const match = uri.match(/^\[([^[]+)\]:(\d+(?:tls)?)$/);
-      const host = match?.[1];
-      const portText = match?.[2];
-      if (!host || !portText || net.isIP(host) !== 6) { return o.print_help("Wrong pool URI: " + uri); }
-      const parsed = parsePoolPort(portText);
-      return { url: host, port: parsed.port, is_tls: parsed.is_tls };
+      url = match?.[1];
+      portText = match?.[2];
+      if (!url || !portText || net.isIP(url) !== 6) { return o.print_help("Wrong pool URI: " + uri); }
+    } else {
+      const parts = uri.split(":");
+      [ url, portText ] = parts;
+      if (!url || portText === undefined || parts.length > 2) { return o.print_help("Wrong pool URI: " + uri); }
     }
-    const [ url, port, ...extra ] = uri.split(":");
-    if (!url || port === undefined || extra.length) { return o.print_help("Wrong pool URI: " + uri); }
-    const parsed = parsePoolPort(port);
-    return { url, port: parsed.port, is_tls: parsed.is_tls };
+    return { url, ...parsePoolPort(portText) };
   }
 
   /** @param {string} uri @param {string} login @param {string} pass */
@@ -79,7 +79,7 @@ module.exports = ({ o, opt, normalizeAlgoName }) => {
     if (algo === undefined || expected === undefined) {
       return o.print_help("Directive \"test\" needs two parameters");
     }
-    opt.job.algo = normalizeAlgoName(algo) || null;
+    opt.job.algo = algo || null;
     return expected;
   }
 
@@ -87,7 +87,7 @@ module.exports = ({ o, opt, normalizeAlgoName }) => {
   function parseBenchArgs(args) {
     const algo = args.shift();
     if (algo === undefined) { return o.print_help("Directive \"bench\" needs one parameter"); }
-    opt.job.algo = normalizeAlgoName(algo) || null;
+    opt.job.algo = algo || null;
   }
 
   // Apply the remaining `--option value` pairs; --tls-fingerprint pins the positional primary pool.

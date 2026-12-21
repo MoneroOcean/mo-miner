@@ -1,6 +1,7 @@
 "use strict";
 
 const crypto = require("node:crypto");
+const { nonceMaskHex, reverseHex } = require("../helper/hash");
 const { hexWithoutPrefix, isValidNonce } = require("./submission");
 const { normalizeAlgoName, PROGPOW_ALGOS, ZCASH_HEADER_ALGOS, KASPA_HEADER_ALGOS } = require("./algorithms");
 const { isIdentifier, isJobToken, isTargetHex } = require("../helper/worker-protocol");
@@ -146,28 +147,23 @@ module.exports = ({
     };
   }
 
-  /** @param {unknown} value @param {boolean} decimalOnly @returns {number | null} */
-  function pearlSeedValue(value, decimalOnly = false) {
+  /** Parse a 32-bit unsigned seed, slot, or stride in decimal, hex, or decimal-first auto mode.
+   * @param {unknown} value @param {"decimal" | "hex" | "auto"} [mode] @returns {number | null} */
+  function pearlSeedValue(value, mode = "auto") {
     if (typeof value === "number") {
       return Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff ? value : null;
     }
-    if (typeof value !== "string" || value.length > 16 ||
-        !(decimalOnly ? /^\d+$/.test(value) : /^[0-9a-f]{1,16}$/i.test(value))) { return null; }
-    try {
-      const parsed = decimalOnly || /^\d+$/.test(value) ? BigInt(value) : BigInt("0x" + value);
-      return parsed <= 0xffffffffn ? Number(parsed) : null;
-    } catch {
-      return null;
-    }
+    const pattern = mode === "decimal" ? /^\d{1,16}$/ : /^[0-9a-f]{1,16}$/i;
+    if (typeof value !== "string" || !pattern.test(value)) { return null; }
+    const hex = mode === "hex" || (mode === "auto" && !/^\d+$/.test(value));
+    const parsed = BigInt(hex ? "0x" + value : value);
+    return parsed <= 0xffffffffn ? Number(parsed) : null;
   }
 
   /** @param {unknown} value @returns {number | null} */
   function pearlSeedStride(value) {
-    const stride = pearlSeedValue(value, true);
-    if (stride === null) { return null; }
-    const wide = BigInt(stride);
-    if (wide === 0n || (wide & (wide - 1n)) !== 0n) { return null; }
-    return stride;
+    const stride = pearlSeedValue(value, "decimal");
+    return stride !== null && stride > 0 && (stride & (stride - 1)) === 0 ? stride : null;
   }
 
   /** @param {number} slot @param {number} stride @param {number} threadCount @returns {string} */
@@ -181,17 +177,6 @@ module.exports = ({
     return Number(start).toString(16).padStart(8, "0");
   }
 
-  /** @param {unknown} value @returns {number | null} */
-  function pearlSeedHexValue(value) {
-    if (typeof value === "number") {
-      return Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff ? value : null;
-    }
-    // Workers report seeds as 16 hex digits; the seed itself is 32-bit.
-    if (typeof value !== "string" || !/^[0-9a-f]{1,16}$/i.test(value)) { return null; }
-    const seed = BigInt("0x" + value);
-    return seed <= 0xffffffffn ? Number(seed) : null;
-  }
-
   // Resume a PearlHash seed for the same job input and seed partition: the pool job's nonce (carried by the pool, or the
   // workers' recorded progress) when seed splitting was negotiated, else the controller's last seed for this pool and
   // header. That last seed is the start of a search, so a pool job whose workers already reported progress (they stopped)
@@ -200,7 +185,7 @@ module.exports = ({
    * @param {boolean} accepted @returns {string | undefined} */
   function reusablePearlSeed(poolJob, pool_id, slot, stride, accepted) {
     if (accepted && poolJob.nonce !== undefined) {
-      const carried = pearlSeedHexValue(poolJob.nonce);
+      const carried = pearlSeedValue(poolJob.nonce, "hex");
       if (carried !== null && carried % stride === slot) { return carried.toString(16).padStart(8, "0"); }
     }
     const last = getLastJob();
@@ -209,7 +194,7 @@ module.exports = ({
     const input = poolJob.blob || poolJob.blob_hex || "";
     if (!input || last.blob_hex !== input) { return undefined; }
     const lastStride = last.nonce_stride === undefined ? 1 : pearlSeedStride(last.nonce_stride);
-    const lastSeed = pearlSeedHexValue(last.nonce);
+    const lastSeed = pearlSeedValue(last.nonce, "hex");
     if (lastStride !== stride || lastSeed === null || lastSeed % stride !== slot) { return undefined; }
     return lastSeed.toString(16).padStart(8, "0");
   }
@@ -458,6 +443,11 @@ module.exports = ({
     }
   }
 
+  /** @param {MiningJob} job */
+  function padNonceAt32Blob(job) {
+    if (nonceAt32Algos.has(job.algo) && job.blob_hex?.length === 64) { job.blob_hex += "0000000000000000"; }
+  }
+
   /** @param {MiningJob} job @param {PoolJob} poolJob */
   function addPoolHeaderFields(job, poolJob) {
     // Pools send work as blob or blob_hex. Leave the job's default alone if both are absent.
@@ -483,7 +473,7 @@ module.exports = ({
       job.extranonce2 = poolJob.extranonce2 || "";
       job.ntime = poolJob.ntime || "";
     }
-    if (nonceAt32Algos.has(job.algo) && job.blob_hex?.length === 64) { job.blob_hex += "0000000000000000"; }
+    padNonceAt32Blob(job);
   }
 
   // BeamHash III blob = prework(32) || nonce(8) || extranonce(4). The pool's nonce prefix occupies the
@@ -510,7 +500,7 @@ module.exports = ({
     job.nonce = poolJob.nonce === undefined ? (prefix + "01").padEnd(16, "0") : poolJob.nonce;
     if (!isValidNonce(job.nonce, 8, prefix, true)) { throw new Error("Invalid Beam nonce"); }
     poolJob.xn = prefix;
-    job.nicehash_mask = "ff".repeat(prefix.length / 2).padEnd(16, "0");
+    job.nicehash_mask = nonceMaskHex(prefix.length / 2, 8);
   }
 
   // Check the blob, nonce, mask, and nonce offset before a job reaches the native core.
@@ -569,7 +559,7 @@ module.exports = ({
     const xn = poolJob.xn || "";
     if (xn.length % 2 !== 0 || /[^0-9a-f]/i.test(xn)) { throw new Error("Invalid extranonce"); }
     const noncePrefix = Buffer.from(xn, "hex").subarray(0, noncebytes);
-    job.nicehash_mask = Buffer.alloc(noncebytes, 0).fill(0xFF, 0, noncePrefix.length).toString("hex");
+    job.nicehash_mask = nonceMaskHex(noncePrefix.length, noncebytes);
     let suffix = Buffer.alloc(noncebytes - noncePrefix.length, 0x00);
     if (job.algo === "c29" && poolJob.nonce === undefined && suffix.length > 0) {
       // A same-template C29 job after an algorithm switch must not replay deterministic proof search.
@@ -589,7 +579,7 @@ module.exports = ({
     const noncebytes = nonceByteCount(job);
     const nicehash = pool.is_nicehash || pool.negotiated_nicehash === true;
     if (nicehash && noncebytes === 4 && job.algo !== "c29" && job.algo !== "verthash") { return "000000ff"; }
-    return Buffer.alloc(noncebytes, 0).fill(0xFF, 0, nicehash ? 1 : 0).toString("hex");
+    return nonceMaskHex(nicehash ? 1 : 0, noncebytes);
   }
 
   // Choose the nicehash mask and start nonce, resuming the last job's position for the same pool.
@@ -610,6 +600,25 @@ module.exports = ({
     // Preserve "auto" so compiler policy can distinguish its measured default from an explicit
     // generic fallback. The resolved backend still travels in the job and status output.
     const env = compilerPolicy.workerEnv(algo, process.env, process.platform, requestedJobBackend(algo));
+    // Linux Intel GPUs: keep Level Zero copies off the copy engine, to avoid a GPU reset in the xe kernel driver.
+    // - The Intel user-mode driver feeds each queue from a ring of command buffers. At a queue's first ring switch it
+    //   binds one more ring buffer into the process's GPU address space from a helper thread.
+    // - For the copy-engine queue that carries offloaded copies, that switch comes 8-14 minutes into mining, since
+    //   workers read results and progress back several times a second.
+    // - On an Arc B580 (xe driver, compute-runtime 26.31) that bind was sometimes never started: it timed out, the
+    //   kernel reset the GPU, and every later dispatch of the worker failed. All eight resets seen in production
+    //   (December 2026) timed out on this job; why it is never started lies in the kernel driver or firmware.
+    // - UR_L0_V2_FORCE_DISABLE_COPY_OFFLOAD=1 is a documented SYCL Level Zero V2 adapter variable. It withdraws the
+    //   adapter's request to offload copies, so they run on the compute engine that already runs the worker's
+    //   kernels, and the offload queue, the one with the ring, gets no work. PearlHash's routine copies are 32 bytes;
+    //   larger copies (dataset and DAG uploads, share data) also run on the compute engine. The driver still
+    //   migrates shared USM buffers on the copy engine, through plain submissions without a ring.
+    // - The compute engine binds its own extra ring once, about 30 s after a worker starts; that bind has not hung.
+    // Only the V2 adapter reads the variable: the legacy-list algorithms below and other vendors ignore it. Windows
+    // runs another kernel driver and keeps the default. An explicit value in the environment wins.
+    if (process.platform === "linux" && process.env["UR_L0_V2_FORCE_DISABLE_COPY_OFFLOAD"] === undefined) {
+      env["UR_L0_V2_FORCE_DISABLE_COPY_OFFLOAD"] = "1";
+    }
     const parsedEntry = devEntry ? gpuTuning.parseDeviceEntry(devEntry, algo) : null;
     const entryTuning = { ...(parsedEntry?.tuning || {}) };
     // cpu*B selects the native CPU hash batch/thread shape; it is not an algorithm tuning option.
@@ -705,8 +714,8 @@ module.exports = ({
     addDirectJobDefaults(job);
     // These test-only paths hash/solve the supplied blob without mutating an embedded nonce. Keep
     // the offset optional only at that boundary; every test path which reads a nonce remains strict.
-    const nativeCpuOnly = gpuTuning.parseDeviceList(job.dev, job.algo).every((entry) => entry.device === "cpu");
-    const skipsNonce = nativeCpuOnly || job.algo === "c29" || job.algo === "cn/gpu" || job.algo === "pearlhash";
+    const skipsNonce = gpuTuning.isNativeCpuOnly(job.dev, job.algo) ||
+      job.algo === "c29" || job.algo === "cn/gpu" || job.algo === "pearlhash";
     return validateMiningBlob(job, !skipsNonce);
   }
 
@@ -725,12 +734,12 @@ module.exports = ({
         // Normalize the old test-vector header||nonce form to the one live search representation:
         // a 32-byte Cortex seal hash plus an external 64-bit nonce counter.
         if (/[^0-9a-f]/i.test(job.blob_hex)) { throw new Error("Invalid c30 job blob"); }
-        job.nonce ||= Buffer.from(job.blob_hex.slice(64), "hex").reverse().toString("hex");
+        job.nonce ||= reverseHex(job.blob_hex.slice(64));
         job.blob_hex = job.blob_hex.slice(0, 64);
       } else if (!job.blob_hex || job.blob_hex.length !== 64) { job.blob_hex = C30_BENCH_HEADER; }
       job.nonce = job.nonce || "1e000000d90820d4";
     }
-    if (nonceAt32Algos.has(job.algo) && job.blob_hex?.length === 64) { job.blob_hex += "0000000000000000"; }
+    padNonceAt32Blob(job);
     if (job.algo === "fishhash" && job.blob_hex?.length !== 80) {
       if (job.blob_hex?.length !== 360) { job.blob_hex = FISHHASH_BENCH_BLOB; }
       // FishHash v3 stores its 8-byte randomness at the end of the 180-byte header.

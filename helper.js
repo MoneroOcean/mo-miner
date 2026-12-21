@@ -205,7 +205,7 @@ const WORKER_REPLACE_CLOSE_GRACE_MS = 3000;
 /** @param {string} str */
 function timestamped(str) { return (new Date().toISOString().replace(/T/, " ").replace(/\..+/, "")) + " " + str; }
 
-function logLevel() { return isWorkerProcess ? workerLogLevel : global.opt.log_level; }
+function logLevel() { return isWorkerProcess ? workerLogLevel : global.opt?.log_level ?? 0; }
 
 /** @param {string} str */
 module.exports.log = function(str) { console.log(timestamped(logLevel() >= 1 ? "[0] " + str : str)); };
@@ -268,7 +268,7 @@ module.exports.prepare_native_core_path = function(env = process.env, platform =
 // emitter of core events plus emit_to(). Native commands take string-valued payloads only.
 /** @returns {ComputeCore} */
 module.exports.create_core = function() {
-  this.log3("Starting compute core in " + threadId + " thread");
+  module.exports.log3("Starting compute core in " + threadId + " thread");
   /** @type {unknown} */
   let loadedModule = globalThis.__momNativeCore;
   if (loadedModule === undefined) {
@@ -336,22 +336,23 @@ function forwardCoreMessages(computeCore) {
   });
 }
 
+/** Register `handler` on the process exit signals (SIGINT, SIGTERM, and SIGBREAK or SIGHUP).
+ * @param {() => void} handler @param {{on(event: string, listener: () => void): unknown}} [target] */
+module.exports.onExitSignals = function(handler, target = process) {
+  for (const signal of [ "SIGINT", "SIGTERM", process.platform === "win32" ? "SIGBREAK" : "SIGHUP" ]) {
+    target.on(signal, handler);
+  }
+};
+
 // The first signal asks the core to close cleanly; a second one exits immediately.
 /** @param {() => void} closeWorkerProcess */
 function installWorkerExitHandlers(closeWorkerProcess) {
   let receivedSignal = false;
-  const receiveSignal = function() {
+  module.exports.onExitSignals(function() {
     if (receivedSignal) { return reallyExit(0); }
     receivedSignal = true;
     closeWorkerProcess();
-  };
-  process.on("SIGINT", receiveSignal);
-  process.on("SIGTERM", receiveSignal);
-  if (process.platform === "win32") {
-    process.on("SIGBREAK", receiveSignal);
-  } else {
-    process.on("SIGHUP", receiveSignal);
-  }
+  });
 }
 
 /** @param {ComputeCore} computeCore @param {WorkerJobCommand} msg @param {number} workerThreadId */
@@ -374,35 +375,92 @@ function handleWorkerMessage(computeCore, msg, workerThreadId) {
   return computeCore.emit_to(msg.type);
 }
 
+/**
+ * Read newline-delimited UTF-8 lines from `stream`, enforcing `maxBytes(text)` on both complete
+ * lines and any buffered partial line. Stops immediately when `onLine` returns `false`, `onLimit`
+ * triggers, or the returned `stop` function is called, discarding any buffered remainder.
+ * @param {NodeJS.ReadableStream} stream
+ * @param {{
+ *   maxBytes: (text: string) => number,
+ *   onLine: (line: string, lineBytes: number) => boolean | void,
+ *   onLimit: () => void,
+ *   onError?: (error: Error) => void,
+ *   onEnd?: (pending: string) => void,
+ * }} options
+ * @returns {() => void}
+ */
+function readBoundedUtf8Lines(stream, { maxBytes, onLine, onLimit, onError, onEnd }) {
+  let buffer = "";
+  // The UTF-8 stream decoder keeps split code points together; count each pending chunk once.
+  let bufferBytes = 0;
+  let stopped = false;
+  const stop = () => {
+    stopped = true;
+    buffer = "";
+    bufferBytes = 0;
+  };
+  stream.setEncoding("utf8");
+  stream.on("data", function(chunk) {
+    if (stopped) { return; }
+    buffer += chunk;
+    bufferBytes += Buffer.byteLength(chunk);
+    let eol;
+    while (!stopped && (eol = buffer.indexOf("\n")) !== -1) {
+      const line = buffer.slice(0, eol);
+      const lineBytes = Buffer.byteLength(line);
+      buffer = buffer.slice(eol + 1);
+      bufferBytes -= lineBytes + 1;
+      if (lineBytes > maxBytes(line)) {
+        stop();
+        onLimit();
+        return;
+      }
+      if (onLine(line, lineBytes) === false) {
+        stop();
+        return;
+      }
+    }
+    if (!stopped && bufferBytes > maxBytes(buffer)) {
+      stop();
+      onLimit();
+    }
+  });
+  if (onError) {
+    stream.on("error", (/** @type {Error} */ error) => {
+      if (!stopped) {
+        stop();
+        onError(error);
+      }
+    });
+  }
+  if (onEnd) {
+    stream.once("end", () => {
+      if (stopped) { return; }
+      const pending = buffer;
+      stop();
+      onEnd(pending);
+    });
+  }
+  return stop;
+}
+
 // Subprocess workers receive newline-delimited JSON commands on stdin. Any oversized, malformed,
 // or rejected line is fatal for the worker; a clean EOF closes it like a close command.
 /** @param {(message: unknown) => boolean} handleMessage @param {() => void} onEnd */
 function readStdinMessages(handleMessage, onEnd) {
-  let input = "";
-  // The UTF-8 stream decoder keeps split code points together; count each pending chunk once.
-  let inputBytes = 0;
   let failed = false;
   const fail = function(/** @type {string} */ message) {
-    if (failed) { return; }
+    if (failed) { return false; }
     failed = true;
-    input = "";
     process.stdin.pause();
     module.exports.log_err(message);
     reallyExit(1);
+    return false;
   };
-  process.stdin.setEncoding("utf8");
-  process.stdin.on("data", function(chunk) {
-    if (failed) { return; }
-    input += chunk;
-    inputBytes += Buffer.byteLength(chunk);
-    let eol;
-    while ((eol = input.indexOf("\n")) !== -1) {
-      const line = input.slice(0, eol);
-      const lineBytes = Buffer.byteLength(line);
-      input = input.slice(eol + 1);
-      inputBytes -= lineBytes + 1;
-      if (lineBytes > MAX_WORKER_MESSAGE_LINE) { return fail("Worker IPC input exceeded the message line limit"); }
-      if (!line) { continue; }
+  readBoundedUtf8Lines(process.stdin, {
+    maxBytes: () => MAX_WORKER_MESSAGE_LINE,
+    onLine(line) {
+      if (!line) { return true; }
       let message;
       try {
         message = JSON.parse(line);
@@ -410,14 +468,14 @@ function readStdinMessages(handleMessage, onEnd) {
         return fail("Worker IPC input was malformed");
       }
       if (!handleMessage(message)) { return fail("Worker IPC input was malformed"); }
-    }
-    if (inputBytes > MAX_WORKER_MESSAGE_LINE) { return fail("Worker IPC input exceeded the message line limit"); }
-  });
-  process.stdin.on("error", error => fail("Worker IPC input error: " + error.message));
-  process.stdin.once("end", function() {
-    if (failed) { return; }
-    if (input.trim()) { return fail("Worker IPC input was malformed"); }
-    onEnd();
+      return true;
+    },
+    onLimit: () => fail("Worker IPC input exceeded the message line limit"),
+    onError: error => fail("Worker IPC input error: " + error.message),
+    onEnd(pending) {
+      if (pending.trim()) { fail("Worker IPC input was malformed"); return; }
+      onEnd();
+    },
   });
 }
 
@@ -431,7 +489,7 @@ module.exports.cluster_process = function() {
   // process worker thread env vars
   workerLogLevel = Number.parseInt(process.env["log_level"] || "0", 10);
 
-  const computeCore = this.create_core();
+  const computeCore = module.exports.create_core();
   let exiting = false;
   const closeWorkerProcess = function() {
     if (exiting) { return; }
@@ -495,7 +553,7 @@ module.exports.get_thread_dev = function(threadId, devs) {
     threadCount += parsed.threads;
     if (threadId < threadCount) { return parsed.dev; }
   }
-  this.log_err("Can't find " + threadId + " thread device in " + devs + " specification");
+  module.exports.log_err("Can't find " + threadId + " thread device in " + devs + " specification");
   return null;
 };
 
@@ -682,80 +740,65 @@ function createSubprocessThread(i, env, messageHandler) {
   const thread = childProcess.spawn(
     process.execPath, process.argv.slice(1),
     { env: { ...env, MOM_CLUSTER_WORKER: "1" }, stdio: [ "pipe", "pipe", "pipe" ]});
-  let output = "";
-  let outputBytes = 0;
   let recentStdout = "";
   let recentStderr = "";
   let pendingStderr = "";
   let failureReported = false;
+  /** @type {(() => void) | null} */
+  let stopStdout = null;
   function failWorker(/** @type {string} */ message) {
+    if (stopStdout) { stopStdout(); }
     if (failureReported || expectedWorkerCloses.has(thread)) { return; }
     failureReported = true;
     expectedWorkerCloses.set(thread, "reported");
     workerError(messageHandler, i, message);
     killProcessTree(thread);
   }
-  thread.stdout.setEncoding("utf8");
-  thread.stdout.on("data", function(chunk) {
-    output += chunk;
-    outputBytes += Buffer.byteLength(chunk);
-    let eol;
-    while ((eol = output.indexOf("\n")) !== -1) {
-      const line = output.slice(0, eol);
-      const lineBytes = Buffer.byteLength(line);
-      output = output.slice(eol + 1);
-      outputBytes -= lineBytes + 1;
-      const isEvent = line.startsWith(WORKER_MESSAGE_PREFIX);
-      if (lineBytes > (isEvent ? MAX_WORKER_PROOF_LINE : MAX_WORKER_MESSAGE_LINE)) {
-        failWorker("Worker " + i + " exceeded the worker output line limit");
-        continue;
-      }
-      if (isEvent) {
-        if (failureReported) { continue; }
-        let message;
-        try {
-          message = JSON.parse(line.slice(WORKER_MESSAGE_PREFIX.length));
-        } catch {
-          failWorker("Worker " + i + " emitted malformed worker output");
-          output = "";
-          outputBytes = 0;
-          break;
-        }
-        if (!isWorkerEvent(message) || message.thread_id !== i) {
-          failWorker("Worker " + i + " emitted invalid worker output");
-          continue;
-        }
-        if (lineBytes > MAX_WORKER_MESSAGE_LINE) {
-          const proof = message.value["plain_proof"];
-          // Only proof-bearing results get the larger budget; all other envelope fields stay small.
-          if (message.type !== "result" || typeof proof !== "string" || proof.length > MAX_PEARL_PROOF_BASE64 ||
-              lineBytes - proof.length > MAX_PROOF_EVENT_OVERHEAD) {
-            failWorker("Worker " + i + " exceeded the worker output line limit");
-            continue;
+  stopStdout = readBoundedUtf8Lines(thread.stdout, {
+    maxBytes: text => text.startsWith(WORKER_MESSAGE_PREFIX) ? MAX_WORKER_PROOF_LINE : MAX_WORKER_MESSAGE_LINE,
+    onLine(line, lineBytes) {
+      if (failureReported) { return false; }
+      if (!line.startsWith(WORKER_MESSAGE_PREFIX)) {
+        if (line) {
+          const visible = filterWorkerStdoutLine(line);
+          if (visible) {
+            recentStdout = appendRecentText(recentStdout, visible + "\n");
+            process.stdout.write(visible + "\n");
           }
         }
-        messageHandler(message);
-      } else if (line) {
-        const visible = filterWorkerStdoutLine(line);
-        if (visible) {
-          recentStdout = appendRecentText(recentStdout, visible + "\n");
-          process.stdout.write(visible + "\n");
+        return true;
+      }
+      let message;
+      try {
+        message = JSON.parse(line.slice(WORKER_MESSAGE_PREFIX.length));
+      } catch {
+        failWorker("Worker " + i + " emitted malformed worker output");
+        return false;
+      }
+      if (!isWorkerEvent(message) || message.thread_id !== i) {
+        failWorker("Worker " + i + " emitted invalid worker output");
+        return false;
+      }
+      if (lineBytes > MAX_WORKER_MESSAGE_LINE) {
+        const proof = message.value["plain_proof"];
+        // Only proof-bearing results get the larger budget; all other envelope fields stay small.
+        if (message.type !== "result" || typeof proof !== "string" || proof.length > MAX_PEARL_PROOF_BASE64 ||
+            lineBytes - proof.length > MAX_PROOF_EVENT_OVERHEAD) {
+          failWorker("Worker " + i + " exceeded the worker output line limit");
+          return false;
         }
       }
-    }
-    const pendingLimit = output.startsWith(WORKER_MESSAGE_PREFIX) ? MAX_WORKER_PROOF_LINE : MAX_WORKER_MESSAGE_LINE;
-    if (outputBytes > pendingLimit) {
-      failWorker("Worker " + i + " exceeded the worker output line limit");
-      output = "";
-      outputBytes = 0;
-    }
-  });
-  thread.stdout.on("end", function() {
-    // Never retain even a truncated IPC payload in unexpected-exit diagnostics.
-    if (output && !output.startsWith(WORKER_MESSAGE_PREFIX) && !WORKER_MESSAGE_PREFIX.startsWith(output)) {
-      const visible = filterWorkerStdoutLine(output);
-      if (visible) { recentStdout = appendRecentText(recentStdout, visible); }
-    }
+      messageHandler(message);
+      return !failureReported;
+    },
+    onLimit: () => failWorker("Worker " + i + " exceeded the worker output line limit"),
+    onEnd(pending) {
+      // Never retain even a truncated IPC payload in unexpected-exit diagnostics.
+      if (pending && !pending.startsWith(WORKER_MESSAGE_PREFIX) && !WORKER_MESSAGE_PREFIX.startsWith(pending)) {
+        const visible = filterWorkerStdoutLine(pending);
+        if (visible) { recentStdout = appendRecentText(recentStdout, visible); }
+      }
+    },
   });
   thread.stderr.setEncoding("utf8");
   /** @param {string} chunk */
@@ -837,9 +880,9 @@ module.exports.recreate_threads = function(dev, messageHandler, extraEnv = {}) {
   // Reject invalid replacement configuration before retiring the active worker generation.
   /** @type {NodeJS.ProcessEnv[]} */
   const environments = [];
-  const threadCount = this.get_dev_threads(dev);
+  const threadCount = module.exports.get_dev_threads(dev);
   for (let i = 0; i < threadCount; ++i) {
-    const selectedDev = this.get_thread_dev(i, dev);
+    const selectedDev = module.exports.get_thread_dev(i, dev);
     if (!selectedDev) { throw new Error(`No device configured for worker ${i}`); }
     const selectedEnv = typeof extraEnv === "function" ? extraEnv(selectedDev, i) : extraEnv;
     const env = childEnv({ thread_id: String(i), log_level: String(logLevel()), ...selectedEnv });

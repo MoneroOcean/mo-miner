@@ -2917,4 +2917,39 @@ describe("Earlier pool job shares", () => {
         assert.deepEqual(result(poolConfig.last_job, proof), [ "0x" + "cc".repeat(32) ]);
       });
   });
+
+  test("zero pending Iron Fish submits do not swallow a later dialect authorize error", async () => {
+    const kawpowNotify = {
+      algo: "kawpow", method: "mining.notify",
+      params: [ "k1", "11".repeat(32), "22".repeat(32), "00000000ff" + "00".repeat(27), false, 100 ],
+    };
+    const fishhashNotify = {
+      algo: "fishhash", method: "mining.notify", body: { miningRequestId: 1, header: "00".repeat(180) },
+    };
+    await withResults({ pool: { extensions: [ "mo-native" ], requested_algos: [ "fishhash", "kawpow" ]}},
+      ({ poolConfig, logs, notify, result }) => {
+        notify(fishhashNotify, kawpowNotify);
+        assert.equal(poolConfig.inferred_protocol, "raven");
+        assert.equal(poolConfig["pending_ironfish_submit_count"], 0);
+        poolConfig.pending_authorize = true;
+        notify({ id: 2, error: { id: 2, message: "Authorize failed" }});
+        assert.equal(poolConfig.pending_authorize, false);
+        assert.equal(poolConfig.logged_in, false);
+        assert.equal(poolConfig.bad_shares, 0);
+        assert.ok(logs.some((line) => line.includes("Login to the pool failed") && line.includes("Authorize failed")));
+
+        // An actual in-flight Iron Fish share after switching still consumes matching nested ID 2 errors.
+        poolConfig.logged_in = true;
+        notify(fishhashNotify);
+        assert.deepEqual(result(poolConfig.last_job), [ 1 ]);
+        assert.equal(poolConfig["pending_ironfish_submit_count"], 1);
+        notify(kawpowNotify);
+        poolConfig.pending_authorize = true;
+        notify({ id: 2, error: { id: 2, message: "Late fishhash reject" }});
+        assert.equal(poolConfig["pending_ironfish_submit_count"], 0);
+        assert.equal(poolConfig.bad_shares, 1);
+        assert.equal(poolConfig.pending_authorize, true);
+        assert.equal(poolConfig.logged_in, true);
+      });
+  });
 });

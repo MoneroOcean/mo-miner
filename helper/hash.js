@@ -71,6 +71,22 @@ const UINT256_MAX = (1n << 256n) - 1n;
 module.exports.UINT64_MAX = UINT64_MAX;
 module.exports.UINT256_MAX = UINT256_MAX;
 
+/** Reverse the byte order of an even-length hexadecimal string, preserving digit case.
+ * @param {string} hex @returns {string} */
+function reverseHex(hex) {
+  let reversed = "";
+  for (let i = hex.length - 2; i >= 0; i -= 2) { reversed += hex.slice(i, i + 2); }
+  return reversed;
+}
+module.exports.reverseHex = reverseHex;
+
+/** Build a big-endian nicehash mask with `prefixBytes` fixed (0xff) leading bytes.
+ * @param {number} prefixBytes @param {number} totalBytes @returns {string} */
+module.exports.nonceMaskHex = function(prefixBytes, totalBytes) {
+  const fixed = Math.max(0, Math.min(prefixBytes, totalBytes));
+  return "ff".repeat(fixed) + "00".repeat(totalBytes - fixed);
+};
+
 // Difficulty of a CryptoNote-style compact target: up to 8 little-endian bytes, where the
 // common 4-byte form carries only the high half of the 64-bit boundary.
 /** @param {unknown} target */
@@ -79,9 +95,7 @@ module.exports.target2diff = function(target) {
   if (hex.length % 2 !== 0) { throw new Error("Invalid target"); }
   if (hex.length === 8) { hex = "00000000" + hex; }
   // Reverse the little-endian bytes into big-endian hex for BigInt.
-  const bytes = hex.match(/.{2}/g);
-  if (!bytes) { throw new Error("Invalid target"); }
-  const div = BigInt("0x" + bytes.reverse().join(""));
+  const div = BigInt("0x" + reverseHex(hex));
   if (div === 0n) { return 0; }
   return UINT64_MAX / div;
 };
@@ -223,10 +237,7 @@ module.exports.pearlhashTargetWork = function(target, k, rank) {
 module.exports.diff2target = function(diff) {
   const d = BigInt(diff);
   if (d <= 0n) { return "0000000000000000"; }
-  const hexBE = (UINT64_MAX / d).toString(16).padStart(16, "0");
-  const bytes = hexBE.match(/.{2}/g);
-  if (!bytes) { throw new Error("Invalid difficulty"); }
-  const hexLE = bytes.reverse().join("");
+  const hexLE = reverseHex((UINT64_MAX / d).toString(16).padStart(16, "0"));
   return hexLE.startsWith("00000000") ? hexLE.slice(8) : hexLE;
 };
 

@@ -425,8 +425,8 @@ describe("CLI lifecycle and runtime boundaries", () => {
     assert.doesNotMatch(banner, /Node\.js\/SYCL based/);
   });
 
-  test("help lists public options that have no default value", () => {
-    const result = spawnSync(process.execPath, [ "-e", "require('./opts').print_help()" ], {
+  test("help lists public options that have no default value and works unbound", () => {
+    const result = spawnSync(process.execPath, [ "-e", "const { print_help } = require('./opts'); print_help()" ], {
       cwd: repoRoot, encoding: "utf8", timeout: 5000,
     });
     assert.equal(result.status, 0, result.stderr);
@@ -1477,7 +1477,7 @@ describe("Algorithm parameters and GPU tuning", () => {
     assert.equal(opt.job.algo, "CUCKAROO");
   });
 
-  test("algo-param aliases reject empty and normalized reserved map keys", (t) => {
+  test("algo-param aliases reject empty and normalized reserved map keys before template checks", (t) => {
     const originalPrintHelp = opts.print_help;
     opts.print_help = (message) => { throw new Error(message); };
     t.after(() => { opts.print_help = originalPrintHelp; });
@@ -1488,13 +1488,26 @@ describe("Algorithm parameters and GPU tuning", () => {
       JSON.stringify({ dev: "gpu1" }),
       "",
     ), /invalid algorithm name/);
-    assert.throws(() => opts.parse_opt(
-      opts.create_default_opts(),
-      opts.opt_help,
-      "--new.algo_param.__PROTO__",
-      JSON.stringify({ dev: "gpu1" }),
-      "",
-    ), /Invalid option map key: __proto__/);
+    /** @type {Array<[string, string]>} */
+    const reservedCases = [
+      [ "--new.algo_param.__PROTO__", "{}" ],
+      [ "--new.algo_param.__PROTO__", JSON.stringify({ dev: "gpu1" }) ],
+      [ "--new.default_msr.__proto__", "{}" ],
+      [ "--new.default_msr.constructor", JSON.stringify({ value: "0xf" }) ],
+    ];
+    for (const [ arg, val ] of reservedCases) {
+      const key = arg.split(".").at(-1)?.toLowerCase() ?? "";
+      assert.throws(() => opts.parse_opt(
+        opts.create_default_opts(),
+        opts.opt_help,
+        arg,
+        val,
+        "",
+      ), new RegExp(`Invalid option map key: ${key}`), arg);
+    }
+    for (const flag of [ "--pool", "--default_msr", "--algo_param" ]) {
+      assert.equal(opts.parse_opt(opts.create_default_opts(), opts.opt_help, flag, '{"url":"x"}', ""), false, flag);
+    }
   });
 
   test("PearlHash CLI algo params preserve named matrix tuning controls", () => {

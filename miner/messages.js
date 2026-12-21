@@ -312,8 +312,7 @@ module.exports = ({
     if (v.commitment) { params.commitment = v.commitment; }
     if (v.edges) {
       const proofsize = job.proofsize ?? 42;
-      if (typeof proofsize !== "number" || !Number.isSafeInteger(proofsize) || proofsize <= 0 ||
-          v.edges.length !== proofsize * 8) {
+      if (!Number.isSafeInteger(proofsize) || proofsize <= 0 || v.edges.length !== proofsize * 8) {
         return null;
       }
       params.pow = h.edge_hex2arr(v.edges);
@@ -423,8 +422,7 @@ module.exports = ({
     const hashrate = collectedHashrate();
     const backend = lastJob.backend_request === "auto" ? `auto[${lastJob.backend}]` : lastJob.backend;
     // Bare cpu uses XMRig; numbered cpu devices use SYCL and still need the backend label.
-    const nativeCpuOnly = gpuTuning.parseDeviceList(lastJob.dev, lastJob.algo).every((entry) => entry.device === "cpu");
-    const device = nativeCpuOnly ? lastJob.dev : `${lastJob.dev}:${backend}`;
+    const device = gpuTuning.isNativeCpuOnly(lastJob.dev, lastJob.algo) ? lastJob.dev : `${lastJob.dev}:${backend}`;
     h.log("Algo " + lastJob.algo + " (" + device + ") hashrate: " +
         h.formatHashrate(hashrate.totalHashrate) + " (" + hashrate.threadRates + ")");
     threadHashrates = Object.create(null);

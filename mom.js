@@ -357,16 +357,6 @@ if (!h.cluster_process()) {
     exit(0, true);
   }
 
-  function installExitHandlers() {
-    process.on("SIGINT", onExitSignal);
-    process.on("SIGTERM", onExitSignal);
-    if (process.platform === "win32") {
-      process.on("SIGBREAK", onExitSignal);
-    } else {
-      process.on("SIGHUP", onExitSignal);
-    }
-  }
-
   // Controlled tests may close mine or bench through this pipe. Windows emulates SIGTERM by terminating only the
   // parent, so an explicit close lets compute workers and N-API/SYCL cleanup hooks run before the process exits.
   function installControlPipe() {
@@ -505,7 +495,7 @@ if (!h.cluster_process()) {
   /** @returns {NativeJob} */
   function directJob() {
     const { dev_request: _devRequest, ...job } = global.opt.job;
-    return { ...job, algo: directAlgo(), dev: job.dev };
+    return { ...job, algo: directAlgo() };
   }
 
   /** @param {Record<string, string>} params */
@@ -560,7 +550,7 @@ if (!h.cluster_process()) {
 
   switch (directive) {
     case "mine":
-      installExitHandlers();
+      h.onExitSignals(onExitSignal, process);
       installControlPipe();
       requestAlgoParams("Can't detect algo params", function(params) {
         addAlgoParams(params);
@@ -573,7 +563,7 @@ if (!h.cluster_process()) {
       break;
 
     case "bench":
-      installExitHandlers();
+      h.onExitSignals(onExitSignal, process);
       installControlPipe();
       startWithDirectJobTuning(startDirectBenchmark);
       break;

@@ -5,7 +5,7 @@ const { decimalInteger, isObject, parseUnsignedDecimal, parseUint64Decimal } = r
 const { MAX_WORKER_ID_CHARS, hasValidJobNumbers, isIdentifier, isJobId, isJobNonce, sharedJobStringFields } =
   require("../helper/worker-protocol");
 const { hexWithoutPrefix, reverseHexBytes } = require("../miner/submission");
-const { UINT256_MAX } = require("../helper/hash");
+const { nonceMaskHex, reverseHex, UINT256_MAX } = require("../helper/hash");
 
 /**
  * @param {{
@@ -101,9 +101,6 @@ module.exports = ({
   }
 
   // Echelon accepts the four-field WildRig dialect plus the official five-field form.
-  /** @param {PoolMessage} json @returns {json is ArrayPoolMessage} */
-  function isNexaJobNotification(json) { return isArrayNotification(json, 4) && json.params.length <= 5; }
-
   // Pearl pools push mining.notify with OBJECT params; XMRig Proxy uses method "job" for later
   // updates with the same payload.
   /** @param {PoolMessage} json @returns {json is ObjectParamsPoolMessage} */
@@ -278,7 +275,7 @@ module.exports = ({
       // prefix is separate from the worker's eight-byte search nonce.
       return {
         ...common,
-        blob: Buffer.from(header, "hex").reverse().toString("hex") + extraNonce + "00".repeat(8),
+        blob: reverseHex(header) + extraNonce + "00".repeat(8),
         height: poolUnsignedInteger(p[2], "Nexa height"), nbits, extra_nonce2_size: 4, nonceoffset: 36,
         nonce: "0000000000000000", nicehash_mask: "0000000000000000",
       };
@@ -367,7 +364,6 @@ module.exports = ({
     // Extranonce is the leading (high) bytes of the 8-byte nonce. Seed job.nonce with it in the high
     // bytes; the native writes the nonce LE at offset 72, so the high bytes land at the top of the field.
     const xn = poolExtraNonce(pool);                       // 0..3 byte hex (e.g. "56e0")
-    const xnBytes = Math.min(xn.length / 2, 8);
     const nonceSeedHex = (xn + "0".repeat(16)).slice(0, 16); // 8-byte uint64 hex, xn in the high bytes
     blob += "0000000000000000";         // nonce placeholder at offset 72 (native re-embeds the seed)
 
@@ -381,7 +377,7 @@ module.exports = ({
       noncebytes: 8,
       nonceoffset: 72,
       nonce: nonceSeedHex,
-      nicehash_mask: ("ff".repeat(xnBytes) + "00".repeat(8 - xnBytes)),
+      nicehash_mask: nonceMaskHex(xn.length / 2, 8),
     };
   }
 
@@ -471,17 +467,9 @@ module.exports = ({
     return target.padStart(64, "0");
   }
 
-  /** @param {PoolMessage} json @returns {boolean} */
-  function hasLoginJob(json) {
-    return !("error" in json && json.error !== null) && isObject(json.result) && Object.hasOwn(json.result, "job");
-  }
-
-  /** @param {PoolMessage} json @returns {json is PoolMessage & {result: UnknownRecord & {job: UnknownRecord}}} */
-  function isLoginJob(json) { return isObject(json.result) && isObject(json.result["job"]); }
-
-  /** @param {UnknownRecord & {job: UnknownRecord}} result @returns {PoolJob | null} */
-  function loginJobWithResultMetadata(result) {
-    const job = { ...result.job };
+  /** @param {UnknownRecord} result @param {UnknownRecord} rawJob @returns {PoolJob | null} */
+  function loginJobWithResultMetadata(result, rawJob) {
+    const job = { ...rawJob };
     for (const key of [
       "algo", "height", "seed_hash", "seed_hex", "target", "difficulty", "extra_nonce", "extra_nonce2_size",
       "noncebytes", "nonceoffset", "xn", "nicehash_mask", "pearlhash_cert_version", "worker_id",
@@ -627,6 +615,13 @@ module.exports = ({
     return connectPoolThrottle(nextPool, setJob);
   }
 
+  /** @type {Record<string, "eth_target" | "zelhash_target" | "ironfish_target">} */
+  const protocolTargetFields = {
+    eth: "eth_target",
+    zelhash: "zelhash_target",
+    ironfish: "ironfish_target",
+  };
+
   // mining.set_target is shared by several dialects, but Raven right-pads its compact target while
   // full 256-bit targets keep their numeric left alignment.
   /** @param {number} pool_id @param {unknown} target */
@@ -640,20 +635,8 @@ module.exports = ({
     }
     const hex = hexWithoutPrefix(target);
     h.target256ToWork(hex);
-    switch (protocol) {
-      case "eth":
-        pool.job_state.eth_target = hex;
-        return;
-      case "zelhash":
-        pool.job_state.zelhash_target = hex.padStart(64, "0");
-        return;
-      case "ironfish":
-        pool.job_state.ironfish_target = hex.padStart(64, "0");
-        return;
-      default:
-        // Preserve an early target until a later notify identifies the dialect.
-        pool.job_state.stratum_target = hex;
-    }
+    const field = protocolTargetFields[protocol] ?? "stratum_target";
+    pool.job_state[field] = protocol === "zelhash" || protocol === "ironfish" ? hex.padStart(64, "0") : hex;
   }
 
   // Store a set_difficulty push in the field the pool's dialect reads when it builds the next job.
@@ -693,7 +676,7 @@ module.exports = ({
       ...job,
       blob: job.header_hash + reverseHexBytes(nonce),
       nonce,
-      nicehash_mask: "ff".repeat(prefix.length / 2).padEnd(16, "0"),
+      nicehash_mask: nonceMaskHex(prefix.length / 2, 8),
       noncebytes: 8,
       nonceoffset: 32,
     };
@@ -730,16 +713,15 @@ module.exports = ({
       crypto.createHash("sha256").update(data).digest()).digest();
     let merkle = hash256(Buffer.from(coinbase1 + poolExtraNonce(pool) + xnonce2 + coinbase2, "hex"));
     for (const branch of branches) { merkle = hash256(Buffer.concat([ merkle, Buffer.from(branch, "hex") ])); }
-    /** @param {string} hex */
-    const reverseWord = (hex) => Buffer.from(hex, "hex").reverse().toString("hex");
-    const previousHeader = [ ...Array(8).keys() ].map((i) => reverseWord(previousHash.slice(i * 8, i * 8 +
-8))).join("");
+    const previousHeader = [ ...Array(8).keys() ]
+      .map((i) => reverseHex(previousHash.slice(i * 8, i * 8 + 8)))
+      .join("");
     // Verthash hashes the reference miner's internal 32-bit-word header: Stratum scalars and the
     // previous hash are byte-reversed per word, while the computed Merkle digest stays unchanged.
     const job = {
       algo: "verthash", job_id: jobId,
-      blob: reverseWord(version) + previousHeader + merkle.toString("hex") +
-        reverseWord(ntime) + reverseWord(bits) + "00000000",
+      blob: reverseHex(version) + previousHeader + merkle.toString("hex") +
+        reverseHex(ntime) + reverseHex(bits) + "00000000",
       noncebytes: 4, nonceoffset: 76, difficulty: pool.job_state.verthash_difficulty || 1,
       extranonce2: xnonce2, ntime, clean_jobs: p[8] !== false,
     };
@@ -891,29 +873,22 @@ module.exports = ({
     return job;
   }
 
-  /** A dialect recognises its job notifications by shape once the pool's protocol is known.
-   * @template {PoolMessage} T @param {(json: PoolMessage) => json is T} matches
-   * @param {(pool: PoolConfig, json: T) => PoolJob | null} decode */
-  const notifyDialect = (matches, decode) => ({ matches: /** @type {(json: PoolMessage) => boolean} */ (matches),
-    decode: /** @type {(pool: PoolConfig, json: PoolMessage) => PoolJob | null} */ (decode) });
-  /** @param {number} minimumParams @param {(pool: PoolConfig, json: ArrayPoolMessage) => PoolJob | null} decode */
-  const arrayDialect = (minimumParams, decode) => notifyDialect(
-    /** @type {(json: PoolMessage) => json is ArrayPoolMessage} */ (json => isArrayNotification(json, minimumParams)), decode);
-
   // Protocol-specific job notifications. A pool has one protocol, so at most one entry applies.
+  /** @type {ReadonlyMap<string, (pool: PoolConfig, json: PoolMessage) => PoolJob | null>} */
   const notifyDialects = new Map([
-    [ "raven", arrayDialect(6, ravenNotifyJob) ],
-    [ "verthash", arrayDialect(9, verthashNotifyJob) ],
-    [ "eth", arrayDialect(4, ethNotifyJob) ],
-    [ "conflux", arrayDialect(4, confluxNotifyJob) ],
-    [ "erg", arrayDialect(7, ergNotifyJob) ],
-    [ "zelhash", arrayDialect(8, equihashNotifyJob) ],
-    [ "echelon", notifyDialect(isNexaJobNotification, nexaNotifyJob) ],
-    [ "ironfish", notifyDialect(isIronfishJobNotification, ironfishNotifyJob) ],
-    [ "kaspa", notifyDialect(isKaspaJobNotification, kaspaNotifyJob) ],
-    [ "hoosat", notifyDialect(isKaspaJobNotification, kaspaNotifyJob) ],
-    [ "xelis", notifyDialect(isXelisJobNotification, xelisNotifyJob) ],
-    [ "beam", notifyDialect(isBeamJobNotification, beamNotifyJob) ],
+    [ "raven", (pool, json) => isArrayNotification(json, 6) ? ravenNotifyJob(pool, json) : null ],
+    [ "verthash", (pool, json) => isArrayNotification(json, 9) ? verthashNotifyJob(pool, json) : null ],
+    [ "eth", (pool, json) => isArrayNotification(json, 4) ? ethNotifyJob(pool, json) : null ],
+    [ "conflux", (pool, json) => isArrayNotification(json, 4) ? confluxNotifyJob(pool, json) : null ],
+    [ "erg", (pool, json) => isArrayNotification(json, 7) ? ergNotifyJob(pool, json) : null ],
+    [ "zelhash", (pool, json) => isArrayNotification(json, 8) ? equihashNotifyJob(pool, json) : null ],
+    [ "echelon", (pool, json) =>
+      isArrayNotification(json, 4) && json.params.length <= 5 ? nexaNotifyJob(pool, json) : null ],
+    [ "ironfish", (pool, json) => isIronfishJobNotification(json) ? ironfishNotifyJob(pool, json) : null ],
+    [ "kaspa", (pool, json) => isKaspaJobNotification(json) ? kaspaNotifyJob(pool, json) : null ],
+    [ "hoosat", (pool, json) => isKaspaJobNotification(json) ? kaspaNotifyJob(pool, json) : null ],
+    [ "xelis", (pool, json) => isXelisJobNotification(json) ? xelisNotifyJob(pool, json) : null ],
+    [ "beam", (pool, json) => isBeamJobNotification(json) ? beamNotifyJob(pool, json) : null ],
   ]);
 
   // Decode a pool message into a PoolJob for the pool's dialect, or return null if it is not a job.
@@ -924,14 +899,15 @@ module.exports = ({
   function jobFromPoolMessage(pool_id, json) {
     const pool = poolAt(pool_id);
     // The login response (id 1) may carry the first job.
-    if (json.id === 1 && hasLoginJob(json)) {
-      if (!isLoginJob(json)) { throw new Error("Malformed login job: expected a job object"); }
-      const rawJob = json.result.job;
+    if (json.id === 1 && !("error" in json && json.error !== null) &&
+        isObject(json.result) && Object.hasOwn(json.result, "job")) {
+      const rawJob = json.result["job"];
+      if (!isObject(rawJob)) { throw new Error("Malformed login job: expected a job object"); }
       const messageAlgo = json.result["algo"] ?? rawJob["algo"];
       const loginAlgo = typeof messageAlgo === "string" ? normalizeAlgoName(messageAlgo) : null;
       const nativePearl = (loginAlgo === "pearlhash" || poolProtocol(pool) === "pearlhash") &&
         typeof rawJob["header"] === "string";
-      const job = nativePearl ? pearlHashJob(pool, rawJob, messageAlgo) : loginJobWithResultMetadata(json.result);
+      const job = nativePearl ? pearlHashJob(pool, rawJob, messageAlgo) : loginJobWithResultMetadata(json.result, rawJob);
       if (!job) { throw new Error("Malformed login job"); }
       if (json.result["clean_jobs"] !== undefined && json.result["clean_jobs"] !== false) { job.clean_jobs = true; }
       pool.logged_in = true;
@@ -950,8 +926,8 @@ module.exports = ({
       if (!isPoolJob(json.params)) { throw new Error("Invalid generic pool job"); }
       return commitSubmitMode(null, json.params);
     }
-    const dialect = notifyDialects.get(protocol);
-    return dialect?.matches(json) ? commitSubmitMode(protocol, dialect.decode(pool, json)) : null;
+    const decoder = notifyDialects.get(protocol);
+    return decoder ? commitSubmitMode(protocol, decoder(pool, json)) : null;
   }
 
   return {

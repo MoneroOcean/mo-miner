@@ -217,14 +217,13 @@ function poolProtocol(pool) {
   return normalizeAlgoName(pool.protocol || pool.inferred_protocol || defaultPoolProtocol()) || "login";
 }
 
+const miningSubscribeProtocols = new Set([
+  "raven", "eth", "erg", "conflux", "zelhash", "kaspa", "hoosat", "verthash", "xelis", "echelon",
+]);
+
 /** @param {PoolConfig} pool @returns {boolean} */
 function usesMiningSubscribe(pool) {
-  const protocol = poolProtocol(pool);
-  return pool.use_subscribe !== false &&
-    (protocol === "raven" || protocol === "eth" || protocol === "erg" ||
-     protocol === "conflux" || protocol === "zelhash" || protocol === "kaspa" ||
-     protocol === "hoosat" || protocol === "verthash" ||
-     protocol === "xelis" || protocol === "echelon");
+  return pool.use_subscribe !== false && miningSubscribeProtocols.has(poolProtocol(pool));
 }
 
 /** @param {PoolConfig} pool @returns {boolean} */
@@ -265,7 +264,8 @@ module.exports.pool_write = function(pool_id, json, retainedMode) {
   if (!socket || socket.destroyed) { return poolLogJson(pool_id, 2, "Sent to the closed pool socket: ", json); }
   const id = json["id"];
   const method = json["method"];
-  if (retainedMode && (typeof id !== "number" || pool_id !== global.opt.pool_ids.active ||
+  const retained = retainedMode && typeof id === "number" ? { id, mode: retainedMode } : null;
+  if (retainedMode && (!retained || pool_id !== global.opt.pool_ids.active ||
       pool.pending_retained_share || pool.retention_disabled)) { return; }
   // These submit shapes identify their sending dialect even if the connection changes algorithms.
   const beamId = method === "solution" && isJobId(id) ? String(id) : null;
@@ -285,8 +285,8 @@ module.exports.pool_write = function(pool_id, json, retainedMode) {
     return;
   }
   if (!isCurrentPoolSocket(pool_id, socket)) { return; }
-  if (retainedMode && typeof id === "number") {
-    pool.pending_retained_share = { id, mode: retainedMode };
+  if (retained) {
+    pool.pending_retained_share = retained;
     poolLog(pool_id, "Submitting a share of the earlier job");
   } else if (id === 3 && (method === "mining.submit" || method === "submit")) {
     ++pool.pending_submit_count;
@@ -391,6 +391,17 @@ function xelisAuthorizeParams(pool) {
   return [ wallet, worker, pool.pass ];
 }
 
+/** @param {unknown} value @param {boolean} [includeParams] @returns {string} */
+function messageAlgorithm(value, includeParams = true) {
+  if (!isObject(value)) { return ""; }
+  const nested = includeParams && isObject(value["params"]) ? value["params"]
+    : isObject(value["job"]) ? value["job"] : null;
+  const outer = typeof value["algo"] === "string" ? normalizeAlgoName(value["algo"]) || "" : "";
+  const inner = typeof nested?.["algo"] === "string" ? normalizeAlgoName(nested["algo"]) || "" : "";
+  if (outer && inner && outer !== inner) { throw new Error("Conflicting pool algorithm markers"); }
+  return outer || inner;
+}
+
 // Infer the dialect of a pool without an explicit protocol from the algorithm named by a login
 // result or push, a single offered algorithm, or the password's algo marker.
 /** @param {number} pool_id @param {unknown} result @returns {void} */
@@ -398,28 +409,11 @@ function rememberPoolProtocol(pool_id, result) {
   const pool = poolAt(pool_id);
   if (pool.protocol && !pool.extensions?.includes("mo-native")) { return; }
   const offered = pool.use_subscribe === false && pool.algo_params ? Object.keys(pool.algo_params) : [];
-  let resultAlgo = null;
-  if (isObject(result)) {
-    if (typeof result["algo"] === "string") {
-      resultAlgo = result["algo"];
-    } else if (isObject(result["job"]) && typeof result["job"]["algo"] === "string") {
-      resultAlgo = result["job"]["algo"];
-    }
-  }
+  const resultAlgo = messageAlgorithm(result, false);
   const protocol = protocolForAlgo(resultAlgo || (offered.length === 1 ? offered[0] : null) || algoFromPass(pool));
   if (!protocol && !resultAlgo) { return; }
   pool.inferred_protocol = protocol || "login";
   if (usesMiningSubscribe(pool)) { clearPoolKeepalive(pool); }
-}
-
-/** @param {unknown} value @returns {string} */
-function messageAlgorithm(value) {
-  if (!isObject(value)) { return ""; }
-  const nested = isObject(value["params"]) ? value["params"] : isObject(value["job"]) ? value["job"] : null;
-  const outer = typeof value["algo"] === "string" ? normalizeAlgoName(value["algo"]) || "" : "";
-  const inner = typeof nested?.["algo"] === "string" ? normalizeAlgoName(nested["algo"]) || "" : "";
-  if (outer && inner && outer !== inner) { throw new Error("Conflicting pool algorithm markers"); }
-  return outer || inner;
 }
 
 /** @param {number} pool_id @param {string} algo */
@@ -449,29 +443,31 @@ function controlKind(json) {
 }
 
 // Apply a set_target, set_difficulty, or set_extranonce push to the pool's current job state.
-/** @param {number} pool_id @param {PoolMessage} json */
-function applyPoolControl(pool_id, json) {
+/** @param {number} pool_id @param {PoolMessage} json @param {string} [kind] */
+function applyPoolControl(pool_id, json, kind = controlKind(json)) {
   const pool = poolAt(pool_id);
-  if (isSetTargetNotification(json)) { return handleSetTarget(pool_id, json.params[0]); }
-  if (isIronfishSetTargetNotification(json)) { return handleSetTarget(pool_id, json.body["target"]); }
-  if (isSetDifficultyNotification(json)) { return handleSetDifficulty(pool_id, json); }
-  if (isSetExtranonceNotification(json)) {
-    if (poolProtocol(pool) === "xelis") { return rememberXelisExtranonce(pool_id, json.params); }
-    const value = json.params[0];
-    const prefix = validExtraNonce(value);
-    if (!prefix && value !== "") { throw new Error("Invalid pool extranonce"); }
-    if (prefix !== pool.job_state.extra_nonce ||
-        (json.params[1] !== undefined && parseExtraNonce2Size(json.params[1]) !== pool.job_state.extra_nonce2_size)) {
-      discardEarlierJobs(pool);
-    }
-    rememberPoolExtraNonceHex(pool_id, prefix);
-    if (poolProtocol(pool) === "ironfish") { pool.job_state.ironfish_xn = prefix; }
-    if (poolProtocol(pool) === "beam") {
-      if (prefix.length > 12) { throw new Error("Invalid Beam nonce prefix"); }
-      pool.job_state.beam_nonceprefix = prefix;
-    }
-    rememberExtraNonceSize(pool, json.params[1]);
+  if (kind === "target") {
+    const target = Array.isArray(json.params) ? json.params[0] : /** @type {BodyPoolMessage} */ (json).body["target"];
+    return handleSetTarget(pool_id, target);
   }
+  if (kind === "difficulty") { return handleSetDifficulty(pool_id, /** @type {ArrayPoolMessage} */ (json)); }
+  if (kind !== "extranonce") { return; }
+  const params = /** @type {ArrayPoolMessage} */ (json).params;
+  const protocol = poolProtocol(pool);
+  if (protocol === "xelis") { return rememberXelisExtranonce(pool_id, params); }
+  const value = params[0];
+  const prefix = validExtraNonce(value);
+  if (!prefix && value !== "") { throw new Error("Invalid pool extranonce"); }
+  const size = params[1] === undefined ? undefined : parseExtraNonce2Size(params[1]);
+  if (protocol === "beam" && prefix.length > 12) { throw new Error("Invalid Beam nonce prefix"); }
+  if (size === null) { throw new Error("Invalid extra_nonce2_size"); }
+  if (prefix !== pool.job_state.extra_nonce || (size !== undefined && size !== pool.job_state.extra_nonce2_size)) {
+    discardEarlierJobs(pool);
+  }
+  pool.job_state.extra_nonce = prefix;
+  if (protocol === "ironfish") { pool.job_state.ironfish_xn = prefix; }
+  if (protocol === "beam") { pool.job_state.beam_nonceprefix = prefix; }
+  if (size !== undefined) { pool.job_state.extra_nonce2_size = size; }
 }
 
 const poolJobs = require("./pool/jobs")({
@@ -851,28 +847,22 @@ function poolResponseHandler(pool_id, id) {
   const pool = poolAt(pool_id);
   if (!isIdentifier(id)) { return ignorePoolResponse; }
   if (usesCortex(pool)) {
-    if (id === 72) { return pool.pending_cortex_login ? handleLoginResponse : ignorePoolResponse; }
-    if (id === 100) { return pool.pending_cortex_work ? handleCortexWorkResponse : ignorePoolResponse; }
-  } else if (usesIronfish(pool)) {
+    if (id === 72 && pool.pending_cortex_login) { return handleLoginResponse; }
+    if (id === 100 && pool.pending_cortex_work) { return handleCortexWorkResponse; }
     return ignorePoolResponse;
-  } else if (id === 1 && pool.requested_extensions !== undefined) {
+  }
+  if (usesIronfish(pool)) { return ignorePoolResponse; }
+  const subscribeDialect = pool.use_subscribe !== false && poolProtocol(pool) !== "conflux";
+  if (id === 1) {
+    if (pool.requested_extensions !== undefined || !subscribeDialect) { return handleLoginResponse; }
+    if (pearlhashUsesSubscribe(pool)) { return ignorePoolResponse; } // subscribe ack/err (authorize already sent)
+    if (usesMiningSubscribe(pool)) {
+      return pool.pending_subscribe ? handleSubscribeResponse : ignorePoolResponse; // mining.subscribe response
+    }
     return handleLoginResponse;
-  } else if (pool.use_subscribe === false) {
-    if (id === 1) { return handleLoginResponse; }
-    if (id === 2) { return ignorePoolResponse; }
-  } else if (poolProtocol(pool) === "conflux") {
-    if (id === 1) { return handleLoginResponse; }
-  } else if (pearlhashUsesSubscribe(pool)) {
-    if (id === 1) { return ignorePoolResponse; } // subscribe ack/err (authorize already sent)
-    if (id === 2) { return pool.pending_authorize ? handleAuthorizeResponse : ignorePoolResponse; }
-  } else if (usesMiningSubscribe(pool)) {
-    if (id === 1) {
-      return pool.pending_subscribe ? handleSubscribeResponse : ignorePoolResponse;
-    } // mining.subscribe response
-    if (id === 2) { return pool.pending_authorize ? handleAuthorizeResponse : ignorePoolResponse; }
-  } else {
-    if (id === 1) { return handleLoginResponse; } // login response
-    if (id === 2) { return ignorePoolResponse; } // keepalive response
+  }
+  if (id === 2 && subscribeDialect && (pearlhashUsesSubscribe(pool) || usesMiningSubscribe(pool))) {
+    return pool.pending_authorize ? handleAuthorizeResponse : ignorePoolResponse;
   }
   return ignorePoolResponse;
 }
@@ -899,7 +889,7 @@ function handleIronfishSubmitReply(pool_id, json) {
   if (json.method !== "mining.submitted") {
     if (!isError || typeof json.method === "string") { return false; }
     const nestedId = isObject(json.error) ? json.error["id"] : undefined;
-    const earlierDialect = pending !== undefined && nestedId !== undefined && nestedId !== null;
+    const earlierDialect = (pending ?? 0) > 0 && nestedId !== undefined && nestedId !== null;
     if (normalizedResponseId(nestedId ?? json.id) !== 2 || !(earlierDialect || usesIronfish(pool))) { return false; }
   }
   const result = isObject(json.body) ? json.body["result"] : undefined;
@@ -1017,7 +1007,9 @@ function routePoolMessage(pool_id, json, setJob) {
     if (handleIronfishSubmitReply(pool_id, json)) { return; }
     if (typeof json.method !== "string" && isObject(json.error) && isIdentifier(json.error["id"])) {
       // An Iron Fish non-submit error also carries a server-assigned outer ID.
-      if (handleIronfishMessage(pool_id, json, setJob) || pool.pending_ironfish_submit_count !== undefined) { return; }
+      if (handleIronfishMessage(pool_id, json, setJob) ||
+          (pool.pending_ironfish_submit_count !== undefined &&
+           normalizedResponseId(json.id) !== normalizedResponseId(json.error["id"]))) { return; }
     }
   }
   if (responseEnvelope) {
@@ -1052,7 +1044,7 @@ function routePoolMessage(pool_id, json, setJob) {
   }
   if (!nativeSwitching && typeof json.method === "string") { rememberPoolProtocol(pool_id, json); }
   const kind = controlKind(json);
-  if (kind) { return nativeSwitching ? deferNativeControl(pool, json, kind) : applyPoolControl(pool_id, json); }
+  if (kind) { return nativeSwitching ? deferNativeControl(pool, json, kind) : applyPoolControl(pool_id, json, kind); }
   if (nativeSwitching && jobAnnouncement) { json = startNativeJob(pool_id, json, markedAlgo); }
   if (isBeamResult(json)) { return handleBeamResult(pool_id, json); }
   if (!versionedResponse && handleIronfishMessage(pool_id, json, setJob)) { return; }

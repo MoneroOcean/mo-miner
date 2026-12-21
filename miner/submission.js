@@ -1,5 +1,7 @@
 "use strict";
 
+const { reverseHex } = require("../helper/hash");
+
 // Pool and job hex fields may carry a 0x prefix. A missing or non-string value yields "", which
 // every caller then rejects through its own length or digit check.
 /** @param {unknown} value */
@@ -28,9 +30,7 @@ function isValidNonce(value, noncebytes, prefix = "", requireNonzero = false) {
 function reverseHexBytes(value) {
   const hex = hexWithoutPrefix(value);
   if (!/^[0-9a-f]+$/i.test(hex) || hex.length % 2 !== 0) { throw new Error("Invalid nonce"); }
-  const bytes = hex.match(/.{2}/g);
-  if (!bytes) { throw new Error("Invalid nonce"); }
-  return bytes.reverse().join("");
+  return reverseHex(hex);
 }
 
 /** @param {Pick<PoolConfig, "login">} pool @param {PoolJob} job @param {ShareResult} value */

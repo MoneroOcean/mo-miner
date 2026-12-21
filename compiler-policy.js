@@ -457,7 +457,7 @@ function workerEnv(algo, env = process.env, platform = process.platform, request
   const intelGpu = gpu === "intel" || gpu === "intel_igpu";
   const deviceEnv = vendorDeviceEnv(env);
   const sm = gpu === "nvidia" ? nvidiaComputeCapability(env) : null;
-  let selected = envSelection(algo, env, platform);
+  let selected = selection(algo, gpu, platform, gpu === "nvidia" ? sm ?? 0 : null);
   if (!selected || !selected.addon || selected.addon === "—") { return deviceEnv; }
   const explicitBackend = validateBackend(requestedBackend);
   const backend = explicitBackend === "auto" ? selected.backend : explicitBackend;
@@ -476,7 +476,10 @@ function workerEnv(algo, env = process.env, platform = process.platform, request
   }
   // Native workers use the same policy, but never search for an addon or set application-DLL paths.
   if (globalThis.__momNativeCore !== undefined) {
-    return { MOM_SYCL_COMPILER: selected.key, ...kernelWorkerEnv(algo, gpu, selected.key, backend, env, platform) };
+    return {
+      MOM_SYCL_COMPILER: selected.key,
+      ...kernelWorkerEnv(algo, gpu, selected.key, backend, env, platform, deviceEnv),
+    };
   }
   const platformBuild = platform === "win32" ? "win" : "lin";
   const roots = [ path.join(__dirname, "libs"), path.join(__dirname, "build", platformBuild, "Release") ];
@@ -494,7 +497,7 @@ function workerEnv(algo, env = process.env, platform = process.platform, request
       const capability = sm === null ? "unknown NVIDIA compute capability" : `NVIDIA compute capability SM${sm}`;
       throw new Error(`${missing}: ${capability} cannot use the SM80-only default worker`);
     }
-    return kernelWorkerEnv(algo, gpu, null, backend, env, platform);
+    return kernelWorkerEnv(algo, gpu, null, backend, env, platform, deviceEnv);
   }
   const libDir = path.dirname(addon);
   /** @type {NodeJS.ProcessEnv} */
@@ -502,7 +505,7 @@ function workerEnv(algo, env = process.env, platform = process.platform, request
     MOM_NATIVE_PATH: addon,
     MOM_RUNTIME_DIR: libDir,
     MOM_SYCL_COMPILER: selected.key,
-    ...kernelWorkerEnv(algo, gpu, selected.key, backend, env, platform),
+    ...kernelWorkerEnv(algo, gpu, selected.key, backend, env, platform, deviceEnv),
   };
   const localBuild = path.join(__dirname, "build", platformBuild);
   if (fs.existsSync(localBuild)) { result["MOM_JIT_CACHE_DIR"] = path.join(localBuild, ".jit-cache"); }
@@ -542,33 +545,29 @@ function dpcppCacheEnv(algo, key, intelGpu, platform, env, localBuild) {
 /** @param {string} libDir @param {string} key @param {string} gpu @param {NodeJS.Platform} platform
  * @param {NodeJS.ProcessEnv} env @returns {NodeJS.ProcessEnv} */
 function runtimeSearchPathEnv(libDir, key, gpu, platform, env) {
+  const isWin = platform === "win32";
   const sharedRuntime = key === "dpcpp-opencl"
-    ? path.join(path.dirname(libDir), platform === "win32" ? "oneapi" : "dpcpp")
+    ? path.join(path.dirname(libDir), isWin ? "oneapi" : "dpcpp")
     : null;
-  if (platform !== "win32") {
-    const vendorRuntime = linuxVendorRuntimeDirectory(gpu, env);
-    return {
-      LD_LIBRARY_PATH: [ libDir, path.join(libDir, "hipSYCL"), sharedRuntime, vendorRuntime, env["LD_LIBRARY_PATH"] ]
-        .filter(Boolean).join(path.delimiter),
-    };
-  }
   // Windows loads compiler runtimes and AdaptiveCpp backend-plugin dependencies through PATH. Keep the selected worker
   // ahead of the shared package root so same-named oneAPI/DPC++/ACPP DLLs cannot cross-load when policy switches
   // compiler for the next algorithm. Use the inherited key as enumerated, like helper.js normalizeWindowsPathKey:
   // Windows environments answer hasOwn("Path") for an inherited "PATH" too, and a second spelling would sit beside it.
-  const pathKey = Object.keys(env).find((name) => name.toLowerCase() === "path") || "PATH";
+  const envKey = isWin ? Object.keys(env).find((name) => name.toLowerCase() === "path") || "PATH" : "LD_LIBRARY_PATH";
+  const extra = isWin ? null : linuxVendorRuntimeDirectory(gpu, env);
   return {
-    [pathKey]: [ libDir, path.join(libDir, "hipSYCL"), sharedRuntime,
-      env[pathKey] ].filter(Boolean).join(path.delimiter),
+    [envKey]: [ libDir, path.join(libDir, "hipSYCL"), sharedRuntime, extra, env[envKey] ]
+      .filter(Boolean).join(path.delimiter),
   };
 }
 
 /** Kernel/device selection is shared by static workers and Engineering addons; it must not
  * depend on finding an application library on disk.
- * @param {string} algo @param {string} gpu @param {string | null} key @param {string} backend @param {NodeJS.ProcessEnv} env */
-function kernelWorkerEnv(algo, gpu, key, backend, env, platform = process.platform) {
+ * @param {string} algo @param {string} gpu @param {string | null} key @param {string} backend
+ * @param {NodeJS.ProcessEnv} env @param {NodeJS.Platform} [platform] @param {NodeJS.ProcessEnv} [deviceEnv] */
+function kernelWorkerEnv(algo, gpu, key, backend, env, platform = process.platform, deviceEnv = vendorDeviceEnv(env)) {
   /** @type {NodeJS.ProcessEnv} */
-  const result = vendorDeviceEnv(env);
+  const result = { ...deviceEnv };
   const syclNativeVariable = syclNativeVariables[algo];
   if (syclNativeVariable) { result[syclNativeVariable] = backend === "sycl-native" ? "1" : "0"; }
   // A launcher fallback still uses the requested kernel, but its compiler is unknown.

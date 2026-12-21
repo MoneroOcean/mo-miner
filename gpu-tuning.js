@@ -145,15 +145,16 @@ function validateTuning(algo, tuning, context = "tuning") {
       throw new Error(`${context}.${field} is not supported for ${algo}`);
     }
     const choices = enumFields[field];
+    let normalized;
     if (!choices) {
-      Object.assign(result, { [field]: validateInteger(field, value, `${context}.${field}`) });
+      normalized = validateInteger(field, value, `${context}.${field}`);
     } else {
-      const normalized = typeof value === "string" ? value.toLowerCase() : "";
+      normalized = typeof value === "string" ? value.toLowerCase() : "";
       if (!choices.has(normalized)) {
         throw new Error(`${context}.${field} must be one of ${[ ...choices ].join(", ")}`);
       }
-      Object.assign(result, { [field]: normalized });
     }
+    Object.assign(result, { [field]: normalized });
   }
   if (fixedIntensityAlgos.has(algo) && result.intensity !== undefined && result.intensity !== 1) {
     throw new Error(`${context}.intensity must be 1 for ${algo}`);
@@ -212,10 +213,8 @@ function parseDeviceEntry(entry, algo = "") {
   if (typeof entry !== "string") { throw new Error("device entry must be a string"); }
   const text = entry.trim();
   const match = text.match(/^(cpu\d*|gpu\d+)(?:\*([1-9]\d*)|\*\[([^\]]*)\])?(?:\^([1-9]\d*))?$/i);
-  if (!match) { throw new Error(`invalid device entry: ${entry}`); }
-  const matchedDevice = match[1];
-  if (!matchedDevice) { throw new Error(`invalid device entry: ${entry}`); }
-  const device = matchedDevice.toLowerCase();
+  if (!match || !match[1]) { throw new Error(`invalid device entry: ${entry}`); }
+  const device = match[1].toLowerCase();
   const deviceIndex = Number((device.match(/\d+$/) || [ 0 ])[0]);
   if (!Number.isSafeInteger(deviceIndex) || deviceIndex > 1023) {
     throw new Error(`${device} index must be at most 1023`);
@@ -247,6 +246,11 @@ function parseDeviceList(dev, algo = "") {
 
 /** @param {string} algo @returns {keyof GpuTuning} */
 function primaryTuningField(algo) { return mainFieldByAlgo.get(algo) || "intensity"; }
+
+/** @param {string} dev @param {string} [algo] */
+function isNativeCpuOnly(dev, algo = "") {
+  return parseDeviceList(dev, algo).every((entry) => entry.device === "cpu");
+}
 
 /** @param {string} dev @param {string} algo */
 function needsPrimaryTuning(dev, algo) {
@@ -411,10 +415,7 @@ function autotuneCandidates(algo, entry) {
   const add = (field, values) => {
     for (const value of values) {
       if (base[field] === value) { continue; }
-      /** @type {Partial<GpuTuning>} */
-      const changes = {};
-      Object.assign(changes, { [field]: value });
-      candidates.push(tuningCandidate(entry, changes));
+      candidates.push(tuningCandidate(entry, { [field]: value }));
     }
   };
   const intensity = Number(base.intensity || 0);
@@ -453,6 +454,7 @@ module.exports = {
   autotuneCandidates,
   formatDeviceEntry,
   formatDeviceList,
+  isNativeCpuOnly,
   needsPrimaryTuning,
   parseDeviceEntry,
   parseDeviceList,

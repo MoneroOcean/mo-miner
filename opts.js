@@ -190,6 +190,7 @@ const jobJsonFields = new Set([
   "algo", "dev", "blob_hex", "seed_hex", "height", "backend", "target", "nonce",
   "nicehash_mask", "noncebytes", "nonceoffset", "proofsize", "pearlhash_cert_version",
 ]);
+const jobStringFields = new Set([ "blob_hex", "seed_hex", "target", "nicehash_mask" ]);
 const jobIntegerFields = new Set([ "height", "noncebytes", "nonceoffset", "proofsize", "pearlhash_cert_version" ]);
 const poolBooleanFields = [ "is_tls", "tls_verify", "is_nicehash", "is_keepalive", "use_subscribe" ];
 const poolRuntimeFields = new Set(
@@ -203,8 +204,8 @@ const timerOptions = new Set(poolTimeKeys.map((key) => "pool_time." + key));
 // Zero disables the connection throttle and closes a replaced pool socket at once.
 const positiveTimerOptions = new Set(poolTimeKeys.filter((key) => key !== "connect_throttle" && key !== "close_wait")
   .map((key) => "pool_time." + key));
-// Each template's validator receives the raw JSON and its merge with the template defaults.
-/** @type {Record<string, (arg: string, parsed: UnknownRecord, value: UnknownRecord) => UnknownRecord>} */
+// Each template's validator receives the raw JSON, its merge with template defaults, and any map key.
+/** @type {Record<string, (arg: string, parsed: UnknownRecord, value: UnknownRecord, mapKey: string) => UnknownRecord>} */
 const templateValidators = {
   pool: validatePoolOption,
   default_msr: validateDefaultMsrOption,
@@ -279,7 +280,7 @@ function defaultSuffix(defaultValue) {
     " (" + formatDefaultValue(defaultValue) + " by default)" : "";
 }
 
-// Parse an option's JSON value into a plain object with string-typed job hex fields.
+// Parse an option's JSON value into a plain object.
 /** @param {string} arg @param {string} val @returns {UnknownRecord} */
 function parseJsonObject(arg, val) {
   let parsed;
@@ -290,15 +291,6 @@ function parseJsonObject(arg, val) {
     return module.exports.print_help("Can't parse option " + arg + " JSON param: " + message);
   }
   if (!isPlainObject(parsed)) { return optionError(arg, "JSON param must be an object"); }
-  const algo = parsed["algo"];
-  if (algo !== undefined && algo !== null && typeof algo !== "string") {
-    return optionError(arg, "has invalid algo value");
-  }
-  for (const field of [ "blob_hex", "seed_hex", "target", "nicehash_mask" ]) {
-    if (Object.hasOwn(parsed, field) && typeof parsed[field] !== "string") {
-      return optionError(arg, "has invalid " + field + " value");
-    }
-  }
   return parsed;
 }
 
@@ -363,6 +355,14 @@ function parseBackend(arg, value) {
  * @param {string} arg @param {string} field @param {unknown} value @param {unknown} algo
  */
 function parseJobField(arg, field, value, algo) {
+  if (field === "algo") {
+    if (value !== null && typeof value !== "string") { return optionError(arg, "has invalid algo value"); }
+    return value;
+  }
+  if (jobStringFields.has(field)) {
+    if (typeof value !== "string") { return optionError(arg, "has invalid " + field + " value"); }
+    return value;
+  }
   if (field === "dev") {
     return parseDeviceRequest(arg, value, normalizeAlgoName(typeof algo === "string" ? algo : null) || "");
   }
@@ -381,13 +381,13 @@ function parseBoundedInteger(arg, val, max) {
 /** @param {unknown} help */
 function isNumberOption(help) { return Array.isArray(help) && typeof help[0] === "number"; }
 
-// The JSON forms of an object option: --<key> for every object, plus --add.<key> for an array
-// template and --new.<key>.<name> for a map template.
+// The JSON forms of an object option: --<key> for plain objects, --add.<key> for an array
+// template, and --new.<key>.<name> for a map template.
 /** @param {string} arg @param {OptionSchema} keyHelp @param {string} keyPath
  * @param {string} newPrefix */
 function isJsonOptionArg(arg, keyHelp, keyPath, newPrefix) {
-  return arg === "--" + keyPath || ("_array" in keyHelp && arg === "--add." + keyPath) ||
-         ("_map" in keyHelp && arg.startsWith(newPrefix));
+  return (!("_template" in keyHelp) && arg === "--" + keyPath) ||
+    ("_array" in keyHelp && arg === "--add." + keyPath) || ("_map" in keyHelp && arg.startsWith(newPrefix));
 }
 
 // Merge a template option's JSON over the template defaults; unknown fields and missing required
@@ -441,9 +441,8 @@ function mapNameFromOption(arg, option) {
   return normalized;
 }
 
-/** @param {string} arg @param {UnknownRecord} parsed @param {UnknownRecord} value */
-function validateDefaultMsrOption(arg, parsed, value) {
-  const register = mapNameFromOption(arg, "default_msr");
+/** @param {string} arg @param {UnknownRecord} parsed @param {UnknownRecord} value @param {string} register */
+function validateDefaultMsrOption(arg, parsed, value, register) {
   if (!/^0x[0-9a-f]{1,8}$/i.test(register)) { return optionError(arg, "has invalid MSR register"); }
   for (const field of [ "value", "mask" ]) {
     if (typeof value[field] !== "string" || !/^0x[0-9a-f]{1,16}$/i.test(value[field])) {
@@ -453,13 +452,11 @@ function validateDefaultMsrOption(arg, parsed, value) {
   return value;
 }
 
-/** @param {string} arg @param {UnknownRecord} parsed @param {UnknownRecord} value */
-function validateAlgoParamOption(arg, parsed, value) {
-  const algo = mapNameFromOption(arg, "algo_param");
+/** @param {string} arg @param {UnknownRecord} parsed @param {UnknownRecord} value @param {string} algo */
+function validateAlgoParamOption(arg, parsed, value, algo) {
   try {
     gpuTuning.parseDeviceList(value["dev"], algo);
-    const tuning = value["tuning"] === undefined ? {} : value["tuning"];
-    value["tuning"] = gpuTuning.validateTuning(algo, tuning, `${arg}.tuning`);
+    value["tuning"] = gpuTuning.validateTuning(algo, value["tuning"], `${arg}.tuning`);
   } catch (error) {
     const message = errorMessage(error);
     return optionError(arg, "has invalid GPU tuning: " + message);
@@ -479,50 +476,32 @@ function validateAlgoParamOption(arg, parsed, value) {
  * @param {OptionSchema} keyHelp
  * @param {string} keyPath
  * @param {string} arg
- * @param {UnknownRecord} val
+ * @param {string} val
  */
-function addArrayTemplateOption(opt, key, keyHelp, keyPath, arg, val) {
-  if (!("_array" in keyHelp) || arg !== "--add." + keyPath) { return false; }
-  const values = opt[key + "s"];
-  if (!Array.isArray(values)) { return optionError(arg, "target is not an array"); }
-  values.push(val);
-  return true;
-}
-
-/**
- * @param {UnknownRecord} opt
- * @param {string} key
- * @param {OptionSchema} keyHelp
- * @param {string} newPrefix
- * @param {string} arg
- * @param {UnknownRecord} val
- */
-function addMapTemplateOption(opt, key, keyHelp, newPrefix, arg, val) {
-  if (!("_map" in keyHelp) || !arg.startsWith(newPrefix)) { return false; }
-  const key2 = mapNameFromOption(arg, key);
-  if (!key2 || isReservedKey(key2)) { return module.exports.print_help("Invalid option map key: " + key2); }
-  const values = opt[key + "s"];
-  if (!isPlainObject(values)) { return optionError(arg, "target is not a map"); }
-  values[key2] = val;
-  return true;
-}
-
-/**
- * @param {UnknownRecord} opt
- * @param {string} key
- * @param {OptionSchema} keyHelp
- * @param {string} keyPath
- * @param {string} newPrefix
- * @param {string} arg
- * @param {UnknownRecord} parsed
- */
-function applyTemplateOption(opt, key, keyHelp, keyPath, newPrefix, arg, parsed) {
+function parseJsonOption(opt, key, keyHelp, keyPath, arg, val) {
+  const parsed = parseJsonObject(arg, val);
+  if (!("_template" in keyHelp)) { return applyJsonOption(opt, key, keyHelp, arg, parsed); }
   if (!keyHelp._template) { return optionError(arg, "template is missing"); }
+  const isMap = "_map" in keyHelp;
+  const mapKey = isMap ? mapNameFromOption(arg, key) : "";
+  if (isMap && (!mapKey || isReservedKey(mapKey))) {
+    return module.exports.print_help("Invalid option map key: " + mapKey);
+  }
   const defaults = templateDefaults(arg, key, keyHelp._template, parsed);
   const validator = templateValidators[keyPath];
-  const value = validator ? validator(arg, parsed, defaults) : defaults;
-  return addArrayTemplateOption(opt, key, keyHelp, keyPath, arg, value) ||
-         addMapTemplateOption(opt, key, keyHelp, newPrefix, arg, value);
+  const value = validator ? validator(arg, parsed, defaults, mapKey) : defaults;
+  const collection = opt[key + "s"];
+  if ("_array" in keyHelp && arg === "--add." + keyPath) {
+    if (!Array.isArray(collection)) { return optionError(arg, "target is not an array"); }
+    collection.push(value);
+    return true;
+  }
+  if (isMap) {
+    if (!isPlainObject(collection)) { return optionError(arg, "target is not a map"); }
+    collection[mapKey] = value;
+    return true;
+  }
+  return false;
 }
 
 // Apply a plain JSON object option field by field. Job fields share the dotted --job.<field>
@@ -548,21 +527,6 @@ function applyJsonOption(opt, key, keyHelp, arg, parsed) {
   }
   if (key === "job" && Object.hasOwn(parsed, "dev")) { target["dev_request"] = parsed["dev"]; }
   return true;
-}
-
-/**
- * @param {UnknownRecord} opt
- * @param {string} key
- * @param {OptionSchema} keyHelp
- * @param {string} keyPath
- * @param {string} newPrefix
- * @param {string} arg
- * @param {string} val
- */
-function parseJsonOption(opt, key, keyHelp, keyPath, newPrefix, arg, val) {
-  const parsed = parseJsonObject(arg, val);
-  if (keyHelp._template) { return applyTemplateOption(opt, key, keyHelp, keyPath, newPrefix, arg, parsed); }
-  return applyJsonOption(opt, key, keyHelp, arg, parsed);
 }
 
 // set opt object based on default values from opt_help object
@@ -716,8 +680,7 @@ function applyPoolIds(opt, value) {
       continue;
     }
     if (!isSafeIntegerAtLeast(id, 0)) { return configError("pool_ids." + key + " must be a non-negative integer"); }
-    if (key === "primary") { opt.pool_ids.primary = id; }
-    if (key === "donate") { opt.pool_ids.donate = id; }
+    opt.pool_ids[key === "primary" ? "primary" : "donate"] = id;
   }
 }
 
@@ -798,6 +761,28 @@ module.exports.load_config = function(opt, configFile) {
 /** @param {string} file */
 module.exports.is_config_file = function(file) { return path.extname(file).toLowerCase() === ".json"; };
 
+/** @param {string} label @param {string} help */
+function printHelpLine(label, help) { console.log(label.padEnd(36, " ") + help); }
+
+/** @param {OptionSchema} keyHelp @param {string} indent @param {string} keyPath */
+function printTemplateHelp(keyHelp, indent, keyPath) {
+  const template = keyHelp._template;
+  if (!template) { return; }
+  const fields = " '{[\"<key>\": <value>,]+}': ";
+  if ("_array" in keyHelp) {
+    printHelpLine(indent + "--add." + keyPath + fields, keyHelp._help || "");
+  } else if ("_map" in keyHelp) {
+    printHelpLine(indent + "--new." + keyPath + ".<name>" + fields, keyHelp._help || "");
+  }
+  for (const key of publicKeys(template)) {
+    const definition = template[key];
+    if (!Array.isArray(definition) || typeof definition[1] !== "string") {
+      throw new Error(`Invalid option help template field: ${key}`);
+    }
+    printHelpLine(indent + "  " + key + ": ", definition[1] + defaultSuffix(definition[0]));
+  }
+}
+
 // prints options help from opt_help
 /** @param {OptionSchema} opt_help @param {string} indent @param {string} baseKeyPath */
 function printOptHelp(opt_help, indent, baseKeyPath) {
@@ -805,69 +790,27 @@ function printOptHelp(opt_help, indent, baseKeyPath) {
     const keyPath = baseKeyPath ? baseKeyPath + "." + key : key;
     const definition = opt_help[key];
     const schema = nestedOptionSchema(definition, keyPath);
-    if (schema) {
-      printObjectOptHelp(schema, indent, keyPath);
-    } else {
-      printSimpleOptHelp(definition, indent, keyPath);
+    if (!schema) {
+      if (!Array.isArray(definition) || typeof definition[1] !== "string") {
+        throw new Error(`Invalid option help field: ${keyPath}`);
+      }
+      printHelpLine(indent + "--" + keyPath + ": ", definition[1] + defaultSuffix(definition[0]));
+    } else if (schema._help !== undefined) {
+      if ("_template" in schema) {
+        printTemplateHelp(schema, indent, keyPath);
+      } else {
+        printHelpLine(indent + "--" + keyPath + " '{...}': ", schema._help);
+        printOptHelp(schema, indent + "  ", keyPath);
+      }
+      console.log();
     }
   }
-}
-
-/** @param {string} line @param {string} help */
-function paddedHelp(line, help) { return line.padEnd(36, " ") + help; }
-
-/** @param {OptionSchema} keyHelp @param {string} indent @param {string} keyPath */
-function printTemplateHeader(keyHelp, indent, keyPath) {
-  const fields = " '{[\"<key>\": <value>,]+}': ";
-  if ("_array" in keyHelp) {
-    console.log(paddedHelp(indent + "--add." + keyPath + fields, keyHelp._help || ""));
-  } else if ("_map" in keyHelp) {
-    console.log(paddedHelp(indent + "--new." + keyPath + ".<name>" + fields, keyHelp._help || ""));
-  }
-}
-
-/** @param {UnknownRecord} template @param {string} indent */
-function printTemplateFields(template, indent) {
-  for (const key of publicKeys(template)) {
-    const definition = template[key];
-    if (!Array.isArray(definition) || typeof definition[1] !== "string") {
-      throw new Error(`Invalid option help template field: ${key}`);
-    }
-    console.log(paddedHelp(indent + "  " + key + ": ", definition[1] + defaultSuffix(definition[0])));
-  }
-}
-
-/** @param {OptionSchema} keyHelp @param {string} indent @param {string} keyPath */
-function printObjectOptHelp(keyHelp, indent, keyPath) {
-  if (typeof keyHelp._help === "undefined") { return; }
-  if ("_template" in keyHelp) {
-    printTemplateHeader(keyHelp, indent, keyPath);
-    printTemplateFields(keyHelp._template, indent);
-  } else {
-    console.log(paddedHelp(indent + "--" + keyPath + " '{...}': ", keyHelp._help));
-    printOptHelp(keyHelp, indent + "  ", keyPath);
-  }
-  console.log();
-}
-
-/** @param {unknown} keyHelp @param {string} indent @param {string} keyPath */
-function printSimpleOptHelp(keyHelp, indent, keyPath) {
-  if (!Array.isArray(keyHelp) || typeof keyHelp[1] !== "string") {
-    throw new Error(`Invalid option help field: ${keyPath}`);
-  }
-  console.log(paddedHelp(indent + "--" + keyPath + ": ", keyHelp[1] + defaultSuffix(keyHelp[0])));
 }
 
 function helpCommand() {
   if (process.env["MOM_COMMAND"]) { return process.env["MOM_COMMAND"]; }
   const exe = path.basename(process.argv[1] || "");
   return releaseCommandNames.has(exe) ? "./" + exe : "node mom.js";
-}
-
-/** @param {string | undefined} errorText @returns {never} */
-function finishHelp(errorText) {
-  if (errorText) { h.log_err(errorText); }
-  process.exit(errorText ? 1 : 0);
 }
 
 /** @param {string} [errorText] @returns {never} */
@@ -889,8 +832,9 @@ Mining TLS option:
 
 Options:`;
   console.log(str);
-  printOptHelp(this.opt_help, "", "");
-  finishHelp(errorText);
+  printOptHelp(module.exports.opt_help, "", "");
+  if (errorText) { h.log_err(errorText); }
+  process.exit(errorText ? 1 : 0);
 };
 
 // recursively parses all options specified by the opt_help data structure
@@ -924,7 +868,7 @@ function parseObjectOption(opt, key, keyHelp, keyPath, arg, val) {
   const newPrefix = "--new." + keyPath + ".";
   // consider val as JSON string here
   if (isJsonOptionArg(arg, keyHelp, keyPath, newPrefix)) {
-    return parseJsonOption(opt, key, keyHelp, keyPath, newPrefix, arg, val);
+    return parseJsonOption(opt, key, keyHelp, keyPath, arg, val);
   }
   const target = opt[key];
   if (!isPlainObject(target)) { return false; }
@@ -974,45 +918,27 @@ function parseOptionEntry(opt, key, keyHelp, keyPath, arg, val) {
 module.exports.set_internal_opts = function(opt, opt_help) {
   if (!isPlainObject(opt)) { throw new Error("Internal options target must be a plain object"); }
   for (const key of publicKeys(opt_help)) {
-    const definition = opt_help[key];
-    const schema = nestedOptionSchema(definition, key);
-    if (schema) { setInternalObject(opt, key, schema); }
-  }
-};
-
-/** @param {UnknownRecord} opt @param {string} key @param {OptionSchema} keyHelp */
-function templateItems(opt, key, keyHelp) {
-  const collection = opt[key + "s"];
-  let values;
-  if ("_array" in keyHelp) {
-    if (!Array.isArray(collection)) { throw new Error(`Invalid internal option collection: ${key}`); }
-    values = collection;
-  } else if ("_map" in keyHelp) {
-    if (!isPlainObject(collection)) { throw new Error(`Invalid internal option collection: ${key}`); }
-    values = Object.values(collection);
-  } else {
-    throw new Error(`Internal option template has no collection: ${key}`);
-  }
-  if (!isPlainObjectArray(values)) { throw new Error(`Invalid internal option collection: ${key}`); }
-  return values;
-}
-
-/** @param {UnknownRecord} item @param {UnknownRecord} template */
-function applyInternalTemplateValues(item, template) {
-  for (const [ key, val ] of Object.entries(template)) {
-    if (key.startsWith("_")) {
-      if (!Array.isArray(val)) { throw new Error(`Invalid internal option field: ${key}`); }
-      item[key.substring(1)] = cloneDefault(val[0]);
+    const schema = nestedOptionSchema(opt_help[key], key);
+    if (!schema) { continue; }
+    if (!schema._template) {
+      const target = opt[key];
+      if (!isPlainObject(target)) { throw new Error(`Invalid internal option object: ${key}`); }
+      module.exports.set_internal_opts(target, schema);
+      continue;
+    }
+    const collection = opt[key + "s"];
+    const hasCollection = "_array" in schema || "_map" in schema;
+    if (!hasCollection) { throw new Error(`Internal option template has no collection: ${key}`); }
+    const items = "_array" in schema
+      ? (Array.isArray(collection) ? collection : null)
+      : (isPlainObject(collection) ? Object.values(collection) : null);
+    if (!items || !isPlainObjectArray(items)) { throw new Error(`Invalid internal option collection: ${key}`); }
+    for (const item of items) {
+      for (const [ field, val ] of Object.entries(schema._template)) {
+        if (!field.startsWith("_")) { continue; }
+        if (!Array.isArray(val)) { throw new Error(`Invalid internal option field: ${field}`); }
+        item[field.substring(1)] = cloneDefault(val[0]);
+      }
     }
   }
-}
-
-/** @param {UnknownRecord} opt @param {string} key @param {OptionSchema} keyHelp */
-function setInternalObject(opt, key, keyHelp) {
-  if (!keyHelp._template) {
-    const target = opt[key];
-    if (!isPlainObject(target)) { throw new Error(`Invalid internal option object: ${key}`); }
-    return module.exports.set_internal_opts(target, keyHelp);
-  }
-  for (const item of templateItems(opt, key, keyHelp)) { applyInternalTemplateValues(item, keyHelp._template); }
-}
+};
