@@ -2025,11 +2025,15 @@ public:
     split_nonce_addition_ = nexapow_split_nonce_addition_class(device);
     const auto defer_request = mom_env_flag("MOM_NEXAPOW_DEFER_Y");
     defer_y_ = defer_request.value_or(nexapow_defer_y_class(queue));
-    // MOM_NEXAPOW_OVERLAP=slices (1 to 64) takes the overlapped schedule on any device, =0 the staged kernels.
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+    // MOM_NEXAPOW_OVERLAP=slices (1 to 64) takes the overlapped schedule on HIP, =0 the staged kernels.
     unsigned long slices = 0;
     overlap_slices_ = mom_parse_env_ulong("MOM_NEXAPOW_OVERLAP", slices) && slices <= 64u
                           ? static_cast<uint32_t>(slices)
                           : nexapow_overlap_slices(queue);
+#else
+    overlap_slices_ = 0u;
+#endif
     const std::optional<bool> large_request = mom_env_flag("MOM_NEXAPOW_LARGE_TABLE");
     const bool large = large_request.value_or(!mom_is_linux_alchemist(device));
     // Below the 10 GiB class the large table is taken where it fits beside table_headroom(): by default on Linux CUDA
@@ -2167,6 +2171,7 @@ public:
     const uint8_t* device_target = target_;
     SearchResult* result = result_;
     [[maybe_unused]] const bool defer_y = defer_y_;
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
     if (overlap_slices_ != 0u) {
       // Slice i's curves run beside slice i + 1's hash; the first launch hashes only, the last one curves only.
       const uint32_t slices = overlap_slices_;
@@ -2195,7 +2200,9 @@ public:
         });
       }
       mark("overlap");
-    } else {
+    } else
+#endif
+    {
       if (split_hash) {
         // The ops object is a kernel argument, so MultiplyAddOps::one is not a compile-time constant (AdaptiveCpp
         // specializes invariant arguments only from ACPP_ADAPTIVITY_LEVEL 2, above its default).

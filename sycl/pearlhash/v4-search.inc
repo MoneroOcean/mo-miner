@@ -188,11 +188,11 @@ struct V4PanelSearchTurnsKernel;
 // latter, ptxas drops both setmaxnreg with info C7508 ("unable to determine register count at entry") and the math
 // warps spill at 168 registers. The body must also stay inlined into the entry (a called body keeps 168 registers and
 // spills). Check the SASS for USETMAXREG after compiler updates.
-#if defined(_WIN32)
+#if defined(_WIN32) && defined(__clang_major__) && __clang_major__ < 23
 // DPC++ v7.1.1 (Clang 22.1) on Windows ignores [[intel::min_work_groups_per_cu(1)]] unless
 // [[intel::max_work_group_size(1, 1, 384)]] is present on the same operator() (and ptxas rejects combining .maxntid
-// with .reqntid). Linux Clang 23 dropped intel::max_work_group_size and satisfies min_work_groups_per_cu from
-// sycl::reqd_work_group_size(384) directly.
+// with .reqntid). Clang 23 (Linux and Windows standalone release cross-compile) dropped intel::max_work_group_size
+// and satisfies min_work_groups_per_cu from sycl::reqd_work_group_size(384) directly.
 template <typename Fn> struct V4LaunchBounds {
   Fn fn;
   [[intel::max_work_group_size(1, 1, 384), intel::min_work_groups_per_cu(1), sycl::reqd_sub_group_size(32)]]
@@ -227,7 +227,7 @@ inline sycl::event panel_search_turns(sycl::queue& q, const uint8_t* const a, co
   const uint32_t step_m = ctas % blocks_m, step_n = ctas / blocks_m;
   return q.submit([&](sycl::handler& h) {
     sycl::local_accessor<uint8_t, 1> local(sycl::range<1>(kPanelLocalBytes), h);
-#if defined(_WIN32)
+#if defined(_WIN32) && defined(__clang_major__) && __clang_major__ < 23
     h.parallel_for<V4PanelSearchTurnsKernel>(
         sycl::nd_range<1>(size_t(ctas) * 384, 384),
         V4LaunchBounds{[=](sycl::nd_item<1> it) __attribute__((always_inline)) {
@@ -445,7 +445,7 @@ inline sycl::event panel_search_turns(sycl::queue& q, const uint8_t* const a, co
             bar_arrive(ready);
           }
 #endif
-#if defined(_WIN32)
+#if defined(_WIN32) && defined(__clang_major__) && __clang_major__ < 23
         }});
 #else
         });
@@ -473,7 +473,7 @@ inline sycl::event panel_search(sycl::queue& q, const uint8_t* const a, const ui
   const uint32_t blocks_m = m / kPanelRowsA, blocks = blocks_m * (n / kPanelRowsB);
   return q.submit([&](sycl::handler& h) {
     sycl::local_accessor<uint8_t, 1> local(sycl::range<1>(kPanelLocalBytes), h);
-#if defined(_WIN32)
+#if defined(_WIN32) && defined(__clang_major__) && __clang_major__ < 23
     h.parallel_for<V4PanelSearchKernel>(
         sycl::nd_range<1>(size_t(ctas) * 384, 384),
         V4LaunchBounds{[=](sycl::nd_item<1> it) __attribute__((always_inline)) {
@@ -648,7 +648,7 @@ inline sycl::event panel_search(sycl::queue& q, const uint8_t* const a, const ui
             sycl::group_barrier(it.get_sub_group()); // the table is read before the next block's fold
           }
 #endif
-#if defined(_WIN32)
+#if defined(_WIN32) && defined(__clang_major__) && __clang_major__ < 23
         }});
 #else
         });

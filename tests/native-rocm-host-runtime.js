@@ -27,7 +27,7 @@ test.describe("Native original ROCm host-runtime recipe",
         rocr: "4e4d7abeb786e903ac2a46815ae2565de331cbd4" });
       assert.deepEqual(archiveNames, { amdhip64: "libamdhip64.a", hiprtc: "libhiprtc.a", hsa: "libhsa-runtime64.a", hsakmt: "libhsakmt-staticdrm.a" });
       assert.equal(hsakmtInstallArchiveName, "libhsakmt.a");
-      assert.deepEqual(xxdPin, { path: "/usr/bin/xxd", package: "xxd", packageVersion: "2:9.1.0016-1ubuntu7.20",
+      assert.deepEqual(xxdPin, { path: "/usr/bin/xxd", package: "xxd", packageVersion: "2:9.1.0016-1ubuntu7.22",
         version: "xxd 2023-10-25 by Juergen Weigert et al." });
     });
     test("Linux SDK consumers restore original ROCm admission inputs before strict receipt readers", () => {
@@ -279,8 +279,8 @@ test.describe("Native ROCm OS archive origin evidence", () => {
   });
   test("an architecture-specific owner may be unqualified in dpkg-query", () => {
     assert.deepEqual(parsePackageOrigin("/usr/bin/xxd", "xxd: /usr/bin/xxd",
-      "xxd\tamd64\t2:9.1.0016-1ubuntu7.20\tii ", "c".repeat(64), "xxd"),
-    { path: "/usr/bin/xxd", sha256: "c".repeat(64), package: "xxd", architecture: "amd64", version: "2:9.1.0016-1ubuntu7.20", status: "ii" });
+      "xxd\tamd64\t2:9.1.0016-1ubuntu7.22\tii ", "c".repeat(64), "xxd"),
+    { path: "/usr/bin/xxd", sha256: "c".repeat(64), package: "xxd", architecture: "amd64", version: "2:9.1.0016-1ubuntu7.22", status: "ii" });
   });
   test("missing, ambiguous or mismatched package ownership is refused", () => {
     const file = "/usr/lib/libdrm.a", hash = "c".repeat(64);

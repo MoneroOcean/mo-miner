@@ -1560,9 +1560,9 @@ test.describe("Native prerequisite provenance and transport", () => {
 
     test("skips APT only for all-installed packages and exact PLY/xxd/OpenGL development pins", () => {
       const expected = { "libdrm-dev": "2.4.120-1", meson: "1.3.2-1ubuntu1",
-        "python3-ply": "3.11-6", xxd: "2:9.1.0016-1ubuntu7.20", "libegl-dev": "1.7.0-1build1",
+        "python3-ply": "3.11-6", xxd: "2:9.1.0016-1ubuntu7.22", "libegl-dev": "1.7.0-1build1",
         "libopengl-dev": "1.7.0-1build1" };
-      const pinned = { "python3-ply": "3.11-6", xxd: "2:9.1.0016-1ubuntu7.20",
+      const pinned = { "python3-ply": "3.11-6", xxd: "2:9.1.0016-1ubuntu7.22",
         "libegl-dev": "1.7.0-1build1", "libopengl-dev": "1.7.0-1build1" };
       /** @type {Array<{command:string,args:string[]}>} */ const calls = [];
       /** @type {Record<string,string>} */ let selected = expected;
@@ -1615,8 +1615,8 @@ test.describe("Native prerequisite provenance and transport", () => {
 
     test("an older package inventory cannot skip required EGL/OpenGL development packages", () => {
       const oldPackages = { "libdrm-dev": "2.4.120-1", meson: "1.3.2-1ubuntu1",
-        "python3-ply": "3.11-6", xxd: "2:9.1.0016-1ubuntu7.20" };
-      const pinned = { "python3-ply": "3.11-6", xxd: "2:9.1.0016-1ubuntu7.20",
+        "python3-ply": "3.11-6", xxd: "2:9.1.0016-1ubuntu7.22" };
+      const pinned = { "python3-ply": "3.11-6", xxd: "2:9.1.0016-1ubuntu7.22",
         "libegl-dev": "1.7.0-1build1", "libopengl-dev": "1.7.0-1build1" };
       /** @type {Array<{command:string,args:string[]}>} */ const calls = [];
       /** @param {string} stdout @returns {ReturnType<typeof spawnSync>} */

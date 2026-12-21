@@ -81,7 +81,7 @@ function adaptiveCppCompileCommands(sourceFiles, compiler, repo, output, compile
       [ ...systemFlags, ...compileFlags, ...adaptiveCppSourceFlags(file, backend, images) ];
     const generatedInputs = gpuGeneratedInputs(file, output, true, cuda && !images, path.join(output, "nvrtc-api/nvrtc.h"));
     return { command: compiler, args: [ ...flags, "-MD", "-MF", depfile, "-c", path.join(repo, file), "-o", object ],
-      source: path.join(repo, file), object, depfile, generatedInputs, timeout: 180000 };
+      source: path.join(repo, file), object, depfile, generatedInputs, timeout: 300000 };
   });
 }
 

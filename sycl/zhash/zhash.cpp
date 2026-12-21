@@ -298,24 +298,30 @@ struct LayoutPlan {
   bool wide = false, parent_bins = false;
   explicit LayoutPlan([[maybe_unused]] const std::string& device_name) {
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+    bool cached_fits = false;
     try {
       sycl::queue queue{get_dev(device_name)};
+      const auto device = queue.get_device();
+      const std::size_t local_mem = device.get_info<sycl::info::device::local_mem_size>();
+      cached_fits = local_mem >= std::max(Session<ParentBinZHashArenaLayout>::required_cache_local_bytes,
+                                          Session<ParentBinWideLaterZHashArenaLayout>::required_cache_local_bytes);
       std::string architecture;
-      if (mom_is_hip(queue.get_device()) && mom::hip_queue_architecture(queue, architecture, nullptr)) {
+      if (mom_is_hip(device) && mom::hip_queue_architecture(queue, architecture, nullptr)) {
         wide = mom::amd::prefers_zhash_13bit_later_rounds(architecture);
         parent_bins = mom::amd::prefers_zhash_parent_bin_records(architecture);
       }
     } catch (...) {
       // Optional performance information must not make an otherwise usable device fail.
     }
+    parent_bins = cached_fits && mom_env_flag("MOM_ZHASH_COMPACT").value_or(parent_bins);
 #else
     try {
       parent_bins = mom_is_bmg(get_dev(device_name));
     } catch (...) {
       parent_bins = false;
     }
-#endif
     parent_bins = mom_env_flag("MOM_ZHASH_COMPACT").value_or(parent_bins);
+#endif
   }
 };
 #endif

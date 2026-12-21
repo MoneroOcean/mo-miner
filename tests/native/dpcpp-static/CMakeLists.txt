@@ -85,10 +85,11 @@ if(MOM_DPCPP_LEVEL_ZERO_SOURCE)
   set(BUILD_L0_LOADER_TESTS OFF CACHE BOOL "" FORCE)
   set(UMF_STATIC_LEVEL_ZERO ON CACHE BOOL "" FORCE)
   add_subdirectory("${MOM_DPCPP_LEVEL_ZERO_SOURCE}" level-zero-loader)
-  # Upstream's FetchLevelZero would copy aliases into its source tree. Supply the same targets
-  # with an out-of-tree alias instead; pinned loader and experimental headers stay read-only.
-  file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/l0-include")
-  file(CREATE_LINK "${MOM_DPCPP_LEVEL_ZERO_SOURCE}/include" "${CMAKE_BINARY_DIR}/l0-include/level_zero" SYMBOLIC)
+  # Upstream's FetchLevelZero would copy aliases into its source tree. Copy the headers into
+  # the build directory instead so the pinned source stays read-only and no external symlink
+  # enters the sealed SDK archive.
+  file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/l0-include/level_zero")
+  file(COPY "${MOM_DPCPP_LEVEL_ZERO_SOURCE}/include/" DESTINATION "${CMAKE_BINARY_DIR}/l0-include/level_zero")
   set(LEVEL_ZERO_INCLUDE_DIR "${MOM_DPCPP_LEVEL_ZERO_SOURCE}/include")
   add_library(LevelZeroLoader INTERFACE)
   # Keep original constructor-only context members when consuming the full static archive.

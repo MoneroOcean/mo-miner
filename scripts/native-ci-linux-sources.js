@@ -22,7 +22,7 @@ const repo = path.resolve(__dirname, "..");
 const rocmParserSource = Object.freeze({ url: "https://files.pythonhosted.org/packages/3c/ba/d8d168a4b54cae66eaf13d1d9197ca9349c94653815e061f79e7eed86c01/CppHeaderParser-2.7.4.tar.gz",
   sha256: "382b30416d95b0a5e8502b214810dcac2a56432917e2651447d3abe253e3cc42", bytes: 54445, directory: "CppHeaderParser-2.7.4" });
 
-const rocmPythonDependencies = Object.freeze({ ply: "3.11-6", xxd: "2:9.1.0016-1ubuntu7.20" });
+const rocmPythonDependencies = Object.freeze({ ply: "3.11-6", xxd: "2:9.1.0016-1ubuntu7.22" });
 
 const rocmOpenGLDependencies = Object.freeze({ "libegl-dev": "1.7.0-1build1", "libopengl-dev": "1.7.0-1build1" });
 

@@ -37,6 +37,9 @@ constexpr unsigned default_round0_partitions = 2;
     (defined(MOM_SYCL_HAS_HIP) || defined(MOM_EQUIHASH192_7_TILED_ARENA))
 #define MOM_EQUIHASH192_7_HAS_COMPACT
 #endif
+#if defined(MOM_SYCL_HAS_HIP) || (defined(__linux__) && defined(PEARLHASH_ESIMD) && !defined(MOM_SYCL_ADAPTIVECPP))
+#define MOM_EQUIHASH192_7_HAS_QUEUED
+#endif
 
 struct Solution {
   std::array<std::uint32_t, Spec::proof_indices> indices{};
@@ -145,18 +148,12 @@ public:
       try {
         std::vector<Solution> solutions = [&] {
 #ifdef MOM_SYCL_HAS_HIP
-          if (compact_left_parent_) {
-            if (cache_partition_inputs_)
-              return wide_start_ ? run_layout<CompactWideLeftArena, true>(header)
-                                 : run_layout<CompactProdLeftArena, true>(header);
-            return wide_start_ ? run_layout<CompactWideLeftArena, false>(header)
-                               : run_layout<CompactProdLeftArena, false>(header);
-          }
-          if (cache_partition_inputs_)
-            return wide_start_ ? run_layout<CompactArena<RetryArena>, true>(header)
-                               : run_layout<CompactArena<Arena>, true>(header);
-          return wide_start_ ? run_layout<CompactArena<RetryArena>, false>(header)
-                             : run_layout<CompactArena<Arena>, false>(header);
+          // init_compact() requires cache_partition_inputs_ on HIP, so compact HIP arenas always run cached.
+          if (compact_left_parent_)
+            return wide_start_ ? run_layout<CompactWideLeftArena, true>(header)
+                               : run_layout<CompactProdLeftArena, true>(header);
+          return wide_start_ ? run_layout<CompactArena<RetryArena>, true>(header)
+                             : run_layout<CompactArena<Arena>, true>(header);
 #elif defined(MOM_EQUIHASH192_7_TILED_ARENA)
           if (tiled_) return run_layout<CompactArena<TiledHybridArena>, false>(header);
           return run_layout<CompactArena<HybridArena>, false>(header);
@@ -185,8 +182,10 @@ private:
   template <bool CacheInput>
   // Retry the same header after bounded arena overflow; explicit diagnostic layout overrides stay strict.
   std::vector<Solution> run_with_cache(const std::uint8_t (&header)[Spec::header_length]) {
+#ifndef MOM_SYCL_HAS_HIP
     if (mom_env_flag("MOM_EQUIHASH192_7_HYBRID_ARENA").value_or(false))
       return run_layout<HybridArena, CacheInput>(header);
+#endif
     if (mom_env_flag("MOM_EQUIHASH192_7_RETRY_ARENA").value_or(false))
       return run_layout<RetryArena, CacheInput>(header);
 #ifdef MOM_SYCL_HAS_HIP
@@ -215,6 +214,7 @@ private:
         }
       }
     }
+#if !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL)
     if (level_zero_) {
       try {
 #ifdef MOM_EQUIHASH192_7_TILED_ARENA
@@ -230,6 +230,7 @@ private:
         }
       }
     }
+#endif
     try {
       return run_layout<Arena, CacheInput>(header);
     } catch (const BucketArenaOverflow&) {
@@ -385,7 +386,8 @@ private:
     const auto round = [&](const auto active_bits, const auto partitions, auto in_layout, auto out_layout,
                            auto out_record_tag, const auto* in_records, const std::uint32_t* in_counts,
                            auto out_records, std::uint32_t* out_counts) {
-      constexpr unsigned Bits = decltype(active_bits)::value, Parts = decltype(partitions)::value;
+      constexpr unsigned Bits = decltype(active_bits)::value;
+      [[maybe_unused]] constexpr unsigned Parts = decltype(partitions)::value;
       using L1 = decltype(in_layout);
       using L2 = decltype(out_layout);
       using R1 = std::remove_const_t<std::remove_reference_t<decltype(in_records[0])>>;
@@ -399,9 +401,11 @@ private:
         return mom_equihash::submit_collision_round_bucketed_partitioned<
             Spec, Bits, L1, L2, R1, R2, cuda_range_partitions<ActiveArena, Wide>(Bits >= 6 ? 1 : 4), false, false,
             true>(queue_, in_records, in_counts, out_records, out_counts, overflow_);
+#if !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL)
       if (level_zero_)
         return mom_equihash::submit_collision_round_bucketed_partitioned<Spec, Bits, L1, L2, R1, R2, Parts>(
             queue_, in_records, in_counts, out_records, out_counts, overflow_);
+#endif
       return mom_equihash::submit_collision_round_bucketed<Spec, Bits, L1, L2, R1, R2>(
           queue_, in_records, in_counts, out_records, out_counts, overflow_);
 #endif
@@ -486,6 +490,7 @@ private:
                                                                         typename ActiveArena::Round4Record, false>(
             queue_, round3_heads_, round3_tails_, counts_[3], round4, counts_[4], overflow_);
       else
+#if !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL)
         stages[4] =
             level_zero_
                 ? mom_equihash::submit_split_collision_round_bucketed_partitioned<
@@ -496,6 +501,12 @@ private:
                                                                       typename ActiveArena::Round3Record,
                                                                       typename ActiveArena::Round4Record>(
                       queue_, round3_heads_, round3_tails_, counts_[3], round4, counts_[4], overflow_);
+#else
+        stages[4] = mom_equihash::submit_split_collision_round_bucketed<Spec, ActiveRound3, ActiveRound4,
+                                                                        typename ActiveArena::Round3Record,
+                                                                        typename ActiveArena::Round4Record>(
+            queue_, round3_heads_, round3_tails_, counts_[3], round4, counts_[4], overflow_);
+#endif
     }
 #endif
     stages[5] = round(std::integral_constant<unsigned, 4>{}, std::integral_constant<unsigned, late_parts>{},
@@ -776,6 +787,9 @@ public:
   };
 
   bool queue_ready() {
+#ifndef MOM_EQUIHASH192_7_HAS_QUEUED
+    return false;
+#else
 #ifdef MOM_EQUIHASH192_7_HAS_COMPACT
 #ifdef MOM_SYCL_HAS_HIP
     if (compact_ && mom_env_flag("MOM_EQUIHASH192_7_COMPACT_COMPARE").value_or(false)) return false;
@@ -783,7 +797,13 @@ public:
     if (compact_) return false;
 #endif
 #endif
-    if (!(mom_is_hip(queue_.get_device()) || (level_zero_ && mom_is_linux_alchemist(queue_.get_device()))) ||
+    if (!(
+#ifdef MOM_SYCL_HAS_HIP
+            (mom_is_hip(queue_.get_device()) && cache_partition_inputs_)
+#else
+            mom_is_hip(queue_.get_device())
+#endif
+            || (level_zero_ && mom_is_linux_alchemist(queue_.get_device()))) ||
         mom_env_flag("MOM_EQUIHASH192_7_PROFILE").value_or(false) ||
         mom_env_flag("MOM_EQUIHASH192_7_HYBRID_ARENA").value_or(false) ||
         mom_env_flag("MOM_EQUIHASH192_7_RETRY_ARENA").value_or(false))
@@ -797,33 +817,30 @@ public:
       slot.input = UsmPtr<std::uint64_t>(sycl::malloc_host<std::uint64_t>(10, queue_), queue_);
       return slot.packet && slot.input;
     });
+#endif
   }
 
   int queued_slot(const std::uint8_t* const header) const { return slots_.find(header); }
   bool slot_busy(const int slot) const { return slots_.busy(slot); }
 
   void queue_solve(const int slot, const std::uint8_t (&header)[Spec::header_length]) {
+#ifndef MOM_EQUIHASH192_7_HAS_QUEUED
+    (void)slot;
+    (void)header;
+    throw std::logic_error("Equihash(192,7) queued solves unavailable on this profile");
+#else
     QueuedSolve& queued = slots_.slots[slot];
     std::memcpy(queued.header, header, Spec::header_length);
     std::array<sycl::event, 9> stages;
 #ifdef MOM_SYCL_HAS_HIP
     if (compact_) {
       if (compact_left_parent_) {
-        if (wide_start_) {
-          if (cache_partition_inputs_) submit_solve<CompactWideLeftArena, true>(header, queued.input.get(), stages);
-          else submit_solve<CompactWideLeftArena, false>(header, queued.input.get(), stages);
-        } else if (cache_partition_inputs_) {
-          submit_solve<CompactProdLeftArena, true>(header, queued.input.get(), stages);
-        } else {
-          submit_solve<CompactProdLeftArena, false>(header, queued.input.get(), stages);
-        }
+        if (wide_start_) submit_solve<CompactWideLeftArena, true>(header, queued.input.get(), stages);
+        else submit_solve<CompactProdLeftArena, true>(header, queued.input.get(), stages);
       } else if (wide_start_) {
-        if (cache_partition_inputs_) submit_solve<CompactArena<RetryArena>, true>(header, queued.input.get(), stages);
-        else submit_solve<CompactArena<RetryArena>, false>(header, queued.input.get(), stages);
-      } else if (cache_partition_inputs_) {
-        submit_solve<CompactArena<Arena>, true>(header, queued.input.get(), stages);
+        submit_solve<CompactArena<RetryArena>, true>(header, queued.input.get(), stages);
       } else {
-        submit_solve<CompactArena<Arena>, false>(header, queued.input.get(), stages);
+        submit_solve<CompactArena<Arena>, true>(header, queued.input.get(), stages);
       }
       Packet* packet = queued.packet.get();
       queue_.memcpy(packet->status, overflow_, sizeof(packet->status));
@@ -833,18 +850,17 @@ public:
       queued.busy = true;
       return;
     }
-    if (wide_start_) {
-      if (cache_partition_inputs_) submit_solve<WideQueuedArena, true>(header, queued.input.get(), stages);
-      else submit_solve<WideQueuedArena, false>(header, queued.input.get(), stages);
-    } else if (cache_partition_inputs_) submit_solve<QueuedArena, true>(header, queued.input.get(), stages);
-    else
+    if (wide_start_) submit_solve<WideQueuedArena, true>(header, queued.input.get(), stages);
+    else submit_solve<QueuedArena, true>(header, queued.input.get(), stages);
+#else
+    submit_solve<QueuedArena, false>(header, queued.input.get(), stages);
 #endif
-      submit_solve<QueuedArena, false>(header, queued.input.get(), stages);
     Packet* packet = queued.packet.get();
     queue_.memcpy(packet->status, overflow_, sizeof(packet->status));
     queue_.memcpy(packet->valid, valid_, sizeof(packet->valid));
     queued.done = queue_.memcpy(packet->leaves, leaves_, sizeof(packet->leaves));
     queued.busy = true;
+#endif
   }
 
   // Wait for a slot's packet (the next solve keeps the card busy meanwhile) and verify its proofs.
@@ -1117,7 +1133,7 @@ private:
     const std::uint64_t memory = device.get_info<sycl::info::device::global_mem_size>();
     if (memory < required_bytes(arena_slots_) + compact_refs_bytes) return;
 #ifdef MOM_SYCL_HAS_HIP
-    if (!compact_target_) return;
+    if (!compact_target_ || !cache_partition_inputs_) return;
     if (reinterpret_cast<std::uintptr_t>(round3_.get()) % alignof(typename CompactArena<Arena>::Round3Record) != 0)
       return;
     const std::size_t resolver_need = wide_start_ ? compact_resolver_local_bytes<CompactArena<RetryArena>>()

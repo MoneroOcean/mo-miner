@@ -29,7 +29,7 @@ const recipeFiles = Object.freeze([ "scripts/build-native-rocm-host-runtime.js",
 const configKeys = [ "comgrReceipt", "dependencies", "hostCompilers", "libdrm", "pkgConfigDir", "sources", "tools", "version" ];
 const sourceKeys = [ "clr", "hip", "rocr" ], toolKeys = [ "ar", "cmake", "dpkgQuery", "git", "llvmObjcopy", "ninja", "perl", "pkgConfig", "python3", "ranlib", "tar", "xxd" ];
 const dependencyKeys = [ "drm", "drmAmdgpu", "elf", "numa" ];
-const xxdPin = Object.freeze({ path: "/usr/bin/xxd", package: "xxd", packageVersion: "2:9.1.0016-1ubuntu7.20",
+const xxdPin = Object.freeze({ path: "/usr/bin/xxd", package: "xxd", packageVersion: "2:9.1.0016-1ubuntu7.22",
   version: "xxd 2023-10-25 by Juergen Weigert et al." });
 const hipPchScript = "hipamd/src/hip_embed_pch.sh";
 const hipPchScriptSha256 = "da0c5b74d9ad2eae4a8ca1fd4e454c69bee2dab6691940d798cb45d2deba52fa";

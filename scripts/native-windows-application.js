@@ -187,8 +187,8 @@ function windowsApplicationInputs(value, root) {
     if (expected !== undefined && (!/^[0-9a-f]{64}$/.test(expected) || hash !== expected)) { throw new Error("Windows application component hash differs: " + file); }
     files[file] = hash;
   };
-  /** @param {string} file */ const admitJson = file => {
-    const { value, sha256 } = readBuildJsonSnapshot(file);
+  /** @param {string} file @param {number} [maximum] */ const admitJson = (file, maximum) => {
+    const { value, sha256 } = readBuildJsonSnapshot(file, maximum);
     files[file] = sha256;
     return value;
   };
@@ -205,7 +205,7 @@ function windowsApplicationInputs(value, root) {
   for (const file of app.gpuReceipts) {
     const receiptSha256 = gpuHandoffMode ? fileHash(file) : "", matchingPins = gpuHandoffMode ? gpuHandoffPins.filter(pin => pin.receiptSha256 === receiptSha256) : [],
       pin = matchingPins[0], handoff = pin ? windowsGpuHandoffInputs(file, pin) : null,
-      graph = handoff?.graph || (gpuHandoffMode ? null : admitJson(file));
+      graph = handoff?.graph || (gpuHandoffMode ? null : admitJson(file, 16 << 20));
     checkBuild(!gpuHandoffMode || handoff, "Windows application GPU receipt has no matching pinned handoff");
     if (gpuHandoffMode && matchingPins.length !== 1) { throw new Error("Windows application GPU receipt does not have exactly one handoff pin"); }
     for (const [ member, hash ] of Object.entries(handoff?.files || {})) {
@@ -218,7 +218,7 @@ function windowsApplicationInputs(value, root) {
       throw new Error("Invalid or duplicate Windows application GPU factory");
     }
     verifySourceInputs(graph.sourceState, current, "Windows application GPU");
-    const isolated = admitJson(graph.isolation);
+    const isolated = admitJson(graph.isolation, 16 << 20);
     if (isolated.prefix !== "mom_" + graph.profile.replaceAll("-", "_") + "_gpu_" ||
         JSON.stringify(isolated.entryPoints) !== JSON.stringify([ graph.factory ]) || JSON.stringify(isolated.outputs) !== JSON.stringify(graph.objects) ||
         [ "nonDirectivePayloadsPreserved", "nonDirectiveMetadataPreserved", "comdatSelectionPreserved", "associativeXdataPreserved", "linkerDirectiveReferencesPreserved", "externalUndefinedImportsPreserved", "privateUndefinedReferencesRenamed" ]

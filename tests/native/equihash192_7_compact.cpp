@@ -97,7 +97,7 @@ void exact_l1() {
   const std::pair<std::uint32_t, std::uint32_t> wide_pairs[] = {
       {0u, 1u}, {1023u, 1024u}, {4095u, 4096u}, {4614u, 4615u},
   };
-  for (const auto [left, right] : wide_pairs) {
+  for (const auto& [left, right] : wide_pairs) {
     std::uint32_t fields[7]{(8191u << 11) | 0x5a5u, 0x112233u, 0x445566u, 0x778899u, 0xaabbccu, 0xddeeffu, 0x010203u};
     WideL1 rec{};
     mom_equihash::store_bucket_collision(rec, fields, 8191u, left, right);

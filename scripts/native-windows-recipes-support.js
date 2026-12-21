@@ -94,7 +94,7 @@ function copyWindowsControllerIntelRuntime(compilerFile, outputRoot, ledger) {
 function readJson(file, maximum, label) {
   const stat = regular(file, label);
   if (stat.size > maximum) { throw new Error(label + " exceeds its size bound"); }
-  return readBuildJson(file);
+  return readBuildJson(file, maximum);
 }
 
 /** @param {unknown} name @returns {name is string} */

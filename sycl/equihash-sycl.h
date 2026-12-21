@@ -1346,7 +1346,9 @@ inline sycl::event submit_sum_bucket_counts(sycl::queue& queue, const std::uint3
   });
 }
 
-template <typename Spec, typename Round2, typename Round3, typename Round4> class RecoverRootLeavesKernel;
+template <typename Spec, typename InitialLayout, typename LaterLayout, typename Round1, typename Round2,
+          typename Round3, typename Round4>
+class RecoverRootLeavesKernel;
 // Expand one provenance layer: replace each of `count` record slots by its two parent references,
 // doubling `count`. A slot outside the arena rejects the candidate before it is dereferenced.
 template <typename Layout, typename Record>
@@ -1765,7 +1767,8 @@ submit_recover_root_leaves(sycl::queue& queue, const SplitRecordHead* level0_hea
                            const std::uint32_t* candidate_count, std::uint32_t* leaves, std::uint8_t* valid,
                            const std::uint32_t candidate_begin, const std::uint32_t candidate_size,
                            const std::uint32_t* resolved = nullptr, std::uint32_t* const round1_refs = nullptr) {
-  return queue.parallel_for<RecoverRootLeavesKernel<Spec, Round2, Round3, Round4>>(
+  return queue.parallel_for<
+      RecoverRootLeavesKernel<Spec, InitialLayout, LaterLayout, Round1, Round2, Round3, Round4>>(
       sycl::range<1>(candidate_size), [=](sycl::id<1> id) MOM_SYCL_KERNEL_ARGS_RESTRICT {
     const unsigned candidate = candidate_begin + static_cast<unsigned>(id[0]);
     if (candidate >= candidate_count[0]) {
