@@ -11,10 +11,10 @@ const { fileHash, hasExactBuildFields, isRecord, isSha256, readCanonicalBuildJso
   verifyFileSnapshot, writeJsonExclusive } = require("../build-source-inputs");
 const { appendWorkflowOutputs, applicationBuildName, writeApplicationBuildEvidence, ciSuffix, ciBuildJobs,
   runNativeCiCli } = require("../native-ci-job");
+const { gpuProfilesSorted: profiles } = require("../native-gpu-profiles");
 const { ciDeadline, boundedStepMs } = require("./job");
 
 const repo = path.resolve(__dirname, "../.."), intelRoot = "/opt/intel/oneapi/compiler/2026.2",
-  profiles = [ "acpp-cuda", "acpp-hip", "dpcpp", "dpcpp-opencl", "oneapi" ],
   incomingGpuPinKeys = [ "bundleSha256", "configSha256", "handoffSha256", "profile", "receiptSha256" ],
   sealedGpuPinKeys = [ "configSha256", "handoffSha256", "profile", "receiptSha256" ],
   restoreReserve = 4n * 1024n ** 3n, GiB = 1024 ** 3, MiB = 1024 ** 2;

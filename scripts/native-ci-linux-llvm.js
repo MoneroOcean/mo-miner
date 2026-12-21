@@ -4,6 +4,7 @@
 const fs = require("node:fs"), path = require("node:path");
 const { appendWorkflowOutputs, removeTree, runNode } = require("./native-ci-job");
 const { ciDeadline, boundedStepMs } = require("./ci/job");
+const { linuxLlvmRecipe, linuxLlvmTools, verifyLinuxLlvmAdmission } = require("./build-native-llvm-sdk");
 const { fileHash } = require("./build-source-inputs");
 const { listState, packState, tarExpandedBytes, temp } = require("./native-ci-tar");
 const { provisionOneApi, restoreSources } = require("./native-ci-linux-sources");
@@ -75,36 +76,21 @@ function buildLinuxLlvmSdkHandoff(paths) {
   return { ...values, bytes: packed.bytes, bundle };
 }
 
-/** Build tools of the Linux LLVM SDK; their hashes are part of its admission and of its cache key. */
-const linuxLlvmTools = Object.freeze({ cmake: "/usr/bin/cmake", ninja: "/usr/bin/ninja", cc: "/opt/intel/oneapi/compiler/2026.2/bin/icx",
-  cxx: "/opt/intel/oneapi/compiler/2026.2/bin/icpx" });
-
-/** Keep the public Linux LLVM configure command on the validated run envelope.
- * @param {Pick<ReturnType<typeof import("./native-ci-linux-sources").ciPaths>, "source" | "output" | "env">} paths */
-function linuxLlvmConfigureCommand(paths) {
-  return { script: "scripts/build-native-llvm-sdk.js", args: [ "configure", path.join(paths.source, "llvm-project-21.1.8.src.tar.xz"),
-    paths.output, linuxLlvmTools.cmake, linuxLlvmTools.ninja, linuxLlvmTools.cc, linuxLlvmTools.cxx, paths.env["MOM_BUILD_JOBS"] || "" ]};
-}
-
 /** Cold-build the Linux LLVM SDK in one job: one source restore and oneAPI provisioning, then the
  * maintained configure, build-phase, install and audit order without intermediate state transfers.
  * Each child keeps its existing cap and is also bounded by the job deadline.
  * @param {ReturnType<typeof import("./native-ci-linux-sources").ciPaths>} paths */
 function buildLinuxLlvmCi(paths) {
-  const builder = "scripts/build-native-llvm-sdk.js", env = paths.env,
-    phases = [ "llvm-foundation", "llvm-core-analysis", "llvm-core-optimization", "llvm-core-codegen", "llvm-x86", "llvm-nvptx",
-      "llvm-amdgpu", "clang-base", "clang-sema", "clang-frontend", "lld", "tools" ],
-    deadlineMs = ciDeadline(env) * 1000,
-    childMs = (/** @type {number} */ capMs) => boundedStepMs(deadlineMs, capMs, 0, "Linux LLVM SDK job deadline leaves no time for the next child");
+  const env = paths.env, deadlineMs = ciDeadline(env) * 1000;
   restoreSources(paths);
   provisionOneApi(paths);
   if (!reuseCachedLinuxLlvm(paths)) {
     fs.mkdirSync(paths.sdkRoot, { mode: 0o700 });
-    const command = linuxLlvmConfigureCommand(paths);
-    runNode(command.script, command.args, env, childMs(50 * 60 * 1000));
-    for (const phase of phases) { runNode(builder, [ "build", paths.output, phase ], env, childMs(50 * 60 * 1000)); }
-    runNode(builder, [ "install", paths.output ], env, childMs(50 * 60 * 1000));
-    runNode(builder, [ "audit", paths.output ], env, childMs(15 * 60 * 1000));
+    const recipe = linuxLlvmRecipe(paths.source, paths.output, linuxLlvmTools, env["MOM_BUILD_JOBS"] || "");
+    for (const step of [ recipe.configure, ...recipe.build, recipe.install, recipe.audit ]) {
+      runNode(step.script, step.args, env,
+        boundedStepMs(deadlineMs, step.timeout, 0, "Linux LLVM SDK job deadline leaves no time for the next child"));
+    }
   }
   packState(path.join(paths.runnerTemp, "native-linux-llvm21-sdk-" + paths.suffix + ".tar"), temp, [ paths.sourceName, paths.sdkName ]);
 }
@@ -115,7 +101,7 @@ function buildLinuxLlvmCi(paths) {
 function reuseCachedLinuxLlvm(paths) {
   if (!fs.existsSync(paths.sdkRoot)) { return false; }
   try {
-    require("./build-native-llvm-sdk").verifyLinuxLlvmAdmission(paths.output);
+    verifyLinuxLlvmAdmission(paths.output);
     console.log("[native-ci] Reusing the cached Linux LLVM SDK after full admission");
     return true;
   } catch (error) {
@@ -126,4 +112,4 @@ function reuseCachedLinuxLlvm(paths) {
 }
 
 module.exports = { admitLinuxLlvmOutput, buildLinuxLlvmCi, buildLinuxLlvmSdkHandoff, buildLinuxLlvmToolsCi,
-  linuxLlvmConfigureCommand, linuxLlvmTools, reuseCachedLinuxLlvm };
+  reuseCachedLinuxLlvm };

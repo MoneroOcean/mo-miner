@@ -14,7 +14,7 @@ const local = require("./build-local-native-sdk"), hostSdkBuilder = require("./b
 const { hasExactBuildFields, requireBuildFields, verifyBuildDirectoryEntries, canonicalBuildFile, fileHash, readBuildJson } = require("./build-source-inputs");
 
 const repo = path.resolve(__dirname, ".."),
-  profiles = [ "oneapi", "dpcpp", "dpcpp-opencl", "acpp-cuda", "acpp-hip" ],
+  { gpuProfileBuildOrder: profiles } = require("./native-gpu-profiles"),
   localId = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
 /** @param {unknown} value @returns {value is Record<string, any>} */

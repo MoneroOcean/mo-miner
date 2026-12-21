@@ -5,7 +5,8 @@
 // installed prefix and receipt chain without dereferencing those historical absolute paths.
 const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto"),
   { isDeepStrictEqual } = require("node:util");
-const { hasExactBuildFields, buildPathsOverlap, containsBuildPath, sourceInputs, verifySourceInputs } = require("./build-source-inputs");
+const { stableBuildHash, relativeMember, hasControlChar: hasControl, hasExactBuildFields, buildPathsOverlap,
+  containsBuildPath, sourceInputs, verifySourceInputs } = require("./build-source-inputs");
 const { archiveName, archiveSha256 } = require("./native-llvm-sdk");
 const llvmBuilder = require("./build-native-llvm-sdk");
 const { availableDiskBytes, canonicalDirectory } = require("./native-ci-tar");
@@ -18,14 +19,8 @@ const repo = path.resolve(__dirname, ".."), format = "mom-linux-llvm-sdk-handoff
   maxReceiptBytes = 8 << 20, maxManifestBytes = 16 << 20, reserveBytes = 2 * 1024 ** 3;
 /** @typedef {{dev:bigint,ino:bigint,nlink:bigint,size:bigint,mtimeNs:bigint,ctimeNs:bigint,mode:bigint}} FsIdentity */
 
-/** @param {string} value */
-function hasControl(value) { return [ ...value ].some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127); }
-
 /** @param {unknown} name @returns {name is string} */
-function safeRelative(name) {
-  return typeof name === "string" && name.length > 0 && name.length <= 2048 && !name.startsWith("/") && !name.includes("\\") &&
-    !hasControl(name) && name.split("/").every(part => part && part !== "." && part !== "..");
-}
+function safeRelative(name) { return relativeMember(name, 2048) && !hasControl(name); }
 
 /** @param {string} file @param {number} maximum @param {string} label */
 function stableRegular(file, maximum, label) {
@@ -34,24 +29,9 @@ function stableRegular(file, maximum, label) {
       (mode & 0o7022) !== 0 || fs.realpathSync(file) !== file) {
     throw new Error(label + " must be a bounded canonical singly-linked regular file");
   }
-  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOFOLLOW || 0));
-  try {
-    const before = fs.fstatSync(fd, { bigint: true });
-    if (!sameStat(beforePath, before)) { throw new Error(label + " changed before hashing"); }
-    const hash = createHash("sha256"), buffer = Buffer.allocUnsafe(64 << 10);
-    let bytes = 0n;
-    while (bytes <= before.size) {
-      const remaining = before.size - bytes + 1n,
-        count = fs.readSync(fd, buffer, 0, Number(remaining < BigInt(buffer.length) ? remaining : BigInt(buffer.length)), null);
-      if (!count) { break; }
-      bytes += BigInt(count); hash.update(buffer.subarray(0, count));
-    }
-    const after = fs.fstatSync(fd, { bigint: true }), afterPath = fs.lstatSync(file, { bigint: true });
-    if (bytes !== before.size || !sameStat(before, after) || !sameStat(before, afterPath) || fs.realpathSync(file) !== file) {
-      throw new Error(label + " changed while hashing");
-    }
-    return { bytes: Number(before.size), sha256: hash.digest("hex"), mode, identity: identityOf(before) };
-  } finally { fs.closeSync(fd); }
+  const sha256 = stableBuildHash(file, beforePath, label + " changed while hashing", { label });
+  if (fs.realpathSync(file) !== file) { throw new Error(label + " changed while hashing"); }
+  return { bytes: Number(beforePath.size), sha256, mode, identity: identityOf(beforePath) };
 }
 
 /** @param {string} file @param {number} maximum @param {string} label */
@@ -102,13 +82,6 @@ function sameRegular(file, identity, label) {
   if (!stat.isFile() || stat.isSymbolicLink() || !sameIdentity(stat, identity) || fs.realpathSync(file) !== file) {
     throw new Error(label + " changed during handoff production");
   }
-}
-
-/** @param {import("node:fs").BigIntStats} left @param {import("node:fs").BigIntStats} right */
-function sameStat(left, right) {
-  return left.isFile() && right.isFile() && left.dev === right.dev && left.ino === right.ino &&
-    left.nlink === right.nlink && left.size === right.size && left.mtimeNs === right.mtimeNs &&
-    left.ctimeNs === right.ctimeNs && left.mode === right.mode;
 }
 
 /** @param {import("node:fs").BigIntStats} stat @returns {FsIdentity} */

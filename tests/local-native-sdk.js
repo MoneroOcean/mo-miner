@@ -10,8 +10,8 @@ const { buildLocalNativeSdk, buildLocalNativeSupportSdk, buildLocalCompilerInput
   require("../scripts/build-local-native-sdk");
 const { archiveName } = require("../scripts/native-llvm-sdk");
 const { sdkComponents } = require("../scripts/prepare-native-sdk-sources");
-const ciSupport = require("../scripts/native-ci-linux-support");
 
+const linuxX64 = process.platform === "linux" && process.arch === "x64";
 const repo = fs.realpathSync(path.resolve(__dirname, "..")), node = process.execPath, gib = 1024 ** 3;
 
 /** @param {import("node:test").TestContext} t */
@@ -28,26 +28,31 @@ function fixture(t) {
   return { root, workspace, compilerSources, buildInputs, llvmOutput: path.join(workspace, "llvm21") };
 }
 
+const expectedPhases = [ "llvm-foundation", "llvm-core-analysis", "llvm-core-optimization", "llvm-core-codegen",
+  "llvm-x86", "llvm-nvptx",
+  "llvm-amdgpu", "clang-base", "clang-sema", "clang-frontend", "lld", "tools" ];
+
 /** @param {string} output */
 function configuredReceipt(output) {
-  return { version: 1, role: "linux-llvm21-source-sdk", stage: "configured", plan: { output, prefix: path.join(output, "sdk"), phases: [
-    { name: "llvm-foundation", targets: [ "Support" ], artifacts: [ path.join(output, "build", "libSupport.a") ]},
-    { name: "tools", targets: [ "clang" ], artifacts: [ path.join(output, "build", "bin", "clang") ]}
-  ]}};
+  return { version: 1, role: "linux-llvm21-source-sdk", stage: "configured", plan: { output,
+    prefix: path.join(output, "sdk"),
+    phases: expectedPhases.map(name => ({ name, targets: [ "Support" ], artifacts: [ path.join(output, "build",
+      "libSupport.a") ]})) }};
 }
 
 /** @param {string} file @param {unknown} value */
 function writeJson(file, value) { fs.writeFileSync(file, JSON.stringify(value) + "\n"); }
 
-/** @param {{git: string, systemdRun: string, cmake: string, ninja: string, cc: string, cxx: string}} tools
+/** @param {ReturnType<typeof fakeTools>} tools
  * @param {{failLabel?: string,afterRun?:(label:string,child:string[])=>void}} [options] */
 function mockRun(tools, options = {}) {
-  /** @type {{command: string, args: string[], label: string}[]} */ const calls = [];
+  /** @type {{command: string, args: string[], label: string, child:string[]}[]} */ const calls = [];
   /** @param {string} command @param {string[]} args @param {{label: string, env: NodeJS.ProcessEnv, cwd: string}} settings
    * @returns {import("node:child_process").SpawnSyncReturns<import("node:buffer").NonSharedBuffer>} */
   function run(command, args, settings) {
     const label = settings.label, child = args.includes("--") ? args.slice(args.indexOf("--") + 1) : args;
-    calls.push({ command, args, label });
+    calls.push({ command, args, label, child });
+    assert.equal(settings.env["MOM_AOT_BUILD_ONLY"], "1");
     assert.equal(command, tools.systemdRun);
     assert.ok(args.includes("--scope")); assert.ok(args.includes("--quiet")); assert.ok(args.includes("--property=MemoryMax=" + localMemoryMax(settings.env)));
     assert.ok(args.includes("--property=MemorySwapMax=0")); assert.ok(!args.includes("--wait")); assert.equal(child[0], node);
@@ -66,6 +71,29 @@ function mockRun(tools, options = {}) {
       fs.writeFileSync(path.join(child[3] || "", "install.json"), "public install command fixture\n");
     } else if (label === "LLVM 21 audit") {
       fs.writeFileSync(path.join(child[3] || "", "result.json"), "public admission command fixture\n");
+    }
+    const mkdir = (/** @type {string | undefined} */ output) => {
+      if (output) {
+        fs.mkdirSync(output,
+          { recursive: true });
+      }
+    };
+    if (label === "pinned Linux source preparation and re-admission") {
+      const output = supportPaths(child[3] || "").linuxSources; mkdir(output);
+      if (!fs.existsSync(path.join(output, "sources.json"))) {
+        writeJson(path.join(output, "sources.json"),
+          { version: 2, target: "linux", status: "PASS", prepared: {}});
+      }
+    } else if ([ "pinned Hermes source fetch", "static I/O SDK producer" ].includes(label)) {
+      mkdir(child[4]);
+    } else if ([ "pinned I/O source archive fetch", "pinned zstd source archive fetch", "static Hermes SDK producer",
+      "static OpenSSL SDK producer", "static zstd SDK producer", "static OpenMP SDK producer" ].includes(label)) {
+      mkdir(child[3]);
+    }
+    if (label === "Linux JIT resource tree producer") {
+      assert.equal(child[2], "--local-jit-resources"); assert.equal(child[3], "build");
+      const workspace = child[4] || "";
+      fs.mkdirSync(path.join(workspace, "linux-jit-resources"), { recursive: true });
     }
     options.afterRun?.(label, child);
     const empty = /** @type {import("node:buffer").NonSharedBuffer} */ (Buffer.alloc(0));
@@ -90,54 +118,6 @@ function fakeSupportTools(root, baseTools = fakeTools(root)) {
     openssl: { ar: tool("ar"), cc: base.cc, make: tool("make"), perl: tool("perl"), ranlib: tool("ranlib"), tar: tool("tar") },
     zstd: { ar: tool("ar"), cc: base.cc, make: tool("make"), mkdir: tool("mkdir"), tar: tool("tar") },
     openmp: { cc: base.cc, cmake: base.cmake, cxx: base.cxx, ninja: base.ninja, readelf: tool("readelf"), tar: tool("tar") }};
-}
-
-/** @param {ReturnType<typeof fakeTools>} tools @param {{failLabel?: string}} [options] */
-function mockSupportRun(tools, options = {}) {
-  /** @type {{label: string, child: string[]}[]} */ const calls = [];
-  /** @param {string} command @param {string[]} args @param {{label: string, env: NodeJS.ProcessEnv, cwd: string}} settings
-   * @returns {import("node:child_process").SpawnSyncReturns<import("node:buffer").NonSharedBuffer>} */
-  function run(command, args, settings) {
-    const split = args.indexOf("--"), child = split < 0 ? args : args.slice(split + 1);
-    calls.push({ label: settings.label, child });
-    assert.equal(command, tools.systemdRun); assert.ok(args.includes("--scope")); assert.ok(args.includes("--quiet"));
-    assert.ok(args.includes("--property=MemoryMax=" + localMemoryMax(settings.env))); assert.ok(args.includes("--property=MemorySwapMax=0"));
-    assert.ok(!args.includes("--wait")); assert.equal(child[0], node); assert.equal(settings.env["MOM_AOT_BUILD_ONLY"], "1");
-    if (settings.label === options.failLabel) { throw new Error(settings.label + " fixture failure"); }
-    const mkdir = (/** @type {string | undefined} */ output) => { if (output) { fs.mkdirSync(output, { recursive: true }); } };
-    if (settings.label === "pinned Linux source preparation and re-admission") {
-      const output = supportPaths(child[3] || "").linuxSources; mkdir(output);
-      if (!fs.existsSync(path.join(output, "sources.json"))) { writeJson(path.join(output, "sources.json"), { version: 2, target: "linux", status: "PASS", prepared: {}}); }
-    } else if (settings.label === "pinned Hermes source fetch") { mkdir(child[4]); } else if (settings.label === "pinned I/O source archive fetch" ||
-        settings.label === "pinned zstd source archive fetch") { mkdir(child[3]); } else if (settings.label === "static Hermes SDK producer") { mkdir(child[3]); } else if (
-      settings.label === "static I/O SDK producer") { mkdir(child[4]); } else if ([ "static OpenSSL SDK producer", "static zstd SDK producer", "static OpenMP SDK producer" ].includes(settings.label)) { mkdir(child[3]); }
-    const empty = /** @type {import("node:buffer").NonSharedBuffer} */ (Buffer.alloc(0));
-    return { pid: 1, output: [ empty, empty, empty ], stdout: empty, stderr: empty, status: 0, signal: null };
-  }
-  return { run, calls };
-}
-
-/** @param {ReturnType<typeof fakeTools>} tools @param {{failLabel?:string}} [options] */
-function mockJitRun(tools, options = {}) {
-  /** @type {{label:string,child:string[]}[]} */ const calls = [];
-  /** @param {string} command @param {string[]} args @param {{label:string,env:NodeJS.ProcessEnv,cwd:string}} settings
-   * @returns {import("node:child_process").SpawnSyncReturns<import("node:buffer").NonSharedBuffer>} */
-  function run(command, args, settings) {
-    const split = args.indexOf("--"), child = split < 0 ? args : args.slice(split + 1);
-    calls.push({ label: settings.label, child });
-    assert.equal(command, tools.systemdRun); assert.ok(args.includes("--scope")); assert.ok(args.includes("--quiet"));
-    assert.ok(args.includes("--property=MemoryMax=" + localMemoryMax(settings.env))); assert.ok(args.includes("--property=MemorySwapMax=0"));
-    assert.ok(!args.includes("--wait")); assert.equal(child[0], node); assert.equal(settings.env["MOM_AOT_BUILD_ONLY"], "1");
-    if (settings.label === options.failLabel) { throw new Error(settings.label + " fixture failure"); }
-    if (settings.label === "Linux JIT resource tree producer") {
-      assert.equal(child[2], "--local-jit-resources"); assert.equal(child[3], "build");
-      const workspace = child[4] || "";
-      fs.mkdirSync(path.join(workspace, "linux-jit-resources"), { recursive: true });
-    }
-    const empty = /** @type {import("node:buffer").NonSharedBuffer} */ (Buffer.alloc(0));
-    return { pid: 1, output: [ empty, empty, empty ], stdout: empty, stderr: empty, status: 0, signal: null };
-  }
-  return { run, calls };
 }
 
 /** @param {ReturnType<typeof fakeTools>} tools */
@@ -185,6 +165,15 @@ test("MOM_BUILD_JOBS selects local parallelism and sizes the aggregate memory sc
   }
 });
 
+test("workspace markers must be singly linked and match the exact checkout size", t => {
+  const { workspace } = fixture(t), file = path.join(workspace, ".mom-native-sdk-workspace.json");
+  fs.linkSync(file, file + ".link");
+  assert.throws(() => admitWorkspace(workspace, repo), /unmarked/);
+  fs.unlinkSync(file + ".link");
+  fs.truncateSync(file, 8 * 1024 ** 2 + 1);
+  assert.throws(() => admitWorkspace(workspace, repo), /unmarked/);
+});
+
 test("shares stable --workspace parsing across explicit follow-up commands", () => {
   assert.equal(workspaceOption([ "--workspace", "/cache/native-sdk" ], "support"), "/cache/native-sdk");
   assert.equal(workspaceOption([ "--workspace", "/old", "--workspace", "/new" ], "gnu-headers"), "/new");
@@ -192,7 +181,7 @@ test("shares stable --workspace parsing across explicit follow-up commands", () 
   assert.throws(() => workspaceOption([ "--jobs", "2" ], "jit-resources"), /Unknown or incomplete jit-resources option: --jobs/);
 });
 
-test.describe("local Linux source/LLVM bootstrap slice", { skip: process.platform !== "linux" || process.arch !== "x64" }, () => {
+test.describe("local Linux source/LLVM bootstrap slice", { skip: !linuxX64 }, () => {
   test("full release children retain the proven aggregate scope instead of creating sibling units", () => {
     const order = /** @type {string[]} */ ([]), env = { MOM_LOCAL_NATIVE_SCOPE: "1" };
     const run = /** @type {typeof import('../scripts/build-local-native-sdk').runCommand} */ ((command, args, settings) => {
@@ -225,8 +214,11 @@ test.describe("local Linux source/LLVM bootstrap slice", { skip: process.platfor
   test("parses the public configured receipt phase shape without inventing build evidence", t => {
     const f = fixture(t); fs.mkdirSync(f.llvmOutput);
     const file = path.join(f.llvmOutput, "configured.json"); writeJson(file, configuredReceipt(f.llvmOutput));
-    assert.deepEqual(readConfigureState(file, f.llvmOutput), { phases: [ "llvm-foundation", "tools" ], prefix: path.join(f.llvmOutput, "sdk") });
+    assert.deepEqual(readConfigureState(file, f.llvmOutput), { phases: expectedPhases,
+      prefix: path.join(f.llvmOutput, "sdk") });
     const bad = configuredReceipt(f.llvmOutput), second = bad.plan.phases[1]; assert.ok(second);
+    second.name = "unreviewed-target"; writeJson(file, bad);
+    assert.throws(() => readConfigureState(file, f.llvmOutput), /generated build-phase list/);
     second.name = "llvm-foundation"; writeJson(file, bad);
     assert.throws(() => readConfigureState(file, f.llvmOutput), /generated build-phase list/);
     fs.unlinkSync(file);
@@ -241,7 +233,8 @@ test.describe("local Linux source/LLVM bootstrap slice", { skip: process.platfor
     const mocked = mockRun(tools);
     const result = buildLocalNativeSdk({ workspace: f.workspace }, { tools, run: mocked.run, environment: { PATH: "/usr/bin" }});
     assert.equal(result.llvmResumed, true); assert.equal(result.llvmReused, false);
-    assert.deepEqual(mocked.calls.filter(row => row.label.startsWith("LLVM 21 build phase ")).map(row => row.label), [ "LLVM 21 build phase tools" ]);
+    assert.deepEqual(mocked.calls.filter(row => row.label.startsWith("LLVM 21 build phase ")).map(row => row.label),
+      expectedPhases.slice(1).map(name => "LLVM 21 build phase " + name));
     assert.equal(mocked.calls.at(-1)?.label, "LLVM 21 source SDK re-admission");
     assert.equal(fs.readFileSync(path.join(f.llvmOutput, "phase-llvm-foundation.json"), "utf8"), "admitted earlier phase fixture\n");
     assert.equal(fs.readFileSync(sentinel, "utf8"), "preserve stale/unrecognized data\n");
@@ -295,7 +288,7 @@ test.describe("local Linux source/LLVM bootstrap slice", { skip: process.platfor
     assert.equal(child[9], "1"); assert.equal(result.jobs, 1); assert.equal(result.memoryMax, 4 * gib);
     assert.equal(result.llvmResumed, false); assert.equal(result.llvmReused, false);
     assert.deepEqual(mocked.calls.filter(row => row.label.startsWith("LLVM 21 build phase ")).map(row => row.label),
-      [ "LLVM 21 build phase llvm-foundation", "LLVM 21 build phase tools" ]);
+      expectedPhases.map(name => "LLVM 21 build phase " + name));
   });
 
   test("reuses an admitted LLVM output and stops immediately on a failed source fetch", t => {
@@ -366,53 +359,48 @@ test.describe("local Linux source/LLVM bootstrap slice", { skip: process.platfor
   });
 });
 
-test.describe("local Linux static support SDK bootstrap slice", { skip: process.platform !== "linux" || process.arch !== "x64" }, () => {
-  /** @param {ReturnType<typeof fixture>} f */
-  function context(f) {
-    fs.mkdirSync(f.llvmOutput); writeJson(path.join(f.llvmOutput, "result.json"), { version: 1, role: "immutable LLVM fixture" });
-    fs.writeFileSync(path.join(f.llvmOutput, "sentinel.txt"), "completed LLVM state remains immutable\n");
-    return { workspace: f.workspace, compilerFetch: path.join(f.workspace, "compiler-fetch"), compilerSources: f.compilerSources,
-      buildInputs: f.buildInputs, llvmSdk: f.llvmOutput };
-  }
+/** Model the completed compiler slice independently of the production path helpers.
+ * @param {ReturnType<typeof fixture>} f */
+function context(f) {
+  fs.mkdirSync(f.llvmOutput);
+  writeJson(path.join(f.llvmOutput, "result.json"), { version: 1, role: "immutable LLVM fixture" });
+  fs.writeFileSync(path.join(f.llvmOutput, "sentinel.txt"), "completed LLVM state remains immutable\n");
+  return { workspace: f.workspace, compilerFetch: path.join(f.workspace, "compiler-fetch"),
+    compilerSources: f.compilerSources, buildInputs: f.buildInputs, llvmSdk: f.llvmOutput };
+}
 
+test.describe("local Linux static support SDK bootstrap slice", { skip: !linuxX64 }, () => {
   /** @param {ReturnType<typeof fakeTools>} runner @param {ReturnType<typeof fakeSupportTools>} support
-   * @param {ReturnType<typeof mockSupportRun>} mocked @param {string[]} audits @param {NodeJS.ProcessEnv} [environment] */
+   * @param {ReturnType<typeof mockRun>} mocked @param {string[]} audits @param {NodeJS.ProcessEnv} [environment] */
   function dependencies(runner, support, mocked, audits, environment = { PATH: "/usr/bin" }) {
     return { tools: runner, supportTools: support, run: mocked.run, environment,
-      /** @param {unknown} _paths @param {unknown} _tools */ verifyIo(_paths, _tools) { audits.push("io-sdk"); },
-      /** @param {unknown} _paths @param {unknown} _tools */ verifyOpenSsl(_paths, _tools) { audits.push("openssl-sdk"); },
       /** @param {string} kind */ auditSupport(kind) { audits.push(kind); } };
   }
 
   test("uses maintained CI commands/configs inside bounded scopes and keeps the admitted LLVM result immutable", t => {
-    const f = fixture(t), ctx = context(f), runner = fakeTools(f.root), support = fakeSupportTools(f.root, runner), mocked = mockSupportRun(runner);
+    const f = fixture(t), ctx = context(f), runner = fakeTools(f.root), support = fakeSupportTools(f.root, runner),
+      mocked = mockRun(runner);
     /** @type {string[]} */ const audits = [];
     const result = buildLocalNativeSupportSdk(ctx, dependencies(runner, support, mocked, audits)), paths = supportPaths(f.workspace);
     assert.deepEqual(result.reused, { hermes: false, io: false, openssl: false, zstd: false, openmp: false });
-    const call = (/** @type {string} */ label) => mocked.calls.find(row => row.label === label)?.child;
-    const hermes = ciSupport.hermesBuildCommand(/** @type {Parameters<typeof ciSupport.hermesBuildCommand>[0]} */ (/** @type {unknown} */
-        ({ source: paths.hermesSource, sdkRoot: paths.hermesSdk })), support.hermes, "2"),
-      hermesCall = call("static Hermes SDK producer");
-    assert.equal(hermesCall?.[1], path.join(repo, hermes.script)); assert.ok(fs.existsSync(hermesCall?.[1] || ""), "producer script exists"); assert.deepEqual(hermesCall?.slice(2), hermes.args);
-    const ioPaths = /** @type {Parameters<typeof ciSupport.ioOpenSslBuildCommands>[0]} */ (/** @type {unknown} */
-        ({ env: {}, source: f.buildInputs, ioSource: paths.ioSource, ioSdk: paths.ioSdk,
-          opensslSdk: paths.opensslSdk, opensslTools: paths.opensslTools })),
-      ioCommands = ciSupport.ioOpenSslBuildCommands(ioPaths, support.cmake, support.ninja, support.openssl, "2"),
-      ioCall = call("static I/O SDK producer"), opensslCall = call("static OpenSSL SDK producer");
-    assert.equal(ioCall?.[1], path.join(repo, ioCommands[0]?.script || "")); assert.ok(fs.existsSync(ioCall?.[1] || ""), "producer script exists"); assert.deepEqual(ioCall?.slice(2), ioCommands[0]?.args);
-    assert.equal(opensslCall?.[1], path.join(repo, ioCommands[1]?.script || "")); assert.ok(fs.existsSync(opensslCall?.[1] || ""), "producer script exists"); assert.deepEqual(opensslCall?.slice(2), ioCommands[1]?.args);
+    /** @param {string} name @param {string} script @param {string[]} args */
+    function check(name, script, args) {
+      const file = path.join(repo, "scripts/build-native-" + script + ".js");
+      assert.ok(fs.existsSync(file));
+      const call = mocked.calls.find(row => row.label === "static " + name + " SDK producer");
+      assert.deepEqual(call?.child, [ node, file, ...args ]);
+    }
+    check("Hermes", "hermes", [ path.join(paths.hermesSource, "roots/hermes"), paths.hermesSdk,
+      runner.git, runner.cmake, runner.cc, runner.cxx, runner.ninja, "2" ]);
+    check("I/O", "io", [ path.join(paths.ioSource, "libuv-v1.51.0.tar.gz"),
+      path.join(paths.ioSource, "zlib-1.3.1.tar.gz"), paths.ioSdk, runner.cmake, runner.cc, runner.ninja, "2" ]);
+    check("OpenSSL", "openssl", [ path.join(f.buildInputs, "openssl-3.5.9.tar.gz"), paths.opensslSdk,
+      paths.opensslTools ]);
+    check("zstd", "zstd", [ path.join(paths.zstdSource, "zstd-1.5.7.tar.gz"), paths.zstdSdk, paths.zstdTools ]);
+    check("OpenMP", "openmp-sdk", [ path.join(f.buildInputs, archiveName), paths.openmpSdk, paths.openmpTools ]);
     assert.deepEqual(JSON.parse(fs.readFileSync(paths.opensslTools, "utf8")), { version: 1, jobs: 2, tools: support.openssl });
-    const zstdState = /** @type {Parameters<typeof ciSupport.zstdBuildCommand>[0]} */ ({ source: paths.zstdSource,
-        archive: path.join(paths.zstdSource, "zstd-1.5.7.tar.gz"), sdkRoot: paths.zstdSdk,
-        toolsFile: paths.zstdTools }),
-      zstd = ciSupport.zstdBuildCommand(zstdState, paths.zstdTools), zstdCall = call("static zstd SDK producer");
-    assert.equal(zstdCall?.[1], path.join(repo, zstd.script)); assert.ok(fs.existsSync(zstdCall?.[1] || ""), "producer script exists"); assert.deepEqual(zstdCall?.slice(2), zstd.args);
-    assert.deepEqual(JSON.parse(fs.readFileSync(paths.zstdTools, "utf8")),
-      { version: 1, jobs: 4, tools: support.zstd });
-    const openmpState = /** @type {Parameters<typeof ciSupport.openmpBuildCommand>[0]} */ ({ source: f.buildInputs,
-        archive: path.join(f.buildInputs, archiveName), sdkRoot: paths.openmpSdk, toolsFile: paths.openmpTools }),
-      openmp = ciSupport.openmpBuildCommand(openmpState), openmpCall = call("static OpenMP SDK producer");
-    assert.equal(openmpCall?.[1], path.join(repo, openmp.script)); assert.ok(fs.existsSync(openmpCall?.[1] || ""), "producer script exists"); assert.deepEqual(openmpCall?.slice(2), openmp.args);
+    assert.deepEqual(JSON.parse(fs.readFileSync(paths.zstdTools, "utf8")), { version: 1, jobs: 4,
+      tools: support.zstd });
     assert.deepEqual(JSON.parse(fs.readFileSync(paths.openmpTools, "utf8")), { version: 1, jobs: 2, tools: support.openmp });
     assert.ok(mocked.calls.every(row => row.child[0] === node));
     assert.ok(mocked.calls.some(row => row.label === "LLVM 21 source SDK re-admission" && row.child[2] === "--audit-support" && row.child[3] === "llvm-sdk"));
@@ -500,10 +488,12 @@ test.describe("local Linux static support SDK bootstrap slice", { skip: process.
   });
 
   test("re-admits stable caches without rerunning completed support producers", t => {
-    const f = fixture(t), ctx = context(f), runner = fakeTools(f.root), support = fakeSupportTools(f.root, runner), first = mockSupportRun(runner);
+    const f = fixture(t), ctx = context(f), runner = fakeTools(f.root), support = fakeSupportTools(f.root, runner),
+      first = mockRun(runner);
     /** @type {string[]} */ const audits = [];
     buildLocalNativeSupportSdk(ctx, dependencies(runner, support, first, audits));
-    const second = mockSupportRun(runner), result = buildLocalNativeSupportSdk(ctx, dependencies(runner, support, second, audits));
+    const second = mockRun(runner),
+      result = buildLocalNativeSupportSdk(ctx, dependencies(runner, support, second, audits));
     assert.deepEqual(result.reused, { hermes: true, io: true, openssl: true, zstd: true, openmp: true });
     assert.deepEqual(second.calls.filter(row => row.label.endsWith("SDK producer")), []);
     assert.equal(second.calls.some(row => row.label.includes("source fetch")), false);
@@ -512,7 +502,8 @@ test.describe("local Linux static support SDK bootstrap slice", { skip: process.
 
   test("builds with the selected MOM_BUILD_JOBS and reuses caches recorded with another job count", t => {
     if (os.totalmem() < 10 * gib) { t.skip("a four-job scope needs 10 GiB of host memory"); return; }
-    const f = fixture(t), ctx = context(f), runner = fakeTools(f.root), support = fakeSupportTools(f.root, runner), first = mockSupportRun(runner),
+    const f = fixture(t), ctx = context(f), runner = fakeTools(f.root), support = fakeSupportTools(f.root, runner),
+      first = mockRun(runner),
       paths = supportPaths(f.workspace);
     /** @type {string[]} */ const audits = [];
     buildLocalNativeSupportSdk(ctx, dependencies(runner, support, first, audits, { PATH: "/usr/bin", MOM_BUILD_JOBS: "4" }));
@@ -520,24 +511,26 @@ test.describe("local Linux static support SDK bootstrap slice", { skip: process.
     assert.equal(hermes?.at(-1), "4");
     assert.equal(JSON.parse(fs.readFileSync(paths.opensslTools, "utf8")).jobs, 4);
     assert.equal(JSON.parse(fs.readFileSync(paths.openmpTools, "utf8")).jobs, 4);
-    const second = mockSupportRun(runner), result = buildLocalNativeSupportSdk(ctx, dependencies(runner, support, second, audits));
+    const second = mockRun(runner),
+      result = buildLocalNativeSupportSdk(ctx, dependencies(runner, support, second, audits));
     assert.deepEqual(result.reused, { hermes: true, io: true, openssl: true, zstd: true, openmp: true });
     assert.deepEqual(second.calls.filter(row => row.label.endsWith("SDK producer")), []);
     assert.equal(JSON.parse(fs.readFileSync(paths.opensslTools, "utf8")).jobs, 4, "recorded parallelism is kept, not rewritten");
     const openmp = JSON.parse(fs.readFileSync(paths.openmpTools, "utf8"));
     fs.chmodSync(paths.openmpTools, 0o600); writeJson(paths.openmpTools, { ...openmp, tools: { ...openmp.tools, cc: "/other/icx" }});
-    assert.throws(() => buildLocalNativeSupportSdk(ctx, dependencies(runner, support, mockSupportRun(runner), audits)),
+    assert.throws(() => buildLocalNativeSupportSdk(ctx, dependencies(runner, support, mockRun(runner), audits)),
       /tool descriptor changed/);
   });
 
   test("memory preflight and first fetch failures stop the support slice before later inputs", t => {
-    const f = fixture(t), ctx = context(f), runner = fakeTools(f.root), support = fakeSupportTools(f.root, runner), stopped = mockSupportRun(runner, { failLabel: "systemd memory-limit preflight" });
+    const f = fixture(t), ctx = context(f), runner = fakeTools(f.root), support = fakeSupportTools(f.root, runner),
+      stopped = mockRun(runner, { failLabel: "systemd memory-limit preflight" });
     assert.throws(() => buildLocalNativeSupportSdk(ctx, dependencies(runner, support, stopped, [])), /preflight fixture failure/);
     assert.deepEqual(stopped.calls.map(row => row.label), [ "systemd memory-limit preflight" ]);
     assert.equal(fs.existsSync(supportPaths(f.workspace).hermesSource), false);
 
     const failed = fixture(t), failedContext = context(failed), failedRunner = fakeTools(failed.root), failedSupport = fakeSupportTools(failed.root, failedRunner),
-      fetchStopped = mockSupportRun(failedRunner, { failLabel: "pinned Hermes source fetch" });
+      fetchStopped = mockRun(failedRunner, { failLabel: "pinned Hermes source fetch" });
     assert.throws(() => buildLocalNativeSupportSdk(failedContext, dependencies(failedRunner, failedSupport, fetchStopped, [])), /Hermes source fetch fixture failure/);
     assert.deepEqual(fetchStopped.calls.map(row => row.label), [ "systemd memory-limit preflight", "offline LLVM/OpenSSL source archive verification",
       "LLVM 21 source SDK re-admission", "pinned Linux source preparation and re-admission", "pinned Hermes source fetch" ]);
@@ -545,29 +538,23 @@ test.describe("local Linux static support SDK bootstrap slice", { skip: process.
   });
 
   test("preserves interrupted SDK outputs and rejects a mismatched source-LLVM context", t => {
-    const f = fixture(t), ctx = context(f), runner = fakeTools(f.root), support = fakeSupportTools(f.root, runner), mocked = mockSupportRun(runner), stale = supportPaths(f.workspace),
+    const f = fixture(t), ctx = context(f), runner = fakeTools(f.root), support = fakeSupportTools(f.root, runner),
+      mocked = mockRun(runner), stale = supportPaths(f.workspace),
       sentinel = path.join(stale.opensslSdk, "unknown-partial-state.log");
     fs.mkdirSync(stale.opensslSdk); fs.writeFileSync(sentinel, "do not overwrite or delete\n");
     assert.throws(() => buildLocalNativeSupportSdk(ctx, dependencies(runner, support, mocked, [])), /without its original tool descriptor/);
     assert.equal(fs.readFileSync(sentinel, "utf8"), "do not overwrite or delete\n");
     assert.equal(mocked.calls.some(row => row.label === "static OpenSSL SDK producer"), false);
 
-    const malformed = fixture(t), badContext = context(malformed), badRunner = fakeTools(malformed.root), badSupport = fakeSupportTools(malformed.root, badRunner), noRun = mockSupportRun(badRunner);
+    const malformed = fixture(t), badContext = context(malformed), badRunner = fakeTools(malformed.root),
+      badSupport = fakeSupportTools(malformed.root, badRunner), noRun = mockRun(badRunner);
     badContext.llvmSdk = path.join(malformed.root, "elsewhere");
     assert.throws(() => buildLocalNativeSupportSdk(badContext, dependencies(badRunner, badSupport, noRun, [])), /workspace's admitted compiler sources, LLVM inputs and SDK paths/);
     assert.deepEqual(noRun.calls, []);
   });
 });
 
-test.describe("local Linux DPC++/CUDA compiler-input bootstrap slice", { skip: process.platform !== "linux" || process.arch !== "x64" }, () => {
-  /** @param {ReturnType<typeof fixture>} f */
-  function context(f) {
-    fs.mkdirSync(f.llvmOutput); writeJson(path.join(f.llvmOutput, "result.json"), { version: 1, role: "immutable LLVM fixture" });
-    const paths = supportPaths(f.workspace);
-    return { workspace: f.workspace, compilerFetch: paths.compilerFetch, compilerSources: paths.compilerSources,
-      buildInputs: paths.buildInputs, llvmSdk: paths.llvmSdk };
-  }
-
+test.describe("local Linux DPC++/CUDA compiler-input bootstrap slice", { skip: !linuxX64 }, () => {
   test("compiler-inputs runs only scoped public verification and the explicit local source/staging child", t => {
     const f = fixture(t), ctx = context(f), runner = fakeTools(f.root), mocked = mockRun(runner), roots = {
       dpcpp: path.join(f.root, "installed-dpcpp"), cuda: path.join(f.root, "installed-cuda") };
@@ -631,15 +618,7 @@ test.describe("local Linux DPC++/CUDA compiler-input bootstrap slice", { skip: p
   });
 });
 
-test.describe("local Linux GNU target-header bootstrap slice", { skip: process.platform !== "linux" || process.arch !== "x64" }, () => {
-  /** @param {ReturnType<typeof fixture>} f */
-  function context(f) {
-    fs.mkdirSync(f.llvmOutput); writeJson(path.join(f.llvmOutput, "result.json"), { version: 1, role: "immutable LLVM fixture" });
-    const paths = supportPaths(f.workspace);
-    return { workspace: f.workspace, compilerFetch: paths.compilerFetch, compilerSources: paths.compilerSources,
-      buildInputs: paths.buildInputs, llvmSdk: paths.llvmSdk };
-  }
-
+test.describe("local Linux GNU target-header bootstrap slice", { skip: !linuxX64 }, () => {
   test("runs the shared Linux GNU build/audit CLI inside the bounded scope and reuses by audit", t => {
     const f = fixture(t), ctx = context(f), runner = fakeTools(f.root), mocked = mockRun(runner), paths = supportPaths(f.workspace);
     const fresh = buildLocalGnuHeaders(ctx, { tools: runner, run: mocked.run, environment: { PATH: "/usr/bin" }});
@@ -670,17 +649,10 @@ test.describe("local Linux GNU target-header bootstrap slice", { skip: process.p
   });
 });
 
-test.describe("local Linux JIT resource bootstrap slice", { skip: process.platform !== "linux" || process.arch !== "x64" }, () => {
-  /** @param {ReturnType<typeof fixture>} f */
-  function context(f) {
-    fs.mkdirSync(f.llvmOutput); writeJson(path.join(f.llvmOutput, "result.json"), { version: 1, role: "immutable LLVM fixture" });
-    const paths = supportPaths(f.workspace);
-    return { workspace: f.workspace, compilerFetch: paths.compilerFetch, compilerSources: paths.compilerSources,
-      buildInputs: paths.buildInputs, llvmSdk: paths.llvmSdk };
-  }
-
+test.describe("local Linux JIT resource bootstrap slice", { skip: !linuxX64 }, () => {
   test("routes a fresh tree through the shared builder inside a bounded scope", t => {
-    const f = fixture(t), ctx = context(f), paths = supportPaths(f.workspace), tools = fakeTools(f.root), mocked = mockJitRun(tools);
+    const f = fixture(t), ctx = context(f), paths = supportPaths(f.workspace), tools = fakeTools(f.root),
+      mocked = mockRun(tools);
     makeJitToolsExecutable(tools);
     const options = { tools, run: mocked.run, environment: { PATH: "/usr/bin" },
       prepareInputs(/** @type {any} */ selected) {
@@ -757,7 +729,8 @@ test.describe("local Linux JIT resource bootstrap slice", { skip: process.platfo
         buildTree() { produced = true; throw new Error("must not build"); } }), /scope limit missing/);
     assert.equal(produced, false); assert.equal(fs.existsSync(cappedPaths.linuxJitResources), false);
 
-    const f = fixture(t), ctx = context(f), runner = fakeTools(f.root), mocked = mockJitRun(runner); makeJitToolsExecutable(runner);
+    const f = fixture(t), ctx = context(f), runner = fakeTools(f.root), mocked = mockRun(runner);
+    makeJitToolsExecutable(runner);
     assert.throws(() => buildLocalLinuxJitResources(ctx, { tools: runner, run: mocked.run, environment: { PATH: "/usr/bin" },
       prepareInputs() { throw new Error("DPC++ input admission failed"); }, prepareHeaders() { throw new Error("must not reach GNU headers"); } }),
     /DPC\+\+ input admission failed/);

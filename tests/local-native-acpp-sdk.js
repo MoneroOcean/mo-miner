@@ -1,31 +1,17 @@
 "use strict";
 
 const { describe, test } = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs"),
-  path = require("node:path"), os = require("node:os");
+  path = require("node:path");
+const { compilerTools: fakeTools, localFixture, scopedLaunch } = require("./common/local-native-scope");
 const local = require("../scripts/build-local-native-sdk");
 const { localAcppSdkPaths, localAcppSdkContextFromWorkspace, localAcppSdkContext, localAcppSdkBuildCommand,
-  assertLocalAcppSdkBindings, prepareLocalAcppSources, admitLocalAcppGpuArtifacts, buildLocalLinuxAcppSdk } = require("../scripts/build-local-native-acpp-sdk");
+  assertLocalAcppSdkBindings, prepareLocalAcppSources, admitLocalAcppGpuArtifacts, buildLocalLinuxAcppSdk, main } =
+  require("../scripts/build-local-native-acpp-sdk");
 const { fileHash } = require("../scripts/build-source-inputs");
 const { linuxGlibcBaseline, linuxSysrootReceiptSha256 } = require("../scripts/native-linux-sysroot");
 
-const repo = fs.realpathSync(path.resolve(__dirname, ".."));
-
 /** @param {import("node:test").TestContext} t */
-function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-local-native-acpp-sdk-test-")), workspace = path.join(root, "native-sdk");
-  local.admitWorkspace(workspace, repo);
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  return { root, workspace, context: localAcppSdkContextFromWorkspace(workspace) };
-}
-
-/** @param {string} root @returns {{git:string,cmake:string,ninja:string,cc:string,cxx:string}} */
-function fakeTools(root) {
-  const bin = path.join(root, "tools"); fs.mkdirSync(bin);
-  /** @param {string} name */ const executable = name => {
-    const file = path.join(bin, name); fs.writeFileSync(file, "fixture\n"); fs.chmodSync(file, 0o755); return file;
-  };
-  return { git: executable("git"), cmake: executable("cmake"), ninja: executable("ninja"), cc: executable("icx"), cxx: executable("icpx") };
-}
+function fixture(t) { return localFixture(t, localAcppSdkContextFromWorkspace); }
 
 /** @param {string} file @param {string} [value] */
 function write(file, value = "fixture\n") { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, value); return file; }
@@ -69,6 +55,7 @@ describe("Local static ACPP SDK slice", { skip: process.platform !== "linux" || 
   test("forwards the combined CUDA+HIP inputs to the public static-SYCL builder", t => {
     const f = fixture(t), tools = fakeTools(f.root), command = localAcppSdkBuildCommand(f.context, tools, { PATH: "/usr/bin" }),
       llvmSdk = path.join(f.workspace, "llvm21/sdk"), env = command.env;
+    assert.ok(!Object.hasOwn(command, "timeout"));
     assert.equal(command.script, "scripts/build-native-sycl-sdk.js");
     assert.deepEqual(command.args, [ f.context.paths.preparedCheckout, llvmSdk, f.context.inputs.cudaRoot,
       f.context.paths.sdk, tools.cc, tools.cxx ]);
@@ -85,48 +72,36 @@ describe("Local static ACPP SDK slice", { skip: process.platform !== "linux" || 
     assert.equal("RUNNER_TEMP" in env, false, "the local plan does not invent CI transport fields");
   });
 
-  test("local launch keeps acquisition and the public producer inside the enforced scope", t => {
-    const f = fixture(t), baseTools = fakeTools(f.root), tools = { ...baseTools, systemdRun: path.join(f.root, "systemd-run") },
-      calls = /** @type {Array<{command:string,args:string[],options:unknown}>} */ ([]),
-      run = /** @type {typeof local.runCommand} */ ((command, args, options) => {
-        calls.push({ command, args, options }); return /** @type {ReturnType<typeof local.runCommand>} */ (/** @type {unknown} */ ({}));
-      });
-    const result = buildLocalLinuxAcppSdk(f.context, { tools, run });
-    assert.equal(calls.length, 2);
-    assert.ok(calls.every(call => call.command === tools.systemdRun));
-    assert.ok(calls.every(call => call.args.includes("--scope")));
-    assert.ok(calls.every(call => call.args.includes("--property=MemoryMax=" + local.localMemoryMax(
-      /** @type {{env:NodeJS.ProcessEnv}} */ (call.options).env)) && call.args.includes("--property=MemorySwapMax=0")));
-    assert.ok(calls[1]?.args.includes("--local-acpp-sdk"));
-    assert.ok(calls[1]?.args.includes(f.workspace));
-    assert.deepEqual(result.reused, { sources: false, prepared: false, sdk: false });
-    assert.equal(result.buildOnly, true); assert.equal(result.executed, false); assert.equal(result.publicationQualified, false);
+  test("local ACPP invokes the combined producer without a CI wall-clock limit", t => {
+    const f = fixture(t), tools = fakeTools(f.root);
+    for (const dir of [ f.context.paths.fetch, f.context.paths.prepared ]) { fs.mkdirSync(dir); }
+    t.mock.method(local, "localTools", () => tools);
+    t.mock.method(require("../scripts/native-ci-linux-sources"), "verifyAcppSource", () => undefined);
+    assert.throws(() => main([ "--local-acpp-sdk", f.workspace, tools.git, tools.cmake, tools.ninja, tools.cc,
+      tools.cxx ], () => undefined, {
+      auditInputs: () => /** @type {any} */ ({}),
+      run(_command, args, options) {
+        assert.equal(path.basename(args[0] || ""), "build-native-sycl-sdk.js");
+        assert.ok(!Object.hasOwn(options, "timeout"));
+        throw new Error("stop at producer");
+      }
+    }), /stop at producer/);
   });
 
-  test("forwards an enclosing-scope marker to the shared invoker and keeps both children in that scope", t => {
-    const f = fixture(t), tools = { ...fakeTools(f.root), systemdRun: "/usr/bin/systemd-run" }, environment = { ...process.env, MOM_LOCAL_NATIVE_SCOPE: "1" },
-      calls = /** @type {Array<{command:string,args:string[],options:{label:string,env:NodeJS.ProcessEnv,cwd:string}}>} */ ([]);
-    let proofs = 0;
-    const invoke = local.scopedInvoker;
-    /** @type {typeof local.scopedInvoker} */
-    const scopedInvoker = (selectedTools, selectedEnvironment, run) => {
-      assert.equal(selectedEnvironment["MOM_LOCAL_NATIVE_SCOPE"], "1");
-      return invoke(selectedTools, selectedEnvironment, run, () => { proofs++; });
-    };
-    t.mock.method(local, "scopedInvoker", scopedInvoker);
-    /** @type {typeof local.runCommand} */
-    const run = (command, args, options) => {
-      calls.push({ command, args, options });
-      assert.equal(command, process.execPath, "the child runs directly instead of creating a sibling systemd scope");
-      assert.equal(options.env["MOM_LOCAL_NATIVE_SCOPE"], "1");
-      return /** @type {ReturnType<typeof local.runCommand>} */ (/** @type {unknown} */ ({}));
-    };
-    buildLocalLinuxAcppSdk(f.context, { tools, run, environment });
-    assert.equal(proofs, 2);
-    assert.equal(calls.length, 2);
-    assert.deepEqual(calls.map(call => call.options.label), [ "systemd memory-limit preflight", "Local Linux static ACPP SDK build-only slice" ]);
-  });
-
+  for (const enclosed of [ false, true ]) {
+    test(enclosed ? "forwards an enclosing-scope marker to the shared invoker and keeps both children in that scope" :
+      "local launch keeps acquisition and the public producer inside the enforced scope", t => {
+      const f = fixture(t), tools = { ...fakeTools(f.root), systemdRun: path.join(f.root, "systemd-run") },
+        launch = scopedLaunch(t, enclosed, tools.systemdRun, "Local Linux static ACPP SDK build-only slice",
+          "build-local-native-acpp-sdk.js", [ "--local-acpp-sdk", f.workspace, tools.git, tools.cmake, tools.ninja,
+            tools.cc, tools.cxx ]),
+        result = buildLocalLinuxAcppSdk(f.context, { tools, run: launch.run, environment: launch.environment });
+      launch.verify();
+      assert.deepEqual(result.reused, { sources: false, prepared: false, sdk: false });
+      assert.equal(result.buildOnly, true); assert.equal(result.executed, false);
+      assert.equal(result.publicationQualified, false);
+    });
+  }
   test("preserves prepared ACPP output when its original fetch cohort is missing", t => {
     const f = fixture(t), paths = localAcppSdkPaths(f.workspace), tools = fakeTools(f.root), sentinel = write(path.join(paths.prepared, "sentinel")),
       run = /** @type {typeof local.runCommand} */ (() => {

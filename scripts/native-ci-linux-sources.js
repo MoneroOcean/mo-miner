@@ -12,7 +12,7 @@ const { zstdPin } = require("./build-native-zstd");
 const { sdkSourceEnvironment } = require("./build-environment");
 const { syclRevision } = require("./native-sycl-inputs");
 const { sdkComponents, prepareSdkSources, verifyPreparedSdkSources } = require("./prepare-native-sdk-sources");
-const { stageDpcppCudaInputs } = require("./native-dpcpp-cuda-inputs");
+const { dpcppCudaOutputs, stageDpcppCudaInputs } = require("./native-dpcpp-cuda-inputs");
 const { archiveName: llvmArchiveName } = require("./native-llvm-sdk");
 const { linuxNativeSdkLldPath } = require("./native-linux-sdk-config");
 const { extractState, listState, packState, temp } = require("./native-ci-tar");
@@ -155,6 +155,14 @@ function acppStatePaths(paths, environment = process.env) {
     incomingTar: path.join(paths.runnerTemp, "incoming", path.basename(sourceTar)) };
 }
 
+/** @param {string} source @param {string} linuxPrepared @param {string} compilerPrepared */
+function linuxSourceFiles(source, linuxPrepared, compilerPrepared) {
+  return { source, sourceName: path.basename(source), rootsFile: path.join(source, "roots.json"),
+    fetchReceipt: path.join(source, "fetch.json"),
+    linuxPrepared, compilerPrepared, preparedReceipt: path.join(linuxPrepared, "sources.json"),
+    compilerPreparedReceipt: path.join(compilerPrepared, "sources.json") };
+}
+
 /** Pinned Linux SDK source and patch state, kept together at its original /tmp paths.
  * @param {Pick<ReturnType<typeof ciPaths>, "suffix" | "runnerTemp">} paths @param {NodeJS.ProcessEnv} [environment] */
 function linuxSourceStatePaths(paths, environment = process.env) {
@@ -164,9 +172,7 @@ function linuxSourceStatePaths(paths, environment = process.env) {
   if (environment["MOM_NATIVE_LINUX_SOURCES_DIR"] !== source) {
     throw new Error("Native Linux SDK source root must exactly match this workflow run");
   }
-  return { source, sourceName, prepared, rootsFile: path.join(source, "roots.json"), fetchReceipt: path.join(source, "fetch.json"),
-    linuxPrepared, compilerPrepared, preparedReceipt: path.join(linuxPrepared, "sources.json"),
-    compilerPreparedReceipt: path.join(compilerPrepared, "sources.json"), sourceTar,
+  return { ...linuxSourceFiles(source, linuxPrepared, compilerPrepared), prepared, sourceTar,
     incomingTar: path.join(paths.runnerTemp, "incoming", path.basename(sourceTar)) };
 }
 
@@ -180,12 +186,10 @@ function dpcppCudaInputsStatePaths(paths, environment = process.env) {
       fs.realpathSync(paths.runnerTemp) !== paths.runnerTemp) {
     throw new Error("Native DPC++/CUDA input root must exactly match this workflow run");
   }
-  return { linux, name, root, dpcppRoot: path.join(root, "dpcpp"), cudaRoot: path.join(root, "cuda"),
-    manifest: path.join(root, "inputs.json"), cudaVersionEvidence: path.join(root, "cuda-nvcc-version.txt"),
-    cudaProbeEvidence: path.join(root, "cuda-nvcc-cmake-probe.txt"), cudaCmakeSource: path.join(root, "cuda-cmake-probe"),
-    cudaCmakeLists: path.join(root, "cuda-cmake-probe", "CMakeLists.txt"), cudaCmakeEvidence: path.join(root, "cuda-cmake-probe.json"),
-    cudaCmakeBuild: path.join(paths.runnerTemp, ".dpcpp-cuda-cmake-probe-" + paths.suffix), sdkTar,
-    incomingSourceTar: path.join(paths.runnerTemp, "incoming", path.basename(linux.sourceTar)) };
+  return { linux, sdkTar, ...dpcppCudaOutputs(root, path.join(paths.runnerTemp,
+    ".dpcpp-cuda-cmake-probe-" + paths.suffix),
+  "cuda-nvcc-cmake-probe.txt"),
+  incomingSourceTar: path.join(paths.runnerTemp, "incoming", path.basename(linux.sourceTar)) };
 }
 
 /** Keep target GNU headers in a separate small same-run input tar, not in compiler caches.
@@ -221,19 +225,25 @@ function buildLinuxGnuHeaders(paths) { buildGnuHeaders(paths, "x86_64-unknown-li
 /** @param {ReturnType<typeof ciPaths>} paths */
 function buildWindowsGnuHeaders(paths) { buildGnuHeaders(paths, "x86_64-w64-windows-gnu"); }
 
+/** @param {string} source */
+function rocmSourceFiles(source) {
+  const pythonSourceRoot = path.join(source, "python-source");
+  return { source, rootsFile: path.join(source, "roots.json"), fetchReceipt: path.join(source, "fetch.json"),
+    pythonSourceRoot,
+    pythonArchive: path.join(pythonSourceRoot, rocmParserSource.directory + ".tar.gz"),
+    pythonSourceReceipt: path.join(pythonSourceRoot, "receipt.json") };
+}
+
 /** Pinned ROCm source roots remain bare Git repositories because their existing producers
  * consume the exact commits with `git archive`; no second prepared-source format is needed.
  * @param {Pick<ReturnType<typeof ciPaths>, "suffix" | "runnerTemp">} paths @param {NodeJS.ProcessEnv} [environment] */
 function rocmSourceStatePaths(paths, environment = process.env) {
   const sourceName = "mom-native-rocm-prerequisites-" + paths.suffix, source = path.join(temp, sourceName),
-    sourceTar = path.join(paths.runnerTemp, "native-rocm-state-" + paths.suffix + "-sources.tar"),
-    pythonSourceRoot = path.join(source, "python-source"), pythonArchive = path.join(pythonSourceRoot, "CppHeaderParser-2.7.4.tar.gz"),
-    pythonSourceReceipt = path.join(pythonSourceRoot, "receipt.json");
+    sourceTar = path.join(paths.runnerTemp, "native-rocm-state-" + paths.suffix + "-sources.tar");
   if (environment["MOM_NATIVE_ROCM_SOURCE_DIR"] !== source) {
     throw new Error("Native ROCm source root must exactly match this workflow run");
   }
-  return { source, sourceName, rootsFile: path.join(source, "roots.json"), fetchReceipt: path.join(source, "fetch.json"), sourceTar,
-    pythonSourceRoot, pythonArchive, pythonSourceReceipt,
+  return { ...rocmSourceFiles(source), sourceName, sourceTar,
     incomingTar: path.join(paths.runnerTemp, "incoming", path.basename(sourceTar)) };
 }
 
@@ -414,7 +424,7 @@ function verifyGitSource(paths, source, git, target) {
 }
 
 /** Verify the run-scoped fetched bare Git root before passing it to the original producer.
- * @param {ReturnType<typeof ciPaths>} paths @param {ReturnType<typeof hermesStatePaths>} state @param {string} git */
+ * @param {{env:NodeJS.ProcessEnv}} paths @param {{source:string}} state @param {string} git */
 function verifyHermesSource(paths, state, git) { return verifyGitSource(paths, state.source, git, "hermes"); }
 
 /** Check the one ACPP checkout path that the source-only handoff promises to preserve.
@@ -462,7 +472,7 @@ function verifyLinuxSources(paths, state, git) {
 }
 
 /** Exact source roots and preparation outputs for the shared Linux/compiler source handoff.
- * @param {ReturnType<typeof linuxSourceStatePaths>} state @param {Record<string, string>} roots */
+ * @param {ReturnType<typeof linuxSourceFiles>} state @param {Record<string, string>} roots */
 function linuxSourcePreparationPlan(state, roots) {
   const compilerComponents = sdkComponents("compiler"), compilerNames = Object.keys(compilerComponents).sort(),
     linuxComponents = sdkComponents("linux"), linuxNames = Object.keys(linuxComponents).sort();
@@ -478,7 +488,7 @@ function linuxSourcePreparationPlan(state, roots) {
 
 /** The fetcher runs once for the superset cohort; preparation then produces two independent
  * target receipts from the same original bare roots without rewriting either receipt.
- * @param {ReturnType<typeof linuxSourceStatePaths>} state @param {string} git */
+ * @param {{source:string}} state @param {string} git */
 function linuxSourceFetchArgs(state, git) { return [ "compiler", git, state.source, "--allow-network" ]; }
 
 /** Fetch the exact pinned shared source cohort and prepare both existing consumer views offline.
@@ -635,7 +645,7 @@ function buildDpcppCudaInputs(paths) {
 
 /** Use acquisition's shared offline verifier after every transport; the public producer also
  * checks original archive digests before compilation.
- * @param {ReturnType<typeof ciPaths>} paths */
+ * @param {{ioSource:string}} paths */
 function verifyIoSource(paths) { return verifyIoArchives(paths.ioSource); }
 
 /** The LLVM/OpenSSL and libuv/zlib source state tar. @param {{suffix: string}} paths */
@@ -685,7 +695,8 @@ function fetchZstdSource(paths) {
   packState(state.sourceTar, temp, [ state.sourceName ]);
 }
 
-module.exports = { sourcesTarName, acppStatePaths, assertAcppFetchProvenance, assertAcppPreparedSource, assertHermesFetchProvenance,
+module.exports = { linuxSourceFiles, rocmSourceFiles, sourcesTarName, acppStatePaths, assertAcppFetchProvenance,
+  assertAcppPreparedSource, assertHermesFetchProvenance,
   assertPreparedSdkPaths, assertRocmParserReceipt, assertSdkFetchProvenance, buildDpcppCudaInputs, buildLinuxGnuHeaders,
   buildWindowsGnuHeaders, ciPaths, dpcppCudaInputPins, dpcppCudaInputsStatePaths, dpcppSourceArchivePin, fetchAcppSource,
   fetchHermesSource, fetchLinuxSources, fetchRocmParserSource, fetchRocmSources, fetchZstdSource, gnuHeadersStatePaths,

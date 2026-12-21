@@ -28,6 +28,40 @@ const recipeFiles = Object.freeze([ "scripts/build-native-llvm-sdk.js", "scripts
   "scripts/native-linux-sysroot.js" ]);
 const configureTimeout = 1200000, extractTimeout = 600000, installTimeout = 1200000, phaseTimeout = 2700000;
 
+/** Build tools of the Linux LLVM SDK; their hashes are part of its admission and of its cache key. */
+const linuxLlvmTools = Object.freeze({ cmake: "/usr/bin/cmake", ninja: "/usr/bin/ninja",
+  cc: "/opt/intel/oneapi/compiler/2026.2/bin/icx",
+  cxx: "/opt/intel/oneapi/compiler/2026.2/bin/icpx" });
+
+// Declaration order also drives both adapters. Match LLVM subtrees, but only exact Clang directories.
+// Unmatched common LLVM libraries (including Passes and LTO) need CodeGen after optimization.
+const llvmPartitions = {
+  "llvm-foundation": [ "lib/Support", "lib/Demangle", "lib/IR", "lib/BinaryFormat", "lib/Remarks", "lib/TargetParser",
+    "lib/Bitstream/Reader" ],
+  "llvm-core-analysis": [ "lib/Analysis", "lib/Bitcode", "lib/DebugInfo", "lib/IRReader", "lib/Linker", "lib/Object",
+    "lib/ObjectYAML", "lib/ProfileData" ],
+  "llvm-core-optimization": [ "lib/IPO", "lib/Transforms" ],
+  "llvm-core-codegen": [],
+  "llvm-x86": [ "lib/Target/X86" ], "llvm-nvptx": [ "lib/Target/NVPTX" ], "llvm-amdgpu": [ "lib/Target/AMDGPU" ]
+};
+const clangPartitions = { "clang-base": [ "lib/Basic", "lib/AST", "lib/Lex" ],
+  "clang-sema": [ "lib/Analysis", "lib/Parse", "lib/Sema" ], "clang-frontend": []};
+const linuxLlvmPhases = Object.freeze([ ...Object.keys(llvmPartitions), ...Object.keys(clangPartitions),
+  "lld", "tools" ]);
+
+/** @param {string} source @param {string} output @param {LlvmPlan["tools"]} tools @param {string} jobs */
+function linuxLlvmRecipe(source, output, tools, jobs) {
+  const script = "scripts/build-native-llvm-sdk.js", archive = path.join(source, archiveName);
+  /** @param {string} label @param {string[]} args @param {number} [minutes] */
+  const step = (label, args, minutes = 50) => ({ label: "LLVM 21 " + label, script, args,
+    timeout: minutes * 60 * 1000 });
+  return { archive, result: path.join(output, "result.json"),
+    configure: step("configure", [ "configure", archive, output, tools.cmake, tools.ninja, tools.cc, tools.cxx, jobs ]),
+    build: linuxLlvmPhases.map(phase => ({ ...step("build phase " + phase, [ "build", output, phase ]),
+      receipt: path.join(output, "phase-" + phase + ".json") })),
+    install: step("install", [ "install", output ]), audit: step("audit", [ "audit", output ], 15) };
+}
+
 /** @typedef {{name: string, project: "llvm" | "clang" | "lld", projectRoot: string, sourceDirectory: string, artifact: string, type: string}} LlvmTarget */
 /** @typedef {{name: string, targets: string[], artifacts: string[]}} BuildPhase */
 /** @typedef {{components: string[], distributionComponents: string[], archives: {name: string, artifact: string, relativeArtifact: string}[],
@@ -205,60 +239,31 @@ function linuxDistributionSelection(targets, ninjaTargets, build) {
     if (!containsBuildPath(buildRoot, row.artifact) || path.isAbsolute(relative) || relative.startsWith("..")) { throw new Error("LLVM distribution artifact escaped its build tree"); }
     return relative.split(path.sep).join("/");
   };
+  const groups = new Map(linuxLlvmPhases.map(name => [ name, /** @type {LlvmTarget[]} */ ([])]));
+  for (const project of /** @type {const} */ ([ "llvm", "clang" ])) {
+    const rows = archives.filter(row => row.project === project), root = rows[0]?.projectRoot,
+      llvm = project === "llvm",
+      partitions = Object.entries(llvm ? llvmPartitions : clangPartitions);
+    if (!root || rows.some(row => row.projectRoot !== root || !containsBuildPath(root, row.sourceDirectory))) {
+      throw new Error("LLVM 21 " + (llvm ? "target" : "clang") + " source roots are inconsistent");
+    }
+    for (const row of rows) {
+      const relative = path.relative(root, row.sourceDirectory).split(path.sep).join("/"),
+        match = partitions.find(([ , dirs ]) => dirs.some(dir => relative === dir || llvm &&
+          relative.startsWith(dir + "/")));
+      const group = groups.get(match?.[0] || (llvm ? "llvm-core-codegen" : "clang-frontend"));
+      if (!group) { throw new Error("LLVM 21 distribution target lacks a build phase"); }
+      group.push(row);
+    }
+  }
+  groups.set("lld", archives.filter(row => row.project === "lld"));
+  groups.set("tools", [ ...selectedTools ]); // Sorting a build phase must preserve the original tool inventory order.
   const phases = /** @type {BuildPhase[]} */ ([]);
-  /** @param {string} name @param {LlvmTarget[]} rows */
-  const add = (name, rows) => {
-    const selected = rows.filter(row => components.includes(row.name)).sort((a, b) => a.name.localeCompare(b.name));
-    if (selected.length) { phases.push({ name, targets: selected.map(row => row.name), artifacts: selected.map(row => row.artifact) }); }
-  };
-  const llvm = archives.filter(row => row.project === "llvm"), llvmRoot = llvm[0]?.projectRoot;
-  if (!llvmRoot || llvm.some(row => row.projectRoot !== llvmRoot || !containsBuildPath(llvmRoot, row.sourceDirectory))) {
-    throw new Error("LLVM 21 target source roots are inconsistent");
+  for (const [ name, rows ] of groups) {
+    if (!rows.length) { throw new Error("LLVM 21 target phase group is empty: " + name); }
+    rows.sort((a, b) => a.name.localeCompare(b.name));
+    phases.push({ name, targets: rows.map(row => row.name), artifacts: rows.map(row => row.artifact) });
   }
-  /** @param {LlvmTarget} row */ const llvmSource = row => path.relative(llvmRoot, row.sourceDirectory).split(path.sep).join("/");
-  /** @param {LlvmTarget} row @param {string} target */ const belongsToTarget = (row, target) => {
-    const prefix = "lib/Target/" + target, relative = llvmSource(row);
-    return relative === prefix || relative.startsWith(prefix + "/");
-  };
-  // Split common libraries to keep each hosted cold build within its deadline, using public source directories rather than target names.
-  const llvmFoundationDirectories = [ "lib/Support", "lib/Demangle", "lib/IR", "lib/BinaryFormat", "lib/Remarks",
-    "lib/TargetParser", "lib/Bitstream/Reader" ];
-  /** @param {LlvmTarget} row */ const belongsToFoundation = row => llvmFoundationDirectories.some(directory => {
-    const relative = llvmSource(row);
-    return relative === directory || relative.startsWith(directory + "/");
-  });
-  const llvmCoreAnalysisDirectories = [ "lib/Analysis", "lib/Bitcode", "lib/DebugInfo", "lib/IRReader", "lib/Linker",
-    "lib/Object", "lib/ObjectYAML", "lib/ProfileData" ];
-  const llvmCoreOptimizationDirectories = [ "lib/IPO", "lib/Transforms" ];
-  /** @param {LlvmTarget} row @param {string[]} directories */ const belongsToDirectories = (row, directories) => directories.some(directory => {
-    const relative = llvmSource(row);
-    return relative === directory || relative.startsWith(directory + "/");
-  });
-  const commonCore = llvm.filter(row => ![ "X86", "NVPTX", "AMDGPU" ].some(target => belongsToTarget(row, target)) && !belongsToFoundation(row)),
-    coreAnalysis = commonCore.filter(row => belongsToDirectories(row, llvmCoreAnalysisDirectories)),
-    coreOptimization = commonCore.filter(row => belongsToDirectories(row, llvmCoreOptimizationDirectories));
-  const llvmPhases = /** @type {[string, LlvmTarget[]][]} */ ([
-    [ "llvm-foundation", llvm.filter(belongsToFoundation) ],
-    [ "llvm-core-analysis", coreAnalysis ],
-    [ "llvm-core-optimization", coreOptimization ],
-    // Passes and LTO link CodeGen, so keep them and all remaining common libraries after the optimization layer.
-    [ "llvm-core-codegen", commonCore.filter(row => !coreAnalysis.includes(row) && !coreOptimization.includes(row)) ],
-    [ "llvm-x86", llvm.filter(row => belongsToTarget(row, "X86")) ],
-    [ "llvm-nvptx", llvm.filter(row => belongsToTarget(row, "NVPTX")) ],
-    [ "llvm-amdgpu", llvm.filter(row => belongsToTarget(row, "AMDGPU")) ]
-  ]);
-  if (llvmPhases.some(([ , rows ]) => !rows.length)) { throw new Error("LLVM 21 target phase group is empty"); }
-  for (const [ name, rows ] of llvmPhases) { add(name, rows); }
-  const clang = archives.filter(row => row.project === "clang"), clangRoot = clang[0]?.projectRoot;
-  if (!clangRoot || clang.some(row => row.projectRoot !== clangRoot || !containsBuildPath(clangRoot, row.sourceDirectory))) {
-    throw new Error("LLVM 21 clang source roots are inconsistent");
-  }
-  /** @param {LlvmTarget} row */ const relativeClang = row => path.relative(clangRoot, row.sourceDirectory).split(path.sep).join("/");
-  add("clang-base", clang.filter(row => [ "lib/Basic", "lib/AST", "lib/Lex" ].includes(relativeClang(row))));
-  add("clang-sema", clang.filter(row => [ "lib/Analysis", "lib/Parse", "lib/Sema" ].includes(relativeClang(row))));
-  add("clang-frontend", clang.filter(row => ![ "lib/Basic", "lib/AST", "lib/Lex", "lib/Analysis", "lib/Parse", "lib/Sema" ].includes(relativeClang(row))));
-  add("lld", archives.filter(row => row.project === "lld"));
-  add("tools", selectedTools);
   const seen = phases.flatMap(phase => phase.targets);
   if (!isDeepStrictEqual([ ...seen ].sort(), components.slice().sort()) || new Set(seen).size !== seen.length) {
     throw new Error("LLVM 21 generated phase groups do not cover the distribution exactly once");
@@ -802,7 +807,8 @@ function verifyLinuxLlvmAdmission(output) {
   return final;
 }
 
-module.exports = { archiveSha256, recipeFiles, toolsComponents, metadataInstallTargets, installTargets, linuxLlvmSdkPlan, verifySourceVersion,
+module.exports = { linuxLlvmTools, linuxLlvmPhases, linuxLlvmRecipe, archiveSha256, recipeFiles, toolsComponents,
+  metadataInstallTargets, installTargets, linuxLlvmSdkPlan, verifySourceVersion,
   llvmSourceSnapshot, verifyArchiveCatalog, llvmStaticTargets, linuxDistributionSelection, verifyDistributionGraph, cmakeCache,
   verifyAmdgpulibCallsCompileFlag, auditLinuxLlvmPrefix, phaseBuildArgs, findClangLinkCommand, verifyLinuxLlvmAdmission };
 

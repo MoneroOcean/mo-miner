@@ -12,14 +12,14 @@ const { requireLinuxSysroot, linuxSysrootRecord } = require("./native-linux-sysr
 const repo = path.resolve(__dirname, "..");
 const hermesPins = Object.freeze({ revision: "26fbb82fad39d9d06901adb1d6d630dacc84c877",
   promiseSha256: "071f4322f9dba4fa06992065bc5f1eb9b11e49c9b1b6336d31f377b3e9801184" });
-// sourceInputsCurrent is the SHA-256 of the current scripts/build-source-inputs.js: any edit to that
-// shared helper must update it, or resuming a legacy Hermes cache fails as an unrecognized baseline.
+// The two Current hashes identify today's helpers. Recompute both after editing either helper.
+// The remaining hashes identify the historical producer and must stay fixed.
 const resumeBaseline = Object.freeze({ producer: "872a5c25eeacdd0d3438d7ca2cc4d9bda961f452f5f9269d3b3b42b22a16ae2a",
   sysroot: "8068216b1d43eba45d6b80da1fe94d65fd453a6723bb57f900aa4a531e8abcbb",
-  sysrootCurrent: "39d0cf52e5c857d3f07fad6621a55a35550767da16d0258dd9a5a0c38db0d1f0",
+  sysrootCurrent: "8c5920a29e9fe8b95d2f2c5701d9fc65f0e6f4db03393c174a40c9d29eb62400",
   windowsSourceInputs: "cbe016232d5ca594d97f58657673723802173efbaf42f70e0c5de05aa57441f0",
   linuxSourceInputs: "74e04fdb0227950aba00b27af02065f02ab700a30bf8b807f0fd1b84dc139330",
-  sourceInputsCurrent: "306d222b5b631b6ef37dc1f23b83737cf2ff92e9009fae14cba2d639a8bc2d4a",
+  sourceInputsCurrent: "09262632733d33235f5daaf5e0fedc69273bd0d8e8513993d2ff324c3384837e",
   windowsPatch: "b1afebda35a3873d60848853720f944f795559796783684c208c294d54a333d5", changedFile: "lib/VM/CMakeLists.txt" });
 
 /** CMake values must not become lists/interpolation or command-line fragments.

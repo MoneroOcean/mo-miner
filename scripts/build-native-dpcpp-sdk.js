@@ -5,7 +5,8 @@
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { verifyPreparedSdkSources, sdkSourceFiles, validateSourceRoots } = require("./prepare-native-sdk-sources");
 const { pins, sdkIdentity, auditBuild } = require("./native-dpcpp-pins");
-const { hasExactBuildFields, buildPathsOverlap, fileHash, readBuildJson, sourceInputs, verifySourceInputs, buildFileInputs } = require("./build-source-inputs");
+const { runLoggedCommand, hasExactBuildFields, buildPathsOverlap, fileHash, readBuildJson, sourceInputs,
+  verifySourceInputs, buildFileInputs } = require("./build-source-inputs");
 const { nativeSdkEnvironment } = require("./build-environment");
 const { compilerEnvironment: sdkCompilerEnvironment, sdkHostEnvironment, verifyCompilerEnvironment } = require("./build-native-sycl-sdk");
 const { isStaticArchive } = require("./native-audit");
@@ -99,6 +100,15 @@ function linuxSdkDependencies(text, base) {
   return [ ...files ];
 }
 
+/** Capture the same isolated object, prepared sources and compiler files on production and reuse.
+ * @param {string} sources @param {string} sourceHash @param {string} sdk @param {string} jit @param {Tools} tools */
+function linuxStaticInputs(sources, sourceHash, sdk, jit, tools) {
+  const files = [ ...Object.values(tools), path.join(sdk, "bin/clang"), path.join(sdk, "bin/clang++"), path.join(sdk,
+    ".mom-toolchain-sha256") ];
+  return { ...linuxSdkJitInput(jit), [sources]: sourceHash, ...Object.fromEntries(files.map(file =>
+    [ file, fileHash(file) ])) };
+}
+
 /** Build and inspect only. Frozen original sources and SDK headers are rechecked after
  * all independent compiler work; failed stages retain their logs without issuing success.
  * @param {string} sourcesFile @param {string} sdk @param {string} cuda @param {string} jit
@@ -117,8 +127,7 @@ function buildLinuxStaticSdk(sourcesFile, sdk, cuda, jit, output, tools, jobs, e
   verifyCompilerEnvironment(plan.hostCompilers, buildEnv);
   if ([ output, output + ".component" ].some(file => fs.lstatSync(file, { throwIfNoEntry: false }))) { throw new Error("Linux SDK output and installed component must be new"); }
   const recipe = linuxStaticSdkRecipe();
-  const inputs = { ...linuxSdkJitInput(jit), [sourcesFile]: sourceHash,
-    ...Object.fromEntries([ ...Object.values(tools), path.join(sdk, "bin/clang"), path.join(sdk, "bin/clang++"), path.join(sdk, ".mom-toolchain-sha256") ].map(file => [ file, fileHash(file) ])) };
+  const inputs = linuxStaticInputs(sourcesFile, sourceHash, sdk, jit, tools);
   const headers = linuxSdkHeaders(sdk, cuda);
   // The host compiler may change without changing the pinned SYCL headers/JIT ABI.
   const compilerVersions = /** @type {Record<string,string>} */ ({});
@@ -135,15 +144,10 @@ function buildLinuxStaticSdk(sourcesFile, sdk, cuda, jit, output, tools, jobs, e
   fs.writeFileSync(path.join(output, "before.json"), JSON.stringify({ sourcesFile, inputs, headers, recipe, hostCompilers: plan.hostCompilers,
     compilerEnvironment: plan.compilerEnvironment, compilerVersions, configure: plan.configure, compile: plan.compile }, null, 2) + "\n", { flag: "wx" });
   /** @param {string[]} command @param {string} label @param {boolean} [capture] @param {NodeJS.ProcessEnv} [commandEnv] */
-  const run = (command, label, capture = false, commandEnv = env) => {
-    const program = command[0]; if (!program) { throw new Error("Missing Linux SDK command"); }
-    const fd = fs.openSync(path.join(output, label + ".log"), "wx");
-    try {
-      const result = spawnSync(program, command.slice(1), { cwd: repo, env: commandEnv, encoding: "utf8", stdio: capture ? [ "ignore", "pipe", fd ] : [ "ignore", fd, fd ], timeout: 30 * 60 * 1000, maxBuffer: 16 << 20 });
-      if (result.status !== 0 || result.error || result.signal) { throw new Error("Linux SDK stage failed: " + label + "; inspect " + output); }
-      return result.stdout || "";
-    } finally { fs.closeSync(fd); }
-  };
+  const run = (command, label, capture = false, commandEnv = env) =>
+    runLoggedCommand(command, path.join(output, label + ".log"), repo, commandEnv, 30 * 60 * 1000, 16 << 20, capture, {
+      missing: "Missing Linux SDK command", failure: "Linux SDK stage failed: " + label + "; inspect " + output
+    });
   console.log("[native-sdk] Building original Linux SYCL/UR and all static driver adapters");
   run(plan.configure, "configure"); run(plan.compile, "build", false, buildEnv);
   const dependencies = buildFileInputs(linuxSdkDependencies(run([ tools.ninja, "-C", plan.build, "-t", "deps" ], "dependencies", true, buildEnv), plan.build));
@@ -163,7 +167,8 @@ function buildLinuxStaticSdk(sourcesFile, sdk, cuda, jit, output, tools, jobs, e
   return result;
 }
 
-module.exports = { linuxStaticSdkRecipe, linuxStaticSdkPlan, linuxSdkJitInput, linuxSdkHeaders, linuxSdkDependencies, buildLinuxStaticSdk };
+module.exports = { linuxStaticInputs, linuxStaticSdkRecipe, linuxStaticSdkPlan, linuxSdkJitInput, linuxSdkHeaders,
+  linuxSdkDependencies, buildLinuxStaticSdk };
 if (require.main === module) {
   try {
     const [ sources, sdk, cuda, jit, output, cmake, ninja, jobs = "2", cc, cxx, ...extra ] = process.argv.slice(2);

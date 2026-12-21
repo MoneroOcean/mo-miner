@@ -13,6 +13,18 @@ const stageTargets = Object.freeze({
   link: Object.freeze([ "native-dpcpp-jit" ]),
 });
 const jitBuildStages = Object.freeze(Object.keys(stageTargets));
+const jitPhases = Object.freeze([ "configure", ...jitBuildStages ]);
+const linuxJitPhases = Object.freeze([ ...jitPhases, "static-dpcpp" ]);
+
+const jitInitialEvidence = Object.freeze([ "before.json", "configured-tools.json", "commands.log",
+  "commands.stderr.log" ]);
+
+/** @param {string} phase */
+function jitPhaseEvidence(phase) {
+  return [ "stage-" + phase + ".json", phase + ".log", ...(phase === "configure" ? [] : [ "dependencies-" +
+    phase + ".log" ]),
+  ...(phase === "link" ? [ "result.json" ] : []) ];
+}
 
 /** Substitute only the target partition in the shared original compiler build plan. Stage
  * completion is not SDK certification; the final producer must still inspect/recheck inputs.
@@ -75,4 +87,5 @@ function jitBuildHandoff(value, expected, build) {
   return prior.libraries;
 }
 
-module.exports = { jitBuildStages, jitBuildStage, jitBuildOutputs, jitBuildHandoff };
+module.exports = { jitInitialEvidence, jitPhaseEvidence, jitPhases, linuxJitPhases, jitBuildStages, jitBuildStage,
+  jitBuildOutputs, jitBuildHandoff };

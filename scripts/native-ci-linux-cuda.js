@@ -1,6 +1,6 @@
 "use strict";
 
-// Native CI NVRTC verification and Linux CUDA image bundles with their bounded license sources.
+// Native CI Linux CUDA image bundles with their bounded license sources.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
 const { hasExactBuildFields, fileHash, readBuildJson } = require("./build-source-inputs");
@@ -13,8 +13,6 @@ const { canonicalExecutable, runNode } = require("./native-ci-job");
 const { extractState, listState, packState, safeRelative, temp } = require("./native-ci-tar");
 const { dpcppCudaInputPins, dpcppCudaInputsStatePaths, dpcppSourceArchivePin, provisionOneApi } = require("./native-ci-linux-sources");
 const { auditCudaPackageCopyrights, auditDpcppCudaInputs, cudaPackageNames } = require("./native-dpcpp-cuda-inputs");
-const { admitLinuxLlvmOutput } = require("./native-ci-linux-llvm");
-const { hermesBuildTools } = require("./native-ci-linux-support");
 const repo = path.resolve(__dirname, "..");
 
 const cutlassVersion = "v4.6.1", cutlassArchiveSha256 = "455d9ba37d57cb214d67b5d1a6070441244b378bcacb2e916c3b86f2a9b02e1c",
@@ -25,47 +23,40 @@ const cutlassVersion = "v4.6.1", cutlassArchiveSha256 = "455d9ba37d57cb214d67b5d
 /** @param {string} name */
 const cudaCopyrightName = name => name.replace(/-12-9$/, "-12.9-copyright.txt");
 
-/** NVRTC verification keeps both vendor archives and assembled libraries local to one job.
- * Only compact receipts and the Linux CPU proof outputs cross the artifact boundary.
- * @param {Pick<ReturnType<typeof import("./native-ci-linux-sources").ciPaths>, "suffix" | "runnerTemp"> & {env?: NodeJS.ProcessEnv}} paths
- * @param {"linux" | "windows"} platform @param {NodeJS.ProcessEnv} [environment] */
-function nvrtcStatePaths(paths, platform, environment = paths.env || process.env) {
-  if (platform !== "linux" && platform !== "windows") { throw new Error("Native NVRTC CI target must be linux or windows"); }
-  const suffix = paths.suffix, key = platform.toUpperCase(), sourceName = `mom-native-nvrtc-${platform}-prerequisites-${suffix}`,
-    sdkName = `mom-native-nvrtc-${platform}-sdk-${suffix}`, evidenceName = `mom-native-nvrtc-${platform}-verification-${suffix}`,
-    source = path.join(temp, sourceName), sdkRoot = path.join(temp, sdkName), evidence = path.join(temp, evidenceName),
-    proofParent = path.join(temp, "mom-native-nvrtc-linux-proof-" + suffix),
-    verificationTar = path.join(paths.runnerTemp, `native-nvrtc-${platform}-verification-${suffix}.tar`);
-  if (environment[`MOM_NATIVE_NVRTC_${key}_SOURCE_DIR`] !== source || environment[`MOM_NATIVE_NVRTC_${key}_SDK_DIR`] !== sdkRoot) {
-    throw new Error(`Native NVRTC ${platform} roots must exactly match this workflow run`);
-  }
-  return { platform, source, sourceName, sdkRoot, sdkName, evidence, evidenceName, proofParent, verificationTar };
+/** @param {string} root @param {string} handoffRoot */
+function cudaImageOutputs(root, handoffRoot) {
+  const headerRoot = path.join(root, "headers"), cutlassRoot = path.join(root, "cutlass"),
+    output = path.join(root, "bundle"), noticeRoot = path.join(handoffRoot, "notice-sources");
+  return { root, headerRoot, output, cutlassRoot, cutlassInclude: path.join(cutlassRoot, "include"),
+    cutlassMarker: path.join(cutlassRoot, ".mom-version"), cutlassLicense: path.join(cutlassRoot, "LICENSE.txt"),
+    header126: path.join(headerRoot, "cuda-12.6.inc"), header133: path.join(headerRoot, "cuda-13.3.inc"),
+    config: path.join(root, "worker-config.json"), result: path.join(output, "result.json"),
+    handoffRoot, noticeRoot, noticeManifest: path.join(noticeRoot, "manifest.json") };
 }
 
 /** Same-run build-only CUDA image inputs and the admitted image/license-source handoff.
  * @param {Pick<ReturnType<typeof import("./native-ci-linux-sources").ciPaths>, "suffix" | "runnerTemp">} paths @param {NodeJS.ProcessEnv} [environment] */
 function cudaImagesStatePaths(paths, environment = process.env) {
-  const linux = nvrtcStatePaths(paths, "linux", environment), dpcpp = dpcppCudaInputsStatePaths(paths, environment),
+  const linux = { source: path.join(temp, "mom-native-nvrtc-linux-prerequisites-" + paths.suffix),
+    sdkRoot: path.join(temp, "mom-native-nvrtc-linux-sdk-" + paths.suffix) };
+  if (environment["MOM_NATIVE_NVRTC_LINUX_SOURCE_DIR"] !== linux.source ||
+      environment["MOM_NATIVE_NVRTC_LINUX_SDK_DIR"] !== linux.sdkRoot) {
+    throw new Error("Native NVRTC linux roots must exactly match this workflow run");
+  }
+  const dpcpp = dpcppCudaInputsStatePaths(paths, environment),
     source126Name = `mom-native-nvrtc-linux-12.6-prerequisites-${paths.suffix}`,
     sdk126Name = `mom-native-nvrtc-linux-12.6-sdk-${paths.suffix}`,
     source126 = path.join(temp, source126Name), sdk126 = path.join(temp, sdk126Name),
     name = `mom-native-cuda-images-${paths.suffix}`, root = path.join(temp, name),
-    headerRoot = path.join(root, "headers"), cutlassRoot = path.join(root, "cutlass"),
-    cutlassLicense = path.join(cutlassRoot, "LICENSE.txt"),
-    output = path.join(root, "bundle"), config = path.join(root, "worker-config.json"),
     handoffName = `mom-native-cuda-images-handoff-${paths.suffix}`, handoffRoot = path.join(temp, handoffName),
-    noticeRoot = path.join(handoffRoot, "notice-sources"), noticeManifest = path.join(noticeRoot, "manifest.json"),
     tar = path.join(paths.runnerTemp, `native-linux-cuda-images-${paths.suffix}.tar`);
   if (environment["MOM_NATIVE_NVRTC_LINUX_126_SOURCE_DIR"] !== source126 ||
       environment["MOM_NATIVE_NVRTC_LINUX_126_SDK_DIR"] !== sdk126 || environment["MOM_NATIVE_CUDA_IMAGES_DIR"] !== root ||
       !path.isAbsolute(paths.runnerTemp) || fs.realpathSync(paths.runnerTemp) !== paths.runnerTemp) {
     throw new Error("Native CUDA image inputs must exactly match this run's source, SDK and output roots");
   }
-  return { linux, source126, source126Name, sdk126, sdk126Name, dpcpp, name, root, headerRoot,
-    cutlassRoot, cutlassInclude: path.join(cutlassRoot, "include"), cutlassMarker: path.join(cutlassRoot, ".mom-version"),
-    cutlassLicense, noticeRoot, noticeManifest,
-    header126: path.join(headerRoot, "cuda-12.6.inc"), header133: path.join(headerRoot, "cuda-13.3.inc"),
-    output, config, result: path.join(output, "result.json"), handoffName, handoffRoot, tar,
+  return { linux, source126, source126Name, sdk126, sdk126Name, dpcpp, name, handoffName, tar,
+    ...cudaImageOutputs(root, handoffRoot),
     incomingDpcppTar: path.join(paths.runnerTemp, "incoming", path.basename(dpcpp.sdkTar)) };
 }
 
@@ -410,134 +401,5 @@ function buildLinuxCudaImages(paths) {
   console.log(`[native-ci] CUDA images plus ${noticeSources.files.length} bounded same-run license sources admitted (${packed.bytes} bytes); this subset is not complete native distribution notices or publication qualification.`);
 }
 
-/** Recheck the LLVM producer's audited install inventory before using its tools for NVRTC proof.
- * @param {ReturnType<typeof import("./native-ci-linux-sources").ciPaths>} paths */
-function staticNvrtcLlvmConfig(paths) {
-  const sdk = path.join(paths.output, "sdk"), llvmConfig = canonicalExecutable(path.join(sdk, "bin/llvm-config")),
-    env = { ...paths.env, GIT_OPTIONAL_LOCKS: "0" };
-  /** @param {string[]} args */
-  const query = args => {
-    const result = spawnSync(llvmConfig, args, { encoding: "utf8", env, timeout: 30000, maxBuffer: 1 << 20 });
-    if (result.error || result.signal || result.status !== 0 || result.stderr || typeof result.stdout !== "string") {
-      throw new Error("Same-run LLVM 21 tool query failed: llvm-config " + args.join(" "), { cause: result.error });
-    }
-    return result.stdout.trim();
-  };
-  const bin = path.join(sdk, "bin"), selectedBin = fs.realpathSync(query([ "--bindir" ]));
-  if (selectedBin !== fs.realpathSync(bin) || query([ "--version" ]) !== "21.1.8") {
-    throw new Error("Same-run LLVM SDK does not identify its own LLVM 21.1.8 tool directory");
-  }
-  for (const name of [ "llvm-config", "clang++", "ld.lld" ]) {
-    const selected = canonicalExecutable(path.join(selectedBin, name)), relative = path.relative(fs.realpathSync(sdk), selected);
-    if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + path.sep)) {
-      throw new Error("NVRTC proof tool escapes the same-run LLVM SDK: " + name);
-    }
-  }
-  return llvmConfig;
-}
-
-/** Copy only regular proof receipts, logs and generated source outputs; never SDK binaries.
- * @param {string} source @param {string} destination */
-function copyNvrtcEvidenceFile(source, destination) {
-  const stat = fs.lstatSync(source);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 32 * 1024 * 1024) {
-    throw new Error("NVRTC verification evidence must be a bounded regular file: " + path.basename(source));
-  }
-  fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL);
-}
-
-/** @param {ReturnType<typeof nvrtcStatePaths>} state @param {string} proofDirectory
- * @param {{receipt: {platform: string, source?: {receiptSha256?: string}}, receiptFile: string, receiptSha256: string}} admitted */
-function packNvrtcVerification(state, proofDirectory, admitted) {
-  if (fs.existsSync(state.evidence)) { throw new Error("Native NVRTC verification evidence output already exists"); }
-  fs.mkdirSync(state.evidence, { mode: 0o700 });
-  copyNvrtcEvidenceFile(path.join(state.source, "fetch.json"), path.join(state.evidence, "fetch.json"));
-  copyNvrtcEvidenceFile(admitted.receiptFile, path.join(state.evidence, "sdk.json"));
-  if (state.platform === "linux") {
-    const proofReceipt = path.join(proofDirectory, "result.json"), proof = readBuildJson(proofReceipt),
-      expectedSource = { file: "tests/reference/nvrtc-probe-kernel.inc", sha256: fileHash(path.join(repo, "tests/reference/nvrtc-probe-kernel.inc")) };
-    if (proof.sdk !== state.sdkRoot || proof.vendor?.receiptSha256 !== admitted.receiptSha256 ||
-        !Array.isArray(proof.files) || proof.files.length !== 4 || !isDeepStrictEqual(proof.source, expectedSource)) {
-      throw new Error("NVRTC CPU proof does not bind the admitted run-scoped SDK and maintained source");
-    }
-    const expectedOutputs = [ "compute_120.ptx", "compute_80.ptx", "sm_120.cubin", "sm_80.cubin" ].sort();
-    if (!isDeepStrictEqual(proof.files.map((/** @type {{name?: string} | null} */ row) => row?.name).sort(), expectedOutputs)) {
-      throw new Error("NVRTC CPU proof output matrix is incomplete or contains unexpected files");
-    }
-    const proofOutput = path.join(state.evidence, "proof"); fs.mkdirSync(proofOutput, { mode: 0o700 });
-    copyNvrtcEvidenceFile(proofReceipt, path.join(proofOutput, "result.json"));
-    for (const directory of [ "actual", "expected", "lld" ]) {
-      const sourceDirectory = path.join(proofDirectory, directory), destination = path.join(proofOutput, directory);
-      const stat = fs.lstatSync(sourceDirectory);
-      if (!stat.isDirectory() || stat.isSymbolicLink() ||
-          !isDeepStrictEqual(fs.readdirSync(sourceDirectory).sort(), expectedOutputs)) {
-        throw new Error("NVRTC proof output is not the exact generated-code matrix: " + directory);
-      }
-      fs.mkdirSync(destination, { mode: 0o700 });
-      for (const row of proof.files) {
-        if (typeof row.name !== "string" || !/^[A-Za-z0-9_.+-]{1,128}$/.test(row.name) ||
-            !Number.isSafeInteger(row.bytes) || row.bytes < 1 || !/^[0-9a-f]{64}$/.test(row.sha256 || "")) {
-          throw new Error("Invalid NVRTC generated proof output record");
-        }
-        const file = path.join(sourceDirectory, row.name), outputStat = fs.lstatSync(file);
-        if (!outputStat.isFile() || outputStat.isSymbolicLink() || outputStat.size !== row.bytes || fileHash(file) !== row.sha256) {
-          throw new Error("NVRTC generated proof output changed before evidence packaging: " + row.name);
-        }
-        copyNvrtcEvidenceFile(file, path.join(destination, row.name));
-      }
-    }
-    const logs = path.join(proofOutput, "logs"); fs.mkdirSync(logs, { mode: 0o700 });
-    for (const name of [ "build.log", "oracle-build.log", "compile.log", "oracle.log", "llvm-tools.log",
-      "lld-build.log",
-      "lld.log", "arguments.log", "dependencies.log", "syscalls.log", "isolated-paths.log" ]) {
-      copyNvrtcEvidenceFile(path.join(proofDirectory, name), path.join(logs, name));
-    }
-  }
-  const packed = packState(state.verificationTar, temp, [ state.evidenceName ]);
-  if (packed.bytes > 128 * 1024 * 1024) { throw new Error("NVRTC verification evidence exceeded its bounded upload size"); }
-  return packed;
-}
-
-/** Fetch, assemble, and admit one target SDK in the same job; Linux also runs the strict CPU oracle.
- * Vendor archives, assembled libraries, and linked proof executables never enter the uploaded tar.
- * @param {ReturnType<typeof import("./native-ci-linux-sources").ciPaths>} paths @param {"linux" | "windows"} platform */
-function verifyNvrtcTarget(paths, platform) {
-  const state = nvrtcStatePaths(paths, platform, paths.env);
-  if ([ state.source, state.sdkRoot, state.evidence, ...(platform === "linux" ? [ state.proofParent ] : []) ].some(item => fs.existsSync(item))) {
-    throw new Error("Native NVRTC verification requires new run-scoped outputs");
-  }
-  runNode("scripts/fetch-native-sdk-sources.js", [ "nvrtc-" + platform, state.source, "--allow-network" ], paths.env, 15 * 60 * 1000);
-  const fetched = verifyNvrtcArchives(platform, state.source), fetchReceipt = readBuildJson(path.join(state.source, "fetch.json"));
-  if (fetched.target !== "nvrtc-" + platform || fetched.status !== "PASS" || fetched.compiled !== false ||
-      fetched.publicationQualified !== false || fetchReceipt.target !== "nvrtc-" + platform) {
-    throw new Error("Native NVRTC acquisition is not the pinned build-only target cohort");
-  }
-  runNode("scripts/prepare-native-nvrtc-sdk.js", [ platform, state.source, state.sdkRoot ], paths.env, 15 * 60 * 1000);
-  const admitted = nvrtcSdkInputs(platform, state.sdkRoot), sdk = admitted.receipt;
-  if (sdk.platform !== platform || sdk.vendorPrebuilt !== true || sdk.sourceRebuilt !== false || sdk.compiled !== false ||
-      sdk.publicationQualified !== false || sdk.redistributionQualified !== false || sdk.source.receiptSha256 !== fileHash(path.join(state.source, "fetch.json"))) {
-    throw new Error("Native NVRTC SDK admission must remain vendor-prebuilt and non-publication-qualified");
-  }
-  let proofDirectory = "";
-  if (platform === "linux") {
-    provisionOneApi(paths, "/var/tmp/mom-dev-native-nvrtc-" + paths.suffix);
-    const tools = hermesBuildTools();
-    admitLinuxLlvmOutput(paths);
-    const llvmConfig = staticNvrtcLlvmConfig(paths);
-    fs.mkdirSync(state.proofParent, { mode: 0o700 });
-    runNode("scripts/probe-static-nvrtc.js", [ state.sdkRoot, state.proofParent ],
-      { ...paths.env, CXX: tools.cxx, LLVM_CONFIG: llvmConfig }, 15 * 60 * 1000);
-    const children = fs.readdirSync(state.proofParent);
-    if (children.length !== 1) { throw new Error("Static NVRTC proof did not produce exactly one evidence directory"); }
-    proofDirectory = path.join(state.proofParent, children[0] || "");
-    const proofStat = fs.lstatSync(proofDirectory);
-    if (!proofStat.isDirectory() || proofStat.isSymbolicLink()) { throw new Error("Static NVRTC proof output is not a real directory"); }
-  }
-  const packed = packNvrtcVerification(state, proofDirectory, admitted);
-  console.log(`[native-ci] Verified NVRTC ${platform}; vendor SDK stays on-runner and no release qualification is implied (${packed.bytes} evidence bytes).`);
-  return packed;
-}
-
 module.exports = { auditCudaNoticeFiles, auditCudaNoticeSources, buildLinuxCudaImageTree, buildLinuxCudaImages, cudaCopyrightName,
-  cudaImageWorkerRecipe, cudaImagesStatePaths, cudaNoticeSourcePlan, nvrtcStatePaths, packNvrtcVerification,
-  retainCudaNoticeSources, verifyNvrtcTarget };
+  cudaImageWorkerRecipe, cudaImagesStatePaths, cudaNoticeSourcePlan, cudaImageOutputs, retainCudaNoticeSources };

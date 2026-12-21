@@ -7,9 +7,8 @@ const { appendWorkflowOutputs, ciBuildJobs, ciSuffix, runNode } = require("./nat
 const { fileHash, nativeSourceInputs, verifySourceInputs } = require("./build-source-inputs");
 const { listState, packState, safeRelative, temp } = require("./native-ci-tar");
 const { windowsControllerReadJson, windowsControllerRegularFile } = require("./native-ci-windows-controller");
+const { gpuProfilesSorted: windowsGpuHandoffProfiles } = require("./native-gpu-profiles");
 const repo = path.resolve(__dirname, "..");
-
-const windowsGpuHandoffProfiles = Object.freeze([ "acpp-cuda", "acpp-hip", "dpcpp", "dpcpp-opencl", "oneapi" ]);
 
 const windowsGpuHandoffMaxFiles = 512, windowsGpuHandoffMaxBytes = 512 << 20;
 

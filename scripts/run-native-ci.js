@@ -8,7 +8,7 @@ const { buildDpcppCudaInputs, buildLinuxGnuHeaders, buildWindowsGnuHeaders, ciPa
   fetchLinuxSources, fetchRocmSources, fetchZstdSource, prepareLinuxSysrootCi, sourcesTarName, verifyIoSource } = require("./native-ci-linux-sources");
 const { buildLinuxLlvmCi, buildLinuxLlvmSdkHandoff, buildLinuxLlvmToolsCi } = require("./native-ci-linux-llvm");
 const { buildHermesSdk, buildIoOpenSsl, buildOpenmpSdk, buildZstdSdk } = require("./native-ci-linux-support");
-const { buildLinuxCudaImages, verifyNvrtcTarget } = require("./native-ci-linux-cuda");
+const { buildLinuxCudaImages } = require("./native-ci-linux-cuda");
 const { admitLinuxJitRuntimeProof, buildLinuxJitResources, buildLinuxJitSdk } = require("./native-ci-linux-jit");
 const { buildAcppCudaHipSdk, buildRocmComgrSdk, buildRocmHostSdk } = require("./native-ci-linux-rocm");
 const { buildLinuxNativeApplication, buildLinuxNativeComponent, buildLinuxNativeSdkDescriptor } = require("./native-ci-linux-release");
@@ -19,7 +19,8 @@ const { buildWindowsGpuProfileCi } = require("./native-ci-windows-gpu");
 
 /** Stages that take no argument beyond their name; each runs on its own native-job.yml job. */
 const linuxStages = Object.freeze({
-  "linux-sysroot": prepareLinuxSysrootCi, "linux-llvm": buildLinuxLlvmCi, "linux-llvm-installed-sdk": buildLinuxLlvmSdkHandoff,
+  sources: fetchLlvmSources, "linux-sysroot": prepareLinuxSysrootCi, "linux-llvm": buildLinuxLlvmCi,
+  "linux-llvm-installed-sdk": buildLinuxLlvmSdkHandoff,
   "linux-llvm-tools": buildLinuxLlvmToolsCi, "acpp-sources": fetchAcppSource, "linux-sources": fetchLinuxSources,
   "dpcpp-cuda-inputs": buildDpcppCudaInputs, "gnu-headers": buildLinuxGnuHeaders, "windows-gnu-headers": buildWindowsGnuHeaders,
   "linux-jit": buildLinuxJitSdk, "linux-jit-resources": buildLinuxJitResources,
@@ -63,18 +64,15 @@ async function runStage(args) {
   if (stage === "windows-host-sdk-sources") { buildWindowsHostSdkSourcesCi(); return; }
   if (stage === "windows-controller-io") { await buildWindowsControllerIoCi(); return; }
   if (stage === "windows-controller-hermes") { buildWindowsControllerHermesCi(); return; }
-  const paths = ciPaths();
-  if (stage === "sources") { fetchLlvmSources(paths); return; }
-  if (stage === "nvrtc-linux" || stage === "nvrtc-windows") { verifyNvrtcTarget(paths, stage === "nvrtc-linux" ? "linux" : "windows"); return; }
   if (!Object.hasOwn(linuxStages, stage)) { throw new Error("Unknown native CI stage: " + stage); }
-  await linuxStages[/** @type {keyof typeof linuxStages} */ (stage)](paths);
+  await linuxStages[/** @type {keyof typeof linuxStages} */ (stage)](ciPaths());
 }
 
 module.exports = { runStage };
 
 if (require.main === module) {
   if (process.argv[2] !== "stage" || process.argv.length < 4) {
-    const stages = [ "sources", "nvrtc-linux", "nvrtc-windows", ...Object.keys(linuxStages),
+    const stages = [ ...Object.keys(linuxStages),
       "linux-native-component <profile>", "windows-native-core", "windows-host-sdk-sources", "windows-controller-io",
       "windows-controller-hermes", "windows-native-gpu <profile> <config.json> <config-sha256>", "windows-native-llvm21-descriptor <input.json> <sha256>" ];
     console.error("Usage: run-native-ci.js stage " + stages.join("|"));

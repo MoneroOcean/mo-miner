@@ -2,7 +2,9 @@
 const fs = require("node:fs"), os = require("node:os"), path = require("node:path"), assert = require("node:assert/strict"), test = require("node:test");
 const { spawnSync } = require("node:child_process");
 const { runInNewContext } = require("node:vm");
-const { absolutePath, nativeSdkConfig, nativeSdkLinkInputs, nativeSdkSourceInputs, nativeReleaseComponents, nativeStage, compactNativeRelease, buildNativeRelease } = require("../scripts/build-native-release");
+const { buildLinuxComponent, absolutePath, nativeSdkConfig, nativeSdkLinkInputs, nativeSdkSourceInputs,
+  nativeReleaseComponents, nativeStage, compactNativeRelease, buildNativeRelease } =
+  require("../scripts/build-native-release");
 const { run: runNativeControllerCommand, flushLinuxObjectBatch } = require("../scripts/build-native-application");
 const { buildNativeArtifact, nativeReleaseArguments, packNativeEntrypoint } = require("../scripts/build-release");
 const { packageNativeRelease } = require("../scripts/package-native-release");
@@ -16,6 +18,17 @@ const repo = path.resolve(__dirname, "..");
 /** @typedef {typeof import('../scripts/native-release-sdk-inputs') & {nativeZstdInputs: typeof import('../scripts/build-native-zstd').nativeZstdInputs,
  * nativeOpenSslInputs: typeof import('../scripts/build-native-openssl').nativeOpenSslInputs,
  * cudaImageInputs: typeof import('../scripts/native-cuda-images').cudaImageInputs}} ImageSourceReaders */
+/** @param {(args:string[], options:import("node:child_process").SpawnSyncOptions)=>void} produce */
+function successfulStage(produce) {
+  /** @param {string} command @param {string[]} args @param {import("node:child_process").SpawnSyncOptions} options */
+  function run(command, args, options) {
+    assert.equal(command, process.execPath);
+    produce(args, options);
+    return { pid: 1, output: [], stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), status: 0, signal: null };
+  }
+  return /** @type {typeof spawnSync} */ (/** @type {unknown} */ (run));
+}
+
 function configuration() {
   return { version: 1, cpu: { cache: "/sdk/cache", prepareCache: false },
     controller: { source: "/sdk/hermes", build: "/sdk/hermes-build", openssl: "/sdk/openssl", io: "/sdk/io", cc: "/sdk/cc", nvml: "/sdk/nvml.h" },
@@ -166,6 +179,57 @@ test.describe("Native source-build SDK descriptor admission", () => {
   test("complete SDK describes exactly every maintained compiler", () => { assert.equal(nativeSdkConfig(configuration(), repo).keys.length, 5); });
   test("unknown SDK versions fail before any compiler", () => { const c = configuration(); c.version = 2; assert.throws(() => nativeSdkConfig(c, repo), /descriptor/); });
   test("a missing compiler cannot silently narrow the release", () => { const c = configuration(); Reflect.deleteProperty(c.gpu, "acpp-hip"); assert.throws(() => nativeSdkConfig(c, repo), /every maintained/); });
+  test("Linux GPU components bind every profile to its producer, factory and object", t => {
+    const sdk = configuration(), backends = new Map([[ "acpp-cuda", "cuda" ], [ "acpp-hip", "hip" ]]);
+    for (const [ key, profile ] of Object.entries(sdk.gpu)) {
+      const backend = backends.get(key), script = backend ? "native-gpu-build.js" : "build-native-gpu.js",
+        factory = "mom_native_gpu_" + key.replaceAll("-", "_"), object = __filename;
+      for (const record of [{ factory, object }, { factory: "mom_native_gpu_other", object }, null,
+        { factory, object: 1 }, { factory, object: "relative" }]) {
+        const output = tempDir(t, "mom-gpu-plan-"), directory = path.join(output, "gpu", key),
+          receipt = path.join(directory, "result.json"), ci = record?.factory !== "mom_native_gpu_other";
+        fs.mkdirSync(path.join(output, "logs"));
+        const spawn = successfulStage((args, options) => {
+          assert.deepEqual(args, [ "--max-old-space-size=256", path.join(repo, "scripts", script),
+            ...profile.args, directory ]);
+          assert.equal(options.env?.[backend ? "MOM_AOT_SYCL_BACKEND" : "MOM_AOT_DPCPP_PROFILE"], backend || key);
+          assert.equal(options.env?.["MOM_AOT_BUILD_ONLY"], "1");
+          fs.mkdirSync(directory);
+          fs.writeFileSync(receipt, JSON.stringify(record));
+        });
+        const build = () => buildLinuxComponent(sdk, key, output, {}, undefined, { spawn, ci });
+        if (record?.object === object && record.factory === factory) {
+          assert.deepEqual(build(), { receipt, object });
+        } else {
+          assert.throws(build, ci ? /Native GPU factory producer receipt is incomplete/ :
+            /Unexpected built native GPU/);
+        }
+      }
+    }
+    Reflect.deleteProperty(sdk.gpu, "oneapi");
+    assert.throws(() => buildLinuxComponent(sdk, "oneapi", "", {}, undefined, { ci: true }),
+      /Admitted SDK descriptor is missing the selected GPU factory: oneapi/);
+  });
+
+  test("Linux Core admits only a portable GPU receipt bound to the produced archive", t => {
+    const sdk = configuration();
+    for (const invalid of [ undefined, null, { portable: false }, { gpu: false }, { objectSha256: "0".repeat(64) }]) {
+      const output = tempDir(t, "mom-core-plan-"), core = path.join(output, "core"),
+        receipt = path.join(core, "inputs.json"), object = path.join(core, "cpu-core.a");
+      fs.mkdirSync(path.join(output, "logs"));
+      const spawn = successfulStage((args) => {
+        assert.deepEqual(args, [ "--max-old-space-size=256", path.join(repo, "scripts/build-native-core.js"),
+          sdk.cpu.cache, core, "--gpu" ]);
+        fs.mkdirSync(core); fs.writeFileSync(object, "fixture");
+        const valid = { gpu: true, portable: true, objectSha256: fileHash(object) };
+        fs.writeFileSync(receipt, JSON.stringify(invalid === null ? null : { ...valid, ...invalid }));
+      });
+      const build = () => buildLinuxComponent(sdk, "core", output, {}, undefined, { spawn });
+      if (invalid === undefined) {
+        assert.deepEqual(build(), { receipt, object });
+      } else { assert.throws(build, /original portable Core receipt/); }
+    }
+  });
   test("unrecognized extra profiles are rejected", () => { const c = configuration(); Object.assign(c.gpu, { unknown: { args: []}}); assert.throws(() => nativeSdkConfig(c, repo), /every maintained/); });
   test("SDK link descriptors cannot carry prebuilt application objects", () => { const c = configuration(); Object.assign(c.sdk, { objects: []}); assert.throws(() => nativeSdkConfig(c, repo), /descriptor/); });
   test("SDK templates cannot carry old factory receipts", () => { const c = configuration(); Object.assign(c.sdk, { receipts: []}); assert.throws(() => nativeSdkConfig(c, repo), /descriptor/); });

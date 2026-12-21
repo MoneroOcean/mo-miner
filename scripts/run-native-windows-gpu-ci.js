@@ -15,10 +15,9 @@ const { sdkComponents } = require("./prepare-native-sdk-sources");
 const { boundedStepMs } = require("./ci/job");
 const { linuxLlvmToolHandoffInputs, linuxLlvmAcppFrontendInputs } = require("./native-linux-llvm-tools");
 const { windowsNativeGpuConfig, windowsNativeAcppGpuConfig } = require("./native-windows-gpu-config");
+const { acppGpuProfiles, gpuProfileBuildOrder: windowsGpuProfiles } = require("./native-gpu-profiles");
 // Reserve the producer's five-minute build minimum, seven-minute pack budget and admission margin.
 const factoryReserveMs = 14 * 60 * 1000;
-const windowsGpuProfiles = Object.freeze([ "oneapi", "dpcpp", "dpcpp-opencl", "acpp-cuda", "acpp-hip" ]);
-const acppGpuProfiles = Object.freeze(/** @type {string[]} */ ([ "acpp-cuda", "acpp-hip" ]));
 
 /** Keep ACPP plugin/frontend execution free of unrelated DPC++ or Intel loader state. @param {string} profile @param {string|null} dpcppRoot */
 function windowsGpuLibraryPath(profile, dpcppRoot) {

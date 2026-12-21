@@ -4,7 +4,7 @@
 // preflight, and the relative-path and canonical-directory admission shared by the handoff readers.
 const fs = require("node:fs"), path = require("node:path"), { spawn, spawnSync } = require("node:child_process");
 const { createHash } = require("node:crypto"), { once } = require("node:events"), { pipeline } = require("node:stream/promises");
-const { fileHash } = require("./build-source-inputs");
+const { relativeMember, fileHash } = require("./build-source-inputs");
 
 const tar = "/usr/bin/tar", temp = "/tmp";
 
@@ -36,10 +36,7 @@ async function tarDigest(args, environment, timeout, fd) {
 }
 
 /** @param {string} name */
-function safeRelative(name) {
-  return typeof name === "string" && name.length > 0 && name.length <= 4096 && !name.startsWith("/") &&
-    !name.includes("\\") && !/[\r\n\0]/.test(name) && name.split("/").every(part => part && part !== "." && part !== "..");
-}
+function safeRelative(name) { return relativeMember(name, 4096); }
 
 /** Admit an existing directory by its exact canonical absolute path: no symlink, redirected
  * parent or unnormalized spelling, so later path.join results stay inside the admitted tree.

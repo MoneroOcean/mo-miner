@@ -58,10 +58,24 @@ function nativeBuildJobs(environment = process.env) {
 /** SDK archives can be gigabytes. Hash regular files with bounded storage and reject a
  * changing input rather than publishing a digest of an inconsistent build dependency.
  * @param {string} file */
-function fileHash(file) {
-  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+function fileHash(file) { return hashBuildFile(file); }
+
+/** Ordinary compiler inputs may be symlinks. Pinned inputs must open the admitted inode.
+ * @param {string} file @param {boolean} pinned */
+function openBuildInput(file, pinned) {
+  const noFollow = pinned ? fs.constants.O_NOFOLLOW || 0 : 0;
+  return fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | noFollow);
+}
+
+/** @param {string} file @param {import("node:fs").BigIntStats} [expected] @param {boolean} [checkMode]
+ * @param {string} [label] */
+function hashBuildFile(file, expected, checkMode = true, label) {
+  const fd = openBuildInput(file, !!expected);
   try {
     const before = fs.fstatSync(fd, { bigint: true });
+    if (expected && !sameBuildIdentity(expected, before, checkMode)) {
+      throw new Error(label ? label + " changed before hashing" : "Build input changed before hashing: " + file);
+    }
     if (!before.isFile()) { throw new Error("Build input is not a regular file: " + file); }
     const buffer = Buffer.allocUnsafe(64 << 10), hash = createHash("sha256");
     let bytes = 0n;
@@ -72,8 +86,8 @@ function fileHash(file) {
       bytes += BigInt(size); hash.update(buffer.subarray(0, size));
     }
     const after = fs.fstatSync(fd, { bigint: true });
-    if (bytes !== before.size || after.size !== before.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) {
-      throw new Error("Build input changed while hashing: " + file);
+    if (bytes !== before.size || !sameBuildIdentity(before, after, checkMode)) {
+      throw new Error(label ? label + " changed while hashing" : "Build input changed while hashing: " + file);
     }
     return hash.digest("hex");
   } finally { fs.closeSync(fd); }
@@ -166,7 +180,8 @@ function nativeSourceInputs(root, kind) {
     "scripts/native-gpu-table.js", "scripts/native-compiler-isolation.js", "scripts/native-audit.js", "sycl/lib.h",
     "scripts/cpu-cflags.sh", "scripts/cpu-optflags.sh", "scripts/cpu-feature.sh" ] :
     [ "scripts/native-gpu-build.js", "scripts/build-native-gpu.js", "scripts/build-native-windows-gpu.js", "scripts/native-windows-wrapper.js",
-      "scripts/build-native-windows-controller.js", "scripts/build-native-release.js", "scripts/build-environment.js",
+      "scripts/build-native-windows-controller.js", "scripts/build-native-release.js", "scripts/native-gpu-profiles.js",
+      "scripts/build-environment.js",
       "runtime/adaptivecpp-static.patch", "runtime/adaptivecpp-jit.patch",
       "tests/native/dpcpp-static/static-windows.h", "scripts/native-gpu-table.js",
       "scripts/native-compiler-isolation.js", "scripts/native-audit.js", "scripts/native-sycl-inputs.js", "scripts/native-hcf.js",
@@ -200,7 +215,7 @@ function sameBuildFile(a, b) {
  * compiler logs and compile databases. Non-regular files cannot block a build preflight.
  * @param {string} file @param {number} [maximum] @param {import("node:fs").Stats} [expected] */
 function readBuildBytes(file, maximum = 8 << 20, expected) {
-  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  const fd = openBuildInput(file, !!expected);
   try {
     const stat = fs.fstatSync(fd);
     if (expected && !sameBuildFile(stat, expected)) { throw new Error("Build receipt changed before admission: " + file); }
@@ -251,7 +266,7 @@ function hasExactBuildFields(value, keys) {
 /** Admit an exact local file path before opening producer state or tools.
  * @param {string} file @param {string} label @param {number} [maximum] */
 function canonicalBuildFile(file, label, maximum = 8 << 20) {
-  if (typeof file !== "string") { throw new Error(label + " path is invalid"); }
+  if (typeof file !== "string" || !path.isAbsolute(file)) { throw new Error(label + " path is invalid"); }
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (!stat?.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > maximum || fs.realpathSync(file) !== file) {
     throw new Error(label + " is not a bounded canonical regular file: " + file);
@@ -441,6 +456,50 @@ function validateNamedTools(value, names, errorMessage, checkPath = safeAbsolute
   return tools;
 }
 
+/** Read the job count a producer recorded only as `--parallel N` in its compile command. @param {unknown} command */
+function recordedParallelJobs(command) {
+  const args = Array.isArray(command) ? command : [], index = args.indexOf("--parallel"),
+    value = index < 0 ? undefined : args[index + 1];
+  if (typeof value !== "string" ||
+    !/^[1-9]\d?$/.test(value)) { throw new Error("Native SDK receipt does not record its build parallelism"); }
+  return Number(value);
+}
+
+/** @param {string} file @param {string} label @param {boolean} [singleLink] */
+function regularFile(file, label, singleLink = false) {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.isSymbolicLink() || singleLink && stat.nlink !== 1 || fs.realpathSync(file) !== file) {
+    throw new Error(label + " is missing or not a canonical regular file: " + file);
+  }
+  return file;
+}
+
+/** Common POSIX member syntax. Each format supplies its own length and additional exclusions.
+ * @param {unknown} name @param {number} maximum @returns {name is string} */
+function relativeMember(name, maximum) {
+  return typeof name === "string" && name.length > 0 && name.length <= maximum && !name.startsWith("/") &&
+    !name.includes("\\") && !/[\r\n\0]/.test(name) && name.split("/").every(part => part && part !== "." &&
+      part !== "..");
+}
+
+/** Stream diagnostics into a new log, optionally capturing a bounded stdout inventory.
+ * @param {string[]} command @param {string} log @param {string} cwd @param {NodeJS.ProcessEnv} env
+ * @param {number} timeout @param {number} maxBuffer @param {boolean} capture
+ * @param {{missing:string, failure:string}} errors */
+function runLoggedCommand(command, log, cwd, env, timeout, maxBuffer, capture, errors) {
+  const program = command[0];
+  if (!program) { throw new Error(errors.missing); }
+  const fd = fs.openSync(log, "wx");
+  try {
+    const result = spawnSync(program, command.slice(1), { cwd, env, encoding: "utf8", timeout, maxBuffer,
+      stdio: capture ? [ "ignore", "pipe", fd ] : [ "ignore", fd, fd ]});
+    if (result.status !== 0 || result.error || result.signal) {
+      throw new Error(errors.failure, { cause: result.error });
+    }
+    return result.stdout || "";
+  } finally { fs.closeSync(fd); }
+}
+
 /** Record exact argv and stream both output channels to a fresh stage log.
  * @param {string[]} command @param {string} cwd @param {NodeJS.ProcessEnv} env
  * @param {string} output @param {string} stage @param {string} label @param {number} timeout */
@@ -494,13 +553,20 @@ function checkManagedRoot(root, dirs, files, label, { allowMissing = false, maxF
   return true;
 }
 
+/** @param {import("node:fs").BigIntStats} before @param {import("node:fs").BigIntStats} after
+ * @param {boolean} checkMode */
+function sameBuildIdentity(before, after, checkMode) {
+  return before.isFile() && after.isFile() && before.dev === after.dev && before.ino === after.ino &&
+    before.nlink === after.nlink && before.size === after.size && before.mtimeNs === after.mtimeNs &&
+    before.ctimeNs === after.ctimeNs && (!checkMode || before.mode === after.mode);
+}
+
 /** The caller admits the pathname, type, link count and size before hashing. Keep nanosecond precision.
  * @param {string} file @param {import("node:fs").BigIntStats} before @param {string} message
- * @param {{checkMode?: boolean, expected?: string}} [options] */
-function stableBuildHash(file, before, message, { checkMode = true, expected } = {}) {
-  const sha256 = fileHash(file), after = fs.lstatSync(file, { bigint: true });
-  if (before.dev !== after.dev || before.ino !== after.ino || before.nlink !== after.nlink || before.size !== after.size ||
-      before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || (checkMode && before.mode !== after.mode) ||
+ * @param {{checkMode?: boolean, expected?: string, label?: string}} [options] */
+function stableBuildHash(file, before, message, { checkMode = true, expected, label } = {}) {
+  const sha256 = hashBuildFile(file, before, checkMode, label), after = fs.lstatSync(file, { bigint: true });
+  if (!sameBuildIdentity(before, after, checkMode) ||
       (expected && (!isSha256(expected) || sha256 !== expected))) { throw new Error(message); }
   return sha256;
 }
@@ -548,7 +614,10 @@ function freezeDirectoryTree(root) {
   fs.chmodSync(root, 0o555);
 }
 
-module.exports = { compilerIncludePaths, containsBuildPath, buildPathsOverlap, isBuildIncludeDirectory, nativeBuildJobs, fileHash, stableBuildHash, inventoryRegularFileTree, sortedBuildEntries, walk, sourceInputs, nativeSourceInputs, verifySourceInputs, readBuildBytes, readBuildJson, readBuildText,
+module.exports = { recordedParallelJobs, regularFile, relativeMember, runLoggedCommand, compilerIncludePaths,
+  containsBuildPath, buildPathsOverlap, isBuildIncludeDirectory, nativeBuildJobs, fileHash, stableBuildHash,
+  inventoryRegularFileTree, sortedBuildEntries, walk, sourceInputs, nativeSourceInputs, verifySourceInputs,
+  readBuildBytes, readBuildJson, readBuildText,
   hasExactBuildFields, requireBuildFields, canonicalBuildFile, readBuildJsonSnapshot, readCanonicalBuildJson, canonicalBuildDirectory, hasBuildDirectoryEntries,
   verifyBuildDirectoryEntries, verifyStableBuildBytes, verifyStableBuildJson,
   buildDependencies, buildFileInputs, completeBuildInputs,

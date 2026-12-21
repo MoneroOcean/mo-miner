@@ -1,18 +1,19 @@
 "use strict";
 
-const test = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs"), path = require("node:path"), os = require("node:os");
-const local = require("../scripts/build-local-native-sdk"), nativeCi = require("../scripts/native-ci-linux-rocm"),
+const test = require("node:test"), assert = require("node:assert/strict"),
+  fs = require("node:fs"), path = require("node:path");
+const { compilerTools, localFixture, scopedLaunch } = require("./common/local-native-scope");
+const nativeCi = require("../scripts/native-ci-linux-rocm"),
   { localRocmSdkPaths, localRocmSdkContextFromWorkspace, localRocmSdkContext, localRocmBuildState, localRocmHostState,
-    localRocmTools, localRocmHostInputs, runLocalRocmSdkChild, buildLocalLinuxRocmSdk, main } = require("../scripts/build-local-native-rocm-sdk");
+    localRocmTools, localRocmHostInputs, buildLocalRocmHost, runLocalRocmSdkChild, buildLocalLinuxRocmSdk,
+    main } = require("../scripts/build-local-native-rocm-sdk");
 
 const repo = fs.realpathSync(path.resolve(__dirname, "..")), linuxX64 = process.platform === "linux" && process.arch === "x64";
 
 /** @param {import("node:test").TestContext} t */
 function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-local-native-rocm-sdk-test-")), workspace = path.join(root, "native-sdk");
-  local.admitWorkspace(workspace, repo);
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  return { root, workspace, context: localRocmSdkContextFromWorkspace(workspace), paths: localRocmSdkPaths(workspace) };
+  const f = localFixture(t, localRocmSdkContextFromWorkspace);
+  return { ...f, paths: localRocmSdkPaths(f.workspace) };
 }
 
 /** @param {string} file @param {string} [text] */
@@ -22,16 +23,13 @@ function write(file, text = "fixture\n") {
 
 /** @param {string} root */
 function fakeTools(root) {
-  const bin = path.join(root, "tools"); fs.mkdirSync(bin);
+  const tools = compilerTools(root);
   /** @param {string} name */
   const executable = name => {
-    const file = path.join(bin, name);
-    write(file);
-    fs.chmodSync(file, 0o755);
-    return file;
+    const file = path.join(root, "tools", name);
+    write(file); fs.chmodSync(file, 0o755); return file;
   };
-  return { git: executable("git"), systemdRun: executable("systemd-run"), cmake: executable("cmake"), ninja: executable("ninja"),
-    cc: executable("icx"), cxx: executable("icpx"), ar: executable("ar"), dpkgQuery: executable("dpkg-query"),
+  return { ...tools, systemdRun: executable("systemd-run"), ar: executable("ar"), dpkgQuery: executable("dpkg-query"),
     llvmObjcopy: executable("llvm-objcopy"), perl: executable("perl"), pkgConfig: executable("pkg-config"),
     python3: executable("python3.12"), ranlib: executable("ranlib"), tar: executable("tar"), xxd: executable("xxd") };
 }
@@ -90,6 +88,18 @@ test.describe("Local Linux ROCm SDK slice", { skip: linuxX64 ? false : "Linux x6
     assert.throws(() => localRocmSdkContext({ source: f.context.source, fakeCiTar: "/tmp/fake.tar" }), /only an admitted source-LLVM/);
   });
 
+  test("the default local host route calls the producer in process with its exclusive config", t => {
+    const f = fixture(t), { config } = hostInputs(f.workspace, fakeTools(f.root), f.root),
+      state = { configFile: path.join(f.root, "host.json"), runtimeOutput: path.join(f.root, "runtime") },
+      env = { MOM_BUILD_JOBS: "2", MOM_AOT_BUILD_ONLY: "1" }, failure = new Error("host producer");
+    const producer = t.mock.method(require("../scripts/build-native-rocm-host-runtime"), "buildRocmHostRuntime",
+      () => { throw failure; });
+    assert.throws(() => buildLocalRocmHost(state, config, env), failure);
+    assert.deepEqual(producer.mock.calls[0]?.arguments, [ config, state.runtimeOutput, env, state.configFile ]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(state.configFile, "utf8")), config);
+    assert.throws(() => buildLocalRocmHost(state, config, env), { code: "EEXIST" });
+  });
+
   test("passes the exact shared ROCm resource/COMGR recipe and no CI transport fields", t => {
     const f = fixture(t), state = localRocmBuildState(localRocmSdkContext(f.context)), tools = {
         cc: "/opt/intel/oneapi/compiler/2026.2/bin/icx", cxx: "/opt/intel/oneapi/compiler/2026.2/bin/icpx", cmake: "/usr/bin/cmake" },
@@ -133,55 +143,23 @@ test.describe("Local Linux ROCm SDK slice", { skip: linuxX64 ? false : "Linux x6
     assert.throws(() => localRocmTools({ cc: compiler, cxx: invocationAlias, cmake: tools.cmake }, compilerBin), /outside the pinned Intel 2026\.2 SDK/);
   });
 
-  test("runs both public entry commands only inside the bounded systemd scope", t => {
-    const f = fixture(t), tools = fakeTools(f.root),
-      /** @type {Array<{command:string,args:string[],options:{label:string,env:NodeJS.ProcessEnv,cwd:string}}>} */ calls = [];
-    /** @param {string} command @param {string[]} args @param {{label:string,env:NodeJS.ProcessEnv,cwd:string}} options */
-    function run(command, args, options) {
-      calls.push({ command, args, options }); assert.equal(command, tools.systemdRun);
-      assert.ok(args.includes("--user")); assert.ok(args.includes("--scope")); assert.ok(args.includes("--quiet"));
-      assert.ok(args.includes("--property=MemoryMax=" + local.localMemoryMax(options.env))); assert.ok(args.includes("--property=MemorySwapMax=0"));
-      assert.equal(options.env["MOM_AOT_BUILD_ONLY"], "1");
-      return successfulRun();
-    }
-    const result = buildLocalLinuxRocmSdk(f.context, { tools, run, validateTools: () => ({ cc: tools.cc, cxx: tools.cxx, cmake: tools.cmake }) });
-    assert.deepEqual(calls.map(row => row.options.label), [ "systemd memory-limit preflight", "Local Linux ROCm/COMGR and host SDK build-only slice" ]);
-    const probe = calls[0]?.args.slice(calls[0].args.indexOf("--") + 1) || [];
-    assert.deepEqual(probe.slice(1), [ path.join(repo, "scripts/build-local-native-rocm-sdk.js"), "--memory-probe" ]);
-    const build = calls[1]?.args.slice(calls[1].args.indexOf("--") + 1) || [];
-    assert.deepEqual(build.slice(1), [ path.join(repo, "scripts/build-local-native-rocm-sdk.js"), "--local-rocm-sdk", f.workspace,
-      tools.cmake, tools.cc, tools.cxx ]);
-    assert.equal(result.rocmSdk, path.join(f.paths.runtimeOutput, "sdk"));
-    assert.equal(result.reused.reusedHost, false);
-    for (const output of [ f.paths.source, f.paths.hipHeadersRoot, f.paths.resourcesRoot, f.paths.sdkRoot, f.paths.hostSdkRoot ]) {
-      assert.equal(fs.existsSync(output), false, output + " is created only by the scoped child");
-    }
-  });
-
-  test("forwards an enclosing-scope marker to the shared invoker and keeps both children in that scope", t => {
-    const f = fixture(t), tools = fakeTools(f.root), environment = { ...process.env, MOM_LOCAL_NATIVE_SCOPE: "1" },
-      calls = /** @type {Array<{command:string,args:string[],options:{label:string,env:NodeJS.ProcessEnv,cwd:string}}>} */ ([]);
-    let proofs = 0;
-    const invoke = local.scopedInvoker;
-    /** @type {typeof local.scopedInvoker} */
-    const scopedInvoker = (selectedTools, selectedEnvironment, run) => {
-      assert.equal(selectedEnvironment["MOM_LOCAL_NATIVE_SCOPE"], "1");
-      return invoke(selectedTools, selectedEnvironment, run, () => { proofs++; });
-    };
-    t.mock.method(local, "scopedInvoker", scopedInvoker);
-    /** @type {typeof local.runCommand} */
-    const run = (command, args, options) => {
-      calls.push({ command, args, options });
-      assert.equal(command, process.execPath, "the child runs directly instead of creating a sibling systemd scope");
-      assert.equal(options.env["MOM_LOCAL_NATIVE_SCOPE"], "1");
-      return successfulRun();
-    };
-    buildLocalLinuxRocmSdk(f.context, { tools, run, environment,
-      validateTools: () => ({ cc: tools.cc, cxx: tools.cxx, cmake: tools.cmake }) });
-    assert.equal(proofs, 2);
-    assert.deepEqual(calls.map(row => row.options.label), [ "systemd memory-limit preflight", "Local Linux ROCm/COMGR and host SDK build-only slice" ]);
-  });
-
+  for (const enclosed of [ false, true ]) {
+    test(enclosed ? "forwards an enclosing-scope marker to the shared invoker and keeps both children in that scope" :
+      "runs both public entry commands only inside the bounded systemd scope", t => {
+      const f = fixture(t), tools = fakeTools(f.root),
+        launch = scopedLaunch(t, enclosed, tools.systemdRun, "Local Linux ROCm/COMGR and host SDK build-only slice",
+          "build-local-native-rocm-sdk.js", [ "--local-rocm-sdk", f.workspace, tools.cmake, tools.cc, tools.cxx ]),
+        result = buildLocalLinuxRocmSdk(f.context, { tools, run: launch.run, environment: launch.environment,
+          validateTools: () => ({ cc: tools.cc, cxx: tools.cxx, cmake: tools.cmake }) });
+      launch.verify();
+      assert.equal(result.rocmSdk, path.join(f.paths.runtimeOutput, "sdk"));
+      assert.equal(result.reused.reusedHost, false);
+      for (const output of [ f.paths.source, f.paths.hipHeadersRoot, f.paths.resourcesRoot, f.paths.sdkRoot,
+        f.paths.hostSdkRoot ]) {
+        assert.equal(fs.existsSync(output), false, output + " is created only by the scoped child");
+      }
+    });
+  }
   test("propagates a failed systemd child and does not stage in the wrapper", t => {
     const f = fixture(t), tools = fakeTools(f.root); let count = 0;
     /** @param {string} _command @param {string[]} _args @param {{label:string,env:NodeJS.ProcessEnv,cwd:string}} options */

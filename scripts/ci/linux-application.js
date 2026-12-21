@@ -34,11 +34,11 @@ function componentProfile(environment = process.env) {
  * @returns {{bundle_sha256: string}} */
 function sealLinuxComponent(paths, profile) {
   const state = ciRelease.linuxNativeComponentStatePaths(paths, profile);
-  canonicalFile(state.archive, "Linux component handoff");
+  const bundle = canonicalFile(state.archive, "Linux component handoff");
   if (!ciTar.listState(state.archive, [ state.name ]).includes(state.name + "/component.json")) {
     throw new Error("Linux component handoff is missing its producer manifest");
   }
-  return { bundle_sha256: fileHash(state.archive) };
+  return { bundle_sha256: bundle.hash() };
 }
 
 /** Run the bounded application stage with stderr merged into stdout, keep only the last 1 MiB

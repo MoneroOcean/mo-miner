@@ -11,16 +11,25 @@ const vm = require("node:vm");
 const { verifyLinuxCudaImageLinkInputs } = require("../scripts/native-ci-linux-release");
 const { admitStateMembers, extractState, packState, listState, restorePinnedState, safeRelative, tarExpandedBytes, linuxNativeSdkDiskPreflight } = require("../scripts/native-ci-tar"),
   { ciPaths, hermesStatePaths, assertHermesFetchProvenance, acppStatePaths, assertAcppFetchProvenance, assertAcppPreparedSource, linuxSourceStatePaths, assertSdkFetchProvenance, assertPreparedSdkPaths, linuxSourceFetchArgs, linuxSourcePreparationPlan, rocmParserSource, assertRocmParserReceipt, verifyRocmParserSource, rocmSourceStatePaths, rocmSourceFetchArgs, dpcppCudaInputsStatePaths, dpcppSourceArchivePin, dpcppCudaInputPins, gnuHeadersStatePaths, buildWindowsGnuHeaders, zstdStatePaths, openmpStatePaths } = require("../scripts/native-ci-linux-sources"),
-  { admitLinuxLlvmOutput, linuxLlvmConfigureCommand } = require("../scripts/native-ci-linux-llvm"),
-  { ioFinalTar, ioOpenSslBuildCommands, hermesBuildCommand, assertHermesSdkFingerprints, zstdBuildCommand, auditZstdSdk, openmpBuildCommand } = require("../scripts/native-ci-linux-support"),
+  { admitLinuxLlvmOutput } = require("../scripts/native-ci-linux-llvm"),
+  { linuxLlvmRecipe, linuxLlvmTools } = require("../scripts/build-native-llvm-sdk"),
+  { ioFinalTar } = require("../scripts/native-ci-linux-support"),
+  { ioOpenSslRecipe, hermesBuildCommand, assertHermesSdkFingerprints, zstdRecipe, auditZstdSdk, openmpBuildTools,
+    openmpRecipe } = require("../scripts/native-linux-support"),
   { ioOpenSslChildTimeout } = require("../scripts/native-ci-job"), { boundedStepMs } = require("../scripts/ci/job"),
   { rocmComgrStatePaths, rocmHostStatePaths, rocmHostBuildConfig, rocmResourcesConfig, rocmComgrBuildCommands, buildRocmComgrFromInputs, rocmClrHipamdTreeish, assembleRocmHipHeaders, hipHeaderConfigureCommand, provisionRocmHostPackages, admitRocmParserInstallation, rocmHostNoticeRows, auditRocmHostNoticeSources, acppCudaHipSdkStatePaths, acppCudaHipSdkBuildCommand, assertAcppCudaHipSdk, buildAcppCudaHipSdk } = require("../scripts/native-ci-linux-rocm"),
   { copyDpcppBuildInputs, copyCudaBuildInputs, cudaToolkitProbeCMakeLists, cudaToolkitProbeRoot, probeCudaToolkit, preparedDpcppCudaSourceOrigin, dpcppCudaInputsManifest, auditDpcppCudaInputs } = require("../scripts/native-dpcpp-cuda-inputs"),
   { auditGnuHeaders, capturePackageCopyright } = require("../scripts/prepare-native-gnu-headers"),
-  { linuxJitResourcesStatePaths, linuxJitResourceBuildPlan, linuxJitResourceProfile, buildLinuxJitResourceTree, assertLinuxJitResourceManifest, auditLinuxJitResourceTree, linuxJitBootstrapOverlayPlan, seedLinuxJitBootstrapOverlay, auditLinuxJitBootstrapOverlay, linuxJitSdkStatePaths, linuxJitSdkInputManifest, linuxJitSdkBuildPlan, restoreLinuxJitSdkInputs, auditLinuxJitSdkConfigureArtifacts, linuxJitRuntimeProofPaths, packLinuxJitRuntimeProofFiles, extractLinuxJitRuntimeProof } = require("../scripts/native-ci-linux-jit"),
+  { linuxJitSdkBuildPlan } = require("../scripts/native-linux-jit"),
+  { linuxJitResourcesStatePaths, linuxJitResourceBuildPlan, linuxJitResourceProfile, buildLinuxJitResourceTree,
+    assertLinuxJitResourceManifest, auditLinuxJitResourceTree, linuxJitBootstrapOverlayPlan,
+    seedLinuxJitBootstrapOverlay, auditLinuxJitBootstrapOverlay, linuxJitSdkStatePaths, linuxJitSdkInputManifest,
+    restoreLinuxJitSdkInputs, auditLinuxJitSdkConfigureArtifacts, linuxJitRuntimeProofPaths,
+    packLinuxJitRuntimeProofFiles, extractLinuxJitRuntimeProof } = require("../scripts/native-ci-linux-jit"),
   { linuxNativeSdkDescriptorStatePaths, linuxNativeSdkGnuNoticeSources, linuxNativeSdkRocmNoticeSources, auditLinuxNativeSdkDescriptorInputArchive, auditLinuxNativeSdkDescriptorLineage, linuxNativeGpuProfiles, linuxNativeComponentProfiles, linuxNativeComponentStatePaths, linuxNativeAssemblyComponents, linuxNativeAssemblyConfig, writeLinuxNativeComponentManifest, auditLinuxNativeComponentTree, linuxNativeComponentArchivePins, auditLinuxNativeComponentArchive, partitionLinuxNativeDownloads, restoreLinuxNativeDescriptorHandoff, linuxNativeApplicationStatePaths, linuxNativeApplicationBuildCommand, auditLinuxNativeApplicationEntrypoint, buildLinuxNativeSdkDescriptor } = require("../scripts/native-ci-linux-release"),
   { linuxNativeSdkLldPath, linuxNativeSdkDescriptorConfig } = require("../scripts/native-linux-sdk-config"),
-  { nvrtcStatePaths, cudaImagesStatePaths, cudaImageWorkerRecipe, cudaNoticeSourcePlan, retainCudaNoticeSources, auditCudaNoticeFiles, auditCudaNoticeSources, packNvrtcVerification } = require("../scripts/native-ci-linux-cuda"),
+  { cudaImagesStatePaths, cudaImageWorkerRecipe, cudaNoticeSourcePlan, retainCudaNoticeSources, auditCudaNoticeFiles,
+    auditCudaNoticeSources } = require("../scripts/native-ci-linux-cuda"),
   { windowsNativeCoreStatePaths, windowsNativeCoreDescriptor, windowsNativeCoreDeadlineBudget, auditWindowsNativeCoreOutput, packWindowsNativeCoreHandoff } = require("../scripts/native-ci-windows-core"),
   { windowsHostSdkStatePaths, windowsHostSdkDeadlineBudget, windowsHostSdkPackageMembers, validateWindowsLlvmLibraryPolicy, auditWindowsLlvmToolFile, mapWindowsLlvmSdkLibraries, composeWindowsLlvmSdkDescriptor, composeLocalWindowsLlvmSdkDescriptor, windowsNativeLlvmDescriptorCiStatePaths, windowsNativeLlvmDescriptorCiPreflight, buildWindowsNativeLlvmDescriptorCi, windowsNativeLlvmCiStatePaths, windowsNativeLlvmCiRunDeadlineBudget, windowsNativeLlvmCiDeadlineBudget, windowsNativeLlvmCiDeadlineRecord, windowsNativeLlvmCiPreflight, buildWindowsNativeLlvmCi } = require("../scripts/native-ci-windows-llvm"),
   { windowsGpuHandoffStatePaths, windowsGpuProfileHandoffPlan, windowsGpuDeadlineBudget, windowsGpuProfileCiPreflight, packWindowsGpuHandoff, buildWindowsGpuProfileCi } = require("../scripts/native-ci-windows-gpu"),
@@ -151,14 +160,21 @@ test.describe("Reproducible npm CI installs", () => {
 
 test.describe("Native prerequisite acquisition workflow", () => {
   test("passes the configured bounded job count to the actual Linux LLVM configure command", () => {
-    const paths = { source: "/tmp/mom-native-prerequisites-ci-123456-2", output: "/tmp/mom-native-llvm21-sdk-ci-123456-2/linux-llvm21-sdk",
-        env: { MOM_BUILD_JOBS: "2" }}, command = linuxLlvmConfigureCommand(paths);
+    const paths = { source: "/tmp/mom-native-prerequisites-ci-123456-2",
+        output: "/tmp/mom-native-llvm21-sdk-ci-123456-2/linux-llvm21-sdk", env: { MOM_BUILD_JOBS: "2" }},
+      plan = () => linuxLlvmRecipe(paths.source, paths.output, linuxLlvmTools, paths.env.MOM_BUILD_JOBS),
+      command = plan().configure;
     assert.equal(command.script, "scripts/build-native-llvm-sdk.js");
     assert.deepEqual(command.args, [ "configure", path.join(paths.source, "llvm-project-21.1.8.src.tar.xz"),
       paths.output, "/usr/bin/cmake", "/usr/bin/ninja", "/opt/intel/oneapi/compiler/2026.2/bin/icx",
       "/opt/intel/oneapi/compiler/2026.2/bin/icpx", "2" ]);
+    const phases = [ "llvm-foundation", "llvm-core-analysis", "llvm-core-optimization", "llvm-core-codegen",
+      "llvm-x86", "llvm-nvptx", "llvm-amdgpu", "clang-base", "clang-sema", "clang-frontend", "lld", "tools" ];
+    assert.deepEqual(plan().build.map(step => step.args), phases.map(phase => [ "build", paths.output, phase ]));
+    assert.deepEqual(plan().install.args, [ "install", paths.output ]);
+    assert.deepEqual(plan().audit.args, [ "audit", paths.output ]);
     paths.env.MOM_BUILD_JOBS = "4";
-    assert.equal(linuxLlvmConfigureCommand(paths).args.at(-1), "4", "the validated alternate CI envelope remains configurable");
+    assert.equal(plan().configure.args.at(-1), "4", "the validated alternate CI envelope remains configurable");
   });
 
   test("CLI usage lists the maintained stages, not LLVM builder phases", () => {
@@ -168,7 +184,8 @@ test.describe("Native prerequisite acquisition workflow", () => {
     for (const stage of [ "sources", "linux-llvm", "linux-llvm-tools", "linux-native-component", "linux-jit", "windows-native-gpu" ]) {
       assert.ok(listed.includes(stage), stage);
     }
-    for (const phase of [ "llvm-foundation", "llvm-x86", "clang-sema", "lld", "tools", "configure", "install-audit" ]) { assert.ok(!listed.includes(phase), phase); }
+    for (const phase of [ "nvrtc-linux", "nvrtc-windows", "llvm-foundation", "llvm-x86", "clang-sema", "lld", "tools",
+      "configure", "install-audit" ]) { assert.ok(!listed.includes(phase), phase); }
   });
 
   test("installed LLVM admission fails closed when the external handoff pin is absent or malformed", { skip: linuxOnlySkip }, t => {
@@ -333,6 +350,17 @@ setInterval(() => {}, 1000);
       stopFixtureProcess(groupedPid);
       stopFixtureProcess(baselinePid);
     }
+  });
+
+  test("component sealing preserves ENOENT and rejects a file replaced after admission", t => {
+    const { canonicalFile } = require("../scripts/ci/seal");
+    const runnerTemp = fs.realpathSync(tempDir(t, "mom-native-seal-")), file = path.join(runnerTemp, "bundle");
+    assert.throws(() => canonicalFile(file, "fixture"), { code: "ENOENT" });
+    fs.writeFileSync(file, "one");
+    const admitted = canonicalFile(file, "fixture");
+    fs.renameSync(file, file + ".original");
+    fs.writeFileSync(file, "two");
+    assert.throws(admitted.hash, /changed before hashing/);
   });
 
   test("seal admits canonical handoff files and appends every hash only after all pass", t => {
@@ -743,7 +771,13 @@ setInterval(() => {}, 1000);
     assert.equal(state.incomingTar, path.join(runnerTemp, "incoming/native-llvm21-state-ci-123456-2-sources.tar"));
     assert.equal(state.sdkTar, path.join(runnerTemp, "native-linux-openmp-sdk-ci-123456-2.tar"));
     assert.equal(state.toolsFile, path.join(runnerTemp, "native-openmp-tools-ci-123456-2.json"));
-    assert.deepEqual(openmpBuildCommand(state), { script: "scripts/build-native-openmp-sdk.js",
+    const resolve = t.mock.method(fs, "realpathSync", () => process.execPath);
+    assert.deepEqual(Object.keys(openmpBuildTools()), [ "cc", "cmake", "cxx", "ninja", "readelf", "tar" ]);
+    resolve.mock.restore();
+    const tools = { cc: "/icx", cxx: "/icpx", cmake: "/cmake", ninja: "/ninja", readelf: "/readelf", tar: "/tar" },
+      plan = openmpRecipe(state, tools, 2);
+    assert.deepEqual(plan.config, { version: 1, jobs: 2, tools });
+    assert.deepEqual(plan.command, { script: "scripts/build-native-openmp-sdk.js",
       args: [ state.archive, state.sdkRoot, state.toolsFile ]});
     assert.throws(() => openmpStatePaths(paths, { MOM_NATIVE_OPENMP_SDK_DIR: "/tmp/ambient-openmp" }), /exactly match/);
   });
@@ -820,12 +854,14 @@ setInterval(() => {}, 1000);
 
     const tools = { cc: "/opt/intel/oneapi/compiler/2026.2/bin/icx",
         cxx: "/opt/intel/oneapi/compiler/2026.2/bin/icpx" },
-      command = acppCudaHipSdkBuildCommand(state, tools), env = { MOM_AOT_SYCL_BACKEND: "cuda-hip", MOM_AOT_ROCM_STATIC_ROOT: state.rocmSdk,
+      command = acppCudaHipSdkBuildCommand(state, tools, {}, "2"), env = { MOM_AOT_BUILD_ONLY: "1", MOM_BUILD_JOBS: "2",
+        MOM_AOT_SYCL_BACKEND: "cuda-hip", MOM_AOT_ROCM_STATIC_ROOT: state.rocmSdk,
         MOM_AOT_LLD_ROOT: state.llvmSdk, ROCM_DEVICE_LIBS_PATH: state.deviceBitcode, MOM_AOT_COMGR_RECEIPT: state.comgrReceipt,
         MOM_AOT_OPENMP_LIBRARY: state.openmpLibrary },
-      plan = staticSyclSdkPlan(command.args[0] || "", command.args[1] || "", command.args[2] || "", command.args[3] || "", 2, env, tools);
+      plan = staticSyclSdkPlan(command.args[0] || "", command.args[1] || "", command.args[2] || "", command.args[3] ||
+        "", 2, command.env, tools);
     assert.deepEqual(command, { script: "scripts/build-native-sycl-sdk.js", args: [ state.acpp.preparedCheckout, state.llvmSdk,
-      state.cudaInputs.cudaRoot, state.sdkRoot, tools.cc, tools.cxx ]});
+      state.cudaInputs.cudaRoot, state.sdkRoot, tools.cc, tools.cxx ], env });
     assert.equal(plan.backend, "cuda-hip"); assert.equal(plan.usesCuda, true);
     assert.match(plan.cache, /CUDA_cudart_static_LIBRARY:FILEPATH=\/tmp\/mom-native-dpcpp-cuda-inputs-ci-123456-2\/cuda\/lib64\/libcudart_static\.a/);
     assert.match(plan.cache, /CUDA_culibos_LIBRARY:FILEPATH=\/tmp\/mom-native-dpcpp-cuda-inputs-ci-123456-2\/cuda\/lib64\/libculibos\.a/);
@@ -1826,7 +1862,7 @@ test.describe("Native prerequisite provenance and transport", () => {
 
   test("Hermes SDK fingerprints accept only one canonical producer patch prefix", { skip: process.platform !== "linux" }, t => {
     const root = tempDir(t, "mom-native-ci-hermes-fingerprints-");
-    const tools = /** @type {ReturnType<typeof import("../scripts/native-ci-linux-support").hermesBuildTools>} */ ({
+    const tools = /** @type {ReturnType<typeof import("../scripts/native-linux-support").hermesBuildTools>} */ ({
         git: path.join(root, "git"), cmake: path.join(root, "cmake"), cc: path.join(root, "icx"),
         cxx: path.join(root, "icpx"), ninja: path.join(root, "ninja") }), relative = "runtime/hermes-host-rejections.patch",
       patch = path.join(root, relative), producerPatch = "/original/checkout/" + relative;
@@ -1840,7 +1876,8 @@ test.describe("Native prerequisite provenance and transport", () => {
     originalPathFingerprints[producerPatch] = fileHash(patch);
     assert.doesNotThrow(() => assertHermesSdkFingerprints(originalPathFingerprints, tools, [ relative ]));
 
-    /** @param {(changed: Record<string, string>) => void} edit @param {ReturnType<typeof import("../scripts/native-ci-linux-support").hermesBuildTools>} [editTools]
+    /** @param {(changed: Record<string, string>) => void} edit
+     * @param {ReturnType<typeof import("../scripts/native-linux-support").hermesBuildTools>} [editTools]
      * @param {string[]} [editPatches] */
     const reject = (edit, editTools = tools, editPatches = [ relative ]) => {
       const changed = { ...originalPathFingerprints }; edit(changed);
@@ -1883,9 +1920,12 @@ test.describe("Native prerequisite provenance and transport", () => {
       assert.equal(paths.linuxSdkDescriptorRoot, "/tmp/mom-native-linux-sdk-descriptor-ci-123456-2");
       assert.equal(path.basename(ioFinalTar(paths)), "native-linux-io-openssl-sdk-ci-123456-2.tar");
       assert.notEqual(paths.ioSdkRoot, paths.sdkRoot);
-      assert.deepEqual(ioOpenSslBuildCommands(paths, "/tool/cmake", "/tool/ninja", {
-        ar: "/tool/ar", cc: "/tool/icx", make: "/tool/make", perl: "/tool/perl", ranlib: "/tool/ranlib", tar: "/tool/tar",
-      }, "4"), [
+      const openssl = {
+          ar: "/tool/ar", cc: "/tool/icx", make: "/tool/make", perl: "/tool/perl", ranlib: "/tool/ranlib",
+          tar: "/tool/tar",
+        }, pair = ioOpenSslRecipe(paths, { cmake: "/tool/cmake", ninja: "/tool/ninja", openssl }, 4);
+      assert.deepEqual(pair.config, { version: 1, jobs: 4, tools: openssl });
+      assert.deepEqual([ pair.io, pair.openssl ], [
         { script: "scripts/build-native-io.js", args: [ "/tmp/mom-native-io-prerequisites-ci-123456-2/libuv-v1.51.0.tar.gz",
           "/tmp/mom-native-io-prerequisites-ci-123456-2/zlib-1.3.1.tar.gz", "/tmp/mom-native-io-openssl-sdk-ci-123456-2/io-sdk",
           "/tool/cmake", "/tool/icx", "/tool/ninja", "4" ]},
@@ -1909,7 +1949,9 @@ test.describe("Native prerequisite provenance and transport", () => {
       assert.equal(catalog["zstd"]?.fileName, "zstd-" + zstdPin.version + ".tar.gz");
       assert.deepEqual(Object.keys(zstdSourceRecipe().graph), [ "scripts/build-native-zstd.js", "scripts/build-source-inputs.js",
         "scripts/build-environment.js", "scripts/native-audit.js", "scripts/native-linux-sysroot.js" ]);
-      const command = zstdBuildCommand(state, state.toolsFile);
+      const tools = { ar: "/ar", cc: "/icx", make: "/make", mkdir: "/mkdir", tar: "/tar" },
+        { command, config } = zstdRecipe(state, tools);
+      assert.deepEqual(config, { version: 1, jobs: 4, tools });
       assert.deepEqual(command, { script: "scripts/build-native-zstd.js", args: [ state.archive, state.sdkRoot, state.toolsFile ]});
       assert.notEqual(command.args[1], path.join(state.sdkRoot, "lib/libzstd.a"), "the builder receives SDKROOT, not a raw archive path");
     });
@@ -2073,115 +2115,10 @@ test.describe("Native prerequisite provenance and transport", () => {
     assert.throws(() => extractState(archive, base, [ "mom-native-ci-state", "mom-native-io-state" ]), /existing path/);
   });
 
-  test("NVRTC verification uses run-scoped roots and uploads receipts plus proof outputs only", { skip: linuxOnlySkip }, t => {
-    const runnerTemp = tempDir(t, "mom-native-ci-nvrtc-paths-");
-    const paths = { suffix: "ci-123456-2", runnerTemp: fs.realpathSync(runnerTemp), output: "/tmp/mom-native-llvm21-sdk-ci-123456-2/linux-llvm21-sdk",
-        env: {}}, environment = {
-        MOM_NATIVE_NVRTC_LINUX_SOURCE_DIR: "/tmp/mom-native-nvrtc-linux-prerequisites-ci-123456-2",
-        MOM_NATIVE_NVRTC_LINUX_SDK_DIR: "/tmp/mom-native-nvrtc-linux-sdk-ci-123456-2",
-        MOM_NATIVE_NVRTC_WINDOWS_SOURCE_DIR: "/tmp/mom-native-nvrtc-windows-prerequisites-ci-123456-2",
-        MOM_NATIVE_NVRTC_WINDOWS_SDK_DIR: "/tmp/mom-native-nvrtc-windows-sdk-ci-123456-2",
-      }, linux = nvrtcStatePaths(paths, "linux", environment), windows = nvrtcStatePaths(paths, "windows", environment);
-    assert.equal(nvrtcPins.linux.version, "13.3.33"); assert.equal(nvrtcPins.windows.version, "13.1.115");
-    assert.equal(linux.source, environment.MOM_NATIVE_NVRTC_LINUX_SOURCE_DIR);
-    assert.equal(linux.sdkRoot, environment.MOM_NATIVE_NVRTC_LINUX_SDK_DIR);
-    assert.equal(linux.evidence, "/tmp/mom-native-nvrtc-linux-verification-ci-123456-2");
-    assert.equal(path.basename(linux.verificationTar), "native-nvrtc-linux-verification-ci-123456-2.tar");
-    assert.equal(windows.source, environment.MOM_NATIVE_NVRTC_WINDOWS_SOURCE_DIR);
-    assert.equal(windows.sdkRoot, environment.MOM_NATIVE_NVRTC_WINDOWS_SDK_DIR);
-    assert.equal(path.basename(windows.verificationTar), "native-nvrtc-windows-verification-ci-123456-2.tar");
-    assert.throws(() => nvrtcStatePaths(paths, "linux", { ...environment,
-      MOM_NATIVE_NVRTC_LINUX_SDK_DIR: "/tmp/ambient-nvrtc-sdk" }), /exactly match/);
-  });
-
-  test("NVRTC evidence packer admits only receipt and generated-code fixtures", { skip: process.platform !== "linux" }, t => {
-    const outputs = [ "compute_120.ptx", "compute_80.ptx", "sm_120.cubin", "sm_80.cubin" ].sort(),
-      proofHash = (/** @type {Buffer} */ data) => createHash("sha256").update(data).digest("hex"),
-      fixture = (/** @type {"linux" | "windows"} */ platform) => {
-        const workspace = fs.mkdtempSync(path.join("/var/tmp", "mom-native-ci-nvrtc-pack-")), evidenceName = path.basename(workspace) + "-evidence",
-          evidence = path.join("/tmp", evidenceName), source = path.join(workspace, "source"), sdkRoot = path.join(workspace, "sdk"),
-          proofDirectory = path.join(workspace, "proof"), receiptFile = path.join(workspace, "admitted-sdk.json"), verificationTar = path.join(workspace, "verification.tar"),
-          state = { platform, source, sourceName: path.basename(source), sdkRoot, sdkName: path.basename(sdkRoot), evidence, evidenceName,
-            proofParent: path.dirname(proofDirectory), verificationTar };
-        assert.equal(fs.existsSync(evidence), false, "fixture evidence path must be new");
-        fs.mkdirSync(source); fs.writeFileSync(path.join(source, "fetch.json"), JSON.stringify({ target: "nvrtc-" + platform, status: "PASS" }));
-        const receipt = { target: "nvrtc-sdk-" + platform, platform, status: "PASS", vendorPrebuilt: true,
-          sourceRebuilt: false, compiled: false, publicationQualified: false, redistributionQualified: false };
-        fs.writeFileSync(receiptFile, JSON.stringify(receipt));
-        const admitted = { receipt, receiptFile, receiptSha256: "a".repeat(64) };
-        t.after(() => { fs.rmSync(evidence, { recursive: true, force: true }); fs.rmSync(workspace, { recursive: true, force: true }); });
-        if (platform === "linux") {
-          fs.mkdirSync(proofDirectory);
-          const rows = outputs.map(name => {
-            const data = Buffer.from(name + "\n");
-            for (const directory of [ "actual", "expected", "lld" ]) {
-              const outputDirectory = path.join(proofDirectory, directory);
-              if (!fs.existsSync(outputDirectory)) { fs.mkdirSync(outputDirectory); }
-              fs.writeFileSync(path.join(outputDirectory, name), data);
-            }
-            return { name, bytes: data.length, sha256: proofHash(data) };
-          });
-          const proof = { sdk: sdkRoot, vendor: { receiptSha256: admitted.receiptSha256 }, files: rows,
-            source: { file: "tests/reference/nvrtc-probe-kernel.inc", sha256: createHash("sha256").update(fs.readFileSync(path.join(root, "tests/reference/nvrtc-probe-kernel.inc"))).digest("hex") }};
-          fs.writeFileSync(path.join(proofDirectory, "result.json"), JSON.stringify(proof));
-          for (const name of [ "build.log", "oracle-build.log", "compile.log", "oracle.log", "llvm-tools.log", "lld-build.log",
-            "lld.log", "arguments.log", "dependencies.log", "syscalls.log", "isolated-paths.log" ]) {
-            fs.writeFileSync(path.join(proofDirectory, name), "fixture log\n");
-          }
-        }
-        return { state, proofDirectory, admitted, workspace, receipt, outputs };
-      },
-      linux = fixture("linux"), linuxTar = packNvrtcVerification(linux.state, linux.proofDirectory, linux.admitted),
-      linuxMembers = listState(linux.state.verificationTar, [ linux.state.evidenceName ]);
-    assert.ok(linuxTar.bytes > 0);
-    assert.ok(fs.statSync(linux.state.verificationTar).size > 0, "successful Linux evidence must create a nonempty handoff");
-    assert.ok(linuxMembers.includes(linux.state.evidenceName + "/fetch.json"));
-    assert.ok(linuxMembers.includes(linux.state.evidenceName + "/sdk.json"));
-    for (const name of outputs) {
-      assert.ok(linuxMembers.includes(linux.state.evidenceName + "/proof/actual/" + name));
+  test("retired NVRTC verification stages reject before CI setup or evidence creation", async () => {
+    for (const stage of [ "nvrtc-linux", "nvrtc-windows" ]) {
+      await assert.rejects(runStage([ stage ]), /Unknown native CI stage/);
     }
-    assert.doesNotMatch(linuxMembers.join("\n"), /nvrtc-native|nvrtc-oracle|nvrtc-lld|libnvrtc|nvptxcompiler|\.a(?:$|\/)|\.exe/);
-
-    const windows = fixture("windows"), windowsTar = packNvrtcVerification(windows.state, "", windows.admitted),
-      windowsMembers = listState(windows.state.verificationTar, [ windows.state.evidenceName ]);
-    assert.ok(windowsTar.bytes > 0);
-    assert.deepEqual(windowsMembers.filter(name => name.endsWith(".json")).sort(), [
-      windows.state.evidenceName + "/fetch.json", windows.state.evidenceName + "/sdk.json",
-    ]);
-    assert.doesNotMatch(windowsMembers.join("\n"), /\/proof\//, "Windows fixture exercises admission receipts only, with no compiler proof");
-
-    const malformed = fixture("linux"), malformedFile = path.join(malformed.proofDirectory, "result.json"),
-      malformedProof = JSON.parse(fs.readFileSync(malformedFile, "utf8"));
-    malformedProof.files[0].name = "unexpected.ptx";
-    fs.writeFileSync(malformedFile, JSON.stringify(malformedProof));
-    assert.throws(() => packNvrtcVerification(malformed.state, malformed.proofDirectory, malformed.admitted), /matrix/);
-    assert.equal(fs.existsSync(malformed.state.verificationTar), false, "malformed proof must not produce a handoff");
-
-    const traversal = fixture("linux"), traversalFile = path.join(traversal.proofDirectory, "result.json"),
-      traversalProof = JSON.parse(fs.readFileSync(traversalFile, "utf8")), escaped = path.join(traversal.workspace, "escape");
-    traversalProof.files[0].name = "../escape";
-    fs.writeFileSync(traversalFile, JSON.stringify(traversalProof));
-    assert.throws(() => packNvrtcVerification(traversal.state, traversal.proofDirectory, traversal.admitted), /matrix/);
-    assert.equal(fs.existsSync(escaped), false, "traversal-like proof names must not escape their output directories");
-    assert.equal(fs.existsSync(traversal.state.verificationTar), false);
-
-    const symlink = fixture("linux"), linkedFile = path.join(symlink.proofDirectory, "actual", "compute_120.ptx"),
-      linkedTarget = path.join(symlink.workspace, "outside-output");
-    fs.writeFileSync(linkedTarget, "outside\n"); fs.unlinkSync(linkedFile); fs.symlinkSync(linkedTarget, linkedFile);
-    assert.throws(() => packNvrtcVerification(symlink.state, symlink.proofDirectory, symlink.admitted), /generated proof output changed/);
-    assert.equal(fs.existsSync(symlink.state.verificationTar), false);
-
-    const badHash = fixture("linux"), badHashFile = path.join(badHash.proofDirectory, "result.json"),
-      badHashProof = JSON.parse(fs.readFileSync(badHashFile, "utf8"));
-    badHashProof.files[0].sha256 = "0".repeat(64);
-    fs.writeFileSync(badHashFile, JSON.stringify(badHashProof));
-    assert.throws(() => packNvrtcVerification(badHash.state, badHash.proofDirectory, badHash.admitted), /generated proof output changed/);
-    assert.equal(fs.existsSync(badHash.state.verificationTar), false);
-
-    const oversized = fixture("linux"), oversizedLog = path.join(oversized.proofDirectory, "build.log");
-    fs.truncateSync(oversizedLog, 32 * 1024 * 1024 + 1);
-    assert.throws(() => packNvrtcVerification(oversized.state, oversized.proofDirectory, oversized.admitted), /bounded regular file/);
-    assert.equal(fs.existsSync(oversized.state.verificationTar), false);
   });
 
   test("CUDA image paths are run-scoped and keep the public 12.6 cohort distinct", { skip: process.platform !== "linux" }, t => {
@@ -2195,7 +2132,12 @@ test.describe("Native prerequisite provenance and transport", () => {
         MOM_NATIVE_CUDA_IMAGES_DIR: `/tmp/mom-native-cuda-images-${suffix}` },
       paths = { suffix, runnerTemp: fs.realpathSync(runnerTemp) }, state = cudaImagesStatePaths(paths, environment);
     t.after(() => fs.rmSync(runnerTemp, { recursive: true, force: true }));
+    assert.equal(nvrtcPins.linux.version, "13.3.33"); assert.equal(nvrtcPins.windows.version, "13.1.115");
+    assert.equal(state.linux.source, environment.MOM_NATIVE_NVRTC_LINUX_SOURCE_DIR);
     assert.equal(state.linux.sdkRoot, environment.MOM_NATIVE_NVRTC_LINUX_SDK_DIR);
+    assert.throws(() => cudaImagesStatePaths(paths, { ...environment,
+      MOM_NATIVE_NVRTC_LINUX_SDK_DIR: "/tmp/ambient-nvrtc-sdk" }),
+    /Native NVRTC linux roots must exactly match this workflow run/);
     assert.equal(state.sdk126, environment.MOM_NATIVE_NVRTC_LINUX_126_SDK_DIR);
     assert.equal(state.dpcpp.cudaRoot, environment.MOM_NATIVE_DPCPP_CUDA_INPUTS_DIR + "/cuda");
     assert.equal(state.output, environment.MOM_NATIVE_CUDA_IMAGES_DIR + "/bundle");
@@ -2469,6 +2411,7 @@ test.describe("Linux source-JIT prerequisite handoffs", () => {
     for (const phase of [ "configure", "support", "targets", "frontend", "link" ]) {
       const plan = linuxJitSdkBuildPlan(f.state, phase || "", tools);
       assert.equal(plan.commands[0]?.script, "scripts/build-native-jit-sdk.js");
+      assert.ok(!Object.hasOwn(plan.commands[0] || {}, "timeout"));
       assert.deepEqual(plan.commands[0]?.args, [ f.state.configFile, f.state.output, phase ]);
       if (phase === "configure") {
         assert.ok(plan.config);
@@ -2477,6 +2420,9 @@ test.describe("Linux source-JIT prerequisite handoffs", () => {
         assert.equal(plan.config.resources, path.join(f.state.resources.root, "resources"));
         assert.deepEqual(plan.config.tools, tools); assert.equal(plan.config.jobs, 4);
       }
+    }
+    for (const jobs of [ 0, 17, 1.5, NaN ]) {
+      assert.throws(() => linuxJitSdkBuildPlan(f.state, "configure", tools, jobs), /existing producer phase/);
     }
     for (const phase of [ "all", "install", "isolation" ]) { assert.throws(() => linuxJitSdkBuildPlan(f.state, phase, tools), /existing producer phase/); }
   });

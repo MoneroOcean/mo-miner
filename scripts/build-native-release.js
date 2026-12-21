@@ -3,12 +3,14 @@
 // Linux native source producer. Reuse the maintained components without executing the result;
 // release qualification and Engineering's direct-Node execution remain separate.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process"), { isDeepStrictEqual } = require("node:util");
-const { hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot, sourceInputs, verifySourceInputs, buildFileInputs } = require("./build-source-inputs");
+const { isRecord, hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot, sourceInputs, verifySourceInputs,
+  buildFileInputs } = require("./build-source-inputs");
 const { nativeApplicationGpu, nativeApplicationInputs, verifyCudaImageReceiptInputs } = require("./build-native-application");
 const { releaseBuildEnvironment } = require("./build-environment");
 const { nativeDependencies, auditNativeGlibc, auditNativeVersionNeeds, isStaticArchive } = require("./native-audit");
 const { linuxGlibcBaseline, applyLinuxSysrootEnvironment } = require("./native-linux-sysroot");
 const { nativeElf, verifyNativeStrip, elfReport, binutilsIdentity, readelfTool, stripTool } = require("./native-elf");
+const { gpuProfileBuildOrder, gpuProfilesSorted } = require("./native-gpu-profiles");
 const { nativeIoInputs } = require("./build-native-io");
 const { dpcppComponentInputs } = require("./native-dpcpp-component");
 const staticNvrtcArchiveNames = new Set([ "libnvrtc_static.a", "libnvrtc-builtins_static.a", "libnvptxcompiler_static.a" ]);
@@ -101,7 +103,8 @@ function nativeSdkConfig(value, repo) {
   validateSdkSources(sdk.sdkSources);
   const { factories } = nativeApplicationGpu(fs.readFileSync(path.join(repo, "runtime/gpu-dispatch.cpp"), "utf8"), sdk.sdk);
   const keys = factories.map(name => name.replace("mom_native_gpu_", "").replaceAll("_", "-"));
-  if (!sdk.gpu || typeof sdk.gpu !== "object" || Object.keys(sdk.gpu).length !== keys.length || keys.some(key => !Object.hasOwn(sdk.gpu, key))) {
+  if (!isDeepStrictEqual(keys.slice().sort(), gpuProfilesSorted) || !sdk.gpu || typeof sdk.gpu !== "object" ||
+    Object.keys(sdk.gpu).length !== keys.length || keys.some(key => !Object.hasOwn(sdk.gpu, key))) {
     throw new Error("Native SDK must build every maintained GPU compiler profile");
   }
   for (const key of keys) {
@@ -425,6 +428,56 @@ function nativeStage(runner, command, args, env, repo, output, stage, spawn = sp
   } finally { fs.closeSync(fd); }
 }
 
+/** Build one admitted Linux component. CI supplies a bounded spawn and a clean cache runner,
+ * while local builds may reuse the engineering cache or activate the CPU runner for it.
+ * @param {NativeSdk} sdk @param {string} key @param {string} output @param {NodeJS.ProcessEnv} env
+ * @param {Record<string,string> | undefined} images
+ * @param {{spawn?:typeof spawnSync,cacheSpawn?:typeof spawnSync,ci?:boolean}} [options] */
+function buildLinuxComponent(sdk, key, output, env, images, options = {}) {
+  const repo = path.resolve(__dirname, ".."), node = process.execPath, scripts = path.join(repo, "scripts"),
+    heap = "--max-old-space-size=256";
+  if (key === "core") {
+    const core = path.join(output, "core");
+    /** @type {Runner} */ const cache = options.ci ? {} : sdk.cpu;
+    if (options.ci || sdk.cpu.prepareCache !== false) {
+      const prepare = { ...cache, env: { ...cache.env, MOM_LINUX_BUILD_COMPILER: "oneapi",
+        MOM_GPU_BACKEND: "intel", MOM_PORTABLE_BUILD: "1" }};
+      nativeStage(prepare, "bash", [ path.join(scripts, "multicompiler-entrypoint.sh"), "true" ],
+        env, repo, output, "engineering-cache", options.cacheSpawn);
+    }
+    nativeStage(sdk.cpu, node, [ heap, path.join(scripts, "build-native-core.js"), sdk.cpu.cache, core, "--gpu" ],
+      env, repo, output, key, options.spawn);
+    const receipt = path.join(core, "inputs.json"), object = path.join(core, "cpu-core.a"),
+      record = readBuildJson(receipt);
+    if (!isRecord(record) || record["gpu"] !== true || record["portable"] !== true ||
+        record["objectSha256"] !== fileHash(object)) {
+      throw new Error("Native Core producer did not retain the original portable Core receipt");
+    }
+    return { receipt, object };
+  }
+  const profile = sdk.gpu[key], acpp = key.startsWith("acpp-"), directory = path.join(output, "gpu", key);
+  if (!profile || !gpuProfilesSorted.includes(key)) {
+    const missing = options.ci ? "Admitted SDK descriptor is missing the selected GPU factory: " :
+      "Missing native GPU factory: ";
+    throw new Error(missing + key);
+  }
+  const backend = acpp ? { MOM_AOT_SYCL_BACKEND: key.slice(5) } : { MOM_AOT_DPCPP_PROFILE: key },
+    runner = { ...profile, env: { ...profile.env, ...backend }},
+    script = acpp ? "native-gpu-build.js" : "build-native-gpu.js";
+  fs.mkdirSync(path.dirname(directory), { recursive: true });
+  nativeStage(runner, node, [ heap, path.join(scripts, script), ...profile.args, directory ],
+    env, repo, output, key, options.spawn);
+  const receipt = path.join(directory, "result.json"), record = readBuildJson(receipt);
+  if (!isRecord(record) || record["factory"] !== "mom_native_gpu_" + key.replaceAll("-", "_") ||
+      !absolutePath(record["object"]) || !fs.statSync(record["object"], { throwIfNoEntry: false })?.isFile()) {
+    const invalid = options.ci ? "Native GPU factory producer receipt is incomplete: " :
+      "Unexpected built native GPU factory: ";
+    throw new Error(invalid + key);
+  }
+  if (images && (key === "dpcpp" || key === "acpp-cuda")) { verifyCudaImageReceiptInputs(record, images, key); }
+  return { receipt, object: record["object"] };
+}
+
 /** Strip into an unpublished file and verify every runtime/image payload before promotion.
  * The receipt records the exact strip/readelf programs because their version shapes the bytes.
  * @param {string} original @param {string} output */
@@ -465,7 +518,10 @@ function buildNativeRelease(configFile, output, environment = process.env) {
   // Image selection is profile-local and receipt-bound; ambient shell state must not turn an
   // unrelated profile into an image consumer or bypass the descriptor's source admission.
   delete env["MOM_AOT_CUDA_IMAGES"];
-  const recipe = sourceInputs(repo, [], [ "scripts/build-native-release.js", "scripts/build-native-application.js", "scripts/native-elf.js", "scripts/build-release.js", "scripts/build-environment.js", "scripts/build-native-io.js", "scripts/native-dpcpp-component.js", "scripts/native-release-sdk-inputs.js", "scripts/native-cuda-images.js", "scripts/native-linux-sysroot.js" ]);
+  const recipe = sourceInputs(repo, [], [ "scripts/build-native-release.js", "scripts/native-gpu-profiles.js",
+    "scripts/build-native-application.js", "scripts/native-elf.js", "scripts/build-release.js",
+    "scripts/build-environment.js", "scripts/build-native-io.js", "scripts/native-dpcpp-component.js",
+    "scripts/native-release-sdk-inputs.js", "scripts/native-cuda-images.js", "scripts/native-linux-sysroot.js" ]);
   nativeIoInputs(sdk.controller.io); // Fail before costly Core/GPU compilation, not at the final controller link.
   const sdkInputs = nativeSdkLinkInputs(sdk); sdk.sdk.links = sdkInputs.links; sdk.sdk.libraries = sdkInputs.libraries; sdk.sdk.sdkObjects = sdkInputs.sdkObjects;
   const components = sdk.components ? nativeReleaseComponents(sdk.components, keys, sdk.sdk, repo, sdkInputs.cudaImageInputs) : null;
@@ -473,28 +529,15 @@ function buildNativeRelease(configFile, output, environment = process.env) {
   assertNativeOutputOutsideSources(output, repo);
   fs.mkdirSync(path.dirname(output), { recursive: true }); fs.mkdirSync(output);
   fs.mkdirSync(path.join(output, "logs")); fs.mkdirSync(path.join(output, "gpu")); fs.mkdirSync(path.join(output, "application"));
-  if (!components && sdk.cpu.prepareCache !== false) {
-    nativeStage({ ...sdk.cpu, env: { ...sdk.cpu.env, MOM_LINUX_BUILD_COMPILER: "oneapi", MOM_GPU_BACKEND: "intel", MOM_PORTABLE_BUILD: "1" }},
-      "bash", [ path.join(repo, "scripts/multicompiler-entrypoint.sh"), "true" ], env, repo, output,
-      "engineering-cache");
-  }
   const node = (/** @type {Runner} */ runner, /** @type {string} */ script, /** @type {string[]} */ args,
     /** @type {string} */ stage) => nativeStage(runner, process.execPath, [ "--max-old-space-size=256", path.join(repo, "scripts", script), ...args ], env, repo, output, stage);
+  const core = components?.core || buildLinuxComponent(sdk, "core", output, env, sdkInputs.cudaImageInputs).object,
+    receipts = components?.receipts || [], objects = components?.objects || [];
   if (!components) {
-    node(sdk.cpu, "build-native-core.js", [ sdk.cpu.cache, path.join(output, "core"), "--gpu" ], "core");
-  }
-  const core = components?.core || path.join(output, "core/cpu-core.a");
-  const receipts = components?.receipts || [], objects = components?.objects || [];
-  for (const key of (components ? [] : keys).sort((a, b) => Number(b === "oneapi") - Number(a === "oneapi") || Number(a.endsWith("hip")) - Number(b.endsWith("hip")))) {
-    const profile = sdk.gpu[key], acpp = key.startsWith("acpp-"), directory = path.join(output, "gpu", key);
-    node({ ...profile, env: { ...profile?.env, ...(acpp ? { MOM_AOT_SYCL_BACKEND: key.slice(5) } : { MOM_AOT_DPCPP_PROFILE: key }) }},
-      acpp ? "native-gpu-build.js" : "build-native-gpu.js", [ ...(profile?.args || []), directory ], key);
-    const receipt = path.join(directory, "result.json"), record = readBuildJson(receipt);
-    if (record.factory !== "mom_native_gpu_" + key.replaceAll("-", "_") || !absolutePath(record.object)) { throw new Error("Unexpected built native GPU factory: " + key); }
-    if (sdkInputs.cudaImageInputs && (key === "dpcpp" || key === "acpp-cuda")) {
-      verifyCudaImageReceiptInputs(record, sdkInputs.cudaImageInputs, key);
+    for (const key of gpuProfileBuildOrder) {
+      const { receipt, object } = buildLinuxComponent(sdk, key, output, env, sdkInputs.cudaImageInputs);
+      receipts.push(receipt); objects.push({ object });
     }
-    receipts.push(receipt); objects.push({ object: record.object });
   }
   // Compiler basename selects its driver mode (clang++ versus clang). Invoke the admitted
   // SDK paths unchanged; renaming clang++ through a generic alias drops C++ runtime linkage.
@@ -524,7 +567,8 @@ function buildNativeRelease(configFile, output, environment = process.env) {
 
 // Publish helpers before invoking the CLI: lazy SDK readers load original producer helpers
 // which in turn import absolutePath from this module during a source-composed release build.
-module.exports = { absolutePath, nativeSdkConfig, nativeSdkLinkInputs, nativeSdkSourceInputs, nativeReleaseComponents, nativeStage, compactNativeRelease, buildNativeRelease };
+module.exports = { buildLinuxComponent, absolutePath, nativeSdkConfig, nativeSdkLinkInputs, nativeSdkSourceInputs,
+  nativeReleaseComponents, nativeStage, compactNativeRelease, buildNativeRelease };
 
 if (require.main === module) {
   try {

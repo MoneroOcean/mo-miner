@@ -79,12 +79,13 @@ function sealLinuxJitResources(paths) {
     archive = path.join(paths.runnerTemp, "native-linux-jit-resources-" + paths.suffix + ".tar");
   canonicalFile(resultFile, "Linux JIT resource result", 64 << 20);
   canonicalFile(manifestFile, "Linux JIT resource manifest", 64 << 20);
-  canonicalFile(archive, "Linux JIT resource bundle");
+  const bundle = canonicalFile(archive, "Linux JIT resource bundle");
   const { value: result, sha256: resultSha256 } = readCanonicalBuildJson(resultFile, 8 << 20, "Linux JIT resource result"),
     { value: manifest, sha256: manifestSha256 } = readCanonicalBuildJson(manifestFile, 8 << 20, "Linux JIT resource manifest");
   assertLinuxJitResourceResult(result, manifest, manifestFile, manifestSha256);
   ciTar.listState(archive, [ path.basename(root) ]);
-  return { resources_bundle_sha256: fileHash(archive), resources_manifest_sha256: manifestSha256, resources_result_sha256: resultSha256 };
+  return { resources_bundle_sha256: bundle.hash(), resources_manifest_sha256: manifestSha256,
+    resources_result_sha256: resultSha256 };
 }
 
 /** Read the nine upstream output pins the Windows JIT resource producer admits.
@@ -197,10 +198,11 @@ function produceWindowsJitResourcesCi(paths, environment = process.env) {
   const archive = path.join(paths.runnerTemp, "mom-native-windows-jit-resources-" + suffix + ".tar");
   const packed = ciTar.packState(archive, "/tmp", [ path.basename(output.root) ], 5 * 60 * 1000);
   ciTar.listState(archive, [ path.basename(output.root) ]);
-  if (canonicalFile(archive, "Windows JIT resource bundle").size !== packed.bytes) {
+  const bundle = canonicalFile(archive, "Windows JIT resource bundle");
+  if (bundle.size !== packed.bytes) {
     throw new Error("Windows JIT resource bundle changed after packing");
   }
-  return { resources_bundle_sha256: fileHash(archive), resources_manifest_sha256: resultRecord.resources.manifestSha256,
+  return { resources_bundle_sha256: bundle.hash(), resources_manifest_sha256: resultRecord.resources.manifestSha256,
     resources_result_sha256: fileHash(resultFile) };
 }
 

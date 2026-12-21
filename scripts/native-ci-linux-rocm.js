@@ -4,7 +4,8 @@
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process"), { createHash } = require("node:crypto");
 const { isDeepStrictEqual } = require("node:util");
 const { canonicalExecutable, ciBuildJobs, runNode } = require("./native-ci-job");
-const { hasExactBuildFields, containsBuildPath, fileHash, readBuildJson, readBuildJsonSnapshot, readBuildText, sourceInputs, verifySourceInputs } = require("./build-source-inputs");
+const { hasExactBuildFields, containsBuildPath, fileHash, readBuildJson, writeJsonExclusive, readBuildJsonSnapshot,
+  readBuildText, sourceInputs, verifySourceInputs } = require("./build-source-inputs");
 const { gitSourceComponents } = require("./fetch-native-sdk-sources");
 const { capturePackageCopyright } = require("./prepare-native-gnu-headers");
 const { sdkSourceEnvironment } = require("./build-environment");
@@ -21,8 +22,10 @@ const { acppStatePaths, dpcppCudaInputPins, dpcppCudaInputsStatePaths, dpcppSour
   verifyRocmSources } = require("./native-ci-linux-sources");
 const { auditDpcppCudaInputs } = require("./native-dpcpp-cuda-inputs");
 const { admitLinuxLlvmOutput } = require("./native-ci-linux-llvm");
+const { hipHeaderOutputs, hipHeaderConfigureCommand } = require("./native-rocm-hip-headers");
 const { requireLinuxSysroot } = require("./native-linux-sysroot");
-const { libdrmPin, nativeLibdrmInputs } = require("./build-native-libdrm");
+const { buildLibdrmSdk, linuxHostCompilers } = require("./native-linux-support");
+const { nativeLibdrmInputs } = require("./build-native-libdrm");
 const repo = path.resolve(__dirname, "..");
 
 const rocmHipHeaderPatch = "scripts/patches/rocm-hip-headers-only.patch",
@@ -51,25 +54,44 @@ function acppCudaHipSdkStatePaths(paths, environment = process.env) {
     incomingRocmHostTar: path.join(paths.runnerTemp, "incoming", path.basename(rocm.hostSdkTar)),
     incomingLinuxTar: path.join(paths.runnerTemp, "incoming", path.basename(cudaInputs.linux.sourceTar)),
     incomingCudaInputsTar: path.join(paths.runnerTemp, "incoming", path.basename(cudaInputs.sdkTar)),
-    llvmSdk: rocm.llvmSdk, rocmSdk: path.join(rocm.runtimeOutput, "sdk"),
-    comgrReceipt: path.join(rocm.sdkRoot, "result.json"), deviceRoot: path.join(rocm.resourcesRoot, "install"),
-    deviceBitcode: path.join(rocm.resourcesRoot, "install/amdgcn/bitcode"), openmpLibrary: path.join(openmp.sdkRoot, "sdk/libomp.a") };
+    ...acppSdkRoots(rocm.llvmSdk, path.join(rocm.runtimeOutput, "sdk"), path.join(rocm.sdkRoot, "result.json"),
+      rocm.resourcesRoot, openmp.sdkRoot) };
 }
 
-/** @param {ReturnType<typeof acppCudaHipSdkStatePaths>} state @param {{cc: string, cxx: string}} tools */
-function acppCudaHipSdkBuildCommand(state, tools) {
+/** @param {string} llvmSdk @param {string} rocmSdk @param {string} comgrReceipt @param {string} resources
+ * @param {string} openmp */
+function acppSdkRoots(llvmSdk, rocmSdk, comgrReceipt, resources, openmp) {
+  const deviceRoot = path.join(resources, "install");
+  return { llvmSdk, rocmSdk, comgrReceipt, deviceRoot, deviceBitcode: path.join(deviceRoot, "amdgcn/bitcode"),
+    openmpLibrary: path.join(openmp, "sdk/libomp.a") };
+}
+
+/** @typedef {ReturnType<typeof acppSdkRoots> &
+ * {acpp:{preparedCheckout:string},cudaInputs:{cudaRoot:string},sdkRoot:string}} AcppInputs */
+
+/** @param {AcppInputs} state @param {{cc: string, cxx: string}} tools @param {NodeJS.ProcessEnv} environment
+ * @param {string} jobs
+ * @returns {{script:string,args:string[],env:NodeJS.ProcessEnv}} */
+function acppCudaHipSdkBuildCommand(state, tools, environment, jobs) {
   return { script: "scripts/build-native-sycl-sdk.js", args: [ state.acpp.preparedCheckout, state.llvmSdk,
-    state.cudaInputs.cudaRoot, state.sdkRoot, tools.cc, tools.cxx ]};
+    state.cudaInputs.cudaRoot, state.sdkRoot, tools.cc, tools.cxx ],
+  env: { ...environment, MOM_AOT_BUILD_ONLY: "1", MOM_BUILD_JOBS: jobs, MOM_AOT_SYCL_BACKEND: "cuda-hip",
+    MOM_AOT_ROCM_STATIC_ROOT: state.rocmSdk, MOM_AOT_LLD_ROOT: state.llvmSdk,
+    ROCM_DEVICE_LIBS_PATH: state.deviceBitcode,
+    MOM_AOT_COMGR_RECEIPT: state.comgrReceipt, MOM_AOT_OPENMP_LIBRARY: state.openmpLibrary }};
 }
 
-/** Keep the release composer’s combined-backend and exact same-run input contract explicit.
- * @param {ReturnType<typeof acppCudaHipSdkStatePaths>} state
+/** Bind the combined backend to exactly the admitted inputs, including the distinct host and device compilers.
+ * @param {AcppInputs} state
  * @param {{hostCompilers?: {cc?: string, cxx?: string}, inputs?: {comgr?: {receipt?: string}}, fingerprints?: Record<string, string>}} record
  * @param {{libraries: string[], backend?: string, cudaVersion?: number, source?: string, build?: string, cxx?: string,
  * comgr?: {receipt?: string, roots?: {llvm?: string, lld?: string, device?: string}}, openmp?: {archive?: string}, files?: Record<string, string>}} sdk
  * @param {{cc: string, cxx: string}} tools
- * @param {{cuda?: {root?: string, headers?: {files?: Record<string, string>}, staticRuntime?: {cudart?: {path?: string, sha256?: string}, culibos?: {path?: string, sha256?: string}}}}} cudaInputs */
-function assertAcppCudaHipSdk(state, record, sdk, tools, cudaInputs) {
+ * @param {{cuda?: {root?: string, headers?: {files?: Record<string, string>}, staticRuntime?: {cudart?: {path?: string,
+ * sha256?: string}, culibos?: {path?: string, sha256?: string}}}}} cudaInputs
+ * @param {string} [message] */
+function assertAcppCudaHipSdk(state, record, sdk, tools, cudaInputs,
+  message = "Public ACPP CUDA/HIP SDK admission differs from the exact same-run CI inputs") {
   const cudaLibraries = cudaInputs.cuda?.staticRuntime,
     cudart = path.join(state.cudaInputs.cudaRoot, "lib64/libcudart_static.a"), culibos = path.join(state.cudaInputs.cudaRoot, "lib64/libculibos.a"),
     cudaHeaders = cudaInputs.cuda?.headers?.files;
@@ -88,7 +110,7 @@ function assertAcppCudaHipSdk(state, record, sdk, tools, cudaInputs) {
       record.fingerprints?.[path.join(state.cudaInputs.cudaRoot, "include/cuda_runtime_api.h")] !== cudaHeaders["cuda_runtime_api.h"] ||
       record.fingerprints?.[cudart] !== cudaLibraries.cudart.sha256 || record.fingerprints?.[culibos] !== cudaLibraries.culibos.sha256 ||
       sdk.files?.[cudart] !== cudaLibraries.cudart.sha256 || sdk.files?.[culibos] !== cudaLibraries.culibos.sha256) {
-    throw new Error("Public ACPP CUDA/HIP SDK admission differs from the exact same-run CI inputs");
+    throw new Error(message);
   }
   return sdk;
 }
@@ -141,19 +163,16 @@ function buildAcppCudaHipSdk(paths) {
   admitLinuxLlvmOutput(paths);
   for (const incoming of [ state.incomingAcppTar, state.incomingOpenmpTar, state.incomingRocmHostTar,
     state.incomingLinuxTar, state.incomingCudaInputsTar ]) { fs.unlinkSync(incoming); }
-  const tools = { cc: canonicalExecutable("/opt/intel/oneapi/compiler/2026.2/bin/icx"),
-    cxx: canonicalExecutable("/opt/intel/oneapi/compiler/2026.2/bin/icpx") };
-  const command = acppCudaHipSdkBuildCommand(state, tools), buildEnv = { ...sourceEnv, MOM_AOT_BUILD_ONLY: "1", MOM_BUILD_JOBS: ciBuildJobs(paths.env),
-    MOM_AOT_SYCL_BACKEND: "cuda-hip", MOM_AOT_ROCM_STATIC_ROOT: state.rocmSdk, MOM_AOT_LLD_ROOT: state.llvmSdk,
-    ROCM_DEVICE_LIBS_PATH: state.deviceBitcode, MOM_AOT_COMGR_RECEIPT: state.comgrReceipt, MOM_AOT_OPENMP_LIBRARY: state.openmpLibrary };
-  runNode(command.script, command.args, buildEnv, 45 * 60 * 1000);
+  const tools = linuxHostCompilers();
+  const command = acppCudaHipSdkBuildCommand(state, tools, sourceEnv, ciBuildJobs(paths.env));
+  runNode(command.script, command.args, command.env, 45 * 60 * 1000);
   const admitted = auditAcppCudaHipSdk(state, tools, externalDpcppPins.manifestSha256);
   const evidenceParent = fs.realpathSync(paths.runnerTemp), sdkRoot = fs.realpathSync(state.sdkRoot);
   if (containsBuildPath(sdkRoot, evidenceParent)) {
     throw new Error("ACPP CUDA/HIP regression evidence must stay outside the packaged SDK");
   }
   const evidence = fs.mkdtempSync(path.join(evidenceParent, "native-acpp-cuda-hip-sycl-proof-")),
-    probeEnv = { ...buildEnv, CXX: tools.cxx, LLVM_CONFIG: path.join(state.llvmSdk, "bin/llvm-config") },
+    probeEnv = { ...command.env, CXX: tools.cxx, LLVM_CONFIG: path.join(state.llvmSdk, "bin/llvm-config") },
     { source, build, cxx, flags } = staticSyclInputs(state.acpp.preparedCheckout, path.join(state.sdkRoot, "build"), evidence, "hip", probeEnv),
     cacheIdentity = runJitCacheIdentity(tools.cxx, flags, source, build, evidence, repo),
     hcfObjectRepro = runHcfRepro(cxx, flags, source, build, evidence, repo);
@@ -179,31 +198,19 @@ function rocmComgrStatePaths(paths, environment = process.env) {
       environment["MOM_NATIVE_ROCM_HIP_HEADERS_DIR"] !== hipHeadersRoot) {
     throw new Error("Native ROCm/COMGR output roots must exactly match this workflow run");
   }
-  const hipSourceRoot = path.join(hipHeadersRoot, "source"), hipCommonRoot = path.join(hipSourceRoot, "hip-common"),
-    clrHipamdRoot = path.join(hipSourceRoot, "clr-hipamd"), hipBuildRoot = path.join(hipHeadersRoot, "build"),
-    hipIncludeRoot = path.join(hipHeadersRoot, "include"), hipArchiveRoot = path.join(hipHeadersRoot, "archives"),
-    hipInstallPrefix = path.join(hipBuildRoot, "install-prefix"), hipPatchRoot = path.join(hipHeadersRoot, "patches"),
-    hipPatchFile = path.join(hipPatchRoot, path.basename(rocmHipHeaderPatch)),
-    hipPatchCheckLog = path.join(hipPatchRoot, "check.json"), hipPatchApplyLog = path.join(hipPatchRoot, "apply.json");
-  return { ...rocm, resourcesName, resourcesRoot, hipHeadersName, hipHeadersRoot, hipIncludeRoot, hipSourceRoot, hipCommonRoot,
-    clrHipamdRoot, hipBuildRoot, hipArchiveRoot, hipInstallPrefix, hipPatchRoot, hipPatchFile, hipPatchCheckLog, hipPatchApplyLog, sdkName, sdkRoot,
+  return { ...rocm, resourcesName, resourcesRoot, hipHeadersName, ...hipHeaderOutputs(hipHeadersRoot), sdkName, sdkRoot,
     sourceTar, llvmSdkTar, llvmSourceTar, incomingSourceTar: path.join(paths.runnerTemp, "incoming", path.basename(sourceTar)),
     incomingLlvmSdkTar: path.join(paths.runnerTemp, "incoming", path.basename(llvmSdkTar)),
     incomingLlvmSourceTar: path.join(paths.runnerTemp, "incoming", path.basename(llvmSourceTar)),
     llvmSourceArchiveRoots: [ paths.sourceName, paths.ioSourceName ],
-    hipCommonTar: path.join(hipArchiveRoot, "hip-common.tar"), clrHipamdTar: path.join(hipArchiveRoot, "clr-hipamd.tar"),
-    hipConfigureLog: path.join(hipHeadersRoot, "cmake-configure.log"),
-    hipConfigurePlan: path.join(hipHeadersRoot, "configure-plan.json"),
     resourcesConfig: path.join(paths.runnerTemp, "rocm-resources-" + paths.suffix + ".json"),
     sdkTar, llvmSource: paths.source, llvmSourceName: paths.sourceName, llvmSdkRoot: paths.sdkRoot,
     llvmSdkName: paths.sdkName, llvmSdk: path.join(paths.output, "sdk"), output: paths.output };
 }
 
 /** Only the already-admitted source/LLVM inputs and paths consumed by the public ROCm recipe.
- * @typedef {Pick<ReturnType<typeof rocmComgrStatePaths>, "source" | "llvmSdk" | "hipHeadersRoot" | "hipSourceRoot" | "hipCommonRoot" |
- * "clrHipamdRoot" | "hipBuildRoot" | "hipArchiveRoot" | "hipInstallPrefix" | "hipIncludeRoot" | "hipPatchRoot" | "hipPatchFile" |
- * "hipPatchCheckLog" | "hipPatchApplyLog" | "hipConfigureLog" | "hipConfigurePlan" | "hipCommonTar" | "clrHipamdTar" |
- * "resourcesRoot" | "resourcesConfig" | "sdkRoot">} RocmComgrBuildState */
+ * @typedef {ReturnType<typeof hipHeaderOutputs> & Pick<ReturnType<typeof rocmComgrStatePaths>,
+ * "source" | "llvmSdk" | "resourcesRoot" | "resourcesConfig" | "sdkRoot">} RocmComgrBuildState */
 
 /** Restore the admitted COMGR cohort and retain a fresh, separately rooted ROCm host runtime SDK.
  * @param {Pick<ReturnType<typeof import("./native-ci-linux-sources").ciPaths>, "suffix" | "runnerTemp" | "source" | "sourceName" | "ioSourceName" | "sdkRoot" | "sdkName" | "output">} paths
@@ -315,17 +322,6 @@ function assembleRocmHipHeaders(hipCommonRoot, clrHipamdRoot, generatedHeader, o
     if (!stat?.isFile() || stat.isSymbolicLink()) { throw new Error("Required HIPRTC header is missing from the pinned HIP/CLR package: " + path.basename(header)); }
   }
   return { files: sdkSourceFiles(output), required };
-}
-
-/** The upstream configure is intentionally configure-only: the generated HIP version header is
- * required, but HIP runtime libraries are not built or installed in this prerequisite stage.
- * @param {RocmComgrBuildState} state @param {{cc: string, cxx: string, cmake: string}} tools */
-function hipHeaderConfigureCommand(state, tools) {
-  return [ tools.cmake, "-S", state.clrHipamdRoot, "-B", state.hipBuildRoot, "-G", "Ninja",
-    "-DCMAKE_BUILD_TYPE=Release",
-    "-DCMAKE_INSTALL_PREFIX=" + state.hipInstallPrefix, "-DCMAKE_C_COMPILER=" + tools.cc, "-DCMAKE_CXX_COMPILER=" + tools.cxx,
-    "-DHIP_COMMON_DIR=" + state.hipCommonRoot, "-DHIP_PLATFORM:STRING=amd", "-DHIP_RUNTIME:STRING=none", "-DHIPCC_BIN_DIR:STRING=",
-    "-DHIP_OFFICIAL_BUILD:BOOL=ON", "-DROCM_PATH=" + state.hipInstallPrefix ];
 }
 
 /** Preserve the upstream producer's native path layout and pass only literal selected roots.
@@ -463,8 +459,7 @@ function buildRocmComgrSdk(paths) {
   // Retain the original pre-cleanup gate; the reusable producer also checks its own entry boundary.
   admitLinuxLlvmOutput(paths);
   for (const file of [ state.incomingSourceTar, state.incomingLlvmSourceTar, state.incomingLlvmSdkTar ]) { fs.unlinkSync(file); }
-  const tools = { cc: canonicalExecutable("/opt/intel/oneapi/compiler/2026.2/bin/icx"),
-    cxx: canonicalExecutable("/opt/intel/oneapi/compiler/2026.2/bin/icpx"), cmake: canonicalExecutable("/usr/bin/cmake") };
+  const tools = { ...linuxHostCompilers(), cmake: canonicalExecutable("/usr/bin/cmake") };
   buildRocmComgrFromInputs(state, tools, paths.env, () => admitLinuxLlvmOutput(paths));
   packState(state.sdkTar, temp, [ state.sourceName, state.llvmSourceName, state.llvmSdkName, state.hipHeadersName,
     state.resourcesName, state.sdkName ]);
@@ -481,8 +476,7 @@ function rocmHostBuildTools(state) {
     perl: canonicalExecutable("/usr/bin/perl"), pkgConfig: canonicalExecutable("/usr/bin/pkg-config"),
     python3: canonicalExecutable("/usr/bin/python3.12"), ranlib: canonicalExecutable("/usr/bin/ranlib"),
     tar: canonicalExecutable("/usr/bin/tar"), xxd: canonicalExecutable("/usr/bin/xxd"),
-    cc: canonicalExecutable("/opt/intel/oneapi/compiler/2026.2/bin/icx"),
-    cxx: canonicalExecutable("/opt/intel/oneapi/compiler/2026.2/bin/icpx") };
+    ...linuxHostCompilers() };
 }
 
 /** Static OS inputs: libelf/libnuma from the glibc sysroot and libdrm from its admitted source-built SDK.
@@ -498,21 +492,6 @@ function rocmHostBuildConfig(state, tools, environment) {
   hostCompilers: { cc: tools.cc, cxx: tools.cxx },
   dependencies: { drm: libdrm.drm, drmAmdgpu: libdrm.drmAmdgpu, elf: path.join(systemLibraries, "libelf.a"), numa: path.join(systemLibraries, "libnuma.a") },
   libdrm: libdrm.root, pkgConfigDir: libdrm.pkgConfigDir, comgrReceipt: path.join(state.sdkRoot, "result.json") };
-}
-
-/** Fetch (networked, from the pinned mirror release) and build the static libdrm SDK, or admit an existing one.
- * @param {{libdrmSource: string, libdrmSdk: string}} state @param {NodeJS.ProcessEnv} env */
-function buildLibdrmSdk(state, env) {
-  if (!fs.existsSync(state.libdrmSource)) {
-    runNode("scripts/fetch-native-sdk-sources.js", [ "libdrm", state.libdrmSource, "--allow-network" ], env, 10 * 60 * 1000);
-  }
-  runNode("scripts/fetch-native-sdk-sources.js", [ "verify-libdrm", state.libdrmSource ], env, 2 * 60 * 1000);
-  if (!fs.existsSync(state.libdrmSdk)) {
-    runNode("scripts/build-native-libdrm.js", [ path.join(state.libdrmSource, libdrmPin.fileName), state.libdrmSdk,
-      canonicalExecutable("/opt/intel/oneapi/compiler/2026.2/bin/icx"), canonicalExecutable("/usr/bin/meson"),
-      canonicalExecutable("/usr/bin/ninja"), canonicalExecutable("/usr/bin/tar") ], env, 20 * 60 * 1000);
-  }
-  return nativeLibdrmInputs(state.libdrmSdk);
 }
 
 /** APT is only for host build prerequisites. The public producer runs afterward from local pinned inputs.
@@ -616,6 +595,12 @@ function installRocmParserSource(paths, state) {
 function prepareRocmHostAdmission(paths, state) {
   provisionRocmHostPackages(paths);
   return installRocmParserSource(paths, state);
+}
+
+/** @param {string} file @param {ReturnType<typeof rocmHostBuildConfig>} config @param {NodeJS.ProcessEnv} env */
+function prepareRocmHost(file, config, env) {
+  writeJsonExclusive(file, config, 0o600);
+  return { ...env, MOM_BUILD_JOBS: ciBuildJobs(env), MOM_AOT_BUILD_ONLY: "1" };
 }
 
 /** Admit the public static ROCm host-runtime SDK against this run's fresh COMGR/LLVM cohort.
@@ -795,10 +780,10 @@ function buildRocmHostSdk(paths) {
   buildLibdrmSdk(state, paths.env);
   const config = rocmHostBuildConfig(state, tools, paths.env);
   auditRocmComgrSdk(state, { cc: tools.cc, cxx: tools.cxx, cmake: tools.cmake });
-  fs.writeFileSync(state.configFile, JSON.stringify(config, null, 2) + "\n", { flag: "wx", mode: 0o600 });
-  fs.writeFileSync(path.join(state.hostSdkRoot, "python-parser-install.json"), JSON.stringify(parser, null, 2) + "\n", { flag: "wx", mode: 0o600 });
-  const buildEnv = { ...env, MOM_BUILD_JOBS: ciBuildJobs(env), MOM_AOT_BUILD_ONLY: "1" };
-  runNode("scripts/build-native-rocm-host-runtime.js", [ state.configFile, state.runtimeOutput ], buildEnv, 32 * 60 * 1000);
+  const buildEnv = prepareRocmHost(state.configFile, config, env);
+  writeJsonExclusive(path.join(state.hostSdkRoot, "python-parser-install.json"), parser, 0o600);
+  runNode("scripts/build-native-rocm-host-runtime.js", [ state.configFile, state.runtimeOutput ],
+    buildEnv, 32 * 60 * 1000);
   const admitted = auditRocmHostSdk(state, config);
   captureRocmHostNoticeSources(state, admitted, paths.env);
   packState(state.hostSdkTar, temp, [ ...expectedRoots, state.hostSdkName ]);
@@ -806,10 +791,10 @@ function buildRocmHostSdk(paths) {
   console.log("[native-ci] ROCm host SDK admitted: " + admitted.sdk.libraries.length + " libraries, CPU-only build-only; no runtime or release qualification.");
 }
 
-module.exports = { acppCudaHipSdkBuildCommand, acppCudaHipSdkStatePaths, admitRocmParserInstallation,
+module.exports = { acppSdkRoots, acppCudaHipSdkBuildCommand, acppCudaHipSdkStatePaths, admitRocmParserInstallation,
   assembleRocmHipHeaders, assertAcppCudaHipSdk, auditAcppCudaHipSdk, auditRocmComgrSdk, auditRocmHostNoticeSources,
   auditRocmHostSdk, buildAcppCudaHipSdk, buildRocmComgrFromInputs, buildRocmComgrSdk, buildRocmHostSdk,
   hipHeaderConfigureCommand, installRocmParserSource,
   prepareRocmHostAdmission, provisionRocmHostPackages, rocmClrHipamdTreeish, rocmComgrBuildCommands, rocmComgrStatePaths,
   rocmHostBuildConfig, rocmHostBuildTools, rocmHostNoticeRows, rocmHostStatePaths, rocmResourcesConfig,
-  buildLibdrmSdk };
+  prepareRocmHost };

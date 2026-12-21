@@ -18,8 +18,10 @@ const { acppStatePaths, dpcppCudaInputPins, dpcppCudaInputsStatePaths, dpcppSour
   verifyIoSource, verifyLinuxSources, verifyRocmSources, zstdStatePaths } = require("./native-ci-linux-sources");
 const { auditDpcppCudaInputs, cudaPackageNames } = require("./native-dpcpp-cuda-inputs");
 const { admitLinuxLlvmOutput } = require("./native-ci-linux-llvm");
-const { auditHermesSdk, auditIoOpenSsl, auditOpenmpSdk, hermesBuildTools, ioFinalTar, openmpBuildTools } = require("./native-ci-linux-support");
+const { auditIoOpenSsl, ioFinalTar } = require("./native-ci-linux-support");
+const { auditHermesSdk, auditOpenmpSdk, hermesBuildTools, openmpBuildTools } = require("./native-linux-support");
 const { linuxSysrootToolchain } = require("./native-linux-sysroot");
+const { gpuProfilesSorted: linuxNativeGpuProfiles } = require("./native-gpu-profiles");
 const { auditCudaNoticeSources, cudaCopyrightName, cudaImagesStatePaths } = require("./native-ci-linux-cuda");
 const { linuxJitSdkStatePaths } = require("./native-ci-linux-jit");
 const { acppCudaHipSdkStatePaths, auditAcppCudaHipSdk,
@@ -205,9 +207,6 @@ function linuxNativeApplicationStatePaths(paths) {
   }
   return { name, root, archive, configFile };
 }
-
-// Kept sorted: descriptor admission compares sorted profile lists against it directly.
-const linuxNativeGpuProfiles = Object.freeze([ "acpp-cuda", "acpp-hip", "dpcpp", "dpcpp-opencl", "oneapi" ]);
 
 const linuxNativeComponentProfiles = Object.freeze([ "core", ...linuxNativeGpuProfiles ]);
 
@@ -432,43 +431,17 @@ function buildLinuxNativeComponent(paths, profile) {
     boundedStepMs(Number(epoch) * 1000, 15 * 60 * 1000, 10 * 60 * 1000, childDeadlineExpired));
   const handoff = restoreLinuxNativeDescriptorHandoff(descriptorState, paths, preflightArchives);
   fs.mkdirSync(component.root, { mode: 0o700 }); fs.mkdirSync(path.join(component.root, "logs"));
-  const { nativeStage } = require("./build-native-release"), environment = { ...paths.env, MOM_BUILD_JOBS: ciBuildJobs(paths.env) },
+  const { buildLinuxComponent } = require("./build-native-release"), environment = { ...paths.env,
+      MOM_BUILD_JOBS: ciBuildJobs(paths.env) },
     buildTimeout = Math.min(35 * 60 * 1000, Number(epoch) * 1000 - Date.now() - 5 * 60 * 1000);
   if (!Number.isSafeInteger(buildTimeout) || buildTimeout < 5 * 60 * 1000) { throw new Error("Native component deadline leaves insufficient bounded build time"); }
   const buildDeadline = Date.now() + buildTimeout;
   /** @param {number} maximumMs */
   const timedSpawn = maximumMs => /** @type {typeof spawnSync} */ ((command, args, options) => spawnSync(command, args,
     { ...options, timeout: boundedStepMs(buildDeadline, maximumMs, 0, childDeadlineExpired) }));
-  let receipt, object;
-  if (profile === "core") {
-    const core = path.join(component.root, "core");
-    nativeStage({ env: { MOM_LINUX_BUILD_COMPILER: "oneapi", MOM_GPU_BACKEND: "intel", MOM_PORTABLE_BUILD: "1" }},
-      "bash", [ path.join(repo, "scripts/multicompiler-entrypoint.sh"), "true" ], environment, repo, component.root, "engineering-cache",
-      timedSpawn(Math.min(12 * 60 * 1000, buildTimeout)));
-    nativeStage(handoff.config.cpu, process.execPath, [ "--max-old-space-size=256", path.join(repo, "scripts/build-native-core.js"),
-      handoff.config.cpu.cache, core, "--gpu" ], environment, repo, component.root, "core", timedSpawn(buildTimeout));
-    receipt = path.join(core, "inputs.json"); object = path.join(core, "cpu-core.a");
-    const input = readBuildJson(receipt);
-    if (input.gpu !== true || input.portable !== true || input.objectSha256 !== fileHash(object)) {
-      throw new Error("Native Core producer did not retain the original portable Core receipt");
-    }
-  } else {
-    const output = path.join(component.root, "gpu", profile), selected = handoff.selected, runner = selected.sdk.gpu[profile],
-      isAcpp = profile.startsWith("acpp-"), script = isAcpp ? "native-gpu-build.js" : "build-native-gpu.js";
-    if (!runner) { throw new Error("Admitted SDK descriptor is missing the selected GPU factory: " + profile); }
-    const stageRunner = { ...runner, env: { ...runner.env, ...(isAcpp ? { MOM_AOT_SYCL_BACKEND: profile.slice(5) } : { MOM_AOT_DPCPP_PROFILE: profile }) }};
-    fs.mkdirSync(path.dirname(output), { recursive: true });
-    nativeStage(stageRunner, process.execPath, [ "--max-old-space-size=256", path.join(repo, "scripts", script), ...runner.args, output ],
-      environment, repo, component.root, profile, timedSpawn(buildTimeout));
-    receipt = path.join(output, "result.json");
-    const record = readBuildJson(receipt);
-    if (record.factory !== "mom_native_gpu_" + profile.replaceAll("-", "_") || !path.isAbsolute(record.object) ||
-        !fs.statSync(record.object).isFile()) { throw new Error("Native GPU factory producer receipt is incomplete: " + profile); }
-    if (handoff.linked.cudaImageInputs && (profile === "dpcpp" || profile === "acpp-cuda")) {
-      require("./build-native-application").verifyCudaImageReceiptInputs(record, handoff.linked.cudaImageInputs, profile);
-    }
-    object = record.object;
-  }
+  const { receipt, object } = buildLinuxComponent(handoff.selected.sdk, profile, component.root, environment,
+    handoff.linked.cudaImageInputs,
+    { spawn: timedSpawn(buildTimeout), ci: true, cacheSpawn: timedSpawn(Math.min(12 * 60 * 1000, buildTimeout)) });
   const producer = { receipt: path.relative(component.root, receipt), sha256: fileHash(receipt), object,
       objectSha256: fileHash(object) }, inputArchives = handoff.archives.map(row => ({ artifact: row.artifact, sha256: row.sha256 }));
   writeLinuxNativeComponentManifest(component, handoff.descriptorHash, handoff.admissionHash, inputArchives, producer);

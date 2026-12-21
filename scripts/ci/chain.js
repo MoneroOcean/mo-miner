@@ -8,10 +8,8 @@ const { containsBuildPath, hasControlChar, isSha256, stableBuildHash } = require
 const { availableDiskBytes, linuxNativeSdkDiskPreflight, safeRelative, tarDigest } = require("../native-ci-tar");
 const { ciSuffix, appendWorkflowOutputs, canonicalRunnerTemp, boundedStepMs } = require("../native-ci-job");
 const { ciDeadline } = require("./job");
-const { jitBuildStages } = require("../native-jit-stages");
+const { jitPhases, linuxJitPhases } = require("../native-jit-stages");
 
-const jitPhases = Object.freeze([ "configure", ...jitBuildStages ]);
-const linuxJitPhases = Object.freeze([ ...jitPhases, "static-dpcpp" ]);
 const maxArchiveBytes = 16 * 1024 ** 3;
 
 /** @param {NodeJS.ProcessEnv} environment */

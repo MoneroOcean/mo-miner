@@ -6,17 +6,18 @@ const fs = require("node:fs"), path = require("node:path"), os = require("node:o
 const { isDeepStrictEqual } = require("node:util");
 const { createHash } = require("node:crypto");
 const { prepareSdkSources, verifyPreparedSdkSources, sdkComponents } = require("./prepare-native-sdk-sources");
-const { canonicalBuildDirectory, hasExactBuildFields, buildPathsOverlap, fileHash, readBuildJson, nativeBuildJobs: localBuildJobs } = require("./build-source-inputs");
+const { verifyStableBuildBytes, regularFile, recordedParallelJobs, writeJsonExclusive, canonicalBuildDirectory,
+  hasExactBuildFields, buildPathsOverlap, fileHash, readBuildJson, readCanonicalBuildJson,
+  nativeBuildJobs: localBuildJobs } = require("./build-source-inputs");
 const { archiveName } = require("./native-llvm-sdk");
-const { verifyLinuxLlvmAdmission } = require("./build-native-llvm-sdk");
-const { ioPins, nativeIoInputs } = require("./build-native-io");
-const { opensslPin, nativeOpenSslInputs } = require("./build-native-openssl");
+const { linuxLlvmPhases, linuxLlvmRecipe, verifyLinuxLlvmAdmission } = require("./build-native-llvm-sdk");
 const { zstdPin } = require("./build-native-zstd");
-const { verifyBuildArchives, verifyIoArchives, verifyZstdArchive, verifySysrootPackages } = require("./fetch-native-sdk-sources");
+const { verifyBuildArchives, verifyIoArchives, verifySysrootPackages } = require("./fetch-native-sdk-sources");
 const { prepareLinuxSysroot, applyLinuxSysrootEnvironment, linuxSysrootToolchain } = require("./native-linux-sysroot");
-const ciJit = require("./native-ci-linux-jit"),
+const { jitResourceOutputs } = require("./native-linux-jit"), ciJit = require("./native-ci-linux-jit"),
   ciSources = require("./native-ci-linux-sources"),
-  ciSupport = require("./native-ci-linux-support"),
+  supportRecipes = require("./native-linux-support"),
+  { auditIoOpenSsl } = require("./native-ci-linux-support"),
   dpcppInputs = require("./native-dpcpp-cuda-inputs");
 
 const repo = fs.realpathSync(path.resolve(__dirname, "..")), markerName = ".mom-native-sdk-workspace.json",
@@ -37,13 +38,6 @@ function localMemoryMax(environment = process.env, totalMemory = os.totalmem()) 
     throw new Error(`MOM_BUILD_JOBS=${jobs} needs a ${bytes / gib} GiB memory scope, but this host has ${(totalMemory / gib).toFixed(1)} GiB`);
   }
   return bytes;
-}
-
-/** Read the job count a producer recorded only as `--parallel N` in its compile command. @param {unknown} command */
-function recordedParallelJobs(command) {
-  const args = Array.isArray(command) ? command : [], index = args.indexOf("--parallel"), value = index < 0 ? undefined : args[index + 1];
-  if (typeof value !== "string" || !/^[1-9]\d?$/.test(value)) { throw new Error("Native SDK receipt does not record its build parallelism"); }
-  return Number(value);
 }
 
 function defaultWorkspace() {
@@ -130,10 +124,9 @@ function admitWorkspace(workspace, checkout) {
     if (!existing.isDirectory() || existing.isSymbolicLink() || fs.realpathSync(workspace) !== workspace) {
       throw new Error("Native SDK workspace must be a real directory");
     }
-    const marker = path.join(workspace, markerName), stat = fs.lstatSync(marker, { throwIfNoEntry: false });
-    if (!stat?.isFile() || stat.isSymbolicLink() || fs.realpathSync(marker) !== marker ||
-        fs.readFileSync(marker, "utf8") !== JSON.stringify({ version: 1, checkout }) + "\n") {
-      throw new Error("Native SDK workspace is unmarked or belongs to another checkout; select an empty dedicated workspace");
+    try { verifyWorkspaceMarker(workspace, checkout); } catch (cause) {
+      throw new Error("Native SDK workspace is unmarked or belongs to another checkout; " +
+        "select an empty dedicated workspace", { cause });
     }
   }
   const sources = path.join(workspace, "sources"), sourceStat = fs.lstatSync(sources, { throwIfNoEntry: false });
@@ -141,12 +134,6 @@ function admitWorkspace(workspace, checkout) {
     throw new Error("Native SDK workspace sources path must be a real directory");
   }
   return workspace;
-}
-
-/** @param {string} file @param {string} label */
-function regularFile(file, label) {
-  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (!stat?.isFile() || stat.isSymbolicLink() || fs.realpathSync(file) !== file) { throw new Error(label + " is missing or not a regular file: " + file); }
 }
 
 /** Bind every compiler source component to its expected, non-link directory before and after inventory admission.
@@ -160,10 +147,21 @@ function verifyCompilerSources(file, output, verify) {
   verifyCompilerSourceRoots(file, output);
 }
 
-/** Use the exact Linux support-SDK tool sets maintained by the CI recipes. */
+/** Resolve the tools once for all support components. */
 function localSupportTools() {
-  return { hermes: ciSupport.hermesBuildTools(), cmake: fs.realpathSync("/usr/bin/cmake"), ninja: fs.realpathSync("/usr/bin/ninja"),
-    openssl: ciSupport.linuxOpenSslTools(), zstd: ciSupport.linuxZstdTools(), openmp: ciSupport.openmpBuildTools() };
+  return { ...supportRecipes.ioBuildTools(), hermes: supportRecipes.hermesBuildTools(),
+    zstd: supportRecipes.linuxZstdTools(), openmp: supportRecipes.openmpBuildTools() };
+}
+
+/** @param {ReturnType<typeof supportPaths>} paths */
+function supportInputs(paths) {
+  return { hermes: { source: paths.hermesSource, sdkRoot: paths.hermesSdk },
+    io: { source: paths.buildInputs, ioSource: paths.ioSource, ioSdk: paths.ioSdk,
+      opensslSdk: paths.opensslSdk, opensslTools: paths.opensslTools },
+    zstd: { source: paths.zstdSource, archive: path.join(paths.zstdSource, "zstd-" + zstdPin.version + ".tar.gz"),
+      sdkRoot: paths.zstdSdk, toolsFile: paths.zstdTools },
+    openmp: { source: paths.buildInputs, archive: path.join(paths.buildInputs, archiveName),
+      sdkRoot: paths.openmpSdk, toolsFile: paths.openmpTools }};
 }
 
 /** @param {string} workspace */
@@ -201,27 +199,16 @@ function ensureLocalLinuxSysroot(workspace, environment, run = runCommand) {
 /** Workspace paths shaped for the shared DPC++/CUDA producer and auditor.
  * @param {ReturnType<typeof supportPaths>} paths @returns {import("./native-dpcpp-cuda-inputs").DpcppCudaInputState} */
 function localDpcppCudaState(paths) {
-  const root = paths.dpcppCudaRoot;
-  return { workspaceRoot: paths.workspace, root, name: path.basename(root), dpcppRoot: path.join(root, "dpcpp"), cudaRoot: path.join(root, "cuda"),
-    manifest: path.join(root, "inputs.json"), cudaVersionEvidence: path.join(root, "cuda-nvcc-version.txt"),
-    cudaProbeEvidence: path.join(root, "cuda-nvcc-probe.txt"), cudaCmakeSource: path.join(root, "cuda-cmake-probe"),
-    cudaCmakeLists: path.join(root, "cuda-cmake-probe", "CMakeLists.txt"), cudaCmakeEvidence: path.join(root, "cuda-cmake-probe.json"),
-    cudaCmakeBuild: path.join(paths.workspace, ".dpcpp-cuda-cmake-probe"),
-    linux: { source: paths.compilerFetch, sourceName: path.basename(paths.compilerFetch),
-      fetchReceipt: path.join(paths.compilerFetch, "fetch.json"), rootsFile: path.join(paths.compilerFetch, "roots.json"),
-      linuxPrepared: paths.linuxSources, compilerPrepared: paths.compilerSources,
-      preparedReceipt: path.join(paths.linuxSources, "sources.json"), compilerPreparedReceipt: path.join(paths.compilerSources, "sources.json") }};
+  return { workspaceRoot: paths.workspace, ...dpcppInputs.dpcppCudaOutputs(paths.dpcppCudaRoot,
+    path.join(paths.workspace, ".dpcpp-cuda-cmake-probe"), "cuda-nvcc-probe.txt"),
+  linux: ciSources.linuxSourceFiles(paths.compilerFetch, paths.linuxSources, paths.compilerSources) };
 }
 
 /** Shape stable local paths for the maintained Linux JIT resource builder/auditor.
  * @param {ReturnType<typeof supportPaths>} paths @returns {import("./native-ci-linux-jit").LinuxJitResourceTreeState} */
 function localLinuxJitResourceState(paths) {
   const root = paths.linuxJitResources, dpcpp = localDpcppCudaState(paths);
-  return { root, emitter: path.join(root, "emitter"), bootstrap: path.join(root, "bootstrap"), bootstrapBuild: path.join(root, "bootstrap/build"),
-    bootstrapOverlay: path.join(root, "bootstrap-overlay"), bootstrapOverlayEvidence: path.join(root, "bootstrap-overlay.json"),
-    base: path.join(root, "base"), profile: path.join(root, "resource-profile.json"), resources: path.join(root, "resources"),
-    configureEvidence: path.join(root, "bootstrap-configure.json"), linux: dpcpp.linux,
-    dpcpp, gnu: { root: paths.gnuHeadersRoot }};
+  return { ...jitResourceOutputs(root), linux: dpcpp.linux, dpcpp, gnu: { root: paths.gnuHeadersRoot }};
 }
 
 /** Installed vendor SDKs are prerequisites, never silently provisioned by the local bootstrap.
@@ -237,6 +224,13 @@ function localDpcppCudaRoots(roots = { dpcpp: "/opt/dpcpp", cuda: "/usr/local/cu
   return roots;
 }
 
+/** @param {string} workspace @param {string} [checkout] */
+function verifyWorkspaceMarker(workspace, checkout = repo) {
+  canonicalBuildDirectory(workspace, "Native SDK workspace", true);
+  const expected = Buffer.from(JSON.stringify({ version: 1, checkout }) + "\n");
+  verifyStableBuildBytes(path.join(workspace, markerName), expected, "Native SDK workspace marker");
+}
+
 /** Reuse the compiler-fetch superset roots to prepare Linux runtime sources without changing
  * the already-admitted compiler source tree. All Git/tar subprocesses inherit the caller's scope.
  * @param {string} workspace @param {{environment?: NodeJS.ProcessEnv,
@@ -244,16 +238,9 @@ function localDpcppCudaRoots(roots = { dpcpp: "/opt/dpcpp", cuda: "/usr/local/cu
  *   prepare?: (target: string, input: Record<string, string>, output: string, environment: NodeJS.ProcessEnv) => unknown,
  *   verifyLinux?: (...args: any[]) => unknown}} [dependencies] */
 function prepareOrAdmitLinuxSources(workspace, dependencies = {}) {
-  canonicalBuildDirectory(workspace, "Native SDK workspace", true);
-  const marker = path.join(workspace, markerName);
-  regularFile(marker, "Native SDK workspace marker");
-  if (fs.readFileSync(marker, "utf8") !== JSON.stringify({ version: 1, checkout: repo }) + "\n") {
-    throw new Error("Native SDK workspace marker does not bind this checkout");
-  }
-  const paths = supportPaths(workspace), state = { source: paths.compilerFetch,
-      fetchReceipt: path.join(paths.compilerFetch, "fetch.json"), rootsFile: path.join(paths.compilerFetch, "roots.json"),
-      linuxPrepared: paths.linuxSources, compilerPrepared: paths.compilerSources,
-      preparedReceipt: path.join(paths.linuxSources, "sources.json"), compilerPreparedReceipt: path.join(paths.compilerSources, "sources.json") },
+  verifyWorkspaceMarker(workspace);
+  const paths = supportPaths(workspace), state = ciSources.linuxSourceFiles(paths.compilerFetch, paths.linuxSources,
+      paths.compilerSources),
     env = { ...(dependencies.environment || process.env), MOM_AOT_BUILD_ONLY: "1" }, git = fs.realpathSync("/usr/bin/git"),
     assertFetch = dependencies.assertFetch || ciSources.assertSdkFetchProvenance,
     verifyCompiler = dependencies.verifyCompiler || verifyCompilerSources,
@@ -264,20 +251,16 @@ function prepareOrAdmitLinuxSources(workspace, dependencies = {}) {
   regularFile(state.fetchReceipt, "Pinned compiler source fetch receipt"); regularFile(state.rootsFile, "Pinned compiler source roots receipt");
   const receipt = readBuildJson(state.fetchReceipt), roots = readBuildJson(state.rootsFile);
   assertFetch(receipt, roots, "compiler", state.source);
-  const plan = ciSources.linuxSourcePreparationPlan(/** @type {Parameters<typeof ciSources.linuxSourcePreparationPlan>[0]} */
-      (/** @type {unknown} */ (state)), roots), linuxPlan = plan[0];
+  const [ linuxPlan ] = ciSources.linuxSourcePreparationPlan(state, roots);
   if (!linuxPlan || linuxPlan.target !== "linux" || linuxPlan.output !== paths.linuxSources) {
     throw new Error("Pinned Linux source preparation plan does not bind the stable workspace output");
   }
   verifyCompiler(state.compilerPreparedReceipt, state.compilerPrepared, verifyPreparedSdkSources);
-  if (canonicalBuildDirectory(paths.linuxSources, "Prepared Linux sources", true)) {
-    verifyPreparedSourceRoots(state.preparedReceipt, paths.linuxSources, "linux");
-    verifyLinux({ env }, state, git);
-  } else {
-    prepare("linux", /** @type {Record<string, string>} */ (/** @type {unknown} */ (linuxPlan.roots)), linuxPlan.output, env);
-    verifyPreparedSourceRoots(state.preparedReceipt, paths.linuxSources, "linux");
-    verifyLinux({ env }, state, git);
+  if (!canonicalBuildDirectory(paths.linuxSources, "Prepared Linux sources", true)) {
+    prepare("linux", /** @type {Record<string, string>} */ (linuxPlan.roots), linuxPlan.output, env);
   }
+  verifyPreparedSourceRoots(state.preparedReceipt, paths.linuxSources, "linux");
+  verifyLinux({ env }, state, git);
   verifyCompiler(state.compilerPreparedReceipt, state.compilerPrepared, verifyPreparedSdkSources);
   verifyPreparedSourceRoots(state.preparedReceipt, paths.linuxSources, "linux");
   return paths.linuxSources;
@@ -379,46 +362,8 @@ function admitToolDescriptor(file, value, outputExists) {
     return recorded;
   }
   if (outputExists) { throw new Error("Native SDK output exists without its original tool descriptor; preserve it and investigate: " + file); }
-  fs.writeFileSync(file, JSON.stringify(value, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  writeJsonExclusive(file, value, 0o600);
   return value;
-}
-
-/** Re-admit one already-produced I/O SDK before proceeding to OpenSSL.
- * @param {{ioSource: string, ioSdk: string}} paths @param {{cmake: string, ninja: string, openssl: {cc: string}}} tools */
-function verifyIoSdk(paths, tools) {
-  const io = nativeIoInputs(paths.ioSdk, "linux"), receipt = readBuildJson(io.receipt),
-    expectedInputs = { [path.join(paths.ioSource, "libuv-v1.51.0.tar.gz")]: ioPins.libuv.sha256,
-      [path.join(paths.ioSource, "zlib-1.3.1.tar.gz")]: ioPins.zlib.sha256 },
-    expectedTools = Object.fromEntries([ tools.cmake, tools.openssl.cc, tools.ninja ].map(file => [ file, fileHash(file) ]));
-  if (!isDeepStrictEqual(receipt.inputs, expectedInputs) || !isDeepStrictEqual(receipt.fingerprints, expectedTools) ||
-      Object.entries(expectedInputs).some(([ file, hash ]) => fileHash(file) !== hash)) {
-    throw new Error("Native I/O SDK does not bind this run's pinned source archives and exact tool paths");
-  }
-  return io;
-}
-
-/** Re-admit an existing OpenSSL SDK independently when a prior run stopped between the two producers.
- * @param {{buildInputs: string, opensslSdk: string, opensslTools: string}} paths @param {Record<string,string>} tools */
-function verifyOpenSslSdk(paths, tools) {
-  const sdk = nativeOpenSslInputs(paths.opensslSdk, "linux"), receipt = readBuildJson(sdk.receipt),
-    descriptor = readBuildJson(paths.opensslTools), expectedTools = Object.fromEntries(Object.entries(tools).map(([ name, file ]) =>
-      [ name, { path: file, sha256: fileHash(file) }]));
-  if (![ 2, 4 ].includes(descriptor?.jobs) || !isDeepStrictEqual(descriptor, { version: 1, jobs: descriptor.jobs, tools }) || receipt.archive?.path !== path.join(paths.buildInputs, "openssl-" + opensslPin.version + ".tar.gz") ||
-      receipt.archive?.sha256 !== opensslPin.sha256 || receipt.config?.sha256 !== fileHash(paths.opensslTools) ||
-      !isDeepStrictEqual(receipt.tools, expectedTools) || fileHash(receipt.archive.path) !== opensslPin.sha256) {
-    throw new Error("Static OpenSSL SDK does not bind this run's pinned archive, descriptor and tools");
-  }
-  return sdk;
-}
-
-/** Run one existing CI admission helper in a bounded child scope. Tests may supply an audit seam.
- * @param {string} kind @param {ReturnType<typeof supportPaths>} paths
- * @param {(label: string, command: string, args: string[]) => unknown} invoke
- * @param {{auditSupport?: (kind: string, paths: ReturnType<typeof supportPaths>) => unknown}} dependencies */
-function admitSupport(kind, paths, invoke, dependencies) {
-  if (dependencies.auditSupport) { dependencies.auditSupport(kind, paths); return; }
-  invoke(kind + " support SDK re-admission", process.execPath,
-    [ __filename, "--audit-support", kind, paths.workspace ]);
 }
 
 /** @typedef {Pick<ReturnType<typeof supportPaths>, "workspace" | "compilerFetch" | "compilerSources" | "buildInputs" | "llvmSdk">} SdkSourceContext */
@@ -436,9 +381,15 @@ function localSdkStage(context, dependencies) {
       context.buildInputs !== paths.buildInputs || context.llvmSdk !== paths.llvmSdk) {
     throw new Error("Native SDK context must use this workspace's admitted compiler sources, LLVM inputs and SDK paths");
   }
+  return { root, paths, ...localStageRunner(dependencies) };
+}
+
+/** Resolve tools once, before any local producer or cgroup probe is launched.
+ * @param {StageDependencies} dependencies */
+function localStageRunner(dependencies) {
   const env = { ...(dependencies.environment || process.env), MOM_AOT_BUILD_ONLY: "1" },
     runnerTools = dependencies.tools || (dependencies.resolveTools || localTools)(env, dependencies.versionOf || executableVersion);
-  return { root, paths, env, runnerTools, invoke: scopedInvoker(runnerTools, env, dependencies.run || runCommand) };
+  return { env, runnerTools, invoke: scopedInvoker(runnerTools, env, dependencies.run || runCommand) };
 }
 
 /** Re-admit LLVM before use. Stages that consume the source archives also verify their pins.
@@ -458,87 +409,64 @@ function verifyStageInputs(paths, invoke, archive) {
  * The context must come from an already completed source-LLVM slice; this does not yet compose a release.
  * @param {SdkSourceContext} context
  * @param {StageDependencies & {supportTools?: ReturnType<typeof localSupportTools>,
- *   auditSupport?: (kind: string, paths: ReturnType<typeof supportPaths>) => unknown,
- *   verifyIo?: (paths: any, tools: any) => unknown, verifyOpenSsl?: (paths: any, tools: any) => unknown}} [dependencies] */
+ *   auditSupport?: (kind: string, paths: ReturnType<typeof supportPaths>) => unknown}} [dependencies] */
 function buildLocalNativeSupportSdk(context, dependencies = {}) {
-  const { root, paths, env, invoke } = localSdkStage(context, dependencies);
-  const support = dependencies.supportTools || localSupportTools(),
-    admitIo = dependencies.verifyIo || verifyIoSdk, admitOpenSsl = dependencies.verifyOpenSsl || verifyOpenSslSdk,
-    archive = path.join(paths.buildInputs, archiveName), fetcher = producer("fetch-native-sdk-sources.js"),
-    hermes = { source: paths.hermesSource, sdkRoot: paths.hermesSdk },
-    hermesReused = canonicalBuildDirectory(paths.hermesSdk, "Hermes SDK", true),
-    jobs = localBuildJobs(env), supportJobs = ciRecipeJobs(jobs);
+  const { root, paths, env, invoke } = localSdkStage(context, dependencies), inputs = supportInputs(paths),
+    support = dependencies.supportTools || localSupportTools(), jobs = localBuildJobs(env),
+    supportJobs = ciRecipeJobs(jobs), fetcher = producer("fetch-native-sdk-sources.js");
+  /** @param {string} kind */
+  function audit(kind) {
+    if (dependencies.auditSupport) { dependencies.auditSupport(kind, paths); return; }
+    invoke(kind + " support SDK re-admission", process.execPath, [ __filename, "--audit-support", kind, root ]);
+  }
+  /** @param {string} label @param {string} output @param {string} kind
+   * @param {{script:string,args:string[]}} command @param {string} [descriptor]
+   * @param {{version:number,jobs:number}} [config] */
+  function produce(label, output, kind, command, descriptor, config) {
+    const reused = canonicalBuildDirectory(output, "Static " + label + " SDK", true);
+    if (descriptor && config) { admitToolDescriptor(descriptor, config, reused); }
+    if (!reused) {
+      invoke("static " + label + " SDK producer", process.execPath,
+        [ path.join(repo, command.script), ...command.args ]);
+    }
+    audit(kind);
+    return reused;
+  }
 
   if (path.basename(support.hermes.cxx) !== "icpx" || path.basename(support.openmp.cxx) !== "icpx") {
     throw new Error("Native support SDK tools must preserve Intel's icpx invocation alias");
   }
 
-  verifyStageInputs(paths, invoke, archive);
+  verifyStageInputs(paths, invoke, inputs.openmp.archive);
   invoke("pinned Linux source preparation and re-admission", process.execPath, [ __filename, "--prepare-linux-sources", root ]);
 
   if (!canonicalBuildDirectory(paths.hermesSource, "Hermes source fetch", true)) {
     invoke("pinned Hermes source fetch", process.execPath,
       [ fetcher, "hermes", support.hermes.git, paths.hermesSource, "--allow-network" ]);
   }
-  admitSupport("hermes-source", paths, invoke, dependencies);
-  if (hermesReused) { admitSupport("hermes-sdk", paths, invoke, dependencies); } else {
-    const command = ciSupport.hermesBuildCommand(/** @type {Parameters<typeof ciSupport.hermesBuildCommand>[0]} */ (hermes), support.hermes, String(jobs), linuxSysrootToolchain(env));
-    invoke("static Hermes SDK producer", process.execPath, [ path.join(repo, command.script), ...command.args ]);
-    admitSupport("hermes-sdk", paths, invoke, dependencies);
-  }
+  audit("hermes-source");
+  const hermes = produce("Hermes", paths.hermesSdk, "hermes-sdk",
+    supportRecipes.hermesBuildCommand(inputs.hermes, support.hermes, String(jobs), linuxSysrootToolchain(env)));
 
   if (!canonicalBuildDirectory(paths.ioSource, "I/O source archive cohort", true)) {
     invoke("pinned I/O source archive fetch", process.execPath, [ fetcher, "io", paths.ioSource, "--allow-network" ]);
   }
   invoke("offline I/O source archive verification", process.execPath, [ fetcher, "verify-io", paths.ioSource ]);
-  const ioPaths = { env, source: paths.buildInputs, buildInputs: paths.buildInputs, ioSource: paths.ioSource, ioSdk: paths.ioSdk,
-      opensslSdk: paths.opensslSdk, opensslTools: paths.opensslTools },
-    opensslConfig = { version: 1, jobs: supportJobs, tools: support.openssl },
-    ioCommands = ciSupport.ioOpenSslBuildCommands(/** @type {Parameters<typeof ciSupport.ioOpenSslBuildCommands>[0]} */ (/** @type {unknown} */ (ioPaths)),
-      support.cmake, support.ninja, support.openssl, String(supportJobs));
-  const ioReused = canonicalBuildDirectory(paths.ioSdk, "Native I/O SDK", true);
-  if (ioReused) { admitIo(ioPaths, { cmake: support.cmake, ninja: support.ninja, openssl: support.openssl }); } else {
-    const command = ioCommands[0];
-    if (!command) { throw new Error("CI I/O SDK producer command is missing"); }
-    invoke("static I/O SDK producer", process.execPath, [ path.join(repo, command.script), ...command.args ]);
-    admitIo(ioPaths, { cmake: support.cmake, ninja: support.ninja, openssl: support.openssl });
-  }
-  const opensslReused = canonicalBuildDirectory(paths.opensslSdk, "Static OpenSSL SDK", true);
-  admitToolDescriptor(paths.opensslTools, opensslConfig, opensslReused);
-  if (opensslReused) { admitOpenSsl(ioPaths, support.openssl); } else {
-    const command = ioCommands[1];
-    if (!command) { throw new Error("CI OpenSSL SDK producer command is missing"); }
-    invoke("static OpenSSL SDK producer", process.execPath, [ path.join(repo, command.script), ...command.args ]);
-    admitOpenSsl(ioPaths, support.openssl);
-  }
-  admitSupport("io-openssl", paths, invoke, dependencies);
+  const pair = supportRecipes.ioOpenSslRecipe(inputs.io, support, supportJobs),
+    io = produce("I/O", paths.ioSdk, "io-sdk", pair.io),
+    openssl = produce("OpenSSL", paths.opensslSdk, "openssl-sdk", pair.openssl, paths.opensslTools, pair.config);
+  audit("io-openssl");
 
   if (!canonicalBuildDirectory(paths.zstdSource, "zstd source archive cohort", true)) {
     invoke("pinned zstd source archive fetch", process.execPath, [ fetcher, "zstd", paths.zstdSource, "--allow-network" ]);
   }
   invoke("offline zstd source archive verification", process.execPath, [ fetcher, "verify-zstd", paths.zstdSource ]);
-  const zstdConfig = { version: 1, jobs: 4, tools: support.zstd }, zstdReused = canonicalBuildDirectory(paths.zstdSdk, "static zstd SDK", true);
-  admitToolDescriptor(paths.zstdTools, zstdConfig, zstdReused);
-  if (zstdReused) { admitSupport("zstd-sdk", paths, invoke, dependencies); } else {
-    const state = /** @type {Parameters<typeof ciSupport.zstdBuildCommand>[0]} */ ({ source: paths.zstdSource,
-        archive: path.join(paths.zstdSource, "zstd-" + zstdPin.version + ".tar.gz"), sdkRoot: paths.zstdSdk }),
-      command = ciSupport.zstdBuildCommand(state, paths.zstdTools);
-    invoke("static zstd SDK producer", process.execPath, [ path.join(repo, command.script), ...command.args ]);
-    admitSupport("zstd-sdk", paths, invoke, dependencies);
-  }
-
-  const openmpConfig = { version: 1, jobs: supportJobs, tools: support.openmp }, openmpReused = canonicalBuildDirectory(paths.openmpSdk, "static OpenMP SDK", true);
-  admitToolDescriptor(paths.openmpTools, openmpConfig, openmpReused);
-  const openmpState = /** @type {Parameters<typeof ciSupport.openmpBuildCommand>[0]} */ ({ source: paths.buildInputs, archive,
-    sdkRoot: paths.openmpSdk, toolsFile: paths.openmpTools });
-  if (openmpReused) { admitSupport("openmp-sdk", paths, invoke, dependencies); } else {
-    const command = ciSupport.openmpBuildCommand(openmpState);
-    invoke("static OpenMP SDK producer", process.execPath, [ path.join(repo, command.script), ...command.args ]);
-    admitSupport("openmp-sdk", paths, invoke, dependencies);
-  }
+  const zstdPlan = supportRecipes.zstdRecipe(inputs.zstd, support.zstd),
+    zstd = produce("zstd", paths.zstdSdk, "zstd-sdk", zstdPlan.command, paths.zstdTools, zstdPlan.config),
+    omp = supportRecipes.openmpRecipe(inputs.openmp, support.openmp, supportJobs),
+    openmp = produce("OpenMP", paths.openmpSdk, "openmp-sdk", omp.command, paths.openmpTools, omp.config);
   return { workspace: root, linuxSources: paths.linuxSources, hermesSdk: paths.hermesSdk, ioSdk: paths.ioSdk, opensslSdk: paths.opensslSdk,
-    zstdSdk: paths.zstdSdk, openmpSdk: paths.openmpSdk, reused: { hermes: hermesReused, io: ioReused,
-      openssl: opensslReused, zstd: zstdReused, openmp: openmpReused }};
+    zstdSdk: paths.zstdSdk, openmpSdk: paths.openmpSdk, reused: { hermes, io, openssl, zstd, openmp }};
 }
 
 /** Stage the local DPC++/CUDA compiler inputs after the source/LLVM slice is admitted.
@@ -685,32 +613,27 @@ function buildLocalLinuxJitResources(context, dependencies = {}) {
 /** Execute existing producer verifiers from the bounded support-audit subprocess. @param {string} kind @param {string} workspace */
 function auditSupportInProcess(kind, workspace) {
   if (process.platform !== "linux" || process.arch !== "x64") { throw new Error("Native support SDK admission currently requires Linux x64"); }
-  canonicalBuildDirectory(workspace, "Native SDK workspace", true);
-  const marker = path.join(workspace, markerName);
-  regularFile(marker, "Native SDK workspace marker");
-  if (fs.readFileSync(marker, "utf8") !== JSON.stringify({ version: 1, checkout: repo }) + "\n") {
-    throw new Error("Native SDK workspace marker does not bind this checkout");
-  }
+  verifyWorkspaceMarker(workspace);
   const paths = supportPaths(workspace), tools = localSupportTools(), env = { ...process.env, MOM_AOT_BUILD_ONLY: "1" },
-    hermes = /** @type {Parameters<typeof ciSupport.auditHermesSdk>[0]} */ ({ source: paths.hermesSource, sdkRoot: paths.hermesSdk }),
-    zstd = { source: paths.zstdSource, archive: path.join(paths.zstdSource, "zstd-" + zstdPin.version + ".tar.gz"),
-      sdkRoot: paths.zstdSdk, toolsFile: paths.zstdTools },
-    openmp = { source: paths.buildInputs, archive: path.join(paths.buildInputs, archiveName), sdkRoot: paths.openmpSdk, toolsFile: paths.openmpTools };
+    { hermes, io, zstd, openmp } = supportInputs(paths), jobs = ciRecipeJobs(localBuildJobs(env));
   switch (kind) {
     case "compiler-sources": verifyCompilerSources(path.join(paths.compilerSources, "sources.json"), paths.compilerSources, verifyPreparedSdkSources); break;
     case "llvm-sdk": verifyLinuxLlvmAdmission(paths.llvmSdk); break;
-    case "hermes-source": ciSources.verifyHermesSource(/** @type {Parameters<typeof ciSources.verifyHermesSource>[0]} */ (/** @type {unknown} */ ({ env })), hermes, tools.hermes.git); break;
-    case "hermes-sdk": ciSources.verifyHermesSource(/** @type {Parameters<typeof ciSources.verifyHermesSource>[0]} */ (/** @type {unknown} */ ({ env })), hermes, tools.hermes.git); ciSupport.auditHermesSdk(hermes, tools.hermes,
-      String(recordedParallelJobs(readBuildJson(path.join(paths.hermesSdk, "before.json")).compile)), linuxSysrootToolchain(env)); break;
-    case "io-sdk":
-      verifyIoArchives(paths.ioSource);
-      verifyIoSdk({ ioSource: paths.ioSource, ioSdk: paths.ioSdk }, { cmake: tools.cmake, ninja: tools.ninja, openssl: tools.openssl });
+    case "hermes-source":
+    case "hermes-sdk":
+      ciSources.verifyHermesSource({ env }, hermes, tools.hermes.git);
+      if (kind === "hermes-sdk") {
+        supportRecipes.auditHermesSdk(hermes, tools.hermes,
+          String(recordedParallelJobs(readBuildJson(path.join(paths.hermesSdk, "before.json")).compile)),
+          linuxSysrootToolchain(env));
+      }
       break;
-    case "openssl-sdk": verifyOpenSslSdk(paths, tools.openssl); break;
-    case "io-openssl": ciSupport.auditIoOpenSsl(/** @type {Parameters<typeof ciSupport.auditIoOpenSsl>[0]} */ (/** @type {unknown} */ ({ env, source: paths.buildInputs,
-      ioSource: paths.ioSource, ioSdk: paths.ioSdk, opensslSdk: paths.opensslSdk, opensslTools: paths.opensslTools }))); break;
-    case "zstd-sdk": verifyZstdArchive(paths.zstdSource); ciSupport.auditZstdSdk(zstd, tools.zstd, paths.zstdTools); break;
-    case "openmp-sdk": verifyBuildArchives(paths.buildInputs); ciSupport.auditOpenmpSdk(/** @type {Parameters<typeof ciSupport.auditOpenmpSdk>[0]} */ (/** @type {unknown} */ (openmp)), tools.openmp); break;
+    case "io-sdk": verifyIoArchives(paths.ioSource); supportRecipes.ioOpenSslRecipe(io, tools, jobs).auditIo(); break;
+    case "openssl-sdk": supportRecipes.ioOpenSslRecipe(io, tools, jobs).auditOpenSsl(); break;
+    case "io-openssl": auditIoOpenSsl({ ...io, env: { ...env, MOM_BUILD_JOBS: String(jobs) }}); break;
+    case "zstd-sdk": supportRecipes.zstdRecipe(zstd, tools.zstd).audit(); break;
+    case "openmp-sdk": verifyBuildArchives(paths.buildInputs); supportRecipes.openmpRecipe(openmp, tools.openmp,
+      jobs).audit(); break;
     default: throw new Error("Unknown local support SDK audit: " + kind);
   }
 }
@@ -733,28 +656,24 @@ function readConfigureState(file, output) {
   if (!fs.lstatSync(file, { throwIfNoEntry: false })) {
     throw new Error("LLVM configure did not leave a public configured receipt; its partial output is preserved: " + path.dirname(file));
   }
-  regularFile(file, "LLVM configure receipt");
-  const stat = fs.statSync(file);
-  if (stat.size > (1 << 20)) { throw new Error("LLVM configure receipt exceeds its size bound"); }
   const receipt = /** @type {{version?: number, role?: string, stage?: string,
     plan?: {output?: string, prefix?: string, phases?: {name?: string, targets?: string[], artifacts?: string[]}[]}}} */
-    (JSON.parse(fs.readFileSync(file, "utf8")));
+    (readCanonicalBuildJson(file, 1 << 20, "LLVM configure receipt").value);
   const phases = receipt?.plan?.phases;
   if (receipt?.version !== 1 || receipt.role !== "linux-llvm21-source-sdk" || receipt.stage !== "configured" ||
       receipt.plan?.output !== output || receipt.plan?.prefix !== path.join(output, "sdk") ||
-      !Array.isArray(phases) || phases.length < 1 || phases.length > 64 || phases.some((row, index) => {
+      !Array.isArray(phases) || phases.length !== linuxLlvmPhases.length || phases.some((row, index) => {
     const targets = row && Array.isArray(row.targets) ? /** @type {unknown[]} */ (row.targets) : [],
       artifacts = row && Array.isArray(row.artifacts) ? /** @type {unknown[]} */ (row.artifacts) : [];
-    return !row || typeof row.name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(row.name) ||
+    return !row || row.name !== linuxLlvmPhases[index] ||
         !Array.isArray(targets) || targets.length < 1 || targets.length > 4096 ||
         targets.some(target => typeof target !== "string" || !/^[A-Za-z0-9_.+-]{1,160}$/.test(target)) ||
         new Set(targets).size !== targets.length || !Array.isArray(artifacts) || artifacts.length !== targets.length ||
-        artifacts.some(artifact => typeof artifact !== "string" || !path.isAbsolute(artifact)) ||
-        phases.findIndex(item => item?.name === row.name) !== index;
+        artifacts.some(artifact => typeof artifact !== "string" || !path.isAbsolute(artifact));
   })) {
     throw new Error("LLVM producer did not emit a valid generated build-phase list");
   }
-  return { phases: phases.map(row => /** @type {string} */ (row.name)), prefix: /** @type {string} */ (receipt.plan.prefix) };
+  return { phases: linuxLlvmPhases, prefix: path.join(output, "sdk") };
 }
 
 /** Resolve the current process into its mounted cgroup-v2 scope. @param {string} cgroup @param {string} mounts */
@@ -848,7 +767,8 @@ function buildLocalNativeSdk(options = {}, dependencies = {}) {
   const sourcesReused = canonicalBuildDirectory(compilerSources, "Prepared compiler sources", true);
   if (!sourcesReused) {
     if (!canonicalBuildDirectory(compilerFetch, "Compiler source fetch", true)) {
-      invoke("pinned compiler source fetch", process.execPath, [ producer("fetch-native-sdk-sources.js"), "compiler", tools.git, compilerFetch, "--allow-network" ]);
+      invoke("pinned compiler source fetch", process.execPath, [ producer("fetch-native-sdk-sources.js"),
+        ...ciSources.linuxSourceFetchArgs({ source: compilerFetch }, tools.git) ]);
     }
     regularFile(path.join(compilerFetch, "roots.json"), "Fetched compiler source roots");
     invoke("offline compiler source preparation", process.execPath,
@@ -861,17 +781,17 @@ function buildLocalNativeSdk(options = {}, dependencies = {}) {
   verifyCompilerSourceRoots(sourceReceipt, compilerSources);
 
   const existing = canonicalBuildDirectory(llvmOutput, "LLVM output", true);
-  const result = path.join(llvmOutput, "result.json");
+  const recipe = linuxLlvmRecipe(buildInputs, llvmOutput, tools, String(jobs)), result = recipe.result;
+  /** @param {typeof recipe.configure} step */
+  const execute = step => invoke(step.label, process.execPath, [ path.join(repo, step.script), ...step.args ]);
   const llvmReused = existing && Boolean(fs.lstatSync(result, { throwIfNoEntry: false }));
   if (!existing) {
     if (!canonicalBuildDirectory(buildInputs, "LLVM source archive cohort", true)) {
       invoke("pinned LLVM source archive fetch", process.execPath, [ producer("fetch-native-sdk-sources.js"), "build", buildInputs, "--allow-network" ]);
     }
     invoke("offline LLVM source archive verification", process.execPath, [ producer("fetch-native-sdk-sources.js"), "verify-build", buildInputs ]);
-    const archive = path.join(buildInputs, archiveName);
-    regularFile(archive, "Pinned LLVM 21.1.8 source archive");
-    invoke("LLVM 21 configure", process.execPath, [ producer("build-native-llvm-sdk.js"), "configure", archive, llvmOutput,
-      tools.cmake, tools.ninja, tools.cc, tools.cxx, String(jobs) ]);
+    regularFile(recipe.archive, "Pinned LLVM 21.1.8 source archive");
+    execute(recipe.configure);
   }
   if (llvmReused) {
     regularFile(result, "Completed LLVM admission receipt");
@@ -880,18 +800,15 @@ function buildLocalNativeSdk(options = {}, dependencies = {}) {
       buildComplete = path.join(llvmOutput, "build-complete.json"), installReceipt = path.join(llvmOutput, "install.json");
     const phasesToBuild = [];
     // Public phase commands re-admit the configure receipt and every preceding immutable phase.
-    for (const phase of configured.phases) {
-      const phaseFile = path.join(llvmOutput, "phase-" + phase + ".json"), exists = fs.lstatSync(phaseFile, { throwIfNoEntry: false });
+    for (const phase of recipe.build) {
+      const phaseFile = phase.receipt, exists = fs.lstatSync(phaseFile, { throwIfNoEntry: false });
       if (exists && phasesToBuild.length) { throw new Error("LLVM interrupted build phases are not a contiguous prefix; partial output preserved: " + llvmOutput); }
       if (exists) { regularFile(phaseFile, "LLVM phase receipt"); } else { phasesToBuild.push(phase); }
     }
     if (phasesToBuild.length && fs.lstatSync(buildComplete, { throwIfNoEntry: false })) {
       throw new Error("LLVM build-complete receipt exists with a missing phase; partial output preserved: " + llvmOutput);
     }
-    for (const phase of phasesToBuild) {
-      invoke("LLVM 21 build phase " + phase, process.execPath,
-        [ producer("build-native-llvm-sdk.js"), "build", llvmOutput, phase ]);
-    }
+    for (const phase of phasesToBuild) { execute(phase); }
     if (!fs.lstatSync(buildComplete, { throwIfNoEntry: false })) {
       throw new Error("LLVM final phase receipt is incomplete; partial output preserved: " + llvmOutput);
     }
@@ -900,9 +817,9 @@ function buildLocalNativeSdk(options = {}, dependencies = {}) {
       if (fs.lstatSync(configured.prefix, { throwIfNoEntry: false })) {
         throw new Error("LLVM install prefix exists without its receipt; partial output preserved: " + llvmOutput);
       }
-      invoke("LLVM 21 install", process.execPath, [ producer("build-native-llvm-sdk.js"), "install", llvmOutput ]);
+      execute(recipe.install);
     }
-    invoke("LLVM 21 audit", process.execPath, [ producer("build-native-llvm-sdk.js"), "audit", llvmOutput ]);
+    execute(recipe.audit);
   }
   invoke("LLVM 21 source SDK re-admission", process.execPath, [ __filename, "--audit-support", "llvm-sdk", root ]);
   return { workspace: root, compilerFetch, compilerSources, buildInputs, llvmSdk: llvmOutput, sourcesReused, llvmReused, llvmResumed: existing && !llvmReused, jobs, memoryMax: localMemoryMax(env) };
@@ -976,7 +893,8 @@ if (require.main === module) {
   try { main(process.argv.slice(2)); } catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; }
 }
 
-module.exports = { ensureLocalLinuxSysroot, buildLocalNativeSdk, buildLocalNativeSupportSdk, buildLocalCompilerInputs, buildLocalGnuHeaders, buildLocalLinuxJitResources,
+module.exports = { localStageRunner, ensureLocalLinuxSysroot, buildLocalNativeSdk, buildLocalNativeSupportSdk,
+  buildLocalCompilerInputs, buildLocalGnuHeaders, buildLocalLinuxJitResources,
   stageLocalCompilerInputs, prepareOrAdmitLinuxSources, prepareOrAdmitWindowsSources, localLinuxJitResourceState, runLocalJitResourceChild, localJitToolsReceipt,
   workspaceOption, main, localTools, localSupportTools, localDpcppCudaRoots, localDpcppCudaState, scopedInvoker, runCommand,
   admitWorkspace, readConfigureState, cgroupMemoryPaths,

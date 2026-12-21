@@ -22,6 +22,16 @@ const cudaPackageNames = [ "cuda-cudart-12-9", "cuda-cudart-dev-12-9", "cuda-nvm
  * compilerPreparation:{path:string,sha256:string}}} PreparedDpcppCudaSourceOrigin */
 /** @typedef {string|{kind:"source-tar",sha256:string}|PreparedDpcppCudaSourceOrigin} DpcppCudaSourceOrigin */
 
+/** @param {string} root @param {string} cudaCmakeBuild @param {string} probe */
+function dpcppCudaOutputs(root, cudaCmakeBuild, probe) {
+  const cudaCmakeSource = path.join(root, "cuda-cmake-probe");
+  return { root, name: path.basename(root), dpcppRoot: path.join(root, "dpcpp"), cudaRoot: path.join(root, "cuda"),
+    manifest: path.join(root, "inputs.json"), cudaVersionEvidence: path.join(root, "cuda-nvcc-version.txt"),
+    cudaProbeEvidence: path.join(root, probe), cudaCmakeSource, cudaCmakeBuild,
+    cudaCmakeLists: path.join(cudaCmakeSource, "CMakeLists.txt"), cudaCmakeEvidence: path.join(root,
+      "cuda-cmake-probe.json") };
+}
+
 /** Stage the SDK without changing its compiler alias chain. Selected-input admission
  * still rejects aliases that escape the staged root.
  * @param {string} sourceRoot @param {string} outputRoot */
@@ -449,6 +459,7 @@ function stageDpcppCudaInputs(state, installedRoots, sourceOrigin, environment) 
   return record;
 }
 
-module.exports = { cudaPackageNames, copyDpcppBuildInputs, copyCudaBuildInputs, auditCudaPackageCopyrights,
+module.exports = { dpcppCudaOutputs, cudaPackageNames, copyDpcppBuildInputs, copyCudaBuildInputs,
+  auditCudaPackageCopyrights,
   cudaToolkitProbeCMakeLists, probeCudaToolkit, preparedDpcppCudaSourceOrigin, dpcppCudaInputsManifest,
   auditDpcppCudaInputs, cudaToolkitProbeRoot, stageDpcppCudaInputs };

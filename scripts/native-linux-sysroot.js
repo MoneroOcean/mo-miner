@@ -6,7 +6,7 @@
 // mirrored as one GitHub pre-release because the toolchain PPA deletes superseded packages.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
-const { fileHash } = require("./build-source-inputs");
+const { fileHash, regularFile } = require("./build-source-inputs");
 
 const linuxGlibcBaseline = "2.31";
 const linuxSysrootRelease = "https://github.com/MoneroOcean/mo-miner/releases/download/sysroot-inputs-v1/";
@@ -96,13 +96,6 @@ function treeDigest(root) {
   };
   visit(root);
   return { sha256: createHash("sha256").update(rows.join("\n") + "\n").digest("hex"), entries: rows.length };
-}
-
-/** @param {string} file @param {string} label */
-function regularFile(file, label) {
-  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (!stat?.isFile() || stat.isSymbolicLink() || fs.realpathSync(file) !== file) { throw new Error(label + " is missing or not a canonical regular file: " + file); }
-  return file;
 }
 
 /** @param {string} command @param {string[]} args @param {string} label */

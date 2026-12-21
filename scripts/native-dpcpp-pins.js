@@ -79,6 +79,13 @@ function capture(command, args, maxBuffer = 1 << 20) {
   return result.stdout;
 }
 
+/** @param {boolean} levelZero @param {boolean} cuda @param {boolean} opencl */
+function auditArtifactNames(levelZero, cuda, opencl) {
+  return [ "native-dpcpp-core", ...(levelZero || cuda || opencl ? [ "native-static-adapter-selection" ] : []),
+    ...(levelZero ? [ "native-umf-static", "native-level-zero-driver" ] : []),
+    ...(opencl ? [ "native-opencl-binding-static", "native-opencl-binding-dynamic", "native-opencl-driver" ] : []) ];
+}
+
 /** Audit every proof executable, including the real UMF allocation path, without executing it.
  * A fresh receipt directory preserves earlier evidence across incremental rebuilds. Proofs built
  * against the release sysroot are held to its glibc baseline; only host-built test fixtures pass another.
@@ -87,8 +94,7 @@ function capture(command, args, maxBuffer = 1 << 20) {
 function auditBuild(output, levelZero, sourceJit = false, cuda = false, opencl = false, glibcBaseline = linuxGlibcBaseline) {
   const audit = fs.mkdtempSync(path.join(output, "audit-"));
   const staticAdapters = levelZero || cuda || opencl;
-  const artifacts = [ "native-dpcpp-core", ...(staticAdapters ? [ "native-static-adapter-selection" ] : []), ...(levelZero ? [ "native-umf-static", "native-level-zero-driver" ] : []),
-    ...(opencl ? [ "native-opencl-binding-static", "native-opencl-binding-dynamic", "native-opencl-driver" ] : []) ].map((name) => {
+  const artifacts = auditArtifactNames(levelZero, cuda, opencl).map(name => {
     const executable = path.join(output, name), dependencies = capture("readelf", [ "-d", executable ]);
     const versions = capture("readelf", [ "--version-info", executable ]);
     const symbols = capture("nm", [ "-gC", executable ], 64 * 1024 * 1024);
@@ -219,5 +225,6 @@ function main() {
   console.log("Static DPC++ core built; NOT executed. Host-JIT/device/mining/performance execution remain separate gates.");
 }
 
-module.exports = { pins, sdkIdentity, adapterInputs, sourceJitInput, cudaSdkInput, openclInputs, auditBuild };
+module.exports = { pins, sdkIdentity, adapterInputs, sourceJitInput, cudaSdkInput, openclInputs,
+  auditArtifactNames, auditBuild };
 if (require.main === module) { try { main(); } catch (error) { console.error(error); process.exitCode = 1; } }

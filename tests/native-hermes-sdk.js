@@ -9,6 +9,15 @@ const { tempDir } = require("./common/temp-dir");
 const tools = { git: "/tools/git", cmake: "/tools/cmake", cc: "/tools/cc", cxx: "/tools/cxx", ninja: "/tools/ninja" };
 const sdkPlan = (jobs = 2, platform = /** @type {NodeJS.Platform} */ ("linux")) => hermesSdkPlan("/source/hermes", "/sdk/new-hermes", tools, jobs, platform);
 
+test("Hermes resume pins match both current recipe inputs", () => {
+  const { sourceInputsCurrent, sysrootCurrent } = hermesResumeBaseline;
+  for (const [ file, pin ] of Object.entries({
+    "build-source-inputs.js": sourceInputsCurrent, "native-linux-sysroot.js": sysrootCurrent
+  })) {
+    assert.equal(fileHash(path.join(__dirname, "../scripts", file)), pin, "Stale Hermes resume pin for " + file);
+  }
+});
+
 /** @returns {any} */
 function resumeFixture(/** @type {import("node:test").TestContext} */ t, target = process.platform) {
   const root = tempDir(t, "mom-hermes-resume-");

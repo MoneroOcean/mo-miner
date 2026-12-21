@@ -84,16 +84,53 @@ function requireSourceSummary(value, label) {
   }
 }
 
+/** @param {string} hipHeadersRoot */
+function hipHeaderOutputs(hipHeadersRoot) {
+  const hipSourceRoot = path.join(hipHeadersRoot, "source"), hipCommonRoot = path.join(hipSourceRoot, "hip-common"),
+    clrHipamdRoot = path.join(hipSourceRoot, "clr-hipamd"), hipBuildRoot = path.join(hipHeadersRoot, "build"),
+    hipIncludeRoot = path.join(hipHeadersRoot, "include"), hipArchiveRoot = path.join(hipHeadersRoot, "archives"),
+    hipInstallPrefix = path.join(hipBuildRoot, "install-prefix"), hipPatchRoot = path.join(hipHeadersRoot, "patches"),
+    hipPatchFile = path.join(hipPatchRoot, path.basename(patchName)),
+    hipPatchCheckLog = path.join(hipPatchRoot, "check.json"), hipPatchApplyLog = path.join(hipPatchRoot, "apply.json");
+  return { hipHeadersRoot, hipIncludeRoot, hipSourceRoot, hipCommonRoot, clrHipamdRoot, hipBuildRoot, hipArchiveRoot,
+    hipInstallPrefix, hipPatchRoot, hipPatchFile, hipPatchCheckLog, hipPatchApplyLog,
+    hipCommonTar: path.join(hipArchiveRoot, "hip-common.tar"), clrHipamdTar: path.join(hipArchiveRoot,
+      "clr-hipamd.tar"),
+    hipConfigureLog: path.join(hipHeadersRoot, "cmake-configure.log"), hipConfigurePlan: path.join(hipHeadersRoot,
+      "configure-plan.json") };
+}
+
+/** The upstream configure is intentionally configure-only: the generated HIP version header is
+ * required, but HIP runtime libraries are not built or installed in this prerequisite stage.
+ * @param {ReturnType<typeof hipHeaderOutputs>} state @param {{cc: string, cxx: string, cmake: string}} tools */
+function hipHeaderConfigureCommand(state, tools) {
+  return [ tools.cmake, "-S", state.clrHipamdRoot, "-B", state.hipBuildRoot, "-G", "Ninja",
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_INSTALL_PREFIX=" + state.hipInstallPrefix, "-DCMAKE_C_COMPILER=" + tools.cc,
+    "-DCMAKE_CXX_COMPILER=" + tools.cxx,
+    "-DHIP_COMMON_DIR=" + state.hipCommonRoot, "-DHIP_PLATFORM:STRING=amd", "-DHIP_RUNTIME:STRING=none",
+    "-DHIPCC_BIN_DIR:STRING=",
+    "-DHIP_OFFICIAL_BUILD:BOOL=ON", "-DROCM_PATH=" + state.hipInstallPrefix ];
+}
+
 /** Check only fields that are carried with the selected headers; the original public producer
  * already validated the complete Git exports and configure inputs before writing this package.
  * @param {unknown} input @param {string} sourceRoot @param {boolean} verifyOriginal */
 function validateHeaderPackage(input, sourceRoot, verifyOriginal) {
-  const packageRow = /** @type {any} */ (input), pins = gitSourceComponents("rocm"), hip = pins["hip"]?.revision, clr = pins["clr"]?.revision;
   const suffix = typeof sourceRoot === "string" ? path.basename(sourceRoot).slice("mom-native-rocm-hip-headers-".length) : "";
   if (!validCiSuffix(suffix) || sourceRoot !== path.join("/tmp", "mom-native-rocm-hip-headers-" + suffix)) {
     throw new Error("ROCm HIP header package source root is not the canonical run path");
   }
-  const sourceCohortRoot = path.join("/tmp", "mom-native-rocm-prerequisites-" + suffix);
+  return validateHipHeaders(input, sourceRoot, path.join("/tmp", "mom-native-rocm-prerequisites-" + suffix),
+    verifyOriginal);
+}
+
+/** The workspace adapter supplies admitted roots. Transport callers must validate their run paths first.
+ * @param {unknown} input @param {string} sourceRoot @param {string} sourceCohortRoot @param {boolean} verifyOriginal
+ * @param {string} [git] */
+function validateHipHeaders(input, sourceRoot, sourceCohortRoot, verifyOriginal, git) {
+  const packageRow = /** @type {any} */ (input), pins = gitSourceComponents("rocm"), hip = pins["hip"]?.revision,
+    clr = pins["clr"]?.revision;
   if (!packageRow || !hasExactBuildFields(packageRow, [ "version", "pins", "sourceExports", "patch", "configure", "hiprtcCmake",
     "generatedHeader", "files", "requiredHiprtcHeaders", "buildOnly", "publicationQualified" ]) ||
       packageRow.version !== 1 || packageRow.buildOnly !== true || packageRow.publicationQualified !== false ||
@@ -126,16 +163,11 @@ function validateHeaderPackage(input, sourceRoot, verifyOriginal) {
       configure.command.some((/** @type {unknown} */ item) => typeof item !== "string" || item.length > 4096 || /[\r\n\0]/.test(item))) {
     throw new Error("ROCm HIP header package lacks a successful configure-only receipt");
   }
-  const command = /** @type {string[]} */ (configure.command), prefix = path.join(sourceRoot, "build/install-prefix"),
-    expectArgs = [ "-S", path.join(sourceRoot, "source/clr-hipamd"), "-B", path.join(sourceRoot, "build"), "-G",
-      "Ninja",
-      "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=" + prefix,
-      "-DHIP_COMMON_DIR=" + path.join(sourceRoot, "source/hip-common"), "-DHIP_PLATFORM:STRING=amd", "-DHIP_RUNTIME:STRING=none",
-      "-DHIPCC_BIN_DIR:STRING=", "-DHIP_OFFICIAL_BUILD:BOOL=ON", "-DROCM_PATH=" + prefix ];
+  const command = /** @type {string[]} */ (configure.command);
   const cCompiler = command.filter(item => item.startsWith("-DCMAKE_C_COMPILER=")), cxxCompiler = command.filter(item => item.startsWith("-DCMAKE_CXX_COMPILER=")),
     cCompilerPath = cCompiler[0]?.slice("-DCMAKE_C_COMPILER=".length) || "", cxxCompilerPath = cxxCompiler[0]?.slice("-DCMAKE_CXX_COMPILER=".length) || "";
-  const expectedCommand = [ command[0], ...expectArgs.slice(0, 8), "-DCMAKE_C_COMPILER=" + cCompilerPath,
-    "-DCMAKE_CXX_COMPILER=" + cxxCompilerPath, ...expectArgs.slice(8) ];
+  const expectedCommand = hipHeaderConfigureCommand(hipHeaderOutputs(sourceRoot),
+    { cmake: command[0] || "", cc: cCompilerPath, cxx: cxxCompilerPath });
   if (!path.isAbsolute(command[0] || "") || cCompiler.length !== 1 || !path.isAbsolute(cCompilerPath) ||
       cxxCompiler.length !== 1 || !path.isAbsolute(cxxCompilerPath) || !isDeepStrictEqual(command, expectedCommand)) {
     throw new Error("ROCm HIP header configure command differs from the headers-only producer plan");
@@ -200,8 +232,10 @@ function validateHeaderPackage(input, sourceRoot, verifyOriginal) {
         ...(check ? [ "--check" ] : []), "--", patchCopy ];
       if (!hasExactBuildFields(evidence, [ "command", "status", "signal", "error", "stdout", "stderr" ]) || evidence.status !== 0 ||
           evidence.signal !== null || evidence.error !== null || typeof evidence.stdout !== "string" || typeof evidence.stderr !== "string" ||
-          !Array.isArray(evidence.command) || evidence.command.length !== expectedArgs.length + 1 || !path.isAbsolute(evidence.command[0] || "") ||
-          !isDeepStrictEqual(evidence.command.slice(1), expectedArgs)) {
+          !Array.isArray(evidence.command) || evidence.command.length !== expectedArgs.length + 1 ||
+          typeof evidence.command[0] !== "string" || !path.isAbsolute(evidence.command[0]) ||
+          git !== undefined && evidence.command[0] !== git || !isDeepStrictEqual(evidence.command.slice(1),
+        expectedArgs)) {
         throw new Error("ROCm HIP header patch receipt did not pass: " + path.basename(logName));
       }
     }
@@ -327,4 +361,5 @@ function isDeepExactObject(actual, expected) {
     isDeepStrictEqual(actual, expected);
 }
 
-module.exports = { exportRocmHipHeaders, rocmHipHeaderInputs };
+module.exports = { hipHeaderOutputs, hipHeaderConfigureCommand, validateHipHeaders, exportRocmHipHeaders,
+  rocmHipHeaderInputs };

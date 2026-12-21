@@ -2,9 +2,9 @@
 
 // Original libuv/zlib sources serve both native release platforms. No Node runtime,
 // shared application library, package-manager state or miner execution is involved.
-const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
+const fs = require("node:fs"), path = require("node:path");
 const { isDeepStrictEqual } = require("node:util");
-const { hasExactBuildFields, fileHash, sourceInputs, verifySourceInputs, readBuildJsonSnapshot,
+const { runLoggedCommand, hasExactBuildFields, fileHash, sourceInputs, verifySourceInputs, readBuildJsonSnapshot,
   hasControlChar, isRecord, writeJsonExclusive, safeAbsolutePath, validateNamedTools } = require("./build-source-inputs");
 const { nativeSdkEnvironment } = require("./build-environment");
 const { isStaticArchive } = require("./native-audit");
@@ -120,15 +120,11 @@ function buildNativeIo(archives, output, tools, jobs, environment = process.env)
   const fingerprints = Object.fromEntries(Object.values(tools).map(file => [ file, fileHash(file) ]));
   const recipe = sourceInputs(repo, [], ioRecipeFiles);
   fs.mkdirSync(output, { mode: 0o700 }); fs.mkdirSync(path.join(output, "logs"));
-  const run = (/** @type {string[]} */ command, /** @type {string} */ label, capture = false) => {
-    const program = command[0]; if (!program) { throw new Error("Missing I/O SDK command"); }
-    const log = fs.openSync(path.join(output, "logs", label + ".log"), "wx");
-    try {
-      const result = spawnSync(program, command.slice(1), { cwd: output, env, encoding: "utf8", stdio: capture ? [ "ignore", "pipe", log ] : [ "ignore", log, log ], timeout: 15 * 60 * 1000, maxBuffer: 2 << 20 });
-      if (result.status !== 0 || result.error || result.signal) { throw new Error("Native I/O SDK stage failed: " + label + "; inspect " + output); }
-      return result.stdout || "";
-    } finally { fs.closeSync(log); }
-  };
+  const run = (/** @type {string[]} */ command, /** @type {string} */ label, capture = false) =>
+    runLoggedCommand(command, path.join(output, "logs", label + ".log"), output, env, 15 * 60 * 1000,
+      2 << 20, capture, {
+        missing: "Missing I/O SDK command", failure: "Native I/O SDK stage failed: " + label + "; inspect " + output
+      });
   fs.mkdirSync(path.join(output, "include")); fs.mkdirSync(path.join(output, "lib"));
   for (const row of plan) {
     const archive = Reflect.get(archives, row.name);

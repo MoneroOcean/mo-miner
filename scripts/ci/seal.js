@@ -3,9 +3,8 @@
 // Seal same-run handoff files: `node scripts/ci/seal.js <output_key>=<file> [...]` admits each file
 // and appends `<output_key>=<sha256>` to GITHUB_OUTPUT so downstream jobs can pin the exact bytes.
 
-const fs = require("node:fs");
-const path = require("node:path");
-const { fileHash } = require("../build-source-inputs");
+const fs = require("node:fs"), path = require("node:path");
+const { stableBuildHash } = require("../build-source-inputs");
 const { appendWorkflowOutputs, runNativeCiCli } = require("../native-ci-job");
 
 // The shared same-run handoff bound; it matches the producer and consumer tar admission limits.
@@ -13,14 +12,19 @@ const maxHandoffBytes = 16 * 1024 ** 3;
 
 /** Admit one canonical, singly-linked, non-empty regular file no larger than `maxBytes`.
  * A hard link or symlink could let a later step rewrite the bytes after they were pinned.
- * @param {string} file @param {string} label @param {number} [maxBytes] @returns {fs.Stats} */
+ * @param {string} file @param {string} label @param {number} [maxBytes] */
 function canonicalFile(file, label, maxBytes = maxHandoffBytes) {
-  const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size < 1 || stat.size > maxBytes ||
+  const before = fs.lstatSync(file, { bigint: true });
+  if (!before.isFile() || before.nlink !== 1n || before.size < 1n || before.size > BigInt(maxBytes) ||
       !path.isAbsolute(file) || fs.realpathSync(file) !== file) {
     throw new Error(label + " is not a bounded canonical singly-linked regular file: " + file);
   }
-  return stat;
+  // Listing a bundle can take time. Pin the inode admitted before that inspection.
+  return { size: Number(before.size), hash() {
+    const changed = label + " changed while hashing", sha256 = stableBuildHash(file, before, changed, { label });
+    if (fs.realpathSync(file) !== file) { throw new Error(changed); }
+    return sha256;
+  } };
 }
 
 /** Parse `<output_key>=<file>` arguments; keys are unique so no output can be silently overwritten.
@@ -41,8 +45,7 @@ function parseSealArguments(args) {
  * @param {string[]} args @param {NodeJS.ProcessEnv} [environment] @returns {Record<string, string>} */
 function seal(args, environment = process.env) {
   const values = Object.fromEntries(parseSealArguments(args).map(([ key, file ]) => {
-    canonicalFile(file, "Sealed handoff " + key);
-    return [ key, fileHash(file) ];
+    return [ key, canonicalFile(file, "Sealed handoff " + key).hash() ];
   }));
   appendWorkflowOutputs(environment, values);
   return values;

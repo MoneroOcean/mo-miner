@@ -4,12 +4,13 @@
 const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
 const local = require("./build-local-native-sdk"), jit = require("./build-local-native-jit-sdk"), rocm = require("./build-local-native-rocm-sdk"),
   ciSources = require("./native-ci-linux-sources"),
-  ciSupport = require("./native-ci-linux-support");
-const { verifyPreparedRoots } = jit;
+  { acppSdkRoots, acppCudaHipSdkBuildCommand, assertAcppCudaHipSdk } = require("./native-ci-linux-rocm");
+const { verifyPreparedRoots } = require("./native-linux-jit");
 const { verifyLinuxLlvmAdmission } = require("./build-native-llvm-sdk");
 const { auditDpcppCudaInputs } = require("./native-dpcpp-cuda-inputs");
 const { nativeStaticRuntimeInputs } = require("./native-release-sdk-inputs");
-const { nativeOpenmpInputs } = require("./build-native-openmp-sdk");
+const { syclRevision } = require("./native-sycl-inputs");
+const { auditOpenmpSdk, openmpBuildTools } = require("./native-linux-support");
 const { archiveName } = require("./native-llvm-sdk");
 const { verifyLinuxSysrootRecord } = require("./native-linux-sysroot");
 const { canonicalBuildDirectory, canonicalBuildFile, hasExactBuildFields, fileHash, readBuildJson,
@@ -84,7 +85,7 @@ function localAcppSdkContext(value) {
 /** Require current compiler, CUDA, source, OpenMP and source-built ROCm receipts before ACPP work.
  * @param {unknown} context @param {ReturnType<typeof localAcppSdkTools>} tools
  * @param {{verifyLlvm?:typeof verifyLinuxLlvmAdmission,auditCuda?:typeof auditDpcppCudaInputs,
- *   auditRocm?:typeof rocm.auditLocalRocmSdkInputs,auditOpenmp?:typeof nativeOpenmpInputs}} [dependencies] */
+ *   auditRocm?:typeof rocm.auditLocalRocmSdkInputs}} [dependencies] */
 function auditLocalAcppSdkInputs(context, tools, dependencies = {}) {
   const selected = localAcppSdkContext(context), support = selected.support;
   verifyPreparedRoots(path.join(support.compilerSources, "sources.json"), support.compilerSources, "compiler");
@@ -93,16 +94,10 @@ function auditLocalAcppSdkInputs(context, tools, dependencies = {}) {
   const cuda = (dependencies.auditCuda || auditDpcppCudaInputs)(local.localDpcppCudaState(support), readBuildJson(selected.inputs.manifest)),
     rocmAudit = (dependencies.auditRocm || rocm.auditLocalRocmSdkInputs)(selected.rocmContext,
       { cc: tools.cc, cxx: tools.cxx, cmake: tools.cmake }),
-    openmp = (dependencies.auditOpenmp || nativeOpenmpInputs)(support.openmpSdk),
-    openmpRecord = readBuildJson(openmp.receipt), openmpTools = ciSupport.openmpBuildTools(),
-    expectedOpenmpTools = Object.fromEntries(Object.entries(openmpTools).map(([ name, file ]) => [ name, { path: file, sha256: fileHash(file) }])),
+    openmp = auditOpenmpSdk({ source: support.buildInputs, archive: path.join(support.buildInputs, archiveName),
+      sdkRoot: support.openmpSdk }, openmpBuildTools()),
     sourceState = { source: selected.paths.fetch, preparedReceipt: selected.paths.preparedReceipt,
       preparedCheckout: selected.paths.preparedCheckout };
-  if (openmpRecord.archive.path !== path.join(support.buildInputs, archiveName) ||
-      openmpRecord.fetchReceipt.path !== path.join(support.buildInputs, "fetch.json") ||
-      !isDeepStrictEqual(openmpRecord.tools, expectedOpenmpTools)) {
-    throw new Error("Local OpenMP SDK does not bind the admitted workspace LLVM archive and current tools");
-  }
   if (canonicalBuildDirectory(selected.paths.prepared, "Local ACPP prepared source output", true) &&
       !canonicalBuildDirectory(selected.paths.fetch, "Local ACPP fetch output", true)) {
     throw new Error("Prepared ACPP sources exist without their original fetch cohort; preserve the workspace");
@@ -113,19 +108,21 @@ function auditLocalAcppSdkInputs(context, tools, dependencies = {}) {
   return { cuda, rocm: rocmAudit, openmp, sourceState };
 }
 
+/** @param {ReturnType<typeof localAcppSdkContext>} selected */
+function acppInputs(selected) {
+  return { acpp: selected.paths, cudaInputs: selected.inputs, sdkRoot: selected.paths.sdk,
+    ...acppSdkRoots(path.join(selected.source.llvmSdk, "sdk"), selected.rocm.rocmSdk, selected.rocm.comgrReceipt,
+      selected.rocm.resources, selected.support.openmpSdk) };
+}
+
 /** Forward the admitted roots to the public static-SYCL builder, which owns the build plan.
  * @param {unknown} context @param {ReturnType<typeof localAcppSdkTools>} tools
  * @param {NodeJS.ProcessEnv} [environment] */
 function localAcppSdkBuildCommand(context, tools, environment = process.env) {
-  const selected = localAcppSdkContext(context), llvmSdk = path.join(selected.source.llvmSdk, "sdk"),
-    rocmPaths = selected.rocm, toolDirectories = [ ...new Set([ tools.cmake, tools.ninja, tools.git ].map(file => path.dirname(file))) ];
-  const env = { ...environment, MOM_AOT_BUILD_ONLY: "1", MOM_BUILD_JOBS: String(local.localBuildJobs(environment)), MOM_AOT_SYCL_BACKEND: "cuda-hip",
-    MOM_AOT_ROCM_STATIC_ROOT: rocmPaths.rocmSdk, MOM_AOT_LLD_ROOT: llvmSdk,
-    ROCM_DEVICE_LIBS_PATH: path.join(rocmPaths.resources, "install/amdgcn/bitcode"),
-    MOM_AOT_COMGR_RECEIPT: rocmPaths.comgrReceipt, MOM_AOT_OPENMP_LIBRARY: path.join(selected.support.openmpSdk, "sdk/libomp.a"),
-    PATH: [ ...toolDirectories, environment["PATH"] || "" ].filter(Boolean).join(path.delimiter) };
-  return { script: "scripts/build-native-sycl-sdk.js", args: [ selected.paths.preparedCheckout, llvmSdk,
-    selected.inputs.cudaRoot, selected.paths.sdk, tools.cc, tools.cxx ], env };
+  const directories = [ ...new Set([ tools.cmake, tools.ninja, tools.git ].map(file => path.dirname(file))) ];
+  return acppCudaHipSdkBuildCommand(acppInputs(localAcppSdkContext(context)), tools,
+    { ...environment, PATH: [ ...directories, environment["PATH"] || "" ].filter(Boolean).join(path.delimiter) },
+    String(local.localBuildJobs(environment)));
 }
 
 /** Bind the public receipt reader's files to the same local CUDA/HIP, OpenMP and source roots.
@@ -138,20 +135,16 @@ function assertLocalAcppSdkBindings(context, sdk, record, tools, cuda, inputs) {
     cudaStatic = cuda.cuda?.staticRuntime, fingerprints = record.fingerprints, libraryHashes = record.libraries,
     hipLibraries = [ "libamdhip64.a", "libhiprtc.a", "libhsakmt-staticdrm.a", "libelf.a", "libdrm_amdgpu.a", "libdrm.a", "libnuma.a" ]
       .map(name => path.join(rocmResult.rocmSdk, "lib", name)), hsaRuntime = path.join(rocmResult.rocmSdk, "lib/libhsa-runtime64.a");
+  const message = "Local ACPP SDK does not bind the exact admitted CUDA/HIP, OpenMP and source roots";
+  assertAcppCudaHipSdk(acppInputs(selected), record, sdk, tools, cuda, message);
   const expectedTopLevel = [ "backend", "buildOnly", "compilerVersions", "cudaVersion", "fingerprints", "hostCompilerInputs", "hostCompilers", "inputs", "libraries", "publicationQualified", "recipe", "revision", "scope", "sysroot", "version" ];
   if (!hasExactBuildFields(record, expectedTopLevel) || record.version !== 1 || record.backend !== "cuda-hip" ||
       record.buildOnly !== true || record.publicationQualified !== false || record.cudaVersion !== 12090 ||
-      record.revision !== "da2463e45aa90aa36306c45abcfc05b87de51bc6" || record.inputs?.source !== paths.preparedCheckout ||
+      record.revision !== syclRevision || record.inputs?.source !== paths.preparedCheckout ||
       record.inputs.build !== path.join(paths.sdk, "build") || record.inputs.cxx !== path.join(selected.source.llvmSdk, "sdk/bin/clang++") ||
-      record.hostCompilers?.cc !== tools.cc || record.hostCompilers?.cxx !== tools.cxx ||
-      sdk.receipt !== paths.sdkReceipt || sdk.source !== paths.preparedCheckout || sdk.build !== path.join(paths.sdk, "build") ||
-      sdk.cxx !== path.join(selected.source.llvmSdk, "sdk/bin/clang++") || sdk.backend !== "cuda-hip" || sdk.cudaVersion !== 12090 ||
-      !cudaStatic || !comgr || !openmp ||
-      record.inputs.comgr?.receipt !== rocmResult.comgrReceipt || sdk.comgr?.receipt !== rocmResult.comgrReceipt ||
+      sdk.receipt !== paths.sdkReceipt || !cudaStatic || !comgr || !openmp ||
       !isDeepStrictEqual(record.inputs.comgr, comgr) || !isDeepStrictEqual(sdk.comgr, comgr) ||
       comgr.archive !== path.join(rocmResult.comgrSdk, "build/libamd_comgr.a") ||
-      comgr.roots.llvm !== path.join(selected.source.llvmSdk, "sdk") || comgr.roots.lld !== path.join(selected.source.llvmSdk, "sdk") ||
-      comgr.roots.device !== path.join(rocmResult.resources, "install") ||
       rocmResult.rocmSdk !== inputs.rocm.audit.sdk.prefix || sdk.openmp?.archive !== openmp.archive ||
       !record.inputs.libraries.includes(comgr.archive) || !sdk.libraries.includes(comgr.archive) ||
       libraryHashes[comgr.archive] !== fileHash(comgr.archive) || sdk.files[comgr.archive] !== fileHash(comgr.archive) ||
@@ -162,11 +155,12 @@ function assertLocalAcppSdkBindings(context, sdk, record, tools, cuda, inputs) {
         sdk.files[file] === fileHash(file) && libraryHashes[file] === fileHash(file)) ||
       ![ "cuda.h", "cuda_runtime_api.h" ].every(name => {
         const file = path.join(selected.inputs.cudaRoot, "include", name), digest = cuda.cuda?.headers?.files?.[name];
-        return typeof digest === "string" && fingerprints?.[file] === digest && sdk.files[file] === digest;
+        return typeof digest === "string" && sdk.files[file] === digest;
       }) ||
       Object.values(cudaStatic).some(row => !row || !record.inputs.libraries.includes(row.path) ||
-        fingerprints?.[row.path] !== row.sha256 || libraryHashes?.[row.path] !== row.sha256 || sdk.files[row.path] !== row.sha256)) {
-    throw new Error("Local ACPP SDK does not bind the exact admitted CUDA/HIP, OpenMP and source roots");
+        libraryHashes?.[row.path] !== row.sha256 || fingerprints?.[row.path] !== row.sha256 ||
+          sdk.files[row.path] !== row.sha256)) {
+    throw new Error(message);
   }
   verifyLinuxSysrootRecord(record.sysroot, "Local ACPP SDK");
   return sdk;
@@ -261,7 +255,8 @@ function runLocalAcppSdkChild(context, tools, dependencies = {}) {
   }
   if (outputExisted) { auditSdk(context, suppliedTools); } else {
     const command = localAcppSdkBuildCommand(context, suppliedTools, env);
-    run(process.execPath, [ path.join(repo, command.script), ...command.args ], { label: "Static combined CUDA/HIP ACPP SDK", env: command.env, cwd: repo });
+    run(process.execPath, [ path.join(repo, command.script), ...command.args ],
+      { label: "Static combined CUDA/HIP ACPP SDK", env: command.env, cwd: repo });
     auditSdk(context, suppliedTools);
     writeJsonExclusive(capture, localAcppGpuArtifacts(selected), 0o600);
   }
@@ -271,14 +266,13 @@ function runLocalAcppSdkChild(context, tools, dependencies = {}) {
 }
 
 /** Build or re-admit the static CUDA+HIP ACPP SDK under the MOM_BUILD_JOBS-sized no-swap scope.
- * @param {unknown} context @param {{run?:typeof local.runCommand,tools?:ReturnType<typeof local.localTools>,
- * resolveTools?:typeof local.localTools,versionOf?:(file:string)=>string,environment?:NodeJS.ProcessEnv}} [dependencies] */
+ * @param {unknown} context @param {import("./build-local-native-sdk").StageDependencies} [dependencies] */
 function buildLocalLinuxAcppSdk(context, dependencies = {}) {
   if (process.platform !== "linux" || process.arch !== "x64") { throw new Error("Local Linux ACPP SDK currently requires Linux x64"); }
-  const selected = localAcppSdkContext(context), env = { ...(dependencies.environment || process.env), MOM_AOT_BUILD_ONLY: "1" },
-    resolved = dependencies.tools || (dependencies.resolveTools || local.localTools)(env, dependencies.versionOf),
+  const selected = localAcppSdkContext(context), { runnerTools: resolved,
+      invoke } = local.localStageRunner(dependencies),
     tools = localAcppSdkTools({ git: resolved.git, cmake: resolved.cmake, ninja: resolved.ninja, cc: resolved.cc, cxx: resolved.cxx }),
-    invoke = local.scopedInvoker(resolved, env, dependencies.run || local.runCommand), before = {
+    before = {
       sources: canonicalBuildDirectory(selected.paths.fetch, "Local ACPP fetch output", true), prepared: canonicalBuildDirectory(selected.paths.prepared, "Local ACPP prepared source output", true),
       sdk: canonicalBuildDirectory(selected.paths.sdk, "Local ACPP SDK output", true) };
   invoke("systemd memory-limit preflight", process.execPath, [ __filename, "--memory-probe" ]);

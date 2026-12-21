@@ -17,16 +17,9 @@ function localCudaImagePaths(workspace) {
   if (!safeAbsolutePath(workspace) || path.resolve(workspace) !== workspace) {
     throw new Error("Local CUDA image workspace must be canonical and absolute");
   }
-  const root = path.join(workspace, "cuda-images"), headerRoot = path.join(root, "headers"),
-    cutlassRoot = path.join(root, "cutlass"), output = path.join(root, "bundle"),
-    handoffRoot = path.join(workspace, "cuda-images-handoff"), noticeRoot = path.join(handoffRoot, "notice-sources");
-  return { root, headerRoot, output, cutlassRoot, cutlassInclude: path.join(cutlassRoot, "include"),
-    cutlassMarker: path.join(cutlassRoot, ".mom-version"), cutlassLicense: path.join(cutlassRoot, "LICENSE.txt"),
-    header126: path.join(headerRoot, "cuda-12.6.inc"), header133: path.join(headerRoot, "cuda-13.3.inc"),
-    config: path.join(root, "worker-config.json"), result: path.join(output, "result.json"),
+  return { ...ci.cudaImageOutputs(path.join(workspace, "cuda-images"), path.join(workspace, "cuda-images-handoff")),
     source126: path.join(workspace, "nvrtc-12.6-source"), sdk126: path.join(workspace, "nvrtc-12.6-sdk"),
     linux: { source: path.join(workspace, "nvrtc-13.3-source"), sdkRoot: path.join(workspace, "nvrtc-13.3-sdk") },
-    handoffRoot, noticeRoot, noticeManifest: path.join(noticeRoot, "manifest.json"),
     dpcpp: local.localDpcppCudaState(local.supportPaths(workspace)),
     admission: path.join(workspace, "cuda-image-admission.json") };
 }
@@ -139,9 +132,7 @@ function runLocalCudaImageChild(workspace, compiler, dependencies = {}) {
  * @param {{tools?:ReturnType<typeof local.localTools>,run?:typeof local.runCommand,environment?:NodeJS.ProcessEnv}} [dependencies] */
 function buildLocalCudaImages(workspace, dependencies = {}) {
   if (process.platform !== "linux" || process.arch !== "x64") { throw new Error("Local CUDA image preparation requires Linux x64"); }
-  const env = { ...(dependencies.environment || process.env), MOM_AOT_BUILD_ONLY: "1" },
-    tools = dependencies.tools || local.localTools(env),
-    invoke = local.scopedInvoker(tools, env, dependencies.run || local.runCommand), state = localCudaImagePaths(workspace);
+  const { runnerTools: tools, invoke } = local.localStageRunner(dependencies), state = localCudaImagePaths(workspace);
   local.admitWorkspace(workspace, repo);
   invoke("systemd memory-limit preflight", process.execPath, [ __filename, "--memory-probe" ]);
   invoke("Local CUDA image producer/admission", process.execPath, [ __filename, "--local-cuda-images", workspace, fs.realpathSync(tools.cxx) ]);
