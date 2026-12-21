@@ -1,5 +1,5 @@
 # Windows GPU drivers are prerequisites: Intel Level Zero, NVIDIA CUDA, AMD HIP, and other vendors'
-# OpenCL ICDs come from their respective display drivers. The release bundles Node.js and isolated
+# OpenCL ICDs come from their respective display drivers. The Engineering archive bundles Node.js and isolated
 # oneAPI, DPC++, AdaptiveCpp CUDA/HIP runtimes. On NVIDIA, this script automatically installs missing
 # CUDA/C++ pieces used by the ProgPoW and PearlHash source-JIT paths.
 # package-windows.ps1 ships this file with only install.bat and install-cutlass.ps1, so it cannot

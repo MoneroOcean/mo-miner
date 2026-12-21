@@ -1,8 +1,8 @@
 # Build the unified sycl.dll (Intel spir64 + NVIDIA nvptx) with the from-source
 # intel/llvm clang restored by restore-toolchain-win.ps1, then drop it into build\Release so packaging
-# ships it instead of the Intel-only (MSBuild/icx) sycl.dll. This is the Windows counterpart of the Linux
-# combined build's clang `-fsycl` device step; the kernel sources are byte-identical (the only Windows
-# source delta is kawpow_jit.inc's module-dir lookup). Mirrors the validated Linux dpcpp-combined build.
+# ships it instead of the Intel-only (MSBuild/icx) sycl.dll. The native multicompiler builder
+# separately links PearlHash V4 for sm_120a. This Engineering Mode DLL omits that image.
+# The ProgPoW JIT locates its module in sycl/kawpow/jit.inc.
 param(
   [string]$RepoRoot     = '',
   [string]$ToolchainDir = $env:MOM_DPCPP_DIR,

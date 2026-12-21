@@ -160,7 +160,7 @@ module.exports = [
   {
     // MeowPow (Meowcoin): KawPoW with a SHORTER ProgPoW inner loop (REGS 16, CNT_CACHE 6, CNT_MATH 9),
     // period 6, epoch 7500, the "MEOWCOINMEOWPOW" seal magic, AND a one-time epoch-110 "dag change"
-    // (block 960000): at epoch >= 110 the DATASET+CACHE SIZES use a 4x-scaled epoch (epoch*4) while the
+    // (block 825000): at epoch >= 110 the DATASET+CACHE SIZES use a 4x-scaled epoch (epoch*4) while the
     // keccak seed keeps the real epoch -- so this block sits exactly on the fork and is the strongest
     // guard for it. REAL mainnet block 825000 = epoch 110 -> meow_epoch 440 -> ~4.4 GiB DAG (network-
     // consensus-validated). blob = 32-byte header_hash + 8-byte nNonce64 0xdcc1030548373115 stored

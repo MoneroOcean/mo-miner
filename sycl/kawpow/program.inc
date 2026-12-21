@@ -48,16 +48,14 @@ constexpr int FIRO_FULL_DATASET_GROWTH_ITEMS = (1 << 23) / 128;             // 6
 // largest_prime(init/128 + epoch*growth/128)*128; epoch 0 = 25165813 items = 3.0000 GiB).
 constexpr int EVR_FULL_DATASET_INIT_ITEMS = ((1u << 30) * 3) / 128; // 25165824 (3 GiB)
 constexpr int EVR_FULL_DATASET_GROWTH_ITEMS = (1 << 23) / 128;      // 65536 per epoch
-// MeowPow uses the STANDARD ethash chfast sizing (init 1 GiB, growth 8 MiB/epoch) -- which equals the
-// classic data_sizes.h table -- EXCEPT for the epoch-110 "dag change" hard fork (Meowcoin core
-// create_epoch_context): for epoch >= 110 the dataset/cache SIZES are computed with meow_epoch =
-// epoch*4 (a one-time 4x DAG-size jump at block 960000 / epoch 110), while the keccak SEED still uses
-// the real epoch. So below 110 it matches KawPoW sizing; at/above 110 the DAG is ~4.4 GiB+.
+// MeowPoW scales the epoch used to size both dataset and cache from epoch 110 (height 825000).
+// The seed still uses the real epoch. Only the growth term quadruples, giving a 4.44 GiB DAG at the
+// transition and 32 MiB of growth per epoch thereafter.
 constexpr int MEOW_FULL_DATASET_INIT_ITEMS = (1 << 30) / 128;   // 8388608 (1 GiB)
 constexpr int MEOW_FULL_DATASET_GROWTH_ITEMS = (1 << 23) / 128; // 65536 per epoch
 constexpr int MEOW_LIGHT_CACHE_INIT_ITEMS = (1 << 24) / 64;     // 262144 (16 MiB)
 constexpr int MEOW_LIGHT_CACHE_GROWTH_ITEMS = (1 << 17) / 64;   // 2048 per epoch
-constexpr uint32_t MEOWPOW_DAGCHANGE_EPOCH = 110;               // block 960000 / 7500 -> *4 sizing
+constexpr uint32_t MEOWPOW_DAGCHANGE_EPOCH = 110;
 
 // Trial-divide an odd candidate greater than one; callers remove even candidates.
 static bool firo_is_odd_prime(const int number) {
@@ -148,7 +146,7 @@ struct KawpowVariant {
   int chfast_cache_init_items, chfast_cache_growth_items;
   // MeowPow "dag change" hard fork (Meowcoin core): for epoch >= this threshold, the DATASET AND CACHE
   // SIZES are computed with a scaled epoch (epoch*4) while the keccak SEED keeps the real epoch. 0
-  // disables it (KawPoW/FiroPow/EvrProgPow). MeowPow uses MEOWPOW_DAGCHANGE_EPOCH (110, block 960000).
+  // disables it (KawPoW/FiroPow/EvrProgPow). MeowPow uses MEOWPOW_DAGCHANGE_EPOCH (110, block 825000).
   uint32_t dagchange_epoch;
   // Inner-loop ProgPoW shape. KawPoW/FiroPow/EvrProgPow = 32/11/18; MeowPow = 16/6/9. These drive both
   // make_program() (host) and the search-kernel template instantiation (REGS/CNT_CACHE/CNT_MATH).

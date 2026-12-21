@@ -8,11 +8,9 @@
 // carries the 64-bit miner nonce; the fixed Echelon prefix, when present, remains separate in the work blob.
 //
 // Performance/portability notes:
-// - The capacity-selected 7-GiB table raised B580 from 19.65 to 21.27 MH/s on Linux and from 18.60
-//   to 20.23 MH/s on Windows. Fixed-base secp256k1 scalar multiplication and its carry-heavy 256-bit
-//   integer arithmetic still consume most of the pipeline and dominate the remaining gap.
-// - The staged fixed-base table selects its layout by capacity, or by L2 size on Ada; this changes the
-//   fixed-base window count while field representation remains backend-selected. The portable 8x32
+// - The staged table depends on capacity and architecture. With enough memory, Battlemage and selected
+//   AMD and NVIDIA devices use the GLV table (nexapow_glv_class). Ada also considers L2 size.
+//   The field representation is selected separately. The portable 8x32
 //   field representation remains the production baseline for CPU, iGPU, OpenCL, and unsupported
 //   devices; profiles that select the 10x26 field representation retain it. Table construction and
 //   each search complete through the shared low-CPU GPU event wait before host-copy submission. The

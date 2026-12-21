@@ -1,6 +1,6 @@
 // Copyright GNU GPLv3 (c) 2026 MoneroOcean <support@moneroocean.stream>
-// Verthash data generation follows the GPLv2+ reference implementation from
-// github.com/CryptoGraphics/VerthashMiner, rewritten to use bounded C++ storage and checked I/O.
+// Verthash data generation follows the GPLv2+ reference credited in README.md (License).
+// This implementation uses bounded C++ storage and checked I/O.
 
 #pragma once
 

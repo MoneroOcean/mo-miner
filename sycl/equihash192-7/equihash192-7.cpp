@@ -3,9 +3,9 @@
 // Performance/portability notes:
 // - The Wagner arenas need about 6 GiB before runtime reserve, so production requires an 8-GiB-class
 //   device. The same exact solver and Zclassic proof vector are used on Intel, NVIDIA, and AMD.
-// - Round-0 partitioning and workgroup 1024 improved the measured Intel/NVIDIA paths; later collision
-//   rounds remain the dominant cross-vendor gap. Scaled results from other AMD GPUs are not a hardware
-//   limit or a same-GPU target.
+// - The compact RDNA and Battlemage routes use parent-bin records in rounds 2-4. HIP can also use
+//   left-parent records in rounds 5-6. Recovery falls back to the slot solver on overflow or a missed parent.
+// - The timings below describe earlier layout changes in sequence. They predate compact recovery.
 // - Level Zero splits the first middle collision round into eight disjoint bin ranges. This cut that
 //   stage by about 14%. Splitting the final two rounds into two ranges saves another 0.9 ms per
 //   solve and raises robust steady B580 throughput from 9.65 to 9.73 I/s.

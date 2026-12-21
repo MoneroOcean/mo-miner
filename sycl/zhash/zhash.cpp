@@ -5,44 +5,17 @@
 //   speed counts every recovered solution on every vendor.
 // - Proof counts vary by input, so performance comparisons use longer sample sets with outliers
 //   trimmed; a short-window median can understate the same steady solver.
-// - The same RX 9060 XT runs the reference miner at 83.1 Sol/s on Linux and 83.0 Sol/s on Windows, so the
-//   remaining matched-card gap is real but is not evidence of an OS or hardware limit.
 // - Non-final zero remainders are pruned like other optimized Equihash solvers because duplicate
 //   provenance otherwise floods the late arenas; every emitted proof is independently verified.
 // - The compact layout avoids an Intel local-memory occupancy cliff. A bounded overflow frees that
 //   arena, retries the same header with the safe layout, then restores the compact path; only one
 //   arena is resident at a time, preserving support for 4 GiB devices.
-// - Intel's dedicated worker uses 13 bucket bits throughout, with 4480 slots per initial bucket and
-//   5632 per later bucket. This removes the early-round bottleneck without overflowing ordinary
-//   jobs, cuts the steady B580 solve from about 36.6 to 33.0 ms, and raises Linux throughput from
-//   52.26 to 57.94 Sol/s. Keeping its first collision data in the split record head cuts that round
-//   further and reaches 59.20 Sol/s. Adding a B580 AOT image to the Linux dpcpp worker raises the
-//   measured rate from 59.20 to 60.77 Sol/s. The oneAPI, AdaptiveCpp, and OpenCL workers retain
-//   their established layouts; the combined dpcpp fallback images share the vector-checked B13
-//   layout because compile-time layout selection applies to the whole translation unit.
-//   A bounded 24-hour tuning pass did not prove a B580 hardware/compiler ceiling, so the best-peer
-//   gap remains open rather than being attributed to hardware.
-// - HIP divides the first four collision rounds into 8/4/4/4 disjoint bin ranges and caches each
-//   selected record when that layout fits the device's reported local memory. This preserves every
-//   collision and the same overflow retry while raising RX 9060 XT Linux throughput from 42.01 to
-//   55.84 Sol/s. CUDA measures the uncached partitioned schedule against one workgroup per bucket;
-//   other backends retain the latter. Keeping the last
-//   round's parent references bucket-relative reduces its HIP record from 16 to 12 bytes and raises
-//   the same card to 57.89 Sol/s. Round three also omits trailing field bits that cannot exclude a
-//   valid proof; the final full-proof rehash rejects the extra candidates. Its 12-byte HIP record
-//   raises the same card to 61.11 Sol/s. The remaining reference gap is not a proven hardware cap.
-// - HIP's fast arena now has 8720 slots per bucket instead of 8704: bucket starts for the 16-byte
-//   heads advance by 256 bytes modulo 4 KiB instead of repeating the same offset. This small
-//   spacing change reduced RX 9060 XT generation/first-collision times from about 7.7/10.2 to
-//   6.1/6.5 ms. It adds 5 MiB across the retained arenas; bounded writes and the 9216-slot safe
-//   retry are unchanged. The timing supports an address-layout bottleneck, not a hardware ceiling.
-// - The final compute event completes through the shared low-CPU wait before result-copy submission;
-//   some runtimes otherwise busy-spin while enqueuing that copy behind live kernels.
-// - HIP mining keeps the next header's solve queued behind the current one (State::run_queued), so the
-//   card does not idle while the host takes a result and submits the next header (RX 9060 XT 0.49 -> 0.21 ms
-//   idle per solve). Its last round, and AdaptiveCpp CUDA's, stores 8-byte records with the left parent only;
-//   the right parent of the few root records is found again after the zero-root scan
-//   (Layout::resolves_right_parents).
+// - Parent-bin records retain enough information to find the parents again during recovery. The smaller
+//   records change the traffic model. The old B580 estimate of 81.4 Sol/s predates this layout.
+// - Two queued solves can hide host recovery and submission on HIP, CUDA and Linux Alchemist. Parent-bin
+//   layouts run synchronously because a root overflow would discard both solves (State::queued_solves).
+// - The final compute event completes through the shared low-CPU wait before result-copy submission.
+//   Some runtimes otherwise busy-spin while enqueuing the copy behind live kernels.
 // - Navi 31, 32 and 48 solve rounds 2-4 on 13-bit buckets (WideLaterState,
 //   mom::amd::prefers_zhash_13bit_later_rounds).
 

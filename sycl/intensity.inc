@@ -117,7 +117,7 @@ static unsigned octopus_intensity(const sycl::device& dev) {
     const unsigned compute_units = std::clamp(dev.get_info<sycl::info::device::max_compute_units>(), 4u, 256u);
     return round_down_to_multiple(compute_units * octopus_batch_per_unit(mom_is_hip(dev)), local);
   }
-  // Two full XMX batches sustain 16.6 MH/s on A770 and return control every quarter second.
+  // At 19.92 MH/s the A770 returns control after about 0.21 s for these 4 Mi nonces.
   if (mom_is_linux_alchemist(dev)) return 4u * 1024 * 1024;
   return etchash_intensity(dev);
 }

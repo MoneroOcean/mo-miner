@@ -642,9 +642,9 @@ private:
   }
 
 public:
-  // Two queued solves for mining on HIP (State::run_queued): while the host waits for one header's result packet and
-  // recovers its proofs, the next header's solve already runs, so the card does not idle between solves. Each slot
-  // owns its upload staging and result packet in host USM; the arenas pass from one solve to the next in queue order.
+  // When State::queued_solves permits it, the next solve runs while the host collects the current
+  // result and recovers its proofs. Each slot owns its upload staging and result packet in host USM.
+  // The solves reuse the same arenas in queue order.
   // Profiling and round-count diagnostics keep the synchronous run().
   bool queue_ready() {
     if (options_.collect_round_counts || options_.collect_stage_times) return false;

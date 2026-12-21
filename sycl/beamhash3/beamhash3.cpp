@@ -23,13 +23,11 @@
 //
 // Performance/portability notes:
 // - Sol/s varies with the nonce window. Repeating a fresh process repeats its initial work;
-//   compare matched steady windows, not just the first report. At 150 W on RTX 5060 Ti,
-//   historical/current solvers both measured about 32.3 Sol/s steady; an old first report was 36.9.
-// - Memory-limited devices use the compact two-arena solver. B580 uses an explicit SIMD16 ESIMD
-//   seed, 768-lane ordinary collision workgroups, and paired first/fourth-round partitions (Battlemage:
-//   its own sizes, tiled levels and every round paired, see bmg_layout below); larger
-//   devices may select the full layout, so cross-GPU rates are not automatically comparable.
-// - The ESIMD seed cuts the measured B580 seed from about 33 to 15 ms and raises the reproducible
+//   compare matched steady windows. On the RTX 5060 Ti an early build reported 36.9 Sol/s at startup
+//   and settled at 32.3 Sol/s. Later builds reached 39.15 Sol/s at 150 W.
+// - Memory-limited devices use the compact two-arena solver. Battlemage combines a SIMD16 ESIMD
+//   seed with tiled levels and paired partitions in all four rounds (bmg_layout below).
+// - In earlier runs the ESIMD seed cut the B580 seed from about 33 to 15 ms and raised the reproducible
 //   Linux median from 20.63 to 22.80 Sol/s. Other devices retain the portable seed.
 // - Requesting SIMD16 for the compact collision rounds raised matched B580 steady solve-loop work
 //   from 86 to 97 iterations per roughly ten seconds. HIP, NVPTX, and portable OpenCL retain their
@@ -45,13 +43,12 @@
 //   640 lanes faster still (see the per-round sizes below). Halving local index widths and narrowing the
 //   two barriers to local memory were throughput-neutral; theoretical SLM occupancy alone does not
 //   explain the gap.
-// - B580 round anatomy (round 2 at 640 lanes, 16.6 ms): the bucket scan and selection alone take 6.7 ms,
+// - Earlier B580 profile (round 2 at 640 lanes, 16.6 ms): the bucket scan and selection alone take 6.7 ms,
 //   the round without its output reservations and 64-byte row appends 11.7 ms; synthetic partner rows
 //   instead of reloads are no faster. A flat pair list made the joins cheaper but the denser appends
 //   slower (19.3 ms); batched key loads, merged partitions and 2 x 32-byte row stores measured no gain.
-// - Four collision rounds still consume about 66 ms. Even a zero-cost seed would miss the 80% best-
-//   peer target, so the remaining Intel gap requires collision redesign; no controlled same-B580
-//   reference currently proves an attainable hardware limit.
+// - The B580's 66.3 ms is a complete solve. Its four collision rounds account for about 54 ms
+//   (14.2, 14.5, 15.3 and 10.3 ms), so faster seeding alone cannot close the gap.
 
 #include <sycl/sycl.hpp>
 

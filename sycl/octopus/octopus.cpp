@@ -7,29 +7,18 @@
 // coverage requires the full DAG and rejects native fallback only on capability-positive devices.
 //
 // Performance/portability notes:
-// - Matrix execution is capability-gated: Intel uses XMX/ESIMD, NVIDIA uses inline tensor-core
-//   operations inside a SYCL kernel (DP4A dot products on SM 6.1), and gfx12 AMD uses source-JIT WMMA.
-//   DPC++'s NVIDIA matrix API lacks the efficient m16n8k32 shape, so that path uses inline PTX while
-//   retaining SYCL ownership of memory, launches, and fallback. Unsupported devices retain the complete
-//   portable SYCL path.
-// - NVIDIA fuses five field products before its four-lane DAG finish. Aligned 128-bit evict-first
-//   loads fit its one-pass random DAG access pattern without retaining those pages in L1. The
-//   remaining gap is not a proven hardware limit.
+// - Matrix execution depends on the device. Intel uses XMX/ESIMD, NVIDIA uses inline tensor operations
+//   or SM 6.1 DP4A, and AMD uses gfx11/gfx12 WMMA or packed dots. Unsupported devices retain portable SYCL.
+// - Match the DAG finish to the GPU. The Volta wide walk uses 16 lanes instead of the usual four.
 // - AMD runs one persistent kernel (amd-walk.hip.inc) on gfx12, on gfx11 with the 1,536-entry register file (Navi
 //   31/32, Strix Halo) and on wave32 GPUs with packed int8 dot products: the waves that walk the DAG for one batch run
 //   the next batch's polynomial products in the walk's page-load latency. Separate make_a, GEMM and finish kernels
 //   overlapped poorly; RX 9060 XT 32.84 -> 36.31 MH/s, the walk alone 38.43 (98% of the same-board page-read rate);
 //   RX 7900 XT 61.73 -> 63.26. The three-kernel pipeline (six products fused into one normalized matrix, WMMA or
 //   packed int8 dot GEMM) remains the fallback and the route of the other gfx11 parts.
-// - B580 uses XMX for field products, then fuses Keccak and the random DAG mix in ESIMD. Four
-//   independent hashes expose dependent page reads without intermediate seed/mix buffers, and
-//   the field-specific modulus fold halves matrix-result traffic. Batches of 65536 groups amortize
-//   submission work; two slots use 1.13 GiB, with allocation failure retaining the portable fallback.
-//   The Intel 32x16 XMX tile reuses B across four row fragments; 256 GRFs prevent measured 128-GRF
-//   spills. Bounded next-K input pipelining raised the matched Linux median from 30.42 to 31.27 MH/s;
-//   the remaining best-peer gap is not a proven ceiling.
-//   Width-8 devices use two XMX row fragments and two hashes per finish work-item. The smaller
-//   finish state improved matched A770 throughput by 1.2%; its remaining gap is not a proven ceiling.
+// - On gfx1030 the split kernel passes five-plane products through LDS from producer waves to walkers.
+// - Linux Battlemage can run a persistent search. The staged Intel path uses XMX for the field products
+//   and ESIMD for Keccak and the DAG mix. Width-8 devices use smaller tiles to limit register pressure.
 
 #include <sycl/sycl.hpp>
 #if defined(OCTOPUS_ESIMD)

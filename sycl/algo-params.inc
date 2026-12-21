@@ -266,8 +266,8 @@ void algo_params(const std::map<std::string, DEV>& gpu_algos, std::map<std::stri
       else add_gpu_c29_algo_dev(result_dev);
     } else if (dev == DEV::PROGPOW_GPU)
       // KawPoW's DAG is 5.6 GiB at epoch 590 (December 2026) and grows 8 MiB per five-day epoch, so it needs more than
-      // a 6 GB card reports (an RTX 2060 reports 5935 MiB; under WSL2 it paged at 3.5 MH/s). The other members' DAGs
-      // stay within the 5-GiB estimate.
+      // a 6 GB card reports. The 5 GiB allowance for the other variants is a discovery estimate. FiroPoW's
+      // benchmark DAG already exceeds it, and live MeowPoW can require over 10 GiB.
       add_gpu_dataset_algo_dev(result_dev, algo == "kawpow" ? 5888 * MiB : 5 * GiB, 6 * GiB,
                                algo == "firopow" ? firopow_intensity : kawpow_intensity, "intensity", GpuUsm::shared,
                                64, 20 * KiB, true);

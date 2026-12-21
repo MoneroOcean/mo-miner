@@ -1,5 +1,5 @@
 // Copyright GNU GPLv3 (c) 2026 MoneroOcean <support@moneroocean.stream>
-// Verthash GPU search, ported from the GPLv2+ reference miner (github.com/CryptoGraphics/VerthashMiner).
+// Verthash GPU search, ported from the GPLv2+ reference credited in README.md (License).
 //
 // Performance/portability notes:
 // - Each nonce performs 4096 dependent dataset rounds through four cooperating lanes. This makes

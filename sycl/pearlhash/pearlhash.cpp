@@ -1,14 +1,10 @@
 // Copyright GNU GPLv3 (c) 2023-2026 MoneroOcean <support@moneroocean.stream>
 //
-// PearlHash (PRL) NoisyGEMM proof-of-useful-work GPU search kernel (SYCL / Level-Zero). Per seed: counter-RNG A/B ->
-// keyed-BLAKE3 commitment roots -> sparse low-rank noise -> noised int8 A'*B' XMX GEMM tiles -> per-16x16-tile
-// XOR/rotl13 transcript -> keyed-BLAKE3 jackpot vs target. Current certificate V3 binds each raw Merkle root to its
-// matrix dimension before the shared salted-noise chain and requires rank >= 128; older certificates are intentionally
-// rejected. On a win the host builds the pool PlainProof (with raw Merkle openings) directly.
-//
-// A/B are never materialized (they are regenerated from the counter-RNG inside each consumer), the commitment Merkle
-// tree is reduced in parallel, and the search uses a PEARLHASH_HR x PEARLHASH_NTILE register tile with
-// software-pipelined B loads.
+// PearlHash certificate V3 commits to the raw A/B matrices with dimension-bound Merkle roots before
+// applying the salted low-rank noise (rank >= 128). The int8 product feeds the per-tile XOR/rotate
+// transcript and keyed BLAKE3 jackpot check. On a win the host assembles the raw Merkle openings.
+// Backends can regenerate operands or retain panels and proof levels across attempts.
+// Certificate V4 has its own fixed rank-32 FP8 operands, search image and proof path (v4-dispatch.inc).
 
 #include <sycl/sycl.hpp>
 #include "../lib-internal.h"

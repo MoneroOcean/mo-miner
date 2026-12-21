@@ -1,5 +1,5 @@
 // Copyright GNU GPLv3 (c) 2026 MoneroOcean <support@moneroocean.stream>
-// XelisHashV3 GPU search. Algorithm follows the MIT-licensed XELIS and TNN implementations.
+// XelisHashV3 GPU search follows the MIT-licensed implementations credited in README.md (License).
 //
 // Performance/portability notes:
 // - Stage 3 accounts for roughly 97% of measured B580 time. Each nonce follows a serial chain of

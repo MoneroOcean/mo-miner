@@ -31,7 +31,6 @@ test/
 icx/
 
 .DS_Store
-.codex
 *~
 *.un~
 .*.un~

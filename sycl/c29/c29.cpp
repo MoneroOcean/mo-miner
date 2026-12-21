@@ -1,11 +1,11 @@
 // Copyright GNU GPLv3 (c) 2025-2026 MoneroOcean <support@moneroocean.stream>
 
-// SYCL c29 miner based on Grin GPU Miner (https://github.com/swap-dev/SwapReferenceMiner)
+// SYCL c29 miner based on the upstream implementation credited in README.md (License).
 // OpenCL mining code by Jiri Photon Vadura and John Tromp
 //
 // Performance/portability notes:
 // - Intel seed/trim profiles are dominated by bucket scatter atomics and repeated graph trimming.
-// - Intel uses 42 trim pairs and at most a 4 MiB handoff to the host cycle finder; portable builds retain 80 pairs
+// - Intel uses 42 trim pairs and a 4 MiB handoff outside the B580 fast path. Portable builds retain 80 pairs
 //   and a 1 MiB handoff. The host first leaf-peels the handoff to its 2-core in linear time (cycle.h), which the
 //   trimmer's rounds, one leaf layer each, cannot do for deep trees. An Arc B580 runs at its power cap, so it stops
 //   after 12 pairs (2.5 M edges, 32 MiB capacity): 1.1% faster than 20 pairs with the search running, and the peel
@@ -14,9 +14,8 @@
 //   does not keep up (a CPU miner on the same cores, a slow CPU), Battlemage trims 42 pairs until it has caught up:
 //   with RandomX on the same cores about half the graphs go that way, and the host does about as much per graph as
 //   at 20 pairs.
-// - A reference miner provides a controlled B580 reference: 2.62 g/s on Linux and 2.55 g/s on
-//   Windows (final five warmed samples, offline benchmark). Its Intel path explicitly rejects
-//   A770, whose comparison still uses the 7.40 g/s NVIDIA peer, not a proven hardware ceiling.
+// - The B580 peer rejects A770. The A770 model counts tiled single appends at the card's measured rate
+//   (6.06 graphs/s). Paired appends would require too much local memory for the parking slots.
 // - NVIDIA and AMD seeding is bound by the number of scattered global stores, each costing the same
 //   for 4, 8 or 16 bytes, so a work group pairs the edges of a bucket and writes two per store;
 //   NVIDIA does the same in the first trim round (seed.inc). Later rounds cannot: both edges of a

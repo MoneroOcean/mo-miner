@@ -4,12 +4,10 @@
 // graph key and its endpoint buffers would make C30 exceed a safe 16-GiB memory budget.
 //
 // Memory/performance notes:
-// - Twelve-GiB devices use the packed 48-bit graph representation. Larger GPUs may use the wider
-//   layout, but comparisons must force the same layout before attributing a speed difference.
-//   Native width-8 Intel EUs also prefer packed: matched A770 tests gained about 76%, mainly in
-//   trimming. Width-16 and unknown geometry keep the memory-based default; this is not a ceiling.
-// - The packed path is bit-exact and includes the portable device-SipHash guard; it is not a reduced
-//   correctness mode. Current B580 results exceed the local NVIDIA/AMD packed-layout peers.
+// - Discovery admits 11-GiB cards. The low-memory path needs about 10.2 GiB plus reserve. NVIDIA can
+//   use grouped 8-byte records in 10.33 GiB or split records. Compare like layouts when timing a change.
+//   Width-8 Intel EUs prefer packed edges. AMD also considers memory bandwidth when choosing edge width.
+// - The packed path is bit-exact and includes the portable device-SipHash guard.
 // - Published NVIDIA/AMD C30 figures from different GPU generations remain context only. On the local
 //   RTX 5060 Ti, one reference miner rejects the GPU, another has no compatible Blackwell kernel image on
 //   Linux or Windows, and the unchanged official pool miner crashes during CUDA Cuckoo
@@ -131,7 +129,7 @@ constexpr unsigned kHipTile = 8;
 // NVIDIA tiles them in 2^kCudaTile slots, with either edge size. Its pitches make no difference, but bucket-major
 // appends cost it as well. RTX 5060 Ti per graph with 8-byte edges: seed 0.131 -> 0.094 s, trims 0.199 -> 0.165 s, of
 // which round 0 takes 0.086 -> 0.062 s. The seed measures the same in tiles of 2^5 to 2^10 slots (2^4 0.097 s), the
-// trims in 2^5 to 2^7 (2^4 and 2^8 0.169 s). With 6-byte edges, which cards under 16 GB take, that card goes from 1.22
+// trims in 2^5 to 2^7 (2^4 and 2^8 0.169 s). In a separate 6-byte edge comparison that card went from 1.22
 // to 1.88 graphs/s (seed 0.380 -> 0.209 s, trims 0.436 -> 0.318 s).
 constexpr unsigned kCudaTile = 6;
 // Battlemage keeps the seed bucket-major and tiles the dense rounds' outputs in 2^kBattlemageTrimTile slots, with an

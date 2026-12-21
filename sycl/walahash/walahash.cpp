@@ -1,14 +1,9 @@
 // Copyright GNU GPLv3 (c) 2026 MoneroOcean <support@moneroocean.stream> WagLayla WalaHash: BLAKE3 -> SHA3-256 ->
 // HeavyHash matrix -> BLAKE3.
 //
-// Production paths use Intel ESIMD/XMX, NVIDIA NVPTX DP4A with fixed-hash fusion at workgroup 128, on gfx12 and gfx11
-// AMD one runtime-compiled HIP kernel for the whole hash with the matrix mix on WMMA (hip-hash.inc; if it is
-// unavailable, a split32 fixed-hash prehash, the HIP WMMA mix of amd-wmma.inc and a finalize at workgroup 256), and on
-// other HIP GPUs the fused kernel with split32 fixed hashes at workgroup 128. Replicated A/B measurements on an RTX
-// 5060 Ti are 888.61 MH/s for fixed-fused DP4A versus 625.08 generic fused and 221--229 staged; an RX 9060 XT reaches
-// 769.41 MH/s on Linux and 744.02 MH/s on Windows with the single HIP kernel, against about 670 / 658 with the staged
-// prehash, WMMA mix and finalize (the mix was DRAM-bound on two 32-byte per-nonce buffers) and 497.35 partial64, and
-// run as gfx1100 (no WMMA) 435.6 MH/s fixed-fused versus 340.6 for the byte-wise generic kernel.
+// Intel uses ESIMD/XMX and NVIDIA uses DP4A. On gfx11 and gfx12 the runtime-compiled HIP kernel
+// combines the fixed hashes and the WMMA mix. The staged WMMA route remains available if that build fails.
+// On gfx1030 the fused search feeds packed nibbles to dot8 and folds chi/iota into the next theta.
 // The fixed-size BLAKE3 specialization captures the nonce-invariant first-block chaining value;
 // split32 Keccak's lane-complement form reduces dependency-heavy chi operations on gfx12. Xe2 instead reaches 628.30
 // MH/s with standard chi and sycl::rotate, versus 539.92 for lane-complement chi and 547.17 when the standard form uses
@@ -204,8 +199,8 @@ int walahash(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint
 #endif
   if (!dispatched && native) {
 #ifdef MOM_SYCL_HAS_HIP
-    // Without gfx12 WMMA, HIP keeps the fixed-size BLAKE3 and split32 Keccak forms in the fused kernel, at workgroup
-    // 128 like CUDA (RX 9060 XT run as gfx1100: 431.3 at 256, 435.6 at 128; the 64-bit Keccak form 368).
+    // When neither WMMA route runs, keep the fixed hashes and matrix mix together. The packed variant
+    // uses a 128-thread group where possible.
     if (amd_packed)
       search_event = search<true, true, true, false, false, true>(
           state, *pnonce, intensity, is_test, sycl_workgroup_fits(state.device, 128) ? 128 : fused_work_group);
