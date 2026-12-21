@@ -10,14 +10,11 @@ in the last column.
 | Algo / coin / pool      | GPU        | MoM                 | Reference / evidence              |
 | ----------------------- | ---------- | ------------------- | --------------------------------- |
 | `c29` / TARI / MO       | W6800      | 8.28 g/s (104%)     | lolMiner                          |
-|                         | 7800 XT    | 8.22 g/s (87%)      | lolMiner                          |
-|                         | 7900 XT    | 13.11 g/s (101%)    | lolMiner                          |
-|                         | 9070 XT    | 15.32 g/s (114%)    | lolMiner                          |
-|                         | 1080 Ti    | 3.99 g/s (75%)      | lolMiner                          |
-|                         | V100       | 7.92 g/s (92%)      | lolMiner                          |
+|                         | 7800 XT    | 10.11 g/s (99%)     | lolMiner                          |
+|                         | 1080 Ti    | 5.29 g/s (100%)     | lolMiner                          |
+|                         | V100       | 9.06 g/s (105%)     | lolMiner                          |
 |                         | 2060 SUPER | 5.01 g/s (116%)     | lolMiner                          |
-|                         | 2080 Ti    | 9.07 g/s (116%)     | lolMiner                          |
-|                         | 3060       | 5.29 g/s            | pending                           |
+|                         | 3060       | 5.29 g/s (137%)     | lolMiner                          |
 |                         | 4060 Ti    | 6.63 g/s (123%)     | lolMiner                          |
 | `c30` / CTXC            | W6800      | 1.50 g/s (45%)      | lolMiner                          |
 |                         | 7800 XT    | 2.49 g/s (60%)      | lolMiner                          |

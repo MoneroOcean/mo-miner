@@ -48,6 +48,18 @@ for (;;) {
     break;
   --initial_bucket_edges;
 }
+#ifdef MOM_C29_INTEL
+// Linux Alchemist seeds buffer A in tiles of 2^9 slots that interleave each arena's buckets (c29_tile_slot): the 16384
+// append positions then advance through one 60-MiB row of tiles instead of standing 270 KiB apart over the whole
+// 4.2 GiB. Round 1 reads a bucket two tiles per pass of its 1024 lanes. Arc A770 per graph, release build: seed
+// 65.7 -> 40.7 ms and round 1 47.2 -> 48.6 ms, 5.32 -> 5.97 g/s. Tiles of 2^10 slots seed in 43.3 ms with round 1 at
+// 47.1 ms (5.94 g/s); tiles of 2^8 seed no faster than 2^9 and cost round 1 another 5 ms; tiles of 2^11 and more
+// hold fewer slots per bucket than it fills. A bucket holds whole tiles: 67 of them, 34304 slots, 8.5 standard
+// deviations above its mean fill (the fullest of 98304 measured buckets held 33582). The B580 gains nothing from
+// tiles (6.86 against 6.89 g/s).
+const uint32_t seed_tile_shift = c29_seed_tile_shift(device);
+if (seed_tile_shift) initial_bucket_edges &= ~((1u << seed_tile_shift) - 1u);
+#endif
 const uint32_t trim_bucket_bits = intel_gpu ? 14u : 12u, trim_bucket_count = 1u << trim_bucket_bits;
 const uint32_t trim_bucket_mask = trim_bucket_count - 1;
 // Two edges fewer keeps the byte stride at 16 times an odd number.
@@ -99,13 +111,30 @@ constexpr bool seed_two_pass = false;
 const bool seed_keep16 = mom_is_bmg_g21(device);
 #endif
 // The first trim round is store-bound in the same way on NVIDIA only; on AMD pairing costs what it
-// saves. Its holes need the larger buffer B (see C29Buffers).
+// saves. Its holes need the larger buffer B (see C29Buffers), and its slots one word per bucket
+// beside the degree counters (see trim.inc): 48 KiB at 12 bits.
 const bool round1_parking =
     cuda_gpu && seed_parking && trim_bucket_bits == 12 && duck_edges_b >= DUCK_SIZE_B_PAIRED * 1024 &&
     device.get_info<sycl::info::device::local_mem_size>() >=
-        (2u * trim_bucket_count + (1u << (EDGE_BITS - initial_bucket_bits - 4))) * sizeof(uint32_t);
+        (trim_bucket_count + (1u << (EDGE_BITS - initial_bucket_bits - 4))) * sizeof(uint32_t);
+if (profile.enabled)
+  std::printf("[c29-profile] local_mem=%llu duck_b=%u seed_parking=%d round1_parking=%d\n",
+              static_cast<unsigned long long>(device.get_info<sycl::info::device::local_mem_size>()),
+              duck_edges_b / 1024, seed_parking, round1_parking);
 
+#ifdef MOM_C29_CUDA_PAIRS
+// On SM 6.x (smaller L2/TLB), bucket-major 4096-way paired appends thrash address translation and
+// DRAM rows; interleaving 64-slot tiles cuts seed+round1+round2 time by 47 ms on GTX 1080 Ti.
+const unsigned cc = cuda_gpu ? mom::nvidia::compute_capability(device) : 0u;
+const bool tiled_pairs = mom_env_flag("MOM_C29_TILED_PAIRS").value_or(cc >= 60u && cc < 70u) && cuda_gpu &&
+                         seed_parking && round1_parking && (initial_bucket_edges & 1u) == 0u &&
+                         (trim_bucket_edges & 1u) == 0u;
+if (profile.enabled) std::printf("[c29-profile] tiled_pairs=%d\n", tiled_pairs);
+
+const auto seed_kernel = [&]<bool Tiled>(sycl::handler& handler) {
+#else
 const sycl::event seed_event = compute_queue.submit([&](sycl::handler& handler) {
+#endif
   sycl::accessor acc_buffer_a1{buffer_a1_u2, handler, sycl::write_only, sycl::no_init};
   sycl::accessor acc_buffer_a2{buffer_a2_u2, handler, sycl::write_only, sycl::no_init};
   sycl::accessor acc_index_2{buffer_i2, handler, sycl::read_write};
@@ -122,10 +151,19 @@ const sycl::event seed_event = compute_queue.submit([&](sycl::handler& handler) 
                                 const uint32_t v1) {
       const uint32_t bucket_index = c29_global_atomic(acc_index_2, bucket_id * bucket_count_stride).fetch_add(2);
       if (bucket_index + 1 < initial_bucket_edges) {
+#ifdef MOM_C29_CUDA_PAIRS
+        const bool first = bucket_id < initial_a1_buckets;
+        const uint32_t bucket = first ? bucket_id : bucket_id - initial_a1_buckets;
+        const uint32_t buckets = first ? initial_a1_buckets : initial_bucket_count - initial_a1_buckets;
+        const uint32_t index = Tiled ? c29_pair_slot(bucket, bucket_index, buckets, initial_bucket_edges)
+                                     : bucket * initial_bucket_edges + bucket_index;
+        sycl::uint2* const slot = first ? &acc_buffer_a1[index] : &acc_buffer_a2[index];
+#else
         const uint32_t a2_bucket = bucket_id - initial_a1_buckets;
         sycl::uint2* const slot = bucket_id < initial_a1_buckets
                                       ? &acc_buffer_a1[bucket_id * initial_bucket_edges + bucket_index]
                                       : &acc_buffer_a2[a2_bucket * initial_bucket_edges + bucket_index];
+#endif
         *reinterpret_cast<sycl::uint4*>(slot) = sycl::uint4(u0, v0, u1, v1);
       }
     };
@@ -157,6 +195,20 @@ const sycl::event seed_event = compute_queue.submit([&](sycl::handler& handler) 
         return;
       }
       const uint32_t bucket_index = c29_global_atomic(acc_index_2, bucket_id * bucket_count_stride).fetch_add(1);
+#ifdef MOM_C29_INTEL
+      if (seed_tile_shift) {
+        if (bucket_index < initial_bucket_edges) {
+          if (bucket_id < initial_a1_buckets)
+            acc_buffer_a1[c29_tile_slot(bucket_id, bucket_index, initial_a1_buckets, seed_tile_shift)] =
+                sycl::uint2(edge_u, edge_v);
+          else
+            acc_buffer_a2[c29_tile_slot(bucket_id - initial_a1_buckets, bucket_index,
+                                        initial_bucket_count - initial_a1_buckets, seed_tile_shift)] =
+                sycl::uint2(edge_u, edge_v);
+        }
+        return;
+      }
+#endif
       if (bucket_index < initial_bucket_edges) {
         if (bucket_id < initial_a1_buckets)
           acc_buffer_a1[bucket_id * initial_bucket_edges + bucket_index] = sycl::uint2(edge_u, edge_v);
@@ -220,5 +272,13 @@ const sycl::event seed_event = compute_queue.submit([&](sycl::handler& handler) 
       }
     }
   });
+#ifdef MOM_C29_CUDA_PAIRS
+};
+const sycl::event seed_event = compute_queue.submit([&](sycl::handler& handler) {
+  if (tiled_pairs) seed_kernel.operator()<true>(handler);
+  else seed_kernel.operator()<false>(handler);
+#endif
 });
 profile.add_event("seed2a", seed_event);
+c29_profile_fill("seed", profile, compute_queue, buffer_i2, initial_bucket_count, bucket_count_stride,
+                      initial_bucket_edges);

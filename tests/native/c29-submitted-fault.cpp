@@ -184,7 +184,7 @@ struct C29Profile {
   void mark(const char*) {}
   void add_event(const char*, sycl::event) {}
   void print_events() {}
-  void finish(uint32_t) {}
+  void finish(const std::vector<sycl::uint2>&) {}
 };
 // Graph g's trimmed edges are one cycle on vertex ids g * 1000 + i, so a read of another graph's edges is visible.
 static void write_ring(sycl::uint2* out, const uint32_t graph) {

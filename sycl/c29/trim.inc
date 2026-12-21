@@ -18,17 +18,24 @@ auto read_2bit_counter = [](const uint32_t bucket_id, const sycl::local_accessor
 
 // FluffyRound1: First trimming round using 2-bit counters to remove low-degree edges
 const uint32_t initial_trim_threads = intel_gpu ? 1024u : COMPUTE_THREADS;
+#ifdef MOM_C29_CUDA_PAIRS
+const auto round1_kernel = [&]<bool Tiled>(sycl::handler& handler) {
+#else
 const sycl::event round1_event = compute_queue.submit([&](sycl::handler& handler) {
+#endif
   sycl::accessor acc_a1{buffer_a1_u2, handler, sycl::read_only}, acc_a2{buffer_a2_u2, handler, sycl::read_only};
   sycl::accessor acc_b{buffer_b_u2, handler, sycl::write_only, sycl::no_init};
   sycl::accessor acc_i2{buffer_i2, handler, sycl::read_write}, acc_i1{buffer_i1, handler, sycl::read_write};
   const uint32_t initial_counter_words = 1u << (EDGE_BITS - initial_bucket_bits - 4);
-  sycl::local_accessor<uint32_t, 1> edge_counters{sycl::range<1>(initial_counter_words), handler};
   // Survivors are paired by destination bucket exactly as in seeding (see seed.inc). Only this
   // round: both edges of a pair share their source and destination buckets, so from the next round
   // on adjacent lanes would contend for one slot and half the survivors would leave unpaired.
-  const uint32_t round1_parking_words = 2u * trim_bucket_count;
-  sycl::local_accessor<uint32_t, 1> parking{sycl::range<1>(round1_parking ? round1_parking_words : 2u), handler};
+  // Once counted, only the upper half of the 2-bit counters (degree >= 2) is read: the parking tags
+  // take over the lower half (trim_bucket_count <= initial_counter_words / 2 at 12 bits) and only
+  // the data words extend the array, to 48 KiB. That is the most AdaptiveCpp's CUDA backend reports
+  // (sharedMemPerBlock) on SM 6.x and 7.0.
+  sycl::local_accessor<uint32_t, 1> edge_counters{
+      sycl::range<1>(initial_counter_words + (round1_parking ? trim_bucket_count : 0u)), handler};
   handler.parallel_for(sycl::nd_range<1>(sycl::range<1>(initial_bucket_count * initial_trim_threads),
                                          sycl::range<1>(initial_trim_threads)),
                        [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
@@ -37,20 +44,37 @@ const sycl::event round1_event = compute_queue.submit([&](sycl::handler& handler
     const bool is_source_1 = work_group_id < initial_a1_buckets;
     auto* const source_buffer = is_source_1 ? &acc_a1 : &acc_a2;
     const uint32_t read_group = is_source_1 ? work_group_id : work_group_id - initial_a1_buckets;
+#if defined(MOM_C29_INTEL) || defined(MOM_C29_CUDA_PAIRS)
+    // A tiled seed arena is read through the bucket's slots (see seed.inc).
+    const uint32_t source_buckets = is_source_1 ? initial_a1_buckets : initial_bucket_count - initial_a1_buckets;
+    const auto source_slot = [=](const uint32_t index) {
+#ifdef MOM_C29_CUDA_PAIRS
+      return Tiled ? c29_pair_slot(read_group, index, source_buckets, initial_bucket_edges)
+                   : initial_bucket_edges * read_group + index;
+#else
+      return seed_tile_shift ? c29_tile_slot(read_group, index, source_buckets, seed_tile_shift)
+                             : initial_bucket_edges * read_group + index;
+#endif
+    };
+#endif
 
     for (uint32_t counter_index = local_id; counter_index < initial_counter_words;
          counter_index += initial_trim_threads)
       edge_counters[counter_index] = 0;
-    if (round1_parking) {
-      for (uint32_t word = local_id; word < round1_parking_words; word += initial_trim_threads) parking[word] = 0;
-    }
     // Store two swapped edges of destination bucket `bucket_id` (the second may be the zero edge).
     const auto store_pair = [&](const uint32_t bucket_id, const uint32_t v0, const uint32_t u0, const uint32_t v1,
                                 const uint32_t u1) {
       const uint32_t bucket_index = c29_global_atomic(acc_i1, bucket_id * bucket_count_stride).fetch_add(2);
+#ifdef MOM_C29_CUDA_PAIRS
+      if (bucket_index + 1 >= trim_bucket_edges) return;
+      const uint32_t index = Tiled ? c29_pair_slot(bucket_id, bucket_index, trim_bucket_count, trim_bucket_edges)
+                                   : bucket_id * trim_bucket_edges + bucket_index;
+      *reinterpret_cast<sycl::uint4*>(&acc_b[index]) = sycl::uint4(v0, u0, v1, u1);
+#else
       if (bucket_index + 1 < trim_bucket_edges)
         *reinterpret_cast<sycl::uint4*>(&acc_b[bucket_id * trim_bucket_edges + bucket_index]) =
             sycl::uint4(v0, u0, v1, u1);
+#endif
     };
 
     item.barrier(sycl::access::fence_space::local_space);
@@ -62,7 +86,11 @@ const sycl::event round1_event = compute_queue.submit([&](sycl::handler& handler
     for (uint32_t loop_index = 0; loop_index < processing_loops; loop_index++) {
       const uint32_t edge_local_index = loop_index * initial_trim_threads + local_id;
       if (edge_local_index < edges_in_bucket) {
+#if defined(MOM_C29_INTEL) || defined(MOM_C29_CUDA_PAIRS)
+        const sycl::uint2 current_edge = (*source_buffer)[source_slot(edge_local_index)];
+#else
         const sycl::uint2 current_edge = (*source_buffer)[initial_bucket_edges * read_group + edge_local_index];
+#endif
         if (current_edge.x() || current_edge.y())
           increment_2bit_counter((current_edge.x() & EDGE_MASK) >> initial_bucket_bits, edge_counters,
                                  initial_counter_words / 2);
@@ -71,115 +99,91 @@ const sycl::event round1_event = compute_queue.submit([&](sycl::handler& handler
 
     item.barrier(sycl::access::fence_space::local_space);
 
+    // Parking slot of destination bucket b: tag edge_counters[b], data edge_counters[initial_counter_words + b].
+    if (round1_parking) {
+      for (uint32_t bucket_id = local_id; bucket_id < trim_bucket_count; bucket_id += initial_trim_threads)
+        edge_counters[bucket_id] = 0;
+      item.barrier(sycl::access::fence_space::local_space);
+    }
+
     // Second pass: write edges that appear multiple times (degree >= 2)
     for (uint32_t loop_index = 0; loop_index < processing_loops; loop_index++) {
       const uint32_t edge_local_index = loop_index * initial_trim_threads + local_id;
+      bool keep = false;
+      sycl::uint2 current_edge{0, 0};
       if (edge_local_index < edges_in_bucket) {
-        const sycl::uint2 current_edge = (*source_buffer)[initial_bucket_edges * read_group + edge_local_index];
-        if ((current_edge.x() || current_edge.y()) &&
-            read_2bit_counter((current_edge.x() & EDGE_MASK) >> initial_bucket_bits, edge_counters,
-                              initial_counter_words / 2)) {
-          const uint32_t bucket_id = current_edge.y() & trim_bucket_mask;
-          if (round1_parking) {
-            auto slot = local_atomic_ref(parking[2 * bucket_id]);
-            const uint32_t tag = slot.exchange(0xffffffffu, sycl::memory_order::acquire);
-            if (tag == 0) { // empty: park this edge (tag = u + 1, data = v)
-              parking[2 * bucket_id + 1] = current_edge.y();
-              slot.exchange(current_edge.x() + 1, sycl::memory_order::release);
-            } else if (tag == 0xffffffffu) { // held by another thread: do not wait
-              store_pair(bucket_id, current_edge.y(), current_edge.x(), 0, 0);
-            } else {
-              const uint32_t parked_v = parking[2 * bucket_id + 1];
-              slot.exchange(0, sycl::memory_order::release);
-              store_pair(bucket_id, current_edge.y(), current_edge.x(), parked_v, tag - 1);
-            }
-            continue;
+#if defined(MOM_C29_INTEL) || defined(MOM_C29_CUDA_PAIRS)
+        current_edge = (*source_buffer)[source_slot(edge_local_index)];
+#else
+        current_edge = (*source_buffer)[initial_bucket_edges * read_group + edge_local_index];
+#endif
+        keep = (current_edge.x() || current_edge.y()) &&
+               read_2bit_counter((current_edge.x() & EDGE_MASK) >> initial_bucket_bits, edge_counters,
+                                 initial_counter_words / 2);
+      }
+      const uint32_t bucket_id = current_edge.y() & trim_bucket_mask;
+      if (round1_parking) {
+        uint32_t tag = 0, parked_v = 0;
+        if (keep) {
+          auto slot = local_atomic_ref(edge_counters[bucket_id]);
+          tag = slot.exchange(0xffffffffu, sycl::memory_order::acquire);
+          if (tag == 0) { // empty: park this edge (tag = u + 1, data = v)
+            edge_counters[initial_counter_words + bucket_id] = current_edge.y();
+            slot.exchange(current_edge.x() + 1, sycl::memory_order::release);
+          } else if (tag != 0xffffffffu) { // take the parked edge
+            parked_v = edge_counters[initial_counter_words + bucket_id];
+            slot.exchange(0, sycl::memory_order::release);
           }
-          const uint32_t bucket_index =
-              sycl::min(c29_global_atomic(acc_i1, bucket_id * bucket_count_stride).fetch_add(1), trim_bucket_edges - 1);
-          acc_b[bucket_id * trim_bucket_edges + bucket_index] =
-              sycl::uint2(current_edge.y(), current_edge.x()); // Swap edge direction
         }
+        // Every lane of the sub-group releases its slot before any of them appends to buffer B. A lane that finds
+        // its slot held does not wait but pads its edge with the zero edge, so a slot still held during another
+        // lane's append costs B space: with the release in a branch beside the append, a Tesla V100 (SM 7.0) ran
+        // the appends first, left 8.3% more slots than edges and overflowed B. With the barrier it leaves 4.9%
+        // (RTX 5060 Ti: 3.4%). Every lane runs the same loop count, so all of them reach it.
+        sycl::group_barrier(item.get_sub_group());
+        if (keep && tag != 0)
+          store_pair(bucket_id, current_edge.y(), current_edge.x(), parked_v,
+                     tag == 0xffffffffu ? 0u : tag - 1);
+      } else if (keep) {
+        const uint32_t bucket_index =
+            sycl::min(c29_global_atomic(acc_i1, bucket_id * bucket_count_stride).fetch_add(1), trim_bucket_edges - 1);
+        acc_b[bucket_id * trim_bucket_edges + bucket_index] =
+            sycl::uint2(current_edge.y(), current_edge.x()); // Swap edge direction
       }
     }
 
     if (round1_parking) {
       item.barrier(sycl::access::fence_space::local_space);
       for (uint32_t bucket_id = local_id; bucket_id < trim_bucket_count; bucket_id += initial_trim_threads) {
-        const uint32_t tag = parking[2 * bucket_id];
-        if (tag != 0) store_pair(bucket_id, parking[2 * bucket_id + 1], tag - 1, 0, 0);
+        const uint32_t tag = edge_counters[bucket_id];
+        if (tag != 0) store_pair(bucket_id, edge_counters[initial_counter_words + bucket_id], tag - 1, 0, 0);
       }
     }
 
     if (local_id == 0) acc_i2[work_group_id * bucket_count_stride] = 0;
   });
+#ifdef MOM_C29_CUDA_PAIRS
+};
+const sycl::event round1_event = compute_queue.submit([&](sycl::handler& handler) {
+  if (tiled_pairs) round1_kernel.operator()<true>(handler);
+  else round1_kernel.operator()<false>(handler);
+#endif
 });
 
 profile.add_event("round1", round1_event);
 profile.mark("round1 submitted");
-
-// FluffyRoundNO1: First subsequent trimming round
-const sycl::event round_no1_event = compute_queue.submit([&](sycl::handler& handler) {
-  sycl::accessor acc_b{buffer_b_u2, handler, sycl::read_only};
-  sycl::accessor acc_a1{buffer_a1_u2, handler, sycl::write_only, sycl::no_init};
-  sycl::accessor acc_i1{buffer_i1, handler, sycl::read_write}, acc_i2{buffer_i2, handler, sycl::read_write};
-  sycl::local_accessor<uint32_t, 1> edge_counters{sycl::range<1>(trim_counter_words), handler};
-  handler.parallel_for(
-      sycl::nd_range<1>(sycl::range<1>(trim_bucket_count * round_no1_threads), sycl::range<1>(round_no1_threads)),
-      [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-    const uint32_t local_id = item.get_local_id(0);
-    const uint32_t work_group_id = item.get_group(0);
-
-    for (uint32_t counter_index = local_id; counter_index < trim_counter_words; counter_index += round_no1_threads)
-      edge_counters[counter_index] = 0;
-
-    item.barrier(sycl::access::fence_space::local_space);
-
-    const uint32_t edges_in_bucket = sycl::min(acc_i1[work_group_id * bucket_count_stride], trim_bucket_edges);
-    const uint32_t processing_loops = (edges_in_bucket + round_no1_threads - 1) / round_no1_threads;
-
-    // First pass: count edge occurrences
-    for (uint32_t loop_index = 0; loop_index < processing_loops; loop_index++) {
-      const uint32_t edge_local_index = loop_index * round_no1_threads + local_id;
-      if (edge_local_index < edges_in_bucket) {
-        const sycl::uint2 current_edge = acc_b[(trim_bucket_edges * work_group_id) + edge_local_index];
-        if (current_edge.x() || current_edge.y())
-          increment_2bit_counter((current_edge.x() & EDGE_MASK) >> trim_bucket_bits, edge_counters,
-                                 trim_counter_words / 2);
-      }
-    }
-
-    item.barrier(sycl::access::fence_space::local_space);
-
-    // Second pass: write filtered edges
-    for (uint32_t loop_index = 0; loop_index < processing_loops; loop_index++) {
-      const uint32_t edge_local_index = loop_index * round_no1_threads + local_id;
-      if (edge_local_index < edges_in_bucket) {
-        const sycl::uint2 current_edge = acc_b[(trim_bucket_edges * work_group_id) + edge_local_index];
-        if ((current_edge.x() || current_edge.y()) &&
-            read_2bit_counter((current_edge.x() & EDGE_MASK) >> trim_bucket_bits, edge_counters,
-                              trim_counter_words / 2)) {
-          const uint32_t bucket_id = current_edge.y() & trim_bucket_mask;
-          const uint32_t bucket_index =
-              sycl::min(c29_global_atomic(acc_i2, bucket_id * bucket_count_stride).fetch_add(1), trim_bucket_edges - 1);
-          acc_a1[bucket_id * trim_bucket_edges + bucket_index] = sycl::uint2(current_edge.y(), current_edge.x());
-        }
-      }
-    }
-
-    if (local_id == 0) acc_i1[work_group_id * bucket_count_stride] = 0;
-  });
-});
-
-profile.add_event("round_no1", round_no1_event);
-profile.mark("round_no1 submitted");
+c29_profile_fill("round1", profile, compute_queue, buffer_i1, trim_bucket_count, bucket_count_stride, trim_bucket_edges);
 
 // FluffyRoundNON: Subsequent trimming rounds. A nonzero fold_multiplier counts degrees in a table an eighth of the
 // size, indexed by a multiplicative hash of the node. Clearing the table is the fixed cost of a round, and all but the
 // first rounds are nearly empty. Nodes that share a slot keep each other's edges for that round, so folding only trims
 // less, never wrongly; the multiplier must be odd and differ from round to round, or two colliding leaves would keep
 // each other alive for ever and trimming would stall.
+#ifdef MOM_C29_CUDA_PAIRS
+auto trim_round = [&]<bool Tiled = false>(sycl::queue& queue, sycl::buffer<sycl::uint2, 1>& source_buffer,
+#else
 auto trim_round = [&](sycl::queue& queue, sycl::buffer<sycl::uint2, 1>& source_buffer,
+#endif
                       sycl::buffer<sycl::uint2, 1>& dest_buffer, sycl::buffer<uint32_t, 1>& source_indexes,
                       sycl::buffer<uint32_t, 1>& dest_indexes, const uint32_t threads, const uint32_t fold_multiplier) {
   const uint32_t counter_words = fold_multiplier ? trim_counter_words >> 3 : trim_counter_words;
@@ -194,6 +198,13 @@ auto trim_round = [&](sycl::queue& queue, sycl::buffer<sycl::uint2, 1>& source_b
                          [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
       const uint32_t local_id = item.get_local_id(0);
       const uint32_t work_group_id = item.get_group(0);
+#ifdef MOM_C29_CUDA_PAIRS
+      // Only round 2 consumes the tiled B. It and all later rounds write the original pitch.
+      const auto source_slot = [=](const uint32_t index) {
+        return Tiled ? c29_pair_slot(work_group_id, index, trim_bucket_count, trim_bucket_edges)
+                     : trim_bucket_edges * work_group_id + index;
+      };
+#endif
       // Counter slot of an edge's node within this bucket.
       const auto counter_slot = [=](const uint32_t node_id) {
         const uint32_t node = (node_id & EDGE_MASK) >> trim_bucket_bits;
@@ -205,14 +216,19 @@ auto trim_round = [&](sycl::queue& queue, sycl::buffer<sycl::uint2, 1>& source_b
 
       item.barrier(sycl::access::fence_space::local_space);
 
-      const uint32_t edges_in_bucket = sycl::min(acc_source_indexes[work_group_id * bucket_count_stride], trim_bucket_edges);
+      const uint32_t edges_in_bucket =
+          sycl::min(acc_source_indexes[work_group_id * bucket_count_stride], trim_bucket_edges);
       const uint32_t processing_loops = (edges_in_bucket + threads - 1) / threads;
 
       // First pass: count edge occurrences
       for (uint32_t loop_index = 0; loop_index < processing_loops; loop_index++) {
         const uint32_t edge_local_index = loop_index * threads + local_id;
         if (edge_local_index < edges_in_bucket) {
+#ifdef MOM_C29_CUDA_PAIRS
+          const sycl::uint2 current_edge = acc_source[source_slot(edge_local_index)];
+#else
           const sycl::uint2 current_edge = acc_source[trim_bucket_edges * work_group_id + edge_local_index];
+#endif
           if (current_edge.x() || current_edge.y())
             increment_2bit_counter(counter_slot(current_edge.x()), edge_counters, counter_words / 2);
         }
@@ -224,12 +240,17 @@ auto trim_round = [&](sycl::queue& queue, sycl::buffer<sycl::uint2, 1>& source_b
       for (uint32_t loop_index = 0; loop_index < processing_loops; loop_index++) {
         const uint32_t edge_local_index = loop_index * threads + local_id;
         if (edge_local_index < edges_in_bucket) {
+#ifdef MOM_C29_CUDA_PAIRS
+          const sycl::uint2 current_edge = acc_source[source_slot(edge_local_index)];
+#else
           const sycl::uint2 current_edge = acc_source[trim_bucket_edges * work_group_id + edge_local_index];
+#endif
           if ((current_edge.x() || current_edge.y()) &&
               read_2bit_counter(counter_slot(current_edge.x()), edge_counters, counter_words / 2)) {
             const uint32_t bucket_id = current_edge.y() & trim_bucket_mask;
             const uint32_t bucket_index =
-                sycl::min(c29_global_atomic(acc_dest_indexes, bucket_id * bucket_count_stride).fetch_add(1), trim_bucket_edges - 1);
+                sycl::min(c29_global_atomic(acc_dest_indexes, bucket_id * bucket_count_stride).fetch_add(1),
+                          trim_bucket_edges - 1);
             acc_dest[bucket_id * trim_bucket_edges + bucket_index] = sycl::uint2(current_edge.y(), current_edge.x());
           }
         }
@@ -239,6 +260,17 @@ auto trim_round = [&](sycl::queue& queue, sycl::buffer<sycl::uint2, 1>& source_b
     });
   });
 };
+
+// FluffyRoundNO1: First subsequent trimming round
+const sycl::event round_no1_event =
+#ifdef MOM_C29_CUDA_PAIRS
+    tiled_pairs ? trim_round.operator()<true>(compute_queue, buffer_b_u2, buffer_a1_u2, buffer_i1, buffer_i2,
+                                              round_no1_threads, 0) :
+#endif
+    trim_round(compute_queue, buffer_b_u2, buffer_a1_u2, buffer_i1, buffer_i2, round_no1_threads, 0);
+
+profile.add_event("round_no1", round_no1_event);
+profile.mark("round_no1 submitted");
 
 // Main trimming loop: iteratively reduce edge count by removing low-degree edges
 profile.add_event("trim_a_to_b_initial",

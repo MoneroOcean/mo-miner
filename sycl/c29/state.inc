@@ -74,6 +74,37 @@ uint32_t c29_seed_blocks_per_item() {
   return v;
 }
 
+#ifdef MOM_C29_INTEL
+// Tile shift of the seed arenas (see seed.inc): Linux Alchemist's default, or the diagnostic MOM_C29_SEED_TILE (0:
+// bucket-major; larger tiles than 2^10 slots would leave a bucket fewer slots than it fills).
+static uint32_t c29_seed_tile_shift(const sycl::device& device) {
+  static const uint32_t requested = []() {
+    uint32_t r = UINT32_MAX;
+    mom_parse_env_u32("MOM_C29_SEED_TILE", r);
+    return r;
+  }();
+  return requested <= 10u ? requested : mom_is_linux_alchemist(device) ? 9u : 0u;
+}
+
+// Arena slot of a seed bucket's `index`-th edge where the arena's `buckets` buckets interleave in tiles of
+// 2^tile_shift slots: each bucket's next tile follows every bucket's current one.
+inline uint32_t c29_tile_slot(const uint32_t bucket, const uint32_t index, const uint32_t buckets,
+                              const uint32_t tile_shift) {
+  return (((index >> tile_shift) * buckets + bucket) << tile_shift) | (index & ((1u << tile_shift) - 1u));
+}
+#endif
+
+#ifdef MOM_C29_CUDA_PAIRS
+// Interleave full 64-slot tiles within one arena. Its last row packs the even-sized remainders
+// bucket-major, so no aligned pair straddles a tile and no capacity is lost to padding.
+inline uint32_t c29_pair_slot(const uint32_t bucket, const uint32_t index, const uint32_t buckets,
+                              const uint32_t pitch) {
+  const uint32_t full = pitch & ~63u;
+  if (index >= full) return full * buckets + bucket * (pitch - full) + (index - full);
+  return (index & ~63u) * buckets + bucket * 64u + (index & 63u);
+}
+#endif
+
 // Trim-pair count for the device: Intel uses the shallower 42-pair depth. Battlemage trims 12 pairs while the host keeps
 // up with the cycle searches, 20 while one earlier search is behind and 42 while two or more are (see c29.cpp notes).
 static uint32_t c29_trim_rounds(const sycl::device& device, const size_t searches_behind) {
@@ -152,12 +183,20 @@ struct C29Profile {
     std::printf("[c29-profile] device total                    %.3f ms\n", total_ms);
   }
 
-  // Report end-to-end host time and the bounded host handoff size.
-  void finish(const uint32_t trimmed_edges) {
+  // Report end-to-end host time, the bounded host handoff size and an order-independent digest of its edges, by which
+  // two layouts or builds compare graph by graph (the same nonce leaves the same survivors).
+  void finish(const std::vector<sycl::uint2>& trimmed_edges) {
     if (!enabled) return;
 
+    // Order-independent digest of the trimmed edges: equal survivor multisets print equal values.
+    uint64_t survivors = 0;
+    for (const sycl::uint2& edge : trimmed_edges) {
+      const uint64_t mixed = (static_cast<uint64_t>(edge.y()) << 32 | edge.x()) * 0x9e3779b97f4a7c15ull;
+      survivors += mixed ^ (mixed >> 29);
+    }
     const uint64_t now_us = mom_now_us();
-    std::printf("[c29-profile] graph end trimmed=%u host_total=%.3f ms\n", trimmed_edges, (now_us - start_us) / 1000.0);
+    std::printf("[c29-profile] graph end trimmed=%zu survivors=%016llx host_total=%.3f ms\n", trimmed_edges.size(),
+                static_cast<unsigned long long>(survivors), (now_us - start_us) / 1000.0);
   }
 };
 
@@ -336,6 +375,26 @@ static void c29_read_buffer(sycl::queue& queue, sycl::buffer<T, 1>& buffer, T* c
     handler.copy(accessor, dest);
   });
   sycl_wait_and_throw(event, device);
+}
+
+// Device-profile diagnostic: the fullest bucket of a stage, the edges that found no slot and the slots taken (edges and
+// the paired stores' holes). It waits for the stage.
+static void c29_profile_fill(const char* stage, const C29Profile& profile, sycl::queue& queue,
+                             sycl::buffer<uint32_t, 1>& counters, const uint32_t buckets, const uint32_t stride,
+                             const uint32_t capacity) {
+  if (!profile.enabled || c29_profile_mode() != C29ProfileMode::device) return;
+  std::vector<uint32_t> fill(static_cast<size_t>(buckets) * stride);
+  c29_read_buffer(queue, counters, fill.data(), fill.size());
+  uint32_t fullest = 0, overfull = 0;
+  uint64_t lost = 0, slots = 0;
+  for (size_t bucket = 0; bucket < buckets; bucket++) {
+    const uint32_t edges = fill[bucket * stride];
+    fullest = std::max(fullest, edges);
+    slots += edges;
+    if (edges > capacity) overfull++, lost += edges - capacity;
+  }
+  std::printf("[c29-profile] %s buckets fullest=%u capacity=%u overfull=%u lost=%llu slots=%llu\n", stage, fullest,
+              capacity, overfull, static_cast<unsigned long long>(lost), static_cast<unsigned long long>(slots));
 }
 
 // Publish the active job and discard stale queued proofs while holding the result mutex.

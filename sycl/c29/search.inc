@@ -45,7 +45,7 @@ static void finish_c29_graph(C29PendingGraph& graph, const C29HostOutput& host_o
   if (host_output.edges) std::copy_n(host_output.edges.get(), trimmed_edge_count, trimmed_edges.data());
   else c29_read_buffer(compute_queue, c29_buffers.buffer_trimmed_edges_u2, trimmed_edges.data(), trimmed_edge_count);
   profile.mark("read trimmed edges");
-  profile.finish(trimmed_edge_count);
+  profile.finish(trimmed_edges);
   const uint64_t seed_k0 = graph.seed[0], seed_k1 = graph.seed[1], seed_k2 = graph.seed[2], seed_k3 = graph.seed[3];
   const unsigned job_ref = graph.job_ref;
   const uint64_t nonce = graph.nonce;

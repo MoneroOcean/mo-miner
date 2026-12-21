@@ -14,7 +14,7 @@
 //   does not keep up (a CPU miner on the same cores, a slow CPU), Battlemage trims 42 pairs until it has caught up:
 //   with RandomX on the same cores about half the graphs go that way, and the host does about as much per graph as
 //   at 20 pairs.
-// - BZMiner 100.45 provides a controlled B580 reference: 2.62 g/s on Linux and 2.55 g/s on
+// - A reference miner provides a controlled B580 reference: 2.62 g/s on Linux and 2.55 g/s on
 //   Windows (final five warmed samples, offline benchmark). Its Intel path explicitly rejects
 //   A770, whose comparison still uses the 7.40 g/s NVIDIA peer, not a proven hardware ceiling.
 // - NVIDIA and AMD seeding is bound by the number of scattered global stores, each costing the same
@@ -53,6 +53,10 @@
 #endif
 #include "crypto/randomx/blake2/blake2.h"
 #include "cycle.h"
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) && !defined(MOM_SYCL_HAS_HIP)
+#include "../nvidia-features.h"
+#define MOM_C29_CUDA_PAIRS 1
+#endif
 
 #include "state.inc"
 
@@ -139,15 +143,17 @@ int c29(const unsigned job_ref, const unsigned c29_proof_size, const uint8_t* co
       // the proof edges' low u bits in local memory flags the blocks that may hold a proof edge (about one in a
       // hundred by chance), and only those are walked again for the exact compare. Arc B580: 50.4 -> 29.3 ms per
       // recovery, +0.5% at 12 trim pairs.
-      using RecoveryLocalAtomic = sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::work_group,
-                                                   sycl::access::address_space::local_space>;
+      using RecoveryLocalAtomic =
+          sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::work_group,
+                           sycl::access::address_space::local_space>;
       const sycl::event recovery_event = compute_queue.submit([&](sycl::handler& handler) {
         sycl::accessor acc_edges{buffer_edges, handler, sycl::read_only};
         sycl::accessor acc_nonces{buffer_nonces, handler, sycl::read_write};
         sycl::local_accessor<uint32_t, 1> local_nonces{sycl::range<1>{c29_proof_size}, handler};
 #ifdef MOM_C29_INTEL
         if (mom_is_bmg_g21(state.device)) {
-          constexpr uint32_t filter_bits = 18, filter_mask = (1u << filter_bits) - 1u, filter_words = 1u << (filter_bits - 5);
+          constexpr uint32_t filter_bits = 18, filter_mask = (1u << filter_bits) - 1u,
+                             filter_words = 1u << (filter_bits - 5);
           sycl::local_accessor<uint32_t, 1> filter{sycl::range<1>{filter_words}, handler};
           handler.parallel_for(sycl::nd_range<1>(sycl::range<1>(2048 * 256), sycl::range<1>(256)),
                                [=](sycl::nd_item<1> item) MOM_REQD_SG_16 MOM_SYCL_KERNEL_ARGS_RESTRICT {
@@ -290,10 +296,10 @@ int c29(const unsigned job_ref, const unsigned c29_proof_size, const uint8_t* co
         return search.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
       });
       const size_t searches_behind = running > 1 ? running - 1 : 0;
-      C29PendingGraph graph = submit_c29_graph(k[0], k[1], k[2], k[3], job_ref, *pnonce, c29_proof_size, compute_queue,
-                                               state.buffers, state.outputs[slot], slot,
-                                               state.publish_queue ? &*state.publish_queue : nullptr,
-                                               c29_trim_rounds(state.device, searches_behind), result_state);
+      C29PendingGraph graph =
+          submit_c29_graph(k[0], k[1], k[2], k[3], job_ref, *pnonce, c29_proof_size, compute_queue, state.buffers,
+                           state.outputs[slot], slot, state.publish_queue ? &*state.publish_queue : nullptr,
+                           c29_trim_rounds(state.device, searches_behind), result_state);
       state.next_slot ^= 1u;
       finish_pending();
       state.pending.emplace(std::move(graph));
@@ -318,34 +324,20 @@ namespace {
 int c29_portable_test(const uint8_t* const input, const unsigned input_size, uint8_t* const output,
                       const std::string& dev_str) {
   // CPU-compatible bounded guard; full C29 vectors retain end-to-end solver coverage on discrete GPUs.
-  sycl::queue queue(get_dev(dev_str), sycl::property::queue::in_order{});
-  const sycl::device device = queue.get_device();
   union {
     uint8_t blake_output[32];
     uint64_t k[4];
   };
   rx_blake2b(blake_output, 32, input, input_size);
   const DeviceSipHash seed{k[0], k[1], k[2], k[3]};
-
-  const UsmPtr<sycl::uint2> owner = mom_usm_alloc<sycl::uint2>(queue, 4, true, "c29 edge test allocation failed");
-  sycl::uint2* const endpoints = owner;
-  const sycl::event event = queue.submit([&](sycl::handler& handler) {
-    handler.parallel_for(sycl::range<1>{4}, [=](sycl::id<1> item) {
-      const uint32_t edge = item[0] == 3 ? 63u : item[0] == 2 ? 62u : item[0];
-      uint64_t hash_block[EDGE_BLOCK_SIZE];
-      siphash_fill_block(seed, 0, hash_block);
-      const uint64_t hash_last = hash_block[EDGE_BLOCK_MASK];
-      const uint64_t hash_lookup = edge == EDGE_BLOCK_MASK ? hash_last : hash_block[edge] ^ hash_last;
-      endpoints[item] = sycl::uint2{static_cast<uint32_t>(hash_lookup & EDGE_MASK),
-                                    static_cast<uint32_t>((hash_lookup >> 32) & EDGE_MASK)};
-    });
+  return mom_cuckaroo_edge_test(dev_str, output, "c29 edge test allocation failed", [=](const uint32_t edge) {
+    uint64_t hash_block[EDGE_BLOCK_SIZE];
+    siphash_fill_block(seed, 0, hash_block);
+    const uint64_t hash_last = hash_block[EDGE_BLOCK_MASK];
+    const uint64_t hash_lookup = edge == EDGE_BLOCK_MASK ? hash_last : hash_block[edge] ^ hash_last;
+    return sycl::uint2{static_cast<uint32_t>(hash_lookup & EDGE_MASK),
+                       static_cast<uint32_t>((hash_lookup >> 32) & EDGE_MASK)};
   });
-  sycl_wait_and_throw(event, device);
-  for (unsigned i = 0; i < 4; ++i) {
-    const uint32_t pair[2] = {endpoints[i].x(), endpoints[i].y()};
-    std::memcpy(output + i * sizeof(pair), pair, sizeof(pair));
-  }
-  return 1;
 }
 
 } // namespace
