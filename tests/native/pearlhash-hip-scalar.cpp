@@ -134,9 +134,16 @@ int main() {
       for (int depth = 0; depth < k; ++depth) bp[amd_wmma_offset(column, depth, k)] = bt[size_t(column) * k + depth];
     uint8_t key[32], target[32];
     for (int i = 0; i < 32; ++i) key[i] = static_cast<uint8_t>(i * 29 + 5);
-    std::memset(target, 0xff, sizeof target); // every opening wins: the count is the number of openings
-    target[31] = 0x1f;                        // ... of which this keeps about one in eight
+    std::memset(target, 0xff, sizeof target);
+    // Tag each winner with a different seed to expose duplicate writes that a real attempt's identical seeds hide.
+    PearlHashResult all_wins{};
+    const uint32_t transcript[16]{};
+    for (int slot = 0; slot <= kPearlHashWinners; ++slot)
+      record_tile(slot, 0, transcript, key, target, &all_wins, slot + 1, 0);
+    require(all_wins.found == kPearlHashWinners + 1, "all-win count stopped at the slot limit");
+    require(all_wins.seed == 1, "only winner slot zero may write the shared attempt seed");
 
+    target[31] = 0x1f; // keep about one opening in eight
     PearlHashResult result{};
     // One block per quarter pair of a row group (tail included) and pair of column groups (the last one lone).
     const unsigned blocks = unsigned((m + group_rows - 1) / group_rows) * unsigned((n / group_cols + 1) / 2) * 2;

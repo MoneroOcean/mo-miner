@@ -129,7 +129,7 @@ __device__ __forceinline__ void record_tile(const uint32_t* transcript_words, co
     const int slot = atomicAdd(&result->found, 1);
     if (slot < kPearlHashWinners) {
       PearlHashWinner& winner = result->winners[slot];
-      result->seed = seed;
+      if (slot == 0) result->seed = seed;
       winner.row = row;
       winner.col = col;
 #pragma unroll

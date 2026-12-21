@@ -49,7 +49,7 @@ test.describe("PearlHash claim verification", { concurrency: false }, () => {
       }
     }
     const innerOffset = scalar(extract(kernel, /const unsigned innerOffset = ([^;]+);/u));
-    const aBase = scalar(extract(kernel, /aBand0\[r\] = Ap \+ ([^;]+);/u)).replaceAll("band", "band0");
+    const aBase = scalar(extract(kernel, /aBand0\[r\] = Ap \+ ([^;]*aHalfOffset);/u)).replaceAll("band", "band0");
     const bIndex = extract(kernel, /bBand\[([^\]]+)\] \+ innerOffset\);/u);
     const bBase = scalar(extract(kernel, /bBand\[i\] = Bp \+ ([^;]+);/u)).replace(/\bi\b/gu, `(${bIndex})`);
     assert.match(kernel, /a0\[r\] = esimd_ns::block_load<int8_t, AN>\(aBand0\[r\] \+ innerOffset\);/u);
@@ -64,6 +64,27 @@ test.describe("PearlHash claim verification", { concurrency: false }, () => {
           for (const half of [ 0, 1 ]) {
             assert.equal(loadA(band, k, p, half * 128), (band * (k / 32) + p / 32) * 256 + half * 128);
             assert.equal(loadB(band, 1, half, k, p), ((2 * (band + 1) + half) * k + p) * 8);
+          }
+        }
+      }
+    }
+    // Linux four-row fixed-K tiles: the thread of local parity q loads band b + q whole, so each tile row reads
+    // the same 32 A bytes per K step as from its half-band load above; only the accumulator holding the sum
+    // changes, and the XOR fold of a tile's sums does not depend on that order.
+    assert.match(kernel, /#if defined\(__linux__\)\s+constexpr bool WholeBands = ER == 4 && FixedK > 0;\s+#else\s+constexpr bool WholeBands = false;/u);
+    assert.match(kernel, /simd<int8_t, 2 \* AN> band = esimd_ns::block_load<int8_t, 2 \* AN>\(aBand0\[r\] \+ innerOffset\);/u);
+    assert.match(kernel, /a0\[r\] = band\.template select<AN, 1>\(0\)\.read\(\);/u);
+    assert.match(kernel, /a1\[r\] = band\.template select<AN, 1>\(AN\)\.read\(\);/u);
+    const wholeBase = scalar(extract(kernel, /if constexpr \(WholeBands\) aBand0\[r\] = Ap \+ ([^;]+);/u))
+      .replace("id.get_local_id(0)", "localId");
+    const loadWhole = offset([ "band", "localId", "k", "p" ], `(${wholeBase}) + (${innerOffset})`);
+    for (const k of [ 2048, 4096, 65536 ]) {
+      for (const band of [ 0, 2, 65534 ]) {
+        for (const p of [ 0, k - 32 ]) {
+          for (const localId of [ 0, 1, 30, 31 ]) {
+            for (const half of [ 0, 1 ]) {
+              assert.equal(loadWhole(band, localId, k, p) + half * 128, loadA(band + (localId & 1), k, p, half * 128));
+            }
           }
         }
       }

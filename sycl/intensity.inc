@@ -165,6 +165,22 @@ static bool amd_gfx12_int8_wmma_supported(const sycl::device& dev) {
 #endif
 }
 
+// Same fail-closed probe for the targets whose PearlHash rate gains from the native shapes.
+static bool amd_pearlhash_native_shape(const sycl::device& dev) {
+#if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
+  try {
+    if (!mom_is_hip(dev)) return false;
+    sycl::queue queue(dev);
+    std::string architecture;
+    return mom::hip_queue_architecture(queue, architecture, nullptr) &&
+           mom::amd::prefers_pearlhash_native_shape(architecture);
+  } catch (...) { return false; }
+#else
+  (void)dev;
+  return false;
+#endif
+}
+
 // Rank changes proof work, so automatic tuning selects complete measured profiles rather than
 // varying M alone. Intel's wider native DPAS path has a separate measured K; NVIDIA profiles must
 // also fit required allocations and runtime headroom.
@@ -180,8 +196,10 @@ static pearlhash_profile_t pearlhash_profile(const sycl::device& dev) {
     profile = wide ? pearlhash_profile_t{131072, 524288, 8192, 128} : pearlhash_profile_t{65536, 65536, 4096, 256};
 #if defined(__linux__) && (defined(MOM_SYCL_ADAPTIVECPP_CUDA) || defined(MOM_SYCL_HAS_CUDA))
     const int sm = mom::nvidia::compute_capability(dev);
-    // On 8 GiB Turing and Ada cards this shape halves GEMM work at the same normalized work per seed.
-    if ((sm == 75 || sm == 89) && !wide && pow_card_class_admits(memory, 8 * GiB)) profile = {32768, 32768, 8192, 128};
+    // Some 8 GiB cards report slightly less. Ada reuses B within a header, so halving A and doubling B
+    // saves preparation at the same work per attempt. Turing keeps its measured 65536-square batch.
+    if ((sm == 75 || sm == 89) && !wide && pow_card_class_admits(memory, 8 * GiB))
+      profile = {sm == 75 ? 65536u : 16384u, 65536, 8192, 128};
 #endif
 #if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
     if (sm == 61) {
@@ -218,7 +236,7 @@ static pearlhash_profile_t pearlhash_profile(const sycl::device& dev) {
       // Keep the conservative K2048/rank128 profile on incomplete device metadata.
     }
   }
-  if (amd_gfx12_int8_wmma_supported(dev)) {
+  if (amd_pearlhash_native_shape(dev)) {
     try {
       profile = pearlhash_amd_native_profile_for(pow_device_profile(dev), true);
     } catch (...) {

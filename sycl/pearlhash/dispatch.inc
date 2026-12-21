@@ -12,13 +12,12 @@ static bool pearlhash_esimd_fixed_b(const sycl::device& device, const std::strin
 static PearlHashSearchBackend attempt(sycl::queue& q, Buffers& b, uint32_t seed, int m, int n, int k, int rank,
                                       const std::string& backend, PearlHashHipSearch* hip, PearlHashCudaSearch* cuda,
                                       sycl::queue* hip_prep_queue, bool validate_native = false,
-                                      bool cuda_tensor = false, bool cuda_matrix = false, bool pair_dist8 = false,
+                                      bool cuda_tensor = false, [[maybe_unused]] bool tensor_search = false,
+                                      bool pair_dist8 = false,
                                       bool fixed_b_reuse = false, const sycl::event* roots_override = nullptr,
-                                      [[maybe_unused]] bool cuda_dot_only = false) {
+                                      [[maybe_unused]] bool cuda_dot_only = false, bool tensor_fixed_b = false) {
   const sycl::device device = q.get_device();
-  // Only the already-admitted native CUDA pair route and the Battlemage ESIMD route may skip B preparation. Every
-  // other backend keeps the original single-seed producer contract, including AMD and the other Intel paths.
-  b.fixed_b_reuse = fixed_b_reuse && (pair_dist8 || pearlhash_esimd_fixed_b(device, backend));
+  b.fixed_b_reuse = fixed_b_reuse && (pair_dist8 || tensor_fixed_b || pearlhash_esimd_fixed_b(device, backend));
   // A second producer queue belongs only to HIP; CUDA/portable preparation stays on q.
   if (!hip || (hip_prep_queue && !mom_is_hip(device))) hip_prep_queue = nullptr;
   // Diagnostic: MOM_PEARLHASH_STATS times the first few searches' stages.
@@ -67,9 +66,6 @@ static PearlHashSearchBackend attempt(sycl::queue& q, Buffers& b, uint32_t seed,
 #else
   [[maybe_unused]] constexpr bool is_cuda = false;
 #endif
-#if !defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  (void)cuda_matrix;
-#endif
   // MOM_PEARLHASH_CHK cross-validates the search checksum on every path (diagnostic).
   const bool dbg = validate_native || mom_env_flag("MOM_PEARLHASH_CHK").value_or(false);
   [[maybe_unused]] const bool try_jit = backend == "auto" || backend == "native";
@@ -108,7 +104,8 @@ static PearlHashSearchBackend attempt(sycl::queue& q, Buffers& b, uint32_t seed,
 #if defined(MOM_SYCL_HAS_HIP)
   if (try_jit && hip && hip->ensure(q, b, m, n, k, rank)) {
     sycl::queue& prep = hip_prep_queue ? *hip_prep_queue : q;
-    PearlHashEventPair ready = compute_ab_amd_wmma(q, prep, b, seed, m, n, k, rank, noise_ready.a, noise_ready.b);
+    const auto pack = hip->packed_k16 ? compute_ab_amd_wmma<true> : compute_ab_amd_wmma<false>;
+    PearlHashEventPair ready = pack(q, prep, b, seed, m, n, k, rank, noise_ready.a, noise_ready.b);
     // Reuse the shared low-CPU wait, including its query-fault retirement and OpenCL policy.
     sycl_wait_and_throw(ready.a, device);
     sycl_wait_and_throw(ready.b, prep.get_device());
@@ -130,7 +127,8 @@ static PearlHashSearchBackend attempt(sycl::queue& q, Buffers& b, uint32_t seed,
             static_cast<uint32_t>(b.EARp1[i]) | (static_cast<uint32_t>(b.EARp2[i]) << 8) |
             (static_cast<uint32_t>(b.EBLq1[i]) << 16) | (static_cast<uint32_t>(b.EBLq2[i]) << 24);
       });
-    } else if (rank == 128) compute_ab<false, true>(q, b, seed, m, n, k, rank, /*portable=*/true);
+    } else if (rank == 128)
+      compute_ab<false, true>(q, b, seed, m, n, k, rank, /*portable=*/true, /*keep_b=*/b.fixed_b_reuse);
     else compute_ab(q, b, seed, m, n, k, rank, /*portable=*/true);
     q.wait_and_throw();
     mark("ab");
@@ -151,10 +149,8 @@ static PearlHashSearchBackend attempt(sycl::queue& q, Buffers& b, uint32_t seed,
                                                esimd_width, esimd_width == 8u && dpasw_esimd_device(device), rank);
 #endif
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  // Decide the legacy NVIDIA tensor search before compute_ab: its register-direct forms read producer-packed K32
-  // packets (SM 7.5) or biased K16 slabs (SM 7.0), every other form the portable row/column layout.
-  const bool tensor_search =
-      is_cuda && tuned_sycl && cuda_matrix && pearlhash_tensor_search_supports(b, m, n, k, rank);
+  // Register-direct searches read packed K32 packets (SM 7.5) or FP16 K8 / biased byte K16 slabs (SM 7.0).
+  // The SM 6.1 shared search packs only the reusable B operand.
   const PearlTensorDirect tensor_direct =
       tensor_search ? pearlhash_tensor_direct(device, m, n, rank, cuda_dot_only) : PearlTensorDirect::none;
 #endif
@@ -167,7 +163,12 @@ static PearlHashSearchBackend attempt(sycl::queue& q, Buffers& b, uint32_t seed,
     const bool tiled_cuda_b =
         cuda_sycl && checked_elements(n, k, "N*K") > static_cast<size_t>(std::numeric_limits<int>::max());
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-    if (tensor_direct == PearlTensorDirect::turing) compute_ab<false, true>(q, b, seed, m, n, k, rank, /*portable=*/true);
+    if (tensor_direct == PearlTensorDirect::pascal_dp4a)
+      compute_ab<false, false, false, false, true>(q, b, seed, m, n, k, rank, /*portable=*/true, b.fixed_b_reuse);
+    else if (tensor_direct == PearlTensorDirect::turing)
+      compute_ab<false, true>(q, b, seed, m, n, k, rank, /*portable=*/true, /*keep_b=*/b.fixed_b_reuse);
+    else if (tensor_direct == PearlTensorDirect::volta && b.volta_half)
+      compute_ab<false, false, true, true>(q, b, seed, m, n, k, rank, /*portable=*/true);
     else if (tensor_direct == PearlTensorDirect::volta)
       compute_ab<false, false, true>(q, b, seed, m, n, k, rank, /*portable=*/true);
     else
@@ -176,7 +177,8 @@ static PearlHashSearchBackend attempt(sycl::queue& q, Buffers& b, uint32_t seed,
     if (use_dpasw) compute_ab<true>(q, b, seed, m, n, k, rank, /*portable=*/false);
     else
 #endif
-      compute_ab(q, b, seed, m, n, k, rank, /*portable=*/use_portable || tiled_cuda_b);
+      compute_ab(q, b, seed, m, n, k, rank, /*portable=*/use_portable || tiled_cuda_b,
+                 /*keep_b=*/tensor_fixed_b && b.fixed_b_reuse);
   }
   mark("ab");
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)

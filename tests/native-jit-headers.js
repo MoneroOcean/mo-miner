@@ -5,6 +5,7 @@ const fs = require("node:fs"), os = require("node:os"), path = require("node:pat
 const { gzipSync } = require("node:zlib"), { spawnSync } = require("node:child_process");
 const { validName, packHeaders, collectHeaders, headerResources, cudaHeaderResources, cudaHeaderInputs } = require("../scripts/native-jit-headers");
 const { tempDir } = require("./common/temp-dir");
+const { extractCppBlock } = require("./common/cpp-source");
 const entry = (/** @type {string} */ name, data = "text") => ({ name, data: Buffer.from(data) });
 
 test.describe("Native JIT header generation", () => {
@@ -311,15 +312,14 @@ test.describe("Pearl producer and compiler-feature routing", { skip: process.pla
   test.before(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-pearl-producer-"));
     const matrix = fs.readFileSync(path.join(__dirname, "../sycl/pearlhash/matrix.inc"), "utf8");
-    const start = matrix.indexOf("    const size_t idx = id[0], i = idx /", matrix.indexOf("template <bool Dpasw"));
-    const packet = matrix.search(/template <bool IsA>\s*static inline size_t nvidia_vector128_offset/);
-    assert.ok(start > 0 && packet > 0);
-    fs.writeFileSync(path.join(root, "producer.inc"), matrix.slice(start, matrix.indexOf("\n  });", start)) + "\n");
+    const producer = extractCppBlock(matrix, "    a_event = q.parallel_for(sycl::range<1>(a_elements),");
+    fs.writeFileSync(path.join(root, "producer.inc"), producer.slice(producer.indexOf("{")));
     // The producer body also names the Volta slab layout.
-    const volta = matrix.indexOf("static inline size_t volta_k16_offset("), bias = matrix.indexOf("constexpr int kVoltaK16Bias");
-    assert.ok(volta > 0 && bias > volta);
-    fs.writeFileSync(path.join(root, "packet.inc"), matrix.slice(packet, matrix.indexOf("\n}", packet) + 2) + "\n" +
-      matrix.slice(volta, matrix.indexOf(";", bias) + 1) + "\n");
+    const volta = matrix.indexOf("static inline size_t volta_k16_offset(");
+    const half = matrix.indexOf("inline uint16_t volta_half_bits(");
+    assert.ok(volta > 0 && half > volta);
+    fs.writeFileSync(path.join(root, "packet.inc"), extractCppBlock(matrix, "static inline size_t nvidia_vector128_offset(") +
+      matrix.slice(volta, matrix.indexOf("\n}", half) + 2) + "\n");
     const state = fs.readFileSync(path.join(__dirname, "../sycl/pearlhash/state.inc"), "utf8");
     const field = state.indexOf("  const bool cuda_tensor"), begin = state.lastIndexOf("#if", field);
     fs.writeFileSync(path.join(root, "tensor.inc"), state.slice(begin, state.indexOf("#endif", field) + 6) + "\n");

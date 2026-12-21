@@ -181,6 +181,12 @@ static void pearlhash_checksum_claims(const int winners) {
   uint32_t adjustment_factor = 0;
   for (int i = 0; i < winners; ++i) (void)pearlhash_claim(static_cast<unsigned>(i), jackpot, &adjustment_factor);
 }
+
+inline std::array<uint8_t, 32> pearlhash_key_array(const uint8_t* const raw) {
+  std::array<uint8_t, 32> key{};
+  std::copy(raw, raw + 32, key.begin());
+  return key;
+}
 } // namespace
 
 // Release device owners in runtime-safe order, retaining only the documented Windows CPU ICD exception.
@@ -269,33 +275,59 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
   // A declined compiler must leave the portable key, target and proof geometry
   // intact. Never carry the compact pattern across an unavailable JIT route.
   const bool pair_dist8 = cuda_native_int8_route && rank == 128 && (k == 8192 || compact_mode);
-  b.proof_rows = compact_mode ? CompactProfile::row_axis
-                 : pair_dist8 ? kPairDist8Axis
-                 : hip_jit    ? kAmdLaneRows
-                              : kSquareAxis;
-  b.proof_cols = compact_mode ? CompactProfile::col_axis
-                 : pair_dist8 ? kPairDist8Axis
-                 : hip_jit    ? kAmdLaneCols
-                              : kSquareAxis;
-  if (st.have_header && st.header_pair_dist8 != pair_dist8) st.have_header = false;
-  // Routes that keep B's seed for every attempt of one header: the native CUDA pair, and Battlemage's ESIMD search
-  // outside tests (the test oracle rewrites B' in the portable layout). Arc B580: B is a third of the 1.5 GiB that
-  // an attempt prepares. MOM_PEARLHASH_FIXED_B=0 keeps the seed but prepares B again for every attempt, which gives
-  // the same shares at the previous cost (comparison knob).
+  [[maybe_unused]] const bool tuned_sycl = native_requested || backend == "sycl-native";
+#if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  const bool turing_pair =
+      tuned_sycl && st.cuda_matrix && !cuda_jit && !hip_jit && k == 8192 && rank == 128 &&
+      pearlhash_tensor_direct(q.get_device(), m, n, rank, st.cuda_dot_only) == PearlTensorDirect::turing;
+#else
+  constexpr bool turing_pair = false;
+#endif
+  const bool paired_axes = pair_dist8 || turing_pair;
+  b.proof_rows = compact_mode  ? CompactProfile::row_axis
+                 : paired_axes ? kPairDist8Axis
+                 : hip_jit     ? kAmdLaneRows
+                               : kSquareAxis;
+  b.proof_cols = compact_mode  ? CompactProfile::col_axis
+                 : paired_axes ? kPairDist8Axis
+                 : hip_jit     ? kAmdLaneCols
+                               : kSquareAxis;
+  if (st.have_header && st.header_pair_dist8 != paired_axes) st.have_header = false;
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  const bool tensor_search = st.cuda_matrix && tuned_sycl && mom_is_cuda(q.get_device()) &&
+                             (turing_pair || pearlhash_tensor_search_supports(b, m, n, k, rank));
+#else
+  constexpr bool tensor_search = false;
+#endif
+#if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  constexpr int wide = 2 * kPearlTensorBlock;
+  const bool tensor_fixed_b = !is_test && tensor_search && !hip_jit && !cuda_jit &&
+                              (turing_pair || (st.cuda_sm == 61 && m % wide == 0 && n % wide == 0));
+#else
+  constexpr bool tensor_fixed_b = false;
+#endif
+  // Keep B's seed within one header. The shared routes start fresh for test attempts, whose oracle rewrites B'.
+  // MOM_PEARLHASH_FIXED_B=0 keeps the shared routes' B seed and prepares its bytes again for comparison.
   const bool esimd_fixed_b = !is_test && pearlhash_esimd_fixed_b(q.get_device(), backend);
-  const bool fixed_b_route = pair_dist8 || esimd_fixed_b;
-  static const bool retain_esimd_b = mom_env_flag("MOM_PEARLHASH_FIXED_B").value_or(true);
+  const bool fixed_b_route = pair_dist8 || esimd_fixed_b || tensor_fixed_b;
+  static const bool retain_shared_b = mom_env_flag("MOM_PEARLHASH_FIXED_B").value_or(true);
   bool reuse_fixed_b = false;
 #if defined(MOM_SYCL_HAS_CUDA)
-  const bool tuned_sycl = backend == "auto" || backend == "sycl-native" || backend == "native";
   const bool cuda_tensor_route = tuned_sycl && st.cuda_tensor && PearlHashCudaSearch::is_cuda(q.get_device()) &&
                                  cuda_sycl_search_supports_shape(m, n);
 #else
   const bool cuda_tensor_route = false;
 #endif
-  b.positive_inputs = pearlhash_positive_inputs(q.get_device(), native_int8_route || cuda_tensor_route, k);
+  const bool turing_positive = !is_test && turing_pair && m == 65536 && n == 65536;
+  b.positive_inputs =
+      pearlhash_positive_inputs(q.get_device(), native_int8_route || cuda_tensor_route || turing_positive, k);
   // Keep the compact seed contract out of AMD, legacy CUDA, and fallback jobs.
   b.seed_prefix_inputs = compact_mode && b.positive_inputs;
+  // Wide Volta claims otherwise rebuild over five million parent hashes per winner on the CPU.
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  b.retain_levels = !is_test && tensor_search && st.cuda_sm == 70 && !fixed_b_route && m == 131072 && n == 524288 &&
+                    k == 8192 && rank == 128;
+#endif
 
   uint8_t tgtLE[32];
   const uint32_t attempt_seed = static_cast<uint32_t>(*pseed);
@@ -311,10 +343,10 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
       std::memcpy(st.header, input, 76);
       if (compact_mode) CompactProfile::derive_key(input, st.key);
       else derive_key(input, k, rank, st.key, b.proof_rows, b.proof_cols);
-      st.header_pair_dist8 = pair_dist8;
+      st.header_pair_dist8 = paired_axes;
       q.memcpy(b.key, st.key, 32);
     }
-    reuse_fixed_b = fixed_b_route && prior_fixed_b_valid && st.have_header && st.header_pair_dist8 == pair_dist8 &&
+    reuse_fixed_b = fixed_b_route && prior_fixed_b_valid && st.have_header && st.header_pair_dist8 == paired_axes &&
                     std::memcmp(st.header, input, 76) == 0;
     (void)job_ref;
     if (is_test) std::memset(tgtLE, 0xff, 32); // test: all tiles are admissible; scheduling selects the winner
@@ -326,25 +358,23 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
     b.result->found = 0;
     b.result->chk = 0; // whole-search checksum (filled only when MOM_PEARLHASH_CHK is set; see tile_mix)
     // The producer needs the selected B seed before it submits roots/noise/packing.  A cache hit
-    // keeps the first completed pair attempt's seed; a miss uses this attempt's seed and commits
+    // keeps the first completed attempt's seed; a miss uses this attempt's seed and commits
     // it only after the full completion/validation path below succeeds.
     b.fixed_b_seed = reuse_fixed_b ? prior_fixed_b_seed : attempt_seed;
 
     sycl::event compact_roots_ready;
     if (compact_mode && reuse_fixed_b) {
-      std::array<uint8_t, 32> key{};
-      std::copy(st.key, st.key + 32, key.begin());
-      st.compact_roots.update(key, m, n, k, rank, attempt_seed);
+      st.compact_roots.update(pearlhash_key_array(st.key), m, n, k, rank, attempt_seed);
       pearlhash_commitment_seed_a(st.compact_b.data(), st.compact_roots.root.data(), static_cast<uint32_t>(m),
                                   st.compact_a.data());
       // Sources are state-owned until both queues retire, including exceptional unwind.
       q.memcpy(b.CVA, st.compact_roots.first_leaf.data(), 32);
       compact_roots_ready = q.memcpy(b.cA, st.compact_a.data(), 32);
     }
-    search_backend = attempt(q, b, attempt_seed, m, n, k, rank, backend, &st.hip, &st.cuda,
-                             hip_jit ? &st.prep_queue : nullptr, is_test, st.cuda_tensor, st.cuda_matrix, pair_dist8,
-                             reuse_fixed_b && (pair_dist8 || retain_esimd_b),
-                             compact_mode && reuse_fixed_b ? &compact_roots_ready : nullptr, st.cuda_dot_only);
+    search_backend =
+        attempt(q, b, attempt_seed, m, n, k, rank, backend, &st.hip, &st.cuda, hip_jit ? &st.prep_queue : nullptr,
+                is_test, st.cuda_tensor, tensor_search, pair_dist8, reuse_fixed_b && (pair_dist8 || retain_shared_b),
+                compact_mode && reuse_fixed_b ? &compact_roots_ready : nullptr, st.cuda_dot_only, tensor_fixed_b);
     // Start after submission: a first call can include synchronous device-image/JIT setup, and feeding
     // that one-off cost into the wait EMA makes later completed GPU attempts sleep needlessly.
     attempt_start = std::chrono::steady_clock::now();
@@ -423,6 +453,16 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
   // search() retains the scalar MAC expression, independent of the optional NVIDIA packed-dot path.
   // Explicit "sycl" already uses this reference; tuned searches must compare against it.
   // Keep this outside vendor guards so Intel ESIMD receives the same correctness check.
+  // Define after readbackEnd so extracted test slices (upload/readback/commit) remain self-contained.
+  const auto run_readback = [&](const char* const scope, auto&& enqueue) {
+    try {
+      enqueue();
+      q.wait_and_throw();
+    } catch (...) {
+      sycl_cleanup_noexcept(scope, [&] { q.wait_and_throw(); });
+      throw;
+    }
+  };
   if (is_test && q.get_device().is_gpu() && backend != "sycl") {
     const Result accelerated = *b.result;
     const Winner& first = accelerated.winners[0];
@@ -441,7 +481,7 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
     std::vector<int8_t> winner_a(static_cast<size_t>(winner_rows.size()) * k),
         winner_b(static_cast<size_t>(winner_cols.size()) * k);
     std::array<uint8_t, 32> winner_key{};
-    try {
+    run_readback("pearlhash test winner readback", [&] {
       for (size_t i = 0; i < winner_rows.size(); ++i)
         q.memcpy(winner_a.data() + i * static_cast<size_t>(k), b.Ap + static_cast<size_t>(winner_rows[i]) * k,
                  static_cast<size_t>(k));
@@ -449,11 +489,7 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
         q.memcpy(winner_b.data() + i * static_cast<size_t>(k), b.Bp + static_cast<size_t>(winner_cols[i]) * k,
                  static_cast<size_t>(k));
       q.memcpy(winner_key.data(), b.cA, winner_key.size());
-      q.wait_and_throw();
-    } catch (...) {
-      sycl_cleanup_noexcept("pearlhash test winner readback", [&] { q.wait_and_throw(); });
-      throw;
-    }
+    });
     Result expected{};
     Buffers winner{};
     const int opened_rows = static_cast<int>(winner_rows.size()), opened_cols = static_cast<int>(winner_cols.size());
@@ -484,8 +520,7 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
     if (pair_dist8) {
       // The scalar checksum path above uses ordinary row/column B' and therefore overwrites the
       // native packed buffer. Restore that exact layout before committing the reusable B snapshot.
-      compute_ab<false, true>(q, b, attempt_seed, m, n, k, rank, /*portable=*/true,
-                              /*force_b_pack=*/true);
+      compute_ab<false, true>(q, b, attempt_seed, m, n, k, rank, /*portable=*/true);
       q.wait_and_throw();
     }
   }
@@ -501,15 +536,14 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
     // whole result: a run that keeps B must print what a run that prepares it again prints (MOM_PEARLHASH_FIXED_B).
     uint8_t commitments[64]{};
     char hex[129]{};
-    try {
+    run_readback("pearlhash checksum commitment readback", [&] {
       q.memcpy(commitments, b.cA, 32);
       q.memcpy(commitments + 32, b.cB, 32);
-      q.wait_and_throw();
-    } catch (...) {
-      sycl_cleanup_noexcept("pearlhash checksum commitment readback", [&] { q.wait_and_throw(); });
-      throw;
-    }
-    for (int i = 0; i < 64; ++i) std::snprintf(hex + 2 * i, 3, "%02x", commitments[i]);
+    });
+    const auto hex_bytes = [](char* const out, const uint8_t* const in, const int count) {
+      for (int i = 0; i < count; ++i) std::snprintf(out + 2 * i, 3, "%02x", in[i]);
+    };
+    hex_bytes(hex, commitments, 64);
     std::fprintf(stderr, "PEARLHASH_CHK dev=%s seed=%u b_seed=%u b_kept=%d chk=%08x found=%d cA=%.64s cB=%s\n",
                  dev_str.c_str(), attempt_seed, b.fixed_b_seed, b.fixed_b_reuse ? 1 : 0, b.result->chk, b.result->found,
                  hex, hex + 64);
@@ -523,12 +557,13 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
     });
     for (int i = 0; i < kept; ++i) {
       const Winner& winner = b.result->winners[order[static_cast<size_t>(i)]];
-      for (int byte = 0; byte < 32; ++byte) std::snprintf(hex + 2 * byte, 3, "%02x", winner.jackpot[byte]);
+      hex_bytes(hex, winner.jackpot, 32);
       std::fprintf(stderr, "PEARLHASH_CHK_WINNER seed=%u row=%u col=%u jackpot=%.64s\n", attempt_seed, winner.row,
                    winner.col, hex);
     }
   }
-  if (compact_mode && !reuse_fixed_b) {
+  std::vector<std::vector<CV>> a, bt;
+  if ((compact_mode && !reuse_fixed_b) || (b.retain_levels && b.result->found)) {
     // Capture complete GPU levels directly into their final host vectors. Only the bounded odd
     // suffix is rebuilt from the captured top level after the readback completes.
     const size_t a_leaves = checked_chunk_count(checked_elements(m, k, "compact A cache"), "compact A cache");
@@ -542,8 +577,11 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
       while (true) {
         if (count > std::vector<CV>().max_size() || count > std::numeric_limits<size_t>::max() / sizeof(CV))
           throw std::string("Invalid compact PearlHash Merkle level size");
-        layers.emplace_back(count);
-        q.memcpy(layers.back().data(), device + offset * sizeof(CV), count * sizeof(CV));
+        // A 16-row aligned K8192 opening covers a full subtree of 128 leaves.
+        if (!b.retain_levels || count <= leaves / 128) {
+          layers.emplace_back(count);
+          q.memcpy(layers.back().data(), device + offset * sizeof(CV), count * sizeof(CV));
+        }
         if (count <= 2 || count % 2) break;
         const size_t parents = count / 2;
         offset = cursor;
@@ -552,11 +590,8 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
       }
       if (cursor != prefix_cvs) throw std::string("Invalid compact PearlHash Merkle prefix");
     };
-    std::vector<std::vector<CV>> a, bt;
     CV a_root{}, b_root{};
-    std::array<uint8_t, 32> key{};
-    std::copy(st.key, st.key + 32, key.begin());
-    try {
+    run_readback("compact root capture", [&] {
       capture_levels(b.CVA, a_leaves, b.compact_a_prefix_cvs, a);
       capture_levels(b.CVB, b_leaves, b.compact_b_prefix_cvs, bt);
       if (b.compact_a_root_offset < b.compact_a_prefix_cvs || b.compact_b_root_offset < b.compact_b_prefix_cvs ||
@@ -564,14 +599,11 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
         throw std::string("Invalid compact PearlHash Merkle root offset");
       q.memcpy(&a_root, b.CVA + b.compact_a_root_offset * sizeof(CV), sizeof(CV));
       q.memcpy(&b_root, b.CVB + b.compact_b_root_offset * sizeof(CV), sizeof(CV));
-      q.memcpy(st.compact_b.data(), b.cB, 32);
-      q.wait_and_throw();
-    } catch (...) {
-      // Retire queued destinations before either local vector is destroyed.
-      sycl_cleanup_noexcept("compact root capture", [&] { q.wait_and_throw(); });
-      throw;
-    }
-    st.compact_roots.capture(key, m, n, k, rank, attempt_seed, std::move(a), std::move(bt), a_root, b_root);
+      if (compact_mode) q.memcpy(st.compact_b.data(), b.cB, 32);
+    });
+    if (compact_mode)
+      st.compact_roots.capture(pearlhash_key_array(st.key), m, n, k, rank, attempt_seed, std::move(a), std::move(bt),
+                               a_root, b_root);
   }
   if (!b.result->found) {
     commit_fixed_b();
@@ -584,8 +616,8 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
   }
   // Each captured tile is a separate share; winners beyond the kept slots are dropped.
   const int winners = std::min(b.result->found, kPearlhashWinners);
-  // Compact trees are mutable state. Serialize under the existing state mutex; only immutable bytes may survive unlock
-  // or be reused on retries. Other routes keep their original lazy leaf snapshot.
+  // Serialize compact and retained trees while the state mutex protects the winning attempt.
+  // Only immutable proof bytes survive unlock for retries on these paths.
   g_pf.seed = b.result->seed;
   g_pf.b_seed = reuse_fixed_b ? prior_fixed_b_seed : attempt_seed;
   for (int i = 0; i < winners; ++i) {
@@ -605,8 +637,7 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
   std::memcpy(g_pf.key, st.key, 32);
   if (compact_mode) {
     const auto proof_start = std::chrono::steady_clock::now();
-    std::array<uint8_t, 32> key{};
-    std::copy(st.key, st.key + 32, key.begin());
+    const auto key = pearlhash_key_array(st.key);
     for (int i = 0; i < winners; ++i) {
       PearlHashClaim& claim = g_pf.claims[i];
       claim.proof =
@@ -616,6 +647,16 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
     if (mom_env_flag("MOM_PEARLHASH_STATS").value_or(false))
       std::fprintf(stderr, "PEARLHASH_SYCL_STATS proof=%.3fms\n",
                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - proof_start).count());
+  } else if (b.retain_levels) {
+    for (int i = 0; i < winners; ++i) {
+      auto& claim = g_pf.claims[i];
+      std::vector<int> rows, cols;
+      if (!proof_lists(b.proof_rows, b.proof_cols, claim.row, claim.col, m, n, rows, cols))
+        throw std::string("Invalid PearlHash proof coordinates");
+      claim.proof = build_plain_proof_lists(g_pf.seed, m, n, k, rank, g_pf.key, rows, cols, &claim.adjustment_factor,
+                                            nullptr, nullptr, b.positive_inputs, &g_pf.b_seed, &a, &bt, false, 7);
+      if (claim.proof.empty()) throw std::string("Invalid PearlHash winning proof");
+    }
   } else if (q.get_device().is_gpu()) {
     // Snapshot this winning seed before the next attempt can replace its device CVs. Reusing
     // those leaves avoids regenerating and hashing both full matrices on the host per share.
@@ -650,7 +691,7 @@ const char* pearlhash_claim(const unsigned index, uint8_t jackpot[32], uint32_t*
     // The leaf snapshot stays until the next attempt so every winner of this one can use it.
     const std::vector<CV>* const leaves_a = g_pf.leaves_a.empty() ? nullptr : &g_pf.leaves_a;
     const std::vector<CV>* const leaves_b = g_pf.leaves_b.empty() ? nullptr : &g_pf.leaves_b;
-    // b_seed equals the attempt seed unless the CUDA pair route reused a fixed B.
+    // b_seed identifies the raw B stream used for the saved Merkle leaves and the search.
     claim.proof = build_plain_proof(g_pf.seed, g_pf.m, g_pf.n, g_pf.k, g_pf.rank, g_pf.key, claim.row, claim.col,
                                     &claim.adjustment_factor, leaves_a, leaves_b, g_pf.proof_rows, g_pf.proof_cols,
                                     g_pf.positive_inputs, &g_pf.b_seed);

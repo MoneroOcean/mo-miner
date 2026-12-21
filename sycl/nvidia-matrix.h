@@ -34,9 +34,10 @@ inline int ptx_target_sm(const int min_ptx) {
                             jit::reflect<PtxVersion>() >= min_ptx) return jit::reflect<query::target_arch>();) return 0;
 }
 
-// SM 7.0+ FP16 WMMA (PTX 6.0) and SM 7.5+ int8 WMMA (PTX 6.3). The JIT emits the lowest PTX
-// version its target accepts (6.0 on Volta, 6.3 on Turing), so newer MMA forms are unavailable.
+// SM 7.0+ FP16 WMMA (PTX 6.0), SM 7.0+ FP16 mma.m8n8k4 (PTX 6.4) and SM 7.5+ int8 WMMA (PTX 6.3). The JIT emits
+// the lowest PTX version its target accepts (6.4 on Volta, 6.3 on Turing), so newer MMA forms are unavailable.
 inline bool wmma_f16_target() { return has_f16_mma_8x8x4(ptx_target_sm(60)); }
+inline bool mma_f16_k4_target() { return has_f16_mma_8x8x4(ptx_target_sm(64)); }
 inline bool wmma_s8_target() { return has_int8_mma(ptx_target_sm(63)); }
 
 // Four packed signed int8 as two exact f16x2 words, element 0 in the low half of `low`. Each
@@ -59,6 +60,20 @@ inline bool wmma_s8_target() { return has_int8_mma(ptx_target_sm(63)); }
   };
   low = half_bits(word) | half_bits(word >> 8) << 16;
   high = half_bits(word >> 16) | half_bits(word >> 24) << 16;
+}
+
+// Four unsigned bytes u as two f16x2 words of the exact FP16 subnormals u * 2^-24 (bit pattern u), element 0 in the
+// low half of `low`: one byte permute against zero per word. Volta's Tensor Cores take subnormal inputs and multiply
+// them exactly (Fasi, Higham, Mikaitis and Pranesh 2021; confirmed by the PearlHash vectors on a Tesla V100).
+[[gnu::always_inline]] inline void u8x4_to_f16x2_subnormal(const uint32_t word, uint32_t& low, uint32_t& high) {
+  __acpp_if_target_sscp(if (wmma_f16_target()) {
+    asm("prmt.b32 %0, %2, 0, 0x4140;\n"
+        "prmt.b32 %1, %2, 0, 0x4342;\n"
+        : "=r"(low), "=r"(high)
+        : "r"(word));
+    return;
+  }) low = (word & 0xFFu) | (word & 0xFF00u) << 8;
+  high = (word >> 16 & 0xFFu) | (word >> 8 & 0xFF0000u);
 }
 
 // m16n16k16 WMMA fragments. Loads read one 16x16 shared tile (leading dimension 16, 32-byte
@@ -130,6 +145,19 @@ template <bool BOperand>
     }
   })
 #undef MOM_NVIDIA_WMMA_MMA
+}
+
+// One k4 set of wmma_mma_f16: on sm_70 a WMMA is exactly four of these over register pairs 2q, 2q + 1 of its
+// fragments (the same HMMA.884 instructions, accumulator layout and summation order). ptxas waits on the scoreboard
+// before every set of a WMMA, which makes each tile a chain of dependent sets; as separate instructions a warp can
+// issue one set of every tile before the next set of any.
+[[gnu::always_inline]] inline void mma_m8n8k4_f16(uint32_t d[8], const uint32_t a0, const uint32_t a1,
+                                                  const uint32_t b0, const uint32_t b1) {
+  __acpp_if_target_sscp(
+      if (mma_f16_k4_target()) asm("mma.sync.aligned.m8n8k4.row.col.f32.f16.f16.f32 %{%0,%1,%2,%3,%4,%5,%6,%7%}, "
+                                  "%{%8,%9%}, %{%10,%11%}, %{%0,%1,%2,%3,%4,%5,%6,%7%};\n"
+                                  : MOM_NVIDIA_WMMA_ACCUMULATOR
+                                  : "r"(a0), "r"(a1), "r"(b0), "r"(b1));)
 }
 
 // D += A * B with s32 accumulation (exact while |D| stays below 2^31).

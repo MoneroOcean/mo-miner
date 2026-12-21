@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <string_view>
 #include "claim.h"
 #include "job-boundary.h"
 using namespace mom_pearlhash; // ProofAxis and the canonical opening axes
@@ -33,6 +34,8 @@ struct Result {
   bool compact, pair;
 };
 static Result choose(State& st, Buffers& b, bool hip_jit, bool cuda_jit, int k = 65536, int rank = 128) {
+  constexpr std::string_view backend = "auto";
+  constexpr bool native_requested = backend == "auto";
   int q = 0, m = 16320, n = 15360;
   (void)m;
   (void)n;

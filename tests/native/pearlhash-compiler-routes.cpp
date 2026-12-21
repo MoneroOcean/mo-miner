@@ -6,7 +6,7 @@
 #include <cstring>
 #include "packet.inc"
 static int8_t gv(uint32_t seed, uint32_t index, bool) { return static_cast<int8_t>((seed + index) % 64); }
-template <bool PackedCuda, bool PackedVolta = false>
+template <bool PackedCuda, bool PackedVolta = false, bool VoltaHalf = false>
 static void produce(size_t index, int k, int rank, int8_t* ap, const int8_t* eal, const int32_t* earp1,
                     const int32_t* earp2, bool portable) {
   const std::array<size_t, 1> id{index};
@@ -26,6 +26,13 @@ struct State {
 };
 int main(int argc, char** argv) {
   if (argc != 2) { return 2; }
+  for (int x = -128; x <= 127; ++x) {
+    const uint16_t bits = volta_half_bits(static_cast<int8_t>(x));
+    if ((bits >> 15) != (x < 0) || (bits & 0x7fff) != std::abs(x)) {
+      std::fputs("Volta FP16 sign or subnormal significand mismatch\n", stderr);
+      return 1;
+    }
+  }
   const bool packed = !std::strcmp(argv[1], "packed"), portable = std::strcmp(argv[1], "tiled") != 0;
   constexpr int m = 64, k = 64, rank = 128;
   std::array<int8_t, m * k> actual{}, expected{};

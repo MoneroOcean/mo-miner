@@ -176,6 +176,14 @@ struct PearlHashCudaSearch {
     return true;
   }
 
+  static void log_unavailable(const char* const message) {
+#if defined(MOM_EMBEDDED_CUDA_IMAGES)
+    std::fprintf(stderr, "PearlHash CUDA embedded image unavailable, using the best SYCL kernel: %s\n", message);
+#else
+    std::fprintf(stderr, "PearlHash CUDA source-JIT unavailable, using the best SYCL kernel: %s\n", message);
+#endif
+  }
+
   // Release the CUDA event/module and clear cached compilation state on the owning context.
   void release() noexcept {
     // Empty fallback state must not instantiate a CUDA driver loader on another vendor.
@@ -256,10 +264,10 @@ struct PearlHashCudaSearch {
       const auto candidates = mom::cuda_images::select_embedded(profile, device_arch);
       if (!candidates.primary.data) throw std::string("no compatible embedded PearlHash image for ") + profile;
       cuda_check(driver,
-                 mom::cuda_load_image_candidates(
-                     candidates, &module,
-                     [&](CUmodule* loaded, const void* image) { return driver.module_load(loaded, image); },
-                     driver_version, "PearlHash"),
+                 mom::cuda_load_image_candidates(candidates, &module,
+                                                 [&](CUmodule* loaded, const void* image) {
+        return driver.module_load(loaded, image);
+      }, driver_version, "PearlHash"),
                  "cuModuleLoadData(PearlHash)");
 #else
 
@@ -378,20 +386,11 @@ struct PearlHashCudaSearch {
     } catch (const std::string& error) {
       release();
       checked = true;
-#if defined(MOM_EMBEDDED_CUDA_IMAGES)
-      std::fprintf(stderr, "PearlHash CUDA embedded image unavailable, using the best SYCL kernel: %s\n",
-                   error.c_str());
-#else
-      std::fprintf(stderr, "PearlHash CUDA source-JIT unavailable, using the best SYCL kernel: %s\n", error.c_str());
-#endif
+      log_unavailable(error.c_str());
     } catch (const std::exception& error) {
       release();
       checked = true;
-#if defined(MOM_EMBEDDED_CUDA_IMAGES)
-      std::fprintf(stderr, "PearlHash CUDA embedded image unavailable, using the best SYCL kernel: %s\n", error.what());
-#else
-      std::fprintf(stderr, "PearlHash CUDA source-JIT unavailable, using the best SYCL kernel: %s\n", error.what());
-#endif
+      log_unavailable(error.what());
     }
     return enabled;
   }
@@ -462,11 +461,7 @@ struct PearlHashCudaSearch {
   // Poll native completion with the existing learned-duration cadence instead of a CPU-spinning synchronize.
   void wait(double learned_us) {
     PearlHashCudaDriverApi& api = PearlHashCudaDriverApi::instance();
-#if !defined(_WIN32)
-    const auto poll = learned_us > 20000.0 ? std::chrono::microseconds(500) : std::chrono::microseconds(100);
-#else
-    (void)learned_us;
-#endif
+    const unsigned pause_us = learned_us > 20000.0 ? 500u : 100u;
     for (;;) {
       const CUresult status = api.event_query(done);
       if (status == CUDA_SUCCESS) {
@@ -478,11 +473,7 @@ struct PearlHashCudaSearch {
         return;
       }
       if (status != CUDA_ERROR_NOT_READY) mom::cuda_check_submitted(api, status, "cuEventQuery(PearlHash CUDA)");
-#if defined(_WIN32)
-      mom_sycl_poll_pause();
-#else
-      std::this_thread::sleep_for(poll);
-#endif
+      mom_poll_pause(pause_us);
     }
   }
   ~PearlHashCudaSearch() { release(); }

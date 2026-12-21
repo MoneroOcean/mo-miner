@@ -129,6 +129,33 @@ int main() {
   for (unsigned i = 0; i < sizeof(header); ++i) header[i] = static_cast<uint8_t>(0x31u + i * 17u);
   derive_key(header, 1024, 128, key);
 
+  // A 16-row K8192 opening spans a complete 128-leaf subtree. No siblings below level 7 are needed.
+  for (char which : {'A', 'B'}) {
+    auto tree = build_layers(which, seed, 512, 64, 64, 8192, key, nullptr);
+    tree.erase(tree.begin(), tree.begin() + 7);
+    std::vector<int> rows;
+    for (int row = 48; row < 64; ++row) rows.push_back(row);
+    std::vector<uint8_t> full, suffix;
+    ser_matrix_proof(full, which, seed, 64, 64, 8192, key, 8192, rows);
+    const auto encode = [&] {
+      suffix.clear();
+      ser_matrix_proof(suffix, which, seed, 64, 64, 8192, key, 8192, rows, nullptr, false, &tree, false, 7);
+    };
+    encode();
+    if (full != suffix) return 22;
+    --rows.front();
+    try {
+      encode();
+      return 23;
+    } catch (const std::string&) {}
+    ++rows.front();
+    tree.front().pop_back();
+    try {
+      encode();
+      return 24;
+    } catch (const std::string&) {}
+  }
+
   // Retained top layers must match the separate canonical reduction, including odd carries.
   for (const char which : {'A', 'B'}) {
     for (const int count : {1, 2, 3, 5, 6, 7, 9, 16, 17, 31, 32, 33, 48, 65, 127, 128, 129}) {

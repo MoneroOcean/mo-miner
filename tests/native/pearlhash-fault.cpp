@@ -37,10 +37,12 @@ enum class Stage {
 
 struct Counters {
   int roots = 0, noise = 0, preparation = 0;
+  int b_roots = 0, b_noise = 0, b_preparation = 0, tensor_search = 0;
   int root_dependencies = 0, preparation_dependencies = 0, event_wait_a = 0;
   int event_wait_b = 0, queue_wait = 0, launch = 0;
   int wait = 0, fallback = 0, fail = 0;
   int copies = 0, retired_copies = 0, derived_keys = 0;
+  int allocations = 0;
 } counts;
 
 static Stage failure_stage;
@@ -183,6 +185,8 @@ struct Buffers {
   ProofAxis proof_rows = kSquareAxis, proof_cols = kSquareAxis;
   bool positive_inputs = false, seed_prefix_inputs = false, fixed_b_reuse = false;
   uint32_t fixed_b_seed = 0;
+  bool volta_half = false;
+  int8_t* Ap = nullptr;
 };
 using CV = std::array<uint8_t, 32>;
 struct PearlHashClaim {
@@ -204,6 +208,7 @@ struct Proof {
 } g_pf;
 
 struct PearlHashHipSearch {
+  bool packed_k16 = false;
   bool ensure(sycl::queue& q, const Buffers&, int, int, int, int) {
     return q.get_device().selected == sycl::backend::hip && failure_stage != Stage::unavailable;
   }
@@ -217,6 +222,7 @@ struct PearlHashHipSearch {
     inject(Stage::wait);
   }
   void fail(const std::string&) { ++counts.fail; }
+  void release() {}
 };
 struct PearlHashCudaSearch {
   bool ensure(sycl::queue&, const Buffers&, int, int, int, int) { return failure_stage != Stage::unavailable; }
@@ -230,24 +236,27 @@ struct PearlHashCudaSearch {
     inject(Stage::wait);
   }
   void fail(const std::string&) { ++counts.fail; }
+  void release() {}
 };
 struct PearlHashEventPair {
   sycl::event a{true}, b{false};
 };
 
-static sycl::event k_roots(sycl::queue& q, const Buffers&, uint32_t seed, int, int, int) {
+static sycl::event k_roots(sycl::queue& q, const Buffers& b, uint32_t seed, int, int, int) {
   require(seed == expected_attempt_seed, "roots changed the attempt seed");
   ++counts.roots;
+  if (!b.fixed_b_reuse) ++counts.b_roots;
   inject(Stage::roots);
   return sycl::event{true, sycl::event_kind::roots, &q};
 }
-static PearlHashEventPair k_noise(sycl::queue& a, sycl::queue& b, const Buffers&, int, int, int, int,
+static PearlHashEventPair k_noise(sycl::queue& a, sycl::queue& b, const Buffers& buffers, int, int, int, int,
                                   const sycl::event& roots) {
   require(roots.kind == sycl::event_kind::roots && roots.owner == &a, "noise lost the commitment-root dependency");
   ++counts.root_dependencies;
   if (a.selected.selected != sycl::backend::hip) require(&a == &b, "non-HIP noise escaped the main queue");
   else require(&a != &b, "HIP A/B noise producers must use distinct queues");
   ++counts.noise;
+  if (!buffers.fixed_b_reuse) ++counts.b_noise;
   inject(Stage::noise);
   return {sycl::event{true, sycl::event_kind::a_noise, &a}, sycl::event{false, sycl::event_kind::b_noise, &b}};
 }
@@ -256,15 +265,16 @@ static void fixture_compute_ab(sycl::queue&, const Buffers&, uint32_t seed, int,
   ++counts.preparation;
   inject(Stage::preparation);
 }
-template <bool Dpasw = false, bool PackedCuda = false>
+template <bool Dpasw = false, bool PackedCuda = false, bool PackedVolta = false, bool VoltaHalf = false, bool PascalB = false>
 static sycl::event compute_ab(sycl::queue& q, const Buffers& b, uint32_t seed, int m, int n, int k, int rank,
-                              bool portable, bool force_b_pack = false) {
-  (void)Dpasw;
-  (void)PackedCuda;
-  (void)force_b_pack;
+                              bool portable, bool keep_b = false) {
+  if (keep_b)
+    require(portable && !Dpasw && !PackedVolta && !VoltaHalf && b.fixed_b_reuse, "fixed B used an incompatible producer");
+  else ++counts.b_preparation;
   fixture_compute_ab(q, b, seed, m, n, k, rank, portable);
   return {};
 }
+template <bool PackedK16>
 static PearlHashEventPair compute_ab_amd_wmma(sycl::queue& q, sycl::queue& prep, const Buffers& b, uint32_t seed, int m,
                                               int n, int k, int rank, const sycl::event& a_noise,
                                               const sycl::event& b_noise) {
@@ -290,8 +300,39 @@ static void search_cpu(sycl::queue& q, const Buffers& b, uint32_t seed, int m, i
 static void search_cuda(sycl::queue& q, const Buffers& b, uint32_t seed, int m, int n, int k, int rank, bool debug) {
   search(q, b, seed, m, n, k, rank, debug);
 }
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+#include "tensor-supports.inc"
+enum class PearlTensorDirect { none, pascal_dp4a, turing, volta };
+static PearlTensorDirect pearlhash_tensor_direct(const sycl::device&, int, int, int, bool) {
+  return PearlTensorDirect::none;
+}
+static void search_tensor(sycl::queue&, const Buffers&, uint32_t seed, int, int, int, int, bool, bool,
+                          PearlTensorDirect direct) {
+  require(seed == expected_attempt_seed && direct == PearlTensorDirect::none, "unexpected shared tensor route");
+  ++counts.tensor_search;
+}
+constexpr int pearlhash_portable_er = 4, pearlhash_portable_ec = 4;
+template <int, int, bool>
+static void search_t(sycl::queue& q, const Buffers& b, uint32_t seed, int m, int n, int k, int rank, bool debug) {
+  search(q, b, seed, m, n, k, rank, debug);
+}
+#endif
 
 #include "dispatch.inc"
+
+static void free_allocations(sycl::queue&, Buffers& b) { b = {}; }
+static Buffers alloc_buffers(sycl::queue&, int, int, int, int, bool, bool) {
+  static int8_t allocated;
+  ++counts.allocations;
+  Buffers b{};
+  b.Ap = &allocated;
+  return b;
+}
+template <typename Fn> static void sycl_cleanup_noexcept(const char*, Fn&& fn) noexcept {
+  try {
+    fn();
+  } catch (...) {}
+}
 
 struct State {
   PearlHashHipSearch hip;
@@ -299,9 +340,18 @@ struct State {
   sycl::queue prep_queue;
   double wait_ema_us = 0.0;
   bool cuda_tensor = false, cuda_matrix = false, cuda_dot_only = false;
+  int cuda_sm = 0;
   uint8_t key[32]{}, header[76]{};
   bool have_header = false, header_pair_dist8 = false, fixed_b_valid = false;
   uint32_t fixed_b_seed = 0;
+  sycl::queue queue{};
+  Buffers b{};
+  int m = 0, n = 0, k = 0, rank = 0;
+  bool hip_jit_buffers = false, cuda_jit_buffers = false;
+  struct { void reset() {} } compact_roots{};
+  std::array<uint8_t, 32> compact_a{}, compact_b{};
+#include "state-release.inc"
+#include "state-ensure.inc"
 };
 
 // MOM_PEARLHASH_CHK diagnostics of pearlhash(): no lent benchmark target and no eager claims here.
@@ -315,16 +365,11 @@ static void prepare_roots_cpu(const Buffers& b, uint32_t, int, int, int, const u
   std::memset(b.cA, 3, 32);
   std::memset(b.cB, 4, 32);
 }
-template <typename Fn> static void sycl_cleanup_noexcept(const char*, Fn&& fn) noexcept {
-  try {
-    fn();
-  } catch (...) {}
-}
-
 static int run_copies(sycl::queue& q, State& st, Buffers& b, uint64_t* pseed, bool is_test) {
 #include "invalidate.inc"
 #include "state-invalidation.inc"
-  constexpr bool pair_dist8 = false, fixed_b_route = false, retain_esimd_b = true;
+  constexpr bool pair_dist8 = false, paired_axes = false, fixed_b_route = false, retain_shared_b = true;
+  constexpr bool tensor_search = false, tensor_fixed_b = false;
   constexpr int m = 2048, n = 2048, k = 2048, rank = 128;
   constexpr bool hip_jit = false;
   constexpr unsigned job_ref = 1, cert_version = 3;
@@ -442,21 +487,27 @@ struct PairObservation {
 // This is deliberately assembled from the production state/header/seed/dispatch/commit blocks
 // by compiler-policy.js. It is a state-transition fixture, not an independent fixed-B model.
 static PairObservation run_pair_attempt(sycl::queue& q, State& st, Buffers& b, uint64_t* pseed, bool pair_dist8,
-                                        const uint8_t* input, const bool is_test = false) {
+                                        const uint8_t* input, bool is_test = false, int m = 2048,
+                                        const std::string& backend = "native", bool cuda_jit = false) {
 #include "invalidate.inc"
 #include "state-invalidation.inc"
-  constexpr int m = 2048, n = 2048, k = 8192, rank = 128;
-  const std::string backend = "native";
+  constexpr int n = 2048, k = 8192, rank = 128;
+  constexpr bool hip_jit = false;
+  const bool native_requested = backend == "auto" || backend == "native";
+  st.ensure(m, n, k, rank, hip_jit, cuda_jit);
   b.positive_inputs = true;
   q.key_address = b.key;
-#include "pair-header.inc"
+#include "pair-mode.inc"
   const uint32_t attempt_seed = static_cast<uint32_t>(*pseed);
   expected_attempt_seed = attempt_seed;
-#include "fixed-b-seed.inc"
   PearlHashSearchBackend search_backend;
   try {
-    search_backend = attempt(q, b, attempt_seed, m, n, k, rank, backend, &st.hip, &st.cuda, nullptr, false, true, false,
-                             pair_dist8, reuse_fixed_b && (pair_dist8 || retain_esimd_b));
+#include "pair-header.inc"
+#include "fixed-b-seed.inc"
+    search_backend = attempt(q, b, attempt_seed, m, n, k, rank, backend, &st.hip,
+                             pair_dist8 || cuda_jit ? &st.cuda : nullptr, nullptr, is_test, true, tensor_search,
+                             pair_dist8, reuse_fixed_b && (pair_dist8 || retain_shared_b), nullptr, st.cuda_dot_only,
+                             tensor_fixed_b);
 #include "wait.inc"
   }
 #include "pair-catch.inc"
@@ -602,6 +653,81 @@ static int check_esimd_lifecycle(const bool retained) {
   return 0;
 }
 
+#if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+static int check_pascal_lifecycle(const bool retained) {
+  sycl::queue q{{sycl::backend::ext_oneapi_cuda, true}, {}};
+  State st{{}, {}, {q.get_device(), {}}};
+  st.cuda_matrix = true;
+  st.cuda_sm = 61;
+  Result result;
+  std::array<uint8_t, 32> key{};
+  Buffers b{&result, key.data()};
+  const uint8_t first_header[76] = {1}, changed_header[76] = {2};
+  uint64_t seed = original_seed;
+
+  const auto try_attempt = [&](const uint8_t* header, uint32_t b_seed, bool kept, bool cache_valid,
+                               bool shared_search = true, bool is_test = false, int m = 2048,
+                               const std::string& backend = "sycl-native") {
+    counts = {};
+    const PairObservation observation = run_pair_attempt(q, st, b, &seed, false, header, is_test, m, backend);
+    require(observation.reuse == kept && observation.producer_b_seed == b_seed && observation.cache_valid == cache_valid,
+            "Pascal attempt selected the wrong B seed or cache state");
+    require(!cache_valid || observation.committed_b_seed == b_seed, "Pascal cache committed a different B seed");
+    require(counts.roots == 1 && counts.noise == 1 && counts.preparation == 1 &&
+                counts.b_roots == !kept && counts.b_noise == !kept && counts.b_preparation == !kept,
+            "Pascal route did not prepare A and preserve B in the expected stages");
+    require(counts.tensor_search == shared_search && counts.fallback == !shared_search && counts.launch == 0,
+            "Pascal cache changed the search route");
+    ++seed;
+  };
+
+  try_attempt(first_header, original_seed, false, true);
+  require(counts.allocations == 1 && counts.derived_keys == 1 && key[0] == 7,
+          "the first Pascal shape did not allocate and upload its key");
+  try_attempt(first_header, original_seed, retained, true, true, false, 2048, "auto");
+  require(counts.allocations == 0 && counts.derived_keys == 0, "a same-shape Pascal hit reallocated or uploaded its key");
+  try_attempt(changed_header, seed, false, true);
+  require(counts.allocations == 0 && counts.derived_keys == 1, "a new Pascal header did not upload its key");
+  try_attempt(changed_header, static_cast<uint32_t>(seed - 1), retained, true, true, false, 2048, "native");
+  try_attempt(changed_header, seed, false, true, true, false, 2176);
+  require(counts.allocations == 1 && counts.derived_keys == 1, "changing between admitted Pascal shapes reused state");
+  try_attempt(changed_header, static_cast<uint32_t>(seed - 1), retained, true, true, false, 2176);
+  try_attempt(changed_header, seed, false, false, true, true);
+  try_attempt(changed_header, seed, false, true);
+  // 2112 still admits the shared search, but uses the smaller work-group and may not keep B.
+  try_attempt(changed_header, seed, false, false, true, false, 2112);
+  try_attempt(changed_header, seed, false, true);
+  try_attempt(changed_header, seed, false, false, false, false, 2048, "sycl");
+  try_attempt(changed_header, seed, false, true);
+  st.cuda_sm = 75;
+  try_attempt(changed_header, seed, false, false);
+  st.cuda_sm = 61;
+  st.cuda_matrix = false;
+  try_attempt(changed_header, seed, false, false, false);
+  st.cuda_matrix = true;
+  try_attempt(changed_header, seed, false, true);
+
+  for (const Stage stage : {Stage::preparation, Stage::queue}) {
+    counts = {};
+    failure_stage = stage;
+    thrown_address = nullptr;
+    bool caught = false;
+    try {
+      (void)run_pair_attempt(q, st, b, &seed, false, changed_header, false, 2048, "sycl-native");
+    } catch (const std::exception& error) { caught = &error == thrown_address; }
+    require(caught && !st.fixed_b_valid && q.pending.empty() && g_pf.count == 0,
+            "Pascal fault replaced the exception, left B valid, or published a claim");
+    require(counts.b_roots == !retained && counts.b_noise == !retained && counts.queue_wait == (stage == Stage::queue ? 3 : 2),
+            "Pascal fault was not reached on the retained-seed path or failed to drain the queues");
+    failure_stage = Stage::success;
+    try_attempt(changed_header, seed, false, true);
+  }
+  std::puts(retained ? "PASS actual-source Pearl Pascal fixed-B lifecycle"
+                     : "PASS actual-source Pearl Pascal fixed-B seed kept, B prepared again");
+  return 0;
+}
+#endif
+
 // Exercise the real native winner-capture block with deferred copies, including failed readbacks.
 static int check_native_capture(bool hip) {
   sycl::queue q{{hip ? sycl::backend::hip : sycl::backend::ext_oneapi_cuda, true}, {}};
@@ -694,6 +820,16 @@ int main(int argc, char** argv) {
       return 1;
     }
   }
+#if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  if (std::string(argv[1]) == "pascal-lifecycle") {
+    try {
+      return check_pascal_lifecycle(std::atoi(argv[2]) != 0);
+    } catch (const std::exception& error) {
+      std::fprintf(stderr, "%s\n", error.what());
+      return 1;
+    }
+  }
+#endif
   if (std::string(argv[1]) == "pair") {
     try {
       return check_pair_decline();

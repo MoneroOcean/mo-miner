@@ -221,25 +221,8 @@ static void search_cuda_direct(sycl::queue& q, const Buffers& bb, uint32_t seed,
             uint32_t full[16];
 #pragma unroll
             for (int s = 0; s < 16; s++) full[s] = trbuf[t * 16 + s];
-            if constexpr (Debug) {
-              sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
-                               sycl::access::address_space::global_space>
-                  checksum(B.result->chk);
-              checksum.fetch_add(
-                  tile_mix(static_cast<uint32_t>(rowBase + r * 16), static_cast<uint32_t>(colBase + c * 16), full));
-            }
-            uint8_t jackpot[32];
-            if (!tile_wins(full, B.cA, B.target, jackpot)) continue;
-            sycl::atomic_ref<int, sycl::memory_order::relaxed, sycl::memory_scope::device,
-                             sycl::access::address_space::global_space>
-                at(B.result->found);
-            if (const int slot = at.fetch_add(1); slot < kPearlhashWinners) {
-              Winner& winner = B.result->winners[slot];
-              B.result->seed = seed;
-              winner.row = (uint32_t)(rowBase + r * 16);
-              winner.col = (uint32_t)(colBase + c * 16);
-              for (int i = 0; i < 32; ++i) winner.jackpot[i] = jackpot[i];
-            }
+            record_tile_sycl(B.result, static_cast<uint32_t>(rowBase + r * 16),
+                             static_cast<uint32_t>(colBase + c * 16), full, B.cA, B.target, Debug, seed);
           }
       }
     });
@@ -363,26 +346,8 @@ static void search_cuda_pipe(sycl::queue& q, const Buffers& bb, uint32_t seed, i
           full[i * 2] = tr[i];
           full[i * 2 + 1] = other[i];
         }
-        if constexpr (Debug) {
-          sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
-                           sycl::access::address_space::global_space>
-              checksum(B.result->chk);
-          checksum.fetch_add(tile_mix(static_cast<uint32_t>(rowBlock + warpRow + mt * 16),
-                                      static_cast<uint32_t>(colBlock + warpCol + nt * 16), full));
-        }
-        uint8_t jackpot[32];
-        if (tile_wins(full, B.cA, B.target, jackpot)) {
-          sycl::atomic_ref<int, sycl::memory_order::relaxed, sycl::memory_scope::device,
-                           sycl::access::address_space::global_space>
-              at(B.result->found);
-          if (const int slot = at.fetch_add(1); slot < kPearlhashWinners) {
-            Winner& winner = B.result->winners[slot];
-            B.result->seed = seed;
-            winner.row = (uint32_t)(rowBlock + warpRow + mt * 16);
-            winner.col = (uint32_t)(colBlock + warpCol + nt * 16);
-            for (int i = 0; i < 32; ++i) winner.jackpot[i] = jackpot[i];
-          }
-        }
+        record_tile_sycl(B.result, static_cast<uint32_t>(rowBlock + warpRow + mt * 16),
+                         static_cast<uint32_t>(colBlock + warpCol + nt * 16), full, B.cA, B.target, Debug, seed);
       }
     });
   });

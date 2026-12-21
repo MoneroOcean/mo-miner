@@ -74,6 +74,9 @@ static void check_layout(const int k) {
   for (int row = 0; row < 16; ++row) {
     for (int depth = 0; depth < k; ++depth) {
       const size_t offset = amd_wmma_offset(static_cast<size_t>(row), static_cast<size_t>(depth), k);
+      const size_t packed = amd_wmma_offset(static_cast<size_t>(row), static_cast<size_t>(depth), k, true);
+      if (packed != static_cast<size_t>(depth / 16) * 256 + row * 16 + depth % 16)
+        throw std::runtime_error("K16 pack offset disagrees with the gfx11 vector load");
       if (offset >= tile_bytes || seen[offset])
         throw std::runtime_error("WMMA pack offset is out of range or aliases a byte");
       seen[offset] = 1;

@@ -158,13 +158,14 @@ static void search_t(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, in
             reinterpret_cast<const int32_t*>(B.Ap));
         auto B32 = sycl::address_space_cast<sycl::access::address_space::global_space, sycl::access::decorated::no>(
             reinterpret_cast<const int32_t*>(B.Bp));
-        // This work-item's opened rows and columns are fixed for the whole K loop. Word offsets fit
-        // uint32: valid_pearlhash_shape bounds m*k and n*k below 2^31.
-        uint32_t a_offset[ER], b_offset[EC];
+        // This work-item's opened rows and columns are fixed for the whole K loop.
+        size_t a_offset[ER], b_offset[EC];
         for (int i = 0; i < ER; i++)
-          a_offset[i] = (rowBase + B.proof_rows.component(static_cast<uint32_t>(r0 + i))) * static_cast<uint32_t>(k4);
+          a_offset[i] = static_cast<size_t>(rowBase + B.proof_rows.component(static_cast<uint32_t>(r0 + i))) *
+                        static_cast<size_t>(k4);
         for (int j = 0; j < EC; j++)
-          b_offset[j] = (colBase + B.proof_cols.component(static_cast<uint32_t>(c0 + j))) * static_cast<uint32_t>(k4);
+          b_offset[j] = static_cast<size_t>(colBase + B.proof_cols.component(static_cast<uint32_t>(c0 + j))) *
+                        static_cast<size_t>(k4);
         uint32_t acc[ER][EC];
         for (int i = 0; i < ER; i++)
           for (int j = 0; j < EC; j++) acc[i][j] = 0;
@@ -175,9 +176,9 @@ static void search_t(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, in
           for (int c4 = c4lo; c4 < c4hi; c4++) {
             {
               int32_t bw[EC];
-              for (int j = 0; j < EC; j++) bw[j] = B32[static_cast<size_t>(b_offset[j]) + static_cast<size_t>(c4)];
+              for (int j = 0; j < EC; j++) bw[j] = B32[b_offset[j] + static_cast<size_t>(c4)];
               for (int i = 0; i < ER; i++) {
-                const int32_t aw = A32[static_cast<size_t>(a_offset[i]) + static_cast<size_t>(c4)];
+                const int32_t aw = A32[a_offset[i] + static_cast<size_t>(c4)];
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
                 if constexpr (Native) {
                   for (int j = 0; j < EC; j++)
@@ -217,25 +218,8 @@ static void search_t(sycl::queue& q, const Buffers& bb, uint32_t seed, int m, in
           // rotl-fold of each cumulative tile part used by search_esimd and CUDA-SYCL.
           uint32_t t16[16];
           for (int w = 0; w < 16; w++) t16[w] = red[w];
-          if (dbg) {
-            sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
-                             sycl::access::address_space::global_space>
-                c(B.result->chk);
-            c.fetch_add(tile_mix((uint32_t)rowBase, (uint32_t)colBase, t16));
-          }
-          uint8_t jackpot[32];
-          if (tile_wins(t16, B.cA, B.target, jackpot)) {
-            sycl::atomic_ref<int, sycl::memory_order::relaxed, sycl::memory_scope::device,
-                             sycl::access::address_space::global_space>
-                a(B.result->found);
-            if (const int slot = a.fetch_add(1); slot < kPearlhashWinners) {
-              Winner& winner = B.result->winners[slot];
-              B.result->seed = seed;
-              winner.row = (uint32_t)rowBase;
-              winner.col = (uint32_t)colBase;
-              for (int i = 0; i < 32; ++i) winner.jackpot[i] = jackpot[i];
-            }
-          }
+          record_tile_sycl(B.result, static_cast<uint32_t>(rowBase), static_cast<uint32_t>(colBase), t16, B.cA,
+                           B.target, dbg, seed);
         }
       });
     });

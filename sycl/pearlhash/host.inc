@@ -135,7 +135,7 @@ static void ser_matrix_proof(std::vector<uint8_t>& out, char which, uint32_t see
                              const uint8_t* key, int cols, const std::vector<int>& rows,
                              const std::vector<CV>* cached_leaves = nullptr, bool positive_inputs = false,
                              const std::vector<std::vector<CV>>* cached_layers = nullptr,
-                             bool seed_prefix_inputs = false) {
+                             bool seed_prefix_inputs = false, unsigned skip = 0) {
   const size_t total_bytes = checked_elements(which == 'A' ? m : n, k, "PlainProof matrix");
   const size_t num_leaves_size = checked_chunk_count(total_bytes, "PlainProof matrix");
   const int numLeaves = static_cast<int>(num_leaves_size);
@@ -146,7 +146,10 @@ static void ser_matrix_proof(std::vector<uint8_t>& out, char which, uint32_t see
   const auto& layers = cached_layers ? *cached_layers : regenerated;
   // Cache ownership binds key/seed separately. Validate its complete shape
   // here so an incomplete or stale-sized tree cannot cause a sibling overread.
-  size_t expected = num_leaves_size, level_count = 0;
+  if (skip && (!cached_layers || skip >= 31 || (num_leaves_size >> skip) < 2 ||
+               (num_leaves_size >> skip << skip) != num_leaves_size))
+    throw std::string("Invalid PearlHash cached subtree depth");
+  size_t expected = num_leaves_size >> skip, level_count = 0;
   do {
     if (level_count >= layers.size() || layers[level_count++].size() != expected)
       throw std::string("Invalid PearlHash PlainProof cached tree");
@@ -182,8 +185,12 @@ static void ser_matrix_proof(std::vector<uint8_t>& out, char which, uint32_t see
   put_u64le(out, (uint64_t)numLeaves);
   put_bytes(out, root, 32);
   // siblings: walk up, emit each node whose sibling is not itself in the active set
-  std::set<int> cur(leafset);
-  size_t levelLen = num_leaves_size, level = 0;
+  std::set<int> cur;
+  for (int leaf : leaves) cur.insert(leaf >> skip);
+  // Skipping levels is safe only if every opened subtree is complete.
+  if (cur.size() != (leaves.size() >> skip) || (cur.size() << skip) != leaves.size())
+    throw std::string("Incomplete PearlHash opening subtree");
+  size_t levelLen = num_leaves_size >> skip, level = 0;
   std::vector<CV> sib;
   while (levelLen > 1 && !cur.empty()) {
     auto& nodes = layers[level];
@@ -231,7 +238,7 @@ static std::string build_plain_proof_lists(uint32_t seed, int m, int n, int k, i
                                            const uint32_t* b_seed = nullptr,
                                            const std::vector<std::vector<CV>>* a_layers = nullptr,
                                            const std::vector<std::vector<CV>>* b_layers = nullptr,
-                                           bool seed_prefix_inputs = false) {
+                                           bool seed_prefix_inputs = false, unsigned skip = 0) {
   auto valid_rows = [](const std::vector<int>& rows, int dimension) {
     return !rows.empty() && std::is_sorted(rows.begin(), rows.end()) &&
            std::adjacent_find(rows.begin(), rows.end()) == rows.end() && rows.front() >= 0 && rows.back() < dimension;
@@ -243,9 +250,9 @@ static std::string build_plain_proof_lists(uint32_t seed, int m, int n, int k, i
   put_u64le(buf, (uint64_t)n);
   put_u64le(buf, (uint64_t)k);
   put_u64le(buf, (uint64_t)rank);
-  ser_matrix_proof(buf, 'A', seed, m, n, k, key, k, aRows, cached_a, positive_inputs, a_layers, seed_prefix_inputs);
+  ser_matrix_proof(buf, 'A', seed, m, n, k, key, k, aRows, cached_a, positive_inputs, a_layers, seed_prefix_inputs, skip);
   ser_matrix_proof(buf, 'B', b_seed ? *b_seed : seed, m, n, k, key, k, btRows, cached_b, positive_inputs, b_layers,
-                   seed_prefix_inputs);
+                   seed_prefix_inputs, skip);
   buf.push_back(0x00); // moe: Option::None
   return base64(buf);
 }

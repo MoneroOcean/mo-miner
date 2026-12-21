@@ -39,6 +39,15 @@ static sycl::event search_esimd_dpasw_impl(sycl::queue& q, const Buffers& bb, ui
   // Smaller tiles retain the original square proof-tile block.
   constexpr int BH = pearlhash_dpasw_block_rows, BW = ER == 4 ? 128 : pearlhash_dpasw_block_columns;
   constexpr int AN = 128;
+  // Linux Alchemist, four fixed-K tile rows: each thread of a pair loads one whole 256-byte A band per tile row instead
+  // of its 128-byte half of both bands. The pair then multiplies tile rows 0-3 with 8-11 and 4-7 with 12-15: the same
+  // 256 sums per tile under another accumulator order, which the XOR fold does not see. Six loads per K step instead
+  // of ten leave the multipliers less idle time between two steps and the card more clock under its power cap.
+#if defined(__linux__)
+  constexpr bool WholeBands = ER == 4 && FixedK > 0;
+#else
+  constexpr bool WholeBands = false;
+#endif
   constexpr int Tiles = ER * EC;
   // An ESIMD kernel receives its captures in each thread's payload, and on the A770 the compiler's register placement
   // for the K loop follows that payload: its size, the offsets of the fields read, and where the kernel first reads
@@ -94,8 +103,11 @@ static sycl::event search_esimd_dpasw_impl(sycl::queue& q, const Buffers& bb, ui
       // Matrix-band bases do not change along K; only the bounded inner-byte offset advances.
       MU<ER>([&](auto r) {
         const size_t band = static_cast<size_t>((rowBase + int(r) * HT) >> 3);
-        aBand0[r] = Ap + band * k * 8 + aHalfOffset;
-        aBand1[r] = Ap + (band + 1) * k * 8 + aHalfOffset;
+        if constexpr (WholeBands) aBand0[r] = Ap + (band + (id.get_local_id(0) & 1)) * k * 8;
+        else {
+          aBand0[r] = Ap + band * k * 8 + aHalfOffset;
+          aBand1[r] = Ap + (band + 1) * k * 8 + aHalfOffset;
+        }
       });
       MU<2 * EC>([&](auto i) { bBand[i] = Bp + static_cast<size_t>(2 * colBase + int(i)) * k * 8; });
       simd<int32_t, 64> accTL[ER * EC], accTR[ER * EC];
@@ -115,8 +127,14 @@ static sycl::event search_esimd_dpasw_impl(sycl::queue& q, const Buffers& bb, ui
         const unsigned innerOffset = static_cast<unsigned>(p) * 8;
         simd<int8_t, AN> a0[ER], a1[ER];
         MU<ER>([&](auto r) {
-          a0[r] = esimd_ns::block_load<int8_t, AN>(aBand0[r] + innerOffset);
-          a1[r] = esimd_ns::block_load<int8_t, AN>(aBand1[r] + innerOffset);
+          if constexpr (WholeBands) {
+            simd<int8_t, 2 * AN> band = esimd_ns::block_load<int8_t, 2 * AN>(aBand0[r] + innerOffset);
+            a0[r] = band.template select<AN, 1>(0).read();
+            a1[r] = band.template select<AN, 1>(AN).read();
+          } else {
+            a0[r] = esimd_ns::block_load<int8_t, AN>(aBand0[r] + innerOffset);
+            a1[r] = esimd_ns::block_load<int8_t, AN>(aBand1[r] + innerOffset);
+          }
         });
         MU<EC>([&](auto c) {
           simd<int8_t, 256> earlyB[2];
@@ -179,7 +197,7 @@ static sycl::event search_esimd_dpasw_impl(sycl::queue& q, const Buffers& bb, ui
             &args.result->found, simd<uint32_t, 1>(0), simd<int, 1>(1), esimd_ns::simd_mask<1>(1));
         if (const int slot = old[0]; slot < kPearlhashWinners) {
           Winner& winner = args.result->winners[slot];
-          args.result->seed = seed;
+          if (slot == 0) args.result->seed = seed;
           winner.row = uint32_t(rowBase + (t / EC) * HT);
           winner.col = uint32_t((colBase + t % EC) * HT);
           for (int i = 0; i < 32; ++i) winner.jackpot[i] = static_cast<uint8_t>(jackpots[i / 4][t] >> (8 * (i % 4)));

@@ -262,7 +262,7 @@ static void search_esimd_impl(sycl::queue& q, const Buffers& bb, uint32_t seed, 
               &B.result->found, esimd_ns::simd<uint32_t, 1>(0), esimd_ns::simd<int, 1>(1), esimd_ns::simd_mask<1>(1));
           if (const int slot = old[0]; slot < kPearlhashWinners) {
             Winner& winner = B.result->winners[slot];
-            B.result->seed = seed;
+            if (slot == 0) B.result->seed = seed;
             winner.row = (uint32_t)(rowBase + r * HT);
             winner.col = (uint32_t)((colBase + c) * HT);
             for (int i = 0; i < 32; ++i)

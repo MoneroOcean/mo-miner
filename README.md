@@ -92,9 +92,9 @@ means the reference was measured on that OS only. `-` means not measured, and `U
 |                         | 5060 Ti | 3.73 KH/s (96%)     | 3.73 KH/s (96%)     | XMR-Stak                       |
 |                         | 9060 XT | 3.40 KH/s (117%)    | 3.43 KH/s (116%)    | BZMiner                        |
 | `pearlhash` / PRL       | B580    | 92.49 TH/s (109%)   | 92.24 TH/s (108%)   | BZMiner                        |
-|                         | A770    | 93.79 TH/s (93%)    | 89.00 TH/s (89%)    | tensor limit (Linux)           |
-|                         | 5060 Ti | 94.93 TH/s (106%)   | 94.95 TH/s (104%)   | BZMiner                        |
-|                         | 9060 XT | 72.41 TH/s (101%)   | 72.45 TH/s (102%)   | BZMiner                        |
+|                         | A770    | 95.80 TH/s (78%)    | 89.00 TH/s (72%)    | tensor bound (Linux)           |
+|                         | 5060 Ti | 94.93 TH/s (95%)    | 94.95 TH/s (95%)    | OneZeroMiner; compiler bound   |
+|                         | 9060 XT | 72.41 TH/s (99%)    | 72.45 TH/s (100%)   | SRBMiner                       |
 | `hoohash` / HTN         | B580    | 11.13 MH/s (24%)    | 10.48 MH/s (23%)    | compute bound (Linux)          |
 |                         | A770    | 7.01 MH/s           | -                   | pending                        |
 |                         | 5060 Ti | 28.23 MH/s (1627%)  | 28.03 MH/s (1615%)  | hoo_gpu (Linux)                |

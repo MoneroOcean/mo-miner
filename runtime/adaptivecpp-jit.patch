@@ -869,7 +869,7 @@ index 5b8dbb5..bbb2daa 100644
        num_options, option_names.data(), option_vals.data());
  
 diff --git a/src/runtime/cuda/cuda_queue.cpp b/src/runtime/cuda/cuda_queue.cpp
-index dc2717d..19acbc5 100644
+index dc2717d..775bf30 100644
 --- a/src/runtime/cuda/cuda_queue.cpp
 +++ b/src/runtime/cuda/cuda_queue.cpp
 @@ -13,6 +13,7 @@
@@ -888,7 +888,18 @@ index dc2717d..19acbc5 100644
  #include "hipSYCL/runtime/cuda/cuda_code_object.hpp"
  #include "hipSYCL/runtime/event.hpp"
  #include "hipSYCL/runtime/hints.hpp"
-@@ -185,7 +187,7 @@ result launch_kernel_from_module(CUmodule module,
+@@ -63,7 +65,9 @@ unsigned select_ptx_version(unsigned sm_version, unsigned& ptx_target) {
+   // based on data from
+   // https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#ptx-module-directives-target
+   static std::vector<std::array<unsigned, 2>> sm_min_ptx_version =
+-      {{72, 61},
++      // MoM: PTX 6.4 on SM 7.0 for mma.m8n8k4 (Volta PearlHash); sm_70 SASS of the other kernels is unchanged.
++      {{70, 64},
++       {72, 61},
+        {75, 63},
+        {80, 70},
+        {86, 71},
+@@ -185,7 +189,7 @@ result launch_kernel_from_module(CUmodule module,
                                   unsigned shared_memory, cudaStream_t stream,
                                   void **kernel_args) {
    CUfunction f;
@@ -897,7 +908,7 @@ index dc2717d..19acbc5 100644
  
    if (err != CUDA_SUCCESS) {
      return make_error(__acpp_here(),
-@@ -193,7 +195,7 @@ result launch_kernel_from_module(CUmodule module,
+@@ -193,7 +197,7 @@ result launch_kernel_from_module(CUmodule module,
                                   error_code{"CU", static_cast<int>(err)}});
    }
  
@@ -906,7 +917,7 @@ index dc2717d..19acbc5 100644
                         static_cast<unsigned>(grid_size.get(1)),
                         static_cast<unsigned>(grid_size.get(2)),
                         static_cast<unsigned>(block_size.get(0)),
-@@ -762,7 +764,13 @@ result cuda_queue::submit_sscp_kernel_from_code_object(
+@@ -762,7 +766,13 @@ result cuda_queue::submit_sscp_kernel_from_code_object(
    CUmodule cumodule = static_cast<const cuda_executable_object*>(obj)->get_module();
    assert(cumodule);
  

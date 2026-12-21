@@ -150,15 +150,12 @@ in the last column.
 |                         | 3060       | 1.83 KH/s           | pending                           |
 |                         | 4060 Ti    | 3.18 KH/s           | pending                           |
 | `pearlhash` / PRL       | W6800      | 26.56 TH/s (125%)   | BZMiner                           |
-|                         | 7800 XT    | 27.46 TH/s (88%)    | BZMiner                           |
-|                         | 7900 XT    | 39.85 TH/s (105%)   | BZMiner                           |
-|                         | 9070 XT    | 136.03 TH/s (99%)   | BZMiner                           |
-|                         | 1080 Ti    | 12.50 TH/s (136%)   | BZMiner                           |
-|                         | V100       | 30.34 TH/s (80%)    | tensor limit                      |
-|                         | 2060 SUPER | 42.09 TH/s (92%)    | BZMiner                           |
-|                         | 2080 Ti    | 87.18 TH/s (87%)    | BZMiner                           |
-|                         | 3060       | 40.59 TH/s          | pending                           |
-|                         | 4060 Ti    | 80.50 TH/s (127%)   | BZMiner                           |
+|                         | 7800 XT    | 32.64 TH/s (97%)    | BZMiner; cost over benefit        |
+|                         | 1080 Ti    | 17.47 TH/s (85%)    | OneZeroMiner; cost over benefit   |
+|                         | V100       | 48.33 TH/s (90%)    | Kobold; cost over benefit         |
+|                         | 2060 SUPER | 51.385 TH/s (94%)   | SRBMiner; cost over benefit       |
+|                         | 3060       | 43.78 TH/s (84%)    | BZMiner; cost over benefit        |
+|                         | 4060 Ti    | 74.13 TH/s (84%)    | SRBMiner; cost over benefit       |
 | `hoohash` / HTN         | W6800      | 21.90 MH/s (23%)    | compute bound; cost over benefit  |
 |                         | 7800 XT    | 18.73 MH/s (855%)   | hoo_gpu                           |
 |                         | 1080 Ti    | 5.19 MH/s (140%)    | hoo_gpu                           |

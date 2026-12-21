@@ -6,13 +6,16 @@ template <typename T> static T* alloc_buffer(sycl::queue& q, size_t count) {
 // Optional USM is a best-effort optimization: a SYCL allocation failure declines only that route.
 // Other exceptions remain visible to the outer allocation cleanup/error path.
 template <typename T> static T* alloc_optional(sycl::queue& q, const size_t count) {
+  T* pointer = nullptr;
   try {
-    return alloc_buffer<T>(q, count);
+    pointer = alloc_buffer<T>(q, count);
   } catch (const sycl::exception& error) {
-    if (error.code() == sycl::errc::memory_allocation || error.code() == sycl::errc::feature_not_supported)
-      return nullptr;
-    throw;
+    if (error.code() != sycl::errc::memory_allocation && error.code() != sycl::errc::feature_not_supported) throw;
   }
+#if defined(MOM_SYCL_ADAPTIVECPP) && (defined(__ACPP__) || defined(__HIPSYCL__) || defined(MOM_TEST_HIPSYCL))
+  if (!pointer) hipsycl::rt::application::errors().pop_each_error([](const auto&) {});
+#endif
+  return pointer;
 }
 
 // Allocate a mandatory buffer and fail before kernels can observe a null pointer.
@@ -74,8 +77,24 @@ static Buffers alloc_buffers(sycl::queue& q, int m, int n, int k, int rank, bool
     b.EAL = alloc_required<int8_t>(q, counts.m_rank, "EAL");
     b.EBR = alloc_required<int8_t>(q, counts.n_rank, "EBR");
     b.EBRt = alloc_required<int8_t>(q, counts.n_rank, "EBRt");
-    b.Ap = alloc_required<int8_t>(q, counts.m_k, "Ap");
-    b.Bp = alloc_required<int8_t>(q, counts.n_k, "Bp");
+    size_t slab_pad = 0;
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    // Each FP16 allocation doubles and includes one 64-row K16 step for the discarded final lookahead.
+    constexpr size_t lookahead = 64 * 16 * sizeof(uint16_t);
+    const uint64_t largest = 2 * static_cast<uint64_t>(std::max(counts.m_k, counts.n_k)) + lookahead;
+    const uint64_t extra = static_cast<uint64_t>(counts.m_k) + counts.n_k + 2 * lookahead;
+    b.volta_half = pearlhash_volta_half(device, m, n, rank) && largest <= capacity.max_alloc &&
+                   largest <= std::numeric_limits<size_t>::max() &&
+                   pearlhash_optional_allocation_fits(capacity, counts, extra);
+    if (b.volta_half) slab_pad = lookahead;
+#endif
+    const size_t slab_bytes = b.volta_half ? 2 : 1;
+    b.Ap = alloc_required<int8_t>(q, counts.m_k * slab_bytes + slab_pad, "Ap");
+    b.Bp = alloc_required<int8_t>(q, counts.n_k * slab_bytes + slab_pad, "Bp");
+    if (slab_pad) {
+      q.memset(b.Ap + counts.m_k * slab_bytes, 0, slab_pad).wait_and_throw();
+      q.memset(b.Bp + counts.n_k * slab_bytes, 0, slab_pad).wait_and_throw();
+    }
     b.EARp1 = alloc_required<int32_t>(q, static_cast<size_t>(k), "EARp1");
     b.EARp2 = alloc_required<int32_t>(q, static_cast<size_t>(k), "EARp2");
     b.EBLq1 = alloc_required<int32_t>(q, static_cast<size_t>(k), "EBLq1");
@@ -100,6 +119,14 @@ static Buffers alloc_buffers(sycl::queue& q, int m, int n, int k, int rank, bool
       b.transcript = alloc_optional<uint32_t>(q, static_cast<size_t>(transcript_bytes / sizeof(uint32_t)));
       if (b.transcript) b.transcript_rows = transcript_rows;
     }
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    // The source-JIT search needs SM 8.0, so on Volta the same optional buffer holds the subnormal search's rank-chunk
+    // terms instead, with transcript_rows 0. Without it, that search keeps the signed operands.
+    if (const size_t words = pearlhash_volta_terms_words(device, m, n, k, rank);
+        words && !b.transcript && !b.volta_half &&
+        pearlhash_optional_allocation_fits(capacity, counts, static_cast<uint64_t>(words) * sizeof(uint32_t)))
+      b.transcript = alloc_optional<uint32_t>(q, words);
+#endif
     return b;
   } catch (...) {
     free_allocations(q, b);
@@ -123,15 +150,15 @@ struct State {
 #endif
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   const int cuda_sm = mom::nvidia::compute_capability(queue.get_device());
-  const bool cuda_matrix = mom::nvidia::pearlhash_shared_panels(cuda_sm) &&
-                           mom_env_flag("MOM_PEARLHASH_CUDA_MATRIX").value_or(true);
+  const bool cuda_matrix =
+      mom::nvidia::pearlhash_shared_panels(cuda_sm) && mom_env_flag("MOM_PEARLHASH_CUDA_MATRIX").value_or(true);
 #else
   static constexpr bool cuda_matrix = false;
 #endif
 #if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   // On GTX 1660 SUPER and Ti, shared DP4A is about three times faster than WMMA.
-  const bool cuda_dot_only = cuda_sm == 75 &&
-      mom::nvidia::is_gtx_1660_ti_or_super(queue.get_device().get_info<sycl::info::device::name>());
+  const bool cuda_dot_only =
+      cuda_sm == 75 && mom::nvidia::is_gtx_1660_ti_or_super(queue.get_device().get_info<sycl::info::device::name>());
 #else
   static constexpr bool cuda_dot_only = false;
 #endif
@@ -139,7 +166,7 @@ struct State {
   PearlHashCudaSearch cuda;
   int m = 0, n = 0, k = 0, rank = 0;
   bool hip_jit_buffers = false, cuda_jit_buffers = false;
-  // The first successful native-pair attempt supplies the retained B seed.  This flag is
+  // The first successful attempt on a fixed-B route supplies the retained B seed. This flag is
   // deliberately cleared at pearlhash entry and committed only after the full attempt/validation
   // path completes, so a producer, queue, or proof-readback fault can never expose partial B state.
   bool fixed_b_valid = false;

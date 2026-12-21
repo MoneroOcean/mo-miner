@@ -135,6 +135,27 @@ DEV uint32_t tile_mix(uint32_t row, uint32_t col, const uint32_t tr[16]) {
   return h;
 }
 
+// Atomically record debug checksum and claim a bounded winner slot if the tile jackpot passes.
+DEV void record_tile(uint32_t proof_row, uint32_t proof_col, const uint32_t tr_hash[16], const uint8_t* key,
+                     const uint8_t* target, PearlHashResult* result, uint32_t seed, int debug_checksum) {
+  if (debug_checksum) atomicAdd(&result->chk, tile_mix(proof_row, proof_col, tr_hash));
+  uint32_t jackpot[8];
+  if (!tile_wins(tr_hash, key, target, jackpot)) return;
+  const int slot = atomicAdd(&result->found, 1);
+  if (slot >= kPearlHashWinners) return;
+  PearlHashWinner& winner = result->winners[slot];
+  if (slot == 0) result->seed = seed;
+  winner.row = proof_row;
+  winner.col = proof_col;
+  #pragma unroll
+  for (int w = 0; w < 8; ++w) {
+    winner.jackpot[w * 4] = (uint8_t)jackpot[w];
+    winner.jackpot[w * 4 + 1] = (uint8_t)(jackpot[w] >> 8);
+    winner.jackpot[w * 4 + 2] = (uint8_t)(jackpot[w] >> 16);
+    winner.jackpot[w * 4 + 3] = (uint8_t)(jackpot[w] >> 24);
+  }
+}
+
 // Launch shape. The host passes the A band height it slices launches by (PEARLHASH_CACHE_ROWS row groups) and may
 // pass test-only overrides of the band width and the occupancy hint; the defaults are the shipped shape.
 #ifndef PEARLHASH_CACHE_ROWS
@@ -200,7 +221,7 @@ DEV v4i pearlhash_gfx11_operand(const int8_t* group, uint32_t row, int phase) {
 // units; 1 loads through buffer resources (one per-lane 32-bit offset for every tile and K step, the tile and K offset
 // in an SGPR: 183 -> 142 VGPRs, 4 -> 5 waves per SIMD); 2 does that with one unit per group (half the A loads, 250
 // VGPRs at 3 waves, which needs the 1,536-entry VGPR file). Descriptor flags as on gfx12 (ROCm composable-kernel's
-// gfx11/gfx12 value); out-of-range offsets read zero.
+// gfx11/gfx12 value); out-of-range offsets read zero. Mode 3 packs a whole K16 row for one vector load.
 #ifndef PEARLHASH_GFX11_BUFFER
 #define PEARLHASH_GFX11_BUFFER 0
 #endif
@@ -214,14 +235,33 @@ DEV __amdgpu_buffer_rsrc_t pearlhash_gfx11_resource(const int8_t* base, int tile
   return __builtin_amdgcn_make_buffer_rsrc((void*)(base + (uint64_t)first * tile_bytes), (short)0,
                                            tile_bytes * (uint64_t)count, 0x31004000u);
 }
+// PEARLHASH_GFX11_PREFETCH (host-selected, unit-per-group kernel only): how many A tiles ahead of the multiplying one a
+// wave loads. 0 loads each tile just before its four WMMAs, and the compiler then waits out every load (vmcnt(0)
+// thirteen times per phase), leaving each SIMD's three waves to cover the latency with 4 x 32 cycles of WMMA each.
+// At 2 or more the piece offsets 128/256/384 move from per-lane to scalar offsets, twelve VGPRs fewer: HIPRTC 7.1.1
+// allocates 250 VGPRs at 0, 254 at 1, 246 at 2 and 250 at 3 (without the move 2 spills), all at 3 waves per SIMD.
+#ifndef PEARLHASH_GFX11_PREFETCH
+#define PEARLHASH_GFX11_PREFETCH 0
+#endif
 // pearlhash_gfx11_operand through the resource: the same four words, at lane offsets 0/128/256/384 of the K group.
 DEV v4i pearlhash_gfx11_operand_buffer(__amdgpu_buffer_rsrc_t resource, int tile, int kk, uint32_t row, int phase) {
   const int scalar = __builtin_amdgcn_readfirstlane(tile * (PEARLHASH_K * 16) + kk * 16);
+#if PEARLHASH_GFX11_BUFFER == 3
+  return __builtin_amdgcn_raw_buffer_load_b128(resource, (int)(row * 16u) + phase * 256, scalar, 0);
+#else
   const int lane = (int)(row * 8u) + phase * 4;
+#if PEARLHASH_GFX11_PREFETCH >= 2
+  return v4i{(int)__builtin_amdgcn_raw_buffer_load_b32(resource, lane, scalar, 0),
+             (int)__builtin_amdgcn_raw_buffer_load_b32(resource, lane, scalar + 128, 0),
+             (int)__builtin_amdgcn_raw_buffer_load_b32(resource, lane, scalar + 256, 0),
+             (int)__builtin_amdgcn_raw_buffer_load_b32(resource, lane, scalar + 384, 0)};
+#else
   return v4i{(int)__builtin_amdgcn_raw_buffer_load_b32(resource, lane, scalar, 0),
              (int)__builtin_amdgcn_raw_buffer_load_b32(resource, lane + 128, scalar, 0),
              (int)__builtin_amdgcn_raw_buffer_load_b32(resource, lane + 256, scalar, 0),
              (int)__builtin_amdgcn_raw_buffer_load_b32(resource, lane + 384, scalar, 0)};
+#endif
+#endif
 }
 #endif
 #elif __has_builtin(__builtin_amdgcn_make_buffer_rsrc) && \
@@ -263,7 +303,7 @@ void pearlhash_wmma_hash_fused(const int8_t* A, const int8_t* B,
                 "PearlHash dimensions must be positive");
   static_assert(PEARLHASH_ER == 13 && PEARLHASH_EC == 4,
                 "the host opens 52x4 lane proofs over 13x4 tiles (kAmdLaneRows/kAmdLaneCols)");
-#define PEARLHASH_SPLIT (PEARLHASH_DOT4 || (PEARLHASH_GFX11 && PEARLHASH_GFX11_BUFFER != 2))
+#define PEARLHASH_SPLIT (PEARLHASH_DOT4 || (PEARLHASH_GFX11 && PEARLHASH_GFX11_BUFFER < 2))
 #if PEARLHASH_SPLIT
   // Two 64-lane units per 13x4 group: unit half h multiplies column tiles 2h and 2h+1, so a lane holds 104 accumulators
   // of its opening. The rolling transcript fold is linear over XOR, so the halves' transcripts XOR into the opening's.
@@ -382,6 +422,29 @@ void pearlhash_wmma_hash_fused(const int8_t* A, const int8_t* B,
 #endif
       }
       __builtin_amdgcn_sched_barrier(0);
+#if PEARLHASH_GFX11_BUFFER >= 2 && PEARLHASH_GFX11_PREFETCH
+      // A tiles rotate through prefetch + 1 operands: tile i + prefetch loads while tile i multiplies, and slot
+      // t % (prefetch + 1) holds tile t.
+      constexpr int prefetch = PEARLHASH_GFX11_PREFETCH;
+      v4i a[prefetch + 1];
+      #pragma unroll
+      for (int i = 0; i < prefetch; ++i)
+        a[i] = pearlhash_gfx11_operand_buffer(a_resource11, i < a_tiles ? i : 0, kk, a_row, phase);
+      #pragma unroll
+      for (int i = 0; i < PEARLHASH_ER; ++i) {
+        const int next = i + prefetch;
+        if (next < PEARLHASH_ER)
+          a[next % (prefetch + 1)] =
+              pearlhash_gfx11_operand_buffer(a_resource11, next < a_tiles ? next : 0, kk, a_row, phase);
+        // The barriers keep each load ahead of the WMMAs it overlaps.
+        __builtin_amdgcn_sched_barrier(0);
+        #pragma unroll
+        for (int j = 0; j < lane_columns; ++j)
+          acc[i][j] =
+              __builtin_amdgcn_wmma_i32_16x16x16_iu8_w64(true, a[i % (prefetch + 1)], true, b[j], acc[i][j], false);
+        __builtin_amdgcn_sched_barrier(0);
+      }
+#else
       #pragma unroll
       for (int i = 0; i < PEARLHASH_ER; ++i) {
         const v4i a =
@@ -394,6 +457,7 @@ void pearlhash_wmma_hash_fused(const int8_t* A, const int8_t* B,
         for (int j = 0; j < lane_columns; ++j)
           acc[i][j] = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w64(true, a, true, b[j], acc[i][j], false);
       }
+#endif
     }
 #else
     v2i a[PEARLHASH_ER], b[PEARLHASH_EC];
@@ -490,25 +554,7 @@ void pearlhash_wmma_hash_fused(const int8_t* A, const int8_t* B,
 #else
       tr_hash[w] = transcript[w];
 #endif
-    if (debug_checksum)
-      atomicAdd(&result->chk, tile_mix(proof_row, proof_col, tr_hash));
-    uint32_t jackpot[8];
-    if (tile_wins(tr_hash, key, target, jackpot)) {
-      const int slot = atomicAdd(&result->found, 1);
-      if (slot < kPearlHashWinners) {
-        PearlHashWinner& winner = result->winners[slot];
-        result->seed = seed;
-        winner.row = proof_row;
-        winner.col = proof_col;
-        #pragma unroll
-        for (int w = 0; w < 8; ++w) {
-          winner.jackpot[w * 4] = (uint8_t)jackpot[w];
-          winner.jackpot[w * 4 + 1] = (uint8_t)(jackpot[w] >> 8);
-          winner.jackpot[w * 4 + 2] = (uint8_t)(jackpot[w] >> 16);
-          winner.jackpot[w * 4 + 3] = (uint8_t)(jackpot[w] >> 24);
-        }
-      }
-    }
+    record_tile(proof_row, proof_col, tr_hash, key, target, result, seed, debug_checksum);
   }
 }
 #else
@@ -628,22 +674,7 @@ void pearlhash_wmma_hash_fused(const int8_t* __restrict__ A, const int8_t* __res
   uint32_t tr_hash[16];
   #pragma unroll
   for (int w = 0; w < 16; ++w) tr_hash[w] = transcripts[tile * 256u + w];
-  if (debug_checksum) atomicAdd(&result->chk, tile_mix(proof_row, proof_col, tr_hash));
-  uint32_t jackpot[8];
-  if (!tile_wins(tr_hash, key, target, jackpot)) return;
-  const int place = atomicAdd(&result->found, 1);
-  if (place >= kPearlHashWinners) return;
-  PearlHashWinner& winner = result->winners[place];
-  result->seed = seed;
-  winner.row = proof_row;
-  winner.col = proof_col;
-  #pragma unroll
-  for (int w = 0; w < 8; ++w) {
-    winner.jackpot[w * 4] = (uint8_t)jackpot[w];
-    winner.jackpot[w * 4 + 1] = (uint8_t)(jackpot[w] >> 8);
-    winner.jackpot[w * 4 + 2] = (uint8_t)(jackpot[w] >> 16);
-    winner.jackpot[w * 4 + 3] = (uint8_t)(jackpot[w] >> 24);
-  }
+  record_tile(proof_row, proof_col, tr_hash, key, target, result, seed, debug_checksum);
 }
 #endif
 #endif
