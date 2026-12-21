@@ -16,13 +16,27 @@ test("BeamHash III share statuses use the common accepted/rejected accounting", 
   }, async ({ socket, poolConfig }) => {
     pool.connect_pool_throttle(0, () => { throw new Error("Unexpected Beam job"); });
     socket.emit("connect");
-    socket.emit("data", Buffer.from(JSON.stringify({ id: "login", method: "result", code: 0 }) + "\n"));
+    const loginSuccess = Buffer.from(JSON.stringify({ id: "login", method: "result", code: 0 }) + "\n");
+    socket.emit("data", loginSuccess);
+    for (const id of [ 1, 2, "login" ]) { pool.pool_write(0, { id, method: "solution" }); }
     socket.emit("data", Buffer.from(JSON.stringify({ id: 1, method: "result", code: 1 }) + "\n"));
     socket.emit("data", Buffer.from(JSON.stringify({
       id: 2, method: "result", code: 2, description: "rejected",
     }) + "\n"));
     assert.equal(poolConfig.good_shares, 1);
     assert.equal(poolConfig.bad_shares, 1);
+    socket.emit("data", loginSuccess);
+    assert.equal(poolConfig.pending_beam_submit_ids?.get("login"), 1);
+    socket.emit("data", Buffer.from(JSON.stringify({ id: "login", method: "result", code: 1 }) + "\n"));
+    assert.equal(poolConfig.good_shares, 2);
+    assert.equal(poolConfig.bad_shares, 1);
+    pool.pool_write(0, { id: "login", method: "solution" });
+    const collision = JSON.stringify({ id: "login", method: "result", code: 2 }) + "\n";
+    socket.emit("data", Buffer.from(collision.repeat(2)));
+    assert.equal(poolConfig.good_shares, 2);
+    assert.equal(poolConfig.bad_shares, 2);
+    assert.equal(poolConfig.logged_in, true);
+    assert.equal(poolConfig.pending_beam_submit_ids?.size, 0);
   });
 });
 

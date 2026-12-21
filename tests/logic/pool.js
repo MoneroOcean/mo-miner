@@ -3,7 +3,7 @@
 const s = require("./support");
 const {
   describe, test, events, tls, opts, helper, pool, noOp, loadMinerWithStubs,
-  mockPoolConfig, mockPoolOptions, clearPoolTimers, withMockPool, unexpectedPoolJob,
+  mockPoolConfig, mockPoolOptions, clearPoolTimers, withMockPool, unexpectedPoolJob, sendLines,
 } = s;
 /** @type {typeof import("node:assert/strict")} */
 const assert = s.assert;
@@ -1602,7 +1602,7 @@ describe("Login authorization and reconnect state", () => {
     await withMockPool({ pool: { protocol: "eth" }}, async ({ socket, poolConfig, switched }) => {
       pool.connect_pool_throttle(0, unexpectedPoolJob);
       for (const field of transientFields) { poolConfig[field] = "transient"; }
-      poolConfig.job_state = { eth_target: "1234", extra_nonce: "beef", pearlhash_proof_encodings: [ "gzip" ]};
+      poolConfig.job_state = { eth_target: "1234", extra_nonce: "beef" };
       poolConfig.last_job = { job_id: "old-job", submit_mode: "eth" };
       poolConfig.last_connect_time = 12345;
       poolConfig.good_shares = 7;
@@ -1948,24 +1948,60 @@ describe("Share response accounting and error routing", () => {
     });
   });
 
-  test("Beam solutions drain on their result and optional Iron Fish replies leave no pending share", async () => {
+  test("Beam solutions drain on their results and optional Iron Fish replies do not delay shutdown", async () => {
     await withMockPool({ pool: { protocol: "beam" }}, async ({ socket, poolConfig }) => {
       pool.connect_pool_throttle(0, unexpectedPoolJob);
-      pool.pool_write(0, { id: "job", method: "solution", nonce: "0000000000000001", output: "00" });
+      poolConfig.last_job = { job_id: "job" };
+      for (const nonce of [ "0000000000000001", "0000000000000002" ]) {
+        pool.pool_write(0, { id: "job", method: "solution", nonce, output: "00" });
+      }
       let finished = false;
       const drain = pool.waitForPendingShares(250).then(() => { finished = true; });
       await new Promise(resolve => setImmediate(resolve));
       assert.equal(finished, false);
-      socket.emit("data", Buffer.from('{"id":"job","method":"result","code":1}\n'));
+      const reply = { id: "job", method: "result", code: 1 };
+      sendLines(socket, { ...reply, id: "unknown" }, reply);
+      assert.equal(poolConfig.good_shares, 1);
+      assert.equal(poolConfig.pending_beam_submit_ids?.get("job"), 1);
+      sendLines(socket, reply, reply);
       await drain;
       assert.equal(poolConfig["pending_submit_count"], 0);
-      assert.equal(poolConfig.good_shares, 1);
+      assert.equal(poolConfig.good_shares, 2);
+      assert.equal(poolConfig.pending_beam_submit_ids?.size, 0);
     });
     await withMockPool({ pool: { protocol: "ironfish" }}, async ({ poolConfig }) => {
       pool.connect_pool_throttle(0, unexpectedPoolJob);
+      poolConfig.last_job = { job_id: "job" };
       pool.pool_write(0, { id: 2, method: "mining.submit", body: { miningRequestId: "job" }});
+      assert.equal(poolConfig.pending_ironfish_submit_count, 1);
       assert.equal(poolConfig["pending_submit_count"], 0);
+      assert.equal(poolConfig.response_timer, undefined);
+      let finished = false;
+      const drain = pool.waitForPendingShares(250).then(() => { finished = true; });
+      await Promise.resolve();
+      assert.equal(finished, true);
+      await drain;
     });
+  });
+
+  test("Beam limits outstanding job IDs and resumes tracking when a reply arrives", async () => {
+    const logs = await captureErrorLogs(async () => {
+      await withMockPool({ pool: { protocol: "beam" }}, async ({ socket, poolConfig, writes }) => {
+        pool.connect_pool_throttle(0, unexpectedPoolJob);
+        const solution = (/** @type {number} */ id) => ({ id, method: "solution" });
+        for (let id = 0; id < 4096; ++id) { pool.pool_write(0, solution(id)); }
+        pool.pool_write(0, solution(4096));
+        assert.equal(writes.length, 4096);
+        assert.equal(poolConfig.pending_beam_submit_ids?.size, 4096);
+        sendLines(socket, { id: "12", method: "result", code: 1 });
+        pool.pool_write(0, solution(4096));
+        assert.equal(writes.length, 4097);
+        assert.equal(poolConfig.pending_beam_submit_ids?.size, 4096);
+        socket.emit("error", new Error("reconnect"));
+        assert.equal(poolConfig.pending_beam_submit_ids, undefined);
+      });
+    });
+    assert.ok(logs.some((line) => line.includes("Too many pending Beam submit job IDs")));
   });
 
   test("share drain rejects invalid timeout budgets", () => {
@@ -2131,6 +2167,9 @@ describe("Share response accounting and error routing", () => {
           assert.equal(poolConfig.logged_in, false);
           assert.equal(poolConfig.bad_shares, 0);
 
+          for (let request = 0; request < 3; ++request) {
+            pool.pool_write(0, { id: 2, method: "mining.submit", body: { miningRequestId: request }});
+          }
           socket.emit("data", Buffer.from(JSON.stringify({
             id: 0, error: { id: 2, message: "Iron Fish submit failed" },
           }) + "\n"));
@@ -2209,5 +2248,673 @@ describe("Share response accounting and error routing", () => {
     assert.ok(jobMessage.job);
     assert.equal(jobMessage.job.blob_hex, "ab".repeat(11));
     assert.equal(jobMessage.job.nonceoffset, 7);
+  });
+});
+
+describe("Earlier pool job shares", () => {
+  // Captured before withMockPool stubs it, so a test can return to the primary through the real failover path.
+  const realSwitchPool = pool.switch_pool;
+  const createMessages = require("../../miner/messages");
+  const submission = require("../../miner/submission");
+  const net = require("node:net");
+  /** @param {string | number} job_id @param {number} height */
+  const moJob = (job_id, height, parent = "ab") => ({ method: "job", params: {
+    algo: "rx/0", blob: "10108181818101" + parent.repeat(32) + "00".repeat(4), job_id,
+    target: "ffffffff", height, seed_hash: "11".repeat(32) }});
+
+  /**
+   * Run the real pool and result handler against a logged-in mock pool. Its setJob issues a fresh token per dispatch
+   * like miner/jobs.js, and `result` reports a share of a job object and returns the job IDs it submitted.
+   * @param {Pick<Parameters<typeof withMockPool>[0], "pool" | "opt">} options
+   * @param {(harness: {socket: NonNullable<Parameters<typeof withMockPool>[0]["socket"]>,
+   *   poolConfig: ReturnType<typeof mockPoolConfig>, logs: string[], writes: UnknownRecord[],
+   *   setJob: (job: PoolJob) => MiningJob, notify: (...messages: unknown[]) => void,
+   *   result: (job: {job_id?: unknown, job_token?: unknown} | null | undefined, extra?: UnknownRecord) => unknown[]}
+   * ) => unknown} callback
+   */
+  async function withResults(options, callback) {
+    await withMockPool({ ...options, pool: { logged_in: true, ...options.pool }}, async ({ socket, writes, poolConfig }) => {
+      /** @type {string[]} */
+      const logs = [];
+      const capture = (/** @type {string} */ message) => { logs.push(message); };
+      const previousLogs = { log: helper.log, log1: helper.log1, log2: helper.log2, log_err: helper.log_err };
+      Object.assign(helper, { log: capture, log1: capture, log2: capture, log_err: capture });
+      try {
+        let token = 0;
+        const setJob = (/** @type {PoolJob} */ job) => {
+          job.job_token = String(++token);
+          return keepMiningJob(job);
+        };
+        const { messageHandler } = createMessages({
+          fs: require("node:fs"), h: helper, p: pool, opt: /** @type {MinerOptions} */ (/** @type {unknown} */ (testGlobal.opt)),
+          submission, test: { result: "", result_hash_hex: null, thread_tested: 0 }, exit: () => false,
+          getLastJob: () => null, getAlgoParamsBenchCallback: () => null, restartWorkers: () => Promise.resolve(),
+          setTimeout: () => undefined,
+        });
+        pool.connect_pool_throttle(0, setJob);
+        const result = (/** @type {{job_id?: unknown, job_token?: unknown} | null | undefined} */ job,
+          /** @type {UnknownRecord} */ extra = {}) => {
+          const before = writes.length;
+          messageHandler({ thread_id: 0, type: "result", value: {
+            pool_id: "0", job_id: String(job?.job_id), job_token: job?.job_token, worker_id: "worker",
+            nonce: "0000000000000001", hash: "00".repeat(32), mix_hash: "22".repeat(32), ...extra }});
+          return writes.slice(before).map((write) => {
+            const params = write["params"];
+            if (Array.isArray(params)) { return params[1]; }
+            const submit = /** @type {UnknownRecord | undefined} */ (params ?? write["body"]);
+            return submit?.["job_id"] ?? submit?.["miningRequestId"] ?? write["id"];
+          });
+        };
+        await callback({ socket, poolConfig, logs, writes, setJob, notify: (...messages) => sendLines(socket, ...messages),
+          result });
+      } finally {
+        Object.assign(helper, previousLogs);
+      }
+    });
+  }
+
+  test("a refresh submits an earlier share under its own job ID and tracks one in flight", async () => {
+    await withResults({}, async ({ poolConfig, logs, writes, notify, result }) => {
+      notify(moJob("a", 100));
+      const first = poolConfig.last_job;
+      notify(moJob("b", 100));
+      assert.deepEqual(result(first), [ "a" ]);
+      assert.deepEqual(result(first), []);
+      assert.deepEqual(result(poolConfig.last_job), [ "b" ]);
+      const firstRequest = writes[0]?.["id"];
+      assert.equal(typeof firstRequest, "number");
+      assert.notEqual(firstRequest, 3);
+      assert.equal(writes[1]?.["id"], 3);
+      notify({ id: 3, result: true }, { id: 71, result: false });
+      assert.deepEqual(result(first), []);
+      let complete = false;
+      const drain = pool.waitForPendingShares(250).then(() => { complete = true; });
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(complete, false);
+      notify({ id: String(firstRequest), result: { status: "OK" }}, { id: firstRequest, result: false });
+      await drain;
+      assert.equal(poolConfig.good_shares, 2);
+      assert.equal(poolConfig.bad_shares, 0);
+      assert.deepEqual(result(first), [ "a" ]);
+      assert.notEqual(writes[2]?.["id"], firstRequest);
+      assert.equal(logs.filter((line) => line.includes("Share of the earlier job accepted")).length, 1);
+    });
+  });
+
+  test("a new block drops the earlier job's results", async () => {
+    await withResults({}, ({ poolConfig, notify, result }) => {
+      notify(moJob("a", 100));
+      const first = poolConfig.last_job;
+      notify(moJob("b", 101));
+      assert.deepEqual(result(first), []);
+      // Different seeds and observable same-height reorganizations also clear the history.
+      notify(moJob("c", 101));
+      const sameChain = poolConfig.last_job;
+      notify({ method: "job", params: { ...moJob("d", 101).params, seed_hash: "33".repeat(32) }});
+      assert.deepEqual(result(sameChain), []);
+      notify(moJob("e", 101));
+      const priorParent = poolConfig.last_job;
+      notify(moJob("f", 101, "cd"));
+      assert.deepEqual(result(priorParent), []);
+      assert.deepEqual(result(poolConfig.last_job), [ "f" ]);
+    });
+  });
+
+  for (const algo of [ "rx/0", "panthera", "cn/0", "cn/gpu", "cn-heavy/xhv", "cn-lite/0", "cn-pico/0",
+    "argon2/chukwa", "argon2/chukwav2", "argon2/wrkz" ]) {
+    test(`${algo} login jobs retain only shares with the same CryptoNote parent`, async () => {
+      await withResults({}, ({ poolConfig, notify, result, writes }) => {
+        const publish = (/** @type {string} */ id, /** @type {string} */ parent) => {
+          const job = moJob(id, 100, parent);
+          notify({ ...job, params: { ...job.params, algo }});
+        };
+        publish("a", "ab");
+        const first = poolConfig.last_job;
+        publish("b", "ab");
+        assert.deepEqual(result(first), [ "a" ]);
+        notify({ id: writes[0]?.["id"], result: true });
+        const second = poolConfig.last_job;
+        publish("c", "cd");
+        assert.deepEqual(result(first), []);
+        assert.deepEqual(result(second), []);
+        assert.deepEqual(result(poolConfig.last_job), [ "c" ]);
+      });
+    });
+  }
+
+  test("a CryptoNote-shaped byte sequence in a different header family is not a parent hash", async () => {
+    await withResults({}, ({ poolConfig, notify, result }) => {
+      const publish = (/** @type {string} */ id, /** @type {string} */ bytes) => {
+        const job = moJob(id, 100, bytes);
+        notify({ ...job, params: { ...job.params, algo: "xelishashv3", blob: job.params.blob.padEnd(224, "0") }});
+      };
+      publish("a", "ab");
+      const first = poolConfig.last_job;
+      publish("b", "cd");
+      assert.deepEqual(result(first), [ "a" ]);
+    });
+  });
+
+  test("login jobs use either seed field and compare the previous hash in Verthash headers", async () => {
+    await withResults({}, ({ poolConfig, notify, result, writes }) => {
+      notify(moJob("a", 100));
+      const first = poolConfig.last_job;
+      const publish = (/** @type {string} */ id, /** @type {string} */ seed) =>
+        notify({ method: "job", params: { ...moJob(id, 100).params, seed_hash: undefined, seed_hex: seed.repeat(32) }});
+      publish("b", "11");
+      assert.deepEqual(result(first), [ "a" ]);
+      notify({ id: writes[0]?.["id"], result: true });
+      const second = poolConfig.last_job;
+      publish("c", "22");
+      assert.deepEqual(result(first), []);
+      assert.deepEqual(result(second), []);
+    });
+    await withResults({}, ({ poolConfig, notify, result, writes }) => {
+      const publish = (/** @type {number} */ id, /** @type {string} */ parent) => notify({ method: "job", params: {
+        algo: "verthash", job_id: id, height: 100, difficulty: 1,
+        blob_hex: "20000000" + parent.repeat(32) + id.toString(16).padStart(88, "0"),
+      }});
+      publish(1, "11");
+      const first = poolConfig.last_job;
+      publish(2, "11");
+      assert.deepEqual(result(first), [ 1 ]);
+      notify({ id: writes[0]?.["id"], result: true });
+      const second = poolConfig.last_job;
+      publish(3, "22");
+      assert.deepEqual(result(first), []);
+      assert.deepEqual(result(second), []);
+    });
+  });
+
+  test("a reconnect drops the earlier job's results", async () => {
+    await withResults({}, ({ socket, poolConfig, setJob, notify, result, writes }) => {
+      notify(moJob("a", 100));
+      const first = poolConfig.last_job;
+      notify(moJob("b", 100));
+      assert.deepEqual(result(first), [ "a" ]);
+      const firstRequestId = writes[0]?.["id"];
+      socket.emit("error", new Error("reconnect"));
+      assert.equal(poolConfig["pending_retained_share"], undefined);
+      assert.deepEqual(result(first), []);
+      const next = Object.assign(new events.EventEmitter(), {
+        write: (/** @type {string} */ message) => { writes.push(JSON.parse(message)); }, destroy: noOp,
+      });
+      net.connect = /** @type {typeof net.connect} */ (/** @type {unknown} */ (() => next));
+      poolConfig.last_connect_time = 0;
+      pool.connect_pool_throttle(0, setJob);
+      poolConfig.logged_in = true;
+      sendLines(next, moJob("a", 100));
+      const restarted = poolConfig.last_job;
+      sendLines(next, moJob("b", 100));
+      assert.deepEqual(result(first), []);
+      assert.deepEqual(result(restarted), [ "a" ]);
+      const secondRequestId = writes[1]?.["id"];
+      assert.notEqual(secondRequestId, firstRequestId);
+      notify({ id: firstRequestId, result: false }, { id: secondRequestId, result: false });
+      sendLines(next, { id: firstRequestId, result: false }, { id: secondRequestId, result: true });
+      assert.equal(poolConfig.good_shares, 1);
+      assert.equal(poolConfig.bad_shares, 0);
+    });
+  });
+
+  test("a donation switch and the return to the primary drop the earlier job's results", async () => {
+    await withResults({ opt: { pool_ids: { active: 0, primary: 0, donate: 1 }}}, ({ poolConfig, setJob, notify, result }) => {
+      testGlobal.opt.pools.push(mockPoolConfig());
+      notify(moJob("a", 100));
+      const first = poolConfig.last_job;
+      notify(moJob("b", 100));
+      const second = poolConfig.last_job;
+      // The donation pool's first job makes it active; the primary keeps only its current job.
+      testGlobal.opt.pool_ids.active = 1;
+      assert.deepEqual(result(first), []);
+      // A primary job received during donation becomes the first dispatched job on reactivation.
+      notify(moJob("c", 100));
+      const inactive = poolConfig.last_job;
+      // Donation ends through failover, which re-dispatches the primary's stored job under a new token.
+      realSwitchPool(1, setJob);
+      assert.equal(testGlobal.opt.pool_ids.active, 0);
+      assert.equal(poolConfig.last_job, inactive);
+      assert.deepEqual(result(first), []);
+      assert.deepEqual(result(second), []);
+      assert.deepEqual(result(inactive), [ "c" ]);
+      notify(moJob("d", 100));
+      assert.deepEqual(result(inactive), [ "c" ]);
+    });
+  });
+
+  test("clean and malformed flags invalidate earlier Raven, Ergo, Equihash and Verthash jobs", async () => {
+    const fixtures = [
+      {
+        protocol: "raven", algo: "kawpow",
+        params: (/** @type {string} */ id, /** @type {unknown} */ clean, parent = "11") =>
+          [ id, id.padEnd(64, "0"), parent.repeat(32), "00000000ff" + "00".repeat(27), clean, 100 ],
+      },
+      {
+        protocol: "erg", algo: "autolykos2",
+        params: (/** @type {string} */ id, /** @type {unknown} */ clean) =>
+          [ id, 100, id.padEnd(64, "0"), "", "", 2, "999", "00000001", clean ],
+      },
+      {
+        protocol: "zelhash", algo: "zelhash",
+        params: (/** @type {string} */ id, /** @type {unknown} */ clean, parent = "11") =>
+          [ id, "04000000", parent.repeat(32), id.padEnd(64, "0"), "00".repeat(32), "00000001", "1d00ffff", clean ],
+      },
+      {
+        protocol: "verthash", algo: "verthash",
+        params: (/** @type {string} */ id, /** @type {unknown} */ clean, parent = "11") =>
+          [ id, parent.repeat(32), "aa", "bb", [], "20000000", "1d00ffff", "00000001", clean ],
+      },
+    ];
+    for (const { protocol, algo, params } of fixtures) {
+      await withResults({ pool: { protocol }, opt: { job: { algo }}}, ({ poolConfig, notify, result, writes }) => {
+        const publish = (/** @type {string} */ id, /** @type {unknown} */ clean, parent = "11") =>
+          notify({ method: "mining.notify", params: params(id, clean, parent) });
+        const proof = { solution: "34" + "ff".repeat(52) };
+        publish("a", true);
+        const first = poolConfig.last_job;
+        publish("b", false);
+        const second = poolConfig.last_job;
+        assert.deepEqual(result(first, proof), [ "a" ], protocol);
+        notify({ id: writes[0]?.["id"], result: true });
+        publish("c", true);
+        assert.deepEqual(result(second, proof), [], protocol);
+        const third = poolConfig.last_job;
+        publish("d", "false");
+        assert.deepEqual(result(third, proof), [], protocol);
+        assert.deepEqual(result(poolConfig.last_job, proof), [ "d" ], protocol);
+        const fourth = poolConfig.last_job;
+        if (protocol !== "erg") {
+          publish("e", false, "22");
+          assert.deepEqual(result(fourth, proof), [], protocol);
+        }
+      });
+    }
+  });
+
+  test("an undecodable notify clears earlier-job eligibility before the next valid job", async () => {
+    await withResults({ pool: { protocol: "raven" }, opt: { job: { algo: "kawpow" }}}, ({ poolConfig, notify, result }) => {
+      const publish = (/** @type {string} */ id) => notify({ method: "mining.notify",
+        params: [ id, id.padEnd(64, "0"), "11".repeat(32), "00000000ff" + "00".repeat(27), false, 100 ]});
+      publish("a");
+      const first = poolConfig.last_job;
+      publish("b");
+      const second = poolConfig.last_job;
+      notify({ method: "mining.notify", params: [ "c", "22".repeat(32), "11".repeat(32) ]});
+      assert.deepEqual(result(first), []);
+      publish("d");
+      assert.deepEqual(result(second), []);
+      assert.deepEqual(result(poolConfig.last_job), [ "d" ]);
+    });
+  });
+
+  test("dialects without a provable block identity keep dropping earlier jobs' results", async () => {
+    const eth = (/** @type {string} */ job_id) => ({ method: "mining.notify",
+      params: [ job_id, "11".repeat(32), job_id.padEnd(64, "0"), false ]});
+    await withResults({ pool: { protocol: "eth" }, opt: { job: { algo: "etchash" }}}, ({ poolConfig, notify, result }) => {
+      notify(eth("a"));
+      const first = poolConfig.last_job;
+      notify(eth("b"));
+      assert.deepEqual(result(first), []);
+      assert.deepEqual(result(poolConfig.last_job), [ "b" ]);
+    });
+    // A login job without a height proves no block either.
+    await withResults({}, ({ poolConfig, notify, result }) => {
+      notify({ method: "job", params: { ...moJob("a", 1).params, height: undefined }});
+      const first = poolConfig.last_job;
+      notify({ method: "job", params: { ...moJob("b", 1).params, height: undefined }});
+      assert.deepEqual(result(first), []);
+    });
+  });
+
+  test("a concurrent current-job rejection stops retention while preserving the earlier share's acceptance", async () => {
+    await withResults({}, ({ socket, poolConfig, logs, writes, notify, result }) => {
+      notify(moJob("a", 100));
+      const first = poolConfig.last_job;
+      notify(moJob("b", 100));
+      const second = poolConfig.last_job;
+      // A reject with no earlier-job share pending leaves retention on.
+      assert.deepEqual(result(second), [ "b" ]);
+      notify({ id: 3, error: { message: "Low difficulty share" }});
+      assert.deepEqual(result(second), [ "b" ]);
+      assert.deepEqual(result(first), [ "a" ]);
+      const retainedId = writes.at(-1)?.["id"];
+      notify({ id: 3, result: { status: "REJECTED" }}, { id: retainedId, result: true });
+      assert.equal(poolConfig.bad_shares, 2);
+      notify(moJob("c", 100));
+      assert.deepEqual(result(second), []);
+      assert.deepEqual(result(poolConfig.last_job), [ "c" ]);
+      assert.equal(poolConfig.good_shares, 1);
+      assert.equal(logs.filter((line) => line.includes("Share of the earlier job accepted")).length, 1);
+      assert.equal(logs.filter((line) => line.includes("Dropping results of earlier jobs")).length, 1);
+      // The next connection starts retaining again.
+      socket.emit("error", new Error("reconnect"));
+      assert.equal(poolConfig["retention_disabled"], undefined);
+    });
+  });
+
+  test("an accepted=false reply counts as a rejection for an earlier login share", async () => {
+    await withResults({}, ({ poolConfig, notify, result, writes }) => {
+      notify(moJob("a", 100));
+      const first = poolConfig.last_job;
+      notify(moJob("b", 100));
+      assert.deepEqual(result(first), [ "a" ]);
+      notify({ id: writes[0]?.["id"], result: { accepted: false }});
+      assert.equal(poolConfig.good_shares, 0);
+      assert.equal(poolConfig.bad_shares, 1);
+      assert.equal(poolConfig["retention_disabled"], true);
+      assert.deepEqual(result(first), []);
+    });
+  });
+
+  test("the connection keeps only the three latest earlier jobs", async () => {
+    await withResults({}, ({ poolConfig, notify, result }) => {
+      const jobs = [];
+      for (const id of [ "a", "b", "c", "d", "e", "f" ]) {
+        notify(moJob(id, 100));
+        jobs.push(poolConfig.last_job);
+      }
+      const ring = /** @type {PoolJob[]} */ (poolConfig["retained_jobs"]);
+      assert.deepEqual(ring.map((job) => job.job_id), [ "e", "d", "c" ]);
+      assert.deepEqual(result(jobs[1]), []);
+      assert.deepEqual(result(jobs[2]), [ "c" ]);
+    });
+  });
+
+  test("wire ID reuse evicts old tokens, including numeric IDs and A to B to A reuse", async () => {
+    await withResults({}, ({ poolConfig, notify, result }) => {
+      notify(moJob(1, 100));
+      const first = poolConfig.last_job;
+      notify(moJob("b", 100));
+      const second = poolConfig.last_job;
+      notify(moJob("1", 100));
+      const third = poolConfig.last_job;
+      assert.deepEqual(result(first), []);
+      assert.deepEqual(result(third), [ "1" ]);
+      notify(moJob("1", 100));
+      assert.deepEqual(result(third), []);
+      notify(moJob("c", 100));
+      assert.deepEqual(result(first), []);
+      assert.deepEqual(result(third), []);
+      assert.deepEqual(result(second), [ "b" ]);
+    });
+  });
+
+  test("malformed earlier shares and missing or failed sockets leave no pending share", async () => {
+    await withResults({}, async ({ socket, poolConfig, logs, notify, result }) => {
+      notify(moJob("a", 100));
+      const first = poolConfig.last_job;
+      notify(moJob("b", 100));
+      const second = poolConfig.last_job;
+      assert.deepEqual(result(first, { hash: undefined, mix_hash: undefined }), []);
+      assert.equal(poolConfig["pending_retained_share"], undefined);
+      assert.deepEqual(result(second), [ "b" ]);
+      notify({ id: 3, result: false });
+      assert.equal(poolConfig["retention_disabled"], undefined);
+      poolConfig.socket = null;
+      assert.deepEqual(result(first), []);
+      assert.equal(poolConfig["pending_retained_share"], undefined);
+      poolConfig.socket = socket;
+      socket.write = () => { throw new Error("write failed"); };
+      assert.deepEqual(result(first), []);
+      assert.equal(poolConfig["pending_retained_share"], undefined);
+      assert.ok(logs.some((line) => line.includes("Invalid compute core message")));
+      assert.ok(logs.every((line) => !line.includes("Submitting a share of the earlier job")));
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(poolConfig.socket, null);
+    });
+  });
+
+  test("a retained Conflux rejection is tracked after a switch to Iron Fish on the same connection", async () => {
+    const password = "mock-secret-job-id";
+    const conflux = (/** @type {string} */ id) => ({
+      algo: "octopus", method: "mining.notify", params: [ id, 100, "11".repeat(32), "0xffff" ],
+    });
+    await withResults({ pool: { use_subscribe: false, pass: password, extensions: [ "mo-native" ],
+      requested_algos: [ "octopus", "fishhash" ]}, opt: { log_level: 2 }},
+    ({ poolConfig, logs, writes, notify, result }) => {
+      notify(conflux(password));
+      const first = poolConfig.last_job;
+      notify(conflux("b"));
+      const second = poolConfig.last_job;
+      assert.deepEqual(result(first), [ password ]);
+      const firstRequest = writes[0]?.["id"];
+      assert.notEqual(firstRequest, 3);
+      assert.deepEqual(result(second), [ "b" ]);
+      notify({
+        algo: "fishhash", method: "mining.notify", body: { miningRequestId: 1, header: "00".repeat(180) },
+      });
+      assert.equal(poolConfig.inferred_protocol, "ironfish");
+      notify({ id: firstRequest, result: [ false, "Invalid job " + password ]});
+      assert.equal(poolConfig.good_shares, 0);
+      assert.equal(poolConfig.bad_shares, 1);
+      assert.equal(poolConfig["retention_disabled"], true);
+      assert.equal(poolConfig["pending_retained_share"], undefined);
+      assert.equal(poolConfig["pending_submit_count"], 1);
+      notify({ id: 3, result: true }, { id: firstRequest, result: true });
+      assert.equal(poolConfig["pending_submit_count"], 0);
+      assert.equal(poolConfig.good_shares, 1);
+      assert.equal(poolConfig.bad_shares, 1);
+      notify(conflux("c"));
+      assert.deepEqual(result(second), []);
+      assert.ok(logs.some((line) => line.includes("Share of the earlier job rejected") &&
+        line.includes('"Invalid job <redacted>"')));
+      assert.ok(logs.every((line) => !line.includes(password)));
+    });
+  });
+
+  test("earlier-job submits and their reject reasons are logged like any share, with credentials redacted", async () => {
+    const login = "wallet-address.rig";
+    await withResults({ pool: { login, pass: "pool-secret" }, opt: { log_level: 2 }},
+      ({ socket, poolConfig, logs, writes, notify, result }) => {
+        notify(moJob("a", 100));
+        const first = poolConfig.last_job;
+        notify(moJob("b", 100));
+        // Without a pool-assigned ID the login dialect submits the login itself as the worker ID.
+        const share = { worker_id: login };
+        poolConfig.socket = null;
+        assert.deepEqual(result(first, share), []);
+        assert.equal(logs.filter((line) => line.includes("Sent to the closed pool socket: ")).length, 1);
+        poolConfig.socket = socket;
+        assert.deepEqual(result(first, share), [ "a" ]);
+        const request = writes[0]?.["id"];
+        const sent = logs.filter((line) => line.includes("Sent to the pool: "));
+        assert.equal(sent.length, 1);
+        assert.ok(sent[0]?.includes(`"id":${request},"method":"submit","params":{"job_id":"a",`));
+        assert.ok(sent[0]?.includes('"id":"<redacted>"'));
+        notify({ id: request, error: { message: `Block expired for ${login} pool-secret` }});
+        assert.ok(logs.some((line) => line.includes(
+          'Share of the earlier job rejected by the pool (0/1): "Block expired for <redacted> <redacted>"')));
+        assert.ok(logs.every((line) => !/wallet-address|pool-secret/.test(line)));
+      });
+  });
+
+  test("a current Conflux rejection disables retention after a native switch to Iron Fish", async () => {
+    await withResults({ pool: { use_subscribe: false, extensions: [ "mo-native" ],
+      requested_algos: [ "octopus", "fishhash" ]}}, ({ poolConfig, writes, notify, result }) => {
+      const conflux = (/** @type {string} */ id) => ({
+        algo: "octopus", method: "mining.notify", params: [ id, 100, "11".repeat(32), "0xffff" ],
+      });
+      notify(conflux("a"));
+      const first = poolConfig.last_job;
+      notify(conflux("b"));
+      assert.deepEqual(result(first), [ "a" ]);
+      assert.deepEqual(result(poolConfig.last_job), [ "b" ]);
+      notify({ algo: "fishhash", method: "mining.notify", body: { miningRequestId: 1, header: "00".repeat(180) }});
+      notify({ id: 3, result: [ false, "Low difficulty share" ]});
+      assert.equal(poolConfig["pending_submit_count"], 0);
+      assert.equal(poolConfig.bad_shares, 1);
+      assert.equal(poolConfig["retention_disabled"], true);
+      notify({ id: writes[0]?.["id"], result: true });
+      assert.equal(poolConfig.good_shares, 1);
+    });
+  });
+
+  for (const switchBack of [ false, true ]) {
+    const state = switchBack ? "after switching back" : "while active";
+    test(`JSON-RPC share errors route separately from Iron Fish errors ${state}`, async () => {
+      await withResults({ pool: { use_subscribe: false, extensions: [ "mo-native" ],
+        requested_algos: [ "rx/0", "fishhash" ]}}, ({ poolConfig, notify, result, writes }) => {
+        notify(moJob("a", 100));
+        const first = poolConfig.last_job;
+        notify(moJob("b", 100));
+        assert.deepEqual(result(first), [ "a" ]);
+        assert.deepEqual(result(poolConfig.last_job), [ "b" ]);
+        const retainedId = writes[0]?.["id"];
+        assert.equal(retainedId, 73);
+        notify({ algo: "fishhash", method: "mining.notify", body: { miningRequestId: 1, header: "00".repeat(180) }});
+        if (switchBack) { notify(moJob("c", 100)); }
+        const error = { id: "1", message: "Iron Fish subscription failed" };
+        notify({ id: retainedId, error }, { id: 3, error });
+        assert.equal(poolConfig.logged_in, switchBack);
+        assert.equal(poolConfig.pending_retained_share?.id, retainedId);
+        assert.equal(poolConfig["pending_submit_count"], 1);
+        assert.equal(poolConfig.bad_shares, 0);
+        assert.equal(poolConfig["retention_disabled"], undefined);
+        for (const id of [ 3, retainedId ]) {
+          notify({ jsonrpc: "2.0", id, error: { code: -32602, id, message: "Invalid submission" }});
+        }
+        assert.equal(poolConfig.pending_retained_share, undefined);
+        assert.equal(poolConfig["pending_submit_count"], 0);
+        assert.equal(poolConfig.bad_shares, 2);
+        assert.equal(poolConfig["retention_disabled"], true);
+      });
+    });
+  }
+
+  for (const source of [ "beamhash3", "fishhash" ]) {
+    test(`delayed ${source} share outcomes apply after a native switch to login`, async () => {
+      const password = "native-submit-password";
+      const isBeam = source === "beamhash3";
+      const description = `delayed share failure ${password}`;
+      await withResults({ pool: { use_subscribe: false, pass: password, extensions: [ "mo-native" ],
+        requested_algos: [ source, "rx/0" ]}, opt: { log_level: 2 }}, ({ poolConfig, logs, notify, result }) => {
+        const publish = (/** @type {number | string} */ id) => notify(isBeam
+          ? { algo: source, id, method: "job", input: "11".repeat(32), difficulty: 1 }
+          : { algo: source, method: "mining.notify", body: { miningRequestId: id, header: "00".repeat(180) }});
+        const sourceShare = (/** @type {number | string} */ id) => {
+          publish(id);
+          assert.deepEqual(result(poolConfig.last_job, isBeam ? { solution: "00".repeat(104) } : {}), [ id ]);
+        };
+        const switchToLogin = () => {
+          notify(moJob("a", 100));
+          const earlier = poolConfig.last_job;
+          notify(moJob("b", 100));
+          assert.equal(poolConfig.inferred_protocol, "login");
+          assert.deepEqual(result(earlier), [ "a" ]);
+        };
+
+        sourceShare(81);
+        switchToLogin();
+        const accepted = isBeam ? { id: "81", method: "result", code: 1 }
+          : { id: 0, method: "mining.submitted", body: { result: true }};
+        if (isBeam) {
+          notify({ id: "login", method: "result", code: 2, description },
+            { id: "81", method: "result", code: 0, nonceprefix: "aabb" },
+            { id: "99", method: "result", code: 2, description });
+          assert.equal(poolConfig.job_state.beam_nonceprefix, undefined);
+        } else {
+          notify({ id: 2, error: { message: description }},
+            { id: 0, method: "mining.submitted", body: { result: "invalid" }},
+            { id: 0, method: "mining.subscribed", error: { id: 2, message: description }},
+            { id: poolConfig.pending_retained_share?.id, error: { id: 1, message: description }});
+        }
+        assert.equal(poolConfig.logged_in, true);
+        assert.equal(poolConfig.good_shares, 0);
+        assert.equal(poolConfig.bad_shares, 0);
+        notify(accepted, accepted);
+        assert.equal(poolConfig.good_shares, 1);
+        assert.equal(poolConfig["retention_disabled"], undefined);
+        notify({ id: poolConfig["pending_retained_share"]?.id, result: { status: "OK" }});
+
+        sourceShare(isBeam ? "login" : 82);
+        switchToLogin();
+        const retainedId = poolConfig.pending_retained_share?.id;
+        assert.notEqual(retainedId, undefined);
+        assert.deepEqual(result(poolConfig.last_job), [ "b" ]);
+        if (isBeam) {
+          const rejected = { id: "login", method: "result", code: 2, description };
+          notify(rejected, rejected);
+        } else {
+          // The outer ID on an Iron Fish error belongs to the server, not to a JSON-RPC submit.
+          const error = { id: "2", message: description };
+          notify({ id: retainedId, error }, { id: 3, error });
+        }
+        assert.equal(poolConfig.good_shares, 2);
+        assert.equal(poolConfig.bad_shares, 1);
+        assert.equal(poolConfig["retention_disabled"], true);
+        assert.equal(poolConfig.pending_retained_share?.id, retainedId);
+        assert.equal(poolConfig["pending_submit_count"], 1);
+        notify({ id: retainedId, result: true }, { id: 3, result: true });
+        assert.equal(poolConfig.good_shares, 4);
+        assert.equal(poolConfig.bad_shares, 1);
+        assert.ok(logs.some((line) => line.includes("delayed share failure <redacted>")));
+        assert.ok(logs.every((line) => !line.includes(password)));
+      });
+    });
+  }
+
+  test("PearlHash earlier submits use their own job's proof encoding", async () => {
+    await withResults({ pool: { protocol: "pearlhash" }, opt: { job: { algo: "pearlhash" }}},
+      ({ poolConfig, writes, notify, result }) => {
+        const publish = (/** @type {string} */ id, /** @type {string} */ encoding) =>
+          notify({ method: "mining.notify", params: {
+            job_id: id, header: "00".repeat(76), height: 100, difficulty: 1, proof_encodings: [ encoding ],
+          }});
+        const proof = { plain_proof: "AQID", jackpot: "00".repeat(32), adjustment_factor: "1" };
+        publish("a", "gzip");
+        const first = poolConfig.last_job;
+        publish("b", "none");
+        assert.deepEqual(result(first, proof), [ "a" ]);
+        assert.deepEqual(result(poolConfig.last_job, proof), [ "b" ]);
+        const earlier = /** @type {UnknownRecord} */ (writes[0]?.["params"]);
+        const current = /** @type {UnknownRecord} */ (writes[1]?.["params"]);
+        assert.equal(earlier["proof_encoding"], "gzip");
+        assert.equal(current["proof_encoding"], undefined);
+        assert.equal(current["plain_proof"], proof.plain_proof);
+      });
+  });
+
+  test("current and earlier Cortex shares use distinct IDs and account for out-of-order replies", async () => {
+    await withResults({ pool: { protocol: "cortex" }, opt: { job: { algo: "c30" }}},
+      ({ poolConfig, logs, writes, notify, result }) => {
+        const publish = (/** @type {string} */ headerByte) => notify({
+          id: 0, result: [ headerByte.repeat(32), "00".repeat(32), "ff".repeat(32), "0x64" ],
+        });
+        const proof = { edges: "00000001".repeat(42) };
+        publish("aa");
+        const first = poolConfig.last_job;
+        publish("bb");
+        assert.deepEqual(result(poolConfig.last_job, proof), [ "0x" + "bb".repeat(32) ]);
+        assert.deepEqual(result(first, proof), [ "0x" + "aa".repeat(32) ]);
+        const currentRequest = writes[0]?.["id"];
+        const firstRequest = writes[1]?.["id"];
+        assert.notEqual(currentRequest, firstRequest);
+        assert.deepEqual(result(first, proof), []);
+        notify({ id: firstRequest, result: true }, { id: currentRequest, result: false });
+        assert.equal(poolConfig.good_shares, 1);
+        assert.equal(poolConfig.bad_shares, 1);
+        assert.ok(logs.some((line) => line.includes("Share of the earlier job accepted")));
+        assert.deepEqual(result(first, proof), [ "0x" + "aa".repeat(32) ]);
+      });
+  });
+
+  test("an undecodable Cortex push clears retention without dispatching work", async () => {
+    await withResults({ pool: { protocol: "cortex" }, opt: { job: { algo: "c30" }}},
+      ({ poolConfig, notify, result }) => {
+        const publish = (/** @type {string} */ headerByte) => notify({
+          id: 0, result: [ headerByte.repeat(32), "00".repeat(32), "ff".repeat(32), "0x64" ],
+        });
+        const proof = { edges: "00000001".repeat(42) };
+        publish("aa");
+        const first = poolConfig.last_job;
+        publish("bb");
+        const second = poolConfig.last_job;
+        notify({ id: "0", result: []});
+        assert.equal(poolConfig.last_job, second);
+        assert.deepEqual(result(first, proof), []);
+        publish("cc");
+        assert.deepEqual(result(second, proof), []);
+        assert.deepEqual(result(poolConfig.last_job, proof), [ "0x" + "cc".repeat(32) ]);
+      });
   });
 });

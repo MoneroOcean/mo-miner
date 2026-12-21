@@ -6,10 +6,12 @@ const net = require("node:net");
 const tls = require("node:tls");
 const h = require("./helper.js");
 const o = require("./opts.js");
-const { normalizeAlgoName, PROGPOW_ALGOS, ZCASH_HEADER_ALGOS, POOL_PROTOCOL_BY_ALGO } = require("./miner/algorithms");
+const {
+  normalizeAlgoName, usesCryptoNoteHeader, PROGPOW_ALGOS, ZCASH_HEADER_ALGOS, POOL_PROTOCOL_BY_ALGO,
+} = require("./miner/algorithms");
 const { hexWithoutPrefix, loginWorker } = require("./miner/submission");
 const { decimalInteger, isObject } = require("./helper/validate");
-const { isIdentifier } = require("./helper/worker-protocol");
+const { isIdentifier, isJobId } = require("./helper/worker-protocol");
 
 // Correctness tests may use normal network services, but must never contact a mining pool. Capture
 // the actual socket functions before logic tests substitute their in-memory sockets, so the guard
@@ -18,6 +20,7 @@ const systemNetConnect = net.connect;
 const systemTlsConnect = tls.connect;
 
 const MAX_POOL_DATA_BUFFER = 1024 * 1024;
+const MAX_PENDING_BEAM_JOB_IDS = 4096;
 // Liveness deadlines. A hung pool process or a silently dropped path (NAT/conntrack expiry,
 // sleep/resume, address change) leaves TCP open: the kernel notices only after ~15 min of
 // retransmitting our own writes, and never for dialects that write only when a share is found.
@@ -123,7 +126,8 @@ function poolLogJson(pool_id, level, prefix, json) {
 const connectionTimers = /** @type {const} */ ([ "first_job_timer", "response_timer", "idle_timer" ]);
 const sessionFields = /** @type {const} */ ([ "inferred_protocol", "negotiated_keepalive", "negotiated_nicehash",
   "worker_id", "extensions", "requested_extensions", "requested_algos", "job_algo", "pending_controls",
-  "pending_cortex_submit_ids" ]);
+  "pending_beam_login", "pending_beam_submit_ids", "pending_cortex_submit_ids", "pending_ironfish_submit_count", "retained_jobs",
+  "pending_retained_share", "retention_disabled" ]);
 
 // Tear down the pool's connection and all session state. A stale socket (one that was already
 // replaced) is ignored, so its late events cannot clear the current connection.
@@ -253,18 +257,25 @@ function pearlhashDiffFromJobId(job_id) {
 
 // Send one JSON-RPC line, arm the response deadline, and (for login dialects with keepalive)
 // reschedule the next keepalived. Write failures surface asynchronously as socket errors.
-/** @param {number} pool_id @param {UnknownRecord} json @returns {void} */
-module.exports.pool_write = function(pool_id, json) {
+/** @param {number} pool_id @param {UnknownRecord} json @param {string} [retainedMode] @returns {void} */
+module.exports.pool_write = function(pool_id, json, retainedMode) {
   const message = JSON.stringify(json);
   const pool = poolAt(pool_id);
-  if (!pool.socket) { return poolLogJson(pool_id, 2, "Sent to the closed pool socket: ", json); }
+  const socket = pool.socket;
+  if (!socket || socket.destroyed) { return poolLogJson(pool_id, 2, "Sent to the closed pool socket: ", json); }
+  const id = json["id"];
+  const method = json["method"];
+  if (retainedMode && (typeof id !== "number" || pool_id !== global.opt.pool_ids.active ||
+      pool.pending_retained_share || pool.retention_disabled)) { return; }
+  // These submit shapes identify their sending dialect even if the connection changes algorithms.
+  const beamId = method === "solution" && isJobId(id) ? String(id) : null;
+  const ironfishSubmit = method === "mining.submit" && id === 2 && isObject(json["body"]);
+  if (beamId !== null && pool.pending_beam_submit_ids?.size === MAX_PENDING_BEAM_JOB_IDS &&
+      !pool.pending_beam_submit_ids.has(beamId)) {
+    return poolLogErr(pool_id, "Too many pending Beam submit job IDs");
+  }
 
   poolLogJson(pool_id, 2, "Sent to the pool: ", json);
-  if ((json["id"] === 3 && (json["method"] === "mining.submit" || json["method"] === "submit")) ||
-      (poolProtocol(pool) === "beam" && json["method"] === "solution")) {
-    ++pool.pending_submit_count;
-  }
-  const socket = pool.socket;
   try {
     socket.write(message + "\n");
   } catch (error) {
@@ -273,9 +284,23 @@ module.exports.pool_write = function(pool_id, json) {
     process.nextTick(() => socket.emit("error", error));
     return;
   }
+  if (!isCurrentPoolSocket(pool_id, socket)) { return; }
+  if (retainedMode && typeof id === "number") {
+    pool.pending_retained_share = { id, mode: retainedMode };
+    poolLog(pool_id, "Submitting a share of the earlier job");
+  } else if (id === 3 && (method === "mining.submit" || method === "submit")) {
+    ++pool.pending_submit_count;
+  } else if (id === "login" && method === "login") {
+    pool.pending_beam_login = true;
+  } else if (beamId !== null) {
+    pool.pending_beam_submit_ids ??= new Map();
+    const pending = pool.pending_beam_submit_ids;
+    pending.set(beamId, (pending.get(beamId) ?? 0) + 1);
+  } else if (ironfishSubmit) {
+    pool.pending_ironfish_submit_count = Math.min(Number.MAX_SAFE_INTEGER, (pool.pending_ironfish_submit_count ?? 0) + 1);
+  }
   // A pong answers the pool, and Iron Fish submit results are an optional extension push.
-  const expectsResponse = json["method"] !== "mining.pong" &&
-    !(usesIronfish(pool) && json["method"] === "mining.submit");
+  const expectsResponse = method !== "mining.pong" && !ironfishSubmit;
   if (expectsResponse && !pool.response_timer) {
     pool.response_timer = poolDeadline(socket, POOL_RESPONSE_TIMEOUT_MS,
       `No response from the pool for ${POOL_RESPONSE_TIMEOUT_MS / 1000} s`);
@@ -304,7 +329,8 @@ module.exports.waitForPendingShares = function(timeoutMs = 5000) {
   return new Promise((resolve) => {
     const poll = () => {
       const pending = global.opt.pools.some((pool) => pool.socket &&
-        (pool.pending_submit_count > 0 || pool.pending_cortex_submit_ids?.size));
+        (pool.pending_submit_count > 0 || pool.pending_beam_submit_ids?.size || pool.pending_cortex_submit_ids?.size ||
+          pool.pending_retained_share));
       if (!pending || performance.now() >= deadline) { resolve(); } else { setTimeout(poll, 25); }
     };
     poll();
@@ -403,6 +429,8 @@ function preparePoolFamily(pool_id, algo) {
   if (pool.job_algo && pool.job_algo !== algo) { pool.job_state = {}; }
   pool.job_algo = algo;
   pool.inferred_protocol = protocolForAlgo(algo) || "login";
+  // Keep recognizing Iron Fish's reply envelopes for this socket after the next switch.
+  if (pool.inferred_protocol === "ironfish") { pool.pending_ironfish_submit_count ??= 0; }
 }
 
 /** @param {PoolConfig} pool @param {unknown} value */
@@ -432,6 +460,10 @@ function applyPoolControl(pool_id, json) {
     const value = json.params[0];
     const prefix = validExtraNonce(value);
     if (!prefix && value !== "") { throw new Error("Invalid pool extranonce"); }
+    if (prefix !== pool.job_state.extra_nonce ||
+        (json.params[1] !== undefined && parseExtraNonce2Size(json.params[1]) !== pool.job_state.extra_nonce2_size)) {
+      discardEarlierJobs(pool);
+    }
     rememberPoolExtraNonceHex(pool_id, prefix);
     if (poolProtocol(pool) === "ironfish") { pool.job_state.ironfish_xn = prefix; }
     if (poolProtocol(pool) === "beam") {
@@ -492,12 +524,78 @@ function activatePoolForJob(pool_id, activePool) {
   if (pool_id === activePool || poolAt(pool_id).last_job) { return; }
   if (pool_id === global.opt.pool_ids.primary) {
     poolLog(pool_id, "Switching active pool to primary " + poolName(pool_id) + " pool");
+    delete poolAt(activePool).retained_jobs;
     softClosePool(activePool);
     global.opt.pool_ids.active = pool_id;
   } else if (pool_id === global.opt.pool_ids.donate) {
     poolLog(pool_id, "Switching active pool to donate " + poolName(pool_id) + " pool");
+    delete poolAt(activePool).retained_jobs;
     global.opt.pool_ids.active = pool_id;
   }
+}
+
+// A worker reports a result when its batch ends, so the result can name a job that the pool has replaced since.
+// A pool keeps the earlier jobs of a block valid after a same-block refresh (MoneroOcean: a miner's last 10), so
+// the active connection keeps the latest ones and submits their results under their own job IDs, one at a time.
+const RETAINED_JOBS = 3;
+// When a dialect only provides height, a fork or pool chain switch can preserve that height. Use
+// the advertised algorithm and seed too, then let the one-in-flight rejection guard bound that risk.
+const heightBlockModes = new Set([ "login", "raven", "conflux", "erg", "echelon", "cortex", "pearlhash" ]);
+
+// CryptoNote puts the previous block hash between three varints and the nonce. Only use the
+// hash when the layout agrees with the nonce offset the worker will use.
+/** @param {PoolJob} job @param {string} blob */
+function cryptoNoteParent(job, blob) {
+  const start = ((job.nonceoffset ?? 39) - 32) * 2;
+  if (start < 6 || start > 60 || blob.length < start + 72) { return ""; }
+  const vars = blob.slice(0, start);
+  const parent = blob.slice(start, start + 64);
+  return /^(?:(?:[89a-f][0-9a-f]){0,9}[0-7][0-9a-f]){3}$/i.test(vars) && /^[0-9a-f]{64}$/i.test(parent)
+    ? parent.toLowerCase() : "";
+}
+
+/** @param {PoolJob} job */
+function retentionGroup(job) {
+  const mode = job.submit_mode ?? "login";
+  const algo = job.algo ?? "";
+  const scope = [ mode, job.protocol, algo, job.xn, job.extra_nonce, job.extra_nonce2_size ];
+  const blob = hexWithoutPrefix(job.blob || job.blob_hex);
+  // The first four bytes of these headers carry version, then the previous block hash.
+  if (mode === "zelhash" || mode === "verthash") {
+    return JSON.stringify([ ...scope, blob.slice(8, 72).toLowerCase() ]);
+  }
+  const height = job.height;
+  if (!heightBlockModes.has(mode) || typeof height !== "number" || !Number.isSafeInteger(height) || height <= 0) {
+    return "";
+  }
+  let parent = "";
+  if (mode === "login") {
+    if (usesCryptoNoteHeader(algo)) {
+      parent = cryptoNoteParent(job, blob);
+    } else if (((algo === "ghostrider" || algo === "verthash") && blob.length === 160) ||
+        (ZCASH_HEADER_ALGOS.has(algo) && blob.length === 280)) {
+      parent = blob.slice(8, 72).toLowerCase();
+    }
+  }
+  return JSON.stringify([ ...scope, height, hexWithoutPrefix(job.seed_hash || job.seed_hex).toLowerCase(), parent ]);
+}
+
+/** @param {PoolConfig} pool */
+function discardEarlierJobs(pool) {
+  delete pool.retained_jobs;
+  if (pool.last_job) { delete pool.last_job.retention_group; }
+}
+
+// A worker uses a local token, but the pool can only identify its work by the wire ID. When
+// a notify reuses an ID, remove every earlier job with that ID even if its token still matches.
+/** @param {PoolConfig} pool @param {PoolJob} job */
+function rememberEarlierJobs(pool, job) {
+  const previous = pool.last_job;
+  const group = job.retention_group;
+  const id = String(job.job_id);
+  pool.retained_jobs = group && previous?.retention_group === group && !job.clean_jobs
+    ? [ previous, ...(pool.retained_jobs ?? []) ].filter((earlier) => String(earlier.job_id) !== id).slice(0, RETAINED_JOBS)
+    : [];
 }
 
 // Accept a decoded pool job: validate its target, switch the active pool on a primary or donation
@@ -533,6 +631,11 @@ function handlePoolJob(pool_id, job, setJob) {
   job.submit_mode ??= null;
   job.protocol = poolProtocol(pool);
   job.submit_result = pool.extensions?.includes("submit-result") === true;
+  job.clean_jobs = job.clean_jobs !== undefined && job.clean_jobs !== false;
+  // An inactive job can become the next active job after failover. Keep its identity so the first
+  // refresh after it is dispatched can retain it, while discarding all history from before failover.
+  job.retention_group = pool.retention_disabled ? "" : retentionGroup(job);
+  if (pool_id === global.opt.pool_ids.active) { rememberEarlierJobs(pool, job); } else { delete pool.retained_jobs; }
   pool.last_job = job;
   if (pool_id === global.opt.pool_ids.active) {
     const miningJob = setJob(job);
@@ -654,19 +757,45 @@ function handleAuthorizeResponse(pool_id, isError, _isOk, errorText, json, setJo
   return loginFailed(pool_id, errorText || ": Authorization rejected");
 }
 
-/** @param {number} pool_id @param {boolean} isError @param {boolean} isOk @param {string} errorText @returns {void} */
-function handleShareResponse(pool_id, isError, isOk, errorText) {
+/** @param {number} pool_id @param {boolean} accepted @param {string} errorText */
+function recordShareResponse(pool_id, accepted, errorText, retained = false) {
   const pool = poolAt(pool_id);
-  // Cortex consumes individual IDs during dispatch. Other acknowledged submits share this count.
-  if (pool.pending_submit_count > 0) { --pool.pending_submit_count; }
-  if (isError || isOk === false) {
+  const subject = retained ? "Share of the earlier job" : "Share";
+  if (!accepted) {
     ++pool.bad_shares;
-    return poolLogErr(pool_id, "Share rejected by the pool " + poolShareStats(pool_id) + errorText);
+    poolLogErr(pool_id, subject + " rejected by the pool " + poolShareStats(pool_id) + errorText);
+    // Even a current-job rejection while the earlier job's share is outstanding disables
+    // further attempts on this connection. Each share still keeps its own outcome.
+    if ((retained || pool.pending_retained_share) && !pool.retention_disabled) {
+      pool.retention_disabled = true;
+      discardEarlierJobs(pool);
+      poolLogErr(pool_id, "Dropping results of earlier jobs on this connection after a rejected share");
+    }
+    return;
   }
-  if (isOk) {
-    ++pool.good_shares;
-    return poolLog(pool_id, "Share accepted by the pool " + poolShareStats(pool_id));
+  ++pool.good_shares;
+  return poolLog(pool_id, subject + " accepted by the pool " + poolShareStats(pool_id));
+}
+
+/** @param {number} pool_id @param {PoolMessage} json
+ * @param {{conflux?: boolean, retained?: boolean}} [options] */
+function handleShareReply(pool_id, json, { conflux = false, retained = false } = {}) {
+  const { result, error } = json;
+  const isError = error !== undefined && error !== null;
+  let accepted = result === true || (!retained && result !== undefined && result !== null && result !== false);
+  let reason = error;
+  // Conflux can reply with [accepted, reason]. Login and native proxies can return status objects.
+  if (conflux && Array.isArray(result)) {
+    accepted = result[0] === true;
+    if (!isError) { reason = result[1]; }
+  } else if (isObject(result)) {
+    const hasStatus = Object.hasOwn(result, "status");
+    const hasAccepted = Object.hasOwn(result, "accepted");
+    if (hasStatus || hasAccepted) {
+      accepted = (!hasStatus || result["status"] === "OK") && (!hasAccepted || result["accepted"] === true);
+    }
   }
+  return recordShareResponse(pool_id, !isError && accepted, poolErrorText(pool_id, reason), retained);
 }
 
 /** @param {number} pool_id @param {boolean} isError @param {boolean} _isOk @param {string} errorText @returns {void} */
@@ -679,14 +808,9 @@ function handleCortexWorkResponse(pool_id, isError, _isOk, errorText) {
 /** @param {number} pool_id @param {PoolMessage} json @param {SetJobCallback} setJob @returns {void} */
 function handlePoolResponse(pool_id, json, setJob) {
   const isError  = "error" in json && json.error !== null;
-  let errorText = isError ? poolErrorText(pool_id, json.error) : "";
-  let isOk   = "result" in json && json.result !== null && json.result !== false;
+  const errorText = isError ? poolErrorText(pool_id, json.error) : "";
+  const isOk   = "result" in json && json.result !== null && json.result !== false;
   const handler = poolResponseHandler(pool_id, json.id);
-  // Conflux submit replies may use [accepted, reason]; array truthiness is not acceptance.
-  if (handler === handleShareResponse && poolProtocol(poolAt(pool_id)) === "conflux" && Array.isArray(json.result)) {
-    isOk = json.result[0] === true;
-    if (!isError && !isOk) { errorText = poolErrorText(pool_id, json.result[1]); }
-  }
   const result = handler(pool_id, isError, isOk, errorText, json, setJob);
   if (handler !== ignorePoolResponse && !isError && isOk && json.id === 1) {
     rememberPoolResponseMetadata(pool_id, json.result);
@@ -750,20 +874,10 @@ function poolResponseHandler(pool_id, id) {
     if (id === 1) { return handleLoginResponse; } // login response
     if (id === 2) { return ignorePoolResponse; } // keepalive response
   }
-  if (usesCortex(pool)) {
-    // IDs 72 and 100 are consumed above by login/getWork. Each submit uses the next safe integer
-    // from 73 so concurrent replies remain distinguishable and may arrive out of order.
-    return typeof id === "number" && pool.pending_cortex_submit_ids?.delete(id)
-      ? handleShareResponse : ignorePoolResponse;
-  }
-  // Share submits use id 3, and pool_write counts the pending ones.
-  if (id === 3 && pool.pending_submit_count > 0) { return handleShareResponse; }
   return ignorePoolResponse;
 }
 
-// Iron Fish handshake replies (mining.subscribed / mining.submitted) are METHOD pushes, NOT
-// {id,result} responses, and Iron Fish reuses ids across messages -- so they must be matched by
-// method, never routed through the id-keyed handlePoolResponse.
+// Iron Fish handshake replies are pushes. Their outer ID is assigned by the server.
 /** @param {number} pool_id @param {PoolMessage} json @returns {void} */
 function handleIronfishSubscribed(pool_id, json) {
   const pool = poolAt(pool_id);
@@ -775,39 +889,38 @@ function handleIronfishSubscribed(pool_id, json) {
   return loginSucceeded(pool_id);
 }
 
-/** @param {number} pool_id @param {PoolMessage} json @returns {void} */
-function handleIronfishSubmitted(pool_id, json) {
-  const ok = isObject(json.body) && json.body["result"] === true;
-  return handleShareResponse(pool_id, !ok, ok, ok ? "" : ": rejected");
+// A nested Iron Fish error carries the request ID inside the error object. Its outer ID is
+// assigned by the server and can coincide with a JSON-RPC submit ID from a different dialect.
+/** @param {number} pool_id @param {PoolMessage} json @returns {boolean} */
+function handleIronfishSubmitReply(pool_id, json) {
+  const pool = poolAt(pool_id);
+  const pending = pool.pending_ironfish_submit_count;
+  const isError = json.error !== undefined && json.error !== null;
+  if (json.method !== "mining.submitted") {
+    if (!isError || typeof json.method === "string") { return false; }
+    const nestedId = isObject(json.error) ? json.error["id"] : undefined;
+    const earlierDialect = pending !== undefined && nestedId !== undefined && nestedId !== null;
+    if (normalizedResponseId(nestedId ?? json.id) !== 2 || !(earlierDialect || usesIronfish(pool))) { return false; }
+  }
+  const result = isObject(json.body) ? json.body["result"] : undefined;
+  if (pending && (isError || typeof result === "boolean")) {
+    pool.pending_ironfish_submit_count = pending - 1;
+    recordShareResponse(pool_id, !isError && result === true, isError ? poolErrorText(pool_id, json.error) : ": rejected");
+  }
+  return true;
 }
 
-// Handle Iron Fish handshake/submit pushes and errors; returns true when the message was consumed.
 /** @param {number} pool_id @param {PoolMessage} json @param {SetJobCallback} setJob @returns {boolean} */
 function handleIronfishMessage(pool_id, json, setJob) {
-  if (poolProtocol(poolAt(pool_id)) !== "ironfish") { return false; }
-  if (json.error !== undefined && json.error !== null) {
-    const pool = poolAt(pool_id);
+  const pool = poolAt(pool_id);
+  if (!usesIronfish(pool)) { return false; }
+  const isError = json.error !== undefined && json.error !== null;
+  if (isError) {
     const nestedId = isObject(json.error) ? json.error["id"] : undefined;
     const responseId = normalizedResponseId(nestedId ?? json.id);
     const errMsg = poolErrorText(pool_id, json.error);
     // handleLoginResponse also drops a job held for authorization.
-    if (json.method === "mining.subscribed") {
-      handleLoginResponse(pool_id, true, false, errMsg, json);
-      return true;
-    }
-    if (json.method === "mining.submitted") {
-      handleShareResponse(pool_id, true, false, errMsg);
-      return true;
-    }
-    if (responseId === 1) {
-      handleLoginResponse(pool_id, true, false, errMsg, json);
-      return true;
-    }
-    if (responseId === 2) {
-      handleShareResponse(pool_id, true, false, errMsg);
-      return true;
-    }
-    if (!pool.logged_in || pool.job_state.pending_job) {
+    if (json.method === "mining.subscribed" || responseId === 1 || !pool.logged_in || pool.job_state.pending_job) {
       handleLoginResponse(pool_id, true, false, errMsg, json);
     } else {
       poolLogErr(pool_id, "Iron Fish error" + errMsg);
@@ -817,10 +930,6 @@ function handleIronfishMessage(pool_id, json, setJob) {
   if (json.method === "mining.subscribed") {
     handleIronfishSubscribed(pool_id, json);
     releasePendingJob(pool_id, setJob);
-    return true;
-  }
-  if (json.method === "mining.submitted") {
-    handleIronfishSubmitted(pool_id, json);
     return true;
   }
   return false;
@@ -838,8 +947,14 @@ function isBeamResult(json) {
 /** @param {number} pool_id @param {BeamResultMessage} json @returns {void} */
 function handleBeamResult(pool_id, json) {
   const pool = poolAt(pool_id);
-  const desc = poolErrorText(pool_id, json.description);
-  if (json.id === "login" || "nonceprefix" in json) {
+  const hasPrefix = Object.hasOwn(json, "nonceprefix");
+  const loginId = json.id === "login";
+  const pendingLogin = pool.pending_beam_login && (loginId || hasPrefix);
+  // A replayed prefixless login acknowledgment can have the same ID as a pending solution.
+  if (loginId && json.code === 0 && !hasPrefix && !pendingLogin) { return; }
+  if (pendingLogin || (hasPrefix && json.code === 0)) {
+    if (poolProtocol(pool) !== "beam") { return; }
+    delete pool.pending_beam_login;
     if (json.code === 0) {
       if (json.nonceprefix !== undefined) {
         if (typeof json.nonceprefix !== "string") { return loginFailed(pool_id, ": Invalid Beam nonce prefix"); }
@@ -849,9 +964,15 @@ function handleBeamResult(pool_id, json) {
       }
       return loginSucceeded(pool_id);
     }
-    return loginFailed(pool_id, desc || ": Login rejected");
+    return loginFailed(pool_id, poolErrorText(pool_id, json.description) || ": Login rejected");
   }
-  return handleShareResponse(pool_id, false, json.code === 1, desc);
+  if (hasPrefix || !isJobId(json.id)) { return; }
+  const id = String(json.id);
+  const pending = pool.pending_beam_submit_ids;
+  const count = pending?.get(id);
+  if (!pending || !count) { return; }
+  if (count === 1) { pending.delete(id); } else { pending.set(id, count - 1); }
+  return recordShareResponse(pool_id, json.code === 1, poolErrorText(pool_id, json.description));
 }
 
 // A mo-native pool may push a control before the job that selects its algorithm family. Retain one
@@ -890,13 +1011,37 @@ function startNativeJob(pool_id, json, markedAlgo) {
 function routePoolMessage(pool_id, json, setJob) {
   const responseEnvelope = typeof json.method !== "string" && Object.hasOwn(json, "id") &&
     (Object.hasOwn(json, "result") || Object.hasOwn(json, "error"));
+  const versionedResponse = responseEnvelope && json.jsonrpc === "2.0";
+  const pool = poolAt(pool_id);
+  if (!versionedResponse) {
+    if (handleIronfishSubmitReply(pool_id, json)) { return; }
+    if (typeof json.method !== "string" && isObject(json.error) && isIdentifier(json.error["id"])) {
+      // An Iron Fish non-submit error also carries a server-assigned outer ID.
+      if (handleIronfishMessage(pool_id, json, setJob) || pool.pending_ironfish_submit_count !== undefined) { return; }
+    }
+  }
   if (responseEnvelope) {
     const responseId = normalizedResponseId(json.id);
     if (responseId !== json.id) { json = { ...json, id: responseId }; }
+    // A native pool can change algorithm and wire dialect with shares still in flight.
+    const retained = pool.pending_retained_share;
+    if (retained && responseId === retained.id) {
+      delete pool.pending_retained_share;
+      return handleShareReply(pool_id, json, { conflux: retained.mode === "conflux", retained: true });
+    }
+    if (responseId === 3 && pool.pending_submit_count > 0) {
+      --pool.pending_submit_count;
+      // A native pool can return a Conflux tuple after it has moved to a different dialect.
+      return handleShareReply(pool_id, json, {
+        conflux: poolProtocol(pool) === "conflux" || pool.extensions?.includes("mo-native") === true,
+      });
+    }
+    if (typeof responseId === "number" && pool.pending_cortex_submit_ids?.delete(responseId)) {
+      return handleShareReply(pool_id, json);
+    }
   }
   // A login response must be routed using the dialect that sent the login. Pushed messages may
   // announce the assigned algorithm before their protocol-specific fields are decoded.
-  const pool = poolAt(pool_id);
   const nativeSwitching = pool.extensions?.includes("mo-native") === true;
   const jobAnnouncement = json.method === "job" || json.method === "mining.notify";
   // A Pearl login reply is a bare `true`, so negotiated extensions may be unknown; a marked job must
@@ -909,8 +1054,8 @@ function routePoolMessage(pool_id, json, setJob) {
   const kind = controlKind(json);
   if (kind) { return nativeSwitching ? deferNativeControl(pool, json, kind) : applyPoolControl(pool_id, json); }
   if (nativeSwitching && jobAnnouncement) { json = startNativeJob(pool_id, json, markedAlgo); }
-  if (poolProtocol(pool) === "beam" && isBeamResult(json)) { return handleBeamResult(pool_id, json); }
-  if (handleIronfishMessage(pool_id, json, setJob)) { return; }
+  if (isBeamResult(json)) { return handleBeamResult(pool_id, json); }
+  if (!versionedResponse && handleIronfishMessage(pool_id, json, setJob)) { return; }
   if (poolProtocol(pool) === "xelis" && json.method === "mining.ping") {
     return module.exports.pool_write(pool_id, { jsonrpc: "2.0", id: json.id, method: "mining.pong" });
   }
@@ -918,7 +1063,10 @@ function routePoolMessage(pool_id, json, setJob) {
     pool.job_state.pending_job = json;
     return;
   }
-  if (usesCortex(pool) && json.id === 100 && pool.pending_cortex_work && "error" in json && json.error !== null) {
+  const cortexWork = usesCortex(pool) && typeof json.method !== "string" &&
+    (normalizedResponseId(json.id) === 0 || (json.id === 100 && pool.pending_cortex_work));
+  if (cortexWork && json.error !== undefined && json.error !== null) {
+    discardEarlierJobs(pool);
     return handlePoolResponse(pool_id, json, setJob);
   }
   // Miningcore answers the initial getWork as id 100, then pushes new protocol-v1 work as id 0.
@@ -929,9 +1077,13 @@ function routePoolMessage(pool_id, json, setJob) {
     if (json.id === 1 && isObject(json.result) && Object.hasOwn(json.result, "job")) {
       rememberPoolResponseMetadata(pool_id, json.result);
     }
+    if (json["clean_jobs"] !== undefined && json["clean_jobs"] !== false) { job.clean_jobs = true; }
     return handlePoolJob(pool_id, job, setJob);
   }
-  if (nativeSwitching && jobAnnouncement) { throw new Error("Invalid native pool job"); }
+  if (jobAnnouncement || cortexWork) {
+    discardEarlierJobs(pool);
+    if (nativeSwitching && jobAnnouncement) { throw new Error("Invalid native pool job"); }
+  }
   if (responseEnvelope) { return handlePoolResponse(pool_id, json, setJob); }
 
   poolLogJson(pool_id, 1, "Unknown message from the pool: ", json);

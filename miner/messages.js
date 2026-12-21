@@ -2,6 +2,7 @@
 
 const zlib = require("node:zlib");
 const gpuTuning = require("../gpu-tuning");
+const { isRandomXAlgo } = require("./algorithms");
 
 const {
   MAX_PEARL_PROOF_BYTES, MAX_PEARL_PROOF_BASE64, MAX_WORKER_ID_CHARS, isJobId, isJobToken, isNonceHex,
@@ -36,7 +37,7 @@ function matchesTestResult(algo, actual, expected) {
  * @param {{
  *   fs: typeof import("node:fs"),
  *   h: typeof import("../helper"),
- *   p: {pool_write(poolId: number, message: UnknownRecord): unknown},
+ *   p: {pool_write(poolId: number, message: UnknownRecord, retainedMode?: string): unknown},
  *   opt: MinerOptions,
  *   submission: typeof import("./submission"),
  *   test: MinerTestState,
@@ -56,8 +57,8 @@ module.exports = ({
   /** @type {string | null} */
   let hashrateJobIdentity = null;
   const MAX_PENDING_CORTEX_SUBMITS = 4096;
-  // Starts at the ctxc_submitLogin id 72, so Cortex shares use 73 and up.
-  let cortexSubmitId = 72;
+  // Cortex and earlier-job submits use distinct IDs, starting above ctxc_submitLogin.
+  let shareSubmitId = 72;
 
   // A device failure usually means the driver reset the GPU: the worker's device context is lost and every later job
   // in that process fails at once, so the workers are replaced. A fresh process normally recovers at the first try;
@@ -74,24 +75,25 @@ module.exports = ({
   // Set from a scheduled restart until the new workers start: errors from the failed generation are the same failure.
   let restartPending = false;
   // A device can also hang without raising an error (a backend that keeps reporting a failed command as running), and
-  // then its worker sends nothing at all. A healthy worker reports a hashrate every minute and its progress on every
-  // job switch, so silence on a live job well past its own report interval is a device failure too: 20 intervals, at
-  // least a minute and at most five, or ten minutes before its first report to cover first-job JIT and DAG builds.
-  const WORKER_STALL_MIN_MS = 60 * 1000;
-  const WORKER_STALL_MAX_MS = 5 * 60 * 1000;
-  const WORKER_STALL_INTERVALS = 20;
+  // then its worker sends nothing at all. A hashing worker reports its hashrate every minute, so five minutes of
+  // silence is a device failure too; fresh workers get ten minutes for their first report, which covers first-job JIT
+  // and DAG builds. The limits are fixed: shares and job switches are reports as well, so the gap between two reports
+  // says nothing about when the next one is due (a share right before the minute report is followed by a full minute
+  // of silence).
+  const WORKER_STALL_MS = 5 * 60 * 1000;
   const WORKER_FIRST_REPORT_MS = 10 * 60 * 1000;
   const WORKER_WATCHDOG_MS = 20 * 1000;
-  // Thread ID -> when its silence started and its last report interval (0 before its first report this generation).
-  /** @type {Map<number, {since: number, interval: number}>} */
+  // Thread ID -> when its silence started and whether it has reported, for the workers of watchedGeneration.
+  /** @type {Map<number, {since: number, reported: boolean}>} */
   const workerReports = new Map();
+  let watchedGeneration = -1;
 
-  function nextCortexSubmitId() {
-    if (cortexSubmitId === Number.MAX_SAFE_INTEGER) { throw new Error("Cortex submit request id space exhausted"); }
-    cortexSubmitId++;
-    // ID 100 belongs to the concurrent ctxc_getWork request and must never identify a share.
-    if (cortexSubmitId === 100) { cortexSubmitId++; }
-    return cortexSubmitId;
+  function nextShareSubmitId() {
+    if (shareSubmitId === Number.MAX_SAFE_INTEGER) { throw new Error("Share submit request id space exhausted"); }
+    shareSubmitId++;
+    // ID 100 belongs to the concurrent ctxc_getWork request.
+    if (shareSubmitId === 100) { shareSubmitId++; }
+    return shareSubmitId;
   }
 
   // Workers report the pool index as a decimal string; unlike pool.js, an unknown index is null.
@@ -162,8 +164,16 @@ module.exports = ({
     return job && job.job_token === value.job_token && String(job.job_id) === String(value.job_id) ? job : null;
   }
 
-  // Submit a worker's share in the dialect of the pool job that produced it. Results whose job token
-  // no longer matches the pool's current job are stale and dropped; malformed results are logged.
+  // A recent job on the active connection whose work may still be accepted by the pool.
+  /** @param {number} pool_id @param {PoolConfig} pool @param {WorkerResult} value */
+  function retainedPoolJob(pool_id, pool, value) {
+    if (pool_id !== opt.pool_ids.active || pool.retention_disabled || pool.pending_retained_share) { return null; }
+    return pool.retained_jobs?.find((job) =>
+      job.job_token === value.job_token && String(job.job_id) === String(value.job_id)) ?? null;
+  }
+
+  // Submit a worker's share in the dialect of the pool job that produced it, which is the pool's current job or a
+  // retained earlier job. Ignore stale results and log malformed results.
   /** @param {WorkerEvent} msg */
   function handleResult(msg) {
     if (!isWorkerResult(msg.value)) { return invalidWorkerMessage(); }
@@ -171,22 +181,24 @@ module.exports = ({
     const pool_id = Number(v.pool_id);
     const pool = workerPool(pool_id);
     if (!pool) { return invalidWorkerMessage(); }
-    const job = matchingPoolJob(pool, v);
+    const current = matchingPoolJob(pool, v);
+    const job = current ?? retainedPoolJob(pool_id, pool, v);
     if (!job) { return; }
     const jobId = job.job_id;
     if (typeof jobId !== "string" && typeof jobId !== "number") { return invalidWorkerMessage(); }
     const submitMode = job.submit_mode;
+    const retainedMode = current ? undefined : (submitMode ?? "login");
     const nativeResult = job.submit_result === true && typeof v.hash === "string" ? v.hash.toLowerCase() : null;
     const send = (/** @type {UnknownRecord} */ body) =>
-      p.pool_write(pool_id, { jsonrpc: "2.0", id: 3, ...body,
-        ...(body["method"] === "mining.submit" && nativeResult !== null ? { result: nativeResult } : {}) });
+      p.pool_write(pool_id, { jsonrpc: "2.0", id: body["id"] ?? (retainedMode ? nextShareSubmitId() : 3), ...body,
+        ...(body["method"] === "mining.submit" && nativeResult !== null ? { result: nativeResult } : {}) }, retainedMode);
     const submit = (/** @type {unknown[] | UnknownRecord | null} */ params) => params
       ? send({ method: "mining.submit", params }) : invalidWorkerMessage();
     // The native worker may stringify IDs, so every dialect forwards the stored pool jobId.
 
     // PearlHash: relay each captured proof; distinct winning seeds can share a job/header.
     // Token matching above excludes stale work without suppressing subsequent proofs.
-    if (submitMode === "pearlhash") { return submit(pearlhashSubmitParams(pool, jobId, v)); }
+    if (submitMode === "pearlhash") { return submit(pearlhashSubmitParams(job, jobId, v)); }
     if (submitMode === "erg") { return submit(submission.ergSubmitParams(pool, job, v)); }
     if (submitMode === "verthash") { return submit([ pool.login, jobId, job.extranonce2, job.ntime, v.nonce ]); }
     if (submitMode === "echelon") { return submit(submission.nexaSubmitParams(pool, job, v)); }
@@ -226,14 +238,11 @@ module.exports = ({
       if (!headerHash || typeof v.edges !== "string" || v.edges.length !== 42 * 8) { return invalidWorkerMessage(); }
       // C30 can find another proof before the prior response arrives. Distinct JSON-RPC IDs keep
       // those responses unambiguous even when a pool processes submissions concurrently.
-      let pending = pool.pending_cortex_submit_ids;
-      if (!pending) {
-        pending = new Set();
-        pool.pending_cortex_submit_ids = pending;
-      }
+      pool.pending_cortex_submit_ids ??= new Set();
+      const pending = pool.pending_cortex_submit_ids;
       if (pending.size >= MAX_PENDING_CORTEX_SUBMITS) { return h.log_err("Too many pending Cortex submissions"); }
-      const requestId = nextCortexSubmitId();
-      pending.add(requestId);
+      const requestId = nextShareSubmitId();
+      if (!retainedMode) { pending.add(requestId); }
       return send({ id: requestId, method: "ctxc_submitWork",
         params: [ "0x" + v.nonce, "0x" + headerHash, "0x" + v.edges ],
         worker: pool.worker || "mom" });
@@ -261,14 +270,14 @@ module.exports = ({
 
   // PearlHash mining.submit object, re-encoding the proof with gzip when the pool advertised it;
   // null for a malformed result.
-  /** @param {PoolConfig} pool @param {string | number} jobId @param {WorkerResult} v
+  /** @param {PoolJob} job @param {string | number} jobId @param {WorkerResult} v
    * @returns {UnknownRecord | null} */
-  function pearlhashSubmitParams(pool, jobId, v) {
+  function pearlhashSubmitParams(job, jobId, v) {
     if (typeof v.plain_proof !== "string" || typeof v.jackpot !== "string" ||
         typeof v.adjustment_factor !== "string") { return null; }
     const rawProof = decodePearlProof(v.plain_proof);
     if (rawProof === null) { return null; }
-    const gzip = pool.job_state.pearlhash_proof_encodings?.includes("gzip") === true;
+    const gzip = job.pearlhash_proof_encodings?.includes("gzip") === true;
     let plainProof = v.plain_proof;
     if (gzip) {
       try {
@@ -349,9 +358,6 @@ module.exports = ({
     }
     return !isNonceHex(previousNonce) || BigInt("0x" + previousNonce) < BigInt("0x" + nextNonce);
   }
-
-  /** @param {string | null} algo */
-  function isRandomXAlgo(algo) { return Boolean(algo && (algo.startsWith("rx/") || algo === "panthera")); }
 
   /** @param {{thread_id: number}} msg */
   function expectedTestThreads(msg) {
@@ -437,7 +443,7 @@ module.exports = ({
   /** @param {number} threadId @param {string} error */
   function recoverDeviceFailure(threadId, error) {
     if (restartPending) { return h.log_err(error); }
-    const now = Date.now();
+    const now = performance.now();
     const failures = (deviceFailures.get(threadId) || []).filter((time) => now - time < DEVICE_FAILURE_WINDOW_MS);
     failures.push(now);
     deviceFailures.set(threadId, failures);
@@ -481,23 +487,35 @@ module.exports = ({
     return undefined;
   }
 
-  // Restart the workers of a live job whose thread went silent (see WORKER_STALL_MS); outside a live job, or while a
-  // restart is pending, the silence clocks start over.
+  // Workers are watched only while they hash the active pool's current live job: not in tests and benchmarks, not while
+  // a restart is pending, and not while they are paused because the active pool lost its job (a restart could not
+  // resume it either).
+  /** @param {MiningJob | null} job @returns {job is MiningJob & {dev: string}} */
+  function workersWatched(job) {
+    return !restartPending && !!job && typeof job.dev === "string" && isJobToken(job.job_token) &&
+      opt.pools[opt.pool_ids.active]?.last_job?.job_token === job.job_token &&
+      !test.result_hash_hex && !getAlgoParamsBenchCallback();
+  }
+
+  // Restart the workers of a live job whose thread went silent (see WORKER_STALL_MS). Fresh workers start new clocks.
+  // While the workers are not watched, every clock starts over at each tick but keeps whether its thread has reported:
+  // a pause is no silence, and a worker that hung before it does not get the first-report time again. The clock is
+  // monotonic, so a wall-clock step or a suspend never reads as silence.
   function checkWorkerStalls() {
     const job = getLastJob();
-    if (restartPending || !job || typeof job.dev !== "string" || !isJobToken(job.job_token) ||
-        test.result_hash_hex || getAlgoParamsBenchCallback()) {
+    const generation = h.worker_generation();
+    const now = performance.now();
+    if (generation !== watchedGeneration) {
       workerReports.clear();
+      watchedGeneration = generation;
+    } else if (!workersWatched(job)) {
+      for (const report of workerReports.values()) { report.since = now; }
     } else {
-      const now = Date.now();
       for (let thread = 0; thread < h.get_dev_threads(job.dev); ++thread) {
-        const report = workerReports.get(thread) || { since: now, interval: 0 };
+        const report = workerReports.get(thread) || { since: now, reported: false };
         workerReports.set(thread, report);
         const silent = now - report.since;
-        const limit = report.interval > 0 ?
-          Math.min(WORKER_STALL_MAX_MS, Math.max(WORKER_STALL_MIN_MS, WORKER_STALL_INTERVALS * report.interval)) :
-          WORKER_FIRST_REPORT_MS;
-        if (silent > limit) {
+        if (silent > (report.reported ? WORKER_STALL_MS : WORKER_FIRST_REPORT_MS)) {
           // The replacement workers start their own clocks.
           workerReports.clear();
           recoverDeviceFailure(thread, `Compute worker ${thread} sent nothing for ${Math.round(silent / 1000)} s`);
@@ -519,11 +537,10 @@ module.exports = ({
   function messageHandler(msg) {
     if (!h.is_worker_event(msg)) { return invalidWorkerMessage(); }
     const type = msg.type;
-    if ((type === "hashrate" || type === "last_nonce" || type === "result") && isSafeIntegerAtLeast(msg.thread_id, 0)) {
-      // The interval since the previous report (or since the watchdog started this thread's clock) scales its limit; a
-      // first report without either takes the one-minute floor.
-      const now = Date.now(), previous = workerReports.get(msg.thread_id);
-      workerReports.set(msg.thread_id, { since: now, interval: Math.max(1, previous ? now - previous.since : 0) });
+    // Only reports on a watched job count: a benchmark's last report says nothing about the live job after it.
+    if ((type === "hashrate" || type === "last_nonce" || type === "result") && isSafeIntegerAtLeast(msg.thread_id, 0) &&
+        workersWatched(getLastJob())) {
+      workerReports.set(msg.thread_id, { since: performance.now(), reported: true });
     }
     const handler = ownValue(masterMessageHandlers, type);
     if (handler) { return handler(msg); }

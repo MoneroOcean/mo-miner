@@ -53,12 +53,14 @@ declare global {
   interface PoolMessage {
     algo?: unknown;
     body?: unknown;
+    clean_jobs?: unknown;
     code?: unknown;
     description?: unknown;
     difficulty?: unknown;
     error?: unknown;
     id?: unknown;
     input?: unknown;
+    jsonrpc?: unknown;
     method?: unknown;
     nonceprefix?: unknown;
     params?: unknown;
@@ -118,7 +120,11 @@ declare global {
 
   type PoolJob = Omit<Partial<MiningJob>, "algo" | "submit_mode"> & {
     algo?: string | null;
+    /** Earlier jobs were invalidated or the clean flag was malformed. */
+    clean_jobs?: boolean;
     nbits?: string;
+    pearlhash_proof_encodings?: Array<"none" | "gzip">;
+    retention_group?: string;
     submit_mode?: string | null;
     submit_result?: boolean;
     protocol?: string;
@@ -141,7 +147,6 @@ declare global {
     nexa_difficulty?: number;
     nexa_target?: string;
     pearlhash_difficulty?: number;
-    pearlhash_proof_encodings?: Array<"none" | "gzip">;
     raven_target?: string;
     stratum_target?: string;
     verthash_difficulty?: number;
@@ -162,9 +167,12 @@ declare global {
     job_algo?: string;
     job_state: PoolJobState;
     pending_controls?: PoolMessage[];
+    pending_beam_login?: boolean;
+    pending_beam_submit_ids?: Map<string, number>;
     pending_cortex_login?: boolean;
     pending_cortex_submit_ids?: Set<number>;
     pending_cortex_work?: boolean;
+    pending_ironfish_submit_count?: number;
     first_job_timer?: NodeJS.Timeout;
     idle_timer?: NodeJS.Timeout;
     inferred_protocol?: string;
@@ -186,6 +194,11 @@ declare global {
     port: number;
     protocol: string | null;
     response_timer?: NodeJS.Timeout;
+    pending_retained_share?: {id: number, mode: string};
+    /** Recent jobs eligible for an earlier-job submit, newest first. */
+    retained_jobs?: PoolJob[];
+    /** The connection rejected a share while an earlier-job share was pending. */
+    retention_disabled?: boolean;
     socket: PoolSocket | null;
     tls_verify: boolean;
     tls_fingerprint: string;

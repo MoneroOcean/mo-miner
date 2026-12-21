@@ -198,6 +198,24 @@ describe("Worker failures and benchmark recovery", () => {
     assert.ok(BigInt("0x" + resent.nonce) > BigInt("0x" + job.nonce));
   });
 
+  test("a restart after the pool lost its job still starts fresh workers", async () => {
+    const miner = await loadMinerWithStubs();
+    startLiveJob(miner);
+    const recreated = miner.recreatedThreadCount();
+    miner.messageHandler(deviceFailure);
+    // The pool is lost during the backoff: pool.js pauses the workers and drops the pool's job.
+    requirePool(miner, miner.global.opt.pool_ids.active).last_job = null;
+    const sent = miner.sentMessages.length;
+    await fireRestart(miner, 5000);
+    assert.equal(miner.recreatedThreadCount(), recreated + 1);
+    assert.equal(miner.sentMessages.length, sent);
+    // The pool's next job for the same algorithm starts no workers of its own, so it needs the restarted ones.
+    startLiveJob(miner, { algo: "cn/0", blob_hex: "00".repeat(43), difficulty: 1, job_id: "reconnected" });
+    assert.equal(miner.recreatedThreadCount(), recreated + 1);
+    assert.equal(requireJobMessage(miner.sentMessages.at(-1))["job_id"], "reconnected");
+    assert.deepEqual(miner.exitCodes, []);
+  });
+
   test("a restarted PearlHash job never restarts at its first seed", async () => {
     /** @param {string[]} extensions */
     const pearlMiner = async (extensions) => {
@@ -249,28 +267,43 @@ describe("Worker failures and benchmark recovery", () => {
     assert.equal(miner.process.exitCode, 1);
   });
 
-  test("a worker silent on a live job restarts once; a slow but reporting worker never does", async (t) => {
-    let now = 1_000_000;
-    t.mock.method(Date, "now", () => now);
+  // Drive the worker watchdog on a mocked monotonic clock (the wall clock stays real, so a watchdog that read it would
+  // never see silence): check() runs its pending 20 s timer, advance() moves the time as well.
+  /** @param {import("node:test").TestContext} t */
+  function watchdogClock(t) {
+    const clock = { now: 1_000_000 };
+    t.mock.method(performance, "now", () => clock.now);
     const fired = new Set();
+    /** @param {StubMiner} miner */
+    const check = (miner) => {
+      const timer = miner.timers.find((candidate) => candidate.delay === 20_000 && !fired.has(candidate) &&
+        !candidate.cleared);
+      assert.ok(timer, "no pending worker watchdog");
+      fired.add(timer);
+      timer.callback();
+    };
     /** @param {StubMiner} miner @param {number} ms */
     const advance = (miner, ms) => {
       for (let elapsed = 0; elapsed < ms; elapsed += 20_000) {
-        now += 20_000;
-        const timer = miner.timers.find((candidate) => candidate.delay === 20_000 && !fired.has(candidate) &&
-          !candidate.cleared);
-        assert.ok(timer, "no pending worker watchdog");
-        fired.add(timer);
-        timer.callback();
+        clock.now += 20_000;
+        check(miner);
       }
     };
-    // A worker reporting once a minute (its first hashrate a minute after the job starts) gets the five-minute cap.
+    return { clock, check, advance };
+  }
+  const hashrateReport = { type: "hashrate", thread_id: 0, value: { hashrate: "100" }};
+  /** @param {StubMiner} miner */
+  const restartScheduled = (miner) => miner.timers.some(({ delay }) => delay === 5000);
+
+  test("a worker silent on a live job restarts once; a reporting worker never does", async (t) => {
+    const { clock, check, advance } = watchdogClock(t);
+    // A worker that reported (its first hashrate a minute after the job starts) is restarted after five silent minutes.
     const silent = await loadMinerWithStubs();
     startLiveJob(silent);
     advance(silent, 60_000);
-    silent.messageHandler({ type: "hashrate", thread_id: 0, value: { hashrate: "100" }});
+    silent.messageHandler(hashrateReport);
     advance(silent, 5 * 60_000);
-    assert.equal(silent.timers.some(({ delay }) => delay === 5000), false);
+    assert.equal(restartScheduled(silent), false);
     advance(silent, 40_000);
     assert.match(silent.loggedErrors.at(-1) || "",
       /^Compute worker 0 sent nothing for 3[0-9]{2} s; restarting compute workers in 5 s \(attempt 1 of 3\)$/);
@@ -278,18 +311,20 @@ describe("Worker failures and benchmark recovery", () => {
     advance(silent, 60_000);
     assert.equal(silent.timers.filter(({ delay }) => delay === 5000).length, 1);
 
-    // A worker reporting every 2 s is restarted within about a minute of going silent.
-    const quick = await loadMinerWithStubs();
-    startLiveJob(quick);
-    for (let report = 0; report < 30; ++report) {
-      now += 2_000;
-      quick.messageHandler({ type: "last_nonce", thread_id: 0, value: { pool_id: "0", job_id: "live",
-        job_token: "x", nonce: "00" }});
-    }
-    advance(quick, 60_000);
-    assert.equal(quick.timers.some(({ delay }) => delay === 5000), false);
-    advance(quick, 20_000);
-    assert.match(quick.loggedErrors.at(-1) || "", /^Compute worker 0 sent nothing for 80 s; restarting/);
+    // Reports seconds apart do not shorten the limit: a share right before the minute report is followed by a full
+    // minute of silence (the next report is due a minute plus one batch later) on a healthy worker.
+    const busy = await loadMinerWithStubs();
+    const job = startLiveJob(busy);
+    advance(busy, 60_000);
+    reportProgress(busy, job, 0, "00000001");
+    clock.now += 1_000;
+    busy.messageHandler(hashrateReport);
+    clock.now += 60_500;
+    check(busy);
+    advance(busy, 220_000);
+    assert.equal(restartScheduled(busy), false);
+    advance(busy, 40_000);
+    assert.match(busy.loggedErrors.at(-1) || "", /^Compute worker 0 sent nothing for 3[0-9]{2} s; restarting/);
 
     const slow = await loadMinerWithStubs();
     startLiveJob(slow);
@@ -297,8 +332,65 @@ describe("Worker failures and benchmark recovery", () => {
       advance(slow, 60_000);
       slow.messageHandler({ type: "hashrate", thread_id: 0, value: { hashrate: "1" }});
     }
-    assert.equal(slow.timers.some(({ delay }) => delay === 5000), false);
+    assert.equal(restartScheduled(slow), false);
     assert.equal(slow.process.exitCode, null);
+  });
+
+  test("fresh workers get their first-report time and paused workers are never restarted", async (t) => {
+    const { advance } = watchdogClock(t);
+    // An algorithm switch starts fresh workers. They cannot report a hashrate in their first minute, and the previous
+    // workers' last report does not count against them.
+    const switched = await loadMinerWithStubs();
+    startLiveJob(switched);
+    advance(switched, 60_000);
+    switched.messageHandler(hashrateReport);
+    advance(switched, 4 * 60_000);
+    const recreated = switched.recreatedThreadCount();
+    startLiveJob(switched, { algo: "cn/1", blob_hex: "00".repeat(43), difficulty: 1, job_id: "switched" });
+    assert.equal(switched.recreatedThreadCount(), recreated + 1);
+    advance(switched, 10 * 60_000);
+    assert.equal(restartScheduled(switched), false);
+    advance(switched, 60_000);
+    assert.match(switched.loggedErrors.at(-1) || "", /^Compute worker 0 sent nothing for 6[0-9]{2} s; restarting/);
+
+    // A lost pool pauses the workers and pool.js drops its job. Their silence is no device failure: a restart would
+    // close them with no job to resume. The pool's next job reaches the same workers, which are then watched again;
+    // a worker that had reported keeps the five-minute limit (it may have hung before the pause).
+    const paused = await loadMinerWithStubs();
+    startLiveJob(paused);
+    advance(paused, 60_000);
+    paused.messageHandler(hashrateReport);
+    requirePool(paused, paused.global.opt.pool_ids.active).last_job = null;
+    const closes = paused.workerCloseDeadlines.length;
+    advance(paused, 30 * 60_000);
+    assert.equal(restartScheduled(paused), false);
+    startLiveJob(paused, { algo: "cn/0", blob_hex: "00".repeat(43), difficulty: 1, job_id: "reconnected" });
+    assert.equal(paused.sentMessages.at(-1)?.type, "job");
+    assert.equal(paused.workerCloseDeadlines.length, closes);
+    advance(paused, 5 * 60_000);
+    assert.equal(restartScheduled(paused), false);
+    advance(paused, 40_000);
+    assert.match(paused.loggedErrors.at(-1) || "", /^Compute worker 0 sent nothing for 3[0-9]{2} s; restarting/);
+  });
+
+  test("the last report of a startup benchmark does not count for the live job on the same workers", async (t) => {
+    const { clock, advance } = watchdogClock(t);
+    const miner = await loadMinerWithStubs({ algoParams: { kawpow: "gpu1" }, waitForMessageType: "bench" });
+    assert.equal(miner.sentMessages.at(-1)?.type, "bench");
+    advance(miner, 40_000);
+    // The benchmark's hashrate report ends it; the pool's first job reaches its workers two seconds later and gets the
+    // first-report time, which covers building the live epoch's DAG.
+    const recreated = miner.recreatedThreadCount();
+    miner.messageHandler(hashrateReport);
+    for (let i = 0; i < 10; ++i) { await new Promise((resolve) => setImmediate(resolve)); }
+    clock.now += 2_000;
+    startLiveJob(miner, { algo: "kawpow", blob: "00".repeat(32), difficulty: 1, job_id: "live", height: 4_000_000 });
+    assert.equal(miner.sentMessages.at(-1)?.type, "job");
+    assert.equal(miner.recreatedThreadCount(), recreated);
+    advance(miner, 10 * 60_000);
+    assert.equal(restartScheduled(miner), false);
+    advance(miner, 60_000);
+    assert.match(miner.loggedErrors.at(-1) || "", /^Compute worker 0 sent nothing for 6[0-9]{2} s; restarting/);
   });
 
   test("a successful hash resets the device failure count", async () => {

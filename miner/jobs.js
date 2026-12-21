@@ -633,18 +633,16 @@ module.exports = ({
   }
 
   // Start fresh workers after failedJob's workers were closed and re-dispatch the active pool job, which resumes past the
-  // progress its workers reported. A later job for another algorithm or device list already started its own workers,
-  // and a benchmark job is not re-dispatched.
+  // progress its workers reported. A later job for another algorithm or device list already started its own workers.
   /** @param {MiningJob} failedJob */
   function restartLiveJob(failedJob) {
     const job = getLastJob();
-    const poolJob = opt.pools[opt.pool_ids.active]?.last_job;
-    if (isExiting() || !job || !poolJob || poolJob.job_token !== job.job_token || job.algo !== failedJob.algo ||
-        job.dev !== failedJob.dev) {
-      return;
-    }
+    if (isExiting() || !job || job.algo !== failedJob.algo || job.dev !== failedJob.dev) { return; }
+    // The closed workers are always replaced: the next job for this algorithm and device list starts none of its own
+    // (see ensureWorkersForJob). When the pool lost its job meanwhile, the fresh workers wait for that next job.
     recreateWorkers(job.algo, job.dev);
-    setJob(poolJob);
+    const poolJob = opt.pools[opt.pool_ids.active]?.last_job;
+    if (poolJob && poolJob.job_token === job.job_token) { setJob(poolJob); }
   }
 
   /** @param {string} algo @param {string} dev */

@@ -283,7 +283,7 @@ describe("PearlHash proof negotiation and claims", () => {
         }) + "\n"));
         const expected = version === undefined ? 3 : Number(version);
         assert.deepEqual(jobs.map((job) => job.pearlhash_cert_version), expected === 3 ? [ 3 ] : []);
-        assert.deepEqual(poolConfig.job_state["pearlhash_proof_encodings"],
+        assert.deepEqual(poolConfig.last_job?.["pearlhash_proof_encodings"],
           expected === 3 ? [ "none", "gzip" ] : undefined);
       });
     }
@@ -409,8 +409,8 @@ describe("PearlHash proof negotiation and claims", () => {
     };
 
     const mo = await loadMinerWithStubs();
-    mo.global.opt.pools[0].job_state["pearlhash_proof_encodings"] = [ "none", "gzip" ];
-    mo.global.opt.pools[0].last_job = { job_id: "job1", job_token: "token", submit_mode: "pearlhash" };
+    mo.global.opt.pools[0].last_job = { job_id: "job1", job_token: "token", submit_mode: "pearlhash",
+      pearlhash_proof_encodings: [ "none", "gzip" ]};
     mo.messageHandler({ thread_id: 0, type: "result", value: result });
     mo.messageHandler({ thread_id: 0, type: "result", value: { ...result }});
     const first = /** @type {Record<string, unknown>} */ (mo.poolWrites[0]?.json.params);
@@ -422,8 +422,8 @@ describe("PearlHash proof negotiation and claims", () => {
     assert.equal(zlib.gunzipSync(Buffer.from(compressedProof, "base64")).toString("base64"), proof);
 
     const external = await loadMinerWithStubs();
-    external.global.opt.pools[0].job_state["pearlhash_proof_encodings"] = [ "none" ];
-    external.global.opt.pools[0].last_job = { job_id: "job1", job_token: "token", submit_mode: "pearlhash" };
+    external.global.opt.pools[0].last_job = { job_id: "job1", job_token: "token", submit_mode: "pearlhash",
+      pearlhash_proof_encodings: [ "none" ]};
     external.messageHandler({ thread_id: 0, type: "result", value: result });
     const externalParams = /** @type {Record<string, unknown>} */ (external.poolWrites[0]?.json.params);
     assert.equal(externalParams["plain_proof"], proof);

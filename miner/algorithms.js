@@ -15,6 +15,14 @@ function normalizeAlgoName(algo) {
   return aliases.get(name) || name;
 }
 
+/** @param {string | null} algo */
+function isRandomXAlgo(algo) { return Boolean(algo && (algo.startsWith("rx/") || algo === "panthera")); }
+
+/** @param {string} algo */
+function usesCryptoNoteHeader(algo) {
+  return isRandomXAlgo(algo) || /^(?:cn|cn-heavy|cn-lite|cn-pico|argon2)\//.test(algo);
+}
+
 // Algorithm families that share a pool dialect, header layout, or GPU tuning surface.
 const PROGPOW_ALGOS = new Set([ "kawpow", "firopow", "evrprogpow", "meowpow" ]);
 // 140-byte Zcash-family headers with a 32-byte nonce at offset 108.
@@ -33,4 +41,7 @@ const POOL_PROTOCOL_BY_ALGO = new Map([
 for (const algo of PROGPOW_ALGOS) { POOL_PROTOCOL_BY_ALGO.set(algo, "raven"); }
 for (const algo of ZCASH_HEADER_ALGOS) { POOL_PROTOCOL_BY_ALGO.set(algo, "zelhash"); }
 
-module.exports = { normalizeAlgoName, PROGPOW_ALGOS, ZCASH_HEADER_ALGOS, KASPA_HEADER_ALGOS, POOL_PROTOCOL_BY_ALGO };
+module.exports = {
+  normalizeAlgoName, isRandomXAlgo, usesCryptoNoteHeader,
+  PROGPOW_ALGOS, ZCASH_HEADER_ALGOS, KASPA_HEADER_ALGOS, POOL_PROTOCOL_BY_ALGO,
+};

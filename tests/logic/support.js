@@ -44,7 +44,8 @@ const repoRoot = path.join(__dirname, "..", "..");
  *   first_job_timer?: ReturnType<typeof setTimeout>, response_timer?: ReturnType<typeof setTimeout>,
  *   idle_timer?: ReturnType<typeof setTimeout>,
  *   last_job: TestJob | null, job_state: PoolJobState, last_connect_time: number,
- *   pending_cortex_submit_ids?: Set<number>,
+ *   pending_beam_submit_ids?: PoolConfig["pending_beam_submit_ids"], pending_cortex_submit_ids?: Set<number>,
+ *   pending_ironfish_submit_count?: number, pending_retained_share?: PoolConfig["pending_retained_share"],
  *   good_shares: number, bad_shares: number,
  *   login: string, pass: string, worker?: string, worker_id?: string, logged_in: boolean,
  *   algo_params?: Record<string, TestAlgoParam>, pending_authorize?: boolean, donation_until?: number,
@@ -185,6 +186,7 @@ async function loadMinerWithStubs(options = {}) {
     },
     exit_now: /** @param {number} code */ (code) => exitCodes.push(code),
     recreate_threads: () => { ++recreatedThreadCount; },
+    worker_generation: () => recreatedThreadCount,
     closeWorkers: /** @param {number} deadline */ (deadline) => {
       workerCloseDeadlines.push(deadline);
       return options.closeWorkerTargets || [];

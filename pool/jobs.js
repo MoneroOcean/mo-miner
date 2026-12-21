@@ -127,7 +127,8 @@ module.exports = ({
 
   /** @param {PoolMessage} json @returns {json is ResultArrayPoolMessage} */
   function isCortexWorkResponse(json) {
-    return (json.id === 100 || json.id === 0) && Array.isArray(json.result) && json.result.length >= 3;
+    return typeof json.method !== "string" && (json.id === 100 || json.id === 0) &&
+      Array.isArray(json.result) && json.result.length >= 3;
   }
 
   /** @param {PoolMessage} json @returns {json is ArrayPoolMessage} */
@@ -316,6 +317,7 @@ module.exports = ({
       algo: fixedAlgoJobName(json, "zelhash"),
       blob: blob,
       job_id: jobId,
+      clean_jobs: p[7] !== false,
       ntime: ntime,
       nonce1_len: nonce1.length / 2,   // bytes of the fixed pool prefix; the rest of the 32 B is nonce2
       noncebytes: 8,                   // the solver's incrementing search counter is 8 bytes
@@ -481,7 +483,7 @@ module.exports = ({
   function loginJobWithResultMetadata(result) {
     const job = { ...result.job };
     for (const key of [
-      "algo", "height", "seed_hash", "target", "difficulty", "extra_nonce", "extra_nonce2_size",
+      "algo", "height", "seed_hash", "seed_hex", "target", "difficulty", "extra_nonce", "extra_nonce2_size",
       "noncebytes", "nonceoffset", "xn", "nicehash_mask", "pearlhash_cert_version", "worker_id",
     ]) {
       if (!Object.hasOwn(job, key) && Object.hasOwn(result, key)) { job[key] = result[key]; }
@@ -523,7 +525,9 @@ module.exports = ({
       blob: header, // 76-byte incomplete header (input for the kernel)
       job_id: jobId,
       height: params["height"] === undefined ? 0 : poolUnsignedInteger(params["height"], "PearlHash height"),
+      clean_jobs: params["clean_jobs"] !== undefined && params["clean_jobs"] !== false,
       pearlhash_cert_version: certVersion,
+      pearlhash_proof_encodings: proofEncodings,
     };
     if (difficulty !== undefined) { job.difficulty = difficulty; }
     // Preserve the proxy's negotiated seed partition for finalizePearlSeed(). That boundary owns
@@ -551,7 +555,6 @@ module.exports = ({
         job.pearlhash_base_target = target;
       }
     }
-    pool.job_state.pearlhash_proof_encodings = proofEncodings;
     return job;
   }
 
@@ -559,8 +562,11 @@ module.exports = ({
   // pool skipped, since failover runs from socket and timer callbacks that must not throw.
   /** @param {number} pool_id @param {(job: PoolJob) => MiningJob} setJob @param {string} label */
   function activateAlivePool(pool_id, setJob, label) {
-    const job = poolAt(pool_id).last_job;
+    const pool = poolAt(pool_id);
+    const job = pool.last_job;
     if (!job) { return null; }
+    // Results of earlier jobs were not mined since the pool lost its active status; submit only this job's.
+    delete pool.retained_jobs;
     poolLog(pool_id, "Making " + label + " pool " + poolName(pool_id) + " active again");
     const previousPool = global.opt.pool_ids.active;
     global.opt.pool_ids.active = pool_id;
@@ -735,7 +741,7 @@ module.exports = ({
       blob: reverseWord(version) + previousHeader + merkle.toString("hex") +
         reverseWord(ntime) + reverseWord(bits) + "00000000",
       noncebytes: 4, nonceoffset: 76, difficulty: pool.job_state.verthash_difficulty || 1,
-      extranonce2: xnonce2, ntime,
+      extranonce2: xnonce2, ntime, clean_jobs: p[8] !== false,
     };
     return job;
   }
@@ -777,6 +783,7 @@ module.exports = ({
       target: ravenTarget(pool, json.params[3]),
       job_id: jobId,
       height: poolUnsignedInteger(json.params[5], "Raven height"),
+      clean_jobs: json.params[4] !== false,
     });
   }
 
@@ -818,7 +825,7 @@ module.exports = ({
     });
   }
 
-  // Ergo mining.notify [job_id, height, header_hash, , , , target, ntime?] with the subscribe extranonce.
+  // Ergo mining.notify [job_id, height, header_hash, , , , target, ntime?, clean?].
   /** @param {PoolConfig} pool @param {ArrayPoolMessage} json @returns {PoolJob | null} */
   function ergNotifyJob(pool, json) {
     const jobId = poolJobId(json.params[0]);
@@ -834,6 +841,7 @@ module.exports = ({
       target,
       job_id: jobId,
       height: poolUnsignedInteger(json.params[1], "Autolykos2 height"),
+      clean_jobs: json.params.length >= 9 && json.params[8] !== false,
       ntime,
       extra_nonce: extraNonce,
       extra_nonce2_size: pool.job_state.extra_nonce2_size ?? Math.max(0, 8 - Math.ceil(extraNonce.length / 2)),
@@ -925,6 +933,7 @@ module.exports = ({
         typeof rawJob["header"] === "string";
       const job = nativePearl ? pearlHashJob(pool, rawJob, messageAlgo) : loginJobWithResultMetadata(json.result);
       if (!job) { throw new Error("Malformed login job"); }
+      if (json.result["clean_jobs"] !== undefined && json.result["clean_jobs"] !== false) { job.clean_jobs = true; }
       pool.logged_in = true;
       return commitSubmitMode(nativePearl ? "pearlhash" : null, job);
     }

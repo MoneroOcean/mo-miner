@@ -823,6 +823,9 @@ function createClusterThread(i, env, messageHandler) {
   workerIds.push(thread.id);
 }
 
+// Counts the worker generations started by recreate_threads; events of earlier generations are dropped.
+module.exports.worker_generation = function() { return workerGeneration; };
+
 // Map 0..N-1 thread IDs into worker.id (which might not be sequential). Algorithm changes start at
 // thread zero because workers own algorithm-specific memory allocations.
 /**
