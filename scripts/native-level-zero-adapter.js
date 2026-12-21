@@ -2,9 +2,9 @@
 
 // Build-time namespace isolation for the original V2 adapter, sharing the existing compiler
 // isolation primitive. No driver shims, copied API registry, GPU discovery or execution.
-const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const { isolateCompilerObject } = require("./native-compiler-isolation");
-const { fileHash } = require("./build-source-inputs");
+const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process"),
+  { isolateCompilerObject } = require("./native-compiler-isolation"), { fileHash,
+    verifyHashes } = require("./build-source-inputs");
 const { isStaticArchive } = require("./native-audit");
 
 /** @param {string} archive @param {string} compiler @param {string} headers @param {string} output */
@@ -18,8 +18,7 @@ function isolateLevelZeroAdapter(archive, compiler, headers, output) {
     factory = path.join(repo, "tests/native/dpcpp-static/level-zero-v2-factory.cpp");
   const files = [ archive, compiler, factory, path.join(headers, "unified-runtime/ur_api.h"), path.join(headers, "unified-runtime/ur_ddi.h") ];
   const inputs = Object.fromEntries(files.map(file => [ file, fileHash(file) ]));
-  /** @param {string} command @param {string[]} args @param {string} label */
-  function run(command, args, label) {
+  function run(/** @type {string} */ command, /** @type {string[]} */ args, /** @type {string} */ label) {
     fs.writeFileSync(path.join(attempt, label + ".command.json"), JSON.stringify({ command, args }) + "\n",
       { flag: "wx" });
     const fd = fs.openSync(path.join(attempt, label + ".log"), "wx");
@@ -33,7 +32,7 @@ function isolateLevelZeroAdapter(archive, compiler, headers, output) {
   run("ld", [ "-r", "--whole-archive", archive, "--no-whole-archive", bridge, "-o", raw ], "partial-link");
   const isolated = isolateCompilerObject(raw, path.join(attempt, "isolated"),
     { prefix: "mom_l0_v2_", entryPoints: [ "mom_ur_level_zero_v2_factory" ]});
-  for (const [ file, hash ] of Object.entries(inputs)) { if (fileHash(file) !== hash) { throw new Error("Level Zero isolation input changed: " + file); } }
+  verifyHashes(inputs, "Level Zero isolation input changed: ");
   fs.writeFileSync(path.join(attempt, "result.json"), JSON.stringify({ ...isolated, inputs,
     scope: "Original Level Zero V2 adapter, private definitions/COMDAT keys, one opaque dispatch factory. Build only; no GPU/runtime qualification." }, null, 2) + "\n", { flag: "wx" });
   const pending = path.join(output, "adapter.o.pending-" + process.pid);

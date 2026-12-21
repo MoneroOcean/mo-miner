@@ -5,14 +5,14 @@ const fs = require("node:fs"), path = require("node:path"), childProcess = requi
 const { randomUUID } = require("node:crypto"), { isDeepStrictEqual } = require("node:util");
 const sourceIO = require("./build-source-inputs");
 const { ciSuffix, validCiSuffix } = require("./native-ci-job");
-const { readBuildJson, sourceInputs } = sourceIO;
+const { readBuildJson, sourceInputs, freezeTree, writableMode, resolvedPath: absolute,
+  sameBuildFile: sameSnapshot } = sourceIO;
 const localSdk = require("./build-local-native-sdk"), localRocm = require("./build-local-native-rocm-sdk"),
   { verifyLinuxLlvmAdmission } = require("./build-native-llvm-sdk"), nativeCi = require("./native-ci-linux-sources");
 const repo = path.resolve(__dirname, ".."), catalogFile = path.join(repo, "runtime/windows-amdhip.json");
 const catalog = /** @type {AmdhipCatalog} */ (require("../runtime/windows-amdhip.json"));
 
-/** @param {object} value */
-function freezeTree(value) { for (const child of Object.values(value)) { if (child && typeof child === "object") { freezeTree(child); } } Object.freeze(value); }
+
 freezeTree(catalog);
 const recipeFiles = [ "scripts/prepare-native-amdhip-windows.js", "runtime/windows-amdhip.json", "scripts/build-source-inputs.js",
   "scripts/native-ci-linux-sources.js", "scripts/fetch-native-sdk-sources.js", "scripts/native-linux-llvm-tools.js",
@@ -36,33 +36,21 @@ const deadlineMs = 15 * 60 * 1000, maxCommandOutput = 8 << 20, maxDefinitionByte
  * localBuildId?:string,recipe:{sha256:string,files:Record<string,string>},source:AmdhipSourceProof,
  * toolchain:AmdhipToolchainProof,definition:AmdhipDefinitionProof,library:AmdhipLibraryProof,
  * output:string,files:Record<string,AmdhipFileProof>,note:string}} AmdhipReceipt */
-/** @param {unknown} value @returns {value is string} */
-function absolute(value) { return sourceIO.safeAbsolutePath(value, /[\r\n\0]/) && path.resolve(value) === value; }
-
 /** @param {unknown} value */
 function provenancePath(value) { return typeof value === "string" && value.length > 0 && value.length <= 4096 && !/[\r\n\0]/.test(value); }
 
-/** @param {unknown} value */
-function safeGitPath(value) {
+function safeGitPath(/** @type {unknown} */ value) {
   return typeof value === "string" && value.length > 0 && value.length <= 512 && !value.includes("\\") &&
     value.split("/").every(part => part && part !== "." && part !== ".." && /^[A-Za-z0-9._+-]+$/.test(part));
 }
 
-/** @param {unknown} value */
-function safeLeaf(value) {
+function safeLeaf(/** @type {unknown} */ value) {
   return typeof value === "string" && value.length > 0 && value.length <= 255 && /^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(value) &&
     !/[. ]$/.test(value) && !/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(value);
 }
 
-/** @param {unknown} value */
-function safeToolPath(value) {
+function safeToolPath(/** @type {unknown} */ value) {
   return typeof value === "string" && value.startsWith("bin/") && safeLeaf(value.slice(4));
-}
-
-/** @param {import("node:fs").Stats} a @param {import("node:fs").Stats} b */
-function sameSnapshot(a, b) {
-  return a.dev === b.dev && a.ino === b.ino && a.nlink === b.nlink && a.size === b.size && a.mode === b.mode &&
-    a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
 }
 
 /** @param {string} file @param {string} label @param {number} bytes @param {string} sha256 @param {number} maximum */
@@ -111,8 +99,7 @@ function windowsAmdhipCatalog() {
 /** @returns {ReturnType<typeof sourceInputs>} */
 function amdhipRecipe() { return sourceInputs(repo, [], recipeFiles); }
 
-/** @param {NodeJS.ProcessEnv} env */
-function runPaths(env) {
+function runPaths(/** @type {NodeJS.ProcessEnv} */ env) {
   const suffix = ciSuffix(env), runnerTemp = env["RUNNER_TEMP"] || "", rocmRoot = "/tmp/mom-native-rocm-prerequisites-" + suffix;
   if (!absolute(runnerTemp) || fs.realpathSync(runnerTemp) !== runnerTemp ||
       env["MOM_AOT_BUILD_ONLY"] !== "1" || ![ "2", "4" ].includes(env["MOM_BUILD_JOBS"] || "") || env["MOM_NATIVE_ROCM_SOURCE_DIR"] !== rocmRoot) {
@@ -132,18 +119,16 @@ function newDestination(output, runnerTemp, expected) {
   return output;
 }
 
-/** Add only the DLL directive required by llvm-lib; leave every source-definition byte intact.
- * @param {Buffer} definition @param {string} dllName */
-function deriveDefinition(definition, dllName) {
+/** Add only the DLL directive required by llvm-lib; leave every source-definition byte intact. */
+function deriveDefinition(/** @type {Buffer} */ definition, /** @type {string} */ dllName) {
   if (!Buffer.isBuffer(definition) || definition.length > maxDefinitionBytes || definition.includes(0) || !safeLeaf(dllName) || !dllName.toLowerCase().endsWith(".dll")) {
     throw new Error("Pinned AMD definition or DLL name is invalid or excessive");
   }
   return Buffer.concat([ Buffer.from("LIBRARY " + dllName + "\n", "ascii"), definition ]);
 }
 
-/** Admit the externally pinned tool-only handoff; never re-admit the full LLVM SDK here.
- * @param {string} bundleRoot @param {string} handoffSha256 */
-function verifyLinuxToolHandoff(bundleRoot, handoffSha256) {
+/** Admit the externally pinned tool-only handoff; never re-admit the full LLVM SDK here. */
+function verifyLinuxToolHandoff(/** @type {string} */ bundleRoot, /** @type {string} */ handoffSha256) {
   if (!sourceIO.isSha256(handoffSha256)) { throw new Error("Windows AMD Linux LLVM handoff SHA-256 is invalid"); }
   const input = require("./native-linux-llvm-tools").linuxLlvmToolHandoffInputs(bundleRoot, { handoffSha256 }),
     root = path.dirname(input.toolRoot), files = input.files, aliasRelative = catalog.toolchain.llvmLibAlias,
@@ -269,8 +254,7 @@ async function prepareWindowsAmdhip(sourceRoot, toolBundleRoot, toolHandoffSha25
   }
   const recipe = amdhipRecipe(), recipeSha256 = sourceIO.sha256Text(JSON.stringify(recipe)),
     producerSha256 = sourceIO.fileHash(__filename), ci = require("./native-ci-linux-sources"),
-    ciRunPaths = ci.ciPaths(), sourceState = ci.rocmSourceStatePaths(ciRunPaths, environment),
-    git = "/usr/bin/git";
+    ciRunPaths = ci.ciPaths(), sourceState = ci.rocmSourceStatePaths(ciRunPaths, environment), git = "/usr/bin/git";
   if (ciRunPaths.suffix !== paths.suffix || ciRunPaths.runnerTemp !== paths.runnerTemp || sourceState.source !== sourceRoot) {
     throw new Error("ROCm source admission path differs from the run-scoped root");
   }
@@ -341,9 +325,7 @@ async function prepareLocalAmdhipWindows(input, environment = process.env, depen
   if (![ input.sourceRoot, input.llvmOutput, input.llvmLib, input.output ].every(absolute)) {
     throw new Error("Local Windows AMD input paths must be canonical and absolute");
   }
-  if (!sourceIO.isUuid(input.localBuildId)) {
-    throw new Error("Local Windows AMD input needs UUID localBuildId");
-  }
+  if (!sourceIO.isUuid(input.localBuildId)) { throw new Error("Local Windows AMD input needs UUID localBuildId"); }
   const selected = windowsAmdhipCatalog(), workspace = path.dirname(input.sourceRoot), sourcePaths = localRocm.localRocmSdkPaths(workspace),
     recipe = amdhipRecipe(), recipeSha256 = sourceIO.sha256Text(JSON.stringify(recipe)), producerSha256 = sourceIO.fileHash(__filename),
     git = "/usr/bin/git", outputStat = fs.lstatSync(input.output, { throwIfNoEntry: false });
@@ -380,13 +362,9 @@ async function prepareLocalAmdhipWindows(input, environment = process.env, depen
     rootsReceiptSha256: rootsBefore, recipe, recipeSha256, producerSha256, verifyInputs });
 }
 
-/** POSIX write bits are an admission invariant; Windows has no equivalent read-only directory semantics. @param {import("node:fs").Stats} stat */
-function writableMode(stat) { return process.platform !== "win32" && (stat.mode & 0o222) !== 0; }
-
 /** @param {string} directory @returns {AmdhipReceipt} */
 function admitWindowsAmdhip(directory) {
-  const selected = windowsAmdhipCatalog();
-  const licenseName = path.posix.basename(selected.source.license.path);
+  const selected = windowsAmdhipCatalog(), licenseName = path.posix.basename(selected.source.license.path);
   if (!absolute(directory) || fs.realpathSync(directory) !== directory) { throw new Error("Select a canonical Windows AMD input directory"); }
   const rootStat = fs.lstatSync(directory);
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || writableMode(rootStat) ||
@@ -416,8 +394,7 @@ function admitWindowsAmdhip(directory) {
       !identityValid || !sourceIO.isSha256(receipt.producerSha256) ||
       !sourceIO.hasExactBuildFields(receipt.recipe, [ "sha256", "files" ]) || receipt.recipe.sha256 !== sourceIO.sha256Text(JSON.stringify(recipe)) ||
       !isDeepStrictEqual(receipt.recipe.files, recipe.graph) || !sourceIO.hasExactBuildFields(source, [ "origin", "revision", "sourceRoot", "fetchReceiptSha256", "rootsReceiptSha256", "git", "definition", "license" ]) ||
-      source.origin !== selected.source.origin || source.revision !== selected.source.revision ||
-      !sourceRootValid ||
+      source.origin !== selected.source.origin || source.revision !== selected.source.revision || !sourceRootValid ||
       !sourceIO.isSha256(source.fetchReceiptSha256) || !sourceIO.isSha256(source.rootsReceiptSha256) ||
       !sourceIO.hasExactBuildFields(source.git, [ "path", "bytes", "sha256" ]) || source.git.path !== "/usr/bin/git" || !Number.isSafeInteger(source.git.bytes) ||
       source.git.bytes < 1 || !sourceIO.isSha256(source.git.sha256) ||

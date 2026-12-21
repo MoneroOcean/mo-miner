@@ -36,4 +36,16 @@ function nativeRuntimeLibraries(roots, label) {
   return files;
 }
 
-module.exports = { nativeRuntimeLibraries };
+/** Strip caller-controlled cross-build and loader settings before restoring the admitted runtime paths.
+ * @param {NodeJS.ProcessEnv} env @param {string[]} roots @param {RegExp} component */
+function hostEnvironment(env, roots, component) {
+  for (const key of Object.keys(env)) {
+    if (/^(?:CMAKE_|LLVM_|CLANG_|HIP|ROCM_|CC$|CXX$|AR$|RC$|MAKEFLAGS$|NINJAFLAGS$|PKG_CONFIG_PATH$|GIT_)/i.test(key) ||
+        /^(?:LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|OMP_)/i.test(key) || component.test(key)) { delete env[key]; }
+  }
+  return Object.assign(env, { GIT_OPTIONAL_LOCKS: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0",
+    GIT_NO_LAZY_FETCH: "1", LD_LIBRARY_PATH: roots.join(path.delimiter) });
+}
+
+module.exports = { hostEnvironment,
+  nativeRuntimeLibraries };

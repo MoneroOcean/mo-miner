@@ -4,7 +4,9 @@
 // complete Windows SDK reader: OpenSSL's build CLI and Hermes' Windows AOT executable are
 // intentionally absent and must be admitted separately by their consumers.
 const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto"), { isDeepStrictEqual } = require("node:util");
-const { hasExactBuildFields, fileHash, readCanonicalBuildJson, sourceInputs, verifySourceInputs } = require("./build-source-inputs");
+const { checkBuild, hasExactBuildFields, fileHash, readCanonicalBuildJson, sourceInputs, verifySourceInputs,
+  hasControlChar: hasControl, isSha256: hash, isRecord, relativeMember,
+  boundedInteger } = require("./build-source-inputs");
 const { ioPins, ioRecipeFiles, nativeIoInputs } = require("./build-native-io");
 const { opensslPin, opensslBuildRecipe } = require("./build-native-openssl");
 const { hermesPins, hermesRecipeFiles } = require("./build-native-hermes");
@@ -13,17 +15,10 @@ const { isStaticArchive } = require("./native-audit");
 const intelRuntimeCatalog = /** @type {any} */ (require("../runtime/windows-intel-runtime.json"));
 
 const repo = path.resolve(__dirname, "..");
-const MAX_FILES = 50000, MAX_ENTRIES = 100000, MAX_DEPTH = 64, MAX_BYTES = 512 << 20, HEX = /^[a-f0-9]{64}$/;
+const MAX_FILES = 50000, MAX_ENTRIES = 100000, MAX_DEPTH = 64, MAX_BYTES = 512 << 20;
 const hermesRecipeLeaves = hermesRecipeFiles("win32");
 
-/** JSON records are validated at each trust boundary. @param {unknown} value @returns {boolean} */
-function object(value) { return Boolean(value && typeof value === "object" && !Array.isArray(value)); }
-
-/** @param {unknown} value @returns {value is string} */
-function hash(value) { return typeof value === "string" && HEX.test(value); }
-
-/** @param {string} value */
-function hasControl(value) { return Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127); }
+/** @type {(value: unknown) => boolean} */ const object = isRecord;
 
 /** Windows producer paths are evidence only; never open them on the Linux consumer. @param {unknown} value */
 function windowsPath(value) {
@@ -35,8 +30,7 @@ function windowsPath(value) {
 
 /** @param {unknown} name @returns {name is string} */
 function safeRelative(name) {
-  return typeof name === "string" && name.length > 0 && name.length <= 4096 && !name.startsWith("/") && !name.includes("\\") &&
-    !hasControl(name) && name.split("/").every(part => part && part !== "." && part !== ".." && !/[<>:"|?*]/.test(part) &&
+  return relativeMember(name, 4096) && !hasControl(name) && name.split("/").every(part => !/[<>:"|?*]/.test(part) &&
       !/[. ]$/.test(part) && !/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(part));
 }
 
@@ -117,9 +111,6 @@ function pinnedControllerJson(file, expected, label) {
 }
 
 /** @typedef {(relative:string, producerPin:string)=>any} ReadControllerReceipt */
-/** @param {any} receipt @param {ReturnType<typeof sourceInputs>} recipe @param {string} label */
-function currentRecipe(receipt, recipe, label) { verifySourceInputs(receipt, recipe, label); }
-
 /** @returns {{compiler:{version:string,sha256:string},libraries:Array<{name:string,path:string,bytes:number,sha256:string}>,licenses:Array<{path:string,bytes:number,sha256:string}>}} */
 function readIntelRuntimePins() {
   if (!hasExactBuildFields(intelRuntimeCatalog, [ "version", "compiler", "libraries", "licenses" ]) || intelRuntimeCatalog.version !== 1 ||
@@ -132,20 +123,19 @@ function readIntelRuntimePins() {
   let bytes = 0;
   const paths = new Set();
   const libraries = intelRuntimeCatalog.libraries.map((/** @type {any} */ row) => {
-    if (!hasExactBuildFields(row, [ "name", "source", "path", "bytes", "sha256" ]) || typeof row.name !== "string" ||
-        !/^[A-Za-z0-9_.+-]+\.lib$/i.test(row.name) || row.source !== "lib/" + row.name ||
-        row.path !== "intel-runtime/lib/" + row.name || !safeRelative(row.source) || !safeRelative(row.path) ||
-        !Number.isSafeInteger(row.bytes) || row.bytes < 1 || row.bytes > MAX_BYTES || !hash(row.sha256) || paths.has(row.path.toLowerCase())) {
-      throw new Error("Invalid pinned Windows Intel runtime library row");
-    }
+    checkBuild(hasExactBuildFields(row, [ "name", "source", "path", "bytes", "sha256" ]) &&
+      typeof row.name === "string" && /^[A-Za-z0-9_.+-]+\.lib$/i.test(row.name) && row.source === "lib/" + row.name &&
+      row.path === "intel-runtime/lib/" + row.name && safeRelative(row.source) && safeRelative(row.path) &&
+      boundedInteger(row.bytes, 1, MAX_BYTES) && hash(row.sha256) && !paths.has(row.path.toLowerCase()),
+    "Invalid pinned Windows Intel runtime library row");
     paths.add(row.path.toLowerCase()); bytes += row.bytes;
     if (bytes > MAX_BYTES) { throw new Error("Pinned Windows Intel runtime catalog exceeds its byte bound"); }
     return { name: row.name, path: row.path, bytes: row.bytes, sha256: row.sha256 };
   });
   const licenses = intelRuntimeCatalog.licenses.map((/** @type {any} */ row) => {
     if (!hasExactBuildFields(row, [ "source", "path", "bytes", "sha256" ]) || !safeRelative(row.source) ||
-        row.path !== "intel-runtime/licenses/" + row.source || !safeRelative(row.path) || !Number.isSafeInteger(row.bytes) ||
-        row.bytes < 1 || row.bytes > MAX_BYTES || !hash(row.sha256) || paths.has(row.path.toLowerCase())) {
+        row.path !== "intel-runtime/licenses/" + row.source || !safeRelative(row.path) ||
+        !boundedInteger(row.bytes, 1, MAX_BYTES) || !hash(row.sha256) || paths.has(row.path.toLowerCase())) {
       throw new Error("Invalid pinned Windows Intel runtime license row");
     }
     paths.add(row.path.toLowerCase()); bytes += row.bytes;
@@ -156,8 +146,7 @@ function readIntelRuntimePins() {
 }
 const intelRuntimePins = readIntelRuntimePins();
 
-/** @param {any[]} actual @param {string[]} expected @param {string} label */
-function exactPaths(actual, expected, label) {
+function exactPaths(/** @type {any[]} */ actual, /** @type {string[]} */ expected, /** @type {string} */ label) {
   const paths = actual.map(row => row.path).sort(), wanted = [ ...expected ].sort();
   if (!isDeepStrictEqual(paths, wanted)) { throw new Error("Unexpected " + label + " handoff members"); }
 }
@@ -176,7 +165,8 @@ function fetchReceipt(row, target, recipe, expectedArchives) {
   for (const [ name, expected ] of Object.entries(expectedArchives)) {
     const item = row.archives[name];
     if (!object(item) || !windowsPath(item.path) || path.win32.basename(item.path).toLowerCase() !== expected.fileName.toLowerCase() ||
-        item.url !== expected.url || item.sha256 !== expected.sha256 || !Number.isSafeInteger(item.bytes) || item.bytes < 1 || item.bytes > expected.maxBytes) {
+        item.url !== expected.url || item.sha256 !== expected.sha256 ||
+        !boundedInteger(item.bytes, 1, expected.maxBytes)) {
       throw new Error("Windows controller source receipt pin differs: " + target + "/" + name);
     }
   }
@@ -207,7 +197,7 @@ function ioInputs(root, handoff, readReceipt) {
   if (new Set(Object.keys(ioRecord.fingerprints).map(file => path.win32.normalize(file).toLowerCase())).size !== 3) {
     throw new Error("Windows controller I/O tool fingerprints contain a case alias");
   }
-  currentRecipe(ioRecord.recipe, sourceInputs(repo, [], ioRecipeFiles), "Windows I/O SDK producer");
+  verifySourceInputs(ioRecord.recipe, sourceInputs(repo, [], ioRecipeFiles), "Windows I/O SDK producer");
 
   const opensslRecipeCurrent = opensslBuildRecipe();
   if (ssl.version !== 1 || ssl.platform !== "win32" || ssl.target !== "VC-WIN64A" || ssl.opensslVersion !== opensslPin.version ||
@@ -216,10 +206,11 @@ function ioInputs(root, handoff, readReceipt) {
       ssl.buildOnly !== true || ssl.executed !== false || ssl.publicationQualified !== false || !hash(ssl.config?.sha256) ||
       !object(ssl.source) || !Number.isSafeInteger(ssl.source.files) || ssl.source.files < 1 || !Number.isSafeInteger(ssl.source.bytes) || ssl.source.bytes < 1 ||
       ssl.source.files > 100000 || ssl.source.bytes > (1 << 30) || !hash(ssl.source.sha256) || ssl.source.notice?.path !== "source/LICENSE.txt" || !hash(ssl.source.notice.sha256) ||
-      !windowsPath(ssl.archive.path) || ssl.archive.bytes > (128 << 20) || !Number.isSafeInteger(ssl.archive.members) || ssl.archive.members < 1 || ssl.archive.members > 100000) {
+      !windowsPath(ssl.archive.path) || ssl.archive.bytes > (128 << 20) ||
+      !boundedInteger(ssl.archive.members, 1, 100000)) {
     throw new Error("Invalid partial Windows OpenSSL producer receipt");
   }
-  currentRecipe(ssl.recipe, opensslRecipeCurrent, "Windows OpenSSL producer");
+  verifySourceInputs(ssl.recipe, opensslRecipeCurrent, "Windows OpenSSL producer");
   const toolNames = [ "ar", "cc", "link", "make", "perl", "rc", "tar" ],
     tools = readReceipt("openssl-sdk/producer-tools.json", ssl.config.sha256);
   if (!hasExactBuildFields(tools, [ "version", "jobs", "tools" ]) || tools.version !== 1 || ![ 2, 4 ].includes(tools.jobs) || !hasExactBuildFields(tools.tools, toolNames) ||
@@ -262,21 +253,19 @@ function ioInputs(root, handoff, readReceipt) {
 function validateIntelRuntimeMetadata(handoff, cc, fingerprints) {
   if (!object(handoff)) { throw new Error("Invalid Windows controller handoff metadata"); }
   if (!Object.hasOwn(handoff, "intelRuntime")) { return undefined; }
-  if (!windowsPath(cc) || !object(fingerprints) || !Array.isArray(handoff.files)) {
-    throw new Error("Invalid optional Windows Intel runtime compiler fingerprints");
-  }
+  checkBuild(windowsPath(cc) && object(fingerprints) && Array.isArray(handoff.files),
+    "Invalid optional Windows Intel runtime compiler fingerprints");
   const runtime = handoff.intelRuntime, compilerKey = Object.keys(fingerprints).find(file =>
       path.win32.normalize(file).toLowerCase() === path.win32.normalize(cc).toLowerCase()),
     expectedFiles = [ ...intelRuntimePins.libraries, ...intelRuntimePins.licenses ];
-  if (!hasExactBuildFields(runtime, [ "compiler", "libraries", "licenses" ]) ||
-      !hasExactBuildFields(runtime.compiler, [ "path", "sha256" ]) ||
-      !windowsPath(runtime.compiler.path) || path.win32.normalize(runtime.compiler.path).toLowerCase() !== path.win32.normalize(cc).toLowerCase() ||
-      !compilerKey || !hash(fingerprints[compilerKey]) || runtime.compiler.sha256 !== fingerprints[compilerKey] ||
-      runtime.compiler.sha256 !== intelRuntimePins.compiler.sha256 || !Array.isArray(runtime.libraries) ||
-      !isDeepStrictEqual(runtime.libraries, intelRuntimePins.libraries) || !Array.isArray(runtime.licenses) ||
-      !isDeepStrictEqual(runtime.licenses, intelRuntimePins.licenses)) {
-    throw new Error("Invalid optional Windows Intel runtime compiler or payload pins");
-  }
+  checkBuild(hasExactBuildFields(runtime, [ "compiler", "libraries", "licenses" ]) &&
+    hasExactBuildFields(runtime.compiler, [ "path", "sha256" ]) && windowsPath(runtime.compiler.path) &&
+    path.win32.normalize(runtime.compiler.path).toLowerCase() === path.win32.normalize(cc).toLowerCase() &&
+    compilerKey && hash(fingerprints[compilerKey]) && runtime.compiler.sha256 === fingerprints[compilerKey] &&
+    runtime.compiler.sha256 === intelRuntimePins.compiler.sha256 && Array.isArray(runtime.libraries) &&
+    isDeepStrictEqual(runtime.libraries, intelRuntimePins.libraries) && Array.isArray(runtime.licenses) &&
+    isDeepStrictEqual(runtime.licenses, intelRuntimePins.licenses),
+  "Invalid optional Windows Intel runtime compiler or payload pins");
   for (const expected of expectedFiles) {
     const row = handoff.files.find((/** @type {any} */ file) => object(file) && file.path === expected.path);
     if (!row || row.bytes !== expected.bytes || row.sha256 !== expected.sha256) {
@@ -293,8 +282,7 @@ function hermesInputs(root, handoff, readReceipt) {
     before = readReceipt("hermes/before.json", handoff.producers[0].planSha256),
     fetch = readReceipt("provenance/hermes-fetch.json", handoff.sourceReceipts[0].sha256),
     roots = readReceipt("provenance/hermes-roots.json", handoff.sourceReceipts[0].rootsSha256),
-    recipe = sourceInputs(repo, [], hermesRecipeLeaves),
-    fetchRecipe = sourceRecipe("hermes");
+    recipe = sourceInputs(repo, [], hermesRecipeLeaves), fetchRecipe = sourceRecipe("hermes");
   if (result.version !== 1 || result.target !== "win32" || !isDeepStrictEqual(result.pins, hermesPins) || result.buildOnly !== true ||
       result.publicationQualified !== false || !windowsPath(result.source) || !windowsPath(result.build) || !object(result.artifacts) ||
       path.win32.basename(result.source).toLowerCase() !== "source" || path.win32.basename(result.build).toLowerCase() !== "build" ||
@@ -307,7 +295,7 @@ function hermesInputs(root, handoff, readReceipt) {
       before.configure.some((/** @type {unknown} */ arg) => typeof arg !== "string" || arg.length > 4096 || /[\r\n\0]/.test(arg)) ||
       !Array.isArray(before.compile) || before.compile.length < 1 || before.compile.length > 128 ||
       before.compile.some((/** @type {unknown} */ arg) => typeof arg !== "string" || arg.length > 4096 || /[\r\n\0]/.test(arg))) { throw new Error("Invalid same-run Windows Hermes producer receipt"); }
-  currentRecipe(result.recipe, recipe, "Windows Hermes producer");
+  verifySourceInputs(result.recipe, recipe, "Windows Hermes producer");
   const expectedPatchHashes = Object.fromEntries(hermesRecipeLeaves.filter(name => name.endsWith(".patch"))
     .map(name => [ name, fileHash(path.join(repo, name)) ]));
   // The fetcher hash records acquisition history; offline admission separately pins the current fetch and compiled Hermes recipes.
@@ -351,8 +339,7 @@ function hermesInputs(root, handoff, readReceipt) {
   const tails = /** @type {Record<string,string>} */ ({ compiler: "bin/shermes.exe", context: "external/boost/boost_1_86_0/libs/context/boost_context.lib",
     jsi: "jsi/jsi.lib", public: "public/hermes/Public/hermesPublic.lib", runtime: "lib/hermesvmlean_a.lib" });
   for (const name of artifactKeys) {
-    const item = result.artifacts[name];
-    const tail = tails[name];
+    const item = result.artifacts[name], tail = tails[name];
     if (!tail || !object(item) || !windowsPath(item.path) || path.win32.normalize(item.path).toLowerCase() !==
         path.win32.normalize(path.win32.join(result.build, ...tail.split("/"))).toLowerCase() || !hash(item.sha256) || !Number.isSafeInteger(item.bytes) || item.bytes < 1) {
       throw new Error("Invalid Windows Hermes artifact metadata: " + name);
@@ -370,9 +357,8 @@ function hermesInputs(root, handoff, readReceipt) {
   }
   const selectedSources = handoff.files.filter((/** @type {{path:string,bytes:number,sha256:string}} */ row) => row.path.startsWith("hermes/source/")),
     licenseRow = handoff.files.find((/** @type {{path:string,bytes:number,sha256:string}} */ row) => row.path === "hermes/source/LICENSE");
-  if (licenseRow && (!hash(result.sources.LICENSE) || licenseRow.sha256 !== result.sources.LICENSE)) {
-    throw new Error("Windows Hermes root LICENSE differs from the same-run source inventory");
-  }
+  checkBuild(!licenseRow || (hash(result.sources.LICENSE) && licenseRow.sha256 === result.sources.LICENSE),
+    "Windows Hermes root LICENSE differs from the same-run source inventory");
   const expectedSources = Object.entries(result.sources).filter(([ name ]) => name.startsWith("include/") || name.startsWith("API/") ||
       name.startsWith("public/") || Boolean(licenseRow) && name === "LICENSE"),
     actualSources = Object.fromEntries(selectedSources.map((/** @type {{path:string,bytes:number,sha256:string}} */ row) => [ row.path.slice("hermes/source/".length), row.sha256 ])),
@@ -413,10 +399,9 @@ function windowsControllerHandoffInputs(root, expected) {
   return admitWindowsControllerHandoff(root, expected, {});
 }
 
-/** Local transport carries the local build identity; CI handoffs are bound by their producer hash alone.
- * Original Windows receipts and all content/source/tool checks are shared unchanged.
- * @param {string} root @param {LocalHandoffExpectation} expected
- * @returns {SupportInputs & {localBuildId:string}} */
+/** Local transport carries the local build identity; CI handoffs are bound by their producer hash alone. Original
+ * Windows receipts and all content/source/tool checks are shared unchanged. @param {string} root
+ * @param {LocalHandoffExpectation} expected @returns {SupportInputs & {localBuildId:string}} */
 function windowsLocalControllerHandoffInputs(root, expected) {
   if (!object(expected) || !hasExactBuildFields(expected, [ "kind", "localBuildId", "handoffSha256" ]) || ![ "io", "hermes" ].includes(expected.kind) ||
       !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(expected.localBuildId) ||
@@ -468,8 +453,7 @@ function admitWindowsControllerHandoff(root, expected, identity) {
     throw new Error("Windows controller Hermes handoff producer or source receipts differ");
   }
   const files = verifyTree(root, handoff);
-  /** @type {ReadControllerReceipt} */
-  const readReceipt = (relative, producerPin) => {
+  /** @type {ReadControllerReceipt} */ const readReceipt = (relative, producerPin) => {
     if (!safeRelative(relative)) { throw new Error("Unsafe Windows controller handoff receipt path"); }
     const file = path.join(root, ...relative.split("/")), label = "Windows controller handoff receipt " + relative;
     if (producerPin !== files[file]) { throw new Error(label + " has conflicting pins"); }

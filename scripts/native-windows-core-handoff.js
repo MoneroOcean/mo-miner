@@ -2,13 +2,12 @@
 
 // Admit the exact three-file Windows Core transport without rewriting its producer receipt.
 const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
-const { hasExactBuildFields, fileHash, readCanonicalBuildJson, nativeSourceInputs, verifySourceInputs } = require("./build-source-inputs");
-const { isStaticArchive } = require("./native-audit");
-const { ioPins } = require("./build-native-io");
+const { checkBuild, hasExactBuildFields, fileHash, readCanonicalBuildJson, nativeSourceInputs, verifySourceInputs,
+  boundedInteger, isRecord } = require("./build-source-inputs");
+const { isStaticArchive } = require("./native-audit"), { ioPins } = require("./build-native-io");
 
-const maxArchiveBytes = 256 * 1024 * 1024, maxReceiptBytes = 8 * 1024 * 1024;
-const hashPattern = /^[a-f0-9]{64}$/;
-const coreFiles = [ "cpu-core.lib", "handoff.json", "inputs.json" ];
+const maxArchiveBytes = 256 * 1024 * 1024, maxReceiptBytes = 8 * 1024 * 1024, hashPattern = /^[a-f0-9]{64}$/,
+  coreFiles = [ "cpu-core.lib", "handoff.json", "inputs.json" ];
 const repo = path.resolve(__dirname, "..");
 
 /** @param {unknown} value @returns {value is string} */
@@ -33,16 +32,14 @@ function verifyUnchangedFile(file, identity, sha256, label) {
  * @param {string} root @param {{handoffSha256:string}} expected
  */
 function windowsNativeCoreHandoffInputs(root, expected) {
-  if (typeof root !== "string" || !path.isAbsolute(root) || path.resolve(root) !== root ||
-      !expected || Object.keys(expected).join(",") !== "handoffSha256" ||
-      typeof expected.handoffSha256 !== "string" || !hashPattern.test(expected.handoffSha256)) {
-    throw new Error("Windows Core handoff needs a canonical root and external handoff SHA-256");
-  }
+  checkBuild(typeof root === "string" && path.isAbsolute(root) && path.resolve(root) === root && expected &&
+    Object.keys(expected).join(",") === "handoffSha256" && typeof expected.handoffSha256 === "string" &&
+    hashPattern.test(expected.handoffSha256),
+  "Windows Core handoff needs a canonical root and external handoff SHA-256");
   const rootStat = fs.lstatSync(root);
-  if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || fs.realpathSync(root) !== root ||
-      !isDeepStrictEqual(fs.readdirSync(root).sort(), coreFiles)) {
-    throw new Error("Windows Core handoff root is redirected or has unexpected members");
-  }
+  checkBuild(rootStat.isDirectory() && !rootStat.isSymbolicLink() && fs.realpathSync(root) === root &&
+    isDeepStrictEqual(fs.readdirSync(root).sort(), coreFiles),
+  "Windows Core handoff root is redirected or has unexpected members");
   const handoffFile = path.join(root, "handoff.json"), receiptFile = path.join(root, "inputs.json"), archive = path.join(root, "cpu-core.lib"),
     handoffRecord = readCanonicalBuildJson(handoffFile, 1 << 20, "Windows Core handoff receipt"),
     receiptRecord = readCanonicalBuildJson(receiptFile, maxReceiptBytes, "Windows Core handoff producer receipt"),
@@ -52,7 +49,7 @@ function windowsNativeCoreHandoffInputs(root, expected) {
       handoff.format !== "mom-native-windows-core-handoff-v1" || handoff.target !== "win32" ||
       handoff.architecture !== "x64" || handoff.buildOnly !== true || handoff.executed !== false || handoff.publicationQualified !== false ||
       !hasExactBuildFields(handoff.archive, [ "file", "bytes", "sha256" ]) || handoff.archive.file !== "cpu-core.lib" ||
-      !Number.isSafeInteger(handoff.archive.bytes) || handoff.archive.bytes < 8 || handoff.archive.bytes > maxArchiveBytes ||
+      !boundedInteger(handoff.archive.bytes, 8, maxArchiveBytes) ||
       typeof handoff.archive.sha256 !== "string" || !hashPattern.test(handoff.archive.sha256) ||
       !hasExactBuildFields(handoff.producer, [ "script", "receipt", "receiptSha256" ]) || handoff.producer.script !== "scripts/build-native-windows-core.js" ||
       handoff.producer.receipt !== "inputs.json" || handoff.producer.receiptSha256 !== receiptRecord.sha256 ||
@@ -79,7 +76,7 @@ function windowsNativeCoreHandoffInputs(root, expected) {
     throw new Error("Windows Core producer receipt fails the portable x64 consumer contract");
   }
   const headerHashes = receipt.headerHashes;
-  if (!headerHashes || typeof headerHashes !== "object" || Array.isArray(headerHashes) || !Object.keys(headerHashes).length ||
+  if (!isRecord(headerHashes) || !Object.keys(headerHashes).length ||
       Object.keys(headerHashes).length > 4096 || Object.entries(headerHashes).some(([ file, hash ]) => !producerAbsolutePath(file) ||
         !/\.(?:h|hpp|inc)$/i.test(file) || typeof hash !== "string" || !hashPattern.test(hash))) {
     throw new Error("Windows Core producer receipt has malformed libuv header provenance");

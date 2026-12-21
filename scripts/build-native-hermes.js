@@ -4,11 +4,11 @@
 // Never modify an Engineering checkout, fetch a moving revision, or execute MoM here.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
-const { hasExactBuildFields, requireBuildFields, hasBuildDirectoryEntries, buildPathsOverlap, containsBuildPath, fileHash, sourceInputs,
-  verifySourceInputs, readBuildJson, readBuildText } = require("./build-source-inputs");
-const { nativeSdkEnvironment } = require("./build-environment");
-const { isStaticArchive } = require("./native-audit");
-const { requireLinuxSysroot, linuxSysrootRecord } = require("./native-linux-sysroot");
+const { checkBuild, hasExactBuildFields, requireBuildFields, hasBuildDirectoryEntries, buildPathsOverlap,
+  containsBuildPath, fileHash, sourceInputs, verifySourceInputs, readBuildJson, readBuildText, cmakeTargets,
+  validJobs, hasControlChar, verifyHashes, safeAbsolutePath, writeJsonExclusive } = require("./build-source-inputs");
+const { nativeSdkEnvironment } = require("./build-environment"), { isStaticArchive } = require("./native-audit"),
+  { requireLinuxSysroot, linuxSysrootRecord } = require("./native-linux-sysroot");
 const repo = path.resolve(__dirname, "..");
 const hermesPins = Object.freeze({ revision: "26fbb82fad39d9d06901adb1d6d630dacc84c877",
   promiseSha256: "071f4322f9dba4fa06992065bc5f1eb9b11e49c9b1b6336d31f377b3e9801184" });
@@ -19,39 +19,34 @@ const resumeBaseline = Object.freeze({ producer: "872a5c25eeacdd0d3438d7ca2cc4d9
   sysrootCurrent: "8c5920a29e9fe8b95d2f2c5701d9fc65f0e6f4db03393c174a40c9d29eb62400",
   windowsSourceInputs: "cbe016232d5ca594d97f58657673723802173efbaf42f70e0c5de05aa57441f0",
   linuxSourceInputs: "74e04fdb0227950aba00b27af02065f02ab700a30bf8b807f0fd1b84dc139330",
-  sourceInputsCurrent: "09262632733d33235f5daaf5e0fedc69273bd0d8e8513993d2ff324c3384837e",
+  sourceInputsCurrent: "a1c9c735b1335d541db860b319adb5ab194995e609365ef25d5f43ee18e7d2c5",
   windowsPatch: "b1afebda35a3873d60848853720f944f795559796783684c208c294d54a333d5", changedFile: "lib/VM/CMakeLists.txt" });
 
 /** CMake values must not become lists/interpolation or command-line fragments.
  * @param {unknown} value @returns {value is string} */
-const literal = value => typeof value === "string" && value.length <= 4096 && path.isAbsolute(value) && !/[;"$]/.test(value) &&
-  !Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
+const literal = value => safeAbsolutePath(value, /[;"$]/);
 /** @typedef {{git: string, cmake: string, cc: string, cxx: string, ninja: string}} HermesTools */
 
 /** Reviewed source patches applied on `platform`. @param {NodeJS.Platform} platform */
 const hermesPatches = platform => [ "runtime/hermes-host-rejections.patch", ...(platform === "win32" ? [ "runtime/hermes-clang-cl.patch" ] : []) ];
 
-/** Repository files whose hashes identify the Hermes producer on `platform`. The producer, the Windows CI
- * controller and both handoff admissions must agree, so they all take the list from here.
- * @param {NodeJS.Platform} platform */
+/** Repository files whose hashes identify the Hermes producer on `platform`. The producer, the Windows CI controller
+ * and both handoff admissions must agree, so they all take the list from here. @param {NodeJS.Platform} platform */
 const hermesRecipeFiles = platform => [ "scripts/build-native-hermes.js", "scripts/build-source-inputs.js", "scripts/build-environment.js",
   "scripts/native-audit.js", "scripts/native-linux-sysroot.js", ...hermesPatches(platform) ];
 
-/** One original-source recipe for native Linux and Windows build hosts; Windows uses the
- * static CRT and the already-reviewed clang-cl fix; Linux selects the glibc sysroot toolchain file.
- * No target-name/GPU-specific policy.
- * @param {string} input @param {string} output @param {HermesTools} tools
- * @param {number} jobs @param {NodeJS.Platform} [platform] @param {string} [toolchain] */
+/** One original-source recipe for native Linux and Windows build hosts; Windows uses the static CRT and the
+ * already-reviewed clang-cl fix; Linux selects the glibc sysroot toolchain file. No target-name/GPU-specific policy.
+ * @param {string} input @param {string} output @param {HermesTools} tools @param {number} jobs
+ * @param {NodeJS.Platform} [platform] @param {string} [toolchain] */
 function hermesSdkPlan(input, output, tools, jobs, platform = process.platform, toolchain) {
-  if (![ "linux", "win32" ].includes(platform) ||
-!hasExactBuildFields(tools, [ "cc", "cmake", "cxx", "git", "ninja" ]) ||
-      ![ input, output, ...Object.values(tools) ].every(literal) || !Number.isInteger(jobs) || jobs < 1 || jobs > 16 ||
-      (toolchain !== undefined && (platform !== "linux" || !literal(toolchain)))) {
-    throw new Error("Hermes SDK needs Linux/Windows, explicit absolute source/output/tools and jobs in 1..16");
-  }
-  if (buildPathsOverlap(input, output) || containsBuildPath(repo, output)) {
-    throw new Error("Hermes SDK output must not overlap sources or the maintained repository");
-  }
+  checkBuild([ "linux", "win32" ].includes(platform) &&
+    hasExactBuildFields(tools, [ "cc", "cmake", "cxx", "git", "ninja" ]) &&
+    [ input, output, ...Object.values(tools) ].every(literal) && validJobs(jobs) &&
+    (toolchain === undefined || (platform === "linux" && literal(toolchain))),
+  "Hermes SDK needs Linux/Windows, explicit absolute source/output/tools and jobs in 1..16");
+  checkBuild(!buildPathsOverlap(input, output) && !containsBuildPath(repo, output),
+    "Hermes SDK output must not overlap sources or the maintained repository");
   const source = path.join(output, "source"), build = path.join(output, "build"), windows = platform === "win32";
   const cmakePath = (/** @type {string} */ file) => file.replaceAll("\\", "/");
   const configure = [ tools.cmake, "-S", source, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE:STRING=Release",
@@ -62,7 +57,8 @@ function hermesSdkPlan(input, output, tools, jobs, platform = process.platform, 
     "-DHERMES_ENABLE_TOOLS:BOOL=ON", "-DHERMESVM_INTERNAL_JAVASCRIPT_NATIVE:BOOL=ON", "-DHERMESVM_ALLOW_JIT:STRING=0",
     ...(windows ? [ "-DCMAKE_MSVC_RUNTIME_LIBRARY:STRING=MultiThreaded" ] : []),
     ...(toolchain ? [ "-DCMAKE_TOOLCHAIN_FILE:FILEPATH=" + toolchain ] : []) ];
-  const compile = [ tools.cmake, "--build", build, "--parallel", String(jobs), "--target", "shermes", "hermesvmlean_a", "hermesPublic", "jsi", "boost_context" ];
+  const compile = cmakeTargets(tools.cmake, build, jobs, "shermes", "hermesvmlean_a", "hermesPublic", "jsi",
+    "boost_context");
   const archive = (/** @type {string} */ name) => windows ? name + ".lib" : "lib" + name + ".a";
   return { source, build, configure, compile, patches: hermesPatches(platform),
     artifacts: { compiler: path.join(build, "bin", windows ? "shermes.exe" : "shermes"), runtime: path.join(build, "lib", archive("hermesvmlean_a")),
@@ -70,13 +66,12 @@ function hermesSdkPlan(input, output, tools, jobs, platform = process.platform, 
       context: path.join(build, "external/boost/boost_1_86_0/libs/context", archive("boost_context")) }};
 }
 
-/** Hash the pinned checkout's tracked bytes, not .git or generated build caches. Source
- * preparation uses a fresh local clone, so untracked input files cannot shadow SDK headers.
- * @param {string} source @param {string} names */
+/** Hash the pinned checkout's tracked bytes, not .git or generated build caches. Source preparation uses a fresh local
+ * clone, so untracked input files cannot shadow SDK headers. @param {string} source @param {string} names */
 function hermesSourceFiles(source, names) {
   const rows = names.split("\0").filter(Boolean), files = /** @type {Record<string, string>} */ ({});
   if (!rows.length || rows.length > 100000 || new Set(rows).size !== rows.length || rows.some(name =>
-    path.isAbsolute(name) || name.includes("\\") || Array.from(name).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127) ||
+    path.isAbsolute(name) || name.includes("\\") || hasControlChar(name) ||
     name.split("/").some(part => !part || part === "." || part === ".."))) {
     throw new Error("Invalid bounded Hermes source inventory");
   }
@@ -141,15 +136,13 @@ function validateHermesResumeMetadata(/** @type {any} */ result, /** @type {any}
   requireBuildFields(result.recipe.graph, Object.keys(recipe.graph), "Hermes resume recipe graph");
   const sourceInputsFile = "scripts/build-source-inputs.js", windows = platform === "win32";
   // The legacy cache pins the helper used by its original producer, even when the current helper changes.
-  /** @type {Record<string, string>} */
-  const previous = { "scripts/build-native-hermes.js": resumeBaseline.producer,
+  /** @type {Record<string, string>} */ const previous = { "scripts/build-native-hermes.js": resumeBaseline.producer,
     "scripts/native-linux-sysroot.js": resumeBaseline.sysroot,
     [sourceInputsFile]: windows ? resumeBaseline.windowsSourceInputs : resumeBaseline.linuxSourceInputs,
     ...(windows ? { "runtime/hermes-clang-cl.patch": resumeBaseline.windowsPatch } : {}) };
-  if (recipe.graph[sourceInputsFile] !== resumeBaseline.sourceInputsCurrent ||
-      recipe.graph["scripts/native-linux-sysroot.js"] !== resumeBaseline.sysrootCurrent) {
-    throw new Error("Hermes resume producer/recipe baseline is not recognized");
-  }
+  checkBuild(recipe.graph[sourceInputsFile] === resumeBaseline.sourceInputsCurrent &&
+    recipe.graph["scripts/native-linux-sysroot.js"] === resumeBaseline.sysrootCurrent,
+  "Hermes resume producer/recipe baseline is not recognized");
   for (const [ name, hash ] of Object.entries(result.recipe.graph)) {
     if (Object.hasOwn(previous, name)) {
       if (hash !== previous[name] || hash === recipe.graph[name]) { throw new Error("Hermes resume producer/recipe baseline is not recognized"); }
@@ -159,9 +152,8 @@ function validateHermesResumeMetadata(/** @type {any} */ result, /** @type {any}
   const patchPath = path.join(repo, "runtime/hermes-clang-cl.patch");
   for (const [ file, hash ] of Object.entries(result.fingerprints)) {
     const expected = platform === "win32" && file === patchPath ? resumeBaseline.windowsPatch : fingerprints[file];
-    if (!/^[a-f0-9]{64}$/.test(hash) || hash !== expected) {
-      throw new Error("Hermes resume tool/patch fingerprint changed: " + file);
-    }
+    checkBuild(/^[a-f0-9]{64}$/.test(hash) && hash === expected,
+      "Hermes resume tool/patch fingerprint changed: " + file);
   }
   requireBuildFields(result.artifacts, Object.keys(plan.artifacts), "Hermes resume artifacts");
   for (const [ name, file ] of Object.entries(plan.artifacts)) {
@@ -234,8 +226,7 @@ function buildNativeHermes(input, output, tools, jobs, environment = process.env
   hermesSdkPlan(source, path.join(parent, path.basename(output)), tools, jobs, process.platform, sysroot?.toolchain);
   const recipe = sourceInputs(repo, [], hermesRecipeFiles(process.platform));
   const fingerprints = Object.fromEntries([ ...Object.values(tools), ...plan.patches.map(file => path.join(repo, file)) ].map(file => [ file, fileHash(file) ]));
-  /** @param {string[]} args */
-  const git = args => {
+  /** @param {string[]} args */ const git = args => {
     const result = spawnSync(tools.git, args, { encoding: "utf8", env, timeout: 60000, maxBuffer: 8 << 20 });
     if (result.status !== 0 || result.signal || result.error) { throw new Error("Pinned Hermes Git admission failed", { cause: result.error }); }
     return result.stdout;
@@ -267,9 +258,7 @@ function buildNativeHermes(input, output, tools, jobs, environment = process.env
     }
     if (fileHash(path.join(target, "lib/InternalJavaScript/01-Promise.js")) !== hermesPins.promiseSha256) { throw new Error("Hermes host-rejection patch differs from the shared controller SDK"); }
     const names = git([ "-C", target, "ls-files", "-z" ]);
-    if (git([ "-C", target, "ls-files", "--others", "-z" ])) {
-      throw new Error("Hermes source contains unknown files");
-    }
+    checkBuild(!git([ "-C", target, "ls-files", "--others", "-z" ]), "Hermes source contains unknown files");
     return hermesSourceFiles(target, names);
   };
   let sources, resumeEvidence, candidateRoot;
@@ -297,7 +286,7 @@ function buildNativeHermes(input, output, tools, jobs, environment = process.env
   }
   const before = { pins: hermesPins, recipe, fingerprints, sources, configure: plan.configure, compile: plan.compile,
     ...(resumeEvidence ? { resume: resumeEvidence } : {}) };
-  fs.writeFileSync(path.join(output, "before.json"), JSON.stringify(before, null, 2) + "\n", { flag: "wx" });
+  writeJsonExclusive(path.join(output, "before.json"), before);
   console.log("[native-sdk] Configuring original Static Hermes"); run(plan.configure, "configure");
   console.log("[native-sdk] Building static runtime and source AOT compiler"); run(plan.compile, "compile");
   if (resume) { validateHermesCMakeCache(plan); }
@@ -309,13 +298,13 @@ function buildNativeHermes(input, output, tools, jobs, environment = process.env
     if (name !== "compiler" && !isStaticArchive(file)) { throw new Error("Hermes runtime component is not a static archive: " + name); }
     return [ name, { path: file, sha256: fileHash(file), bytes: fs.statSync(file).size }];
   }));
-  for (const [ file, sha ] of Object.entries(fingerprints)) { if (fileHash(file) !== sha) { throw new Error("Hermes SDK tool/patch changed during compilation: " + file); } }
+  verifyHashes(fingerprints, "Hermes SDK tool/patch changed during compilation: ");
   verifySourceInputs({ files: sources, graph: {}}, { files: hermesSourceFiles(plan.source, git([ "-C", plan.source, "ls-files", "-z" ])), graph: {}}, "Hermes SDK");
   verifySourceInputs(recipe, sourceInputs(repo, [], Object.keys(recipe.graph)), "Hermes SDK producer");
   const result = { version: 1, target: process.platform, pins: hermesPins, source: plan.source, build: plan.build,
     artifacts, fingerprints, sources, recipe, ...(sysroot ? { sysroot: linuxSysrootRecord(sysroot) } : {}),
     buildOnly: true, publicationQualified: false, ...(resumeEvidence ? { resume: resumeEvidence } : {}) };
-  fs.writeFileSync(path.join(output, "result.json"), JSON.stringify(result, null, 2) + "\n", { flag: "wx" });
+  writeJsonExclusive(path.join(output, "result.json"), result);
   console.log("[native-sdk] Built original static Hermes SDK; no MoM/VM/GPU execution or publication qualification.");
   return result;
 }

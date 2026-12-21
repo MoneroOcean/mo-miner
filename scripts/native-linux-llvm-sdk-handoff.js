@@ -3,13 +3,14 @@
 // Relocatable installed-SDK transport. The producer performs full LLVM admission while its
 // original source/build/cache closure is mounted; consumers validate this separately pinned
 // installed prefix and receipt chain without dereferencing those historical absolute paths.
-const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto"),
+const fs = require("node:fs"), path = require("node:path"),
   { isDeepStrictEqual } = require("node:util");
-const { stableBuildHash, relativeMember, hasControlChar: hasControl, hasExactBuildFields, buildPathsOverlap,
-  containsBuildPath, sourceInputs, verifySourceInputs } = require("./build-source-inputs");
-const { archiveName, archiveSha256 } = require("./native-llvm-sdk");
-const llvmBuilder = require("./build-native-llvm-sdk");
-const { availableDiskBytes, canonicalDirectory } = require("./native-ci-tar");
+const { checkBuild, stableBuildHash, relativeMember, hasControlChar: hasControl, hasExactBuildFields,
+  buildPathsOverlap, containsBuildPath, sourceInputs, verifySourceInputs, sameIdentity, parseHandoffJson,
+  boundedInteger, boundedArray } = require("./build-source-inputs");
+const { archiveName, archiveSha256, linkedLlvmReceipts } = require("./native-llvm-sdk"),
+  llvmBuilder = require("./build-native-llvm-sdk"),
+  { availableDiskBytes, canonicalDirectory } = require("./native-ci-tar");
 
 const repo = path.resolve(__dirname, ".."), format = "mom-linux-llvm-sdk-handoff-v1",
   role = "linux-llvm21-installed-sdk", receiptNames = [ "result.json", "configured.json", "install.json", "build-complete.json" ],
@@ -17,54 +18,33 @@ const repo = path.resolve(__dirname, ".."), format = "mom-linux-llvm-sdk-handoff
     "scripts/native-audit.js", "scripts/build-source-inputs.js", "scripts/native-ci-tar.js" ],
   maxFiles = 10000, maxDepth = 32, maxMemberBytes = 512 << 20, maxSdkBytes = 2 * 1024 ** 3,
   maxReceiptBytes = 8 << 20, maxManifestBytes = 16 << 20, reserveBytes = 2 * 1024 ** 3;
-/** @typedef {{dev:bigint,ino:bigint,nlink:bigint,size:bigint,mtimeNs:bigint,ctimeNs:bigint,mode:bigint}} FsIdentity */
+/** @typedef {fs.BigIntStats} FsIdentity */
 
 /** @param {unknown} name @returns {name is string} */
 function safeRelative(name) { return relativeMember(name, 2048) && !hasControl(name); }
 
-/** @param {string} file @param {number} maximum @param {string} label */
-function stableRegular(file, maximum, label) {
+function stableRegular(/** @type {string} */ file, /** @type {number} */ maximum, /** @type {string} */ label) {
   const beforePath = fs.lstatSync(file, { bigint: true }), mode = Number(beforePath.mode & 0o7777n);
-  if (!beforePath.isFile() || beforePath.isSymbolicLink() || beforePath.nlink !== 1n || beforePath.size > BigInt(maximum) ||
-      (mode & 0o7022) !== 0 || fs.realpathSync(file) !== file) {
-    throw new Error(label + " must be a bounded canonical singly-linked regular file");
-  }
+  checkBuild(beforePath.isFile() && !beforePath.isSymbolicLink() && beforePath.nlink === 1n &&
+    beforePath.size <= BigInt(maximum) && (mode & 0o7022) === 0 && fs.realpathSync(file) === file,
+  label + " must be a bounded canonical singly-linked regular file");
   const sha256 = stableBuildHash(file, beforePath, label + " changed while hashing", { label });
   if (fs.realpathSync(file) !== file) { throw new Error(label + " changed while hashing"); }
-  return { bytes: Number(beforePath.size), sha256, mode, identity: identityOf(beforePath) };
+  return { bytes: Number(beforePath.size), sha256, mode, identity: beforePath };
 }
 
-/** @param {string} file @param {number} maximum @param {string} label */
-function stableJson(file, maximum, label) {
-  const pin = stableRegular(file, maximum, label), fd = fs.openSync(file,
-    fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOFOLLOW || 0));
-  try {
-    const before = fs.fstatSync(fd, { bigint: true });
-    if (!sameIdentity(before, pin.identity)) { throw new Error(label + " changed before parsing"); }
-    const buffer = Buffer.alloc(Number(before.size) + 1);
-    let bytes = 0;
-    while (bytes < buffer.length) {
-      const count = fs.readSync(fd, buffer, bytes, buffer.length - bytes, null);
-      if (!count) { break; }
-      bytes += count;
-    }
-    const after = fs.fstatSync(fd, { bigint: true }), afterPath = fs.lstatSync(file, { bigint: true }), content = buffer.subarray(0, bytes);
-    if (bytes !== pin.bytes || !sameIdentity(before, identityOf(after)) || !sameIdentity(before, identityOf(afterPath)) ||
-        createHash("sha256").update(content).digest("hex") !== pin.sha256 || fs.realpathSync(file) !== file) {
-      throw new Error(label + " changed while parsing");
-    }
-    return { value: JSON.parse(content.toString("utf8")), pin };
-  } finally { fs.closeSync(fd); }
+function stableJson(/** @type {string} */ file, /** @type {number} */ maximum, /** @type {string} */ label) {
+  const pin = stableRegular(file, maximum, label);
+  return { value: parseHandoffJson(file, pin, label), pin };
 }
 
-/** @param {string} root @param {string} file @param {string} label */
-function stableSymlink(root, file, label) {
+function stableSymlink(/** @type {string} */ root, /** @type {string} */ file, /** @type {string} */ label) {
   const before = fs.lstatSync(file, { bigint: true }), target = fs.readlinkSync(file), resolved = path.resolve(path.dirname(file), target);
   if (!before.isSymbolicLink() || before.nlink !== 1n || !target || hasControl(target) || path.isAbsolute(target) ||
       !containsBuildPath(root, resolved) || !fs.existsSync(resolved) || !containsBuildPath(root, fs.realpathSync(file))) {
     throw new Error(label + " must resolve to an existing path inside the installed SDK");
   }
-  return { target, identity: identityOf(before) };
+  return { target, identity: before };
 }
 
 /** @param {string} root @param {string} file @param {string} target @param {FsIdentity} identity @param {string} label */
@@ -76,28 +56,14 @@ function sameSymlink(root, file, target, identity, label) {
   }
 }
 
-/** @param {string} file @param {FsIdentity} identity @param {string} label */
-function sameRegular(file, identity, label) {
+function sameRegular(/** @type {string} */ file, /** @type {FsIdentity} */ identity, /** @type {string} */ label) {
   const stat = fs.lstatSync(file, { bigint: true });
-  if (!stat.isFile() || stat.isSymbolicLink() || !sameIdentity(stat, identity) || fs.realpathSync(file) !== file) {
-    throw new Error(label + " changed during handoff production");
-  }
-}
-
-/** @param {import("node:fs").BigIntStats} stat @returns {FsIdentity} */
-function identityOf(stat) {
-  return { dev: stat.dev, ino: stat.ino, nlink: stat.nlink, size: stat.size, mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs, mode: stat.mode };
-}
-
-/** @param {import("node:fs").BigIntStats} stat @param {FsIdentity} identity */
-function sameIdentity(stat, identity) {
-  return stat.dev === identity.dev && stat.ino === identity.ino && stat.nlink === identity.nlink && stat.size === identity.size &&
-    stat.mtimeNs === identity.mtimeNs && stat.ctimeNs === identity.ctimeNs && stat.mode === identity.mode;
+  checkBuild(stat.isFile() && !stat.isSymbolicLink() && sameIdentity(stat, identity) && fs.realpathSync(file) === file,
+    label + " changed during handoff production");
 }
 
 /** Visit only canonical directories. Alias validation and file contents belong to each inventory.
- * @template {{path: string}} T
- * @param {string} root @param {"handoff" | "bundle"} kind @param {number} entryLimit
+ * @template {{path: string}} T @param {string} root @param {"handoff" | "bundle"} kind @param {number} entryLimit
  * @param {(file: string, member: string, type: "file" | "symlink", count: number) => T} record */
 function inventoryTree(root, kind, entryLimit, record) {
   const files = /** @type {T[]} */ ([]), directories = /** @type {string[]} */ ([]), label = "Linux LLVM SDK " + kind;
@@ -106,9 +72,8 @@ function inventoryTree(root, kind, entryLimit, record) {
   const visit = (directory, relative, depth) => {
     if (depth > maxDepth) { throw new Error(label + (kind === "handoff" ? " tree" : "") + " is too deeply nested"); }
     const stat = fs.lstatSync(directory);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(directory) !== directory) {
-      throw new Error(label + " contains an aliased directory");
-    }
+    checkBuild(stat.isDirectory() && !stat.isSymbolicLink() && fs.realpathSync(directory) === directory,
+      label + " contains an aliased directory");
     if (relative) { directories.push(relative); }
     for (const name of fs.readdirSync(directory).sort()) {
       if (!name || name === "." || name === ".." || name.includes("\\") || hasControl(name) || ++entries > entryLimit) {
@@ -126,8 +91,7 @@ function inventoryTree(root, kind, entryLimit, record) {
   return { files: files.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0), directories: directories.sort() };
 }
 
-/** @param {string} root */
-function inventorySdk(root) {
+function inventorySdk(/** @type {string} */ root) {
   const identities = new Map();
   let bytes = 0;
   const inventory = inventoryTree(root, "handoff", maxFiles * 2, (file, member, type, count) => {
@@ -144,8 +108,7 @@ function inventorySdk(root) {
   return { ...inventory, bytes, identities };
 }
 
-/** @param {string} root */
-function bundleInventory(root) {
+function bundleInventory(/** @type {string} */ root) {
   const limit = maxFiles + receiptNames.length + 1;
   return inventoryTree(root, "bundle", limit * 2 + 64, (file, member, type, count) => {
     if (type === "symlink") { stableSymlink(root, file, "Bundle alias " + member); }
@@ -163,32 +126,19 @@ function verifyOriginalReceiptChain(output, receipts, pins, identity) {
   const result = receipts["result.json"], configured = receipts["configured.json"], install = receipts["install.json"], complete = receipts["build-complete.json"],
     plan = result?.plan, sdk = result?.sdk, snapshot = sdk?.snapshot, inputArchive = object(result?.sourceInputs) ? result.sourceInputs[plan?.archive] : undefined;
   if (!result || !configured || !install || !complete || !plan || !sdk || !snapshot || !object(snapshot.files) ||
-      result.version !== 1 || result.role !== "linux-llvm21-source-sdk" || result.stage !== "audited" || result.runId !== identity.runId ||
-      result.buildOnly !== true || result.compiled !== true || result.executed !== false || result.publicationQualified !== false ||
-      result.archiveSha256 !== archiveSha256 || result.plan?.output !== output || result.plan?.prefix !== path.join(output, "sdk") ||
+      result.runId !== identity.runId || result.plan?.output !== output ||
+      result.plan?.prefix !== path.join(output, "sdk") ||
       result.sdk.path !== result.plan.prefix || path.basename(plan.archive || "") !== archiveName ||
       ![ plan.output, plan.prefix, plan.source, plan.build, plan.archive ].every(value => typeof value === "string" && path.isAbsolute(value) && path.normalize(value) === value) ||
-      plan.source === plan.build ||
-      configured.version !== 1 || configured.role !== result.role || configured.stage !== "configured" || configured.runId !== result.runId ||
-      configured.archiveSha256 !== archiveSha256 ||
-      configured.planSha256 !== result.planSha256 || !isDeepStrictEqual(configured.plan, plan) ||
-      !isDeepStrictEqual(configured.configure, result.configure) || !isDeepStrictEqual(configured.sourceState, result.sourceState) ||
-      !isDeepStrictEqual(configured.inputFiles, result.sourceInputs) || !isDeepStrictEqual(configured.toolIdentity, result.toolIdentity) ||
+      plan.source === plan.build || !isDeepStrictEqual(configured.toolIdentity, result.toolIdentity) ||
       inputArchive !== archiveSha256 || !Number.isSafeInteger(result.sdk.files) || result.sdk.files !== Object.keys(snapshot.files).length ||
       !Number.isSafeInteger(result.sdk.bytes) || result.sdk.bytes !== snapshot.bytes || !Number.isSafeInteger(result.archives) || result.archives < 1 ||
-      result.buildComplete?.path !== path.join(output, "build-complete.json") || result.install?.path !== path.join(output, "install.json") ||
-      result.buildComplete.sha256 !== pins["build-complete.json"]?.sha256 ||
-      result.install.sha256 !== pins["install.json"]?.sha256 ||
-      install.version !== 1 || install.role !== result.role || install.runId !== result.runId ||
-      install.buildCompleteSha256 !== pins["build-complete.json"]?.sha256 ||
-      !isDeepStrictEqual(install.audit, { files: result.sdk.files, bytes: result.sdk.bytes, archives: result.archives, snapshot }) ||
-      complete.version !== 1 || complete.role !== result.role || complete.runId !== result.runId ||
-      !Array.isArray(complete.phases) || complete.phases.length < 1) {
+      !linkedLlvmReceipts(result, configured, complete, install, archiveSha256,
+        pins["build-complete.json"]?.sha256, pins["install.json"]?.sha256)) {
     throw new Error("Linux LLVM installed-SDK handoff has inconsistent original receipt links");
   }
-  if (pins["result.json"]?.sha256 !== identity.resultSha256) {
-    throw new Error("Linux LLVM result receipt differs from its handoff identity");
-  }
+  checkBuild(pins["result.json"]?.sha256 === identity.resultSha256,
+    "Linux LLVM result receipt differs from its handoff identity");
   return { result, snapshot };
 }
 
@@ -197,10 +147,8 @@ function verifyOriginalReceiptChain(output, receipts, pins, identity) {
 function exportLinuxLlvmSdk(admittedOutput, outputRoot, reader = llvmBuilder.verifyLinuxLlvmAdmission) {
   const sourceOutput = canonicalDirectory(admittedOutput, "Admitted Linux LLVM output"),
     sourceSdk = path.join(sourceOutput, "sdk"), outputParent = canonicalDirectory(path.dirname(outputRoot), "Linux LLVM SDK handoff parent");
-  if (!path.isAbsolute(outputRoot) || path.resolve(outputRoot) !== outputRoot || fs.existsSync(outputRoot) ||
-      buildPathsOverlap(sourceOutput, outputRoot)) {
-    throw new Error("Linux LLVM installed-SDK handoff requires a fresh disjoint output");
-  }
+  checkBuild(path.isAbsolute(outputRoot) && path.resolve(outputRoot) === outputRoot && !fs.existsSync(outputRoot) &&
+    !buildPathsOverlap(sourceOutput, outputRoot), "Linux LLVM installed-SDK handoff requires a fresh disjoint output");
   const admitted = reader(sourceOutput), resultPin = stableJson(path.join(sourceOutput, "result.json"), maxReceiptBytes, "Original LLVM result receipt"),
     result = resultPin.value;
   if (!isDeepStrictEqual(admitted, result)) { throw new Error("Full public LLVM admission result changed before handoff"); }
@@ -213,9 +161,8 @@ function exportLinuxLlvmSdk(admittedOutput, outputRoot, reader = llvmBuilder.ver
   }
   const { snapshot } = verifyOriginalReceiptChain(sourceOutput, receipts, receiptPins,
     { resultSha256: resultPin.pin.sha256, runId: result.runId });
-  if (result.sdk.path !== sourceSdk || fs.realpathSync(sourceSdk) !== sourceSdk) {
-    throw new Error("Full public LLVM admission does not identify its canonical installed SDK prefix");
-  }
+  checkBuild(result.sdk.path === sourceSdk && fs.realpathSync(sourceSdk) === sourceSdk,
+    "Full public LLVM admission does not identify its canonical installed SDK prefix");
   const inventory = inventorySdk(sourceSdk);
   verifySnapshot(snapshot, inventory.files, inventory.bytes, result.sdk);
   const receiptTotal = Object.values(receiptPins).reduce((sum, row) => sum + row.bytes, 0),
@@ -262,9 +209,8 @@ function exportLinuxLlvmSdk(admittedOutput, outputRoot, reader = llvmBuilder.ver
     if (!pin) { throw new Error("Original LLVM receipt disappeared"); }
     fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL); fs.chmodSync(destination, pin.mode);
     const copied = stableRegular(destination, maxReceiptBytes, "Copied LLVM receipt " + name);
-    if (copied.sha256 !== pin.sha256 || copied.bytes !== pin.bytes || copied.mode !== pin.mode) {
-      throw new Error("Original LLVM receipt changed during handoff: " + name);
-    }
+    checkBuild(copied.sha256 === pin.sha256 && copied.bytes === pin.bytes && copied.mode === pin.mode,
+      "Original LLVM receipt changed during handoff: " + name);
     sameRegular(source, pin.identity, "Original LLVM receipt " + name);
   }
   for (const row of inventory.files) {
@@ -289,9 +235,8 @@ function exportLinuxLlvmSdk(admittedOutput, outputRoot, reader = llvmBuilder.ver
   }
   for (const name of receiptNames) {
     const pin = receiptPins[name], copied = stableRegular(path.join(outputRoot, name), maxReceiptBytes, "Final LLVM receipt " + name);
-    if (!pin || copied.sha256 !== pin.sha256 || copied.bytes !== pin.bytes || copied.mode !== pin.mode) {
-      throw new Error("Copied LLVM receipt changed before handoff finalization: " + name);
-    }
+    checkBuild(pin && copied.sha256 === pin.sha256 && copied.bytes === pin.bytes && copied.mode === pin.mode,
+      "Copied LLVM receipt changed before handoff finalization: " + name);
   }
   verifySourceInputs(recipe, sourceInputs(repo, [], recipeFiles), "Linux LLVM SDK handoff recipe");
   const handoff = { version: 1, format, role, runId: result.runId,
@@ -327,20 +272,17 @@ function verifySnapshot(snapshot, files, bytes, sdk) {
       throw new Error("LLVM installed SDK member differs from its admitted receipt: " + row.path);
     }
   }
-  if (Object.keys(snapshot.files).some(name => !files.some(row => row.path === name))) {
-    throw new Error("LLVM installed SDK receipt lists a missing member");
-  }
+  checkBuild(!Object.keys(snapshot.files).some(name => !files.some(row => row.path === name)),
+    "LLVM installed SDK receipt lists a missing member");
 }
 
-/** @param {any} handoff */
-function expectedBundleFiles(handoff) {
+function expectedBundleFiles(/** @type {any} */ handoff) {
   return [ ...handoff.files.map((/** @type {any} */ row) => ({ path: "sdk/" + row.path, type: row.type })),
     ...receiptNames.map(name => ({ path: name, type: "file" })), { path: "handoff.json", type: "file" }]
     .sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
 }
 
-/** @param {any} handoff */
-function expectedBundleDirectories(handoff) {
+function expectedBundleDirectories(/** @type {any} */ handoff) {
   const directories = new Set([ "sdk" ]);
   for (const directory of handoff.sdk.directories) { directories.add("sdk/" + directory); }
   for (const row of handoff.files) {
@@ -353,9 +295,8 @@ function expectedBundleDirectories(handoff) {
 /** @param {string} bundleRoot @param {{handoffSha256:string}} expectation */
 function linuxLlvmSdkHandoffInputs(bundleRoot, expectation) {
   const root = canonicalDirectory(bundleRoot, "Linux LLVM SDK handoff root");
-  if (!expectation || typeof expectation !== "object" || !/^[a-f0-9]{64}$/.test(expectation.handoffSha256 || "")) {
-    throw new Error("Linux LLVM SDK handoff requires its external manifest pin");
-  }
+  checkBuild(expectation && typeof expectation === "object" && /^[a-f0-9]{64}$/.test(expectation.handoffSha256 || ""),
+    "Linux LLVM SDK handoff requires its external manifest pin");
   const manifestPath = path.join(root, "handoff.json"), manifestPin = stableJson(manifestPath, maxManifestBytes, "Linux LLVM SDK handoff manifest"),
     handoff = manifestPin.value;
   if (!hasExactBuildFields(handoff, [ "version", "format", "role", "runId", "buildOnly", "compiled", "executed", "publicationQualified",
@@ -368,8 +309,8 @@ function linuxLlvmSdkHandoffInputs(bundleRoot, expectation) {
       handoff.original.prefix !== path.join(handoff.original.output, "sdk") || !/^[a-f0-9]{64}$/.test(handoff.original.resultSha256 || "") ||
       !hasExactBuildFields(handoff.sourceArchive, [ "name", "sha256", "bundled" ]) || handoff.sourceArchive.name !== archiveName ||
       handoff.sourceArchive.sha256 !== archiveSha256 || handoff.sourceArchive.bundled !== false ||
-      !hasExactBuildFields(handoff.sdk, [ "root", "files", "bytes", "directories" ]) || handoff.sdk.root !== "sdk" || !Number.isSafeInteger(handoff.sdk.files) ||
-      handoff.sdk.files < 1 || handoff.sdk.files > maxFiles || !Number.isSafeInteger(handoff.sdk.bytes) || handoff.sdk.bytes < 1 || handoff.sdk.bytes > maxSdkBytes ||
+      !hasExactBuildFields(handoff.sdk, [ "root", "files", "bytes", "directories" ]) || handoff.sdk.root !== "sdk" ||
+      !boundedInteger(handoff.sdk.files, 1, maxFiles) || !boundedInteger(handoff.sdk.bytes, 1, maxSdkBytes) ||
       !hasExactBuildFields(handoff.receipts, receiptNames) || !Array.isArray(handoff.files) || handoff.files.length !== handoff.sdk.files ||
       !object(handoff.recipe)) {
     throw new Error("Linux LLVM SDK handoff manifest is invalid or belongs to another run");
@@ -381,42 +322,42 @@ function linuxLlvmSdkHandoffInputs(bundleRoot, expectation) {
   const receiptPins = /** @type {Record<string, ReturnType<typeof stableRegular>>} */ ({}), receipts = /** @type {any} */ ({});
   for (const name of receiptNames) {
     const row = handoff.receipts[name];
-    if (!hasExactBuildFields(row, [ "path", "bytes", "sha256", "mode" ]) || row.path !== name ||
-        !Number.isSafeInteger(row.bytes) || row.bytes < 1 || row.bytes > maxReceiptBytes || !/^[a-f0-9]{64}$/.test(row.sha256 || "") ||
-        !Number.isSafeInteger(row.mode) || (row.mode & 0o7022) !== 0) {
-      throw new Error("Linux LLVM SDK handoff receipt pin is malformed: " + name);
-    }
+    checkBuild(hasExactBuildFields(row, [ "path", "bytes", "sha256", "mode" ]) && row.path === name &&
+      boundedInteger(row.bytes, 1, maxReceiptBytes) && /^[a-f0-9]{64}$/.test(row.sha256 || "") &&
+      Number.isSafeInteger(row.mode) && (row.mode & 0o7022) === 0,
+    "Linux LLVM SDK handoff receipt pin is malformed: " + name);
     const file = path.join(root, row.path), pin = stableRegular(file, maxReceiptBytes, "LLVM handoff receipt " + name);
-    if (pin.bytes !== row.bytes || pin.sha256 !== row.sha256 || pin.mode !== row.mode) {
-      throw new Error("Original LLVM receipt differs from its external handoff pin: " + name);
-    }
+    checkBuild(pin.bytes === row.bytes && pin.sha256 === row.sha256 && pin.mode === row.mode,
+      "Original LLVM receipt differs from its external handoff pin: " + name);
     const parsed = stableJson(file, maxReceiptBytes, "LLVM handoff receipt " + name);
-    if (!isDeepStrictEqual(parsed.pin.identity, pin.identity)) { throw new Error("LLVM handoff receipt changed while parsing: " + name); }
+    if (!sameIdentity(parsed.pin.identity, pin.identity)) {
+      throw new Error("LLVM handoff receipt changed while parsing: " + name);
+    }
     receiptPins[name] = pin; receipts[name] = parsed.value;
   }
   const { snapshot } = verifyOriginalReceiptChain(handoff.original.output, receipts, receiptPins,
     { resultSha256: receiptPins["result.json"]?.sha256 || "", runId: handoff.runId });
-  if (receiptPins["result.json"]?.sha256 !== handoff.original.resultSha256) {
-    throw new Error("Original LLVM result receipt differs from the handoff identity");
-  }
+  checkBuild(receiptPins["result.json"]?.sha256 === handoff.original.resultSha256,
+    "Original LLVM result receipt differs from the handoff identity");
   const sdkRoot = path.join(root, handoff.sdk.root), inventory = inventorySdk(sdkRoot);
   verifySnapshot(snapshot, inventory.files, inventory.bytes, handoff.sdk);
-  if (!isDeepStrictEqual(inventory.files, handoffFiles) ||
-      inventory.directories.join("\0") !== sdkDirectories.join("\0")) {
-    throw new Error("LLVM SDK package files differ from the externally pinned manifest");
-  }
+  checkBuild(isDeepStrictEqual(inventory.files, handoffFiles) &&
+    inventory.directories.join("\0") === sdkDirectories.join("\0"),
+  "LLVM SDK package files differ from the externally pinned manifest");
   const bundle = bundleInventory(root), expectedFiles = expectedBundleFiles(handoff), expectedDirectories = expectedBundleDirectories(handoff);
   if (!isDeepStrictEqual(bundle.files, expectedFiles) || bundle.directories.join("\0") !== expectedDirectories.join("\0")) {
     throw new Error("Linux LLVM SDK handoff bundle has missing or extra members");
   }
   const finalSdk = inventorySdk(sdkRoot);
-  if (!isDeepStrictEqual(finalSdk.files, inventory.files) || !isDeepStrictEqual(finalSdk.identities, inventory.identities) ||
-      finalSdk.directories.join("\0") !== inventory.directories.join("\0") ||
-      receiptNames.some(name => {
-        const pin = stableRegular(path.join(root, name), maxReceiptBytes, "Final LLVM handoff receipt " + name), expected = receiptPins[name];
-        return !expected || pin.sha256 !== expected.sha256 || pin.bytes !== expected.bytes || pin.mode !== expected.mode ||
+  // Reading the files can update atime. Compare mutation-sensitive fields on the same member set.
+  if (!isDeepStrictEqual(finalSdk.files, inventory.files) || finalSdk.files.some(({ path }) =>
+    !sameIdentity(finalSdk.identities.get(path).identity, inventory.identities.get(path).identity)) ||
+      finalSdk.directories.join("\0") !== inventory.directories.join("\0") || receiptNames.some(name => {
+    const pin = stableRegular(path.join(root, name), maxReceiptBytes, "Final LLVM handoff receipt " + name),
+      expected = receiptPins[name];
+    return !expected || pin.sha256 !== expected.sha256 || pin.bytes !== expected.bytes || pin.mode !== expected.mode ||
           !sameIdentity(fs.lstatSync(path.join(root, name), { bigint: true }), expected.identity);
-      }) ||
+  }) ||
       stableJson(manifestPath, maxManifestBytes, "Linux LLVM SDK handoff manifest").pin.sha256 !== expectation.handoffSha256 ||
       !isDeepStrictEqual(bundleInventory(root), bundle)) {
     throw new Error("Linux LLVM SDK handoff changed during admission");
@@ -429,15 +370,15 @@ function linuxLlvmSdkHandoffInputs(bundleRoot, expectation) {
 
 /** @param {unknown} rows @returns {{files:any[],bytes:number}} */
 function validateFileRows(rows) {
-  if (!Array.isArray(rows) || rows.length < 1 || rows.length > maxFiles) { throw new Error("Linux LLVM SDK handoff file list is outside its bound"); }
+  if (!boundedArray(rows, 1, maxFiles)) { throw new Error("Linux LLVM SDK handoff file list is outside its bound"); }
   const files = /** @type {any[]} */ ([]), seen = new Set();
   let bytes = 0;
   for (const row of rows) {
     if (!object(row) || !safeRelative(row.path) || seen.has(row.path)) { throw new Error("Linux LLVM SDK handoff contains a duplicate or unsafe file path"); }
     seen.add(row.path);
     if (row.type === "file" && hasExactBuildFields(row, [ "path", "type", "bytes", "sha256", "mode" ]) &&
-        Number.isSafeInteger(row.bytes) && row.bytes >= 0 && row.bytes <= maxMemberBytes && /^[a-f0-9]{64}$/.test(row.sha256 || "") &&
-        Number.isSafeInteger(row.mode) && row.mode > 0 && row.mode <= 0o777 && (row.mode & 0o7022) === 0) {
+        boundedInteger(row.bytes, 0, maxMemberBytes) && /^[a-f0-9]{64}$/.test(row.sha256 || "") &&
+        boundedInteger(row.mode, 1, 0o777) && (row.mode & 0o7022) === 0) {
       bytes += row.bytes;
     } else if (row.type === "symlink" && hasExactBuildFields(row, [ "path", "type", "target" ]) && typeof row.target === "string" &&
         row.target.length > 0 && row.target.length <= 2048 && !path.isAbsolute(row.target) && !hasControl(row.target)) {
@@ -446,22 +387,19 @@ function validateFileRows(rows) {
     if (!Number.isSafeInteger(bytes) || bytes > maxSdkBytes) { throw new Error("Linux LLVM SDK handoff exceeds its byte bound"); }
     files.push(row);
   }
-  if (!isDeepStrictEqual(files.map(row => row.path), files.map(row => row.path).slice().sort())) {
-    throw new Error("Linux LLVM SDK handoff file rows are not sorted");
-  }
+  checkBuild(isDeepStrictEqual(files.map(row => row.path), files.map(row => row.path).slice().sort()),
+    "Linux LLVM SDK handoff file rows are not sorted");
   return { files, bytes };
 }
 
 /** @param {unknown} rows @param {any[]} files @returns {string[]} */
 function validateDirectoryRows(rows, files) {
-  if (!Array.isArray(rows) || rows.length > maxFiles || rows.some(row => !safeRelative(row))) {
-    throw new Error("Linux LLVM SDK handoff directory list is malformed");
-  }
+  checkBuild(boundedArray(rows, 0, maxFiles) && !rows.some(row => !safeRelative(row)),
+    "Linux LLVM SDK handoff directory list is malformed");
   const directories = /** @type {string[]} */ (rows), seen = new Set(directories), filePaths = new Set(files.map(row => row.path));
-  if (seen.size !== directories.length || !isDeepStrictEqual(directories, directories.slice().sort()) ||
-      directories.some(directory => filePaths.has(directory))) {
-    throw new Error("Linux LLVM SDK handoff directory list is duplicated, unsorted, or conflicts with a file");
-  }
+  checkBuild(seen.size === directories.length && isDeepStrictEqual(directories, directories.slice().sort()) &&
+    !directories.some(directory => filePaths.has(directory)),
+  "Linux LLVM SDK handoff directory list is duplicated, unsorted, or conflicts with a file");
   for (const directory of directories) {
     const parts = directory.split("/");
     for (let index = 1; index < parts.length; index++) {

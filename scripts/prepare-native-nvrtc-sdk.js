@@ -2,12 +2,12 @@
 
 // Assemble only the pinned vendor-prebuilt NVRTC inputs needed by MoM. This does not
 // rebuild vendor sources or qualify redistribution rights.
-const fs = require("node:fs"), path = require("node:path"), { spawn, spawnSync } = require("node:child_process");
+const fs = require("node:fs"), path = require("node:path"), { spawn } = require("node:child_process");
 const { Transform } = require("node:stream"), { pipeline } = require("node:stream/promises");
 const { createHash } = require("node:crypto"), { isDeepStrictEqual } = require("node:util");
-const { hasExactBuildFields, fileHash, readBuildText, sourceInputs,
-  isSha256, isRecord, sha256Text, writeJsonExclusive, safeAbsolutePath, canonicalBuildDirectory,
-  regularFileSnapshot, verifyFileSnapshot, freezeDirectoryTree } = require("./build-source-inputs");
+const { checkBuild, hasExactBuildFields, fileHash, readBuildText, sourceInputs, isSha256, isRecord, sha256Text,
+  writeJsonExclusive, safeAbsolutePath, canonicalBuildDirectory, regularFileSnapshot, verifyFileSnapshot,
+  freezeDirectoryTree, boundedInteger, archiveTools, archiveDestination } = require("./build-source-inputs");
 const { verifyNvrtcArchives, nvrtcArchiveCatalog, nvrtcSourceRecipe } = require("./fetch-native-sdk-sources");
 const { nvrtcCohortInfo } = require("./probe-static-nvrtc");
 
@@ -86,8 +86,7 @@ function nvrtcSdkRecipe() {
 /** @param {MemberPlanRow} row @returns {row is VendorPlanRow} */
 function isVendorRow(row) { return "source" in row; }
 
-/** @param {string} name */
-function findTool(name) {
+function findTool(/** @type {string} */ name) {
   for (const directory of (process.env["PATH"] || "").split(path.delimiter).filter(Boolean)) {
     try {
       const real = fs.realpathSync(path.join(directory, name));
@@ -106,21 +105,7 @@ function toolEnv() {
   return env;
 }
 
-/** @param {string} tool @param {string[]} args @param {string} label @param {number} [maxBytes] */
-function capture(tool, args, label, maxBytes = maxListingBytes) {
-  const result = spawnSync(tool, args, { encoding: "utf8", timeout: commandTimeoutMs, maxBuffer: maxBytes, env: toolEnv() });
-  if (result.error || result.signal || result.status !== 0 || typeof result.stdout !== "string" || Buffer.byteLength(result.stdout) > maxBytes) {
-    throw new Error("NVRTC SDK " + label + " failed" + (result.error ? ": " + result.error.message : ""));
-  }
-  return result.stdout;
-}
-
-/** @param {string} tool @param {"tar" | "unzip"} kind */
-function toolIdentity(tool, kind) {
-  const version = capture(tool, kind === "tar" ? [ "--version" ] : [ "-v" ], kind + " version", 64 << 10).split(/\r?\n/, 1)[0]?.trim();
-  if (!version || /[\r\n\0]/.test(version)) { throw new Error("NVRTC SDK archive tool has no version identity"); }
-  return { path: tool, sha256: fileHash(tool), version };
-}
+const { capture, identity } = archiveTools("NVRTC SDK", toolEnv, commandTimeoutMs, maxListingBytes);
 
 /** Return size metadata only for each exact, pinned regular-file member. Archive paths are
  * never materialized: even unrelated or malformed names can only appear in this listing. */
@@ -156,10 +141,9 @@ function inspectZip(tool, archive, members) {
     if (found.length !== 1) { throw new Error("Pinned NVRTC ZIP member metadata is missing or duplicated: " + member); }
     const record = found[0] || "", mode = record.match(/Unix file attributes \(([0-7]+) octal\):/i)?.[1],
       size = Number(record.match(/uncompressed size:\s*([0-9]+) bytes/i)?.[1]);
-    if (!/file security status:\s*not encrypted/i.test(record) || !mode ||
-        (Number.parseInt(mode, 8) & 0o170000) !== 0o100000 || !Number.isSafeInteger(size) || size < 1) {
-      throw new Error("Pinned NVRTC ZIP member is not an unencrypted regular file: " + member);
-    }
+    checkBuild(/file security status:\s*not encrypted/i.test(record) && mode &&
+      (Number.parseInt(mode, 8) & 0o170000) === 0o100000 && Number.isSafeInteger(size) && size >= 1,
+    "Pinned NVRTC ZIP member is not an unencrypted regular file: " + member);
     selected.set(member, size);
   }
   return selected;
@@ -200,25 +184,17 @@ function streamMember(tool, args, destination, maximum, label) {
   });
 }
 
-/** @param {string} output */
-function newDestination(output) {
+function newDestination(/** @type {string} */ output) {
   if (!safeAbsolutePath(output, /[\r\n\0]/)) { throw new Error("NVRTC SDK output needs a new absolute directory outside the repository"); }
-  const parent = fs.realpathSync(path.dirname(output)), destination = path.join(parent, path.basename(output));
-  let exists = false; try { fs.lstatSync(destination); exists = true; } catch (error) { if (Reflect.get(Object(error), "code") !== "ENOENT") { throw error; } }
-  if (destination !== path.resolve(output) || exists || destination === repo || destination.startsWith(repo + path.sep)) {
-    throw new Error("NVRTC SDK output must be new, canonical, and outside the repository");
-  }
-  return destination;
+  return archiveDestination(output, path.resolve(output), "NVRTC SDK");
 }
 
-/** @param {string} output */
-function existingDestination(output) {
+function existingDestination(/** @type {string} */ output) {
   if (!safeAbsolutePath(output, /[\r\n\0]/)) { throw new Error("NVRTC SDK admission needs an absolute path"); }
   const directory = path.resolve(output);
   canonicalBuildDirectory(directory, "NVRTC SDK output");
-  if (directory === repo || directory.startsWith(repo + path.sep)) {
-    throw new Error("NVRTC SDK output must be a canonical real directory outside the repository");
-  }
+  checkBuild(directory !== repo && !directory.startsWith(repo + path.sep),
+    "NVRTC SDK output must be a canonical real directory outside the repository");
   return directory;
 }
 
@@ -241,8 +217,7 @@ function snapshotPaths(paths) {
   });
 }
 
-/** @param {ReturnType<typeof snapshotPaths>} snapshots @param {string} label */
-function assertSnapshots(snapshots, label) {
+function assertSnapshots(/** @type {ReturnType<typeof snapshotPaths>} */ snapshots, /** @type {string} */ label) {
   for (const { file, stat } of snapshots) {
     const after = fs.lstatSync(file, { bigint: true });
     if (stat.dev !== after.dev || stat.ino !== after.ino || stat.mode !== after.mode || stat.size !== after.size ||
@@ -284,20 +259,20 @@ async function prepareNvrtcSdk(platform, sourceDirectory, output, dependencies =
   if (process.platform !== "linux") { throw new Error("NVRTC SDK assembly runs on Linux for either SDK target"); }
   const cohort = dependencies.cohort === undefined ? platform : dependencies.cohort, pin = nvrtcCohortInfo(platform, cohort),
     plan = memberPlan(platform, cohort), destination = newDestination(output);
-  if (!safeAbsolutePath(sourceDirectory, /[\r\n\0]/) || path.resolve(sourceDirectory) !== sourceDirectory ||
-      destination === sourceDirectory || destination.startsWith(sourceDirectory + path.sep)) {
-    throw new Error("NVRTC SDK assembly needs a canonical verified source directory separate from output");
-  }
+  checkBuild(safeAbsolutePath(sourceDirectory, /[\r\n\0]/) && path.resolve(sourceDirectory) === sourceDirectory &&
+    destination !== sourceDirectory && !destination.startsWith(sourceDirectory + path.sep),
+  "NVRTC SDK assembly needs a canonical verified source directory separate from output");
   const memberLimit = dependencies.maxMemberBytes ?? maxMemberBytes, totalLimit = dependencies.maxTotalBytes ?? maxTotalBytes;
-  if (!Number.isSafeInteger(memberLimit) || memberLimit < 1 || memberLimit > maxMemberBytes ||
-      !Number.isSafeInteger(totalLimit) || totalLimit < 1 || totalLimit > maxTotalBytes) { throw new Error("NVRTC SDK limits may only be narrowed"); }
+  if (!boundedInteger(memberLimit, 1, maxMemberBytes) ||
+      !boundedInteger(totalLimit, 1, maxTotalBytes)) { throw new Error("NVRTC SDK limits may only be narrowed"); }
   const archiveRecipe = dependencies.archiveRecipe || nvrtcSourceRecipe;
   const acquisition = verifyAcquisition(platform, sourceDirectory, dependencies.hashes, archiveRecipe, cohort);
   const sourceReceiptPath = path.join(sourceDirectory, "fetch.json"), sourceReceiptSha256 = fileHash(sourceReceiptPath);
   const source = { directory: sourceDirectory, receipt: acquisition, receiptSha256: sourceReceiptSha256 };
   const recipeFor = dependencies.recipe || nvrtcSdkRecipe, recipe = recipeFor(), recipeJson = JSON.stringify(recipe), producerSha256 = fileHash(__filename);
-  const kind = platform === "linux" ? "tar" : "unzip", tool = findTool(kind), toolInfo = toolIdentity(tool, kind),
-    catalog = nvrtcArchiveCatalog(platform, dependencies.hashes, cohort);
+  const kind = platform === "linux" ? "tar" : "unzip", tool = findTool(kind),
+    toolInfo = identity(tool, kind, "archive tool"), catalog = nvrtcArchiveCatalog(platform, dependencies.hashes,
+      cohort);
   const inputSnapshots = snapshotPaths([ sourceDirectory, sourceReceiptPath, ...Object.values(acquisition.archives).map(row => row.path), tool ]);
   /** @type {Record<string, Map<string, number>>} */ const metadata = {};
   for (const name of Object.keys(catalog).sort()) {
@@ -331,9 +306,8 @@ async function prepareNvrtcSdk(platform, sourceDirectory, output, dependencies =
     throw new Error("NVRTC SDK producer, tool, or recipe changed during assembly");
   }
   const acquisitionAfter = verifyAcquisition(platform, sourceDirectory, dependencies.hashes, archiveRecipe, cohort);
-  if (!isDeepStrictEqual(acquisitionAfter, acquisition) || fileHash(sourceReceiptPath) !== sourceReceiptSha256) {
-    throw new Error("NVRTC SDK original acquisition changed during assembly");
-  }
+  checkBuild(isDeepStrictEqual(acquisitionAfter, acquisition) && fileHash(sourceReceiptPath) === sourceReceiptSha256,
+    "NVRTC SDK original acquisition changed during assembly");
   assertSnapshots(inputSnapshots, "input");
   const receipt = /** @type {SdkReceipt} */ ({ version: 1, target: "nvrtc-sdk-" + cohort, platform, cohort, vendorVersion: pin.version,
     status: "PASS", networked: false, buildOnly: true, compiled: false, sourceRebuilt: false, vendorPrebuilt: true,
@@ -367,7 +341,8 @@ function admitNvrtcSdk(platform, output, dependencies = {}) {
   }
   if (!hasExactBuildFields(receipt.recipe, [ "sha256", "files" ]) || receipt.producerSha256 !== fileHash(__filename) || receipt.recipe?.sha256 !== recipeHash ||
       !isDeepStrictEqual(receipt.recipe.files, recipe.graph)) { throw new Error("NVRTC SDK receipt has stale producer recipe provenance"); }
-  const toolKind = platform === "linux" ? "tar" : "unzip", actualTool = toolIdentity(findTool(toolKind), toolKind);
+  const toolKind = platform === "linux" ? "tar" : "unzip",
+    actualTool = identity(findTool(toolKind), toolKind, "archive tool");
   const toolSnapshots = snapshotPaths([ actualTool.path ]);
   if (!isDeepStrictEqual(receipt.tool, actualTool)) { throw new Error("NVRTC SDK receipt has stale archive-tool identity"); }
   const sourceDirectory = receipt.source?.directory, sourceReceipt = receipt.source?.receipt;
@@ -384,8 +359,7 @@ function admitNvrtcSdk(platform, output, dependencies = {}) {
   const expectedFiles = plan.map(row => row.output).sort(), /** @type {string[]} */ actualFiles = [], expectedDirs = new Set([ "" ]);
   for (const row of plan) { const parts = row.output.split("/"); for (let i = 1; i < parts.length; i++) { expectedDirs.add(parts.slice(0, i).join("/")); } }
   const expectedNames = new Set([ ...expectedFiles, "sdk.json" ]);
-  /** @param {string} parent @param {string} relative */
-  function visit(parent, relative) {
+  function visit(/** @type {string} */ parent, /** @type {string} */ relative) {
     const stat = fs.lstatSync(parent);
     if (!stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o222) !== 0) { throw new Error("NVRTC SDK directory is not read-only: " + parent); }
     for (const name of fs.readdirSync(parent)) {

@@ -2,9 +2,9 @@
 
 // Opt-in, CPU-only LLVM API/linking experiment. Never part of Engineering Mode or GPU discovery.
 const fs = require("node:fs");
+const { loggedProbe } = require("./build-source-inputs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawnSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const { nativeDependencies, auditNativeTrace, isStaticArchive } = require("./native-audit");
 
@@ -23,13 +23,7 @@ function lldInputs(root, version) {
   return libraries;
 }
 
-/** @param {string} command @param {string[]} args @param {string} log @param {number} [expected] */
-function run(command, args, log, expected = 0) {
-  const result = spawnSync(command, args, { encoding: "utf8", timeout: 120000, maxBuffer: 4 << 20 });
-  fs.writeFileSync(log, (result.stdout || "") + (result.stderr || ""));
-  if (result.error || result.signal || result.status !== expected) { throw new Error(`JIT probe failed; see ${log}`, { cause: result.error }); }
-  return result.stdout;
-}
+const run = loggedProbe("JIT probe failed; see ", 4 << 20);
 
 function main() {
   if (process.platform !== "linux" || process.argv.length > 3) { throw new Error("Usage (Linux): node scripts/native-jit-link.js [evidence parent]"); }
@@ -88,6 +82,4 @@ function main() {
 }
 
 module.exports = { lldInputs };
-if (require.main === module) {
-  try { main(); } catch (error) { console.error(error); process.exitCode = 1; }
-}
+if (require.main === module) { try { main(); } catch (error) { console.error(error); process.exitCode = 1; } }

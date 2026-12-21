@@ -3,10 +3,9 @@
 // Release `core` stage of the standalone native build (spawned by build-native-release.js), run in the
 // oneAPI development environment. Reuse its generated source/flag graph and unchanged CPU objects;
 // never replace Engineering artifacts.
-const fs = require("node:fs");
-const path = require("node:path");
-const { spawnSync } = require("node:child_process");
-const { fileHash, sourceInputs, nativeSourceInputs, verifySourceInputs, readBuildJsonSnapshot, compilerIncludePaths, isBuildIncludeDirectory } = require("./build-source-inputs");
+const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
+const { checkBuild, fileHash, sourceInputs, nativeSourceInputs, verifySourceInputs, readBuildJsonSnapshot,
+  compilerIncludePaths, isBuildIncludeDirectory, isSha256 } = require("./build-source-inputs");
 const { compileNativeObjects } = require("./native-object-cache");
 
 /** Reuse only a completed Engineering generation whose sources, recipes, objects, archives
@@ -17,16 +16,15 @@ function admitCpuCache(repo, cache, portable = false) {
   if (state.schema !== 1) { throw new Error("Missing completed Engineering cache receipt"); }
   // An output/source hash says nothing about the build CPU. Release admission needs the
   // completed portable profile; do not bless legacy or host-tuned objects by adding metadata.
-  if (portable && (state.portability?.portable !== true || state.portability.cpuMarch !== "")) {
-    throw new Error("Engineering cache is not proven portable; rebuild it with MOM_PORTABLE_BUILD=1 and no MOM_CPU_MARCH");
-  }
+  checkBuild(!portable || (state.portability?.portable === true && state.portability.cpuMarch === ""),
+    "Engineering cache is not proven portable; rebuild it with MOM_PORTABLE_BUILD=1 and no MOM_CPU_MARCH");
   verifySourceInputs({ files: state.files, graph: state.graph }, sourceInputs(repo), "Engineering cache");
   for (const entries of [ state.generated, state.links, Object.fromEntries(Object.entries(state.objects || {}).map(([ name, value ]) =>
     [ name, /** @type {{content?: unknown}} */ (value)?.content ])) ]) {
     if (!entries || !Object.keys(entries).length) { throw new Error("Incomplete Engineering cache content receipt"); }
     for (const [ name, expected ] of Object.entries(entries)) {
       if (path.isAbsolute(name) || /[\\\0]/.test(name) || name.split("/").some(part => !part || part === "." || part === "..") ||
-          typeof expected !== "string" || !/^[0-9a-f]{64}$/.test(expected) || fileHash(path.join(cache, name)) !== expected) {
+          !isSha256(expected) || fileHash(path.join(cache, name)) !== expected) {
         throw new Error("Engineering cache content differs; rebuild it before native compilation");
       }
     }
@@ -39,37 +37,33 @@ function admitCpuCache(repo, cache, portable = false) {
   return generation;
 }
 
-/** @param {string} command @param {string[]} args @param {string} log */
-function run(command, args, log) {
+function run(/** @type {string} */ command, /** @type {string[]} */ args, /** @type {string} */ log) {
   const result = spawnSync(command, args, { encoding: "utf8", timeout: 120000, maxBuffer: 8 << 20 });
   fs.writeFileSync(log, (result.stdout || "") + (result.stderr || ""));
-  if (result.error || result.signal || result.status !== 0) { throw new Error(`CPU bridge build failed: ${log}`, { cause: result.error }); }
+  if (result.error || result.signal || result.status !== 0) {
+    throw new Error("CPU bridge build failed: " + log, { cause: result.error });
+  }
   return result.stdout;
 }
 
-/** Pin Intel's archiver instead of depending on an ambient (or missing) PATH entry.
- * @param {string} compiler @param {string} log */
-function selectCpuArchiver(compiler, log) {
-  const output = run(compiler, [ "-print-prog-name=llvm-ar" ], log);
-  const selected = output.trim();
+/** Pin Intel's archiver instead of depending on an ambient (or missing) PATH entry. */
+function selectCpuArchiver(/** @type {string} */ compiler, /** @type {string} */ log) {
+  const output = run(compiler, [ "-print-prog-name=llvm-ar" ], log), selected = output.trim();
   if (!selected || selected.includes("\n") || selected.includes("\r") || !path.isAbsolute(selected) ||
       path.resolve(selected) !== selected) { throw new Error("Intel compiler did not select an absolute canonical llvm-ar"); }
   return pinCpuArchiver(selected);
 }
 
-/** @param {string} executable */
-function pinCpuArchiver(executable) {
+function pinCpuArchiver(/** @type {string} */ executable) {
   const link = fs.lstatSync(executable, { bigint: true });
-  if (!link.isFile() || (link.mode & 0o111n) === 0n || fs.realpathSync(executable) !== executable) {
-    throw new Error("Selected llvm-ar is not a canonical regular executable");
-  }
+  checkBuild(link.isFile() && (link.mode & 0o111n) !== 0n && fs.realpathSync(executable) === executable,
+    "Selected llvm-ar is not a canonical regular executable");
   const hash = fileHash(executable);
   return { path: executable, sha256: hash, dev: String(link.dev), ino: String(link.ino), size: String(link.size),
     mtimeNs: String(link.mtimeNs), ctimeNs: String(link.ctimeNs) };
 }
 
-/** @param {ReturnType<typeof pinCpuArchiver>} expected */
-function verifyCpuArchiver(expected) {
+function verifyCpuArchiver(/** @type {ReturnType<typeof pinCpuArchiver>} */ expected) {
   const actual = pinCpuArchiver(expected.path);
   if (actual.path !== expected.path || actual.sha256 !== expected.sha256 || actual.dev !== expected.dev ||
       actual.ino !== expected.ino || actual.size !== expected.size || actual.mtimeNs !== expected.mtimeNs ||
@@ -123,14 +117,11 @@ function compileCpuBatch(repo, output, commands, gpu, environment = process.env)
 }
 
 function main() {
-  const [ cacheArg, outputArg, mode ] = process.argv.slice(2);
-  const gpu = mode === "--gpu";
+  const [ cacheArg, outputArg, mode ] = process.argv.slice(2), gpu = mode === "--gpu";
   if (process.platform !== "linux" || !cacheArg || !outputArg || process.argv.length > 5 || (mode && !gpu)) {
     throw new Error("Usage: node scripts/build-native-core.js <oneAPI cache> <new output directory> [--gpu]");
   }
-  const repo = path.resolve(__dirname, "..");
-  const cache = path.resolve(cacheArg);
-  const output = path.resolve(outputArg);
+  const repo = path.resolve(__dirname, ".."), cache = path.resolve(cacheArg), output = path.resolve(outputArg);
   const portable = process.env["MOM_PORTABLE_BUILD"] === "1";
   // The release descriptor selects Intel explicitly; do not rely on a parent's shell PATH.
   const compiler = process.env["CXX"] || "icpx";
@@ -138,8 +129,7 @@ function main() {
   fs.mkdirSync(output); // Refuse to overwrite evidence or an existing build directory.
   const archiver = gpu ? selectCpuArchiver(compiler, path.join(output, "archiver.log")) : undefined;
   const makefile = fs.readFileSync(path.join(cache, "mom.target.mk"), "utf8").replace(/\\\r?\n/g, " ");
-  /** @param {string} name */
-  function variable(name) {
+  function variable(/** @type {string} */ name) {
     const text = makefile.match(new RegExp(`^${name}\\s*:=([^\\n]*)`, "m"))?.[1];
     if (!text) { throw new Error(`Missing generated build variable: ${name}`); }
     return text.trim().split(/\s+/).map((value) => value.replace(/^'(.*)'$/, "$1").replaceAll("$(srcdir)", repo));
@@ -168,8 +158,7 @@ function main() {
   // XMRig's unused application-level VirtualMemory::init references an omitted MemoryPool source.
   // Keep it in its own section so the final application can discard it, not invent a stub allocator.
   const commands = cpuCompileCommands(repo, output, flags, gpu, compiler);
-  const compiled = compileCpuBatch(repo, output, commands, gpu);
-  const compileFailures = [];
+  const compiled = compileCpuBatch(repo, output, commands, gpu), compileFailures = [];
   for (const [ index, command ] of commands.entries()) {
     const result = compiled.objects[index];
     if (!result) { throw new Error("Native CPU object cache returned an incomplete batch"); }
@@ -234,6 +223,4 @@ function main() {
 }
 
 module.exports = { admitCpuCache, cpuCompileCommands, cpuIncludeRoots, compileCpuBatch, selectCpuArchiver, verifyCpuArchiver };
-if (require.main === module) {
-  try { main(); } catch (error) { console.error(error); process.exitCode = 1; }
-}
+if (require.main === module) { try { main(); } catch (error) { console.error(error); process.exitCode = 1; } }

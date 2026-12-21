@@ -3,17 +3,13 @@
 // Install only the original runtime/link closure, not compiler tools, test executables or
 // build trees. The actual Ninja link edge owns archive membership; no second library list.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process"), { isDeepStrictEqual } = require("node:util");
-const { fileHash, readBuildJson, readBuildJsonSnapshot } = require("./build-source-inputs");
+const { fileHash, readBuildJson, readBuildJsonSnapshot, isSha256, absolutePath: absolute, boundedArray,
+  isRecord } = require("./build-source-inputs");
 const { pins } = require("./native-dpcpp-pins");
-const { verifyLinuxSysrootRecord } = require("./native-linux-sysroot");
-const { isStaticArchive } = require("./native-audit");
-const { nativeSdkEnvironment } = require("./build-environment");
+const { verifyLinuxSysrootRecord } = require("./native-linux-sysroot"), { isStaticArchive } = require("./native-audit"),
+  { nativeSdkEnvironment } = require("./build-environment");
 const objectNames = [ "cuda-adapter.o", "level-zero-v2-adapter.o", "source-jit.o" ];
 const requiredLibraries = [ "libmom-sycl-static.a", "libur_loader.a", "libur_adapter_level_zero.a", "libur_adapter_opencl.a", "libze_loader.a", "libhwloc.a" ];
-
-/** @param {unknown} value @returns {value is string} */
-const absolute = value => typeof value === "string" && path.isAbsolute(value) && value.length <= 4096 &&
-  !Array.from(value).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
 
 /** Read Ninja's dependency graph, not its shell commands. Ignore order-only build targets;
  * only real link inputs can become SDK payloads. The two fixture objects are not SDK code.
@@ -51,22 +47,22 @@ function dpcppObject(file) {
   try { return fs.readSync(fd, data, 0, data.length, 0) === data.length && data.subarray(0, 6).toString("hex") === "7f454c460201" && data.readUInt16LE(16) === 1 && data.readUInt16LE(18) === 62; } finally { fs.closeSync(fd); }
 }
 
-/** Rehash the installed closure on each build. This is local provenance continuity, not a
- * signature authenticating an arbitrary SDK download. No tools/driver/GPU are executed.
- * @param {string} root */
+/** Rehash the installed closure on each build. This is local provenance continuity, not a signature authenticating an
+ * arbitrary SDK download. No tools/driver/GPU are executed. @param {string} root */
 function dpcppComponentInputs(root) {
   if (!absolute(root) || fs.realpathSync(root) !== root) { throw new Error("Select a canonical DPC++ component root"); }
   const receipt = path.join(root, "component.json"),
     { value: r, sha256: receiptSha256 } = readBuildJsonSnapshot(receipt);
-  if (r.version !== 1 || r.kind !== "dpcpp-linux" || !isDeepStrictEqual(r.pins, pins) || !r.files || typeof r.files !== "object" || Array.isArray(r.files) ||
-      !Array.isArray(r.libraries) || r.libraries.length > 32 || r.libraries.some((/** @type {unknown} */ n) => typeof n !== "string" || !/^lib\/[A-Za-z0-9_.-]+\.a$/.test(n)) ||
+  if (r.version !== 1 || r.kind !== "dpcpp-linux" || !isDeepStrictEqual(r.pins, pins) || !isRecord(r.files) ||
+      !boundedArray(r.libraries, 0, 32) || r.libraries.some((/** @type {unknown} */ n) => typeof n !== "string" ||
+      !/^lib\/[A-Za-z0-9_.-]+\.a$/.test(n)) ||
       new Set(r.libraries).size !== r.libraries.length || requiredLibraries.some(n => !r.libraries.includes("lib/" + n))) { throw new Error("Invalid complete DPC++ component receipt"); }
   const libraries = /** @type {string[]} */ (r.libraries), expected = [ ...libraries, ...objectNames.map(n => "objects/" + n) ];
   if (!isDeepStrictEqual(Object.keys(r.files).sort(), [ ...expected ].sort())) { throw new Error("DPC++ component membership differs"); }
   const files = /** @type {Record<string, string>} */ ({ [receipt]: receiptSha256 });
   for (const name of expected) {
     const file = path.join(root, name), hash = r.files[name], stat = fs.lstatSync(file);
-    if (!stat.isFile() || fs.realpathSync(file) !== file || typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash) || fileHash(file) !== hash ||
+    if (!stat.isFile() || fs.realpathSync(file) !== file || !isSha256(hash) || fileHash(file) !== hash ||
         (name.startsWith("lib/") ? !isStaticArchive(file) : !dpcppObject(file))) { throw new Error("DPC++ component bytes/type changed: " + name); }
     files[file] = hash;
   }

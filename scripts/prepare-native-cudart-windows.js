@@ -4,15 +4,15 @@
 // complete CUDA SDK nor a redistribution qualification.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
-const { hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot, sourceInputs,
-  isSha256, hasControlChar, sha256Text, writeJsonExclusive, safeAbsolutePath, regularFileSnapshot, verifyFileSnapshot,
-  freezeDirectoryTree, hasBuildDirectoryEntries } = require("./build-source-inputs");
+const { checkBuild, hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot, sourceInputs, isSha256,
+  hasControlChar, sha256Text, writeJsonExclusive, regularFileSnapshot, verifyFileSnapshot, freezeDirectoryTree,
+  hasBuildDirectoryEntries, freezeTree, writableMode, resolvedPath: absolute, sameIdentity: sameSnapshot,
+  boundedInteger, archiveTools, archiveDestination, verifyHashes } = require("./build-source-inputs");
 
 const repo = path.resolve(__dirname, ".."), catalogFile = path.join(repo, "runtime/windows-cudart.json");
 const catalog = /** @type {CudartCatalog} */ (require("../runtime/windows-cudart.json"));
 
-/** @param {object} value */
-function freezeTree(value) { for (const child of Object.values(value)) { if (child && typeof child === "object") { freezeTree(child); } } Object.freeze(value); }
+
 freezeTree(catalog);
 const outputFiles = Object.freeze({ "runtime/cudart_static.lib": catalog.cudartStatic, "licenses/cuda-cudart/LICENSE": catalog.license });
 const archiveMaximumBytes = 4 << 20, memberMaximumBytes = 4 << 20, listingMaximumBytes = 2 << 20, commandTimeoutMs = 30000;
@@ -30,16 +30,12 @@ const recipeNames = [ "scripts/prepare-native-cudart-windows.js", "runtime/windo
  * files:Record<string,CudartOutput>}} CudartReceipt */
 /** @typedef {{receipt:CudartReceipt,receiptFile:string,receiptSha256:string,cudartStatic:string,license:string,files:Record<string,string>}} CudartInputs */
 
-/** @param {unknown} value @returns {value is string} */
-function absolute(value) { return safeAbsolutePath(value, /[\r\n\0]/) && path.resolve(value) === value; }
-
 /** Producer paths are provenance strings; a Windows consumer must not resolve Linux producer paths. @param {unknown} value */
 function provenancePath(value) { return typeof value === "string" && value.length > 0 && value.length <= 4096 && !hasControlChar(value); }
 
 /** The distro-owned unzip binary is installed as a zip/unzip hardlink pair. */
 function trustedUnzipSnapshot() {
-  const file = "/usr/bin/unzip";
-  const stat = fs.lstatSync(file, { bigint: true });
+  const file = "/usr/bin/unzip", stat = fs.lstatSync(file, { bigint: true });
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink < 1n || stat.nlink > 2n || stat.size < 1n ||
       stat.size > BigInt(128 << 20) || fs.realpathSync(file) !== file) {
     throw new Error("Windows CUDA Runtime unzip tool must be a bounded canonical regular file with an allowed link count: " + file);
@@ -47,21 +43,9 @@ function trustedUnzipSnapshot() {
   return stat;
 }
 
-/** @param {import("node:fs").BigIntStats} a @param {import("node:fs").BigIntStats} b */
-function sameSnapshot(a, b) {
-  return a.dev === b.dev && a.ino === b.ino && a.nlink === b.nlink && a.size === b.size && a.mode === b.mode && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
-}
-
-/** @param {string} output */
-function newDestination(output) {
+function newDestination(/** @type {string} */ output) {
   if (!absolute(output)) { throw new Error("Windows CUDA Runtime output needs a new canonical absolute directory"); }
-  const parent = fs.realpathSync(path.dirname(output)), destination = path.join(parent, path.basename(output));
-  let exists = false;
-  try { fs.lstatSync(destination); exists = true; } catch (error) { if (Reflect.get(Object(error), "code") !== "ENOENT") { throw error; } }
-  if (destination !== output || exists || destination === repo || destination.startsWith(repo + path.sep)) {
-    throw new Error("Windows CUDA Runtime output must be new, canonical, and outside the repository");
-  }
-  return destination;
+  return archiveDestination(output, output, "Windows CUDA Runtime");
 }
 
 /** Read the repo-owned lock afresh, validate all semantic pins, and avoid a checkout-EOL hash dependency. */
@@ -75,36 +59,25 @@ function windowsCudartCatalog() {
       catalog.vendorVersion !== "12.9.79" || catalog.manifestUrl !== "https://developer.download.nvidia.com/compute/cuda/redist/redistrib_12.9.2.json" ||
       !hasExactBuildFields(catalog.archive, [ "fileName", "url", "origin", "bytes", "sha256" ]) || catalog.archive.fileName !== archiveRoot + ".zip" ||
       catalog.archive.url !== "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/windows-x86_64/" + catalog.archive.fileName ||
-      catalog.archive.origin !== "https://developer.download.nvidia.com" || !Number.isSafeInteger(catalog.archive.bytes) ||
-      catalog.archive.bytes < 1 || catalog.archive.bytes > archiveMaximumBytes || !isSha256(catalog.archive.sha256) ||
+      catalog.archive.origin !== "https://developer.download.nvidia.com" ||
+      !boundedInteger(catalog.archive.bytes, 1, archiveMaximumBytes) || !isSha256(catalog.archive.sha256) ||
       !hasExactBuildFields(catalog.license, [ "name", "manifestPath", "member", "output", "bytes", "sha256" ]) || catalog.license.name !== "CUDA Toolkit" ||
       catalog.license.manifestPath !== "cuda_cudart/LICENSE.txt" || catalog.license.member !== archiveRoot + "/LICENSE" ||
-      catalog.license.output !== "licenses/cuda-cudart/LICENSE" || !Number.isSafeInteger(catalog.license.bytes) ||
-      catalog.license.bytes < 1 || catalog.license.bytes > memberMaximumBytes || !isSha256(catalog.license.sha256) ||
+      catalog.license.output !== "licenses/cuda-cudart/LICENSE" ||
+      !boundedInteger(catalog.license.bytes, 1, memberMaximumBytes) || !isSha256(catalog.license.sha256) ||
       !hasExactBuildFields(catalog.cudartStatic, [ "member", "output", "bytes", "sha256" ]) ||
       catalog.cudartStatic.member !== archiveRoot + "/lib/x64/cudart_static.lib" || catalog.cudartStatic.output !== "runtime/cudart_static.lib" ||
-      !Number.isSafeInteger(catalog.cudartStatic.bytes) || catalog.cudartStatic.bytes < 1 || catalog.cudartStatic.bytes > memberMaximumBytes ||
-      !isSha256(catalog.cudartStatic.sha256)) {
-    throw new Error("Pinned Windows CUDA Runtime catalog is invalid");
-  }
+      !boundedInteger(catalog.cudartStatic.bytes, 1, memberMaximumBytes) ||
+      !isSha256(catalog.cudartStatic.sha256)) { throw new Error("Pinned Windows CUDA Runtime catalog is invalid"); }
   return catalog;
 }
-
-/** Windows file modes do not expose POSIX directory write bits; content/path pins remain enforced there. @param {import("node:fs").Stats} stat */
-function writableMode(stat) { return process.platform !== "win32" && (stat.mode & 0o222) !== 0; }
 
 /** @returns {ReturnType<typeof sourceInputs>} */
 function cudartRecipe() { return sourceInputs(repo, [], recipeNames); }
 
-/** @param {string} tool @param {string[]} args @param {string} label @param {number} maximum */
-function capture(tool, args, label, maximum) {
-  const env = /** @type {NodeJS.ProcessEnv} */ ({ ...process.env, LC_ALL: "C", LANG: "C", UNZIPOPT: "", UNZIP_OPTS: "", ZIPINFOOPT: "" }),
-    result = spawnSync(tool, args, { encoding: "utf8", timeout: commandTimeoutMs, maxBuffer: maximum, env });
-  if (result.error || result.signal || result.status !== 0 || typeof result.stdout !== "string" || Buffer.byteLength(result.stdout) > maximum) {
-    throw new Error("Windows CUDA Runtime " + label + " failed" + (result.error ? ": " + result.error.message : ""));
-  }
-  return result.stdout;
-}
+const { capture, identity } = archiveTools("Windows CUDA Runtime", () =>
+  ({ ...process.env, LC_ALL: "C", LANG: "C", UNZIPOPT: "", UNZIP_OPTS: "", ZIPINFOOPT: "" }),
+commandTimeoutMs, listingMaximumBytes);
 
 /** This is a build-time system utility. Receipts record its provenance; consumers never execute it.
  * trustedUnzipSnapshot already bounds the size and rejects aliases. */
@@ -114,15 +87,10 @@ function findUnzip() {
   fs.accessSync(file, fs.constants.X_OK); return file;
 }
 
-/** @param {string} tool */
-function toolIdentity(tool) {
+function toolIdentity(/** @type {string} */ tool) {
   const stat = trustedUnzipSnapshot();
   if (tool !== "/usr/bin/unzip" || (stat.mode & 0o111n) === 0n) { throw new Error("Windows CUDA Runtime extractor is not executable"); }
-  const version = capture(tool, [ "-v" ], "unzip version", 64 << 10).split(/\r?\n/, 1)[0]?.trim();
-  if (!version || /[\r\n\0]/.test(version)) {
-    throw new Error("Windows CUDA Runtime extractor has no version identity");
-  }
-  return { path: tool, sha256: fileHash(tool), version };
+  return identity(tool, "unzip", "extractor");
 }
 
 /** Only literal fixed members are passed to unzip -p; no archive path is ever materialized. @param {string} tool @param {string} archive @param {CudartMember[]} rows */
@@ -131,14 +99,13 @@ function stagePinnedZipMembers(tool, archive, rows) {
       !/^[A-Za-z0-9][A-Za-z0-9._+-]*(?:\/[A-Za-z0-9][A-Za-z0-9._+-]*)+$/.test(row.member) ||
       !/^[A-Za-z0-9][A-Za-z0-9._+-]*(?:\/[A-Za-z0-9][A-Za-z0-9._+-]*)+$/.test(row.output) ||
       row.member.split("/").some(part => part === "." || part === "..") || row.output.split("/").some(part => part === "." || part === "..") ||
-      !Number.isSafeInteger(row.bytes) || row.bytes < 1 || row.bytes > memberMaximumBytes || !isSha256(row.sha256)) ||
+      !boundedInteger(row.bytes, 1, memberMaximumBytes) || !isSha256(row.sha256)) ||
       new Set(rows.map(row => row.member)).size !== rows.length || new Set(rows.map(row => row.output)).size !== rows.length) {
     throw new Error("Windows CUDA Runtime staging requires exactly two unique pinned members");
   }
-  const names = capture(tool, [ "-Z1", archive ], "ZIP member listing", listingMaximumBytes).split(/\r?\n/).filter(Boolean);
-  if (!names.length || names.length > 4096 || names.some(name => name.length > 1024 || /[\0\r\n]/.test(name))) {
-    throw new Error("Windows CUDA Runtime ZIP listing is invalid or excessive");
-  }
+  const names = capture(tool, [ "-Z1", archive ], "ZIP member listing").split(/\r?\n/).filter(Boolean);
+  checkBuild(names.length && names.length <= 4096 && !names.some(name => name.length > 1024 || /[\0\r\n]/.test(name)),
+    "Windows CUDA Runtime ZIP listing is invalid or excessive");
   /** @type {Record<string,{bytes:number,sha256:string}>} */ const staged = {};
   for (const row of rows) {
     if (names.filter(name => name === row.member).length !== 1) { throw new Error("Pinned Windows CUDA Runtime ZIP member is missing or duplicated: " + row.member); }
@@ -196,10 +163,9 @@ function admitWindowsCudart(directory) {
   const selected = windowsCudartCatalog();
   if (!absolute(directory) || directory === repo || directory.startsWith(repo + path.sep)) { throw new Error("Windows CUDA Runtime admission needs a canonical restored root"); }
   const rootStat = fs.lstatSync(directory);
-  if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || fs.realpathSync(directory) !== directory || writableMode(rootStat) ||
-      !hasBuildDirectoryEntries(directory, [ "licenses", "runtime", "sdk.json" ])) {
-    throw new Error("Windows CUDA Runtime output has an invalid or writable top-level layout");
-  }
+  checkBuild(rootStat.isDirectory() && !rootStat.isSymbolicLink() && fs.realpathSync(directory) === directory &&
+    !writableMode(rootStat) && hasBuildDirectoryEntries(directory, [ "licenses", "runtime", "sdk.json" ]),
+  "Windows CUDA Runtime output has an invalid or writable top-level layout");
   /** @type {Array<[string,import("node:fs").Stats]>} */ const directories = [[ directory, rootStat ]];
   const selectedDirectories = /** @type {Array<[string,string[]]>} */ ([
     [ "licenses", [ "cuda-cudart" ]], [ "licenses/cuda-cudart", [ "LICENSE" ]], [ "runtime", [ "cudart_static.lib" ]],
@@ -240,9 +206,7 @@ function admitWindowsCudart(directory) {
     outputs.push(actual);
   }
   const catalogSnap = regularFileSnapshot(catalogFile, "Windows CUDA Runtime catalog", 64 << 10);
-  if (receiptSnap.sha256 !== receiptSha256) {
-    throw new Error("Windows CUDA Runtime restored inputs changed during admission");
-  }
+  checkBuild(receiptSnap.sha256 === receiptSha256, "Windows CUDA Runtime restored inputs changed during admission");
   verifyFileSnapshot(receiptSnap, "Windows CUDA Runtime receipt", 1 << 20);
   verifyFileSnapshot(catalogSnap, "Windows CUDA Runtime catalog", 64 << 10);
   for (const snap of outputs) { verifyFileSnapshot(snap, "Windows CUDA Runtime member", memberMaximumBytes); }
@@ -250,9 +214,7 @@ function admitWindowsCudart(directory) {
     const after = fs.lstatSync(directoryPath);
     return before.dev !== after.dev || before.ino !== after.ino || before.nlink !== after.nlink ||
       before.mode !== after.mode || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs;
-  })) {
-    throw new Error("Windows CUDA Runtime restored inputs changed during admission");
-  }
+  })) { throw new Error("Windows CUDA Runtime restored inputs changed during admission"); }
   return receipt;
 }
 
@@ -263,7 +225,7 @@ function windowsCudartInputs(output) {
       [path.join(directory, "runtime/cudart_static.lib")]: catalog.cudartStatic.sha256,
       [path.join(directory, "licenses/cuda-cudart/LICENSE")]: catalog.license.sha256,
       [catalogFile]: fileHash(catalogFile) });
-  for (const [ file, hash ] of Object.entries(files)) { if (fileHash(file) !== hash) { throw new Error("Windows CUDA Runtime input changed after admission: " + file); } }
+  verifyHashes(files, "Windows CUDA Runtime input changed after admission: ");
   return { receipt, receiptFile, receiptSha256, cudartStatic: path.join(directory, "runtime/cudart_static.lib"),
     license: path.join(directory, "licenses/cuda-cudart/LICENSE"), files };
 }

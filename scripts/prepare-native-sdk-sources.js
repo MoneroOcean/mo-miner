@@ -4,10 +4,10 @@
 // archive or edits from an Engineering checkout. Source preparation needs no VM or GPU.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { pins } = require("./native-dpcpp-pins");
-const { hasExactBuildFields, buildPathsOverlap, fileHash, sourceInputs, verifySourceInputs, readBuildJson } = require("./build-source-inputs");
-const { sdkSourceEnvironment } = require("./build-environment");
-const { createHash } = require("node:crypto");
-const { isDeepStrictEqual } = require("node:util");
+const { checkBuild, hasExactBuildFields, buildPathsOverlap, fileHash, sourceInputs, verifySourceInputs, readBuildJson,
+  hasControlChar, isRecord, inventoryEntries } = require("./build-source-inputs");
+const { sdkSourceEnvironment } = require("./build-environment"), { createHash } = require("node:crypto"),
+  { isDeepStrictEqual } = require("node:util");
 
 const components = Object.freeze({
   dpcpp: { revision: pins.source, paths: [ "sycl", "unified-runtime", "sycl-jit/jit-compiler/include" ], leaves: [ "LICENSE.TXT" ], patches: [ "dpcpp-static-adapters.patch", "dpcpp-static-windows.patch", "dpcpp-static-opencl.patch", "dpcpp-static-windows-cuda.patch", "dpcpp-static-jit.patch" ]},
@@ -15,8 +15,7 @@ const components = Object.freeze({
   umf: { revision: pins.umf, paths: [], leaves: [], patches: [ "umf-static-level-zero.patch", "umf-static-windows.patch" ]},
   levelZero: { revision: pins.levelZero, paths: [], leaves: [], patches: [ "level-zero-static-complete.patch", "level-zero-static-windows.patch" ]},
   computeHeaders: { revision: pins.computeHeaders, paths: [ "level_zero/include" ], leaves: [ "LICENSE.md" ],
-    patches: []},
-  hwloc: { revision: pins.hwloc, paths: [], leaves: [], patches: []},
+    patches: []}, hwloc: { revision: pins.hwloc, paths: [], leaves: [], patches: []},
   openclLoader: { revision: pins.openclLoader, paths: [], leaves: [], patches: [ "opencl-static-windows.patch" ]},
   openclHeaders: { revision: pins.openclHeaders, paths: [], leaves: [], patches: []},
 });
@@ -56,9 +55,8 @@ function sdkPatchScope(target, patch) {
   return patch === own("runtime/dpcpp-static-jit.patch") && target !== "compiler" ? [ "--include=sycl/*" ] : [];
 }
 
-/** AdaptiveCpp's existing consumer checks Git history/diff, unlike the exported DPC++ trees.
- * Keep that metadata in a private clone; the original sources and reviewed patches stay shared.
- * @param {string} target
+/** AdaptiveCpp's existing consumer checks Git history/diff, unlike the exported DPC++ trees. Keep that metadata in a
+ * private clone; the original sources and reviewed patches stay shared. @param {string} target
  * @returns {Record<string, {revision: string, paths: string[], leaves: string[], patches: string[]}>} */
 function preparationComponents(target) {
   if (target === "acpp") {
@@ -69,11 +67,10 @@ function preparationComponents(target) {
 }
 
 /** @param {unknown} name @returns {name is string} */
-const safe = name => typeof name === "string" && path.isAbsolute(name) && !Array.from(name).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
+const safe = name => typeof name === "string" && path.isAbsolute(name) && !hasControlChar(name);
 
-/** The consumer reuses the exact target's recipe, not a receipt's patch/file selection.
- * @param {string} target */
-function sdkSourceRecipe(target) {
+/** The consumer reuses the exact target's recipe, not a receipt's patch/file selection. */
+function sdkSourceRecipe(/** @type {string} */ target) {
   return sourceInputs(repo, [], [ "scripts/prepare-native-sdk-sources.js", target === "acpp" ? "scripts/native-sycl-inputs.js" : "scripts/native-dpcpp-pins.js", "scripts/build-source-inputs.js", "scripts/build-environment.js",
     ...(target === "acpp" ? [ "scripts/native-hcf.js" ] : []),
     ...new Set(Object.values(preparationComponents(target)).flatMap(component => component.patches.map(name => "runtime/" + name))) ]);
@@ -83,7 +80,7 @@ function sdkSourceRecipe(target) {
  * children of any selected repository. Resolve parents to reject symlink aliases too.
  * @param {unknown} input @param {string} output @param {Record<string, unknown>} [expected] */
 function validateSourceRoots(input, output, expected = components) {
-  if (!input || typeof input !== "object" || Array.isArray(input) ||
+  if (!isRecord(input) ||
       !hasExactBuildFields(input, Object.keys(expected)) || !safe(output) || fs.existsSync(output)) {
     throw new Error("Select all " + Object.keys(expected).length + " pinned SDK repositories and a new absolute output directory");
   }
@@ -104,10 +101,8 @@ function validateSourceRoots(input, output, expected = components) {
 function sdkSourceFiles(root, gitCheckout = false) {
   /** @type {Record<string, string>} */ const files = {};
   let count = 0, bytes = 0;
-  /** @param {string} directory */
-  function visit(directory) {
-    for (const entry of fs.readdirSync(directory,
-      { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+  function visit(/** @type {string} */ directory) {
+    for (const entry of inventoryEntries(directory)) {
       if (gitCheckout && directory === root && entry.name === ".git") { continue; }
       const file = path.join(directory, entry.name);
       if (entry.isDirectory()) { visit(file); continue; }
@@ -133,17 +128,15 @@ function sourceQuery(env, command, args, label) {
 function verifyAcppCheckout(root, output, env) {
   const source = fs.lstatSync(root), git = path.join(root, ".git"), stat = fs.lstatSync(git);
   if (!source.isDirectory() || source.isSymbolicLink()) { throw new Error("AdaptiveCpp source must be a real working directory"); }
-  if (!stat.isDirectory() || stat.isSymbolicLink() || fs.existsSync(path.join(git, "objects/info/alternates"))) {
-    throw new Error("AdaptiveCpp source must retain an independent regular Git directory");
-  }
+  checkBuild(stat.isDirectory() && !stat.isSymbolicLink() && !fs.existsSync(path.join(git, "objects/info/alternates")),
+    "AdaptiveCpp source must retain an independent regular Git directory");
   const { admitSyclSource } = require("./native-sycl-inputs");
   admitSyclSource(root, output, true, (command, args) => sourceQuery(env, command, args, "AdaptiveCpp checkout"));
 }
 
-/** Prove the exported bytes, not just an archive command: Git attributes may omit or
- * substitute members. Match every regular file to the pinned tree's original blob identity.
- * Stream large files with bounded memory; reject mutation during verification.
- * @param {string} root @param {Record<string, string>} files @param {string} tree */
+/** Prove the exported bytes, not just an archive command: Git attributes may omit or substitute members. Match every
+ * regular file to the pinned tree's original blob identity. Stream large files with bounded memory; reject mutation
+ * during verification. @param {string} root @param {Record<string, string>} files @param {string} tree */
 function verifySdkExport(root, files, tree) {
   const entries = tree.split("\0").filter(Boolean), expected = new Set();
   for (const entry of entries) {
@@ -252,9 +245,8 @@ function prepareSdkSources(target, input, output, environment = process.env) {
   return result;
 }
 
-/** Consumers must recheck complete current source membership, patches and recipe before
- * and after compilation. Never bless already-built archives by updating their input hashes.
- * @param {string} file @param {string} target */
+/** Consumers must recheck complete current source membership, patches and recipe before and after compilation. Never
+ * bless already-built archives by updating their input hashes. @param {string} file @param {string} target */
 function verifyPreparedSdkSources(file, target) {
   const selectedComponents = preparationComponents(target), gitCheckout = target === "acpp";
   const receipt = readBuildJson(file);

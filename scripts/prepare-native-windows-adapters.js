@@ -4,20 +4,19 @@
 // original opaque dispatch factory each. Driver thunks derive signatures from official headers.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
-const { containsBuildPath, fileHash, sourceInputs, verifySourceInputs, readBuildJsonSnapshot } = require("./build-source-inputs");
+const { containsBuildPath, fileHash, sourceInputs, verifySourceInputs, readBuildJsonSnapshot, isSha256, verifyHashes,
+  boundedArray } = require("./build-source-inputs");
 const { verifyPreparedSdkSources, sdkSourceFiles, sdkSourceEnvironment } = require("./prepare-native-sdk-sources");
 const { compileCommand, dependencyHashes, validateWindowsControllerConfig, windowsToolEnvironment, parseImports } = require("./build-native-windows-controller");
 const { windowsResponseFile } = require("./native-windows-application");
 const { isolateCoffCompilerArchives } = require("./native-coff-archive");
 const { coffExternalFallbacks, rewriteCoffDirectives } = require("./native-compiler-isolation");
 const { driverImports } = require("./native-cuda-adapter");
-const { windowsDriverBindings, windowsTypedDriverAliases } = require("./native-windows-driver");
-const { windowsSourceJitInputs } = require("./build-native-windows-sdk");
-const repo = path.resolve(__dirname, "..");
+const { windowsDriverBindings, windowsTypedDriverAliases } = require("./native-windows-driver"),
+  { windowsSourceJitInputs } = require("./build-native-windows-sdk"), repo = path.resolve(__dirname, "..");
 
-/** Parse only actual llvm-nm definition rows; archive headings do not name definitions.
- * @param {string} text */
-function adapterDefinitions(text) {
+/** Parse only actual llvm-nm definition rows; archive headings do not name definitions. */
+function adapterDefinitions(/** @type {string} */ text) {
   if (Buffer.byteLength(text) > (16 << 20)) { throw new Error("Adapter definition metadata exceeds bounds"); }
   const names = new Set();
   for (const row of text.split(/\r?\n/)) {
@@ -29,28 +28,26 @@ function adapterDefinitions(text) {
   return names;
 }
 
-/** Windows SDK callers may use either a direct function or its dllimport pointer. Preserve
- * both spellings while deriving one underlying API from the actual undefined-symbol rows.
- * @param {string} text */
+/** Windows SDK callers may use either a direct function or its dllimport pointer. Preserve both spellings while
+ * deriving one underlying API from the actual undefined-symbol rows. @param {string} text */
 function windowsDriverRequirements(text) {
   const pointers = [ ...new Set([ ...text.matchAll(/^__imp_((?:cu|nvml)[A-Z]\w*) U(?:\s|$)/gm) ].map(match => match[1] || "")) ].sort();
   const names = driverImports(text.replace(/^__imp_((?:cu|nvml)[A-Z]\w*) U(?=\s|$)/gm, "$1 U"));
   return { names, pointers };
 }
 
-/** Select the already-verified original runtime, replacing only the two isolated adapters.
- * Constructor-only SYCL/Level Zero members need whole-archive linking; both explicit CUDA
- * objects must enter the link, since an archive-only alias member can be silently skipped.
- * Append an explicitly verified complete JIT closure when selected; the raw-runtime-only
- * mode remains distinguishable and cannot imply compiler or runtime qualification.
- * @param {{path: string}[]} artifacts
- * @param {{kind: string, factory: string, archive?: string | undefined}[]} adapters
+/** Select the already-verified original runtime, replacing only the two isolated adapters. Constructor-only SYCL/Level
+ * Zero members need whole-archive linking; both explicit CUDA objects must enter the link, since an archive-only alias
+ * member can be silently skipped. Append an explicitly verified complete JIT closure when selected; the
+ * raw-runtime-only mode remains distinguishable and cannot imply compiler or runtime qualification.
+ * @param {{path: string}[]} artifacts @param {{kind: string, factory: string, archive?: string | undefined}[]} adapters
  * @param {{path: string}[]} driverObjects @param {string[]} [jitLibraries] */
 function windowsRuntimeLinks(artifacts, adapters, driverObjects, jitLibraries = []) {
   const absolute = (/** @type {unknown} */ file) => typeof file === "string" && path.isAbsolute(file) && !/[\r\n\0]/.test(file);
   if (!Array.isArray(artifacts) || artifacts.length !== 15 || artifacts.some(row => !row || !absolute(row.path) || !/\.lib$/i.test(row.path)) ||
       !Array.isArray(adapters) || adapters.length !== 2 || !Array.isArray(driverObjects) || driverObjects.length !== 2 ||
-      driverObjects.some(row => !row || !absolute(row.path) || !/\.obj$/i.test(row.path)) || !Array.isArray(jitLibraries) || jitLibraries.length > 512 ||
+      driverObjects.some(row => !row || !absolute(row.path) || !/\.obj$/i.test(row.path)) ||
+      !boundedArray(jitLibraries, 0, 512) ||
       jitLibraries.some(file => !absolute(file) || !/\.lib$/i.test(file))) { throw new Error("Incomplete Windows runtime link selection"); }
   const libraries = new Map(artifacts.map(row => [ path.basename(row.path), row.path ]));
   if (libraries.size !== artifacts.length || new Set(driverObjects.map(row => row.path)).size !== 2) { throw new Error("Duplicate Windows runtime link input"); }
@@ -78,10 +75,9 @@ function adapterSdkInputs(sdkFile, descriptorFile, cuda) {
     descriptorSha256 = sdk?.fingerprints?.[descriptorFile], message = "Incomplete original Windows SDK build receipt";
   if (sdk?.version !== 1 || sdk.buildOnly !== true || sdk.executed !== false || sdk.publicationQualified !== false ||
       !Array.isArray(sdk.artifacts) || sdk.artifacts.length !== 15 ||
-      typeof descriptorSha256 !== "string" || !/^[0-9a-f]{64}$/.test(descriptorSha256)) { throw new Error(message); }
-  const { value: descriptor } = readBuildJsonSnapshot(descriptorFile, undefined, { sha256: descriptorSha256, message });
-  const config = validateWindowsControllerConfig(descriptor);
-  const source = verifyPreparedSdkSources(sdk.sourcesFile, "windows");
+      !isSha256(descriptorSha256)) { throw new Error(message); }
+  const { value: descriptor } = readBuildJsonSnapshot(descriptorFile, undefined, { sha256: descriptorSha256, message }),
+    config = validateWindowsControllerConfig(descriptor), source = verifyPreparedSdkSources(sdk.sourcesFile, "windows");
   verifySourceInputs(sdk.recipe, sourceInputs(repo, [], Object.keys(sdk.recipe.graph)), "Windows SDK producer");
   const paths = new Map();
   for (const artifact of sdk.artifacts) {
@@ -89,7 +85,7 @@ function adapterSdkInputs(sdkFile, descriptorFile, cuda) {
     paths.set(path.basename(artifact.path), artifact.path);
   }
   for (const name of [ "ur_adapter_cuda.lib", "ur_adapter_level_zero.lib", "ur_adapter_level_zero_v2.lib", "ur_loader.lib" ]) { if (!paths.has(name)) { throw new Error("Missing original Windows SDK adapter archive: " + name); } }
-  for (const [ file, hash ] of Object.entries(sdk.fingerprints)) { if (fileHash(file) !== hash) { throw new Error("Windows SDK input changed: " + file); } }
+  verifyHashes(sdk.fingerprints, "Windows SDK input changed: ");
   if (!sdk.headers?.some((/** @type {{root: string}} */ header) => fs.realpathSync(header.root) === fs.realpathSync(path.join(cuda, "include")))) { throw new Error("CUDA headers differ from the admitted SDK"); }
   for (const header of sdk.headers) { if (!isDeepStrictEqual(header.files, sdkSourceFiles(header.root))) { throw new Error("Windows SDK header tree changed"); } }
   if (sdk.sourceJit?.enabled === true) {
@@ -99,11 +95,10 @@ function adapterSdkInputs(sdkFile, descriptorFile, cuda) {
   return { sdk, config, source, paths, sdkSha256, descriptorSha256 };
 }
 
-/** Build-only adaptation of the original static SDK, never driver discovery or execution.
- * The caller enforces a host memory cgroup; no compiler AST or GPU workload is required.
- * Independent CUDA/V2 failures are collected, without accepting a partial final receipt.
- * @param {string} sdkFile @param {string} descriptorFile @param {string} cuda @param {string} output
- * @param {NodeJS.ProcessEnv} [environment] */
+/** Build-only adaptation of the original static SDK, never driver discovery or execution. The caller enforces a host
+ * memory cgroup; no compiler AST or GPU workload is required. Independent CUDA/V2 failures are collected, without
+ * accepting a partial final receipt. @param {string} sdkFile @param {string} descriptorFile @param {string} cuda
+ * @param {string} output @param {NodeJS.ProcessEnv} [environment] */
 function prepareWindowsAdapters(sdkFile, descriptorFile, cuda, output, environment = process.env) {
   if (process.platform !== "linux" || environment["MOM_AOT_BUILD_ONLY"] !== "1") { throw new Error("Windows adapter preparation requires Linux and MOM_AOT_BUILD_ONLY=1"); }
   const before = adapterSdkInputs(sdkFile, descriptorFile, cuda), config = { ...before.config }; delete config.application;
@@ -122,8 +117,7 @@ function prepareWindowsAdapters(sdkFile, descriptorFile, cuda, output, environme
   const recipe = sourceInputs(repo, [], leaves), inputs = { [sdkFile]: before.sdkSha256, [descriptorFile]: before.descriptorSha256,
     ...Object.fromEntries([ config.tools.clangCl, config.tools.llvmReadobj, path.join(bin, "llvm-lib"), ...Object.values(tools) ].map(file => [ file, fileHash(file) ])) };
   fs.mkdirSync(output);
-  /** @param {string} command @param {string[]} args @param {string} label */
-  function run(command, args, label) {
+  function run(/** @type {string} */ command, /** @type {string[]} */ args, /** @type {string} */ label) {
     fs.writeFileSync(path.join(output, label + ".command.json"), JSON.stringify({ command, args }) + "\n",
       { flag: "wx" });
     const result = spawnSync(command, args, { cwd: repo, env, encoding: "utf8", timeout: 120000, maxBuffer: 16 << 20 });
@@ -202,12 +196,11 @@ function prepareWindowsAdapters(sdkFile, descriptorFile, cuda, output, environme
   }
   const headers = dependencyHashes(dependencies, config.windowsSdk.overlay, output, startedAt);
   adapterSdkInputs(sdkFile, descriptorFile, cuda); verifySourceInputs(recipe, sourceInputs(repo, [], leaves), "Windows adapter recipe");
-  for (const [ file, hash ] of Object.entries(inputs)) { if (fileHash(file) !== hash) { throw new Error("Windows adapter input changed: " + file); } }
+  verifyHashes(inputs, "Windows adapter input changed: ");
   for (const row of driver.objects) { if (fileHash(row.path) !== row.sha256) { throw new Error("Windows driver binding object changed"); } }
   for (const adapter of adapters) { if (!adapter.archive || fileHash(adapter.archive) !== adapter.sha256) { throw new Error("Isolated Windows adapter changed"); } }
   const receipt = { version: 1, sdkFile, descriptorFile, inputs, recipe, adapters, headers, driver, link,
-    hostJitBinding,
-    binding: { path: binding, sha256: fileHash(binding), imports, executed: false },
+    hostJitBinding, binding: { path: binding, sha256: fileHash(binding), imports, executed: false },
     buildOnly: true, executed: false, publicationQualified: false, scope: "Original isolated Windows CUDA/L0v2 adapters and SDK-typed lazy CUDA/NVML thunks. No GPU/runtime/performance or complete release qualification." };
   fs.writeFileSync(path.join(output, "result.json"), JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
   console.log("[native-sdk] Prepared original Windows adapters and " + names.length + " typed driver entries; not executed.");

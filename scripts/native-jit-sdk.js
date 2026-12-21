@@ -4,9 +4,10 @@
 // free; a plan alone is not proof that sources, resources or compiled archives are qualified.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { sdkComponents } = require("./prepare-native-sdk-sources");
-const { hasExactBuildFields, buildPathsOverlap, fileHash, sourceInputs, verifySourceInputs, buildFileInputs, completeBuildInputs, readBuildJson } = require("./build-source-inputs");
-const { nativeSdkEnvironment } = require("./build-environment");
-const repo = path.resolve(__dirname, "..");
+const { checkBuild, hasExactBuildFields, buildPathsOverlap, fileHash, sourceInputs, verifySourceInputs,
+  buildFileInputs, completeBuildInputs, readBuildJson, validJobs, normalizedPath,
+  boundedArray } = require("./build-source-inputs");
+const { nativeSdkEnvironment } = require("./build-environment"), repo = path.resolve(__dirname, "..");
 // One footprint for source emission and resource admission; no separate generated algorithm.
 const jitSourceInputs = Object.freeze([ "tests/reference/native-dpcpp-jit.cpp", "tests/reference/native-kawpow-source.cpp",
   "tests/native/dpcpp-jit/CMakeLists.txt", "scripts/native-resources.js", "sycl/kawpow/device.inc",
@@ -16,13 +17,11 @@ const jitSourceInputs = Object.freeze([ "tests/reference/native-dpcpp-jit.cpp", 
 
 /** CMake values are literals, never user-supplied lists, expressions or flags.
  * @param {unknown} value @returns {value is string} */
-const literal = value => typeof value === "string" && value.length <= 4096 && path.isAbsolute(value) &&
-  path.normalize(value) === value && !/[;"$\\]/.test(value) && !Array.from(value).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
+const literal = value => normalizedPath(value) && !/[;"$\\]/.test(value);
 /** @typedef {{cmake: string, ninja: string, cc?: string, cxx?: string, toolchain?: string}} Tools */
 
-/** A host compiler override is a pair. Windows also needs its target toolchain file.
- * @param {Tools | undefined} tools @param {"linux" | "windows"} target */
-function validJitSdkTools(tools, target) {
+/** A host compiler override is a pair. Windows also needs its target toolchain file. */
+function validJitSdkTools(/** @type {Tools | undefined} */ tools, /** @type {"linux" | "windows"} */ target) {
   if (!tools || typeof tools !== "object") { return false; }
   const keys = [ "cmake", "ninja" ];
   if (Object.hasOwn(tools, "cc") || Object.hasOwn(tools, "cxx")) { keys.push("cc", "cxx"); }
@@ -30,15 +29,17 @@ function validJitSdkTools(tools, target) {
   return hasExactBuildFields(tools, keys) && (target !== "windows" || !!tools.toolchain) && Object.values(tools).every(literal);
 }
 
-/** Preserve the original target dependency order, static compiler and in-process frontend.
- * The proof target supplies upstream's actual transitive archive closure to the existing
- * isolation code; do not maintain a second list of LLVM libraries here.
- * @param {'linux'|'windows'} target @param {Record<string,string>} roots @param {string} sdk
+/** Preserve the original target dependency order, static compiler and in-process frontend. The proof target supplies
+ * upstream's actual transitive archive closure to the existing isolation code; do not maintain a second list of LLVM
+ * libraries here. @param {'linux'|'windows'} target @param {Record<string,string>} roots @param {string} sdk
  * @param {string} resources @param {string} output @param {Tools} tools @param {number} jobs */
 function jitSdkPlan(target, roots, sdk, resources, output, tools, jobs) {
   if (![ "linux", "windows" ].includes(target) || !hasExactBuildFields(roots, Object.keys(sdkComponents("compiler"))) ||
       !validJitSdkTools(tools, target) || ![ ...Object.values(roots), sdk, resources, output ].every(literal) ||
-      !Number.isInteger(jobs) || jobs < 1 || jobs > 16) { throw new Error("Static JIT SDK needs a supported target, complete original roots, literal tools/resources and jobs in 1..16"); }
+      !validJobs(jobs)) {
+    throw new Error("Static JIT SDK needs a supported target, complete original roots, " +
+      "literal tools/resources and jobs in 1..16");
+  }
   for (const input of [ ...Object.values(roots), sdk, resources, repo, tools.cmake, tools.ninja,
     ...(tools.cc && tools.cxx ? [ tools.cc, tools.cxx ] : []), ...(tools.toolchain ? [ tools.toolchain ] : []) ]) {
     if (buildPathsOverlap(input, output)) { throw new Error("Static JIT SDK output overlaps an input"); }
@@ -49,8 +50,7 @@ function jitSdkPlan(target, roots, sdk, resources, output, tools, jobs) {
   const hostC = tools.cc || embeddedJit23C, hostCxx = tools.cxx || embeddedJit23Cxx;
   const compilerIdentity = { host: { mode: tools.cc ? "explicit-host-override" : "matching-clang23-bootstrap", cc: hostC, cxx: hostCxx },
     embeddedJit23: embeddedJit23Cxx };
-  /** @type {Record<string,string>} */
-  const definitions = { CMAKE_BUILD_TYPE: "Release", CMAKE_C_COMPILER: hostC,
+  /** @type {Record<string,string>} */ const definitions = { CMAKE_BUILD_TYPE: "Release", CMAKE_C_COMPILER: hostC,
     CMAKE_CXX_COMPILER: hostCxx, CMAKE_MAKE_PROGRAM: tools.ninja,
     BUILD_SHARED_LIBS: "OFF", LLVM_BUILD_LLVM_DYLIB: "OFF", LLVM_BUILD_LLVM_C_DYLIB: "OFF", CLANG_LINK_CLANG_DYLIB: "OFF",
     // LLVM_ENABLE_PROJECTS requires upstream sibling directories, even with explicit paths.
@@ -77,13 +77,10 @@ function jitSdkPlan(target, roots, sdk, resources, output, tools, jobs) {
     compile: [ tools.cmake, "--build", build, "--target", "native-dpcpp-jit", "--parallel", String(jobs), "--", "-k", "0" ]};
 }
 
-/** Bootstrap resource discovery with the maintained CPU source generator, not a linked JIT.
- * SDK host headers supply type declarations only; no SYCL runtime or GPU driver is linked.
- * @param {string} sdk @param {string} output */
+/** Bootstrap resource discovery with the maintained CPU source generator, not a linked JIT. SDK host headers supply
+ * type declarations only; no SYCL runtime or GPU driver is linked. @param {string} sdk @param {string} output */
 function jitEmitterPlan(sdk, output) {
-  if (![ sdk, output ].every(literal)) {
-    throw new Error("JIT source emitter needs literal absolute SDK/output paths");
-  }
+  checkBuild([ sdk, output ].every(literal), "JIT source emitter needs literal absolute SDK/output paths");
   const nested = (/** @type {string} */ a, /** @type {string} */ b) => { const p = path.relative(a, b); return !p || !path.isAbsolute(p) && p !== ".." && !p.startsWith(".." + path.sep); };
   for (const input of [ sdk, repo ]) { if (nested(input, output) || nested(output, input)) { throw new Error("JIT source emitter output overlaps an input"); } }
   const cxx = path.join(sdk, "bin/clang++"), binary = path.join(output, "native-kawpow-source"), depfile = path.join(output, "emitter.d");
@@ -95,18 +92,18 @@ function jitEmitterPlan(sdk, output) {
       "-I" + path.join(sdk, "include"), "-I" + output, "-MD", "-MF", depfile, path.join(repo, "tests/reference/native-kawpow-source.cpp"), "-o", binary ]};
 }
 
-/** Compile only a new host emitter, retaining exact tool/source/header dependencies. Its
- * receipt feeds the existing resource collector but does not certify a compiler SDK.
- * No miner, emitted source, driver, compiler JIT or GPU is executed here.
- * Explicit target headers are also frozen before compilation: their ABI may differ from
- * the host emitter's own headers (notably Windows GNU on a Linux build host).
- * @param {string} sdk @param {string} output @param {NodeJS.ProcessEnv} [environment] @param {unknown} [targetHeaders] */
+/** Compile only a new host emitter, retaining exact tool/source/header dependencies. Its receipt feeds the existing
+ * resource collector but does not certify a compiler SDK. No miner, emitted source, driver, compiler JIT or GPU is
+ * executed here. Explicit target headers are also frozen before compilation: their ABI may differ from the host
+ * emitter's own headers (notably Windows GNU on a Linux build host). @param {string} sdk @param {string} output
+ * @param {NodeJS.ProcessEnv} [environment] @param {unknown} [targetHeaders] */
 function buildJitEmitter(sdk, output, environment = process.env, targetHeaders = []) {
-  if (process.platform !== "linux" || process.arch !== "x64" || environment["MOM_AOT_BUILD_ONLY"] !== "1") {
-    throw new Error("JIT emitter production requires Linux x64 and MOM_AOT_BUILD_ONLY=1");
-  }
+  checkBuild(process.platform === "linux" && process.arch === "x64" && environment["MOM_AOT_BUILD_ONLY"] === "1",
+    "JIT emitter production requires Linux x64 and MOM_AOT_BUILD_ONLY=1");
   jitEmitterPlan(sdk, output);
-  if (!Array.isArray(targetHeaders) || targetHeaders.length > 16384 || !targetHeaders.every(literal)) { throw new Error("JIT emitter target headers must be bounded literal absolute files"); }
+  if (!boundedArray(targetHeaders, 0, 16384) || !targetHeaders.every(literal)) {
+    throw new Error("JIT emitter target headers must be bounded literal absolute files");
+  }
   if (fs.lstatSync(output, { throwIfNoEntry: false })) { throw new Error("Select a new JIT emitter output; existing evidence is never overwritten"); }
   const selectedSdk = fs.realpathSync(sdk), selectedOutput = path.join(fs.realpathSync(path.dirname(output)), path.basename(output));
   const plan = jitEmitterPlan(selectedSdk, selectedOutput), env = nativeSdkEnvironment(environment);

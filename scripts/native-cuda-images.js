@@ -3,7 +3,8 @@
 // Build-only CUDA image planning and immutable-resource generation. This module never starts
 // NVRTC itself; callers pass public-API query results and outputs from native-cuda-images.cpp.
 const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
-const { hasExactBuildFields, fileHash, readBuildJsonSnapshot } = require("./build-source-inputs");
+const { checkBuild, hasExactBuildFields, fileHash, readBuildJsonSnapshot, boundedInteger, isSha256,
+  boundedArray } = require("./build-source-inputs");
 const nativeResources = require("./native-resources");
 const { cudaHeaderInputs, collectHeaders, packHeaders } = require("./native-jit-headers");
 
@@ -20,8 +21,7 @@ const profileOrder = new Map(profiles.map(({ name }, index) => [ name, index ]))
 const genericProfiles = profiles.slice(0, 2);
 const cudaImageSourceFiles = Object.freeze([ "scripts/build-source-inputs.js", "scripts/native-cuda-images.cpp",
   "scripts/native-cuda-images.js", "scripts/native-jit-headers.js", "scripts/native-resources.js",
-  "sycl/pearlhash/cuda-kernel.inc", "sycl/pearlhash/cuda-compact-kernel.inc",
-  "sycl/pearlhash/cuda-common.inc" ]);
+  "sycl/pearlhash/cuda-kernel.inc", "sycl/pearlhash/cuda-compact-kernel.inc", "sycl/pearlhash/cuda-common.inc" ]);
 
 /** @typedef {{major: number, minor: number, supportedArchs: number[]}} NvrtcInfo */
 /** @typedef {{profile: string, target: string, format: "cubin" | "ptx", role: "exact" | "primary" | "compatibility-candidate", compiler: NvrtcInfo}} ImageJob */
@@ -48,7 +48,7 @@ function compilerInfo(value) {
 /** Sort compiler queries by actual NVRTC version; never infer supported SMs or PTX ISA.
  * @param {unknown[]} queries @returns {ImageJob[]} */
 function planCudaImages(queries) {
-  if (!Array.isArray(queries) || queries.length < 1 || queries.length > 16) { throw new Error("Provide bounded NVRTC query results"); }
+  if (!boundedArray(queries, 1, 16)) { throw new Error("Provide bounded NVRTC query results"); }
   const compilers = queries.map(compilerInfo).sort(compareCompiler);
   if (new Set(compilers.map(versionKey)).size !== compilers.length) { throw new Error("Duplicate NVRTC compiler versions"); }
   /** @param {NvrtcInfo} compiler @param {number} arch */
@@ -57,8 +57,7 @@ function planCudaImages(queries) {
   if (!has80) { throw new Error("No selected NVRTC compiler supports the fixed compute_80 PTX target"); }
   const architectures = [ ...new Set(compilers.flatMap((compiler) => compiler.supportedArchs.filter((arch) => arch >= 80))) ].sort((a, b) => a - b);
   const baseline = compilers.find(({ major, minor }) => major === 12 && minor === 6);
-  /** @type {ImageJob[]} */
-  const jobs = [];
+  /** @type {ImageJob[]} */ const jobs = [];
   /** @param {string} profile @param {string} target @param {"cubin" | "ptx"} format
    * @param {ImageJob["role"]} role @param {NvrtcInfo} compiler */
   const add = (profile, target, format, role, compiler) => jobs.push({ profile, target, format, role, compiler });
@@ -101,8 +100,7 @@ function compileOptions(profile, target, format, includeRoots = []) {
   return options;
 }
 
-/** @param {string} target */
-function architectureOf(target) {
+function architectureOf(/** @type {string} */ target) {
   const match = /^(?:sm_|compute_)(\d+)(a?)$/.exec(target);
   if (!match || (match[2] && target !== "sm_120a")) { throw new Error("Invalid planned NVRTC target"); }
   return Number(match[1]);
@@ -121,10 +119,8 @@ function digest(value) { return crypto.createHash("sha256").update(value).digest
 
 /** @param {unknown} roots @returns {string[]} */
 function checkedRoots(roots) {
-  if (!Array.isArray(roots) || roots.length > 16 || roots.some((root) => typeof root !== "string" || !isAbsoluteProducerPath(root)) ||
-      roots.length === 0) {
-    throw new Error("CUDA image include roots do not match the maintained profile");
-  }
+  if (!boundedArray(roots, 0, 16) || roots.some((root) => typeof root !== "string" || !isAbsoluteProducerPath(root)) ||
+      roots.length === 0) { throw new Error("CUDA image include roots do not match the maintained profile"); }
   return /** @type {string[]} */ (roots);
 }
 
@@ -145,23 +141,20 @@ function verifyArtifact(job, metadata, data, includeRoots) {
       JSON.stringify(metadata["options"]) !== JSON.stringify(compileOptions(profile, job.target, job.format, includeRoots))) {
     throw new Error("NVRTC image options differ from the maintained kernel flags");
   }
-  if (!Array.isArray(metadata["exports"]) || metadata["exports"].length !== profile.exports.length ||
-      metadata["exports"].some((name, index) => typeof name !== "string" || name !== profile.exports[index])) {
-    throw new Error("NVRTC image does not contain the maintained runtime exports");
-  }
+  checkBuild(Array.isArray(metadata["exports"]) && metadata["exports"].length === profile.exports.length &&
+    !metadata["exports"].some((name, index) => typeof name !== "string" || name !== profile.exports[index]),
+  "NVRTC image does not contain the maintained runtime exports");
   if (job.format === "ptx") {
     validatePtx(data, job.target, metadata["ptxVersion"], profile.exports);
-    if (job.compiler.major === 12 && job.compiler.minor === 6 && metadata["ptxVersion"] !== "8.5") {
-      throw new Error("NVRTC 12.6 PTX must report its actual 8.5 ISA");
-    }
+    checkBuild(job.compiler.major !== 12 || job.compiler.minor !== 6 || metadata["ptxVersion"] === "8.5",
+      "NVRTC 12.6 PTX must report its actual 8.5 ISA");
   } else {
     if (metadata["ptxVersion"] !== null) { throw new Error("CUBIN unexpectedly reports a PTX ISA"); }
     validateCudaCubin(data, profile.exports);
   }
 }
 
-/** @param {Buffer} data @param {string} name @param {"cubin" | "ptx"} format */
-function imageHasExport(data, name, format) {
+function imageHasExport(/** @type {Buffer} */ data, /** @type {string} */ name, /** @type {"cubin" | "ptx"} */ format) {
   if (format === "cubin") { return data.includes(Buffer.from(name)); }
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`(?:^|\\n)\\s*(?:\\.visible\\s+)?\\.entry\\s+${escaped}(?=[\\s(])`).test(data.toString("ascii"));
@@ -170,11 +163,9 @@ function imageHasExport(data, name, format) {
 /** PTX is passed to cuModuleLoadData as a NUL-terminated byte string.
  * @param {Buffer} data @param {string} target @param {unknown} version @param {string[]} exports */
 function validatePtx(data, target, version, exports) {
-  if (data.length < 2 || data[data.length - 1] !== 0 || data.subarray(0, -1).includes(0) ||
-      data.subarray(0, -1).some((byte) => byte > 0x7f) ||
-      typeof version !== "string" || !/^\d{1,3}\.\d{1,3}$/.test(version)) {
-    throw new Error("Malformed or unterminated NVRTC PTX image");
-  }
+  checkBuild(data.length >= 2 && data[data.length - 1] === 0 && !data.subarray(0, -1).includes(0) &&
+    !data.subarray(0, -1).some((byte) => byte > 0x7f) && typeof version === "string" &&
+    /^\d{1,3}\.\d{1,3}$/.test(version), "Malformed or unterminated NVRTC PTX image");
   const text = data.toString("ascii", 0, data.length - 1);
   const actualVersion = text.match(/(?:^|\n)\.version\s+(\d{1,3}\.\d{1,3})(?:\s|$)/)?.[1];
   const actualTarget = text.match(/(?:^|\n)\.target\s+(sm_\d{2,3}a?)(?:[\s,]|$)/)?.[1];
@@ -184,20 +175,17 @@ function validatePtx(data, target, version, exports) {
   }
 }
 
-/** Inspect the bounded ELF64 section and symbol tables needed to verify a CUDA CUBIN.
- * @param {Buffer} data @param {string[]} exports */
-function validateCudaCubin(data, exports) {
-  if (data.length < 64 || data[0] !== 0x7f || data.toString("ascii", 1, 4) !== "ELF" ||
-      data[4] !== 2 || data[5] !== 1 || data[6] !== 1 || data.readUInt16LE(16) !== 2 || data.readUInt16LE(18) !== 190) {
-    throw new Error("NVRTC CUBIN is not ELF64 little-endian EM_CUDA");
-  }
+/** Inspect the bounded ELF64 section and symbol tables needed to verify a CUDA CUBIN. */
+function validateCudaCubin(/** @type {Buffer} */ data, /** @type {string[]} */ exports) {
+  checkBuild(data.length >= 64 && data[0] === 0x7f && data.toString("ascii", 1, 4) === "ELF" && data[4] === 2 &&
+    data[5] === 1 && data[6] === 1 && data.readUInt16LE(16) === 2 && data.readUInt16LE(18) === 190,
+  "NVRTC CUBIN is not ELF64 little-endian EM_CUDA");
   const sectionOffset = data.readBigUInt64LE(40), sectionSize = data.readUInt16LE(58), sectionCount = data.readUInt16LE(60);
   if (sectionSize !== 64 || sectionCount < 1 || sectionCount > 4096 ||
       sectionOffset > BigInt(data.length) || sectionOffset + BigInt(sectionSize) * BigInt(sectionCount) > BigInt(data.length)) {
     throw new Error("NVRTC CUBIN has invalid ELF section bounds");
   }
-  /** @param {number} index */
-  function section(index) {
+  function section(/** @type {number} */ index) {
     const offset = Number(sectionOffset + BigInt(sectionSize) * BigInt(index));
     const type = data.readUInt32LE(offset + 4), link = data.readUInt32LE(offset + 40);
     const begin = data.readBigUInt64LE(offset + 24), size = data.readBigUInt64LE(offset + 32), entrySize = data.readBigUInt64LE(offset + 56);
@@ -239,21 +227,18 @@ function profileFor(name) {
   return profile;
 }
 
-/** @param {string} name */
-function profileRank(name) {
+function profileRank(/** @type {string} */ name) {
   const rank = profileOrder.get(name);
   if (rank === undefined) { throw new Error("Unknown fixed CUDA image profile"); }
   return rank;
 }
 
-/** @param {string} left @param {string} right */
-function compareIsa(left, right) {
+function compareIsa(/** @type {string} */ left, /** @type {string} */ right) {
   const a = left.split(".").map(Number), b = right.split(".").map(Number);
   return (a[0] || 0) - (b[0] || 0) || (a[1] || 0) - (b[1] || 0);
 }
 
-/** @param {NvrtcInfo} compiler @param {ReadonlyMap<string, string>} inputs */
-function sortCompilerRecord(compiler, inputs) {
+function sortCompilerRecord(/** @type {NvrtcInfo} */ compiler, /** @type {ReadonlyMap<string, string>} */ inputs) {
   return { major: compiler.major, minor: compiler.minor, supportedArchs: compiler.supportedArchs,
     inputs: Object.fromEntries([ ...inputs ].sort(([ left ], [ right ]) => left < right ? -1 : left > right ? 1 : 0)) };
 }
@@ -266,25 +251,22 @@ function producerInputMap(value, label) {
   }
   const result = new Map();
   for (const [ file, hash ] of Object.entries(value)) {
-    if (!path.isAbsolute(file) || /[\0\r\n]/.test(file) || typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash)) {
-      throw new Error(`${label} inputs must use absolute paths and SHA-256 digests`);
-    }
+    checkBuild(path.isAbsolute(file) && !/[\0\r\n]/.test(file) && isSha256(hash),
+      `${label} inputs must use absolute paths and SHA-256 digests`);
     result.set(file, hash);
   }
   return result;
 }
 
-/** Hash each listed file again; producer inputs are not recursively discovered.
- * @param {ReadonlyMap<string, string>} inputs @param {string} label */
-function verifyInputFiles(inputs, label) {
+/** Hash each listed file again; producer inputs are not recursively discovered. */
+function verifyInputFiles(/** @type {ReadonlyMap<string, string>} */ inputs, /** @type {string} */ label) {
   for (const [ file, expected ] of inputs) {
     if (fileHash(file) !== expected) { throw new Error(`${label} changed during CUDA image generation: ${file}`); }
   }
 }
 
-/** Repack only the already selected, bounded CUDA include roots to detect stale SDK headers.
- * @param {string[]} roots */
-function liveHeaderSnapshot(roots) {
+/** Repack only the already selected, bounded CUDA include roots to detect stale SDK headers. */
+function liveHeaderSnapshot(/** @type {string[]} */ roots) {
   const entries = collectHeaders(roots, true), data = packHeaders(entries);
   return { sha256: digest(data), count: entries.length, bytes: data.length };
 }
@@ -304,9 +286,8 @@ function admittedPathHashes(value) {
     throw new Error("Invalid CUDA image producer input inventory");
   }
   for (const [ file, hash ] of Object.entries(value)) {
-    if (!isAbsoluteProducerPath(file) || /[\0\r\n]/.test(file) || typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash)) {
-      throw new Error("Invalid CUDA image producer input inventory");
-    }
+    checkBuild(isAbsoluteProducerPath(file) && !/[\0\r\n]/.test(file) && isSha256(hash),
+      "Invalid CUDA image producer input inventory");
   }
   return /** @type {Record<string, string>} */ (value);
 }
@@ -319,8 +300,7 @@ function generateCudaImageBundle({ repo, compilers, artifacts, headerPacks }) {
   if (!path.isAbsolute(repo) || !Array.isArray(artifacts)) { throw new Error("CUDA image generation requires an absolute source root and artifact list"); }
   const plan = planCudaImages(compilers), planned = new Map(plan.map((job) => [ jobKey(job), job ]));
   const compilerInfoByVersion = new Map(compilers.map((query) => [ versionKey(compilerInfo(query)), compilerInfo(query) ]));
-  /** @type {Map<string, Map<string, string>>} */
-  const compilerInputs = new Map();
+  /** @type {Map<string, Map<string, string>>} */ const compilerInputs = new Map();
   for (const query of compilers) {
     const compiler = compilerInfo(query), files = producerInputMap(record(query) ? query["inputs"] : null, `NVRTC ${versionKey(compiler)}`);
     verifyInputFiles(files, `NVRTC ${versionKey(compiler)} compiler input`);
@@ -328,16 +308,12 @@ function generateCudaImageBundle({ repo, compilers, artifacts, headerPacks }) {
   }
   const pearlCompilerVersions = [ ...new Set(plan.filter((job) => job.profile.startsWith("pearl-"))
     .map((job) => versionKey(job.compiler))) ].sort();
-  if (!record(headerPacks) || !hasExactBuildFields(headerPacks, pearlCompilerVersions)) {
-    throw new Error("Provide one admitted CUDA JIT header pack for each Pearl compiler version");
-  }
+  checkBuild(record(headerPacks) && hasExactBuildFields(headerPacks, pearlCompilerVersions),
+    "Provide one admitted CUDA JIT header pack for each Pearl compiler version");
   const beforeSources = sourceSnapshot(repo);
-  /** @type {Record<string, HeaderPack>} */
-  const admittedHeaders = {};
-  /** @type {Map<string, Map<string, string>>} */
-  const headerInputFiles = new Map();
-  /** @type {Map<string, string[]>} */
-  const headerRoots = new Map();
+  /** @type {Record<string, HeaderPack>} */ const admittedHeaders = {};
+  /** @type {Map<string, Map<string, string>>} */ const headerInputFiles = new Map();
+  /** @type {Map<string, string[]>} */ const headerRoots = new Map();
   for (const version of pearlCompilerVersions) {
     const headerPath = headerPacks[version];
     if (typeof headerPath !== "string" || !path.isAbsolute(headerPath)) { throw new Error(`Missing absolute CUDA JIT header pack for NVRTC ${version}`); }
@@ -348,8 +324,7 @@ function generateCudaImageBundle({ repo, compilers, artifacts, headerPacks }) {
     }
     const files = producerInputMap(admission.files, `NVRTC ${version} header pack`);
     verifyInputFiles(files, `NVRTC ${version} header pack`);
-    const roots = checkedRoots(admission.manifest["roots"]);
-    const live = liveHeaderSnapshot(roots);
+    const roots = checkedRoots(admission.manifest["roots"]), live = liveHeaderSnapshot(roots);
     if (live.sha256 !== admission.manifest["sha256"] || live.count !== admission.manifest["count"] || live.bytes !== admission.manifest["bytes"]) {
       throw new Error(`NVRTC ${version} include roots no longer match the admitted header pack`);
     }
@@ -358,8 +333,7 @@ function generateCudaImageBundle({ repo, compilers, artifacts, headerPacks }) {
     headerRoots.set(version, roots);
   }
   const seen = new Set();
-  /** @type {Array<{job: ImageJob, metadata: Record<string, unknown>, data: Buffer}>} */
-  const checked = [];
+  /** @type {Array<{job: ImageJob, metadata: Record<string, unknown>, data: Buffer}>} */ const checked = [];
   if (artifacts.length !== plan.length) { throw new Error("CUDA image outputs do not cover the admitted plan"); }
   for (const artifact of artifacts) {
     if (!record(artifact) || !record(artifact.job)) { throw new Error("Invalid CUDA image artifact"); }
@@ -386,9 +360,8 @@ function generateCudaImageBundle({ repo, compilers, artifacts, headerPacks }) {
   }
   const primaryPtx = new Map(checked.filter(({ job }) => job.format === "ptx" && job.role === "primary")
     .map((item) => [ `${item.job.profile}|${item.job.target}`, item ]));
-  if (primaryPtx.size !== plan.filter((job) => job.format === "ptx" && job.role === "primary").length) {
-    throw new Error("Missing primary PTX image for a queried compute target");
-  }
+  checkBuild(primaryPtx.size === plan.filter((job) => job.format === "ptx" && job.role === "primary").length,
+    "Missing primary PTX image for a queried compute target");
   for (const profile of genericProfiles) {
     const legacy = checked.find(({ job }) => job.profile === profile.name && job.target === "compute_80" &&
       job.format === "ptx" && versionKey(job.compiler) === "12.6");
@@ -442,8 +415,7 @@ function generateCudaImageBundle({ repo, compilers, artifacts, headerPacks }) {
     return sortCompilerRecord(info, inputs);
   }).sort(compareCompiler);
   const manifest = { format: "mom-cuda-images-v1", sourceSha256: digest(registry), sources: beforeSources,
-    compilers: compilerRecords,
-    headerPacks: admittedHeaders, resourceBytes, images: imageRecords };
+    compilers: compilerRecords, headerPacks: admittedHeaders, resourceBytes, images: imageRecords };
   verifyInputFiles(new Map(Object.entries(beforeSources).map(([ relative, hash ]) => [ path.join(repo, relative), hash ])), "Maintained CUDA source");
   for (const [ version, inputs ] of compilerInputs) { verifyInputFiles(inputs, `NVRTC ${version} compiler input`); }
   for (const [ version, inputs ] of headerInputFiles) { verifyInputFiles(inputs, `NVRTC ${version} header pack`); }
@@ -457,8 +429,7 @@ function generateCudaImageBundle({ repo, compilers, artifacts, headerPacks }) {
   return { source: registry, manifest };
 }
 
-/** @param {unknown} job */
-function jobKey(job) {
+function jobKey(/** @type {unknown} */ job) {
   if (!record(job) || typeof job["profile"] !== "string" || typeof job["target"] !== "string" ||
       ![ "cubin", "ptx" ].includes(/** @type {string} */ (job["format"])) ||
       ![ "exact", "primary", "compatibility-candidate" ].includes(/** @type {string} */ (job["role"])) || !record(job["compiler"]) ||
@@ -468,8 +439,7 @@ function jobKey(job) {
   return [ job["profile"], job["target"], job["format"], job["role"], job["compiler"]["major"], job["compiler"]["minor"] ].join("|");
 }
 
-/** @param {ImageJob} job @param {boolean} compatibility */
-function resourceName(job, compatibility) {
+function resourceName(/** @type {ImageJob} */ job, /** @type {boolean} */ compatibility) {
   const role = compatibility ? "compatibility" : job.role === "primary" ? "primary" : "exact";
   return `${job.profile}-${job.target}-${job.format}-${role}-nvrtc-${versionKey(job.compiler)}`;
 }
@@ -510,16 +480,15 @@ function validSources(value, repo) {
   return true;
 }
 
-/** Validate a complete sidecar without opening any producer compiler, SDK, or header path.
- * @param {unknown} value @param {string} repo */
-function validateManifest(value, repo) {
+/** Validate a complete sidecar without opening any producer compiler, SDK, or header path. */
+function validateManifest(/** @type {unknown} */ value, /** @type {string} */ repo) {
   if (!record(value)) { throw new Error("Incomplete or changed CUDA image bundle; regenerate it with native-cuda-images.js"); }
   const sourceSha = value["sourceSha256"], sourceHashes = value["sources"], resourceBytes = value["resourceBytes"];
   const rawCompilers = value["compilers"], rawImages = value["images"], rawHeaderPacks = value["headerPacks"];
   if (value["format"] !== "mom-cuda-images-v1" || !/^[0-9a-f]{64}$/.test(String(sourceSha)) ||
-      !validSources(sourceHashes, repo) || typeof resourceBytes !== "number" || !Number.isSafeInteger(resourceBytes) || resourceBytes < 1 ||
-      resourceBytes > maxImageBytes || !Array.isArray(rawCompilers) || !rawCompilers.length || rawCompilers.length > 16 ||
-      !Array.isArray(rawImages) || !rawImages.length || rawImages.length > maxImages || !record(rawHeaderPacks)) {
+      !validSources(sourceHashes, repo) || typeof resourceBytes !== "number" ||
+      !boundedInteger(resourceBytes, 1, maxImageBytes) || !boundedArray(rawCompilers, 1, 16) ||
+      !boundedArray(rawImages, 1, maxImages) || !record(rawHeaderPacks)) {
     throw new Error("Incomplete or changed CUDA image bundle; regenerate it with native-cuda-images.js");
   }
   const compilers = rawCompilers.map(admittedCompiler).sort(compareCompiler);
@@ -527,8 +496,7 @@ function validateManifest(value, repo) {
   const compilerByVersion = new Map(compilers.map((compiler) => [ versionKey(compiler), compiler ]));
   const expectedPlan = planCudaImages(compilers), expectedKeys = new Set(expectedPlan.map(jobKey));
   const headerPacks = new Map(Object.entries(rawHeaderPacks).map(([ version, pack ]) => [ version, admittedHeaderPack(pack) ]));
-  const usedPearlVersions = new Set();
-  const resources = new Set(), keys = new Set();
+  const usedPearlVersions = new Set(), resources = new Set(), keys = new Set();
   let total = 0;
   for (const image of rawImages) {
     if (!record(image) || typeof image["profile"] !== "string" || typeof image["target"] !== "string" ||
@@ -547,9 +515,7 @@ function validateManifest(value, repo) {
         typeof image["sha256"] !== "string" || !/^[0-9a-f]{64}$/.test(image["sha256"]) ||
         typeof image["compatibility"] !== "boolean" || image["embedded"] !== true ||
         image["compatibility"] !== (roleName === "compatibility-candidate") ||
-        typeof image["resource"] !== "string") {
-      throw new Error("Invalid CUDA image sidecar entry");
-    }
+        typeof image["resource"] !== "string") { throw new Error("Invalid CUDA image sidecar entry"); }
     const arch = image["arch"], isPtx = format === "ptx", isCompact = profile.compact === true;
     if (isPtx !== target.startsWith("compute_") || (isPtx && target !== `compute_${arch}`) ||
         (!isPtx && target !== `sm_${arch}` && target !== "sm_120a") ||
@@ -611,20 +577,17 @@ function validateManifest(value, repo) {
  * @param {string} file @param {string} [repo]
  */
 function cudaImageInputs(file, repo = path.resolve(__dirname, "..")) {
-  if (!path.isAbsolute(file) || path.extname(file) !== ".inc" || !path.isAbsolute(repo)) {
-    throw new Error("CUDA image include path must be an absolute .inc file");
-  }
+  checkBuild(path.isAbsolute(file) && path.extname(file) === ".inc" && path.isAbsolute(repo),
+    "CUDA image include path must be an absolute .inc file");
   const metadata = file + ".json";
   if (!fs.lstatSync(file).isFile() || !fs.lstatSync(metadata).isFile()) { throw new Error("CUDA image include and sidecar must be regular files"); }
   const incStat = fs.statSync(file), sidecarStat = fs.statSync(metadata);
-  if (incStat.size < 1 || incStat.size > maxIncBytes || sidecarStat.size < 1 || sidecarStat.size > (8 << 20)) {
-    throw new Error("CUDA image include or sidecar exceeds bounds");
-  }
+  checkBuild(incStat.size >= 1 && incStat.size <= maxIncBytes && sidecarStat.size >= 1 && sidecarStat.size <= (8 << 20),
+    "CUDA image include or sidecar exceeds bounds");
   const incSha = fileHash(file), { value: manifest, sha256: sidecarSha } = readBuildJsonSnapshot(metadata, 8 << 20);
   validateManifest(manifest, repo);
-  if (fileHash(file) !== incSha || fileHash(metadata) !== sidecarSha || manifest["sourceSha256"] !== incSha) {
-    throw new Error("Incomplete or changed CUDA image bundle; regenerate it with native-cuda-images.js");
-  }
+  checkBuild(fileHash(file) === incSha && fileHash(metadata) === sidecarSha && manifest["sourceSha256"] === incSha,
+    "Incomplete or changed CUDA image bundle; regenerate it with native-cuda-images.js");
   const manifestRecord = /** @type {Record<string, unknown>} */ (manifest);
   return { files: { [file]: incSha, [metadata]: sidecarSha }, manifest: manifestRecord };
 }
@@ -634,7 +597,7 @@ function cudaImageInputs(file, repo = path.resolve(__dirname, "..")) {
  * @returns {import("./native-object-cache").NativeCommand} */
 function cudaImageCompileCommand({ repo, output, compiler, flags, windows = false }) {
   if (!path.isAbsolute(repo) || !path.isAbsolute(output) || typeof compiler !== "string" || !compiler ||
-      !Array.isArray(flags) || flags.length > 256 || flags.some((flag) => typeof flag !== "string" || /[\0\r\n]/.test(flag)) ||
+      !boundedArray(flags, 0, 256) || flags.some((flag) => typeof flag !== "string" || /[\0\r\n]/.test(flag)) ||
       typeof windows !== "boolean") { throw new Error("Invalid CUDA image registry compile command"); }
   const source = path.join(repo, "sycl/cuda-images.cpp"), object = path.join(output, windows ? "cuda-images.obj" : "cuda-images.o");
   const depfile = path.join(output, "cuda-images.d");

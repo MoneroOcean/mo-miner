@@ -3,17 +3,14 @@
 // Transport the verified original Windows runtime/JIT closure, not compiler installations or
 // test executables. The existing adapter producer owns its library order and constructor roots.
 const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
-const { hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot, sourceInputs, verifySourceInputs } = require("./build-source-inputs");
-const { pins } = require("./native-dpcpp-pins"), { isStaticArchive } = require("./native-audit");
-const { coffSectionPayloads } = require("./native-compiler-isolation");
-const repo = path.resolve(__dirname, "..");
+const { checkBuild, hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot, sourceInputs,
+  verifySourceInputs, isSha256, hashesMatch, absolutePath: absolute, isRecord } = require("./build-source-inputs");
+const { pins } = require("./native-dpcpp-pins"), { isStaticArchive } = require("./native-audit"),
+  { coffSectionPayloads } = require("./native-compiler-isolation"), repo = path.resolve(__dirname, "..");
 const wholeNames = [ "mom-sycl-static.lib", "ze_loader.lib" ], objectNames = [ "drivers.obj", "driver-aliases.obj" ];
 const requiredNames = [ "ur_loader.lib", "ur_common.lib", "ur_adapter_level_zero.lib", "ur_adapter_opencl.lib", "level_zero_utils.lib",
   "umf.lib", "umf_ba.lib", "umf_coarse.lib", "umf_utils.lib", "hwloc.lib", "OpenCL.lib", "cuda.lib", "level-zero-v2.lib", "sycl-jit.lib" ];
 
-/** @param {unknown} value @returns {value is string} */
-const absolute = value => typeof value === "string" && path.isAbsolute(value) && value.length <= 4096 &&
-  !Array.from(value).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
 /** @typedef {{libraries: string[], wholeArchives: string[], objects: string[]}} WindowsDpcppLinks */
 
 /** The original producer supplies membership; this guard only requires the complete feature
@@ -34,15 +31,15 @@ function windowsDpcppLinks(value, relative) {
   return r;
 }
 
-/** Rehash a bounded installed closure on any build host. Original source/tool paths are
- * provenance, not dependencies after export; this is not authentication of an untrusted SDK.
- * @param {string} root */
+/** Rehash a bounded installed closure on any build host. Original source/tool paths are provenance, not dependencies
+ * after export; this is not authentication of an untrusted SDK. @param {string} root */
 function windowsDpcppComponentInputs(root) {
   if (!absolute(root) || fs.realpathSync(root) !== root) { throw new Error("Select a canonical Windows DPC++ component root"); }
   const manifest = path.join(root, "component.json");
   if (!fs.lstatSync(manifest).isFile() || fs.realpathSync(manifest) !== manifest) { throw new Error("Windows component receipt must be a regular local file"); }
   const { value: r, sha256 } = readBuildJsonSnapshot(manifest);
-  if (r.version !== 1 || r.kind !== "dpcpp-windows" || r.buildOnly !== true || r.publicationQualified !== false || !isDeepStrictEqual(r.pins, pins) || !r.files || typeof r.files !== "object" || Array.isArray(r.files)) {
+  if (r.version !== 1 || r.kind !== "dpcpp-windows" || r.buildOnly !== true || r.publicationQualified !== false ||
+    !isDeepStrictEqual(r.pins, pins) || !isRecord(r.files)) {
     throw new Error("Invalid Windows DPC++ component receipt");
   }
   const link = windowsDpcppLinks(r.link, true), names = [ ...link.libraries, ...link.wholeArchives, ...link.objects ];
@@ -50,7 +47,7 @@ function windowsDpcppComponentInputs(root) {
   const files = /** @type {Record<string, string>} */ ({ [manifest]: sha256 });
   for (const name of names) {
     const file = path.join(root, name), hash = r.files[name];
-    if (!fs.lstatSync(file).isFile() || fs.realpathSync(file) !== file || typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash) || fileHash(file) !== hash) {
+    if (!fs.lstatSync(file).isFile() || fs.realpathSync(file) !== file || !isSha256(hash) || fileHash(file) !== hash) {
       throw new Error("Windows DPC++ component bytes/type changed: " + name);
     }
     if (name.startsWith("lib/")) { if (!isStaticArchive(file)) { throw new Error("Windows DPC++ component needs static archives"); } } else { coffSectionPayloads(file); }
@@ -74,18 +71,15 @@ function windowsDpcppComponentInputs(root) {
 function windowsDpcppSdkInputs(sdk) {
   const baseKeys = "libraries,objects,wholeArchives", applicationKeys = "hipDriverLibrary,includeRoots,libraries,nvmlHeader,objects,wholeArchives",
     keys = Object.keys(sdk || {}).sort(), shape = keys.filter(key => ![ "cudaImages", "dpcppComponent", "hostComponent", "nvrtcSdk" ].includes(key)).join(",");
-  if (!sdk || typeof sdk !== "object" || Array.isArray(sdk) || ![ baseKeys, applicationKeys ].includes(shape)) {
-    throw new Error("Invalid Windows SDK component selections");
-  }
+  checkBuild(isRecord(sdk) && [ baseKeys, applicationKeys ].includes(shape),
+    "Invalid Windows SDK component selections");
   if (Object.hasOwn(sdk, "dpcppComponent") && !absolute(sdk.dpcppComponent)) { throw new Error("Select an absolute Windows DPC++ component root"); }
   if (Object.hasOwn(sdk, "hostComponent") && !absolute(sdk.hostComponent)) { throw new Error("Select an absolute Windows host component root"); }
   if (Object.hasOwn(sdk, "nvrtcSdk") && !absolute(sdk.nvrtcSdk)) { throw new Error("Select an absolute Windows vendor NVRTC SDK root"); }
-  if (Object.hasOwn(sdk, "cudaImages") && (!absolute(sdk.cudaImages) || path.extname(sdk.cudaImages) !== ".inc")) {
-    throw new Error("Select an absolute Windows CUDA image include ending in .inc");
-  }
-  if (Object.hasOwn(sdk, "cudaImages") && Object.hasOwn(sdk, "nvrtcSdk")) {
-    throw new Error("Windows CUDA image include and vendor NVRTC SDK selections are mutually exclusive");
-  }
+  checkBuild(!Object.hasOwn(sdk, "cudaImages") || (absolute(sdk.cudaImages) && path.extname(sdk.cudaImages) === ".inc"),
+    "Select an absolute Windows CUDA image include ending in .inc");
+  checkBuild(!Object.hasOwn(sdk, "cudaImages") || !Object.hasOwn(sdk, "nvrtcSdk"),
+    "Windows CUDA image include and vendor NVRTC SDK selections are mutually exclusive");
   const component = Object.hasOwn(sdk, "dpcppComponent") ? windowsDpcppComponentInputs(/** @type {string} */ (sdk.dpcppComponent)) : null;
   // Load this independent reader lazily: its producer imports SDK planning code that can
   // indirectly depend on this consumer module during startup.
@@ -122,7 +116,7 @@ function windowsDpcppSdkInputs(sdk) {
   const hashes = /** @type {Record<string, string>} */ ({}), foldedHashes = new Set();
   for (const cohort of [ host?.files, component?.files, nvrtcFiles ]) {
     for (const [ file, hash ] of Object.entries(cohort || {})) {
-      if (!absolute(file) || typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) { throw new Error("Invalid Windows SDK component hash entry: " + file); }
+      if (!absolute(file) || !isSha256(hash)) { throw new Error("Invalid Windows SDK component hash entry: " + file); }
       if (foldedHashes.has(file.toLowerCase())) { throw new Error("Duplicate Windows SDK component receipt/input: " + file); }
       foldedHashes.add(file.toLowerCase());
       hashes[file] = hash;
@@ -156,7 +150,7 @@ function stageWindowsDpcppComponent(selected, producer, output) {
     if (fileHash(destination) !== inputs[file] || fileHash(file) !== inputs[file]) { throw new Error("Windows component input changed during export"); }
     files[name] = inputs[file] || "";
   }
-  for (const [ file, hash ] of Object.entries(inputs)) { if (fileHash(file) !== hash) { throw new Error("Windows component input changed during export"); } }
+  checkBuild(hashesMatch(inputs), "Windows component input changed during export");
   fs.writeFileSync(path.join(output, "component.json"), JSON.stringify({ version: 1, kind: "dpcpp-windows", pins, link, files, producer, buildOnly: true, publicationQualified: false }, null, 2) + "\n", { flag: "wx" });
   return windowsDpcppComponentInputs(output);
 }
@@ -207,7 +201,7 @@ function matchWindowsDpcppComponent(output, original) {
       return !target || path.basename(file) !== path.basename(target) || original.files[file] !== result.files[target];
     })) { throw new Error("Windows component differs from its original ordered payloads"); }
   }
-  for (const [ file, hash ] of Object.entries(original.files)) { if (fileHash(file) !== hash) { throw new Error("Windows component provenance changed during admission"); } }
+  checkBuild(hashesMatch(original.files), "Windows component provenance changed during admission");
   return result;
 }
 

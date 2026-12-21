@@ -1,14 +1,12 @@
 "use strict";
 
-const fs = require("node:fs"), path = require("node:path");
-const { fileHash } = require("./build-source-inputs");
-const { isolateCompilerObject } = require("./native-compiler-isolation");
+const fs = require("node:fs"), path = require("node:path"), { fileHash } = require("./build-source-inputs"),
+  { isolateCompilerObject } = require("./native-compiler-isolation");
 
 // Compiler-specific algorithm graphs share the maintained public ABI, not their SYCL types or
 // helper/COMDAT symbols. Generate its typed table from lib.h so there is no second API registry.
-/** Parse only the maintained declaration subset; unexpected syntax must be reviewed, not guessed.
- * @param {string} source */
-function gpuDeclarations(source) {
+/** Parse only the maintained declaration subset; unexpected syntax must be reviewed, not guessed. */
+function gpuDeclarations(/** @type {string} */ source) {
   const declarations = [ ...source.matchAll(/^MOM_SYCL_API ([\s\S]*?);/gm) ].map((match) => {
     const declaration = (match[1] || "").trim();
     const parsed = declaration.match(/^([\w:<>,*& \t\r\n]+?)\b([A-Za-z_]\w*)\(\s*([\s\S]*?)\s*\)\s*(noexcept)?$/);
@@ -43,10 +41,9 @@ function gpuDeclarations(source) {
   return declarations;
 }
 
-/** The C factory exposes only one immutable table; kernels and their owning runtime stay private.
- * All participating host graphs must share the C++ standard-library ABI, as checked by the
- * real link/exception tests. No SYCL object or compiler-specific type crosses this boundary.
- * @param {string} source @param {string} factory */
+/** The C factory exposes only one immutable table; kernels and their owning runtime stay private. All participating
+ * host graphs must share the C++ standard-library ABI, as checked by the real link/exception tests. No SYCL object or
+ * compiler-specific type crosses this boundary. @param {string} source @param {string} factory */
 function gpuTable(source, factory) {
   if (!/^mom_native_gpu_[a-z][a-z0-9_]{0,31}$/.test(factory)) { throw new Error("Invalid private GPU factory name"); }
   const entries = gpuDeclarations(source);
@@ -58,9 +55,8 @@ function gpuTable(source, factory) {
   return { entries, header, definition };
 }
 
-/** Generate only forwards to maintained implementations. The worker fixes its compiler once;
- * no per-algorithm switch, copied kernel body, dynamic library lookup or hot-loop policy logic.
- * @param {string} source */
+/** Generate only forwards to maintained implementations. The worker fixes its compiler once; no per-algorithm switch,
+ * copied kernel body, dynamic library lookup or hot-loop policy logic. @param {string} source */
 function gpuForwards(source) {
   return [ '#include "gpu-table.h"', '#include "runtime/gpu-dispatch.h"',
     ...gpuDeclarations(source).map(({ name, declaration, args }) => `${declaration} {\n` +

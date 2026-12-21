@@ -1,16 +1,13 @@
 "use strict";
 
 const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto"), { spawnSync } = require("node:child_process");
-const { hasExactBuildFields, fileHash } = require("./build-source-inputs");
+const { checkBuild, hasExactBuildFields, fileHash, hasControlChar: hasControls, boundedArray,
+  absolutePath: absolute } = require("./build-source-inputs");
 const { coffSectionPayloads, rewriteCoffDirectives, stageCoffDirectives } = require("./native-compiler-isolation");
 const archiveBytes = 256 << 20, memberBytes = 64 << 20, diagnosticBytes = 256 << 20;
 
-/** @param {string} text */
-function hasControls(text) { return Array.from(text).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127); }
-
-/** Read a bounded archive/object region exactly; never trust member lengths as allocations.
- * @param {number} fd @param {number} offset @param {number} size */
-function read(fd, offset, size) {
+/** Read a bounded archive/object region exactly; never trust member lengths as allocations. */
+function read(/** @type {number} */ fd, /** @type {number} */ offset, /** @type {number} */ size) {
   if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(size) || offset < 0 || size < 0 || size > memberBytes || offset + size > fs.fstatSync(fd).size) {
     throw new Error("COFF archive read exceeds bounds");
   }
@@ -22,8 +19,7 @@ function read(fd, offset, size) {
   return data;
 }
 
-/** Enumerate bounded regular ar containers without trusting their index or extracting paths.
- * @param {number} fd */
+/** Enumerate bounded regular ar containers without trusting their index or extracting paths. @param {number} fd */
 function* rawMembers(fd) {
   const stat = fs.fstatSync(fd), size = stat.size;
   if (!stat.isFile() || size > archiveBytes || read(fd, 0, 8).toString() !== "!<arch>\n") { throw new Error("Expected a bounded regular COFF archive"); }
@@ -37,8 +33,7 @@ function* rawMembers(fd) {
   }
 }
 
-/** Resolve member names only as evidence. Thin/BSD formats remain unsupported.
- * @param {number} fd */
+/** Resolve member names only as evidence. Thin/BSD formats remain unsupported. @param {number} fd */
 function* members(fd) {
   let names = Buffer.alloc(0), count = 0;
   for (const { token, offset: start, bytes } of rawMembers(fd)) {
@@ -46,9 +41,7 @@ function* members(fd) {
       let name = token.replace(/\/$/, "");
       if (/^\/\d+$/.test(token)) {
         const index = Number(token.slice(1)); let end = index;
-        if (!Number.isSafeInteger(index) || index >= names.length) {
-          throw new Error("Invalid COFF archive long name");
-        }
+        checkBuild(Number.isSafeInteger(index) && index < names.length, "Invalid COFF archive long name");
         while (end < names.length && names[end] !== 0 && names[end] !== 10) { end++; }
         if (end === names.length) { throw new Error("Unterminated COFF archive long name"); }
         name = names.toString("utf8", index, end).replace(/\/$/, "");
@@ -75,22 +68,18 @@ function hashRegion(fd, offset, bytes, buffer) {
   return hash.digest("hex");
 }
 
-/** Reject aliases and symlinked inputs, then compare the opened regular file with its path.
- * @param {string} file @param {"file" | "directory"} kind */
-function canonicalInput(file, kind) {
+/** Reject aliases and symlinked inputs, then compare the opened regular file with its path. */
+function canonicalInput(/** @type {string} */ file, /** @type {"file" | "directory"} */ kind) {
   if (typeof file !== "string" || !file || file.length > 4096 || !path.isAbsolute(file) || hasControls(file)) { throw new Error("COFF archive inputs must be canonical absolute paths"); }
   const resolved = path.resolve(file), real = fs.realpathSync(file), lstat = fs.lstatSync(file);
   const samePath = process.platform === "win32" ? resolved.toLowerCase() === real.toLowerCase() : resolved === real;
   const validType = kind === "file" ? lstat.isFile() : lstat.isDirectory();
-  if (!samePath || !validType) {
-    throw new Error("COFF archive input is not a canonical regular " + kind + ": " + file);
-  }
+  checkBuild(samePath && validType, "COFF archive input is not a canonical regular " + kind + ": " + file);
   return real;
 }
 
-/** Freeze regular-file identity and timestamps around a read-only audit.
- * @param {fs.BigIntStats} before @param {fs.BigIntStats} after */
-function sameFileState(before, after) {
+/** Freeze regular-file identity and timestamps around a read-only audit. */
+function sameFileState(/** @type {fs.BigIntStats} */ before, /** @type {fs.BigIntStats} */ after) {
   return before.dev === after.dev && before.ino === after.ino && before.size === after.size && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs;
 }
 
@@ -105,7 +94,7 @@ function verifyOpenedPath(file, fd, kind) {
  * @param {string} archive @param {string} buildRoot @param {string[]} expectedObjects
  * @returns {{members: number, objects: Array<{path: string, sha256: string, bytes: number}>, archiveSha256: string}} */
 function auditCoffArchiveInputs(archive, buildRoot, expectedObjects) {
-  if (!Array.isArray(expectedObjects) || !expectedObjects.length || expectedObjects.length > 100000) { throw new Error("Invalid expected COFF archive object set"); }
+  if (!boundedArray(expectedObjects, 1, 100000)) { throw new Error("Invalid expected COFF archive object set"); }
   const root = canonicalInput(buildRoot, "directory"), archivePath = canonicalInput(archive, "file"), expected = new Map(), buffer = Buffer.allocUnsafe(64 << 10);
   for (const name of expectedObjects) {
     if (typeof name !== "string" || !name || name.length > 4096 || /[\\:\0]/.test(name) || hasControls(name) ||
@@ -146,9 +135,8 @@ function auditCoffArchiveInputs(archive, buildRoot, expectedObjects) {
       if (seen.has(name)) { throw new Error("Duplicate COFF archive member: " + name); }
       const object = expected.get(name);
       if (!object) { throw new Error("Unexpected COFF archive member: " + name); }
-      if (member.bytes !== object.bytes || hashRegion(fd, member.offset, member.bytes, buffer) !== object.sha256) {
-        throw new Error("COFF archive member differs from compiled object: " + name);
-      }
+      checkBuild(member.bytes === object.bytes && hashRegion(fd, member.offset, member.bytes, buffer) === object.sha256,
+        "COFF archive member differs from compiled object: " + name);
       seen.add(name); count++;
       if (count > 100000) { throw new Error("COFF archive member budget exceeded"); }
     }
@@ -160,10 +148,9 @@ function auditCoffArchiveInputs(archive, buildRoot, expectedObjects) {
   } finally { fs.closeSync(fd); }
 }
 
-/** Digest actual symbol order/values, auxiliaries, section selection and raw relocations.
- * Relocations retain their symbol-table indices: equality proves that they still resolve to
- * the same definition after applying only the admitted name map. File offsets may change.
- * @param {number} fd @param {Map<string, string>} names */
+/** Digest actual symbol order/values, auxiliaries, section selection and raw relocations. Relocations retain their
+ * symbol-table indices: equality proves that they still resolve to the same definition after applying only the admitted
+ * name map. File offsets may change. @param {number} fd @param {Map<string, string>} names */
 function metadata(fd, names) {
   const header = read(fd, 0, 56), big = header.readUInt16LE() === 0 && header.readUInt16LE(2) === 0xffff;
   const start = big ? 56 : 20, sections = big ? header.readUInt32LE(44) : header.readUInt16LE(2), symbols = header.readUInt32LE(big ? 48 : 8), count = header.readUInt32LE(big ? 52 : 12), width = big ? 20 : 18;
@@ -171,8 +158,7 @@ function metadata(fd, names) {
   const stringsAt = symbols + count * width, stringBytes = read(fd, stringsAt, 4).readUInt32LE();
   if (stringBytes < 4) { throw new Error("Invalid COFF string table"); }
   const strings = read(fd, stringsAt, stringBytes), hash = createHash("sha256");
-  /** @param {number} offset */
-  function longName(offset) {
+  function longName(/** @type {number} */ offset) {
     const end = strings.indexOf(0, offset);
     if (offset < 4 || end < offset || end - offset > 16384) { throw new Error("Invalid COFF symbol string"); }
     return strings.toString("utf8", offset, end);
@@ -239,8 +225,7 @@ function verifyCoffArchive(input, output, names, scratch) {
       const left = coffSectionPayloads(files[0] || ""), right = coffSectionPayloads(files[1] || "");
       const leftFd = descriptors[2], rightFd = descriptors[3];
       if (leftFd === undefined || rightFd === undefined) { throw new Error("Missing staged COFF member"); }
-      const before = metadata(leftFd, names), after = metadata(rightFd, empty);
-      const directive = before.directive;
+      const before = metadata(leftFd, names), after = metadata(rightFd, empty), directive = before.directive;
       if (directive.rewritten) {
         const payload = left[directive.number - 1]; if (!payload) { throw new Error("Missing directive payload"); }
         payload.bytes = Buffer.byteLength(directive.text); payload.sha256 = createHash("sha256").update(directive.text).digest("hex");
@@ -255,11 +240,10 @@ function verifyCoffArchive(input, output, names, scratch) {
   return { members: count, checkedMemberSha256: hash.digest("hex") };
 }
 
-/** Repair mapped linker text using the GPU object's section staging. Stream original member
- * containers (including duplicate names) into an empty-index scratch archive; LLVM regenerates
- * its index. Only member size fields change here, never names, ordering or object encoding.
- * @param {string} archive @param {Map<string, string>} names @param {string} scratch
- * @param {(args: string[], label: string) => string} update */
+/** Repair mapped linker text using the GPU object's section staging. Stream original member containers (including
+ * duplicate names) into an empty-index scratch archive; LLVM regenerates its index. Only member size fields change
+ * here, never names, ordering or object encoding. @param {string} archive @param {Map<string, string>} names
+ * @param {string} scratch @param {(args: string[], label: string) => string} update */
 function rewriteArchiveDirectives(archive, names, scratch, update) {
   const fd = fs.openSync(archive, "r"), staged = path.join(scratch, "directives"); fs.mkdirSync(staged);
   const original = path.join(staged, "original.obj"), fixed = path.join(staged, "fixed.obj"), packed = path.join(staged, "archive.lib");
@@ -303,13 +287,13 @@ function rewriteArchiveDirectives(archive, names, scratch, update) {
  * all unselected names then stay unchanged. This never permits suppressing link collisions.
  * @param {{archives: string[], tools: {llvmObjcopy: string, llvmNm: string, llvmAr: string}, output: string, prefix: string, entryPoints: readonly string[], privateSymbols?: readonly string[]}} options */
 function isolateCoffCompilerArchives({ archives, tools, output, prefix, entryPoints, privateSymbols }) {
-  const absolute = (/** @type {unknown} */ value) => typeof value === "string" && value.length <= 4096 && path.isAbsolute(value) && !hasControls(value);
-  if (!Array.isArray(archives) || !archives.length || archives.length > 256 || archives.some(file => !absolute(file)) ||
+  if (!boundedArray(archives, 1, 256) || archives.some(file => !absolute(file)) ||
       !absolute(output) || fs.existsSync(output) || !fs.statSync(path.dirname(output), { throwIfNoEntry: false })?.isDirectory() ||
-      typeof prefix !== "string" || hasControls(prefix) || !/^[A-Za-z_][A-Za-z0-9_]{0,63}_$/.test(prefix) || !Array.isArray(entryPoints) || !entryPoints.length || entryPoints.length > 1024 ||
+      typeof prefix !== "string" || hasControls(prefix) || !/^[A-Za-z_][A-Za-z0-9_]{0,63}_$/.test(prefix) ||
+      !boundedArray(entryPoints, 1, 1024) ||
       entryPoints.some(name => typeof name !== "string" || hasControls(name) || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || name.startsWith(prefix)) || new Set(entryPoints).size !== entryPoints.length ||
       !tools || !hasExactBuildFields(tools, [ "llvmAr", "llvmNm", "llvmObjcopy" ]) || !absolute(tools.llvmObjcopy) || !absolute(tools.llvmNm) || !absolute(tools.llvmAr)) { throw new Error("Invalid COFF compiler archive isolation options"); }
-  if (privateSymbols !== undefined && (!Array.isArray(privateSymbols) || !privateSymbols.length || privateSymbols.length > 1000000 ||
+  if (privateSymbols !== undefined && (!boundedArray(privateSymbols, 1, 1000000) ||
       privateSymbols.some(name => typeof name !== "string" || !name || name.length > 4096 || /\s/.test(name) || hasControls(name) || entryPoints.includes(name)) ||
       new Set(privateSymbols).size !== privateSymbols.length)) { throw new Error("Invalid explicit private compiler symbols"); }
   const inputs = new Map(), toolsBefore = new Map(); let total = 0;
@@ -328,8 +312,7 @@ function isolateCoffCompilerArchives({ archives, tools, output, prefix, entryPoi
   }
   const sourceHashes = Object.fromEntries([ __filename, require.resolve("./native-compiler-isolation"), require.resolve("./build-source-inputs") ].map(file => [ file, fileHash(file) ]));
   fs.mkdirSync(output); let logs = 0;
-  /** @param {string} tool @param {string[]} args @param {string} label */
-  function run(tool, args, label) {
+  function run(/** @type {string} */ tool, /** @type {string[]} */ args, /** @type {string} */ label) {
     fs.writeFileSync(path.join(output, label + ".command.json"), JSON.stringify({ tool, args }) + "\n", { flag: "wx" });
     const result = spawnSync(tool, args, { encoding: "utf8", timeout: 120000, maxBuffer: 64 << 20 }), text = (result.stdout || "") + (result.stderr || "");
     if ((logs += Buffer.byteLength(text)) > diagnosticBytes) { throw new Error("COFF compiler archive diagnostics exceed bounds"); }
@@ -350,9 +333,7 @@ index).split(/\r?\n/)) {
       }
     }
   }
-  if (entryPoints.some(name => !definitions.has(name))) {
-    throw new Error("Missing COFF compiler C bridge definition");
-  }
+  checkBuild(!entryPoints.some(name => !definitions.has(name)), "Missing COFF compiler C bridge definition");
   if (privateSymbols?.some(name => !definitions.has(name))) { throw new Error("Missing explicit private compiler symbol"); }
   // A namespace substring misses MSVC operators, backreferences and LLVM's unnamespaced
   // internal classes. Isolate complete owned C++ definitions, not just '?...llvm...' spellings.

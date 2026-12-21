@@ -3,19 +3,18 @@
 // Shared producer/consumer contract for a locally built compiler component. This verifies
 // content/provenance continuity; a receipt is not a signature for untrusted downloaded code.
 const fs = require("node:fs"), path = require("node:path");
-const { hasExactBuildFields, fileHash, sourceInputs, verifySourceInputs, readBuildJsonSnapshot } = require("./build-source-inputs");
-const { isStaticArchive } = require("./native-audit");
-const { verifyLinuxSysrootRecord } = require("./native-linux-sysroot");
-const revision = "27682a16360e33e37c4f3cc6adf9a620733f8fe1";
+const { checkBuild, hasExactBuildFields, fileHash, sourceInputs, verifySourceInputs, readBuildJsonSnapshot,
+  isSha256 } = require("./build-source-inputs");
+const { isStaticArchive } = require("./native-audit"), { verifyLinuxSysrootRecord } = require("./native-linux-sysroot"),
+  revision = "27682a16360e33e37c4f3cc6adf9a620733f8fe1";
 const patches = [ "runtime/rocm-comgr-llvm21.patch", "runtime/rocm-comgr-resources.patch" ];
 const recipeFiles = [ "scripts/build-native-comgr-sdk.js", "scripts/build-native-sycl-sdk.js", "scripts/build-source-inputs.js",
   "scripts/build-environment.js", "scripts/native-jit-link.js", "scripts/native-audit.js", "scripts/native-comgr-inputs.js",
   "scripts/native-linux-sysroot.js", ...patches ];
 
-/** Read and rehash the exact completed source producer, never copy an archive into a fake
- * SDK prefix or restamp stale provenance. Dependency paths are explicit local build inputs;
- * no recursive SDK/cache discovery, tool execution, driver initialization or downloads.
- * @param {string} receipt */
+/** Read and rehash the exact completed source producer, never copy an archive into a fake SDK prefix or restamp stale
+ * provenance. Dependency paths are explicit local build inputs; no recursive SDK/cache discovery, tool execution,
+ * driver initialization or downloads. @param {string} receipt */
 function comgrSdkInputs(receipt) {
   if (!path.isAbsolute(receipt)) { throw new Error("COMGR receipt must be absolute"); }
   const { value: record, sha256: receiptSha } = readBuildJsonSnapshot(receipt);
@@ -29,10 +28,9 @@ function comgrSdkInputs(receipt) {
     throw new Error("Invalid pinned source COMGR receipt");
   }
   verifyLinuxSysrootRecord(record.sysroot, "COMGR SDK");
-  if (fs.realpathSync(archive) !== archive || fs.realpathSync(header) !== header || !isStaticArchive(archive) ||
-      fileHash(archive) !== record.sha256 || fileHash(header) !== record.headerSha256) {
-    throw new Error("COMGR archive/header differs from its producer receipt");
-  }
+  checkBuild(fs.realpathSync(archive) === archive && fs.realpathSync(header) === header && isStaticArchive(archive) &&
+    fileHash(archive) === record.sha256 && fileHash(header) === record.headerSha256,
+  "COMGR archive/header differs from its producer receipt");
   const recipe = sourceInputs(repo, [], recipeFiles), snapshot = path.join(root, "source");
   verifySourceInputs(record.recipe, recipe, "COMGR producer recipe");
   const source = sourceInputs(snapshot, [ "amd/comgr" ], []);
@@ -44,9 +42,8 @@ function comgrSdkInputs(receipt) {
       throw new Error("Missing or excessive COMGR SDK dependency receipt");
     }
     for (const [ file, sha ] of Object.entries(group)) {
-      if (!path.isAbsolute(file) || typeof sha !== "string" || !/^[0-9a-f]{64}$/.test(sha) || fileHash(file) !== sha) {
-        throw new Error("COMGR SDK dependency changed: " + file);
-      }
+      checkBuild(path.isAbsolute(file) && isSha256(sha) && fileHash(file) === sha,
+        "COMGR SDK dependency changed: " + file);
       files[file] = sha;
     }
   }

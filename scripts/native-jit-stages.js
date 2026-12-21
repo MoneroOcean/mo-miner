@@ -3,9 +3,8 @@
 // Build partitions, NOT a compiler-library registry: upstream Ninja still discovers every
 // transitive dependency and the final proof owns the complete static link closure. Split the
 // cold compiler build across short CI jobs, carrying only explicit same-run build artifacts.
-const fs = require("node:fs"), path = require("node:path");
-const { isDeepStrictEqual } = require("node:util");
-const { fileHash } = require("./build-source-inputs");
+const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util"),
+  { fileHash, hasControlChar, boundedArray, inventoryEntries } = require("./build-source-inputs");
 const stageTargets = Object.freeze({
   support: Object.freeze([ "LLVMSupport", "LLVMCore", "LLVMAnalysis", "LLVMObject", "LLVMMC" ]),
   targets: Object.freeze([ "LLVMX86CodeGen", "LLVMNVPTXCodeGen", "LLVMSPIRVCodeGen", "LLVMPasses", "LLVMSPIRVLib" ]),
@@ -19,8 +18,7 @@ const linuxJitPhases = Object.freeze([ ...jitPhases, "static-dpcpp" ]);
 const jitInitialEvidence = Object.freeze([ "before.json", "configured-tools.json", "commands.log",
   "commands.stderr.log" ]);
 
-/** @param {string} phase */
-function jitPhaseEvidence(phase) {
+function jitPhaseEvidence(/** @type {string} */ phase) {
   return [ "stage-" + phase + ".json", phase + ".log", ...(phase === "configure" ? [] : [ "dependencies-" +
     phase + ".log" ]),
   ...(phase === "link" ? [ "result.json" ] : []) ];
@@ -39,26 +37,25 @@ function jitBuildStage(plan, stage) {
   return [ ...plan.compile.slice(0, 4), ...Reflect.get(stageTargets, stage), ...plan.compile.slice(5) ];
 }
 
-/** Bind generated objects/tools as well as sources between same-workflow CI jobs. Ninja's
- * command log alone cannot detect a changed object in a transferred build tree. Walk only
- * this explicit output, never follow links, and bound metadata independently of file sizes.
- * @param {string} build @returns {Record<string,string>} */
+/** Bind generated objects/tools as well as sources between same-workflow CI jobs. Ninja's command log alone cannot
+ * detect a changed object in a transferred build tree. Walk only this explicit output, never follow links, and bound
+ * metadata independently of file sizes. @param {string} build @returns {Record<string,string>} */
 function jitBuildOutputs(build) {
   if (!path.isAbsolute(build) || !fs.lstatSync(build).isDirectory()) { throw new Error("Select a real absolute compiler build directory"); }
   /** @type {Record<string,string>} */ const files = {};
   let entries = 0, metadata = 0;
-  /** @param {string} directory @param {number} depth */
-  function visit(directory, depth) {
+  function visit(/** @type {string} */ directory, /** @type {number} */ depth) {
     if (depth > 32) { throw new Error("Compiler build directory nesting exceeds bounds"); }
-    for (const entry of fs.readdirSync(directory,
-      { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    for (const entry of inventoryEntries(directory)) {
       const file = path.join(directory, entry.name), name = path.relative(build, file).split(path.sep).join("/");
-      if (++entries > 65536 || name.length > 4096 || Array.from(name).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) { throw new Error("Compiler build inventory exceeds bounds"); }
+      if (++entries > 65536 || name.length > 4096 || hasControlChar(name)) {
+        throw new Error("Compiler build inventory exceeds bounds");
+      }
       if (entry.isDirectory()) { visit(file, depth + 1); continue; }
       let value;
       if (entry.isFile()) { value = "mode:" + (fs.statSync(file).mode & 0o777).toString(8) + ":sha256:" + fileHash(file); } else if (entry.isSymbolicLink()) {
         const link = fs.readlinkSync(file);
-        if (link.length > 4096 || Array.from(link).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) { throw new Error("Invalid compiler output link"); }
+        if (link.length > 4096 || hasControlChar(link)) { throw new Error("Invalid compiler output link"); }
         value = "link:" + link;
       } else { throw new Error("Compiler build output is not a regular file or link"); }
       if ((metadata += Buffer.byteLength(name) + Buffer.byteLength(value) + 16) > (6 << 20)) { throw new Error("Compiler build metadata exceeds bounds"); }
@@ -79,7 +76,7 @@ function jitBuildHandoff(value, expected, build) {
   const prior = /** @type {{version?: number, buildOnly?: boolean, libraries?: string[]} & typeof expected | null} */ (value);
   if (!prior || prior.version !== 1 || prior.buildOnly !== true || ![ "configure", ...jitBuildStages ].includes(expected.stage) ||
       !Object.entries(expected).every(([ key, data ]) => isDeepStrictEqual(Reflect.get(prior, key), data)) ||
-      !Array.isArray(prior.libraries) || !prior.libraries.length || prior.libraries.length > 512 || new Set(prior.libraries).size !== prior.libraries.length ||
+      !boundedArray(prior.libraries, 1, 512) || new Set(prior.libraries).size !== prior.libraries.length ||
       prior.libraries.some(file => typeof file !== "string" || !path.isAbsolute(file) || !file.startsWith(build + path.sep) ||
         path.normalize(file) !== file || !/\.(?:a|lib)$/.test(file))) {
     throw new Error("Compiler SDK phase handoff is missing, stale or changed; do not restamp or use a persistent cache");

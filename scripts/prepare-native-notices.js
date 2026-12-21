@@ -1,9 +1,10 @@
 "use strict";
 
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process"),
-  { createHash } = require("node:crypto"), { TextDecoder } = require("node:util");
+  { TextDecoder } = require("node:util");
 
-const { hasExactBuildFields } = require("./build-source-inputs");
+const { checkBuild, hasExactBuildFields, stableBuildHash, sameBuildIdentity: sameFile, sha256Text, relativeMember,
+  boundedInteger, isSha256, boundedArray } = require("./build-source-inputs");
 
 const noticeName = "THIRD-PARTY-NOTICES.txt", receiptName = "native-notices.json", maximumBytes = 8 << 20, maximumInputs = 128;
 const projectionName = "native-notice-projection.json", maximumArchiveBytes = 1 << 30, maximumEvidenceBytes = 1 << 30,
@@ -12,8 +13,7 @@ const separator = "=============================================================
 
 /** @typedef {{component: string, path: string, sha256: string}} NoticeInput */
 
-/** @param {string} value @param {string} label */
-function canonicalPath(value, label) {
+function canonicalPath(/** @type {string} */ value, /** @type {string} */ label) {
   if (typeof value !== "string" || value.length > 4096 || !path.isAbsolute(value) || path.resolve(value) !== value || /[\0\r\n]/.test(value)) {
     throw new Error(label + " must be a canonical absolute path");
   }
@@ -22,9 +22,8 @@ function canonicalPath(value, label) {
   return value;
 }
 
-/** Read bounded notice text. Archive digests use the same stable-file checks without retaining the chunks.
- * @param {string} file @param {number} maximum @param {string} label */
-function readRegularText(file, maximum, label) {
+/** Read bounded notice text. Archive digests use the same stable-file checks without retaining the chunks. */
+function readRegularText(/** @type {string} */ file, /** @type {number} */ maximum, /** @type {string} */ label) {
   /** @type {Buffer[]} */ const chunks = [];
   const snapshot = digestRegularInput(file, maximum, label, Infinity, chunk => chunks.push(Buffer.from(chunk)));
   const body = Buffer.concat(chunks, snapshot.bytes);
@@ -35,13 +34,6 @@ function readRegularText(file, maximum, label) {
   return { body, stat: snapshot.stat, sha256: snapshot.sha256 };
 }
 
-/** Compare identity and mutation-sensitive metadata, excluding atime which reads may update.
- * @param {import("node:fs").BigIntStats} a @param {import("node:fs").BigIntStats} b */
-function sameFile(a, b) {
-  return a.isFile() && b.isFile() && a.dev === b.dev && a.ino === b.ino && a.nlink === b.nlink && a.nlink === 1n && a.size === b.size &&
-    a.mode === b.mode && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
-}
-
 /** Hash a bounded, canonical single-link regular file without buffering it. @param {string} file @param {number} maximum
  * @param {string} label @param {number} deadline @param {(chunk: Buffer) => void} [consume] @returns {{path:string,bytes:number,sha256:string,stat:import('node:fs').BigIntStats}} */
 function digestRegularInput(file, maximum, label, deadline, consume) {
@@ -50,30 +42,14 @@ function digestRegularInput(file, maximum, label, deadline, consume) {
   if (!beforePath.isFile() || beforePath.nlink !== 1n || beforePath.size < 1n || beforePath.size > BigInt(maximum)) {
     throw new Error(label + " must be a bounded, singly-linked regular file");
   }
-  const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOFOLLOW || 0), fd = fs.openSync(file, flags);
-  try {
-    const beforeFd = fs.fstatSync(fd, { bigint: true });
-    if (!sameFile(beforePath, beforeFd)) { throw new Error(label + " changed while opening"); }
-    const buffer = Buffer.allocUnsafe(Math.min(64 << 10, Number(beforeFd.size) + 1)), hash = createHash("sha256"); let bytes = 0n;
-    while (bytes <= beforeFd.size) {
-      remainingRuntime(deadline);
-      const remaining = beforeFd.size - bytes + 1n, count = fs.readSync(fd, buffer, 0,
-        Number(remaining < BigInt(buffer.length) ? remaining : BigInt(buffer.length)), null);
-      if (!count) { break; }
-      bytes += BigInt(count);
-      const chunk = buffer.subarray(0, count);
-      hash.update(chunk);
-      consume?.(chunk);
-    }
-    const afterFd = fs.fstatSync(fd, { bigint: true }), afterPath = fs.lstatSync(file, { bigint: true });
-    canonicalPath(file, label); remainingRuntime(deadline);
-    if (bytes !== beforeFd.size || !sameFile(beforeFd, afterFd) || !sameFile(beforeFd, afterPath)) { throw new Error(label + " changed while hashing"); }
-    return { path: file, bytes: Number(bytes), sha256: hash.digest("hex"), stat: beforePath };
-  } finally { fs.closeSync(fd); }
+  const sha256 = stableBuildHash(file, beforePath, label + " changed while hashing",
+    { label, checkDeadline: () => remainingRuntime(deadline), consume });
+  canonicalPath(file, label);
+  remainingRuntime(deadline);
+  return { path: file, bytes: Number(beforePath.size), sha256, stat: beforePath };
 }
 
-/** @param {number} deadline */
-function remainingRuntime(deadline) {
+function remainingRuntime(/** @type {number} */ deadline) {
   const remaining = deadline - Date.now();
   if (remaining <= 0) { throw new Error("Native notice projection exceeded its aggregate deadline"); }
   return remaining;
@@ -93,9 +69,8 @@ function runTar(args, maximum, deadline) {
 
 /** @param {unknown} row @param {number} index @param {Set<string>} labels */
 function validateProjectionRow(row, index, labels) {
-  if (!hasExactBuildFields(row, [ "admissionFiles", "archive", "component", "member" ])) {
-    throw new Error("Invalid native notice archive row " + index);
-  }
+  checkBuild(hasExactBuildFields(row, [ "admissionFiles", "archive", "component", "member" ]),
+    "Invalid native notice archive row " + index);
   const item = /** @type {{component:string,archive:{path:string,sha256:string},member:string,admissionFiles:Record<string,string>}} */ (row);
   if (typeof item.component !== "string" || Buffer.byteLength(item.component, "utf8") > 128 ||
       !/^[A-Za-z0-9][A-Za-z0-9 ._+()/-]*$/.test(item.component) || labels.has(item.component.toLowerCase())) {
@@ -104,20 +79,16 @@ function validateProjectionRow(row, index, labels) {
   labels.add(item.component.toLowerCase());
   if (!item.archive || typeof item.archive !== "object" || Array.isArray(item.archive) ||
       !hasExactBuildFields(item.archive, [ "path", "sha256" ]) || typeof item.archive.path !== "string" ||
-      typeof item.archive.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(item.archive.sha256)) {
+      !isSha256(item.archive.sha256)) {
     throw new Error("Invalid pinned archive identity for native notice " + item.component);
   }
-  if (typeof item.member !== "string" || item.member.length > 4096 || item.member.startsWith("/") || item.member.includes(":") ||
-      [ "\\", "*", "?", "[", "]" ].some(character => item.member.includes(character)) || /[\0\r\n]/.test(item.member) ||
-      item.member.split("/").some(part => !part || part === "." || part === "..")) {
-    throw new Error("Native notice archive member must be a fixed relative path without traversal or wildcards");
-  }
-  if (!item.admissionFiles || typeof item.admissionFiles !== "object" || Array.isArray(item.admissionFiles) ||
-      Object.keys(item.admissionFiles).length < 1 || Object.keys(item.admissionFiles).length > 128) {
-    throw new Error("Native notice archive admission files must be a nonempty bounded hash map");
-  }
+  checkBuild(relativeMember(item.member, 4096) && !/[:*?[\]]/.test(item.member),
+    "Native notice archive member must be a fixed relative path without traversal or wildcards");
+  checkBuild(item.admissionFiles && typeof item.admissionFiles === "object" && !Array.isArray(item.admissionFiles) &&
+    boundedInteger(Object.keys(item.admissionFiles).length, 1, 128),
+  "Native notice archive admission files must be a nonempty bounded hash map");
   for (const [ file, sha256 ] of Object.entries(item.admissionFiles)) {
-    if (typeof file !== "string" || typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256)) {
+    if (typeof file !== "string" || !isSha256(sha256)) {
       throw new Error("Invalid native notice admission-file hash for " + item.component);
     }
   }
@@ -133,9 +104,8 @@ function readArchiveMember(archive, member, deadline) {
   try {
     lines = new TextDecoder("utf-8", { fatal: true }).decode(listing).replace(/\n$/, "").split("\n");
   } catch { throw new Error("Native notice archive listing is not valid UTF-8"); }
-  if (lines.length !== 1 || !lines[0] || /[\r\0]/.test(lines[0])) {
-    throw new Error("Native notice archive must contain exactly one matching member");
-  }
+  checkBuild(lines.length === 1 && lines[0] && !/[\r\0]/.test(lines[0]),
+    "Native notice archive must contain exactly one matching member");
   if (lines[0]?.[0] !== "-") { throw new Error("Native notice archive member must be a regular file"); }
   const body = runTar([ "--no-wildcards", "--anchored", "-xOf", archive, "--", member ], maximumBytes + 1, deadline);
   if (body.length < 1 || body.length > maximumBytes || body.includes(0)) { throw new Error("Native notice archive body is empty, oversized, or contains NUL bytes"); }
@@ -154,7 +124,7 @@ function readArchiveMember(archive, member, deadline) {
 function projectNativeArchiveNotices(rows, outputDirectory) {
   if (process.platform !== "linux") { throw new Error("Native archive notice projection requires the Linux CI GNU tar toolchain"); }
   freshOutput(outputDirectory);
-  if (!Array.isArray(rows) || rows.length < 1 || rows.length > maximumInputs) {
+  if (!boundedArray(rows, 1, maximumInputs)) {
     throw new Error("Native notice archive rows must be a nonempty bounded ordered array");
   }
   const deadline = Date.now() + maximumProjectionRuntimeMs, labels = new Set(), validated = rows.map((row, index) => validateProjectionRow(row, index, labels));
@@ -197,7 +167,7 @@ function projectNativeArchiveNotices(rows, outputDirectory) {
     // Enforce the cumulative bound while reading, not after buffering every selected member.
     noticeBytes += body.length;
     if (noticeBytes > maximumBytes) { throw new Error("Projected native notice bodies exceed the total size limit"); }
-    const sha256 = createHash("sha256").update(body).digest("hex");
+    const sha256 = sha256Text(body);
     return { component: row.component, body, sha256, bytes: body.length, archive: { path: archive.path, sha256: archive.sha256 },
       member: row.member, admissionFiles };
   });
@@ -224,25 +194,26 @@ function projectNativeArchiveNotices(rows, outputDirectory) {
   if (provenanceBody.length > (1 << 20)) { throw new Error("Native notice projection provenance exceeds its size limit"); }
   writeData(provenancePath, provenanceBody);
   verifySnapshots("after staging");
-  return { inputs, provenance: { path: provenancePath, sha256: createHash("sha256").update(provenanceBody).digest("hex"), bytes: provenanceBody.length }};
+  return { inputs, provenance: { path: provenancePath, sha256: sha256Text(provenanceBody),
+    bytes: provenanceBody.length }};
 }
 
 /** Validate and freeze all selected source bodies before creating any output.
  * @param {unknown} value @returns {{component: string, path: string, sha256: string, bytes: number, body: Buffer, stat: import("node:fs").BigIntStats}[]} */
 function noticeInputs(value) {
-  if (!Array.isArray(value) || value.length < 1 || value.length > maximumInputs) { throw new Error("Notice inputs must be a nonempty bounded ordered array"); }
+  if (!boundedArray(value, 1, maximumInputs)) {
+    throw new Error("Notice inputs must be a nonempty bounded ordered array");
+  }
   const seen = new Set(); let total = 0;
   return value.map((row, index) => {
-    if (!hasExactBuildFields(row, [ "component", "path", "sha256" ])) {
-      throw new Error("Invalid notice input row " + index);
-    }
+    checkBuild(hasExactBuildFields(row, [ "component", "path", "sha256" ]), "Invalid notice input row " + index);
     const input = /** @type {NoticeInput} */ (row);
     if (typeof input.component !== "string" || Buffer.byteLength(input.component, "utf8") > 128 ||
         !/^[A-Za-z0-9][A-Za-z0-9 ._+()/-]*$/.test(input.component) || seen.has(input.component.toLowerCase())) {
       throw new Error("Notice component labels must be unique bounded single-line names");
     }
     seen.add(input.component.toLowerCase());
-    if (typeof input.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(input.sha256)) { throw new Error("Invalid notice input SHA-256: " + input.component); }
+    if (!isSha256(input.sha256)) { throw new Error("Invalid notice input SHA-256: " + input.component); }
     const selectedPath = canonicalPath(input.path, "Notice input path"), selected = readRegularText(selectedPath, maximumBytes, "Notice input " + input.component);
     if (selected.sha256 !== input.sha256) { throw new Error("Notice input hash differs: " + input.component); }
     total += selected.body.length;
@@ -279,20 +250,14 @@ function noticeBody(inputs) {
   return body;
 }
 
-/** @param {string} output */
-function freshOutput(output) {
+function freshOutput(/** @type {string} */ output) {
   if (typeof output !== "string" || output.length > 4096 || !path.isAbsolute(output) || path.resolve(output) !== output ||
-      /[\0\r\n]/.test(output)) {
-    throw new Error("Notice output must be a fresh absolute directory");
-  }
+      /[\0\r\n]/.test(output)) { throw new Error("Notice output must be a fresh absolute directory"); }
   canonicalPath(path.dirname(output), "Notice output parent");
-  if (fs.lstatSync(output, { throwIfNoEntry: false })) {
-    throw new Error("Notice output must be a fresh absolute directory");
-  }
+  checkBuild(!fs.lstatSync(output, { throwIfNoEntry: false }), "Notice output must be a fresh absolute directory");
 }
 
-/** @param {string} file @param {Buffer} body */
-function writeData(file, body) {
+function writeData(/** @type {string} */ file, /** @type {Buffer} */ body) {
   const fd = fs.openSync(file, "wx", 0o644);
   try { fs.writeFileSync(fd, body); if (process.platform !== "win32") { fs.fchmodSync(fd, 0o644); } fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   const stat = fs.lstatSync(file, { bigint: true });
@@ -316,16 +281,20 @@ function bundleInputsOption(options) {
   return value["bundleInputs"];
 }
 
+/** Paths can change when notices are bundled. Bind component order, content and byte counts. */
+function noticeFingerprint(/** @type {ReturnType<typeof noticeInputs>} */ inputs) {
+  return sha256Text(JSON.stringify({ version: 1,
+    inputs: inputs.map(({ component, sha256, bytes }) => ({ component, sha256, bytes })) }));
+}
+
 /** Assemble reviewed license texts into a fresh data-only output directory.
  * With bundleInputs, also stage the exact literal source bytes under a flat `inputs/` directory.
  * @param {unknown} value @param {string} outputDirectory @param {unknown} [options] */
 function assembleNativeNotices(value, outputDirectory, options) {
-  const bundleInputs = bundleInputsOption(options);
-  const inputs = noticeInputs(value), body = noticeBody(inputs);
+  const bundleInputs = bundleInputsOption(options), inputs = noticeInputs(value), body = noticeBody(inputs);
   freshOutput(outputDirectory);
   const output = path.join(outputDirectory, noticeName), receiptPath = path.join(outputDirectory, receiptName);
-  const fingerprint = createHash("sha256").update(JSON.stringify({ version: 1,
-    inputs: inputs.map(({ component, sha256, bytes }) => ({ component, sha256, bytes })) })).digest("hex");
+  const fingerprint = noticeFingerprint(inputs);
   fs.mkdirSync(outputDirectory, { mode: 0o700 });
   canonicalPath(outputDirectory, "Created notice output directory");
   /** @type {ReturnType<typeof noticeInputs>} */ let stagedInputs = [];
@@ -349,52 +318,52 @@ function assembleNativeNotices(value, outputDirectory, options) {
   writeData(output, body);
   verifyNoticeInputs(inputs, "Notice input", "during assembly");
   verifyNoticeInputs(stagedInputs, "Staged notice input", "during assembly");
-  const notice = { path: output, sha256: createHash("sha256").update(body).digest("hex"), bytes: body.length };
+  const notice = { path: output, sha256: sha256Text(body), bytes: body.length };
   const receipt = { version: 1, fingerprint, inputs: sourceRecords, notice, buildOnly: true, publicationQualified: false };
   writeData(receiptPath, Buffer.from(JSON.stringify(receipt, null, 2) + "\n", "utf8"));
-  if (createHash("sha256").update(fs.readFileSync(output)).digest("hex") !== notice.sha256) { throw new Error("Assembled notice changed after writing"); }
+  if (sha256Text(fs.readFileSync(output)) !== notice.sha256) {
+    throw new Error("Assembled notice changed after writing");
+  }
   verifyNoticeInputs(stagedInputs, "Staged notice input", "after assembly");
   return receipt;
 }
 
-/** Admit the existing assembler receipt and its source bodies using a caller-supplied
- * receipt pin. This verifies provenance bytes, not license completeness.
- * @param {string} receiptPath @param {string} expectedSha256 */
+/** Admit the existing assembler receipt and its source bodies using a caller-supplied receipt pin. This verifies
+ * provenance bytes, not license completeness. @param {string} receiptPath @param {string} expectedSha256 */
 function readNativeNoticeReceipt(receiptPath, expectedSha256) {
-  if (typeof expectedSha256 !== "string" || !/^[a-f0-9]{64}$/.test(expectedSha256) || path.basename(receiptPath) !== receiptName) {
-    throw new Error("Native notice receipt needs its external SHA-256 pin and canonical filename");
-  }
+  checkBuild(isSha256(expectedSha256) && path.basename(receiptPath) === receiptName,
+    "Native notice receipt needs its external SHA-256 pin and canonical filename");
   const receiptFile = readRegularText(receiptPath, 1 << 20, "Native notice receipt");
   if (receiptFile.sha256 !== expectedSha256) { throw new Error("Native notice receipt external SHA-256 differs"); }
   let value;
   try { value = JSON.parse(receiptFile.body.toString("utf8")); } catch { throw new Error("Native notice receipt is not valid JSON"); }
-  if (!value || typeof value !== "object" || Array.isArray(value) ||
-      !hasExactBuildFields(value, [ "buildOnly", "fingerprint", "inputs", "notice", "publicationQualified", "version" ]) ||
-      value.version !== 1 || value.buildOnly !== true || value.publicationQualified !== false ||
-      typeof value.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(value.fingerprint) ||
-      !Array.isArray(value.inputs) || value.inputs.length < 1 || value.inputs.length > maximumInputs) {
-    throw new Error("Native notice receipt has an invalid schema or qualification status");
-  }
+  checkBuild(value && typeof value === "object" && !Array.isArray(value) &&
+    hasExactBuildFields(value, [ "buildOnly", "fingerprint", "inputs", "notice", "publicationQualified", "version" ]) &&
+    value.version === 1 && value.buildOnly === true && value.publicationQualified === false &&
+    isSha256(value.fingerprint) && boundedArray(value.inputs, 1, maximumInputs),
+  "Native notice receipt has an invalid schema or qualification status");
   const rows = /** @type {{component: string, path: string, sha256: string, bytes: number}[]} */ (value.inputs);
   for (const row of rows) {
     if (!hasExactBuildFields(row, [ "bytes", "component", "path", "sha256" ]) ||
-        !Number.isSafeInteger(row.bytes) || row.bytes < 1 || row.bytes > maximumBytes) { throw new Error("Native notice receipt has an invalid input row"); }
+        !boundedInteger(row.bytes, 1, maximumBytes)) {
+      throw new Error("Native notice receipt has an invalid input row");
+    }
   }
   const inputs = noticeInputs(rows.map(({ component, path: inputPath, sha256 }) => ({ component, path: inputPath, sha256 })));
   if (inputs.some((input, index) => input.bytes !== rows[index]?.bytes)) { throw new Error("Native notice receipt input size differs"); }
-  const fingerprint = createHash("sha256").update(JSON.stringify({ version: 1,
-    inputs: inputs.map(({ component, sha256, bytes }) => ({ component, sha256, bytes })) })).digest("hex");
+  const fingerprint = noticeFingerprint(inputs);
   if (fingerprint !== value.fingerprint) { throw new Error("Native notice receipt fingerprint differs"); }
   const notice = /** @type {{path: string, sha256: string, bytes: number} | null} */ (value.notice);
   const expectedNoticePath = path.join(path.dirname(receiptPath), noticeName);
   if (!notice || !hasExactBuildFields(notice, [ "bytes", "path", "sha256" ]) ||
-      notice.path !== expectedNoticePath || !/^[a-f0-9]{64}$/.test(notice.sha256) || !Number.isSafeInteger(notice.bytes) ||
-      notice.bytes < 1 || notice.bytes > maximumBytes) { throw new Error("Native notice receipt has an invalid notice binding"); }
-  const body = noticeBody(inputs), noticeFile = readRegularText(notice.path, maximumBytes, "Assembled native notice");
-  if (notice.bytes !== body.length || notice.sha256 !== createHash("sha256").update(body).digest("hex") ||
-      noticeFile.body.length !== notice.bytes || noticeFile.sha256 !== notice.sha256 || !noticeFile.body.equals(body)) {
-    throw new Error("Assembled native notice bytes differ from its receipt inputs");
+      notice.path !== expectedNoticePath || !/^[a-f0-9]{64}$/.test(notice.sha256) ||
+      !boundedInteger(notice.bytes, 1, maximumBytes)) {
+    throw new Error("Native notice receipt has an invalid notice binding");
   }
+  const body = noticeBody(inputs), noticeFile = readRegularText(notice.path, maximumBytes, "Assembled native notice");
+  checkBuild(notice.bytes === body.length && notice.sha256 === sha256Text(body) &&
+    noticeFile.body.length === notice.bytes && noticeFile.sha256 === notice.sha256 && noticeFile.body.equals(body),
+  "Assembled native notice bytes differ from its receipt inputs");
   verifyNoticeInputs(inputs, "Native notice input", "during admission");
   const receiptAfter = readRegularText(receiptPath, 1 << 20, "Native notice receipt"), noticeAfter = readRegularText(notice.path, maximumBytes, "Assembled native notice");
   if (!sameFile(receiptFile.stat, receiptAfter.stat) || receiptAfter.sha256 !== expectedSha256 || !receiptAfter.body.equals(receiptFile.body) ||
@@ -404,8 +373,7 @@ function readNativeNoticeReceipt(receiptPath, expectedSha256) {
   return { receiptPath, receiptSha256: expectedSha256, fingerprint,
     notice: { path: notice.path, sha256: notice.sha256, bytes: notice.bytes },
     inputs: rows.map(({ component, path: inputPath, sha256, bytes }) => ({ component, path: inputPath, sha256,
-      bytes })),
-    buildOnly: true, publicationQualified: false };
+      bytes })), buildOnly: true, publicationQualified: false };
 }
 
 module.exports = { assembleNativeNotices, projectNativeArchiveNotices, readNativeNoticeReceipt };

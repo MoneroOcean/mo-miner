@@ -4,23 +4,20 @@
 // compilation, archiving and MASM; no compiler wrapper or generated algorithm is needed.
 const fs = require("node:fs"), path = require("node:path");
 const { validateWindowsLlvmSdkConfig, validateWindowsControllerConfig, vfsFiles } = require("./build-native-windows-controller");
-const { hasExactBuildFields, buildFileInputs, fileHash, readBuildJson } = require("./build-source-inputs");
+const { checkBuild, hasExactBuildFields, buildFileInputs, fileHash, readBuildJson, hasControlChar, boundedArray,
+  isRecord } = require("./build-source-inputs");
 const repo = path.resolve(__dirname, "..");
 
-/** @param {string} p */
-const literal = p => path.isAbsolute(p) && p.length <= 4096 && !/[;"$\\]/.test(p) &&
-  !Array.from(p).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) && !p.includes("]==]");
+/** @param {string} p */ const literal = p => path.isAbsolute(p) && p.length <= 4096 && !/[;"$\\]/.test(p) &&
+  !hasControlChar(p) && !p.includes("]==]");
 
-/** @param {string} value */
-const cmake = value => "[==[" + value + "]==]";
+/** @param {string} value */ const cmake = value => "[==[" + value + "]==]";
 
 /** The LLVM descriptor producer emits exactly this reduced shape; all other inputs retain the
  * strict full-controller validation used by existing callers. @param {unknown} value */
 function validateWindowsJitDescriptor(value) {
-  if (value && typeof value === "object" && !Array.isArray(value) &&
-      hasExactBuildFields(value, [ "tools", "version", "windowsSdk" ])) {
-    return validateWindowsLlvmSdkConfig(value);
-  }
+  if (isRecord(value) &&
+      hasExactBuildFields(value, [ "tools", "version", "windowsSdk" ])) { return validateWindowsLlvmSdkConfig(value); }
   return validateWindowsControllerConfig(value);
 }
 
@@ -45,25 +42,21 @@ endfunction()
 cmake_language(DEFER CALL _mom_windows_jit_heatutils_host_option)
 `;
 
-/** CMake 3.28 loads this after Windows-IntelLLVM's driver rules and before ABI probes.
- * Keep real compiler-ID/ABI probes, but send target links and archives to the selected
- * MSVC-ABI tools instead of asking icx-cl to forward LLD-only flags. Explicit source
- * operands are opt-in for JIT consumers whose POSIX source paths need disambiguation.
+/** CMake 3.28 loads this after Windows-IntelLLVM's driver rules and before ABI probes. Keep real compiler-ID/ABI
+ * probes, but send target links and archives to the selected MSVC-ABI tools instead of asking icx-cl to forward
+ * LLD-only flags. Explicit source operands are opt-in for JIT consumers whose POSIX source paths need disambiguation.
  * @param {string} linkerFlags @param {string[]} runtimeLibraries @param {boolean} [explicitSourceOperands] */
 function windowsIntelRuleOverride(linkerFlags, runtimeLibraries, explicitSourceOperands = false) {
   if (typeof explicitSourceOperands !== "boolean") { throw new Error("Intel Windows source operands must be selected explicitly"); }
-  const hasControl = typeof linkerFlags === "string" && Array.from(linkerFlags).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
-  if (typeof linkerFlags !== "string" || linkerFlags.length > 65536 || /[;$`\\]/.test(linkerFlags) || hasControl ||
-      linkerFlags.includes("]==]")) {
-    throw new Error("Intel Windows linker rules need literal flags and bounded library names");
-  }
-  if (!Array.isArray(runtimeLibraries) || runtimeLibraries.length > 512 ||
-      !runtimeLibraries.every(file => typeof file === "string" && literal(file))) {
-    throw new Error("Intel Windows linker rules need literal flags and bounded library names");
-  }
-  if (runtimeLibraries.some(file => !/^[A-Za-z0-9_.-]+\.lib$/i.test(path.basename(file)))) {
-    throw new Error("Intel Windows linker rules need literal flags and bounded library names");
-  }
+  const hasControl = typeof linkerFlags === "string" && hasControlChar(linkerFlags);
+  checkBuild(typeof linkerFlags === "string" && linkerFlags.length <= 65536 && !/[;$`\\]/.test(linkerFlags) &&
+    !hasControl && !linkerFlags.includes("]==]"),
+  "Intel Windows linker rules need literal flags and bounded library names");
+  checkBuild(boundedArray(runtimeLibraries, 0, 512) &&
+    runtimeLibraries.every(file => typeof file === "string" && literal(file)),
+  "Intel Windows linker rules need literal flags and bounded library names");
+  checkBuild(!runtimeLibraries.some(file => !/^[A-Za-z0-9_.-]+\.lib$/i.test(path.basename(file))),
+    "Intel Windows linker rules need literal flags and bounded library names");
   // Linux is case-sensitive. Bind exact CRT/OS archives in the link rule itself: CMake
   // deliberately clears standard libraries during ABI detection, but it still needs the CRT.
   const libraries = runtimeLibraries.map(file => '"' + file + '"').join(" ");
@@ -73,8 +66,7 @@ function windowsIntelRuleOverride(linkerFlags, runtimeLibraries, explicitSourceO
   return [
     // The runtime SDK shares this hook with the compiler SDK. Leave Clang's platform
     // rules unchanged; do not infer the compiler's identity from its filename.
-    'if(NOT CMAKE_C_COMPILER_ID STREQUAL "IntelLLVM" AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")',
-    "  return()",
+    'if(NOT CMAKE_C_COMPILER_ID STREQUAL "IntelLLVM" AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")', "  return()",
     "endif()",
     ...(explicitSourceOperands ? [
       // Some JIT builds use POSIX /w... source paths, which icx-cl can parse as warning switches.
@@ -82,8 +74,7 @@ function windowsIntelRuleOverride(linkerFlags, runtimeLibraries, explicitSourceO
         `if(CMAKE_${language}_COMPILER_ID STREQUAL "IntelLLVM" AND DEFINED CMAKE_${language}_COMPILE_OBJECT)`,
         `  if(NOT CMAKE_${language}_COMPILE_OBJECT MATCHES "/T${kind}<SOURCE>")`,
         `    string(REPLACE "<SOURCE>" "/T${kind}<SOURCE>" CMAKE_${language}_COMPILE_OBJECT "\${CMAKE_${language}_COMPILE_OBJECT}")`,
-        "  endif()",
-        "endif()",
+        "  endif()", "endif()",
       ]),
     ] : []),
     // Windows-IntelLLVM wraps MSVC linker flags in /Qoption,link,. These rules invoke
@@ -109,9 +100,8 @@ function windowsIntelRuleOverride(linkerFlags, runtimeLibraries, explicitSourceO
   ].join("\n");
 }
 
-/** Reuse the application's OS SDK descriptor, not a second SDK/header policy. Clang's own
- * resource headers must precede MSVC's intrinsics declarations; GNU device-JIT resources
- * are supplied separately to the original compiler graph.
+/** Reuse the application's OS SDK descriptor, not a second SDK/header policy. Clang's own resource headers must precede
+ * MSVC's intrinsics declarations; GNU device-JIT resources are supplied separately to the original compiler graph.
  * @param {unknown} descriptor @param {string} sdk @param {string} nativeTools @param {string} output
  * @param {unknown} [hostCompilers] */
 function windowsJitToolchainPlan(descriptor, sdk, nativeTools, output, hostCompilers) {

@@ -5,7 +5,9 @@
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process"), { isDeepStrictEqual } = require("node:util");
 const { validateWindowsControllerConfig, windowsToolEnvironment, vfsFiles, parseImports } = require("./build-native-windows-controller");
 const { verifyPreparedSdkSources, sdkSourceFiles, sdkSourceEnvironment } = require("./prepare-native-sdk-sources");
-const { containsBuildPath, fileHash, sourceInputs, verifySourceInputs, readBuildJson, readBuildJsonSnapshot, nativeBuildJobs } = require("./build-source-inputs");
+const { containsBuildPath, fileHash, sourceInputs, verifySourceInputs, readBuildJson, readBuildJsonSnapshot,
+  nativeBuildJobs, validJobs, isSha256, hasControlChar, spawnLoggedPhase, verifyHashes,
+  boundedArray } = require("./build-source-inputs");
 const { pins } = require("./native-dpcpp-pins"), { isStaticArchive } = require("./native-audit");
 const { dpcppEntries } = require("./native-compiler-isolation");
 const { windowsIntelRuleOverride } = require("./prepare-native-jit-toolchain");
@@ -13,28 +15,29 @@ const repo = path.resolve(__dirname, "..");
 
 /** Literal cross-toolchain paths must not become CMake lists, interpolation or extra flags.
  * @param {unknown} value @returns {value is string} */
-const literal = value => typeof value === "string" && path.isAbsolute(value) && !/[;"$\\]/.test(value) && !Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
+const literal = value => typeof value === "string" && path.isAbsolute(value) && !/[;"$\\]/.test(value) &&
+  !hasControlChar(value);
 
 /** @param {string} value */
 const cmake = value => { if (value.includes("]==]")) { throw new Error("Invalid CMake literal"); } return "[==[" + value + "]==]"; };
 
-/** Admit the complete existing COFF compiler-isolation result, not a caller-curated subset.
- * This proves the private ABI and unchanged compiled inputs, not original SDK production.
- * Every archive stays explicit so the application cannot accidentally omit a compiler leaf.
- * @param {string | undefined} receiptFile */
+/** Admit the complete existing COFF compiler-isolation result, not a caller-curated subset. This proves the private ABI
+ * and unchanged compiled inputs, not original SDK production. Every archive stays explicit so the application cannot
+ * accidentally omit a compiler leaf. @param {string | undefined} receiptFile */
 function windowsSourceJitInputs(receiptFile) {
   if (receiptFile === undefined) { return null; }
   if (!literal(receiptFile)) { throw new Error("Select an absolute isolated Windows source-JIT receipt"); }
   const { value: selected, sha256: receiptHash } = readBuildJsonSnapshot(receiptFile), files = /** @type {Record<string, string>} */ ({ [receiptFile]: receiptHash });
   if (fileHash(receiptFile) !== receiptHash) { throw new Error("Windows source-JIT receipt changed during admission"); }
   if (selected?.version !== 1 || selected.prefix !== "mom_dpcpp23_" || selected.buildOnly !== true || selected.executed !== false || selected.publicationQualified !== false ||
-      !isDeepStrictEqual(selected.entryPoints, dpcppEntries) || !Array.isArray(selected.transformed) || selected.transformed.length < 50 || selected.transformed.length > 512 ||
+      !isDeepStrictEqual(selected.entryPoints, dpcppEntries) || !boundedArray(selected.transformed, 50, 512) ||
       [ "memberOrderPreserved", "nonDirectivePayloadsPreserved", "mappedDirectivesPreserved", "symbolOrderPreserved", "auxiliaryRecordsPreserved", "relocationsPreserved" ].some(key => selected.checks?.[key] !== true)) {
     throw new Error("Incomplete isolated Windows source-JIT compiler closure");
   }
-  /** @param {unknown} file @param {unknown} hash */
-  const admit = (file, hash) => {
-    if (!literal(file) || typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash) || fileHash(file) !== hash) { throw new Error("Windows source-JIT input changed: " + file); }
+  /** @param {unknown} file @param {unknown} hash */ const admit = (file, hash) => {
+    if (!literal(file) || !isSha256(hash) || fileHash(file) !== hash) {
+      throw new Error("Windows source-JIT input changed: " + file);
+    }
     files[file] = hash;
   };
   const sources = [ "scripts/native-coff-archive.js", "scripts/native-compiler-isolation.js", "scripts/build-source-inputs.js" ].map(name => path.join(repo, name));
@@ -60,8 +63,9 @@ function windowsStaticSdkPlan(roots, descriptor, sdk, cuda, output, jobs, jitArc
   const config = validateWindowsControllerConfig(descriptor), { tools, windowsSdk } = config;
   if (![ sdk, cuda, output, ...Object.values(roots), tools.clangCl, tools.lldLink, tools.clangResourceInclude,
     windowsSdk.overlay, windowsSdk.sourceRoot, ...windowsSdk.includeRoots,
-    ...windowsSdk.libraryRoots ].every(literal) ||
-      !Number.isInteger(jobs) || jobs < 1 || jobs > 16 || typeof intelHost !== "boolean") { throw new Error("Windows SDK build needs literal absolute roots and jobs in 1..16"); }
+    ...windowsSdk.libraryRoots ].every(literal) || !validJobs(jobs) || typeof intelHost !== "boolean") {
+    throw new Error("Windows SDK build needs literal absolute roots and jobs in 1..16");
+  }
   if (jitArchive !== undefined && (!literal(jitArchive) || !/\.lib$/.test(jitArchive))) { throw new Error("Windows source JIT needs an explicit isolated COFF archive"); }
   // Intel's compiler need not share a directory with the explicitly selected LLVM utilities.
   const bin = path.dirname(tools.llvmReadobj), build = path.join(output, "build"), aliases = path.join(output, "sdk-aliases");
@@ -93,10 +97,9 @@ function windowsStaticSdkPlan(roots, descriptor, sdk, cuda, output, jobs, jitArc
     compile: [ "--build", build, "--parallel", String(jobs), "--target", ...targets, "--", "-k", "0" ]};
 }
 
-/** Build raw original archives with source/SDK/recipe checks on both sides. COFF factory
- * namespace isolation and the LLVM/COMGR JIT closure remain separate recorded inputs.
- * No compiler installation, VM startup, GPU discovery or execution is performed.
- * @param {string} sourcesFile @param {string} descriptorFile @param {string} sdk
+/** Build raw original archives with source/SDK/recipe checks on both sides. COFF factory namespace isolation and the
+ * LLVM/COMGR JIT closure remain separate recorded inputs. No compiler installation, VM startup, GPU discovery or
+ * execution is performed. @param {string} sourcesFile @param {string} descriptorFile @param {string} sdk
  * @param {string} cuda @param {string} output @param {NodeJS.ProcessEnv} [environment] */
 function buildWindowsStaticSdk(sourcesFile, descriptorFile, sdk, cuda, output, environment = process.env) {
   if (process.platform !== "linux" || environment["MOM_AOT_BUILD_ONLY"] !== "1") { throw new Error("Windows SDK cross-build requires Linux and MOM_AOT_BUILD_ONLY=1"); }
@@ -132,11 +135,10 @@ function buildWindowsStaticSdk(sourcesFile, descriptorFile, sdk, cuda, output, e
    * never issues a compiled receipt or triggers an automatic execution/retry.
    * @param {string} command @param {string[]} args @param {string} name */
   function run(command, args, name) {
-    const fd = fs.openSync(path.join(output, name + ".log"), "wx");
-    try {
-      const result = spawnSync(command, args, { cwd: repo, env, stdio: [ "ignore", fd, fd ], timeout: 1800000 });
-      if (result.error || result.signal || result.status !== 0) { throw new Error("Windows SDK stage failed; inspect " + name + ".log", { cause: result.error }); }
-    } finally { fs.closeSync(fd); }
+    const result = spawnLoggedPhase(path.join(output, name + ".log"), command, args, repo, env, 1800000);
+    if (result.error || result.signal || result.status !== 0) {
+      throw new Error("Windows SDK stage failed; inspect " + name + ".log", { cause: result.error });
+    }
   }
   // Match the Windows OS SDK's case-insensitive import-library names on a Linux host.
   const imports = [ "kernel32", "user32", "gdi32", "winspool", "shell32", "ole32", "oleaut32", "uuid", "comdlg32", "advapi32", "dbghelp", "cfgmgr32", "runtimeobject" ].map(name => name + ".lib");
@@ -158,7 +160,7 @@ function buildWindowsStaticSdk(sourcesFile, descriptorFile, sdk, cuda, output, e
   run("cmake", plan.configure, "configure"); run("cmake", plan.compile, "build");
   verifyPreparedSdkSources(sourcesFile, "windows");
   verifySourceInputs(recipe, sourceInputs(repo, [], recipeLeaves), "Windows SDK build recipe");
-  for (const [ file, hash ] of Object.entries(fingerprints)) { if (fileHash(file) !== hash) { throw new Error("Windows SDK input changed: " + file); } }
+  verifyHashes(fingerprints, "Windows SDK input changed: ");
   for (const header of headers) { if (!isDeepStrictEqual(header.files, sdkSourceFiles(header.root))) { throw new Error("Windows SDK headers changed: " + header.root); } }
   const artifacts = plan.artifacts.map(name => { const file = path.join(plan.build, name); if (!isStaticArchive(file)) { throw new Error("Windows SDK output is not an archive: " + name); } return { path: file, sha256: fileHash(file), bytes: fs.statSync(file).size }; });
   const binding = path.join(plan.build, "native-opencl-binding-static.exe"), inspection = spawnSync(config.tools.llvmReadobj, [ "--coff-imports", binding ], { env, encoding: "utf8", timeout: 30000, maxBuffer: 1 << 20 });

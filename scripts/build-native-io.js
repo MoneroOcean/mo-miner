@@ -2,13 +2,12 @@
 
 // Original libuv/zlib sources serve both native release platforms. No Node runtime,
 // shared application library, package-manager state or miner execution is involved.
-const fs = require("node:fs"), path = require("node:path");
-const { isDeepStrictEqual } = require("node:util");
-const { runLoggedCommand, hasExactBuildFields, fileHash, sourceInputs, verifySourceInputs, readBuildJsonSnapshot,
-  hasControlChar, isRecord, writeJsonExclusive, safeAbsolutePath, validateNamedTools } = require("./build-source-inputs");
-const { nativeSdkEnvironment } = require("./build-environment");
-const { isStaticArchive } = require("./native-audit");
-const { requireLinuxSysroot, linuxSysrootRecord, verifyLinuxSysrootRecord } = require("./native-linux-sysroot");
+const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
+const { checkBuild, runLoggedCommand, hasExactBuildFields, fileHash, sourceInputs, verifySourceInputs,
+  readBuildJsonSnapshot, hasControlChar, isRecord, writeJsonExclusive, safeAbsolutePath, validateNamedTools,
+  cmakeTargets, validJobs, hashesMatch } = require("./build-source-inputs");
+const { nativeSdkEnvironment } = require("./build-environment"), { isStaticArchive } = require("./native-audit"),
+  { requireLinuxSysroot, linuxSysrootRecord, verifyLinuxSysrootRecord } = require("./native-linux-sysroot");
 const repo = path.resolve(__dirname, "..");
 /** Repository files whose hashes identify the I/O producer; Windows handoff admission compares against this list. */
 const ioRecipeFiles = [ "scripts/build-native-io.js", "scripts/build-environment.js", "scripts/build-source-inputs.js",
@@ -28,10 +27,8 @@ const literal = value => safeAbsolutePath(value, /[;"$]/);
  * @param {string} output @param {IoTools} tools @param {number} jobs @param {NodeJS.Platform} [platform] @param {string} [toolchain] */
 function nativeIoPlan(output, tools, jobs, platform = process.platform, toolchain) {
   const errorMessage = "Native I/O SDK needs Linux/Windows, absolute tools/output and jobs in 1..16";
-  if (![ "linux", "win32" ].includes(platform) || !literal(output) || !Number.isInteger(jobs) || jobs < 1 || jobs > 16 ||
-      (toolchain !== undefined && (platform !== "linux" || !literal(toolchain)))) {
-    throw new Error(errorMessage);
-  }
+  if (![ "linux", "win32" ].includes(platform) || !literal(output) || !validJobs(jobs) ||
+      (toolchain !== undefined && (platform !== "linux" || !literal(toolchain)))) { throw new Error(errorMessage); }
   validateNamedTools(tools, [ "cc", "cmake", "ninja" ], errorMessage, literal);
   const windows = platform === "win32", cmakePath = (/** @type {string} */ p) => p.replaceAll("\\", "/");
   return Object.entries(ioPins).map(([ name, pin ]) => {
@@ -48,13 +45,12 @@ function nativeIoPlan(output, tools, jobs, platform = process.platform, toolchai
       ...(windows ? [ "-DCMAKE_MSVC_RUNTIME_LIBRARY:STRING=MultiThreaded" ] : []),
       ...(toolchain ? [ "-DCMAKE_TOOLCHAIN_FILE:FILEPATH=" + toolchain ] : []),
       ...(name === "libuv" ? [ "-DLIBUV_BUILD_SHARED:BOOL=OFF", "-DLIBUV_BUILD_TESTS:BOOL=OFF", "-DLIBUV_BUILD_BENCH:BOOL=OFF" ] : [ "-DZLIB_BUILD_EXAMPLES:BOOL=OFF" ]) ],
-    compile: [ tools.cmake, "--build", build, "--parallel", String(jobs), "--target", target ]};
+    compile: cmakeTargets(tools.cmake, build, jobs, target) };
   });
 }
 
-/** Accept only this pinned cohort's relative members before extracting into a new private
- * output. A matching hash is required too; this is not a general untrusted archive loader.
- * @param {string} listing @param {string} directory */
+/** Accept only this pinned cohort's relative members before extracting into a new private output. A matching hash is
+ * required too; this is not a general untrusted archive loader. @param {string} listing @param {string} directory */
 function validateIoArchive(listing, directory) {
   const rows = listing.trimEnd().split(/\r?\n/);
   if (!rows.length || rows.length > 10000 || rows.some(row => row !== directory && !row.startsWith(directory + "/") ||
@@ -100,14 +96,11 @@ function ioFiles(root) {
   return files;
 }
 
-/** Produce reproducible static I/O inputs from already-downloaded checksum-pinned original
- * archives. Compiler logs/receipts stay outside the final installed application closure.
- * @param {{libuv: string, zlib: string}} archives @param {string} output @param {IoTools} tools
- * @param {number} jobs @param {NodeJS.ProcessEnv} [environment] */
+/** Produce reproducible static I/O inputs from already-downloaded checksum-pinned original archives. Compiler
+ * logs/receipts stay outside the final installed application closure. @param {{libuv: string, zlib: string}} archives
+ * @param {string} output @param {IoTools} tools @param {number} jobs @param {NodeJS.ProcessEnv} [environment] */
 function buildNativeIo(archives, output, tools, jobs, environment = process.env) {
-  if (environment["MOM_AOT_BUILD_ONLY"] !== "1") {
-    throw new Error("I/O SDK production requires MOM_AOT_BUILD_ONLY=1");
-  }
+  checkBuild(environment["MOM_AOT_BUILD_ONLY"] === "1", "I/O SDK production requires MOM_AOT_BUILD_ONLY=1");
   const env = nativeSdkEnvironment(environment), sysroot = process.platform === "linux" ? requireLinuxSysroot(env) : null,
     plan = nativeIoPlan(output, tools, jobs, process.platform, sysroot?.toolchain);
   if (fs.lstatSync(output, { throwIfNoEntry: false })) { throw new Error("I/O SDK output must be new"); }
@@ -139,7 +132,7 @@ function buildNativeIo(archives, output, tools, jobs, environment = process.env)
       }
     }
   }
-  for (const [ file, hash ] of Object.entries({ ...inputs, ...fingerprints })) { if (fileHash(file) !== hash) { throw new Error("Native I/O SDK inputs changed during build"); } }
+  checkBuild(hashesMatch({ ...inputs, ...fingerprints }), "Native I/O SDK inputs changed during build");
   verifySourceInputs(recipe, sourceInputs(repo, [], Object.keys(recipe.graph)), "Native I/O SDK producer");
   const artifacts = ioFiles(output);
   const result = { version: 1, target: process.platform, pins: ioPins, inputs, fingerprints, recipe, artifacts,

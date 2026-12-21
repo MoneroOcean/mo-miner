@@ -3,26 +3,23 @@
 // Shared Linux AOT controller producer, invoked explicitly by the native source builder.
 // Engineering Mode never invokes it or pays the AOT/relink cost.
 // Use a pinned, separately built Static Hermes; do not download or mutate toolchains here.
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
-const { fork, spawn, spawnSync } = require("node:child_process");
-const { once } = require("node:events");
-const tls = require("node:tls");
-const { createHash } = require("node:crypto");
-const { isDeepStrictEqual } = require("node:util");
+const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
+const { fork, spawn, spawnSync } = require("node:child_process"), { once } = require("node:events"),
+  tls = require("node:tls");
+const { createHash } = require("node:crypto"), { isDeepStrictEqual } = require("node:util");
 const { controllerBundleOptions, controllerAotCommand, verifyBundle,
   nativeApplicationRoot } = require("./native-bundle");
-const { fileHash, sourceInputs, nativeSourceInputs, verifySourceInputs, readBuildJson, compilerIncludePaths, containsBuildPath } = require("./build-source-inputs");
+const { checkBuild, fileHash, sourceInputs, nativeSourceInputs, verifySourceInputs, readBuildJson,
+  compilerIncludePaths, containsBuildPath, boundedInteger, hashesMatch, isSha256, hasControlChar,
+  isRecord } = require("./build-source-inputs");
 const nativeResources = require("./native-resources");
 const { admittedJitCacheTag, nativeJitCacheHeader } = require("./native-jit-cache-tag");
 const { assertUniqueHcfIds } = require("./native-hcf");
 const { nativeDependencies, auditNativeGlibc, auditNativeVersionNeeds, auditNativeSymbolFile } = require("./native-audit");
 const { linuxGlibcBaseline } = require("./native-linux-sysroot");
 const { gpuTable, gpuForwards } = require("./native-gpu-table");
-const { comgrSdkInputs } = require("./native-comgr-inputs");
-const { nativeIoInputs } = require("./build-native-io");
-const { compileNativeObjects } = require("./native-object-cache");
+const { comgrSdkInputs } = require("./native-comgr-inputs"), { nativeIoInputs } = require("./build-native-io"),
+  { compileNativeObjects } = require("./native-object-cache");
 
 const revision = "26fbb82fad39d9d06901adb1d6d630dacc84c877";
 /** @type {null | {repo: string, output: string, namespace: string,
@@ -45,8 +42,7 @@ function linuxObjectIncludeRoots(args, source, output) {
 }
 
 /** Output-local headers are explicit inputs; the source itself is staged by the cache helper. */
-/** @param {string} name @param {string} output */
-function controllerGeneratedInputs(name, output) {
+function controllerGeneratedInputs(/** @type {string} */ name, /** @type {string} */ output) {
   const files = [];
   if (name === "services") { files.push(path.join(output, "app-resources.inc")); }
   if (name === "tls") { files.push(path.join(output, "tls-roots.inc")); }
@@ -56,9 +52,8 @@ function controllerGeneratedInputs(name, output) {
   return files.filter(file => fs.existsSync(file));
 }
 
-/** Only Linux stages the NVML header under the output root.
- * @param {string} source @param {string} output */
-function linuxGeneratedCompileInputs(source, output) {
+/** Only Linux stages the NVML header under the output root. */
+function linuxGeneratedCompileInputs(/** @type {string} */ source, /** @type {string} */ output) {
   const name = path.basename(source);
   if (name === "nvidia-metadata.cpp") { return [ path.join(output, "nvml", "nvml.h") ].filter(file => fs.existsSync(file)); }
   return name.endsWith(".cpp") ? controllerGeneratedInputs(name.slice(0, -4), output) : [];
@@ -119,9 +114,8 @@ function flushLinuxObjectBatch(batch = activeObjectBatch, compile = compileNativ
   return summary;
 }
 
-/** Optional metadata uses the same reviewed NVML header as the static CUDA adapter. Freeze
- * verified bytes before compilation; production packages no SDK, only uses the system driver.
- * @param {unknown} file */
+/** Optional metadata uses the same reviewed NVML header as the static CUDA adapter. Freeze verified bytes before
+ * compilation; production packages no SDK, only uses the system driver. @param {unknown} file */
 function nvmlMetadataInput(file) {
   if (file === undefined) { return null; }
   if (typeof file !== "string" || !path.isAbsolute(file) || Array.from(file).some((char) => char.charCodeAt(0) < 32)) { throw new Error("Select an absolute NVML metadata header"); }
@@ -149,8 +143,7 @@ function run(command, args, output, expectedStatus = 0, extraEnv = {}, cwd = pro
   }
   const result = spawn(command, args, { cwd, encoding: "utf8", timeout: 120000, maxBuffer: 8 << 20,
     env: { ...process.env, MOM_AOT_PROCESS_EXIT: undefined, MOM_AOT_RUN_CONTROLLER: undefined,
-      MOM_AOT_CHILD_TASK: undefined, MOM_AOT_BULK: undefined, MOM_AOT_REJECTION: undefined,
-      MOM_AOT_PROGPOW: undefined,
+      MOM_AOT_CHILD_TASK: undefined, MOM_AOT_BULK: undefined, MOM_AOT_REJECTION: undefined, MOM_AOT_PROGPOW: undefined,
       MOM_AOT_FILE_FAULT: undefined, MOM_AOT_FILE_FAULT_PATH: undefined, ...extraEnv,
       MOM_TEST_NO_POOL_NETWORK: "1", NODE_TLS_REJECT_UNAUTHORIZED: "1" }});
   fs.writeFileSync(output, (result.stdout || "") + (result.stderr || ""));
@@ -202,15 +195,13 @@ const wslRocdxgExports = "-Wl,--export-dynamic-symbol=hsa_*";
  * @param {string} source @param {{defaultCompiler?: unknown, flags: string[], links: string[]}} inputs */
 function nativeApplicationGpu(source, inputs) {
   const factories = [ ...source.matchAll(/^extern "C" const mom::runtime::GpuTable\* (mom_native_gpu_[a-z0-9_]+)\(\);$/gm) ].map((match) => match[1] || "");
-  if (!factories.length || factories.length > 64 || new Set(factories).size !== factories.length ||
-      factories.length !== (source.match(/extern "C" const mom::runtime::GpuTable/g) || []).length) {
-    throw new Error("Unrecognized maintained native GPU factory declarations");
-  }
+  checkBuild(factories.length && factories.length <= 64 && new Set(factories).size === factories.length &&
+    factories.length === (source.match(/extern "C" const mom::runtime::GpuTable/g) || []).length,
+  "Unrecognized maintained native GPU factory declarations");
   const keys = factories.map((name) => name.replace("mom_native_gpu_", "").replaceAll("_", "-"));
-  if (typeof inputs.defaultCompiler !== "string" || !keys.includes(inputs.defaultCompiler) ||
-      [ ...inputs.flags, ...inputs.links ].some((flag) => flag.includes("--wrap=main"))) {
-    throw new Error("Native application needs an explicit linked default compiler and no main wrapper");
-  }
+  checkBuild(typeof inputs.defaultCompiler === "string" && keys.includes(inputs.defaultCompiler) &&
+    ![ ...inputs.flags, ...inputs.links ].some((flag) => flag.includes("--wrap=main")),
+  "Native application needs an explicit linked default compiler and no main wrapper");
   return { factories, definitions: [ "-DMOM_NATIVE_GPU_DEFAULT=" + JSON.stringify(inputs.defaultCompiler),
     ...factories.map((name) => "-DMOM_NATIVE_GPU_" + name.replace("mom_native_gpu_", "").toUpperCase()) ],
   // Driver-only loading is application policy, never an optional SDK manifest setting.
@@ -228,8 +219,7 @@ function nativeGpuLinkArgs(inputs) {
   const links = [ ...inputs.libraries, ...inputs.links ].flatMap(flag => path.basename(flag) === "libze_loader.a" ?
     [ "-Wl,--push-state,--whole-archive", flag, "-Wl,--pop-state" ] : [ flag ]);
   return [ ...inputs.flags.filter((flag) => flag.startsWith("--ld-path=") || flag.startsWith("-Wl,")),
-    "-Wl,--start-group", ...links,
-    ...(inputs.sdkObjects || []).map((item) => item.object),
+    "-Wl,--start-group", ...links, ...(inputs.sdkObjects || []).map((item) => item.object),
     ...inputs.objects.map((item) => item.object), "-Wl,--end-group" ];
 }
 
@@ -245,25 +235,22 @@ function nativeApplicationLinkPlan(output, args, application) {
 /** Both CUDA graphs must bind the exact image files selected for the shared application table.
  * @param {unknown} receipt @param {Record<string, string>} inputs @param {string} profile */
 function verifyCudaImageReceiptInputs(receipt, inputs, profile) {
-  if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) {
-    throw new Error(`Native ${profile} GPU receipt does not bind the admitted CUDA image bundle`);
-  }
+  checkBuild(isRecord(receipt),
+    `Native ${profile} GPU receipt does not bind the admitted CUDA image bundle`);
   const record = /** @type {{sdkInputs?: Record<string, unknown>, cudaImages?: unknown}} */ (receipt), files = record.sdkInputs;
   const include = Object.keys(inputs).find(file => file.endsWith(".inc"));
-  if (!include || Object.keys(inputs).length !== 2 || !Object.hasOwn(inputs, include + ".json") || record.cudaImages !== include ||
-      !files || typeof files !== "object" || Array.isArray(files) ||
-      Object.entries(inputs).some(([ file, sha256 ]) => files[file] !== sha256)) {
-    throw new Error(`Native ${profile} GPU receipt does not bind the admitted CUDA image bundle`);
-  }
+  checkBuild(include && Object.keys(inputs).length === 2 && Object.hasOwn(inputs, include + ".json") &&
+    record.cudaImages === include && isRecord(files) &&
+    !Object.entries(inputs).some(([ file, sha256 ]) => files[file] !== sha256),
+  `Native ${profile} GPU receipt does not bind the admitted CUDA image bundle`);
 }
 
-/** Resolve a source-admitted bundle from the final SDK's exact two-file hash claim. The
- * reader is injectable only for unit fixtures; production always uses the maintained reader.
- * @param {string} repo @param {unknown} value
+/** Resolve a source-admitted bundle from the final SDK's exact two-file hash claim. The reader is injectable only for
+ * unit fixtures; production always uses the maintained reader. @param {string} repo @param {unknown} value
  * @param {(file: string, repo: string) => {files: Record<string, string>}} [read] */
 function nativeApplicationCudaImages(repo, value, read = require("./native-cuda-images").cudaImageInputs) {
   if (value === undefined) { return null; }
-  if (!value || typeof value !== "object" || Array.isArray(value)) { throw new Error("Native application requires an exact CUDA image hash map"); }
+  if (!isRecord(value)) { throw new Error("Native application requires an exact CUDA image hash map"); }
   const files = /** @type {Record<string, unknown>} */ (value), names = Object.keys(files);
   const include = names.find(file => path.isAbsolute(file) && file.endsWith(".inc"));
   if (!include || names.length !== 2 || !Object.hasOwn(files, include + ".json") ||
@@ -271,9 +258,8 @@ function nativeApplicationCudaImages(repo, value, read = require("./native-cuda-
     throw new Error("Native application requires the CUDA include and adjacent sidecar hashes");
   }
   const admitted = read(include, repo);
-  if (!isDeepStrictEqual(files, admitted.files) || Object.entries(admitted.files).some(([ file, hash ]) => fileHash(file) !== hash)) {
-    throw new Error("Native application CUDA image files differ from source admission");
-  }
+  checkBuild(isDeepStrictEqual(files, admitted.files) && hashesMatch(admitted.files),
+    "Native application CUDA image files differ from source admission");
   return { include, files: admitted.files };
 }
 
@@ -281,13 +267,10 @@ function nativeApplicationCudaImages(repo, value, read = require("./native-cuda-
  * @param {string[]} links @returns {{files:string[], linkPlan:string[]}} */
 function nativeApplicationLinkCacheInputs(links) {
   if (!Array.isArray(links) || links.length > 32768 || links.some(token => typeof token !== "string" || !token.length || token.length > 4096 ||
-      Array.from(token).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127))) {
-    throw new Error("Invalid native JIT link closure");
-  }
+      hasControlChar(token))) { throw new Error("Invalid native JIT link closure"); }
   const files = [], linkPlan = [];
   let searchIndex = 0;
-  /** @param {string | undefined} directory */
-  const admitSearchDirectory = directory => {
+  /** @param {string | undefined} directory */ const admitSearchDirectory = directory => {
     if (typeof directory !== "string" || !path.isAbsolute(directory) || path.resolve(directory) !== directory) {
       throw new Error("Native application link search path must be an absolute canonical directory");
     }
@@ -358,7 +341,7 @@ function nativeApplicationInputs(repo, cpuCore, inputs, factories, readImages) {
   const sdkPaths = new Set();
   const sdk = inputs.sdkObjects.map(row => {
     if (!row || typeof row.object !== "string" || row.object.length > 4096 || !path.isAbsolute(row.object) ||
-        Array.from(row.object).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127) ||
+        hasControlChar(row.object) ||
         sdkPaths.has(row.object) || inputs.objects.some(item => item.object === row.object)) { throw new Error("Invalid or duplicate native SDK object"); }
     sdkPaths.add(row.object);
     return { object: row.object, sha256: fileHash(row.object) };
@@ -374,27 +357,24 @@ function nativeApplicationInputs(repo, cpuCore, inputs, factories, readImages) {
   return { core: core.objectSha256, portableCore: true, graphs, sdk, jitCacheTag, ...(images ? { cudaImages: images } : {}) };
 }
 
-/** A verified producer at GPU compilation is insufficient if the final SDK silently links
- * another COMGR. Bind that receipt and the graph's consumed archive to exactly one final
- * archive token, revalidating the source producer before AND after the application link.
- * @param {unknown} value @param {{libraries?: unknown, links?: unknown}} sdk
+/** A verified producer at GPU compilation is insufficient if the final SDK silently links another COMGR. Bind that
+ * receipt and the graph's consumed archive to exactly one final archive token, revalidating the source producer before
+ * AND after the application link. @param {unknown} value @param {{libraries?: unknown, links?: unknown}} sdk
  * @param {typeof comgrSdkInputs} [read] */
 function nativeComgrLinkInputs(value, sdk, read = comgrSdkInputs) {
   const record = /** @type {{comgr?: {receipt?: unknown, receiptSha256?: unknown, archive?: unknown, sha256?: unknown}, sdkInputs?: Record<string, string>}} */ (value);
   const claim = record?.comgr;
   if (!claim || typeof claim.receipt !== "string" || !path.isAbsolute(claim.receipt) ||
-      typeof claim.archive !== "string" || !path.isAbsolute(claim.archive) ||
-      typeof claim.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(claim.sha256) ||
-      typeof claim.receiptSha256 !== "string" || !/^[0-9a-f]{64}$/.test(claim.receiptSha256) ||
+      typeof claim.archive !== "string" || !path.isAbsolute(claim.archive) || !isSha256(claim.sha256) ||
+      !isSha256(claim.receiptSha256) ||
       ![ sdk.libraries, sdk.links ].every(values => Array.isArray(values) && values.every(token => typeof token === "string"))) {
     throw new Error("Native HIP graph requires a complete COMGR producer and final SDK link claim");
   }
   const component = read(claim.receipt);
-  if (component.archive !== claim.archive || component.files[claim.archive] !== claim.sha256 ||
-      component.files[claim.receipt] !== claim.receiptSha256 || record.sdkInputs?.[claim.archive] !== claim.sha256 ||
-      record.sdkInputs?.[claim.receipt] !== claim.receiptSha256) {
-    throw new Error("Native HIP COMGR provenance differs from its consumed SDK inputs");
-  }
+  checkBuild(component.archive === claim.archive && component.files[claim.archive] === claim.sha256 &&
+    component.files[claim.receipt] === claim.receiptSha256 && record.sdkInputs?.[claim.archive] === claim.sha256 &&
+    record.sdkInputs?.[claim.receipt] === claim.receiptSha256,
+  "Native HIP COMGR provenance differs from its consumed SDK inputs");
   const tokens = [ .../** @type {string[]} */ (sdk.libraries), .../** @type {string[]} */ (sdk.links)
     .flatMap(flag => flag.startsWith("-Wl,") ? flag.slice(4).split(",") : [ flag ]) ];
   const archives = tokens.filter(token => path.basename(token) === "libamd_comgr.a");
@@ -402,10 +382,9 @@ function nativeComgrLinkInputs(value, sdk, read = comgrSdkInputs) {
   return { ...claim };
 }
 
-/** Controller-only build inputs never invalidate Engineering/Core/kernel caches. Freeze both
- * maintained runtime code and its compilation recipe so a mid-build edit cannot be stamped
- * as current merely because the final JavaScript bundle and GPU objects still match.
- * @param {string} repo */
+/** Controller-only build inputs never invalidate Engineering/Core/kernel caches. Freeze both maintained runtime code
+ * and its compilation recipe so a mid-build edit cannot be stamped as current merely because the final JavaScript
+ * bundle and GPU objects still match. @param {string} repo */
 function nativeApplicationBuildInputs(repo) {
   return sourceInputs(repo, [ "runtime" ], [ "package.json", "package-lock.json", "scripts/build-native-application.js", "scripts/native-bundle.js",
     "scripts/native-resources.js", "scripts/native-gpu-table.js", "scripts/native-audit.js", "scripts/build-source-inputs.js",
@@ -413,9 +392,8 @@ function nativeApplicationBuildInputs(repo) {
     "scripts/native-linux-sysroot.js", "sycl/cuda-images.cpp", "sycl/cuda-images.h" ]);
 }
 
-/** Inspect actual outputs outside either runtime; text parity cannot prove file modes.
- * @param {string} directory */
-function filesystemReport(directory) {
+/** Inspect actual outputs outside either runtime; text parity cannot prove file modes. */
+function filesystemReport(/** @type {string} */ directory) {
   return [ "binary", "empty", "private-é-💎.json" ].map((name) => {
     const file = path.join(directory, name), stat = fs.lstatSync(file);
     if (!stat.isFile() || stat.size > 1024 * 1024) { throw new Error("Unexpected native filesystem output"); }
@@ -436,9 +414,8 @@ async function main() {
   }
   const ioRoot = process.env["MOM_AOT_IO_SDK"], io = ioRoot ? nativeIoInputs(ioRoot) : null;
   const ioFlags = io ? [ "-isystem", io.include ] : [];
-  const nvml = nvmlMetadataInput(process.env["MOM_AOT_NVML_HEADER"]);
-  const source = path.resolve(sourceArg);
-  const build = path.resolve(buildArg);
+  const nvml = nvmlMetadataInput(process.env["MOM_AOT_NVML_HEADER"]), source = path.resolve(sourceArg),
+    build = path.resolve(buildArg);
   const output = fs.mkdtempSync(path.join(path.resolve(outputArg || os.tmpdir()), "mom-aot-"));
   if (nvml) {
     fs.mkdirSync(path.join(output, "nvml"));
@@ -446,9 +423,8 @@ async function main() {
     fs.writeFileSync(path.join(output, "nvml-metadata-input.json"), JSON.stringify({ source: nvml.source, sha256: nvml.sha256 }) + "\n", { flag: "wx" });
   }
   console.log(`AOT feasibility evidence: ${output}`);
-  if (run("git", [ "-C", source, "rev-parse", "HEAD" ], path.join(output, "revision.log")).trim() !== revision) {
-    throw new Error(`Expected Static Hermes revision ${revision}`);
-  }
+  checkBuild(run("git", [ "-C", source, "rev-parse", "HEAD" ], path.join(output, "revision.log")).trim() === revision,
+    `Expected Static Hermes revision ${revision}`);
   const changed = run("git", [ "-C", source, "diff", "--name-only", "HEAD" ], path.join(output, "toolchain-changed.log")).trim();
   const promiseSource = "lib/InternalJavaScript/01-Promise.js";
   if (changed !== promiseSource || createHash("sha256").update(fs.readFileSync(path.join(source, promiseSource))).digest("hex") !==
@@ -457,11 +433,9 @@ async function main() {
   }
   run("git", [ "-C", source, "diff", "HEAD" ], path.join(output, "toolchain-diff.log"));
   const cache = fs.readFileSync(path.join(build, "CMakeCache.txt"), "utf8");
-  if (!/^HERMESVM_INTERNAL_JAVASCRIPT_NATIVE:BOOL=ON$/m.test(cache)) {
-    throw new Error("Rebuild Hermes with HERMESVM_INTERNAL_JAVASCRIPT_NATIVE=ON (no interpreted builtin JavaScript)");
-  }
-  const repo = path.resolve(__dirname, "..");
-  const policy = fs.readFileSync(path.join(repo, "GPU-CONFIG.md"));
+  checkBuild(/^HERMESVM_INTERNAL_JAVASCRIPT_NATIVE:BOOL=ON$/m.test(cache),
+    "Rebuild Hermes with HERMESVM_INTERNAL_JAVASCRIPT_NATIVE=ON (no interpreted builtin JavaScript)");
+  const repo = path.resolve(__dirname, ".."), policy = fs.readFileSync(path.join(repo, "GPU-CONFIG.md"));
   fs.writeFileSync(path.join(output, "app-resources.inc"), nativeResources([{ name: "GPU-CONFIG.md", data: policy }]) +
     `static constexpr std::string_view kEmbeddedPolicyPath = ${JSON.stringify(path.posix.join(nativeApplicationRoot("linux"), "GPU-CONFIG.md"))};\n`);
   const appResources = [{ name: "GPU-CONFIG.md", bytes: policy.length, sha256: createHash("sha256").update(policy).digest("hex") }];
@@ -492,13 +466,11 @@ async function main() {
       throw new Error("Generated native JIT cache identity changed during application compilation");
     }
     const images = sourceFreshness?.cudaImages;
-    if (images && fileHash(path.join(output, "cuda-images.inc")) !== images.files[images.include]) {
-      throw new Error("Shared CUDA image copy changed during application compilation");
-    }
+    checkBuild(!images || fileHash(path.join(output, "cuda-images.inc")) === images.files[images.include],
+      "Shared CUDA image copy changed during application compilation");
   };
   const runtimeState = application ? nativeApplicationBuildInputs(repo) : null;
-  /** @type {NodeJS.ProcessEnv} */
-  const oracleEnv = {};
+  /** @type {NodeJS.ProcessEnv} */ const oracleEnv = {};
   if (cpuCore && !gpuInputs) {
     const addon = process.env["MOM_AOT_CORE_ADDON"];
     if (!addon || !path.isAbsolute(addon) || !fs.existsSync(addon)) { throw new Error("Select an existing Node CPU oracle with MOM_AOT_CORE_ADDON"); }
@@ -515,9 +487,8 @@ async function main() {
     }
   }
   const openssl = path.join(opensslRoot, "bin", "openssl");
-  if (!/^OpenSSL 3\.5\.9\b/.test(run(openssl, [ "version" ], path.join(output, "openssl-version.log")))) {
-    throw new Error("Native TLS probe requires pinned OpenSSL 3.5.9");
-  }
+  checkBuild(/^OpenSSL 3\.5\.9\b/.test(run(openssl, [ "version" ], path.join(output, "openssl-version.log"))),
+    "Native TLS probe requires pinned OpenSSL 3.5.9");
   const files = path.join(output, "filesystem");
   fs.mkdirSync(files);
   for (const name of [ "node-writes", "native-writes" ]) { fs.mkdirSync(path.join(files, name)); }
@@ -525,8 +496,7 @@ async function main() {
   fs.writeFileSync(path.join(files, "binary"), Buffer.from([ 0, 255, 128, 10 ]));
   fs.writeFileSync(path.join(files, "empty"), "");
   oracleEnv["MOM_AOT_FS_DIRECTORY"] = files;
-  const fixture = path.join(repo, "tests", "reference", "native-controller.js");
-  const entry = path.join(output, "entry.js");
+  const fixture = path.join(repo, "tests", "reference", "native-controller.js"), entry = path.join(output, "entry.js");
   fs.writeFileSync(entry, controllerEntry(repo, application));
   const bundle = path.join(output, "controller.js");
   // Exported admission helpers are also used on SDK-free QA hosts; only a build needs the bundler.
@@ -550,9 +520,8 @@ async function main() {
   const cxx = gpuInputs?.cxx || process.env["CXX"] || "c++";
   const jsi = path.join(source, "API", "jsi"), sslFlags = [ "-isystem", path.join(opensslRoot, "include") ];
   const hostIncludes = [ ...includes, path.join(source, "API"), jsi, path.join(source, "public") ].flatMap(dir => [ "-isystem", dir ]);
-  /** All controller TUs use the same codegen and warnings; each keeps its own include order.
-   * @param {string} name @param {string[]} flags */
-  function compileRuntime(name, flags) {
+  /** All controller TUs use the same codegen and warnings; each keeps its own include order. */
+  function compileRuntime(/** @type {string} */ name, /** @type {string[]} */ flags) {
     const object = path.join(output, name + ".o");
     run(cxx, [ "-std=c++17", "-O2", "-fPIC", "-DNDEBUG", "-Wall", "-Wextra", "-Werror", ...flags,
       "-c", path.join(repo, "runtime", name + ".cpp"), "-o", object ], path.join(output, name + ".log"));
@@ -567,9 +536,8 @@ async function main() {
   const loop = compileRuntime("event-loop", [ "-isystem", jsi, ...sslFlags, ...ioFlags ]);
   fs.writeFileSync(path.join(output, "tls-roots.inc"),
     `static constexpr char kTlsRoots[] = ${JSON.stringify(tls.rootCertificates.join("\n"))};\n`);
-  const crypto = compileRuntime("tls", [ "-I", output, ...sslFlags ]);
-  const executable = path.join(output, "controller-native");
-  const applicationObjects = [];
+  const crypto = compileRuntime("tls", [ "-I", output, ...sslFlags ]),
+    executable = path.join(output, "controller-native"), applicationObjects = [];
   if (applicationGpu) {
     const api = fs.readFileSync(path.join(repo, "sycl/lib.h"), "utf8");
     fs.writeFileSync(path.join(output, "gpu-table.h"), gpuTable(api, applicationGpu.factories[0] || "").header);
@@ -701,13 +669,11 @@ async function main() {
   fs.writeFileSync(path.join(output, "filesystem-faults.json"), JSON.stringify(fileFaults, null, 2) + "\n");
   const spawnFault = run(faultExecutable, [], path.join(output, "spawn-failure.log"), 0,
     { ...oracleEnv, MOM_AOT_FAILURE: "spawn" });
-  if (spawnFault.trim() !== '{"spawnFailure":"ENOENT","order":["error","close"],"recovered":true}') {
-    throw new Error("Native failed-spawn recovery did not match its contract");
-  }
+  checkBuild(spawnFault.trim() === '{"spawnFailure":"ENOENT","order":["error","close"],"recovered":true}',
+    "Native failed-spawn recovery did not match its contract");
   // Execute the unchanged application entrypoint, not a reimplementation of its CLI/config code.
   // The only normalized data is log wall time; options, output and exit statuses must match.
-  const config = path.join(output, "cli-é-💎.json");
-  const invalidConfig = path.join(output, "cli-invalid.json");
+  const config = path.join(output, "cli-é-💎.json"), invalidConfig = path.join(output, "cli-invalid.json");
   fs.writeFileSync(config, JSON.stringify({ log_level: 0, pools: [{ url: "127.0.0.1", port: 1, login: "fixture" }],
     pool_ids: { primary: 0, donate: null }}));
   fs.writeFileSync(invalidConfig, '{"log_level":{}}');
@@ -733,8 +699,7 @@ async function main() {
     MOM_SKIP_SYCL_ALGO_PARAMS: "1", MOM_USE_SUBPROCESS_WORKERS: "1",
     MOM_NATIVE_PATH: oracleEnv["MOM_AOT_CORE_ADDON"], MOM_AOT_FAILURE: undefined };
   for (const { name, args, status, marker } of cliCases) {
-    const nodeLog = path.join(output, `cli-${name}-node.log`);
-    const nativeLog = path.join(output, `cli-${name}-native.log`);
+    const nodeLog = path.join(output, `cli-${name}-node.log`), nativeLog = path.join(output, `cli-${name}-native.log`);
     run(process.execPath, [ path.join(repo, "mom.js"), ...args ], nodeLog, status, cliEnv);
     run(executable, args, nativeLog, status, { ...cliEnv, MOM_AOT_RUN_CONTROLLER: "1" });
     const normalize = (/** @type {string} */ value) => value.replace(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d /gm, "");
@@ -749,8 +714,7 @@ async function main() {
       [ "node", process.execPath, [ path.join(repo, "mom.js"), "algos" ]], [ "native", executable, [ "algos" ]],
     ])) {
       const result = await new Promise((resolve) => {
-        let stderr = "";
-        let failure = "";
+        let stderr = "", failure = "";
         const child = spawn(command, args, { stdio: [ "ignore", "pipe", "pipe" ],
           env: { ...process.env, ...cliEnv, MOM_TEST_NO_POOL_NETWORK: "1",
             MOM_AOT_RUN_CONTROLLER: name === "native" ? "1" : undefined },
@@ -761,10 +725,9 @@ async function main() {
         child.stdout.destroy(); // Reproduce a real broken pipe, not a mocked failed write.
       });
       fs.writeFileSync(path.join(output, `cli-broken-output-${name}.log`), JSON.stringify(result, null, 2) + "\n");
-      if (result.status !== 1 || result.signal || result.failure || !/EPIPE|broken pipe/.test(result.stderr) ||
-          /DEP0168|Native (loop did not drain|cleanup retained handles)/.test(result.stderr)) {
-        throw new Error(`Controller broken-output handling failed (${name})`);
-      }
+      checkBuild(result.status === 1 && !result.signal && !result.failure && /EPIPE|broken pipe/.test(result.stderr) &&
+        !/DEP0168|Native (loop did not drain|cleanup retained handles)/.test(result.stderr),
+      `Controller broken-output handling failed (${name})`);
     }
   }
   for (const failure of [ "childTeardown", "promiseTeardown" ]) {
@@ -782,13 +745,11 @@ async function main() {
     }
     if (!reaped) { throw new Error(`Native teardown left its child ${childPid} alive`); }
   }
-  const key = path.join(output, "fixture-key.pem");
-  const certificate = path.join(output, "fixture-cert.pem");
-  const expired = path.join(output, "fixture-expired.pem");
+  const key = path.join(output, "fixture-key.pem"), certificate = path.join(output, "fixture-cert.pem"),
+    expired = path.join(output, "fixture-expired.pem");
   const opensslConfig = path.join(output, "fixture-openssl.cnf");
   fs.writeFileSync(opensslConfig, "[req]\ndistinguished_name=dn\n[dn]\nCN=localhost\n");
-  run(openssl, [ "req", "-x509", "-newkey", "rsa:2048", "-noenc", "-days", "1",
-    "-config", opensslConfig,
+  run(openssl, [ "req", "-x509", "-newkey", "rsa:2048", "-noenc", "-days", "1", "-config", opensslConfig,
     "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1",
     "-keyout", key, "-out", certificate ], path.join(output, "certificate.log"));
   run(openssl, [ "x509", "-in", certificate, "-signkey", key,
@@ -798,26 +759,22 @@ async function main() {
     stdio: [ "ignore", "ignore", "pipe", "ipc" ],
   });
   server.stderr?.on("data", (data) => fs.appendFileSync(path.join(output, "server.log"), data));
-  const previousPort = process.env["MOM_AOT_POOL_PORT"];
-  const previousFailure = process.env["MOM_AOT_FAILURE"];
+  const previousPort = process.env["MOM_AOT_POOL_PORT"], previousFailure = process.env["MOM_AOT_FAILURE"];
   const tlsVariables = [ "MOM_AOT_TLS_PORT", "MOM_AOT_TLS_EXPIRED_PORT", "MOM_AOT_TLS_SPY_PORT",
     "MOM_AOT_TLS_CA", "MOM_AOT_TLS_EXPIRED_CA", "MOM_AOT_TLS_FINGERPRINT" ];
   const previousTls = tlsVariables.map((name) => process.env[name]);
-  /** @type {unknown[]} */
-  const failures = [];
+  /** @type {unknown[]} */ const failures = [];
   try {
     delete process.env["MOM_AOT_FAILURE"];
     const [ message ] = await once(server, "message", { signal: AbortSignal.timeout(5000) });
-    if (!message || typeof message !== "object" || !("port" in message) ||
-        typeof message.port !== "number" || !Number.isInteger(message.port) || message.port < 1 || message.port > 65535) {
-      throw new Error("Invalid loopback server port");
-    }
+    checkBuild(message && typeof message === "object" && ("port" in message) && typeof message.port === "number" &&
+      boundedInteger(message.port, 1, 65535), "Invalid loopback server port");
     process.env["MOM_AOT_POOL_PORT"] = String(message.port);
     for (const [ name, field ] of [[ "MOM_AOT_TLS_PORT", "tlsPort" ], [ "MOM_AOT_TLS_EXPIRED_PORT", "expiredPort" ],
       [ "MOM_AOT_TLS_SPY_PORT", "spyPort" ]]) {
       if (!name || !field) { throw new Error("Missing TLS fixture field"); }
       const port = Reflect.get(message, field);
-      if (!Number.isInteger(port) || port < 1 || port > 65535) { throw new Error("Invalid TLS fixture port"); }
+      if (!boundedInteger(port, 1, 65535)) { throw new Error("Invalid TLS fixture port"); }
       process.env[name] = String(port);
     }
     process.env["MOM_AOT_TLS_CA"] = certificate;
@@ -829,18 +786,16 @@ async function main() {
     if (actual !== oracle) { throw new Error(`Native/Node behavior differs: ${output}`); }
     const nodeFiles = filesystemReport(path.join(files, "node-writes"));
     const nativeFiles = filesystemReport(path.join(files, "native-writes"));
-    if (JSON.stringify(nodeFiles) !== JSON.stringify(nativeFiles) ||
-        nodeFiles.find(({ name }) => name === "private-é-💎.json")?.mode !== 0o640) {
-      throw new Error("Native filesystem bytes or permissions differ from Node");
-    }
+    checkBuild(JSON.stringify(nodeFiles) === JSON.stringify(nativeFiles) &&
+      nodeFiles.find(({ name }) => name === "private-é-💎.json")?.mode === 0o640,
+    "Native filesystem bytes or permissions differ from Node");
     fs.writeFileSync(path.join(output, "filesystem-parity.json"), JSON.stringify({ nodeFiles, nativeFiles }, null, 2) + "\n");
     for (const [ mode, status ] of /** @type {Array<[string, number]>} */ ([[ "graceful", 37 ], [ "forced", 41 ]])) {
       const env = { ...oracleEnv, MOM_AOT_PROCESS_EXIT: mode };
       const expected = run(process.execPath, [ fixture ], path.join(output, `node-exit-${mode}.log`), status, { ...oracleEnv, ...env });
       const actual = run(executable, [], path.join(output, `native-exit-${mode}.log`), status, env);
-      if (actual !== expected || /Native (loop did not drain|cleanup retained handles)/.test(actual)) {
-        throw new Error(`Process exit parity failed (${mode})`);
-      }
+      checkBuild(actual === expected && !/Native (loop did not drain|cleanup retained handles)/.test(actual),
+        `Process exit parity failed (${mode})`);
     }
     for (const phase of [ "timer", "nextTick", "oversized" ]) {
       process.env["MOM_AOT_FAILURE"] = phase;
@@ -858,9 +813,8 @@ async function main() {
     }
     process.env["MOM_AOT_FAILURE"] = "tlsWrite";
     const recovered = run(faultExecutable, [], path.join(output, "native-write-failure.log"), 0, oracleEnv);
-    if (!recovered.includes('"code":"EPIPE"') || !recovered.includes('"case":"recovered"')) {
-      throw new Error("Native TLS write failure did not preserve socket recovery");
-    }
+    checkBuild(recovered.includes('"code":"EPIPE"') && recovered.includes('"case":"recovered"'),
+      "Native TLS write failure did not preserve socket recovery");
     server.send({ statistics: true });
     const [ report ] = await once(server, "message", { signal: AbortSignal.timeout(5000) });
     const statistics = report?.statistics;
@@ -903,8 +857,7 @@ async function main() {
   const needed = nativeDependencies(dependencies);
   fs.writeFileSync(path.join(output, "result.json"), JSON.stringify({
     revision, bytes: fs.statSync(executable).size, needed, parity: true, appResources, ioSdk: io,
-    nvmlMetadataSha256: nvml?.sha256 || null,
-    failureCleanup: [ "timer", "nextTick", "oversized", "tlsWrite" ],
+    nvmlMetadataSha256: nvml?.sha256 || null, failureCleanup: [ "timer", "nextTick", "oversized", "tlsWrite" ],
     filesystem: { bytesAndModesMatch: true, faults: fileFaults.map(({ mode }) => mode), descriptorsDrained: true },
     tls: { openssl: "3.5.9", cases: 9, plaintextLeaks: 0 }, cpuCore: Boolean(cpuCore),
     process: { arguments: true, cwd: true, exit: [ "graceful", "forced" ]}, path: [ "posix", "win32" ],
@@ -919,8 +872,5 @@ async function main() {
 }
 
 module.exports = { controllerGeneratedInputs, nvmlMetadataInput, controllerEntry, run, nativeApplicationGpu, nativeGpuLinkArgs, nativeApplicationLinkPlan, nativeApplicationInputs, nativeApplicationLinkCacheInputs, nativeApplicationBuildInputs, nativeComgrLinkInputs,
-  nativeApplicationCudaImages, verifyCudaImageReceiptInputs, flushLinuxObjectBatch,
-  linuxCompileEnvironment };
-if (require.main === module) {
-  main().catch((error) => { console.error(error); process.exitCode = 1; });
-}
+  nativeApplicationCudaImages, verifyCudaImageReceiptInputs, flushLinuxObjectBatch, linuxCompileEnvironment };
+if (require.main === module) { main().catch((error) => { console.error(error); process.exitCode = 1; }); }

@@ -2,12 +2,13 @@
 
 // A same-run transport for the selected original HIP headers; it is not a second ROCm build.
 const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto"), { isDeepStrictEqual } = require("node:util");
-const { hasExactBuildFields, fileHash, stableBuildHash, sourceInputs, verifySourceInputs, readBuildJson, readBuildText } = require("./build-source-inputs");
+const { checkBuild, hasExactBuildFields, fileHash, sourceInputs, verifySourceInputs, readBuildJsonSnapshot,
+  readBuildText, handoffFile: stableRegular, isSha256: digest, relativeMember, hasControlChar,
+  buildPathsOverlap, boundedInteger, readHandoffJson, boundedArray, isRecord } = require("./build-source-inputs");
 const { gitSourceComponents } = require("./fetch-native-sdk-sources");
 const { sdkSourceFiles } = require("./prepare-native-sdk-sources");
 const { hiprtcHeaders } = require("./build-native-rocm-resources");
-const { validCiSuffix } = require("./native-ci-job");
-const { canonicalDirectory } = require("./native-ci-tar");
+const { validCiSuffix } = require("./native-ci-job"), { canonicalDirectory } = require("./native-ci-tar");
 
 const repo = path.resolve(__dirname, ".."), format = "mom-rocm-hip-headers-handoff-v1",
   patchName = "scripts/patches/rocm-hip-headers-only.patch",
@@ -18,36 +19,20 @@ const repo = path.resolve(__dirname, ".."), format = "mom-rocm-hip-headers-hando
   maxDirectories = 4096, maxDepth = 16;
 
 /** @param {unknown} value @returns {value is string} */
-function digest(value) { return typeof value === "string" && /^[a-f0-9]{64}$/.test(value); }
-
-/** @param {unknown} value @returns {value is string} */
 function safeRelative(value) {
-  return typeof value === "string" && value.length <= 1024 && !value.startsWith("/") && !value.includes("\\") && !/[<>:"|?*]/.test(value) &&
-    !Array.from(value).some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127) &&
-    value.split("/").every(part => !!part && part !== "." && part !== ".." && !part.endsWith(" ") && !part.endsWith("."));
+  return relativeMember(value, 1024) && !hasControlChar(value) && !/[<>:"|?*]/.test(value) &&
+    value.split("/").every(part => !part.endsWith(" ") && !part.endsWith("."));
 }
 
-/** @param {string} file @param {number} maximum @param {string} label */
-function stableRegular(file, maximum, label) {
-  const before = fs.lstatSync(file, { bigint: true });
-  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || before.size < 1n || before.size > BigInt(maximum) ||
-      fs.realpathSync(file) !== file) { throw new Error(label + " must be a bounded canonical singly-linked file"); }
-  const sha256 = stableBuildHash(file, before, label + " changed while it was hashed");
-  return { bytes: Number(before.size), sha256, identity: { dev: before.dev, ino: before.ino, size: before.size,
-    mtimeNs: before.mtimeNs, ctimeNs: before.ctimeNs, mode: before.mode }};
-}
-
-/** @param {string} root @param {string} label */
-function inventoryInclude(root, label) {
+function inventoryInclude(/** @type {string} */ root, /** @type {string} */ label) {
   canonicalDirectory(root, label);
   /** @type {Array<{path:string,bytes:number,sha256:string,identity:ReturnType<typeof stableRegular>["identity"]}>} */ const files = [];
   const folded = new Set(); let bytes = 0, directories = 0, entries = 0;
-  /** @param {string} directory @param {string} relative @param {number} depth */
-  function visit(directory, relative, depth) {
+  function visit(/** @type {string} */ directory, /** @type {string} */ relative, /** @type {number} */ depth) {
     if (depth > maxDepth) { throw new Error(label + " exceeds its directory-depth bound"); }
-    const names = fs.readdirSync(directory).sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+    const names = fs.readdirSync(directory).sort();
     for (const name of names) {
-      if (!name || /[\\/:\r\n\0]/.test(name) || Array.from(name).some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127) ||
+      if (!name || /[\\/:\r\n\0]/.test(name) || hasControlChar(name) ||
           ++entries > maxFiles + maxDirectories) { throw new Error(label + " contains an unsafe or excessive directory entry"); }
       const file = path.join(directory, name), member = relative ? relative + "/" + name : name,
         stat = fs.lstatSync(file);
@@ -71,11 +56,8 @@ function inventoryInclude(root, label) {
   return files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 }
 
-/** @param {unknown} value @param {string} label */
-function requireSourceSummary(value, label) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("ROCm HIP header package has invalid " + label + " source-export evidence");
-  }
+function requireSourceSummary(/** @type {unknown} */ value, /** @type {string} */ label) {
+  checkBuild(isRecord(value), "ROCm HIP header package has invalid " + label + " source-export evidence");
   const row = /** @type {Record<string, any>} */ (value);
   if (!hasExactBuildFields(row, [ "fileCount", "filesSha256", "revision", "root", "treeSha256" ]) ||
       typeof row["root"] !== "string" || !Number.isSafeInteger(row["fileCount"]) || row["fileCount"] < 1 || row["fileCount"] > 100000 ||
@@ -84,8 +66,7 @@ function requireSourceSummary(value, label) {
   }
 }
 
-/** @param {string} hipHeadersRoot */
-function hipHeaderOutputs(hipHeadersRoot) {
+function hipHeaderOutputs(/** @type {string} */ hipHeadersRoot) {
   const hipSourceRoot = path.join(hipHeadersRoot, "source"), hipCommonRoot = path.join(hipSourceRoot, "hip-common"),
     clrHipamdRoot = path.join(hipSourceRoot, "clr-hipamd"), hipBuildRoot = path.join(hipHeadersRoot, "build"),
     hipIncludeRoot = path.join(hipHeadersRoot, "include"), hipArchiveRoot = path.join(hipHeadersRoot, "archives"),
@@ -105,12 +86,10 @@ function hipHeaderOutputs(hipHeadersRoot) {
  * @param {ReturnType<typeof hipHeaderOutputs>} state @param {{cc: string, cxx: string, cmake: string}} tools */
 function hipHeaderConfigureCommand(state, tools) {
   return [ tools.cmake, "-S", state.clrHipamdRoot, "-B", state.hipBuildRoot, "-G", "Ninja",
-    "-DCMAKE_BUILD_TYPE=Release",
-    "-DCMAKE_INSTALL_PREFIX=" + state.hipInstallPrefix, "-DCMAKE_C_COMPILER=" + tools.cc,
+    "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=" + state.hipInstallPrefix, "-DCMAKE_C_COMPILER=" + tools.cc,
     "-DCMAKE_CXX_COMPILER=" + tools.cxx,
     "-DHIP_COMMON_DIR=" + state.hipCommonRoot, "-DHIP_PLATFORM:STRING=amd", "-DHIP_RUNTIME:STRING=none",
-    "-DHIPCC_BIN_DIR:STRING=",
-    "-DHIP_OFFICIAL_BUILD:BOOL=ON", "-DROCM_PATH=" + state.hipInstallPrefix ];
+    "-DHIPCC_BIN_DIR:STRING=", "-DHIP_OFFICIAL_BUILD:BOOL=ON", "-DROCM_PATH=" + state.hipInstallPrefix ];
 }
 
 /** Check only fields that are carried with the selected headers; the original public producer
@@ -118,9 +97,8 @@ function hipHeaderConfigureCommand(state, tools) {
  * @param {unknown} input @param {string} sourceRoot @param {boolean} verifyOriginal */
 function validateHeaderPackage(input, sourceRoot, verifyOriginal) {
   const suffix = typeof sourceRoot === "string" ? path.basename(sourceRoot).slice("mom-native-rocm-hip-headers-".length) : "";
-  if (!validCiSuffix(suffix) || sourceRoot !== path.join("/tmp", "mom-native-rocm-hip-headers-" + suffix)) {
-    throw new Error("ROCm HIP header package source root is not the canonical run path");
-  }
+  checkBuild(validCiSuffix(suffix) && sourceRoot === path.join("/tmp", "mom-native-rocm-hip-headers-" + suffix),
+    "ROCm HIP header package source root is not the canonical run path");
   return validateHipHeaders(input, sourceRoot, path.join("/tmp", "mom-native-rocm-prerequisites-" + suffix),
     verifyOriginal);
 }
@@ -143,7 +121,7 @@ function validateHipHeaders(input, sourceRoot, sourceCohortRoot, verifyOriginal,
   if (common.root !== "source/hip-common" || common.revision !== hip || !clrExport || !hasExactBuildFields(clrExport,
     [ "afterPatch", "fileCount", "filesSha256", "revision", "root", "treeish", "treeSha256" ]) ||
       clrExport.root !== "source/clr-hipamd" || clrExport.revision !== clr || clrExport.treeish !== clr + ":hipamd" ||
-      !Number.isSafeInteger(clrExport.fileCount) || clrExport.fileCount < 1 || clrExport.fileCount > 100000 ||
+      !boundedInteger(clrExport.fileCount, 1, 100000) ||
       !digest(clrExport.filesSha256) || !digest(clrExport.treeSha256) || !hasExactBuildFields(clrExport.afterPatch, [ "fileCount", "filesSha256" ]) ||
       clrExport.afterPatch.fileCount !== clrExport.fileCount || !digest(clrExport.afterPatch.filesSha256)) {
     throw new Error("ROCm HIP header package source exports do not match the current HIP/CLR pins");
@@ -159,7 +137,7 @@ function validateHipHeaders(input, sourceRoot, sourceCohortRoot, verifyOriginal,
   if (!hasExactBuildFields(configure, [ "command", "environment", "configureOnly", "log", "logSha256", "status" ]) ||
       configure.configureOnly !== true || configure.status !== 0 || configure.log !== "cmake-configure.log" || !digest(configure.logSha256) ||
       !hasExactBuildFields(configure.environment, [ "GIT_DIR" ]) || configure.environment.GIT_DIR !== path.join(sourceCohortRoot, "roots/clr") ||
-      !Array.isArray(configure.command) || configure.command.length < 12 || configure.command.length > 64 ||
+      !boundedArray(configure.command, 12, 64) ||
       configure.command.some((/** @type {unknown} */ item) => typeof item !== "string" || item.length > 4096 || /[\r\n\0]/.test(item))) {
     throw new Error("ROCm HIP header package lacks a successful configure-only receipt");
   }
@@ -168,25 +146,23 @@ function validateHipHeaders(input, sourceRoot, sourceCohortRoot, verifyOriginal,
     cCompilerPath = cCompiler[0]?.slice("-DCMAKE_C_COMPILER=".length) || "", cxxCompilerPath = cxxCompiler[0]?.slice("-DCMAKE_CXX_COMPILER=".length) || "";
   const expectedCommand = hipHeaderConfigureCommand(hipHeaderOutputs(sourceRoot),
     { cmake: command[0] || "", cc: cCompilerPath, cxx: cxxCompilerPath });
-  if (!path.isAbsolute(command[0] || "") || cCompiler.length !== 1 || !path.isAbsolute(cCompilerPath) ||
-      cxxCompiler.length !== 1 || !path.isAbsolute(cxxCompilerPath) || !isDeepStrictEqual(command, expectedCommand)) {
-    throw new Error("ROCm HIP header configure command differs from the headers-only producer plan");
-  }
+  checkBuild(path.isAbsolute(command[0] || "") && cCompiler.length === 1 && path.isAbsolute(cCompilerPath) &&
+    cxxCompiler.length === 1 && path.isAbsolute(cxxCompilerPath) && isDeepStrictEqual(command, expectedCommand),
+  "ROCm HIP header configure command differs from the headers-only producer plan");
   const hiprtc = packageRow.hiprtcCmake, generated = packageRow.generatedHeader;
   if (!hasExactBuildFields(hiprtc, [ "path", "sha256" ]) || hiprtc.path !== "source/clr-hipamd/src/hiprtc/CMakeLists.txt" || !digest(hiprtc.sha256) ||
       !hasExactBuildFields(generated, [ "path", "sha256" ]) || generated.path !== "build/include/hip/hip_version.h" || !digest(generated.sha256) ||
-      !packageRow.files || typeof packageRow.files !== "object" || Array.isArray(packageRow.files) ||
+      !isRecord(packageRow.files) ||
       Object.keys(packageRow.files).length < 17 || Object.keys(packageRow.files).length > maxFiles ||
-      !Array.isArray(packageRow.requiredHiprtcHeaders) || packageRow.requiredHiprtcHeaders.length < 16 || packageRow.requiredHiprtcHeaders.length > 128) {
+      !boundedArray(packageRow.requiredHiprtcHeaders, 16, 128)) {
     throw new Error("ROCm HIP header package has an incomplete bounded header inventory");
   }
   const names = Object.keys(packageRow.files).sort();
-  if (names.some(name => !safeRelative(name) || !digest(packageRow.files[name])) ||
-      new Set(names.map(name => name.normalize("NFC").toLowerCase())).size !== names.length ||
-      ![ "hip/hip_runtime_api.h", "hip/hiprtc.h", "hip/hip_version.h" ].every(name => names.includes(name)) ||
-      packageRow.files["hip/hip_version.h"] !== generated.sha256) {
-    throw new Error("ROCm HIP header package file map is invalid or misses a required public header");
-  }
+  checkBuild(!names.some(name => !safeRelative(name) || !digest(packageRow.files[name])) &&
+    new Set(names.map(name => name.normalize("NFC").toLowerCase())).size === names.length &&
+    [ "hip/hip_runtime_api.h", "hip/hiprtc.h", "hip/hip_version.h" ].every(name => names.includes(name)) &&
+    packageRow.files["hip/hip_version.h"] === generated.sha256,
+  "ROCm HIP header package file map is invalid or misses a required public header");
   const required = packageRow.requiredHiprtcHeaders;
   if (required.some((/** @type {unknown} */ name) => !safeRelative(name) ||
       !/^hip\/[A-Za-z0-9_./-]+\.h$/.test(name) || !Object.hasOwn(packageRow.files, name))) {
@@ -211,9 +187,7 @@ function validateHipHeaders(input, sourceRoot, sourceCohortRoot, verifyOriginal,
     for (const [ name, sha ] of Object.entries(packageRow.files)) {
       const sourceName = "include/" + name, sourceHash = name === "hip/hip_version.h" ? generated.sha256 :
         name.startsWith("hip/amd_detail/") ? clrFiles[sourceName] : commonFiles[sourceName];
-      if (sourceHash !== sha) {
-        throw new Error("Selected HIP header differs from its original source export: " + name);
-      }
+      checkBuild(sourceHash === sha, "Selected HIP header differs from its original source export: " + name);
     }
     for (const [ file, expected, label ] of [[ generatedFile, generated.sha256, "Generated HIP version header" ],
       [ hiprtcFile, hiprtc.sha256, "Original HIPRTC CMake source" ],
@@ -226,8 +200,7 @@ function validateHipHeaders(input, sourceRoot, sourceCohortRoot, verifyOriginal,
     if (actualRequired.join("\0") !== required.join("\0")) { throw new Error("ROCm HIPRTC header list differs from the original CMake source"); }
     for (const logName of [ patch.checkLog, patch.applyLog ]) {
       const logFile = path.join(sourceRoot, logName);
-      stableRegular(logFile, maxManifestBytes, "HIP header patch log");
-      const evidence = readBuildJson(logFile);
+      const { value: evidence } = readHandoffJson(logFile, maxManifestBytes, "HIP header patch log");
       const check = logName === patch.checkLog, expectedArgs = [ "-C", path.join(sourceRoot, "source/clr-hipamd"), "apply", "-p2",
         ...(check ? [ "--check" ] : []), "--", patchCopy ];
       if (!hasExactBuildFields(evidence, [ "command", "status", "signal", "error", "stdout", "stderr" ]) || evidence.status !== 0 ||
@@ -235,9 +208,7 @@ function validateHipHeaders(input, sourceRoot, sourceCohortRoot, verifyOriginal,
           !Array.isArray(evidence.command) || evidence.command.length !== expectedArgs.length + 1 ||
           typeof evidence.command[0] !== "string" || !path.isAbsolute(evidence.command[0]) ||
           git !== undefined && evidence.command[0] !== git || !isDeepStrictEqual(evidence.command.slice(1),
-        expectedArgs)) {
-        throw new Error("ROCm HIP header patch receipt did not pass: " + path.basename(logName));
-      }
+        expectedArgs)) { throw new Error("ROCm HIP header patch receipt did not pass: " + path.basename(logName)); }
     }
   }
   return packageRow;
@@ -255,14 +226,15 @@ function exportRocmHipHeaders(sourceRoot, newOutputRoot, suffix) {
   }
   canonicalDirectory(outputParent, "ROCm HIP header handoff parent");
   const recipe = sourceInputs(repo, [], recipeFiles), packagePath = path.join(sourceRoot, "header-package.json"),
-    packagePin = stableRegular(packagePath, maxManifestBytes, "Original HIP header package receipt"),
-    packageRow = validateHeaderPackage(readBuildJson(packagePath), sourceRoot, true),
+    { pin: packagePin, value } = readHandoffJson(packagePath, maxManifestBytes, "Original HIP header package receipt"),
+    packageRow = validateHeaderPackage(value, sourceRoot, true),
     includeSource = path.join(sourceRoot, "include"), before = inventoryInclude(includeSource, "Original HIP header include tree"),
     sourceMap = Object.fromEntries(before.map(row => [ row.path, row.sha256 ]));
   if (!isExactMap(sourceMap, packageRow.files)) { throw new Error("Original HIP headers differ from their file receipt"); }
 
-  const sourceOverlapsOutput = path.relative(sourceRoot, newOutputRoot), outputOverlapsSource = path.relative(newOutputRoot, sourceRoot);
-  if (inside(sourceOverlapsOutput) || inside(outputOverlapsSource)) { throw new Error("ROCm HIP header export must not overlap its source"); }
+  if (buildPathsOverlap(sourceRoot, newOutputRoot)) {
+    throw new Error("ROCm HIP header export must not overlap its source");
+  }
   fs.mkdirSync(newOutputRoot, { mode: 0o755 });
   const includeOutput = path.join(newOutputRoot, "include"); fs.mkdirSync(includeOutput, { mode: 0o755 });
   for (const row of before) {
@@ -281,10 +253,9 @@ function exportRocmHipHeaders(sourceRoot, newOutputRoot, suffix) {
   }
   const after = inventoryInclude(includeSource, "Original HIP header include tree"), copied = inventoryInclude(includeOutput, "Copied HIP header include tree"),
     afterMap = Object.fromEntries(after.map(row => [ row.path, row.sha256 ]));
-  if (!isExactMap(afterMap, packageRow.files) || !sameInventory(before, after) || !sameInventory(before, copied) ||
-      stableRegular(packagePath, maxManifestBytes, "Original HIP header package receipt").sha256 !== packagePin.sha256) {
-    throw new Error("ROCm HIP header source changed during export");
-  }
+  checkBuild(isExactMap(afterMap, packageRow.files) && sameInventory(before, after) && sameInventory(before, copied) &&
+    stableRegular(packagePath, maxManifestBytes, "Original HIP header package receipt").sha256 === packagePin.sha256,
+  "ROCm HIP header source changed during export");
   const payload = Object.fromEntries([
     [ "header-package.json", { bytes: packagePin.bytes, sha256: packagePin.sha256 }],
     ...copied.map(row => [ "include/" + row.path, { bytes: row.bytes, sha256: row.sha256 }]),
@@ -306,26 +277,26 @@ function rocmHipHeaderInputs(root, expected) {
   const suffix = typeof root === "string" ? path.basename(root).slice("native-rocm-hip-headers-".length) : "";
   if (!validCiSuffix(suffix) || root !== path.join("/tmp", "native-rocm-hip-headers-" + suffix)) { throw new Error("Restored ROCm HIP header root differs from the canonical run path"); }
   canonicalDirectory(root, "Restored ROCm HIP header root");
-  if (!isDeepStrictEqual(fs.readdirSync(root).sort(), [ "handoff.json", "header-package.json", "include" ])) {
-    throw new Error("Restored ROCm HIP header root has missing or extra top-level members");
-  }
+  checkBuild(isDeepStrictEqual(fs.readdirSync(root).sort(), [ "handoff.json", "header-package.json", "include" ]),
+    "Restored ROCm HIP header root has missing or extra top-level members");
   const handoffPath = path.join(root, "handoff.json"), handoffPin = stableRegular(handoffPath, maxManifestBytes, "ROCm HIP header handoff receipt");
   if (handoffPin.sha256 !== expected.handoffSha256) { throw new Error("ROCm HIP header handoff differs from its external hash pin"); }
-  const handoff = readBuildJson(handoffPath);
+  const { value: handoff } = readBuildJsonSnapshot(handoffPath, maxManifestBytes,
+    { sha256: expected.handoffSha256, message: "ROCm HIP header handoff differs from its external hash pin" });
   if (!hasExactBuildFields(handoff, [ "version", "format", "sourceRoot", "manifestSha256", "recipe", "files" ]) ||
       handoff.version !== 1 || handoff.format !== format ||
       handoff.sourceRoot !== path.join("/tmp", "mom-native-rocm-hip-headers-" + suffix) || !digest(handoff.manifestSha256) ||
-      !handoff.recipe || typeof handoff.recipe !== "object" || !handoff.files || typeof handoff.files !== "object" || Array.isArray(handoff.files)) {
+      !handoff.recipe || typeof handoff.recipe !== "object" || !isRecord(handoff.files)) {
     throw new Error("ROCm HIP header handoff identity or schema is invalid");
   }
   verifySourceInputs(handoff.recipe, sourceInputs(repo, [], recipeFiles), "ROCm HIP header handoff recipe");
-  const packagePath = path.join(root, "header-package.json"), packagePin = stableRegular(packagePath, maxManifestBytes, "Restored HIP header package receipt"),
-    packageRow = validateHeaderPackage(readBuildJson(packagePath), handoff.sourceRoot, false),
+  const packagePath = path.join(root, "header-package.json"),
+    { pin: packagePin, value } = readHandoffJson(packagePath, maxManifestBytes, "Restored HIP header package receipt"),
+    packageRow = validateHeaderPackage(value, handoff.sourceRoot, false),
     include = path.join(root, "include"), actual = inventoryInclude(include, "Restored HIP header include tree"),
     expectedMap = Object.fromEntries(actual.map(row => [ row.path, row.sha256 ])), payloadRows = handoff.files;
-  if (packagePin.sha256 !== handoff.manifestSha256 || !isExactMap(expectedMap, packageRow.files)) {
-    throw new Error("Restored HIP header package differs from its original manifest");
-  }
+  checkBuild(packagePin.sha256 === handoff.manifestSha256 && isExactMap(expectedMap, packageRow.files),
+    "Restored HIP header package differs from its original manifest");
   const expectedPayload = { "header-package.json": { bytes: packagePin.bytes, sha256: packagePin.sha256 },
     ...Object.fromEntries(actual.map(row => [ "include/" + row.path, { bytes: row.bytes, sha256: row.sha256 }])) };
   if (!isDeepExactObject(payloadRows, expectedPayload)) { throw new Error("Restored HIP header payload differs from its externally pinned handoff"); }
@@ -340,23 +311,18 @@ function rocmHipHeaderInputs(root, expected) {
     fileCount: actual.length, bytes: actual.reduce((sum, row) => sum + row.bytes, 0) };
 }
 
-/** @param {Record<string,string>} actual @param {Record<string,string>} expected */
-function isExactMap(actual, expected) {
+function isExactMap(/** @type {Record<string,string>} */ actual, /** @type {Record<string,string>} */ expected) {
   return !!expected && typeof expected === "object" && !Array.isArray(expected) &&
     hasExactBuildFields(actual, Object.keys(expected)) &&
     Object.keys(actual).every(key => actual[key] === expected[key]);
 }
-
-/** @param {string} relative */
-function inside(relative) { return relative === "" || !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep); }
 
 /** @param {Array<{path:string,bytes:number,sha256:string}>} left @param {Array<{path:string,bytes:number,sha256:string}>} right */
 function sameInventory(left, right) {
   return left.length === right.length && left.every((row, index) => row.path === right[index]?.path && row.bytes === right[index]?.bytes && row.sha256 === right[index]?.sha256);
 }
 
-/** @param {unknown} actual @param {unknown} expected */
-function isDeepExactObject(actual, expected) {
+function isDeepExactObject(/** @type {unknown} */ actual, /** @type {unknown} */ expected) {
   return actual && expected && typeof actual === "object" && typeof expected === "object" && !Array.isArray(actual) && !Array.isArray(expected) &&
     isDeepStrictEqual(actual, expected);
 }

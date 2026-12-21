@@ -4,23 +4,22 @@
 // consumes the resulting overlay; this script only admits and stages its explicit inputs.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { absolutePath } = require("./build-native-release");
-const { hasExactBuildFields, containsBuildPath, fileHash, readBuildJson, readBuildJsonSnapshot, readBuildText, buildDependencies, buildFileInputs, completeBuildInputs } = require("./build-source-inputs");
-const { validName } = require("./native-jit-headers");
-const { jitSourceInputs } = require("./native-jit-sdk");
-const { sdkSourceFiles } = require("./prepare-native-sdk-sources");
+const { checkBuild, hasExactBuildFields, containsBuildPath, fileHash, readBuildJson, readBuildJsonSnapshot,
+  readBuildText, buildDependencies, buildFileInputs, completeBuildInputs, boundedInteger,
+  isRecord } = require("./build-source-inputs");
+const { validName } = require("./native-jit-headers"), { jitSourceInputs } = require("./native-jit-sdk"),
+  { sdkSourceFiles } = require("./prepare-native-sdk-sources");
 const { isDeepStrictEqual } = require("node:util");
 
-const ALGORITHMS = [ "kawpow", "firopow", "evrprogpow", "meowpow" ];
-const BACKWARD_VIRTUAL = "include/mom-cxx/backward";
-const MAX_FILES = 16384, MAX_BYTES = 64 << 20, MAX_SOURCE = 16 << 20, MAX_DEPFILES = 4 << 20;
+const ALGORITHMS = [ "kawpow", "firopow", "evrprogpow", "meowpow" ], BACKWARD_VIRTUAL = "include/mom-cxx/backward",
+  MAX_FILES = 16384, MAX_BYTES = 64 << 20, MAX_SOURCE = 16 << 20, MAX_DEPFILES = 4 << 20;
 const FORBIDDEN = /(?:^|[/\\])(?:msvc(?:[._-]|$)|msvcp(?:[._-]|$)|ucrt(?:[._-]|$)|vcruntime(?:[._-]|$)|api-ms-win(?:[._-]|$))|\.(?:dll|exe|obj|pdb|ilk)$/i;
 // The CMake fixture remains in the complete SDK recipe, but its Windows-only PCH policy
 // cannot affect the standalone source emitter or the resource payload it produces.
 const SOURCE_INPUTS = Object.freeze(jitSourceInputs.filter(name => name !== "tests/native/dpcpp-jit/CMakeLists.txt"));
 
-/** Same collector, target-specific GNU ABI and search roots. Linux also needs common
- * glibc headers; Windows alone must suppress host-vector aliases in OpenCL headers.
- * @param {string | undefined} target */
+/** Same collector, target-specific GNU ABI and search roots. Linux also needs common glibc headers; Windows alone must
+ * suppress host-vector aliases in OpenCL headers. @param {string | undefined} target */
 function resourceTarget(target = "x86_64-w64-windows-gnu") {
   if (![ "x86_64-w64-windows-gnu", "x86_64-unknown-linux-gnu" ].includes(target)) { throw new Error("Unsupported GNU JIT resource target"); }
   const windows = target === "x86_64-w64-windows-gnu";
@@ -58,21 +57,19 @@ function foldedName(value) { return value.toLowerCase(); }
 /** @param {{virtual: string}} a @param {{virtual: string}} b @returns {number} */
 function compareVirtual(a, b) { return a.virtual < b.virtual ? -1 : a.virtual > b.virtual ? 1 : 0; }
 
-/** @param {string} file @param {string} label */
-function regular(file, label) {
+function regular(/** @type {string} */ file, /** @type {string} */ label) {
   const stat = fs.statSync(file, { throwIfNoEntry: false });
   if (!stat?.isFile()) { throw new Error(label + " is not a regular file: " + file); }
   return stat;
 }
 
-/** @param {unknown} value @param {string} label */
-function hashValue(value, label) {
+function hashValue(/** @type {unknown} */ value, /** @type {string} */ label) {
   if (typeof value !== "string" || !/^[a-f0-9]{64}$/i.test(value)) { throw new Error("Invalid " + label + " hash"); }
 }
 
 /** @param {unknown} value @returns {Profile} */
 function validateProfile(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) { throw new Error("Invalid GNU JIT profile"); }
+  if (!isRecord(value)) { throw new Error("Invalid GNU JIT profile"); }
   const profile = /** @type {Profile} */ (value);
   if (profile.version !== 1) { throw new Error("Invalid GNU JIT profile"); }
   const selected = resourceTarget(profile.target);
@@ -87,16 +84,15 @@ function validateProfile(value) {
     requirePath(root.path, "header root");
     if (root.virtual !== selected.roots[index]) { throw new Error("Unexpected GNU header root layout"); }
   }
-  if (!Array.isArray(profile.notices) || profile.notices.length < 1 || profile.notices.length > 256) {
-    throw new Error("GNU JIT profile needs explicit notice files");
-  }
+  checkBuild(Array.isArray(profile.notices) && profile.notices.length >= 1 && profile.notices.length <= 256,
+    "GNU JIT profile needs explicit notice files");
   for (const notice of profile.notices) {
     relativeName(notice.source, "notice source"); relativeName(notice.virtual, "notice name"); hashValue(notice.sha256, "notice");
   }
-  if (!profile.required || typeof profile.required !== "object" || Array.isArray(profile.required)) { throw new Error("Missing required device resources"); }
+  if (!isRecord(profile.required)) { throw new Error("Missing required device resources"); }
   const required = profile.required;
   for (const [ name, resource ] of [[ "spirv32", required.spirv32 ], [ "spirv64", required.spirv64 ], [ "libdevice", required.libdevice ]]) {
-    if (!resource || typeof resource !== "object" || Array.isArray(resource)) { throw new Error("Missing required " + name + " resource"); }
+    if (!isRecord(resource)) { throw new Error("Missing required " + name + " resource"); }
     relativeName(resource.virtual, "required resource"); hashValue(resource.sha256, "required resource");
   }
   return profile;
@@ -117,20 +113,14 @@ function readBaseManifest(profile, root) {
     const item = /** @type {{source: string, virtual: string, sha256: string}} */ (row);
     const source = relativeName(item.source, "base source"), virtual = relativeName(item.virtual, "base virtual path");
     hashValue(item.sha256, "base");
-    const folded = foldedName(virtual);
-    const foldedSource = foldedName(source);
-    if (FORBIDDEN.test(source) || FORBIDDEN.test(virtual) || virtuals.has(virtual) || foldedVirtuals.has(folded) ||
-        sources.has(source) || foldedSources.has(foldedSource)) {
-      throw new Error("Forbidden or duplicate base resource entry");
-    }
-    const logical = path.resolve(root, source);
-    const target = fs.realpathSync(logical);
+    const folded = foldedName(virtual), foldedSource = foldedName(source);
+    checkBuild(!FORBIDDEN.test(source) && !FORBIDDEN.test(virtual) && !virtuals.has(virtual) &&
+      !foldedVirtuals.has(folded) && !sources.has(source) && !foldedSources.has(foldedSource),
+    "Forbidden or duplicate base resource entry");
+    const logical = path.resolve(root, source), target = fs.realpathSync(logical);
     if (!containsBuildPath(root, target)) { throw new Error("Base resource symlink escapes its package root"); }
-    const stat = regular(target, "Base resource");
-    const sha256 = fileHash(target);
-    if (sha256.toLowerCase() !== item.sha256.toLowerCase()) {
-      throw new Error("Base resource hash mismatch: " + source);
-    }
+    const stat = regular(target, "Base resource"), sha256 = fileHash(target);
+    checkBuild(sha256.toLowerCase() === item.sha256.toLowerCase(), "Base resource hash mismatch: " + source);
     total += stat.size;
     if (total > MAX_BYTES) { throw new Error("Base resources exceed bounds"); }
     virtuals.add(virtual); foldedVirtuals.add(folded); sources.add(source); foldedSources.add(foldedSource);
@@ -141,17 +131,18 @@ function readBaseManifest(profile, root) {
   return { root, bytes: total, entries, sha256 };
 }
 
-/** Bind the executable source emitter and its maintained inputs to the SDK build receipt.
- * This admission cannot itself prove how an arbitrary caller produced that trusted receipt.
- * @param {Profile} profile @param {string} repo */
+/** Bind the executable source emitter and its maintained inputs to the SDK build receipt. This admission cannot itself
+ * prove how an arbitrary caller produced that trusted receipt. @param {Profile} profile @param {string} repo */
 function admitReceipt(profile, repo) {
   const fixture = requirePath(profile.fixture, "source fixture"), clang = requirePath(profile.clang, "host clang");
   const fixtureReal = fs.realpathSync(fixture), clangReal = fs.realpathSync(clang);
   const receiptFile = requirePath(profile.receipt, "SDK receipt"), { value: parsed, sha256 } = readBuildJsonSnapshot(receiptFile, 8 << 20),
     receipt = /** @type {Receipt} */ (parsed);
   if (!receipt || receipt.version !== 1 || receipt.fixture !== fixture || receipt.compiler !== clang ||
-      typeof receipt.fixtureSha256 !== "string" || typeof receipt.compilerSha256 !== "string" || !receipt.inputs ||
-      typeof receipt.inputs !== "object" || Array.isArray(receipt.inputs)) { throw new Error("SDK receipt does not pin the source fixture and compiler"); }
+      typeof receipt.fixtureSha256 !== "string" || typeof receipt.compilerSha256 !== "string" ||
+      !isRecord(receipt.inputs)) {
+    throw new Error("SDK receipt does not pin the source fixture and compiler");
+  }
   hashValue(receipt.fixtureSha256, "fixture"); hashValue(receipt.compilerSha256, "compiler");
   if (fileHash(fixtureReal).toLowerCase() !== receipt.fixtureSha256.toLowerCase() ||
       fileHash(clangReal).toLowerCase() !== receipt.compilerSha256.toLowerCase()) { throw new Error("Pinned source fixture/compiler changed"); }
@@ -168,15 +159,13 @@ function admitReceipt(profile, repo) {
   }
   for (const relative of jitSourceInputs) {
     const file = path.resolve(repo, relative), expected = inputs[file];
-    if (typeof expected !== "string" || actual[fs.realpathSync(file)]?.toLowerCase() !== expected.toLowerCase()) {
-      throw new Error("SDK receipt does not pin maintained source input: " + relative);
-    }
+    checkBuild(typeof expected === "string" && actual[fs.realpathSync(file)]?.toLowerCase() === expected.toLowerCase(),
+      "SDK receipt does not pin maintained source input: " + relative);
   }
   return { fixture: fixtureReal, clang: clangReal, receipt, receiptSha256: sha256, inputs: actual };
 }
 
-/** @param {string} file @param {string} virtual @param {string} stage */
-function copyFile(file, virtual, stage) {
+function copyFile(/** @type {string} */ file, /** @type {string} */ virtual, /** @type {string} */ stage) {
   const destination = path.join(stage, virtual);
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   fs.copyFileSync(file, destination);
@@ -199,10 +188,9 @@ function run(command, args, cwd, label, encoding = "utf8") {
   return result;
 }
 
-/** Build one closed resource overlay without executing a GPU or editing an installed SDK.
- * Keep the base compiler/device resources explicit; discover only GNU headers used by all
- * maintained source variants. Recheck inputs before atomic promotion of the private staging tree.
- * @param {unknown} profile @param {string} output */
+/** Build one closed resource overlay without executing a GPU or editing an installed SDK. Keep the base compiler/device
+ * resources explicit; discover only GNU headers used by all maintained source variants. Recheck inputs before atomic
+ * promotion of the private staging tree. @param {unknown} profile @param {string} output */
 function prepare(profile, output) {
   const repo = path.resolve(__dirname, ".."), outputPath = requirePath(output, "output");
   if (fs.existsSync(outputPath)) { throw new Error("Output already exists"); }
@@ -213,20 +201,16 @@ function prepare(profile, output) {
   if (!fs.statSync(gnuRoot).isDirectory()) { throw new Error("GNU package root is not a directory"); }
   if (!fs.statSync(baseRoot).isDirectory()) { throw new Error("Base resource root is not a directory"); }
   if (!fs.statSync(noticeRoot).isDirectory()) { throw new Error("Notice root is not a directory"); }
-  if (containsBuildPath(gnuRoot, baseRoot) || containsBuildPath(baseRoot, gnuRoot) ||
-      containsBuildPath(noticeRoot, gnuRoot) && !containsBuildPath(gnuRoot, noticeRoot) ||
-      containsBuildPath(noticeRoot, baseRoot) && !containsBuildPath(baseRoot, noticeRoot)) {
-    throw new Error("GNU, base and notice roots must be explicit non-overlapping package roots");
-  }
+  checkBuild(!containsBuildPath(gnuRoot, baseRoot) && !containsBuildPath(baseRoot, gnuRoot) &&
+    (!containsBuildPath(noticeRoot, gnuRoot) || containsBuildPath(gnuRoot, noticeRoot)) &&
+    (!containsBuildPath(noticeRoot, baseRoot) || containsBuildPath(baseRoot, noticeRoot)),
+  "GNU, base and notice roots must be explicit non-overlapping package roots");
   const outputParent = fs.realpathSync(path.dirname(outputPath)), outputCandidate = path.join(outputParent, path.basename(outputPath));
   for (const root of [ repo, gnuRoot, baseRoot, noticeRoot ]) {
-    if (containsBuildPath(root, outputCandidate)) {
-      throw new Error("Output must be outside every admitted input root");
-    }
+    checkBuild(!containsBuildPath(root, outputCandidate), "Output must be outside every admitted input root");
   }
-  const manifest = readBaseManifest(admitted, baseRoot), receipt = admitReceipt(admitted, repo);
-  const manifestByVirtual = new Map(manifest.entries.map(entry => [ entry.virtual, entry ]));
-  const required = admitted.required;
+  const manifest = readBaseManifest(admitted, baseRoot), receipt = admitReceipt(admitted, repo),
+    manifestByVirtual = new Map(manifest.entries.map(entry => [ entry.virtual, entry ])), required = admitted.required;
   const requiredChecks = [{ name: "spirv32", resource: required.spirv32 },
     { name: "spirv64", resource: required.spirv64 },
     { name: "libdevice", resource: required.libdevice }];
@@ -285,9 +269,7 @@ function prepare(profile, output) {
       if (!Buffer.isBuffer(emitted) || !emitted.length || emitted.length > MAX_SOURCE || emitted.includes(0)) { throw new Error("Invalid generated source"); }
       fs.writeFileSync(source, emitted, { flag: "wx" });
       const again = /** @type {Buffer} */ (run(receipt.fixture, [ "--emit-source", algorithm ], repo, "source determinism", null).stdout);
-      if (!Buffer.isBuffer(again) || !emitted.equals(again)) {
-        throw new Error("Generated source is not deterministic");
-      }
+      checkBuild(Buffer.isBuffer(again) && emitted.equals(again), "Generated source is not deterministic");
       generated.push({ algorithm, source, sha256: fileHash(source), bytes: emitted.length });
     }
     const clangArgsBase = [ "--target=" + selected.target, "-fsycl", "-fsycl-device-only", ...selected.undefines.flatMap(name => [ "-U" + name ]), "-nostdinc", "-nostdinc++", "-std=c++17", "-x", "c++", "-fsyntax-only",
@@ -313,8 +295,7 @@ function prepare(profile, output) {
     /** @type {Array<{root: string, source: string, virtual: string, target: string, sha256: string, bytes: number}>} */
     const gnuEntries = [], used = new Set();
     let stagedBytes = manifest.bytes + noticeBytes;
-    /** @param {string} dependency @param {string} target */
-    function admitGnuDependency(dependency, target) {
+    function admitGnuDependency(/** @type {string} */ dependency, /** @type {string} */ target) {
       const logical = path.resolve(dependency);
       for (const root of compilerSearchRoots) {
         const candidate = containsBuildPath(root.path, logical) ? logical : target;
@@ -326,9 +307,7 @@ function prepare(profile, output) {
         const expected = receipt.inputs[target];
         if (!expected) { throw new Error("GNU dependency is absent from the pinned SDK receipt: " + sourcePath); }
         const sha256 = fileHash(target);
-        if (sha256.toLowerCase() !== expected.toLowerCase()) {
-          throw new Error("GNU dependency changed: " + sourcePath);
-        }
+        checkBuild(sha256.toLowerCase() === expected.toLowerCase(), "GNU dependency changed: " + sourcePath);
         const virtual = root.virtual + "/" + relative, folded = foldedName(virtual), prior = virtualEntries.get(folded);
         if (prior) {
           if (prior.sha256.toLowerCase() !== sha256.toLowerCase()) { throw new Error("Conflicting case-folded resource path: " + virtual); }
@@ -375,10 +354,9 @@ function prepare(profile, output) {
   }
 }
 
-/** Admit complete generated resources before a long compiler build, then recheck afterward.
- * This verifies target, current maintained source and exact payload bytes, not package origin
- * or licensing. No emitter, compiler or driver executes while inspecting this artifact.
- * @param {string} directory @param {string} target */
+/** Admit complete generated resources before a long compiler build, then recheck afterward. This verifies target,
+ * current maintained source and exact payload bytes, not package origin or licensing. No emitter, compiler or driver
+ * executes while inspecting this artifact. @param {string} directory @param {string} target */
 function verifyJitResources(directory, target) {
   requirePath(directory, "JIT resource directory");
   const selected = resourceTarget(target), file = path.join(directory, "manifest.json"), repo = path.resolve(__dirname, "..");
@@ -386,7 +364,7 @@ function verifyJitResources(directory, target) {
   const { value: manifest, sha256: manifestHash } = readBuildJsonSnapshot(file, 8 << 20);
   if (fileHash(file) !== manifestHash || manifest?.version !== 1 || manifest.target !== selected.target || manifest.platform !== selected.platform ||
       manifest.publicationQualified !== false || !isDeepStrictEqual(manifest.undefines, selected.undefines)) { throw new Error("Wrong-target or changing JIT resources"); }
-  const sourceNames = manifest.sourceInputs && typeof manifest.sourceInputs === "object" && !Array.isArray(manifest.sourceInputs) ?
+  const sourceNames = isRecord(manifest.sourceInputs) ?
     Object.keys(manifest.sourceInputs).sort() : [];
   if (!isDeepStrictEqual(sourceNames, [ ...SOURCE_INPUTS ].sort())) { throw new Error("Incomplete JIT resource source footprint"); }
   for (const name of SOURCE_INPUTS) { if (manifest.sourceInputs[name] !== fileHash(path.join(repo, name))) { throw new Error("JIT resource source is stale: " + name); } }
@@ -399,8 +377,7 @@ function verifyJitResources(directory, target) {
       const name = relativeName(row?.virtual, "resource payload"); hashValue(row?.sha256, "resource payload");
       if (FORBIDDEN.test(name) || names.has(foldedName(name)) || !Number.isSafeInteger(row.bytes) || row.bytes < 0 || row.bytes > MAX_BYTES - bytes) { throw new Error("Invalid or duplicate JIT resource payload"); }
       names.add(foldedName(name)); bytes += row.bytes;
-      const payload = path.join(directory, kind, name);
-      const stat = fs.lstatSync(payload);
+      const payload = path.join(directory, kind, name), stat = fs.lstatSync(payload);
       if (!stat.isFile() || stat.size !== row.bytes) { throw new Error("JIT resource payload is not regular or its size changed: " + name); }
       entries.push([ name, row.sha256.toLowerCase() ]); inputs[payload] = row.sha256.toLowerCase();
     }
@@ -417,7 +394,9 @@ function verifyJitResources(directory, target) {
   }
   if (!Array.isArray(manifest.generated) || manifest.generated.length !== ALGORITHMS.length) { throw new Error("Incomplete JIT source variants"); }
   for (const [ index, row ] of manifest.generated.entries()) {
-    if (row?.algorithm !== ALGORITHMS[index] || !Number.isSafeInteger(row.bytes) || row.bytes < 1 || row.bytes > MAX_SOURCE) { throw new Error("Invalid generated JIT source variant"); }
+    if (row?.algorithm !== ALGORITHMS[index] || !boundedInteger(row.bytes, 1, MAX_SOURCE)) {
+      throw new Error("Invalid generated JIT source variant");
+    }
     hashValue(row.sha256, "generated source");
   }
   if (fileHash(file) !== manifestHash) { throw new Error("JIT resource manifest changed during admission"); }

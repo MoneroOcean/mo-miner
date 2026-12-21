@@ -1,8 +1,7 @@
 "use strict";
 
-const fs = require("node:fs"), { createHash } = require("node:crypto"), { spawnSync } = require("node:child_process");
-const { isDeepStrictEqual } = require("node:util");
-const { fileHash } = require("./build-source-inputs");
+const fs = require("node:fs"), { createHash } = require("node:crypto"), { spawnSync } = require("node:child_process"),
+  { isDeepStrictEqual } = require("node:util"), { fileHash } = require("./build-source-inputs");
 
 // Release bytes and audits use the host's packaged binutils, never whatever PATH resolves first.
 const readelfTool = "/usr/bin/readelf", stripTool = "/usr/bin/strip";
@@ -15,18 +14,16 @@ function binutilsIdentity(tool) {
   return { path: canonical, sha256: fileHash(canonical), version };
 }
 
-/** Build tooling only: inspect bounded binutils metadata, never execute the candidate.
- * @param {string} file @param {string} flag */
-function elfReport(file, flag) {
+/** Build tooling only: inspect bounded binutils metadata, never execute the candidate. */
+function elfReport(/** @type {string} */ file, /** @type {string} */ flag) {
   const result = spawnSync(readelfTool, [ "--wide", flag, file ],
     { encoding: "utf8", timeout: 30000, maxBuffer: 1 << 20 });
   if (result.error || result.signal || result.status !== 0) { throw new Error("Cannot inspect native ELF: " + flag, { cause: result.error }); }
   return result.stdout;
 }
 
-/** Hash one finite regular-file range with bounded storage, including non-ALLOC GPU images.
- * @param {string} file @param {number} offset @param {number} size */
-function elfRangeHash(file, offset, size) {
+/** Hash one finite regular-file range with bounded storage, including non-ALLOC GPU images. */
+function elfRangeHash(/** @type {string} */ file, /** @type {number} */ offset, /** @type {number} */ size) {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
   try {
     const before = fs.fstatSync(fd, { bigint: true });
@@ -64,9 +61,8 @@ function elfSections(text, hash) {
   return rows;
 }
 
-/** Snapshot independently of strip; retain raw metadata in the build receipt and reject a
- * changing input. Every application/runtime payload participates, not just ALLOC sections.
- * @param {string} file */
+/** Snapshot independently of strip; retain raw metadata in the build receipt and reject a changing input. Every
+ * application/runtime payload participates, not just ALLOC sections. @param {string} file */
 function nativeElf(file) {
   const sha256 = fileHash(file), programHeaders = elfReport(file, "--program-headers");
   const sections = elfSections(elfReport(file, "--sections"), (offset, size) => elfRangeHash(file, offset, size));

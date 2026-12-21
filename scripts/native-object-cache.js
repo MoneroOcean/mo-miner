@@ -3,10 +3,10 @@
 
 // Native release objects are rebuilt into a fresh evidence directory on every run. This cache only avoids recompiling
 // individual C/C++ translation units; links and all admission checks remain owned by the producer.
-const fs = require("node:fs"), path = require("node:path");
-const crypto = require("node:crypto");
-const { spawnSync } = require("node:child_process");
-const { containsBuildPath, fileHash, sortedBuildEntries, buildDependencies } = require("./build-source-inputs");
+const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto"),
+  { spawnSync } = require("node:child_process");
+const { checkBuild, containsBuildPath, fileHash, sortedBuildEntries, buildDependencies, boundedInteger, isSha256,
+  boundedArray, isRecord } = require("./build-source-inputs");
 
 const MAX_COMMANDS = 65536, MAX_ARGS = 65536, MAX_FILES = 200000, MAX_JSON = 8 << 20;
 const generatedSuffix = /\.(?:c|cc|cpp|cxx|cuh|h|hh|hpp|hxx|inc|inl|ipp)$/i;
@@ -33,21 +33,17 @@ const orchestrationEnvironment = new Set([ "MOM_NATIVE_BUILD_OUTPUT", "MOM_NATIV
  * id: string, objectKey: string, cacheHit: boolean, dependencies: Array<{path: string, sha256: string}>,
  * startedAt: number, status?: number | null, stdout?: string, stderr?: string, error?: string,
  * signal?: NodeJS.Signals | null, objectSha256?: string, depfileSha256?: string}} NormalizedCommand */
-/** @param {string | Buffer} value */
-const digest = value => crypto.createHash("sha256").update(value).digest("hex");
+/** @param {string | Buffer} value */ const digest = value => crypto.createHash("sha256").update(value).digest("hex");
 
-/** @param {string} file @param {string} label */
-function regularFile(file, label) {
+function regularFile(/** @type {string} */ file, /** @type {string} */ label) {
   const stat = fs.lstatSync(file);
   if (!stat.isFile() || stat.isSymbolicLink()) { throw new Error(label + " is not a regular file: " + file); }
   return fs.realpathSync(file);
 }
 
-/** Resolve Windows environment keys case-insensitively after process.env has been copied.
- * Reject conflicting aliases while leaving the original child environment unchanged.
- * @param {NativeEnvironment} env @param {string} name @param {NodeJS.Platform} [platform]
- * @returns {string | undefined}
- */
+/** Resolve Windows environment keys case-insensitively after process.env has been copied. Reject conflicting aliases
+ * while leaving the original child environment unchanged. @param {NativeEnvironment} env @param {string} name
+ * @param {NodeJS.Platform} [platform] @returns {string | undefined} */
 function environmentValue(env, name, platform = process.platform) {
   if (platform !== "win32") { return env[name]; }
   const keys = Object.keys(env).filter(key => key.toLowerCase() === name.toLowerCase());
@@ -56,9 +52,8 @@ function environmentValue(env, name, platform = process.platform) {
   return keys.length ? env[keys[0] || ""] : undefined;
 }
 
-/** Resolve one explicitly selected executable without invoking a shell.
- * @param {string} name @param {NativeEnvironment} env @returns {ToolIdentity}
- */
+/** Resolve one explicitly selected executable without invoking a shell. @param {string} name
+ * @param {NativeEnvironment} env @returns {ToolIdentity} */
 function resolveExecutable(name, env) {
   if (typeof name !== "string" || !name || /[\0\r\n]/.test(name)) { throw new Error("Invalid native compiler path"); }
   const searchPath = environmentValue(env, "PATH") || "", pathExt = environmentValue(env, "PATHEXT") || ".COM;.EXE";
@@ -83,9 +78,8 @@ function resolveExecutable(name, env) {
   throw new Error("Cannot resolve native tool: " + name);
 }
 
-/** Paths in a fresh output are mapped into one stable, cache-owned source-like input tree.
- * @param {string} file @param {string} label */
-function ensureDirectory(file, label) {
+/** Paths in a fresh output are mapped into one stable, cache-owned source-like input tree. */
+function ensureDirectory(/** @type {string} */ file, /** @type {string} */ label) {
   const resolved = path.resolve(file);
   const parsed = path.parse(resolved), components = resolved.slice(parsed.root.length).split(path.sep).filter(Boolean);
   let current = parsed.root;
@@ -105,10 +99,8 @@ function ensureDirectory(file, label) {
  * __has_include observe the same namespace for every object in the batch. Never follow links. */
 /** @param {string} output @returns {Array<{file: string, relative: string, sha256: string}>} */
 function generatedFiles(output) {
-  /** @type {Array<{file: string, relative: string, sha256: string}>} */
-  const files = [];
-  /** @param {string} dir @param {string} prefix */
-  function walk(dir, prefix) {
+  /** @type {Array<{file: string, relative: string, sha256: string}>} */ const files = [];
+  function walk(/** @type {string} */ dir, /** @type {string} */ prefix) {
     for (const entry of sortedBuildEntries(dir)) {
       const file = path.join(dir, entry.name), relative = prefix ? prefix + "/" + entry.name : entry.name;
       if (entry.isDirectory()) { walk(file, relative); continue; }
@@ -151,10 +143,8 @@ function includeMembership(roots, output, generated, repo) {
     }
     const physical = fs.realpathSync(root), stat = fs.lstatSync(physical);
     if (!stat.isDirectory() || stat.isSymbolicLink()) { throw new Error("Native include root is not a real directory: " + selected); }
-    const entries = [];
-    const active = new Set();
-    /** @param {string} dir @param {string} prefix */
-    function walk(dir, prefix) {
+    const entries = [], active = new Set();
+    function walk(/** @type {string} */ dir, /** @type {string} */ prefix) {
       const realDir = fs.realpathSync(dir);
       if (active.has(realDir)) { return; }
       active.add(realDir);
@@ -189,21 +179,18 @@ function includeMembership(roots, output, generated, repo) {
   return digest(JSON.stringify(result));
 }
 
-/** Hash command environment without persisting its values in cache metadata.
- * @param {NativeEnvironment} env */
-function environmentHash(env) {
+/** Hash command environment without persisting its values in cache metadata. */
+function environmentHash(/** @type {NativeEnvironment} */ env) {
   const values = Object.fromEntries(Object.keys(env).sort().map(name => [ name, env[name] ]));
   return digest(JSON.stringify(values));
 }
 
-/** Hash selected non-depfile inputs once for the batch (e.g. VFS overlays or plugin bitcode).
- * @param {string[]} files
+/** Hash selected non-depfile inputs once for the batch (e.g. VFS overlays or plugin bitcode). @param {string[]} files
  * @returns {Array<{selected: string, real: string, sha256: string}>} */
 function captureKeyFiles(files) {
-  if (!Array.isArray(files) || files.length > MAX_FILES ||
-      files.some(file => typeof file !== "string" || !path.isAbsolute(file) || /[\0\r\n]/.test(file))) {
-    throw new Error("Native key files must be a bounded list of absolute paths");
-  }
+  checkBuild(boundedArray(files, 0, MAX_FILES) &&
+    !files.some(file => typeof file !== "string" || !path.isAbsolute(file) || /[\0\r\n]/.test(file)),
+  "Native key files must be a bounded list of absolute paths");
   return [ ...new Set(files.map(file => path.resolve(file))) ].sort().map(selected => {
     let real;
     try { real = regularFile(selected, "Native key file"); } catch (error) {
@@ -222,9 +209,8 @@ function readJson(file, max = MAX_JSON) {
   return JSON.parse(text);
 }
 
-/** Atomically publish small metadata within an already validated cache directory.
- * @param {string} file @param {unknown} value */
-function atomicJson(file, value) {
+/** Atomically publish small metadata within an already validated cache directory. */
+function atomicJson(/** @type {string} */ file, /** @type {unknown} */ value) {
   const temp = file + ".tmp-" + process.pid + "-" + crypto.randomBytes(6).toString("hex");
   const data = JSON.stringify(value) + "\n";
   if (Buffer.byteLength(data) > MAX_JSON) { throw new Error("Native cache metadata exceeds its bound"); }
@@ -233,9 +219,8 @@ function atomicJson(file, value) {
   fs.renameSync(temp, file);
 }
 
-/** Remove only cache-owned regular files; symlinks are rejected, never followed.
- * @param {string} slot */
-function clearSlot(slot) {
+/** Remove only cache-owned regular files; symlinks are rejected, never followed. */
+function clearSlot(/** @type {string} */ slot) {
   if (!fs.existsSync(slot)) { return; }
   const root = fs.lstatSync(slot);
   if (!root.isDirectory() || root.isSymbolicLink()) { throw new Error("Native object cache slot is not a real directory: " + slot); }
@@ -245,23 +230,23 @@ function clearSlot(slot) {
   }
 }
 
-/** Clear all cache-owned artifacts in a slot without following links.
- * @param {string} slot */
-function clearArtifacts(slot) {
+/** Clear all cache-owned artifacts in a slot without following links. */
+function clearArtifacts(/** @type {string} */ slot) {
   for (const name of fs.readdirSync(slot)) {
     const file = path.join(slot, name), stat = fs.lstatSync(file);
     if (stat.isDirectory() && !stat.isSymbolicLink()) { clearSlot(file); fs.rmdirSync(file); } else if (stat.isFile() && !stat.isSymbolicLink()) { fs.unlinkSync(file); } else { throw new Error("Unexpected native object cache artifact: " + file); }
   }
 }
 
-/** Keep at most one slot per logical output across successive batches.
- * @param {string} root @param {string} objectKey @param {string} id */
-function updateSlotIndex(root, objectKey, id) {
+/** Keep at most one slot per logical output across successive batches. */
+function updateSlotIndex(/** @type {string} */ root, /** @type {string} */ objectKey, /** @type {string} */ id) {
   const indexFile = path.join(root, "slots.json");
   let index = /** @type {{version?: number, slots?: Record<string, string>}} */ ({});
   try {
     index = readJson(indexFile);
-    if (!index || index.version !== 1 || !index.slots || typeof index.slots !== "object" || Array.isArray(index.slots)) { throw new Error("Invalid native object slot index"); }
+    if (!index || index.version !== 1 || !isRecord(index.slots)) {
+      throw new Error("Invalid native object slot index");
+    }
     for (const [ key, value ] of Object.entries(index.slots)) {
       if (typeof key !== "string" || typeof value !== "string" || !/^[a-f0-9]{40}$/.test(value)) { throw new Error("Invalid native object slot index entry"); }
     }
@@ -279,15 +264,13 @@ function updateSlotIndex(root, objectKey, id) {
   }
 }
 
-/** Prune only after a caller has completed every batch in this object namespace.
- * @param {string} root @param {string} output @param {string[]} liveObjects */
-function finalizeSlots(root, output, liveObjects) {
+/** Prune only after a caller has completed every batch in this object namespace. */
+function finalizeSlots(/** @type {string} */ root, /** @type {string} */ output, /** @type {string[]} */ liveObjects) {
   const live = new Set(liveObjects.map(file => path.relative(output, path.resolve(file)).split(path.sep).join("/")));
   const slotsRoot = path.join(root, "slots");
   if (!fs.existsSync(slotsRoot)) { return; }
   const indexFile = path.join(root, "slots.json");
-  /** @type {Record<string, string>} */
-  const kept = {};
+  /** @type {Record<string, string>} */ const kept = {};
   for (const name of fs.readdirSync(slotsRoot)) {
     if (!/^[a-f0-9]{40}$/.test(name)) { throw new Error("Unexpected native object cache slot name"); }
     const slot = path.join(slotsRoot, name), stat = fs.lstatSync(slot);
@@ -299,9 +282,8 @@ function finalizeSlots(root, output, liveObjects) {
   atomicJson(indexFile, { version: 1, slots: kept });
 }
 
-/** Recreate a slot's generated source tree from only this command's declared inputs.
- * @param {string} root */
-function resetGeneratedTree(root) {
+/** Recreate a slot's generated source tree from only this command's declared inputs. */
+function resetGeneratedTree(/** @type {string} */ root) {
   if (fs.existsSync(root)) {
     const stat = fs.lstatSync(root);
     if (!stat.isDirectory() || stat.isSymbolicLink()) { throw new Error("Generated native cache tree is unsafe"); }
@@ -310,8 +292,7 @@ function resetGeneratedTree(root) {
   fs.mkdirSync(root, { mode: 0o700 });
 }
 
-/** @param {string} root */
-function removeScratch(root) {
+function removeScratch(/** @type {string} */ root) {
   const stat = fs.lstatSync(root);
   if (!stat.isDirectory() || stat.isSymbolicLink()) { throw new Error("Native Ninja scratch directory is unsafe"); }
   fs.rmSync(root, { recursive: true, force: false });
@@ -325,8 +306,7 @@ function defaultDependencies(command, text, repo) {
   return dependencies;
 }
 
-/** @param {string} text @param {string} needle @param {string} replacement */
-function replacePath(text, needle, replacement) {
+function replacePath(/** @type {string} */ text, /** @type {string} */ needle, /** @type {string} */ replacement) {
   if (!needle) { return text; }
   const variants = new Set([ needle, needle.replaceAll("\\", "/"), needle.replaceAll("/", "\\") ]);
   let result = text;
@@ -360,9 +340,8 @@ function rewriteDependencyPath(text, from, to, format = "make") {
   return result;
 }
 
-/** Publish one fresh candidate file without following or replacing a symlink.
- * @param {string} file @param {string | Buffer} content */
-function writeFreshFile(file, content) {
+/** Publish one fresh candidate file without following or replacing a symlink. */
+function writeFreshFile(/** @type {string} */ file, /** @type {string | Buffer} */ content) {
   ensureDirectory(path.dirname(file), "Fresh native output path");
   if (fs.existsSync(file)) {
     const stat = fs.lstatSync(file);
@@ -373,17 +352,15 @@ function writeFreshFile(file, content) {
   fs.writeFileSync(temp, content, { flag: "wx", mode: 0o600 }); fs.renameSync(temp, file);
 }
 
-/** @param {string} file @param {string} output @param {string} repo */
-function logicalPath(file, output, repo) {
+function logicalPath(/** @type {string} */ file, /** @type {string} */ output, /** @type {string} */ repo) {
   const resolved = path.resolve(file);
   if (containsBuildPath(output, resolved)) { return "output/" + path.relative(output, resolved).split(path.sep).join("/"); }
   if (containsBuildPath(repo, resolved)) { return "repo/" + path.relative(repo, resolved).split(path.sep).join("/"); }
   return "external/" + fs.realpathSync(resolved);
 }
 
-/** A same-namespace build lock protects slot replacement and generated Ninja state.
- * @param {string} root */
-function acquireLock(root) {
+/** A same-namespace build lock protects slot replacement and generated Ninja state. */
+function acquireLock(/** @type {string} */ root) {
   const lock = path.join(root, ".lock");
   for (let tries = 0; tries < 2; tries++) {
     try {
@@ -424,14 +401,12 @@ function windowsQuote(arg) {
   return '"' + arg.replaceAll('"', '\\"') + '"';
 }
 
-/** @param {string} value */
-function ninjaPath(value) {
+function ninjaPath(/** @type {string} */ value) {
   if (/[\0\r\n]/.test(value)) { throw new Error("Invalid Ninja graph path"); }
   return value.replaceAll("$", () => "$$").replaceAll(" ", "$ ").replaceAll(":", "$:");
 }
 
-/** Escape a shell-quoted command fragment for Ninja's variable syntax.
- * @param {string} value */
+/** Escape a shell-quoted command fragment for Ninja's variable syntax. @param {string} value */
 function ninjaValue(value) { return value.replaceAll("$", () => "$$"); }
 
 /**
@@ -447,45 +422,46 @@ function ninjaValue(value) { return value.replaceAll("$", () => "$$"); }
  */
 function compileNativeObjects(options) {
   const repo = path.resolve(options.repo), output = path.resolve(options.output);
-  if (!path.isAbsolute(options.repo) || !path.isAbsolute(options.output) || fs.realpathSync(repo) !== repo ||
-      fs.realpathSync(output) !== output || !fs.lstatSync(repo).isDirectory() || !fs.lstatSync(output).isDirectory()) {
-    throw new Error("Native object cache requires real absolute repo and fresh output directories");
-  }
+  checkBuild(path.isAbsolute(options.repo) && path.isAbsolute(options.output) && fs.realpathSync(repo) === repo &&
+    fs.realpathSync(output) === output && fs.lstatSync(repo).isDirectory() && fs.lstatSync(output).isDirectory(),
+  "Native object cache requires real absolute repo and fresh output directories");
   if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(options.namespace) || options.namespace.split("/").some(part => !part || part === "." || part === "..")) {
     throw new Error("Invalid native object cache namespace");
   }
   const { commands } = options;
-  if (!Array.isArray(commands) || !commands.length || commands.length > MAX_COMMANDS) { throw new Error("Invalid native object compile batch"); }
-  if (options.includeRoots !== undefined && (!Array.isArray(options.includeRoots) || options.includeRoots.length > 4096)) { throw new Error("Invalid native include-root list"); }
-  if (options.keyFiles !== undefined && (!Array.isArray(options.keyFiles) || options.keyFiles.length > MAX_FILES)) { throw new Error("Invalid native key-file list"); }
-  if (options.jobs !== undefined && (!Number.isSafeInteger(options.jobs) || options.jobs < 1 || options.jobs > 256)) { throw new Error("Invalid native Ninja job count"); }
+  if (!boundedArray(commands, 1, MAX_COMMANDS)) { throw new Error("Invalid native object compile batch"); }
+  if (options.includeRoots !== undefined && !boundedArray(options.includeRoots, 0, 4096)) {
+    throw new Error("Invalid native include-root list");
+  }
+  if (options.keyFiles !== undefined && !boundedArray(options.keyFiles, 0, MAX_FILES)) {
+    throw new Error("Invalid native key-file list");
+  }
+  if (options.jobs !== undefined && !boundedInteger(options.jobs, 1, 256)) {
+    throw new Error("Invalid native Ninja job count");
+  }
   if ((options.finalize === true) !== Array.isArray(options.liveObjects) || (options.liveObjects && options.liveObjects.length > MAX_COMMANDS) ||
       (options.liveObjects || []).some(file => typeof file !== "string" || !path.isAbsolute(file) || !containsBuildPath(output, path.resolve(file)))) {
     throw new Error("Finalizing native cache requires the complete live object list inside the fresh output");
   }
   // Candidate/container paths identify the producer invocation, not the compile. Strip them
   // from the private compiler environment as well as the key so they cannot affect outputs.
-  const suppliedEnv = options.environment || process.env;
-  const forceRebuild = suppliedEnv["MOM_FORCE_REBUILD"];
-  if (forceRebuild !== undefined && forceRebuild !== "" && forceRebuild !== "0" && forceRebuild !== "1") {
-    throw new Error("MOM_FORCE_REBUILD must be 0 or 1");
-  }
+  const suppliedEnv = options.environment || process.env, forceRebuild = suppliedEnv["MOM_FORCE_REBUILD"];
+  checkBuild(forceRebuild === undefined || forceRebuild === "" || forceRebuild === "0" || forceRebuild === "1",
+    "MOM_FORCE_REBUILD must be 0 or 1");
   const env = /** @type {NativeEnvironment} */ (Object.fromEntries(Object.entries(suppliedEnv)
     .filter(([ name, value ]) => typeof value === "string" && !orchestrationEnvironment.has(name))));
   for (const [ name, value ] of Object.entries(env)) {
     if (typeof value !== "string" || /[\0]/.test(name + value)) { throw new Error("Invalid native build environment"); }
   }
-  const envHash = environmentHash(env);
-  const keyFileHashes = captureKeyFiles(options.keyFiles || []);
-  const keyFilePaths = new Set(keyFileHashes.map(item => item.real));
+  const envHash = environmentHash(env), keyFileHashes = captureKeyFiles(options.keyFiles || []),
+    keyFilePaths = new Set(keyFileHashes.map(item => item.real));
   const helperHash = fileHash(__filename), parserHash = fileHash(require.resolve("./build-source-inputs"));
   const nativeCacheParent = path.join(repo, "build", "cache", "native-objects", "v1");
   ensureDirectory(nativeCacheParent, "Native object cache path");
   const cacheRoot = ensureDirectory(path.join(nativeCacheParent, ...options.namespace.split("/")), "Native object cache namespace");
   if (containsBuildPath(cacheRoot, output) || containsBuildPath(output, cacheRoot)) { throw new Error("Native object cache and fresh output must be separate"); }
   const release = acquireLock(cacheRoot);
-  /** @type {string | null} */
-  let scratch = null;
+  /** @type {string | null} */ let scratch = null;
   try {
     // Remove only interrupted, private per-invocation Ninja scratch directories.
     for (const name of fs.readdirSync(cacheRoot).filter(name => name.startsWith(".run-"))) {
@@ -498,7 +474,9 @@ function compileNativeObjects(options) {
     for (const entry of commands) {
       if (!entry || typeof entry.source !== "string" || !path.isAbsolute(entry.source)) { throw new Error("Native command needs an absolute source"); }
       if (containsBuildPath(output, path.resolve(entry.source))) { declaredGenerated.add(path.resolve(entry.source)); }
-      if (entry.generatedInputs !== undefined && (!Array.isArray(entry.generatedInputs) || entry.generatedInputs.length > MAX_FILES)) { throw new Error("Invalid generated native input list"); }
+      if (entry.generatedInputs !== undefined && !boundedArray(entry.generatedInputs, 0, MAX_FILES)) {
+        throw new Error("Invalid generated native input list");
+      }
       for (const input of entry.generatedInputs || []) {
         if (typeof input !== "string" || !path.isAbsolute(input) || !containsBuildPath(output, path.resolve(input)) || !generatedSuffix.test(input)) {
           throw new Error("Generated native inputs must be declared source-like files inside the fresh output");
@@ -506,16 +484,14 @@ function compileNativeObjects(options) {
         declaredGenerated.add(path.resolve(input));
       }
     }
-    const generatedEntries = generatedFiles(output);
-    const generated = new Set(generatedEntries.map(item => item.file));
+    const generatedEntries = generatedFiles(output), generated = new Set(generatedEntries.map(item => item.file));
     if ([ ...declaredGenerated ].some(file => !generated.has(file))) { throw new Error("Declared generated native input is missing or not source-like"); }
     const generatedNames = generatedEntries.map(({ relative }) => relative);
     if (new Set(generatedNames).size !== generatedNames.length) { throw new Error("Duplicate generated native input"); }
     const membership = includeMembership(options.includeRoots || [], output, generatedEntries.map(item => item.file), repo);
 
     // Ninja is preferred but optional; a missing Ninja uses the same tokenized runner directly.
-    /** @type {ToolIdentity | null} */
-    let ninjaTool = null;
+    /** @type {ToolIdentity | null} */ let ninjaTool = null;
     if (options.ninja !== undefined || env["MOM_NATIVE_NINJA"]) { ninjaTool = resolveExecutable(options.ninja || env["MOM_NATIVE_NINJA"] || "", env); } else {
       try { ninjaTool = resolveExecutable("ninja", env); } catch (error) {
         if (!(error instanceof Error) || !error.message.startsWith("Cannot resolve native tool:")) { throw error; }
@@ -535,23 +511,19 @@ function compileNativeObjects(options) {
       }
     }
     /** @type {NormalizedCommand[]} */
-    const normalized = [];
-    const seenSlots = new Set();
-    /** @type {Map<string, ToolIdentity>} */
-    const compilerIdentities = new Map();
+    const normalized = [], seenSlots = new Set();
+    /** @type {Map<string, ToolIdentity>} */ const compilerIdentities = new Map();
     for (const entry of commands) {
-      if (typeof entry.command !== "string" || !Array.isArray(entry.args) || entry.args.length > MAX_ARGS ||
+      if (typeof entry.command !== "string" || !boundedArray(entry.args, 0, MAX_ARGS) ||
           entry.args.some(arg => typeof arg !== "string" || /[\0\r\n]/.test(arg) || Buffer.byteLength(arg) > (1 << 20)) ||
           !path.isAbsolute(entry.object) || !path.isAbsolute(entry.depfile) ||
           !containsBuildPath(output, path.resolve(entry.object)) || !containsBuildPath(output, path.resolve(entry.depfile)) ||
           path.resolve(entry.object) === path.resolve(entry.depfile) ||
-          (entry.timeout !== undefined && (!Number.isSafeInteger(entry.timeout) || entry.timeout < 1 || entry.timeout > 3600000))) {
+          (entry.timeout !== undefined && !boundedInteger(entry.timeout, 1, 3600000))) {
         throw new Error("Malformed native compile command");
       }
       const source = path.resolve(entry.source), object = path.resolve(entry.object), depfile = path.resolve(entry.depfile);
-      if (seenSlots.has(object)) {
-        throw new Error("Duplicate native object output: " + object);
-      } seenSlots.add(object);
+      checkBuild(!seenSlots.has(object), "Duplicate native object output: " + object); seenSlots.add(object);
       const compiler = compilerIdentities.get(entry.command) || resolveExecutable(entry.command, env); compilerIdentities.set(entry.command, compiler);
       const id = digest(JSON.stringify([ options.namespace, logicalPath(source, output, repo), path.relative(output, object).split(path.sep).join("/") ])).slice(0, 40);
       const slotPath = path.join(cacheRoot, "slots", id), slot = cacheDisabled ? slotPath : ensureDirectory(slotPath, "Native object slot");
@@ -575,17 +547,17 @@ function compileNativeObjects(options) {
         ninja: selectedNinja ? { path: selectedNinja, sha256: ninjaTool?.sha256 || "" } : null };
       const signature = digest(JSON.stringify(base));
       let valid = false;
-      /** @type {Array<{path: string, sha256: string}>} */
-      let deps = [];
+      /** @type {Array<{path: string, sha256: string}>} */ let deps = [];
       if (!cacheDisabled) {
         try {
           const receipt = readJson(stateFile);
           // A different compile recipe cannot reuse this object; avoid reading its old
           // dependency closure. Newly compiled inputs are still verified below.
-          if (receipt.version === 2 && receipt.signature === signature && Array.isArray(receipt.dependencies) && receipt.dependencies.length <= MAX_FILES) {
+          if (receipt.version === 2 && receipt.signature === signature &&
+            boundedArray(receipt.dependencies, 0, MAX_FILES)) {
             deps = receipt.dependencies;
             const dependenciesCurrent = deps.every(item => {
-              if (!item || typeof item.path !== "string" || typeof item.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(item.sha256)) { return false; }
+              if (!item || typeof item.path !== "string" || !isSha256(item.sha256)) { return false; }
               const dependency = item.path.startsWith("output/") ? path.resolve(output, item.path.slice("output/".length)) : item.path;
               if (!path.isAbsolute(dependency) || (item.path.startsWith("output/") && !containsBuildPath(output, dependency))) { return false; }
               return fileHash(regularFile(dependency, "Native dependency")) === item.sha256;
@@ -624,7 +596,7 @@ function compileNativeObjects(options) {
       }
       fs.writeFileSync(graphFile, graph, { mode: 0o600, flag: "wx" });
       const jobs = options.jobs ?? 1;
-      if (!Number.isSafeInteger(jobs) || jobs < 1 || jobs > 256) { throw new Error("Invalid native Ninja job count"); }
+      if (!boundedInteger(jobs, 1, 256)) { throw new Error("Invalid native Ninja job count"); }
       const args = [ "-f", graphFile, "-v", "-j", String(jobs), ...misses.map(item => item.cachedObject) ];
       const result = spawnSync(selectedNinja, args, { cwd: buildScratch, env, encoding: "utf8", timeout: 3600000, maxBuffer: 32 << 20 });
       for (const [ index, item ] of misses.entries()) {
@@ -664,8 +636,7 @@ function compileNativeObjects(options) {
         if (currentCompiler.real !== item.compiler.real || currentCompiler.sha256 !== item.compiler.sha256) {
           throw new Error("Native compiler changed during object production: " + item.entry.command);
         }
-        /** @type {string} */
-        let admittedDepText;
+        /** @type {string} */ let admittedDepText;
         if (!cacheDisabled) {
           const objectBytes = fs.readFileSync(item.cachedObject);
           writeFreshFile(item.object, objectBytes);
@@ -686,9 +657,10 @@ function compileNativeObjects(options) {
         const rawDeps = (options.resolveDependencies || ((info) => defaultDependencies(info.command, info.depfileText, info.repo)))({
           command: item.entry, depfileText: admittedDepText, repo,
         });
-        if (!Array.isArray(rawDeps) || !rawDeps.length || rawDeps.length > MAX_FILES) { throw new Error("Invalid resolved native dependencies for " + item.entry.source); }
-        /** @type {Array<{path: string, sha256: string}>} */
-        const dependencies = [];
+        if (!boundedArray(rawDeps, 1, MAX_FILES)) {
+          throw new Error("Invalid resolved native dependencies for " + item.entry.source);
+        }
+        /** @type {Array<{path: string, sha256: string}>} */ const dependencies = [];
         const previousDependencies = new Map(item.dependencies.map(previous => [ previous.path, previous.sha256 ]));
         for (const dep of [ ...new Set(rawDeps) ]) {
           if (typeof dep !== "string" || !path.isAbsolute(dep)) { throw new Error("Resolved native dependencies must be absolute paths"); }
@@ -704,14 +676,11 @@ function compileNativeObjects(options) {
             dependencies.push({ path: "output/" + rel, sha256: hash });
             continue;
           }
-          if (containsBuildPath(cacheRoot, real)) {
-            throw new Error("Undeclared cache-local native dependency: " + real);
-          }
+          checkBuild(!containsBuildPath(cacheRoot, real), "Undeclared cache-local native dependency: " + real);
           if (keyFilePaths.has(real)) { continue; }
           const hash = fileHash(real);
-          if (previousDependencies.has(real) && previousDependencies.get(real) !== hash) {
-            throw new Error("Native dependency changed during compilation: " + real);
-          }
+          checkBuild(!previousDependencies.has(real) || previousDependencies.get(real) === hash,
+            "Native dependency changed during compilation: " + real);
           if (fs.statSync(real).ctimeMs > item.startedAt) { throw new Error("Native dependency changed during compilation: " + real); }
           dependencies.push({ path: real, sha256: hash });
         }

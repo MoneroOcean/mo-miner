@@ -4,20 +4,18 @@
 // This proves local receipt continuity only; it does not qualify a native release.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
-const { hasExactBuildFields, fileHash, readBuildJsonSnapshot, readBuildText, sourceInputs, verifySourceInputs } = require("./build-source-inputs");
+const { checkBuild, hasExactBuildFields, fileHash, readBuildJsonSnapshot, readBuildText, sourceInputs,
+  verifySourceInputs, absolutePath, linkSearchRoots, linkerFiles, staticLinkLibrary, isRecord,
+  resolvedPath } = require("./build-source-inputs");
 const { isStaticArchive } = require("./native-audit");
 const { hermesPins, hermesRecipeFiles, hermesSourceFiles } = require("./build-native-hermes");
 const { comgrSdkInputs } = require("./native-comgr-inputs");
-const { admitSyclSource, rocmInputs, staticSyclRecipeFiles, syclRevision } = require("./native-sycl-inputs");
-const { elfReport } = require("./native-elf");
-const { verifyLinuxSysrootRecord } = require("./native-linux-sysroot");
+const { admitSyclSource, rocmInputs, staticSyclRecipeFiles, syclRevision } = require("./native-sycl-inputs"),
+  { elfReport } = require("./native-elf"), { verifyLinuxSysrootRecord } = require("./native-linux-sysroot");
 
-const repo = path.resolve(__dirname, "..");
-const openmpContainerPath = "/openmp/libomp.a";
-const openmpProviderFile = /^lib(?:omp|iomp5|gomp)(?:\.a|\.so(?:\.[0-9]+)*)?$/i;
-const hermesRecipe = hermesRecipeFiles("linux");
-const supportLinks = new Set([ "dl", "pthread", "m", "z", "zstd", "stdc++fs" ]);
-const digest = /^[0-9a-f]{64}$/;
+const repo = path.resolve(__dirname, ".."), openmpContainerPath = "/openmp/libomp.a",
+  openmpProviderFile = /^lib(?:omp|iomp5|gomp)(?:\.a|\.so(?:\.[0-9]+)*)?$/i;
+const hermesRecipe = hermesRecipeFiles("linux"), digest = /^[0-9a-f]{64}$/;
 /**
  * JSON fields are still validated at each producer boundary; the named keys allow checked
  * schema access while the open index handles the exact dynamic path/hash maps.
@@ -39,15 +37,9 @@ const digest = /^[0-9a-f]{64}$/;
 /** @param {unknown} value @returns {value is JsonRecord} */
 function record(value) { return value !== null && typeof value === "object" && !Array.isArray(value); }
 
-/** Keep path admission independent of the release composer; it may import this reader. @param {unknown} value @returns {value is string} */
-function absolutePath(value) {
-  return typeof value === "string" && value.length <= 4096 && path.isAbsolute(value) &&
-    !Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
-}
-
 /** @param {string} file @param {string} label @param {"file" | "directory"} [kind] */
 function canonicalPath(file, label, kind = "file") {
-  if (!absolutePath(file) || path.resolve(file) !== file) { throw new Error(`${label} must be an absolute canonical path`); }
+  if (!resolvedPath(file)) { throw new Error(`${label} must be an absolute canonical path`); }
   const stat = fs.lstatSync(file);
   if ((kind === "file" && !stat.isFile()) || (kind === "directory" && !stat.isDirectory()) || fs.realpathSync(file) !== file) {
     throw new Error(`${label} must be a canonical regular ${kind}`);
@@ -55,11 +47,10 @@ function canonicalPath(file, label, kind = "file") {
   return file;
 }
 
-/** Fingerprinted inputs may be selected through producer-recorded tool/archive symlinks.
- * Keep their literal path, but bind the regular canonical target before hashing.
- * @param {string} file @param {string} label */
+/** Fingerprinted inputs may be selected through producer-recorded tool/archive symlinks. Keep their literal path, but
+ * bind the regular canonical target before hashing. @param {string} file @param {string} label */
 function canonicalInputPath(file, label) {
-  if (!absolutePath(file) || path.resolve(file) !== file || !fs.statSync(file).isFile() || !path.isAbsolute(fs.realpathSync(file))) {
+  if (!resolvedPath(file) || !fs.statSync(file).isFile() || !path.isAbsolute(fs.realpathSync(file))) {
     throw new Error(`${label} must resolve to a canonical regular file`);
   }
   return file;
@@ -69,7 +60,7 @@ function canonicalInputPath(file, label) {
  * Admit only symlink spellings which resolve to that exact selected canonical file.
  * @param {string | undefined} cachePath @param {string} admittedPath */
 function cachePathMatches(cachePath, admittedPath) {
-  if (!cachePath || !absolutePath(cachePath) || path.resolve(cachePath) !== cachePath) { return false; }
+  if (!cachePath || !resolvedPath(cachePath)) { return false; }
   try { return fs.realpathSync(cachePath) === canonicalPath(admittedPath, "Admitted CUDA archive"); } catch { return false; }
 }
 
@@ -81,11 +72,10 @@ function verifyX64Elf(file, label) {
       !/^\s*Machine:\s+Advanced Micro Devices X86-64\s*$/m.test(header)) { throw new Error(`${label} is not Linux ELF64 x86-64`); }
 }
 
-/** NVRTC records exact lib64 paths which can be producer-created symlinks into sibling
- * extracted packages. Admit only regular archive targets within that SDK input root.
- * @param {string} file @param {string} sdk */
+/** NVRTC records exact lib64 paths which can be producer-created symlinks into sibling extracted packages. Admit only
+ * regular archive targets within that SDK input root. @param {string} file @param {string} sdk */
 function nvrtcArchive(file, sdk) {
-  if (!absolutePath(file) || path.resolve(file) !== file) { throw new Error("NVRTC archive path is not canonical"); }
+  if (!resolvedPath(file)) { throw new Error("NVRTC archive path is not canonical"); }
   const target = fs.realpathSync(file), root = fs.realpathSync(path.dirname(sdk)), relative = path.relative(root, target);
   if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative) || !fs.statSync(target).isFile() || !isStaticArchive(target)) {
     throw new Error("NVRTC archive target escapes its selected input root or is not static");
@@ -164,9 +154,8 @@ function verifyHashMaps(maps, openmpArchive = undefined) {
   return { files, bindings };
 }
 
-/** With an admitted archive, remap only the producer's exact container mount and reject other
- * OpenMP provider names in direct or linker-wrapped tokens.
- * @param {string[]} links @param {string | undefined} openmpArchive */
+/** With an admitted archive, remap only the producer's exact container mount and reject other OpenMP provider names in
+ * direct or linker-wrapped tokens. @param {string[]} links @param {string | undefined} openmpArchive */
 function bindOpenmpLinks(links, openmpArchive) {
   const archive = openmpArchive || "";
   if (!archive) { return links; }
@@ -179,8 +168,7 @@ function bindOpenmpLinks(links, openmpArchive) {
     }
     return openmpProviderFile.test(path.basename(token));
   };
-  /** @param {string} token */
-  function bind(token) {
+  function bind(/** @type {string} */ token) {
     if (token === openmpContainerPath || token === archive) { return archive; }
     if (token.startsWith("-Wl,")) {
       const parts = token.slice(4).split(",");
@@ -191,17 +179,15 @@ function bindOpenmpLinks(links, openmpArchive) {
       }
       return "-Wl," + parts.map(part => part === openmpContainerPath || part === archive ? archive : part).join(",");
     }
-    if (token.includes("/openmp") || alternateProvider(token)) {
-      throw new Error("AdaptiveCpp link bypasses the admitted OpenMP archive");
-    }
+    checkBuild(!token.includes("/openmp") && !alternateProvider(token),
+      "AdaptiveCpp link bypasses the admitted OpenMP archive");
     return token;
   }
   const result = links.map(bind);
   for (let i = 0; i + 1 < links.length; i++) {
-    if ((links[i] === "-L" && links[i + 1] === "/openmp") ||
-        (links[i] === "-l" && alternateProvider("-l" + (links[i + 1] || "")))) {
-      throw new Error("AdaptiveCpp link bypasses the admitted OpenMP archive");
-    }
+    checkBuild((links[i] !== "-L" || links[i + 1] !== "/openmp") &&
+      (links[i] !== "-l" || !alternateProvider("-l" + (links[i + 1] || ""))),
+    "AdaptiveCpp link bypasses the admitted OpenMP archive");
   }
   return result;
 }
@@ -211,9 +197,8 @@ function bindOpenmpLinks(links, openmpArchive) {
 function verifyRecipe(value, files, label) {
   const recipe = boundedRecord(value, `${label} recipe`, 2), graph = boundedRecord(recipe.graph, `${label} recipe graph`, 32);
   const sourceFiles = boundedRecord(recipe.files, `${label} source inventory`, 1);
-  if (Object.keys(sourceFiles).length || !hasExactBuildFields(graph, files)) {
-    throw new Error(`${label} recipe membership differs`);
-  }
+  checkBuild(!Object.keys(sourceFiles).length && hasExactBuildFields(graph, files),
+    `${label} recipe membership differs`);
   verifySourceInputs(value, sourceInputs(repo, [], files), label + " recipe");
 }
 
@@ -228,12 +213,9 @@ function gitOutput(command, args) {
   return result.stdout;
 }
 
-/** @param {string} text @param {string} key @param {string} expected */
-function requireCacheValue(text, key, expected) {
+function requireCacheValue(/** @type {string} */ text, /** @type {string} */ key, /** @type {string} */ expected) {
   const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), matches = [ ...text.matchAll(new RegExp(`^${escaped}:[^=\\r\\n]*=([^\\r\\n]*)$`, "gm")) ];
-  if (matches.length !== 1 || matches[0]?.[1] !== expected) {
-    throw new Error("Native SDK CMake cache differs: " + key);
-  }
+  checkBuild(matches.length === 1 && matches[0]?.[1] === expected, "Native SDK CMake cache differs: " + key);
 }
 
 /** Validate the reviewed AdaptiveCpp static-GPU configure contract without invoking tools.
@@ -281,53 +263,34 @@ function verifySyclCache(build, source, backend, inputs) {
   }
 }
 
-/** Resolve the producer's named static libraries and hash explicit path/link inputs.
- * OS support names remain tokens for the later final-link policy.
- * @param {string[]} tokens @param {Record<string,string>} files */
+/** Resolve the producer's named static libraries and hash explicit path/link inputs. OS support names remain tokens for
+ * the later final-link policy. @param {string[]} tokens @param {Record<string,string>} files */
 function resolveStaticLinks(tokens, files) {
-  const roots = /** @type {string[]} */ ([]), resolved = /** @type {Record<string, string>} */ ({}), selected = { ...files };
-  /** @param {string} file */
-  const add = file => {
+  const resolved = /** @type {Record<string, string>} */ ({}), selected = { ...files };
+  /** @param {string} file */ const add = file => {
     canonicalPath(file, "Native SDK link input");
     if (file.endsWith(".a") && !isStaticArchive(file)) { throw new Error("Native SDK link input is not static: " + file); }
     const sha256 = fileHash(file);
     if (selected[file] && selected[file] !== sha256) { throw new Error("Native SDK link hash conflicts with its receipt: " + file); }
     selected[file] = sha256;
   };
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i] || "";
-    if (token === "-L") {
-      const root = tokens[++i];
-      canonicalPath(root || "", "Native SDK library root", "directory"); roots.push(root || "");
-    } else if (token.startsWith("-L")) {
-      const root = token.slice(2); canonicalPath(root, "Native SDK library root", "directory"); roots.push(root);
-    }
-  }
+  const roots = linkSearchRoots(tokens, root => canonicalPath(root, "Native SDK library root", "directory"));
   for (const token of tokens) {
     if (token.startsWith("-l")) {
-      const name = token.slice(2);
-      if (!/^[A-Za-z0-9_+.-]{1,128}$/.test(name)) { throw new Error("Invalid native SDK library token"); }
-      if (supportLinks.has(name)) { continue; }
-      const candidates = roots.map(root => path.join(root, "lib" + name + ".a")).filter(file => fs.existsSync(file));
-      const candidate = candidates[0];
-      if (candidates.length !== 1 || !candidate) { throw new Error(candidates.length ? "Ambiguous static native SDK library: " + name : "Missing static native SDK library: " + name); }
-      add(candidate); resolved[token] = candidate;
+      const candidate = staticLinkLibrary(token, roots, "unique");
+      if (!candidate) { continue; }
+      add(candidate);
+      resolved[token] = candidate;
     } else if (absolutePath(token) && !roots.includes(token)) {
       if (!selected[token]) { throw new Error("Direct SDK link is absent from producer fingerprints: " + token); }
       add(token);
     }
-    if (token.startsWith("-Wl,")) {
-      for (const part of token.slice(4).split(",")) {
-        if (absolutePath(part)) {
-          if (!selected[part]) { throw new Error("Linker path is absent from producer fingerprints: " + part); }
-          add(part);
-        }
+    for (const file of linkerFiles(token)) {
+      if (!selected[file]) {
+        const kind = token.startsWith("--ld-path=") ? "Selected LLD" : "Linker path";
+        throw new Error(kind + " is absent from producer fingerprints: " + file);
       }
-    }
-    if (token.startsWith("--ld-path=")) {
-      const linker = token.slice("--ld-path=".length);
-      if (!selected[linker]) { throw new Error("Selected LLD is absent from producer fingerprints: " + linker); }
-      add(linker);
+      add(file);
     }
   }
   return { files: selected, roots, resolved };
@@ -341,7 +304,7 @@ function resolveStaticLinks(tokens, files) {
 function nativeStaticRuntimeInputs(receiptFile, options = {}) {
   if (process.platform !== "linux" || process.arch !== "x64") { throw new Error("AdaptiveCpp SDK receipt is Linux x86-64 only"); }
   if (!record(options) || Object.keys(options).some(key => ![ "openmpSdkRoot", "gitRunner", "readComgr", "readOpenmp" ].includes(key)) ||
-      options.openmpSdkRoot !== undefined && (!absolutePath(options.openmpSdkRoot) || path.resolve(options.openmpSdkRoot) !== options.openmpSdkRoot) ||
+      options.openmpSdkRoot !== undefined && (!resolvedPath(options.openmpSdkRoot)) ||
       options.gitRunner !== undefined && typeof options.gitRunner !== "function" ||
       options.readComgr !== undefined && typeof options.readComgr !== "function" ||
       options.readOpenmp !== undefined && (typeof options.readOpenmp !== "function" || options.openmpSdkRoot === undefined)) {
@@ -384,10 +347,8 @@ function nativeStaticRuntimeInputs(receiptFile, options = {}) {
   const libraries = /** @type {Record<string, string>} */ (/** @type {unknown} */ (boundedRecord(r.libraries, "AdaptiveCpp library hashes", 512)));
   if (!hasExactBuildFields(libraries, libs)) { throw new Error("AdaptiveCpp library membership differs from its receipt"); }
   const fingerprints = /** @type {Record<string, string>} */ (/** @type {unknown} */ (boundedRecord(r.fingerprints, "AdaptiveCpp input fingerprints", 8192)));
-  if (Object.entries(hostInputs).some(([ file, sha ]) => fingerprints[file] !== sha) ||
-      !Object.hasOwn(fingerprints, inputs.cxx)) {
-    throw new Error("AdaptiveCpp output/compiler fingerprints differ");
-  }
+  checkBuild(!Object.entries(hostInputs).some(([ file, sha ]) => fingerprints[file] !== sha) &&
+    Object.hasOwn(fingerprints, inputs.cxx), "AdaptiveCpp output/compiler fingerprints differ");
   let openmp;
   if (options.openmpSdkRoot !== undefined) {
     canonicalPath(options.openmpSdkRoot, "OpenMP SDK root", "directory");
@@ -433,9 +394,7 @@ function nativeStaticRuntimeInputs(receiptFile, options = {}) {
 
 /** @param {string} receipt @param {{gitRunner?: (command: string, args: string[]) => string}} [options] */
 function nativeHermesInputs(receipt, options = {}) {
-  if (process.platform !== "linux" || process.arch !== "x64") {
-    throw new Error("Hermes receipt is Linux x86-64 only");
-  }
+  checkBuild(process.platform === "linux" && process.arch === "x64", "Hermes receipt is Linux x86-64 only");
   if (!record(options) || Object.keys(options).some(key => key !== "gitRunner") ||
       options.gitRunner !== undefined && typeof options.gitRunner !== "function") { throw new Error("Invalid Hermes receipt options"); }
   const { file, sha256: receiptSha256, value: r } = readReceipt(receipt), root = path.dirname(file);
@@ -455,12 +414,10 @@ function nativeHermesInputs(receipt, options = {}) {
   const git = Object.keys(fingerprints).find(file => path.basename(file) === "git");
   if (!git) { throw new Error("Hermes tool fingerprints omit Git"); }
   const runGit = options.gitRunner || gitOutput;
-  if (runGit(git, [ "-C", r.source, "rev-parse", "HEAD" ]).trim() !== hermesPins.revision ||
-      runGit(git,
-        [ "-C", r.source, "diff", "--name-only", "HEAD" ]).trim() !== "lib/InternalJavaScript/01-Promise.js" ||
-      runGit(git, [ "-C", r.source, "ls-files", "--others", "--directory", "--" ]).length !== 0) {
-    throw new Error("Hermes checkout differs from the pinned, patched source");
-  }
+  checkBuild(runGit(git, [ "-C", r.source, "rev-parse", "HEAD" ]).trim() === hermesPins.revision &&
+    runGit(git, [ "-C", r.source, "diff", "--name-only", "HEAD" ]).trim() === "lib/InternalJavaScript/01-Promise.js" &&
+    runGit(git, [ "-C", r.source, "ls-files", "--others", "--directory", "--" ]).length === 0,
+  "Hermes checkout differs from the pinned, patched source");
   if (fs.existsSync(path.join(r.source, ".git/objects/info/alternates"))) { throw new Error("Hermes source may not borrow mutable Git objects"); }
   const names = runGit(git, [ "-C", r.source, "ls-files", "-z" ]), actualSources = hermesSourceFiles(r.source, names);
   if (!isDeepStrictEqual(sources, actualSources) || sources["lib/InternalJavaScript/01-Promise.js"] !== hermesPins.promiseSha256) {
@@ -531,9 +488,7 @@ function nativeRocmHostInputs(receipt, options = {}) {
   }
   // libelf/libnuma come from the glibc sysroot packages and libdrm from its source-built SDK.
   const dependencies = boundedRecord(r.stagedDependencies, "ROCm staged dependencies", 8), owners = { drm: "libdrm", drmAmdgpu: "libdrm", elf: "libelf-dev", numa: "libnuma-dev" };
-  if (!hasExactBuildFields(dependencies, Object.keys(owners))) {
-    throw new Error("ROCm dependency membership differs");
-  }
+  checkBuild(hasExactBuildFields(dependencies, Object.keys(owners)), "ROCm dependency membership differs");
   for (const [ name, owner ] of Object.entries(owners)) {
     const item = exactRecord(dependencies[name], [ "path", "sha256", "package", "architecture", "version", "status", "staged", "stagedSha256" ], "ROCm staged dependency");
     const expectedName = name === "drmAmdgpu" ? "libdrm_amdgpu.a" : `lib${name}.a`;
@@ -563,11 +518,10 @@ function nativeRocmHostInputs(receipt, options = {}) {
   if (!hasExactBuildFields(hostCompilers, [ "cc", "cxx" ]) || Object.values(hostCompilers).some(file => !absolutePath(file)) ||
       !hasExactBuildFields(hostCompilerInputs, Object.values(hostCompilers))) { throw new Error("ROCm compiler fingerprints are incomplete"); }
   const verified = verifyHashMaps([/** @type {Record<string,string>} */ (inputHashes), /** @type {Record<string,string>} */ (dependencyHashes) ]);
-  if (Object.entries(hostCompilerInputs).some(([ file, hash ]) => inputHashes[file] !== hash) ||
-      Object.entries(comgr.files).some(([ file, hash ]) => verified.files[file] !== hash) ||
-      Object.entries(dependencies).some(([ _name, item ]) => verified.files[item.path] !== item.sha256)) {
-    throw new Error("ROCm compiler or COMGR source fingerprints are absent from the admitted SDK inputs");
-  }
+  checkBuild(!Object.entries(hostCompilerInputs).some(([ file, hash ]) => inputHashes[file] !== hash) &&
+    !Object.entries(comgr.files).some(([ file, hash ]) => verified.files[file] !== hash) &&
+    !Object.entries(dependencies).some(([ _name, item ]) => verified.files[item.path] !== item.sha256),
+  "ROCm compiler or COMGR source fingerprints are absent from the admitted SDK inputs");
   if (!Array.isArray(r.configured) || r.configured.length !== 2) { throw new Error("ROCm configured build membership differs"); }
   for (const c of r.configured) {
     if (!record(c) || ![ "rocr", "clr" ].includes(c.name) || !absolutePath(c.cache) || !absolutePath(c.database) ||
@@ -589,19 +543,15 @@ function nativeRocmHostInputs(receipt, options = {}) {
  * @param {string} receipt @param {{requireVendorProvenance?: boolean}} [options] */
 function nativeNvrtcInputs(receipt, options = {}) {
   if (process.platform !== "linux" || process.arch !== "x64") { throw new Error("NVRTC receipt is Linux x86-64 only"); }
-  if (!options || typeof options !== "object" || Array.isArray(options) ||
-      Object.keys(options).some(key => key !== "requireVendorProvenance") ||
-      typeof options.requireVendorProvenance !== "undefined" && typeof options.requireVendorProvenance !== "boolean" ||
-      Object.keys(options).length > 1) {
-    throw new Error("Invalid NVRTC receipt options");
-  }
+  checkBuild(isRecord(options) && !Object.keys(options).some(key => key !== "requireVendorProvenance") &&
+    (typeof options.requireVendorProvenance === "undefined" || typeof options.requireVendorProvenance === "boolean") &&
+    Object.keys(options).length <= 1, "Invalid NVRTC receipt options");
   const { file, sha256: receiptSha256, value: r } = readReceipt(receipt), output = path.dirname(file),
     selectedSdk = canonicalPath(r.sdk, "NVRTC SDK", "directory");
   const receiptKeys = [ "sdk", "bytes", "needed", "archives", "files", "source", "lld", "scope" ], hasVendor = Object.hasOwn(r, "vendor");
   exactRecord(r, hasVendor ? [ ...receiptKeys, "vendor" ] : receiptKeys, "NVRTC receipt");
-  if (options.requireVendorProvenance === true && !hasVendor) {
-    throw new Error("Source-composed native releases require NVRTC vendor provenance");
-  }
+  checkBuild(options.requireVendorProvenance !== true || hasVendor,
+    "Source-composed native releases require NVRTC vendor provenance");
   exactRecord(r.source, [ "file", "sha256" ], "NVRTC source proof");
   exactRecord(r.lld, [ "bytes", "constructorScript", "byteExactOracle" ], "NVRTC LLD proof");
   const nvrtcScope = "Maintained NVRTC probe source compiled statically, byte-exact shared compiler oracle; CPU only, no GPU/runtime/performance qualification";
@@ -630,9 +580,8 @@ function nativeNvrtcInputs(receipt, options = {}) {
       require("./prepare-native-nvrtc-sdk"));
     const vendor = assembler.nvrtcSdkInputs("linux", selectedSdk);
     if (proof.receiptSha256 !== vendor.receiptSha256) { throw new Error("NVRTC vendor SDK receipt differs from compiler proof"); }
-    if (!record(vendor.files) || Object.keys(vendor.files).length < 1 || Object.keys(vendor.files).length > 64) {
-      throw new Error("Invalid admitted NVRTC vendor SDK input map");
-    }
+    checkBuild(record(vendor.files) && Object.keys(vendor.files).length >= 1 && Object.keys(vendor.files).length <= 64,
+      "Invalid admitted NVRTC vendor SDK input map");
     for (const [ vendorFile, sha256 ] of Object.entries(vendor.files)) {
       if (!absolutePath(vendorFile) || !digest.test(sha256) || files[vendorFile] !== undefined && files[vendorFile] !== sha256) {
         throw new Error("Invalid or conflicting NVRTC vendor SDK input: " + vendorFile);
@@ -645,9 +594,7 @@ function nativeNvrtcInputs(receipt, options = {}) {
     exactRecord(row, [ "name", "bytes", "sha256" ], "NVRTC output row");
     return typeof row.name !== "string" || !/^[A-Za-z0-9_.-]{1,128}$/.test(row.name) ||
       !Number.isSafeInteger(row.bytes) || row.bytes < 1 || !digest.test(row.sha256);
-  }) || new Set(rows.map(row => row.name)).size !== 4) {
-    throw new Error("Invalid NVRTC compiled-output receipt");
-  }
+  }) || new Set(rows.map(row => row.name)).size !== 4) { throw new Error("Invalid NVRTC compiled-output receipt"); }
   for (const directory of [ "actual", "expected", "lld" ]) {
     const dir = canonicalPath(path.join(output, directory), "NVRTC output directory", "directory"), namesOnDisk = fs.readdirSync(dir).sort();
     if (!isDeepStrictEqual(namesOnDisk, rows.map(row => row.name).sort())) { throw new Error("NVRTC output membership differs: " + directory); }

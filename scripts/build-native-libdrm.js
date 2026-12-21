@@ -3,10 +3,10 @@
 // Build the pinned libdrm/libdrm_amdgpu static archives that the ROCm host runtime links. Distro archives are compiled
 // against the build host's glibc, and focal's libdrm-dev ships no static archive and predates amdgpu_device_get_fd, so
 // the original upstream release is built against the glibc 2.31 sysroot instead.
-const fs = require("node:fs"), path = require("node:path");
-const { isDeepStrictEqual } = require("node:util");
-const { fileHash, sourceInputs, verifySourceInputs, readBuildJsonSnapshot, nativeBuildJobs,
-  isRecord, writeJsonExclusive, safeAbsolutePath, validateNamedTools, runLoggedSdkStage } = require("./build-source-inputs");
+const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
+const { checkBuild, fileHash, sourceInputs, verifySourceInputs, readBuildJsonSnapshot, nativeBuildJobs, isRecord,
+  writeJsonExclusive, safeAbsolutePath, validateNamedTools, runLoggedSdkStage,
+  validJobs } = require("./build-source-inputs");
 const { nativeSdkEnvironment } = require("./build-environment");
 const { isStaticArchive } = require("./native-audit");
 const { linuxSysrootRelease, requireLinuxSysroot, linuxSysrootRecord, verifyLinuxSysrootRecord } = require("./native-linux-sysroot");
@@ -33,18 +33,15 @@ const literal = value => safeAbsolutePath(value, /[\s;"'$`\\]/) && path.resolve(
 function validateTools(value) {
   const tools = /** @type {{cc: string, meson: string, ninja: string, tar: string}} */ (validateNamedTools(
     value, toolNames, "libdrm SDK needs explicit absolute icx, meson, ninja and tar tools", literal));
-  if (path.basename(tools.cc) !== "icx") {
-    throw new Error("libdrm SDK needs explicit absolute icx, meson, ninja and tar tools");
-  }
+  checkBuild(path.basename(tools.cc) === "icx", "libdrm SDK needs explicit absolute icx, meson, ninja and tar tools");
   return tools;
 }
 
 /** @param {string} output @param {string} archive @param {unknown} tools @param {number} jobs */
 function libdrmSdkPlan(output, archive, tools, jobs) {
   const selected = validateTools(tools);
-  if (!literal(output) || !literal(archive) || !Number.isInteger(jobs) || jobs < 1 || jobs > 16) {
-    throw new Error("libdrm SDK needs literal absolute paths and jobs in 1..16");
-  }
+  checkBuild(literal(output) && literal(archive) && validJobs(jobs),
+    "libdrm SDK needs literal absolute paths and jobs in 1..16");
   const source = path.join(output, "source"), build = path.join(output, "build"), sdk = path.join(output, "sdk");
   return { source, build, sdk, extract: [ selected.tar, "-xJf", archive, "-C", source, "--strip-components=1", "--no-same-owner", "--no-same-permissions" ],
     setup: [ selected.meson, "setup", build, source, "--prefix=" + sdk, ...mesonOptions ],
@@ -75,14 +72,12 @@ function sdkFiles(sdk) {
 /** Build the pinned upstream archive into a new output with explicit tools and the selected sysroot.
  * @param {string} archive @param {string} output @param {unknown} tools @param {NodeJS.ProcessEnv} [environment] */
 function buildNativeLibdrm(archive, output, tools, environment = process.env) {
-  if (process.platform !== "linux" || process.arch !== "x64" || environment["MOM_AOT_BUILD_ONLY"] !== "1") {
-    throw new Error("libdrm SDK production requires Linux x64 and MOM_AOT_BUILD_ONLY=1");
-  }
+  checkBuild(process.platform === "linux" && process.arch === "x64" && environment["MOM_AOT_BUILD_ONLY"] === "1",
+    "libdrm SDK production requires Linux x64 and MOM_AOT_BUILD_ONLY=1");
   const selected = validateTools(tools), jobs = nativeBuildJobs(environment), plan = libdrmSdkPlan(output, archive, selected, jobs);
-  if (fs.lstatSync(output, { throwIfNoEntry: false }) ||
-fs.realpathSync(path.dirname(output)) !== path.dirname(output)) {
-    throw new Error("libdrm SDK output must be a new canonical directory");
-  }
+  checkBuild(!fs.lstatSync(output, { throwIfNoEntry: false }) &&
+    fs.realpathSync(path.dirname(output)) === path.dirname(output),
+  "libdrm SDK output must be a new canonical directory");
   if (fs.statSync(archive).size !== libdrmPin.bytes || fileHash(archive) !== libdrmPin.sha256) { throw new Error("libdrm source archive differs from its pin"); }
   const env = nativeSdkEnvironment(environment), sysroot = requireLinuxSysroot(env);
   for (const key of [ "MAKEFLAGS", "MESONINTROSPECT", "LDFLAGS", "CFLAGS", "CPPFLAGS" ]) { delete env[key]; }
@@ -115,12 +110,11 @@ fs.realpathSync(path.dirname(output)) !== path.dirname(output)) {
 function nativeLibdrmInputs(root) {
   if (!literal(root) || fs.realpathSync(root) !== root) { throw new Error("Select the canonical libdrm SDK root"); }
   const receipt = path.join(root, "result.json"), { value: record, sha256: receiptSha256 } = readBuildJsonSnapshot(receipt), sdk = path.join(root, "sdk");
-  if (!isRecord(record) || record["version"] !== 1 || record["libdrmVersion"] !== libdrmPin.version ||
-      !isRecord(record["archive"]) || record["archive"]["sha256"] !== libdrmPin.sha256 ||
-      record["amdgpuIds"] !== amdgpuIds || record["buildOnly"] !== true || record["publicationQualified"] !== false ||
-      !isRecord(record["files"]) || !isDeepStrictEqual(record["files"], sdkFiles(sdk))) {
-    throw new Error("libdrm SDK receipt or installed files differ; rebuild it in a new output");
-  }
+  checkBuild(isRecord(record) && record["version"] === 1 && record["libdrmVersion"] === libdrmPin.version &&
+    isRecord(record["archive"]) && record["archive"]["sha256"] === libdrmPin.sha256 &&
+    record["amdgpuIds"] === amdgpuIds && record["buildOnly"] === true && record["publicationQualified"] === false &&
+    isRecord(record["files"]) && isDeepStrictEqual(record["files"], sdkFiles(sdk)),
+  "libdrm SDK receipt or installed files differ; rebuild it in a new output");
   verifyLinuxSysrootRecord(record["sysroot"], "libdrm SDK");
   if (fileHash(receipt) !== receiptSha256) { throw new Error("libdrm SDK receipt changed during admission"); }
   return { root, sdk, drm: path.join(sdk, "lib", "libdrm.a"), drmAmdgpu: path.join(sdk, "lib", "libdrm_amdgpu.a"),

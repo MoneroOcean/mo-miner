@@ -3,16 +3,12 @@
 // Pinned AdaptiveCpp source admission and static SYCL inputs shared by the release producers, plus a
 // CPU-only runtime proof. GPU backends are explicit BUILD-ONLY lanes; ownership and bounded execution
 // must be verified separately before running its artifact.
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
-const { spawnSync } = require("node:child_process");
+const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
 const { nativeDependencies, auditNativeTrace, isStaticArchive } = require("./native-audit");
 const { lldInputs } = require("./native-jit-link");
-const { comgrSdkInputs, verifyComgrSdkSelection } = require("./native-comgr-inputs");
-const { elfReport } = require("./native-elf");
-const { inspectHcfObject } = require("./native-hcf");
-const { fileHash } = require("./build-source-inputs");
+const { comgrSdkInputs, verifyComgrSdkSelection } = require("./native-comgr-inputs"),
+  { elfReport } = require("./native-elf"), { inspectHcfObject } = require("./native-hcf");
+const { checkBuild, fileHash, loggedProbe } = require("./build-source-inputs");
 // Shared upstream revision for the source-only fetch target and static-SYCL admission.
 const syclRevision = "da2463e45aa90aa36306c45abcfc05b87de51bc6";
 // The producer and receipt reader must hash the same standalone SDK recipe closure.
@@ -22,20 +18,13 @@ const staticSyclRecipeFiles = Object.freeze([ "scripts/build-native-sycl-sdk.js"
   "runtime/adaptivecpp-static.patch", "runtime/adaptivecpp-jit.patch" ]);
 const backend = process.env["MOM_AOT_SYCL_BACKEND"] || "omp";
 
-/** @param {string} command @param {string[]} args @param {string} log @param {number} [status] */
-function run(command, args, log, status = 0) {
-  const result = spawnSync(command, args, { encoding: "utf8", timeout: 120000, maxBuffer: 4 << 20,
-    env: { ...process.env, ACPP_VISIBILITY_MASK: backend, OMP_NUM_THREADS: "2" }});
-  fs.writeFileSync(log, (result.stdout || "") + (result.stderr || ""));
-  if (result.error || result.signal || result.status !== status) { throw new Error(`Static SYCL probe failed; see ${log}`, { cause: result.error }); }
-  return result.stdout;
-}
+const run = loggedProbe("Static SYCL probe failed; see ", 4 << 20,
+  () => ({ ...process.env, ACPP_VISIBILITY_MASK: backend, OMP_NUM_THREADS: "2" }));
 
-/** A build-only ROCm prefix, never a runtime search path. HSA's upstream aliases require its
- * entire archive exactly once. Reject thin/shared libraries and executable linker directives.
- * The optional component argument keeps primitive SDK inspection available; complete HIP
- * builders below REQUIRE a verified source receipt instead of the legacy prefix archive.
- * @param {string | undefined} root @param {string} [receipt] */
+/** A build-only ROCm prefix, never a runtime search path. HSA's upstream aliases require its entire archive exactly
+ * once. Reject thin/shared libraries and executable linker directives. The optional component argument keeps primitive
+ * SDK inspection available; complete HIP builders below REQUIRE a verified source receipt instead of the legacy prefix
+ * archive. @param {string | undefined} root @param {string} [receipt] */
 function rocmInputs(root, receipt) {
   if (!root || !path.isAbsolute(root)) { throw new Error("Static ROCm SDK root must be absolute"); }
   const comgr = receipt ? comgrSdkInputs(receipt) : undefined;
@@ -47,9 +36,8 @@ function rocmInputs(root, receipt) {
     if (!fs.existsSync(file)) { throw new Error(`Missing static ROCm archive: ${file}`); }
     if (!isStaticArchive(file)) { throw new Error(`Invalid static ROCm archive: ${file}`); }
   }
-  if ([ "hip_runtime_api.h", "hiprtc.h" ].some((name) => !fs.existsSync(path.join(include, "hip", name)))) {
-    throw new Error("Missing static ROCm SDK headers");
-  }
+  checkBuild(![ "hip_runtime_api.h", "hiprtc.h" ].some((name) => !fs.existsSync(path.join(include, "hip", name))),
+    "Missing static ROCm SDK headers");
   if (!fs.existsSync(aliases) || !/^(?:hsa_[a-z0-9_]+ = hsa_[a-z0-9_]+;\r?\n)+$/.test(fs.readFileSync(aliases, "utf8"))) {
     throw new Error("Missing or unexpected HSA alias script");
   }
@@ -59,9 +47,8 @@ function rocmInputs(root, receipt) {
     "-Wl,--export-dynamic-symbol=amdgpu_device_get_fd" ]};
 }
 
-/** The SDK producer and consumers share one upstream revision/patch admission boundary.
- * This never patches a tree or silently repairs an unreviewed SDK checkout.
- * @param {string} sourceArg @param {string} output @param {boolean} gpu
+/** The SDK producer and consumers share one upstream revision/patch admission boundary. This never patches a tree or
+ * silently repairs an unreviewed SDK checkout. @param {string} sourceArg @param {string} output @param {boolean} gpu
  * @param {(command: string, args: string[], log: string) => string} [execute] */
 function admitSyclSource(sourceArg, output, gpu, execute = run) {
   const source = path.resolve(sourceArg), repo = path.resolve(__dirname, "..");
@@ -78,10 +65,9 @@ function admitSyclSource(sourceArg, output, gpu, execute = run) {
   return { source, revision: syclRevision };
 }
 
-/** CUDA runtime headers and libraries are one ABI. Keep the legacy-capable 12.9 runtime
- * separate from newer isolated NVRTC; preprocessing verifies the actual selected headers,
- * not a directory name or nvcc banner. This never loads a driver or queries a device.
- * @param {string} cache @param {string} cxx
+/** CUDA runtime headers and libraries are one ABI. Keep the legacy-capable 12.9 runtime separate from newer isolated
+ * NVRTC; preprocessing verifies the actual selected headers, not a directory name or nvcc banner. This never loads a
+ * driver or queries a device. @param {string} cache @param {string} cxx
  * @param {(command: string, args: string[], label: string) => string} execute */
 function cudaRuntimeInputs(cache, cxx, execute) {
   const libraries = [ "cudart_static", "culibos" ].map(name => {
@@ -100,10 +86,9 @@ function cudaRuntimeInputs(cache, cxx, execute) {
   return { include, libraries, version: 12090 };
 }
 
-/** A GPU consumer requires its selected backend. The other vendor backend may be present in
- * a shared cache; the combined consumer explicitly requires both. Each consumer below still
- * selects only its own generated backend archives and compiler components.
- * @param {string} cache @param {string} backend */
+/** A GPU consumer requires its selected backend. The other vendor backend may be present in a shared cache; the
+ * combined consumer explicitly requires both. Each consumer below still selects only its own generated backend archives
+ * and compiler components. @param {string} cache @param {string} backend */
 function validateStaticSyclBackendCache(cache, backend) {
   if (![ "omp", "cuda", "hip", "cuda-hip" ].includes(backend)) { throw new Error("Unknown static SYCL backend"); }
   const selected = backend === "omp" ? [] : backend.split("-").map(name => name === "cuda" ? "CUDA" : "ROCM"),
@@ -115,17 +100,15 @@ function validateStaticSyclBackendCache(cache, backend) {
   }
 }
 
-/** Reviewed static-runtime/compiler inputs, shared by primitive and complete Core builds.
- * This function builds nothing and never queries a GPU.
- * @param {string} sourceArg @param {string} buildArg @param {string} output @param {string} backend
- * @param {NodeJS.ProcessEnv} [environment] */
+/** Reviewed static-runtime/compiler inputs, shared by primitive and complete Core builds. This function builds nothing
+ * and never queries a GPU. @param {string} sourceArg @param {string} buildArg @param {string} output
+ * @param {string} backend @param {NodeJS.ProcessEnv} [environment] */
 function staticSyclInputs(sourceArg, buildArg, output, backend, environment = process.env) {
   if (![ "omp", "cuda", "hip", "cuda-hip" ].includes(backend)) { throw new Error("Unknown static SYCL backend"); }
   const backends = backend.split("-"), gpu = backend !== "omp", hip = backends.includes("hip"), cuda = backends.includes("cuda");
   if (hip && !environment["MOM_AOT_COMGR_RECEIPT"]) { throw new Error("Native HIP requires MOM_AOT_COMGR_RECEIPT from the pinned source producer"); }
-  if (gpu && !environment["MOM_AOT_OPENMP_LIBRARY"]) {
-    throw new Error("Set MOM_AOT_OPENMP_LIBRARY to the static LLVM OpenMP archive required by the GPU host-support backend");
-  }
+  checkBuild(!gpu || environment["MOM_AOT_OPENMP_LIBRARY"],
+    "Set MOM_AOT_OPENMP_LIBRARY to the static LLVM OpenMP archive required by the GPU host-support backend");
   const { source, revision } = admitSyclSource(sourceArg, output, gpu);
   const build = path.resolve(buildArg), repo = path.resolve(__dirname, "..");
   const cache = fs.readFileSync(path.join(build, "CMakeCache.txt"), "utf8");
@@ -156,8 +139,7 @@ function staticSyclInputs(sourceArg, buildArg, output, backend, environment = pr
     path.join(build, "src/common/libacpp-common.a"), openmp,
     ...(numa && !numa.endsWith("-NOTFOUND") ? [ numa.replace(/\.so(?:\..*)?$/, ".a") ] : []) ];
   let flags = [ "-D__ACPP_ENABLE_OMPHOST_TARGET__", "-fopenmp" ], links = [ "-ldl", "-lpthread", "-lm" ];
-  /** @type {ReturnType<typeof comgrSdkInputs> | undefined} */
-  let comgr;
+  /** @type {ReturnType<typeof comgrSdkInputs> | undefined} */ let comgr;
   if (gpu) {
     const config = environment["LLVM_CONFIG"] || "/usr/lib/llvm-21/bin/llvm-config";
     const tools = run(config, [ "--bindir" ], path.join(output, "llvm-tools.log")).trim();
@@ -199,9 +181,8 @@ function staticSyclInputs(sourceArg, buildArg, output, backend, environment = pr
   return { source, build, revision, cxx, flags, libraries, links, comgr };
 }
 
-/** Count unique named-kernel globals from bounded readelf symbol output.
- * @param {string} text */
-function countHcfKernelGlobals(text) {
+/** Count unique named-kernel globals from bounded readelf symbol output. */
+function countHcfKernelGlobals(/** @type {string} */ text) {
   if (Buffer.byteLength(text) > (1 << 20)) { throw new Error("Excessive HCF symbol metadata"); }
   const suffix = "__acpp_sscp_kernel_name.initialized", names = new Set();
   for (const line of text.split("\n")) {
@@ -233,9 +214,8 @@ function hcfReproPlan(cxx, flags, source, build, output, repo) {
   });
 }
 
-/** Compare the two same-input objects strictly while allowing changed payload metadata to grow.
- * @param {HcfReproRecord[]} records */
-function hcfReproFailures(records) {
+/** Compare the two same-input objects strictly while allowing changed payload metadata to grow. */
+function hcfReproFailures(/** @type {HcfReproRecord[]} */ records) {
   const failures = [], byName = new Map(records.map(record => [ record.name, record ]));
   if (records.length !== 3 || byName.size !== 3 || !byName.get("same-a") || !byName.get("same-b") || !byName.get("payload-v2")) {
     return [ "HCF regression did not produce all three object records" ];
@@ -251,21 +231,18 @@ function hcfReproFailures(records) {
   for (const field of identicalFields) {
     if (a[field] !== b[field]) { failures.push(`identical HCF inputs differ in ${field}`); }
   }
-  /** @type {HcfReproDigestField[]} */
-  const changedFields = [ "id", "deviceIRSha256", "objectSha256" ];
+  /** @type {HcfReproDigestField[]} */ const changedFields = [ "id", "deviceIRSha256", "objectSha256" ];
   for (const field of changedFields) {
     if (a[field] === changed[field]) { failures.push(`changed HCF payload did not change ${field}`); }
   }
   return failures;
 }
 
-/** Compile and inspect a fixture with the admitted plugin; this never links or executes it.
- * @param {string} cxx @param {string[]} flags @param {string} source @param {string} build
- * @param {string} output @param {string} repo */
+/** Compile and inspect a fixture with the admitted plugin; this never links or executes it. @param {string} cxx
+ * @param {string[]} flags @param {string} source @param {string} build @param {string} output @param {string} repo */
 function runHcfRepro(cxx, flags, source, build, output, repo) {
-  const fixture = path.join(repo, "tests/reference/native-sycl-hcf-repro.cpp");
-  const plugin = path.join(build, "src/compiler/libacpp-clang.so");
-  const reader = path.join(__dirname, "native-hcf.js");
+  const fixture = path.join(repo, "tests/reference/native-sycl-hcf-repro.cpp"),
+    plugin = path.join(build, "src/compiler/libacpp-clang.so"), reader = path.join(__dirname, "native-hcf.js");
   const compilerSha256 = fileHash(cxx), fixtureSha256 = fileHash(fixture), pluginSha256 = fileHash(plugin), readerSha256 = fileHash(reader);
   const plans = hcfReproPlan(cxx, flags, source, build, output, repo), records = /** @type {HcfReproRecord[]} */ ([]), failures = [];
   for (const plan of plans) {
@@ -293,10 +270,9 @@ function runHcfRepro(cxx, flags, source, build, output, repo) {
   return result;
 }
 
-/** Exercise only CPU storage code from the actual common archive; no GPU runtime is opened.
- * The explicit root keeps generated databases out of the caller's normal JIT cache.
- * @param {string} cxx @param {string[]} flags @param {string} source @param {string} build
- * @param {string} output @param {string} repo */
+/** Exercise only CPU storage code from the actual common archive; no GPU runtime is opened. The explicit root keeps
+ * generated databases out of the caller's normal JIT cache. @param {string} cxx @param {string[]} flags
+ * @param {string} source @param {string} build @param {string} output @param {string} repo */
 function runJitCacheIdentity(cxx, flags, source, build, output, repo) {
   const executable = path.join(output, "cache-identity"), root = path.join(output, "cache-identity-data");
   run(cxx, [ "-std=c++17", "-O1", "-ffunction-sections", "-fdata-sections",
@@ -369,6 +345,5 @@ function main() {
 }
 
 module.exports = { staticSyclInputs, rocmInputs, admitSyclSource, cudaRuntimeInputs, validateStaticSyclBackendCache, countHcfKernelGlobals,
-  staticSyclRecipeFiles,
-  hcfReproPlan, hcfReproFailures, runHcfRepro, runJitCacheIdentity, syclRevision };
+  staticSyclRecipeFiles, hcfReproPlan, hcfReproFailures, runHcfRepro, runJitCacheIdentity, syclRevision };
 if (require.main === module) { try { main(); } catch (error) { console.error(error); process.exitCode = 1; } }

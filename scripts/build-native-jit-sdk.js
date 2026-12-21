@@ -8,12 +8,13 @@ const { jitBuildStages, jitBuildStage, jitBuildOutputs, jitBuildHandoff } = requ
 const { verifyPreparedSdkSources } = require("./prepare-native-sdk-sources");
 const { verifyJitResources } = require("./prepare-native-sycl-jit-resources");
 const { compilerArchives } = require("./native-compiler-isolation");
-const { fileHash, readBuildJson, readBuildText, sourceInputs, verifySourceInputs, buildFileInputs } = require("./build-source-inputs");
+const { checkBuild, fileHash, readBuildJson, readBuildText, sourceInputs, verifySourceInputs, buildFileInputs,
+  validJobs, boundedInteger, hasControlChar, spawnLoggedPhase, absolutePath: absolute, boundedArray,
+  isRecord } = require("./build-source-inputs");
 const { nativeSdkEnvironment } = require("./build-environment");
 const { requireLinuxSysroot, linuxSysrootRecord } = require("./native-linux-sysroot");
 const { isStaticArchive } = require("./native-audit");
-const { isDeepStrictEqual } = require("node:util");
-const repo = path.resolve(__dirname, "..");
+const { isDeepStrictEqual } = require("node:util"), repo = path.resolve(__dirname, "..");
 const recipeFiles = [ ...new Set([ ...jitSourceInputs, "scripts/build-native-jit-sdk.js", "scripts/native-linux-sysroot.js", "scripts/native-jit-sdk.js", "scripts/native-jit-stages.js", "scripts/prepare-native-sdk-sources.js",
   "scripts/prepare-native-sycl-jit-resources.js", "scripts/build-source-inputs.js", "scripts/build-environment.js", "scripts/native-compiler-isolation.js", "scripts/native-audit.js",
   "scripts/prepare-native-jit-toolchain.js", "runtime/driver-library.cpp" ]) ];
@@ -23,18 +24,18 @@ function jitSdkRecipe() { return sourceInputs(repo, [], recipeFiles); }
 
 /** @typedef {{version: number, target: 'linux'|'windows', sources: string, sdk: string, resources: string,
  * tools: import('./native-jit-sdk').Tools, jobs: number, inputs?: string[]}} Config */
-/** @param {unknown} p @returns {p is string} */
-const absolute = p => typeof p === "string" && p.length <= 4096 && path.isAbsolute(p) && !Array.from(p).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
 
 /** Only explicit build inputs, never inherited setup scripts or free-form CMake flags.
  * @param {unknown} value @returns {Config} */
 function jitSdkConfig(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) { throw new Error("Invalid compiler SDK configuration"); }
+  if (!isRecord(value)) { throw new Error("Invalid compiler SDK configuration"); }
   const c = /** @type {Config} */ (value), keys = Object.keys(c), required = [ "version", "target", "sources", "sdk", "resources", "tools", "jobs" ];
   if (c.version !== 1 || ![ "linux", "windows" ].includes(c.target) || required.some(k => !Object.hasOwn(c, k)) || keys.some(k => ![ ...required, "inputs" ].includes(k)) ||
       ![ c.sources, c.sdk, c.resources ].every(absolute) ||
-      !validJitSdkTools(c.tools, c.target) || !Number.isInteger(c.jobs) || c.jobs < 1 || c.jobs > 16 ||
-      c.inputs !== undefined && (!Array.isArray(c.inputs) || c.inputs.length > 16384 || !c.inputs.every(absolute))) { throw new Error("Incomplete compiler SDK inputs, tools, target or bounded jobs"); }
+      !validJitSdkTools(c.tools, c.target) || !validJobs(c.jobs) ||
+      c.inputs !== undefined && (!boundedArray(c.inputs, 0, 16384) || !c.inputs.every(absolute))) {
+    throw new Error("Incomplete compiler SDK inputs, tools, target or bounded jobs");
+  }
   return c;
 }
 
@@ -67,8 +68,7 @@ function jitCompilerIdentities(plan, inputs, versions) {
   const selection = plan?.compilerIdentity, host = selection?.host;
   if (!host || ![ "explicit-host-override", "matching-clang23-bootstrap" ].includes(host.mode) ||
       !literal(host.cc) || !literal(host.cxx) || !literal(selection.embeddedJit23)) { throw new Error("Missing selected JIT compiler identity plan"); }
-  /** @param {string} file */
-  function identify(file) {
+  function identify(/** @type {string} */ file) {
     const sha256 = inputs[file], version = versions[file];
     if (!/^[a-f0-9]{64}$/.test(sha256 || "") || typeof version !== "string" || !version.trim() || version.length > (1 << 20) || version.includes("\0")) {
       throw new Error("Selected JIT compiler identity is incomplete");
@@ -83,9 +83,8 @@ function jitCompilerIdentities(plan, inputs, versions) {
   return { host: { mode: host.mode, cc, cxx }, embeddedJit23 };
 }
 
-/** Stream potentially large Ninja dependency logs with bounded lines/storage. Never evaluate
- * Make/shell text; reject stale records instead of certifying an incomplete compiler closure.
- * @param {string} file @param {string} base */
+/** Stream potentially large Ninja dependency logs with bounded lines/storage. Never evaluate Make/shell text; reject
+ * stale records instead of certifying an incomplete compiler closure. @param {string} file @param {string} base */
 async function jitDependencyFiles(file, base) {
   if (!absolute(file) || !absolute(base) || !fs.lstatSync(file).isFile()) { throw new Error("Select a regular compiler dependency log and absolute build root"); }
   const handle = await fs.promises.open(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW), before = await handle.stat();
@@ -93,17 +92,16 @@ async function jitDependencyFiles(file, base) {
   const buffer = Buffer.alloc(64 << 10), decoder = new TextDecoder("utf-8", { fatal: true });
   const files = new Set(); let carry = "", bytes = 0, expected = 0, seen = 0, records = 0;
   function finishRecord() { if (seen !== expected) { throw new Error("Incomplete compiler dependency record"); } }
-  /** @param {string} line */
-  function parse(line) {
+  function parse(/** @type {string} */ line) {
     if (line.endsWith("\r")) { line = line.slice(0, -1); }
-    if (line.length > 16384 || Array.from(line).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) { throw new Error("Invalid compiler dependency line"); }
+    if (line.length > 16384 || hasControlChar(line)) { throw new Error("Invalid compiler dependency line"); }
     if (!line) { finishRecord(); expected = 0; seen = 0; return; }
     const header = line.match(/^\S.*: #deps ([0-9]+), deps mtime [0-9]+ \(VALID\)$/);
     if (header) {
       finishRecord(); expected = Number(header[1]); seen = 0; records++;
       // MSVC PCH consumers and header-free assembly can have no direct includes. The
       // complete log must still contain actual dependencies (including the PCH's own).
-      if (!Number.isInteger(expected) || expected < 0 || expected > 65536) { throw new Error("Invalid compiler dependency count"); }
+      if (!boundedInteger(expected, 0, 65536)) { throw new Error("Invalid compiler dependency count"); }
       return;
     }
     if (seen >= expected || !line.startsWith("    ") || !line.slice(4)) { throw new Error("Unrecognized or stale compiler dependencies"); }
@@ -128,9 +126,8 @@ async function jitDependencyFiles(file, base) {
   } finally { await handle.close(); }
 }
 
-/** Capture CMake-discovered build tools before compiling, including Python and archive/link
- * utilities. Generated TableGen executables belong to the output, not an external SDK.
- * @param {string} text @param {string} build */
+/** Capture CMake-discovered build tools before compiling, including Python and archive/link utilities. Generated
+ * TableGen executables belong to the output, not an external SDK. @param {string} text @param {string} build */
 function jitConfiguredTools(text, build) {
   const names = /^(?:CMAKE_(?:(?:C|CXX)_COMPILER(?:_AR|_RANLIB)?|AR|RANLIB|LINKER|RC_COMPILER|MT|MAKE_PROGRAM)|_?Python\w*_EXECUTABLE|MOM_NODE|LLVM_TABLEGEN|CLANG_TABLEGEN)$/;
   const files = new Set();
@@ -145,9 +142,8 @@ function jitConfiguredTools(text, build) {
   return [ ...files ].sort();
 }
 
-/** Return the one CMake version directory containing the selected compiler metadata.
- * @param {string} build */
-function jitConfiguredCompilerFiles(build) {
+/** Return the one CMake version directory containing the selected compiler metadata. */
+function jitConfiguredCompilerFiles(/** @type {string} */ build) {
   if (!absolute(build)) { throw new Error("Generated CMake compiler metadata needs an absolute build root"); }
   const root = path.join(build, "CMakeFiles"), rootStat = fs.lstatSync(root, { throwIfNoEntry: false });
   if (!rootStat?.isDirectory()) { throw new Error("Missing generated CMake compiler metadata directory"); }
@@ -157,9 +153,8 @@ function jitConfiguredCompilerFiles(build) {
   if (versions.length !== 1) { throw new Error("Expected exactly one generated CMake compiler version directory"); }
   const directory = path.join(root, versions[0]?.name || "");
   const files = { CMAKE_C_COMPILER: path.join(directory, "CMakeCCompiler.cmake"), CMAKE_CXX_COMPILER: path.join(directory, "CMakeCXXCompiler.cmake") };
-  if (!Object.values(files).every(file => fs.lstatSync(file, { throwIfNoEntry: false })?.isFile())) {
-    throw new Error("Missing generated CMake C/C++ compiler metadata");
-  }
+  checkBuild(Object.values(files).every(file => fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()),
+    "Missing generated CMake C/C++ compiler metadata");
   return files;
 }
 
@@ -173,27 +168,24 @@ function jitConfiguredCompilers(text, expected, generated) {
       ![ generated.CMAKE_C_COMPILER, generated.CMAKE_CXX_COMPILER ].every(value => typeof value === "string" && value.length <= (8 << 20))) {
     throw new Error("Invalid configured compiler metadata");
   }
-  /** @param {keyof typeof expected} name @param {string} selected */
-  function selected(name, selected) {
+  function selected(/** @type {keyof typeof expected} */ name, /** @type {string} */ selected) {
     const rows = text.split(/\r?\n/).filter(line => line.startsWith(name + ":"));
     const match = rows.length === 1 && rows[0]?.match(new RegExp("^" + name + ":[^=]+=(.*)$"));
     if (!match || !literal(match[1]) || match[1] !== selected) { throw new Error("CMake selected a compiler different from the requested host compiler: " + name); }
     const generatedRows = generated[name].split(/\r?\n/).filter(line => line.startsWith("set(" + name + " "));
     const generatedMatch = generatedRows.length === 1 && generatedRows[0]?.match(new RegExp("^set\\(" + name + " \"([^\"\\r\\n]+)\"\\)$"));
-    if (!generatedMatch || !literal(generatedMatch[1]) || generatedMatch[1] !== selected) {
-      throw new Error("CMake generated a compiler different from the requested host compiler: " + name);
-    }
+    checkBuild(generatedMatch && literal(generatedMatch[1]) && generatedMatch[1] === selected,
+      "CMake generated a compiler different from the requested host compiler: " + name);
     return match[1];
   }
   return { CMAKE_C_COMPILER: selected("CMAKE_C_COMPILER", expected.CMAKE_C_COMPILER),
     CMAKE_CXX_COMPILER: selected("CMAKE_CXX_COMPILER", expected.CMAKE_CXX_COMPILER) };
 }
 
-/** Source/SDK production only. The caller enforces host cgroup/resource limits; no implicit
- * retry, VM, GPU, compiler installation or mutation of existing SDKs is performed.
- * Explicit phases transfer only this invocation's build tree between CI jobs, not a persistent
- * cache. Every handoff rechecks source/tool hashes AND generated outputs before executing Ninja.
- * @param {unknown} value @param {string} output @param {NodeJS.ProcessEnv} [environment]
+/** Source/SDK production only. The caller enforces host cgroup/resource limits; no implicit retry, VM, GPU, compiler
+ * installation or mutation of existing SDKs is performed. Explicit phases transfer only this invocation's build tree
+ * between CI jobs, not a persistent cache. Every handoff rechecks source/tool hashes AND generated outputs before
+ * executing Ninja. @param {unknown} value @param {string} output @param {NodeJS.ProcessEnv} [environment]
  * @param {string} [stage] @returns {Promise<unknown>} */
 async function buildJitSdk(value, output, environment = process.env, stage = "all") {
   if (process.platform !== "linux" || process.arch !== "x64" || environment["MOM_AOT_BUILD_ONLY"] !== "1") { throw new Error("Compiler SDK production requires Linux x64 and MOM_AOT_BUILD_ONLY=1"); }
@@ -230,8 +222,7 @@ async function buildJitSdk(value, output, environment = process.env, stage = "al
   if (initialize) { fs.mkdirSync(selectedOutput, { mode: 0o700 }); }
   const state = { version: 1, config: c, plan, recipe, inputs: initial, supportLibraries,
     hostCompilerIdentity: compilerIdentities.host, embeddedJit23Identity: compilerIdentities.embeddedJit23 };
-  /** @param {string} name @param {unknown} data */
-  function write(name, data) {
+  function write(/** @type {string} */ name, /** @type {unknown} */ data) {
     const text = JSON.stringify(data, null, 2) + "\n";
     if (Buffer.byteLength(text) > (8 << 20)) { throw new Error("Compiler SDK production metadata exceeds bounds"); }
     fs.writeFileSync(path.join(selectedOutput, name), text, { flag: "wx" });
@@ -239,13 +230,12 @@ async function buildJitSdk(value, output, environment = process.env, stage = "al
   if (initialize) { write("before.json", state); } else if (!isDeepStrictEqual(savedState, state)) { throw new Error("Compiler SDK source, configuration or tool inputs changed between phases"); }
   const beforeSha256 = fileHash(beforeFile), stageFile = "stage-" + stage + ".json";
   if (fs.existsSync(path.join(selectedOutput, stageFile)) || fs.existsSync(path.join(selectedOutput, "result.json"))) { throw new Error("Compiler SDK phase already completed; refusing to overwrite evidence"); }
-  /** @param {string[]} command @param {string} name @param {number} timeout */
-  function run(command, name, timeout) {
-    const fd = fs.openSync(path.join(selectedOutput, name + ".log"), "wx");
-    try {
-      const result = spawnSync(command[0] || "", command.slice(1), { cwd: repo, env, stdio: [ "ignore", fd, fd ], timeout });
-      if (result.status !== 0 || result.error || result.signal) { throw new Error("Compiler SDK stage failed: " + name + "; inspect " + selectedOutput, { cause: result.error }); }
-    } finally { fs.closeSync(fd); }
+  function run(/** @type {string[]} */ command, /** @type {string} */ name, /** @type {number} */ timeout) {
+    const log = path.join(selectedOutput, name + ".log"),
+      result = spawnLoggedPhase(log, command[0] || "", command.slice(1), repo, env, timeout);
+    if (result.status !== 0 || result.error || result.signal) {
+      throw new Error("Compiler SDK stage failed: " + name + "; inspect " + selectedOutput, { cause: result.error });
+    }
   }
   const startedAt = Date.now();
   if (initialize) {
@@ -271,9 +261,8 @@ async function buildJitSdk(value, output, environment = process.env, stage = "al
   const previous = jitBuildStages.indexOf(stage) - 1, previousStage = previous < 0 ? "configure" : jitBuildStages[previous];
   const previousFile = path.join(selectedOutput, "stage-" + previousStage + ".json"), prior = readBuildJson(previousFile);
   const configuredTools = readBuildJson(path.join(selectedOutput, "configured-tools.json"));
-  if (!Array.isArray(prior?.supportLibraries) || !isDeepStrictEqual(prior.supportLibraries, supportLibraries)) {
-    throw new Error("Compiler SDK handoff changed or omitted the admitted support-library list");
-  }
+  checkBuild(Array.isArray(prior?.supportLibraries) && isDeepStrictEqual(prior.supportLibraries, supportLibraries),
+    "Compiler SDK handoff changed or omitted the admitted support-library list");
   for (const [ file, hash ] of Object.entries({ ...initial, ...configuredTools })) {
     if (prior?.inputs?.[file] !== hash) { throw new Error("Compiler SDK handoff omitted or changed a selected tool/input"); }
   }

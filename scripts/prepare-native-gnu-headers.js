@@ -3,10 +3,10 @@
 // Build-only GNU target headers for source JIT. Enumerate installed package file lists,
 // not a host include-tree crawl; the emitter pins every staged input.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const { hasExactBuildFields, fileHash, readBuildJson } = require("./build-source-inputs");
+const { checkBuild, hasExactBuildFields, fileHash, readBuildJson, boundedArray,
+  writeJsonExclusive } = require("./build-source-inputs");
 const { validName } = require("./native-jit-headers");
-const maxFiles = 16384;
-const linuxTarget = "x86_64-unknown-linux-gnu", windowsTarget = "x86_64-w64-windows-gnu";
+const maxFiles = 16384, linuxTarget = "x86_64-unknown-linux-gnu", windowsTarget = "x86_64-w64-windows-gnu";
 /** @typedef {"x86_64-unknown-linux-gnu" | "x86_64-w64-windows-gnu"} GnuTarget */
 /** @type {Readonly<Record<string,Readonly<{resolvedSourcePath:string,ownershipPath:string}>>>} */
 const copyrightAliases = Object.freeze({
@@ -14,8 +14,7 @@ const copyrightAliases = Object.freeze({
   "g++-mingw-w64-x86-64-posix": Object.freeze({ resolvedSourcePath: "/usr/share/doc/gcc-mingw-w64-base/copyright",
     ownershipPath: "/usr/share/doc/g++-mingw-w64-x86-64-posix" }),
 });
-/** @type {[string,string][]} */
-const linuxRootMappings = [
+/** @type {[string,string][]} */ const linuxRootMappings = [
   [ "x86_64-linux-gnu/c++/13", "include/mom-cxx-target" ],
   [ "c++/13", "include/mom-cxx" ],
   [ "x86_64-linux-gnu", "include/mom-system-target" ],
@@ -24,15 +23,13 @@ const linuxRootMappings = [
 /** @typedef {{packages:Array<{name:string,architecture:string}>,maxBytes:number,virtualRoots:string[],requireBackward:boolean,packageOwnersByRoot?:Record<string,string>,resolvedPackagesByRoot?:Record<string,string>}} GnuProfile */
 /** @typedef {{source:string,virtual:string,package:string,resolvedPackage?:string,sha256:string,bytes:number}} HeaderFile */
 /** @typedef {{version:number,target:string,root:string,packages:Array<{name:string,version:string,architecture:string}>,files:HeaderFile[],bytes:number,producerSha256:string,buildOnly:boolean,compiled:boolean,executed:boolean,publicationQualified:boolean}} GnuHeadersResult */
-/** @type {Record<string,GnuProfile>} */
-const profiles = {
+/** @type {Record<string,GnuProfile>} */ const profiles = {
   [linuxTarget]: {
     packages: [
       { name: "libstdc++-13-dev", architecture: "amd64" },
       { name: "libc6-dev", architecture: "amd64" },
       { name: "linux-libc-dev", architecture: "amd64" },
-    ],
-    maxBytes: 64 * 1024 * 1024,
+    ], maxBytes: 64 * 1024 * 1024,
     virtualRoots: [ "include/mom-cxx", "include/mom-cxx-target", "include/mom-system-target", "include/mom-system" ],
     requireBackward: true,
   },
@@ -41,16 +38,12 @@ const profiles = {
       { name: "mingw-w64-common", architecture: "all" },
       { name: "mingw-w64-x86-64-dev", architecture: "all" },
       { name: "g++-mingw-w64-x86-64-posix", architecture: "amd64" },
-    ],
-    maxBytes: 128 * 1024 * 1024,
-    virtualRoots: [ "include/mom-cxx", "include/mom-cxx-target", "include/mom-system-target" ],
-    requireBackward: true,
+    ], maxBytes: 128 * 1024 * 1024,
+    virtualRoots: [ "include/mom-cxx", "include/mom-cxx-target", "include/mom-system-target" ], requireBackward: true,
     packageOwnersByRoot: {
-      "include/mom-cxx": "g++-mingw-w64-x86-64-posix",
-      "include/mom-cxx-target": "g++-mingw-w64-x86-64-posix",
+      "include/mom-cxx": "g++-mingw-w64-x86-64-posix", "include/mom-cxx-target": "g++-mingw-w64-x86-64-posix",
       "include/mom-system-target": "mingw-w64-x86-64-dev",
-    },
-    resolvedPackagesByRoot: { "include/mom-system-target": "mingw-w64-common" },
+    }, resolvedPackagesByRoot: { "include/mom-system-target": "mingw-w64-common" },
   },
 };
 /** @typedef {{name:string, version:string, architecture:string, files:string[]}} Package */
@@ -92,9 +85,8 @@ function linuxRoots(includeRoot) {
 
 /** @param {string} sysroot @returns {HeaderRoot[]} */
 function windowsRoots(sysroot) {
-  const mingwInclude = "/usr/lib/gcc/x86_64-w64-mingw32/13-posix/include";
-  const targetSystem = "/usr/x86_64-w64-mingw32/include";
-  const commonHeaders = "/usr/share/mingw-w64/include";
+  const mingwInclude = "/usr/lib/gcc/x86_64-w64-mingw32/13-posix/include",
+    targetSystem = "/usr/x86_64-w64-mingw32/include", commonHeaders = "/usr/share/mingw-w64/include";
   /** @param {string} logicalRoot @param {string} virtualRoot @param {string[]} [realRoots] @param {string} [resolvedPackage] @param {string} [packageOwner] @returns {HeaderRoot} */
   const root = (logicalRoot, virtualRoot, realRoots = [ logicalRoot ], resolvedPackage, packageOwner) => ({
     logicalRoot, physicalRoot: underSysroot(sysroot, logicalRoot), virtualRoot,
@@ -111,8 +103,7 @@ function windowsRoots(sysroot) {
   ];
 }
 
-/** @param {Package[]} records @param {string} target */
-function validatePackages(records, target) {
+function validatePackages(/** @type {Package[]} */ records, /** @type {string} */ target) {
   const expected = profileFor(target).packages;
   if (!Array.isArray(records) || records.length !== expected.length || records.some((record, index) => {
     const packageSpec = expected[index];
@@ -125,14 +116,12 @@ function validatePackages(records, target) {
   }
 }
 
-/** @param {HeaderRoot[]} roots */
-function validateRoots(roots) {
+function validateRoots(/** @type {HeaderRoot[]} */ roots) {
   const canonical = new Set();
   for (const root of roots) {
     for (const candidate of [ root.physicalRoot, ...root.realRoots ]) {
-      if (!path.isAbsolute(candidate) || path.resolve(candidate) !== candidate) {
-        throw new Error("GNU header source roots must be canonical directories");
-      }
+      checkBuild(path.isAbsolute(candidate) && path.resolve(candidate) === candidate,
+        "GNU header source roots must be canonical directories");
       canonical.add(candidate);
       if (!fs.lstatSync(candidate, { throwIfNoEntry: false })) { continue; }
       if (fs.realpathSync(candidate) !== candidate || !fs.lstatSync(candidate).isDirectory() || !fs.statSync(candidate).isDirectory()) {
@@ -143,8 +132,7 @@ function validateRoots(roots) {
   return [ ...canonical ];
 }
 
-/** @param {string} output @param {string[]} sourceRoots */
-function validateOutput(output, sourceRoots) {
+function validateOutput(/** @type {string} */ output, /** @type {string[]} */ sourceRoots) {
   if (!path.isAbsolute(output) || path.resolve(output) !== output || fs.lstatSync(output, { throwIfNoEntry: false }) ||
       sourceRoots.some(root => output === root || within(root, output) || within(output, root)) ||
       fs.realpathSync(path.dirname(output)) !== path.dirname(output)) {
@@ -160,9 +148,8 @@ function collectFiles(records, roots, sysroot, target) {
       // dpkg lists the package's root directory as '/.'. It owns no header;
       // discard only that sentinel, never normalize arbitrary package paths.
       if (source === "/.") { continue; }
-      if (typeof source !== "string" || !path.isAbsolute(source) || path.resolve(source) !== source) {
-        throw new Error("Malformed GNU package file path");
-      }
+      checkBuild(typeof source === "string" && path.isAbsolute(source) && path.resolve(source) === source,
+        "Malformed GNU package file path");
       const owners = ownerByPath.get(source) || [];
       owners.push(record.name);
       ownerByPath.set(source, owners);
@@ -182,9 +169,8 @@ function collectFiles(records, roots, sysroot, target) {
       const physical = underSysroot(sysroot, source), stat = fs.statSync(physical);
       if (stat.isDirectory()) { continue; }
       const real = fs.realpathSync(physical);
-      if (!stat.isFile() || !selected.realRoots.some(root => within(root, real))) {
-        throw new Error("GNU header is special or escapes its package-owned include roots");
-      }
+      checkBuild(stat.isFile() && selected.realRoots.some(root => within(root, real)),
+        "GNU header is special or escapes its package-owned include roots");
       const relative = path.relative(selected.logicalRoot, source).split(path.sep).join("/");
       if (!validName(relative)) { throw new Error("Malformed GNU package file path"); }
       const virtual = selected.virtualRoot + "/" + relative;
@@ -194,15 +180,13 @@ function collectFiles(records, roots, sysroot, target) {
       }
       bytes += stat.size;
       let resolvedPackage;
-      if (selected.resolvedPackage && real === physical) {
-        throw new Error("GNU target headers require package-owned alias symlinks");
-      }
+      checkBuild(!selected.resolvedPackage || real !== physical,
+        "GNU target headers require package-owned alias symlinks");
       if (selected.resolvedPackage) {
         const realLogical = sysroot === "/" ? real : "/" + path.relative(sysroot, real).split(path.sep).join("/");
         const owners = ownerByPath.get(realLogical) || [];
-        if (!owners.includes(selected.resolvedPackage)) {
-          throw new Error("GNU header symlink target is absent from its selected package file list");
-        }
+        checkBuild(owners.includes(selected.resolvedPackage),
+          "GNU header symlink target is absent from its selected package file list");
         if (record.name !== selected.resolvedPackage) { resolvedPackage = selected.resolvedPackage; }
       }
       files.set(virtual, { source: physical, virtual, package: record.name,
@@ -215,9 +199,8 @@ function collectFiles(records, roots, sysroot, target) {
       throw new Error("GNU header package set lacks one of the " + count + " target roots: " + virtualRoot);
     }
   }
-  if (profile.requireBackward && ![ ...files.keys() ].some(name => name.startsWith("include/mom-cxx/backward/"))) {
-    throw new Error("GNU header package set lacks backward headers");
-  }
+  checkBuild(!profile.requireBackward || [ ...files.keys() ].some(name => name.startsWith("include/mom-cxx/backward/")),
+    "GNU header package set lacks backward headers");
   return { files, bytes };
 }
 
@@ -244,11 +227,11 @@ function prepareGnuHeaders(target, output, records, options = {}) {
     if (fileHash(destination) !== row.sha256 || fileHash(row.source) !== row.sha256) { throw new Error("GNU header changed during staging"); }
   }
   const targetHeaders = ordered.map(row => path.join(output, row.virtual));
-  fs.writeFileSync(path.join(output, "target-headers.json"), JSON.stringify(targetHeaders, null, 2) + "\n", { flag: "wx" });
+  writeJsonExclusive(path.join(output, "target-headers.json"), targetHeaders);
   const result = { version: 1, target, root: output,
     packages: records.map(({ name, version, architecture }) => ({ name, version, architecture })),
     files: ordered, bytes, producerSha256: fileHash(__filename), buildOnly: true, compiled: false, executed: false, publicationQualified: false };
-  fs.writeFileSync(path.join(output, "result.json"), JSON.stringify(result, null, 2) + "\n", { flag: "wx" });
+  writeJsonExclusive(path.join(output, "result.json"), result);
   return verifyGnuHeaders(output, target);
 }
 
@@ -265,8 +248,8 @@ function verifyGnuHeaders(output, target) {
   const record = readBuildJson(path.join(output, "result.json")), targets = readBuildJson(path.join(output, "target-headers.json"));
   if (fs.realpathSync(output) !== output || !fs.lstatSync(output).isDirectory() || record.version !== 1 || record.root !== output ||
       record.target !== target || record.producerSha256 !== fileHash(__filename) || record.buildOnly !== true ||
-      record.compiled !== false || record.executed !== false || record.publicationQualified !== false || !Array.isArray(record.files) ||
-      !record.files.length || record.files.length > maxFiles || !Array.isArray(record.packages) || !Array.isArray(targets) ||
+      record.compiled !== false || record.executed !== false || record.publicationQualified !== false ||
+      !boundedArray(record.files, 1, maxFiles) || !Array.isArray(record.packages) || !Array.isArray(targets) ||
       targets.length !== record.files.length) { throw new Error("Malformed GNU target-header handoff"); }
   validatePackages(record.packages.map((/** @type {Package} */ row) => ({ ...row, files: []})), target);
   let bytes = 0; const names = new Set();
@@ -291,9 +274,8 @@ function verifyGnuHeaders(output, target) {
   for (const virtualRoot of profile.virtualRoots) {
     if (![ ...names ].some(name => name.startsWith(virtualRoot + "/"))) { throw new Error("GNU target-header inventory lacks a required root"); }
   }
-  if (profile.requireBackward && ![ ...names ].some(name => name.startsWith("include/mom-cxx/backward/"))) {
-    throw new Error("GNU target-header inventory lacks backward compatibility headers");
-  }
+  checkBuild(!profile.requireBackward || [ ...names ].some(name => name.startsWith("include/mom-cxx/backward/")),
+    "GNU target-header inventory lacks backward compatibility headers");
   if (!Number.isSafeInteger(record.bytes) || bytes !== record.bytes) { throw new Error("GNU target-header byte count changed"); }
   return record;
 }
@@ -328,9 +310,8 @@ function installedPackages(target = linuxTarget) {
   });
 }
 
-/** Return only the two package-owned Debian doc-directory aliases admitted by this helper.
- * @param {string} packageName */
-function packageCopyrightAlias(packageName) {
+/** Return only the two package-owned Debian doc-directory aliases admitted by this helper. */
+function packageCopyrightAlias(/** @type {string} */ packageName) {
   return Object.hasOwn(copyrightAliases, packageName) ? copyrightAliases[packageName] : undefined;
 }
 
@@ -338,9 +319,8 @@ function packageCopyrightAlias(packageName) {
  * @param {{root:string}} state @param {string} packageName @param {string} packageVersion
  * @returns {{package:string,version:string,sourcePath:string,path:string,sha256:string,resolvedSourcePath?:string,ownershipPath?:string}} */
 function capturePackageCopyright(state, packageName, packageVersion) {
-  if (!/^[a-z0-9][a-z0-9+.-]{1,100}$/.test(packageName) || !/^[A-Za-z0-9:.+~-]{1,128}$/.test(packageVersion)) {
-    throw new Error("Invalid package copyright identity");
-  }
+  checkBuild(/^[a-z0-9][a-z0-9+.-]{1,100}$/.test(packageName) && /^[A-Za-z0-9:.+~-]{1,128}$/.test(packageVersion),
+    "Invalid package copyright identity");
   const sourcePath = "/usr/share/doc/" + packageName + "/copyright", destination = path.join(state.root, "licenses", packageName, "copyright"),
     real = fs.realpathSync(sourcePath), sourceStat = fs.statSync(real);
   if (!real.startsWith("/usr/share/doc/") || !sourceStat.isFile() || sourceStat.size < 1 || sourceStat.size > (2 << 20)) {
@@ -410,7 +390,7 @@ function buildGnuHeaderHandoff(state, target, options = {}) {
   prepareGnuHeaders(target, state.root, packageRecords, prepareOptions);
   const headers = verifyGnuHeaders(state.root, target), captureCopyright = options.captureCopyright || capturePackageCopyright,
     notices = headers.packages.map(item => captureCopyright(state, item.name, item.version));
-  fs.writeFileSync(path.join(state.root, "copyrights.json"), JSON.stringify(notices, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  writeJsonExclusive(path.join(state.root, "copyrights.json"), notices, 0o600);
   return auditGnuHeaders(state, target);
 }
 

@@ -6,13 +6,13 @@ const fs = require("node:fs"), path = require("node:path"), { spawnSync } = requ
 const { isDeepStrictEqual } = require("node:util");
 const { validateWindowsLlvmSdkConfig, windowsToolEnvironment, vfsFiles, dependencyHashes } = require("./build-native-windows-controller");
 const { revision: comgrRevision, verifyWindowsDeviceResources } = require("./build-native-windows-comgr-sdk");
-const { hasExactBuildFields, buildPathsOverlap, fileHash, buildFileInputs, readBuildJson, readBuildJsonSnapshot, readBuildText, sourceInputs, verifySourceInputs } = require("./build-source-inputs");
-const { auditCoffArchiveInputs } = require("./native-coff-archive");
-const { isStaticArchive } = require("./native-audit");
+const { checkBuild, hasExactBuildFields, buildPathsOverlap, fileHash, buildFileInputs, readBuildJson,
+  readBuildJsonSnapshot, readBuildText, sourceInputs, verifySourceInputs, normalizedPath: literal, hashesMatch,
+  inventoryEntries } = require("./build-source-inputs");
+const { auditCoffArchiveInputs } = require("./native-coff-archive"), { isStaticArchive } = require("./native-audit");
 
-const repo = path.resolve(__dirname, "..");
-const clrRevision = "5b591b2ff64aac4c1c08be879b0d5f89fd713d50";
-const targetTriple = "x86_64-pc-windows-msvc";
+const repo = path.resolve(__dirname, ".."), clrRevision = "5b591b2ff64aac4c1c08be879b0d5f89fd713d50",
+  targetTriple = "x86_64-pc-windows-msvc";
 const commandTimeout = 180000, commandOutputLimit = 4 << 20;
 const sourceFiles = Object.freeze([
   "hipamd/src/hiprtc/hiprtc.cpp", "hipamd/src/hiprtc/hiprtcInternal.cpp", "hipamd/src/hip_comgr_helper.cpp",
@@ -24,43 +24,31 @@ const recipeFiles = Object.freeze([ "scripts/build-native-windows-hiprtc-sdk.js"
   "scripts/build-source-inputs.js", "scripts/native-coff-archive.js", "scripts/native-compiler-isolation.js", "scripts/native-audit.js" ]);
 const archiveName = "hiprtc-host-intel.lib";
 
-/** Paths are argv values, not shell fragments; still reject controls and noncanonical spellings. @param {unknown} value */
-function literal(value) {
-  return typeof value === "string" && value.length <= 4096 && path.isAbsolute(value) && path.normalize(value) === value &&
-    !Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
-}
-
-/** @param {string} file @param {string} label */
-function canonicalFile(file, label) {
+function canonicalFile(/** @type {string} */ file, /** @type {string} */ label) {
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (!literal(file) || !stat?.isFile() || fs.realpathSync(file) !== file) { throw new Error("Windows HIPRTC " + label + " must be a canonical regular file: " + file); }
   return file;
 }
 
-/** Resolve selected tool aliases once, then run and hash only their canonical targets.
- * @param {string} file @param {string} label */
-function canonicalTool(file, label) {
+/** Resolve selected tool aliases once, then run and hash only their canonical targets. */
+function canonicalTool(/** @type {string} */ file, /** @type {string} */ label) {
   if (!literal(file)) { throw new Error("Windows HIPRTC " + label + " must be an absolute canonical path: " + file); }
   return canonicalFile(fs.realpathSync(file), label);
 }
 
-/** @param {string} directory @param {string} label */
-function canonicalDirectory(directory, label) {
+function canonicalDirectory(/** @type {string} */ directory, /** @type {string} */ label) {
   const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
-  if (!literal(directory) || !stat?.isDirectory() || fs.realpathSync(directory) !== directory) {
-    throw new Error("Windows HIPRTC " + label + " must be a canonical directory: " + directory);
-  }
+  checkBuild(literal(directory) && stat?.isDirectory() && fs.realpathSync(directory) === directory,
+    "Windows HIPRTC " + label + " must be a canonical directory: " + directory);
   return directory;
 }
 
-/** Inventory one caller-selected SDK/tool include root, so added headers cannot change precedence silently.
- * @param {string} root @param {string} label */
-function directoryInputs(root, label) {
+/** Inventory one caller-selected SDK/tool include root, so added headers cannot change precedence silently. */
+function directoryInputs(/** @type {string} */ root, /** @type {string} */ label) {
   canonicalDirectory(root, label);
   const files = /** @type {string[]} */ ([]);
-  /** @param {string} directory */
-  function visit(directory) {
-    const entries = fs.readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  function visit(/** @type {string} */ directory) {
+    const entries = inventoryEntries(directory);
     for (const entry of entries) {
       const file = path.join(directory, entry.name), stat = fs.lstatSync(file);
       if (stat.isSymbolicLink()) { throw new Error("Windows HIPRTC " + label + " contains a symbolic link: " + file); }
@@ -72,9 +60,8 @@ function directoryInputs(root, label) {
   return buildFileInputs(files);
 }
 
-/** Admit the completed Windows COMGR producer's generated header, not a HIP SDK or host LLVM copy.
- * @param {string} resultFile @param {string} descriptorFile */
-function verifyComgrHeader(resultFile, descriptorFile) {
+/** Admit the completed Windows COMGR producer's generated header, not a HIP SDK or host LLVM copy. */
+function verifyComgrHeader(/** @type {string} */ resultFile, /** @type {string} */ descriptorFile) {
   canonicalFile(resultFile, "COMGR result receipt");
   const { value: receipt, sha256: receiptSha256 } = readBuildJsonSnapshot(resultFile), plan = receipt.plan;
   if (!plan || receipt.version !== 1 || receipt.role !== "windows-comgr-static-host" || receipt.stage !== "complete" ||
@@ -118,9 +105,8 @@ function windowsHiprtcPlan(input) {
     deviceHeader = resourceReceipt.header, deviceObject = resourceReceipt.object;
   if (!deviceHeader || !deviceObject) { throw new Error("Windows HIPRTC needs the original generated builtins header and COFF object receipt"); }
   const hipCommon = path.join(input.hipInclude, "hip/hip_common.h");
-  if (!Object.hasOwn(resourceReceipt.inputs, hipCommon)) {
-    throw new Error("Windows HIPRTC header object was not generated from the selected official HIP headers");
-  }
+  checkBuild(Object.hasOwn(resourceReceipt.inputs, hipCommon),
+    "Windows HIPRTC header object was not generated from the selected official HIP headers");
   const comgr = verifyComgrHeader(input.comgrResult, input.descriptorFile);
   const includeRoots = [ input.source, path.join(input.source, "rocclr"), path.join(input.source, "rocclr/elf"),
     path.join(input.source, "rocclr/include"), path.join(input.source, "hipamd/src"), path.join(input.output, "include"),
@@ -148,21 +134,17 @@ function windowsHiprtcPlan(input) {
     stagedComgrHeader, archive: path.join(input.output, archiveName) };
 }
 
-/** Require the selected Intel 2026.2 frontend, not compatible-mode Clang/GCC.
- * @param {string} version */
-function verifyIntelCompilerIdentity(version) {
-  if (typeof version !== "string" || version.length > 65536 ||
-      !/(?:^|\r?\n)Intel\(R\) oneAPI DPC\+\+\/C\+\+ Compiler\b[^\r\n]*\bVersion 2026\.2(?:\.\d+)?(?:\s|$)/i.test(version)) {
-    throw new Error("Windows HIPRTC requires the selected Intel 2026.2 clang-cl");
-  }
+/** Require the selected Intel 2026.2 frontend, not compatible-mode Clang/GCC. */
+function verifyIntelCompilerIdentity(/** @type {string} */ version) {
+  checkBuild(typeof version === "string" && version.length <= 65536 &&
+    /(?:^|\r?\n)Intel\(R\) oneAPI DPC\+\+\/C\+\+ Compiler\b[^\r\n]*\bVersion 2026\.2(?:\.\d+)?(?:\s|$)/i.test(version),
+  "Windows HIPRTC requires the selected Intel 2026.2 clang-cl");
   return { version: version.trim() };
 }
 
-/** @param {string} version @param {string} tool */
-function verifyLlvmToolIdentity(version, tool) {
-  if (typeof version !== "string" || version.length > 65536 || !/\bLLVM version 21\.1\.8\b/.test(version)) {
-    throw new Error("Windows HIPRTC " + tool + " must be LLVM 21.1.8");
-  }
+function verifyLlvmToolIdentity(/** @type {string} */ version, /** @type {string} */ tool) {
+  checkBuild(typeof version === "string" && version.length <= 65536 && /\bLLVM version 21\.1\.8\b/.test(version),
+    "Windows HIPRTC " + tool + " must be LLVM 21.1.8");
   return { version: "21.1.8", text: version.trim() };
 }
 
@@ -180,10 +162,9 @@ function auditHiprtcSymbolClosure(undefinedText, definedText) {
   const internal = unresolved.filter(name => /\b(?:hiprtc|hip|amd|rocclr)::/i.test(name) || /^__hipRTC/i.test(name) ||
     /^HIPRTC_/i.test(name) || /^AMD_(?!COMGR_)/i.test(name) || /^GPU_/i.test(name));
   const comgrReferences = unresolved.filter(name => /^_?amd_comgr_[A-Za-z0-9_]+$/.test(name));
-  if (comgrImports.length || internal.length || !comgrReferences.length ||
-      !definedSymbols.has("__hipRTC_header") || !definedSymbols.has("__hipRTC_header_size")) {
-    throw new Error("Windows HIPRTC archive has COMGR DLL imports, missing HIPRTC/ROCclr members, or no direct COMGR references");
-  }
+  checkBuild(!comgrImports.length && !internal.length && comgrReferences.length &&
+    definedSymbols.has("__hipRTC_header") && definedSymbols.has("__hipRTC_header_size"),
+  "Windows HIPRTC archive has COMGR DLL imports, missing HIPRTC/ROCclr members, or no direct COMGR references");
   return { undefinedCount: undefinedSymbols.size, definedCount: definedSymbols.size, unresolved,
     comgrReferences: comgrReferences.sort(), driverReferences: unresolved.filter(name => name === "hipGetDevicePropertiesR0600") };
 }
@@ -200,12 +181,10 @@ function runLogged(log, command, args, cwd, env, timeout = commandTimeout) {
   return { command, args: [ ...args ], log, logSha256: fileHash(log) };
 }
 
-/** @param {string} source */
-function verifyPinnedClrSource(source) {
+function verifyPinnedClrSource(/** @type {string} */ source) {
   const env = { PATH: "/usr/bin:/bin", LC_ALL: "C", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1",
     GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
-  /** @param {string[]} args */
-  function git(args) {
+  function git(/** @type {string[]} */ args) {
     const result = spawnSync("/usr/bin/git", [ "--no-optional-locks", "-C", source, ...args ], { encoding: "utf8", env, timeout: 30000, maxBuffer: 8 << 20 });
     if (result.error || result.signal || result.status !== 0) { throw new Error("Pinned Windows HIPRTC CLR source check failed", { cause: result.error }); }
     return result.stdout || "";
@@ -216,9 +195,8 @@ function verifyPinnedClrSource(source) {
   }
 }
 
-/** Copy an already-admitted object without mutating its producing receipt.
- * @param {string} source @param {string} destination @param {string} sha256 */
-function stageVerified(source, destination, sha256) {
+/** Copy an already-admitted object without mutating its producing receipt. */
+function stageVerified(/** @type {string} */ source, /** @type {string} */ destination, /** @type {string} */ sha256) {
   canonicalFile(source, "staged source");
   fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL);
   canonicalFile(destination, "staged file");
@@ -229,9 +207,8 @@ function stageVerified(source, destination, sha256) {
  * The one-stage output is new-only; it is not a runtime or publication qualification.
  * @param {Parameters<typeof windowsHiprtcPlan>[0]} input @param {NodeJS.ProcessEnv} [environment] */
 function buildNativeWindowsHiprtcSdk(input, environment = process.env) {
-  if (process.platform !== "linux" || process.arch !== "x64" || environment["MOM_AOT_BUILD_ONLY"] !== "1") {
-    throw new Error("Windows HIPRTC source production requires Linux x64 and MOM_AOT_BUILD_ONLY=1");
-  }
+  checkBuild(process.platform === "linux" && process.arch === "x64" && environment["MOM_AOT_BUILD_ONLY"] === "1",
+    "Windows HIPRTC source production requires Linux x64 and MOM_AOT_BUILD_ONLY=1");
   const plan = windowsHiprtcPlan(input), sourceState = sourceInputs(input.source, [ "hipamd", "rocclr" ], []);
   verifyPinnedClrSource(input.source);
   const git = canonicalFile("/usr/bin/git", "trusted Git executable"), hipFiles = directoryInputs(input.hipInclude, "official HIP include"),
@@ -273,8 +250,7 @@ function buildNativeWindowsHiprtcSdk(input, environment = process.env) {
       depfile = path.join(input.output, path.basename(name, ".cpp") + ".d"), log = path.join(input.output, path.basename(name, ".cpp") + ".log");
     canonicalFile(source, "original translation unit");
     const args = [ ...plan.flags, "-Xclang", "-dependency-file", "-Xclang", depfile, "-Xclang", "-MT", "-Xclang",
-      object,
-      ...plan.nmakeDependencyArgs, "-Xclang", "-sys-header-deps", source, "/Fo" + object ];
+      object, ...plan.nmakeDependencyArgs, "-Xclang", "-sys-header-deps", source, "/Fo" + object ];
     const command = runLogged(log, plan.compiler, args, repo, env);
     const stat = fs.statSync(object, { throwIfNoEntry: false });
     if (!stat?.isFile() || stat.size < 20) { throw new Error("Windows HIPRTC compiler omitted its COFF object: " + name); }
@@ -294,9 +270,8 @@ function buildNativeWindowsHiprtcSdk(input, environment = process.env) {
     { symbols: "defined", args: definedCommand.args, logSha256: definedCommand.logSha256 });
   const expectedObjects = [ ...objects.map(row => ({ path: path.basename(row.object), sha256: row.sha256, bytes: row.bytes })),
     { path: "hipRTC_header.obj", sha256: plan.deviceObject.sha256, bytes: fs.statSync(plan.deviceObject.path).size }];
-  if (!isDeepStrictEqual(audited.objects, expectedObjects) || fileHash(plan.archive) !== audited.archiveSha256) {
-    throw new Error("Windows HIPRTC archive members changed after compilation or differ from the admitted generated object");
-  }
+  checkBuild(isDeepStrictEqual(audited.objects, expectedObjects) && fileHash(plan.archive) === audited.archiveSha256,
+    "Windows HIPRTC archive members changed after compilation or differ from the admitted generated object");
   const discoveredDependencies = dependencyHashes(depfiles, plan.config.windowsSdk.overlay, input.output, startTime);
   for (const [ file, hash ] of Object.entries(discoveredDependencies)) {
     if (Object.hasOwn(inputs, file) && inputs[file] !== hash) { throw new Error("Windows HIPRTC SDK dependency changed during compilation: " + file); }
@@ -304,8 +279,7 @@ function buildNativeWindowsHiprtcSdk(input, environment = process.env) {
   const dependencies = { ...inputs, ...discoveredDependencies };
   verifyPinnedClrSource(input.source);
   verifySourceInputs(recipe, sourceInputs(repo, [], [ ...recipeFiles ]), "Windows HIPRTC recipe");
-  if (!isDeepStrictEqual(sourceState, sourceInputs(input.source, [ "hipamd", "rocclr" ], [])) ||
-      Object.entries(inputs).some(([ file, hash ]) => fileHash(file) !== hash) ||
+  if (!isDeepStrictEqual(sourceState, sourceInputs(input.source, [ "hipamd", "rocclr" ], [])) || !hashesMatch(inputs) ||
       !isDeepStrictEqual(hipFiles, directoryInputs(input.hipInclude, "official HIP include")) ||
       !isDeepStrictEqual(resourceFiles, directoryInputs(plan.config.tools.clangResourceInclude, "Intel Clang resource include")) ||
       !isDeepStrictEqual(virtualFiles, buildFileInputs(plan.virtual)) ||
@@ -324,8 +298,7 @@ function buildNativeWindowsHiprtcSdk(input, environment = process.env) {
       sha256: plan.deviceObject.sha256, receipt: input.deviceReceipt, receiptSha256: plan.device.sha256,
       preprocessedHeader: plan.deviceHeader.path, preprocessedHeaderSha256: plan.deviceHeader.sha256 },
     comgr: { receipt: input.comgrResult, receiptSha256: plan.comgr.receiptSha256, header: plan.comgr.header, headerSha256: plan.comgr.headerSha256,
-      staticImportOverride: "AMD_COMGR_IMPORT_DECORATOR=" },
-    recipe,
+      staticImportOverride: "AMD_COMGR_IMPORT_DECORATOR=" }, recipe,
     descriptor: { path: input.descriptorFile, sha256: inputs[input.descriptorFile] }, archive: plan.archive,
     archiveSha256: audited.archiveSha256, archiveBytes: fs.statSync(plan.archive).size, archiveMembers: audited.objects.map(row => row.path),
     sourceState, inputs, dependencies, symbols: symbolAudit, commands, buildOnly: true, compiled: true, executed: false,

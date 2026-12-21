@@ -3,7 +3,9 @@
 // Build the existing source-JIT resource overlay from admitted same-run producers.
 // This module does not install GNU packages or transport artifacts.
 const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
-const { hasExactBuildFields, containsBuildPath, fileHash, readBuildJson, readBuildJsonSnapshot, sourceInputs, verifySourceInputs, buildFileInputs } = require("./build-source-inputs");
+const { checkBuild, hasExactBuildFields, containsBuildPath, fileHash, readBuildJson, readBuildJsonSnapshot,
+  sourceInputs, verifySourceInputs, buildFileInputs, boundedInteger, isSha256, boundedArray, isRecord,
+  writeJsonExclusive } = require("./build-source-inputs");
 const { jitSourceInputs, buildJitEmitter } = require("./native-jit-sdk");
 const { prepare: prepareJitResources, verifyJitResources, validateProfile, resourceTarget } = require("./prepare-native-sycl-jit-resources");
 const { auditGnuHeaders } = require("./prepare-native-gnu-headers");
@@ -30,9 +32,8 @@ const MAX_RECEIPT_FILES = 16384, MAX_COPYRIGHTS = 4 << 20, MAX_NATIVE_TOOL_BYTES
 /** @typedef {{version:number,fixture:string,fixtureSha256:string,compiler:string,compilerSha256:string,inputs:Record<string,string>,recipe:unknown,
  * targetHeaders:string[],buildOnly:boolean,executed:boolean,publicationQualified:boolean,scope:string}} EmitterReceipt */
 
-/** @param {unknown} value @param {string} label */
-function hash(value, label) {
-  if (typeof value !== "string" || !/^[a-f0-9]{64}$/.test(value)) { throw new Error("Invalid " + label + " SHA-256"); }
+function hash(/** @type {unknown} */ value, /** @type {string} */ label) {
+  if (!isSha256(value)) { throw new Error("Invalid " + label + " SHA-256"); }
   return value;
 }
 
@@ -46,8 +47,7 @@ function regularFile(file, label, maximum = 8 << 20) {
   return stat;
 }
 
-/** @param {string} directory @param {string} label */
-function directory(directory, label) {
+function directory(/** @type {string} */ directory, /** @type {string} */ label) {
   if (!path.isAbsolute(directory) || path.resolve(directory) !== directory) { throw new Error(label + " path is not canonical"); }
   const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
   if (!stat?.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(directory) !== directory) { throw new Error(label + " is not a canonical directory"); }
@@ -60,16 +60,14 @@ function runSuffix(value) {
   return value;
 }
 
-/** @param {string} root @param {string} suffix @param {string} name */
-function runRoot(root, suffix, name) {
+function runRoot(/** @type {string} */ root, /** @type {string} */ suffix, /** @type {string} */ name) {
   directory(root, name);
   if (root !== path.join("/tmp", name + "-" + suffix)) { throw new Error(name + " is not the canonical current-run root"); }
   return root;
 }
 
-/** One resource artifact root retains emitter/profile evidence beside the prepared payload.
- * @param {string} suffix */
-function windowsJitResourcePaths(suffix) {
+/** One resource artifact root retains emitter/profile evidence beside the prepared payload. */
+function windowsJitResourcePaths(/** @type {string} */ suffix) {
   const root = path.join("/tmp", "mom-native-windows-jit-resources-" + runSuffix(suffix));
   return { root, emitter: path.join(root, "emitter"), profile: path.join(root, "resource-profile.json"), resources: path.join(root, "resources"),
     nativeTools: path.join(root, "native-tools") };
@@ -80,8 +78,7 @@ function admitLinuxBase(root, suffix, expectedResultSha256) {
   runRoot(root, suffix, "mom-native-linux-jit-resources");
   const ciResultFile = path.join(root, "ci-result.json");
   regularFile(ciResultFile, "Linux JIT result");
-  /** @type {{value: LinuxResult}} */
-  const { value: result } = readBuildJsonSnapshot(ciResultFile, undefined,
+  /** @type {{value: LinuxResult}} */ const { value: result } = readBuildJsonSnapshot(ciResultFile, undefined,
     { sha256: hash(expectedResultSha256, "Linux JIT result"), message: "Linux JIT result differs from its external pin" });
   if (result?.version !== 1 || result.target !== linuxTarget || result.buildOnly !== true || result.executed !== false || result.publicationQualified !== false) {
     throw new Error("Linux JIT artifact is not the same-run build-only resource producer");
@@ -108,10 +105,9 @@ function admitLinuxBase(root, suffix, expectedResultSha256) {
   if (!result.base || result.base.receipt !== baseReceiptFile || result.base.manifest !== baseManifestFile ||
       result.resources?.manifest !== path.join(resourceDir, "manifest.json")) { throw new Error("Linux JIT result paths do not identify the transported producer files"); }
   regularFile(baseReceiptFile, "Linux JIT base receipt"); regularFile(baseManifestFile, "Linux JIT base manifest");
-  if (fileHash(baseReceiptFile) !== hash(result.base.sha256, "Linux JIT base receipt") ||
-      fileHash(baseManifestFile) !== hash(result.base.manifestSha256, "Linux JIT base manifest")) {
-    throw new Error("Linux JIT base receipt or manifest differs from its producer result");
-  }
+  checkBuild(fileHash(baseReceiptFile) === hash(result.base.sha256, "Linux JIT base receipt") &&
+    fileHash(baseManifestFile) === hash(result.base.manifestSha256, "Linux JIT base manifest"),
+  "Linux JIT base receipt or manifest differs from its producer result");
   const receipt = /** @type {BaseReceipt} */ (readBuildJson(baseReceiptFile)), manifest = /** @type {BaseManifest} */ (readBuildJson(baseManifestFile));
   if (receipt?.version !== 1 || receipt.baseRoot !== base || receipt.baseManifest !== baseManifestFile ||
       receipt.baseManifestSha256 !== result.base.manifestSha256 || receipt.buildOnly !== true || receipt.compiled !== false ||
@@ -146,8 +142,8 @@ function admitLinuxBase(root, suffix, expectedResultSha256) {
     if ((stat.mode & 0o777) !== 0o755 || fileHash(file) !== sha256) { throw new Error("Linux JIT native TableGen tool differs from its base receipt: " + row.name); }
     return { name: row.name, source: file, bytes: stat.size, sha256 };
   });
-  if (!manifest || manifest.version !== 1 || !Array.isArray(manifest.files) || !manifest.files.length || manifest.files.length > MAX_RECEIPT_FILES ||
-      !Number.isSafeInteger(receipt.bytes) || receipt.bytes < 1 || receipt.bytes > (64 << 20) || receipt.files !== manifest.files.length ||
+  if (!manifest || manifest.version !== 1 || !boundedArray(manifest.files, 1, MAX_RECEIPT_FILES) ||
+      !boundedInteger(receipt.bytes, 1, (64 << 20)) || receipt.files !== manifest.files.length ||
       !Number.isSafeInteger(result.resources.files) || result.resources.files < 1) { throw new Error("Linux JIT base manifest is malformed or excessive"); }
   let total = 0;
   const seen = new Set();
@@ -182,10 +178,9 @@ function validateWindowsJitNativeTools(outerRoot, suffix, source) {
   runRoot(outerRoot, suffix, "mom-native-windows-jit-resources");
   const nativeRoot = path.join(outerRoot, "native-tools"), binRoot = path.join(nativeRoot, "bin"), manifestFile = path.join(nativeRoot, "manifest.json");
   directory(nativeRoot, "Windows JIT native-tools root"); directory(binRoot, "Windows JIT native-tools bin");
-  if (!isDeepStrictEqual(fs.readdirSync(nativeRoot).sort(), [ "bin", "manifest.json" ]) ||
-      !isDeepStrictEqual(fs.readdirSync(binRoot).sort(), [ "clang-tblgen", "llvm-tblgen" ])) {
-    throw new Error("Windows JIT native-tools payload has missing or extra entries");
-  }
+  checkBuild(isDeepStrictEqual(fs.readdirSync(nativeRoot).sort(), [ "bin", "manifest.json" ]) &&
+    isDeepStrictEqual(fs.readdirSync(binRoot).sort(), [ "clang-tblgen", "llvm-tblgen" ]),
+  "Windows JIT native-tools payload has missing or extra entries");
   regularFile(manifestFile, "Windows JIT native-tools manifest", 64 << 10);
   const manifest = readBuildJson(manifestFile), sourceRoot = "mom-native-linux-source-prerequisites-" + suffix,
     linuxRoot = path.join("/tmp", "mom-native-linux-jit-resources-" + suffix), expectedSourceReceipt = path.join("/tmp", sourceRoot, "prepared/compiler/sources.json"),
@@ -208,7 +203,7 @@ function validateWindowsJitNativeTools(outerRoot, suffix, source) {
   for (let index = 0; index < expected.length; index++) {
     const name = expected[index], row = manifest.files[index];
     if (!row || !hasExactBuildFields(row, [ "path", "bytes", "mode", "sha256" ]) || row.path !== "bin/" + name ||
-        !Number.isSafeInteger(row.bytes) || row.bytes < 1 || row.bytes > MAX_NATIVE_TOOL_BYTES || row.mode !== 0o755 ||
+        !boundedInteger(row.bytes, 1, MAX_NATIVE_TOOL_BYTES) || row.mode !== 0o755 ||
         !/^[a-f0-9]{64}$/.test(row.sha256 || "")) { throw new Error("Windows JIT native-tools file row is invalid: " + name); }
     const file = path.join(nativeRoot, ...row.path.split("/")), stat = regularFile(file, "Windows JIT native TableGen tool", MAX_NATIVE_TOOL_BYTES);
     total += stat.size;
@@ -223,9 +218,8 @@ function validateWindowsJitNativeTools(outerRoot, suffix, source) {
     linux: manifest.linux };
 }
 
-/** Copy only the two verified build-only generators beside the Windows resource payload.
- * @param {string} outerRoot @param {string} suffix
- * @param {ReturnType<typeof admitLinuxBase>} linux */
+/** Copy only the two verified build-only generators beside the Windows resource payload. @param {string} outerRoot
+ * @param {string} suffix @param {ReturnType<typeof admitLinuxBase>} linux */
 function writeWindowsJitNativeTools(outerRoot, suffix, linux) {
   const nativeRoot = path.join(outerRoot, "native-tools"), binRoot = path.join(nativeRoot, "bin");
   if (fs.lstatSync(nativeRoot, { throwIfNoEntry: false })) { throw new Error("Windows JIT native-tools output already exists"); }
@@ -245,7 +239,7 @@ function writeWindowsJitNativeTools(outerRoot, suffix, linux) {
       buildRoot: linux.nativeTools.buildRoot },
     source: { receiptFile: linux.nativeTools.sourceReceiptFile, receiptSha256: linux.nativeTools.sourceReceiptSha256,
       dpcppCommit: linux.nativeTools.dpcppCommit }, files: rows };
-  fs.writeFileSync(path.join(nativeRoot, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  writeJsonExclusive(path.join(nativeRoot, "manifest.json"), manifest, 0o600);
   return validateWindowsJitNativeTools(outerRoot, suffix, { receiptFile: linux.nativeTools.sourceReceiptFile,
     receiptSha256: linux.nativeTools.sourceReceiptSha256, dpcppCommit: linux.nativeTools.dpcppCommit });
 }
@@ -261,10 +255,9 @@ function admitWindowsJitNativeTools(outerRoot, suffix) {
   return validateWindowsJitNativeTools(outerRoot, suffix, { receiptFile: expectedSourceReceipt, receiptSha256: sourceReceiptSha256, dpcppCommit: dpcpp.revision });
 }
 
-/** The base producer materializes SDK inputs at their virtual destinations: libdevice gains
- * a cuda/ prefix. REQUIRED.source names the SDK input, not this staged manifest path.
- * Check the inventory only after the caller has verified every payload hash.
- * @param {BaseManifest} manifest */
+/** The base producer materializes SDK inputs at their virtual destinations: libdevice gains a cuda/ prefix.
+ * REQUIRED.source names the SDK input, not this staged manifest path. Check the inventory only after the caller has
+ * verified every payload hash. @param {BaseManifest} manifest */
 function verifyRequiredBaseManifest(manifest) {
   for (const [ name, required ] of Object.entries(REQUIRED)) {
     const row = manifest.files.find(item => item.source === required.virtual && item.virtual === required.virtual);
@@ -291,8 +284,7 @@ function admitEmitter(emitterRoot, dpcppRoot, gnuRoot, gnuHeaders, expectedSha25
   directory(emitterRoot, "Windows JIT emitter root"); directory(dpcppRoot, "Windows DPC++ SDK root");
   const receiptFile = path.join(emitterRoot, "result.json");
   regularFile(receiptFile, "Windows JIT emitter receipt");
-  /** @type {{value: EmitterReceipt}} */
-  const { value: receipt } = readBuildJsonSnapshot(receiptFile, undefined,
+  /** @type {{value: EmitterReceipt}} */ const { value: receipt } = readBuildJsonSnapshot(receiptFile, undefined,
     { sha256: hash(expectedSha256, "Windows JIT emitter receipt"), message: "Windows JIT emitter receipt differs from its external pin" });
   const fixture = path.join(emitterRoot, "native-kawpow-source"), compiler = path.join(dpcppRoot, "bin/clang++"),
     targetHeaders = /** @type {string[]} */ (readBuildJson(path.join(gnuRoot, "target-headers.json")));
@@ -303,13 +295,12 @@ function admitEmitter(emitterRoot, dpcppRoot, gnuRoot, gnuHeaders, expectedSha25
       targetHeaders.length !== gnuHeaders.files.length || !/^[a-f0-9]{64}$/.test(receipt.fixtureSha256 || "") ||
       !/^[a-f0-9]{64}$/.test(receipt.compilerSha256 || "")) { throw new Error("Windows JIT emitter is not bound to the fresh Windows GNU header set"); }
   const fixtureStat = regularFile(fixture, "Windows JIT source fixture", 64 << 20), compilerStat = fs.statSync(compiler, { throwIfNoEntry: false });
-  if (!fixtureStat.size || !compilerStat?.isFile() || !containsBuildPath(dpcppRoot, fs.realpathSync(compiler)) ||
-      fileHash(fixture) !== receipt.fixtureSha256 || fileHash(compiler) !== receipt.compilerSha256) {
-    throw new Error("Windows JIT emitter fixture or selected DPC++ compiler changed");
-  }
+  checkBuild(fixtureStat.size && compilerStat?.isFile() && containsBuildPath(dpcppRoot, fs.realpathSync(compiler)) &&
+    fileHash(fixture) === receipt.fixtureSha256 && fileHash(compiler) === receipt.compilerSha256,
+  "Windows JIT emitter fixture or selected DPC++ compiler changed");
   const recipe = sourceInputs(repo, [], EMITTER_RECIPE_FILES);
   verifySourceInputs(receipt.recipe, recipe, "Windows JIT emitter producer");
-  if (!receipt.inputs || typeof receipt.inputs !== "object" || Array.isArray(receipt.inputs)) { throw new Error("Windows JIT emitter input map is missing"); }
+  if (!isRecord(receipt.inputs)) { throw new Error("Windows JIT emitter input map is missing"); }
   const files = Object.keys(receipt.inputs);
   if (!files.length || files.length > MAX_RECEIPT_FILES || files.some(file => !path.isAbsolute(file) || path.resolve(file) !== file ||
       !/^[a-f0-9]{64}$/.test(receipt.inputs[file] || "") || fs.realpathSync(file) !== file)) { throw new Error("Windows JIT emitter inputs are invalid or excessive"); }
@@ -344,17 +335,16 @@ function profileFromAdmissions(base, gnu, emitter) {
  * windowsGnuCopyrightsSha256:string,emitterRoot:string,emitterResultSha256:string,dpcppRoot:string,outputProfile:string}} input
  */
 function composeWindowsJitResourceProfile(input) {
-  if (!input || typeof input !== "object" || Array.isArray(input)) { throw new Error("Windows JIT resource inputs are required"); }
+  if (!isRecord(input)) { throw new Error("Windows JIT resource inputs are required"); }
   const paths = windowsJitResourcePaths(input.suffix), suffix = input.suffix;
   runRoot(input.linuxResourcesRoot, suffix, "mom-native-linux-jit-resources");
   runRoot(input.windowsGnuRoot, suffix, "mom-native-windows-gnu-headers");
   directory(paths.root, "Windows JIT resource output");
   const emitterRoot = directory(input.emitterRoot, "Windows JIT emitter root"), dpcppRoot = directory(input.dpcppRoot, "Windows DPC++ SDK root"),
     output = input.outputProfile;
-  if (typeof output !== "string" || emitterRoot !== paths.emitter || output !== paths.profile ||
-      !dpcppRoot.split(path.sep).some(part => part.endsWith(suffix))) {
-    throw new Error("Windows JIT emitter, DPC++ SDK or profile path is not bound to this CI work root");
-  }
+  checkBuild(typeof output === "string" && emitterRoot === paths.emitter && output === paths.profile &&
+    dpcppRoot.split(path.sep).some(part => part.endsWith(suffix)),
+  "Windows JIT emitter, DPC++ SDK or profile path is not bound to this CI work root");
   hash(input.linuxResultSha256, "Linux JIT result"); hash(input.windowsGnuResultSha256, "Windows GNU result");
   hash(input.windowsGnuCopyrightsSha256, "Windows GNU copyrights"); hash(input.emitterResultSha256, "Windows JIT emitter receipt");
   const base = admitLinuxBase(input.linuxResourcesRoot, suffix, input.linuxResultSha256),
@@ -366,7 +356,7 @@ function composeWindowsJitResourceProfile(input) {
     throw new Error("Windows JIT profile output must be a new canonical same-run sibling outside every input");
   }
   const profile = profileFromAdmissions(base, gnu, emitter);
-  fs.writeFileSync(output, JSON.stringify(profile, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  writeJsonExclusive(output, profile, 0o600);
   return { profile, profilePath: output, profileSha256: fileHash(output), baseManifestSha256: base.baseManifestSha256,
     gnuResultSha256: gnu.resultSha256, copyrightsSha256: gnu.copyrightsSha256, emitterReceiptSha256: emitter.receiptSha256 };
 }
@@ -381,15 +371,13 @@ function composeWindowsJitResourceProfile(input) {
  * dpcppBundleSha256:string,dpcppManifestSha256:string,outputRoot:string}} input
  */
 function produceWindowsJitResources(input) {
-  if (process.platform !== "linux" || process.arch !== "x64" || process.env["MOM_AOT_BUILD_ONLY"] !== "1") {
-    throw new Error("Windows JIT resource production requires Linux x64 and build-only mode");
-  }
+  checkBuild(process.platform === "linux" && process.arch === "x64" && process.env["MOM_AOT_BUILD_ONLY"] === "1",
+    "Windows JIT resource production requires Linux x64 and build-only mode");
   ciBuildJobs();
-  if (!input || typeof input !== "object" || Array.isArray(input)) { throw new Error("Windows JIT resource inputs are required"); }
+  if (!isRecord(input)) { throw new Error("Windows JIT resource inputs are required"); }
   const suffix = input.suffix, paths = windowsJitResourcePaths(suffix), outputRoot = input.outputRoot;
-  if (outputRoot !== paths.root || ciSuffix() !== suffix) {
-    throw new Error("Windows JIT resource output or workflow suffix is not bound to this CI work root");
-  }
+  checkBuild(outputRoot === paths.root && ciSuffix() === suffix,
+    "Windows JIT resource output or workflow suffix is not bound to this CI work root");
 
   // The caller must verify the DPC++ archive pin before restoring it. Revalidate its external
   // manifest pin and all selected payloads here before the first compiler process is spawned.
@@ -397,9 +385,8 @@ function produceWindowsJitResources(input) {
     dpcppInputs = require("./native-dpcpp-cuda-inputs"), pathsCi = ciSources.ciPaths(), dpcppState = ciSources.dpcppCudaInputsStatePaths(pathsCi, process.env),
     manifestSha256 = hash(input.dpcppManifestSha256, "DPC++ manifest");
   hash(input.dpcppBundleSha256, "DPC++ bundle");
-  if (pathsCi.suffix !== suffix || input.dpcppRoot !== dpcppState.dpcppRoot) {
-    throw new Error("Windows JIT emitter requires the externally pinned same-run DPC++ input handoff");
-  }
+  checkBuild(pathsCi.suffix === suffix && input.dpcppRoot === dpcppState.dpcppRoot,
+    "Windows JIT emitter requires the externally pinned same-run DPC++ input handoff");
   const dpcppRecord = readBuildJson(dpcppState.manifest);
   dpcppInputs.auditDpcppCudaInputs(dpcppState, dpcppRecord, manifestSha256);
 
@@ -407,7 +394,7 @@ function produceWindowsJitResources(input) {
     gnu = admitWindowsGnu(input.windowsGnuRoot, suffix, hash(input.windowsGnuResultSha256, "Windows GNU result"),
       hash(input.windowsGnuCopyrightsSha256, "Windows GNU copyrights")), targetHeadersPath = path.join(gnu.root, "target-headers.json"),
     targetHeaders = readBuildJson(targetHeadersPath);
-  if (!Array.isArray(targetHeaders) || !targetHeaders.length || targetHeaders.length > MAX_RECEIPT_FILES ||
+  if (!boundedArray(targetHeaders, 1, MAX_RECEIPT_FILES) ||
       targetHeaders.some((/** @type {unknown} */ file) => typeof file !== "string" || !path.isAbsolute(file) || !containsBuildPath(gnu.root, file))) {
     throw new Error("Windows JIT emitter requires the admitted Windows GNU target-header list");
   }

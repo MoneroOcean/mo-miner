@@ -4,16 +4,16 @@
 // This module compiles nothing, loads no GPU driver, and never accepts a partial factory set.
 const fs = require("node:fs"), path = require("node:path");
 const { absolutePath } = require("./build-native-release");
-const { hasExactBuildFields, fileHash, readBuildJsonSnapshot, nativeSourceInputs, verifySourceInputs } = require("./build-source-inputs");
+const { checkBuild, hasExactBuildFields, fileHash, readBuildJsonSnapshot, nativeSourceInputs, verifySourceInputs,
+  verifyHashes, boundedArray, isRecord } = require("./build-source-inputs");
 const { nativeApplicationGpu } = require("./build-native-application");
 const { isStaticArchive, auditNativeSymbols } = require("./native-audit");
 const { coffSectionPayloads } = require("./native-compiler-isolation");
 const { windowsDpcppSdkInputs } = require("./native-windows-dpcpp-component");
 const { windowsGpuHandoffInputs } = require("./native-windows-gpu-handoff");
 const { cudaKernelSources } = require("./native-gpu-build");
-const nativeCudaImages = require("./native-cuda-images");
-const { admittedJitCacheTag } = require("./native-jit-cache-tag");
-const { assertUniqueHcfIds } = require("./native-hcf");
+const nativeCudaImages = require("./native-cuda-images"), { admittedJitCacheTag } = require("./native-jit-cache-tag"),
+  { assertUniqueHcfIds } = require("./native-hcf");
 const { StringDecoder } = require("node:string_decoder"), { createHash } = require("node:crypto");
 
 /** @typedef {{core: string, gpuReceipts: string[], defaultCompiler: string,
@@ -27,23 +27,19 @@ const staticNvrtcInputs = new Set([ "nvrtc.h", "nvptxcompiler.h", "nvrtc-headers
 /** @typedef {{compiled?: Array<{file?: string, flags?: unknown}>,
  * sdkInputs?: Record<string, string>, profile?: string}} CudaImageGraphEvidence */
 
-/** @param {string} file */
-function isStaticNvrtcArchive(file) {
+function isStaticNvrtcArchive(/** @type {string} */ file) {
   const basename = path.basename(file).toLowerCase(), stem = basename.replace(/^lib/, "").replace(/\.(?:a|lib)$/i, "");
   return staticNvrtcArchiveStems.has(stem);
 }
 
-/** Require each maintained CUDA factory to prove it compiled the selected image cohort,
- * instead of trusting only the application-level descriptor. @param {CudaImageGraphEvidence} graph
- * @param {Record<string, string>} imageFiles */
+/** Require each maintained CUDA factory to prove it compiled the selected image cohort, instead of trusting only the
+ * application-level descriptor. @param {CudaImageGraphEvidence} graph @param {Record<string, string>} imageFiles */
 function requireEmbeddedCudaReceipt(graph, imageFiles) {
-  if (!Array.isArray(graph.compiled) || graph.compiled.length > 256 || !graph.sdkInputs ||
-      typeof graph.sdkInputs !== "object" || Array.isArray(graph.sdkInputs)) {
+  if (!boundedArray(graph.compiled, 0, 256) || !isRecord(graph.sdkInputs)) {
     throw new Error("Embedded CUDA factory receipt lacks compiled-image evidence");
   }
   for (const source of cudaKernelSources) {
-    const rows = graph.compiled.filter((row) => row && row.file === source);
-    const row = rows[0];
+    const rows = graph.compiled.filter((row) => row && row.file === source), row = rows[0];
     if (rows.length !== 1 || !row || !Array.isArray(row.flags) || !row.flags.includes("-DMOM_EMBEDDED_CUDA_IMAGES") ||
         row.flags.some((/** @type {unknown} */ flag) => typeof flag !== "string" ||
           flag.startsWith("-DMOM_STATIC_NVRTC") || flag.startsWith("-DMOM_EMBEDDED_NVRTC_HEADERS") ||
@@ -61,15 +57,11 @@ function requireEmbeddedCudaReceipt(graph, imageFiles) {
   }
 }
 
-/** @param {string[]} archives */
-function rejectStaticNvrtcArchives(archives) {
-  if (archives.some(isStaticNvrtcArchive)) {
-    throw new Error("Embedded CUDA images cannot be mixed with static NVRTC libraries");
-  }
+function rejectStaticNvrtcArchives(/** @type {string[]} */ archives) {
+  checkBuild(!archives.some(isStaticNvrtcArchive), "Embedded CUDA images cannot be mixed with static NVRTC libraries");
 }
 
-/** @param {CudaImageGraphEvidence} graph */
-function usesEmbeddedCudaImages(graph) {
+function usesEmbeddedCudaImages(/** @type {CudaImageGraphEvidence} */ graph) {
   return Array.isArray(graph.compiled) && graph.compiled.some((row) =>
     Array.isArray(row?.flags) && row.flags.includes("-DMOM_EMBEDDED_CUDA_IMAGES"));
 }
@@ -122,35 +114,32 @@ function validateWindowsApplication(value, root) {
 
 /** Verify a complete immutable file cohort. Hash receipts too, so replacing metadata during
  * compilation cannot silently substitute a second build. @param {Record<string, string>} files */
-function verifyWindowsApplicationFiles(files) {
-  for (const [ file, hash ] of Object.entries(files)) { if (fileHash(file) !== hash) { throw new Error("Windows application input changed: " + file); } }
-}
+function verifyWindowsApplicationFiles(files) { verifyHashes(files, "Windows application input changed: "); }
 
-/** Quote literal linker response-file tokens, not cmd.exe commands. In particular, ordinary
- * Windows path separators stay literal; only quotes and a trailing backslash run need escape.
- * @param {string[]} args */
+/** Quote literal linker response-file tokens, not cmd.exe commands. In particular, ordinary Windows path separators
+ * stay literal; only quotes and a trailing backslash run need escape. @param {string[]} args */
 function windowsResponseFile(args) {
-  if (!Array.isArray(args) || args.length > 8192 || args.some(arg => typeof arg !== "string" || arg.length > 16384 || /[\0\r\n]/.test(arg))) { throw new Error("Invalid Windows linker response tokens"); }
+  if (!boundedArray(args, 0, 8192) || args.some(arg => typeof arg !== "string" || arg.length > 16384 ||
+    /[\0\r\n]/.test(arg))) {
+    throw new Error("Invalid Windows linker response tokens");
+  }
   return args.map(arg => '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1") + '"').join("\r\n") + "\r\n";
 }
 
-/** Full static GPU/compiler links have large text maps, not large individual symbol lines.
- * Audit a stable regular file with bounded storage instead of reading hundreds of MiB into
- * the controller heap. Never truncate inspection or skip symbols after a size threshold.
- * @param {string} file @param {RegExp} forbidden @param {string[]} [required] */
+/** Full static GPU/compiler links have large text maps, not large individual symbol lines. Audit a stable regular file
+ * with bounded storage instead of reading hundreds of MiB into the controller heap. Never truncate inspection or skip
+ * symbols after a size threshold. @param {string} file @param {RegExp} forbidden @param {string[]} [required] */
 function auditWindowsLinkMap(file, forbidden, required = []) {
-  if (!Array.isArray(required) || required.length > 32 || new Set(required).size !== required.length ||
+  if (!boundedArray(required, 0, 32) || new Set(required).size !== required.length ||
       required.some(name => typeof name !== "string" || !/^[A-Za-z0-9_?@$%.]{1,4096}$/.test(name))) { throw new Error("Invalid required Windows link symbols"); }
-  const missing = new Set(required);
-  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  const missing = new Set(required), fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
   try {
     const before = fs.fstatSync(fd, { bigint: true });
     if (!before.isFile() || before.size < 1n || before.size > 512n * 1024n * 1024n) { throw new Error("Windows link map is not a bounded regular file"); }
     const chunk = Buffer.allocUnsafe(64 << 10), decoder = new StringDecoder("utf8"), hash = createHash("sha256");
     const pattern = new RegExp(forbidden.source, forbidden.flags.replace(/[gy]/g, ""));
     let pending = "", bytes = 0n, lines = 0, maxLineBytes = 0;
-    /** @param {string} line */
-    const inspect = line => {
+    /** @param {string} line */ const inspect = line => {
       const length = Buffer.byteLength(line);
       if (length > 1 << 20) { throw new Error("Windows link map symbol line exceeds bounds"); }
       auditNativeSymbols(line);
@@ -180,10 +169,9 @@ function auditWindowsLinkMap(file, forbidden, required = []) {
   } finally { fs.closeSync(fd); }
 }
 
-/** Admit current-source Core and all original Windows GPU object graphs. Guest-side absolute
- * paths in a Core receipt are historical provenance; the exported sibling archive is matched
- * by content, never by restamping the receipt after transfer between build hosts.
- * @param {WindowsApplication} value @param {string} root */
+/** Admit current-source Core and all original Windows GPU object graphs. Guest-side absolute paths in a Core receipt
+ * are historical provenance; the exported sibling archive is matched by content, never by restamping the receipt after
+ * transfer between build hosts. @param {WindowsApplication} value @param {string} root */
 function windowsApplicationInputs(value, root) {
   const app = validateWindowsApplication(value, root), { cudaImages: imagePath, ...sdkDescriptor } = app.sdk,
     selected = windowsDpcppSdkInputs(sdkDescriptor), sdk = selected.link;
@@ -194,14 +182,12 @@ function windowsApplicationInputs(value, root) {
     if (Object.hasOwn(files, file) && files[file] !== hash) { throw new Error("Windows CUDA image input conflicts with an admitted SDK component: " + file); }
     files[file] = hash;
   }
-  /** @param {string} file @param {string} [expected] */
-  const admit = (file, expected) => {
+  /** @param {string} file @param {string} [expected] */ const admit = (file, expected) => {
     const hash = fileHash(file);
     if (expected !== undefined && (!/^[0-9a-f]{64}$/.test(expected) || hash !== expected)) { throw new Error("Windows application component hash differs: " + file); }
     files[file] = hash;
   };
-  /** @param {string} file */
-  const admitJson = file => {
+  /** @param {string} file */ const admitJson = file => {
     const { value, sha256 } = readBuildJsonSnapshot(file);
     files[file] = sha256;
     return value;
@@ -220,9 +206,7 @@ function windowsApplicationInputs(value, root) {
     const receiptSha256 = gpuHandoffMode ? fileHash(file) : "", matchingPins = gpuHandoffMode ? gpuHandoffPins.filter(pin => pin.receiptSha256 === receiptSha256) : [],
       pin = matchingPins[0], handoff = pin ? windowsGpuHandoffInputs(file, pin) : null,
       graph = handoff?.graph || (gpuHandoffMode ? null : admitJson(file));
-    if (gpuHandoffMode && !handoff) {
-      throw new Error("Windows application GPU receipt has no matching pinned handoff");
-    }
+    checkBuild(!gpuHandoffMode || handoff, "Windows application GPU receipt has no matching pinned handoff");
     if (gpuHandoffMode && matchingPins.length !== 1) { throw new Error("Windows application GPU receipt does not have exactly one handoff pin"); }
     for (const [ member, hash ] of Object.entries(handoff?.files || {})) {
       if (Object.hasOwn(files, member) && files[member] !== hash) { throw new Error("Windows GPU handoff conflicts with an admitted application input: " + member); }
@@ -230,7 +214,9 @@ function windowsApplicationInputs(value, root) {
     }
     if (handoff) { admit(file, receiptSha256); }
     if (!remaining.delete(graph.factory) || graph.factory !== "mom_native_gpu_" + String(graph.profile).replaceAll("-", "_") ||
-        !absolutePath(graph.isolation) || !Array.isArray(graph.objects) || !graph.objects.length || graph.objects.length > 128) { throw new Error("Invalid or duplicate Windows application GPU factory"); }
+        !absolutePath(graph.isolation) || !boundedArray(graph.objects, 1, 128)) {
+      throw new Error("Invalid or duplicate Windows application GPU factory");
+    }
     verifySourceInputs(graph.sourceState, current, "Windows application GPU");
     const isolated = admitJson(graph.isolation);
     if (isolated.prefix !== "mom_" + graph.profile.replaceAll("-", "_") + "_gpu_" ||
@@ -242,7 +228,9 @@ function windowsApplicationInputs(value, root) {
       coffSectionPayloads(row.path); admit(row.path, row.sha256); objects.push(row.path);
       if (graph.profile.startsWith("acpp-")) { hcfObjects.push(row.path); }
     }
-    if (!graph.sdkInputs || typeof graph.sdkInputs !== "object" || Array.isArray(graph.sdkInputs) || Object.keys(graph.sdkInputs).length > 16384 || !absolutePath(graph.configFile)) { throw new Error("Missing Windows GPU SDK/recipe inputs"); }
+    if (!isRecord(graph.sdkInputs) || Object.keys(graph.sdkInputs).length > 16384 || !absolutePath(graph.configFile)) {
+      throw new Error("Missing Windows GPU SDK/recipe inputs");
+    }
     for (const [ input, hash ] of Object.entries(graph.sdkInputs)) {
       if (!absolutePath(input) || !/^[a-f0-9]{64}$/.test(hash || "")) { throw new Error("Invalid Windows GPU SDK input"); }
       if (!handoff) { admit(input, hash); }
@@ -258,9 +246,8 @@ function windowsApplicationInputs(value, root) {
     admit(graph.configFile, graph.configSha256);
     graphs.push({ factory: graph.factory, receipt: file, receiptSha256: files[file] });
   }
-  if (embeddedImages && [ ...embeddedCudaProfiles ].some(profile => !embeddedProfiles.has(profile))) {
-    throw new Error("Windows application requires embedded CUDA images in both dpcpp and acpp-cuda factories");
-  }
+  checkBuild(!embeddedImages || ![ ...embeddedCudaProfiles ].some(profile => !embeddedProfiles.has(profile)),
+    "Windows application requires embedded CUDA images in both dpcpp and acpp-cuda factories");
   const allObjects = [ ...objects, ...sdk.objects ];
   if (hcfObjects.length) { assertUniqueHcfIds(hcfObjects); }
   if (new Set(allObjects.map(file => fs.realpathSync(file))).size !== allObjects.length) { throw new Error("Duplicate Windows application/SDK object"); }

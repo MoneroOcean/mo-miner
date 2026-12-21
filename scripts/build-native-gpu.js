@@ -3,48 +3,41 @@
 // Build-only maintained Intel/NVIDIA/portable OpenCL graphs for the standalone release.
 // Engineering keeps its addon build; this producer must not discover or execute any device.
 const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto"), { spawnSync } = require("node:child_process");
-const { fileHash, nativeSourceInputs, verifySourceInputs, buildFileInputs, completeBuildInputs } = require("./build-source-inputs");
+const { checkBuild, fileHash, nativeSourceInputs, verifySourceInputs, buildFileInputs,
+  completeBuildInputs } = require("./build-source-inputs");
 const { syclSources, dpcppGpuFlags, dpcppCudaPtxFlags, dpcppUniquePrefixFlags, dpcppSourceFlags, dpcppDeviceLinkFlags,
   pearlhashV4Source, dpcppV4Sources, dpcppSm120aArgs,
   portableOpenclTranslatorFlags, nativeIncludeRoots, pearlhashSource, intelCompileHelpers, gpuGeneratedInputs } = require("./native-gpu-build");
-const { validateDirectory } = require("./check-portable-opencl");
-const { sdkIdentity } = require("./native-dpcpp-pins");
-const { linuxSysrootFlags, requireLinuxSysroot } = require("./native-linux-sysroot");
-const nativeResources = require("./native-resources");
-const { isolateGpuObjects } = require("./native-gpu-table");
-const { compileNativeObjects } = require("./native-object-cache");
+const { validateDirectory } = require("./check-portable-opencl"), { sdkIdentity } = require("./native-dpcpp-pins"),
+  { linuxSysrootFlags, requireLinuxSysroot } = require("./native-linux-sysroot");
+const nativeResources = require("./native-resources"), { isolateGpuObjects } = require("./native-gpu-table"),
+  { compileNativeObjects } = require("./native-object-cache");
 
 const oneapiMixedFrontendSources = Object.freeze([
   "sycl/beamhash3/beamhash3.cpp", "sycl/c29/c29.cpp", "sycl/c30/c30.cpp", "sycl/etchash/etchash.cpp",
   "sycl/fishhash/fishhash.cpp", "sycl/hoohash/hoohash.cpp",
   "sycl/kawpow/kawpow.cpp", "sycl/nexapow/nexapow.cpp", "sycl/nexapow/validation.cpp", "sycl/octopus/octopus.cpp", pearlhashSource,
-  "sycl/walahash/walahash.cpp",
-  "sycl/xelishashv3/xelishashv3.cpp", "sycl/zelhash/zelhash.cpp",
+  "sycl/walahash/walahash.cpp", "sycl/xelishashv3/xelishashv3.cpp", "sycl/zelhash/zelhash.cpp",
 ]);
 const oneapiCompilerEnv = "MOM_AOT_ONEAPI_CXX";
 
-/** This supported mixed frontend uses Intel's bundled SYCL headers for qualified TUs;
- * other TUs, device linking, and the later static runtime remain on the selected DPC++ SDK.
- * On DG2, matched vectors/generation checks fail with the nightly frontend but pass with
- * Intel, including against the old shared runtime. Nexa's separate SHA-49 validation TU
- * needs the same selection as its main TU. Xelis ESIMD also needs Intel's original
- * wide-product lowering. Keep compiler workarounds here, not in consensus
- * arithmetic or GPU-name-specific kernel branches.
- * FishHash's eight-lane DG2 team kernel disagrees with its scalar path under the nightly
- * frontend, so the release fell back to scalar search there (7.97 against 15.79 MH/s); its
- * BMG-G21 kernels also run 4.7% faster with Intel's (13.45 -> 14.08 MH/s).
- * WalaHash runs 8.5% faster on BMG-G21 with Intel's frontend (585.6 -> 635.5 MH/s).
- * HooHash's nonce digest (BLAKE3 of the 80-byte header) differs on all of 1024 DG2 nonces
- * with the nightly frontend, and with or without FP64 emulation.
+/** This supported mixed frontend uses Intel's bundled SYCL headers for qualified TUs; other TUs, device linking, and
+ * the later static runtime remain on the selected DPC++ SDK. On DG2, matched vectors/generation checks fail with the
+ * nightly frontend but pass with Intel, including against the old shared runtime. Nexa's separate SHA-49 validation TU
+ * needs the same selection as its main TU. Xelis ESIMD also needs Intel's original wide-product lowering. Keep compiler
+ * workarounds here, not in consensus arithmetic or GPU-name-specific kernel branches. FishHash's eight-lane DG2 team
+ * kernel disagrees with its scalar path under the nightly frontend, so the release fell back to scalar search there
+ * (7.97 against 15.79 MH/s); its BMG-G21 kernels also run 4.7% faster with Intel's (13.45 -> 14.08 MH/s). WalaHash runs
+ * 8.5% faster on BMG-G21 with Intel's frontend (585.6 -> 635.5 MH/s). HooHash's nonce digest (BLAKE3 of the 80-byte
+ * header) differs on all of 1024 DG2 nonces with the nightly frontend, and with or without FP64 emulation.
  * @param {NodeJS.ProcessEnv} env @param {string} profile */
 function oneapiCompilerPath(env, profile) {
   const value = env[oneapiCompilerEnv];
   if (value === undefined) { return undefined; }
   if (profile !== "oneapi") { throw new Error(`${oneapiCompilerEnv} is only valid for the oneapi profile`); }
-  if (typeof value !== "string" || value.length > 4096 || !path.isAbsolute(value) ||
-      Array.from(value).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {
-    throw new Error(`${oneapiCompilerEnv} must be an absolute executable path without control characters`);
-  }
+  checkBuild(typeof value === "string" && value.length <= 4096 && path.isAbsolute(value) &&
+    !Array.from(value).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127),
+  `${oneapiCompilerEnv} must be an absolute executable path without control characters`);
   return value;
 }
 
@@ -68,9 +61,8 @@ function queryOneapiCompiler(compiler) {
   return { text, sha256: createHash("sha256").update(text).digest("hex") };
 }
 
-/** Validate and query the optional per-TU frontend before any output or upstream tool launch.
- * @param {NodeJS.ProcessEnv} env @param {string} profile */
-function admitOneapiCompiler(env, profile) {
+/** Validate and query the optional per-TU frontend before any output or upstream tool launch. */
+function admitOneapiCompiler(/** @type {NodeJS.ProcessEnv} */ env, /** @type {string} */ profile) {
   const compiler = oneapiCompilerPath(env, profile);
   if (compiler === undefined) { return undefined; }
   const version = queryOneapiCompiler(compiler);
@@ -82,8 +74,7 @@ function admitOneapiCompiler(env, profile) {
  * @param {(command: string, args: string[], options: import("node:child_process").SpawnSyncOptionsWithStringEncoding) => import("node:child_process").SpawnSyncReturns<string>} [spawn] */
 function oneapiCompilerInputs(admitted, spawn = spawnSync) {
   const realCompiler = fs.realpathSync(admitted.compiler), root = fs.realpathSync(path.resolve(path.dirname(realCompiler), ".."));
-  /** @param {string} base @param {string} file */
-  const within = (base, file) => {
+  /** @param {string} base @param {string} file */ const within = (base, file) => {
     const relative = path.relative(base, file);
     return relative !== "" && !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep);
   };
@@ -92,14 +83,12 @@ function oneapiCompilerInputs(admitted, spawn = spawnSync) {
   const admittedFile = (file, label, executable) => {
     if (!path.isAbsolute(file) || /[\r\n\0]/.test(file)) { throw new Error("Selected oneAPI " + label + " path is not absolute"); }
     const selected = path.resolve(file), selectedStat = fs.statSync(selected), real = fs.realpathSync(selected);
-    if (!selectedStat.isFile() || !within(root, selected) || !within(root, real)) {
-      throw new Error("Selected oneAPI " + label + " is not a regular compiler-root file: " + file);
-    }
+    checkBuild(selectedStat.isFile() && within(root, selected) && within(root, real),
+      "Selected oneAPI " + label + " is not a regular compiler-root file: " + file);
     if (executable) { fs.accessSync(selected, fs.constants.X_OK); }
     return real;
   };
-  /** @param {string} name */
-  const queryHelper = name => {
+  /** @param {string} name */ const queryHelper = name => {
     const result = spawn(admitted.compiler, [ "-print-prog-name=" + name ], { encoding: "utf8", timeout: 10000, maxBuffer: 1 << 20 });
     if (result.error || result.signal || result.status !== 0 || typeof result.stdout !== "string" || result.stdout.length > (1 << 20)) {
       throw new Error("Selected oneAPI helper query failed: " + name, { cause: result.error });
@@ -150,9 +139,8 @@ function dpcppCompileCommands(plan) {
 /** Keep the admitted compiler identity stable for the entire source/device-link build.
  * @param {{compiler: string, versionSha256: string} | undefined} admitted */
 function verifyOneapiCompiler(admitted) {
-  if (admitted && queryOneapiCompiler(admitted.compiler).sha256 !== admitted.versionSha256) {
-    throw new Error("Selected oneAPI compiler version changed during compilation");
-  }
+  checkBuild(!admitted || queryOneapiCompiler(admitted.compiler).sha256 === admitted.versionSha256,
+    "Selected oneAPI compiler version changed during compilation");
 }
 
 /** Admit explicit build inputs before touching output or looking up any compiler.
@@ -214,11 +202,10 @@ function cudaDeviceLinkSetup(cuda, environment = process.env) {
   return { files, inputs, environment: { ...environment, PATH: [ bin, ...inheritedPath ].join(path.delimiter) }};
 }
 
-/** The original DSO initialized before priority-1 application image registration. In one
- * static image, retain the exact registration bodies but use regular constructor/destructor
- * sections; link the host runtime before this object. Unregistration then precedes the
- * original runtime's priority-110 late shutdown, instead of calling a destroyed handler.
- * @param {string} sections @param {string} [profile] */
+/** The original DSO initialized before priority-1 application image registration. In one static image, retain the exact
+ * registration bodies but use regular constructor/destructor sections; link the host runtime before this object.
+ * Unregistration then precedes the original runtime's priority-110 late shutdown, instead of calling a destroyed
+ * handler. @param {string} sections @param {string} [profile] */
 function deviceRegistrationArgs(sections, profile = "dpcpp") {
   if (![ "dpcpp", "oneapi", "dpcpp-opencl" ].includes(profile)) { throw new Error("Unknown static device registration profile"); }
   for (const [ name, type ] of [[ "init", "INIT" ], [ "fini", "FINI" ]]) {
@@ -231,19 +218,16 @@ function deviceRegistrationArgs(sections, profile = "dpcpp") {
     "--redefine-sym", "__sycl_unregister_lib=mom_native_unregister_" + key ];
 }
 
-/** The pinned merged wrapper has exactly one import for each static-image callback. Do not
- * guess at another compiler ABI or silently leave an eager registration in the combined app.
- * @param {string} symbols @param {string} [profile] */
+/** The pinned merged wrapper has exactly one import for each static-image callback. Do not guess at another compiler
+ * ABI or silently leave an eager registration in the combined app. @param {string} symbols @param {string} [profile] */
 function deviceRegistrationImports(symbols, profile) {
-  if (profile !== undefined && ![ "dpcpp", "oneapi", "dpcpp-opencl" ].includes(profile)) {
-    throw new Error("Unknown static device registration profile");
-  }
+  checkBuild(profile === undefined || [ "dpcpp", "oneapi", "dpcpp-opencl" ].includes(profile),
+    "Unknown static device registration profile");
   const names = profile === undefined ? [ "__sycl_register_lib", "__sycl_unregister_lib" ] :
     [ "mom_native_register_", "mom_native_unregister_" ].map(name => name + profile.replaceAll("-", "_"));
   for (const name of names) {
-    if ((symbols.match(new RegExp("^" + name + " U(?:\\s|$)", "gm")) || []).length !== 1) {
-      throw new Error("Unrecognized static device registration imports");
-    }
+    checkBuild((symbols.match(new RegExp("^" + name + " U(?:\\s|$)", "gm")) || []).length === 1,
+      "Unrecognized static device registration imports");
   }
 }
 
@@ -252,8 +236,7 @@ function deviceRegistrationImports(symbols, profile) {
  * @param {string} sdk @param {string} output @param {string[]} objects @param {string} device
  * @param {(command: string, args: string[], label: string) => import('node:child_process').SpawnSyncReturns<string>} run @param {string} [profile] */
 function isolateGpuGraph(sdk, output, objects, device, run, profile = "dpcpp") {
-  const hash = fileHash;
-  const sections = run("readelf", [ "--sections", "--wide", device ], "device-sections");
+  const hash = fileHash, sections = run("readelf", [ "--sections", "--wide", device ], "device-sections");
   if (sections.status !== 0) { throw new Error("Cannot inspect device registration lifetime"); }
   const imports = run("nm", [ "-P", "-u", device ], "device-registration-imports");
   if (imports.status !== 0) { throw new Error("Cannot inspect static device registration imports"); }
@@ -272,23 +255,20 @@ function isolateGpuGraph(sdk, output, objects, device, run, profile = "dpcpp") {
   }
   const receipt = isolateGpuObjects(path.join(sdk, "bin/clang++"), output, [ ...hostObjects, registeredDevice ], "mom_native_gpu_" + profile.replaceAll("-", "_"), run);
   const remaining = run("nm", [ "-P", "-u", receipt.object ], "isolated-registration-imports");
-  if (remaining.status !== 0 || /^__sycl_(?:un)?register_lib\s/m.test(remaining.stdout)) {
-    throw new Error("Native GPU graph retained an eager static-image registration");
-  }
+  checkBuild(remaining.status === 0 && !/^__sycl_(?:un)?register_lib\s/m.test(remaining.stdout),
+    "Native GPU graph retained an eager static-image registration");
   deviceRegistrationImports(remaining.stdout, profile);
   return { ...receipt, deviceSha256: hash(device), registrationSha256: hash(registeredDevice) };
 }
 
 function main() {
-  if (process.platform !== "linux" || process.env["MOM_AOT_BUILD_ONLY"] !== "1") {
-    throw new Error("This build-only DPC++ proof requires Linux and MOM_AOT_BUILD_ONLY=1; no execution is implicit");
-  }
+  checkBuild(process.platform === "linux" && process.env["MOM_AOT_BUILD_ONLY"] === "1",
+    "This build-only DPC++ proof requires Linux and MOM_AOT_BUILD_ONLY=1; no execution is implicit");
   const { sdk, cuda, output, nvrtc, headers, images } = buildInputs(process.env, process.argv.slice(2));
   const headerInputs = headers ? require("./native-jit-headers").cudaHeaderInputs(headers).files : {};
   const imageInputs = images ? require("./native-cuda-images").cudaImageInputs(images).files : {};
   const cudaLink = cuda ? cudaDeviceLinkSetup(cuda) : undefined;
-  const profile = process.env["MOM_AOT_DPCPP_PROFILE"] || "dpcpp";
-  const oneapi = admitOneapiCompiler(process.env, profile);
+  const profile = process.env["MOM_AOT_DPCPP_PROFILE"] || "dpcpp", oneapi = admitOneapiCompiler(process.env, profile);
   const oneapiInputs = oneapi ? oneapiCompilerInputs(oneapi) : [];
   const repo = path.resolve(__dirname, ".."), compiler = path.join(sdk, "bin/clang++");
   const wrapperPath = path.join(repo, "scripts/cxx-combined.sh");
@@ -303,9 +283,8 @@ function main() {
   const sourceState = nativeSourceInputs(repo, "gpu"), startedAt = Date.now();
   // The V4 search comes last so every other object keeps its index and cache slot.
   const sources = [ ...syclSources(gyp), "sycl/hoohash/host-math.c", ...dpcppV4Sources(profile) ], engineeringFlags = dpcppGpuFlags(gyp, profile);
-  if (oneapi && oneapiMixedFrontendSources.some((file) => !sources.includes(file))) {
-    throw new Error("The maintained oneAPI mixed frontend source graph is incomplete");
-  }
+  checkBuild(!oneapi || !oneapiMixedFrontendSources.some((file) => !sources.includes(file)),
+    "The maintained oneAPI mixed frontend source graph is incomplete");
   const wrapper = profile === "dpcpp" || profile === "dpcpp-opencl" ? fs.readFileSync(wrapperPath, "utf8") : "";
   const translator = profile === "dpcpp-opencl" ? portableOpenclTranslatorFlags(wrapper) : [];
   fs.mkdirSync(output); // Never overwrite evidence, source objects or an Engineering cache.
@@ -355,8 +334,7 @@ function main() {
     ...(cuda ? { cuda } : {}), ...(oneapi ? { oneapiCompiler: oneapi.compiler } : {}) });
   const compiled = compileNativeObjects({ repo, output, namespace: `linux/gpu/dpcpp-${profile}`, commands,
     includeRoots: [ output, ...nativeIncludeRoots(commands.flatMap(item => item.args), repo, output) ], jobs: 1,
-    keyFiles: compileKeyFiles,
-    finalize: true, liveObjects: commands.map(item => item.object) });
+    keyFiles: compileKeyFiles, finalize: true, liveObjects: commands.map(item => item.object) });
   const objectCache = { cacheHits: compiled.cacheHits, cacheMisses: compiled.cacheMisses, cacheRoot: compiled.cacheRoot, ninja: compiled.ninja };
   for (const [ index, file ] of sources.entries()) {
     const command = commands[index], result = compiled.objects[index];
@@ -385,8 +363,7 @@ function main() {
   const linked = run(compiler, [ ...systemFlags, ...deviceLinkArgs(gyp, cuda, mainObjects, mainDevice, profile, wrapper) ], "device-link", 900000,
     cudaLink?.environment);
   if (linked.status !== 0) { throw new Error("DPC++ device-image linking failed; see device-link.log"); }
-  /** @type {Record<string, string>} */
-  const deviceParts = {};
+  /** @type {Record<string, string>} */ const deviceParts = {};
   if (v4Results.length) {
     // The V4 image keeps its own wrapper; one relocatable link merges both registration units into the one
     // device object that the static registration rename and host isolation below expect.
@@ -394,9 +371,8 @@ function main() {
     const v4Linked = run(compiler, [ ...systemFlags, ...dpcppSm120aArgs(deviceLinkArgs(gyp, cuda,
       v4Results.map((result) => result.object), v4Device, profile, wrapper)) ], "device-link-v4", 900000, cudaLink?.environment);
     if (v4Linked.status !== 0) { throw new Error("DPC++ PearlHash V4 image linking failed; see device-link-v4.log"); }
-    if (run("ld", [ "-r", mainDevice, v4Device, "-o", device ], "device-merge").status !== 0) {
-      throw new Error("Cannot merge the PearlHash V4 device image");
-    }
+    checkBuild(run("ld", [ "-r", mainDevice, v4Device, "-o", device ], "device-merge").status === 0,
+      "Cannot merge the PearlHash V4 device image");
     Object.assign(deviceParts, { main: hash(mainDevice), v4: hash(v4Device) });
   }
   if (profile === "dpcpp-opencl") {

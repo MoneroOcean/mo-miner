@@ -4,15 +4,14 @@
 // This is extraction/composition only: it does not install Microsoft tooling or admit an app.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
-const { buildPathsOverlap, fileHash, sourceInputs, verifySourceInputs,
+const { checkBuild, buildPathsOverlap, fileHash, sourceInputs, verifySourceInputs,
   writeJsonExclusive, safeAbsolutePath, regularInputFile, canonicalBuildFile,
   canonicalBuildDirectory } = require("./build-source-inputs");
 const { windowsHostSdkCatalog, verifyWindowsHostSdkArchives } = require("./fetch-native-sdk-sources");
 const windowsIntelRuntimeCatalog = require("../runtime/windows-intel-runtime.json");
 const repo = path.resolve(__dirname, ".."), MAX_ENTRIES = 50000, MAX_EXPANDED = 2 * 1024 * 1024 * 1024,
   MAX_INPUT = 384 * 1024 * 1024, MAX_TOOL_OUTPUT = 32 * 1024 * 1024, MAX_LISTINGS = 64 * 1024 * 1024,
-  MAX_TABLE_OUTPUT = 128 * 1024 * 1024,
-  MAX_TOOL_MS = 5 * 60 * 1000, MAX_WALL_MS = 45 * 60 * 1000;
+  MAX_TABLE_OUTPUT = 128 * 1024 * 1024, MAX_TOOL_MS = 5 * 60 * 1000, MAX_WALL_MS = 45 * 60 * 1000;
 const EXPECTED_ROOTS = Object.freeze([ "sdk/include/ucrt", "sdk/include/shared", "sdk/include/um", "sdk/include/winrt",
   "sdk/lib/ucrt", "sdk/lib/um", "msvc/include", "msvc/lib" ]);
 const INCLUDE_ROOTS = Object.freeze([ "/mom-sdk/msvc/include", "/mom-sdk/sdk/include/ucrt", "/mom-sdk/sdk/include/shared",
@@ -39,17 +38,15 @@ function defaultWindowsNativeLibraryPolicy() {
   const catalogNames = Array.isArray(windowsIntelRuntimeCatalog.libraries) ?
     windowsIntelRuntimeCatalog.libraries.map(row => row?.name) : [];
   const expected = [ ...INTEL_MSVC_LINK_ORDER ].sort();
-  if (windowsIntelRuntimeCatalog.version !== 1 || catalogNames.length !== expected.length ||
-      catalogNames.some(name => typeof name !== "string" || !/^[A-Za-z0-9_.+-]+\.lib$/i.test(name)) ||
-      [ ...catalogNames ].sort().join("\0") !== expected.join("\0")) {
-    throw new Error("Windows Intel MT library order differs from the shared runtime catalog");
-  }
+  checkBuild(windowsIntelRuntimeCatalog.version === 1 && catalogNames.length === expected.length &&
+    !catalogNames.some(name => typeof name !== "string" || !/^[A-Za-z0-9_.+-]+\.lib$/i.test(name)) &&
+    [ ...catalogNames ].sort().join("\0") === expected.join("\0"),
+  "Windows Intel MT library order differs from the shared runtime catalog");
   return { msvcLibraries: [ ...DEFAULT_MSVC_LIBRARIES, ...INTEL_MSVC_LINK_ORDER ],
     ucrtLibraries: [ ...DEFAULT_UCRT_LIBRARIES ], importLibraries: [ ...DEFAULT_WINDOWS_IMPORT_LIBRARIES ]};
 }
 
-/** @param {unknown} value */
-function safeRelative(value) {
+function safeRelative(/** @type {unknown} */ value) {
   if (typeof value !== "string" || !value || value.length > 4096 || /[\0\r\n]/.test(value)) { throw new Error("Unsafe Windows SDK path"); }
   const normalized = value.replace(/\\/g, "/");
   if (normalized.startsWith("/") || /^[A-Za-z]:/.test(normalized) || normalized.includes(":")) { throw new Error("Absolute/ADS Windows SDK path rejected"); }
@@ -69,9 +66,7 @@ function compare(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
 function parseIdt(text, table) {
   if (typeof text !== "string" || Buffer.byteLength(text) > 8 * 1024 * 1024) { throw new Error("MSI table exceeds bounded metadata size: " + table); }
   const lines = text.replace(/\r\n/g, "\n").split("\n"); if (lines.at(-1) === "") { lines.pop(); }
-  if (lines.length < 3 || lines.length > MAX_ENTRIES + 3) {
-    throw new Error("MSI table row count is invalid: " + table);
-  }
+  checkBuild(lines.length >= 3 && lines.length <= MAX_ENTRIES + 3, "MSI table row count is invalid: " + table);
   const columns = (lines[0] || "").split("\t"), types = (lines[1] || "").split("\t"), primary = (lines[2] || "").split("\t");
   if (columns.some(name => !name) || new Set(columns).size !== columns.length || types.length !== columns.length || primary[0] !== table ||
       primary.length < 2 || primary.slice(1).some(name => !columns.includes(name))) { throw new Error("Malformed MSI table schema: " + table); }
@@ -227,8 +222,7 @@ function walkTree(root) {
   /** @type {TreeFile[]} */ const files = []; const seen = new Set(); let entries = 0, bytes = 0;
   const rootStat = fs.lstatSync(root);
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) { throw new Error("Extracted tree root is not a real directory"); }
-  /** @param {string} directory @param {string} prefix */
-  function walk(directory, prefix) {
+  function walk(/** @type {string} */ directory, /** @type {string} */ prefix) {
     for (const name of fs.readdirSync(directory).sort()) {
       const relative = safeRelative(prefix ? prefix + "/" + name : name), full = path.join(directory, name), st = fs.lstatSync(full);
       if (st.isSymbolicLink() || (!st.isDirectory() && !st.isFile()) || (st.isFile() && st.nlink !== 1)) { throw new Error("Extracted link/special/hard-linked path rejected"); }
@@ -253,8 +247,7 @@ function runTool(output, label, command, args, deadline, cwd) {
   return { stdout, stderr };
 }
 
-/** @param {string} executable @param {string[]} args @param {string} expect */
-function toolIdentity(executable, args, expect) {
+function toolIdentity(/** @type {string} */ executable, /** @type {string[]} */ args, /** @type {string} */ expect) {
   const real = fs.realpathSync(executable), st = regularInputFile(real, "Windows SDK extraction tool", { executable: true });
   const result = spawnSync(real, args, { encoding: "utf8", timeout: 30000, maxBuffer: 64 * 1024,
     env: { PATH: "/usr/bin:/bin", HOME: "/tmp", LC_ALL: "C", LANG: "C" }});
@@ -307,10 +300,9 @@ function headerOverlayEntries(files, sourceRoot) {
 function verifyArchiveInputs(archiveRoot, work) {
   const receiptPath = path.join(archiveRoot, "fetch.json"), receiptHash = fileHash(receiptPath),
     receipt = /** @type {any} */ (verifyWindowsHostSdkArchives(archiveRoot)), lock = /** @type {any} */ (windowsHostSdkCatalog());
-  if (receipt.version !== 1 || receipt.target !== "windows-host" || receipt.status !== "PASS" || receipt.buildOnly !== true ||
-      receipt.compiled !== false || receipt.publicationQualified !== false) {
-    throw new Error("Windows host-SDK archive receipt scope is invalid");
-  }
+  checkBuild(receipt.version === 1 && receipt.target === "windows-host" && receipt.status === "PASS" &&
+    receipt.buildOnly === true && receipt.compiled === false && receipt.publicationQualified === false,
+  "Windows host-SDK archive receipt scope is invalid");
   const archiveRows = { ...Object.fromEntries(Object.entries(lock.packages).map(([ key, row ]) => [ "package." + key, row ])),
     ...Object.fromEntries(Object.entries(lock.cabinets).map(([ key, row ]) => [ "cab." + key, row ])) };
   if (!isDeepStrictEqual(Object.keys(receipt.archives).sort(), Object.keys(archiveRows).sort())) { throw new Error("Windows SDK receipt archive set differs from lock"); }
@@ -328,14 +320,11 @@ function verifyArchiveInputs(archiveRoot, work) {
     if (fileHash(staged) !== row.sha256) { throw new Error("Staged Windows SDK archive hash mismatch"); }
     archives[key] = { path: file, sha256: row.sha256, bytes: st.size, staged };
   }
-  if (fileHash(receiptPath) !== receiptHash) {
-    throw new Error("Windows SDK fetch receipt changed during verification");
-  }
+  checkBuild(fileHash(receiptPath) === receiptHash, "Windows SDK fetch receipt changed during verification");
   return { lock, receiptPath, receiptHash, archives, totalBytes };
 }
 
-/** @param {string} archiveRoot @param {string} output @param {NodeJS.ProcessEnv} [environment]
- * @returns {any} */
+/** @param {string} archiveRoot @param {string} output @param {NodeJS.ProcessEnv} [environment] @returns {any} */
 function prepareWindowsHostSdk(archiveRoot, output, environment = process.env) {
   if (process.platform !== "linux" || environment["MOM_AOT_BUILD_ONLY"] !== "1") { throw new Error("Windows host SDK preparation requires Linux and MOM_AOT_BUILD_ONLY=1"); }
   if (![ archiveRoot, output ].every(value => safeAbsolutePath(value, /[\r\n\0]/))) { throw new Error("Windows host SDK paths must be absolute"); }
@@ -352,11 +341,9 @@ function prepareWindowsHostSdk(archiveRoot, output, environment = process.env) {
     toolIdentity(TOOL_PATHS.msiInfo, [ "--version" ], "0.103"),
     toolIdentity(TOOL_PATHS.msiExtract, [ "--version" ], "0.103") ];
   fs.mkdirSync(destination, { mode: 0o700 }); fs.mkdirSync(path.join(destination, "logs")); fs.mkdirSync(work, { mode: 0o700 });
-  const deadline = Date.now() + MAX_WALL_MS, listingBytes = { value: 0 };
-  const msiTableBytes = { value: 0 };
+  const deadline = Date.now() + MAX_WALL_MS, listingBytes = { value: 0 }, msiTableBytes = { value: 0 };
   /** @type {{archive:Record<string,ArchiveListing>,msi:Record<string,{rows:MsiFileRow[],expandedBytes:number,mediaRows:{diskId:string,firstSequence:number,lastSequence:number,cabinet:any,cabinetKey:string}[]}>}} */
-  const metadata = { archive: {}, msi: {}};
-  const inputs = verifyArchiveInputs(archiveReal, work);
+  const metadata = { archive: {}, msi: {}}, inputs = verifyArchiveInputs(archiveReal, work);
   if (!isDeepStrictEqual(inputs.lock.roots, EXPECTED_ROOTS)) { throw new Error("Windows host SDK lock root selection changed"); }
   /** @param {string} name @param {string} key @param {"zip"|"cab"} type @returns {ArchiveListing} */
   const listingFor = (name, key, type) => {

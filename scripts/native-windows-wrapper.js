@@ -3,29 +3,19 @@
 // DLL-backed SYCL initializes before the executable's early image callback. Static linking
 // reverses that assumption: run the callback after runtime constructors and route it through
 // the existing per-compiler deferred gates. Never rewrite the kernel or registration bodies.
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
-const { createHash } = require("node:crypto");
-const { spawnSync } = require("node:child_process");
-const { fileHash } = require("./build-source-inputs");
+const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
+const { createHash } = require("node:crypto"), { spawnSync } = require("node:child_process"),
+  { checkBuild, fileHash, absolutePath, boundedArray, isRecord } = require("./build-source-inputs");
 const { elfRangeHash: fileRangeHash } = require("./native-elf");
 /** @typedef {{number: number, bytes: number, virtualSize: number, characteristics: number, sha256: string}} CoffSectionPayload */
 const { coffSectionPayloads } = /** @type {{coffSectionPayloads: (file: string) => CoffSectionPayload[]}} */ (require("./native-compiler-isolation"));
 const { deviceLinkArgs } = require("./build-native-gpu");
 const INPUT_CRT = ".CRT$XCA00001", OUTPUT_CRT = ".CRT$XCU99999", MAX_BYTES = 256 * 1024 * 1024;
 const MAX_STABLE_ID_LENGTH = 4096, MAX_STABLE_ID_COUNT = 65536, MAX_PROPERTY_FILE_COUNT = 4096, MAX_PROPERTY_TEXT_BYTES = 4 * 1024 * 1024;
-const IMAGE_SYMBOLS = [ ".sycl_offloading.0.data", ".sycl_offloading.0.info" ];
-const PROFILES = new Set([ "dpcpp", "oneapi", "dpcpp-opencl" ]);
-const SPECIALIZATION_SECTION = "[SYCL/specialization constants]";
+const IMAGE_SYMBOLS = [ ".sycl_offloading.0.data", ".sycl_offloading.0.info" ],
+  PROFILES = new Set([ "dpcpp", "oneapi", "dpcpp-opencl" ]), SPECIALIZATION_SECTION = "[SYCL/specialization constants]";
 /** @typedef {{name: string, raw: number, chars: string[], relocs: Array<{type: string, symbol: string, offset: number}>}} Section */
 /** @typedef {{gates: {key: string, register: string, unregister: string}, list: Section[], imageSections: Record<string, string>, raw: {readobj: string, undefined: string}}} Inspection */
-
-/** @param {unknown} value @returns {value is string} */
-function absolutePath(value) {
-  return typeof value === "string" && value.length > 0 && value.length <= 4096 && path.isAbsolute(value) &&
-    !Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
-}
 
 /** @param {unknown} profile @returns {{key: string, register: string, unregister: string}} */
 function profileGateNames(profile) {
@@ -80,9 +70,7 @@ function stableIds(data, label) {
 
 /** @param {Buffer} data @param {string} label @returns {string[]} */
 function propertyIds(data, label) {
-  if (data.length > MAX_PROPERTY_TEXT_BYTES) {
-    throw new Error("Specialization property text is too large in " + label);
-  }
+  checkBuild(data.length <= MAX_PROPERTY_TEXT_BYTES, "Specialization property text is too large in " + label);
   if (data.some(value => value === 0 || value > 0x7f)) { throw new Error("Malformed non-ASCII property text in " + label); }
   const text = data.toString("ascii");
   if (!text || !text.endsWith("\n")) { throw new Error("Truncated specialization property file in " + label); }
@@ -120,14 +108,12 @@ function extractSpecializationIds(file) { return specializationEvidence(file, "W
  * may be renumbered after removal, but every kept section's logical payload and flags must stay
  * byte-for-byte equivalent. @param {string} original @param {string} retained @param {number[]} removedSectionNumbers */
 function verifyWindowsHostRetention(original, retained, removedSectionNumbers) {
-  if (!absolutePath(original) || !absolutePath(retained) || path.resolve(original) === path.resolve(retained)) {
-    throw new Error("Windows host retention needs distinct absolute objects");
-  }
-  if (!Array.isArray(removedSectionNumbers) || removedSectionNumbers.length > 65536 ||
-      removedSectionNumbers.some(number => !Number.isSafeInteger(number) || number < 1) ||
-      new Set(removedSectionNumbers).size !== removedSectionNumbers.length) {
-    throw new Error("Windows host retention section removals must be unique positive integers");
-  }
+  checkBuild(absolutePath(original) && absolutePath(retained) && path.resolve(original) !== path.resolve(retained),
+    "Windows host retention needs distinct absolute objects");
+  checkBuild(boundedArray(removedSectionNumbers, 0, 65536) &&
+    !removedSectionNumbers.some(number => !Number.isSafeInteger(number) || number < 1) &&
+    new Set(removedSectionNumbers).size === removedSectionNumbers.length,
+  "Windows host retention section removals must be unique positive integers");
   const originalSha256 = fileHash(original), retainedSha256 = fileHash(retained), originalSections = coffSectionPayloads(original), retainedSections = coffSectionPayloads(retained);
   if (removedSectionNumbers.some(number => number > originalSections.length)) { throw new Error("Windows host retention section removal is out of range"); }
   if (removedSectionNumbers.length + retainedSections.length !== originalSections.length) { throw new Error("Windows host retention section count mismatch"); }
@@ -135,14 +121,12 @@ function verifyWindowsHostRetention(original, retained, removedSectionNumbers) {
   if (kept.length !== retainedSections.length) { throw new Error("Windows host retention section count mismatch"); }
   for (const [ index, expected ] of kept.entries()) {
     const actual = retainedSections[index];
-    if (!actual || expected.bytes !== actual.bytes || expected.virtualSize !== actual.virtualSize ||
-        expected.characteristics !== actual.characteristics || expected.sha256 !== actual.sha256) {
-      throw new Error("Windows host retention changed a kept section payload or flags");
-    }
+    checkBuild(actual && expected.bytes === actual.bytes && expected.virtualSize === actual.virtualSize &&
+      expected.characteristics === actual.characteristics && expected.sha256 === actual.sha256,
+    "Windows host retention changed a kept section payload or flags");
   }
-  if (fileHash(original) !== originalSha256 || fileHash(retained) !== retainedSha256) {
-    throw new Error("Windows host retention input changed during verification");
-  }
+  checkBuild(fileHash(original) === originalSha256 && fileHash(retained) === retainedSha256,
+    "Windows host retention input changed during verification");
   return { version: 1, input: { path: original, bytes: fs.statSync(original).size, sha256: originalSha256 },
     output: { path: retained, bytes: fs.statSync(retained).size, sha256: retainedSha256 },
     originalSectionCount: originalSections.length, retainedSectionCount: retainedSections.length,
@@ -152,7 +136,9 @@ function verifyWindowsHostRetention(original, retained, removedSectionNumbers) {
 /** @param {string} hostObject @param {string} deviceObject @param {string[]} [propertyPaths] */
 function verifySpecializationIds(hostObject, deviceObject, propertyPaths = []) {
   if (!absolutePath(hostObject) || !absolutePath(deviceObject) || path.resolve(hostObject) === path.resolve(deviceObject)) { throw new Error("Windows specialization-ID verifier needs distinct absolute host/device objects"); }
-  if (!Array.isArray(propertyPaths) || propertyPaths.length > MAX_PROPERTY_FILE_COUNT || propertyPaths.some(file => !absolutePath(file))) { throw new Error("Windows specialization-ID property paths must be bounded absolute files"); }
+  if (!boundedArray(propertyPaths, 0, MAX_PROPERTY_FILE_COUNT) || propertyPaths.some(file => !absolutePath(file))) {
+    throw new Error("Windows specialization-ID property paths must be bounded absolute files");
+  }
   const host = specializationEvidence(hostObject, "Windows specialization host object"), device = specializationEvidence(deviceObject, "Windows specialization device object");
   const properties = propertyPaths.map(file => specializationEvidence(file, "Windows specialization property file", propertyIds));
   const union = [ ...new Set(properties.flatMap(property => property.ids)) ].sort();
@@ -171,9 +157,8 @@ function windowsDeviceLinkArgs(gyp, cuda, objects, output, profile = "dpcpp", wr
     ...args.filter((flag) => flag !== "-fPIC") ];
 }
 
-/** @param {unknown} tools */
-function validateTools(tools) {
-  if (!tools || typeof tools !== "object" || Array.isArray(tools)) { throw new Error("Invalid Windows wrapper toolpaths"); }
+function validateTools(/** @type {unknown} */ tools) {
+  if (!isRecord(tools)) { throw new Error("Invalid Windows wrapper toolpaths"); }
   const value = /** @type {Record<string, unknown>} */ (tools), names = [ "llvmObjcopy", "llvmReadobj", "llvmNm" ];
   if (Object.keys(value).length !== names.length || names.some(name => typeof value[name] !== "string" || !absolutePath(value[name]))) {
     throw new Error("Windows wrapper toolpaths must name three absolute LLVM tools");
@@ -297,8 +282,7 @@ function sectionHashes(object, list, tools, prefixLengths = {}) {
 }
 
 /** Patch only the COFF string-table entry referenced by the one admitted CRT section. */
-/** @param {string} file */
-function patchCoffSectionName(file) {
+function patchCoffSectionName(/** @type {string} */ file) {
   const data = fs.readFileSync(file);
   if (data.length < 20 || data.readUInt16LE(0) !== 0x8664) { throw new Error("Windows wrapper metadata edit needs AMD64 COFF"); }
   const count = data.readUInt16LE(2), symbolOffset = data.readUInt32LE(8), symbols = data.readUInt32LE(12), table = symbolOffset + symbols * 18;
@@ -321,8 +305,7 @@ function patchCoffSectionName(file) {
   newName.copy(data, target); fs.writeFileSync(file, data);
 }
 
-/** @param {unknown} value */
-function plan(value) {
+function plan(/** @type {unknown} */ value) {
   const options = /** @type {{input: string, output: string, profile: string, tools: unknown, manifestPath?: string, sourceFiles?: string[]}} */ (value);
   if (!options || typeof options !== "object" || !absolutePath(options.input) || !absolutePath(options.output) || path.resolve(options.input) === path.resolve(options.output)) {
     throw new Error("Windows wrapper needs distinct absolute input and output paths");

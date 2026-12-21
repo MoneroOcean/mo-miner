@@ -2,17 +2,17 @@
 
 // Shared trust roots for the public Linux and Windows LLVM 21 source SDK producers.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const { createHash } = require("node:crypto"), { containsBuildPath, fileHash, readBuildJson } = require("./build-source-inputs");
+const { createHash } = require("node:crypto"), { isDeepStrictEqual } = require("node:util");
+const { containsBuildPath, fileHash, readBuildJson, safeAbsolutePath,
+  inventoryEntries } = require("./build-source-inputs");
 
-const archiveName = "llvm-project-21.1.8.src.tar.xz";
-const archiveSha256 = "4633a23617fa31a3ea51242586ea7fb1da7140e426bd62fc164261fe036aa142";
-const tarTool = "/usr/bin/tar";
+const archiveName = "llvm-project-21.1.8.src.tar.xz",
+  archiveSha256 = "4633a23617fa31a3ea51242586ea7fb1da7140e426bd62fc164261fe036aa142", tarTool = "/usr/bin/tar";
 const sourceDirectories = Object.freeze([ "llvm", "clang", "lld", "cmake", "third-party", "libunwind/include" ]);
 const amdgpulibCallsSource = "llvm/lib/Target/AMDGPU/AMDGPULibCalls.cpp";
 
 /** @param {unknown} value @returns {value is string} */
-const literal = value => typeof value === "string" && value.length > 0 && value.length <= 4096 && path.isAbsolute(value) &&
-  !/[;"'$`\\\r\n\0]/.test(value) && !Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
+const literal = value => safeAbsolutePath(value, /[;"'$`\\\r\n\0]/);
 
 /** CMake bracket arguments preserve literal paths without evaluating their contents. @param {string} value */
 function cmakeBracketArgument(value) {
@@ -69,8 +69,7 @@ function verifyLlvmHostCompileFlag(rows, target, resolveSource) {
       throw new Error("LLVM compile command row is malformed");
     }
     const source = resolveSource(row.directory, row.file);
-    /** @type {number[]} */
-    const counts = [];
+    /** @type {number[]} */ const counts = [];
     if (row.arguments !== undefined) {
       if (!Array.isArray(row.arguments) || !row.arguments.every((/** @type {unknown} */ value) => typeof value === "string")) {
         throw new Error("LLVM compile command arguments are malformed");
@@ -105,10 +104,8 @@ function verifyCmakeVersion(version) {
 function llvmSourceSnapshot(source) {
   if (!literal(source)) { throw new Error("Select an absolute LLVM 21 source root"); }
   const root = fs.realpathSync(source), hash = createHash("sha256"); let files = 0, bytes = 0;
-  /** @param {string} directory */
-  function visit(directory) {
-    for (const entry of fs.readdirSync(directory,
-      { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+  function visit(/** @type {string} */ directory) {
+    for (const entry of inventoryEntries(directory)) {
       const file = path.join(directory, entry.name), relative = path.relative(root, file).split(path.sep).join("/");
       if (++files > 200000 || relative.length > 4096 || /[\r\n\0]/.test(relative)) { throw new Error("LLVM 21 source inventory exceeds bounds"); }
       if (entry.isDirectory()) { visit(file); continue; }
@@ -124,8 +121,7 @@ function llvmSourceSnapshot(source) {
     }
   }
   for (const name of sourceDirectories) {
-    const directory = path.join(root, name);
-    const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
+    const directory = path.join(root, name), stat = fs.lstatSync(directory, { throwIfNoEntry: false });
     if (!stat?.isDirectory()) { throw new Error("Missing original LLVM 21 source directory: " + name); }
     visit(directory);
   }
@@ -134,9 +130,8 @@ function llvmSourceSnapshot(source) {
   return { sha256: hash.digest("hex"), files, bytes };
 }
 
-/** Inspect the pinned archive catalog before extracting only build-required upstream roots.
- * @param {string} archive */
-function verifyArchiveCatalog(archive) {
+/** Inspect the pinned archive catalog before extracting only build-required upstream roots. */
+function verifyArchiveCatalog(/** @type {string} */ archive) {
   const result = spawnSync(tarTool, [ "-tf", archive, "--quoting-style=literal" ], { encoding: "utf8", timeout: 600000, maxBuffer: 64 << 20 });
   if (result.error || result.signal || result.status !== 0 || typeof result.stdout !== "string" || /[\0]/.test(result.stdout)) {
     throw new Error("Pinned LLVM 21 source archive catalog could not be verified", { cause: result.error });
@@ -162,8 +157,7 @@ function verifyArchiveCatalog(archive) {
 function llvmCmakeModel(build, source, platform, verifyPath) {
   const windows = platform === "windows", reply = path.join(build, ".cmake/api/v1/reply");
   verifyPath(build, reply, "directory");
-  /** @param {string} name */
-  function read(name) {
+  function read(/** @type {string} */ name) {
     const file = path.join(reply, name);
     verifyPath(build, file, "file");
     return readBuildJson(file);
@@ -199,5 +193,38 @@ function llvmCmakeModel(build, source, platform, verifyPath) {
   return { sourceRoot, buildRoot, modelSource, modelBuild, targets: targets() };
 }
 
-module.exports = { llvmCmakeModel, archiveName, archiveSha256, tarTool, sourceDirectories, amdgpulibCallsSource, llvmSourceSnapshot, verifyArchiveCatalog,
+/** @typedef {{version:number, role:string, runId:string}} Run */
+/** @typedef {{path:string, sha256:string}} Pin */
+/** @typedef {Run & {stage:string, archiveSha256:string, planSha256:string, configure:unknown, sourceState:unknown,
+ * plan:{output:string}}} Configuration */
+
+/** Validate the original configure, build and install links without reopening historical absolute paths.
+ * @param {Configuration & {buildOnly:boolean, compiled:boolean, executed:boolean, publicationQualified:boolean,
+ * sourceInputs:unknown, buildComplete:Pin, install:Pin, archives:number,
+ * sdk:{files:number,bytes:number,snapshot:unknown}}} result
+ * @param {Configuration & {inputFiles:unknown}} configured @param {Run & {phases:unknown}} complete
+ * @param {Run & {buildCompleteSha256:string,audit:unknown}} install
+ * @param {string} archive @param {string|undefined} buildHash @param {string|undefined} installHash */
+function linkedLlvmReceipts(result, configured, complete, install, archive, buildHash, installHash) {
+  const { files, bytes, snapshot } = result.sdk, { output } = result.plan;
+  return buildHash !== undefined && installHash !== undefined &&
+    result.version === 1 && result.role === "linux-llvm21-source-sdk" && result.stage === "audited" &&
+    result.buildOnly === true && result.compiled === true && result.executed === false &&
+    result.publicationQualified === false && result.archiveSha256 === archive &&
+    [ configured, complete, install ].every(row =>
+      row.version === 1 && row.role === result.role && row.runId === result.runId) &&
+    configured.stage === "configured" && configured.archiveSha256 === archive &&
+    configured.planSha256 === result.planSha256 && isDeepStrictEqual(configured.plan, result.plan) &&
+    isDeepStrictEqual(configured.configure, result.configure) &&
+    isDeepStrictEqual(configured.sourceState, result.sourceState) &&
+    isDeepStrictEqual(configured.inputFiles, result.sourceInputs) && Array.isArray(complete.phases) &&
+    complete.phases.length > 0 && result.buildComplete?.path === path.join(output, "build-complete.json") &&
+    result.install?.path === path.join(output, "install.json") && result.buildComplete.sha256 === buildHash &&
+    result.install.sha256 === installHash && install.buildCompleteSha256 === buildHash &&
+    isDeepStrictEqual(install.audit, { files, bytes, archives: result.archives, snapshot });
+}
+
+module.exports = { linkedLlvmReceipts,
+  literal, llvmCmakeModel, archiveName, archiveSha256, tarTool, sourceDirectories, amdgpulibCallsSource,
+  llvmSourceSnapshot, verifyArchiveCatalog,
   llvmAmdgpulibCallsCompileOptionsShim, verifyCmakeVersion, commandArguments, verifyLlvmHostCompileFlag };

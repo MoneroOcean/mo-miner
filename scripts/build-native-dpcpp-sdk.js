@@ -5,8 +5,9 @@
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { verifyPreparedSdkSources, sdkSourceFiles, validateSourceRoots } = require("./prepare-native-sdk-sources");
 const { pins, sdkIdentity, auditBuild } = require("./native-dpcpp-pins");
-const { runLoggedCommand, hasExactBuildFields, buildPathsOverlap, fileHash, readBuildJson, sourceInputs,
-  verifySourceInputs, buildFileInputs } = require("./build-source-inputs");
+const { checkBuild, runLoggedCommand, hasExactBuildFields, buildPathsOverlap, fileHash, readBuildJson, sourceInputs,
+  verifySourceInputs, buildFileInputs, validJobs, hasControlChar, verifyHashes,
+  safeAbsolutePath } = require("./build-source-inputs");
 const { nativeSdkEnvironment } = require("./build-environment");
 const { compilerEnvironment: sdkCompilerEnvironment, sdkHostEnvironment, verifyCompilerEnvironment } = require("./build-native-sycl-sdk");
 const { isStaticArchive } = require("./native-audit");
@@ -28,19 +29,19 @@ function linuxStaticSdkRecipe() {
 
 /** CMake tokens must be absolute literals, not list/interpolation fragments.
  * @param {unknown} value @returns {value is string} */
-const literal = value => typeof value === "string" && value.length <= 4096 && path.isAbsolute(value) && !/[;"$\\]/.test(value) &&
-  !Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
+const literal = value => safeAbsolutePath(value, /[;"$\\]/);
 /** @typedef {{cmake: string, ninja: string, cc?: string, cxx?: string}} Tools */
 
-/** Full Linux runtime closure, not a different algorithm implementation. Source-JIT is
- * mandatory here: a successful reduced SDK cannot silently disable existing mining JIT.
- * @param {Record<string, string>} roots @param {string} sdk @param {string} cuda
- * @param {string} jit @param {string} output @param {Tools} tools @param {number} jobs */
+/** Full Linux runtime closure, not a different algorithm implementation. Source-JIT is mandatory here: a successful
+ * reduced SDK cannot silently disable existing mining JIT. @param {Record<string, string>} roots @param {string} sdk
+ * @param {string} cuda @param {string} jit @param {string} output @param {Tools} tools @param {number} jobs */
 function linuxStaticSdkPlan(roots, sdk, cuda, jit, output, tools, jobs) {
   const toolKeys = [ "cmake", "ninja" ];
   if (!roots || !hasExactBuildFields(roots, [ "computeHeaders", "dpcpp", "emhash", "hwloc", "levelZero", "openclHeaders", "openclLoader", "umf" ]) ||
       (!hasExactBuildFields(tools, toolKeys) && !hasExactBuildFields(tools, [ ...toolKeys, "cc", "cxx" ])) || ![ ...Object.values(roots), sdk, cuda, jit, output, ...Object.values(tools) ].every(literal) ||
-      !Number.isInteger(jobs) || jobs < 1 || jobs > 16) { throw new Error("Linux static SDK needs all original roots, explicit tools/JIT and jobs in 1..16"); }
+      !validJobs(jobs)) {
+    throw new Error("Linux static SDK needs all original roots, explicit tools/JIT and jobs in 1..16");
+  }
   for (const input of [ ...Object.values(roots), sdk, cuda, path.dirname(jit), repo, ...Object.values(tools) ]) {
     if (buildPathsOverlap(input, output)) { throw new Error("Linux static SDK output overlaps an input"); }
   }
@@ -57,9 +58,8 @@ function linuxStaticSdkPlan(roots, sdk, cuda, jit, output, tools, jobs) {
   compile: [ tools.cmake, "--build", build, "--target", "native-dpcpp-core", "--parallel", String(jobs), "--", "-k", "0" ]};
 }
 
-/** Isolated source-JIT objects retain their existing original compiler's explicit receipt.
- * A receipt is local provenance continuity, not a signature for arbitrary downloaded code.
- * @param {string} object */
+/** Isolated source-JIT objects retain their existing original compiler's explicit receipt. A receipt is local
+ * provenance continuity, not a signature for arbitrary downloaded code. @param {string} object */
 function linuxSdkJitInput(object) {
   if (!literal(object) || !fs.lstatSync(object).isFile()) { throw new Error("Select a regular isolated Linux source-JIT object"); }
   const file = path.join(path.dirname(object), "result.json"), receipt = readBuildJson(file), sha256 = fileHash(object);
@@ -69,9 +69,8 @@ function linuxSdkJitInput(object) {
   return { [object]: sha256, [file]: fileHash(file) };
 }
 
-/** Catch incomplete compiler/driver SDK installs before configuring or mutating output.
- * NVML headers are separate from CUDA on some installations; no driver SO is linked here.
- * @param {string} sdk @param {string} cuda */
+/** Catch incomplete compiler/driver SDK installs before configuring or mutating output. NVML headers are separate from
+ * CUDA on some installations; no driver SO is linked here. @param {string} sdk @param {string} cuda */
 function linuxSdkHeaders(sdk, cuda) {
   if (![ sdk, cuda ].every(literal)) { throw new Error("Select absolute Linux compiler/CUDA SDK roots"); }
   for (const [ root, names ] of /** @type {[string, string[]][]} */ ([[ sdk, [ "sycl/sycl.hpp" ]], [ cuda, [ "cuda.h", "nvml.h" ]]])) {
@@ -91,9 +90,8 @@ function linuxSdkDependencies(text, base) {
   for (const line of text.split(/\r?\n/)) {
     if (!line) { record = false; continue; }
     if (/^.+: #deps [0-9]+, deps mtime [0-9]+ \(VALID\)$/.test(line)) { record = true; continue; }
-    if (!record || !line.startsWith("    ") || !line.slice(4) || Array.from(line).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {
-      throw new Error("Unrecognized or stale Ninja SDK dependency record");
-    }
+    checkBuild(record && line.startsWith("    ") && line.slice(4) && !hasControlChar(line),
+      "Unrecognized or stale Ninja SDK dependency record");
     files.add(path.resolve(base, line.slice(4))); if (files.size > 65536) { throw new Error("Excessive Ninja SDK dependencies"); }
   }
   if (!files.size) { throw new Error("Missing Ninja SDK dependencies"); }
@@ -126,9 +124,8 @@ function buildLinuxStaticSdk(sourcesFile, sdk, cuda, jit, output, tools, jobs, e
   const plan = linuxStaticSdkPlan(roots, sdk, cuda, jit, output, tools, jobs), buildEnv = sdkHostEnvironment(env, plan.hostCompilers);
   verifyCompilerEnvironment(plan.hostCompilers, buildEnv);
   if ([ output, output + ".component" ].some(file => fs.lstatSync(file, { throwIfNoEntry: false }))) { throw new Error("Linux SDK output and installed component must be new"); }
-  const recipe = linuxStaticSdkRecipe();
-  const inputs = linuxStaticInputs(sourcesFile, sourceHash, sdk, jit, tools);
-  const headers = linuxSdkHeaders(sdk, cuda);
+  const recipe = linuxStaticSdkRecipe(), inputs = linuxStaticInputs(sourcesFile, sourceHash, sdk, jit, tools),
+    headers = linuxSdkHeaders(sdk, cuda);
   // The host compiler may change without changing the pinned SYCL headers/JIT ABI.
   const compilerVersions = /** @type {Record<string,string>} */ ({});
   for (const compiler of new Set([ path.join(sdk, "bin/clang++"), ...Object.values(plan.hostCompilers) ])) {
@@ -153,7 +150,7 @@ function buildLinuxStaticSdk(sourcesFile, sdk, cuda, jit, output, tools, jobs, e
   const dependencies = buildFileInputs(linuxSdkDependencies(run([ tools.ninja, "-C", plan.build, "-t", "deps" ], "dependencies", true, buildEnv), plan.build));
   verifyPreparedSdkSources(sourcesFile, "linux");
   verifySourceInputs(recipe, linuxStaticSdkRecipe(), "Linux SDK producer");
-  for (const [ file, hash ] of Object.entries(inputs)) { if (fileHash(file) !== hash) { throw new Error("Linux SDK input changed during compilation: " + file); } }
+  verifyHashes(inputs, "Linux SDK input changed during compilation: ");
   for (const header of headers) { verifySourceInputs({ files: header.files, graph: {}}, { files: sdkSourceFiles(header.root), graph: {}}, "Linux SDK headers"); }
   const archive = path.join(plan.build, "libmom-sycl-static.a");
   if (!isStaticArchive(archive)) { throw new Error("Linux SDK host runtime is not a static archive"); }

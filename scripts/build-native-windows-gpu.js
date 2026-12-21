@@ -4,7 +4,8 @@
 // supplies both its device image and its retained host half; never recompile that half with
 // a different compiler-generated specialization prefix. This builder does not execute GPUs.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const { hasExactBuildFields, fileHash, nativeSourceInputs, verifySourceInputs, buildFileInputs, readBuildJsonSnapshot, buildDependencies } = require("./build-source-inputs");
+const { checkBuild, hasExactBuildFields, fileHash, nativeSourceInputs, verifySourceInputs, buildFileInputs,
+  readBuildJsonSnapshot, buildDependencies, writeJsonExclusive } = require("./build-source-inputs");
 const { syclSources, gpuProfile, dpcppGpuFlags, dpcppCudaPtxFlags, dpcppUniquePrefixFlags, dpcppSourceFlags, portableOpenclTranslatorFlags,
   pearlhashV4Source, dpcppV4Sources, dpcppSm120aArgs,
   nativeIncludeRoots, writeAdaptiveCppUmbrella, adaptiveCppSourceFlags, intelCompileHelpers, gpuGeneratedInputs } = require("./native-gpu-build");
@@ -20,9 +21,8 @@ const { compileNativeObjects, environmentValue } = require("./native-object-cach
 const repo = path.resolve(__dirname, ".."), target = "--target=x86_64-pc-windows-msvc";
 const toolKeys = [ "clang", "clangC", "llvmNm", "llvmReadobj", "llvmObjcopy" ];
 
-/** CI transport is not a compiler input. Remove it from the actual child environment too,
- * so moving a receipt/output directory cannot invalidate every unchanged GPU object.
- * @param {NodeJS.ProcessEnv} environment */
+/** CI transport is not a compiler input. Remove it from the actual child environment too, so moving a receipt/output
+ * directory cannot invalidate every unchanged GPU object. @param {NodeJS.ProcessEnv} environment */
 function windowsGpuBuildEnvironment(environment) {
   const env = releaseBuildEnvironment(environment);
   for (const key of Object.keys(env)) {
@@ -54,9 +54,8 @@ function validateWindowsGpuConfig(value) {
       Object.values(config.tools).some(file => !absolutePath(file))) { throw new Error("Windows GPU descriptor needs five absolute tool paths"); }
   if (!absolutePath(config.overlay) || !Array.isArray(config.includeRoots) || !config.includeRoots.length || config.includeRoots.length > 32 ||
       config.includeRoots.some(file => !absolutePath(file)) || new Set(config.includeRoots).size !== config.includeRoots.length) { throw new Error("Invalid Windows GPU include roots/overlay"); }
-  if (config.compilerRoot !== undefined && (config.profile !== "oneapi" || !absolutePath(config.compilerRoot))) {
-    throw new Error("Windows Intel compilerRoot is valid only as an absolute oneAPI compiler root");
-  }
+  checkBuild(config.compilerRoot === undefined || (config.profile === "oneapi" && absolutePath(config.compilerRoot)),
+    "Windows Intel compilerRoot is valid only as an absolute oneAPI compiler root");
   if (config.profile === "dpcpp" || config.profile === "acpp-cuda") {
     if (!config.cuda || (!hasExactBuildFields(config.cuda, [ "headers", "nvrtcInclude", "sdk" ]) && !hasExactBuildFields(config.cuda, [ "images", "sdk" ])) || Object.values(config.cuda).some(file => !absolutePath(file))) { throw new Error("Windows DPC++ needs explicit CUDA SDK and image bundle or NVRTC headers"); }
   } else if (config.cuda !== undefined) { throw new Error("CUDA inputs are not valid for this Windows GPU profile"); }
@@ -68,8 +67,7 @@ function validateWindowsGpuConfig(value) {
   return config;
 }
 
-/** @param {string} root @param {string} file */
-function contained(root, file) {
+function contained(/** @type {string} */ root, /** @type {string} */ file) {
   const relative = path.relative(root, file);
   return relative !== "" && !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep);
 }
@@ -90,18 +88,16 @@ function intelRootFile(root, file, label, executable = true) {
   return selected;
 }
 
-/** @param {string} root @param {string} directory @param {string} label */
-function intelRootDirectory(root, directory, label) {
+function intelRootDirectory(/** @type {string} */ root, /** @type {string} */ directory, /** @type {string} */ label) {
   if (!absolutePath(directory)) { throw new Error("Windows oneAPI " + label + " is not an absolute path"); }
   const stat = fs.statSync(directory, { throwIfNoEntry: false }), real = fs.realpathSync(directory);
   if (!stat?.isDirectory() || !contained(root, real)) { throw new Error("Windows oneAPI " + label + " is not a directory under compilerRoot: " + directory); }
   return real;
 }
 
-/** Intel's `icpx --version` uses the short `Compiler 2026.2.0` spelling while the shared
- * Windows toolchain verifier accepts Intel's `Compiler ... Version 2026.2.0` spelling.
- * Normalize only that pinned vendor prefix and reuse the shared 2026.2 identity gate.
- * @param {string} text @param {string} label */
+/** Intel's `icpx --version` uses the short `Compiler 2026.2.0` spelling while the shared Windows toolchain verifier
+ * accepts Intel's `Compiler ... Version 2026.2.0` spelling. Normalize only that pinned vendor prefix and reuse the
+ * shared 2026.2 identity gate. @param {string} text @param {string} label */
 function intel2026Identity(text, label) {
   const { verifyIntelCompilerIdentity } = require("./build-native-windows-hiprtc-sdk");
   const normalized = typeof text === "string" ? text.replace(
@@ -122,12 +118,10 @@ function resolveOneapiCompiler(config, environment, spawn = spawnSync) {
   const extension = process.platform === "win32" ? ".exe" : "";
   const icpx = intelRootFile(root, path.join(root, "bin", "icpx" + extension), "icpx");
   const icx = intelRootFile(root, path.join(root, "bin", "icx" + extension), "icx");
-  if (intelRootFile(root, config.tools.clang, "C++ compiler") !== icpx ||
-      intelRootFile(root, config.tools.clangC, "C compiler") !== icx) {
-    throw new Error("Windows oneAPI tools must select compilerRoot/bin/icpx and compilerRoot/bin/icx");
-  }
-  /** @param {string} command @param {string[]} args @param {string} label */
-  const query = (command, args, label) => {
+  checkBuild(intelRootFile(root, config.tools.clang, "C++ compiler") === icpx &&
+    intelRootFile(root, config.tools.clangC, "C compiler") === icx,
+  "Windows oneAPI tools must select compilerRoot/bin/icpx and compilerRoot/bin/icx");
+  /** @param {string} command @param {string[]} args @param {string} label */ const query = (command, args, label) => {
     const result = spawn(command, args, { encoding: "utf8", timeout: 10000, maxBuffer: 1 << 20, env: environment });
     if (result.error || result.signal || result.status !== 0 || typeof result.stdout !== "string" || result.stdout.length > (1 << 20)) {
       throw new Error("Windows oneAPI " + label + " query failed", { cause: result.error });
@@ -142,16 +136,14 @@ function resolveOneapiCompiler(config, environment, spawn = spawnSync) {
   if (cResourceDir !== resourceDir) { throw new Error("Windows oneAPI icpx and icx resource directories differ"); }
   const resourceInclude = intelRootDirectory(root, path.join(resourceDir, "include"), "resource include");
   if (config.includeRoots[0] !== resourceInclude) { throw new Error("Windows oneAPI includeRoots[0] must match the queried compiler resource include"); }
-  /** @type {Record<string, string>} */
-  const helpers = {};
+  /** @type {Record<string, string>} */ const helpers = {};
   for (const name of intelCompileHelpers) {
     const executable = name + extension, selected = query(icpx, [ "-print-prog-name=" + executable ], executable + " path");
     const cSelected = query(icx, [ "-print-prog-name=" + executable ], "icx " + executable + " path");
     const cppHelper = intelRootFile(root, selected, executable);
     if (path.basename(cppHelper).toLowerCase() !== executable.toLowerCase()) { throw new Error("Windows oneAPI resolved a different helper executable: " + executable); }
-    if (intelRootFile(root, cSelected, "icx " + executable) !== cppHelper) {
-      throw new Error("Windows oneAPI icpx and icx resolve different helper paths: " + executable);
-    }
+    checkBuild(intelRootFile(root, cSelected, "icx " + executable) === cppHelper,
+      "Windows oneAPI icpx and icx resolve different helper paths: " + executable);
     helpers[name] = cppHelper;
   }
   /** @type {{clang: string, clangC: string, llvmNm: string, llvmReadobj: string, llvmObjcopy: string}} */
@@ -171,9 +163,8 @@ function resolveOneapiCompiler(config, environment, spawn = spawnSync) {
     inputs: buildFileInputs([ ...Object.values(tools), ...Object.values(helpers), ...configurationFiles, identityHelper ]) };
 }
 
-/** Select an explicit Git for checkout admission; Windows SDK PATHs omit normal Git installs.
- * @param {Config} config @param {NodeJS.Platform} platform */
-function windowsGpuGit(config, platform) {
+/** Select an explicit Git for checkout admission; Windows SDK PATHs omit normal Git installs. */
+function windowsGpuGit(/** @type {Config} */ config, /** @type {NodeJS.Platform} */ platform) {
   if (!config.acpp) { return ""; }
   const git = config.acpp.git || (platform === "linux" ? "/usr/bin/git" : "");
   if (!absolutePath(git)) { throw new Error("Windows AdaptiveCpp needs an explicit absolute Git executable"); }
@@ -193,9 +184,8 @@ function windowsGpuSources(gyp) {
   return { main, support };
 }
 
-/** A single static ABI applies to both halves and the generated factory. Never inherit Node
- * addon DLL annotations, the host's C++ headers, or a dynamic MSVC CRT. @param {Config} config
- * @param {string} output @param {boolean} c */
+/** A single static ABI applies to both halves and the generated factory. Never inherit Node addon DLL annotations, the
+ * host's C++ headers, or a dynamic MSVC CRT. @param {Config} config @param {string} output @param {boolean} c */
 function windowsGpuHostFlags(config, output, c = false) {
   // Release links are non-incremental; do not embed wall-clock COFF object timestamps.
   return [ target, "-mno-incremental-linker-compatible", "-O3", "-DNDEBUG", "-D_MT", "-U_DLL", "-DMOM_NATIVE_RUNTIME", "-D_CRT_SECURE_NO_WARNINGS", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN",
@@ -383,8 +373,7 @@ function buildNativeWindowsGpu(configFile, output, environment = process.env) {
   if (cuda?.headers) { fs.copyFileSync(cuda.headers, path.join(output, "nvrtc-headers.inc"), fs.constants.COPYFILE_EXCL); }
   const compiled = [], dependencies = [];
   /** @type {Array<{file: string, object: string, status: number | null, sourceSha256: string, flags: string[], objectSha256: string | null, cacheHit: boolean}>} */
-  const results = [];
-  const sourceFiles = [ ...deviceSources, ...sources.support ];
+  const results = [], sourceFiles = [ ...deviceSources, ...sources.support ];
   const compileCommands = windowsGpuCompileCommands({ sourceFiles, deviceCount: deviceSources.length, repo, output, config,
     gpuFlags, hostFlags, perSourceFlags });
   const vfs = vfsFiles(config.overlay);
@@ -412,7 +401,7 @@ function buildNativeWindowsGpu(configFile, output, environment = process.env) {
     dependencies.push(result.depfile); compiled.push(result.object);
     console.log("[native-windows] " + file + ": " + (result.status === 0 ? result.cacheHit ? "cached" : "compiled" : "FAILED"));
   }
-  fs.writeFileSync(path.join(output, "compilation.json"), JSON.stringify(results, null, 2) + "\n", { flag: "wx" });
+  writeJsonExclusive(path.join(output, "compilation.json"), results);
   if (results.some(row => row.status !== 0)) { throw new Error("Windows GPU compilation failed; original per-source logs retained"); }
   const deviceObjects = compiled.slice(0, deviceSources.length);
   const verifyCompiled = () => {
@@ -432,8 +421,7 @@ function buildNativeWindowsGpu(configFile, output, environment = process.env) {
     if (portability.errors.length) { throw new Error("Non-portable Windows OpenCL images: " + portability.errors.join("; ")); }
   }
   const retained = [], retention = [], hostIds = new Set(), v4HostIds = new Set();
-  /** @type {unknown[]} */
-  const wrapperReceipts = [];
+  /** @type {unknown[]} */ const wrapperReceipts = [];
   if (acpp) { retained.push(...deviceObjects); } else {
     for (const [ index, object ] of deviceObjects.entries()) {
       verifyCompiled();
@@ -494,7 +482,7 @@ function buildNativeWindowsGpu(configFile, output, environment = process.env) {
     isolation: path.join(output, "isolated/result.json"), wrapper: wrapperReceipts[0], ...(wrapperReceipts.length > 1 ? { v4Wrapper: wrapperReceipts[1] } : {}),
     specializationIds: [ ...hostIds, ...v4HostIds ].sort(),
     scope: "Original Windows GPU source graph compiled and isolated; build-only, not runtime/GPU/performance/release qualification" };
-  fs.writeFileSync(path.join(output, "result.json"), JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
+  writeJsonExclusive(path.join(output, "result.json"), receipt);
   return receipt;
 }
 

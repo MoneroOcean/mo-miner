@@ -1,15 +1,13 @@
 "use strict";
 
 // Build-only virtual includes. Keep filesystem discovery out of the release executable.
-const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
-const { gzipSync } = require("node:zlib");
-const nativeResources = require("./native-resources");
-const { fileHash, readBuildJsonSnapshot } = require("./build-source-inputs");
+const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto"),
+  { gzipSync } = require("node:zlib"), nativeResources = require("./native-resources");
+const { fileHash, readBuildJsonSnapshot, boundedInteger, isSha256 } = require("./build-source-inputs");
 const maxBytes = 64 << 20, maxFiles = 16384;
 const cudaRequiredHeaders = [ "cuda_runtime.h", "cute/tensor.hpp", "cuda/std/cstdint" ];
 
-/** @param {unknown} name */
-function validName(name) {
+function validName(/** @type {unknown} */ name) {
   return typeof name === "string" && /^[A-Za-z0-9_][A-Za-z0-9_./+-]{0,254}$/.test(name) &&
     name.split("/").every((part) => part && part !== "." && part !== "..");
 }
@@ -20,8 +18,7 @@ function packHeaders(entries) {
   if (!entries.length || entries.length > maxFiles) { throw new Error("Invalid JIT header count"); }
   if (entries.some(({ name }) => !validName(name))) { throw new Error("Invalid JIT header name"); }
   const ordered = [ ...entries ].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-  /** @type {Buffer[]} */
-  const chunks = [ Buffer.from("MOMHDR01"), Buffer.alloc(4) ];
+  /** @type {Buffer[]} */ const chunks = [ Buffer.from("MOMHDR01"), Buffer.alloc(4) ];
   chunks[1]?.writeUInt32LE(ordered.length);
   let total = 12, previous = "";
   for (const { name, data } of ordered) {
@@ -108,10 +105,9 @@ function cudaHeaderResources(inputs) {
   return { ...headerResources(entries), roots: [ ...roots ], requiredHeaders: [ ...cudaRequiredHeaders ]};
 }
 
-/** Prebuilt packs are trusted C++ SDK inputs, but their existing sidecar must bind the
- * exact source to a complete inventory from the producer. No new runtime parser or SDK
- * search path is needed. Freeze both inputs so a changed manifest cannot admit stale data.
- * @param {string} file */
+/** Prebuilt packs are trusted C++ SDK inputs, but their existing sidecar must bind the exact source to a complete
+ * inventory from the producer. No new runtime parser or SDK search path is needed. Freeze both inputs so a changed
+ * manifest cannot admit stale data. @param {string} file */
 function cudaHeaderInputs(file) {
   if (!path.isAbsolute(file)) { throw new Error("CUDA JIT header pack must be absolute"); }
   if (!fs.statSync(file).isFile()) { throw new Error("CUDA JIT header pack is not a regular file"); }
@@ -122,8 +118,8 @@ function cudaHeaderInputs(file) {
       !cudaRequiredHeaders.every(name => manifest.requiredHeaders.includes(name)) || manifest.sourceSha256 !== sha256 ||
       !Number.isSafeInteger(manifest.count) || manifest.count < 3 || manifest.count > maxFiles ||
       !Number.isSafeInteger(manifest.bytes) || manifest.bytes < 12 || manifest.bytes > maxBytes ||
-      !Number.isSafeInteger(manifest.compressedBytes) || manifest.compressedBytes < 1 || manifest.compressedBytes > maxBytes ||
-      typeof manifest.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(manifest.sha256) || fileHash(metadata) !== metadataSha256) {
+      !boundedInteger(manifest.compressedBytes, 1, maxBytes) ||
+      !isSha256(manifest.sha256) || fileHash(metadata) !== metadataSha256) {
     throw new Error("Incomplete or changed CUDA JIT header pack; regenerate it with native-jit-headers.js");
   }
   return { manifest, files: { [file]: sha256, [metadata]: metadataSha256 }};

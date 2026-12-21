@@ -6,7 +6,8 @@ const fs = require("node:fs"), path = require("node:path"), { spawnSync } = requ
 const { revision } = require("./native-comgr-inputs");
 const { sdkStage, selectHostCompilers, sdkHostEnvironment, verifyCompilerEnvironment, hostCompilerEvidence } = require("./build-native-sycl-sdk");
 const { sdkSourceEnvironment, sdkSourceFiles, verifySdkExport } = require("./prepare-native-sdk-sources");
-const { hasExactBuildFields, sourceInputs, verifySourceInputs, fileHash, readBuildJson, completeBuildInputs, nativeBuildJobs } = require("./build-source-inputs");
+const { checkBuild, hasExactBuildFields, sourceInputs, verifySourceInputs, fileHash, readBuildJson,
+  completeBuildInputs, nativeBuildJobs, cmakeTargets, validJobs, verifyHashes } = require("./build-source-inputs");
 const { comgrDeviceInputs } = require("./build-native-comgr-sdk");
 const clrRevision = "5b591b2ff64aac4c1c08be879b0d5f89fd713d50";
 const repo = path.resolve(__dirname, ".."), recipes = [ "scripts/build-native-rocm-resources.js",
@@ -14,27 +15,24 @@ const repo = path.resolve(__dirname, ".."), recipes = [ "scripts/build-native-ro
   "scripts/prepare-native-sdk-sources.js", "scripts/build-source-inputs.js", "scripts/build-environment.js" ];
 
 /** @typedef {{version: number, target: string, source: string, clr: string, llvm: string, cmake: string, hipHeaders: string, hostCompilers?: {cc: string, cxx: string}}} Config */
-/** CMake and the upstream assembler generator embed paths literally. Reject syntax that
- * could turn a selected path into an expression; subprocess arguments are never shell text.
- * @param {unknown} value @returns {value is string} */
+/** CMake and the upstream assembler generator embed paths literally. Reject syntax that could turn a selected path into
+ * an expression; subprocess arguments are never shell text. @param {unknown} value @returns {value is string} */
 const literal = value => typeof value === "string" && path.isAbsolute(value) && !/[;"$\\\r\n\0]/.test(value);
 
 /** @param {unknown} value @returns {Config} */
 function validateConfig(value) {
   const c = /** @type {Config} */ (value),
     keys = [ "clr", "cmake", "hipHeaders", "llvm", "source", "target", "version" ];
-  if (!c || c.version !== 1 || ![ "linux", "win32" ].includes(c.target) ||
-      (!hasExactBuildFields(c, keys) && !hasExactBuildFields(c, [ ...keys, "hostCompilers" ])) ||
-      ![ c.source, c.clr, c.llvm, c.cmake, c.hipHeaders ].every(literal) || /\s/.test(c.hipHeaders)) {
-    throw new Error("ROCm resources need an explicit Linux/Windows target and literal absolute source/tool/header paths");
-  }
+  checkBuild(c && c.version === 1 && [ "linux", "win32" ].includes(c.target) &&
+    (hasExactBuildFields(c, keys) || hasExactBuildFields(c, [ ...keys, "hostCompilers" ])) &&
+    [ c.source, c.clr, c.llvm, c.cmake, c.hipHeaders ].every(literal) && !/\s/.test(c.hipHeaders),
+  "ROCm resources need an explicit Linux/Windows target and literal absolute source/tool/header paths");
   if (!Object.values(selectHostCompilers(c.llvm, c.hostCompilers)).every(literal)) { throw new Error("Host compilers need literal absolute paths"); }
   return c;
 }
 
-/** Resolve only the pinned upstream HIPRTC header list, not arbitrary CMake expressions.
- * Both common HIP and CLR headers are supplied by the selected complete header package.
- * @param {string} text @param {string} headers */
+/** Resolve only the pinned upstream HIPRTC header list, not arbitrary CMake expressions. Both common HIP and CLR
+ * headers are supplied by the selected complete header package. @param {string} text @param {string} headers */
 function hiprtcHeaders(text, headers) {
   // Upstream separate_arguments(HIPRTC_HEADER_LIST) splits spaces even inside paths.
   // Refuse that layout rather than silently hashing a different set of header fragments.
@@ -51,12 +49,11 @@ function hiprtcHeaders(text, headers) {
   });
 }
 
-/** Same upstream Windows wchar flag and HIP host auxiliary target used by native builds.
- * A device-only HIP preprocessor still gets size_t from that host target.
- * @param {Config} c @param {string} output @param {number} jobs */
+/** Same upstream Windows wchar flag and HIP host auxiliary target used by native builds. A device-only HIP preprocessor
+ * still gets size_t from that host target. @param {Config} c @param {string} output @param {number} jobs */
 function resourcePlan(c, output, jobs) {
   validateConfig(c);
-  if (!literal(output) || !Number.isInteger(jobs) || jobs < 1 || jobs > 16) { throw new Error("Select a literal output and jobs in 1..16"); }
+  if (!literal(output) || !validJobs(jobs)) { throw new Error("Select a literal output and jobs in 1..16"); }
   const source = path.join(output, "source"), build = path.join(output, "build"), install = path.join(output, "install");
   const clang = path.join(c.llvm, "bin/clang"), target = c.target === "win32" ? "x86_64-pc-windows-msvc" : "x86_64-unknown-linux-gnu";
   // prepare-builtins is a host executable linked to the selected LLVM archives. Its
@@ -69,7 +66,7 @@ function resourcePlan(c, output, jobs) {
       "-DLLVM_DIR=" + path.join(c.llvm, "lib/cmake/llvm"), "-DClang_DIR=" + path.join(c.llvm, "lib/cmake/clang"),
       "-DCMAKE_INSTALL_PREFIX=" + install, "-DCMAKE_DISABLE_FIND_PACKAGE_ROCM=ON",
       "-DCLANG_OPTIONS_APPEND=" + (c.target === "win32" ? "-fshort-wchar" : "") ],
-    compile: [ c.cmake, "--build", build, "--parallel", String(jobs), "--target", "rocm-device-libs" ],
+    compile: cmakeTargets(c.cmake, build, jobs, "rocm-device-libs"),
     // Use only the explicitly selected header package; do not discover a host HIP runtime.
     preprocess: [ clang, "--target=" + target, "-O3", "-std=c++17", "-nogpulib", "-nogpuinc", "--hip-version=7.1", "-isystem", c.hipHeaders,
       "--cuda-device-only", "-D__HIPCC_RTC__", "-D__HIP_PLATFORM_AMD__", "-DHIP_VERSION_MAJOR=7", "-DHIP_VERSION_MINOR=1",
@@ -97,8 +94,7 @@ function buildResources(input, output, environment = process.env) {
   const commands = /** @type {string[][]} */ ([]), inputs = /** @type {Record<string, string>} */ ({});
   /** @param {string[]} command @param {string} name */
   function stage(command, name) { commands.push(command); console.log("[rocm-resources] " + name); sdkStage(command, path.join(output, name + ".log"), env); }
-  /** @param {string} command @param {string[]} args */
-  function query(command, args) {
+  function query(/** @type {string} */ command, /** @type {string[]} */ args) {
     const r = spawnSync(command, args, { env, encoding: "utf8", timeout: 30000, maxBuffer: 16 << 20 });
     if (r.error || r.signal || r.status !== 0) { throw new Error("ROCm resource input query failed: " + command, { cause: r.error }); }
     return r.stdout;
@@ -143,7 +139,7 @@ function buildResources(input, output, environment = process.env) {
     if (!new RegExp('!"wchar_size", i32 ' + expected + "}").test(query(path.join(c.llvm, "bin/llvm-dis"), [ path.join(plan.install, "amdgcn/bitcode", name + ".bc"), "-o", "-" ]))) { throw new Error("ROCm device library wchar ABI mismatch: " + name); }
   }
   const dependencies = completeBuildInputs([ path.join(output, "hipRTC.d") ], repo, output, startedAt, inputs);
-  for (const [ file, hash ] of Object.entries(inputs)) { if (fileHash(file) !== hash) { throw new Error("ROCm resource input changed: " + file); } }
+  verifyHashes(inputs, "ROCm resource input changed: ");
   if (JSON.stringify(source) !== JSON.stringify(sdkSourceFiles(plan.source))) { throw new Error("Original ROCm resource sources changed during compilation"); }
   verifySourceInputs(recipe, sourceInputs(repo, [], recipes), "ROCm resource recipe");
   const result = { version: 1, target: c.target, revision, clrRevision, recipe, source, inputs, dependencies, commands, device,

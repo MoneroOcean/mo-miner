@@ -4,13 +4,13 @@
 // transport and provisioning; local and CI callers use this same producer/auditor.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
-const { hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot } = require("./build-source-inputs");
+const { checkBuild, hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot, isSha256,
+  writeJsonExclusive } = require("./build-source-inputs");
 const { capturePackageCopyright } = require("./prepare-native-gnu-headers");
 const { pins: dpcppPins, sdkIdentity: dpcppSdkIdentity } = require("./native-dpcpp-pins");
 const { sdkSourceFiles } = require("./prepare-native-sdk-sources");
-const { isStaticArchive } = require("./native-audit");
-const { canonicalExecutable, jsonHash } = require("./native-ci-job");
-const { safeRelative } = require("./native-ci-tar");
+const { isStaticArchive } = require("./native-audit"), { canonicalExecutable, jsonHash } = require("./native-ci-job"),
+  { safeRelative } = require("./native-ci-tar");
 
 const repo = path.resolve(__dirname, "..");
 const cudaPackageNames = [ "cuda-cudart-12-9", "cuda-cudart-dev-12-9", "cuda-nvml-dev-12-9" ];
@@ -32,9 +32,8 @@ function dpcppCudaOutputs(root, cudaCmakeBuild, probe) {
       "cuda-cmake-probe.json") };
 }
 
-/** Stage the SDK without changing its compiler alias chain. Selected-input admission
- * still rejects aliases that escape the staged root.
- * @param {string} sourceRoot @param {string} outputRoot */
+/** Stage the SDK without changing its compiler alias chain. Selected-input admission still rejects aliases that escape
+ * the staged root. @param {string} sourceRoot @param {string} outputRoot */
 function copyDpcppBuildInputs(sourceRoot, outputRoot) {
   if (!path.isAbsolute(sourceRoot) || !path.isAbsolute(outputRoot) || fs.realpathSync(sourceRoot) !== sourceRoot ||
       !fs.statSync(sourceRoot).isDirectory() || path.resolve(outputRoot) !== outputRoot ||
@@ -85,10 +84,9 @@ function copyCudaBuildInputs(sourceRoot, outputRoot) {
   return excluded;
 }
 
-/** Check every selected CUDA package's transported terms, not just CUDART's similar text.
- * Package-owned doc-directory aliases are captured at origin and retained as data only.
- * @param {{root:string}} state @param {Record<string,string>} packages
- * @param {ReturnType<typeof capturePackageCopyright>[]} notices */
+/** Check every selected CUDA package's transported terms, not just CUDART's similar text. Package-owned doc-directory
+ * aliases are captured at origin and retained as data only. @param {{root:string}} state
+ * @param {Record<string,string>} packages @param {ReturnType<typeof capturePackageCopyright>[]} notices */
 function auditCudaPackageCopyrights(state, packages, notices) {
   if (!Array.isArray(notices) || notices.length !== cudaPackageNames.length) { throw new Error("CUDA package copyrights are incomplete"); }
   for (const [ index, row ] of notices.entries()) {
@@ -162,9 +160,8 @@ function probeCudaToolkit(state, paths) {
     const evidence = { version: 1, command, status: 0, tool: { path: cmake, sha256: fileHash(cmake) },
       script: { path: state.cudaCmakeLists, sha256: fileHash(state.cudaCmakeLists) },
       result: { toolkitVersion: fields[0], cudart: fields[1], importedCudart: fields[2],
-        includeDirectories: fields[3] },
-      stdout: result.stdout || "", stderr: result.stderr || "" };
-    fs.writeFileSync(state.cudaCmakeEvidence, JSON.stringify(evidence, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+        includeDirectories: fields[3] }, stdout: result.stdout || "", stderr: result.stderr || "" };
+    writeJsonExclusive(state.cudaCmakeEvidence, evidence, 0o600);
     return evidence;
   } finally { fs.rmSync(state.cudaCmakeBuild, { recursive: true, force: true }); }
 }
@@ -193,8 +190,7 @@ function preparedDpcppCudaSourceOrigin(state, workspaceRoot) {
       fs.realpathSync(marker) !== marker || fs.readFileSync(marker, "utf8") !== JSON.stringify({ version: 1, checkout: repo }) + "\n") {
     throw new Error("Prepared DPC++/CUDA source origin needs a canonical marked workspace root");
   }
-  /** @param {string} file @param {string} label */
-  const receipt = (file, label) => {
+  /** @param {string} file @param {string} label */ const receipt = (file, label) => {
     const stat = fs.lstatSync(file, { throwIfNoEntry: false }), relative = path.relative(workspaceRoot, file);
     if (!path.isAbsolute(file) || path.resolve(file) !== file || Buffer.byteLength(file) > 4096 || /[\r\n\0]/.test(file) ||
         path.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + path.sep) || !stat?.isFile() ||
@@ -203,8 +199,7 @@ function preparedDpcppCudaSourceOrigin(state, workspaceRoot) {
     }
     return { path: file, sha256: fileHash(file) };
   };
-  return { kind: "prepared-receipts", workspaceRoot,
-    fetchReceipt: receipt(state.fetchReceipt, "fetch"),
+  return { kind: "prepared-receipts", workspaceRoot, fetchReceipt: receipt(state.fetchReceipt, "fetch"),
     linuxPreparation: receipt(state.preparedReceipt, "Linux"),
     compilerPreparation: receipt(state.compilerPreparedReceipt, "compiler") };
 }
@@ -270,8 +265,7 @@ function dpcppCudaInputsManifest(state, sourceOrigin, packageVersions, cudaProbe
         culibos: inputFileRecord(state.cudaRoot, "lib64/libculibos.a") }, excluded }};
 }
 
-/** @param {DpcppCudaInputState} state @param {any} source */
-function validDpcppCudaSourceOrigin(state, source) {
+function validDpcppCudaSourceOrigin(/** @type {DpcppCudaInputState} */ state, /** @type {any} */ source) {
   const tarKeys = [ "name", "tar", "tarSha256", "fetchReceiptSha256", "linuxPreparationSha256", "compilerPreparationSha256" ];
   if (hasExactBuildFields(source, tarKeys)) {
     return typeof state.linux.sourceTar === "string" && source.name === state.linux.sourceName && source.tar === path.basename(state.linux.sourceTar) &&
@@ -293,22 +287,19 @@ function validDpcppCudaSourceOrigin(state, source) {
  * @param {DpcppCudaInputState} state @param {any} record @param {string} [expectedManifestSha256] */
 function auditDpcppCudaInputs(state, record, expectedManifestSha256) {
   for (const directory of [ state.root, state.dpcppRoot, state.cudaRoot, path.join(state.cudaRoot, "include") ]) {
-    if (!fs.lstatSync(directory).isDirectory() || fs.realpathSync(directory) !== directory) {
-      throw new Error("DPC++/CUDA handoff roots must be real canonical directories: " + directory);
-    }
+    checkBuild(fs.lstatSync(directory).isDirectory() && fs.realpathSync(directory) === directory,
+      "DPC++/CUDA handoff roots must be real canonical directories: " + directory);
   }
   const externallyPinned = expectedManifestSha256 !== undefined;
   if (externallyPinned) {
     const manifestStat = fs.lstatSync(state.manifest, { throwIfNoEntry: false });
-    if (!/^[a-f0-9]{64}$/.test(expectedManifestSha256) || !manifestStat?.isFile() || manifestStat.isSymbolicLink() ||
-        fs.realpathSync(state.manifest) !== state.manifest) {
-      throw new Error("DPC++/CUDA manifest differs from its external same-run pin");
-    }
+    checkBuild(/^[a-f0-9]{64}$/.test(expectedManifestSha256) && manifestStat?.isFile() &&
+      !manifestStat.isSymbolicLink() && fs.realpathSync(state.manifest) === state.manifest,
+    "DPC++/CUDA manifest differs from its external same-run pin");
     const { value: sealedRecord } = readBuildJsonSnapshot(state.manifest, undefined,
       { sha256: expectedManifestSha256, message: "DPC++/CUDA manifest differs from its external same-run pin" });
-    if (!isDeepStrictEqual(record, sealedRecord) || fileHash(state.manifest) !== expectedManifestSha256) {
-      throw new Error("DPC++/CUDA record does not match its externally pinned manifest");
-    }
+    checkBuild(isDeepStrictEqual(record, sealedRecord) && fileHash(state.manifest) === expectedManifestSha256,
+      "DPC++/CUDA record does not match its externally pinned manifest");
   }
   const producerFile = path.join(repo, "scripts/build-native-dpcpp-sdk.js"), installer = path.join(repo, "scripts/install-dev.sh"), installerText = fs.readFileSync(installer, "utf8"),
     release = installerText.match(/^DPCPP_RELEASE=\$\{MOM_DPCPP_RELEASE-([^}]+)\}$/m)?.[1],
@@ -362,7 +353,7 @@ function auditDpcppCudaInputs(state, record, expectedManifestSha256) {
   if (!hasExactBuildFields(cmakeEvidence, [ "version", "command", "status", "tool", "script", "result", "stdout", "stderr" ]) || cmakeEvidence.version !== 1 ||
       cmakeEvidence.status !== 0 || !validCmakeBuild || !isDeepStrictEqual(cmakeEvidence.command, expectedCmakeCommand) ||
       !hasExactBuildFields(cmakeEvidence.tool, [ "path", "sha256" ]) || typeof cmake !== "string" || !path.isAbsolute(cmake) ||
-      /[\r\n\0]/.test(cmake) || typeof cmakeEvidence.tool.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(cmakeEvidence.tool.sha256) ||
+      /[\r\n\0]/.test(cmake) || !isSha256(cmakeEvidence.tool.sha256) ||
       !hasExactBuildFields(cmakeEvidence.script, [ "path", "sha256" ]) || cmakeEvidence.script.path !== state.cudaCmakeLists ||
       cmakeEvidence.script.sha256 !== fileHash(state.cudaCmakeLists) ||
       !hasExactBuildFields(cmakeEvidence.result, [ "toolkitVersion", "cudart", "importedCudart", "includeDirectories" ]) ||
@@ -392,9 +383,7 @@ function auditDpcppCudaInputs(state, record, expectedManifestSha256) {
   if (!hasExactBuildFields(record.cuda.headers, [ "files", "sha256" ]) || !isDeepStrictEqual(headers, record.cuda.headers.files) ||
       record.cuda.headers.sha256 !== jsonHash(JSON.stringify(headers)) ||
       ![ "cuda.h", "nvml.h", "cuda_runtime.h" ].every(name => Object.hasOwn(headers, name)) || !probeTop || path.resolve(probeTop) !== state.cudaRoot ||
-      record.cuda.excluded.length > 1) {
-    throw new Error("CUDA headers are incomplete or changed after handoff");
-  }
+      record.cuda.excluded.length > 1) { throw new Error("CUDA headers are incomplete or changed after handoff"); }
   return record;
 }
 
@@ -419,11 +408,10 @@ function cudaToolkitProbeRoot(version, probe, root) {
  * @param {DpcppCudaInputState} state @param {{dpcpp:string,cuda:string}} installedRoots
  * @param {DpcppCudaSourceOrigin} sourceOrigin @param {NodeJS.ProcessEnv} environment */
 function stageDpcppCudaInputs(state, installedRoots, sourceOrigin, environment) {
-  if (!hasExactBuildFields(installedRoots, [ "cuda", "dpcpp" ]) ||
-      [ state.root, state.dpcppRoot, state.cudaRoot ].some(file => fs.lstatSync(file, { throwIfNoEntry: false })) ||
-      fs.realpathSync(path.dirname(state.root)) !== path.dirname(state.root)) {
-    throw new Error("DPC++/CUDA staging needs a fresh output beneath a canonical parent");
-  }
+  checkBuild(hasExactBuildFields(installedRoots, [ "cuda", "dpcpp" ]) &&
+    ![ state.root, state.dpcppRoot, state.cudaRoot ].some(file => fs.lstatSync(file, { throwIfNoEntry: false })) &&
+    fs.realpathSync(path.dirname(state.root)) === path.dirname(state.root),
+  "DPC++/CUDA staging needs a fresh output beneath a canonical parent");
   for (const [ name, root ] of Object.entries(installedRoots)) {
     const stat = typeof root === "string" ? fs.lstatSync(root, { throwIfNoEntry: false }) : undefined;
     if (typeof root !== "string" || !path.isAbsolute(root) || path.resolve(root) !== root || !stat?.isDirectory() ||
@@ -454,7 +442,7 @@ function stageDpcppCudaInputs(state, installedRoots, sourceOrigin, environment) 
   probeCudaToolkit(state, { env: environment });
   const record = dpcppCudaInputsManifest(state, sourceOrigin, packageVersions,
     { version: version.stdout, top, dpcppVersion: clangVersion.stdout }, cudaCopyrights, excluded);
-  fs.writeFileSync(state.manifest, JSON.stringify(record, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  writeJsonExclusive(state.manifest, record, 0o600);
   auditDpcppCudaInputs(state, readBuildJson(state.manifest));
   return record;
 }

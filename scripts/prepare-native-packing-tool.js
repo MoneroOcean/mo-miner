@@ -2,7 +2,7 @@
 
 // Both CI and local builds use this exact pinned host tool; it is never distributed.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const { hasBuildDirectoryEntries, fileHash } = require("./build-source-inputs");
+const { checkBuild, hasBuildDirectoryEntries, fileHash } = require("./build-source-inputs");
 const tool = require("./native-packing-tool.json");
 
 /** Read only the catalog's exact canonical regular file, without following links.
@@ -29,10 +29,9 @@ function prepareNativePackingTool(output, env = process.env, spawn = spawnSync) 
   }
   const stat = fs.lstatSync(output, { throwIfNoEntry: false });
   if (stat) {
-    if (!stat.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(output) !== output ||
-        !hasBuildDirectoryEntries(output, [ "upx", "upx.tar.xz" ])) {
-      throw new Error("Packing tool cache is unknown or incomplete; preserve it for diagnosis");
-    }
+    checkBuild(stat.isDirectory() && !stat.isSymbolicLink() && fs.realpathSync(output) === output &&
+      hasBuildDirectoryEntries(output, [ "upx", "upx.tar.xz" ]),
+    "Packing tool cache is unknown or incomplete; preserve it for diagnosis");
     admitPackingFile(path.join(output, "upx.tar.xz"), tool.archive); admitPackingFile(path.join(output, "upx"), tool.executable);
     fs.accessSync(path.join(output, "upx"), fs.constants.X_OK);
     return { upx: path.join(output, "upx"), upxSha256: tool.executable.sha256 };

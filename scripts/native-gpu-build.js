@@ -2,10 +2,10 @@
 
 // Shared build-only GPU graph library of the native release producers: reuse the maintained gyp SYCL
 // source list and the reviewed static runtime/JIT recipe. Neither compilation nor linking may implicitly launch a GPU workload.
-const fs = require("node:fs"), path = require("node:path");
-const { spawnSync } = require("node:child_process");
-const { createHash } = require("node:crypto");
-const { fileHash, nativeSourceInputs, verifySourceInputs, buildFileInputs, completeBuildInputs, compilerIncludePaths, containsBuildPath, isBuildIncludeDirectory } = require("./build-source-inputs");
+const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process"),
+  { createHash } = require("node:crypto");
+const { checkBuild, fileHash, nativeSourceInputs, verifySourceInputs, buildFileInputs, completeBuildInputs,
+  compilerIncludePaths, containsBuildPath, isBuildIncludeDirectory, hashesMatch } = require("./build-source-inputs");
 const { staticSyclInputs } = require("./native-sycl-inputs");
 const { cudaHeaderResources, cudaHeaderInputs } = require("./native-jit-headers");
 const { isolateGpuObjects } = require("./native-gpu-table");
@@ -35,14 +35,12 @@ function gpuGeneratedInputs(file, output, acpp, nvrtc, apiHeader) {
   return files;
 }
 
-/** Keep the original SDK umbrella (including its namespace alias) at its original path.
- * An explicit path avoids both relocated relative includes and Windows case-folding recursion.
- * @param {string} source @param {string} output */
+/** Keep the original SDK umbrella (including its namespace alias) at its original path. An explicit path avoids both
+ * relocated relative includes and Windows case-folding recursion. @param {string} source @param {string} output */
 function writeAdaptiveCppUmbrella(source, output) {
   const header = fs.realpathSync(path.join(source, "include/SYCL/sycl.hpp")).replaceAll("\\", "/");
-  if (Array.from(header).some(char => char === '"' || char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {
-    throw new Error("AdaptiveCpp umbrella path cannot be represented in an include");
-  }
+  checkBuild(!Array.from(header).some(char => char === '"' || char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127),
+    "AdaptiveCpp umbrella path cannot be represented in an include");
   fs.mkdirSync(path.join(output, "sycl"));
   fs.writeFileSync(path.join(output, "sycl/sycl.hpp"), '#include "' + header + '"\n', { flag: "wx" });
 }
@@ -51,8 +49,7 @@ function writeAdaptiveCppUmbrella(source, output) {
  * already captured by nativeSourceInputs, while generated output headers are declared per TU.
  * @param {string[]} args @param {string} repo @param {string} output */
 function nativeIncludeRoots(args, repo, output) {
-  const selected = compilerIncludePaths(args);
-  const outputRoot = path.resolve(output), sourceRoot = path.resolve(repo);
+  const selected = compilerIncludePaths(args), outputRoot = path.resolve(output), sourceRoot = path.resolve(repo);
   return [ ...new Set(selected.map(root => path.resolve(repo, root)).filter(root => {
     if (containsBuildPath(outputRoot, root) ||
         (root !== sourceRoot && containsBuildPath(sourceRoot, root))) { return false; }
@@ -72,10 +69,9 @@ function adaptiveCppSourceFlags(file, backend, images) {
   return [ ...flags, "-mllvm", "-acpp-sscp-hcf-object-id-namespace=acpp-" + backend ];
 }
 
-/** Preserve the maintained AdaptiveCpp per-source exceptions in one testable command plan.
- * systemFlags (the glibc sysroot selection) precede both the C and C++ flags.
- * @param {string[]} sourceFiles @param {string} compiler @param {string} repo @param {string} output
- * @param {string[]} compileFlags @param {string} backend
+/** Preserve the maintained AdaptiveCpp per-source exceptions in one testable command plan. systemFlags (the glibc
+ * sysroot selection) precede both the C and C++ flags. @param {string[]} sourceFiles @param {string} compiler
+ * @param {string} repo @param {string} output @param {string[]} compileFlags @param {string} backend
  * @param {boolean} [images] @param {string[]} [systemFlags] */
 function adaptiveCppCompileCommands(sourceFiles, compiler, repo, output, compileFlags, backend, images = false, systemFlags = []) {
   const { cuda } = gpuProfile(backend, images);
@@ -89,11 +85,10 @@ function adaptiveCppCompileCommands(sourceFiles, compiler, repo, output, compile
   });
 }
 
-/** A newer NVRTC API must not shadow the host runtime's cuda.h/driver_types.h. Isolate its
- * single API header; a separately selected compiler uses an explicit matching device-header
- * pack, just like DPC++. Default same-SDK builds retain the existing header collector.
- * @param {string} compilerInclude @param {string} output @param {string | undefined} prebuilt
- * @param {string[]} roots */
+/** A newer NVRTC API must not shadow the host runtime's cuda.h/driver_types.h. Isolate its single API header; a
+ * separately selected compiler uses an explicit matching device-header pack, just like DPC++. Default same-SDK builds
+ * retain the existing header collector. @param {string} compilerInclude @param {string} output
+ * @param {string | undefined} prebuilt @param {string[]} roots */
 function cudaBuildHeaders(compilerInclude, output, prebuilt, roots) {
   const api = path.join(compilerInclude, "nvrtc.h"), sha256 = fileHash(api), include = path.join(output, "nvrtc-api");
   const files = { [api]: sha256 }; fs.mkdirSync(include);
@@ -105,7 +100,7 @@ function cudaBuildHeaders(compilerInclude, output, prebuilt, roots) {
     const admitted = cudaHeaderInputs(prebuilt), sha = admitted.files[prebuilt]; Object.assign(files, admitted.files);
     fs.copyFileSync(prebuilt, path.join(output, "nvrtc-headers.inc"), fs.constants.COPYFILE_EXCL);
     if (fileHash(path.join(output, "nvrtc-headers.inc")) !== sha ||
-        Object.entries(admitted.files).some(([ file, hash ]) => fileHash(file) !== hash)) { throw new Error("NVRTC device headers changed during admission"); }
+        !hashesMatch(admitted.files)) { throw new Error("NVRTC device headers changed during admission"); }
     headers = { source: prebuilt, sha256: sha };
   } else {
     const { source, ...manifest } = cudaHeaderResources(roots); headers = manifest;
@@ -120,19 +115,17 @@ function cudaBuildHeaders(compilerInclude, output, prebuilt, roots) {
 function syclSources(gyp) {
   const targets = [ ...gyp.matchAll(/"target_name"\s*:\s*"sycl"[\s\S]*?"sources"\s*:\s*(\[[\s\S]*?\])/g) ];
   const sources = targets.length === 1 ? JSON.parse(targets[0]?.[1] || "null") : null;
-  if (!Array.isArray(sources) || sources.length < 20 || new Set(sources).size !== sources.length || sources.some((file) =>
-    typeof file !== "string" || !/^sycl\/[A-Za-z0-9_/-]+\.cpp$/.test(file))) {
-    throw new Error("Unrecognized maintained SYCL source graph");
-  }
+  checkBuild(Array.isArray(sources) && sources.length >= 20 && new Set(sources).size === sources.length &&
+    !sources.some((file) => typeof file !== "string" || !/^sycl\/[A-Za-z0-9_/-]+\.cpp$/.test(file)),
+  "Unrecognized maintained SYCL source graph");
   return sources;
 }
 
 /** Admit only reviewed backend sets; keep source-JIT API definitions uniform across the graph.
  * @param {string} backend @param {boolean} [images] */
 function gpuProfile(backend, images = false) {
-  if (![ "cuda", "hip", "cuda-hip" ].includes(backend)) {
-    throw new Error("Select the explicit cuda, hip or cuda-hip GPU build profile");
-  }
+  checkBuild([ "cuda", "hip", "cuda-hip" ].includes(backend),
+    "Select the explicit cuda, hip or cuda-hip GPU build profile");
   const cuda = backend.includes("cuda"), hip = backend.includes("hip");
   return { cuda, hip, definitions: [
     ...(cuda ? [ images ? "-DMOM_EMBEDDED_CUDA_IMAGES" : "-DMOM_STATIC_NVRTC", "-DMOM_SYCL_ADAPTIVECPP_CUDA" ] : []),
@@ -141,19 +134,17 @@ function gpuProfile(backend, images = false) {
   ]};
 }
 
-/** Reuse the combined worker's literal target policy without evaluating shell or accepting
- * host-specific environment overrides. Intel AOT is optional; portable SPIR-V is mandatory.
- * @param {string} source */
+/** Reuse the combined worker's literal target policy without evaluating shell or accepting host-specific environment
+ * overrides. Intel AOT is optional; portable SPIR-V is mandatory. @param {string} source */
 function combinedGpuTargets(source) {
   const exported = /^export MOM_COMBINED_TARGETS="\$\{MOM_COMBINED_TARGETS:-([^"\r\n{}$]+)\}"$/gm;
   const matches = [ ...source.matchAll(exported) ];
   const targets = matches.length === 1 ? (matches[0]?.[1] || "").split(",") : [];
-  if ((source.match(/^export MOM_COMBINED_TARGETS=/gm) || []).length !== 1 ||
-      targets.length < 2 || targets.length > 3 || new Set(targets).size !== targets.length ||
-      !targets.includes("spir64") || targets.filter(target => /^nvidia_gpu_sm_\d+$/.test(target)).length !== 1 ||
-      targets.some(target => !/^(?:spir64(?:_gen)?|nvidia_gpu_sm_\d+)$/.test(target))) {
-    throw new Error("Unrecognized maintained combined GPU targets");
-  }
+  checkBuild((source.match(/^export MOM_COMBINED_TARGETS=/gm) || []).length === 1 && targets.length >= 2 &&
+    targets.length <= 3 && new Set(targets).size === targets.length && targets.includes("spir64") &&
+    targets.filter(target => /^nvidia_gpu_sm_\d+$/.test(target)).length === 1 &&
+    !targets.some(target => !/^(?:spir64(?:_gen)?|nvidia_gpu_sm_\d+)$/.test(target)),
+  "Unrecognized maintained combined GPU targets");
   return targets.filter(target => target !== "spir64_gen").join(",");
 }
 
@@ -168,18 +159,16 @@ function dpcppV4Sources(profile) { return profile === "dpcpp" ? [ pearlhashV4Sou
 /** Retarget maintained DPC++ CUDA compile or device-link arguments to the sm_120a V4 image. sm_120a needs PTX ISA 8.7
  * or newer, so the ISA 8.5 pin is dropped; SM 12.0 drivers load the toolkit's cubin. @param {string[]} args */
 function dpcppSm120aArgs(args) {
-  if (args.filter(arg => arg.startsWith("-fsycl-targets=")).length !== 1 ||
-      dpcppCudaPtxFlags.some(flag => args.filter(arg => arg === flag).length !== 1)) {
-    throw new Error("Unrecognized DPC++ CUDA arguments for the sm_120a PearlHash V4 image");
-  }
+  checkBuild(args.filter(arg => arg.startsWith("-fsycl-targets=")).length === 1 &&
+    !dpcppCudaPtxFlags.some(flag => args.filter(arg => arg === flag).length !== 1),
+  "Unrecognized DPC++ CUDA arguments for the sm_120a PearlHash V4 image");
   return args.filter(arg => !dpcppCudaPtxFlags.includes(arg)).flatMap(arg => arg.startsWith("-fsycl-targets=") ?
     [ "-fsycl-targets=nvptx64-nvidia-cuda", "-Xsycl-target-backend=nvptx64-nvidia-cuda", "--cuda-gpu-arch=sm_120a" ] : [ arg ]);
 }
 
-/** Preserve the selected maintained compiler recipe: Intel fast paths, the combined worker's
- * SPIR-V plus single forward-compatible NVIDIA image, or portable OpenCL.
- * This reads trusted source configuration, never evaluates gyp/Python or shell expressions.
- * @param {string} gyp @param {string} [profile] @param {string} [combined] */
+/** Preserve the selected maintained compiler recipe: Intel fast paths, the combined worker's SPIR-V plus single
+ * forward-compatible NVIDIA image, or portable OpenCL. This reads trusted source configuration, never evaluates
+ * gyp/Python or shell expressions. @param {string} gyp @param {string} [profile] @param {string} [combined] */
 function dpcppGpuFlags(gyp, profile = "dpcpp", combined) {
   if (![ "dpcpp", "oneapi", "dpcpp-opencl" ].includes(profile)) { throw new Error("Unrecognized maintained DPC++ compiler profile"); }
   syclSources(gyp); // Also require one unambiguous maintained SYCL target.
@@ -188,10 +177,9 @@ function dpcppGpuFlags(gyp, profile = "dpcpp", combined) {
   // Stay inside this condition's direct body; a missing field must not borrow another profile.
   const matches = [ ...target.matchAll(new RegExp(`mom_sycl_impl=='${implementation}'"\\s*,\\s*\\{[^{}]*?"cflags\\+"\\s*:\\s*(\\[[\\s\\S]*?\\])`, "g")) ];
   const architectures = [ ...gyp.matchAll(/"mom_cuda_arch%"\s*:\s*"([^"]+)"/g) ];
-  if (matches.length !== 1 || (profile === "dpcpp" &&
-      (architectures.length !== 1 || !/^nvidia_gpu_sm_\d+$/.test(architectures[0]?.[1] || "")))) {
-    throw new Error("Unrecognized maintained DPC++ compiler profile");
-  }
+  checkBuild(matches.length === 1 &&
+    (profile !== "dpcpp" || (architectures.length === 1 && /^nvidia_gpu_sm_\d+$/.test(architectures[0]?.[1] || ""))),
+  "Unrecognized maintained DPC++ compiler profile");
   const values = JSON.parse(matches[0]?.[1] || "null");
   if (!Array.isArray(values) || !values.length || values.some((value) => typeof value !== "string" || !value.trim())) {
     throw new Error("Invalid maintained DPC++ compiler flags");
@@ -203,10 +191,9 @@ function dpcppGpuFlags(gyp, profile = "dpcpp", combined) {
   if (profile !== "dpcpp") { return /** @type {string[]} */ (flags); }
   // The combined wrapper supplies its Intel SPIR-V targets outside the CUDA condition in gyp.
   const targets = combinedGpuTargets(combined ?? fs.readFileSync(path.join(__dirname, "combined-build.sh"), "utf8"));
-  if (!targets.split(",").includes(architectures[0]?.[1] || "") ||
-      flags.filter(flag => flag.startsWith("-fsycl-targets=")).length !== 1) {
-    throw new Error("Maintained combined GPU architecture differs from the gyp compiler profile");
-  }
+  checkBuild(targets.split(",").includes(architectures[0]?.[1] || "") &&
+    flags.filter(flag => flag.startsWith("-fsycl-targets=")).length === 1,
+  "Maintained combined GPU architecture differs from the gyp compiler profile");
   return /** @type {string[]} */ (flags).map(flag => flag.startsWith("-fsycl-targets=") ? "-fsycl-targets=" + targets : flag);
 }
 
@@ -224,12 +211,11 @@ function dpcppUniquePrefixFlags(file, profile = "dpcpp") {
   return [ "-Xclang", "-fsycl-unique-prefix=uid" + identity ];
 }
 
-/** Read the maintained combined-worker source override for one native DPC++ TU.
- * The worker gates this override on an Intel AOT image; the native mixed graph
- * deliberately has no spir64_gen image, but reuses the accepted Intel arena
- * geometry. Keep the define on both host/device compilations of this TU so their
- * layout agrees. This restores geometry only; it is not an AOT-profile claim.
- * @param {string} source @param {string} file @param {string} [profile] @returns {string[]} */
+/** Read the maintained combined-worker source override for one native DPC++ TU. The worker gates this override on an
+ * Intel AOT image; the native mixed graph deliberately has no spir64_gen image, but reuses the accepted Intel arena
+ * geometry. Keep the define on both host/device compilations of this TU so their layout agrees. This restores geometry
+ * only; it is not an AOT-profile claim. @param {string} source @param {string} file @param {string} [profile]
+ * @returns {string[]} */
 function dpcppSourceFlags(source, file, profile = "dpcpp") {
   if (![ "dpcpp", "oneapi", "dpcpp-opencl" ].includes(profile)) { throw new Error("Unrecognized maintained DPC++ compiler profile"); }
   // pearlhash.cpp dispatches certificate 4 jobs to the separate V4 search image.
@@ -245,10 +231,9 @@ function dpcppSourceFlags(source, file, profile = "dpcpp") {
   return [ flag ];
 }
 
-/** Reuse the normal wrapper's portable translator policy, without evaluating shell source.
- * Only its explicit OpenCL block and literal flag pairs are admitted; changed syntax must be
- * reviewed rather than silently dropping portability restrictions or borrowing another profile.
- * @param {string} source */
+/** Reuse the normal wrapper's portable translator policy, without evaluating shell source. Only its explicit OpenCL
+ * block and literal flag pairs are admitted; changed syntax must be reviewed rather than silently dropping portability
+ * restrictions or borrowing another profile. @param {string} source */
 function portableOpenclTranslatorFlags(source) {
   const blocks = [ ...source.matchAll(/^if \[ "\$\{MOM_DPCPP_IMPL:-dpcpp-combined\}" = dpcpp-opencl \]; then\n([\s\S]*?)^fi$/gm) ];
   const arrays = blocks.length === 1 ? [ ...(blocks[0]?.[1] || "").matchAll(/^\s*spirv_translator_args=\(([^)]*)\)/gm) ] : [];
@@ -261,16 +246,14 @@ function portableOpenclTranslatorFlags(source) {
   return flags;
 }
 
-/** Reuse the normal combined worker's final per-kernel split for static device linking.
- * Compile flags alone do not describe this step: omitting it can merge unrelated algorithms
- * into one costly code-generation module. Never infer a fallback from an unrecognized graph.
- * @param {string} gyp */
+/** Reuse the normal combined worker's final per-kernel split for static device linking. Compile flags alone do not
+ * describe this step: omitting it can merge unrelated algorithms into one costly code-generation module. Never infer a
+ * fallback from an unrecognized graph. @param {string} gyp */
 function dpcppDeviceLinkFlags(gyp) {
   const matches = [ ...gyp.matchAll(/mom_sycl_impl=='dpcpp' or mom_sycl_impl=='dpcpp-combined'[\s\S]*?"ldflags\+"\s*:\s*(\[[\s\S]*?\])/g) ];
   const flags = matches.length === 1 ? JSON.parse(matches[0]?.[1] || "null") : null;
-  if (!Array.isArray(flags) || flags.length !== 1 || flags[0] !== "-fsycl-device-code-split=per_kernel") {
-    throw new Error("Unrecognized maintained DPC++ device-link profile");
-  }
+  checkBuild(Array.isArray(flags) && flags.length === 1 && flags[0] === "-fsycl-device-code-split=per_kernel",
+    "Unrecognized maintained DPC++ device-link profile");
   return /** @type {string[]} */ (flags);
 }
 
@@ -279,8 +262,7 @@ function main() {
   if (process.platform !== "linux" || !source || !build || !outputArg || process.argv.length !== 5) {
     throw new Error("Usage: node scripts/native-gpu-build.js <AdaptiveCpp source> <static GPU/JIT build> <new output directory>");
   }
-  const backend = process.env["MOM_AOT_SYCL_BACKEND"] || "cuda";
-  const images = process.env["MOM_AOT_CUDA_IMAGES"];
+  const backend = process.env["MOM_AOT_SYCL_BACKEND"] || "cuda", images = process.env["MOM_AOT_CUDA_IMAGES"];
   if (images !== undefined && (!backend.includes("cuda") || !path.isAbsolute(images))) { throw new Error("MOM_AOT_CUDA_IMAGES requires a CUDA profile and absolute image bundle"); }
   const { cuda, definitions } = gpuProfile(backend, images !== undefined);
   const imageInputs = images ? require("./native-cuda-images").cudaImageInputs(images).files : {};
@@ -291,10 +273,8 @@ function main() {
   const sources = syclSources(fs.readFileSync(path.join(repo, "binding.gyp"), "utf8"));
   writeAdaptiveCppUmbrella(inputs.source, output);
   const cache = fs.readFileSync(path.join(inputs.build, "CMakeCache.txt"), "utf8");
-  /** @type {object | undefined} */
-  let headers;
-  /** @type {string[]} */
-  let vendorIncludes = [];
+  /** @type {object | undefined} */ let headers;
+  /** @type {string[]} */ let vendorIncludes = [];
   let compilerFiles = /** @type {Record<string, string>} */ ({});
   if (cuda) {
     const cudart = cache.match(/^CUDA_cudart_static_LIBRARY:FILEPATH=(.+)$/m)?.[1];
@@ -329,8 +309,7 @@ function main() {
     "-DMOM_SYCL_ADAPTIVECPP", ...definitions,
     ...inputs.flags.filter((flag) => !flag.startsWith("-Wl,") && !flag.startsWith("--ld-path=")),
     "-isystem", path.join(inputs.source, "include"), "-isystem", path.join(inputs.build, "include"),
-    ...vendorIncludes, "-I", output,
-    "-I", path.join(repo, "xmrig") ];
+    ...vendorIncludes, "-I", output, "-I", path.join(repo, "xmrig") ];
   const sdkBefore = buildFileInputs([ inputs.cxx, path.join(inputs.build, "CMakeCache.txt"),
     path.join(inputs.build, "src/compiler/libacpp-clang.so"), path.join(inputs.source, "include/SYCL/sycl.hpp"),
     ...inputs.libraries, ...Object.keys(inputs.comgr?.files || {}), ...Object.keys(compilerFiles) ]);
@@ -352,8 +331,7 @@ function main() {
     linuxSysrootFlags(requireLinuxSysroot(process.env)));
   const compiled = compileNativeObjects({ repo, output, namespace: `linux/gpu/acpp-${backend}`, commands,
     includeRoots: [ output, ...nativeIncludeRoots(commands.flatMap(item => item.args), repo, output) ], jobs: 1,
-    keyFiles: compileKeyFiles,
-    finalize: true, liveObjects: commands.map(item => item.object) });
+    keyFiles: compileKeyFiles, finalize: true, liveObjects: commands.map(item => item.object) });
   /** @type {Array<{file: string, object: string, sha256: string, cacheHit: boolean}>} */
   const objects = sourceFiles.map((file, index) => {
     const command = commands[index], result = compiled.objects[index], log = path.join(output, `${index}.log`);
@@ -369,8 +347,7 @@ function main() {
   fs.writeFileSync(path.join(output, "inputs.json"), JSON.stringify({ version: 1, ...inputs, compileFlags, objects, objectCache, headers, sourceState,
     backend, scope: "Complete maintained AdaptiveCpp GPU SYCL source graph; BUILD ONLY, no correctness/performance claim" }, null, 2) + "\n");
   const graph = objects.filter(({ file }) => file.startsWith("sycl/")).map(({ object }) => object);
-  /** @param {string} command @param {string[]} args @param {string} label */
-  function run(command, args, label) {
+  function run(/** @type {string} */ command, /** @type {string[]} */ args, /** @type {string} */ label) {
     const result = spawnSync(command, args, { encoding: "utf8", timeout: 180000, maxBuffer: 64 << 20 });
     fs.writeFileSync(path.join(output, label + ".command.json"), JSON.stringify({ command, args }) + "\n",
       { flag: "wx" });
@@ -382,7 +359,7 @@ function main() {
   // each maintained backend's table distinct; a combined build is not a routing substitute.
   const factory = "mom_native_gpu_acpp_" + backend.replaceAll("-", "_");
   const receipt = isolateGpuObjects(inputs.cxx, output, graph, factory, run);
-  for (const [ file, sha256 ] of Object.entries(compilerFiles)) { if (fileHash(file) !== sha256) { throw new Error("NVRTC API/device headers changed during compilation"); } }
+  checkBuild(hashesMatch(compilerFiles), "NVRTC API/device headers changed during compilation");
   const sdkInputs = completeBuildInputs(objects.map((_, index) => path.join(output, `${index}.d`)), repo, output, startedAt, sdkBefore);
   verifySourceInputs(sourceState, nativeSourceInputs(repo, "gpu"), "Native GPU");
   const comgr = inputs.comgr ? { receipt: inputs.comgr.receipt, receiptSha256: fileHash(inputs.comgr.receipt),

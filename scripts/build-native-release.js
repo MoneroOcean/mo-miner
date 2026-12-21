@@ -3,17 +3,17 @@
 // Linux native source producer. Reuse the maintained components without executing the result;
 // release qualification and Engineering's direct-Node execution remain separate.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process"), { isDeepStrictEqual } = require("node:util");
-const { isRecord, hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot, sourceInputs, verifySourceInputs,
-  buildFileInputs } = require("./build-source-inputs");
+const { checkBuild, isRecord, hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot, sourceInputs,
+  verifySourceInputs, buildFileInputs, absolutePath, linkSearchRoots, linkerFiles, staticLinkLibrary, hashesMatch,
+  isSha256, verifyHashes } = require("./build-source-inputs");
 const { nativeApplicationGpu, nativeApplicationInputs, verifyCudaImageReceiptInputs } = require("./build-native-application");
 const { releaseBuildEnvironment } = require("./build-environment");
 const { nativeDependencies, auditNativeGlibc, auditNativeVersionNeeds, isStaticArchive } = require("./native-audit");
 const { linuxGlibcBaseline, applyLinuxSysrootEnvironment } = require("./native-linux-sysroot");
 const { nativeElf, verifyNativeStrip, elfReport, binutilsIdentity, readelfTool, stripTool } = require("./native-elf");
 const { gpuProfileBuildOrder, gpuProfilesSorted } = require("./native-gpu-profiles");
-const { nativeIoInputs } = require("./build-native-io");
-const { dpcppComponentInputs } = require("./native-dpcpp-component");
-const staticNvrtcArchiveNames = new Set([ "libnvrtc_static.a", "libnvrtc-builtins_static.a", "libnvptxcompiler_static.a" ]);
+const { nativeIoInputs } = require("./build-native-io"), { dpcppComponentInputs } = require("./native-dpcpp-component"),
+  staticNvrtcArchiveNames = new Set([ "libnvrtc_static.a", "libnvrtc-builtins_static.a", "libnvptxcompiler_static.a" ]);
 
 /** Check the actual closure, including linker-option paths and short -l spellings, not only
  * the descriptor's explicit archive array. @param {string[]} inputs */
@@ -41,18 +41,8 @@ function rejectStaticNvrtcLinks(inputs) {
  * controller: Runner & {source: string, build: string, openssl: string, io: string, cc: string, nvml: string},
  * sdk: {defaultCompiler: string, cxx: string, flags: string[], libraries: string[], links: string[], sdkObjects: {object: string}[], dpcppComponent?: string}}} NativeSdk */
 
-/** Build configuration is trusted compiler input, not pool input; still keep tokens literal
- * and diagnostics bounded. Runner prefixes activate an installed SDK/OS baseline without
- * shell evaluation or a second controller/kernel implementation.
- * @param {unknown} value @returns {value is string} */
-function absolutePath(value) {
-  return typeof value === "string" && value.length <= 4096 && path.isAbsolute(value) &&
-    !Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
-}
-
-/** Resolve a future output through symlinked existing ancestors without creating missing ones.
- * @param {string} file */
-function prospectiveRealPath(file) {
+/** Resolve a future output through symlinked existing ancestors without creating missing ones. */
+function prospectiveRealPath(/** @type {string} */ file) {
   let existing = path.resolve(file);
   const suffix = [];
   while (!fs.lstatSync(existing, { throwIfNoEntry: false })) {
@@ -64,34 +54,30 @@ function prospectiveRealPath(file) {
   return path.resolve(fs.realpathSync(existing), ...suffix);
 }
 
-/** Keep output out of maintained source roots, including aliases through symlinked parents.
- * @param {string} output @param {string} repo */
-function assertNativeOutputOutsideSources(output, repo) {
+/** Keep output out of maintained source roots, including aliases through symlinked parents. */
+function assertNativeOutputOutsideSources(/** @type {string} */ output, /** @type {string} */ repo) {
   const canonicalRepo = fs.realpathSync(repo), canonicalOutput = prospectiveRealPath(output);
   for (const name of [ "native", "sycl", "xmrig", "runtime", "scripts", "tests" ]) {
     const sourcePath = path.join(canonicalRepo, name), stat = fs.lstatSync(sourcePath, { throwIfNoEntry: false });
     const canonicalSource = stat ? fs.realpathSync(sourcePath) : sourcePath;
     const relative = path.relative(canonicalSource, canonicalOutput);
-    if (!relative || (!relative.startsWith(".." + path.sep) && !path.isAbsolute(relative))) {
-      throw new Error("Native build output cannot enter a maintained source tree");
-    }
+    checkBuild(relative && (relative.startsWith(".." + path.sep) || path.isAbsolute(relative)),
+      "Native build output cannot enter a maintained source tree");
   }
 }
 
-/** @param {Runner} runner */
-function validateRunner(runner) {
+function validateRunner(/** @type {Runner} */ runner) {
   if (!runner || typeof runner !== "object" || (runner.runner !== undefined &&
       (!Array.isArray(runner.runner) || runner.runner.length > 32 || (runner.runner.length && !absolutePath(runner.runner[0])) ||
       runner.runner.some(value => typeof value !== "string" || value.length > 4096 || value.includes("\0"))))) { throw new Error("Invalid native SDK runner"); }
-  if (runner.env !== undefined && (!runner.env || typeof runner.env !== "object" || Array.isArray(runner.env) ||
+  if (runner.env !== undefined && (!isRecord(runner.env) ||
       Object.entries(runner.env).some(([ key, value ]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ||
         typeof value !== "string" || value.length > 8192 || value.includes("\0")))) { throw new Error("Invalid native SDK environment"); }
   releaseBuildEnvironment(runner.env || {});
 }
 
-/** Validate the complete plan before creating output or starting compilers. Factory names
- * come from the maintained dispatcher; new compiler profiles require an explicit build recipe.
- * @param {unknown} value @param {string} repo */
+/** Validate the complete plan before creating output or starting compilers. Factory names come from the maintained
+ * dispatcher; new compiler profiles require an explicit build recipe. @param {unknown} value @param {string} repo */
 function nativeSdkConfig(value, repo) {
   const sdk = /** @type {NativeSdk} */ (value);
   if (!sdk || sdk.version !== 1 || !sdk.sdk || ![ sdk.sdk.flags, sdk.sdk.libraries, sdk.sdk.links ].every(items =>
@@ -103,10 +89,9 @@ function nativeSdkConfig(value, repo) {
   validateSdkSources(sdk.sdkSources);
   const { factories } = nativeApplicationGpu(fs.readFileSync(path.join(repo, "runtime/gpu-dispatch.cpp"), "utf8"), sdk.sdk);
   const keys = factories.map(name => name.replace("mom_native_gpu_", "").replaceAll("_", "-"));
-  if (!isDeepStrictEqual(keys.slice().sort(), gpuProfilesSorted) || !sdk.gpu || typeof sdk.gpu !== "object" ||
-    Object.keys(sdk.gpu).length !== keys.length || keys.some(key => !Object.hasOwn(sdk.gpu, key))) {
-    throw new Error("Native SDK must build every maintained GPU compiler profile");
-  }
+  checkBuild(isDeepStrictEqual(keys.slice().sort(), gpuProfilesSorted) && sdk.gpu && typeof sdk.gpu === "object" &&
+    Object.keys(sdk.gpu).length === keys.length && !keys.some(key => !Object.hasOwn(sdk.gpu, key)),
+  "Native SDK must build every maintained GPU compiler profile");
   for (const key of keys) {
     const profile = sdk.gpu[key];
     if (!profile) { throw new Error("Missing native SDK compiler profile"); }
@@ -120,20 +105,18 @@ function nativeSdkConfig(value, repo) {
       ![ sdk.controller.source, sdk.controller.build, sdk.controller.openssl, sdk.controller.io, sdk.controller.cc, sdk.controller.nvml ].every(absolutePath)) {
     throw new Error("Invalid native Core/controller SDK roots");
   }
-  if (sdk.cpu.prepareCache !== false && path.resolve(sdk.cpu.cache) !== path.join(repo, "build/cache/oneapi")) {
-    throw new Error("Automatic preparation requires the shared Engineering cache; custom completed caches need prepareCache: false");
-  }
+  checkBuild(sdk.cpu.prepareCache === false || path.resolve(sdk.cpu.cache) === path.join(repo, "build/cache/oneapi"),
+    "Automatic preparation requires the shared Engineering cache; custom completed caches need prepareCache: false");
   if (sdk.components !== undefined && (!sdk.components || !hasExactBuildFields(sdk.components, [ "core", "gpu" ]) ||
-      !absolutePath(sdk.components.core) || !sdk.components.gpu || typeof sdk.components.gpu !== "object" || Array.isArray(sdk.components.gpu) ||
+      !absolutePath(sdk.components.core) || !isRecord(sdk.components.gpu) ||
       !hasExactBuildFields(sdk.components.gpu, keys) || !Object.values(sdk.components.gpu).every(absolutePath))) {
     throw new Error("Native component assembly requires an explicit Core and receipt for every GPU profile");
   }
   return { sdk, keys };
 }
 
-/** Source SDK receipts are distinct from GPU factory receipts. Keep this optional for
- * low-level build probes; the source-composed release route requires the complete cohort.
- * @param {SdkSources | undefined} sources */
+/** Source SDK receipts are distinct from GPU factory receipts. Keep this optional for low-level build probes; the
+ * source-composed release route requires the complete cohort. @param {SdkSources | undefined} sources */
 function validateSdkSources(sources) {
   if (sources === undefined) { return; }
   const keys = [ "acpp", "hermes", "openmpSdk", "rocm", "zstd" ];
@@ -149,24 +132,21 @@ function cudaImageReleaseMode(sdk, sources) {
     if (selected.length) { throw new Error("MOM_AOT_CUDA_IMAGES requires admitted sdkSources.cudaImages"); }
     return false;
   }
-  const bundle = sources["cudaImages"];
-  const dpcpp = sdk.gpu?.["dpcpp"]?.env?.["MOM_AOT_CUDA_IMAGES"];
-  const acpp = sdk.gpu?.["acpp-cuda"]?.env?.["MOM_AOT_CUDA_IMAGES"];
+  const bundle = sources["cudaImages"], dpcpp = sdk.gpu?.["dpcpp"]?.env?.["MOM_AOT_CUDA_IMAGES"],
+    acpp = sdk.gpu?.["acpp-cuda"]?.env?.["MOM_AOT_CUDA_IMAGES"];
   if (bundle !== undefined) {
-    if (!absolutePath(bundle) || dpcpp !== bundle || acpp !== bundle || selected.length !== 2 ||
-        selected.some(([ key ]) => key !== "dpcpp" && key !== "acpp-cuda")) {
-      throw new Error("CUDA image SDK sources require dpcpp and acpp-cuda MOM_AOT_CUDA_IMAGES to match the admitted bundle");
-    }
+    checkBuild(absolutePath(bundle) && dpcpp === bundle && acpp === bundle && selected.length === 2 &&
+      !selected.some(([ key ]) => key !== "dpcpp" && key !== "acpp-cuda"),
+    "CUDA image SDK sources require dpcpp and acpp-cuda MOM_AOT_CUDA_IMAGES to match the admitted bundle");
     return true;
   }
   if (selected.length) { throw new Error("MOM_AOT_CUDA_IMAGES requires sdkSources.cudaImages and both CUDA profiles"); }
   return false;
 }
 
-/** Derive the compiler closure from its producers, never a second LLVM library registry.
- * Descriptor libraries/links now contain only application-specific additions. Readers are
- * lazy because the original SDK producers reuse this module's path/build helpers.
- * @param {NativeSdk} sdk @param {NativeSourceReaders} [readers] @returns {NativeSdkSourceInput} */
+/** Derive the compiler closure from its producers, never a second LLVM library registry. Descriptor libraries/links now
+ * contain only application-specific additions. Readers are lazy because the original SDK producers reuse this module's
+ * path/build helpers. @param {NativeSdk} sdk @param {NativeSourceReaders} [readers] @returns {NativeSdkSourceInput} */
 function nativeSdkSourceInputs(sdk, readers) {
   validateSdkSources(sdk.sdkSources);
   const sources = sdk.sdkSources;
@@ -187,8 +167,7 @@ function nativeSdkSourceInputs(sdk, readers) {
       openmp.files?.[openmpArchive] !== runtime.files?.[openmpArchive] ||
       openmp.files?.[openmpReceipt] !== openmp.receiptSha256 || !runtime.libraries.includes(openmpArchive) ||
       openmpBinding !== undefined && openmpBinding !== openmpArchive ||
-      fileHash(openmpArchive) !== openmp.files[openmpArchive] ||
-      fileHash(openmpReceipt) !== openmp.receiptSha256) {
+      fileHash(openmpArchive) !== openmp.files[openmpArchive] || fileHash(openmpReceipt) !== openmp.receiptSha256) {
     throw new Error("Native source SDK does not resolve ACPP's OpenMP input to the admitted SDK archive");
   }
   const openmpLicense = path.join(sources.openmpSdk, "source/openmp/LICENSE.TXT"),
@@ -207,35 +186,30 @@ function nativeSdkSourceInputs(sdk, readers) {
     zstd = selectedReaders.nativeZstdInputs(sources.zstd);
   const zstdNotices = [ "LICENSE", "COPYING" ].map(name => {
     const file = path.join(sources.zstd, "source", name), sha256 = zstd.files?.[file];
-    if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) { throw new Error("Native source SDK zstd notice is absent from admitted inputs: " + name); }
+    if (!isSha256(sha256)) { throw new Error("Native source SDK zstd notice is absent from admitted inputs: " + name); }
     return { component: "zstd " + name, path: file, sha256 };
   });
-  if (!Array.isArray(zstd.notices) || !isDeepStrictEqual(zstd.notices, zstdNotices)) {
-    throw new Error("Native source SDK zstd notice rows differ from admitted source bodies");
-  }
+  checkBuild(Array.isArray(zstd.notices) && isDeepStrictEqual(zstd.notices, zstdNotices),
+    "Native source SDK zstd notice rows differ from admitted source bodies");
   const opensslRoot = sdk.controller.openssl, opensslReceipt = path.join(opensslRoot, "result.json"),
     openssl = selectedReaders.nativeOpenSslInputs(opensslRoot, "linux"), opensslLicense = path.join(opensslRoot, "source/LICENSE.txt"),
     opensslLibraries = [ path.join(opensslRoot, "lib/libssl.a"), path.join(opensslRoot, "lib/libcrypto.a") ];
-  if (!openssl || typeof openssl !== "object" || Array.isArray(openssl) || openssl.receipt !== opensslReceipt ||
-      !/^[0-9a-f]{64}$/.test(openssl.receiptSha256 || "") || !openssl.files || typeof openssl.files !== "object" ||
-      Array.isArray(openssl.files) || openssl.files[opensslReceipt] !== openssl.receiptSha256 || Object.keys(openssl.files).length > 100000) {
+  if (!isRecord(openssl) || openssl.receipt !== opensslReceipt ||
+      !/^[0-9a-f]{64}$/.test(openssl.receiptSha256 || "") || !isRecord(openssl.files) ||
+      openssl.files[opensslReceipt] !== openssl.receiptSha256 || Object.keys(openssl.files).length > 100000) {
     throw new Error("Native OpenSSL receipt admission is incomplete or selects another root");
   }
   if (!Array.isArray(openssl.libraries) || openssl.libraries.length !== opensslLibraries.length ||
       new Set(openssl.libraries).size !== openssl.libraries.length || opensslLibraries.some(file => !openssl.libraries.includes(file))) {
     throw new Error("Native OpenSSL archives differ from the maintained controller link inputs");
   }
-  if (opensslLibraries.some(file => !/^[0-9a-f]{64}$/.test(openssl.files[file] || ""))) {
-    throw new Error("Native OpenSSL admitted files omit a controller-selected static archive");
-  }
+  checkBuild(!opensslLibraries.some(file => !/^[0-9a-f]{64}$/.test(openssl.files[file] || "")),
+    "Native OpenSSL admitted files omit a controller-selected static archive");
   const opensslNoticeSha256 = openssl.files[opensslLicense];
-  if (typeof opensslNoticeSha256 !== "string" || !/^[0-9a-f]{64}$/.test(opensslNoticeSha256)) {
-    throw new Error("Native OpenSSL notice body is absent from admitted files");
-  }
+  if (!isSha256(opensslNoticeSha256)) { throw new Error("Native OpenSSL notice body is absent from admitted files"); }
   const opensslNotices = [{ component: "OpenSSL LICENSE", path: opensslLicense, sha256: opensslNoticeSha256 }];
-  if (!Array.isArray(openssl.notices) || !isDeepStrictEqual(openssl.notices, opensslNotices)) {
-    throw new Error("Native OpenSSL notice rows differ from its admitted source body");
-  }
+  checkBuild(Array.isArray(openssl.notices) && isDeepStrictEqual(openssl.notices, opensslNotices),
+    "Native OpenSSL notice rows differ from its admitted source body");
   let nvrtc;
   if (!imageMode) {
     if (!sources.nvrtc) { throw new Error("Native source SDK omits its NVRTC receipt"); }
@@ -249,10 +223,8 @@ function nativeSdkSourceInputs(sdk, readers) {
     const admitted = imageReader(bundle, path.resolve(__dirname, ".."));
     const files = admitted?.files, sidecar = bundle + ".json";
     const bundleSha256 = files?.[bundle], sidecarSha256 = files?.[sidecar];
-    if (!files || !hasExactBuildFields(files, [ bundle, sidecar ]) ||
-        typeof bundleSha256 !== "string" || !/^[0-9a-f]{64}$/.test(bundleSha256) ||
-        typeof sidecarSha256 !== "string" || !/^[0-9a-f]{64}$/.test(sidecarSha256) ||
-        fileHash(bundle) !== bundleSha256 || fileHash(sidecar) !== sidecarSha256) {
+    if (!files || !hasExactBuildFields(files, [ bundle, sidecar ]) || !isSha256(bundleSha256) ||
+        !isSha256(sidecarSha256) || fileHash(bundle) !== bundleSha256 || fileHash(sidecar) !== sidecarSha256) {
       throw new Error("CUDA image SDK admission must bind the current include and sidecar files");
     }
     cudaImages = { receipt: sidecar, receiptSha256: sidecarSha256, files };
@@ -276,17 +248,15 @@ function nativeSdkSourceInputs(sdk, readers) {
   // producer-proven identical original/staged pair may collapse; never dedupe by basename.
   const libraries = [ ...runtime.libraries.filter(file => file !== rocm.numa.original || file === rocm.numa.staged),
     ...(nvrtc?.archives || []), ...sdk.sdk.libraries ];
-  if (!libraries.includes(rocm.numa.staged) || new Set(libraries).size !== libraries.length) {
-    throw new Error("Native source SDK archives are duplicated or omit ROCm's staged NUMA input");
-  }
+  checkBuild(libraries.includes(rocm.numa.staged) && new Set(libraries).size === libraries.length,
+    "Native source SDK archives are duplicated or omit ROCm's staged NUMA input");
   const io = nativeIoInputs(sdk.controller.io), zlib = path.join(sdk.controller.io, "lib/libz.a");
   const zstdArchive = path.join(sources.zstd, "lib/libzstd.a"), zstdReceipt = path.join(sources.zstd, "result.json");
-  if (!io.libraries.includes(zlib) || zstd.archive !== zstdArchive || zstd.receipt !== zstdReceipt ||
-      !zstd.files || typeof zstd.files !== "object" || zstd.files[zstd.archive] !== fileHash(zstd.archive) ||
-      zstd.files[zstd.receipt] !== zstd.receiptSha256 || !/^[0-9a-f]{64}$/.test(zstd.receiptSha256) ||
-      zstd.artifacts?.["lib/libzstd.a"] !== zstd.files[zstd.archive] || !isStaticArchive(zstd.archive)) {
-    throw new Error("Native source SDK requires an admitted static zstd SDK archive and explicit zlib");
-  }
+  checkBuild(io.libraries.includes(zlib) && zstd.archive === zstdArchive && zstd.receipt === zstdReceipt &&
+    zstd.files && typeof zstd.files === "object" && zstd.files[zstd.archive] === fileHash(zstd.archive) &&
+    zstd.files[zstd.receipt] === zstd.receiptSha256 && /^[0-9a-f]{64}$/.test(zstd.receiptSha256) &&
+    zstd.artifacts?.["lib/libzstd.a"] === zstd.files[zstd.archive] && isStaticArchive(zstd.archive),
+  "Native source SDK requires an admitted static zstd SDK archive and explicit zlib");
   const prefix = sdk.sdk.links.filter(flag => /^(?:--ld-path=|-Wl,--(?:threads|thinlto-jobs)=)/.test(flag));
   const suffix = sdk.sdk.links.filter(flag => !prefix.includes(flag));
   const links = [ ...prefix, ...runtime.links.map(flag => flag === "-lz" ? zlib : flag === "-lzstd" ? zstd.archive :
@@ -294,9 +264,7 @@ function nativeSdkSourceInputs(sdk, readers) {
   if (imageMode) { rejectStaticNvrtcLinks([ ...libraries, ...links ]); }
   hashes[io.receipt] = io.receiptSha256;
   for (const [ name, hash ] of Object.entries(io.artifacts)) { hashes[path.join(sdk.controller.io, name)] = hash; }
-  for (const [ file, hash ] of Object.entries(zstd.files)) {
-    if (fileHash(file) !== hash) { throw new Error("Native zstd SDK input changed during assembly: " + file); }
-  }
+  verifyHashes(zstd.files, "Native zstd SDK input changed during assembly: ");
   const noticeSources = [ ...openmpNotices, ...zstdNotices, ...opensslNotices ];
   for (const notice of noticeSources) {
     if (hashes[notice.path] !== notice.sha256 || fileHash(notice.path) !== notice.sha256) {
@@ -328,10 +296,9 @@ function nativeReleaseComponents(components, keys, sdk, root, cudaImageInputs, r
   return { core: components.core, objects, receipts, hashes, provenance };
 }
 
-/** Resolve SDK short libraries to exact static archives rather than mutable -L search
- * results. OS/compiler support libraries keep the baseline compiler's normal lookup; their
- * provenance is a separate SDK gate. Hash only explicit files, never walk toolchain trees.
- * @param {NativeSdk} sdk @param {NativeSourceReaders} [readers] */
+/** Resolve SDK short libraries to exact static archives rather than mutable -L search results. OS/compiler support
+ * libraries keep the baseline compiler's normal lookup; their provenance is a separate SDK gate. Hash only explicit
+ * files, never walk toolchain trees. @param {NativeSdk} sdk @param {NativeSourceReaders} [readers] */
 function nativeSdkLinkInputs(sdk, readers) {
   const sources = nativeSdkSourceInputs(sdk, readers);
   const component = sdk.sdk.dpcppComponent ? dpcppComponentInputs(sdk.sdk.dpcppComponent) : null;
@@ -343,24 +310,18 @@ function nativeSdkLinkInputs(sdk, readers) {
   }
   const sdkObjects = [ ...(component?.sdkObjects || []), ...sdk.sdk.sdkObjects ];
   if (new Set(sdkObjects.map(row => row.object)).size !== sdkObjects.length) { throw new Error("Native SDK objects must not be duplicated"); }
-  const roots = /** @type {string[]} */ ([]), files = new Set([ sdk.sdk.cxx, sdk.controller.cc, sdk.controller.nvml,
+  const files = new Set([ sdk.sdk.cxx, sdk.controller.cc, sdk.controller.nvml,
     ...sources.libraries, ...sdkObjects.map(row => row.object), ...Object.keys(component?.files || {}), ...Object.keys(sources.hashes) ]);
   for (const runner of [ sdk.cpu, sdk.controller, ...Object.values(sdk.gpu) ]) { if (runner.runner?.[0]) { files.add(runner.runner[0]); } }
-  for (let i = 0; i < sources.links.length; i++) {
-    const flag = sources.links[i] || "";
-    if (flag === "-L") { const root = sources.links[++i]; if (!absolutePath(root)) { throw new Error("Invalid SDK library search root"); } roots.push(root); } else if (flag.startsWith("-L")) {
-      const root = flag.slice(2); if (!absolutePath(root)) { throw new Error("Invalid SDK library search root"); } roots.push(root);
-    }
-  }
-  const support = new Set([ "dl", "pthread", "m", "z", "zstd", "stdc++fs" ]);
+  const roots = linkSearchRoots(sources.links, root => {
+    if (!absolutePath(root)) { throw new Error("Invalid SDK library search root"); }
+  });
   for (const file of sources.libraries) { if (!isStaticArchive(file)) { throw new Error("Native SDK library is not a regular static archive"); } }
   const allLinks = [ ...(component?.links || []), ...sources.links ];
   const links = allLinks.map((flag, i) => {
-    if (flag.startsWith("-l") && !support.has(flag.slice(2))) {
-      const name = flag.slice(2);
-      if (!/^[A-Za-z0-9_+.-]{1,128}$/.test(name)) { throw new Error("Invalid native SDK library name"); }
-      const library = roots.map(root => path.join(root, "lib" + name + ".a")).find(file => fs.existsSync(file));
-      if (!library) { throw new Error("Missing static native SDK library: " + name); }
+    if (flag.startsWith("-l")) {
+      const library = staticLinkLibrary(flag, roots, "first");
+      if (!library) { return flag; }
       if (!isStaticArchive(library)) { throw new Error("Resolved native SDK library is not a regular static archive"); }
       files.add(library); return library;
     }
@@ -368,8 +329,7 @@ function nativeSdkLinkInputs(sdk, readers) {
       if (flag.endsWith(".a") && !isStaticArchive(flag)) { throw new Error("Native SDK link input is not a regular static archive"); }
       files.add(flag);
     }
-    if (flag.startsWith("-Wl,")) { for (const token of flag.slice(4).split(",")) { if (absolutePath(token)) { files.add(token); } } }
-    if (flag.startsWith("--ld-path=")) { files.add(flag.slice(10)); }
+    for (const file of linkerFiles(flag)) { files.add(file); }
     return flag;
   });
   if (sources.cudaImageInputs) { rejectStaticNvrtcLinks([ ...sources.libraries, ...links ]); }
@@ -385,9 +345,8 @@ function nativeSdkLinkInputs(sdk, readers) {
   ...(sources.cudaImageInputs ? { cudaImageInputs: sources.cudaImageInputs } : {}) };
 }
 
-/** Read only the final stage-log bytes for actionable failure output; diagnostics must not
- * replace the primary compiler failure if the log itself is unreadable.
- * @param {number} fd @returns {string} */
+/** Read only the final stage-log bytes for actionable failure output; diagnostics must not replace the primary compiler
+ * failure if the log itself is unreadable. @param {number} fd @returns {string} */
 function nativeStageLogTail(fd) {
   const limit = 8 * 1024;
   try {
@@ -428,10 +387,9 @@ function nativeStage(runner, command, args, env, repo, output, stage, spawn = sp
   } finally { fs.closeSync(fd); }
 }
 
-/** Build one admitted Linux component. CI supplies a bounded spawn and a clean cache runner,
- * while local builds may reuse the engineering cache or activate the CPU runner for it.
- * @param {NativeSdk} sdk @param {string} key @param {string} output @param {NodeJS.ProcessEnv} env
- * @param {Record<string,string> | undefined} images
+/** Build one admitted Linux component. CI supplies a bounded spawn and a clean cache runner, while local builds may
+ * reuse the engineering cache or activate the CPU runner for it. @param {NativeSdk} sdk @param {string} key
+ * @param {string} output @param {NodeJS.ProcessEnv} env @param {Record<string,string> | undefined} images
  * @param {{spawn?:typeof spawnSync,cacheSpawn?:typeof spawnSync,ci?:boolean}} [options] */
 function buildLinuxComponent(sdk, key, output, env, images, options = {}) {
   const repo = path.resolve(__dirname, ".."), node = process.execPath, scripts = path.join(repo, "scripts"),
@@ -449,10 +407,9 @@ function buildLinuxComponent(sdk, key, output, env, images, options = {}) {
       env, repo, output, key, options.spawn);
     const receipt = path.join(core, "inputs.json"), object = path.join(core, "cpu-core.a"),
       record = readBuildJson(receipt);
-    if (!isRecord(record) || record["gpu"] !== true || record["portable"] !== true ||
-        record["objectSha256"] !== fileHash(object)) {
-      throw new Error("Native Core producer did not retain the original portable Core receipt");
-    }
+    checkBuild(isRecord(record) && record["gpu"] === true && record["portable"] === true &&
+      record["objectSha256"] === fileHash(object),
+    "Native Core producer did not retain the original portable Core receipt");
     return { receipt, object };
   }
   const profile = sdk.gpu[key], acpp = key.startsWith("acpp-"), directory = path.join(output, "gpu", key);
@@ -487,9 +444,8 @@ function compactNativeRelease(original, output) {
   const tools = { strip: binutilsIdentity(stripTool), readelf: binutilsIdentity(readelfTool) }, before = nativeElf(original);
   // Driver defaults differ: a successful Intel link must not silently drop executable ASLR.
   // DYN alone also describes shared libraries, so require the executable's OS interpreter.
-  if (!/^Elf file type is DYN\b/m.test(before.programHeaders) || !/^\s*INTERP\s/m.test(before.programHeaders)) {
-    throw new Error("Native release must be a position-independent executable");
-  }
+  checkBuild(/^Elf file type is DYN\b/m.test(before.programHeaders) && /^\s*INTERP\s/m.test(before.programHeaders),
+    "Native release must be a position-independent executable");
   const stripped = spawnSync(stripTool, [ "--strip-unneeded", "-o", pending, "--", original ], { encoding: "utf8", timeout: 120000, maxBuffer: 1 << 20 });
   if (stripped.error || stripped.signal || stripped.status !== 0) { throw new Error("Native executable stripping failed", { cause: stripped.error }); }
   const after = nativeElf(pending); verifyNativeStrip(before, after);
@@ -554,7 +510,7 @@ function buildNativeRelease(configFile, output, environment = process.env) {
   if (result.application !== true || result.entrypoint !== "mom.js" || result.buildOnly !== true) { throw new Error("Native build did not compile the maintained application"); }
   const { pendingBinary, ...artifact } = compactNativeRelease(path.join(build, "controller-native"), output);
   verifySourceInputs(recipe, sourceInputs(repo, [], Object.keys(recipe.graph)), "Native release recipe");
-  if (Object.entries(sdkInputs.hashes).some(([ file, sha256 ]) => fileHash(file) !== sha256)) { throw new Error("Native SDK link inputs changed during compilation"); }
+  if (!hashesMatch(sdkInputs.hashes)) { throw new Error("Native SDK link inputs changed during compilation"); }
   if (Object.entries(components?.hashes || {}).some(([ file, hash ]) => fileHash(file) !== hash)) { throw new Error("Native component inputs changed during assembly"); }
   if (fileHash(configFile) !== configHash) { throw new Error("Native SDK descriptor changed during compilation"); }
   fs.renameSync(pendingBinary, artifact.binary);

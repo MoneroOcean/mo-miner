@@ -1,7 +1,8 @@
 "use strict";
 
 const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto"), { spawnSync } = require("node:child_process");
-const { hasExactBuildFields, fileHash } = require("./build-source-inputs");
+const { checkBuild, hasExactBuildFields, fileHash, boundedInteger, hasControlChar, boundedArray,
+  isRecord } = require("./build-source-inputs");
 const { isStaticArchive } = require("./native-audit");
 const dpcppEntries = Object.freeze([ "addToJITConfiguration", "resetJITConfiguration", "materializeSpecConstants", "calculateHash", "compileSYCL", "destroyBinary" ]);
 const COFF_TOOL_KEYS = Object.freeze([ "llvmObjcopy", "llvmReadobj", "llvmNm" ]);
@@ -21,13 +22,11 @@ function run(output, tool, args, label) {
   return result.stdout;
 }
 
-/** Tokenize the single link command without evaluating shell syntax. CMake emits only simple
- * double-quoted paths; reject escaping and controls instead of guessing their meaning.
- * @param {string} line */
+/** Tokenize the single link command without evaluating shell syntax. CMake emits only simple double-quoted paths;
+ * reject escaping and controls instead of guessing their meaning. @param {string} line */
 function windowsLinkTokens(line) {
-  if (/[;|<>$`'\\]/.test(line) || Array.from(line).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127) || line.length > (8 << 20)) {
-    throw new Error("Unrecognized original static DPC++ compiler archive graph");
-  }
+  checkBuild(!/[;|<>$`'\\]/.test(line) && !hasControlChar(line) && line.length <= (8 << 20),
+    "Unrecognized original static DPC++ compiler archive graph");
   let text = line.trim();
   if (text.startsWith(": && ")) { text = text.slice(5); }
   if (text.endsWith(" && :")) { text = text.slice(0, -5); }
@@ -57,7 +56,7 @@ function windowsLinkTokens(line) {
 function compilerArchives(commands, build, windows = false, supportLibraries = []) {
   const target = windows ? /(?:^|\s)\/out:bin\/native-dpcpp-jit\.exe(?:\s|$)/ : /(?:^|\s)-o bin\/native-dpcpp-jit(?:\s|$)/;
   const links = commands.split("\n").filter(line => target.test(line));
-  const invalidSupport = !Array.isArray(supportLibraries) || supportLibraries.length > 16384 ||
+  const invalidSupport = !boundedArray(supportLibraries, 0, 16384) ||
     new Set(supportLibraries).size !== supportLibraries.length || supportLibraries.some(file => !coffAbsolutePath(file) ||
       path.normalize(file) !== file || !/\.lib$/i.test(file) || /[;|<>$`"'\\]/.test(file));
   if (invalidSupport || (!windows && supportLibraries.length)) { throw new Error("Unrecognized original static DPC++ compiler archive graph"); }
@@ -90,10 +89,9 @@ function compilerArchives(commands, build, windows = false, supportLibraries = [
   return names.map((name) => path.join(build, name));
 }
 
-/** Compiler constructors/destructors can use local C5/D5 COMDAT signatures. Those keys must
- * be private too: renaming globals alone lets the linker discard another LLVM version's
- * constructor while leaving its weak call unresolved (a null call, not a link error).
- * @param {string} text */
+/** Compiler constructors/destructors can use local C5/D5 COMDAT signatures. Those keys must be private too: renaming
+ * globals alone lets the linker discard another LLVM version's constructor while leaving its weak call unresolved (a
+ * null call, not a link error). @param {string} text */
 function groupSignatures(text) {
   const names = [ ...text.matchAll(/^COMDAT group section \[[^\]]+\] .* \[([^\]]+)\] contains /gm) ].map((match) => match[1] || "");
   if (names.length !== (text.match(/^.*group section /gm) || []).length || names.some((name) => !name || /\s/.test(name))) {
@@ -102,11 +100,10 @@ function groupSignatures(text) {
   return names;
 }
 
-/** Isolate an already partially linked original compiler graph, not a second library registry.
- * This is a Linux build step, never runtime extraction. Keep the narrow C bridge unchanged;
- * all other definitions AND COMDAT selection keys belong to this compiler version only.
- * Input is trusted build output. A fresh output directory retains complete failed-job evidence.
- * @param {string} input @param {string} output
+/** Isolate an already partially linked original compiler graph, not a second library registry. This is a Linux build
+ * step, never runtime extraction. Keep the narrow C bridge unchanged; all other definitions AND COMDAT selection keys
+ * belong to this compiler version only. Input is trusted build output. A fresh output directory retains complete
+ * failed-job evidence. @param {string} input @param {string} output
  * @param {{prefix: string, entryPoints: readonly string[]}} options */
 function isolateCompilerObject(input, output, { prefix, entryPoints }) {
   if (process.platform !== "linux" || !path.isAbsolute(input) || !path.isAbsolute(output) ||
@@ -115,18 +112,16 @@ function isolateCompilerObject(input, output, { prefix, entryPoints }) {
     throw new Error("ELF compiler isolation needs absolute paths, a private prefix and unique C entries");
   }
   fs.mkdirSync(output);
-  if (!/Type:\s+REL \(/.test(run(output, "readelf", [ "--file-header", input ], "header"))) {
-    throw new Error("Compiler isolation requires an ELF relocatable object");
-  }
+  checkBuild(/Type:\s+REL \(/.test(run(output, "readelf", [ "--file-header", input ], "header")),
+    "Compiler isolation requires an ELF relocatable object");
   const symbols = run(output, "nm", [ "-P", "-g", "--defined-only", input ], "definitions");
   const definitions = symbols.trim().split("\n").filter(Boolean).map((line) => line.split(/\s+/)[0] || "");
   const keep = new Set(entryPoints);
   if (entryPoints.some((name) => !definitions.includes(name))) { throw new Error("Missing compiler C bridge definition"); }
   const groups = groupSignatures(run(output, "readelf", [ "--wide", "--section-groups", input ], "groups"));
   const renamed = [ ...new Set([ ...definitions, ...groups ]) ].filter((name) => !keep.has(name));
-  if (!renamed.length || renamed.some((name) => !name || /\s/.test(name) || name.startsWith(prefix))) {
-    throw new Error("Empty, malformed or already isolated compiler symbols");
-  }
+  checkBuild(renamed.length && !renamed.some((name) => !name || /\s/.test(name) || name.startsWith(prefix)),
+    "Empty, malformed or already isolated compiler symbols");
   const map = path.join(output, "rename.map"), object = path.join(output, "compiler.o");
   fs.writeFileSync(map, renamed.map((name) => `${name} ${prefix}${name}`).join("\n") + "\n", { flag: "wx" });
   run(output, "objcopy", [ "--redefine-syms=" + map, input, object ], "isolate");
@@ -134,11 +129,10 @@ function isolateCompilerObject(input, output, { prefix, entryPoints }) {
   const privateOrBridge = (/** @type {string} */ name) => keep.has(name) || name.startsWith(prefix);
   const afterGroups = groupSignatures(run(output, "readelf", [ "--wide", "--section-groups", object ], "isolated-groups"));
   const undefinedSymbols = run(output, "nm", [ "-P", "-u", object ], "undefined");
-  if (after.trim().split("\n").some((line) => !privateOrBridge(line.split(/\s+/)[0] || "")) ||
-      afterGroups.length !== groups.length || afterGroups.some((name) => !privateOrBridge(name)) ||
-      undefinedSymbols.split("\n").some((line) => line.startsWith(prefix) || /^_Z\S*(?:4llvm|5clang)/.test(line))) {
-    throw new Error("Compiler graph is not self-contained or fully isolated");
-  }
+  checkBuild(!after.trim().split("\n").some((line) => !privateOrBridge(line.split(/\s+/)[0] || "")) &&
+    afterGroups.length === groups.length && !afterGroups.some((name) => !privateOrBridge(name)) &&
+    !undefinedSymbols.split("\n").some((line) => line.startsWith(prefix) || /^_Z\S*(?:4llvm|5clang)/.test(line)),
+  "Compiler graph is not self-contained or fully isolated");
   const receipt = { input, object, prefix, entryPoints, definitions: definitions.length, groups: groups.length,
     renamed: renamed.length, inputSha256: fileHash(input), objectSha256: fileHash(object) };
   fs.writeFileSync(path.join(output, "result.json"), JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
@@ -148,7 +142,7 @@ function isolateCompilerObject(input, output, { prefix, entryPoints }) {
 /** @param {unknown} value @returns {value is string} */
 function coffAbsolutePath(value) {
   return typeof value === "string" && value.length > 0 && value.length <= 4096 && path.isAbsolute(value) &&
-    !Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
+    !hasControlChar(value);
 }
 
 /** @param {string} file @param {string} label @param {number} maximum @returns {fs.Stats} */
@@ -162,7 +156,7 @@ function coffRegularFile(file, label, maximum) {
 /** @param {unknown} value @returns {value is string} */
 function coffSymbolName(value) {
   return typeof value === "string" && value.length > 0 && value.length <= 4096 && !/\s/.test(value) &&
-    !Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
+    !hasControlChar(value);
 }
 
 /** @param {string} tool @param {string[]} args @param {string} cwd @param {string} label @param {CoffBudget} budget */
@@ -202,8 +196,7 @@ function recordCoffTool(output, label, tool, args, budget) {
   }
 }
 
-/** @param {string} tool @param {string} label @param {CoffBudget} budget */
-function coffToolRecord(tool, label, budget) {
+function coffToolRecord(/** @type {string} */ tool, /** @type {string} */ label, /** @type {CoffBudget} */ budget) {
   const bytes = coffRegularFile(tool, label, COFF_TOOL_BYTES).size, sha256 = fileHash(tool), realpath = fs.realpathSync(tool);
   const version = invokeCoffTool(tool, [ "--version" ], path.dirname(tool), label + " version", budget);
   verifyCoffStable(tool, bytes, sha256, "COFF tool");
@@ -280,7 +273,7 @@ function parseCoffInspection(text, label) {
     if (!auxBlock || !selectionLine || !selectionLine[1]) { continue; }
     const number = Number(block.match(/^\s*Section:\s*.*\((-?\d+)\)\s*$/m)?.[1]), selection = Number.parseInt(selectionLine[1], 16),
       associationText = auxBlock.match(/^\s*AssocSection:\s*.*\((-?\d+)\)\s*$/m)?.[1], association = associationText === undefined ? undefined : Number(associationText);
-    if (!Number.isSafeInteger(number) || number < 1 || !Number.isInteger(selection) || selection < 0 || selection > 7 ||
+    if (!Number.isSafeInteger(number) || number < 1 || !boundedInteger(selection, 0, 7) ||
         (selection === 5 && (association === undefined || !Number.isSafeInteger(association) || association < 1)) || (selection !== 5 && association !== undefined)) {
       throw new Error("Unsupported COFF COMDAT selection in " + label);
     }
@@ -298,8 +291,7 @@ function parseCoffInspection(text, label) {
   return { sections, selections, relocations, format: "COFF-x86-64", sectionCount: sections.length };
 }
 
-/** @param {ReturnType<typeof parseCoffInspection>} inspection */
-function coffMetadata(inspection) {
+function coffMetadata(/** @type {ReturnType<typeof parseCoffInspection>} */ inspection) {
   return {
     sections: inspection.sections.map(({ number, name, rawDataSize, relocationCount, chars }) => ({ number, name, rawDataSize, relocationCount, chars })),
     selections: inspection.selections.map(({ number, selection, association }) => ({ number, selection, association })),
@@ -346,9 +338,7 @@ function coffPayloads(file, visit) {
         !count || count > COFF_TOTAL_SECTIONS || start + count * 40 > stat.size) { throw new Error("Unsupported COFF payload header"); }
     const payloads = []; let total = 0;
     for (let index = 0; index < count; index++) {
-      if (fs.readSync(fd, section, 0, 40, start + index * 40) !== 40) {
-        throw new Error("Truncated COFF section table");
-      }
+      checkBuild(fs.readSync(fd, section, 0, 40, start + index * 40) === 40, "Truncated COFF section table");
       const bytes = section.readUInt32LE(16), offset = section.readUInt32LE(20), uninitialized = Boolean(section.readUInt32LE(36) & 0x80);
       total += bytes;
       if (total > COFF_OBJECT_BYTES || (bytes && (!offset ? !uninitialized : offset < start + count * 40 || offset + bytes > stat.size))) { throw new Error("Invalid bounded COFF section payload"); }
@@ -371,8 +361,7 @@ function coffPayloads(file, visit) {
  * literal and change only mapped INCLUDE/EXPORT/ALTERNATENAME names, preserving quoting.
  * @param {string} text @param {Map<string, string>} names */
 function rewriteCoffDirectives(text, names) {
-  /** @type {Array<[string, string]>} */
-  const alternates = [];
+  /** @type {Array<[string, string]>} */ const alternates = [];
   let rewritten = 0;
   const output = text.replace(/([/-](?:include|export|alternatename):)(?:"([^"\0]*)"|([^\s"\0]+))/gi, (_whole, option, quoted, bare) => {
     const argument = quoted === undefined ? bare : quoted, kind = option.toLowerCase();
@@ -388,11 +377,9 @@ function rewriteCoffDirectives(text, names) {
   return { text: output, rewritten, alternates };
 }
 
-/** Read only the bounded linker-text section; hashing still streams all code/data unchanged.
- * @param {string} file @param {number} number */
-function coffDirectiveText(file, number) {
-  /** @type {Buffer[]} */
-  const chunks = []; let size = 0;
+/** Read only the bounded linker-text section; hashing still streams all code/data unchanged. */
+function coffDirectiveText(/** @type {string} */ file, /** @type {number} */ number) {
+  /** @type {Buffer[]} */ const chunks = []; let size = 0;
   coffPayloads(file, (section, data) => {
     if (section !== number) { return; }
     if ((size += data.length) > 1 << 20) { throw new Error("COFF directives exceed the text budget"); }
@@ -442,7 +429,7 @@ function stageCoffDirectives(input, output, number, text) {
 
 /** @param {unknown} value @returns {{tools: {llvmObjcopy: string, llvmReadobj: string, llvmNm: string}, objects: string[], output: string, prefix: string, entryPoints: string[]}} */
 function validateCoffOptions(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) { throw new Error("COFF isolation needs an explicit options object"); }
+  if (!isRecord(value)) { throw new Error("COFF isolation needs an explicit options object"); }
   const options = /** @type {{tools: unknown, objects: unknown, output: unknown, prefix: unknown, entryPoints: unknown}} */ (value), keys = Object.keys(options).sort();
   if (keys.join(",") !== "entryPoints,objects,output,prefix,tools") { throw new Error("COFF isolation options are incomplete or contain unsupported fields"); }
   const output = /** @type {string} */ (options.output);
@@ -450,7 +437,7 @@ function validateCoffOptions(value) {
     throw new Error("COFF isolation output must be a new absolute directory in an existing directory");
   }
   const rawObjects = options.objects;
-  if (!Array.isArray(rawObjects) || !rawObjects.length || rawObjects.length > COFF_OBJECT_LIMIT ||
+  if (!boundedArray(rawObjects, 1, COFF_OBJECT_LIMIT) ||
       rawObjects.some(file => !coffAbsolutePath(file))) { throw new Error("COFF isolation objects must be bounded absolute paths"); }
   const objects = /** @type {string[]} */ (rawObjects);
   const seen = new Set(); let total = 0;
@@ -461,15 +448,13 @@ function validateCoffOptions(value) {
   }
   if (total > COFF_TOTAL_BYTES) { throw new Error("COFF isolation inputs exceed the bounded total size"); }
   const prefix = /** @type {string} */ (options.prefix);
-  if (typeof options.prefix !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,63}_$/.test(prefix)) {
-    throw new Error("COFF isolation needs a private symbol prefix");
-  }
+  checkBuild(typeof options.prefix === "string" && /^[A-Za-z_][A-Za-z0-9_]{0,63}_$/.test(prefix),
+    "COFF isolation needs a private symbol prefix");
   const rawEntryPoints = options.entryPoints;
-  if (!Array.isArray(rawEntryPoints) || !rawEntryPoints.length || rawEntryPoints.length > 1024 ||
-      rawEntryPoints.some(name => typeof name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) ||
-      new Set(rawEntryPoints).size !== rawEntryPoints.length || rawEntryPoints.some(name => name.startsWith(prefix))) {
-    throw new Error("COFF isolation needs unique public C factory names");
-  }
+  checkBuild(Array.isArray(rawEntryPoints) && rawEntryPoints.length && rawEntryPoints.length <= 1024 &&
+    !rawEntryPoints.some(name => typeof name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) &&
+    new Set(rawEntryPoints).size === rawEntryPoints.length && !rawEntryPoints.some(name => name.startsWith(prefix)),
+  "COFF isolation needs unique public C factory names");
   const valueTools = options.tools;
   if (!hasExactBuildFields(valueTools, COFF_TOOL_KEYS) ||
       COFF_TOOL_KEYS.some(name => !coffAbsolutePath(/** @type {Record<string, unknown>} */ (valueTools)[name]))) {
@@ -485,7 +470,7 @@ function validateCoffOptions(value) {
  * @param {Set<string>} definitions @param {Array<[string, string]>} alternatives @param {number} [maximum] */
 function coffExternalFallbacks(definitions, alternatives, maximum = COFF_TOTAL_SYMBOLS) {
   const aliases = new Map(), shared = new Set();
-  if (!Number.isInteger(maximum) || maximum < 0 || maximum > COFF_TOTAL_SYMBOLS) { throw new Error("Invalid COFF fallback budget"); }
+  if (!boundedInteger(maximum, 0, COFF_TOTAL_SYMBOLS)) { throw new Error("Invalid COFF fallback budget"); }
   for (const [ name, fallback ] of alternatives) {
     if (aliases.has(name) && aliases.get(name) !== fallback) { throw new Error("Conflicting COFF fallback aliases"); }
     aliases.set(name, fallback);
@@ -612,9 +597,7 @@ function isolateCoffObjects(options) {
   for (const record of records) { verifyCoffStable(record.path, record.bytes, record.sha256, "COFF input"); }
   for (const tool of Object.values(toolRecords)) {
     verifyCoffStable(tool.path, tool.bytes, tool.sha256, "COFF tool");
-    if (fs.realpathSync(tool.path) !== tool.realpath) {
-      throw new Error("COFF tool identity changed during isolation");
-    }
+    checkBuild(fs.realpathSync(tool.path) === tool.realpath, "COFF tool identity changed during isolation");
   }
   for (const output of outputs) { verifyCoffStable(output.path, output.bytes, output.sha256, "COFF isolated output"); }
   const receipt = { version: 1, kind: "windows-coff-graph-isolation", scope: "Provided COFF private definitions isolated; public C factories and external ABI fallback bindings preserved; SDK host/runtime and SYCL images remain outside this operation",

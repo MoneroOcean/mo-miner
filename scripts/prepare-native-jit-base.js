@@ -3,13 +3,11 @@
 // Build-only SYCL JIT resource base producer. Use upstream CMake install metadata for source headers, the stamped SDK
 // only for its pinned device-library files, and keep admission in prepare-native-sycl-jit-resources.js.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const { hasExactBuildFields, containsBuildPath, fileHash, readBuildText, buildFileInputs, sourceInputs, verifySourceInputs,
-  isSha256, writeJsonExclusive } = require("./build-source-inputs");
-const { verifyPreparedSdkSources } = require("./prepare-native-sdk-sources");
-const { sdkIdentity, pins } = require("./native-dpcpp-pins");
-const { jitSdkPlan } = require("./native-jit-sdk");
-const { absolutePath } = require("./build-native-release");
-const { validName } = require("./native-jit-headers");
+const { checkBuild, hasExactBuildFields, containsBuildPath, fileHash, readBuildText, buildFileInputs, sourceInputs,
+  verifySourceInputs, isSha256, writeJsonExclusive, inventoryEntries } = require("./build-source-inputs");
+const { verifyPreparedSdkSources } = require("./prepare-native-sdk-sources"),
+  { sdkIdentity, pins } = require("./native-dpcpp-pins"), { jitSdkPlan } = require("./native-jit-sdk");
+const { absolutePath } = require("./build-native-release"), { validName } = require("./native-jit-headers");
 
 /** @typedef {(command: string, args: string[], options: Record<string, unknown>) =>
  * {error?: Error, signal?: NodeJS.Signals | null, status: number | null, stdout?: string | null, stderr?: string | null}} ToolRunner */
@@ -28,28 +26,24 @@ const RECIPE_FILES = [ "scripts/prepare-native-jit-base.js", "scripts/prepare-na
   "scripts/prepare-native-sycl-jit-resources.js" ];
 const FORBIDDEN = /(?:^|[/\\])(?:msvc(?:[._-]|$)|msvcp(?:[._-]|$)|ucrt(?:[._-]|$)|vcruntime(?:[._-]|$)|api-ms-win(?:[._-]|$))|\.(?:dll|exe|obj|pdb|ilk)$/i;
 
-/** @param {unknown} value @param {string} label */
-function absolute(value, label) {
+function absolute(/** @type {unknown} */ value, /** @type {string} */ label) {
   if (!absolutePath(value)) { throw new Error("Expected an absolute " + label); }
   return /** @type {string} */ (value);
 }
 
-/** @param {string} directory @param {string} label */
-function inputDirectory(directory, label) {
+function inputDirectory(/** @type {string} */ directory, /** @type {string} */ label) {
   const selected = fs.realpathSync(absolute(directory, label)), stat = fs.statSync(selected);
   if (!stat.isDirectory()) { throw new Error(label + " is not a directory"); }
   return selected;
 }
 
-/** @param {string} file @param {string} root @param {string} label */
-function inputFile(file, root, label) {
+function inputFile(/** @type {string} */ file, /** @type {string} */ root, /** @type {string} */ label) {
   const selected = fs.realpathSync(absolute(file, label));
   if (!containsBuildPath(root, selected) || !fs.statSync(selected).isFile()) { throw new Error(label + " is not a regular file inside its admitted root"); }
   return selected;
 }
 
-/** @param {string} value @param {string} label */
-function relativeName(value, label) {
+function relativeName(/** @type {string} */ value, /** @type {string} */ label) {
   if (!validName(value) || value.includes(":") || value.includes("\\") || value.split("/").some(part => !part || part === "." || part === "..")) {
     throw new Error("Invalid relative " + label);
   }
@@ -67,9 +61,8 @@ function jitPlanCompilerTools(cc, cxx, sdkRoot) {
   return { cc, cxx };
 }
 
-/** Parse CMake's generated cache without accepting duplicate or malformed keys.
- * @param {string} text */
-function parseCache(text) {
+/** Parse CMake's generated cache without accepting duplicate or malformed keys. */
+function parseCache(/** @type {string} */ text) {
   /** @type {Map<string, string>} */ const values = new Map();
   for (const line of text.split(/\r?\n/)) {
     if (!line || line.startsWith("#") || line.startsWith("//")) { continue; }
@@ -115,10 +108,8 @@ function baseManifest(root) {
   /** @type {Array<{source: string, virtual: string, sha256: string}>} */ const files = [];
   const names = new Set(), folded = new Set();
   let bytes = 0;
-  /** @param {string} directory */
-  function visit(directory) {
-    for (const item of fs.readdirSync(directory,
-      { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+  function visit(/** @type {string} */ directory) {
+    for (const item of inventoryEntries(directory)) {
       const file = path.join(directory, item.name), relative = path.relative(root, file).split(path.sep).join("/");
       relativeName(relative, "base file");
       if (FORBIDDEN.test(relative)) { throw new Error("Base contains a forbidden native payload: " + relative); }
@@ -135,8 +126,7 @@ function baseManifest(root) {
   return { version: 1, files };
 }
 
-/** @param {string} file @param {string} expected @param {string} label */
-function verifyBitcode(file, expected, label) {
+function verifyBitcode(/** @type {string} */ file, /** @type {string} */ expected, /** @type {string} */ label) {
   if (fileHash(file) !== expected || fs.statSync(file).size < 16) { throw new Error(label + " differs from its pinned SHA-256"); }
   const fd = fs.openSync(file, "r"), magic = Buffer.alloc(4);
   try { fs.readSync(fd, magic, 0, 4, 0); } finally { fs.closeSync(fd); }
@@ -148,9 +138,8 @@ function verifyBitcode(file, expected, label) {
  * @param {string} root @param {{source: string, virtual: string, sha256: string}} required @param {string} label
  * @returns {{file: string, sha256: string}} */
 function pinnedBitcodeInput(root, required, label) {
-  if (!hasExactBuildFields(required, [ "sha256", "source", "virtual" ]) || !isSha256(required.sha256)) {
-    throw new Error(label + " pin is malformed");
-  }
+  checkBuild(hasExactBuildFields(required, [ "sha256", "source", "virtual" ]) && isSha256(required.sha256),
+    label + " pin is malformed");
   const selectedRoot = inputDirectory(root, label + " root"), source = relativeName(required.source, label + " source"),
     virtual = relativeName(required.virtual, label + " virtual path");
   const file = inputFile(path.join(selectedRoot, ...source.split("/")), selectedRoot, label);
@@ -178,7 +167,7 @@ function sourceTreeFiles(root, relative, label) {
   const directory = fs.realpathSync(path.join(root, ...relative.split("/")));
   if (!containsBuildPath(root, directory) || !fs.statSync(directory).isDirectory()) { throw new Error(label + " directory escapes its admitted root"); }
   const files = [];
-  for (const item of fs.readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+  for (const item of inventoryEntries(directory)) {
     const file = path.join(directory, item.name), real = fs.realpathSync(file);
     if (!containsBuildPath(root, real) || !item.isFile() || !fs.statSync(real).isFile() || files.length >= MAX_FILES) {
       throw new Error(label + " contains a link, special file, or too many entries");
@@ -356,9 +345,8 @@ function prepareNativeJitBase(options, environment = process.env, dependencies =
   if (!deviceFiles.length || deviceFiles.length > MAX_INSTALLS) { throw new Error("Generated libsycldevice whitelist is empty or excessive"); }
   const openclCmake = inputFile(path.join(openclRoot, "CMakeLists.txt"), openclRoot, "OpenCL-Headers CMake source");
   const openclCmakeText = readBuildText(openclCmake, 1 << 20);
-  if (!/install\s*\(\s*DIRECTORY\s+CL\s+DESTINATION\s+\$\{CMAKE_INSTALL_INCLUDEDIR\}/m.test(openclCmakeText)) {
-    throw new Error("Pinned OpenCL-Headers source no longer declares its upstream CL directory install");
-  }
+  checkBuild(/install\s*\(\s*DIRECTORY\s+CL\s+DESTINATION\s+\$\{CMAKE_INSTALL_INCLUDEDIR\}/m.test(openclCmakeText),
+    "Pinned OpenCL-Headers source no longer declares its upstream CL directory install");
   const opencl = sourceTreeFiles(openclRoot, "CL", "OpenCL-Headers");
   const cudaLibdevice = pinnedBitcodeInput(selected.cudaRoot, REQUIRED.libdevice, "CUDA libdevice"), cudaFile = cudaLibdevice.file;
   const dpcppRequired = [ REQUIRED.spirv32, REQUIRED.spirv64 ].map(row => ({ row,
@@ -369,10 +357,8 @@ function prepareNativeJitBase(options, environment = process.env, dependencies =
 
   const paths = [ sourceReceipt, cmakeFile, ninjaFile, cacheFile, syclScript, clangScript, deviceScript, generatedVersion,
     buildNinja, ccFile, cxxFile, ...buildToolFiles, ...clangSourceFiles, openclCmake, ...opencl.files.map(file => file.file), sdkCompiler, sdkStamp,
-    ...deviceFiles.map(file => file.file),
-    ...dpcppRequired.map(item => item.file), cudaFile ];
-  const initialInputs = buildFileInputs(paths.map(file => fs.realpathSync(file)));
-  const parentStat = fs.statSync(parent);
+    ...deviceFiles.map(file => file.file), ...dpcppRequired.map(item => item.file), cudaFile ];
+  const initialInputs = buildFileInputs(paths.map(file => fs.realpathSync(file))), parentStat = fs.statSync(parent);
   if (!parentStat.isDirectory()) { throw new Error("JIT base output parent is not a directory"); }
   const staging = fs.mkdtempSync(path.join(parent, ".mom-native-jit-base-")), base = path.join(staging, "base"), logs = path.join(staging, "logs");
   fs.mkdirSync(base); fs.mkdirSync(logs);
@@ -431,9 +417,8 @@ function prepareNativeJitBase(options, environment = process.env, dependencies =
       if (currentInputs[file] !== hash) { throw new Error("Generated JIT header changed during install: " + file); }
     }
     const sourceAfter = sourceVerifier(sourceReceipt, "compiler");
-    if (fileHash(sourceReceipt) !== sourceReceiptSha256 || sourceAfter.prepared.dpcpp.revision !== pins.source) {
-      throw new Error("Compiler source cohort changed during JIT base staging");
-    }
+    checkBuild(fileHash(sourceReceipt) === sourceReceiptSha256 && sourceAfter.prepared.dpcpp.revision === pins.source,
+      "Compiler source cohort changed during JIT base staging");
     verifySourceInputs(sourceRecipe, sourceInputs(repo, [], RECIPE_FILES), "JIT base producer recipe");
     const cmakeVersion = run(cmakeFile, [ "--version" ], { encoding: "utf8", timeout: 10000, maxBuffer: 4096, env });
     if (cmakeVersion.error || cmakeVersion.signal || cmakeVersion.status !== 0) { throw new Error("CMake version query failed"); }
@@ -462,9 +447,7 @@ function prepareNativeJitBase(options, environment = process.env, dependencies =
       inputs: currentInputs, recipe: sourceRecipe, required: REQUIRED, buildOnly: true, compiled: false, executed: false,
       publicationQualified: false, scope: "Pinned, build-only SYCL JIT resource base staging. No compiler SDK qualification, device execution, GPU or publication claim." };
     writeJsonExclusive(path.join(staging, "result.json"), result);
-    if (fs.lstatSync(outputPath, { throwIfNoEntry: false })) {
-      throw new Error("JIT base output appeared during staging");
-    }
+    checkBuild(!fs.lstatSync(outputPath, { throwIfNoEntry: false }), "JIT base output appeared during staging");
     fs.renameSync(staging, outputPath);
     return result;
   } catch (error) {
@@ -488,8 +471,7 @@ if (require.main === module) {
     if (args.length !== flags.length * 2) { throw new Error("Usage: prepare-native-jit-base.js --sdk <DPC++> --cuda <CUDA> --build <headers-only-build> --sources <compiler-sources.json> --dpcpp-git <bare-DPC++-Git-root> --output <new-directory>"); }
     /** @type {Record<string, string>} */ const options = {};
     const optionNames = { "--sdk": "sdkRoot", "--cuda": "cudaRoot", "--build": "buildRoot",
-      "--sources": "sourceReceipt",
-      "--dpcpp-git": "dpcppGitRoot", "--output": "output" };
+      "--sources": "sourceReceipt", "--dpcpp-git": "dpcppGitRoot", "--output": "output" };
     for (let index = 0; index < args.length; index += 2) {
       const flag = args[index], value = args[index + 1], key = optionNames[/** @type {keyof typeof optionNames} */ (flag || "")];
       if (!key || !value || Object.hasOwn(options, key)) { throw new Error("Invalid or duplicate JIT base option"); }

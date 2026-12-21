@@ -3,21 +3,20 @@
 // Admit one compact, same-run Windows GPU profile bundle. The producer's original SDK
 // files are intentionally not transported; their exact receipt map is pinned here.
 const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
-const { hasExactBuildFields, fileHash, readCanonicalBuildJson } = require("./build-source-inputs");
+const { checkBuild, hasExactBuildFields, fileHash, readCanonicalBuildJson, boundedArray,
+  isRecord } = require("./build-source-inputs");
 
 const hashPattern = /^[a-f0-9]{64}$/;
 const maxFiles = 512, maxBytes = 512 << 20, maxHandoffBytes = 8 << 20, maxGraphBytes = 16 << 20;
 
-/** @param {string} directory @param {string} label */
-function requireDirectory(directory, label) {
+function requireDirectory(/** @type {string} */ directory, /** @type {string} */ label) {
   const stat = fs.lstatSync(directory);
   if (!stat.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(directory) !== directory || path.resolve(directory) !== directory) {
     throw new Error("Windows GPU handoff " + label + " is not a canonical directory");
   }
 }
 
-/** @param {string} file @param {string} root @param {string} relative */
-function requireRegularMember(file, root, relative) {
+function requireRegularMember(/** @type {string} */ file, /** @type {string} */ root, /** @type {string} */ relative) {
   const stat = fs.lstatSync(file), resolved = path.resolve(root, ...relative.split("/"));
   if (resolved !== file || !file.startsWith(root + path.sep) || !stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 ||
       fs.realpathSync(file) !== file || path.relative(root, file).split(path.sep).join("/") !== relative) {
@@ -40,10 +39,9 @@ function windowsGpuHandoffInputs(receiptFile, expected) {
   }
   const output = path.dirname(receiptFile), root = path.dirname(output);
   requireDirectory(root, "root"); requireDirectory(output, "output");
-  if (path.basename(receiptFile) !== "result.json" || path.basename(output) !== "output" ||
-      path.relative(root, receiptFile).split(path.sep).join("/") !== "output/result.json") {
-    throw new Error("Windows GPU handoff receipt is outside its exact output/result.json location");
-  }
+  checkBuild(path.basename(receiptFile) === "result.json" && path.basename(output) === "output" &&
+    path.relative(root, receiptFile).split(path.sep).join("/") === "output/result.json",
+  "Windows GPU handoff receipt is outside its exact output/result.json location");
   const isolatedRoot = path.join(output, "isolated"), configFile = path.join(root, "config.json"),
     isolationFile = path.join(isolatedRoot, "result.json"), handoffFile = path.join(root, "handoff.json");
   requireDirectory(isolatedRoot, "isolated output");
@@ -51,22 +49,21 @@ function windowsGpuHandoffInputs(receiptFile, expected) {
   if (graphRecord.sha256 !== expected.receiptSha256 || graph.profile !== expected.profile ||
       graph.factory !== "mom_native_gpu_" + expected.profile.replaceAll("-", "_") ||
       graph.configFile !== configFile || graph.configSha256 !== expected.configSha256 ||
-      graph.isolation !== isolationFile || !Array.isArray(graph.objects) || graph.objects.length < 1 || graph.objects.length > 128 ||
-      !graph.sdkInputs || typeof graph.sdkInputs !== "object" || Array.isArray(graph.sdkInputs) || Object.keys(graph.sdkInputs).length < 1 ||
+      graph.isolation !== isolationFile || !boundedArray(graph.objects, 1, 128) ||
+      !isRecord(graph.sdkInputs) || Object.keys(graph.sdkInputs).length < 1 ||
       Object.keys(graph.sdkInputs).length > 16384 ||
       Object.entries(graph.sdkInputs).some(([ file, sha ]) => !path.isAbsolute(file) || /[\0\r\n]/.test(file) || !hashPattern.test(sha || ""))) {
     throw new Error("Windows GPU handoff pins differ from its factory receipt");
   }
   const configRecord = readCanonicalBuildJson(configFile, 4 << 20, "Windows GPU handoff profile configuration");
-  if (configRecord.sha256 !== expected.configSha256 || configRecord.value.profile !== expected.profile) {
-    throw new Error("Windows GPU configuration differs from its external pin");
-  }
+  checkBuild(configRecord.sha256 === expected.configSha256 && configRecord.value.profile === expected.profile,
+    "Windows GPU configuration differs from its external pin");
   const handoffRecord = readCanonicalBuildJson(handoffFile, maxHandoffBytes, "Windows GPU handoff receipt"), handoff = handoffRecord.value;
   if (handoffRecord.sha256 !== expected.handoffSha256 ||
       !hasExactBuildFields(handoff, [ "format", "profile", "files", "sdkInputs", "buildOnly", "executed", "publicationQualified" ]) ||
       handoff.format !== "mom-windows-gpu-handoff-v1" || handoff.profile !== expected.profile ||
       handoff.buildOnly !== true || handoff.executed !== false || handoff.publicationQualified !== false ||
-      !handoff.sdkInputs || typeof handoff.sdkInputs !== "object" || Array.isArray(handoff.sdkInputs) ||
+      !isRecord(handoff.sdkInputs) ||
       !isDeepStrictEqual(Object.keys(handoff.sdkInputs), Object.keys(handoff.sdkInputs).sort()) ||
       !isDeepStrictEqual(handoff.sdkInputs, graph.sdkInputs)) {
     throw new Error("Windows GPU handoff receipt differs from its external pin or factory SDK map");
@@ -108,11 +105,10 @@ function windowsGpuHandoffInputs(receiptFile, expected) {
   const expectedIsolated = [ "result.json" ];
   for (const row of graph.objects) { expectedIsolated.push(path.basename(row.path)); }
   expectedIsolated.sort();
-  if (!isDeepStrictEqual(fs.readdirSync(root).sort(), [ "config.json", "handoff.json", "output" ]) ||
-      !isDeepStrictEqual(fs.readdirSync(output).sort(), [ "isolated", "result.json" ]) ||
-      !isDeepStrictEqual(fs.readdirSync(isolatedRoot).sort(), expectedIsolated)) {
-    throw new Error("Windows GPU handoff bundle has extra, missing or substituted members");
-  }
+  checkBuild(isDeepStrictEqual(fs.readdirSync(root).sort(), [ "config.json", "handoff.json", "output" ]) &&
+    isDeepStrictEqual(fs.readdirSync(output).sort(), [ "isolated", "result.json" ]) &&
+    isDeepStrictEqual(fs.readdirSync(isolatedRoot).sort(), expectedIsolated),
+  "Windows GPU handoff bundle has extra, missing or substituted members");
   files[handoffFile] = handoffRecord.sha256;
   return { profile: expected.profile, graph, files, handoffFile, handoffSha256: handoffRecord.sha256 };
 }

@@ -2,8 +2,10 @@
 
 // Build the native-only AMD compiler component from pinned Git objects, not a mutable
 // working tree. The same maintained patches supply its resource/lifetime policy.
-const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const { buildPathsOverlap, fileHash, sourceInputs, verifySourceInputs, readBuildText, readBuildJson, buildFileInputs, completeBuildInputs, nativeBuildJobs } = require("./build-source-inputs");
+const fs = require("node:fs"), path = require("node:path");
+const { checkBuild, buildPathsOverlap, fileHash, sourceInputs, verifySourceInputs, readBuildText, readBuildJson,
+  buildFileInputs, completeBuildInputs, nativeBuildJobs, sdkProbe, cmakeTargets, validJobs,
+  verifyHashes } = require("./build-source-inputs");
 const { sdkStage, selectHostCompilers, compilerEnvironment, sdkHostEnvironment, verifyCompilerEnvironment, hostCompilerEvidence } = require("./build-native-sycl-sdk");
 const { absolutePath } = require("./build-native-release");
 const { lldInputs } = require("./native-jit-link");
@@ -16,9 +18,8 @@ const { requireLinuxSysroot, linuxSysrootRecord } = require("./native-linux-sysr
  * @param {string} source @param {string} llvm @param {string} lld @param {string} device
  * @param {string} output @param {number} jobs @param {{cc: string, cxx: string}} [selectedHostCompilers] */
 function comgrSdkPlan(source, llvm, lld, device, output, jobs, selectedHostCompilers) {
-  if (![ source, llvm, lld, device, output ].every(absolutePath) || !Number.isInteger(jobs) || jobs < 1 || jobs > 16) {
-    throw new Error("Native COMGR needs absolute source/SDK/output roots and jobs in 1..16");
-  }
+  checkBuild([ source, llvm, lld, device, output ].every(absolutePath) && validJobs(jobs),
+    "Native COMGR needs absolute source/SDK/output roots and jobs in 1..16");
   const hostCompilers = selectHostCompilers(llvm, selectedHostCompilers), repo = path.resolve(__dirname, "..");
   for (const input of [ source, llvm, lld, device, repo, ...Object.values(hostCompilers) ]) {
     if (buildPathsOverlap(input, output)) { throw new Error("COMGR output must not enter or enclose source, SDK or compiler inputs"); }
@@ -39,13 +40,12 @@ function comgrSdkPlan(source, llvm, lld, device, output, jobs, selectedHostCompi
       "-DLLD_DIR=" + path.join(lld, "lib/cmake/lld"), "-DAMDDeviceLibs_DIR=" + path.join(device, "lib/cmake/AMDDeviceLibs"),
       "-DCOMGR_OPENCL_C_HEADER=" + header, "-DCOMGR_BUILD_SHARED_LIBS=OFF", "-DCOMGR_EMBEDDED_RESOURCES=ON",
       "-DLLVM_LINK_LLVM_DYLIB=OFF", "-DCOMGR_DISABLE_SPIRV=ON", "-DBUILD_TESTING=OFF", "-DCMAKE_DISABLE_FIND_PACKAGE_ROCM=ON" ],
-    [ "cmake", "--build", build, "--parallel", String(jobs), "--target", "amd_comgr", "--", "-d", "keepdepfile" ],
+    cmakeTargets("cmake", build, jobs, "amd_comgr", "--", "-d", "keepdepfile"),
   ], hostCompilers, compilerEnvironment: compilerEnvironment(hostCompilers) };
 }
 
-/** The pinned SDK's CMake registry supplies device-library membership. Do not evaluate CMake
- * text in JS or scan unrelated SDKs; every literal imported bitcode file gets a content hash.
- * @param {string} root */
+/** The pinned SDK's CMake registry supplies device-library membership. Do not evaluate CMake text in JS or scan
+ * unrelated SDKs; every literal imported bitcode file gets a content hash. @param {string} root */
 function comgrDeviceInputs(root) {
   if (!absolutePath(root)) { throw new Error("AMD device-library root must be absolute"); }
   const config = path.join(root, "lib/cmake/AMDDeviceLibs/AMDDeviceLibsConfig.cmake"), text = readBuildText(config, 1 << 20);
@@ -56,9 +56,8 @@ function comgrDeviceInputs(root) {
   return buildFileInputs([ config, ...names.map(name => path.join(root, "amdgcn/bitcode", name)) ]);
 }
 
-/** CMake emits absolute outputs in some versions and relative outputs in others. Admit
- * either spelling only inside this exact build tree, never paths supplied by Make expansion.
- * @param {string} build @param {unknown} entries */
+/** CMake emits absolute outputs in some versions and relative outputs in others. Admit either spelling only inside this
+ * exact build tree, never paths supplied by Make expansion. @param {string} build @param {unknown} entries */
 function comgrDependencies(build, entries) {
   if (!absolutePath(build) || !Array.isArray(entries) || entries.length < 10 || entries.length > 128) { throw new Error("Invalid COMGR compiler dependency graph"); }
   const files = entries.map(row => {
@@ -77,9 +76,8 @@ function comgrDependencies(build, entries) {
  * @param {string} source @param {string} llvm @param {string} lld @param {string} device
  * @param {string} output @param {NodeJS.ProcessEnv} [environment] @param {{cc: string, cxx: string}} [selectedHostCompilers] */
 function buildComgrSdk(source, llvm, lld, device, output, environment = process.env, selectedHostCompilers) {
-  if (process.platform !== "linux" || process.arch !== "x64" || environment["MOM_AOT_BUILD_ONLY"] !== "1") {
-    throw new Error("Native COMGR compilation requires Linux x64 and MOM_AOT_BUILD_ONLY=1");
-  }
+  checkBuild(process.platform === "linux" && process.arch === "x64" && environment["MOM_AOT_BUILD_ONLY"] === "1",
+    "Native COMGR compilation requires Linux x64 and MOM_AOT_BUILD_ONLY=1");
   if (!absolutePath(output) || fs.existsSync(output)) { throw new Error("Select a new COMGR output; existing SDKs/evidence are never overwritten"); }
   // Resolve aliases before the containment check; an output-parent symlink cannot enter an SDK.
   const roots = [ source, llvm, lld, device ].map(root => { if (!absolutePath(root)) { throw new Error("SDK roots must be absolute"); } return fs.realpathSync(root); });
@@ -97,14 +95,9 @@ function buildComgrSdk(source, llvm, lld, device, output, environment = process.
   env["GIT_NO_LAZY_FETCH"] = "1"; env["GIT_TERMINAL_PROMPT"] = "0"; env["GIT_OPTIONAL_LOCKS"] = "0";
   const recipe = sourceInputs(repo, [], recipeFiles);
   fs.mkdirSync(destination); fs.mkdirSync(plan.snapshot);
-  /** Small input probes only; compiler output uses the shared streaming lifecycle helper.
-   * @param {string} command @param {string[]} args @param {string} name */
-  function query(command, args, name) {
-    const result = spawnSync(command, args, { env, encoding: "utf8", timeout: 30000, maxBuffer: 1 << 20 });
-    fs.writeFileSync(path.join(destination, name + ".log"), (result.stdout || "") + (result.stderr || ""), { flag: "wx" });
-    if (result.error || result.signal || result.status !== 0) { throw new Error("Native COMGR input query failed: " + name, { cause: result.error }); }
-    return result.stdout.trim();
-  }
+  const probe = sdkProbe(destination, env, "Native COMGR input query failed: ");
+  /** @param {string} command @param {string[]} args @param {string} name */
+  const query = (command, args, name) => probe(command, args, name + ".log").trim();
   const [ selectedSource = "", selectedLlvm = "", selectedLld = "", selectedDevice = "" ] = roots;
   if (query("git", [ "--no-optional-locks", "-C", selectedSource, "rev-parse", revision + "^{commit}" ], "revision") !== revision) { throw new Error("Missing pinned COMGR Git revision"); }
   const version = query(path.join(selectedLlvm, "bin/llvm-config"), [ "--version" ], "llvm-version");
@@ -117,8 +110,7 @@ function buildComgrSdk(source, llvm, lld, device, output, environment = process.
     path.join(path.dirname(plan.header), "opencl-c-base.h"), ...lldInputs(selectedLld, version) ]), ...hostCompilerInputs };
   fs.writeFileSync(path.join(destination, "plan.json"), JSON.stringify({ revision, version, hostCompilers: plan.hostCompilers,
     hostCompilerInputs, compilerEnvironment: plan.compilerEnvironment, compilerVersions, commands: plan.commands, sdkInputs, recipe }, null, 2) + "\n", { flag: "wx" });
-  /** @type {ReturnType<typeof sourceInputs> | undefined} */
-  let sourceState;
+  /** @type {ReturnType<typeof sourceInputs> | undefined} */ let sourceState;
   const startedAt = Date.now();
   for (const [ index, command ] of plan.commands.entries()) {
     console.log("[native-comgr] stage " + index);
@@ -134,7 +126,7 @@ function buildComgrSdk(source, llvm, lld, device, output, environment = process.
   }
   const archive = path.join(plan.build, "libamd_comgr.a"), header = path.join(plan.build, "include/amd_comgr.h");
   if (!isStaticArchive(archive)) { throw new Error("COMGR output is not a regular static archive"); }
-  for (const [ file, sha ] of Object.entries(sdkInputs)) { if (fileHash(file) !== sha) { throw new Error("COMGR SDK input changed during compilation: " + file); } }
+  verifyHashes(sdkInputs, "COMGR SDK input changed during compilation: ");
   verifySourceInputs(recipe, sourceInputs(repo, [], Object.keys(recipe.graph)), "COMGR SDK recipe");
   if (!sourceState) { throw new Error("Missing patched COMGR source receipt"); }
   verifySourceInputs(sourceState, sourceInputs(plan.snapshot, [ "amd/comgr" ], []), "Patched COMGR source");
