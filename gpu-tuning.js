@@ -1,67 +1,20 @@
 "use strict";
 
-// Release packages ship this module with only its listed local requires (tests/release-archive.js);
-// adding one means packaging it too.
 const { UINT64_MAX, checkPearlHashLimits, pearlhashTarget } = require("./helper/hash");
 const { isObject } = require("./helper/validate");
-const { PROGPOW_ALGOS } = require("./miner/algorithms");
+const { algorithmRecord } = require("./miner/algorithms");
 
-const fishhashAlgos = [ "fishhash", "karlsenhashv2" ];
-const fixedIntensityAlgos = new Set([ "c30", "equihash192_7", "zhash" ]);
-/** @type {Set<keyof GpuTuning>} */
-const intensityFields = new Set([ "intensity" ]);
-/** @type {Set<keyof GpuTuning>} */
-const progpowFields = new Set([ "intensity", "workgroup", "dag_workgroup", "dag_chunk" ]);
-/** @type {Set<keyof GpuTuning>} */
-const fishhashFields = new Set([ "intensity", "workgroup", "search_mode" ]);
-/** @type {Array<[string, Set<keyof GpuTuning>]>} */
-const algoEntries = [
-  [ "cn/gpu", intensityFields ],
-  [ "c29", new Set([ "seed_workgroup", "seed_blocks" ]) ],
-  [ "c30", intensityFields ],
-  [ "etchash", new Set([ "intensity", "dag_workgroup", "dag_chunk" ]) ],
-  [ "octopus", intensityFields ],
-  [ "autolykos2", new Set([ "intensity", "workgroup", "prehash_workgroup", "table_chunk", "search_mode" ]) ],
-  [ "hoohash", new Set([ "intensity", "workgroup" ]) ],
-  [ "walahash", intensityFields ],
-  [ "xelishashv3", intensityFields ],
-  [ "nexapow", intensityFields ],
-  [ "equihash192_7", intensityFields ],
-  [ "zhash", intensityFields ],
-  [ "verthash", intensityFields ],
-  [ "pearlhash", new Set([ "m", "n", "k", "rank", "cache_block", "tile" ]) ],
-  [ "zelhash", new Set([ "slots" ]) ],
-  [ "beamhash3", new Set([ "workgroup", "compact_workgroup", "scatter_workgroup", "layout" ]) ],
-];
-const algoFields = new Map(algoEntries);
-for (const algo of PROGPOW_ALGOS) { algoFields.set(algo, progpowFields); }
-for (const algo of fishhashAlgos) { algoFields.set(algo, fishhashFields); }
-/** @type {Set<keyof GpuTuning>} */
-const allAlgoFields = new Set([ ...algoFields.values() ].flatMap((fields) => [ ...fields ]));
 const zeroAllowedFields = new Set([ "dag_chunk", "table_chunk", "cache_block" ]);
-/** @type {Partial<Record<keyof GpuTuning, Set<string>>>} */
+// Allowed spellings and the corresponding worker setting. "auto" always leaves the environment alone.
+/** @type {Partial<Record<keyof GpuTuning, Record<string, string>>>} */
 const enumFields = {
-  search_mode: new Set([ "auto", "scalar", "cooperative" ]),
-  layout: new Set([ "auto", "compact", "full" ]),
-  tile: new Set([ "auto", "1x1", "2x2", "2x4", "4x2", "4x4", "8x2" ]),
+  search_mode: { auto: "", scalar: "0", cooperative: "1" },
+  layout: { auto: "", compact: "1", full: "0" },
+  tile: { auto: "", "1x1": "1x1", "2x2": "2x2", "2x4": "2x4", "4x2": "4x2", "4x4": "4x4", "8x2": "8x2" },
 };
 const INT32_MAX = 0x7fffffff;
 
-/** @param {string} field @returns {field is keyof GpuTuning} */
-function isTuningField(field) {
-  return /** @type {ReadonlySet<string>} */ (allAlgoFields).has(field);
-}
-
-/** @type {Map<string, keyof GpuTuning>} */
-const mainFieldByAlgo = new Map([
-  [ "c29", "seed_workgroup" ],
-  [ "pearlhash", "m" ],
-  [ "zelhash", "slots" ],
-  [ "beamhash3", "workgroup" ],
-]);
-const workgroups64To512 = [ 64, 128, 256, 512 ];
-const workgroupsByAlgo = new Map([[ "autolykos2", [ 32, 64, 128, 256 ]], [ "hoohash", [ 64, 128, 256 ]]]);
-for (const algo of [ ...PROGPOW_ALGOS, ...fishhashAlgos ]) { workgroupsByAlgo.set(algo, workgroups64To512); }
+// Every tuning field, in the order formatDeviceEntry writes them.
 const tuningFieldOrder = [
   "intensity", "seed_workgroup", "m", "slots", "workgroup",
   "seed_blocks", "dag_workgroup", "dag_chunk", "prehash_workgroup",
@@ -69,6 +22,9 @@ const tuningFieldOrder = [
   "compact_workgroup", "scatter_workgroup", "layout",
 ];
 const tuningFieldPosition = new Map(tuningFieldOrder.map((field, index) => [ field, index ]));
+
+/** @param {string} field @returns {field is keyof GpuTuning} */
+function isTuningField(field) { return tuningFieldPosition.has(field); }
 
 // Parse a tuning or PearlHash shape integer given as a number or as base-10 digits (device-list
 // text) and check its range.
@@ -132,11 +88,11 @@ function validatePearlHashShape(m, n, k, rank, context = "PearlHash shape", cert
  */
 function validateTuning(algo, tuning, context = "tuning") {
   if (!isObject(tuning)) { throw new Error(`${context} must be an object`); }
-  const allowed = algo ? algoFields.get(algo) : allAlgoFields;
+  const { tuning: allowed, fixedIntensity, workgroups } = algorithmRecord(algo);
   /** @type {GpuTuning} */
   const result = {};
   for (const [ field, value ] of Object.entries(tuning)) {
-    if (!isTuningField(field) || !allowed?.has(field)) {
+    if (!isTuningField(field) || (algo && (!allowed || !Object.hasOwn(allowed, field)))) {
       throw new Error(`${context}.${field} is not supported for ${algo}`);
     }
     const choices = enumFields[field];
@@ -145,18 +101,18 @@ function validateTuning(algo, tuning, context = "tuning") {
       normalized = validateInteger(field, value, `${context}.${field}`);
     } else {
       normalized = typeof value === "string" ? value.toLowerCase() : "";
-      if (!choices.has(normalized)) {
-        throw new Error(`${context}.${field} must be one of ${[ ...choices ].join(", ")}`);
+      if (!Object.hasOwn(choices, normalized)) {
+        throw new Error(`${context}.${field} must be one of ${Object.keys(choices).join(", ")}`);
       }
     }
     Object.assign(result, { [field]: normalized });
   }
-  if (fixedIntensityAlgos.has(algo) && result.intensity !== undefined && result.intensity !== 1) {
+  if (fixedIntensity && result.intensity !== undefined && result.intensity !== 1) {
     throw new Error(`${context}.intensity must be 1 for ${algo}`);
   }
   /** @type {Array<[keyof GpuTuning, number[] | undefined]>} */
   const workgroupChoices = [
-    [ "workgroup", workgroupsByAlgo.get(algo) ],
+    [ "workgroup", workgroups ],
     [ "dag_workgroup", [ 32, 64, 128, 256, 512 ]],
     [ "prehash_workgroup", [ 32, 64, 128, 256 ]],
   ];
@@ -221,7 +177,7 @@ function parseDeviceEntry(entry, algo = "") {
     tuning = validateTuning(algo, { [primaryTuningField(algo)]: match[2] }, text);
   } else if (match[2]) {
     const intensity = validateInteger("intensity", match[2], `${text}.intensity`);
-    if (fixedIntensityAlgos.has(algo) && intensity !== 1) {
+    if (algorithmRecord(algo).fixedIntensity && intensity !== 1) {
       throw new Error(`${text}.intensity must be 1 for ${algo}`);
     }
     tuning = { intensity };
@@ -240,7 +196,7 @@ function parseDeviceList(dev, algo = "") {
 }
 
 /** @param {string} algo @returns {keyof GpuTuning} */
-function primaryTuningField(algo) { return mainFieldByAlgo.get(algo) || "intensity"; }
+function primaryTuningField(algo) { return algorithmRecord(algo).main || "intensity"; }
 
 /** @param {string} dev @param {string} [algo] */
 function isNativeCpuOnly(dev, algo = "") {
@@ -290,35 +246,48 @@ function nativeJobIntensity(entry, algo = "") {
   return value;
 }
 
-// Apply one worker's device entry to its copy of the job. For PearlHash the worker's own matrix
-// shape is validated as a whole and the base target is rescaled to that shape.
-/** @param {MiningJob} job @param {DeviceEntry} entry @param {string} [algo] */
-function applyNativeJobTuning(job, entry, algo = "") {
-  const inheritedPearlM = algo === "pearlhash" ? job.intensity : undefined;
-  // Device tuning describes the V3 low-rank shape. A V4 (FP8) job keeps the shape the controller chose.
-  const tuning = algo === "pearlhash" && job.pearlhash_cert_version === 4 ? {} : entry.tuning;
-  const pearlM = tuning.m ?? inheritedPearlM;
-  job.dev = nativeJobDevice(entry);
-  job.intensity = algo === "pearlhash" && pearlM !== undefined ? pearlM : nativeJobIntensity(entry, algo);
-  if (algo !== "pearlhash") { return job; }
-  // Pearl workers are independent processes, so each may use its own matrix shape. When only m is specified, retain the
-  // established square-matrix behavior by using it as n as well.
-  if (tuning.m !== undefined && tuning.n === undefined) { job.pearlhash_n = tuning.m; }
-  if (tuning.n !== undefined) { job.pearlhash_n = tuning.n; }
-  if (tuning.k !== undefined) { job.pearlhash_k = tuning.k; }
-  if (tuning.rank !== undefined) { job.pearlhash_rank = tuning.rank; }
-  // Any tuned dimension has been copied into the job above, so these cover it too.
-  if (!job.pearlhash_base_target && job.pearlhash_n === undefined &&
-      job.pearlhash_k === undefined && job.pearlhash_rank === undefined) { return job; }
-  if (job.pearlhash_n === undefined || job.pearlhash_k === undefined || job.pearlhash_rank === undefined) {
+// Both the incoming envelope and the retuned worker must validate a shape in full once
+// any dimension beyond the generic intensity is present. Some jobs also require it explicitly.
+/** @param {{intensity?: unknown, pearlhash_n?: unknown, pearlhash_k?: unknown,
+ * pearlhash_rank?: unknown, pearlhash_cert_version?: unknown}} job
+ * @param {boolean} required @param {string} context */
+function pearlJobShape(job, required, context) {
+  const { intensity: m, pearlhash_n: n, pearlhash_k: k, pearlhash_rank: rank } = job;
+  if (!required && n === undefined && k === undefined && rank === undefined) { return null; }
+  if (m === undefined || n === undefined || k === undefined || rank === undefined) {
     throw new Error("PearlHash job shape is incomplete");
   }
-  const shape = validatePearlHashShape(
-    job.intensity, job.pearlhash_n, job.pearlhash_k, job.pearlhash_rank, "PearlHash job", job.pearlhash_cert_version);
+  return validatePearlHashShape(m, n, k, rank, context, job.pearlhash_cert_version);
+}
+
+/** @param {MiningJob} job @param {ReturnType<typeof validatePearlHashShape>} shape */
+function setPearlJobShape(job, shape) {
   job.intensity = shape.m;
   job.pearlhash_n = shape.n;
   job.pearlhash_k = shape.k;
   job.pearlhash_rank = shape.rank;
+}
+
+// Apply one worker's device entry to its copy of the job. For PearlHash the worker's own matrix
+// shape is validated as a whole and the base target is rescaled to that shape.
+/** @param {MiningJob} job @param {DeviceEntry} entry @param {string} [algo] */
+function applyNativeJobTuning(job, entry, algo = "") {
+  job.dev = nativeJobDevice(entry);
+  if (algo !== "pearlhash") {
+    job.intensity = nativeJobIntensity(entry, algo);
+    return job;
+  }
+  // V3 tuning overrides the controller defaults. An explicit M alone selects a square matrix.
+  // A V4 (FP8) job keeps the controller's shape.
+  const tuning = job.pearlhash_cert_version === 4 ? {} : entry.tuning;
+  job.intensity = tuning.m ?? job.intensity ?? nativeJobIntensity(entry, algo);
+  const n = tuning.n ?? tuning.m;
+  if (n !== undefined) { job.pearlhash_n = n; }
+  if (tuning.k !== undefined) { job.pearlhash_k = tuning.k; }
+  if (tuning.rank !== undefined) { job.pearlhash_rank = tuning.rank; }
+  const shape = pearlJobShape(job, Boolean(job.pearlhash_base_target), "PearlHash job");
+  if (!shape) { return job; }
+  setPearlJobShape(job, shape);
   if (job.pearlhash_base_target) {
     // Retuning a worker's matrix must preserve the job's certificate scaling.
     job.target = pearlhashTarget(job.pearlhash_base_target, shape.k, shape.rank, job.pearlhash_cert_version);
@@ -326,61 +295,20 @@ function applyNativeJobTuning(job, entry, algo = "") {
   return job;
 }
 
-const progpowEnv = {
-  workgroup: "MOM_KAWPOW_WORKGROUP",
-  dag_workgroup: "MOM_KAWPOW_DAG_WORKGROUP",
-  dag_chunk: "MOM_KAWPOW_DAG_CHUNK_NODES",
-};
-const fishhashEnv = { workgroup: "MOM_FISHHASH_WORKGROUP" };
-/** @type {Record<string, Partial<Record<keyof GpuTuning, string | string[]>>>} */
-const envByAlgo = {
-  "c29": { seed_workgroup: "MOM_C29_SEED_LOCAL_SIZE", seed_blocks: "MOM_C29_SEED_BLOCKS" },
-  ...Object.fromEntries([ ...PROGPOW_ALGOS ].map((algo) => [ algo, progpowEnv ])),
-  "etchash": { dag_workgroup: "MOM_ETCHASH_DAG_WORKGROUP", dag_chunk: "MOM_ETCHASH_DAG_CHUNK_NODES" },
-  "autolykos2": {
-    workgroup: "MOM_AUTOLYKOS2_WORKGROUP",
-    prehash_workgroup: "MOM_AUTOLYKOS2_PREHASH_WORKGROUP",
-    table_chunk: "MOM_AUTOLYKOS2_TABLE_CHUNK",
-  },
-  ...Object.fromEntries(fishhashAlgos.map((algo) => [ algo, fishhashEnv ])),
-  "hoohash": { intensity: "MOM_HOOHASH_INTENSITY", workgroup: "MOM_HOOHASH_WORKGROUP" },
-  "walahash": { intensity: "MOM_WALAHASH_INTENSITY" },
-  "xelishashv3": { intensity: "MOM_XELISHASHV3_INTENSITY" },
-  "nexapow": { intensity: "MOM_NEXAPOW_INTENSITY" },
-  "pearlhash": { cache_block: [ "MOM_PEARLHASH_AMD_DP4A_CACHE_BLOCK", "MOM_PEARLHASH_CU_BLK" ]},
-  "zelhash": { slots: "MOM_ZELHASH_SLOTS" },
-  // workgroup also sizes the compact layout (native clamps that to 512); an explicit
-  // compact_workgroup is written after it and therefore wins.
-  "beamhash3": {
-    workgroup: [ "MOM_BEAMHASH3_WORKGROUP", "MOM_BEAMHASH3_COMPACT_WG" ],
-    compact_workgroup: "MOM_BEAMHASH3_COMPACT_WG",
-    scatter_workgroup: "MOM_BEAMHASH3_SCATTER_WG",
-  },
-};
-
 // Translate validated tuning into the MOM_* environment variables the algorithm's kernels read.
 /** @param {string} algo @param {unknown} tuning @returns {NodeJS.ProcessEnv} */
 function tuningEnvironment(algo, tuning) {
   const normalized = validateTuning(algo, tuning, `${algo} tuning`);
   /** @type {NodeJS.ProcessEnv} */
   const env = {};
-  for (const [ field, envNames ] of Object.entries(envByAlgo[algo] || {})) {
-    if (!isTuningField(field)) { throw new Error(`Invalid ${algo} tuning environment field: ${field}`); }
-    if (normalized[field] === undefined) { continue; }
+  for (const [ field, envNames ] of Object.entries(algorithmRecord(algo).tuning || {})) {
+    if (!isTuningField(field)) { continue; }
+    const value = normalized[field];
+    if (value === undefined || value === "auto") { continue; }
+    const setting = enumFields[field]?.[String(value)] ?? String(value);
     for (const envName of Array.isArray(envNames) ? envNames : [ envNames ]) {
-      env[envName] = String(normalized[field]);
+      if (envName) { env[envName] = setting; }
     }
-  }
-  if (normalized.search_mode && normalized.search_mode !== "auto") {
-    const cooperative = normalized.search_mode === "cooperative" ? "1" : "0";
-    if (algo === "autolykos2") { env["MOM_AUTOLYKOS2_SUBGROUP_COOP"] = cooperative; }
-    if (fishhashAlgos.includes(algo)) { env["MOM_FISHHASH_COOP"] = cooperative; }
-  }
-  if (algo === "beamhash3" && normalized.layout !== undefined && normalized.layout !== "auto") {
-    env["MOM_BEAMHASH3_COMPACT"] = normalized.layout === "compact" ? "1" : "0";
-  }
-  if (algo === "pearlhash" && normalized.tile !== undefined && normalized.tile !== "auto") {
-    env["MOM_PEARLHASH_AMD_DP4A_TILE"] = normalized.tile;
   }
   return env;
 }
@@ -414,19 +342,17 @@ function autotuneCandidates(algo, entry) {
     }
   };
   const intensity = Number(base.intensity || 0);
-  if (intensity && !fixedIntensityAlgos.has(algo)) {
-    if (algo === "cn/gpu") {
-      add("intensity", [ alignedScale(intensity, 1, 2, 8), alignedScale(intensity, 3, 4, 8) ]);
-    } else {
-      add("intensity", [ alignedScale(intensity, 1, 2), alignedScale(intensity, 3, 4), alignedScale(intensity, 5, 4) ]);
-    }
+  const { fixedIntensity, workgroups, tuneSearchMode } = algorithmRecord(algo);
+  if (intensity && !fixedIntensity) {
+    const cn = algo === "cn/gpu";
+    const quarters = cn ? [ 2, 3 ] : [ 2, 3, 5 ];
+    add("intensity", quarters.map((q) => alignedScale(intensity, q, 4, cn ? 8 : 256)));
   }
-  const workgroups = workgroupsByAlgo.get(algo);
   if (workgroups) { add("workgroup", workgroups.filter((size) => size <= 256)); }
   if (algo === "c29") {
     add("seed_workgroup", [ 64, 128, 256 ]);
     add("seed_blocks", [ 8, 16, 32 ]);
-  } else if (fishhashAlgos.includes(algo)) {
+  } else if (tuneSearchMode) {
     add("search_mode", [ "scalar", "cooperative" ]);
   } else if (algo === "pearlhash" && base.m) {
     // Smaller user shapes would scale below PearlHash's m >= 128 minimum; skip those variants.
@@ -456,5 +382,7 @@ module.exports = {
   primaryTuningField,
   tuningEnvironment,
   validatePearlHashShape,
+  pearlJobShape,
+  setPearlJobShape,
   validateTuning,
 };

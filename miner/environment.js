@@ -22,7 +22,8 @@ const { errorMessage, isObject, isReservedKey, ownValue } = require("../helper/v
  *   normalizeAlgoName(algo: string | null | undefined): string | null | undefined,
  *   requestedJobBackend(algo: string): string,
  *   jobBackend(algo: string): string,
- *   resolvedDeviceList(algo: string, configured: string, heuristic: string, tuning?: GpuTuning): string,
+ *   resolvedDeviceList(algo: string, configured: string, heuristic: string | DeviceEntry[], tuning?: GpuTuning,
+ *     saved?: string, boundedDevices?: Set<string>): string,
  *   configuredTuning(algo: string): GpuTuning,
  * }} dependencies
  */
@@ -34,6 +35,9 @@ module.exports = ({
   // Device selection and donation respect discovery's per-device/VRAM eligibility.
   /** @type {Map<string, ReturnType<typeof gpuTuning.parseDeviceList>>} */
   const discoveredDevices = new Map();
+
+  // Keep the original inline settings separate from the completed profiles used for rate comparisons.
+  const savedPearlDev = ownValue(opt.algo_params, "pearlhash")?.dev;
 
   /** @returns {CpuInfo} */
   function fallbackCpuInfo() { return { cpu_sockets: 1, cpu_threads: os.cpus().length || 1, cpu_l3cache: 0 }; }
@@ -102,51 +106,49 @@ module.exports = ({
 
   function useMsrTuning() { return process.platform !== "win32" && process.env["MOM_SKIP_MSR"] !== "1"; }
 
-  // Validate the core's algo_params map: algorithm (or @backend:<algo>) keys to non-empty strings.
-  /** @param {Record<string, string>} params @returns {Array<[string, string]>} */
-  function validatedAlgoParamEntries(params) {
+  // Split discovery's device lists and @backend:<algo> hints before either consumer uses them.
+  // Validate every entry first, including hints without a device list.
+  /** @param {Record<string, string>} params @returns {{devices: Map<string, string>, backends: Map<string, string>}} */
+  function discoveryEntries(params) {
     if (!isObject(params)) { throw new Error("Algorithm parameters must be an object"); }
-    const entries = Object.entries(params);
-    for (const [ key, value ] of entries) {
-      const algo = key.startsWith("@backend:") ? key.slice("@backend:".length) : key;
-      if (!/^[a-z0-9][a-z0-9_./-]*$/i.test(algo) || isReservedKey(algo) ||
-          (key.startsWith("@") && !key.startsWith("@backend:"))) {
+    const devices = new Map(), backends = new Map();
+    const prefix = "@backend:";
+    for (const [ key, value ] of Object.entries(params)) {
+      const hint = key.startsWith(prefix), algo = hint ? key.slice(prefix.length) : key;
+      if (!/^[a-z0-9][a-z0-9_./-]*$/i.test(algo) || isReservedKey(algo)) {
         throw new Error(`Invalid algorithm parameter key: ${key}`);
       }
       if (typeof value !== "string" || value === "") { throw new Error(`Invalid algorithm parameters for ${key}`); }
+      (hint ? backends : devices).set(algo, value);
     }
-    return entries;
+    return { devices, backends };
   }
 
   // Merge the core's device discovery into opt.algo_params: apply backend hints to auto entries, add
   // newly discovered algorithms, and complete configured device lists with discovered tuning.
   /** @param {Record<string, string>} params */
   function addAlgoParams(params) {
-    const entries = validatedAlgoParamEntries(params);
+    const { devices, backends } = discoveryEntries(params);
     discoveredDevices.clear();
-    for (const [ key, value ] of entries) {
-      if (!key.startsWith("@backend:")) { continue; }
-      const algo = key.slice("@backend:".length);
+    for (const [ algo, value ] of backends) {
       const configured = ownValue(opt.algo_params, algo);
       if (configured && (!configured.backend || configured.backend === "auto")) {
         configured.backend = compilerPolicy.validateBackend(value);
       }
     }
-    for (const [ algo, rawDev ] of entries) {
-      if (algo.startsWith("@")) { continue; }
+    for (const [ algo, rawDev ] of devices) {
       const discovered = gpuTuning.parseDeviceList(rawDev, algo);
       discoveredDevices.set(algo, discovered);
       const configured = ownValue(opt.algo_params, algo);
-      const backendHint = ownValue(params, `@backend:${algo}`) ?? "auto";
       if (!configured) {
         opt.algo_params[algo] = {
           dev: gpuTuning.formatDeviceList(discovered),
           perf: null,
-          backend: compilerPolicy.validateBackend(backendHint),
+          backend: compilerPolicy.validateBackend(backends.get(algo) ?? "auto"),
           tuning: {},
         };
       } else {
-        configured.dev = resolvedDeviceList(algo, configured.dev, rawDev, configured.tuning);
+        configured.dev = resolvedDeviceList(algo, configured.dev, discovered, configured.tuning);
       }
     }
   }
@@ -163,21 +165,18 @@ module.exports = ({
   // algorithms directive.
   /** @param {Record<string, string>} params @returns {Record<string, string>} */
   function publicAlgoParams(params) {
-    const entries = validatedAlgoParamEntries(params);
+    const { devices, backends } = discoveryEntries(params);
     /** @type {Record<string, string>} */
     const result = {};
-    for (const [ algo, rawDev ] of entries) {
-      if (algo.startsWith("@")) { continue; }
-      const configured = ownValue(opt.algo_params, algo);
-      const dev = resolvedDeviceList(
-        algo, configured && configured.dev ? configured.dev : rawDev,
-        rawDev, configuredTuning(algo));
+    for (const [ algo, rawDev ] of devices) {
+      const configured = ownValue(opt.algo_params, algo)?.dev || rawDev;
+      const dev = resolvedDeviceList(algo, configured, rawDev, configuredTuning(algo));
       if (!/\bgpu\d+/i.test(dev)) {
         result[algo] = dev;
         continue;
       }
       const requested = requestedJobBackend(algo);
-      const hinted = ownValue(params, `@backend:${algo}`);
+      const hinted = backends.get(algo);
       const resolved = requested === "auto" ? compilerPolicy.validateBackend(hinted || jobBackend(algo)) : requested;
       const label = requested === "auto" && resolved !== "auto" ? `auto[${resolved}]` : resolved;
       result[algo] = `${dev}:${label}`;
@@ -200,7 +199,9 @@ module.exports = ({
     if (algo && requestedDev !== undefined) {
       algoParam = {
         ...algoParam,
-        dev: resolvedDeviceList(algo, requestedDev, detected ? detected.dev : requestedDev, algoParam.tuning),
+        dev: algo === "pearlhash"
+          ? resolvedDeviceList(algo, requestedDev, discoveredDevices.get(algo) ?? [], algoParam.tuning, savedPearlDev)
+          : resolvedDeviceList(algo, requestedDev, detected ? detected.dev : requestedDev, algoParam.tuning),
       };
     }
     if (algo) { opt.job.algo = algo; }
@@ -220,60 +221,26 @@ module.exports = ({
       selectedProcesses.set(entry.device, (selectedProcesses.get(entry.device) || 0) + entry.processes);
     }
 
-    // Map each requested device part onto this algorithm's discovered entries, keeping saved tuning
-    // and either discovery's process count or the explicit budget.
-    /** @param {string} candidateAlgo @param {GpuTuning} tuning @param {DeviceEntry[]} configured
-     * @param {DeviceEntry[]} discovery */
-    function selectAutoEntries(candidateAlgo, tuning, configured, discovery) {
-      /** @type {DeviceEntry[]} */
-      const result = [];
-      for (const [ index, part ] of requestedParts.entries()) {
-        const device = selectedEntries[index]?.device;
-        if (!discovery.some((entry) => entry.device === device)) { continue; }
-        let requested;
-        try {
-          // Keep *B in its original form until the algorithm determines its primary tuning field.
-          requested = gpuTuning.parseDeviceEntry(part, candidateAlgo);
-        } catch (error) {
-          throw new Error(`Selected device tuning is not supported for ${candidateAlgo}: ` +
-            errorMessage(error), { cause: error });
-        }
-        // Retain saved tuning where available, falling back to discovery for a newly selected device.
-        const saved = configured.filter((entry) => entry.device === device);
-        const matches = saved.length ? saved : discovery.filter((entry) => entry.device === device);
-        const bounded = boundedDevices.has(device);
-        if (requested.device.startsWith("cpu")) {
-          for (const match of matches) {
-            result.push({
-              ...requested,
-              tuning: { ...match.tuning, ...requested.tuning },
-              processes: bounded ? requested.processes : match.processes,
-            });
-          }
-          continue;
-        }
-        // Bare selectors retain each optimized worker geometry. An explicit budget repeats the
-        // first profile instead of inventing an aggregate shape for algorithm-specific fields.
-        const selectedMatches = bounded ? matches.slice(0, 1) : matches;
-        for (const match of selectedMatches) {
-          const resolved = resolvedDeviceList(candidateAlgo, part,
-            gpuTuning.formatDeviceEntry(match), tuning);
-          for (const entry of gpuTuning.parseDeviceList(resolved, candidateAlgo)) {
-            result.push({ ...entry, processes: bounded ? entry.processes : match.processes });
-          }
-        }
-      }
-      return result;
-    }
-
     /** @type {Record<string, AlgoParam>} */
     const compatible = {};
     for (const [ candidateAlgo, candidate ] of Object.entries(opt.algo_params)) {
       const discovery = discoveredDevices.get(candidateAlgo);
       if (!discovery) { continue; }
       const discovered = new Set(discovery.map((entry) => entry.device));
-      const configured = gpuTuning.parseDeviceList(candidate.dev, candidateAlgo);
-      const resolved = algo ? configured : selectAutoEntries(candidateAlgo, candidate.tuning, configured, discovery);
+      let selectedDev = candidateAlgo === algo ? algoParam.dev : candidate.dev;
+      if (!algo) {
+        // Filter before parsing *B, whose meaning depends on the selected algorithm.
+        const parts = requestedParts.filter((_, i) => discovered.has(selectedEntries[i]?.device ?? ""));
+        if (!parts.length) { continue; }
+        try {
+          selectedDev = resolvedDeviceList(candidateAlgo, parts.join(","), discovery, candidate.tuning,
+            candidateAlgo === "pearlhash" ? savedPearlDev : candidate.dev, boundedDevices);
+        } catch (error) {
+          throw new Error(`Selected device tuning is not supported for ${candidateAlgo}: ` +
+            errorMessage(error), { cause: error });
+        }
+      }
+      const resolved = gpuTuning.parseDeviceList(selectedDev, candidateAlgo);
       const remainingProcesses = new Map(selectedProcesses);
       const entries = [];
       for (const entry of resolved) {
@@ -293,8 +260,8 @@ module.exports = ({
         const dev = gpuTuning.formatDeviceList(entries);
         // A measured rate belongs to its effective device geometry, not a narrowed selection.
         // Disabled (zero) entries must remain disabled rather than becoming missing benchmarks.
-        const previous = configured.map(gpuTuning.formatDeviceEntry).sort().join(",");
-        const selected = entries.map(gpuTuning.formatDeviceEntry).sort().join(",");
+        const previous = candidate.dev.split(",").sort().join(",");
+        const selected = dev.split(",").sort().join(",");
         compatible[candidateAlgo] = {
           ...candidate,
           dev,

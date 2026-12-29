@@ -9,8 +9,7 @@ const { errorMessage } = require("../helper/validate");
  *   o: {
  *     is_config_file(file: string): boolean,
  *     load_config(opt: MinerOptions, file: string): unknown,
- *     opt_help: UnknownRecord,
- *     parse_opt(opt: object, help: UnknownRecord, arg: string, value: string, base: string): boolean,
+ *     parse_opt(opt: MinerOptions, arg: string, value: string): boolean,
  *     pool_create(url: string, port: number, tls: boolean, login: string, pass: string): PoolConfig,
  *     print_help(message?: string): never,
  *   },
@@ -75,7 +74,7 @@ module.exports = ({ o, opt, normalizeAlgoName }) => {
         try { primary.tls_fingerprint = normalizeFingerprint(value); } catch (error) {
           return o.print_help(errorMessage(error));
         }
-      } else if (!o.parse_opt(opt, o.opt_help, arg, value, "")) {
+      } else if (!o.parse_opt(opt, arg, value)) {
         return o.print_help("Unparsed option: " + arg);
       }
     }

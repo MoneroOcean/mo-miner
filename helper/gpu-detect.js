@@ -9,7 +9,7 @@ const path = require("node:path");
 /** @typedef {{vendor: number, device: number, bus: number}} DisplayAdapter */
 
 // PCI display adapters: Linux sysfs, or the Windows standalone executable's SetupAPI query. Other
-// Windows launches (source packages) are selected by their mom.cmd launcher instead.
+// Windows launches (Engineering Mode) get an empty list.
 /** @param {string} [root] @returns {DisplayAdapter[]} */
 function displayAdapters(root = "/sys/bus/pci/devices") {
   if (process.platform === "win32") {

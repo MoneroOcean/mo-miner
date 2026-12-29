@@ -13,28 +13,28 @@ const { errorMessage, isObject, isReservedKey, isSafeIntegerAtLeast } = require(
 
 const VERSION = require("./package.json").version;
 const momMultiAlgoProxyHost = "mom.moneroocean.stream";
+const gulfPoolHost = "gulf.moneroocean.stream";
 
-/** @param {unknown} url @returns {boolean} */
-function isMomMultiAlgoProxyUrl(url) {
-  return typeof url === "string" && url.toLowerCase().replace(/\.$/, "") === momMultiAlgoProxyHost;
+/** @param {unknown} url */
+function normalizedPoolHost(url) {
+  return typeof url === "string" ? url.toLowerCase().replace(/\.$/, "") : "";
 }
 
-/**
- * The option schema is intentionally dynamic: public keys describe nested options, while the
- * underscored keys carry template metadata consumed by the parser.
- * @typedef {UnknownRecord & {
- *   _help?: string,
- *   _template?: UnknownRecord,
- *   _array?: UnknownRecord[],
- *   _map?: UnknownRecord,
- * }} OptionSchema
- */
+/** A field is [ default, help ]; an undefined default marks a field that must be given.
+ * @typedef {[unknown, string]} Field */
+/** One command-line option. `fields`: a JSON object, or one --<name>.<field> at a time. `add` and `new`: the entry
+ * template of the <name>s array (--add.<name>) or map (--new.<name>.<key>), checked by `validate`. Otherwise one value:
+ * an integer from 0 to `max`, or a string.
+ * @typedef {{help: string, fields?: Record<string, Field>, add?: Record<string, Field>, new?: Record<string, Field>,
+ *   validate?: (arg: string, parsed: UnknownRecord, value: UnknownRecord, mapKey: string) => UnknownRecord,
+ *   default?: unknown, max?: number}} Option */
 
 module.exports.agent_str = "mom v" + VERSION;
 const releaseCommandNames = new Set([ "mom", "mom.exe" ]);
 
 // Pool fields with their defaults and help. Public keys are pool options (undefined marks a
 // required one); "_" keys are per-connection runtime state that set_internal_opts resets.
+/** @type {Record<string, Field>} */
 const poolTemplate = {
   url:                [ undefined, "pool DNS or IP address" ],
   port:               [ undefined, "pool port" ],
@@ -45,7 +45,7 @@ const poolTemplate = {
   is_nicehash:        [ false, "nicehash nonce mining mode support; nicehash hosts default to true" ],
   is_keepalive:       [ true, "sends keepalive messages to the pool to avoid disconnect" ],
   use_subscribe:      [ true, "use the algorithm's normal pool handshake; false forces XMR login with pushed jobs" +
-    " (the MoM proxy host defaults to false)" ],
+    ` (defaults to false for ${gulfPoolHost})` ],
   worker:             [ "", "PearlHash/XELIS worker name (mining.authorize); overrides a login's .worker suffix" ],
   pearlhash_target_format: [ "base", "PearlHash subscribe target: base (scaled) or jackpot (final)" ],
   login:              [ undefined, "pool login data" ],
@@ -63,16 +63,33 @@ const poolTemplate = {
   _bad_shares:        [ 0, "number of invalid shares" ],
 };
 
-// Defaults that follow from the pool host; a field set explicitly in a pool option wins. JSON login permits the
-// multi-algo MoM proxy (subscribe needs a preset algorithm), and NiceHash assigns the nonce's high byte, so its hosts
-// need nicehash mode. Both the positional pool and --add.pool (including config-file pools) use these.
+// Gulf and the MoM donation proxy use JSON login for pushed jobs. NiceHash assigns the nonce's high byte.
+// Positional, --add.pool and config-file pools share these defaults. Explicit pool fields take precedence.
 /** @param {unknown} url */
 function hostPoolDefaults(url) {
+  const host = normalizedPoolHost(url);
   return {
-    is_nicehash: typeof url === "string" && url.toLowerCase().includes("nicehash"),
-    use_subscribe: !isMomMultiAlgoProxyUrl(url),
+    is_nicehash: host.includes("nicehash"),
+    use_subscribe: host !== momMultiAlgoProxyHost && host !== gulfPoolHost,
   };
 }
+
+/** @param {MinerOptions} opt @param {number} id */
+function isDonationProxy(opt, id) { return normalizedPoolHost(opt.pools[id]?.url) === momMultiAlgoProxyHost; }
+
+// Setting donate to null leaves the proxy in saved pools. Only an explicit primary may reconnect to it on failover.
+/** @param {MinerOptions} opt @param {number} id */
+module.exports.canFailOverTo = function(opt, id) {
+  return id !== opt.pool_ids.donate && (id === opt.pool_ids.primary || !isDonationProxy(opt, id));
+};
+
+/** @param {MinerOptions} opt */
+module.exports.primary_pool_warning = function(opt) {
+  const id = opt.pool_ids.primary;
+  if (id === null || !isDonationProxy(opt, id)) { return null; }
+  return `WARNING: ${momMultiAlgoProxyHost} is the donation proxy and credits the donation wallet. ` +
+    `For personal payouts, use ${gulfPoolHost} as your primary pool (pool_ids.primary in config.json).`;
+};
 
 // A pool with every field at its template default, fresh runtime state, and the host defaults.
 /**
@@ -84,14 +101,8 @@ function hostPoolDefaults(url) {
  * @returns {PoolConfig}
  */
 module.exports.pool_create = function(url, port, is_tls, login, pass) {
-  /** @type {UnknownRecord} */
-  const pool = {};
-  for (const [ key, definition ] of Object.entries(poolTemplate)) {
-    pool[key.replace(/^_/, "")] = cloneDefault(definition[0]);
-  }
-  Object.assign(pool, { url, port, is_tls, login, pass }, hostPoolDefaults(url));
-  if (!isDefaultPool(pool)) { throw new Error("Default pool is malformed"); }
-  return pool;
+  const pool = { ...fieldDefaults(poolTemplate), url, port, is_tls, login, pass, ...hostPoolDefaults(url) };
+  return /** @type {PoolConfig} */ (/** @type {unknown} */ (pool));
 };
 
 // The MO donation endpoint: the multi-algo MoM proxy, which the host defaults put on the XMR `login` dialect. mom.js
@@ -105,60 +116,60 @@ const dev_help = 'device config "[<dev>[*MAIN|*[name=value;...]][^P],]+", dev = 
                  "{cpu, gpu<N>, cpu<N>}, N = device number, MAIN = algorithm primary tuning value, " +
                  "P = number of parallel processes";
 
+/** @type {Record<string, Field>} */
+const jobFields = {
+  algo:         [ null,  'algo name of the job (only used with "mine" directive)' ],
+  dev:          [ "cpu", dev_help + "; in mine auto mode, restrict switching to these devices" ],
+  blob_hex: [ "0305A0DBD6BF05CF16E503F3A66F78007CBF34144332ECBFC22ED95C8700383B309ACE1923A0964B"
+            + "00000008BA939A62724C0D7581FCE5761E9D8A0E6A1C3F924FDD8493D1115649C05EB601",
+  "hexadecimal string of input blob" ],
+  seed_hex: [ "3132333435363738393031323334353637383930313233343536373839303132",
+    "hexadecimal string of seed hash blob (used for rx algos)" ],
+  height:   [ 0, "Block height used by some algos" ],
+  backend:  [ "auto", "GPU implementation (see GPU-CONFIG.md backend table)" ],
+  pearlhash_cert_version: [ undefined, "PearlHash certificate version (3 or 4)" ],
+};
+/** @type {Record<string, Field>} */
+const poolTimeFields = {
+  stats:             [ 10*60,  "time to show pool mining stats" ],
+  connect_throttle:  [ 60,     "time between pool connection attempts" ],
+  primary_reconnect: [ 90,     "time to try to use primary pool if currently on backup pool" ],
+  first_job_wait:    [ 15,     "consider pool bad if no first job after connection" ],
+  close_wait:        [ 10,     "keep pool socket to submit delayed jobs" ],
+  donate_interval:   [ 100*60, "time before donation pool is activated" ],
+  donate_length:     [ 1*60,   "donation pool work time" ],
+  keepalive:         [ 5*60,   "interval to send keepalive messages" ],
+};
+
+// Every command-line option, in help order. The config file's pool_ids has no command-line form.
+/** @type {Record<string, Option>} */
 module.exports.opt_help = {
-  job: {
-    _help:        "JSON string of the default job params (mostly used in test/bench mode)",
-    algo:         [ null,  'algo name of the job (only used with "mine" directive)' ],
-    dev:          [ "cpu", dev_help + "; in mine auto mode, restrict switching to these devices" ],
-    blob_hex: [ "0305A0DBD6BF05CF16E503F3A66F78007CBF34144332ECBFC22ED95C8700383B309ACE1923A0964B"
-              + "00000008BA939A62724C0D7581FCE5761E9D8A0E6A1C3F924FDD8493D1115649C05EB601",
-    "hexadecimal string of input blob" ],
-    seed_hex: [ "3132333435363738393031323334353637383930313233343536373839303132",
-      "hexadecimal string of seed hash blob (used for rx algos)" ],
-    height:   [ 0, "Block height used by some algos" ],
-    backend:  [ "auto", "GPU implementation (see GPU-CONFIG.md backend table)" ],
-    pearlhash_cert_version: [ undefined, "PearlHash certificate version (3 or 4)" ],
-  },
-  pool_time: {
-    _help:             "JSON string of pool related timings (in seconds)",
-    stats:             [ 10*60,  "time to show pool mining stats" ],
-    connect_throttle:  [ 60,     "time between pool connection attempts" ],
-    primary_reconnect: [ 90,     "time to try to use primary pool if currently on backup pool" ],
-    first_job_wait:    [ 15,     "consider pool bad if no first job after connection" ],
-    close_wait:        [ 10,     "keep pool socket to submit delayed jobs" ],
-    donate_interval:   [ 100*60, "time before donation pool is activated" ],
-    donate_length:     [ 1*60,   "donation pool work time" ],
-    keepalive:         [ 5*60,   "interval to send keepalive messages" ],
-  },
-  pool: {
-    _help: "add backup pool, defined by the following keys:",
-    _template: poolTemplate,
-    _array: [ module.exports.donation_pool_create() ]
-  },
+  job: { help: "JSON string of the default job params (mostly used in test/bench mode)", fields: jobFields },
+  pool_time: { help: "JSON string of pool related timings (in seconds)", fields: poolTimeFields },
+  pool: { help: "add backup pool, defined by the following keys:", add: poolTemplate, validate: validatePoolOption },
   default_msr: {
-    _help: "stores default MSR register values to restore them without reboot, " +
-           "keys should be hex strings with 0x prefix",
-    _template: {
+    help: "stores default MSR register values to restore them without reboot, " +
+          "keys should be hex strings with 0x prefix",
+    new: {
       value:  [ undefined, "MSR register value in hex string with 0x prefix format" ],
       mask:   [ "0xFFFFFFFFFFFFFFFF", "MSR register mask in hex string with 0x prefix format" ],
     },
-    _map: {}
+    validate: validateDefaultMsrOption,
   },
-  pool_ids: { primary: null, donate:  0 },
   algo_param: {
-    _help: "new algo params, defined by the following keys:",
-    _template: {
+    help: "new algo params, defined by the following keys:",
+    new: {
       dev:      [ "cpu", dev_help ],
       perf:     [ null, "local algo hashrate (pool protocol normalization is automatic)" ],
       backend:  [ "auto", "GPU implementation (see GPU-CONFIG.md backend table)" ],
       tuning:   [{}, "partial algorithm-specific GPU tuning object; omitted fields use auto heuristics" ],
     },
-    _map: {}
+    validate: validateAlgoParamOption,
   },
-  log_level: [ 0, "log level: 0=minimal, 1=verbose, 2=network debug, 3=compute core debug" ],
-  bench_algo_params: [ 1, "benchmark algo params before mining: 0=skip, 1=active MoneroOcean coin algos plus rx/2 and pearlhash, 2=all supported algos" ],
-  gpu_tune: [ 0, "one-shot empirical tuning before missing GPU benchmarks: 0=off, 1=bounded search (slow)" ],
-  save_config: [ "", "file name to save config in JSON format (only for mine directive)" ]
+  log_level: { help: "log level: 0=minimal, 1=verbose, 2=network debug, 3=compute core debug", default: 0, max: 3 },
+  bench_algo_params: { help: "benchmark algo params before mining: 0=skip, 1=active MoneroOcean coin algos plus rx/2 and pearlhash, 2=all supported algos", default: 1, max: 2 },
+  gpu_tune: { help: "one-shot empirical tuning before missing GPU benchmarks: 0=off, 1=bounded search (slow)", default: 0, max: 1 },
+  save_config: { help: "file name to save config in JSON format (only for mine directive)", default: "" },
 };
 
 // Plain object from this process or a VM realm (excludes arrays, class instances, and null).
@@ -169,63 +180,32 @@ function isPlainObject(value) {
   return prototype === null || Object.getPrototypeOf(prototype) === null;
 }
 
-/** @param {UnknownRecord} value @returns {value is OptionSchema} */
-function isOptionSchema(value) {
-  return (value["_help"] === undefined || typeof value["_help"] === "string") &&
-    (value["_template"] === undefined || isPlainObject(value["_template"])) &&
-    (value["_array"] === undefined || isPlainObjectArray(value["_array"])) &&
-    (value["_map"] === undefined || isPlainObject(value["_map"]));
-}
-
-/** @param {unknown} value @param {string} key @returns {OptionSchema | null} */
-function nestedOptionSchema(value, key) {
-  if (!isPlainObject(value)) { return null; }
-  if (!isOptionSchema(value)) { throw new Error(`Invalid option schema: ${key}`); }
-  return value;
-}
-
-/** @param {unknown} value @returns {value is UnknownRecord[]} */
-function isPlainObjectArray(value) { return Array.isArray(value) && value.every(isPlainObject); }
 const jobStringFields = new Set([ "blob_hex", "seed_hex", "target", "nicehash_mask" ]);
 const jobIntegerFields = new Set([ "height", "noncebytes", "nonceoffset", "proofsize" ]);
 const jobJsonFields = new Set([
   "algo", "dev", "backend", "nonce", "pearlhash_cert_version", ...jobStringFields, ...jobIntegerFields,
 ]);
 const poolBooleanFields = [ "is_tls", "tls_verify", "is_nicehash", "is_keepalive", "use_subscribe" ];
-const poolRuntimeFields = new Set(
-  Object.keys(module.exports.opt_help.pool._template).filter((key) => key.startsWith("_")).map((key) => key.slice(1))
-);
+const poolRuntimeFields = new Set(Object.keys(poolTemplate).filter((key) => key.startsWith("_")).map((key) => key.slice(1)));
 const poolProtocols = new Set([ "login", ...POOL_PROTOCOL_BY_ALGO.values() ]);
-const boundedIntegerOptions = new Map([[ "log_level", 3 ], [ "bench_algo_params", 2 ], [ "gpu_tune", 1 ]]);
 const maxTimerSeconds = 0x7fffffff / 1000;
-const poolTimeKeys = publicKeys(module.exports.opt_help.pool_time);
-const timerOptions = new Set(poolTimeKeys.map((key) => "pool_time." + key));
-// Zero disables the connection throttle and closes a replaced pool socket at once.
-const positiveTimerOptions = new Set(poolTimeKeys.filter((key) => key !== "connect_throttle" && key !== "close_wait")
-  .map((key) => "pool_time." + key));
-// Each template's validator receives the raw JSON, its merge with template defaults, and any map key.
-/** @type {Record<string, (arg: string, parsed: UnknownRecord, value: UnknownRecord, mapKey: string) => UnknownRecord>} */
-const templateValidators = {
-  pool: validatePoolOption,
-  default_msr: validateDefaultMsrOption,
-  algo_param: validateAlgoParamOption,
-};
 
 /** @param {unknown} val @returns {unknown} */
 function cloneDefault(val) {
   if (Array.isArray(val)) { return val.map(cloneDefault); }
   if (!isPlainObject(val)) { return val; }
-  /** @type {UnknownRecord} */
-  const cloned = {};
-  for (const [ key, value ] of Object.entries(val)) { cloned[key] = cloneDefault(value); }
-  return cloned;
+  return Object.fromEntries(Object.entries(val).map(([ key, value ]) => [ key, cloneDefault(value) ]));
 }
 
 /** @param {string} key */
 function isPublicKey(key) { return !key.startsWith("_"); }
 
-/** @param {object} object */
-function publicKeys(object) { return Object.keys(object).filter(isPublicKey); }
+/** Fresh defaults of a field table, with "_" taken off runtime fields.
+ * @param {Record<string, Field>} fields @param {(key: string) => boolean} [only] */
+function fieldDefaults(fields, only = () => true) {
+  return Object.fromEntries(Object.entries(fields).filter(([ key ]) => only(key))
+    .map(([ key, [ value ]]) => [ key.replace(/^_/, ""), cloneDefault(value) ]));
+}
 
 /** @param {unknown} value */
 function numberValue(value) {
@@ -261,22 +241,11 @@ function validatePool(pool) {
 }
 
 /** @param {unknown} defaultValue */
-function formatDefaultValue(defaultValue) {
-  switch (typeof defaultValue) {
-    case "string":
-      return "\"" + defaultValue + "\"";
-    case "object":
-      return JSON.stringify(defaultValue);
-    default:
-      return defaultValue;
-  }
-}
-
-/** @param {unknown} defaultValue */
 function defaultSuffix(defaultValue) {
   // null marks a public option with no default value (internal options are "_"-prefixed).
-  return defaultValue !== undefined && defaultValue !== null ?
-    " (" + formatDefaultValue(defaultValue) + " by default)" : "";
+  if (defaultValue == null) { return ""; }
+  const text = typeof defaultValue === "string" ? `"${defaultValue}"` : JSON.stringify(defaultValue);
+  return " (" + text + " by default)";
 }
 
 // Parse an option's JSON value into a plain object.
@@ -293,58 +262,28 @@ function parseJsonObject(arg, val) {
   return parsed;
 }
 
-/** @param {string} arg @param {unknown} val */
-function parseNonNegativeNumber(arg, val) {
+// Timers allow fractional seconds. Other numeric options require a safe integer.
+/** @param {string} arg @param {unknown} val @param {string} [timer] */
+function parseNumberOption(arg, val, timer) {
   const num = numberValue(val);
   if (!Number.isFinite(num)) { return optionError(arg, "param must be a number: " + val); }
   if (num < 0) { return optionError(arg, "param must be non-negative: " + val); }
+  if (timer !== undefined) {
+    if (!num && timer !== "connect_throttle" && timer !== "close_wait") {
+      return optionError(arg, "param must be positive: " + val);
+    }
+    if (num > maxTimerSeconds) { return optionError(arg, "param exceeds the maximum timer delay: " + val); }
+  } else if (!Number.isSafeInteger(num)) { return optionError(arg, "param must be a safe integer: " + val); }
   return num;
 }
 
-/** @param {string} arg @param {unknown} val @param {string} keyPath */
-function parseOptionNumber(arg, val, keyPath) {
-  const num = parseNonNegativeNumber(arg, val);
-  if (positiveTimerOptions.has(keyPath) && num <= 0) { return optionError(arg, "param must be positive: " + val); }
-  if (timerOptions.has(keyPath) && num > maxTimerSeconds) {
-    return optionError(arg, "param exceeds the maximum timer delay: " + val);
-  }
-  return num;
-}
-
-/** @param {string} arg @param {unknown} val */
-function parseNonNegativeInteger(arg, val) {
-  const num = parseNonNegativeNumber(arg, val);
-  if (!Number.isSafeInteger(num)) { return optionError(arg, "param must be a safe integer: " + val); }
-  return num;
-}
-
-/** @param {string} arg @param {unknown} val */
-function parsePearlHashCertVersion(arg, val) {
-  const version = parseNonNegativeInteger(arg, val);
-  if (version !== 3 && version !== 4) {
-    return optionError(arg, "only supports PearlHash certificate version 3 or 4: " + val);
-  }
-  return version;
-}
-
-/** @param {string} arg @param {unknown} value @param {string} algo */
-function parseDeviceRequest(arg, value, algo) {
+// Translate shared validators' exceptions to the option parser's help/exit path.
+/** @template T @param {string} arg @param {() => T} parse @param {(message: string) => string} [describe] */
+function checkedOption(arg, parse, describe = (message) => message) {
   try {
-    gpuTuning.parseDeviceList(value, algo);
+    return parse();
   } catch (error) {
-    const message = errorMessage(error);
-    return optionError(arg, "has invalid dev value: " + value + " (" + message + ")");
-  }
-  return value;
-}
-
-/** @param {string} arg @param {unknown} value */
-function parseBackend(arg, value) {
-  try {
-    return compilerPolicy.validateBackend(value);
-  } catch (error) {
-    const message = errorMessage(error);
-    return optionError(arg, message);
+    return optionError(arg, describe(errorMessage(error)));
   }
 }
 
@@ -356,48 +295,45 @@ function parseBackend(arg, value) {
  * @param {string} arg @param {string} field @param {unknown} value @param {unknown} algo
  */
 function parseJobField(arg, field, value, algo) {
-  if (field === "algo") {
-    if (value !== null && typeof value !== "string") { return optionError(arg, "has invalid algo value"); }
-    return value;
-  }
-  if (jobStringFields.has(field)) {
+  if (field === "algo" && value === null) { return null; }
+  if (field === "algo" || jobStringFields.has(field)) {
     if (typeof value !== "string") { return optionError(arg, "has invalid " + field + " value"); }
     return value;
   }
   if (field === "dev") {
-    return parseDeviceRequest(arg, value, normalizeAlgoName(typeof algo === "string" ? algo : null) || "");
+    const name = normalizeAlgoName(typeof algo === "string" ? algo : null) || "";
+    checkedOption(arg, () => gpuTuning.parseDeviceList(value, name),
+      (message) => "has invalid dev value: " + value + " (" + message + ")");
+    return value;
   }
-  if (field === "backend") { return parseBackend(arg, value); }
-  if (field === "pearlhash_cert_version") { return parsePearlHashCertVersion(arg, value); }
-  return jobIntegerFields.has(field) ? parseNonNegativeInteger(arg, value) : value;
+  if (field === "backend") { return checkedOption(arg, () => compilerPolicy.validateBackend(value)); }
+  if (!jobIntegerFields.has(field) && field !== "pearlhash_cert_version") { return value; }
+  const number = parseNumberOption(arg, value);
+  if (field === "pearlhash_cert_version" && number !== 3 && number !== 4) {
+    return optionError(arg, "only supports PearlHash certificate version 3 or 4: " + value);
+  }
+  return number;
 }
-
-/** @param {unknown} help */
-function isNumberOption(help) { return Array.isArray(help) && typeof help[0] === "number"; }
 
 // Merge a template option's JSON over the template defaults; unknown fields and missing required
 // fields (default undefined) are usage errors.
 /**
  * @param {string} arg
  * @param {string} key
- * @param {UnknownRecord} template
+ * @param {Record<string, Field>} template
  * @param {UnknownRecord} values
  * @returns {UnknownRecord}
  */
 function templateDefaults(arg, key, template, values) {
   const unknown = Object.keys(values).find((field) => !isPublicKey(field) || !Object.hasOwn(template, field));
-  if (unknown) { return optionError(arg, `has unsupported field: ${unknown}`); }
-  /** @type {UnknownRecord} */
-  const result = {};
-  for (const key2 of publicKeys(template)) {
-    const definition = template[key2];
-    if (!Array.isArray(definition)) { return optionError(arg, `has invalid template field: ${key2}`); }
-    const defaultValue = definition[0];
-    // template keys without a default (undefined) are required, so they must be supplied
-    if (typeof defaultValue === "undefined" && !Object.hasOwn(values, key2)) {
-      return module.exports.print_help("Need to specify key value \"" + key2 + "\" in " + key + " JSON");
+  if (unknown !== undefined) { return optionError(arg, `has unsupported field: ${unknown}`); }
+  const result = fieldDefaults(template, isPublicKey);
+  for (const field of Object.keys(result)) {
+    if (Object.hasOwn(values, field)) {
+      result[field] = values[field];
+    } else if (result[field] === undefined) {
+      return module.exports.print_help(`Need to specify key value "${field}" in ${key} JSON`);
     }
-    result[key2] = Object.hasOwn(values, key2) ? values[key2] : defaultValue;
   }
   return result;
 }
@@ -428,29 +364,25 @@ function validateDefaultMsrOption(arg, parsed, value, register) {
 
 /** @param {string} arg @param {UnknownRecord} parsed @param {UnknownRecord} value @param {string} algo */
 function validateAlgoParamOption(arg, parsed, value, algo) {
-  try {
+  value["tuning"] = checkedOption(arg, () => {
     gpuTuning.parseDeviceList(value["dev"], algo);
-    value["tuning"] = gpuTuning.validateTuning(algo, value["tuning"], `${arg}.tuning`);
-  } catch (error) {
-    const message = errorMessage(error);
-    return optionError(arg, "has invalid GPU tuning: " + message);
-  }
+    return gpuTuning.validateTuning(algo, value["tuning"], `${arg}.tuning`);
+  }, (message) => "has invalid GPU tuning: " + message);
   if (value["perf"] !== null) {
     const perf = numberValue(value["perf"]);
     if (!Number.isFinite(perf) || perf < 0) { return optionError(arg, "has invalid perf value: " + parsed["perf"]); }
     value["perf"] = perf;
   }
-  value["backend"] = parseBackend(arg, value["backend"]);
+  value["backend"] = checkedOption(arg, () => compilerPolicy.validateBackend(value["backend"]));
   return value;
 }
 
 // Apply --add.<key> or --new.<key>.<name>. Normalize map keys before the reserved-key check
 // and validate the complete entry before mutating either collection.
-/** @param {UnknownRecord} opt @param {string} key @param {OptionSchema} schema @param {string} keyPath
+/** @param {UnknownRecord} opt @param {string} key @param {Option} option @param {Record<string, Field>} template
  * @param {string} arg @param {string} val @param {string} [name] */
-function parseTemplateOption(opt, key, schema, keyPath, arg, val, name) {
+function parseTemplateOption(opt, key, option, template, arg, val, name) {
   const parsed = parseJsonObject(arg, val);
-  if (!schema._template) { return optionError(arg, "template is missing"); }
   let mapKey = name ?? "";
   if (name !== undefined) {
     if (key === "algo_param") {
@@ -459,17 +391,10 @@ function parseTemplateOption(opt, key, schema, keyPath, arg, val, name) {
     }
     if (!mapKey || isReservedKey(mapKey)) { return module.exports.print_help("Invalid option map key: " + mapKey); }
   }
-  const defaults = templateDefaults(arg, key, schema._template, parsed);
-  const validator = templateValidators[keyPath];
-  const value = validator ? validator(arg, parsed, defaults, mapKey) : defaults;
-  const collection = opt[key + "s"];
-  if (name === undefined) {
-    if (!Array.isArray(collection)) { return optionError(arg, "target is not an array"); }
-    collection.push(value);
-  } else {
-    if (!isPlainObject(collection)) { return optionError(arg, "target is not a map"); }
-    collection[mapKey] = value;
-  }
+  const defaults = templateDefaults(arg, key, template, parsed);
+  const value = option.validate ? option.validate(arg, parsed, defaults, mapKey) : defaults;
+  const collection = /** @type {UnknownRecord[] | UnknownRecord} */ (opt[key + "s"]);
+  if (Array.isArray(collection)) { collection.push(value); } else { collection[mapKey] = value; }
   return true;
 }
 
@@ -478,106 +403,33 @@ function parseTemplateOption(opt, key, schema, keyPath, arg, val, name) {
 /**
  * @param {UnknownRecord} opt
  * @param {string} key
- * @param {OptionSchema} keyHelp
+ * @param {Record<string, Field>} fields
  * @param {string} arg
  * @param {UnknownRecord} parsed
  */
-function applyJsonOption(opt, key, keyHelp, arg, parsed) {
-  const target = opt[key];
-  if (!isPlainObject(target)) { return optionError(arg, "target is not an object"); }
-  for (const key2 of Object.keys(parsed)) {
-    const supported = key === "job" ? jobJsonFields.has(key2) : isPublicKey(key2) && Object.hasOwn(keyHelp, key2);
-    if (!supported) { return optionError(arg, `has unsupported field: ${key2}`); }
-    let value = parsed[key2];
-    if (key === "job") {
-      value = parseJobField(arg + "." + key2, key2, value, parsed["algo"]);
-    } else if (isNumberOption(keyHelp[key2])) { value = parseOptionNumber(arg + "." + key2, value, key + "." + key2); }
-    target[key2] = value;
+function applyJsonOption(opt, key, fields, arg, parsed) {
+  const target = /** @type {UnknownRecord} */ (opt[key]);
+  for (const [ field, value ] of Object.entries(parsed)) {
+    const supported = key === "job" ? jobJsonFields.has(field) : isPublicKey(field) && Object.hasOwn(fields, field);
+    if (!supported) { return optionError(arg, `has unsupported field: ${field}`); }
+    const label = arg + "." + field;
+    target[field] = key === "job" ? parseJobField(label, field, value, parsed["algo"])
+      : parseNumberOption(label, value, field);
   }
   if (key === "job" && Object.hasOwn(parsed, "dev")) { target["dev_request"] = parsed["dev"]; }
   return true;
 }
 
-// set opt object based on default values from opt_help object
-/** @param {object} opt @param {OptionSchema} opt_help */
-module.exports.set_default_opts = function(opt, opt_help) {
-  if (!isPlainObject(opt)) { throw new Error("Default options target must be a plain object"); }
-  for (const key of publicKeys(opt_help)) {
-    const keyHelp = opt_help[key];
-    const schema = nestedOptionSchema(keyHelp, key);
-    if (schema) { setObjectDefault(opt, key, schema); } else { opt[key] = simpleDefault(keyHelp); }
-  }
-};
-
-/** @param {unknown} value @returns {value is PoolConfig} */
-function isDefaultPool(value) {
-  return isPlainObject(value) && typeof value["url"] === "string" &&
-    typeof value["port"] === "number" && typeof value["is_tls"] === "boolean" &&
-    typeof value["login"] === "string" && typeof value["pass"] === "string" &&
-    typeof value["is_keepalive"] === "boolean" && typeof value["is_nicehash"] === "boolean" &&
-    typeof value["use_subscribe"] === "boolean" && typeof value["tls_verify"] === "boolean" &&
-    typeof value["tls_fingerprint"] === "string" &&
-    (value["pearlhash_target_format"] === "base" || value["pearlhash_target_format"] === "jackpot") &&
-    typeof value["worker"] === "string" && value["socket"] === null && value["keepalive"] === null &&
-    value["last_job"] === null && isPlainObject(value["job_state"]) && typeof value["last_connect_time"] === "number" &&
-    typeof value["pending_subscribe"] === "boolean" &&
-    typeof value["pending_authorize"] === "boolean" &&
-    typeof value["pending_submit_count"] === "number" &&
-    Number.isSafeInteger(value["pending_submit_count"]) && value["pending_submit_count"] >= 0 &&
-    typeof value["logged_in"] === "boolean" &&
-    typeof value["good_shares"] === "number" && typeof value["bad_shares"] === "number";
-}
-
-// Check that schema-generated defaults produced every field MinerOptions promises.
-/** @param {unknown} value @returns {value is MinerOptions} */
-function isDefaultMinerOptions(value) {
-  if (!isPlainObject(value) || !isPlainObject(value["job"]) || !isPlainObject(value["pool_time"]) ||
-      !isPlainObject(value["pool_ids"]) || !isPlainObject(value["algo_params"]) ||
-      !isPlainObject(value["default_msrs"]) || !Array.isArray(value["pools"]) ||
-      !value["pools"].every(isDefaultPool)) {
-    return false;
-  }
-  const job = value["job"];
-  const times = value["pool_time"];
-  const ids = value["pool_ids"];
-  return (job["algo"] === null || typeof job["algo"] === "string") &&
-    typeof job["dev"] === "string" && typeof job["backend"] === "string" &&
-    typeof job["blob_hex"] === "string" && typeof job["seed_hex"] === "string" &&
-    typeof job["height"] === "number" &&
-    poolTimeKeys.every((key) => typeof times[key] === "number") &&
-    typeof ids["active"] === "number" &&
-    (ids["primary"] === null || typeof ids["primary"] === "number") &&
-    (ids["donate"] === null || typeof ids["donate"] === "number") &&
-    typeof value["bench_algo_params"] === "number" && typeof value["gpu_tune"] === "number" &&
-    typeof value["log_level"] === "number" && typeof value["save_config"] === "string";
-}
-
+// Defaults in the order a saved config lists them: the donation pool alone, no maps, the table's values.
 /** @returns {MinerOptions} */
 module.exports.create_default_opts = function() {
-  /** @type {UnknownRecord} */
-  const options = {};
-  module.exports.set_default_opts(options, module.exports.opt_help);
-  const poolIds = options["pool_ids"];
-  if (!isPlainObject(poolIds)) { throw new Error("Default pool IDs are malformed"); }
-  poolIds["active"] = 0;
-  if (!isDefaultMinerOptions(options)) { throw new Error("Default options are malformed"); }
-  return options;
+  const { log_level, bench_algo_params, gpu_tune, save_config } = module.exports.opt_help;
+  const options = { job: fieldDefaults(jobFields), pool_time: fieldDefaults(poolTimeFields),
+    pools: [ module.exports.donation_pool_create() ], default_msrs: {}, pool_ids: { primary: null, donate: 0, active: 0 },
+    algo_params: {}, log_level: log_level?.default, bench_algo_params: bench_algo_params?.default,
+    gpu_tune: gpu_tune?.default, save_config: save_config?.default };
+  return /** @type {MinerOptions} */ (/** @type {unknown} */ (options));
 };
-
-/** @param {unknown} keyHelp */
-function simpleDefault(keyHelp) { return Array.isArray(keyHelp) ? cloneDefault(keyHelp[0]) : keyHelp; }
-
-/** @param {UnknownRecord} opt @param {string} key @param {OptionSchema} keyHelp */
-function setObjectDefault(opt, key, keyHelp) {
-  // _array/_map templates seed the pluralized collection; plain objects recurse
-  if ("_array" in keyHelp) {
-    opt[key + "s"] = cloneDefault(keyHelp._array);
-  } else if ("_map" in keyHelp) {
-    opt[key + "s"] = cloneDefault(keyHelp._map);
-  } else {
-    module.exports.set_default_opts(opt[key] = {}, keyHelp);
-  }
-}
 
 // The durable config: public options without the transient job, runtime pool state, or active id.
 /** @param {MinerOptions} opt */
@@ -588,7 +440,7 @@ module.exports.saved_config = function(opt) {
     ...saved,
     // Keep automatic-mode selection durable without saving transient jobs or changing fixed mode.
     ...(!opt.job.algo && opt.job.dev_request !== undefined ? { job: { dev: opt.job.dev_request }} : {}),
-    pools: opt.pools.map(durablePoolFields),
+    pools: opt.pools.map((pool) => poolFields(pool, "save")),
     pool_ids,
   };
 };
@@ -608,14 +460,15 @@ function configError(message) { return module.exports.print_help("Invalid config
 function applyConfigOption(opt, arg, value) {
   const encoded = typeof value === "string" ? value : JSON.stringify(value);
   if (encoded === undefined) { return configError("unsupported undefined value: " + arg); }
-  if (!module.exports.parse_opt(opt, module.exports.opt_help, arg, encoded, "")) {
+  if (!module.exports.parse_opt(opt, arg, encoded)) {
     return configError("unsupported field: " + arg.replace(/^--/, ""));
   }
 }
 
 /** @param {MinerOptions} opt @param {"default_msrs" | "algo_params"} key
- * @param {string} option @param {unknown} values */
-function applyConfigMap(opt, key, option, values) {
+ * @param {unknown} values */
+function applyConfigMap(opt, key, values) {
+  const option = key.slice(0, -1);
   if (!isPlainObject(values)) { return configError(key + " must be an object"); }
   opt[key] = {};
   for (const [ name, value ] of Object.entries(values)) {
@@ -624,18 +477,13 @@ function applyConfigMap(opt, key, option, values) {
   }
 }
 
-/** @param {unknown} value @returns {UnknownRecord} */
-function durablePoolFields(value) {
+// On load retain unknown keys for typo detection, skipping only legacy runtime state.
+// On save serialize only recognized public fields.
+/** @param {unknown} value @param {"load" | "save"} mode */
+function poolFields(value, mode) {
   if (!isPlainObject(value)) { return configError("pool must be an object"); }
   return Object.fromEntries(Object.entries(value).filter(([ key ]) =>
-    isPublicKey(key) && Object.hasOwn(module.exports.opt_help.pool._template, key)));
-}
-
-/** Retain unknown fields so the option parser reports typos; discard only legacy runtime state.
- * @param {unknown} value @returns {UnknownRecord} */
-function configPoolFields(value) {
-  if (!isPlainObject(value)) { return configError("pool must be an object"); }
-  return Object.fromEntries(Object.entries(value).filter(([ key ]) => !poolRuntimeFields.has(key)));
+    mode === "load" ? !poolRuntimeFields.has(key) : isPublicKey(key) && Object.hasOwn(poolTemplate, key)));
 }
 
 /** @param {MinerOptions} opt @param {unknown} value */
@@ -671,35 +519,22 @@ function validateConfigPoolIds(opt) {
 module.exports.apply_config = function(opt, values) {
   if (!isPlainObject(values)) { return configError("root must be an object"); }
   for (const [ key, value ] of Object.entries(values)) {
-    switch (key) {
-      case "job":
-      case "pool_time":
-        applyConfigOption(opt, "--" + key, value);
-        break;
-      case "pools":
-        if (!Array.isArray(value)) { return configError("pools must be an array"); }
-        opt.pools = [];
-        for (const pool of value) { applyConfigOption(opt, "--add.pool", configPoolFields(pool)); }
-        break;
-      case "default_msrs":
-        applyConfigMap(opt, key, "default_msr", value);
-        break;
-      case "algo_params":
-        applyConfigMap(opt, key, "algo_param", value);
-        break;
-      case "pool_ids":
-        applyPoolIds(opt, value);
-        break;
-      case "log_level":
-      case "bench_algo_params":
-      case "gpu_tune":
-      case "save_config":
-        if (isPlainObject(value) || Array.isArray(value) || value === null) {
-          return configError(key + " must be a scalar");
-        }
-        applyConfigOption(opt, "--" + key, value);
-        break;
-      default: return configError("unsupported field: " + key);
+    if (key === "pools") {
+      if (!Array.isArray(value)) { return configError("pools must be an array"); }
+      opt.pools = [];
+      for (const pool of value) { applyConfigOption(opt, "--add.pool", poolFields(pool, "load")); }
+    } else if (key === "default_msrs" || key === "algo_params") {
+      applyConfigMap(opt, key, value);
+    } else if (key === "pool_ids") {
+      applyPoolIds(opt, value);
+    } else {
+      // Only ordinary options share their CLI names with the config. Never accept a dotted CLI path here.
+      const option = Object.hasOwn(module.exports.opt_help, key) && module.exports.opt_help[key];
+      if (!option || option.add || option.new) { return configError("unsupported field: " + key); }
+      if (!option.fields && (isPlainObject(value) || Array.isArray(value) || value === null)) {
+        return configError(key + " must be a scalar");
+      }
+      applyConfigOption(opt, "--" + key, value);
     }
   }
   // Configured pools replace the defaults, including the donation pool at index 0. Unless the
@@ -733,46 +568,25 @@ module.exports.is_config_file = function(file) { return path.extname(file).toLow
 /** @param {string} label @param {string} help */
 function printHelpLine(label, help) { console.log(label.padEnd(36, " ") + help); }
 
-/** @param {OptionSchema} keyHelp @param {string} indent @param {string} keyPath */
-function printTemplateHelp(keyHelp, indent, keyPath) {
-  const template = keyHelp._template;
-  if (!template) { return; }
-  const fields = " '{[\"<key>\": <value>,]+}': ";
-  if ("_array" in keyHelp) {
-    printHelpLine(indent + "--add." + keyPath + fields, keyHelp._help || "");
-  } else if ("_map" in keyHelp) {
-    printHelpLine(indent + "--new." + keyPath + ".<name>" + fields, keyHelp._help || "");
-  }
-  for (const key of publicKeys(template)) {
-    const definition = template[key];
-    if (!Array.isArray(definition) || typeof definition[1] !== "string") {
-      throw new Error(`Invalid option help template field: ${key}`);
+// Option help from opt_help: an object or template option is followed by its fields and a blank line.
+function printOptHelp() {
+  for (const [ name, option ] of Object.entries(module.exports.opt_help)) {
+    const fields = option.add || option.new || option.fields;
+    if (!fields) {
+      printHelpLine("--" + name + ": ", option.help + defaultSuffix(option.default));
+      continue;
     }
-    printHelpLine(indent + "  " + key + ": ", definition[1] + defaultSuffix(definition[0]));
-  }
-}
-
-// prints options help from opt_help
-/** @param {OptionSchema} opt_help @param {string} indent @param {string} baseKeyPath */
-function printOptHelp(opt_help, indent, baseKeyPath) {
-  for (const key of publicKeys(opt_help)) {
-    const keyPath = baseKeyPath ? baseKeyPath + "." + key : key;
-    const definition = opt_help[key];
-    const schema = nestedOptionSchema(definition, keyPath);
-    if (!schema) {
-      if (!Array.isArray(definition) || typeof definition[1] !== "string") {
-        throw new Error(`Invalid option help field: ${keyPath}`);
-      }
-      printHelpLine(indent + "--" + keyPath + ": ", definition[1] + defaultSuffix(definition[0]));
-    } else if (schema._help !== undefined) {
-      if ("_template" in schema) {
-        printTemplateHelp(schema, indent, keyPath);
-      } else {
-        printHelpLine(indent + "--" + keyPath + " '{...}': ", schema._help);
-        printOptHelp(schema, indent + "  ", keyPath);
-      }
-      console.log();
+    if (option.fields) {
+      printHelpLine("--" + name + " '{...}': ", option.help);
+    } else {
+      const flag = option.add ? "--add." + name : "--new." + name + ".<name>";
+      printHelpLine(flag + " '{[\"<key>\": <value>,]+}': ", option.help);
     }
+    const prefix = option.fields ? "  --" + name + "." : "  ";
+    for (const [ key, [ value, help ]] of Object.entries(fields)) {
+      if (isPublicKey(key)) { printHelpLine(prefix + key + ": ", help + defaultSuffix(value)); }
+    }
+    console.log();
   }
 }
 
@@ -801,94 +615,45 @@ Mining TLS option:
 
 Options:`;
   console.log(str);
-  printOptHelp(module.exports.opt_help, "", "");
+  printOptHelp();
   if (errorText) { h.log_err(errorText); }
   process.exit(errorText ? 1 : 0);
 };
 
-// recursively parses all options specified by the opt_help data structure
-/**
- * @param {object} opt
- * @param {OptionSchema} opt_help
- * @param {string} arg
- * @param {string} val
- * @param {string} baseKeyPath
- */
-module.exports.parse_opt = function(opt, opt_help, arg, val, baseKeyPath) {
-  if (!isPlainObject(opt)) { throw new Error("Option target must be a plain object"); }
-  for (const key of publicKeys(opt_help)) {
-    const keyHelp = opt_help[key];
-    const keyPath = baseKeyPath ? baseKeyPath + "." + key : key;
-    const schema = nestedOptionSchema(keyHelp, keyPath);
-    if (schema) {
-      if (parseObjectOption(opt, key, schema, keyPath, arg, val)) { return true; }
-      continue;
-    }
-    if (arg !== "--" + keyPath) { continue; }
-    const max = boundedIntegerOptions.get(keyPath);
-    if (max !== undefined) {
-      const num = parseNonNegativeInteger(arg, val);
-      if (num > max) { return optionError(arg, "param must be at most " + max + ": " + val); }
-      opt[key] = num;
-    } else {
-      opt[key] = isNumberOption(keyHelp) ? parseOptionNumber(arg, val, keyPath) : val;
-    }
-    return true;
+// Apply one command-line option: --<name> <value>, --<name>.<field> <value>, --add.<name> <JSON> or
+// --new.<name>.<key> <JSON>. Returns false for an option this table does not have; errors print the help and exit.
+/** @param {MinerOptions} opt @param {string} arg @param {string} val */
+module.exports.parse_opt = function(opt, arg, val) {
+  const [ , verb, name = "", rest ] = /^--(?:(add|new)\.)?([a-z_]+)(?:\.(.*))?$/s.exec(arg) || [];
+  const option = Object.hasOwn(module.exports.opt_help, name) ? module.exports.opt_help[name] : undefined;
+  const target = /** @type {UnknownRecord} */ (/** @type {unknown} */ (opt));
+  if (!option) { return false; }
+  if (verb === "add" && option.add && rest === undefined) {
+    return parseTemplateOption(target, name, option, option.add, arg, val);
   }
-  return false;
+  if (verb === "new" && option.new && rest !== undefined) {
+    return parseTemplateOption(target, name, option, option.new, arg, val, rest);
+  }
+  if (verb || option.add || option.new) { return false; }
+  if (option.fields) {
+    if (rest === undefined) { return applyJsonOption(target, name, option.fields, arg, parseJsonObject(arg, val)); }
+    // A dotted field takes the JSON form's path, so both forms share one set of checks.
+    if (!Object.hasOwn(option.fields, rest)) { return false; }
+    return applyJsonOption(target, name, option.fields, "--" + name, { [rest]: val });
+  }
+  if (rest !== undefined) { return false; }
+  if (option.max === undefined) {
+    target[name] = val;
+  } else {
+    const num = parseNumberOption(arg, val);
+    if (num > option.max) { return optionError(arg, "param must be at most " + option.max + ": " + val); }
+    target[name] = num;
+  }
+  return true;
 };
 
-/** @param {UnknownRecord} opt @param {string} key @param {OptionSchema} schema @param {string} keyPath
- * @param {string} arg @param {string} val */
-function parseObjectOption(opt, key, schema, keyPath, arg, val) {
-  if (!("_help" in schema)) { return false; }
-  if (!("_template" in schema) && arg === "--" + keyPath) {
-    return applyJsonOption(opt, key, schema, arg, parseJsonObject(arg, val));
-  }
-  if ("_array" in schema && arg === "--add." + keyPath) {
-    return parseTemplateOption(opt, key, schema, keyPath, arg, val);
-  }
-  const newPrefix = "--new." + keyPath + ".";
-  if ("_map" in schema && arg.startsWith(newPrefix)) {
-    return parseTemplateOption(opt, key, schema, keyPath, arg, val, arg.slice(newPrefix.length));
-  }
-  const target = opt[key];
-  if (!isPlainObject(target)) { return false; }
-  // Dotted job fields take the JSON form's path so both forms share one set of job checks.
-  const fieldPrefix = "--" + keyPath + ".";
-  const field = arg.slice(fieldPrefix.length);
-  if (keyPath === "job" && arg.startsWith(fieldPrefix) && isPublicKey(field) && Object.hasOwn(schema, field)) {
-    return applyJsonOption(opt, key, schema, "--job", { [field]: val });
-  }
-  return module.exports.parse_opt(target, schema, arg, val, keyPath);
-}
-
-// inject internal default values to opt object from opt_help object
-/** @param {object} opt @param {OptionSchema} opt_help */
-module.exports.set_internal_opts = function(opt, opt_help) {
-  if (!isPlainObject(opt)) { throw new Error("Internal options target must be a plain object"); }
-  for (const key of publicKeys(opt_help)) {
-    const schema = nestedOptionSchema(opt_help[key], key);
-    if (!schema) { continue; }
-    if (!schema._template) {
-      const target = opt[key];
-      if (!isPlainObject(target)) { throw new Error(`Invalid internal option object: ${key}`); }
-      module.exports.set_internal_opts(target, schema);
-      continue;
-    }
-    const collection = opt[key + "s"];
-    const hasCollection = "_array" in schema || "_map" in schema;
-    if (!hasCollection) { throw new Error(`Internal option template has no collection: ${key}`); }
-    const items = "_array" in schema
-      ? (Array.isArray(collection) ? collection : null)
-      : (isPlainObject(collection) ? Object.values(collection) : null);
-    if (!items || !isPlainObjectArray(items)) { throw new Error(`Invalid internal option collection: ${key}`); }
-    for (const item of items) {
-      for (const [ field, val ] of Object.entries(schema._template)) {
-        if (!field.startsWith("_")) { continue; }
-        if (!Array.isArray(val)) { throw new Error(`Invalid internal option field: ${field}`); }
-        item[field.substring(1)] = cloneDefault(val[0]);
-      }
-    }
-  }
+// Fresh per-connection state (the "_" fields of the pool template) for every pool.
+/** @param {MinerOptions} opt */
+module.exports.set_internal_opts = function(opt) {
+  for (const pool of opt.pools) { Object.assign(pool, fieldDefaults(poolTemplate, (key) => key.startsWith("_"))); }
 };

@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { validatePearlHashShape } = require("./gpu-tuning");
+const { PROGPOW_ALGOS } = require("./miner/algorithms");
 const { isSafeIntegerAtLeast, ownValue } = require("./helper/validate");
 
 /** @typedef {{m: number, n: number, k: number, rank: number}} PearlHashProfile */
@@ -37,7 +38,7 @@ const { isSafeIntegerAtLeast, ownValue } = require("./helper/validate");
 const policyFile = path.join(__dirname, "GPU-CONFIG.md");
 /** @type {CompilerConfig | undefined} */
 let cached;
-/** @type {Map<string, number | null>} */
+/** @type {Map<string, number[]>} */
 const cachedNvidiaCapabilities = new Map();
 const nvidiaGpuUuidPattern = /^GPU-[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}$/;
 const legacyNvidiaPortableAlgos = new Set([ "cn/gpu", "pearlhash", "octopus", "nexapow" ]);
@@ -54,7 +55,7 @@ const dpcppCompilerKeys = new Set([ "oneapi", "dpcpp", "dpcpp-opencl" ]);
 // these workers ask Level Zero for uncompressed Battlemage allocations instead (MOM_INTEL_UNCOMPRESSED, see
 // sycl/intel-uncompressed.inc): B580 Windows Etchash +30.4%, Autolykos2 +32.0%, XelisHashV3 +38.9%.
 const intelUncompressedAlgos = new Set([
-  "fishhash", "etchash", "meowpow", "kawpow", "karlsenhashv2", "firopow", "evrprogpow", "verthash",
+  "fishhash", "etchash", "meowpow", "kawpow", "karlsenhashv2", "firopow", "evrprogpow", "progpowz", "progpow", "verthash",
   "xelishashv3", "autolykos2", "octopus", "nexapow", "beamhash3",
 ]);
 /** @type {Record<string, {name: string, mask: string}>} */
@@ -73,23 +74,27 @@ function cells(line) { return line.trim().replace(/^\||\|$/g, "").split("|").map
 /** @param {string[]} row */
 function isSeparator(row) { return row.every((v) => /^:?-{3,}:?$/.test(v)); }
 
-// Split markdown into its pipe tables, each a list of cell rows.
-/** @param {string} markdown @returns {string[][][]} */
-function tables(markdown) {
-  /** @type {string[][][]} */
-  const result = [];
-  /** @type {string[][]} */
-  let table = [];
+// Keep the first table under each heading, skipping its header and separator row.
+/** @param {string} markdown */
+function policyTables(markdown) {
+  /** @type {Map<string, string[][]>} */
+  const tables = new Map();
+  /** @type {string[][] | undefined} */
+  let rows;
   for (const line of markdown.split(/\r?\n/)) {
-    if (/^\s*\|.*\|\s*$/.test(line)) {
-      table.push(cells(line));
-    } else if (table.length) {
-      result.push(table);
-      table = [];
-    }
+    if (!/^\s*\|.*\|\s*$/.test(line)) { rows = undefined; continue; }
+    const row = cells(line);
+    if (rows) { rows.push(row); continue; }
+    rows = [];
+    const title = row[0] ?? "";
+    if (!tables.has(title)) { tables.set(title, rows); }
   }
-  if (table.length) { result.push(table); }
-  return result;
+  /** @param {string} title */
+  return (title) => {
+    const table = tables.get(title);
+    if (!table) { throw new Error("GPU-CONFIG.md tables are missing"); }
+    return table.slice(1).filter((row) => !isSeparator(row));
+  };
 }
 
 /** @param {string} value @returns {PearlHashProfile | null} */
@@ -111,18 +116,11 @@ function optionalPolicyValue(value) { return !value || value === "—" || value 
 // unknown compiler keys, invalid backends, and duplicate rows.
 /** @param {string} [markdown] @returns {CompilerConfig} */
 function parse(markdown = fs.readFileSync(policyFile, "utf8")) {
-  const parsed = tables(markdown).map((table) => ({
-    header: table[0] || [],
-    rows: table.slice(2).filter((row) => !isSeparator(row)),
-  }));
-  const artifactTable = parsed.find(({ header }) => header[0] === "Key");
-  const defaultTable = parsed.find(({ header }) => header[0] === "OS");
-  const overrideTable = parsed.find(({ header }) => header[0] === "Algorithm");
-  if (!artifactTable || !defaultTable || !overrideTable) { throw new Error("GPU-CONFIG.md tables are missing"); }
+  const table = policyTables(markdown);
+  const artifactsRows = table("Key"), policiesRows = table("OS"), overridesRows = table("Algorithm");
   /** @type {Record<string, CompilerArtifact>} */
   const artifacts = {};
-  for (const row of artifactTable.rows) {
-    const [ key, linux, win32 ] = row;
+  for (const [ key, linux, win32 ] of artifactsRows) {
     if (!key || !linux || !win32) { throw new Error("GPU artifact row is incomplete"); }
     if (!policyKeyPattern.test(key) || Object.hasOwn(artifacts, key)) {
       throw new Error(`Invalid or duplicate GPU artifact key: ${key}`);
@@ -131,8 +129,7 @@ function parse(markdown = fs.readFileSync(policyFile, "utf8")) {
   }
   /** @type {Map<string, CompilerPolicy>} */
   const policies = new Map();
-  for (const row of defaultTable.rows) {
-    const [ os, gpu, defaultCompiler, defaultBackend, profile = "" ] = row;
+  for (const [ os, gpu, defaultCompiler, defaultBackend, profile = "" ] of policiesRows) {
     if (!os || !gpu || !defaultCompiler || !defaultBackend) { throw new Error("GPU policy row is incomplete"); }
     const normalizedOs = os.toLowerCase();
     const normalizedGpu = gpu.toLowerCase();
@@ -145,8 +142,7 @@ function parse(markdown = fs.readFileSync(policyFile, "utf8")) {
       overrides: {}, pearlhashProfile: parsePearlHashProfile(profile),
     });
   }
-  for (const row of overrideTable.rows) {
-    const [ algo, os, gpu, compiler = "", backend = "" ] = row;
+  for (const [ algo, os, gpu, compiler = "", backend = "" ] of overridesRows) {
     if (!algo || !os || !gpu) { throw new Error("GPU override row is incomplete"); }
     const policyKey = `${os.toLowerCase()}/${gpu.toLowerCase()}`;
     const policy = policies.get(policyKey);
@@ -207,9 +203,10 @@ function parseReportedAlgoParam(value) {
  * @param {unknown} gpu
  * @param {unknown} [platform]
  * @param {number | null} [nvidiaSm]
+ * @param {(number | null)[]} [nvidiaSms]
  * @returns {CompilerSelection | null}
  */
-function selection(algo, gpu, platform = process.platform, nvidiaSm = null) {
+function selection(algo, gpu, platform = process.platform, nvidiaSm = null, nvidiaSms = [ nvidiaSm ]) {
   if (typeof algo !== "string") { throw new Error("GPU algorithm must be a string"); }
   if (typeof gpu !== "string") { throw new Error("GPU name must be a string"); }
   if (typeof platform !== "string") { throw new Error("Platform must be a string"); }
@@ -230,6 +227,11 @@ function selection(algo, gpu, platform = process.platform, nvidiaSm = null) {
   if (legacyNvidia && (legacyNvidiaPortableAlgos.has(algo) || (algo === "walahash" && nvidiaSm < 61))) {
     backend = "sycl";
   }
+  // The minimum SM selects a compatible compiler. Any card in the set may be the selected worker.
+  if (algo === "pearlhash" && row.gpu === "nvidia" && platform === "linux" && !legacyNvidia &&
+      (nvidiaSms.includes(86) || nvidiaSms.includes(89))) {
+    backend = "auto";
+  }
   // Pearl's packed integer dot path needs DP4A, not the SM80 tensor/copy instructions.
   if (legacyNvidia && algo === "pearlhash" && nvidiaSm >= 61) { backend = "sycl-native"; }
   // Octopus's polynomial GEMM runs exactly on SM 7.x Tensor Cores (FP16 on Volta, int8 on Turing) and on DP4A on the
@@ -243,7 +245,9 @@ function selection(algo, gpu, platform = process.platform, nvidiaSm = null) {
 /** @param {string} algo @param {NodeJS.ProcessEnv} [env] @param {NodeJS.Platform} [platform] */
 function envSelection(algo, env = process.env, platform = process.platform) {
   const gpu = gpuFromEnv(env);
-  return gpu ? selection(algo, gpu, platform, gpu === "nvidia" ? nvidiaComputeCapability(env) ?? 0 : null) : null;
+  if (gpu !== "nvidia") { return gpu ? selection(algo, gpu, platform) : null; }
+  const sms = nvidiaCapabilities(env);
+  return selection(algo, gpu, platform, sms.length ? Math.min(...sms) : 0, sms);
 }
 
 // Parse a compute capability ("8.6", "86", or a number) into its SM number, or null.
@@ -259,22 +263,27 @@ function parseNvidiaSm(value) {
   return Number.isSafeInteger(sm) && sm > 0 ? sm : null;
 }
 
-// NVIDIA capability comes from an override, a native physical-device minimum, a UUID-specific
-// nvidia-smi query, or the system-wide nvidia-smi minimum; null when the result is unknown.
+// Masks may reorder devices. Only the lowest known capability is safe for compiler selection.
 /** @param {NodeJS.ProcessEnv} [env] @returns {number | null} */
 function nvidiaComputeCapability(env = process.env) {
+  const sms = nvidiaCapabilities(env);
+  return sms.length ? Math.min(...sms) : null;
+}
+
+/** @param {NodeJS.ProcessEnv} env @returns {number[]} */
+function nvidiaCapabilities(env) {
   gpuIndex(env);
   if (env["MOM_NVIDIA_COMPUTE_CAPABILITY"]) {
     const sm = parseNvidiaSm(env["MOM_NVIDIA_COMPUTE_CAPABILITY"]);
     if (sm === null) { throw new Error("Invalid MOM_NVIDIA_COMPUTE_CAPABILITY"); }
-    return sm;
+    return [ sm ];
   }
   const nativeCore = globalThis.__momNativeCore;
   const mask = env["CUDA_VISIBLE_DEVICES"];
   const uuid = !nativeCore && typeof mask === "string" && mask.length === 40 && nvidiaGpuUuidPattern.test(mask) ? mask : "";
   const key = nativeCore ? "native" : uuid;
-  const cachedSm = cachedNvidiaCapabilities.get(key);
-  if (cachedSm !== undefined) { return cachedSm; }
+  const cachedSms = cachedNvidiaCapabilities.get(key);
+  if (cachedSms !== undefined) { return cachedSms; }
 
   /** @type {unknown[]} */
   let rows = [];
@@ -290,12 +299,11 @@ function nvidiaComputeCapability(env = process.env) {
       rows = result.stdout.replace(/\r?\n$/, "").split(/\r?\n/);
     }
   }
-  // A physical UUID identifies one card. Other masks can reorder devices, so use the lowest known-safe SM.
+  // A physical UUID identifies one card. An invalid row makes the whole set unknown.
   const sms = rows.map(parseNvidiaSm);
-  const capability = sms.length && (!uuid || sms.length === 1) && sms.every((sm) => sm !== null)
-    ? Math.min(...sms) : null;
-  cachedNvidiaCapabilities.set(key, capability);
-  return capability;
+  const capabilities = (!uuid || sms.length === 1) && sms.every((sm) => sm !== null) ? sms : [];
+  cachedNvidiaCapabilities.set(key, capabilities);
+  return capabilities;
 }
 
 const validBackends = new Set([ "auto", "sycl", "sycl-opencl", "sycl-l0", "sycl-native", "native" ]);
@@ -424,7 +432,7 @@ function linuxVendorRuntimeDirectory(gpu, env) {
 // Environment for a hashing worker of this algorithm: the selected addon and its runtime directory
 // first on the loader path, the compiler key, kernel device selection, and SYCL cache settings.
 // An explicit MOM_NATIVE_PATH is honoured and only gets the device mask; a missing addon falls back
-// to the default worker unless that is unsafe (strict mode, integrated Intel, NVIDIA below SM80).
+// to the default worker unless the selected image is required.
 /**
  * @param {string} algo
  * @param {NodeJS.ProcessEnv} [env]
@@ -443,8 +451,7 @@ function workerEnv(algo, env = process.env, platform = process.platform, request
   if (!gpu) { return {}; }
   const intelGpu = gpu === "intel" || gpu === "intel_igpu";
   const deviceEnv = vendorDeviceEnv(env);
-  const sm = gpu === "nvidia" ? nvidiaComputeCapability(env) : null;
-  let selected = selection(algo, gpu, platform, gpu === "nvidia" ? sm ?? 0 : null);
+  let selected = envSelection(algo, env, platform);
   if (!selected || !selected.addon || selected.addon === "—") { return deviceEnv; }
   const explicitBackend = validateBackend(requestedBackend);
   const backend = explicitBackend === "auto" ? selected.backend : explicitBackend;
@@ -478,10 +485,13 @@ function workerEnv(algo, env = process.env, platform = process.platform, request
     // Falling back to the default tuned image is not safe on integrated Intel GPUs: XeLP
     // can fail linking its ESIMD/DPAS code before the requested portable kernel is submitted.
     if (env["MOM_COMPILER_POLICY_STRICT"] === "1" || gpu === "intel_igpu") { throw new Error(missing); }
+    const sm = gpu === "nvidia" ? nvidiaComputeCapability(env) : null;
     if (gpu === "nvidia" && (sm ?? 0) < 80) {
       const capability = sm === null ? "unknown NVIDIA compute capability" : `NVIDIA compute capability SM${sm}`;
       throw new Error(`${missing}: ${capability} cannot use the SM80-only default worker`);
     }
+    // Only the AdaptiveCpp CUDA worker specializes the per-period program on NVIDIA.
+    if (gpu === "nvidia" && PROGPOW_ALGOS.has(algo)) { throw new Error(missing); }
     return kernelWorkerEnv(algo, gpu, null, backend, env, platform, deviceEnv);
   }
   const libDir = path.dirname(addon);
@@ -526,7 +536,7 @@ function dpcppCacheEnv(algo, key, intelGpu, platform, env, localBuild) {
 // Each compiler ships beside its own SYCL runtime. Workers are separate processes, so putting
 // only the selected directory first avoids same-SONAME collisions (notably DPC++ libsycl) while
 // still allowing the policy to switch compilers when an algorithm changes.
-// Windows portable SYCL/UR uses oneAPI, including its shared JIT library; Linux keeps DPC++.
+// Windows portable SYCL/UR uses oneAPI. Linux keeps DPC++.
 /** @param {string} libDir @param {string} key @param {string} gpu @param {NodeJS.Platform} platform
  * @param {NodeJS.ProcessEnv} env @returns {NodeJS.ProcessEnv} */
 function runtimeSearchPathEnv(libDir, key, gpu, platform, env) {
@@ -565,6 +575,11 @@ function kernelWorkerEnv(algo, gpu, key, backend, env, platform, deviceEnv) {
       throw new Error(`${backend} is incompatible with the AdaptiveCpp ${acppTarget.name} worker`);
     }
     result["ACPP_VISIBILITY_MASK"] = acppTarget.mask;
+    // AdaptiveCpp never evicts these programs. KawPoW alone adds about 480 entries of 70 KB each per day.
+    // Skipping writes also means recompiling the few fixed kernels at worker startup.
+    if (PROGPOW_ALGOS.has(algo)) {
+      result["ACPP_RT_NO_JIT_CACHE_POPULATION"] = env["ACPP_RT_NO_JIT_CACHE_POPULATION"] || "1";
+    }
   }
   if (key === "dpcpp" && gpu === "nvidia") {
     if (backend === "sycl-opencl" || backend === "sycl-l0") {

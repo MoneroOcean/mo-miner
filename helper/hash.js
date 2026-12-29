@@ -3,8 +3,9 @@
 // Decimal unit prefixes, largest first: hash counts go up to EH, hash rates up to PH/s.
 const hashCountUnits = [ "E", "P", "T", "G", "M", "K" ]
   .map((prefix, index) => ({ value: 1000n ** BigInt(6 - index), suffix: prefix + "H" }));
-const hashrateUnits = hashCountUnits.slice(1).map((unit) => ({ value: Number(unit.value), suffix: unit.suffix +
-"/s" }));
+const hashrateUnits = hashCountUnits.slice(1).map(({ value, suffix }) => ({
+  value: Number(value), suffix: suffix + "/s",
+}));
 
 /** @param {string | number} hashrate */
 module.exports.formatHashrate = function(hashrate) {
@@ -39,10 +40,8 @@ module.exports.formatHashCount = function(hashes) {
 // pack opt.default_msrs so it can be more easily passed into the compute core
 /** @param {Record<string, MsrSetting>} msrs @returns {Record<string, string>} */
 module.exports.pack_msr = function(msrs) {
-  /** @type {Record<string, string>} */
-  const packed = {};
-  for (const [ key, val ] of Object.entries(msrs)) { packed["msr:" + key] = val.value + "," + val.mask; }
-  return packed;
+  return Object.fromEntries(Object.entries(msrs).map(([ key, { value, mask }]) =>
+    [ "msr:" + key, value + "," + mask ]));
 };
 
 /** @param {Record<string, string>} msrs @returns {Record<string, MsrSetting>} */
@@ -178,6 +177,9 @@ const PEARLHASH_MAX_DIMENSION = 1 << 24;
 const PEARLHASH_MAX_K = 1 << 16;
 const PEARLHASH_MAX_RANK = 1024;
 
+// Certificate V4 (FP8) has no low-rank factor: MoM fixes the lottery tile at 16x16 and its persistent
+// search covers blocks of 256 A rows by 192 B rows, so m and n are whole blocks; the native contract fixes
+// rank at 32. The depth is a multiple of 1024 (the protocol admits 32 | k; MoM keeps whole Merkle chunks per row).
 // The one copy of the PearlHash m/n/k/rank limits, shared by target scaling here and by GPU tuning
 // and job shapes in gpu-tuning.js. Absent fields (and the K/rank relation when either is absent)
 // are skipped so partial tuning can be checked; complete shapes pass all four. The rank >= 128
@@ -185,21 +187,26 @@ const PEARLHASH_MAX_RANK = 1024;
 /** @param {{m?: number, n?: number, k?: number, rank?: number}} shape @param {string} context
  * @param {unknown} [certVersion] */
 function checkPearlHashLimits(shape, context, certVersion = 3) {
-  if (certVersion === 4) { return checkPearlHashV4Limits(shape, context); }
-  if (certVersion !== 3) { throw new Error("Unsupported PearlHash certificate version"); }
-  /** @type {("m" | "n")[]} */
-  const matrixFields = [ "m", "n" ];
-  for (const field of matrixFields) {
+  const v4 = certVersion === 4;
+  if (!v4 && certVersion !== 3) { throw new Error("Unsupported PearlHash certificate version"); }
+  const { k, rank } = shape;
+  // Rank first for V4 to distinguish a V3 shape sent to a V4 job.
+  if (v4 && rank !== undefined && rank !== 32) { throw new Error(`${context}.rank must be 32 for V4`); }
+  /** @type {Array<["m" | "n", number]>} */
+  const blocks = v4 ? [[ "m", 256 ], [ "n", 192 ]] : [[ "m", 32 ], [ "n", 32 ]];
+  for (const [ field, block ] of blocks) {
     const value = shape[field];
-    if (value !== undefined && (!Number.isSafeInteger(value) ||
-        value < 128 || value > PEARLHASH_MAX_DIMENSION || value % 32 !== 0)) {
-      throw new Error(`${context}.${field} must be a multiple of 32 between 128 and ` + PEARLHASH_MAX_DIMENSION);
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < (v4 ? block : 128) ||
+        value > PEARLHASH_MAX_DIMENSION || value % block !== 0)) {
+      const range = v4 ? `up to ${PEARLHASH_MAX_DIMENSION} for V4` : `between 128 and ${PEARLHASH_MAX_DIMENSION}`;
+      throw new Error(`${context}.${field} must be a multiple of ${block} ${range}`);
     }
   }
-  const { k, rank } = shape;
-  if (k !== undefined && (!Number.isSafeInteger(k) || k < 1024 || k > PEARLHASH_MAX_K || k % 64 !== 0)) {
-    throw new Error(`${context}.k must be a multiple of 64 between 1024 and ${PEARLHASH_MAX_K}`);
+  const step = v4 ? 1024 : 64;
+  if (k !== undefined && (!Number.isSafeInteger(k) || k < 1024 || k > PEARLHASH_MAX_K || k % step !== 0)) {
+    throw new Error(`${context}.k must be a multiple of ${step} between 1024 and ${PEARLHASH_MAX_K}` + (v4 ? " for V4" : ""));
   }
+  if (v4) { return; }
   if (rank !== undefined && (!Number.isSafeInteger(rank) ||
       rank < 128 || rank > PEARLHASH_MAX_RANK || (rank & (rank - 1)) !== 0)) {
     throw new Error(`${context}.rank must be a power of two between 128 and ${PEARLHASH_MAX_RANK}`);
@@ -209,28 +216,6 @@ function checkPearlHashLimits(shape, context, certVersion = 3) {
   }
 }
 module.exports.checkPearlHashLimits = checkPearlHashLimits;
-
-// Certificate V4 (FP8) has no low-rank factor: MoM fixes the lottery tile at 16x16 and its persistent
-// search covers blocks of 256 A rows by 192 B rows, so m and n are whole blocks; the native contract fixes
-// rank at 32. The depth is a multiple of 1024 (the protocol admits 32 | k; MoM keeps whole Merkle chunks per row).
-/** @param {{m?: number, n?: number, k?: number, rank?: number}} shape @param {string} context */
-function checkPearlHashV4Limits(shape, context) {
-  // Rank first: it is what tells a V3 shape handed to a V4 job apart.
-  if (shape.rank !== undefined && shape.rank !== 32) { throw new Error(`${context}.rank must be 32 for V4`); }
-  /** @type {Array<["m" | "n", number]>} */
-  const blocks = [[ "m", 256 ], [ "n", 192 ]];
-  for (const [ field, block ] of blocks) {
-    const value = shape[field];
-    if (value !== undefined && (!Number.isSafeInteger(value) ||
-        value < block || value > PEARLHASH_MAX_DIMENSION || value % block !== 0)) {
-      throw new Error(`${context}.${field} must be a multiple of ${block} up to ${PEARLHASH_MAX_DIMENSION} for V4`);
-    }
-  }
-  const { k } = shape;
-  if (k !== undefined && (!Number.isSafeInteger(k) || k < 1024 || k > PEARLHASH_MAX_K || k % 1024 !== 0)) {
-    throw new Error(`${context}.k must be a multiple of 1024 between 1024 and ${PEARLHASH_MAX_K} for V4`);
-  }
-}
 
 // The jackpot threshold per base-target unit: V3 normalizes to rank 128, so the miner reports
 // rank-128-equivalent GEMM MACs; V4 credits every 16x16 tile of depth k with its 16*16*k MACs.
@@ -294,4 +279,64 @@ module.exports.edge_hex2arr = function(hex) {
   const pow = [];
   for (let i = 0; i < hex.length; i += 8) { pow.push(Number.parseInt(hex.slice(i, i + 8), 16)); }
   return pow;
+};
+
+// Keccak-256 (the pre-standard padding Ethereum and Epic use), for the few headers a pool sends per minute.
+const KECCAK_ROTATIONS = [ 0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14 ]
+  .map(BigInt);
+const KECCAK_ROUND_CONSTANTS = (() => {
+  /** @type {bigint[]} */
+  const constants = [];
+  for (let round = 0, lfsr = 1; round < 24; ++round) {
+    let constant = 0n;
+    for (let j = 0; j < 7; ++j) {
+      lfsr = ((lfsr << 1) ^ ((lfsr >> 7) * 0x71)) & 0xff;
+      if (lfsr & 2) { constant ^= 1n << BigInt((1 << j) - 1); }
+    }
+    constants.push(constant);
+  }
+  return constants;
+})();
+
+/** @param {bigint} value @param {bigint} bits */
+const rotl64 = (value, bits) => (value << bits) | (value >> ((64n - bits) % 64n));
+
+// BigUint64Array stores every lane modulo 2^64. Reads are cast: the indices are in range by construction.
+/** @param {BigUint64Array} lanes @param {number} i */
+const lane = (lanes, i) => /** @type {bigint} */ (lanes[i]);
+
+/** @param {BigUint64Array} s */
+function keccakF1600(s) {
+  const c = new BigUint64Array(5), b = new BigUint64Array(25);
+  for (const constant of KECCAK_ROUND_CONSTANTS) {
+    for (let x = 0; x < 5; ++x) { c[x] = lane(s, x) ^ lane(s, x + 5) ^ lane(s, x + 10) ^ lane(s, x + 15) ^ lane(s, x + 20); }
+    for (let i = 0; i < 25; ++i) { s[i] = lane(s, i) ^ lane(c, (i + 4) % 5) ^ rotl64(lane(c, (i + 1) % 5), 1n); }
+    for (let x = 0; x < 5; ++x) {
+      for (let y = 0; y < 5; ++y) {
+        b[y + 5 * ((2 * x + 3 * y) % 5)] = rotl64(lane(s, x + 5 * y), /** @type {bigint} */ (KECCAK_ROTATIONS[x + 5 * y]));
+      }
+    }
+    for (let i = 0; i < 25; ++i) {
+      const row = i - (i % 5);
+      s[i] = lane(b, i) ^ (~lane(b, row + ((i + 1) % 5)) & lane(b, row + ((i + 2) % 5)));
+    }
+    s[0] = lane(s, 0) ^ constant;
+  }
+}
+
+/** @param {Uint8Array} bytes @returns {string} the digest as 64 hex digits */
+module.exports.keccak256 = function(bytes) {
+  const rate = 136;
+  const padded = Buffer.alloc((Math.floor(bytes.length / rate) + 1) * rate);
+  padded.set(bytes);
+  padded.writeUInt8(0x01, bytes.length);
+  padded.writeUInt8(padded.readUInt8(padded.length - 1) | 0x80, padded.length - 1);
+  const s = new BigUint64Array(25);
+  for (let offset = 0; offset < padded.length; offset += rate) {
+    for (let i = 0; i < rate / 8; ++i) { s[i] = lane(s, i) ^ padded.readBigUInt64LE(offset + 8 * i); }
+    keccakF1600(s);
+  }
+  const digest = Buffer.alloc(32);
+  for (let i = 0; i < 4; ++i) { digest.writeBigUInt64LE(lane(s, i), 8 * i); }
+  return digest.toString("hex");
 };

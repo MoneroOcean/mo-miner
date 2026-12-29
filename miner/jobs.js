@@ -3,9 +3,10 @@
 const crypto = require("node:crypto");
 const { nonceMaskHex, reverseHex } = require("../helper/hash");
 const { hexWithoutPrefix, isValidNonce } = require("./submission");
-const { normalizeAlgoName, PROGPOW_ALGOS, ZCASH_HEADER_ALGOS, KASPA_HEADER_ALGOS } = require("./algorithms");
-const { PEARLHASH_V4_INPUT_BYTES, isIdentifier, isJobToken, isTargetHex } = require("../helper/worker-protocol");
-const { isPositiveNumber, ownValue } = require("../helper/validate");
+const { normalizeAlgoName, algorithmRecord } = require("./algorithms");
+const { PEARLHASH_V4_INPUT_BYTES, invalidLiveField, isNonceHex } =
+  require("../helper/worker-protocol");
+const { isPositiveNumber, isSafeIntegerAtLeast, ownValue } = require("../helper/validate");
 
 // Supported headers are small; leave ample room without forwarding an unbounded pool blob.
 const MAX_MINING_BLOB_HEX_CHARS = 64 * 1024 * 2;
@@ -33,13 +34,13 @@ module.exports = ({
   // Pool job IDs may be reused, so live results also carry our own per-job identity.
   let liveJobToken = 0n;
 
-  // Ask the control core to apply the algorithm's MSR preset over the saved defaults, if any.
-  /** @param {string} algo */
-  function setAlgoMsr(algo) {
+  // Apply an algorithm preset over the saved MSRs, or restore those MSRs unchanged at shutdown.
+  /** @param {string} [algo] */
+  function writeMsrs(algo) {
     const computeCore = getComputeCore();
     if (!computeCore || !Object.keys(opt.default_msrs).length) { return; }
     const msrs = h.pack_msr(opt.default_msrs);
-    msrs["algo"] = algo;
+    if (algo !== undefined) { msrs["algo"] = algo; }
     computeCore.emit_to("write_msr", msrs);
   }
 
@@ -66,6 +67,15 @@ module.exports = ({
    */
   function mergeDeviceTuning(algo, heuristic, named, entry) {
     const tuning = { ...heuristic, ...named, ...entry };
+    // Explicit M can bypass discovery in bench/test. Rank 1024 still needs K >= 16 * rank.
+    if (algo === "pearlhash" && tuning.rank === 1024 && tuning.k === undefined) { tuning.k = 16384; }
+    // Larger M can overflow M*K at the paired discovery depth.
+    if (algo === "pearlhash" && heuristic.k === 16384 && heuristic.rank === 128 &&
+        (heuristic.m === 65536 || heuristic.m === 16384) && heuristic.n === 4 * heuristic.m &&
+        entry.k === undefined && named.k === undefined && tuning.rank !== 1024 &&
+        (tuning.m !== heuristic.m || tuning.n !== heuristic.n || tuning.rank !== heuristic.rank)) {
+      tuning.k = 8192;
+    }
     // Beam's automatic workgroup depends on the selected memory layout. Discovery reports the
     // default layout's workgroup; when a user changes only the layout, leave workgroup unresolved
     // so the hashing worker derives the correct device-specific value for that layout.
@@ -77,44 +87,59 @@ module.exports = ({
     return tuning;
   }
 
-  // Complete a configured device list with discovery's heuristic tuning. A bare GPU entry expands to every discovered
-  // worker profile of that GPU; explicit fields always win over named tuning, which wins over the heuristic.
+  // Match workers before merging any fields. Only the original discovery profile can supply an
+  // implicit depth. Named tuning, saved inline fields, and the job selector override it in that order.
   /**
    * @param {string} algo
    * @param {string} configuredDev
-   * @param {string} heuristicDev
+   * @param {string | DeviceEntry[]} heuristicDev
    * @param {GpuTuning} [namedTuning]
+   * @param {string} [savedDev]
+   * @param {Set<string>} [boundedDevices]
    */
-  function resolvedDeviceList(algo, configuredDev, heuristicDev, namedTuning = {}) {
+  function resolvedDeviceList(algo, configuredDev, heuristicDev, namedTuning = {}, savedDev, boundedDevices) {
     const configured = gpuTuning.parseDeviceList(configuredDev, algo);
-    const heuristic = gpuTuning.parseDeviceList(heuristicDev, algo);
+    const heuristic = typeof heuristicDev === "string" ? gpuTuning.parseDeviceList(heuristicDev, algo) : heuristicDev;
+    const saved = savedDev ? gpuTuning.parseDeviceList(savedDev, algo) : [];
     const primaryField = gpuTuning.primaryTuningField(algo);
-    const configuredCounts = new Map();
-    for (const entry of configured) {
-      configuredCounts.set(entry.device, (configuredCounts.get(entry.device) || 0) + 1);
-    }
+    const parts = configuredDev.split(","), savedParts = savedDev?.split(",");
+    const offsets = new Map();
     const result = [];
-    for (const entry of configured) {
-      if (!entry.device.startsWith("gpu")) {
+    for (const [ index, entry ] of configured.entries()) {
+      const { device } = entry;
+      const gpu = device.startsWith("gpu");
+      if (!gpu && !boundedDevices) {
         result.push(entry);
         continue;
       }
-      const matches = heuristic.filter((candidate) => candidate.device === entry.device);
-      const explicitShape = entry.tuning[primaryField] !== undefined;
-      if (!explicitShape && entry.processes === 1 && configuredCounts.get(entry.device) === 1 && matches.length > 1) {
-        for (const candidate of matches) {
-          result.push({ ...entry, tuning: mergeDeviceTuning(algo, candidate.tuning, namedTuning, entry.tuning) });
-        }
-        continue;
+      const defaults = heuristic.filter((candidate) => candidate.device === device);
+      const inline = saved.filter((candidate) => candidate.device === device);
+      const pearl = algo === "pearlhash" && gpu;
+      // An explicit ^1 is a budget even though the parsed process count equals the default.
+      const bare = pearl && inline.length === 1 && inline[0]?.tuning.m === undefined &&
+        inline[0]?.processes === 1 && !savedParts?.[saved.indexOf(inline[0])]?.includes("^");
+      const profiles = inline.length && !bare ? inline : defaults;
+      // Each repeated Pearl selector addresses one worker in order. A process suffix repeats
+      // one profile, whereas a bare selector expands to all available profiles for the device.
+      const offset = offsets.get(device) || 0;
+      if (pearl) { offsets.set(device, offset + 1); }
+      const expand = boundedDevices ? !boundedDevices.has(device) :
+        entry.tuning[primaryField] === undefined && entry.processes === 1 &&
+        (!pearl || !parts[index]?.includes("^")) &&
+        !configured.some((other) => other !== entry && other.device === device);
+      const count = expand || !gpu ? Math.max(1, profiles.length) : 1;
+      for (let i = offset; i < offset + count; ++i) {
+        const profile = profiles[i] ?? profiles[0];
+        const savedWorker = inline[i] ?? inline[0];
+        const processes = boundedDevices && expand ? (savedWorker ?? profile)?.processes ?? 1 : entry.processes;
+        // Only intensity is additive. Matrix rows and seed workgroups describe a single worker.
+        const base = !boundedDevices && !expand && primaryField === "intensity" && defaults.length > 1
+          ? { intensity: defaults.reduce((sum, candidate) => sum + (candidate.tuning.intensity || 0), 0) }
+          : (pearl ? defaults[i] ?? defaults[0] : profile)?.tuning ?? {};
+        const overrides = pearl ? { ...savedWorker?.tuning, ...entry.tuning } : entry.tuning;
+        const tuning = gpu ? mergeDeviceTuning(algo, base, namedTuning, overrides) : { ...base, ...overrides };
+        result.push({ device, processes, tuning });
       }
-      const onlyMatch = matches[0];
-      // Summing intensity only makes sense for intensity-based algorithms. Other primary fields
-      // describe a profile (for example Pearl's matrix rows or C29's seed workgroup), not a sum.
-      const heuristicTuning = onlyMatch && (matches.length === 1 || primaryField !== "intensity") ? onlyMatch.tuning :
-        matches.length > 1
-          ? { intensity: matches.reduce((total, candidate) => total + (candidate.tuning.intensity || 0), 0) }
-          : {};
-      result.push({ ...entry, tuning: mergeDeviceTuning(algo, heuristicTuning, namedTuning, entry.tuning) });
     }
     return gpuTuning.formatDeviceList(result);
   }
@@ -145,9 +170,7 @@ module.exports = ({
   /** Parse a 32-bit unsigned seed, slot, or stride in decimal, hex, or decimal-first auto mode.
    * @param {unknown} value @param {"decimal" | "hex" | "auto"} [mode] @returns {number | null} */
   function pearlSeedValue(value, mode = "auto") {
-    if (typeof value === "number") {
-      return Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff ? value : null;
-    }
+    if (isSafeIntegerAtLeast(value, 0) && value <= 0xffffffff) { return value; }
     const pattern = mode === "decimal" ? /^\d{1,16}$/ : /^[0-9a-f]{1,16}$/i;
     if (typeof value !== "string" || !pattern.test(value)) { return null; }
     const hex = mode === "hex" || (mode === "auto" && !/^\d+$/.test(value));
@@ -229,10 +252,7 @@ module.exports = ({
     if (job.pearlhash_cert_version === undefined) { job.pearlhash_cert_version = 3; }
     if (!v4 && job.pearlhash_cert_version !== 3) { throw new Error("Unsupported PearlHash certificate version"); }
     job.noncebytes = 8;
-    job.intensity = shape.m;
-    job.pearlhash_n = shape.n;
-    job.pearlhash_k = shape.k;
-    job.pearlhash_rank = shape.rank;
+    gpuTuning.setPearlJobShape(job, shape);
   }
 
   // The algorithm-independent part of a mining job built from a pool job.
@@ -267,115 +287,23 @@ module.exports = ({
     return job;
   }
 
-  // A 32-byte header hash followed by an 8-byte nonce at offset 32.
-  const nonceAt32Algos = new Set([ ...PROGPOW_ALGOS, "etchash", "octopus", "autolykos2", "fishhash" ]);
-  // Where each fixed-layout header carries its search nonce. Benchmark jobs always use it. Live jobs
-  // follow a pool's own noncebytes/nonceoffset where one is sent, except for C30, Verthash and
-  // BeamHash III, whose native searches fix the layout.
-  /** @type {Record<string, {noncebytes: number, nonceoffset: number}>} */
-  const headerNonces = {
-    c30: { noncebytes: 8, nonceoffset: 0 },
-    beamhash3: { noncebytes: 8, nonceoffset: 32 },
-    xelishashv3: { noncebytes: 8, nonceoffset: 40 },
-    nexapow: { noncebytes: 8, nonceoffset: 40 },
-    verthash: { noncebytes: 4, nonceoffset: 76 },
-  };
-  for (const [ algos, nonceoffset ] of /** @type {[Set<string>, number][]} */ ([
-    [ nonceAt32Algos, 32 ], [ KASPA_HEADER_ALGOS, 72 ], [ ZCASH_HEADER_ALGOS, 108 ],
-  ])) {
-    for (const algo of algos) { headerNonces[algo] = { noncebytes: 8, nonceoffset }; }
-  }
-  // Heights sampled from coin mainnets so benchmark DAG/table sizes match live pool jobs
-  // (epoch-0 sizes overstate hashrate by ~7-10% on these algos): ETC 2026-06-04, RVN and ERG 2026-06-12.
-  /** @type {Record<string, number>} */
-  const benchHeightByAlgo = {
-    etchash:    24689903,
-    octopus:    152521905,
-    kawpow:     4407982,
-    firopow:    600000,
-    evrprogpow: 1800000,
-    meowpow:    825000,
-    autolykos2: 1806198,
-  };
-  const moneroOceanAlgos = new Set([
-    "autolykos2",
-    "c29",
-    "cn/gpu",
-    "etchash",
-    "ghostrider",
-    "kawpow",
-    "panthera",
-    "rx/0",
-    "rx/arq",
-  ]);
-  const defaultBenchAlgos = new Set([
-    ...moneroOceanAlgos,
-    // rx/2 remains a useful compatibility benchmark. PearlHash is a headline GPU PoUW number even
-    // though neither algorithm is currently selected by MoneroOcean profitability switching.
-    "rx/2",
-    "pearlhash",
-  ]);
-
-  // A deterministic 140-byte Flux header for benching the Equihash 125,4 GPU solver (mainnet block
-  // 400000). Each Wagner solve over this header finds 2 distinct proofs in ~2.2 s on a B580, so the
-  // reported Sol/s is the solver's true throughput. The 32-byte nonce lives at offset 108.
-  const ZELHASH_BENCH_BLOB =
-    "04000000a8675c842f7a1342fadd00cd9b4e4909526b1c0ab5a747c5529b4deb13000000" +
-  "ce7d6ea2452245925fc70c3a08a3c3dd2ca4beab7481f237a19751666bfd25c3" +
-  "0fd282d94b1e1a7f2c57eb3fb9e2853d990753fa137e13c99bd43f220d4fce69" +
-  "90e44f5dce28421d" +
-  "600000160000000000000000000000000000000000000000000000009cfd1100";
-
-  const ZHASH_BENCH_BLOB =
-    "0400000008e9694cc2120ec1b5733cc12687b609058eec4f7046a521ad1d1e3049b40000" +
-    "3e7420ed6f40659de0305ef9b7ec037f4380ed9848bc1c015691c90aa16ff393" +
-    "0000000000000000000000000000000000000000000000000000000000000000" +
-    "c9310d5874e0001f" +
-    "000000000000000000000000000000010b000000000000000000000000666666";
-
-  const EQUIHASH192_7_BENCH_BLOB =
-    "04000000ecf888bb9e8440dff1eca5ff69c277e85462f306ec785719a76e4dd20f0b0000" +
-    "c450f3fd2a66b462f4133c48cc636655ac055de95072bd693514c9c7156dfa8de" +
-    "2004d086a6929b60cb4e4efbbfcf41d3fda50ad985fc421c990217a1daef400c5" +
-    "8d776ad03c141e8001fde00f6dcbadb169c9131b3a07c44e9b11ca00000000000000005b15db75";
-
-  const C30_BENCH_HEADER = "8bbb8897a7967634e15bae662ee23e16e8c85669f3ca0a9e6584f8f4aa41f220";
+  // Nonce offsets of the fixed header kinds (AlgorithmRecord.header); all three carry an 8-byte nonce.
+  const headerNonceOffsets = { hash32: 32, kaspa: 72, zcash: 108 };
 
   // Iron Fish pool jobs use a 180-byte header with the big-endian nonce at byte 172. Header values
   // do not affect benchmark cost, so keep the production shape deterministic and otherwise empty.
   const FISHHASH_BENCH_BLOB = "00".repeat(180);
 
-  // BeamHash III M4 keystone-shaped benchmark blob: prework(32) || nonce(8) || extranonce(4).
-  const BEAMHASH3_BENCH_BLOB =
-    "fc40996a518c221384c9f2542ca811cd66c4ccddb001ef40b9f9ba059c20352e010000000000000000000000";
-
-  const NEXAPOW_BENCH_BLOB =
-    "0a4ac49b2d02e3c8d12c7093255ba7c49624f9c374d9f1c2f8e37c58705e74b010000000000000001182dc5800000000";
-
-  // Benchmark headers of a fixed size. A supplied blob of another length is replaced by the
-  // deterministic default; `nonce` seeds an unset benchmark nonce.
-  /** @type {Record<string, {blob: string, nonce?: string}>} */
-  const benchHeaders = {
-    // BeamHash III: one Wagner solve per dispatch over a deterministic M4-shaped prework. A nonzero
-    // nonce keeps the native path from classifying the dispatch as an is_test gen run.
-    beamhash3: { blob: BEAMHASH3_BENCH_BLOB, nonce: "0100000000000000" },
-    verthash: { blob: "00".repeat(80) },
-    xelishashv3: { blob: "00".repeat(112) },
-    nexapow: { blob: NEXAPOW_BENCH_BLOB, nonce: "1182dc5800000000" },
-    // Equihash 192,7 counts input solves; ZHash and ZelHash count proofs.
-    equihash192_7: { blob: EQUIHASH192_7_BENCH_BLOB },
-    zhash: { blob: ZHASH_BENCH_BLOB },
-    zelhash: { blob: ZELHASH_BENCH_BLOB },
-  };
-  for (const algo of KASPA_HEADER_ALGOS) {
-    benchHeaders[algo] = { blob: "2a".repeat(32) + "52c9f84301000000" + "00".repeat(32) + "0000000000000000" };
-  }
-
-  // Place the nonce where the algorithm's fixed header carries it (headerNonces).
+  // Apply the fixed header layout shared by pool jobs and benchmarks. A bare hash needs space for its nonce.
   /** @param {MiningJob} job */
-  function setHeaderNonce(job) {
-    const layout = ownValue(headerNonces, job.algo);
+  function applyHeaderLayout(job) {
+    const record = algorithmRecord(job.algo);
+    const { header, nonce } = record;
+    const layout = header ? { noncebytes: 8, nonceoffset: headerNonceOffsets[header] } : nonce;
     if (layout) { Object.assign(job, layout); }
+    if (header === "hash32" && job.blob_hex?.length === 64) { job.blob_hex += "0000000000000000"; }
+    if (job.algo === "c30") { job.proofsize = 42; }
+    return record;
   }
 
   /** @param {unknown} value @param {string} algo @returns {number | bigint} */
@@ -388,7 +316,7 @@ module.exports = ({
   // pool's target or, when absent, its difficulty.
   /** @param {PoolJob} poolJob @param {MiningJob} job */
   function jobTarget(poolJob, job) {
-    const { algo } = job;
+    const { algo } = job, record = algorithmRecord(algo);
     const explicitTarget = poolJob.target || "";
     if (algo === "pearlhash" && poolJob.pearlhash_base_target) {
       if (!job.pearlhash_k || !job.pearlhash_rank) { throw new Error("PearlHash job shape is incomplete"); }
@@ -396,13 +324,14 @@ module.exports = ({
         poolJob.pearlhash_base_target, job.pearlhash_k, job.pearlhash_rank,
         job.pearlhash_cert_version);
     }
-    // These pools accept a 256-bit target. Verthash applies its own Stratum difficulty scale.
-    if (algo === "pearlhash" || ZCASH_HEADER_ALGOS.has(algo) || algo === "nexapow" || algo === "verthash") {
+    // These pools accept a 256-bit target (QPoW: the top half of its 512-bit bound, which is the same number).
+    // Verthash applies its own Stratum difficulty scale.
+    if (record.fullTarget) {
       if (explicitTarget) { return hexWithoutPrefix(explicitTarget).padStart(64, "0"); }
       const difficulty = validDifficulty(poolJob.difficulty, algo);
       return algo === "verthash" ? h.ethDiff2Target(difficulty, 256n) : h.fullDiff2Target(difficulty);
     }
-    if (!nonceAt32Algos.has(algo)) {
+    if (record.header !== "hash32") {
       if (explicitTarget) { return explicitTarget; }
       const difficulty = validDifficulty(poolJob.difficulty, algo);
       if (typeof difficulty === "number" && !Number.isInteger(difficulty)) {
@@ -422,14 +351,12 @@ module.exports = ({
   /** @param {MiningJob} job @param {PoolJob} poolJob */
   function addC29JobFields(job, poolJob) {
     job.proofsize = poolJob.proofsize || 42;
-    if (poolJob.pre_pow) { // GRIN
-      job.noncebytes  = poolJob.noncebytes || 4;
-      job.blob_hex    = poolJob.pre_pow + "00".repeat(job.noncebytes);
-      job.nonceoffset = poolJob.pre_pow.length / 2;
-    } else if (poolJob.blob) { // TARI C29
-      job.noncebytes  = poolJob.noncebytes || 8;
-      job.blob_hex    = "00".repeat(job.noncebytes) + poolJob.blob;
-      job.nonceoffset = 0;
+    const { pre_pow, blob } = poolJob;
+    if (pre_pow || blob) {
+      job.noncebytes = poolJob.noncebytes || (pre_pow ? 4 : 8);
+      const placeholder = "00".repeat(job.noncebytes);
+      job.blob_hex = pre_pow ? pre_pow + placeholder : placeholder + blob;
+      job.nonceoffset = pre_pow ? pre_pow.length / 2 : 0;
     } else {
       if (poolJob.noncebytes !== undefined) { job.noncebytes = poolJob.noncebytes; }
       if (poolJob.blob_hex !== undefined) { job.blob_hex = poolJob.blob_hex; }
@@ -437,17 +364,13 @@ module.exports = ({
     }
   }
 
-  /** @param {MiningJob} job */
-  function padNonceAt32Blob(job) {
-    if (nonceAt32Algos.has(job.algo) && job.blob_hex?.length === 64) { job.blob_hex += "0000000000000000"; }
-  }
-
+  // Apply the pool's optional overrides and retain the fields needed for share submission.
   /** @param {MiningJob} job @param {PoolJob} poolJob */
   function addPoolHeaderFields(job, poolJob) {
     // Pools send work as blob or blob_hex. Leave the job's default alone if both are absent.
     const blob = poolJob.blob || poolJob.blob_hex;
     if (blob !== undefined) { job.blob_hex = blob; }
-    setHeaderNonce(job);
+    const { header } = applyHeaderLayout(job);
     // C30 and Verthash fix their nonce slots. Other layouts accept the pool's offset, including zero.
     if (job.algo !== "c30" && job.algo !== "verthash") {
       job.noncebytes = poolJob.noncebytes || job.noncebytes || 4;
@@ -456,8 +379,7 @@ module.exports = ({
         job.nonceoffset ?? (job.algo === "ghostrider" ? 76 : 39);
     }
 
-    if (job.algo === "c30") { job.proofsize = 42; }
-    if (ZCASH_HEADER_ALGOS.has(job.algo)) {
+    if (header === "zcash") {
       // ZIP-301: the 32-byte nonce starts at byte 108. The search counter follows the pool's nonce1;
       // retain ntime and nonce1 length so submission can reconstruct nonce2.
       job.ntime       = poolJob.ntime || "";
@@ -467,14 +389,13 @@ module.exports = ({
       job.extranonce2 = poolJob.extranonce2 || "";
       job.ntime = poolJob.ntime || "";
     }
-    padNonceAt32Blob(job);
   }
 
   // BeamHash III blob = prework(32) || nonce(8) || extranonce(4). The pool's nonce prefix occupies the
   // leading physical nonce bytes. Native code stores the numeric counter in big-endian byte order.
   /** @param {MiningJob} job @param {PoolJob} poolJob @param {PoolConfig | undefined} pool */
   function addBeamhash3JobFields(job, poolJob, pool) {
-    setHeaderNonce(job);
+    applyHeaderLayout(job);
     // prework(64hex) || nonce(16hex, zero placeholder) || extranonce(8hex, zero) = 88 hex = 44 bytes.
     const prework = poolJob.header_hash || poolJob.blob_hex || "";
     if (!/^[0-9a-f]{64}$/i.test(prework)) { throw new Error("Invalid BeamHash III prework"); }
@@ -511,14 +432,13 @@ module.exports = ({
     const nonce = job.nonce;
     if (nonce !== undefined && !isValidNonce(nonce, noncebytes)) { throw new Error(`Invalid ${job.algo} nonce`); }
     const nonceMask = job.nicehash_mask;
-    if (nonceMask !== undefined &&
-        (typeof nonceMask !== "string" || !/^[0-9a-f]+$/i.test(nonceMask) || nonceMask.length > nonceHexLength)) {
+    if (nonceMask !== undefined && (!isNonceHex(nonceMask) || nonceMask.length > nonceHexLength)) {
       throw new Error(`Invalid ${job.algo} nonce mask`);
     }
     const nonceoffset = job.nonceoffset;
     const invalidNonceOffset = nonceoffset === undefined
       ? requireNonceOffset
-      : !Number.isSafeInteger(nonceoffset) || nonceoffset < 0 || nonceoffset + noncebytes > job.blob_hex.length / 2;
+      : !isSafeIntegerAtLeast(nonceoffset, 0) || nonceoffset + noncebytes > job.blob_hex.length / 2;
     if (invalidNonceOffset) { throw new Error(`Invalid ${job.algo} nonce offset`); }
     return /** @type {NativeJob} */ (job);
   }
@@ -530,14 +450,8 @@ module.exports = ({
     // Every native target parser also rejects zero, which a zero pool target or a difficulty too
     // large for the target width produces. Fail such a job once here, not as "Bad target hex" in
     // every worker. The "0x" prefix has no nonzero digit.
-    if (!isTargetHex(nativeJob.target) || !/[1-9a-f]/i.test(nativeJob.target)) {
-      throw new Error(`Invalid ${job.algo} target`);
-    }
-    const { job_token: jobToken, job_id: jobId, pool_id: poolId, worker_id: workerId } = nativeJob;
-    if (!isJobToken(jobToken)) { throw new Error(`Invalid ${job.algo} job token`); }
-    if (!isIdentifier(jobId)) { throw new Error(`Invalid ${job.algo} job_id`); }
-    if (!isIdentifier(poolId)) { throw new Error(`Invalid ${job.algo} pool_id`); }
-    if (!isIdentifier(workerId)) { throw new Error(`Invalid ${job.algo} worker_id`); }
+    const invalid = invalidLiveField(nativeJob, true);
+    if (invalid) { throw new Error(`Invalid ${job.algo} ${invalid}`); }
     return /** @type {LiveNativeJob} */ (nativeJob);
   }
 
@@ -550,22 +464,22 @@ module.exports = ({
   // Seed the nonce with the pool's extranonce (xn) prefix and mask that prefix as fixed.
   /** @param {MiningJob} job @param {PoolJob} poolJob */
   function addNoncePrefix(job, poolJob) {
-    // we need to create nonce with xn prefix and update nicehash_mask to cover it
-    const noncebytes = nonceByteCount(job);
-    const xn = poolJob.xn || "";
-    if (xn.length % 2 !== 0 || /[^0-9a-f]/i.test(xn)) { throw new Error("Invalid extranonce"); }
-    const noncePrefix = Buffer.from(xn, "hex").subarray(0, noncebytes);
-    job.nicehash_mask = nonceMaskHex(noncePrefix.length, noncebytes);
-    let suffix = Buffer.alloc(noncebytes - noncePrefix.length, 0x00);
-    if (job.algo === "c29" && poolJob.nonce === undefined && suffix.length > 0) {
-      // A same-template C29 job after an algorithm switch must not replay deterministic proof search.
-      suffix = crypto.randomBytes(suffix.length);
-      suffix[0] = (suffix[0] ?? 0) & 0x7f; // Leave room to advance without crossing the pool prefix.
+    const noncebytes = nonceByteCount(job), xn = poolJob.xn || "";
+    if (typeof xn !== "string" || xn.length % 2 !== 0 || /[^0-9a-f]/i.test(xn)) {
+      throw new Error("Invalid extranonce");
     }
-    const seed = Buffer.concat([ noncePrefix, suffix ]).toString("hex");
-    // Resume only this accepted job's counter, keeping its protected prefix unchanged.
-    job.nonce = poolJob.nonce === undefined ? seed : poolJob.nonce;
-    if (!isValidNonce(job.nonce, noncebytes, xn)) { throw new Error(`Invalid ${job.algo} nonce`); }
+    const prefix = xn.slice(0, noncebytes * 2).toLowerCase(), freeBytes = noncebytes - prefix.length / 2;
+    job.nicehash_mask = nonceMaskHex(prefix.length / 2, noncebytes);
+    if (poolJob.nonce !== undefined) {
+      // Resume only this accepted job's counter, keeping its protected prefix unchanged.
+      job.nonce = poolJob.nonce;
+    } else if (job.algo === "c29" && freeBytes > 0) {
+      // A same-template C29 job after an algorithm switch must not replay deterministic proof search.
+      const suffix = crypto.randomBytes(freeBytes);
+      suffix[0] = (suffix[0] ?? 0) & 0x7f; // Leave room to advance without crossing the pool prefix.
+      job.nonce = prefix + suffix.toString("hex");
+    } else { job.nonce = prefix.padEnd(noncebytes * 2, "0"); }
+    if (!isValidNonce(job.nonce, noncebytes, prefix)) { throw new Error(`Invalid ${job.algo} nonce`); }
   }
 
   /** @param {MiningJob} job @param {number} pool_id */
@@ -680,8 +594,10 @@ module.exports = ({
     poolJob.noncebytes = nonceByteCount(nativeJob);
     // Pool notifications can arrive while the already-closed workers are draining.
     if (isExiting()) { return nativeJob; }
+    // Refuse a job the workers cannot take before it replaces the live job or its workers.
+    h.workerCommandLine({ type: "job", job: nativeJob });
     ensureWorkersForJob(algo, dev);
-    setAlgoMsr(algo);
+    writeMsrs(algo);
     setLastJob(nativeJob);
     h.messageWorkers({ type: "job", job: nativeJob });
     return nativeJob;
@@ -727,46 +643,38 @@ module.exports = ({
     job.nonceoffset ??= 39;
     // The native core historically supplied these defaults. Make them explicit at the JavaScript
     // boundary so every benchmark command has the same complete nonce layout as a live job.
-    setHeaderNonce(job);
-    if (job.algo === "c30") {
-      job.proofsize = 42;
-      if (job.blob_hex?.length === 80) {
-        // Normalize the old test-vector header||nonce form to the one live search representation:
-        // a 32-byte Cortex seal hash plus an external 64-bit nonce counter.
-        if (/[^0-9a-f]/i.test(job.blob_hex)) { throw new Error("Invalid c30 job blob"); }
-        job.nonce ||= reverseHex(job.blob_hex.slice(64));
-        job.blob_hex = job.blob_hex.slice(0, 64);
-      } else if (!job.blob_hex || job.blob_hex.length !== 64) { job.blob_hex = C30_BENCH_HEADER; }
-      job.nonce = job.nonce || "1e000000d90820d4";
+    const record = applyHeaderLayout(job);
+    if (job.algo === "c30" && job.blob_hex?.length === 80) {
+      // Normalize the old test-vector header||nonce form to the one live search representation:
+      // a 32-byte Cortex seal hash plus an external 64-bit nonce counter.
+      if (/[^0-9a-f]/i.test(job.blob_hex)) { throw new Error("Invalid c30 job blob"); }
+      job.nonce ||= reverseHex(job.blob_hex.slice(64));
+      job.blob_hex = job.blob_hex.slice(0, 64);
     }
-    padNonceAt32Blob(job);
     if (job.algo === "fishhash" && job.blob_hex?.length !== 80) {
       if (job.blob_hex?.length !== 360) { job.blob_hex = FISHHASH_BENCH_BLOB; }
       // FishHash v3 stores its 8-byte randomness at the end of the 180-byte header.
       job.nonceoffset = 172;
     }
-    const header = ownValue(benchHeaders, job.algo);
-    if (header) {
-      if (job.blob_hex?.length !== header.blob.length) { job.blob_hex = header.blob; }
-      if (header.nonce) { job.nonce = job.nonce || header.nonce; }
+    if (record.bench) {
+      if (job.blob_hex?.length !== record.bench.blob.length) { job.blob_hex = record.bench.blob; }
+      if (record.bench.nonce) { job.nonce = job.nonce || record.bench.nonce; }
     }
-    if (ZCASH_HEADER_ALGOS.has(job.algo) && job.blob_hex) {
+    if (record.header === "zcash" && job.blob_hex) {
       // The solver's search counter starts at zero inside the 32-byte header nonce.
       job.blob_hex = job.blob_hex.slice(0, 216) + "0".repeat(16) + job.blob_hex.slice(232);
-      job.height = job.height || 400000;
     }
     if (job.algo === "beamhash3") { job.nicehash_mask = job.nicehash_mask || "0000000000000000"; }
     // Benchmark the steady no-share path, not the all-candidate test target.
     if (job.algo === "nexapow") { job.target = "00".repeat(32); }
-    const benchmarkHeight = benchHeightByAlgo[job.algo];
-    if (benchmarkHeight) { job.height = job.height || benchmarkHeight; }
+    if (record.benchHeight) { job.height = job.height || record.benchHeight; }
     if (job.algo === "etchash") { job.seed_hex = ""; }
     return validateMiningBlob(job);
   }
 
   return {
-    setAlgoMsr, requestedJobBackend, jobBackend, resolvedDeviceList,
+    writeMsrs, requestedJobBackend, jobBackend, resolvedDeviceList,
     configuredTuning, recreateWorkers, restartLiveJob, workerRuntimeEnv, setJob,
-    prepareTestJob, prepareBenchmarkJob, defaultBenchAlgos, moneroOceanAlgos,
+    prepareTestJob, prepareBenchmarkJob,
   };
 };
