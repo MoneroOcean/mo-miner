@@ -58,10 +58,6 @@ namespace randomx {
 	void CompiledVm<softAes>::execute() {
 		PROFILE_SCOPE(RandomX_JIT_execute);
 
-#		if defined(XMRIG_ARM) || defined(XMRIG_RISCV)
-		memcpy(reg.f, config.eMask, sizeof(config.eMask));
-#		endif
-
 		const uint8_t* p = mem.memory;
 
 		// dataset prefetch for the first iteration of the main loop

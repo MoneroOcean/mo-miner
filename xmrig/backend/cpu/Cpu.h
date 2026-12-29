@@ -30,9 +30,6 @@ class Cpu
 {
 public:
     static ICpuInfo *info();
-    static void release();
-
-    inline static Assembly::Id assembly(Assembly::Id hint) { return hint == Assembly::AUTO ? Cpu::info()->assembly() : hint; }
 };
 
 

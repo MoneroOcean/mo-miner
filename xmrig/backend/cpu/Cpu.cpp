@@ -17,38 +17,13 @@
  */
 
 
-#include <cassert>
-
-
 #include "backend/cpu/Cpu.h"
-
-
-#if defined(XMRIG_FEATURE_HWLOC)
-#   include "backend/cpu/platform/HwlocCpuInfo.h"
-#else
-#   include "backend/cpu/platform/BasicCpuInfo.h"
-#endif
-
-
-static xmrig::ICpuInfo *cpuInfo = nullptr;
+#include "backend/cpu/platform/BasicCpuInfo.h"
 
 
 xmrig::ICpuInfo *xmrig::Cpu::info()
 {
-    if (cpuInfo == nullptr) {
-#       if defined(XMRIG_FEATURE_HWLOC)
-        cpuInfo = new HwlocCpuInfo();
-#       else
-        cpuInfo = new BasicCpuInfo();
-#       endif
-    }
-
-    return cpuInfo;
-}
-
-
-void xmrig::Cpu::release()
-{
-    delete cpuInfo;
-    cpuInfo = nullptr;
+    // Concurrent workers must see one fully initialized CPU feature set.
+    static BasicCpuInfo cpuInfo;
+    return &cpuInfo;
 }

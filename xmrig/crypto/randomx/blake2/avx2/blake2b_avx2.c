@@ -40,33 +40,34 @@ ALIGN(64) static const uint64_t blake2b_IV[8] = {
 
 #include "blake2b-load-avx2.h"
 
-#define BLAKE2B_ROUND_V1(a, b, c, d, r, m) do { \
-  __m256i b0;                                   \
-  BLAKE2B_LOAD_MSG_ ##r ##_1(b0);               \
-  BLAKE2B_G1_V1(a, b, c, d, b0);                \
-  BLAKE2B_LOAD_MSG_ ##r ##_2(b0);               \
-  BLAKE2B_G2_V1(a, b, c, d, b0);                \
-  BLAKE2B_DIAG_V1(a, b, c, d);                  \
-  BLAKE2B_LOAD_MSG_ ##r ##_3(b0);               \
-  BLAKE2B_G1_V1(a, b, c, d, b0);                \
-  BLAKE2B_LOAD_MSG_ ##r ##_4(b0);               \
-  BLAKE2B_G2_V1(a, b, c, d, b0);                \
-  BLAKE2B_UNDIAG_V1(a, b, c, d);                \
+#define BLAKE2B_ROUND_V1(a, b, c, d, r) do { \
+  __m256i b0;                                \
+  BLAKE2B_MSG_ ##r ##_1(b0);                 \
+  BLAKE2B_G1_V1(a, b, c, d, b0);             \
+  BLAKE2B_MSG_ ##r ##_2(b0);                 \
+  BLAKE2B_G2_V1(a, b, c, d, b0);             \
+  BLAKE2B_DIAG_V1(a, b, c, d);               \
+  BLAKE2B_MSG_ ##r ##_3(b0);                 \
+  BLAKE2B_G1_V1(a, b, c, d, b0);             \
+  BLAKE2B_MSG_ ##r ##_4(b0);                 \
+  BLAKE2B_G2_V1(a, b, c, d, b0);             \
+  BLAKE2B_UNDIAG_V1(a, b, c, d);             \
 } while(0)
 
-#define BLAKE2B_ROUNDS_V1(a, b, c, d, m) do {   \
-  BLAKE2B_ROUND_V1(a, b, c, d,  0, (m));        \
-  BLAKE2B_ROUND_V1(a, b, c, d,  1, (m));        \
-  BLAKE2B_ROUND_V1(a, b, c, d,  2, (m));        \
-  BLAKE2B_ROUND_V1(a, b, c, d,  3, (m));        \
-  BLAKE2B_ROUND_V1(a, b, c, d,  4, (m));        \
-  BLAKE2B_ROUND_V1(a, b, c, d,  5, (m));        \
-  BLAKE2B_ROUND_V1(a, b, c, d,  6, (m));        \
-  BLAKE2B_ROUND_V1(a, b, c, d,  7, (m));        \
-  BLAKE2B_ROUND_V1(a, b, c, d,  8, (m));        \
-  BLAKE2B_ROUND_V1(a, b, c, d,  9, (m));        \
-  BLAKE2B_ROUND_V1(a, b, c, d, 10, (m));        \
-  BLAKE2B_ROUND_V1(a, b, c, d, 11, (m));        \
+/* The last two rounds repeat the first two message permutations. */
+#define BLAKE2B_ROUNDS_V1(a, b, c, d) do { \
+  BLAKE2B_ROUND_V1(a, b, c, d, 0); \
+  BLAKE2B_ROUND_V1(a, b, c, d, 1); \
+  BLAKE2B_ROUND_V1(a, b, c, d, 2); \
+  BLAKE2B_ROUND_V1(a, b, c, d, 3); \
+  BLAKE2B_ROUND_V1(a, b, c, d, 4); \
+  BLAKE2B_ROUND_V1(a, b, c, d, 5); \
+  BLAKE2B_ROUND_V1(a, b, c, d, 6); \
+  BLAKE2B_ROUND_V1(a, b, c, d, 7); \
+  BLAKE2B_ROUND_V1(a, b, c, d, 8); \
+  BLAKE2B_ROUND_V1(a, b, c, d, 9); \
+  BLAKE2B_ROUND_V1(a, b, c, d, 0); \
+  BLAKE2B_ROUND_V1(a, b, c, d, 1); \
 } while(0)
 
 #define DECLARE_MESSAGE_WORDS(m)                                       \
@@ -77,8 +78,7 @@ ALIGN(64) static const uint64_t blake2b_IV[8] = {
   const __m256i m4 = _mm256_broadcastsi128_si256(LOADU128((m) +  64)); \
   const __m256i m5 = _mm256_broadcastsi128_si256(LOADU128((m) +  80)); \
   const __m256i m6 = _mm256_broadcastsi128_si256(LOADU128((m) +  96)); \
-  const __m256i m7 = _mm256_broadcastsi128_si256(LOADU128((m) + 112)); \
-  __m256i t0, t1;
+  const __m256i m7 = _mm256_broadcastsi128_si256(LOADU128((m) + 112));
 
 #define BLAKE2B_COMPRESS_V1(a, b, m, t0, t1, f0, f1) do { \
   DECLARE_MESSAGE_WORDS(m)                                \
@@ -89,7 +89,7 @@ ALIGN(64) static const uint64_t blake2b_IV[8] = {
     LOAD(&blake2b_IV[4]),                                 \
     _mm256_set_epi64x(f1, f0, t1, t0)                     \
   );                                                      \
-  BLAKE2B_ROUNDS_V1(a, b, c, d, m);                       \
+  BLAKE2B_ROUNDS_V1(a, b, c, d);                          \
   a = XOR(a, c);                                          \
   b = XOR(b, d);                                          \
   a = XOR(a, iv0);                                        \

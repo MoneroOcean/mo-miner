@@ -138,33 +138,17 @@ struct RandomX_ConfigurationBase
 	uint32_t AddressMask_Calculated[4];
 	uint32_t ScratchpadL3Mask_Calculated;
 	uint32_t ScratchpadL3Mask64_Calculated;
-
-#	if (XMRIG_ARM == 8) || defined(XMRIG_RISCV)
-	uint32_t Log2_ScratchpadL1;
-	uint32_t Log2_ScratchpadL2;
-	uint32_t Log2_ScratchpadL3;
-	uint32_t Log2_DatasetBaseSize;
-	uint32_t Log2_CacheSize;
-#	endif
 };
 
 struct RandomX_ConfigurationMonero : public RandomX_ConfigurationBase {};
 struct RandomX_ConfigurationMoneroV2 : public RandomX_ConfigurationBase { RandomX_ConfigurationMoneroV2(); };
 struct RandomX_ConfigurationWownero : public RandomX_ConfigurationBase { RandomX_ConfigurationWownero(); };
-struct RandomX_ConfigurationArqma : public RandomX_ConfigurationBase { RandomX_ConfigurationArqma(); };
-struct RandomX_ConfigurationGraft : public RandomX_ConfigurationBase { RandomX_ConfigurationGraft(); };
-struct RandomX_ConfigurationSafex : public RandomX_ConfigurationBase { RandomX_ConfigurationSafex(); };
 struct RandomX_ConfigurationScala : public RandomX_ConfigurationBase { RandomX_ConfigurationScala(); };
-struct RandomX_ConfigurationYada : public RandomX_ConfigurationBase { RandomX_ConfigurationYada(); };
 
 extern RandomX_ConfigurationMonero RandomX_MoneroConfig;
 extern RandomX_ConfigurationMoneroV2 RandomX_MoneroConfigV2;
 extern RandomX_ConfigurationWownero RandomX_WowneroConfig;
-extern RandomX_ConfigurationArqma RandomX_ArqmaConfig;
-extern RandomX_ConfigurationGraft RandomX_GraftConfig;
-extern RandomX_ConfigurationSafex RandomX_SafexConfig;
 extern RandomX_ConfigurationScala RandomX_ScalaConfig;
-extern RandomX_ConfigurationYada RandomX_YadaConfig;
 
 alignas(64) extern RandomX_ConfigurationBase RandomX_CurrentConfig;
 
@@ -247,16 +231,6 @@ RANDOMX_EXPORT unsigned long randomx_dataset_item_count(void);
 RANDOMX_EXPORT void randomx_init_dataset(randomx_dataset *dataset, randomx_cache *cache, unsigned long startItem, unsigned long itemCount);
 
 /**
- * Returns a pointer to the internal memory buffer of the dataset structure. The size
- * of the internal memory buffer is randomx_dataset_item_count() * RANDOMX_DATASET_ITEM_SIZE.
- *
- * @param dataset is dataset is a pointer to a previously allocated randomx_dataset structure. Must not be NULL.
- *
- * @return Pointer to the internal memory buffer of the dataset structure.
-*/
-RANDOMX_EXPORT void *randomx_get_dataset_memory(randomx_dataset *dataset);
-
-/**
  * Releases all memory occupied by the randomx_dataset structure.
  *
  * @param dataset is a pointer to a previously allocated randomx_dataset structure.
@@ -287,25 +261,6 @@ RANDOMX_EXPORT void randomx_release_dataset(randomx_dataset *dataset);
  *         (4) dataset parameter is NULL and RANDOMX_FLAG_FULL_MEM is set
 */
 RANDOMX_EXPORT randomx_vm *randomx_create_vm(randomx_flags flags, randomx_cache *cache, randomx_dataset *dataset, uint8_t *scratchpad, uint32_t node);
-
-/**
- * Reinitializes a virtual machine with a new Cache. This function should be called anytime
- * the Cache is reinitialized with a new key.
- *
- * @param machine is a pointer to a randomx_vm structure that was initialized
- *        without RANDOMX_FLAG_FULL_MEM. Must not be NULL.
- * @param cache is a pointer to an initialized randomx_cache structure. Must not be NULL.
-*/
-RANDOMX_EXPORT void randomx_vm_set_cache(randomx_vm *machine, randomx_cache* cache);
-
-/**
- * Reinitializes a virtual machine with a new Dataset.
- *
- * @param machine is a pointer to a randomx_vm structure that was initialized
- *        with RANDOMX_FLAG_FULL_MEM. Must not be NULL.
- * @param dataset is a pointer to an initialized randomx_dataset structure. Must not be NULL.
-*/
-RANDOMX_EXPORT void randomx_vm_set_dataset(randomx_vm *machine, randomx_dataset *dataset);
 
 /**
  * Releases all memory occupied by the randomx_vm structure.

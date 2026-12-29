@@ -28,33 +28,10 @@ class Assembly
 public:
     enum Id : int {
         NONE,
-        AUTO,
         INTEL,
         RYZEN,
-        BULLDOZER,
-        MAX
+        BULLDOZER
     };
-
-
-    inline Assembly()                                                   {}
-    inline Assembly(Id id) : m_id(id)                                   {}
-    inline Assembly(const char *assembly) : m_id(parse(assembly))       {}
-
-    static Id parse(const char *assembly, Id defaultValue = AUTO);
-
-    const char *toString() const;
-
-    inline bool isEqual(const Assembly &other) const      { return m_id == other.m_id; }
-    inline Id id() const                                  { return m_id; }
-
-    inline bool operator!=(Assembly::Id id) const         { return m_id != id; }
-    inline bool operator!=(const Assembly &other) const   { return !isEqual(other); }
-    inline bool operator==(Assembly::Id id) const         { return m_id == id; }
-    inline bool operator==(const Assembly &other) const   { return isEqual(other); }
-    inline operator Assembly::Id() const                  { return m_id; }
-
-private:
-    Id m_id = AUTO;
 };
 
 

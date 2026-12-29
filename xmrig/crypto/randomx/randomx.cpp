@@ -37,10 +37,6 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #if defined(_M_X64) || defined(__x86_64__)
 #include "crypto/randomx/jit_compiler_x86_static.hpp"
-#elif (XMRIG_ARM == 8)
-#include "crypto/randomx/jit_compiler_a64_static.hpp"
-#elif defined(__riscv) && defined(__riscv_xlen) && (__riscv_xlen == 64)
-#include "crypto/randomx/jit_compiler_rv64_static.hpp"
 #endif
 
 #include "backend/cpu/Cpu.h"
@@ -50,8 +46,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <cassert>
 
 extern "C" {
-#include "crypto/randomx/panthera/yespower.h"
-#include "crypto/randomx/panthera/KangarooTwelve.h"
+#include "native/panthera/yespower.h"
+#include "native/panthera/k12.h"
 }
 
 #include "crypto/rx/Profiler.h"
@@ -91,37 +87,6 @@ RandomX_ConfigurationWownero::RandomX_ConfigurationWownero()
 	fillAes4Rx4_Key[5] = fillAes4Rx4_Key[1];
 	fillAes4Rx4_Key[6] = fillAes4Rx4_Key[2];
 	fillAes4Rx4_Key[7] = fillAes4Rx4_Key[3];
-}
-
-RandomX_ConfigurationArqma::RandomX_ConfigurationArqma()
-{
-	ArgonIterations = 1;
-	ArgonSalt = "RandomARQ\x01";
-	ProgramIterations = 1024;
-	ProgramCount = 4;
-	ScratchpadL2_Size = 131072;
-	ScratchpadL3_Size = 262144;
-}
-
-RandomX_ConfigurationGraft::RandomX_ConfigurationGraft()
-{
-	ArgonLanes = 2;
-	ArgonSalt = "RandomX-Graft\x01";
-	ProgramSize = 280;
-	RANDOMX_FREQ_IROR_R = 7;
-	RANDOMX_FREQ_IROL_R = 3;
-}
-
-RandomX_ConfigurationSafex::RandomX_ConfigurationSafex()
-{
-	ArgonSalt = "RandomSFX\x01";
-}
-
-RandomX_ConfigurationYada::RandomX_ConfigurationYada()
-{
-	ArgonSalt = "RandomXYadaCoin\x03";
-	SuperscalarLatency = 150;
-	ArgonIterations = 4;
 }
 
 RandomX_ConfigurationScala::RandomX_ConfigurationScala()
@@ -231,10 +196,6 @@ RandomX_ConfigurationBase::RandomX_ConfigurationBase()
 #	endif
 }
 
-#if (XMRIG_ARM == 8) || defined(XMRIG_RISCV)
-static uint32_t Log2(size_t value) { return (value > 1) ? (Log2(value / 2) + 1) : 0; }
-#endif
-
 static int scratchpadPrefetchMode = 1;
 
 void randomx_set_scratchpad_prefetch_mode(int mode)
@@ -299,27 +260,6 @@ typedef void(randomx::JitCompilerX86::* InstructionGeneratorX86_2)(const randomx
 #define JIT_HANDLE(x, prev) do { \
 		const InstructionGeneratorX86_2 p = &randomx::JitCompilerX86::h_##x; \
 		memcpy(randomx::JitCompilerX86::engine + k, &p, sizeof(randomx::JitCompilerX86::engine[k])); \
-	} while (0)
-
-#elif (XMRIG_ARM == 8)
-
-	Log2_ScratchpadL1 = Log2(ScratchpadL1_Size);
-	Log2_ScratchpadL2 = Log2(ScratchpadL2_Size);
-	Log2_ScratchpadL3 = Log2(ScratchpadL3_Size);
-	Log2_DatasetBaseSize = Log2(DatasetBaseSize);
-	Log2_CacheSize = Log2((ArgonMemory * randomx::ArgonBlockSize) / randomx::CacheLineSize);
-
-#define JIT_HANDLE(x, prev) randomx::JitCompilerA64::engine[k] = &randomx::JitCompilerA64::h_##x
-
-#elif defined(XMRIG_RISCV)
-
-	Log2_ScratchpadL1 = Log2(ScratchpadL1_Size);
-	Log2_ScratchpadL2 = Log2(ScratchpadL2_Size);
-	Log2_ScratchpadL3 = Log2(ScratchpadL3_Size);
-
-#define JIT_HANDLE(x, prev) do { \
-		randomx::JitCompilerRV64::engine[k] = &randomx::JitCompilerRV64::v1_##x; \
-		randomx::JitCompilerRV64::inst_map[k] = static_cast<uint8_t>(randomx::InstructionType::x); \
 	} while (0)
 
 #else
@@ -404,11 +344,7 @@ typedef void(randomx::JitCompilerX86::* InstructionGeneratorX86_2)(const randomx
 RandomX_ConfigurationMonero RandomX_MoneroConfig;
 RandomX_ConfigurationMoneroV2 RandomX_MoneroConfigV2;
 RandomX_ConfigurationWownero RandomX_WowneroConfig;
-RandomX_ConfigurationArqma RandomX_ArqmaConfig;
-RandomX_ConfigurationGraft RandomX_GraftConfig;
-RandomX_ConfigurationSafex RandomX_SafexConfig;
 RandomX_ConfigurationScala RandomX_ScalaConfig;
-RandomX_ConfigurationYada RandomX_YadaConfig;
 
 alignas(64) RandomX_ConfigurationBase RandomX_CurrentConfig;
 
@@ -427,8 +363,7 @@ static void calculate_initial_hash(uint64_t (&tempHash)[8], const void* input, s
 		memset(tempHash, 0, sizeof(tempHash));
 		return;
 	}
-	KangarooTwelve(reinterpret_cast<const unsigned char*>(tempHash), sizeof(tempHash),
-	               reinterpret_cast<unsigned char*>(tempHash), 32, nullptr, 0);
+	panthera_k12_64_to_32(reinterpret_cast<const uint8_t*>(tempHash), reinterpret_cast<uint8_t*>(tempHash));
 }
 
 extern "C" {
@@ -505,11 +440,6 @@ extern "C" {
 		assert(startItem < DatasetItemCount && itemCount <= DatasetItemCount);
 		assert(startItem + itemCount <= DatasetItemCount);
 		cache->datasetInit(cache, dataset->memory + startItem * randomx::CacheLineSize, startItem, startItem + itemCount);
-	}
-
-	void *randomx_get_dataset_memory(randomx_dataset *dataset) {
-		assert(dataset != nullptr);
-		return dataset->memory;
 	}
 
 	void randomx_release_dataset(randomx_dataset *dataset) {
@@ -614,18 +544,6 @@ extern "C" {
 		}
 
 		return vm;
-	}
-
-	void randomx_vm_set_cache(randomx_vm *machine, randomx_cache* cache) {
-		assert(machine != nullptr);
-		assert(cache != nullptr && cache->isInitialized());
-		machine->setCache(cache);
-	}
-
-	void randomx_vm_set_dataset(randomx_vm *machine, randomx_dataset *dataset) {
-		assert(machine != nullptr);
-		assert(dataset != nullptr);
-		machine->setDataset(dataset);
 	}
 
 	void randomx_destroy_vm(randomx_vm* vm) {

@@ -19,7 +19,6 @@
 
 #include "hw/msr/Msr.h"
 #include "backend/cpu/Cpu.h"
-#include "base/io/log/Log.h"
 
 
 #include <string>
@@ -74,7 +73,6 @@ public:
             }
 
             if (!DeleteService(service)) {
-                LOG_ERR("%s " RED("failed to remove WinRing0 driver, error %u"), Msr::tag(), GetLastError());
                 result = false;
             }
         }
@@ -102,13 +100,6 @@ xmrig::Msr::Msr() : d_ptr(new MsrPrivate())
 
     d_ptr->manager = OpenSCManager(nullptr, nullptr, SC_MANAGER_ALL_ACCESS);
     if (!d_ptr->manager) {
-        if ((err = GetLastError()) == ERROR_ACCESS_DENIED) {
-            LOG_WARN("%s " YELLOW_BOLD("to access MSR registers Administrator privileges required."), tag());
-        }
-        else {
-            LOG_ERR("%s " RED("failed to open service control manager, error %u"), tag(), err);
-        }
-
         return;
     }
 
@@ -121,7 +112,6 @@ xmrig::Msr::Msr() : d_ptr(new MsrPrivate())
     } while (err == ERROR_INSUFFICIENT_BUFFER);
 
     if (err != ERROR_SUCCESS) {
-        LOG_ERR("%s " RED("failed to get path to driver, error %u"), tag(), err);
         return;
     }
 
@@ -137,24 +127,8 @@ xmrig::Msr::Msr() : d_ptr(new MsrPrivate())
 
     d_ptr->service = OpenServiceW(d_ptr->manager, kServiceName, SERVICE_ALL_ACCESS);
     if (d_ptr->service) {
-        LOG_WARN("%s " YELLOW("service ") YELLOW_BOLD("WinRing0_1_2_0") YELLOW(" already exists"), tag());
-
         SERVICE_STATUS status;
         const auto rc = QueryServiceStatus(d_ptr->service, &status);
-
-        if (rc) {
-            DWORD dwBytesNeeded = 0;
-
-            QueryServiceConfigA(d_ptr->service, nullptr, 0, &dwBytesNeeded);
-            if (GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
-                std::vector<BYTE> buffer(dwBytesNeeded);
-                auto config = reinterpret_cast<LPQUERY_SERVICE_CONFIGA>(buffer.data());
-
-                if (QueryServiceConfigA(d_ptr->service, config, buffer.size(), &dwBytesNeeded)) {
-                    LOG_INFO("%s " YELLOW("service path: ") YELLOW_BOLD("\"%s\""), tag(), config->lpBinaryPathName);
-                }
-            }
-        }
 
         if (rc && status.dwCurrentState == SERVICE_RUNNING) {
             d_ptr->reuse = true;
@@ -166,7 +140,6 @@ xmrig::Msr::Msr() : d_ptr(new MsrPrivate())
 
     d_ptr->driver = CreateFileW(L"\\\\.\\" SERVICE_NAME, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (d_ptr->driver != INVALID_HANDLE_VALUE) {
-        LOG_WARN("%s " YELLOW("service ") YELLOW_BOLD("WinRing0_1_2_0") YELLOW(" already exists, but with a different service name"), tag());
         d_ptr->reuse = true;
         return;
     }
@@ -174,21 +147,12 @@ xmrig::Msr::Msr() : d_ptr(new MsrPrivate())
     if (!d_ptr->reuse) {
         d_ptr->service = CreateServiceW(d_ptr->manager, kServiceName, kServiceName, SERVICE_ALL_ACCESS, SERVICE_KERNEL_DRIVER, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, path.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr);
         if (!d_ptr->service) {
-            LOG_ERR("%s " RED("failed to install WinRing0 driver, error %u"), tag(), GetLastError());
-
             return;
         }
 
         if (!StartService(d_ptr->service, 0, nullptr)) {
             err = GetLastError();
             if (err != ERROR_SERVICE_ALREADY_RUNNING) {
-                if (err == ERROR_FILE_NOT_FOUND) {
-                    LOG_ERR("%s " RED("failed to start WinRing0 driver: ") RED_BOLD("\"WinRing0x64.sys not found\""), tag());
-                }
-                else {
-                    LOG_ERR("%s " RED("failed to start WinRing0 driver, error %u"), tag(), err);
-                }
-
                 d_ptr->uninstall();
 
                 return;
@@ -197,9 +161,6 @@ xmrig::Msr::Msr() : d_ptr(new MsrPrivate())
     }
 
     d_ptr->driver = CreateFileW(L"\\\\.\\" SERVICE_NAME, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (d_ptr->driver == INVALID_HANDLE_VALUE) {
-        LOG_ERR("%s " RED("failed to connect to WinRing0 driver, error %u"), tag(), GetLastError());;
-    }
 }
 
 

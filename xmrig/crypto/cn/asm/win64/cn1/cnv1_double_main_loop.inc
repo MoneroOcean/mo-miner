@@ -19,34 +19,34 @@
 	and	r10d, 2097136
 	mov	rdi, QWORD PTR [r8+32]
 	xor	rdi, QWORD PTR [r8]
-	movd	xmm3, rbx
+	CN_MOVQ	xmm3, rbx
 	mov	rbp, QWORD PTR [r8+40]
 	mov	r9, rdi
 	xor	rbp, QWORD PTR [r8+8]
-	movd	xmm0, rsi
+	CN_MOVQ	xmm0, rsi
 	mov	rcx, QWORD PTR [rdx+56]
 	and	r9d, 2097136
 	xor	rcx, QWORD PTR [rdx+24]
-	movd	xmm4, rdi
+	CN_MOVQ	xmm4, rdi
 	mov	rax, QWORD PTR [rdx+48]
 	xor	rax, QWORD PTR [rdx+16]
 	mov	r14, QWORD PTR [rdx+224]
 	mov	r13, QWORD PTR [rdx+232]
 	mov	r15, QWORD PTR [r8+224]
 	punpcklqdq xmm3, xmm0
-	movd	xmm0, rbp
-	movd	xmm5, rax
+	CN_MOVQ	xmm0, rbp
+	CN_MOVQ	xmm5, rax
 	punpcklqdq xmm4, xmm0
 	mov	rax, QWORD PTR [r8+48]
-	movd	xmm0, rcx
+	CN_MOVQ	xmm0, rcx
 	xor	rax, QWORD PTR [r8+16]
 	mov	rcx, QWORD PTR [r8+56]
 	xor	rcx, QWORD PTR [r8+24]
 	movdqu	xmm1, XMMWORD PTR [r14+r10]
-	movd	xmm6, rax
+	CN_MOVQ	xmm6, rax
 	punpcklqdq xmm5, xmm0
 	mov	rax, QWORD PTR [rdx+240]
-	movd	xmm0, rcx
+	CN_MOVQ	xmm0, rcx
 	movdqu	xmm2, XMMWORD PTR [r15+r9]
 	mov	QWORD PTR [rsp], rax
 	mov	rax, QWORD PTR [r8+240]
@@ -58,10 +58,10 @@ main_loop_cnv1_double:
 	aesenc	xmm1, xmm3
 	aesenc	xmm2, xmm4
 	movdqa	xmm0, xmm1
-	movd	r11, xmm2
+	CN_MOVQ	r11, xmm2
 	pxor	xmm0, xmm5
 	movdqa	xmm5, xmm1
-	movd	QWORD PTR [r14+r10], xmm0
+	movq	QWORD PTR [r14+r10], xmm0
 	pextrq	rcx, xmm0, 1
 	mov	eax, ecx
 	movdqa	xmm0, xmm2
@@ -71,13 +71,13 @@ main_loop_cnv1_double:
 	mov	eax, DWORD PTR [r13+rax*4]
 	xor	rax, rcx
 	mov	QWORD PTR [r14+r10+8], rax
-	movd	QWORD PTR [r15+r9], xmm0
+	movq	QWORD PTR [r15+r9], xmm0
 	pextrq	rcx, xmm0, 1
 	mov	eax, ecx
 	shr	rax, 24
 	mov	eax, DWORD PTR [r13+rax*4]
 	xor	rax, rcx
-	movd	rcx, xmm1
+	CN_MOVQ	rcx, xmm1
 	mov	QWORD PTR [r15+r9+8], rax
 	mov	r9, rcx
 	and	r9d, 2097136
@@ -97,7 +97,7 @@ main_loop_cnv1_double:
 	and	r8d, 2097136
 	mov	r10, rbx
 	and	r10d, 2097136
-	movd	xmm3, rbx
+	CN_MOVQ	xmm3, rbx
 	pinsrq	xmm3, rsi, 1
 	mov	r9, QWORD PTR [r15+r8]
 	mov	rcx, QWORD PTR [r15+r8+8]
@@ -114,7 +114,7 @@ main_loop_cnv1_double:
 	mov	r9, rdi
 	xor	rbp, rcx
 	and	r9d, 2097136
-	movd	xmm4, rdi
+	CN_MOVQ	xmm4, rdi
 	pinsrq	xmm4, rbp, 1
 	movdqu	xmm2, XMMWORD PTR [r15+r9]
 	sub	r12, 1

@@ -18,9 +18,7 @@
 
 
 #include "hw/msr/Msr.h"
-#include "3rdparty/fmt/core.h"
 #include "backend/cpu/Cpu.h"
-#include "base/io/log/Log.h"
 
 
 #include <array>
@@ -41,7 +39,7 @@ namespace xmrig {
 
 static int msr_open(int32_t cpu, int flags)
 {
-    const auto name = fmt::format("/dev/cpu/{}/msr", cpu < 0 ? Cpu::info()->units().front() : cpu);
+    const auto name = "/dev/cpu/" + std::to_string(cpu < 0 ? Cpu::info()->units().front() : cpu) + "/msr";
 
     return open(name.c_str(), flags);
 }
@@ -115,9 +113,6 @@ private:
 
 xmrig::Msr::Msr() : d_ptr(new MsrPrivate())
 {
-    if (!isAvailable()) {
-        LOG_WARN("%s " YELLOW_BOLD("msr kernel module is not available"), tag());
-    }
 }
 
 

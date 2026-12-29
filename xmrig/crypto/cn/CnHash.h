@@ -21,55 +21,32 @@
 #define XMRIG_CN_HASH_H
 
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
-#include <map>
-
-
-#include "crypto/cn/CnAlgo.h"
-#include "crypto/common/Assembly.h"
 
 
 struct cryptonight_ctx;
 
 
-namespace xmrig
-{
+namespace xmrig {
 
-using cn_hash_fun     = void (*)(const uint8_t *, size_t, uint8_t *, cryptonight_ctx **, uint64_t);
+
 using cn_mainloop_fun = void (*)(cryptonight_ctx **);
+using cn_hash_fun = void (*)(const uint8_t *, size_t, uint8_t *, cryptonight_ctx **, cn_mainloop_fun);
 
 
-class CnHash
-{
-public:
-    enum AlgoVariant {
-        AV_AUTO,        // --av=0 Automatic mode.
-        AV_SINGLE,      // --av=1  Single hash mode
-        AV_DOUBLE,      // --av=2  Double hash mode
-        AV_SINGLE_SOFT, // --av=3  Single hash mode (Software AES)
-        AV_DOUBLE_SOFT, // --av=4  Double hash mode (Software AES)
-        AV_TRIPLE,      // --av=5  Triple hash mode
-        AV_QUAD,        // --av=6  Quard hash mode
-        AV_PENTA,       // --av=7  Penta hash mode
-        AV_TRIPLE_SOFT, // --av=8  Triple hash mode (Software AES)
-        AV_QUAD_SOFT,   // --av=9  Quard hash mode  (Software AES)
-        AV_PENTA_SOFT,  // --av=10 Penta hash mode  (Software AES)
-        AV_MAX
-    };
-
-    CnHash();
-    virtual ~CnHash();
-
-    static cn_hash_fun fn(const Algorithm &algorithm, AlgoVariant av, Assembly::Id assembly);
-
-private:
-    struct cn_hash_fun_array {
-        cn_hash_fun data[AV_MAX][Assembly::MAX];
-    };
-
-    std::map<Algorithm, cn_hash_fun_array*> m_map;
+// GhostRider assigns each variant one lane width, for both hardware and software AES.
+struct CnHash {
+    size_t lanes;
+    uint32_t scratchpad;
+    uint32_t iterations;
+    cn_hash_fun hardware;
+    cn_hash_fun software;
+    cn_mainloop_fun mainloop = nullptr;
 };
+
+extern const std::array<CnHash, 6> cn_gr;
 
 
 } /* namespace xmrig */

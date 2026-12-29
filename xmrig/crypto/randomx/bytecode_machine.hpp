@@ -67,10 +67,6 @@ namespace randomx {
 #define RANDOMX_EXE_ARGS InstructionByteCode& ibc, int& pc, uint8_t* scratchpad, ProgramConfiguration& config
 #define RANDOMX_GEN_ARGS Instruction& instr, int i, InstructionByteCode& ibc
 
-	class BytecodeMachine;
-
-	typedef void(BytecodeMachine::*InstructionGenBytecode)(RANDOMX_GEN_ARGS);
-
 	class BytecodeMachine {
 	public:
 		void beginCompilation(NativeRegisterFile& regFile) {
@@ -96,15 +92,7 @@ namespace randomx {
 			}
 		}
 
-		void compileInstruction(RANDOMX_GEN_ARGS)
-#ifdef RANDOMX_GEN_TABLE
-		{
-			auto generator = genTable[instr.opcode];
-			(this->*generator)(instr, i, ibc);
-		}
-#else
-		;
-#endif
+		void compileInstruction(RANDOMX_GEN_ARGS);
 
 		static void executeInstruction(RANDOMX_EXE_ARGS);
 
@@ -259,40 +247,5 @@ namespace randomx {
 			uint32_t addr = (*ibc.isrc + ibc.imm) & ibc.memMask;
 			return scratchpad + addr;
 		}
-
-#ifdef RANDOMX_GEN_TABLE
-		static InstructionGenBytecode genTable[256];
-
-		void gen_IADD_RS(RANDOMX_GEN_ARGS);
-		void gen_IADD_M(RANDOMX_GEN_ARGS);
-		void gen_ISUB_R(RANDOMX_GEN_ARGS);
-		void gen_ISUB_M(RANDOMX_GEN_ARGS);
-		void gen_IMUL_R(RANDOMX_GEN_ARGS);
-		void gen_IMUL_M(RANDOMX_GEN_ARGS);
-		void gen_IMULH_R(RANDOMX_GEN_ARGS);
-		void gen_IMULH_M(RANDOMX_GEN_ARGS);
-		void gen_ISMULH_R(RANDOMX_GEN_ARGS);
-		void gen_ISMULH_M(RANDOMX_GEN_ARGS);
-		void gen_IMUL_RCP(RANDOMX_GEN_ARGS);
-		void gen_INEG_R(RANDOMX_GEN_ARGS);
-		void gen_IXOR_R(RANDOMX_GEN_ARGS);
-		void gen_IXOR_M(RANDOMX_GEN_ARGS);
-		void gen_IROR_R(RANDOMX_GEN_ARGS);
-		void gen_IROL_R(RANDOMX_GEN_ARGS);
-		void gen_ISWAP_R(RANDOMX_GEN_ARGS);
-		void gen_FSWAP_R(RANDOMX_GEN_ARGS);
-		void gen_FADD_R(RANDOMX_GEN_ARGS);
-		void gen_FADD_M(RANDOMX_GEN_ARGS);
-		void gen_FSUB_R(RANDOMX_GEN_ARGS);
-		void gen_FSUB_M(RANDOMX_GEN_ARGS);
-		void gen_FSCAL_R(RANDOMX_GEN_ARGS);
-		void gen_FMUL_R(RANDOMX_GEN_ARGS);
-		void gen_FDIV_M(RANDOMX_GEN_ARGS);
-		void gen_FSQRT_R(RANDOMX_GEN_ARGS);
-		void gen_CBRANCH(RANDOMX_GEN_ARGS);
-		void gen_CFROUND(RANDOMX_GEN_ARGS);
-		void gen_ISTORE(RANDOMX_GEN_ARGS);
-		void gen_NOP(RANDOMX_GEN_ARGS);
-#endif
 	};
 }

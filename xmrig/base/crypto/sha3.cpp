@@ -61,24 +61,6 @@ sha3_Init(void *priv, unsigned bitSize) {
     return SHA3_RETURN_OK;
 }
 
-void
-sha3_Init256(void *priv)
-{
-    sha3_Init(priv, 256);
-}
-
-void
-sha3_Init384(void *priv)
-{
-    sha3_Init(priv, 384);
-}
-
-void
-sha3_Init512(void *priv)
-{
-    sha3_Init(priv, 512);
-}
-
 SHA3_FLAGS
 sha3_SetFlags(void *priv, SHA3_FLAGS flags)
 {

@@ -39,83 +39,9 @@
 extern "C"{
 #endif
 
-#if SPH_SMALL_FOOTPRINT && !defined SPH_SMALL_FOOTPRINT_CUBEHASH
-#define SPH_SMALL_FOOTPRINT_CUBEHASH   1
-#endif
-
-/*
- * Some tests were conducted on an Intel Core2 Q6600 (32-bit and 64-bit
- * mode), a PowerPC G3, and a MIPS-compatible CPU (Broadcom BCM3302).
- * It appears that the optimal settings are:
- *  -- full unroll, no state copy on the "big" systems (x86, PowerPC)
- *  -- unroll to 4 or 8, state copy on the "small" system (MIPS)
- */
-
-#if SPH_SMALL_FOOTPRINT_CUBEHASH
-
-#if !defined SPH_CUBEHASH_UNROLL
-#define SPH_CUBEHASH_UNROLL   4
-#endif
-#if !defined SPH_CUBEHASH_NOCOPY
-#define SPH_CUBEHASH_NOCOPY   1
-#endif
-
-#else
-
-#if !defined SPH_CUBEHASH_UNROLL
-#define SPH_CUBEHASH_UNROLL   0
-#endif
-#if !defined SPH_CUBEHASH_NOCOPY
-#define SPH_CUBEHASH_NOCOPY   0
-#endif
-
-#endif
-
 #ifdef _MSC_VER
 #pragma warning (disable: 4146)
 #endif
-
-static const sph_u32 IV224[] = {
-	SPH_C32(0xB0FC8217), SPH_C32(0x1BEE1A90), SPH_C32(0x829E1A22),
-	SPH_C32(0x6362C342), SPH_C32(0x24D91C30), SPH_C32(0x03A7AA24),
-	SPH_C32(0xA63721C8), SPH_C32(0x85B0E2EF), SPH_C32(0xF35D13F3),
-	SPH_C32(0x41DA807D), SPH_C32(0x21A70CA6), SPH_C32(0x1F4E9774),
-	SPH_C32(0xB3E1C932), SPH_C32(0xEB0A79A8), SPH_C32(0xCDDAAA66),
-	SPH_C32(0xE2F6ECAA), SPH_C32(0x0A713362), SPH_C32(0xAA3080E0),
-	SPH_C32(0xD8F23A32), SPH_C32(0xCEF15E28), SPH_C32(0xDB086314),
-	SPH_C32(0x7F709DF7), SPH_C32(0xACD228A4), SPH_C32(0x704D6ECE),
-	SPH_C32(0xAA3EC95F), SPH_C32(0xE387C214), SPH_C32(0x3A6445FF),
-	SPH_C32(0x9CAB81C3), SPH_C32(0xC73D4B98), SPH_C32(0xD277AEBE),
-	SPH_C32(0xFD20151C), SPH_C32(0x00CB573E)
-};
-
-static const sph_u32 IV256[] = {
-	SPH_C32(0xEA2BD4B4), SPH_C32(0xCCD6F29F), SPH_C32(0x63117E71),
-	SPH_C32(0x35481EAE), SPH_C32(0x22512D5B), SPH_C32(0xE5D94E63),
-	SPH_C32(0x7E624131), SPH_C32(0xF4CC12BE), SPH_C32(0xC2D0B696),
-	SPH_C32(0x42AF2070), SPH_C32(0xD0720C35), SPH_C32(0x3361DA8C),
-	SPH_C32(0x28CCECA4), SPH_C32(0x8EF8AD83), SPH_C32(0x4680AC00),
-	SPH_C32(0x40E5FBAB), SPH_C32(0xD89041C3), SPH_C32(0x6107FBD5),
-	SPH_C32(0x6C859D41), SPH_C32(0xF0B26679), SPH_C32(0x09392549),
-	SPH_C32(0x5FA25603), SPH_C32(0x65C892FD), SPH_C32(0x93CB6285),
-	SPH_C32(0x2AF2B5AE), SPH_C32(0x9E4B4E60), SPH_C32(0x774ABFDD),
-	SPH_C32(0x85254725), SPH_C32(0x15815AEB), SPH_C32(0x4AB6AAD6),
-	SPH_C32(0x9CDAF8AF), SPH_C32(0xD6032C0A)
-};
-
-static const sph_u32 IV384[] = {
-	SPH_C32(0xE623087E), SPH_C32(0x04C00C87), SPH_C32(0x5EF46453),
-	SPH_C32(0x69524B13), SPH_C32(0x1A05C7A9), SPH_C32(0x3528DF88),
-	SPH_C32(0x6BDD01B5), SPH_C32(0x5057B792), SPH_C32(0x6AA7A922),
-	SPH_C32(0x649C7EEE), SPH_C32(0xF426309F), SPH_C32(0xCB629052),
-	SPH_C32(0xFC8E20ED), SPH_C32(0xB3482BAB), SPH_C32(0xF89E5E7E),
-	SPH_C32(0xD83D4DE4), SPH_C32(0x44BFC10D), SPH_C32(0x5FC1E63D),
-	SPH_C32(0x2104E6CB), SPH_C32(0x17958F7F), SPH_C32(0xDBEAEF70),
-	SPH_C32(0xB4B97E1E), SPH_C32(0x32C195F6), SPH_C32(0x6184A8E4),
-	SPH_C32(0x796C2543), SPH_C32(0x23DE176D), SPH_C32(0xD33BBAEC),
-	SPH_C32(0x0C12E5D2), SPH_C32(0x4EB95A7B), SPH_C32(0x2D18BA01),
-	SPH_C32(0x04EE475F), SPH_C32(0x1FC5F22E)
-};
 
 static const sph_u32 IV512[] = {
 	SPH_C32(0x2AEA2A61), SPH_C32(0x50F494D4), SPH_C32(0x2D538B8B),
@@ -133,47 +59,6 @@ static const sph_u32 IV512[] = {
 
 #define T32      SPH_T32
 #define ROTL32   SPH_ROTL32
-
-#if SPH_CUBEHASH_NOCOPY
-
-#define DECL_STATE
-#define READ_STATE(cc)
-#define WRITE_STATE(cc)
-
-#define x0   ((sc)->state[ 0])
-#define x1   ((sc)->state[ 1])
-#define x2   ((sc)->state[ 2])
-#define x3   ((sc)->state[ 3])
-#define x4   ((sc)->state[ 4])
-#define x5   ((sc)->state[ 5])
-#define x6   ((sc)->state[ 6])
-#define x7   ((sc)->state[ 7])
-#define x8   ((sc)->state[ 8])
-#define x9   ((sc)->state[ 9])
-#define xa   ((sc)->state[10])
-#define xb   ((sc)->state[11])
-#define xc   ((sc)->state[12])
-#define xd   ((sc)->state[13])
-#define xe   ((sc)->state[14])
-#define xf   ((sc)->state[15])
-#define xg   ((sc)->state[16])
-#define xh   ((sc)->state[17])
-#define xi   ((sc)->state[18])
-#define xj   ((sc)->state[19])
-#define xk   ((sc)->state[20])
-#define xl   ((sc)->state[21])
-#define xm   ((sc)->state[22])
-#define xn   ((sc)->state[23])
-#define xo   ((sc)->state[24])
-#define xp   ((sc)->state[25])
-#define xq   ((sc)->state[26])
-#define xr   ((sc)->state[27])
-#define xs   ((sc)->state[28])
-#define xt   ((sc)->state[29])
-#define xu   ((sc)->state[30])
-#define xv   ((sc)->state[31])
-
-#else
 
 #define DECL_STATE \
 	sph_u32 x0, x1, x2, x3, x4, x5, x6, x7; \
@@ -250,8 +135,6 @@ static const sph_u32 IV512[] = {
 		(cc)->state[30] = xu; \
 		(cc)->state[31] = xv; \
 	} while (0)
-
-#endif
 
 #define INPUT_BLOCK   do { \
 		x0 ^= sph_dec32le_aligned(buf +  0); \
@@ -470,66 +353,12 @@ static const sph_u32 IV512[] = {
  * for small architectures.
  */
 
-#if SPH_CUBEHASH_UNROLL == 2
-
 #define SIXTEEN_ROUNDS   do { \
-		int j; \
-		for (j = 0; j < 8; j ++) { \
-			ROUND_EVEN; \
-			ROUND_ODD; \
-		} \
+		ROUND_EVEN; ROUND_ODD; ROUND_EVEN; ROUND_ODD; \
+		ROUND_EVEN; ROUND_ODD; ROUND_EVEN; ROUND_ODD; \
+		ROUND_EVEN; ROUND_ODD; ROUND_EVEN; ROUND_ODD; \
+		ROUND_EVEN; ROUND_ODD; ROUND_EVEN; ROUND_ODD; \
 	} while (0)
-
-#elif SPH_CUBEHASH_UNROLL == 4
-
-#define SIXTEEN_ROUNDS   do { \
-		int j; \
-		for (j = 0; j < 4; j ++) { \
-			ROUND_EVEN; \
-			ROUND_ODD; \
-			ROUND_EVEN; \
-			ROUND_ODD; \
-		} \
-	} while (0)
-
-#elif SPH_CUBEHASH_UNROLL == 8
-
-#define SIXTEEN_ROUNDS   do { \
-		int j; \
-		for (j = 0; j < 2; j ++) { \
-			ROUND_EVEN; \
-			ROUND_ODD; \
-			ROUND_EVEN; \
-			ROUND_ODD; \
-			ROUND_EVEN; \
-			ROUND_ODD; \
-			ROUND_EVEN; \
-			ROUND_ODD; \
-		} \
-	} while (0)
-
-#else
-
-#define SIXTEEN_ROUNDS   do { \
-		ROUND_EVEN; \
-		ROUND_ODD; \
-		ROUND_EVEN; \
-		ROUND_ODD; \
-		ROUND_EVEN; \
-		ROUND_ODD; \
-		ROUND_EVEN; \
-		ROUND_ODD; \
-		ROUND_EVEN; \
-		ROUND_ODD; \
-		ROUND_EVEN; \
-		ROUND_ODD; \
-		ROUND_EVEN; \
-		ROUND_ODD; \
-		ROUND_EVEN; \
-		ROUND_ODD; \
-	} while (0)
-
-#endif
 
 static void
 cubehash_init(sph_cubehash_context *sc, const sph_u32 *iv)
@@ -603,119 +432,22 @@ cubehash_close(sph_cubehash_context *sc, unsigned ub, unsigned n,
 		sph_enc32le(out + (z << 2), sc->state[z]);
 }
 
-/* see sph_cubehash.h */
-void
-sph_cubehash224_init(void *cc)
-{
-	cubehash_init(cc, IV224);
-}
-
-/* see sph_cubehash.h */
-void
-sph_cubehash224(void *cc, const void *data, size_t len)
-{
-	cubehash_core(cc, data, len);
-}
-
-/* see sph_cubehash.h */
-void
-sph_cubehash224_close(void *cc, void *dst)
-{
-	sph_cubehash224_addbits_and_close(cc, 0, 0, dst);
-}
-
-/* see sph_cubehash.h */
-void
-sph_cubehash224_addbits_and_close(void *cc, unsigned ub, unsigned n, void *dst)
-{
-	cubehash_close(cc, ub, n, dst, 7);
-	sph_cubehash224_init(cc);
-}
-
-/* see sph_cubehash.h */
-void
-sph_cubehash256_init(void *cc)
-{
-	cubehash_init(cc, IV256);
-}
-
-/* see sph_cubehash.h */
-void
-sph_cubehash256(void *cc, const void *data, size_t len)
-{
-	cubehash_core(cc, data, len);
-}
-
-/* see sph_cubehash.h */
-void
-sph_cubehash256_close(void *cc, void *dst)
-{
-	sph_cubehash256_addbits_and_close(cc, 0, 0, dst);
-}
-
-/* see sph_cubehash.h */
-void
-sph_cubehash256_addbits_and_close(void *cc, unsigned ub, unsigned n, void *dst)
-{
-	cubehash_close(cc, ub, n, dst, 8);
-	sph_cubehash256_init(cc);
-}
-
-/* see sph_cubehash.h */
-void
-sph_cubehash384_init(void *cc)
-{
-	cubehash_init(cc, IV384);
-}
-
-/* see sph_cubehash.h */
-void
-sph_cubehash384(void *cc, const void *data, size_t len)
-{
-	cubehash_core(cc, data, len);
-}
-
-/* see sph_cubehash.h */
-void
-sph_cubehash384_close(void *cc, void *dst)
-{
-	sph_cubehash384_addbits_and_close(cc, 0, 0, dst);
-}
-
-/* see sph_cubehash.h */
-void
-sph_cubehash384_addbits_and_close(void *cc, unsigned ub, unsigned n, void *dst)
-{
-	cubehash_close(cc, ub, n, dst, 12);
-	sph_cubehash384_init(cc);
-}
-
-/* see sph_cubehash.h */
 void
 sph_cubehash512_init(void *cc)
 {
 	cubehash_init(cc, IV512);
 }
 
-/* see sph_cubehash.h */
 void
 sph_cubehash512(void *cc, const void *data, size_t len)
 {
 	cubehash_core(cc, data, len);
 }
 
-/* see sph_cubehash.h */
 void
 sph_cubehash512_close(void *cc, void *dst)
 {
-	sph_cubehash512_addbits_and_close(cc, 0, 0, dst);
-}
-
-/* see sph_cubehash.h */
-void
-sph_cubehash512_addbits_and_close(void *cc, unsigned ub, unsigned n, void *dst)
-{
-	cubehash_close(cc, ub, n, dst, 16);
+	cubehash_close(cc, 0, 0, dst, 16);
 	sph_cubehash512_init(cc);
 }
 #ifdef __cplusplus

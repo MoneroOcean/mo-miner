@@ -18,7 +18,7 @@
 	xor	rax, QWORD PTR [rdx+16]
 	mov	rbp, QWORD PTR [rdx+240]
 	mov	r14, QWORD PTR [rdx+232]
-	movd	xmm2, rax
+	CN_MOVQ	xmm2, rax
 	pinsrq	xmm2, rcx, 1
 
 	ALIGN(64)
@@ -26,16 +26,16 @@ main_loop_cnv1_single:
 	mov	r8, r11
 	and	r8d, 2097136
 	movdqu	xmm1, XMMWORD PTR [rdi+r8]
-	movd	xmm0, r11
+	CN_MOVQ	xmm0, r11
 	pinsrq	xmm0, rbx, 1
 	aesenc	xmm1, xmm0
-	movd	r15, xmm1
+	CN_MOVQ	r15, xmm1
 	mov	r9, r15
 	and	r9d, 2097136
 	movdqa	xmm0, xmm1
 	pxor	xmm0, xmm2
 	movdqa	xmm2, xmm1
-	movd	QWORD PTR [rdi+r8], xmm0
+	movq	QWORD PTR [rdi+r8], xmm0
 	pextrq	rdx, xmm0, 1
 	mov	eax, edx
 	shr	rax, 24

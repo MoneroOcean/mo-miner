@@ -45,7 +45,6 @@ extern "C" {
 	enum blake2b_constant {
 		BLAKE2B_BLOCKBYTES = 128,
 		BLAKE2B_OUTBYTES = 64,
-		BLAKE2B_KEYBYTES = 64,
 		BLAKE2B_SALTBYTES = 16,
 		BLAKE2B_PERSONALBYTES = 16
 	};
@@ -86,7 +85,6 @@ extern "C" {
 
 	/* Streaming API */
     int rx_blake2b_init(blake2b_state *S, size_t outlen);
-    int rx_blake2b_init_key(blake2b_state *S, size_t outlen, const void *key, size_t keylen);
     int rx_blake2b_init_param(blake2b_state *S, const blake2b_param *P);
     int rx_blake2b_update(blake2b_state *S, const void *in, size_t inlen);
     int rx_blake2b_final(blake2b_state *S, void *out, size_t outlen);

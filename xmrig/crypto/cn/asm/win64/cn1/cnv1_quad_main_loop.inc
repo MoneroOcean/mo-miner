@@ -23,10 +23,10 @@
 	xor	rbx, QWORD PTR [r8]
 	mov	rdi, QWORD PTR [r9+32]
 	xor	rdi, QWORD PTR [r9]
-	movd	xmm0, rcx
+	CN_MOVQ	xmm0, rcx
 	mov	rcx, QWORD PTR [r9+40]
 	xor	rcx, QWORD PTR [r9+8]
-	movd	xmm1, rbx
+	CN_MOVQ	xmm1, rbx
 	movaps	XMMWORD PTR [rax-56], xmm6
 	movaps	XMMWORD PTR [rax-72], xmm7
 	movaps	XMMWORD PTR [rax-88], xmm8
@@ -36,7 +36,7 @@
 	movaps	XMMWORD PTR [rsp+32], xmm12
 	and	ebx, 2097136
 	mov	rsi, QWORD PTR [r10+32]
-	movd	xmm2, rdi
+	CN_MOVQ	xmm2, rdi
 	mov	rax, QWORD PTR [r8+240]
 	and	edi, 2097136
 	xor	rsi, QWORD PTR [r10]
@@ -44,47 +44,47 @@
 	xor	rdx, QWORD PTR [r8+24]
 	mov	QWORD PTR [rsp], rax
 	mov	rax, QWORD PTR [r9+240]
-	movd	xmm3, rsi
+	CN_MOVQ	xmm3, rsi
 	mov	QWORD PTR [rsp+8], rax
 	and	esi, 2097136
 	mov	rax, QWORD PTR [r10+240]
 	punpcklqdq xmm1, xmm0
-	movd	xmm0, rcx
+	CN_MOVQ	xmm0, rcx
 	mov	rcx, QWORD PTR [r10+40]
 	xor	rcx, QWORD PTR [r10+8]
 	mov	QWORD PTR [rsp+16], rax
 	mov	rax, QWORD PTR [r11+240]
 	punpcklqdq xmm2, xmm0
-	movd	xmm0, rcx
+	CN_MOVQ	xmm0, rcx
 	mov	QWORD PTR [rsp+24], rax
 	mov	rcx, QWORD PTR [r11+40]
 	xor	rcx, QWORD PTR [r11+8]
 	mov	rax, QWORD PTR [r11+32]
 	xor	rax, QWORD PTR [r11]
 	punpcklqdq xmm3, xmm0
-	movd	xmm0, rcx
+	CN_MOVQ	xmm0, rcx
 	mov	rcx, QWORD PTR [r8+48]
 	xor	rcx, QWORD PTR [r8+16]
-	movd	xmm4, rax
+	CN_MOVQ	xmm4, rax
 	and	eax, 2097136
 	punpcklqdq xmm4, xmm0
-	movd	xmm0, rdx
+	CN_MOVQ	xmm0, rdx
 	mov	rdx, QWORD PTR [r9+56]
 	xor	rdx, QWORD PTR [r9+24]
-	movd	xmm5, rcx
+	CN_MOVQ	xmm5, rcx
 	mov	rcx, QWORD PTR [r9+48]
 	xor	rcx, QWORD PTR [r9+16]
 	punpcklqdq xmm5, xmm0
-	movd	xmm0, rdx
+	CN_MOVQ	xmm0, rdx
 	mov	rdx, QWORD PTR [r10+56]
 	xor	rdx, QWORD PTR [r10+24]
-	movd	xmm6, rcx
+	CN_MOVQ	xmm6, rcx
 	mov	rcx, QWORD PTR [r10+48]
 	xor	rcx, QWORD PTR [r10+16]
 	punpcklqdq xmm6, xmm0
-	movd	xmm0, rdx
+	CN_MOVQ	xmm0, rdx
 	mov	rdx, QWORD PTR [r11+56]
-	movd	xmm7, rcx
+	CN_MOVQ	xmm7, rcx
 	punpcklqdq xmm7, xmm0
 	xor	rdx, QWORD PTR [r11+24]
 	mov	rcx, QWORD PTR [r11+48]
@@ -92,10 +92,10 @@
 	mov	r11d, 524288
 	movdqu	xmm9, XMMWORD PTR [rbp+rbx]
 	movdqu	xmm10, XMMWORD PTR [r14+rdi]
-	movd	xmm0, rdx
+	CN_MOVQ	xmm0, rdx
 	movdqu	xmm11, XMMWORD PTR [r15+rsi]
 	movdqu	xmm12, XMMWORD PTR [r12+rax]
-	movd	xmm8, rcx
+	CN_MOVQ	xmm8, rcx
 	punpcklqdq xmm8, xmm0
 
 	ALIGN(64)
@@ -119,7 +119,7 @@ main_loop_cnv1_quad:
 	movdqa	xmm0, xmm9
 	pxor	xmm0, xmm5
 	movdqa	xmm5, xmm9
-	movd	QWORD PTR [rbp+rbx], xmm0
+	movq	QWORD PTR [rbp+rbx], xmm0
 	pextrq	rdx, xmm0, 1
 	mov	ecx, edx
 	movdqa	xmm0, xmm10
@@ -128,8 +128,8 @@ main_loop_cnv1_quad:
 	mov	ecx, DWORD PTR [r13+rcx*4]
 	xor	rcx, rdx
 	mov	QWORD PTR [rbp+rbx+8], rcx
-	movd	rbx, xmm1
-	movd	QWORD PTR [r14+rdi], xmm0
+	CN_MOVQ	rbx, xmm1
+	movq	QWORD PTR [r14+rdi], xmm0
 	pextrq	rdx, xmm0, 1
 	mov	ecx, edx
 	movdqa	xmm0, xmm11
@@ -138,8 +138,8 @@ main_loop_cnv1_quad:
 	mov	ecx, DWORD PTR [r13+rcx*4]
 	xor	rcx, rdx
 	mov	QWORD PTR [r14+rdi+8], rcx
-	movd	rdi, xmm2
-	movd	QWORD PTR [r15+rsi], xmm0
+	CN_MOVQ	rdi, xmm2
+	movq	QWORD PTR [r15+rsi], xmm0
 	pextrq	rdx, xmm0, 1
 	mov	ecx, edx
 	movdqa	xmm0, xmm12
@@ -148,14 +148,14 @@ main_loop_cnv1_quad:
 	mov	ecx, DWORD PTR [r13+rcx*4]
 	xor	rcx, rdx
 	mov	QWORD PTR [r15+rsi+8], rcx
-	movd	QWORD PTR [r12+rax], xmm0
+	movq	QWORD PTR [r12+rax], xmm0
 	pextrq	rdx, xmm0, 1
 	mov	ecx, edx
 	shr	rcx, 24
 	mov	ecx, DWORD PTR [r13+rcx*4]
 	xor	rcx, rdx
 	mov	QWORD PTR [r12+rax+8], rcx
-	movd	rcx, xmm9
+	CN_MOVQ	rcx, xmm9
 	mov	r8, rcx
 	and	r8d, 2097136
 	mov	r9, QWORD PTR [rbp+r8]
@@ -171,10 +171,10 @@ main_loop_cnv1_quad:
 	mov	QWORD PTR [rbp+r8+8], rax
 	xor	rcx, r10
 	xor	rbx, r9
-	movd	xmm1, rbx
+	CN_MOVQ	xmm1, rbx
 	and	ebx, 2097136
 	pinsrq	xmm1, rcx, 1
-	movd	rcx, xmm10
+	CN_MOVQ	rcx, xmm10
 	mov	r8, rcx
 	and	r8d, 2097136
 	movdqu	xmm9, XMMWORD PTR [rbp+rbx]
@@ -191,11 +191,11 @@ main_loop_cnv1_quad:
 	xor	rdi, r9
 	mov	QWORD PTR [r14+r8+8], rax
 	xor	rcx, r10
-	movd	xmm2, rdi
+	CN_MOVQ	xmm2, rdi
 	and	edi, 2097136
 	pinsrq	xmm2, rcx, 1
-	movd	rcx, xmm11
-	movd	rsi, xmm3
+	CN_MOVQ	rcx, xmm11
+	CN_MOVQ	rsi, xmm3
 	mov	r8, rcx
 	and	r8d, 2097136
 	movdqa	xmm6, xmm10
@@ -215,10 +215,10 @@ main_loop_cnv1_quad:
 	mov	QWORD PTR [r15+r8+8], rax
 	xor	rcx, r10
 	xor	rsi, r9
-	movd	xmm3, rsi
+	CN_MOVQ	xmm3, rsi
 	and	esi, 2097136
 	pinsrq	xmm3, rcx, 1
-	movd	rcx, xmm12
+	CN_MOVQ	rcx, xmm12
 	mov	r8, rcx
 	and	r8d, 2097136
 	movdqu	xmm11, XMMWORD PTR [r15+rsi]
@@ -227,7 +227,7 @@ main_loop_cnv1_quad:
 	mov	rax, r9
 	mul	rcx
 	mov	rcx, rax
-	movd	rax, xmm4
+	CN_MOVQ	rax, xmm4
 	add	rax, rdx
 	mov	QWORD PTR [r12+r8], rax
 	xor	rax, r9
@@ -236,7 +236,7 @@ main_loop_cnv1_quad:
 	mov	rcx, QWORD PTR [rsp+24]
 	xor	rcx, rdx
 	xor	rdx, r10
-	movd	xmm4, rax
+	CN_MOVQ	xmm4, rax
 	mov	QWORD PTR [r12+r8+8], rcx
 	and	eax, 2097136
 	pinsrq	xmm4, rdx, 1

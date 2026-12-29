@@ -22,7 +22,6 @@
 
 
 #include "base/tools/Object.h"
-#include "crypto/common/HugePagesInfo.h"
 
 
 #include <bitset>
@@ -40,7 +39,6 @@ public:
     XMRIG_DISABLE_COPY_MOVE_DEFAULT(VirtualMemory)
 
     constexpr static size_t kDefaultHugePageSize    = 2U * 1024U * 1024U;
-    constexpr static size_t kOneGiB                 = 1024U * 1024U * 1024U;
 
     VirtualMemory(size_t size, bool hugePages, bool oneGbPages, bool usePool, uint32_t node = 0, size_t alignSize = 64);
     ~VirtualMemory();
@@ -54,26 +52,17 @@ public:
 
     inline static void flushInstructionCache(void *p1, void *p2)    { flushInstructionCache(p1, static_cast<uint8_t*>(p2) - static_cast<uint8_t*>(p1)); }
 
-    HugePagesInfo hugePages() const;
-
-    static bool isHugepagesAvailable();
-    static bool isOneGbPagesAvailable();
     static bool protectRW(void *p, size_t size);
-    static bool protectRWX(void *p, size_t size);
     static bool protectRX(void *p, size_t size, bool flushICache = true);
-    static uint32_t bindToNUMANode(int64_t affinity);
     static void *allocateExecutableMemory(size_t size, bool hugePages);
     static void *allocateLargePagesMemory(size_t size);
-    static void *allocateOneGbPagesMemory(size_t size);
     static bool adviseLargePages(void *p, size_t size);
-    static void destroy();
     static void flushInstructionCache(void *p, size_t size);
     static void freeLargePagesMemory(void *p, size_t size);
-    static void init(size_t poolSize, size_t hugePageSize);
 
     static inline constexpr size_t align(size_t pos, size_t align = kDefaultHugePageSize)   { return ((pos - 1) / align + 1) * align; }
     static inline size_t alignToHugePageSize(size_t pos)                                    { return align(pos, hugePageSize()); }
-    static inline size_t hugePageSize()                                                     { return m_hugePageSize; }
+    static inline constexpr size_t hugePageSize()                                           { return kDefaultHugePageSize; }
 
 private:
     enum Flags {
@@ -84,13 +73,9 @@ private:
         FLAG_MAX
     };
 
-    static void osInit(size_t hugePageSize);
-
     bool allocateLargePagesMemory();
     bool allocateOneGbPagesMemory();
     void freeLargePagesMemory();
-
-    static size_t m_hugePageSize;
 
     const size_t m_size;
     const uint32_t m_node;

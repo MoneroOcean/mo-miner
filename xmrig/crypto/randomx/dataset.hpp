@@ -33,7 +33,6 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <type_traits>
 #include "crypto/randomx/common.hpp"
 #include "crypto/randomx/superscalar_program.hpp"
-#include "crypto/randomx/allocator.hpp"
 
 /* Global scope for C binding */
 struct randomx_dataset {
@@ -58,17 +57,6 @@ static_assert(std::is_standard_layout<randomx_dataset>(), "randomx_dataset must 
 static_assert(std::is_standard_layout<randomx_cache>(), "randomx_cache must be a standard-layout struct");
 
 namespace randomx {
-
-	using DefaultAllocator = AlignedAllocator<CacheLineSize>;
-
-	template<class Allocator>
-	void deallocDataset(randomx_dataset* dataset) {
-		if (dataset->memory != nullptr)
-			Allocator::freeMemory(dataset->memory, RANDOMX_DATASET_MAX_SIZE);
-	}
-
-	template<class Allocator>
-	void deallocCache(randomx_cache* cache);
 
 	void initCache(randomx_cache*, const void*, size_t);
 	void initCacheCompile(randomx_cache*, const void*, size_t);

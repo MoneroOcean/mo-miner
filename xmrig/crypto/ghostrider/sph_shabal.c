@@ -387,86 +387,6 @@ extern "C"{
 			Whigh = T32(Whigh + 1); \
 	} while (0)
 
-static const sph_u32 A_init_192[] = {
-	C32(0xFD749ED4), C32(0xB798E530), C32(0x33904B6F), C32(0x46BDA85E),
-	C32(0x076934B4), C32(0x454B4058), C32(0x77F74527), C32(0xFB4CF465),
-	C32(0x62931DA9), C32(0xE778C8DB), C32(0x22B3998E), C32(0xAC15CFB9)
-};
-
-static const sph_u32 B_init_192[] = {
-	C32(0x58BCBAC4), C32(0xEC47A08E), C32(0xAEE933B2), C32(0xDFCBC824),
-	C32(0xA7944804), C32(0xBF65BDB0), C32(0x5A9D4502), C32(0x59979AF7),
-	C32(0xC5CEA54E), C32(0x4B6B8150), C32(0x16E71909), C32(0x7D632319),
-	C32(0x930573A0), C32(0xF34C63D1), C32(0xCAF914B4), C32(0xFDD6612C)
-};
-
-static const sph_u32 C_init_192[] = {
-	C32(0x61550878), C32(0x89EF2B75), C32(0xA1660C46), C32(0x7EF3855B),
-	C32(0x7297B58C), C32(0x1BC67793), C32(0x7FB1C723), C32(0xB66FC640),
-	C32(0x1A48B71C), C32(0xF0976D17), C32(0x088CE80A), C32(0xA454EDF3),
-	C32(0x1C096BF4), C32(0xAC76224B), C32(0x5215781C), C32(0xCD5D2669)
-};
-
-static const sph_u32 A_init_224[] = {
-	C32(0xA5201467), C32(0xA9B8D94A), C32(0xD4CED997), C32(0x68379D7B),
-	C32(0xA7FC73BA), C32(0xF1A2546B), C32(0x606782BF), C32(0xE0BCFD0F),
-	C32(0x2F25374E), C32(0x069A149F), C32(0x5E2DFF25), C32(0xFAECF061)
-};
-
-static const sph_u32 B_init_224[] = {
-	C32(0xEC9905D8), C32(0xF21850CF), C32(0xC0A746C8), C32(0x21DAD498),
-	C32(0x35156EEB), C32(0x088C97F2), C32(0x26303E40), C32(0x8A2D4FB5),
-	C32(0xFEEE44B6), C32(0x8A1E9573), C32(0x7B81111A), C32(0xCBC139F0),
-	C32(0xA3513861), C32(0x1D2C362E), C32(0x918C580E), C32(0xB58E1B9C)
-};
-
-static const sph_u32 C_init_224[] = {
-	C32(0xE4B573A1), C32(0x4C1A0880), C32(0x1E907C51), C32(0x04807EFD),
-	C32(0x3AD8CDE5), C32(0x16B21302), C32(0x02512C53), C32(0x2204CB18),
-	C32(0x99405F2D), C32(0xE5B648A1), C32(0x70AB1D43), C32(0xA10C25C2),
-	C32(0x16F1AC05), C32(0x38BBEB56), C32(0x9B01DC60), C32(0xB1096D83)
-};
-
-static const sph_u32 A_init_256[] = {
-	C32(0x52F84552), C32(0xE54B7999), C32(0x2D8EE3EC), C32(0xB9645191),
-	C32(0xE0078B86), C32(0xBB7C44C9), C32(0xD2B5C1CA), C32(0xB0D2EB8C),
-	C32(0x14CE5A45), C32(0x22AF50DC), C32(0xEFFDBC6B), C32(0xEB21B74A)
-};
-
-static const sph_u32 B_init_256[] = {
-	C32(0xB555C6EE), C32(0x3E710596), C32(0xA72A652F), C32(0x9301515F),
-	C32(0xDA28C1FA), C32(0x696FD868), C32(0x9CB6BF72), C32(0x0AFE4002),
-	C32(0xA6E03615), C32(0x5138C1D4), C32(0xBE216306), C32(0xB38B8890),
-	C32(0x3EA8B96B), C32(0x3299ACE4), C32(0x30924DD4), C32(0x55CB34A5)
-};
-
-static const sph_u32 C_init_256[] = {
-	C32(0xB405F031), C32(0xC4233EBA), C32(0xB3733979), C32(0xC0DD9D55),
-	C32(0xC51C28AE), C32(0xA327B8E1), C32(0x56C56167), C32(0xED614433),
-	C32(0x88B59D60), C32(0x60E2CEBA), C32(0x758B4B8B), C32(0x83E82A7F),
-	C32(0xBC968828), C32(0xE6E00BF7), C32(0xBA839E55), C32(0x9B491C60)
-};
-
-static const sph_u32 A_init_384[] = {
-	C32(0xC8FCA331), C32(0xE55C504E), C32(0x003EBF26), C32(0xBB6B8D83),
-	C32(0x7B0448C1), C32(0x41B82789), C32(0x0A7C9601), C32(0x8D659CFF),
-	C32(0xB6E2673E), C32(0xCA54C77B), C32(0x1460FD7E), C32(0x3FCB8F2D)
-};
-
-static const sph_u32 B_init_384[] = {
-	C32(0x527291FC), C32(0x2A16455F), C32(0x78E627E5), C32(0x944F169F),
-	C32(0x1CA6F016), C32(0xA854EA25), C32(0x8DB98ABE), C32(0xF2C62641),
-	C32(0x30117DCB), C32(0xCF5C4309), C32(0x93711A25), C32(0xF9F671B8),
-	C32(0xB01D2116), C32(0x333F4B89), C32(0xB285D165), C32(0x86829B36)
-};
-
-static const sph_u32 C_init_384[] = {
-	C32(0xF764B11A), C32(0x76172146), C32(0xCEF6934D), C32(0xC6D28399),
-	C32(0xFE095F61), C32(0x5E6018B4), C32(0x5048ECF5), C32(0x51353261),
-	C32(0x6E6E36DC), C32(0x63130DAD), C32(0xA9C69BD6), C32(0x1E90EA0C),
-	C32(0x7C35073B), C32(0x28D95E6D), C32(0xAA340E0D), C32(0xCB3DEE70)
-};
-
 static const sph_u32 A_init_512[] = {
 	C32(0x20728DFD), C32(0x46C0BD53), C32(0xE782B699), C32(0x55304632),
 	C32(0x71B4EF90), C32(0x0EA9E82C), C32(0xDBB930F1), C32(0xFAD06B8B),
@@ -487,86 +407,37 @@ static const sph_u32 C_init_512[] = {
 	C32(0x950C3434), C32(0xAED9A06D), C32(0x2537DC8D), C32(0x7CDB5969)
 };
 
-/* END -- automatically generated code. */
-
-static void
-shabal_init(void *cc, unsigned size)
+void
+sph_shabal512_init(void *cc)
 {
-	/*
-	 * We have precomputed initial states for all the supported
-	 * output bit lengths.
-	 */
-	const sph_u32 *A_init, *B_init, *C_init;
-	sph_shabal_context *sc;
+	sph_shabal_context *sc = cc;
 
-	switch (size) {
-	case 192:
-		A_init = A_init_192;
-		B_init = B_init_192;
-		C_init = C_init_192;
-		break;
-	case 224:
-		A_init = A_init_224;
-		B_init = B_init_224;
-		C_init = C_init_224;
-		break;
-	case 256:
-		A_init = A_init_256;
-		B_init = B_init_256;
-		C_init = C_init_256;
-		break;
-	case 384:
-		A_init = A_init_384;
-		B_init = B_init_384;
-		C_init = C_init_384;
-		break;
-	case 512:
-		A_init = A_init_512;
-		B_init = B_init_512;
-		C_init = C_init_512;
-		break;
-	default:
-		return;
-	}
-	sc = cc;
-	memcpy(sc->A, A_init, sizeof sc->A);
-	memcpy(sc->B, B_init, sizeof sc->B);
-	memcpy(sc->C, C_init, sizeof sc->C);
+	memcpy(sc->A, A_init_512, sizeof sc->A);
+	memcpy(sc->B, B_init_512, sizeof sc->B);
+	memcpy(sc->C, C_init_512, sizeof sc->C);
 	sc->Wlow = 1;
 	sc->Whigh = 0;
 	sc->ptr = 0;
 }
 
-static void
-shabal_core(void *cc, const unsigned char *data, size_t len)
+void
+sph_shabal512(void *cc, const void *in, size_t len)
 {
-	sph_shabal_context *sc;
-	unsigned char *buf;
-	size_t ptr;
+	sph_shabal_context *sc = cc;
+	const unsigned char *data = in;
+	unsigned char *buf = sc->buf;
+	size_t ptr = sc->ptr;
 	DECL_STATE
 
-	sc = cc;
-	buf = sc->buf;
-	ptr = sc->ptr;
-
-	/*
-	 * We do not want to copy the state to local variables if the
-	 * amount of data is less than what is needed to complete the
-	 * current block. Note that it is anyway suboptimal to call
-	 * this method many times for small chunks of data.
-	 */
 	if (len < (sizeof sc->buf) - ptr) {
 		memcpy(buf + ptr, data, len);
-		ptr += len;
-		sc->ptr = ptr;
+		sc->ptr = ptr + len;
 		return;
 	}
 
 	READ_STATE(sc);
 	while (len > 0) {
-		size_t clen;
-
-		clen = (sizeof sc->buf) - ptr;
+		size_t clen = (sizeof sc->buf) - ptr;
 		if (clen > len)
 			clen = len;
 		memcpy(buf + ptr, data, clen);
@@ -588,26 +459,20 @@ shabal_core(void *cc, const unsigned char *data, size_t len)
 	sc->ptr = ptr;
 }
 
-static void
-shabal_close(void *cc, unsigned ub, unsigned n, void *dst, unsigned size_words)
+void
+sph_shabal512_close(void *cc, void *dst)
 {
-	sph_shabal_context *sc;
-	unsigned char *buf;
-	size_t ptr;
+	sph_shabal_context *sc = cc;
+	unsigned char *buf = sc->buf;
+	size_t ptr = sc->ptr;
 	int i;
-	unsigned z;
 	union {
 		unsigned char tmp_out[64];
 		sph_u32 dummy;
 	} u;
-	size_t out_len;
 	DECL_STATE
 
-	sc = cc;
-	buf = sc->buf;
-	ptr = sc->ptr;
-	z = 0x80 >> n;
-	buf[ptr] = ((ub & -z) | z) & 0xFF;
+	buf[ptr] = 0x80;
 	memset(buf + ptr + 1, 0, (sizeof sc->buf) - (ptr + 1));
 	READ_STATE(sc);
 	DECODE_BLOCK;
@@ -619,189 +484,23 @@ shabal_close(void *cc, unsigned ub, unsigned n, void *dst, unsigned size_words)
 		XOR_W;
 		APPLY_P;
 	}
-
-	/*
-	 * We just use our local variables; no need to go through
-	 * the state structure. In order to share some code, we
-	 * emit the relevant words into a temporary buffer, which
-	 * we finally copy into the destination array.
-	 */
-	switch (size_words) {
-	case 16:
-		sph_enc32le_aligned(u.tmp_out +  0, B0);
-		sph_enc32le_aligned(u.tmp_out +  4, B1);
-		sph_enc32le_aligned(u.tmp_out +  8, B2);
-		sph_enc32le_aligned(u.tmp_out + 12, B3);
-		/* fall through */
-	case 12:
-		sph_enc32le_aligned(u.tmp_out + 16, B4);
-		sph_enc32le_aligned(u.tmp_out + 20, B5);
-		sph_enc32le_aligned(u.tmp_out + 24, B6);
-		sph_enc32le_aligned(u.tmp_out + 28, B7);
-		/* fall through */
-	case 8:
-		sph_enc32le_aligned(u.tmp_out + 32, B8);
-		/* fall through */
-	case 7:
-		sph_enc32le_aligned(u.tmp_out + 36, B9);
-		/* fall through */
-	case 6:
-		sph_enc32le_aligned(u.tmp_out + 40, BA);
-		sph_enc32le_aligned(u.tmp_out + 44, BB);
-		sph_enc32le_aligned(u.tmp_out + 48, BC);
-		sph_enc32le_aligned(u.tmp_out + 52, BD);
-		sph_enc32le_aligned(u.tmp_out + 56, BE);
-		sph_enc32le_aligned(u.tmp_out + 60, BF);
-		break;
-	default:
-		return;
-	}
-	out_len = size_words << 2;
-	memcpy(dst, u.tmp_out + (sizeof u.tmp_out) - out_len, out_len);
-//	shabal_init(sc, size_words << 5);
-}
-#if 0
-/* see sph_shabal.h */
-void
-sph_shabal192_init(void *cc)
-{
-	shabal_init(cc, 192);
-}
-
-/* see sph_shabal.h */
-void
-sph_shabal192(void *cc, const void *data, size_t len)
-{
-	shabal_core(cc, data, len);
-}
-
-/* see sph_shabal.h */
-void
-sph_shabal192_close(void *cc, void *dst)
-{
-	shabal_close(cc, 0, 0, dst, 6);
-}
-
-/* see sph_shabal.h */
-void
-sph_shabal192_addbits_and_close(void *cc, unsigned ub, unsigned n, void *dst)
-{
-	shabal_close(cc, ub, n, dst, 6);
-}
-
-/* see sph_shabal.h */
-void
-sph_shabal224_init(void *cc)
-{
-	shabal_init(cc, 224);
-}
-
-/* see sph_shabal.h */
-void
-sph_shabal224(void *cc, const void *data, size_t len)
-{
-	shabal_core(cc, data, len);
-}
-
-/* see sph_shabal.h */
-void
-sph_shabal224_close(void *cc, void *dst)
-{
-	shabal_close(cc, 0, 0, dst, 7);
-}
-
-/* see sph_shabal.h */
-void
-sph_shabal224_addbits_and_close(void *cc, unsigned ub, unsigned n, void *dst)
-{
-	shabal_close(cc, ub, n, dst, 7);
-}
-
-#endif
-/* see sph_shabal.h */
-void
-sph_shabal256_init(void *cc)
-{
-	shabal_init(cc, 256);
-}
-
-/* see sph_shabal.h */
-void
-sph_shabal256(void *cc, const void *data, size_t len)
-{
-	shabal_core(cc, data, len);
-}
-
-/* see sph_shabal.h */
-void
-sph_shabal256_close(void *cc, void *dst)
-{
-	shabal_close(cc, 0, 0, dst, 8);
-}
-
-/* see sph_shabal.h */
-void
-sph_shabal256_addbits_and_close(void *cc, unsigned ub, unsigned n, void *dst)
-{
-	shabal_close(cc, ub, n, dst, 8);
-}
-
-#if 0
-/* see sph_shabal.h */
-void
-sph_shabal384_init(void *cc)
-{
-	shabal_init(cc, 384);
-}
-
-/* see sph_shabal.h */
-void
-sph_shabal384(void *cc, const void *data, size_t len)
-{
-	shabal_core(cc, data, len);
-}
-
-/* see sph_shabal.h */
-void
-sph_shabal384_close(void *cc, void *dst)
-{
-	shabal_close(cc, 0, 0, dst, 12);
-}
-
-/* see sph_shabal.h */
-void
-sph_shabal384_addbits_and_close(void *cc, unsigned ub, unsigned n, void *dst)
-{
-	shabal_close(cc, ub, n, dst, 12);
-}
-#endif
-
-/* see sph_shabal.h */
-void
-sph_shabal512_init(void *cc)
-{
-	shabal_init(cc, 512);
-}
-
-/* see sph_shabal.h */
-void
-sph_shabal512(void *cc, const void *data, size_t len)
-{
-	shabal_core(cc, data, len);
-}
-
-/* see sph_shabal.h */
-void
-sph_shabal512_close(void *cc, void *dst)
-{
-	shabal_close(cc, 0, 0, dst, 16);
-}
-
-/* see sph_shabal.h */
-void
-sph_shabal512_addbits_and_close(void *cc, unsigned ub, unsigned n, void *dst)
-{
-	shabal_close(cc, ub, n, dst, 16);
+	sph_enc32le_aligned(u.tmp_out +  0, B0);
+	sph_enc32le_aligned(u.tmp_out +  4, B1);
+	sph_enc32le_aligned(u.tmp_out +  8, B2);
+	sph_enc32le_aligned(u.tmp_out + 12, B3);
+	sph_enc32le_aligned(u.tmp_out + 16, B4);
+	sph_enc32le_aligned(u.tmp_out + 20, B5);
+	sph_enc32le_aligned(u.tmp_out + 24, B6);
+	sph_enc32le_aligned(u.tmp_out + 28, B7);
+	sph_enc32le_aligned(u.tmp_out + 32, B8);
+	sph_enc32le_aligned(u.tmp_out + 36, B9);
+	sph_enc32le_aligned(u.tmp_out + 40, BA);
+	sph_enc32le_aligned(u.tmp_out + 44, BB);
+	sph_enc32le_aligned(u.tmp_out + 48, BC);
+	sph_enc32le_aligned(u.tmp_out + 52, BD);
+	sph_enc32le_aligned(u.tmp_out + 56, BE);
+	sph_enc32le_aligned(u.tmp_out + 60, BF);
+	memcpy(dst, u.tmp_out, 64);
 }
 #ifdef __cplusplus
 }

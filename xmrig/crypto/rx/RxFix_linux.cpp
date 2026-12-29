@@ -19,7 +19,6 @@
 
 
 #include "crypto/rx/RxFix.h"
-#include "base/io/log/Log.h"
 
 
 #include <csignal>
@@ -36,8 +35,6 @@ static thread_local std::pair<const void*, const void*> mainLoopBounds = { nullp
 static void MainLoopHandler(int sig, siginfo_t *info, void *ucontext)
 {
     ucontext_t *ucp = (ucontext_t*) ucontext;
-
-    LOG_VERBOSE(YELLOW_BOLD("%s at %p"), (sig == SIGSEGV) ? "SIGSEGV" : "SIGILL", ucp->uc_mcontext.gregs[REG_RIP]);
 
     void* p = reinterpret_cast<void*>(ucp->uc_mcontext.gregs[REG_RIP]);
     const std::pair<const void*, const void*>& loopBounds = mainLoopBounds;

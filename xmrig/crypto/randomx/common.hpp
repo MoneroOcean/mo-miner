@@ -107,14 +107,6 @@ namespace randomx {
 	#define RANDOMX_HAVE_COMPILER 1
 	class JitCompilerX86;
 	using JitCompiler = JitCompilerX86;
-#elif defined(__aarch64__)
-	#define RANDOMX_HAVE_COMPILER 1
-	class JitCompilerA64;
-	using JitCompiler = JitCompilerA64;
-#elif defined(__riscv) && defined(__riscv_xlen) && (__riscv_xlen == 64)
-	#define RANDOMX_HAVE_COMPILER 1
-	class JitCompilerRV64;
-	using JitCompiler = JitCompilerRV64;
 #else
 	#define RANDOMX_HAVE_COMPILER 0
 	class JitCompilerFallback;

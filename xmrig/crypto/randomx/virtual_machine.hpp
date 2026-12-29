@@ -53,15 +53,6 @@ public:
 		return &reg;
 	}
 
-	const void* getScratchpad() {
-		return scratchpad;
-	}
-
-	const randomx::Program& getProgram()
-	{
-		return program;
-	}
-
 protected:
 	void initialize();
 	alignas(64) randomx::Program program;

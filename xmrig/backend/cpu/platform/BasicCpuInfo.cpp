@@ -17,8 +17,6 @@
  *   along with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <algorithm>
-#include <array>
 #include <cstring>
 #include <thread>
 
@@ -30,12 +28,6 @@
 #endif
 
 
-#include "crypto/cn/CryptoNight_monero.h"
-#ifdef XMRIG_VAES
-#   include "crypto/cn/CryptoNight_x86_vaes.h"
-#endif
-
-
 #include "backend/cpu/platform/BasicCpuInfo.h"
 #include "crypto/common/Assembly.h"
 
@@ -43,30 +35,13 @@
 #define VENDOR_ID                  (0)
 #define PROCESSOR_INFO             (1)
 #define EXTENDED_FEATURES          (7)
-#define PROCESSOR_EXT_INFO         (0x80000001)
-#define PROCESSOR_BRAND_STRING_1   (0x80000002)
-#define PROCESSOR_BRAND_STRING_2   (0x80000003)
-#define PROCESSOR_BRAND_STRING_3   (0x80000004)
 
 #define EAX_Reg  (0)
 #define EBX_Reg  (1)
 #define ECX_Reg  (2)
-#define EDX_Reg  (3)
 
 
 namespace xmrig {
-
-
-constexpr size_t kCpuFlagsSize                                  = 16;
-static const std::array<const char *, kCpuFlagsSize> flagNames  = { "aes", "vaes", "avx", "avx2", "avx512f", "bmi2", "osxsave", "pdpe1gb", "sse2", "ssse3", "sse4.1", "xop", "popcnt", "cat_l3", "vm", "rvv" };
-static_assert(kCpuFlagsSize == ICpuInfo::FLAG_MAX, "kCpuFlagsSize and FLAG_MAX mismatch");
-
-
-#ifdef XMRIG_FEATURE_MSR
-constexpr size_t kMsrArraySize                                  = 7;
-static const std::array<const char *, kMsrArraySize> msrNames   = { MSR_NAMES_LIST };
-static_assert(kMsrArraySize == ICpuInfo::MSR_MOD_MAX, "kMsrArraySize and MSR_MOD_MAX mismatch");
-#endif
 
 
 static inline void cpuid(uint32_t level, int32_t output[4])
@@ -78,36 +53,6 @@ static inline void cpuid(uint32_t level, int32_t output[4])
 #   else
     __cpuid_count(level, 0, output[0], output[1], output[2], output[3]);
 #   endif
-}
-
-
-static void cpu_brand_string(char out[64 + 6]) {
-    int32_t cpu_info[4] = { 0 };
-    char buf[64]        = { 0 };
-
-    cpuid(VENDOR_ID, cpu_info);
-
-    if (cpu_info[EAX_Reg] >= 4) {
-        for (uint32_t i = 0; i < 4; i++) {
-            cpuid(0x80000002 + i, cpu_info);
-            memcpy(buf + (i * 16), cpu_info, sizeof(cpu_info));
-        }
-    }
-
-    size_t pos        = 0;
-    const size_t size = strlen(buf);
-
-    for (size_t i = 0; i < size; ++i) {
-        if (buf[i] == ' ' && ((pos > 0 && out[pos - 1] == ' ') || pos == 0)) {
-            continue;
-        }
-
-        out[pos++] = buf[i];
-    }
-
-    if (pos > 0 && out[pos - 1] == ' ') {
-        out[pos - 1] = '\0';
-    }
 }
 
 
@@ -140,62 +85,27 @@ static inline uint64_t xgetbv()
 }
 
 static inline bool has_xcr_avx()    { return (xgetbv() & 0x06) == 0x06; }
-static inline bool has_xcr_avx512() { return (xgetbv() & 0xE6) == 0xE6; }
 static inline bool has_osxsave()    { return has_feature(PROCESSOR_INFO,        ECX_Reg, 1 << 27); }
 static inline bool has_aes_ni()     { return has_feature(PROCESSOR_INFO,        ECX_Reg, 1 << 25); }
 static inline bool has_avx()        { return has_feature(PROCESSOR_INFO,        ECX_Reg, 1 << 28) && has_osxsave() && has_xcr_avx(); }
 static inline bool has_avx2()       { return has_feature(EXTENDED_FEATURES,     EBX_Reg, 1 << 5) && has_osxsave() && has_xcr_avx(); }
-static inline bool has_vaes()       { return has_feature(EXTENDED_FEATURES,     ECX_Reg, 1 << 9) && has_osxsave() && has_xcr_avx(); }
-static inline bool has_avx512f()    { return has_feature(EXTENDED_FEATURES,     EBX_Reg, 1 << 16) && has_osxsave() && has_xcr_avx512(); }
 static inline bool has_bmi2()       { return has_feature(EXTENDED_FEATURES,     EBX_Reg, 1 << 8); }
-static inline bool has_pdpe1gb()    { return has_feature(PROCESSOR_EXT_INFO,    EDX_Reg, 1 << 26); }
-static inline bool has_sse2()       { return has_feature(PROCESSOR_INFO,        EDX_Reg, 1 << 26); }
-static inline bool has_ssse3()      { return has_feature(PROCESSOR_INFO,        ECX_Reg, 1 << 9); }
 static inline bool has_sse41()      { return has_feature(PROCESSOR_INFO,        ECX_Reg, 1 << 19); }
 static inline bool has_xop()        { return has_feature(0x80000001,            ECX_Reg, 1 << 11); }
-static inline bool has_popcnt()     { return has_feature(PROCESSOR_INFO,        ECX_Reg, 1 << 23); }
-static inline bool has_cat_l3()     { return has_feature(EXTENDED_FEATURES,     EBX_Reg, 1 << 15) && has_feature(0x10, EBX_Reg, 1 << 1); }
-static inline bool is_vm()          { return has_feature(PROCESSOR_INFO,        ECX_Reg, 1 << 31); }
 
 
 } // namespace xmrig
 
 
-#ifdef XMRIG_ALGO_ARGON2
-extern "C" {
-
-
-int cpu_flags_has_avx2()    { return xmrig::has_avx2(); }
-int cpu_flags_has_avx512f() { return xmrig::has_avx512f(); }
-int cpu_flags_has_sse2()    { return xmrig::has_sse2(); }
-int cpu_flags_has_ssse3()   { return xmrig::has_ssse3(); }
-int cpu_flags_has_xop()     { return xmrig::has_xop(); }
-
-
-}
-#endif
-
-
 xmrig::BasicCpuInfo::BasicCpuInfo() :
     m_threads(std::thread::hardware_concurrency())
 {
-    cpu_brand_string(m_brand);
-
     m_flags.set(FLAG_AES,     has_aes_ni());
     m_flags.set(FLAG_AVX,     has_avx());
     m_flags.set(FLAG_AVX2,    has_avx2());
-    m_flags.set(FLAG_VAES,    has_vaes());
-    m_flags.set(FLAG_AVX512F, has_avx512f());
     m_flags.set(FLAG_BMI2,    has_bmi2());
-    m_flags.set(FLAG_OSXSAVE, has_osxsave());
-    m_flags.set(FLAG_PDPE1GB, has_pdpe1gb());
-    m_flags.set(FLAG_SSE2,    has_sse2());
-    m_flags.set(FLAG_SSSE3,   has_ssse3());
     m_flags.set(FLAG_SSE41,   has_sse41());
     m_flags.set(FLAG_XOP,     has_xop());
-    m_flags.set(FLAG_POPCNT,  has_popcnt());
-    m_flags.set(FLAG_CAT_L3,  has_cat_l3());
-    m_flags.set(FLAG_VM,      is_vm());
 
     m_units.resize(m_threads);
     for (int32_t i = 0; i < static_cast<int32_t>(m_threads); ++i) {
@@ -218,7 +128,6 @@ xmrig::BasicCpuInfo::BasicCpuInfo() :
         m_procInfo = data[EAX_Reg];
         m_family = get_masked(m_procInfo, 12, 8) + get_masked(m_procInfo, 28, 20);
         m_model = (get_masked(m_procInfo, 20, 16) << 4) | get_masked(m_procInfo, 8, 4);
-        m_stepping = get_masked(m_procInfo, 4, 0);
 
         if (memcmp(vendor, "AuthenticAMD", 12) == 0) {
             m_vendor = VENDOR_AMD;
@@ -310,13 +219,4 @@ xmrig::BasicCpuInfo::BasicCpuInfo() :
         }
     }
 #   endif
-
-    cn_sse41_enabled = has(FLAG_SSE41);
-    cn_vaes_enabled = has(FLAG_VAES);
-}
-
-
-const char *xmrig::BasicCpuInfo::backend() const
-{
-    return "basic/1";
 }
